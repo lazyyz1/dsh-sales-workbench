@@ -1,0 +1,11 @@
+{
+  "name": "dsh-sales-inbox",
+  "version": "0.1.0-employee.2",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./bridge.mjs", "./client": "./client.js", "./package.json": "./package.json" },
+  "dsh": {
+    "bundle": { "patch": "./cordis.patch.yml" },
+    "client": { "platform": "web", "inject": ["@deepseek-ai/dsh-client-ui-slots"] }
+  }
+}

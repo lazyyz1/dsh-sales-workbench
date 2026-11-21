@@ -1,0 +1,200 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { createReviewData } from './communication-review.mjs';
+
+const cookieName = 'sales_workbench';
+const sessionSeconds = 8 * 60 * 60;
+const hash = value => createHash('sha256').update(value).digest('hex');
+const random = () => randomBytes(24).toString('base64url');
+const noCache = { 'cache-control': 'no-store' };
+const appIdentity = (row, appId) => row?.feishuByApp?.[appId] ?? (row?.feishu?.appId === appId ? row.feishu : null);
+
+export function createSalesAccounts({ file, ownerFile, people }) {
+  const { load, store } = createReviewData(file);
+
+  function members(records = load()) {
+    const current = new Map(people().map(person => [person.id, person]));
+    for (const [id, row] of Object.entries(records)) {
+      if (id.startsWith('feishu-') && row.member?.name && !current.has(id)) {
+        current.set(id, { id, name: row.member.name });
+      }
+    }
+    return [...current.values()];
+  }
+
+  function list(appId) {
+    const records = load();
+    const owner = teamOwner();
+    return members(records).map(person => {
+      const row = records[person.id];
+      const identity = appId ? appIdentity(row, appId) : row?.feishu;
+      return { ...person, feishuBound: Boolean(identity), feishuName: identity?.name,
+        role: identity && owner && owner.appId === appId && owner.openId === identity.openId ? 'owner' : 'sales' };
+    });
+  }
+
+  function teamOwner() {
+    if (!ownerFile) return null;
+    try { return JSON.parse(readFileSync(ownerFile, 'utf8')); }
+    catch { return null; }
+  }
+
+  function setTeamOwner(id, appId, tenantKey) {
+    if (!ownerFile || !appId || !tenantKey || typeof id !== 'string') return false;
+    const records = load();
+    const selected = members(records).find(person => person.id === id);
+    const identity = selected && appIdentity(records[id], appId);
+    if (id && !identity?.openId) return false;
+    const value = identity ? { appId, tenantKey, openId: identity.openId } : null;
+    writeFileSync(ownerFile + '.tmp', JSON.stringify(value), 'utf8');
+    renameSync(ownerFile + '.tmp', ownerFile);
+    return true;
+  }
+
+  function resolve(rawCookie) {
+    const token = (rawCookie || '').split(';').map(value => value.trim())
+      .find(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+    if (!/^[A-Za-z0-9_-]{32}$/.test(token || '')) return null;
+    const value = hash(token);
+    const records = load();
+    const now = Date.now();
+    const person = members(records).find(item => records[item.id]?.sessions?.some(session => session.key === value && session.until > now));
+    if (!person) return null;
+    const account = records[person.id];
+    const session = account.sessions.find(item => item.key === value && item.until > now);
+    return { person, key: value, account, method: session.method, identity: session.identity };
+  }
+
+  function cookie(token, maxAge, secure) {
+    return cookieName + '=' + token + '; Path=/sales; HttpOnly; SameSite=Strict; Max-Age=' + maxAge + (secure ? '; Secure' : '');
+  }
+
+  function teamSession(rawCookie, appId, tenantKey) {
+    const session = resolve(rawCookie);
+    const identity = session?.identity;
+    if (!appId || !tenantKey || session?.method !== 'feishu' ||
+        identity?.appId !== appId || identity?.tenantKey !== tenantKey ||
+        appIdentity(session.account, appId)?.openId !== identity.openId) return null;
+    const owner = teamOwner();
+    const role = owner?.appId === appId && owner.tenantKey === tenantKey &&
+      owner.openId === identity.openId ? 'owner' : 'sales';
+    return { ...session, role };
+  }
+
+  function openSession(person, secure, identity) {
+    const token = random();
+    const now = Date.now();
+    const sessions = (load()[person.id]?.sessions || []).filter(session => session.until > now).slice(-7);
+    store(person.id, { sessions: [...sessions, { key: hash(token), until: now + sessionSeconds * 1000, method: 'feishu',
+      identity: { appId: identity.appId, tenantKey: identity.tenantKey, openId: identity.openId } }] });
+    return Response.json({ person }, { headers: { ...noCache, 'set-cookie': cookie(token, sessionSeconds, secure) } });
+  }
+
+  function loginCompanyFeishu(identity, company, secure) {
+    if (!company?.tenantKey || identity.tenantKey !== company.tenantKey) return null;
+    const records = load();
+    const available = members(records);
+    let person = available.find(({ id }) => appIdentity(records[id], identity.appId)?.openId === identity.openId);
+    if (person) return openSession(person, secure, identity);
+
+    // Carry over the verified existing identity across apps. Display names are never used for customer access.
+    if (identity.unionId && identity.unionId === company.legacyIdentity?.unionId) {
+      person = available.find(({ id }) => records[id]?.feishu?.openId === company.legacyIdentity.openId);
+      if (person && appIdentity(records[person.id], identity.appId)) person = null;
+    }
+    const name = String(identity.name || '').trim().slice(0, 100) || '飞书用户';
+    const newMember = !person;
+    person ||= { id: 'feishu-' + hash(JSON.stringify([identity.tenantKey, identity.appId, identity.openId])).slice(0, 32), name };
+    const row = records[person.id];
+    const binding = { appId: identity.appId, openId: identity.openId, name };
+    store(person.id, {
+      ...(newMember ? { member: { name } } : {}),
+      ...(row?.feishu ? { feishuByApp: { ...row.feishuByApp, [identity.appId]: binding } } : { feishu: binding }),
+    });
+    return openSession(person, secure, identity);
+  }
+
+  function linkWeCom(session, identity) {
+    const id = session.person.id;
+    const records = load();
+    const row = records[id];
+    if (!row?.sessions?.some(item => item.key === session.key && item.method === 'feishu' && item.until > Date.now())) return false;
+    if (id.startsWith('wecom-') && id !== identity.ownerId) return false;
+    if (row.wecom && row.wecom.ownerId !== identity.ownerId) return false;
+    const ownedElsewhere = Object.entries(records).some(([other, record]) => other !== id &&
+      (record.wecom?.ownerId === identity.ownerId || (other === identity.ownerId && record.feishu)));
+    if (ownedElsewhere) return false;
+    store(id, { wecom: identity });
+    return true;
+  }
+
+  function salesPerson(session, useWeCom) {
+    const binding = useWeCom && session.account.wecom;
+    if (!binding) return session.person;
+    return people().find(person => person.id === binding.ownerId) || { id: binding.ownerId, name: binding.name };
+  }
+
+  function mappedMembers(corpId) {
+    const records = load();
+    const sales = new Map();
+    for (const person of members(records)) {
+      const wecom = records[person.id]?.wecom;
+      if (!person.id.startsWith('feishu-') && (!wecom?.corpId || wecom.corpId !== corpId)) continue;
+      const mapped = wecom?.corpId && wecom.corpId === corpId
+        ? { id: wecom.ownerId, name: wecom.name } : person;
+      if (!sales.has(mapped.id)) sales.set(mapped.id, mapped);
+    }
+    return [...sales.values()];
+  }
+
+  function logout(session, secure) {
+    if (session) store(session.person.id, { sessions: session.account.sessions.filter(item => item.key !== session.key) });
+    return Response.json({ ok: true }, { headers: { ...noCache, 'set-cookie': cookie('', 0, secure) } });
+  }
+
+  return { list, members, setTeamOwner, teamSession, loginCompanyFeishu, linkWeCom, salesPerson, mappedMembers, logout };
+}
+
+export function createSalesTeam({ accounts, leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure = false }) {
+  const json = (value, status = 200) => Response.json(value, { status, headers: noCache });
+  return async request => {
+    const url = new URL(request.url);
+    const host = request.headers.get('host') || url.host;
+    const origin = request.headers.get('origin');
+    if ((origin && origin !== url.protocol + '//' + host) || request.headers.get('sec-fetch-site') === 'cross-site') {
+      return json({ error: '请在当前工作台内操作' }, 403);
+    }
+    const endpoint = url.pathname.split('/').at(-1);
+    if (['feishu-start', 'feishu-poll'].includes(endpoint) && request.method === 'POST') {
+      if (!feishuLogin) return json({ error: '飞书扫码登录尚未配置' }, 503);
+      if (!request.headers.get('content-type')?.startsWith('application/json')) return json({ error: '登录格式有误' }, 415);
+      return feishuLogin.web(request, endpoint, secure);
+    }
+    const appId = await feishuLogin?.teamAppId?.();
+    const session = accounts.teamSession(request.headers.get('cookie'), appId, companyIdentity?.()?.tenantKey);
+    if (endpoint === 'logout' && request.method === 'POST') return accounts.logout(session, secure);
+    if (!session) return json({ error: '请用公司的飞书账号扫码登录' }, 401);
+    const setup = wecomLogin?.status(session);
+    if (endpoint === 'wecom-status' && request.method === 'GET' && setup) return json(setup);
+    if (endpoint === 'wecom-connection' && request.method === 'GET' && wecomLogin) return wecomLogin.checkConnection(session);
+    if (request.method === 'POST' && wecomLogin) {
+      if (endpoint === 'wecom-start') return wecomLogin.begin(session);
+      if (endpoint === 'wecom-confirm') return wecomLogin.confirm(session);
+    }
+    if (session.role === 'sales' && setup?.required && !setup.linked) {
+      return json({ error: '请先完成飞书与企业微信的账号确认' }, 428);
+    }
+    const person = accounts.salesPerson(session, setup?.linked);
+    if (session.role === 'sales' && person.id === 'manager') return json({ error: '销售账号身份无效' }, 403);
+    const actor = session.role === 'owner' ? 'manager' : person.id;
+    if (endpoint === 'customers' && request.method === 'GET') {
+      return json({ person: { ...person, role: session.role, feishuBound: true }, leads: leadsFor(actor) });
+    }
+    if (endpoint === 'daily') return daily(request, actor);
+    if (endpoint === 'chat') return chatWorkspace(request, actor);
+    if (endpoint === 'local-wecom' && request.method === 'POST' && localWeCom) {
+      return localWeCom.receive(request, actor, leadsFor);
+    }
+    return json({ error: '找不到此操作' }, 404);
+  };
+}

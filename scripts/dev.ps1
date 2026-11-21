@@ -1,0 +1,42 @@
+[CmdletBinding()]
+param([ValidateRange(1024,65535)][int] $Port = 3083, [switch] $Live)
+
+$ErrorActionPreference = 'Stop'
+$repo = Split-Path -Parent $PSScriptRoot
+$runtime = Join-Path $repo 'runtime'
+$hostBin = Join-Path $runtime 'node_modules/@deepseek-ai/dsh/lib/bin.js'
+if (!(Test-Path -LiteralPath $hostBin)) {
+    throw 'Install the pinned Harness dependencies with npm ci --prefix runtime.'
+}
+if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyContinue) {
+    throw "Port $Port is in use."
+}
+
+$dataRoot = Join-Path $repo '.local'
+$profile = Join-Path $dataRoot 'profile'
+$web = Join-Path $profile 'profiles/web'
+$modules = Join-Path $web 'node_modules'
+$source = Join-Path $repo 'sales-inbox'
+$plugin = Join-Path $modules 'dsh-sales-inbox'
+[void](New-Item -ItemType Directory -Path $modules -Force)
+if (!(Test-Path -LiteralPath $plugin)) {
+    [void](New-Item -ItemType Junction -Path $plugin -Target $source)
+}
+$profilePackage = Join-Path $web 'package.json'
+if (!(Test-Path -LiteralPath $profilePackage)) {
+    @'
+{
+  "name": "dsh-profile-web",
+  "private": true,
+  "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } }
+}
+'@ | Set-Content -LiteralPath $profilePackage -Encoding UTF8
+    Set-Content -LiteralPath (Join-Path $web 'cordis.yml') -Value '[]' -Encoding UTF8
+    Copy-Item -LiteralPath (Join-Path $source 'cordis.patch.yml') -Destination (Join-Path $web 'cordis.patch.yml')
+}
+
+$env:DSH_HOME = $profile
+$env:DSH_SALES_LAB_DATA = if ($Live) { Join-Path $dataRoot 'sales-data' } else { Join-Path $dataRoot 'preview-data' }
+$env:DSH_SALES_LAB_DEMO = if ($Live) { '0' } else { '1' }
+& node $hostBin --profile web --host 127.0.0.1 --port $Port
+exit $LASTEXITCODE

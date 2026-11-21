@@ -1,0 +1,175 @@
+const app = document.querySelector('#app');
+const loginTemplate = document.querySelector('#sales-login-template');
+const feedback = document.querySelector('#feedback');
+const endpoint = '/sales/team-api/';
+const escape = value => String(value ?? '').replace(/[&<>"']/g, char =>
+  ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
+
+let releaseWorkbench;
+let pollTimer;
+let busy = false;
+
+function notify(message = '', error = false) {
+  feedback.textContent = message;
+  feedback.hidden = !message;
+  feedback.dataset.error = String(error);
+}
+
+async function request(path, body) {
+  const response = await fetch(endpoint + path, body ? {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  } : {});
+  const result = await response.json();
+  if (!response.ok) {
+    const error = new Error(result.error || '操作暂不可用');
+    error.status = response.status;
+    throw error;
+  }
+  return result;
+}
+
+function showLogin() {
+  clearTimeout(pollTimer);
+  releaseWorkbench?.();
+  releaseWorkbench = undefined;
+  document.body.dataset.salesScreen = 'login';
+  app.replaceChildren(loginTemplate.content.cloneNode(true));
+}
+
+async function openWorkbench(data) {
+  const { mountSalesWorkbench } = await import('/sales/team-static/sales-team-renderer.js');
+  clearTimeout(pollTimer);
+  releaseWorkbench?.();
+  app.replaceChildren();
+  document.body.dataset.salesScreen = 'workbench';
+  releaseWorkbench = await mountSalesWorkbench(app, data, {
+    onLogout: () => void run(async () => {
+      await request('logout', {});
+      showLogin();
+    }),
+    onSessionExpired() {
+      if (document.body.dataset.salesScreen !== 'workbench') return;
+      showLogin();
+      notify('登录已过期，请重新扫码。');
+    },
+  });
+}
+
+async function enterWorkbench(openConnectionGuide = false) {
+  const setup = await request('wecom-status');
+  if ((setup.required && (!setup.hasFeishu || !setup.linked)) || (setup.verifiedName && !setup.linked)) {
+    showWeCom(setup);
+    return;
+  }
+  const data = await request('customers');
+  await openWorkbench({ ...data, openConnectionGuide: openConnectionGuide && data.person.role !== 'owner' });
+}
+
+function showWeCom(setup) {
+  clearTimeout(pollTimer);
+  releaseWorkbench?.();
+  releaseWorkbench = undefined;
+  document.body.dataset.salesScreen = 'login';
+  const details = setup.verifiedName
+    ? '<p>企业微信已核验 · ' + escape(setup.verifiedName) + '</p>'
+    : setup.linked ? '<p>企业微信已接入 · ' + escape(setup.wecomName) + '</p>' : '';
+  let next;
+  if (!setup.enabled && !setup.linked) {
+    next = '<p>公司企微应用的网页登录回调域待配置。配好后这里会显示企业微信登录二维码。</p>';
+  } else if (!setup.hasFeishu) {
+    next = '<p>请使用公司的飞书身份扫码，再关联企业微信。</p><button class="primary" data-action="switch-feishu">重新扫码飞书</button>';
+  } else if (setup.linked) {
+    next = '<button class="primary" data-action="enter-workbench">进入工作台</button>';
+  } else if (setup.verifiedName) {
+    next = '<p>确定用上面的两个账号关联名下客户和日报。</p><button class="primary" data-action="wecom-confirm">确认并进入工作台</button>';
+  } else if (setup.enabled) {
+    next = '<p>用自己的企业微信扫一扫，授权后核对账号。</p><button class="primary" data-action="wecom-start">企业微信扫码</button>';
+  }
+  app.innerHTML = '<section class="sales-login wecom-login" aria-labelledby="wecom-login-title">' +
+    '<h1 id="wecom-login-title">企微扫码接入</h1><p class="login-subtitle">' +
+    (setup.hasFeishu ? '公司飞书已登录 · ' : '当前工作台账号 · ') + escape(setup.feishuName) + '</p>' +
+    details + next + '<div id="wecom-qr" role="status"></div>' +
+    (!setup.required && !setup.linked ? '<button class="wecom-back" data-action="enter-workbench">返回工作台</button>' : '') +
+    '</section>';
+}
+
+async function beginWeCom() {
+  const setup = await request('wecom-start', {});
+  if (setup.linked) { showWeCom(setup); return; }
+  const url = new URL(setup.url);
+  if (url.origin !== 'https://open.work.weixin.qq.com') throw new Error('企微扫码地址无效。');
+  const box = app.querySelector('#wecom-qr');
+  box.innerHTML = '<iframe class="wecom-qr-frame" title="企业微信登录二维码" referrerpolicy="no-referrer" src="' +
+    escape(url.href) + '"></iframe><a href="' + escape(url.href) +
+    '" target="_blank" rel="noopener noreferrer">打开企业微信授权页</a>';
+  clearTimeout(pollTimer);
+  async function poll() {
+    try {
+      const status = await request('wecom-status');
+      if (!app.contains(box)) return;
+      if (status.verifiedName || status.linked) { showWeCom(status); return; }
+      if (status.error || !status.expiresAt) {
+        box.textContent = status.error || '二维码已过期，请重新扫码。';
+        return;
+      }
+      pollTimer = setTimeout(poll, 1600);
+    } catch (error) {
+      if (app.contains(box)) box.textContent = error.message;
+    }
+  }
+  pollTimer = setTimeout(poll, 1600);
+}
+
+async function updateScan(result) {
+  clearTimeout(pollTimer);
+  if (result.person) {
+    await enterWorkbench(true);
+    return;
+  }
+  const scan = app.querySelector('#feishu-scan');
+  if (!scan) return;
+  if (result.qr) {
+    scan.innerHTML = '<img width="248" height="248" alt="飞书登录二维码" src="' + escape(result.qr) + '">' +
+      '<p>用手机飞书扫一扫，再点确认。</p>' +
+      '<a href="' + escape(result.url) + '" target="_blank" rel="noreferrer">打开飞书授权页</a>';
+  }
+  pollTimer = setTimeout(async () => {
+    try {
+      await updateScan(await request('feishu-poll', {}));
+    } catch (error) {
+      if (app.contains(scan)) scan.textContent = error.message;
+    }
+  }, (result.interval || 5) * 1000);
+}
+
+async function run(operation) {
+  if (busy) return;
+  busy = true;
+  app.setAttribute('aria-busy', 'true');
+  notify();
+  try {
+    await operation();
+  } catch (error) {
+    if (error.status === 401) showLogin();
+    notify(error.message, true);
+  } finally {
+    busy = false;
+    app.removeAttribute('aria-busy');
+  }
+}
+
+app.addEventListener('click', event => {
+  const action = event.target.closest('button[data-action]')?.dataset.action;
+  if (action === 'feishu-start') void run(async () => updateScan(await request('feishu-start', {})));
+  if (action === 'wecom-start') void run(beginWeCom);
+  if (action === 'wecom-confirm') void run(async () => { await request('wecom-confirm', {}); await enterWorkbench(); });
+  if (action === 'enter-workbench') void run(enterWorkbench);
+  if (action === 'switch-feishu') void run(async () => { await request('logout', {}); showLogin(); });
+});
+
+try {
+  await enterWorkbench();
+} catch (error) {
+  showLogin();
+  if (error.status !== 401) notify(error.message, true);
+}
