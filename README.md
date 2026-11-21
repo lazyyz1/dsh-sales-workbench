@@ -18,7 +18,7 @@ npm ci --prefix runtime
 powershell -NoProfile -File scripts/dev.ps1 -Port 3097
 ```
 
-从 Harness 主界面进入侧栏的「我的客户」。默认预览使用模拟记录和独立的 `.local/preview-data`。
+打开终端输出的本机地址，从 Harness 主界面进入侧栏的「我的客户」。默认预览使用模拟记录和独立的 `.local/preview-data`。
 
 ## 团队部署
 

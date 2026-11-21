@@ -24,19 +24,21 @@ if (!(Test-Path -LiteralPath $plugin)) {
 }
 $profilePackage = Join-Path $web 'package.json'
 if (!(Test-Path -LiteralPath $profilePackage)) {
-    @'
+    $manifest = @'
 {
   "name": "dsh-profile-web",
   "private": true,
   "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } }
 }
-'@ | Set-Content -LiteralPath $profilePackage -Encoding UTF8
-    Set-Content -LiteralPath (Join-Path $web 'cordis.yml') -Value '[]' -Encoding UTF8
+'@
+    $utf8 = [Text.UTF8Encoding]::new($false)
+    [IO.File]::WriteAllText($profilePackage, $manifest, $utf8)
+    [IO.File]::WriteAllText((Join-Path $web 'cordis.yml'), '[]', $utf8)
     Copy-Item -LiteralPath (Join-Path $source 'cordis.patch.yml') -Destination (Join-Path $web 'cordis.patch.yml')
 }
 
 $env:DSH_HOME = $profile
 $env:DSH_SALES_LAB_DATA = if ($Live) { Join-Path $dataRoot 'sales-data' } else { Join-Path $dataRoot 'preview-data' }
 $env:DSH_SALES_LAB_DEMO = if ($Live) { '0' } else { '1' }
-& node $hostBin --profile web --host 127.0.0.1 --port $Port
+& node $hostBin --profile web --host 127.0.0.1 --port $Port --no-open
 exit $LASTEXITCODE
