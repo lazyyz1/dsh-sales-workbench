@@ -2,7 +2,7 @@ const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[char]));
 const time = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Singapore', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
-const day = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Singapore', month: 'long', day: 'numeric'});
+const day = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Singapore', year: 'numeric', month: 'long', day: 'numeric'});
 const chartDate = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit'});
 const chartDay = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Singapore', month: 'numeric', day: 'numeric'});
 const today = day.format(new Date());
@@ -199,8 +199,9 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         ${row.followup.nextAt ? '<p class="muted">下次跟进 ' + escapeHtml(row.followup.nextAt) + '</p>' : ''}</article>`;
       const msg = row.message;
       const outgoing = msg.direction === 'outgoing';
+      const timestamp = (date + ' ' + clock).trim();
       return divider + `<div class="conversation-turn ${outgoing ? 'outgoing' : 'incoming'}">
-        <div class="message-meta"><span>${outgoing ? '销售' : '客户'}</span><time datetime="${escapeHtml(msg.at)}">${clock}</time></div>
+        <div class="message-meta"><span>${outgoing ? '销售' : '客户'}</span><time datetime="${escapeHtml(msg.at)}">${escapeHtml(timestamp)}</time></div>
         <button type="button" class="message" data-message="${escapeHtml(msg.id)}" aria-pressed="${msg.id === state.selectedMessage}">${escapeHtml(msg.text || '【' + (msg.type || '非文字消息') + '】')}</button>
       </div>`;
     }).join('');
