@@ -6,6 +6,7 @@ import { AppointmentReviewError } from './appointment-review.mjs';
 import { DiagnosisReviewError } from './diagnosis-review.mjs';
 import { CustomerMasterError, isMasterCustomer } from './customer-master.mjs';
 import { DailyUploadError } from './daily-upload.mjs';
+import { customerLifecycle, manualQueueStates, queueLabels } from './customer-lifecycle.mjs';
 
 const dayFormat = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -14,16 +15,7 @@ const grades = ['S', 'A', 'B', 'C'];
 const channels = new Set(['企微', '电话', '其他']);
 const clean = value => typeof value === 'string' ? value.trim() : '';
 const isBackfill = event => event.type === 'follow' && event.recordedBy && event.recordedAt && event.occurredAt;
-const queueLabels = { first: '待首响', following: '跟进中', reactivate: '待二次激活', closed: '已结束' };
-const manualQueueStates = new Set(['following', 'reactivate', 'closed']);
-
-function customerQueueStatus(lead) {
-  if (manualQueueStates.has(lead.queueOverride)) return lead.queueOverride;
-  const contacted = Boolean(lead.firstFollowAt) || Number(lead.followStat?.outgoingCount) > 0 ||
-    ['已首联', '已跟进'].includes(lead.stage) ||
-    lead.events?.some(event => event.type === 'follow' && !event.revokedAt);
-  return contacted ? 'following' : 'first';
-}
+export const mayEditCustomer = (lead, actor) => Boolean(actor && actor !== 'manager' && lead.owner?.id === actor);
 
 function backfillId(event) {
   if (event.id) return event.id;
@@ -40,12 +32,14 @@ export function withBackfillIds(lead) {
   };
 }
 
-export function salesCustomerCard(lead, facts) {
+export function salesCustomerCard(lead, facts, actor) {
   if (!lead) return lead;
   const chatFacts = facts && typeof facts === 'object' ? facts : null;
   const firstOutgoingAt = chatFacts?.firstOutgoingAt || (typeof facts === 'string' ? facts : '');
-  return { ...withBackfillIds(lead), queueStatus: customerQueueStatus(
-    firstOutgoingAt && !lead.firstFollowAt ? { ...lead, firstFollowAt: firstOutgoingAt } : lead),
+  const { queueStatus, stage, activePlan, rawPlan, isClosed } = customerLifecycle(lead, firstOutgoingAt);
+  return { ...withBackfillIds(lead), queueStatus, stage, ...activePlan,
+    ...(isClosed && (rawPlan.nextAt || rawPlan.nextStep) ? { closedLegacyPlan: rawPlan } : {}),
+    ...(actor ? { capabilities: { edit: mayEditCustomer(lead, actor) } } : {}),
     ...(chatFacts ? { chatFacts } : {}) };
 }
 
@@ -88,12 +82,13 @@ export function makeDailyReport(leads, people, at = new Date().toISOString()) {
       allFollowed.add(lead.id);
       if (event.channel === '电话') actor.calls.add(lead.id);
     }
-    if (!owner || !validDate(lead.nextAt || '') || lead.nextAt > date) continue;
-    const overdue = lead.nextAt < date;
+    const { activePlan } = customerLifecycle(lead);
+    if (!owner || !validDate(activePlan.nextAt) || activePlan.nextAt > date) continue;
+    const overdue = activePlan.nextAt < date;
     owner[overdue ? 'overdue' : 'due'] += 1;
     pending.push({
-      id: lead.id, name: lead.name, owner: owner.name, grade: lead.grade || '', nextStep: lead.nextStep || '待补充下一步',
-      nextAt: lead.nextAt, overdue,
+      id: lead.id, name: lead.name, owner: owner.name, grade: lead.grade || '', nextStep: activePlan.nextStep || '待补充下一步',
+      nextAt: activePlan.nextAt, overdue,
     });
   }
   pending.sort((a, b) => (grades.includes(a.grade) ? grades.indexOf(a.grade) : 4) -
@@ -114,7 +109,7 @@ export function makeDailyReport(leads, people, at = new Date().toISOString()) {
 }
 
 export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggestions, communicationReviews, readMessages,
-  projectCustomer = salesCustomerCard,
+  projectCustomer = (lead, actor) => salesCustomerCard(lead, null, actor),
   appointmentReviews, diagnosisReviews, customerMaster, dailyUpload,
   includeLead = () => true, leadBusy = () => false }) {
   function masterLead(actor, id) {
@@ -139,20 +134,30 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
       if (lead.owner?.id !== actor) throw new DailyError(403, '请由负责销售调整客户状态');
       const choice = clean(body.queue);
       if (choice !== 'auto' && !manualQueueStates.has(choice)) throw new DailyError(400, '请选择有效的客资状态');
-      const before = customerQueueStatus(lead);
+      const firstOutgoingAt = projectCustomer(lead, actor).chatFacts?.firstOutgoingAt;
+      const before = customerLifecycle(lead, firstOutgoingAt);
       if (choice === 'auto') delete next.queueOverride;
       else next.queueOverride = choice;
-      const after = customerQueueStatus(next);
-      if (before !== after) {
-        next.events.unshift({ type: 'queue-status', actor: by, at, fromQueue: before, toQueue: after,
-          text: queueLabels[before] + ' → ' + queueLabels[after] });
+      if (before.isClosed && choice !== 'closed' && lead.stage === '已结束') next.stage = '待首联';
+      const after = customerLifecycle(next, firstOutgoingAt);
+      if (before.queueStatus !== after.queueStatus) {
+        const exitPlan = before.isClosed || after.isClosed;
+        const archivedPlan = exitPlan && (before.rawPlan.nextStep || before.rawPlan.nextAt) ? before.rawPlan : null;
+        if (exitPlan) { next.nextAt = ''; next.nextStep = ''; }
+        next.events.unshift({ type: 'queue-status', actor: by, at, fromQueue: before.queueStatus, toQueue: after.queueStatus,
+          text: queueLabels[before.queueStatus] + ' → ' + queueLabels[after.queueStatus],
+          ...(archivedPlan ? { archivedPlan } : {}) });
       }
       return next;
     }
     if (body.action === 'plan') {
       const grade = clean(body.grade);
-      const nextStep = clean(body.nextStep);
-      const nextAt = clean(body.nextAt);
+      const lifecycle = customerLifecycle(lead);
+      if (lifecycle.isClosed && (clean(body.nextStep) || clean(body.nextAt))) {
+        throw new DailyError(409, '客户已结束，重新激活后可安排下一步跟进');
+      }
+      const nextStep = lifecycle.isClosed ? lifecycle.rawPlan.nextStep : clean(body.nextStep);
+      const nextAt = lifecycle.isClosed ? lifecycle.rawPlan.nextAt : clean(body.nextAt);
       const gradeReason = clean(body.gradeReason);
       const cReason = clean(body.cReason);
       const adoptedAt = clean(body.adoptedAt);
@@ -186,7 +191,7 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
           text: decisionText + (grade || '待分级') + (grade === 'C' ? ' · ' + cReason : '') + (gradeReason ? '（' + gradeReason + '）' : ''),
           ...(grade === 'C' ? { cReason } : {}),
           ...(gradeReason ? { gradeReason } : {}),
-          ...(nextStep ? { confirmedNextStep: nextStep, confirmedNextAt: nextAt } : {}),
+          ...(!lifecycle.isClosed && nextStep ? { confirmedNextStep: nextStep, confirmedNextAt: nextAt } : {}),
           ...(suggestion ? {
             suggestedGrade: suggestion.grade, suggestedAt: suggestion.at, suggestedReason: suggestion.reason,
             evidence: suggestion.evidence, suggestedNextAction: suggestion.nextAction,
@@ -213,7 +218,8 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
         id: randomUUID(), type: 'follow', actor: employee.name, employeeId: employee.id,
         channel: body.channel, at: occurredAt, occurredAt, recordedAt: at, recordedBy: actor, text: note,
       });
-      return immediate ? { ...next, stage: '已跟进', firstFollowAt: lead.firstFollowAt || at } : next;
+      return immediate ? { ...next, stage: customerLifecycle(lead).isClosed ? lead.stage : '已跟进',
+        firstFollowAt: lead.firstFollowAt || at } : next;
     }
     if (body.action === 'revoke-backfill') {
       const id = clean(body.eventId);
@@ -267,6 +273,9 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
           const scopedLeads = actor === 'manager' ? leads : leads.filter(lead => lead.owner?.id === actor);
           const scopedPeople = actor === 'manager' ? people : people.filter(person => person.id === actor);
           const preview = personnel(scopedLeads, scopedPeople, date, today);
+          for (const key of ['reviews', 'appointments', 'diagnoses']) {
+            preview[key] = preview[key].map(item => ({ ...item, canConfirm: mayEditCustomer(item, actor) }));
+          }
           const activity = makeDailyReport(scopedLeads, scopedPeople, date + 'T12:00:00+08:00').rows
             .map(row => ({ ...row, receipt: dailyUpload?.receipt(row.id, date) ?? null }));
           const receipt = actor !== 'manager' ? activity[0]?.receipt : null;
@@ -370,7 +379,7 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
       if (leadBusy(leads[index].id)) throw new DailyError(409, '客户资料正在更新，请稍后重新保存');
       leads[index] = mutate(leads[index], body, actor, people, at);
       saveLeads(leads);
-      return Response.json({ ok: true, lead: projectCustomer(leads[index]) }, { headers: noCache });
+      return Response.json({ ok: true, lead: projectCustomer(leads[index], actor) }, { headers: noCache });
     } catch (error) {
       const known = error instanceof DailyError || error instanceof GradeSuggestionError ||
         error instanceof CommunicationReviewError || error instanceof AppointmentReviewError || error instanceof DiagnosisReviewError ||

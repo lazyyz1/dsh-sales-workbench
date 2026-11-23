@@ -400,9 +400,11 @@ export function apply(ctx) {
     readMessages: lead => chatWorkspace.readMessages(lead),
   });
   const masterTable = process.env.DSH_SALES_FEISHU_MASTER_TABLE || '';
+  const masterConfigured = Boolean(masterTable && feishuConfig.base);
   const customerMaster = createCustomerMaster({
     file: join(folder, 'customer-master-sync.json'), table: masterTable,
     url: new URL('?table=' + masterTable, feishuConfig.url).href,
+    configured: masterConfigured,
     callFeishu, dateFor: businessDate, loadLead: id => load().find(lead => lead.id === id),
     readMessages: lead => chatWorkspace.readMessages(lead),
     loadSuggestion(lead) { return gradeSuggestions?.inspect(lead).suggestion; },
@@ -531,15 +533,16 @@ export function apply(ctx) {
     leadBusy: id => refreshingLeadData || (id ? wecomBusy.has(id) : wecomBusy.size > 0),
   });
   const feishuLogin = accounts && createHarnessSalesFeishuLogin({ ctx, accounts, profileHome: process.env.DSH_HOME, companyIdentity });
-  function projectCustomer(lead) {
-    return salesCustomerCard(lead, lead ? chatWorkspace.customerFacts(lead) : undefined);
+  function projectCustomer(lead, actor = 'manager') {
+    return salesCustomerCard(lead, lead ? chatWorkspace.customerFacts(lead) : undefined, actor);
   }
   function ownedLeadsFor(id) {
     return load().filter(lead => isMasterCustomer(lead) && (id === 'manager' || lead.owner?.id === id));
   }
   const salesTeam = accounts && createSalesTeam({
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: ctx.webServer.protocol === 'https:',
-    leadsFor: id => ownedLeadsFor(id).map(projectCustomer), ownedLeadsFor,
+    leadsFor: id => ownedLeadsFor(id).map(lead => projectCustomer(lead, id)), ownedLeadsFor,
+    masterConfigured,
   });
   let bossConnection;
   ctx.inject(['connection'], scope => {
@@ -637,6 +640,7 @@ export function apply(ctx) {
     return { lead: card(lead), leads: leads.map(card), agents: [...owners.values()], chatWorkspaceReady: true,
       dailyAgents: peopleFor(leads.filter(includeDailyLead)), gradeSuggestionReady: Boolean(gradeSuggestions),
       salesAccountsReady: true,
+      customerMaster: { configured: masterConfigured },
       masterCustomers: leads.filter(isMasterCustomer).map(item => ({
         id: item.id, name: item.name, owner: item.owner?.name,
         lastChatAt: item.profile?.lastChatAt,

@@ -156,7 +156,7 @@ export function createSalesAccounts({ file, ownerFile, people }) {
 }
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
-  wecomLogin, secure = false }) {
+  wecomLogin, masterConfigured = false, secure = false }) {
   const json = (value, status = 200) => Response.json(value, { status, headers: noCache });
   return async request => {
     const url = new URL(request.url);
@@ -186,7 +186,9 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     if (session.role === 'sales' && person.id === 'manager') return json({ error: '销售账号身份无效' }, 403);
     const actor = session.role === 'owner' ? 'manager' : person.id;
     if (endpoint === 'customers' && request.method === 'GET') {
-      return json({ person: { ...person, role: session.role, feishuBound: true }, leads: leadsFor(actor) });
+      const capabilities = { viewTeam: session.role === 'owner', uploadDaily: session.role === 'sales' };
+      return json({ person: { ...person, role: session.role, feishuBound: true, capabilities },
+        leads: leadsFor(actor), customerMaster: { configured: masterConfigured } });
     }
     if (endpoint === 'daily') return daily(request, actor);
     if (endpoint === 'chat') return chatWorkspace(request, actor);

@@ -1,0 +1,15 @@
+export const queueLabels = { first: '待首响', following: '跟进中', reactivate: '待二次激活', closed: '已结束' };
+export const manualQueueStates = new Set(['following', 'reactivate', 'closed']);
+
+export function customerLifecycle(lead, firstOutgoingAt) {
+  const contacted = Boolean(firstOutgoingAt || lead.firstFollowAt) || Number(lead.followStat?.outgoingCount) > 0 ||
+    ['已首联', '已跟进'].includes(lead.stage) || Boolean(lead.events?.some(event => event.type === 'follow' && !event.revokedAt));
+  const override = manualQueueStates.has(lead.queueOverride) ? lead.queueOverride : null;
+  const queueStatus = override || (lead.stage === '已结束' ? 'closed' : contacted ? 'following' : 'first');
+  const isClosed = queueStatus === 'closed';
+  const rawPlan = { nextAt: lead.nextAt || '', nextStep: lead.nextStep || '' };
+  const activePlan = isClosed ? { nextAt: '', nextStep: '' } : rawPlan;
+  const stage = queueStatus === 'following' && contacted ? '已跟进'
+    : queueStatus === 'first' && !lead.owner ? lead.stage || '待分派' : queueLabels[queueStatus];
+  return { queueStatus, isClosed, stage, activePlan, rawPlan };
+}
