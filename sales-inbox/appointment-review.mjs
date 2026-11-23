@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { communicationSourcesByDate, createReviewData } from './communication-review.mjs';
+import { manualTime, readBusinessFact, saveBusinessFact } from './business-facts.mjs';
 
 const appointmentCue = /预约|约(?:一下|时间|个|在|谈)|电话|通话|诊断|面谈|语音|视频会议|演示|到访|见面/;
 const calendarCue = /今天|今早|今晚|明天|明早|明晚|后天|(?:周|星期|礼拜)[一二三四五六日天1-7]|\d{1,2}(?:日|号)|\d{1,2}[-/]\d{1,2}/;
@@ -39,15 +40,13 @@ function appointmentSources(days, date) {
 }
 
 export function appointmentStatus(lead, date, days, records) {
-  const sources = appointmentSources(days, date);
-  if (!sources) return null;
-  const version = createHash('sha256').update('appointment-v1').update(JSON.stringify([lead.owner?.id, sources])).digest('hex');
   const saved = records?.[keyFor(lead, date)];
+  const sources = appointmentSources(days, date) || [];
+  const facts = readBusinessFact(saved, lead, date, 'appointment', [...days.values()].flat());
+  if (!sources.length && !facts.confirmation && !facts.legacyIncomplete && !facts.factHistory.length) return null;
+  const version = createHash('sha256').update('appointment-v1').update(JSON.stringify([lead.owner?.id, sources])).digest('hex');
   const suggestion = saved?.suggestion?.version === version ? saved.suggestion : null;
-  const confirmation = saved?.confirmation?.version === version && saved.confirmation.by === lead.owner?.id
-    ? saved.confirmation : null;
-  return { version, sourceCount: sources.filter(item => item.targetDay).length, suggestion, confirmation,
-    stale: Boolean(saved?.confirmation && !confirmation) };
+  return { version, sourceCount: sources.filter(item => item.targetDay).length, suggestion, ...facts };
 }
 
 function validSchedule(value, dateFor) {
@@ -76,8 +75,9 @@ export function createAppointmentReviews({ file, generate, dateFor, readMessages
   function ensureCandidate(lead, date) {
     const days = communicationSourcesByDate(lead, dateFor, readMessages);
     const state = appointmentStatus(lead, date, days, load());
-    if (!state) throw new AppointmentReviewError(422, '当天没有可核对的预约记录');
-    return { state, sources: appointmentSources(days, date) };
+    const sources = appointmentSources(days, date);
+    if (!state || !sources?.length) throw new AppointmentReviewError(422, '当天没有可核对的预约记录');
+    return { state, sources };
   }
 
   async function run(lead, date, version, sources) {
@@ -122,17 +122,30 @@ export function createAppointmentReviews({ file, generate, dateFor, readMessages
       if (!running.has(key)) running.set(key, run(lead, date, state.version, sources).finally(() => running.delete(key)));
       await running.get(key);
     },
-    confirm(lead, date, actor, version) {
+    confirm(lead, date, actor, input) {
+      const body = typeof input === 'string' ? { version: input } : input;
       if (actor !== lead.owner?.id) throw new AppointmentReviewError(403, '由该客户的负责人确认预约');
+      const persist = (values, evidence = []) => saveBusinessFact({
+        file, key: keyFor(lead, date), load, store, kind: 'appointment', lead, date, actor, body, values, evidence,
+        ErrorType: AppointmentReviewError,
+      });
+      if (body.operation === 'revoke') return persist();
+      if (body.manual) {
+        const reason = trim(body.reason, 200);
+        const scheduledAt = trim(body.scheduledAt, 18);
+        const acceptedAt = manualTime(body.occurredAt, date, dateFor, AppointmentReviewError);
+        if (!reason || !validSchedule(scheduledAt, dateFor) ||
+            Date.parse(scheduledAt + ':00+08:00') < Date.parse(acceptedAt)) {
+          throw new AppointmentReviewError(400, '请填写客户同意的时间、具体预约时间与依据');
+        }
+        return persist({ reason, scheduledAt, acceptedAt, occurredAt: acceptedAt });
+      }
       const { state } = ensureCandidate(lead, date);
-      if (state.version !== version || state.suggestion?.status !== 'ready') {
+      if (state.version !== body.version || state.suggestion?.status !== 'ready') {
         throw new AppointmentReviewError(409, '请先核实客户同意的具体预约日期和时间');
       }
-      if (state.confirmation) return;
-      store(keyFor(lead, date), { confirmation: {
-        version, acceptedAt: state.suggestion.acceptedAt, scheduledAt: state.suggestion.scheduledAt,
-        by: actor, byName: lead.owner.name, at: new Date().toISOString(),
-      } });
+      return persist({ acceptedAt: state.suggestion.acceptedAt, occurredAt: state.suggestion.acceptedAt,
+        scheduledAt: state.suggestion.scheduledAt, reason: state.suggestion.reason }, state.suggestion.evidence);
     },
   };
 }

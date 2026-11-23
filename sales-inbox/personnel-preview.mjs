@@ -15,45 +15,65 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
   const entries = new Map(people.map(person => [person.id, {
     id: person.id, name: person.name, wechatAdded: 0, communicationPending: 0, communicationConfirmed: 0,
     appointmentPending: 0, appointmentConfirmed: 0,
-    diagnosisPending: 0, diagnosisConfirmed: 0,
+    diagnosisPending: 0, diagnosisConfirmed: 0, reviewNeeded: 0, unknownAddedDates: false,
   }]));
   const allDates = new Set();
   const seen = new Set();
   const reviews = [];
   const appointments = [];
   const diagnoses = [];
+  const storedDays = new Map();
+  for (const records of [reviewRecords, appointmentRecords, diagnosisRecords]) {
+    for (const [key, value] of Object.entries(records || {})) {
+      if (!value?.confirmation && !value?.businessEvents?.length) continue;
+      const day = key.slice(0, 10);
+      const id = key.slice(11);
+      if (key[10] !== '|' || dateFor(day + 'T12:00:00+08:00') !== day || day > today) continue;
+      if (!storedDays.has(id)) storedDays.set(id, new Set());
+      storedDays.get(id).add(day);
+    }
+  }
   for (const lead of leads) {
     const entry = entries.get(lead.owner?.id);
     if (!entry || seen.has(lead.id)) continue;
     seen.add(lead.id);
-    if (lead.wecom && lead.enteredAt) {
-      const addedAt = dateFor(lead.enteredAt);
+    if (lead.wecom) {
+      const addedAt = lead.enteredAt ? dateFor(lead.enteredAt) : '';
+      if (!addedAt) entry.unknownAddedDates = true;
       if (addedAt && addedAt <= today) allDates.add(addedAt);
       if (addedAt === date) entry.wechatAdded += 1;
     }
     const evidence = communicationSourcesByDate(lead, dateFor, readMessages);
     for (const day of evidence.keys()) if (day <= today) allDates.add(day);
-    const sources = evidence.get(date);
-    if (!sources) continue;
+    for (const day of storedDays.get(lead.id) || []) allDates.add(day);
+    const sources = evidence.get(date) || [];
     const status = communicationStatus(lead, date, sources, reviewRecords);
-    if (!status.confirmation) entry.communicationPending += 1;
-    else if (status.confirmation.decision === 'effective') entry.communicationConfirmed += 1;
-    if (reviewRecords) reviews.push({
+    const credited = confirmation => confirmation?.businessOwner || confirmation?.by
+      ? entries.get(confirmation.businessOwner || confirmation.by) : entry;
+    const communicationEntry = credited(status.confirmation);
+    if (!status.confirmation && (sources.length || status.legacyIncomplete)) entry.communicationPending += 1;
+    else if (communicationEntry && status.confirmation?.decision === 'effective') communicationEntry.communicationConfirmed += 1;
+    if (communicationEntry && (status.stale || status.legacyIncomplete)) communicationEntry.reviewNeeded += 1;
+    if (reviewRecords && (sources.length || status.factHistory.length || status.legacyIncomplete)) reviews.push({
       id: lead.id, name: lead.name, owner: lead.owner, sourceCount: sources.length, ...status,
     });
     if (appointmentRecords) {
       const appointment = appointmentStatus(lead, date, evidence, appointmentRecords);
       if (appointment) {
-        if (appointment.confirmation) entry.appointmentConfirmed += 1;
-        else if (appointment.suggestion?.status !== 'none') entry.appointmentPending += 1;
+        const target = credited(appointment.confirmation);
+        if (appointment.confirmation) { if (target) target.appointmentConfirmed += 1; }
+        else if (appointment.legacyIncomplete || (appointment.sourceCount && appointment.suggestion?.status !== 'none')) entry.appointmentPending += 1;
+        if (target && (appointment.stale || appointment.legacyIncomplete)) target.reviewNeeded += 1;
         appointments.push({ id: lead.id, name: lead.name, owner: lead.owner, ...appointment });
       }
     }
     if (diagnosisRecords) {
       const diagnosis = diagnosisStatus(lead, date, sources, diagnosisRecords);
       if (diagnosis) {
-        if (diagnosis.confirmation) entry.diagnosisConfirmed += 1;
-        else if (!['scheduled', 'none'].includes(diagnosis.suggestion?.status)) entry.diagnosisPending += 1;
+        const target = credited(diagnosis.confirmation);
+        if (diagnosis.confirmation) { if (target) target.diagnosisConfirmed += 1; }
+        else if (diagnosis.legacyIncomplete || (diagnosis.sourceCount && !['scheduled', 'none'].includes(diagnosis.suggestion?.status))) entry.diagnosisPending += 1;
+        if (target && (diagnosis.stale || diagnosis.legacyIncomplete)) target.reviewNeeded += 1;
         diagnoses.push({ id: lead.id, name: lead.name, owner: lead.owner, ...diagnosis });
       }
     }

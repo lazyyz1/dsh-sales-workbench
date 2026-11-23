@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { communicationSourcesByDate, createReviewData } from './communication-review.mjs';
+import { manualTime, readBusinessFact, saveBusinessFact } from './business-facts.mjs';
 
 const diagnosisCue = /诊断/;
 const resultCue = /卡点|发现|结论|确认|问题|原因|定位|建议|改进/;
@@ -26,13 +27,13 @@ export class DiagnosisReviewError extends Error {
 }
 
 export function diagnosisStatus(lead, date, sources, saved) {
-  if (!sources?.some(item => diagnosisCue.test(item.text))) return null;
-  const version = createHash('sha256').update('diagnosis-v1').update(JSON.stringify([lead.owner?.id, sources])).digest('hex');
+  sources ||= [];
   const entry = saved?.[keyFor(lead, date)];
+  const facts = readBusinessFact(entry, lead, date, 'diagnosis', sources);
+  if (!sources.some(item => diagnosisCue.test(item.text)) && !facts.confirmation && !facts.legacyIncomplete && !facts.factHistory.length) return null;
+  const version = createHash('sha256').update('diagnosis-v1').update(JSON.stringify([lead.owner?.id, sources])).digest('hex');
   const suggestion = entry?.suggestion?.version === version ? entry.suggestion : null;
-  const confirmation = entry?.confirmation?.version === version && entry.confirmation.by === lead.owner?.id
-    ? entry.confirmation : null;
-  return { version, sourceCount: sources.length, suggestion, confirmation, stale: Boolean(entry?.confirmation && !confirmation) };
+  return { version, sourceCount: sources.length, suggestion, ...facts };
 }
 
 export function createDiagnosisReviews({ file, generate, dateFor, readMessages }) {
@@ -42,7 +43,7 @@ export function createDiagnosisReviews({ file, generate, dateFor, readMessages }
   function evidenceFor(lead, date) {
     const sources = communicationSourcesByDate(lead, dateFor, readMessages).get(date);
     const state = diagnosisStatus(lead, date, sources, load());
-    if (!state) throw new DiagnosisReviewError(422, '当天没有可核对的诊断记录');
+    if (!state || !sources?.length) throw new DiagnosisReviewError(422, '当天没有可核对的诊断记录');
     return { sources, state };
   }
 
@@ -94,17 +95,25 @@ export function createDiagnosisReviews({ file, generate, dateFor, readMessages }
       if (!running.has(key)) running.set(key, run(lead, date, state.version, sources).finally(() => running.delete(key)));
       await running.get(key);
     },
-    confirm(lead, date, actor, version) {
+    confirm(lead, date, actor, input) {
+      const body = typeof input === 'string' ? { version: input } : input;
       if (actor !== lead.owner?.id) throw new DiagnosisReviewError(403, '由该客户的负责人确认诊断完成');
+      const persist = (values, evidence = []) => saveBusinessFact({
+        file, key: keyFor(lead, date), load, store, kind: 'diagnosis', lead, date, actor, body, values, evidence,
+        ErrorType: DiagnosisReviewError,
+      });
+      if (body.operation === 'revoke') return persist();
+      if (body.manual) {
+        const reason = text(body.reason, 200);
+        if (!reason) throw new DiagnosisReviewError(400, '请填写实际诊断的结果或依据');
+        return persist({ completedOn: date, occurredAt: manualTime(body.occurredAt,date,dateFor,DiagnosisReviewError), reason });
+      }
       const { state } = evidenceFor(lead, date);
-      if (state.version !== version || state.suggestion?.status !== 'completed') {
+      if (state.version !== body.version || state.suggestion?.status !== 'completed') {
         throw new DiagnosisReviewError(409, '请先核实实际完成日期和诊断结果');
       }
-      if (state.confirmation) return;
-      store(keyFor(lead, date), { confirmation: {
-        version, completedOn: state.suggestion.completedOn,
-        by: actor, byName: lead.owner.name, at: new Date().toISOString(),
-      } });
+      return persist({ completedOn: state.suggestion.completedOn, occurredAt: state.suggestion.evidence[0]?.at,
+        reason: state.suggestion.reason }, state.suggestion.evidence);
     },
   };
 }

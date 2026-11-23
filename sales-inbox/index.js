@@ -82,7 +82,7 @@ const feishuCliScript = () => process.env.DSH_SALES_LARK_CLI_JS ||
 
 async function callFeishuCli(args, errorMessage) {
   const cli = feishuCliScript();
-  if (!existsSync(cli)) throw new Error('本机未找到飞书命令行工具。');
+  if (!existsSync(cli)) throw Object.assign(new RequestError(503, '本机未找到飞书命令行工具。'), { definitelyNotSent: true });
   try {
     const { stdout } = await execFileAsync(process.execPath, [
       cli, ...args,
@@ -90,8 +90,8 @@ async function callFeishuCli(args, errorMessage) {
     const { ok, data } = JSON.parse(stdout);
     if (!ok || !data) throw new Error('Invalid Feishu response');
     return data;
-  } catch {
-    throw new RequestError(502, errorMessage);
+  } catch (error) {
+    throw Object.assign(new RequestError(502, errorMessage), { definitelyNotSent: ['ENOENT', 'EACCES'].includes(error.code) });
   }
 }
 

@@ -1,8 +1,6 @@
-import { setTimeout as delay } from 'node:timers/promises';
-import { createHash } from 'node:crypto';
-import { createReviewData } from './communication-review.mjs';
 import { redactConversationText } from './sales-grading.mjs';
 import { customerLifecycle } from './customer-lifecycle.mjs';
+import { createVersionedUpload } from './versioned-upload.mjs';
 
 const grades = ['S', 'A', 'B', 'C'];
 const columns = [
@@ -69,20 +67,17 @@ function contentFields(current) {
     '计划日期': day ? day + 'T00:00:00+08:00' : null,
   };
 }
-const contentVersion = fields => createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 
 export function createCustomerMaster({ file, table, url, callFeishu, loadLead, loadPortrait, loadSuggestion, dateFor, readMessages,
   configured = Boolean(table && url) }) {
-  const { load, store } = createReviewData(file);
-  const running = new Set();
+  const transfer = createVersionedUpload({ file, target: ['customer-master',table,url], url, ErrorType: CustomerMasterError,
+    lookup, matches: sameFields,
+    send: (id, fields) => callFeishu('+record-upsert', [...(id ? ['--record-id', id] : []), '--json', JSON.stringify(fields)], table),
+  });
 
   function view(lead) {
     const current = snapshot(lead, loadPortrait(lead), loadSuggestion(lead), readMessages);
-    const state = load()[lead.id];
-    const receipt = state?.receipt ?? null;
-    const syncState = !configured ? 'unconfigured' : state?.pendingCreate || (receipt && (!receipt.version || receipt.target !== url))
-      ? 'needs-review' : !receipt ? 'not-uploaded'
-        : receipt.version === contentVersion(contentFields(current)) ? 'synced' : 'updated';
+    const { receipt, syncState } = configured ? transfer.state(lead.id, contentFields(current)) : { receipt: null, syncState: 'unconfigured' };
     return { ...current, url: configured ? url : null, configured, receipt, syncState };
   }
 
@@ -104,11 +99,11 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
     if (fields['客户 ID'] !== id || !/^rec[A-Za-z0-9_]+$/.test(recordId)) {
       throw new CustomerMasterError(409, '飞书返回的客户 ID 与所选客户不一致');
     }
-    return { recordId, fields };
+    return { id: recordId, fields };
   }
 
   function sameFields(row, fields) {
-    return columns.every(column => {
+    return Object.keys(fields).every(column => {
       const remote = row.fields[column];
       const local = fields[column];
       if (column === '正式评级') return (remote?.[0] ?? null) === (local?.[0] ?? null);
@@ -120,42 +115,11 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
 
   async function upload(id) {
     if (!configured) throw new CustomerMasterError(503, '飞书客户主表尚未配置');
-    if (running.has(id)) throw new CustomerMasterError(409, '这个客户正在上传，请稍候');
-    running.add(id);
-    try {
-      const match = await lookup(id);
-      const state = load()[id];
-      if (!match && state?.pendingCreate) {
-        throw new CustomerMasterError(409, '上次新建尚未在飞书查到，请核对客户主表后处理，避免重复建行');
-      }
-      // Read from the saved card after the lookup so a just-saved follow-up is included.
-      const lead = loadLead(id);
-      if (!isMasterCustomer(lead)) throw new CustomerMasterError(404, '找不到这张客户卡');
-      const current = snapshot(lead, loadPortrait(lead), loadSuggestion(lead), readMessages);
-      const at = new Date().toISOString();
-      const content = contentFields(current);
-      const fields = { ...content, '最后同步时间': at };
-      if (!match) store(id, { pendingCreate: at });
-      await callFeishu('+record-upsert', [
-        ...(match ? ['--record-id', match.recordId] : []), '--json', JSON.stringify(fields),
-      ], table);
-
-      for (const pause of [0, 350, 900]) {
-        if (pause) await delay(pause);
-        const verified = await lookup(id);
-        if (verified && (!match || match.recordId === verified.recordId) && sameFields(verified, fields)) {
-          const recordUrl = new URL(url);
-          recordUrl.searchParams.set('record', verified.recordId);
-          const receipt = { recordId: verified.recordId, url: recordUrl.href, at, created: !match,
-            version: contentVersion(content), target: url };
-          store(id, { receipt, pendingCreate: null });
-          return view(loadLead(id) || lead);
-        }
-      }
-      throw new CustomerMasterError(502, '飞书暂未读回预期结果，请稍后核对客户主表');
-    } finally {
-      running.delete(id);
-    }
+    const lead = loadLead(id);
+    if (!isMasterCustomer(lead)) throw new CustomerMasterError(404, '找不到这张客户卡');
+    const content = contentFields(snapshot(lead, loadPortrait(lead), loadSuggestion(lead), readMessages));
+    await transfer.upload(id, content, { stamp: fields => ({ ...fields, '最后同步时间': new Date().toISOString() }) });
+    return view(loadLead(id) || lead);
   }
 
   return { view, upload };

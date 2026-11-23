@@ -424,7 +424,22 @@ const bundle = {
 
     const conversationLabels = { effective: '有具体业务交流', insufficient: '提到业务，交流待证实', none: '未见具体业务交流' };
 
-    function CommunicationReview({ item, date, role, onUpdate }) {
+    function BusinessFactNote({ item, onEdit, onRevoke }) {
+      const fact = item.confirmation;
+      if (!fact && !item.legacyIncomplete && !item.factHistory?.length) return null;
+      return h('div', { className: 'sales-actions' },
+        item.needsReview && caption(item.needsReview, { role: 'status' }),
+        item.legacyIncomplete && caption('旧记录的时间或结果不完整，原记录已保留。'),
+        item.factHistory?.length > 0 && h('details', null, h('summary', null, '确认历史与依据'),
+          ...item.factHistory.map((row, index) => h('div', { key: row.eventId + ':' + index },
+            caption([row.byName, row.at && when(row.at), row.confirmed ? '已确认' : '已撤销', row.reason || row.revokeReason]
+              .filter(Boolean).join(' · ')),
+            row.evidence?.length > 0 && evidenceList(row.evidence, '当时依据')))),
+        item.canConfirm && fact && button('修订记录', { onClick: () => onEdit(item) }),
+        item.canConfirm && fact && button('撤销确认', { onClick: () => onRevoke(item) }));
+    }
+
+    function CommunicationReview({ item, date, role, onUpdate, onEdit, onRevoke }) {
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
       const [reason, setReason] = useState(item.confirmation?.reason || '');
@@ -463,12 +478,13 @@ const bundle = {
           h('div', { className: 'sales-actions' },
             button('确认有效', { disabled: busy, onClick: () => void run('communication-confirm', 'effective') }),
             button('确认无有效沟通', { disabled: busy, onClick: () => void run('communication-confirm', 'none') }))),
-        draft && !item.confirmation && !item.canConfirm && caption('由负责人确认后计入日报。'));
+        draft && !item.confirmation && !item.canConfirm && caption('由负责人确认后计入日报。'),
+        h(BusinessFactNote, { item, onEdit, onRevoke }));
     }
 
     const appointmentLabels = { ready: '客户已同意具体时间', pending: '预约待确认', none: '未见预约' };
 
-    function AppointmentReview({ item, date, role, onUpdate }) {
+    function AppointmentReview({ item, date, role, onUpdate, onEdit, onRevoke }) {
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
       const draft = item.suggestion;
@@ -503,12 +519,14 @@ const bundle = {
         confirmed && caption(confirmed.byName + ' · ' + when(confirmed.at) + ' 确认'),
         draft?.status === 'ready' && !confirmed && (item.canConfirm
           ? h('div', null, button('确认预约', { disabled: busy, onClick: () => void run('appointment-confirm') }))
-          : caption('由负责人核对后确认。')));
+          : caption('由负责人核对后确认。')),
+        confirmed && caption('预约时间 · ' + when(confirmed.scheduledAt + ':00+08:00')),
+        h(BusinessFactNote, { item, onEdit, onRevoke }));
     }
 
     const diagnosisLabels = { completed: '有诊断完成记录', scheduled: '仅预约或准备', unclear: '诊断完成待核实', none: '未见诊断记录' };
 
-    function DiagnosisReview({ item, date, role, onUpdate }) {
+    function DiagnosisReview({ item, date, role, onUpdate, onEdit, onRevoke }) {
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
       const draft = item.suggestion;
@@ -542,7 +560,8 @@ const bundle = {
         confirmed && caption(confirmed.byName + ' · ' + when(confirmed.at) + ' 确认'),
         draft?.status === 'completed' && !confirmed && (item.canConfirm
           ? h('div', null, button('确认完成诊断', { disabled: busy, onClick: () => void run('diagnosis-confirm') }))
-          : caption('由负责人核对后确认。')));
+          : caption('由负责人核对后确认。')),
+        h(BusinessFactNote, { item, onEdit, onRevoke }));
     }
 
     const reviewedMetrics = {
@@ -585,7 +604,7 @@ const bundle = {
       }
       const receipt = customer?.receipt;
       const syncLabel = { unconfigured: '飞书客户主表尚未配置', 'not-uploaded': '尚未上传',
-        synced: '已上传', updated: '有更新待上传', 'needs-review': '待核对上次同步' }[customer?.syncState];
+        synced: '已上传', updated: '有更新待上传', 'needs-review': '待核对上次同步', retryable: '上次未发送，可重试' }[customer?.syncState];
       return h('section', { className: 'sales-daily', 'aria-label': '飞书客户主表' },
         h('div', { className: 'sales-sync-head' },
           h('h2', null, '飞书客户主表'),
@@ -631,6 +650,9 @@ const bundle = {
       const [date, setDate] = useState(() => singaporeInput().slice(0, 10));
       const [uploading, setUploading] = useState(false);
       const [uploadFeedback, setUploadFeedback] = useState(null);
+      const [editor, setEditor] = useState(null);
+      const [factBusy, setFactBusy] = useState(false);
+      const [factError, setFactError] = useState('');
       const showMaster = masterOpen && masterCustomers;
       useEffect(() => {
         if (showMaster) return;
@@ -655,6 +677,23 @@ const bundle = {
           setUploading(false);
         }
       }
+      async function editFact(kind, item, fields) {
+        setFactBusy(true);
+        setFactError('');
+        try {
+          await dailyRequest(role, { id: item.id, date, action: kind + '-confirm', eventId: item.confirmation?.eventId, ...fields });
+          setEditor(null);
+          setRevision(value => value + 1);
+        } catch (error) {
+          setFactError(error.message);
+        } finally { setFactBusy(false); }
+      }
+      const factActions = kind => ({
+        onEdit: item => setEditor({ kind, item }),
+        onRevoke: item => {
+          if (window.confirm('撤销后将更新该日期的日报，历史记录会保留。')) void editFact(kind, item, { operation: 'revoke' });
+        },
+      });
       if (showMaster) {
         return h(CustomerMaster, { role, customers: masterCustomers, initialId: selectedId, onCustomer, configured: masterConfigured,
           onBack: () => { window.location.hash = '#sales-daily'; } });
@@ -687,20 +726,53 @@ const bundle = {
         h('div', { className: 'sales-list-head' },
           h('div', { className: 'sales-actions' },
             h('label', null, '统计日期 ', h('input', { type: 'date', value: date, max: report.today, disabled: uploading, onChange: event => {
-              if (event.target.value) { setUploadFeedback(null); setDate(event.target.value); }
+              if (event.target.value) { setUploadFeedback(null); setEditor(null); setDate(event.target.value); }
             } })),
-            date !== report.today && button('回到今天', { disabled: uploading, onClick: () => { setUploadFeedback(null); setDate(report.today); } })),
+            date !== report.today && button('回到今天', { disabled: uploading, onClick: () => { setUploadFeedback(null); setEditor(null); setDate(report.today); } })),
           h('div', { className: 'sales-actions' },
             button('刷新日报', { onClick: () => setRevision(value => value + 1) }),
             canUploadDaily && button(uploading ? '正在上传…' : '上传这天日报', {
               className: 'sales-button sales-primary', disabled: uploading, onClick: () => void uploadDaily(),
             }))),
         uploadFeedback && caption(uploadFeedback.text, { role: uploadFeedback.error ? 'alert' : 'status' }),
+        factError && caption(factError, { role: 'alert' }),
+        report.manualTargets?.length > 0 && !editor && button('人工登记业务事实', {
+          onClick: () => setEditor({ kind: 'communication', item: report.manualTargets[0] }),
+        }),
+        editor && h('form', { className: 'sales-form', onSubmit(event) {
+          event.preventDefault();
+          const fields = Object.fromEntries(new FormData(event.currentTarget));
+          void editFact(editor.kind, editor.item, { ...fields, manual: true });
+        } },
+          h('div', { className: 'sales-actions' },
+            h('label', null, '客户 ', h('select', { value: editor.item.id, disabled: Boolean(editor.item.confirmation),
+              onChange: event => setEditor({ ...editor, item: report.manualTargets.find(row => row.id === event.target.value) }) },
+              ...report.manualTargets.map(row => h('option', { key: row.id, value: row.id }, row.name)))),
+            h('label', null, '事项 ', h('select', { value: editor.kind, disabled: Boolean(editor.item.confirmation),
+              onChange: event => setEditor({ ...editor, kind: event.target.value }) },
+              h('option', { value: 'communication' }, '有效沟通'), h('option', { value: 'appointment' }, '预约'),
+              h('option', { value: 'diagnosis' }, '完成诊断')))),
+          h('label', null, editor.kind === 'appointment' ? '客户同意时间（新加坡时间）' : '实际发生时间（新加坡时间）',
+            h('input', { type: 'datetime-local', name: 'occurredAt', required: true,
+              defaultValue: editor.item.confirmation?.occurredAt
+                ? new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Singapore', dateStyle: 'short', timeStyle: 'short' })
+                  .format(new Date(editor.item.confirmation.occurredAt)).replace(' ', 'T')
+                : '' })),
+          editor.kind === 'appointment' && h('label', null, '约定时间 ',
+            h('input', { type: 'datetime-local', name: 'scheduledAt', required: true,
+              defaultValue: editor.item.confirmation?.scheduledAt || '' })),
+          editor.kind === 'communication' && h('select', { name: 'decision', 'aria-label': '确认结果',
+            defaultValue: editor.item.confirmation?.decision || 'effective' },
+            h('option', { value: 'effective' }, '有效'), h('option', { value: 'none' }, '无有效沟通')),
+          h('label', null, '事实和依据', h('textarea', { name: 'reason', required: true, maxLength: 200,
+            defaultValue: editor.item.confirmation?.reason || '' })),
+          h('div', { className: 'sales-actions' }, button('保存事实', { type: 'submit', disabled: factBusy }),
+            button('取消登记', { onClick: () => setEditor(null) }))),
         report.availableDates.length > 0 && h('div', { className: 'sales-actions sales-personnel-dates', 'aria-label': '有记录的日期' },
           h('span', { className: 'sales-muted' }, '有记录的日期'),
           ...report.availableDates.slice(0, 6).map(day => button(day, {
             key: day, className: 'sales-button sales-personnel-date', 'aria-pressed': day === date,
-            disabled: uploading, onClick: () => { setUploadFeedback(null); setDate(day); },
+            disabled: uploading, onClick: () => { setUploadFeedback(null); setEditor(null); setDate(day); },
           }))),
         h('div', { className: 'sales-daily-kpis' },
           tile('成功加微', report.totals.wechatAdded),
@@ -719,9 +791,9 @@ const bundle = {
             return h('tr', { key: row.id },
               h('th', { scope: 'row' }, row.name), ...cells(row, true),
               h('td', null, activity?.followEvents ?? 0), h('td', null, activity?.phoneCustomers ?? 0),
-              showReceipts && h('td', null, receipt
-                ? h('a', { href: receipt.url, target: '_blank', rel: 'noreferrer' }, '已上传 · ' + when(receipt.at))
-                : '待上传'));
+              showReceipts && h('td', null, ({ synced: '已核验', updated: '有更新待上传', 'needs-review': '待核对',
+                retryable: '上次未发送', 'not-uploaded': '待上传' })[activity?.syncState] || '待上传',
+                receipt && h('a', { href: receipt.url, target: '_blank', rel: 'noreferrer' }, ' · 上次回执')));
           })),
           h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, '合计'), ...cells(report.totals, false),
             h('td', null, activity.reduce((sum, item) => sum + item.followEvents, 0)),
@@ -731,17 +803,17 @@ const bundle = {
         report.reviews.length > 0 && h('section', { 'aria-label': '沟通核对' },
           h('h2', null, '沟通核对'),
           ...report.reviews.map(item => h(CommunicationReview, {
-            key: item.id, item, date, role, onUpdate: () => setRevision(value => value + 1),
+            key: item.id, item, date, role, ...factActions('communication'), onUpdate: () => setRevision(value => value + 1),
           }))),
         report.appointments.length > 0 && h('section', { 'aria-label': '预约核对' },
           h('h2', null, '预约核对'),
           ...report.appointments.map(item => h(AppointmentReview, {
-            key: item.id, item, date, role, onUpdate: () => setRevision(value => value + 1),
+            key: item.id, item, date, role, ...factActions('appointment'), onUpdate: () => setRevision(value => value + 1),
           }))),
         report.diagnoses.length > 0 && h('section', { 'aria-label': '诊断完成核对' },
           h('h2', null, '诊断完成核对'),
           ...report.diagnoses.map(item => h(DiagnosisReview, {
-            key: item.id, item, date, role, onUpdate: () => setRevision(value => value + 1),
+            key: item.id, item, date, role, ...factActions('diagnosis'), onUpdate: () => setRevision(value => value + 1),
           }))),
         h('details', { className: 'sales-personnel-sources' }, h('summary', null, '查看统计口径和缺少的数据'),
           h('dl', null, ...report.metrics.map(metric => h(Fragment, { key: metric.id },

@@ -277,10 +277,13 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
             preview[key] = preview[key].map(item => ({ ...item, canConfirm: mayEditCustomer(item, actor) }));
           }
           const activity = makeDailyReport(scopedLeads, scopedPeople, date + 'T12:00:00+08:00').rows
-            .map(row => ({ ...row, receipt: dailyUpload?.receipt(row.id, date) ?? null }));
+            .map((row, index) => ({ ...row, ...(dailyUpload?.status?.(scopedPeople[index], date, {
+              metrics: preview.rows[index], activity: row,
+            }) || { receipt: dailyUpload?.receipt?.(row.id, date) ?? null }) }));
           const receipt = actor !== 'manager' ? activity[0]?.receipt : null;
           const pending = date === today ? makeDailyReport(scopedLeads, scopedPeople, at).pending : [];
-          return Response.json({ ...preview, pending, activity, receipt, at }, { headers: noCache });
+          const manualTargets = actor === 'manager' ? [] : scopedLeads.map(lead => ({ id: lead.id, name: lead.name }));
+          return Response.json({ ...preview, pending, activity, receipt, manualTargets, at }, { headers: noCache });
         }
         if (url.searchParams.get('view') === 'grade-suggestion') {
           if (!gradeSuggestions) throw new DailyError(404, '此工作台暂未开启 AI 初评');
@@ -342,7 +345,7 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
           await diagnosisReviews.suggest(lead, date);
           checkLead(loadLeads().find(item => item.id === lead.id), actor);
         } else {
-          diagnosisReviews.confirm(lead, date, actor, body.version);
+          diagnosisReviews.confirm(lead, date, actor, body);
         }
         return Response.json({ ok: true }, { headers: noCache });
       }
@@ -354,7 +357,7 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
           await appointmentReviews.suggest(lead, date);
           checkLead(loadLeads().find(item => item.id === lead.id), actor);
         } else {
-          appointmentReviews.confirm(lead, date, actor, body.version);
+          appointmentReviews.confirm(lead, date, actor, body);
         }
         return Response.json({ ok: true }, { headers: noCache });
       }
