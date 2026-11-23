@@ -191,6 +191,92 @@ const bundle = {
       .sales-native .sales-button:disabled { opacity: .5; cursor: default; }
       .sales-native .sales-primary { background: var(--accent); color: var(--dsw-alias-label-primary-inverted, #fdfefe); border-color: transparent; font-weight: 600; }
       .sales-native .sales-primary:hover { background: var(--accent); filter: brightness(.92); }
+      .sales-native .wecom-setup {
+        --setup-ink: #0f1115;
+        --setup-muted: #61666b;
+        --setup-line: #e1e5ee;
+        --setup-background: #f5f6f7;
+        --setup-blue: #3370ff;
+        --setup-blue-ink: #245ad5;
+        --setup-blue-soft: #eef4ff;
+        padding: clamp(20px, 4cqi, 48px) clamp(14px, 4cqi, 46px);
+        color: var(--setup-ink); background: var(--setup-background);
+      }
+      .wecom-setup__card {
+        display: grid; grid-template-columns: clamp(166px, 24%, 224px) minmax(0, 1fr);
+        width: min(100%, 960px); min-height: 512px; margin: 0 auto;
+        border: 1px solid var(--setup-line); border-radius: 20px; overflow: hidden;
+        background: #fff; box-shadow: 0 8px 32px rgb(15 17 21 / 4%);
+      }
+      .wecom-setup__rail {
+        display: flex; flex-direction: column; gap: 26px;
+        padding: 27px 16px 20px; border-right: 1px solid var(--setup-line); background: #fafbfc;
+      }
+      .wecom-setup__brand { display: grid; gap: 3px; padding: 0 10px; }
+      .wecom-setup__brand strong { font-size: 15px; line-height: 1.4; font-weight: 650; }
+      .wecom-setup__brand span, .wecom-setup__rail-note { font-size: 12px; color: var(--setup-muted); }
+      .wecom-setup__steps { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
+      .wecom-setup__step { display: flex; gap: 9px; align-items: center; min-height: 42px; padding: 8px 10px; border-radius: 9px; color: var(--setup-muted); }
+      .wecom-setup__step b { font-weight: 600; }
+      .wecom-setup__step[aria-current=step] { background: var(--setup-blue-soft); color: var(--setup-blue-ink); }
+      .wecom-setup__step[data-done=true] { color: var(--setup-ink); }
+      .wecom-setup__indicator {
+        display: grid; place-items: center; width: 22px; height: 22px; flex: 0 0 22px;
+        border: 1px solid var(--setup-line); border-radius: 50%; background: #fff;
+        font-size: 11px; line-height: 1; font-variant-numeric: tabular-nums;
+      }
+      .wecom-setup__step[aria-current=step] .wecom-setup__indicator { border-color: var(--setup-blue-ink); color: #fff; background: var(--setup-blue-ink); }
+      .wecom-setup__step[data-done=true] .wecom-setup__indicator { border-color: #dce7ff; color: var(--setup-blue-ink); background: var(--setup-blue-soft); }
+      .wecom-setup__rail .wecom-setup__rail-note { margin-top: auto; padding: 14px 10px 0; border-top: 1px solid var(--setup-line); line-height: 1.6; }
+      .wecom-setup__main { display: flex; flex-direction: column; min-width: 0; padding: clamp(20px, 4cqi, 38px); }
+      .sales-native .wecom-setup__main h2 { font-size: clamp(22px, 3cqi, 25px); font-weight: 600; line-height: 1.3; }
+      .sales-native .wecom-setup__lead { margin-top: 9px; font-size: 14px; color: var(--setup-muted); line-height: 1.65; }
+      .wecom-setup__body { display: grid; gap: 14px; margin-top: 24px; min-width: 0; }
+      .wecom-setup__notice, .wecom-setup__account, .wecom-setup__receipt, .wecom-setup__review {
+        padding: 15px 16px; border: 1px solid var(--setup-line); border-radius: 10px; min-width: 0;
+      }
+      .wecom-setup__notice { color: var(--setup-muted); background: #f7f8fa; line-height: 1.55; overflow-wrap: anywhere; }
+      .wecom-setup__notice[data-error=true] { color: #933023; border-color: #efcfca; background: #fff7f5; }
+      .wecom-setup__account { display: grid; gap: 8px; overflow-wrap: anywhere; }
+      .wecom-setup__account strong { font-size: 17px; font-weight: 650; }
+      .wecom-setup__account small, .wecom-setup__hint { color: var(--setup-muted); font-size: 13px; line-height: 1.55; }
+      .wecom-setup__select { display: grid; gap: 7px; font-weight: 600; }
+      .wecom-setup__select select { width: 100%; min-height: 42px; }
+      .wecom-setup__receipt { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
+      .wecom-setup__metric { display: grid; gap: 4px; align-content: start; }
+      .wecom-setup__metric dt { color: var(--setup-muted); font-size: 12px; }
+      .wecom-setup__metric dd { margin: 0; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+      .wecom-setup__review { display: grid; gap: 9px; }
+      .wecom-setup__review-list { display: grid; gap: 8px; max-height: 180px; overflow: auto; }
+      .wecom-setup__review-list label { display: flex; gap: 8px; align-items: center; line-height: 1.5; overflow-wrap: anywhere; }
+      .wecom-setup__review-list input { accent-color: var(--setup-blue); }
+      .wecom-setup__footer {
+        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
+        margin-top: auto; padding-top: 28px; gap: 12px;
+      }
+      .sales-native .wecom-setup__primary {
+        min-height: 48px; padding: 0 17px; border: 1px solid transparent; border-radius: 10px;
+        background: var(--setup-ink); color: #fff; font-size: 14px; font-weight: 600; cursor: pointer;
+      }
+      .sales-native .wecom-setup__primary:hover:not(:disabled) { background: #43454a; }
+      .wecom-setup__primary:disabled { opacity: .48; cursor: default; }
+      .sales-native .wecom-setup__link {
+        border: 0; border-radius: 6px; padding: 8px 5px; background: transparent;
+        color: var(--setup-muted); text-align: left; cursor: pointer;
+      }
+      .sales-native .wecom-setup__link:hover { color: var(--setup-blue-ink); }
+      @container (max-width: 590px) {
+        .wecom-setup__card { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+        .wecom-setup__rail { padding: 14px; gap: 10px; border-right: 0; border-bottom: 1px solid var(--setup-line); }
+        .wecom-setup__brand { display: flex; align-items: baseline; gap: 7px; padding: 0 4px; }
+        .wecom-setup__rail-note { display: none; }
+        .wecom-setup__steps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; }
+        .wecom-setup__step { padding: 6px 4px; gap: 4px; min-width: 0; font-size: 12px; }
+        .wecom-setup__indicator { width: 18px; height: 18px; flex-basis: 18px; font-size: 10px; }
+        .wecom-setup__receipt { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .wecom-setup__footer { justify-content: flex-start; }
+        .sales-native .wecom-setup__primary { width: 100%; }
+      }
       .sales-native .sales-form { display: grid; gap: 8px; }
       .sales-native .sales-form label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
       .sales-native .sales-form textarea { resize: vertical; min-height: 62px; width: 100%; color: var(--ink); }
@@ -1167,52 +1253,107 @@ const bundle = {
       const unknown = candidate?.unknown ?? [];
       const sourcePending = sources.length > 0 && !receipt;
       const key = candidate?.key;
-      return h('section', { className: 'sales-daily', 'aria-label': '连接本机企业微信' },
-        h('h2', null, '连接本机企业微信'),
-        caption('读取这台电脑上的工作账号，确认后同步客户和聊天。'),
-        error && caption(error, { role: 'alert' }),
-        state?.active && !sourcePending && caption('已关联 · ' + state.active.label),
-        action && caption(state?.stage || (['read', 'select-directory', 'sync'].includes(action)
-          ? '正在读取本机记录…' : '正在准备同步…'), { role: 'status' }),
-        sourcePending && sources.length > 1 && h('label', null, '选择本机来源 ',
-          h('select', { value: source, onChange: event => setSource(event.target.value) },
-            h('option', { value: '' }, '请选择'), ...sources.map(item => h('option', { value: item.key, key: item.key }, item.label)))),
-        sourcePending && candidate && h('div', null,
-          h('h3', null, '本机识别 · ' + candidate.label),
-          candidate.organization && caption(candidate.organization),
-          candidate.lastAt && caption('最近记录 ' + when(candidate.lastAt)),
-          caption(candidate.customers + ' 位可识别客户，' + unknown.length + ' 段待识别会话。'),
-          caption('确认后，所选工作账号的客户资料和单聊文字将同步到公司工作台。')),
-        receipt && h('div', { role: 'status' },
-          caption('新增客户 ' + receipt.newCustomers + '，更新客户 ' + receipt.updatedCustomers +
-            '，新增消息 ' + receipt.newMessages + '，已存在 ' + receipt.existingMessages + '。'),
-          caption('待识别 ' + unknown.length + '，失败 ' + receipt.failures.length + '。'),
-          receipt.paused && caption('同步已暂停，已导入的数据已保存。'),
-          receipt.matchNeedsReview > 0 && caption('有同名历史客户需核对，系统已保留各自的客户卡。'),
-          ...receipt.failures.slice(0, 3).map((item, index) => caption((item.customer || '该会话') + ' · ' + item.message, { key: index }))),
-        review && h('div', null,
-          caption('仅勾选你确认是外部客户的会话。'),
-          ...unknown.map(item => h('label', { key: item.conversation, style: { display: 'block' } },
-            h('input', { type: 'checkbox', checked: selected.includes(item.conversation),
-              onChange: event => setSelected(current => event.target.checked ? [...current, item.conversation]
-                : current.filter(id => id !== item.conversation)) }), ' ' + (item.name || '未命名会话')))),
-        h('div', { className: 'sales-actions' },
-          sourcePending && button('确认并开始同步', { disabled: Boolean(action) || !key,
-            className: 'sales-button sales-primary', onClick: () => void run('confirm', { source: key }) }),
-          !sourcePending && state?.active && !state.resumable && button('同步最新记录', { disabled: Boolean(action),
-            className: 'sales-button sales-primary', onClick: () => void run('sync') }),
-          !state?.active && !sourcePending && button('读取本机企微', { disabled: Boolean(action),
-            className: 'sales-button sales-primary', onClick: () => void run('read') }),
-          !action && sourcePending && button('重新读取', { onClick: () => void run('read') }),
-          !action && (state?.active || error || sourcePending) && button(state?.active ? '更换账号' : '选择本机来源', {
-            onClick: () => void run('select-directory'),
-          }),
-          !action && state?.resumable && button('重试失败部分', { onClick: () => void run('resume') }),
-          !action && receipt && unknown.length > 0 && !review && button('批量核对待识别会话', { onClick: () => setReview(true) }),
-          !action && review && button('同步已确认的客户', { disabled: !selected.length,
-            onClick: () => void run('recognize', { conversations: selected }) }),
-          action && button('停止后续同步', { onClick: () => void run('cancel') }),
-          !action && button('进入我的客户', { onClick: onClose })));
+      const reading = Boolean(action) && ['read', 'select-directory', 'sync'].includes(action) &&
+        (!state?.stage || state.stage === '正在读取本机记录');
+      const step = reading ? 0 : action ? 2 : sourcePending ? 1 : state?.active || receipt ? 2 : 0;
+      const steps = ['读取本机企微', '确认工作账号', '同步客户和聊天'];
+      const hint = (value, props = {}) => h('p', { className: 'wecom-setup__hint', ...props }, value);
+      const quiet = (value, onClick) => button(value, { className: 'wecom-setup__link', onClick });
+      let title = '连接本机企业微信';
+      let detail = '打开电脑上的企业微信，登录工作账号后，点击下方按钮读取。';
+      let primary = ['读取本机企微', () => void run('read'), !state && !error];
+      if (step === 1) {
+        title = '确认工作账号';
+        detail = '核对本机识别的账号。确认后，客户资料和单聊文字会同步到公司工作台。';
+        primary = ['确认并开始同步', () => void run('confirm', { source: key }), !key];
+      } else if (step === 2) {
+        title = '企业微信已连接';
+        detail = '可以同步最新聊天，或进入我的客户继续跟进。';
+        primary = ['同步最新记录', () => void run('sync')];
+        if (receipt && !state?.resumable) {
+          title = '同步完成';
+          detail = '本次同步结果如下，可到客户卡查看聊天。';
+          primary = ['进入我的客户', onClose];
+        }
+        if (state?.resumable) {
+          title = '同步待继续';
+          detail = '已同步的数据会保留，重试将继续发送未完成的内容。';
+          primary = ['重试未完成部分', () => void run('resume')];
+        }
+        if (review) {
+          title = '核对待识别会话';
+          detail = '勾选你确认属于外部客户的单聊。';
+          primary = ['同步已确认的客户', () => void run('recognize', { conversations: selected }), !selected.length];
+        }
+      }
+      if (action) {
+        title = reading ? '正在读取本机企微' : '正在同步客户和聊天';
+        detail = reading ? '读取完成后，请核对识别出的工作账号。' : '同步进度以公司工作台的回执为准。';
+      }
+      const metrics = receipt ? [
+        ['新增客户', receipt.newCustomers], ['更新客户', receipt.updatedCustomers],
+        ['新增消息', receipt.newMessages], ['已存在消息', receipt.existingMessages],
+      ] : [];
+      return h('section', { className: 'wecom-setup', 'aria-labelledby': 'wecom-setup-title' },
+        h('div', { className: 'wecom-setup__card' },
+          h('aside', { className: 'wecom-setup__rail' },
+            h('div', { className: 'wecom-setup__brand' }, h('strong', null, '销售工作台'), h('span', null, '企微接入')),
+            h('ol', { className: 'wecom-setup__steps', 'aria-label': '接入步骤' },
+              ...steps.map((label, index) => h('li', { key: label, className: 'wecom-setup__step',
+                'aria-current': step === index ? 'step' : undefined, 'data-done': index < step },
+              h('span', { className: 'wecom-setup__indicator', 'aria-hidden': true }, index < step ? '✓' : index + 1),
+              h('b', null, label)))),
+            h('p', { className: 'wecom-setup__rail-note' }, '确认账号后才会向公司工作台同步。')),
+          h('div', { className: 'wecom-setup__main' },
+            h('h2', { id: 'wecom-setup-title' }, title),
+            h('p', { className: 'wecom-setup__lead' }, detail),
+            h('div', { className: 'wecom-setup__body' },
+              error && h('p', { className: 'wecom-setup__notice', role: 'alert', 'data-error': true }, error),
+              !error && !action && !state && h('p', { className: 'wecom-setup__notice', role: 'status' }, '正在检查接入状态…'),
+              action && h('p', { className: 'wecom-setup__notice', role: 'status' },
+                state?.stage || (reading ? '正在读取本机记录…' : '正在准备同步…')),
+              !action && sourcePending && sources.length > 1 &&
+                h('label', { className: 'wecom-setup__select' }, '选择工作账号',
+                  h('select', { className: 'sales-button', value: source, onChange: event => setSource(event.target.value) },
+                    h('option', { value: '' }, '请选择'),
+                    ...sources.map(item => h('option', { value: item.key, key: item.key },
+                      item.label + (item.lastAt ? ' · ' + when(item.lastAt) : ''))))),
+              !action && sourcePending && candidate && h('div', { className: 'wecom-setup__account' },
+                hint('本机识别'),
+                h('strong', null, candidate.label),
+                candidate.organization && h('small', null, candidate.organization),
+                candidate.lastAt && h('small', null, '最近记录 ' + when(candidate.lastAt)),
+                hint(candidate.customers + ' 位可识别客户' + (unknown.length ? '，' + unknown.length + ' 段会话待核对' : ''))),
+              !action && !sourcePending && !receipt && state?.active && h('div', { className: 'wecom-setup__account' },
+                hint('已关联的工作账号'), h('strong', null, state.active.label)),
+              !action && receipt && !review && h(Fragment, null,
+                h('dl', { className: 'wecom-setup__receipt', 'aria-label': '同步结果' },
+                  ...metrics.map(([label, value]) => h('div', { className: 'wecom-setup__metric', key: label },
+                    h('dt', null, label), h('dd', null, value)))),
+                unknown.length > 0 && h('div', { className: 'wecom-setup__notice' },
+                  hint(unknown.length + ' 段会话待识别，确认是外部客户后再同步。'),
+                  quiet('批量核对待识别会话', () => setReview(true))),
+                receipt.matchNeedsReview > 0 && hint('有同名历史客户需核对，系统已保留各自的客户卡。'),
+                receipt.failures.length > 0 && h('div', { className: 'wecom-setup__notice', 'data-error': true },
+                  h('p', null, receipt.failures.length + ' 个批次未同步成功'),
+                  ...receipt.failures.slice(0, 3).map((item, index) => h('p', { key: index }, (item.customer || '该会话') + ' · ' + item.message)))),
+              !action && review && h('div', { className: 'wecom-setup__review' },
+                h('div', { className: 'wecom-setup__review-list' },
+                  ...unknown.map(item => h('label', { key: item.conversation },
+                    h('input', { type: 'checkbox', checked: selected.includes(item.conversation),
+                      onChange: event => setSelected(current => event.target.checked ? [...current, item.conversation]
+                        : current.filter(id => id !== item.conversation)) }), item.name || '未命名会话'))))),
+            h('div', { className: 'wecom-setup__footer' },
+              h('div', { className: 'sales-actions' },
+                action ? quiet('停止后续操作', () => void run('cancel')) : review
+                  ? quiet('返回同步结果', () => setReview(false))
+                  : h(Fragment, null,
+                    primary[0] !== '进入我的客户' && quiet('进入我的客户', onClose),
+                    sourcePending && quiet('重新读取', () => void run('read')),
+                    (state?.active || error || sourcePending) && quiet(state?.active ? '更换账号' : '选择本机来源',
+                      () => void run('select-directory')),
+                    receipt && !state.resumable && quiet('同步最新记录', () => void run('sync')))),
+              !action && button(primary[0], { className: 'wecom-setup__primary', onClick: primary[1], disabled: primary[2] })))));
     }
 
     function SalesSetupPanel({ data, busy, feedback, onRefresh, onOpenChat, onClose }) {
