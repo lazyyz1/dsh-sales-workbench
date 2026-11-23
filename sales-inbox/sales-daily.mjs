@@ -110,21 +110,9 @@ export function makeDailyReport(leads, people, at = new Date().toISOString()) {
   };
 }
 
-export function createSalesDaily({ loadLeads, saveLeads, peopleFor, simulation, gradeSuggestions, communicationReviews, readMessages,
-  appointmentReviews, diagnosisReviews, manualFeishuTest, customerMaster, dailyUpload,
-  teamMode = false,
+export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggestions, communicationReviews, readMessages,
+  appointmentReviews, diagnosisReviews, customerMaster, dailyUpload,
   includeLead = () => true, leadBusy = () => false }) {
-  function checkSimulation(actor) {
-    if (!simulation) throw new DailyError(404, '当前工作台没有开启飞书同步演练');
-    if (actor !== 'manager') throw new DailyError(403, '请切换为主管演练身份');
-  }
-
-  function runManualFeishuTest(actor, action) {
-    if (!manualFeishuTest) throw new DailyError(404, '此工作台未配置飞书手动联调');
-    if (actor !== 'manager') throw new DailyError(403, '请切换为主管演练身份');
-    return manualFeishuTest(action);
-  }
-
   function masterLead(actor, id) {
     if (!customerMaster) throw new DailyError(404, '客户主表尚未连接');
     const lead = loadLeads().find(item => item.id === id);
@@ -203,20 +191,7 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, simulation, 
       }
       return { ...next, grade, nextStep, nextAt };
     }
-    if (body.action === 'handoff') {
-      if (teamMode) throw new DailyError(404, '当前流程使用固定客户负责人');
-      if (actor !== 'manager') throw new DailyError(403, '只有主管演练身份可以交接');
-      const owner = names.get(body.owner);
-      if (!lead.owner || !owner || owner.id === lead.owner.id) throw new DailyError(400, '请选择另一位销售作为新负责人');
-      next.events.unshift({
-        type: 'handoff', actor: by, at, text: '由 ' + lead.owner.name + ' 转交给 ' + owner.name,
-        fromOwner: lead.owner,
-      });
-      return { ...next, owner, initialOwnerId: lead.initialOwnerId ?? lead.owner.id,
-        ...(lead.wecom ? { wecomOwnerId: lead.wecomOwnerId ?? lead.owner.id } : {}),
-      };
-    }
-    if (body.action === 'backfill' || (teamMode && body.action === 'follow')) {
+    if (body.action === 'backfill' || body.action === 'follow') {
       const employee = names.get(actor === 'manager' ? body.employeeId : actor);
       const happened = clean(body.occurredAt);
       const immediate = body.action === 'follow';
@@ -268,21 +243,19 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, simulation, 
       if (crossOrigin || request.headers.get('sec-fetch-site') === 'cross-site') {
         throw new DailyError(403, '请在当前工作台内操作');
       }
-      const actor = authenticatedActor ?? (teamMode ? null : url.searchParams.get('actor'));
+      const actor = authenticatedActor;
       if (!actor) throw new DailyError(401, '请先登录工作台');
       const at = new Date().toISOString();
       if (request.method === 'GET') {
-        if (!teamMode && url.searchParams.get('view') === 'feishu-manual-test') return runManualFeishuTest(actor);
+        if (!['', 'customer-master', 'personnel-preview', 'grade-suggestion'].includes(url.searchParams.get('view') || '')) {
+          throw new DailyError(404, '找不到这个日报视图');
+        }
         if (url.searchParams.get('view') === 'customer-master') {
           return Response.json(customerMaster.view(masterLead(actor, url.searchParams.get('id'))), { headers: noCache });
         }
         const leads = loadLeads().filter(includeLead);
         const people = peopleFor(leads);
-        if (!teamMode && url.searchParams.get('view') === 'feishu-preview') {
-          checkSimulation(actor);
-          return Response.json(simulation.preview(leads, people, at), { headers: noCache });
-        }
-        if (actor !== 'manager' && !people.some(p => p.id === actor)) throw new DailyError(403, '演练身份无效');
+        if (actor !== 'manager' && !people.some(p => p.id === actor)) throw new DailyError(403, '销售账号无效');
         if (url.searchParams.get('view') === 'personnel-preview') {
           const today = businessDate(at);
           const date = url.searchParams.get('date') ?? today;
@@ -316,11 +289,8 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, simulation, 
       if (raw.length > 8192) throw new DailyError(413, '提交内容过长');
       const body = JSON.parse(raw);
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new DailyError(400, '提交内容有误');
-      if (!teamMode && ['feishu-test-sync', 'feishu-test-backfill', 'feishu-test-revoke'].includes(body.action)) {
-        return runManualFeishuTest(actor, body.action);
-      }
       if (body.action === 'master-upload') {
-        if (teamMode && actor === 'manager') throw new DailyError(403, '请由负责销售上传客户');
+        if (actor === 'manager') throw new DailyError(403, '请由负责销售上传客户');
         const lead = masterLead(actor, body.id);
         if (leadBusy(lead.id)) throw new DailyError(409, '客户资料正在更新，请稍后上传');
         return Response.json(await customerMaster.upload(lead.id), { headers: noCache });
@@ -345,15 +315,10 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, simulation, 
       const leads = loadLeads();
       const reportLeads = leads.filter(includeLead);
       const people = peopleFor(reportLeads);
-      if (!teamMode && (body.action === 'feishu-sim-start' || body.action === 'feishu-sim-stop')) {
-        checkSimulation(actor);
-        const result = body.action === 'feishu-sim-start' ? simulation.start(reportLeads, people, at) : simulation.stop(reportLeads, people, at);
-        return Response.json(result, { headers: noCache });
-      }
       const index = leads.findIndex(item => item.id === body.id);
-      if (actor !== 'manager' && !people.some(p => p.id === actor)) throw new DailyError(403, '演练身份无效');
+      if (actor !== 'manager' && !people.some(p => p.id === actor)) throw new DailyError(403, '销售账号无效');
       const lead = checkLead(leads[index], actor);
-      if (teamMode && actor === 'manager' && !['grade-suggest', 'communication-suggest', 'appointment-suggest', 'diagnosis-suggest'].includes(body.action)) {
+      if (actor === 'manager' && !['grade-suggest', 'communication-suggest', 'appointment-suggest', 'diagnosis-suggest'].includes(body.action)) {
         throw new DailyError(403, '请由负责销售更新客户和确认日报');
       }
       if (body.action === 'diagnosis-suggest' || body.action === 'diagnosis-confirm') {
@@ -400,8 +365,8 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, simulation, 
       }
       if (leadBusy(leads[index].id)) throw new DailyError(409, '客户资料正在更新，请稍后重新保存');
       leads[index] = mutate(leads[index], body, actor, people, at);
-      const simulatedSyncFailed = saveLeads(leads) === false;
-      return Response.json({ ok: true, lead: salesCustomerCard(leads[index]), simulatedSyncFailed }, { headers: noCache });
+      saveLeads(leads);
+      return Response.json({ ok: true, lead: salesCustomerCard(leads[index]) }, { headers: noCache });
     } catch (error) {
       const known = error instanceof DailyError || error instanceof GradeSuggestionError ||
         error instanceof CommunicationReviewError || error instanceof AppointmentReviewError || error instanceof DiagnosisReviewError ||

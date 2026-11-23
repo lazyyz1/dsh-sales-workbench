@@ -40,31 +40,85 @@ foreach ($item in $files.Values) {
 Add-Type -AssemblyName System.IO.Compression.FileSystem
 $destination = [IO.Path]::GetFullPath($OutputPath)
 $temporary = $destination + '.partial'
-$stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew)
-$zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $false, [Text.Encoding]::UTF8)
+$buildRoot = Join-Path ([IO.Path]::GetTempPath()) ('dsh-sales-package-' + [guid]::NewGuid().ToString('N'))
+$ownsTemporary = $false
+
+function Prepare-Runtime {
+    $tarCommand = Get-Command tar.exe -ErrorAction SilentlyContinue
+    if (!$tarCommand) { $tarCommand = Get-Command tar -ErrorAction SilentlyContinue }
+    if (!$tarCommand) { throw 'Building the employee package requires tar.' }
+    $original = $files['runtime.tar.gz']
+    $entries = @(& $tarCommand.Source -tzf $original)
+    if ($LASTEXITCODE) { throw 'Cannot read the base runtime archive.' }
+    foreach ($entryName in $entries) {
+        $normalized = $entryName.Replace('\', '/')
+        if ($normalized -match '^(?:/|[A-Za-z]:)' -or $normalized -match '(^|/)\.\.(/|$)') {
+            throw 'The base runtime contains an invalid path.'
+        }
+    }
+    $unpacked = Join-Path $buildRoot 'runtime'
+    [void](New-Item -ItemType Directory -Path $unpacked -Force)
+    & $tarCommand.Source -xzf $original -C $unpacked
+    if ($LASTEXITCODE) { throw 'Cannot unpack the base runtime archive.' }
+
+    # Sales code comes from this checkout, never from the base runtime.
+    $dependencies = Join-Path $unpacked 'node_modules'
+    if (!(Test-Path -LiteralPath (Join-Path $dependencies '@deepseek-ai/dsh/lib/bin.js') -PathType Leaf)) {
+        throw 'The base runtime does not contain Harness.'
+    }
+    foreach ($legacyPlugin in @(Get-ChildItem -LiteralPath $dependencies -Directory -Recurse -Force -Filter 'dsh-sales-inbox' |
+        Sort-Object { $_.FullName.Length } -Descending)) {
+        Remove-Item -LiteralPath $legacyPlugin.FullName -Recurse -Force
+    }
+    $runtimeInputs = @('node_modules')
+    foreach ($manifest in @('package.json', 'package-lock.json')) {
+        if (Test-Path -LiteralPath (Join-Path $unpacked $manifest) -PathType Leaf) { $runtimeInputs += $manifest }
+    }
+    # Repack only dependencies and manifests. Old profiles, preview data, archive
+    # databases and top-level test fixtures in a base kit are not package inputs.
+    $cleanRuntime = Join-Path $buildRoot 'runtime.tar.gz'
+    & $tarCommand.Source -czf $cleanRuntime -C $unpacked @runtimeInputs
+    if ($LASTEXITCODE) { throw 'Cannot build the clean runtime archive.' }
+    return $cleanRuntime
+}
+
 function Add-Text($name, $value, $encoding) {
     $entry = $zip.CreateEntry($name)
     $writer = [IO.StreamWriter]::new($entry.Open(), $encoding)
     try { $writer.Write($value) } finally { $writer.Dispose() }
 }
 try {
-    foreach ($name in $files.Keys) {
-        [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
-            $zip, $files[$name], $name, [IO.Compression.CompressionLevel]::NoCompression)
-    }
-    Add-Text 'plugin/team-origin.txt' ($TeamOrigin.GetLeftPart([UriPartial]::Authority)) ([Text.UTF8Encoding]::new($false))
-    Add-Text 'launch-employee.ps1' ([IO.File]::ReadAllText((Join-Path $employee 'launch-employee.ps1'))) ([Text.UTF8Encoding]::new($true))
-} finally {
-    $zip.Dispose()
-    $stream.Dispose()
-}
+    $files['runtime.tar.gz'] = Prepare-Runtime
+    $stream = [IO.File]::Open($temporary, [IO.FileMode]::CreateNew)
+    $ownsTemporary = $true
+    try {
+        $zip = [IO.Compression.ZipArchive]::new($stream, [IO.Compression.ZipArchiveMode]::Create, $true, [Text.Encoding]::UTF8)
+        try {
+            foreach ($name in $files.Keys) {
+                [void][IO.Compression.ZipFileExtensions]::CreateEntryFromFile(
+                    $zip, $files[$name], $name, [IO.Compression.CompressionLevel]::NoCompression)
+            }
+            Add-Text 'plugin/team-origin.txt' ($TeamOrigin.GetLeftPart([UriPartial]::Authority)) ([Text.UTF8Encoding]::new($false))
+            Add-Text 'launch-employee.ps1' ([IO.File]::ReadAllText((Join-Path $employee 'launch-employee.ps1'))) ([Text.UTF8Encoding]::new($true))
+        } finally { $zip.Dispose() }
+    } finally { $stream.Dispose() }
 
-$zip = [IO.Compression.ZipFile]::OpenRead($temporary)
-try {
-    foreach ($name in $files.Keys) {
-        $entry = $zip.GetEntry($name)
-        if (!$entry -or $entry.Length -ne (Get-Item -LiteralPath $files[$name]).Length) { throw "Invalid ZIP entry: $name" }
-    }
-} finally { $zip.Dispose() }
-Move-Item -LiteralPath $temporary -Destination $destination
+    $zip = [IO.Compression.ZipFile]::OpenRead($temporary)
+    try {
+        $expected = @($files.Keys) + @('plugin/team-origin.txt', 'launch-employee.ps1')
+        if ($zip.Entries.Count -ne $expected.Count) { throw 'Unexpected files in the employee package.' }
+        foreach ($entry in $zip.Entries) {
+            if ($entry.FullName -notin $expected) { throw "Unexpected ZIP entry: $($entry.FullName)" }
+        }
+        foreach ($name in $files.Keys) {
+            $entry = $zip.GetEntry($name)
+            if (!$entry -or $entry.Length -ne (Get-Item -LiteralPath $files[$name]).Length) { throw "Invalid ZIP entry: $name" }
+        }
+    } finally { $zip.Dispose() }
+    Move-Item -LiteralPath $temporary -Destination $destination
+    $ownsTemporary = $false
+} finally {
+    if ($ownsTemporary -and (Test-Path -LiteralPath $temporary)) { Remove-Item -LiteralPath $temporary -Force }
+    if (Test-Path -LiteralPath $buildRoot) { Remove-Item -LiteralPath $buildRoot -Recurse -Force }
+}
 Get-Item -LiteralPath $destination

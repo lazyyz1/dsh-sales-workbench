@@ -97,7 +97,7 @@ function findCases(cases, messages, followups) {
 }
 
 export function createChatWorkspace({
-  folder, archivePath, localChatSources, localWeCom, loadLeads, generate = generateChatWorkspaceAnalysis, demo = false, loadFeishuReplyKnowledge, findMember,
+  folder, archivePath, localChatSources, localWeCom, loadLeads, generate = generateChatWorkspaceAnalysis, loadFeishuReplyKnowledge, findMember,
 }) {
   mkdirSync(folder, { recursive: true });
   const statePath = join(folder, 'chat-workspace.json');
@@ -228,7 +228,7 @@ export function createChatWorkspace({
     const legacy = detail ? legacyPortrait(lead, detail) : null;
     if (legacy) portraits.push(legacy);
     return {
-      demo, roles, customers, cases: data.cases.filter(item => actor === 'manager' || item.status === 'published').map(projectCase),
+      roles, customers, cases: data.cases.filter(item => actor === 'manager' || item.status === 'published').map(projectCase),
       choices: actor === 'manager' ? conversations.filter(item => sourceAllowed(item.source)).map(item => ({
         ...item, used: data.bindings.some(binding => binding.chatKey === item.id && binding.leadId !== lead?.id),
       })) : [],
@@ -355,7 +355,8 @@ export function createChatWorkspace({
   const handle = async (request, authenticatedActor) => {
     try {
       const url = new URL(request.url);
-      const actor = authenticatedActor ?? url.searchParams.get('actor') ?? 'manager';
+      const actor = authenticatedActor;
+      if (!actor) throw new WorkspaceError(401, '请先登录工作台');
       let result;
       if (request.method === 'GET') {
         if (url.searchParams.get('view') === 'archive-status') {

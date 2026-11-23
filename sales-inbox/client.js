@@ -11,10 +11,8 @@ const bundle = {
     const { createElement: h, Fragment, useEffect, useRef, useState } = require('react');
     const inbox = 'sales-inbox';
     const mine = 'sales-mine';
-    const feishu = 'sales-feishu';
     const archive = 'sales-archive';
     const conn = 'sales-conn';
-    let preferredRole;
     let preferredLeadId;
 
     const styles = `
@@ -85,17 +83,7 @@ const bundle = {
       .sales-native .sales-daily-table + p { margin-top: 6px; }
       .sales-native .sales-sync-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
       .sales-native .sales-sync-head h2 { margin: 0 0 4px; font-size: 21px; }
-      .sales-native .sales-sync-actions { margin: 14px 0; }
-      .sales-native .sales-sync-legend { display: flex; flex-wrap: wrap; gap: 6px; }
       .sales-native .sales-sync-tag { display: inline-block; padding: 2px 7px; border-radius: 5px; background: var(--hover); color: var(--muted); font-size: 11px; font-weight: 620; white-space: nowrap; }
-      .sales-native .sales-sync-tag[data-action="update"], .sales-native .sales-sync-table td[data-changed="true"] { color: var(--accent); background: color-mix(in srgb, var(--accent) 12%, var(--paper)); }
-      .sales-native .sales-sync-tag[data-action="create"] { color: var(--dsw-alias-state-success, #23725b); background: color-mix(in srgb, #23725b 12%, var(--paper)); }
-      .sales-native .sales-sync-table td[data-changed="true"] { font-weight: 650; }
-      .sales-native .sales-sync-table td[data-field="nextStep"] { min-width: 146px; max-width: 260px; white-space: normal; overflow-wrap: anywhere; }
-      .sales-native .sales-sync-table td[data-field="key"] { font-size: 11px; color: var(--muted); }
-      .sales-native .sales-sync-receipt { margin-top: 16px; padding: 11px 13px; border-radius: 8px; border: 1px solid var(--line); }
-      .sales-native .sales-sync-receipt summary { cursor: pointer; font-weight: 620; }
-      .sales-native .sales-sync-receipt ul { display: grid; gap: 7px; margin: 8px 0 0; padding-inline-start: 18px; overflow-wrap: anywhere; }
       .sales-native .sales-daily-table .sales-daily-meter { display: inline-flex; align-items: center; gap: 7px; }
       .sales-native .sales-daily-meter i { height: 4px; border-radius: 3px; background: var(--accent); }
       .sales-native .sales-daily-kpis { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; }
@@ -306,13 +294,6 @@ const bundle = {
       .sales-native .sales-conn-sub { font-size: 11px; overflow-wrap: anywhere; text-align: end; }
       .sales-native .sales-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dsw-alias-state-danger, #b23e46); align-self: start; margin-top: 6px; }
       .sales-native .sales-dot[data-ok="true"] { background: var(--dsw-alias-state-success, #2f9e63); }
-      .sales-native .sales-preview { padding: 24px 30px; }
-      .sales-native .sales-preview-scroll { overflow-x: auto; }
-      .sales-native .sales-preview table { width: 100%; min-width: 660px; border-collapse: collapse; text-align: start; }
-      .sales-native .sales-preview :is(th, td) { text-align: start; padding: 11px 12px; border-bottom: 1px solid var(--line); }
-      .sales-native .sales-preview th { color: var(--muted); background: var(--hover); font-size: 12px; }
-      .sales-native .sales-preview td:nth-child(3), .sales-native .sales-preview td:nth-child(6) { white-space: nowrap; }
-      .sales-native .sales-preview tr:last-child td { border-bottom: 0; }
       @container (max-width: 700px) {
         .sales-native .sales-grid, .sales-native .sales-grid[data-workspace="true"] { grid-template-columns: minmax(0,1fr); padding: 12px; gap: 12px; }
         .sales-native .sales-queue { max-height: 45dvh; min-height: 0; }
@@ -323,7 +304,7 @@ const bundle = {
         .sales-native .sales-daily { padding-inline: 16px; }
         .sales-native .sales-daily-todo { grid-template-columns: minmax(0,1fr) auto; }
         .sales-native .sales-daily-step { grid-column: 1 / -1; grid-row: 2; }
-        .sales-native .sales-head, .sales-native .sales-list, .sales-native .sales-side, .sales-native .sales-preview { padding: 16px; }
+        .sales-native .sales-head, .sales-native .sales-list, .sales-native .sales-side { padding: 16px; }
       }
     `;
 
@@ -337,7 +318,6 @@ const bundle = {
       stroke: 'currentColor', strokeWidth: 1.7, strokeLinejoin: 'round', 'aria-hidden': true,
     }, h('path', { d: path }));
     const inboxIcon = icon('M4 5h16l2 10v4H2v-4L4 5zm-2 10h6l2 2h4l2-2h6');
-    const tableIcon = icon('M3 5h18v14H3zM3 10h18M9 10v9M15 10v9');
     const archiveIcon = icon('M3 7h18v13H3zM3 4h18v3H3zM9 12h6');
     const peopleIcon = icon('M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4m-5-6a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm6 0a3 3 0 0 0-3-3');
     const connIcon = icon('M9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0zM3.6 9a9 9 0 0 1 4.4-4.6M20.4 9a9 9 0 0 0-4.4-4.6M3.6 15a9 9 0 0 0 4.4 4.6M20.4 15a9 9 0 0 1-4.4 4.6');
@@ -401,12 +381,12 @@ const bundle = {
       return result;
     }
 
-    async function feishuPilot(payload, path = '/api/sales/feishu-pilot') {
-      const response = await fetch(path, {
+    async function wecomFollow(payload) {
+      const response = await fetch('/api/sales/wecom-follow', {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload),
       });
       const data = await response.json();
-      if (!response.ok) throw new Error(data.error || '飞书演练操作失败');
+      if (!response.ok) throw new Error(data.error || '企微客户操作失败');
       return data;
     }
 
@@ -440,143 +420,7 @@ const bundle = {
       return data;
     }
 
-    const syncAction = { create: '新增', update: '更新', same: '无变化' };
-    const reportHashes = ['#sales-daily', '#sales-feishu-sync', '#sales-feishu-master'];
-    const managerReportHashes = reportHashes.slice(1);
-    const syncValue = value => value ?? '—';
-    const syncChange = (from, to) => syncValue(from) + ' → ' + syncValue(to);
-    const syncTag = row => h('span', { className: 'sales-sync-tag', 'data-action': row.action }, syncAction[row.action]);
-
-    function FeishuManualTest({ role, onBack }) {
-      const [test, setTest] = useState(null);
-      const [busy, setBusy] = useState(false);
-      const [error, setError] = useState('');
-      useEffect(() => {
-        const request = new AbortController();
-        dailyRequest(role, null, request.signal, 'feishu-manual-test').then(setTest).catch(error => {
-          if (!request.signal.aborted) setError(error.message);
-        });
-        return () => request.abort();
-      }, [role]);
-
-      async function run(action) {
-        setBusy(true);
-        setError('');
-        try {
-          setTest(await dailyRequest(role, { action }));
-        } catch (error) {
-          setError(error.message);
-        } finally {
-          setBusy(false);
-        }
-      }
-
-      const counts = value => [value.followed, value.phoneCustomers, value.followEvents];
-      return h('section', { className: 'sales-daily', 'aria-label': '飞书手动联调' },
-        h('div', { className: 'sales-sync-head' },
-          h('div', null, h('h2', null, '飞书手动联调'), caption('仅同步合成测试记录。')),
-          button('返回同步预览', { disabled: busy, onClick: onBack })),
-        error && caption(error, { role: 'alert' }),
-        test && h(Fragment, null,
-          h('div', { className: 'sales-actions sales-sync-actions' },
-            button(busy ? '处理中…' : '手动同步测试数据', {
-              disabled: busy, className: 'sales-button sales-primary', onClick: () => void run('feishu-test-sync'),
-            }),
-            button('补录测试电话', { disabled: busy || test.phoneState === '已补录', onClick: () => void run('feishu-test-backfill') }),
-            button('撤销测试补录', { disabled: busy || test.phoneState !== '已补录', onClick: () => void run('feishu-test-revoke') }),
-            h('span', { className: 'sales-sync-tag', role: 'status' }, '测试电话' + test.phoneState)),
-          caption(test.date + ' · ' + test.salesName + ' · ' + test.customerName),
-          h('div', { className: 'sales-actions' },
-            h('a', { href: test.destinations.daily, target: '_blank', rel: 'noreferrer' }, '打开飞书人员日报'),
-            h('a', { href: test.destinations.focus, target: '_blank', rel: 'noreferrer' }, '打开飞书重点客户')),
-          h('h2', null, '飞书读回回执'),
-          test.receipts.length ? h('div', { className: 'sales-daily-table' },
-            h('table', { 'aria-label': '飞书联调回执' },
-              h('thead', null, h('tr', null, ...['电话状态', '有效跟进客户', '电话客户', '跟进记录', '飞书记录'].map(label =>
-                h('th', { key: label, scope: 'col' }, label)))),
-              h('tbody', null, ...test.receipts.map(receipt => h('tr', { key: receipt.at },
-                h('th', { scope: 'row' }, receipt.phoneState),
-                ...counts(receipt.counts).map((value, i) => h('td', { key: i }, value)),
-                h('td', null, ...receipt.results.map(row => h('div', { key: row.table },
-                  row.table + ' · ' + row.action + ' · ' + row.recordId))))))))
-            : caption('尚未手动同步。')));
-    }
-
-    function DailySyncPreview({ role, testReady, onBack }) {
-      const [plan, setPlan] = useState(null);
-      const [error, setError] = useState('');
-      const [busy, setBusy] = useState(false);
-      const [showManualTest, setShowManualTest] = useState(false);
-      useEffect(() => {
-        const request = new AbortController();
-        dailyRequest(role, null, request.signal, 'feishu-preview').then(setPlan).catch(error => {
-          if (!request.signal.aborted) setError(error.message);
-        });
-        return () => request.abort();
-      }, [role]);
-
-      async function changeMode(action) {
-        setBusy(true);
-        setError('');
-        try {
-          setPlan(await dailyRequest(role, { action }));
-        } catch (error) {
-          setError(error.message);
-        } finally {
-          setBusy(false);
-        }
-      }
-
-      const rows = plan?.tables.flatMap(table => table.rows) || [];
-      const receipt = plan?.receipt;
-      if (showManualTest) return h(FeishuManualTest, { role, onBack: () => setShowManualTest(false) });
-      return h('section', { className: 'sales-daily', 'aria-label': '飞书同步预览' },
-        h('div', { className: 'sales-sync-head' },
-          h('div', null, h('h2', null, '飞书同步预览'),
-            caption('保存跟进、补录、分级、计划或交接后，自动填表并写入本机模拟表。')),
-          h('div', { className: 'sales-actions' },
-            testReady && button('飞书手动联调', { disabled: busy, onClick: () => setShowManualTest(true) }),
-            button('返回日报', { disabled: busy, onClick: onBack }))),
-        error && caption(error, { role: 'alert' }),
-        !plan && !error && caption('正在生成填表预览…', { role: 'status' }),
-        plan && h(Fragment, null,
-          h('div', { className: 'sales-actions sales-sync-actions' },
-            h('span', { className: 'sales-sync-tag', role: 'status' }, plan.auto ? '自动模拟上传已开启' : '自动模拟上传已暂停'),
-            button(plan.auto ? '立即模拟上传' : '开启自动模拟上传', {
-              className: 'sales-button sales-primary', disabled: busy, onClick: () => void changeMode('feishu-sim-start'),
-            }),
-            plan.auto && button('暂停自动上传', { disabled: busy, onClick: () => void changeMode('feishu-sim-stop') })),
-          h('div', { className: 'sales-sync-legend', 'aria-label': '拟上传行数' },
-            ...Object.entries(syncAction).map(([action, label]) => h('span', {
-              key: action, className: 'sales-sync-tag', 'data-action': action,
-            }, label + ' ' + rows.filter(row => row.action === action).length + ' 行'))),
-          caption({ backfill: '对比基线为补录前的演练快照。', empty: '本机模拟表为空。', local: '对比基线为本机上次上传的结果。' }[plan.baseline]),
-          receipt && h('details', { className: 'sales-sync-receipt', open: true },
-            h('summary', null, '最近一次变更回执 · ' + when(receipt.at) + ' · ' + receipt.changes.length + ' 行'),
-            receipt.changes.length ? h('ul', null, ...receipt.changes.map(row => h('li', { key: row.recordId },
-              syncTag(row), ' ', h('strong', null, row.table + ' / ' + row.label), ' · ' + row.key,
-              row.changes.length > 0 && h('div', { className: 'sales-muted' },
-                row.changes.map(change => change.label + ' ' + syncChange(change.from, change.to)).join('；')))))
-              : caption('本次上传没有字段变化。')),
-          ...plan.tables.map(table => {
-            const columns = Object.entries(table.columns);
-            return h('section', { key: table.id },
-              h('h2', null, table.title),
-              h('div', { className: 'sales-daily-table sales-sync-table' },
-                h('table', { 'aria-label': table.title + ' · 飞书字段' },
-                  h('thead', null, h('tr', null, ...['拟操作', ...columns.map(([, label]) => label), '同步键'].map(label =>
-                    h('th', { key: label, scope: 'col' }, label)))),
-                  h('tbody', null, ...table.rows.map(row => h('tr', { key: row.key, id: row.recordId }, h('td', null, syncTag(row)),
-                    ...columns.map(([field]) => {
-                      const change = row.changes.find(item => item.field === field);
-                      return h('td', { key: field, 'data-field': field, 'data-changed': Boolean(change) },
-                        change ? syncChange(change.from, change.to) : syncValue(row.fields[field]));
-                    }),
-                    h('td', { 'data-field': 'key' }, row.key)))))),
-              caption(table.id === 'daily' ? '同步键为统计日期与员工 ID。历史待办没有上传快照时留空。'
-                : '同步键为客户 ID。S/A 客户和今日到期、逾期客户进入重点范围。'));
-          })));
-    }
+    const reportHashes = ['#sales-daily', '#sales-feishu-master'];
 
     const conversationLabels = { effective: '有具体业务交流', insufficient: '提到业务，交流待证实', none: '未见具体业务交流' };
 
@@ -774,18 +618,16 @@ const bundle = {
             button('打开客户卡', { disabled: busy, onClick: () => onCustomer(customer.id) }))));
     }
 
-    function DailyDashboard({ role, syncReady, testReady, masterCustomers, selectedId, onCustomer, readOnly }) {
+    function DailyDashboard({ role, masterCustomers, selectedId, onCustomer, readOnly }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
       const [date, setDate] = useState(() => singaporeInput().slice(0, 10));
       const [uploading, setUploading] = useState(false);
       const [uploadFeedback, setUploadFeedback] = useState(null);
-      const [syncOpen, setSyncOpen] = useState(window.location.hash === '#sales-feishu-sync');
       const [masterOpen, setMasterOpen] = useState(window.location.hash === '#sales-feishu-master');
       useEffect(() => {
         const onHashChange = () => {
-          setSyncOpen(window.location.hash === '#sales-feishu-sync');
           setMasterOpen(window.location.hash === '#sales-feishu-master');
         };
         window.addEventListener('hashchange', onHashChange);
@@ -819,10 +661,6 @@ const bundle = {
         return h(CustomerMaster, { role, customers: masterCustomers, initialId: selectedId, onCustomer, readOnly,
           onBack: () => { window.location.hash = '#sales-daily'; } });
       }
-      if (syncOpen && syncReady && role === 'manager') return h(DailySyncPreview, { role, testReady, onBack: () => {
-        setSyncOpen(false);
-        setRevision(value => value + 1);
-      } });
       if (!report) return h('section', { className: 'sales-daily' }, caption(error || '正在读取人员日报…', { role: error ? 'alert' : 'status' }),
         error && button('返回今天', { onClick: () => {
           setDate(singaporeInput().slice(0, 10));
@@ -859,8 +697,7 @@ const bundle = {
             teamMode && role !== 'manager' && button(uploading ? '正在上传…' : '上传这天日报', {
               className: 'sales-button sales-primary', disabled: uploading, onClick: () => void uploadDaily(),
             }),
-            masterCustomers && role === 'manager' && button('飞书客户主表', { onClick: () => { window.location.hash = '#sales-feishu-master'; } }),
-            syncReady && role === 'manager' && button('飞书同步预览', { onClick: () => setSyncOpen(true) }))),
+            masterCustomers && role === 'manager' && button('飞书客户主表', { onClick: () => { window.location.hash = '#sales-feishu-master'; } }))),
         uploadFeedback && caption(uploadFeedback.text, { role: uploadFeedback.error ? 'alert' : 'status' }),
         report.availableDates.length > 0 && h('div', { className: 'sales-actions sales-personnel-dates', 'aria-label': '有记录的日期' },
           h('span', { className: 'sales-muted' }, '有记录的日期'),
@@ -1691,9 +1528,7 @@ const bundle = {
     function SalesPanel({ view, navigate, initialData, onLogout }) {
       const isInbox = view === inbox;
       const [data, setData] = useState(initialData || null);
-      const [localRole, setRole] = useState(
-        managerReportHashes.includes(window.location.hash) ? 'manager' : preferredRole || 'manager');
-      const role = teamMode ? (data.person.role === 'owner' ? 'manager' : data.person.id) : localRole;
+      const role = teamMode ? (data.person.role === 'owner' ? 'manager' : data.person.id) : 'manager';
       const [workMode, setWorkMode] = useState(window.location.hash === '#sales-workspace');
       const [showDaily, setShowDaily] = useState(reportHashes.includes(window.location.hash));
       const [showAccounts, setShowAccounts] = useState(false);
@@ -1703,7 +1538,6 @@ const bundle = {
       useEffect(() => {
         const onHashChange = () => {
           if (reportHashes.includes(window.location.hash)) setShowDaily(true);
-          if (!teamMode && managerReportHashes.includes(window.location.hash)) setRole('manager');
         };
         window.addEventListener('hashchange', onHashChange);
         return () => window.removeEventListener('hashchange', onHashChange);
@@ -1729,14 +1563,13 @@ const bundle = {
         getLead(null, controller.signal).then(result => {
           if (controller.signal.aborted) return;
           setData(result);
-          if (!result.demo) setRole('manager');
         }).catch(error => {
           if (!controller.signal.aborted) setFeedback({ text: error.message, error: true });
         });
         return () => controller.abort();
       }, [isInbox]);
 
-      const leads = data?.demo ? data.leads : (data?.leads || []).filter(item => item.id !== 'DEMO-001' && !item.feishuPilot);
+      const leads = (data?.leads || []).filter(item => item.id !== 'DEMO-001' && !item.feishuPilot);
       const agents = data?.agents || [];
       // 「待分派」入口已停用：企微客资在导入时就归属接待员工，不存在无主队列。
       // 主管在「我的客户」看团队全量，销售看自己的；assign API 仍保留作兜底。
@@ -1756,14 +1589,6 @@ const bundle = {
       const lead = displayed.find(item => item.id === selectedId) ?? displayed[0];
       const showWorkspace = !isInbox && workMode && Boolean(lead && data?.chatWorkspaceReady);
 
-      function switchRole(next) {
-        preferredRole = next;
-        setRole(next);
-        setFeedback(null);
-        const target = mine;
-        if (target !== view) navigate(target);
-      }
-
       async function commit(action, fields = {}) {
         if (busy) return;
         setBusy(true);
@@ -1782,29 +1607,22 @@ const bundle = {
               backfill: '补录已保存，日报按实际发生时间更新。',
               follow: '跟进已保存。',
               'queue-status': '客资状态已保存为「' + queueLabel(result.lead) + '」。',
-              'revoke-backfill': teamMode ? '补录已撤销，日报已更新。' : '补录已撤销，日报和同步预览已更新。',
+              'revoke-backfill': '补录已撤销，日报已更新。',
             }[action];
-            setFeedback({ text: text + (!teamMode && result.simulatedSyncFailed ? ' 模拟上传失败，可在同步预览重试。' : '') });
+            setFeedback({ text });
             return;
           }
           const payload = { ...fields, action, actor: role, id: lead?.id };
           const result = lead?.wecom && (action === 'follow' || action === 'sync')
-            ? await feishuPilot(payload, '/api/sales/wecom-follow')
-            : lead?.feishuPilot && action === 'assign'
-              ? await feishuPilot(payload) : await getLead(payload);
-          setData(current => result.lead.wecom || result.lead.feishuPilot && action === 'assign'
+            ? await wecomFollow(payload) : await getLead(payload);
+          setData(current => result.lead.wecom
             ? result : { ...result, leads: [...(current?.leads || []).filter(item => item.wecom), ...result.leads],
               agents: current?.agents || result.agents });
           preferredLeadId = result.lead.id;
           setSelectedId(preferredLeadId);
-          if (action === 'assign') switchRole(result.lead.owner.id);
-          if (action === 'reset') {
-            setAssigned(false);
-            switchRole('manager');
-          }
           if (action === 'follow') setFeedback({ text: result.lead.wecom
             ? '跟进已保存。飞书联调表 · ' + result.lead.feishuSync
-            : '跟进已保存。' + (result.simulatedSyncFailed ? ' 模拟上传失败，可在同步预览重试。' : '') });
+            : '跟进已保存。' });
           if (action === 'sync') setFeedback({ text: '飞书联调表 · ' + result.lead.feishuSync });
         } catch (error) {
           setFeedback({ text: error.message, error: true });
@@ -1850,12 +1668,8 @@ const bundle = {
           h('div', null, h('p', { className: 'sales-label' }, '销售工作台'),
             h('h1', null, title)),
           h('div', { className: 'sales-actions' },
-            data?.demo ? h('label', null, '工作视角', h('select', {
-              'aria-label': '工作视角', value: role, disabled: busy || !data, onChange: e => switchRole(e.target.value),
-            }, h('option', { value: 'manager' }, '老板'),
-              ...agents.map(agent => h('option', { key: agent.id, value: agent.id }, agent.name)))) :
-              h('span', null, teamMode ?
-                (role === 'manager' ? '老板 · ' : '') + data.person.name : '老板视角'),
+            h('span', null, teamMode ?
+              (role === 'manager' ? '老板 · ' : '') + data.person.name : '老板视角'),
             data?.salesAccountsReady && !showAccounts && button('销售账号', { onClick: () => { setShowKnowledge(false); setShowAccounts(true); } }),
             data?.salesAccountsReady && !showKnowledge && button('飞书知识库', { onClick: () => { setShowAccounts(false); setShowKnowledge(true); } }),
             !isInbox && h('div', { className: 'sales-view-mode', 'aria-label': '客户工作区' },
@@ -1865,10 +1679,7 @@ const bundle = {
                 onClick: () => { setShowSetup(false); setShowDaily(false); setWorkMode(true); } }, '聊单分析'),
               h('button', { type: 'button', 'aria-pressed': !showSetup && showDaily, disabled: !data,
                 onClick: () => { setShowSetup(false); setShowDaily(true); } }, '今日日报')),
-            data?.demo && button('重置演练', { disabled: busy, onClick: () => {
-              if (window.confirm('重置演练客资和演练跟进记录？')) void commit('reset');
-            } }),
-            !data?.demo && button(busy ? '更新中…' : teamMode ? '刷新客户' : '更新聊天记录', {
+            button(busy ? '更新中…' : teamMode ? '刷新客户' : '更新聊天记录', {
               disabled: busy || !data, onClick: () => { void chatSync(); },
             }),
             teamMode && button(initialData?.desktopOnboarding ? '同步企微' : '接入检查',
@@ -1894,9 +1705,9 @@ const bundle = {
         showAccounts ? h(SalesAccountsPanel, { onClose: () => setShowAccounts(false) }) :
         showKnowledge ? h(SalesKnowledgePanel, { onClose: () => setShowKnowledge(false) }) :
         showDaily ? (canViewDaily ? h(DailyDashboard, {
-          role, syncReady: data?.demo && Array.isArray(data?.dailyAgents), testReady: data?.manualFeishuTestReady,
+          role,
           masterCustomers: data?.masterCustomers, selectedId,
-          readOnly: role === 'manager' && !data?.demo,
+          readOnly: role === 'manager',
           onCustomer(id) {
             preferredLeadId = id;
             setSelectedId(id);
@@ -1943,81 +1754,12 @@ const bundle = {
           showWorkspace ? h(NativeChatWorkspace, { key: lead.id + ':' + role, leadId: lead.id, role, cachedAt: lead.profile?.chatsUpdatedAt, initialTab: workspaceTab })
             : h(CustomerDetail, { key: lead?.id, lead, agents, role, busy, onSubmit: submit,
               onRevokeBackfill: eventId => void commit('revoke-backfill', { eventId }),
-              dailyAgents: data?.demo || teamMode ? data.dailyAgents : null, readOnly: role === 'manager' && !data?.demo,
+              dailyAgents: teamMode ? data.dailyAgents : null, readOnly: role === 'manager',
               gradingReady: data?.gradeSuggestionReady,
               onMasterUpload: teamMode && role !== 'manager' && lead ? () => void commit('master-upload') : null,
               masterReceipt: teamMode && lead ? masterReceipts[lead.id] : null,
               onOpenPortrait: data?.chatWorkspaceReady ? () => { setWorkspaceTab('portrait'); setWorkMode(true); } : null,
               onOpenPhone: !teamMode && data?.chatWorkspaceReady ? () => { setWorkspaceTab('phone'); setWorkMode(true); } : null })));
-    }
-
-    function FeishuPreview({ navigate }) {
-      const [importing, setImporting] = useState(false);
-      const [importError, setImportError] = useState('');
-      const [state, setState] = useState({ loading: true });
-      const [revision, refresh] = useState(0);
-      useEffect(() => {
-        const controller = new AbortController();
-        fetch('/api/sales/feishu-preview', { signal: controller.signal }).then(async response => {
-          const data = await response.json();
-          if (!response.ok) throw new Error(data.error || '读取飞书失败，请重试。');
-          if (!controller.signal.aborted) setState({ data });
-        }).catch(error => {
-          if (!controller.signal.aborted) setState({ error: error.message });
-        });
-        return () => controller.abort();
-      }, [revision]);
-
-      const columns = ['客户称呼', '进线来源', '进入时间', '负责人', '跟进状态', '下次跟进时间'];
-      const cell = (value, column) => {
-        if (!value) return '—';
-        if (column === 2 || column === 5) {
-          return Number.isFinite(Date.parse(value)) ? when(value) : value;
-        }
-        return column === 4 ? status(value) : value;
-      };
-      const data = state.data;
-
-      async function importPilot() {
-        setImporting(true);
-        setImportError('');
-        try {
-          const result = await feishuPilot({ action: 'import' });
-          preferredRole = result.lead.owner?.id || 'manager';
-          preferredLeadId = result.lead.id;
-          navigate(result.lead.owner ? mine : inbox);
-        } catch (error) {
-          setImportError(error.message);
-        } finally {
-          setImporting(false);
-        }
-      }
-
-      return h('div', { className: 'sales-native' },
-        h('style', null, styles),
-        h('header', { className: 'sales-head' },
-          h('div', null, h('p', { className: 'sales-label' }, '销售工作台 · 只读预览'), h('h1', null, '飞书客资')),
-          h('div', { className: 'sales-actions' },
-            data && h('a', { className: 'sales-button', href: data.url, target: '_blank', rel: 'noreferrer' }, '打开飞书原表'),
-            data && button(importing ? '正在导入…' : '导入演练客户（模拟）', {
-              disabled: importing, onClick: importPilot, className: 'sales-button sales-primary',
-            }),
-            button('刷新', { disabled: state.loading, onClick: () => {
-              setState({ loading: true });
-              refresh(value => value + 1);
-            } }))),
-        h('section', { className: 'sales-preview', 'aria-label': '飞书客资明细' },
-          data && h('div', { className: 'sales-list-head' },
-            h('h3', null, '客资流转明细 · 模拟'),
-            caption((data.hasMore ? '当前显示 ' : '') + data.rows.length + ' 条 · 读取于 ' + when(data.readAt))),
-          importError && caption(importError, { role: 'alert', className: 'sales-muted sales-feedback', 'data-error': true }),
-          state.loading && caption('正在读取飞书表格…', { role: 'status' }),
-          state.error && caption(state.error, { role: 'alert', className: 'sales-muted sales-feedback', 'data-error': true }),
-          data && h('div', { className: 'sales-queue sales-preview-scroll' },
-            h('table', null,
-              h('thead', null, h('tr', null, columns.map(label => h('th', { scope: 'col', key: label }, label)))),
-              h('tbody', null, data.rows.map((row, i) => h('tr', { key: i },
-                row.map((value, j) => h('td', { key: j }, cell(value, j))))))))));
     }
 
     function ArchivePanel() {
@@ -2755,7 +2497,7 @@ const bundle = {
               }, '工作台')))));
     }
 
-    function TeamSalesPanel({ view, navigate }) {
+    function TeamSalesPanel() {
       const route = () => {
         const hash = window.location.hash;
         return hash === '#sales-workspace' || reportHashes.includes(hash) ? hash : '';
@@ -2775,7 +2517,6 @@ const bundle = {
           .catch(() => { if (!controller.signal.aborted) setMode('unavailable'); });
         return () => { controller.abort(); window.removeEventListener('hashchange', update); };
       }, []);
-      if (mode === 'preview') return h(SalesPanel, { view, navigate });
       if (mode !== 'team') return caption(mode ? '暂时无法打开团队工作台' : '正在打开团队工作台…');
       const setup = !hash && new URLSearchParams(window.location.search).get('sales-entry') === 'setup';
       return h('iframe', { title: '团队销售工作台', src: '/sales/team?desktop=1' + (setup ? '&setup=1' : '') + hash,
@@ -2791,9 +2532,11 @@ const bundle = {
         const navigate = panel => layout?.selectPanel(panel);
         const activateLink = () => {
           if (!ready || !layout) return;
-          // 「待分派」侧栏入口已停用，旧书签 #sales 落到「我的客户」。
-          if (window.location.hash === '#sales') navigate(mine);
-          if (window.location.hash === '#sales-feishu') navigate(feishu);
+          // 退役入口的旧书签统一落到真实客户工作台。
+          if (['#sales', '#sales-feishu', '#sales-feishu-sync'].includes(window.location.hash)) {
+            window.location.hash = '#sales-mine';
+            navigate(mine);
+          }
           if (window.location.hash === '#sales-mine') navigate(mine);
           if (window.location.hash === '#sales-workspace') navigate(mine);
           if (reportHashes.includes(window.location.hash)) navigate(mine);
@@ -2804,8 +2547,7 @@ const bundle = {
 
         ctx.slots.inject('main', () => {
           const unregister = [ctx.slots.register({ name: 'main', key: mine },
-            () => h(TeamSalesPanel, { view: mine, navigate }))];
-          unregister.push(ctx.slots.register({ name: 'main', key: feishu }, () => h(FeishuPreview, { navigate })));
+            () => h(TeamSalesPanel, {}))];
           unregister.push(ctx.slots.register({ name: 'main', key: archive }, () => h(ArchivePanel, {})));
           unregister.push(ctx.slots.register({ name: 'main', key: conn }, () => h(ConnPanel, {})));
           ready = true;
@@ -2816,16 +2558,13 @@ const bundle = {
           const removeMine = ctx.slots.register({
             name: 'sidebar.panellist', id: mine, order: 0, label: () => '我的客户',
           }, peopleIcon);
-          const removeFeishu = ctx.slots.register({
-            name: 'sidebar.panellist', id: feishu, order: 1, label: () => '飞书客资',
-          }, tableIcon);
           const removeArchive = ctx.slots.register({
-            name: 'sidebar.panellist', id: archive, order: 2, label: () => '企微归档',
+            name: 'sidebar.panellist', id: archive, order: 1, label: () => '企微归档',
           }, archiveIcon);
           // 「连接状态」不再占侧栏：设置页「企微 / WeCom」已有完整状态块 + 一键连接。
-          // 想看链路细节去那里，销售侧栏只留三个真干活的入口。
+          // 想看链路细节去那里，销售侧栏只保留客户和企微归档入口。
           const removeConn = () => {};
-          return () => { removeConn(); removeArchive(); removeFeishu(); removeMine(); };
+          return () => { removeConn(); removeArchive(); removeMine(); };
         });
         // 设置页：DSH 设置里的「企微 / WeCom」分组
         ctx.slots.inject('settings.section', () => ctx.slots.register(
