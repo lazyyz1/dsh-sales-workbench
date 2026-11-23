@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { messageFingerprint } from './local-wecom-chats.mjs';
 import { createCustomerMemory, formalContext, contextHash } from './customer-ai-context.mjs';
 import { generateChatWorkspaceAnalysis } from './profile.mjs';
+import { redactConversationText } from './sales-grading.mjs';
 
 class WorkspaceError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -100,6 +101,7 @@ function findCases(cases, messages, followups) {
 
 export function createChatWorkspace({
   folder, archivePath, localChatSources, localWeCom, loadLeads, generate = generateChatWorkspaceAnalysis, loadFeishuReplyKnowledge, findMember,
+  dossierFor,
 }) {
   mkdirSync(folder, { recursive: true });
   const statePath = join(folder, 'chat-workspace.json');
@@ -191,6 +193,10 @@ export function createChatWorkspace({
     const allMessages = combinedMessages(lead, binding, -1);
     const messages = allMessages.slice(-250);
     const customerContext = formalContext(lead);
+    const dossier = dossierFor?.(lead, allMessages);
+    if (dossier) customerContext.dossier = Object.fromEntries(Object.values(dossier.fields)
+      .filter(item => item.value)
+      .map(item => [item.label, { value: redactConversationText(item.value), source: item.manual ? '人工修正' : '客户表达' }]));
     const manualFacts = (lead.events || []).filter(item => item.type === 'follow' && !item.revokedAt && item.actor !== '企微归档')
       .map(item => ({ id: item.id || contextHash([item.actor, item.occurredAt || item.at, item.text]),
         at: item.occurredAt || item.at, text: item.text, source: 'manual' }));

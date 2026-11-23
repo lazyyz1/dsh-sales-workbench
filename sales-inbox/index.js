@@ -20,6 +20,7 @@ import { createCommunicationReviews } from './communication-review.mjs';
 import { createAppointmentReviews } from './appointment-review.mjs';
 import { createDiagnosisReviews } from './diagnosis-review.mjs';
 import { createCustomerMaster, isMasterCustomer } from './customer-master.mjs';
+import { createCustomerDossiers } from './customer-dossier.mjs';
 import { createDailyUpload } from './daily-upload.mjs';
 import { createSalesAccounts, createSalesTeam } from './sales-accounts.mjs';
 import { createWeComLogin, readWeComLoginConfig, weComOwnerId } from './sales-wecom-login.mjs';
@@ -380,7 +381,20 @@ export function apply(ctx) {
   });
   const legacy = join(folder, 'lead.json');
   const filename = join(folder, 'leads.json');
-  const localWeCom = createLocalWeComChats(folder);
+  const dossierTarget = join(folder, 'customer-dossier-target.json');
+  const dossierConfig = existsSync(dossierTarget) ? JSON.parse(readFileSync(dossierTarget, 'utf8')) : null;
+  const originalCustomers = Boolean(wecomReportTable && dossierConfig?.table === wecomReportTable);
+  const localWeCom = createLocalWeComChats(folder, { trackDossier: originalCustomers });
+  const dossiers = createCustomerDossiers({
+    file: join(folder, 'customer-dossiers.json'),
+    readMessages: lead => chatWorkspace.readMessages(lead),
+    identityCandidates(lead) {
+      if (!lead.localWeComImported || !lead.name) return [];
+      const name = lead.name.trim().normalize('NFKC').toLowerCase();
+      return load().filter(other => !other.localWeComImported && other.wecom && other.name?.trim().normalize('NFKC').toLowerCase() === name)
+        .map(other => other.id).sort();
+    },
+  });
   const desktopOnboarding = createWindowsOnboarding(join(HERE, 'archive'));
   const includeDailyLead = isMasterCustomer;
   const gradeSuggestions = createGradeSuggestions({
@@ -400,12 +414,14 @@ export function apply(ctx) {
     file: join(folder, 'diagnosis-reviews.json'), generate: generateGradeSignals, dateFor: businessDate,
     readMessages: lead => chatWorkspace.readMessages(lead),
   });
-  const masterTable = process.env.DSH_SALES_FEISHU_MASTER_TABLE || '';
+  const masterTable = originalCustomers ? wecomReportTable : process.env.DSH_SALES_FEISHU_MASTER_TABLE || '';
   const masterConfigured = Boolean(masterTable && feishuConfig.base);
   const customerMaster = createCustomerMaster({
-    file: join(folder, 'customer-master-sync.json'), table: masterTable,
+    file: join(folder, originalCustomers ? 'customer-dossier-sync.json' : 'customer-master-sync.json'), table: masterTable,
     url: new URL('?table=' + masterTable, feishuConfig.url).href,
     configured: masterConfigured,
+    original: originalCustomers, originalRows: originalCustomers ? dossierConfig.rows : {},
+    dossierFor: dossiers.view, dossierJob: localWeCom.dossierJob,
     callFeishu, dateFor: businessDate, loadLead: id => load().find(lead => lead.id === id),
     readMessages: lead => chatWorkspace.readMessages(lead),
     loadSuggestion(lead) { return gradeSuggestions?.inspect(lead).suggestion; },
@@ -500,7 +516,9 @@ export function apply(ctx) {
   }
 
   function load() {
-    return [...JSON.parse(readFileSync(filename, 'utf8')), ...localWeCom.importedLeads()];
+    const contacts = JSON.parse(readFileSync(filename, 'utf8'));
+    return [...contacts.map(lead => lead.wecom === true && dossierConfig?.sourceIds?.[lead.id]
+      ? { ...lead, wecom: dossierConfig.sourceIds[lead.id] } : lead), ...localWeCom.importedLeads()];
   }
 
   function save(leads) {
@@ -524,14 +542,39 @@ export function apply(ctx) {
     loadLeads: load,
     findMember: id => accounts?.mappedMembers(wecomLoginConfig().corpId).find(person => person.id === id),
     loadFeishuReplyKnowledge: createFeishuReplyKnowledge(callFeishuCli),
+    dossierFor: dossiers.view,
   });
   const daily = createSalesDaily({
     loadLeads: load, saveLeads: save, peopleFor, includeLead: includeDailyLead,
     readMessages: chatWorkspace.readMessages,
     projectCustomer,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews,
-    customerMaster, dailyUpload,
+    customerMaster, dailyUpload, dossiers, queueDossier: localWeCom.queueDossier,
     leadBusy: id => refreshingLeadData || (id ? wecomBusy.has(id) : wecomBusy.size > 0),
+  });
+  if (originalCustomers) ctx.effect(() => {
+    let busy = false;
+    let stopped = false;
+    const timer = setInterval(async () => {
+      if (busy) return;
+      busy = true;
+      try {
+        for (const job of localWeCom.dossierJobs()) {
+          if (stopped) break;
+          try {
+            const lead = load().find(item => item.id === job.lead);
+            if (lead) dossiers.retainEvidence(lead);
+            await customerMaster.upload(job.lead);
+            localWeCom.finishDossier(job);
+          } catch (error) {
+            localWeCom.finishDossier(job, error);
+          }
+        }
+      } catch (error) {
+        console.error('[sales-inbox] 客户档案任务暂时无法处理', error.code || error.name);
+      } finally { busy = false; }
+    }, 10000);
+    return () => { stopped = true; clearInterval(timer); };
   });
   const feishuLogin = accounts && createHarnessSalesFeishuLogin({ ctx, accounts, profileHome: process.env.DSH_HOME, companyIdentity });
   function projectCustomer(lead, actor = 'manager') {
@@ -659,6 +702,22 @@ export function apply(ctx) {
   };
 
   async function syncWeComLead(lead) {
+    if (originalCustomers) {
+      const updates = {};
+      try {
+        dossiers.retainEvidence(lead);
+        await customerMaster.upload(lead.id);
+        updates.feishuSync = '已同步';
+        updates.feishuStage = lead.stage;
+        updates.feishuCreateUncertain = false;
+      } catch (error) {
+        updates.feishuSync = error.message || '飞书同步待重试';
+        localWeCom.queueDossier(lead.id);
+      }
+      const current = load().find(item => item.id === lead.id) || lead;
+      storeLead({ ...current, ...updates });
+      return Object.assign(lead, updates);
+    }
     const filter = JSON.stringify({ logic: 'and', conditions: [['同步键', '==', lead.id]] });
     const fields = {
       '联调记录': lead.name, '同步键': lead.id, '接待员工': lead.owner.name,
@@ -745,7 +804,7 @@ export function apply(ctx) {
         lead.owner = owner;
         lead.stage = '待首联';
       }
-      lead.wecom = true;
+      lead.wecom = { ...(typeof lead.wecom === 'object' ? lead.wecom : {}), corpId, externalId };
       lead.feishuSync = '同步中';
       storeLead(lead);
       await syncWeComLead(lead);

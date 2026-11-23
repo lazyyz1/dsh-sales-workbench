@@ -42,7 +42,7 @@ function upsertMessages(db, owner, lead, rows) {
   return result;
 }
 
-export function createLocalWeComChats(folder) {
+export function createLocalWeComChats(folder, { trackDossier = false } = {}) {
   const filename = join(folder, 'employee-wecom-chats.sqlite');
 
   function open() {
@@ -82,6 +82,10 @@ export function createLocalWeComChats(folder) {
         tenant TEXT NOT NULL, source TEXT NOT NULL, batch TEXT NOT NULL,
         payload TEXT NOT NULL, receipt TEXT NOT NULL,
         PRIMARY KEY (tenant, source, batch)
+      );
+      CREATE TABLE IF NOT EXISTS customer_dossier_jobs (
+        lead TEXT PRIMARY KEY, generation INTEGER NOT NULL, due INTEGER,
+        attempts INTEGER NOT NULL, issue TEXT NOT NULL
       );`);
     return db;
   }
@@ -107,6 +111,42 @@ export function createLocalWeComChats(folder) {
     return readExisting(db => hasTable(db, 'employee_chat_leads')
       ? db.prepare('SELECT body FROM employee_chat_leads ORDER BY rowid').all().map(row => JSON.parse(row.body))
       : [], []);
+  }
+
+  function markDossier(db, lead) {
+    if (!trackDossier) return;
+    db.prepare(`INSERT INTO customer_dossier_jobs VALUES (?, 1, ?, 0, '')
+      ON CONFLICT (lead) DO UPDATE SET generation = generation + 1,
+        due = min(coalesce(due, excluded.due), excluded.due), attempts = 0, issue = ''`)
+      .run(lead, Date.now() + 60000);
+  }
+
+  function queueDossier(lead) {
+    if (!trackDossier) return;
+    const db = open();
+    try { markDossier(db, lead); } finally { db.close(); }
+  }
+
+  function dossierJobs() {
+    return readExisting(db => hasTable(db, 'customer_dossier_jobs')
+      ? db.prepare('SELECT * FROM customer_dossier_jobs WHERE due <= ? ORDER BY due LIMIT 4').all(Date.now()) : [], []);
+  }
+
+  function dossierJob(lead) {
+    return readExisting(db => hasTable(db, 'customer_dossier_jobs')
+      ? db.prepare('SELECT issue, due FROM customer_dossier_jobs WHERE lead = ?').get(lead) || null : null, null);
+  }
+
+  function finishDossier(job, error) {
+    const db = open();
+    try {
+      if (!error) db.prepare('DELETE FROM customer_dossier_jobs WHERE lead = ? AND generation = ?').run(job.lead, job.generation);
+      else {
+        const due = error.status === 409 ? null : Date.now() + Math.min(3600000, 60000 * (2 ** Math.min(job.attempts, 6)));
+        db.prepare('UPDATE customer_dossier_jobs SET due = ?, issue = ?, attempts = attempts + 1 WHERE lead = ? AND generation = ?')
+          .run(due, clean(error.message, 240), job.lead, job.generation);
+      }
+    } finally { db.close(); }
   }
 
   function saveImportedLeads(leads) {
@@ -159,7 +199,8 @@ export function createLocalWeComChats(folder) {
         return reply({ error: '这个客户与本机单聊的关联有冲突，请核对账号和客户' }, 409);
       }
       if (!ownerLink) db.prepare('INSERT INTO local_chats VALUES (?, ?, ?)').run(actor, lead.id, body.source);
-      upsertMessages(db, actor, lead.id, rows);
+      const changes = upsertMessages(db, actor, lead.id, rows);
+      if (changes.newMessages || changes.revisedMessages) markDossier(db, lead.id);
       const { count } = db.prepare('SELECT count(*) count FROM local_chat_messages WHERE owner = ? AND lead = ?').get(actor, lead.id);
       db.exec('COMMIT');
       return reply({ customer: lead.name, stored: count });
@@ -245,6 +286,7 @@ export function createLocalWeComChats(folder) {
       const receipt = { customerId: lead.id, newCustomers: existing ? 0 : 1, updatedCustomers,
         matchNeedsReview: !existing && name && leads.some(item => item.name === name) ? 1 : 0,
         ...upsertMessages(db, actor.owner, lead.id, rows) };
+      if (receipt.newCustomers || receipt.updatedCustomers || receipt.newMessages || receipt.revisedMessages) markDossier(db, lead.id);
       db.prepare('INSERT INTO employee_chat_batches VALUES (?, ?, ?, ?, ?)')
         .run(actor.tenant, body.source, body.batch, payload, JSON.stringify(receipt));
       db.exec('COMMIT');
@@ -252,5 +294,5 @@ export function createLocalWeComChats(folder) {
     } finally { db.close(); }
   }
 
-  return { summary, receive, onboard, importedLeads, saveImportedLeads };
+  return { summary, receive, onboard, importedLeads, saveImportedLeads, queueDossier, dossierJobs, dossierJob, finishDossier };
 }

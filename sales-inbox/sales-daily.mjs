@@ -5,6 +5,7 @@ import { CommunicationReviewError } from './communication-review.mjs';
 import { AppointmentReviewError } from './appointment-review.mjs';
 import { DiagnosisReviewError } from './diagnosis-review.mjs';
 import { CustomerMasterError, isMasterCustomer } from './customer-master.mjs';
+import { DossierError } from './customer-dossier.mjs';
 import { DailyUploadError } from './daily-upload.mjs';
 import { customerLifecycle, manualQueueStates, queueLabels } from './customer-lifecycle.mjs';
 
@@ -110,7 +111,7 @@ export function makeDailyReport(leads, people, at = new Date().toISOString()) {
 
 export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggestions, communicationReviews, readMessages,
   projectCustomer = (lead, actor) => salesCustomerCard(lead, null, actor),
-  appointmentReviews, diagnosisReviews, customerMaster, dailyUpload,
+  appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers, queueDossier = () => {},
   includeLead = () => true, leadBusy = () => false }) {
   function masterLead(actor, id) {
     if (!customerMaster) throw new DailyError(404, '客户主表尚未连接');
@@ -263,11 +264,15 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
       if (!actor) throw new DailyError(401, '请先登录工作台');
       const at = new Date().toISOString();
       if (request.method === 'GET') {
-        if (!['', 'customer-master', 'personnel-preview', 'grade-suggestion'].includes(url.searchParams.get('view') || '')) {
+        if (!['', 'customer-master', 'customer-dossier', 'personnel-preview', 'grade-suggestion'].includes(url.searchParams.get('view') || '')) {
           throw new DailyError(404, '找不到这个日报视图');
         }
         if (url.searchParams.get('view') === 'customer-master') {
           return Response.json(customerMaster.view(masterLead(actor, url.searchParams.get('id'))), { headers: noCache });
+        }
+        if (url.searchParams.get('view') === 'customer-dossier') {
+          if (!dossiers) throw new DailyError(404, '客户档案尚未启用');
+          return Response.json(dossiers.view(masterLead(actor, url.searchParams.get('id'))), { headers: noCache });
         }
         const leads = loadLeads().filter(includeLead);
         const people = peopleFor(leads);
@@ -311,6 +316,13 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
       if (raw.length > 8192) throw new DailyError(413, '提交内容过长');
       const body = JSON.parse(raw);
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new DailyError(400, '提交内容有误');
+      if (body.action === 'dossier-edit') {
+        if (!dossiers) throw new DailyError(404, '客户档案尚未启用');
+        const lead = masterLead(actor, body.id);
+        const dossier = dossiers.edit(lead, actor, body);
+        queueDossier(lead.id);
+        return Response.json(dossier, { headers: noCache });
+      }
       if (body.action === 'master-upload') {
         if (actor === 'manager') throw new DailyError(403, '请由负责销售上传客户');
         const lead = masterLead(actor, body.id);
@@ -388,11 +400,12 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
       if (leadBusy(leads[index].id)) throw new DailyError(409, '客户资料正在更新，请稍后重新保存');
       leads[index] = mutate(leads[index], body, actor, people, at);
       saveLeads(leads);
+      queueDossier(leads[index].id);
       return Response.json({ ok: true, lead: projectCustomer(leads[index], actor) }, { headers: noCache });
     } catch (error) {
       const known = error instanceof DailyError || error instanceof GradeSuggestionError ||
         error instanceof CommunicationReviewError || error instanceof AppointmentReviewError || error instanceof DiagnosisReviewError ||
-        error instanceof CustomerMasterError || error instanceof DailyUploadError;
+        error instanceof CustomerMasterError || error instanceof DailyUploadError || error instanceof DossierError;
       return Response.json({ error: known ? error.message : error instanceof SyntaxError ? '提交内容有误' : '日报操作暂不可用' },
         { status: known ? error.status : error instanceof SyntaxError ? 400 : 500, headers: noCache });
     }

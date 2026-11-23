@@ -31,7 +31,7 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
     return receipt;
   }
 
-  async function upload(key, fields, { date, stamp } = {}) {
+  async function upload(key, fields, { date, stamp, beforeWrite } = {}) {
     const id = scoped(key);
     if (running.has(id)) throw new ErrorType(409, '这条记录正在上传');
     running.add(id);
@@ -41,17 +41,23 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
       const before = state(key, fields);
       const remote = await lookup(key);
       if (before.syncState === 'needs-review' && before.operation?.state === 'unknown') {
-        if (!remote || !matches(remote, before.operation.fields)) {
+        const previousId = before.operation.recordId;
+        if (remote && (!previousId || remote.id === previousId) && matches(remote, before.operation.fields)) {
+          const recovered = verified(key, remote.id, before.operation);
+          if (recovered.version === version) return recovered;
+        } else if (!previousId || remote?.id !== previousId) {
           throw new ErrorType(409, '上次提交的结果待核对，目前不能确定远端是否完成。请稍后重新核对原行。');
         }
-        const recovered = verified(key, remote.id, before.operation);
-        if (recovered.version === version) return recovered;
       } else if (before.syncState === 'needs-review' && !remote && load()[key]?.pendingCreate) {
         throw new ErrorType(409, '旧建行结果还未查到，请核对远端原表；当前保留待核状态。');
       }
       if (before.syncState === 'synced' && remote && remote.id === before.receipt.recordId && matches(remote, fields)) {
         return before.receipt;
       }
+      if (before.receipt?.targetKey === targetKey && before.receipt.recordId !== remote?.id) {
+        throw new ErrorType(409, '飞书上的原记录已变化，请先核对，避免另建一行。');
+      }
+      await beforeWrite?.(remote);
       const payload = stamp ? stamp(fields) : fields;
       const operation = { id: randomUUID(), businessKey: key, target, recordId: remote?.id ?? null,
         version, fields: payload, date, state: 'unknown', submittedAt: new Date().toISOString() };

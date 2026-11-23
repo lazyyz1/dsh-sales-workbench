@@ -577,6 +577,76 @@ const bundle = {
       diagnosis: ['diagnosisConfirmed', 'diagnosisPending', '位待核'],
     };
 
+    function DossierFields({ dossier }) {
+      if (!dossier) return null;
+      const values = Object.values(dossier.fields).filter(item => item.value || item.manual);
+      return h(Fragment, null,
+        dossier.unresolvedIdentity && caption('发现同名历史客资，身份待核对。', { role: 'status' }),
+        values.length ? h('dl', { className: 'sales-facts sales-master-facts' },
+          ...values.map(item => fact(item.label, (item.value || '已人工清空') + (item.manual ? ' · 人工修正' : ''))))
+          : caption('聊天中暂未识别到明确的客户资料。'));
+    }
+
+    function CustomerDossier({ lead, role, canEdit }) {
+      const [dossier, setDossier] = useState(null);
+      const [error, setError] = useState('');
+      const [editing, setEditing] = useState(false);
+      const [busy, setBusy] = useState(false);
+      const [revision, setRevision] = useState(0);
+      useEffect(() => {
+        const request = new AbortController();
+        dailyRequest(role, null, request.signal, 'customer-dossier', lead.id).then(data => {
+          if (!request.signal.aborted) setDossier(data);
+        }).catch(error => {
+          if (!request.signal.aborted) setError(error.message);
+        });
+        return () => request.abort();
+      }, [role, lead.id, lead.events?.length, lead.chatFacts?.version, revision]);
+
+      async function save(changes) {
+        setBusy(true);
+        setError('');
+        try {
+          setDossier(await dailyRequest(role, { action: 'dossier-edit', id: lead.id, version: dossier.version, changes }));
+          setEditing(false);
+        } catch (error) {
+          setError(error.message);
+          setRevision(value => value + 1);
+        } finally { setBusy(false); }
+      }
+
+      function submit(event) {
+        event.preventDefault();
+        const values = new FormData(event.currentTarget);
+        const changes = Object.fromEntries(Object.entries(dossier.fields)
+          .filter(([key,item]) => values.get(key).trim() !== item.value)
+          .map(([key]) => [key, { value: values.get(key) }]));
+        if (!Object.keys(changes).length) { setEditing(false); return; }
+        void save(changes);
+      }
+      const rows = dossier?.activities || [];
+      return h('section', { className: 'sales-section', 'aria-label': '客户档案' },
+        h('div', { className: 'sales-actions' }, h('h3', null, '客户档案'),
+          canEdit && dossier && button(editing ? '收起修正' : '修正资料', {
+            disabled: busy, onClick: () => setEditing(value => !value),
+          })),
+        error && caption(error, { role: 'alert' }),
+        !dossier && !error && caption('正在读取客户档案…', { role: 'status' }),
+        dossier && !editing && h(DossierFields, { dossier }),
+        editing && dossier && h('form', { className: 'sales-form', onSubmit: submit, key: dossier.version },
+          ...Object.entries(dossier.fields).map(([key,item]) => h('div', { key },
+            h('label', null, item.label, h('textarea', { name: key, defaultValue: item.value, rows: 1, maxLength: 800, disabled: busy })),
+            item.manual && button('恢复自动整理', { disabled: busy, onClick: () => void save({ [key]: { restore: true } }) }))),
+          button(busy ? '保存中…' : '保存修正', { type: 'submit', disabled: busy })),
+        dossier && h('details', { className: 'sales-customer-disclosure' },
+          h('summary', null, '跟进过程（' + rows.length + '）'),
+          rows.length ? h('ol', { className: 'sales-grade-evidence' },
+            ...rows.map(item => h('li', { key: item.id }, caption(when(item.at) + ' · ' + item.type),
+              h('span', null, item.detail), item.excerpt && h('details', null,
+                h('summary', null, '查看聊天依据'), h('p', null, item.excerpt)))))
+            : caption('暂无实质跟进记录。')));
+    }
+
     function CustomerMaster({ role, customers, initialId, onBack, onCustomer, configured }) {
       const [id, setId] = useState(() => customers.find(item => item.id === initialId)?.id ??
         [...customers].sort((a, b) => (Date.parse(b.chatFacts?.lastAt || b.lastChatAt) || 0) -
@@ -610,7 +680,8 @@ const bundle = {
         }
       }
       const receipt = customer?.receipt;
-      const syncLabel = { unconfigured: '飞书客户主表尚未配置', 'not-uploaded': '尚未上传',
+      const syncLabel = customer?.queued?.issue || (customer?.queued ? '已排入自动同步' : null) ||
+        { unconfigured: '飞书客户主表尚未配置', 'not-uploaded': '尚未上传',
         synced: '已上传', updated: '有更新待上传', 'needs-review': '待核对上次同步', retryable: '上次未发送，可重试' }[customer?.syncState];
       return h('section', { className: 'sales-daily', 'aria-label': '飞书客户主表' },
         h('div', { className: 'sales-sync-head' },
@@ -634,6 +705,7 @@ const bundle = {
           syncLabel + (receipt?.at ? ' · 上次核验 ' + when(receipt.at) : '')),
         id && !customer && !error && caption('正在读取客户…', { role: 'status' }),
         customer && h(Fragment, null,
+          h(DossierFields, { dossier: customer.dossier }),
           h('dl', { className: 'sales-facts sales-master-facts' },
             fact('当前进度', status(customer.stage)),
             fact('正式评级', gradeLabel(customer.grade)),
@@ -1020,6 +1092,7 @@ const bundle = {
             masterReceipt && h('a', { href: masterReceipt.url, target: '_blank', rel: 'noreferrer' },
               '上次飞书上传记录'))),
         h(CustomerOverview, { lead, followups }),
+        teamMode && h(CustomerDossier, { key: lead.id, lead, role, canEdit: canFollow }),
         showNote && h('p', { className: 'sales-note' }, note),
         teamMode && canFollow && h('details', { className: 'sales-section sales-customer-disclosure' },
           h('summary', null, '调整客资状态'),
