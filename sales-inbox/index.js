@@ -15,7 +15,7 @@ import { cleanupLegacyArchive } from './real-data-archive-cleanup.mjs';
 import { createWindowsOnboarding } from './setup/employee-harness/bridge.mjs';
 import { createFeishuReplyKnowledge, replyKnowledgeSources } from './feishu-reply-knowledge.mjs';
 import { businessDate, createSalesDaily, salesCustomerCard } from './sales-daily.mjs';
-import { createGradeSuggestions } from './sales-grading.mjs';
+import { createGradeSuggestions, manualGradeLocked } from './sales-grading.mjs';
 import { createCommunicationReviews } from './communication-review.mjs';
 import { createAppointmentReviews } from './appointment-review.mjs';
 import { createDiagnosisReviews } from './diagnosis-review.mjs';
@@ -384,10 +384,28 @@ export function apply(ctx) {
   const dossierTarget = join(folder, 'customer-dossier-target.json');
   const dossierConfig = existsSync(dossierTarget) ? JSON.parse(readFileSync(dossierTarget, 'utf8')) : null;
   const originalCustomers = Boolean(wecomReportTable && dossierConfig?.table === wecomReportTable);
-  const localWeCom = createLocalWeComChats(folder, { trackDossier: originalCustomers });
+  const autoGradeEnabled = originalCustomers && dossierConfig.autoGrade === true;
+  const verifiedDialogue = new Map(Object.entries(dossierConfig?.verifiedDialogue || {})
+    .filter(([canonical, entry]) => originalCustomers && dossierConfig.rows?.[canonical] === entry?.recordId &&
+      typeof entry?.local === 'string' && typeof entry?.owner === 'string'));
+  const canonicalByLocal = new Map([...verifiedDialogue].map(([canonical, entry]) => [entry.local, canonical]));
+  const localWeCom = createLocalWeComChats(folder, {
+    trackDossier: originalCustomers,
+    dossierLeadId: id => canonicalByLocal.get(id) || id,
+  });
+  function verifiedDialogueLead(lead) {
+    const bound = verifiedDialogue.get(lead.id);
+    return bound ? localWeCom.importedLeads().find(candidate => candidate.id === bound.local && candidate.owner?.id === bound.owner) : null;
+  }
+  function dossierMessages(lead) {
+    const local = verifiedDialogueLead(lead);
+    return chatWorkspace.readMessages(local || lead);
+  }
   const dossiers = createCustomerDossiers({
     file: join(folder, 'customer-dossiers.json'),
-    readMessages: lead => chatWorkspace.readMessages(lead),
+    readMessages: dossierMessages,
+    fieldVersion: originalCustomers ? dossierConfig.fieldsVersion || 'validated-original-columns-v1' : 'local-dossier-v1',
+    generate: readApiKey() ? generateGradeSignals : null,
     identityCandidates(lead) {
       if (!lead.localWeComImported || !lead.name) return [];
       const name = lead.name.trim().normalize('NFKC').toLowerCase();
@@ -399,8 +417,8 @@ export function apply(ctx) {
   const includeDailyLead = isMasterCustomer;
   const gradeSuggestions = createGradeSuggestions({
     file: join(folder, 'sales-grade-suggestions.json'), generate: generateGradeSignals,
-    readMessages: lead => chatWorkspace.readMessages(lead),
-    readContext: (lead, persist) => chatWorkspace.readCustomerContext(lead, persist),
+    readMessages: dossierMessages,
+    readContext: (lead, persist) => chatWorkspace.readCustomerContext(verifiedDialogueLead(lead) || lead, persist),
   });
   const communicationReviews = createCommunicationReviews({
     file: join(folder, 'communication-reviews.json'), generate: generateGradeSignals, dateFor: businessDate,
@@ -421,9 +439,12 @@ export function apply(ctx) {
     url: new URL('?table=' + masterTable, feishuConfig.url).href,
     configured: masterConfigured,
     original: originalCustomers, originalRows: originalCustomers ? dossierConfig.rows : {},
+    dialogueColumns: Array.isArray(dossierConfig?.dialogueColumns) ? dossierConfig.dialogueColumns : [],
     dossierFor: dossiers.view, dossierJob: localWeCom.dossierJob,
-    callFeishu, dateFor: businessDate, loadLead: id => load().find(lead => lead.id === id),
-    readMessages: lead => chatWorkspace.readMessages(lead),
+    autoGradeBasis: autoGradeEnabled,
+    loadAutomaticGrade: autoGradeEnabled ? gradeSuggestions.automatic : undefined,
+    callFeishu, dateFor: businessDate, loadLead: id => gradeSubject(load().find(lead => lead.id === id)),
+    readMessages: dossierMessages,
     loadSuggestion(lead) { return gradeSuggestions?.inspect(lead).suggestion; },
     loadPortrait(lead) {
       const file = join(folder, 'chat-workspace.json');
@@ -562,10 +583,21 @@ export function apply(ctx) {
         for (const job of localWeCom.dossierJobs()) {
           if (stopped) break;
           try {
-            const lead = load().find(item => item.id === job.lead);
+            const refresh = () => load().find(item => item.id === job.lead);
+            const lead = refresh();
+            let analysisError;
+            if (lead) {
+              try { await dossiers.organize(lead, refresh); }
+              catch { analysisError = Object.assign(new Error('客户资料整理暂时失败，系统会重试。'), { retryable: true }); }
+              if (autoGradeEnabled && readApiKey()) {
+                try { await gradeSuggestions.assessAutomatically(gradeSubject(lead), () => gradeSubject(refresh())); }
+                catch { analysisError = Object.assign(new Error('自动评级暂时失败，系统会重试。'), { retryable: true }); }
+              }
+            }
+            if (stopped) break;
             if (lead) dossiers.retainEvidence(lead);
             await customerMaster.upload(job.lead);
-            localWeCom.finishDossier(job);
+            localWeCom.finishDossier(job, analysisError);
           } catch (error) {
             localWeCom.finishDossier(job, error);
           }
@@ -577,8 +609,26 @@ export function apply(ctx) {
     return () => { stopped = true; clearInterval(timer); };
   });
   const feishuLogin = accounts && createHarnessSalesFeishuLogin({ ctx, accounts, profileHome: process.env.DSH_HOME, companyIdentity });
+  function gradeSubject(lead) {
+    if (!lead || !autoGradeEnabled || manualGradeLocked(lead)) return lead;
+    const linked = verifiedDialogueLead(lead);
+    if (!linked || !manualGradeLocked(linked)) return lead;
+    return { ...lead, grade: linked.grade || '', cReason: linked.cReason,
+      events: [...(linked.events || []).filter(event => event.type === 'grade'), ...(lead.events || [])] };
+  }
   function projectCustomer(lead, actor = 'manager') {
-    return salesCustomerCard(lead, lead ? chatWorkspace.customerFacts(lead) : undefined, actor);
+    const card = salesCustomerCard(lead, lead ? chatWorkspace.customerFacts(lead) : undefined, actor);
+    if (!card || !autoGradeEnabled) return card;
+    const canonical = canonicalByLocal.get(lead.id);
+    const visibleSubject = gradeSubject(lead);
+    const automatic = manualGradeLocked(visibleSubject) ? null : gradeSuggestions.automatic(visibleSubject) ||
+      (canonical ? gradeSuggestions.automatic(gradeSubject(load().find(item => item.id === canonical))) : null);
+    return { ...card, effectiveGrade: visibleSubject.grade || automatic?.grade || '',
+      manualGrade: lead.grade || '', gradeLocked: manualGradeLocked(lead),
+      cReason: visibleSubject.cReason || (automatic?.grade === 'C' ? automatic.reason : ''),
+      autoGradeEnabled: true,
+      gradeSource: manualGradeLocked(visibleSubject) ? '人工' : automatic ? '系统' : '',
+      ...(automatic ? { automaticGrade: { reason: automatic.reason, evidence: automatic.evidence, at: automatic.at } } : {}) };
   }
   function ownedLeadsFor(id) {
     return load().filter(lead => isMasterCustomer(lead) && (id === 'manager' || lead.owner?.id === id));

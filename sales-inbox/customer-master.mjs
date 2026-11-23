@@ -1,7 +1,8 @@
-import { redactConversationText } from './sales-grading.mjs';
+import { manualGradeLocked, redactConversationText } from './sales-grading.mjs';
 import { customerLifecycle } from './customer-lifecycle.mjs';
 import { createVersionedUpload } from './versioned-upload.mjs';
 import { dossierFields } from './customer-dossier.mjs';
+import { dialogueDossierFields } from './customer-dossier-extraction.mjs';
 
 const grades = ['S', 'A', 'B', 'C'];
 const columns = [
@@ -25,7 +26,7 @@ export class CustomerMasterError extends Error {
 export const isMasterCustomer = lead => Boolean(lead && typeof lead.id === 'string' && !lead.feishuPilot &&
   /^[A-Za-z0-9_.-]{1,128}$/.test(lead.id) && !/^(DEMO|TEST)(?:-|$)/i.test(lead.id));
 
-function snapshot(lead, portrait, suggestion, messages, dossier) {
+function snapshot(lead, portrait, suggestion, messages, dossier, automatic, dateFor) {
   const events = (lead.events || []).filter(event => event.at &&
     ['follow', 'grade'].includes(event.type) && !event.revokedAt);
   const firstOutgoingAt = messages.find(message => message.direction === 'outgoing' || message.from === '我')?.at;
@@ -51,21 +52,27 @@ function snapshot(lead, portrait, suggestion, messages, dossier) {
     clean(details.decisionMaker) && '决策｜' + clean(details.decisionMaker),
   ].filter(Boolean).join('。') || clean(portrait?.summary);
   const adopted = suggestion?.at && events.some(event => event.type === 'grade' && event.suggestedAt === suggestion.at);
+  const manual = manualGradeLocked(lead);
+  const grade = grades.includes(lead.grade) ? lead.grade : manual ? null : automatic?.grade || null;
+  const manualEvent = events.find(event => event.type === 'grade');
+  const basis = manual ? manualEvent?.gradeReason || manualEvent?.cReason || ''
+    : automatic ? [automatic.reason, ...automatic.evidence.map(item => [item.at ? dateFor(item.at) : '', item.text].filter(Boolean).join(' '))].join('｜') : '';
   return {
     id: lead.id, name: lead.name, owner: lead.owner?.name || '未分派',
     stage: lifecycle.stage,
     latest: redactConversationText(latest?.detail || ''),
     latestAt: latest?.at || null, portrait: redactConversationText(summary),
     firstFollowAt: lead.firstFollowAt || firstOutgoingAt || null,
-    grade: grades.includes(lead.grade) ? lead.grade : null,
-    suggestion: grades.includes(suggestion?.grade) && !adopted ? suggestion.grade + ' 级 · 待人工确认' : null,
+    grade, gradeSource: manual ? '人工' : automatic ? '系统' : null, gradeBasis: redactConversationText(basis),
+    gradeCleared: manual && !grade,
+    suggestion: !automatic && grades.includes(suggestion?.grade) && !adopted ? suggestion.grade + ' 级 · 待人工确认' : null,
     nextStep: redactConversationText(clean(lifecycle.activePlan.nextStep)), nextAt: lifecycle.activePlan.nextAt || null,
     dossier: dossier || null,
     history: [...(dossier ? dossier.activities : [...followups, ...chats]), ...gradeHistory, ...planHistory].sort(newest),
   };
 }
 
-function contentFields(current, original) {
+function contentFields(current, original, dialogue = {}, autoGradeBasis = false) {
   const day = current.nextAt && /^\d{4}-\d{2}-\d{2}$/.test(current.nextAt) ? current.nextAt : null;
   const fields = {
     '客户 ID': current.id, '客户称呼': current.name, '负责人': current.owner,
@@ -75,18 +82,49 @@ function contentFields(current, original) {
     '计划日期': day ? day + 'T00:00:00+08:00' : null,
   };
   if (!original) return fields;
-  return { ...fields, '同步键': current.id,
-    ...Object.fromEntries(Object.entries(dossierFields)
-      .map(([key, label]) => [label, redactConversationText(current.dossier?.fields[key]?.value || '') || null])),
+  const known = Object.fromEntries(Object.entries(fields).filter(([,value]) => value !== null && value !== ''));
+  const dossier = Object.fromEntries(Object.entries({ ...dossierFields, ...dialogue }).flatMap(([key, label]) => {
+    const item = current.dossier?.fields[key];
+    const value = redactConversationText(item?.value || '');
+    return value || item?.manual ? [[label, value || null]] : [];
+  }));
+  return { ...known, '同步键': current.id, ...dossier,
+    ...(autoGradeBasis && current.gradeCleared ? { '正式评级': null, '评级依据': null } : {}),
+    ...(autoGradeBasis && current.gradeBasis ? { '评级依据': [current.gradeSource, current.gradeBasis].filter(Boolean).join('｜') } : {}),
     ...(current.firstFollowAt ? { '首联状态': ['已首联'], '首联时间': current.firstFollowAt } : {}),
-    '下次跟进时间': fields['计划日期'],
-    '最近联系时间': current.dossier?.lastContactAt || null };
+    ...(fields['计划日期'] ? { '下次跟进时间': fields['计划日期'] } : {}),
+    ...(current.dossier?.lastContactAt ? { '最近联系时间': current.dossier.lastContactAt } : {}) };
+}
+
+const empty = value => value === null || value === undefined || value === '' || (Array.isArray(value) && !value.length);
+
+function formalPreview(current) {
+  const sourced = {
+    '客户姓名': 'customerName', '机构名称': 'company', '所在地区': 'region',
+    '机构规模': 'scale', '年流水（万元，注明年份）': 'annualRevenue',
+  };
+  const data = Object.entries(sourced).flatMap(([field, key]) => {
+    const result = current.dossier?.fields[key];
+    if (!result?.value && !result?.manual) return [];
+    return [{ field, value: result.value || null, at: result.source?.at || null,
+      evidence: redactConversationText(result.source?.excerpt || ''),
+      origin: result.manual ? '人工修正' : '客户表达' }];
+  });
+  if (current.nextStep) data.push({ field: '下一步跟进', value: current.nextStep, origin: '销售已保存计划' });
+  if (current.nextAt) data.push({ field: '下次跟进时间', value: current.nextAt, origin: '销售已保存计划' });
+  if (current.dossier?.lastContactAt) data.push({
+    field: '最近沟通时间', value: current.dossier.lastContactAt, origin: '实际聊天时间',
+  });
+  return data;
 }
 
 export function createCustomerMaster({ file, table, url, callFeishu, loadLead, loadPortrait, loadSuggestion, dateFor, readMessages,
-  dossierFor, dossierJob, originalRows = {}, original = false, configured = Boolean(table && url) }) {
+  dossierFor, dossierJob, loadAutomaticGrade, originalRows = {}, original = false, dialogueColumns = [],
+  autoGradeBasis = false, configured = Boolean(table && url) }) {
+  const dialogue = Object.fromEntries(Object.entries(dialogueDossierFields).filter(([key]) => original && dialogueColumns.includes(key)));
   const keyColumn = original ? '同步键' : '客户 ID';
-  const requested = original ? ['同步键', '首联状态', '首联时间', '下次跟进时间', ...dossierTableFields.map(field => field.name)] : columns;
+  const requested = original ? ['同步键', '首联状态', '首联时间', '下次跟进时间',
+    ...dossierTableFields.map(field => field.name), ...Object.values(dialogue), ...(autoGradeBasis ? ['评级依据'] : [])] : columns;
   const transfer = createVersionedUpload({ file, target: ['customer-master',table,url], url, ErrorType: CustomerMasterError,
     lookup, matches: sameFields,
     send: (id, fields) => {
@@ -103,12 +141,12 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
 
   function currentFor(lead) {
     const messages = readMessages?.(lead) ?? lead.profile?.chats ?? [];
-    return snapshot(lead, loadPortrait(lead), loadSuggestion(lead), messages, dossierFor?.(lead, messages));
+    return snapshot(lead, loadPortrait(lead), loadSuggestion(lead), messages, dossierFor?.(lead, messages), loadAutomaticGrade?.(lead), dateFor);
   }
 
   function view(lead) {
     const current = currentFor(lead);
-    const { receipt, syncState } = configured ? transfer.state(lead.id, contentFields(current, original)) : { receipt: null, syncState: 'unconfigured' };
+    const { receipt, syncState } = configured ? transfer.state(lead.id, contentFields(current, original, dialogue, autoGradeBasis)) : { receipt: null, syncState: 'unconfigured' };
     return { ...current, url: configured ? url : null, configured, receipt, syncState,
       queued: original ? dossierJob?.(lead.id) || null : null };
   }
@@ -131,6 +169,9 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
     if (fields[keyColumn] !== id || !/^rec[A-Za-z0-9_]+$/.test(recordId)) {
       throw new CustomerMasterError(409, '飞书返回的客户 ID 与所选客户不一致');
     }
+    if (original && !empty(fields['客户 ID']) && fields['客户 ID'] !== id) {
+      throw new CustomerMasterError(409, '飞书这一行的客户 ID 与同步键冲突，请先核对。');
+    }
     if (original && originalRows[id] && originalRows[id] !== recordId) {
       throw new CustomerMasterError(409, '飞书同步键没有指向验收时记录的原行，请先核对。');
     }
@@ -150,13 +191,54 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
     });
   }
 
+  function planOriginalWrite({ remote, fields, previousFields, protections }) {
+    if (!remote) return { fields, protections };
+    const changes = {};
+    const held = { ...protections };
+    for (const [name, value] of Object.entries(fields)) {
+      const previous = remote.fields[name];
+      if (['最近联系时间', '首联状态'].includes(name)) {
+        const forward = name === '最近联系时间' ? empty(previous) || new Date(value) > new Date(previous)
+          : (empty(previous) || previous?.[0] === '待首联') && value[0] === '已首联';
+        if (!held[name] && forward) changes[name] = value;
+        continue;
+      }
+      if (held[name]) continue;
+      if (Object.hasOwn(previousFields, name)) {
+        if (!sameFields(remote, { [name]: previousFields[name] })) { held[name] = true; continue; }
+      } else if (!empty(previous)) { held[name] = true; continue; }
+      if (!sameFields(remote, { [name]: value })) changes[name] = value;
+    }
+    if (Object.hasOwn(fields, '正式评级') && held['正式评级'] && !sameFields(remote, { '正式评级': fields['正式评级'] })) delete changes['评级依据'];
+    return { fields: changes, protections: held };
+  }
+
+  async function preview(id) {
+    if (!configured) throw new CustomerMasterError(503, '飞书客户主表尚未配置');
+    const lead = loadLead(id);
+    if (!isMasterCustomer(lead)) throw new CustomerMasterError(404, '找不到这张客户卡');
+    const current = currentFor(lead);
+    const fields = contentFields(current, original, dialogue, autoGradeBasis);
+    const formalCandidates = formalPreview(current);
+    const remote = await lookup(id);
+    if (!remote) return { id, linked: false, changes: [], protected: [], formalCandidates };
+    const before = transfer.state(id, fields);
+    const plan = original ? planOriginalWrite({ remote, fields,
+      previousFields: before.receipt?.confirmedFields || (before.operation?.state === 'confirmed' ? before.operation.fields : {}),
+      protections: before.protections }) : { fields, protections: {} };
+    return { id, linked: true, recordId: remote.id, changes: Object.entries(plan.fields)
+      .map(([field, value]) => ({ field, before: remote.fields[field] ?? null, value })),
+      protected: Object.keys(plan.protections), formalCandidates };
+  }
+
   async function upload(id) {
     if (!configured) throw new CustomerMasterError(503, '飞书客户主表尚未配置');
     const lead = loadLead(id);
     if (!isMasterCustomer(lead)) throw new CustomerMasterError(404, '找不到这张客户卡');
     const current = currentFor(lead);
-    const content = contentFields(current, original);
+    const content = contentFields(current, original, dialogue, autoGradeBasis);
     await transfer.upload(id, content, {
+      planWrite: original ? planOriginalWrite : undefined,
       stamp: fields => ({ ...fields, '最后同步时间': new Date().toISOString() }),
       beforeWrite(remote) {
         if (!original || remote) return;
@@ -169,5 +251,5 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
     return view(loadLead(id) || lead);
   }
 
-  return { view, upload };
+  return { view, upload, preview };
 }

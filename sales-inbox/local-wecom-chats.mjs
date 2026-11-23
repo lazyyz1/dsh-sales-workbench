@@ -42,7 +42,7 @@ function upsertMessages(db, owner, lead, rows) {
   return result;
 }
 
-export function createLocalWeComChats(folder, { trackDossier = false } = {}) {
+export function createLocalWeComChats(folder, { trackDossier = false, dossierLeadId = id => id } = {}) {
   const filename = join(folder, 'employee-wecom-chats.sqlite');
 
   function open() {
@@ -118,7 +118,7 @@ export function createLocalWeComChats(folder, { trackDossier = false } = {}) {
     db.prepare(`INSERT INTO customer_dossier_jobs VALUES (?, 1, ?, 0, '')
       ON CONFLICT (lead) DO UPDATE SET generation = generation + 1,
         due = min(coalesce(due, excluded.due), excluded.due), attempts = 0, issue = ''`)
-      .run(lead, Date.now() + 60000);
+      .run(dossierLeadId(lead), Date.now() + 60000);
   }
 
   function queueDossier(lead) {
@@ -142,7 +142,8 @@ export function createLocalWeComChats(folder, { trackDossier = false } = {}) {
     try {
       if (!error) db.prepare('DELETE FROM customer_dossier_jobs WHERE lead = ? AND generation = ?').run(job.lead, job.generation);
       else {
-        const due = error.status === 409 ? null : Date.now() + Math.min(3600000, 60000 * (2 ** Math.min(job.attempts, 6)));
+        const blocked = error.retryable === false || (error.status === 409 && error.retryable !== true);
+        const due = blocked ? null : Date.now() + Math.min(3600000, 60000 * (2 ** Math.min(job.attempts, 6)));
         db.prepare('UPDATE customer_dossier_jobs SET due = ?, issue = ?, attempts = attempts + 1 WHERE lead = ? AND generation = ?')
           .run(due, clean(error.message, 240), job.lead, job.generation);
       }

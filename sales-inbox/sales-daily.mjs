@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { GradeSuggestionError, intentRulesVersion } from './sales-grading.mjs';
+import { GradeSuggestionError, intentRulesVersion, manualGradeLocked } from './sales-grading.mjs';
 import { makePersonnelPreview } from './personnel-preview.mjs';
 import { CommunicationReviewError } from './communication-review.mjs';
 import { AppointmentReviewError } from './appointment-review.mjs';
@@ -158,7 +158,10 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
         if (value.length > max) throw new DailyError(400, '客户备注或联系限制过长');
         next[field] = value;
       }
-      const grade = clean(body.grade);
+      const choice = clean(body.grade);
+      const restoreAutomatic = choice === '__auto';
+      const clearManually = choice === '__clear';
+      const grade = restoreAutomatic || clearManually ? '' : choice;
       const lifecycle = customerLifecycle(lead);
       if (lifecycle.isClosed && (clean(body.nextStep) || clean(body.nextAt))) {
         throw new DailyError(409, '客户已结束，重新激活后可安排下一步跟进');
@@ -175,7 +178,8 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
       if (planChanged && (nextStep.length > 240 || Boolean(nextStep) !== Boolean(nextAt) || (nextAt && !validDate(nextAt)))) {
         throw new DailyError(400, '下一步和日期可一起填写或清空，内容最多 240 字');
       }
-      const reclassifying = oldGrade !== grade || (grade === 'C' && cReason && cReason !== lead.cReason);
+      const reclassifying = oldGrade !== grade || (grade === 'C' && cReason && cReason !== lead.cReason) ||
+        (restoreAutomatic && manualGradeLocked(lead)) || (clearManually && !manualGradeLocked(lead));
       if (reclassifying || adoptedAt) {
         const suggestion = gradeSuggestions?.inspect(lead).suggestion;
         if (adoptedAt && (!suggestion || suggestion.at !== adoptedAt || suggestion.grade !== grade ||
@@ -194,8 +198,8 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
         const decisionText = oldGrade === grade ? '确认等级为 ' : '等级调整为 ';
         next.events.unshift({
           type: 'grade', actor: by, confirmedBy: actor, at, fromGrade: oldGrade, toGrade: grade,
-          decision: adoptedAt ? 'adopted' : 'manual', rulesVersion: intentRulesVersion,
-          text: decisionText + (grade || '待分级') + (grade === 'C' ? ' · ' + cReason : '') + (gradeReason ? '（' + gradeReason + '）' : ''),
+          decision: restoreAutomatic ? 'automatic-restored' : adoptedAt ? 'adopted' : 'manual', rulesVersion: intentRulesVersion,
+          text: restoreAutomatic ? '恢复系统评级' : decisionText + (grade || '待分级') + (grade === 'C' ? ' · ' + cReason : '') + (gradeReason ? '（' + gradeReason + '）' : ''),
           ...(grade === 'C' ? { cReason } : {}),
           ...(gradeReason ? { gradeReason } : {}),
           ...(!lifecycle.isClosed && nextStep ? { confirmedNextStep: nextStep, confirmedNextAt: nextAt } : {}),
@@ -264,7 +268,7 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
       if (!actor) throw new DailyError(401, '请先登录工作台');
       const at = new Date().toISOString();
       if (request.method === 'GET') {
-        if (!['', 'customer-master', 'customer-dossier', 'personnel-preview', 'grade-suggestion'].includes(url.searchParams.get('view') || '')) {
+        if (!['', 'customer-master', 'customer-dossier', 'customer-fill-preview', 'personnel-preview', 'grade-suggestion'].includes(url.searchParams.get('view') || '')) {
           throw new DailyError(404, '找不到这个日报视图');
         }
         if (url.searchParams.get('view') === 'customer-master') {
@@ -273,6 +277,10 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
         if (url.searchParams.get('view') === 'customer-dossier') {
           if (!dossiers) throw new DailyError(404, '客户档案尚未启用');
           return Response.json(dossiers.view(masterLead(actor, url.searchParams.get('id'))), { headers: noCache });
+        }
+        if (url.searchParams.get('view') === 'customer-fill-preview') {
+          const lead = masterLead(actor, url.searchParams.get('id'));
+          return Response.json(await customerMaster.preview(lead.id), { headers: noCache });
         }
         const leads = loadLeads().filter(includeLead);
         const people = peopleFor(leads);

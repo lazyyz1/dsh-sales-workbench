@@ -408,6 +408,7 @@ const bundle = {
     const fact = (label, value) => h('div', { key: label }, h('dt', null, label), h('dd', null, value));
 
     const gradeLabel = value => h('span', { className: 'sales-grade', 'data-grade': value || '' }, value ? value + ' 级' : '待分级');
+    const displayGrade = lead => lead.effectiveGrade ?? lead.grade;
     const singaporeInput = () => new Intl.DateTimeFormat('sv-SE', {
       timeZone: 'Asia/Singapore', dateStyle: 'short', timeStyle: 'short',
     }).format(new Date()).replace(' ', 'T');
@@ -652,6 +653,7 @@ const bundle = {
         [...customers].sort((a, b) => (Date.parse(b.chatFacts?.lastAt || b.lastChatAt) || 0) -
           (Date.parse(a.chatFacts?.lastAt || a.lastChatAt) || 0))[0]?.id ?? '');
       const [data, setData] = useState(null);
+      const [fillPreview, setFillPreview] = useState(null);
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
@@ -673,16 +675,25 @@ const bundle = {
         setError('');
         try {
           setData(await dailyRequest(role, { action: 'master-upload', id }));
+          setFillPreview(null);
         } catch (error) {
           setError(error.message);
         } finally {
           setBusy(false);
         }
       }
+      async function seeChanges() {
+        setBusy(true);
+        setError('');
+        try { setFillPreview(await dailyRequest(role, null, undefined, 'customer-fill-preview', id)); }
+        catch (error) { setError(error.message); }
+        finally { setBusy(false); }
+      }
       const receipt = customer?.receipt;
       const syncLabel = customer?.queued?.issue || (customer?.queued ? '已排入自动同步' : null) ||
         { unconfigured: '飞书客户主表尚未配置', 'not-uploaded': '尚未上传',
-        synced: '已上传', updated: '有更新待上传', 'needs-review': '待核对上次同步', retryable: '上次未发送，可重试' }[customer?.syncState];
+        synced: receipt?.written === false ? '已核对，无需写入' : '已上传', updated: '有更新待上传',
+        'needs-review': '待核对上次同步', retryable: '上次未发送，可重试' }[customer?.syncState];
       return h('section', { className: 'sales-daily', 'aria-label': '飞书客户主表' },
         h('div', { className: 'sales-sync-head' },
           h('h2', null, '飞书客户主表'),
@@ -691,24 +702,43 @@ const bundle = {
         customers.length ? h('div', { className: 'sales-actions sales-master-actions' },
           h('label', null, '客户 ', h('select', { value: id, disabled: busy, onChange: event => {
             setData(null);
+            setFillPreview(null);
             setId(event.target.value);
           } }, ...customers.map(item => h('option', { key: item.id, value: item.id },
             item.name + ((item.owner?.name || (typeof item.owner === 'string' && item.owner)) ?
               ' · ' + (item.owner.name || item.owner) : ''))))),
           configured && selected?.capabilities?.edit && button(busy ? '正在上传…' : '手动上传飞书', { disabled: busy || !customer,
             className: 'sales-button sales-primary', onClick: () => void upload() }),
+          configured && button('预览自动填充', { disabled: busy || !customer, onClick: () => void seeChanges() }),
           customer?.url && h('a', { href: receipt?.target === customer.url && receipt?.url ? receipt.url : customer.url,
             target: '_blank', rel: 'noreferrer' }, '打开飞书客户主表')) : caption('暂无客户'),
         error && h('div', { className: 'sales-actions' }, caption(error, { role: 'alert' }),
           !customer && button('重新读取', { onClick: () => setRevision(value => value + 1) })),
         syncLabel && h('p', { role: 'status', className: 'sales-master-receipt' },
-          syncLabel + (receipt?.at ? ' · 上次核验 ' + when(receipt.at) : '')),
+          syncLabel + (receipt?.at ? ' · 上次核验 ' + when(receipt.at) : '') +
+            (receipt?.protectedCount ? ' · 保留 ' + receipt.protectedCount + ' 项原值' : '')),
+        fillPreview?.id === id && h('section', { className: 'sales-section', 'aria-label': '飞书填充差异' },
+          h('h3', null, '飞书填充差异'),
+          !fillPreview.linked ? caption('还没找到这位客户对应的飞书原行。') : h(Fragment, null,
+            fillPreview.changes.length ? h('dl', { className: 'sales-facts sales-master-facts' },
+              ...fillPreview.changes.map(item => fact(item.field, (item.before ?? '空白') + ' → ' + (item.value ?? '清空'))))
+              : caption('这条原行暂无需要写入的变化。'),
+            fillPreview.protected.length > 0 && caption('保留原值 · ' + fillPreview.protected.join('、'))),
+          fillPreview.formalCandidates?.length > 0 && h('details', null,
+            h('summary', null, '23 列业务主表候选'),
+            caption('候选来自当前档案。核实业务主表里的客户原行后才可同步。'),
+            h('ol', { className: 'sales-grade-evidence' },
+              ...fillPreview.formalCandidates.map(item => h('li', { key: item.field },
+                caption([item.field, item.origin, item.at && when(item.at)].filter(Boolean).join(' · ')),
+                h('span', null, item.field === '最近沟通时间' ? when(item.value) : item.value ?? '人工清空'),
+                item.evidence && h('p', null, item.evidence)))))),
         id && !customer && !error && caption('正在读取客户…', { role: 'status' }),
         customer && h(Fragment, null,
           h(DossierFields, { dossier: customer.dossier }),
           h('dl', { className: 'sales-facts sales-master-facts' },
             fact('当前进度', status(customer.stage)),
-            fact('正式评级', gradeLabel(customer.grade)),
+            fact('正式评级', h(Fragment, null, gradeLabel(customer.grade), customer.gradeSource && caption(customer.gradeSource + '评级'))),
+            customer.gradeBasis && fact('评级依据', customer.gradeBasis),
             fact('最新跟进', customer.latest || '暂无跟进'),
             fact('下一步', customer.stage === '已结束' ? '无活动计划' : [customer.nextStep, customer.nextAt].filter(Boolean).join(' · ') || '待安排'),
             customer.portrait && fact('客户画像', customer.portrait),
@@ -963,23 +993,28 @@ const bundle = {
     }
 
     function DailyCustomerActions({ lead, role, busy, onSubmit, gradingReady, canEdit }) {
-      const [chosenGrade, setChosenGrade] = useState(lead.grade || '');
+      const savedGrade = lead.autoGradeEnabled ? lead.gradeLocked ? lead.manualGrade || '__clear' : '__auto' : lead.grade || '';
+      const [chosenGrade, setChosenGrade] = useState(savedGrade);
       const [cReason, setCReason] = useState(lead.cReason || '');
       const [adoptedAt, setAdoptedAt] = useState('');
       const history = (lead.events || []).filter(event => event.type === 'grade');
       useEffect(() => {
-        setChosenGrade(lead.grade || '');
+        setChosenGrade(savedGrade);
         setCReason(lead.cReason || '');
         setAdoptedAt('');
-      }, [lead.grade, lead.cReason, history[0]?.at]);
+      }, [savedGrade, lead.cReason, history[0]?.at]);
       const submit = (event, name) => onSubmit(event, name);
       const option = (value, label = value) => h('option', { key: value, value }, label);
       const label = (name, field) => h('label', null, name, field);
       const primary = text => button(text, { type: 'submit', disabled: busy, className: 'sales-button sales-primary' });
       return h('section', { className: 'sales-section sales-daily-customer', 'aria-label': '分级和下一步' },
-        h('div', { className: 'sales-person' }, h('h3', null, '分级和下一步'), gradeLabel(lead.grade),
-          lead.grade === 'C' && lead.cReason && caption(lead.cReason)),
-        gradingReady && h(GradeAssessment, { lead, role, onAdopt: canEdit ? suggestion => {
+        h('div', { className: 'sales-person' }, h('h3', null, '分级和下一步'), gradeLabel(displayGrade(lead)),
+          lead.gradeSource && caption(lead.gradeSource + '评级'),
+          displayGrade(lead) === 'C' && lead.cReason && caption(lead.cReason)),
+        lead.automaticGrade && h('div', { className: 'sales-grade-evidence' },
+          caption(lead.automaticGrade.reason),
+          evidenceList(lead.automaticGrade.evidence, '系统评级依据')),
+        gradingReady && !lead.autoGradeEnabled && h(GradeAssessment, { lead, role, onAdopt: canEdit ? suggestion => {
           setChosenGrade(suggestion.grade);
           setCReason(suggestion.grade === 'C' ? suggestion.reason : '');
           setAdoptedAt(suggestion.at);
@@ -991,7 +1026,9 @@ const bundle = {
               setChosenGrade(event.target.value);
               setAdoptedAt('');
             } },
-              option('', '待分级'), ...['S', 'A', 'B', 'C'].map(item => option(item, item + ' 级')))),
+              ...(lead.autoGradeEnabled
+                ? [option('__auto', '跟随系统评级'), option('__clear', '人工清空评级')]
+                : [option('', '待分级')]), ...['S', 'A', 'B', 'C'].map(item => option(item, item + ' 级')))),
             lead.queueStatus !== 'closed' && label('计划跟进日期', h('input', { name: 'nextAt', type: 'date', defaultValue: lead.nextAt || '' }))),
           lead.queueStatus !== 'closed' && label('下一步跟进', h('input', { name: 'nextStep', type: 'text', maxLength: 240, defaultValue: lead.nextStep || '' })),
           label('联系限制', h('input', { name: 'contactRestriction', type: 'text', maxLength: 240, defaultValue: lead.contactRestriction || '' })),
@@ -1000,7 +1037,7 @@ const bundle = {
             setCReason(event.target.value);
             setAdoptedAt('');
           } }, option('', '请选择原因'), option('待了解'), option('暂无意向'))),
-          (chosenGrade !== (lead.grade || '') || adoptedAt || (chosenGrade === 'C' && cReason !== (lead.cReason || ''))) &&
+          (chosenGrade !== savedGrade || adoptedAt || (chosenGrade === 'C' && cReason !== (lead.cReason || ''))) &&
             label('分级理由（选填）', h('input', { name: 'gradeReason', type: 'text', maxLength: 200 })),
           h('div', null, primary('保存分级和计划'))),
         history.length > 0 && h('details', { className: 'sales-daily-form-details' },
@@ -1084,7 +1121,7 @@ const bundle = {
       return h('aside', { className: 'sales-side', 'aria-label': '客户详情', id: 'sales-detail' },
         h('div', { className: 'sales-customer-header' },
           h('div', null,
-            h('div', { className: 'sales-customer-name' }, h('h2', null, lead.name), gradeLabel(lead.grade), status(queueLabel(lead))),
+            h('div', { className: 'sales-customer-name' }, h('h2', null, lead.name), gradeLabel(displayGrade(lead)), status(queueLabel(lead))),
             h('div', { className: 'sales-customer-meta' },
               caption([lead.owner?.name || '未分派', lead.source, lead.enteredAt && when(lead.enteredAt), lead.contact].filter(Boolean).join(' · ')))),
           canFollow && onMasterUpload && h('div', { className: 'sales-actions' },
@@ -2014,7 +2051,7 @@ const bundle = {
               }, h('span', { className: 'sales-customer-avatar', 'aria-hidden': true }, [...(item.name || '客')][0]),
                 h('span', null, h('strong', { title: item.name }, item.name),
                 h('span', { className: 'sales-muted' }, [item.contact || item.source, item.owner?.name || '未分派'].join(' · '))),
-                h('span', { className: 'sales-row-tags' }, item.grade && gradeLabel(item.grade), status(queueLabel(item)))))
+                h('span', { className: 'sales-row-tags' }, displayGrade(item) && gradeLabel(displayGrade(item)), status(queueLabel(item)))))
                 : caption(data ? (query ? '当前状态下没有找到符合条件的客户。' : isInbox ? '当前没有可查看的待分派客资。' : '暂无「' + queueLabels[queueFilter] + '」客户。')
                   : (feedback?.error ? '读取失败，请刷新后重试。' : '正在读取客资…'), { className: 'sales-muted sales-empty' })),
             feedback && caption(feedback.text, {

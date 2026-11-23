@@ -9,6 +9,7 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
   const running = new Set();
   const targetKey = uploadVersion(target);
   const scoped = key => targetKey + ':' + key;
+  const failure = (status, message, code, retryable) => Object.assign(new ErrorType(status, message), { code, retryable });
 
   function state(key, fields) {
     const records = load();
@@ -19,49 +20,59 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
       : operation?.state === 'not-sent' ? 'retryable' : !receipt ? 'not-uploaded'
         : receipt.targetKey !== targetKey ? 'needs-review'
           : receipt.version === uploadVersion(fields) ? 'synced' : 'updated';
-    return { receipt, syncState, operation };
+    return { receipt, syncState, operation, protections: saved.protections || {} };
   }
 
   function verified(key, id, operation) {
     const urlForRecord = new URL(url);
     urlForRecord.searchParams.set('record', id);
     const receipt = { recordId: id, url: urlForRecord.href, at: new Date().toISOString(), created: !operation.recordId,
+      written: Object.keys(operation.fields).length > 0,
+      confirmedFields: { ...operation.previousFields, ...operation.fields },
+      protectedCount: Object.keys(operation.protections || {}).length,
       version: operation.version, targetKey, target: url, date: operation.date, operationId: operation.id };
-    store(scoped(key), { receipt, operation: { ...operation, state: 'confirmed', recordId: id } });
+    store(scoped(key), { receipt, protections: operation.protections || {}, operation: { ...operation, state: 'confirmed', recordId: id } });
     return receipt;
   }
 
-  async function upload(key, fields, { date, stamp, beforeWrite } = {}) {
+  async function upload(key, fields, { date, stamp, beforeWrite, planWrite } = {}) {
     const id = scoped(key);
-    if (running.has(id)) throw new ErrorType(409, '这条记录正在上传');
+    if (running.has(id)) throw failure(409, '这条记录正在上传', 'UPLOAD_BUSY', true);
     running.add(id);
     const version = uploadVersion(fields);
     try {
       await prepare();
       const before = state(key, fields);
+      let lastReceipt = before.receipt;
       const remote = await lookup(key);
       if (before.syncState === 'needs-review' && before.operation?.state === 'unknown') {
         const previousId = before.operation.recordId;
         if (remote && (!previousId || remote.id === previousId) && matches(remote, before.operation.fields)) {
-          const recovered = verified(key, remote.id, before.operation);
-          if (recovered.version === version) return recovered;
+          lastReceipt = verified(key, remote.id, before.operation);
+          if (lastReceipt.version === version) return lastReceipt;
         } else if (!previousId || remote?.id !== previousId) {
-          throw new ErrorType(409, '上次提交的结果待核对，目前不能确定远端是否完成。请稍后重新核对原行。');
+          throw failure(409, '上次提交的结果待核对，目前不能确定远端是否完成。稍后会重新核对原行。', 'UPLOAD_UNVERIFIED', true);
         }
       } else if (before.syncState === 'needs-review' && !remote && load()[key]?.pendingCreate) {
         throw new ErrorType(409, '旧建行结果还未查到，请核对远端原表；当前保留待核状态。');
       }
-      if (before.syncState === 'synced' && remote && remote.id === before.receipt.recordId && matches(remote, fields)) {
+      if (!planWrite && before.syncState === 'synced' && remote && remote.id === before.receipt.recordId && matches(remote, fields)) {
         return before.receipt;
       }
       if (before.receipt?.targetKey === targetKey && before.receipt.recordId !== remote?.id) {
         throw new ErrorType(409, '飞书上的原记录已变化，请先核对，避免另建一行。');
       }
       await beforeWrite?.(remote);
-      const payload = stamp ? stamp(fields) : fields;
+      const previousFields = lastReceipt?.confirmedFields || (before.operation?.state === 'confirmed' ? before.operation.fields : {});
+      const plan = planWrite?.({ remote, fields, previousFields, protections: before.protections }) || { fields };
+      const pending = plan.fields;
+      const noChange = remote && planWrite && !Object.keys(pending).length;
+      const payload = noChange ? {} : stamp ? stamp(pending) : pending;
       const operation = { id: randomUUID(), businessKey: key, target, recordId: remote?.id ?? null,
-        version, fields: payload, date, state: 'unknown', submittedAt: new Date().toISOString() };
-      store(id, { operation });
+        version, fields: payload, date, state: 'unknown', submittedAt: new Date().toISOString(),
+        previousFields, protections: plan.protections || before.protections };
+      if (noChange) return verified(key, remote.id, operation);
+      store(id, { operation, protections: operation.protections });
       try { await send(remote?.id, payload); }
       catch (error) {
         if (error.definitelyNotSent) store(id, { operation: { ...operation, state: 'not-sent' } });
