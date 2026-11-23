@@ -1,4 +1,5 @@
 [CmdletBinding()]
+# -Live remains accepted for existing launch commands; every launch uses real data.
 param([ValidateRange(1024,65535)][int] $Port = 3083, [switch] $Live)
 
 $ErrorActionPreference = 'Stop'
@@ -38,7 +39,7 @@ if (!(Test-Path -LiteralPath $profilePackage)) {
 }
 
 $env:DSH_HOME = $profile
-$env:DSH_SALES_LAB_DATA = if ($Live) { Join-Path $dataRoot 'sales-data' } else { Join-Path $dataRoot 'preview-data' }
-$env:DSH_SALES_LAB_DEMO = if ($Live) { '0' } else { '1' }
+$env:DSH_SALES_LAB_DATA = Join-Path $dataRoot 'sales-data'
+Remove-Item Env:DSH_SALES_LAB_DEMO -ErrorAction SilentlyContinue
 & node $hostBin --profile web --host 127.0.0.1 --port $Port --no-open
 exit $LASTEXITCODE

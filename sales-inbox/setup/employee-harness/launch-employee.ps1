@@ -92,6 +92,19 @@ function Update-SalesPlugin {
     [void](New-Item -ItemType Directory -Path $pluginPath -Force)
     $payload = Join-Path $source 'plugin'
     $changed = $false
+    # Remove retired plugin code left by an older installation. Business data
+    # and the local archive are handled separately and are not removed here.
+    foreach ($relative in @('workspace-demo.mjs','daily-feishu-simulation.mjs','feishu-manual-test.mjs',
+        'customer-master-preview.mjs','customer-master-feishu-trial.mjs','wecom-test-notices.mjs','inbox.html',
+        'workbench\workspace-demo.mjs','workbench\daily-feishu-simulation.mjs','workbench\feishu-manual-test.mjs',
+        'workbench\customer-master-preview.mjs','workbench\customer-master-feishu-trial.mjs',
+        'workbench\wecom-test-notices.mjs','workbench\inbox.html')) {
+        $retired = Join-Path $pluginPath $relative
+        if (Test-Path -LiteralPath $retired -PathType Leaf) {
+            Remove-Item -LiteralPath $retired -Force
+            $changed = $true
+        }
+    }
     foreach ($relative in @('bridge.mjs','client.js','cordis.patch.yml','package.json','office-root.cer',
         'chat-sync.mjs','archive-onboarding.mjs','local-onboarding.mjs','team-origin.mjs','team-origin.txt',
         'hide-archive.ps1','archive\WeComArchive.exe','archive\LICENSE.txt',

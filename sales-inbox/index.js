@@ -10,26 +10,23 @@ import { analyzeLeads, generateGradeSignals, readApiKey } from './profile.mjs';
 import { connectionStatus, probeWecom } from './status.mjs';
 import { createChatWorkspace } from './chat-workspace.mjs';
 import { createLocalWeComChats } from './local-wecom-chats.mjs';
+import { cleanupLegacySimulation } from './real-data-cleanup.mjs';
+import { cleanupLegacyArchive } from './real-data-archive-cleanup.mjs';
 import { createWindowsOnboarding } from './setup/employee-harness/bridge.mjs';
 import { createFeishuReplyKnowledge, replyKnowledgeSources } from './feishu-reply-knowledge.mjs';
-import { businessDate, createSalesDaily, makeDailyReport, salesCustomerCard } from './sales-daily.mjs';
-import { createDailyFeishuSimulation } from './daily-feishu-simulation.mjs';
-import { createFeishuManualTest } from './feishu-manual-test.mjs';
+import { businessDate, createSalesDaily, salesCustomerCard } from './sales-daily.mjs';
 import { createGradeSuggestions } from './sales-grading.mjs';
 import { createCommunicationReviews } from './communication-review.mjs';
 import { createAppointmentReviews } from './appointment-review.mjs';
 import { createDiagnosisReviews } from './diagnosis-review.mjs';
-import { createWeComTestNotices, wecomTestGroup } from './wecom-test-notices.mjs';
 import { createCustomerMaster, isMasterCustomer } from './customer-master.mjs';
 import { createDailyUpload } from './daily-upload.mjs';
 import { createSalesAccounts, createSalesTeam } from './sales-accounts.mjs';
 import { createWeComLogin, readWeComLoginConfig, weComOwnerId } from './sales-wecom-login.mjs';
 import { createSalesGateway, readSalesGateway } from './sales-team-gateway.mjs';
 import { createHarnessSalesFeishuLogin } from './sales-feishu-login.mjs';
-import { simulateWorkspaceAnalysis } from './workspace-demo.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const workspaceDemo = process.env.DSH_SALES_LAB_DEMO === '1';
 
 /** 同步器状态：用 pid 文件判断是否已在跑，避免插件每次重载都起第二个。 */
 function syncProcessAlive(pid) {
@@ -63,19 +60,11 @@ function ensureSyncDaemon() {
 export const inject = ['webServer'];
 
 const execFileAsync = promisify(execFile);
-const feishuPreview = {
+const feishuConfig = {
   base: process.env.DSH_SALES_FEISHU_BASE_TOKEN || '',
   table: process.env.DSH_SALES_FEISHU_LEADS_TABLE || '',
   url: process.env.DSH_SALES_FEISHU_BASE_URL || 'https://open.feishu.cn/base/',
-  fields: ['客户称呼', '进线来源', '进入时间', '负责人', '跟进状态', '下次跟进时间'],
 };
-
-const feishuPilot = {
-  recordId: process.env.DSH_SALES_FEISHU_PILOT_RECORD || '',
-  name: '演练客户',
-  assignedAt: '2026-11-05 17:20',
-};
-const pilotId = 'FEISHU-' + feishuPilot.recordId;
 
 const wecomReportTable = process.env.DSH_SALES_FEISHU_WECOM_REPORT_TABLE || '';
 const feishuReportTables = {
@@ -83,7 +72,7 @@ const feishuReportTables = {
   focus: { id: process.env.DSH_SALES_FEISHU_FOCUS_TABLE || '' },
 };
 for (const table of Object.values(feishuReportTables)) {
-  const url = new URL(feishuPreview.url);
+  const url = new URL(feishuConfig.url);
   url.search = new URLSearchParams({ table: table.id });
   table.url = url.href;
 }
@@ -92,7 +81,6 @@ const feishuCliScript = () => process.env.DSH_SALES_LARK_CLI_JS ||
   join(process.env.APPDATA || '.', 'npm', 'node_modules', '@larksuite', 'cli', 'scripts', 'run.js');
 
 async function callFeishuCli(args, errorMessage) {
-  if (workspaceDemo) throw new RequestError(422, '演练预览使用本机样本');
   const cli = feishuCliScript();
   if (!existsSync(cli)) throw new Error('本机未找到飞书命令行工具。');
   try {
@@ -107,9 +95,9 @@ async function callFeishuCli(args, errorMessage) {
   }
 }
 
-async function callFeishu(action, args, table = feishuPreview.table) {
-  if (!feishuPreview.base || !table) throw new RequestError(503, '请先配置飞书 Base 和对应数据表。');
-  return callFeishuCli(['base', action, '--base-token', feishuPreview.base, '--table-id', table, '--as', 'user', ...args],
+async function callFeishu(action, args, table = feishuConfig.table) {
+  if (!feishuConfig.base || !table) throw new RequestError(503, '请先配置飞书 Base 和对应数据表。');
+  return callFeishuCli(['base', action, '--base-token', feishuConfig.base, '--table-id', table, '--as', 'user', ...args],
     '飞书操作未确认，请检查本机飞书登录和表格权限，再重试。');
 }
 
@@ -117,7 +105,7 @@ async function loadSalesKnowledge() {
   const space = process.env.DSH_SALES_FEISHU_WIKI_SPACE || '';
   const sampleToken = replyKnowledgeSources[0].token;
   if (!space || !sampleToken) throw new RequestError(503, '请先配置飞书知识库。');
-  const wikiLink = token => new URL('/wiki/' + token, feishuPreview.url).href;
+  const wikiLink = token => new URL('/wiki/' + token, feishuConfig.url).href;
   const [directory, excerpt] = await Promise.allSettled([
     callFeishuCli(['wiki', '+node-list', '--space-id', space, '--page-size', '50', '--as', 'user', '--format', 'json'],
       '无法读取飞书销售知识库目录，请检查本机飞书授权。'),
@@ -135,77 +123,6 @@ async function loadSalesKnowledge() {
   const sample = content ? { title: '产品卖点与产品介绍', url: wikiLink(sampleToken), content: content.slice(0, 700) } : null;
   return { title: '鑫世界私域销售部', home, nodes, hasMore: directory.value.has_more === true, sample };
 }
-
-async function sendWeComTestMessage({ chatId, text, idempotencyKey }) {
-  if (workspaceDemo || chatId !== wecomTestGroup) throw new Error('企微提醒目标不是测试群');
-  try {
-    const { stdout } = await execFileAsync(process.execPath, [
-      feishuCliScript(), 'im', '+messages-send', '--chat-id', chatId, '--as', 'bot',
-      '--text', text, '--idempotency-key', idempotencyKey, '--format', 'json',
-    ], { windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024, encoding: 'utf8' });
-    const result = JSON.parse(stdout);
-    const message = result.data?.message ?? result.data?.item ?? result.data;
-    if (!result.ok || !/^om_/.test(message?.message_id || '') || (message.chat_id && message.chat_id !== chatId)) {
-      throw new Error('飞书发送结果未确认');
-    }
-    return message.message_id;
-  } catch (error) {
-    let code;
-    try { code = JSON.parse(String(error.stderr || '')).error?.code; } catch {}
-    throw new Error('飞书测试群提醒未确认' + (Number.isInteger(code) ? '（' + code + '）' : ''));
-  }
-}
-
-const fieldArgs = fields => fields.flatMap(field => ['--field-id', field]);
-const cellText = value => Array.isArray(value) ? value.join('、') : String(value ?? '');
-
-async function loadFeishuPreview() {
-  const { url, fields } = feishuPreview;
-  const data = await callFeishu('+record-list', ['--format', 'json', '--limit', '50', ...fieldArgs(fields)]);
-  if (!Array.isArray(data.data) || !Array.isArray(data.fields)) {
-    throw new Error('飞书没有返回可显示的客资明细。');
-  }
-  const indexes = fields.map(field => data.fields.indexOf(field));
-  if (indexes.some(index => index < 0)) throw new Error('飞书表格字段已变更，请核对字段名。');
-  return {
-    url,
-    rows: data.data.map(row => indexes.map(index => cellText(row[index]))),
-    hasMore: data.has_more === true,
-    readAt: new Date().toISOString(),
-  };
-}
-
-async function loadPilotRow() {
-  const fields = [...feishuPreview.fields, '分派时间', '最新情况', '截至18:00'];
-  const result = await callFeishu('+record-get', [
-    '--record-id', feishuPilot.recordId, '--format', 'json', ...fieldArgs(fields),
-  ]);
-  if (result.record_id_list?.[0] !== feishuPilot.recordId || result.data?.length !== 1 ||
-      !fields.every(field => result.fields?.includes(field))) {
-    throw new RequestError(409, '飞书模拟记录或字段已变更，请先核对原表。');
-  }
-  const row = Object.fromEntries(result.fields.map((field, index) => [field, cellText(result.data[0][index])]));
-  if (row['客户称呼'] !== feishuPilot.name) throw new RequestError(409, '飞书模拟客资已变更，请先核对原表。');
-  return row;
-}
-
-const agents = [
-  { id: 'lin', name: '林晓' },
-  { id: 'chen', name: '陈宇' },
-];
-
-const seed = () => ({
-  id: 'DEMO-001',
-  name: '禾川科技',
-  contact: '周女士',
-  source: '企业微信 · 模拟',
-  note: '希望了解团队版方案，先确认预计使用人数和上线时间。',
-  enteredAt: new Date().toISOString(),
-  owner: null,
-  stage: '待分派',
-  nextAt: '',
-  events: [],
-});
 
 class RequestError extends Error {
   constructor(status, message) {
@@ -437,12 +354,16 @@ function verifyDpapi(file) {
 }
 
 export function apply(ctx) {
-  if (!workspaceDemo) {
-    try { ensureEnvironment(); } catch (error) { console.error('[sales-inbox] 环境自检异常', error.message); }
-    ensureSyncDaemon();
-  }
+  const folder = process.env.DSH_SALES_LAB_DATA;
+  if (!folder) throw new Error('DSH_SALES_LAB_DATA is required for the sales workbench');
+  mkdirSync(folder, { recursive: true });
+  const cleanup = cleanupLegacySimulation(folder);
+  for (const warning of cleanup.warnings) console.warn('[sales-inbox] 数据清理：' + warning);
+  cleanupLegacyArchive(join(HERE, 'archive', 'serverData', 'archive.db'), join(folder, 'legacy-simulation-backups'));
+  try { ensureEnvironment(); } catch (error) { console.error('[sales-inbox] 环境自检异常', error.message); }
+  ensureSyncDaemon();
   ctx.inject(['connection'], scope => {
-    if (!workspaceDemo) scope.effect(() => scope.connection.fetch.register({
+    scope.effect(() => scope.connection.fetch.register({
       path: '/api/sales/knowledge',
       methods: ['GET'],
       requestBody: 'buffered',
@@ -456,53 +377,32 @@ export function apply(ctx) {
         }
       },
     }));
-    scope.effect(() => scope.connection.fetch.register({
-      path: '/api/sales/feishu-preview',
-      methods: ['GET'],
-      requestBody: 'buffered',
-      async fetch() {
-        const headers = { 'Cache-Control': 'no-store' };
-        try {
-          return Response.json(await loadFeishuPreview(), { headers });
-        } catch (error) {
-          const message = error instanceof SyntaxError ? '飞书返回了无法读取的数据。' : error.message;
-          return Response.json({ error: message }, { headers, status: 502 });
-        }
-      },
-    }));
   });
-  const folder = process.env.DSH_SALES_LAB_DATA;
-  if (!folder) throw new Error('DSH_SALES_LAB_DATA is required for the sales pilot');
-  mkdirSync(folder, { recursive: true });
   const legacy = join(folder, 'lead.json');
   const filename = join(folder, 'leads.json');
   const localWeCom = createLocalWeComChats(folder);
   const desktopOnboarding = createWindowsOnboarding(join(HERE, 'archive'));
-  const simulation = createDailyFeishuSimulation({
-    file: join(folder, 'daily-feishu-simulation.json'), makeReport: makeDailyReport, dateFor: businessDate,
-    useBackfillBaseline: workspaceDemo,
-  });
-  const includeDailyLead = lead => workspaceDemo || isMasterCustomer(lead);
-  const gradeSuggestions = workspaceDemo ? null : createGradeSuggestions({
+  const includeDailyLead = isMasterCustomer;
+  const gradeSuggestions = createGradeSuggestions({
     file: join(folder, 'sales-grade-suggestions.json'), generate: generateGradeSignals,
     readMessages: lead => chatWorkspace.readMessages(lead),
   });
-  const communicationReviews = workspaceDemo ? null : createCommunicationReviews({
+  const communicationReviews = createCommunicationReviews({
     file: join(folder, 'communication-reviews.json'), generate: generateGradeSignals, dateFor: businessDate,
     readMessages: lead => chatWorkspace.readMessages(lead),
   });
-  const appointmentReviews = workspaceDemo ? null : createAppointmentReviews({
+  const appointmentReviews = createAppointmentReviews({
     file: join(folder, 'appointment-reviews.json'), generate: generateGradeSignals, dateFor: businessDate,
     readMessages: lead => chatWorkspace.readMessages(lead),
   });
-  const diagnosisReviews = workspaceDemo ? null : createDiagnosisReviews({
+  const diagnosisReviews = createDiagnosisReviews({
     file: join(folder, 'diagnosis-reviews.json'), generate: generateGradeSignals, dateFor: businessDate,
     readMessages: lead => chatWorkspace.readMessages(lead),
   });
   const masterTable = process.env.DSH_SALES_FEISHU_MASTER_TABLE || '';
-  const customerMaster = workspaceDemo ? null : createCustomerMaster({
+  const customerMaster = createCustomerMaster({
     file: join(folder, 'customer-master-sync.json'), table: masterTable,
-    url: new URL('?table=' + masterTable, feishuPreview.url).href,
+    url: new URL('?table=' + masterTable, feishuConfig.url).href,
     callFeishu, dateFor: businessDate, loadLead: id => load().find(lead => lead.id === id),
     loadSuggestion(lead) { return gradeSuggestions?.inspect(lead).suggestion; },
     loadPortrait(lead) {
@@ -513,14 +413,11 @@ export function apply(ctx) {
         .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
     },
   });
-  const manualFeishuTest = workspaceDemo ? null : createFeishuManualTest({
-    file: join(folder, 'feishu-manual-test.json'), callFeishu, destinations: feishuReportTables,
-  });
-  const dailyUpload = workspaceDemo ? null : createDailyUpload({
+  const dailyUpload = createDailyUpload({
     file: join(folder, 'personnel-feishu-sync.json'), table: feishuReportTables.daily.id,
     url: feishuReportTables.daily.url, callFeishu, dateFor: businessDate,
   });
-  const accounts = workspaceDemo ? null : createSalesAccounts({
+  const accounts = createSalesAccounts({
     file: join(folder, 'sales-accounts.json'),
     ownerFile: join(folder, 'sales-team-owner.json'),
     people: () => [...new Map(load().filter(isMasterCustomer).filter(lead => lead.owner?.id)
@@ -602,43 +499,17 @@ export function apply(ctx) {
     return [...JSON.parse(readFileSync(filename, 'utf8')), ...localWeCom.importedLeads()];
   }
 
-  if (!workspaceDemo) {
-    const notices = createWeComTestNotices({
-      file: join(folder, 'wecom-test-notices.json'), loadLeads: load, sendMessage: sendWeComTestMessage,
-      async findRecordUrl(id) {
-        const filter = JSON.stringify({ logic: 'and', conditions: [['同步键', '==', id]] });
-        const result = await callFeishu('+record-list', [
-          '--format', 'json', '--limit', '2', '--field-id', '同步键', '--filter-json', filter,
-        ], wecomReportTable);
-        const ids = result.record_id_list;
-        if (!Array.isArray(ids) || result.has_more || ids.length > 1) throw new Error('企微客资同步键不唯一');
-        if (!ids.length) return null;
-        const url = new URL(feishuPreview.url);
-        url.search = new URLSearchParams({ table: wecomReportTable, record: ids[0] });
-        return url.href;
-      },
-      onError(error) { console.error('[sales-inbox] 企微测试群通知', error.message); },
-    });
-    ctx.effect(() => notices.start());
-  }
-
   function save(leads) {
     const temp = filename + '.tmp';
     localWeCom.saveImportedLeads(leads.filter(lead => lead.localWeComImported));
     writeFileSync(temp, JSON.stringify(leads.filter(lead => !lead.localWeComImported), null, 2), 'utf8');
     renameSync(temp, filename);
-    try {
-      const reportLeads = leads.filter(includeDailyLead);
-      simulation.afterSave(reportLeads, peopleFor(reportLeads), new Date().toISOString());
-    } catch (error) {
-      console.error('[sales-inbox] 本机模拟上传失败', error.message);
-      return false;
-    }
     return true;
   }
 
   if (!existsSync(filename)) {
-    save([existsSync(legacy) ? JSON.parse(readFileSync(legacy, 'utf8')) : seed()]);
+    const previous = existsSync(legacy) ? JSON.parse(readFileSync(legacy, 'utf8')) : null;
+    save(previous?.id ? [previous] : []);
   }
 
   const chatWorkspace = createChatWorkspace({
@@ -648,14 +519,13 @@ export function apply(ctx) {
     localWeCom,
     loadLeads: load,
     findMember: id => accounts?.mappedMembers(wecomLoginConfig().corpId).find(person => person.id === id),
-    loadFeishuReplyKnowledge: workspaceDemo ? undefined : createFeishuReplyKnowledge(callFeishuCli),
-    ...(workspaceDemo ? { demo: true, generate: simulateWorkspaceAnalysis } : {}),
+    loadFeishuReplyKnowledge: createFeishuReplyKnowledge(callFeishuCli),
   });
   const daily = createSalesDaily({
-    loadLeads: load, saveLeads: save, peopleFor, simulation, includeLead: includeDailyLead,
+    loadLeads: load, saveLeads: save, peopleFor, includeLead: includeDailyLead,
     readMessages: chatWorkspace.readMessages,
-    gradeSuggestions, manualFeishuTest, communicationReviews, appointmentReviews, diagnosisReviews,
-    customerMaster, dailyUpload, teamMode: !workspaceDemo,
+    gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews,
+    customerMaster, dailyUpload,
     leadBusy: id => refreshingLeadData || (id ? wecomBusy.has(id) : wecomBusy.size > 0),
   });
   const feishuLogin = accounts && createHarnessSalesFeishuLogin({ ctx, accounts, profileHome: process.env.DSH_HOME, companyIdentity });
@@ -669,19 +539,19 @@ export function apply(ctx) {
     bossConnection = scope.connection;
     scope.effect(() => scope.connection.fetch.register({
       path: '/api/sales/entry-mode', methods: ['GET'], requestBody: 'buffered',
-      fetch: () => Response.json({ mode: accounts ? 'team' : 'preview' }, { headers: { 'cache-control': 'no-store' } }),
+      fetch: () => Response.json({ mode: 'team' }, { headers: { 'cache-control': 'no-store' } }),
     }));
     scope.effect(() => scope.connection.fetch.register({
       path: '/api/sales/daily',
       methods: ['GET', 'POST'],
       requestBody: 'buffered',
-      fetch: request => daily(request, workspaceDemo ? undefined : 'manager'),
+      fetch: request => daily(request, 'manager'),
     }));
     scope.effect(() => scope.connection.fetch.register({
       path: '/api/sales/chat-workspace',
       methods: ['GET', 'POST'],
       requestBody: 'buffered',
-      fetch: request => chatWorkspace(request, workspaceDemo ? undefined : 'manager'),
+      fetch: request => chatWorkspace(request, 'manager'),
     }));
     if (accounts) scope.effect(() => scope.connection.fetch.register({
       path: '/api/sales/sales-accounts',
@@ -751,108 +621,20 @@ export function apply(ctx) {
     }
   });
 
-  function payload(leads, lead = leads.find(item => item.id === 'DEMO-001')) {
-    const owners = new Map(workspaceDemo ? [] : agents.map(agent => [agent.id, agent]));
+  function payload(leads, lead = null) {
+    const owners = new Map();
     for (const item of leads) {
-      if ((item.wecom || workspaceDemo) && item.owner) owners.set(item.owner.id, item.owner);
+      if (item.owner) owners.set(item.owner.id, item.owner);
     }
-    return { lead: salesCustomerCard(lead), leads: leads.map(salesCustomerCard), agents: [...owners.values()], chatWorkspaceReady: true,
+    const card = item => salesCustomerCard(item, item ? localWeCom.summary(item).firstOutgoingAt : undefined);
+    return { lead: card(lead), leads: leads.map(card), agents: [...owners.values()], chatWorkspaceReady: true,
       dailyAgents: peopleFor(leads.filter(includeDailyLead)), gradeSuggestionReady: Boolean(gradeSuggestions),
-      salesAccountsReady: Boolean(accounts),
-      manualFeishuTestReady: Boolean(manualFeishuTest),
-      ...(customerMaster ? { masterCustomers: leads.filter(isMasterCustomer).map(item => ({
+      salesAccountsReady: true,
+      masterCustomers: leads.filter(isMasterCustomer).map(item => ({
         id: item.id, name: item.name, owner: item.owner?.name,
         lastChatAt: item.profile?.lastChatAt,
-      })) } : {}),
-      ...(workspaceDemo ? { demo: true } : {}) };
+      })) };
   }
-
-  let pilotBusy = false;
-
-  async function runFeishuPilot(body) {
-    if (body?.action !== 'import' && body?.action !== 'assign') throw new RequestError(400, '未知操作');
-    if (body.action === 'assign' && (body.actor !== 'manager' || body.id !== pilotId)) {
-      throw new RequestError(403, '只能由演练主管分派指定的飞书模拟客资。');
-    }
-    if (pilotBusy) throw new RequestError(409, '该演练客资正在处理，请稍后重试。');
-    pilotBusy = true;
-    try {
-      const existing = load().find(item => item.id === pilotId);
-      if (body.action === 'import' && existing) return payload(load(), existing);
-      const row = await loadPilotRow();
-      if (body.action === 'import') {
-        if (row['负责人'] || row['跟进状态'] !== '待分派') {
-          throw new RequestError(409, '这条飞书客资已经分派，请查看原表。');
-        }
-        const enteredAt = row['进入时间'];
-        const lead = {
-          id: pilotId, name: row['客户称呼'], contact: '', source: row['进线来源'] + ' · 飞书模拟',
-          note: row['最新情况'], enteredAt, owner: null, stage: '待分派', nextAt: '',
-          feishuPilot: true,
-          events: [{ type: 'import', at: enteredAt, actor: '飞书', text: '模拟客资登记' }],
-        };
-        const leads = load();
-        leads.unshift(lead);
-        save(leads);
-        return payload(leads, lead);
-      }
-
-      const agent = agents.find(item => item.id === body.owner);
-      if (!existing || !agent) throw new RequestError(400, '请先导入模拟客资并选择跟进人。');
-      if (existing.owner && existing.owner.id !== agent.id) {
-        throw new RequestError(409, '工作台已分派给其他销售。');
-      }
-      let confirmed = row;
-      if (!row['负责人'] && row['跟进状态'] === '待分派') {
-        await callFeishu('+record-upsert', [
-          '--record-id', feishuPilot.recordId,
-          '--json', JSON.stringify({
-            '负责人': agent.name, '跟进状态': ['已分派未跟进'],
-            '分派时间': feishuPilot.assignedAt, '截至18:00': '待安排',
-          }),
-        ]);
-        confirmed = await loadPilotRow();
-      }
-      if (confirmed['负责人'] !== agent.name || confirmed['跟进状态'] !== '已分派未跟进' ||
-          !confirmed['分派时间']) {
-        throw new RequestError(409, '飞书原行的分派结果未确认，请刷新原表后再试。');
-      }
-
-      // Read the latest local list after the external write to preserve other edits.
-      const leads = load();
-      const lead = leads.find(item => item.id === pilotId);
-      if (!lead.owner) {
-        lead.owner = agent;
-        lead.stage = '待跟进';
-        lead.events.unshift({ type: 'assign', at: confirmed['分派时间'], actor: '主管', text: '分派给 ' + agent.name + ' · 已更新飞书' });
-        save(leads);
-      }
-      return payload(leads, lead);
-    } finally {
-      pilotBusy = false;
-    }
-  }
-
-  ctx.inject(['connection'], scope => {
-    scope.effect(() => scope.connection.fetch.register({
-      path: '/api/sales/feishu-pilot',
-      methods: ['POST'],
-      requestBody: 'buffered',
-      async fetch(request) {
-        const headers = { 'Cache-Control': 'no-store' };
-        try {
-          if (!request.headers.get('content-type')?.startsWith('application/json')) {
-            throw new RequestError(415, '提交格式不支持');
-          }
-          return Response.json(await runFeishuPilot(await request.json()), { headers });
-        } catch (error) {
-          const status = error instanceof RequestError ? error.status : error instanceof SyntaxError ? 400 : 500;
-          const message = error instanceof RequestError ? error.message : '演练操作未完成，请刷新后重试。';
-          return Response.json({ error: message }, { headers, status });
-        }
-      },
-    }));
-  });
 
   const wecomBusy = new Set();
   const formatReportTime = iso => {
@@ -931,7 +713,7 @@ export function apply(ctx) {
     const validName = value => typeof value === 'string' && !!value.trim() && value.length <= 200;
     if (!validId(corpId) || !validId(externalId) || !validId(memberId) ||
         !validName(name) || !validName(ownerName) || !Number.isFinite(Date.parse(enteredAt))) {
-      throw new RequestError(400, '企微测试客资缺少有效的客户、接待人或添加时间。');
+      throw new RequestError(400, '企微客资缺少有效的客户、接待人或添加时间。');
     }
     const hash = (...parts) => createHash('sha256').update(parts.join(':')).digest('hex').slice(0, 24);
     const id = 'WECOM-' + hash(corpId, externalId);
@@ -939,12 +721,12 @@ export function apply(ctx) {
     return handleWeComLead(id, async () => {
       const existing = load().find(item => item.id === id);
       if (existing?.owner && (existing.wecomOwnerId ?? existing.owner.id) !== owner.id) {
-        throw new RequestError(409, '该测试客户已归属其他接待人，请先核对企微。');
+        throw new RequestError(409, '该客户已归属其他接待人，请先核对企微。');
       }
       const lead = existing || {
         id, name: name.trim(), contact: '',
         source: addWay === 1 ? '企微扫码' : addWay === 10 ? '视频号添加' : '企微客户联系',
-        note: '企微新增测试客户，等待接待人记录首联。', enteredAt, nextAt: '',
+        note: '企微新增客户，等待接待人记录首联。', enteredAt, nextAt: '',
         events: [{ type: 'import', at, actor: '企业微信', text: '新增客户直接归属 ' + owner.name }],
       };
       if (!lead.owner) {
@@ -1019,11 +801,11 @@ export function apply(ctx) {
     const local = ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(request.socket.remoteAddress);
     const site = request.headers['sec-fetch-site'];
     const origin = request.headers.origin;
-    const port = workspaceDemo ? request.socket.localPort : 3083;
+    const port = request.socket.localPort;
     if (!local || !['127.0.0.1:' + port, 'localhost:' + port].includes(host) ||
         (site && !['same-origin', 'none'].includes(site) && request.method !== 'GET') ||
         (origin && origin !== 'http://' + host)) {
-      throw new RequestError(403, '仅可在本机测试工作台操作');
+      throw new RequestError(403, '仅可在本机工作台操作');
     }
   }
 
@@ -1041,7 +823,7 @@ export function apply(ctx) {
     const url = new URL(request.url, protocol + '//' + request.headers.host);
     const asset = teamAssets.get(url.pathname);
     if (request.method === 'GET' && asset) {
-      if (!workspaceDemo && url.pathname === '/sales/team' && request.headers['sec-fetch-dest'] === 'document') {
+      if (url.pathname === '/sales/team' && request.headers['sec-fetch-dest'] === 'document') {
         // The iframe and office gateway still use the team document directly.
         const entry = url.searchParams.get('setup') === '1' ? 'setup' : 'workbench';
         response.writeHead(302, { Location: '/?sales-entry=' + entry, 'Cache-Control': 'no-store' });
@@ -1153,7 +935,7 @@ export function apply(ctx) {
     }],
     ['/sales/api/lead', async (request, response) => {
       guard(request);
-      const worker = !workspaceDemo && wecomWorker(request);
+      const worker = wecomWorker(request);
       if (request.method === 'GET') {
         return send(response, 200, worker ? { leads: [] } : payload(load().filter(item => !item.wecom)));
       }
@@ -1163,9 +945,6 @@ export function apply(ctx) {
       }
       const body = await readBody(request);
       if (!body || typeof body !== 'object') throw new RequestError(400, '提交内容格式有误');
-      if (workspaceDemo && !['assign', 'follow', 'reset'].includes(body.action)) {
-        throw new RequestError(422, '演练预览使用本机样本');
-      }
       const leads = load();
       const at = new Date().toISOString();
       if (body.action === 'wecom-import') return send(response, 200, await importWeCom(request, body, at));
@@ -1262,29 +1041,7 @@ export function apply(ctx) {
         const result = await exportArchive({ format: String(body.format || 'json') });
         return send(response, 200, { export: result });
       }
-      const id = body.action === 'reset' ? 'DEMO-001' : (body.id ?? 'DEMO-001');
-      const index = leads.findIndex(item => item.id === id);
-      if (index < 0) throw new RequestError(404, '客资不存在，请刷新列表');
-      const lead = body.action === 'reset' ? seed() : leads[index];
-      if (body.action === 'assign') {
-        if (lead.feishuPilot) throw new RequestError(403, '请在已登录的工作台内分派飞书客资。');
-        if (body.actor !== 'manager') throw new RequestError(403, '请切换为主管分派');
-        const agent = agents.find(({ id }) => id === body.owner);
-        if (!agent) throw new RequestError(400, '请选择跟进人');
-        if (lead.owner) throw new RequestError(409, '该客资已分派，刷新查看最新状态');
-        lead.owner = agent;
-        lead.stage = '待跟进';
-        lead.events.unshift({ type: 'assign', at, actor: '主管', text: '分派给 ' + agent.name });
-      } else if (body.action === 'follow') {
-        if (lead.wecom) throw new RequestError(403, '请在已登录的工作台内保存企微客资跟进。');
-        if (!lead.owner || body.actor !== lead.owner.id) throw new RequestError(403, '请以当前跟进人身份记录');
-        recordFollow(lead, body, at);
-      } else if (body.action !== 'reset') {
-        throw new RequestError(400, '未知操作');
-      }
-      leads[index] = lead;
-      const simulatedSyncFailed = !save(leads);
-      send(response, 200, { ...payload(leads.filter(item => !item.wecom), lead), simulatedSyncFailed });
+      throw new RequestError(400, '未知操作');
     }],
   ];
 
@@ -1299,7 +1056,7 @@ export function apply(ctx) {
       kind, path,
       async handler(request, response) {
         try {
-          if (!workspaceDemo && handle !== handleSalesTeam && handle !== receiveWecomLogin && path !== '/sales' &&
+          if (handle !== handleSalesTeam && handle !== receiveWecomLogin && path !== '/sales' &&
               !(path === '/sales/api/lead' && wecomWorker(request))) {
             const rejection = bossConnection ? bossConnection.requestRejection(request) : 401;
             if (rejection) throw new RequestError(rejection, '请使用老板登录的 Harness 工作台');

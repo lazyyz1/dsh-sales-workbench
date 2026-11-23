@@ -36,7 +36,7 @@
 - `sales-inbox/` 是 3083 工作台和业务接口。
 - `sales-inbox/setup/employee-harness/` 是同事版的本机插件和启动脚本。
 - `runtime/` 锁定 Harness 的 npm 依赖。
-- `scripts/dev.ps1` 启动本机开发预览。
+- `scripts/dev.ps1` 启动本机工作台。
 
 ## 本机开发
 
@@ -47,20 +47,26 @@ npm ci --prefix runtime
 powershell -NoProfile -File scripts/dev.ps1 -Port 3097
 ```
 
-打开终端输出的本机地址，从 Harness 主界面进入侧栏的「我的客户」。默认预览使用模拟记录和独立的 `.local/preview-data`。
+打开终端输出的本机地址，从 Harness 主界面进入销售工作台。默认数据目录为 `.local/sales-data`；首次启动时客户列表为空，配置公司登录后同步真实客户和聊天。未配置模型时会提示无法生成分析。
 
 ## 团队部署
 
-正式配置在主机本地管理。用 `scripts/dev.ps1 -Live -Port 3083` 启动开发服务，并在本机配置公司飞书应用、公司身份和内网团队地址。飞书扫码需要在 Harness 的本机插件环境中安装 `dsh-feishu` 及其二维码依赖。企微同步配置从 `sales-inbox/wecom-sync.config.example.json` 开始。本机采集组件使用部署方提供的 WeComArchive，内网桥接使用部署方的证书。
+正式配置在主机本地管理。用 `scripts/dev.ps1 -Port 3083` 启动服务，并在本机配置公司飞书应用、公司身份和内网团队地址。已有命令中的 `-Live` 参数仍可使用，与默认启动行为相同。飞书扫码需要在 Harness 的本机插件环境中安装 `dsh-feishu` 及其二维码依赖。启用企微客户联系同步时，在部署环境维护 `sales-inbox/wecom-sync.config.json`。本机采集组件使用部署方提供的 WeComArchive，内网桥接使用部署方的证书。
 
-部署者可以用 `scripts/build-employee.ps1 -BaseKit <已解压的同事版> -TeamOrigin <内网 HTTPS 地址> -OutputPath <新的 ZIP 路径>` 组装更新包。基础包提供离线运行环境、版本固定的采集器和团队连接证书，脚本从当前源码装入工作台和本机采集入口。
+部署者可以用 `scripts/build-employee.ps1 -BaseKit <已解压的同事版> -TeamOrigin <内网 HTTPS 地址> -OutputPath <新的 ZIP 路径>` 组装更新包。基础包提供离线运行环境、版本固定的采集器和团队连接证书，脚本从当前源码装入工作台和本机采集入口。构建使用文件白名单，并重建只含依赖和依赖清单的运行环境；基础包里的旧工作台插件和业务数据不会带入新包。升级时会移除已退役的演练插件文件。
 
 飞书表格和知识库通过以下环境变量配置。
 
 - `DSH_SALES_FEISHU_BASE_TOKEN`、`DSH_SALES_FEISHU_BASE_URL`、`DSH_SALES_FEISHU_LEADS_TABLE`
 - `DSH_SALES_FEISHU_DAILY_TABLE`、`DSH_SALES_FEISHU_FOCUS_TABLE`、`DSH_SALES_FEISHU_MASTER_TABLE`
-- `DSH_SALES_FEISHU_WECOM_REPORT_TABLE`、`DSH_SALES_FEISHU_PILOT_RECORD`、`DSH_SALES_FEISHU_TEST_GROUP`
+- `DSH_SALES_FEISHU_WECOM_REPORT_TABLE`
 - `DSH_SALES_FEISHU_WIKI_URL`、`DSH_SALES_FEISHU_WIKI_SPACE`、`DSH_SALES_FEISHU_PRODUCT_NODE`、`DSH_SALES_FEISHU_PRINCIPLES_NODE`
 - `DSH_SALES_TEAM_ORIGIN` 是同事版的内网 HTTPS 团队地址。
 
-仓库包含源码、依赖锁文件和配置示例。业务数据、访问凭据、证书、安装包和运行目录留在部署环境。
+### 旧版本数据升级
+
+主机首次运行新版时，会在启动业务服务和采集器前检查旧数据，对已确证的演练客户、模拟分析、案例、知识和归档消息先备份，再移出活跃数据。清理按已知记录及内容指纹识别；名称包含“测试”、相似姓名或来源不明，都不作为自动删除依据。未知来源保留待核，远端飞书表格里的记录不自动删除。
+
+旧版开发预览目录 `.local/preview-data` 不会自动迁入 `.local/sales-data`。发布主机插件时，需要同时包含 `real-data-cleanup.mjs` 和 `real-data-archive-cleanup.mjs`，用于处理升级前已保存在本机的演练数据。
+
+仓库包含源码和依赖锁文件。业务数据、访问凭据、证书、安装包和运行目录留在部署环境。离线测试使用临时合成数据验证业务行为，不会向员工工作台写入客户或聊天。

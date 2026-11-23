@@ -444,7 +444,6 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       roleSelect.innerHTML = state.data.roles.map(role => `<option value="${escapeHtml(role.id)}">${escapeHtml(role.name)}</option>`).join('');
       roleSelect.value = state.actor;
       roleSelect.disabled = Boolean(state.busy);
-      byId('demo-indicator').hidden = !state.data.demo;
     }
     if (byId('reload')) byId('reload').disabled = Boolean(state.busy);
     paintClients();
