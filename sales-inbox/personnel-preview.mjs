@@ -11,7 +11,7 @@ const metrics = [
   { id: 'sale', label: '成交', status: '缺来源', detail: '需要已确认的成交记录及成交时间，例如已核实的订单或付款记录。' },
 ];
 
-export function makePersonnelPreview(leads, people, { date, today, dateFor, reviewRecords, appointmentRecords, diagnosisRecords }) {
+export function makePersonnelPreview(leads, people, { date, today, dateFor, reviewRecords, appointmentRecords, diagnosisRecords, readMessages }) {
   const entries = new Map(people.map(person => [person.id, {
     id: person.id, name: person.name, wechatAdded: 0, communicationPending: 0, communicationConfirmed: 0,
     appointmentPending: 0, appointmentConfirmed: 0,
@@ -31,7 +31,7 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
       if (addedAt && addedAt <= today) allDates.add(addedAt);
       if (addedAt === date) entry.wechatAdded += 1;
     }
-    const evidence = communicationSourcesByDate(lead, dateFor);
+    const evidence = communicationSourcesByDate(lead, dateFor, readMessages);
     for (const day of evidence.keys()) if (day <= today) allDates.add(day);
     const sources = evidence.get(date);
     if (!sources) continue;

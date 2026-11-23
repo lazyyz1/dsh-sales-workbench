@@ -56,12 +56,23 @@ async function openWorkbench(data) {
 }
 
 async function enterWorkbench(openConnectionGuide = false) {
+  const desktop = new URLSearchParams(window.location.search).get('desktop') === '1';
   const setup = await request('wecom-status');
-  if ((setup.required && (!setup.hasFeishu || !setup.linked)) || (setup.verifiedName && !setup.linked)) {
+  if (!desktop && ((setup.required && (!setup.hasFeishu || !setup.linked)) || (setup.verifiedName && !setup.linked))) {
     showWeCom(setup);
     return;
   }
   const data = await request('customers');
+  const desktopOnboarding = desktop && data.person.role === 'sales';
+  if (desktopOnboarding) {
+    let linked = false;
+    try {
+      const status = await fetch('/sales/desktop/wecom-onboarding', { signal: AbortSignal.timeout(8000) });
+      if (status.ok) linked = Boolean((await status.json()).active);
+    } catch { /* the connection card handles retries */ }
+    await openWorkbench({ ...data, desktopOnboarding, openConnectionGuide: !linked });
+    return;
+  }
   await openWorkbench({ ...data, openConnectionGuide: openConnectionGuide && data.person.role !== 'owner' });
 }
 

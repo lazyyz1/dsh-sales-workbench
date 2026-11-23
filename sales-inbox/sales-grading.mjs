@@ -44,8 +44,8 @@ export const redactConversationText = text => limit(text, 500)
   .replace(/(?:\+?86[- ]?)?1[3-9](?:[- ]?\d){9,12}(?!\d)|\b\d{7,}\b/g, '[号码已隐藏]');
 const validAt = value => Number.isFinite(Date.parse(value)) ? value : null;
 
-function messagesFor(lead) {
-  const chats = Array.isArray(lead.profile?.chats) ? lead.profile.chats : [];
+function messagesFor(lead, readMessages) {
+  const chats = readMessages?.(lead) ?? lead.profile?.chats ?? [];
   const chatMessages = chats.slice(-40).flatMap((chat, index, recent) => {
     const text = redactConversationText(chat.text);
     if (!text) return [];
@@ -136,12 +136,12 @@ function normalize(raw, messages) {
   };
 }
 
-export function createGradeSuggestions({ file, generate }) {
+export function createGradeSuggestions({ file, generate, readMessages }) {
   const inProgress = new Map();
   const readSaved = () => existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
 
   function inspect(lead) {
-    const messages = messagesFor(lead);
+    const messages = messagesFor(lead, readMessages);
     const signature = signatureFor(messages);
     const stored = readSaved()[lead.id];
     const stale = Boolean(stored && stored.signature !== signature);
@@ -180,7 +180,7 @@ export function createGradeSuggestions({ file, generate }) {
   return {
     inspect,
     async suggest(lead) {
-      const messages = messagesFor(lead);
+      const messages = messagesFor(lead, readMessages);
       const signature = signatureFor(messages);
       const current = inspect(lead);
       if (current.suggestion) return;

@@ -1111,6 +1111,110 @@ const bundle = {
         h('div', { ref: mount }));
     }
 
+    function DesktopWeComOnboarding({ onClose }) {
+      const endpoint = '/sales/desktop/wecom-onboarding';
+      const [state, setState] = useState(null);
+      const [error, setError] = useState('');
+      const [action, setAction] = useState('');
+      const [source, setSource] = useState('');
+      const [review, setReview] = useState(false);
+      const [selected, setSelected] = useState([]);
+
+      async function request(command, fields = {}) {
+        const response = await fetch(endpoint, command ? { method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify({ command, ...fields }) } : undefined);
+        checkSession(response);
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || '连接暂不可用，请重试。');
+        return result;
+      }
+
+      useEffect(() => {
+        let active = true;
+        request().then(result => { if (active) setState(result); })
+          .catch(caught => { if (active) setError(caught.message); });
+        return () => { active = false; };
+      }, []);
+
+      useEffect(() => {
+        if (!action) return;
+        let active = true;
+        const timer = window.setInterval(() => {
+          request().then(result => { if (active && result.stage) setState(result); }).catch(() => {});
+        }, 1200);
+        return () => { active = false; window.clearInterval(timer); };
+      }, [action]);
+
+      async function run(command, fields) {
+        if (command !== 'cancel') setAction(command);
+        setError('');
+        try {
+          const result = await request(command, fields);
+          setState(result);
+          setSource(result.selected || (result.sources.length === 1 ? result.sources[0].key : ''));
+          setReview(false);
+          setSelected([]);
+        } catch (caught) {
+          setError(caught.message);
+        } finally {
+          if (command !== 'cancel') setAction('');
+        }
+      }
+
+      const sources = state?.sources ?? [];
+      const candidate = sources.find(item => item.key === (source || state?.selected)) || (sources.length === 1 ? sources[0] : null);
+      const receipt = state?.receipt;
+      const unknown = candidate?.unknown ?? [];
+      const sourcePending = sources.length > 0 && !receipt;
+      const key = candidate?.key;
+      return h('section', { className: 'sales-daily', 'aria-label': '连接本机企业微信' },
+        h('h2', null, '连接本机企业微信'),
+        caption('读取这台电脑上的工作账号，确认后同步客户和聊天。'),
+        error && caption(error, { role: 'alert' }),
+        state?.active && !sourcePending && caption('已关联 · ' + state.active.label),
+        action && caption(state?.stage || (['read', 'select-directory', 'sync'].includes(action)
+          ? '正在读取本机记录…' : '正在准备同步…'), { role: 'status' }),
+        sourcePending && sources.length > 1 && h('label', null, '选择本机来源 ',
+          h('select', { value: source, onChange: event => setSource(event.target.value) },
+            h('option', { value: '' }, '请选择'), ...sources.map(item => h('option', { value: item.key, key: item.key }, item.label)))),
+        sourcePending && candidate && h('div', null,
+          h('h3', null, '本机识别 · ' + candidate.label),
+          candidate.organization && caption(candidate.organization),
+          candidate.lastAt && caption('最近记录 ' + when(candidate.lastAt)),
+          caption(candidate.customers + ' 位可识别客户，' + unknown.length + ' 段待识别会话。'),
+          caption('确认后，所选工作账号的客户资料和单聊文字将同步到公司工作台。')),
+        receipt && h('div', { role: 'status' },
+          caption('新增客户 ' + receipt.newCustomers + '，更新客户 ' + receipt.updatedCustomers +
+            '，新增消息 ' + receipt.newMessages + '，已存在 ' + receipt.existingMessages + '。'),
+          caption('待识别 ' + unknown.length + '，失败 ' + receipt.failures.length + '。'),
+          receipt.paused && caption('同步已暂停，已导入的数据已保存。'),
+          receipt.matchNeedsReview > 0 && caption('有同名历史客户需核对，系统已保留各自的客户卡。'),
+          ...receipt.failures.slice(0, 3).map((item, index) => caption((item.customer || '该会话') + ' · ' + item.message, { key: index }))),
+        review && h('div', null,
+          caption('仅勾选你确认是外部客户的会话。'),
+          ...unknown.map(item => h('label', { key: item.conversation, style: { display: 'block' } },
+            h('input', { type: 'checkbox', checked: selected.includes(item.conversation),
+              onChange: event => setSelected(current => event.target.checked ? [...current, item.conversation]
+                : current.filter(id => id !== item.conversation)) }), ' ' + (item.name || '未命名会话')))),
+        h('div', { className: 'sales-actions' },
+          sourcePending && button('确认并开始同步', { disabled: Boolean(action) || !key,
+            className: 'sales-button sales-primary', onClick: () => void run('confirm', { source: key }) }),
+          !sourcePending && state?.active && !state.resumable && button('同步最新记录', { disabled: Boolean(action),
+            className: 'sales-button sales-primary', onClick: () => void run('sync') }),
+          !state?.active && !sourcePending && button('读取本机企微', { disabled: Boolean(action),
+            className: 'sales-button sales-primary', onClick: () => void run('read') }),
+          !action && sourcePending && button('重新读取', { onClick: () => void run('read') }),
+          !action && (state?.active || error || sourcePending) && button(state?.active ? '更换账号' : '选择本机来源', {
+            onClick: () => void run('select-directory'),
+          }),
+          !action && state?.resumable && button('重试失败部分', { onClick: () => void run('resume') }),
+          !action && receipt && unknown.length > 0 && !review && button('批量核对待识别会话', { onClick: () => setReview(true) }),
+          !action && review && button('同步已确认的客户', { disabled: !selected.length,
+            onClick: () => void run('recognize', { conversations: selected }) }),
+          action && button('停止后续同步', { onClick: () => void run('cancel') }),
+          !action && button('进入我的客户', { onClick: onClose })));
+    }
+
     function SalesSetupPanel({ data, busy, feedback, onRefresh, onOpenChat, onClose }) {
       const contacts = (data.leads || []).filter(item => item.wecom);
       const desktop = new URLSearchParams(location.search).get('desktop') === '1';
@@ -1454,7 +1558,7 @@ const bundle = {
       const [showAccounts, setShowAccounts] = useState(false);
       const [showKnowledge, setShowKnowledge] = useState(false);
       const [showSetup, setShowSetup] = useState(() => teamMode &&
-        (initialData.openConnectionGuide || new URLSearchParams(window.location.search).get('setup') === '1'));
+        (initialData.openConnectionGuide || (!initialData.desktopOnboarding && new URLSearchParams(window.location.search).get('setup') === '1')));
       useEffect(() => {
         const onHashChange = () => {
           if (reportHashes.includes(window.location.hash)) setShowDaily(true);
@@ -1626,8 +1730,15 @@ const bundle = {
             !data?.demo && button(busy ? '更新中…' : teamMode ? '刷新客户' : '更新聊天记录', {
               disabled: busy || !data, onClick: () => { void chatSync(); },
             }),
-            teamMode && button('接入检查', { 'aria-pressed': showSetup, onClick: () => { setFeedback(null); setShowSetup(true); } }),
+            teamMode && button(initialData?.desktopOnboarding ? '同步企微' : '接入检查',
+              { 'aria-pressed': showSetup, onClick: () => { setFeedback(null); setShowSetup(true); } }),
             teamMode && button('退出', { disabled: busy, onClick: onLogout }))),
+        showSetup && initialData?.desktopOnboarding ? h(DesktopWeComOnboarding, { onClose: async () => {
+          await chatSync();
+          setShowSetup(false);
+          setShowDaily(false);
+          setWorkMode(false);
+        } }) :
         showSetup ? h(SalesSetupPanel, { data, busy, feedback, onRefresh: () => void chatSync(),
           onOpenChat: id => {
             const target = leads.find(item => item.id === id);
@@ -2526,7 +2637,7 @@ const bundle = {
       if (mode === 'preview') return h(SalesPanel, { view, navigate });
       if (mode !== 'team') return caption(mode ? '暂时无法打开团队工作台' : '正在打开团队工作台…');
       const setup = !hash && new URLSearchParams(window.location.search).get('sales-entry') === 'setup';
-      return h('iframe', { title: '团队销售工作台', src: '/sales/team' + (setup ? '?setup=1' : '') + hash,
+      return h('iframe', { title: '团队销售工作台', src: '/sales/team?desktop=1' + (setup ? '&setup=1' : '') + hash,
         style: { width: '100%', height: '100%', minHeight: '600px', border: 0, display: 'block' } });
     }
 

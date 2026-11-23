@@ -35,12 +35,12 @@ export function diagnosisStatus(lead, date, sources, saved) {
   return { version, sourceCount: sources.length, suggestion, confirmation, stale: Boolean(entry?.confirmation && !confirmation) };
 }
 
-export function createDiagnosisReviews({ file, generate, dateFor }) {
+export function createDiagnosisReviews({ file, generate, dateFor, readMessages }) {
   const running = new Map();
   const { load, store } = createReviewData(file);
 
   function evidenceFor(lead, date) {
-    const sources = communicationSourcesByDate(lead, dateFor).get(date);
+    const sources = communicationSourcesByDate(lead, dateFor, readMessages).get(date);
     const state = diagnosisStatus(lead, date, sources, load());
     if (!state) throw new DiagnosisReviewError(422, '当天没有可核对的诊断记录');
     return { sources, state };

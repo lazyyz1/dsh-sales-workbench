@@ -51,7 +51,7 @@ function legacyPortrait(lead, detail) {
   };
 }
 
-function archiveSnapshot(filename, chatKey, includeList) {
+function archiveSnapshot(filename, chatKey, includeList, limit = 250) {
   if (!existsSync(filename)) return { conversations: [], messages: [] };
   const db = new DatabaseSync(filename, { readOnly: true });
   try {
@@ -69,8 +69,8 @@ function archiveSnapshot(filename, chatKey, includeList) {
     const messages = chatKey ? db.prepare(
       'select ' + messageId + ' as id, ' + source + ' as source, m.sent_at as at, ' +
       'm.direction, m.message_type as type, m.body_text as text ' + direct +
-      ' and ' + source + ' = ? and c.conversation_id = ? order by m.sent_at desc, 1 desc limit 250'
-    ).all(...JSON.parse(chatKey)).reverse().map(row => ({
+      ' and ' + source + ' = ? and c.conversation_id = ? order by m.sent_at desc, 1 desc limit ?'
+    ).all(...JSON.parse(chatKey), limit).reverse().map(row => ({
       ...row, id: JSON.stringify([row.source, row.id]), text: row.text || '',
     })) : [];
     return { conversations, messages };
@@ -131,15 +131,38 @@ export function createChatWorkspace({
     return !sources || sources.includes(source);
   }
 
-  function context(lead, data) {
-    const binding = data.bindings.find(item => item.leadId === lead.id && sourceAllowed(JSON.parse(item.chatKey)[0]));
-    let { messages } = archiveSnapshot(archivePath, binding?.chatKey, false);
-    const local = localWeCom?.summary(lead, true);
-    if (local?.messages.length) {
-      const byId = new Map(messages.map(message => [createHash('sha256').update(message.id).digest('hex'), message]));
-      for (const message of local.messages) byId.set(message.id, message);
-      messages = [...byId.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).slice(-250);
+  function bindingFor(lead, data) {
+    return data.bindings.find(item => item.leadId === lead.id && sourceAllowed(JSON.parse(item.chatKey)[0]));
+  }
+
+  function combinedMessages(lead, binding, limit) {
+    const { messages } = archiveSnapshot(archivePath, binding?.chatKey, false, limit);
+    const local = localWeCom?.summary(lead, true, limit)?.messages ?? [];
+    const byId = new Map(messages.map(message => [createHash('sha256').update(message.id).digest('hex'), message]));
+    for (const message of local) byId.set(message.id, message);
+    const direction = { 我: 'outgoing', 客户: 'incoming' };
+    const signature = message => JSON.stringify([Date.parse(message.at), message.direction, message.text.trim()]);
+    const storedSignatures = new Set([...byId.values()].map(signature));
+    for (const [index, message] of (Array.isArray(lead.profile?.chats) ? lead.profile.chats : []).entries()) {
+      if (!direction[message.from] || typeof message.text !== 'string' || !message.text.trim() ||
+          !Number.isFinite(Date.parse(message.at))) continue;
+      const key = 'legacy-' + index;
+      const row = { id: key, at: message.at, direction: direction[message.from], text: message.text, source: 'legacy', type: 'text' };
+      if (!storedSignatures.has(signature(row))) byId.set(key, row);
     }
+    const ordered = [...byId.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    return limit < 0 ? ordered : ordered.slice(-limit);
+  }
+
+  function readMessages(lead) {
+    return combinedMessages(lead, bindingFor(lead, state()), -1).map(message => ({
+      ...message, from: message.direction === 'outgoing' ? '我' : '客户',
+    }));
+  }
+
+  function context(lead, data) {
+    const binding = bindingFor(lead, data);
+    const messages = combinedMessages(lead, binding, 250);
     const followups = (lead.events || []).filter(item => item.type === 'follow' && !item.revokedAt).slice(0, 12).map(item => ({
       at: item.at, author: item.actor, text: item.text, nextAt: item.nextAt || '',
     }));
@@ -161,11 +184,15 @@ export function createChatWorkspace({
       const candidate = available.get(bindings.get(lead.id));
       const chat = candidate && sourceAllowed(candidate.source) ? candidate : null;
       const local = localWeCom?.summary(lead);
-      const lastAt = [chat?.lastAt, local?.lastAt].filter(Boolean).sort((a, b) => Date.parse(b) - Date.parse(a))[0] || '';
+      const legacy = Array.isArray(lead.profile?.chats) ? lead.profile.chats : [];
+      const limit = (chat?.count ?? 0) + (local?.count ?? 0) + legacy.length;
+      const needsMerge = [chat?.count, local?.count, legacy.length].filter(Boolean).length > 1;
+      const merged = needsMerge ? combinedMessages(lead, bindingFor(lead, data), -1) : null;
+      const count = merged?.length ?? limit;
+      const lastAt = merged?.at(-1)?.at ?? chat?.lastAt ?? local?.lastAt ?? legacy.at(-1)?.at ?? '';
       return {
         id: lead.id, name: lead.name, owner: lead.owner?.name ?? '待分派', source: lead.source,
-        stage: lead.stage, nextAt: lead.nextAt, bound: Boolean(chat || local?.count),
-        count: (chat?.count ?? 0) + (local?.count ?? 0), lastAt,
+        stage: lead.stage, nextAt: lead.nextAt, bound: count > 0, count, lastAt,
       };
     });
     return { conversations, customers };
@@ -325,7 +352,7 @@ export function createChatWorkspace({
     return view(actor, body.leadId);
   }
 
-  return async (request, authenticatedActor) => {
+  const handle = async (request, authenticatedActor) => {
     try {
       const url = new URL(request.url);
       const actor = authenticatedActor ?? url.searchParams.get('actor') ?? 'manager';
@@ -368,5 +395,6 @@ export function createChatWorkspace({
       return Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } });
     }
   };
+  return Object.assign(handle, { readMessages });
 }
 

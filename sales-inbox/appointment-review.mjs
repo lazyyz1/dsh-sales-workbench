@@ -69,12 +69,12 @@ function acceptedTime(accepted, sources, scheduledAt, dateFor) {
   return explicit && Date.parse(scheduledAt + ':00+08:00') >= Date.parse(accepted.at) - 60000;
 }
 
-export function createAppointmentReviews({ file, generate, dateFor }) {
+export function createAppointmentReviews({ file, generate, dateFor, readMessages }) {
   const running = new Map();
   const { load, store } = createReviewData(file);
 
   function ensureCandidate(lead, date) {
-    const days = communicationSourcesByDate(lead, dateFor);
+    const days = communicationSourcesByDate(lead, dateFor, readMessages);
     const state = appointmentStatus(lead, date, days, load());
     if (!state) throw new AppointmentReviewError(422, '当天没有可核对的预约记录');
     return { state, sources: appointmentSources(days, date) };

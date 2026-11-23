@@ -93,7 +93,8 @@ function Update-SalesPlugin {
     $payload = Join-Path $source 'plugin'
     $changed = $false
     foreach ($relative in @('bridge.mjs','client.js','cordis.patch.yml','package.json','office-root.cer',
-        'chat-sync.mjs','hide-archive.ps1','archive\WeComArchive.exe','archive\LICENSE.txt',
+        'chat-sync.mjs','archive-onboarding.mjs','local-onboarding.mjs','team-origin.mjs','team-origin.txt',
+        'hide-archive.ps1','archive\WeComArchive.exe','archive\LICENSE.txt',
         'workbench\sales-team.html','workbench\sales-team.js','workbench\sales-team-renderer.js',
         'workbench\workbench.js','workbench\workspace.js','workbench\workspace.css')) {
         $from = Join-Path $payload $relative

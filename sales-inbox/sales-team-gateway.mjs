@@ -21,6 +21,7 @@ const salesPaths = new Map([
   ['/sales/team-api/daily', ['GET', 'POST']],
   ['/sales/team-api/chat', ['GET', 'POST']],
   ['/sales/team-api/local-wecom', ['POST']],
+  ['/sales/team-api/local-wecom-onboarding', ['GET', 'POST']],
 ]);
 const responseHeaders = {
   'cache-control': 'no-store',
@@ -94,7 +95,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         if (!req.headers['content-type']?.startsWith('application/json')) return reply(res, 415, '提交格式有误');
         requestHeaders.set('content-type', 'application/json');
         requestHeaders.set('origin', upstream);
-        const limit = /\/(chat|local-wecom)$/.test(url.pathname) ? 65536 : 10000;
+        const limit = /\/(chat|local-wecom(?:-onboarding)?)$/.test(url.pathname) ? 65536 : 10000;
         if (Number(req.headers['content-length']) > limit) return reply(res, 413, '提交内容过长');
         const chunks = [];
         let size = 0;

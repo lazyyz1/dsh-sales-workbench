@@ -5,10 +5,11 @@ import { request as httpsRequest } from 'node:https';
 import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { createDesktopOnboarding } from './local-onboarding.mjs';
+import { teamOrigin as upstream } from './team-origin.mjs';
 
 export const inject = ['webServer', 'connection'];
 const here = fileURLToPath(new URL('.', import.meta.url));
-const upstream = process.env.DSH_SALES_TEAM_ORIGIN || 'https://127.0.0.1:3443';
 const run = promisify(execFile);
 const preferredWeComFile = process.env.DSH_HOME ? join(process.env.DSH_HOME, '..', 'wecom-client.json') : null;
 const cookieName = /^(sales_workbench|sales_feishu_flow)=/;
@@ -248,10 +249,41 @@ async function syncCustomerChat(ca, headers, origin, archiveHome, account, leadI
   return { ...receipt, submitted: chat.messages.length };
 }
 
+export function createWindowsOnboarding(archiveHome) {
+  return createDesktopOnboarding({
+    archiveHome,
+    async checkClient() {
+      const device = await inspectWeCom();
+      if (!device.running) throw requestError(409, device.executable
+        ? '请打开本机企业微信并登录工作账号，再重新读取。'
+        : '这台电脑未检测到企业微信，请安装并登录公司账号。');
+      if (!existsSync(join(archiveHome, 'WeComArchive.exe'))) throw requestError(503, '同事版缺少本机采集组件，请使用完整安装包。');
+    },
+    async chooseDirectory() {
+      const script = '[Console]::OutputEncoding = [Text.Encoding]::UTF8\n' +
+        'Add-Type -AssemblyName System.Windows.Forms\n' +
+        '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog\n' +
+        '$dialog.Description = "请选择本机企业微信的工作数据文件夹"\n' +
+        'if ($dialog.ShowDialog() -eq "OK") { [Console]::Write($dialog.SelectedPath) }';
+      const { stdout } = await runWindows(script, { timeout: 120000 }, ['-Sta']);
+      return stdout.trim();
+    },
+    async collect(sourceRoot) {
+      const { collectNow } = await import('./chat-sync.mjs');
+      try {
+        const result = await collectNow({ archiveHome, sourceRoot });
+        if (result.stage?.stage === '采集完成') return;
+      } catch { /* do not surface paths, archive keys or internal output */ }
+      throw requestError(409, '本机企微记录暂时读不到，请确认已登录后重试。');
+    },
+  });
+}
+
 export function apply(ctx) {
   const ca = new X509Certificate(readFileSync(join(here, 'office-root.cer'))).toString();
   const archiveHome = join(here, 'archive');
   let collecting = false;
+  const onboarding = createWindowsOnboarding(archiveHome);
   ctx.effect(() => ctx.webServer.register({
     path: '/sales', kind: 'prefix',
     async handler(req, res) {
@@ -271,6 +303,23 @@ export function apply(ctx) {
         if (url.pathname === '/sales/desktop/status' && req.method === 'GET') {
           const device = await inspectWeCom();
           return send(res, 200, { installed: Boolean(device.executable), running: device.running });
+        }
+        if (url.pathname === '/sales/desktop/wecom-onboarding' && ['GET', 'POST'].includes(req.method)) {
+          let args = {};
+          if (req.method === 'POST') {
+            try { args = JSON.parse(await readBody(req, 64000)); }
+            catch (error) { throw error.status ? error : requestError(400, '提交格式有误'); }
+          }
+          const account = await ownSalesAccount(ca, req.headers, origin);
+          const target = new URL('/sales/team-api/local-wecom-onboarding', origin);
+          const callTeam = async body => {
+            const response = await relay(ca, { method: body ? 'POST' : 'GET', headers: req.headers }, target,
+              body ? Buffer.from(JSON.stringify(body)) : undefined);
+            const result = JSON.parse(response.body);
+            if (response.status !== 200) throw requestError(response.status, result.error || '公司工作台暂未确认此次操作。');
+            return result;
+          };
+          return send(res, 200, await onboarding({ account, command: args?.command || 'status', params: args, callTeam }));
         }
         if (url.pathname === '/sales/desktop/open-wecom' && req.method === 'POST') {
           await readBody(req, 1024);

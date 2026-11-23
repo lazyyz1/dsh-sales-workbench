@@ -10,6 +10,7 @@ import { analyzeLeads, generateGradeSignals, readApiKey } from './profile.mjs';
 import { connectionStatus, probeWecom } from './status.mjs';
 import { createChatWorkspace } from './chat-workspace.mjs';
 import { createLocalWeComChats } from './local-wecom-chats.mjs';
+import { createWindowsOnboarding } from './setup/employee-harness/bridge.mjs';
 import { createFeishuReplyKnowledge, replyKnowledgeSources } from './feishu-reply-knowledge.mjs';
 import { businessDate, createSalesDaily, makeDailyReport, salesCustomerCard } from './sales-daily.mjs';
 import { createDailyFeishuSimulation } from './daily-feishu-simulation.mjs';
@@ -475,6 +476,8 @@ export function apply(ctx) {
   mkdirSync(folder, { recursive: true });
   const legacy = join(folder, 'lead.json');
   const filename = join(folder, 'leads.json');
+  const localWeCom = createLocalWeComChats(folder);
+  const desktopOnboarding = createWindowsOnboarding(join(HERE, 'archive'));
   const simulation = createDailyFeishuSimulation({
     file: join(folder, 'daily-feishu-simulation.json'), makeReport: makeDailyReport, dateFor: businessDate,
     useBackfillBaseline: workspaceDemo,
@@ -482,15 +485,19 @@ export function apply(ctx) {
   const includeDailyLead = lead => workspaceDemo || isMasterCustomer(lead);
   const gradeSuggestions = workspaceDemo ? null : createGradeSuggestions({
     file: join(folder, 'sales-grade-suggestions.json'), generate: generateGradeSignals,
+    readMessages: lead => chatWorkspace.readMessages(lead),
   });
   const communicationReviews = workspaceDemo ? null : createCommunicationReviews({
     file: join(folder, 'communication-reviews.json'), generate: generateGradeSignals, dateFor: businessDate,
+    readMessages: lead => chatWorkspace.readMessages(lead),
   });
   const appointmentReviews = workspaceDemo ? null : createAppointmentReviews({
     file: join(folder, 'appointment-reviews.json'), generate: generateGradeSignals, dateFor: businessDate,
+    readMessages: lead => chatWorkspace.readMessages(lead),
   });
   const diagnosisReviews = workspaceDemo ? null : createDiagnosisReviews({
     file: join(folder, 'diagnosis-reviews.json'), generate: generateGradeSignals, dateFor: businessDate,
+    readMessages: lead => chatWorkspace.readMessages(lead),
   });
   const masterTable = process.env.DSH_SALES_FEISHU_MASTER_TABLE || '';
   const customerMaster = workspaceDemo ? null : createCustomerMaster({
@@ -592,7 +599,7 @@ export function apply(ctx) {
   }
 
   function load() {
-    return JSON.parse(readFileSync(filename, 'utf8'));
+    return [...JSON.parse(readFileSync(filename, 'utf8')), ...localWeCom.importedLeads()];
   }
 
   if (!workspaceDemo) {
@@ -617,7 +624,8 @@ export function apply(ctx) {
 
   function save(leads) {
     const temp = filename + '.tmp';
-    writeFileSync(temp, JSON.stringify(leads, null, 2), 'utf8');
+    localWeCom.saveImportedLeads(leads.filter(lead => lead.localWeComImported));
+    writeFileSync(temp, JSON.stringify(leads.filter(lead => !lead.localWeComImported), null, 2), 'utf8');
     renameSync(temp, filename);
     try {
       const reportLeads = leads.filter(includeDailyLead);
@@ -633,7 +641,6 @@ export function apply(ctx) {
     save([existsSync(legacy) ? JSON.parse(readFileSync(legacy, 'utf8')) : seed()]);
   }
 
-  const localWeCom = createLocalWeComChats(folder);
   const chatWorkspace = createChatWorkspace({
     folder,
     archivePath: join(HERE, 'archive', 'serverData', 'archive.db'),
@@ -646,6 +653,7 @@ export function apply(ctx) {
   });
   const daily = createSalesDaily({
     loadLeads: load, saveLeads: save, peopleFor, simulation, includeLead: includeDailyLead,
+    readMessages: chatWorkspace.readMessages,
     gradeSuggestions, manualFeishuTest, communicationReviews, appointmentReviews, diagnosisReviews,
     customerMaster, dailyUpload, teamMode: !workspaceDemo,
     leadBusy: id => refreshingLeadData || (id ? wecomBusy.has(id) : wecomBusy.size > 0),
@@ -653,7 +661,8 @@ export function apply(ctx) {
   const feishuLogin = accounts && createHarnessSalesFeishuLogin({ ctx, accounts, profileHome: process.env.DSH_HOME, companyIdentity });
   const salesTeam = accounts && createSalesTeam({
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: ctx.webServer.protocol === 'https:',
-    leadsFor: id => load().filter(lead => isMasterCustomer(lead) && (id === 'manager' || lead.owner?.id === id)).map(salesCustomerCard),
+    leadsFor: id => load().filter(lead => isMasterCustomer(lead) && (id === 'manager' || lead.owner?.id === id))
+      .map(lead => salesCustomerCard(lead, localWeCom.summary(lead).firstOutgoingAt)),
   });
   let bossConnection;
   ctx.inject(['connection'], scope => {
@@ -1040,7 +1049,7 @@ export function apply(ctx) {
       }
       return send(response, 200, readFileSync(join(HERE, asset[0]), 'utf8'), asset[1]);
     }
-    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|logout|customers|daily|chat|local-wecom)$/.test(url.pathname)) {
+    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|logout|customers|daily|chat|local-wecom|local-wecom-onboarding)$/.test(url.pathname)) {
       throw new RequestError(404, '找不到此操作');
     }
     if (!['GET', 'POST'].includes(request.method)) throw new RequestError(405, '操作方式不支持');
@@ -1048,7 +1057,7 @@ export function apply(ctx) {
     const forwarded = new Request(url, {
       method: request.method, headers,
       ...(request.method === 'POST' ? { body: JSON.stringify(await readBody(request,
-        /\/(chat|local-wecom)$/.test(url.pathname) ? 64000 : 8192)) } : {}),
+        /\/(chat|local-wecom(?:-onboarding)?)$/.test(url.pathname) ? 64000 : 8192)) } : {}),
     });
     const result = await salesTeam(forwarded);
     const cookies = result.headers.getSetCookie();
@@ -1056,6 +1065,32 @@ export function apply(ctx) {
       'X-Content-Type-Options': 'nosniff',
       'Referrer-Policy': 'no-referrer', 'Content-Security-Policy': "frame-ancestors 'self'" });
     response.end(await result.text());
+  }
+
+  async function handleHostWeComOnboarding(request, response) {
+    guard(request);
+    if (!['GET', 'POST'].includes(request.method)) throw new RequestError(405, '操作方式不支持');
+    const rejection = bossConnection?.requestRejection(request) ?? (bossConnection ? null : 401);
+    if (rejection) throw new RequestError(rejection, '请从本机 Harness 打开销售工作台');
+    const base = 'http://' + request.headers.host;
+    const headers = new Headers(request.headers);
+    const access = await salesTeam(new Request(base + '/sales/team-api/customers', { headers }));
+    const account = await access.json();
+    if (!access.ok || account.person?.role !== 'sales') {
+      return send(response, access.ok ? 403 : access.status, { error: '请使用销售账号登录公司飞书' });
+    }
+    const args = request.method === 'POST' ? await readBody(request, 64000) : {};
+    const callTeam = async payload => {
+      const result = await salesTeam(new Request(base + '/sales/team-api/local-wecom-onboarding', payload
+        ? { method: 'POST', headers: { cookie: headers.get('cookie') || '', origin: base, 'content-type': 'application/json' },
+          body: JSON.stringify(payload) }
+        : { headers }));
+      const data = await result.json();
+      if (!result.ok) throw new RequestError(result.status, data.error);
+      return data;
+    };
+    const data = await desktopOnboarding({ account, command: args.command || 'status', params: args, callTeam });
+    return send(response, 200, data);
   }
 
   async function receiveWecomLogin(request, response) {
@@ -1258,6 +1293,7 @@ export function apply(ctx) {
       ['/sales/team', handleSalesTeam], ['/sales/team-api', handleSalesTeam, 'prefix'],
       ['/sales/team-static', handleSalesTeam, 'prefix'],
       ['/sales/wecom-return', receiveWecomLogin],
+      ['/sales/desktop/wecom-onboarding', handleHostWeComOnboarding],
     ] : [];
     const disposers = [...routes, ...teamRoutes].map(([path, handle, kind = 'exact']) => ctx.webServer.register({
       kind, path,

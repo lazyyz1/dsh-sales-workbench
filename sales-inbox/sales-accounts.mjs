@@ -181,9 +181,6 @@ export function createSalesTeam({ accounts, leadsFor, daily, chatWorkspace, loca
       if (endpoint === 'wecom-start') return wecomLogin.begin(session);
       if (endpoint === 'wecom-confirm') return wecomLogin.confirm(session);
     }
-    if (session.role === 'sales' && setup?.required && !setup.linked) {
-      return json({ error: '请先完成飞书与企业微信的账号确认' }, 428);
-    }
     const person = accounts.salesPerson(session, setup?.linked);
     if (session.role === 'sales' && person.id === 'manager') return json({ error: '销售账号身份无效' }, 403);
     const actor = session.role === 'owner' ? 'manager' : person.id;
@@ -194,6 +191,11 @@ export function createSalesTeam({ accounts, leadsFor, daily, chatWorkspace, loca
     if (endpoint === 'chat') return chatWorkspace(request, actor);
     if (endpoint === 'local-wecom' && request.method === 'POST' && localWeCom) {
       return localWeCom.receive(request, actor, leadsFor);
+    }
+    if (endpoint === 'local-wecom-onboarding' && localWeCom) {
+      return localWeCom.onboard(request, {
+        tenant: session.identity?.tenantKey, employee: session.person.id, owner: actor, name: person.name,
+      }, leadsFor);
     }
     return json({ error: '找不到此操作' }, 404);
   };

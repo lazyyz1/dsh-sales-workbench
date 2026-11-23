@@ -127,8 +127,10 @@ async function ensureServer(archiveHome) {
   throw new Error('WeComArchive 启动后 30 秒仍未监听 9812');
 }
 
-async function runCollection(token, timeoutMs) {
-  await callApi('/api/v1/collections/local?data_redaction=true', token, { method: 'POST' });
+async function runCollection(token, timeoutMs, sourceRoot) {
+  const query = new URLSearchParams({ data_redaction: 'true', include_media: 'false' });
+  if (sourceRoot) query.set('source_root', sourceRoot);
+  await callApi('/api/v1/collections/local?' + query, token, { method: 'POST' });
   const startedAt = Date.now();
   let progress = null;
   while (Date.now() - startedAt < timeoutMs) {
@@ -243,10 +245,10 @@ export function readLocalCustomerChat({ archiveHome = DEFAULT_ARCHIVE_HOME, name
 }
 
 /** 只触发一次采集，不做合并（归档页的「采集」按钮用）。 */
-export async function collectNow({ archiveHome = DEFAULT_ARCHIVE_HOME, timeoutMs = 180000 } = {}) {
+export async function collectNow({ archiveHome = DEFAULT_ARCHIVE_HOME, timeoutMs = 180000, sourceRoot } = {}) {
   const serverStarted = await ensureServer(archiveHome);
   const token = await readAccessToken(archiveHome);
-  const stage = await runCollection(token, timeoutMs);
+  const stage = await runCollection(token, timeoutMs, sourceRoot);
   return { stage, serverStarted };
 }
 

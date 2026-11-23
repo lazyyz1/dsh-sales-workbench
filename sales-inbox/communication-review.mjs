@@ -14,7 +14,7 @@ const instructions = [
 const validResults = new Set(['effective', 'insufficient', 'none']);
 const text = (value, max) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 
-export function communicationSourcesByDate(lead, dateFor) {
+export function communicationSourcesByDate(lead, dateFor, readMessages) {
   const days = new Map();
   function add(item) {
     const day = item.at && dateFor(item.at);
@@ -22,7 +22,7 @@ export function communicationSourcesByDate(lead, dateFor) {
     if (!days.has(day)) days.set(day, []);
     days.get(day).push(item);
   }
-  const chats = Array.isArray(lead.profile?.chats) ? lead.profile.chats : [];
+  const chats = readMessages?.(lead) ?? lead.profile?.chats ?? [];
   for (const [index, message] of chats.entries()) {
     if (!['我', '客户'].includes(message.from) || typeof message.text !== 'string' ||
         /通过了你的联系人验证请求|已添加你为联系人|已添加了.+现在可以开始聊天/.test(message.text)) continue;
@@ -75,12 +75,12 @@ export function createReviewData(file) {
   return { load, store };
 }
 
-export function createCommunicationReviews({ file, generate, dateFor }) {
+export function createCommunicationReviews({ file, generate, dateFor, readMessages }) {
   const running = new Map();
   const { load, store } = createReviewData(file);
 
   function sourcesFor(lead, date) {
-    const sources = communicationSourcesByDate(lead, dateFor).get(date);
+    const sources = communicationSourcesByDate(lead, dateFor, readMessages).get(date);
     if (!sources?.length) throw new CommunicationReviewError(422, '当天没有可核对的聊天或人工跟进');
     return sources;
   }

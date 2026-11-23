@@ -40,9 +40,10 @@ export function withBackfillIds(lead) {
   };
 }
 
-export function salesCustomerCard(lead) {
+export function salesCustomerCard(lead, firstLocalOutgoingAt) {
   if (!lead) return lead;
-  return { ...withBackfillIds(lead), queueStatus: customerQueueStatus(lead) };
+  return { ...withBackfillIds(lead), queueStatus: customerQueueStatus(
+    firstLocalOutgoingAt && !lead.firstFollowAt ? { ...lead, firstFollowAt: firstLocalOutgoingAt } : lead) };
 }
 
 export function businessDate(value) {
@@ -109,7 +110,7 @@ export function makeDailyReport(leads, people, at = new Date().toISOString()) {
   };
 }
 
-export function createSalesDaily({ loadLeads, saveLeads, peopleFor, simulation, gradeSuggestions, communicationReviews,
+export function createSalesDaily({ loadLeads, saveLeads, peopleFor, simulation, gradeSuggestions, communicationReviews, readMessages,
   appointmentReviews, diagnosisReviews, manualFeishuTest, customerMaster, dailyUpload,
   teamMode = false,
   includeLead = () => true, leadBusy = () => false }) {
@@ -251,7 +252,7 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, simulation, 
 
   function personnel(leads, people, date, today) {
     return makePersonnelPreview(leads, people, {
-      date, today, dateFor: businessDate, reviewRecords: communicationReviews?.load(),
+      date, today, dateFor: businessDate, readMessages, reviewRecords: communicationReviews?.load(),
       appointmentRecords: appointmentReviews?.load(), diagnosisRecords: diagnosisReviews?.load(),
     });
   }
