@@ -18,10 +18,11 @@ export class CustomerMasterError extends Error {
 export const isMasterCustomer = lead => Boolean(lead && typeof lead.id === 'string' && !lead.feishuPilot &&
   /^[A-Za-z0-9_.-]{1,128}$/.test(lead.id) && !/^(DEMO|TEST)(?:-|$)/i.test(lead.id));
 
-function snapshot(lead, portrait, suggestion) {
+function snapshot(lead, portrait, suggestion, readMessages) {
   const events = (lead.events || []).filter(event => event.at &&
     ['follow', 'grade'].includes(event.type) && !event.revokedAt && !markedNote.test(clean(event.text)));
-  const chats = (lead.profile?.chats || []).filter(chat => chat.at && clean(chat.text))
+  const messages = readMessages?.(lead) ?? lead.profile?.chats ?? [];
+  const chats = messages.filter(chat => chat.at && clean(chat.text))
     .map(chat => ({ at: chat.at, type: '企微聊天', detail: chat.text }));
   const followups = events.filter(event => event.type === 'follow' && event.actor !== '企微归档' && clean(event.text))
     .map(event => ({ at: event.occurredAt || event.at, type: event.channel || '跟进', detail: event.text }));
@@ -40,7 +41,9 @@ function snapshot(lead, portrait, suggestion) {
   const adopted = suggestion?.at && events.some(event => event.type === 'grade' && event.suggestedAt === suggestion.at);
   return {
     id: lead.id, name: lead.name, owner: lead.owner?.name || '未分派',
-    stage: lead.stage || '待跟进', latest: redactConversationText(latest?.detail || ''),
+    stage: messages.some(message => message.direction === 'outgoing' || message.from === '我') &&
+      ['待首联', '待首响', '', undefined, null].includes(lead.stage) ? '已跟进' : lead.stage || '待跟进',
+    latest: redactConversationText(latest?.detail || ''),
     latestAt: latest?.at || null, portrait: redactConversationText(summary),
     grade: grades.includes(lead.grade) ? lead.grade : null,
     suggestion: grades.includes(suggestion?.grade) && !adopted ? suggestion.grade + ' 级 · 待人工确认' : null,
@@ -49,12 +52,12 @@ function snapshot(lead, portrait, suggestion) {
   };
 }
 
-export function createCustomerMaster({ file, table, url, callFeishu, loadLead, loadPortrait, loadSuggestion, dateFor }) {
+export function createCustomerMaster({ file, table, url, callFeishu, loadLead, loadPortrait, loadSuggestion, dateFor, readMessages }) {
   const { load, store } = createReviewData(file);
   const running = new Set();
 
   function view(lead) {
-    return { ...snapshot(lead, loadPortrait(lead), loadSuggestion(lead)), url, receipt: load()[lead.id]?.receipt ?? null };
+    return { ...snapshot(lead, loadPortrait(lead), loadSuggestion(lead), readMessages), url, receipt: load()[lead.id]?.receipt ?? null };
   }
 
   async function lookup(id) {

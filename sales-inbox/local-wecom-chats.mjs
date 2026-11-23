@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 const digest = /^[a-f0-9]{64}$/;
 const reply = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+export const messageFingerprint = (at, direction, body) => hash([Date.parse(at), direction, body.trim()]);
 const clean = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
 
 function parseRows(messages) {
@@ -25,6 +26,7 @@ function upsertMessages(db, owner, lead, rows) {
   const read = db.prepare('SELECT sent_at, direction, body FROM local_chat_messages WHERE owner = ? AND lead = ? AND id = ?');
   const update = db.prepare(`INSERT INTO local_chat_messages VALUES (?, ?, ?, ?, ?, ?)
     ON CONFLICT (owner, lead, id) DO UPDATE SET sent_at = excluded.sent_at, direction = excluded.direction, body = excluded.body`);
+  const remember = db.prepare('INSERT OR IGNORE INTO local_chat_revisions VALUES (?, ?, ?, ?)');
   const result = { newMessages: 0, existingMessages: 0, revisedMessages: 0 };
   for (const row of rows) {
     const previous = read.get(owner, lead, row.id);
@@ -32,6 +34,7 @@ function upsertMessages(db, owner, lead, rows) {
     else {
       result.existingMessages++;
       if (previous.sent_at === row.at && previous.direction === row.direction && previous.body === row.text) continue;
+      remember.run(owner, lead, row.id, messageFingerprint(previous.sent_at, previous.direction, previous.body));
       result.revisedMessages++;
     }
     update.run(owner, lead, row.id, row.at, row.direction, row.text);
@@ -55,6 +58,10 @@ export function createLocalWeComChats(folder) {
         PRIMARY KEY (owner, lead, id)
       );
       CREATE INDEX IF NOT EXISTS local_chat_timeline ON local_chat_messages (owner, lead, sent_at);
+      CREATE TABLE IF NOT EXISTS local_chat_revisions (
+        owner TEXT NOT NULL, lead TEXT NOT NULL, id TEXT NOT NULL, fingerprint TEXT NOT NULL,
+        PRIMARY KEY (owner, lead, id, fingerprint)
+      );
       CREATE TABLE IF NOT EXISTS employee_chat_sources (
         tenant TEXT NOT NULL, source TEXT NOT NULL, employee TEXT NOT NULL, label TEXT NOT NULL,
         PRIMARY KEY (tenant, source)
@@ -124,7 +131,9 @@ export function createLocalWeComChats(folder) {
       const messages = includeMessages && count ? db.prepare(
         'SELECT id, sent_at at, direction, body text FROM local_chat_messages WHERE owner = ? AND lead = ? ORDER BY sent_at DESC, id DESC LIMIT ?'
       ).all(owner, lead.id, limit).reverse().map(row => ({ ...row, source: 'employee-local', type: 'text' })) : [];
-      return { count, lastAt: lastAt || '', firstOutgoingAt, messages };
+      const revisions = includeMessages && count && hasTable(db, 'local_chat_revisions')
+        ? db.prepare('SELECT id, fingerprint FROM local_chat_revisions WHERE owner = ? AND lead = ?').all(owner, lead.id) : [];
+      return { count, lastAt: lastAt || '', firstOutgoingAt, messages, revisions };
     } finally { db.close(); }
   }
 

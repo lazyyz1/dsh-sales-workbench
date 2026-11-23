@@ -404,6 +404,7 @@ export function apply(ctx) {
     file: join(folder, 'customer-master-sync.json'), table: masterTable,
     url: new URL('?table=' + masterTable, feishuConfig.url).href,
     callFeishu, dateFor: businessDate, loadLead: id => load().find(lead => lead.id === id),
+    readMessages: lead => chatWorkspace.readMessages(lead),
     loadSuggestion(lead) { return gradeSuggestions?.inspect(lead).suggestion; },
     loadPortrait(lead) {
       const file = join(folder, 'chat-workspace.json');
@@ -524,15 +525,21 @@ export function apply(ctx) {
   const daily = createSalesDaily({
     loadLeads: load, saveLeads: save, peopleFor, includeLead: includeDailyLead,
     readMessages: chatWorkspace.readMessages,
+    projectCustomer,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews,
     customerMaster, dailyUpload,
     leadBusy: id => refreshingLeadData || (id ? wecomBusy.has(id) : wecomBusy.size > 0),
   });
   const feishuLogin = accounts && createHarnessSalesFeishuLogin({ ctx, accounts, profileHome: process.env.DSH_HOME, companyIdentity });
+  function projectCustomer(lead) {
+    return salesCustomerCard(lead, lead ? chatWorkspace.customerFacts(lead) : undefined);
+  }
+  function ownedLeadsFor(id) {
+    return load().filter(lead => isMasterCustomer(lead) && (id === 'manager' || lead.owner?.id === id));
+  }
   const salesTeam = accounts && createSalesTeam({
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: ctx.webServer.protocol === 'https:',
-    leadsFor: id => load().filter(lead => isMasterCustomer(lead) && (id === 'manager' || lead.owner?.id === id))
-      .map(lead => salesCustomerCard(lead, localWeCom.summary(lead).firstOutgoingAt)),
+    leadsFor: id => ownedLeadsFor(id).map(projectCustomer), ownedLeadsFor,
   });
   let bossConnection;
   ctx.inject(['connection'], scope => {
@@ -626,7 +633,7 @@ export function apply(ctx) {
     for (const item of leads) {
       if (item.owner) owners.set(item.owner.id, item.owner);
     }
-    const card = item => salesCustomerCard(item, item ? localWeCom.summary(item).firstOutgoingAt : undefined);
+    const card = projectCustomer;
     return { lead: card(lead), leads: leads.map(card), agents: [...owners.values()], chatWorkspaceReady: true,
       dailyAgents: peopleFor(leads.filter(includeDailyLead)), gradeSuggestionReady: Boolean(gradeSuggestions),
       salesAccountsReady: true,

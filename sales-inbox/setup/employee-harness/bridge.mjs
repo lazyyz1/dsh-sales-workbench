@@ -273,8 +273,14 @@ export function createWindowsOnboarding(archiveHome) {
       try {
         const result = await collectNow({ archiveHome, sourceRoot });
         if (result.stage?.stage === '采集完成') return;
-      } catch { /* do not surface paths, archive keys or internal output */ }
+      } catch (error) {
+        if (error.code === 'COLLECTION_TIMEOUT') throw error;
+      }
       throw requestError(409, '本机企微记录暂时读不到，请确认已登录后重试。');
+    },
+    async collectionProgress() {
+      const { readCollectionProgress } = await import('./chat-sync.mjs');
+      return readCollectionProgress(archiveHome);
     },
   });
 }

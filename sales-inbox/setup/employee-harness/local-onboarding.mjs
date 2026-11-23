@@ -32,7 +32,8 @@ function uploadBatches(source, job, selected) {
   return result;
 }
 
-export function createDesktopOnboarding({ archiveHome, collect, chooseDirectory, checkClient, file = join(archiveHome, 'onboarding-state.json') }) {
+export function createDesktopOnboarding({ archiveHome, collect, chooseDirectory, checkClient, collectionProgress,
+  file = join(archiveHome, 'onboarding-state.json') }) {
   let running = null;
 
   function read() {
@@ -56,10 +57,15 @@ export function createDesktopOnboarding({ archiveHome, collect, chooseDirectory,
         !(job.selected === source.key && job.accepted?.includes(item.conversation)))
         .map(({ conversation, name, lastAt }) => ({ conversation, name, lastAt })),
     }));
+    const waiting = sources.find(source => source.key === job?.selected)?.unknown.length ?? 0;
+    const incomplete = Boolean(job?.selected && (job.paused || job.incomplete));
+    const phase = ongoing?.phase || (incomplete ? (job.paused ? 'paused' : 'retry') :
+      job?.selected ? (waiting ? 'review-needed' : 'complete') : sources.length ? 'awaiting-confirmation' : 'idle');
     return {
       active, sources, selected: job?.selected || null, stage: ongoing?.stage || '',
+      phase, requiresReview: waiting > 0, imported: receipts.length > 0,
       receipt: job?.selected ? { ...counters, failures: Object.values(job.failures || {}), paused: Boolean(job.paused) } : null,
-      resumable: Boolean(job?.selected && (job.paused || job.incomplete)),
+      resumable: incomplete && !ongoing,
     };
   }
 
@@ -70,16 +76,34 @@ export function createDesktopOnboarding({ archiveHome, collect, chooseDirectory,
     const state = read();
     const user = Object.hasOwn(state.users, employee) ? state.users[employee] : { accepted: {} };
     let job = user.job;
-    if (command === 'status') return project(job, existing.source, running?.employee === employee ? running : null);
+    let waiting = null;
+    if (!running && user.collectorPending) {
+      try {
+        const progress = await collectionProgress?.();
+        if (progress?.running) waiting = { phase: 'collector-running', stage: '等待已超时，本机采集仍在运行。' };
+        else if (!progress || typeof progress.running !== 'boolean') {
+          waiting = { phase: 'collector-unknown', stage: '等待已超时，暂时无法核对本机采集状态。' };
+        }
+      } catch {
+        waiting = { phase: 'collector-unknown', stage: '等待已超时，暂时无法核对本机采集状态。' };
+      }
+    }
+    if (command === 'status') {
+      const ended = !running && !waiting && user.collectorPending
+        ? { phase: 'collector-ended', stage: '上次后台采集已结束，请重新读取并确认来源。' } : null;
+      return project(job, existing.source, (running?.employee === employee ? running : null) || waiting || ended);
+    }
     if (command === 'cancel') {
       if (running?.employee === employee) running.cancelled = true;
-      return project(job, existing.source, running?.employee === employee ? running : null);
+      return project(job, existing.source, (running?.employee === employee ? running : null) || waiting);
     }
     if (running) return project(job, existing.source, running.employee === employee ? running : null);
+    if (waiting) return project(job, existing.source, waiting);
     if (!['read', 'select-directory', 'sync', 'confirm', 'resume', 'recognize'].includes(command)) {
       throw new OnboardingError(400, '找不到此操作');
     }
-    running = { employee, stage: '正在读取本机记录' };
+    const reads = ['read', 'select-directory', 'sync'].includes(command) && !(job?.incomplete && command === 'sync');
+    running = { employee, phase: reads ? 'collecting' : 'uploading', stage: reads ? '正在读取本机记录' : '正在准备同步' };
     try {
       if (['read', 'select-directory', 'sync'].includes(command)) {
         if (job?.incomplete && command === 'sync') {
@@ -90,8 +114,22 @@ export function createDesktopOnboarding({ archiveHome, collect, chooseDirectory,
           if (command === 'select-directory' && !directory) return project(job, existing.source, null);
           const initial = collectedBatches(archiveHome);
           state.users[employee] = user;
+          user.collectorPending = true;
           save(state);
-          await collect(directory);
+          try { await collect(directory); }
+          catch (error) {
+            // A caller timeout cannot establish that the native collector stopped.
+            if (error.code !== 'COLLECTION_TIMEOUT') {
+              user.collectorPending = false;
+              save(state);
+              throw error;
+            }
+            return project(job, existing.source, {
+              phase: 'collector-unknown', stage: error.message,
+            });
+          }
+          user.collectorPending = false;
+          save(state);
           const known = new Set((account.leads || []).map(lead => lead.wecom?.externalId).filter(Boolean));
           const sources = latestArchiveSources(archiveHome, initial, state.installation, { externalIds: known });
           if (!sources.length) throw new OnboardingError(409, '没有拿到本次采集来源，请核对企微账号后重新读取。');
@@ -104,6 +142,8 @@ export function createDesktopOnboarding({ archiveHome, collect, chooseDirectory,
           }
           command = 'confirm';
           params = { source: sources[0].key };
+          running.phase = 'uploading';
+          running.stage = '正在准备同步';
         }
       }
       const requested = command === 'resume' || command === 'recognize' ? job?.selected : params?.source;

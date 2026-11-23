@@ -155,7 +155,8 @@ export function createSalesAccounts({ file, ownerFile, people }) {
   return { list, members, setTeamOwner, teamSession, loginCompanyFeishu, linkWeCom, salesPerson, mappedMembers, logout };
 }
 
-export function createSalesTeam({ accounts, leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure = false }) {
+export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
+  wecomLogin, secure = false }) {
   const json = (value, status = 200) => Response.json(value, { status, headers: noCache });
   return async request => {
     const url = new URL(request.url);
@@ -190,12 +191,12 @@ export function createSalesTeam({ accounts, leadsFor, daily, chatWorkspace, loca
     if (endpoint === 'daily') return daily(request, actor);
     if (endpoint === 'chat') return chatWorkspace(request, actor);
     if (endpoint === 'local-wecom' && request.method === 'POST' && localWeCom) {
-      return localWeCom.receive(request, actor, leadsFor);
+      return localWeCom.receive(request, actor, ownedLeadsFor);
     }
     if (endpoint === 'local-wecom-onboarding' && localWeCom) {
       return localWeCom.onboard(request, {
         tenant: session.identity?.tenantKey, employee: session.person.id, owner: actor, name: person.name,
-      }, leadsFor);
+      }, ownedLeadsFor);
     }
     return json({ error: '找不到此操作' }, 404);
   };

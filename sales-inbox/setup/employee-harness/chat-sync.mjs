@@ -2,6 +2,7 @@
 // 归档器（WeComArchive 0.0.18）随插件一起分发，放在 ./archive/ 下，
 // 首次运行自动拉起，采集后用 node:sqlite 只读打开它写出的 serverData/archive.db。
 import { execFile, spawn } from 'node:child_process';
+import { setTimeout as wait } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
@@ -127,18 +128,25 @@ async function ensureServer(archiveHome) {
   throw new Error('WeComArchive 启动后 30 秒仍未监听 9812');
 }
 
-async function runCollection(token, timeoutMs, sourceRoot) {
+export async function runCollection(token, timeoutMs, sourceRoot, { call = callApi, signal = AbortSignal.timeout(timeoutMs) } = {}) {
   const query = new URLSearchParams({ data_redaction: 'true', include_media: 'false' });
   if (sourceRoot) query.set('source_root', sourceRoot);
-  await callApi('/api/v1/collections/local?' + query, token, { method: 'POST' });
-  const startedAt = Date.now();
-  let progress = null;
-  while (Date.now() - startedAt < timeoutMs) {
-    await sleep(800);
-    progress = await callApi('/api/v1/collections/local/progress', token);
-    if (!progress.running) return progress;
+  try {
+    await call('/api/v1/collections/local?' + query, token, { method: 'POST', signal });
+    for (;;) {
+      const progress = await call('/api/v1/collections/local/progress', token, { signal });
+      if (!progress.running) return progress;
+      await wait(800, undefined, { signal });
+    }
+  } catch (error) {
+    if (!signal.aborted) throw error;
+    throw Object.assign(new Error('本次等待已超时，本机采集器可能还在后台处理。'), { code: 'COLLECTION_TIMEOUT', status: 504 });
   }
-  throw new Error(`采集超时（${Math.round(timeoutMs / 1000)}s）：${progress ? progress.stage || '' : '无进度'}`);
+}
+
+export async function readCollectionProgress(archiveHome = DEFAULT_ARCHIVE_HOME) {
+  const token = await readAccessToken(archiveHome);
+  return callApi('/api/v1/collections/local/progress', token, { signal: AbortSignal.timeout(3500) });
 }
 
 function readArchive(archiveHome, allowedSourceIds) {

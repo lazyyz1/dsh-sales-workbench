@@ -778,7 +778,7 @@ const bundle = {
           if (!request.signal.aborted) setError(error.message);
         });
         return () => request.abort();
-      }, [role, lead.id, lead.profile?.chatsUpdatedAt, lead.events]);
+      }, [role, lead.id, lead.chatFacts?.version ?? lead.profile?.chatsUpdatedAt, lead.events]);
 
       async function generate() {
         setLoading(true);
@@ -886,11 +886,11 @@ const bundle = {
     function CustomerOverview({ lead, followups }) {
       const day = singaporeInput().slice(0, 10);
       const due = lead.nextAt && (lead.nextAt < day ? '逾期' : lead.nextAt === day ? '今日到期' : '已安排');
-      const incoming = Number(lead.followStat?.incomingCount) || 0;
-      const outgoing = Number(lead.followStat?.outgoingCount) || 0;
+      const incoming = Number(lead.chatFacts?.incomingCount ?? lead.followStat?.incomingCount) || 0;
+      const outgoing = Number(lead.chatFacts?.outgoingCount ?? lead.followStat?.outgoingCount) || 0;
       const messages = incoming + outgoing;
-      const archived = lead.profile?.chatCount ?? lead.profile?.chats?.length ?? 0;
-      const activity = [lead.profile?.lastChatAt, lead.followStat?.lastOutgoingAt, ...followups.map(event => event.occurredAt || event.at)]
+      const archived = lead.chatFacts?.count ?? lead.profile?.chatCount ?? lead.profile?.chats?.length ?? 0;
+      const activity = [lead.chatFacts?.lastAt ?? lead.profile?.lastChatAt, ...followups.map(event => event.occurredAt || event.at)]
         .reduce((latest, time) => Math.max(latest, Date.parse(time) || 0), 0);
       return h('div', { className: 'sales-overview', 'aria-label': '客户进展' },
         h('section', { className: 'sales-next-card', 'aria-label': '下一步跟进' },
@@ -921,6 +921,7 @@ const bundle = {
       const canFollow = !readOnly && lead.owner?.id === role;
       const events = lead.events || [];
       const followups = events.filter(event => event.type === 'follow' && !event.revokedAt);
+      const recentChats = lead.chatFacts?.recent ?? lead.profile?.chats ?? [];
       const note = (lead.note || '').trim();
       const showNote = note && !(lead.wecom && note === '企微新增测试客户，等待接待人记录首联。');
       const action = assignable ? h('form', { className: 'sales-submit', onSubmit: e => onSubmit(e, 'assign') },
@@ -962,16 +963,16 @@ const bundle = {
         dailyAgents && h('details', { className: 'sales-section sales-customer-disclosure' },
           h('summary', null, '编辑分级和跟进计划'),
           h(DailyCustomerActions, { lead, agents: dailyAgents, role, busy, onSubmit, gradingReady })),
-        onOpenPortrait && (lead.profile?.ai || lead.profile?.chats?.length || lead.events?.some(item => item.type === 'follow' && !item.revokedAt))
+        onOpenPortrait && (lead.profile?.ai || recentChats.length || lead.events?.some(item => item.type === 'follow' && !item.revokedAt))
           ? h('section', { className: 'sales-section sales-person', 'aria-label': '画像入口' },
             h('span', null, '客户画像'), button('查看画像', { onClick: onOpenPortrait }))
           : null,
         onOpenPhone ? h('section', { className: 'sales-section sales-person', 'aria-label': '电话沟通' },
           h('span', null, '电话沟通'), button('导入电话录音', { onClick: onOpenPhone })) : null,
-        Boolean(lead.profile?.chats?.length) && h('details', { className: 'sales-section sales-customer-disclosure' },
-          h('summary', null, '聊天记录（' + lead.profile.chats.length + '）'),
-          h('ol', { className: 'sales-events' }, lead.profile.chats.map((chat, i) =>
-            h('li', { key: chat.at + ':' + i },
+        Boolean(recentChats.length) && h('details', { className: 'sales-section sales-customer-disclosure' },
+          h('summary', null, '最近聊天（' + recentChats.length + '）'),
+          h('ol', { className: 'sales-events' }, recentChats.map((chat, i) =>
+            h('li', { key: chat.id || chat.at + ':' + i },
               h('div', { className: 'sales-event-head' },
                 h('strong', null, chat.from),
                 h('time', { dateTime: chat.at, className: 'sales-muted' }, when(chat.at))),
@@ -1042,6 +1043,8 @@ const bundle = {
       const [source, setSource] = useState('');
       const [review, setReview] = useState(false);
       const [selected, setSelected] = useState([]);
+      const collectorWaiting = ['collector-running', 'collector-unknown'].includes(state?.phase);
+      const busy = Boolean(action) || collectorWaiting || ['collecting', 'uploading'].includes(state?.phase);
 
       async function request(command, fields = {}) {
         const response = await fetch(endpoint, command ? { method: 'POST', headers: { 'content-type': 'application/json' },
@@ -1060,13 +1063,13 @@ const bundle = {
       }, []);
 
       useEffect(() => {
-        if (!action) return;
+        if (!busy) return;
         let active = true;
         const timer = window.setInterval(() => {
-          request().then(result => { if (active && result.stage) setState(result); }).catch(() => {});
+          request().then(result => { if (active) setState(result); }).catch(() => {});
         }, 1200);
         return () => { active = false; window.clearInterval(timer); };
-      }, [action]);
+      }, [busy]);
 
       async function run(command, fields) {
         if (command !== 'cancel') setAction(command);
@@ -1090,9 +1093,9 @@ const bundle = {
       const unknown = candidate?.unknown ?? [];
       const sourcePending = sources.length > 0 && !receipt;
       const key = candidate?.key;
-      const reading = Boolean(action) && ['read', 'select-directory', 'sync'].includes(action) &&
-        (!state?.stage || state.stage === '正在读取本机记录');
-      const step = reading ? 0 : action ? 2 : sourcePending ? 1 : state?.active || receipt ? 2 : 0;
+      const reading = collectorWaiting || state?.phase === 'collecting' ||
+        (['read', 'select-directory', 'sync'].includes(action) && state?.phase !== 'uploading');
+      const step = reading ? 0 : busy ? 2 : sourcePending ? 1 : state?.active || receipt ? 2 : 0;
       const steps = ['读取本机企微', '确认工作账号', '同步客户和聊天'];
       const hint = (value, props = {}) => h('p', { className: 'wecom-setup__hint', ...props }, value);
       const quiet = (value, onClick) => button(value, { className: 'wecom-setup__link', onClick });
@@ -1108,8 +1111,9 @@ const bundle = {
         detail = '可以同步最新聊天，或进入我的客户继续跟进。';
         primary = ['同步最新记录', () => void run('sync')];
         if (receipt && !state?.resumable) {
-          title = '同步完成';
-          detail = '本次同步结果如下，可到客户卡查看聊天。';
+          title = state.imported ? '同步完成' : state.requiresReview ? '有会话待核对' : '本次未识别到可同步客户';
+          detail = state.imported ? '本次同步结果如下，可到客户卡查看聊天。'
+            : state.requiresReview ? '本机读取已完成。请先核对会话，确认是外部客户后再同步。' : '可以重新读取本机工作账号。';
           primary = ['进入我的客户', onClose];
         }
         if (state?.resumable) {
@@ -1123,9 +1127,16 @@ const bundle = {
           primary = ['同步已确认的客户', () => void run('recognize', { conversations: selected }), !selected.length];
         }
       }
-      if (action) {
-        title = reading ? '正在读取本机企微' : '正在同步客户和聊天';
-        detail = reading ? '读取完成后，请核对识别出的工作账号。' : '同步进度以公司工作台的回执为准。';
+      if (busy) {
+        title = collectorWaiting ? '等待本机采集状态' : reading ? '正在读取本机企微' : '正在同步客户和聊天';
+        detail = collectorWaiting ? '页面会继续核对本机状态。你可以先回到客户工作台。'
+          : reading ? '读取完成后，请核对识别出的工作账号。' : '同步进度以公司工作台的回执为准。';
+      }
+      const collectorEnded = !busy && state?.phase === 'collector-ended';
+      if (collectorEnded) {
+        title = '本机采集已结束';
+        detail = state.stage;
+        primary = ['重新读取', () => void run('read')];
       }
       const metrics = receipt ? [
         ['新增客户', receipt.newCustomers], ['更新客户', receipt.updatedCustomers],
@@ -1146,24 +1157,24 @@ const bundle = {
             h('p', { className: 'wecom-setup__lead' }, detail),
             h('div', { className: 'wecom-setup__body' },
               error && h('p', { className: 'wecom-setup__notice', role: 'alert', 'data-error': true }, error),
-              !error && !action && !state && h('p', { className: 'wecom-setup__notice', role: 'status' }, '正在检查接入状态…'),
-              action && h('p', { className: 'wecom-setup__notice', role: 'status' },
+              !error && !busy && !state && h('p', { className: 'wecom-setup__notice', role: 'status' }, '正在检查接入状态…'),
+              busy && h('p', { className: 'wecom-setup__notice', role: 'status' },
                 state?.stage || (reading ? '正在读取本机记录…' : '正在准备同步…')),
-              !action && sourcePending && sources.length > 1 &&
+              !busy && sourcePending && sources.length > 1 &&
                 h('label', { className: 'wecom-setup__select' }, '选择工作账号',
                   h('select', { className: 'sales-button', value: source, onChange: event => setSource(event.target.value) },
                     h('option', { value: '' }, '请选择'),
                     ...sources.map(item => h('option', { value: item.key, key: item.key },
                       item.label + (item.lastAt ? ' · ' + when(item.lastAt) : ''))))),
-              !action && sourcePending && candidate && h('div', { className: 'wecom-setup__account' },
+              !busy && sourcePending && candidate && h('div', { className: 'wecom-setup__account' },
                 hint('本机识别'),
                 h('strong', null, candidate.label),
                 candidate.organization && h('small', null, candidate.organization),
                 candidate.lastAt && h('small', null, '最近记录 ' + when(candidate.lastAt)),
                 hint(candidate.customers + ' 位可识别客户' + (unknown.length ? '，' + unknown.length + ' 段会话待核对' : ''))),
-              !action && !sourcePending && !receipt && state?.active && h('div', { className: 'wecom-setup__account' },
+              !busy && !sourcePending && !receipt && state?.active && h('div', { className: 'wecom-setup__account' },
                 hint('已关联的工作账号'), h('strong', null, state.active.label)),
-              !action && receipt && !review && h(Fragment, null,
+              !busy && !collectorEnded && receipt && !review && h(Fragment, null,
                 h('dl', { className: 'wecom-setup__receipt', 'aria-label': '同步结果' },
                   ...metrics.map(([label, value]) => h('div', { className: 'wecom-setup__metric', key: label },
                     h('dt', null, label), h('dd', null, value)))),
@@ -1174,7 +1185,7 @@ const bundle = {
                 receipt.failures.length > 0 && h('div', { className: 'wecom-setup__notice', 'data-error': true },
                   h('p', null, receipt.failures.length + ' 个批次未同步成功'),
                   ...receipt.failures.slice(0, 3).map((item, index) => h('p', { key: index }, (item.customer || '该会话') + ' · ' + item.message)))),
-              !action && review && h('div', { className: 'wecom-setup__review' },
+              !busy && review && h('div', { className: 'wecom-setup__review' },
                 h('div', { className: 'wecom-setup__review-list' },
                   ...unknown.map(item => h('label', { key: item.conversation },
                     h('input', { type: 'checkbox', checked: selected.includes(item.conversation),
@@ -1182,15 +1193,15 @@ const bundle = {
                         : current.filter(id => id !== item.conversation)) }), item.name || '未命名会话'))))),
             h('div', { className: 'wecom-setup__footer' },
               h('div', { className: 'sales-actions' },
-                action ? quiet('停止后续操作', () => void run('cancel')) : review
+                busy ? (collectorWaiting ? quiet('进入我的客户', onClose) : quiet('停止后续操作', () => void run('cancel'))) : review
                   ? quiet('返回同步结果', () => setReview(false))
                   : h(Fragment, null,
                     primary[0] !== '进入我的客户' && quiet('进入我的客户', onClose),
-                    sourcePending && quiet('重新读取', () => void run('read')),
+                    sourcePending && !collectorEnded && quiet('重新读取', () => void run('read')),
                     (state?.active || error || sourcePending) && quiet(state?.active ? '更换账号' : '选择本机来源',
                       () => void run('select-directory')),
                     receipt && !state.resumable && quiet('同步最新记录', () => void run('sync')))),
-              !action && button(primary[0], { className: 'wecom-setup__primary', onClick: primary[1], disabled: primary[2] })))));
+              !busy && button(primary[0], { className: 'wecom-setup__primary', onClick: primary[1], disabled: primary[2] })))));
     }
 
     function SalesSetupPanel({ data, busy, feedback, onRefresh, onOpenChat, onClose }) {
@@ -1751,7 +1762,8 @@ const bundle = {
             feedback && caption(feedback.text, {
               role: feedback.error ? 'alert' : 'status', className: 'sales-muted sales-feedback', 'data-error': feedback.error,
             })),
-          showWorkspace ? h(NativeChatWorkspace, { key: lead.id + ':' + role, leadId: lead.id, role, cachedAt: lead.profile?.chatsUpdatedAt, initialTab: workspaceTab })
+          showWorkspace ? h(NativeChatWorkspace, { key: lead.id + ':' + role, leadId: lead.id, role,
+            cachedAt: lead.chatFacts?.version ?? lead.profile?.chatsUpdatedAt, initialTab: workspaceTab })
             : h(CustomerDetail, { key: lead?.id, lead, agents, role, busy, onSubmit: submit,
               onRevokeBackfill: eventId => void commit('revoke-backfill', { eventId }),
               dailyAgents: teamMode ? data.dailyAgents : null, readOnly: role === 'manager',

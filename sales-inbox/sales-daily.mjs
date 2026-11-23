@@ -40,10 +40,13 @@ export function withBackfillIds(lead) {
   };
 }
 
-export function salesCustomerCard(lead, firstLocalOutgoingAt) {
+export function salesCustomerCard(lead, facts) {
   if (!lead) return lead;
+  const chatFacts = facts && typeof facts === 'object' ? facts : null;
+  const firstOutgoingAt = chatFacts?.firstOutgoingAt || (typeof facts === 'string' ? facts : '');
   return { ...withBackfillIds(lead), queueStatus: customerQueueStatus(
-    firstLocalOutgoingAt && !lead.firstFollowAt ? { ...lead, firstFollowAt: firstLocalOutgoingAt } : lead) };
+    firstOutgoingAt && !lead.firstFollowAt ? { ...lead, firstFollowAt: firstOutgoingAt } : lead),
+    ...(chatFacts ? { chatFacts } : {}) };
 }
 
 export function businessDate(value) {
@@ -111,6 +114,7 @@ export function makeDailyReport(leads, people, at = new Date().toISOString()) {
 }
 
 export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggestions, communicationReviews, readMessages,
+  projectCustomer = salesCustomerCard,
   appointmentReviews, diagnosisReviews, customerMaster, dailyUpload,
   includeLead = () => true, leadBusy = () => false }) {
   function masterLead(actor, id) {
@@ -366,7 +370,7 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
       if (leadBusy(leads[index].id)) throw new DailyError(409, '客户资料正在更新，请稍后重新保存');
       leads[index] = mutate(leads[index], body, actor, people, at);
       saveLeads(leads);
-      return Response.json({ ok: true, lead: salesCustomerCard(leads[index]) }, { headers: noCache });
+      return Response.json({ ok: true, lead: projectCustomer(leads[index]) }, { headers: noCache });
     } catch (error) {
       const known = error instanceof DailyError || error instanceof GradeSuggestionError ||
         error instanceof CommunicationReviewError || error instanceof AppointmentReviewError || error instanceof DiagnosisReviewError ||
