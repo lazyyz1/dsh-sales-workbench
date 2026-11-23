@@ -63,13 +63,19 @@ function messagesFor(lead, readMessages) {
   return [...chatMessages, ...notes].sort((a, b) => (Date.parse(a.at) || 0) - (Date.parse(b.at) || 0));
 }
 
-const signatureFor = messages => createHash('sha256').update(intentRulesVersion + ':3').update(JSON.stringify(messages)).digest('hex');
+const signatureFor = (messages, context) => createHash('sha256').update(intentRulesVersion + ':4')
+  .update(JSON.stringify([messages, context])).digest('hex');
 
 export class GradeSuggestionError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
 function supportsConsultation(message, previous) {
+  if (/不考虑|不需要|没兴趣|暂不|取消|不用|只问(?:价格|多少钱)/.test(message.text)) return false;
+  if (/多少钱|怎么收费|价格|报价/.test(message.text) &&
+      !/方案|合同|付款流程|实施|落地|报名|评估|一起|具体功能/.test(message.text)) return false;
+  // The consulted topic can be contractual or operational. Price curiosity alone is insufficient.
+  if (/(?:请|麻烦|发我|发给我|一起|需要|怎么|怎样|说明|看看).{0,18}(?:合同|付款流程|实施安排|部署方案)|(?:合同|付款流程|实施安排).{0,12}(?:发我|怎么|说明|确认)/.test(message.text)) return true;
   if (consultationTopic.test(message.text)) return true;
   // A short reply can confirm a specific topic proposed in the preceding message.
   const accepted = /^(?:好(?:的|啊|呀)?|可以|同意|没问题|行|愿意|我们电话沟通)(?:[，。！,!.\s]|$)/.test(message.text);
@@ -136,13 +142,13 @@ function normalize(raw, messages) {
   };
 }
 
-export function createGradeSuggestions({ file, generate, readMessages }) {
+export function createGradeSuggestions({ file, generate, readMessages, readContext }) {
   const inProgress = new Map();
   const readSaved = () => existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
 
   function inspect(lead) {
     const messages = messagesFor(lead, readMessages);
-    const signature = signatureFor(messages);
+    const signature = signatureFor(messages, readContext?.(lead));
     const stored = readSaved()[lead.id];
     const stale = Boolean(stored && stored.signature !== signature);
     const counts = { messageCount: messages.filter(message => message.from !== '人工记录').length,
@@ -155,13 +161,13 @@ export function createGradeSuggestions({ file, generate, readMessages }) {
     } };
   }
 
-  async function run(lead, messages, signature) {
+  async function run(lead, messages, signature, customerContext) {
     let draft = { grade: 'C', reason: '待了解', evidence: [], missing: ['具体需求'], nextAction: '先核实客户来意和具体问题。' };
     let model;
     if (messages.length) {
       let response;
       try {
-        response = await generate({ instructions, messages });
+        response = await generate({ instructions, messages, customerContext });
       } catch (error) {
         if (error.code === 'NO_MODEL') throw new GradeSuggestionError(503, '未配置客户分析模型，仍可手动分级');
         throw new GradeSuggestionError(502, '模型暂时无法完成初评，请重试');
@@ -181,11 +187,12 @@ export function createGradeSuggestions({ file, generate, readMessages }) {
     inspect,
     async suggest(lead) {
       const messages = messagesFor(lead, readMessages);
-      const signature = signatureFor(messages);
+      const customerContext = readContext?.(lead, true);
+      const signature = signatureFor(messages, customerContext);
       const current = inspect(lead);
       if (current.suggestion) return;
       if (!inProgress.has(lead.id)) {
-        inProgress.set(lead.id, run(lead, messages, signature).finally(() => inProgress.delete(lead.id)));
+        inProgress.set(lead.id, run(lead, messages, signature, customerContext).finally(() => inProgress.delete(lead.id)));
       }
       await inProgress.get(lead.id);
     },

@@ -915,6 +915,8 @@ const bundle = {
               option('', '待分级'), ...['S', 'A', 'B', 'C'].map(item => option(item, item + ' 级')))),
             lead.queueStatus !== 'closed' && label('计划跟进日期', h('input', { name: 'nextAt', type: 'date', defaultValue: lead.nextAt || '' }))),
           lead.queueStatus !== 'closed' && label('下一步跟进', h('input', { name: 'nextStep', type: 'text', maxLength: 240, defaultValue: lead.nextStep || '' })),
+          label('联系限制', h('input', { name: 'contactRestriction', type: 'text', maxLength: 240, defaultValue: lead.contactRestriction || '' })),
+          label('客户备注', h('textarea', { name: 'note', maxLength: 500, defaultValue: lead.note || '' })),
           chosenGrade === 'C' && label('C 级原因', h('select', { name: 'cReason', value: cReason, onChange: event => {
             setCReason(event.target.value);
             setAdoptedAt('');

@@ -151,6 +151,12 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
       return next;
     }
     if (body.action === 'plan') {
+      for (const [field, max] of [['note', 500], ['contactRestriction', 240]]) {
+        if (!Object.hasOwn(body, field)) continue;
+        const value = clean(body[field]);
+        if (value.length > max) throw new DailyError(400, '客户备注或联系限制过长');
+        next[field] = value;
+      }
       const grade = clean(body.grade);
       const lifecycle = customerLifecycle(lead);
       if (lifecycle.isClosed && (clean(body.nextStep) || clean(body.nextAt))) {

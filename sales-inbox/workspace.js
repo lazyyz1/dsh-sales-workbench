@@ -68,7 +68,19 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   function rememberDraft() {
     const id = analysisFor('reply')?.id;
     const field = byId('draft-text');
-    if (id && field) state.drafts.set(id, field.value);
+    const scope = active()?.draftScope;
+    if (!id || !field || !scope) return;
+    const key = 'dsh-sales-draft:' + scope + ':' + id;
+    state.drafts.set(key, field.value);
+    try { localStorage.setItem(key, field.value); } catch { /* temporary session copy remains */ }
+  }
+
+  function savedDraft(result) {
+    const scope = active()?.draftScope;
+    if (!scope) return result.draft;
+    const key = 'dsh-sales-draft:' + scope + ':' + result.id;
+    try { return localStorage.getItem(key) ?? state.drafts.get(key) ?? result.draft; }
+    catch { return state.drafts.get(key) ?? result.draft; }
   }
 
   function api(parameters, options) {
@@ -292,7 +304,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       <div class="actions" style="margin-top:10px">${generate}</div></div>` + (replyMode ? caseReferences(lead.matchedCases) : '');
     const stale = result.stale ? '<p class="stale-note">聊天、跟进或可用案例已更新，可重新生成。</p>' : '';
     if (replyMode) {
-      return header + older + stale + `<div class="draft-area"><label for="draft-text">可复制草稿</label><textarea id="draft-text" rows="4">${escapeHtml(state.drafts.get(result.id) ?? result.draft)}</textarea>
+      return header + older + stale + `<div class="draft-area"><label for="draft-text">可复制草稿</label><textarea id="draft-text" rows="4">${escapeHtml(savedDraft(result))}</textarea>
           <div class="actions"><button type="button" class="button primary" data-command="copy">复制回复</button>${generate}</div>
         </div>` + fold('回复思路', block('当前关注', result.summary) + block('怎么接', result.approach))
         + getEvidence(result) + feishuReferences(result) + fold('参考案例', caseReferences(result.references));
@@ -503,14 +515,16 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   }
 
   function showCaseForm() {
-    if (!analysisFor('review')) return;
+    const review = analysisFor('review');
+    if (!review) return;
     showDialog('提名为案例', `<p>填写脱敏后的做法和经验。保存后进入案例库待审核。</p>
       <form class="case-fields" data-form="case-draft">
         <label>案例标题<input name="title" required maxlength="80" placeholder="例如 先核交付条件再回复客户"></label>
-        <label>已确认结果<select name="outcome" required><option value="">选择结果</option><option>有推进</option><option>已成交</option><option>已流失</option><option>待确认</option></select></label>
-        <label>客户场景<textarea name="situation" required maxlength="260"></textarea></label>
-        <label>当时怎么处理<textarea name="actionText" required maxlength="260"></textarea></label>
-        <label>下次可以怎么做<textarea name="lesson" required maxlength="320"></textarea></label>
+        <label>结果<select name="outcome" required><option>待确认</option><option>有推进</option><option>已成交</option><option>已流失</option></select></label>
+        <label><input type="checkbox" name="confirmOutcome" value="yes"> 我已核实该业务结果</label>
+        <label>客户场景<textarea name="situation" required maxlength="260">${escapeHtml((review.summary || '').slice(0,260))}</textarea></label>
+        <label>当时怎么处理<textarea name="actionText" required maxlength="260">${escapeHtml((review.strength || '').slice(0,260))}</textarea></label>
+        <label>下次可以怎么做<textarea name="lesson" required maxlength="320">${escapeHtml((review.approach || '').slice(0,320))}</textarea></label>
         <label>匹配关键词<input name="tags" required maxlength="100" placeholder="用逗号分隔，例如 交付, 排期"></label>
         <div class="actions"><button type="submit" class="button primary">保存案例草稿</button></div>
       </form>`);
@@ -598,6 +612,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     selected.focus();
   });
   byId('search')?.addEventListener('input', event => { state.query = event.target.value; paintClients(); });
+  byId('analysis').addEventListener('input', event => { if (event.target.id === 'draft-text') rememberDraft(); });
   byId('analysis').addEventListener('change', event => {
     if (event.target.id !== 'analysis-history') return;
     rememberDraft();

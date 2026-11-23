@@ -386,6 +386,7 @@ export function apply(ctx) {
   const gradeSuggestions = createGradeSuggestions({
     file: join(folder, 'sales-grade-suggestions.json'), generate: generateGradeSignals,
     readMessages: lead => chatWorkspace.readMessages(lead),
+    readContext: (lead, persist) => chatWorkspace.readCustomerContext(lead, persist),
   });
   const communicationReviews = createCommunicationReviews({
     file: join(folder, 'communication-reviews.json'), generate: generateGradeSignals, dateFor: businessDate,

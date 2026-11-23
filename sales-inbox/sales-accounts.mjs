@@ -191,7 +191,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
         leads: leadsFor(actor), customerMaster: { configured: masterConfigured } });
     }
     if (endpoint === 'daily') return daily(request, actor);
-    if (endpoint === 'chat') return chatWorkspace(request, actor);
+    if (endpoint === 'chat') return chatWorkspace(request, actor, session.person.id);
     if (endpoint === 'local-wecom' && request.method === 'POST' && localWeCom) {
       return localWeCom.receive(request, actor, ownedLeadsFor);
     }
