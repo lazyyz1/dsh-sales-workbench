@@ -228,8 +228,15 @@ const bundle = {
       .wecom-setup__account { display: grid; gap: 8px; overflow-wrap: anywhere; }
       .wecom-setup__account strong { font-size: 17px; font-weight: 650; }
       .wecom-setup__account small, .wecom-setup__hint { color: var(--setup-muted); font-size: 13px; line-height: 1.55; }
-      .wecom-setup__select { display: grid; gap: 7px; font-weight: 600; }
-      .wecom-setup__select select { width: 100%; min-height: 42px; }
+      .wecom-setup__choices { display: grid; gap: 8px; max-height: 260px; overflow: auto; }
+      .wecom-setup__choice { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
+      .wecom-setup__choice:has(:checked) { border-color: #abc4fc; background: var(--setup-blue-soft); }
+      .wecom-setup__choice input { margin: 4px 0 0; accent-color: var(--setup-blue); }
+      .wecom-setup__choice span { display: grid; gap: 4px; min-width: 0; }
+      .wecom-setup__identify { justify-self: start; }
+      .wecom-setup__identity-form { display: grid; gap: 8px; }
+      .wecom-setup__identity-form label { display: grid; gap: 4px; }
+      .wecom-setup__identity-form input { width: 100%; min-width: 0; text-align: left; }
       .wecom-setup__receipt { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
       .wecom-setup__metric { display: grid; gap: 4px; align-content: start; }
       .wecom-setup__metric dt { color: var(--setup-muted); font-size: 12px; }
@@ -1104,7 +1111,11 @@ const bundle = {
       const [state, setState] = useState(null);
       const [error, setError] = useState('');
       const [action, setAction] = useState('');
-      const [source, setSource] = useState('');
+      const [accounts, setAccounts] = useState(null);
+      const [accountId, setAccountId] = useState('');
+      const [accountNotice, setAccountNotice] = useState('');
+      const [identityForm, setIdentityForm] = useState({ name: '', company: '' });
+      const [device, setDevice] = useState(null);
       const [review, setReview] = useState(false);
       const [selected, setSelected] = useState([]);
       const collectorWaiting = ['collector-running', 'collector-unknown'].includes(state?.phase);
@@ -1135,13 +1146,33 @@ const bundle = {
         return () => { active = false; window.clearInterval(timer); };
       }, [busy]);
 
+      useEffect(() => {
+        if (state?.phase === 'collector-ready') void run('finish-read');
+      }, [state?.phase]);
+
       async function run(command, fields) {
         if (command !== 'cancel') setAction(command);
         setError('');
         try {
           const result = await request(command, fields);
           setState(result);
-          setSource(result.selected || (result.sources.length === 1 ? result.sources[0].key : ''));
+          if (result.device) setDevice(result.device);
+          if (result.clientOpened) setDevice({ installed: true, opened: true });
+          if (result.availableAccounts) {
+            setDevice(null);
+            setAccounts(result.availableAccounts);
+            setAccountId(result.availableAccounts.length === 1 && !result.availableAccounts[0].needsIdentity
+              ? result.availableAccounts[0].id : '');
+            setAccountNotice(result.accountNotice || '');
+            const pending = result.availableAccounts.find(item => item.canName);
+            setIdentityForm({ name: pending?.hasName ? pending.label : '', company: pending?.organization || '' });
+          } else if (['connect', 'read-account', 'finish-read', 'sync'].includes(command) &&
+            result.phase === 'awaiting-confirmation' && result.sources.length === 1) {
+            const item = result.sources[0];
+            setAccounts(null);
+            setDevice(null);
+            setIdentityForm({ name: item.hasName ? item.label : '', company: item.organization || '' });
+          }
           setReview(false);
           setSelected([]);
         } catch (caught) {
@@ -1152,24 +1183,35 @@ const bundle = {
       }
 
       const sources = state?.sources ?? [];
-      const candidate = sources.find(item => item.key === (source || state?.selected)) || (sources.length === 1 ? sources[0] : null);
+      const candidate = sources.length === 1 ? sources[0] : sources.find(item => item.key === state?.selected);
       const receipt = state?.receipt;
       const unknown = candidate?.unknown ?? [];
       const sourcePending = sources.length > 0 && !receipt;
       const key = candidate?.key;
+      const picking = accounts !== null;
+      const listing = action === 'list-accounts';
+      const identifying = action === 'identify-account' || action === 'name-account';
+      const opening = action === 'open-client';
       const reading = collectorWaiting || state?.phase === 'collecting' ||
-        (['read', 'select-directory', 'sync'].includes(action) && state?.phase !== 'uploading');
-      const step = reading ? 0 : busy ? 2 : sourcePending ? 1 : state?.active || receipt ? 2 : 0;
+        (['connect', 'read-account', 'finish-read', 'sync'].includes(action) && state?.phase !== 'uploading');
+      const step = reading || picking || listing ? 0 : busy ? 2 : sourcePending ? 1 : state?.active || receipt ? 2 : 0;
       const steps = ['读取本机企微', '确认工作账号', '同步客户和聊天'];
       const hint = (value, props = {}) => h('p', { className: 'wecom-setup__hint', ...props }, value);
       const quiet = (value, onClick) => button(value, { className: 'wecom-setup__link', onClick });
+      const profileValue = (item, field) => field === 'name' && item.hasName ? item.label
+        : field === 'company' && item.organization ? item.organization : identityForm[field];
+      const profileComplete = item => ['name', 'company'].every(field => profileValue(item, field).trim());
       let title = '连接本机企业微信';
-      let detail = '打开电脑上的企业微信，登录工作账号后，点击下方按钮读取。';
-      let primary = ['读取本机企微', () => void run('read'), !state && !error];
+      let detail = '工作台会自动识别这台电脑上的企业微信账号。';
+      const openPicker = () => void run('list-accounts');
+      const connect = () => void run('connect');
+      let primary = ['连接本机企微', connect, !state && !error];
       if (step === 1) {
         title = '确认工作账号';
-        detail = '核对本机识别的账号。确认后，客户资料和单聊文字会同步到公司工作台。';
-        primary = ['确认并开始同步', () => void run('confirm', { source: key }), !key];
+        detail = candidate?.needsIdentity ? '根据电脑企微的个人资料补齐姓名和公司，再确认同步。'
+          : '确认这是你的工作账号后，客户资料和单聊文字会同步到公司工作台。';
+        primary = ['确认并开始同步', () => void run('confirm', { source: key, ...identityForm }),
+          !key || (candidate?.needsIdentity && !profileComplete(candidate))];
       } else if (step === 2) {
         title = '企业微信已连接';
         detail = '可以同步最新聊天，或进入我的客户继续跟进。';
@@ -1192,20 +1234,44 @@ const bundle = {
         }
       }
       if (busy) {
-        title = collectorWaiting ? '等待本机采集状态' : reading ? '正在读取本机企微' : '正在同步客户和聊天';
+        title = opening ? '正在打开企业微信' : identifying ? '正在处理本机账号资料' : listing ? '正在识别本机账号'
+          : collectorWaiting ? '等待本机采集状态' : reading ? '正在读取本机企微' : '正在同步客户和聊天';
         detail = collectorWaiting ? '页面会继续核对本机状态。你可以先回到客户工作台。'
-          : reading ? '读取完成后，请核对识别出的工作账号。' : '同步进度以公司工作台的回执为准。';
+          : opening ? '请在电脑企业微信里登录你的工作账号。'
+            : identifying ? '这一步只处理本机账号资料。' : listing ? '正在检查这台电脑上的企微账号。'
+              : reading ? '历史消息较多时，本机读取会继续进行。完成后会显示账号供你核对。' : '同步进度以公司工作台的回执为准。';
       }
       const collectorEnded = !busy && state?.phase === 'collector-ended';
       if (collectorEnded) {
         title = '本机采集已结束';
         detail = state.stage;
-        primary = ['重新读取', () => void run('read')];
+        primary = ['重新连接本机企微', connect];
+      }
+      if (picking && !busy) {
+        title = '选择本机企微账号';
+        detail = '按姓名和公司选择工作账号。首次使用的账号可以先识别资料。';
+        primary = accounts.length ? ['读取所选账号', () => void run('read-account', { accountId }), !accountId]
+          : ['已登录，继续', connect];
+      }
+      if (device && !busy) {
+        title = device.installed ? '在电脑企微登录工作账号' : '请在电脑上安装企业微信';
+        detail = device.installed ? '企微登录后，回到这里继续。'
+          : '安装腾讯官方的 Windows 企业微信后，打开并登录工作账号。';
+        primary = device.installed && !device.opened
+          ? ['打开企业微信', () => void run('open-client')] : ['已登录，继续', connect];
       }
       const metrics = receipt ? [
         ['新增客户', receipt.newCustomers], ['更新客户', receipt.updatedCustomers],
         ['新增消息', receipt.newMessages], ['已存在消息', receipt.existingMessages],
       ] : [];
+      const accountDetails = item => h(Fragment, null,
+        h('strong', null, item.label),
+        h('small', null, [item.organization, item.linked ? '当前关联' : '', item.userNamed ? '手动补全' : '',
+          '编号 ' + item.code, item.needsIdentity && item.lastAt ? '本机记录更新 ' + when(item.lastAt) : ''].filter(Boolean).join(' · ')));
+      const editIdentity = (item, field, label) => h('label', null, label,
+        h('input', { className: 'sales-button', value: profileValue(item, field), maxLength: 100,
+          readOnly: field === 'name' ? item.hasName : Boolean(item.organization),
+          onChange: event => setIdentityForm({ ...identityForm, [field]: event.target.value }) }));
       return h('section', { className: 'wecom-setup', 'aria-labelledby': 'wecom-setup-title' },
         h('div', { className: 'wecom-setup__card' },
           h('aside', { className: 'wecom-setup__rail' },
@@ -1223,22 +1289,44 @@ const bundle = {
               error && h('p', { className: 'wecom-setup__notice', role: 'alert', 'data-error': true }, error),
               !error && !busy && !state && h('p', { className: 'wecom-setup__notice', role: 'status' }, '正在检查接入状态…'),
               busy && h('p', { className: 'wecom-setup__notice', role: 'status' },
-                state?.stage || (reading ? '正在读取本机记录…' : '正在准备同步…')),
-              !busy && sourcePending && sources.length > 1 &&
-                h('label', { className: 'wecom-setup__select' }, '选择工作账号',
-                  h('select', { className: 'sales-button', value: source, onChange: event => setSource(event.target.value) },
-                    h('option', { value: '' }, '请选择'),
-                    ...sources.map(item => h('option', { value: item.key, key: item.key },
-                      item.label + (item.lastAt ? ' · ' + when(item.lastAt) : ''))))),
-              !busy && sourcePending && candidate && h('div', { className: 'wecom-setup__account' },
+                identifying ? '正在核对或保存本机资料…'
+                  : listing ? '正在查找本机账号…' : state?.stage || (reading ? '正在读取本机记录…' : '正在准备同步…')),
+              !busy && picking && !device && h(Fragment, null,
+                accountNotice && h('p', { className: 'wecom-setup__notice', role: 'status' }, accountNotice),
+                accounts.length ? h('div', { className: 'wecom-setup__choices', role: 'radiogroup', 'aria-label': '本机企微账号' },
+                  ...accounts.map(item => item.needsIdentity
+                    ? h('div', { className: 'wecom-setup__account', key: item.id },
+                      accountDetails(item),
+                      item.canName ? h('div', { className: 'wecom-setup__identity-form' },
+                        hint('请按企微个人资料核对并补全。'),
+                        editIdentity(item, 'name', '企微姓名'),
+                        editIdentity(item, 'company', '公司名称'),
+                        button('保存本机资料', { className: 'wecom-setup__link wecom-setup__identify',
+                          disabled: !profileComplete(item),
+                          onClick: () => void run('name-account', { accountId: item.id, ...identityForm }) }))
+                        : h(Fragment, null,
+                          hint('先在电脑企微登录这个账号，再识别姓名和公司。'),
+                          button('识别账号资料', { className: 'wecom-setup__link wecom-setup__identify',
+                            onClick: () => void run('identify-account', { accountId: item.id }) })))
+                    : h('label', { className: 'wecom-setup__account wecom-setup__choice', key: item.id },
+                    h('input', { type: 'radio', name: 'local-wecom-account', checked: accountId === item.id,
+                      onChange: () => setAccountId(item.id) }),
+                    h('span', null, accountDetails(item)))))
+                  : h('p', { className: 'wecom-setup__notice', role: 'status' }, '暂时没有找到本机账号。请在这台电脑登录企业微信，再重新识别。')),
+              !busy && !picking && !device && sourcePending && candidate && h('div', { className: 'wecom-setup__account' },
                 hint('本机识别'),
                 h('strong', null, candidate.label),
-                candidate.organization && h('small', null, candidate.organization),
+                (candidate.organization || candidate.code) && h('small', null,
+                  [candidate.organization, candidate.code && '编号 ' + candidate.code].filter(Boolean).join(' · ')),
                 candidate.lastAt && h('small', null, '最近记录 ' + when(candidate.lastAt)),
-                hint(candidate.customers + ' 位可识别客户' + (unknown.length ? '，' + unknown.length + ' 段会话待核对' : ''))),
-              !busy && !sourcePending && !receipt && state?.active && h('div', { className: 'wecom-setup__account' },
+                hint('读取 ' + candidate.messages + ' 条单聊文字 · ' + candidate.customers + ' 位可识别客户' +
+                  (unknown.length ? ' · ' + unknown.length + ' 段会话待核对' : '')),
+                candidate.needsIdentity && h('div', { className: 'wecom-setup__identity-form' },
+                  editIdentity(candidate, 'name', '企微姓名'),
+                  editIdentity(candidate, 'company', '公司名称'))),
+              !busy && !picking && !sourcePending && !review && state?.active && h('div', { className: 'wecom-setup__account' },
                 hint('已关联的工作账号'), h('strong', null, state.active.label)),
-              !busy && !collectorEnded && receipt && !review && h(Fragment, null,
+              !busy && !picking && !collectorEnded && receipt && !review && h(Fragment, null,
                 h('dl', { className: 'wecom-setup__receipt', 'aria-label': '同步结果' },
                   ...metrics.map(([label, value]) => h('div', { className: 'wecom-setup__metric', key: label },
                     h('dt', null, label), h('dd', null, value)))),
@@ -1257,13 +1345,17 @@ const bundle = {
                         : current.filter(id => id !== item.conversation)) }), item.name || '未命名会话'))))),
             h('div', { className: 'wecom-setup__footer' },
               h('div', { className: 'sales-actions' },
-                busy ? (collectorWaiting ? quiet('进入我的客户', onClose) : quiet('停止后续操作', () => void run('cancel'))) : review
+                busy ? (listing || opening ? null : collectorWaiting ? quiet('进入我的客户', onClose) : quiet('停止后续操作', () => void run('cancel')))
+                  : device ? h(Fragment, null, quiet('进入我的客户', onClose),
+                    device.installed && !device.opened && quiet('已登录，继续', connect))
+                  : picking ? h(Fragment, null, quiet('返回', () => { setAccounts(null); setError(''); }),
+                    accounts.length > 0 && quiet('重新识别', openPicker)) : review
                   ? quiet('返回同步结果', () => setReview(false))
                   : h(Fragment, null,
                     primary[0] !== '进入我的客户' && quiet('进入我的客户', onClose),
-                    sourcePending && !collectorEnded && quiet('重新读取', () => void run('read')),
-                    (state?.active || error || sourcePending) && quiet(state?.active ? '更换账号' : '选择本机来源',
-                      () => void run('select-directory')),
+                    error && !state?.active && quiet('打开企业微信', () => void run('open-client')),
+                    !state?.resumable && !collectorEnded && (state?.active || sourcePending) &&
+                      quiet(state?.active ? '更换账号' : '重新选择账号', openPicker),
                     receipt && !state.resumable && quiet('同步最新记录', () => void run('sync')))),
               !busy && button(primary[0], { className: 'wecom-setup__primary', onClick: primary[1], disabled: primary[2] })))));
     }

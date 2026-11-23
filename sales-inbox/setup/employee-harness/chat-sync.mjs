@@ -13,7 +13,9 @@ import { DatabaseSync } from 'node:sqlite';
 const execFileAsync = promisify(execFile);
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-const ARCHIVE_BASE = 'http://127.0.0.1:9812';
+const employeeRuntime = Boolean(process.env.DSH_SALES_EMPLOYEE_PORT);
+const archiveAddress = '127.0.0.1:' + (employeeRuntime ? '19812' : '9812');
+const ARCHIVE_BASE = 'http://' + archiveAddress;
 const DEFAULT_ARCHIVE_HOME = join(HERE, 'archive');
 
 // 归档库里的系统会话，不是客户，跳过
@@ -89,12 +91,19 @@ async function isServerUp() {
   }
 }
 
-// 没在跑就拉起来（GUI 程序，起来后自己监听 9812）
+// 员工插件使用单独的回环地址和数据目录，避免连到电脑上原来运行的采集器。
 // windowsHide 只压得住控制台，Tauri 的窗口得再调一次 ShowWindow(SW_HIDE) 收掉
 async function launchArchive(archiveHome) {
   const exe = join(archiveHome, 'WeComArchive.exe');
   if (!existsSync(exe)) throw new Error('找不到 WeComArchive.exe');
-  const child = spawn(exe, [], { cwd: archiveHome, detached: true, stdio: 'ignore', windowsHide: true });
+  const env = employeeRuntime ? {
+    ...process.env,
+    WECOM_ARCHIVE_SERVER_LISTEN: archiveAddress,
+    WECOM_ARCHIVE_SERVER_DATA: join(archiveHome, 'serverData'),
+    WECOM_ARCHIVE_SERVER_ALLOW_REMOTE: 'false',
+    WEBVIEW2_USER_DATA_FOLDER: join(archiveHome, 'webview2'),
+  } : process.env;
+  const child = spawn(exe, [], { cwd: archiveHome, env, detached: true, stdio: 'ignore', windowsHide: true });
   await new Promise((resolve, reject) => {
     child.once('spawn', resolve);
     child.once('error', reject);
@@ -125,7 +134,7 @@ async function ensureServer(archiveHome) {
     await sleep(1000);
     if (await isServerUp()) return { started: true };
   }
-  throw new Error('WeComArchive 启动后 30 秒仍未监听 9812');
+  throw new Error('WeComArchive 启动后 30 秒仍未监听 ' + archiveAddress);
 }
 
 export async function runCollection(token, timeoutMs, sourceRoot, { call = callApi, signal = AbortSignal.timeout(timeoutMs) } = {}) {

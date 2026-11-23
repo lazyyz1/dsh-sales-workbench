@@ -1,6 +1,6 @@
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtempSync, mkdirSync } from 'node:fs';
+import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -11,7 +11,7 @@ import { businessDate, createSalesDaily, salesCustomerCard } from '../sales-inbo
 import { createCustomerMaster } from '../sales-inbox/customer-master.mjs';
 import { makePersonnelPreview } from '../sales-inbox/personnel-preview.mjs';
 import { createDesktopOnboarding } from '../sales-inbox/setup/employee-harness/local-onboarding.mjs';
-import { digest } from '../sales-inbox/setup/employee-harness/archive-onboarding.mjs';
+import { digest, discoverArchiveAccounts } from '../sales-inbox/setup/employee-harness/archive-onboarding.mjs';
 import { runCollection } from '../sales-inbox/setup/employee-harness/chat-sync.mjs';
 
 const day = '2026-11-18';
@@ -58,7 +58,7 @@ test('first read, explicit source consent, stable customer and message import, a
   let loseReply = true;
   let teamWrites = 0;
   const create = () => createDesktopOnboarding({
-    archiveHome, checkClient: () => {}, chooseDirectory: () => undefined,
+    archiveHome, checkClient: () => {}, discoverAccounts: () => [{ id: 'active-account', directory: archiveHome }],
     collect() { db.prepare('INSERT INTO collection_batches VALUES (?, ?, ?, ?)').run('batch-' + ++collection,
       'active-account', new Date().toISOString(), 'completed'); },
   });
@@ -73,7 +73,7 @@ test('first read, explicit source consent, stable customer and message import, a
   }
   const click = (command, params = {}) => bridge({ account: { person: { id: actor.employee }, leads: owned(actor.owner) },
     command, params, callTeam });
-  const preview = await click('read');
+  const preview = await click('read-account', { accountId: 'active-account' });
   assert.equal(teamWrites, 0);
   assert.deepEqual(owned(actor.owner), []);
   assert.equal(preview.sources.length, 1);
@@ -129,6 +129,124 @@ test('first read, explicit source consent, stable customer and message import, a
   db.close();
 });
 
+test('the local account picker reads only the selected account and rejects mixed collection results', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'sales-account-picker-'));
+  const archiveHome = join(folder, 'archive');
+  const db = fixture(archiveHome);
+  const work = join(folder, 'WXWork');
+  for (const account of [['A', 'Data'], ['B', 'Data'], ['B', 'Backup', 'Old', 'Data']]) {
+    const directory = join(work, ...account);
+    mkdirSync(directory, { recursive: true });
+    for (const name of ['message.db', 'user.db', 'session.db']) writeFileSync(join(directory, name), '');
+  }
+  const scan = () => discoverArchiveAccounts(archiveHome, [work, join(work, 'B')]);
+  const accounts = scan();
+  assert.equal(accounts.length, 2);
+  const first = accounts.find(item => item.directory.endsWith(join('A', 'Data')));
+  const second = accounts.find(item => item.directory.endsWith(join('B', 'Data')));
+  assert.ok(first && second && first.code !== second.code);
+  db.prepare('UPDATE messages SET source_instance_id = ? WHERE source_instance_id = ?').run(first.id, 'active-account');
+  db.prepare('UPDATE messages SET source_instance_id = ? WHERE source_instance_id = ?').run(second.id, 'old-account');
+  db.prepare('UPDATE collection_batches SET source_instance_id = ? WHERE batch_id = ?').run(second.id, 'old-batch');
+  const store = createLocalWeComChats(folder);
+  const owned = owner => store.importedLeads().filter(lead => lead.owner.id === owner);
+  const collected = [];
+  const writes = [];
+  let firstIdentityAvailable = false;
+  let mixed = false;
+  let includeSecond = true;
+  const bridge = createDesktopOnboarding({
+    archiveHome, checkClient() {},
+    discoverAccounts: () => scan().filter(item => includeSecond || item.id !== second.id).map(item =>
+      item.id === first.id && !firstIdentityAvailable ? { ...item, label: '本机企微账号', organization: '' } : item),
+    collect(directory) {
+      const choice = accounts.find(item => item.directory === directory);
+      assert.ok(choice);
+      collected.push(choice.id);
+      const insert = db.prepare('INSERT INTO collection_batches VALUES (?, ?, ?, ?)');
+      insert.run('chosen-' + collected.length, choice.id, at, 'completed');
+      if (mixed) insert.run('unexpected-' + collected.length, choice.id === first.id ? second.id : first.id, at, 'completed');
+      if (choice.id === first.id && !mixed) firstIdentityAvailable = true;
+    },
+  });
+  const click = (command, params = {}, identity = actor) => bridge({
+    command, params, account: { person: { id: identity.employee }, leads: owned(identity.owner) },
+    async callTeam(body) {
+      if (body) writes.push(body);
+      const response = await store.onboard(request(body), identity, owned);
+      const result = await response.json();
+      if (!response.ok) throw Object.assign(new Error(result.error), { status: response.status });
+      return result;
+    },
+  });
+  const list = await click('list-accounts');
+  assert.equal(list.availableAccounts.length, 2);
+  assert.equal(list.availableAccounts.find(item => item.id === first.id).needsIdentity, true);
+  assert.ok(list.availableAccounts.every(item => !('directory' in item)));
+  await assert.rejects(click('read-account', { accountId: first.directory }), { status: 409 });
+  await assert.rejects(click('name-account', { accountId: second.id, name: '模拟姓名', company: '测试企业' }), { status: 409 });
+  assert.deepEqual(collected, []);
+  assert.deepEqual(writes, []);
+
+  mixed = true;
+  await assert.rejects(click('read-account', { accountId: first.id }), /未同步/);
+  await assert.rejects(click('identify-account', { accountId: second.id }), /未能核对/);
+  assert.equal((await click('list-accounts')).availableAccounts.find(item => item.id === second.id).canName, false);
+  assert.deepEqual(writes, []);
+  assert.equal((await click('status')).sources.length, 0);
+  mixed = false;
+  const named = await click('identify-account', { accountId: first.id });
+  const firstProfile = named.availableAccounts.find(item => item.id === first.id);
+  assert.equal(firstProfile.label, '模拟工作账号');
+  assert.equal(firstProfile.organization, '测试企业');
+  assert.equal(firstProfile.needsIdentity, false);
+  assert.equal(named.sources.length, 0);
+  assert.equal(named.active, null);
+  const prepared = await click('read-account', { accountId: first.id });
+  assert.equal(prepared.phase, 'awaiting-confirmation');
+  assert.equal(collected.length, 3);
+  const incomplete = await click('identify-account', { accountId: second.id });
+  assert.equal(incomplete.availableAccounts.find(item => item.id === second.id).canName, true);
+  await assert.rejects(click('name-account', { accountId: first.id, name: '不应覆盖', company: '错误公司' }), { status: 409 });
+  await click('name-account', { accountId: second.id, name: '模拟第二账号', company: '另一家公司' });
+  const secondProfile = (await click('list-accounts')).availableAccounts.find(item => item.id === second.id);
+  assert.equal(secondProfile.label, '模拟第二账号');
+  assert.equal(secondProfile.organization, '另一家公司');
+  assert.equal(secondProfile.userNamed, true);
+  assert.deepEqual(writes, []);
+  const a = (await click('read-account', { accountId: first.id })).sources[0];
+  assert.deepEqual(writes, []);
+  await click('confirm', { source: a.key });
+  assert.equal(owned(actor.owner).length, 2);
+  assert.ok(writes.every(item => item.source === a.key));
+
+  const b = (await click('read-account', { accountId: second.id })).sources[0];
+  assert.equal(b.label, '模拟第二账号');
+  assert.equal(b.organization, '另一家公司');
+  await assert.rejects(click('confirm', { source: a.key }), { status: 409 });
+  assert.notEqual(a.key, b.key);
+  await click('confirm', { source: b.key });
+  assert.equal(owned(actor.owner).length, 3);
+  await click('sync');
+  assert.deepEqual(collected, [first.id, second.id, first.id, second.id, first.id, second.id, second.id]);
+  assert.equal(owned(actor.owner).length, 3);
+  const bMessages = writes.filter(item => item.source === b.key && item.action === 'batch').flatMap(item => item.messages);
+  assert.deepEqual(new Set(bMessages.map(item => item.text)), new Set(['历史账号内容']));
+
+  const other = { ...actor, employee: 'employee-two', owner: 'employee-two' };
+  const next = (await click('read-account', { accountId: first.id }, other)).sources[0];
+  await assert.rejects(click('confirm', { source: next.key }, other), /另一名员工/);
+  assert.deepEqual(owned(other.owner), []);
+
+  includeSecond = false;
+  const previousWrites = writes.length;
+  const unmatched = await click('sync');
+  assert.deepEqual(unmatched.availableAccounts.map(item => item.id), [first.id]);
+  assert.equal(collected.length, 8);
+  assert.equal(writes.length, previousWrites);
+  db.close();
+});
+
 test('old conversation mapping is kept and batch ownership comes from the signed-in employee', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'sales-onboarding-legacy-'));
   const store = createLocalWeComChats(folder);
@@ -169,6 +287,7 @@ test('unclassified 0.0.18 conversations require one employee review before impor
   const owned = owner => store.importedLeads().filter(lead => lead.owner.id === owner);
   let sequence = 0;
   const bridge = createDesktopOnboarding({ archiveHome, checkClient() {},
+    discoverAccounts: () => [{ id: 'active-account', directory: archiveHome }],
     collect() { db.prepare('INSERT INTO collection_batches VALUES (?, ?, ?, ?)').run('batch-' + ++sequence,
       'active-account', new Date().toISOString(), 'completed'); } });
   const click = (command, params = {}) => bridge({
@@ -179,7 +298,7 @@ test('unclassified 0.0.18 conversations require one employee review before impor
       return response.json();
     },
   });
-  const read = await click('read');
+  const read = await click('read-account', { accountId: 'active-account' });
   assert.equal(read.sources[0].customers, 0);
   const state = await click('confirm', { source: read.sources[0].key });
   assert.equal(state.phase, 'review-needed');
@@ -213,31 +332,84 @@ test('the collection deadline starts before POST and aborts a waiting request', 
 
 test('reopening tracks the running task and distinguishes a timed-out wait from collector completion', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'sales-onboarding-window-'));
+  const db = fixture(folder);
   const started = Promise.withResolvers();
   const finish = Promise.withResolvers();
   let calls = 0;
   let collectorRunning = true;
   const create = () => createDesktopOnboarding({ archiveHome: folder, checkClient() {},
+    discoverAccounts: () => [{ id: 'active-account', directory: folder }],
     async collect() { calls++; started.resolve(); return finish.promise; },
     collectionProgress: () => ({ running: collectorRunning }),
   });
   let bridge = create();
-  const click = command => bridge({ account: { person: { id: actor.employee } }, command, params: {},
-    callTeam: async () => ({ source: null }),
+  const click = command => bridge({ account: { person: { id: actor.employee } }, command, params: { accountId: 'active-account' },
+    callTeam: async payload => { assert.equal(payload, undefined); return { source: null }; },
   });
-  const first = click('read');
+  const first = click('read-account');
   await started.promise;
   assert.equal((await click('status')).phase, 'collecting');
-  assert.equal((await click('read')).phase, 'collecting');
+  assert.equal((await click('read-account')).phase, 'collecting');
   assert.equal(calls, 1);
   finish.reject(Object.assign(new Error('等待超时'), { code: 'COLLECTION_TIMEOUT' }));
   assert.equal((await first).phase, 'collector-unknown');
   bridge = create();
   assert.equal((await click('status')).phase, 'collector-running');
-  assert.equal((await click('read')).phase, 'collector-running');
+  assert.equal((await click('read-account')).phase, 'collector-running');
   assert.equal(calls, 1);
   collectorRunning = false;
-  assert.equal((await click('status')).phase, 'collector-ended');
+  db.prepare('INSERT INTO collection_batches VALUES (?, ?, ?, ?)').run('late', 'active-account', at, 'completed');
+  assert.equal((await click('status')).phase, 'collector-ready');
+  assert.equal((await click('finish-read')).phase, 'awaiting-confirmation');
+  assert.equal(calls, 1);
+  assert.equal((await click('status')).phase, 'awaiting-confirmation');
+  db.close();
+});
+
+test('employee onboarding opens WeCom and reads a single account without a folder or a second collection', async () => {
+  const folder = mkdtempSync(join(tmpdir(), 'sales-onboarding-one-click-'));
+  const db = fixture(folder);
+  db.exec("UPDATE participants SET display_name = '', metadata_json = NULL WHERE participant_id = 'me'");
+  const writes = [];
+  let opened = false;
+  let signedIn = false;
+  let multiple = true;
+  let collections = 0;
+  const bridge = createDesktopOnboarding({
+    archiveHome: folder, checkClient() { assert.ok(signedIn); },
+    checkDevice: () => ({ installed: true, running: signedIn }),
+    openClient() { opened = true; },
+    discoverAccounts: () => [{ id: 'active-account', directory: folder },
+      ...(multiple ? [{ id: 'other-account', directory: join(folder, 'other') }] : [])],
+    collect(directory) {
+      assert.equal(directory, folder);
+      collections++;
+      db.prepare('INSERT INTO collection_batches VALUES (?, ?, ?, ?)').run('one-click', 'active-account', at, 'completed');
+    },
+  });
+  const click = (command, params) => bridge({ account: { person: { id: actor.employee } }, command, params,
+    async callTeam(payload) { if (payload) writes.push(payload); return { source: null, newMessages: payload?.messages?.length ?? 0 }; },
+  });
+  assert.deepEqual((await click('connect')).device, { installed: true, running: false });
+  assert.equal((await click('open-client')).clientOpened, true);
+  assert.equal(opened, true);
+  signedIn = true;
+  assert.equal((await click('connect')).availableAccounts.length, 2);
+  assert.equal(collections, 0);
+  multiple = false;
+  const preview = await click('connect');
+  assert.equal(preview.phase, 'awaiting-confirmation');
+  assert.equal(preview.sources[0].needsIdentity, true);
+  assert.deepEqual(writes, []);
+  const source = preview.sources[0].key;
+  await assert.rejects(click('confirm', { source }), { status: 400 });
+  assert.deepEqual(writes, []);
+  const completed = await click('confirm', { source, name: '同事甲', company: '公司甲' });
+  assert.equal(completed.active.label, '同事甲');
+  assert.equal(collections, 1);
+  assert.equal(writes[0].action, 'confirm');
+  assert.ok(writes.every(payload => payload.source === source));
+  db.close();
 });
 
 test('a revised stable chat replaces its legacy mirror in the card, plan response and Feishu projection', async () => {

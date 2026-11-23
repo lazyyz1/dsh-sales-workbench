@@ -1,7 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
-import { collectedBatches, digest, latestArchiveSources } from './archive-onboarding.mjs';
+import { collectedBatches, digest, latestArchiveSources, matchedArchiveSource } from './archive-onboarding.mjs';
 
 class OnboardingError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -32,7 +32,7 @@ function uploadBatches(source, job, selected) {
   return result;
 }
 
-export function createDesktopOnboarding({ archiveHome, collect, chooseDirectory, checkClient, collectionProgress,
+export function createDesktopOnboarding({ archiveHome, collect, discoverAccounts, checkClient, collectionProgress, checkDevice, openClient,
   file = join(archiveHome, 'onboarding-state.json') }) {
   let running = null;
 
@@ -50,7 +50,9 @@ export function createDesktopOnboarding({ archiveHome, collect, chooseDirectory,
     const receipts = Object.values(job?.receipts || {});
     const counters = Object.fromEntries(fields.map(key => [key, receipts.reduce((total, item) => total + (item[key] || 0), 0)]));
     const sources = (job?.sources || []).map(source => ({
-      key: source.key, label: source.label, organization: source.organization, lastAt: source.lastAt,
+      key: source.key, code: source.code, label: source.label, organization: source.organization, lastAt: source.lastAt,
+      needsIdentity: Boolean(job.accountId && (source.hasName === false || !source.organization)),
+      hasName: source.hasName !== false,
       customers: source.conversations.filter(item => item.kind === 'external').length,
       messages: source.conversations.reduce((total, item) => total + item.messages.length, 0),
       unknown: source.conversations.filter(item => item.kind === 'unknown' &&
@@ -75,8 +77,10 @@ export function createDesktopOnboarding({ archiveHome, collect, chooseDirectory,
     const existing = await callTeam();
     const state = read();
     const user = Object.hasOwn(state.users, employee) ? state.users[employee] : { accepted: {} };
-    let job = user.job;
+    const previous = user.job;
+    let job = previous?.selected || previous?.account ? previous : null;
     let waiting = null;
+    const collection = typeof user.collectorPending === 'object' && user.collectorPending;
     if (!running && user.collectorPending) {
       try {
         const progress = await collectionProgress?.();
@@ -89,66 +93,186 @@ export function createDesktopOnboarding({ archiveHome, collect, chooseDirectory,
       }
     }
     if (command === 'status') {
+      const ready = collection && !collection.cancelled;
       const ended = !running && !waiting && user.collectorPending
-        ? { phase: 'collector-ended', stage: '上次后台采集已结束，请重新读取并确认来源。' } : null;
+        ? { phase: ready ? 'collector-ready' : 'collector-ended',
+          stage: ready ? '本机读取已结束，正在核对所选账号。' : '本机读取已结束，可以重新连接。' } : null;
       return project(job, existing.source, (running?.employee === employee ? running : null) || waiting || ended);
     }
     if (command === 'cancel') {
       if (running?.employee === employee) running.cancelled = true;
+      if (!running && collection && !collection.cancelled) {
+        collection.cancelled = true;
+        save(state);
+      }
       return project(job, existing.source, (running?.employee === employee ? running : null) || waiting);
     }
     if (running) return project(job, existing.source, running.employee === employee ? running : null);
     if (waiting) return project(job, existing.source, waiting);
-    if (!['read', 'select-directory', 'sync', 'confirm', 'resume', 'recognize'].includes(command)) {
+    function accountList(accounts) {
+      return accounts.map(({ id, code, label, organization, lastAt }) => {
+        const linked = digest([state.installation, id]) === existing.source?.source;
+        const saved = user.accountProfiles?.[id];
+        const recordedName = label === '本机企微账号' ? '' : label;
+        const name = recordedName || saved?.name || '';
+        const company = organization || saved?.company || '';
+        const incomplete = !name || !company;
+        return { id, code, label: name || '待识别企微账号', organization: company, lastAt, linked,
+          hasName: Boolean(name), needsIdentity: incomplete,
+          canName: incomplete && user.identityCheck === id,
+          userNamed: Boolean(saved && (!recordedName || !organization)) };
+      });
+    }
+    if (command === 'list-accounts') {
+      return { ...project(job, existing.source, null), availableAccounts: accountList(await discoverAccounts()) };
+    }
+    if (!['connect', 'open-client', 'finish-read', 'read-account', 'identify-account', 'name-account', 'sync', 'confirm', 'resume', 'recognize'].includes(command)) {
       throw new OnboardingError(400, '找不到此操作');
     }
-    const reads = ['read', 'select-directory', 'sync'].includes(command) && !(job?.incomplete && command === 'sync');
-    running = { employee, phase: reads ? 'collecting' : 'uploading', stage: reads ? '正在读取本机记录' : '正在准备同步' };
+    if (['connect', 'read-account'].includes(command) && job?.incomplete) {
+      throw new OnboardingError(409, '请先完成上次同步，再更换账号。');
+    }
+    if (command === 'sync' && job?.incomplete) command = 'resume';
+    const continuing = command === 'finish-read';
+    if (continuing) {
+      if (!collection || collection.cancelled) return project(job, existing.source, null);
+      command = collection.command === 'identify-account' ? 'identify-account' : 'read-account';
+      params = { accountId: collection.accountId };
+    }
+    const identifying = command === 'identify-account';
+    const reads = identifying || ['connect', 'read-account', 'sync'].includes(command);
+    running = { employee, phase: reads ? 'collecting' : 'uploading',
+      stage: identifying ? '正在核对本机账号资料' : reads ? '正在读取本机记录' : '正在准备同步' };
     try {
-      if (['read', 'select-directory', 'sync'].includes(command)) {
-        if (job?.incomplete && command === 'sync') {
-          command = 'resume';
-        } else {
+      if (command === 'open-client') {
+        await openClient();
+        return { ...project(job, existing.source, null), clientOpened: true };
+      }
+      if (command === 'name-account') {
+        const { accountId, name, company } = params || {};
+        const accounts = await discoverAccounts();
+        const item = accountList(accounts).find(account => account.id === accountId);
+        if (!item?.canName) throw new OnboardingError(409, '请先识别这个账号的本机资料。');
+        const displayName = item.hasName ? item.label : typeof name === 'string' ? name.trim() : '';
+        const organization = item.organization || (typeof company === 'string' ? company.trim() : '');
+        if (!displayName || !organization || displayName.length > 100 || organization.length > 100) {
+          throw new OnboardingError(400, '请填写姓名和公司，每项最多 100 个字。');
+        }
+        user.accountProfiles ||= {};
+        user.accountProfiles[accountId] = { name: displayName, company: organization };
+        delete user.identityCheck;
+        state.users[employee] = user;
+        save(state);
+        return { ...project(job, existing.source, null), availableAccounts: accountList(accounts),
+          accountNotice: '账号资料已保存在这台电脑。' };
+      }
+      if (reads) {
+        if (command === 'connect') {
+          const device = await checkDevice();
+          if (!device.running) return { ...project(job, existing.source, null), device };
+        }
+        const accounts = await discoverAccounts();
+        if (command === 'connect') {
+          if (accounts.length !== 1) return { ...project(job, existing.source, null), availableAccounts: accountList(accounts) };
+          command = 'read-account';
+          params = { accountId: accounts[0].id };
+        }
+        const choice = accounts.find(item => command === 'sync'
+          ? digest([state.installation, item.id]) === existing.source?.source : item.id === params?.accountId);
+        if (!choice) {
+          if (continuing) {
+            user.collectorPending = false;
+            save(state);
+          }
+          if (command !== 'sync') throw new OnboardingError(409, '所选账号已找不到，请重新识别本机账号。');
+          return { ...project(job, existing.source, null), availableAccounts: accountList(accounts),
+            accountNotice: '暂时找不到已关联的企微账号，请重新选择本机工作账号。' };
+        }
+        const prepared = command === 'read-account' && user.prepared?.accountId === choice.id &&
+          Date.now() - user.prepared.at < 600000 && matchedArchiveSource(archiveHome, user.prepared.initial, choice.id)
+          ? user.prepared : null;
+        const task = continuing ? collection : prepared || { command, accountId: choice.id, initial: collectedBatches(archiveHome) };
+        if (!continuing && !prepared) {
           await checkClient();
-          const directory = command === 'select-directory' ? await chooseDirectory() : undefined;
-          if (command === 'select-directory' && !directory) return project(job, existing.source, null);
-          const initial = collectedBatches(archiveHome);
           state.users[employee] = user;
-          user.collectorPending = true;
+          if (identifying) delete user.identityCheck;
+          user.collectorPending = task;
           save(state);
-          try { await collect(directory); }
+          try { await collect(choice.directory); }
           catch (error) {
-            // A caller timeout cannot establish that the native collector stopped.
+            // The collector can continue after a local request times out.
             if (error.code !== 'COLLECTION_TIMEOUT') {
               user.collectorPending = false;
               save(state);
               throw error;
             }
+            if (running.cancelled) {
+              task.cancelled = true;
+              save(state);
+            }
             return project(job, existing.source, {
               phase: 'collector-unknown', stage: error.message,
             });
           }
-          user.collectorPending = false;
-          save(state);
-          const known = new Set((account.leads || []).map(lead => lead.wecom?.externalId).filter(Boolean));
-          const sources = latestArchiveSources(archiveHome, initial, state.installation, { externalIds: known });
-          if (!sources.length) throw new OnboardingError(409, '没有拿到本次采集来源，请核对企微账号后重新读取。');
-          if (running.cancelled) return project(job, existing.source, null);
-          job = { id: randomUUID(), sources, receipts: {}, failures: {} };
-          user.job = job;
-          save(state);
-          if (command !== 'sync' || sources.length !== 1 || sources[0].key !== existing.source?.source) {
-            return project(job, existing.source, null);
-          }
-          command = 'confirm';
-          params = { source: sources[0].key };
-          running.phase = 'uploading';
-          running.stage = '正在准备同步';
         }
+        user.collectorPending = false;
+        state.users[employee] = user;
+        save(state);
+        if (running.cancelled) return project(job, existing.source, null);
+        if (identifying) {
+          if (!matchedArchiveSource(archiveHome, task.initial, choice.id)) {
+            throw new OnboardingError(409, '未能核对该账号。请在电脑企微切到要识别的账号，再试一次。');
+          }
+          const accounts = await discoverAccounts();
+          if (!accounts.some(item => item.id === choice.id)) {
+            throw new OnboardingError(409, '所选账号已找不到，请重新识别本机账号。');
+          }
+          user.identityCheck = choice.id;
+          user.prepared = { accountId: choice.id, initial: task.initial, at: Date.now() };
+          save(state);
+          const list = accountList(accounts);
+          return { ...project(job, existing.source, null), availableAccounts: list,
+            accountNotice: list.find(item => item.id === choice.id)?.needsIdentity
+              ? '企微返回的资料不完整，可根据企微个人资料补全。' : '已识别账号姓名和公司。' };
+        }
+        const known = new Set((account.leads || []).map(lead => lead.wecom?.externalId).filter(Boolean));
+        const sources = latestArchiveSources(archiveHome, task.initial, state.installation, { externalIds: known, expectedSource: choice.id });
+        if (!sources.length) throw new OnboardingError(409, '未能核对本次读取的账号，未同步。请在企业微信切到所选账号再重试。');
+        const profile = accountList([choice])[0];
+        if (!sources[0].hasName && profile.hasName) {
+          sources[0].label = profile.label;
+          sources[0].hasName = true;
+        }
+        if (!sources[0].organization) sources[0].organization = profile.organization;
+        sources[0].code = choice.code;
+        job = { id: randomUUID(), account: sources[0].key, accountId: choice.id, sources, receipts: {}, failures: {} };
+        user.job = job;
+        delete user.prepared;
+        save(state);
+        if (command !== 'sync' || sources[0].hasName === false || !sources[0].organization) {
+          return project(job, existing.source, null);
+        }
+        command = 'confirm';
+        params = { source: sources[0].key };
+        running.phase = 'uploading';
+        running.stage = '正在准备同步';
       }
       const requested = command === 'resume' || command === 'recognize' ? job?.selected : params?.source;
       const source = job?.sources.find(item => item.key === requested);
       if (!source) throw new OnboardingError(409, '请先读取并选择本机企微来源');
+      if (command === 'confirm' && job.account !== source.key) throw new OnboardingError(409, '请重新选择并读取本机企微账号');
+      if (command === 'confirm' && job.accountId && (source.hasName === false || !source.organization)) {
+        const name = source.hasName === false ? (typeof params?.name === 'string' ? params.name.trim() : '') : source.label;
+        const company = source.organization || (typeof params?.company === 'string' ? params.company.trim() : '');
+        if (!name || !company || name.length > 100 || company.length > 100) {
+          throw new OnboardingError(400, '请核对企微个人资料并补齐姓名和公司。');
+        }
+        source.label = name;
+        source.hasName = true;
+        source.organization = company;
+        user.accountProfiles ||= {};
+        user.accountProfiles[job.accountId] = { name, company };
+      }
       if (command !== 'confirm' && existing.source?.source !== source.key) {
         throw new OnboardingError(409, '当前来源已变化，请重新确认');
       }

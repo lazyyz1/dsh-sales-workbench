@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync } from 'node:fs';
+import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 
@@ -21,6 +21,58 @@ function metadata(participant) {
   try { return JSON.parse(participant?.metadata_json || '{}') ?? {}; } catch { return {}; }
 }
 
+function sourceIdentity(db, source) {
+  const own = db.prepare(`SELECT DISTINCT sender_id id FROM messages WHERE source_instance_id = ?
+    AND direction = 'outgoing' AND sender_id IS NOT NULL LIMIT 2`).all(source);
+  const person = own.length === 1
+    ? db.prepare('SELECT display_name, metadata_json FROM participants WHERE participant_id = ?').get(own[0].id) : null;
+  return { sender: own[0]?.id, label: person?.display_name || '', organization: metadata(person).organization || '' };
+}
+
+const databaseFiles = ['message.db', 'session.db', 'user.db'];
+const localDrivePath = /^(?:\\\\\?\\)?[A-Z]:\\[^\\]/i;
+
+function localRoot(path) {
+  if (process.platform === 'win32' && !localDrivePath.test(path)) return null;
+  try {
+    const resolved = realpathSync.native(path).replace(/^\\\\\?\\(?=[A-Z]:\\)/i, '');
+    return process.platform !== 'win32' || localDrivePath.test(resolved) ? resolved : null;
+  } catch { return null; }
+}
+
+export function discoverArchiveAccounts(archiveHome, roots) {
+  const accounts = new Map();
+  const visited = new Map();
+  function scan(directory, depth) {
+    if (!depth || /(?:^|[/\\])backup(?:[/\\]|$)/i.test(directory) || (visited.get(directory) || 0) >= depth) return;
+    visited.set(directory, depth);
+    let entries;
+    try { entries = readdirSync(directory, { withFileTypes: true }); } catch { return; }
+    const names = new Map(entries.filter(entry => entry.isFile()).map(entry => [entry.name.toLowerCase(), entry.name]));
+    if (databaseFiles.every(name => names.has(name))) {
+      // Keep the same identity as the native collector, including its ASCII-only case folding.
+      const normalized = directory.replaceAll('/', '\\').replace(/[A-Z]/g, letter => letter.toLowerCase());
+      const id = 'src-' + createHash('sha256').update(normalized).digest('hex').slice(0, 20);
+      try {
+        const lastAt = new Date(statSync(join(directory, names.get('message.db'))).mtimeMs).toISOString();
+        accounts.set(id, { id, directory, code: id.slice(-6).toUpperCase(), lastAt });
+      } catch { /* The account may have moved since it was listed. */ }
+    }
+    for (const entry of entries) {
+      if (entry.isDirectory()) scan(join(directory, entry.name), depth - 1);
+    }
+  }
+  for (const path of roots.filter(Boolean)) {
+    const directory = localRoot(path);
+    if (directory) scan(directory, 6);
+  }
+  const identities = read(archiveHome, db => new Map([...accounts.keys()].map(id => [id, sourceIdentity(db, id)])), new Map());
+  return [...accounts.values()].map(account => {
+    const identity = identities.get(account.id);
+    return { ...account, label: identity?.label || '本机企微账号', organization: identity?.organization || '' };
+  }).sort((a, b) => b.lastAt.localeCompare(a.lastAt) || a.id.localeCompare(b.id));
+}
+
 function classify(participant, externalIds) {
   if (!participant) return 'unknown';
   const info = metadata(participant);
@@ -31,10 +83,19 @@ function classify(participant, externalIds) {
   return 'unknown';
 }
 
-export function latestArchiveSources(archiveHome, previousBatches, installation, { externalIds = new Set() } = {}) {
+function changedSources(archiveHome, previousBatches, expectedSource) {
   const before = new Map(previousBatches.map(row => [row.id, row.at]));
   const sources = [...new Set(collectedBatches(archiveHome).filter(batch => before.get(batch.id) !== batch.at)
     .map(batch => batch.source).filter(Boolean))];
+  return expectedSource && (sources.length !== 1 || sources[0] !== expectedSource) ? [] : sources;
+}
+
+export function matchedArchiveSource(archiveHome, previousBatches, expectedSource) {
+  return Boolean(expectedSource && changedSources(archiveHome, previousBatches, expectedSource).length);
+}
+
+export function latestArchiveSources(archiveHome, previousBatches, installation, { externalIds = new Set(), expectedSource } = {}) {
+  const sources = changedSources(archiveHome, previousBatches, expectedSource);
   if (!sources.length) return [];
   return read(archiveHome, db => sources.map(source => {
     const chats = db.prepare(`SELECT c.conversation_id id, c.display_name name, max(m.sent_at) lastAt
@@ -49,14 +110,12 @@ export function latestArchiveSources(archiveHome, previousBatches, installation,
       FROM messages WHERE source_instance_id = ? AND conversation_id = ?
       AND direction IN ('incoming', 'outgoing') AND message_type = 'text'
       ORDER BY sent_at, stable_message_id`);
-    const own = db.prepare(`SELECT DISTINCT sender_id id FROM messages WHERE source_instance_id = ?
-      AND direction = 'outgoing' AND sender_id IS NOT NULL LIMIT 2`).all(source);
-    const person = own.length === 1 ? participants.get(own[0].id) : null;
+    const identity = sourceIdentity(db, source);
     const key = digest([installation, source]);
     const conversations = [];
     for (const chat of chats) {
       const contacts = senders.all(source, chat.id);
-      const peer = contacts.length === 1 && contacts[0].id !== own[0]?.id
+      const peer = contacts.length === 1 && contacts[0].id !== identity.sender
         ? participants.get(contacts[0].id) ?? { participant_id: contacts[0].id } : null;
       const kind = classify(peer, externalIds);
       if (kind === 'exclude' || /^(文件传输助手|企业微信团队|系统通知)$/.test(peer?.display_name || chat.name || '')) continue;
@@ -70,8 +129,8 @@ export function latestArchiveSources(archiveHome, previousBatches, installation,
       });
     }
     return {
-      key, label: person?.display_name || '本机来源 ' + key.slice(0, 6),
-      organization: metadata(person).organization || '', lastAt: chats[0]?.lastAt || '', conversations,
+      key, label: identity.label || '本机来源 ' + key.slice(0, 6), hasName: Boolean(identity.label),
+      organization: identity.organization, lastAt: chats[0]?.lastAt || '', conversations,
     };
   }), []);
 }

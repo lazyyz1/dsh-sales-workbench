@@ -5,6 +5,7 @@ import { request as httpsRequest } from 'node:https';
 import { basename, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { discoverArchiveAccounts } from './archive-onboarding.mjs';
 import { createDesktopOnboarding } from './local-onboarding.mjs';
 import { teamOrigin as upstream } from './team-origin.mjs';
 
@@ -252,21 +253,43 @@ async function syncCustomerChat(ca, headers, origin, archiveHome, account, leadI
 export function createWindowsOnboarding(archiveHome) {
   return createDesktopOnboarding({
     archiveHome,
+    async checkDevice() {
+      const device = await inspectWeCom();
+      return { installed: Boolean(device.executable), running: device.running };
+    },
+    openClient: openWeCom,
+    async discoverAccounts() {
+      const script = String.raw`
+        [Console]::OutputEncoding = [Text.Encoding]::UTF8
+        $documents = [Environment]::GetFolderPath('MyDocuments')
+        if ($documents) { Join-Path $documents 'WXWork' }
+        foreach ($view in @('Registry64', 'Registry32')) {
+          try {
+            $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', $view)
+            $key = $hive.OpenSubKey('Software\Tencent\WXWork')
+            if ($key) {
+              $key.GetValue('DataLocationPath')
+              if (($key.GetValue('DataLocation') -eq 1) -and $env:APPDATA) {
+                Join-Path $env:APPDATA 'Tencent\WXWork\Data'
+              }
+              $key.Dispose()
+            }
+            $hive.Dispose()
+          } catch {}
+        }`;
+      const { stdout } = await runWindows(script, {}, ['-NonInteractive']).catch(() => ({ stdout: '' }));
+      return discoverArchiveAccounts(archiveHome, [
+        ...stdout.split(/\r?\n/).map(path => path.trim().replace(/^"|"$/g, '')),
+        process.env.APPDATA && join(process.env.APPDATA, 'Tencent', 'WXWork'),
+        process.env.USERPROFILE && join(process.env.USERPROFILE, 'Documents', 'WXWork'),
+      ]);
+    },
     async checkClient() {
       const device = await inspectWeCom();
       if (!device.running) throw requestError(409, device.executable
         ? '请打开本机企业微信并登录工作账号，再重新读取。'
         : '这台电脑未检测到企业微信，请安装并登录公司账号。');
       if (!existsSync(join(archiveHome, 'WeComArchive.exe'))) throw requestError(503, '同事版缺少本机采集组件，请使用完整安装包。');
-    },
-    async chooseDirectory() {
-      const script = '[Console]::OutputEncoding = [Text.Encoding]::UTF8\n' +
-        'Add-Type -AssemblyName System.Windows.Forms\n' +
-        '$dialog = New-Object System.Windows.Forms.FolderBrowserDialog\n' +
-        '$dialog.Description = "请选择本机企业微信的工作数据文件夹"\n' +
-        'if ($dialog.ShowDialog() -eq "OK") { [Console]::Write($dialog.SelectedPath) }';
-      const { stdout } = await runWindows(script, { timeout: 120000 }, ['-Sta']);
-      return stdout.trim();
     },
     async collect(sourceRoot) {
       const { collectNow } = await import('./chat-sync.mjs');
@@ -276,7 +299,7 @@ export function createWindowsOnboarding(archiveHome) {
       } catch (error) {
         if (error.code === 'COLLECTION_TIMEOUT') throw error;
       }
-      throw requestError(409, '本机企微记录暂时读不到，请确认已登录后重试。');
+      throw requestError(409, '暂时读不到所选账号的记录。请在本机企业微信切到该账号，再重试。');
     },
     async collectionProgress() {
       const { readCollectionProgress } = await import('./chat-sync.mjs');

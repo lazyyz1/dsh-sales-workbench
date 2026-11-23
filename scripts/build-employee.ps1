@@ -50,12 +50,20 @@ function Prepare-Runtime {
     $original = $files['runtime.tar.gz']
     $entries = @(& $tarCommand.Source -tzf $original)
     if ($LASTEXITCODE) { throw 'Cannot read the base runtime archive.' }
+    $alreadyClean = $true
+    $hasHarness = $false
     foreach ($entryName in $entries) {
-        $normalized = $entryName.Replace('\', '/')
+        $normalized = $entryName.Replace('\', '/') -replace '^\./', ''
         if ($normalized -match '^(?:/|[A-Za-z]:)' -or $normalized -match '(^|/)\.\.(/|$)') {
             throw 'The base runtime contains an invalid path.'
         }
+        if ($normalized -and ($normalized -notmatch '^(node_modules(?:/|$)|package(?:-lock)?\.json$)' -or
+            $normalized -match '(^|/)dsh-sales-inbox(/|$)')) {
+            $alreadyClean = $false
+        }
+        if ($normalized -eq 'node_modules/@deepseek-ai/dsh/lib/bin.js') { $hasHarness = $true }
     }
+    if ($alreadyClean -and $hasHarness) { return $original }
     $unpacked = Join-Path $buildRoot 'runtime'
     [void](New-Item -ItemType Directory -Path $unpacked -Force)
     & $tarCommand.Source -xzf $original -C $unpacked

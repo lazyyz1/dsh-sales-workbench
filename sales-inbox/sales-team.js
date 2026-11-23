@@ -57,10 +57,12 @@ async function openWorkbench(data) {
 
 async function enterWorkbench(openConnectionGuide = false) {
   const desktop = new URLSearchParams(window.location.search).get('desktop') === '1';
-  const setup = await request('wecom-status');
-  if (!desktop && ((setup.required && (!setup.hasFeishu || !setup.linked)) || (setup.verifiedName && !setup.linked))) {
-    showWeCom(setup);
-    return;
+  if (!desktop) {
+    const setup = await request('wecom-status');
+    if ((setup.required && (!setup.hasFeishu || !setup.linked)) || (setup.verifiedName && !setup.linked)) {
+      showWeCom(setup);
+      return;
+    }
   }
   const data = await request('customers');
   const desktopOnboarding = desktop && data.person.role === 'sales';
