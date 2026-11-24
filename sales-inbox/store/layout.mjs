@@ -19,13 +19,12 @@ export const files = Object.freeze({
   'sales-team-owner.json': 'sales-team-owner',
   'sales-wecom-login.json': 'sales-wecom-login',
   'customer-dossier-target.json': 'customer-dossier-target',
-  'wecom-sync.state.json': 'wecom-sync.state',
   'wecom-test-notices.json': 'wecom-test-notices',
   'daily-feishu-simulation.json': 'daily-feishu-simulation',
   'feishu-manual-test.json': 'feishu-manual-test',
 });
 
-const singles = new Set(['legacy-lead', 'sales-team-owner', 'chat-product-notes', 'wecom-sync.state',
+const singles = new Set(['legacy-lead', 'sales-team-owner', 'chat-product-notes',
   'daily-feishu-simulation', 'feishu-manual-test']);
 export const isSingle = namespace => singles.has(namespace);
 export const singletonKey = 'value';
