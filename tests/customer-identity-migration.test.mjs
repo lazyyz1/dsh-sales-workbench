@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -293,4 +293,3 @@ test('apply to an empty offline directory keeps it empty', t => {
   assert.equal(existsSync(join(folder, 'employee-wecom-chats.sqlite')), false);
   assert.deepEqual(readdirSync(folder), []);
 });
-

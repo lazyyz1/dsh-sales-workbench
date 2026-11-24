@@ -16,9 +16,11 @@ const preferredWeComFile = process.env.DSH_HOME ? join(process.env.DSH_HOME, '..
 const cookieName = /^(sales_workbench|sales_feishu_flow)=/;
 const routes = new Map([
   ['customers', ['GET']], ['daily', ['GET', 'POST']], ['chat', ['GET', 'POST']],
+  ['customer-claims', ['GET', 'POST']], ['notification-status', ['GET']],
   ['logout', ['POST']], ['feishu-start', ['POST']], ['feishu-poll', ['POST']],
   ['wecom-status', ['GET']], ['wecom-start', ['POST']], ['wecom-confirm', ['POST']], ['wecom-connection', ['GET']],
 ]);
+export const isEmployeeTeamRoute = (endpoint, method) => routes.get(endpoint)?.includes(method) === true;
 const assets = new Map([
   ['/sales/team', ['sales-team.html', 'text/html; charset=utf-8']],
   ['/sales/team-static/sales-team.js', ['sales-team.js', 'text/javascript; charset=utf-8']],
@@ -393,7 +395,7 @@ export function apply(ctx) {
           return send(res, 200, await syncCustomerChat(ca, req.headers, origin, archiveHome, account, body?.leadId));
         }
         const endpoint = /^\/sales\/team-api\/([a-z-]+)$/.exec(url.pathname)?.[1];
-        if (!routes.get(endpoint)?.includes(req.method)) throw requestError(404, '找不到这个操作。');
+        if (!isEmployeeTeamRoute(endpoint, req.method)) throw requestError(404, '找不到这个操作。');
         const body = req.method === 'POST' ? await readBody(req, endpoint === 'chat' ? 65536 : 10000) : undefined;
         const result = await relay(ca, req, url, body);
         if (result.status >= 300 && result.status < 400) throw requestError(502, '销售工作台地址已变化。');

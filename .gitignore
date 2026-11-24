@@ -23,6 +23,9 @@ logs/
 *.zip
 wecom-sync.config.json
 wecom-sync.state.json
+wecom-sync.state.json.*
+.customer-identity-backups/
+*.identity-tmp
 wecom-callback.config.json
 sales-team-access.json
 sales-feishu-company.json

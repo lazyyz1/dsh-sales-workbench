@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+﻿import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { businessDate, businessDayStart, makeDailyReport } from './sales-daily.mjs';
@@ -51,9 +51,9 @@ function workingState(enteredAt, now, cfg) {
 export function resolveNoticeRecipient(lead, corpId, knownMembers) {
   if (!lead || (lead.wecom?.corpId && lead.wecom.corpId !== corpId)) return '';
   if (userId(lead.wecom?.memberId)) return lead.wecom.memberId;
-  const owner = lead.wecomOwnerId ?? lead.owner?.id;
-  if (!corpId || !owner) return '';
-  const candidates = [...new Set(knownMembers)].filter(id => userId(id) && weComOwnerId(corpId, id) === owner);
+  if (!corpId) return '';
+  const ownerIds = new Set([lead.wecomOwnerId, lead.owner?.id].filter(Boolean));
+  const candidates = [...new Set(knownMembers)].filter(id => userId(id) && ownerIds.has(weComOwnerId(corpId, id)));
   return candidates.length === 1 ? candidates[0] : '';
 }
 
@@ -109,7 +109,8 @@ export function createWeComNotifications({ folder, readConfig, loadLeads, localW
   async function accessToken(cfg) {
     if (token?.corpId === cfg.corpId && token?.secret === cfg.secret && token.until > now()) return token.value;
     const result = await api('gettoken', { corpid: cfg.corpId, corpsecret: cfg.secret });
-    if (result?.errcode !== 0 || !result.access_token) throw rejected('gettoken', result);
+    if (result?.errcode !== 0) throw rejected('gettoken', result);
+    if (!result.access_token) throw deliveryError('企微未返回通知应用的 access_token', true);
     token = { corpId: cfg.corpId, secret: cfg.secret, value: result.access_token,
       until: now() + Math.max(0, (Number(result.expires_in || 7200) - 120) * 1000) };
     return token.value;
@@ -123,7 +124,9 @@ export function createWeComNotifications({ folder, readConfig, loadLeads, localW
     const body = { touser: row.recipient, agentid: cfg.agentId };
     if (cfg.workbenchUrl) {
       body.msgtype = 'textcard';
-      body.textcard = { title, description: row.body.replace(/[&<>]/g, value => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[value]),
+      const description = row.body.split('\n').map(line => line.replace(/[&<>]/g, value => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[value]));
+      while (description.length > 1 && Buffer.byteLength(description.join('<br>')) > 500) description.pop();
+      body.textcard = { title, description: description.join('<br>'),
         url: cfg.workbenchUrl, btntxt: '打开工作台' };
     } else {
       body.msgtype = 'text';
@@ -162,15 +165,12 @@ export function createWeComNotifications({ folder, readConfig, loadLeads, localW
         const notice = event.wecomNotice;
         if (notice.type === 'assigned' && lead.wecom.backfill) continue;
         enqueue(db, notice.type, lead.id, event.id, notice.memberId,
-          `${lead.name} · ${labels[notice.type]}，请查看客户卡。`, at);
+          `${String(lead.name).slice(0, 80)} · ${labels[notice.type]}，请查看客户卡。`, at);
       }
       // One escalation for the customer's first-response window, including a restart across days.
       if (timeoutEligible(lead, at, cfg)) {
         const batch = lead.enteredAt;
-        const already = db.prepare("SELECT 1 FROM wecom_notifications WHERE type = 'first-response' AND lead = ? AND batch = ?")
-          .get(lead.id, batch);
-        if (already) continue;
-        const body = `${lead.name} · 已超过 ${cfg.threshold / minute} 分钟未首响（负责人：${lead.owner.name}）。`;
+        const body = `${String(lead.name).slice(0, 80)} · 已超过 ${cfg.threshold / minute} 分钟未首响（负责人：${String(lead.owner.name).slice(0, 40)}）。`;
         for (const id of new Set([recipient, ...cfg.managers])) enqueue(db, 'first-response', lead.id, batch, id, body, at);
       }
     }
@@ -202,7 +202,6 @@ export function createWeComNotifications({ folder, readConfig, loadLeads, localW
       const cfg = settings(readConfig());
       const at = now();
       const leads = loadLeads();
-      const leadById = new Map(leads.map(lead => [lead.id, lead]));
       db = open();
       db.exec('BEGIN IMMEDIATE');
       plan(db, at, cfg, leads);
@@ -218,10 +217,15 @@ export function createWeComNotifications({ folder, readConfig, loadLeads, localW
         const key = [row.type, row.lead, row.batch, row.recipient];
         const time = now();
         if (row.type === 'first-response') {
-          const lead = leadById.get(row.lead);
+          const lead = loadLeads().find(item => item.id === row.lead);
           if (!workingState(lead?.enteredAt, time, cfg).working && lead) continue;
-          if (!timeoutEligible(lead, time, cfg)) {
-            update.run('skipped', '客户已首响或状态已变化', row.attempts, null, time, ...key);
+          const receiver = resolveNoticeRecipient(lead, cfg.corpId, knownMembers(cfg.corpId));
+          const reason = !timeoutEligible(lead, time, cfg) ? '客户已首响或状态已变化'
+            : row.recipient !== receiver && !cfg.managers.includes(row.recipient) ? '收件人已变化' : '';
+          if (reason) {
+            db.prepare(`UPDATE wecom_notifications SET status = 'skipped', reason = ?, next_at = NULL, updated = ?
+              WHERE type = ? AND lead = ? AND batch = ? AND recipient = ? AND next_at = ? AND attempts = ?`)
+              .run(reason, time, ...key, row.next_at, row.attempts);
             continue;
           }
         }
@@ -264,4 +268,3 @@ export function createWeComNotifications({ folder, readConfig, loadLeads, localW
 
   return { tick, status };
 }
-

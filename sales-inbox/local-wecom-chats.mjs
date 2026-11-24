@@ -130,9 +130,11 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     try { markDossier(db, lead); } finally { db.close(); }
   }
 
-  function dossierJobs() {
+  function dossierJobs({ canonicalOnly = false } = {}) {
+    const subject = canonicalOnly ? "length(lead) = 30 AND lead GLOB 'WECOM-*' AND substr(lead, 7) NOT GLOB '*[^a-f0-9]*'"
+      : "lead NOT GLOB 'claim-*'";
     return readExisting(db => hasTable(db, 'customer_dossier_jobs')
-      ? db.prepare("SELECT * FROM customer_dossier_jobs WHERE due <= ? AND lead NOT GLOB 'claim-*' ORDER BY due LIMIT 4").all(Date.now()) : [], []);
+      ? db.prepare(`SELECT * FROM customer_dossier_jobs WHERE due <= ? AND ${subject} ORDER BY due LIMIT 4`).all(Date.now()) : [], []);
   }
 
   function dossierJob(lead) {
@@ -267,7 +269,15 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       const payload = hash(body);
       const saved = db.prepare('SELECT payload, receipt FROM employee_chat_batches WHERE tenant = ? AND source = ? AND batch = ?')
         .get(actor.tenant, body.source, body.batch);
-      if (saved) return saved.payload === payload ? reply(JSON.parse(saved.receipt)) : reply({ error: '此批次内容已变化，请重新读取' }, 409);
+      if (saved) {
+        if (saved.payload !== payload) return reply({ error: '此批次内容已变化，请重新读取' }, 409);
+        const { legacyCustomerId: _legacy, ...receipt } = JSON.parse(saved.receipt);
+        if (receipt.customerId?.startsWith('local-wecom-')) {
+          delete receipt.customerId;
+          receipt.legacyBinding = true;
+        }
+        return reply(receipt);
+      }
 
       const thread = db.prepare('SELECT owner, lead, last_name FROM employee_chat_threads WHERE tenant = ? AND source = ? AND conversation = ?')
         .get(actor.tenant, body.source, body.conversation);
@@ -279,7 +289,10 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       const identifiers = new Set((thread ? [thread.lead] : [legacy?.lead, ...external.map(lead => lead.id)]).filter(Boolean));
       if (identifiers.size > 1) return reply({ error: '此会话的历史客户关联存在冲突，请先核对' }, 409);
       const [existingId] = identifiers;
-      const existing = existingId && leads.find(lead => lead.id === existingId);
+      const legacyBinding = Boolean(existingId?.startsWith('local-wecom-'));
+      const hidden = legacyBinding && db.prepare('SELECT body FROM employee_chat_leads WHERE id = ? AND owner = ?')
+        .get(existingId, actor.owner);
+      const existing = leads.find(lead => lead.id === existingId) || (hidden ? JSON.parse(hidden.body) : null);
       const byThread = thread && db.prepare(`SELECT id, status, target FROM employee_chat_claims
         WHERE tenant IN (?, '') AND owner = ? AND (id = ? OR (target = ? AND source = ? AND conversation = ?))`)
         .get(actor.tenant, actor.owner, thread.lead, thread.lead, body.source, body.conversation);
@@ -312,13 +325,17 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       const waiting = claim && (!pending || pending.status === 'pending');
       const ignored = pending?.status === 'ignored';
       const receipt = {
-        ...(waiting ? { claimId: claim, pendingClaim: 1 } : ignored ? { ignored: true } : { customerId: id }),
+        ...(waiting ? { claimId: claim, pendingClaim: 1 } : ignored ? { ignored: true }
+          : legacyBinding ? { legacyBinding: true } : { customerId: id }),
         newCustomers: 0, updatedCustomers,
         ...(ignored ? { newMessages: 0, existingMessages: 0, revisedMessages: 0 } : upsertMessages(db, actor.owner, id, rows)),
       };
-      if (!waiting && !ignored && (receipt.updatedCustomers || receipt.newMessages || receipt.revisedMessages)) markDossier(db, id);
+      if (!waiting && !ignored && !legacyBinding && (receipt.updatedCustomers || receipt.newMessages || receipt.revisedMessages)) {
+        markDossier(db, id);
+      }
       db.prepare('INSERT INTO employee_chat_batches VALUES (?, ?, ?, ?, ?)')
-        .run(actor.tenant, body.source, body.batch, payload, JSON.stringify(receipt));
+        .run(actor.tenant, body.source, body.batch, payload, JSON.stringify(
+          legacyBinding && !waiting && !ignored ? { ...receipt, legacyCustomerId: id } : receipt));
       db.exec('COMMIT');
       return reply(receipt);
     } finally { db.close(); }

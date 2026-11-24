@@ -8,6 +8,7 @@
   "notify": {
     "enabled": false,
     "agentId": "",
+    "secret": "",
     "managerUserIds": [],
     "firstResponseMinutes": 30,
     "workHours": "09:00-21:00",

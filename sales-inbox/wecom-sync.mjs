@@ -35,8 +35,13 @@ function stateLock(path) {
     }
     if (fd === undefined) throw new Error('同步状态正在使用，请停止另一同步器后重试。');
   }
-  try { writeFileSync(fd, String(process.pid)); }
-  finally { closeSync(fd); }
+  try {
+    try { writeFileSync(fd, String(process.pid)); }
+    finally { closeSync(fd); }
+  } catch (error) {
+    unlinkSync(lock);
+    throw error;
+  }
   return () => unlinkSync(lock);
 }
 
@@ -118,7 +123,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
     if (error.code === 84061 && !dryRun) save(state);
   }
 
-  function startDay(state) {
+  function startDay(state, dryRun) {
     const date = businessDate(now());
     if (state.warningDay === date) return;
     const counts = Object.values(state.memberWarnings);
@@ -127,6 +132,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
     }
     state.warningDay = date;
     state.memberWarnings = {};
+    if (!dryRun) save(state);
   }
 
   function denied(state, userId) {
@@ -134,7 +140,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
   }
 
   async function scan(state, dryRun) {
-    startDay(state);
+    startDay(state, dryRun);
     const follow = await get('/externalcontact/get_follow_user_list');
     if (!Array.isArray(follow.follow_user)) throw new Error('企微未返回客户联系成员列表');
     const members = [...new Set(follow.follow_user.filter(value => typeof value === 'string' && value))];
@@ -289,11 +295,11 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
             continue;
           }
           delete state.missing[id];
-          if (!seen.owner || owners.has(seen.owner) || processed >= maxPerTick) continue;
+          if (!seen.owner || (owners.size === 1 && owners.has(seen.owner)) || processed >= maxPerTick) continue;
           processed++;
           const contact = await detail(id);
           if (!contact.follows.some(item => item.userid === seen.owner)) {
-            const next = contact.follows.find(item => owners.has(item.userid));
+            const next = contact.follows.find(item => state.members.includes(item.userid));
             if (next) {
               await lifecycle(state, id, 'owner-changed', { memberId: next.userid,
                 ownerName: await memberName(state, next.userid, false) });
@@ -311,7 +317,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
         if (seen.baseline || present.has(id)) continue;
         const missing = state.missing[id];
         if (missing?.removed) continue;
-        if (!complete) {
+        if (!complete || (seen.owner && denied(state, seen.owner))) {
           if (!seen.operation) delete state.missing[id];
           continue;
         }

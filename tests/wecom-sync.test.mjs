@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
@@ -224,4 +224,3 @@ test('backfill resumes from per-customer checkpoints including a committed impor
   assert.deepEqual([...env.records.values()].map(row => row.source), Array(3).fill('企微存量导入'));
   assert.equal((await env.cli(['--import-existing'])).imported, 0);
 });
-

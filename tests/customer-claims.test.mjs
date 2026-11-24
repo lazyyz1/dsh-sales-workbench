@@ -1,7 +1,7 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, rmSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -9,6 +9,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { createSalesTeam } from '../sales-inbox/sales-accounts.mjs';
 import { createSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
+import { isEmployeeTeamRoute } from '../sales-inbox/setup/employee-harness/bridge.mjs';
+import { createDesktopOnboarding } from '../sales-inbox/setup/employee-harness/local-onboarding.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 
 const corpId = 'wwFixture';
@@ -32,7 +34,8 @@ function fixture(t) {
     },
     salesPerson: session => session.person,
   };
-  const team = createSalesTeam({ accounts, localWeCom: local, leadsFor: all, ownedLeadsFor: all });
+  const team = createSalesTeam({ accounts, localWeCom: local, leadsFor: all, ownedLeadsFor: all,
+    notificationStatus: () => ({ notifications: { enabled: false, recent: [] }, noContactPermission: [{ memberId: 'b', code: 84061 }] }) });
   const call = (endpoint, owner = 'a', body, tenant = 'fixture') => team(new Request('https://office.example.test/sales/team-api/' + endpoint, {
     method: body ? 'POST' : 'GET', headers: { cookie: tenant + ':' + owner, ...(body ? { 'content-type': 'application/json' } : {}) },
     ...(body ? { body: JSON.stringify(body) } : {}),
@@ -50,7 +53,7 @@ function fixture(t) {
     const db = new DatabaseSync(join(folder, 'employee-wecom-chats.sqlite'), { readOnly: true });
     try { return db.prepare(query).all(); } finally { db.close(); }
   };
-  return { local, first, second, all, call, onboard, confirm, batch, list, act, inspect };
+  return { folder, local, first, second, all, call, onboard, confirm, batch, list, act, inspect };
 }
 
 test('external ID binds to the owner’s canonical customer and a verified thread keeps that binding', async t => {
@@ -90,6 +93,29 @@ test('unmatched batches stage messages and receipts under a claim without creati
   assert.deepEqual(await env.list('boss', 'another-tenant'), []);
   assert.deepEqual((await env.list('boss')).map(row => row.id), [claim.id]);
   assert.equal((await env.call('customer-claims', 'unknown')).status, 401);
+});
+
+test('pre-migration thread still accepts messages without exposing the old customer ID', async t => {
+  const env = fixture(t);
+  await env.confirm();
+  const input = env.batch('e');
+  const oldId = 'local-wecom-fixture';
+  const db = new DatabaseSync(join(env.folder, 'employee-wecom-chats.sqlite'));
+  try {
+    db.prepare('INSERT INTO employee_chat_leads VALUES (?, ?, ?)').run(oldId, 'a',
+      JSON.stringify({ id: oldId, owner: people.a, name: input.name, localWeComImported: true }));
+    db.prepare('INSERT INTO employee_chat_threads VALUES (?, ?, ?, ?, ?, ?)').run('fixture',
+      input.source, input.conversation, 'a', oldId, input.name);
+    db.prepare('INSERT INTO customer_dossier_jobs VALUES (?, ?, ?, ?, ?)').run(oldId, 1, 0, 0, '');
+  } finally { db.close(); }
+  const response = await env.local.onboard(new Request('https://office.example.test/sales/team-api/local-wecom-onboarding', {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
+  }), { tenant: 'fixture', employee: 'a', owner: 'a', name: '甲销售' }, () => [env.first]);
+  const receipt = await response.json();
+  assert.equal(receipt.customerId, undefined);
+  assert.equal(receipt.legacyBinding, true);
+  assert.equal(env.inspect('SELECT lead FROM local_chat_messages')[0].lead, oldId);
+  assert.deepEqual(env.local.dossierJobs({ canonicalOnly: true }), []);
 });
 
 test('attach checks owner, supports audited manager override, and moves messages, thread, receipt and one dossier job', async t => {
@@ -168,5 +194,66 @@ test('team gateway admits GET and POST for customer claims with its existing ori
   assert.equal(await call('DELETE'), 404);
   assert.equal(await call('GET', origin.origin, 'customer-unknown'), 404);
   assert.deepEqual(allowed, [['/sales/team-api/customer-claims', 'GET'], ['/sales/team-api/customer-claims', 'POST']]);
+  assert.equal(isEmployeeTeamRoute('customer-claims', 'GET'), true);
+  assert.equal(isEmployeeTeamRoute('customer-claims', 'POST'), true);
+  assert.equal(isEmployeeTeamRoute('customer-claims', 'DELETE'), false);
 });
 
+test('notifications and denied member status in team setup are read-only and manager-only', async t => {
+  const env = fixture(t);
+  assert.equal((await env.call('notification-status')).status, 403);
+  assert.equal((await env.call('notification-status', 'boss', {})).status, 404);
+  const result = await env.call('notification-status', 'boss');
+  assert.deepEqual(await result.json(), { notifications: { enabled: false, recent: [] }, noContactPermission: [{ memberId: 'b', code: 84061 }] });
+  assert.equal(isEmployeeTeamRoute('notification-status', 'GET'), true);
+  assert.equal(isEmployeeTeamRoute('notification-status', 'POST'), false);
+});
+
+test('employee import replays a lost batch and counts each pending conversation once', async t => {
+  const env = fixture(t);
+  const archiveHome = join(env.folder, 'archive');
+  mkdirSync(join(archiveHome, 'serverData'), { recursive: true });
+  const file = join(archiveHome, 'serverData', 'archive.db');
+  const db = new DatabaseSync(file);
+  db.exec(`CREATE TABLE collection_batches (batch_id, source_instance_id, collected_at, status);
+    CREATE TABLE conversations (conversation_id, display_name, conversation_type);
+    CREATE TABLE participants (participant_id, display_name, participant_kind, metadata_json);
+    CREATE TABLE messages (stable_message_id, source_instance_id, conversation_id, sender_id, sent_at, direction, message_type, body_text);
+    INSERT INTO conversations VALUES ('one', '客户', 'direct');
+    INSERT INTO participants VALUES ('me', '销售', 'employee', '{"organization":"测试公司"}'),
+      ('peer', '客户', 'external_contact', NULL);`);
+  const write = db.prepare('INSERT INTO messages VALUES (?, ?, ?, ?, ?, ?, ?, ?)');
+  write.run('outgoing', 'archive-fixture', 'one', 'me', date, 'outgoing', 'text', '你好');
+  for (let index = 0; index < 100; index++) write.run('msg-' + index, 'archive-fixture', 'one', 'peer', date, 'incoming', 'text', '客户消息');
+  db.close();
+  const create = () => createDesktopOnboarding({
+    archiveHome, checkClient() {}, discoverAccounts: () => [{ id: 'archive-fixture', directory: archiveHome, organization: '测试公司' }],
+    collect() {
+      const writer = new DatabaseSync(file);
+      try { writer.prepare('INSERT INTO collection_batches VALUES (?, ?, ?, ?)').run('one', 'archive-fixture', date, 'completed'); }
+      finally { writer.close(); }
+    },
+  });
+  let bridge = create();
+  let lost = false;
+  const click = (command, params) => bridge({ account: { person: people.a, leads: env.all('a') }, command, params,
+    async callTeam(body) {
+      const result = await env.onboard(body);
+      const data = await result.json();
+      if (!result.ok) throw Object.assign(new Error(data.error), { status: result.status });
+      if (body?.action === 'batch' && !lost) { lost = true; throw new Error('fixture lost reply'); }
+      return data;
+    },
+  });
+  const preview = await click('read-account', { accountId: 'archive-fixture' });
+  const interrupted = await click('confirm', { source: preview.sources[0].key });
+  assert.equal(interrupted.resumable, true);
+  assert.equal((await env.list('a'))[0].messageCount, 100);
+  bridge = create();
+  const finished = await click('resume');
+  assert.equal(finished.resumable, false);
+  assert.equal(finished.receipt.pendingClaim, 1);
+  assert.equal(finished.receipt.newCustomers, 0);
+  assert.equal(finished.receipt.newMessages, 101);
+  assert.equal((await env.list('a'))[0].messageCount, 101);
+});

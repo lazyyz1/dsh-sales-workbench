@@ -321,7 +321,6 @@ function configView(config = readSyncConfig()) {
     intervalSec: config.intervalSec ?? 120,
     workbenchPort: config.workbenchPort ?? 3083,
     egressIp: config.egressIp || '',
-    importExisting: Boolean(config.importExisting),
     path: SYNC_CONFIG,
   };
 }
@@ -595,7 +594,7 @@ export function apply(ctx) {
       if (busy) return;
       busy = true;
       try {
-        for (const job of localWeCom.dossierJobs()) {
+        for (const job of localWeCom.dossierJobs({ canonicalOnly: true })) {
           if (stopped) break;
           try {
             const refresh = () => load().find(item => item.id === job.lead);

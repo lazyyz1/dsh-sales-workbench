@@ -1,4 +1,4 @@
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+﻿import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { contextHash } from './customer-ai-context.mjs';
 import { legacyFact } from './business-facts.mjs';
@@ -212,4 +212,3 @@ export function flushIdentityFiles(db, folder) {
     db.prepare('DELETE FROM customer_identity_files WHERE name = ?').run(name);
   }
 }
-

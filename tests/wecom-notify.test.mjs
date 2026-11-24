@@ -1,4 +1,4 @@
-import assert from 'node:assert/strict';
+﻿import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -173,3 +173,33 @@ test('expired token refreshes once and permanent errcode stops immediately', asy
   assert.match(notify.status().recent[0].reason, /48002/);
 });
 
+test('first-response retries stop after an outgoing message is recorded', async t => {
+  const env = setup(t);
+  const lead = customer('重试前回复');
+  delete lead.events[0].wecomNotice;
+  env.leads.push(lead);
+  env.clock(at('09:31'));
+  env.onSend(() => json({ errcode: 45009 }));
+  await env.create().tick();
+  assert.equal(env.calls.length, 2);
+  env.messages.set(lead.id, at('09:32'));
+  env.clock(at('09:32'));
+  await env.create().tick();
+  assert.equal(env.calls.length, 2);
+  assert.ok(env.create().status().recent.every(row => row.status === 'skipped'));
+});
+
+test('an enabled notifier records an unresolved owner as skipped without fetching a token', async t => {
+  const env = setup(t, { managerUserIds: [] });
+  const lead = customer('旧记录');
+  delete lead.events[0].wecomNotice;
+  delete lead.wecom.memberId;
+  lead.owner.id = weComOwnerId(corpId, 'unknown-user');
+  env.leads.push(lead);
+  env.clock(at('09:31'));
+  await env.create().tick();
+  assert.deepEqual(env.requests, []);
+  const [entry] = env.create().status().recent;
+  assert.equal(entry.status, 'skipped');
+  assert.equal(entry.reason, '无法确定收件人');
+});

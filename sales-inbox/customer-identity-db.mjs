@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+﻿import { createHash } from 'node:crypto';
 
 const hash = key => createHash('sha256').update(JSON.stringify(key)).digest('hex');
 export const pendingChatId = (tenant, source, conversation) => 'claim-' + hash([tenant, source, conversation]);
@@ -60,9 +60,12 @@ export function moveLocalChatIdentity(db, from, to, fingerprint) {
   if (hasTable(db, 'employee_chat_batches')) {
     const update = db.prepare('UPDATE employee_chat_batches SET receipt = ? WHERE rowid = ?');
     for (const row of db.prepare(`SELECT rowid, receipt FROM employee_chat_batches
-      WHERE json_extract(receipt, '$.customerId') = ? OR json_extract(receipt, '$.claimId') = ?`).all(from, from)) {
+      WHERE json_extract(receipt, '$.customerId') = ? OR json_extract(receipt, '$.claimId') = ?
+        OR json_extract(receipt, '$.legacyCustomerId') = ?`).all(from, from, from)) {
       const receipt = JSON.parse(row.receipt);
       delete receipt.claimId;
+      delete receipt.legacyCustomerId;
+      delete receipt.legacyBinding;
       receipt.customerId = to;
       if (isPendingChatId(to)) {
         delete receipt.customerId;
@@ -85,4 +88,3 @@ export function moveLocalChatIdentity(db, from, to, fingerprint) {
   db.prepare('UPDATE employee_chat_claim_events SET lead = ? WHERE lead = ?').run(to, from);
   db.prepare('UPDATE employee_chat_claims SET target = ? WHERE target = ?').run(to, from);
 }
-
