@@ -188,6 +188,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return firstResponse.stats(team, peopleFor(team).filter(person => id === 'manager' || person.id === id), businessDate(now()));
     },
     masterConfigured, collectionStatus, collectorRoutes, r4, transcriptionAvailable: config.harnessEntry === false || sandbox.settings().enabled ? false : undefined,
+    // 测试实例专用的「选择身份登录」：只有本机测试实例（start-sandbox.ps1 设置的环境）且测试实例开关打开时才有
+    sandboxLogin: sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1' && sandbox.settings().enabled,
     notificationStatus: async () => ({ notifications: notices.status(), intake: intakeStatus(), analysisCalls: customerAnalysis.status(),
       noContactPermission: noContactPermission(readWeComSyncState(), now()),
       collectionEmployees: collectionEmployees(), feishu: await checkFeishu() }),

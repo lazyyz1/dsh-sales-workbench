@@ -34,6 +34,25 @@ function showLogin() {
   releaseWorkbench = undefined;
   document.body.dataset.salesScreen = 'login';
   app.replaceChildren(loginTemplate.content.cloneNode(true));
+  void showSandboxLogin();
+}
+
+// 只在本机测试实例出现：直接选一位已有飞书身份的人员登录，方便验收不同角色。
+async function showSandboxLogin() {
+  let people;
+  try {
+    const response = await fetch(endpoint + 'sandbox-login');
+    if (!response.ok) return;
+    people = (await response.json()).people;
+  } catch { return; }
+  const card = app.querySelector('.sales-login');
+  if (!card || !Array.isArray(people) || !people.length) return;
+  const box = document.createElement('div');
+  box.className = 'sandbox-login';
+  box.innerHTML = '<p>测试实例 · 选一个身份直接登录</p>' + people.map(person =>
+    '<button type="button" data-action="sandbox-login" data-person="' + escape(person.id) + '">以「' + escape(person.name) + '」登录' +
+    (person.role === 'admin' ? '（管理员）' : '') + '</button>').join('');
+  card.append(box);
 }
 
 async function openWorkbench(data) {
@@ -196,6 +215,10 @@ app.addEventListener('click', event => {
     await enterWorkbench();
   });
   if (action === 'enter-workbench') void run(enterWorkbench);
+  if (action === 'sandbox-login') void run(async () => {
+    await request('sandbox-login', { personId: event.target.closest('button').dataset.person });
+    await enterWorkbench();
+  });
   if (action === 'switch-feishu') void run(async () => { await request('logout', {}); showLogin(); });
 });
 window.addEventListener('sales-binding-required', () => void run(async () => showWeCom(await request('wecom-status'))));

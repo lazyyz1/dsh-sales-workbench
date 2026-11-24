@@ -61,6 +61,41 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return null;
   }
 
+  // ── 仅测试实例：按人员已有的飞书身份直接登录（会话带 sandbox 标记，正式实例不开放这个入口） ──
+  function sandboxPeople() {
+    if (!directory) return [];
+    return storage.read(db => db.prepare(`SELECT p.id, p.name, p.role FROM people p WHERE p.status = 'active'
+      AND EXISTS (SELECT 1 FROM people_feishu f WHERE f.person_id = p.id) ORDER BY p.rowid`).all())
+      .map(row => ({ id: row.id, name: row.name, role: row.role }));
+  }
+
+  function sandboxLogin(id, secure) {
+    if (!directory || typeof id !== 'string') return null;
+    const person = directory.get(id);
+    const feishu = storage.read(db => db.prepare('SELECT app_id, tenant, open_id FROM people_feishu WHERE person_id = ? LIMIT 1').get(id));
+    if (person?.status !== 'active' || !feishu) return null;
+    const token = randomBytes(24).toString('base64url');
+    const at = now();
+    records.update(person.id, row => ({
+      sessions: [...(row?.sessions || []).filter(session => session.until > at).slice(-7),
+        { key: hash(token), until: at + sessionSeconds * 1000, method: 'feishu', sandbox: true,
+          identity: { appId: feishu.app_id, tenantKey: feishu.tenant, openId: feishu.open_id } }],
+    }));
+    return Response.json({ person: publicPerson(person) }, { headers: { ...noCache, 'set-cookie': cookie(token, sessionSeconds, secure) } });
+  }
+
+  function sandboxScope(rawCookie) {
+    const token = (rawCookie || '').split(';').map(value => value.trim())
+      .find(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+    if (!/^[A-Za-z0-9_-]{32}$/.test(token || '')) return null;
+    const key = hash(token);
+    for (const [, account] of records.entries()) {
+      const session = account.sessions?.find(item => item.key === key && item.until > now() && item.sandbox === true);
+      if (session) return { appId: session.identity.appId, tenantKey: session.identity.tenantKey };
+    }
+    return null;
+  }
+
   function loginCompanyFeishu(identity, company, secure) {
     if (!directory || !company?.tenantKey || identity.tenantKey !== company.tenantKey ||
         !identity.openId || !identity.appId) return null;
@@ -138,14 +173,14 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     }));
   }
 
-  return { list, members, setTeamOwner, teamSession, loginCompanyFeishu, linkWeCom, manage,
+  return { list, members, setTeamOwner, teamSession, loginCompanyFeishu, sandboxPeople, sandboxLogin, sandboxScope, linkWeCom, manage,
     salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson),
     collectionMembers, logout, directory, requireAdmin };
 }
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
-  readOnlyResponse, transferCustomer, firstResponse, firstResponseToday, notifySettings, collectorRoutes, r4 }) {
+  readOnlyResponse, transferCustomer, firstResponse, firstResponseToday, notifySettings, collectorRoutes, r4, sandboxLogin = false }) {
   const json = (value, status = 200) => Response.json(value, { status, headers: noCache });
   return async request => {
     const url = new URL(request.url);
@@ -161,8 +196,17 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       if (!request.headers.get('content-type')?.startsWith('application/json')) return json({ error: '登录格式有误' }, 415);
       return feishuLogin.web(request, endpoint, secure);
     }
-    const appId = await feishuLogin?.teamAppId?.();
-    const session = accounts.teamSession(request.headers.get('cookie'), appId, companyIdentity?.()?.tenantKey);
+    if (endpoint === 'sandbox-login' && sandboxLogin) {
+      if (request.method === 'GET') return json({ people: accounts.sandboxPeople() });
+      if (request.method === 'POST') {
+        let body = {};
+        try { body = await request.json(); } catch { body = {}; }
+        return accounts.sandboxLogin(body?.personId, secure) || json({ error: '这位人员还没有飞书身份，换一位试试' }, 404);
+      }
+    }
+    const scope = sandboxLogin ? accounts.sandboxScope(request.headers.get('cookie')) : null;
+    const appId = scope?.appId ?? await feishuLogin?.teamAppId?.();
+    const session = accounts.teamSession(request.headers.get('cookie'), appId, scope?.tenantKey ?? companyIdentity?.()?.tenantKey);
     if (endpoint === 'logout' && request.method === 'POST') return accounts.logout(session, secure);
     if (!session) return json({ error: '请用公司的飞书账号扫码登录',
       ...(r4 && isR4Endpoint(endpoint) && { code: 'LOGIN_REQUIRED' }) }, 401);
@@ -222,6 +266,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       return json({ ...r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role), person: { ...person, role: manager ? 'owner' : session.role, feishuBound: true, capabilities },
         ...(session.role === 'admin' ? { peopleAdmin: true } : {}),
         leads: leadsFor(actor), firstResponseToday: firstResponseToday?.(actor),
+        pendingClaims: localWeCom?.pendingClaimCount?.(session.identity?.tenantKey, actor) ?? 0,
         transcriptionAvailable, customerMaster: { configured: typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured } });
     }
     if (endpoint === 'daily') return daily(request, actor);

@@ -623,6 +623,15 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     return reply({ ok: true, customerId: target?.id ?? null });
   }
 
+  // 页内「待认领」标签上的数字：销售只算自己的，老板算全部。
+  function pendingClaimCount(tenant, owner) {
+    if (!tenant || !owner) return 0;
+    const manager = owner === 'manager';
+    return readExisting(db => hasTable(db, 'employee_chat_claims')
+      ? db.prepare("SELECT count(*) n FROM employee_chat_claims c WHERE c.tenant IN (?, '') AND c.status = 'pending'" +
+        (manager ? '' : ' AND c.owner = ?')).get(...(manager ? [tenant] : [tenant, owner])).n : 0, 0);
+  }
+
   async function claims(request, actor, leadsFor) {
     if (!actor.tenant || !actor.owner) return reply({ error: '请使用公司的销售账号' }, 403);
     const manager = actor.owner === 'manager';
@@ -673,6 +682,6 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     } finally { db.close(); }
   }
 
-  return { summary, firstResponseEvidence, receive, onboard, claims, claimEvents, importedLeads, saveImportedLeads,
+  return { summary, firstResponseEvidence, receive, onboard, claims, pendingClaimCount, claimEvents, importedLeads, saveImportedLeads,
     queueDossier, dossierJobs, dossierJob, finishDossier, commitCustomerAnalysis };
 }
