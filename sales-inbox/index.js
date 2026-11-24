@@ -573,6 +573,7 @@ export function apply(ctx) {
     refreshLead: id => load().find(lead => lead.id === id),
     commitFiles: localWeCom.commitCustomerAnalysis, dateFor: businessDate, fieldVersion,
     hasModel, model: profileModel, generate: generateCustomerAnalysis, autoGrade: autoGradeEnabled,
+    autoAdopt: () => readSyncConfig().daily?.autoAdopt !== false,
   });
   const daily = createSalesDaily({
     loadLeads: load, saveLeads: save, peopleFor, includeLead: includeDailyLead,

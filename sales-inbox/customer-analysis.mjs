@@ -11,6 +11,7 @@ import { communicationInstructions, communicationSourcesByDate, communicationSta
 import { appointmentInstructions, appointmentSources, appointmentStatus, normalizeAppointment } from './appointment-review.mjs';
 import { diagnosisInstructions, diagnosisStatus, normalizeDiagnosis } from './diagnosis-review.mjs';
 import { normalizeProfile } from './profile.mjs';
+import { projectSystemBusinessFact } from './business-facts.mjs';
 
 const reviewFiles = {
   communication: 'communication-reviews.json',
@@ -153,7 +154,7 @@ function createAnalysisLedger(folder, dateFor, now) {
 }
 
 export function createCustomerAnalysis({ folder, readMessages, readContext, refreshLead, commitFiles, dateFor,
-  generate, model, hasModel = () => true, fieldVersion, autoGrade = false, now = Date.now, applyBusinessFacts }) {
+  generate, model, hasModel = () => true, fieldVersion, autoGrade = false, now = Date.now, autoAdopt = () => true }) {
   const running = new Map();
   const ledger = createAnalysisLedger(folder, dateFor, now);
   const read = (file, fallback = {}) => readIdentityJson(join(folder, file), fallback);
@@ -225,8 +226,9 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
           : normalizeDiagnosis(raw, records, date, true);
         const suggestion = { ...normalized, version, at, model: meta.model, unified: true,
           confidence: kind === 'communication' && !normalized.evidence.length ? 'low' : raw.confidence };
-        stored[key] = { ...stored[key], suggestion,
-          ...applyBusinessFacts?.({ kind, lead, date, entry: stored[key], suggestion, at }) };
+        const entry = stored[key];
+        stored[key] = { ...entry, suggestion, ...(autoAdopt() ?
+          projectSystemBusinessFact({ kind, lead, date, entry, suggestion, at }) : {}) };
       }
       changes.set(file, stored);
     }

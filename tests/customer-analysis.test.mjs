@@ -95,7 +95,7 @@ function fixture(t, options = {}) {
       const result = responseFor(input);
       await options.adjust?.(result, input);
       return { result, model: 'fixture-actual', usage: { total_tokens: 100 } };
-    }, applyBusinessFacts: options.applyBusinessFacts });
+    }, autoAdopt: () => options.autoAdopt !== false });
   const dossiers = createCustomerDossiers({ file: file('customer-dossiers'), readMessages, hasModel });
   const opts = { readMessages, dateFor: businessDate, unifiedAnalysis: () => analysis };
   const grade = createGradeSuggestions({ ...opts, file: file('sales-grade-suggestions') });
@@ -289,4 +289,107 @@ test('the injected model transport performs one request and returns usage even o
     { result: { valid: true }, model: 'fixture-actual', usage: { total_tokens: 99 } });
   await assert.rejects(generateCustomerAnalysis(input, opts), { usage: { total_tokens: 99 } });
   assert.equal(requests, 2);
+});
+
+test('high verified decisions create system facts while changed proof revises system records and flags human records', async t => {
+  const env = fixture(t);
+  await env.ingest();
+  await env.analysis.analyze(lead);
+  const preview = async () => (await env.dailyView()).json();
+  const first = await preview();
+  for (const item of [first.reviews[0], first.appointments[0], first.diagnoses[0]]) {
+    assert.equal(item.sourceLabel, '系统判定');
+    assert.equal(item.confirmation.source, '系统判定');
+    assert.equal(item.confirmation.by, 'system');
+    assert.equal(item.confirmation.businessOwner, owner.id);
+    assert.ok(item.confirmation.evidence.length);
+  }
+  assert.deepEqual([first.rows[0].communicationConfirmed, first.rows[0].appointmentConfirmed, first.rows[0].diagnosisConfirmed], [1, 1, 1]);
+  const approved = await env.daily('communication-confirm', { decision: 'effective', version: first.reviews[0].version });
+  assert.equal(approved.status, 200);
+  await env.ingest([{ ...messages[1], text: messages[1].text + ' 预算三万。' },
+    { ...messages[3], text: '诊断已完成，发现报价流程的问题是审批耗时和人员不足。' }]);
+  const stale = await preview();
+  assert.ok(stale.reviews[0].needsReview);
+  await env.analysis.analyze(lead);
+  const revised = await preview();
+  assert.equal(revised.diagnoses[0].confirmation.revision, 2);
+  assert.equal(revised.diagnoses[0].confirmation.eventId, first.diagnoses[0].confirmation.eventId);
+  assert.match(revised.diagnoses[0].confirmation.evidence[0].text, /人员不足/);
+  assert.equal(revised.reviews[0].confirmation.by, owner.id);
+  assert.equal(revised.reviews[0].sourceLabel, '人工确认');
+  assert.ok(revised.reviews[0].needsReview);
+  assert.equal(revised.reviews[0].confirmation.revision, 2);
+  assert.equal(revised.reviews[0].factHistory[0].by, 'system');
+  assert.equal(env.submissions.length, 2);
+});
+
+test('an owner can overturn and revoke system decisions and analysis cannot restore the revoked fact', async t => {
+  const env = fixture(t);
+  await env.ingest();
+  await env.analysis.analyze(lead);
+  const preview = async () => (await env.dailyView()).json();
+  const first = (await preview()).appointments[0].confirmation;
+  const edit = await env.daily('appointment-confirm', { manual: true, decision: 'none', occurredAt: time('09:02'),
+    reason: '原预约未最终达成', eventId: first.eventId });
+  assert.equal(edit.status, 200, await edit.text());
+  assert.equal((await preview()).rows[0].appointmentConfirmed, 0);
+  const remove = await env.daily('appointment-confirm', { operation: 'revoke', eventId: first.eventId, reason: '移除该记录' });
+  assert.equal(remove.status, 200);
+  await env.ingest([chat('new', '补充材料', '09:20')]);
+  await env.analysis.analyze(lead);
+  const item = (await preview()).appointments[0];
+  assert.equal(item.confirmation, null);
+  assert.equal(item.needsConfirmation, false);
+  assert.deepEqual(item.factHistory.map(row => [row.revision, row.by, row.confirmed]),
+    [[1, 'system', true], [2, owner.id, true], [3, owner.id, false]]);
+  assert.equal(env.submissions.length, 2);
+});
+
+test('uncertain and invalid decisions remain pending and disabling auto-adoption returns to manual confirmation', async t => {
+  const off = fixture(t, { autoAdopt: false });
+  await off.ingest();
+  await off.analysis.analyze(lead);
+  const pending = await (await off.dailyView()).json();
+  assert.ok([pending.reviews[0], pending.appointments[0], pending.diagnoses[0]]
+    .every(item => item.sourceLabel === '待确认' && item.needsConfirmation && !item.confirmation));
+  assert.equal((await off.daily('diagnosis-confirm', { version: pending.diagnoses[0].version })).status, 200);
+  assert.equal((await (await off.dailyView()).json()).diagnoses[0].sourceLabel, '人工确认');
+  assert.equal(off.submissions.length, 1);
+
+  const mixed = fixture(t, { adjust(result) {
+    const day = result.days[0];
+    day.communication.status = 'none';
+    day.appointment.acceptedAt = '2020-01-01T09:00:00+08:00';
+    day.diagnosis.confidence = 'medium';
+  } });
+  await mixed.ingest();
+  await mixed.analysis.analyze(lead);
+  const result = await (await mixed.dailyView()).json();
+  assert.equal(result.reviews[0].confirmation.decision, 'none');
+  assert.equal(result.rows[0].communicationConfirmed, 0);
+  assert.equal(result.appointments[0].suggestion.status, 'pending');
+  assert.ok(result.appointments[0].needsConfirmation);
+  assert.ok(result.diagnoses[0].needsConfirmation);
+  assert.equal(mixed.submissions.length, 1);
+});
+
+test('a system result that loses its supporting evidence becomes pending with an audited revision', async t => {
+  let uncertain = false;
+  const env = fixture(t, { adjust(result) {
+    if (uncertain) result.days[0].diagnosis.completedOn = '2026-11-22';
+  } });
+  await env.ingest();
+  await env.analysis.analyze(lead);
+  uncertain = true;
+  await env.ingest([{ ...messages[3], text: '昨天诊断已完成，发现报价流程的问题是审批耗时。' }]);
+  await env.analysis.analyze(lead);
+  const { diagnoses, rows } = await (await env.dailyView()).json();
+  assert.equal(rows[0].diagnosisConfirmed, 0);
+  assert.equal(diagnoses[0].confirmation, null);
+  assert.equal(diagnoses[0].suggestion.status, 'unclear');
+  assert.equal(diagnoses[0].needsConfirmation, true);
+  assert.deepEqual(diagnoses[0].factHistory.map(row => [row.by, row.revision, row.confirmed]),
+    [['system', 1, true], ['system', 2, false]]);
+  assert.equal(env.submissions.length, 2);
 });

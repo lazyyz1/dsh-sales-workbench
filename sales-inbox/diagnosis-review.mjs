@@ -30,11 +30,12 @@ export function diagnosisStatus(lead, date, sources, saved) {
   sources ||= [];
   const entry = saved?.[keyFor(lead, date)];
   const facts = readBusinessFact(entry, lead, date, 'diagnosis', sources);
-  if (!sources.some(item => diagnosisCue.test(item.text)) && !facts.confirmation && !facts.legacyIncomplete && !facts.factHistory.length &&
+  const candidate = sources.some(item => diagnosisCue.test(item.text));
+  if (!candidate && !facts.confirmation && !facts.legacyIncomplete && !facts.factHistory.length &&
       !entry?.suggestion?.unified) return null;
   const version = createHash('sha256').update('diagnosis-v1').update(JSON.stringify([lead.owner?.id, sources])).digest('hex');
   const suggestion = entry?.suggestion?.version === version ? entry.suggestion : null;
-  return { version, sourceCount: sources.length, suggestion, ...facts };
+  return { version, candidate, sourceCount: candidate ? sources.length : 0, suggestion, ...facts };
 }
 
 export function normalizeDiagnosis(result, messages, date, allowEmpty = false) {
@@ -110,6 +111,19 @@ export function createDiagnosisReviews({ file, generate, dateFor, readMessages, 
         ErrorType: DiagnosisReviewError,
       });
       if (body.operation === 'revoke') return persist();
+      if (body.decision === 'none') {
+        if (body.manual) {
+          const reason = text(body.reason, 200);
+          if (!reason) throw new DiagnosisReviewError(400, '请填写诊断核对依据');
+          return persist({ decision: 'none', reason, occurredAt: manualTime(body.occurredAt, date, dateFor, DiagnosisReviewError) });
+        }
+        const sources = communicationSourcesByDate(lead, dateFor, readMessages).get(date);
+        const state = diagnosisStatus(lead, date, sources, load());
+        if (!state?.suggestion || state.version !== body.version) {
+          throw new DiagnosisReviewError(409, '请先按当前记录重新核对诊断');
+        }
+        return persist({ decision: 'none', reason: text(body.reason, 200) || state.suggestion.reason }, state.suggestion.evidence);
+      }
       if (body.manual) {
         const reason = text(body.reason, 200);
         if (!reason) throw new DiagnosisReviewError(400, '请填写实际诊断的结果或依据');

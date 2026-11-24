@@ -5,9 +5,9 @@ import { diagnosisStatus } from './diagnosis-review.mjs';
 const metrics = [
   { id: 'newLeads', label: '新增线索', status: '缺来源', detail: '需要独立的线索进入时间。目前的企微进入时间对应加微，无法还原加微前的线索。' },
   { id: 'wechatAdded', label: '成功加微', status: '可统计', detail: '使用企微外部联系人的实际添加时间。同一天同一负责人下，每张客户卡计一次。' },
-  { id: 'conversation', label: '有效沟通', status: '人工确认', detail: '按沟通实际发生日期归属到客户负责人。AI 核对当天记录，负责人确认为有效后计入。' },
-  { id: 'booking', label: '预约', status: '人工确认', detail: '客户同意具体日期和时间后，由负责人确认。计入客户同意那天；实际完成诊断另计。' },
-  { id: 'diagnosis', label: '实际完成诊断', status: '人工确认', detail: '根据实际完成日的诊断记录和诊断结果核对，经负责人确认后计入。补录日期和预约日期分别记录。' },
+  { id: 'conversation', label: '有效沟通', status: '证据核对', detail: '按实际业务日归属客户负责人，系统判定或人工确认有效后计入。' },
+  { id: 'booking', label: '预约', status: '证据核对', detail: '有证据表明客户同意具体时间后，计入客户同意当天。' },
+  { id: 'diagnosis', label: '实际完成诊断', status: '证据核对', detail: '核实诊断确实完成且有具体发现后，计入实际完成日。' },
   { id: 'sale', label: '成交', status: '缺来源', detail: '需要已确认的成交记录及成交时间，例如已核实的订单或付款记录。' },
 ];
 
@@ -51,30 +51,45 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
     const credited = confirmation => confirmation?.businessOwner || confirmation?.by
       ? entries.get(confirmation.businessOwner || confirmation.by) : entry;
     const communicationEntry = credited(status.confirmation);
-    if (!status.confirmation && (sources.length || status.legacyIncomplete)) entry.communicationPending += 1;
-    else if (communicationEntry && status.confirmation?.decision === 'effective') communicationEntry.communicationConfirmed += 1;
+    const communicationPending = !status.confirmation && !status.revokedByOwner && !status.legacyIncomplete && Boolean(sources.length);
+    if (communicationPending) entry.communicationPending += 1;
+    if (communicationEntry && status.confirmation?.decision === 'effective') communicationEntry.communicationConfirmed += 1;
     if (communicationEntry && (status.stale || status.legacyIncomplete)) communicationEntry.reviewNeeded += 1;
     if (reviewRecords && (sources.length || status.factHistory.length || status.legacyIncomplete)) reviews.push({
       id: lead.id, name: lead.name, owner: lead.owner, sourceCount: sources.length, ...status,
+      needsConfirmation: communicationPending || status.stale || status.legacyIncomplete,
     });
     if (appointmentRecords) {
       const appointment = appointmentStatus(lead, date, evidence, appointmentRecords);
       if (appointment) {
         const target = credited(appointment.confirmation);
-        if (appointment.confirmation) { if (target) target.appointmentConfirmed += 1; }
-        else if (appointment.legacyIncomplete || (appointment.sourceCount && appointment.suggestion?.status !== 'none')) entry.appointmentPending += 1;
+        const draft = appointment.suggestion;
+        const pending = !appointment.confirmation && !appointment.revokedByOwner && !appointment.legacyIncomplete &&
+          Boolean(appointment.sourceCount && (draft?.status !== 'none' || (draft.unified && draft.confidence !== 'high')));
+        if (target && appointment.confirmation && appointment.confirmation.decision !== 'none') target.appointmentConfirmed += 1;
+        if (pending) entry.appointmentPending += 1;
         if (target && (appointment.stale || appointment.legacyIncomplete)) target.reviewNeeded += 1;
-        appointments.push({ id: lead.id, name: lead.name, owner: lead.owner, ...appointment });
+        if (appointment.sourceCount || appointment.factHistory.length || appointment.legacyIncomplete) {
+          appointments.push({ id: lead.id, name: lead.name, owner: lead.owner, ...appointment,
+            needsConfirmation: pending || appointment.stale || appointment.legacyIncomplete });
+        }
       }
     }
     if (diagnosisRecords) {
       const diagnosis = diagnosisStatus(lead, date, sources, diagnosisRecords);
       if (diagnosis) {
         const target = credited(diagnosis.confirmation);
-        if (diagnosis.confirmation) { if (target) target.diagnosisConfirmed += 1; }
-        else if (diagnosis.legacyIncomplete || (diagnosis.sourceCount && !['scheduled', 'none'].includes(diagnosis.suggestion?.status))) entry.diagnosisPending += 1;
+        const draft = diagnosis.suggestion;
+        const pending = !diagnosis.confirmation && !diagnosis.revokedByOwner && !diagnosis.legacyIncomplete &&
+          Boolean(diagnosis.sourceCount && (!['scheduled', 'none'].includes(draft?.status) ||
+            (draft.unified && draft.confidence !== 'high')));
+        if (target && diagnosis.confirmation && diagnosis.confirmation.decision !== 'none') target.diagnosisConfirmed += 1;
+        if (pending) entry.diagnosisPending += 1;
         if (target && (diagnosis.stale || diagnosis.legacyIncomplete)) target.reviewNeeded += 1;
-        diagnoses.push({ id: lead.id, name: lead.name, owner: lead.owner, ...diagnosis });
+        if (diagnosis.candidate || diagnosis.factHistory.length || diagnosis.legacyIncomplete) {
+          diagnoses.push({ id: lead.id, name: lead.name, owner: lead.owner, ...diagnosis,
+            needsConfirmation: pending || diagnosis.stale || diagnosis.legacyIncomplete });
+        }
       }
     }
   }

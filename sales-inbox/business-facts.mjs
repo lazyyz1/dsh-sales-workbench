@@ -29,8 +29,44 @@ export function readBusinessFact(entry, lead, date, kind, sources) {
   const reason = changes.length ? '原引用的消息或人工记录已修订、撤销或不再关联。'
     : fact?.legacy && !(fact.evidence || []).length ? '旧确认仍保留，原核对依据暂无法定位。' : '';
   const confirmation = fact?.confirmed ? fact : null;
-  return { confirmation, stale: Boolean(confirmation && reason), needsReview: confirmation ? reason : '',
+  const revokedByOwner = fact?.confirmed === false && fact.by !== 'system';
+  const sourceLabel = confirmation?.source === '系统判定' ? '系统判定' : confirmation || revokedByOwner ? '人工确认' : '待确认';
+  return { confirmation, sourceLabel, revokedByOwner, stale: Boolean(confirmation && reason), needsReview: confirmation ? reason : '',
     legacyIncomplete: Boolean(entry?.confirmation && !fact), factHistory: history.length ? history : fact ? [fact] : [] };
+}
+
+function contentHash(next, version = null) {
+  const fields = [next.confirmed, next.reason, next.decision, next.scheduledAt, next.acceptedAt, next.completedOn,
+    next.occurredAt, next.revokeReason, next.evidence?.map(item => [item.evidenceId, item.evidenceVersion])];
+  if (version) fields.push(version);
+  return hash(fields);
+}
+
+export function projectSystemBusinessFact({ kind, lead, date, entry, suggestion, at }) {
+  if (!lead.owner?.id || entry?.confirmation) return {};
+  const events = entry?.businessEvents || [];
+  const previous = events.at(-1);
+  if (previous && previous.by !== 'system') return {};
+  const { status, confidence, reason, evidence, version, scheduledAt, acceptedAt, completedOn } = suggestion;
+  let values;
+  if (confidence === 'high' && evidence.length) {
+    if (kind === 'communication' && ['effective', 'none'].includes(status)) {
+      values = { decision: status, occurredAt: evidence.at(-1).at };
+    } else if (kind === 'appointment' && status === 'ready' && validBusinessTime(acceptedAt) && validBusinessTime(scheduledAt)) {
+      values = { acceptedAt, scheduledAt, occurredAt: acceptedAt };
+    } else if (kind === 'diagnosis' && status === 'completed' && completedOn === date) {
+      values = { completedOn, occurredAt: evidence[0].at };
+    }
+  }
+  if (!values && !previous?.confirmed) return {};
+  const next = values ? { ...values, reason, evidence, confirmed: true } :
+    { ...previous, confirmed: false, revokeReason: reason, evidence };
+  const content = contentHash(next, version);
+  if (previous?.content === content) return {};
+  return { businessEvents: [...events, { ...next, content, source: '系统判定', by: 'system', byName: '系统',
+    eventId: previous?.eventId || randomUUID(), revision: (previous?.revision || 0) + 1,
+    customerId: lead.id, kind, businessDate: date, at, businessOwner: previous?.businessOwner || lead.owner.id,
+  }] };
 }
 
 export function saveBusinessFact({ file, key, load, store, kind, lead, date, actor, body, values, evidence, ErrorType }) {
@@ -46,10 +82,10 @@ export function saveBusinessFact({ file, key, load, store, kind, lead, date, act
   if (body.operation === 'revoke' && !previous?.confirmed) return;
   if (body.eventId && body.eventId !== previous?.eventId) throw new ErrorType(409, '记录已更新，请刷新后重试');
   const cancelled = body.operation === 'revoke';
-  const next = cancelled ? { ...previous, confirmed: false, revokeReason: String(body.reason || '').trim().slice(0, 200) }
+  const next = cancelled ? { ...previous, confirmed: false, source: '人工记录',
+    revokeReason: String(body.reason || '').trim().slice(0, 200) }
     : { ...values, confirmed: true, evidence, source: body.manual ? '人工记录' : '聊天核对' };
-  const content = hash([next.confirmed, next.reason, next.decision, next.scheduledAt, next.acceptedAt, next.completedOn,
-    next.occurredAt, next.revokeReason, next.evidence?.map(item => [item.evidenceId, item.evidenceVersion])]);
+  const content = contentHash(next);
   if (previous?.content === content) return;
   events.push({
     ...next, content, eventId: previous?.eventId || randomUUID(), revision: (previous?.revision || 0) + 1,

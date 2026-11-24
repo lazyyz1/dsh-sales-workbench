@@ -137,6 +137,19 @@ export function createAppointmentReviews({ file, generate, dateFor, readMessages
         ErrorType: AppointmentReviewError,
       });
       if (body.operation === 'revoke') return persist();
+      if (body.decision === 'none') {
+        if (body.manual) {
+          const reason = trim(body.reason, 200);
+          if (!reason) throw new AppointmentReviewError(400, '请填写预约核对依据');
+          return persist({ decision: 'none', reason, occurredAt: manualTime(body.occurredAt, date, dateFor, AppointmentReviewError) });
+        }
+        const days = communicationSourcesByDate(lead, dateFor, readMessages);
+        const state = appointmentStatus(lead, date, days, load());
+        if (!state?.suggestion || state.version !== body.version) {
+          throw new AppointmentReviewError(409, '请先按当前记录重新核对预约');
+        }
+        return persist({ decision: 'none', reason: trim(body.reason, 200) || state.suggestion.reason }, state.suggestion.evidence);
+      }
       if (body.manual) {
         const reason = trim(body.reason, 200);
         const scheduledAt = trim(body.scheduledAt, 18);
