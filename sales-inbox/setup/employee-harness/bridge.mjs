@@ -285,7 +285,7 @@ async function syncCustomerChat(ca, headers, origin, archiveHome, account, leadI
   const chat = readLocalCustomerChat({ archiveHome, name: lead.name.trim(), salesName: account.person.name?.trim() });
   if (chat.status === 'not-collected') throw requestError(409, '请先点「采集本机企微」。');
   if (chat.status === 'ambiguous') throw requestError(409, '本机有多个同名单聊，请先区分客户备注。');
-  if (chat.status !== 'matched' || !chat.messages.length) throw requestError(404, '本机找不到这位客户的单聊文字，请核对客户备注。');
+  if (chat.status !== 'matched' || !chat.messages.length) throw requestError(404, '本机找不到这位客户的单聊消息，请核对客户备注。');
   if (chat.messages.some(message => message.text.length > 8000)) throw requestError(413, '本机有超长消息，暂时无法同步。');
   const url = new URL('/sales/team-api/local-wecom', origin);
   const pack = messages => Buffer.from(JSON.stringify({ leadId, source: chat.source, messages }));

@@ -1275,7 +1275,9 @@ const bundle = {
         if (!busy) return;
         let active = true;
         const timer = window.setInterval(() => {
-          request().then(result => { if (active) setState(result); }).catch(() => {});
+          request().then(result => {
+            if (active) { setState(result); setError(''); }
+          }).catch(caught => { if (active) setError(caught.message); });
         }, 1200);
         return () => { active = false; window.clearInterval(timer); };
       }, [busy]);
@@ -1343,7 +1345,7 @@ const bundle = {
       if (step === 1) {
         title = '确认工作账号';
         detail = candidate?.needsIdentity ? '根据电脑企微的个人资料补齐姓名和公司，再确认同步。'
-          : '确认这是你的工作账号后，客户资料和单聊文字会同步到公司工作台。';
+          : '确认这是你的工作账号后，客户资料和单聊消息会同步到公司工作台。';
         primary = ['确认并开始同步', () => void run('confirm', { source: key, ...identityForm }),
           !key || (candidate?.needsIdentity && !profileComplete(candidate))];
       } else if (step === 2) {

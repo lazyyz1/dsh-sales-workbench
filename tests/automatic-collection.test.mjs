@@ -260,6 +260,21 @@ test('shares the manual lock in both directions and reports automatic collection
   assert.match(readFileSync(new URL('../sales-inbox/client.js', import.meta.url), 'utf8'), /automatic \? '自动采集中'/);
 });
 
+test('does not disturb a timed-out manual collection awaiting verification', async t => {
+  const env = await setup(t);
+  const path = join(env.archive.archiveHome, 'onboarding-state.json');
+  const onboarding = JSON.parse(readFileSync(path, 'utf8'));
+  const user = onboarding.users[actor.owner];
+  user.collectorPending = { accountId: fixtureSource };
+  writeFileSync(path, JSON.stringify(onboarding));
+  assert.equal((await env.create().tick()).reason, 'manual-busy');
+  assert.equal(env.collectCount(), 0);
+  user.collectorPending.cancelled = true;
+  writeFileSync(path, JSON.stringify(onboarding));
+  assert.equal((await env.create().tick()).outcome, 'success');
+  assert.equal(env.collectCount(), 1);
+});
+
 test('stores authenticated per-employee status and exposes scoped freshness only to the manager', async t => {
   const env = await setup(t);
   const accounts = { teamSession(cookie) {

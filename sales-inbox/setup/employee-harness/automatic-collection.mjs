@@ -125,6 +125,10 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     }
     const onboarding = readOnboardingState(onboardingFile);
     if (!activeSource || !onboarding?.installation) return skipped('source-unconfirmed');
+    const user = onboarding.users[account.person.id];
+    if (user?.job?.incomplete || Object.values(onboarding.users).some(row => row.collectorPending && !row.collectorPending.cancelled)) {
+      return skipped('manual-busy');
+    }
     const ready = await checkClient();
     if (!ready.running) return skipped('wecom-closed');
     if (!ready.loggedIn) return skipped('wecom-login');
@@ -148,7 +152,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
       !completed.some(row => row.source === choice.id && row.id === checkpoint.batch?.id && row.at === checkpoint.batch.at)));
     const externalIds = new Set((account.leads || []).map(lead => lead.wecom?.externalId).filter(Boolean));
     const source = readDelta(archiveFile, choice.id, onboarding.installation, externalIds, checkpoint, recovery, now());
-    const accepted = new Set(onboarding.users[account.person.id]?.accepted?.[activeSource] || []);
+    const accepted = new Set(user?.accepted?.[activeSource] || []);
     let uploadFailed = false;
     for (const chat of source.conversations) {
       if (!session.isCurrent()) return skipped('team-session');
