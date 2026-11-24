@@ -88,13 +88,25 @@ node sales-inbox/wecom-sync.mjs --import-existing
 
 老板可在「接入检查」查看每位员工最近成功时间、最近失败原因、本轮上传条数和待认领数。工作时段超过两小时未成功会上报 `collection-stale` 通知台账，每人每业务日最多一条。员工未上报自己的时段时使用 `notify.collectionWorkHours`，默认 08:30–21:30。实际发送使用现有企微通知配置及已核验的员工企微身份。
 
-飞书表格和知识库通过以下环境变量配置。
+### 飞书表格和知识库
+
+在工作台主机设置以下环境变量。
 
 - `DSH_SALES_FEISHU_BASE_TOKEN`、`DSH_SALES_FEISHU_BASE_URL`、`DSH_SALES_FEISHU_LEADS_TABLE`
 - `DSH_SALES_FEISHU_DAILY_TABLE`、`DSH_SALES_FEISHU_FOCUS_TABLE`、`DSH_SALES_FEISHU_MASTER_TABLE`
 - `DSH_SALES_FEISHU_WECOM_REPORT_TABLE`
 - `DSH_SALES_FEISHU_WIKI_URL`、`DSH_SALES_FEISHU_WIKI_SPACE`、`DSH_SALES_FEISHU_PRODUCT_NODE`、`DSH_SALES_FEISHU_PRINCIPLES_NODE`
 - `DSH_SALES_TEAM_ORIGIN` 是同事版的内网 HTTPS 团队地址。
+
+同时设置 `DSH_SALES_FEISHU_APP_ID` 和 `DSH_SALES_FEISHU_APP_SECRET` 可启用自建应用直连，凭据只放在服务端。缺少任一凭据时使用原命令行通道。设置 `DSH_SALES_FEISHU_MODE=cli` 可明确使用原通道，适用于需要用原登录身份继续上传的环境。应用模式的多维表格和知识库请求使用租户令牌，与员工扫码登录所用的 Harness 插件分别配置。
+
+| 开放平台权限 | 用途 |
+| --- | --- |
+| `bitable:app`（查看、评论、编辑和管理多维表格） | 列出字段、查询记录、新建与更新记录。也可在开放平台按这四种操作分别授予可用的细分权限。 |
+| `wiki:wiki:readonly`（查看知识库） | 列出配置空间的节点、从知识库链接解析新版文档。 |
+| `docx:document:readonly`（查看新版文档） | 获取文档版本、纯文本和带引用锚点的正文。 |
+
+发布应用并完成企业审批。将应用加为目标多维表格的协作者，并授予当前数据表和字段的读写权限。启用高级权限时，核对应用实际可见的行及字段，验证已知同步键能查回原行。将应用加入知识库并授予产品与销售原则节点的阅读权限，节点应指向 `docx`。老板可在「接入检查」查看运行模式、最近一次应用令牌获取结果和资源权限提示。接入检查只读，写入权限需在获授权的验收表验证。 [多维表格权限与可见性](https://open.feishu.cn/document/docs/bitable-v1/faq?lang=zh-CN) · [知识库权限](https://open.feishu.cn/document/server-docs/docs/wiki-v2/wiki-overview)
 
 ### 客户分析和日报自动化
 
@@ -117,9 +129,11 @@ node sales-inbox/wecom-sync.mjs --import-existing
 - `reviewAt` 起给当天有业务的销售发日报提醒，每人每个业务日一条。使用同一套 `notify` 配置和已核验的企微收件人。演练模式可在「接入检查」查看通知台账。
 - `autoUpload` 开启且已配置飞书日报表后，从 `autoUploadAt` 起尝试上传前一日有业务、待确认为 0 且无上传回执的日报。仍有待确认的人员会出现在老板的逾期汇总。失败或回执待核时沿用版本化上传的原行校验。
 
-### 旧版本数据升级
+### 工作台存储与旧版本升级
 
-已有本机客户的部署先暂停工作台和同步器，对 `DSH_SALES_LAB_DATA` 对应的目录预览并核对身份迁移。查看 `customers[].match` 中的匹配结论、候选和理由。按已有验证映射或有足够佐证的匹配合并，仅同名的客户进入待认领。
+服务端客户、账号和会话、聊天与认领、档案、核对、AI 业务结果及飞书上传回执存入 `DSH_SALES_LAB_DATA/workbench.sqlite`。库启用 WAL、外键和 5 秒锁等待。每个客户独立更新，旧版本冲突返回 409。员工本机采集状态、主机网关和连接配置、企微同步器检查点、通知台账与模型调用台账沿用各自的存储位置。
+
+升级时先暂停旧工作台和同步器，保留旧部署的完整数据快照。尚有旧版 `local-wecom-*` 客户时，先在旧数据上执行身份迁移，核对 `customers[].match` 的匹配结论、候选和理由。按已有验证映射或有足够佐证的匹配合并，仅同名的客户进入待认领。
 
 ```powershell
 node scripts/migrate-customer-identity.mjs --data-dir .local/sales-data
@@ -128,8 +142,17 @@ node scripts/migrate-customer-identity.mjs --data-dir .local/sales-data --apply
 
 默认预览只输出计划。应用时在数据目录的 `.customer-identity-backups` 下生成带时间戳的原件和 SQLite 一致性快照，再合并数据。合并保留聊天、事件、档案及业务事实修订，远端飞书原行由管理员核对统一 ID 后继续同步。未确定归属的客户显示在「待认领会话」。重复应用可核对是否仍有待迁条目。
 
-主机首次运行新版时，会在启动业务服务和采集器前检查旧数据，对已确证的演练客户、模拟分析、案例、知识和归档消息先备份，再移出活跃数据。清理按已知记录及内容指纹识别；名称包含“测试”、相似姓名或来源不明，都不作为自动删除依据。未知来源保留待核，远端飞书表格里的记录不自动删除。
+身份数据已核对后，可用同一套迁移代码预览和切换存储。将示例目录换成部署环境的 `DSH_SALES_LAB_DATA`。
 
-旧版开发预览目录 `.local/preview-data` 不会自动迁入 `.local/sales-data`。发布主机插件时，需要同时包含 `real-data-cleanup.mjs` 和 `real-data-archive-cleanup.mjs`，用于处理升级前已保存在本机的演练数据。
+```powershell
+node scripts/migrate-json-to-sqlite.mjs --data-dir .local/sales-data --dry-run
+node scripts/migrate-json-to-sqlite.mjs --data-dir .local/sales-data --apply
+```
+
+默认预览列出文件、目标表或命名空间、行数和原始文件 SHA-256。首次启动同样会尝试完成迁移。迁移在 `workbench-backups/` 下保存带时间戳的原始 JSON 和清单，在一笔 SQLite 事务中导入并逐条核对。成功后原文件以 `.migrated` 后缀留存。原聊天库也保留，供核对迁移来源。重复执行已完成的迁移会报告 `completed`。
+
+若迁移失败，服务回滚导入与文件改名，用原数据只读启动，写请求返回 503。根据服务日志核对源文件或冲突，修正后用同一目录重试并重启工作台。意外退出时，迁移代码根据 `workbench.sqlite.migration` 和数据库完成标记恢复，请保留该恢复记录、备份和原件。迁移有备份的旧演练 JSON 时保留其历史内容，旧版工作台 JSON 清理工具仅用于旧数据。主机归档库仍沿用原来的精确指纹演练清理。
+
+旧版开发预览目录 `.local/preview-data` 单独维护。由旧部署维护的客户档案目标配置随原行保护映射一并迁入 `customer-dossier-target` 命名空间，部署时应先确认表、字段版本和映射。完整文件与去向见 [C1 验收记录](docs/long-task/c1-storage-feishu-progress.md)。
 
 仓库包含源码和依赖锁文件。业务数据、访问凭据、证书、安装包和运行目录留在部署环境。离线测试使用临时合成数据验证业务行为，不会向员工工作台写入客户或聊天。

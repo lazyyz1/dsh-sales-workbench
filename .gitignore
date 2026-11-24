@@ -11,6 +11,8 @@ logs/
 *.log
 *.pid
 *.sqlite*
+*.json.migrated
+workbench-backups/
 *.db
 *.db-shm
 *.db-wal
