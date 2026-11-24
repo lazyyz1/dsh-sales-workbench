@@ -8,7 +8,7 @@ import { bindParticipant, boundChatLeads, ensureClaimTables, hasTable, isPending
   tableColumns } from './customer-identity-db.mjs';
 import { flushIdentityFiles, mergeIdentityLeads, planIdentityFiles, readIdentityJson, rewriteIdentityReferences,
   stageIdentityFiles } from './customer-identity-data.mjs';
-import { isWeComCustomerId, validWeComId, weComCustomerId } from './wecom-leads.mjs';
+import { isLocalWeComCustomerId, isWeComCustomerId, validWeComId, weComCustomerId } from './wecom-leads.mjs';
 import { matchConversation } from './conversation-matcher.mjs';
 import { nonTextPlaceholder } from './setup/employee-harness/archive-messages.mjs';
 
@@ -118,7 +118,7 @@ export function openLocalWeComDatabase(filename) {
 export function createLocalWeComChats(folder, { trackDossier = false, corpId = () => '', leadBusy = () => false,
   now = Date.now, storage } = {}) {
   const unified = storage && !storage.readOnly ? storage : null;
-  const filename = unified?.filename || join(folder, 'employee-wecom-chats.sqlite');
+  const filename = storage?.sqlite ? storage.filename : unified?.filename || join(folder, 'employee-wecom-chats.sqlite');
   const readFile = (name, fallback) => storage ? storage.readFile(name, fallback) : readIdentityJson(join(folder, name), fallback);
   const open = () => {
     if (storage?.readOnly) throw storage.unavailable();
@@ -201,7 +201,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     const db = new DatabaseSync(filename, { readOnly: true });
     try {
       if (!hasTable(db, 'local_chat_messages')) return { count: 0, lastAt: '', messages: [] };
-      const canonical = isWeComCustomerId(lead.id);
+      const canonical = isWeComCustomerId(lead.id) || (storage && isLocalWeComCustomerId(lead.id));
       const target = canonical ? 'lead = ?' : 'lead = ? AND owner = ?';
       const params = canonical ? [lead.id] : [lead.id, owner];
       const { count, lastAt, firstOutgoingAt } = db.prepare(

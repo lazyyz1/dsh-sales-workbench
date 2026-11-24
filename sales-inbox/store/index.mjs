@@ -1,8 +1,10 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { entriesFor, files, isSingle, readLegacyJson, singletonKey } from './layout.mjs';
-import { migrateJsonToSqlite } from './migrate.mjs';
+import { hasCompletedMigration, migrateJsonToSqlite } from './migrate.mjs';
 import { connect, databaseName, immediate, insertCustomer, putDocument } from './schema.mjs';
+import { ensurePeopleSchema, peopleMigration } from '../people.mjs';
+import { rekeyPeopleRows } from '../people-references.mjs';
 
 const stores = new Map();
 const legacyNames = new Map(Object.entries(files).map(([file, namespace]) => [namespace, file]));
@@ -15,10 +17,42 @@ export class WorkbenchStorageError extends Error {
   }
 }
 
-function createWorkbench(folder, migrationError) {
+export const peopleUpgradeMessage = '数据升级未完成，请运行 scripts/migrate-people.mjs';
+const legacyReference = /(?:feishu-[a-f0-9]{32}|(?<!local-)wecom-[a-f0-9]{24})(?![a-f0-9])/;
+
+function needsPeopleMigration(folder, sqlite) {
+  if (existsSync(join(folder, 'people-migration.json')) || existsSync(join(folder, 'people-migration.lock'))) return true;
+  if (sqlite) {
+    const db = connect(join(folder, databaseName), true);
+    try {
+      if (db.prepare('SELECT 1 FROM workbench_migrations WHERE name = ?').get(peopleMigration)) return false;
+      if (db.prepare('SELECT owner_id, body FROM customers').all().some(row => legacyReference.test(row.body)) ||
+        db.prepare('SELECT namespace, key, body FROM documents').all().some(row =>
+          legacyReference.test(row.key) || legacyReference.test(row.body) || row.namespace === 'sales-team-owner')) return true;
+    } finally { db.close(); }
+  } else if (Object.keys(files).some(name => {
+    const file = join(folder, name);
+    return existsSync(file) && legacyReference.test(readFileSync(file, 'utf8'));
+  })) return true;
+  for (const name of [sqlite ? databaseName : 'employee-wecom-chats.sqlite', 'employee-collection.sqlite', 'wecom-notifications.sqlite']) {
+    const file = join(folder, name);
+    if (!existsSync(file)) continue;
+    const db = connect(file, true);
+    let found = false;
+    const visit = id => { found ||= legacyReference.test(id ?? ''); };
+    try {
+      rekeyPeopleRows(db, { has(id) { visit(id); return false; }, get(id) { visit(id); } });
+      if (found) return true;
+    } finally { db.close(); }
+  }
+  return false;
+}
+
+function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavailable = false } = {}) {
   const filename = join(folder, databaseName);
   let activeDb;
-  const unavailable = () => new WorkbenchStorageError(503, '工作台迁移失败，当前为只读模式。请核对服务端迁移日志。');
+  const unavailable = () => new WorkbenchStorageError(503, peopleUnavailable ? peopleUpgradeMessage :
+    '工作台迁移失败，当前为只读模式。请核对服务端迁移日志。');
   function runOn(db, work) {
     const previous = activeDb;
     activeDb = db;
@@ -45,7 +79,7 @@ function createWorkbench(folder, migrationError) {
     }
   }
   function listCustomers({ ownerId } = {}) {
-    if (migrationError) {
+    if (migrationError && !sqlite) {
       const single = legacyFile('lead.json', null);
       const leads = legacyFile('leads.json', single?.id ? [single] : []);
       return (Array.isArray(leads) ? leads : []).filter(lead => lead?.id &&
@@ -56,7 +90,7 @@ function createWorkbench(folder, migrationError) {
       : db.prepare('SELECT * FROM customers WHERE owner_id IS ? ORDER BY rowid').all(ownerId)).map(decode));
   }
   function getCustomer(id) {
-    return migrationError ? listCustomers().find(row => row.id === id)
+    return migrationError && !sqlite ? listCustomers().find(row => row.id === id)
       : read(db => decode(db.prepare('SELECT * FROM customers WHERE id = ?').get(id)));
   }
   function addCustomer(body) {
@@ -83,7 +117,7 @@ function createWorkbench(folder, migrationError) {
 
   function doc(namespace) {
     function entries() {
-      if (!migrationError) return read(db => db.prepare('SELECT key, body FROM documents WHERE namespace = ? ORDER BY rowid')
+      if (!migrationError || sqlite) return read(db => db.prepare('SELECT key, body FROM documents WHERE namespace = ? ORDER BY rowid')
         .all(namespace).map(row => [row.key, JSON.parse(row.body)]));
       const name = legacyNames.get(namespace);
       if (!name || name === 'leads.json') return [];
@@ -95,7 +129,7 @@ function createWorkbench(folder, migrationError) {
         return [];
       }
     }
-    const get = key => migrationError ? entries().find(([id]) => id === key)?.[1] : read(db => {
+    const get = key => migrationError && !sqlite ? entries().find(([id]) => id === key)?.[1] : read(db => {
       const row = db.prepare('SELECT body FROM documents WHERE namespace = ? AND key = ?').get(namespace, key);
       return row && JSON.parse(row.body);
     });
@@ -118,7 +152,7 @@ function createWorkbench(folder, migrationError) {
 
   function readFile(name, fallback) {
     if (!Object.hasOwn(files, name)) throw new Error('未知工作台业务文件：' + name);
-    if (migrationError) return legacyFile(name, fallback);
+    if (migrationError && !sqlite) return legacyFile(name, fallback);
     if (name === 'leads.json') return listCustomers().map(row => row.body);
     const namespace = files[name];
     const data = doc(namespace);
@@ -140,21 +174,33 @@ function createWorkbench(folder, migrationError) {
       for (const [key, value] of next) data.set(key, value);
     });
   }
-  return { filename, readOnly: Boolean(migrationError), migrationError, unavailable, runOn, transaction, doc,
+  return { filename, sqlite, peopleUnavailable, readOnly: Boolean(migrationError), migrationError, unavailable, runOn, read, transaction, doc,
     getCustomer, listCustomers, insertCustomer: addCustomer, updateCustomer, readFile, writeFile };
 }
 
-export function initializeWorkbench(folder, { log = console.error } = {}) {
+export function initializeWorkbench(folder, { log = console.error, requirePeople = false } = {}) {
   folder = resolve(folder);
   const previous = stores.get(folder);
-  if (previous && !previous.readOnly) return previous;
+  if (previous && !previous.readOnly && !requirePeople) return previous;
   let failure;
-  try { migrateJsonToSqlite(folder, { apply: true }); }
+  let sqlite = false;
+  let peopleUnavailable = false;
+  try {
+    sqlite = hasCompletedMigration(folder);
+    peopleUnavailable = requirePeople && needsPeopleMigration(folder, sqlite);
+    if (peopleUnavailable) failure = new Error(peopleUpgradeMessage);
+    else {
+      migrateJsonToSqlite(folder, { apply: true });
+      const db = connect(join(folder, databaseName));
+      try { ensurePeopleSchema(db); } finally { db.close(); }
+      sqlite = true;
+    }
+  }
   catch (error) {
     failure = error;
     log('[sales-inbox] SQLite 迁移失败，使用旧数据只读启动：' + error.message);
   }
-  const workbench = createWorkbench(folder, failure);
+  const workbench = createWorkbench(folder, failure, { sqlite, peopleUnavailable });
   stores.set(folder, workbench);
   return workbench;
 }

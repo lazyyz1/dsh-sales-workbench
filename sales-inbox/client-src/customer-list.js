@@ -250,6 +250,7 @@
             h('span', null, teamMode ?
               (role === 'manager' ? '老板 · ' : '') + data.person.name : '老板视角'),
             data?.salesAccountsReady && !showAccounts && button('销售账号', { onClick: () => { setShowKnowledge(false); setShowAccounts(true); } }),
+            data?.peopleAdmin && !showAccounts && button('人员', { onClick: () => setShowAccounts(true) }),
             data?.salesAccountsReady && !showKnowledge && button('飞书知识库', { onClick: () => { setShowAccounts(false); setShowKnowledge(true); } }),
             !isInbox && h('div', { className: 'sales-view-mode', 'aria-label': '客户工作区' },
               h('button', { type: 'button', 'aria-pressed': !showSetup && !showDaily && !workMode,
@@ -269,6 +270,8 @@
             teamMode && button(initialData?.desktopOnboarding ? '同步企微' : '接入检查',
               { 'aria-pressed': showSetup, onClick: () => { setFeedback(null); setShowSetup(true); } }),
             teamMode && button('退出', { disabled: busy, onClick: onLogout }))),
+        data?.upgradeMessage && h('p', { role: 'status', className: 'sales-feedback' }, data.upgradeMessage),
+        role === 'manager' && data?.localIdentityPending > 0 && caption('有 ' + data.localIdentityPending + ' 位本机导入客户尚未统一身份'),
         showSetup && initialData?.desktopOnboarding ? h(DesktopWeComOnboarding, { onClose: async () => {
           await chatSync();
           setShowSetup(false);
@@ -286,7 +289,9 @@
             setWorkMode(true);
           },
           onClose: () => { setFeedback(null); setShowSetup(false); setShowDaily(false); setWorkMode(false); } }) :
-        showAccounts ? h(SalesAccountsPanel, { onClose: () => setShowAccounts(false) }) :
+        showAccounts ? data?.peopleAdmin
+          ? h(PeoplePanel, { leads, onChanged: chatSync, onClose: () => setShowAccounts(false) })
+          : h(SalesAccountsPanel, { onClose: () => setShowAccounts(false) }) :
         showKnowledge ? h(SalesKnowledgePanel, { onClose: () => setShowKnowledge(false) }) :
         showDaily ? (canViewDaily ? h(DailyDashboard, {
           role,

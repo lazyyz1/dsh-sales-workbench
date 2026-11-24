@@ -7,6 +7,9 @@ const bundle = {
     const workspaceAssets = teamMode ? '/sales/team-static/' : '/api/sales/';
     function checkSession(response) {
       if (teamMode && response.status === 401) options.onSessionExpired();
+      if (teamMode && response.status === 409) void response.clone().json().then(data => {
+        if (data.code === 'WECOM_BINDING_REQUIRED') window.dispatchEvent(new Event('sales-binding-required'));
+      }, () => undefined);
     }
     const { createElement: h, Fragment, useEffect, useRef, useState } = require('react');
     const inbox = 'sales-inbox';
@@ -1170,7 +1173,8 @@ const bundle = {
       return h('aside', { className: 'sales-side', 'aria-label': '客户详情', id: 'sales-detail' },
         h('div', { className: 'sales-customer-header' },
           h('div', null,
-            h('div', { className: 'sales-customer-name' }, h('h2', null, lead.name), gradeLabel(displayGrade(lead)), status(queueLabel(lead))),
+            h('div', { className: 'sales-customer-name' }, h('h2', null, lead.name), gradeLabel(displayGrade(lead)),
+              status(queueLabel(lead)), lead.identityPending && status('待统一身份')),
             h('div', { className: 'sales-customer-meta' },
               caption([lead.owner?.name || '未分派', lead.source, lead.enteredAt && when(lead.enteredAt), lead.contact].filter(Boolean).join(' · ')))),
           canFollow && onMasterUpload && h('div', { className: 'sales-actions' },
@@ -1847,6 +1851,70 @@ const bundle = {
               : caption('正文预览暂不可读，可从目录打开飞书原文。'))));
     }
 
+    function PeoplePanel({ leads, onClose, onChanged }) {
+      const [people, setPeople] = useState([]);
+      const [working, setWorking] = useState(true);
+      const [message, setMessage] = useState('');
+      async function request(body) {
+        const response = await fetch(teamApi + 'people', body ? {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+        } : {});
+        checkSession(response);
+        const data = await response.json();
+        if (!response.ok) throw new Error(data.error);
+        setPeople(data.people);
+      }
+      useEffect(() => {
+        request().catch(error => setMessage(error.message)).finally(() => setWorking(false));
+      }, []);
+      async function save(body) {
+        setWorking(true);
+        setMessage('');
+        try {
+          await request(body);
+          if (body.action === 'transfer') await onChanged();
+          setMessage('已保存');
+        } catch (error) {
+          setMessage(error.message);
+        } finally {
+          setWorking(false);
+        }
+      }
+      const option = (value, title) => h('option', { key: value, value }, title);
+      const submit = (event, data) => {
+        event.preventDefault();
+        void save({ ...Object.fromEntries(new FormData(event.currentTarget)), ...data });
+      };
+      return h('section', { className: 'sales-daily', 'aria-busy': working },
+        h('div', { className: 'sales-person' }, h('h2', null, '人员'), button('关闭', { onClick: onClose })),
+        message && h('p', { role: 'status' }, message),
+        ...people.map(person => h('article', { className: 'sales-section', key: person.id },
+          h('h3', null, person.name),
+          caption(person.status === 'disabled' ? '已停用 · 有 ' + person.customerCount + ' 位客户待转交' :
+            person.status === 'pending-login' ? '未登录 · ' + person.customerCount + ' 位客户' :
+            (person.wecomBound ? '已绑定企业微信' : '待绑定企业微信') + ' · ' + person.customerCount + ' 位客户'),
+          h('div', { className: 'sales-actions' },
+            h('label', null, '角色 ', h('select', { value: person.role, disabled: working || !person.feishuBound,
+              onChange: event => void save({ action: 'role', id: person.id, role: event.target.value }) },
+            option('sales', '销售'), option('manager', '主管'), option('admin', '管理员'))),
+            person.status !== 'disabled' && button('停用', { disabled: working,
+              onClick: () => window.confirm('停用后当前会话会立即失效。') && void save({ action: 'disable', id: person.id }) }),
+            person.wecomBound && button('解除绑定', { disabled: working,
+              onClick: () => window.confirm('解除绑定后需要重新扫码登录。') && void save({ action: 'unbind', id: person.id }) })),
+          person.feishuBound && person.status === 'active' && h('form', { className: 'sales-actions',
+            onSubmit: event => submit(event, { action: 'rebind', id: person.id }) },
+          h('label', null, '企微成员 userid ', h('input', { name: 'userId', required: true, maxLength: 128 })),
+          button('核验并绑定', { type: 'submit', disabled: working })),
+          person.customerCount > 0 && h('form', { className: 'sales-actions',
+            onSubmit: event => submit(event, { action: 'transfer' }) },
+          h('label', null, '客户 ', h('select', { required: true, name: 'customerId', defaultValue: '' },
+            option('', '选择客户'), ...leads.filter(lead => lead.owner?.id === person.id).map(lead => option(lead.id, lead.name)))),
+          h('label', null, '转交给 ', h('select', { required: true, name: 'id', defaultValue: '' },
+            option('', '选择人员'), ...people.filter(row => row.id !== person.id && row.status === 'active' && row.wecomBound)
+              .map(row => option(row.id, row.name)))),
+          button('转交客户', { type: 'submit', disabled: working })))));
+    }
+
     function SalesAccountsPanel({ onClose }) {
       const [people, setPeople] = useState(null);
       const [loginUrl, setLoginUrl] = useState('/sales/team');
@@ -1920,22 +1988,22 @@ const bundle = {
         h('a', { href: loginUrl, target: '_blank', rel: 'noreferrer' }, '打开销售登录页'),
         error && caption(error, { role: 'alert' }),
         h('details', null, h('summary', null, teamFeishuReady ? '团队飞书扫码 · 已配置' : '团队飞书扫码 · 待配置'),
-          caption('同事用公司的飞书身份扫码后直接进入工作台。工作台按账号显示名下客户。'),
+          caption('同事用公司飞书登录并完成企业微信扫码后，工作台显示名下客户。'),
           h('a', { href: 'https://open.feishu.cn/app', target: '_blank', rel: 'noreferrer' }, '打开飞书开发者后台'),
           h('form', { className: 'sales-actions', autoComplete: 'off', onSubmit: event => void configureTeamApp(event) },
             h('label', null, 'App ID ', h('input', { name: 'appId', autoComplete: 'off', maxLength: 68, required: true })),
             h('label', null, 'App Secret ', h('input', { name: 'appSecret', type: 'password', autoComplete: 'new-password', maxLength: 350, required: true })),
             button('验证并保存', { type: 'submit', disabled: busy })),
           teamAppSaved && caption('已保存团队应用，请让同事重新打开登录页扫码。', { role: 'status' })),
-        people && h('form', { className: 'sales-actions', onSubmit: event => void saveOwner(event) },
-          h('label', null, '团队老板账号 ', h('select', { name: 'ownerId', defaultValue: people.find(person => person.role === 'owner')?.id || '' },
+        people && !people.some(person => person.role === 'admin') && h('form', { className: 'sales-actions', onSubmit: event => void saveOwner(event) },
+          h('label', null, '首位管理员 ', h('select', { name: 'ownerId', defaultValue: '' },
             h('option', { value: '' }, '尚未指定'),
-            ...people.filter(person => person.feishuBound).map(person => h('option', { key: person.id, value: person.id }, person.name)))),
+            ...people.filter(person => person.feishuBound && person.wecomBound).map(person => h('option', { key: person.id, value: person.id }, person.name)))),
           button('保存角色', { type: 'submit', disabled: busy || !teamFeishuReady })),
         people && people.map(person => h('div', { className: 'sales-actions', key: person.id },
           h('strong', null, person.name),
           caption(person.feishuBound
-            ? (person.role === 'owner' ? '老板' : '销售') + ' · ' + person.feishuName
+            ? ({ admin: '管理员', manager: '主管', sales: '销售' })[person.role] + ' · ' + (person.wecomBound ? '企微已绑定' : '待绑定企微')
             : '等待首次公司飞书登录'))));
     }
 
@@ -2190,6 +2258,7 @@ const bundle = {
             h('span', null, teamMode ?
               (role === 'manager' ? '老板 · ' : '') + data.person.name : '老板视角'),
             data?.salesAccountsReady && !showAccounts && button('销售账号', { onClick: () => { setShowKnowledge(false); setShowAccounts(true); } }),
+            data?.peopleAdmin && !showAccounts && button('人员', { onClick: () => setShowAccounts(true) }),
             data?.salesAccountsReady && !showKnowledge && button('飞书知识库', { onClick: () => { setShowAccounts(false); setShowKnowledge(true); } }),
             !isInbox && h('div', { className: 'sales-view-mode', 'aria-label': '客户工作区' },
               h('button', { type: 'button', 'aria-pressed': !showSetup && !showDaily && !workMode,
@@ -2209,6 +2278,8 @@ const bundle = {
             teamMode && button(initialData?.desktopOnboarding ? '同步企微' : '接入检查',
               { 'aria-pressed': showSetup, onClick: () => { setFeedback(null); setShowSetup(true); } }),
             teamMode && button('退出', { disabled: busy, onClick: onLogout }))),
+        data?.upgradeMessage && h('p', { role: 'status', className: 'sales-feedback' }, data.upgradeMessage),
+        role === 'manager' && data?.localIdentityPending > 0 && caption('有 ' + data.localIdentityPending + ' 位本机导入客户尚未统一身份'),
         showSetup && initialData?.desktopOnboarding ? h(DesktopWeComOnboarding, { onClose: async () => {
           await chatSync();
           setShowSetup(false);
@@ -2226,7 +2297,9 @@ const bundle = {
             setWorkMode(true);
           },
           onClose: () => { setFeedback(null); setShowSetup(false); setShowDaily(false); setWorkMode(false); } }) :
-        showAccounts ? h(SalesAccountsPanel, { onClose: () => setShowAccounts(false) }) :
+        showAccounts ? data?.peopleAdmin
+          ? h(PeoplePanel, { leads, onChanged: chatSync, onClose: () => setShowAccounts(false) })
+          : h(SalesAccountsPanel, { onClose: () => setShowAccounts(false) }) :
         showKnowledge ? h(SalesKnowledgePanel, { onClose: () => setShowKnowledge(false) }) :
         showDaily ? (canViewDaily ? h(DailyDashboard, {
           role,

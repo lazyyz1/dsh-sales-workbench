@@ -53,6 +53,7 @@ export function salesCustomerCard(lead, facts, actor) {
   const firstOutgoingAt = chatFacts?.firstOutgoingAt || (typeof facts === 'string' ? facts : '');
   const { queueStatus, stage, activePlan, rawPlan, isClosed } = customerLifecycle(lead, firstOutgoingAt);
   return { ...withBackfillIds(lead), queueStatus, stage, ...activePlan,
+    ...(lead.id.startsWith('local-wecom-') ? { identityPending: true } : {}),
     ...(isClosed && (rawPlan.nextAt || rawPlan.nextStep) ? { closedLegacyPlan: rawPlan } : {}),
     ...(actor ? { capabilities: { edit: mayEditCustomer(lead, actor) } } : {}),
     ...(chatFacts ? { chatFacts } : {}) };

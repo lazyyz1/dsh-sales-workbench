@@ -113,7 +113,7 @@ export function createChatWorkspace({
   const remember = createCustomerMemory(join(folder, 'customer-long-term-facts.json'));
 
   function state() {
-    return storage().readFile('chat-workspace.json', { bindings: [], analyses: [], cases: [] });
+    return { bindings: [], analyses: [], cases: [], ...storage().readFile('chat-workspace.json', {}) };
   }
 
   function changeState(mutate) {
