@@ -60,18 +60,37 @@ export function readSalesGateway(file) {
   }
 }
 
-export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, upstream = 'http://127.0.0.1:3083', fetchImpl = fetch, allowFeishuCallback = false }) {
+export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, upstream = 'http://127.0.0.1:3083',
+  fetchImpl = fetch, allowFeishuCallback = false, signedCallback = () => undefined }) {
   const loginAttempts = new Map();
   const options = { requestTimeout: 20000, headersTimeout: 8000, keepAliveTimeout: 5000 };
   const handle = async (req, res) => {
     try {
       const config = readConfig();
       if (!config || req.headers.host !== config.origin.host) return reply(res, 404, '找不到此地址');
+      if (!req.url?.startsWith('/') || req.url.length > 4096 || req.url.startsWith('//') || req.url.includes('\\')) {
+        return reply(res, 400, '地址格式有误');
+      }
+      const url = new URL(req.url, config.origin);
+      const webhook = signedCallback(url.pathname);
+      if (webhook) {
+        if (!webhook.methods.includes(req.method)) return reply(res, 405, '操作方式不支持');
+        if (req.headers.origin || req.headers['sec-fetch-site']) return reply(res, 403, '只接受平台回调');
+        const chunks = [];
+        let size = 0;
+        for await (const chunk of req) {
+          size += chunk.length;
+          if (size > 65536) return reply(res, 413, '提交内容过长');
+          chunks.push(chunk);
+        }
+        const result = await webhook.fetch(new Request(url, { method: req.method, headers: req.headers,
+          ...(req.method === 'POST' ? { body: Buffer.concat(chunks) } : {}) }));
+        res.writeHead(result.status, { ...responseHeaders, 'content-type': result.headers.get('content-type') || 'text/plain' });
+        return res.end(Buffer.from(await result.arrayBuffer()));
+      }
       if (config.peers && !config.peers.check(req.socket.remoteAddress || '', 'ipv4')) {
         return reply(res, 403, '此地址仅供办公内网访问');
       }
-      if (!req.url?.startsWith('/') || req.url.length > 4096 || req.url.startsWith('//')) return reply(res, 400, '地址格式有误');
-      const url = new URL(req.url, config.origin);
       if (req.method === 'GET' && url.pathname === '/') {
         res.writeHead(302, { ...responseHeaders, location: '/sales/team' });
         return res.end();
