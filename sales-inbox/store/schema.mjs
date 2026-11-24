@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { ensurePeopleSchema } from '../people.mjs';
 
 export const databaseName = 'workbench.sqlite';
 export const legacyChatDatabaseName = 'employee-wecom-chats.sqlite';
@@ -20,6 +21,7 @@ export function ensureSchema(db) {
     version INTEGER NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (namespace, key)
   );
   CREATE TABLE IF NOT EXISTS workbench_migrations (name TEXT PRIMARY KEY, completed_at TEXT NOT NULL);`);
+  ensurePeopleSchema(db);
 }
 
 export function immediate(db, write) {
