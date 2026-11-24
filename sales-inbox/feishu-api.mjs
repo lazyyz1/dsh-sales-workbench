@@ -1,0 +1,347 @@
+import { setTimeout as delay } from 'node:timers/promises';
+
+const origin = 'https://open.feishu.cn/open-apis';
+const refreshEarlyMs = 5 * 60_000;
+const frequencyCodes = new Set([99991400, 1254290]);
+const expiredCodes = new Set([99991663, 99991665, 99991677]);
+const permissionCodes = new Set([99991672, 99991676, 99991679, 1254302, 1254304, 131006, 1770032]);
+const connectionErrors = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH',
+  'ENETDOWN', 'UND_ERR_CONNECT_TIMEOUT', 'ERR_TLS_CERT_ALTNAME_INVALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_HAS_EXPIRED']);
+const typeNames = new Map([[1, 'text'], [2, 'number'], [3, 'select'], [4, 'select'], [5, 'datetime'], [7, 'checkbox'],
+  [11, 'user'], [13, 'phone'], [15, 'url'], [17, 'attachment'], [18, 'link'], [19, 'lookup'], [20, 'formula'],
+  [21, 'link'], [22, 'location'], [23, 'group_chat'], [1001, 'created_at'], [1002, 'updated_at'],
+  [1003, 'created_by'], [1004, 'updated_by'], [1005, 'auto_number']]);
+const permissionHints = {
+  base: '多维表格无权限。请把应用添加为多维表格协作者，授予目标表和字段的权限，并在开放平台开通对应权限。',
+  wiki: '知识库或文档无权限。请把应用添加为知识库成员，并授予目标节点和文档的阅读权限。',
+};
+const enc = encodeURIComponent;
+const object = value => value && typeof value === 'object' && !Array.isArray(value);
+const tokenValue = value => typeof value === 'string' && /^[A-Za-z0-9_-]+$/.test(value);
+const invalidResponse = () => new FeishuApiError(502, '飞书开放平台返回的数据格式有误。');
+const invalidArguments = message => new FeishuApiError(400, message, { definitelyNotSent: true });
+const flag = (args, name) => args.includes(name) ? args[args.indexOf(name) + 1] : undefined;
+const flags = (args, name) => args.flatMap((value, index) => value === name ? [args[index + 1]] : []);
+
+export class FeishuApiError extends Error {
+  constructor(status, message, properties = {}) {
+    super(message);
+    this.status = status;
+    Object.assign(this, properties);
+  }
+}
+
+function fieldShape(field) {
+  const type = typeNames.get(field.type) || field.ui_type || String(field.type);
+  return { id: field.field_id, name: field.field_name, type, ...(type === 'select' ? {
+    multiple: field.type === 4, options: (field.property?.options || []).map(({ id, name, color }) => ({ id, name, color })),
+  } : {}) };
+}
+
+function readCell(field, value) {
+  if (value == null) return null;
+  if (field.type === 1 && Array.isArray(value) && value.every(part => typeof part?.text === 'string')) {
+    return value.map(part => part.text).join('');
+  }
+  if (field.type === 3 && typeof value === 'string') return [value];
+  if (field.type === 5 && typeof value === 'number' && Number.isFinite(new Date(value).getTime())) return new Date(value).toISOString();
+  return value;
+}
+
+function writeCell(field, value) {
+  if (value == null) return null;
+  if (field.type === 3 && Array.isArray(value)) {
+    if (value.length > 1) throw invalidArguments('飞书单选字段只能填写一个选项。');
+    return value[0] ?? null;
+  }
+  if (field.type === 5) {
+    const local = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}(?::\d{2})?$/.test(value);
+    const milliseconds = typeof value === 'number' ? value : Date.parse(local ? value.replace(' ', 'T') + '+08:00' : value);
+    if (!Number.isFinite(milliseconds)) throw invalidArguments('飞书的日期时间字段格式有误。');
+    return milliseconds;
+  }
+  return value;
+}
+
+const operators = { '==': 'is', '!=': 'isNot', '>': 'isGreater', '>=': 'isGreaterEqual',
+  '<': 'isLess', '<=': 'isLessEqual', intersects: 'contains', empty: 'isEmpty', non_empty: 'isNotEmpty' };
+
+function adaptFilter(raw, resolveField) {
+  if (!raw) return undefined;
+  const filter = JSON.parse(raw);
+  if (!['and', 'or'].includes(filter?.logic) || !Array.isArray(filter.conditions)) throw invalidArguments('飞书筛选格式有误。');
+  return { conjunction: filter.logic, conditions: filter.conditions.map(condition => {
+    if (!Array.isArray(condition)) throw invalidArguments('飞书筛选条件格式有误。');
+    const [name, op, value] = condition;
+    const operator = Object.hasOwn(operators, op) && operators[op];
+    if (!operator) throw invalidArguments('飞书筛选运算符不受支持。');
+    return { field_name: resolveField(name).field_name, operator,
+      value: value === undefined ? [] : (Array.isArray(value) ? value : [value]).map(String) };
+  }) };
+}
+
+const xmlEscapes = { '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' };
+const escapeXml = text => text.replace(/[&<>"']/g, value => xmlEscapes[value]);
+const blockTags = { text: 'p', bullet: 'li', ordered: 'li', quote: 'blockquote',
+  ...Object.fromEntries(Array.from({ length: 6 }, (_, index) => ['heading' + (index + 1), 'h' + (index + 1)])) };
+
+function renderDocumentBlocks(blocks) {
+  const byId = new Map(blocks.map(block => [block.block_id, block]));
+  const visited = new Set();
+  const fragments = [];
+  function visit(block) {
+    const id = block?.block_id;
+    if (!tokenValue(id) || visited.has(id)) return;
+    visited.add(id);
+    const style = Object.keys(blockTags).find(key => Array.isArray(block[key]?.elements));
+    if (style) {
+      const content = block[style].elements.map(part => part.text_run?.content ?? part.equation?.content ?? '').join('');
+      const tag = blockTags[style];
+      if (content.trim()) fragments.push('<' + tag + ' id="' + id + '">' + escapeXml(content) + '</' + tag + '>');
+    }
+    for (const child of block.children || []) visit(byId.get(child));
+  }
+  for (const block of blocks) if (!byId.has(block.parent_id)) visit(block);
+  for (const block of blocks) visit(block);
+  return fragments.join('\n');
+}
+
+function excerpt(content, keyword, after) {
+  if (!keyword) return content;
+  const lines = content.split(/\r?\n/);
+  const start = lines.findIndex(line => line.includes(keyword));
+  return start < 0 ? '' : lines.slice(start, start + after + 1).join('\n');
+}
+
+export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Date.now, sleep = delay } = {}) {
+  let cachedToken;
+  let loadingToken;
+  let lastTokenResult = null;
+  const schemas = new Map();
+  const permissions = new Map();
+
+  async function exchange(path, { method = 'GET', payload, token } = {}) {
+    for (let attempt = 0; ; attempt++) {
+      let response;
+      try {
+        response = await fetchImpl(origin + path, {
+          method, headers: { ...(token ? { authorization: 'Bearer ' + token } : {}),
+            ...(payload === undefined ? {} : { 'content-type': 'application/json' }) },
+          ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
+          signal: AbortSignal.timeout(15000), redirect: 'error',
+        });
+      } catch (error) {
+        const definitelyNotSent = connectionErrors.has(error.cause?.code ?? error.code);
+        throw new FeishuApiError(502, definitelyNotSent ? '无法连接飞书开放平台，请检查网络。' : '飞书请求结果未确认。', { definitelyNotSent });
+      }
+      let body;
+      try { body = await response.json(); }
+      catch (error) {
+        if (![401, 403, 429].includes(response.status)) throw invalidResponse();
+        body = { code: response.status };
+      }
+      const code = typeof body?.code === 'number' ? body.code : undefined;
+      const limited = response.status === 429 || frequencyCodes.has(code);
+      if (limited && attempt < 3) {
+        const hint = response.headers.get('retry-after') || response.headers.get('x-ogw-ratelimit-reset');
+        const wait = hint && (Number.isFinite(Number(hint)) ? Number(hint) * 1000 : Date.parse(hint) - now());
+        await sleep(Math.min(30000, Math.max(250 * 2 ** attempt, Number.isFinite(wait) ? wait : 0)));
+        continue;
+      }
+      if (response.ok && code === 0) return body;
+      const invalidToken = response.status === 401 || expiredCodes.has(code);
+      const forbidden = response.status === 403 || permissionCodes.has(code);
+      const status = limited ? 429 : invalidToken ? 401 : forbidden ? 403 : 502;
+      const reason = limited ? '飞书请求频率过高，请稍后重试。'
+        : invalidToken ? '飞书应用访问凭证已失效。' : forbidden ? '飞书应用访问权限不足。' : '飞书开放平台操作失败。';
+      throw new FeishuApiError(status, reason + '（飞书错误码 ' + (code ?? response.status) + '）', {
+        code: code ?? response.status, invalidToken, forbidden,
+        definitelyNotSent: limited || invalidToken || forbidden,
+      });
+    }
+  }
+
+  function accessToken(rejected) {
+    if (rejected && cachedToken?.value === rejected) cachedToken = undefined;
+    if (cachedToken && now() < cachedToken.refreshAt) return Promise.resolve(cachedToken.value);
+    if (loadingToken) return loadingToken;
+    loadingToken = Promise.resolve().then(async () => {
+      try {
+        if (!appId || !appSecret) throw new FeishuApiError(503, '请配置飞书应用 ID 和 Secret。');
+        const start = now();
+        const result = await exchange('/auth/v3/tenant_access_token/internal', {
+          method: 'POST', payload: { app_id: appId, app_secret: appSecret },
+        });
+        if (typeof result.tenant_access_token !== 'string' || !result.tenant_access_token ||
+            !Number.isFinite(result.expire) || result.expire <= 0) throw invalidResponse();
+        cachedToken = { value: result.tenant_access_token, refreshAt: start + result.expire * 1000 - refreshEarlyMs };
+        lastTokenResult = { ok: true, at: new Date(now()).toISOString() };
+        return cachedToken.value;
+      } catch (error) {
+        lastTokenResult = { ok: false, at: new Date(now()).toISOString(), message: error.message };
+        throw Object.assign(error, { definitelyNotSent: true });
+      }
+    }).finally(() => { loadingToken = undefined; });
+    return loadingToken;
+  }
+
+  async function request(path, options, resource, operation) {
+    const area = resource.startsWith('base:') ? 'base' : 'wiki';
+    const permissionKey = resource + ':' + operation;
+    let token = await accessToken();
+    for (let attempt = 0; ; attempt++) {
+      try {
+        const response = await exchange(path, { ...options, token });
+        permissions.delete(permissionKey);
+        if (!object(response.data)) throw invalidResponse();
+        return response.data;
+      } catch (error) {
+        if (error.invalidToken && attempt === 0) {
+          token = await accessToken(token);
+          continue;
+        }
+        if (error.forbidden) {
+          permissions.set(permissionKey, permissionHints[area]);
+          error.message = permissionHints[area] + '（飞书错误码 ' + error.code + '）';
+        }
+        throw error;
+      }
+    }
+  }
+
+  async function allPages(path, params, resource, operation) {
+    const items = [];
+    const cursors = new Set();
+    let cursor;
+    do {
+      const query = new URLSearchParams({ ...params, ...(cursor ? { page_token: cursor } : {}) });
+      const data = await request(path + '?' + query, {}, resource, operation);
+      if (!Array.isArray(data.items) && !(data.items == null && data.total === 0)) throw invalidResponse();
+      items.push(...(data.items || []));
+      cursor = data.has_more ? data.page_token : null;
+      if (data.has_more && (typeof cursor !== 'string' || !cursor || cursors.has(cursor))) throw invalidResponse();
+      cursors.add(cursor);
+    } while (cursor);
+    return items;
+  }
+
+  function fieldsFor(path, resource, refresh = false) {
+    const previous = schemas.get(path);
+    if (!refresh && previous && previous.until > now()) return previous.promise;
+    const info = { until: now() + 60_000 };
+    info.promise = allPages(path + '/fields', { page_size: '100' }, resource, 'fields').then(fields => {
+      if (fields.some(field => typeof field?.field_name !== 'string' || !tokenValue(field.field_id))) throw invalidResponse();
+      return fields;
+    }).catch(error => {
+      if (schemas.get(path) === info) schemas.delete(path);
+      throw error;
+    });
+    schemas.set(path, info);
+    return info.promise;
+  }
+
+  async function base(action, args) {
+    const app = flag(args, '--base-token');
+    const table = flag(args, '--table-id');
+    if (!tokenValue(app) || !tokenValue(table)) throw invalidArguments('请配置飞书 Base 和数据表标识。');
+    const path = '/bitable/v1/apps/' + enc(app) + '/tables/' + enc(table);
+    const resource = 'base:' + app + ':' + table;
+    if (action === '+field-list') {
+      const fields = (await fieldsFor(path, resource, true)).map(fieldShape);
+      return { fields, total: fields.length };
+    }
+    if (action !== '+record-list' && action !== '+record-upsert') throw invalidArguments('飞书多维表格操作不受支持。');
+    let fields;
+    try { fields = await fieldsFor(path, resource); }
+    catch (error) { throw Object.assign(error, { definitelyNotSent: true }); }
+    const byName = new Map(fields.flatMap(field => [[field.field_name, field], [field.field_id, field]]));
+    const resolveField = name => {
+      const field = byName.get(name);
+      if (!field) throw invalidArguments('飞书数据表找不到字段，请核对表结构：' + name);
+      return field;
+    };
+    if (action === '+record-list') {
+      const selected = flags(args, '--field-id');
+      const projection = selected.length ? selected.map(resolveField) : fields;
+      const fieldNames = projection.map(field => field.field_name);
+      const limit = Number(flag(args, '--limit') || 100);
+      if (!Number.isInteger(limit) || limit < 1 || limit > 500) throw invalidArguments('飞书记录查询的条数有误。');
+      const data = await request(path + '/records/search?page_size=' + limit, {
+        method: 'POST', payload: { field_names: fieldNames, filter: adaptFilter(flag(args, '--filter-json'), resolveField) },
+      }, resource, 'search');
+      const items = data.items ?? (data.total === 0 && data.has_more === false ? [] : undefined);
+      if (!Array.isArray(items) || typeof data.has_more !== 'boolean' ||
+          items.some(item => !/^rec[A-Za-z0-9_]+$/.test(item?.record_id ?? '') || !object(item.fields))) throw invalidResponse();
+      return { fields: fieldNames, field_id_list: projection.map(field => field.field_id),
+        field_type_list: projection.map(field => fieldShape(field).type),
+        record_id_list: items.map(item => item.record_id), data: items.map(item =>
+          projection.map(field => readCell(field, Object.hasOwn(item.fields, field.field_name) ? item.fields[field.field_name] : null))),
+        has_more: data.has_more, ...(data.has_more ? { next_offset: items.length } : {}) };
+    }
+    const recordId = flag(args, '--record-id');
+    const submitted = JSON.parse(flag(args, '--json') || 'null');
+    if ((recordId !== undefined && !/^rec[A-Za-z0-9_]+$/.test(recordId)) || !object(submitted)) {
+      throw invalidArguments('飞书记录写入参数有误。');
+    }
+    const payload = Object.fromEntries(Object.entries(submitted).map(([name, value]) => {
+      const field = resolveField(name);
+      return [field.field_name, writeCell(field, value)];
+    }));
+    const data = await request(path + '/records' + (recordId ? '/' + enc(recordId) : ''), {
+      method: recordId ? 'PUT' : 'POST', payload: { fields: payload },
+    }, resource, 'write');
+    const record = data.record;
+    if (!/^rec[A-Za-z0-9_]+$/.test(record?.record_id ?? '') || (recordId && record.record_id !== recordId)) throw invalidResponse();
+    return { record: { record_id: record.record_id, fields: Object.fromEntries(Object.entries(record.fields || {}).map(
+      ([name, value]) => [name, byName.has(name) ? readCell(byName.get(name), value) : value])) },
+      ...(recordId ? { updated: true } : { created: true }) };
+  }
+
+  async function wikiNodes(args) {
+    const space = flag(args, '--space-id');
+    if (!tokenValue(space)) throw invalidArguments('请配置飞书知识库空间标识。');
+    const data = await request('/wiki/v2/spaces/' + enc(space) + '/nodes?page_size=' + enc(flag(args, '--page-size') || '50'),
+      {}, 'wiki:' + space, 'nodes');
+    if (!Array.isArray(data.items) || typeof data.has_more !== 'boolean') throw invalidResponse();
+    return { nodes: data.items, has_more: data.has_more, ...(data.page_token ? { page_token: data.page_token } : {}) };
+  }
+
+  async function document(args) {
+    const url = new URL(flag(args, '--doc'));
+    const [, kind, key] = url.pathname.split('/');
+    if (!['wiki', 'docx'].includes(kind) || !tokenValue(key)) throw invalidArguments('请配置有效的飞书知识库或新版文档链接。');
+    const resource = 'wiki:document:' + key;
+    let id = key;
+    if (kind === 'wiki') {
+      const { node } = await request('/wiki/v2/spaces/get_node?token=' + enc(key), {}, resource, 'node');
+      if (!node || !tokenValue(node.obj_token)) throw invalidResponse();
+      if (node.obj_type !== 'docx') throw invalidArguments('飞书知识库节点需要指向新版文档（docx）。');
+      id = node.obj_token;
+    }
+    const path = '/docx/v1/documents/' + enc(id);
+    if (flag(args, '--doc-format') !== 'xml') {
+      const data = await request(path + '/raw_content', {}, resource, 'content');
+      if (typeof data.content !== 'string') throw invalidResponse();
+      return { document: { document_id: id, content: excerpt(data.content, flag(args, '--keyword'), Number(flag(args, '--context-after') || 0)) } };
+    }
+    const { document } = await request(path, {}, resource, 'metadata');
+    if (!Number.isInteger(document?.revision_id)) throw invalidResponse();
+    const blocks = await allPages(path + '/blocks', { page_size: '500', document_revision_id: String(document.revision_id) }, resource, 'blocks');
+    return { document: { document_id: id, revision_id: document.revision_id, content: renderDocumentBlocks(blocks) } };
+  }
+
+  async function call([service, action, ...args]) {
+    try {
+      if (service === 'base') return await base(action, args);
+      if (service === 'wiki' && action === '+node-list') return await wikiNodes(args);
+      if (service === 'docs' && action === '+fetch') return await document(args);
+      throw invalidArguments('飞书应用模式暂不支持此操作。');
+    } catch (error) {
+      if (error instanceof SyntaxError || error.code === 'ERR_INVALID_URL') throw invalidArguments('飞书请求参数格式有误。');
+      throw error;
+    }
+  }
+
+  return { call, accessToken, status: () => ({ token: lastTokenResult,
+    permissionHints: [...new Set(permissions.values())] }) };
+}
