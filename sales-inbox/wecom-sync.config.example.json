@@ -12,6 +12,7 @@
     "managerUserIds": [],
     "firstResponseMinutes": 30,
     "workHours": "09:00-21:00",
+    "collectionWorkHours": "08:30-21:30",
     "dueDigestAt": "09:30",
     "workbenchUrl": ""
   }
