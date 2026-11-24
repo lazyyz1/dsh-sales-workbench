@@ -137,6 +137,7 @@ const bundle = {
       .sales-native .sales-modal-box { width: min(calc(100% - 48px), 900px); max-height: min(calc(100dvh - 48px), 804px); overflow: hidden; padding: 0; border: 0; color: var(--ink); background: var(--paper); border-radius: 20px; box-shadow: 0 16px 48px rgba(15,17,21,.16); }
       .sales-native .sales-modal-box::backdrop { background: rgba(15,17,21,.28); }
       .sales-native .sales-modal-box[data-variant="settings"] { width: min(calc(100% - 48px), 860px); }
+      .sales-native .sales-modal-box:focus { outline: none; }
       .sales-native .sales-icon-button { width: 28px; height: 28px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
       .sales-native .sales-icon-button:hover { background: var(--hover); }
       .sales-native .sales-split { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 0; min-height: min(420px, calc(100dvh - 48px)); max-height: min(calc(100dvh - 48px), 804px); }
@@ -154,10 +155,11 @@ const bundle = {
       }
       .sales-native .sales-settings-footer { padding-top: 14px; justify-content: flex-end; }
       .sales-native .sales-split-main { padding: 18px 24px 22px; min-width: 0; min-height: 0; overflow: auto; display: grid; gap: 4px; align-content: start; }
-      .sales-native .sales-detail-main { gap: 14px; }
+      .sales-native .sales-detail-main { gap: 14px; line-height: 1.32; }
       .sales-native .sales-detail-main .sales-soft-card > p { line-height: 22px; }
       .sales-native .sales-detail-value { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
       .sales-native .sales-detail-actions { justify-content: flex-end; }
+      .sales-native .sales-form .sales-detail-actions label { display: flex; align-items: center; gap: 6px; }
       .sales-native .sales-detail-split nav small { margin-inline-start: auto; color: var(--subtle); }
 
       .sales-native .sales-onboarding { min-height: 100dvh; display: grid; place-items: center; padding: 40px 24px; }
@@ -253,7 +255,7 @@ const bundle = {
       .sales-native .sales-daily-form-details summary { font-weight: 500; margin-bottom: 6px; }
       .sales-native .sales-daily { min-width: 0; display: grid; gap: 14px; align-content: start; }
       .sales-native .sales-daily[aria-label="我的日报"], .sales-native .sales-team-overview { gap: 18px; }
-      .sales-native .sales-daily-upload { position: absolute; right: 24px; top: 28px; }
+      .sales-native :is(.sales-daily-upload,.sales-page-action) { position: absolute; right: 24px; top: 28px; }
       .sales-native .sales-report-master { order: 1; }
       .sales-native .sales-review-list { display: grid; gap: 8px; min-width: 0; }
       .sales-native .sales-review-quote { font-size: 13px; overflow-wrap: anywhere; }
@@ -306,6 +308,8 @@ const bundle = {
       .sales-native .sales-claim-candidate { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; }
       .sales-native .sales-claim-candidate[data-recommended="true"] { background: color-mix(in srgb, var(--accent) 6%, transparent); }
       .sales-native .sales-claim-candidate .sales-pill { margin-inline-start: 6px; }
+      .sales-native .sales-claim-more { color: var(--muted); font-size: 12px; }
+      .sales-native .sales-claim-more[open] > summary { margin-bottom: 8px; }
       .sales-native .sales-claim table { border-collapse: collapse; width: 100%; font-size: 13px; }
       .sales-native .sales-claim :is(th, td) { text-align: start; padding: 6px 8px; border-top: 1px solid var(--line); font-weight: 400; }
       .sales-native .sales-knowledge-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
@@ -378,7 +382,7 @@ const bundle = {
         .sales-native .sales-page { padding: 18px 14px 28px; }
         .sales-native .sales-stats[data-columns] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .sales-native .sales-first-row { flex-wrap: wrap; }
-        .sales-native .sales-daily-upload { position: static; justify-self: start; }
+        .sales-native :is(.sales-daily-upload,.sales-page-action) { position: static; justify-self: start; }
         .sales-native .sales-search-field { min-width: 0; flex: 1; }
         .sales-native .sales-convo { grid-template-columns: minmax(0, 1fr); height: auto; }
         .sales-native .sales-threads { border-right: 0; }
@@ -815,9 +819,11 @@ const bundle = {
       const [reviewFilter, setReviewFilter] = useState('all');
       const [batchChoices, setBatchChoices] = useState({});
       const [yesterdayUploaded, setYesterdayUploaded] = useState(false);
+      const factEditor = useRef(null);
       const today = singaporeInput().slice(0, 10);
       const yesterday = new Date(Date.parse(today + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
       const showMaster = masterOpen && masterCustomers;
+      useEffect(() => { if (editor) factEditor.current?.scrollIntoView({ block: 'nearest' }); }, [editor]);
       useEffect(() => {
         if (showMaster) return;
         const request = new AbortController();
@@ -948,7 +954,7 @@ const bundle = {
         h('details', { className: 'sales-disclosure' },
           h('summary', null, '已自动计入 ' + automatic.length + ' 项 ', h('span', { className: 'sales-label' }, '· 点开查看和改判')),
           automatic.length ? h('div', { className: 'sales-review-list' }, ...automatic.map(reviewCard)) : caption('暂无自动计入的事项。')),
-        editor && h('form', { key: editor.kind + ':' + editor.item.id, className: 'sales-form sales-card', onSubmit(event) {
+        editor && h('form', { key: editor.kind + ':' + editor.item.id, className: 'sales-form sales-card', ref: factEditor, onSubmit(event) {
           event.preventDefault();
           const fields = Object.fromEntries(new FormData(event.currentTarget));
           const changedTime = editor.kind === 'appointment' && fields.scheduledAt && fields.scheduledAt !== editor.item.suggestion?.scheduledAt;
@@ -1057,7 +1063,7 @@ const bundle = {
       }
       const overdue = (report.firstResponse || []).reduce((sum, row) => sum + (row.overdue || 0), 0);
       if (overdue > late.length) actions.push({ key: 'overdue', tone: 'orange',
-        text: '首响统计共有 ' + overdue + ' 位超时', label: '查看首响', run: () => onReports('first') });
+        text: '另有 ' + (overdue - late.length) + ' 位客户首响超时', label: '查看首响', run: () => onReports('first') });
       if (pendingClaims > 0) actions.push({ key: 'claims', tone: 'blue',
         text: pendingClaims + ' 个本机会话等确认属于哪位客户', label: '去认领', run: onClaims });
       for (const person of people.filter(row => row.freshness === 'stale' || row.state === 'offline')) {
@@ -1304,7 +1310,7 @@ const bundle = {
     }
 
     function CustomerDetail({ lead, agents, dailyAgents, role, busy, onSubmit, onRevokeBackfill, gradingReady,
-      readOnly, onMasterUpload, masterReceipt, firstResponsePanel, initialPanel = 'overview', onClose, feedback, onOpenChat }) {
+      readOnly, onMasterUpload, masterReceipt, firstResponsePanel, initialPanel = 'overview', onClose, feedback, onOpenChat, phoneUnavailable }) {
       const [panel, setPanel] = useState(initialPanel);
       const [editor, setEditor] = useState('');
       const [replyGeneration, setReplyGeneration] = useState(false);
@@ -1313,6 +1319,9 @@ const bundle = {
       const [dossier, setDossier] = useState(null);
       const [followDate, setFollowDate] = useState(lead?.nextAt || '');
       const [chatError, setChatError] = useState('');
+      const planEditor = useRef(null);
+      useEffect(() => { if (editor) planEditor.current?.scrollIntoView({ block: 'nearest' }); }, [editor]);
+      useEffect(() => setFollowDate(lead?.nextAt || ''), [lead?.nextAt]);
       useEffect(() => {
         if (!teamMode || !lead) return;
         const request = new AbortController();
@@ -1360,7 +1369,7 @@ const bundle = {
             lead.queueStatus !== 'closed' && h('label', null, '下次跟进', h('input', { name: 'nextAt', type: 'date',
               value: followDate, onChange: event => setFollowDate(event.target.value) })),
             button('保存', { type: 'submit', disabled: busy, className: 'sales-button sales-primary' }))) : null;
-      const plan = dailyAgents && h('details', { className: 'sales-disclosure', open: editor ? true : undefined,
+      const plan = dailyAgents && h('details', { className: 'sales-disclosure', ref: planEditor, open: editor ? true : undefined,
         onToggle: event => { if (!event.currentTarget.open && editor) setEditor(''); } },
         h('summary', null, canFollow ? '编辑分级和跟进计划' : '查看分级和跟进计划'),
         h(DailyCustomerActions, { lead, role, busy, onSubmit, gradingReady, canEdit: canFollow,
@@ -1426,6 +1435,8 @@ const bundle = {
               setting('预算', '根据客户表达整理', value('budget', portrait?.portrait?.budget) || '待补充'),
               setting('联系方式', '客户的偏好', lead.contactRestriction || value('contact', lead.contact) || '待补充')),
             followForm(),
+            phoneUnavailable && h('div', { className: 'sales-actions' },
+              button('导入电话录音', { disabled: true, title: '当前运行方式不支持录音转写' })),
             plan,
             teamMode && h('details', { className: 'sales-disclosure' }, h('summary', null, '完整档案与修正'),
               h(CustomerDossier, { lead, role, canEdit: canFollow, onLoaded: setDossier })),
@@ -1463,7 +1474,7 @@ const bundle = {
     }
 
     function NativeChatWorkspace({ leadId, role, cachedAt, initialTab, customer, onOpenDetail, onOpenPhone,
-      assistantOnly, generateOnOpen, onEvidence }) {
+      assistantOnly, generateOnOpen, onEvidence, initialMessage, phoneUnavailable }) {
       const mount = useRef(null);
       const current = useRef(null);
       current.current = { customer, onOpenDetail, onOpenPhone, onEvidence };
@@ -1474,10 +1485,10 @@ const bundle = {
         let release;
         import(workspaceAssets + 'workspace.js').then(({ mountChatWorkspace }) => {
           if (!disposed) release = mountChatWorkspace(node, { actor: role, leadId, embedded: true, initialTab,
-            assistantOnly, generateOnOpen, onSession: checkSession, customer: () => current.current.customer,
+            assistantOnly, generateOnOpen, initialMessage, phoneUnavailable, onSession: checkSession, customer: () => current.current.customer,
             onOpenDetail: onOpenDetail ? () => current.current.onOpenDetail() : undefined,
             onOpenPhone: onOpenPhone ? () => current.current.onOpenPhone() : undefined,
-            onEvidence: onEvidence ? () => current.current.onEvidence() : undefined,
+            onEvidence: onEvidence ? id => current.current.onEvidence(id) : undefined,
             chatEndpoint: teamMode ? teamApi + 'chat' : undefined });
         }).catch(() => {
           if (!disposed) setError('无法载入聊单分析，请刷新页面。');
@@ -1486,7 +1497,7 @@ const bundle = {
           disposed = true;
           release?.();
         };
-      }, [leadId, role, cachedAt, initialTab, assistantOnly, generateOnOpen]);
+      }, [leadId, role, cachedAt, initialTab, assistantOnly, generateOnOpen, initialMessage, phoneUnavailable]);
       return h('section', { className: 'sales-workspace-pane', id: 'sales-detail', 'aria-label': '聊单分析' },
         h('link', { rel: 'stylesheet', href: workspaceAssets + 'workspace.css' }),
         error ? caption(error, { role: 'alert' }) : null,
@@ -2330,7 +2341,10 @@ const bundle = {
       const dialog = useRef(null);
       useEffect(() => {
         const node = dialog.current;
-        node?.showModal();
+        if (node) {
+          node.showModal();
+          node.focus({ preventScroll: true });
+        }
         return () => node?.close();
       }, []);
       return h('dialog', { className: 'sales-modal-box', 'data-variant': variant, 'aria-label': title, ref: dialog,
@@ -2371,7 +2385,7 @@ const bundle = {
       const provided = step.action;
       if (!provided) return fallback;
       const action = typeof provided === 'string' ? { type: provided } : provided;
-      const href = action.href || action.url || action.download;
+      const href = action.href || action.url || action.path || action.download;
       return { ...action, href, label: action.label || action.title || fallback?.label || '继续' };
     }
 
@@ -2748,6 +2762,7 @@ const bundle = {
       const [busy, setBusy] = useState('');
       const [feedback, setFeedback] = useState(null);
       const [editing, setEditing] = useState(null);
+      const [selecting, setSelecting] = useState(false);
       async function request(body) {
         const response = await fetch(teamApi + 'customer-claims', body ? {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -2826,34 +2841,40 @@ const bundle = {
           h('span', { style: { marginLeft: 'auto' } }, '靠添加时间、首条问候、备注名和手机号自动匹配，对上一次就永久记住'))
           : h('summary', null, '待认领会话' + (loaded ? ' · ' + rows.length : '')),
         feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status' }),
+        canBulk && button('全部按推荐并入（' + mostLikely.length + '）', {
+          className: 'sales-button sales-primary' + (inline ? ' sales-page-action' : ''),
+          disabled: Boolean(busy),
+          onClick: () => { if (window.confirm('确认按推荐并入 ' + mostLikely.length + ' 条会话？')) void bulkAttach(mostLikely); } }),
         backfill && !backfill.ready && h('div', { className: 'sales-claim', role: 'status' },
           caption(backfill.issue || (backfill.importing ? '正在导入存量客户…' :
             '请先导入企微存量客户，再运行采集匹配。' + (backfill.remaining ? ' 还有 ' + backfill.remaining + ' 位待导入。' : ''))),
           canImport && button('导入企微存量客户', { disabled: Boolean(busy || backfill.importing), onClick: () => void importExisting() })),
-        manager && coverage.length > 0 && h('details', { className: 'sales-claims' },
-          h('summary', null, '匹配覆盖率'),
-          h('div', { className: 'sales-daily-table' }, h('table', null,
+        h('details', { className: 'sales-claims' },
+          h('summary', null, '匹配与批量操作'),
+          h('div', { className: 'sales-actions' },
+            quietButton('刷新待认领', { disabled: Boolean(busy), onClick: () => void refresh() }),
+            canBulk && quietButton(selecting ? '收起逐项选择' : '逐项选择', { onClick: () => setSelecting(value => !value) }),
+            canBulk && quietButton('全选最可能候选', { disabled: Boolean(busy),
+              onClick: () => { setSelecting(true); setSelected(new Set(mostLikely.map(row => row.id))); } }),
+            canBulk && quietButton('并入所选会话（' + selected.size + '）', { disabled: Boolean(busy) || !selected.size,
+              onClick: () => void bulkAttach(mostLikely.filter(row => selected.has(row.id))) })),
+          manager && coverage.length > 0 && h('div', { className: 'sales-daily-table' }, h('table', { 'aria-label': '匹配覆盖率' },
             h('thead', null, h('tr', null, ...['人员', '会话总数', '已绑定', '待认领', '无候选'].map(label => h('th', { key: label, scope: 'col' }, label)))),
             h('tbody', null, ...coverage.map(row => h('tr', { key: row.ownerId },
               ...[row.name, row.total, row.bound, row.suggested, row.none].map((value, i) => h('td', { key: i }, value)))))))),
-        canBulk && h('div', { className: 'sales-actions' },
-          button('全部按推荐并入（' + mostLikely.length + '）', { className: 'sales-button sales-primary', disabled: Boolean(busy),
-            onClick: () => { if (window.confirm('确认按推荐并入 ' + mostLikely.length + ' 条会话？')) void bulkAttach(mostLikely); } }),
-          button('全选最可能候选', { disabled: Boolean(busy), onClick: () => setSelected(new Set(mostLikely.map(row => row.id))) }),
-          button('并入所选会话（' + selected.size + '）', { disabled: Boolean(busy) || !selected.size,
-            onClick: () => void bulkAttach(mostLikely.filter(row => selected.has(row.id))) })),
         !feedback && !rows.length && caption(loaded ? '暂无待认领会话。' : '正在读取…'),
         ...rows.map(row => {
           const editingAction = editing?.id === row.id && editing.action;
           const eligible = leads.filter(lead => manager || lead.owner?.id === row.ownerId);
           const choose = action => () => setEditing({ id: row.id, action });
           const suggested = target?.firstResponse?.claimIds?.includes(row.id) && target.owner?.id === row.ownerId;
+          const candidates = (row.suggestions || []).filter(proposal => eligible.some(lead => lead.id === proposal.leadId));
           return h('article', { key: row.id, className: 'sales-claim' },
             h('div', { className: 'sales-person' },
               h('div', null, h('strong', null, '本机会话「' + row.name + '」'),
                 caption([row.ownerName, row.source, row.lastAt && '最近 ' + when(row.lastAt), row.messageCount + ' 条消息'].filter(Boolean).join(' · '))),
               quietButton('不是客户，忽略', { onClick: choose('ignore'), disabled: Boolean(busy) })),
-            manager && backfill?.ready !== false && mostLikely.some(item => item.id === row.id) && h('label', null, h('input', { type: 'checkbox',
+            canBulk && selecting && mostLikely.some(item => item.id === row.id) && h('label', null, h('input', { type: 'checkbox',
               checked: selected.has(row.id), disabled: Boolean(busy), onChange: event => {
                 const checked = event.currentTarget.checked;
                 setSelected(current => { const next = new Set(current); if (checked) next.add(row.id); else next.delete(row.id); return next; });
@@ -2861,18 +2882,22 @@ const bundle = {
             suggested && h('div', { className: 'sales-actions' }, caption('核对会话后并入 ' + target.name),
               button('确认是这位客户', { onClick: () => void resolve(row, 'attach', { customerId: target.id }),
                 disabled: Boolean(busy) })),
-            ...(row.suggestions || []).flatMap((suggestion, index) => {
+            ...candidates.flatMap((suggestion, index) => {
               const lead = eligible.find(item => item.id === suggestion.leadId);
               return lead ? [h('div', { key: lead.id, className: 'sales-claim-candidate', 'data-recommended': index === 0 },
                 h('div', null, h('strong', null, lead.name, index === 0 && pill('推荐', 'blue')),
                   caption((suggestion.reasons || []).join(' · '))),
-                quietButton('并入这位', { className: 'sales-button sales-small-button' + (index === 0 ? ' sales-primary' : ''),
-                  onClick: () => void resolve(row, 'attach', { customerId: lead.id }),
+                button('并入这位', { onClick: () => void resolve(row, 'attach', { customerId: lead.id }),
+                  className: 'sales-button sales-small-button' + (index === 0 ? ' sales-primary' : ''),
                   disabled: Boolean(busy), 'aria-label': '并入这位：' + lead.name }))] : [];
             }),
-            h('div', { className: 'sales-actions' },
-              button('并入客户', { onClick: choose('attach'), disabled: Boolean(busy) }),
-              button('新建为客户', { onClick: choose('create'), disabled: Boolean(busy) })),
+            !candidates.length && h('div', { className: 'sales-claim-candidate' },
+              h('div', null, h('strong', null, '新建为客户'), caption('找不到对应的企微客户时使用')),
+              quietButton('新建为客户', { onClick: choose('create'), disabled: Boolean(busy) })),
+            h('details', { className: 'sales-claim-more' }, h('summary', null, '更多认领方式'),
+              h('div', { className: 'sales-actions' },
+                quietButton('并入客户', { onClick: choose('attach'), disabled: Boolean(busy) }),
+                candidates.length > 0 && quietButton('新建为客户', { onClick: choose('create'), disabled: Boolean(busy) }))),
             editingAction && h('form', { className: 'sales-form', onSubmit: event => {
               event.preventDefault();
               void resolve(row, editingAction, Object.fromEntries(new FormData(event.currentTarget)));
@@ -2914,7 +2939,7 @@ const bundle = {
         if (due < today) return { text: '已逾期', tone: 'red' };
         if (due === today) return { text: '今天到期', tone: 'red' };
       }
-      return { text: queueLabel(item), tone: item.queueStatus === 'following' ? 'blue' : '' };
+      return { text: queueLabel(item), tone: '' };
     }
 
     const recentChatsFor = item => item.chatFacts?.recent ?? item.profile?.chats ?? [];
@@ -2966,7 +2991,8 @@ const bundle = {
       const link = teamMode ? new URLSearchParams(window.location.search) : new URLSearchParams();
       const linkedId = link.get('customer');
       const [data, setData] = useState(initialData || null);
-      const role = teamMode && data?.person ? (data.person.role === 'owner' ? 'manager' : data.person.id) : 'manager';
+      const role = teamMode && data?.person && !['admin', 'manager', 'owner'].includes(data.role ?? data.person.role)
+        ? data.person.id : 'manager';
       const manager = role === 'manager';
       const admin = data?.role === 'admin' || Boolean(data?.peopleAdmin);
       const settingsSections = [
@@ -2998,6 +3024,7 @@ const bundle = {
       const [openId, setOpenId] = useState(linkedId && initialData?.chatWorkspaceReady ? linkedId : '');
       const [detailId, setDetailId] = useState(linkedId && !initialData?.chatWorkspaceReady ? linkedId : '');
       const [detailPanel, setDetailPanel] = useState('overview');
+      const [focusedMessage, setFocusedMessage] = useState('');
       const [search, setSearch] = useState('');
       const [queueFilter, setQueueFilter] = useState(() => {
         const linked = initialData?.leads?.find(item => item.id === linkedId);
@@ -3142,10 +3169,21 @@ const bundle = {
         } finally { setBusy(false); }
       }
 
-      function openCustomer(id) {
+      function openCustomer(id, message = '') {
         preferredLeadId = id;
+        setFocusedMessage(message);
         if (data?.chatWorkspaceReady) { setOpenId(id); setDetailId(''); }
         else { setDetailPanel('overview'); setDetailId(id); }
+      }
+      function matchResponse(item) {
+        setMatching(item.id);
+        if (item.firstResponse?.legacyIds?.length && !item.firstResponse?.claimIds?.length) {
+          setDetailPanel('overview');
+          setDetailId(item.id);
+        } else {
+          setDetailId('');
+          go('claims');
+        }
       }
 
       const masterCustomers = data?.customerMaster ? leads : data?.masterCustomers;
@@ -3164,8 +3202,8 @@ const bundle = {
       const closeDetail = () => { setDetailId(''); setFeedback(null); };
       const detailModal = lead && detailId && h(Modal, { title: '客户详情', onClose: closeDetail },
         h(CustomerDetail, { key: lead.id, lead, agents, role, busy, onSubmit: submit,
-          onClose: closeDetail, initialPanel: detailPanel, feedback,
-          onOpenChat: data?.chatWorkspaceReady ? () => { closeDetail(); openCustomer(lead.id); } : null,
+          onClose: closeDetail, initialPanel: detailPanel, feedback, phoneUnavailable: data?.transcriptionAvailable === false,
+          onOpenChat: data?.chatWorkspaceReady ? message => { closeDetail(); openCustomer(lead.id, typeof message === 'string' ? message : ''); } : null,
           onRevokeBackfill: eventId => void commit('revoke-backfill', { eventId }),
           dailyAgents: teamMode ? data.dailyAgents : null, readOnly: manager,
           gradingReady: data?.gradeSuggestionReady,
@@ -3175,7 +3213,7 @@ const bundle = {
             owner: teamMode && lead.owner?.id === data.person.id, confirming: confirming === lead.id, matching: matching === lead.id,
             candidates: visible.filter(item => lead.firstResponse.legacyIds?.includes(item.id)),
             onAsk: () => setConfirming(lead.id), onConfirm: () => void confirmReply(lead.id),
-            onMatch: teamMode ? () => { setDetailId(''); go('claims'); setMatching(lead.id); } : null,
+            onMatch: teamMode ? () => matchResponse(lead) : null,
             onConfirmMatch: conversationId => void confirmReply(lead.id, conversationId) }) }));
 
       const onboardingPending = !manager && teamMode && !onboarding.complete && onboarding.steps?.length !== 0;
@@ -3236,7 +3274,7 @@ const bundle = {
                 const state = customerState(item);
                 const last = lastCustomerChat(item);
                 return h('li', { key: item.id }, h('button', { type: 'button', className: 'sales-thread', 'aria-current': item.id === lead.id ? 'true' : undefined,
-                  onClick: () => setOpenId(item.id) },
+                  onClick: () => openCustomer(item.id) },
                 h('span', { className: 'sales-tile', 'aria-hidden': true }, [...(item.name || '客')][0]),
                 h('span', { className: 'sales-thread-main' },
                   h('span', null, h('strong', null, item.name), h('small', null, last?.at ? dateKey(last.at) === todayKey() ? clock(last.at) : when(last.at).split(' ')[0] : '')),
@@ -3245,9 +3283,10 @@ const bundle = {
               }))),
             h('section', { className: 'sales-convo-main' },
               h(NativeChatWorkspace, { key: lead.id + ':' + role, leadId: lead.id, role,
-                customer: lead, cachedAt: lead.chatFacts?.version ?? lead.profile?.chatsUpdatedAt, initialTab: 'portrait',
+                customer: lead, cachedAt: lead.chatFacts?.version ?? lead.profile?.chatsUpdatedAt, initialTab: 'portrait', initialMessage: focusedMessage,
                 onOpenDetail: () => { setDetailPanel('overview'); setDetailId(lead.id); },
-                onOpenPhone: () => { setDetailPanel('phone'); setDetailId(lead.id); } }))),
+                onOpenPhone: () => { setDetailPanel('phone'); setDetailId(lead.id); },
+                phoneUnavailable: data?.transcriptionAvailable === false }))),
           detailModal);
       }
 
@@ -3283,7 +3322,7 @@ const bundle = {
                   h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text),
                   h('span', { className: 'sales-actions' },
                     own && (possible
-                      ? quietButton('核对对话', { onClick: () => { setMatching(item.id); go('claims'); } })
+                      ? quietButton('核对对话', { onClick: () => matchResponse(item) })
                       : quietButton(confirming === item.id ? '确认已回复' : '我已回复', { disabled: busy,
                         onClick: () => confirming === item.id ? void confirmReply(item.id) : setConfirming(item.id) })),
                     quietButton('打开客户', { className: 'sales-button sales-small-button sales-primary', onClick: () => { go('customers'); openCustomer(item.id); } }))));
@@ -3296,7 +3335,8 @@ const bundle = {
               : caption('今天还没有已确认的首响。'),
             rows.length > 0 && h('details', { className: 'sales-disclosure' }, h('summary', null, '今天每个人的首响'),
               h(FirstResponseReport, { rows })),
-            caption('只在工作时段计时；开通提醒之前进来的老客户不计首响。'));
+            h('div', { className: 'sales-toolbar' }, caption('只在工作时段计时；开通提醒之前进来的老客户不计首响。'),
+              quietButton('刷新首响', { disabled: busy, onClick: () => void chatSync() })));
         }
         if (tab === 'team' && !subView) {
           return manager && h(TeamDashboard, { data, admin,

@@ -149,7 +149,7 @@
     }
 
     function CustomerDetail({ lead, agents, dailyAgents, role, busy, onSubmit, onRevokeBackfill, gradingReady,
-      readOnly, onMasterUpload, masterReceipt, firstResponsePanel, initialPanel = 'overview', onClose, feedback, onOpenChat }) {
+      readOnly, onMasterUpload, masterReceipt, firstResponsePanel, initialPanel = 'overview', onClose, feedback, onOpenChat, phoneUnavailable }) {
       const [panel, setPanel] = useState(initialPanel);
       const [editor, setEditor] = useState('');
       const [replyGeneration, setReplyGeneration] = useState(false);
@@ -158,6 +158,9 @@
       const [dossier, setDossier] = useState(null);
       const [followDate, setFollowDate] = useState(lead?.nextAt || '');
       const [chatError, setChatError] = useState('');
+      const planEditor = useRef(null);
+      useEffect(() => { if (editor) planEditor.current?.scrollIntoView({ block: 'nearest' }); }, [editor]);
+      useEffect(() => setFollowDate(lead?.nextAt || ''), [lead?.nextAt]);
       useEffect(() => {
         if (!teamMode || !lead) return;
         const request = new AbortController();
@@ -205,7 +208,7 @@
             lead.queueStatus !== 'closed' && h('label', null, '下次跟进', h('input', { name: 'nextAt', type: 'date',
               value: followDate, onChange: event => setFollowDate(event.target.value) })),
             button('保存', { type: 'submit', disabled: busy, className: 'sales-button sales-primary' }))) : null;
-      const plan = dailyAgents && h('details', { className: 'sales-disclosure', open: editor ? true : undefined,
+      const plan = dailyAgents && h('details', { className: 'sales-disclosure', ref: planEditor, open: editor ? true : undefined,
         onToggle: event => { if (!event.currentTarget.open && editor) setEditor(''); } },
         h('summary', null, canFollow ? '编辑分级和跟进计划' : '查看分级和跟进计划'),
         h(DailyCustomerActions, { lead, role, busy, onSubmit, gradingReady, canEdit: canFollow,
@@ -271,6 +274,8 @@
               setting('预算', '根据客户表达整理', value('budget', portrait?.portrait?.budget) || '待补充'),
               setting('联系方式', '客户的偏好', lead.contactRestriction || value('contact', lead.contact) || '待补充')),
             followForm(),
+            phoneUnavailable && h('div', { className: 'sales-actions' },
+              button('导入电话录音', { disabled: true, title: '当前运行方式不支持录音转写' })),
             plan,
             teamMode && h('details', { className: 'sales-disclosure' }, h('summary', null, '完整档案与修正'),
               h(CustomerDossier, { lead, role, canEdit: canFollow, onLoaded: setDossier })),
@@ -308,7 +313,7 @@
     }
 
     function NativeChatWorkspace({ leadId, role, cachedAt, initialTab, customer, onOpenDetail, onOpenPhone,
-      assistantOnly, generateOnOpen, onEvidence }) {
+      assistantOnly, generateOnOpen, onEvidence, initialMessage, phoneUnavailable }) {
       const mount = useRef(null);
       const current = useRef(null);
       current.current = { customer, onOpenDetail, onOpenPhone, onEvidence };
@@ -319,10 +324,10 @@
         let release;
         import(workspaceAssets + 'workspace.js').then(({ mountChatWorkspace }) => {
           if (!disposed) release = mountChatWorkspace(node, { actor: role, leadId, embedded: true, initialTab,
-            assistantOnly, generateOnOpen, onSession: checkSession, customer: () => current.current.customer,
+            assistantOnly, generateOnOpen, initialMessage, phoneUnavailable, onSession: checkSession, customer: () => current.current.customer,
             onOpenDetail: onOpenDetail ? () => current.current.onOpenDetail() : undefined,
             onOpenPhone: onOpenPhone ? () => current.current.onOpenPhone() : undefined,
-            onEvidence: onEvidence ? () => current.current.onEvidence() : undefined,
+            onEvidence: onEvidence ? id => current.current.onEvidence(id) : undefined,
             chatEndpoint: teamMode ? teamApi + 'chat' : undefined });
         }).catch(() => {
           if (!disposed) setError('无法载入聊单分析，请刷新页面。');
@@ -331,7 +336,7 @@
           disposed = true;
           release?.();
         };
-      }, [leadId, role, cachedAt, initialTab, assistantOnly, generateOnOpen]);
+      }, [leadId, role, cachedAt, initialTab, assistantOnly, generateOnOpen, initialMessage, phoneUnavailable]);
       return h('section', { className: 'sales-workspace-pane', id: 'sales-detail', 'aria-label': '聊单分析' },
         h('link', { rel: 'stylesheet', href: workspaceAssets + 'workspace.css' }),
         error ? caption(error, { role: 'alert' }) : null,

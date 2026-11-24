@@ -15,14 +15,21 @@ const briefDate = value => {
 const draftCache = new Map();
 const replyTargets = new Map();
 const evidenceText = value => String(value ?? '').toLowerCase().replace(/[\p{P}\p{Z}\s]/gu, '');
+const wordSegments = new Intl.Segmenter('zh-CN', { granularity: 'word' });
 export function portraitEvidence(value, evidence, messageId) {
   if (messageId) return evidence.find(message => message.id === messageId);
-  // The current API returns evidence for the whole portrait. Only show an inline
-  // link when an actual quote fragment identifies a single message.
+  // The current API returns evidence for the whole portrait. Use a unique
+  // overlap in an actual cited message and keep ambiguous quotes in the log.
   const phrase = evidenceText(value);
-  const snippets = Array.from(phrase, (_, index) => phrase.slice(index, index + 5)).filter(part => part.length === 5);
-  const matches = evidence.filter(message => snippets.some(part => evidenceText(message.text).includes(part)));
-  return matches.length === 1 ? matches[0] : undefined;
+  const fragments = Array.from(phrase, (_, index) => phrase.slice(index, index + 4)).filter(part => part.length === 4);
+  const terms = new Set([...wordSegments.segment(String(value ?? ''))]
+    .filter(part => part.isWordLike && part.segment.length >= 2).map(part => evidenceText(part.segment)));
+  const scores = evidence.map(message => {
+    const source = evidenceText(message.text);
+    const common = [...terms].filter(term => source.includes(term));
+    return { message, score: fragments.some(part => source.includes(part)) ? 4 + common.length : common.length };
+  }).sort((a, b) => b.score - a.score);
+  return scores[0]?.score >= 2 && scores[0].score > (scores[1]?.score || 0) ? scores[0].message : undefined;
 }
 export const workspaceTabs = manager => [
   ['portrait', '画像'], ['reply', '回复'], ['detail', '资料'],
@@ -40,7 +47,7 @@ const nativeMarkup = manager => '<p id="notice" class="notice" role="status" hid
 
 export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embedded = false, initialTab,
   chatEndpoint = '/api/sales/chat-workspace', customer, onOpenDetail, onOpenPhone, onSession, generateOnOpen = false,
-  assistantOnly = false, onEvidence } = {}) {
+  assistantOnly = false, onEvidence, initialMessage, phoneUnavailable } = {}) {
   const lifecycle = new AbortController();
   const byId = id => root.querySelector('#' + id);
   if (embedded) {
@@ -55,7 +62,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     filter: 'all',
     query: '',
     tab: initialTab || (embedded ? 'portrait' : 'reply'),
-    selectedMessage: '',
+    selectedMessage: initialMessage || '',
     selectedAnalysis: new Map(),
     drafts: draftCache,
     busy: '',
@@ -255,7 +262,10 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const firstLabel = first?.state === 'replied' ? '首响 ' + first.minutes + ' 分钟'
       : first?.state === 'waiting' ? '待首响' : first?.state === 'unknown' ? '首响待核对' : '';
     const last = fmt(time, lead.lastAt);
-    const syncLabel = lead.bound ? '聊天已同步' + (last ? '（最近消息 ' + briefDate(lead.lastAt) + '）' : '') : '待关联企微会话';
+    const syncedAt = lead.syncedAt ?? card?.chatFacts?.syncedAt;
+    const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(syncedAt)) / 60000));
+    const syncLabel = lead.bound ? '聊天已同步' + (Number.isFinite(elapsed) ? '（' + elapsed + ' 分钟前）'
+      : last ? '（最近消息 ' + fmt(chartDay, lead.lastAt) + ' ' + last + '）' : '') : '待关联企微会话';
     node.innerHTML = `
       <header class="conversation-head">
         <div class="conversation-person">
@@ -263,7 +273,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
           <p class="conversation-meta">${escapeHtml([lead.source || '企微', firstLabel, syncLabel].filter(Boolean).join(' · '))}</p></div>
         </div>
         <div class="head-actions">
-          ${onOpenPhone ? '<button type="button" class="button secondary" data-command="phone">导入电话录音</button>' : ''}
+          ${onOpenPhone ? '<button type="button" class="button secondary" data-command="phone"' +
+            (phoneUnavailable ? ' disabled title="当前运行方式不支持录音转写"' : '') + '>导入电话录音</button>' : ''}
           ${onOpenDetail ? '<button type="button" class="button secondary" data-command="detail">资料</button>' : ''}
           ${state.actor === 'manager' && !lead.bound ? '<button type="button" class="button secondary" data-command="bind">关联会话</button>' : ''}
         </div>
@@ -297,6 +308,15 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     byId('conversation').querySelectorAll('[data-message]').forEach(button => {
       button.setAttribute('aria-pressed', String(button.dataset.message === state.selectedMessage));
     });
+  }
+
+  function focusEvidence(id) {
+    state.selectedMessage = id;
+    mobilePane('conversation');
+    paintSelection();
+    const msg = byId('timeline')?.querySelector('[data-message="' + CSS.escape(id) + '"]');
+    msg?.scrollIntoView({ block: 'nearest' });
+    msg?.focus({ preventScroll: true });
   }
 
   function getEvidence(result) {
@@ -638,6 +658,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       if (state.busy) return;
       state.selectedMessage = data.message;
       paintSelection();
+      button.scrollIntoView({ block: 'nearest' });
       const message = active()?.messages.find(item => item.id === data.message);
       if (embedded && message?.direction === 'incoming' && message.text && message.kind !== 'placeholder') {
         chooseTab('reply');
@@ -652,12 +673,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     }
     if (data.evidence) {
       if (assistantOnly && onEvidence) { onEvidence(data.evidence); return; }
-      state.selectedMessage = data.evidence;
-      mobilePane('conversation');
-      paintSelection();
-      const msg = byId('timeline')?.querySelector('[data-message="' + CSS.escape(data.evidence) + '"]');
-      msg?.scrollIntoView({ block: 'nearest' });
-      msg?.focus({ preventScroll: true });
+      focusEvidence(data.evidence);
       return;
     }
     if (data.caseLink) {
@@ -723,8 +739,9 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   byId('reload')?.addEventListener('click', () => { void load(); });
   roleSelect?.addEventListener('change', () => { void load('', { actor: roleSelect.value }); });
   void load().then(() => {
-    if (!lifecycle.signal.aborted && generateOnOpen && active() &&
-      (active().messages.some(item => item.text) || active().followups.length)) void action('reply');
+    if (lifecycle.signal.aborted || !active()) return;
+    if (initialMessage && state.selectedMessage) focusEvidence(state.selectedMessage);
+    if (generateOnOpen && (active().messages.some(item => item.text) || active().followups.length)) void action('reply');
   });
   return () => {
     rememberDraft();
@@ -733,7 +750,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   };
 }
 
-const standalone = document.querySelector('[data-chat-standalone]');
+const standalone = typeof document === 'undefined' ? null : document.querySelector('[data-chat-standalone]');
 if (standalone) {
   const params = new URLSearchParams(location.search);
   mountChatWorkspace(standalone, { actor: params.get('actor') || 'manager', leadId: params.get('lead') || '' });

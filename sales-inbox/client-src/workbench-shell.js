@@ -26,7 +26,10 @@
       const dialog = useRef(null);
       useEffect(() => {
         const node = dialog.current;
-        node?.showModal();
+        if (node) {
+          node.showModal();
+          node.focus({ preventScroll: true });
+        }
         return () => node?.close();
       }, []);
       return h('dialog', { className: 'sales-modal-box', 'data-variant': variant, 'aria-label': title, ref: dialog,
@@ -67,7 +70,7 @@
       const provided = step.action;
       if (!provided) return fallback;
       const action = typeof provided === 'string' ? { type: provided } : provided;
-      const href = action.href || action.url || action.download;
+      const href = action.href || action.url || action.path || action.download;
       return { ...action, href, label: action.label || action.title || fallback?.label || '继续' };
     }
 

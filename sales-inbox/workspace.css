@@ -468,6 +468,7 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
 .sales-chat-embedded .evidence-button { border: 0; border-radius: 999px; background: var(--accent-soft); color: var(--accent); padding: 2px 9px; min-height: 24px; font-size: 12px; }
 .sales-chat-embedded .stale-note { border-radius: 12px; }
 .sales-chat-embedded .workspace-fold summary { font-weight: 500; font-size: 13px; }
+.sales-chat-embedded .assistant-content .workspace-fold { background: transparent; padding: 0 4px; margin: 0; border-radius: 0; border-top: 1px solid var(--line); }
 .sales-chat-embedded .case-card { background: var(--surface); border: 0; border-radius: 14px; padding: 10px 14px; margin: 0 0 8px; }
 .sales-chat-embedded .button { height: 32px; min-height: 32px; border-radius: 12px; padding: 0 12px; font-size: 13px; font-weight: 400; }
 .sales-chat-embedded .button.primary { background: var(--ink); border-color: var(--ink); color: var(--surface); }
@@ -505,7 +506,8 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
 .sales-chat .case-card summary { color: var(--secondary); cursor: pointer; font-size: 12px; }
 .sales-chat-embedded .draft-area .button.primary { flex-grow: 1; }
 .sales-chat-embedded.sales-chat-assistant-only .desk-grid { display: block; }
-.sales-chat-embedded.sales-chat-assistant-only :is(.assistant-tabs, .conversation-pane, .compact-nav) { display: none; }
+.sales-chat-embedded.sales-chat-assistant-only :is(.assistant-tabs, .compact-nav),
+.sales-chat-embedded.sales-chat-assistant-only .desk-grid .conversation-pane { display: none; }
 .sales-chat-embedded.sales-chat-assistant-only .assistant-pane { display: flex; min-height: 0; border: 0; border-radius: 16px; }
 .sales-chat-embedded.sales-chat-assistant-only .assistant-content { padding: 12px; }
 @container (min-width: 626px) {

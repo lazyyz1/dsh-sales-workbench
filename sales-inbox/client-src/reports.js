@@ -116,9 +116,11 @@
       const [reviewFilter, setReviewFilter] = useState('all');
       const [batchChoices, setBatchChoices] = useState({});
       const [yesterdayUploaded, setYesterdayUploaded] = useState(false);
+      const factEditor = useRef(null);
       const today = singaporeInput().slice(0, 10);
       const yesterday = new Date(Date.parse(today + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
       const showMaster = masterOpen && masterCustomers;
+      useEffect(() => { if (editor) factEditor.current?.scrollIntoView({ block: 'nearest' }); }, [editor]);
       useEffect(() => {
         if (showMaster) return;
         const request = new AbortController();
@@ -249,7 +251,7 @@
         h('details', { className: 'sales-disclosure' },
           h('summary', null, '已自动计入 ' + automatic.length + ' 项 ', h('span', { className: 'sales-label' }, '· 点开查看和改判')),
           automatic.length ? h('div', { className: 'sales-review-list' }, ...automatic.map(reviewCard)) : caption('暂无自动计入的事项。')),
-        editor && h('form', { key: editor.kind + ':' + editor.item.id, className: 'sales-form sales-card', onSubmit(event) {
+        editor && h('form', { key: editor.kind + ':' + editor.item.id, className: 'sales-form sales-card', ref: factEditor, onSubmit(event) {
           event.preventDefault();
           const fields = Object.fromEntries(new FormData(event.currentTarget));
           const changedTime = editor.kind === 'appointment' && fields.scheduledAt && fields.scheduledAt !== editor.item.suggestion?.scheduledAt;
@@ -358,7 +360,7 @@
       }
       const overdue = (report.firstResponse || []).reduce((sum, row) => sum + (row.overdue || 0), 0);
       if (overdue > late.length) actions.push({ key: 'overdue', tone: 'orange',
-        text: '首响统计共有 ' + overdue + ' 位超时', label: '查看首响', run: () => onReports('first') });
+        text: '另有 ' + (overdue - late.length) + ' 位客户首响超时', label: '查看首响', run: () => onReports('first') });
       if (pendingClaims > 0) actions.push({ key: 'claims', tone: 'blue',
         text: pendingClaims + ' 个本机会话等确认属于哪位客户', label: '去认领', run: onClaims });
       for (const person of people.filter(row => row.freshness === 'stale' || row.state === 'offline')) {
