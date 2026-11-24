@@ -22,15 +22,28 @@ export function ensureClaimTables(db) {
   );
   CREATE TABLE IF NOT EXISTS employee_chat_participants (
     tenant TEXT NOT NULL, source TEXT NOT NULL, participant_id TEXT NOT NULL, lead TEXT NOT NULL,
-    method TEXT NOT NULL CHECK (method IN ('mobile', 'name+time', 'name+org', 'manual-attach', 'migration')),
+    method TEXT NOT NULL CHECK (method IN ('mobile', 'name+time', 'name+org', 'added-time', 'name+greeting', 'manual-attach', 'migration')),
     created_at TEXT NOT NULL, PRIMARY KEY (tenant, source, participant_id)
   );
   CREATE INDEX IF NOT EXISTS employee_chat_participant_lead ON employee_chat_participants (tenant, lead);
   CREATE TABLE IF NOT EXISTS customer_identity_files (
     name TEXT PRIMARY KEY, body TEXT NOT NULL
   );`);
+  const definition = db.prepare("SELECT sql FROM sqlite_master WHERE name = 'employee_chat_participants'").get().sql;
+  if (!definition.includes("'added-time'")) db.exec(`
+    ALTER TABLE employee_chat_participants RENAME TO employee_chat_participants_before_r3;
+    CREATE TABLE employee_chat_participants (
+      tenant TEXT NOT NULL, source TEXT NOT NULL, participant_id TEXT NOT NULL, lead TEXT NOT NULL,
+      method TEXT NOT NULL CHECK (method IN ('mobile', 'name+time', 'name+org', 'added-time', 'name+greeting', 'manual-attach', 'migration')),
+      created_at TEXT NOT NULL, PRIMARY KEY (tenant, source, participant_id)
+    );
+    INSERT INTO employee_chat_participants SELECT * FROM employee_chat_participants_before_r3;
+    DROP TABLE employee_chat_participants_before_r3;
+    CREATE INDEX employee_chat_participant_lead ON employee_chat_participants (tenant, lead);
+  `);
   const columns = tableColumns(db, 'employee_chat_claims');
   if (!columns.has('participant_id')) db.exec("ALTER TABLE employee_chat_claims ADD COLUMN participant_id TEXT NOT NULL DEFAULT ''");
+  if (!columns.has('clues_only')) db.exec('ALTER TABLE employee_chat_claims ADD COLUMN clues_only INTEGER NOT NULL DEFAULT 0');
   if (!columns.has('suggestions')) db.exec("ALTER TABLE employee_chat_claims ADD COLUMN suggestions TEXT NOT NULL DEFAULT '[]'");
 }
 

@@ -1,11 +1,12 @@
 ﻿#!/usr/bin/env node
+import { humanOutgoing } from '../sales-inbox/first-response.mjs';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import { pathToFileURL } from 'node:url';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
-import { bindParticipant, boundChatLeads, hasTable, migratedChatId, moveLocalChatIdentity } from '../sales-inbox/customer-identity-db.mjs';
+import { bindParticipant, boundChatLeads, hasTable, migratedChatId, moveLocalChatIdentity, tableColumns } from '../sales-inbox/customer-identity-db.mjs';
 import { flushIdentityFiles, identityFiles, mergeIdentityLeads, planIdentityFiles, readIdentityJson,
   rewriteIdentityReferences, stageIdentityFiles } from '../sales-inbox/customer-identity-data.mjs';
 import { messageFingerprint, openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
@@ -71,7 +72,19 @@ function scanLocal(db) {
   const firstAt = new Map(hasTable(db, 'local_chat_messages') ? db.prepare(`
     SELECT lead, sent_at, min(julianday(sent_at)) FROM local_chat_messages
     WHERE lead GLOB 'local-wecom-*' GROUP BY lead`).all().map(row => [row.lead, row.sent_at]) : []);
-  return { ids, tables, stored, threads, links, owners, staged, firstAt, bound: boundChatLeads(db) };
+  const firstOutgoing = new Map();
+  if (hasTable(db, 'local_chat_messages')) {
+    const columns = tableColumns(db, 'local_chat_messages');
+    for (const row of db.prepare(`SELECT lead, owner, direction, sent_at at,
+      ${columns.has('kind') ? 'kind' : "'text'"} kind, ${columns.has('raw_type') ? 'raw_type' : 'NULL'} raw_type
+      FROM local_chat_messages WHERE lead GLOB 'local-wecom-*' AND direction = 'outgoing' ORDER BY julianday(sent_at)`).all()) {
+      if (humanOutgoing(row) && Number.isFinite(Date.parse(row.at))) {
+        const key = JSON.stringify([row.owner, row.lead]);
+        if (!firstOutgoing.has(key)) firstOutgoing.set(key, row.at);
+      }
+    }
+  }
+  return { ids, tables, stored, threads, links, owners, staged, firstAt, firstOutgoing, bound: boundChatLeads(db) };
 }
 
 function validateVerified(config, canonical, local) {
@@ -112,7 +125,7 @@ function plan(folder, at, consolidated = null) {
     : readIdentityJson(join(folder, name), fallback);
   const file = join(folder, dbName);
   const scan = withRead(file, scanLocal, { ids: new Set(), tables: [], stored: [], threads: [], links: [], owners: new Map(),
-    staged: [], firstAt: new Map(), bound: new Set() });
+    staged: [], firstAt: new Map(), firstOutgoing: new Map(), bound: new Set() });
   const ids = scan.ids;
   const notices = withRead(join(folder, noticeFile), db => hasTable(db, 'wecom_notifications')
     ? db.prepare("SELECT DISTINCT lead FROM wecom_notifications WHERE lead GLOB 'local-wecom-*'").all().map(row => row.lead) : [], []);
@@ -150,7 +163,7 @@ function plan(folder, at, consolidated = null) {
     const firstAt = [scan.firstAt.get(from), lead?.firstAt, ...history.map(row => row.at)]
       .filter(value => Number.isFinite(Date.parse(value))).sort((a, b) => Date.parse(a) - Date.parse(b))[0];
     let match = !verified && owner ? matchConversation({ name, displayName: threads[0]?.last_name,
-      metadata, firstAt, addedAt: lead?.addedAt ?? lead?.wecom?.addedAt }, [...canonical.values()],
+      metadata, firstAt, firstOutgoingAt: scan.firstOutgoing.get(JSON.stringify([owner, from])), addedAt: lead?.addedAt ?? lead?.wecom?.addedAt }, [...canonical.values()],
     { ownerId: owner, boundLeadIds: bound }) : { decision: 'none', suggestions: [] };
     if (verified === null && match.decision === 'bind') match = { decision: 'suggest', suggestions: match.suggestions };
     const targetId = verified || (match.decision === 'bind' ? match.leadId : '');

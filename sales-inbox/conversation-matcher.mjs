@@ -1,6 +1,11 @@
 // Exact mobile takes precedence. Name evidence must be unique before any corroboration.
-const SCORE = { mobile: 100, remark: 50, name: 45, time: 20, organization: 15, similar: 10 };
-const HOUR = 3600000;
+const SCORE = { added: 120, greeting: 25, mobile: 100, remark: 50, name: 45, time: 20, organization: 15, similar: 10 };
+const MINUTE = 60000;
+const HOUR = 60 * MINUTE;
+// System addition is symmetric. A greeting must follow the contact creation.
+const ADDED_WINDOW = 5 * MINUTE;
+const GREETING_WINDOW = 30 * MINUTE;
+// Preserve the established Task A name + time corroboration.
 const TIME_WINDOW = 48 * HOUR;
 const MIN_SIMILAR_LENGTH = 2;
 const MAX_SUGGESTIONS = 3;
@@ -16,8 +21,8 @@ function names(value, organizations) {
     .filter(Boolean);
 }
 
-export function matchConversation(conversation, leads, { ownerId, boundLeadIds = new Set() } = {}) {
-  const { firstAt, addedAt } = conversation;
+export function matchConversation(conversation, leads, { ownerId, boundLeadIds = new Set(), includeSignals = false } = {}) {
+  const { firstAt, addedAt, firstOutgoingAt } = conversation;
   const metadata = conversation.metadata || {};
   const phone = mobile(metadata.mobile);
   const organization = normalize(metadata.organization);
@@ -35,7 +40,12 @@ export function matchConversation(conversation, leads, { ownerId, boundLeadIds =
     const sameMobile = Boolean(phone && Array.isArray(info.remark_mobiles) && info.remark_mobiles.some(value => mobile(value) === phone));
     const similar = !exact && observed.some(a => [...remarks, ...namesOnLead].some(b =>
       Math.min(a.length, b.length) >= MIN_SIMILAR_LENGTH && (a.includes(b) || b.includes(a))));
-    if (!sameMobile && !exact && !similar) continue;
+    const entered = time(lead.enteredAt);
+    const additionGap = Math.abs(time(addedAt) - entered);
+    const greetingGap = time(firstOutgoingAt) - entered;
+    const added = additionGap <= ADDED_WINDOW;
+    const greeting = greetingGap >= 0 && greetingGap <= GREETING_WINDOW;
+    if (!sameMobile && !exact && !similar && !added && !greeting) continue;
     let score = 0;
     const reasons = [];
     const add = (points, reason) => { score += points; reasons.push(reason); };
@@ -46,16 +56,38 @@ export function matchConversation(conversation, leads, { ownerId, boundLeadIds =
       .map(at => Math.abs(at - (time(info.createtime) || time(lead.enteredAt)))));
     const near = difference <= TIME_WINDOW;
     const sameOrg = Boolean(organization && [info.corpName, info.remark_corp_name].some(value => normalize(value) === organization));
-    if (near) add(SCORE.time, '添加时间相差 ' + Number((difference / HOUR).toFixed(1)) + ' 小时');
+    if (added) add(SCORE.added, '添加时间相差 ' + Number((additionGap / MINUTE).toFixed(1)) + ' 分钟');
+    if (greeting) add(SCORE.greeting, '首条问候在添加后 ' + Number((greetingGap / MINUTE).toFixed(1)) + ' 分钟');
+    if (near && !added && !greeting) add(SCORE.time, '添加时间相差 ' + Number((difference / HOUR).toFixed(1)) + ' 小时');
     if (sameOrg) add(SCORE.organization, '公司一致');
-    matches.push({ leadId: lead.id, score, reasons, sameMobile, exact, near, sameOrg });
+    matches.push({ leadId: lead.id, score, reasons, sameMobile, exact, similar, near, sameOrg, added, greeting, remark });
   }
   const phones = matches.filter(item => item.sameMobile);
   const exact = matches.filter(item => item.exact);
-  const selected = phones.length === 1 ? phones[0] : !phones.length && exact.length === 1 ? exact[0] : null;
-  const method = selected?.sameMobile ? 'mobile' : selected?.near ? 'name+time' : selected?.sameOrg ? 'name+org' : '';
+  const additions = matches.filter(item => item.added);
+  const greetings = matches.filter(item => item.greeting);
+  const conflicts = (rows, selected) => rows.length && !rows.includes(selected);
+  const phoneMatch = phones.length === 1 ? phones[0] : null;
+  const addition = additions.length === 1 ? additions[0] : null;
+  const named = exact.length === 1 ? exact[0] : null;
+  let selected;
+  let method;
+  if (phoneMatch && !conflicts(additions, phoneMatch)) {
+    selected = phoneMatch;
+    method = 'mobile';
+  } else if (!phones.length && addition && !conflicts(exact, addition)) {
+    selected = addition;
+    method = 'added-time';
+  } else if (!phones.length && named && additions.length <= 1 && !conflicts(additions, named)) {
+    selected = named;
+    method = greetings.length === 1 && greetings[0] === named ? 'name+greeting' :
+      named.near ? 'name+time' : named.sameOrg ? 'name+org' : '';
+  }
   const suggestions = matches.sort((a, b) => b.score - a.score || a.leadId.localeCompare(b.leadId))
     .slice(0, MAX_SUGGESTIONS).map(({ leadId, score, reasons }) => ({ leadId, score, reasons }));
-  return method ? { decision: 'bind', leadId: selected.leadId, method, suggestions }
-    : { decision: suggestions.length ? 'suggest' : 'none', suggestions };
+  const signals = includeSignals ? { signals: Object.fromEntries(
+    ['sameMobile', 'exact', 'similar', 'remark', 'near', 'sameOrg', 'added', 'greeting'].map(
+      signal => [signal, matches.filter(item => item[signal]).length])) } : {};
+  return method ? { decision: 'bind', leadId: selected.leadId, method, suggestions, ...signals }
+    : { decision: suggestions.length ? 'suggest' : 'none', suggestions, ...signals };
 }
