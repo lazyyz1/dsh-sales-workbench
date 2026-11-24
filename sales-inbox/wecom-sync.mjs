@@ -39,12 +39,12 @@ function stateLock(path) {
   return () => unlinkSync(lock);
 }
 
-export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenchRequest = fetchImpl, now = Date.now, sleep = wait,
+export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenchRequest = fetchImpl, workbenchOrigin, now = Date.now, sleep = wait,
   log = (...parts) => console.log(stamp(), ...parts), warn = (...parts) => console.warn(stamp(), 'WARN', ...parts) }) {
   const { corpId, secret } = config;
   const maxPerTick = Math.max(1, Math.floor(Number(config.maxPerTick) || 40));
   const { get, detail, memberName: lookupName } = createWeComContactApi(config, { fetchImpl, now, sleep });
-  const workbench = 'http://127.0.0.1:' + (config.workbenchPort || 3083);
+  const workbench = workbenchOrigin || 'http://127.0.0.1:' + (config.workbenchPort || 3083);
   const worker = { 'x-sales-pilot': createHash('sha256').update('sales-wecom-import:' + secret).digest('hex') };
   const names = new Map();
 

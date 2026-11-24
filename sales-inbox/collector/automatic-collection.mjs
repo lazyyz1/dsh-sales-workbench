@@ -181,8 +181,9 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
       if (desktop && externalIds.has(chat.participantId)) fields.externalId = chat.participantId;
       try {
         if (!messages.length) {
-          if (desktop && previousClues !== clues && chat.participantId) {
-            await session.onboard({ ...fields, action: 'observe' });
+          if (desktop && previousClues !== clues && (chat.participantId || chat.addedAt)) {
+            const receipt = await session.onboard({ ...fields, action: 'observe' });
+            if (receipt.pendingClaim) counts.pending.add(receipt.claimId);
           }
           checkpoint.chats[conversation] = { cursor, versions, clues };
           continue;

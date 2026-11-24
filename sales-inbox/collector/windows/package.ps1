@@ -46,11 +46,13 @@ function Stop-CollectorTask([string]$Root, [string]$Name) {
 
 function Expand-CollectorUpdate([string]$Root, [string]$Version, [string]$Sha256) {
     if ($Version -notmatch '^\d{1,6}\.\d{1,6}\.\d{1,6}$' -or $Sha256 -notmatch '^[a-f0-9]{64}$') { throw 'Invalid update metadata.' }
+    $Root = [IO.Path]::GetFullPath($Root).TrimEnd('\')
     $zip = Join-Path $Root 'update.zip'
     if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $Sha256) { throw 'Update hash mismatch.' }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
-    $stage = Join-Path $Root ('stage-' + [Guid]::NewGuid().ToString('N'))
+    $stage = [IO.Path]::GetFullPath((Join-Path $Root ('stage-' + [Guid]::NewGuid().ToString('N'))))
     [void](New-Item -ItemType Directory -Path $stage)
+    $prefix = [IO.Path]::GetFullPath($stage + '\')
     try {
         $file = [IO.Compression.ZipFile]::OpenRead($zip)
         try {
@@ -62,8 +64,8 @@ function Expand-CollectorUpdate([string]$Root, [string]$Version, [string]$Sha256
                 if ($total -gt 268435456 -or $entries.ContainsKey($name) -or $name -match '(^/|:|\\|(^|/)\.\.?(/|$))' -or
                     $name -eq 'collector.json' -or !$entry.Name) { throw 'Invalid file in collector package.' }
                 $entries[$name] = $true
-                $path = [IO.Path]::GetFullPath((Join-Path $stage $name))
-                if (!$path.StartsWith($stage + '\', [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid package path.' }
+                $path = [IO.Path]::GetFullPath([IO.Path]::Combine($prefix, $name.Replace('/', '\')))
+                if (!$path.StartsWith($prefix, [StringComparison]::OrdinalIgnoreCase)) { throw 'Invalid package path.' }
                 [void][IO.Directory]::CreateDirectory([IO.Path]::GetDirectoryName($path))
                 [IO.Compression.ZipFileExtensions]::ExtractToFile($entry, $path, $false)
             }

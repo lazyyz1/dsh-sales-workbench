@@ -25,7 +25,8 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
     if (!/^ww[A-Za-z0-9]+$/.test(config.corpId || '') || !config.secret) throw new RequestError(409, '请先配置企微同步');
     stopping = false;
     outcome = undefined;
-    const sync = createWeComSync({ config, statePath: join(workerHome, 'wecom-sync.state.json'), workbenchRequest, fetchImpl, now,
+    const sync = createWeComSync({ config, statePath: join(workerHome, 'wecom-sync.state.json'),
+      workbenchRequest, workbenchOrigin: 'https://workbench.invalid', fetchImpl, now,
       log: () => undefined, warn: () => logger.warn?.('[sales-inbox] 存量导入遇到未能处理的客户') });
     job = sync.importExisting({ stopped: () => stopping }).then(result => {
       if (result.failed || !backfill().ready) outcome = { issue: '部分存量客户未导入，请检查企微客户联系权限后重试。' };

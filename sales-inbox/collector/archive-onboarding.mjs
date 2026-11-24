@@ -5,6 +5,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { archiveMessageTypes, archivePayloadColumns, serializeArchiveMessage } from './archive-messages.mjs';
 
 export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
+// The raw system types classified by the 0.0.18 parser, including old stubs tagged unsupported.
+const systemRawTypes = new Set([38, 40, 501, 503, 671, 10000, 1001, 1002, 1004, 1006, 1017, 1018, 1022, 1051, 1052, 1055, 1073, 2063]);
 
 function read(archiveHome, callback, empty) {
   const file = join(archiveHome, 'serverData', 'archive.db');
@@ -104,7 +106,7 @@ export function latestArchiveSources(archiveHome, previousBatches, installation,
 }
 
 function isContactAddition(row) {
-  const phrase = /已添加.{0,40}(?:联系人|好友)|你已添加|通过了.{0,20}验证|现在可以开始聊天/;
+  const phrase = /已添加.{0,40}(?:联系人|好友)|通过了.{0,20}(?:朋友|好友|联系人).{0,10}验证|现在(?:我们)?可以开始聊天/;
   if (phrase.test(row.body_text || '')) return true;
   try {
     const payload = JSON.parse(row.payload_json || 'null');
@@ -117,7 +119,7 @@ export function archiveSource(db, source, installation, externalIds, selectDelta
   const chats = db.prepare(`SELECT c.conversation_id id, c.display_name name, max(m.sent_at) lastAt
     FROM messages m JOIN conversations c ON c.conversation_id = m.conversation_id
     WHERE m.source_instance_id = ? AND c.conversation_type = 'direct'
-      AND m.direction IN ('incoming', 'outgoing') AND m.message_type IN (${archiveMessageTypes})
+      AND (m.message_type = 'system' OR (m.direction IN ('incoming', 'outgoing') AND m.message_type IN (${archiveMessageTypes})))
     GROUP BY c.conversation_id, c.display_name ORDER BY lastAt DESC`).all(source);
   const participants = db.prepare('SELECT participant_id, display_name, participant_kind, metadata_json FROM participants WHERE participant_id = ?');
   const senders = db.prepare(`SELECT DISTINCT sender_id id FROM messages WHERE source_instance_id = ?
@@ -164,13 +166,13 @@ export function archiveSource(db, source, installation, externalIds, selectDelta
     const timeline = (selected.times || selected.messages).filter(row => Number.isFinite(Date.parse(row.at)));
     const firstAt = timeline.reduce((first, row) => !first || Date.parse(row.at) < Date.parse(first) ? row.at : first, '');
     const firstOutgoingAt = timeline.filter(row => row.direction === 'outgoing' &&
-      ![38, 501, 1002, 1017, 1022].includes(Number(row.raw_type)) &&
+      !systemRawTypes.has(Number(row.raw_type)) &&
       (!(row.kind === 'placeholder' || row.type === 'unsupported') || (row.raw_type != null && /^-?\d+$/.test(row.raw_type)))).reduce(
       (first, row) => !first || Date.parse(row.at) < Date.parse(first) ? row.at : first, '');
-    if (!firstAt) continue;
     const { times, ...selection } = selected;
     const addedAt = addition.iterate(source, chat.id).find(row => Number.isFinite(Date.parse(row.at)) &&
       isContactAddition(row))?.at;
+    if (!firstAt && !addedAt) continue;
     const info = metadata(peer);
     conversations.push({
       conversation: keyForChat, legacy: digest([source, chat.id]),
