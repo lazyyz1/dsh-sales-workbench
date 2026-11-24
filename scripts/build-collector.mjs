@@ -34,6 +34,7 @@ export function makeCollectorPackage({ version, node, nodeLicense, archive, arch
     files.set('tools/' + name, Buffer.from('\uFEFF' + readFileSync(join(windows, name), 'utf8').replace(/^\uFEFF/, '')));
   }
   files.set('tools/hide-archive.ps1', readFileSync(join(root, 'setup', 'employee-harness', 'hide-archive.ps1')));
+  if ([...files.values()].reduce((sum, bytes) => sum + bytes.length, 0) > maxPackageBytes) throw new Error('采集助手安装包过大。');
   const zip = createZip(files);
   if (zip.length > maxPackageBytes) throw new Error('采集助手安装包过大。');
   return zip;

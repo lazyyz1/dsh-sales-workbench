@@ -28,7 +28,7 @@ function Set-CollectorVersion([string]$Root, [string]$Version) {
     $file = Join-Path $Root 'current.txt'
     $temporary = $file + '.partial'
     [IO.File]::WriteAllText($temporary, $Version)
-    if ([IO.File]::Exists($file)) { [IO.File]::Replace($temporary, $file, $null) }
+    if ([IO.File]::Exists($file)) { [IO.File]::Replace($temporary, $file, ($file + '.previous')) }
     else { [IO.File]::Move($temporary, $file) }
 }
 

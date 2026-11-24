@@ -1,3 +1,5 @@
+import { deflateRawSync } from 'node:zlib';
+
 const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
   let crc = index;
   for (let i = 0; i < 8; i++) crc = (crc >>> 1) ^ ((crc & 1) ? 0xedb88320 : 0);
@@ -6,6 +8,8 @@ const crcTable = Uint32Array.from({ length: 256 }, (_, index) => {
 
 function entry(name, data, offset) {
   const path = Buffer.from(name, 'utf8');
+  const compressed = data.length >= 32768 ? deflateRawSync(data, { level: 4 }) : data;
+  const stored = compressed.length < data.length ? compressed : data;
   let crc = 0xffffffff;
   for (const byte of data) crc = (crc >>> 8) ^ crcTable[(crc ^ byte) & 255];
   const local = Buffer.alloc(30);
@@ -15,14 +19,15 @@ function entry(name, data, offset) {
   central.writeUInt16LE(20, 4);
   local.writeUInt16LE(20, 4);
   local.writeUInt16LE(0x800, 6);
+  local.writeUInt16LE(stored === data ? 0 : 8, 8);
   local.writeUInt16LE(33, 12);
   local.writeUInt32LE((crc ^ 0xffffffff) >>> 0, 14);
-  local.writeUInt32LE(data.length, 18);
+  local.writeUInt32LE(stored.length, 18);
   local.writeUInt32LE(data.length, 22);
   local.writeUInt16LE(path.length, 26);
   local.copy(central, 6, 4);
   central.writeUInt32LE(offset, 42);
-  return { local: Buffer.concat([local, path, data]), central: Buffer.concat([central, path]) };
+  return { local: Buffer.concat([local, path, stored]), central: Buffer.concat([central, path]) };
 }
 
 function endRecord(count, size, offset) {
