@@ -13,6 +13,8 @@ const publicPerson = ({ id, name }) => ({ id, name });
 export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)), now = Date.now }) {
   const directory = storage.readOnly ? null : createPeople(storage, now);
   const records = storage.doc('sales-accounts');
+  const devices = storage.doc('collector-devices');
+  const memberNames = storage.doc('collector-member-names');
   const members = () => directory?.list() ?? [];
   const list = () => {
     const counts = Map.groupBy(storage.listCustomers(), row => row.owner_id);
@@ -91,6 +93,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return transaction(() => {
       const id = currentSession(session);
       const target = directory.bind(id, identity);
+      if (identity.name) memberNames.set(JSON.stringify([target, identity.corpId, identity.userId]), identity.name);
       if (target !== id) {
         records.set(target, records.get(id));
         records.delete(id);
@@ -111,7 +114,13 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
       const actor = requireAdmin(session);
       if (action === 'rebind') directory.bind(id, value, { actorId: actor, admin: true });
       else directory.manage(id, actor, action, value);
-      if (['disable', 'unbind', 'rebind'].includes(action)) records.delete(id);
+      if (['disable', 'unbind', 'rebind'].includes(action)) {
+        records.delete(id);
+        for (const [deviceId, row] of devices.entries()) {
+          if (row.personId === id && row.revokedAt == null) devices.set(deviceId, { ...row, revokedAt: now(), lastSuccessAt: null });
+        }
+      }
+      if (action === 'rebind' && value.name) memberNames.set(JSON.stringify([id, value.corpId, value.userId]), value.name);
     });
   }
 
@@ -135,7 +144,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
-  readOnlyResponse, transferCustomer, firstResponse, firstResponseToday, notifySettings }) {
+  readOnlyResponse, transferCustomer, firstResponse, firstResponseToday, notifySettings, collectorRoutes }) {
   const json = (value, status = 200) => Response.json(value, { status, headers: noCache });
   return async request => {
     const url = new URL(request.url);
@@ -145,6 +154,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       return json({ error: '请在当前工作台内操作' }, 403);
     }
     const endpoint = url.pathname.split('/').at(-1);
+    if (endpoint === 'collector-device' && collectorRoutes) return collectorRoutes.deviceRoute(request);
     if (['feishu-start', 'feishu-poll'].includes(endpoint) && request.method === 'POST') {
       if (!feishuLogin) return json({ error: '飞书扫码登录尚未配置' }, 503);
       if (!request.headers.get('content-type')?.startsWith('application/json')) return json({ error: '登录格式有误' }, 415);
@@ -165,6 +175,9 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     }
     if (accounts.directory && !setup?.linked) return json({ error: '请先绑定企业微信', code: 'WECOM_BINDING_REQUIRED' }, 409);
     const manager = ['admin', 'manager', 'owner'].includes(session.role);
+    if (endpoint === 'collector' && collectorRoutes) {
+      return collectorRoutes.browserRoute(request, accounts.directory.get(session.person.id), session.role === 'admin');
+    }
     if (endpoint === 'notify-settings' && notifySettings) {
       accounts.requireAdmin(session);
       if (request.method === 'GET') {
@@ -217,6 +230,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     }
     if (endpoint === 'customer-claims' && localWeCom) {
       return localWeCom.claims(request, {
+        backfill: collectorRoutes?.backfill(),
         tenant: session.identity?.tenantKey, employee: session.person.id, owner: actor, name: person.name,
       }, ownedLeadsFor);
     }

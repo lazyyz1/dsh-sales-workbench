@@ -39,7 +39,7 @@ function stateLock(path) {
   return () => unlinkSync(lock);
 }
 
-export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Date.now, sleep = wait,
+export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenchRequest = fetchImpl, now = Date.now, sleep = wait,
   log = (...parts) => console.log(stamp(), ...parts), warn = (...parts) => console.warn(stamp(), 'WARN', ...parts) }) {
   const { corpId, secret } = config;
   const maxPerTick = Math.max(1, Math.floor(Number(config.maxPerTick) || 40));
@@ -63,7 +63,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
   }
 
   async function workbenchCall(body) {
-    const response = await fetchImpl(workbench + '/sales/api/lead', { headers: worker, signal: AbortSignal.timeout(60000),
+    const response = await workbenchRequest(workbench + '/sales/api/lead', { headers: worker, signal: AbortSignal.timeout(60000),
       ...(body ? { method: 'POST', headers: { 'content-type': 'application/json', ...worker }, body: JSON.stringify(body) } : {}) });
     const text = await response.text();
     let data;
@@ -201,6 +201,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
       if (rebuild) {
         for (const id of Object.keys(state.seen)) if (state.seen[id].baseline) delete state.seen[id];
         state.baselineDone = false;
+        delete state.backfillDone;
       }
       reconcile(state, leads, present, complete);
       if (!state.baselineDone) {
@@ -338,6 +339,10 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
           }
         }
         if (offset + maxPerTick < ids.length && !stopped()) await sleep(Math.max(30, Number(config.intervalSec) || 60) * 1000);
+      }
+      if (!dryRun && !stopped() && !failed && !Object.values(state.seen).some(row => row.baseline)) {
+        state.backfillDone = new Date(now()).toISOString();
+        save(state);
       }
       const report = { mode: dryRun ? 'dry-run' : 'import-existing', candidates: ids.length,
         ready: [...distribution.values()].reduce((sum, row) => sum + row.count, 0), imported, failed,

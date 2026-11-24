@@ -28,6 +28,8 @@ const salesPaths = new Map([
   ['/sales/team-api/notification-status', ['GET']],
   ['/sales/team-api/notify-settings', ['GET', 'POST']],
   ['/sales/team-api/collection-status', ['POST']],
+  ['/sales/team-api/collector', ['GET', 'POST']],
+  ['/sales/team-api/collector-device', ['GET', 'POST']],
   ['/sales/team-api/people', ['GET', 'POST']],
 ]);
 const responseHeaders = {
@@ -116,13 +118,16 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const requestHeaders = new Headers();
       const sessions = (req.headers.cookie || '').split(';').map(value => value.trim())
         .filter(value => /^(sales_workbench|sales_feishu_flow)=[A-Za-z0-9_-]{32}$/.test(value));
+      if (url.pathname === '/sales/team-api/collector-device' && req.headers.authorization) {
+        requestHeaders.set('authorization', req.headers.authorization);
+      }
       if (sessions.length) requestHeaders.set('cookie', sessions.join('; '));
       let body;
       if (req.method === 'POST') {
         if (!req.headers['content-type']?.startsWith('application/json')) return reply(res, 415, '提交格式有误');
         requestHeaders.set('content-type', 'application/json');
         requestHeaders.set('origin', upstream);
-        const limit = /\/(chat|local-wecom(?:-onboarding)?)$/.test(url.pathname) ? 65536 : 10000;
+        const limit = /\/(chat|collector-device|customer-claims|local-wecom(?:-onboarding)?)$/.test(url.pathname) ? 65536 : 10000;
         if (Number(req.headers['content-length']) > limit) return reply(res, 413, '提交内容过长');
         const chunks = [];
         let size = 0;
@@ -148,6 +153,8 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       }
       const contentType = result.headers.get('content-type');
       if (contentType) headers['content-type'] = contentType;
+      const disposition = result.headers.get('content-disposition');
+      if (disposition && url.pathname === '/sales/team-api/collector') headers['content-disposition'] = disposition;
       const cookies = result.headers.getSetCookie().filter(cookie => /^(sales_workbench|sales_feishu_flow)=/.test(cookie));
       if (cookies.length) headers['set-cookie'] = cookies.map(cookie => /;\s*secure\b/i.test(cookie) ? cookie : cookie + '; Secure');
       const output = req.method === 'HEAD' ? undefined : Buffer.from(await result.arrayBuffer());

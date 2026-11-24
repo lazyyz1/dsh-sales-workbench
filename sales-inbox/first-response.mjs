@@ -1,3 +1,4 @@
+import { urgentFreshness } from './collector/protocol.mjs';
 import { randomUUID } from 'node:crypto';
 import { businessDate } from './sales-daily.mjs';
 import { collectionWindow, validCollectionHours } from './setup/employee-harness/collection-hours.mjs';
@@ -88,7 +89,7 @@ export function createFirstResponse({ readConfig, readLocalEvidence, readArchive
         source: replyAt <= manualAt ? 'chat' : 'manual', minutes: rounded(replied - entered),
         ownerId: replyAt <= manualAt ? repliedBy : manual.employeeId }];
       const employee = employees.get(ownerId);
-      const fresh = employee?.lastSuccessAt >= Math.max(entered, at - 3 * minute) && employee.lastSuccessAt <= at;
+      const fresh = employee?.lastSuccessAt >= Math.max(entered, at - urgentFreshness) && employee.lastSuccessAt <= at;
       const matched = local?.matched || archive.length || verified.some(link => link.ownerId === ownerId);
       if (matched && fresh) return [lead.id, { state: 'waiting' }];
       const candidates = (evidence.unmatched.get(ownerId) || []).filter(row =>

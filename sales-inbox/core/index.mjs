@@ -24,6 +24,8 @@ import { createNotificationServices } from './notifications.mjs';
 import { createArchiveServices } from './archive.mjs';
 import { createConnectionRoutes } from './connections.mjs';
 import { createIntake } from './intake.mjs';
+import { createCollectorDevices } from '../collector-devices.mjs';
+import { createCollectorRoutes } from './collector-routes.mjs';
 import { createFirstResponse } from '../first-response.mjs';
 import { createFeishuCardCallback, feishuCardPath } from '../feishu-card-callback.mjs';
 
@@ -74,6 +76,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const localWeCom = createLocalWeComChats(folder, {
     storage, now, trackDossier: true, corpId: () => readSyncConfig().corpId,
     leadBusy: id => leadServices.busy(id),
+    coveragePeople: () => accounts.members().filter(row => row.feishu_tenant === companyIdentity()?.tenantKey ||
+      (row.wecom_corp_id && row.wecom_corp_id === readSyncConfig().corpId)),
   });
   const readMessages = lead => chatWorkspace.readMessages(lead);
   const apiKey = () => readApiKey(env, config.harnessEntry === true);
@@ -107,6 +111,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     folder, readMessages, chatWorkspace, getLead, localWeCom, fieldVersion, hasModel, profileModel: () => profileModel(env), generateCustomerAnalysis: input => generateCustomerAnalysis(input, modelOptions()),
     autoGradeEnabled, dailySettings, readSyncConfig, dossiers, originalCustomers, customerMaster, now,
   });
+  const devices = createCollectorDevices({ storage, directory: accounts.directory, tenant: () => companyIdentity()?.tenantKey,
+    corpId: () => readSyncConfig().corpId, publicOrigin: () => gatewayConfig()?.origin?.origin,
+    releaseDir: join(folder, 'collector-release'), now });
   const firstResponse = createFirstResponse({ readConfig: readSyncConfig, readLocalEvidence: localWeCom.firstResponseEvidence,
     readArchiveEvidence: chatWorkspace.firstResponseEvidence, collectionEmployees: () => collectionEmployees(true),
     getLead, updateLead, transaction: storage.transaction, now, legacyLinks: storage.doc('first-response-links'),
@@ -116,7 +123,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     localWeCom, leadBusy: id => leadServices.busy(id), readSyncConfig, feishuReportTables, feishuConfig, now, logger, firstResponse });
   const { collectionStatus, collectionEmployees, notices, feishu, notifySettings } = createNotificationServices({
     folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, firstResponse, peopleFor,
-    includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, now, fetchImpl,
+    includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, now, fetchImpl, deviceCollection: devices.evidence,
   });
   const cardCallback = createFeishuCardCallback({ readConfig: readSyncConfig, appId: feishu.appId,
     companyIdentity, directory: accounts.directory, receiptFor: notices.cardReceipt, confirm: firstResponse.confirm, now });
@@ -127,6 +134,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   function ownedLeadsFor(id) {
     return load(id === 'manager' ? undefined : id).filter(isMasterCustomer);
   }
+  const collectorRoutes = createCollectorRoutes({ devices, localWeCom, ownedLeadsFor, readSyncConfig, readSyncState: readWeComSyncState,
+    firstResponse, verifyMember: wecomLogin.verifyMember, workerHome, fetchImpl, now, logger,
+    workbenchRequest: (url, init) => routes.get('/sales/api/lead')(new Request(url, init)) });
   const salesTeam = accounts && createSalesTeam({
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure,
     readOnlyResponse, firstResponse, notifySettings, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
@@ -135,7 +145,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       const team = ownedLeadsFor('manager');
       return firstResponse.stats(team, peopleFor(team).filter(person => id === 'manager' || person.id === id), businessDate(now()));
     },
-    masterConfigured, collectionStatus, transcriptionAvailable: config.harnessEntry === false ? false : undefined,
+    masterConfigured, collectionStatus, collectorRoutes, transcriptionAvailable: config.harnessEntry === false ? false : undefined,
     notificationStatus: async () => ({ notifications: notices.status(), intake: intakeStatus(), analysisCalls: customerAnalysis.status(),
       noContactPermission: noContactPermission(readWeComSyncState(), now()),
       collectionEmployees: collectionEmployees(), feishu: await checkFeishu() }),
@@ -245,7 +255,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   function stop() {
     active = false;
-    return Promise.all([scheduler.stop(), daemon.stop()]);
+    return Promise.all([scheduler.stop(), daemon.stop(), collectorRoutes.stop()]);
   }
   function health() {
     return {

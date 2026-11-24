@@ -1,4 +1,4 @@
-import { createEmployeeCollectionStatus } from '../employee-collection-status.mjs';
+import { collectionFreshness, createEmployeeCollectionStatus } from '../employee-collection-status.mjs';
 import { createNotifications } from '../wecom-notify.mjs';
 import { validCollectionHours } from '../setup/employee-harness/collection-hours.mjs';
 import { createFeishuNotify, noticeLink, validChatId } from '../feishu-notify.mjs';
@@ -17,7 +17,7 @@ export function updateNotificationSettings(config, body, at) {
 }
 
 export function createNotificationServices({ folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, firstResponse, peopleFor,
-  includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now }) {
+  includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now, deviceCollection = () => new Map() }) {
   const collectionStatus = createEmployeeCollectionStatus(folder, { now });
   function collectionEmployees(includeAdmins = false) {
     const tenant = companyIdentity()?.tenantKey;
@@ -26,8 +26,12 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     const hours = config.notify?.collectionWorkHours;
     const roster = accounts.collectionMembers(tenant, config.corpId);
     const active = new Set(roster.filter(row => includeAdmins || row.role !== 'owner').map(row => row.employeeId));
-    return collectionStatus.list(tenant, roster, validCollectionHours(hours) ? hours : undefined)
-      .filter(row => active.has(row.employeeId));
+    const fallback = validCollectionHours(hours) ? hours : undefined;
+    const desktop = deviceCollection(tenant);
+    return collectionStatus.list(tenant, roster, fallback).filter(row => active.has(row.employeeId)).map(row => {
+      const observed = desktop.get(row.ownerId);
+      return observed ? collectionFreshness({ ...row, ...observed }, now(), fallback) : row;
+    });
   }
   const gatewayOrigin = () => gatewayConfig()?.origin?.origin || '';
   const feishu = createFeishuNotify({ readConfig: readSyncConfig, env, now, fetchImpl, directory: accounts.directory, companyIdentity });
