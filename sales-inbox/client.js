@@ -1893,6 +1893,13 @@ const bundle = {
           return h('article', { key: row.id, className: 'sales-claim' },
             h('strong', null, row.name),
             caption([row.ownerName, row.source, row.lastAt && when(row.lastAt), row.messageCount + ' 条消息'].filter(Boolean).join(' · ')),
+            ...(row.suggestions || []).flatMap(suggestion => {
+              const lead = eligible.find(item => item.id === suggestion.leadId);
+              return lead ? [h('div', { key: lead.id, className: 'sales-actions' },
+                caption([lead.name, ...suggestion.reasons].join(' · ')),
+                button('并入这位', { onClick: () => void resolve(row, 'attach', { customerId: lead.id }),
+                  disabled: Boolean(busy), 'aria-label': '并入这位：' + lead.name }))] : [];
+            }),
             h('div', { className: 'sales-actions' },
               button('并入客户', { onClick: choose('attach'), disabled: Boolean(busy) }),
               button('建立客户', { onClick: choose('create'), disabled: Boolean(busy) }),

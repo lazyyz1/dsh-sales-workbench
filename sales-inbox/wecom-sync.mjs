@@ -18,6 +18,11 @@ const readJson = file => JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/
 const emptyState = () => ({ baselineDone: false, seen: {}, pending: {}, missing: {}, members: [], memberWarnings: {} });
 const wait = ms => new Promise(done => setTimeout(done, ms));
 const stamp = () => new Date().toISOString().replace('T', ' ').slice(0, 19);
+const matchingClues = (contact, follow) => ({
+  name: contact.name, corpName: contact.corpName, remark: follow.remark, description: follow.description,
+  remark_corp_name: follow.remark_corp_name, remark_mobiles: follow.remark_mobiles, createtime: Number(follow.createtime) || null,
+});
+const clueVersion = clues => createHash('sha256').update(JSON.stringify(clues)).digest('hex');
 
 function stateLock(path) {
   const lock = path + '.lock';
@@ -183,7 +188,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
       cursors.add(cursor);
     } while (cursor);
     if (!contact || contact.external_userid !== id) throw new Error('企微未返回客户详情');
-    return { name: String(contact.name || '').trim() || '企微客户 ' + id.slice(-6),
+    return { name: String(contact.name || '').trim() || '企微客户 ' + id.slice(-6), corpName: contact.corp_name,
       follows: follows.filter(item => typeof item?.userid === 'string' && item.userid)
         .sort((a, b) => (Number(a.createtime) || Infinity) - (Number(b.createtime) || Infinity)) };
   }
@@ -216,10 +221,11 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
     if (!dryRun) {
       const result = await workbenchCall({ action: 'wecom-import', corpId, externalId: id, name: contact.name,
         memberId: first.userid, ownerName, enteredAt: new Date(Number(first.createtime) * 1000).toISOString(),
-        addWay: Number(first.add_way) || 0, backfill });
+        addWay: Number(first.add_way) || 0, backfill, matchingClues: matchingClues(contact, first) });
       log(`已导入 ${contact.name} → ${ownerName}（${result.created ? '新建' : '更新'}）`);
     }
-    return { at: new Date(now()).toISOString(), owner: first.userid, name: contact.name, ownerName };
+    return { at: new Date(now()).toISOString(), owner: first.userid, name: contact.name, ownerName,
+      matchingClues: true, clueSnapshot: clueVersion(matchingClues(contact, first)) };
   }
 
   async function lifecycle(state, id, kind, extra = {}) {
@@ -238,6 +244,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
       if (row.corpId !== corpId || typeof row.externalId !== 'string') continue;
       const seen = state.seen[row.externalId] ??= { at: new Date(now()).toISOString() };
       delete seen.baseline;
+      seen.matchingClues = row.matchingClues === true || Object.hasOwn(row, 'createtime');
       const candidates = present.get(row.externalId);
       if (row.memberId) seen.owner = row.memberId;
       else if (row.ownerId) {
@@ -295,18 +302,27 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
             continue;
           }
           delete state.missing[id];
-          if (!seen.owner || (owners.size === 1 && owners.has(seen.owner)) || processed >= maxPerTick) continue;
+          if (!seen.owner || (seen.matchingClues && owners.size === 1 && owners.has(seen.owner)) || processed >= maxPerTick) continue;
           processed++;
           const contact = await detail(id);
-          if (!contact.follows.some(item => item.userid === seen.owner)) {
+          const current = contact.follows.find(item => item.userid === seen.owner);
+          if (current) {
+            const clues = matchingClues(contact, current);
+            if (!seen.matchingClues || seen.clueSnapshot !== clueVersion(clues)) {
+              await lifecycle(state, id, 'matching-clues', { memberId: current.userid, matchingClues: clues });
+              seen.matchingClues = true;
+            }
+            seen.clueSnapshot = clueVersion(clues);
+          } else {
             const next = contact.follows.find(item => state.members.includes(item.userid));
             if (next) {
               await lifecycle(state, id, 'owner-changed', { memberId: next.userid,
-                ownerName: await memberName(state, next.userid, false) });
+                ownerName: await memberName(state, next.userid, false), matchingClues: matchingClues(contact, next) });
               seen.owner = next.userid;
-              save(state);
+              seen.clueSnapshot = clueVersion(matchingClues(contact, next));
             }
           }
+          save(state);
         } catch (error) {
           if (!seen) state.pending[id] = { at: new Date(now()).toISOString(), error: error.message };
           warn(`同步 ${id} 失败：${error.message}`);

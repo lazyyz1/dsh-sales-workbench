@@ -853,7 +853,7 @@ export function apply(ctx) {
       const lead = applyWeComLifecycle(previous, body, at, RequestError);
       if (previous !== lead) {
         storeLead(lead);
-        localWeCom.queueDossier(lead.id);
+        if (body.kind !== 'matching-clues') localWeCom.queueDossier(lead.id);
       }
       return { lead, changed: previous !== lead };
     });
@@ -1057,7 +1057,8 @@ export function apply(ctx) {
       if (request.method === 'GET') {
         return send(response, 200, worker ? { leads: load().filter(lead => lead.wecom?.externalId && !lead.wecom.local)
           .map(lead => ({ corpId: lead.wecom.corpId, externalId: lead.wecom.externalId, memberId: lead.wecom.memberId,
-            ownerId: lead.wecomOwnerId ?? lead.owner?.id, removed: Boolean(lead.wecom.removed) })) }
+            ownerId: lead.wecomOwnerId ?? lead.owner?.id, removed: Boolean(lead.wecom.removed),
+            matchingClues: Object.hasOwn(lead.wecom, 'createtime') })) }
           : payload(load().filter(item => !item.wecom)));
       }
       if (request.method !== 'POST') throw new RequestError(405, '操作不支持');

@@ -125,6 +125,10 @@ export function latestArchiveSources(archiveHome, previousBatches, installation,
       if (messages.length) conversations.push({
         conversation: digest([key, chat.id]), legacy: digest([source, chat.id]),
         name: (peer?.display_name || chat.name || '').slice(0, 140), lastAt: chat.lastAt, kind, messages,
+        ...(peer ? { participantId: String(peer.participant_id),
+          metadata: Object.fromEntries(['mobile', 'english_name', 'organization'].flatMap(field =>
+            typeof metadata(peer)[field] === 'string' ? [[field, metadata(peer)[field].slice(0, 200)]] : [])) } : {}),
+        firstAt: messages[0].at,
         ...(externalIds.has(peer?.participant_id) ? { externalId: peer.participant_id } : {}),
       });
     }

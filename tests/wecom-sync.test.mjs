@@ -224,3 +224,30 @@ test('backfill resumes from per-customer checkpoints including a committed impor
   assert.deepEqual([...env.records.values()].map(row => row.source), Array(3).fill('企微存量导入'));
   assert.equal((await env.cli(['--import-existing'])).imported, 0);
 });
+
+test('imports matching clues and enriches old single-owner customers inside the existing rate-limited refresh', async t => {
+  const env = fixture(t);
+  await env.create().tick();
+  const fields = { remark: '老客户备注', description: '客户联系说明', remark_corp_name: '测试公司',
+    remark_mobiles: ['13800138009'], createtime: 1234 };
+  const legacy = id => prepareWeComImport({ corpId, externalId: id, name: id, memberId: 'a', ownerName: '销售甲',
+    enteredAt: day }, day, null, RequestError);
+  for (const id of ['old-one', 'old-two', 'new']) env.details.set(id, [{ userid: 'a', ...fields }]);
+  env.records.set('old-one', legacy('old-one'));
+  env.records.set('old-two', legacy('old-two'));
+  env.lists.set('a', ['old-one', 'old-two', 'new']);
+  await env.create().tick();
+  assert.deepEqual(env.posts.map(row => row.kind), ['matching-clues']);
+  assert.equal(env.records.get('old-one').wecom.remark, fields.remark);
+  assert.equal(env.records.get('old-two').wecom.remark, undefined);
+  await env.create().tick();
+  await env.create().tick();
+  await env.create().tick();
+  assert.deepEqual(env.posts.map(row => row.kind), ['matching-clues', 'matching-clues', undefined]);
+  for (const [id, record] of env.records) {
+    for (const [key, value] of Object.entries(fields)) assert.deepEqual(record.wecom[key], value);
+    assert.equal(record.wecom.name, id);
+    assert.deepEqual(record.events.map(row => row.type), ['import']);
+  }
+  assert.ok(env.sleeps.includes(3));
+});

@@ -7,6 +7,18 @@ export const isWeComCustomerId = value => typeof value === 'string' && /^WECOM-[
 export const validWeComId = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(value);
 export const validWeComName = value => typeof value === 'string' && !!value.trim() && value.length <= 200;
 
+function matchingClues(body) {
+  if (!body.matchingClues || typeof body.matchingClues !== 'object') return {};
+  const input = body.matchingClues;
+  const strings = ['name', 'corpName', 'remark', 'description', 'remark_corp_name'];
+  return {
+    ...Object.fromEntries(strings.map(key => [key, typeof input[key] === 'string' ? input[key].trim().slice(0, 500) : ''])),
+    remark_mobiles: Array.isArray(input.remark_mobiles) ? input.remark_mobiles
+      .filter(value => typeof value === 'string').slice(0, 30).map(value => value.slice(0, 80)) : [],
+    createtime: Number.isSafeInteger(input.createtime) && input.createtime > 0 ? input.createtime : null,
+  };
+}
+
 export function prepareWeComImport(body, at, existing, RequestError) {
   const { corpId, externalId, name, memberId, ownerName, enteredAt, addWay, backfill } = body;
   if (!validWeComId(corpId) || !validWeComId(externalId) || !validWeComId(memberId) ||
@@ -31,6 +43,7 @@ export function prepareWeComImport(body, at, existing, RequestError) {
     lead.stage = '待首联';
   }
   lead.wecom = { ...(typeof lead.wecom === 'object' ? lead.wecom : {}), corpId, externalId, memberId,
+    ...matchingClues(body),
     ...(!existing && backfill === true ? { backfill: true } : {}) };
   return lead;
 }
@@ -38,12 +51,20 @@ export function prepareWeComImport(body, at, existing, RequestError) {
 export function applyWeComLifecycle(lead, body, at, RequestError) {
   const { corpId, externalId, kind, memberId, ownerName, operationId } = body;
   if (!validWeComId(corpId) || !validWeComId(externalId) || !validWeComId(operationId) ||
-      !['removed', 'restored', 'owner-changed'].includes(kind) ||
+      !['removed', 'restored', 'owner-changed', 'matching-clues'].includes(kind) ||
+      (kind === 'matching-clues' && (!validWeComId(memberId) || !body.matchingClues)) ||
       (kind === 'owner-changed' && (!validWeComId(memberId) || !validWeComName(ownerName)))) {
     throw new RequestError(400, '企微客户状态变更资料有误。');
   }
   if (!lead?.wecom || lead.wecom?.local || lead.id !== weComCustomerId(corpId, externalId)) {
     throw new RequestError(404, '找不到该企微客户。');
+  }
+  if (kind === 'matching-clues') {
+    if ((lead.wecomOwnerId ?? lead.owner?.id) !== weComOwnerId(corpId, memberId)) {
+      throw new RequestError(409, '客户负责人已变化，请重新获取匹配资料。');
+    }
+    const wecom = { ...lead.wecom, memberId, ...matchingClues(body) };
+    return JSON.stringify(wecom) === JSON.stringify(lead.wecom) ? lead : { ...lead, wecom };
   }
   const event = { id: operationId, at, actor: '企业微信' };
   const events = lead.events || [];
@@ -53,7 +74,8 @@ export function applyWeComLifecycle(lead, body, at, RequestError) {
     const owner = { id: weComOwnerId(corpId, memberId), name: ownerName.trim() };
     if ((lead.wecomOwnerId ?? lead.owner?.id) === owner.id) return lead;
     next = { ...lead, owner, initialOwnerId: lead.initialOwnerId ?? lead.owner?.id,
-      wecomOwnerId: owner.id, wecom: { ...lead.wecom, corpId, externalId, memberId } };
+      wecomOwnerId: owner.id, wecom: { ...lead.wecom, corpId, externalId, memberId,
+        ...matchingClues({ matchingClues: body.matchingClues || {} }) } };
     Object.assign(event, { type: 'handoff', fromOwner: lead.owner, toOwner: owner,
       text: '企微客户转交至 ' + owner.name, wecomNotice: { type: 'handoff', memberId } });
   } else {

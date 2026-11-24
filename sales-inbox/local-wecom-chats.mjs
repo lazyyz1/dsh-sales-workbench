@@ -2,9 +2,11 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { ensureClaimTables, hasTable, isPendingChatId, moveLocalChatIdentity, pendingChatId } from './customer-identity-db.mjs';
+import { bindParticipant, boundChatLeads, ensureClaimTables, hasTable, isPendingChatId, moveLocalChatIdentity, pendingChatId,
+  tableColumns } from './customer-identity-db.mjs';
 import { flushIdentityFiles, mergeIdentityLeads, planIdentityFiles, readIdentityJson, stageIdentityFiles } from './customer-identity-data.mjs';
 import { isWeComCustomerId, validWeComId, weComCustomerId } from './wecom-leads.mjs';
+import { matchConversation } from './conversation-matcher.mjs';
 
 const digest = /^[a-f0-9]{64}$/;
 const reply = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
@@ -234,7 +236,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     let body;
     try { body = await request.json(); }
     catch { return reply({ error: '提交格式有误' }, 400); }
-    if (typeof body?.source !== 'string' || !digest.test(body.source) || !['confirm', 'batch'].includes(body.action)) {
+    if (typeof body?.source !== 'string' || !digest.test(body.source) || !['confirm', 'batch', 'identify'].includes(body.action)) {
       return reply({ error: '本机来源格式有误' }, 400);
     }
     if (body.action === 'confirm') {
@@ -256,18 +258,23 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       } finally { db.close(); }
     }
 
-    const rows = parseRows(body.messages);
-    if (typeof body.conversation !== 'string' || !digest.test(body.conversation) ||
-        typeof body.batch !== 'string' || !digest.test(body.batch) || !rows ||
-        !['external', 'confirmed-external'].includes(body.kind)) return reply({ error: '客户或消息格式有误' }, 400);
-    const leads = leadsFor(actor.owner);
+    const identifying = body.action === 'identify';
+    const rows = identifying ? null : parseRows(body.messages);
+    if (typeof body.conversation !== 'string' || !digest.test(body.conversation) || (!identifying &&
+        (typeof body.batch !== 'string' || !digest.test(body.batch) || !rows ||
+        !['external', 'confirmed-external', 'unclassified'].includes(body.kind)))) return reply({ error: '客户或消息格式有误' }, 400);
+    const leads = leadsFor(actor.owner).filter(lead => lead.owner?.id === actor.owner);
+    const participant = validWeComId(body.participantId) ? body.participantId : '';
+    const name = clean(body.name, 140);
+    const clues = { name, firstAt: clean(body.firstAt, 40), addedAt: clean(body.addedAt, 40),
+      metadata: Object.fromEntries(['mobile', 'english_name', 'organization'].map(key => [key, clean(body.metadata?.[key], 200)])) };
     const db = open();
     try {
       db.exec('BEGIN IMMEDIATE');
       const active = db.prepare('SELECT source FROM employee_chat_active WHERE tenant = ? AND employee = ?').get(actor.tenant, actor.employee);
       if (active?.source !== body.source) return reply({ error: '请先确认当前本机企微来源' }, 409);
-      const payload = hash(body);
-      const saved = db.prepare('SELECT payload, receipt FROM employee_chat_batches WHERE tenant = ? AND source = ? AND batch = ?')
+      const payload = identifying ? '' : hash(body);
+      const saved = !identifying && db.prepare('SELECT payload, receipt FROM employee_chat_batches WHERE tenant = ? AND source = ? AND batch = ?')
         .get(actor.tenant, body.source, body.batch);
       if (saved) {
         if (saved.payload !== payload) return reply({ error: '此批次内容已变化，请重新读取' }, 409);
@@ -281,37 +288,61 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
 
       const thread = db.prepare('SELECT owner, lead, last_name FROM employee_chat_threads WHERE tenant = ? AND source = ? AND conversation = ?')
         .get(actor.tenant, body.source, body.conversation);
+      const binding = participant && db.prepare(`SELECT lead FROM employee_chat_participants
+        WHERE tenant = ? AND source = ? AND participant_id = ?`).get(actor.tenant, body.source, participant);
       const legacy = typeof body.legacy === 'string' && digest.test(body.legacy)
         ? legacyLink(db, actor.owner, body.legacy) : null;
       const externalId = validWeComId(body.externalId) ? body.externalId : '';
       const external = externalId ? leads.filter(lead => isWeComCustomerId(lead.id) && !lead.wecom?.local &&
         lead.wecom?.externalId === externalId && (!corpId() || lead.wecom?.corpId === corpId())) : [];
-      const identifiers = new Set((thread ? [thread.lead] : [legacy?.lead, ...external.map(lead => lead.id)]).filter(Boolean));
+      const identifiers = new Set((binding ? [binding.lead] : thread ? [thread.lead] :
+        [legacy?.lead, ...external.map(lead => lead.id)]).filter(Boolean));
       if (identifiers.size > 1) return reply({ error: '此会话的历史客户关联存在冲突，请先核对' }, 409);
       const [existingId] = identifiers;
       const legacyBinding = Boolean(existingId?.startsWith('local-wecom-'));
       const hidden = legacyBinding && db.prepare('SELECT body FROM employee_chat_leads WHERE id = ? AND owner = ?')
         .get(existingId, actor.owner);
       const existing = leads.find(lead => lead.id === existingId) || (hidden ? JSON.parse(hidden.body) : null);
-      const byThread = thread && db.prepare(`SELECT id, status, target FROM employee_chat_claims
+      const byThread = thread && db.prepare(`SELECT id, status, target, legacy FROM employee_chat_claims
         WHERE tenant IN (?, '') AND owner = ? AND (id = ? OR (target = ? AND source = ? AND conversation = ?))`)
         .get(actor.tenant, actor.owner, thread.lead, thread.lead, body.source, body.conversation);
       const pending = byThread || (isPendingChatId(existingId) &&
         db.prepare("SELECT id, status, target FROM employee_chat_claims WHERE id = ? AND tenant IN (?, '') AND owner = ?")
           .get(existingId, actor.tenant, actor.owner));
-      if ((thread && thread.owner !== actor.owner) || (existingId && !existing && !pending)) {
+      if ((binding && !existing) || (binding && thread && !isPendingChatId(thread.lead) && thread.lead !== binding.lead) ||
+          (thread && thread.owner !== actor.owner && !existing) || (existingId && !existing && !pending)) {
         return reply({ error: '原客户的归属已变化，请核对后再同步' }, 409);
       }
-      const name = clean(body.name, 140);
-      const claim = !existing && !pending ? pendingChatId(actor.tenant, body.source, body.conversation) : pending?.id;
-      const id = existing?.id || pending?.target || claim;
+      const matched = !existing && (!pending || pending.status === 'pending') && matchConversation(clues,
+        leads.filter(lead => isWeComCustomerId(lead.id) && (!corpId() || lead.wecom?.corpId === corpId())),
+        { ownerId: actor.owner, boundLeadIds: boundChatLeads(db, actor.tenant) });
+      const automatic = !pending && matched?.decision === 'bind' ? matched : null;
+      const eligible = Boolean(existing || pending || matched?.suggestions.length);
+      if (identifying) return reply({ eligible });
+      if (body.kind === 'unclassified' && !eligible) return reply({ reviewRequired: true });
+      if (binding && pending?.status === 'pending') {
+        if (pending.legacy) return reply({ error: '历史会话需要先认领' }, 409);
+        moveLocalChatIdentity(db, pending.id, binding.lead, messageFingerprint);
+        db.prepare("UPDATE employee_chat_claims SET status = 'attached', target = ?, acted_at = ? WHERE id = ?")
+          .run(binding.lead, new Date().toISOString(), pending.id);
+      }
+      const resolved = existing?.id || automatic?.leadId;
+      if (resolved && (!pending || binding) && !legacyBinding && leads.some(lead => lead.id === resolved)) {
+        bindParticipant(db, { tenant: actor.tenant, source: body.source, participant, lead: resolved,
+          method: automatic?.method || 'migration', at: new Date().toISOString() });
+      }
+      const claim = !resolved && !pending ? pendingChatId(actor.tenant, body.source, body.conversation) : pending?.id;
+      const id = resolved || pending?.target || claim;
+      const suggestions = JSON.stringify(matched?.suggestions || []);
       if (claim && !pending) {
-        db.prepare(`INSERT INTO employee_chat_claims (id, tenant, source, conversation, name, owner, owner_name, external_id)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?)`).run(claim, actor.tenant, body.source, body.conversation,
-          name || '企微客户', actor.owner, actor.name || actor.owner, externalId);
-      } else if (pending?.status === 'pending' && name) {
-        db.prepare("UPDATE employee_chat_claims SET name = ?, external_id = coalesce(nullif(?, ''), external_id) WHERE id = ?")
-          .run(name, externalId, pending.id);
+        db.prepare(`INSERT INTO employee_chat_claims
+          (id, tenant, source, conversation, name, owner, owner_name, external_id, participant_id, suggestions)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(claim, actor.tenant, body.source, body.conversation,
+          name || '企微客户', actor.owner, actor.name || actor.owner, externalId, participant, suggestions);
+      } else if (!resolved && pending?.status === 'pending') {
+        db.prepare(`UPDATE employee_chat_claims SET name = coalesce(nullif(?, ''), name),
+          external_id = coalesce(nullif(?, ''), external_id), participant_id = coalesce(nullif(participant_id, ''), ?),
+          suggestions = ? WHERE id = ?`).run(name, externalId, participant, suggestions, pending.id);
       }
       let updatedCustomers = 0;
       if (existing?.localWeComImported && thread && name && existing.name === thread.last_name && name !== existing.name) {
@@ -320,9 +351,9 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
         updatedCustomers = 1;
       }
       db.prepare(`INSERT INTO employee_chat_threads VALUES (?, ?, ?, ?, ?, ?)
-        ON CONFLICT (tenant, source, conversation) DO UPDATE SET last_name = excluded.last_name`)
+        ON CONFLICT (tenant, source, conversation) DO UPDATE SET last_name = excluded.last_name, owner = excluded.owner, lead = excluded.lead`)
         .run(actor.tenant, body.source, body.conversation, actor.owner, id, name || thread?.last_name || existing?.name || '企微客户');
-      const waiting = claim && (!pending || pending.status === 'pending');
+      const waiting = !resolved && claim && (!pending || pending.status === 'pending');
       const ignored = pending?.status === 'ignored';
       const receipt = {
         ...(waiting ? { claimId: claim, pendingClaim: 1 } : ignored ? { ignored: true }
@@ -361,11 +392,13 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     const params = manager ? [actor.tenant] : [actor.tenant, actor.owner];
     if (request.method === 'GET') return reply({ claims: readExisting(db => hasTable(db, 'employee_chat_claims')
       ? db.prepare(`SELECT c.id, c.name, c.conversation, c.owner ownerId, c.owner_name ownerName,
+          ${tableColumns(db, 'employee_chat_claims').has('suggestions') ? 'c.suggestions' : "'[]'"} suggestions,
           coalesce(s.label, nullif(c.source, ''), '历史会话') source,
           (SELECT count(*) FROM local_chat_messages WHERE lead = c.id) messageCount,
           (SELECT max(sent_at) FROM local_chat_messages WHERE lead = c.id) lastAt
         FROM employee_chat_claims c LEFT JOIN employee_chat_sources s ON s.tenant = c.tenant AND s.source = c.source
-        WHERE ${scope} AND c.status = 'pending' ORDER BY lastAt DESC, c.id`).all(...params) : [], []) });
+        WHERE ${scope} AND c.status = 'pending' ORDER BY lastAt DESC, c.id`).all(...params)
+        .map(({ suggestions, ...row }) => ({ ...row, suggestions: JSON.parse(suggestions) })) : [], []) });
     if (request.method !== 'POST') return reply({ error: '操作方式不支持' }, 405);
     if (!request.headers.get('content-type')?.startsWith('application/json')) return reply({ error: '提交格式有误' }, 415);
     let body;
@@ -411,6 +444,10 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       }
       if (target) {
         if (leadBusy(target.id)) return reply({ error: '客户资料正在更新，请稍后重新认领' }, 409);
+        if (state === 'attached' && !bindParticipant(db, { tenant: claim.tenant || actor.tenant, source: claim.source,
+          participant: claim.participant_id, lead: target.id, method: 'manual-attach', at: now })) {
+          return reply({ error: '该参与者已关联其他客户，请先核对归属' }, 409);
+        }
         moveLocalChatIdentity(db, claim.id, target.id, messageFingerprint);
         const merged = mergeIdentityLeads(target, legacy, now);
         let changedLeads;

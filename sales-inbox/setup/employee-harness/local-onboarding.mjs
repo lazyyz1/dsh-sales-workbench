@@ -9,13 +9,21 @@ class OnboardingError extends Error {
 
 const fields = ['newCustomers', 'updatedCustomers', 'newMessages', 'existingMessages', 'revisedMessages'];
 
-function uploadBatches(source, job, selected) {
+export function conversationFields(source, chat) {
+  return { source: source.key, conversation: chat.conversation, legacy: chat.legacy, name: chat.name,
+    ...(chat.externalId ? { externalId: chat.externalId } : {}),
+    ...(chat.participantId ? { participantId: chat.participantId, metadata: chat.metadata } : {}),
+    ...(chat.firstAt ? { firstAt: chat.firstAt } : {}),
+    ...(chat.addedAt ? { addedAt: chat.addedAt } : {}) };
+}
+
+export function uploadBatches(source, job, selected) {
   const result = [];
   for (const chat of source.conversations) {
     if (chat.kind !== 'external' && !selected.has(chat.conversation)) continue;
-    const prefix = { action: 'batch', source: source.key, conversation: chat.conversation, legacy: chat.legacy, name: chat.name,
-      kind: chat.kind === 'external' ? 'external' : 'confirmed-external',
-      ...(chat.externalId ? { externalId: chat.externalId } : {}) };
+    const { source: key, conversation, legacy, name, ...clues } = conversationFields(source, chat);
+    const prefix = { action: 'batch', source: key, conversation, legacy, name,
+      kind: chat.kind === 'external' ? 'external' : 'confirmed-external', ...clues };
     let rows = [];
     let ordinal = 0;
     const push = () => {
