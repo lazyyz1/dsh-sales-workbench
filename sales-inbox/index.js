@@ -581,7 +581,7 @@ export function apply(ctx) {
     const config = readSyncConfig();
     const hours = config.notify?.collectionWorkHours;
     return collectionStatus.list(tenant, accounts.collectionMembers(tenant, config.corpId),
-      validCollectionHours(hours) ? hours : undefined);
+      validCollectionHours(hours) ? hours : undefined).filter(row => row.role !== 'owner');
   }
   const notices = createWeComNotifications({
     folder, readConfig: readSyncConfig, loadLeads: load, localWeCom, peopleFor, includeDailyLead, collectionEmployees,
@@ -1071,7 +1071,7 @@ export function apply(ctx) {
         return send(response, 200, worker ? { leads: load().filter(lead => lead.wecom?.externalId && !lead.wecom.local)
           .map(lead => ({ corpId: lead.wecom.corpId, externalId: lead.wecom.externalId, memberId: lead.wecom.memberId,
             ownerId: lead.wecomOwnerId ?? lead.owner?.id, removed: Boolean(lead.wecom.removed),
-            matchingClues: Object.hasOwn(lead.wecom, 'createtime') })) }
+            matchingClues: Boolean(lead.wecom.name) && Array.isArray(lead.wecom.remark_mobiles) })) }
           : payload(load().filter(item => !item.wecom)));
       }
       if (request.method !== 'POST') throw new RequestError(405, '操作不支持');

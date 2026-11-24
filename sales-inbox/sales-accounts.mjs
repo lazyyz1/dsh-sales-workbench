@@ -95,7 +95,16 @@ export function createSalesAccounts({ file, ownerFile, people }) {
     const records = load();
     const available = members(records);
     let person = available.find(({ id }) => appIdentity(records[id], identity.appId)?.openId === identity.openId);
-    if (person) return openSession(person, secure, identity);
+    if (person) {
+      const row = records[person.id];
+      const prior = appIdentity(row, identity.appId);
+      if (prior.tenantKey !== identity.tenantKey) {
+        const binding = { ...prior, tenantKey: identity.tenantKey };
+        store(person.id, row.feishuByApp?.[identity.appId]
+          ? { feishuByApp: { ...row.feishuByApp, [identity.appId]: binding } } : { feishu: binding });
+      }
+      return openSession(person, secure, identity);
+    }
 
     // Carry over the verified existing identity across apps. Display names are never used for customer access.
     if (identity.unionId && identity.unionId === company.legacyIdentity?.unionId) {
@@ -106,7 +115,7 @@ export function createSalesAccounts({ file, ownerFile, people }) {
     const newMember = !person;
     person ||= { id: 'feishu-' + hash(JSON.stringify([identity.tenantKey, identity.appId, identity.openId])).slice(0, 32), name };
     const row = records[person.id];
-    const binding = { appId: identity.appId, openId: identity.openId, name };
+    const binding = { appId: identity.appId, openId: identity.openId, name, tenantKey: identity.tenantKey };
     store(person.id, {
       ...(newMember ? { member: { name } } : {}),
       ...(row?.feishu ? { feishuByApp: { ...row.feishuByApp, [identity.appId]: binding } } : { feishu: binding }),
@@ -160,8 +169,11 @@ export function createSalesAccounts({ file, ownerFile, people }) {
     const boss = teamOwner();
     return members(records).flatMap(person => {
       const row = records[person.id];
-      if (!row?.sessions?.some(item => item.identity?.tenantKey === tenant) ||
-          (boss?.tenantKey === tenant && appIdentity(row, boss.appId)?.openId === boss.openId)) return [];
+      if (boss?.tenantKey === tenant && boss.openId && appIdentity(row, boss.appId)?.openId === boss.openId) {
+        return [{ employeeId: person.id, role: 'owner' }];
+      }
+      if (!row || ![row.feishu, ...Object.values(row.feishuByApp || {})].some(item => item?.tenantKey === tenant) &&
+        !row.sessions?.some(item => item.identity?.tenantKey === tenant)) return [];
       const wecom = row.wecom?.corpId === corpId ? row.wecom : null;
       return [{ employeeId: person.id, name: person.name, ownerId: wecom?.ownerId || person.id, memberId: wecom?.userId || '' }];
     });

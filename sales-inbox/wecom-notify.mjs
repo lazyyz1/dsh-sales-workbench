@@ -59,6 +59,12 @@ export function resolveNoticeRecipient(lead, corpId, knownMembers) {
   return candidates.length === 1 ? candidates[0] : '';
 }
 
+function collectionRecipient(employee, corpId, known) {
+  if (!employee) return '';
+  return userId(employee.memberId) ? employee.memberId :
+    resolveNoticeRecipient({ owner: { id: employee.ownerId } }, corpId, known);
+}
+
 function deliveryError(message, retryable = false, unknown = false) {
   return Object.assign(new Error(message), { retryable, unknown });
 }
@@ -162,8 +168,7 @@ export function createWeComNotifications({ folder, readConfig, loadLeads, localW
     for (const employee of collectionEmployees()) {
       const key = collectionKey(employee);
       if (employee.freshness !== 'stale' || hasCollectionNotice.get(key, date)) continue;
-      const recipient = userId(employee.memberId) ? employee.memberId :
-        resolveNoticeRecipient({ owner: { id: employee.ownerId } }, cfg.corpId, known);
+      const recipient = collectionRecipient(employee, cfg.corpId, known);
       enqueue(db, 'collection-stale', key, date, recipient,
         '工作时段已超过两小时没有成功采集。请检查电脑企微登录、办公室网络和同事版 Harness。', at);
     }
@@ -229,10 +234,12 @@ export function createWeComNotifications({ folder, readConfig, loadLeads, localW
         const time = now();
         if (row.type === 'collection-stale') {
           const employee = collectionEmployees().find(item => collectionKey(item) === row.lead);
-          if (row.batch !== businessDate(time) || employee?.freshness !== 'stale') {
-            db.prepare(`UPDATE wecom_notifications SET status = 'skipped', reason = '采集或工作时段已变化', next_at = NULL, updated = ?
+          const reason = row.batch !== businessDate(time) || employee?.freshness !== 'stale' ? '采集或工作时段已变化'
+            : collectionRecipient(employee, cfg.corpId, knownMembers(cfg.corpId)) !== row.recipient ? '收件人已变化' : '';
+          if (reason) {
+            db.prepare(`UPDATE wecom_notifications SET status = 'skipped', reason = ?, next_at = NULL, updated = ?
               WHERE type = ? AND lead = ? AND batch = ? AND recipient = ? AND next_at = ? AND attempts = ?`)
-              .run(time, ...key, row.next_at, row.attempts);
+              .run(reason, time, ...key, row.next_at, row.attempts);
             continue;
           }
         } else if (row.type === 'first-response') {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, rmSync } from 'node:fs';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -115,4 +115,23 @@ test('stores suggestions for sales and manager, attaches the participant, and ex
   assert.equal(receipt.pendingClaim, 1);
   const { claims } = await (await env.claims()).json();
   assert.deepEqual(claims[0].suggestions, []);
+  const client = readFileSync(new URL('../sales-inbox/client.js', import.meta.url), 'utf8');
+  assert.match(client, /suggestion\.reasons/);
+  assert.match(client, /button\('并入这位', \{ onClick: \(\) => void resolve\(row, 'attach', \{ customerId: lead.id \}\)/);
+});
+
+test('resolves an existing pending conversation when refreshed clues establish a reliable match', async t => {
+  const env = fixture(t);
+  await env.confirm();
+  const first = env.batch('b', { firstAt: at });
+  env.setLeads([{ ...a, wecom: { ...a.wecom, createtime: null } }]);
+  const waiting = await (await env.onboard(first)).json();
+  assert.equal(waiting.pendingClaim, 1);
+  env.setLeads([a]);
+  const next = env.batch('c', { conversation: first.conversation, firstAt: at });
+  assert.equal((await (await env.onboard(next)).json()).customerId, a.id);
+  assert.equal(env.local.summary(a).count, 2);
+  assert.equal(env.query('SELECT method FROM employee_chat_participants')[0].method, 'name+time');
+  assert.deepEqual((await (await env.claims()).json()).claims, []);
+  assert.equal((await (await env.onboard(first)).json()).customerId, a.id);
 });

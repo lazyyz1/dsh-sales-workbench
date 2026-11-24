@@ -43,34 +43,37 @@ function archiveIdentity(filename) {
   return [stat.dev, stat.ino, stat.birthtimeNs].join(':');
 }
 
-function selectChanges(rows, checkpoint, recover, cutoff) {
+function selectChanges(rows, loadMessage, hashId, checkpoint, recover, cutoff) {
   const versions = Object.create(null);
   const retry = new Set(checkpoint?.attempt?.messages);
-  const anchor = checkpoint?.cursor && rows.find(row => row.stableId === checkpoint.cursor.stable_message_id);
-  const fallback = recover || !checkpoint?.versions ||
+  const anchor = checkpoint?.cursor && rows.find(row => row.id === checkpoint.cursor.stable_message_id);
+  const fallback = recover || !checkpoint?.versions || Array.isArray(checkpoint.versions) || typeof checkpoint.versions !== 'object' ||
     (checkpoint.cursor && (!anchor || !Number.isFinite(Date.parse(checkpoint.cursor.sent_at))));
   let cursor = fallback ? null : checkpoint.cursor;
   const changes = [];
-  for (const { stableId, ...row } of rows) {
-    const version = digest(row);
-    versions[row.id] = version;
-    if (!retry.has(row.id) && (fallback ? Date.parse(row.at) < cutoff : checkpoint.versions[row.id] === version)) continue;
-    changes.push(row);
-    const time = Date.parse(row.at);
+  for (const { id: stableId, at, version } of rows) {
+    if (!stableId || !Number.isFinite(Date.parse(at))) continue;
+    const id = hashId(stableId);
+    versions[id] = version;
+    if (!retry.has(id) && (fallback ? Date.parse(at) < cutoff : checkpoint.versions[id] === version)) continue;
+    const message = loadMessage(stableId);
+    if (!message) continue;
+    changes.push(message);
+    const time = Date.parse(at);
     if (!cursor || stableId === cursor.stable_message_id || time > Date.parse(cursor.sent_at) ||
       (time === Date.parse(cursor.sent_at) && stableId > cursor.stable_message_id)) {
-      cursor = { sent_at: row.at, stable_message_id: stableId };
+      cursor = { sent_at: at, stable_message_id: stableId };
     }
   }
-  return { messages: changes, cursor, versions };
+  return { messages: changes, cursor, versions, times: rows };
 }
 
 function readDelta(filename, source, installation, externalIds, checkpoint, reset, at) {
   const db = new DatabaseSync(filename, { readOnly: true });
   try {
     db.exec('BEGIN');
-    return archiveSource(db, source, installation, externalIds, (rows, key) =>
-      selectChanges(rows, checkpoint.chats[key], reset, at - recoveryWindow));
+    return archiveSource(db, source, installation, externalIds, (key, rows, loadMessage, hashId) =>
+      selectChanges(rows, loadMessage, hashId, checkpoint.chats[key], reset, at - recoveryWindow));
   } finally { db.close(); }
 }
 
@@ -137,7 +140,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     const changed = completed.filter(row => before.get(row.id) !== row.at);
     if (!changed.length || changed.some(row => row.source !== choice.id)) return skipped('source-unconfirmed');
 
-    const employee = account.employeeId ?? account.person.id;
+    const employee = account.person.id;
     const scope = digest([employee, activeSource]);
     const checkpoint = state.sources[scope] ??= { chats: {} };
     const identity = archiveIdentity(archiveFile);

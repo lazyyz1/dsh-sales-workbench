@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { EventEmitter } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { readFileSync, unlinkSync, writeFileSync } from 'node:fs';
+import { request as httpRequest } from 'node:http';
 import { join } from 'node:path';
 import { syntheticArchive, fixtureAt, fixtureOwn, fixtureSource } from './archive-fixture.mjs';
 import { digest } from '../sales-inbox/setup/employee-harness/archive-onboarding.mjs';
@@ -11,7 +12,8 @@ import { checkOffice } from '../sales-inbox/setup/employee-harness/check-office.
 import { hasWeComWorkspace } from '../sales-inbox/setup/employee-harness/bridge.mjs';
 import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { createEmployeeCollectionStatus } from '../sales-inbox/employee-collection-status.mjs';
-import { createSalesTeam } from '../sales-inbox/sales-accounts.mjs';
+import { createSalesAccounts, createSalesTeam } from '../sales-inbox/sales-accounts.mjs';
+import { createSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
 import { createWeComNotifications } from '../sales-inbox/wecom-notify.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 
@@ -281,6 +283,51 @@ test('stores authenticated per-employee status and exposes scoped freshness only
   assert.deepEqual([person.employeeId, person.lastSuccessAt, person.lastFailure, person.uploaded, person.pendingClaim],
     [actor.employee, time('10:10'), 'wecom-login', 3, 1]);
   assert.deepEqual(env.statuses.list('forged-tenant'), []);
+});
+
+test('keeps verified staff on the freshness roster after logout and excludes other tenants and the boss', async t => {
+  const { folder } = syntheticArchive(t);
+  const accounts = createSalesAccounts({ file: join(folder, 'accounts.json'), ownerFile: join(folder, 'boss.json'), people: () => [] });
+  const appId = 'fixture-app';
+  const create = async (openId, tenantKey) => {
+    const result = accounts.loginCompanyFeishu({ appId, openId, tenantKey, name: openId }, { tenantKey }, false);
+    const { person } = await result.json();
+    return { person, session: accounts.teamSession(result.headers.get('set-cookie'), appId, tenantKey) };
+  };
+  const { person: sales, session } = await create('sales', actor.tenant);
+  const { person: boss } = await create('boss', actor.tenant);
+  await create('other-tenant', 'other');
+  assert.equal(accounts.setTeamOwner(boss.id, appId, actor.tenant), true);
+  accounts.logout(session, false);
+  const staff = accounts.collectionMembers(actor.tenant, corpId);
+  assert.deepEqual(staff.filter(row => row.role !== 'owner').map(row => row.employeeId), [sales.id]);
+  assert.deepEqual(staff.filter(row => row.role === 'owner').map(row => row.employeeId), [boss.id]);
+});
+
+test('routes collection status through the gateway with existing origin and method restrictions', async t => {
+  const origin = new URL('https://office.fixture.test');
+  const forwarded = [];
+  const gateway = createSalesGateway({ listener: {}, readConfig: () => ({ origin }), upstream: 'http://upstream.fixture.test',
+    fetchImpl(url, options) {
+      forwarded.push([new URL(url).pathname, options.method]);
+      return Response.json({ ok: true });
+    } });
+  gateway.listen(0, '127.0.0.1');
+  await once(gateway, 'listening');
+  t.after(() => { gateway.closeAllConnections(); gateway.close(); });
+  const call = (method, from = origin.origin) => new Promise((resolve, reject) => {
+    const req = httpRequest({ hostname: '127.0.0.1', port: gateway.address().port, path: '/sales/team-api/collection-status',
+      method, headers: { host: origin.host, origin: from, 'content-type': 'application/json' } }, res => {
+      res.resume();
+      res.once('end', () => resolve(res.statusCode));
+    });
+    req.on('error', reject);
+    req.end(method === 'POST' ? '{}' : undefined);
+  });
+  assert.equal(await call('POST'), 200);
+  assert.equal(await call('POST', 'https://wrong.fixture.test'), 403);
+  assert.equal(await call('GET'), 404);
+  assert.deepEqual(forwarded, [['/sales/team-api/collection-status', 'POST']]);
 });
 
 test('sends collection-stale once per person per business day and only after two working hours', async t => {

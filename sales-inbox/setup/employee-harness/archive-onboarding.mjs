@@ -101,55 +101,70 @@ export function latestArchiveSources(archiveHome, previousBatches, installation,
   return read(archiveHome, db => sources.map(source => archiveSource(db, source, installation, externalIds)), []);
 }
 
-export function archiveSource(db, source, installation, externalIds, select = rows => ({ messages: rows.map(({ stableId, ...row }) => row) })) {
-    const chats = db.prepare(`SELECT c.conversation_id id, c.display_name name, max(m.sent_at) lastAt
-      FROM messages m JOIN conversations c ON c.conversation_id = m.conversation_id
-      WHERE m.source_instance_id = ? AND c.conversation_type = 'direct'
-        AND m.direction IN ('incoming', 'outgoing') AND m.message_type IN (${archiveMessageTypes})
-      GROUP BY c.conversation_id, c.display_name ORDER BY lastAt DESC`).all(source);
-    const participants = db.prepare('SELECT participant_id, display_name, participant_kind, metadata_json FROM participants WHERE participant_id = ?');
-    const senders = db.prepare(`SELECT DISTINCT sender_id id FROM messages WHERE source_instance_id = ?
-      AND conversation_id = ? AND direction = 'incoming' AND sender_id IS NOT NULL AND message_type IN (${archiveMessageTypes})`);
-    const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
-    const texts = db.prepare(`SELECT stable_message_id id, sent_at at, direction, body_text body, message_type type,
-      ${archivePayloadColumns(columns)}
-      FROM messages WHERE source_instance_id = ? AND conversation_id = ?
-      AND direction IN ('incoming', 'outgoing') AND message_type IN (${archiveMessageTypes})
-      ORDER BY sent_at, stable_message_id`);
-    const addition = db.prepare(`SELECT sent_at at, body_text FROM messages
-      WHERE source_instance_id = ? AND conversation_id = ? AND message_type = 'system' ORDER BY sent_at`);
-    const identity = sourceIdentity(db, source);
-    const key = digest([installation, source]);
-    const conversations = [];
-    for (const chat of chats) {
-      const contacts = senders.all(source, chat.id);
-      const peer = contacts.length === 1 && contacts[0].id !== identity.sender
-        ? participants.get(contacts[0].id) ?? { participant_id: contacts[0].id } : null;
-      const kind = classify(peer, externalIds);
-      if (kind === 'exclude' || /^(文件传输助手|企业微信团队|系统通知)$/.test(peer?.display_name || chat.name || '')) continue;
-      const keyForChat = digest([key, chat.id]);
-      const rows = texts.all(source, chat.id).flatMap(row => {
-        const body = row.id && serializeArchiveMessage(row);
-        return body ? [{ stableId: row.id, id: digest([source, row.id]), at: row.at, direction: row.direction, ...body }] : [];
-      });
-      if (!rows.length) continue;
-      const selected = select(rows, keyForChat);
-      const addedAt = addition.all(source, chat.id).find(row => Number.isFinite(Date.parse(row.at)) &&
-        /添加|联系人|开始聊天/.test(row.body_text || ''))?.at;
-      conversations.push({
-        conversation: keyForChat, legacy: digest([source, chat.id]),
-        name: (peer?.display_name || chat.name || '').slice(0, 140), lastAt: chat.lastAt, kind, ...selected,
-        ...(chat.name && chat.name !== peer?.display_name ? { displayName: chat.name.slice(0, 140) } : {}),
-        ...(peer ? { participantId: String(peer.participant_id),
-          metadata: Object.fromEntries(['mobile', 'english_name', 'organization'].flatMap(field =>
-            typeof metadata(peer)[field] === 'string' ? [[field, metadata(peer)[field].slice(0, 200)]] : [])) } : {}),
-        firstAt: rows.reduce((earliest, row) => Date.parse(row.at) < Date.parse(earliest) ? row.at : earliest, rows[0].at),
-        ...(addedAt ? { addedAt } : {}),
-        ...(externalIds.has(peer?.participant_id) ? { externalId: peer.participant_id } : {}),
-      });
-    }
-    return {
-      key, label: identity.label || '本机来源 ' + key.slice(0, 6), hasName: Boolean(identity.label),
-      organization: identity.organization, lastAt: chats[0]?.lastAt || '', conversations,
-    };
+export function archiveSource(db, source, installation, externalIds, selectDelta) {
+  const chats = db.prepare(`SELECT c.conversation_id id, c.display_name name, max(m.sent_at) lastAt
+    FROM messages m JOIN conversations c ON c.conversation_id = m.conversation_id
+    WHERE m.source_instance_id = ? AND c.conversation_type = 'direct'
+      AND m.direction IN ('incoming', 'outgoing') AND m.message_type IN (${archiveMessageTypes})
+    GROUP BY c.conversation_id, c.display_name ORDER BY lastAt DESC`).all(source);
+  const participants = db.prepare('SELECT participant_id, display_name, participant_kind, metadata_json FROM participants WHERE participant_id = ?');
+  const senders = db.prepare(`SELECT DISTINCT sender_id id FROM messages WHERE source_instance_id = ?
+    AND conversation_id = ? AND direction = 'incoming' AND sender_id IS NOT NULL AND message_type IN (${archiveMessageTypes})`);
+  const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
+  const filter = `FROM messages WHERE source_instance_id = ? AND conversation_id = ?
+    AND direction IN ('incoming', 'outgoing') AND message_type IN (${archiveMessageTypes})
+    AND stable_message_id IS NOT NULL AND (message_type <> 'text' OR trim(body_text) <> '')`;
+  const projection = `SELECT stable_message_id id, sent_at at, direction, body_text body, message_type type, ${archivePayloadColumns(columns)}`;
+  const allMessages = !selectDelta && db.prepare(projection + ' ' + filter + ' ORDER BY sent_at, stable_message_id');
+  let messageById;
+  let versionRows;
+  if (selectDelta) {
+    messageById = db.prepare(projection + ' ' + filter + ' AND stable_message_id = ?');
+    // Archives without a message update timestamp still expose backdated edits through their row fingerprints.
+    db.function('dsh_message_version', { deterministic: true }, (at, direction, type, body, payload, raw) =>
+      digest([at, direction, type, body, payload, raw]));
+    versionRows = db.prepare(`SELECT id, at, dsh_message_version(at, direction, type, body, payload_json, raw_type) version
+      FROM (${projection} ${filter}) ORDER BY at, id`);
+  }
+  const addition = db.prepare(`SELECT sent_at at, body_text FROM messages
+    WHERE source_instance_id = ? AND conversation_id = ? AND message_type = 'system' ORDER BY sent_at`);
+  const identity = sourceIdentity(db, source);
+  const key = digest([installation, source]);
+  const conversations = [];
+  const serialize = row => {
+    const body = row?.id && serializeArchiveMessage(row);
+    return body ? { id: digest([source, row.id]), at: row.at, direction: row.direction, ...body } : null;
+  };
+  for (const chat of chats) {
+    const contacts = senders.all(source, chat.id);
+    const peer = contacts.length === 1 && contacts[0].id !== identity.sender
+      ? participants.get(contacts[0].id) ?? { participant_id: contacts[0].id } : null;
+    const kind = classify(peer, externalIds);
+    if (kind === 'exclude' || /^(文件传输助手|企业微信团队|系统通知)$/.test(peer?.display_name || chat.name || '')) continue;
+    const keyForChat = digest([key, chat.id]);
+    const selected = selectDelta ? selectDelta(keyForChat, versionRows.all(source, chat.id),
+      id => serialize(messageById.get(source, chat.id, id)), id => digest([source, id]))
+      : { messages: allMessages.all(source, chat.id).map(serialize).filter(Boolean) };
+    const firstAt = (selected.times || selected.messages).reduce((earliest, row) =>
+      Number.isFinite(Date.parse(row.at)) && (!earliest || Date.parse(row.at) < Date.parse(earliest)) ? row.at : earliest, '');
+    if (!firstAt) continue;
+    const { times, ...selection } = selected;
+    const addedAt = addition.iterate(source, chat.id).find(row => Number.isFinite(Date.parse(row.at)) &&
+      /添加|联系人|开始聊天/.test(row.body_text || ''))?.at;
+    const info = metadata(peer);
+    conversations.push({
+      conversation: keyForChat, legacy: digest([source, chat.id]),
+      name: (peer?.display_name || chat.name || '').slice(0, 140), lastAt: chat.lastAt, kind, ...selection,
+      ...(chat.name && chat.name !== peer?.display_name ? { displayName: chat.name.slice(0, 140) } : {}),
+      ...(peer ? { participantId: String(peer.participant_id),
+        metadata: Object.fromEntries(['mobile', 'english_name', 'organization'].flatMap(field =>
+          typeof info[field] === 'string' ? [[field, info[field].slice(0, 200)]] : [])) } : {}),
+      firstAt, ...(addedAt ? { addedAt } : {}),
+      ...(externalIds.has(peer?.participant_id) ? { externalId: peer.participant_id } : {}),
+    });
+  }
+  return {
+    key, label: identity.label || '本机来源 ' + key.slice(0, 6), hasName: Boolean(identity.label),
+    organization: identity.organization, lastAt: chats[0]?.lastAt || '', conversations,
+  };
 }

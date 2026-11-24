@@ -188,7 +188,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
       cursors.add(cursor);
     } while (cursor);
     if (!contact || contact.external_userid !== id) throw new Error('企微未返回客户详情');
-    return { name: String(contact.name || '').trim() || '企微客户 ' + id.slice(-6), corpName: contact.corp_name,
+    return { name: String(contact.name || '').trim() || '企微客户 ' + id.slice(-6), corpName: contact.corp_name || contact.corp_full_name,
       follows: follows.filter(item => typeof item?.userid === 'string' && item.userid)
         .sort((a, b) => (Number(a.createtime) || Infinity) - (Number(b.createtime) || Infinity)) };
   }

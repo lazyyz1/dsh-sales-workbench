@@ -72,7 +72,8 @@ function fixture(t) {
       }
       if (path.endsWith('/externalcontact/get')) {
         const id = query.get('external_userid');
-        return Response.json({ errcode: 0, external_contact: { external_userid: id, name: id }, follow_user: details.get(id) });
+        return Response.json({ errcode: 0, external_contact: { external_userid: id, name: id, corp_name: '合成企业' },
+          follow_user: details.get(id) });
       }
       assert.equal(path, '/cgi-bin/user/get');
       return Response.json({ errcode: 0, name: '员工 ' + user });
@@ -247,6 +248,7 @@ test('imports matching clues and enriches old single-owner customers inside the 
   for (const [id, record] of env.records) {
     for (const [key, value] of Object.entries(fields)) assert.deepEqual(record.wecom[key], value);
     assert.equal(record.wecom.name, id);
+    assert.equal(record.wecom.corpName, '合成企业');
     assert.deepEqual(record.events.map(row => row.type), ['import']);
   }
   assert.ok(env.sleeps.includes(3));
