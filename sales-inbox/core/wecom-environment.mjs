@@ -1,38 +1,9 @@
 import { execFileSync, spawn } from 'node:child_process';
-import { closeSync, existsSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-export function createWeComEnvironment({ home: HERE, logger = console }) {
-  /** 同步器状态：用 pid 文件判断是否已在跑，避免插件每次重载都起第二个。 */
-  function syncProcessAlive(pid) {
-    if (!pid) return false;
-    try { process.kill(pid, 0); return true; } catch { return false; }
-  }
-
-  function ensureSyncDaemon() {
-    const script = join(HERE, 'wecom-sync.mjs');
-    const pidFile = join(HERE, 'wecom-sync.pid');
-    const logFile = join(HERE, 'sync.log');
-    const errFile = join(HERE, 'sync.err.log');
-    if (!existsSync(script)) return { running: false, reason: '缺少 wecom-sync.mjs' };
-    if (existsSync(pidFile)) {
-      const pid = Number(readFileSync(pidFile, 'utf8').trim());
-      if (syncProcessAlive(pid)) return { running: true, pid, started: false };
-    }
-    const out = openSync(logFile, 'a');
-    const err = openSync(errFile, 'a');
-    const child = spawn(process.execPath, [script], {
-      cwd: HERE, detached: true, stdio: ['ignore', out, err], windowsHide: true,
-    });
-    child.unref();
-    closeSync(out);
-    closeSync(err);
-    writeFileSync(pidFile, String(child.pid), 'utf8');
-    logger.log('[sales-inbox] 已启动企微同步器 pid=' + child.pid);
-    return { running: true, pid: child.pid, started: true };
-  }
-
+export function createWeComEnvironment({ home: HERE, archiveHome = join(HERE, 'archive'), ensureSyncDaemon, port, logger = console }) {
   /**
    * 首次加载时把采集环境补齐，用户不需要在插件外做任何准备：
    * 1) 企微数据目录联接（归档器只认 %USERPROFILE%\Documents）
@@ -55,7 +26,7 @@ export function createWeComEnvironment({ home: HERE, logger = console }) {
     }
 
     try {
-      const blob = join(HERE, 'archive', 'serverData', 'access-token.dpapi');
+      const blob = join(archiveHome, 'serverData', 'access-token.dpapi');
       // 这个 blob 用当前 Windows 账号的 DPAPI 加密，换机后解不开会让采集直接报错
       if (existsSync(blob) && !verifyDpapi(blob)) {
         rmSync(blob, { force: true });
@@ -134,7 +105,7 @@ export function createWeComEnvironment({ home: HERE, logger = console }) {
 
     // 3) 归档器令牌：别的 Windows 账号加密的就清掉重建
     try {
-      const blob = join(HERE, 'archive', 'serverData', 'access-token.dpapi');
+      const blob = join(archiveHome, 'serverData', 'access-token.dpapi');
       if (!existsSync(blob)) {
         steps.push({ key: 'token', ok: true, text: '归档器首次运行时会生成令牌' });
       } else if (verifyDpapi(blob)) {
@@ -195,27 +166,10 @@ export function createWeComEnvironment({ home: HERE, logger = console }) {
       secretMasked: maskSecret(config.secret),
       hasSecret: Boolean(config.secret),
       intervalSec: config.intervalSec ?? 120,
-      workbenchPort: config.workbenchPort ?? 3083,
+      workbenchPort: port?.() || config.workbenchPort || 3083,
       egressIp: config.egressIp || '',
       path: SYNC_CONFIG,
     };
-  }
-
-  /** 重启同步器，让新配置生效。 */
-  function restartSyncDaemon() {
-    try {
-      const pidFile = join(HERE, 'wecom-sync.pid');
-      if (existsSync(pidFile)) {
-        const pid = Number(readFileSync(pidFile, 'utf8').trim());
-        if (pid) {
-          try { process.kill(pid); }
-          catch (error) { if (error.code !== 'ESRCH') throw error; }
-        }
-      }
-    } catch (error) {
-      logger.warn('[sales-inbox] 同步器状态检查失败', error.code || error.name);
-    }
-    return ensureSyncDaemon();
   }
 
   /** 用 PowerShell 试解一次 DPAPI blob，解不开返回 false。 */
@@ -234,5 +188,5 @@ export function createWeComEnvironment({ home: HERE, logger = console }) {
     }
   }
 
-  return { ensureEnvironment, repairEnvironment, ensureSyncDaemon, restartSyncDaemon, readSyncConfig, writeSyncConfig, configView };
+  return { ensureEnvironment, repairEnvironment, readSyncConfig, writeSyncConfig, configView };
 }

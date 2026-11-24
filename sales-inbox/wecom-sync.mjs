@@ -418,6 +418,11 @@ export async function runWeComSync(argv = process.argv.slice(2), overrides = {})
   const statePath = pathFor('state', 'wecom-sync.state.json');
   if (!existsSync(configPath)) throw new Error(`缺少配置文件：${configPath}，请从 wecom-sync.config.example.json 复制。`);
   const config = readJson(configPath);
+  if (flag('workbench-port')) {
+    const port = Number(opt('workbench-port'));
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('同步器回调端口无效。');
+    config.workbenchPort = port;
+  }
   config.corpId = String(config.corpId || '').trim();
   config.secret = String(config.secret || '').trim();
   if (!/^ww[A-Za-z0-9]+$/.test(config.corpId)) throw new Error('CorpID 格式不对，应为 ww 开头的企业 ID。');
@@ -433,10 +438,11 @@ export async function runWeComSync(argv = process.argv.slice(2), overrides = {})
   const stop = () => { stopping = true; wake?.(); };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
+  if (process.connected) process.on('disconnect', stop);
   try {
     let rebuild = flag('rebuild');
     while (!stopping) {
-      try { await sync.tick({ rebuild }); rebuild = false; }
+      try { await sync.tick({ rebuild, stopped: () => stopping }); rebuild = false; }
       catch (error) { console.warn(stamp(), 'WARN 本轮同步失败：' + error.message); }
       if (!stopping) await new Promise(done => {
         const timer = setTimeout(done, Math.max(30, Number(config.intervalSec) || 120) * 1000);
@@ -446,6 +452,7 @@ export async function runWeComSync(argv = process.argv.slice(2), overrides = {})
   } finally {
     process.off('SIGINT', stop);
     process.off('SIGTERM', stop);
+    process.off('disconnect', stop);
   }
 }
 

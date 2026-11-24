@@ -1,3 +1,4 @@
+import { reply } from './http.mjs';
 import { join } from 'node:path';
 import { createCustomerAnalysis, createCustomerAnalysisQueue } from '../customer-analysis.mjs';
 import { createCustomerDossiers } from '../customer-dossier.mjs';
@@ -49,11 +50,11 @@ export function createAnalysisServices({ folder, readMessages, chatWorkspace, ge
   return { customerAnalysis, tick };
 }
 
-export function analyzeLeads({ body, leads, readMessages, hasModel, customerAnalysis, payload, load, send, response, withLeadRefresh }) {
+export function analyzeLeads({ body, leads, readMessages, hasModel, customerAnalysis, payload, load, withLeadRefresh }) {
   return withLeadRefresh(async () => {
     const selected = leads.filter(lead => (!body.id || lead.id === body.id) && readMessages(lead).length);
     const report = { total: selected.length, done: 0, skipped: 0, failed: 0, errors: [] };
-    if (!hasModel()) return send(response, 200, { ...payload(load()), ai: { ok: false, message: '没有找到 DEEPSEEK_API_KEY' } });
+    if (!hasModel()) return reply(200, { ...payload(load()), ai: { ok: false, message: '没有找到 DEEPSEEK_API_KEY' } });
     for (const lead of selected) {
       const previous = customerAnalysis.latest(lead);
       try {
@@ -64,6 +65,6 @@ export function analyzeLeads({ body, leads, readMessages, hasModel, customerAnal
         report.errors.push(error.message);
       }
     }
-    return send(response, 200, { ...payload(load()), ai: { ok: true, ...report } });
+    return reply(200, { ...payload(load()), ai: { ok: true, ...report } });
   });
 }

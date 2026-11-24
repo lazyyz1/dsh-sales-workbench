@@ -1,0 +1,82 @@
+import { readFileSync } from 'node:fs';
+import { join } from 'node:path';
+import { RequestError } from './request-error.mjs';
+import { readBody, reply } from './http.mjs';
+
+export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, harnessEntry }) {
+  const teamAssets = new Map([
+    ['/sales/team', ['sales-team.html', 'text/html; charset=utf-8']],
+    ['/sales/team-static/sales-team.js', ['sales-team.js', 'text/javascript; charset=utf-8']],
+    ['/sales/team-static/workbench.js', ['client.js', 'text/javascript; charset=utf-8']],
+    ['/sales/team-static/sales-team-renderer.js', ['wwwroot/sales-team-renderer.js', 'text/javascript; charset=utf-8']],
+    ['/sales/team-static/workspace.js', ['workspace.js', 'text/javascript; charset=utf-8']],
+    ['/sales/team-static/workspace.css', ['workspace.css', 'text/css; charset=utf-8']],
+  ]);
+  async function handleSalesTeam(request) {
+    const url = new URL(request.url);
+    const asset = teamAssets.get(url.pathname);
+    if (request.method === 'GET' && asset) {
+      if (harnessEntry && url.pathname === '/sales/team' && request.headers.get('sec-fetch-dest') === 'document') {
+        // The iframe and office gateway still use the team document directly.
+        const entry = url.searchParams.get('setup') === '1' ? 'setup' : 'workbench';
+        return new Response(null, { status: 302, headers: { Location: '/?sales-entry=' + entry, 'Cache-Control': 'no-store' } });
+      }
+      return reply(200, readFileSync(join(HERE, asset[0]), 'utf8'), asset[1]);
+    }
+    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|logout|customers|daily|chat|local-wecom|local-wecom-onboarding|customer-claims|notification-status|collection-status)$/.test(url.pathname)) {
+      throw new RequestError(404, '找不到此操作');
+    }
+    if (!['GET', 'POST'].includes(request.method)) throw new RequestError(405, '操作方式不支持');
+    const headers = new Headers(request.headers);
+    const forwarded = new Request(url, {
+      method: request.method, headers,
+      ...(request.method === 'POST' ? { body: JSON.stringify(await readBody(request,
+        /\/(chat|local-wecom(?:-onboarding)?)$/.test(url.pathname) ? 64000 : 8192)) } : {}),
+    });
+    const result = await salesTeam(forwarded);
+    result.headers.set('X-Content-Type-Options', 'nosniff');
+    result.headers.set('Referrer-Policy', 'no-referrer');
+    result.headers.set('Content-Security-Policy', "frame-ancestors 'self'");
+    return result;
+  }
+
+  async function handleHostWeComOnboarding(request) {
+    if (!['GET', 'POST'].includes(request.method)) throw new RequestError(405, '操作方式不支持');
+    const base = new URL(request.url).origin;
+    const headers = new Headers(request.headers);
+    const access = await salesTeam(new Request(base + '/sales/team-api/customers', { headers }));
+    const account = await access.json();
+    if (!access.ok || account.person?.role !== 'sales') {
+      return reply(access.ok ? 403 : access.status, { error: '请使用销售账号登录公司飞书' });
+    }
+    const args = request.method === 'POST' ? await readBody(request, 64000) : {};
+    const callTeam = async payload => {
+      const result = await salesTeam(new Request(base + '/sales/team-api/local-wecom-onboarding', payload
+        ? { method: 'POST', headers: { cookie: headers.get('cookie') || '', origin: base, 'content-type': 'application/json' },
+          body: JSON.stringify(payload) }
+        : { headers }));
+      const data = await result.json();
+      if (!result.ok) throw new RequestError(result.status, data.error);
+      return data;
+    };
+    const data = await desktopOnboarding({ account, command: args.command || 'status', params: args, callTeam });
+    return reply(200, data);
+  }
+
+  async function receiveWecomLogin(request) {
+    if (request.method !== 'GET') throw new RequestError(405, '操作方式不支持');
+    const url = new URL(request.url);
+    const check = !url.search;
+    const accepted = !check && await wecomLogin.complete(url);
+    const headers = {
+      'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
+      'Content-Security-Policy': "default-src 'none'; base-uri 'none'", 'X-Content-Type-Options': 'nosniff',
+    };
+    return new Response('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>企业微信登录</title><p>' +
+      (check ? '销售工作台的企业微信回调地址已连通。' :
+        accepted ? '企业微信身份已核验。请返回销售工作台确认账号。' : '授权未完成或已过期。请返回销售工作台重新扫码。') + '</p></html>',
+      { status: check || accepted ? 200 : 400, headers });
+  }
+
+  return { handleSalesTeam, receiveWecomLogin, handleHostWeComOnboarding };
+}

@@ -1,0 +1,30 @@
+const manager = (path, ...methods) => ({ path: '/api/sales/' + path, methods, transport: 'connection', access: 'manager' });
+const local = (path, access, options = {}) => ({ path: '/sales' + path, transport: 'web', access, kind: 'exact', ...options });
+
+export const routeSpecs = [
+  manager('knowledge', 'GET'),
+  manager('entry-mode', 'GET'),
+  manager('daily', 'GET', 'POST'),
+  manager('chat-workspace', 'GET', 'POST'),
+  manager('sales-accounts', 'GET', 'POST'),
+  manager('workspace.css', 'GET'),
+  manager('workspace.js', 'GET'),
+  manager('lead', 'GET'),
+  manager('wecom-follow', 'POST'),
+  manager('transcribe', 'POST'),
+  local('/api/archive', 'manager'),
+  local('/api/archive/summary', 'manager'),
+  local('/api/config', 'manager'),
+  local('/api/status', 'manager'),
+  local('/api/lead', 'worker'),
+  local('/team', 'team'),
+  local('/team-api', 'team', { kind: 'prefix', bodyLimit: 64000 }),
+  local('/team-static', 'team', { kind: 'prefix' }),
+  local('/wecom-return', 'team'),
+  local('/desktop/wecom-onboarding', 'host', { bodyLimit: 64000 }),
+  local('', 'team'),
+];
+
+export function routeFor(path) {
+  return routeSpecs.find(route => path === route.path || route.kind === 'prefix' && path.startsWith(route.path + '/'));
+}

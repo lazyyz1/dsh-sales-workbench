@@ -7,10 +7,6 @@ import { archiveSummary } from './chat-sync.mjs';
 import { businessDate } from './sales-daily.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const CONFIG = join(HERE, 'wecom-sync.config.json');
-const STATE = join(HERE, 'wecom-sync.state.json');
-const PID_FILE = join(HERE, 'wecom-sync.pid');
-const LOG = join(HERE, 'sync.log');
 
 const TOKEN_TTL = 5 * 60 * 1000;
 let tokenCache = { value: null, at: 0, corpId: '' };
@@ -50,8 +46,8 @@ async function wecomToken(corpId, secret, fetchImpl) {
   return data.access_token;
 }
 
-export async function probeWecom(override, { fetchImpl = fetch } = {}) {
-  const config = readJson(CONFIG, null);
+export async function probeWecom(override, { fetchImpl = fetch, workerHome = HERE } = {}) {
+  const config = readJson(join(workerHome, 'wecom-sync.config.json'), null);
   const corpId = (override?.corpId || config?.corpId || '').trim();
   const secret = (override?.secret || config?.secret || '').trim();
   if (!corpId || !secret) {
@@ -109,11 +105,13 @@ export function noContactPermission(state, at = Date.now()) {
     .filter(row => row.code === 84061).map(row => ({ memberId: row.userId, code: row.code })) : [];
 }
 
-export const readWeComSyncState = () => readJson(STATE, {});
+export const readWeComSyncState = (workerHome = HERE) => readJson(join(workerHome, 'wecom-sync.state.json'), {});
 
-function probeSync() {
+function probeSync(workerHome) {
+  const PID_FILE = join(workerHome, 'wecom-sync.pid');
+  const LOG = join(workerHome, 'sync.log');
   const pid = existsSync(PID_FILE) ? Number(readFileSync(PID_FILE, 'utf8').trim()) : 0;
-  const state = readWeComSyncState();
+  const state = readWeComSyncState(workerHome);
   const seen = state.seen && typeof state.seen === 'object' ? Object.keys(state.seen).length : 0;
   const pending = state.pending && typeof state.pending === 'object' ? Object.keys(state.pending).length : 0;
   let lastLine = '';
@@ -142,10 +140,10 @@ function probeSync() {
   };
 }
 
-export async function connectionStatus({ leads = [], archiveHome } = {}) {
-  const wecom = await probeWecom();
+export async function connectionStatus({ leads = [], archiveHome, workerHome = HERE, fetchImpl = fetch } = {}) {
+  const wecom = await probeWecom(undefined, { fetchImpl, workerHome });
   const archive = await archiveSummary(archiveHome ? { archiveHome } : {}).catch(() => ({ online: false }));
-  const sync = probeSync();
+  const sync = probeSync(workerHome);
   const wecomLeads = leads.filter(item => item.wecom);
   const feishuOk = wecomLeads.filter(item => item.feishuSync === '已同步').length;
   const feishuFail = wecomLeads.filter(item => item.feishuSync && item.feishuSync !== '已同步').length;

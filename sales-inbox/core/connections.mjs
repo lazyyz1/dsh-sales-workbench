@@ -1,29 +1,28 @@
 import { connectionStatus, probeWecom } from '../status.mjs';
+import { reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 
-export function createConnectionRoutes({ guard, send, configView, load, checkFeishu, notices, customerAnalysis,
-  collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload }) {
+export function createConnectionRoutes({ configView, load, checkFeishu, notices, customerAnalysis,
+  collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload, fetchImpl, archiveHome, workerHome }) {
   const routes = [
-    ['/sales/api/config', async (request, response) => {
-      guard(request);
+    ['/sales/api/config', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
-      return send(response, 200, configView());
+      return reply(200, configView());
     }],
-    ['/sales/api/status', async (request, response) => {
-      guard(request);
+    ['/sales/api/status', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
       try {
-        const [status, feishu] = await Promise.all([connectionStatus({ leads: load() }), checkFeishu()]);
-        return send(response, 200, { ...status, feishu: { ...status.feishu, ...feishu },
+        const [status, feishu] = await Promise.all([connectionStatus({ leads: load(), fetchImpl, archiveHome, workerHome }), checkFeishu()]);
+        return reply(200, { ...status, feishu: { ...status.feishu, ...feishu },
           notifications: notices.status(), analysisCalls: customerAnalysis.status(),
           collectionEmployees: collectionEmployees() });
       } catch (error) {
-        return send(response, error.status ?? 500, { error: error.message || '读不到连接状态' });
+        return reply(error.status ?? 500, { error: error.message || '读不到连接状态' });
       }
     }],
   ];
 
-  async function handleAction(body, response) {
+  async function handleAction(body) {
     if (body.action === 'save-config') {
       const next = { ...readSyncConfig() };
       if (typeof body.corpId === 'string') next.corpId = body.corpId.trim();
@@ -38,8 +37,8 @@ export function createConnectionRoutes({ guard, send, configView, load, checkFei
       next.workbenchPort = Number(next.workbenchPort) || 3083;
       if (!next.corpId || !next.secret) throw new RequestError(400, '企业 ID 与 Secret 都要填');
       writeSyncConfig(next);
-      const restarted = restartSyncDaemon();
-      return send(response, 200, { ...payload(load()), config: configView(), restarted });
+      const restarted = await restartSyncDaemon();
+      return reply(200, { ...payload(load()), config: configView(), restarted });
     }
     if (body.action === 'test-config') {
       const current = readSyncConfig();
@@ -47,13 +46,13 @@ export function createConnectionRoutes({ guard, send, configView, load, checkFei
       const secret = typeof body.secret === 'string' && body.secret.trim() && !body.secret.includes('••')
         ? body.secret.trim()
         : current.secret;
-      const probe = await probeWecom({ corpId, secret });
-      return send(response, 200, { probe });
+      const probe = await probeWecom({ corpId, secret }, { fetchImpl, workerHome });
+      return reply(200, { probe });
     }
     if (body.action === 'sync-now') {
       // 手动确认同步器在跑；插件启动时已自动拉起，这里是兜底
       const status = ensureSyncDaemon();
-      return send(response, 200, { ...payload(load()), syncStatus: status });
+      return reply(200, { ...payload(load()), syncStatus: status });
     }
   }
   return { routes, handleAction };

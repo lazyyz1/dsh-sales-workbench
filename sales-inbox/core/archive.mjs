@@ -1,8 +1,9 @@
 import { syncChats, listArchive, readConversation, collectNow, archiveSummary, exportArchive } from '../chat-sync.mjs';
 import { storeLead } from '../store/index.mjs';
+import { reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 
-export function createArchiveServices({ storage, localChatSources, localWeCom, guard, send, archiveHome }) {
+export function createArchiveServices({ storage, localChatSources, localWeCom, archiveHome }) {
   async function collectLeadChanges(leads) {
     const drafts = structuredClone(leads);
     const result = await syncChats({ leads: drafts, archiveHome, allowedSourceIds: localChatSources() });
@@ -25,29 +26,27 @@ export function createArchiveServices({ storage, localChatSources, localWeCom, g
   }
 
   const routes = [
-    ['/sales/api/archive', async (request, response) => {
-      guard(request);
+    ['/sales/api/archive', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
-      const url = new URL(request.url, 'http://127.0.0.1');
+      const url = new URL(request.url);
       const conversationId = url.searchParams.get('id');
       try {
         const data = conversationId ? readConversation(conversationId, archiveHome) : listArchive(archiveHome);
-        return send(response, 200, data);
+        return reply(200, data);
       } catch (error) {
-        return send(response, error.status ?? 500, { error: error.message || '读不到归档库' });
+        return reply(error.status ?? 500, { error: error.message || '读不到归档库' });
       }
     }],
-    ['/sales/api/archive/summary', async (request, response) => {
-      guard(request);
+    ['/sales/api/archive/summary', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
       try {
-        return send(response, 200, await archiveSummary({ archiveHome }));
+        return reply(200, await archiveSummary({ archiveHome }));
       } catch (error) {
-        return send(response, error.status ?? 500, { error: error.message || '读不到归档状态' });
+        return reply(error.status ?? 500, { error: error.message || '读不到归档状态' });
       }
     }],
   ];
-  async function handleAction(body, response) {
+  async function handleAction(body) {
     if (body.action === 'archive-collect') {
       // 归档页的「采集」：只跑采集，不合并客资
       const collect = await collectNow({ archiveHome });
@@ -55,12 +54,12 @@ export function createArchiveServices({ storage, localChatSources, localWeCom, g
       try { archive = listArchive(archiveHome); } catch { archive = null; }
       let summary = null;
       try { summary = await archiveSummary({ archiveHome }); } catch { summary = null; }
-      return send(response, 200, { ...(archive || { conversations: [], totalMessages: 0 }), collect, summary });
+      return reply(200, { ...(archive || { conversations: [], totalMessages: 0 }), collect, summary });
     }
     if (body.action === 'archive-export') {
       // 归档页的「导出」：把本机归档写成 json/csv/html/md
       const result = await exportArchive({ archiveHome, format: String(body.format || 'json') });
-      return send(response, 200, { export: result });
+      return reply(200, { export: result });
     }
   }
   return { routes, handleAction, collectLeadChanges };
