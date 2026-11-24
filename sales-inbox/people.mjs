@@ -35,7 +35,12 @@ export function ensurePeopleSchema(db) {
     if (!columns.has(field)) db.exec('ALTER TABLE people ADD COLUMN ' + field + ' TEXT');
     db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS people_${field} ON people (feishu_tenant, ${field})`);
   }
+  if (!columns.has('wecom_binding_status')) db.exec(`ALTER TABLE people ADD COLUMN wecom_binding_status TEXT
+    CHECK (wecom_binding_status IN ('pending-verify', 'verified', 'mismatch'))`);
 }
+
+export const wecomMismatchMessage = '你选的企微账号和电脑上登录的不一致';
+export const wecomBindingStatus = person => person?.wecom_user_id ? person.wecom_binding_status || 'verified' : 'todo';
 
 export function auditPerson(db, personId, actorId, type, at, detail = {}) {
   db.prepare('INSERT INTO people_events (person_id, actor_id, type, at, detail) VALUES (?, ?, ?, ?, ?)')
@@ -96,6 +101,8 @@ export function createPeople(storage, now = Date.now) {
     if (!db.prepare("SELECT 1 FROM people_events WHERE person_id = ? AND type IN ('bind', 'unbind', 'rebind')")
       .get(person.id)) return person;
   }
+  const bindingOwner = (corpId, userId) => resolvePerson({ wecomCorpId: corpId, wecomUserId: userId }) ||
+    storage.read(db => unresolvedLegacyBinding(db, corpId, userId));
 
   function forWeCom(corpId, userId, name) {
     return storage.transaction(() => {
@@ -143,14 +150,17 @@ export function createPeople(storage, now = Date.now) {
     });
   }
 
-  function bind(id, identity, { actorId = id, admin = false } = {}) {
+  function bind(id, identity, { actorId = id, admin = false, bindingStatus = 'verified' } = {}) {
     return storage.read(db => {
       const current = get(id);
       if (!current || current.status !== 'active') throw new RequestError(409, '人员状态已变更，请重新登录');
       const { corpId, userId } = identity;
       const canonical = resolvePerson({ wecomCorpId: corpId, wecomUserId: userId });
       const linked = canonical ?? unresolvedLegacyBinding(db, corpId, userId);
-      if (canonical?.id === id) return id;
+      if (canonical?.id === id) {
+        if (wecomBindingStatus(current) !== bindingStatus) setBindingStatus(id, actorId, bindingStatus);
+        return id;
+      }
       if (current.wecom_user_id && !admin) throw new RequestError(409, '请联系管理员换绑企业微信');
       if (linked && linked.id !== id && (linked.status !== 'pending-login' || linked.feishu_open_id || admin || db.prepare(
         "SELECT 1 FROM people_events WHERE person_id = ? AND type IN ('bind', 'unbind', 'rebind', 'migrate')").get(id))) {
@@ -164,17 +174,47 @@ export function createPeople(storage, now = Date.now) {
         db.prepare('UPDATE people_aliases SET person_id = ? WHERE person_id = ?').run(linked.id, id);
         db.prepare('INSERT INTO people_aliases VALUES (?, ?)').run(id, linked.id);
         db.prepare(`UPDATE people SET name = ?, role = ?, status = 'active', feishu_tenant = ?, feishu_app_id = ?,
-          feishu_open_id = ?, feishu_union_id = ?, feishu_user_id = ?, wecom_corp_id = ?, wecom_user_id = ?, updated_at = ? WHERE id = ?`)
+          feishu_open_id = ?, feishu_union_id = ?, feishu_user_id = ?, wecom_corp_id = ?, wecom_user_id = ?,
+          wecom_binding_status = ?, updated_at = ? WHERE id = ?`)
           .run(current.name, current.role, current.feishu_tenant, current.feishu_app_id, current.feishu_open_id,
-            current.feishu_union_id, current.feishu_user_id, corpId, userId, time, linked.id);
+            current.feishu_union_id, current.feishu_user_id, corpId, userId, bindingStatus, time, linked.id);
         db.prepare('DELETE FROM people WHERE id = ?').run(id);
-        auditPerson(db, linked.id, linked.id, 'bind', time, { corpId, userId, merged: id });
+        auditPerson(db, linked.id, linked.id, 'bind', time, { corpId, userId, merged: id, bindingStatus });
         return linked.id;
       }
-      db.prepare('UPDATE people SET wecom_corp_id = ?, wecom_user_id = ?, updated_at = ? WHERE id = ?').run(corpId, userId, time, id);
+      db.prepare('UPDATE people SET wecom_corp_id = ?, wecom_user_id = ?, wecom_binding_status = ?, updated_at = ? WHERE id = ?')
+        .run(corpId, userId, bindingStatus, time, id);
       auditPerson(db, id, actorId, current.wecom_user_id ? 'rebind' : 'bind', time, {
-        previousCorpId: current.wecom_corp_id, previousUserId: current.wecom_user_id, corpId, userId,
+        previousCorpId: current.wecom_corp_id, previousUserId: current.wecom_user_id, corpId, userId, bindingStatus,
       });
+      return id;
+    });
+  }
+
+  function setBindingStatus(id, actorId, status, detail = {}) {
+    const time = at();
+    storage.read(db => {
+      const person = get(id);
+      if (!person?.wecom_user_id) throw new RequestError(409, '请先绑定企业微信');
+      if (wecomBindingStatus(person) === status) return;
+      db.prepare('UPDATE people SET wecom_binding_status = ?, updated_at = ? WHERE id = ?').run(status, time, id);
+      auditPerson(db, id, actorId, 'wecom-' + status, time, { previous: wecomBindingStatus(person), ...detail });
+    });
+  }
+
+  function releaseUnverifiedBinding(person, memberName) {
+    return storage.read(db => {
+      const time = at();
+      const id = insertPerson(db, { name: person.name, role: person.role }, time);
+      db.prepare(`UPDATE people SET name = ?, role = 'sales', status = 'pending-login', feishu_tenant = NULL,
+        feishu_app_id = NULL, feishu_open_id = NULL, feishu_union_id = NULL, feishu_user_id = NULL,
+        wecom_binding_status = NULL, updated_at = ? WHERE id = ?`).run(memberName || person.name, time, person.id);
+      db.prepare('UPDATE people_feishu SET person_id = ? WHERE person_id = ?').run(id, person.id);
+      db.prepare(`UPDATE people SET feishu_tenant = ?, feishu_app_id = ?, feishu_open_id = ?,
+        feishu_union_id = ?, feishu_user_id = ? WHERE id = ?`).run(person.feishu_tenant, person.feishu_app_id,
+        person.feishu_open_id, person.feishu_union_id, person.feishu_user_id, id);
+      db.prepare("UPDATE people_aliases SET person_id = ? WHERE person_id = ? AND legacy_id GLOB 'feishu-*'").run(id, person.id);
+      auditPerson(db, person.id, id, 'wecom-reselect', time, { corpId: person.wecom_corp_id, userId: person.wecom_user_id });
       return id;
     });
   }
@@ -186,7 +226,8 @@ export function createPeople(storage, now = Date.now) {
       const time = at();
       if (current.role === 'admin' && current.status === 'active' &&
           (action === 'disable' || action === 'unbind' || (action === 'role' && value !== 'admin')) &&
-          !db.prepare("SELECT 1 FROM people WHERE id <> ? AND role = 'admin' AND status = 'active' AND wecom_user_id IS NOT NULL")
+          !db.prepare(`SELECT 1 FROM people WHERE id <> ? AND role = 'admin' AND status = 'active'
+            AND wecom_user_id IS NOT NULL AND coalesce(wecom_binding_status, 'verified') = 'verified'`)
             .get(id)) throw new RequestError(409, '请先保留另一位已绑定企微的管理员');
       if (action === 'role' && ['sales', 'manager', 'admin'].includes(value)) {
         if (!current.feishu_open_id) throw new RequestError(409, '请等待该人员完成首次登录');
@@ -196,10 +237,11 @@ export function createPeople(storage, now = Date.now) {
         db.prepare("UPDATE people SET status = 'disabled', updated_at = ? WHERE id = ?").run(time, id);
         auditPerson(db, id, actorId, 'disable', time);
       } else if (action === 'unbind') {
-        db.prepare('UPDATE people SET wecom_corp_id = NULL, wecom_user_id = NULL, updated_at = ? WHERE id = ?').run(time, id);
+        db.prepare('UPDATE people SET wecom_corp_id = NULL, wecom_user_id = NULL, wecom_binding_status = NULL, updated_at = ? WHERE id = ?')
+          .run(time, id);
         auditPerson(db, id, actorId, 'unbind', time, { corpId: current.wecom_corp_id, userId: current.wecom_user_id });
       } else throw new RequestError(400, '人员操作有误');
     });
   }
-  return { get, list, resolvePerson, feishuOpenIdFor, forWeCom, login, bind, manage };
+  return { get, list, resolvePerson, bindingOwner, feishuOpenIdFor, forWeCom, login, bind, manage, setBindingStatus, releaseUnverifiedBinding };
 }

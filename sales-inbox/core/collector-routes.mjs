@@ -4,6 +4,7 @@ import { firstResponseTiming, trackedLead } from '../first-response.mjs';
 import { checkArchiveAccount } from '../collector/account-check.mjs';
 import { normalInterval, urgentInterval } from '../collector/protocol.mjs';
 import { RequestError } from './request-error.mjs';
+import { wecomBindingStatus, wecomMismatchMessage } from '../people.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 
@@ -56,20 +57,34 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
     if (body?.action === 'begin') return json(devices.begin(body));
     if (body?.action === 'claim') return json(devices.claim(body));
     const auth = devices.authenticate(request.headers.get('authorization'));
+    const mismatch = wecomBindingStatus(auth.person) === 'mismatch';
     if (body?.action === 'onboard') {
+      if (mismatch) throw new RequestError(403, wecomMismatchMessage);
       if (!backfill().ready) throw new RequestError(409, '请先导入企微存量客户');
       const { payload } = body;
       if (!auth.row.verifiedState || auth.row.verifiedUntil <= now() || payload?.source !== auth.row.verifiedSource ||
           !['identify', 'batch', 'observe', 'confirm'].includes(payload?.action)) {
         throw new RequestError(403, '请登录你自己的企业微信');
       }
-      return localWeCom.onboard(new Request(request.url, { method: 'POST',
-        headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }), auth.actor, ownedLeadsFor);
+      const response = await localWeCom.onboard(new Request(request.url, { method: 'POST',
+        headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }), {
+        ...auth.actor,
+        assertCurrent() {
+          const current = auth.actor.assertCurrent();
+          if (wecomBindingStatus(current.person) === 'mismatch' || !current.row.verifiedState) {
+            throw new RequestError(403, wecomMismatchMessage);
+          }
+          return current;
+        },
+      }, ownedLeadsFor);
+      if (response.ok && payload.action === 'confirm') devices.confirmSource(auth);
+      return response;
     }
     const leads = () => ownedLeadsFor(auth.person.id).filter(lead => lead.wecom?.corpId === auth.row.corpId);
     if (body?.action === 'policy') return json({ interval: intervalFor(leads()), backfill: backfill().ready });
     if (body?.action === 'report') return devices.report(auth, body, intervalFor(leads()));
     if (body?.action === 'verify') {
+      if (mismatch) return json({ state: 'wrong-account', message: wecomMismatchMessage });
       if (!backfill().ready) return json({ state: 'waiting-import' });
       let memberName = devices.memberName(auth.row);
       if (!body.observed?.userId && !memberName) {
@@ -80,10 +95,16 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
         devices.rememberMemberName(auth, profile);
       }
       const ownLeads = leads();
-      const verified = checkArchiveAccount(body.observed, { userId: auth.row.userId, name: memberName }, ownLeads);
+      const binding = wecomBindingStatus(auth.actor.assertCurrent().person);
+      if (binding === 'mismatch') return json({ state: 'wrong-account', message: wecomMismatchMessage });
+      const pending = binding === 'pending-verify';
+      const observed = body.observed;
+      const expected = { userId: auth.row.userId, name: memberName };
+      const verified = checkArchiveAccount(observed, expected, ownLeads) && (!pending ||
+        checkArchiveAccount({ name: observed?.name, customers: observed?.customers }, expected, ownLeads));
       if (!verified) {
-        devices.report(auth, { state: 'wrong-account', uploaded: 0, pendingClaim: 0 }, intervalFor(ownLeads));
-        return json({ state: 'wrong-account' });
+        devices.rejectSource(auth, intervalFor(ownLeads));
+        return json({ state: 'wrong-account', message: wecomMismatchMessage });
       }
       devices.authorizeSource(auth, body.source);
       return json({ state: 'ok', externalIds: ownLeads.map(lead => lead.wecom?.externalId).filter(Boolean) });

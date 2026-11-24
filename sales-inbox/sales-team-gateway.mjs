@@ -17,6 +17,8 @@ const salesPaths = new Map([
   ['/sales/team-api/wecom-connection', ['GET']],
   ['/sales/team-api/wecom-start', ['POST']],
   ['/sales/team-api/wecom-confirm', ['POST']],
+  ['/sales/team-api/wecom-members', ['GET']],
+  ['/sales/team-api/wecom-select', ['POST']],
   ['/sales/team-api/logout', ['POST']],
   ['/sales/team-api/customers', ['GET']],
   ['/sales/team-api/setup', ['GET', 'POST']],
@@ -55,14 +57,18 @@ export function readSalesGateway(file) {
     if (origin.protocol !== 'https:' || origin.origin !== config.origin || origin.username || origin.password ||
         !Number.isInteger(config.port) || config.port < 1024 || config.port > 65535 || config.port === 3083) return null;
     if (!config.lan) return { origin, port: config.port, host: '127.0.0.1' };
-    const { host, subnet, prefix, certificate } = config.lan;
+    const { host, subnet, prefix, certificate, rootCertificate } = config.lan;
+    const installerPort = config.lan.installerPort ?? (config.port === 3444 ? 3445 : 3444);
     if (isIP(host) !== 4 || origin.hostname !== host || Number(origin.port || 443) !== config.port ||
         isIP(subnet) !== 4 || !Number.isInteger(prefix) || prefix < 1 || prefix > 32 ||
         typeof certificate !== 'string' || !certificate) return null;
     const peers = new BlockList();
     peers.addSubnet(subnet, prefix, 'ipv4');
     if (!peers.check(host, 'ipv4')) return null;
-    return { origin, port: config.port, host, peers, certificate };
+    const install = Number.isInteger(installerPort) && installerPort >= 1024 && installerPort <= 65535 &&
+      ![3083, config.port].includes(installerPort) && (!rootCertificate || typeof rootCertificate === 'string');
+    return { origin, port: config.port, host, peers, certificate,
+      ...(install && { installerPort, rootCertificate }) };
   } catch {
     return null;
   }

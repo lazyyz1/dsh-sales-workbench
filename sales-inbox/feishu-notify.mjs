@@ -14,7 +14,8 @@ export function noticeCredentials(notify = {}, env = {}) {
 }
 
 export function feishuNoticeRecipient(person, appId, tenant, lookupOpenId, preferUserId = false) {
-  if (!appId || !tenant || person?.status !== 'active' || person.feishu_tenant !== tenant) return null;
+  if (!appId || !tenant || person?.status !== 'active' || person.feishu_tenant !== tenant ||
+      ['pending-verify', 'mismatch'].includes(person.wecom_binding_status)) return null;
   const openId = lookupOpenId(person.id, appId, tenant) || (person.feishu_app_id === appId ? person.feishu_open_id : '');
   if (validOpen(openId)) return { type: 'open_id', id: openId };
   if (!preferUserId && validUnion(person.feishu_union_id)) return { type: 'union_id', id: person.feishu_union_id };

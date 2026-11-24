@@ -1,7 +1,7 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
 import { workbenchFor } from './store/index.mjs';
-import { createPeople } from './people.mjs';
+import { createPeople, wecomBindingStatus, wecomMismatchMessage } from './people.mjs';
 import { isR4Endpoint } from './core/r4-routes.mjs';
 import { RequestError } from './core/request-error.mjs';
 
@@ -16,11 +16,14 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const records = storage.doc('sales-accounts');
   const devices = storage.doc('collector-devices');
   const memberNames = storage.doc('collector-member-names');
+  const memberName = row => memberNames.get(JSON.stringify([row.id, row.wecom_corp_id, row.wecom_user_id]));
   const members = () => directory?.list() ?? [];
   const list = () => {
     const counts = Map.groupBy(storage.listCustomers(), row => row.owner_id);
     return members().map(row => ({ ...publicPerson(row), role: row.role, status: row.status,
       feishuBound: Boolean(row.feishu_open_id), wecomBound: Boolean(row.wecom_user_id),
+      wecomUserId: row.wecom_user_id, wecomName: memberName(row), wecomBindingStatus: wecomBindingStatus(row),
+      ...(wecomBindingStatus(row) === 'mismatch' && { wecomMessage: wecomMismatchMessage }),
       customerCount: counts.get(row.id)?.length ?? 0 }));
   };
   const transaction = storage.transaction;
@@ -34,6 +37,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
           !storage.read(db => db.prepare('SELECT 1 FROM people_feishu WHERE person_id = ? AND app_id = ? AND tenant = ?')
             .get(id, appId, tenantKey))) return false;
       directory.manage(id, id, 'role', 'admin');
+      if (wecomBindingStatus(person) !== 'verified') directory.setBindingStatus(id, id, 'verified', { manual: true, teamOwner: true });
       return true;
     });
   }
@@ -55,7 +59,8 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
       if (person?.id !== id || person.status !== 'active') return null;
       return { person: publicPerson(person), key, method: session.method, identity, role: person.role,
         account: { ...account, wecom: person.wecom_user_id ? {
-          corpId: person.wecom_corp_id, userId: person.wecom_user_id, name: person.name,
+          corpId: person.wecom_corp_id, userId: person.wecom_user_id, name: memberName(person) || person.name,
+          bindingStatus: wecomBindingStatus(person),
         } : null } };
     }
     return null;
@@ -125,14 +130,28 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return id;
   }
 
-  function linkWeCom(session, identity) {
+  function linkWeCom(session, identity, bindingStatus = 'verified') {
     return transaction(() => {
       const id = currentSession(session);
-      const target = directory.bind(id, identity);
+      const current = directory.get(id);
+      const binding = wecomBindingStatus(current);
+      if (bindingStatus === 'pending-verify' && !['todo', 'mismatch'].includes(binding)) {
+        throw new RequestError(409, '此账号已有企微绑定，请联系管理员');
+      }
+      const changed = current.wecom_user_id && (current.wecom_user_id !== identity.userId || current.wecom_corp_id !== identity.corpId);
+      const base = binding === 'mismatch' && changed ? directory.releaseUnverifiedBinding(current, memberName(current)) : id;
+      const target = directory.bind(base, identity, { bindingStatus });
       if (identity.name) memberNames.set(JSON.stringify([target, identity.corpId, identity.userId]), identity.name);
       if (target !== id) {
         records.set(target, records.get(id));
         records.delete(id);
+      }
+      if (binding === 'mismatch') {
+        for (const [deviceId, row] of devices.entries()) {
+          if (row.personId !== id || row.revokedAt != null || !row.signingKey) continue;
+          devices.set(deviceId, { ...row, personId: target, corpId: identity.corpId, userId: identity.userId,
+            state: 'pairing', verifiedState: false, lastSuccessAt: null });
+        }
       }
       return true;
     });
@@ -141,7 +160,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   function requireAdmin(session) {
     const actor = currentSession(session);
     const admin = directory.get(actor);
-    if (admin.role !== 'admin' || !admin.wecom_user_id) throw new RequestError(403, '请使用管理员账号操作');
+    if (admin.role !== 'admin' || wecomBindingStatus(admin) !== 'verified') throw new RequestError(403, '请使用管理员账号操作');
     return actor;
   }
 
@@ -149,6 +168,10 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return transaction(() => {
       const actor = requireAdmin(session);
       if (action === 'rebind') directory.bind(id, value, { actorId: actor, admin: true });
+      else if (action === 'confirm-wecom') {
+        if (directory.get(id)?.status !== 'active') throw new RequestError(409, '人员尚未开通或已停用');
+        directory.setBindingStatus(id, actor, 'verified', { manual: true });
+      }
       else directory.manage(id, actor, action, value);
       if (['disable', 'unbind', 'rebind'].includes(action)) {
         records.delete(id);
@@ -166,7 +189,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   }
 
   function collectionMembers(tenant, corpId) {
-    return members().filter(person => person.status === 'active' && person.feishu_tenant === tenant &&
+    return members().filter(person => person.status === 'active' && person.feishu_tenant === tenant && wecomBindingStatus(person) === 'verified' &&
       person.wecom_corp_id === corpId && person.wecom_user_id).map(person => ({
       employeeId: person.id, ownerId: person.id, name: person.name, memberId: person.wecom_user_id,
       role: person.role === 'admin' ? 'owner' : person.role,
@@ -210,15 +233,22 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     if (endpoint === 'logout' && request.method === 'POST') return accounts.logout(session, secure);
     if (!session) return json({ error: '请用公司的飞书账号扫码登录',
       ...(r4 && isR4Endpoint(endpoint) && { code: 'LOGIN_REQUIRED' }) }, 401);
-    if (r4 && isR4Endpoint(endpoint)) return r4.handle(endpoint, request, session);
     const setup = wecomLogin?.status(session);
+    if (r4 && isR4Endpoint(endpoint)) {
+      if (setup?.linked && setup.bindingStatus !== 'verified' && !['onboarding', 'session-info'].includes(endpoint)) {
+        return json({ error: setup.message, code: 'WECOM_VERIFICATION_REQUIRED' }, 403);
+      }
+      return r4.handle(endpoint, request, session);
+    }
     if (endpoint === 'wecom-status' && request.method === 'GET' && setup) return json(setup);
-    if (endpoint === 'wecom-connection' && request.method === 'GET' && wecomLogin && (!accounts.directory || setup?.linked)) {
+    if (endpoint === 'wecom-members' && request.method === 'GET' && wecomLogin) return wecomLogin.members(session);
+    if (endpoint === 'wecom-connection' && request.method === 'GET' && wecomLogin && (!accounts.directory || setup?.bindingStatus === 'verified')) {
       return wecomLogin.checkConnection(session);
     }
     if (request.method === 'POST' && wecomLogin) {
       if (endpoint === 'wecom-start') return wecomLogin.begin(session);
       if (endpoint === 'wecom-confirm') return wecomLogin.confirm(session);
+      if (endpoint === 'wecom-select') return wecomLogin.select(session, (await request.json())?.userId);
     }
     if (accounts.directory && !setup?.linked) return json({
       ...(endpoint === 'customers' && r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role)),
@@ -226,7 +256,17 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     }, 409);
     const manager = ['admin', 'manager', 'owner'].includes(session.role);
     if (endpoint === 'collector' && collectorRoutes) {
-      return collectorRoutes.browserRoute(request, accounts.directory.get(session.person.id), session.role === 'admin');
+      return collectorRoutes.browserRoute(request, accounts.directory.get(session.person.id),
+        session.role === 'admin' && setup.bindingStatus === 'verified');
+    }
+    if (setup?.linked && setup.bindingStatus !== 'verified') {
+      const state = { wecomBindingStatus: setup.bindingStatus, wecomMessage: setup.message };
+      if (endpoint === 'customers' && request.method === 'GET') return json({
+        ...r4?.sessionInfo(session.role), person: { ...session.person, role: session.role, feishuBound: true,
+          capabilities: { viewTeam: false, uploadDaily: false } }, leads: [], pendingClaims: 0,
+        customerMaster: { configured: false }, ...state,
+      });
+      return json({ error: setup.message, code: 'WECOM_VERIFICATION_REQUIRED', ...state }, 403);
     }
     if (endpoint === 'notify-settings' && notifySettings) {
       accounts.requireAdmin(session);
@@ -263,7 +303,9 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     }
     if (endpoint === 'customers' && request.method === 'GET') {
       const capabilities = { viewTeam: manager, uploadDaily: session.role === 'sales' };
-      return json({ ...r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role), person: { ...person, role: manager ? 'owner' : session.role, feishuBound: true, capabilities },
+      return json({ ...r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role),
+        ...(setup?.linked && { wecomBindingStatus: setup.bindingStatus }),
+        person: { ...person, role: manager ? 'owner' : session.role, feishuBound: true, capabilities },
         ...(session.role === 'admin' ? { peopleAdmin: true } : {}),
         leads: leadsFor(actor), firstResponseToday: firstResponseToday?.(actor),
         pendingClaims: localWeCom?.pendingClaimCount?.(session.identity?.tenantKey, actor) ?? 0,
