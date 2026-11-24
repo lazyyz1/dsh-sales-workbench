@@ -133,7 +133,9 @@ node sales-inbox/wecom-sync.mjs --import-existing
 
 服务端客户、账号和会话、聊天与认领、档案、核对、AI 业务结果及飞书上传回执存入 `DSH_SALES_LAB_DATA/workbench.sqlite`。库启用 WAL、外键和 5 秒锁等待。每个客户独立更新，旧版本冲突返回 409。员工本机采集状态、主机网关和连接配置、企微同步器检查点、通知台账与模型调用台账沿用各自的存储位置。
 
-升级时先暂停旧工作台和同步器，保留旧部署的完整数据快照。尚有旧版 `local-wecom-*` 客户时，先在旧数据上执行身份迁移，核对 `customers[].match` 的匹配结论、候选和理由。按已有验证映射或有足够佐证的匹配合并，仅同名的客户进入待认领。
+升级时先暂停旧工作台和同步器，备份后运行人员迁移。预览时可加入已核准的 `--link`，应用时使用相同的映射。步骤见 [R1 迁移与恢复](docs/long-task/r1-people-progress.md#迁移与恢复)。
+
+仍有 `local-wecom-*` 客户时，可以继续在工作台查看、跟进、查阅聊天和日报。计划合并时，先执行客户身份迁移预览，核对候选和佐证。这一步支持旧数据和 SQLite。
 
 ```powershell
 node scripts/migrate-customer-identity.mjs --data-dir .local/sales-data
@@ -142,14 +144,14 @@ node scripts/migrate-customer-identity.mjs --data-dir .local/sales-data --apply
 
 默认预览只输出计划。应用时在数据目录的 `.customer-identity-backups` 下生成带时间戳的原件和 SQLite 一致性快照，再合并数据。合并保留聊天、事件、档案及业务事实修订，远端飞书原行由管理员核对统一 ID 后继续同步。未确定归属的客户显示在「待认领会话」。重复应用可核对是否仍有待迁条目。
 
-身份数据已核对后，可用同一套迁移代码预览和切换存储。将示例目录换成部署环境的 `DSH_SALES_LAB_DATA`。
+人员迁移自动完成 SQLite 切换。以下命令也可单独预览、执行或核对 C1 状态。将示例目录换成部署环境的 `DSH_SALES_LAB_DATA`。
 
 ```powershell
 node scripts/migrate-json-to-sqlite.mjs --data-dir .local/sales-data --dry-run
 node scripts/migrate-json-to-sqlite.mjs --data-dir .local/sales-data --apply
 ```
 
-默认预览列出文件、目标表或命名空间、行数和原始文件 SHA-256。首次启动同样会尝试完成迁移。迁移在 `workbench-backups/` 下保存带时间戳的原始 JSON 和清单，在一笔 SQLite 事务中导入并逐条核对。成功后原文件以 `.migrated` 后缀留存。原聊天库也保留，供核对迁移来源。重复执行已完成的迁移会报告 `completed`。
+默认预览列出文件、目标表或命名空间、行数和原始文件 SHA-256。首次启动检测到旧人员键时，管理页面进入只读并提示先完成人员迁移。迁移保存原始 JSON、SQLite 一致性快照及恢复记录。重复执行已完成的 C1 迁移会报告 `completed`。
 
 若迁移失败，服务回滚导入与文件改名，用原数据只读启动，写请求返回 503。根据服务日志核对源文件或冲突，修正后用同一目录重试并重启工作台。意外退出时，迁移代码根据 `workbench.sqlite.migration` 和数据库完成标记恢复，请保留该恢复记录、备份和原件。迁移有备份的旧演练 JSON 时保留其历史内容，旧版工作台 JSON 清理工具仅用于旧数据。主机归档库仍沿用原来的精确指纹演练清理。
 
