@@ -62,6 +62,17 @@ async function enterWorkbench(openConnectionGuide = false) {
     showWeCom(setup);
     return;
   }
+  const pairingId = new URLSearchParams(window.location.search).get('collectorPair');
+  if (pairingId) {
+    clearTimeout(pollTimer);
+    const pairing = await request('collector?pair=' + encodeURIComponent(pairingId));
+    document.body.dataset.salesScreen = 'login';
+    app.innerHTML = '<section class="sales-login"><h1>配对采集助手</h1><p>' +
+      (pairing.confirmed ? '采集助手已配对。' : '确认这台电脑属于你？电脑名 ' + escape(pairing.name)) + '</p>' +
+      (pairing.confirmed ? '<a href="/sales/team?collector=1">打开我的采集</a>' :
+        '<button class="primary" data-action="collector-pair">确认配对</button>') + '</section>';
+    return;
+  }
   const data = await request('customers');
   const desktopOnboarding = desktop && data.person.role === 'sales';
   if (desktopOnboarding) {
@@ -180,6 +191,10 @@ app.addEventListener('click', event => {
   if (action === 'feishu-start') void run(async () => updateScan(await request('feishu-start', {})));
   if (action === 'wecom-start') void run(beginWeCom);
   if (action === 'wecom-confirm') void run(async () => { await request('wecom-confirm', {}); await enterWorkbench(); });
+  if (action === 'collector-pair') void run(async () => {
+    await request('collector', { action: 'pair', id: new URLSearchParams(window.location.search).get('collectorPair') });
+    await enterWorkbench();
+  });
   if (action === 'enter-workbench') void run(enterWorkbench);
   if (action === 'switch-feishu') void run(async () => { await request('logout', {}); showLogin(); });
 });
