@@ -1,0 +1,62 @@
+import { join } from 'node:path';
+import { createCustomerMaster } from '../customer-master.mjs';
+import { createDailyUpload } from '../daily-upload.mjs';
+import { businessDate, createSalesDaily } from '../sales-daily.mjs';
+import { replyKnowledgeSources } from '../feishu-reply-knowledge.mjs';
+
+export function createReportServices({ folder, originalCustomers, wecomReportTable, feishuConfig, feishuReportTables,
+  feishuTransport, storage, dossierConfig, localWeCom, dossiers, autoGradeEnabled, gradeSuggestions,
+  callFeishu, getLead, readMessages, env = process.env }) {
+  const masterTable = originalCustomers ? wecomReportTable : env.DSH_SALES_FEISHU_MASTER_TABLE || '';
+  const masterConfigured = Boolean(masterTable && feishuConfig.base);
+  function checkFeishu() {
+    if (storage.readOnly) return feishuTransport.status();
+    const wiki = env.DSH_SALES_FEISHU_WIKI_URL || 'https://open.feishu.cn/wiki/';
+    return feishuTransport.check({
+      baseToken: feishuConfig.base,
+      tables: [wecomReportTable, masterTable, feishuReportTables.daily.id],
+      wikiSpace: env.DSH_SALES_FEISHU_WIKI_SPACE,
+      docUrls: replyKnowledgeSources.filter(source => source.token).map(source => wiki + source.token),
+    });
+  }
+  const customerMaster = createCustomerMaster({
+    file: join(folder, originalCustomers ? 'customer-dossier-sync.json' : 'customer-master-sync.json'), table: masterTable,
+    url: new URL('?table=' + masterTable, feishuConfig.url).href,
+    configured: masterConfigured,
+    original: originalCustomers, originalRows: originalCustomers ? dossierConfig.rows : {},
+    dialogueColumns: Array.isArray(dossierConfig?.dialogueColumns) ? dossierConfig.dialogueColumns : [],
+    dossierFor: dossiers.view, dossierJob: localWeCom.dossierJob,
+    autoGradeBasis: autoGradeEnabled,
+    loadAutomaticGrade: autoGradeEnabled ? gradeSuggestions.automatic : undefined,
+    callFeishu, dateFor: businessDate, loadLead: id => getLead(id),
+    readMessages,
+    loadSuggestion(lead) { return gradeSuggestions?.inspect(lead).suggestion; },
+    loadPortrait(lead) {
+      const stored = storage.readFile('chat-workspace.json', {});
+      return Object.values(stored.analyses || {}).filter(item => item.leadId === lead.id && item.kind === 'portrait')
+        .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
+    },
+  });
+  const dailyUpload = createDailyUpload({
+    file: join(folder, 'personnel-feishu-sync.json'), table: feishuReportTables.daily.id,
+    url: feishuReportTables.daily.url, callFeishu, dateFor: businessDate,
+  });
+  return { masterConfigured, customerMaster, dailyUpload, checkFeishu };
+}
+
+export function createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer,
+  gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
+  localWeCom, leadBusy, readSyncConfig, feishuReportTables, feishuConfig, logger = console, now = Date.now }) {
+  return createSalesDaily({
+    now,
+    loadLeads: load, updateLead, transaction: storage.transaction, peopleFor, includeLead: includeDailyLead,
+    readMessages: chatWorkspace.readMessages,
+    projectCustomer,
+    gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews,
+    customerMaster, dailyUpload, dossiers, queueDossier: localWeCom.queueDossier,
+    leadBusy,
+    readDailyConfig: () => readSyncConfig().daily, commitReviewChanges: localWeCom.commitCustomerAnalysis,
+    uploadConfigured: Boolean(feishuReportTables.daily.id && feishuConfig.base),
+    reportUploadError: (error, id, date) => logger.error('[sales-inbox] 日报自动上传待重试', id, date, error.code || error.message),
+  });
+}

@@ -1,0 +1,60 @@
+import { connectionStatus, probeWecom } from '../status.mjs';
+import { RequestError } from './request-error.mjs';
+
+export function createConnectionRoutes({ guard, send, configView, load, checkFeishu, notices, customerAnalysis,
+  collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload }) {
+  const routes = [
+    ['/sales/api/config', async (request, response) => {
+      guard(request);
+      if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
+      return send(response, 200, configView());
+    }],
+    ['/sales/api/status', async (request, response) => {
+      guard(request);
+      if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
+      try {
+        const [status, feishu] = await Promise.all([connectionStatus({ leads: load() }), checkFeishu()]);
+        return send(response, 200, { ...status, feishu: { ...status.feishu, ...feishu },
+          notifications: notices.status(), analysisCalls: customerAnalysis.status(),
+          collectionEmployees: collectionEmployees() });
+      } catch (error) {
+        return send(response, error.status ?? 500, { error: error.message || '读不到连接状态' });
+      }
+    }],
+  ];
+
+  async function handleAction(body, response) {
+    if (body.action === 'save-config') {
+      const next = { ...readSyncConfig() };
+      if (typeof body.corpId === 'string') next.corpId = body.corpId.trim();
+      // 带掩码的传入值表示「没改」，保留原 Secret
+      if (typeof body.secret === 'string' && body.secret.trim() && !body.secret.includes('••')) {
+        next.secret = body.secret.trim();
+      }
+      if (body.intervalSec !== undefined && Number.isFinite(Number(body.intervalSec))) {
+        next.intervalSec = Math.max(30, Math.min(3600, Number(body.intervalSec)));
+      }
+      if (typeof body.egressIp === 'string') next.egressIp = body.egressIp.trim();
+      next.workbenchPort = Number(next.workbenchPort) || 3083;
+      if (!next.corpId || !next.secret) throw new RequestError(400, '企业 ID 与 Secret 都要填');
+      writeSyncConfig(next);
+      const restarted = restartSyncDaemon();
+      return send(response, 200, { ...payload(load()), config: configView(), restarted });
+    }
+    if (body.action === 'test-config') {
+      const current = readSyncConfig();
+      const corpId = typeof body.corpId === 'string' && body.corpId.trim() ? body.corpId.trim() : current.corpId;
+      const secret = typeof body.secret === 'string' && body.secret.trim() && !body.secret.includes('••')
+        ? body.secret.trim()
+        : current.secret;
+      const probe = await probeWecom({ corpId, secret });
+      return send(response, 200, { probe });
+    }
+    if (body.action === 'sync-now') {
+      // 手动确认同步器在跑；插件启动时已自动拉起，这里是兜底
+      const status = ensureSyncDaemon();
+      return send(response, 200, { ...payload(load()), syncStatus: status });
+    }
+  }
+  return { routes, handleAction };
+}
