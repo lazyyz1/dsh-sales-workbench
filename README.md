@@ -174,6 +174,19 @@ node scripts/migrate-json-to-sqlite.mjs --data-dir .local/sales-data --apply
 
 仓库包含源码和依赖锁文件。业务数据、访问凭据、证书、安装包和运行目录留在部署环境。离线测试使用临时合成数据验证业务行为，不会向员工工作台写入客户或聊天。
 
+## R4 设置和测试实例
+
+老板从已认证的 Harness 管理入口进入设置向导，依次检测公司飞书、企业微信、飞书表格、通知、模型和员工开通。配置写入 `workbench.sqlite`，已有环境变量优先。Windows 默认使用当前服务账号的 DPAPI 保护主密钥，Linux 主密钥文件的权限为 600。运行账号和备份还原方式见上手指南。
+
+```powershell
+npm.cmd ci --prefix runtime
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/start-sandbox.ps1 -DataDir $DataDir -BlockModel
+```
+
+默认测试地址为 `http://127.0.0.1:3097/sales/team`。启动器复制数据到 `.local/sandbox-data`，原目录可继续保留。飞书和企微写入均进入测试实例的拦截记录，读取默认关闭。模型默认允许，`-BlockModel` 适用于不发任何模型请求的演练。使用 `-Reuse` 可继续使用上一份副本。
+
+3083 升级建议先在副本运行预览、应用和回滚。备份目录在命令输出中单独列出。[老板上手指南](docs/long-task/r4-owner-quickstart.md) · [R4 接口约定](docs/long-task/r4-api-contract.md) · [后端验收](docs/long-task/r4-backend-progress.md)
+
 ## 独立部署
 
 ### 首次部署
