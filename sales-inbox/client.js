@@ -1219,6 +1219,26 @@ const bundle = {
         h('div', { ref: mount }));
     }
 
+    function useAutomaticCollection(enabled) {
+      const [automatic, setAutomatic] = useState(false);
+      useEffect(() => {
+        if (!enabled) return;
+        const controller = new AbortController();
+        async function refresh() {
+          try {
+            const response = await fetch('/sales/desktop/collection-status', { signal: controller.signal });
+            if (response.ok) setAutomatic((await response.json()).automatic === true);
+          } catch (error) {
+            if (!controller.signal.aborted) setAutomatic(false);
+          }
+        }
+        void refresh();
+        const timer = window.setInterval(refresh, 2000);
+        return () => { controller.abort(); window.clearInterval(timer); };
+      }, [enabled]);
+      return automatic;
+    }
+
     function DesktopWeComOnboarding({ onClose }) {
       const endpoint = '/sales/desktop/wecom-onboarding';
       const [state, setState] = useState(null);
@@ -1231,6 +1251,7 @@ const bundle = {
       const [device, setDevice] = useState(null);
       const [review, setReview] = useState(false);
       const [selected, setSelected] = useState([]);
+      const automatic = useAutomaticCollection(new URLSearchParams(location.search).get('desktop') === '1');
       const collectorWaiting = ['collector-running', 'collector-unknown'].includes(state?.phase);
       const busy = Boolean(action) || collectorWaiting || ['collecting', 'uploading'].includes(state?.phase);
 
@@ -1470,13 +1491,24 @@ const bundle = {
                     error && !state?.active && quiet('打开企业微信', () => void run('open-client')),
                     !state?.resumable && !collectorEnded && (state?.active || sourcePending) &&
                       quiet(state?.active ? '更换账号' : '重新选择账号', openPicker),
-                    receipt && !state.resumable && quiet('同步最新记录', () => void run('sync')))),
-              !busy && button(primary[0], { className: 'wecom-setup__primary', onClick: primary[1], disabled: primary[2] })))));
+                    !automatic && receipt && !state.resumable && quiet('同步最新记录', () => void run('sync')))),
+              !busy && button(automatic ? '自动采集中' : primary[0], {
+                className: 'wecom-setup__primary', onClick: primary[1], disabled: automatic || primary[2],
+              })))));
     }
 
-    function NotificationLedger({ notifications, denied = [] }) {
+    function NotificationLedger({ notifications, denied = [], employees }) {
       return h(Fragment, null,
         Boolean(denied.length) && h('p', null, '无客户联系权限 · ' + denied.map(row => row.memberId).join('、')),
+        Array.isArray(employees) && h('details', { open: true },
+          h('summary', null, '员工采集新鲜度'),
+          employees.length ? h('ul', null, employees.map(row => h('li', { key: row.employeeId },
+            h('strong', null, row.name), ' · ' + ({ fresh: '采集正常', waiting: '等待本时段首次成功', stale: '超过两小时未成功',
+              'off-hours': '非工作时段' })[row.freshness],
+            ' · 最近成功 ' + (row.lastSuccessAt ? when(row.lastSuccessAt) : '暂无'),
+            row.lastReportAt && ' · 本轮上传 ' + row.uploaded + ' 条，待认领 ' + row.pendingClaim + ' 个',
+            row.failureReason && ' · 最近失败 ' + when(row.lastFailureAt) + ' ' + row.failureReason)))
+            : h('p', null, '暂无员工采集状态')),
         notifications && h('details', null,
           h('summary', null, '通知 · ' + (notifications.enabled ? '已开启' : '演练模式')),
           notifications.recent.length ? h('ul', null, notifications.recent.map(entry =>
@@ -1489,6 +1521,7 @@ const bundle = {
     function SalesSetupPanel({ data, busy, feedback, onRefresh, onOpenChat, onClose }) {
       const contacts = (data.leads || []).filter(item => item.wecom);
       const desktop = new URLSearchParams(location.search).get('desktop') === '1';
+      const automatic = useAutomaticCollection(desktop);
       const [device, setDevice] = useState(null);
       const [deviceMessage, setDeviceMessage] = useState('');
       const [chooseDevicePath, setChooseDevicePath] = useState(false);
@@ -1684,8 +1717,8 @@ const bundle = {
             button(checkingConnection ? '正在检测…' : '我已登录，检测连接', { disabled: checkingConnection, onClick: () => void checkConnection() }),
             connectionMessage && caption(connectionMessage, { role: 'status' })),
           desktop && h('section', null, h('h3', null, '采集本机企微'),
-            button(collectingLocal ? '正在采集本机企微…' : '采集本机企微', {
-              disabled: collectingLocal, onClick: () => void collectLocal(),
+            button(automatic ? '自动采集中' : collectingLocal ? '正在采集本机企微…' : '采集本机企微', {
+              disabled: automatic || collectingLocal, onClick: () => void collectLocal(),
             }),
             localCollectionMessage && caption(localCollectionMessage, { role: 'status' })),
           h('section', null, h('h3', null, desktop ? '选择客户并同步聊天' : '查看已同步聊天'),
@@ -1697,15 +1730,16 @@ const bundle = {
                 setArchiveStatus('');
               } }, ...contacts.map(item => h('option', { key: item.id, value: item.id }, item.name)))),
             leadId && h('div', { className: 'sales-actions' },
-              desktop && button(syncingLocal ? '正在同步…' : '同步所选客户的单聊文字', {
-                disabled: collectingLocal || syncingLocal, onClick: () => void syncLocal(),
+              desktop && button(syncingLocal ? '正在同步…' : '同步所选客户的单聊', {
+                disabled: automatic || collectingLocal || syncingLocal, onClick: () => void syncLocal(),
               }),
               button('检查已入库聊天', { onClick: () => void checkChat(), disabled: archiveStatus === '正在检查…' }),
               button('打开聊单分析', { onClick: () => onOpenChat(leadId) })),
             archiveStatus && caption(archiveStatus, { role: 'status' }),
             caption(desktop ? '已关联到客户的聊天会显示在客户卡。' : '采集请使用自己电脑上的 Harness。')),
           showLedger && h('section', null,
-            h(NotificationLedger, { notifications: ledger?.notifications, denied: ledger?.noContactPermission }),
+            h(NotificationLedger, { notifications: ledger?.notifications, denied: ledger?.noContactPermission,
+              employees: ledger?.collectionEmployees }),
             ledgerError && caption(ledgerError, { role: 'alert' }),
             button('刷新通知状态', { onClick: () => void readLedger() }))),
         feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status' }));
@@ -2558,7 +2592,8 @@ const bundle = {
             (feishuStat?.synced ?? 0) + ' 同步 / ' + (feishuStat?.leads ?? 0) + ' 客资')),
 
         status?.notifications && h('div', { className: 'sales-set-status' },
-          h(NotificationLedger, { notifications: status.notifications, denied: sync?.noContactPermission })),
+          h(NotificationLedger, { notifications: status.notifications, denied: sync?.noContactPermission,
+            employees: status.collectionEmployees })),
 
         steps.length > 0 && h('div', { className: 'sales-set-steps' },
           steps.map(step => h('div', { className: 'sales-set-step', key: step.key },

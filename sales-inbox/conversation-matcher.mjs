@@ -6,7 +6,7 @@ const MIN_SIMILAR_LENGTH = 2;
 const MAX_SUGGESTIONS = 3;
 
 const normalize = value => typeof value === 'string' ? value.normalize('NFKC').toLowerCase().replace(/\s+/g, '') : '';
-const mobile = value => normalize(value).replace(/^\+86/, '').replace(/\D/g, '');
+const mobile = value => normalize(value).replace(/^[^+\d]*\+86/, '').replace(/\D/g, '');
 const time = value => typeof value === 'number' ? (value > 0 ? value * 1000 : NaN) : Date.parse(value);
 
 function names(value, organizations) {
@@ -17,7 +17,8 @@ function names(value, organizations) {
 }
 
 export function matchConversation(conversation, leads, { ownerId, boundLeadIds = new Set() } = {}) {
-  const { metadata = {}, firstAt, addedAt } = conversation;
+  const { firstAt, addedAt } = conversation;
+  const metadata = conversation.metadata || {};
   const phone = mobile(metadata.mobile);
   const organization = normalize(metadata.organization);
   const matches = [];
@@ -26,7 +27,7 @@ export function matchConversation(conversation, leads, { ownerId, boundLeadIds =
         lead.wecom.local || lead.wecom.removed) continue;
     const info = lead.wecom;
     const organizations = [organization, normalize(info.corpName), normalize(info.remark_corp_name)].filter(Boolean);
-    const observed = [conversation.name, metadata.english_name].flatMap(value => names(value, organizations));
+    const observed = [conversation.name, conversation.displayName, metadata.english_name].flatMap(value => names(value, organizations));
     const remarks = names(info.remark, organizations);
     const namesOnLead = [info.name, lead.name].flatMap(value => names(value, organizations));
     const remark = observed.some(value => remarks.includes(value));

@@ -107,6 +107,7 @@ function Update-SalesPlugin {
     }
     foreach ($relative in @('bridge.mjs','client.js','cordis.patch.yml','package.json','office-root.cer',
         'chat-sync.mjs','archive-onboarding.mjs','archive-messages.mjs','local-onboarding.mjs','team-origin.mjs','team-origin.txt',
+        'check-office.mjs','automatic-collection.mjs','collection-hours.mjs',
         'hide-archive.ps1','archive\WeComArchive.exe','archive\LICENSE.txt',
         'workbench\sales-team.html','workbench\sales-team.js','workbench\sales-team-renderer.js',
         'workbench\workbench.js','workbench\workspace.js','workbench\workspace.css')) {

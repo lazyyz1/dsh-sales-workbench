@@ -25,6 +25,8 @@ import { createDailyUpload } from './daily-upload.mjs';
 import { createSalesAccounts, createSalesTeam } from './sales-accounts.mjs';
 import { createWeComLogin, readWeComLoginConfig } from './sales-wecom-login.mjs';
 import { createWeComNotifications } from './wecom-notify.mjs';
+import { createEmployeeCollectionStatus } from './employee-collection-status.mjs';
+import { validCollectionHours } from './setup/employee-harness/collection-hours.mjs';
 import { applyWeComLifecycle, isWeComCustomerId, prepareWeComImport, weComCustomerId } from './wecom-leads.mjs';
 import { createSalesGateway, readSalesGateway } from './sales-team-gateway.mjs';
 import { createHarnessSalesFeishuLogin } from './sales-feishu-login.mjs';
@@ -572,8 +574,17 @@ export function apply(ctx) {
     customerMaster, dailyUpload, dossiers, queueDossier: localWeCom.queueDossier,
     leadBusy: id => refreshingLeadData || (id ? wecomBusy.has(id) : wecomBusy.size > 0),
   });
+  const collectionStatus = createEmployeeCollectionStatus(folder);
+  function collectionEmployees() {
+    const tenant = companyIdentity()?.tenantKey;
+    if (!tenant) return [];
+    const config = readSyncConfig();
+    const hours = config.notify?.collectionWorkHours;
+    return collectionStatus.list(tenant, accounts.collectionMembers(tenant, config.corpId),
+      validCollectionHours(hours) ? hours : undefined);
+  }
   const notices = createWeComNotifications({
-    folder, readConfig: readSyncConfig, loadLeads: load, localWeCom, peopleFor, includeDailyLead,
+    folder, readConfig: readSyncConfig, loadLeads: load, localWeCom, peopleFor, includeDailyLead, collectionEmployees,
     knownMembers(corpId) {
       const state = readWeComSyncState();
       return [...(state.members || []), ...Object.values(state.seen || {}).map(row => row.owner),
@@ -640,8 +651,9 @@ export function apply(ctx) {
   const salesTeam = accounts && createSalesTeam({
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: ctx.webServer.protocol === 'https:',
     leadsFor: id => ownedLeadsFor(id).map(lead => projectCustomer(lead, id)), ownedLeadsFor,
-    masterConfigured,
-    notificationStatus: () => ({ notifications: notices.status(), noContactPermission: noContactPermission(readWeComSyncState()) }),
+    masterConfigured, collectionStatus,
+    notificationStatus: () => ({ notifications: notices.status(), noContactPermission: noContactPermission(readWeComSyncState()),
+      collectionEmployees: collectionEmployees() }),
   });
   let bossConnection;
   ctx.inject(['connection'], scope => {
@@ -949,7 +961,7 @@ export function apply(ctx) {
       }
       return send(response, 200, readFileSync(join(HERE, asset[0]), 'utf8'), asset[1]);
     }
-    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|logout|customers|daily|chat|local-wecom|local-wecom-onboarding|customer-claims|notification-status)$/.test(url.pathname)) {
+    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|logout|customers|daily|chat|local-wecom|local-wecom-onboarding|customer-claims|notification-status|collection-status)$/.test(url.pathname)) {
       throw new RequestError(404, '找不到此操作');
     }
     if (!['GET', 'POST'].includes(request.method)) throw new RequestError(405, '操作方式不支持');
@@ -1039,7 +1051,8 @@ export function apply(ctx) {
       guard(request);
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
       try {
-        return send(response, 200, { ...await connectionStatus({ leads: load() }), notifications: notices.status() });
+        return send(response, 200, { ...await connectionStatus({ leads: load() }), notifications: notices.status(),
+          collectionEmployees: collectionEmployees() });
       } catch (error) {
         return send(response, error.status ?? 500, { error: error.message || '读不到连接状态' });
       }

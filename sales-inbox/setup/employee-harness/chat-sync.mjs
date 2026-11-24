@@ -159,6 +159,16 @@ export async function readCollectionProgress(archiveHome = DEFAULT_ARCHIVE_HOME)
   return callApi('/api/v1/collections/local/progress', token, { signal: AbortSignal.timeout(3500) });
 }
 
+export async function collectorAvailability(archiveHome) {
+  if (!await isServerUp()) return 'offline';
+  try {
+    const progress = await readCollectionProgress(archiveHome);
+    return progress.running === true ? 'busy' : progress.running === false ? 'idle' : 'unavailable';
+  } catch {
+    return 'unavailable';
+  }
+}
+
 function readArchive(archiveHome, allowedSourceIds) {
   const dbFile = join(archiveHome, 'serverData', 'archive.db');
   if (!existsSync(dbFile)) throw new Error('找不到 archive.db，先采集一次');
@@ -270,6 +280,8 @@ export function readLocalCustomerChat({ archiveHome = DEFAULT_ARCHIVE_HOME, name
 export async function collectNow({ archiveHome = DEFAULT_ARCHIVE_HOME, timeoutMs = 180000, sourceRoot } = {}) {
   const serverStarted = await ensureServer(archiveHome);
   const token = await readAccessToken(archiveHome);
+  const progress = await callApi('/api/v1/collections/local/progress', token, { signal: AbortSignal.timeout(3500) });
+  if (progress.running !== false) throw Object.assign(new Error('本机采集器正在运行或状态未知'), { code: 'COLLECTOR_BUSY', status: 409 });
   const stage = await runCollection(token, timeoutMs, sourceRoot);
   return { stage, serverStarted };
 }

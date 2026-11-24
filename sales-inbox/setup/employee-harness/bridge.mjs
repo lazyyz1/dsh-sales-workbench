@@ -2,12 +2,14 @@ import { execFile, spawn } from 'node:child_process';
 import { X509Certificate } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { request as httpsRequest } from 'node:https';
-import { basename, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { discoverArchiveAccounts } from './archive-onboarding.mjs';
 import { createDesktopOnboarding } from './local-onboarding.mjs';
 import { teamOrigin as upstream } from './team-origin.mjs';
+import { createAutomaticCollection, createCollectionLock, readCollectionConfig } from './automatic-collection.mjs';
+import { checkOffice } from './check-office.mjs';
 
 export const inject = ['webServer', 'connection'];
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -166,6 +168,60 @@ async function inspectWeCom() {
   return { executable, running: result.running === true };
 }
 
+const workspaceLabels = ['消息', '通讯录', '工作台', '客户联系', 'Chats', 'Contacts', 'Workspace', 'Customer Contact'];
+const loginLabels = ['扫码登录', '登录企业微信', '使用手机企业微信扫码登录', 'Scan to log in', 'Log in to WeCom'];
+
+export function hasWeComWorkspace(labels) {
+  return !labels.some(label => loginLabels.includes(label)) &&
+    new Set(labels.filter(label => workspaceLabels.includes(label))).size >= 2;
+}
+
+async function checkAutomaticClient() {
+  if (process.platform !== 'win32' || !process.env.SystemRoot) return { running: false };
+  const script = `
+    [Console]::OutputEncoding = [Text.Encoding]::UTF8
+    $session = (Get-Process -Id $PID).SessionId
+    $processes = @(Get-Process -Name WXWork -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
+    $names = @()
+    if ($processes.Count -gt 0) {
+      Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction Stop
+      foreach ($item in $processes) {
+        if ($item.MainWindowHandle -eq 0) { continue }
+        $root = [Windows.Automation.AutomationElement]::FromHandle($item.MainWindowHandle)
+        foreach ($label in @(${[...workspaceLabels, ...loginLabels].map(label => "'" + label + "'").join(',')})) {
+          $condition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, $label)
+          if ($root.FindFirst([Windows.Automation.TreeScope]::Subtree, $condition)) { $names += $label }
+        }
+      }
+    }
+    [Console]::Write((@{running=($processes.Count -gt 0);names=@($names)} | ConvertTo-Json -Compress))`;
+  try {
+    const { stdout } = await runWindows(script, {}, ['-NonInteractive']);
+    const result = JSON.parse(stdout);
+    return { running: result.running === true, loggedIn: hasWeComWorkspace(result.names || []) };
+  } catch {
+    return { running: (await inspectWeCom()).running, loggedIn: false };
+  }
+}
+
+async function checkAutomaticCollector(archiveHome) {
+  const executable = join(archiveHome, 'WeComArchive.exe');
+  if (!existsSync(executable)) return 'unavailable';
+  const { collectorAvailability } = await import('./chat-sync.mjs');
+  const current = await collectorAvailability(archiveHome);
+  if (current !== 'offline') return current;
+  try {
+    const { stdout } = await runWindows(`
+      $session = (Get-Process -Id $PID).SessionId
+      $existing = Get-Process -Name WeComArchive -ErrorAction SilentlyContinue | Where-Object {
+        $_.SessionId -eq $session -and $_.Path -eq $env:DSH_SALES_ARCHIVE_EXE
+      }
+      if ($existing) { [Console]::Write("running") }`,
+    { env: { ...process.env, DSH_SALES_ARCHIVE_EXE: executable } }, ['-NonInteractive']);
+    return stdout === 'running' ? 'unavailable' : 'idle';
+  } catch { return 'unavailable'; }
+}
+
 async function checkWeComSignature(executable) {
   const script = '$signature = Get-AuthenticodeSignature -LiteralPath $env:DSH_SALES_WECOM_EXECUTABLE; ' +
     'if ($signature.Status -eq "Valid" -and $signature.SignerCertificate.Subject -match "Tencent") { [Console]::Write("ok") }';
@@ -252,15 +308,15 @@ async function syncCustomerChat(ca, headers, origin, archiveHome, account, leadI
   return { ...receipt, submitted: chat.messages.length };
 }
 
-export function createWindowsOnboarding(archiveHome) {
-  return createDesktopOnboarding({
+function windowsOnboardingDependencies(archiveHome) {
+  return {
     archiveHome,
     async checkDevice() {
       const device = await inspectWeCom();
       return { installed: Boolean(device.executable), running: device.running };
     },
     openClient: openWeCom,
-    async discoverAccounts() {
+    async discoverAccounts({ quiet = false } = {}) {
       const script = String.raw`
         [Console]::OutputEncoding = [Text.Encoding]::UTF8
         $documents = [Environment]::GetFolderPath('MyDocuments')
@@ -282,7 +338,7 @@ export function createWindowsOnboarding(archiveHome) {
       const { stdout, stderr } = await runWindows(script, {}, ['-NonInteractive']).catch(error => ({
         stdout: '', stderr: error.message,
       }));
-      if (String(stderr || '').trim()) console.warn('[sales-inbox] 企微登记信息：' + String(stderr).trim());
+      if (!quiet && String(stderr || '').trim()) console.warn('[sales-inbox] 企微登记信息：' + String(stderr).trim());
       return discoverArchiveAccounts(archiveHome, [
         ...stdout.split(/\r?\n/).map(path => path.trim().replace(/^"|"$/g, '')),
         process.env.APPDATA && join(process.env.APPDATA, 'Tencent', 'WXWork'),
@@ -302,7 +358,7 @@ export function createWindowsOnboarding(archiveHome) {
         const result = await collectNow({ archiveHome, sourceRoot });
         if (result.stage?.stage === '采集完成') return;
       } catch (error) {
-        if (error.code === 'COLLECTION_TIMEOUT') throw error;
+        if (['COLLECTION_TIMEOUT', 'COLLECTOR_BUSY'].includes(error.code)) throw error;
       }
       throw requestError(409, '暂时读不到所选账号的记录。请在本机企业微信切到该账号，再重试。');
     },
@@ -310,14 +366,61 @@ export function createWindowsOnboarding(archiveHome) {
       const { readCollectionProgress } = await import('./chat-sync.mjs');
       return readCollectionProgress(archiveHome);
     },
-  });
+  };
+}
+
+export function createWindowsOnboarding(archiveHome) {
+  return createDesktopOnboarding(windowsOnboardingDependencies(archiveHome));
 }
 
 export function apply(ctx) {
   const ca = new X509Certificate(readFileSync(join(here, 'office-root.cer'))).toString();
   const archiveHome = join(here, 'archive');
-  let collecting = false;
-  const onboarding = createWindowsOnboarding(archiveHome);
+  const dependencies = windowsOnboardingDependencies(archiveHome);
+  const onboarding = createDesktopOnboarding(dependencies);
+  const lock = createCollectionLock();
+  let currentSession;
+  async function callTeam(headers, endpoint, body) {
+    const response = await relay(ca, { method: body ? 'POST' : 'GET', headers }, new URL('/sales/team-api/' + endpoint, upstream),
+      body ? Buffer.from(JSON.stringify(body)) : undefined);
+    const result = JSON.parse(response.body);
+    if (response.status !== 200) throw requestError(response.status, result.error || '公司工作台暂未确认此次操作。');
+    return result;
+  }
+  function rememberSession(headers) {
+    const cookie = (headers.cookie || '').split(';').map(value => value.trim())
+      .find(value => /^sales_workbench=[A-Za-z0-9_-]{32}$/.test(value));
+    if (!cookie || currentSession?.cookie === cookie) return;
+    const auth = { cookie };
+    const session = { cookie, isCurrent: () => currentSession === session,
+      account: () => ownSalesAccount(ca, auth, upstream),
+      onboard: body => callTeam(auth, 'local-wecom-onboarding', body),
+      report: body => callTeam(auth, 'collection-status', body),
+    };
+    currentSession = session;
+  }
+  if (process.env.DSH_HOME) ctx.effect(() => {
+    const directory = dirname(process.env.DSH_HOME);
+    let config;
+    try { config = readCollectionConfig(join(directory, 'collection.config.json')); }
+    catch (error) {
+      console.warn('[sales-inbox] 自动采集配置无法读取：' + (error.code || error.name));
+      return;
+    }
+    if (!config.enabled) return;
+    const automatic = createAutomaticCollection({ archiveHome, stateFile: join(directory, 'collection-state.json'),
+      config, lock, sessionFor: () => currentSession, checkOffice: () => checkOffice({ ca }),
+      checkClient: checkAutomaticClient, checkCollector: () => checkAutomaticCollector(archiveHome),
+      discoverAccounts: () => dependencies.discoverAccounts({ quiet: true }), collect: dependencies.collect });
+    let lastUnexpected = -Infinity;
+    const run = () => automatic.tick().catch(error => {
+      if (Date.now() - lastUnexpected < 3600000) return;
+      lastUnexpected = Date.now();
+      console.warn('[sales-inbox] 自动采集状态文件暂不可用：' + (error.code || error.name));
+    });
+    const timer = setInterval(run, config.intervalMinutes * 60000);
+    return () => { clearInterval(timer); currentSession = undefined; };
+  });
   ctx.effect(() => ctx.webServer.register({
     path: '/sales', kind: 'prefix',
     async handler(req, res) {
@@ -336,7 +439,11 @@ export function apply(ctx) {
         }
         if (url.pathname === '/sales/desktop/status' && req.method === 'GET') {
           const device = await inspectWeCom();
-          return send(res, 200, { installed: Boolean(device.executable), running: device.running });
+          return send(res, 200, { installed: Boolean(device.executable), running: device.running,
+            automatic: lock.active === 'automatic' });
+        }
+        if (url.pathname === '/sales/desktop/collection-status' && req.method === 'GET') {
+          return send(res, 200, { automatic: lock.active === 'automatic' });
         }
         if (url.pathname === '/sales/desktop/wecom-onboarding' && ['GET', 'POST'].includes(req.method)) {
           let args = {};
@@ -345,15 +452,12 @@ export function apply(ctx) {
             catch (error) { throw error.status ? error : requestError(400, '提交格式有误'); }
           }
           const account = await ownSalesAccount(ca, req.headers, origin);
-          const target = new URL('/sales/team-api/local-wecom-onboarding', origin);
-          const callTeam = async body => {
-            const response = await relay(ca, { method: body ? 'POST' : 'GET', headers: req.headers }, target,
-              body ? Buffer.from(JSON.stringify(body)) : undefined);
-            const result = JSON.parse(response.body);
-            if (response.status !== 200) throw requestError(response.status, result.error || '公司工作台暂未确认此次操作。');
-            return result;
-          };
-          return send(res, 200, await onboarding({ account, command: args?.command || 'status', params: args, callTeam }));
+          rememberSession(req.headers);
+          const command = args?.command || 'status';
+          const run = () => onboarding({ account, command, params: args, callTeam: body =>
+            callTeam(req.headers, 'local-wecom-onboarding', body) });
+          const result = ['status', 'cancel', 'list-accounts'].includes(command) ? await run() : await lock.run('manual', run);
+          return send(res, 200, result);
         }
         if (url.pathname === '/sales/desktop/open-wecom' && req.method === 'POST') {
           await readBody(req, 1024);
@@ -367,37 +471,37 @@ export function apply(ctx) {
         if (url.pathname === '/sales/desktop/collect-wecom' && req.method === 'POST') {
           await readBody(req, 1024);
           await ownSalesAccount(ca, req.headers, origin);
-          if (collecting) throw requestError(409, '本机正在采集，请等待这次采集结束。');
           if (!existsSync(join(archiveHome, 'WeComArchive.exe'))) {
             throw requestError(503, '这台电脑的 Harness 缺少本机采集组件。');
           }
-          collecting = true;
-          try {
-            if (!(await inspectWeCom()).running) throw requestError(409, '请先在这台电脑打开并登录企业微信。');
-            const { collectNow, listArchive } = await import('./chat-sync.mjs');
-            const result = await collectNow({ archiveHome });
-            if (result.stage?.stage !== '采集完成') throw requestError(409, '本机采集未完成，请核对企微登录状态。');
-            const archive = listArchive(archiveHome);
-            return send(res, 200, { conversations: archive.conversations.length, messages: archive.totalMessages });
-          } catch (error) {
-            if (error.status) throw error;
-            throw requestError(503, '本机采集服务未就绪。请保持企业微信登录后再试。');
-          } finally {
-            collecting = false;
-          }
+          return await lock.run('manual', async () => {
+            try {
+              if (!(await inspectWeCom()).running) throw requestError(409, '请先在这台电脑打开并登录企业微信。');
+              const { collectNow, listArchive } = await import('./chat-sync.mjs');
+              const result = await collectNow({ archiveHome });
+              if (result.stage?.stage !== '采集完成') throw requestError(409, '本机采集未完成，请核对企微登录状态。');
+              const archive = listArchive(archiveHome);
+              return send(res, 200, { conversations: archive.conversations.length, messages: archive.totalMessages });
+            } catch (error) {
+              if (error.status) throw error;
+              throw requestError(503, '本机采集服务未就绪。请保持企业微信登录后再试。');
+            }
+          });
         }
         if (url.pathname === '/sales/desktop/sync-wecom' && req.method === 'POST') {
           let body;
           try { body = JSON.parse(await readBody(req, 1024)); }
           catch (error) { throw error.status ? error : requestError(400, '请选择要同步的客户。'); }
           const account = await ownSalesAccount(ca, req.headers, origin);
-          if (collecting) throw requestError(409, '请等本机采集完成后，再同步客户聊天。');
-          return send(res, 200, await syncCustomerChat(ca, req.headers, origin, archiveHome, account, body?.leadId));
+          return await lock.run('manual', async () =>
+            send(res, 200, await syncCustomerChat(ca, req.headers, origin, archiveHome, account, body?.leadId)));
         }
         const endpoint = /^\/sales\/team-api\/([a-z-]+)$/.exec(url.pathname)?.[1];
         if (!isEmployeeTeamRoute(endpoint, req.method)) throw requestError(404, '找不到这个操作。');
         const body = req.method === 'POST' ? await readBody(req, endpoint === 'chat' ? 65536 : 10000) : undefined;
         const result = await relay(ca, req, url, body);
+        if (endpoint === 'customers' && result.status === 200 && JSON.parse(result.body).person?.role === 'sales') rememberSession(req.headers);
+        if (endpoint === 'logout' && result.status === 200) currentSession = undefined;
         if (result.status >= 300 && result.status < 400) throw requestError(502, '销售工作台地址已变化。');
         return send(res, result.status, result.body, undefined,
           result.cookies.length ? { 'Set-Cookie': result.cookies } : {});

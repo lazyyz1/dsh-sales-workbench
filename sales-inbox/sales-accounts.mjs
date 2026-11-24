@@ -155,11 +155,24 @@ export function createSalesAccounts({ file, ownerFile, people }) {
   const mappedWeComUserIds = corpId => Object.values(load()).filter(row => row.wecom?.corpId === corpId)
     .map(row => row.wecom.userId).filter(Boolean);
 
-  return { list, members, setTeamOwner, teamSession, loginCompanyFeishu, linkWeCom, salesPerson, mappedMembers, mappedWeComUserIds, logout };
+  function collectionMembers(tenant, corpId) {
+    const records = load();
+    const boss = teamOwner();
+    return members(records).flatMap(person => {
+      const row = records[person.id];
+      if (!row?.sessions?.some(item => item.identity?.tenantKey === tenant) ||
+          (boss?.tenantKey === tenant && appIdentity(row, boss.appId)?.openId === boss.openId)) return [];
+      const wecom = row.wecom?.corpId === corpId ? row.wecom : null;
+      return [{ employeeId: person.id, name: person.name, ownerId: wecom?.ownerId || person.id, memberId: wecom?.userId || '' }];
+    });
+  }
+
+  return { list, members, setTeamOwner, teamSession, loginCompanyFeishu, linkWeCom, salesPerson, mappedMembers, mappedWeComUserIds,
+    collectionMembers, logout };
 }
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
-  wecomLogin, masterConfigured = false, secure = false, notificationStatus }) {
+  wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus }) {
   const json = (value, status = 200) => Response.json(value, { status, headers: noCache });
   return async request => {
     const url = new URL(request.url);
@@ -210,6 +223,11 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     }
     if (endpoint === 'notification-status' && request.method === 'GET' && notificationStatus) {
       return actor === 'manager' ? json(notificationStatus()) : json({ error: '请使用老板账号查看通知台账' }, 403);
+    }
+    if (endpoint === 'collection-status' && collectionStatus) {
+      return collectionStatus.receive(request, {
+        tenant: session.identity?.tenantKey, employee: session.person.id, owner: actor, name: person.name,
+      });
     }
     return json({ error: '找不到此操作' }, 404);
   };

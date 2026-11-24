@@ -11,7 +11,9 @@ const retryDelays = [minute, 5 * minute, 30 * minute];
 const tokenErrors = new Set([42001, 40014]);
 const retryCodes = new Set([-1, 45009, 45011, ...tokenErrors]);
 const userId = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(value);
-const labels = { assigned: '新客分配', 'first-response': '首响超时', due: '今日到期汇总', overdue: '逾期汇总', handoff: '客户转交' };
+const labels = { assigned: '新客分配', 'first-response': '首响超时', due: '今日到期汇总', overdue: '逾期汇总',
+  handoff: '客户转交', 'collection-stale': '本机企微采集超时' };
+const collectionKey = row => JSON.stringify([row.tenant, row.employeeId]);
 
 function timeOfDay(value, fallback) {
   const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value || fallback);
@@ -62,7 +64,7 @@ function deliveryError(message, retryable = false, unknown = false) {
 }
 
 export function createWeComNotifications({ folder, readConfig, loadLeads, localWeCom, peopleFor,
-  includeDailyLead = () => true, knownMembers = () => [], fetchImpl = fetch, now = Date.now }) {
+  includeDailyLead = () => true, knownMembers = () => [], collectionEmployees = () => [], fetchImpl = fetch, now = Date.now }) {
   // Keep outbox locks and delivery recovery independent of chat ingestion.
   const filename = join(folder, 'wecom-notifications.sqlite');
   let token;
@@ -156,6 +158,15 @@ export function createWeComNotifications({ folder, readConfig, loadLeads, localW
     const date = businessDate(at);
     const known = knownMembers(cfg.corpId);
     const recipients = new Map(leads.map(lead => [lead.id, resolveNoticeRecipient(lead, cfg.corpId, known)]));
+    const hasCollectionNotice = db.prepare("SELECT 1 FROM wecom_notifications WHERE type = 'collection-stale' AND lead = ? AND batch = ?");
+    for (const employee of collectionEmployees()) {
+      const key = collectionKey(employee);
+      if (employee.freshness !== 'stale' || hasCollectionNotice.get(key, date)) continue;
+      const recipient = userId(employee.memberId) ? employee.memberId :
+        resolveNoticeRecipient({ owner: { id: employee.ownerId } }, cfg.corpId, known);
+      enqueue(db, 'collection-stale', key, date, recipient,
+        '工作时段已超过两小时没有成功采集。请检查电脑企微登录、办公室网络和同事版 Harness。', at);
+    }
     for (const lead of leads) {
       if (!lead.wecom || !lead.owner) continue;
       const recipient = recipients.get(lead.id);
@@ -216,7 +227,15 @@ export function createWeComNotifications({ folder, readConfig, loadLeads, localW
         if (stopped()) break;
         const key = [row.type, row.lead, row.batch, row.recipient];
         const time = now();
-        if (row.type === 'first-response') {
+        if (row.type === 'collection-stale') {
+          const employee = collectionEmployees().find(item => collectionKey(item) === row.lead);
+          if (row.batch !== businessDate(time) || employee?.freshness !== 'stale') {
+            db.prepare(`UPDATE wecom_notifications SET status = 'skipped', reason = '采集或工作时段已变化', next_at = NULL, updated = ?
+              WHERE type = ? AND lead = ? AND batch = ? AND recipient = ? AND next_at = ? AND attempts = ?`)
+              .run(time, ...key, row.next_at, row.attempts);
+            continue;
+          }
+        } else if (row.type === 'first-response') {
           const lead = loadLeads().find(item => item.id === row.lead);
           if (!workingState(lead?.enteredAt, time, cfg).working && lead) continue;
           const receiver = resolveNoticeRecipient(lead, cfg.corpId, knownMembers(cfg.corpId));

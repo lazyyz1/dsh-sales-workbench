@@ -12,32 +12,40 @@ const fields = ['newCustomers', 'updatedCustomers', 'newMessages', 'existingMess
 export function conversationFields(source, chat) {
   return { source: source.key, conversation: chat.conversation, legacy: chat.legacy, name: chat.name,
     ...(chat.externalId ? { externalId: chat.externalId } : {}),
+    ...(chat.displayName ? { displayName: chat.displayName } : {}),
     ...(chat.participantId ? { participantId: chat.participantId, metadata: chat.metadata } : {}),
     ...(chat.firstAt ? { firstAt: chat.firstAt } : {}),
     ...(chat.addedAt ? { addedAt: chat.addedAt } : {}) };
 }
 
-export function uploadBatches(source, job, selected) {
-  const result = [];
-  for (const chat of source.conversations) {
-    if (chat.kind !== 'external' && !selected.has(chat.conversation)) continue;
+export function messageBatches(prefix, messages, batchKey) {
+  const batches = [];
+  let rows = [];
+  const push = () => {
+    if (!rows.length) return;
+    batches.push({ ...prefix, batch: batchKey(batches.length, rows), messages: rows });
+    rows = [];
+  };
+  for (const row of messages) {
+    if (rows.length >= 100 || Buffer.byteLength(JSON.stringify([...rows, row])) > 57000) push();
+    rows.push(row);
+  }
+  push();
+  return batches;
+}
+
+function uploadBatches(source, job, selected) {
+  return source.conversations.flatMap(chat => {
+    if (chat.kind !== 'external' && !selected.has(chat.conversation)) return [];
     const { source: key, conversation, legacy, name, ...clues } = conversationFields(source, chat);
     const prefix = { action: 'batch', source: key, conversation, legacy, name,
       kind: chat.kind === 'external' ? 'external' : 'confirmed-external', ...clues };
-    let rows = [];
-    let ordinal = 0;
-    const push = () => {
-      if (!rows.length) return;
-      result.push({ ...prefix, batch: digest([job.id, source.key, chat.conversation, ordinal++]), messages: rows });
-      rows = [];
-    };
-    for (const row of chat.messages) {
-      if (rows.length >= 100 || Buffer.byteLength(JSON.stringify([...rows, row])) > 57000) push();
-      rows.push(row);
-    }
-    push();
-  }
-  return result;
+    return messageBatches(prefix, chat.messages, ordinal => digest([job.id, key, conversation, ordinal]));
+  });
+}
+
+export function readOnboardingState(file) {
+  return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
 }
 
 export function createDesktopOnboarding({ archiveHome, collect, discoverAccounts, checkClient, collectionProgress, checkDevice, openClient,
@@ -45,7 +53,7 @@ export function createDesktopOnboarding({ archiveHome, collect, discoverAccounts
   let running = null;
 
   function read() {
-    return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : { installation: randomUUID(), users: {} };
+    return readOnboardingState(file) ?? { installation: randomUUID(), users: {} };
   }
 
   function save(state) {

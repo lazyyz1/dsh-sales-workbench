@@ -98,7 +98,10 @@ export function matchedArchiveSource(archiveHome, previousBatches, expectedSourc
 export function latestArchiveSources(archiveHome, previousBatches, installation, { externalIds = new Set(), expectedSource } = {}) {
   const sources = changedSources(archiveHome, previousBatches, expectedSource);
   if (!sources.length) return [];
-  return read(archiveHome, db => sources.map(source => {
+  return read(archiveHome, db => sources.map(source => archiveSource(db, source, installation, externalIds)), []);
+}
+
+export function archiveSource(db, source, installation, externalIds, select = rows => ({ messages: rows.map(({ stableId, ...row }) => row) })) {
     const chats = db.prepare(`SELECT c.conversation_id id, c.display_name name, max(m.sent_at) lastAt
       FROM messages m JOIN conversations c ON c.conversation_id = m.conversation_id
       WHERE m.source_instance_id = ? AND c.conversation_type = 'direct'
@@ -124,19 +127,24 @@ export function latestArchiveSources(archiveHome, previousBatches, installation,
         ? participants.get(contacts[0].id) ?? { participant_id: contacts[0].id } : null;
       const kind = classify(peer, externalIds);
       if (kind === 'exclude' || /^(文件传输助手|企业微信团队|系统通知)$/.test(peer?.display_name || chat.name || '')) continue;
-      const messages = texts.all(source, chat.id).flatMap(row => {
+      const keyForChat = digest([key, chat.id]);
+      const rows = texts.all(source, chat.id).flatMap(row => {
         const body = row.id && serializeArchiveMessage(row);
-        return body ? [{ id: digest([source, row.id]), at: row.at, direction: row.direction, ...body }] : [];
+        return body ? [{ stableId: row.id, id: digest([source, row.id]), at: row.at, direction: row.direction, ...body }] : [];
       });
+      if (!rows.length) continue;
+      const selected = select(rows, keyForChat);
       const addedAt = addition.all(source, chat.id).find(row => Number.isFinite(Date.parse(row.at)) &&
         /添加|联系人|开始聊天/.test(row.body_text || ''))?.at;
-      if (messages.length) conversations.push({
-        conversation: digest([key, chat.id]), legacy: digest([source, chat.id]),
-        name: (peer?.display_name || chat.name || '').slice(0, 140), lastAt: chat.lastAt, kind, messages,
+      conversations.push({
+        conversation: keyForChat, legacy: digest([source, chat.id]),
+        name: (peer?.display_name || chat.name || '').slice(0, 140), lastAt: chat.lastAt, kind, ...selected,
+        ...(chat.name && chat.name !== peer?.display_name ? { displayName: chat.name.slice(0, 140) } : {}),
         ...(peer ? { participantId: String(peer.participant_id),
           metadata: Object.fromEntries(['mobile', 'english_name', 'organization'].flatMap(field =>
             typeof metadata(peer)[field] === 'string' ? [[field, metadata(peer)[field].slice(0, 200)]] : [])) } : {}),
-        firstAt: messages[0].at, ...(addedAt ? { addedAt } : {}),
+        firstAt: rows.reduce((earliest, row) => Date.parse(row.at) < Date.parse(earliest) ? row.at : earliest, rows[0].at),
+        ...(addedAt ? { addedAt } : {}),
         ...(externalIds.has(peer?.participant_id) ? { externalId: peer.participant_id } : {}),
       });
     }
@@ -144,5 +152,4 @@ export function latestArchiveSources(archiveHome, previousBatches, installation,
       key, label: identity.label || '本机来源 ' + key.slice(0, 6), hasName: Boolean(identity.label),
       organization: identity.organization, lastAt: chats[0]?.lastAt || '', conversations,
     };
-  }), []);
 }
