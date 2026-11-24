@@ -17,18 +17,21 @@
     const stateText = { ok: '已完成', warn: '需留意', error: '有问题', todo: '待配置' };
     const pill = (text, tone = '', props = {}) => h('span', { className: 'sales-pill', 'data-tone': tone, ...props }, text);
 
-    function Modal({ title, onClose, children, wide = true }) {
+    function CloseButton({ onClose }) {
+      return onClose && h('button', { type: 'button', className: 'sales-icon-button', 'aria-label': '关闭', onClick: onClose },
+        icon('M6 6l12 12M18 6L6 18')());
+    }
+
+    function Modal({ title, onClose, children, variant }) {
+      const dialog = useRef(null);
       useEffect(() => {
-        const onKey = event => { if (event.key === 'Escape') onClose(); };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-      }, [onClose]);
-      return h('div', { className: 'sales-modal', role: 'presentation', onClick: event => { if (event.target === event.currentTarget) onClose(); } },
-        h('section', { className: 'sales-modal-box', role: 'dialog', 'aria-modal': true, 'aria-label': title,
-          style: wide ? undefined : { width: 'min(100%, 560px)' } },
-          h('div', { className: 'sales-modal-head' }, h('h2', null, title),
-            h('button', { type: 'button', className: 'sales-icon-button', 'aria-label': '关闭', onClick: onClose }, '×')),
-          h('div', { className: 'sales-modal-body' }, children)));
+        const node = dialog.current;
+        node?.showModal();
+        return () => node?.close();
+      }, []);
+      return h('dialog', { className: 'sales-modal-box', 'data-variant': variant, 'aria-label': title, ref: dialog,
+        onCancel: event => { event.preventDefault(); onClose?.(); },
+        onClick: event => { if (event.target === event.currentTarget) onClose?.(); } }, children);
     }
 
     function SandboxBanner({ sandbox }) {

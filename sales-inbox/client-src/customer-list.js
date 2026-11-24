@@ -211,7 +211,8 @@
         }));
     }
 
-    const minutesSince = iso => Number.isFinite(Date.parse(iso)) ? Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000)) : null;
+    const timestamp = value => typeof value === 'number' ? value : Date.parse(value);
+    const minutesSince = value => Number.isFinite(timestamp(value)) ? Math.max(0, Math.round((Date.now() - timestamp(value)) / 60000)) : null;
     const todayKey = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
     const dateKey = at => Number.isFinite(Date.parse(at)) ? new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -267,13 +268,13 @@
         let active = true;
         collectorRequest().then(({ devices }) => {
           if (active) setDevice([...devices].filter(item => item.state !== 'revoked')
-            .sort((a, b) => (Date.parse(b.lastSuccessAt) || 0) - (Date.parse(a.lastSuccessAt) || 0))[0] || false);
+            .sort((a, b) => (timestamp(b.lastSuccessAt) || 0) - (timestamp(a.lastSuccessAt) || 0))[0] || false);
         }, () => { if (active) setDevice(null); });
         return () => { active = false; };
       }, [revision]);
       if (device === null) return null;
       const elapsed = minutesSince(device?.lastSuccessAt);
-      const healthy = elapsed !== null && ['healthy', '正常'].includes(device.status);
+      const healthy = elapsed !== null && (device.state === 'ok' || device.status === '正常');
       return pill(h(Fragment, null, h('span', { className: 'sales-dot-state', 'data-tone': healthy ? 'green' : 'orange' }),
         (device ? '采集' + device.status : '采集未安装') + (elapsed === null ? '' : ' · ' + elapsed + ' 分钟前')), '',
       { className: 'sales-pill sales-collection-pill' });
@@ -308,6 +309,7 @@
       const [settingsSection, setSettingsSection] = useState(() => initialTab()[0] === 'settings' ? initialTab()[1] : (admin ? 'wizard' : 'collector'));
       const [openId, setOpenId] = useState(linkedId && initialData?.chatWorkspaceReady ? linkedId : '');
       const [detailId, setDetailId] = useState(linkedId && !initialData?.chatWorkspaceReady ? linkedId : '');
+      const [detailPanel, setDetailPanel] = useState('overview');
       const [search, setSearch] = useState('');
       const [queueFilter, setQueueFilter] = useState(() => {
         const linked = initialData?.leads?.find(item => item.id === linkedId);
@@ -351,6 +353,7 @@
       const displayed = query ? filtered.filter(matchesQuery) : filtered;
       const waiting = visible.filter(pendingResponse);
       const lead = leads.find(item => item.id === (detailId || openId));
+      const conversation = leads.find(item => item.id === openId);
 
       async function refresh() { setData(await getLead()); }
 
@@ -383,8 +386,20 @@
             return;
           }
           if (['plan', 'backfill', 'revoke-backfill', 'queue-status'].includes(action) || (teamMode && action === 'follow')) {
-            const result = await dailyRequest(role, { ...fields, action, id: lead?.id });
+            const { followNextStep, nextAt, ...rest } = fields;
+            const result = await dailyRequest(role, { ...rest, ...(action === 'follow' ? {} : { nextAt }),
+              action, id: lead?.id });
             setData(current => ({ ...current, leads: current.leads.map(item => item.id === result.lead.id ? result.lead : item) }));
+            if (action === 'follow' && nextAt !== undefined && nextAt !== (lead.nextAt || '')) {
+              try {
+                const grade = lead.autoGradeEnabled ? lead.gradeLocked ? lead.manualGrade || '__clear' : '__auto' : lead.grade || '';
+                const saved = await dailyRequest(role, { action: 'plan', id: lead.id, grade, cReason: lead.cReason,
+                  nextAt, nextStep: nextAt ? followNextStep || lead.nextStep : '' });
+                setData(current => ({ ...current, leads: current.leads.map(item => item.id === saved.lead.id ? saved.lead : item) }));
+                setFeedback({ text: '跟进与下次计划已保存。' });
+              } catch (error) { setFeedback({ text: '跟进已保存。下次计划保存失败：' + error.message, error: true }); }
+              return;
+            }
             setFeedback({ text: {
               plan: '分级和计划已保存。', backfill: '补录已保存，日报按实际发生时间更新。', follow: '跟进已保存。',
               'queue-status': '客户状态已保存为「' + queueLabel(result.lead) + '」。', 'revoke-backfill': '补录已撤销，日报已更新。',
@@ -420,7 +435,8 @@
 
       function openCustomer(id) {
         preferredLeadId = id;
-        if (data?.chatWorkspaceReady) { setOpenId(id); setDetailId(''); } else setDetailId(id);
+        if (data?.chatWorkspaceReady) { setOpenId(id); setDetailId(''); }
+        else { setDetailPanel('overview'); setDetailId(id); }
       }
 
       const masterCustomers = data?.customerMaster ? leads : data?.masterCustomers;
@@ -436,8 +452,11 @@
         ['settings', '设置'],
       ].filter(Boolean);
 
-      const detailModal = lead && detailId && h(Modal, { title: '客户资料', onClose: () => setDetailId('') },
+      const closeDetail = () => { setDetailId(''); setFeedback(null); };
+      const detailModal = lead && detailId && h(Modal, { title: '客户详情', onClose: closeDetail },
         h(CustomerDetail, { key: lead.id, lead, agents, role, busy, onSubmit: submit,
+          onClose: closeDetail, initialPanel: detailPanel, feedback,
+          onOpenChat: data?.chatWorkspaceReady ? () => { closeDetail(); openCustomer(lead.id); } : null,
           onRevokeBackfill: eventId => void commit('revoke-backfill', { eventId }),
           dailyAgents: teamMode ? data.dailyAgents : null, readOnly: manager,
           gradingReady: data?.gradeSuggestionReady,
@@ -448,12 +467,11 @@
             candidates: visible.filter(item => lead.firstResponse.legacyIds?.includes(item.id)),
             onAsk: () => setConfirming(lead.id), onConfirm: () => void confirmReply(lead.id),
             onMatch: teamMode ? () => { setDetailId(''); go('claims'); setMatching(lead.id); } : null,
-            onConfirmMatch: conversationId => void confirmReply(lead.id, conversationId) }),
-          onOpenPortrait: null, phoneUnavailable: data?.transcriptionAvailable === false, onOpenPhone: null }),
-        feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': feedback.error }));
+            onConfirmMatch: conversationId => void confirmReply(lead.id, conversationId) }) }));
 
       // ── 会话工作区（三栏：会话列表 / 聊天 / AI 助手） ──
-      if (tab === 'customers' && openId && lead) {
+      if (tab === 'customers' && conversation) {
+        const lead = conversation;
         const conversations = visible.filter(item => inCurrentQueue(item) && (!query || matchesQuery(item)));
         const threads = conversations.some(item => item.id === lead.id) ? conversations : [lead, ...conversations];
         return h('div', { className: 'sales-native' }, h('style', null, styles),
@@ -475,12 +493,10 @@
                     state.tone && h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text)))));
               }))),
             h('section', { className: 'sales-convo-main' },
-              h('div', { className: 'sales-convo-bar' },
-                lead.firstResponse?.state === 'replied' && h('span', { className: 'sales-pill', 'data-tone': 'green' }, '首响 ' + lead.firstResponse.minutes + ' 分钟'),
-                ['waiting', 'unknown'].includes(lead.firstResponse?.state) && h('span', { className: 'sales-pill', 'data-tone': customerState(lead).tone }, customerState(lead).text),
-                button('资料', { onClick: () => setDetailId(lead.id) })),
               h(NativeChatWorkspace, { key: lead.id + ':' + role, leadId: lead.id, role,
-                cachedAt: lead.chatFacts?.version ?? lead.profile?.chatsUpdatedAt, initialTab: 'portrait' }))),
+                customer: lead, cachedAt: lead.chatFacts?.version ?? lead.profile?.chatsUpdatedAt, initialTab: 'portrait',
+                onOpenDetail: () => { setDetailPanel('overview'); setDetailId(lead.id); },
+                onOpenPhone: () => { setDetailPanel('phone'); setDetailId(lead.id); } }))),
           detailModal);
       }
 
@@ -538,7 +554,7 @@
               h('button', { type: 'button', className: 'sales-chip', 'aria-pressed': subView === 'master', onClick: () => go(tab, 'master') }, '飞书客户主表')),
             canViewDaily ? h(DailyDashboard, { role, masterCustomers, masterConfigured, masterOpen: subView === 'master', selectedId: lead?.id,
               canUploadDaily: data?.person?.capabilities?.uploadDaily,
-              onCustomer(id) { go('customers'); setDetailId(id); } })
+              onCustomer(id) { go('customers'); setDetailPanel('overview'); setDetailId(id); } })
               : caption('当前身份没有人员日报。'));
         }
         if (tab === 'claims') {

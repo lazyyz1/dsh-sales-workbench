@@ -1,5 +1,6 @@
 
     const conversationLabels = { effective: '有具体业务交流', insufficient: '提到业务，交流待证实', none: '未见具体业务交流' };
+    const confidenceLabel = confidence => ({ high: '把握高', medium: '把握一般', low: '把握低' })[confidence] || '';
 
     function BusinessFactNote({ item, onEdit, onRevoke }) {
       const fact = item.confirmation;
@@ -164,7 +165,7 @@
           : caption('聊天中暂未识别到明确的客户资料。'));
     }
 
-    function CustomerDossier({ lead, role, canEdit }) {
+    function CustomerDossier({ lead, role, canEdit, onLoaded }) {
       const [dossier, setDossier] = useState(null);
       const [error, setError] = useState('');
       const [editing, setEditing] = useState(false);
@@ -179,6 +180,7 @@
         });
         return () => request.abort();
       }, [role, lead.id, lead.events?.length, lead.chatFacts?.version, revision]);
+      useEffect(() => { if (dossier) onLoaded?.(dossier); }, [dossier, onLoaded]);
 
       async function save(changes) {
         setBusy(true);
