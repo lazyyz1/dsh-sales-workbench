@@ -93,7 +93,9 @@ function contentFields(current, original, dialogue = {}, autoGradeBasis = false)
     const value = redactConversationText(item?.value || '');
     return value || item?.manual ? [[label, value || null]] : [];
   }));
-  return { ...known, '同步键': current.id, ...dossier,
+  // 原客户表沿用旧口径：负责人 / 接待员工写企微显示名（表上的飞书自动化按它通报）
+  const receiver = current.ownerWeCom || current.owner;
+  return { ...known, '负责人': receiver, '接待员工': receiver, '同步键': current.id, ...dossier,
     ...(autoGradeBasis && current.gradeCleared ? { '正式评级': null, '评级依据': null } : {}),
     ...(autoGradeBasis && current.gradeBasis ? { '评级依据': [current.gradeSource, current.gradeBasis].filter(Boolean).join('｜') } : {}),
     ...(current.firstFollowAt ? { '首联状态': ['已首联'], '首联时间': current.firstFollowAt } : {}),
@@ -125,10 +127,10 @@ function formalPreview(current) {
 
 export function createCustomerMaster({ file, table, url, callFeishu, loadLead, loadPortrait, loadSuggestion, dateFor, readMessages,
   dossierFor, dossierJob, loadAutomaticGrade, originalRows = {}, original = false, dialogueColumns = [],
-  autoGradeBasis = false, configured = Boolean(table && url), preflight }) {
+  autoGradeBasis = false, configured = Boolean(table && url), preflight, weComName = lead => lead.wecom?.memberName || null }) {
   const dialogue = Object.fromEntries(Object.entries(dialogueDossierFields).filter(([key]) => original && dialogueColumns.includes(key)));
   const keyColumn = original ? '同步键' : '客户 ID';
-  const requested = original ? ['同步键', '首联状态', '首联时间', '下次跟进时间',
+  const requested = original ? ['同步键', '接待员工', '首联状态', '首联时间', '下次跟进时间',
     ...dossierTableFields.map(field => field.name), ...Object.values(dialogue), ...(autoGradeBasis ? ['评级依据'] : [])] : columns;
   const transfer = createVersionedUpload({ file, target: ['customer-master',table,url], url, ErrorType: CustomerMasterError,
     preflight, lookup, matches: sameFields,
@@ -146,7 +148,8 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
 
   function currentFor(lead) {
     const messages = readMessages?.(lead) ?? lead.profile?.chats ?? [];
-    return snapshot(lead, loadPortrait(lead), loadSuggestion(lead), messages, dossierFor?.(lead, messages), loadAutomaticGrade?.(lead), dateFor);
+    return { ...snapshot(lead, loadPortrait(lead), loadSuggestion(lead), messages, dossierFor?.(lead, messages), loadAutomaticGrade?.(lead), dateFor),
+      ownerWeCom: weComName(lead) };
   }
 
   function view(lead) {
@@ -196,12 +199,18 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
     });
   }
 
-  function planOriginalWrite({ remote, fields, previousFields, protections }) {
+  function planOriginalWrite({ remote, fields, previousFields, protections }, current) {
     if (!remote) return { fields, protections };
     const changes = {};
     const held = { ...protections };
     for (const [name, value] of Object.entries(fields)) {
       const previous = remote.fields[name];
+      // 修复：统一人员身份后曾把人员姓名写进「接待员工」。只有当飞书里正好是这个人员姓名时才改回企微显示名，人工改过的值仍受保护。
+      if (['接待员工', '负责人'].includes(name) && current?.ownerWeCom && current.owner && previous === current.owner && value !== current.owner) {
+        delete held[name];
+        changes[name] = value;
+        continue;
+      }
       if (['最近联系时间', '首联状态'].includes(name)) {
         const forward = name === '最近联系时间' ? empty(previous) || new Date(value) > new Date(previous)
           : (empty(previous) || previous?.[0] === '待首联') && value[0] === '已首联';
@@ -243,7 +252,7 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
     const current = currentFor(lead);
     const content = contentFields(current, original, dialogue, autoGradeBasis);
     await transfer.upload(id, content, {
-      planWrite: original ? planOriginalWrite : undefined,
+      planWrite: original ? plan => planOriginalWrite(plan, current) : undefined,
       stamp: fields => ({ ...fields, '最后同步时间': new Date().toISOString() }),
       beforeWrite(remote) {
         if (!original || remote) return;

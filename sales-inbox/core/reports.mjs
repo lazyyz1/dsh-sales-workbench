@@ -31,6 +31,15 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
     autoGradeBasis: autoGradeEnabled, preflight,
     loadAutomaticGrade: gradeSuggestions.automatic,
     callFeishu, dateFor: businessDate, loadLead: id => getLead(id),
+    // 先用导入时记下的企微显示名；老客户没有时，按负责人绑定的企微成员查升级时补录的显示名
+    weComName(lead) {
+      if (lead.wecom?.memberName) return lead.wecom.memberName;
+      if (storage.readOnly) return null;
+      const memberId = lead.wecom?.memberId ||
+        storage.read(db => db.prepare('SELECT wecom_user_id FROM people WHERE id = ?').get(lead.owner?.id)?.wecom_user_id);
+      const name = memberId && storage.doc('wecom-member-names').get(memberId);
+      return typeof name === 'string' && name ? name : null;
+    },
     readMessages,
     loadSuggestion(lead) { return gradeSuggestions?.inspect(lead).suggestion; },
     loadPortrait(lead) {

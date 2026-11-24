@@ -44,7 +44,8 @@ export function prepareWeComImport(body, at, existing, RequestError, resolveOwne
     lead.owner = owner;
     lead.stage = '待首联';
   }
-  lead.wecom = { ...(typeof lead.wecom === 'object' ? lead.wecom : {}), corpId, externalId, memberId,
+  // memberName：企微里的接待员工显示名。飞书原客户表的「接待员工」和表上的自动化依赖它，不能用人员姓名代替。
+  lead.wecom = { ...(typeof lead.wecom === 'object' ? lead.wecom : {}), corpId, externalId, memberId, memberName: ownerName.trim(),
     ...matchingClues(body),
     ...(!existing && backfill === true ? { backfill: true } : {}) };
   return lead;
@@ -82,11 +83,11 @@ export function applyWeComLifecycle(lead, body, at, RequestError, resolveOwner) 
     const owner = resolveOwner ? resolveOwner(corpId, memberId, ownerName.trim()) :
       { id: weComOwnerId(corpId, memberId), name: ownerName.trim() };
     if ((lead.wecomOwnerId ?? lead.owner?.id) === owner.id) {
-      const wecom = { ...lead.wecom, memberId, ...matchingClues(body) };
+      const wecom = { ...lead.wecom, memberId, memberName: ownerName.trim(), ...matchingClues(body) };
       return JSON.stringify(wecom) === JSON.stringify(lead.wecom) ? lead : { ...lead, wecom };
     }
     next = { ...lead, owner, initialOwnerId: lead.initialOwnerId ?? lead.owner?.id,
-      wecomOwnerId: owner.id, wecom: { ...lead.wecom, corpId, externalId, memberId,
+      wecomOwnerId: owner.id, wecom: { ...lead.wecom, corpId, externalId, memberId, memberName: ownerName.trim(),
         ...matchingClues({ matchingClues: body.matchingClues || {} }) } };
     Object.assign(event, { type: 'handoff', fromOwner: lead.owner, toOwner: owner,
       text: '企微客户转交至 ' + owner.name,
