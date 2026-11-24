@@ -22,6 +22,8 @@ const salesPaths = new Map([
   ['/sales/team-api/chat', ['GET', 'POST']],
   ['/sales/team-api/local-wecom', ['POST']],
   ['/sales/team-api/local-wecom-onboarding', ['GET', 'POST']],
+  ['/sales/team-api/customer-claims', ['GET', 'POST']],
+  ['/sales/team-api/notification-status', ['GET']],
 ]);
 const responseHeaders = {
   'cache-control': 'no-store',
@@ -55,7 +57,7 @@ export function readSalesGateway(file) {
   }
 }
 
-export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, upstream = 'http://127.0.0.1:3083' }) {
+export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, upstream = 'http://127.0.0.1:3083', fetchImpl = fetch }) {
   const loginAttempts = new Map();
   const options = { requestTimeout: 20000, headersTimeout: 8000, keepAliveTimeout: 5000 };
   const handle = async (req, res) => {
@@ -108,7 +110,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       }
 
       const path = url.pathname + url.search;
-      const result = await fetch(upstream + path, {
+      const result = await fetchImpl(upstream + path, {
         method: req.method === 'HEAD' ? 'GET' : req.method, headers: requestHeaders, body,
         redirect: 'manual', signal: AbortSignal.timeout(90000),
       });

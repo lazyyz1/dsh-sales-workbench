@@ -136,12 +136,12 @@ export function createChatWorkspace({
     return !sources || sources.includes(source);
   }
 
-  function bindingFor(lead, data) {
-    return data.bindings.find(item => item.leadId === lead.id && sourceAllowed(JSON.parse(item.chatKey)[0]));
+  function bindingsFor(lead, data) {
+    return data.bindings.filter(item => item.leadId === lead.id && sourceAllowed(JSON.parse(item.chatKey)[0]));
   }
 
-  function combinedMessages(lead, binding, limit) {
-    const { messages } = archiveSnapshot(archivePath, binding?.chatKey, false, -1);
+  function combinedMessages(lead, bindings, limit) {
+    const messages = bindings.flatMap(binding => archiveSnapshot(archivePath, binding.chatKey, false, -1).messages);
     const local = localWeCom?.summary(lead, true, -1);
     const byId = new Map(messages.map(message => [createHash('sha256').update(message.id).digest('hex'), message]));
     for (const message of local?.messages ?? []) byId.set(message.id, message);
@@ -172,7 +172,7 @@ export function createChatWorkspace({
   }
 
   function readMessages(lead, data = state()) {
-    return combinedMessages(lead, bindingFor(lead, data), -1).map(message => ({
+    return combinedMessages(lead, bindingsFor(lead, data), -1).map(message => ({
       ...message, from: message.direction === 'outgoing' ? '我' : '客户',
     }));
   }
@@ -189,8 +189,9 @@ export function createChatWorkspace({
   }
 
   function context(lead, data, persist = false) {
-    const binding = bindingFor(lead, data);
-    const allMessages = combinedMessages(lead, binding, -1);
+    const bindings = bindingsFor(lead, data);
+    const binding = bindings[0];
+    const allMessages = combinedMessages(lead, bindings, -1);
     const messages = allMessages.slice(-250);
     const customerContext = formalContext(lead);
     const dossier = dossierFor?.(lead, allMessages);
@@ -211,7 +212,7 @@ export function createChatWorkspace({
     const signature = createHash('sha256').update(JSON.stringify({
       chatKey: binding?.chatKey, messages, followups, cases, knowledge, customerContext, longTermFacts,
     })).digest('hex');
-    return { binding, messages, allMessages, followups, cases, knowledge, signature, customerContext, longTermFacts };
+    return { binding, bindings, messages, allMessages, followups, cases, knowledge, signature, customerContext, longTermFacts };
   }
 
   function readCustomerContext(lead, persist) {
@@ -222,7 +223,7 @@ export function createChatWorkspace({
   const evidenceVersion = item => contextHash([item.at, item.direction, item.text]);
   function evidenceIsCurrent(lead, data, bindingKey, versions) {
     const current = context(lead, data);
-    if ((current.binding?.chatKey ?? null) !== (bindingKey ?? null) || !versions?.length) return false;
+    if ((bindingKey && !current.bindings.some(binding => binding.chatKey === bindingKey)) || !versions?.length) return false;
     const messages = new Map(current.allMessages.map(item => [item.id, evidenceVersion(item)]));
     return versions.every(row => messages.get(row.id) === row.version);
   }
@@ -260,7 +261,7 @@ export function createChatWorkspace({
     const detail = lead ? context(lead, data) : null;
     const selected = lead ? customers.find(item => item.id === lead.id) : null;
     const analyses = detail ? data.analyses.filter(item => item.leadId === lead.id &&
-      item.chatKey === (detail.binding?.chatKey ?? null)) : [];
+      (item.chatKey === null || detail.bindings.some(binding => item.chatKey === binding.chatKey))) : [];
     const history = kind => analyses.filter(item => item.kind === kind).slice(0, 5).map(result => {
       const references = result.references.filter(ref => data.cases.some(item => item.id === ref.id && item.status === 'published'));
       const knowledgeVersion = loadFeishuReplyKnowledge?.version?.();
@@ -310,7 +311,7 @@ export function createChatWorkspace({
       throw new WorkspaceError(502, error?.code === 'NO_MODEL' ? '当前未配置 AI 模型，可以先查看聊天和跟进记录' : '分析暂未生成，请重试');
     }
     const latest = state();
-    const binding = latest.bindings.find(item => item.leadId === lead.id);
+    const binding = bindingsFor(lead, latest)[0];
     if (!scope(actor).allowed.some(item => item.id === lead.id) || binding?.chatKey !== current.binding?.chatKey) {
       throw new WorkspaceError(409, '客户或会话关联已有变动，请刷新后重试');
     }

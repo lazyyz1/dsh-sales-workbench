@@ -275,9 +275,12 @@ export function createWindowsOnboarding(archiveHome) {
               $key.Dispose()
             }
             $hive.Dispose()
-          } catch {}
+          } catch { [Console]::Error.WriteLine("无法读取企微登记信息 ($view)：$($_.Exception.Message)") }
         }`;
-      const { stdout } = await runWindows(script, {}, ['-NonInteractive']).catch(() => ({ stdout: '' }));
+      const { stdout, stderr } = await runWindows(script, {}, ['-NonInteractive']).catch(error => ({
+        stdout: '', stderr: error.message,
+      }));
+      if (String(stderr || '').trim()) console.warn('[sales-inbox] 企微登记信息：' + String(stderr).trim());
       return discoverArchiveAccounts(archiveHome, [
         ...stdout.split(/\r?\n/).map(path => path.trim().replace(/^"|"$/g, '')),
         process.env.APPDATA && join(process.env.APPDATA, 'Tencent', 'WXWork'),

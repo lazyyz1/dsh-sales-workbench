@@ -7,7 +7,7 @@ class OnboardingError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-const fields = ['newCustomers', 'updatedCustomers', 'newMessages', 'existingMessages', 'revisedMessages', 'matchNeedsReview'];
+const fields = ['newCustomers', 'updatedCustomers', 'newMessages', 'existingMessages', 'revisedMessages'];
 
 function uploadBatches(source, job, selected) {
   const result = [];
@@ -49,6 +49,7 @@ export function createDesktopOnboarding({ archiveHome, collect, discoverAccounts
   function project(job, active, ongoing) {
     const receipts = Object.values(job?.receipts || {});
     const counters = Object.fromEntries(fields.map(key => [key, receipts.reduce((total, item) => total + (item[key] || 0), 0)]));
+    counters.pendingClaim = new Set(receipts.filter(item => item.pendingClaim).map(item => item.claimId).filter(Boolean)).size;
     const sources = (job?.sources || []).map(source => ({
       key: source.key, code: source.code, label: source.label, organization: source.organization, lastAt: source.lastAt,
       needsIdentity: Boolean(job.accountId && (source.hasName === false || !source.organization)),

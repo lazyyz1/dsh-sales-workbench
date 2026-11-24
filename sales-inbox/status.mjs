@@ -109,9 +109,11 @@ export function noContactPermission(state, at = Date.now()) {
     .filter(row => row.code === 84061).map(row => ({ memberId: row.userId, code: row.code })) : [];
 }
 
+export const readWeComSyncState = () => readJson(STATE, {});
+
 function probeSync() {
   const pid = existsSync(PID_FILE) ? Number(readFileSync(PID_FILE, 'utf8').trim()) : 0;
-  const state = readJson(STATE, {});
+  const state = readWeComSyncState();
   const seen = state.seen && typeof state.seen === 'object' ? Object.keys(state.seen).length : 0;
   const pending = state.pending && typeof state.pending === 'object' ? Object.keys(state.pending).length : 0;
   let lastLine = '';

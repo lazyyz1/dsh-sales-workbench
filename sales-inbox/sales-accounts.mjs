@@ -159,7 +159,7 @@ export function createSalesAccounts({ file, ownerFile, people }) {
 }
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
-  wecomLogin, masterConfigured = false, secure = false }) {
+  wecomLogin, masterConfigured = false, secure = false, notificationStatus }) {
   const json = (value, status = 200) => Response.json(value, { status, headers: noCache });
   return async request => {
     const url = new URL(request.url);
@@ -202,6 +202,14 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       return localWeCom.onboard(request, {
         tenant: session.identity?.tenantKey, employee: session.person.id, owner: actor, name: person.name,
       }, ownedLeadsFor);
+    }
+    if (endpoint === 'customer-claims' && localWeCom) {
+      return localWeCom.claims(request, {
+        tenant: session.identity?.tenantKey, employee: session.person.id, owner: actor, name: person.name,
+      }, ownedLeadsFor);
+    }
+    if (endpoint === 'notification-status' && request.method === 'GET' && notificationStatus) {
+      return actor === 'manager' ? json(notificationStatus()) : json({ error: '请使用老板账号查看通知台账' }, 403);
     }
     return json({ error: '找不到此操作' }, 404);
   };

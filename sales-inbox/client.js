@@ -118,6 +118,9 @@ const bundle = {
       .sales-native .sales-list h3 { font-size: 14px; }
       .sales-native .sales-side { padding: 23px 24px 25px; }
       .sales-native .sales-list-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 13px; }
+      .sales-native .sales-claims { margin: 10px 0; padding: 9px; border: 1px solid var(--line); border-radius: 7px; }
+      .sales-native .sales-claims summary { cursor: pointer; font-weight: 600; }
+      .sales-native .sales-claim { display: grid; gap: 6px; padding: 10px 0 4px; border-top: 1px solid var(--soft-line); margin-top: 8px; }
       .sales-native .sales-queue { display: grid; gap: 3px; max-height: calc(100dvh - 222px); min-height: 160px; overflow: auto; }
       .sales-native .sales-row {
         width: 100%; border: 1px solid transparent; border-radius: 9px; background: transparent;
@@ -401,7 +404,7 @@ const bundle = {
     const caption = (text, props = {}) => h('p', { className: 'sales-muted', ...props }, text);
     const status = stage => h('span', { className: 'sales-status', 'data-stage': stage }, stage);
     const eventLabel = { assign: '分派客资', follow: '记录跟进', import: '新增客户', handoff: '客户交接', grade: '客户分级',
-      'queue-status': '客资状态' };
+      'queue-status': '客资状态', 'wecom-removed': '企微客户流失', 'wecom-restored': '企微客户恢复', 'identity-claim': '认领会话' };
     const queueLabels = { current: '当前', first: '待首响', following: '跟进中', reactivate: '待二次激活', closed: '已结束' };
     const inCurrentQueue = item => !['reactivate', 'closed'].includes(item.queueStatus);
     const queueLabel = item => queueLabels[item.queueStatus] || item.stage;
@@ -1372,6 +1375,7 @@ const bundle = {
       }
       const metrics = receipt ? [
         ['新增客户', receipt.newCustomers], ['更新客户', receipt.updatedCustomers],
+        ['待认领会话', receipt.pendingClaim || 0],
         ['新增消息', receipt.newMessages], ['已存在消息', receipt.existingMessages],
       ] : [];
       const accountDetails = item => h(Fragment, null,
@@ -1443,7 +1447,7 @@ const bundle = {
                 unknown.length > 0 && h('div', { className: 'wecom-setup__notice' },
                   hint(unknown.length + ' 段会话待识别，确认是外部客户后再同步。'),
                   quiet('批量核对待识别会话', () => setReview(true))),
-                receipt.matchNeedsReview > 0 && hint('有同名历史客户需核对，系统已保留各自的客户卡。'),
+                receipt.pendingClaim > 0 && hint('请在客户区打开「待认领会话」核对归属。'),
                 receipt.failures.length > 0 && h('div', { className: 'wecom-setup__notice', 'data-error': true },
                   h('p', null, receipt.failures.length + ' 个批次未同步成功'),
                   ...receipt.failures.slice(0, 3).map((item, index) => h('p', { key: index }, (item.customer || '该会话') + ' · ' + item.message)))),
@@ -1470,6 +1474,18 @@ const bundle = {
               !busy && button(primary[0], { className: 'wecom-setup__primary', onClick: primary[1], disabled: primary[2] })))));
     }
 
+    function NotificationLedger({ notifications, denied = [] }) {
+      return h(Fragment, null,
+        Boolean(denied.length) && h('p', null, '无客户联系权限 · ' + denied.map(row => row.memberId).join('、')),
+        notifications && h('details', null,
+          h('summary', null, '通知 · ' + (notifications.enabled ? '已开启' : '演练模式')),
+          notifications.recent.length ? h('ul', null, notifications.recent.map(entry =>
+            h('li', { key: JSON.stringify([entry.type, entry.lead, entry.batch, entry.recipient]) },
+              when(entry.updated) + ' · ' + entry.label + ' · ' + (entry.recipient || '无收件人') + ' · ' + ({
+                pending: '待发送', sent: '已发送', failed: '失败', 'dry-run': '演练', skipped: '已跳过',
+              })[entry.status] + (entry.reason ? ' · ' + entry.reason : '')))) : h('p', null, '暂无通知记录')));
+    }
+
     function SalesSetupPanel({ data, busy, feedback, onRefresh, onOpenChat, onClose }) {
       const contacts = (data.leads || []).filter(item => item.wecom);
       const desktop = new URLSearchParams(location.search).get('desktop') === '1';
@@ -1485,6 +1501,27 @@ const bundle = {
       const [checkingConnection, setCheckingConnection] = useState(false);
       const [selected, setSelected] = useState('');
       const [archiveStatus, setArchiveStatus] = useState('');
+      const [ledger, setLedger] = useState(null);
+      const [ledgerError, setLedgerError] = useState('');
+      const showLedger = data.person.role === 'owner';
+      async function readLedger(signal) {
+        try {
+          const response = await fetch(teamApi + 'notification-status', { signal });
+          checkSession(response);
+          const value = await response.json();
+          if (!response.ok) throw new Error(value.error || '读不到通知台账');
+          setLedger(value);
+          setLedgerError('');
+        } catch (error) {
+          if (!signal?.aborted) setLedgerError(error.message);
+        }
+      }
+      useEffect(() => {
+        if (!showLedger) return;
+        const controller = new AbortController();
+        void readLedger(controller.signal);
+        return () => controller.abort();
+      }, [showLedger]);
       const leadId = contacts.some(item => item.id === selected) ? selected : contacts[0]?.id || '';
       async function checkDevice(signal) {
         try {
@@ -1666,7 +1703,11 @@ const bundle = {
               button('检查已入库聊天', { onClick: () => void checkChat(), disabled: archiveStatus === '正在检查…' }),
               button('打开聊单分析', { onClick: () => onOpenChat(leadId) })),
             archiveStatus && caption(archiveStatus, { role: 'status' }),
-            caption(desktop ? '已关联到客户的聊天会显示在客户卡。' : '采集请使用自己电脑上的 Harness。'))),
+            caption(desktop ? '已关联到客户的聊天会显示在客户卡。' : '采集请使用自己电脑上的 Harness。')),
+          showLedger && h('section', null,
+            h(NotificationLedger, { notifications: ledger?.notifications, denied: ledger?.noContactPermission }),
+            ledgerError && caption(ledgerError, { role: 'alert' }),
+            button('刷新通知状态', { onClick: () => void readLedger() }))),
         feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status' }));
     }
 
@@ -1800,6 +1841,80 @@ const bundle = {
           caption(person.feishuBound
             ? (person.role === 'owner' ? '老板' : '销售') + ' · ' + person.feishuName
             : '等待首次公司飞书登录'))));
+    }
+
+    function CustomerClaims({ leads, manager, onChanged }) {
+      const [rows, setRows] = useState([]);
+      const [loaded, setLoaded] = useState(false);
+      const [busy, setBusy] = useState('');
+      const [feedback, setFeedback] = useState(null);
+      const [editing, setEditing] = useState(null);
+      async function request(body) {
+        const response = await fetch(teamApi + 'customer-claims', body ? {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+        } : {});
+        checkSession(response);
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || '暂时无法读取待认领会话。');
+        return result;
+      }
+      async function refresh() {
+        try {
+          const { claims } = await request();
+          setRows(claims);
+          setLoaded(true);
+        } catch (error) {
+          setFeedback({ text: error.message, error: true });
+        }
+      }
+      async function resolve(row, action, fields = {}) {
+        setBusy(row.id);
+        setFeedback(null);
+        try {
+          const result = await request({ id: row.id, action, ...fields });
+          setRows(current => current.filter(item => item.id !== row.id));
+          setEditing(null);
+          setFeedback({ text: action === 'ignore' ? '已忽略此会话。' : '已认领，客户档案将自动更新。' });
+          await onChanged(result.customerId);
+        } catch (error) {
+          setFeedback({ text: error.message, error: true });
+        } finally { setBusy(''); }
+      }
+      return h('details', { className: 'sales-claims', onToggle: event => {
+        if (event.currentTarget.open) void refresh();
+      } },
+        h('summary', null, '待认领会话' + (loaded ? ' · ' + rows.length : '')),
+        feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status' }),
+        !feedback && !rows.length && caption(loaded ? '暂无待认领会话。' : '正在读取…'),
+        ...rows.map(row => {
+          const editingAction = editing?.id === row.id && editing.action;
+          const eligible = leads.filter(lead => manager || lead.owner?.id === row.ownerId);
+          const choose = action => () => setEditing({ id: row.id, action });
+          return h('article', { key: row.id, className: 'sales-claim' },
+            h('strong', null, row.name),
+            caption([row.ownerName, row.source, row.lastAt && when(row.lastAt), row.messageCount + ' 条消息'].filter(Boolean).join(' · ')),
+            h('div', { className: 'sales-actions' },
+              button('并入客户', { onClick: choose('attach'), disabled: Boolean(busy) }),
+              button('建立客户', { onClick: choose('create'), disabled: Boolean(busy) }),
+              button('忽略', { onClick: choose('ignore'), disabled: Boolean(busy) })),
+            editingAction && h('form', { className: 'sales-form', onSubmit: event => {
+              event.preventDefault();
+              void resolve(row, editingAction, Object.fromEntries(new FormData(event.currentTarget)));
+            } },
+              editingAction === 'attach' && h('label', null, '选择目标客户',
+                h('select', { name: 'customerId', required: true, defaultValue: '' },
+                  h('option', { value: '', disabled: true }, '选择客户'),
+                  ...eligible.map(lead => h('option', { key: lead.id, value: lead.id },
+                    [lead.name, lead.owner?.name].filter(Boolean).join(' · '))))),
+              editingAction === 'attach' && manager && caption('跨负责人并入会记录操作人与原负责人。'),
+              editingAction === 'create' && h('label', null, '为什么需要建立独立客户',
+                h('textarea', { name: 'reason', required: true, maxLength: 500, rows: 2 })),
+              editingAction === 'ignore' && caption('忽略后，此会话将从待认领列表移除。'),
+              h('div', { className: 'sales-actions' },
+                h('button', { type: 'submit', className: 'sales-button', disabled: Boolean(busy) ||
+                  (editingAction === 'attach' && !eligible.length) }, busy ? '处理中…' : '确认'),
+                button('取消', { onClick: () => setEditing(null), disabled: Boolean(busy) }))));
+        }));
     }
 
     function SalesPanel({ view, navigate, initialData, onLogout }) {
@@ -2033,6 +2148,18 @@ const bundle = {
                 : caption(displayed.length + ' 条客资')),
             !isInbox && h('input', { className: 'sales-search', type: 'search', 'aria-label': '搜索客户或负责人',
               placeholder: '搜索客户或负责人', value: search, onChange: event => setSearch(event.target.value) }),
+            teamMode && !isInbox && h(CustomerClaims, { leads, manager: role === 'manager', onChanged: async id => {
+              const result = await getLead();
+              setData(result);
+              if (id) {
+                const customer = result.leads.find(item => item.id === id);
+                if (customer) {
+                  setSearch('');
+                  setQueueFilter(inCurrentQueue(customer) ? 'current' : customer.queueStatus);
+                  setSelectedId(id);
+                }
+              }
+            } }),
             !isInbox && h('div', { className: 'sales-queue-filters', role: 'group', 'aria-label': '客资状态筛选' },
               ...Object.entries(queueLabels).map(([key, label]) => button(
                 h(Fragment, null, label, h('small', null, queueCounts[key])),
@@ -2423,17 +2550,8 @@ const bundle = {
           row('飞书', (feishuStat?.failed ?? 0) === 0 && (feishuStat?.leads ?? 0) > 0,
             (feishuStat?.synced ?? 0) + ' 同步 / ' + (feishuStat?.leads ?? 0) + ' 客资')),
 
-        Boolean(sync?.noContactPermission?.length) && h('p', { className: 'sales-set-status' },
-          '无客户联系权限 · ' + sync.noContactPermission.map(row => row.memberId).join('、')),
-
-        status?.notifications && h('details', { className: 'sales-set-status' },
-          h('summary', null, '通知 · ' + (status.notifications.enabled ? '已开启' : '演练模式')),
-          status.notifications.recent.length ? h('ul', null, status.notifications.recent.map(entry =>
-            h('li', { key: JSON.stringify([entry.type, entry.lead, entry.batch, entry.recipient]) },
-              new Date(entry.updated).toLocaleString('zh-CN', { timeZone: 'Asia/Singapore' }) + ' · ' +
-              entry.label + ' · ' + (entry.recipient || '无收件人') + ' · ' + ({
-                pending: '待发送', sent: '已发送', failed: '失败', 'dry-run': '演练', skipped: '已跳过',
-              })[entry.status] + (entry.reason ? ' · ' + entry.reason : '')))) : h('p', null, '暂无通知记录')),
+        status?.notifications && h('div', { className: 'sales-set-status' },
+          h(NotificationLedger, { notifications: status.notifications, denied: sync?.noContactPermission })),
 
         steps.length > 0 && h('div', { className: 'sales-set-steps' },
           steps.map(step => h('div', { className: 'sales-set-step', key: step.key },

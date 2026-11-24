@@ -7,7 +7,7 @@ import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { syncChats, listArchive, readConversation, collectNow, archiveSummary, exportArchive } from './chat-sync.mjs';
 import { analyzeLeads, generateGradeSignals, readApiKey } from './profile.mjs';
-import { connectionStatus, probeWecom } from './status.mjs';
+import { connectionStatus, noContactPermission, probeWecom, readWeComSyncState } from './status.mjs';
 import { createChatWorkspace } from './chat-workspace.mjs';
 import { createLocalWeComChats } from './local-wecom-chats.mjs';
 import { cleanupLegacySimulation } from './real-data-cleanup.mjs';
@@ -25,7 +25,7 @@ import { createDailyUpload } from './daily-upload.mjs';
 import { createSalesAccounts, createSalesTeam } from './sales-accounts.mjs';
 import { createWeComLogin, readWeComLoginConfig } from './sales-wecom-login.mjs';
 import { createWeComNotifications } from './wecom-notify.mjs';
-import { applyWeComLifecycle, prepareWeComImport, weComCustomerId } from './wecom-leads.mjs';
+import { applyWeComLifecycle, isWeComCustomerId, prepareWeComImport, weComCustomerId } from './wecom-leads.mjs';
 import { createSalesGateway, readSalesGateway } from './sales-team-gateway.mjs';
 import { createHarnessSalesFeishuLogin } from './sales-feishu-login.mjs';
 
@@ -384,43 +384,27 @@ export function apply(ctx) {
   const legacy = join(folder, 'lead.json');
   const filename = join(folder, 'leads.json');
   const dossierTarget = join(folder, 'customer-dossier-target.json');
+  createLocalWeComChats(folder).recoverIdentityFiles();
   const dossierConfig = existsSync(dossierTarget) ? JSON.parse(readFileSync(dossierTarget, 'utf8')) : null;
   const originalCustomers = Boolean(wecomReportTable && dossierConfig?.table === wecomReportTable);
   const autoGradeEnabled = originalCustomers && dossierConfig.autoGrade === true;
-  const verifiedDialogue = new Map(Object.entries(dossierConfig?.verifiedDialogue || {})
-    .filter(([canonical, entry]) => originalCustomers && dossierConfig.rows?.[canonical] === entry?.recordId &&
-      typeof entry?.local === 'string' && typeof entry?.owner === 'string'));
-  const canonicalByLocal = new Map([...verifiedDialogue].map(([canonical, entry]) => [entry.local, canonical]));
   const localWeCom = createLocalWeComChats(folder, {
-    trackDossier: originalCustomers,
-    dossierLeadId: id => canonicalByLocal.get(id) || id,
+    trackDossier: originalCustomers, corpId: () => readSyncConfig().corpId,
+    leadBusy: id => refreshingLeadData || wecomBusy.has(id),
   });
-  function verifiedDialogueLead(lead) {
-    const bound = verifiedDialogue.get(lead.id);
-    return bound ? localWeCom.importedLeads().find(candidate => candidate.id === bound.local && candidate.owner?.id === bound.owner) : null;
-  }
-  function dossierMessages(lead) {
-    const local = verifiedDialogueLead(lead);
-    return chatWorkspace.readMessages(local || lead);
-  }
+  const readMessages = lead => chatWorkspace.readMessages(lead);
   const dossiers = createCustomerDossiers({
     file: join(folder, 'customer-dossiers.json'),
-    readMessages: dossierMessages,
+    readMessages,
     fieldVersion: originalCustomers ? dossierConfig.fieldsVersion || 'validated-original-columns-v1' : 'local-dossier-v1',
     generate: readApiKey() ? generateGradeSignals : null,
-    identityCandidates(lead) {
-      if (!lead.localWeComImported || !lead.name) return [];
-      const name = lead.name.trim().normalize('NFKC').toLowerCase();
-      return load().filter(other => !other.localWeComImported && other.wecom && other.name?.trim().normalize('NFKC').toLowerCase() === name)
-        .map(other => other.id).sort();
-    },
   });
   const desktopOnboarding = createWindowsOnboarding(join(HERE, 'archive'));
   const includeDailyLead = isMasterCustomer;
   const gradeSuggestions = createGradeSuggestions({
     file: join(folder, 'sales-grade-suggestions.json'), generate: generateGradeSignals,
-    readMessages: dossierMessages,
-    readContext: (lead, persist) => chatWorkspace.readCustomerContext(verifiedDialogueLead(lead) || lead, persist),
+    readMessages,
+    readContext: (lead, persist) => chatWorkspace.readCustomerContext(lead, persist),
   });
   const communicationReviews = createCommunicationReviews({
     file: join(folder, 'communication-reviews.json'), generate: generateGradeSignals, dateFor: businessDate,
@@ -445,8 +429,8 @@ export function apply(ctx) {
     dossierFor: dossiers.view, dossierJob: localWeCom.dossierJob,
     autoGradeBasis: autoGradeEnabled,
     loadAutomaticGrade: autoGradeEnabled ? gradeSuggestions.automatic : undefined,
-    callFeishu, dateFor: businessDate, loadLead: id => gradeSubject(load().find(lead => lead.id === id)),
-    readMessages: dossierMessages,
+    callFeishu, dateFor: businessDate, loadLead: id => load().find(lead => lead.id === id),
+    readMessages,
     loadSuggestion(lead) { return gradeSuggestions?.inspect(lead).suggestion; },
     loadPortrait(lead) {
       const file = join(folder, 'chat-workspace.json');
@@ -539,15 +523,24 @@ export function apply(ctx) {
   }
 
   function load() {
+    localWeCom.recoverIdentityFiles();
     const contacts = JSON.parse(readFileSync(filename, 'utf8'));
+    const claims = Map.groupBy(localWeCom.claimEvents(), ([id]) => id);
     return [...contacts.map(lead => lead.wecom === true && dossierConfig?.sourceIds?.[lead.id]
-      ? { ...lead, wecom: dossierConfig.sourceIds[lead.id] } : lead), ...localWeCom.importedLeads()];
+      ? { ...lead, wecom: dossierConfig.sourceIds[lead.id] } : lead), ...localWeCom.importedLeads()]
+      .filter(lead => isWeComCustomerId(lead.id)).map(lead => {
+        const events = claims.get(lead.id)?.map(([, event]) => event) || [];
+        return events.length ? { ...lead, events: [...events.filter(event => !(lead.events || []).some(row => row.id === event.id)),
+          ...(lead.events || [])].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)) } : lead;
+      });
   }
 
   function save(leads) {
     const temp = filename + '.tmp';
     localWeCom.saveImportedLeads(leads.filter(lead => lead.localWeComImported));
-    writeFileSync(temp, JSON.stringify(leads.filter(lead => !lead.localWeComImported), null, 2), 'utf8');
+    const hidden = existsSync(filename) ? JSON.parse(readFileSync(filename, 'utf8'))
+      .filter(lead => !isWeComCustomerId(lead.id)) : [];
+    writeFileSync(temp, JSON.stringify([...leads.filter(lead => !lead.localWeComImported), ...hidden], null, 2), 'utf8');
     renameSync(temp, filename);
     return true;
   }
@@ -555,6 +548,11 @@ export function apply(ctx) {
   if (!existsSync(filename)) {
     const previous = existsSync(legacy) ? JSON.parse(readFileSync(legacy, 'utf8')) : null;
     save(previous?.id ? [previous] : []);
+  }
+  if (Object.hasOwn(dossierConfig || {}, 'verifiedDialogue') &&
+      [...JSON.parse(readFileSync(filename, 'utf8')), ...localWeCom.importedLeads()]
+        .some(lead => lead.id?.startsWith('local-wecom-'))) {
+    console.warn('[sales-inbox] 发现尚未统一身份的本机客资，请先运行迁移脚本 scripts/migrate-customer-identity.mjs。');
   }
 
   const chatWorkspace = createChatWorkspace({
@@ -578,8 +576,7 @@ export function apply(ctx) {
   const notices = createWeComNotifications({
     folder, readConfig: readSyncConfig, loadLeads: load, localWeCom, peopleFor, includeDailyLead,
     knownMembers(corpId) {
-      const path = join(HERE, 'wecom-sync.state.json');
-      const state = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')) : {};
+      const state = readWeComSyncState();
       return [...(state.members || []), ...Object.values(state.seen || {}).map(row => row.owner),
         ...accounts.mappedWeComUserIds(corpId)];
     },
@@ -591,7 +588,7 @@ export function apply(ctx) {
     const timer = setInterval(run, 15000);
     return () => { stopped = true; clearInterval(timer); };
   });
-  if (originalCustomers) ctx.effect(() => {
+  ctx.effect(() => {
     let busy = false;
     let stopped = false;
     const timer = setInterval(async () => {
@@ -608,13 +605,13 @@ export function apply(ctx) {
               try { await dossiers.organize(lead, refresh); }
               catch { analysisError = Object.assign(new Error('客户资料整理暂时失败，系统会重试。'), { retryable: true }); }
               if (autoGradeEnabled && readApiKey()) {
-                try { await gradeSuggestions.assessAutomatically(gradeSubject(lead), () => gradeSubject(refresh())); }
+                try { await gradeSuggestions.assessAutomatically(lead, refresh); }
                 catch { analysisError = Object.assign(new Error('自动评级暂时失败，系统会重试。'), { retryable: true }); }
               }
             }
             if (stopped) break;
             if (lead) dossiers.retainEvidence(lead);
-            await customerMaster.upload(job.lead);
+            if (lead && originalCustomers) await customerMaster.upload(job.lead);
             localWeCom.finishDossier(job, analysisError);
           } catch (error) {
             localWeCom.finishDossier(job, error);
@@ -627,25 +624,15 @@ export function apply(ctx) {
     return () => { stopped = true; clearInterval(timer); };
   });
   const feishuLogin = accounts && createHarnessSalesFeishuLogin({ ctx, accounts, profileHome: process.env.DSH_HOME, companyIdentity });
-  function gradeSubject(lead) {
-    if (!lead || !autoGradeEnabled || manualGradeLocked(lead)) return lead;
-    const linked = verifiedDialogueLead(lead);
-    if (!linked || !manualGradeLocked(linked)) return lead;
-    return { ...lead, grade: linked.grade || '', cReason: linked.cReason,
-      events: [...(linked.events || []).filter(event => event.type === 'grade'), ...(lead.events || [])] };
-  }
   function projectCustomer(lead, actor = 'manager') {
     const card = salesCustomerCard(lead, lead ? chatWorkspace.customerFacts(lead) : undefined, actor);
     if (!card || !autoGradeEnabled) return card;
-    const canonical = canonicalByLocal.get(lead.id);
-    const visibleSubject = gradeSubject(lead);
-    const automatic = manualGradeLocked(visibleSubject) ? null : gradeSuggestions.automatic(visibleSubject) ||
-      (canonical ? gradeSuggestions.automatic(gradeSubject(load().find(item => item.id === canonical))) : null);
-    return { ...card, effectiveGrade: visibleSubject.grade || automatic?.grade || '',
+    const automatic = manualGradeLocked(lead) ? null : gradeSuggestions.automatic(lead);
+    return { ...card, effectiveGrade: lead.grade || automatic?.grade || '',
       manualGrade: lead.grade || '', gradeLocked: manualGradeLocked(lead),
-      cReason: visibleSubject.cReason || (automatic?.grade === 'C' ? automatic.reason : ''),
+      cReason: lead.cReason || (automatic?.grade === 'C' ? automatic.reason : ''),
       autoGradeEnabled: true,
-      gradeSource: manualGradeLocked(visibleSubject) ? '人工' : automatic ? '系统' : '',
+      gradeSource: manualGradeLocked(lead) ? '人工' : automatic ? '系统' : '',
       ...(automatic ? { automaticGrade: { reason: automatic.reason, evidence: automatic.evidence, at: automatic.at } } : {}) };
   }
   function ownedLeadsFor(id) {
@@ -655,6 +642,7 @@ export function apply(ctx) {
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: ctx.webServer.protocol === 'https:',
     leadsFor: id => ownedLeadsFor(id).map(lead => projectCustomer(lead, id)), ownedLeadsFor,
     masterConfigured,
+    notificationStatus: () => ({ notifications: notices.status(), noContactPermission: noContactPermission(readWeComSyncState()) }),
   });
   let bossConnection;
   ctx.inject(['connection'], scope => {
@@ -962,7 +950,7 @@ export function apply(ctx) {
       }
       return send(response, 200, readFileSync(join(HERE, asset[0]), 'utf8'), asset[1]);
     }
-    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|logout|customers|daily|chat|local-wecom|local-wecom-onboarding)$/.test(url.pathname)) {
+    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|logout|customers|daily|chat|local-wecom|local-wecom-onboarding|customer-claims|notification-status)$/.test(url.pathname)) {
       throw new RequestError(404, '找不到此操作');
     }
     if (!['GET', 'POST'].includes(request.method)) throw new RequestError(405, '操作方式不支持');

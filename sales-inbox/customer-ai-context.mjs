@@ -1,6 +1,7 @@
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { customerLifecycle } from './customer-lifecycle.mjs';
+import { isWeComCustomerId } from './wecom-leads.mjs';
 
 export const contextHash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const trim = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
@@ -33,7 +34,8 @@ function extract(message) {
 export function createCustomerMemory(file) {
   return function project(lead, messages, persist = false) {
     const all = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
-    const prior = all[lead.id]?.owner === lead.owner?.id ? all[lead.id].entries || {} : {};
+    const saved = all[lead.id];
+    const prior = saved && (saved.owner === lead.owner?.id || isWeComCustomerId(lead.id)) ? saved.entries || {} : {};
     const entries = { ...prior };
     const current = [];
     let changed = false;
