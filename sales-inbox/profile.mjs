@@ -47,7 +47,7 @@ export function readApiKey() {
       const text = readFileSync(file, 'utf8');
       const found = text.match(/^\s*DEEPSEEK_API_KEY:\s*(\S+)\s*$/m);
       if (found) return found[1].trim().replace(/^['"]|['"]$/g, '');
-    } catch { /* 读不到就继续找下一个 */ }
+    } catch { continue; }
   }
   return null;
 }

@@ -329,9 +329,10 @@ export function createChatWorkspace({
     } catch (error) {
       throw new WorkspaceError(502, error?.code === 'NO_MODEL' ? '当前未配置 AI 模型，可以先查看聊天和跟进记录' : '分析暂未生成，请重试');
     }
+    const allowed = scope(actor).allowed.some(item => item.id === lead.id);
     const latest = state();
     const binding = bindingsFor(lead, latest)[0];
-    if (!scope(actor).allowed.some(item => item.id === lead.id) || binding?.chatKey !== current.binding?.chatKey) {
+    if (!allowed || binding?.chatKey !== current.binding?.chatKey) {
       throw new WorkspaceError(409, '客户或会话关联已有变动，请刷新后重试');
     }
     const evidenceIds = new Set(relevant.map(item => item.id));

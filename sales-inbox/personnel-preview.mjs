@@ -54,7 +54,7 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
     const communicationPending = !status.confirmation && !status.revokedByOwner && !status.legacyIncomplete && Boolean(sources.length);
     if (communicationPending) entry.communicationPending += 1;
     if (communicationEntry && status.confirmation?.decision === 'effective') communicationEntry.communicationConfirmed += 1;
-    if (communicationEntry && (status.stale || status.legacyIncomplete)) communicationEntry.reviewNeeded += 1;
+    if (status.stale || status.legacyIncomplete) entry.reviewNeeded += 1;
     if (reviewRecords && (sources.length || status.factHistory.length || status.legacyIncomplete)) reviews.push({
       id: lead.id, name: lead.name, owner: lead.owner, sourceCount: sources.length, ...status,
       needsConfirmation: communicationPending || status.stale || status.legacyIncomplete,
@@ -68,7 +68,7 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
           Boolean(appointment.sourceCount && (draft?.status !== 'none' || (draft.unified && draft.confidence !== 'high')));
         if (target && appointment.confirmation && appointment.confirmation.decision !== 'none') target.appointmentConfirmed += 1;
         if (pending) entry.appointmentPending += 1;
-        if (target && (appointment.stale || appointment.legacyIncomplete)) target.reviewNeeded += 1;
+        if (appointment.stale || appointment.legacyIncomplete) entry.reviewNeeded += 1;
         if (appointment.sourceCount || appointment.factHistory.length || appointment.legacyIncomplete) {
           appointments.push({ id: lead.id, name: lead.name, owner: lead.owner, ...appointment,
             needsConfirmation: pending || appointment.stale || appointment.legacyIncomplete });
@@ -85,7 +85,7 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
             (draft.unified && draft.confidence !== 'high')));
         if (target && diagnosis.confirmation && diagnosis.confirmation.decision !== 'none') target.diagnosisConfirmed += 1;
         if (pending) entry.diagnosisPending += 1;
-        if (target && (diagnosis.stale || diagnosis.legacyIncomplete)) target.reviewNeeded += 1;
+        if (diagnosis.stale || diagnosis.legacyIncomplete) entry.reviewNeeded += 1;
         if (diagnosis.candidate || diagnosis.factHistory.length || diagnosis.legacyIncomplete) {
           diagnoses.push({ id: lead.id, name: lead.name, owner: lead.owner, ...diagnosis,
             needsConfirmation: pending || diagnosis.stale || diagnosis.legacyIncomplete });

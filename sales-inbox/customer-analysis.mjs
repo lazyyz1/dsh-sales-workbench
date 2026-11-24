@@ -56,6 +56,7 @@ const isString = value => typeof value === 'string';
 const isList = value => Array.isArray(value) && value.every(isString);
 const nonempty = value => isString(value) && Boolean(value.trim());
 const validConfidence = value => confidenceLevels.includes(value?.confidence);
+const quotesPrice = value => /(?:售价|报价|收费|价格|费用).{0,6}[\d一二两三四五六七八九十百]+\s*(?:元|万)/.test(value);
 
 export class CustomerAnalysisError extends Error {
   constructor(status, message, retryable = true) {
@@ -177,6 +178,7 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
     const { lead, signature, chats, sources } = snapshot;
     const at = new Date(now()).toISOString();
     const meta = { signature, model: answer.model || snapshot.requestedModel, at };
+    const adopt = autoAdopt();
     const changes = new Map();
     const grades = read(gradeFile);
     const grade = unifiedGradeRecord({ ...result.gradeSignals, nextAction: result.nextAction }, window.evidence,
@@ -189,6 +191,7 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
     else if (refusesPhone && /打电话|致电|通话|电话|语音/.test(grade.nextAction) && !grade.nextAction.includes('停止触达')) {
       grade.nextAction = '按客户允许的渠道用文字核对下一步。';
     }
+    if (quotesPrice(grade.nextAction)) grade.nextAction = '先核实适用方案和最新报价。';
     grades[lead.id] = grade;
     changes.set(gradeFile, grades);
 
@@ -227,7 +230,7 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
         const suggestion = { ...normalized, version, at, model: meta.model, unified: true,
           confidence: kind === 'communication' && !normalized.evidence.length ? 'low' : raw.confidence };
         const entry = stored[key];
-        stored[key] = { ...entry, suggestion, ...(autoAdopt() ?
+        stored[key] = { ...entry, suggestion, ...(adopt ?
           projectSystemBusinessFact({ kind, lead, date, entry, suggestion, at }) : {}) };
       }
       changes.set(file, stored);
@@ -237,11 +240,12 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
     const profile = normalizeProfile({ ...result.portrait, nextAction });
     profile.talkingPoints = profile.talkingPoints.filter(value => !refusesContact &&
       !(refusesPhone && /电话|致电|通话|语音/.test(value)) &&
-      !/(?:售价|报价|收费|价格|费用).{0,6}[\d一二两三四五六七八九十百]+\s*(?:元|万)/.test(value));
+      !quotesPrice(value));
     const evidence = window.evidence.filter(item => item.from !== '销售' && result.portrait.evidence.includes(item.ref))
       .map(item => item.evidenceId).slice(0, 4);
     const old = workspace();
-    const portrait = { ...profile, intent: { S: '高', A: '高', B: '中', C: '低' }[grade.grade],
+    const intent = grade.grade === 'C' && grade.reason === '待了解' ? '未知' : { S: '高', A: '高', B: '中', C: '低' }[grade.grade];
+    const portrait = { ...profile, intent,
       confidence: window.messages.length < 6 ? 'low' : profile.confidence };
     const analysis = { id: randomUUID(), kind: 'portrait', leadId: lead.id, owner: lead.owner?.id, chatKey: null,
       ...meta, unified: true, nextAction, portrait, summary: profile.summary, approach: nextAction,
@@ -290,16 +294,30 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
       if (prior?.signature === snapshot.signature && (!date || prior.analysisDays.includes(date))) return prior;
       const active = running.get(lead.id);
       if (active) {
-        const result = await active.promise;
-        if (active.signature === snapshot.signature && (!date || result.analysisDays.includes(date))) return result;
+        try {
+          const result = await active.promise;
+          if (active.signature === snapshot.signature && (!date || result.analysisDays.includes(date))) return result;
+        } catch (error) {
+          if (active.signature === snapshot.signature) throw error;
+        }
         continue;
       }
       snapshot.sources = communicationSourcesByDate(current, dateFor, () => snapshot.chats);
       const today = dateFor(now());
       for (const day of snapshot.sources.keys()) if (day > today) snapshot.sources.delete(day);
+      // An evidence-only day can disappear when its last manual record is revoked.
+      for (const file of Object.values(reviewFiles)) {
+        for (const [key, entry] of Object.entries(read(file))) {
+          const [day, id] = key.split('|');
+          const fact = entry.businessEvents?.at(-1);
+          if (id === lead.id && day <= today && fact?.by === 'system' && fact.confirmed && !snapshot.sources.has(day)) {
+            snapshot.sources.set(day, []);
+          }
+        }
+      }
       if (date && !snapshot.sources.has(date)) throw new CustomerAnalysisError(422, '当天没有可核对的聊天或人工跟进', false);
       const window = evidenceWindow(snapshot.sources, dateFor, date);
-      if (!window.messages.length) throw new CustomerAnalysisError(422, '没有可分析的客户聊天或人工跟进', false);
+      if (!window.dates.length) throw new CustomerAnalysisError(422, '没有可分析的客户聊天或人工跟进', false);
       const promise = Promise.resolve().then(() => run(snapshot, window, prior)).finally(() => running.delete(lead.id));
       running.set(lead.id, { signature: snapshot.signature, promise });
       return promise;

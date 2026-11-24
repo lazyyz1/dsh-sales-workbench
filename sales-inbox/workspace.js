@@ -72,7 +72,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     if (!id || !field || !scope) return;
     const key = 'dsh-sales-draft:' + scope + ':' + id;
     state.drafts.set(key, field.value);
-    try { localStorage.setItem(key, field.value); } catch { /* temporary session copy remains */ }
+    try { localStorage.setItem(key, field.value); } catch { return; }
   }
 
   function savedDraft(result) {

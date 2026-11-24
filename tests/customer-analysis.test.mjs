@@ -8,7 +8,7 @@ import { test } from 'node:test';
 import { appointmentInstructions, createAppointmentReviews } from '../sales-inbox/appointment-review.mjs';
 import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
 import { communicationInstructions, createCommunicationReviews } from '../sales-inbox/communication-review.mjs';
-import { createCustomerAnalysis, createCustomerAnalysisQueue } from '../sales-inbox/customer-analysis.mjs';
+import { analysisInstructions, createCustomerAnalysis, createCustomerAnalysisQueue } from '../sales-inbox/customer-analysis.mjs';
 import { allDossierFields, createCustomerDossiers } from '../sales-inbox/customer-dossier.mjs';
 import { dossierInstructions } from '../sales-inbox/customer-dossier-extraction.mjs';
 import { createDiagnosisReviews, diagnosisInstructions } from '../sales-inbox/diagnosis-review.mjs';
@@ -117,6 +117,18 @@ function fixture(t, options = {}) {
     advance(ms) { now += ms; }, update(fields) { current = { ...current, ...fields }; }, setModel(value) { requestedModel = value; },
     lead: () => current, folder };
 }
+
+test('the combined system prompt preserves all five original rule sections byte for byte', () => {
+  const originals = [gradeInstructions, communicationInstructions, appointmentInstructions, diagnosisInstructions, dossierInstructions];
+  assert.deepEqual(originals.map(idFor), [
+    '9ca4ebc82e61208a18843750856126fe44286c6925b9a48e1d5fd4fb7232af46',
+    '248851172b63de09fd9c54c1617ca4f1c5f787d9343e68f76b9180f134b9f3f2',
+    'cccdfa86ee2424f04e2fa23848c69176093f08ea1033d61aca9794b0c26fd0ee',
+    '1bb780cf2ddbd25f7c115e115ba5afab928be7c38e1b3cc7d3ec1da96d2a2eff',
+    '11069839c9fe2afb7a4cac5de753ef09250724e1f343834b62dc3309954990b6',
+  ]);
+  for (const original of originals) assert.ok(analysisInstructions.includes(original));
+});
 
 test('debounces three ingested batches and publishes every customer projection from one model call', async t => {
   const env = fixture(t);
@@ -239,6 +251,49 @@ test('a malformed segment rejects all writes and records failed calls and token 
   } finally { db.close(); }
   env.advance(86400000);
   assert.deepEqual(env.analysis.status(), { calls: 0, failures: 0, averageMs: 0 });
+});
+
+test('new evidence during a call invalidates the old response and waits before analyzing the changed input', async t => {
+  const waiting = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const env = fixture(t, { async adjust(_result, input) {
+    if (input.messages.length === messages.length) {
+      entered.resolve();
+      await waiting.promise;
+    }
+  } });
+  await env.ingest();
+  const first = env.analysis.analyze(lead);
+  const rejected = assert.rejects(first, { status: 409 });
+  await entered.promise;
+  await env.ingest([chat('later', '刚收到资料', '09:08')]);
+  const second = env.analysis.analyze(lead);
+  assert.equal(env.submissions.length, 1);
+  waiting.resolve();
+  await rejected;
+  assert.ok(await second);
+  assert.equal(env.submissions.length, 2);
+  assert.equal(env.analysis.latest(lead).signature, env.analysis.signature(lead));
+  assert.equal(env.analysis.status().failures, 1);
+});
+
+test('a prior-day proposal can support the appointment but cannot prove communication on another day', async t => {
+  const env = fixture(t, { adjust(result, input) {
+    const proposal = input.messages.find(row => row.text.includes('24日'));
+    const current = result.days.find(day => day.date === date);
+    current.appointment.timeRefs = [proposal.ref];
+    current.communication.evidence.push(proposal.ref);
+  } });
+  await env.ingest([{ ...messages[0], at: '2026-11-22T09:00:00+08:00', text: '约24日下午3点电话可以吗？' }, ...messages.slice(1)]);
+  await env.analysis.analyze(lead);
+  assert.equal(env.submissions.length, 1);
+  const input = env.submissions[0];
+  const proposal = input.messages.find(row => row.text.includes('24日'));
+  assert.ok(input.days.find(day => day.date === date).appointmentContextRefs.includes(proposal.ref));
+  const { reviews, appointments } = await (await env.dailyView()).json();
+  assert.ok(reviews[0].suggestion.evidence.every(item => businessDate(item.at) === date));
+  assert.equal(appointments[0].confirmation.scheduledAt, '2026-11-24T15:00');
+  assert.ok(appointments[0].confirmation.evidence.some(item => item.ref === proposal.ref));
 });
 
 test('reply review and on-demand case drafting consume the latest portrait without another unified call', async t => {
@@ -391,5 +446,24 @@ test('a system result that loses its supporting evidence becomes pending with an
   assert.equal(diagnoses[0].needsConfirmation, true);
   assert.deepEqual(diagnoses[0].factHistory.map(row => [row.by, row.revision, row.confirmed]),
     [['system', 1, true], ['system', 2, false]]);
+  assert.equal(env.submissions.length, 2);
+});
+
+test('revoking the only manual source reopens the review window to clear its former system result', async t => {
+  const env = fixture(t, { adjust(result, input) {
+    const [day] = result.days;
+    assert.equal(day.date, date);
+    day.communication.evidence = input.messages.map(row => row.ref);
+    day.communication.status = input.messages.length ? 'effective' : 'none';
+  } });
+  const event = { id: 'manual-proof', type: 'follow', actor: owner.name, text: '客户在电话中确认需要实施工作台', at: time('09:00') };
+  env.update({ events: [event] });
+  await env.analysis.analyze(env.lead());
+  assert.equal((await (await env.dailyView()).json()).rows[0].communicationConfirmed, 1);
+  env.update({ events: [{ ...event, revokedAt: time('09:05') }] });
+  await env.analysis.analyze(env.lead());
+  const { reviews, rows } = await (await env.dailyView()).json();
+  assert.equal(rows[0].communicationConfirmed, 0);
+  assert.equal(reviews[0].factHistory.at(-1).confirmed, false);
   assert.equal(env.submissions.length, 2);
 });
