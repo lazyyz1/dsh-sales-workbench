@@ -71,7 +71,8 @@ export function createWeComContactApi({ corpId, secret, callGapMs = 120 }, { fet
     if (!contact || contact.external_userid !== id) throw new Error('企微未返回客户详情');
     return { name: String(contact.name || '').trim() || '企微客户 ' + id.slice(-6), corpName: contact.corp_name || contact.corp_full_name,
       follows: follows.filter(item => typeof item?.userid === 'string' && item.userid)
-        .sort((a, b) => (Number(a.createtime) || Infinity) - (Number(b.createtime) || Infinity)) };
+        .sort((a, b) => (Number(a.createtime) || Infinity) - (Number(b.createtime) || Infinity) ||
+          a.userid.localeCompare(b.userid)) };
   }
 
   async function memberName(userid) {

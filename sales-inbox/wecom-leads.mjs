@@ -81,7 +81,10 @@ export function applyWeComLifecycle(lead, body, at, RequestError, resolveOwner) 
   if (kind === 'owner-changed') {
     const owner = resolveOwner ? resolveOwner(corpId, memberId, ownerName.trim()) :
       { id: weComOwnerId(corpId, memberId), name: ownerName.trim() };
-    if ((lead.wecomOwnerId ?? lead.owner?.id) === owner.id) return lead;
+    if ((lead.wecomOwnerId ?? lead.owner?.id) === owner.id) {
+      const wecom = { ...lead.wecom, memberId, ...matchingClues(body) };
+      return JSON.stringify(wecom) === JSON.stringify(lead.wecom) ? lead : { ...lead, wecom };
+    }
     next = { ...lead, owner, initialOwnerId: lead.initialOwnerId ?? lead.owner?.id,
       wecomOwnerId: owner.id, wecom: { ...lead.wecom, corpId, externalId, memberId,
         ...matchingClues({ matchingClues: body.matchingClues || {} }) } };

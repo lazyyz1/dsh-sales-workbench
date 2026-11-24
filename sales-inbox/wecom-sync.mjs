@@ -50,7 +50,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
 
   function load() {
     const state = existsSync(statePath) ? { ...emptyState(), ...readJson(statePath) } : emptyState();
-    for (const key of ['seen', 'missing', 'pending', 'memberWarnings']) {
+    for (const key of ['seen', 'missing', 'pending', 'memberWarnings', 'memberContacts']) {
       state[key] = Object.assign(Object.create(null), state[key]);
     }
     return state;
@@ -116,10 +116,9 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
         readable++;
         const previous = new Set(Object.hasOwn(state.memberContacts, member) ? state.memberContacts[member] : []);
         const current = [...new Set((result.external_userid || []).filter(id => typeof id === 'string' && id))];
-        const compared = Object.hasOwn(state.memberContacts, member);
         state.memberContacts[member] = current;
         for (const id of current) {
-          if (compared && !previous.has(id)) additions.add(id);
+          if (!previous.has(id)) additions.add(id);
           if (!present.has(id)) present.set(id, new Set());
           present.get(id).add(member);
         }
@@ -179,6 +178,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
     for (const row of rows) {
       if (row.corpId !== corpId || typeof row.externalId !== 'string') continue;
       const seen = state.seen[row.externalId] ??= { at: new Date(now()).toISOString() };
+      delete state.pending[row.externalId];
       if (row.ownerId?.startsWith('P-')) seen.ownerPersonId = row.ownerId;
       delete seen.baseline;
       seen.matchingClues = row.matchingClues === true || Object.hasOwn(row, 'createtime');
@@ -210,18 +210,26 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
         log(`已建立基线（${present.size} 位存量客户，未导入）。`);
         return { scanned: present.size, added: 0, baseline: true };
       }
+      for (const id of additions) {
+        if (!Object.hasOwn(state.seen, id)) state.pending[id] ??= { at: new Date(now()).toISOString() };
+      }
+      if (complete) {
+        for (const id of Object.keys(state.pending)) if (!present.has(id)) delete state.pending[id];
+      }
+      // Persist the difference as work before spending this scan's detail budget.
+      save(state);
       let added = 0;
       let processed = 0;
       const observed = [...present];
       const first = (observed.findIndex(([id]) => id === state.scanCursor) + 1) % (observed.length || 1);
       const rotated = [...observed.slice(first), ...observed.slice(0, first)];
-      const fresh = ([id]) => !Object.hasOwn(state.seen, id);
+      const fresh = ([id]) => Object.hasOwn(state.pending, id) && !Object.hasOwn(state.seen, id);
       for (const [id, owners] of [...rotated.filter(fresh), ...rotated.filter(row => !fresh(row))]) {
         if (processed >= maxPerTick) break;
         state.scanCursor = id;
         const seen = Object.hasOwn(state.seen, id) && state.seen[id];
         try {
-          if (!seen) {
+          if (!seen && fresh([id])) {
             processed++;
             state.seen[id] = await importContact(state, id, false, false);
             delete state.pending[id];
@@ -229,7 +237,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
             added++;
             continue;
           }
-          if (seen.baseline) continue;
+          if (!seen || seen.baseline) continue;
           if (state.missing[id]?.removed || seen.operation?.signature === JSON.stringify(['removed', undefined])) {
             processed++;
             await lifecycle(state, id, 'restored');
@@ -238,7 +246,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
             continue;
           }
           delete state.missing[id];
-          if (!seen.owner || (seen.matchingClues && owners.has(seen.owner) && !additions.has(id)) || processed >= maxPerTick) continue;
+          if (seen.matchingClues && seen.owner && owners.has(seen.owner)) continue;
           processed++;
           const contact = await detail(id);
           const current = contact.follows.find(item => item.userid === seen.owner);

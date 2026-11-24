@@ -7,7 +7,7 @@ import { join } from 'node:path';
 import { createWeComSync, runWeComSync } from '../sales-inbox/wecom-sync.mjs';
 import { applyWeComLifecycle, prepareWeComImport } from '../sales-inbox/wecom-leads.mjs';
 import { noContactPermission } from '../sales-inbox/status.mjs';
-import { createWeComNotifications } from '../sales-inbox/wecom-notify.mjs';
+import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
 import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { customerLifecycle } from '../sales-inbox/customer-lifecycle.mjs';
 
@@ -42,7 +42,7 @@ function fixture(t) {
       const url = new URL(target);
       const { pathname: path, searchParams: query } = url;
       const user = query.get('userid');
-      calls.push([path, user]);
+      calls.push([path, user ?? query.get('external_userid')]);
       if (path === '/sales/api/lead') {
         assert.equal(url.port, '9');
         assert.equal(opts.headers['x-sales-pilot'], createHash('sha256').update('sales-wecom-import:' + secret).digest('hex'));
@@ -143,9 +143,9 @@ test('owner change produces one handoff and notification, preserves chats and im
   assert.equal(local.summary(lead).count, 1);
   assert.throws(() => prepareWeComImport(env.posts[0], day, lead, RequestError), { status: 409 });
   const sent = [];
-  const notices = () => createWeComNotifications({ folder: env.folder, readConfig: () => ({
-    corpId, secret, notify: { enabled: true, agentId: 100001 },
-  }), loadLeads: () => [lead], localWeCom: local, peopleFor: () => [lead.owner], now: () => Date.parse(day),
+  const notices = () => createNotifications({ folder: env.folder, readConfig: () => ({
+    corpId, secret, notify: { enabled: true, channel: 'wecom', agentId: 100001 },
+  }), loadLeads: () => [lead], peopleFor: () => [lead.owner], now: () => Date.parse(day),
   fetchImpl(url, opts) {
     if (url.pathname.endsWith('/gettoken')) return Response.json({ errcode: 0, access_token: 'fake' });
     sent.push(JSON.parse(opts.body));
@@ -253,4 +253,22 @@ test('imports matching clues and enriches old single-owner customers inside the 
   }
   assert.ok(env.sleeps.includes(3));
   assert.equal(env.calls.filter(([path]) => path.endsWith('/externalcontact/get')).length, 3);
+});
+
+test('retains unprocessed list differences across scans and does not refetch stable contacts with multiple followers', async t => {
+  const env = fixture(t);
+  await env.create().tick();
+  env.details.set('new-one', [follow('a'), follow('b', 2345)]);
+  env.details.set('new-two', [follow('a')]);
+  env.lists.set('a', ['new-one', 'new-two']);
+  env.lists.set('b', ['new-one']);
+  await env.create().tick();
+  assert.deepEqual(env.posts.map(row => row.externalId), ['new-one']);
+  assert.ok(env.state().pending['new-two']);
+  await env.create().tick();
+  await env.create().tick();
+  assert.deepEqual(env.posts.map(row => row.externalId), ['new-one', 'new-two']);
+  assert.deepEqual(env.calls.filter(([path]) => path.endsWith('/externalcontact/get')).map(([, value]) => value),
+    ['new-one', 'new-two']);
+  assert.deepEqual(env.state().pending, {});
 });
