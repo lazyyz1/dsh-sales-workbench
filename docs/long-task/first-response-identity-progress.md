@@ -8,7 +8,7 @@
 | 企微拉取与生命周期 | 新增测试通过 | 存量预览只读、正式导入断点恢复、两轮缺失、恢复、转交、成员错误去重及换日汇总均有自动化覆盖。 |
 | 客户身份和认领 | 新增测试通过 | 销售和老板的数据范围、确切 ID 匹配、旧会话绑定、全部认领动作、批次补传及网关和员工版路径均有自动化覆盖。 |
 | 数据迁移 | 新增测试通过 | 三类迁移结果、备份失败中止、SQLite WAL 快照、所有业务存储迁移和二次应用逐字节一致均有自动化覆盖。 |
-| 43 项原有回归 | 40 通过，3 失败 | 原测试文件逐字保持。三项旧断言依赖无匹配会话自动建卡。新流程要求先进入待认领，需要调整这些旧断言的预期才能完成原用例的回归验收。 |
+| 43 项原有回归 | 全部通过 | 经授权调整三项入库测试的自动建卡预期。三项均验证待认领、显式建卡和重复同步防重，保留原有其他断言。 |
 
 ## 数据去向
 
@@ -38,15 +38,15 @@
 
 ```text
 ℹ tests 71
-ℹ pass 68
-ℹ fail 3
+ℹ pass 71
+ℹ fail 0
 ```
 
-| 原测试 | 首个失败断言 | 新流程结果 |
-| --- | --- | --- |
-| first read, explicit source consent, stable customer and message import, and shared evidence | `tests/local-wecom-onboarding.test.mjs:87`，期望已建 1 张客户卡 | 暂存会话，已建卡为 0 |
-| the local account picker reads only the selected account and rejects mixed collection results | `tests/local-wecom-onboarding.test.mjs:220`，期望已建 2 张客户卡 | 暂存会话，已建卡为 0 |
-| unclassified 0.0.18 conversations require one employee review before importing | `tests/local-wecom-onboarding.test.mjs:309`，期望新建 1 张客户卡 | 确定为外部会话后进入待认领，新建为 0 |
+| 用例 | 验收结果 |
+| --- | --- |
+| first read, explicit source consent, stable customer and message import, and shared evidence | 批次响应丢失后，服务端已有 1 条待认领、0 个客户。显式建卡后恢复到 1 个客户，续传和后续同步保留消息防重及证据共享断言。 |
+| the local account picker reads only the selected account and rejects mixed collection results | 选中账号后产生 2 条待认领、0 个客户。认领后恢复到 2 个客户，切换账号后继续验证来源隔离和重复同步防重。 |
+| unclassified 0.0.18 conversations require one employee review before importing | 员工确认外部会话后回执为 `pendingClaim: 1`、`newCustomers: 0`。认领后恢复到 1 个客户，重复同步客户数保持为 1。 |
 
 ## 上线前核对
 

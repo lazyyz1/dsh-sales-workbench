@@ -20,6 +20,20 @@ const actor = { tenant: 'tenant-fixture', employee: 'employee-one', owner: 'empl
 const request = body => new Request('http://127.0.0.1/sales/team-api/local-wecom-onboarding', body
   ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
 
+async function customerClaims(store, body) {
+  const req = new Request('http://127.0.0.1/sales/team-api/customer-claims', body
+    ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {});
+  const response = await store.claims(req, actor, () => store.importedLeads());
+  assert.equal(response.status, 200);
+  return response.json();
+}
+
+async function createClaimCustomer(store, claim) {
+  const receipt = await customerClaims(store, { action: 'create', id: claim.id, reason: '已核对，模拟企微接口无此客户' });
+  assert.equal(receipt.ok, true);
+  assert.ok(store.importedLeads().some(lead => lead.id === receipt.customerId));
+}
+
 function fixture(archiveHome) {
   mkdirSync(join(archiveHome, 'serverData'), { recursive: true });
   const db = new DatabaseSync(join(archiveHome, 'serverData', 'archive.db'));
@@ -52,10 +66,11 @@ test('first read, explicit source consent, stable customer and message import, a
   const folder = mkdtempSync(join(tmpdir(), 'sales-onboarding-'));
   const archiveHome = join(folder, 'client');
   const db = fixture(archiveHome);
-  const store = createLocalWeComChats(folder);
+  const store = createLocalWeComChats(folder, { corpId: () => 'wwFixture' });
   const owned = owner => store.importedLeads().filter(lead => lead.owner.id === owner);
   let collection = 0;
   let loseReply = true;
+  let lostReceipt;
   let teamWrites = 0;
   const create = () => createDesktopOnboarding({
     archiveHome, checkClient: () => {}, discoverAccounts: () => [{ id: 'active-account', directory: archiveHome }],
@@ -68,7 +83,11 @@ test('first read, explicit source consent, stable customer and message import, a
     const answer = await store.onboard(request(body), actor, owned);
     const receipt = await answer.json();
     if (!answer.ok) throw Object.assign(new Error(receipt.error), { status: answer.status });
-    if (body?.action === 'batch' && loseReply) { loseReply = false; throw new Error('fixture lost response after commit'); }
+    if (body?.action === 'batch' && loseReply) {
+      loseReply = false;
+      lostReceipt = receipt;
+      throw new Error('fixture lost response after commit');
+    }
     return receipt;
   }
   const click = (command, params = {}) => bridge({ account: { person: { id: actor.employee }, leads: owned(actor.owner) },
@@ -84,14 +103,27 @@ test('first read, explicit source consent, stable customer and message import, a
   const partial = await click('confirm', { source });
   assert.equal(partial.receipt.failures.length, 1);
   assert.equal(partial.resumable, true);
+  assert.equal(lostReceipt.pendingClaim, 1);
+  assert.equal(lostReceipt.newCustomers, 0);
+  assert.equal(lostReceipt.customerId, undefined);
+  assert.equal(owned(actor.owner).length, 0);
+  const { claims: partialClaims } = await customerClaims(store);
+  assert.deepEqual(partialClaims.map(claim => claim.id), [lostReceipt.claimId]);
+  await createClaimCustomer(store, partialClaims[0]);
   assert.equal(owned(actor.owner).length, 1);
   bridge = create();
   const first = await click('resume');
-  assert.equal(first.receipt.newCustomers, 2);
+  assert.equal(first.receipt.newCustomers, 0);
+  assert.equal(first.receipt.pendingClaim, 1);
   assert.equal(first.receipt.newMessages, 4);
   assert.equal(first.resumable, false);
   assert.equal(first.sources[0].unknown.length, 1);
+  const { claims: resumedClaims } = await customerClaims(store);
+  assert.equal(resumedClaims.length, 1);
+  assert.equal(owned(actor.owner).length, 1);
+  await createClaimCustomer(store, resumedClaims[0]);
   const leads = owned(actor.owner);
+  assert.equal(leads.length, 2);
   const lead = leads.find(item => store.summary(item).count === 3);
   assert.ok(lead);
   assert.equal(lead.enteredAt, null);
@@ -114,6 +146,8 @@ test('first read, explicit source consent, stable customer and message import, a
   db.prepare('UPDATE messages SET body_text = ? WHERE stable_message_id = ?').run('调整后的消息', 'thread1-in');
   const second = await click('sync');
   assert.equal(second.receipt.newCustomers, 0);
+  assert.equal(second.receipt.pendingClaim, 0);
+  assert.equal(owned(actor.owner).length, 2);
   assert.equal(second.receipt.updatedCustomers, 1);
   assert.equal(second.receipt.existingMessages, 4);
   assert.equal(second.receipt.revisedMessages, 1);
@@ -124,7 +158,12 @@ test('first read, explicit source consent, stable customer and message import, a
   const blocked = await store.onboard(request({ action: 'confirm', source }), { ...actor, employee: 'other', owner: 'other' }, owned);
   assert.equal(blocked.status, 409);
   const recognized = await click('recognize', { conversations: [second.sources[0].unknown[0].conversation] });
-  assert.equal(recognized.receipt.newCustomers, 1);
+  assert.equal(recognized.receipt.newCustomers, 0);
+  assert.equal(recognized.receipt.pendingClaim, 1);
+  assert.equal(owned(actor.owner).length, 2);
+  const { claims: recognizedClaims } = await customerClaims(store);
+  assert.equal(recognizedClaims.length, 1);
+  await createClaimCustomer(store, recognizedClaims[0]);
   assert.equal(owned(actor.owner).length, 3);
   db.close();
 });
@@ -148,7 +187,7 @@ test('the local account picker reads only the selected account and rejects mixed
   db.prepare('UPDATE messages SET source_instance_id = ? WHERE source_instance_id = ?').run(first.id, 'active-account');
   db.prepare('UPDATE messages SET source_instance_id = ? WHERE source_instance_id = ?').run(second.id, 'old-account');
   db.prepare('UPDATE collection_batches SET source_instance_id = ? WHERE batch_id = ?').run(second.id, 'old-batch');
-  const store = createLocalWeComChats(folder);
+  const store = createLocalWeComChats(folder, { corpId: () => 'wwFixture' });
   const owned = owner => store.importedLeads().filter(lead => lead.owner.id === owner);
   const collected = [];
   const writes = [];
@@ -216,7 +255,13 @@ test('the local account picker reads only the selected account and rejects mixed
   assert.deepEqual(writes, []);
   const a = (await click('read-account', { accountId: first.id })).sources[0];
   assert.deepEqual(writes, []);
-  await click('confirm', { source: a.key });
+  const aImport = await click('confirm', { source: a.key });
+  assert.equal(aImport.receipt.pendingClaim, 2);
+  assert.equal(aImport.receipt.newCustomers, 0);
+  assert.equal(owned(actor.owner).length, 0);
+  const { claims: aClaims } = await customerClaims(store);
+  assert.equal(aClaims.length, 2);
+  for (const claim of aClaims) await createClaimCustomer(store, claim);
   assert.equal(owned(actor.owner).length, 2);
   assert.ok(writes.every(item => item.source === a.key));
 
@@ -225,9 +270,17 @@ test('the local account picker reads only the selected account and rejects mixed
   assert.equal(b.organization, '另一家公司');
   await assert.rejects(click('confirm', { source: a.key }), { status: 409 });
   assert.notEqual(a.key, b.key);
-  await click('confirm', { source: b.key });
+  const bImport = await click('confirm', { source: b.key });
+  assert.equal(bImport.receipt.pendingClaim, 1);
+  assert.equal(bImport.receipt.newCustomers, 0);
+  assert.equal(owned(actor.owner).length, 2);
+  const { claims: bClaims } = await customerClaims(store);
+  assert.equal(bClaims.length, 1);
+  await createClaimCustomer(store, bClaims[0]);
   assert.equal(owned(actor.owner).length, 3);
-  await click('sync');
+  const repeated = await click('sync');
+  assert.equal(repeated.receipt.pendingClaim, 0);
+  assert.equal(repeated.receipt.newCustomers, 0);
   assert.deepEqual(collected, [first.id, second.id, first.id, second.id, first.id, second.id, second.id]);
   assert.equal(owned(actor.owner).length, 3);
   const bMessages = writes.filter(item => item.source === b.key && item.action === 'batch').flatMap(item => item.messages);
@@ -283,7 +336,7 @@ test('unclassified 0.0.18 conversations require one employee review before impor
     WHERE participant_id IN ('external-a', 'external-b');
     UPDATE participants SET metadata_json = '{"organization":"单聊对方"}'
     WHERE participant_id = 'external-a';`);
-  const store = createLocalWeComChats(folder);
+  const store = createLocalWeComChats(folder, { corpId: () => 'wwFixture' });
   const owned = owner => store.importedLeads().filter(lead => lead.owner.id === owner);
   let sequence = 0;
   const bridge = createDesktopOnboarding({ archiveHome, checkClient() {},
@@ -304,11 +357,20 @@ test('unclassified 0.0.18 conversations require one employee review before impor
   assert.equal(state.phase, 'review-needed');
   assert.equal(state.imported, false);
   assert.equal(store.importedLeads().length, 0);
+  assert.deepEqual((await customerClaims(store)).claims, []);
   const completed = await click('recognize', { conversations: [state.sources[0].unknown[0].conversation] });
   assert.equal(completed.imported, true);
-  assert.equal(completed.receipt.newCustomers, 1);
+  // 员工确认会话为外部后，同步只暂存待认领记录，客户由显式认领创建。
+  assert.equal(completed.receipt.newCustomers, 0);
+  assert.equal(completed.receipt.pendingClaim, 1);
+  assert.equal(store.importedLeads().length, 0);
+  const { claims } = await customerClaims(store);
+  assert.equal(claims.length, 1);
+  await createClaimCustomer(store, claims[0]);
+  assert.equal(store.importedLeads().length, 1);
   const repeated = await click('sync');
   assert.equal(repeated.receipt.newCustomers, 0);
+  assert.equal(repeated.receipt.pendingClaim, 0);
   assert.equal(store.importedLeads().length, 1);
   db.close();
 });
