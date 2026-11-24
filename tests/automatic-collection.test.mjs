@@ -302,12 +302,14 @@ test('stores authenticated per-employee status and exposes scoped freshness only
 
 test('keeps verified staff on the freshness roster after logout and excludes other tenants and the boss', async t => {
   const { folder } = syntheticArchive(t);
-  const accounts = createSalesAccounts({ file: join(folder, 'accounts.json'), ownerFile: join(folder, 'boss.json'), people: () => [] });
+  const accounts = createSalesAccounts({ file: join(folder, 'accounts.json') });
   const appId = 'fixture-app';
   const create = async (openId, tenantKey) => {
     const result = accounts.loginCompanyFeishu({ appId, openId, tenantKey, name: openId }, { tenantKey }, false);
     const { person } = await result.json();
-    return { person, session: accounts.teamSession(result.headers.get('set-cookie'), appId, tenantKey) };
+    const session = accounts.teamSession(result.headers.get('set-cookie'), appId, tenantKey);
+    accounts.linkWeCom(session, { corpId, userId: openId, name: openId });
+    return { person, session };
   };
   const { person: sales, session } = await create('sales', actor.tenant);
   const { person: boss } = await create('boss', actor.tenant);

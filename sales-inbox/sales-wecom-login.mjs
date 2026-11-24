@@ -1,4 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
+import { RequestError } from './core/request-error.mjs';
 
 const stateLife = 5 * 60 * 1000;
 const memberIdPattern = /^[A-Za-z0-9_.@-]{1,128}$/;
@@ -60,9 +61,9 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     const flow = Array.from(flows.values()).find(item => item.sessionKey === session.key);
     const profile = flow?.profile;
     return {
-      enabled: cfg.enabled, required: cfg.required, hasFeishu: session.method === 'feishu',
+      enabled: cfg.enabled, required: true, hasFeishu: session.method === 'feishu',
       feishuName: session.person.name,
-      linked: Boolean(linked?.corpId && linked.corpId === cfg.corpId),
+      linked: Boolean(linked?.userId && (!cfg.corpId || linked.corpId === cfg.corpId)),
       wecomName: linked?.corpId === cfg.corpId ? linked?.name : undefined,
       verifiedName: profile?.name, expiresAt: flow?.expiresAt, error: flow?.error,
     };
@@ -79,8 +80,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
       if (follow.errcode !== 0 || !Array.isArray(follow.follow_user)) {
         return reply({ error: '暂时读不到企微客户联系的授权成员。' }, 502);
       }
-      const person = accounts.salesPerson(session, status(session).linked);
-      const memberId = follow.follow_user.find(id => typeof id === 'string' && weComOwnerId(cfg.corpId, id) === person.id);
+      const memberId = follow.follow_user.includes(session.account.wecom?.userId) ? session.account.wecom.userId : '';
       if (!memberId) return reply({ connected: true, memberReady: false });
       const list = await api('externalcontact/list', { access_token: token, userid: memberId });
       if (list.errcode !== 0 || !Array.isArray(list.external_userid)) {
@@ -90,6 +90,15 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     } catch {
       return reply({ error: '暂时连不上公司企微客户接口，请稍后再试。' }, 502);
     }
+  }
+
+  async function verifyMember(userId, cfg = getConfig()) {
+    if (!cfg.corpId || !cfg.secret || !memberIdPattern.test(userId || '')) throw new RequestError(400, '企微成员标识或公司配置有误');
+    const profile = await api('user/get', { access_token: await accessToken(cfg), userid: userId });
+    if (profile.errcode !== 0 || profile.userid !== userId || (profile.status != null && profile.status !== 1)) {
+      throw new RequestError(409, '这位成员暂未开通应用访问权限，请核对企微应用可见范围。');
+    }
+    return { corpId: cfg.corpId, userId, name: String(profile.name || '企业微信成员').trim().slice(0, 100) || '企业微信成员' };
   }
 
   function begin(session) {
@@ -129,19 +138,12 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
         flow.error = '请在企业微信里切换到本公司成员身份，再重新扫码。';
         return false;
       }
-      const profile = await api('user/get', { access_token: token, userid: identity.userid });
-      if (profile.errcode !== 0 || profile.userid !== identity.userid || (profile.status != null && profile.status !== 1)) {
-        flow.error = '这位成员暂未开通应用访问权限，请核对企微应用可见范围。';
-        return false;
-      }
+      const profile = await verifyMember(identity.userid, cfg);
       if (flow.expiresAt <= now() || flows.get(states[0]) !== flow) return false;
-      flow.profile = {
-        corpId: cfg.corpId, ownerId: weComOwnerId(cfg.corpId, identity.userid), userId: identity.userid,
-        name: String(profile.name || '企业微信成员').trim().slice(0, 100) || '企业微信成员',
-      };
+      flow.profile = profile;
       return true;
-    } catch {
-      flow.error = '企业微信身份暂未验证成功，请重新扫码。';
+    } catch (error) {
+      flow.error = error instanceof RequestError ? error.message : '企业微信身份暂未验证成功，请重新扫码。';
       return false;
     }
   }
@@ -155,13 +157,10 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
         flow.agentId !== cfg.agentId || flow.redirectUrl !== cfg.redirectUrl) {
       return reply({ error: '请先完成本次企业微信扫码' }, 409);
     }
-    if (!accounts.linkWeCom(session, flow.profile)) {
-      flows.delete(id);
-      return reply({ error: '这个企微身份已关联其他账号，或与当前客资负责人不同。请核对两个账号。' }, 409);
-    }
     flows.delete(id);
+    accounts.linkWeCom(session, flow.profile);
     return reply({ ok: true });
   }
 
-  return { status, checkConnection, begin, complete, confirm };
+  return { status, checkConnection, begin, complete, confirm, verifyMember };
 }

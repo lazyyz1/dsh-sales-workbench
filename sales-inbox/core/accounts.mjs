@@ -1,16 +1,13 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { createSalesAccounts } from '../sales-accounts.mjs';
-import { isMasterCustomer } from '../customer-master.mjs';
 import { createWeComLogin, readWeComLoginConfig } from '../sales-wecom-login.mjs';
 import { readSalesGateway } from '../sales-team-gateway.mjs';
 
-export function createAccountServices({ folder, storage, load, readSyncConfig, fetchImpl = fetch, now = Date.now }) {
+export function createAccountServices({ folder, storage, readSyncConfig, fetchImpl = fetch, now = Date.now }) {
   const accounts = createSalesAccounts({
     file: join(folder, 'sales-accounts.json'),
-    ownerFile: join(folder, 'sales-team-owner.json'),
-    people: () => [...new Map(load().filter(isMasterCustomer).filter(lead => lead.owner?.id)
-      .map(lead => [lead.owner.id, { id: lead.owner.id, name: lead.owner.name }])).values()],
+    storage, now,
   });
   function wecomLoginConfig() {
     const settings = storage.readFile('sales-wecom-login.json', null);
@@ -53,7 +50,8 @@ export function createAccountsRoute({ accounts, gatewayConfig, feishuLogin, weco
           const publicOrigin = gatewayConfig()?.origin;
           const teamAppId = await feishuLogin.teamAppId();
           const { enabled, required, redirectUrl, agentId } = wecomLoginConfig();
-          return Response.json({ people: accounts.list(teamAppId), teamFeishuReady: Boolean(teamAppId && companyIdentity()),
+          return Response.json({ people: accounts.list(), teamFeishuReady: Boolean(teamAppId && companyIdentity()),
+            upgradeMessage: storage.peopleUnavailable ? storage.unavailable().message : undefined,
             wecomSetup: { enabled, required, redirectUrl, agentId: agentId || 1000003 },
             loginUrl: publicOrigin ? new URL('/sales/team', publicOrigin).href : '/sales/team',
           }, { headers });

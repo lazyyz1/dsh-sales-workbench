@@ -473,21 +473,18 @@ test('Feishu OAuth rejects wrong and expired state and issues the same account s
     assert.equal(login.status, 200);
     assert.equal(login.headers['set-cookie'].length, 2);
     const person = JSON.parse(login.text).person;
-    assert.match(person.id, /^feishu-/);
+    assert.match(person.id, /^P-/);
     assert.equal((await post('feishu-poll', flow.cookie)).status, 410);
     const cookie = sessionCookie(login.headers['set-cookie'].find(item => item.startsWith('sales_workbench=')));
     const customers = await request(plugin.origin, '/sales/team-api/customers', { headers: { cookie } });
-    assert.equal(customers.status, 200);
-    assert.deepEqual(JSON.parse(customers.text).person, {
-      ...person, role: 'sales', feishuBound: true, capabilities: { viewTeam: false, uploadDaily: true },
-    });
-    assert.equal(JSON.parse(customers.text).transcriptionAvailable, false);
+    assert.equal(customers.status, 409);
+    assert.equal(JSON.parse(customers.text).error, '请先绑定企业微信');
     const wecom = await request(gateway.origin, '/sales/team-api/wecom-status', { headers: { cookie } });
     assert.equal(wecom.status, 200);
     assert.equal(JSON.parse(wecom.text).linked, false);
     assert.equal(fakeCalls.length, 2);
 
-    const accounts = createSalesAccounts({ file: join(folder, 'sales-accounts.json'), people: () => [] });
+    const accounts = createSalesAccounts({ file: join(folder, 'sales-accounts.json'), now: clock.now });
     const qr = createSalesFeishuLogin({ accounts, companyIdentity: () => company, getApp: async () => app,
       renderQr: async () => 'fixture', now: clock.now, async fetchImpl(url) {
         if (url.endsWith('/device_authorization')) return Response.json({ device_code: 'fixture',
@@ -509,6 +506,15 @@ test('Feishu OAuth rejects wrong and expired state and issues the same account s
       method: 'feishu', identity: { appId: app.id, tenantKey: company.tenantKey, openId: profile.open_id },
     }));
     assert.deepEqual(sessions.map(item => Object.keys(item).sort()), Array(2).fill(['identity', 'key', 'method', 'until']));
+    accounts.linkWeCom(accounts.teamSession(cookie, app.id, company.tenantKey), {
+      corpId: 'wwFixture', userId: 'fixture-user', name: profile.name,
+    });
+    const bound = await request(plugin.origin, '/sales/team-api/customers', { headers: { cookie } });
+    assert.equal(bound.status, 200);
+    assert.deepEqual(JSON.parse(bound.text).person, {
+      ...person, role: 'sales', feishuBound: true, capabilities: { viewTeam: false, uploadDaily: true },
+    });
+    assert.equal(JSON.parse(bound.text).transcriptionAvailable, false);
 
     profile.tenant_key = 'another-company';
     const wrong = await begin();

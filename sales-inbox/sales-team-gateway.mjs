@@ -26,6 +26,7 @@ const salesPaths = new Map([
   ['/sales/team-api/customer-claims', ['GET', 'POST']],
   ['/sales/team-api/notification-status', ['GET']],
   ['/sales/team-api/collection-status', ['POST']],
+  ['/sales/team-api/people', ['GET', 'POST']],
 ]);
 const responseHeaders = {
   'cache-control': 'no-store',

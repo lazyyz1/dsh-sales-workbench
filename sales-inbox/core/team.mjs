@@ -23,7 +23,7 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
       }
       return reply(200, readFileSync(join(HERE, asset[0]), 'utf8'), asset[1]);
     }
-    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|logout|customers|daily|chat|local-wecom|local-wecom-onboarding|customer-claims|notification-status|collection-status)$/.test(url.pathname)) {
+    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|logout|customers|daily|chat|local-wecom|local-wecom-onboarding|customer-claims|notification-status|collection-status|people)$/.test(url.pathname)) {
       throw new RequestError(404, '找不到此操作');
     }
     if (!['GET', 'POST'].includes(request.method)) throw new RequestError(405, '操作方式不支持');
@@ -47,7 +47,7 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
     const access = await salesTeam(new Request(base + '/sales/team-api/customers', { headers }));
     const account = await access.json();
     if (!access.ok || account.person?.role !== 'sales') {
-      return reply(access.ok ? 403 : access.status, { error: '请使用销售账号登录公司飞书' });
+      return reply(access.ok ? 403 : access.status, access.ok ? { error: '请使用销售账号登录公司飞书' } : account);
     }
     const args = request.method === 'POST' ? await readBody(request, 64000) : {};
     const callTeam = async payload => {

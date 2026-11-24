@@ -1,68 +1,38 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { businessFile } from './store/index.mjs';
-import { createReviewData } from './communication-review.mjs';
+import { dirname } from 'node:path';
+import { workbenchFor } from './store/index.mjs';
+import { createPeople } from './people.mjs';
+import { RequestError } from './core/request-error.mjs';
 
 const cookieName = 'sales_workbench';
 const sessionSeconds = 8 * 60 * 60;
 const hash = value => createHash('sha256').update(value).digest('hex');
-const random = () => randomBytes(24).toString('base64url');
 const noCache = { 'cache-control': 'no-store' };
-const appIdentity = (row, appId) => row?.feishuByApp?.[appId] ?? (row?.feishu?.appId === appId ? row.feishu : null);
+const publicPerson = ({ id, name }) => ({ id, name });
 
-export function createSalesAccounts({ file, ownerFile, people }) {
-  const { load, store, update, transaction } = createReviewData(file);
-  const ownerData = ownerFile && businessFile(ownerFile);
-
-  function members(records = load()) {
-    const current = new Map(people().map(person => [person.id, person]));
-    for (const [id, row] of Object.entries(records)) {
-      if (id.startsWith('feishu-') && row.member?.name && !current.has(id)) {
-        current.set(id, { id, name: row.member.name });
-      }
-    }
-    return [...current.values()];
-  }
-
-  function list(appId) {
-    const records = load();
-    const owner = teamOwner();
-    return members(records).map(person => {
-      const row = records[person.id];
-      const identity = appId ? appIdentity(row, appId) : row?.feishu;
-      return { ...person, feishuBound: Boolean(identity), feishuName: identity?.name,
-        role: identity && owner && owner.appId === appId && owner.openId === identity.openId ? 'owner' : 'sales' };
-    });
-  }
-
-  function teamOwner() {
-    return ownerData?.get('value') ?? null;
-  }
+export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)), now = Date.now }) {
+  const directory = storage.readOnly ? null : createPeople(storage, now);
+  const records = storage.doc('sales-accounts');
+  const members = () => directory?.list() ?? [];
+  const list = () => {
+    const counts = Map.groupBy(storage.listCustomers(), row => row.owner_id);
+    return members().map(row => ({ ...publicPerson(row), role: row.role, status: row.status,
+      feishuBound: Boolean(row.feishu_open_id), wecomBound: Boolean(row.wecom_user_id),
+      customerCount: counts.get(row.id)?.length ?? 0 }));
+  };
+  const transaction = storage.transaction;
 
   function setTeamOwner(id, appId, tenantKey) {
-    if (!ownerFile || !appId || !tenantKey || typeof id !== 'string') return false;
+    if (!directory || !appId || !tenantKey || !id) return false;
     return transaction(() => {
-      const records = load();
-      const selected = members(records).find(person => person.id === id);
-      const identity = selected && appIdentity(records[id], appId);
-      if (id && !identity?.openId) return false;
-      const value = identity ? { appId, tenantKey, openId: identity.openId } : null;
-      ownerData.set('value', value);
+      if (members().some(person => person.role === 'admin')) return false;
+      const person = directory.get(id);
+      if (!person?.wecom_user_id || person.status !== 'active' ||
+          !storage.read(db => db.prepare('SELECT 1 FROM people_feishu WHERE person_id = ? AND app_id = ? AND tenant = ?')
+            .get(id, appId, tenantKey))) return false;
+      directory.manage(id, id, 'role', 'admin');
       return true;
     });
-  }
-
-  function resolve(rawCookie) {
-    const token = (rawCookie || '').split(';').map(value => value.trim())
-      .find(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
-    if (!/^[A-Za-z0-9_-]{32}$/.test(token || '')) return null;
-    const value = hash(token);
-    const records = load();
-    const now = Date.now();
-    const person = members(records).find(item => records[item.id]?.sessions?.some(session => session.key === value && session.until > now));
-    if (!person) return null;
-    const account = records[person.id];
-    const session = account.sessions.find(item => item.key === value && item.until > now);
-    return { person, key: value, account, method: session.method, identity: session.identity };
   }
 
   function cookie(token, maxAge, secure) {
@@ -70,127 +40,102 @@ export function createSalesAccounts({ file, ownerFile, people }) {
   }
 
   function teamSession(rawCookie, appId, tenantKey) {
-    const session = resolve(rawCookie);
-    const identity = session?.identity;
-    if (!appId || !tenantKey || session?.method !== 'feishu' ||
-        identity?.appId !== appId || identity?.tenantKey !== tenantKey ||
-        appIdentity(session.account, appId)?.openId !== identity.openId) return null;
-    const owner = teamOwner();
-    const role = owner?.appId === appId && owner.tenantKey === tenantKey &&
-      owner.openId === identity.openId ? 'owner' : 'sales';
-    return { ...session, role };
-  }
-
-  function openSession(person, secure, identity) {
-    const token = random();
-    const now = Date.now();
-    update(person.id, row => {
-      const sessions = (row?.sessions || []).filter(session => session.until > now).slice(-7);
-      return { ...row, sessions: [...sessions, { key: hash(token), until: now + sessionSeconds * 1000, method: 'feishu',
-        identity: { appId: identity.appId, tenantKey: identity.tenantKey, openId: identity.openId } }] };
-    });
-    return Response.json({ person }, { headers: { ...noCache, 'set-cookie': cookie(token, sessionSeconds, secure) } });
+    const token = (rawCookie || '').split(';').map(value => value.trim())
+      .find(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+    if (!directory || !appId || !tenantKey || !/^[A-Za-z0-9_-]{32}$/.test(token || '')) return null;
+    const key = hash(token);
+    for (const [id, account] of records.entries()) {
+      const session = account.sessions?.find(item => item.key === key && item.until > now());
+      const identity = session?.identity;
+      if (session?.method !== 'feishu' || identity?.appId !== appId || identity?.tenantKey !== tenantKey) continue;
+      const person = directory.resolvePerson({ feishuOpenId: identity.openId, feishuAppId: appId, feishuTenant: tenantKey });
+      if (person?.id !== id || person.status !== 'active') return null;
+      return { person: publicPerson(person), key, method: session.method, identity, role: person.role,
+        account: { ...account, wecom: person.wecom_user_id ? {
+          corpId: person.wecom_corp_id, userId: person.wecom_user_id, name: person.name,
+        } : null } };
+    }
+    return null;
   }
 
   function loginCompanyFeishu(identity, company, secure) {
-    if (!company?.tenantKey || identity.tenantKey !== company.tenantKey) return null;
+    if (!directory || !company?.tenantKey || identity.tenantKey !== company.tenantKey ||
+        !identity.openId || !identity.appId) return null;
     return transaction(() => {
-      const records = load();
-      const available = members(records);
-      let person = available.find(({ id }) => appIdentity(records[id], identity.appId)?.openId === identity.openId);
-      if (person) {
-        const row = records[person.id];
-        const prior = appIdentity(row, identity.appId);
-        if (prior.tenantKey !== identity.tenantKey) {
-          const binding = { ...prior, tenantKey: identity.tenantKey };
-          store(person.id, row.feishuByApp?.[identity.appId]
-            ? { feishuByApp: { ...row.feishuByApp, [identity.appId]: binding } } : { feishu: binding });
-        }
-        return openSession(person, secure, identity);
-      }
-
-      // Carry over the verified existing identity across apps. Display names are never used for customer access.
-      if (identity.unionId && identity.unionId === company.legacyIdentity?.unionId) {
-        person = available.find(({ id }) => records[id]?.feishu?.openId === company.legacyIdentity.openId);
-        if (person && appIdentity(records[person.id], identity.appId)) person = null;
-      }
-      const name = String(identity.name || '').trim().slice(0, 100) || '飞书用户';
-      const newMember = !person;
-      person ||= { id: 'feishu-' + hash(JSON.stringify([identity.tenantKey, identity.appId, identity.openId])).slice(0, 32), name };
-      const row = records[person.id];
-      const binding = { appId: identity.appId, openId: identity.openId, name, tenantKey: identity.tenantKey };
-      store(person.id, {
-        ...(newMember ? { member: { name } } : {}),
-        ...(row?.feishu ? { feishuByApp: { ...row.feishuByApp, [identity.appId]: binding } } : { feishu: binding }),
+      const person = directory.login({ ...identity, name: String(identity.name || '').trim().slice(0, 100) || '飞书用户' },
+        company.legacyIdentity);
+      if (!person) return null;
+      const token = randomBytes(24).toString('base64url');
+      const at = now();
+      records.update(person.id, row => ({
+        sessions: [...(row?.sessions || []).filter(session => session.until > at).slice(-7),
+          { key: hash(token), until: at + sessionSeconds * 1000, method: 'feishu',
+            identity: { appId: identity.appId, tenantKey: identity.tenantKey, openId: identity.openId } }],
+      }));
+      return Response.json({ person: publicPerson(person) }, {
+        headers: { ...noCache, 'set-cookie': cookie(token, sessionSeconds, secure) },
       });
-      return openSession(person, secure, identity);
     });
+  }
+
+  function currentSession(session) {
+    const id = session.person.id;
+    if (directory.get(id)?.status !== 'active' || !records.get(id)?.sessions?.some(item =>
+      item.key === session.key && item.method === 'feishu' && item.until > now())) {
+      throw new RequestError(401, '请重新登录工作台');
+    }
+    return id;
   }
 
   function linkWeCom(session, identity) {
     return transaction(() => {
-      const id = session.person.id;
-      const records = load();
-      const row = records[id];
-      if (!row?.sessions?.some(item => item.key === session.key && item.method === 'feishu' && item.until > Date.now())) return false;
-      if (id.startsWith('wecom-') && id !== identity.ownerId) return false;
-      if (row.wecom && row.wecom.ownerId !== identity.ownerId) return false;
-      const ownedElsewhere = Object.entries(records).some(([other, record]) => other !== id &&
-        (record.wecom?.ownerId === identity.ownerId || (other === identity.ownerId && record.feishu)));
-      if (ownedElsewhere) return false;
-      store(id, { wecom: identity });
+      const id = currentSession(session);
+      const target = directory.bind(id, identity);
+      if (target !== id) {
+        records.set(target, records.get(id));
+        records.delete(id);
+      }
       return true;
     });
   }
 
-  function salesPerson(session, useWeCom) {
-    const binding = useWeCom && session.account.wecom;
-    if (!binding) return session.person;
-    return people().find(person => person.id === binding.ownerId) || { id: binding.ownerId, name: binding.name };
+  function requireAdmin(session) {
+    const actor = currentSession(session);
+    const admin = directory.get(actor);
+    if (admin.role !== 'admin' || !admin.wecom_user_id) throw new RequestError(403, '请使用管理员账号操作');
+    return actor;
   }
 
-  function mappedMembers(corpId) {
-    const records = load();
-    const sales = new Map();
-    for (const person of members(records)) {
-      const wecom = records[person.id]?.wecom;
-      if (!person.id.startsWith('feishu-') && (!wecom?.corpId || wecom.corpId !== corpId)) continue;
-      const mapped = wecom?.corpId && wecom.corpId === corpId
-        ? { id: wecom.ownerId, name: wecom.name } : person;
-      if (!sales.has(mapped.id)) sales.set(mapped.id, mapped);
-    }
-    return [...sales.values()];
-  }
-
-  function logout(session, secure) {
-    if (session) update(session.person.id, row => row && ({ ...row, sessions: row.sessions.filter(item => item.key !== session.key) }));
-    return Response.json({ ok: true }, { headers: { ...noCache, 'set-cookie': cookie('', 0, secure) } });
-  }
-
-  const mappedWeComUserIds = corpId => Object.values(load()).filter(row => row.wecom?.corpId === corpId)
-    .map(row => row.wecom.userId).filter(Boolean);
-
-  function collectionMembers(tenant, corpId) {
-    const records = load();
-    const boss = teamOwner();
-    return members(records).flatMap(person => {
-      const row = records[person.id];
-      if (boss?.tenantKey === tenant && boss.openId && appIdentity(row, boss.appId)?.openId === boss.openId) {
-        return [{ employeeId: person.id, role: 'owner' }];
-      }
-      if (!row || ![row.feishu, ...Object.values(row.feishuByApp || {})].some(item => item?.tenantKey === tenant) &&
-        !row.sessions?.some(item => item.identity?.tenantKey === tenant)) return [];
-      const wecom = row.wecom?.corpId === corpId ? row.wecom : null;
-      return [{ employeeId: person.id, name: person.name, ownerId: wecom?.ownerId || person.id, memberId: wecom?.userId || '' }];
+  function manage(session, id, action, value) {
+    return transaction(() => {
+      const actor = requireAdmin(session);
+      if (action === 'rebind') directory.bind(id, value, { actorId: actor, admin: true });
+      else directory.manage(id, actor, action, value);
+      if (['disable', 'unbind', 'rebind'].includes(action)) records.delete(id);
     });
   }
 
-  return { list, members, setTeamOwner, teamSession, loginCompanyFeishu, linkWeCom, salesPerson, mappedMembers, mappedWeComUserIds,
-    collectionMembers, logout };
+  function logout(session, secure) {
+    if (session) records.update(session.person.id, row => row && ({ ...row, sessions: row.sessions.filter(item => item.key !== session.key) }));
+    return Response.json({ ok: true }, { headers: { ...noCache, 'set-cookie': cookie('', 0, secure) } });
+  }
+
+  function collectionMembers(tenant, corpId) {
+    return members().filter(person => person.status === 'active' && person.feishu_tenant === tenant &&
+      person.wecom_corp_id === corpId && person.wecom_user_id).map(person => ({
+      employeeId: person.id, ownerId: person.id, name: person.name, memberId: person.wecom_user_id,
+      role: person.role === 'admin' ? 'owner' : person.role,
+    }));
+  }
+
+  return { list, members, setTeamOwner, teamSession, loginCompanyFeishu, linkWeCom, manage,
+    salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson),
+    collectionMembers, logout, directory, requireAdmin };
 }
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
-  wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable }) {
+  wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
+  readOnlyResponse, transferCustomer }) {
   const json = (value, status = 200) => Response.json(value, { status, headers: noCache });
   return async request => {
     const url = new URL(request.url);
@@ -211,17 +156,35 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     if (!session) return json({ error: '请用公司的飞书账号扫码登录' }, 401);
     const setup = wecomLogin?.status(session);
     if (endpoint === 'wecom-status' && request.method === 'GET' && setup) return json(setup);
-    if (endpoint === 'wecom-connection' && request.method === 'GET' && wecomLogin) return wecomLogin.checkConnection(session);
+    if (endpoint === 'wecom-connection' && request.method === 'GET' && wecomLogin && (!accounts.directory || setup?.linked)) {
+      return wecomLogin.checkConnection(session);
+    }
     if (request.method === 'POST' && wecomLogin) {
       if (endpoint === 'wecom-start') return wecomLogin.begin(session);
       if (endpoint === 'wecom-confirm') return wecomLogin.confirm(session);
     }
+    if (accounts.directory && !setup?.linked) return json({ error: '请先绑定企业微信', code: 'WECOM_BINDING_REQUIRED' }, 409);
+    const manager = ['admin', 'manager', 'owner'].includes(session.role);
+    if (endpoint === 'people') {
+      if (session.role !== 'admin') return json({ error: '请使用管理员账号操作' }, 403);
+      if (request.method === 'GET') return json({ people: accounts.list() });
+      const rejected = readOnlyResponse?.(request);
+      if (rejected) return rejected;
+      const body = await request.json();
+      if (body.action === 'transfer') transferCustomer(session, body);
+      else {
+        const value = body.action === 'rebind' ? await wecomLogin.verifyMember(body.userId) : body.role;
+        accounts.manage(session, body.id, body.action, value);
+      }
+      return json({ people: accounts.list() });
+    }
     const person = accounts.salesPerson(session, setup?.linked);
     if (session.role === 'sales' && person.id === 'manager') return json({ error: '销售账号身份无效' }, 403);
-    const actor = session.role === 'owner' ? 'manager' : person.id;
+    const actor = manager ? 'manager' : person.id;
     if (endpoint === 'customers' && request.method === 'GET') {
-      const capabilities = { viewTeam: session.role === 'owner', uploadDaily: session.role === 'sales' };
-      return json({ person: { ...person, role: session.role, feishuBound: true, capabilities },
+      const capabilities = { viewTeam: manager, uploadDaily: session.role === 'sales' };
+      return json({ person: { ...person, role: manager ? 'owner' : session.role, feishuBound: true, capabilities },
+        ...(session.role === 'admin' ? { peopleAdmin: true } : {}),
         leads: leadsFor(actor), transcriptionAvailable, customerMaster: { configured: masterConfigured } });
     }
     if (endpoint === 'daily') return daily(request, actor);

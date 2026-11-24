@@ -21,6 +21,7 @@ const routes = new Map([
   ['customer-claims', ['GET', 'POST']], ['notification-status', ['GET']],
   ['logout', ['POST']], ['feishu-start', ['POST']], ['feishu-poll', ['POST']],
   ['wecom-status', ['GET']], ['wecom-start', ['POST']], ['wecom-confirm', ['POST']], ['wecom-connection', ['GET']],
+  ['people', ['GET', 'POST']],
 ]);
 export const isEmployeeTeamRoute = (endpoint, method) => routes.get(endpoint)?.includes(method) === true;
 const assets = new Map([

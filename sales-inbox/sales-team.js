@@ -57,12 +57,10 @@ async function openWorkbench(data) {
 
 async function enterWorkbench(openConnectionGuide = false) {
   const desktop = new URLSearchParams(window.location.search).get('desktop') === '1';
-  if (!desktop) {
-    const setup = await request('wecom-status');
-    if ((setup.required && (!setup.hasFeishu || !setup.linked)) || (setup.verifiedName && !setup.linked)) {
-      showWeCom(setup);
-      return;
-    }
+  const setup = await request('wecom-status');
+  if (!setup.linked) {
+    showWeCom(setup);
+    return;
   }
   const data = await request('customers');
   const desktopOnboarding = desktop && data.person.role === 'sales';
@@ -102,7 +100,7 @@ function showWeCom(setup) {
     '<h1 id="wecom-login-title">企微扫码接入</h1><p class="login-subtitle">' +
     (setup.hasFeishu ? '公司飞书已登录 · ' : '当前工作台账号 · ') + escape(setup.feishuName) + '</p>' +
     details + next + '<div id="wecom-qr" role="status"></div>' +
-    (!setup.required && !setup.linked ? '<button class="wecom-back" data-action="enter-workbench">返回工作台</button>' : '') +
+    '<button class="wecom-back" data-action="switch-feishu">退出</button>' +
     '</section>';
 }
 
@@ -185,6 +183,7 @@ app.addEventListener('click', event => {
   if (action === 'enter-workbench') void run(enterWorkbench);
   if (action === 'switch-feishu') void run(async () => { await request('logout', {}); showLogin(); });
 });
+window.addEventListener('sales-binding-required', () => void run(async () => showWeCom(await request('wecom-status'))));
 
 try {
   await enterWorkbench();
