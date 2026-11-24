@@ -16,11 +16,12 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
     const saved = records[scoped(key)] ?? {};
     const receipt = saved.receipt ?? (!saved.operation ? records[key]?.receipt : null) ?? null;
     const operation = saved.operation;
+    const identityRecordId = saved.identityRecordId || records[key]?.identityRecordId || null;
     const syncState = operation?.state === 'unknown' || (!operation && records[key]?.pendingCreate) ? 'needs-review'
       : operation?.state === 'not-sent' ? 'retryable' : !receipt ? 'not-uploaded'
         : receipt.targetKey !== targetKey ? 'needs-review'
           : receipt.version === uploadVersion(fields) ? 'synced' : 'updated';
-    return { receipt, syncState, operation, protections: saved.protections || {} };
+    return { receipt, syncState, operation, protections: saved.protections || {}, identityRecordId };
   }
 
   function verified(key, id, operation) {
@@ -45,6 +46,9 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
       const before = state(key, fields);
       let lastReceipt = before.receipt;
       const remote = await lookup(key);
+      if (before.identityRecordId && before.identityRecordId !== remote?.id) {
+        throw new ErrorType(409, '迁移前的飞书原行暂未匹配，请先核对原行与统一客户 ID。');
+      }
       if (before.syncState === 'needs-review' && before.operation?.state === 'unknown') {
         const previousId = before.operation.recordId;
         if (remote && (!previousId || remote.id === previousId) && matches(remote, before.operation.fields)) {
