@@ -380,7 +380,8 @@ test('the standalone customer detail renders a disabled recording button with th
   const client = buildClient().replace('    if (teamMode) return { SalesPanel };',
     '    if (teamMode) return { SalesPanel, CustomerDetail };');
   runInNewContext(client, { window: { [Symbol.for('dsh-sales-inbox.team-view')]: value => { factory = value; } } });
-  const react = { useState(value) { return [value]; }, createElement(tag, props, ...children) { return { tag, props, children }; } };
+  const react = { useState(value) { return [value]; }, useEffect() {}, useRef(value) { return { current: value }; },
+    Fragment: 'fragment', createElement(tag, props, ...children) { return { tag, props, children }; } };
   ({ CustomerDetail: render } = factory(() => react, { team: true }));
   const view = render({ lead: { id: 'fixture', name: '测试客户', owner, events: [] }, role: owner.id, phoneUnavailable: true });
   function find(node) {

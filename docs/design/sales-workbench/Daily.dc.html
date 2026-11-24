@@ -1,0 +1,105 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>销售 · 日报</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#0f1115}a:hover{color:#0f1115}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 900px; background: #ffffff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; color: #0f1115; font-size: 14px;">
+  <dc-import name="Sidebar" active="sales" hint-size="280px,900px"></dc-import>
+  <main style="flex: 999 1 560px; min-width: 0; padding: 28px 24px 40px;">
+    <div style="max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px;">
+      <header style="display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; justify-content: space-between;">
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <h1 style="margin: 0; font-size: 20px; font-weight: 500; line-height: 28px;">销售</h1>
+          <p style="margin: 0; font-size: 13px; color: #61666b;">客户进线、首响、跟进和日报都在这里</p>
+        </div>
+        <button type="button" style="height: 32px; padding: 0 14px; border-radius: 12px; border: 0; background: #0f1115; color: #ffffff; font: inherit; font-size: 13px;">确认并上传飞书</button>
+      </header>
+      <nav aria-label="销售页面" style="display: flex; flex-wrap: wrap; gap: 4px;">
+        <sc-for list="{{tabs}}" as="t" hint-placeholder-count="6">
+          <a href="{{t.href}}" style="{{t.style}}">{{t.label}}<span style="font-size: 11px; color: #e5484d;">{{t.badge}}</span></a>
+        </sc-for>
+      </nav>
+
+      <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px;">
+        <div style="display: flex; gap: 6px;">
+          <button type="button" style="height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid #0f1115; background: #0f1115; color: #ffffff; font: inherit; font-size: 13px;">今天 11/24</button>
+          <button type="button" style="height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid rgba(0,0,0,0.12); background: #ffffff; font: inherit; font-size: 13px;">昨天 · 已上传</button>
+          <button type="button" style="height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid rgba(0,0,0,0.12); background: #ffffff; font: inherit; font-size: 13px;">选择日期</button>
+        </div>
+        <span style="font-size: 12px; color: #81858c;">数字自动从聊天和跟进记录算出，20:30 飞书会提醒你</span>
+      </div>
+
+      <div style="display: grid; grid-template-columns: repeat(5, minmax(0, 1fr)); gap: 12px;">
+        <sc-for list="{{stats}}" as="s" hint-placeholder-count="5">
+          <div style="background: #f9fafb; border-radius: 16px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px;">
+            <span style="font-size: 12px; color: #81858c;">{{s.label}}</span>
+            <span style="font-size: 22px; font-weight: 500; line-height: 30px;">{{s.value}}</span>
+            <span style="font-size: 12px; color: #61666b;">{{s.note}}</span>
+          </div>
+        </sc-for>
+      </div>
+
+      <div style="display: flex; align-items: baseline; gap: 8px; padding-top: 6px;">
+        <h3 style="margin: 0; font-size: 14px; font-weight: 500;">待你确认</h3>
+        <span style="font-size: 12px; color: #81858c;">AI 拿不准的才需要你看，其余已自动计入</span>
+      </div>
+      <ul style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px;">
+        <sc-for list="{{reviews}}" as="r" hint-placeholder-count="2">
+          <li style="border: 1px solid rgba(0,0,0,0.08); border-radius: 16px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px;">
+            <div style="display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; align-items: center;">
+              <span style="display: flex; align-items: center; gap: 8px;"><span style="font-weight: 500;">{{r.name}}</span><span style="font-size: 12px; color: #81858c;">{{r.kind}}</span></span>
+              <span style="font-size: 10px; font-weight: 500; color: #4176e6; background: rgba(65,118,230,0.1); border-radius: 999px; padding: 2px 7px;">AI 建议：{{r.ai}}</span>
+            </div>
+            <p style="margin: 0; font-size: 13px; color: #61666b;">{{r.reason}}</p>
+            <p style="margin: 0; font-size: 13px; color: #0f1115;">“{{r.quote}}”<span style="color: #81858c;"> · {{r.at}}</span></p>
+            <div style="display: flex; gap: 8px;">
+              <button type="button" style="height: 28px; padding: 0 12px; border-radius: 10px; border: 0; background: #0f1115; color: #ffffff; font: inherit; font-size: 12px;">{{r.adopt}}</button>
+              <button type="button" style="height: 28px; padding: 0 12px; border-radius: 10px; border: 1px solid rgba(0,0,0,0.12); background: #ffffff; font: inherit; font-size: 12px;">{{r.override}}</button>
+            </div>
+          </li>
+        </sc-for>
+      </ul>
+
+      <details style="border-top: 1px solid rgba(0,0,0,0.06); padding-top: 12px;">
+        <summary style="font-size: 14px; cursor: pointer;">已自动计入 9 项 <span style="font-size: 12px; color: #81858c;">· 点开可以改判</span></summary>
+      </details>
+      <p style="margin: 0; font-size: 12px; color: #81858c;">示例数据 · 上传后飞书「人员日报」表里同一人同一天只有一行，再次上传会更新原行</p>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const tab = 'height: 28px; padding: 0 10px; border-radius: 8px; font-size: 13px; color: #61666b; display: inline-flex; align-items: center; gap: 4px; text-decoration: none;';
+    const on = tab + ' background: rgba(38,49,72,0.06); color: #0f1115;';
+    const tabs = [['客户', 'Main.dc.html', ''], ['首响', 'FirstResponse.dc.html', '2'], ['日报', 'Daily.dc.html', ''], ['待认领', 'Claims.dc.html', '3'], ['团队', 'Team.dc.html', ''], ['设置', 'Setup.dc.html', '']];
+    return {
+      tabs: tabs.map(([label, href, badge]) => ({ label, href, badge, style: label === '日报' ? on : tab })),
+      stats: [
+        { label: '新加微', value: '7', note: '来自企微' },
+        { label: '跟进客户', value: '23', note: '聊天 21 · 电话 2' },
+        { label: '有效沟通', value: '11', note: '1 项待确认' },
+        { label: '预约', value: '3', note: '1 项待确认' },
+        { label: '完成诊断', value: '1', note: '已计入' },
+      ],
+      reviews: [
+        { name: '赵总', kind: '有效沟通', ai: '有效（把握一般）', reason: '聊了方案细节，但客户只回了一句', quote: '方案我先看看，回头跟合伙人商量', at: '14:12', adopt: '确认有效', override: '算无效' },
+        { name: '刘女士', kind: '预约', ai: '已约 11/25 14:00（把握一般）', reason: '客户说“下午可以”，没说几点', quote: '明天下午可以的', at: '16:40', adopt: '确认 14:00', override: '改时间 / 不算' },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

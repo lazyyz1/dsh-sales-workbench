@@ -1,0 +1,116 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>销售 · 客户</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#0f1115}a:hover{color:#0f1115}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 900px; background: #ffffff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; color: #0f1115; font-size: 14px;">
+  <dc-import name="Sidebar" active="sales" hint-size="280px,900px"></dc-import>
+  <main style="flex: 999 1 560px; min-width: 0; padding: 28px 24px 40px;">
+    <div style="max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px;">
+      <header style="display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; justify-content: space-between;">
+        <div style="display: flex; flex-direction: column; gap: 4px;">
+          <h1 style="margin: 0; font-size: 20px; font-weight: 500; line-height: 28px;">销售</h1>
+          <p style="margin: 0; font-size: 13px; color: #61666b;">客户进线、首响、跟进和日报都在这里</p>
+        </div>
+        <div style="display: flex; gap: 8px; align-items: center;">
+          <span style="display: inline-flex; align-items: center; gap: 6px; font-size: 12px; color: #61666b; padding: 0 10px; height: 28px; border-radius: 999px; background: rgba(38,49,72,0.06);"><span style="width: 6px; height: 6px; border-radius: 50%; background: #2b8a3e;"></span>采集正常 · 1 分钟前</span>
+          <button type="button" style="height: 32px; padding: 0 12px; border-radius: 12px; border: 1px solid rgba(0,0,0,0.12); background: #ffffff; font: inherit; font-size: 13px; color: #0f1115;">刷新</button>
+        </div>
+      </header>
+
+      <nav aria-label="销售页面" style="display: flex; flex-wrap: wrap; gap: 4px;">
+        <a href="Main.dc.html" style="height: 28px; padding: 0 10px; border-radius: 8px; background: rgba(38,49,72,0.06); font-size: 13px; display: inline-flex; align-items: center; text-decoration: none;">客户</a>
+        <a href="FirstResponse.dc.html" style="height: 28px; padding: 0 10px; border-radius: 8px; font-size: 13px; color: #61666b; display: inline-flex; align-items: center; gap: 4px; text-decoration: none;">首响<span style="font-size: 11px; color: #e5484d;">2</span></a>
+        <a href="Daily.dc.html" style="height: 28px; padding: 0 10px; border-radius: 8px; font-size: 13px; color: #61666b; display: inline-flex; align-items: center; text-decoration: none;">日报</a>
+        <a href="Claims.dc.html" style="height: 28px; padding: 0 10px; border-radius: 8px; font-size: 13px; color: #61666b; display: inline-flex; align-items: center; gap: 4px; text-decoration: none;">待认领<span style="font-size: 11px; color: #e5484d;">3</span></a>
+        <a href="Team.dc.html" style="height: 28px; padding: 0 10px; border-radius: 8px; font-size: 13px; color: #61666b; display: inline-flex; align-items: center; text-decoration: none;">团队</a>
+        <a href="Setup.dc.html" style="height: 28px; padding: 0 10px; border-radius: 8px; font-size: 13px; color: #61666b; display: inline-flex; align-items: center; text-decoration: none;">设置</a>
+      </nav>
+
+      <div style="display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between;">
+        <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+          <sc-for list="{{filters}}" as="f" hint-placeholder-count="5">
+            <button type="button" style="{{f.style}}">{{f.label}} <span style="color: #81858c;">{{f.count}}</span></button>
+          </sc-for>
+        </div>
+        <label style="display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border: 1px solid rgba(0,0,0,0.12); border-radius: 10px; min-width: 240px; color: #81858c; font-size: 13px;">
+          <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="11" cy="11" r="6"></circle><path d="M20 20l-4-4"></path></svg>
+          <input type="search" placeholder="搜索客户、备注、手机号" aria-label="搜索客户" style="border: 0; outline: 0; font: inherit; flex: 1; min-width: 0; background: transparent;">
+        </label>
+      </div>
+
+      <ul style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 2px;">
+        <sc-for list="{{rows}}" as="r" hint-placeholder-count="6">
+          <li style="{{r.rowStyle}}">
+            <a href="Workspace.dc.html" style="display: flex; gap: 14px; align-items: center; padding: 8px; text-decoration: none; color: #0f1115;">
+              <span style="width: 44px; height: 44px; flex: none; border-radius: 14px; border: 1px solid rgba(0,0,0,0.12); display: inline-flex; align-items: center; justify-content: center; font-weight: 500; color: #61666b;">{{r.initial}}</span>
+              <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 3px;">
+                <span style="display: flex; align-items: center; gap: 8px; font-weight: 500;">{{r.name}}<span style="{{r.gradeStyle}}">{{r.grade}}</span></span>
+                <span style="font-size: 13px; color: #81858c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{r.desc}}</span>
+              </span>
+              <span style="display: flex; flex-direction: column; align-items: flex-end; gap: 4px; flex: none;">
+                <span style="{{r.stateStyle}}">{{r.state}}</span>
+                <span style="font-size: 12px; color: #81858c;">{{r.next}}</span>
+              </span>
+            </a>
+          </li>
+        </sc-for>
+      </ul>
+      <p style="margin: 0; font-size: 12px; color: #81858c;">示例数据 · 只显示你名下的客户；主管和老板在「团队」里看全员</p>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const pill = (fg, bg) => 'font-size: 12px; font-weight: 500; color: ' + fg + '; background: ' + bg + '; border-radius: 999px; padding: 2px 8px; white-space: nowrap;';
+    const tone = {
+      orange: pill('#b35c00', 'rgba(217,115,13,0.12)'),
+      blue: pill('#2f5fd0', 'rgba(65,118,230,0.1)'),
+      green: pill('#24783a', 'rgba(43,138,62,0.1)'),
+      grey: pill('#61666b', 'rgba(38,49,72,0.06)'),
+      red: pill('#c62f35', 'rgba(229,72,77,0.1)'),
+    };
+    const gradeStyle = 'font-size: 11px; font-weight: 600; color: #61666b; border: 1px solid rgba(0,0,0,0.12); border-radius: 6px; padding: 0 5px; line-height: 16px;';
+    const rows = [
+      { name: '王女士', initial: '王', grade: '', desc: '企微扫码 · 今天 10:42 加入 · 还没有回复', state: '待首响 6 分钟', tone: 'orange', next: '' , hot: true },
+      { name: '陈先生', initial: '陈', grade: '', desc: '企微客户联系 · 今天 10:15 加入 · 本机有一段对话待确认', state: '可能已回复', tone: 'blue', next: '去确认' , hot: true },
+      { name: '李老师', initial: '李', grade: 'A', desc: '想给 30 人团队上 AI 课，预算已批，周五前要方案', state: '今天到期', tone: 'red', next: '发课表和报价' },
+      { name: '刘女士', initial: '刘', grade: 'S', desc: '已同意 11/25 14:00 线上诊断', state: '已约诊断', tone: 'green', next: '明天 14:00' },
+      { name: '赵总', initial: '赵', grade: 'B', desc: '对方案感兴趣，决策要等合伙人回来', state: '跟进中', tone: 'grey', next: '11/27 回访' },
+      { name: '周同学', initial: '周', grade: 'C', desc: '只领了资料，两周没回复', state: '待二次激活', tone: 'grey', next: '11/30' },
+    ];
+    const chip = 'height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid rgba(0,0,0,0.12); background: #ffffff; font: inherit; font-size: 13px; color: #0f1115;';
+    const chipOn = 'height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid #0f1115; background: #0f1115; font: inherit; font-size: 13px; color: #ffffff;';
+    return {
+      filters: [
+        { label: '当前', count: '41', style: chipOn },
+        { label: '待首响', count: '2', style: chip },
+        { label: '跟进中', count: '36', style: chip },
+        { label: '待二次激活', count: '3', style: chip },
+        { label: '已结束', count: '12', style: chip },
+      ],
+      rows: rows.map(row => ({
+        ...row,
+        gradeStyle: row.grade ? gradeStyle : 'display: none;',
+        grade: row.grade ? row.grade + ' 级' : '',
+        stateStyle: tone[row.tone],
+        rowStyle: 'border-radius: 20px;' + (row.hot ? ' background: rgba(217,115,13,0.04);' : ''),
+      })),
+    };
+  }
+}
+</script>
+</body>
+</html>

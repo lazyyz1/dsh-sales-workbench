@@ -4,6 +4,10 @@
       hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     });
     const when = iso => timeFormat.format(new Date(iso));
+    const clockFormat = new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Singapore', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
+    const clock = value => clockFormat.format(new Date(value));
     const icon = path => ({ size = 16 } = {}) => h('svg', {
       width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
       stroke: 'currentColor', strokeWidth: 1.7, strokeLinejoin: 'round', 'aria-hidden': true,
@@ -13,6 +17,7 @@
     const salesIcon = icon('M4 19V9M10 19V5M16 19v-7M22 19H2');
     const peopleIcon = icon('M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4m-5-6a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm6 0a3 3 0 0 0-3-3');
     const connIcon = icon('M9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0zM3.6 9a9 9 0 0 1 4.4-4.6M20.4 9a9 9 0 0 0-4.4-4.6M3.6 15a9 9 0 0 0 4.4 4.6M20.4 15a9 9 0 0 1-4.4 4.6');
+    const searchIcon = icon('M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm3 9-4-4');
 
     // 侧栏红点：链路异常才亮，正常时保持干净
     let health = null;
@@ -85,6 +90,10 @@
     const button = (label, props = {}) => h('button', { className: 'sales-button', type: 'button', ...props }, label);
     const caption = (text, props = {}) => h('p', { className: 'sales-muted', ...props }, text);
     const status = stage => h('span', { className: 'sales-status', 'data-stage': stage }, stage);
+    const pendingResponse = item => ['waiting', 'unknown'].includes(item.firstResponse?.state);
+    const quietButton = (label, props = {}) => button(label, { className: 'sales-button sales-small-button', ...props });
+    const stat = (label, value, note) => h('div', { className: 'sales-stat', key: label },
+      h('span', null, label), h('strong', null, value), note && h('small', null, note));
     const eventLabel = { assign: '分派客资', follow: '记录跟进', import: '新增客户', handoff: '客户交接', grade: '客户分级',
       'queue-status': '客资状态', 'wecom-removed': '企微客户流失', 'wecom-restored': '企微客户恢复', 'identity-claim': '认领会话' };
     const queueLabels = { current: '当前', first: '初次跟进', following: '跟进中', reactivate: '待二次激活', closed: '已结束' };

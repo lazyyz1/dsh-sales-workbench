@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>销售 · 团队</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#0f1115}a:hover{color:#0f1115}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 900px; background: #ffffff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; color: #0f1115; font-size: 14px;">
+  <dc-import name="Sidebar" active="sales" user-name="李俊恒" user-role="管理员" hint-size="280px,900px"></dc-import>
+  <main style="flex: 999 1 560px; min-width: 0; padding: 28px 24px 40px;">
+    <div style="max-width: 960px; margin: 0 auto; display: flex; flex-direction: column; gap: 18px;">
+      <header style="display: flex; flex-direction: column; gap: 4px;">
+        <h1 style="margin: 0; font-size: 20px; font-weight: 500; line-height: 28px;">销售</h1>
+        <p style="margin: 0; font-size: 13px; color: #61666b;">客户进线、首响、跟进和日报都在这里</p>
+      </header>
+      <nav aria-label="销售页面" style="display: flex; flex-wrap: wrap; gap: 4px;">
+        <sc-for list="{{tabs}}" as="t" hint-placeholder-count="6">
+          <a href="{{t.href}}" style="{{t.style}}">{{t.label}}<span style="font-size: 11px; color: #e5484d;">{{t.badge}}</span></a>
+        </sc-for>
+      </nav>
+
+      <div style="display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px;">
+        <sc-for list="{{stats}}" as="s" hint-placeholder-count="4">
+          <div style="background: #f9fafb; border-radius: 16px; padding: 14px 16px; display: flex; flex-direction: column; gap: 4px;">
+            <span style="font-size: 12px; color: #81858c;">{{s.label}}</span>
+            <span style="font-size: 22px; font-weight: 500; line-height: 30px;">{{s.value}}</span>
+            <span style="font-size: 12px; color: #61666b;">{{s.note}}</span>
+          </div>
+        </sc-for>
+      </div>
+
+      <h3 style="margin: 6px 0 0; font-size: 14px; font-weight: 500;">需要你处理</h3>
+      <div style="display: flex; flex-direction: column;">
+        <sc-for list="{{alerts}}" as="a" hint-placeholder-count="3">
+          <div style="display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: 10px; padding: 10px 8px; border-bottom: 1px solid rgba(0,0,0,0.06);">
+            <span style="display: flex; align-items: center; gap: 8px; font-size: 13px;"><span style="{{a.dot}}"></span>{{a.text}}</span>
+            <button type="button" style="height: 28px; padding: 0 10px; border-radius: 10px; border: 1px solid rgba(0,0,0,0.12); background: #ffffff; font: inherit; font-size: 12px;">{{a.action}}</button>
+          </div>
+        </sc-for>
+      </div>
+
+      <h3 style="margin: 6px 0 0; font-size: 14px; font-weight: 500;">今天每个人</h3>
+      <div style="overflow-x: auto;">
+        <div style="min-width: 760px; display: flex; flex-direction: column;">
+          <div style="display: grid; grid-template-columns: 2fr repeat(6, minmax(0, 1fr)); gap: 8px; padding: 8px; font-size: 12px; color: #81858c;">
+            <span>人员</span><span>新客</span><span>平均首响</span><span>超时</span><span>跟进客户</span><span>采集</span><span>日报</span>
+          </div>
+          <sc-for list="{{people}}" as="p" hint-placeholder-count="3">
+            <div style="display: grid; grid-template-columns: 2fr repeat(6, minmax(0, 1fr)); gap: 8px; align-items: center; padding: 10px 8px; border-radius: 14px; font-size: 13px;">
+              <span style="display: flex; align-items: center; gap: 10px;"><span style="width: 32px; height: 32px; border-radius: 10px; border: 1px solid rgba(0,0,0,0.12); display: inline-flex; align-items: center; justify-content: center; color: #61666b;">{{p.initial}}</span><span style="display: flex; flex-direction: column;"><span style="font-weight: 500;">{{p.name}}</span><span style="font-size: 12px; color: #81858c;">{{p.wecom}}</span></span></span>
+              <span>{{p.leads}}</span><span>{{p.avg}}</span><span style="{{p.overStyle}}">{{p.over}}</span><span>{{p.follow}}</span>
+              <span style="{{p.collectStyle}}">{{p.collect}}</span><span style="{{p.dailyStyle}}">{{p.daily}}</span>
+            </div>
+          </sc-for>
+        </div>
+      </div>
+      <p style="margin: 0; font-size: 12px; color: #81858c;">示例数据 · 这一页的汇总数字也会提供给以后的「老板看板」</p>
+    </div>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const tab = 'height: 28px; padding: 0 10px; border-radius: 8px; font-size: 13px; color: #61666b; display: inline-flex; align-items: center; gap: 4px; text-decoration: none;';
+    const on = tab + ' background: rgba(38,49,72,0.06); color: #0f1115;';
+    const tabs = [['客户', 'Main.dc.html', ''], ['首响', 'FirstResponse.dc.html', '2'], ['日报', 'Daily.dc.html', ''], ['待认领', 'Claims.dc.html', '3'], ['团队', 'Team.dc.html', ''], ['设置', 'Setup.dc.html', '']];
+    const dot = c => 'width: 6px; height: 6px; border-radius: 50%; background: ' + c + '; flex: none;';
+    const ok = 'color: #24783a;';
+    const warn = 'color: #b35c00;';
+    const muted = 'color: #81858c;';
+    return {
+      tabs: tabs.map(([label, href, badge]) => ({ label, href, badge, style: label === '团队' ? on : tab })),
+      stats: [
+        { label: '今天新客', value: '12', note: '3 人' },
+        { label: '平均首响', value: '6 分钟', note: '超时 2 位' },
+        { label: '跟进客户', value: '41', note: '聊天 37 · 电话 4' },
+        { label: '日报', value: '1 / 3', note: '20:30 自动提醒' },
+      ],
+      alerts: [
+        { text: '杨杨的企微账号没有「客户联系」权限，新客户进不来', action: '查看处理办法', dot: dot('#e5484d') },
+        { text: '吴先生 首响用了 18 分钟（负责人：周佳玥）', action: '查看客户', dot: dot('#d9730d') },
+        { text: '3 个本机会话等确认属于哪位客户', action: '去认领', dot: dot('#4176e6') },
+      ],
+      people: [
+        { name: '周佳玥', initial: '周', wecom: '企微：助理晴天', leads: '7', avg: '5 分钟', over: '1', overStyle: warn, follow: '23', collect: '正常', collectStyle: ok, daily: '待确认 2', dailyStyle: warn },
+        { name: '杨杨', initial: '杨', wecom: '企微：助理杨杨 · 未登录', leads: '—', avg: '—', over: '—', overStyle: muted, follow: '—', collect: '未安装', collectStyle: muted, daily: '—', dailyStyle: muted },
+        { name: '李俊恒', initial: '李', wecom: '企微：李俊恒', leads: '5', avg: '7 分钟', over: '1', overStyle: warn, follow: '18', collect: '正常', collectStyle: ok, daily: '已上传', dailyStyle: ok },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

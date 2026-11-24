@@ -25,15 +25,15 @@ const bundle = {
         --muted: var(--dsw-alias-label-secondary, #61666b);
         --subtle: var(--dsw-alias-label-tertiary, #81858c);
         --paper: var(--dsw-alias-bg-base, #ffffff);
-        --soft: color-mix(in srgb, var(--ink) 2.5%, var(--paper));
+        --soft: var(--dsw-alias-bg-secondary, light-dark(#f9fafb, color-mix(in srgb, var(--ink) 5%, var(--paper))));
         --hover: var(--dsw-alias-interactive-bg-hover, rgba(38,49,72,.06));
         --line: color-mix(in srgb, var(--ink) 8%, transparent);
         --line-strong: color-mix(in srgb, var(--ink) 12%, transparent);
         --accent: var(--dsw-alias-state-business-primary, #4176e6);
         --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
-        --green: #24783a; --green-soft: rgba(43,138,62,.1);
-        --orange: #b35c00; --orange-soft: rgba(217,115,13,.12);
-        --red: #c62f35; --red-soft: rgba(229,72,77,.1);
+        --green: var(--dsw-alias-state-success-primary, light-dark(#24783a, #83d49a)); --green-soft: rgba(43,138,62,.1);
+        --orange: var(--dsw-alias-state-warn-primary, light-dark(#b35c00, #f0ad63)); --orange-soft: rgba(217,115,13,.12);
+        --red: var(--dsw-alias-state-danger-primary, light-dark(#c62f35, #ff9092)); --red-soft: rgba(229,72,77,.1);
         --primary-bg: var(--ink); --primary-ink: var(--paper);
         --desk: var(--paper); --card-shadow: none;
         background: var(--paper); color: var(--ink); min-width: 0; min-height: 100%;
@@ -50,7 +50,7 @@ const bundle = {
       .sales-native a { color: inherit; }
 
       /* ── 页面骨架 ─────────────────────────────────────────── */
-      .sales-native .sales-page { max-width: 1008px; margin: 0 auto; padding: 28px 24px 40px; display: grid; gap: 18px; min-width: 0; }
+      .sales-native .sales-page { max-width: 1008px; margin: 0 auto; padding: 28px 24px 40px; display: grid; gap: 18px; min-width: 0; position: relative; }
       .sales-native .sales-page-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; justify-content: space-between; }
       .sales-native .sales-page-title { display: grid; gap: 4px; }
       .sales-native .sales-subtitle { font-size: 13px; color: var(--muted); }
@@ -77,7 +77,10 @@ const bundle = {
       .sales-native .sales-dot-state[data-tone="green"] { background: #2b8a3e; }
       .sales-native .sales-dot-state[data-tone="orange"] { background: #d9730d; }
       .sales-native .sales-dot-state[data-tone="red"] { background: #e5484d; }
+      .sales-native .sales-dot-state[data-tone="blue"] { background: var(--accent); }
       .sales-native .sales-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+      .sales-native .sales-stats[data-columns="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .sales-native .sales-stats[data-columns="5"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
       .sales-native .sales-stat { background: var(--soft); border-radius: 16px; padding: 14px 16px; display: grid; gap: 4px; min-width: 0; }
       .sales-native .sales-stat > span { font-size: 12px; color: var(--subtle); }
       .sales-native .sales-stat strong { font-size: 22px; font-weight: 500; line-height: 30px; font-variant-numeric: tabular-nums; }
@@ -96,6 +99,14 @@ const bundle = {
       .sales-native .sales-item { width: 100%; display: flex; gap: 14px; align-items: center; padding: 8px; border: 0; border-radius: 20px; background: transparent; text-align: start; cursor: pointer; color: inherit; }
       .sales-native .sales-item:hover { background: var(--hover); }
       .sales-native .sales-item[data-hot="true"] { background: color-mix(in srgb, #d9730d 5%, transparent); }
+      .sales-native .sales-item.sales-first-row { cursor: default; background: transparent; }
+      .sales-native .sales-list-line { display: flex; align-items: center; gap: 6px; padding: 10px 8px; border-bottom: 1px solid var(--line); font-size: 13px; }
+      .sales-native .sales-list-line > :last-child { margin-left: auto; }
+      .sales-native .sales-positive { color: var(--green); }
+      .sales-native .sales-warning { color: var(--orange); }
+      .sales-native .sales-pill.sales-collection-pill { height: 28px; padding: 0 10px; }
+      .sales-native .sales-disclosure { padding: 12px 0; border-top: 1px solid var(--line); }
+      .sales-native .sales-disclosure[open] > summary { margin-bottom: 10px; }
       .sales-native .sales-tile { width: 44px; height: 44px; flex: none; border-radius: 14px; border: 1px solid var(--line-strong); display: inline-grid; place-items: center; color: var(--muted); font-weight: 500; }
       .sales-native .sales-item-main { flex: 1; min-width: 0; display: grid; gap: 3px; }
       .sales-native .sales-item-title { display: flex; align-items: center; gap: 8px; font-weight: 500; min-width: 0; }
@@ -104,9 +115,10 @@ const bundle = {
       .sales-native .sales-item-side { display: grid; justify-items: end; gap: 4px; flex: none; font-size: 12px; color: var(--subtle); }
 
       /* ── 会话工作区（三栏） ────────────────────────────────── */
-      .sales-native .sales-convo { display: grid; grid-template-columns: 280px minmax(0, 1fr); height: 100dvh; min-height: 560px; }
+      .sales-native .sales-convo { display: grid; grid-template-columns: 290px minmax(0, 1fr); height: 100dvh; min-height: 0; }
       .sales-native .sales-threads { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
-      .sales-native .sales-threads-head { padding: 16px 14px 10px; display: grid; gap: 10px; }
+      .sales-native .sales-threads-head { padding: 18px 16px 10px; display: grid; gap: 10px; }
+      .sales-native .sales-threads-head .sales-search-field { min-width: 0; }
       .sales-native .sales-back { justify-self: start; border: 0; background: transparent; color: var(--muted); font-size: 13px; padding: 0; cursor: pointer; }
       .sales-native .sales-thread-list { list-style: none; margin: 0; padding: 0 8px 12px; overflow: auto; display: grid; gap: 2px; align-content: start; }
       .sales-native .sales-thread { width: 100%; display: flex; gap: 10px; align-items: center; padding: 8px; border: 0; border-radius: 14px; background: transparent; text-align: start; cursor: pointer; }
@@ -118,22 +130,54 @@ const bundle = {
       .sales-native .sales-thread-main strong { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .sales-native .sales-thread-main small { font-size: 12px; color: var(--subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .sales-native .sales-convo-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-      .sales-native .sales-convo-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 16px 0; }
       .sales-native .sales-convo-main .sales-workspace-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
       .sales-native .sales-convo-main .sales-chat-embedded { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
       /* ── 弹窗（同原生设置弹窗） ────────────────────────────── */
-      .sales-native .sales-modal { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 24px; background: rgba(15,17,21,.28); }
-      .sales-native .sales-modal-box { width: min(100%, 900px); max-height: calc(100dvh - 48px); overflow: auto; background: var(--paper); border-radius: 20px; box-shadow: 0 16px 48px rgba(15,17,21,.16); }
-      .sales-native .sales-modal-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 22px 10px; background: var(--paper); }
-      .sales-native .sales-modal-body { padding: 4px 22px 22px; }
-      .sales-native .sales-icon-button { width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; font-size: 18px; line-height: 1; }
+      .sales-native .sales-modal-box { width: min(calc(100% - 48px), 900px); max-height: min(calc(100dvh - 48px), 804px); overflow: hidden; padding: 0; border: 0; color: var(--ink); background: var(--paper); border-radius: 20px; box-shadow: 0 16px 48px rgba(15,17,21,.16); }
+      .sales-native .sales-modal-box::backdrop { background: rgba(15,17,21,.28); }
+      .sales-native .sales-modal-box[data-variant="settings"] { width: min(calc(100% - 48px), 860px); }
+      .sales-native .sales-modal-box:focus { outline: none; }
+      .sales-native .sales-icon-button { width: 28px; height: 28px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
       .sales-native .sales-icon-button:hover { background: var(--hover); }
-      .sales-native .sales-split { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 0; min-height: 420px; }
-      .sales-native .sales-split-nav { padding: 18px 12px; display: grid; gap: 2px; align-content: start; border-right: 1px solid var(--line); }
+      .sales-native .sales-split { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 0; min-height: min(420px, calc(100dvh - 48px)); max-height: min(calc(100dvh - 48px), 804px); }
+      .sales-native .sales-split-nav { padding: 18px 12px; display: grid; gap: 2px; align-content: start; border-right: 1px solid var(--line); overflow: auto; }
+      .sales-native .sales-split-nav h2 { padding: 0 8px 12px; }
       .sales-native .sales-split-nav button { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border: 0; border-radius: 10px; background: transparent; text-align: start; cursor: pointer; color: var(--ink); }
       .sales-native .sales-split-nav button[aria-current="step"] { background: var(--hover); }
-      .sales-native .sales-split-main { padding: 18px 24px 22px; min-width: 0; display: grid; gap: 4px; align-content: start; }
+      .sales-native .sales-split-nav button.sales-logout { margin-top: 12px; color: var(--muted); }
+      .sales-native .sales-split-nav hr { border: 0; border-top: 1px solid var(--line); margin: 8px; }
+      .sales-native .sales-settings-split nav h2 { padding-bottom: 2px; }
+      .sales-native .sales-settings-progress { padding: 0 8px 12px; }
+      .sales-native .sales-settings-main > header { padding-bottom: 8px; }
+      .sales-native .sales-setup-step .sales-setting-row input:not([type="checkbox"]), .sales-native .sales-setup-step .sales-setting-row select {
+        background: var(--soft); max-width: 100%;
+      }
+      .sales-native .sales-settings-footer { padding-top: 14px; justify-content: flex-end; }
+      .sales-native .sales-split-main { padding: 18px 24px 22px; min-width: 0; min-height: 0; overflow: auto; display: grid; gap: 4px; align-content: start; }
+      .sales-native .sales-detail-main { gap: 14px; line-height: 1.32; }
+      .sales-native .sales-detail-main .sales-soft-card > p { line-height: 22px; }
+      .sales-native .sales-detail-value { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+      .sales-native .sales-detail-actions { justify-content: flex-end; }
+      .sales-native .sales-form .sales-detail-actions label { display: flex; align-items: center; gap: 6px; }
+      .sales-native .sales-detail-split nav small { margin-inline-start: auto; color: var(--subtle); }
+
+      .sales-native .sales-onboarding { min-height: 100dvh; display: grid; place-items: center; padding: 40px 24px; }
+      .sales-native .sales-onboarding-inner { width: min(100%, 560px); display: grid; gap: 22px; }
+      .sales-native .sales-onboarding header { display: grid; gap: 6px; text-align: center; }
+      .sales-native .sales-onboarding header h1 { font-size: 22px; }
+      .sales-native .sales-onboarding-steps { gap: 10px; }
+      .sales-native .sales-onboarding-steps li { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; }
+      .sales-native .sales-onboarding-steps li[data-step-state="current"] { border-color: var(--ink); }
+      .sales-native .sales-onboarding-mark { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 13px; font-weight: 600; background: var(--hover); color: var(--subtle); }
+      .sales-native [data-step-state="done"] .sales-onboarding-mark { background: var(--primary-bg); color: var(--primary-ink); }
+      .sales-native [data-step-state="current"] .sales-onboarding-mark { background: var(--paper); color: var(--ink); border: 1.5px solid var(--ink); }
+      .sales-native .sales-onboarding-steps strong { font-weight: 500; }
+      .sales-native .sales-onboarding-steps small { color: var(--subtle); font-size: 13px; }
+      .sales-native .sales-onboarding-steps .sales-positive { font-size: 12px; }
+      .sales-native .sales-onboarding-help ol { display: grid; gap: 6px; margin: 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
+      .sales-native .sales-onboarding-inner > .sales-actions { justify-content: center; }
+      .sales-native .sales-onboarding a.sales-button { text-decoration: none; color: var(--primary-ink); }
 
       /* ── 通用控件 ─────────────────────────────────────────── */
       .sales-native :is(input, select, textarea) { border: 1px solid var(--line-strong); border-radius: 10px; min-width: 0; padding: 6px 10px; background: var(--paper); font-size: 13px; }
@@ -141,6 +185,7 @@ const bundle = {
       .sales-native .sales-button { height: 32px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--paper); font-size: 13px; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
       .sales-native .sales-button:hover { background: var(--hover); }
       .sales-native .sales-button:disabled { opacity: .45; cursor: default; }
+      .sales-native .sales-button.sales-small-button { height: 28px; border-radius: 10px; padding: 0 10px; font-size: 12px; }
       .sales-native .sales-primary, .sales-native .sales-button.sales-primary { background: var(--primary-bg); color: var(--primary-ink); border-color: var(--primary-bg); }
       .sales-native .sales-primary:hover { background: var(--primary-bg); opacity: .86; }
       .sales-native .sales-search-field { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 10px; min-width: 240px; color: var(--subtle); }
@@ -209,6 +254,25 @@ const bundle = {
       .sales-native .sales-daily-form-details { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
       .sales-native .sales-daily-form-details summary { font-weight: 500; margin-bottom: 6px; }
       .sales-native .sales-daily { min-width: 0; display: grid; gap: 14px; align-content: start; }
+      .sales-native .sales-daily[aria-label="我的日报"], .sales-native .sales-team-overview { gap: 18px; }
+      .sales-native :is(.sales-daily-upload,.sales-page-action) { position: absolute; right: 24px; top: 28px; }
+      .sales-native .sales-report-master { order: 1; }
+      .sales-native .sales-review-list { display: grid; gap: 8px; min-width: 0; }
+      .sales-native .sales-review-quote { font-size: 13px; overflow-wrap: anywhere; }
+      .sales-native .sales-date-chip { position: relative; }
+      .sales-native .sales-date-chip:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .sales-native .sales-date-chip[data-selected="true"] { background: var(--primary-bg); color: var(--primary-ink); }
+      .sales-native .sales-date-chip input { cursor: pointer; position: absolute; inset: 0; width: 100%; opacity: 0; }
+      .sales-native .sales-team-alert { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 8px; border-bottom: 1px solid var(--line); font-size: 13px; }
+      .sales-native .sales-team-alert > span { display: flex; align-items: center; gap: 8px; }
+      .sales-native .sales-team-alert i { flex: none; }
+      .sales-native .sales-team-table table { min-width: 760px; }
+      .sales-native .sales-team-table tbody tr { border-top: 0; }
+      .sales-native .sales-team-table :is(td, th):first-child { width: 25%; }
+      .sales-native .sales-team-person { display: flex; align-items: center; gap: 10px; }
+      .sales-native .sales-team-person .sales-tile { width: 32px; height: 32px; border-radius: 10px; }
+      .sales-native .sales-team-person strong { display: block; font-weight: 500; }
+      .sales-native .sales-team-person small { display: block; color: var(--subtle); font-size: 12px; }
       .sales-native .sales-daily h2 { font-size: 14px; margin: 6px 0 0; }
       .sales-native .sales-daily-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
       .sales-native .sales-daily-kpi { display: grid; align-content: start; gap: 4px; padding: 14px 16px; border-radius: 16px; background: var(--soft); min-width: 0; color: var(--subtle); font-size: 12px; }
@@ -241,6 +305,11 @@ const bundle = {
       .sales-native .sales-claims { display: grid; gap: 10px; }
       .sales-native .sales-claims > summary { font-weight: 500; }
       .sales-native .sales-claim { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; }
+      .sales-native .sales-claim-candidate { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; }
+      .sales-native .sales-claim-candidate[data-recommended="true"] { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+      .sales-native .sales-claim-candidate .sales-pill { margin-inline-start: 6px; }
+      .sales-native .sales-claim-more { color: var(--muted); font-size: 12px; }
+      .sales-native .sales-claim-more[open] > summary { margin-bottom: 8px; }
       .sales-native .sales-claim table { border-collapse: collapse; width: 100%; font-size: 13px; }
       .sales-native .sales-claim :is(th, td) { text-align: start; padding: 6px 8px; border-top: 1px solid var(--line); font-weight: 400; }
       .sales-native .sales-knowledge-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
@@ -311,11 +380,21 @@ const bundle = {
       /* ── 窄屏 ─────────────────────────────────────────────── */
       @container (max-width: 760px) {
         .sales-native .sales-page { padding: 18px 14px 28px; }
+        .sales-native .sales-stats[data-columns] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .sales-native .sales-first-row { flex-wrap: wrap; }
+        .sales-native :is(.sales-daily-upload,.sales-page-action) { position: static; justify-self: start; }
         .sales-native .sales-search-field { min-width: 0; flex: 1; }
         .sales-native .sales-convo { grid-template-columns: minmax(0, 1fr); height: auto; }
-        .sales-native .sales-threads { display: none; }
+        .sales-native .sales-threads { border-right: 0; }
+        .sales-native .sales-thread-list { display: none; }
+        .sales-native .sales-threads-head .sales-search-field { display: none; }
         .sales-native .sales-split { grid-template-columns: minmax(0, 1fr); }
-        .sales-native .sales-split-nav { border-right: 0; border-bottom: 1px solid var(--line); grid-auto-flow: column; overflow-x: auto; }
+        .sales-native .sales-split-nav { border-right: 0; border-bottom: 1px solid var(--line); grid-auto-flow: column; align-items: center; overflow-x: auto; padding: 8px; }
+        .sales-native .sales-split-nav > * { white-space: nowrap; }
+        .sales-native .sales-split-nav h2 { padding: 0 8px; }
+        .sales-native .sales-split-nav button.sales-logout { margin-top: 0; }
+        .sales-native .sales-split-main { padding: 14px; }
+        .sales-native .sales-onboarding { padding: 28px 14px; }
         .sales-native .sales-overview, .sales-native .sales-knowledge-grid { grid-template-columns: minmax(0,1fr); }
         .sales-native .sales-daily-todo { grid-template-columns: minmax(0,1fr) auto; }
         .wecom-setup__card { grid-template-columns: minmax(0, 1fr); min-height: 0; }
@@ -329,6 +408,10 @@ const bundle = {
       hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     });
     const when = iso => timeFormat.format(new Date(iso));
+    const clockFormat = new Intl.DateTimeFormat('zh-CN', {
+      timeZone: 'Asia/Singapore', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+    });
+    const clock = value => clockFormat.format(new Date(value));
     const icon = path => ({ size = 16 } = {}) => h('svg', {
       width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
       stroke: 'currentColor', strokeWidth: 1.7, strokeLinejoin: 'round', 'aria-hidden': true,
@@ -338,6 +421,7 @@ const bundle = {
     const salesIcon = icon('M4 19V9M10 19V5M16 19v-7M22 19H2');
     const peopleIcon = icon('M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4m-5-6a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm6 0a3 3 0 0 0-3-3');
     const connIcon = icon('M9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0zM3.6 9a9 9 0 0 1 4.4-4.6M20.4 9a9 9 0 0 0-4.4-4.6M3.6 15a9 9 0 0 0 4.4 4.6M20.4 15a9 9 0 0 1-4.4 4.6');
+    const searchIcon = icon('M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm3 9-4-4');
 
     // 侧栏红点：链路异常才亮，正常时保持干净
     let health = null;
@@ -410,6 +494,10 @@ const bundle = {
     const button = (label, props = {}) => h('button', { className: 'sales-button', type: 'button', ...props }, label);
     const caption = (text, props = {}) => h('p', { className: 'sales-muted', ...props }, text);
     const status = stage => h('span', { className: 'sales-status', 'data-stage': stage }, stage);
+    const pendingResponse = item => ['waiting', 'unknown'].includes(item.firstResponse?.state);
+    const quietButton = (label, props = {}) => button(label, { className: 'sales-button sales-small-button', ...props });
+    const stat = (label, value, note) => h('div', { className: 'sales-stat', key: label },
+      h('span', null, label), h('strong', null, value), note && h('small', null, note));
     const eventLabel = { assign: '分派客资', follow: '记录跟进', import: '新增客户', handoff: '客户交接', grade: '客户分级',
       'queue-status': '客资状态', 'wecom-removed': '企微客户流失', 'wecom-restored': '企微客户恢复', 'identity-claim': '认领会话' };
     const queueLabels = { current: '当前', first: '初次跟进', following: '跟进中', reactivate: '待二次激活', closed: '已结束' };
@@ -441,6 +529,7 @@ const bundle = {
     const reportHashes = ['#sales-daily', '#sales-feishu-master'];
 
     const conversationLabels = { effective: '有具体业务交流', insufficient: '提到业务，交流待证实', none: '未见具体业务交流' };
+    const confidenceLabel = confidence => ({ high: '把握高', medium: '把握一般', low: '把握低' })[confidence] || '';
 
     function BusinessFactNote({ item, onEdit, onRevoke }) {
       const fact = item.confirmation;
@@ -458,134 +547,81 @@ const bundle = {
         item.canConfirm && fact && button('撤销确认', { onClick: () => onRevoke(item) }));
     }
 
-    function CommunicationReview({ item, date, role, onUpdate, onEdit, onRevoke }) {
+    const reviewKinds = {
+      communication: { label: '有效沟通', positive: 'effective', yes: '确认有效', no: '算无效', suggest: 'AI 核对',
+        statuses: conversationLabels, none: '无有效沟通' },
+      appointment: { label: '预约', positive: 'ready', yes: '确认预约', no: '确认未达成预约', suggest: 'AI 核对预约',
+        statuses: { ready: '客户已同意具体时间', pending: '预约待确认', none: '未见预约' }, none: '未达成预约' },
+      diagnosis: { label: '完成诊断', positive: 'completed', yes: '确认完成诊断', no: '确认未完成诊断', suggest: 'AI 核对诊断',
+        statuses: { completed: '有诊断完成记录', scheduled: '仅预约或准备', unclear: '诊断完成待核实', none: '未见诊断记录' }, none: '未完成诊断' },
+    };
+
+    function reviewVerdict(kind, suggestion, decision) {
+      return suggestion ? (suggestion.status === (decision === 'none' ? 'none' : reviewKinds[kind].positive) ? 'adopt' : 'override') : undefined;
+    }
+
+    function DailyReviewCard({ kind, item, date, role, onUpdate, onEdit, onRevoke, batchChoice, onBatchChoice, locked }) {
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
       const [reason, setReason] = useState(item.confirmation?.reason || '');
-      async function run(action, decision) {
+      const spec = reviewKinds[kind];
+      const draft = item.suggestion;
+      const confirmed = item.confirmation;
+      const confirmable = item.canConfirm && (!confirmed || item.stale) && (item.needsConfirmation || draft?.status === spec.positive);
+      const positive = draft?.status === spec.positive;
+      const appointmentTime = kind === 'appointment' && draft?.scheduledAt;
+      const evidence = draft?.evidence || [];
+      const quote = evidence.find(row => row.from === '客户') || evidence[0];
+      const confidence = confidenceLabel(draft?.confidence);
+      async function run(operation, decision) {
         setBusy(true);
         setError('');
         try {
-          await dailyRequest(role, { action, id: item.id, date, version: item.version, decision, reason });
+          await dailyRequest(role, { action: kind + '-' + operation, id: item.id, date, version: item.version,
+            decision, reason, ...(operation === 'confirm' && { aiVerdict: reviewVerdict(kind, draft, decision) }) });
           onUpdate();
-        } catch (error) {
-          setError(error.message);
-        } finally {
-          setBusy(false);
-        }
+        } catch (failure) { setError(failure.message); }
+        finally { setBusy(false); }
       }
-      const draft = item.suggestion;
-      return h('article', { className: 'sales-conversation-card', 'aria-label': item.name },
+      const disabled = busy || locked;
+      const adopt = decision => ({ disabled, className: 'sales-button sales-small-button sales-primary',
+        onClick: () => void run('confirm', decision) });
+      return h('article', { className: 'sales-conversation-card', 'aria-label': item.name + ' · ' + spec.label },
         h('div', { className: 'sales-grade-assessment-head' },
-          h('div', { className: 'sales-person' }, h('strong', null, item.name), caption(item.owner.name)),
-          h('span', { className: 'sales-sync-tag' }, item.sourceLabel + (item.confirmation
-            ? item.confirmation.decision === 'effective' ? ' · 有效' : ' · 无有效沟通'
-            : item.revokedByOwner ? ' · 已撤销' : ''))),
+          h('div', { className: 'sales-actions' }, h('strong', null, item.name), h('small', { className: 'sales-label' }, spec.label),
+            role === 'manager' && item.owner?.name && h('small', { className: 'sales-label' }, item.owner.name)),
+          draft ? pill('AI 建议：' + (appointmentTime ? '已约 ' + appointmentTime.slice(5).replace('T', ' ').replace('-', '/') : spec.statuses[draft.status] || '待核对')
+            + (confidence ? '（' + confidence + '）' : ''), 'blue')
+            : item.sourceLabel && pill(item.sourceLabel)),
         error && caption(error, { role: 'alert' }),
         draft ? h(Fragment, null,
-          h('strong', null, 'AI 核对 · ' + conversationLabels[draft.status]),
-          caption(draft.reason),
-          evidenceList(draft.evidence, '沟通依据'))
-          : h('div', { className: 'sales-actions' },
-            caption(item.sourceCount + ' 条当天记录可核对'),
-            button(busy ? '核对中…' : 'AI 核对', { disabled: busy, onClick: () => void run('communication-suggest') })),
-        item.confirmation && caption(item.confirmation.byName + ' · ' + when(item.confirmation.at) +
-          (item.confirmation.reason ? ' · ' + item.confirmation.reason : '')),
-        draft && item.canConfirm && (!item.confirmation || item.stale) && h(Fragment, null,
-          h('label', { className: 'sales-form' }, draft.status === 'effective' ? '补充说明（选填）' : '如确认为有效，补充当天的业务依据',
+          draft.reason && caption(draft.reason),
+          quote && h('p', { className: 'sales-review-quote' }, '“' + quote.text + '”',
+            quote.at && h('span', { className: 'sales-label' }, ' · ' + clock(quote.at))),
+          draft.completedOn && caption('实际完成日期 · ' + draft.completedOn))
+          : h('div', { className: 'sales-actions' }, caption(item.sourceCount + ' 条当天记录可核对'),
+            quietButton(busy ? '核对中…' : spec.suggest, { disabled, onClick: () => void run('suggest') })),
+        confirmed && caption([item.sourceLabel, confirmed.byName, confirmed.at && when(confirmed.at), confirmed.reason,
+          confirmed.scheduledAt && '预约 ' + confirmed.scheduledAt.replace('T', ' ')].filter(Boolean).join(' · ')),
+        draft && confirmable && h(Fragment, null,
+          kind === 'communication' && !positive && draft.status !== 'none' && h('label', { className: 'sales-form' }, '如确认为有效，补充当天的业务依据',
             h('input', { type: 'text', maxLength: 200, value: reason, onChange: event => setReason(event.target.value) })),
           h('div', { className: 'sales-actions' },
-            button('确认有效', { disabled: busy, onClick: () => void run('communication-confirm', 'effective') }),
-            button('确认无有效沟通', { disabled: busy, onClick: () => void run('communication-confirm', 'none') }))),
-        draft && !item.confirmation && !item.canConfirm && caption('由负责人确认后计入日报。'),
-        h(BusinessFactNote, { item, onEdit, onRevoke }));
-    }
-
-    const appointmentLabels = { ready: '客户已同意具体时间', pending: '预约待确认', none: '未见预约' };
-
-    function AppointmentReview({ item, date, role, onUpdate, onEdit, onRevoke }) {
-      const [busy, setBusy] = useState(false);
-      const [error, setError] = useState('');
-      const draft = item.suggestion;
-      const confirmed = item.confirmation;
-      async function run(action, decision) {
-        setBusy(true);
-        setError('');
-        try {
-          await dailyRequest(role, { action, id: item.id, date, version: item.version, decision });
-          onUpdate();
-        } catch (error) {
-          setError(error.message);
-        } finally {
-          setBusy(false);
-        }
-      }
-      return h('article', { className: 'sales-conversation-card', 'aria-label': item.name },
-        h('div', { className: 'sales-grade-assessment-head' },
-          h('div', { className: 'sales-person' }, h('strong', null, item.name), caption(item.owner.name)),
-          h('span', { className: 'sales-sync-tag' }, item.sourceLabel + (confirmed
-            ? confirmed.decision === 'none' ? ' · 无预约' : ' · 有预约'
-            : item.revokedByOwner ? ' · 已撤销' : ''))),
-        error && caption(error, { role: 'alert' }),
-        draft ? h(Fragment, null,
-          h('strong', null, 'AI 核对 · ' + appointmentLabels[draft.status]),
-          caption(draft.reason),
-          draft.status === 'ready' && caption('预约时间 · ' + when(draft.scheduledAt + ':00+08:00')
-            + '　客户同意 · ' + when(draft.acceptedAt)),
-          evidenceList(draft.evidence, '预约依据'))
-          : h('div', { className: 'sales-actions' },
-            caption(item.sourceCount + ' 条当天记录可核对'),
-            button(busy ? '核对中…' : 'AI 核对预约', { disabled: busy, onClick: () => void run('appointment-suggest') })),
-        confirmed && caption(confirmed.byName + ' · ' + when(confirmed.at) + ' 确认'),
-        draft?.status === 'ready' && (!confirmed || item.stale) && (item.canConfirm
-          ? h('div', null, button('确认预约', { disabled: busy, onClick: () => void run('appointment-confirm') }))
-          : caption('由负责人核对后确认。')),
-        draft && item.canConfirm && item.needsConfirmation &&
-          button('确认未达成预约', { disabled: busy, onClick: () => void run('appointment-confirm', 'none') }),
-        confirmed?.scheduledAt && caption('预约时间 · ' + when(confirmed.scheduledAt + ':00+08:00')),
-        h(BusinessFactNote, { item, onEdit, onRevoke }));
-    }
-
-    const diagnosisLabels = { completed: '有诊断完成记录', scheduled: '仅预约或准备', unclear: '诊断完成待核实', none: '未见诊断记录' };
-
-    function DiagnosisReview({ item, date, role, onUpdate, onEdit, onRevoke }) {
-      const [busy, setBusy] = useState(false);
-      const [error, setError] = useState('');
-      const draft = item.suggestion;
-      const confirmed = item.confirmation;
-      async function run(action, decision) {
-        setBusy(true);
-        setError('');
-        try {
-          await dailyRequest(role, { action, id: item.id, date, version: item.version, decision });
-          onUpdate();
-        } catch (error) {
-          setError(error.message);
-        } finally {
-          setBusy(false);
-        }
-      }
-      return h('article', { className: 'sales-conversation-card', 'aria-label': item.name },
-        h('div', { className: 'sales-grade-assessment-head' },
-          h('div', { className: 'sales-person' }, h('strong', null, item.name), caption(item.owner.name)),
-          h('span', { className: 'sales-sync-tag' }, item.sourceLabel + (confirmed
-            ? confirmed.decision === 'none' ? ' · 未完成诊断' : ' · 已完成诊断'
-            : item.revokedByOwner ? ' · 已撤销' : ''))),
-        error && caption(error, { role: 'alert' }),
-        draft ? h(Fragment, null,
-          h('strong', null, 'AI 核对 · ' + diagnosisLabels[draft.status]),
-          caption(draft.reason),
-          draft.completedOn && caption('实际完成日期 · ' + draft.completedOn),
-          evidenceList(draft.evidence, '诊断完成依据'))
-          : h('div', { className: 'sales-actions' },
-            caption(item.sourceCount + ' 条当天记录可核对'),
-            button(busy ? '核对中…' : 'AI 核对诊断', { disabled: busy, onClick: () => void run('diagnosis-suggest') })),
-        confirmed && caption(confirmed.byName + ' · ' + when(confirmed.at) + ' 确认'),
-        draft?.status === 'completed' && (!confirmed || item.stale) && (item.canConfirm
-          ? h('div', null, button('确认完成诊断', { disabled: busy, onClick: () => void run('diagnosis-confirm') }))
-          : caption('由负责人核对后确认。')),
-        draft && item.canConfirm && item.needsConfirmation &&
-          button('确认未完成诊断', { disabled: busy, onClick: () => void run('diagnosis-confirm', 'none') }),
+            (positive || kind === 'communication' && draft.status !== 'none') && quietButton(
+              appointmentTime ? '确认 ' + appointmentTime.slice(11, 16) : spec.yes, adopt(kind === 'communication' ? 'effective' : undefined)),
+            draft.status === 'none' ? quietButton('确认' + spec.none, adopt('none'))
+              : kind !== 'appointment' && quietButton(spec.no, { disabled, onClick: () => void run('confirm', 'none') }),
+            kind === 'appointment' ? quietButton('改时间 / 不算', { disabled, onClick: () => onEdit(item) })
+              : quietButton('改判', { disabled, onClick: () => onEdit(item) })),
+          kind === 'communication' && positive && h('details', null, h('summary', null, '补充说明'),
+            h('input', { type: 'text', 'aria-label': '补充说明', maxLength: 200, value: reason, onChange: event => setReason(event.target.value) }))),
+        kind === 'appointment' && draft && confirmable && draft.status !== 'none' &&
+          h('details', null, h('summary', null, '直接登记为未达成预约'),
+            quietButton(spec.no, { disabled, onClick: () => void run('confirm', 'none') })),
+        draft && !confirmed && !item.canConfirm && caption('由负责人确认后计入日报。'),
+        evidence.length > 0 && h('details', null, h('summary', null, '查看全部依据'), evidenceList(evidence, spec.label + '依据')),
+        onBatchChoice && h('label', { className: 'sales-actions' }, h('input', { type: 'checkbox', checked: Boolean(batchChoice), disabled,
+          onChange: event => onBatchChoice(event.target.checked) }), '上传时确认' + spec.none),
         h(BusinessFactNote, { item, onEdit, onRevoke }));
     }
 
@@ -605,7 +641,7 @@ const bundle = {
           : caption('聊天中暂未识别到明确的客户资料。'));
     }
 
-    function CustomerDossier({ lead, role, canEdit }) {
+    function CustomerDossier({ lead, role, canEdit, onLoaded }) {
       const [dossier, setDossier] = useState(null);
       const [error, setError] = useState('');
       const [editing, setEditing] = useState(false);
@@ -620,6 +656,7 @@ const bundle = {
         });
         return () => request.abort();
       }, [role, lead.id, lead.events?.length, lead.chatFacts?.version, revision]);
+      useEffect(() => { if (dossier) onLoaded?.(dossier); }, [dossier, onLoaded]);
 
       async function save(changes) {
         setBusy(true);
@@ -769,7 +806,7 @@ const bundle = {
             button('打开客户卡', { disabled: busy, onClick: () => onCustomer(customer.id) }))));
     }
 
-    function DailyDashboard({ role, masterCustomers, masterConfigured, masterOpen, selectedId, onCustomer, canUploadDaily }) {
+    function DailyDashboard({ role, masterCustomers, masterConfigured, masterOpen, selectedId, onCustomer, canUploadDaily, onBack }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
@@ -781,7 +818,12 @@ const bundle = {
       const [factError, setFactError] = useState('');
       const [reviewFilter, setReviewFilter] = useState('all');
       const [batchChoices, setBatchChoices] = useState({});
+      const [yesterdayUploaded, setYesterdayUploaded] = useState(false);
+      const factEditor = useRef(null);
+      const today = singaporeInput().slice(0, 10);
+      const yesterday = new Date(Date.parse(today + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
       const showMaster = masterOpen && masterCustomers;
+      useEffect(() => { if (editor) factEditor.current?.scrollIntoView({ block: 'nearest' }); }, [editor]);
       useEffect(() => {
         if (showMaster) return;
         const request = new AbortController();
@@ -793,6 +835,20 @@ const bundle = {
         });
         return () => request.abort();
       }, [role, revision, date, showMaster]);
+      useEffect(() => {
+        if (showMaster || role === 'manager') return;
+        const request = new AbortController();
+        dailyRequest(role, null, request.signal, 'personnel-preview', null, yesterday)
+          .then(result => setYesterdayUploaded(Boolean(result.receipt)), () => {});
+        return () => request.abort();
+      }, [role, showMaster, yesterday, revision]);
+      function chooseDate(day) {
+        setUploadFeedback(null);
+        setFactError('');
+        setEditor(null);
+        setDate(day);
+      }
+
       async function uploadDaily() {
         setUploading(true);
         setUploadFeedback(null);
@@ -822,14 +878,14 @@ const bundle = {
         } finally { setFactBusy(false); }
       }
       const factActions = kind => ({
-        onEdit: item => setEditor({ kind, item }),
+        onEdit: item => setEditor({ kind, item, override: Boolean(item.suggestion) }),
         onRevoke: item => {
           if (window.confirm('撤销后将更新该日期的日报，历史记录会保留。')) void editFact(kind, item, { operation: 'revoke' });
         },
       });
       if (showMaster) {
         return h(CustomerMaster, { role, customers: masterCustomers, initialId: selectedId, onCustomer, configured: masterConfigured,
-          onBack: () => { window.location.hash = '#sales-daily'; } });
+          onBack: onBack || (() => { window.location.hash = '#sales-daily'; }) });
       }
       if (!report) return h('section', { className: 'sales-daily' }, caption(error || '正在读取人员日报…', { role: error ? 'alert' : 'status' }),
         error && button('返回今天', { onClick: () => {
@@ -839,18 +895,21 @@ const bundle = {
       const max = Math.max(1, ...report.rows.map(row => row.wechatAdded));
       const activity = report.activity || [];
       const activityById = new Map(activity.map(row => [row.id, row]));
-      const reviewItems = items => items.filter(item => reviewFilter === 'all' ||
-        (reviewFilter === 'pending' ? item.needsConfirmation : item.sourceLabel === '系统判定'));
-      const reviewLabels = {
-        communication: { topic: '有效沟通', effective: '有具体业务交流', none: '无有效沟通' },
-        appointment: { topic: '预约', effective: '已达成预约', none: '未达成预约' },
-        diagnosis: { topic: '诊断', effective: '已完成诊断', none: '未完成诊断' },
-      };
+      const reviews = [['communication', report.reviews], ['appointment', report.appointments], ['diagnosis', report.diagnoses]]
+        .flatMap(([kind, items]) => (items || []).map(item => ({ kind, item })));
+      const pending = reviews.filter(({ item }) => item.needsConfirmation);
+      const automatic = reviews.filter(({ item }) => !item.needsConfirmation && (item.source === 'system' || item.sourceLabel === '系统判定'));
+      const pendingByKey = new Map(report.pendingReviews.map(item => [item.kind + '|' + item.id, item]));
       const batchReady = report.pendingReviews.every(item => item.decision || batchChoices[item.kind + '|' + item.id]);
-      const tile = (label, value, pending, pendingLabel = '待确认') => h('div', { className: 'sales-daily-kpi' },
-        h('span', null, label), h('strong', null, value),
-        h('small', { className: 'sales-kpi-meta', 'data-pending': Boolean(pending) },
-          pending ? pending + ' 位' + pendingLabel : pending === undefined ? '企微实际添加' : value ? '已确认' : '暂无确认'));
+      const reviewCard = ({ kind, item }) => {
+        const key = kind + '|' + item.id;
+        const batch = pendingByKey.get(key);
+        return h(DailyReviewCard, { key, kind, item, date, role, ...factActions(kind), locked: uploading,
+          batchChoice: batchChoices[key], onBatchChoice: canUploadDaily && !batch?.decision && batch?.canConfirmNegative
+            ? checked => setBatchChoices(current => ({ ...current, [key]: checked })) : null,
+          onUpdate: () => setRevision(value => value + 1) });
+      };
+      const pendingNote = count => count ? count + ' 项待确认' : '已计入';
       const cells = (row, withBar) => report.metrics.map(({ id, status }) => {
         const reviewed = reviewedMetrics[id];
         const value = id === 'wechatAdded'
@@ -864,46 +923,49 @@ const bundle = {
       });
       const showReceipts = role === 'manager' || teamMode;
       return h('section', { className: 'sales-daily', 'aria-label': role === 'manager' ? '团队日报' : '我的日报' },
-        h('div', { className: 'sales-list-head' },
-          h('div', { className: 'sales-actions' },
-            h('label', null, '统计日期 ', h('input', { type: 'date', value: date, max: report.today, disabled: uploading, onChange: event => {
-              if (event.target.value) { setUploadFeedback(null); setEditor(null); setDate(event.target.value); }
-            } })),
-            date !== report.today && button('回到今天', { disabled: uploading, onClick: () => { setUploadFeedback(null); setEditor(null); setDate(report.today); } })),
-          h('div', { className: 'sales-actions' },
-            button('刷新日报', { onClick: () => setRevision(value => value + 1) }),
-            canUploadDaily && button(uploading ? '正在上传…' : '确认并上传', {
-              className: 'sales-button sales-primary', disabled: uploading || !batchReady, onClick: () => void uploadDaily(),
-            }))),
+        canUploadDaily && h('div', { className: 'sales-daily-upload' }, button(uploading ? '正在上传…' : '确认并上传飞书', {
+          className: 'sales-button sales-primary', disabled: uploading || !batchReady, onClick: () => void uploadDaily(),
+          title: batchReady ? undefined : '请先核对待确认事项',
+        })),
+        h('div', { className: 'sales-toolbar sales-report-toolbar' },
+          h('div', { className: 'sales-chips' },
+            ...[[report.today, '今天 ' + report.today.slice(5).replace('-', '/')], [yesterday, '昨天' + (yesterdayUploaded ? ' · 已上传' : '')]]
+              .map(([day, label]) => button(label, { key: day, className: 'sales-chip', 'aria-pressed': day === date,
+                disabled: uploading, onClick: () => chooseDate(day) })),
+            h('label', { className: 'sales-chip sales-date-chip', 'data-selected': ![report.today, yesterday].includes(date) },
+              [report.today, yesterday].includes(date) ? '选择日期' : date,
+              h('input', { type: 'date', 'aria-label': '选择日期', value: date, max: report.today, disabled: uploading,
+                onClick: event => { try { event.currentTarget.showPicker?.(); } catch { /* native date control remains available */ } },
+                onChange: event => { if (event.target.value) chooseDate(event.target.value); } }))),
+          h('div', { className: 'sales-actions' }, h('span', { className: 'sales-label' }, '数字自动从聊天和跟进记录算出'),
+            quietButton('刷新日报', { disabled: uploading, onClick: () => setRevision(value => value + 1) }))),
+        h('div', { className: 'sales-stats', 'data-columns': 5 },
+          stat('新加微', report.totals.wechatAdded, '来自企微'),
+          stat('跟进客户', report.activityTotal?.followed ?? 0,
+            '聊天 ' + (report.activityTotal?.chatFollowed ?? 0) + ' · 电话 ' + activity.reduce((sum, row) => sum + (row.phoneCustomers ?? 0), 0)),
+          stat('有效沟通', report.totals.communicationConfirmed, pendingNote(report.totals.communicationPending)),
+          stat('预约', report.totals.appointmentConfirmed, pendingNote(report.totals.appointmentPending)),
+          stat('完成诊断', report.totals.diagnosisConfirmed, pendingNote(report.totals.diagnosisPending))),
         uploadFeedback && caption(uploadFeedback.text, { role: uploadFeedback.error ? 'alert' : 'status' }),
         factError && caption(factError, { role: 'alert' }),
-        canUploadDaily && report.pendingReviews.length > 0 && h('details', { open: true },
-          h('summary', null, '本次提交待确认 ' + report.pendingReviews.length + ' 项'),
-          h('ul', null, report.pendingReviews.map(item => {
-            const key = item.kind + '|' + item.id;
-            const labels = reviewLabels[item.kind];
-            const name = item.name + ' · ' + labels.topic;
-            return h('li', { key }, h('strong', null, name),
-              item.result && caption(item.result),
-              item.decision ? caption('确认并上传时登记为「' + labels[item.decision] + '」')
-                : item.canConfirmNegative ? h('label', null, h('input', { type: 'checkbox', checked: Boolean(batchChoices[key]),
-                  disabled: uploading, onChange: event => setBatchChoices(current => ({ ...current, [key]: event.target.checked })) }),
-                '确认' + labels.none)
-                  : caption('请先核对聊天或登记实际业务结果。'));
-          }))),
-        report.manualTargets?.length > 0 && !editor && button('人工登记业务事实', {
-          onClick: () => setEditor({ kind: 'communication', item: report.manualTargets[0] }),
-        }),
-        editor && h('form', { className: 'sales-form', onSubmit(event) {
+        h('div', { className: 'sales-section-title' }, h('h3', null, role === 'manager' ? '待确认' : '待你确认'),
+          h('span', null, '请核对原话和实际业务结果')),
+        pending.length ? h('div', { className: 'sales-review-list' }, ...pending.map(reviewCard)) : caption('暂无待确认事项。'),
+        h('details', { className: 'sales-disclosure' },
+          h('summary', null, '已自动计入 ' + automatic.length + ' 项 ', h('span', { className: 'sales-label' }, '· 点开查看和改判')),
+          automatic.length ? h('div', { className: 'sales-review-list' }, ...automatic.map(reviewCard)) : caption('暂无自动计入的事项。')),
+        editor && h('form', { key: editor.kind + ':' + editor.item.id, className: 'sales-form sales-card', ref: factEditor, onSubmit(event) {
           event.preventDefault();
           const fields = Object.fromEntries(new FormData(event.currentTarget));
-          void editFact(editor.kind, editor.item, { ...fields, manual: true });
+          const changedTime = editor.kind === 'appointment' && fields.scheduledAt && fields.scheduledAt !== editor.item.suggestion?.scheduledAt;
+          void editFact(editor.kind, editor.item, { ...fields, manual: true,
+            aiVerdict: editor.override ? changedTime ? 'override' : reviewVerdict(editor.kind, editor.item.suggestion, fields.decision) : undefined });
         } },
           h('div', { className: 'sales-actions' },
-            h('label', null, '客户 ', h('select', { value: editor.item.id, disabled: Boolean(editor.item.confirmation),
+            h('label', null, '客户 ', h('select', { value: editor.item.id, disabled: Boolean(editor.item.confirmation || editor.override),
               onChange: event => setEditor({ ...editor, item: report.manualTargets.find(row => row.id === event.target.value) }) },
-              ...report.manualTargets.map(row => h('option', { key: row.id, value: row.id }, row.name)))),
-            h('label', null, '事项 ', h('select', { value: editor.kind, disabled: Boolean(editor.item.confirmation),
+              ...(editor.override || editor.item.confirmation ? [editor.item] : report.manualTargets).map(row => h('option', { key: row.id, value: row.id }, row.name)))),
+            h('label', null, '事项 ', h('select', { value: editor.kind, disabled: Boolean(editor.item.confirmation || editor.override),
               onChange: event => setEditor({ ...editor, kind: event.target.value }) },
               h('option', { value: 'communication' }, '有效沟通'), h('option', { value: 'appointment' }, '预约'),
               h('option', { value: 'diagnosis' }, '完成诊断')))),
@@ -915,7 +977,7 @@ const bundle = {
                 : '' })),
           editor.kind === 'appointment' && h('label', null, '约定时间 ',
             h('input', { type: 'datetime-local', name: 'scheduledAt',
-              defaultValue: editor.item.confirmation?.scheduledAt || '' })),
+              defaultValue: editor.item.confirmation?.scheduledAt || editor.item.suggestion?.scheduledAt || '' })),
           h('select', { name: 'decision', 'aria-label': '确认结果', key: editor.kind,
             defaultValue: editor.item.confirmation?.decision || 'effective' },
             h('option', { value: 'effective' }, { communication: '有效沟通', appointment: '已达成预约', diagnosis: '已完成诊断' }[editor.kind]),
@@ -924,17 +986,17 @@ const bundle = {
             defaultValue: editor.item.confirmation?.reason || '' })),
           h('div', { className: 'sales-actions' }, button('保存事实', { type: 'submit', disabled: factBusy }),
             button('取消登记', { onClick: () => setEditor(null) }))),
+        report.manualTargets?.length > 0 && !editor && h('div', { className: 'sales-actions' }, quietButton('人工登记业务事实', {
+          onClick: () => setEditor({ kind: 'communication', item: report.manualTargets[0] }),
+        })),
+        h('details', { className: 'sales-disclosure' }, h('summary', null, '更多日报明细'),
+        h('div', { className: 'sales-daily' },
         report.availableDates.length > 0 && h('div', { className: 'sales-actions sales-personnel-dates', 'aria-label': '有记录的日期' },
           h('span', { className: 'sales-muted' }, '有记录的日期'),
           ...report.availableDates.slice(0, 6).map(day => button(day, {
             key: day, className: 'sales-button sales-personnel-date', 'aria-pressed': day === date,
             disabled: uploading, onClick: () => { setUploadFeedback(null); setEditor(null); setDate(day); },
           }))),
-        h('div', { className: 'sales-daily-kpis' },
-          tile('成功加微', report.totals.wechatAdded),
-          tile('有效沟通', report.totals.communicationConfirmed, report.totals.communicationPending, '待核'),
-          tile('预约', report.totals.appointmentConfirmed, report.totals.appointmentPending),
-          tile('实际完成诊断', report.totals.diagnosisConfirmed, report.totals.diagnosisPending)),
         h('h2', null, '人员汇总'),
         h('div', { className: 'sales-daily-table sales-personnel-table' }, h('table', { 'aria-label': '人员日报' },
           h('thead', null, h('tr', null, h('th', { scope: 'col' }, '销售'),
@@ -965,24 +1027,11 @@ const bundle = {
           ...[['all', '全部事项'], ['pending', role === 'manager' ? '待确认' : '待你确认'],
             ...(role === 'manager' ? [['system', '系统判定']] : [])].map(([value, label]) =>
             button(label, { key: value, 'aria-pressed': reviewFilter === value, onClick: () => setReviewFilter(value) }))),
-        reviewItems(report.reviews).length > 0 && h('section', { 'aria-label': '沟通核对' },
-          h('h2', null, '沟通核对'),
-          ...reviewItems(report.reviews).map(item => h(CommunicationReview, {
-            key: item.id, item, date, role, ...factActions('communication'), onUpdate: () => setRevision(value => value + 1),
-          }))),
-        reviewItems(report.appointments).length > 0 && h('section', { 'aria-label': '预约核对' },
-          h('h2', null, '预约核对'),
-          ...reviewItems(report.appointments).map(item => h(AppointmentReview, {
-            key: item.id, item, date, role, ...factActions('appointment'), onUpdate: () => setRevision(value => value + 1),
-          }))),
-        reviewItems(report.diagnoses).length > 0 && h('section', { 'aria-label': '诊断完成核对' },
-          h('h2', null, '诊断完成核对'),
-          ...reviewItems(report.diagnoses).map(item => h(DiagnosisReview, {
-            key: item.id, item, date, role, ...factActions('diagnosis'), onUpdate: () => setRevision(value => value + 1),
-          }))),
+        h('div', { className: 'sales-review-list' }, ...reviews.filter(({ item }) => reviewFilter === 'all' ||
+          (reviewFilter === 'pending' ? item.needsConfirmation : item.source === 'system' || item.sourceLabel === '系统判定')).map(reviewCard)),
         h('details', { className: 'sales-personnel-sources' }, h('summary', null, '查看统计口径和缺少的数据'),
           h('dl', null, ...report.metrics.map(metric => h(Fragment, { key: metric.id },
-            h('dt', null, h('strong', null, metric.label)), h('dd', { className: 'sales-muted' }, metric.detail))))),
+            h('dt', null, h('strong', null, metric.label)), h('dd', { className: 'sales-muted' }, metric.detail))))))),
         date === report.today && h(Fragment, null, h('h2', null, '到期与逾期待办'),
           report.overdueDaily?.length > 0 && h('ul', { 'aria-label': '昨日日报待确认' },
             report.overdueDaily.map(row => h('li', { key: row.id }, row.name + '昨日日报待确认 ' + row.needsConfirmation + ' 项'))),
@@ -993,6 +1042,122 @@ const bundle = {
               h('span', { className: 'sales-muted' }, item.owner + ' · ' + item.nextAt),
               h('span', { className: 'sales-status', 'data-stage': item.overdue ? '逾期' : '今日到期' }, item.overdue ? '逾期' : '今日到期'))))
             : caption('当前没有到期或逾期待办。')));
+    }
+
+    function teamAlerts({ leads, ledger, pendingClaims, report, onCustomer, onClaims, onSettings, onReports }) {
+      const people = ledger?.collectionEmployees || [];
+      const actions = [];
+      for (const row of ledger?.noContactPermission || []) {
+        const name = people.find(person => person.memberId === row.memberId)?.name || row.memberId;
+        actions.push({ key: 'permission:' + row.memberId, tone: 'red',
+          text: name + ' 的企微账号没有「客户联系」权限，新客户进不来', label: '查看处理办法', run: () => onSettings('wecom') });
+      }
+      const timeouts = new Set((ledger?.notifications?.recent || []).filter(row =>
+        ['first-response', 'first-response-15', 'first-response-30'].includes(row.type) && dateKey(row.updated) === report.today).map(row => row.lead));
+      const late = leads.filter(item => timeouts.has(item.id) || item.firstResponse?.overdue === true);
+      for (const lead of late) {
+        const first = lead.firstResponse;
+        const detail = first?.state === 'replied' ? '首响用了 ' + first.minutes + ' 分钟' : '首响超时';
+        actions.push({ key: 'late:' + lead.id, tone: 'orange', text: lead.name + ' ' + detail +
+          (lead.owner?.name ? '（负责人：' + lead.owner.name + '）' : ''), label: '查看客户', run: () => onCustomer(lead.id) });
+      }
+      const overdue = (report.firstResponse || []).reduce((sum, row) => sum + (row.overdue || 0), 0);
+      if (overdue > late.length) actions.push({ key: 'overdue', tone: 'orange',
+        text: '另有 ' + (overdue - late.length) + ' 位客户首响超时', label: '查看首响', run: () => onReports('first') });
+      if (pendingClaims > 0) actions.push({ key: 'claims', tone: 'blue',
+        text: pendingClaims + ' 个本机会话等确认属于哪位客户', label: '去认领', run: onClaims });
+      for (const person of people.filter(row => row.freshness === 'stale' || row.state === 'offline')) {
+        actions.push({ key: 'collection:' + person.employeeId, tone: 'orange', text: person.name + ' 的采集已超过工作时段的更新期限',
+          label: '查看采集状态', run: () => onSettings('connection') });
+      }
+      const unsubmitted = new Map();
+      for (const row of report.overdueDaily || []) unsubmitted.set(row.id, row.name + ' 的昨日日报还有 ' + row.needsConfirmation + ' 项待确认');
+      for (const row of report.activity || []) {
+        if (row.hasBusiness && !row.receipt && !unsubmitted.has(row.id)) unsubmitted.set(row.id, row.name + ' 的今日日报尚未上传');
+      }
+      for (const [id, text] of unsubmitted) actions.push({ key: 'report:' + id, tone: 'orange',
+        text, label: '查看日报', run: () => onReports('daily') });
+      return actions;
+    }
+
+    function TeamDashboard({ data, admin, onCustomer, onClaims, onSettings, onReports, onMaster }) {
+      const [report, setReport] = useState(null);
+      const [ledger, setLedger] = useState(null);
+      const [directory, setDirectory] = useState([]);
+      const [error, setError] = useState('');
+      const [ledgerError, setLedgerError] = useState('');
+      const [revision, setRevision] = useState(0);
+      useEffect(() => {
+        const request = new AbortController();
+        const read = (promise, set, failure) => promise.then(result => {
+          if (!request.signal.aborted) set(result);
+        }, error => { if (!request.signal.aborted) failure?.(error.message); });
+        setError('');
+        setLedgerError('');
+        void read(dailyRequest('manager', null, request.signal, 'personnel-preview'), setReport, setError);
+        void read(salesApi('notification-status', null, request.signal), setLedger, setLedgerError);
+        if (admin) void read(salesApi('people', null, request.signal), result => setDirectory(result.people || []));
+        return () => request.abort();
+      }, [admin, revision, data]);
+      if (!report) return h('section', { className: 'sales-daily' },
+        caption(error || '正在读取团队数据…', { role: error ? 'alert' : 'status' }),
+        error && button('重新读取', { onClick: () => setRevision(value => value + 1) }));
+      const employee = ledger?.collectionEmployees || [];
+      const roster = new Map([
+        ...employee.map(row => [row.ownerId || row.employeeId, { id: row.ownerId || row.employeeId, name: row.name }]),
+        ...report.rows.filter(row => row.id !== 'manager').map(row => [row.id, row]),
+        ...directory.filter(row => row.status !== 'disabled').map(row => [row.id, row]),
+      ]);
+      const responseRows = report.firstResponse || data.firstResponseToday || [];
+      const replied = responseRows.reduce((sum, row) => sum + (row.replied || 0), 0);
+      const average = replied ? Math.round(responseRows.reduce((sum, row) => sum + (row.averageMinutes || 0) * (row.replied || 0), 0) / replied * 10) / 10 : null;
+      const overdue = responseRows.reduce((sum, row) => sum + (row.overdue || 0), 0);
+      const activity = report.activity || [];
+      const alerts = teamAlerts({ leads: data.leads || [], ledger, report, pendingClaims: data.pendingClaims,
+        onCustomer, onClaims, onSettings, onReports });
+      const activityById = new Map(activity.map(row => [row.id, row]));
+      const summaryRows = new Map(report.rows.map(row => [row.id, row]));
+      const collectState = { fresh: '正常', waiting: '等待采集', stale: '断线', 'off-hours': '非工作时段' };
+      return h('section', { className: 'sales-daily sales-team-overview', 'aria-label': '团队' },
+        h('div', { className: 'sales-stats', 'data-columns': 4 },
+          stat('今天新客', report.totals.wechatAdded, roster.size + ' 人'),
+          stat('平均首响', average == null ? '—' : average + ' 分钟', '超时 ' + overdue + ' 位'),
+          stat('跟进客户', report.activityTotal?.followed ?? 0, '聊天 ' + (report.activityTotal?.chatFollowed ?? 0) +
+            ' · 电话 ' + activity.reduce((sum, row) => sum + (row.phoneCustomers ?? 0), 0)),
+          stat('日报', activity.filter(row => row.receipt && row.id !== 'manager').length + ' / ' + roster.size, '已上传 / 团队人数')),
+        h('div', { className: 'sales-section-title' }, h('h3', null, '需要你处理')),
+        (error || ledgerError) && caption(error || ledgerError, { role: 'alert' }),
+        alerts.length ? h('ul', { className: 'sales-items' }, ...alerts.map(row =>
+          h('li', { className: 'sales-team-alert', key: row.key },
+            h('span', null, h('i', { className: 'sales-dot-state', 'data-tone': row.tone, 'aria-hidden': true }), row.text),
+            quietButton(row.label, { onClick: row.run })))) : caption(ledger ? '当前暂无待处理事项。' : '正在读取通知和采集状态…'),
+        h('div', { className: 'sales-section-title' }, h('h3', null, '今天每个人')),
+        h('div', { className: 'sales-daily-table sales-team-table' }, h('table', { 'aria-label': '今天每个人' },
+          h('thead', null, h('tr', null, ...['人员', '新客', '平均首响', '超时', '跟进客户', '采集', '日报']
+            .map(label => h('th', { key: label, scope: 'col' }, label)))),
+          h('tbody', null, ...[...roster.values()].map(person => {
+            const source = employee.find(row => row.employeeId === person.id || row.ownerId === person.id);
+            const row = activityById.get(person.id);
+            const first = responseRows.find(item => item.id === person.id);
+            const synced = row?.dailyStatus === '已上传' && row?.syncState !== 'updated';
+            const wecom = person.status === 'pending-login' ? '企微 · 未登录' : person.wecomBound || source ? '企微已绑定' : '';
+            return h('tr', { key: person.id },
+              h('th', { scope: 'row' }, h('span', { className: 'sales-team-person' },
+                h('span', { className: 'sales-tile', 'aria-hidden': true }, [...person.name][0]),
+                h('span', null, h('strong', null, person.name), wecom && h('small', null, wecom)))),
+              h('td', null, summaryRows.get(person.id)?.wechatAdded ?? '—'),
+              h('td', null, first?.averageMinutes == null ? '—' : first.averageMinutes + ' 分钟'),
+              h('td', { className: first?.overdue > 0 ? 'sales-warning' : undefined }, first?.overdue ?? '—'),
+              h('td', null, row?.followed ?? '—'),
+              h('td', { className: source?.freshness === 'fresh' ? 'sales-positive' : source?.freshness === 'stale' ? 'sales-warning' : undefined },
+                source ? collectState[source.freshness] || '待核对' : '暂无采集状态'),
+              h('td', { className: synced ? 'sales-positive' : row?.needsConfirmation ? 'sales-warning' : undefined },
+                row?.syncState === 'updated' ? '有更新待上传' : row?.dailyStatus || '—'));
+          })))),
+        h('div', { className: 'sales-actions' },
+          quietButton('团队日报明细', { onClick: () => onReports('daily') }),
+          onMaster && quietButton('飞书客户主表', { onClick: onMaster }),
+          quietButton('刷新团队', { onClick: () => setRevision(value => value + 1) })));
     }
 
     function evidenceList(items, label) {
@@ -1050,7 +1215,7 @@ const bundle = {
             caption('填入下方等级，保存后生效。'))));
     }
 
-    function DailyCustomerActions({ lead, role, busy, onSubmit, gradingReady, canEdit }) {
+    function DailyCustomerActions({ lead, role, busy, onSubmit, gradingReady, canEdit, suggestedStep }) {
       const savedGrade = lead.autoGradeEnabled ? lead.gradeLocked ? lead.manualGrade || '__clear' : '__auto' : lead.grade || '';
       const [chosenGrade, setChosenGrade] = useState(savedGrade);
       const [cReason, setCReason] = useState(lead.cReason || '');
@@ -1088,7 +1253,7 @@ const bundle = {
                 ? [option('__auto', '跟随系统评级'), option('__clear', '人工清空评级')]
                 : [option('', '待分级')]), ...['S', 'A', 'B', 'C'].map(item => option(item, item + ' 级')))),
             lead.queueStatus !== 'closed' && label('计划跟进日期', h('input', { name: 'nextAt', type: 'date', defaultValue: lead.nextAt || '' }))),
-          lead.queueStatus !== 'closed' && label('下一步跟进', h('input', { name: 'nextStep', type: 'text', maxLength: 240, defaultValue: lead.nextStep || '' })),
+          lead.queueStatus !== 'closed' && label('下一步跟进', h('input', { key: suggestedStep || 'saved', name: 'nextStep', type: 'text', maxLength: 240, defaultValue: suggestedStep || lead.nextStep || '' })),
           label('联系限制', h('input', { name: 'contactRestriction', type: 'text', maxLength: 240, defaultValue: lead.contactRestriction || '' })),
           label('客户备注', h('textarea', { name: 'note', maxLength: 500, defaultValue: lead.note || '' })),
           chosenGrade === 'C' && label('C 级原因', h('select', { name: 'cReason', value: cReason, onChange: event => {
@@ -1119,36 +1284,6 @@ const bundle = {
             h('div', null, primary('保存补录')))));
     }
 
-    function CustomerOverview({ lead, followups }) {
-      const day = singaporeInput().slice(0, 10);
-      const due = lead.nextAt && (lead.nextAt < day ? '逾期' : lead.nextAt === day ? '今日到期' : '已安排');
-      const incoming = Number(lead.chatFacts?.incomingCount ?? lead.followStat?.incomingCount) || 0;
-      const outgoing = Number(lead.chatFacts?.outgoingCount ?? lead.followStat?.outgoingCount) || 0;
-      const messages = incoming + outgoing;
-      const archived = lead.chatFacts?.count ?? lead.profile?.chatCount ?? lead.profile?.chats?.length ?? 0;
-      const activity = [lead.chatFacts?.lastAt ?? lead.profile?.lastChatAt, ...followups.map(event => event.occurredAt || event.at)]
-        .reduce((latest, time) => Math.max(latest, Date.parse(time) || 0), 0);
-      return h('div', { className: 'sales-overview', 'aria-label': '客户进展' },
-        h('section', { className: 'sales-next-card', 'aria-label': '下一步跟进' },
-          h('div', { className: 'sales-next-title' }, h('span', { className: 'sales-overview-label' }, '下一步跟进'),
-            due && status(due)),
-          h('p', { className: 'sales-next-text' }, lead.queueStatus === 'closed' ? '无活动计划' : lead.nextStep || '待安排跟进'),
-          lead.closedLegacyPlan && caption('历史计划 · ' + [lead.closedLegacyPlan.nextStep, lead.closedLegacyPlan.nextAt].filter(Boolean).join(' · ')),
-          lead.nextAt && h('time', { className: 'sales-muted', dateTime: lead.nextAt }, lead.nextAt)),
-        h('section', { className: 'sales-activity-card', 'aria-label': '沟通概览' },
-          h('span', { className: 'sales-overview-label' }, '沟通概览'),
-          h('div', { className: 'sales-activity-numbers' },
-            h('div', null, h('strong', null, archived), h('span', null, '归档聊天')),
-            h('div', null, h('strong', null, followups.length), h('span', null, '跟进记录'))),
-          messages > 0 && h('div', { className: 'sales-chat-strip', role: 'img',
-            'aria-label': '企微消息分布，客户 ' + incoming + ' 条，销售 ' + outgoing + ' 条' },
-            h('span', { style: { width: (incoming / messages) * 100 + '%' } }),
-            h('span', { style: { width: (outgoing / messages) * 100 + '%' } })),
-          messages > 0 && h('div', { className: 'sales-muted sales-chat-legend' },
-            h('span', null, '客户 ' + incoming), h('span', null, '销售 ' + outgoing)),
-          activity > 0 && caption('最近沟通 · ' + when(activity))));
-    }
-
     function FirstResponseReport({ rows }) {
       return h('div', { className: 'sales-daily-table' }, h('table', { 'aria-label': '首响统计' },
         h('thead', null, h('tr', null, ...['销售', '平均分钟', '中位分钟', '超时', '未知']
@@ -1174,84 +1309,72 @@ const bundle = {
           button(confirming ? '确认已回复' : '我已回复', { disabled: busy, onClick: confirming ? onConfirm : onAsk }));
     }
 
-    function CustomerDetail({ lead, agents, dailyAgents, role, busy, onSubmit, onRevokeBackfill, gradingReady, onOpenPortrait, onOpenPhone,
-      readOnly, onMasterUpload, masterReceipt, phoneUnavailable, firstResponsePanel }) {
+    function CustomerDetail({ lead, agents, dailyAgents, role, busy, onSubmit, onRevokeBackfill, gradingReady,
+      readOnly, onMasterUpload, masterReceipt, firstResponsePanel, initialPanel = 'overview', onClose, feedback, onOpenChat, phoneUnavailable }) {
+      const [panel, setPanel] = useState(initialPanel);
+      const [editor, setEditor] = useState('');
+      const [replyGeneration, setReplyGeneration] = useState(false);
       const [confirmBackfill, setConfirmBackfill] = useState('');
-      if (!lead) return h('aside', { className: 'sales-side', 'aria-label': '客户详情' },
-        h('h3', null, '客户详情'), caption('这里显示选中客资的详情和跟进记录。'));
+      const [chat, setChat] = useState(null);
+      const [dossier, setDossier] = useState(null);
+      const [followDate, setFollowDate] = useState(lead?.nextAt || '');
+      const [chatError, setChatError] = useState('');
+      const planEditor = useRef(null);
+      useEffect(() => { if (editor) planEditor.current?.scrollIntoView({ block: 'nearest' }); }, [editor]);
+      useEffect(() => setFollowDate(lead?.nextAt || ''), [lead?.nextAt]);
+      useEffect(() => {
+        if (!teamMode || !lead) return;
+        const request = new AbortController();
+        salesApi('chat?' + new URLSearchParams({ lead: lead.id }), null, request.signal).then(result => {
+          if (result.active?.id === lead.id) setChat(result.active);
+        }, failure => { if (!request.signal.aborted) setChatError(failure.message); });
+        return () => request.abort();
+      }, [lead?.id, lead?.chatFacts?.version]);
+      if (!lead) return caption('请选择客户。');
       const assignable = !readOnly && !lead.owner && role === 'manager';
       const canFollow = lead.capabilities?.edit === true;
       const events = lead.events || [];
       const followups = events.filter(event => event.type === 'follow' && !event.revokedAt);
-      const recentChats = lead.chatFacts?.recent ?? lead.profile?.chats ?? [];
+      const recentChats = chat?.messages ?? recentChatsFor(lead);
+      const portrait = chat?.portraitHistory?.[0];
+      const advice = portrait?.approach || lead.profile?.ai?.nextAction || lead.automaticGrade?.nextAction;
+      const evidence = chat?.messages?.filter(message => portrait?.evidence?.includes(message.id)) || [];
+      const fields = dossier?.fields || {};
+      const value = (key, fallback) => fields[key]?.manual ? fields[key].value || '已人工清空' : fields[key]?.value || fallback;
+      const customerStatus = customerState(lead);
       const note = (lead.note || '').trim();
-      const showNote = note && !(lead.wecom && note === '企微新增测试客户，等待接待人记录首联。');
-      const action = assignable ? h('form', { className: 'sales-submit', onSubmit: e => onSubmit(e, 'assign') },
+      const showNote = note && !/^企微新增(?:测试)?客户，等待接待人记录首联。?$/.test(note);
+      const setPlan = () => setEditor('suggestion');
+      const openReply = generate => { setReplyGeneration(generate); setPanel('reply'); };
+      const nav = [['overview', '概览'], ['chat', '聊天记录'], ['reply', '回复草稿'], ['follow', '跟进记录']];
+      const setting = (label, hint, content, action) => h('div', { className: 'sales-setting-row', key: label },
+        h('div', null, label, hint && h('small', null, hint)),
+        h('div', { className: 'sales-detail-value' }, content, action));
+      const first = lead.firstResponse;
+      const followForm = (phone = false) => assignable ? h('form', { className: 'sales-submit', onSubmit: e => onSubmit(e, 'assign') },
         h('select', { name: 'owner', 'aria-label': '跟进人', defaultValue: '', required: true },
           h('option', { value: '' }, '选择跟进人'),
           ...agents.map(agent => h('option', { key: agent.id, value: agent.id }, agent.name))),
         button('确认分派', { type: 'submit', disabled: busy, className: 'sales-button sales-primary' }))
-        : canFollow ? h('form', { className: 'sales-form', onSubmit: e => onSubmit(e, 'follow') },
-          h('label', null, '沟通情况', h('textarea', {
-            name: 'note', required: true, maxLength: 500, placeholder: '记录客户需求和下一步',
+        : canFollow ? h('form', { className: 'sales-form', onSubmit: e => onSubmit(e, 'follow'), key: 'follow-' + (lead.events?.[0]?.id || '') },
+          h('label', null, phone ? '电话沟通记录' : '记录跟进', h('textarea', {
+            name: 'note', rows: 2, required: true, maxLength: 500,
+            placeholder: '电话或线下沟通的情况写在这里，企微聊天会自动记录',
           })),
-          h('div', { className: 'sales-submit' },
-            teamMode ? h('label', null, '沟通渠道', h('select', { name: 'channel' },
-              ...['企微', '电话', '其他'].map(channel => h('option', { key: channel }, channel))))
-              : h('label', null, '下次跟进', h('input', { name: 'nextAt', type: 'date', defaultValue: lead.nextAt || '' })),
-            button('保存跟进', { type: 'submit', disabled: busy, className: 'sales-button sales-primary' }))) : null;
-
-      return h('aside', { className: 'sales-side', 'aria-label': '客户详情', id: 'sales-detail' },
-        h('div', { className: 'sales-customer-header' },
-          h('div', null,
-            h('div', { className: 'sales-customer-name' }, h('h2', null, lead.name), gradeLabel(displayGrade(lead)),
-              status(queueLabel(lead)), lead.identityPending && status('待统一身份')),
-            h('div', { className: 'sales-customer-meta' },
-              caption([lead.owner?.name || '未分派', lead.source, lead.enteredAt && when(lead.enteredAt), lead.contact].filter(Boolean).join(' · ')))),
-          canFollow && onMasterUpload && h('div', { className: 'sales-actions' },
-            button('手动上传飞书', { disabled: busy, onClick: onMasterUpload }),
-            masterReceipt && h('a', { href: masterReceipt.url, target: '_blank', rel: 'noreferrer' },
-              '上次飞书上传记录'))),
-        firstResponsePanel,
-        h(CustomerOverview, { lead, followups }),
-        teamMode && h(CustomerDossier, { key: lead.id, lead, role, canEdit: canFollow }),
-        showNote && h('p', { className: 'sales-note' }, note),
-        teamMode && canFollow && h('details', { className: 'sales-section sales-customer-disclosure' },
-          h('summary', null, '调整客资状态'),
-          h('form', { className: 'sales-submit', onSubmit: event => onSubmit(event, 'queue-status') },
-            h('label', null, '客资状态', h('select', { name: 'queue', defaultValue: lead.queueOverride || (lead.queueStatus === 'closed' ? 'closed' : 'auto'),
-              key: lead.queueOverride || lead.queueStatus },
-              h('option', { value: 'auto' }, '按跟进记录识别'),
-              h('option', { value: 'following' }, '跟进中'),
-              h('option', { value: 'reactivate' }, '待二次激活'),
-              h('option', { value: 'closed' }, '已结束'))),
-            button('保存状态', { type: 'submit', disabled: busy }))),
-        dailyAgents && h('details', { className: 'sales-section sales-customer-disclosure' },
-          h('summary', null, canFollow ? '编辑分级和跟进计划' : '查看分级和跟进计划'),
-          h(DailyCustomerActions, { lead, role, busy, onSubmit, gradingReady, canEdit: canFollow })),
-        onOpenPortrait && (lead.profile?.ai || recentChats.length || lead.events?.some(item => item.type === 'follow' && !item.revokedAt))
-          ? h('section', { className: 'sales-section sales-person', 'aria-label': '画像入口' },
-            h('span', null, '客户画像'), button('查看画像', { onClick: onOpenPortrait }))
-          : null,
-        (canFollow && onOpenPhone || phoneUnavailable) ? h('section', { className: 'sales-section sales-person', 'aria-label': '电话沟通' },
-          h('span', null, '电话沟通'), button('导入电话录音', { onClick: onOpenPhone, disabled: phoneUnavailable,
-            title: phoneUnavailable ? '当前运行方式不支持录音转写' : undefined })) : null,
-        Boolean(recentChats.length) && h('details', { className: 'sales-section sales-customer-disclosure' },
-          h('summary', null, '最近聊天（' + recentChats.length + '）'),
-          h('ol', { className: 'sales-events' }, recentChats.map((chat, i) =>
-            h('li', { key: chat.id || chat.at + ':' + i },
-              h('div', { className: 'sales-event-head' },
-                h('strong', null, chat.from),
-                h('time', { dateTime: chat.at, className: 'sales-muted' }, when(chat.at))),
-              h('p', null, chat.text))))),
-        !teamMode && lead.wecom && h('section', { className: 'sales-section' },
-          caption('飞书联调表 · ' + (lead.feishuSync || '待同步')),
-          canFollow && lead.feishuSync !== '已同步' &&
-            button('重试飞书同步', { disabled: busy, onClick: e => onSubmit(e, 'sync') })),
-        action && h('details', { className: 'sales-section sales-customer-disclosure' },
-          h('summary', null, assignable ? '分派给销售' : '记录跟进'), action),
-        h('details', { className: 'sales-section sales-customer-disclosure' }, h('summary', null, '跟进与分级历史'),
-          events.length ? h('ol', { className: 'sales-events' }, events.map((event, i) => {
+          teamMode && lead.queueStatus !== 'closed' && followDate && followDate !== (lead.nextAt || '') && !lead.nextStep &&
+            h('label', null, '下一步跟进', h('input', { name: 'followNextStep', required: true, maxLength: 240 })),
+          h('div', { className: 'sales-actions sales-detail-actions' },
+            teamMode && h('label', null, '渠道', h('select', { name: 'channel', defaultValue: phone ? '电话' : '企微' },
+              ...['企微', '电话', '其他'].map(channel => h('option', { key: channel }, channel)))),
+            lead.queueStatus !== 'closed' && h('label', null, '下次跟进', h('input', { name: 'nextAt', type: 'date',
+              value: followDate, onChange: event => setFollowDate(event.target.value) })),
+            button('保存', { type: 'submit', disabled: busy, className: 'sales-button sales-primary' }))) : null;
+      const plan = dailyAgents && h('details', { className: 'sales-disclosure', ref: planEditor, open: editor ? true : undefined,
+        onToggle: event => { if (!event.currentTarget.open && editor) setEditor(''); } },
+        h('summary', null, canFollow ? '编辑分级和跟进计划' : '查看分级和跟进计划'),
+        h(DailyCustomerActions, { lead, role, busy, onSubmit, gradingReady, canEdit: canFollow,
+          suggestedStep: editor === 'suggestion' ? advice : undefined }));
+      const history =           events.length ? h('ol', { className: 'sales-events' }, events.map((event, i) => {
             const backfill = event.type === 'follow' && event.recordedBy && event.id;
             const mayRevoke = dailyAgents && backfill && !event.revokedAt && canFollow && event.recordedBy === role;
             return h('li', { key: event.id || event.at + ':' + i, 'data-revoked': Boolean(event.revokedAt) },
@@ -1275,11 +1398,86 @@ const bundle = {
                     button('取消', { disabled: busy, onClick: () => setConfirmBackfill('') }))
                   : button('撤销补录', { disabled: busy, onClick: () => setConfirmBackfill(event.id) })));
           }))
-            : caption('分派和沟通结果会显示在这里。')));
+            : caption('分派和沟通结果会显示在这里。');
+      return h('div', { className: 'sales-split sales-detail-split' },
+        h('nav', { className: 'sales-split-nav', 'aria-label': '客户详情分区' },
+          h('h2', null, '客户详情'),
+          ...nav.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': (panel === id || panel === 'phone' && id === 'follow') ? 'step' : undefined,
+            onClick: () => id === 'reply' ? openReply(false) : setPanel(id) }, label,
+          id === 'chat' && h('small', null, lead.chatFacts?.count ?? recentChats.length)))),
+        h('div', { className: 'sales-split-main sales-detail-main', id: 'sales-detail' },
+          h('header', { className: 'sales-customer-header' },
+            h('div', null, h('div', { className: 'sales-customer-name' }, h('h2', null, lead.name),
+              displayGrade(lead) && gradeLabel(displayGrade(lead)), pill(customerStatus.text, customerStatus.tone),
+              lead.identityPending && status('待统一身份')),
+            caption([lead.source, lead.enteredAt && when(lead.enteredAt) + ' 加入', lead.owner?.name ? '负责人 ' + lead.owner.name : '未分派'].filter(Boolean).join(' · '))),
+            h(CloseButton, { onClose })),
+          feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': feedback.error }),
+          panel === 'overview' && h(Fragment, null,
+            h('section', { className: 'sales-soft-card', 'aria-label': 'AI 建议' },
+              h('div', { className: 'sales-actions' }, pill('AI 建议', 'blue'), h('span', { className: 'sales-label' },
+                [chat && '当前有 ' + chat.messages.length + ' 条聊天和 ' + followups.length + ' 条跟进', portrait?.at && when(portrait.at)].filter(Boolean).join(' · '))),
+              h('p', null, advice || '有聊天或跟进记录后，可以生成回复草稿。'),
+              ...evidence.slice(0, 2).map(message => caption('“' + message.text + '” · ' + when(message.at), { key: message.id })),
+              h('div', { className: 'sales-actions' },
+                teamMode && button('生成回复草稿', { className: 'sales-button sales-primary', disabled: !recentChats.length && !followups.length,
+                  onClick: () => openReply(true) }),
+                canFollow && dailyAgents && advice && lead.queueStatus !== 'closed' && button('设为下一步', { onClick: setPlan }))),
+            h('div', null,
+              setting('首响', '加入到第一条人工回复', first?.state === 'replied' ? h(Fragment, null,
+                '用时 ' + first.minutes + ' 分钟', pill('已首响', 'green')) : firstResponsePanel || '待核对'),
+              setting('下一步', '到期会提醒负责人', [lead.nextStep, lead.nextAt].filter(Boolean).join(' · ') || '待安排',
+                canFollow && dailyAgents && quietButton('改', { onClick: () => setEditor('plan') })),
+              setting('客户等级', 'AI 初评，确认后生效', h(Fragment, null, gradeLabel(displayGrade(lead)),
+                confidenceLabel(lead.automaticGrade?.confidence) && h('small', null, 'AI ' + confidenceLabel(lead.automaticGrade.confidence))),
+                canFollow && dailyAgents && quietButton('改判', { onClick: () => setEditor('plan') })),
+              setting('核心需求', '从聊天里提取，可修正', value('needs', portrait?.portrait?.needs?.join('、')) || '待补充'),
+              setting('预算', '根据客户表达整理', value('budget', portrait?.portrait?.budget) || '待补充'),
+              setting('联系方式', '客户的偏好', lead.contactRestriction || value('contact', lead.contact) || '待补充')),
+            followForm(),
+            phoneUnavailable && h('div', { className: 'sales-actions' },
+              button('导入电话录音', { disabled: true, title: '当前运行方式不支持录音转写' })),
+            plan,
+            teamMode && h('details', { className: 'sales-disclosure' }, h('summary', null, '完整档案与修正'),
+              h(CustomerDossier, { lead, role, canEdit: canFollow, onLoaded: setDossier })),
+            showNote && h('p', { className: 'sales-note' }, note),
+            teamMode && canFollow && h('details', { className: 'sales-disclosure' }, h('summary', null, '调整客资状态'),
+              h('form', { className: 'sales-submit', onSubmit: event => onSubmit(event, 'queue-status') },
+                h('label', null, '客资状态', h('select', { name: 'queue', defaultValue: lead.queueOverride || (lead.queueStatus === 'closed' ? 'closed' : 'auto'),
+                  key: lead.queueOverride || lead.queueStatus },
+                  h('option', { value: 'auto' }, '按跟进记录识别'), h('option', { value: 'following' }, '跟进中'),
+                  h('option', { value: 'reactivate' }, '待二次激活'), h('option', { value: 'closed' }, '已结束'))),
+                button('保存状态', { type: 'submit', disabled: busy }))),
+            canFollow && onMasterUpload && h('div', { className: 'sales-actions' },
+              button('手动上传飞书', { disabled: busy, onClick: onMasterUpload }),
+              masterReceipt?.url && h('a', { href: masterReceipt.url, target: '_blank', rel: 'noreferrer' }, '上次飞书上传记录')),
+            !teamMode && lead.wecom && h('section', { className: 'sales-section' },
+              caption('飞书联调表 · ' + (lead.feishuSync || '待同步')),
+              canFollow && lead.feishuSync !== '已同步' && button('重试飞书同步', { disabled: busy, onClick: e => onSubmit(e, 'sync') }))),
+          panel === 'chat' && h(Fragment, null,
+            onOpenChat && button('打开会话工作区', { onClick: onOpenChat }),
+            chatError && caption(chatError, { role: 'alert' }),
+            recentChats.length ? h('ol', { className: 'sales-events' }, ...recentChats.map((item, i) =>
+              h('li', { key: item.id || item.at + ':' + i }, h('div', { className: 'sales-event-head' },
+                h('strong', null, item.from || (item.direction === 'outgoing' ? '销售' : '客户')),
+                item.at && h('time', { dateTime: item.at, className: 'sales-muted' }, when(item.at))),
+              h('p', null, item.text)))) : caption('暂无已同步聊天。')),
+          panel === 'reply' && (teamMode ? h(NativeChatWorkspace, { leadId: lead.id, role, initialTab: 'reply',
+            assistantOnly: true, customer: lead, generateOnOpen: replyGeneration, onEvidence: onOpenChat })
+            : caption('请在团队工作台查看回复草稿。')),
+          (panel === 'follow' || panel === 'phone') && h(Fragment, null,
+            panel === 'phone' && h('section', { className: 'sales-soft-card' },
+              h('h3', null, '导入电话录音'), caption('当前工作台没有可用的录音转写入口。可以在下方记录电话沟通。')),
+            followForm(panel === 'phone'),
+            h('h3', null, '跟进与分级历史'), history,
+            teamMode && h(CustomerDossier, { lead, role, canEdit: canFollow }))));
     }
 
-    function NativeChatWorkspace({ leadId, role, cachedAt, initialTab }) {
+    function NativeChatWorkspace({ leadId, role, cachedAt, initialTab, customer, onOpenDetail, onOpenPhone,
+      assistantOnly, generateOnOpen, onEvidence, initialMessage, phoneUnavailable }) {
       const mount = useRef(null);
+      const current = useRef(null);
+      current.current = { customer, onOpenDetail, onOpenPhone, onEvidence };
       const [error, setError] = useState('');
       useEffect(() => {
         const node = mount.current;
@@ -1287,6 +1485,10 @@ const bundle = {
         let release;
         import(workspaceAssets + 'workspace.js').then(({ mountChatWorkspace }) => {
           if (!disposed) release = mountChatWorkspace(node, { actor: role, leadId, embedded: true, initialTab,
+            assistantOnly, generateOnOpen, initialMessage, phoneUnavailable, onSession: checkSession, customer: () => current.current.customer,
+            onOpenDetail: onOpenDetail ? () => current.current.onOpenDetail() : undefined,
+            onOpenPhone: onOpenPhone ? () => current.current.onOpenPhone() : undefined,
+            onEvidence: onEvidence ? id => current.current.onEvidence(id) : undefined,
             chatEndpoint: teamMode ? teamApi + 'chat' : undefined });
         }).catch(() => {
           if (!disposed) setError('无法载入聊单分析，请刷新页面。');
@@ -1295,7 +1497,7 @@ const bundle = {
           disposed = true;
           release?.();
         };
-      }, [leadId, role, cachedAt, initialTab]);
+      }, [leadId, role, cachedAt, initialTab, assistantOnly, generateOnOpen, initialMessage, phoneUnavailable]);
       return h('section', { className: 'sales-workspace-pane', id: 'sales-detail', 'aria-label': '聊单分析' },
         h('link', { rel: 'stylesheet', href: workspaceAssets + 'workspace.css' }),
         error ? caption(error, { role: 'alert' }) : null,
@@ -2130,18 +2332,24 @@ const bundle = {
     const stateText = { ok: '已完成', warn: '需留意', error: '有问题', todo: '待配置' };
     const pill = (text, tone = '', props = {}) => h('span', { className: 'sales-pill', 'data-tone': tone, ...props }, text);
 
-    function Modal({ title, onClose, children, wide = true }) {
+    function CloseButton({ onClose }) {
+      return onClose && h('button', { type: 'button', className: 'sales-icon-button', 'aria-label': '关闭', onClick: onClose },
+        icon('M6 6l12 12M18 6L6 18')());
+    }
+
+    function Modal({ title, onClose, children, variant }) {
+      const dialog = useRef(null);
       useEffect(() => {
-        const onKey = event => { if (event.key === 'Escape') onClose(); };
-        window.addEventListener('keydown', onKey);
-        return () => window.removeEventListener('keydown', onKey);
-      }, [onClose]);
-      return h('div', { className: 'sales-modal', role: 'presentation', onClick: event => { if (event.target === event.currentTarget) onClose(); } },
-        h('section', { className: 'sales-modal-box', role: 'dialog', 'aria-modal': true, 'aria-label': title,
-          style: wide ? undefined : { width: 'min(100%, 560px)' } },
-          h('div', { className: 'sales-modal-head' }, h('h2', null, title),
-            h('button', { type: 'button', className: 'sales-icon-button', 'aria-label': '关闭', onClick: onClose }, '×')),
-          h('div', { className: 'sales-modal-body' }, children)));
+        const node = dialog.current;
+        if (node) {
+          node.showModal();
+          node.focus({ preventScroll: true });
+        }
+        return () => node?.close();
+      }, []);
+      return h('dialog', { className: 'sales-modal-box', 'data-variant': variant, 'aria-label': title, ref: dialog,
+        onCancel: event => { event.preventDefault(); onClose?.(); },
+        onClick: event => { if (event.target === event.currentTarget) onClose?.(); } }, children);
     }
 
     function SandboxBanner({ sandbox }) {
@@ -2153,43 +2361,121 @@ const bundle = {
     const onboardingLabels = {
       feishu: ['飞书登录', '确认你是公司的人'],
       wecom: ['绑定企业微信', '用自己的企微扫一下'],
-      collector: ['安装采集助手', '在你的电脑上自动同步企微聊天'],
+      installer: ['安装采集助手', '在你的电脑上自动同步企微聊天，用于判断首响和写日报'],
+      collector: ['安装采集助手', '在你的电脑上自动同步企微聊天，用于判断首响和写日报'],
       ready: ['开始使用', '新客户进来会在飞书提醒你'],
     };
+    const sampleOnboarding = [
+      { id: 'feishu', status: 'done', message: '已确认你是公司的人' },
+      { id: 'wecom', status: 'done', message: '已绑定：孙晓（企微）' },
+      { id: 'collector', status: 'todo', download: '/sales/team-api/collector?download=1' },
+      { id: 'ready', status: 'todo' },
+    ];
+    const stepDone = step => ['done', 'verified'].includes(step.status);
+    const onboardingComplete = steps => Boolean(steps?.length && steps.every(stepDone));
+    const needsAdminSetup = data => (data?.role === 'admin' || data?.peopleAdmin === true) && data?.setupComplete === false;
+    function actionUrl(value) {
+      if (!value || typeof value !== 'string') return null;
+      try { return new URL(value, window.location?.href || 'http://localhost'); } catch { return null; }
+    }
 
-    function OnboardingSteps({ initial = null }) {
-      const [steps, setSteps] = useState(initial);
+    function onboardingAction(step) {
+      const fallback = step.id === 'wecom' ? { label: '去绑定', type: 'bind' }
+        : step.download ? { label: '下载采集助手', href: step.download } : null;
+      const provided = step.action;
+      if (!provided) return fallback;
+      const action = typeof provided === 'string' ? { type: provided } : provided;
+      const href = action.href || action.url || action.path || action.download;
+      return { ...action, href, label: action.label || action.title || fallback?.label || '继续' };
+    }
+
+    function OnboardingSteps({ steps: supplied, initial, name, preview = false, onClose, onRetry, onConnection }) {
+      const steps = supplied || initial;
+      const [busy, setBusy] = useState(false);
+      const [error, setError] = useState('');
+      if (!steps?.length || onboardingComplete(steps)) return null;
+      const current = steps.find(step => !stepDone(step));
+      const remaining = steps.filter(step => !stepDone(step)).length;
+      const primary = { className: 'sales-button sales-primary' };
+      function renderAction(step) {
+        const action = onboardingAction(step);
+        if (!action) return null;
+        if (preview) return h('span', { className: 'sales-button sales-primary', 'aria-disabled': true }, action.label);
+        const type = action.type || action.kind || action.id;
+        const href = actionUrl(action.href);
+        if (href && ['http:', 'https:'].includes(href.protocol) && action.method?.toUpperCase() !== 'POST') {
+          return h('a', { ...primary, href: action.href, ...(type === 'download' && { download: true }) }, action.label);
+        }
+        if (['bind', 'bind-wecom', 'wecom-bind', 'rebind'].includes(type)) return button(action.label, { ...primary,
+          onClick: () => window.dispatchEvent(new Event('sales-binding-required')) });
+        const endpoint = href || actionUrl(action.endpoint);
+        if (action.method?.toUpperCase() === 'POST' && endpoint?.origin === window.location.origin &&
+          endpoint.pathname.startsWith(teamApi)) return button(action.label, { ...primary, disabled: busy, onClick: async () => {
+          setBusy(true);
+          setError('');
+          try {
+            await salesApi(endpoint.pathname.slice(teamApi.length) + endpoint.search, action.body || {});
+            await onRetry?.();
+          } catch (failure) { setError(failure.message); }
+          finally { setBusy(false); }
+        } });
+        if (['install', 'collector', 'connection'].includes(type) && onConnection) return button(action.label, { ...primary, onClick: onConnection });
+        return button(action.label, { ...primary, onClick: onRetry });
+      }
+      return h('main', { className: 'sales-onboarding', 'aria-label': '员工首次登录' },
+        h('div', { className: 'sales-onboarding-inner' },
+          h('header', null, h('h1', null, '欢迎' + (name ? '，' + name : '')),
+            caption('还差 ' + remaining + ' 步就能开始用。每一步只需要扫码或点一下。')),
+          h('ol', { className: 'sales-items sales-onboarding-steps' },
+            ...steps.map((step, index) => {
+              const [title, description] = onboardingLabels[step.id] || [step.id, ''];
+              const done = stepDone(step);
+              const active = step === current;
+              const message = step.message || step.description || (step.status === 'pending-verify' ? '等待核验企业微信账号'
+                : step.status === 'mismatch' ? '当前企业微信账号和绑定的工作账号不同' : description);
+              return h('li', { key: step.id, 'data-step-state': done ? 'done' : active ? 'current' : 'later',
+                'aria-current': active ? 'step' : undefined },
+                h('span', { className: 'sales-onboarding-mark', 'aria-hidden': true }, done ? '✓' : index + 1),
+                h('span', { className: 'sales-item-main' }, h('strong', null, step.title || title), h('small', null, message)),
+                done ? h('span', { className: 'sales-positive' }, '已完成') : active && renderAction(step));
+            })),
+          steps.some(step => ['collector', 'installer'].includes(step.id) && !stepDone(step)) && h('section', { className: 'sales-soft-card sales-onboarding-help' },
+            h('h3', null, '安装采集助手只要三下'),
+            h('ol', null, h('li', null, '点上面的「下载采集助手」'),
+              h('li', null, '双击下载好的「安装采集助手」，不用填任何东西'),
+              h('li', null, '浏览器自动打开，点「这是我的电脑」，等待右下角图标变绿'))),
+          error && caption(error, { role: 'alert' }),
+          preview ? h('div', { className: 'sales-actions' }, caption('示例员工的开通进度'), quietButton('返回设置', { onClick: onClose }))
+            : h('div', { className: 'sales-actions' }, quietButton('刷新开通状态', { onClick: onRetry }),
+              onConnection && quietButton('接入检查', { onClick: onConnection }), quietButton('退出登录', { onClick: onClose }))));
+    }
+
+    function useOnboarding(enabled) {
+      const [state, setState] = useState({ steps: null, error: '' });
+      const [revision, setRevision] = useState(0);
+      const complete = onboardingComplete(state.steps);
       useEffect(() => {
-        if (initial) return;
+        if (!enabled || complete) return;
         const controller = new AbortController();
-        const load = () => salesApi('onboarding', null, controller.signal).then(result => setSteps(result.steps || []), () => setSteps([]));
+        let reading = false;
+        async function load() {
+          if (reading) return;
+          reading = true;
+          try {
+            const result = await salesApi('onboarding', null, controller.signal);
+            if (!controller.signal.aborted) setState({ steps: Array.isArray(result.steps) ? result.steps : [], error: '' });
+          } catch (failure) {
+            if (!controller.signal.aborted) setState(current => ({ ...current,
+              ...(failure.status === 404 ? { steps: [], error: '' } : { error: failure.message }) }));
+          } finally { reading = false; }
+        }
         void load();
-        const timer = window.setInterval(() => { void load(); }, 30000);
-        return () => { controller.abort(); window.clearInterval(timer); };
-      }, []);
-      if (!steps?.length || steps.every(step => step.status === 'done')) return null;
-      const current = steps.find(step => step.status !== 'done');
-      return h('section', { className: 'sales-soft-card', 'aria-label': '开通步骤' },
-        h('div', { className: 'sales-section-title' }, h('h3', null, '还差几步就能开始用'), h('span', null, '每一步只需要扫码或点一下')),
-        h('ol', { className: 'sales-items', style: { counterReset: 'none' } },
-          ...steps.map((step, index) => {
-            const [title, desc] = onboardingLabels[step.id] || [step.id, ''];
-            const done = step.status === 'done';
-            const active = step === current;
-            return h('li', { key: step.id, className: 'sales-item', style: { cursor: 'default' } },
-              h('span', { className: 'sales-tile', style: done ? { background: 'var(--primary-bg)', color: 'var(--primary-ink)', borderColor: 'var(--primary-bg)' }
-                : active ? { borderColor: 'var(--ink)', color: 'var(--ink)' } : undefined }, done ? '✓' : String(index + 1)),
-              h('span', { className: 'sales-item-main' },
-                h('span', { className: 'sales-item-title' }, h('span', null, title)),
-                h('span', { className: 'sales-item-desc' }, step.message || desc)),
-              h('span', { className: 'sales-item-side' },
-                done ? pill('已完成', 'green')
-                  : active && step.id === 'wecom' ? button('去绑定', { className: 'sales-button sales-primary',
-                    onClick: () => window.dispatchEvent(new Event('sales-binding-required')) })
-                  : active && step.id === 'collector' && step.download ? h('a', { className: 'sales-button sales-primary', href: step.download }, '下载采集助手')
-                  : null));
-          })),
-        current?.id === 'collector' && caption('下载后双击「安装采集助手」，不用填任何东西；浏览器打开后点「这是我的电脑」，右下角图标变绿就好了。'));
+        const timer = window.setInterval(load, 15000);
+        const onFocus = () => { if (!document.hidden) void load(); };
+        window.addEventListener('focus', onFocus);
+        return () => { controller.abort(); window.clearInterval(timer); window.removeEventListener('focus', onFocus); };
+      }, [enabled, complete, revision]);
+      return { ...state, complete, retry: () => setRevision(value => value + 1) };
     }
 
     async function copyText(value) {
@@ -2199,7 +2485,8 @@ const bundle = {
     function CopyRow({ label, value }) {
       const [done, setDone] = useState('');
       return h('div', { className: 'sales-setting-row' },
-        h('span', null, h('span', null, label)),
+          h('span', null, h('span', null, label), label === '当前出口 IP' &&
+            h('small', null, '复制后填到企微后台：应用管理 → 自建应用 → 企业可信 IP')),
         h('span', { className: 'sales-actions' },
           h('code', { style: { fontSize: '13px', background: 'var(--soft)', borderRadius: '8px', padding: '4px 8px', overflowWrap: 'anywhere' } }, value),
           button(done || '复制', { onClick: async () => {
@@ -2236,7 +2523,7 @@ const bundle = {
         control);
     }
 
-    function SetupStep({ step, onStep, sandbox }) {
+    function SetupStep({ step, onStep, sandbox, onPrevious, onPreview }) {
       const [values, setValues] = useState(() => initialValues(step.fields));
       const [busy, setBusy] = useState('');
       const [note, setNote] = useState(null);
@@ -2248,7 +2535,7 @@ const bundle = {
         setNote(null);
         try {
           const result = await salesApi('setup', body);
-          if (after) after(result); else onStep(result);
+          if (after) after(result); else onStep(result, body.action !== 'save');
           return result;
         } catch (error) {
           setNote({ text: error.message, error: true });
@@ -2266,15 +2553,11 @@ const bundle = {
         if (checked) setNote({ text: checked.status === 'ok' ? '已保存，检测通过' : '已保存，检测结果见下方' });
       }
       const actions = step.actions || [];
-      return h('div', { className: 'sales-split-main', 'aria-busy': Boolean(busy) },
-        h('div', { className: 'sales-person' }, h('h2', null, step.title), pill(stateText[step.status] || stateText.todo, toneOf(step.status))),
-        step.summary && caption(step.summary),
+      return h('div', { className: 'sales-setup-step', 'aria-busy': Boolean(busy) },
         note && h('p', { className: 'sales-feedback', 'data-error': note.error, role: note.error ? 'alert' : 'status' }, note.text),
-        fields.length > 0 && h('form', { onSubmit: event => void saveAndCheck(event) },
+        fields.length > 0 && h('form', { id: 'sales-setup-form', onSubmit: event => void saveAndCheck(event) },
           ...fields.map(field => h(SetupField, { key: field.key, field, value: values[field.key], disabled: Boolean(busy),
-            onChange: value => setValues(current => ({ ...current, [field.key]: value })) })),
-          h('div', { className: 'sales-actions', style: { justifyContent: 'flex-end', paddingTop: '12px' } },
-            h('button', { type: 'submit', className: 'sales-button sales-primary', disabled: Boolean(busy) }, busy || '保存并检测'))),
+            onChange: value => setValues(current => ({ ...current, [field.key]: value })) }))),
         ...(step.copy || []).map(row => h(CopyRow, { key: row.label, label: row.label, value: row.value })),
         step.qr && h('div', { className: 'sales-setting-row' },
           h('span', null, h('span', null, '员工登录二维码'), h('small', null, '员工用飞书扫这个码，就能自动开通')),
@@ -2285,7 +2568,7 @@ const bundle = {
               { key: action.id, disabled: Boolean(busy), onClick: () => void run(action.label, { action: action.id }) })),
             actions.some(action => action.id === 'list-groups') && button('选择播报群', { disabled: Boolean(busy),
               onClick: () => void run('读取群…', { action: 'list-groups' }, result => setGroups(result.groups || [])) }),
-            button(busy === '检测中…' ? '检测中…' : '重新检测', { disabled: Boolean(busy), onClick: () => void run('检测中…', { action: 'check', step: step.id }) }))),
+            quietButton(busy === '检测中…' ? '检测中…' : '重新检测', { disabled: Boolean(busy), onClick: () => void run('检测中…', { action: 'check', step: step.id }) }))),
         groups && (groups.length ? h('div', { className: 'sales-actions' },
           h('select', { value: groupId, onChange: event => setGroupId(event.target.value), 'aria-label': '播报群' },
             h('option', { value: '' }, '选择一个群'), ...groups.map(group => h('option', { key: group.chatId, value: group.chatId }, group.name))),
@@ -2299,41 +2582,62 @@ const bundle = {
               check.message && caption(check.message),
               check.fix && check.status !== 'ok' && caption('怎么处理：' + check.fix)))))
           : caption('还没有检测。'),
-        sandbox && step.id === 'notify' && caption('当前是测试实例：开启通知后也只记录，不会真的发出。'));
+        sandbox && step.id === 'notify' && caption('当前是测试实例：开启通知后也只记录，不会真的发出。'),
+        h('div', { className: 'sales-actions sales-settings-footer' },
+          step.id === 'staff' && onPreview && button('预览员工首次登录', { onClick: onPreview }),
+          onPrevious && button('上一步', { disabled: Boolean(busy), onClick: onPrevious }),
+          fields.length > 0 && h('button', { type: 'submit', form: 'sales-setup-form', className: 'sales-button sales-primary',
+            disabled: Boolean(busy) }, busy || '保存并检测')));
     }
 
-    function SetupWizard({ initial = null }) {
+    const setupLabels = { feishu: '公司飞书', wecom: '企业微信', tables: '飞书表格', notify: '提醒', model: 'AI 模型', staff: '员工开通' };
+
+    function SetupWizard({ initial = null, admin = true, section = '', sections = [], onSelect, renderSection,
+      onClose, onLogout, forced = false, onSetupChanged, onPreview }) {
       const [setup, setSetup] = useState(initial);
       const [active, setActive] = useState('');
       const [error, setError] = useState('');
+      const [revision, setRevision] = useState(0);
       useEffect(() => {
-        if (initial) return;
+        if (initial || !admin) return;
         const controller = new AbortController();
-        salesApi('setup', null, controller.signal).then(setSetup, failure => {
+        salesApi('setup', null, controller.signal).then(result => {
+          if (!controller.signal.aborted) { setError(''); setSetup(result); }
+        }, failure => {
           if (!controller.signal.aborted) setError(failure.status === 404 ? '设置向导的服务端还没升级到这一版。' : failure.message);
         });
         return () => controller.abort();
-      }, []);
-      if (error) return h('div', { className: 'sales-split-main' }, h('h2', null, '设置向导'), caption(error, { role: 'alert' }));
-      if (!setup) return h('div', { className: 'sales-split-main' }, caption('正在读取设置…'));
-      const steps = setup.steps || [];
-      const current = steps.find(step => step.id === active) || steps.find(step => step.status !== 'ok') || steps[0];
+      }, [admin, revision]);
+      const steps = admin ? setup?.steps || [] : [];
+      const selected = section || active;
+      const other = sections.find(([id]) => id === selected);
+      const current = other ? null : steps.find(step => step.id === selected) || steps.find(step => step.status !== 'ok') || steps[0];
       const done = steps.filter(step => step.status === 'ok').length;
-      function replace(step) {
-        setSetup(previous => {
-          const next = previous.steps.map(item => item.id === step.id ? step : item);
-          const states = next.map(item => item.status);
-          const overall = states.includes('error') ? 'error' : states.includes('todo') ? 'todo' : states.includes('warn') ? 'warn' : 'ok';
-          return { ...previous, steps: next, overall };
-        });
+      const select = id => { setActive(id); onSelect?.(id); };
+      function replace(step, checkCompletion = true) {
+        if (step?.id) setSetup(previous => ({ ...previous, steps: previous.steps.map(item => item.id === step.id ? step : item) }));
+        if (checkCompletion) void onSetupChanged?.();
       }
-      return h('div', { className: 'sales-split', style: { minHeight: '480px' } },
-        h('nav', { className: 'sales-split-nav', 'aria-label': '设置步骤' },
-          h('span', { className: 'sales-label', style: { padding: '0 10px 8px' } }, '已完成 ' + done + ' / ' + steps.length + ' 步'),
+      const previous = current && steps[steps.indexOf(current) - 1];
+      const heading = current ? setupLabels[current.id] || current.title : other?.[1] || '设置向导';
+      return h('div', { className: 'sales-split sales-settings-split' },
+        h('nav', { className: 'sales-split-nav', 'aria-label': '销售设置' },
+          h('h2', null, '销售设置'),
+          admin && steps.length > 0 && h('span', { className: 'sales-label sales-settings-progress' }, '已完成 ' + done + ' / ' + steps.length + ' 步'),
           ...steps.map(step => h('button', { key: step.id, type: 'button', 'aria-current': step === current ? 'step' : undefined,
-            onClick: () => setActive(step.id) },
-          h('span', { className: 'sales-dot-state', 'data-tone': toneOf(step.status) }), step.title))),
-        current && h(SetupStep, { key: current.id, step: current, onStep: replace, sandbox: setup.sandbox }));
+            onClick: () => select(step.id) }, h('span', { className: 'sales-dot-state', 'data-tone': toneOf(step.status) }),
+          setupLabels[step.id] || step.title)),
+          steps.length > 0 && sections.length > 0 && h('hr', null),
+          ...sections.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': id === other?.[0] ? 'step' : undefined,
+            onClick: () => select(id) }, label)),
+          onLogout && h('button', { type: 'button', className: 'sales-logout', onClick: onLogout }, '退出登录')),
+        h('div', { className: 'sales-split-main sales-settings-main' },
+          h('header', { className: 'sales-person' }, h('h2', null, heading), h(CloseButton, { onClose })),
+          forced && h('p', { className: 'sales-banner', role: 'status' }, '先完成这几步，员工才能自己开通'),
+          other ? renderSection?.(other[0]) : current ? h(SetupStep, { key: current.id, step: current, onStep: replace,
+            sandbox: setup.sandbox, onPrevious: previous ? () => select(previous.id) : null, onPreview })
+            : error ? h(Fragment, null, caption(error, { role: 'alert' }), button('重新读取设置', { onClick: () => setRevision(value => value + 1) }))
+            : caption('正在读取设置…', { role: 'status' })));
     }
 
     function SandboxLog() {
@@ -2458,6 +2762,7 @@ const bundle = {
       const [busy, setBusy] = useState('');
       const [feedback, setFeedback] = useState(null);
       const [editing, setEditing] = useState(null);
+      const [selecting, setSelecting] = useState(false);
       async function request(body) {
         const response = await fetch(teamApi + 'customer-claims', body ? {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -2497,11 +2802,12 @@ const bundle = {
         return proposal && leads.some(lead => lead.id === proposal.leadId && lead.owner?.id === row.ownerId)
           ? [{ id: row.id, customerId: proposal.leadId }] : [];
       });
-      async function bulkAttach() {
+      async function bulkAttach(selections) {
+        if (!selections.length) return;
         setBusy('bulk');
         setFeedback(null);
         try {
-          const { attached } = await request({ action: 'attach-bulk', selections: mostLikely.filter(row => selected.has(row.id)) });
+          const { attached } = await request({ action: 'attach-bulk', selections });
           setSelected(new Set());
           await refresh();
           await onChanged();
@@ -2522,56 +2828,76 @@ const bundle = {
         return () => window.clearInterval(timer);
       }, [backfill?.importing]);
       useEffect(() => { if (target || inline) void refresh(); }, [target?.id, inline]);
+      const coverageCount = key => coverage.reduce((sum, row) => sum + (row[key] ?? 0), 0);
+      const canBulk = manager && backfill?.ready !== false && mostLikely.length > 0;
       return h(inline ? 'section' : 'details', inline ? { className: 'sales-claims', 'aria-label': '待认领会话' }
         : { className: 'sales-claims', open: target ? true : undefined, onToggle: event => {
           if (event.currentTarget.open) void refresh();
         } },
         inline ? h('div', { className: 'sales-banner' },
-          '待认领 ', h('strong', null, loaded ? rows.length : '…'),
+          coverage.length > 0 && h('span', null, '本机会话 ', h('strong', null, coverageCount('total'))),
+          coverage.length > 0 && h('span', null, '已自动对上 ', h('strong', { className: 'sales-positive' }, coverageCount('bound'))),
+          h('span', null, '等你确认 ', h('strong', { className: 'sales-warning' }, loaded ? rows.length : '…')),
           h('span', { style: { marginLeft: 'auto' } }, '靠添加时间、首条问候、备注名和手机号自动匹配，对上一次就永久记住'))
           : h('summary', null, '待认领会话' + (loaded ? ' · ' + rows.length : '')),
         feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status' }),
+        canBulk && button('全部按推荐并入（' + mostLikely.length + '）', {
+          className: 'sales-button sales-primary' + (inline ? ' sales-page-action' : ''),
+          disabled: Boolean(busy),
+          onClick: () => { if (window.confirm('确认按推荐并入 ' + mostLikely.length + ' 条会话？')) void bulkAttach(mostLikely); } }),
         backfill && !backfill.ready && h('div', { className: 'sales-claim', role: 'status' },
           caption(backfill.issue || (backfill.importing ? '正在导入存量客户…' :
             '请先导入企微存量客户，再运行采集匹配。' + (backfill.remaining ? ' 还有 ' + backfill.remaining + ' 位待导入。' : ''))),
           canImport && button('导入企微存量客户', { disabled: Boolean(busy || backfill.importing), onClick: () => void importExisting() })),
-        manager && coverage.length > 0 && h('details', { className: 'sales-claims' },
-          h('summary', null, '匹配覆盖率'),
-          h('table', null,
+        h('details', { className: 'sales-claims' },
+          h('summary', null, '匹配与批量操作'),
+          h('div', { className: 'sales-actions' },
+            quietButton('刷新待认领', { disabled: Boolean(busy), onClick: () => void refresh() }),
+            canBulk && quietButton(selecting ? '收起逐项选择' : '逐项选择', { onClick: () => setSelecting(value => !value) }),
+            canBulk && quietButton('全选最可能候选', { disabled: Boolean(busy),
+              onClick: () => { setSelecting(true); setSelected(new Set(mostLikely.map(row => row.id))); } }),
+            canBulk && quietButton('并入所选会话（' + selected.size + '）', { disabled: Boolean(busy) || !selected.size,
+              onClick: () => void bulkAttach(mostLikely.filter(row => selected.has(row.id))) })),
+          manager && coverage.length > 0 && h('div', { className: 'sales-daily-table' }, h('table', { 'aria-label': '匹配覆盖率' },
             h('thead', null, h('tr', null, ...['人员', '会话总数', '已绑定', '待认领', '无候选'].map(label => h('th', { key: label, scope: 'col' }, label)))),
             h('tbody', null, ...coverage.map(row => h('tr', { key: row.ownerId },
-              ...[row.name, row.total, row.bound, row.suggested, row.none].map((value, i) => h('td', { key: i }, value))))))),
-        manager && backfill?.ready !== false && mostLikely.length > 0 && h('div', { className: 'sales-actions' },
-          button('全选最可能候选', { disabled: Boolean(busy), onClick: () => setSelected(new Set(mostLikely.map(row => row.id))) }),
-          button('并入所选会话（' + selected.size + '）', { disabled: Boolean(busy) || !selected.size, onClick: () => void bulkAttach() })),
+              ...[row.name, row.total, row.bound, row.suggested, row.none].map((value, i) => h('td', { key: i }, value)))))))),
         !feedback && !rows.length && caption(loaded ? '暂无待认领会话。' : '正在读取…'),
         ...rows.map(row => {
           const editingAction = editing?.id === row.id && editing.action;
           const eligible = leads.filter(lead => manager || lead.owner?.id === row.ownerId);
           const choose = action => () => setEditing({ id: row.id, action });
           const suggested = target?.firstResponse?.claimIds?.includes(row.id) && target.owner?.id === row.ownerId;
+          const candidates = (row.suggestions || []).filter(proposal => eligible.some(lead => lead.id === proposal.leadId));
           return h('article', { key: row.id, className: 'sales-claim' },
-            h('strong', null, row.name),
-            manager && backfill?.ready !== false && mostLikely.some(item => item.id === row.id) && h('label', null, h('input', { type: 'checkbox',
+            h('div', { className: 'sales-person' },
+              h('div', null, h('strong', null, '本机会话「' + row.name + '」'),
+                caption([row.ownerName, row.source, row.lastAt && '最近 ' + when(row.lastAt), row.messageCount + ' 条消息'].filter(Boolean).join(' · '))),
+              quietButton('不是客户，忽略', { onClick: choose('ignore'), disabled: Boolean(busy) })),
+            canBulk && selecting && mostLikely.some(item => item.id === row.id) && h('label', null, h('input', { type: 'checkbox',
               checked: selected.has(row.id), disabled: Boolean(busy), onChange: event => {
                 const checked = event.currentTarget.checked;
                 setSelected(current => { const next = new Set(current); if (checked) next.add(row.id); else next.delete(row.id); return next; });
               } }), '选中最可能候选'),
-            caption([row.ownerName, row.source, row.lastAt && when(row.lastAt), row.messageCount + ' 条消息'].filter(Boolean).join(' · ')),
             suggested && h('div', { className: 'sales-actions' }, caption('核对会话后并入 ' + target.name),
               button('确认是这位客户', { onClick: () => void resolve(row, 'attach', { customerId: target.id }),
                 disabled: Boolean(busy) })),
-            ...(row.suggestions || []).flatMap((suggestion, index) => {
+            ...candidates.flatMap((suggestion, index) => {
               const lead = eligible.find(item => item.id === suggestion.leadId);
-              return lead ? [h('div', { key: lead.id, className: 'sales-actions' },
-                caption([index === 0 ? '最可能 · ' + lead.name : lead.name, ...suggestion.reasons].join(' · ')),
+              return lead ? [h('div', { key: lead.id, className: 'sales-claim-candidate', 'data-recommended': index === 0 },
+                h('div', null, h('strong', null, lead.name, index === 0 && pill('推荐', 'blue')),
+                  caption((suggestion.reasons || []).join(' · '))),
                 button('并入这位', { onClick: () => void resolve(row, 'attach', { customerId: lead.id }),
+                  className: 'sales-button sales-small-button' + (index === 0 ? ' sales-primary' : ''),
                   disabled: Boolean(busy), 'aria-label': '并入这位：' + lead.name }))] : [];
             }),
-            h('div', { className: 'sales-actions' },
-              button('并入客户', { onClick: choose('attach'), disabled: Boolean(busy) }),
-              button('建立客户', { onClick: choose('create'), disabled: Boolean(busy) }),
-              button('忽略', { onClick: choose('ignore'), disabled: Boolean(busy) })),
+            !candidates.length && h('div', { className: 'sales-claim-candidate' },
+              h('div', null, h('strong', null, '新建为客户'), caption('找不到对应的企微客户时使用')),
+              quietButton('新建为客户', { onClick: choose('create'), disabled: Boolean(busy) })),
+            h('details', { className: 'sales-claim-more' }, h('summary', null, '更多认领方式'),
+              h('div', { className: 'sales-actions' },
+                quietButton('并入客户', { onClick: choose('attach'), disabled: Boolean(busy) }),
+                candidates.length > 0 && quietButton('新建为客户', { onClick: choose('create'), disabled: Boolean(busy) }))),
             editingAction && h('form', { className: 'sales-form', onSubmit: event => {
               event.preventDefault();
               void resolve(row, editingAction, Object.fromEntries(new FormData(event.currentTarget)));
@@ -2592,8 +2918,12 @@ const bundle = {
         }));
     }
 
-    const minutesSince = iso => Number.isFinite(Date.parse(iso)) ? Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000)) : null;
+    const timestamp = value => typeof value === 'number' ? value : Date.parse(value);
+    const minutesSince = value => Number.isFinite(timestamp(value)) ? Math.max(0, Math.round((Date.now() - timestamp(value)) / 60000)) : null;
     const todayKey = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+    const dateKey = at => Number.isFinite(timestamp(at)) ? new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date(timestamp(at))) : '';
 
     // 客户在列表 / 会话列表里显示的状态：首响优先，其次到期，最后是跟进阶段
     function customerState(item) {
@@ -2609,41 +2939,72 @@ const bundle = {
         if (due < today) return { text: '已逾期', tone: 'red' };
         if (due === today) return { text: '今天到期', tone: 'red' };
       }
-      return { text: queueLabel(item), tone: item.queueStatus === 'following' ? 'blue' : '' };
+      return { text: queueLabel(item), tone: '' };
+    }
+
+    const recentChatsFor = item => item.chatFacts?.recent ?? item.profile?.chats ?? [];
+    function lastCustomerChat(item) {
+      return recentChatsFor(item).reduce((latest, chat) => {
+        if (!chat.text?.trim()) return latest;
+        return !latest || (Date.parse(chat.at) || 0) >= (Date.parse(latest.at) || 0) ? chat : latest;
+      }, null);
+    }
+    function customerDescription(item, manager) {
+      const last = lastCustomerChat(item);
+      const speaker = last?.direction === 'outgoing' || ['我', '销售'].includes(last?.from) ? '销售' : '客户';
+      return [item.nextStep?.trim() || (last && speaker + '：' + last.text.trim()) || item.source, manager && item.owner?.name]
+        .filter(Boolean).join(' · ') || '暂无记录';
     }
 
     function CustomerRow({ item, manager, onOpen }) {
       const state = customerState(item);
       const grade = displayGrade(item);
-      const lastChat = item.chatFacts?.recent?.at?.(-1);
-      const desc = [item.nextStep || (lastChat && lastChat.text) || item.note || item.source, manager && item.owner?.name]
-        .filter(Boolean).join(' · ');
       return h('li', null, h('button', { type: 'button', className: 'sales-item', 'data-hot': state.hot || undefined, onClick: () => onOpen(item.id) },
         h('span', { className: 'sales-tile', 'aria-hidden': true }, [...(item.name || '客')][0]),
         h('span', { className: 'sales-item-main' },
           h('span', { className: 'sales-item-title' }, h('span', null, item.name), grade && h('span', { className: 'sales-grade' }, grade + ' 级')),
-          h('span', { className: 'sales-item-desc' }, desc || '暂无记录')),
+          h('span', { className: 'sales-item-desc' }, customerDescription(item, manager))),
         h('span', { className: 'sales-item-side' },
           h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text),
           item.nextAt && h('span', null, '下次 ' + item.nextAt.slice(5, 10).replace('-', '/')))));
+    }
+
+    function CollectionPill({ revision }) {
+      const [device, setDevice] = useState(null);
+      useEffect(() => {
+        let active = true;
+        collectorRequest().then(({ devices }) => {
+          if (active) setDevice([...devices].filter(item => item.state !== 'revoked')
+            .sort((a, b) => (timestamp(b.lastSuccessAt) || 0) - (timestamp(a.lastSuccessAt) || 0))[0] || false);
+        }, () => { if (active) setDevice(null); });
+        return () => { active = false; };
+      }, [revision]);
+      if (device === null) return null;
+      const elapsed = minutesSince(device?.lastSuccessAt);
+      const healthy = elapsed !== null && (device.state === 'ok' || device.status === '正常');
+      return pill(h(Fragment, null, h('span', { className: 'sales-dot-state', 'data-tone': healthy ? 'green' : 'orange' }),
+        (device ? '采集' + device.status : '采集未安装') + (elapsed === null ? '' : ' · ' + elapsed + ' 分钟前')), '',
+      { className: 'sales-pill sales-collection-pill' });
     }
 
     function SalesPanel({ view, navigate, initialData, onLogout }) {
       const link = teamMode ? new URLSearchParams(window.location.search) : new URLSearchParams();
       const linkedId = link.get('customer');
       const [data, setData] = useState(initialData || null);
-      const role = teamMode ? (data.person.role === 'owner' ? 'manager' : data.person.id) : 'manager';
+      const role = teamMode && data?.person && !['admin', 'manager', 'owner'].includes(data.role ?? data.person.role)
+        ? data.person.id : 'manager';
       const manager = role === 'manager';
-      const admin = Boolean(data?.peopleAdmin);
+      const admin = data?.role === 'admin' || Boolean(data?.peopleAdmin);
       const settingsSections = [
-        admin && ['wizard', '设置向导'],
-        ['connection', initialData?.desktopOnboarding ? '同步企微' : '接入检查'],
+        !admin && ['collector', '我的采集'],
+        !admin && ['connection', initialData?.desktopOnboarding ? '同步企微' : '接入检查'],
         admin && ['people', '人员'],
-        !admin && data?.salesAccountsReady && ['accounts', '销售账号'],
-        data?.salesAccountsReady && ['knowledge', '飞书知识库'],
+        (admin || data?.salesAccountsReady) && ['knowledge', '飞书知识库'],
         admin && ['ai', 'AI 判定'],
-        ['collector', '我的采集'],
-        data?.sandbox && ['sandbox', '测试实例记录'],
+        admin && ['sandbox', '测试实例记录'],
+        admin && ['collector', '我的采集'],
+        admin && ['connection', '接入检查'],
+        !admin && data?.salesAccountsReady && ['accounts', '销售账号'],
       ].filter(Boolean);
       const initialTab = () => {
         if (link.get('collector') === '1') return ['settings', 'collector'];
@@ -2654,9 +3015,16 @@ const bundle = {
         return ['customers', ''];
       };
       const [[tab, subView], setRoute] = useState(initialTab);
-      const [settingsSection, setSettingsSection] = useState(() => initialTab()[0] === 'settings' ? initialTab()[1] : (admin ? 'wizard' : 'collector'));
+      const [settingsSection, setSettingsSection] = useState(() => initialTab()[0] === 'settings' ? initialTab()[1] : '');
+      const [previewEmployee, setPreviewEmployee] = useState(false);
+      const [settingsReturn, setSettingsReturn] = useState(['customers', '']);
+      const [setupError, setSetupError] = useState('');
+      const forcedSetup = needsAdminSetup(data);
+      const onboarding = useOnboarding(teamMode && Boolean(data?.person) && !manager);
       const [openId, setOpenId] = useState(linkedId && initialData?.chatWorkspaceReady ? linkedId : '');
       const [detailId, setDetailId] = useState(linkedId && !initialData?.chatWorkspaceReady ? linkedId : '');
+      const [detailPanel, setDetailPanel] = useState('overview');
+      const [focusedMessage, setFocusedMessage] = useState('');
       const [search, setSearch] = useState('');
       const [queueFilter, setQueueFilter] = useState(() => {
         const linked = initialData?.leads?.find(item => item.id === linkedId);
@@ -2674,6 +3042,11 @@ const bundle = {
         const hash = next === 'daily' || next === 'team' ? (sub === 'master' ? '#sales-feishu-master' : '#sales-daily') : '#sales-mine';
         if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
       };
+      const showSettings = section => {
+        if (tab !== 'settings') setSettingsReturn([tab, subView]);
+        setSettingsSection(section || '');
+        go('settings');
+      };
       useEffect(() => {
         const onHash = () => {
           if (window.location.hash === '#sales-feishu-master') setRoute([manager ? 'team' : 'daily', 'master']);
@@ -2686,19 +3059,39 @@ const bundle = {
       const leads = (data?.leads || []).filter(item => item.id !== 'DEMO-001' && !item.feishuPilot);
       const agents = data?.agents || [];
       const visible = leads.filter(item => manager || item.owner?.id === role);
-      const queueCounts = { current: 0, first: 0, following: 0, reactivate: 0, closed: 0 };
+      const queueCounts = { current: 0, response: 0, first: 0, following: 0, reactivate: 0, closed: 0 };
       for (const item of visible) {
         if (Object.hasOwn(queueCounts, item.queueStatus) && item.queueStatus !== 'current') queueCounts[item.queueStatus]++;
         if (inCurrentQueue(item)) queueCounts.current++;
+        if (pendingResponse(item)) queueCounts.response++;
       }
-      const filtered = visible.filter(item => queueFilter === 'current' ? inCurrentQueue(item) : item.queueStatus === queueFilter);
+      const filtered = visible.filter(item => queueFilter === 'current' ? inCurrentQueue(item)
+        : queueFilter === 'response' ? pendingResponse(item) : item.queueStatus === queueFilter);
       const query = search.trim().toLocaleLowerCase();
-      const displayed = query ? filtered.filter(item => [item.name, item.owner?.name, item.source, item.note]
-        .some(value => typeof value === 'string' && value.toLocaleLowerCase().includes(query))) : filtered;
-      const waiting = visible.filter(item => ['waiting', 'unknown'].includes(item.firstResponse?.state));
+      const matchesQuery = item => [item.name, item.owner?.name, item.source, item.note, item.contact, item.phone]
+        .some(value => typeof value === 'string' && value.toLocaleLowerCase().includes(query));
+      const displayed = query ? filtered.filter(matchesQuery) : filtered;
+      const waiting = visible.filter(pendingResponse);
       const lead = leads.find(item => item.id === (detailId || openId));
+      const conversation = leads.find(item => item.id === openId);
 
       async function refresh() { setData(await getLead()); }
+      async function checkSetupComplete() {
+        if (!forcedSetup) return;
+        try {
+          const session = await salesApi('session-info');
+          setSetupError('');
+          if (session.setupComplete) {
+            setData(current => ({ ...current, setupComplete: true }));
+            go('customers');
+            await refresh();
+          }
+        } catch (failure) { setSetupError(failure.message); }
+      }
+      useEffect(() => {
+        if (!onboarding.complete) return;
+        refresh().catch(error => setFeedback({ text: error.message, error: true }));
+      }, [onboarding.complete]);
 
       async function confirmReply(customerId, conversationId) {
         setBusy(true);
@@ -2729,8 +3122,20 @@ const bundle = {
             return;
           }
           if (['plan', 'backfill', 'revoke-backfill', 'queue-status'].includes(action) || (teamMode && action === 'follow')) {
-            const result = await dailyRequest(role, { ...fields, action, id: lead?.id });
+            const { followNextStep, nextAt, ...rest } = fields;
+            const result = await dailyRequest(role, { ...rest, ...(action === 'follow' ? {} : { nextAt }),
+              action, id: lead?.id });
             setData(current => ({ ...current, leads: current.leads.map(item => item.id === result.lead.id ? result.lead : item) }));
+            if (action === 'follow' && nextAt !== undefined && nextAt !== (lead.nextAt || '')) {
+              try {
+                const grade = lead.autoGradeEnabled ? lead.gradeLocked ? lead.manualGrade || '__clear' : '__auto' : lead.grade || '';
+                const saved = await dailyRequest(role, { action: 'plan', id: lead.id, grade, cReason: lead.cReason,
+                  nextAt, nextStep: nextAt ? followNextStep || lead.nextStep : '' });
+                setData(current => ({ ...current, leads: current.leads.map(item => item.id === saved.lead.id ? saved.lead : item) }));
+                setFeedback({ text: '跟进与下次计划已保存。' });
+              } catch (error) { setFeedback({ text: '跟进已保存。下次计划保存失败：' + error.message, error: true }); }
+              return;
+            }
             setFeedback({ text: {
               plan: '分级和计划已保存。', backfill: '补录已保存，日报按实际发生时间更新。', follow: '跟进已保存。',
               'queue-status': '客户状态已保存为「' + queueLabel(result.lead) + '」。', 'revoke-backfill': '补录已撤销，日报已更新。',
@@ -2764,9 +3169,21 @@ const bundle = {
         } finally { setBusy(false); }
       }
 
-      function openCustomer(id) {
+      function openCustomer(id, message = '') {
         preferredLeadId = id;
-        if (data?.chatWorkspaceReady) { setOpenId(id); setDetailId(''); } else setDetailId(id);
+        setFocusedMessage(message);
+        if (data?.chatWorkspaceReady) { setOpenId(id); setDetailId(''); }
+        else { setDetailPanel('overview'); setDetailId(id); }
+      }
+      function matchResponse(item) {
+        setMatching(item.id);
+        if (item.firstResponse?.legacyIds?.length && !item.firstResponse?.claimIds?.length) {
+          setDetailPanel('overview');
+          setDetailId(item.id);
+        } else {
+          setDetailId('');
+          go('claims');
+        }
       }
 
       const masterCustomers = data?.customerMaster ? leads : data?.masterCustomers;
@@ -2776,13 +3193,17 @@ const bundle = {
       const tabs = [
         ['customers', '客户'],
         ['first', '首响', waiting.length || ''],
-        manager ? ['team', '团队'] : ['daily', '日报'],
+        ['daily', '日报'],
         ['claims', '待认领', claimsCount || ''],
+        manager && ['team', '团队'],
         ['settings', '设置'],
-      ];
+      ].filter(Boolean);
 
-      const detailModal = lead && detailId && h(Modal, { title: '客户资料', onClose: () => setDetailId('') },
+      const closeDetail = () => { setDetailId(''); setFeedback(null); };
+      const detailModal = lead && detailId && h(Modal, { title: '客户详情', onClose: closeDetail },
         h(CustomerDetail, { key: lead.id, lead, agents, role, busy, onSubmit: submit,
+          onClose: closeDetail, initialPanel: detailPanel, feedback, phoneUnavailable: data?.transcriptionAvailable === false,
+          onOpenChat: data?.chatWorkspaceReady ? message => { closeDetail(); openCustomer(lead.id, typeof message === 'string' ? message : ''); } : null,
           onRevokeBackfill: eventId => void commit('revoke-backfill', { eventId }),
           dailyAgents: teamMode ? data.dailyAgents : null, readOnly: manager,
           gradingReady: data?.gradeSuggestionReady,
@@ -2792,83 +3213,144 @@ const bundle = {
             owner: teamMode && lead.owner?.id === data.person.id, confirming: confirming === lead.id, matching: matching === lead.id,
             candidates: visible.filter(item => lead.firstResponse.legacyIds?.includes(item.id)),
             onAsk: () => setConfirming(lead.id), onConfirm: () => void confirmReply(lead.id),
-            onMatch: teamMode ? () => { setDetailId(''); go('claims'); setMatching(lead.id); } : null,
-            onConfirmMatch: conversationId => void confirmReply(lead.id, conversationId) }),
-          onOpenPortrait: null, phoneUnavailable: data?.transcriptionAvailable === false, onOpenPhone: null }),
-        feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': feedback.error }));
+            onMatch: teamMode ? () => matchResponse(lead) : null,
+            onConfirmMatch: conversationId => void confirmReply(lead.id, conversationId) }) }));
+
+      const onboardingPending = !manager && teamMode && !onboarding.complete && onboarding.steps?.length !== 0;
+      const closeSettings = () => {
+        if (onboardingPending) go('customers');
+        else go(...settingsReturn);
+      };
+      if (previewEmployee) return h('div', { className: 'sales-native' }, h('style', null, styles),
+        h(OnboardingSteps, { steps: sampleOnboarding, name: '孙晓', preview: true, onClose: () => setPreviewEmployee(false) }));
+      if (forcedSetup || tab === 'settings') {
+        const renderSection = section => {
+          const back = () => setSettingsSection(admin ? '' : 'collector');
+          return section === 'connection' ? (initialData?.desktopOnboarding
+            ? h(DesktopWeComOnboarding, { onClose: async () => { await chatSync(); go('customers'); } })
+            : h(SalesSetupPanel, { data, busy, feedback, onRefresh: () => void chatSync(),
+              onOpenChat: id => { go('customers'); openCustomer(id); }, onClose: () => go('customers') }))
+            : section === 'people' ? h(PeoplePanel, { leads, onChanged: chatSync, onClose: back })
+            : section === 'accounts' ? h(SalesAccountsPanel, { onClose: back })
+            : section === 'knowledge' ? h(SalesKnowledgePanel, { onClose: back })
+            : section === 'ai' ? h(AiShadowSettings)
+            : section === 'sandbox' ? h(SandboxLog)
+            : h(CollectorPanel, { onClose: closeSettings });
+        };
+        const sections = onboardingPending ? settingsSections.filter(([id]) => ['collector', 'connection'].includes(id)) : settingsSections;
+        const section = forcedSetup ? (Object.hasOwn(setupLabels, settingsSection) ? settingsSection : '')
+          : settingsSection || (!admin ? sections[0]?.[0] : '');
+        return h('div', { className: 'sales-native' }, h('style', null, styles),
+          h(Modal, { title: '销售设置', variant: 'settings', onClose: forcedSetup ? null : closeSettings },
+            setupError && caption(setupError, { role: 'alert' }),
+            h(SetupWizard, { initial: data?.setup, admin, section, sections: forcedSetup ? [] : sections,
+              onSelect: setSettingsSection, renderSection, onPreview: () => setPreviewEmployee(true),
+              onClose: forcedSetup ? null : closeSettings, onLogout: teamMode ? onLogout : null,
+              forced: forcedSetup, onSetupChanged: checkSetupComplete })));
+      }
+      if (onboardingPending) return h('div', { className: 'sales-native' }, h('style', null, styles),
+        h(SandboxBanner, { sandbox: data?.sandbox }),
+        onboarding.steps?.length ? h(OnboardingSteps, { steps: onboarding.steps, name: data.person.name,
+          onClose: onLogout, onRetry: onboarding.retry, onConnection: () => showSettings('connection') })
+          : h('section', { className: 'sales-onboarding', 'aria-label': '员工首次登录' },
+              h('div', { className: 'sales-onboarding-inner' },
+                caption(onboarding.error || '正在读取员工开通状态…', { role: onboarding.error ? 'alert' : 'status' }),
+                onboarding.error && button('重试', { onClick: onboarding.retry }),
+                quietButton('退出登录', { onClick: onLogout }))));
 
       // ── 会话工作区（三栏：会话列表 / 聊天 / AI 助手） ──
-      if (tab === 'customers' && openId && lead) {
-        const threads = displayed.some(item => item.id === lead.id) ? displayed : [lead, ...displayed];
+      if (tab === 'customers' && conversation) {
+        const lead = conversation;
+        const conversations = visible.filter(item => inCurrentQueue(item) && (!query || matchesQuery(item)));
+        const threads = conversations.some(item => item.id === lead.id) ? conversations : [lead, ...conversations];
         return h('div', { className: 'sales-native' }, h('style', null, styles),
           h('div', { className: 'sales-convo' },
             h('aside', { className: 'sales-threads', 'aria-label': '会话列表' },
               h('div', { className: 'sales-threads-head' },
                 h('button', { type: 'button', className: 'sales-back', onClick: () => setOpenId('') }, '‹ 销售'),
-                h('label', { className: 'sales-search-field' }, h('input', { type: 'search', placeholder: '搜索客户', 'aria-label': '搜索客户',
+                h('label', { className: 'sales-search-field' }, searchIcon({ size: 14 }), h('input', { type: 'search', placeholder: '搜索客户', 'aria-label': '搜索客户',
                   value: search, onChange: event => setSearch(event.target.value) }))),
               h('ul', { className: 'sales-thread-list' }, ...threads.map(item => {
                 const state = customerState(item);
-                const last = item.chatFacts?.recent?.at?.(-1);
+                const last = lastCustomerChat(item);
                 return h('li', { key: item.id }, h('button', { type: 'button', className: 'sales-thread', 'aria-current': item.id === lead.id ? 'true' : undefined,
-                  onClick: () => setOpenId(item.id) },
+                  onClick: () => openCustomer(item.id) },
                 h('span', { className: 'sales-tile', 'aria-hidden': true }, [...(item.name || '客')][0]),
                 h('span', { className: 'sales-thread-main' },
-                  h('span', null, h('strong', null, item.name), h('small', null, last?.at ? when(last.at) : '')),
+                  h('span', null, h('strong', null, item.name), h('small', null, last?.at ? dateKey(last.at) === todayKey() ? clock(last.at) : when(last.at).split(' ')[0] : '')),
                   h('span', null, h('small', null, last?.text || item.source || ''),
                     state.tone && h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text)))));
               }))),
             h('section', { className: 'sales-convo-main' },
-              h('div', { className: 'sales-convo-bar' },
-                lead.firstResponse?.state === 'replied' && h('span', { className: 'sales-pill', 'data-tone': 'green' }, '首响 ' + lead.firstResponse.minutes + ' 分钟'),
-                ['waiting', 'unknown'].includes(lead.firstResponse?.state) && h('span', { className: 'sales-pill', 'data-tone': customerState(lead).tone }, customerState(lead).text),
-                button('资料', { onClick: () => setDetailId(lead.id) })),
               h(NativeChatWorkspace, { key: lead.id + ':' + role, leadId: lead.id, role,
-                cachedAt: lead.chatFacts?.version ?? lead.profile?.chatsUpdatedAt, initialTab: 'portrait' }))),
+                customer: lead, cachedAt: lead.chatFacts?.version ?? lead.profile?.chatsUpdatedAt, initialTab: 'portrait', initialMessage: focusedMessage,
+                onOpenDetail: () => { setDetailPanel('overview'); setDetailId(lead.id); },
+                onOpenPhone: () => { setDetailPanel('phone'); setDetailId(lead.id); },
+                phoneUnavailable: data?.transcriptionAvailable === false }))),
           detailModal);
       }
 
       const page = (() => {
         if (tab === 'first') {
           const rows = data?.firstResponseToday || [];
-          const mine = rows.find(row => row.id === role);
-          const sum = key => rows.reduce((total, row) => total + (Number(row[key]) || 0), 0);
+          const today = visible.filter(item => dateKey(item.enteredAt) === todayKey() && item.wecom);
+          const replied = today.filter(item => item.firstResponse?.state === 'replied');
+          const durations = replied.map(item => item.firstResponse.minutes).filter(Number.isFinite).sort((a, b) => a - b);
+          const mid = Math.floor(durations.length / 2);
+          const average = durations.length && Math.round(durations.reduce((sum, value) => sum + value, 0) / durations.length * 10) / 10;
+          const median = durations.length % 2 ? durations[mid] : (durations[mid - 1] + durations[mid]) / 2;
+          const unknown = rows.reduce((total, row) => total + (row.unknown || 0), 0);
+          const overdue = rows.reduce((total, row) => total + (row.overdue || 0), 0);
           return h(Fragment, null,
-            h('div', { className: 'sales-stats' },
-              h('div', { className: 'sales-stat' }, h('span', null, '等你回复'), h('strong', null, waiting.length), h('small', null, '只算开通提醒之后进来的客户')),
-              h('div', { className: 'sales-stat' }, h('span', null, '今天平均首响'), h('strong', null, (manager ? rows[0]?.averageMinutes : mine?.averageMinutes) ?? '—'), h('small', null, '分钟')),
-              h('div', { className: 'sales-stat' }, h('span', null, '超时'), h('strong', null, manager ? sum('overdue') : mine?.overdue ?? 0), h('small', null, '15 分钟起抄送主管')),
-              h('div', { className: 'sales-stat' }, h('span', null, '待确认'), h('strong', null, manager ? sum('unknown') : mine?.unknown ?? 0), h('small', null, '本机对话还没对上客户'))),
+            h('div', { className: 'sales-stats', 'data-columns': 4 },
+              stat('今天新客', today.length, replied.length + ' 位已首响'),
+              stat('平均首响', durations.length ? average + ' 分钟' : '—', durations.length ? '中位数 ' + median + ' 分钟' : '暂无首响'),
+              stat('首响超时', overdue, '按首响统计口径'),
+              stat('待确认', unknown, '首响状态待核对')),
             h('div', { className: 'sales-section-title' }, h('h3', null, '等你回复')),
             waiting.length ? h('ul', { className: 'sales-items' }, ...waiting.map(item => {
               const state = customerState(item);
-              const own = item.owner?.id === data.person.id;
-              return h('li', { key: item.id, className: 'sales-item', style: { cursor: 'default' }, 'data-hot': true },
+              const own = item.owner?.id === data?.person?.id;
+              const possible = item.firstResponse.reason === 'possible-reply';
+              return h('li', { key: item.id, className: 'sales-item sales-first-row' },
                 h('span', { className: 'sales-tile', 'aria-hidden': true }, [...(item.name || '客')][0]),
                 h('span', { className: 'sales-item-main' },
                   h('span', { className: 'sales-item-title' }, h('span', null, item.name)),
-                  h('span', { className: 'sales-item-desc' }, [item.source, item.enteredAt && when(item.enteredAt) + ' 加入', manager && item.owner?.name].filter(Boolean).join(' · '))),
+                  h('span', { className: 'sales-item-desc' }, [item.source, item.enteredAt && clock(item.enteredAt) + ' 加入', manager && item.owner?.name].filter(Boolean).join(' · ')),
+                  possible && h('span', { className: 'sales-actions' }, pill('等你确认对话', 'orange'))),
                 h('span', { className: 'sales-item-side' },
                   h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text),
                   h('span', { className: 'sales-actions' },
-                    own && (item.firstResponse.reason === 'possible-reply'
-                      ? button('核对对话', { onClick: () => { setMatching(item.id); go('claims'); } })
-                      : button(confirming === item.id ? '确认已回复' : '我已回复', { disabled: busy,
+                    own && (possible
+                      ? quietButton('核对对话', { onClick: () => matchResponse(item) })
+                      : quietButton(confirming === item.id ? '确认已回复' : '我已回复', { disabled: busy,
                         onClick: () => confirming === item.id ? void confirmReply(item.id) : setConfirming(item.id) })),
-                    button('打开客户', { className: 'sales-button sales-primary', onClick: () => { go('customers'); openCustomer(item.id); } }))));
+                    quietButton('打开客户', { className: 'sales-button sales-small-button sales-primary', onClick: () => { go('customers'); openCustomer(item.id); } }))));
             })) : h('p', { className: 'sales-empty' }, '没有等你回复的客户。'),
-            rows.length > 0 && h(Fragment, null, h('div', { className: 'sales-section-title' }, h('h3', null, '今天每个人的首响')),
+            h('div', { className: 'sales-section-title' }, h('h3', null, '今天已首响')),
+            replied.length ? h('div', null, ...replied.map(item => h('div', { key: item.id, className: 'sales-list-line' },
+              h('button', { className: 'sales-back', type: 'button', onClick: () => { go('customers'); openCustomer(item.id); } }, item.name),
+              h('span', { className: 'sales-label' }, clock(item.enteredAt) + ' 加入'),
+              h('span', { className: item.firstResponse.minutes >= 15 ? 'sales-warning' : 'sales-positive' }, item.firstResponse.minutes + ' 分钟'))))
+              : caption('今天还没有已确认的首响。'),
+            rows.length > 0 && h('details', { className: 'sales-disclosure' }, h('summary', null, '今天每个人的首响'),
               h(FirstResponseReport, { rows })),
-            caption('只在工作时段计时；开通提醒之前进来的老客户不计首响。'));
+            h('div', { className: 'sales-toolbar' }, caption('只在工作时段计时；开通提醒之前进来的老客户不计首响。'),
+              quietButton('刷新首响', { disabled: busy, onClick: () => void chatSync() })));
+        }
+        if (tab === 'team' && !subView) {
+          return manager && h(TeamDashboard, { data, admin,
+            onCustomer: id => { go('customers'); openCustomer(id); },
+            onClaims: () => go('claims'), onSettings: section => showSettings(section === 'wecom' && !admin ? 'connection' : section),
+            onReports: view => go(view), onMaster: masterCustomers ? () => go('team', 'master') : null });
         }
         if (tab === 'daily' || tab === 'team') {
           return h(Fragment, null,
-            masterCustomers && h('div', { className: 'sales-chips' },
-              h('button', { type: 'button', className: 'sales-chip', 'aria-pressed': subView !== 'master', onClick: () => go(tab, '') }, manager ? '团队日报' : '我的日报'),
-              h('button', { type: 'button', className: 'sales-chip', 'aria-pressed': subView === 'master', onClick: () => go(tab, 'master') }, '飞书客户主表')),
+            masterCustomers && !manager && subView !== 'master' && h('div', { className: 'sales-report-master' },
+              quietButton('飞书客户主表', { onClick: () => go(tab, 'master') })),
             canViewDaily ? h(DailyDashboard, { role, masterCustomers, masterConfigured, masterOpen: subView === 'master', selectedId: lead?.id,
-              canUploadDaily: data?.person?.capabilities?.uploadDaily,
-              onCustomer(id) { go('customers'); setDetailId(id); } })
+              canUploadDaily: data?.person?.capabilities?.uploadDaily, onBack: () => go(tab),
+              onCustomer(id) { go('customers'); setDetailPanel('overview'); setDetailId(id); } })
               : caption('当前身份没有人员日报。'));
         }
         if (tab === 'claims') {
@@ -2878,38 +3360,17 @@ const bundle = {
               if (id) setMatching('');
             } });
         }
-        if (tab === 'settings') {
-          const section = settingsSections.some(([id]) => id === settingsSection) ? settingsSection : settingsSections[0][0];
-          const back = () => setSettingsSection(settingsSections[0][0]);
-          const body = section === 'wizard' ? h(SetupWizard, null)
-            : section === 'connection' ? (initialData?.desktopOnboarding
-              ? h(DesktopWeComOnboarding, { onClose: async () => { await chatSync(); go('customers'); } })
-              : h(SalesSetupPanel, { data, busy, feedback, onRefresh: () => void chatSync(),
-                onOpenChat: id => { go('customers'); openCustomer(id); }, onClose: () => go('customers') }))
-            : section === 'people' ? h(PeoplePanel, { leads, onChanged: chatSync, onClose: back })
-            : section === 'accounts' ? h(SalesAccountsPanel, { onClose: back })
-            : section === 'knowledge' ? h(SalesKnowledgePanel, { onClose: back })
-            : section === 'ai' ? h(AiShadowSettings, null)
-            : section === 'sandbox' ? h(SandboxLog, null)
-            : h(CollectorPanel, { onClose: () => go('customers') });
-          return h('div', { className: 'sales-split', style: { border: '1px solid var(--line)', borderRadius: '20px' } },
-            h('nav', { className: 'sales-split-nav', 'aria-label': '设置分类' },
-              ...settingsSections.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': id === section ? 'step' : undefined,
-                onClick: () => setSettingsSection(id) }, label)),
-              teamMode && h('button', { type: 'button', onClick: onLogout, disabled: busy, style: { color: 'var(--muted)', marginTop: '12px' } }, '退出登录')),
-            h('div', { className: 'sales-split-main' }, body));
-        }
         // 客户列表
         return h(Fragment, null,
           h('div', { className: 'sales-toolbar' },
             h('div', { className: 'sales-chips', role: 'group', 'aria-label': '客户状态筛选' },
-              ...Object.entries(queueLabels).map(([key, label]) => h('button', { key, type: 'button', className: 'sales-chip',
+              ...Object.entries({ current: '当前', response: '待首响', following: '跟进中', reactivate: '待二次激活', closed: '已结束', first: '初次跟进' }).map(([key, label]) => h('button', { key, type: 'button', className: 'sales-chip',
                 'aria-pressed': queueFilter === key, disabled: busy, onClick: () => setQueueFilter(key) },
               label, h('small', null, queueCounts[key])))),
-            h('label', { className: 'sales-search-field' }, h('input', { type: 'search', placeholder: '搜索客户、负责人、备注', 'aria-label': '搜索客户',
+            h('label', { className: 'sales-search-field' }, searchIcon({ size: 14 }), h('input', { type: 'search', placeholder: '搜索客户、备注、手机号', 'aria-label': '搜索客户',
               value: search, onChange: event => setSearch(event.target.value) }))),
           displayed.length ? h('ul', { className: 'sales-items' }, ...displayed.map(item => h(CustomerRow, { key: item.id, item, manager, onOpen: openCustomer })))
-            : h('p', { className: 'sales-empty' }, data ? (query ? '没有找到符合条件的客户。' : '暂无「' + queueLabels[queueFilter] + '」客户。') : '正在读取客户…'),
+            : h('p', { className: 'sales-empty' }, data ? (query ? '没有找到符合条件的客户。' : '暂无「' + (queueLabels[queueFilter] || '待首响') + '」客户。') : '正在读取客户…'),
           caption(manager ? '你能看到全员的客户。' : '只显示你名下的客户。'));
       })();
 
@@ -2917,16 +3378,16 @@ const bundle = {
         h('div', { className: 'sales-page' },
           h('header', { className: 'sales-page-head' },
             h('div', { className: 'sales-page-title' }, h('h1', null, '销售'), h('p', { className: 'sales-subtitle' }, '客户进线、首响、跟进和日报都在这里')),
-            h('div', { className: 'sales-actions' },
-              teamMode && h('span', { className: 'sales-pill' }, data.person.name + (manager ? ' · 管理' : '')),
+            tab === 'customers' && h('div', { className: 'sales-actions' },
+              teamMode && !manager && h(CollectionPill, { revision: data }),
               button(busy ? '刷新中…' : '刷新', { disabled: busy || !data, onClick: () => void chatSync() }))),
           h(SandboxBanner, { sandbox: data?.sandbox }),
-          !manager && teamMode && h(OnboardingSteps, null),
           data?.upgradeMessage && h('p', { className: 'sales-banner', 'data-tone': 'orange', role: 'status' }, data.upgradeMessage),
           manager && data?.localIdentityPending > 0 && h('p', { className: 'sales-banner' },
             '有 ', h('strong', null, data.localIdentityPending), ' 位本机导入客户还没统一身份，在「待认领」里处理。'),
           h('nav', { className: 'sales-tabs', 'aria-label': '销售页面' }, ...tabs.map(([id, label, badge]) =>
-            h('button', { key: id, type: 'button', className: 'sales-tab', 'aria-current': tab === id ? 'page' : undefined, onClick: () => go(id) },
+            h('button', { key: id, type: 'button', className: 'sales-tab', 'aria-current': tab === id ? 'page' : undefined,
+              onClick: () => id === 'settings' ? showSettings() : go(id) },
               label, badge ? h('small', null, badge) : null))),
           feedback && tab !== 'settings' && caption(feedback.text, { role: feedback.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': feedback.error }),
           page),

@@ -1,0 +1,221 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>会话工作区</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#0f1115}a:hover{color:#0f1115}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 900px; height: 900px; background: #ffffff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; color: #0f1115; font-size: 14px;">
+  <dc-import name="Sidebar" active="sales" user-name="{{userName}}" user-role="{{userRole}}" hint-size="280px,900px"></dc-import>
+
+  <section aria-label="会话列表" style="flex: 0 0 290px; border-right: 1px solid rgba(0,0,0,0.06); display: flex; flex-direction: column; min-height: 0;">
+    <div style="padding: 18px 16px 10px; display: flex; flex-direction: column; gap: 10px;">
+      <a href="Main.dc.html" style="font-size: 13px; color: #61666b; text-decoration: none;">‹ 销售</a>
+      <label style="display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border: 1px solid rgba(0,0,0,0.12); border-radius: 10px; color: #81858c; font-size: 13px;">
+        <svg width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><circle cx="11" cy="11" r="6"></circle><path d="M20 20l-4-4"></path></svg>
+        <input type="search" placeholder="搜索客户" aria-label="搜索客户" style="border: 0; outline: 0; font: inherit; flex: 1; min-width: 0; background: transparent;">
+      </label>
+    </div>
+    <ul style="list-style: none; margin: 0; padding: 0 8px; display: flex; flex-direction: column; gap: 2px; overflow: auto;">
+      <sc-for list="{{threads}}" as="t" hint-placeholder-count="6">
+        <li style="{{t.style}}">
+          <span style="width: 36px; height: 36px; flex: none; border-radius: 12px; border: 1px solid rgba(0,0,0,0.12); display: inline-flex; align-items: center; justify-content: center; color: #61666b; font-size: 13px;">{{t.initial}}</span>
+          <span style="flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px;">
+            <span style="display: flex; justify-content: space-between; gap: 6px;"><span style="font-weight: 500; font-size: 13px;">{{t.name}}</span><span style="font-size: 11px; color: #81858c;">{{t.time}}</span></span>
+            <span style="display: flex; justify-content: space-between; gap: 6px;"><span style="font-size: 12px; color: #81858c; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;">{{t.last}}</span><span style="{{t.tagStyle}}">{{t.tag}}</span></span>
+          </span>
+        </li>
+      </sc-for>
+    </ul>
+  </section>
+
+  <section aria-label="聊天记录" style="flex: 1 1 420px; min-width: 0; display: flex; flex-direction: column; min-height: 0;">
+    <header style="padding: 16px 22px; border-bottom: 1px solid rgba(0,0,0,0.06); display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 10px;">
+      <div style="display: flex; flex-direction: column; gap: 2px;">
+        <span style="display: flex; align-items: center; gap: 8px;"><span style="font-size: 16px; font-weight: 500;">李老师</span><span style="font-size: 11px; font-weight: 600; color: #61666b; border: 1px solid rgba(0,0,0,0.12); border-radius: 6px; padding: 0 5px; line-height: 16px;">A 级</span></span>
+        <span style="font-size: 12px; color: #81858c;">企微客户联系 · 首响 4 分钟 · 聊天已同步（1 分钟前）</span>
+      </div>
+      <div style="display: flex; gap: 8px;">
+        <button type="button" style="height: 30px; padding: 0 12px; border-radius: 12px; border: 1px solid rgba(0,0,0,0.12); background: #ffffff; font: inherit; font-size: 13px;">导入电话录音</button>
+        <a href="Detail.dc.html" style="height: 30px; padding: 0 12px; border-radius: 12px; border: 1px solid rgba(0,0,0,0.12); background: #ffffff; font-size: 13px; display: inline-flex; align-items: center; text-decoration: none;">资料</a>
+      </div>
+    </header>
+    <div style="flex: 1; min-height: 0; overflow: auto; padding: 18px 22px; display: flex; flex-direction: column; gap: 10px; background: #ffffff;">
+      <sc-for list="{{messages}}" as="m" hint-placeholder-count="8">
+        <div style="{{m.wrap}}">
+          <span style="{{m.dayStyle}}">{{m.day}}</span>
+          <div style="{{m.bubbleWrap}}">
+            <div style="{{m.bubble}}">{{m.text}}</div>
+            <span style="{{m.metaStyle}}">{{m.time}}<span style="{{m.citeStyle}}">{{m.cite}}</span></span>
+          </div>
+        </div>
+      </sc-for>
+    </div>
+    <footer style="padding: 12px 22px 16px; border-top: 1px solid rgba(0,0,0,0.06); display: flex; align-items: center; justify-content: space-between; gap: 10px; font-size: 12px; color: #81858c;">
+      <span>{{footer}}</span>
+      <span>聊天只读 · 请在企业微信里回复</span>
+    </footer>
+  </section>
+
+  <aside aria-label="AI 助手" style="flex: 0 0 380px; border-left: 1px solid rgba(0,0,0,0.06); background: #f9fafb; display: flex; flex-direction: column; min-height: 0;">
+    <nav aria-label="AI 助手页" style="display: flex; gap: 4px; padding: 16px 16px 10px;">
+      <sc-for list="{{tabs}}" as="tb" hint-placeholder-count="4">
+        <a href="{{tb.href}}" style="{{tb.style}}">{{tb.label}}</a>
+      </sc-for>
+    </nav>
+    <div style="flex: 1; min-height: 0; overflow: auto; padding: 4px 16px 18px; display: flex; flex-direction: column; gap: 12px;">
+
+      <sc-if value="{{isPortrait}}" hint-placeholder-val="{{ true }}">
+        <div style="background: #ffffff; border-radius: 16px; padding: 14px 16px; display: flex; flex-direction: column; gap: 10px;">
+          <span style="font-size: 12px; color: #81858c;">根据 9 条聊天和 1 条跟进 · 10 分钟前</span>
+          <p style="margin: 0; font-size: 14px; line-height: 22px;">教培机构负责人，给 30 人团队采购 AI 培训，预算已批，周五前要方案；只接受文字沟通。</p>
+          <div style="display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px;">
+            <sc-for list="{{facts}}" as="f" hint-placeholder-count="4">
+              <div style="display: flex; flex-direction: column; gap: 2px; padding: 8px 10px; border-radius: 12px; background: #f9fafb;"><span style="font-size: 12px; color: #81858c;">{{f.k}}</span><span style="font-size: 13px; font-weight: 500;">{{f.v}}</span></div>
+            </sc-for>
+          </div>
+        </div>
+        <sc-for list="{{sections}}" as="s" hint-placeholder-count="3">
+          <div style="background: #ffffff; border-radius: 16px; padding: 12px 16px; display: flex; flex-direction: column; gap: 6px;">
+            <span style="font-size: 13px; font-weight: 500;">{{s.title}}</span>
+            <sc-for list="{{s.items}}" as="it" hint-placeholder-count="2">
+              <span style="font-size: 13px; color: #3b3f45; line-height: 20px;">· {{it.text}}<span style="{{it.refStyle}}">{{it.ref}}</span></span>
+            </sc-for>
+          </div>
+        </sc-for>
+        <div style="display: flex; flex-wrap: wrap; gap: 6px;">
+          <sc-for list="{{tags}}" as="g" hint-placeholder-count="3"><span style="font-size: 12px; color: #61666b; background: #ffffff; border: 1px solid rgba(0,0,0,0.08); border-radius: 999px; padding: 2px 9px;">{{g.t}}</span></sc-for>
+        </div>
+        <button type="button" style="height: 32px; border-radius: 12px; border: 1px solid rgba(0,0,0,0.12); background: #ffffff; font: inherit; font-size: 13px;">更新画像</button>
+      </sc-if>
+
+      <sc-if value="{{isReply}}" hint-placeholder-val="{{ false }}">
+        <div style="background: #ffffff; border-radius: 16px; padding: 12px 16px; display: flex; flex-direction: column; gap: 4px;">
+          <span style="font-size: 12px; color: #81858c;">回复这一句 · 11/23 10:15</span>
+          <span style="font-size: 13px;">“价格大概什么范围？”</span>
+        </div>
+        <div style="background: #ffffff; border-radius: 16px; padding: 12px 16px; display: flex; flex-direction: column; gap: 8px;">
+          <label for="draft" style="font-size: 13px; font-weight: 500;">回复草稿</label>
+          <textarea id="draft" rows="6" style="font: inherit; font-size: 13px; line-height: 21px; padding: 10px 12px; border: 1px solid rgba(0,0,0,0.12); border-radius: 12px; resize: vertical;">李老师，30 人团队的方案是按人数和课时来定的，我今天把两档方案和课表一起发您，您对比一下哪档更合适，有问题随时文字找我。</textarea>
+          <div style="display: flex; gap: 8px;">
+            <button type="button" style="flex: 1; height: 32px; border-radius: 12px; border: 0; background: #0f1115; color: #ffffff; font: inherit; font-size: 13px;">复制，去企微发送</button>
+            <button type="button" style="height: 32px; padding: 0 12px; border-radius: 12px; border: 1px solid rgba(0,0,0,0.12); background: #ffffff; font: inherit; font-size: 13px;">重新生成</button>
+          </div>
+        </div>
+        <div style="background: #ffffff; border-radius: 16px; padding: 12px 16px; display: flex; flex-direction: column; gap: 6px;">
+          <span style="font-size: 13px; font-weight: 500;">为什么这样写</span>
+          <span style="font-size: 13px; color: #3b3f45; line-height: 20px;">· 资料里没有找到可以直接报的价格，草稿没写具体数字</span>
+          <span style="font-size: 13px; color: #3b3f45; line-height: 20px;">· 客户只接受文字沟通，草稿没有约电话</span>
+          <span style="font-size: 12px; color: #81858c; padding-top: 4px;">参考资料</span>
+          <span style="display: flex; flex-wrap: wrap; gap: 6px;">
+            <span style="font-size: 12px; color: #2f5fd0; background: rgba(65,118,230,0.08); border-radius: 999px; padding: 2px 9px;">产品卖点与产品介绍 · 团队版</span>
+            <span style="font-size: 12px; color: #2f5fd0; background: rgba(65,118,230,0.08); border-radius: 999px; padding: 2px 9px;">销售原则 · 报价</span>
+          </span>
+        </div>
+        <span style="font-size: 12px; color: #81858c; padding: 0 4px;">点中间任意一条客户消息，就会针对它生成回复。草稿改过的内容会自动保存。</span>
+      </sc-if>
+
+      <sc-if value="{{isReview}}" hint-placeholder-val="{{ false }}">
+        <div style="background: #ffffff; border-radius: 16px; padding: 12px 16px; display: flex; flex-direction: column; gap: 6px;">
+          <span style="display: flex; justify-content: space-between;"><span style="font-size: 13px; font-weight: 500;">这段沟通的复盘</span><span style="font-size: 12px; color: #81858c;">只有主管能看</span></span>
+          <span style="font-size: 12px; color: #24783a; padding-top: 2px;">做得好</span>
+          <span style="font-size: 13px; color: #3b3f45; line-height: 20px;">· 1 分钟内首响，先问清是团队还是个人</span>
+          <span style="font-size: 13px; color: #3b3f45; line-height: 20px;">· 记住了客户只要文字沟通</span>
+          <span style="font-size: 12px; color: #b35c00; padding-top: 4px;">可以更好</span>
+          <span style="font-size: 13px; color: #3b3f45; line-height: 20px;">· 没问上课时间和预算范围，报价时容易被动</span>
+          <span style="font-size: 12px; color: #61666b; padding-top: 4px;">建议</span>
+          <span style="font-size: 13px; color: #3b3f45; line-height: 20px;">· 发方案时一起问：希望哪个月开课、每次能安排多久</span>
+          <button type="button" style="margin-top: 6px; height: 32px; border-radius: 12px; border: 0; background: #0f1115; color: #ffffff; font: inherit; font-size: 13px;">存为案例草稿</button>
+        </div>
+        <span style="font-size: 13px; font-weight: 500; padding: 4px 4px 0;">案例库</span>
+        <ul style="list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 6px;">
+          <sc-for list="{{cases}}" as="c" hint-placeholder-count="3">
+            <li style="background: #ffffff; border-radius: 14px; padding: 10px 14px; display: flex; flex-direction: column; gap: 2px;">
+              <span style="display: flex; justify-content: space-between; gap: 6px;"><span style="font-size: 13px; font-weight: 500;">{{c.title}}</span><span style="{{c.stateStyle}}">{{c.state}}</span></span>
+              <span style="font-size: 12px; color: #81858c;">{{c.desc}}</span>
+            </li>
+          </sc-for>
+        </ul>
+      </sc-if>
+    </div>
+  </aside>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"tab":{"editor":"enum","options":["portrait","reply","review"],"default":"portrait"},"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const tab = this.props.tab ?? 'portrait';
+    const manager = tab === 'review';
+    const pill = (fg, bg) => 'flex: none; font-size: 11px; font-weight: 500; color: ' + fg + '; background: ' + bg + '; border-radius: 999px; padding: 0 7px; line-height: 18px;';
+    const threads = [
+      { name: '李老师', initial: '李', time: '10:15', last: '价格大概什么范围？', tag: '今天到期', tone: ['#c62f35', 'rgba(229,72,77,0.1)'], on: true },
+      { name: '王女士', initial: '王', time: '10:42', last: '[新加好友]', tag: '待首响', tone: ['#b35c00', 'rgba(217,115,13,0.12)'] },
+      { name: '刘女士', initial: '刘', time: '昨天', last: '明天下午可以的', tag: '已约诊断', tone: ['#24783a', 'rgba(43,138,62,0.1)'] },
+      { name: '赵总', initial: '赵', time: '昨天', last: '方案我先看看', tag: '', tone: null },
+      { name: '周同学', initial: '周', time: '11/16', last: '[文件] 课程介绍.pdf', tag: '', tone: null },
+    ];
+    const bubbleBase = 'max-width: 72%; padding: 9px 13px; border-radius: 16px; font-size: 14px; line-height: 22px; white-space: pre-wrap;';
+    const msgs = [
+      { day: '11/22 周六', who: 'c', text: '你好，看到你们的 AI 培训，想了解一下', time: '15:32' },
+      { who: 's', text: '您好李老师，我是晴天～方便说下是给团队还是个人学吗？', time: '15:33' },
+      { who: 'c', text: '团队，我们这边 30 个人左右，预算已经批了', time: '15:38', cite: '画像依据' },
+      { who: 'c', text: '[图片]', time: '15:39', placeholder: true },
+      { who: 's', text: '收到！我整理一下适合 30 人的方案和课表发您', time: '15:41' },
+      { day: '11/23 周日', who: 'c', text: '周五之前能给我方案吗', time: '10:02', cite: '画像依据' },
+      { who: 'c', text: '另外我们不太方便接电话，文字沟通就好', time: '10:03', cite: '画像依据' },
+      { who: 's', text: '没问题，周四前一定发您', time: '10:10' },
+      { who: 'c', text: '价格大概什么范围？', time: '10:15', selected: tab === 'reply' },
+    ];
+    const tabBase = 'height: 28px; padding: 0 10px; border-radius: 8px; font-size: 13px; color: #61666b; display: inline-flex; align-items: center; text-decoration: none;';
+    const tabOn = tabBase + ' background: rgba(38,49,72,0.08); color: #0f1115;';
+    const tabs = [['画像', 'Workspace.dc.html', 'portrait'], ['回复', 'WorkspaceReply.dc.html', 'reply'], ['资料', 'Detail.dc.html', 'detail'], ['复盘', 'WorkspaceReview.dc.html', 'review']];
+    return {
+      userName: manager ? '李俊恒' : '周佳玥',
+      userRole: manager ? '管理员' : '销售',
+      threads: threads.map(t => ({ ...t, style: 'display: flex; gap: 10px; align-items: center; padding: 8px; border-radius: 14px;' + (t.on ? ' background: rgba(38,49,72,0.06);' : ''), tagStyle: t.tone ? pill(t.tone[0], t.tone[1]) : 'display: none;' })),
+      messages: msgs.map(m => {
+        const mine = m.who === 's';
+        const bubble = bubbleBase + (m.placeholder ? ' background: #ffffff; border: 1px dashed rgba(0,0,0,0.18); color: #81858c; font-size: 13px;' : mine ? ' background: #e8effd; border-bottom-right-radius: 6px;' : ' background: #f3f4f6; border-bottom-left-radius: 6px;') + (m.selected ? ' box-shadow: 0 0 0 2px #0f1115;' : '');
+        return {
+          ...m,
+          day: m.day || '',
+          wrap: 'display: flex; flex-direction: column; gap: 10px;',
+          dayStyle: m.day ? 'align-self: center; font-size: 12px; color: #81858c; padding: 6px 0;' : 'display: none;',
+          bubbleWrap: 'display: flex; flex-direction: column; gap: 3px; align-items: ' + (mine ? 'flex-end' : 'flex-start') + ';',
+          bubble,
+          metaStyle: 'font-size: 11px; color: #81858c; display: inline-flex; gap: 6px;',
+          cite: m.cite || '',
+          citeStyle: m.cite && tab === 'portrait' ? 'color: #2f5fd0;' : 'display: none;',
+        };
+      }),
+      footer: tab === 'reply' ? '已选中 10:15 这条消息，右边生成了回复建议' : '点任意一条客户消息，可以针对它生成回复建议',
+      tabs: tabs.filter(([, , id]) => id !== 'review' || manager).map(([label, href, id]) => ({ label, href, style: id === tab ? tabOn : tabBase })),
+      isPortrait: tab === 'portrait',
+      isReply: tab === 'reply',
+      isReview: tab === 'review',
+      facts: [{ k: '意向', v: '高' }, { k: '紧迫', v: '高 · 周五前' }, { k: '预算', v: '已批，金额未提' }, { k: '决策人', v: '本人' }],
+      sections: [
+        { title: '需求', items: [{ text: '30 人团队的 AI 课', ref: ' · 15:38', refStyle: 'color: #2f5fd0;' }, { text: '周五前拿到方案和课表', ref: ' · 10:02', refStyle: 'color: #2f5fd0;' }] },
+        { title: '顾虑', items: [{ text: '还不知道价格范围', ref: ' · 10:15', refStyle: 'color: #2f5fd0;' }, { text: '只接受文字沟通', ref: ' · 10:03', refStyle: 'color: #2f5fd0;' }] },
+        { title: '下一步', items: [{ text: '今天发两档方案和课表，顺便问开课月份', ref: '', refStyle: 'display: none;' }] },
+      ],
+      tags: [{ t: '团队采购' }, { t: '预算已批' }, { t: '只要文字' }],
+      cases: [
+        { title: '30 人以上团队：先给两档方案再谈价', desc: '来自 李老师 · 待你审核', state: '草稿', stateStyle: pill('#b35c00', 'rgba(217,115,13,0.12)') },
+        { title: '客户只要文字沟通时怎么推进', desc: '回复建议会自动参考', state: '已发布', stateStyle: pill('#24783a', 'rgba(43,138,62,0.1)') },
+        { title: '领资料后两周不回复的二次激活', desc: '回复建议会自动参考', state: '已发布', stateStyle: pill('#24783a', 'rgba(43,138,62,0.1)') },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

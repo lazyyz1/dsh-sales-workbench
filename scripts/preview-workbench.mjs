@@ -1,0 +1,237 @@
+import { createServer } from 'node:http';
+import { mkdir, readFile, readdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { createPreviewData, previewTime } from './preview-workbench-data.mjs';
+
+const root = fileURLToPath(new URL('../', import.meta.url));
+const designDir = resolve(root, 'docs/design/sales-workbench');
+const outputDir = resolve(root, 'docs/design/screenshots');
+const designs = Object.fromEntries(await Promise.all((await readdir(designDir))
+  .filter(file => file.endsWith('.dc.html'))
+  .map(async file => [file.replace('.dc.html', ''), await readFile(resolve(designDir, file), 'utf8')])));
+const assets = {
+  'workbench.js': 'sales-inbox/client.js',
+  'sales-team-renderer.js': 'sales-inbox/wwwroot/sales-team-renderer.js',
+  'workspace.js': 'sales-inbox/workspace.js',
+  'workspace.css': 'sales-inbox/workspace.css',
+};
+const data = createPreviewData();
+const designOnly = new Set(['Sidebar', 'FeishuCards', 'BossBoard']);
+const extra = new Set(['WorkspaceDetail', 'SalesSettings', 'AdminFirst', 'Dark', 'Mobile']);
+const views = new Set([...Object.keys(designs), ...extra]);
+const managerViews = new Set(['Team', 'Setup', 'Claims', 'AdminFirst', 'WorkspaceReview', 'BossBoard']);
+const appSrc = name => '/preview/app?scenario=' + name + (['Detail', 'Workspace', 'WorkspaceReply', 'WorkspaceReview',
+  'WorkspaceDetail', 'Dark', 'Mobile'].includes(name) ? '&customer=teacher' : '') +
+  (name === 'AdminFirst' ? '' : ['Team'].includes(name) ? '#sales-daily' : '');
+const html = (title, body, script) => `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>
+  <style>body{margin:0}iframe{display:block;border:0;width:100%;height:100dvh} [hidden]{display:none!important}</style>
+  ${body}<script type="module" src="${script}"></script></html>`;
+
+function renderDesign(name) {
+  const source = designs[name];
+  const markup = source.match(/<x-dc>([\s\S]*?)<\/x-dc>/)?.[1];
+  const script = source.match(/<script type="text\/x-dc"[^>]*>([\s\S]*?)<\/script>/)?.[1];
+  if (!markup || !script) throw new Error('无法读取设计稿 ' + name);
+  return `class DCLogic { constructor(props) { this.props = props; } }
+    ${script}
+    export const template = ${JSON.stringify(markup)};
+    export const values = props => new Component(props).renderVals();`;
+}
+
+// The handoff contains the design components, without the editor's support.js.
+// Render its three declarative tags and interpolate its original inline styles.
+const designRuntime = `
+const modules = new Map();
+const load = name => {
+  if (!modules.has(name)) modules.set(name, import('/preview/design-module/' + name + '.js'));
+  return modules.get(name);
+};
+const value = (path, scope) => path.split('.').reduce((data, key) => data?.[key], scope);
+const expand = (text, scope) => text.replace(/\\{\\{\\s*([\\w$.]+)\\s*\\}\\}/g, (_, path) => value(path, scope) ?? '');
+export async function draw(name, props = {}) {
+  const definition = await load(name);
+  const template = document.createElement('template');
+  template.innerHTML = definition.template;
+  return walk(template.content.childNodes, definition.values(props));
+}
+async function walk(nodes, scope) {
+  const result = document.createDocumentFragment();
+  for (const node of nodes) {
+    if (node.nodeType === 3) { result.append(document.createTextNode(expand(node.textContent, scope))); continue; }
+    if (node.nodeType !== 1) continue;
+    if (node.localName === 'sc-for') {
+      const path = node.getAttribute('list').slice(2, -2).trim();
+      const alias = node.getAttribute('as');
+      for (const item of value(path, scope) || []) result.append(await walk(node.childNodes, {...scope, [alias]: item}));
+    } else if (node.localName === 'sc-if') {
+      const path = node.getAttribute('value').slice(2, -2).trim();
+      if (value(path, scope)) result.append(await walk(node.childNodes, scope));
+    } else if (node.localName === 'dc-import') {
+      const props = Object.fromEntries([...node.attributes].filter(attr => !['name', 'hint-size'].includes(attr.name))
+        .map(attr => [attr.name.replace(/-([a-z])/g, (_, char) => char.toUpperCase()), expand(attr.value, scope)]));
+      result.append(await draw(node.getAttribute('name'), props));
+    } else if (node.localName === 'helmet') {
+      document.head.append(await walk(node.childNodes, scope));
+    } else {
+      const copy = node.cloneNode(false);
+      for (const attr of [...copy.attributes]) attr.value = expand(attr.value, scope);
+      copy.append(await walk(node.childNodes, scope));
+      result.append(copy);
+    }
+  }
+  return result;
+}
+`;
+const referencePage = name => html(name + ' 设计稿', '<main id="reference"></main>', '/preview/reference.js?name=' + name);
+const previewPage = name => html(name + ' 工作台预览',
+  '<div id="frame" style="display:flex;height:100dvh"><aside id="host" style="flex:none"></aside>' +
+  '<div style="flex:1;min-width:0"><iframe title="销售工作台" src="' + appSrc(name) + '"></iframe></div></div>' +
+  '<style>@media(max-width:900px){#host{display:none}}</style>',
+  '/preview/host.js?name=' + name);
+const darkTokens = `color-scheme:dark;
+  --dsw-alias-bg-base:#17191e;--dsw-alias-bg-secondary:#24262b;--dsw-alias-label-primary:#eff0f1;
+  --dsw-alias-label-secondary:#c6c9cf;--dsw-alias-label-tertiary:#a6acb5;--dsw-alias-state-business-primary:#90b4ff;
+  --dsw-alias-interactive-bg-hover:#ffffff15;background:#17191e`;
+const framePage = name => html(name + ' 工作台',
+  '<body' + (name === 'Dark' ? ' style="' + darkTokens + '"' : '') + '><div id="app"></div></body>', '/preview/app.js');
+
+const appScript = `
+import { mountSalesWorkbench } from '/sales/team-static/sales-team-renderer.js';
+const fixedTime = Date.parse(${JSON.stringify(previewTime)});
+const RealDate = Date;
+globalThis.Date = class extends RealDate {
+  constructor(...args) { super(...(args.length ? args : [fixedTime])); }
+  static now() { return fixedTime; }
+};
+const scenario = new URL(location.href).searchParams.get('scenario');
+const source = await fetch('/sales/team-api/customers');
+if (!source.ok) throw new Error('无法读取预览数据');
+await mountSalesWorkbench(document.querySelector('#app'), await source.json(), {
+  onLogout() { document.querySelector('#app').textContent = '示例账号已退出'; },
+  onSessionExpired() { document.body.dataset.previewError = 'session expired'; },
+});
+function waitFor(selector) {
+  return new Promise((resolve, reject) => {
+    const check = () => { const node = document.querySelector(selector); if (node) { observer.disconnect(); clearTimeout(timer); resolve(node); } };
+    const observer = new MutationObserver(check);
+    observer.observe(document.body, {childList:true,subtree:true,attributes:true});
+    const timer = setTimeout(() => { observer.disconnect(); reject(new Error('找不到预览元素 ' + selector)); }, 7000);
+    check();
+  });
+}
+try {
+  if (['FirstResponse', 'Claims', 'Daily', 'Setup', 'SalesSettings'].includes(scenario)) {
+    const label = { FirstResponse:'首响', Claims:'待认领', Daily:'日报', Setup:'设置', SalesSettings:'设置' }[scenario];
+    await waitFor('.sales-tabs');
+    [...document.querySelectorAll('.sales-tab')].find(button => button.textContent.startsWith(label)).click();
+  }
+  const selectors = { Main:'.sales-item', FirstResponse:'.sales-first-row', Claims:'.sales-claim-candidate',
+    Daily:'.sales-conversation-card', Team:'.sales-team-table', Setup:'#setup-corpId', SalesSettings:'[aria-label="我的采集"] article',
+    AdminFirst:'#setup-corpId', Onboarding:'[data-step-state="current"]', Workspace:'.portrait-facts', Dark:'.portrait-facts', Mobile:'.portrait-facts' };
+  if (scenario === 'Detail') {
+    (await waitFor('.conversation-head [data-command="detail"]')).click();
+    await waitFor('.sales-detail-split');
+    await waitFor('[aria-label="客户档案"] .sales-master-facts');
+  } else if (scenario === 'WorkspaceReply') {
+    (await waitFor('[data-message="message-9"]')).click();
+    await waitFor('.draft-area');
+  } else if (scenario === 'WorkspaceReview' || scenario === 'WorkspaceDetail') {
+    (await waitFor(scenario === 'WorkspaceReview' ? '#tab-review' : '#tab-detail')).click();
+    await waitFor(scenario === 'WorkspaceReview' ? '.case-library-heading' : '.assistant-settings');
+  } else if (selectors[scenario]) await waitFor(selectors[scenario]);
+  document.body.dataset.previewReady = scenario;
+} catch (error) { document.body.dataset.previewError = error.message; throw error; }
+`;
+
+function send(res, type, value, status = 200) {
+  res.writeHead(status, { 'content-type': type + '; charset=utf-8', 'cache-control': 'no-store',
+    'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; form-action 'self'",
+    'x-content-type-options': 'nosniff' });
+  res.end(value);
+}
+const text = (res, value, status) => send(res, 'text/plain', value, status);
+const js = (res, value) => send(res, 'text/javascript', value);
+const page = (res, value) => send(res, 'text/html', value);
+const json = (res, value, status) => send(res, 'application/json', JSON.stringify(value), status);
+
+export const previewServer = createServer(async (req, res) => {
+  const url = new URL(req.url, 'http://127.0.0.1');
+  const path = url.pathname;
+  try {
+    if (path === '/') return page(res, html('工作台预览',
+      '<h1>工作台预览</h1><ul>' + [...views].map(name => '<li><a href="/preview/' + name + '">' + name +
+        '</a>' + (designs[name] ? ' · <a href="/reference/' + name + '">设计稿</a>' : '') + '</li>').join('') + '</ul>',
+      '/preview/empty.js'));
+    if (path === '/preview/empty.js') return js(res, '');
+    if (path === '/preview/design-runtime.js') return js(res, designRuntime);
+    if (path === '/preview/app.js') return js(res, appScript);
+    if (path === '/preview/host.js' || path === '/preview/reference.js') {
+      const name = url.searchParams.get('name');
+      if (!views.has(name)) return text(res, '未知页面', 404);
+      const host = path.includes('host');
+      const props = managerViews.has(name) ? { userName: '李俊恒', userRole: '管理员' }
+        : name === 'Onboarding' ? { userName: '孙晓', userRole: '销售' } : {};
+      return js(res, `import {draw} from '/preview/design-runtime.js';
+        document.querySelector(${JSON.stringify(host ? '#host' : '#reference')}).append(
+          await draw(${JSON.stringify(host ? 'Sidebar' : name)}, ${JSON.stringify(host ? props : {})}));
+        document.body.dataset.previewReady = ${JSON.stringify(name)};`);
+    }
+    const name = path.split('/').at(-1);
+    if (path.startsWith('/reference/') && Object.hasOwn(designs, name)) return page(res, referencePage(name));
+    if (path === '/preview/app') {
+      const scenario = url.searchParams.get('scenario');
+      return views.has(scenario) ? page(res, framePage(scenario)) : text(res, '未知预览场景', 404);
+    }
+    if (path.startsWith('/preview/') && views.has(name)) return page(res, designOnly.has(name) ? referencePage(name) : previewPage(name));
+    if (path.startsWith('/preview/design-module/') && Object.hasOwn(designs, name.replace(/\.js$/, ''))) {
+      return js(res, renderDesign(name.replace(/\.js$/, '')));
+    }
+    if (path.startsWith('/sales/team-static/') && Object.hasOwn(assets, name)) {
+      return send(res, name.endsWith('.css') ? 'text/css' : 'text/javascript', await readFile(resolve(root, assets[name])));
+    }
+    if (path.startsWith('/sales/team-api/')) {
+      const referrer = new URL(req.headers.referer || '/', 'http://127.0.0.1');
+      const scenario = referrer.searchParams.get('scenario') || 'Main';
+      if (!views.has(scenario)) return json(res, { error: '未知预览场景' }, 404);
+      let body;
+      if (req.method === 'POST') {
+        let raw = '';
+        for await (const chunk of req) { raw += chunk; if (raw.length > 64000) return json(res, { error: '请求过大' }, 413); }
+        body = JSON.parse(raw);
+      }
+      if (name === 'collector' && url.searchParams.has('download')) {
+        data(scenario, name, url.searchParams, body);
+        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'content-disposition': 'attachment; filename=preview-collector.txt' });
+        return res.end('本文件只验证下载入口，未包含采集助手。');
+      }
+      const result = data(scenario, name, url.searchParams, body);
+      return typeof result === 'undefined' ? json(res, { error: '该接口没有预览数据' }, 404) : json(res, result);
+    }
+    if (['/preview/knowledge', '/preview/daily-receipt', '/preview/customer-receipt'].includes(path)) return text(res, '本地示例资料');
+    text(res, '页面不存在', 404);
+  } catch (error) {
+    console.error(req.method, path, error.message);
+    json(res, { error: '本地示例无法处理此请求' }, 500);
+  }
+});
+
+const requestedPort = Number(process.env.PREVIEW_WORKBENCH_PORT ?? 0);
+if (!Number.isInteger(requestedPort) || requestedPort === 3083 || requestedPort < 0 || requestedPort > 65535) {
+  throw new Error('请为预览选择独立的本机端口');
+}
+await new Promise((accept, reject) => {
+  previewServer.once('error', reject);
+  previewServer.listen(requestedPort, '127.0.0.1', accept);
+});
+const origin = 'http://127.0.0.1:' + previewServer.address().port;
+console.log('工作台预览 ' + origin);
+if (process.argv.includes('--screenshots') || process.argv.includes('--verify')) {
+  try {
+    await mkdir(outputDir, { recursive: true });
+    const { captureWorkbench } = await import('./preview-workbench-browser.mjs');
+    await captureWorkbench({ origin, outputDir, views: [...views], designs: Object.keys(designs), designOnly,
+      screenshots: process.argv.includes('--screenshots'), verify: process.argv.includes('--verify') });
+  } finally { previewServer.close(); }
+}

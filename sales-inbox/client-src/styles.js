@@ -6,15 +6,15 @@
         --muted: var(--dsw-alias-label-secondary, #61666b);
         --subtle: var(--dsw-alias-label-tertiary, #81858c);
         --paper: var(--dsw-alias-bg-base, #ffffff);
-        --soft: color-mix(in srgb, var(--ink) 2.5%, var(--paper));
+        --soft: var(--dsw-alias-bg-secondary, light-dark(#f9fafb, color-mix(in srgb, var(--ink) 5%, var(--paper))));
         --hover: var(--dsw-alias-interactive-bg-hover, rgba(38,49,72,.06));
         --line: color-mix(in srgb, var(--ink) 8%, transparent);
         --line-strong: color-mix(in srgb, var(--ink) 12%, transparent);
         --accent: var(--dsw-alias-state-business-primary, #4176e6);
         --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
-        --green: #24783a; --green-soft: rgba(43,138,62,.1);
-        --orange: #b35c00; --orange-soft: rgba(217,115,13,.12);
-        --red: #c62f35; --red-soft: rgba(229,72,77,.1);
+        --green: var(--dsw-alias-state-success-primary, light-dark(#24783a, #83d49a)); --green-soft: rgba(43,138,62,.1);
+        --orange: var(--dsw-alias-state-warn-primary, light-dark(#b35c00, #f0ad63)); --orange-soft: rgba(217,115,13,.12);
+        --red: var(--dsw-alias-state-danger-primary, light-dark(#c62f35, #ff9092)); --red-soft: rgba(229,72,77,.1);
         --primary-bg: var(--ink); --primary-ink: var(--paper);
         --desk: var(--paper); --card-shadow: none;
         background: var(--paper); color: var(--ink); min-width: 0; min-height: 100%;
@@ -31,7 +31,7 @@
       .sales-native a { color: inherit; }
 
       /* ── 页面骨架 ─────────────────────────────────────────── */
-      .sales-native .sales-page { max-width: 1008px; margin: 0 auto; padding: 28px 24px 40px; display: grid; gap: 18px; min-width: 0; }
+      .sales-native .sales-page { max-width: 1008px; margin: 0 auto; padding: 28px 24px 40px; display: grid; gap: 18px; min-width: 0; position: relative; }
       .sales-native .sales-page-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; justify-content: space-between; }
       .sales-native .sales-page-title { display: grid; gap: 4px; }
       .sales-native .sales-subtitle { font-size: 13px; color: var(--muted); }
@@ -58,7 +58,10 @@
       .sales-native .sales-dot-state[data-tone="green"] { background: #2b8a3e; }
       .sales-native .sales-dot-state[data-tone="orange"] { background: #d9730d; }
       .sales-native .sales-dot-state[data-tone="red"] { background: #e5484d; }
+      .sales-native .sales-dot-state[data-tone="blue"] { background: var(--accent); }
       .sales-native .sales-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+      .sales-native .sales-stats[data-columns="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
+      .sales-native .sales-stats[data-columns="5"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
       .sales-native .sales-stat { background: var(--soft); border-radius: 16px; padding: 14px 16px; display: grid; gap: 4px; min-width: 0; }
       .sales-native .sales-stat > span { font-size: 12px; color: var(--subtle); }
       .sales-native .sales-stat strong { font-size: 22px; font-weight: 500; line-height: 30px; font-variant-numeric: tabular-nums; }
@@ -77,6 +80,14 @@
       .sales-native .sales-item { width: 100%; display: flex; gap: 14px; align-items: center; padding: 8px; border: 0; border-radius: 20px; background: transparent; text-align: start; cursor: pointer; color: inherit; }
       .sales-native .sales-item:hover { background: var(--hover); }
       .sales-native .sales-item[data-hot="true"] { background: color-mix(in srgb, #d9730d 5%, transparent); }
+      .sales-native .sales-item.sales-first-row { cursor: default; background: transparent; }
+      .sales-native .sales-list-line { display: flex; align-items: center; gap: 6px; padding: 10px 8px; border-bottom: 1px solid var(--line); font-size: 13px; }
+      .sales-native .sales-list-line > :last-child { margin-left: auto; }
+      .sales-native .sales-positive { color: var(--green); }
+      .sales-native .sales-warning { color: var(--orange); }
+      .sales-native .sales-pill.sales-collection-pill { height: 28px; padding: 0 10px; }
+      .sales-native .sales-disclosure { padding: 12px 0; border-top: 1px solid var(--line); }
+      .sales-native .sales-disclosure[open] > summary { margin-bottom: 10px; }
       .sales-native .sales-tile { width: 44px; height: 44px; flex: none; border-radius: 14px; border: 1px solid var(--line-strong); display: inline-grid; place-items: center; color: var(--muted); font-weight: 500; }
       .sales-native .sales-item-main { flex: 1; min-width: 0; display: grid; gap: 3px; }
       .sales-native .sales-item-title { display: flex; align-items: center; gap: 8px; font-weight: 500; min-width: 0; }
@@ -85,9 +96,10 @@
       .sales-native .sales-item-side { display: grid; justify-items: end; gap: 4px; flex: none; font-size: 12px; color: var(--subtle); }
 
       /* ── 会话工作区（三栏） ────────────────────────────────── */
-      .sales-native .sales-convo { display: grid; grid-template-columns: 280px minmax(0, 1fr); height: 100dvh; min-height: 560px; }
+      .sales-native .sales-convo { display: grid; grid-template-columns: 290px minmax(0, 1fr); height: 100dvh; min-height: 0; }
       .sales-native .sales-threads { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
-      .sales-native .sales-threads-head { padding: 16px 14px 10px; display: grid; gap: 10px; }
+      .sales-native .sales-threads-head { padding: 18px 16px 10px; display: grid; gap: 10px; }
+      .sales-native .sales-threads-head .sales-search-field { min-width: 0; }
       .sales-native .sales-back { justify-self: start; border: 0; background: transparent; color: var(--muted); font-size: 13px; padding: 0; cursor: pointer; }
       .sales-native .sales-thread-list { list-style: none; margin: 0; padding: 0 8px 12px; overflow: auto; display: grid; gap: 2px; align-content: start; }
       .sales-native .sales-thread { width: 100%; display: flex; gap: 10px; align-items: center; padding: 8px; border: 0; border-radius: 14px; background: transparent; text-align: start; cursor: pointer; }
@@ -99,22 +111,54 @@
       .sales-native .sales-thread-main strong { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .sales-native .sales-thread-main small { font-size: 12px; color: var(--subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
       .sales-native .sales-convo-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
-      .sales-native .sales-convo-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 16px 0; }
       .sales-native .sales-convo-main .sales-workspace-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
       .sales-native .sales-convo-main .sales-chat-embedded { flex: 1; min-height: 0; display: flex; flex-direction: column; }
 
       /* ── 弹窗（同原生设置弹窗） ────────────────────────────── */
-      .sales-native .sales-modal { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 24px; background: rgba(15,17,21,.28); }
-      .sales-native .sales-modal-box { width: min(100%, 900px); max-height: calc(100dvh - 48px); overflow: auto; background: var(--paper); border-radius: 20px; box-shadow: 0 16px 48px rgba(15,17,21,.16); }
-      .sales-native .sales-modal-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 22px 10px; background: var(--paper); }
-      .sales-native .sales-modal-body { padding: 4px 22px 22px; }
-      .sales-native .sales-icon-button { width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; font-size: 18px; line-height: 1; }
+      .sales-native .sales-modal-box { width: min(calc(100% - 48px), 900px); max-height: min(calc(100dvh - 48px), 804px); overflow: hidden; padding: 0; border: 0; color: var(--ink); background: var(--paper); border-radius: 20px; box-shadow: 0 16px 48px rgba(15,17,21,.16); }
+      .sales-native .sales-modal-box::backdrop { background: rgba(15,17,21,.28); }
+      .sales-native .sales-modal-box[data-variant="settings"] { width: min(calc(100% - 48px), 860px); }
+      .sales-native .sales-modal-box:focus { outline: none; }
+      .sales-native .sales-icon-button { width: 28px; height: 28px; flex: none; display: grid; place-items: center; padding: 0; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; }
       .sales-native .sales-icon-button:hover { background: var(--hover); }
-      .sales-native .sales-split { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 0; min-height: 420px; }
-      .sales-native .sales-split-nav { padding: 18px 12px; display: grid; gap: 2px; align-content: start; border-right: 1px solid var(--line); }
+      .sales-native .sales-split { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 0; min-height: min(420px, calc(100dvh - 48px)); max-height: min(calc(100dvh - 48px), 804px); }
+      .sales-native .sales-split-nav { padding: 18px 12px; display: grid; gap: 2px; align-content: start; border-right: 1px solid var(--line); overflow: auto; }
+      .sales-native .sales-split-nav h2 { padding: 0 8px 12px; }
       .sales-native .sales-split-nav button { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border: 0; border-radius: 10px; background: transparent; text-align: start; cursor: pointer; color: var(--ink); }
       .sales-native .sales-split-nav button[aria-current="step"] { background: var(--hover); }
-      .sales-native .sales-split-main { padding: 18px 24px 22px; min-width: 0; display: grid; gap: 4px; align-content: start; }
+      .sales-native .sales-split-nav button.sales-logout { margin-top: 12px; color: var(--muted); }
+      .sales-native .sales-split-nav hr { border: 0; border-top: 1px solid var(--line); margin: 8px; }
+      .sales-native .sales-settings-split nav h2 { padding-bottom: 2px; }
+      .sales-native .sales-settings-progress { padding: 0 8px 12px; }
+      .sales-native .sales-settings-main > header { padding-bottom: 8px; }
+      .sales-native .sales-setup-step .sales-setting-row input:not([type="checkbox"]), .sales-native .sales-setup-step .sales-setting-row select {
+        background: var(--soft); max-width: 100%;
+      }
+      .sales-native .sales-settings-footer { padding-top: 14px; justify-content: flex-end; }
+      .sales-native .sales-split-main { padding: 18px 24px 22px; min-width: 0; min-height: 0; overflow: auto; display: grid; gap: 4px; align-content: start; }
+      .sales-native .sales-detail-main { gap: 14px; line-height: 1.32; }
+      .sales-native .sales-detail-main .sales-soft-card > p { line-height: 22px; }
+      .sales-native .sales-detail-value { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; font-size: 13px; }
+      .sales-native .sales-detail-actions { justify-content: flex-end; }
+      .sales-native .sales-form .sales-detail-actions label { display: flex; align-items: center; gap: 6px; }
+      .sales-native .sales-detail-split nav small { margin-inline-start: auto; color: var(--subtle); }
+
+      .sales-native .sales-onboarding { min-height: 100dvh; display: grid; place-items: center; padding: 40px 24px; }
+      .sales-native .sales-onboarding-inner { width: min(100%, 560px); display: grid; gap: 22px; }
+      .sales-native .sales-onboarding header { display: grid; gap: 6px; text-align: center; }
+      .sales-native .sales-onboarding header h1 { font-size: 22px; }
+      .sales-native .sales-onboarding-steps { gap: 10px; }
+      .sales-native .sales-onboarding-steps li { display: flex; align-items: center; flex-wrap: wrap; gap: 14px; border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; }
+      .sales-native .sales-onboarding-steps li[data-step-state="current"] { border-color: var(--ink); }
+      .sales-native .sales-onboarding-mark { width: 28px; height: 28px; border-radius: 50%; display: grid; place-items: center; flex: none; font-size: 13px; font-weight: 600; background: var(--hover); color: var(--subtle); }
+      .sales-native [data-step-state="done"] .sales-onboarding-mark { background: var(--primary-bg); color: var(--primary-ink); }
+      .sales-native [data-step-state="current"] .sales-onboarding-mark { background: var(--paper); color: var(--ink); border: 1.5px solid var(--ink); }
+      .sales-native .sales-onboarding-steps strong { font-weight: 500; }
+      .sales-native .sales-onboarding-steps small { color: var(--subtle); font-size: 13px; }
+      .sales-native .sales-onboarding-steps .sales-positive { font-size: 12px; }
+      .sales-native .sales-onboarding-help ol { display: grid; gap: 6px; margin: 0; padding-left: 18px; color: var(--muted); font-size: 13px; }
+      .sales-native .sales-onboarding-inner > .sales-actions { justify-content: center; }
+      .sales-native .sales-onboarding a.sales-button { text-decoration: none; color: var(--primary-ink); }
 
       /* ── 通用控件 ─────────────────────────────────────────── */
       .sales-native :is(input, select, textarea) { border: 1px solid var(--line-strong); border-radius: 10px; min-width: 0; padding: 6px 10px; background: var(--paper); font-size: 13px; }
@@ -122,6 +166,7 @@
       .sales-native .sales-button { height: 32px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--paper); font-size: 13px; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
       .sales-native .sales-button:hover { background: var(--hover); }
       .sales-native .sales-button:disabled { opacity: .45; cursor: default; }
+      .sales-native .sales-button.sales-small-button { height: 28px; border-radius: 10px; padding: 0 10px; font-size: 12px; }
       .sales-native .sales-primary, .sales-native .sales-button.sales-primary { background: var(--primary-bg); color: var(--primary-ink); border-color: var(--primary-bg); }
       .sales-native .sales-primary:hover { background: var(--primary-bg); opacity: .86; }
       .sales-native .sales-search-field { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 10px; min-width: 240px; color: var(--subtle); }
@@ -190,6 +235,25 @@
       .sales-native .sales-daily-form-details { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
       .sales-native .sales-daily-form-details summary { font-weight: 500; margin-bottom: 6px; }
       .sales-native .sales-daily { min-width: 0; display: grid; gap: 14px; align-content: start; }
+      .sales-native .sales-daily[aria-label="我的日报"], .sales-native .sales-team-overview { gap: 18px; }
+      .sales-native :is(.sales-daily-upload,.sales-page-action) { position: absolute; right: 24px; top: 28px; }
+      .sales-native .sales-report-master { order: 1; }
+      .sales-native .sales-review-list { display: grid; gap: 8px; min-width: 0; }
+      .sales-native .sales-review-quote { font-size: 13px; overflow-wrap: anywhere; }
+      .sales-native .sales-date-chip { position: relative; }
+      .sales-native .sales-date-chip:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .sales-native .sales-date-chip[data-selected="true"] { background: var(--primary-bg); color: var(--primary-ink); }
+      .sales-native .sales-date-chip input { cursor: pointer; position: absolute; inset: 0; width: 100%; opacity: 0; }
+      .sales-native .sales-team-alert { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 8px; border-bottom: 1px solid var(--line); font-size: 13px; }
+      .sales-native .sales-team-alert > span { display: flex; align-items: center; gap: 8px; }
+      .sales-native .sales-team-alert i { flex: none; }
+      .sales-native .sales-team-table table { min-width: 760px; }
+      .sales-native .sales-team-table tbody tr { border-top: 0; }
+      .sales-native .sales-team-table :is(td, th):first-child { width: 25%; }
+      .sales-native .sales-team-person { display: flex; align-items: center; gap: 10px; }
+      .sales-native .sales-team-person .sales-tile { width: 32px; height: 32px; border-radius: 10px; }
+      .sales-native .sales-team-person strong { display: block; font-weight: 500; }
+      .sales-native .sales-team-person small { display: block; color: var(--subtle); font-size: 12px; }
       .sales-native .sales-daily h2 { font-size: 14px; margin: 6px 0 0; }
       .sales-native .sales-daily-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
       .sales-native .sales-daily-kpi { display: grid; align-content: start; gap: 4px; padding: 14px 16px; border-radius: 16px; background: var(--soft); min-width: 0; color: var(--subtle); font-size: 12px; }
@@ -222,6 +286,11 @@
       .sales-native .sales-claims { display: grid; gap: 10px; }
       .sales-native .sales-claims > summary { font-weight: 500; }
       .sales-native .sales-claim { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; }
+      .sales-native .sales-claim-candidate { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 12px; border-radius: 12px; }
+      .sales-native .sales-claim-candidate[data-recommended="true"] { background: color-mix(in srgb, var(--accent) 6%, transparent); }
+      .sales-native .sales-claim-candidate .sales-pill { margin-inline-start: 6px; }
+      .sales-native .sales-claim-more { color: var(--muted); font-size: 12px; }
+      .sales-native .sales-claim-more[open] > summary { margin-bottom: 8px; }
       .sales-native .sales-claim table { border-collapse: collapse; width: 100%; font-size: 13px; }
       .sales-native .sales-claim :is(th, td) { text-align: start; padding: 6px 8px; border-top: 1px solid var(--line); font-weight: 400; }
       .sales-native .sales-knowledge-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
@@ -292,11 +361,21 @@
       /* ── 窄屏 ─────────────────────────────────────────────── */
       @container (max-width: 760px) {
         .sales-native .sales-page { padding: 18px 14px 28px; }
+        .sales-native .sales-stats[data-columns] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+        .sales-native .sales-first-row { flex-wrap: wrap; }
+        .sales-native :is(.sales-daily-upload,.sales-page-action) { position: static; justify-self: start; }
         .sales-native .sales-search-field { min-width: 0; flex: 1; }
         .sales-native .sales-convo { grid-template-columns: minmax(0, 1fr); height: auto; }
-        .sales-native .sales-threads { display: none; }
+        .sales-native .sales-threads { border-right: 0; }
+        .sales-native .sales-thread-list { display: none; }
+        .sales-native .sales-threads-head .sales-search-field { display: none; }
         .sales-native .sales-split { grid-template-columns: minmax(0, 1fr); }
-        .sales-native .sales-split-nav { border-right: 0; border-bottom: 1px solid var(--line); grid-auto-flow: column; overflow-x: auto; }
+        .sales-native .sales-split-nav { border-right: 0; border-bottom: 1px solid var(--line); grid-auto-flow: column; align-items: center; overflow-x: auto; padding: 8px; }
+        .sales-native .sales-split-nav > * { white-space: nowrap; }
+        .sales-native .sales-split-nav h2 { padding: 0 8px; }
+        .sales-native .sales-split-nav button.sales-logout { margin-top: 0; }
+        .sales-native .sales-split-main { padding: 14px; }
+        .sales-native .sales-onboarding { padding: 28px 14px; }
         .sales-native .sales-overview, .sales-native .sales-knowledge-grid { grid-template-columns: minmax(0,1fr); }
         .sales-native .sales-daily-todo { grid-template-columns: minmax(0,1fr) auto; }
         .wecom-setup__card { grid-template-columns: minmax(0, 1fr); min-height: 0; }
