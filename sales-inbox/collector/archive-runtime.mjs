@@ -6,9 +6,10 @@ import { join } from 'node:path';
 
 const execFileAsync = promisify(execFile);
 
-export function createArchiveRuntime({ archiveAddress, hideScript, isolated }) {
+export function createArchiveRuntime({ archiveAddress, hideScript, isolated, archiveExecutable }) {
   const ARCHIVE_BASE = 'http://' + archiveAddress;
   const sleep = ms => wait(ms);
+  let owned;
 
   function escapeForSingleQuoted(text) {
     return String(text).replace(/'/g, "''");
@@ -62,7 +63,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated }) {
   // 员工插件使用单独的回环地址和数据目录，避免连到电脑上原来运行的采集器。
   // windowsHide 只压得住控制台，Tauri 的窗口得再调一次 ShowWindow(SW_HIDE) 收掉
   async function launchArchive(archiveHome) {
-    const exe = join(archiveHome, 'WeComArchive.exe');
+    const exe = archiveExecutable || join(archiveHome, 'WeComArchive.exe');
     if (!existsSync(exe)) throw new Error('找不到 WeComArchive.exe');
     const env = isolated ? {
       ...process.env,
@@ -76,6 +77,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated }) {
       child.once('spawn', resolve);
       child.once('error', reject);
     });
+    if (archiveExecutable) owned = child;
     child.unref();
     hideArchiveWindow(child.pid);
   }
@@ -147,5 +149,5 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated }) {
   
   /** 归档器自身的运行状态：版本、监听、会话/消息总数，供页面顶部状态条用。 */
 
-  return { callApi, readAccessToken, ensureServer, runCollection, readCollectionProgress, collectorAvailability, collectNow };
+  return { callApi, readAccessToken, ensureServer, runCollection, readCollectionProgress, collectorAvailability, collectNow, stop() { if (owned && owned.exitCode === null) owned.kill(); } };
 }

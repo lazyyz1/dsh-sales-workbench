@@ -5,7 +5,6 @@ import { request as httpsRequest } from 'node:https';
 import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
-import { discoverArchiveAccounts } from './archive-onboarding.mjs';
 import { createDesktopOnboarding } from './local-onboarding.mjs';
 import { teamOrigin as upstream } from './team-origin.mjs';
 import { createAutomaticCollection, createCollectionLock, readCollectionConfig } from './automatic-collection.mjs';
@@ -14,6 +13,9 @@ import { checkOffice } from './check-office.mjs';
 export const inject = ['webServer', 'connection'];
 const here = fileURLToPath(new URL('.', import.meta.url));
 const run = promisify(execFile);
+import { checkAutomaticClient, discoverWindowsAccounts, inspectWeCom as inspectWindowsWeCom, runWindows } from './windows-wecom.mjs';
+export { hasWeComWorkspace } from './windows-wecom.mjs';
+
 const preferredWeComFile = process.env.DSH_HOME ? join(process.env.DSH_HOME, '..', 'wecom-client.json') : null;
 const cookieName = /^(sales_workbench|sales_feishu_flow)=/;
 const routes = new Map([
@@ -110,100 +112,12 @@ function relay(ca, req, url, body) {
   });
 }
 
-function standardWeComPaths() {
-  const roots = [process.env.ProgramFiles, process.env['ProgramFiles(x86)'], process.env.LOCALAPPDATA].filter(Boolean);
-  return roots.flatMap(root => [join(root, 'WXWork', 'WXWork.exe'), join(root, 'Tencent', 'WXWork', 'WXWork.exe')]);
-}
-
-const inspectWeComScript = [
-  '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
-  '$session = (Get-Process -Id $PID).SessionId',
-  '$items = @(Get-Process -Name WXWork -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)',
-  '$paths = @($items | ForEach-Object { $_.Path })',
-  '$registries = @("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\WXWork.exe","HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\App Paths\\WXWork.exe","HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\App Paths\\WXWork.exe")',
-  'foreach ($registry in $registries) {',
-  '  $key = Get-Item -LiteralPath $registry -ErrorAction SilentlyContinue',
-  '  if ($key) { $paths += $key.GetValue("") }',
-  '}',
-  '$registries = @("HKCU:\\Software\\Tencent\\WXWork","HKLM:\\Software\\Tencent\\WXWork","HKLM:\\Software\\WOW6432Node\\Tencent\\WXWork")',
-  'foreach ($registry in $registries) {',
-  '  $path = Get-ItemPropertyValue -LiteralPath $registry -Name InstallPath -ErrorAction SilentlyContinue',
-  '  if ($path) { $paths += $path; $paths += (Join-Path $path "WXWork.exe") }',
-  '}',
-  '$uninstall = @("HKCU:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*","HKLM:\\Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*","HKLM:\\Software\\WOW6432Node\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\*")',
-  'foreach ($item in (Get-ItemProperty -Path $uninstall -ErrorAction SilentlyContinue | Where-Object { $_.DisplayName -in @("WeCom","WeChat Work","企业微信") })) {',
-  '  if ($item.InstallLocation) { $paths += (Join-Path $item.InstallLocation "WXWork.exe") }',
-  '  if ($item.DisplayIcon) { $paths += $item.DisplayIcon }',
-  '}',
-  '[Console]::Write((@{running=($items.Count -gt 0);paths=$paths} | ConvertTo-Json -Compress))',
-].join('\n');
-
-function runWindows(script, options = {}, args = []) {
-  const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
-  // An encoded command keeps Windows PowerShell's non-ASCII labels independent of the console code page.
-  return run(powershell, ['-NoProfile', ...args, '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')],
-    { windowsHide: true, timeout: 7000, ...options });
-}
-
-function validWeComPath(value) {
-  return typeof value === 'string' && isAbsolute(value) && basename(value).toLowerCase() === 'wxwork.exe' && existsSync(value);
-}
-
 function readPreferredWeCom() {
   try { return preferredWeComFile && JSON.parse(readFileSync(preferredWeComFile, 'utf8')).executable; }
   catch { return null; }
 }
 
-async function inspectWeCom() {
-  if (process.platform !== 'win32' || !process.env.SystemRoot) return { running: false };
-  let result;
-  try {
-    const { stdout } = await runWindows(inspectWeComScript, {}, ['-NonInteractive']);
-    result = JSON.parse(stdout);
-  } catch { result = { running: false }; }
-  const registered = Array.isArray(result.paths) ? result.paths : [];
-  const executable = [readPreferredWeCom(), ...registered, ...standardWeComPaths()]
-    .filter(path => typeof path === 'string')
-    .map(path => path.trim().replace(/,\s*-?\d+$/, '').replace(/^"(.*)"$/, '$1'))
-    .find(validWeComPath);
-  return { executable, running: result.running === true };
-}
-
-const workspaceLabels = ['消息', '通讯录', '工作台', '客户联系', 'Chats', 'Contacts', 'Workspace', 'Customer Contact'];
-const loginLabels = ['扫码登录', '登录企业微信', '使用手机企业微信扫码登录', 'Scan to log in', 'Log in to WeCom'];
-
-export function hasWeComWorkspace(labels) {
-  return !labels.some(label => loginLabels.includes(label)) &&
-    new Set(labels.filter(label => workspaceLabels.includes(label))).size >= 2;
-}
-
-async function checkAutomaticClient() {
-  if (process.platform !== 'win32' || !process.env.SystemRoot) return { running: false };
-  const script = `
-    [Console]::OutputEncoding = [Text.Encoding]::UTF8
-    $session = (Get-Process -Id $PID).SessionId
-    $processes = @(Get-Process -Name WXWork -ErrorAction SilentlyContinue | Where-Object SessionId -eq $session)
-    $names = @()
-    if ($processes.Count -gt 0) {
-      Add-Type -AssemblyName UIAutomationClient, UIAutomationTypes -ErrorAction Stop
-      foreach ($item in $processes) {
-        if ($item.MainWindowHandle -eq 0) { continue }
-        $root = [Windows.Automation.AutomationElement]::FromHandle($item.MainWindowHandle)
-        foreach ($label in @(${[...workspaceLabels, ...loginLabels].map(label => "'" + label + "'").join(',')})) {
-          $condition = New-Object Windows.Automation.PropertyCondition([Windows.Automation.AutomationElement]::NameProperty, $label)
-          if ($root.FindFirst([Windows.Automation.TreeScope]::Subtree, $condition)) { $names += $label }
-        }
-      }
-    }
-    [Console]::Write((@{running=($processes.Count -gt 0);names=@($names)} | ConvertTo-Json -Compress))`;
-  try {
-    const { stdout } = await runWindows(script, {}, ['-NonInteractive']);
-    const result = JSON.parse(stdout);
-    return { running: result.running === true, loggedIn: hasWeComWorkspace(result.names || []) };
-  } catch {
-    return { running: (await inspectWeCom()).running, loggedIn: false };
-  }
-}
+const inspectWeCom = () => inspectWindowsWeCom(readPreferredWeCom());
 
 async function checkAutomaticCollector(archiveHome) {
   const executable = join(archiveHome, 'WeComArchive.exe');
@@ -251,7 +165,7 @@ async function chooseWeCom() {
     .catch(() => { throw requestError(500, '文件选择窗口没有完成，请再试一次。'); });
   const executable = stdout.trim();
   if (!executable) return { cancelled: true };
-  if (!validWeComPath(executable) || !await checkWeComSignature(executable)) {
+  if (!isAbsolute(executable) || basename(executable).toLowerCase() !== 'wxwork.exe' || !existsSync(executable) || !await checkWeComSignature(executable)) {
     throw requestError(400, '请选安装目录里的腾讯官方企业微信程序 WXWork.exe。');
   }
   writeFileSync(preferredWeComFile, JSON.stringify({ executable }), { encoding: 'utf8', mode: 0o600 });
@@ -317,35 +231,7 @@ function windowsOnboardingDependencies(archiveHome) {
       return { installed: Boolean(device.executable), running: device.running };
     },
     openClient: openWeCom,
-    async discoverAccounts({ quiet = false } = {}) {
-      const script = String.raw`
-        [Console]::OutputEncoding = [Text.Encoding]::UTF8
-        $documents = [Environment]::GetFolderPath('MyDocuments')
-        if ($documents) { Join-Path $documents 'WXWork' }
-        foreach ($view in @('Registry64', 'Registry32')) {
-          try {
-            $hive = [Microsoft.Win32.RegistryKey]::OpenBaseKey('CurrentUser', $view)
-            $key = $hive.OpenSubKey('Software\Tencent\WXWork')
-            if ($key) {
-              $key.GetValue('DataLocationPath')
-              if (($key.GetValue('DataLocation') -eq 1) -and $env:APPDATA) {
-                Join-Path $env:APPDATA 'Tencent\WXWork\Data'
-              }
-              $key.Dispose()
-            }
-            $hive.Dispose()
-          } catch { [Console]::Error.WriteLine("无法读取企微登记信息 ($view)：$($_.Exception.Message)") }
-        }`;
-      const { stdout, stderr } = await runWindows(script, {}, ['-NonInteractive']).catch(error => ({
-        stdout: '', stderr: error.message,
-      }));
-      if (!quiet && String(stderr || '').trim()) console.warn('[sales-inbox] 企微登记信息：' + String(stderr).trim());
-      return discoverArchiveAccounts(archiveHome, [
-        ...stdout.split(/\r?\n/).map(path => path.trim().replace(/^"|"$/g, '')),
-        process.env.APPDATA && join(process.env.APPDATA, 'Tencent', 'WXWork'),
-        process.env.USERPROFILE && join(process.env.USERPROFILE, 'Documents', 'WXWork'),
-      ]);
-    },
+    discoverAccounts: options => discoverWindowsAccounts(archiveHome, options),
     async checkClient() {
       const device = await inspectWeCom();
       if (!device.running) throw requestError(409, device.executable

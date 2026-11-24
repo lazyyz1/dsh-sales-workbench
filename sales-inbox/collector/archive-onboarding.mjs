@@ -22,12 +22,14 @@ function metadata(participant) {
   try { return JSON.parse(participant?.metadata_json || '{}') ?? {}; } catch { return {}; }
 }
 
-function sourceIdentity(db, source) {
+export function sourceIdentity(db, source) {
   const own = db.prepare(`SELECT DISTINCT sender_id id FROM messages WHERE source_instance_id = ?
-    AND direction = 'outgoing' AND sender_id IS NOT NULL LIMIT 2`).all(source);
+    AND direction = 'outgoing' AND sender_id IS NOT NULL AND message_type IN (${archiveMessageTypes}) LIMIT 2`).all(source);
   const person = own.length === 1
     ? db.prepare('SELECT display_name, metadata_json FROM participants WHERE participant_id = ?').get(own[0].id) : null;
-  return { sender: own[0]?.id, label: person?.display_name || '', organization: metadata(person).organization || '' };
+  const info = metadata(person);
+  return { sender: own.length === 1 ? own[0].id : undefined, label: person?.display_name || '',
+    organization: info.organization || '', userId: typeof info.wecom_userid === 'string' ? info.wecom_userid : '' };
 }
 
 const databaseFiles = ['message.db', 'session.db', 'user.db'];
@@ -57,7 +59,7 @@ export function discoverArchiveAccounts(archiveHome, roots) {
       try {
         const lastAt = new Date(statSync(join(directory, names.get('message.db'))).mtimeMs).toISOString();
         accounts.set(id, { id, directory, code: id.slice(-6).toUpperCase(), lastAt });
-      } catch { /* The account may have moved since it was listed. */ }
+      } catch { accounts.delete(id); }
     }
     for (const entry of entries) {
       if (entry.isDirectory()) scan(join(directory, entry.name), depth - 1);
@@ -101,6 +103,16 @@ export function latestArchiveSources(archiveHome, previousBatches, installation,
   return read(archiveHome, db => sources.map(source => archiveSource(db, source, installation, externalIds)), []);
 }
 
+function isContactAddition(row) {
+  const phrase = /已添加.{0,40}(?:联系人|好友)|你已添加|通过了.{0,20}验证|现在可以开始聊天/;
+  if (phrase.test(row.body_text || '')) return true;
+  try {
+    const payload = JSON.parse(row.payload_json || 'null');
+    return ['text', 'content', 'title', 'description', 'body'].some(key =>
+      typeof payload?.[key] === 'string' && phrase.test(payload[key]));
+  } catch { return false; }
+}
+
 export function archiveSource(db, source, installation, externalIds, selectDelta) {
   const chats = db.prepare(`SELECT c.conversation_id id, c.display_name name, max(m.sent_at) lastAt
     FROM messages m JOIN conversations c ON c.conversation_id = m.conversation_id
@@ -123,12 +135,15 @@ export function archiveSource(db, source, installation, externalIds, selectDelta
     // Archives without a message update timestamp still expose backdated edits through their row fingerprints.
     db.function('dsh_message_version', { deterministic: true }, (at, direction, type, body, payload, raw) =>
       digest([at, direction, type, body, payload, raw]));
-    versionRows = db.prepare(`SELECT id, at, dsh_message_version(at, direction, type, body, payload_json, raw_type) version
+    versionRows = db.prepare(`SELECT id, at, direction, type, raw_type, dsh_message_version(at, direction, type, body, payload_json, raw_type) version
       FROM (${projection} ${filter}) ORDER BY at, id`);
   }
-  const addition = db.prepare(`SELECT sent_at at, body_text FROM messages
+  const addition = db.prepare(`SELECT sent_at at, body_text, ${archivePayloadColumns(columns)} FROM messages
     WHERE source_instance_id = ? AND conversation_id = ? AND message_type = 'system' ORDER BY sent_at`);
   const identity = sourceIdentity(db, source);
+  const peers = db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'conversation_participants'").get()
+    ? db.prepare('SELECT participant_id id FROM conversation_participants WHERE conversation_id = ? AND participant_id <> ? LIMIT 2')
+    : null;
   const key = digest([installation, source]);
   const conversations = [];
   const serialize = row => {
@@ -136,7 +151,8 @@ export function archiveSource(db, source, installation, externalIds, selectDelta
     return body ? { id: digest([source, row.id]), at: row.at, direction: row.direction, ...body } : null;
   };
   for (const chat of chats) {
-    const contacts = senders.all(source, chat.id);
+    let contacts = senders.all(source, chat.id);
+    if (contacts.length === 0 && identity.sender && peers) contacts = peers.all(chat.id, identity.sender);
     const peer = contacts.length === 1 && contacts[0].id !== identity.sender
       ? participants.get(contacts[0].id) ?? { participant_id: contacts[0].id } : null;
     const kind = classify(peer, externalIds);
@@ -145,12 +161,16 @@ export function archiveSource(db, source, installation, externalIds, selectDelta
     const selected = selectDelta ? selectDelta(keyForChat, versionRows.all(source, chat.id),
       id => serialize(messageById.get(source, chat.id, id)), id => digest([source, id]))
       : { messages: allMessages.all(source, chat.id).map(serialize).filter(Boolean) };
-    const firstAt = (selected.times || selected.messages).reduce((earliest, row) =>
-      Number.isFinite(Date.parse(row.at)) && (!earliest || Date.parse(row.at) < Date.parse(earliest)) ? row.at : earliest, '');
+    const timeline = (selected.times || selected.messages).filter(row => Number.isFinite(Date.parse(row.at)));
+    const firstAt = timeline.reduce((first, row) => !first || Date.parse(row.at) < Date.parse(first) ? row.at : first, '');
+    const firstOutgoingAt = timeline.filter(row => row.direction === 'outgoing' &&
+      ![38, 501, 1002, 1017, 1022].includes(Number(row.raw_type)) &&
+      (!(row.kind === 'placeholder' || row.type === 'unsupported') || (row.raw_type != null && /^-?\d+$/.test(row.raw_type)))).reduce(
+      (first, row) => !first || Date.parse(row.at) < Date.parse(first) ? row.at : first, '');
     if (!firstAt) continue;
     const { times, ...selection } = selected;
     const addedAt = addition.iterate(source, chat.id).find(row => Number.isFinite(Date.parse(row.at)) &&
-      /添加|联系人|开始聊天/.test(row.body_text || ''))?.at;
+      isContactAddition(row))?.at;
     const info = metadata(peer);
     conversations.push({
       conversation: keyForChat, legacy: digest([source, chat.id]),
@@ -159,12 +179,12 @@ export function archiveSource(db, source, installation, externalIds, selectDelta
       ...(peer ? { participantId: String(peer.participant_id),
         metadata: Object.fromEntries(['mobile', 'english_name', 'organization'].flatMap(field =>
           typeof info[field] === 'string' ? [[field, info[field].slice(0, 200)]] : [])) } : {}),
-      firstAt, ...(addedAt ? { addedAt } : {}),
+      firstAt, ...(firstOutgoingAt ? { firstOutgoingAt } : {}), ...(addedAt ? { addedAt } : {}),
       ...(externalIds.has(peer?.participant_id) ? { externalId: peer.participant_id } : {}),
     });
   }
   return {
     key, label: identity.label || '本机来源 ' + key.slice(0, 6), hasName: Boolean(identity.label),
-    organization: identity.organization, lastAt: chats[0]?.lastAt || '', conversations,
+    organization: identity.organization, userId: identity.userId, lastAt: chats[0]?.lastAt || '', conversations,
   };
 }

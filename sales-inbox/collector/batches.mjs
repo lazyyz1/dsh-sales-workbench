@@ -6,6 +6,7 @@ export function conversationFields(source, chat) {
     ...(chat.displayName ? { displayName: chat.displayName } : {}),
     ...(chat.participantId ? { participantId: chat.participantId, metadata: chat.metadata } : {}),
     ...(chat.firstAt ? { firstAt: chat.firstAt } : {}),
+    ...(chat.firstOutgoingAt ? { firstOutgoingAt: chat.firstOutgoingAt } : {}),
     ...(chat.addedAt ? { addedAt: chat.addedAt } : {}) };
 }
 

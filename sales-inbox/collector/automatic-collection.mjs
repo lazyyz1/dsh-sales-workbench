@@ -81,7 +81,7 @@ const skipped = reason => ({ outcome: 'skipped', reason });
 const failed = reason => ({ outcome: 'failed', reason });
 
 export function createAutomaticCollection({ archiveHome, stateFile, config = defaults, lock, sessionFor, checkOffice,
-  checkClient, checkCollector, discoverAccounts, collect, now = Date.now, log = console.info }) {
+  checkClient, checkCollector, discoverAccounts, collect, desktop, now = Date.now, log = console.info }) {
   const archiveFile = join(archiveHome, 'serverData', 'archive.db');
   const onboardingFile = join(archiveHome, 'onboarding-state.json');
   let ticking = false;
@@ -117,25 +117,36 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     if (!await checkOffice()) return skipped('office-offline');
     let account;
     let activeSource;
-    try {
-      account = await session.account();
-      activeSource = (await session.onboard()).source?.source;
-    } catch (error) {
-      return skipped([401, 403, 428].includes(error.status) ? 'team-session' : 'office-offline');
-    }
-    const onboarding = readOnboardingState(onboardingFile);
-    if (!activeSource || !onboarding?.installation) return skipped('source-unconfirmed');
-    const user = onboarding.users[account.person.id];
-    if (user?.job?.incomplete || Object.values(onboarding.users).some(row => row.collectorPending && !row.collectorPending.cancelled)) {
-      return skipped('manual-busy');
+    let onboarding;
+    let user;
+    let choice;
+    if (!desktop) {
+      try {
+        account = await session.account();
+        activeSource = (await session.onboard()).source?.source;
+      } catch (error) {
+        return skipped([401, 403, 428].includes(error.status) ? 'team-session' : 'office-offline');
+      }
+      onboarding = readOnboardingState(onboardingFile);
+      if (!activeSource || !onboarding?.installation) return skipped('source-unconfirmed');
+      user = onboarding.users[account.person.id];
+      if (user?.job?.incomplete || Object.values(onboarding.users).some(row => row.collectorPending && !row.collectorPending.cancelled)) {
+        return skipped('manual-busy');
+      }
     }
     const ready = await checkClient();
     if (!ready.running) return skipped('wecom-closed');
     if (!ready.loggedIn) return skipped('wecom-login');
     const collector = await checkCollector();
     if (collector !== 'idle') return skipped(collector === 'busy' ? 'collector-busy' : 'collector-unavailable');
-    const choice = (await discoverAccounts()).find(row => digest([onboarding.installation, row.id]) === activeSource);
-    if (!choice) return skipped('source-unconfirmed');
+    const accounts = await discoverAccounts();
+    choice = desktop ? accounts[0] : accounts.find(row => digest([onboarding.installation, row.id]) === activeSource);
+    if (desktop && choice) {
+      onboarding = { installation: desktop.installation };
+      activeSource = digest([onboarding.installation, choice.id]);
+      account = { person: { id: desktop.installation } };
+    }
+    if (!choice) return skipped(desktop ? 'wecom-login' : 'source-unconfirmed');
     if (!session.isCurrent()) return skipped('team-session');
     const previous = collectedBatches(archiveHome);
     await collect(choice.directory);
@@ -152,20 +163,39 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
       !completed.some(row => row.source === choice.id && row.id === checkpoint.batch?.id && row.at === checkpoint.batch.at)));
     const externalIds = new Set((account.leads || []).map(lead => lead.wecom?.externalId).filter(Boolean));
     const source = readDelta(archiveFile, choice.id, onboarding.installation, externalIds, checkpoint, recovery, now());
+    if (desktop) {
+      const proof = await desktop.verify(session, source);
+      if (proof.state !== 'ok') return skipped(proof.state);
+      for (const external of proof.externalIds) externalIds.add(external);
+      await session.onboard({ action: 'confirm', source: activeSource, label: source.label });
+    }
     const accepted = new Set(user?.accepted?.[activeSource] || []);
     let uploadFailed = false;
     for (const chat of source.conversations) {
       if (!session.isCurrent()) return skipped('team-session');
       const { conversation, cursor, versions, messages } = chat;
-      if (!messages.length) {
-        checkpoint.chats[conversation] = { cursor, versions };
-        continue;
-      }
       const fields = conversationFields(source, chat);
-      const kind = chat.kind === 'external' ? 'external' : accepted.has(conversation) ? 'confirmed-external' : 'unclassified';
+      const clues = desktop ? digest(fields) : undefined;
+      const previousClues = checkpoint.chats[conversation]?.clues;
+      const kind = chat.kind === 'external' || externalIds.has(chat.participantId) ? 'external' : accepted.has(conversation) ? 'confirmed-external' : 'unclassified';
+      if (desktop && externalIds.has(chat.participantId)) fields.externalId = chat.participantId;
       try {
+        if (!messages.length) {
+          if (desktop && previousClues !== clues && chat.participantId) {
+            await session.onboard({ ...fields, action: 'observe' });
+          }
+          checkpoint.chats[conversation] = { cursor, versions, clues };
+          continue;
+        }
         // Numeric participant IDs carry no external flag. Ask using match clues before sending any chat body.
-        if (kind === 'unclassified' && !(await session.onboard({ action: 'identify', ...fields })).eligible) continue;
+        if (kind === 'unclassified' && !(await session.onboard({ action: 'identify', ...fields })).eligible) {
+          if (desktop && chat.participantId && previousClues !== clues) {
+            const receipt = await session.onboard({ action: 'observe', ...fields });
+            if (receipt.pendingClaim) counts.pending.add(receipt.claimId);
+            checkpoint.chats[conversation] = { ...checkpoint.chats[conversation], clues };
+          }
+          continue;
+        }
         const prefix = { action: 'batch', ...fields, kind };
         const version = digest([prefix, messages]);
         const retry = checkpoint.chats[conversation]?.attempt;
@@ -182,7 +212,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
           if (!receipt.ignored) counts.uploaded += batch.messages.length;
         }
         if (reviewRequired) continue;
-        checkpoint.chats[conversation] = { cursor, versions };
+        checkpoint.chats[conversation] = { cursor, versions, clues };
         save(state);
       } catch (error) {
         if ([401, 403, 428].includes(error.status)) return skipped('team-session');
@@ -197,8 +227,8 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     return { outcome: 'success', reason: '' };
   }
 
-  async function tick() {
-    if (ticking || !config.enabled || !collectionWindow(now(), config.workHours).working) return;
+  async function tick(mode = 'automatic') {
+    if (ticking || !config.enabled || (!desktop && !collectionWindow(now(), config.workHours).working)) return;
     ticking = true;
     try {
       const state = readState();
@@ -206,11 +236,11 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
       const counts = { uploaded: 0, pending: new Set() };
       let result;
       try {
-        result = lock.active ? skipped('manual-busy') : await lock.run('automatic', () => collectRound(session, state, counts));
+        result = lock.active ? skipped('manual-busy') : await lock.run(mode, () => collectRound(session, state, counts));
       } catch (error) {
         result = ['COLLECTION_TIMEOUT', 'COLLECTOR_BUSY'].includes(error.code) ? skipped('collector-busy') : failed('collect-failed');
       }
-      if (result.reason) logOnce(state, result.reason);
+      if (result.reason && (!desktop || Object.hasOwn(collectionIssues, result.reason))) logOnce(state, result.reason);
       const report = { ...result, uploaded: counts.uploaded, pendingClaim: counts.pending.size, workHours: config.workHours };
       if (session?.isCurrent()) {
         try { await session.report(report); }
