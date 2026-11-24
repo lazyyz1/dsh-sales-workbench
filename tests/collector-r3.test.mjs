@@ -47,7 +47,7 @@ function packageFixture(version = '1.0.0', node = Buffer.from('synthetic node ex
 function unzip(zip, destination) {
   const path = join(destination, 'download.zip');
   writeFileSync(path, zip);
-  const extraction = spawnSync('tar.exe', ['-xf', path, '-C', destination], { windowsHide: true, encoding: 'utf8' });
+  const extraction = spawnSync(join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'tar.exe'), ['-xf', path, '-C', destination], { windowsHide: true, encoding: 'utf8' });
   assert.equal(extraction.status, 0, extraction.stderr);
 }
 
