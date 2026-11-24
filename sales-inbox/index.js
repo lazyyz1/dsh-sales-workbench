@@ -4,13 +4,16 @@ import { RequestError } from './core/request-error.mjs';
 import { routeSpecs } from './core/routes.mjs';
 import { localRequest, writeResponse } from './node-http.mjs';
 import { createHarnessSalesFeishuLogin } from './sales-feishu-login.mjs';
+import { createWorkbenchProxy } from './plugin-proxy.mjs';
 import { createSalesGateway } from './sales-team-gateway.mjs';
 
 export const inject = ['webServer'];
 
 export function apply(ctx) {
   const protocol = ctx.webServer.protocol || 'http:';
-  const core = createWorkbenchCore({
+  const address = process.env.DSH_SALES_CORE_URL;
+  const proxy = address && createWorkbenchProxy(address, process.env.DSH_SALES_CORE_PROXY_TOKEN);
+  const core = !proxy && createWorkbenchCore({
     dataDir: process.env.DSH_SALES_LAB_DATA,
     config: {
       harnessEntry: true,
@@ -19,7 +22,7 @@ export function apply(ctx) {
     },
   });
 
-  ctx.effect(() => {
+  if (core) ctx.effect(() => {
     core.start();
     return () => core.stop();
   });
@@ -29,7 +32,8 @@ export function apply(ctx) {
     bossConnection = scope.connection;
     for (const spec of routeSpecs.filter(route => route.transport === 'connection')) {
       scope.effect(() => scope.connection.fetch.register({
-        path: spec.path, methods: spec.methods, requestBody: 'buffered', fetch: core.routes.get(spec.path),
+        path: spec.path, methods: spec.methods, requestBody: 'buffered',
+        fetch: proxy ? request => proxy(spec, request, true) : core.routes.get(spec.path),
       }));
     }
   });
@@ -40,13 +44,22 @@ export function apply(ctx) {
       async handler(request, response) {
         try {
           const webRequest = localRequest(request, protocol);
-          const worker = spec.access === 'worker' && core.isWorker(webRequest);
-          if (spec.access !== 'team' && !worker) {
+          const worker = spec.access === 'worker' && (core ? core.isWorker(webRequest)
+            : webRequest.headers.has('x-sales-pilot') && !webRequest.headers.has('origin') && !webRequest.headers.has('sec-fetch-site'));
+          const manager = spec.access !== 'team' && !worker;
+          if (manager) {
             const rejection = bossConnection ? bossConnection.requestRejection(request) : 401;
             if (rejection) throw new RequestError(rejection, spec.access === 'host'
               ? '请从本机 Harness 打开销售工作台' : '请使用老板登录的 Harness 工作台');
           }
-          await writeResponse(response, await core.routes.get(spec.path)(webRequest), request.method);
+          if (proxy && request.method === 'GET' && spec.path === '/sales/team' && webRequest.headers.get('sec-fetch-dest') === 'document') {
+            const entry = new URL(webRequest.url).searchParams.get('setup') === '1' ? 'setup' : 'workbench';
+            return writeResponse(response, new Response(null, { status: 302,
+              headers: { Location: '/?sales-entry=' + entry, 'Cache-Control': 'no-store' },
+            }), request.method);
+          }
+          const result = await (proxy ? proxy(spec, webRequest, manager) : core.routes.get(spec.path)(webRequest));
+          await writeResponse(response, result, request.method);
         } catch (error) {
           if (!(error instanceof RequestError)) console.error('[sales-inbox]', error.code || error.name);
           if (!response.headersSent && !response.destroyed) await writeResponse(response,
@@ -57,7 +70,7 @@ export function apply(ctx) {
     return () => disposers.forEach(dispose => dispose());
   });
 
-  const access = core.gatewayConfig();
+  const access = core && core.gatewayConfig();
   if (access) ctx.effect(() => {
     let listener;
     try {
