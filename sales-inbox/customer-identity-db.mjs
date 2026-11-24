@@ -62,13 +62,14 @@ export function moveLocalChatIdentity(db, from, to, fingerprint) {
   if (hasTable(db, 'local_chat_messages')) {
     const duplicates = db.prepare(`SELECT old.* FROM local_chat_messages old JOIN local_chat_messages current
       ON current.owner = old.owner AND current.id = old.id AND current.lead = ?
-      WHERE old.lead = ? AND (current.sent_at <> old.sent_at OR current.direction <> old.direction OR current.body <> old.body)`).all(to, from);
+      WHERE old.lead = ? AND (current.sent_at <> old.sent_at OR current.direction <> old.direction OR current.body <> old.body
+        OR current.kind IS NOT old.kind OR current.raw_type IS NOT old.raw_type)`).all(to, from);
     for (const row of duplicates) {
       db.prepare('INSERT OR IGNORE INTO local_chat_revisions VALUES (?, ?, ?, ?)').run(row.owner, to, row.id,
         fingerprint(row.sent_at, row.direction, row.body));
     }
-    db.prepare(`INSERT OR IGNORE INTO local_chat_messages
-      SELECT owner, ?, id, sent_at, direction, body FROM local_chat_messages WHERE lead = ?`).run(to, from);
+    db.prepare(`INSERT OR IGNORE INTO local_chat_messages (owner, lead, id, sent_at, direction, body, kind, raw_type)
+      SELECT owner, ?, id, sent_at, direction, body, kind, raw_type FROM local_chat_messages WHERE lead = ?`).run(to, from);
     db.prepare('DELETE FROM local_chat_messages WHERE lead = ?').run(from);
   }
   if (hasTable(db, 'local_chat_revisions')) {

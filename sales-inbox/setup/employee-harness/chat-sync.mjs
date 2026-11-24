@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { archiveMessageTypes, archivePayloadColumns, serializeArchiveMessage } from './archive-messages.mjs';
 
 const execFileAsync = promisify(execFile);
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -246,17 +247,21 @@ export function readLocalCustomerChat({ archiveHome = DEFAULT_ARCHIVE_HOME, name
     const matches = db.prepare(`SELECT c.conversation_id id, m.source_instance_id source
       FROM conversations c JOIN messages m ON m.conversation_id = c.conversation_id
       WHERE c.conversation_type = 'direct' AND trim(c.display_name) IN (?, ?, ?)
-      AND m.direction IN ('incoming', 'outgoing') AND m.message_type = 'text'
+      AND m.direction IN ('incoming', 'outgoing') AND m.message_type IN (${archiveMessageTypes})
       GROUP BY c.conversation_id, m.source_instance_id`).all(...[...names, '', ''].slice(0, 3));
     if (matches.length !== 1 || !matches[0].source) return { status: matches.length ? 'ambiguous' : 'unmatched' };
     const { id, source } = matches[0];
     const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-    const messages = db.prepare(`SELECT stable_message_id id, sent_at at, direction, body_text body
+    const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
+    const messages = db.prepare(`SELECT stable_message_id id, sent_at at, direction, body_text body, message_type type,
+      ${archivePayloadColumns(columns)}
       FROM messages WHERE source_instance_id = ? AND conversation_id = ?
-      AND direction IN ('incoming', 'outgoing') AND message_type = 'text'
+      AND direction IN ('incoming', 'outgoing') AND message_type IN (${archiveMessageTypes})
       ORDER BY sent_at, stable_message_id`).all(source, id)
-      .filter(row => row.id && typeof row.body === 'string' && row.body.trim())
-      .map(row => ({ id: hash([source, row.id]), at: row.at, direction: row.direction, text: row.body }));
+      .flatMap(row => {
+        const body = row.id && serializeArchiveMessage(row);
+        return body ? [{ id: hash([source, row.id]), at: row.at, direction: row.direction, ...body }] : [];
+      });
     return { status: 'matched', source: hash([source, id]), messages };
   } finally { db.close(); }
 }

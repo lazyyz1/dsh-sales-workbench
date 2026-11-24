@@ -6,6 +6,7 @@ import { messageFingerprint } from './local-wecom-chats.mjs';
 import { createCustomerMemory, formalContext, contextHash } from './customer-ai-context.mjs';
 import { generateChatWorkspaceAnalysis } from './profile.mjs';
 import { redactConversationText } from './sales-grading.mjs';
+import { archiveMessageTypes, archivePayloadColumns, serializeArchiveMessage } from './setup/employee-harness/archive-messages.mjs';
 
 class WorkspaceError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -14,6 +15,9 @@ class WorkspaceError extends Error {
 const text = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
 const outcomes = new Set(['有推进', '已成交', '已流失', '待确认']);
 const levels = new Set(['高', '中', '低', '未知']);
+const withSpeaker = item => item.kind === 'placeholder' ? { ...item, text: redactConversationText(
+  item.direction === 'outgoing' ? '[销售发送了一条非文本消息]' : '[客户发送了一条非文本消息]') } : item;
+const withRedactedLink = item => item?.kind === 'link' ? { ...item, text: redactConversationText(item.text) } : item;
 
 function projectPortrait(result) {
   const list = values => Array.isArray(values) ? values.map(value => text(value, 140)).filter(Boolean).slice(0, 4) : [];
@@ -58,12 +62,13 @@ function archiveSnapshot(filename, chatKey, includeList, limit = 250) {
   if (!existsSync(filename)) return { conversations: [], messages: [] };
   const db = new DatabaseSync(filename, { readOnly: true });
   try {
-    const columns = db.prepare('pragma table_info(messages)').all().map(row => row.name);
+    const columns = new Set(db.prepare('pragma table_info(messages)').all().map(row => row.name));
     // Older archives have row IDs instead of the stable message ID.
-    const messageId = columns.includes('stable_message_id') ? 'm.stable_message_id' : 'cast(m.rowid as text)';
-    const source = columns.includes('source_instance_id') ? "coalesce(m.source_instance_id, 'legacy')" : "'legacy'";
+    const messageId = columns.has('stable_message_id') ? 'm.stable_message_id' : 'cast(m.rowid as text)';
+    const source = columns.has('source_instance_id') ? "coalesce(m.source_instance_id, 'legacy')" : "'legacy'";
     const direct = "from messages m join conversations c on c.conversation_id = m.conversation_id " +
-      "where coalesce(c.conversation_type, 'direct') = 'direct' and m.direction in ('incoming', 'outgoing')";
+      `where coalesce(c.conversation_type, 'direct') = 'direct' and m.direction in ('incoming', 'outgoing')
+        and m.message_type IN (${archiveMessageTypes})`;
     const conversations = includeList ? db.prepare(
       'select c.conversation_id as conversationId, c.display_name as name, ' + source + ' as source, ' +
       'max(m.sent_at) as lastAt, count(*) as count ' + direct +
@@ -71,11 +76,13 @@ function archiveSnapshot(filename, chatKey, includeList, limit = 250) {
     ).all().map(row => ({ ...row, id: JSON.stringify([row.source, row.conversationId]) })) : [];
     const messages = chatKey ? db.prepare(
       'select ' + messageId + ' as id, ' + source + ' as source, m.sent_at as at, ' +
-      'm.direction, m.message_type as type, m.body_text as text ' + direct +
+      'm.direction, m.message_type as type, m.body_text as body, ' + archivePayloadColumns(columns, 'm.') + ' ' + direct +
       ' and ' + source + ' = ? and c.conversation_id = ? order by m.sent_at desc, 1 desc limit ?'
-    ).all(...JSON.parse(chatKey), limit).reverse().map(row => ({
-      ...row, id: JSON.stringify([row.source, row.id]), text: row.text || '',
-    })) : [];
+    ).all(...JSON.parse(chatKey), limit).reverse().flatMap(row => {
+      const message = serializeArchiveMessage(row);
+      return message ? [{ id: JSON.stringify([row.source, row.id]), source: row.source, at: row.at,
+        direction: row.direction, type: message.kind || row.type, ...message }] : [];
+    }) : [];
     return { conversations, messages };
   } finally {
     db.close();
@@ -171,14 +178,14 @@ export function createChatWorkspace({
     return limit < 0 ? ordered : ordered.slice(-limit);
   }
 
-  function readMessages(lead, data = state()) {
+  function readMessages(lead, data = state(), forContext = true) {
     return combinedMessages(lead, bindingsFor(lead, data), -1).map(message => ({
-      ...message, from: message.direction === 'outgoing' ? '我' : '客户',
+      ...(forContext ? withSpeaker(message) : message), from: message.direction === 'outgoing' ? '我' : '客户',
     }));
   }
 
   function customerFacts(lead, data = state()) {
-    const messages = readMessages(lead, data);
+    const messages = readMessages(lead, data, false);
     const outgoing = messages.filter(message => message.direction === 'outgoing');
     return {
       count: messages.length, incomingCount: messages.length - outgoing.length, outgoingCount: outgoing.length,
@@ -304,7 +311,9 @@ export function createChatWorkspace({
       : null;
     let result;
     try {
-      result = await generate({ kind, messages: relevant, target, followups: notes, cases, knowledge,
+      const promptMessages = relevant.map(item => withRedactedLink(withSpeaker(item)));
+      result = await generate({ kind, messages: promptMessages, target: target ? promptMessages[relevant.indexOf(target)] : null,
+        followups: notes, cases, knowledge,
         feishuKnowledge: feishu?.candidates, salesPrinciples: feishu?.principles, stage: lead.stage,
         customerContext: current.customerContext, longTermFacts: current.longTermFacts });
     } catch (error) {

@@ -7,6 +7,7 @@ import { bindParticipant, boundChatLeads, ensureClaimTables, hasTable, isPending
 import { flushIdentityFiles, mergeIdentityLeads, planIdentityFiles, readIdentityJson, stageIdentityFiles } from './customer-identity-data.mjs';
 import { isWeComCustomerId, validWeComId, weComCustomerId } from './wecom-leads.mjs';
 import { matchConversation } from './conversation-matcher.mjs';
+import { nonTextPlaceholder } from './setup/employee-harness/archive-messages.mjs';
 
 const digest = /^[a-f0-9]{64}$/;
 const reply = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
@@ -18,19 +19,25 @@ function parseRows(messages) {
   if (!Array.isArray(messages) || !messages.length || messages.length > 100) return null;
   const rows = [];
   for (const row of messages) {
+    const kind = row?.kind === undefined ? 'text' : row.kind;
     if (typeof row?.id !== 'string' || !digest.test(row.id) ||
         typeof row.at !== 'string' || !Number.isFinite(Date.parse(row.at)) ||
         !['incoming', 'outgoing'].includes(row.direction) ||
-        typeof row.text !== 'string' || !row.text.trim() || row.text.length > 8000) return null;
-    rows.push({ id: row.id, at: new Date(row.at).toISOString(), direction: row.direction, text: row.text });
+        typeof row.text !== 'string' || !row.text.trim() || row.text.length > 8000 ||
+        !['text', 'link', 'placeholder'].includes(kind) ||
+        (row.raw_type != null && (kind !== 'placeholder' || !Number.isSafeInteger(row.raw_type)))) return null;
+    rows.push({ id: row.id, at: new Date(row.at).toISOString(), direction: row.direction,
+      text: kind === 'placeholder' ? nonTextPlaceholder : row.text, kind, rawType: row.raw_type ?? null });
   }
   return rows;
 }
 
 function upsertMessages(db, owner, lead, rows) {
-  const read = db.prepare('SELECT sent_at, direction, body FROM local_chat_messages WHERE owner = ? AND lead = ? AND id = ?');
-  const update = db.prepare(`INSERT INTO local_chat_messages VALUES (?, ?, ?, ?, ?, ?)
-    ON CONFLICT (owner, lead, id) DO UPDATE SET sent_at = excluded.sent_at, direction = excluded.direction, body = excluded.body`);
+  const read = db.prepare('SELECT sent_at, direction, body, kind, raw_type FROM local_chat_messages WHERE owner = ? AND lead = ? AND id = ?');
+  const update = db.prepare(`INSERT INTO local_chat_messages (owner, lead, id, sent_at, direction, body, kind, raw_type)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?)
+    ON CONFLICT (owner, lead, id) DO UPDATE SET sent_at = excluded.sent_at, direction = excluded.direction,
+      body = excluded.body, kind = excluded.kind, raw_type = excluded.raw_type`);
   const remember = db.prepare('INSERT OR IGNORE INTO local_chat_revisions VALUES (?, ?, ?, ?)');
   const result = { newMessages: 0, existingMessages: 0, revisedMessages: 0 };
   for (const row of rows) {
@@ -38,18 +45,21 @@ function upsertMessages(db, owner, lead, rows) {
     if (!previous) result.newMessages++;
     else {
       result.existingMessages++;
-      if (previous.sent_at === row.at && previous.direction === row.direction && previous.body === row.text) continue;
+      if (previous.sent_at === row.at && previous.direction === row.direction && previous.body === row.text &&
+          previous.kind === row.kind && previous.raw_type === row.rawType) continue;
       remember.run(owner, lead, row.id, messageFingerprint(previous.sent_at, previous.direction, previous.body));
       result.revisedMessages++;
     }
-    update.run(owner, lead, row.id, row.at, row.direction, row.text);
+    update.run(owner, lead, row.id, row.at, row.direction, row.text, row.kind, row.rawType);
   }
   return result;
 }
 
 export function openLocalWeComDatabase(filename) {
   const db = new DatabaseSync(filename);
-  db.exec(`PRAGMA busy_timeout = 3000;
+  try {
+    db.exec('PRAGMA busy_timeout = 3000; BEGIN IMMEDIATE');
+    db.exec(`
     CREATE TABLE IF NOT EXISTS local_chats (
       owner TEXT NOT NULL, lead TEXT NOT NULL, source TEXT NOT NULL,
       PRIMARY KEY (owner, lead), UNIQUE (owner, source)
@@ -90,8 +100,16 @@ export function openLocalWeComDatabase(filename) {
       lead TEXT PRIMARY KEY, generation INTEGER NOT NULL, due INTEGER,
       attempts INTEGER NOT NULL, issue TEXT NOT NULL
     );`);
-  ensureClaimTables(db);
-  return db;
+    const columns = tableColumns(db, 'local_chat_messages');
+    if (!columns.has('kind')) db.exec("ALTER TABLE local_chat_messages ADD COLUMN kind TEXT NOT NULL DEFAULT 'text' CHECK (kind IN ('text', 'link', 'placeholder'))");
+    if (!columns.has('raw_type')) db.exec('ALTER TABLE local_chat_messages ADD COLUMN raw_type INTEGER');
+    ensureClaimTables(db);
+    db.exec('COMMIT');
+    return db;
+  } catch (error) {
+    db.close();
+    throw error;
+  }
 }
 
 export function createLocalWeComChats(folder, { trackDossier = false, corpId = () => '', leadBusy = () => false } = {}) {
@@ -180,12 +198,15 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       const { count, lastAt, firstOutgoingAt } = db.prepare(
         "SELECT count(DISTINCT id) count, max(sent_at) lastAt, min(CASE WHEN direction = 'outgoing' THEN sent_at END) firstOutgoingAt FROM local_chat_messages WHERE " + target
       ).get(...params);
-      const messages = includeMessages && count ? db.prepare(
-        `SELECT id, sent_at at, direction, body text FROM (
+      const columns = includeMessages && count ? tableColumns(db, 'local_chat_messages') : null;
+      const messages = columns ? db.prepare(
+        `SELECT id, sent_at at, direction, body text,
+          ${columns.has('kind') ? 'kind' : "'text'"} kind, ${columns.has('raw_type') ? 'raw_type' : 'NULL'} raw_type FROM (
           SELECT *, row_number() OVER (PARTITION BY id ORDER BY owner = ? DESC, sent_at DESC, owner) AS position
           FROM local_chat_messages WHERE ${target}
         ) WHERE position = 1 ORDER BY sent_at DESC, id DESC LIMIT ?`
-      ).all(owner, ...params, limit).reverse().map(row => ({ ...row, source: 'employee-local', type: 'text' })) : [];
+      ).all(owner, ...params, limit).reverse().map(({ raw_type, kind, ...row }) => ({ ...row, source: 'employee-local', type: kind,
+        ...(kind === 'text' ? {} : { kind }), ...(raw_type == null ? {} : { raw_type }) })) : [];
       const revisions = includeMessages && count && hasTable(db, 'local_chat_revisions')
         ? db.prepare('SELECT DISTINCT id, fingerprint FROM local_chat_revisions WHERE ' + target).all(...params) : [];
       return { count, lastAt: lastAt || '', firstOutgoingAt, messages, revisions };

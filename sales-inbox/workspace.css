@@ -150,6 +150,7 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
     line-height: 1.62; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px;
   }
   .outgoing .message { border-radius: 11px 4px 11px 11px; background: var(--accent-soft); border-color: var(--line-strong); }
+  .conversation-turn .message.message-placeholder { color: var(--muted); background: var(--surface); }
   .message:hover, .message[aria-pressed="true"] { border-color: var(--accent); }
   .message[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--accent); }
   .follow-note { padding: 8px 11px; margin: 2px 0 16px; border: 1px solid #e9dac2; border-radius: 7px; background: #f8f0e4; overflow-wrap: anywhere; font-size: 12px; }

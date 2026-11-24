@@ -202,7 +202,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       const timestamp = (date + ' ' + clock).trim();
       return divider + `<div class="conversation-turn ${outgoing ? 'outgoing' : 'incoming'}">
         <div class="message-meta"><span>${outgoing ? '销售' : '客户'}</span><time datetime="${escapeHtml(msg.at)}">${escapeHtml(timestamp)}</time></div>
-        <button type="button" class="message" data-message="${escapeHtml(msg.id)}" aria-pressed="${msg.id === state.selectedMessage}">${escapeHtml(msg.text || '【' + (msg.type || '非文字消息') + '】')}</button>
+        <button type="button" class="message${msg.kind === 'placeholder' ? ' message-placeholder' : ''}" data-message="${escapeHtml(msg.id)}" aria-pressed="${msg.id === state.selectedMessage}">${escapeHtml(msg.text || '【' + (msg.type || '非文字消息') + '】')}</button>
       </div>`;
     }).join('');
     node.innerHTML = `

@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { archiveMessageTypes, archivePayloadColumns, serializeArchiveMessage } from './archive-messages.mjs';
 
 export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 
@@ -101,15 +102,19 @@ export function latestArchiveSources(archiveHome, previousBatches, installation,
     const chats = db.prepare(`SELECT c.conversation_id id, c.display_name name, max(m.sent_at) lastAt
       FROM messages m JOIN conversations c ON c.conversation_id = m.conversation_id
       WHERE m.source_instance_id = ? AND c.conversation_type = 'direct'
-        AND m.direction IN ('incoming', 'outgoing') AND m.message_type = 'text'
+        AND m.direction IN ('incoming', 'outgoing') AND m.message_type IN (${archiveMessageTypes})
       GROUP BY c.conversation_id, c.display_name ORDER BY lastAt DESC`).all(source);
     const participants = db.prepare('SELECT participant_id, display_name, participant_kind, metadata_json FROM participants WHERE participant_id = ?');
     const senders = db.prepare(`SELECT DISTINCT sender_id id FROM messages WHERE source_instance_id = ?
-      AND conversation_id = ? AND direction = 'incoming' AND sender_id IS NOT NULL`);
-    const texts = db.prepare(`SELECT stable_message_id id, sent_at at, direction, body_text body
+      AND conversation_id = ? AND direction = 'incoming' AND sender_id IS NOT NULL AND message_type IN (${archiveMessageTypes})`);
+    const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
+    const texts = db.prepare(`SELECT stable_message_id id, sent_at at, direction, body_text body, message_type type,
+      ${archivePayloadColumns(columns)}
       FROM messages WHERE source_instance_id = ? AND conversation_id = ?
-      AND direction IN ('incoming', 'outgoing') AND message_type = 'text'
+      AND direction IN ('incoming', 'outgoing') AND message_type IN (${archiveMessageTypes})
       ORDER BY sent_at, stable_message_id`);
+    const addition = db.prepare(`SELECT sent_at at, body_text FROM messages
+      WHERE source_instance_id = ? AND conversation_id = ? AND message_type = 'system' ORDER BY sent_at`);
     const identity = sourceIdentity(db, source);
     const key = digest([installation, source]);
     const conversations = [];
@@ -119,16 +124,19 @@ export function latestArchiveSources(archiveHome, previousBatches, installation,
         ? participants.get(contacts[0].id) ?? { participant_id: contacts[0].id } : null;
       const kind = classify(peer, externalIds);
       if (kind === 'exclude' || /^(文件传输助手|企业微信团队|系统通知)$/.test(peer?.display_name || chat.name || '')) continue;
-      const messages = texts.all(source, chat.id)
-        .filter(row => row.id && typeof row.body === 'string' && row.body.trim() && Number.isFinite(Date.parse(row.at)))
-        .map(row => ({ id: digest([source, row.id]), at: row.at, direction: row.direction, text: row.body }));
+      const messages = texts.all(source, chat.id).flatMap(row => {
+        const body = row.id && serializeArchiveMessage(row);
+        return body ? [{ id: digest([source, row.id]), at: row.at, direction: row.direction, ...body }] : [];
+      });
+      const addedAt = addition.all(source, chat.id).find(row => Number.isFinite(Date.parse(row.at)) &&
+        /添加|联系人|开始聊天/.test(row.body_text || ''))?.at;
       if (messages.length) conversations.push({
         conversation: digest([key, chat.id]), legacy: digest([source, chat.id]),
         name: (peer?.display_name || chat.name || '').slice(0, 140), lastAt: chat.lastAt, kind, messages,
         ...(peer ? { participantId: String(peer.participant_id),
           metadata: Object.fromEntries(['mobile', 'english_name', 'organization'].flatMap(field =>
             typeof metadata(peer)[field] === 'string' ? [[field, metadata(peer)[field].slice(0, 200)]] : [])) } : {}),
-        firstAt: messages[0].at,
+        firstAt: messages[0].at, ...(addedAt ? { addedAt } : {}),
         ...(externalIds.has(peer?.participant_id) ? { externalId: peer.participant_id } : {}),
       });
     }

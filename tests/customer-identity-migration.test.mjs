@@ -105,7 +105,7 @@ function fixture(t) {
   db = openLocalWeComDatabase(join(folder, 'employee-wecom-chats.sqlite'));
   db.exec('PRAGMA journal_mode = WAL');
   const recordLead = db.prepare('INSERT INTO employee_chat_leads VALUES (?, ?, ?)');
-  const insertMessage = db.prepare('INSERT INTO local_chat_messages VALUES (?, ?, ?, ?, ?, ?)');
+  const insertMessage = db.prepare('INSERT INTO local_chat_messages (owner, lead, id, sent_at, direction, body) VALUES (?, ?, ?, ?, ?, ?)');
   insertMessage.run(primary.id, a, 'one-message', at, 'incoming', '企微当前正文');
   for (const lead of [manual, named, orphan]) {
     recordLead.run(lead.id, lead.owner.id, JSON.stringify(lead));
