@@ -286,16 +286,17 @@
       const [data, setData] = useState(initialData || null);
       const role = teamMode && data?.person ? (data.person.role === 'owner' ? 'manager' : data.person.id) : 'manager';
       const manager = role === 'manager';
-      const admin = Boolean(data?.peopleAdmin);
+      const admin = data?.role === 'admin' || Boolean(data?.peopleAdmin);
       const settingsSections = [
-        admin && ['wizard', '设置向导'],
-        ['connection', initialData?.desktopOnboarding ? '同步企微' : '接入检查'],
+        !admin && ['collector', '我的采集'],
+        !admin && ['connection', initialData?.desktopOnboarding ? '同步企微' : '接入检查'],
         admin && ['people', '人员'],
-        !admin && data?.salesAccountsReady && ['accounts', '销售账号'],
-        data?.salesAccountsReady && ['knowledge', '飞书知识库'],
+        (admin || data?.salesAccountsReady) && ['knowledge', '飞书知识库'],
         admin && ['ai', 'AI 判定'],
-        ['collector', '我的采集'],
-        data?.sandbox && ['sandbox', '测试实例记录'],
+        admin && ['sandbox', '测试实例记录'],
+        admin && ['collector', '我的采集'],
+        admin && ['connection', '接入检查'],
+        !admin && data?.salesAccountsReady && ['accounts', '销售账号'],
       ].filter(Boolean);
       const initialTab = () => {
         if (link.get('collector') === '1') return ['settings', 'collector'];
@@ -306,7 +307,12 @@
         return ['customers', ''];
       };
       const [[tab, subView], setRoute] = useState(initialTab);
-      const [settingsSection, setSettingsSection] = useState(() => initialTab()[0] === 'settings' ? initialTab()[1] : (admin ? 'wizard' : 'collector'));
+      const [settingsSection, setSettingsSection] = useState(() => initialTab()[0] === 'settings' ? initialTab()[1] : '');
+      const [previewEmployee, setPreviewEmployee] = useState(false);
+      const [settingsReturn, setSettingsReturn] = useState(['customers', '']);
+      const [setupError, setSetupError] = useState('');
+      const forcedSetup = needsAdminSetup(data);
+      const onboarding = useOnboarding(teamMode && Boolean(data?.person) && !manager);
       const [openId, setOpenId] = useState(linkedId && initialData?.chatWorkspaceReady ? linkedId : '');
       const [detailId, setDetailId] = useState(linkedId && !initialData?.chatWorkspaceReady ? linkedId : '');
       const [detailPanel, setDetailPanel] = useState('overview');
@@ -328,7 +334,8 @@
         if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
       };
       const showSettings = section => {
-        if (section) setSettingsSection(section);
+        if (tab !== 'settings') setSettingsReturn([tab, subView]);
+        setSettingsSection(section || '');
         go('settings');
       };
       useEffect(() => {
@@ -360,6 +367,22 @@
       const conversation = leads.find(item => item.id === openId);
 
       async function refresh() { setData(await getLead()); }
+      async function checkSetupComplete() {
+        if (!forcedSetup) return;
+        try {
+          const session = await salesApi('session-info');
+          setSetupError('');
+          if (session.setupComplete) {
+            setData(current => ({ ...current, setupComplete: true }));
+            go('customers');
+            await refresh();
+          }
+        } catch (failure) { setSetupError(failure.message); }
+      }
+      useEffect(() => {
+        if (!onboarding.complete) return;
+        refresh().catch(error => setFeedback({ text: error.message, error: true }));
+      }, [onboarding.complete]);
 
       async function confirmReply(customerId, conversationId) {
         setBusy(true);
@@ -473,6 +496,48 @@
             onMatch: teamMode ? () => { setDetailId(''); go('claims'); setMatching(lead.id); } : null,
             onConfirmMatch: conversationId => void confirmReply(lead.id, conversationId) }) }));
 
+      const onboardingPending = !manager && teamMode && !onboarding.complete && onboarding.steps?.length !== 0;
+      const closeSettings = () => {
+        if (onboardingPending) go('customers');
+        else go(...settingsReturn);
+      };
+      if (previewEmployee) return h('div', { className: 'sales-native' }, h('style', null, styles),
+        h(OnboardingSteps, { steps: sampleOnboarding, name: '孙晓', preview: true, onClose: () => setPreviewEmployee(false) }));
+      if (forcedSetup || tab === 'settings') {
+        const renderSection = section => {
+          const back = () => setSettingsSection(admin ? '' : 'collector');
+          return section === 'connection' ? (initialData?.desktopOnboarding
+            ? h(DesktopWeComOnboarding, { onClose: async () => { await chatSync(); go('customers'); } })
+            : h(SalesSetupPanel, { data, busy, feedback, onRefresh: () => void chatSync(),
+              onOpenChat: id => { go('customers'); openCustomer(id); }, onClose: () => go('customers') }))
+            : section === 'people' ? h(PeoplePanel, { leads, onChanged: chatSync, onClose: back })
+            : section === 'accounts' ? h(SalesAccountsPanel, { onClose: back })
+            : section === 'knowledge' ? h(SalesKnowledgePanel, { onClose: back })
+            : section === 'ai' ? h(AiShadowSettings)
+            : section === 'sandbox' ? h(SandboxLog)
+            : h(CollectorPanel, { onClose: closeSettings });
+        };
+        const sections = onboardingPending ? settingsSections.filter(([id]) => ['collector', 'connection'].includes(id)) : settingsSections;
+        const section = forcedSetup ? (Object.hasOwn(setupLabels, settingsSection) ? settingsSection : '')
+          : settingsSection || (!admin ? sections[0]?.[0] : '');
+        return h('div', { className: 'sales-native' }, h('style', null, styles),
+          h(Modal, { title: '销售设置', variant: 'settings', onClose: forcedSetup ? null : closeSettings },
+            setupError && caption(setupError, { role: 'alert' }),
+            h(SetupWizard, { initial: data?.setup, admin, section, sections: forcedSetup ? [] : sections,
+              onSelect: setSettingsSection, renderSection, onPreview: () => setPreviewEmployee(true),
+              onClose: forcedSetup ? null : closeSettings, onLogout: teamMode ? onLogout : null,
+              forced: forcedSetup, onSetupChanged: checkSetupComplete })));
+      }
+      if (onboardingPending) return h('div', { className: 'sales-native' }, h('style', null, styles),
+        h(SandboxBanner, { sandbox: data?.sandbox }),
+        onboarding.steps?.length ? h(OnboardingSteps, { steps: onboarding.steps, name: data.person.name,
+          onClose: onLogout, onRetry: onboarding.retry, onConnection: () => showSettings('connection') })
+          : h('section', { className: 'sales-onboarding', 'aria-label': '员工首次登录' },
+              h('div', { className: 'sales-onboarding-inner' },
+                caption(onboarding.error || '正在读取员工开通状态…', { role: onboarding.error ? 'alert' : 'status' }),
+                onboarding.error && button('重试', { onClick: onboarding.retry }),
+                quietButton('退出登录', { onClick: onLogout }))));
+
       // ── 会话工作区（三栏：会话列表 / 聊天 / AI 助手） ──
       if (tab === 'customers' && conversation) {
         const lead = conversation;
@@ -573,27 +638,6 @@
               if (id) setMatching('');
             } });
         }
-        if (tab === 'settings') {
-          const section = settingsSections.some(([id]) => id === settingsSection) ? settingsSection : settingsSections[0][0];
-          const back = () => setSettingsSection(settingsSections[0][0]);
-          const body = section === 'wizard' ? h(SetupWizard, null)
-            : section === 'connection' ? (initialData?.desktopOnboarding
-              ? h(DesktopWeComOnboarding, { onClose: async () => { await chatSync(); go('customers'); } })
-              : h(SalesSetupPanel, { data, busy, feedback, onRefresh: () => void chatSync(),
-                onOpenChat: id => { go('customers'); openCustomer(id); }, onClose: () => go('customers') }))
-            : section === 'people' ? h(PeoplePanel, { leads, onChanged: chatSync, onClose: back })
-            : section === 'accounts' ? h(SalesAccountsPanel, { onClose: back })
-            : section === 'knowledge' ? h(SalesKnowledgePanel, { onClose: back })
-            : section === 'ai' ? h(AiShadowSettings, null)
-            : section === 'sandbox' ? h(SandboxLog, null)
-            : h(CollectorPanel, { onClose: () => go('customers') });
-          return h('div', { className: 'sales-split', style: { border: '1px solid var(--line)', borderRadius: '20px' } },
-            h('nav', { className: 'sales-split-nav', 'aria-label': '设置分类' },
-              ...settingsSections.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': id === section ? 'step' : undefined,
-                onClick: () => setSettingsSection(id) }, label)),
-              teamMode && h('button', { type: 'button', onClick: onLogout, disabled: busy, style: { color: 'var(--muted)', marginTop: '12px' } }, '退出登录')),
-            h('div', { className: 'sales-split-main' }, body));
-        }
         // 客户列表
         return h(Fragment, null,
           h('div', { className: 'sales-toolbar' },
@@ -616,12 +660,12 @@
               teamMode && !manager && h(CollectionPill, { revision: data }),
               button(busy ? '刷新中…' : '刷新', { disabled: busy || !data, onClick: () => void chatSync() }))),
           h(SandboxBanner, { sandbox: data?.sandbox }),
-          !manager && teamMode && h(OnboardingSteps, null),
           data?.upgradeMessage && h('p', { className: 'sales-banner', 'data-tone': 'orange', role: 'status' }, data.upgradeMessage),
           manager && data?.localIdentityPending > 0 && h('p', { className: 'sales-banner' },
             '有 ', h('strong', null, data.localIdentityPending), ' 位本机导入客户还没统一身份，在「待认领」里处理。'),
           h('nav', { className: 'sales-tabs', 'aria-label': '销售页面' }, ...tabs.map(([id, label, badge]) =>
-            h('button', { key: id, type: 'button', className: 'sales-tab', 'aria-current': tab === id ? 'page' : undefined, onClick: () => go(id) },
+            h('button', { key: id, type: 'button', className: 'sales-tab', 'aria-current': tab === id ? 'page' : undefined,
+              onClick: () => id === 'settings' ? showSettings() : go(id) },
               label, badge ? h('small', null, badge) : null))),
           feedback && tab !== 'settings' && caption(feedback.text, { role: feedback.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': feedback.error }),
           page),

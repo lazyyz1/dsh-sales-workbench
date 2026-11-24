@@ -8,7 +8,7 @@ function loadTeamFactory(exportsList) {
   let factory;
   const client = buildClient().replace('    if (teamMode) return { SalesPanel };',
     '    if (teamMode) return { SalesPanel, ' + exportsList.join(', ') + ' };');
-  runInNewContext(client, { window: { [Symbol.for('dsh-sales-inbox.team-view')]: value => { factory = value; } } });
+  runInNewContext(client, { URL, window: { [Symbol.for('dsh-sales-inbox.team-view')]: value => { factory = value; } } });
   const react = {
     Fragment: 'fragment',
     useState(value) { return [typeof value === 'function' ? value() : value, () => {}]; },
