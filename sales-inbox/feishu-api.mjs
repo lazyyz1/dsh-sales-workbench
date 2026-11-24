@@ -185,27 +185,35 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
     return loadingToken;
   }
 
-  async function request(path, options, resource, operation) {
-    const area = resource.startsWith('base:') ? 'base' : 'wiki';
-    const permissionKey = resource + ':' + operation;
+  async function authorized(path, options) {
     let token = await accessToken();
     for (let attempt = 0; ; attempt++) {
       try {
-        const response = await exchange(path, { ...options, token });
-        permissions.delete(permissionKey);
-        if (!object(response.data)) throw invalidResponse();
-        return response.data;
+        return await exchange(path, { ...options, token });
       } catch (error) {
         if (error.invalidToken && attempt === 0) {
           token = await accessToken(token);
           continue;
         }
-        if (error.forbidden) {
-          permissions.set(permissionKey, permissionHints[area]);
-          error.message = permissionHints[area] + '（飞书错误码 ' + error.code + '）';
-        }
         throw error;
       }
+    }
+  }
+
+  async function request(path, options, resource, operation) {
+    const area = resource.startsWith('base:') ? 'base' : 'wiki';
+    const permissionKey = resource + ':' + operation;
+    try {
+      const response = await authorized(path, options);
+      permissions.delete(permissionKey);
+      if (!object(response.data)) throw invalidResponse();
+      return response.data;
+    } catch (error) {
+      if (error.forbidden) {
+        permissions.set(permissionKey, permissionHints[area]);
+        error.message = permissionHints[area] + '（飞书错误码 ' + error.code + '）';
+      }
+      throw error;
     }
   }
 
@@ -347,7 +355,7 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
     }
   }
 
-  return { call, accessToken, status: () => ({ token: lastTokenResult,
+  return { call, accessToken, authorized, status: () => ({ token: lastTokenResult,
     permissionHints: [...new Set(permissions.values())] }) };
 }
 

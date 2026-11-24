@@ -130,7 +130,8 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, gateway
           return callbackPage(403, flow.error);
         }
         if (now() >= flow.until || flows.get(key) !== flow) return callbackPage(410, '飞书授权已过期。请返回工作台重新登录。');
-        flow.identity = { appId, openId: data.open_id, tenantKey: data.tenant_key, unionId: data.union_id, name: data.name };
+        flow.identity = { appId, openId: data.open_id, tenantKey: data.tenant_key, unionId: data.union_id,
+          userId: data.user_id, name: data.name };
         return callbackPage(200, '飞书身份已核验。请返回发起登录的工作台窗口。');
       } catch {
         flow.error = '无法完成飞书网页授权，请稍后重试';

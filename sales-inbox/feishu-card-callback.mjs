@@ -1,0 +1,66 @@
+import { createDecipheriv, createHash, timingSafeEqual } from 'node:crypto';
+import { RequestError } from './core/request-error.mjs';
+
+export const feishuCardPath = '/sales/callback/feishu-card';
+
+function sameSecret(value, expected) {
+  if (typeof value !== 'string' || typeof expected !== 'string') return false;
+  const actualBytes = Buffer.from(value);
+  const expectedBytes = Buffer.from(expected);
+  return actualBytes.length === expectedBytes.length && timingSafeEqual(actualBytes, expectedBytes);
+}
+
+function decode(raw, key) {
+  const body = JSON.parse(raw.toString('utf8'));
+  if (!body.encrypt) return body;
+  const encrypted = Buffer.from(body.encrypt, 'base64');
+  const secret = createHash('sha256').update(key).digest();
+  const cipher = createDecipheriv('aes-256-cbc', secret, encrypted.subarray(0, 16));
+  return JSON.parse(Buffer.concat([cipher.update(encrypted.subarray(16)), cipher.final()]).toString('utf8'));
+}
+
+export function createFeishuCardCallback({ readConfig, appId, companyIdentity, directory, receiptFor, confirm, now = Date.now }) {
+  return async request => {
+    if (request.method !== 'POST') throw new RequestError(405, '操作方式不支持');
+    const cfg = readConfig().notify?.cardCallback;
+    if (cfg?.enabled !== true) throw new RequestError(404, '找不到此操作');
+    if (!cfg.encryptKey || !cfg.verificationToken || !appId()) throw new RequestError(503, '飞书卡片回调配置不完整');
+    const raw = Buffer.from(await request.arrayBuffer());
+    const stamp = request.headers.get('x-lark-request-timestamp') || '';
+    const nonce = request.headers.get('x-lark-request-nonce') || '';
+    const signature = request.headers.get('x-lark-signature');
+    const verified = /^\d{10}$/.test(stamp) && Math.abs(now() - Number(stamp) * 1000) <= 300000 &&
+      nonce && nonce.length <= 128 && sameSecret(signature, createHash('sha256')
+        .update(stamp + nonce + cfg.encryptKey).update(raw).digest('hex'));
+    if (signature && !verified) throw new RequestError(403, '飞书回调签名有误');
+    let data;
+    try { data = decode(raw, cfg.encryptKey); }
+    catch (error) { throw new RequestError(400, '飞书回调内容有误', { cause: error }); }
+    if (data?.type === 'url_verification' && sameSecret(data.token, cfg.verificationToken) &&
+        typeof data.challenge === 'string' && data.challenge.length <= 1024) {
+      return Response.json({ challenge: data.challenge });
+    }
+    const { header, event, schema } = data || {};
+    const tenant = companyIdentity()?.tenantKey;
+    if (!verified || !tenant || schema !== '2.0' || header?.app_id !== appId() ||
+        header?.tenant_key !== tenant || event?.operator?.tenant_key !== tenant ||
+        !sameSecret(header?.token, cfg.verificationToken)) throw new RequestError(403, '飞书回调身份有误');
+    if (header.event_type !== 'card.action.trigger') throw new RequestError(400, '飞书卡片事件有误');
+    const value = event.action?.value;
+    const messageId = event.context?.open_message_id;
+    if (value?.action !== 'first-response' || typeof value.customerId !== 'string' ||
+        !/^om_[A-Za-z0-9_-]+$/.test(messageId || '')) throw new RequestError(400, '飞书卡片操作有误');
+    const receipt = receiptFor(messageId);
+    if (receipt?.lead !== value.customerId || receipt?.card_app !== header.app_id ||
+        !['assigned', 'first-response-5'].includes(receipt.type)) throw new RequestError(403, '飞书卡片与客户记录不匹配');
+    const { open_id, union_id, user_id } = event.operator;
+    const person = directory?.resolvePerson({ feishuOpenId: open_id, feishuAppId: header.app_id, feishuTenant: tenant }) ||
+      directory?.resolvePerson({ feishuUnionId: union_id, feishuTenant: tenant }) ||
+      directory?.resolvePerson({ feishuUserId: user_id, feishuTenant: tenant });
+    if (person?.status !== 'active' || !person.wecom_user_id || person.id !== receipt.recipient) {
+      throw new RequestError(403, '请使用当前负责人的飞书账号操作');
+    }
+    confirm(value.customerId, person.id);
+    return Response.json({ toast: { type: 'success', content: '已记录首响' } });
+  };
+}

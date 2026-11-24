@@ -170,7 +170,7 @@ export function createSalesFeishuLogin({ accounts, getApp, companyIdentity, rend
       }
       const identity = {
         appId: app.id, openId: profile.data.open_id, tenantKey: profile.data.tenant_key,
-        unionId: profile.data.union_id, name: profile.data.name,
+        unionId: profile.data.union_id, userId: profile.data.user_id, name: profile.data.name,
       };
       const loggedIn = accounts.loginCompanyFeishu(identity, company, secure);
       return finish(token, loggedIn || json({ error: '请在飞书切换到本公司的组织身份，再重新扫码' }, 403), secure);
