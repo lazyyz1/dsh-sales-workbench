@@ -24,6 +24,7 @@ export function makeCollectorPackage({ version, node, nodeLicense, archive, arch
     ['node.exe', node], ['node-LICENSE.txt', nodeLicense], ['archive/WeComArchive.exe', archive],
     ['archive/LICENSE.txt', readFileSync(join(root, 'setup', 'employee-harness', 'archive', 'LICENSE.txt'))],
     ['version.txt', Buffer.from(version)], ['安装采集助手.cmd', launcher('install')], ['卸载采集助手.cmd', launcher('uninstall')],
+    ['安装销售工作台.cmd', launcher('install')],
   ]);
   const app = join(root, 'collector');
   for (const name of readdirSync(app).filter(name => name.endsWith('.mjs') && name !== 'zip.mjs')) {
@@ -57,7 +58,7 @@ function main() {
   const manifest = join(out, 'release.json');
   writeFileSync(file + '.partial', zip);
   renameSync(file + '.partial', file);
-  writeFileSync(manifest + '.partial', JSON.stringify({ version, sha256: hash(zip) }) + '\n', 'utf8');
+  writeFileSync(manifest + '.partial', JSON.stringify({ version, sha256: hash(zip), staffInstaller: 1 }) + '\n', 'utf8');
   renameSync(manifest + '.partial', manifest);
   console.log(basename(file));
 }

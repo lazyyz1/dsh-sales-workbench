@@ -98,6 +98,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
         },
       });
       await listen(gateway, access.port, access.host);
+      await core.staffInstaller.start();
     }
     core.start();
   } catch (error) {

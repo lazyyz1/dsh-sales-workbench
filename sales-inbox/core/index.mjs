@@ -41,6 +41,7 @@ import { createAiShadow } from '../ai-shadow.mjs';
 import { createSetup } from './setup.mjs';
 import { createSalesFeishuLogin } from '../sales-feishu-login.mjs';
 import { staffQrData } from './staff-qr.mjs';
+import { createStaffInstaller } from '../setup/staff-installer.mjs';
 import { createR4Routes } from './r4-routes.mjs';
 
 const HERE = fileURLToPath(new URL('../', import.meta.url));
@@ -139,7 +140,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   const devices = createCollectorDevices({ storage, directory: accounts.directory, tenant: () => companyIdentity()?.tenantKey,
     corpId: () => readSyncConfig().corpId, publicOrigin: () => gatewayConfig()?.origin?.origin,
+    publicTls: () => staffInstaller.tls(),
     releaseDir: join(folder, 'collector-release'), now });
+  const staffInstaller = createStaffInstaller({ gatewayConfig, release: devices.release, readRelease: devices.readRelease, logger });
   const firstResponse = createFirstResponse({ readConfig: readSyncConfig, readLocalEvidence: localWeCom.firstResponseEvidence,
     readArchiveEvidence: chatWorkspace.firstResponseEvidence, collectionEmployees: () => collectionEmployees(true),
     getLead, updateLead, transaction: storage.transaction, now, legacyLinks: storage.doc('first-response-links'),
@@ -168,11 +171,11 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       teamAppId: () => getApp()?.id || null,
       async configureTeamApp() { throw new RequestError(409, '请通过设置向导保存飞书应用凭据'); },
     };
-  const setup = createSetup({ config: settings, storage, sandbox, fetchImpl, gatewayConfig, publicOrigin: config.publicOrigin,
+  const setup = createSetup({ config: settings, storage, sandbox, fetchImpl, gatewayConfig, staffInstaller, publicOrigin: config.publicOrigin,
     readSyncState: readWeComSyncState, accounts, wecomLoginConfig, onWorkerChange: () => {
       if (active) void daemon.restart().catch(error => logger.warn('[sales-inbox] 同步器重启失败', error.code || error.name));
-    }, model: () => profileModel(env), now, timeout: config.setupTimeoutMs });
-  const r4 = createR4Routes({ setup, sandbox, ai, devices, accounts, companyIdentity, wecomLogin, storage, now, logger });
+    }, loginReady: async () => Boolean(await feishuLogin.teamAppId()), model: () => profileModel(env), now, timeout: config.setupTimeoutMs });
+  const r4 = createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, companyIdentity, wecomLogin, storage, now, logger });
   function ownedLeadsFor(id) {
     return load(id === 'manager' ? undefined : id).filter(isMasterCustomer);
   }
@@ -303,7 +306,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   function stop() {
     active = false;
-    return Promise.all([scheduler.stop(), daemon.stop(), collectorRoutes.stop()]);
+    return Promise.all([scheduler.stop(), daemon.stop(), collectorRoutes.stop(), staffInstaller.stop()]);
   }
   function health() {
     return {
@@ -314,5 +317,5 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       model: { configured: hasModel() },
     };
   }
-  return { routes, start, stop, health, isWorker: wecomWorker, gatewayConfig, wecomLoginConfig, signedCallback };
+  return { routes, start, stop, health, isWorker: wecomWorker, gatewayConfig, wecomLoginConfig, signedCallback, staffInstaller };
 }

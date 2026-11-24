@@ -1,7 +1,8 @@
 import { isIP } from 'node:net';
+import { createHash } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createFeishuApi } from '../feishu-api.mjs';
-import { createWeComContactApi } from '../wecom-contact-api.mjs';
+import { createWeComContactApi, trustedIpFix, trustedIpMessage } from '../wecom-contact-api.mjs';
 import { firstResponseTiming } from '../first-response.mjs';
 import { validCollectionHours } from '../collector/collection-hours.mjs';
 import { validChatId } from '../feishu-notify.mjs';
@@ -16,7 +17,7 @@ const definitions = {
   tables: ['飞书表格', [['customers', '客户主表'], ['daily', '人员日报表'], ['first-response', '首响字段']]],
   notify: ['飞书群与提醒', [['bot', '机器人在播报群'], ['send', '发消息权限']]],
   model: ['AI 模型', [['call', '模型测试调用']]],
-  staff: ['员工开通', [['login', '员工登录地址']]],
+  staff: ['员工开通', [['installer', '安装引导页正在监听'], ['package', '安装包与证书可用']]],
 };
 const summaries = { ok: '已通过检测', warn: '有事项需要核对', error: '有项目未通过检测', todo: '还没有检测' };
 const aggregate = checks => ['error', 'warn', 'todo', 'ok'].find(status => checks.some(check => check.status === status)) || 'todo';
@@ -32,10 +33,33 @@ const tokenText = value => /^[\w-]{1,128}$/.test(value || '');
 const text = value => typeof value === 'string' ? value.trim() : '';
 const supportedActions = ['save', 'check', 'provision-tables', 'list-groups', 'select-group', 'create-group'];
 
-export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig, publicOrigin, readSyncState,
-  accounts, wecomLoginConfig, onWorkerChange, model, now, timeout = 19500 }) {
+export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig, staffInstaller, publicOrigin, readSyncState,
+  accounts, wecomLoginConfig, onWorkerChange, loginReady, model, now, timeout = 19500 }) {
   const active = new Set();
   const history = storage.doc('setup-checks');
+  const required = ['feishu', 'wecom', 'tables'];
+  function checkScope(id) {
+    const { appId, appSecret, base, masterTable, wecomTable, dailyTable } = config.get('feishu') || {};
+    const { corpId, secret } = config.get('worker') || {};
+    const { agentId, agentSecret } = config.get('login') || {};
+    const identity = id === 'feishu' ? [appId, appSecret, config.get('company')?.tenantKey, config.get('oauth'), config.get('loginFeishu')] :
+      id === 'wecom' ? [corpId, secret, agentId, agentSecret] : [appId, appSecret, base, masterTable, wecomTable, dailyTable, config.get('dossier')];
+    return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
+  }
+  function savedFor(id) {
+    const saved = history.get(id);
+    return !required.includes(id) || saved?.scope === checkScope(id) ? saved : undefined;
+  }
+  const installerChecks = installer => ({
+    installer: installer.listening ? check('ok', '员工安装引导页正在办公内网监听') :
+      check('error', '员工安装引导页未监听', '请检查团队网关和安装端口配置后重启工作台。'),
+    package: installer.packageReady ? check('ok', '安装文件和办公室证书已就绪') :
+      check('error', '安装文件或办公室证书尚未就绪', '请发布新版采集助手，检查团队 HTTPS 与办公室根证书。'),
+  });
+  const trustedIp = () => {
+    const state = readSyncState().trustedIp;
+    return state?.corpId === config.get('worker')?.corpId ? state : undefined;
+  };
   const originFor = request => {
     const configured = URL.parse(publicOrigin || config.get('feishu')?.publicOrigin || '') || gatewayConfig()?.origin;
     if (configured) return configured;
@@ -51,13 +75,13 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     const notify = worker.notify || {};
     const stage = firstResponseTiming(notify);
     const origin = originFor(request);
-    const staffLink = origin ? new URL('/sales/team', origin).href : '';
+    const installer = id === 'staff' ? staffInstaller.status() : null;
     const callback = origin ? new URL(feishuCallbackPath, origin).href : '';
     const wecomCallback = wecomLoginConfig().redirectUrl || (origin?.protocol === 'https:' ? new URL('/sales/wecom-return', origin).href : '');
     const copy = [];
     const actions = [];
     let fields = [];
-    const saved = storage.readOnly && !storage.sqlite ? undefined : history.get(id);
+    const saved = storage.readOnly && !storage.sqlite ? undefined : savedFor(id);
     if (id === 'feishu') {
       fields = [
         label('appId', 'App ID', 'text', feishu.appId, '企业自建应用的 App ID。'),
@@ -73,7 +97,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
         label('agentId', '自建应用 AgentId', 'text', login.agentId, '用于员工企业微信扫码绑定。', false),
         label('agentSecret', '自建应用 Secret', 'secret', login.agentSecret, '留空会保留现有密钥。', false),
       ];
-      copy.push({ label: '当前出口 IP', value: worker.egressIp || '' }, { label: '企微回调地址', value: wecomCallback });
+      copy.push({ label: '当前出口 IP', value: trustedIp()?.ip || worker.egressIp || '' }, { label: '企微回调地址', value: wecomCallback });
     } else if (id === 'tables') {
       actions.push({ id: 'provision-tables', label: '自动创建表格' });
     } else if (id === 'notify') {
@@ -92,13 +116,17 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
         label('model', '模型名', 'text', model(), '输入 DeepSeek 模型名称。'),
       ];
     } else {
-      copy.push({ label: '员工登录链接', value: staffLink });
+      copy.push({ label: '员工安装链接', value: installer.url });
+      if (installer.thumbprint) copy.push({ label: '办公室根证书指纹', value: installer.thumbprint });
+      if (installer.installerSha256) copy.push({ label: '安装文件 SHA-256', value: installer.installerSha256 });
     }
+    const live = installer ? installerChecks(installer) : id === 'wecom' && trustedIp()?.status === 'blocked'
+      ? { ip: check('error', trustedIpMessage(trustedIp().ip), trustedIpFix) } : {};
     const checks = specs.map(([key, title]) => ({ id: key, label: title,
-      ...(saved?.checks?.[key] || check('todo', '请运行检测')) }));
+      ...(live[key] || saved?.checks?.[key] || check('todo', '请运行检测')) }));
     const status = aggregate(checks);
     return { id, title, status, summary: summaries[status], fields, copy, checks, actions,
-      ...(id === 'staff' && { qr: staffLink ? staffQr(staffLink) : '' }) };
+      ...(installer && { qr: installer.url ? staffQr(installer.url) : '' }) };
   }
 
   function save(id, body, request) {
@@ -188,7 +216,8 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
           resolve(null);
         }, timeout);
       })]);
-      history.set(id, { ...old, checks, ...(result?.groups && { groups: result.groups }) });
+      history.set(id, { ...old, checks, ...(required.includes(id) && { scope: checkScope(id) }),
+        ...(result?.groups && { groups: result.groups }) });
       return result?.groups && result.list ? { groups: result.groups } : step(id, request);
     } catch (error) {
       if (['DUPLICATE_GROUP', 'INVALID_GROUP'].includes(error.code)) throw error;
@@ -197,7 +226,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       if (error instanceof SandboxBlocked) message = '测试实例拦截了这项检测，请查看拦截记录';
       if (['MODEL_LIMIT', 'MODEL_PAUSED'].includes(error.code)) message = error.message;
       for (const [key] of definitions[id][1]) checks[key] ??= check('error', message);
-      history.set(id, { ...old, checks });
+      history.set(id, { ...old, checks, ...(required.includes(id) && { scope: checkScope(id) }) });
       if (action === 'list-groups') {
         throw requestError(error instanceof SandboxBlocked ? 409 : 502, error instanceof SandboxBlocked ? 'SANDBOX_BLOCKED' : 'GROUP_LIST_FAILED', message);
       }
@@ -256,9 +285,12 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
         if (!company?.tenantKey) config.setMany({ company: { ...company, tenantKey: tenant } });
         update('tenant', 'ok', '应用属于公司飞书租户');
       }
-      update('callback', origin?.protocol === 'https:' ? 'warn' : 'error', origin?.protocol === 'https:'
-        ? '已生成 HTTPS 回调地址，需要在飞书后台登记后以一次登录验证'
-        : '请配置员工可访问的 HTTPS 地址', '飞书开放平台 → 应用 → 安全设置 → 重定向 URL。');
+      const oauth = config.get('oauth');
+      const usingScan = !oauth && await loginReady();
+      update('callback', usingScan ? 'ok' : origin?.protocol === 'https:' && oauth ? 'warn' : 'error',
+        usingScan ? '已启用公司飞书扫码登录，可直接在办公室使用' : oauth && origin?.protocol === 'https:'
+          ? '请在飞书后台登记 HTTPS 回调后验证一次登录'
+          : '请配置公司飞书扫码登录应用', oauth ? '飞书开放平台 → 应用 → 安全设置 → 重定向 URL。' : undefined);
     } else if (id === 'wecom') {
       if (!worker.corpId || !worker.secret) throw new Error('请先保存企微应用凭据');
       const client = createWeComContactApi(worker, clientOptions(signal));
@@ -287,9 +319,9 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
         for (const warning of Object.values(state.memberWarnings || {})) {
           if (Number(warning.code) === 84061 && warning.userId) missing.add(known.get(warning.userId) || state.memberNames?.[warning.userId] || warning.userId);
         }
-        update('members', missing.size ? 'warn' : known.size ? 'ok' : 'warn', missing.size
+        update('members', missing.size ? 'warn' : authorized.size ? 'ok' : 'warn', missing.size
           ? '缺少客户联系权限（含 84061）：' + [...missing].join('、')
-          : known.size ? '已知成员均在客户联系授权范围内' : '同步器还未发现成员，暂无法逐人核对', missing.size ? memberFix : undefined);
+          : authorized.size ? '已读取客户联系授权成员' : '企微还未返回客户联系授权成员', missing.size || !authorized.size ? memberFix : undefined);
         const login = config.get('login');
         if (login?.agentSecret) {
           await createWeComContactApi({ ...worker, secret: login.agentSecret }, clientOptions(signal)).accessToken();
@@ -297,9 +329,8 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
         }
       } catch (error) {
         if (error.code === 60020) {
-          const found = error.message.match(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g)?.find(value => isIP(value));
-          ip = found || ip;
-          update('ip', 'error', '当前出口 IP 未加入可信 IP', '企微管理后台 → 应用管理 → 对应应用 → 企业可信 IP。');
+          ip = error.egressIp || ip;
+          update('ip', 'error', trustedIpMessage(ip), trustedIpFix);
         } else if (error.code === 84061) {
           update('members', 'error', '应用缺少客户联系权限（84061）', memberFix);
         } else if (!(error instanceof SandboxBlocked)) {
@@ -357,17 +388,20 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       if (!response.ok || !data.choices?.[0]?.message?.content) throw new Error('模型未返回可用结果');
       update('call', 'ok', '模型已返回测试结果');
     } else {
-      const ready = Boolean(origin && config.get('company')?.tenantKey && config.get('feishu')?.appId);
-      update('login', ready ? origin.protocol === 'https:' ? 'ok' : 'warn' : 'error',
-        ready ? origin.protocol === 'https:' ? '员工登录链接和二维码已生成' : '此链接仅可在本机打开' : '请先配置公司飞书和员工访问地址');
+      for (const [key, value] of Object.entries(installerChecks(staffInstaller.status()))) {
+        update(key, value.status, value.message, value.fix);
+      }
     }
   }
 
-  const overall = () => Object.keys(definitions).map(id => history.get(id)).every(value => value?.checks &&
-    Object.values(value.checks).every(row => row.status === 'ok' || row.status === 'warn') &&
-    Object.keys(value.checks).length > 0);
+  const complete = () => !storage.readOnly && trustedIp()?.status !== 'blocked' &&
+    required.every(id => {
+      const saved = savedFor(id);
+      return definitions[id][1].every(([key]) => saved?.checks?.[key]?.status === 'ok');
+    }) &&
+    staffInstaller.status().packageReady;
   return {
-    complete: () => !storage.readOnly && overall(),
+    complete,
     view(request) {
       const steps = Object.keys(definitions).map(id => step(id, request));
       return { overall: aggregate(steps), sandbox: sandbox.settings().enabled, steps };

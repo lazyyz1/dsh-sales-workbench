@@ -93,6 +93,9 @@ export function apply(ctx) {
       return;
     }
     listener.on('error', error => console.error('[sales-inbox] 团队访问入口启动失败：' + error.code));
+    listener.once('listening', () => void core.staffInstaller.start().catch(error => {
+      console.error('[sales-inbox] 员工安装引导启动失败：' + (error.code || error.name));
+    }));
     listener.listen(access.port, access.host);
     return () => { listener.close(); listener.closeAllConnections(); };
   });

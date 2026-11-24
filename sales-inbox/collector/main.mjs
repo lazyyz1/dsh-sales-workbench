@@ -43,6 +43,12 @@ function openBrowser(url) {
   browser.once('error', error => console.warn('无法打开浏览器', error.code || error.name));
 }
 
+const openRequest = join(root, 'open-workbench');
+if (existsSync(openRequest)) {
+  rmSync(openRequest, { force: true });
+  if (device.token) openBrowser(device.origin + '/sales/team');
+}
+
 const assistant = createCollectorAssistant({
   root, version, archiveHome, device, storage, openBrowser, officeCheck: settings.officeCheck === true,
   checkClient: async () => {

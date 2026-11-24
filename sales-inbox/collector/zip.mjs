@@ -56,13 +56,27 @@ export function createZip(files) {
 }
 
 export function addCollectorConfig(zip, config) {
+  return appendZipEntries(zip, new Map([['collector.json', Buffer.from(JSON.stringify(config))]]));
+}
+
+export function appendZipEntries(zip, files) {
   const end = zip.subarray(-22);
   const offset = end.readUInt32LE(16);
   const size = end.readUInt32LE(12);
   if (end.readUInt32LE(0) !== 0x06054b50 || offset + size !== zip.length - end.length) {
     throw new Error('采集助手安装包格式有误');
   }
-  const file = entry('collector.json', Buffer.from(JSON.stringify(config)), offset);
-  return Buffer.concat([zip.subarray(0, offset), file.local, zip.subarray(offset, offset + size), file.central,
-    endRecord(end.readUInt16LE(10) + 1, size + file.central.length, offset + file.local.length)]);
+  const local = [];
+  const central = [];
+  let nextOffset = offset;
+  let nextSize = size;
+  for (const [name, data] of files) {
+    const file = entry(name, data, nextOffset);
+    local.push(file.local);
+    central.push(file.central);
+    nextOffset += file.local.length;
+    nextSize += file.central.length;
+  }
+  return Buffer.concat([zip.subarray(0, offset), ...local, zip.subarray(offset, offset + size), ...central,
+    endRecord(end.readUInt16LE(10) + files.size, nextSize, nextOffset)]);
 }

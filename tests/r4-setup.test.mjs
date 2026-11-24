@@ -6,7 +6,6 @@ import test from 'node:test';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createWorkbenchConfig, masterKeyFile } from '../sales-inbox/workbench-config.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
-import { staffQr } from '../sales-inbox/core/staff-qr.mjs';
 
 const tenantKey = 'fixture_tenant';
 const corpId = 'wwFixture';
@@ -87,8 +86,8 @@ function shape(step, id) {
   for (const check of step.checks) keys(check, 'id label status message' + (check.fix ? ' fix' : ''));
   for (const action of step.actions) keys(action, 'id label');
   if (id === 'staff') {
-    assert.match(step.qr, /^<svg /);
-    assert.equal(step.qr, staffQr(origin + '/sales/team'));
+    assert.equal(step.qr, '');
+    assert.deepEqual(step.copy, [{ label: '员工安装链接', value: '' }]);
   }
   return step;
 }
@@ -132,13 +131,13 @@ test('R4 registers authenticated session, setup, sandbox-log, shadow and onboard
   const onboarding = await jsonOf(app.team('onboarding', unbound));
   keys(onboarding, 'steps');
   assert.deepEqual(onboarding.steps.map(({ id, status }) => [id, status]),
-    [['feishu', 'done'], ['wecom', 'todo'], ['collector', 'todo'], ['ready', 'todo']]);
-  assert.equal(onboarding.steps[2].download, '/sales/team-api/collector?download=1');
-  assert.equal((await jsonOf(app.hv('onboarding'))).steps[1].status, 'done');
+    [['feishu', 'done'], ['wecom', 'todo'], ['installer', 'todo'], ['collector', 'todo'], ['ready', 'todo']]);
+  assert.equal(onboarding.steps[3].download, '');
+  assert.equal((await jsonOf(app.hv('onboarding'))).steps[1].status, 'verified');
   const devices = workbenchFor(app.folder).doc('collector-devices');
   devices.set('first', { tenant: tenantKey, personId: sales.id, userId: sales.wecomId, corpId,
     state: 'ok', lastSuccessAt: app.now(), lastReportAt: app.now(), signingKey: 'fixture' });
-  assert.deepEqual((await jsonOf(app.team('onboarding', sales))).steps.map(row => row.status), ['done', 'done', 'done', 'done']);
+  assert.deepEqual((await jsonOf(app.team('onboarding', sales))).steps.map(row => row.status), ['done', 'verified', 'done', 'done', 'done']);
   app.advance(600001);
   assert.equal((await jsonOf(app.team('onboarding', sales))).steps.at(-1).status, 'todo');
 });
@@ -233,7 +232,7 @@ test('checks success and failure for all wizard steps, provisions tables and cor
   const post = async (action, step, values) => jsonOf(app.team('setup', admin, { action, step, values }));
   const checked = id => post('check', id).then(step => shape(step, id));
   await post('save', 'feishu', { appId, appSecret: secret });
-  assert.deepEqual((await checked('feishu')).checks.map(check => check.status), ['ok', 'ok', 'warn']);
+  assert.deepEqual((await checked('feishu')).checks.map(check => check.status), ['ok', 'ok', 'ok']);
   failToken = true;
   assert.equal((await checked('feishu')).checks[0].status, 'error');
   failToken = false;
@@ -273,7 +272,9 @@ test('checks success and failure for all wizard steps, provisions tables and cor
   assert.equal((await checked('model')).status, 'ok');
   failModel = true;
   assert.equal((await checked('model')).status, 'error');
-  assert.equal((await checked('staff')).status, 'ok');
+  const staff = await checked('staff');
+  assert.equal(staff.status, 'error');
+  assert.deepEqual(staff.checks.map(({ id, status }) => [id, status]), [['installer', 'error'], ['package', 'error']]);
   await post('save', 'feishu', { appId: '' });
   assert.equal((await checked('staff')).status, 'error');
   assert.equal((await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', values: { unknown: true } }), 400)).code, 'INVALID_VALUES');

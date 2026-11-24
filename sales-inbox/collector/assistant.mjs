@@ -8,6 +8,7 @@ import { collectorStatuses } from './protocol.mjs';
 import { createCollectionSchedule } from './schedule.mjs';
 import { stageUpdate } from './update.mjs';
 import { httpsOrigin, writeJson } from './device-storage.mjs';
+import { pinnedFetch } from './pinned-https.mjs';
 
 const updatePeriod = 60 * 60000;
 const pairingPoll = 3000;
@@ -23,18 +24,24 @@ export async function loadDevice(root, storage) {
   if (!existsSync(file)) return storage.read();
   const config = JSON.parse(readFileSync(file, 'utf8'));
   const origin = httpsOrigin(config.origin);
-  if (typeof config.pairingCode !== 'string' || config.pairingCode.length !== 80) throw new Error('请重新下载采集助手');
+  if (config.pairingCode !== undefined ? typeof config.pairingCode !== 'string' || config.pairingCode.length !== 80 : !config.tls) {
+    throw new Error('请重新下载采集助手');
+  }
+  if (config.tls) pinnedFetch(origin, config.tls);
   const existing = await storage.read().catch(() => null);
-  const device = existing?.pairingCode === config.pairingCode && existing?.origin === origin ? existing :
-    { origin, pairingCode: config.pairingCode, installation: randomUUID(), nonce: randomBytes(32).toString('base64url') };
+  const reuse = existing && !existing.revoked && existing.origin === origin && existing.tls?.fingerprint === config.tls?.fingerprint &&
+    existing.pairingCode === config.pairingCode;
+  const device = reuse ? existing : { origin, pairingCode: config.pairingCode, tls: config.tls,
+    installation: randomUUID(), nonce: randomBytes(32).toString('base64url') };
   await storage.write(device);
   rmSync(file, { force: true });
   return device;
 }
 
 export function createCollectorAssistant({ root, archiveHome, device, storage, version, checkClient, checkCollector,
-  discoverAccounts, collect, openBrowser, officeCheck = false, fetchImpl = fetch, now = Date.now, log = console.warn }) {
+  discoverAccounts, collect, openBrowser, officeCheck = false, fetchImpl, now = Date.now, log = console.warn }) {
   const origin = httpsOrigin(device.origin);
+  fetchImpl ??= device.tls ? pinnedFetch(origin, device.tls) : fetch;
   const endpoint = origin + '/sales/team-api/collector-device';
   let stopped = false;
   let pairing = false;
@@ -104,10 +111,15 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
       } else publish('pairing');
     } catch (error) {
       if (error.status === 410) {
-        device.revoked = true;
+        if (device.pairingCode) device.revoked = true;
+        else {
+          delete device.pairingId;
+          browserOpened = false;
+        }
         await storage.write(device);
       }
-      unavailable(error);
+      if (error.status === 410 && !device.revoked) publish('pairing');
+      else unavailable(error);
     } finally { pairing = false; }
   }
 

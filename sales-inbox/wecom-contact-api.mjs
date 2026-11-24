@@ -1,3 +1,5 @@
+import { isIP } from 'node:net';
+
 const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
 const API = 'https://qyapi.weixin.qq.com/cgi-bin';
 const tokenErrors = new Set([42001, 40014]);
@@ -6,6 +8,13 @@ const hints = {
   60020: '本机出口 IP 未加入该自建应用的「可信 IP」白名单',
   48002: '应用没有「客户联系」权限，需主管理员在客户与上下游里授权', 301002: '没有该接口权限',
 };
+export const trustedIpFix = '企微管理后台 → 应用管理 → 自建应用 → 企业可信 IP';
+export const trustedIpMessage = ip => ip ? '当前出口 IP ' + ip + ' 不在可信 IP 里' : '当前出口 IP 不在可信 IP 里';
+
+export function wecomRejectedIp(message) {
+  const candidate = /\bfrom\s+ip\s*[:：]?\s*\[?([0-9a-f:.]+)\]?/i.exec(message || '')?.[1]?.replace(/\.$/, '');
+  return isIP(candidate || '') ? candidate.toLowerCase() : undefined;
+}
 export const matchingClues = (contact, follow) => ({
   name: contact.name, corpName: contact.corpName, remark: follow.remark, description: follow.description,
   remark_corp_name: follow.remark_corp_name, remark_mobiles: follow.remark_mobiles, createtime: Number(follow.createtime) || null,
@@ -17,7 +26,8 @@ export function contactImport(corpId, externalId, contact, first, ownerName, bac
     addWay: Number(first.add_way) || 0, backfill, matchingClues: matchingClues(contact, first) };
 }
 
-export function createWeComContactApi({ corpId, secret, callGapMs = 120 }, { fetchImpl = fetch, sleep = wait, now = Date.now } = {}) {
+export function createWeComContactApi({ corpId, secret, callGapMs = 120 }, { fetchImpl = fetch, sleep = wait, now = Date.now,
+  onTrustedIpError } = {}) {
   const gap = Math.max(0, Number(callGapMs));
   let token;
   let called = false;
@@ -32,7 +42,9 @@ export function createWeComContactApi({ corpId, secret, callGapMs = 120 }, { fet
     if (data.errcode !== 0) {
       const hint = hints[data.errcode];
       const detail = `企微接口失败（${path}）：errcode=${data.errcode} ${data.errmsg || ''}`;
-      throw Object.assign(new Error(hint ? `${detail} → ${hint}` : detail), { code: data.errcode });
+      const egressIp = data.errcode === 60020 ? wecomRejectedIp(data.errmsg) : undefined;
+      if (data.errcode === 60020) onTrustedIpError?.(egressIp);
+      throw Object.assign(new Error(hint ? `${detail} → ${hint}` : detail), { code: data.errcode, ...(egressIp && { egressIp }) });
     }
     return data;
   }
