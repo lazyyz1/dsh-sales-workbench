@@ -80,7 +80,7 @@ async function enterWorkbench(openConnectionGuide = false) {
     try {
       const status = await fetch('/sales/desktop/wecom-onboarding', { signal: AbortSignal.timeout(8000) });
       if (status.ok) linked = Boolean((await status.json()).active);
-    } catch { /* the connection card handles retries */ }
+    } catch { linked = false; }
     await openWorkbench({ ...data, desktopOnboarding, openConnectionGuide: !linked });
     return;
   }

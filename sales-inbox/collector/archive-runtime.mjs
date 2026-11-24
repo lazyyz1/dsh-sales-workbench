@@ -14,7 +14,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
   function escapeForSingleQuoted(text) {
     return String(text).replace(/'/g, "''");
   }
-  
+
   // access token 由 DPAPI 保护，只有当前 Windows 用户能解
   async function readAccessToken(archiveHome) {
     const file = join(archiveHome, 'serverData', 'access-token.dpapi');
@@ -36,7 +36,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
     if (!token) throw new Error('解不开 access token');
     return token;
   }
-  
+
   async function callApi(path, token, options = {}) {
     const init = { ...options, headers: { Authorization: `Bearer ${token}`, ...(options.headers || {}) } };
     if (init.body && typeof init.body === 'object') {
@@ -50,7 +50,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
     }
     return response.json();
   }
-  
+
   async function isServerUp() {
     try {
       const response = await fetch(`${ARCHIVE_BASE}/api/v1/health`, { signal: AbortSignal.timeout(2000) });
@@ -59,7 +59,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
       return false;
     }
   }
-  
+
   // 员工插件使用单独的回环地址和数据目录，避免连到电脑上原来运行的采集器。
   // windowsHide 只压得住控制台，Tauri 的窗口得再调一次 ShowWindow(SW_HIDE) 收掉
   async function launchArchive(archiveHome) {
@@ -81,7 +81,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
     child.unref();
     hideArchiveWindow(child.pid);
   }
-  
+
   function hideArchiveWindow(pid) {
     // 内联 -Command 里的 Add-Type 会被引号转义打坏，改成跑独立脚本文件
     const scriptPath = hideScript;
@@ -93,10 +93,10 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
         // 注意：这里不能加 detached，detached 的子进程里 Add-Type + ShowWindow 会静默失效
         { stdio: 'ignore', windowsHide: true },
       );
-      helper.once('error', error => console.warn('??????????', error.code || error.name));
-    } catch { /* 隐藏失败不影响采集 */ }
+      helper.once('error', error => console.warn('无法隐藏采集组件窗口', error.code || error.name));
+    } catch (error) { console.warn('无法隐藏采集组件窗口', error.code || error.name); }
   }
-  
+
   async function ensureServer(archiveHome) {
     if (await isServerUp()) return { started: false };
     await launchArchive(archiveHome);
@@ -106,7 +106,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
     }
     throw new Error('WeComArchive 启动后 30 秒仍未监听 ' + archiveAddress);
   }
-  
+
   async function runCollection(token, timeoutMs, sourceRoot, { call = callApi, signal = AbortSignal.timeout(timeoutMs) } = {}) {
     const query = new URLSearchParams({ data_redaction: 'true', include_media: 'false' });
     if (sourceRoot) query.set('source_root', sourceRoot);
@@ -122,12 +122,12 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
       throw Object.assign(new Error('本次等待已超时，本机采集器可能还在后台处理。'), { code: 'COLLECTION_TIMEOUT', status: 504 });
     }
   }
-  
+
   async function readCollectionProgress(archiveHome) {
     const token = await readAccessToken(archiveHome);
     return callApi('/api/v1/collections/local/progress', token, { signal: AbortSignal.timeout(3500) });
   }
-  
+
   async function collectorAvailability(archiveHome) {
     if (!await isServerUp()) return 'offline';
     try {
@@ -137,7 +137,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
       return 'unavailable';
     }
   }
-  
+
   async function collectNow({ archiveHome, timeoutMs = 180000, sourceRoot } = {}) {
     const serverStarted = await ensureServer(archiveHome);
     const token = await readAccessToken(archiveHome);
@@ -146,8 +146,10 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
     const stage = await runCollection(token, timeoutMs, sourceRoot);
     return { stage, serverStarted };
   }
-  
-  /** 归档器自身的运行状态：版本、监听、会话/消息总数，供页面顶部状态条用。 */
 
-  return { callApi, readAccessToken, ensureServer, runCollection, readCollectionProgress, collectorAvailability, collectNow, stop() { if (owned && owned.exitCode === null) owned.kill(); } };
+  function stop() {
+    if (owned && owned.exitCode === null) owned.kill();
+  }
+
+  return { callApi, readAccessToken, ensureServer, runCollection, readCollectionProgress, collectorAvailability, collectNow, stop };
 }

@@ -29,4 +29,3 @@ export function messageBatches(prefix, messages, batchKey) {
 export function readOnboardingState(file) {
   return existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : null;
 }
-
