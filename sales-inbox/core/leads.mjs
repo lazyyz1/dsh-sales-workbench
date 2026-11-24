@@ -9,7 +9,7 @@ import { RequestError } from './request-error.mjs';
 
 export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig,
   chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
-  callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, logger = console, now = Date.now }) {
+  callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, logger = console, now = Date.now, transcriptionAvailable }) {
   const includeDailyLead = isMasterCustomer;
   let refreshingLeadData = false;
 
@@ -85,7 +85,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     const card = projectCustomer;
     return { lead: card(lead), leads: leads.map(card), agents: [...owners.values()], chatWorkspaceReady: true,
       dailyAgents: peopleFor(leads.filter(includeDailyLead)), gradeSuggestionReady: Boolean(gradeSuggestions),
-      salesAccountsReady: true,
+      salesAccountsReady: true, transcriptionAvailable,
       customerMaster: { configured: masterConfigured },
       masterCustomers: leads.filter(isMasterCustomer).map(item => ({
         id: item.id, name: item.name, owner: item.owner?.name,
@@ -265,59 +265,59 @@ export function createLeadCallback({ load, payload, wecomWorker, importWeCom, ch
   withLeadRefresh, collectLeadChanges, syncWeComLead, analyzeLeads, readMessages, hasModel, customerAnalysis,
   repairEnvironment, connections, archive, logger, now }) {
   return async request => {
-      const worker = wecomWorker(request);
-      if (request.method === 'GET') {
-        return reply(200, worker ? { leads: load().filter(lead => lead.wecom?.externalId && !lead.wecom.local)
-          .map(lead => ({ corpId: lead.wecom.corpId, externalId: lead.wecom.externalId, memberId: lead.wecom.memberId,
-            ownerId: lead.wecomOwnerId ?? lead.owner?.id, removed: Boolean(lead.wecom.removed),
-            matchingClues: Boolean(lead.wecom.name) && Array.isArray(lead.wecom.remark_mobiles) })) }
-          : payload(load().filter(item => !item.wecom)));
-      }
-      if (request.method !== 'POST') throw new RequestError(405, '操作不支持');
-      if (!request.headers.get('content-type')?.startsWith('application/json')) {
-        throw new RequestError(415, '提交格式不支持');
-      }
-      const body = await readBody(request);
-      if (!body || typeof body !== 'object') throw new RequestError(400, '提交内容格式有误');
-      const leads = load();
-      const at = new Date(now()).toISOString();
-      if (body.action === 'wecom-import') return reply(200, await importWeCom(request, body, at));
-      if (body.action === 'wecom-lifecycle') return reply(200, await changeWeComLifecycle(request, body, at));
-      if (worker) throw new RequestError(403, '同步器只可导入企微客户');
-      if (body.action === 'chat-sync') return withLeadRefresh(async () => {
-        // 一键：触发企微本地采集 → 读归档库 → 合并进各客资 profile
-        const result = await collectLeadChanges(leads);
-        // 首联状态有变化的才回写飞书，避免每轮都打接口
-        const pending = load().filter(item => item.wecom && item.owner && item.feishuStage !== item.stage);
-        for (const lead of pending) {
-          try {
-            await syncWeComLead(lead);
-          } catch (error) {
-            logger.error('[sales-inbox] 飞书回写失败', lead.id, error.message);
-          }
-        }
-        return reply(200, { ...payload(load()), chatSync: { ...result, feishuWritten: pending.length } });
-      });
-      if (body.action === 'analyze') return analyzeLeads({
-        body, leads, readMessages, hasModel, customerAnalysis, payload, load, withLeadRefresh,
-      });
-      if (body.action === 'repair') return withLeadRefresh(async () => {
-        // 一键连接：补齐环境 → 采集 → 合并，逐步返回结果
-        const steps = await repairEnvironment();
+    const worker = wecomWorker(request);
+    if (request.method === 'GET') {
+      return reply(200, worker ? { leads: load().filter(lead => lead.wecom?.externalId && !lead.wecom.local)
+        .map(lead => ({ corpId: lead.wecom.corpId, externalId: lead.wecom.externalId, memberId: lead.wecom.memberId,
+          ownerId: lead.wecomOwnerId ?? lead.owner?.id, removed: Boolean(lead.wecom.removed),
+          matchingClues: Boolean(lead.wecom.name) && Array.isArray(lead.wecom.remark_mobiles) })) }
+        : payload(load().filter(item => !item.wecom)));
+    }
+    if (request.method !== 'POST') throw new RequestError(405, '操作不支持');
+    if (!request.headers.get('content-type')?.startsWith('application/json')) {
+      throw new RequestError(415, '提交格式不支持');
+    }
+    const body = await readBody(request);
+    if (!body || typeof body !== 'object') throw new RequestError(400, '提交内容格式有误');
+    const leads = load();
+    const at = new Date(now()).toISOString();
+    if (body.action === 'wecom-import') return reply(200, await importWeCom(request, body, at));
+    if (body.action === 'wecom-lifecycle') return reply(200, await changeWeComLifecycle(request, body, at));
+    if (worker) throw new RequestError(403, '同步器只可导入企微客户');
+    if (body.action === 'chat-sync') return withLeadRefresh(async () => {
+      // 一键：触发企微本地采集 → 读归档库 → 合并进各客资 profile
+      const result = await collectLeadChanges(leads);
+      // 首联状态有变化的才回写飞书，避免每轮都打接口
+      const pending = load().filter(item => item.wecom && item.owner && item.feishuStage !== item.stage);
+      for (const lead of pending) {
         try {
-          const result = await collectLeadChanges(leads);
-          steps.push({
-            key: 'collect',
-            ok: true,
-            text: '采集完成 · ' + result.chatTotal + ' 条消息（归档共 ' + result.messages + ' 条）',
-          });
+          await syncWeComLead(lead);
         } catch (error) {
-          steps.push({ key: 'collect', ok: false, text: error.message });
+          logger.error('[sales-inbox] 飞书回写失败', lead.id, error.message);
         }
-        return reply(200, { ...payload(load()), repair: { steps } });
-      });
-      if (['save-config', 'test-config', 'sync-now'].includes(body.action)) return connections.handleAction(body);
-      if (['archive-collect', 'archive-export'].includes(body.action)) return archive.handleAction(body);
-      throw new RequestError(400, '未知操作');
+      }
+      return reply(200, { ...payload(load()), chatSync: { ...result, feishuWritten: pending.length } });
+    });
+    if (body.action === 'analyze') return analyzeLeads({
+      body, leads, readMessages, hasModel, customerAnalysis, payload, load, withLeadRefresh,
+    });
+    if (body.action === 'repair') return withLeadRefresh(async () => {
+      // 一键连接：补齐环境 → 采集 → 合并，逐步返回结果
+      const steps = await repairEnvironment();
+      try {
+        const result = await collectLeadChanges(leads);
+        steps.push({
+          key: 'collect',
+          ok: true,
+          text: '采集完成 · ' + result.chatTotal + ' 条消息（归档共 ' + result.messages + ' 条）',
+        });
+      } catch (error) {
+        steps.push({ key: 'collect', ok: false, text: error.message });
+      }
+      return reply(200, { ...payload(load()), repair: { steps } });
+    });
+    if (['save-config', 'test-config', 'sync-now'].includes(body.action)) return connections.handleAction(body);
+    if (['archive-collect', 'archive-export'].includes(body.action)) return archive.handleAction(body);
+    throw new RequestError(400, '未知操作');
   };
 }

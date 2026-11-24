@@ -409,6 +409,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
 export async function runWeComSync(argv = process.argv.slice(2), overrides = {}) {
   const flag = name => argv.includes('--' + name);
   const opt = name => argv[argv.indexOf('--' + name) + 1];
+  if (flag('managed') && !process.connected) return;
   const pathFor = (name, fallback) => {
     const value = flag(name) && opt(name);
     if (flag(name) && (!value || value.startsWith('--'))) throw new Error('请填写 --' + name + ' 的文件路径');
@@ -438,7 +439,7 @@ export async function runWeComSync(argv = process.argv.slice(2), overrides = {})
   const stop = () => { stopping = true; wake?.(); };
   process.on('SIGINT', stop);
   process.on('SIGTERM', stop);
-  if (process.connected) process.on('disconnect', stop);
+  if (flag('managed')) process.on('disconnect', stop);
   try {
     let rebuild = flag('rebuild');
     while (!stopping) {

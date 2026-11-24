@@ -1,3 +1,4 @@
+
     function CustomerMaster({ role, customers, initialId, onBack, onCustomer, configured }) {
       const [id, setId] = useState(() => customers.find(item => item.id === initialId)?.id ??
         [...customers].sort((a, b) => (Date.parse(b.chatFacts?.lastAt || b.lastChatAt) || 0) -
@@ -325,4 +326,3 @@
               h('span', { className: 'sales-status', 'data-stage': item.overdue ? '逾期' : '今日到期' }, item.overdue ? '逾期' : '今日到期'))))
             : caption('当前没有到期或逾期待办。')));
     }
-

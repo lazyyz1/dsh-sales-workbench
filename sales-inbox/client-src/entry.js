@@ -14,4 +14,3 @@ const bundle = {
     const archive = 'sales-archive';
     const conn = 'sales-conn';
     let preferredLeadId;
-

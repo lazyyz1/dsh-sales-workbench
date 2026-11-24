@@ -1,3 +1,4 @@
+
     function useAutomaticCollection(enabled) {
       const [automatic, setAutomatic] = useState(false);
       useEffect(() => {
@@ -277,4 +278,3 @@
                 className: 'wecom-setup__primary', onClick: primary[1], disabled: automatic || primary[2],
               })))));
     }
-

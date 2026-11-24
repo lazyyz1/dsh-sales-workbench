@@ -1,3 +1,4 @@
+
     const conversationLabels = { effective: '有具体业务交流', insufficient: '提到业务，交流待证实', none: '未见具体业务交流' };
 
     function BusinessFactNote({ item, onEdit, onRevoke }) {
@@ -222,4 +223,3 @@
                 h('summary', null, '查看聊天依据'), h('p', null, item.excerpt)))))
             : caption('暂无实质跟进记录。')));
     }
-

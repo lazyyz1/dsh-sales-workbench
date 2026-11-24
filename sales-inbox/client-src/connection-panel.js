@@ -1,3 +1,4 @@
+
     function FeishuConnectionDetails({ feishu }) {
       if (!feishu?.mode) return null;
       const detail = feishu.token;
@@ -258,4 +259,3 @@
             button('刷新通知状态', { onClick: () => void readLedger() }))),
         feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status' }));
     }
-

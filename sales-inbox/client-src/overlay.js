@@ -218,4 +218,3 @@
                 onClick: (event) => { event.stopPropagation(); window.location.hash = '#sales-mine'; },
               }, '工作台')))));
     }
-

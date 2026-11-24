@@ -51,7 +51,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   let actualPort;
   const core = createWorkbenchCore({
     dataDir, clock, fetch: fetchImpl, logger,
-    config: { ...options, harnessEntry: false, prepareHost: options.prepareHost === true, workerHome: options.workerHome || dataDir, workerPort: () => actualPort },
+    config: { ...options, harnessEntry: false, transcribe: undefined, prepareHost: options.prepareHost === true, workerHome: options.workerHome || dataDir, workerPort: () => actualPort },
   });
 
   async function dispatch(request, trustedTeam = false) {
@@ -112,7 +112,12 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
 }
 
 export function readServiceConfig(file) {
-  const config = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  let config;
+  try {
+    config = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+  } catch (error) {
+    throw new Error('无法读取独立服务 JSON 配置', { cause: error });
+  }
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('独立服务配置须为 JSON 对象');
   for (const key of ['archiveHome', 'workerHome']) {
     if (config[key]) config[key] = resolve(dirname(file), config[key]);
@@ -132,9 +137,15 @@ async function main() {
   const { values } = parseArgs({ options: { 'data-dir': { type: 'string' }, config: { type: 'string' } } });
   if (!values['data-dir'] || !values.config) throw new Error('用法：node sales-inbox/server.mjs --data-dir <目录> --config <文件>');
   const dataDir = resolve(values['data-dir']);
-  const config = readServiceConfig(resolve(values.config));
   const logger = createServiceLogger(join(dataDir, 'logs'));
-  const service = await startWorkbenchServer({ dataDir, config, logger });
+  let service;
+  try {
+    const config = readServiceConfig(resolve(values.config));
+    service = await startWorkbenchServer({ dataDir, config, logger });
+  } catch (error) {
+    logger.error('独立工作台启动失败', error.code || error.message);
+    throw error;
+  }
   logger.log('独立工作台已启动', service.origin);
   const stop = async () => {
     try {

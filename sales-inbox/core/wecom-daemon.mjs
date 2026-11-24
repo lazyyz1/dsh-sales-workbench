@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
-import { closeSync, openSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { closeSync, openSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
+import { createInterface } from 'node:readline';
 
 export function syncProcessAlive(pid) {
   if (!Number.isSafeInteger(pid) || pid <= 0) return false;
@@ -12,12 +13,14 @@ export function syncProcessAlive(pid) {
   }
 }
 
-export function createWeComDaemon({ home, script, readConfig, logger, port, enabled = true }) {
+export function createWeComDaemon({ home, script, readConfig, logger, port, enabled = true, pipeLogs = false }) {
   const pidFile = join(home, 'wecom-sync.pid');
   const launchFile = pidFile + '.launch';
   let owned;
   let restarting;
   let enabledForRun = true;
+  let lastLine = '';
+  let lastScan = '';
 
   function readPid(file = pidFile) {
     try {
@@ -34,9 +37,14 @@ export function createWeComDaemon({ home, script, readConfig, logger, port, enab
     } catch (error) {
       if (error.code !== 'EEXIST') throw error;
       const pid = readPid(launchFile);
-      if (!pid || syncProcessAlive(pid)) return;
+      if (pid && syncProcessAlive(pid)) return;
+      if (!pid && Date.now() - (statSync(launchFile, { throwIfNoEntry: false })?.mtimeMs ?? 0) < 30000) return;
       rmSync(launchFile, { force: true });
-      return openSync(launchFile, 'wx');
+      try {
+        return openSync(launchFile, 'wx');
+      } catch (retry) {
+        if (retry.code !== 'EEXIST') throw retry;
+      }
     }
   }
 
@@ -56,22 +64,37 @@ export function createWeComDaemon({ home, script, readConfig, logger, port, enab
       writeFileSync(lock, String(process.pid));
       const pid = readPid();
       if (syncProcessAlive(pid)) return { running: true, pid, started: false };
-      const args = [script, '--config', join(home, 'wecom-sync.config.json'), '--state', join(home, 'wecom-sync.state.json')];
+      const args = [script, '--managed', '--config', join(home, 'wecom-sync.config.json'),
+        '--state', join(home, 'wecom-sync.state.json')];
       if (port) args.push('--workbench-port', String(port()));
-      const out = openSync(join(home, 'sync.log'), 'a');
+      const out = pipeLogs ? 'pipe' : openSync(join(home, 'sync.log'), 'a');
       let err;
       try {
-        err = openSync(join(home, 'sync.err.log'), 'a');
+        err = pipeLogs ? 'pipe' : openSync(join(home, 'sync.err.log'), 'a');
         const child = spawn(process.execPath, args, {
           cwd: home, detached: true, stdio: ['ignore', out, err, 'ipc'], windowsHide: true,
         });
+        if (pipeLogs) {
+          for (const [stream, level] of [[child.stdout, 'log'], [child.stderr, 'error']]) {
+            if (!stream) continue;
+            createInterface({ input: stream }).on('line', line => {
+              lastLine = line;
+              if (line.includes('扫描完成')) lastScan = line;
+              logger[level]('[wecom-sync]', line);
+            });
+          }
+        }
         const done = new Promise(resolve => {
-          child.once('error', error => logger.error('[sales-inbox] 企微同步器启动失败', error.code || error.name));
-          child.once('close', () => {
+          const finish = () => {
             if (child.pid && readPid() === child.pid) rmSync(pidFile, { force: true });
             if (owned?.child === child) owned = undefined;
             resolve();
+          };
+          child.once('error', error => {
+            logger.error('[sales-inbox] 企微同步器启动失败', error.code || error.name);
+            if (!child.pid) finish();
           });
+          child.once('exit', finish);
         });
         owned = { child, done };
         if (!child.pid) return { running: false, reason: '企微同步器启动失败' };
@@ -79,8 +102,8 @@ export function createWeComDaemon({ home, script, readConfig, logger, port, enab
         logger.log('[sales-inbox] 已启动企微同步器 pid=' + child.pid);
         return { running: true, pid: child.pid, started: true };
       } finally {
-        closeSync(out);
-        if (err !== undefined) closeSync(err);
+        if (typeof out === 'number') closeSync(out);
+        if (typeof err === 'number') closeSync(err);
       }
     } finally {
       closeSync(lock);
@@ -112,8 +135,11 @@ export function createWeComDaemon({ home, script, readConfig, logger, port, enab
     return { status: configured() ? 'stopped' : 'unconfigured' };
   }
 
-  return { ensure, restart, health,
+  return { ensure, restart, health, logStatus: () => ({ lastLine, lastScan }),
     start() { enabledForRun = true; return ensure(); },
-    async stop() { enabledForRun = false; await restarting; await stopOwned(); },
+    async stop() {
+      enabledForRun = false;
+      try { await restarting; } finally { await stopOwned(); }
+    },
   };
 }

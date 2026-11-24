@@ -1,3 +1,4 @@
+
     function TeamSalesPanel() {
       const route = () => {
         const hash = window.location.hash;
@@ -64,8 +65,7 @@
           }, archiveIcon);
           // 「连接状态」不再占侧栏：设置页「企微 / WeCom」已有完整状态块 + 一键连接。
           // 想看链路细节去那里，销售侧栏只保留客户和企微归档入口。
-          const removeConn = () => {};
-          return () => { removeConn(); removeArchive(); removeMine(); };
+          return () => { removeArchive(); removeMine(); };
         });
         // 设置页：DSH 设置里的「企微 / WeCom」分组
         ctx.slots.inject('settings.section', () => ctx.slots.register(
@@ -89,5 +89,3 @@ const registerTeamView = window[Symbol.for('dsh-sales-inbox.team-view')];
 if (typeof registerTeamView === 'function') registerTeamView(bundle.factory);
 else window.__ModuleLoader__.load(bundle);
 })();
-
-

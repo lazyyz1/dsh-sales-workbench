@@ -1,3 +1,4 @@
+
     const timeFormat = new Intl.DateTimeFormat('zh-CN', {
       timeZone: 'Asia/Singapore', month: 'numeric', day: 'numeric',
       hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
@@ -112,4 +113,3 @@
     }
 
     const reportHashes = ['#sales-daily', '#sales-feishu-master'];
-

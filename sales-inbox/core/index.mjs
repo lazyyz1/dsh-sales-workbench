@@ -48,7 +48,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const { ensureEnvironment, repairEnvironment, readSyncConfig, writeSyncConfig, configView } =
     createWeComEnvironment({ home: workerHome, logger, archiveHome, port: config.workerPort, ensureSyncDaemon: () => daemon.ensure() });
   const daemon = createWeComDaemon({ home: workerHome, script: join(HERE, 'wecom-sync.mjs'),
-    readConfig: readSyncConfig, logger, enabled: config.syncDaemon !== false, port: config.workerPort });
+    readConfig: readSyncConfig, logger, enabled: config.syncDaemon !== false, port: config.workerPort,
+    pipeLogs: config.harnessEntry === false });
   const ensureSyncDaemon = daemon.ensure;
   const restartSyncDaemon = daemon.restart;
   const readWeComSyncState = () => readSyncState(workerHome);
@@ -72,7 +73,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     leadBusy: id => leadServices.busy(id),
   });
   const readMessages = lead => chatWorkspace.readMessages(lead);
-  const apiKey = () => readApiKey(env, config.harnessEntry !== false);
+  const apiKey = () => readApiKey(env, config.harnessEntry === true);
   const hasModel = () => Boolean(apiKey());
   const modelOptions = () => ({ apiKey: apiKey(), fetchImpl, model: profileModel(env) });
   const fieldVersion = originalCustomers ? dossierConfig.fieldsVersion || 'validated-original-columns-v1' : 'local-dossier-v1';
@@ -95,7 +96,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     localWeCom,
     loadLeads: load,
     findMember: id => accounts?.mappedMembers(wecomLoginConfig().corpId).find(person => person.id === id),
-    loadFeishuReplyKnowledge: createFeishuReplyKnowledge(callFeishuCli),
+    loadFeishuReplyKnowledge: createFeishuReplyKnowledge(callFeishuCli, env),
     dossierFor: dossiers.view, unifiedAnalysis, queueAnalysis: localWeCom.queueDossier, generateCaseDraft: input => generateCaseDraft(input, modelOptions()),
     generate: input => generateChatWorkspaceAnalysis(input, modelOptions()),
   });
@@ -119,19 +120,20 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const salesTeam = accounts && createSalesTeam({
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure,
     leadsFor: id => ownedLeadsFor(id).map(lead => projectCustomer(lead, id)), ownedLeadsFor,
-    masterConfigured, collectionStatus,
+    masterConfigured, collectionStatus, transcriptionAvailable: config.harnessEntry === false ? false : undefined,
     notificationStatus: async () => ({ notifications: notices.status(), analysisCalls: customerAnalysis.status(),
       noContactPermission: noContactPermission(readWeComSyncState(), now()),
       collectionEmployees: collectionEmployees(), feishu: await checkFeishu() }),
   });
   const leadServices = createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig,
     chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
-    callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, logger, now });
+    callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, logger, now, transcriptionAvailable: config.harnessEntry === true });
   const { payload, syncWeComLead, withLeadRefresh, wecomWorker, importWeCom, changeWeComLifecycle } = leadServices;
 
-  const archive = createArchiveServices({ storage, localChatSources, localWeCom, archiveHome });
+  const archive = createArchiveServices({ storage, localChatSources, localWeCom, archiveHome, fetchImpl });
   const connections = createConnectionRoutes({ configView, load, checkFeishu, notices, customerAnalysis,
-    collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload, fetchImpl, archiveHome, workerHome });
+    collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload, fetchImpl, archiveHome, workerHome,
+    workerPort: config.workerPort, workerLogStatus: config.harnessEntry === false ? daemon.logStatus : undefined });
   const teamRoutes = createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, harnessEntry: config.harnessEntry });
   const accountsRoute = createAccountsRoute({
     accounts, gatewayConfig, feishuLogin, wecomLoginConfig, companyIdentity, readOnlyResponse, readSyncConfig, storage,
@@ -157,8 +159,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ['/api/sales/workspace.css', workspaceAsset('workspace.css', 'text/css; charset=utf-8')],
     ['/api/sales/workspace.js', workspaceAsset('workspace.js', 'text/javascript; charset=utf-8')],
     ...leadServices.routes.map(route => [route.path, route.fetch]),
-    ['/api/sales/transcribe', request => readOnlyResponse(request) || (config.transcribe
-      ? config.transcribe(request) : reply(503, { error: '当前运行方式不支持录音转写' }))],
+    ['/api/sales/transcribe', request => config.transcribe
+      ? readOnlyResponse(request) || config.transcribe(request) : reply(503, { error: '当前运行方式不支持录音转写' })],
     ...archive.routes,
     ...connections.routes,
     ['/sales/api/lead', createLeadCallback({ load, payload, wecomWorker, importWeCom, changeWeComLifecycle,

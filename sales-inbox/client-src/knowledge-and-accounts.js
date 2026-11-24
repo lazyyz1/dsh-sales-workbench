@@ -1,3 +1,4 @@
+
     function SalesKnowledgePanel({ onClose }) {
       const [content, setContent] = useState(null);
       const [error, setError] = useState('');
@@ -129,4 +130,3 @@
             ? (person.role === 'owner' ? '老板' : '销售') + ' · ' + person.feishuName
             : '等待首次公司飞书登录'))));
     }
-

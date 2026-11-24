@@ -1,3 +1,4 @@
+
     function CustomerClaims({ leads, manager, onChanged }) {
       const [rows, setRows] = useState([]);
       const [loaded, setLoaded] = useState(false);
@@ -355,6 +356,6 @@
               onMasterUpload: teamMode && role !== 'manager' && lead ? () => void commit('master-upload') : null,
               masterReceipt: teamMode && lead ? masterReceipts[lead.id] : null,
               onOpenPortrait: data?.chatWorkspaceReady ? () => { setWorkspaceTab('portrait'); setWorkMode(true); } : null,
-              onOpenPhone: !teamMode && data?.chatWorkspaceReady ? () => { setWorkspaceTab('phone'); setWorkMode(true); } : null })));
+              phoneUnavailable: data?.transcriptionAvailable === false,
+              onOpenPhone: !teamMode && data?.chatWorkspaceReady && data.transcriptionAvailable !== false ? () => { setWorkspaceTab('phone'); setWorkMode(true); } : null })));
     }
-

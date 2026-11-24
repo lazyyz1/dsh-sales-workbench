@@ -3,10 +3,10 @@ import { storeLead } from '../store/index.mjs';
 import { reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 
-export function createArchiveServices({ storage, localChatSources, localWeCom, archiveHome }) {
+export function createArchiveServices({ storage, localChatSources, localWeCom, archiveHome, fetchImpl }) {
   async function collectLeadChanges(leads) {
     const drafts = structuredClone(leads);
-    const result = await syncChats({ leads: drafts, archiveHome, allowedSourceIds: localChatSources() });
+    const result = await syncChats({ leads: drafts, archiveHome, fetchImpl, allowedSourceIds: localChatSources() });
     for (const [index, draft] of drafts.entries()) {
       const previous = leads[index];
       if (JSON.stringify(draft.profile) === JSON.stringify(previous.profile)) continue;
@@ -40,7 +40,7 @@ export function createArchiveServices({ storage, localChatSources, localWeCom, a
     ['/sales/api/archive/summary', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
       try {
-        return reply(200, await archiveSummary({ archiveHome }));
+        return reply(200, await archiveSummary({ archiveHome, fetchImpl }));
       } catch (error) {
         return reply(error.status ?? 500, { error: error.message || '读不到归档状态' });
       }
@@ -49,16 +49,16 @@ export function createArchiveServices({ storage, localChatSources, localWeCom, a
   async function handleAction(body) {
     if (body.action === 'archive-collect') {
       // 归档页的「采集」：只跑采集，不合并客资
-      const collect = await collectNow({ archiveHome });
+      const collect = await collectNow({ archiveHome, fetchImpl });
       let archive = null;
       try { archive = listArchive(archiveHome); } catch { archive = null; }
       let summary = null;
-      try { summary = await archiveSummary({ archiveHome }); } catch { summary = null; }
+      try { summary = await archiveSummary({ archiveHome, fetchImpl }); } catch { summary = null; }
       return reply(200, { ...(archive || { conversations: [], totalMessages: 0 }), collect, summary });
     }
     if (body.action === 'archive-export') {
       // 归档页的「导出」：把本机归档写成 json/csv/html/md
-      const result = await exportArchive({ archiveHome, format: String(body.format || 'json') });
+      const result = await exportArchive({ archiveHome, fetchImpl, format: String(body.format || 'json') });
       return reply(200, { export: result });
     }
   }

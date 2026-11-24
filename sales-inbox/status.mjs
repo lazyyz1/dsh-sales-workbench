@@ -107,17 +107,16 @@ export function noContactPermission(state, at = Date.now()) {
 
 export const readWeComSyncState = (workerHome = HERE) => readJson(join(workerHome, 'wecom-sync.state.json'), {});
 
-function probeSync(workerHome) {
+function probeSync(workerHome, workerLogStatus) {
   const PID_FILE = join(workerHome, 'wecom-sync.pid');
   const LOG = join(workerHome, 'sync.log');
   const pid = existsSync(PID_FILE) ? Number(readFileSync(PID_FILE, 'utf8').trim()) : 0;
   const state = readWeComSyncState(workerHome);
   const seen = state.seen && typeof state.seen === 'object' ? Object.keys(state.seen).length : 0;
   const pending = state.pending && typeof state.pending === 'object' ? Object.keys(state.pending).length : 0;
-  let lastLine = '';
-  let lastScan = '';
+  let { lastLine = '', lastScan = '' } = workerLogStatus?.() || {};
   try {
-    if (existsSync(LOG)) {
+    if (!lastLine && existsSync(LOG)) {
       const lines = readFileSync(LOG, 'utf8').replace(/^\uFEFF/, '').trim().split(/\r?\n/);
       lastLine = lines[lines.length - 1] || '';
       for (let i = lines.length - 1; i >= 0; i -= 1) {
@@ -140,10 +139,10 @@ function probeSync(workerHome) {
   };
 }
 
-export async function connectionStatus({ leads = [], archiveHome, workerHome = HERE, fetchImpl = fetch } = {}) {
+export async function connectionStatus({ leads = [], archiveHome, workerHome = HERE, fetchImpl = fetch, workerLogStatus } = {}) {
   const wecom = await probeWecom(undefined, { fetchImpl, workerHome });
-  const archive = await archiveSummary(archiveHome ? { archiveHome } : {}).catch(() => ({ online: false }));
-  const sync = probeSync(workerHome);
+  const archive = await archiveSummary({ archiveHome, fetchImpl }).catch(() => ({ online: false }));
+  const sync = probeSync(workerHome, workerLogStatus);
   const wecomLeads = leads.filter(item => item.wecom);
   const feishuOk = wecomLeads.filter(item => item.feishuSync === '已同步').length;
   const feishuFail = wecomLeads.filter(item => item.feishuSync && item.feishuSync !== '已同步').length;

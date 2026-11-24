@@ -190,7 +190,7 @@ export function createSalesAccounts({ file, ownerFile, people }) {
 }
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
-  wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus }) {
+  wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable }) {
   const json = (value, status = 200) => Response.json(value, { status, headers: noCache });
   return async request => {
     const url = new URL(request.url);
@@ -222,7 +222,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     if (endpoint === 'customers' && request.method === 'GET') {
       const capabilities = { viewTeam: session.role === 'owner', uploadDaily: session.role === 'sales' };
       return json({ person: { ...person, role: session.role, feishuBound: true, capabilities },
-        leads: leadsFor(actor), customerMaster: { configured: masterConfigured } });
+        leads: leadsFor(actor), transcriptionAvailable, customerMaster: { configured: masterConfigured } });
     }
     if (endpoint === 'daily') return daily(request, actor);
     if (endpoint === 'chat') return chatWorkspace(request, actor, session.person.id);

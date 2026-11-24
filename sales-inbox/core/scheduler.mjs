@@ -10,7 +10,7 @@ export function createScheduler(tasks, { clock = globalThis, logger = console } 
     for (const [name, interval, tick, errorLabel] of tasks) {
       const timer = clock.setInterval(() => {
         if (!running) return;
-        const work = Promise.resolve().then(() => tick(() => !running))
+        const work = Promise.resolve().then(() => running && tick(() => !running))
           .catch(error => logger.error('[sales-inbox]', errorLabel, error.code || error.message))
           .finally(() => inFlight.delete(work));
         inFlight.add(work);

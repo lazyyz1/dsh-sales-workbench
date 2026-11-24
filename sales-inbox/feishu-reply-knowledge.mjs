@@ -1,8 +1,9 @@
-const wiki = process.env.DSH_SALES_FEISHU_WIKI_URL || 'https://open.feishu.cn/wiki/';
-export const replyKnowledgeSources = [
-  { title: '产品卖点与产品介绍', token: process.env.DSH_SALES_FEISHU_PRODUCT_NODE || '' },
-  { title: '销售原则', token: process.env.DSH_SALES_FEISHU_PRINCIPLES_NODE || '' },
+export const replyKnowledgeFor = (env = process.env) => [
+  { title: '产品卖点与产品介绍', token: env.DSH_SALES_FEISHU_PRODUCT_NODE || '' },
+  { title: '销售原则', token: env.DSH_SALES_FEISHU_PRINCIPLES_NODE || '' },
 ];
+
+export const replyKnowledgeSources = replyKnowledgeFor();
 
 const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' });
 const genericTerms = new Set([
@@ -20,7 +21,7 @@ function xmlText(xml) {
     .replace(/\s+/g, ' ').trim();
 }
 
-function paragraphs(source, doc) {
+function paragraphs(source, doc, wiki) {
   const result = [];
   const sections = [];
   const version = String(doc.revision_id ?? contextHash(doc.content));
@@ -89,15 +90,17 @@ function matchParagraphs(blocks, messages, target, followups) {
     .map(({ item }, index) => ({ ...item, ref: 'K' + (index + 1) }));
 }
 
-export function createFeishuReplyKnowledge(readFeishu) {
+export function createFeishuReplyKnowledge(readFeishu, env = process.env) {
+  const wiki = env.DSH_SALES_FEISHU_WIKI_URL || 'https://open.feishu.cn/wiki/';
+  const sources = env === process.env ? replyKnowledgeSources : replyKnowledgeFor(env);
   let latestVersion = '';
   const fetchSources = async ({ messages, target, followups }) => {
-    const configured = replyKnowledgeSources.filter(source => source.token);
+    const configured = sources.filter(source => source.token);
     const docs = await Promise.allSettled(configured.map(async source => {
       const data = await readFeishu(['docs', '+fetch', '--doc', wiki + source.token,
         '--doc-format', 'xml', '--detail', 'with-ids', '--as', 'user'], '飞书知识库资料暂不可读。');
       if (typeof data?.document?.content !== 'string') throw new Error('Missing document content');
-      return paragraphs(source, { ...data.document, readAt: new Date().toISOString() });
+      return paragraphs(source, { ...data.document, readAt: new Date().toISOString() }, wiki);
     }));
     const read = docs.filter(result => result.status === 'fulfilled');
     const blocks = read.flatMap(doc => doc.value);

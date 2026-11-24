@@ -1,3 +1,4 @@
+
     function evidenceList(items, label) {
       return h('ol', { className: 'sales-grade-evidence', 'aria-label': label },
         ...items.map(item => h('li', { key: item.label + item.ref },
@@ -153,7 +154,7 @@
     }
 
     function CustomerDetail({ lead, agents, dailyAgents, role, busy, onSubmit, onRevokeBackfill, gradingReady, onOpenPortrait, onOpenPhone,
-      readOnly, onMasterUpload, masterReceipt }) {
+      readOnly, onMasterUpload, masterReceipt, phoneUnavailable }) {
       const [confirmBackfill, setConfirmBackfill] = useState('');
       if (!lead) return h('aside', { className: 'sales-side', 'aria-label': '客户详情' },
         h('h3', null, '客户详情'), caption('这里显示选中客资的详情和跟进记录。'));
@@ -209,8 +210,9 @@
           ? h('section', { className: 'sales-section sales-person', 'aria-label': '画像入口' },
             h('span', null, '客户画像'), button('查看画像', { onClick: onOpenPortrait }))
           : null,
-        canFollow && onOpenPhone ? h('section', { className: 'sales-section sales-person', 'aria-label': '电话沟通' },
-          h('span', null, '电话沟通'), button('导入电话录音', { onClick: onOpenPhone })) : null,
+        (canFollow && onOpenPhone || phoneUnavailable) ? h('section', { className: 'sales-section sales-person', 'aria-label': '电话沟通' },
+          h('span', null, '电话沟通'), button('导入电话录音', { onClick: onOpenPhone, disabled: phoneUnavailable,
+            title: phoneUnavailable ? '当前运行方式不支持录音转写' : undefined })) : null,
         Boolean(recentChats.length) && h('details', { className: 'sales-section sales-customer-disclosure' },
           h('summary', null, '最近聊天（' + recentChats.length + '）'),
           h('ol', { className: 'sales-events' }, recentChats.map((chat, i) =>
@@ -276,4 +278,3 @@
         error ? caption(error, { role: 'alert' }) : null,
         h('div', { ref: mount }));
     }
-

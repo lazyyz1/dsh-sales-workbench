@@ -4,6 +4,7 @@ import { RequestError } from './core/request-error.mjs';
 import { routeSpecs } from './core/routes.mjs';
 import { localRequest, writeResponse } from './node-http.mjs';
 import { createHarnessSalesFeishuLogin } from './sales-feishu-login.mjs';
+import { createHarnessTranscription } from './harness-transcription.mjs';
 import { createWorkbenchProxy } from './plugin-proxy.mjs';
 import { createSalesGateway } from './sales-team-gateway.mjs';
 
@@ -18,6 +19,10 @@ export function apply(ctx) {
     config: {
       harnessEntry: true,
       secure: protocol === 'https:',
+      prepareHost: process.env.DSH_SALES_PREPARE_HOST !== '0',
+      workerHome: process.env.DSH_SALES_WORKER_HOME,
+      archiveHome: process.env.DSH_SALES_ARCHIVE_HOME,
+      transcribe: createHarnessTranscription(() => ctx.get?.('tools')),
       createFeishuLogin: args => createHarnessSalesFeishuLogin({ ...args, ctx, profileHome: process.env.DSH_HOME }),
     },
   });

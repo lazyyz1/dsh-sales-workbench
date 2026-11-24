@@ -1141,7 +1141,7 @@ const bundle = {
     }
 
     function CustomerDetail({ lead, agents, dailyAgents, role, busy, onSubmit, onRevokeBackfill, gradingReady, onOpenPortrait, onOpenPhone,
-      readOnly, onMasterUpload, masterReceipt }) {
+      readOnly, onMasterUpload, masterReceipt, phoneUnavailable }) {
       const [confirmBackfill, setConfirmBackfill] = useState('');
       if (!lead) return h('aside', { className: 'sales-side', 'aria-label': '客户详情' },
         h('h3', null, '客户详情'), caption('这里显示选中客资的详情和跟进记录。'));
@@ -1197,8 +1197,9 @@ const bundle = {
           ? h('section', { className: 'sales-section sales-person', 'aria-label': '画像入口' },
             h('span', null, '客户画像'), button('查看画像', { onClick: onOpenPortrait }))
           : null,
-        canFollow && onOpenPhone ? h('section', { className: 'sales-section sales-person', 'aria-label': '电话沟通' },
-          h('span', null, '电话沟通'), button('导入电话录音', { onClick: onOpenPhone })) : null,
+        (canFollow && onOpenPhone || phoneUnavailable) ? h('section', { className: 'sales-section sales-person', 'aria-label': '电话沟通' },
+          h('span', null, '电话沟通'), button('导入电话录音', { onClick: onOpenPhone, disabled: phoneUnavailable,
+            title: phoneUnavailable ? '当前运行方式不支持录音转写' : undefined })) : null,
         Boolean(recentChats.length) && h('details', { className: 'sales-section sales-customer-disclosure' },
           h('summary', null, '最近聊天（' + recentChats.length + '）'),
           h('ol', { className: 'sales-events' }, recentChats.map((chat, i) =>
@@ -2295,7 +2296,8 @@ const bundle = {
               onMasterUpload: teamMode && role !== 'manager' && lead ? () => void commit('master-upload') : null,
               masterReceipt: teamMode && lead ? masterReceipts[lead.id] : null,
               onOpenPortrait: data?.chatWorkspaceReady ? () => { setWorkspaceTab('portrait'); setWorkMode(true); } : null,
-              onOpenPhone: !teamMode && data?.chatWorkspaceReady ? () => { setWorkspaceTab('phone'); setWorkMode(true); } : null })));
+              phoneUnavailable: data?.transcriptionAvailable === false,
+              onOpenPhone: !teamMode && data?.chatWorkspaceReady && data.transcriptionAvailable !== false ? () => { setWorkspaceTab('phone'); setWorkMode(true); } : null })));
     }
 
     function ArchivePanel() {
@@ -3105,8 +3107,7 @@ const bundle = {
           }, archiveIcon);
           // 「连接状态」不再占侧栏：设置页「企微 / WeCom」已有完整状态块 + 一键连接。
           // 想看链路细节去那里，销售侧栏只保留客户和企微归档入口。
-          const removeConn = () => {};
-          return () => { removeConn(); removeArchive(); removeMine(); };
+          return () => { removeArchive(); removeMine(); };
         });
         // 设置页：DSH 设置里的「企微 / WeCom」分组
         ctx.slots.inject('settings.section', () => ctx.slots.register(
@@ -3130,5 +3131,3 @@ const registerTeamView = window[Symbol.for('dsh-sales-inbox.team-view')];
 if (typeof registerTeamView === 'function') registerTeamView(bundle.factory);
 else window.__ModuleLoader__.load(bundle);
 })();
-
-

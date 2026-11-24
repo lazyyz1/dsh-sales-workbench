@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { createCustomerMaster } from '../customer-master.mjs';
 import { createDailyUpload } from '../daily-upload.mjs';
 import { businessDate, createSalesDaily } from '../sales-daily.mjs';
-import { replyKnowledgeSources } from '../feishu-reply-knowledge.mjs';
+import { replyKnowledgeFor } from '../feishu-reply-knowledge.mjs';
 
 export function createReportServices({ folder, originalCustomers, wecomReportTable, feishuConfig, feishuReportTables,
   feishuTransport, storage, dossierConfig, localWeCom, dossiers, autoGradeEnabled, gradeSuggestions,
@@ -16,7 +16,7 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
       baseToken: feishuConfig.base,
       tables: [wecomReportTable, masterTable, feishuReportTables.daily.id],
       wikiSpace: env.DSH_SALES_FEISHU_WIKI_SPACE,
-      docUrls: replyKnowledgeSources.filter(source => source.token).map(source => wiki + source.token),
+      docUrls: replyKnowledgeFor(env).filter(source => source.token).map(source => wiki + source.token),
     });
   }
   const customerMaster = createCustomerMaster({

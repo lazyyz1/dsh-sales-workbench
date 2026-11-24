@@ -1,3 +1,4 @@
+
     const styles = `
       .sales-native {
         --paper: var(--dsw-alias-bg-layer-1, #fdfdff);
@@ -300,4 +301,3 @@
         .sales-native .sales-head, .sales-native .sales-list, .sales-native .sales-side { padding: 16px; }
       }
     `;
-

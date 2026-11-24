@@ -3,7 +3,7 @@ import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { createFeishuTransport } from '../feishu-api.mjs';
-import { replyKnowledgeSources } from '../feishu-reply-knowledge.mjs';
+import { replyKnowledgeFor } from '../feishu-reply-knowledge.mjs';
 import { RequestError } from './request-error.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -55,7 +55,7 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
 
   async function loadSalesKnowledge() {
     const space = env.DSH_SALES_FEISHU_WIKI_SPACE || '';
-    const sampleToken = replyKnowledgeSources[0].token;
+    const sampleToken = replyKnowledgeFor(env)[0].token;
     if (!space || !sampleToken) throw new RequestError(503, '请先配置飞书知识库。');
     const wikiLink = token => new URL('/wiki/' + token, feishuConfig.url).href;
     const [directory, excerpt] = await Promise.allSettled([

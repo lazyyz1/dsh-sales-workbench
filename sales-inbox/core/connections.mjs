@@ -3,7 +3,8 @@ import { reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 
 export function createConnectionRoutes({ configView, load, checkFeishu, notices, customerAnalysis,
-  collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload, fetchImpl, archiveHome, workerHome }) {
+  collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload,
+  fetchImpl, archiveHome, workerHome, workerPort, workerLogStatus }) {
   const routes = [
     ['/sales/api/config', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
@@ -12,7 +13,9 @@ export function createConnectionRoutes({ configView, load, checkFeishu, notices,
     ['/sales/api/status', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
       try {
-        const [status, feishu] = await Promise.all([connectionStatus({ leads: load(), fetchImpl, archiveHome, workerHome }), checkFeishu()]);
+        const [status, feishu] = await Promise.all([
+          connectionStatus({ leads: load(), fetchImpl, archiveHome, workerHome, workerLogStatus }), checkFeishu(),
+        ]);
         return reply(200, { ...status, feishu: { ...status.feishu, ...feishu },
           notifications: notices.status(), analysisCalls: customerAnalysis.status(),
           collectionEmployees: collectionEmployees() });
@@ -34,7 +37,7 @@ export function createConnectionRoutes({ configView, load, checkFeishu, notices,
         next.intervalSec = Math.max(30, Math.min(3600, Number(body.intervalSec)));
       }
       if (typeof body.egressIp === 'string') next.egressIp = body.egressIp.trim();
-      next.workbenchPort = Number(next.workbenchPort) || 3083;
+      next.workbenchPort = workerPort?.() || Number(next.workbenchPort) || 3083;
       if (!next.corpId || !next.secret) throw new RequestError(400, '企业 ID 与 Secret 都要填');
       writeSyncConfig(next);
       const restarted = await restartSyncDaemon();
