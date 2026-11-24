@@ -135,7 +135,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
-  readOnlyResponse, transferCustomer }) {
+  readOnlyResponse, transferCustomer, firstResponse }) {
   const json = (value, status = 200) => Response.json(value, { status, headers: noCache });
   return async request => {
     const url = new URL(request.url);
@@ -181,6 +181,13 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     const person = accounts.salesPerson(session, setup?.linked);
     if (session.role === 'sales' && person.id === 'manager') return json({ error: '销售账号身份无效' }, 403);
     const actor = manager ? 'manager' : person.id;
+    if (endpoint === 'first-response' && request.method === 'POST' && firstResponse) {
+      const rejected = readOnlyResponse?.(request);
+      if (rejected) return rejected;
+      const { customerId } = await request.json();
+      if (typeof customerId !== 'string') throw new RequestError(400, '请选择客户');
+      return json({ firstResponse: firstResponse.confirm(customerId, person.id) });
+    }
     if (endpoint === 'customers' && request.method === 'GET') {
       const capabilities = { viewTeam: manager, uploadDaily: session.role === 'sales' };
       return json({ person: { ...person, role: manager ? 'owner' : session.role, feishuBound: true, capabilities },

@@ -185,6 +185,11 @@ export function createChatWorkspace({
     }));
   }
 
+  function firstResponseEvidence(lead) {
+    return bindingsFor(lead, state()).filter(binding => binding.ownerId === lead.owner?.id)
+      .flatMap(binding => archiveSnapshot(archivePath, binding.chatKey, false, -1).messages);
+  }
+
   function customerFacts(lead, data = state()) {
     const messages = readMessages(lead, data, false);
     const outgoing = messages.filter(message => message.direction === 'outgoing');
@@ -441,7 +446,7 @@ export function createChatWorkspace({
             throw new WorkspaceError(409, '该会话已关联其他客户');
           }
           current.bindings = current.bindings.filter(item => item.leadId !== lead.id);
-          current.bindings.push({ leadId: lead.id, chatKey: chat.id });
+          current.bindings.push({ leadId: lead.id, chatKey: chat.id, ...(actor === lead.owner?.id ? { ownerId: actor } : {}) });
         });
         queueAnalysis?.(lead.id);
         break;
@@ -517,6 +522,6 @@ export function createChatWorkspace({
       return Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } });
     }
   };
-  return Object.assign(handle, { readMessages, customerFacts, readCustomerContext, readAnalysisContext });
+  return Object.assign(handle, { readMessages, firstResponseEvidence, customerFacts, readCustomerContext, readAnalysisContext });
 }
 

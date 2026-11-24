@@ -1,5 +1,5 @@
 
-    function CustomerClaims({ leads, manager, onChanged }) {
+    function CustomerClaims({ leads, manager, target, onChanged }) {
       const [rows, setRows] = useState([]);
       const [loaded, setLoaded] = useState(false);
       const [busy, setBusy] = useState('');
@@ -36,7 +36,8 @@
           setFeedback({ text: error.message, error: true });
         } finally { setBusy(''); }
       }
-      return h('details', { className: 'sales-claims', onToggle: event => {
+      useEffect(() => { if (target) void refresh(); }, [target?.id]);
+      return h('details', { className: 'sales-claims', open: target ? true : undefined, onToggle: event => {
         if (event.currentTarget.open) void refresh();
       } },
         h('summary', null, '待认领会话' + (loaded ? ' · ' + rows.length : '')),
@@ -46,9 +47,13 @@
           const editingAction = editing?.id === row.id && editing.action;
           const eligible = leads.filter(lead => manager || lead.owner?.id === row.ownerId);
           const choose = action => () => setEditing({ id: row.id, action });
+          const suggested = target?.firstResponse?.claimIds?.includes(row.id) && target.owner?.id === row.ownerId;
           return h('article', { key: row.id, className: 'sales-claim' },
             h('strong', null, row.name),
             caption([row.ownerName, row.source, row.lastAt && when(row.lastAt), row.messageCount + ' 条消息'].filter(Boolean).join(' · ')),
+            suggested && h('div', { className: 'sales-actions' }, caption('核对会话后并入 ' + target.name),
+              button('确认是这位客户', { onClick: () => void resolve(row, 'attach', { customerId: target.id }),
+                disabled: Boolean(busy) })),
             ...(row.suggestions || []).flatMap(suggestion => {
               const lead = eligible.find(item => item.id === suggestion.leadId);
               return lead ? [h('div', { key: lead.id, className: 'sales-actions' },
@@ -82,6 +87,8 @@
 
     function SalesPanel({ view, navigate, initialData, onLogout }) {
       const isInbox = view === inbox;
+      const link = teamMode ? new URLSearchParams(window.location.search) : new URLSearchParams();
+      const linkedId = link.get('customer');
       const [data, setData] = useState(initialData || null);
       const role = teamMode ? (data.person.role === 'owner' ? 'manager' : data.person.id) : 'manager';
       const [workMode, setWorkMode] = useState(window.location.hash === '#sales-workspace');
@@ -107,9 +114,14 @@
       }, []);
       const [workspaceTab, setWorkspaceTab] = useState('portrait');
       const [search, setSearch] = useState('');
-      const [queueFilter, setQueueFilter] = useState('current');
+      const [queueFilter, setQueueFilter] = useState(() => {
+        const linked = initialData?.leads?.find(item => item.id === linkedId);
+        return linked && !inCurrentQueue(linked) ? linked.queueStatus : 'current';
+      });
       const [assigned, setAssigned] = useState(false);
-      const [selectedId, setSelectedId] = useState(preferredLeadId);
+      const [selectedId, setSelectedId] = useState(linkedId || preferredLeadId);
+      const [matching, setMatching] = useState(link.get('firstResponse') === 'match' ? linkedId : '');
+      const [confirming, setConfirming] = useState(link.get('firstResponse') === 'confirm' ? linkedId : '');
       const [busy, setBusy] = useState(false);
       const [feedback, setFeedback] = useState(null);
       const [masterReceipts, setMasterReceipts] = useState({});
@@ -151,6 +163,23 @@
         .some(value => typeof value === 'string' && value.toLocaleLowerCase().includes(query))) : filtered;
       const lead = displayed.find(item => item.id === selectedId) ?? displayed[0];
       const showWorkspace = !isInbox && workMode && Boolean(lead && data?.chatWorkspaceReady);
+
+      async function confirmReply(customerId) {
+        setBusy(true);
+        setFeedback(null);
+        try {
+          const response = await fetch(teamApi + 'first-response', { method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ customerId }) });
+          checkSession(response);
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || '首响确认未保存');
+          setData(current => ({ ...current, leads: current.leads.map(item =>
+            item.id === customerId ? { ...item, firstResponse: result.firstResponse } : item) }));
+          setConfirming('');
+        } catch (error) {
+          setFeedback({ text: error.message, error: true });
+        } finally { setBusy(false); }
+      }
 
       async function commit(action, fields = {}) {
         if (busy) return;
@@ -316,7 +345,8 @@
                 : caption(displayed.length + ' 条客资')),
             !isInbox && h('input', { className: 'sales-search', type: 'search', 'aria-label': '搜索客户或负责人',
               placeholder: '搜索客户或负责人', value: search, onChange: event => setSearch(event.target.value) }),
-            teamMode && !isInbox && h(CustomerClaims, { leads, manager: role === 'manager', onChanged: async id => {
+            teamMode && !isInbox && h(CustomerClaims, { leads, manager: role === 'manager',
+              target: visible.find(item => item.id === matching), onChanged: async id => {
               const result = await getLead();
               setData(result);
               if (id) {
@@ -325,6 +355,7 @@
                   setSearch('');
                   setQueueFilter(inCurrentQueue(customer) ? 'current' : customer.queueStatus);
                   setSelectedId(id);
+                  setMatching('');
                 }
               }
             } }),
@@ -360,6 +391,10 @@
               gradingReady: data?.gradeSuggestionReady,
               onMasterUpload: teamMode && role !== 'manager' && lead ? () => void commit('master-upload') : null,
               masterReceipt: teamMode && lead ? masterReceipts[lead.id] : null,
+              firstResponsePanel: lead?.firstResponse && h(FirstResponsePanel, { response: lead.firstResponse, busy,
+                owner: teamMode && lead.owner?.id === data.person.id, confirming: confirming === lead.id,
+                onAsk: () => setConfirming(lead.id), onConfirm: () => void confirmReply(lead.id),
+                onMatch: teamMode ? () => setMatching(lead.id) : null }),
               onOpenPortrait: data?.chatWorkspaceReady ? () => { setWorkspaceTab('portrait'); setWorkMode(true); } : null,
               phoneUnavailable: data?.transcriptionAvailable === false,
               onOpenPhone: !teamMode && data?.chatWorkspaceReady && data.transcriptionAvailable !== false ? () => { setWorkspaceTab('phone'); setWorkMode(true); } : null })));

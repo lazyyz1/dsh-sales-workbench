@@ -5,13 +5,13 @@ import { validCollectionHours } from '../setup/employee-harness/collection-hours
 export function createNotificationServices({ folder, companyIdentity, readSyncConfig, accounts, load, localWeCom, peopleFor,
   includeDailyLead, daily, readWeComSyncState, fetchImpl = fetch, now = Date.now }) {
   const collectionStatus = createEmployeeCollectionStatus(folder, { now });
-  function collectionEmployees() {
+  function collectionEmployees(includeAdmins = false) {
     const tenant = companyIdentity()?.tenantKey;
     if (!tenant) return [];
     const config = readSyncConfig();
     const hours = config.notify?.collectionWorkHours;
     const roster = accounts.collectionMembers(tenant, config.corpId);
-    const active = new Set(roster.filter(row => row.role !== 'owner').map(row => row.employeeId));
+    const active = new Set(roster.filter(row => includeAdmins || row.role !== 'owner').map(row => row.employeeId));
     return collectionStatus.list(tenant, roster, validCollectionHours(hours) ? hours : undefined)
       .filter(row => active.has(row.employeeId));
   }

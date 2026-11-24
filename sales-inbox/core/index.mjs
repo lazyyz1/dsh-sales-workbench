@@ -24,6 +24,7 @@ import { createNotificationServices } from './notifications.mjs';
 import { createArchiveServices } from './archive.mjs';
 import { createConnectionRoutes } from './connections.mjs';
 import { createIntake } from './intake.mjs';
+import { createFirstResponse } from '../first-response.mjs';
 
 import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
 import { createTeamRoutes } from './team.mjs';
@@ -105,9 +106,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     folder, readMessages, chatWorkspace, getLead, localWeCom, fieldVersion, hasModel, profileModel: () => profileModel(env), generateCustomerAnalysis: input => generateCustomerAnalysis(input, modelOptions()),
     autoGradeEnabled, dailySettings, readSyncConfig, dossiers, originalCustomers, customerMaster, now,
   });
+  const firstResponse = createFirstResponse({ readConfig: readSyncConfig, readLocalEvidence: localWeCom.firstResponseEvidence,
+    readArchiveEvidence: chatWorkspace.firstResponseEvidence, collectionEmployees: () => collectionEmployees(true),
+    getLead, updateLead, transaction: storage.transaction, now, timeoutsFor: date => notices.timeouts?.(date) ?? [] });
   const daily = createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
-    localWeCom, leadBusy: id => leadServices.busy(id), readSyncConfig, feishuReportTables, feishuConfig, now, logger });
+    localWeCom, leadBusy: id => leadServices.busy(id), readSyncConfig, feishuReportTables, feishuConfig, now, logger, firstResponse });
   const { collectionStatus, collectionEmployees, notices } = createNotificationServices({
     folder, companyIdentity, readSyncConfig, accounts, load, localWeCom, peopleFor, includeDailyLead, daily, readWeComSyncState, now, fetchImpl,
   });
@@ -120,8 +124,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   const salesTeam = accounts && createSalesTeam({
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure,
-    readOnlyResponse, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
-    leadsFor: id => ownedLeadsFor(id).map(lead => projectCustomer(lead, id)), ownedLeadsFor,
+    readOnlyResponse, firstResponse, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
+    leadsFor: id => leadServices.projectCustomers(ownedLeadsFor(id), id), ownedLeadsFor,
     masterConfigured, collectionStatus, transcriptionAvailable: config.harnessEntry === false ? false : undefined,
     notificationStatus: async () => ({ notifications: notices.status(), intake: intakeStatus(), analysisCalls: customerAnalysis.status(),
       noContactPermission: noContactPermission(readWeComSyncState(), now()),
@@ -129,7 +133,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   const leadServices = createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig,
     chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
-    callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake: () => notices.tick(),
+    callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake: () => notices.tick(), firstResponse,
     logger, now, transcriptionAvailable: config.harnessEntry === true });
   const { payload, syncWeComLead, withLeadRefresh, wecomWorker, importWeCom, changeWeComLifecycle } = leadServices;
   const intake = createIntake({ storage, readSyncConfig, leads: leadServices, directory: accounts.directory, fetchImpl, now });

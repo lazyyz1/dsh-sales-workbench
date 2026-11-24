@@ -91,8 +91,9 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     });
   }
 
-  function projectCustomer(lead, actor = 'manager') {
-    const card = salesCustomerCard(lead, lead ? chatWorkspace.customerFacts(lead) : undefined, actor);
+  function projectCustomer(lead, actor = 'manager', response) {
+    const customer = salesCustomerCard(lead, lead ? chatWorkspace.customerFacts(lead) : undefined, actor);
+    const card = customer && { ...customer, firstResponse: response ?? firstResponse.snapshot([lead]).get(lead.id) };
     if (!card || !autoGradeEnabled) return card;
     const automatic = manualGradeLocked(lead) ? null : gradeSuggestions.automatic(lead);
     return { ...card, effectiveGrade: lead.grade || automatic?.grade || '',
@@ -102,13 +103,16 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       gradeSource: manualGradeLocked(lead) ? '人工' : automatic ? '系统' : '',
       ...(automatic ? { automaticGrade: { reason: automatic.reason, evidence: automatic.evidence, at: automatic.at } } : {}) };
   }
+  function projectCustomers(leads, actor) {
+    const responses = firstResponse.snapshot(leads);
+    return leads.map(lead => projectCustomer(lead, actor, responses.get(lead.id)));
+  }
   function payload(leads, lead = null) {
     const owners = new Map();
     for (const item of leads) {
       if (item.owner) owners.set(item.owner.id, item.owner);
     }
-    const card = projectCustomer;
-    return { lead: card(lead), leads: leads.map(card), agents: [...owners.values()], chatWorkspaceReady: true,
+    return { lead: projectCustomer(lead), leads: projectCustomers(leads), agents: [...owners.values()], chatWorkspaceReady: true,
       upgradeMessage: storage.peopleUnavailable ? storage.unavailable().message : undefined,
       localIdentityPending: leads.filter(item => isLocalWeComCustomerId(item.id)).length,
       dailyAgents: peopleFor(leads.filter(includeDailyLead)), gradeSuggestionReady: Boolean(gradeSuggestions),
@@ -331,7 +335,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       },
   }];
 
-  return { load, getLead, updateLead, peopleFor, projectCustomer, payload, syncWeComLead, withLeadRefresh, transferCustomer,
+  return { load, getLead, updateLead, peopleFor, projectCustomer, projectCustomers, payload, syncWeComLead, withLeadRefresh, transferCustomer,
     wecomWorker, importWeCom, changeWeComLifecycle, ingestNewCustomer, applyLifecycle, retryIntake, intakeStatus,
     busy: id => refreshingLeadData || (id ? wecomBusy.has(id) : wecomBusy.size > 0),
     routes };

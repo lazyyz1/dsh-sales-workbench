@@ -156,7 +156,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   projectCustomer = (lead, actor) => salesCustomerCard(lead, null, actor),
   appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers, queueDossier = () => {},
   includeLead = () => true, leadBusy = () => false, readDailyConfig = () => ({}),
-  commitReviewChanges, uploadConfigured = Boolean(dailyUpload), now = Date.now, reportUploadError }) {
+  commitReviewChanges, uploadConfigured = Boolean(dailyUpload), now = Date.now, reportUploadError, firstResponse }) {
   function masterLead(actor, id) {
     if (!customerMaster) throw new DailyError(404, '客户主表尚未连接');
     const lead = loadLeads().find(item => item.id === id);
@@ -315,7 +315,8 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       return { ...row, ...sync, hasBusiness, needsConfirmation,
         dailyStatus: needsConfirmation ? '待确认 ' + needsConfirmation + ' 项' : sync.receipt ? '已上传' : hasBusiness ? '待上传' : '未产生业务' };
     });
-    return { preview, activity, activityTotal: report.total };
+    return { preview, activity, activityTotal: report.total,
+      firstResponse: firstResponse?.stats(scopedLeads, people, date) };
   }
 
   function reviewRows(at, date = businessDate(at)) {
@@ -455,7 +456,8 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           if (!validDate(date) || date > today) throw new DailyError(400, '请选择今天或之前的统计日期');
           const scopedLeads = actor === 'manager' ? leads : leads.filter(lead => lead.owner?.id === actor);
           const scopedPeople = actor === 'manager' ? people : people.filter(person => person.id === actor);
-          const { preview, activity, activityTotal } = reportFor(leads, scopedPeople, date, today, scopedLeads);
+          const report = reportFor(leads, scopedPeople, date, today, scopedLeads);
+          const { preview, activity, activityTotal } = report;
           for (const key of ['reviews', 'appointments', 'diagnoses']) {
             preview[key] = preview[key].map(item => ({ ...item, canConfirm: mayEditCustomer(item, actor) }));
           }
@@ -463,7 +465,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           const pending = date === today ? makeDailyReport(scopedLeads, scopedPeople, at).pending : [];
           const manualTargets = actor === 'manager' ? [] : scopedLeads.map(lead => ({ id: lead.id, name: lead.name }));
           const pendingReviews = actor === 'manager' ? [] : pendingReviewItems(preview);
-          return Response.json({ ...preview, pending, activity, activityTotal, receipt, manualTargets, at,
+          return Response.json({ ...preview, pending, activity, activityTotal, receipt, manualTargets, at, firstResponse: report.firstResponse,
             pendingReviews, batchVersion: batchVersion(date, actor, pendingReviews),
             overdueDaily: actor === 'manager' && date === today ? overdueRows(Date.parse(at))
               .map(({ id, name, needsConfirmation }) => ({ id, name, needsConfirmation })) : [],
@@ -475,6 +477,8 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           return Response.json(gradeSuggestions.inspect(lead), { headers: noCache });
         }
         const report = makeDailyReport(leads, people, at, readMessages);
+        report.firstResponse = firstResponse?.stats(actor === 'manager' ? leads : leads.filter(lead => lead.owner?.id === actor),
+          actor === 'manager' ? people : people.filter(person => person.id === actor), report.date);
         if (actor !== 'manager') {
           const person = people.find(p => p.id === actor);
           report.rows = report.rows.filter(row => row.id === actor);

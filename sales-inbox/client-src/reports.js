@@ -293,6 +293,13 @@
             h('td', null, activity.reduce((sum, item) => sum + item.phoneCustomers, 0)),
             showReceipts && h('td', null, activity.filter(item => item.receipt).length + ' / ' + report.rows.length))))),
         caption('按客户负责人归属，同一天同一客户去重。统计日期使用新加坡时间。'),
+        report.firstResponse && h('section', { 'aria-label': '首响统计' }, h('h2', null, '首响统计'),
+          h('div', { className: 'sales-daily-table' }, h('table', null,
+            h('thead', null, h('tr', null, ...['销售', '平均用时（分钟）', '中位用时（分钟）', '超时', '未知']
+              .map(label => h('th', { key: label, scope: 'col' }, label)))),
+            h('tbody', null, ...report.firstResponse.map(row => h('tr', { key: row.id },
+              h('th', { scope: 'row' }, row.name), h('td', null, row.averageMinutes ?? '—'),
+              h('td', null, row.medianMinutes ?? '—'), h('td', null, row.overdue), h('td', null, row.unknown))))))),
         h('div', { className: 'sales-actions', role: 'group', 'aria-label': '日报事项筛选' },
           ...[['all', '全部事项'], ['pending', role === 'manager' ? '待确认' : '待你确认'],
             ...(role === 'manager' ? [['system', '系统判定']] : [])].map(([value, label]) =>

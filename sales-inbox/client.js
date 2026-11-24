@@ -955,6 +955,13 @@ const bundle = {
             h('td', null, activity.reduce((sum, item) => sum + item.phoneCustomers, 0)),
             showReceipts && h('td', null, activity.filter(item => item.receipt).length + ' / ' + report.rows.length))))),
         caption('按客户负责人归属，同一天同一客户去重。统计日期使用新加坡时间。'),
+        report.firstResponse && h('section', { 'aria-label': '首响统计' }, h('h2', null, '首响统计'),
+          h('div', { className: 'sales-daily-table' }, h('table', null,
+            h('thead', null, h('tr', null, ...['销售', '平均用时（分钟）', '中位用时（分钟）', '超时', '未知']
+              .map(label => h('th', { key: label, scope: 'col' }, label)))),
+            h('tbody', null, ...report.firstResponse.map(row => h('tr', { key: row.id },
+              h('th', { scope: 'row' }, row.name), h('td', null, row.averageMinutes ?? '—'),
+              h('td', null, row.medianMinutes ?? '—'), h('td', null, row.overdue), h('td', null, row.unknown))))))),
         h('div', { className: 'sales-actions', role: 'group', 'aria-label': '日报事项筛选' },
           ...[['all', '全部事项'], ['pending', role === 'manager' ? '待确认' : '待你确认'],
             ...(role === 'manager' ? [['system', '系统判定']] : [])].map(([value, label]) =>
@@ -1143,8 +1150,20 @@ const bundle = {
           activity > 0 && caption('最近沟通 · ' + when(activity))));
     }
 
+    function FirstResponsePanel({ response, owner, confirming, busy, onAsk, onConfirm, onMatch }) {
+      const label = response.state === 'replied' ? '已首响 · ' + response.minutes + ' 分钟 · ' +
+        (response.source === 'chat' ? '聊天' : '人工确认') : response.state === 'waiting' ? '待人工首响' :
+        response.state === 'not-tracked' ? '未纳入首响统计' : response.reason === 'possible-reply' ? '可能已回复（待匹配）' :
+        response.reason === 'collection-not-fresh' ? '首响未知 · 采集未更新' : '首响未知 · 会话未匹配';
+      return h('section', { className: 'sales-section', 'aria-label': '首响' },
+        caption(label, { role: 'status' }),
+        response.reason === 'possible-reply' && onMatch && button('确认是这位客户', { onClick: onMatch }),
+        owner && ['waiting', 'unknown'].includes(response.state) &&
+          button(confirming ? '确认已回复' : '我已回复', { disabled: busy, onClick: confirming ? onConfirm : onAsk }));
+    }
+
     function CustomerDetail({ lead, agents, dailyAgents, role, busy, onSubmit, onRevokeBackfill, gradingReady, onOpenPortrait, onOpenPhone,
-      readOnly, onMasterUpload, masterReceipt, phoneUnavailable }) {
+      readOnly, onMasterUpload, masterReceipt, phoneUnavailable, firstResponsePanel }) {
       const [confirmBackfill, setConfirmBackfill] = useState('');
       if (!lead) return h('aside', { className: 'sales-side', 'aria-label': '客户详情' },
         h('h3', null, '客户详情'), caption('这里显示选中客资的详情和跟进记录。'));
@@ -1181,6 +1200,7 @@ const bundle = {
             button('手动上传飞书', { disabled: busy, onClick: onMasterUpload }),
             masterReceipt && h('a', { href: masterReceipt.url, target: '_blank', rel: 'noreferrer' },
               '上次飞书上传记录'))),
+        firstResponsePanel,
         h(CustomerOverview, { lead, followups }),
         teamMode && h(CustomerDossier, { key: lead.id, lead, role, canEdit: canFollow }),
         showNote && h('p', { className: 'sales-note' }, note),
@@ -2007,7 +2027,7 @@ const bundle = {
             : '等待首次公司飞书登录'))));
     }
 
-    function CustomerClaims({ leads, manager, onChanged }) {
+    function CustomerClaims({ leads, manager, target, onChanged }) {
       const [rows, setRows] = useState([]);
       const [loaded, setLoaded] = useState(false);
       const [busy, setBusy] = useState('');
@@ -2044,7 +2064,8 @@ const bundle = {
           setFeedback({ text: error.message, error: true });
         } finally { setBusy(''); }
       }
-      return h('details', { className: 'sales-claims', onToggle: event => {
+      useEffect(() => { if (target) void refresh(); }, [target?.id]);
+      return h('details', { className: 'sales-claims', open: target ? true : undefined, onToggle: event => {
         if (event.currentTarget.open) void refresh();
       } },
         h('summary', null, '待认领会话' + (loaded ? ' · ' + rows.length : '')),
@@ -2054,9 +2075,13 @@ const bundle = {
           const editingAction = editing?.id === row.id && editing.action;
           const eligible = leads.filter(lead => manager || lead.owner?.id === row.ownerId);
           const choose = action => () => setEditing({ id: row.id, action });
+          const suggested = target?.firstResponse?.claimIds?.includes(row.id) && target.owner?.id === row.ownerId;
           return h('article', { key: row.id, className: 'sales-claim' },
             h('strong', null, row.name),
             caption([row.ownerName, row.source, row.lastAt && when(row.lastAt), row.messageCount + ' 条消息'].filter(Boolean).join(' · ')),
+            suggested && h('div', { className: 'sales-actions' }, caption('核对会话后并入 ' + target.name),
+              button('确认是这位客户', { onClick: () => void resolve(row, 'attach', { customerId: target.id }),
+                disabled: Boolean(busy) })),
             ...(row.suggestions || []).flatMap(suggestion => {
               const lead = eligible.find(item => item.id === suggestion.leadId);
               return lead ? [h('div', { key: lead.id, className: 'sales-actions' },
@@ -2090,6 +2115,8 @@ const bundle = {
 
     function SalesPanel({ view, navigate, initialData, onLogout }) {
       const isInbox = view === inbox;
+      const link = teamMode ? new URLSearchParams(window.location.search) : new URLSearchParams();
+      const linkedId = link.get('customer');
       const [data, setData] = useState(initialData || null);
       const role = teamMode ? (data.person.role === 'owner' ? 'manager' : data.person.id) : 'manager';
       const [workMode, setWorkMode] = useState(window.location.hash === '#sales-workspace');
@@ -2115,9 +2142,14 @@ const bundle = {
       }, []);
       const [workspaceTab, setWorkspaceTab] = useState('portrait');
       const [search, setSearch] = useState('');
-      const [queueFilter, setQueueFilter] = useState('current');
+      const [queueFilter, setQueueFilter] = useState(() => {
+        const linked = initialData?.leads?.find(item => item.id === linkedId);
+        return linked && !inCurrentQueue(linked) ? linked.queueStatus : 'current';
+      });
       const [assigned, setAssigned] = useState(false);
-      const [selectedId, setSelectedId] = useState(preferredLeadId);
+      const [selectedId, setSelectedId] = useState(linkedId || preferredLeadId);
+      const [matching, setMatching] = useState(link.get('firstResponse') === 'match' ? linkedId : '');
+      const [confirming, setConfirming] = useState(link.get('firstResponse') === 'confirm' ? linkedId : '');
       const [busy, setBusy] = useState(false);
       const [feedback, setFeedback] = useState(null);
       const [masterReceipts, setMasterReceipts] = useState({});
@@ -2159,6 +2191,23 @@ const bundle = {
         .some(value => typeof value === 'string' && value.toLocaleLowerCase().includes(query))) : filtered;
       const lead = displayed.find(item => item.id === selectedId) ?? displayed[0];
       const showWorkspace = !isInbox && workMode && Boolean(lead && data?.chatWorkspaceReady);
+
+      async function confirmReply(customerId) {
+        setBusy(true);
+        setFeedback(null);
+        try {
+          const response = await fetch(teamApi + 'first-response', { method: 'POST', headers: { 'content-type': 'application/json' },
+            body: JSON.stringify({ customerId }) });
+          checkSession(response);
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || '首响确认未保存');
+          setData(current => ({ ...current, leads: current.leads.map(item =>
+            item.id === customerId ? { ...item, firstResponse: result.firstResponse } : item) }));
+          setConfirming('');
+        } catch (error) {
+          setFeedback({ text: error.message, error: true });
+        } finally { setBusy(false); }
+      }
 
       async function commit(action, fields = {}) {
         if (busy) return;
@@ -2324,7 +2373,8 @@ const bundle = {
                 : caption(displayed.length + ' 条客资')),
             !isInbox && h('input', { className: 'sales-search', type: 'search', 'aria-label': '搜索客户或负责人',
               placeholder: '搜索客户或负责人', value: search, onChange: event => setSearch(event.target.value) }),
-            teamMode && !isInbox && h(CustomerClaims, { leads, manager: role === 'manager', onChanged: async id => {
+            teamMode && !isInbox && h(CustomerClaims, { leads, manager: role === 'manager',
+              target: visible.find(item => item.id === matching), onChanged: async id => {
               const result = await getLead();
               setData(result);
               if (id) {
@@ -2333,6 +2383,7 @@ const bundle = {
                   setSearch('');
                   setQueueFilter(inCurrentQueue(customer) ? 'current' : customer.queueStatus);
                   setSelectedId(id);
+                  setMatching('');
                 }
               }
             } }),
@@ -2368,6 +2419,10 @@ const bundle = {
               gradingReady: data?.gradeSuggestionReady,
               onMasterUpload: teamMode && role !== 'manager' && lead ? () => void commit('master-upload') : null,
               masterReceipt: teamMode && lead ? masterReceipts[lead.id] : null,
+              firstResponsePanel: lead?.firstResponse && h(FirstResponsePanel, { response: lead.firstResponse, busy,
+                owner: teamMode && lead.owner?.id === data.person.id, confirming: confirming === lead.id,
+                onAsk: () => setConfirming(lead.id), onConfirm: () => void confirmReply(lead.id),
+                onMatch: teamMode ? () => setMatching(lead.id) : null }),
               onOpenPortrait: data?.chatWorkspaceReady ? () => { setWorkspaceTab('portrait'); setWorkMode(true); } : null,
               phoneUnavailable: data?.transcriptionAvailable === false,
               onOpenPhone: !teamMode && data?.chatWorkspaceReady && data.transcriptionAvailable !== false ? () => { setWorkspaceTab('phone'); setWorkMode(true); } : null })));

@@ -228,6 +228,39 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       UNION SELECT lead FROM employee_chat_legacy_links WHERE owner = ? AND source = ?`).get(owner, source, owner, source);
   }
 
+  function firstResponseEvidence() {
+    const byTarget = new Map();
+    const unmatched = new Map();
+    return readExisting(db => {
+      const slot = (owner, lead) => {
+        const key = JSON.stringify([owner, lead]);
+        if (!byTarget.has(key)) byTarget.set(key, { messages: [], matched: true });
+        return byTarget.get(key);
+      };
+      for (const [table, owner] of [['local_chats', 'owner'], ['employee_chat_threads', 'owner']]) {
+        if (!hasTable(db, table)) continue;
+        for (const row of db.prepare(`SELECT DISTINCT ${owner} owner, lead FROM ${table}`).all()) slot(row.owner, row.lead);
+      }
+      if (hasTable(db, 'local_chat_messages')) {
+        const columns = tableColumns(db, 'local_chat_messages');
+        for (const { lead, owner, ...message } of db.prepare(`SELECT lead, owner, sent_at at, direction,
+          ${columns.has('kind') ? 'kind' : "'text'"} kind
+          FROM local_chat_messages ORDER BY sent_at`).all()) slot(owner, lead).messages.push(message);
+      }
+      const claims = hasTable(db, 'employee_chat_claims') ? new Map(db.prepare(
+        "SELECT id, owner FROM employee_chat_claims WHERE status = 'pending'").all().map(row => [row.id, row.owner])) : new Map();
+      const locals = hasTable(db, 'customers') ? db.prepare(`SELECT id, owner_id owner FROM customers
+        WHERE id GLOB 'local-wecom-*' OR json_extract(body, '$.wecom.local') = 1`).all() : [];
+      for (const { id, owner } of [...Array.from(claims, ([id, owner]) => ({ id, owner })), ...locals]) {
+        const messages = byTarget.get(JSON.stringify([owner, id]))?.messages;
+        if (!messages?.length) continue;
+        if (!unmatched.has(owner)) unmatched.set(owner, []);
+        unmatched.get(owner).push({ id, claim: claims.has(id), firstAt: messages[0].at, messages });
+      }
+      return { byTarget, unmatched };
+    }, { byTarget, unmatched });
+  }
+
   async function receive(request, actor, leadsFor) {
     if (actor === 'manager') return reply({ error: '请使用负责此客户的销售账号' }, 403);
     if (!request.headers.get('content-type')?.startsWith('application/json')) return reply({ error: '上传格式有误' }, 415);
@@ -535,6 +568,6 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     } finally { db.close(); }
   }
 
-  return { summary, receive, onboard, claims, claimEvents, importedLeads, saveImportedLeads,
+  return { summary, firstResponseEvidence, receive, onboard, claims, claimEvents, importedLeads, saveImportedLeads,
     queueDossier, dossierJobs, dossierJob, finishDossier, commitCustomerAnalysis };
 }

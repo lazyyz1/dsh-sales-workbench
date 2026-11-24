@@ -153,8 +153,20 @@
           activity > 0 && caption('最近沟通 · ' + when(activity))));
     }
 
+    function FirstResponsePanel({ response, owner, confirming, busy, onAsk, onConfirm, onMatch }) {
+      const label = response.state === 'replied' ? '已首响 · ' + response.minutes + ' 分钟 · ' +
+        (response.source === 'chat' ? '聊天' : '人工确认') : response.state === 'waiting' ? '待人工首响' :
+        response.state === 'not-tracked' ? '未纳入首响统计' : response.reason === 'possible-reply' ? '可能已回复（待匹配）' :
+        response.reason === 'collection-not-fresh' ? '首响未知 · 采集未更新' : '首响未知 · 会话未匹配';
+      return h('section', { className: 'sales-section', 'aria-label': '首响' },
+        caption(label, { role: 'status' }),
+        response.reason === 'possible-reply' && onMatch && button('确认是这位客户', { onClick: onMatch }),
+        owner && ['waiting', 'unknown'].includes(response.state) &&
+          button(confirming ? '确认已回复' : '我已回复', { disabled: busy, onClick: confirming ? onConfirm : onAsk }));
+    }
+
     function CustomerDetail({ lead, agents, dailyAgents, role, busy, onSubmit, onRevokeBackfill, gradingReady, onOpenPortrait, onOpenPhone,
-      readOnly, onMasterUpload, masterReceipt, phoneUnavailable }) {
+      readOnly, onMasterUpload, masterReceipt, phoneUnavailable, firstResponsePanel }) {
       const [confirmBackfill, setConfirmBackfill] = useState('');
       if (!lead) return h('aside', { className: 'sales-side', 'aria-label': '客户详情' },
         h('h3', null, '客户详情'), caption('这里显示选中客资的详情和跟进记录。'));
@@ -191,6 +203,7 @@
             button('手动上传飞书', { disabled: busy, onClick: onMasterUpload }),
             masterReceipt && h('a', { href: masterReceipt.url, target: '_blank', rel: 'noreferrer' },
               '上次飞书上传记录'))),
+        firstResponsePanel,
         h(CustomerOverview, { lead, followups }),
         teamMode && h(CustomerDossier, { key: lead.id, lead, role, canEdit: canFollow }),
         showNote && h('p', { className: 'sales-note' }, note),

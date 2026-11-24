@@ -48,11 +48,11 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
 
 export function createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer,
   gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
-  localWeCom, leadBusy, readSyncConfig, feishuReportTables, feishuConfig, logger = console, now = Date.now }) {
+  localWeCom, leadBusy, readSyncConfig, feishuReportTables, feishuConfig, firstResponse, logger = console, now = Date.now }) {
   return createSalesDaily({
     now,
     loadLeads: load, updateLead, transaction: storage.transaction, peopleFor, includeLead: includeDailyLead,
-    readMessages: chatWorkspace.readMessages,
+    readMessages: chatWorkspace.readMessages, firstResponse,
     projectCustomer,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews,
     customerMaster, dailyUpload, dossiers, queueDossier: localWeCom.queueDossier,
