@@ -45,11 +45,11 @@ export function bindParticipant(db, { tenant, source, participant, lead, method,
     .get(tenant, source, participant).lead === lead;
 }
 
-export function boundChatLeads(db, tenant) {
+export function boundChatLeads(db, tenant = null) {
   const ids = new Set();
   for (const table of ['employee_chat_participants', 'employee_chat_threads', 'local_chats', 'employee_chat_legacy_links']) {
     if (!hasTable(db, table)) continue;
-    const scoped = table === 'employee_chat_participants' || table === 'employee_chat_threads';
+    const scoped = tenant !== null && (table === 'employee_chat_participants' || table === 'employee_chat_threads');
     const rows = scoped ? db.prepare(`SELECT DISTINCT lead FROM ${table} WHERE tenant IN (?, '')`).all(tenant)
       : db.prepare(`SELECT DISTINCT lead FROM ${table}`).all();
     for (const row of rows) ids.add(row.lead);

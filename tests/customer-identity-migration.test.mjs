@@ -62,10 +62,12 @@ function fixture(t) {
     localWeComImported: true, enteredAt: null, events: [] });
   const manual = { ...old(aliased, '名字不同'), grade: 'C', cReason: '暂无意向',
     events: [dupe, { id: 'old-grade', type: 'grade', decision: 'manual', at, toGrade: 'C' }] };
-  const named = old(sameName, 'Ｎａｍｅ');
+  const named = { ...old(sameName, 'Ｎａｍｅ'), participantId: '12345678901234567' };
   const orphan = { ...old(unknown, '重复名称'), note: '经营主题必须保留', grade: 'B',
     events: [{ id: 'pending-followup', type: 'follow', text: '待合并的历史跟进', at }] };
-  const anchors = [api, customer(b, 'name'), customer(c, '重复名称', secondary)];
+  const timed = customer(b, 'name');
+  timed.wecom.createtime = Date.parse(at) / 1000;
+  const anchors = [api, timed, customer(c, '重复名称', secondary)];
   put('leads.json', anchors);
   put('lead.json', manual);
   put('customer-dossier-target.json', { rows: { [a]: 'recCanonical', [sameName]: 'recOldB' },
@@ -133,14 +135,15 @@ function fixture(t) {
   return { folder, db, get, api, anchors };
 }
 
-test('migration defaults to a byte-identical dry run and reports verified, unique same-name and pending candidates', t => {
+test('migration defaults to a byte-identical dry run and reports verified, corroborated and pending candidates', t => {
   const env = fixture(t);
   const original = snapshot(env.folder);
   const report = migrateCustomerIdentity(env.folder, policy);
   assert.equal(report.mode, 'dry-run');
-  assert.deepEqual(report.counts, { verified: 1, 'same-name': 1, pending: 1 });
+  assert.deepEqual(report.counts, { verified: 1, matched: 1, pending: 1 });
   assert.equal(report.customers.find(row => row.from === aliased).to, a);
   assert.equal(report.customers.find(row => row.from === sameName).to, b);
+  assert.equal(report.customers.find(row => row.from === sameName).match.method, 'name+time');
   assert.equal(report.customers.find(row => row.from === unknown).to, pending);
   assert.deepEqual([...report.json].sort(), [...jsonFiles].sort());
   assert.deepEqual(snapshot(env.folder), original);
@@ -184,6 +187,8 @@ test('apply snapshots every changed store, including WAL, migrates all keys and 
   }
   assert.equal(env.db.prepare('SELECT count(*) n FROM employee_chat_leads').get().n, 0);
   assert.equal(env.db.prepare('SELECT count(*) n FROM customer_identity_files').get().n, 0);
+  assert.deepEqual(env.db.prepare('SELECT participant_id, lead, method FROM employee_chat_participants').all()
+    .map(row => [row.participant_id, row.lead, row.method]), [['12345678901234567', b, 'migration']]);
   assert.equal(env.db.prepare('SELECT generation FROM customer_dossier_jobs WHERE lead = ?').get(a).generation, 4);
   assert.equal(env.db.prepare('SELECT lead FROM local_chats WHERE source = ?').get('canonical-source').lead, a);
   assert.equal(env.db.prepare('SELECT lead FROM employee_chat_legacy_links WHERE source = ?').get(aliased + '-source').lead, a);
@@ -292,4 +297,29 @@ test('apply to an empty offline directory keeps it empty', t => {
   assert.equal(migrateCustomerIdentity(folder, { ...policy, apply: true }).backup, null);
   assert.equal(existsSync(join(folder, 'employee-wecom-chats.sqlite')), false);
   assert.deepEqual(readdirSync(folder), []);
+});
+
+test('dry run reports bind and suggest, and apply binds strong evidence while keeping name-only suggestions in claims', t => {
+  const env = fixture(t);
+  const id = weComCustomerId(corpId, 'suggestion');
+  const proposed = customer(id, '重复名称');
+  const contacts = [...env.anchors, proposed];
+  writeFileSync(join(env.folder, 'leads.json'), JSON.stringify(contacts));
+  const before = snapshot(env.folder);
+  const report = migrateCustomerIdentity(env.folder, policy);
+  const matched = report.customers.find(row => row.from === sameName);
+  const waiting = report.customers.find(row => row.from === unknown);
+  assert.equal(matched.match.decision, 'bind');
+  assert.equal(waiting.match.decision, 'suggest');
+  assert.deepEqual(waiting.match.suggestions.map(row => row.leadId), [id]);
+  assert.deepEqual(waiting.match.suggestions[0].reasons, ['客户名称一致']);
+  assert.deepEqual(snapshot(env.folder), before);
+  migrateCustomerIdentity(env.folder, { ...policy, apply: true });
+  assert.equal(env.db.prepare('SELECT count(*) n FROM local_chat_messages WHERE lead = ?').get(b).n, 1);
+  const claim = env.db.prepare('SELECT suggestions FROM employee_chat_claims WHERE id = ?').get(waiting.to);
+  assert.deepEqual(JSON.parse(claim.suggestions), waiting.match.suggestions);
+  assert.equal(env.db.prepare('SELECT count(*) n FROM local_chat_messages WHERE lead = ?').get(id).n, 0);
+  const after = snapshot(env.folder);
+  assert.equal(migrateCustomerIdentity(env.folder, { ...policy, apply: true }).backup, null);
+  assert.deepEqual(snapshot(env.folder), after);
 });
