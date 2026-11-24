@@ -1,0 +1,227 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createWeComSync, runWeComSync } from '../sales-inbox/wecom-sync.mjs';
+import { applyWeComLifecycle, prepareWeComImport } from '../sales-inbox/wecom-leads.mjs';
+import { noContactPermission } from '../sales-inbox/status.mjs';
+import { createWeComNotifications } from '../sales-inbox/wecom-notify.mjs';
+import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
+import { customerLifecycle } from '../sales-inbox/customer-lifecycle.mjs';
+
+class RequestError extends Error {
+  constructor(status, message) { super(message); this.status = status; }
+}
+const corpId = 'wwFixture';
+const secret = 'fixture-only-secret-not-real';
+const day = '2026-11-24T09:00:00+08:00';
+const follow = (userid, createtime = 1234) => ({ userid, createtime });
+function fixture(t) {
+  const folder = mkdtempSync(join(tmpdir(), 'sales-sync-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const config = { corpId, secret, workbenchPort: 9, callGapMs: 3, maxPerTick: 1 };
+  const statePath = join(folder, 'state.json');
+  const configPath = join(folder, 'config.json');
+  writeFileSync(configPath, JSON.stringify(config));
+  const state = () => JSON.parse(readFileSync(statePath));
+  const lists = new Map([['a', []], ['b', []]]);
+  const details = new Map();
+  const records = new Map();
+  const calls = [];
+  const posts = [];
+  const warnings = [];
+  const logs = [];
+  const sleeps = [];
+  let now = Date.parse(day);
+  let replyLost;
+  const overrides = {
+    now: () => now, sleep: async ms => sleeps.push(ms), log: (...row) => logs.push(row.join(' ')), warn: msg => warnings.push(msg),
+    async fetchImpl(target, opts) {
+      const url = new URL(target);
+      const { pathname: path, searchParams: query } = url;
+      const user = query.get('userid');
+      calls.push([path, user]);
+      if (path === '/sales/api/lead') {
+        assert.equal(url.port, '9');
+        assert.equal(opts.headers['x-sales-pilot'], createHash('sha256').update('sales-wecom-import:' + secret).digest('hex'));
+        if (!opts.method) return Response.json({ leads: [...records.values()].map(lead => ({ ...lead.wecom, ownerId: lead.owner.id })) });
+        const body = JSON.parse(opts.body);
+        posts.push(body);
+        const existing = records.get(body.externalId);
+        try {
+          const at = new Date(now).toISOString();
+          const lead = body.action === 'wecom-import' ? prepareWeComImport(body, at, existing, RequestError)
+            : applyWeComLifecycle(existing, body, at, RequestError);
+          records.set(body.externalId, lead);
+          if (replyLost?.(body)) throw new Error('fixture reply lost after commit');
+          return Response.json({ created: !existing, lead });
+        } catch (error) {
+          if (!error.status) throw error;
+          return Response.json({ error: error.message }, { status: error.status });
+        }
+      }
+      assert.equal(url.hostname, 'qyapi.weixin.qq.com');
+      if (path.endsWith('/gettoken')) return Response.json({ errcode: 0, access_token: 'fake-token' });
+      assert.equal(query.get('access_token'), 'fake-token');
+      if (path.endsWith('/get_follow_user_list')) return Response.json({ errcode: 0, follow_user: [...lists.keys()] });
+      if (path.endsWith('/list')) {
+        const value = lists.get(user);
+        return Response.json(Array.isArray(value) ? { errcode: 0, external_userid: value } : { errcode: value, errmsg: 'fixture' });
+      }
+      if (path.endsWith('/externalcontact/get')) {
+        const id = query.get('external_userid');
+        return Response.json({ errcode: 0, external_contact: { external_userid: id, name: id }, follow_user: details.get(id) });
+      }
+      assert.equal(path, '/cgi-bin/user/get');
+      return Response.json({ errcode: 0, name: '员工 ' + user });
+    },
+  };
+  return { folder, configPath, statePath, state, lists, details, records, calls, posts, warnings, logs, sleeps,
+    create: () => createWeComSync({ config, statePath, ...overrides }),
+    cli: (args, extra = {}) => runWeComSync(['--config', configPath, '--state', statePath, ...args], { ...overrides, ...extra }),
+    clock: value => { now = Date.parse(value); }, loseReply: predicate => { replyLost = predicate; } };
+}
+
+test('removal needs two consecutive complete misses, restores, and keeps prior history', async t => {
+  const env = fixture(t);
+  await env.create().tick();
+  env.lists.set('a', ['customer']);
+  env.details.set('customer', [follow('a')]);
+  await env.create().tick();
+  const original = env.records.get('customer').events[0];
+  env.lists.set('a', []);
+  await env.create().tick();
+  assert.equal(env.posts.length, 1);
+  env.lists.set('b', 45009);
+  await env.create().tick();
+  env.lists.set('b', []);
+  await env.create().tick();
+  assert.equal(env.posts.length, 1);
+  await env.create().tick();
+  await env.create().tick();
+  assert.deepEqual(env.posts.map(row => row.kind), [undefined, 'removed']);
+  assert.equal(customerLifecycle(env.records.get('customer')).queueStatus, 'closed');
+  assert.equal(env.records.get('customer').events[0].type, 'wecom-removed');
+  env.lists.set('b', ['customer']);
+  await env.create().tick();
+  assert.deepEqual(env.posts.map(row => row.kind), [undefined, 'removed', 'restored']);
+  const restored = env.records.get('customer');
+  assert.equal(customerLifecycle(restored).queueStatus, 'following');
+  assert.equal(restored.events[0].type, 'wecom-restored');
+  assert.deepEqual(restored.events.at(-1), original);
+});
+
+test('owner change produces one handoff and notification, preserves chats and import still rejects another owner', async t => {
+  const env = fixture(t);
+  await env.create().tick();
+  env.lists.set('a', ['customer']);
+  env.details.set('customer', [follow('a'), follow('b', 2345)]);
+  await env.create().tick();
+  const initial = env.records.get('customer');
+  const local = createLocalWeComChats(env.folder);
+  const message = { id: 'f'.repeat(64), text: '既有沟通', direction: 'outgoing', at: day };
+  await local.receive(new Request('http://fixture.test/chats', { method: 'POST', headers: { 'content-type': 'application/json' },
+    body: JSON.stringify({ leadId: initial.id, source: 'c'.repeat(64), messages: [message] }) }), initial.owner.id, () => [initial]);
+  env.lists.set('a', []);
+  env.lists.set('b', ['customer']);
+  await env.create().tick();
+  assert.equal(env.posts.length, 1);
+  env.details.set('customer', [follow('b')]);
+  env.loseReply(body => body.kind === 'owner-changed');
+  await env.create().tick();
+  await env.create().tick();
+  assert.deepEqual(env.posts.map(row => row.kind), [undefined, 'owner-changed']);
+  const lead = env.records.get('customer');
+  assert.equal(lead.id, initial.id);
+  assert.equal(lead.wecom.memberId, 'b');
+  assert.equal(lead.initialOwnerId, initial.owner.id);
+  assert.equal(lead.events[0].type, 'handoff');
+  assert.deepEqual(lead.events[0].fromOwner, initial.owner);
+  assert.equal(local.summary(lead).count, 1);
+  assert.throws(() => prepareWeComImport(env.posts[0], day, lead, RequestError), { status: 409 });
+  const sent = [];
+  const notices = () => createWeComNotifications({ folder: env.folder, readConfig: () => ({
+    corpId, secret, notify: { enabled: true, agentId: 100001 },
+  }), loadLeads: () => [lead], localWeCom: local, peopleFor: () => [lead.owner], now: () => Date.parse(day),
+  fetchImpl(url, opts) {
+    if (url.pathname.endsWith('/gettoken')) return Response.json({ errcode: 0, access_token: 'fake' });
+    sent.push(JSON.parse(opts.body));
+    return Response.json({ errcode: 0 });
+  } });
+  await notices().tick();
+  await notices().tick();
+  assert.deepEqual(sent.filter(row => row.text.content.includes('客户转交')).map(row => row.touser), ['b']);
+});
+
+test('84061 warns only once, skips that member until the next business day, and status names the member', async t => {
+  const env = fixture(t);
+  env.lists.set('a', 84061);
+  await env.create().tick();
+  await env.create().tick();
+  assert.equal(env.calls.filter(([path, user]) => path.endsWith('/list') && user === 'a').length, 1);
+  assert.equal(env.warnings.filter(row => row.includes('84061')).length, 1);
+  assert.deepEqual(noContactPermission(env.state(), day), [{ memberId: 'a', code: 84061 }]);
+  env.clock('2026-11-25T00:00:00+08:00');
+  await env.create().tick();
+  assert.equal(env.warnings.filter(row => row.includes('84061')).length, 2);
+  assert.equal(env.logs.filter(row => row.includes('2026-11-24 成员错误汇总：a/84061 × 1')).length, 1);
+});
+
+test('repeated member errors count without repeated warning and report once next day', async t => {
+  const env = fixture(t);
+  await env.create().tick();
+  env.lists.set('a', 45009);
+  await env.create().tick();
+  await env.create().tick();
+  assert.equal(env.warnings.length, 1);
+  assert.equal(Object.values(env.state().memberWarnings)[0].count, 2);
+  env.clock('2026-11-25T00:00:00+08:00');
+  await env.create().tick();
+  await env.create().tick();
+  assert.equal(env.logs.filter(row => row.includes('2026-11-24 成员错误汇总：a/45009 × 2')).length, 1);
+});
+
+test('--import-existing --dry-run prints earliest owner distribution without any file or workbench write', async t => {
+  const env = fixture(t);
+  env.lists.set('a', ['one', 'two']);
+  env.lists.set('b', ['one']);
+  env.details.set('one', [follow('a', 9999), follow('b')]);
+  env.details.set('two', [follow('a')]);
+  const names = readdirSync(env.folder);
+  const bytes = names.map(name => readFileSync(join(env.folder, name)));
+  const result = await env.cli(['--import-existing', '--dry-run']);
+  assert.equal(result.candidates, 2);
+  assert.deepEqual(result.owners.map(row => [row.memberId, row.count]), [['b', 1], ['a', 1]]);
+  assert.ok(env.logs.some(line => line.includes('存量客户结果')));
+  assert.ok(env.sleeps.includes(3));
+  assert.ok(env.sleeps.includes(120000));
+  assert.equal(env.calls.filter(([path]) => path === '/sales/api/lead').length, 0);
+  assert.deepEqual(readdirSync(env.folder), names);
+  assert.deepEqual(names.map(name => readFileSync(join(env.folder, name))), bytes);
+  await env.create().tick();
+  const before = readFileSync(env.statePath);
+  await env.cli(['--import-existing', '--dry-run']);
+  assert.deepEqual(readFileSync(env.statePath), before);
+});
+
+test('backfill resumes from per-customer checkpoints including a committed import with a lost reply', async t => {
+  const env = fixture(t);
+  env.lists.set('a', ['one', 'two', 'three']);
+  for (const id of ['one', 'two', 'three']) env.details.set(id, [follow('a')]);
+  await env.create().tick();
+  env.loseReply(body => body.externalId === 'two');
+  const first = await env.cli(['--import-existing'], { stopped: () => env.posts.length >= 2 });
+  assert.equal(first.imported, 1);
+  assert.equal(env.state().seen.one.baseline, undefined);
+  assert.equal(env.state().seen.two.baseline, true);
+  env.loseReply(() => false);
+  const rest = await env.cli(['--import-existing']);
+  assert.equal(rest.imported, 1);
+  assert.deepEqual(env.posts.map(body => [body.externalId, body.backfill]), [['one', true], ['two', true], ['three', true]]);
+  assert.ok(Object.values(env.state().seen).every(row => !row.baseline));
+  assert.deepEqual([...env.records.values()].map(row => row.source), Array(3).fill('企微存量导入'));
+  assert.equal((await env.cli(['--import-existing'])).imported, 0);
+});
+

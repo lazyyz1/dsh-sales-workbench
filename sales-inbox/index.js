@@ -25,7 +25,7 @@ import { createDailyUpload } from './daily-upload.mjs';
 import { createSalesAccounts, createSalesTeam } from './sales-accounts.mjs';
 import { createWeComLogin, readWeComLoginConfig } from './sales-wecom-login.mjs';
 import { createWeComNotifications } from './wecom-notify.mjs';
-import { prepareWeComImport, weComCustomerId } from './wecom-leads.mjs';
+import { applyWeComLifecycle, prepareWeComImport, weComCustomerId } from './wecom-leads.mjs';
 import { createSalesGateway, readSalesGateway } from './sales-team-gateway.mjs';
 import { createHarnessSalesFeishuLogin } from './sales-feishu-login.mjs';
 
@@ -858,6 +858,20 @@ export function apply(ctx) {
     });
   }
 
+  async function changeWeComLifecycle(request, body, at) {
+    if (!wecomWorker(request)) throw new RequestError(403, '请通过本机企微同步器更新客户状态');
+    const id = weComCustomerId(body.corpId, body.externalId);
+    return handleWeComLead(id, async () => {
+      const previous = load().find(item => item.id === id);
+      const lead = applyWeComLifecycle(previous, body, at, RequestError);
+      if (previous !== lead) {
+        storeLead(lead);
+        localWeCom.queueDossier(lead.id);
+      }
+      return { lead, changed: previous !== lead };
+    });
+  }
+
   function recordFollow(lead, body, at) {
     const text = typeof body.note === 'string' ? body.note.trim() : '';
     const nextAt = typeof body.nextAt === 'string' ? body.nextAt : '';
@@ -1054,7 +1068,10 @@ export function apply(ctx) {
       guard(request);
       const worker = wecomWorker(request);
       if (request.method === 'GET') {
-        return send(response, 200, worker ? { leads: [] } : payload(load().filter(item => !item.wecom)));
+        return send(response, 200, worker ? { leads: load().filter(lead => lead.wecom?.externalId && !lead.wecom.local)
+          .map(lead => ({ corpId: lead.wecom.corpId, externalId: lead.wecom.externalId, memberId: lead.wecom.memberId,
+            ownerId: lead.wecomOwnerId ?? lead.owner?.id, removed: Boolean(lead.wecom.removed) })) }
+          : payload(load().filter(item => !item.wecom)));
       }
       if (request.method !== 'POST') throw new RequestError(405, '操作不支持');
       if (!request.headers['content-type']?.startsWith('application/json')) {
@@ -1065,6 +1082,7 @@ export function apply(ctx) {
       const leads = load();
       const at = new Date().toISOString();
       if (body.action === 'wecom-import') return send(response, 200, await importWeCom(request, body, at));
+      if (body.action === 'wecom-lifecycle') return send(response, 200, await changeWeComLifecycle(request, body, at));
       if (worker) throw new RequestError(403, '同步器只可导入企微客户');
       if (body.action === 'chat-sync') return withLeadRefresh(async () => {
         // 一键：触发企微本地采集 → 读归档库 → 合并进各客资 profile

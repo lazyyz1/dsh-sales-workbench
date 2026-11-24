@@ -33,3 +33,35 @@ export function prepareWeComImport(body, at, existing, RequestError) {
     ...(!existing && backfill === true ? { backfill: true } : {}) };
   return lead;
 }
+
+export function applyWeComLifecycle(lead, body, at, RequestError) {
+  const { corpId, externalId, kind, memberId, ownerName, operationId } = body;
+  if (!validWeComId(corpId) || !validWeComId(externalId) || !validWeComId(operationId) ||
+      !['removed', 'restored', 'owner-changed'].includes(kind) ||
+      (kind === 'owner-changed' && (!validWeComId(memberId) || !validWeComName(ownerName)))) {
+    throw new RequestError(400, '企微客户状态变更资料有误。');
+  }
+  if (!lead?.wecom || lead.wecom?.local || lead.id !== weComCustomerId(corpId, externalId)) {
+    throw new RequestError(404, '找不到该企微客户。');
+  }
+  const event = { id: operationId, at, actor: '企业微信' };
+  const events = lead.events || [];
+  if (events.some(row => row.id === operationId)) return lead;
+  let next;
+  if (kind === 'owner-changed') {
+    const owner = { id: weComOwnerId(corpId, memberId), name: ownerName.trim() };
+    if ((lead.wecomOwnerId ?? lead.owner?.id) === owner.id) return lead;
+    next = { ...lead, owner, initialOwnerId: lead.initialOwnerId ?? lead.owner?.id,
+      wecomOwnerId: owner.id, wecom: { ...lead.wecom, corpId, externalId, memberId } };
+    Object.assign(event, { type: 'handoff', fromOwner: lead.owner, toOwner: owner,
+      text: '企微客户转交至 ' + owner.name, wecomNotice: { type: 'handoff', memberId } });
+  } else {
+    const removed = kind === 'removed';
+    if (Boolean(lead.wecom.removed) === removed) return lead;
+    next = { ...lead, queueOverride: removed ? 'closed' : 'following',
+      wecom: { ...lead.wecom, corpId, externalId, removed } };
+    Object.assign(event, { type: 'wecom-' + kind, text: removed ? '客户已不在企微好友列表' : '客户重新出现在企微好友列表' });
+  }
+  next.events = [event, ...events];
+  return next;
+}

@@ -58,6 +58,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, dossierLea
         PRIMARY KEY (owner, lead, id)
       );
       CREATE INDEX IF NOT EXISTS local_chat_timeline ON local_chat_messages (owner, lead, sent_at);
+      CREATE INDEX IF NOT EXISTS local_chat_customer ON local_chat_messages (lead, sent_at);
       CREATE TABLE IF NOT EXISTS local_chat_revisions (
         owner TEXT NOT NULL, lead TEXT NOT NULL, id TEXT NOT NULL, fingerprint TEXT NOT NULL,
         PRIMARY KEY (owner, lead, id, fingerprint)
@@ -166,14 +167,21 @@ export function createLocalWeComChats(folder, { trackDossier = false, dossierLea
     if (!owner || !existsSync(filename)) return { count: 0, lastAt: '', messages: [] };
     const db = new DatabaseSync(filename, { readOnly: true });
     try {
+      if (!hasTable(db, 'local_chat_messages')) return { count: 0, lastAt: '', messages: [] };
+      const canonical = /^WECOM-[a-f0-9]{24}$/.test(lead.id);
+      const target = canonical ? 'lead = ?' : 'lead = ? AND owner = ?';
+      const params = canonical ? [lead.id] : [lead.id, owner];
       const { count, lastAt, firstOutgoingAt } = db.prepare(
-        "SELECT count(*) count, max(sent_at) lastAt, min(CASE WHEN direction = 'outgoing' THEN sent_at END) firstOutgoingAt FROM local_chat_messages WHERE owner = ? AND lead = ?"
-      ).get(owner, lead.id);
+        "SELECT count(DISTINCT id) count, max(sent_at) lastAt, min(CASE WHEN direction = 'outgoing' THEN sent_at END) firstOutgoingAt FROM local_chat_messages WHERE " + target
+      ).get(...params);
       const messages = includeMessages && count ? db.prepare(
-        'SELECT id, sent_at at, direction, body text FROM local_chat_messages WHERE owner = ? AND lead = ? ORDER BY sent_at DESC, id DESC LIMIT ?'
-      ).all(owner, lead.id, limit).reverse().map(row => ({ ...row, source: 'employee-local', type: 'text' })) : [];
+        `SELECT id, sent_at at, direction, body text FROM (
+          SELECT *, row_number() OVER (PARTITION BY id ORDER BY owner = ? DESC, sent_at DESC, owner) AS position
+          FROM local_chat_messages WHERE ${target}
+        ) WHERE position = 1 ORDER BY sent_at DESC, id DESC LIMIT ?`
+      ).all(owner, ...params, limit).reverse().map(row => ({ ...row, source: 'employee-local', type: 'text' })) : [];
       const revisions = includeMessages && count && hasTable(db, 'local_chat_revisions')
-        ? db.prepare('SELECT id, fingerprint FROM local_chat_revisions WHERE owner = ? AND lead = ?').all(owner, lead.id) : [];
+        ? db.prepare('SELECT DISTINCT id, fingerprint FROM local_chat_revisions WHERE ' + target).all(...params) : [];
       return { count, lastAt: lastAt || '', firstOutgoingAt, messages, revisions };
     } finally { db.close(); }
   }

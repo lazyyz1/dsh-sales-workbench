@@ -4,6 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { archiveSummary } from './chat-sync.mjs';
+import { businessDate } from './sales-daily.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const CONFIG = join(HERE, 'wecom-sync.config.json');
@@ -33,14 +34,14 @@ function alive(pid) {
   }
 }
 
-async function wecomToken(corpId, secret) {
+async function wecomToken(corpId, secret, fetchImpl) {
   const now = Date.now();
   if (tokenCache.value && tokenCache.corpId === corpId && now - tokenCache.at < TOKEN_TTL) {
     return tokenCache.value;
   }
   const url = 'https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid='
     + encodeURIComponent(corpId) + '&corpsecret=' + encodeURIComponent(secret);
-  const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  const response = await fetchImpl(url, { signal: AbortSignal.timeout(8000) });
   const data = await response.json();
   if (data.errcode) {
     throw Object.assign(new Error(data.errmsg || 'gettoken 失败'), { code: data.errcode });
@@ -49,7 +50,7 @@ async function wecomToken(corpId, secret) {
   return data.access_token;
 }
 
-export async function probeWecom(override) {
+export async function probeWecom(override, { fetchImpl = fetch } = {}) {
   const config = readJson(CONFIG, null);
   const corpId = (override?.corpId || config?.corpId || '').trim();
   const secret = (override?.secret || config?.secret || '').trim();
@@ -58,7 +59,7 @@ export async function probeWecom(override) {
   }
   let token;
   try {
-    token = await wecomToken(corpId, secret);
+    token = await wecomToken(corpId, secret, fetchImpl);
   } catch (error) {
     return {
       ok: false,
@@ -74,7 +75,7 @@ export async function probeWecom(override) {
   let code = null;
   let message = '';
   try {
-    const response = await fetch(
+    const response = await fetchImpl(
       'https://qyapi.weixin.qq.com/cgi-bin/externalcontact/get_follow_user_list?access_token='
         + encodeURIComponent(token),
       { signal: AbortSignal.timeout(8000) },
@@ -101,6 +102,11 @@ export async function probeWecom(override) {
     message,
     ip: config?.egressIp || null,
   };
+}
+
+export function noContactPermission(state, at = Date.now()) {
+  return state.warningDay === businessDate(at) ? Object.values(state.memberWarnings || {})
+    .filter(row => row.code === 84061).map(row => ({ memberId: row.userId, code: row.code })) : [];
 }
 
 function probeSync() {
@@ -130,6 +136,7 @@ function probeSync() {
     pending,
     lastScan,
     lastLine,
+    noContactPermission: noContactPermission(state),
   };
 }
 

@@ -2423,6 +2423,9 @@ const bundle = {
           row('飞书', (feishuStat?.failed ?? 0) === 0 && (feishuStat?.leads ?? 0) > 0,
             (feishuStat?.synced ?? 0) + ' 同步 / ' + (feishuStat?.leads ?? 0) + ' 客资')),
 
+        Boolean(sync?.noContactPermission?.length) && h('p', { className: 'sales-set-status' },
+          '无客户联系权限 · ' + sync.noContactPermission.map(row => row.memberId).join('、')),
+
         status?.notifications && h('details', { className: 'sales-set-status' },
           h('summary', null, '通知 · ' + (status.notifications.enabled ? '已开启' : '演练模式')),
           status.notifications.recent.length ? h('ul', null, status.notifications.recent.map(entry =>
