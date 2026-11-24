@@ -56,7 +56,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const { feishuConfig, wecomReportTable, feishuReportTables, feishuTransport, callFeishuCli, callFeishu, loadSalesKnowledge } =
     createFeishuServices({ env, fetchImpl, now });
   mkdirSync(folder, { recursive: true });
-  const storage = initializeWorkbench(folder, { log: (...args) => logger.error(...args) });
+  const storage = initializeWorkbench(folder, { requirePeople: true, log: (...args) => logger.error(...args) });
   const readOnlyResponse = request => storage.readOnly && request?.method !== 'GET'
     ? Response.json({ error: storage.unavailable().message }, { status: 503, headers: { 'cache-control': 'no-store' } }) : null;
   const load = ownerId => leadServices.load(ownerId);
@@ -88,7 +88,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     dossierConfig, localWeCom, dossiers, autoGradeEnabled, gradeSuggestions, callFeishu, getLead, readMessages, env,
   });
   const { accounts, wecomLogin, wecomLoginConfig, companyIdentity, localChatSources, gatewayConfig } =
-    createAccountServices({ folder, storage, load, readSyncConfig, fetchImpl, now });
+    createAccountServices({ folder, storage, readSyncConfig, fetchImpl, now });
   const chatWorkspace = createChatWorkspace({
     folder,
     archivePath: join(archiveHome, 'serverData', 'archive.db'),
@@ -119,6 +119,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   const salesTeam = accounts && createSalesTeam({
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure,
+    readOnlyResponse, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
     leadsFor: id => ownedLeadsFor(id).map(lead => projectCustomer(lead, id)), ownedLeadsFor,
     masterConfigured, collectionStatus, transcriptionAvailable: config.harnessEntry === false ? false : undefined,
     notificationStatus: async () => ({ notifications: notices.status(), analysisCalls: customerAnalysis.status(),
@@ -164,6 +165,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...archive.routes,
     ...connections.routes,
     ['/sales/api/lead', createLeadCallback({ load, payload, wecomWorker, importWeCom, changeWeComLifecycle,
+      wecomMember: lead => accounts.directory?.get(lead.wecomOwnerId ?? lead.owner?.id)?.wecom_user_id ?? lead.wecom.memberId,
       withLeadRefresh, collectLeadChanges: archive.collectLeadChanges, syncWeComLead, analyzeLeads, readMessages, hasModel,
       customerAnalysis, repairEnvironment, connections, archive, logger, now })],
     ['/sales/team', teamRoutes.handleSalesTeam],
@@ -181,7 +183,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   ]);
   const routes = new Map(routeSpecs.map(spec => [spec.path, async request => {
     try {
-      if (spec.transport === 'web' && storage.readOnly && request.method !== 'GET') throw storage.unavailable();
+      if (storage.readOnly && request && request.method !== 'GET') throw storage.unavailable();
       return await handlers.get(spec.path)(request);
     } catch (error) {
       const known = error instanceof RequestError || error instanceof WorkbenchStorageError;

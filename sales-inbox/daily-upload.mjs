@@ -11,7 +11,7 @@ export class DailyUploadError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-export function createDailyUpload({ file, table, url, callFeishu, dateFor }) {
+export function createDailyUpload({ file, table, url, callFeishu, dateFor, aliasesFor = () => [] }) {
   let schema;
   const keyFor = (id, date) => date + '|' + id;
 
@@ -35,7 +35,7 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor }) {
     return schema;
   }
 
-  async function lookup(key) {
+  async function lookupExact(key) {
     const condition = JSON.stringify({ logic: 'and', conditions: [['同步键', '==', key]] });
     const result = await callFeishu('+record-list', ['--limit', '2', '--format', 'json', '--filter-json', condition,
       ...columns.flatMap(name => ['--field-id', name])], table);
@@ -49,6 +49,19 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor }) {
     const fields = Object.fromEntries(columns.map(name => [name, result.data[0][result.fields.indexOf(name)]]));
     if (fields.同步键 !== key || !/^rec[A-Za-z0-9_]+$/.test(id)) throw new DailyUploadError(409, '飞书返回的日报同步键不一致');
     return { id, fields };
+  }
+
+  async function lookup(key) {
+    const direct = await lookupExact(key);
+    const split = key.indexOf('|');
+    const oldKeys = aliasesFor(key.slice(split + 1)).map(id => key.slice(0, split + 1) + id);
+    let remote = direct;
+    for (const old of oldKeys) {
+      const row = await lookupExact(old);
+      if (remote && row && remote.id !== row.id) throw new DailyUploadError(409, '人员合并前后存在多条飞书日报，请先核对');
+      remote ||= row;
+    }
+    return remote;
   }
 
   function reportFields(person, date, { metrics, activity }) {
@@ -65,10 +78,12 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor }) {
     };
   }
 
+  const matches = (row, fields) => columns.every(name => name === '统计日期'
+    ? dateFor(row.fields[name]) === dateFor(fields[name]) : row.fields[name] === fields[name]);
   const transfer = createVersionedUpload({ file, target: ['daily', table, url], url, ErrorType: DailyUploadError, lookup, prepare,
     send: (id, fields) => callFeishu('+record-upsert', [...(id ? ['--record-id', id] : []), '--json', JSON.stringify(fields)], table),
-    matches: (row, fields) => columns.every(name => name === '统计日期'
-      ? dateFor(row.fields[name]) === dateFor(fields[name]) : row.fields[name] === fields[name]),
+    matches,
+    recoverMatches: (row, fields) => matches({ ...row, fields: { ...row.fields, 同步键: fields.同步键 } }, fields),
   });
   return {
     upload(person, date, readReport, { beforeWrite } = {}) {

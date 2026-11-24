@@ -5,7 +5,8 @@ import { createReviewData } from './communication-review.mjs';
 
 export const uploadVersion = fields => createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 
-export function createVersionedUpload({ file, target, url, ErrorType, lookup, send, matches, prepare = async () => {} }) {
+export function createVersionedUpload({ file, target, url, ErrorType, lookup, send, matches, recoverMatches = matches,
+  prepare = async () => {} }) {
   const data = createReviewData(file);
   const running = new Set();
   const targetKey = uploadVersion(target);
@@ -62,7 +63,7 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
       }
       if (before.syncState === 'needs-review' && before.operation?.state === 'unknown') {
         const previousId = before.operation.recordId;
-        if (remote && (!previousId || remote.id === previousId) && matches(remote, before.operation.fields)) {
+        if (remote && (!previousId || remote.id === previousId) && recoverMatches(remote, before.operation.fields)) {
           data.transaction(() => {
             lastReceipt = verified(key, remote.id, before.operation, expected);
             expected = data.get(id);

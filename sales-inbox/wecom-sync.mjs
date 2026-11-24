@@ -4,7 +4,6 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { businessDate } from './sales-daily.mjs';
-import { weComOwnerId } from './sales-wecom-login.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const API = 'https://qyapi.weixin.qq.com/cgi-bin';
@@ -243,14 +242,12 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
     for (const row of rows) {
       if (row.corpId !== corpId || typeof row.externalId !== 'string') continue;
       const seen = state.seen[row.externalId] ??= { at: new Date(now()).toISOString() };
+      if (row.ownerId?.startsWith('P-')) seen.ownerPersonId = row.ownerId;
       delete seen.baseline;
       seen.matchingClues = row.matchingClues === true || Object.hasOwn(row, 'createtime');
       const candidates = present.get(row.externalId);
       if (row.memberId) seen.owner = row.memberId;
-      else if (row.ownerId) {
-        const matching = state.members.find(id => weComOwnerId(corpId, id) === row.ownerId);
-        if (matching || (seen.owner && weComOwnerId(corpId, seen.owner) !== row.ownerId)) seen.owner = matching;
-      }
+      else if (candidates?.size === 1 && complete) seen.owner = [...candidates][0];
       // Existing uncounted missing entries are from the previous synchronizer.
       if (row.removed) state.missing[row.externalId] = { count: 2, removed: true };
       else if (!complete && !candidates && !state.missing[row.externalId]?.removed) delete state.missing[row.externalId];

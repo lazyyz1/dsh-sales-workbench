@@ -4,6 +4,7 @@ import { weComOwnerId } from './sales-wecom-login.mjs';
 export const weComCustomerId = (corpId, externalId) =>
   'WECOM-' + createHash('sha256').update(corpId + ':' + externalId).digest('hex').slice(0, 24);
 export const isWeComCustomerId = value => typeof value === 'string' && /^WECOM-[a-f0-9]{24}$/.test(value);
+export const isLocalWeComCustomerId = value => typeof value === 'string' && value.startsWith('local-wecom-');
 export const validWeComId = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(value);
 export const validWeComName = value => typeof value === 'string' && !!value.trim() && value.length <= 200;
 
@@ -19,14 +20,15 @@ function matchingClues(body) {
   };
 }
 
-export function prepareWeComImport(body, at, existing, RequestError) {
+export function prepareWeComImport(body, at, existing, RequestError, resolveOwner) {
   const { corpId, externalId, name, memberId, ownerName, enteredAt, addWay, backfill } = body;
   if (!validWeComId(corpId) || !validWeComId(externalId) || !validWeComId(memberId) ||
       !validWeComName(name) || !validWeComName(ownerName) || !Number.isFinite(Date.parse(enteredAt))) {
     throw new RequestError(400, '企微客资缺少有效的客户、接待人或添加时间。');
   }
   const id = weComCustomerId(corpId, externalId);
-  const owner = { id: weComOwnerId(corpId, memberId), name: ownerName.trim() };
+  const owner = resolveOwner ? resolveOwner(corpId, memberId, ownerName.trim()) :
+    { id: weComOwnerId(corpId, memberId), name: ownerName.trim() };
   if (existing?.owner && (existing.wecomOwnerId ?? existing.owner.id) !== owner.id) {
     throw new RequestError(409, '该客户已归属其他接待人，请先核对企微。');
   }
@@ -36,7 +38,7 @@ export function prepareWeComImport(body, at, existing, RequestError) {
     note: backfill === true ? '从企微同步的存量客户。' : '企微新增客户，等待接待人记录首联。', enteredAt, nextAt: '',
     events: [{ type: 'import', id: 'wecom-import:' + id, at, actor: '企业微信',
       text: (backfill === true ? '存量客户直接归属 ' : '新增客户直接归属 ') + owner.name,
-      ...(backfill === true ? {} : { wecomNotice: { type: 'assigned', memberId } }) }],
+      ...(backfill === true ? {} : { wecomNotice: { type: 'assigned', ...(resolveOwner ? { recipient: owner.id } : { memberId }) } }) }],
   };
   if (!lead.owner) {
     lead.owner = owner;
@@ -48,7 +50,7 @@ export function prepareWeComImport(body, at, existing, RequestError) {
   return lead;
 }
 
-export function applyWeComLifecycle(lead, body, at, RequestError) {
+export function applyWeComLifecycle(lead, body, at, RequestError, resolveOwner) {
   const { corpId, externalId, kind, memberId, ownerName, operationId } = body;
   if (!validWeComId(corpId) || !validWeComId(externalId) || !validWeComId(operationId) ||
       !['removed', 'restored', 'owner-changed', 'matching-clues'].includes(kind) ||
@@ -60,7 +62,8 @@ export function applyWeComLifecycle(lead, body, at, RequestError) {
     throw new RequestError(404, '找不到该企微客户。');
   }
   if (kind === 'matching-clues') {
-    if ((lead.wecomOwnerId ?? lead.owner?.id) !== weComOwnerId(corpId, memberId)) {
+    const ownerId = resolveOwner ? resolveOwner(corpId, memberId, lead.owner?.name).id : weComOwnerId(corpId, memberId);
+    if ((lead.wecomOwnerId ?? lead.owner?.id) !== ownerId) {
       throw new RequestError(409, '客户负责人已变化，请重新获取匹配资料。');
     }
     const wecom = { ...lead.wecom, memberId, ...matchingClues(body) };
@@ -71,13 +74,15 @@ export function applyWeComLifecycle(lead, body, at, RequestError) {
   if (events.some(row => row.id === operationId)) return lead;
   let next;
   if (kind === 'owner-changed') {
-    const owner = { id: weComOwnerId(corpId, memberId), name: ownerName.trim() };
+    const owner = resolveOwner ? resolveOwner(corpId, memberId, ownerName.trim()) :
+      { id: weComOwnerId(corpId, memberId), name: ownerName.trim() };
     if ((lead.wecomOwnerId ?? lead.owner?.id) === owner.id) return lead;
     next = { ...lead, owner, initialOwnerId: lead.initialOwnerId ?? lead.owner?.id,
       wecomOwnerId: owner.id, wecom: { ...lead.wecom, corpId, externalId, memberId,
         ...matchingClues({ matchingClues: body.matchingClues || {} }) } };
     Object.assign(event, { type: 'handoff', fromOwner: lead.owner, toOwner: owner,
-      text: '企微客户转交至 ' + owner.name, wecomNotice: { type: 'handoff', memberId } });
+      text: '企微客户转交至 ' + owner.name,
+      wecomNotice: { type: 'handoff', ...(resolveOwner ? { recipient: owner.id } : { memberId }) } });
   } else {
     const removed = kind === 'removed';
     if (Boolean(lead.wecom.removed) === removed) return lead;

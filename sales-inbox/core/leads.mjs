@@ -3,7 +3,7 @@ import { storeLead, WorkbenchStorageError } from '../store/index.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
 import { manualGradeLocked } from '../sales-grading.mjs';
 import { salesCustomerCard } from '../sales-daily.mjs';
-import { applyWeComLifecycle, isWeComCustomerId, prepareWeComImport, weComCustomerId } from '../wecom-leads.mjs';
+import { applyWeComLifecycle, isLocalWeComCustomerId, isWeComCustomerId, prepareWeComImport, weComCustomerId } from '../wecom-leads.mjs';
 import { readBody, reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 
@@ -11,6 +11,11 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
   chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
   callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, logger = console, now = Date.now, transcriptionAvailable }) {
   const includeDailyLead = isMasterCustomer;
+  const supported = id => isWeComCustomerId(id) || isLocalWeComCustomerId(id);
+  const resolveOwner = (corpId, memberId, name) => {
+    const person = accounts.directory.forWeCom(corpId, memberId, name || '企微成员');
+    return { id: person.id, name: person.name };
+  };
   let refreshingLeadData = false;
 
   async function withLeadRefresh(refresh) {
@@ -31,9 +36,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
         }
       }
     }
-    for (const member of accounts?.mappedMembers(wecomLoginConfig().corpId) || []) {
-      if (!people.has(member.id)) people.set(member.id, member);
-    }
+    for (const member of accounts?.mappedMembers(wecomLoginConfig().corpId) || []) people.set(member.id, member);
     return [...people.values()];
   }
 
@@ -46,13 +49,16 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
   function load(ownerId) {
     const claims = Map.groupBy(localWeCom.claimEvents(), ([id]) => id);
     const contacts = storage.listCustomers({ ownerId }).map(row => row.body);
-    if (storage.readOnly) contacts.push(...localWeCom.importedLeads().filter(lead => !ownerId || lead.owner?.id === ownerId));
-    return contacts.filter(lead => isWeComCustomerId(lead.id))
-      .map(lead => projectLead(lead, claims.get(lead.id)?.map(([, event]) => event)));
+    if (storage.readOnly && !storage.sqlite) contacts.push(...localWeCom.importedLeads().filter(lead => !ownerId || lead.owner?.id === ownerId));
+    const people = new Map(accounts.mappedMembers().map(person => [person.id, person]));
+    return contacts.filter(lead => supported(lead.id)).map(lead => {
+      const person = people.get(lead.owner?.id);
+      return projectLead(person ? { ...lead, owner: person } : lead, claims.get(lead.id)?.map(([, event]) => event));
+    });
   }
 
   function getLead(id) {
-    if (!isWeComCustomerId(id)) return;
+    if (!supported(id)) return;
     if (storage.readOnly) return load().find(lead => lead.id === id);
     const row = storage.getCustomer(id);
     if (row) return projectLead(row.body, localWeCom.claimEvents(id).map(([, event]) => event));
@@ -62,8 +68,26 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     return storage.updateCustomer(id, current => mutate(projectLead(current))).body;
   }
 
-  if (!storage.readOnly && storage.listCustomers().some(row => row.id.startsWith('local-wecom-'))) {
-    logger.warn('[sales-inbox] 发现尚未统一身份的本机客资。请在切换前的备份上先执行客户身份迁移，再执行 SQLite 迁移。');
+  function transferCustomer(session, { customerId, id }) {
+    return storage.transaction(() => {
+      accounts.requireAdmin(session);
+      const person = accounts.directory.get(id);
+      if (person?.status !== 'active' || !person.wecom_user_id) throw new RequestError(409, '请选择已绑定企微的在职人员');
+      const lead = getLead(customerId);
+      if (!lead?.owner?.id) throw new RequestError(404, '找不到此客户');
+      if (lead.owner.id === id) return lead;
+      const owner = { id, name: person.name };
+      const at = new Date(now()).toISOString();
+      return updateLead(customerId, current => ({ ...current, owner,
+        initialOwnerId: current.initialOwnerId ?? current.owner.id,
+        ...(current.wecom?.externalId && !current.wecom.local ? {
+          wecomOwnerId: current.wecomOwnerId ?? current.owner.id,
+        } : {}),
+        events: [{ id: 'handoff-' + crypto.randomUUID(), type: 'handoff', at, actor: session.person.name,
+          employeeId: session.person.id, fromOwner: current.owner, toOwner: owner,
+          text: '客户转交至 ' + owner.name }, ...(current.events || [])],
+      }));
+    });
   }
 
   function projectCustomer(lead, actor = 'manager') {
@@ -84,6 +108,8 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     }
     const card = projectCustomer;
     return { lead: card(lead), leads: leads.map(card), agents: [...owners.values()], chatWorkspaceReady: true,
+      upgradeMessage: storage.peopleUnavailable ? storage.unavailable().message : undefined,
+      localIdentityPending: leads.filter(item => isLocalWeComCustomerId(item.id)).length,
       dailyAgents: peopleFor(leads.filter(includeDailyLead)), gradeSuggestionReady: Boolean(gradeSuggestions),
       salesAccountsReady: true, transcriptionAvailable,
       customerMaster: { configured: masterConfigured },
@@ -176,7 +202,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       let created;
       const lead = storeLead(storage, id, existing => {
         created = !existing;
-        return { ...prepareWeComImport(body, at, existing && projectLead(existing), RequestError), feishuSync: '同步中' };
+        return { ...prepareWeComImport(body, at, existing && projectLead(existing), RequestError, resolveOwner), feishuSync: '同步中' };
       });
       return { lead: await syncWeComLead(lead), created };
     });
@@ -189,7 +215,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       let changed;
       const lead = storeLead(storage, id, current => {
         const previous = current && projectLead(current);
-        const next = applyWeComLifecycle(previous, body, at, RequestError);
+        const next = applyWeComLifecycle(previous, body, at, RequestError, resolveOwner);
         changed = next !== previous;
         return changed ? next : undefined;
       });
@@ -233,18 +259,19 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
           }
           const data = await handleWeComLead(body.id, async () => {
             const lead = storeLead(storage, body.id, current => {
-              if (!current?.wecom || !current.owner || current.owner.id !== body.actor) throw new RequestError(403, '请切换为企微接待人。');
+              if ((!current?.wecom && !isLocalWeComCustomerId(body.id)) || !current?.owner ||
+                  current.owner.id !== body.actor) throw new RequestError(403, '请切换为企微接待人。');
               if (body.action === 'sync') return undefined;
               const at = new Date(now()).toISOString();
               const next = projectLead(current);
               next.events ||= [];
               recordFollow(next, body, at);
               next.firstFollowAt ||= at;
-              next.feishuSync = '同步中';
+              if (!isLocalWeComCustomerId(body.id)) next.feishuSync = '同步中';
               return next;
             });
             if (body.action === 'follow') localWeCom.queueDossier(lead.id);
-            await syncWeComLead(lead);
+            if (!isLocalWeComCustomerId(lead.id)) await syncWeComLead(lead);
             return payload(load(), lead);
           });
           return Response.json(data, { headers });
@@ -256,19 +283,19 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       },
   }];
 
-  return { load, getLead, updateLead, peopleFor, projectCustomer, payload, syncWeComLead, withLeadRefresh,
+  return { load, getLead, updateLead, peopleFor, projectCustomer, payload, syncWeComLead, withLeadRefresh, transferCustomer,
     wecomWorker, importWeCom, changeWeComLifecycle, busy: id => refreshingLeadData || (id ? wecomBusy.has(id) : wecomBusy.size > 0),
     routes };
 }
 
-export function createLeadCallback({ load, payload, wecomWorker, importWeCom, changeWeComLifecycle,
+export function createLeadCallback({ load, payload, wecomWorker, importWeCom, changeWeComLifecycle, wecomMember,
   withLeadRefresh, collectLeadChanges, syncWeComLead, analyzeLeads, readMessages, hasModel, customerAnalysis,
   repairEnvironment, connections, archive, logger, now }) {
   return async request => {
     const worker = wecomWorker(request);
     if (request.method === 'GET') {
       return reply(200, worker ? { leads: load().filter(lead => lead.wecom?.externalId && !lead.wecom.local)
-        .map(lead => ({ corpId: lead.wecom.corpId, externalId: lead.wecom.externalId, memberId: lead.wecom.memberId,
+        .map(lead => ({ corpId: lead.wecom.corpId, externalId: lead.wecom.externalId, memberId: wecomMember(lead),
           ownerId: lead.wecomOwnerId ?? lead.owner?.id, removed: Boolean(lead.wecom.removed),
           matchingClues: Boolean(lead.wecom.name) && Array.isArray(lead.wecom.remark_mobiles) })) }
         : payload(load().filter(item => !item.wecom)));

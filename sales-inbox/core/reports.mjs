@@ -40,6 +40,8 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
   const dailyUpload = createDailyUpload({
     file: join(folder, 'personnel-feishu-sync.json'), table: feishuReportTables.daily.id,
     url: feishuReportTables.daily.url, callFeishu, dateFor: businessDate,
+    aliasesFor: id => storage.readOnly ? [] : storage.read(db => db.prepare(
+      'SELECT legacy_id FROM people_aliases WHERE person_id = ? ORDER BY legacy_id').all(id).map(row => row.legacy_id)),
   });
   return { masterConfigured, customerMaster, dailyUpload, checkFeishu };
 }

@@ -10,16 +10,31 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     if (!tenant) return [];
     const config = readSyncConfig();
     const hours = config.notify?.collectionWorkHours;
-    return collectionStatus.list(tenant, accounts.collectionMembers(tenant, config.corpId),
-      validCollectionHours(hours) ? hours : undefined).filter(row => row.role !== 'owner');
+    const roster = accounts.collectionMembers(tenant, config.corpId);
+    const active = new Set(roster.filter(row => row.role !== 'owner').map(row => row.employeeId));
+    return collectionStatus.list(tenant, roster, validCollectionHours(hours) ? hours : undefined)
+      .filter(row => active.has(row.employeeId));
   }
   const notices = createWeComNotifications({
     folder, fetchImpl, now, readConfig: readSyncConfig, loadLeads: load, localWeCom, peopleFor, includeDailyLead, collectionEmployees,
     dailyReviewRows: daily.reviewRows, overdueDailyRows: daily.overdueRows,
+    recipients: {
+      byWeCom(corpId, userId) {
+        return accounts.directory?.resolvePerson({ wecomCorpId: corpId, wecomUserId: userId })?.id ?? '';
+      },
+      forLead(lead, corpId) {
+        const person = accounts.directory?.get(lead?.owner?.id ?? '');
+        return person && person.wecom_corp_id === corpId && person.status !== 'disabled' ? person.id : '';
+      },
+      toWeCom(id, corpId) {
+        const person = accounts.directory?.get(id);
+        return person && person.wecom_corp_id === corpId && person.status !== 'disabled' ? person.wecom_user_id : '';
+      },
+    },
     knownMembers(corpId) {
       const state = readWeComSyncState();
       return [...(state.members || []), ...Object.values(state.seen || {}).map(row => row.owner),
-        ...accounts.mappedWeComUserIds(corpId)];
+        ...accounts.members().filter(person => person.wecom_corp_id === corpId).map(person => person.wecom_user_id)];
     },
   });
   return { collectionStatus, collectionEmployees, notices };
