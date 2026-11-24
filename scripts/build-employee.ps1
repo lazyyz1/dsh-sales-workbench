@@ -29,6 +29,9 @@ foreach ($name in @('bridge.mjs','check-office.mjs','client.js','cordis.patch.ym
     'automatic-collection.mjs','collection-hours.mjs','archive/LICENSE.txt')) {
     $files["plugin/$name"] = Join-Path $employee $name
 }
+foreach ($name in @('automatic-collection.mjs','collection-hours.mjs','archive-messages.mjs','archive-onboarding.mjs','archive-runtime.mjs','batches.mjs')) {
+    $files["plugin/$name"] = Join-Path (Join-Path $sales 'collector') $name
+}
 foreach ($name in @('sales-team.html','sales-team.js','workspace.js','workspace.css')) {
     $files["plugin/workbench/$name"] = Join-Path $sales $name
 }
