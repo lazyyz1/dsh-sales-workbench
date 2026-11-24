@@ -1,7 +1,7 @@
 ﻿import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { businessDate, businessDayStart, makeDailyReport } from './sales-daily.mjs';
+import { businessDate, businessDayStart, dailySettings, makeDailyReport } from './sales-daily.mjs';
 import { customerLifecycle } from './customer-lifecycle.mjs';
 import { weComOwnerId } from './sales-wecom-login.mjs';
 
@@ -12,7 +12,7 @@ const tokenErrors = new Set([42001, 40014]);
 const retryCodes = new Set([-1, 45009, 45011, ...tokenErrors]);
 const userId = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(value);
 const labels = { assigned: '新客分配', 'first-response': '首响超时', due: '今日到期汇总', overdue: '逾期汇总',
-  handoff: '客户转交', 'collection-stale': '本机企微采集超时' };
+  handoff: '客户转交', 'collection-stale': '本机企微采集超时', 'daily-review': '日报待提交' };
 const collectionKey = row => JSON.stringify([row.tenant, row.employeeId]);
 
 function timeOfDay(value, fallback) {
@@ -26,12 +26,15 @@ function settings(raw) {
   const open = timeOfDay(start, '09:00');
   const close = timeOfDay(end, '21:00');
   const minutes = Number(notify.firstResponseMinutes);
+  const daily = dailySettings(raw.daily);
   return {
     enabled: notify.enabled === true, corpId: raw.corpId, secret: notify.secret || raw.secret,
     agentId: Number(notify.agentId), managers: [...new Set(Array.isArray(notify.managerUserIds) ? notify.managerUserIds.filter(userId) : [])],
     threshold: Number.isFinite(minutes) && minutes > 0 ? minutes * minute : 30 * minute,
     open, close: close > open ? close : close + day,
     digestAt: timeOfDay(notify.dueDigestAt, '09:30'),
+    reviewAt: timeOfDay(daily.reviewAt, '20:30'),
+    autoUpload: daily.autoUpload, autoUploadAt: timeOfDay(daily.autoUploadAt, '10:00'),
     workbenchUrl: /^https?:\/\/\S+$/i.test(notify.workbenchUrl || '') ? notify.workbenchUrl : '',
   };
 }
@@ -70,11 +73,13 @@ function deliveryError(message, retryable = false, unknown = false) {
 }
 
 export function createWeComNotifications({ folder, readConfig, loadLeads, localWeCom, peopleFor,
-  includeDailyLead = () => true, knownMembers = () => [], collectionEmployees = () => [], fetchImpl = fetch, now = Date.now }) {
+  includeDailyLead = () => true, knownMembers = () => [], collectionEmployees = () => [],
+  dailyReviewRows, overdueDailyRows, fetchImpl = fetch, now = Date.now }) {
   // Keep outbox locks and delivery recovery independent of chat ingestion.
   const filename = join(folder, 'wecom-notifications.sqlite');
   let token;
   let busy = false;
+  let lastDailyPlanMinute;
 
   function open() {
     const db = new DatabaseSync(filename);
@@ -160,12 +165,42 @@ export function createWeComNotifications({ folder, readConfig, loadLeads, localW
     customerLifecycle(lead, localWeCom.summary(lead).firstOutgoingAt).queueStatus === 'first' &&
     workingState(lead.enteredAt, at, cfg).overdue;
 
+  function planDailyNotices(db, at, cfg, leads, recipients, employees, known) {
+    const elapsed = at - businessDayStart(at);
+    const date = businessDate(at);
+    const hasNotice = db.prepare('SELECT 1 FROM wecom_notifications WHERE type = ? AND lead = ? AND batch = ?');
+    if (dailyReviewRows && elapsed >= cfg.reviewAt) {
+      for (const row of dailyReviewRows(at)) {
+        const key = 'owner:' + row.id;
+        if (!row.hasBusiness || hasNotice.get('daily-review', key, date)) continue;
+        const ids = new Set(leads.filter(lead => lead.owner?.id === row.id).map(lead => recipients.get(lead.id)).filter(Boolean));
+        const mapped = employees.find(employee => employee.ownerId === row.id);
+        const account = collectionRecipient(mapped, cfg.corpId, known) ||
+          resolveNoticeRecipient({ owner: { id: row.id } }, cfg.corpId, known);
+        if (account) ids.add(account);
+        const body = '今天 ' + row.automaticallyCounted + ' 位客户已自动统计，' +
+          (row.needsConfirmation ? row.needsConfirmation + ' 项待你确认。' : '可以直接提交。');
+        enqueue(db, 'daily-review', key, date, ids.size === 1 ? [...ids][0] : '', body, at);
+      }
+    }
+    if (overdueDailyRows && cfg.autoUpload && cfg.managers.length && elapsed >= cfg.autoUploadAt) {
+      const yesterday = businessDate(at - day);
+      if (hasNotice.get('overdue', 'daily:team', yesterday)) return;
+      const rows = overdueDailyRows(at);
+      if (!rows.length) return;
+      const body = ['昨日日报还有 ' + rows.length + ' 位销售待确认。', ...rows.slice(0, 12)
+        .map(row => String(row.name).slice(0, 24) + '昨日日报待确认 ' + row.needsConfirmation + ' 项')].join('\n');
+      for (const id of cfg.managers) enqueue(db, 'overdue', 'daily:team', yesterday, id, body, at);
+    }
+  }
+
   function plan(db, at, cfg, leads) {
     const date = businessDate(at);
     const known = knownMembers(cfg.corpId);
     const recipients = new Map(leads.map(lead => [lead.id, resolveNoticeRecipient(lead, cfg.corpId, known)]));
     const hasCollectionNotice = db.prepare("SELECT 1 FROM wecom_notifications WHERE type = 'collection-stale' AND lead = ? AND batch = ?");
-    for (const employee of collectionEmployees()) {
+    const employees = collectionEmployees();
+    for (const employee of employees) {
       const key = collectionKey(employee);
       if (employee.freshness !== 'stale' || hasCollectionNotice.get(key, date)) continue;
       const recipient = collectionRecipient(employee, cfg.corpId, known);
@@ -189,6 +224,9 @@ export function createWeComNotifications({ folder, readConfig, loadLeads, localW
         const body = `${String(lead.name).slice(0, 80)} · 已超过 ${cfg.threshold / minute} 分钟未首响（负责人：${String(lead.owner.name).slice(0, 40)}）。`;
         for (const id of new Set([recipient, ...cfg.managers])) enqueue(db, 'first-response', lead.id, batch, id, body, at);
       }
+    }
+    if (lastDailyPlanMinute !== Math.floor(at / minute)) {
+      planDailyNotices(db, at, cfg, leads, recipients, employees, known);
     }
     if (at < businessDayStart(at) + cfg.digestAt) return;
     const dailyLeads = leads.filter(includeDailyLead);
@@ -222,6 +260,7 @@ export function createWeComNotifications({ folder, readConfig, loadLeads, localW
       db.exec('BEGIN IMMEDIATE');
       plan(db, at, cfg, leads);
       db.exec('COMMIT');
+      lastDailyPlanMinute = Math.floor(at / minute);
       const due = db.prepare('SELECT * FROM wecom_notifications WHERE next_at <= ? ORDER BY next_at, rowid').all(at);
       const update = db.prepare(`UPDATE wecom_notifications SET status = ?, reason = ?, attempts = ?, next_at = ?, updated = ?
         WHERE type = ? AND lead = ? AND batch = ? AND recipient = ?`);
@@ -232,7 +271,10 @@ export function createWeComNotifications({ folder, readConfig, loadLeads, localW
         if (stopped()) break;
         const key = [row.type, row.lead, row.batch, row.recipient];
         const time = now();
-        if (row.type === 'collection-stale') {
+        if (row.type === 'daily-review' && row.batch !== businessDate(time)) {
+          update.run('skipped', '业务日已结束', row.attempts, null, time, ...key);
+          continue;
+        } else if (row.type === 'collection-stale') {
           const employee = collectionEmployees().find(item => collectionKey(item) === row.lead);
           const reason = row.batch !== businessDate(time) || employee?.freshness !== 'stale' ? '采集或工作时段已变化'
             : collectionRecipient(employee, cfg.corpId, knownMembers(cfg.corpId)) !== row.recipient ? '收件人已变化' : '';

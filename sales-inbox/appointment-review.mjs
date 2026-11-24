@@ -120,7 +120,7 @@ export function createAppointmentReviews({ file, generate, dateFor, readMessages
   }
 
   return {
-    load,
+    file, load,
     async suggest(lead, date) {
       if (unifiedAnalysis) return unifiedAnalysis().analyze(lead, date);
       const { state, sources } = ensureCandidate(lead, date);
@@ -129,11 +129,11 @@ export function createAppointmentReviews({ file, generate, dateFor, readMessages
       if (!running.has(key)) running.set(key, run(lead, date, state.version, sources).finally(() => running.delete(key)));
       await running.get(key);
     },
-    confirm(lead, date, actor, input) {
+    confirm(lead, date, actor, input, write = store) {
       const body = typeof input === 'string' ? { version: input } : input;
       if (actor !== lead.owner?.id) throw new AppointmentReviewError(403, '由该客户的负责人确认预约');
       const persist = (values, evidence = []) => saveBusinessFact({
-        file, key: keyFor(lead, date), load, store, kind: 'appointment', lead, date, actor, body, values, evidence,
+        file, key: keyFor(lead, date), load, store: write, kind: 'appointment', lead, date, actor, body, values, evidence,
         ErrorType: AppointmentReviewError,
       });
       if (body.operation === 'revoke') return persist();

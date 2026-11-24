@@ -15,5 +15,11 @@
     "collectionWorkHours": "08:30-21:30",
     "dueDigestAt": "09:30",
     "workbenchUrl": ""
+  },
+  "daily": {
+    "autoAdopt": true,
+    "reviewAt": "20:30",
+    "autoUpload": false,
+    "autoUploadAt": "10:00"
   }
 }

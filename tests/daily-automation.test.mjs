@@ -1,6 +1,15 @@
 import assert from 'node:assert/strict';
+import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { test } from 'node:test';
-import { makeDailyReport } from '../sales-inbox/sales-daily.mjs';
+import { createAppointmentReviews } from '../sales-inbox/appointment-review.mjs';
+import { createCommunicationReviews } from '../sales-inbox/communication-review.mjs';
+import { createDailyUpload } from '../sales-inbox/daily-upload.mjs';
+import { createDiagnosisReviews } from '../sales-inbox/diagnosis-review.mjs';
+import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
+import { businessDate, createSalesDaily, dailySettings, makeDailyReport } from '../sales-inbox/sales-daily.mjs';
+import { createWeComNotifications } from '../sales-inbox/wecom-notify.mjs';
 
 const date = '2026-11-23';
 const time = clock => date + 'T' + clock + ':00+08:00';
@@ -34,4 +43,228 @@ test('daily chat gives each actual sender credit across a handoff and deduplicat
   const result = makeDailyReport([lead], [sales, other], time('20:30'));
   assert.deepEqual(result.rows.map(row => row.chatFollowed), [1, 1]);
   assert.equal(result.total.followed, 1);
+});
+
+function fixture(t) {
+  const folder = mkdtempSync(join(tmpdir(), 'sales-daily-automation-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const corpId = 'wwFixture';
+  const idle = { id: 'idle', name: '空闲销售' };
+  const make = (person, id, limit = 4) => ({ id, name: '测试客户' + id, owner: person,
+    wecom: { backfill: true, corpId, memberId: person.id }, messages: [
+      { id: 'proposal', at: time('08:00'), from: '我', text: '约明天下午3点电话可以吗？' },
+      { id: 'accepted', at: time('08:01'), from: '客户', text: '好，先谈具体实施方案。' },
+      { id: 'finished', at: time('08:02'), from: '我', text: '诊断已完成，发现流程的卡点是审批。' },
+    ].slice(0, limit) });
+  const a = make(sales, 'one');
+  const b = make(other, 'two', 1);
+  const leads = [a, b];
+  const people = [sales, other, idle];
+  const readMessages = lead => lead.messages;
+  const store = createLocalWeComChats(folder);
+  const opts = { readMessages, dateFor: businessDate };
+  let now = Date.parse(time('20:29'));
+  let communicationStatus = 'insufficient';
+  let modelCalls = 0;
+  const config = { corpId, secret: 'fixture-secret', notify: { enabled: true, agentId: 101, managerUserIds: ['boss'] },
+    daily: {} };
+  const reviews = {
+    communicationReviews: createCommunicationReviews({ ...opts, file: join(folder, 'communication-reviews.json'),
+      async generate() { modelCalls++; return { result: { status: communicationStatus, evidence: ['M2'], reason: '请核实是否有业务沟通' } }; } }),
+    appointmentReviews: createAppointmentReviews({ ...opts, file: join(folder, 'appointment-reviews.json'),
+      async generate() { modelCalls++; return { result: { status: 'ready', acceptedRef: 'M2', timeRefs: ['M1'],
+        scheduledAt: '2026-11-24T15:00', evidence: ['M1', 'M2'], reason: '同意具体时间' } }; } }),
+    diagnosisReviews: createDiagnosisReviews({ ...opts, file: join(folder, 'diagnosis-reviews.json'),
+      async generate() { modelCalls++; return { result: { status: 'completed', completedRef: 'M3', findingRef: 'M3',
+        completedOn: date, evidence: ['M3'], reason: '有完成与卡点证据' } }; } }),
+  };
+  const required = { 同步键: 'text', 统计日期: 'datetime', 销售: 'text', 跟进记录: 'number', 电话客户: 'number',
+    成功加微: 'number', 有效沟通: 'number', 预约: 'number', 实际完成诊断: 'number', 统计状态: 'text', 待核及复核: 'number', 来源说明: 'text' };
+  const remote = new Map();
+  const writes = [];
+  const sent = [];
+  const uploadErrors = [];
+  let interceptLookup;
+  const create = () => {
+    const dailyUpload = createDailyUpload({ file: join(folder, 'personnel-feishu-sync.json'), url: 'https://fixture.test/base',
+      table: 'fixture-only', dateFor: businessDate,
+      async callFeishu(action, args, table) {
+        assert.equal(table, 'fixture-only');
+        if (action === '+field-list') return { fields: Object.entries(required).map(([name, type]) => ({ name, type })) };
+        if (action === '+record-list') {
+          interceptLookup?.();
+          const key = JSON.parse(args[args.indexOf('--filter-json') + 1]).conditions[0][2];
+          const found = remote.get(key);
+          const fields = Object.keys(required);
+          return { fields, record_id_list: found ? [found.id] : [], data: found ? [fields.map(name => found.fields[name])] : [] };
+        }
+        assert.equal(action, '+record-upsert');
+        const fields = JSON.parse(args[args.indexOf('--json') + 1]);
+        assert.deepEqual(Object.keys(fields).sort(), Object.keys(required).sort());
+        const key = fields.同步键;
+        assert.equal(args.includes('--record-id'), remote.has(key));
+        const id = remote.get(key)?.id || 'rec' + String(remote.size + 1);
+        remote.set(key, { id, fields });
+        writes.push(fields);
+        return {};
+      },
+    });
+    return createSalesDaily({ ...reviews, loadLeads: () => leads, peopleFor: () => people, readMessages, dailyUpload,
+      readDailyConfig: () => config.daily, now: () => now, commitReviewChanges: store.commitCustomerAnalysis,
+      reportUploadError: error => uploadErrors.push(error) });
+  };
+  const use = create();
+  const notify = () => createWeComNotifications({ folder, readConfig: () => config, loadLeads: () => leads, peopleFor: () => people,
+    localWeCom: { summary: () => ({}) }, now: () => now, dailyReviewRows: use.reviewRows, overdueDailyRows: use.overdueRows,
+    async fetchImpl(url, options) {
+      if (url.pathname.endsWith('/gettoken')) return Response.json({ errcode: 0, access_token: 'fake' });
+      assert.equal(url.pathname, '/cgi-bin/message/send');
+      sent.push(JSON.parse(options.body));
+      return Response.json({ errcode: 0 });
+    } });
+  const call = (actor, body, day = date, handle = use) => handle(new Request('https://fixture.test/daily?view=personnel-preview&date=' + day,
+    body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), actor);
+  return { a, b, leads, use, create, notify, call, config, remote, writes, sent, uploadErrors, reviews,
+    modelCalls: () => modelCalls, setCommunicationStatus: status => { communicationStatus = status; },
+    clock: value => { now = Date.parse(value); }, intercept: fn => { interceptLookup = fn; } };
+}
+
+test('confirm and upload validates every decision, commits the batch, and reuses the existing Feishu row', async t => {
+  const env = fixture(t);
+  for (const review of Object.values(env.reviews)) await review.suggest(env.a, date);
+  const actor = sales.id;
+  const view = async () => (await env.call(actor)).json();
+  const pending = await view();
+  assert.equal(pending.pendingReviews.length, 3);
+  const request = { action: 'daily-confirm-upload', date, version: pending.batchVersion };
+  assert.equal((await env.call('manager', request)).status, 403);
+  assert.equal((await env.call(actor, { ...request, version: 'wrong' })).status, 409);
+  assert.equal((await env.call(actor, request)).status, 409);
+  assert.equal((await env.call(actor, { ...request, decisions: [{ kind: 'communication', id: env.b.id, decision: 'none' }] })).status, 400);
+  assert.equal((await view()).pendingReviews.length, 3);
+  assert.equal(env.writes.length, 0);
+  const submit = await env.call(actor, { ...request, decisions: [{ kind: 'communication', id: env.a.id, decision: 'none' }] });
+  assert.equal(submit.status, 200, await submit.text());
+  const after = await view();
+  assert.equal(after.pendingReviews.length, 0);
+  assert.equal(after.activity[0].dailyStatus, '已上传');
+  assert.deepEqual([after.reviews[0].sourceLabel, after.appointments[0].sourceLabel, after.diagnoses[0].sourceLabel],
+    ['人工确认', '人工确认', '人工确认']);
+  assert.deepEqual(env.writes.map(row => [row.有效沟通, row.预约, row.实际完成诊断, row.待核及复核]), [[0, 1, 1, 0]]);
+  assert.equal((await env.call(actor, request)).status, 409);
+  assert.equal((await env.call(actor, { ...request, version: after.batchVersion })).status, 200);
+  assert.equal(env.writes.length, 1);
+  assert.equal(env.modelCalls(), 3);
+  const client = readFileSync(new URL('../sales-inbox/client.js', import.meta.url), 'utf8');
+  for (const label of ['确认并上传', '日报状态', '待你确认', '系统判定']) assert.ok(client.includes(label));
+});
+
+test('a stale batch cannot overwrite an intervening manual confirmation or upload', async t => {
+  const env = fixture(t);
+  env.setCommunicationStatus('effective');
+  await env.reviews.communicationReviews.suggest(env.a, date);
+  const preview = await (await env.call(sales.id)).json();
+  env.reviews.communicationReviews.confirm(env.a, date, sales.id, { decision: 'none', version: preview.reviews[0].version });
+  const response = await env.call(sales.id, { action: 'daily-confirm-upload', date, version: preview.batchVersion });
+  assert.equal(response.status, 409);
+  assert.equal(env.writes.length, 0);
+  assert.equal((await (await env.call(sales.id)).json()).reviews[0].confirmation.decision, 'none');
+  assert.equal(env.modelCalls(), 1);
+});
+
+function clearFirstCustomer(env) {
+  makeManual(env, 'communicationReviews', { decision: 'none' });
+  makeManual(env, 'appointmentReviews', { decision: 'none' });
+  makeManual(env, 'diagnosisReviews', { decision: 'none' });
+}
+
+function makeManual(env, service, fields) {
+  env.reviews[service].confirm(env.a, date, sales.id, { ...fields, manual: true, occurredAt: time('08:03'), reason: '已核对实际结果' });
+}
+
+test('auto-upload selects only completed unsubmitted yesterday reports after cutoff and projects overdue status', async t => {
+  const env = fixture(t);
+  assert.deepEqual(dailySettings({ reviewAt: '99:00' }), { autoAdopt: true, reviewAt: '20:30', autoUpload: false, autoUploadAt: '10:00' });
+  clearFirstCustomer(env);
+  const today = '2026-11-24';
+  env.clock(today + 'T10:00:00+08:00');
+  await env.use.tick();
+  assert.equal(env.writes.length, 0);
+  env.config.daily.autoUpload = true;
+  env.clock(today + 'T09:59:59+08:00');
+  await env.use.tick();
+  assert.equal(env.writes.length, 0);
+  env.clock(today + 'T10:00:00+08:00');
+  await Promise.all([env.use.tick(), env.use.tick()]);
+  await env.create().tick();
+  assert.deepEqual(env.writes.map(row => row.同步键), [date + '|' + sales.id]);
+  const results = await (await env.call('manager')).json();
+  assert.deepEqual(results.activity.map(row => [row.id, row.dailyStatus]),
+    [[sales.id, '已上传'], [other.id, '待确认 2 项'], ['idle', '未产生业务']]);
+  const current = await (await env.call('manager', null, today)).json();
+  assert.deepEqual(current.overdueDaily, [{ id: other.id, name: other.name, needsConfirmation: 2 }]);
+  const employee = await (await env.call(sales.id, null, today)).json();
+  assert.deepEqual(employee.overdueDaily, []);
+  assert.equal(env.modelCalls(), 0);
+});
+
+test('automatic upload rechecks evidence immediately before writing after a remote lookup', async t => {
+  const env = fixture(t);
+  clearFirstCustomer(env);
+  env.config.daily.autoUpload = true;
+  env.clock('2026-11-24T10:00:00+08:00');
+  env.intercept(() => {
+    env.intercept(undefined);
+    env.leads.push({ ...env.a, id: 'just-arrived', messages: [{ id: 'arrival', at: time('08:00'), from: '客户', text: '我有具体需求' }] });
+  });
+  await env.use.tick();
+  assert.deepEqual(env.writes, []);
+  assert.equal(env.uploadErrors.length, 1);
+  assert.match(env.uploadErrors[0].message, /日报证据有更新/);
+  await env.create().tick();
+  assert.equal(env.writes.length, 0);
+});
+
+test('daily-review sends once per employee per business day with the matching wording and manager overdue digest', async t => {
+  const env = fixture(t);
+  clearFirstCustomer(env);
+  await env.notify().tick();
+  assert.deepEqual(env.sent, []);
+  env.clock(time('20:30'));
+  const service = env.notify();
+  await service.tick();
+  await service.tick();
+  await env.notify().tick();
+  assert.deepEqual(env.sent.map(item => [item.touser, item.text.content]), [
+    [sales.id, '日报待提交\n今天 1 位客户已自动统计，可以直接提交。'],
+    [other.id, '日报待提交\n今天 1 位客户已自动统计，2 项待你确认。'],
+  ]);
+  assert.equal(service.status().recent.filter(row => row.type === 'daily-review' && row.status === 'sent').length, 2);
+  env.config.daily.autoUpload = true;
+  env.clock('2026-11-24T10:00:00+08:00');
+  await env.notify().tick();
+  await env.notify().tick();
+  assert.equal(env.sent.length, 3);
+  assert.equal(env.sent[2].touser, 'boss');
+  assert.match(env.sent[2].text.content, /销售乙昨日日报待确认 2 项/);
+  assert.doesNotMatch(env.sent[2].text.content, /销售甲|空闲销售/);
+});
+
+test('configured reminder and auto-upload times use the same business-day clock', async t => {
+  const env = fixture(t);
+  clearFirstCustomer(env);
+  Object.assign(env.config.daily, { reviewAt: '21:00', autoUpload: true, autoUploadAt: '11:00' });
+  env.clock(time('20:59'));
+  await env.notify().tick();
+  assert.equal(env.sent.length, 0);
+  env.clock(time('21:00'));
+  await env.notify().tick();
+  assert.equal(env.sent.length, 2);
+  env.clock('2026-11-24T10:59:59+08:00');
+  await env.use.tick();
+  assert.equal(env.writes.length, 0);
+  env.clock('2026-11-24T11:00:00+08:00');
+  await env.use.tick();
+  assert.equal(env.writes.length, 1);
+  assert.equal(env.writes[0].同步键, date + '|' + sales.id);
 });

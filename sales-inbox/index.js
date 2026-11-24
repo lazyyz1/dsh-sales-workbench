@@ -15,7 +15,7 @@ import { cleanupLegacySimulation } from './real-data-cleanup.mjs';
 import { cleanupLegacyArchive } from './real-data-archive-cleanup.mjs';
 import { createWindowsOnboarding } from './setup/employee-harness/bridge.mjs';
 import { createFeishuReplyKnowledge, replyKnowledgeSources } from './feishu-reply-knowledge.mjs';
-import { businessDate, createSalesDaily, salesCustomerCard } from './sales-daily.mjs';
+import { businessDate, createSalesDaily, dailySettings, salesCustomerCard } from './sales-daily.mjs';
 import { createGradeSuggestions, manualGradeLocked } from './sales-grading.mjs';
 import { createCommunicationReviews } from './communication-review.mjs';
 import { createAppointmentReviews } from './appointment-review.mjs';
@@ -207,7 +207,9 @@ function ensureEnvironment() {
         notes.push('企业微信没开，已启动');
       }
     }
-  } catch { /* 拉不起来就等用户自己开 */ }
+  } catch (error) {
+    notes.push('企微进程检查失败：' + (error.code || error.message));
+  }
 
   if (notes.length) console.log('[sales-inbox] 环境自检：' + notes.join('；'));
   return notes;
@@ -335,10 +337,13 @@ function restartSyncDaemon() {
     if (existsSync(pidFile)) {
       const pid = Number(readFileSync(pidFile, 'utf8').trim());
       if (pid) {
-        try { process.kill(pid); } catch { /* 已经退出 */ }
+        try { process.kill(pid); }
+        catch (error) { if (error.code !== 'ESRCH') throw error; }
       }
     }
-  } catch { /* 忽略，下面重新拉起 */ }
+  } catch (error) {
+    console.warn('[sales-inbox] 同步器状态检查失败', error.code || error.name);
+  }
   return ensureSyncDaemon();
 }
 
@@ -362,6 +367,7 @@ export function apply(ctx) {
   const folder = process.env.DSH_SALES_LAB_DATA;
   if (!folder) throw new Error('DSH_SALES_LAB_DATA is required for the sales workbench');
   mkdirSync(folder, { recursive: true });
+  createLocalWeComChats(folder).recoverIdentityFiles();
   const cleanup = cleanupLegacySimulation(folder);
   for (const warning of cleanup.warnings) console.warn('[sales-inbox] 数据清理：' + warning);
   cleanupLegacyArchive(join(HERE, 'archive', 'serverData', 'archive.db'), join(folder, 'legacy-simulation-backups'));
@@ -386,7 +392,6 @@ export function apply(ctx) {
   const legacy = join(folder, 'lead.json');
   const filename = join(folder, 'leads.json');
   const dossierTarget = join(folder, 'customer-dossier-target.json');
-  createLocalWeComChats(folder).recoverIdentityFiles();
   const dossierConfig = existsSync(dossierTarget) ? JSON.parse(readFileSync(dossierTarget, 'utf8')) : null;
   const originalCustomers = Boolean(wecomReportTable && dossierConfig?.table === wecomReportTable);
   const autoGradeEnabled = originalCustomers && dossierConfig.autoGrade === true;
@@ -456,7 +461,7 @@ export function apply(ctx) {
   function wecomLoginConfig() {
     let settings;
     try { settings = JSON.parse(readFileSync(join(folder, 'sales-wecom-login.json'), 'utf8').replace(/^\uFEFF/, '')); }
-    catch { /* no authorized callback domain configured */ }
+    catch { settings = null; }
     return readWeComLoginConfig(settings, readSyncConfig());
   }
   const wecomLogin = accounts && createWeComLogin({ accounts, getConfig: wecomLoginConfig });
@@ -573,7 +578,7 @@ export function apply(ctx) {
     refreshLead: id => load().find(lead => lead.id === id),
     commitFiles: localWeCom.commitCustomerAnalysis, dateFor: businessDate, fieldVersion,
     hasModel, model: profileModel, generate: generateCustomerAnalysis, autoGrade: autoGradeEnabled,
-    autoAdopt: () => readSyncConfig().daily?.autoAdopt !== false,
+    autoAdopt: () => dailySettings(readSyncConfig().daily).autoAdopt,
   });
   const daily = createSalesDaily({
     loadLeads: load, saveLeads: save, peopleFor, includeLead: includeDailyLead,
@@ -582,6 +587,9 @@ export function apply(ctx) {
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews,
     customerMaster, dailyUpload, dossiers, queueDossier: localWeCom.queueDossier,
     leadBusy: id => refreshingLeadData || (id ? wecomBusy.has(id) : wecomBusy.size > 0),
+    readDailyConfig: () => readSyncConfig().daily, commitReviewChanges: localWeCom.commitCustomerAnalysis,
+    uploadConfigured: Boolean(feishuReportTables.daily.id && feishuConfig.base),
+    reportUploadError: (error, id, date) => console.error('[sales-inbox] 日报自动上传待重试', id, date, error.code || error.message),
   });
   const collectionStatus = createEmployeeCollectionStatus(folder);
   function collectionEmployees() {
@@ -594,6 +602,7 @@ export function apply(ctx) {
   }
   const notices = createWeComNotifications({
     folder, readConfig: readSyncConfig, loadLeads: load, localWeCom, peopleFor, includeDailyLead, collectionEmployees,
+    dailyReviewRows: daily.reviewRows, overdueDailyRows: daily.overdueRows,
     knownMembers(corpId) {
       const state = readWeComSyncState();
       return [...(state.members || []), ...Object.values(state.seen || {}).map(row => row.owner),
@@ -605,6 +614,12 @@ export function apply(ctx) {
     const run = () => notices.tick(() => stopped)
       .catch(error => console.error('[sales-inbox] 企微通知任务失败', error.code || error.message));
     const timer = setInterval(run, 15000);
+    return () => { stopped = true; clearInterval(timer); };
+  });
+  ctx.effect(() => {
+    let stopped = false;
+    const timer = setInterval(() => daily.tick(() => stopped)
+      .catch(error => console.error('[sales-inbox] 日报自动上传任务失败', error.code || error.message)), 60000);
     return () => { stopped = true; clearInterval(timer); };
   });
   ctx.effect(() => {
@@ -1154,9 +1169,9 @@ export function apply(ctx) {
         // 归档页的「采集」：只跑采集，不合并客资
         const collect = await collectNow({});
         let archive = null;
-        try { archive = listArchive(); } catch { /* 采集后仍读不到就返回空列表 */ }
+        try { archive = listArchive(); } catch { archive = null; }
         let summary = null;
-        try { summary = await archiveSummary({}); } catch { /* 状态读不到不影响列表 */ }
+        try { summary = await archiveSummary({}); } catch { summary = null; }
         return send(response, 200, { ...(archive || { conversations: [], totalMessages: 0 }), collect, summary });
       }
       if (body.action === 'archive-export') {

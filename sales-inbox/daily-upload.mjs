@@ -71,8 +71,8 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor }) {
       ? dateFor(row.fields[name]) === dateFor(fields[name]) : row.fields[name] === fields[name]),
   });
   return {
-    upload(person, date, readReport) {
-      return transfer.upload(keyFor(person.id, date), reportFields(person, date, readReport()), { date });
+    upload(person, date, readReport, { beforeWrite } = {}) {
+      return transfer.upload(keyFor(person.id, date), reportFields(person, date, readReport()), { date, beforeWrite });
     },
     status(person, date, report) {
       const { receipt, syncState } = transfer.state(keyFor(person.id, date), reportFields(person, date, report));

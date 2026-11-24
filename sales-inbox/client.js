@@ -773,12 +773,14 @@ const bundle = {
       const [factBusy, setFactBusy] = useState(false);
       const [factError, setFactError] = useState('');
       const [reviewFilter, setReviewFilter] = useState('all');
+      const [batchChoices, setBatchChoices] = useState({});
       const showMaster = masterOpen && masterCustomers;
       useEffect(() => {
         if (showMaster) return;
         const request = new AbortController();
         setReport(null);
         setError('');
+        setBatchChoices({});
         dailyRequest(role, null, request.signal, 'personnel-preview', null, date).then(setReport).catch(error => {
           if (!request.signal.aborted) setError(error.message);
         });
@@ -788,11 +790,15 @@ const bundle = {
         setUploading(true);
         setUploadFeedback(null);
         try {
-          const { receipt } = await dailyRequest(role, { action: 'daily-upload', date });
+          const choices = report.pendingReviews.filter(item => batchChoices[item.kind + '|' + item.id])
+            .map(({ kind, id }) => ({ kind, id, decision: 'none' }));
+          const { receipt } = await dailyRequest(role, { action: 'daily-confirm-upload', date,
+            version: report.batchVersion, decisions: choices });
           setUploadFeedback({ text: receipt.created ? '已上传到飞书' : '飞书日报原行已更新' });
           setRevision(value => value + 1);
         } catch (error) {
           setUploadFeedback({ text: error.message, error: true });
+          setRevision(value => value + 1);
         } finally {
           setUploading(false);
         }
@@ -828,6 +834,12 @@ const bundle = {
       const activityById = new Map(activity.map(row => [row.id, row]));
       const reviewItems = items => items.filter(item => reviewFilter === 'all' ||
         (reviewFilter === 'pending' ? item.needsConfirmation : item.sourceLabel === '系统判定'));
+      const reviewLabels = {
+        communication: { topic: '有效沟通', effective: '有具体业务交流', none: '无有效沟通' },
+        appointment: { topic: '预约', effective: '已达成预约', none: '未达成预约' },
+        diagnosis: { topic: '诊断', effective: '已完成诊断', none: '未完成诊断' },
+      };
+      const batchReady = report.pendingReviews.every(item => item.decision || batchChoices[item.kind + '|' + item.id]);
       const tile = (label, value, pending, pendingLabel = '待确认') => h('div', { className: 'sales-daily-kpi' },
         h('span', null, label), h('strong', null, value),
         h('small', { className: 'sales-kpi-meta', 'data-pending': Boolean(pending) },
@@ -853,11 +865,25 @@ const bundle = {
             date !== report.today && button('回到今天', { disabled: uploading, onClick: () => { setUploadFeedback(null); setEditor(null); setDate(report.today); } })),
           h('div', { className: 'sales-actions' },
             button('刷新日报', { onClick: () => setRevision(value => value + 1) }),
-            canUploadDaily && button(uploading ? '正在上传…' : '上传这天日报', {
-              className: 'sales-button sales-primary', disabled: uploading, onClick: () => void uploadDaily(),
+            canUploadDaily && button(uploading ? '正在上传…' : '确认并上传', {
+              className: 'sales-button sales-primary', disabled: uploading || !batchReady, onClick: () => void uploadDaily(),
             }))),
         uploadFeedback && caption(uploadFeedback.text, { role: uploadFeedback.error ? 'alert' : 'status' }),
         factError && caption(factError, { role: 'alert' }),
+        canUploadDaily && report.pendingReviews.length > 0 && h('details', { open: true },
+          h('summary', null, '本次提交待确认 ' + report.pendingReviews.length + ' 项'),
+          h('ul', null, report.pendingReviews.map(item => {
+            const key = item.kind + '|' + item.id;
+            const labels = reviewLabels[item.kind];
+            const name = item.name + ' · ' + labels.topic;
+            return h('li', { key }, h('strong', null, name),
+              item.result && caption(item.result),
+              item.decision ? caption('确认并上传时登记为「' + labels[item.decision] + '」')
+                : item.canConfirmNegative ? h('label', null, h('input', { type: 'checkbox', checked: Boolean(batchChoices[key]),
+                  disabled: uploading, onChange: event => setBatchChoices(current => ({ ...current, [key]: event.target.checked })) }),
+                '确认' + labels.none)
+                  : caption('请先核对聊天或登记实际业务结果。'));
+          }))),
         report.manualTargets?.length > 0 && !editor && button('人工登记业务事实', {
           onClick: () => setEditor({ kind: 'communication', item: report.manualTargets[0] }),
         }),
@@ -908,7 +934,7 @@ const bundle = {
             ...report.metrics.map(metric => h('th', { key: metric.id, scope: 'col' }, metric.label, h('small', null, metric.status))),
             h('th', { scope: 'col' }, '跟进客户'), h('th', { scope: 'col' }, '企微聊天'), h('th', { scope: 'col' }, '人工记录'),
             h('th', { scope: 'col' }, '跟进记录'), h('th', { scope: 'col' }, '电话客户'),
-            showReceipts && h('th', { scope: 'col' }, '飞书上传'))),
+            showReceipts && h('th', { scope: 'col' }, '日报状态'))),
           h('tbody', null, ...report.rows.map(row => {
             const activity = activityById.get(row.id);
             const receipt = activity?.receipt;
@@ -916,8 +942,8 @@ const bundle = {
               h('th', { scope: 'row' }, row.name), ...cells(row, true),
               h('td', null, activity?.followed ?? 0), h('td', null, activity?.chatFollowed ?? 0), h('td', null, activity?.manualFollowed ?? 0),
               h('td', null, activity?.followEvents ?? 0), h('td', null, activity?.phoneCustomers ?? 0),
-              showReceipts && h('td', null, ({ synced: '已核验', updated: '有更新待上传', 'needs-review': '待核对',
-                retryable: '上次未发送', 'not-uploaded': '待上传' })[activity?.syncState] || '待上传',
+              showReceipts && h('td', null, activity?.dailyStatus || '未产生业务',
+                activity?.syncState === 'updated' && caption('有更新待上传'),
                 receipt && h('a', { href: receipt.url, target: '_blank', rel: 'noreferrer' }, ' · 上次回执')));
           })),
           h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, '合计'), ...cells(report.totals, false),
@@ -949,6 +975,8 @@ const bundle = {
           h('dl', null, ...report.metrics.map(metric => h(Fragment, { key: metric.id },
             h('dt', null, h('strong', null, metric.label)), h('dd', { className: 'sales-muted' }, metric.detail))))),
         date === report.today && h(Fragment, null, h('h2', null, '到期与逾期待办'),
+          report.overdueDaily?.length > 0 && h('ul', { 'aria-label': '昨日日报待确认' },
+            report.overdueDaily.map(row => h('li', { key: row.id }, row.name + '昨日日报待确认 ' + row.needsConfirmation + ' 项'))),
           report.pending.length ? h('div', { className: 'sales-daily-pending' }, ...report.pending.map(item =>
             h('button', { key: item.id, type: 'button', className: 'sales-daily-todo', onClick: () => onCustomer(item.id) },
               h('span', { className: 'sales-daily-person' }, gradeLabel(item.grade), h('strong', null, item.name)),
@@ -2287,7 +2315,7 @@ const bundle = {
           const response = await fetch('/sales/api/archive/summary');
           const result = await response.json();
           if (response.ok) setSummary(result);
-        } catch { /* 状态条读不到不影响主流程 */ }
+        } catch { return null; }
       };
 
       const loadDetail = async id => {
@@ -2811,6 +2839,7 @@ const bundle = {
     `;
 
     function readOvlPos() {
+      const fallback = { x: Math.max(16, window.innerWidth - OVL_W - 24), y: 72 };
       try {
         const raw = window.localStorage.getItem(OVL_POS);
         if (raw) {
@@ -2822,8 +2851,8 @@ const bundle = {
             };
           }
         }
-      } catch { /* 隐私模式下读不到就用默认位置 */ }
-      return { x: Math.max(16, window.innerWidth - OVL_W - 24), y: 72 };
+      } catch { return fallback; }
+      return fallback;
     }
 
     function readOvlOpen() {
@@ -2831,7 +2860,7 @@ const bundle = {
         const raw = window.localStorage.getItem(OVL_OPEN);
         if (raw === '0') return false;
         if (raw === '1') return true;
-      } catch { /* ignore */ }
+      } catch { return false; }
       return false;
     }
 
@@ -2865,17 +2894,17 @@ const bundle = {
       }, []);
 
       useEffect(() => {
-        try { window.localStorage.setItem(OVL_POS, JSON.stringify(pos)); } catch { /* ignore */ }
+        try { window.localStorage.setItem(OVL_POS, JSON.stringify(pos)); } catch { return; }
       }, [pos]);
       useEffect(() => {
-        try { window.localStorage.setItem(OVL_OPEN, open ? '1' : '0'); } catch { /* ignore */ }
+        try { window.localStorage.setItem(OVL_OPEN, open ? '1' : '0'); } catch { return; }
       }, [open]);
 
       const onPointerDown = event => {
         if (event.button !== 0) return;
         moved.current = false;
         drag.current = { dx: event.clientX - pos.x, dy: event.clientY - pos.y };
-        try { event.currentTarget.setPointerCapture(event.pointerId); } catch { /* ignore */ }
+        try { event.currentTarget.setPointerCapture(event.pointerId); } catch { return; }
       };
       const onPointerMove = event => {
         if (!drag.current) return;

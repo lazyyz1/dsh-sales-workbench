@@ -118,7 +118,7 @@ export function createCommunicationReviews({ file, generate, dateFor, readMessag
   }
 
   return {
-    load,
+    file, load,
     async suggest(lead, date) {
       if (unifiedAnalysis) return unifiedAnalysis().analyze(lead, date);
       const sources = sourcesFor(lead, date);
@@ -130,11 +130,11 @@ export function createCommunicationReviews({ file, generate, dateFor, readMessag
       }
       await running.get(key);
     },
-    confirm(lead, date, actor, body) {
+    confirm(lead, date, actor, body, write = store) {
       if (actor !== lead.owner?.id) throw new CommunicationReviewError(403, '由该客户的负责人确认有效沟通');
       const key = recordKey(lead, date);
       const persist = (values, evidence = []) => saveBusinessFact({
-        file, key, load, store, kind: 'communication', lead, date, actor, body, values, evidence, ErrorType: CommunicationReviewError,
+        file, key, load, store: write, kind: 'communication', lead, date, actor, body, values, evidence, ErrorType: CommunicationReviewError,
       });
       if (body.operation === 'revoke') return persist();
       const sources = communicationSourcesByDate(lead, dateFor, readMessages).get(date) || [];
