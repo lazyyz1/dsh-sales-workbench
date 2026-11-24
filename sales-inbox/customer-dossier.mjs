@@ -10,7 +10,8 @@ export const dossierFields = {
   budget: '预算',
   contact: '联系限制',
 };
-const allFields = { ...dossierFields, ...extraDossierFields };
+export const allDossierFields = { ...dossierFields, ...extraDossierFields };
+const allFields = allDossierFields;
 const repeatable = new Set(['needs', 'concerns', 'scale', 'contact', 'business', 'focus', 'inquiry', 'material']);
 const progressFields = new Set(['needs', 'concerns', 'budget', 'contact', 'agreement', 'purchaseClue', 'inquiry', 'material']);
 
@@ -81,7 +82,8 @@ function factsIn(message, previous) {
   return facts;
 }
 
-export function createCustomerDossiers({ file, readMessages, identityCandidates = () => [], generate, fieldVersion }) {
+export function createCustomerDossiers({ file, readMessages, identityCandidates = () => [], generate, fieldVersion,
+  hasModel = () => Boolean(generate) }) {
   const data = createReviewData(file);
 
   function view(lead, messages = readMessages(lead)) {
@@ -92,7 +94,7 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
       .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     const revisionsById = new Map(rows.map(item => [item.id, contextHash([item.at, item.direction, item.text])]));
     const sources = new Set();
-    for (const [index, message] of rows.entries()) {
+    for (const [index, message] of (hasModel() ? [] : rows).entries()) {
       for (const fact of factsIn(message, rows[index - 1])) {
         const version = [message.at, message.direction, message.text];
         if (fact.questionVersion) version.push(fact.questionVersion);

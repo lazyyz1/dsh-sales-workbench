@@ -1499,8 +1499,10 @@ const bundle = {
               })))));
     }
 
-    function NotificationLedger({ notifications, denied = [], employees }) {
+    function NotificationLedger({ notifications, denied = [], employees, analysisCalls }) {
       return h(Fragment, null,
+        analysisCalls && caption('今日统一分析 ' + analysisCalls.calls + ' 次 · 失败 ' + analysisCalls.failures +
+          ' 次 · 平均耗时 ' + analysisCalls.averageMs + ' 毫秒'),
         Boolean(denied.length) && h('p', null, '无客户联系权限 · ' + denied.map(row => row.memberId).join('、')),
         Array.isArray(employees) && h('details', { open: true },
           h('summary', null, '员工采集新鲜度'),
@@ -1741,7 +1743,7 @@ const bundle = {
             caption(desktop ? '已关联到客户的聊天会显示在客户卡。' : '采集请使用自己电脑上的 Harness。')),
           showLedger && h('section', null,
             h(NotificationLedger, { notifications: ledger?.notifications, denied: ledger?.noContactPermission,
-              employees: ledger?.collectionEmployees }),
+              employees: ledger?.collectionEmployees, analysisCalls: ledger?.analysisCalls }),
             ledgerError && caption(ledgerError, { role: 'alert' }),
             button('刷新通知状态', { onClick: () => void readLedger() }))),
         feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status' }));
@@ -2595,7 +2597,7 @@ const bundle = {
 
         status?.notifications && h('div', { className: 'sales-set-status' },
           h(NotificationLedger, { notifications: status.notifications, denied: sync?.noContactPermission,
-            employees: status.collectionEmployees })),
+            employees: status.collectionEmployees, analysisCalls: status.analysisCalls })),
 
         steps.length > 0 && h('div', { className: 'sales-set-steps' },
           steps.map(step => h('div', { className: 'sales-set-step', key: step.key },

@@ -112,7 +112,7 @@ export function openLocalWeComDatabase(filename) {
   }
 }
 
-export function createLocalWeComChats(folder, { trackDossier = false, corpId = () => '', leadBusy = () => false } = {}) {
+export function createLocalWeComChats(folder, { trackDossier = false, corpId = () => '', leadBusy = () => false, now = Date.now } = {}) {
   const filename = join(folder, 'employee-wecom-chats.sqlite');
 
   const open = () => openLocalWeComDatabase(filename);
@@ -140,8 +140,8 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     if (!trackDossier && !force) return;
     db.prepare(`INSERT INTO customer_dossier_jobs VALUES (?, 1, ?, 0, '')
       ON CONFLICT (lead) DO UPDATE SET generation = generation + 1,
-        due = min(coalesce(due, excluded.due), excluded.due), attempts = 0, issue = ''`)
-      .run(lead, Date.now() + 60000);
+        due = excluded.due, attempts = 0, issue = ''`)
+      .run(lead, now() + 120000);
   }
 
   function queueDossier(lead) {
@@ -154,7 +154,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     const subject = canonicalOnly ? "length(lead) = 30 AND lead GLOB 'WECOM-*' AND substr(lead, 7) NOT GLOB '*[^a-f0-9]*'"
       : "lead NOT GLOB 'claim-*'";
     return readExisting(db => hasTable(db, 'customer_dossier_jobs')
-      ? db.prepare(`SELECT * FROM customer_dossier_jobs WHERE due <= ? AND ${subject} ORDER BY due LIMIT 4`).all(Date.now()) : [], []);
+      ? db.prepare(`SELECT * FROM customer_dossier_jobs WHERE due <= ? AND ${subject} ORDER BY due LIMIT 4`).all(now()) : [], []);
   }
 
   function dossierJob(lead) {
@@ -168,7 +168,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       if (!error) db.prepare('DELETE FROM customer_dossier_jobs WHERE lead = ? AND generation = ?').run(job.lead, job.generation);
       else {
         const blocked = error.retryable === false || (error.status === 409 && error.retryable !== true);
-        const due = blocked ? null : Date.now() + Math.min(3600000, 60000 * (2 ** Math.min(job.attempts, 6)));
+        const due = blocked ? null : now() + Math.min(3600000, 60000 * (2 ** Math.min(job.attempts, 6)));
         db.prepare('UPDATE customer_dossier_jobs SET due = ?, issue = ?, attempts = attempts + 1 WHERE lead = ? AND generation = ?')
           .run(due, clean(error.message, 240), job.lead, job.generation);
       }
@@ -411,6 +411,17 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     try { flushIdentityFiles(db, folder); } finally { db.close(); }
   }
 
+  function commitCustomerAnalysis(changes) {
+    const db = open();
+    try {
+      flushIdentityFiles(db, folder);
+      db.exec('BEGIN IMMEDIATE');
+      stageIdentityFiles(db, new Map([...changes].map(([name, body]) => [name, JSON.stringify(body, null, 2) + '\n'])));
+      db.exec('COMMIT');
+      flushIdentityFiles(db, folder);
+    } finally { db.close(); }
+  }
+
   function claimEvents() {
     return readExisting(db => hasTable(db, 'employee_chat_claim_events') ?
       db.prepare('SELECT lead, body FROM employee_chat_claim_events ORDER BY rowid DESC').all()
@@ -508,5 +519,5 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   }
 
   return { summary, receive, onboard, claims, claimEvents, recoverIdentityFiles, importedLeads, saveImportedLeads,
-    queueDossier, dossierJobs, dossierJob, finishDossier };
+    queueDossier, dossierJobs, dossierJob, finishDossier, commitCustomerAnalysis };
 }

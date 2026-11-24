@@ -105,7 +105,8 @@ test('the existing Feishu row is reused, row changes are blocked, and failed upd
 
 test('dossier jobs retain new chat changes received while an earlier sync is running', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'sales-dossier-queue-'));
-  const store = createLocalWeComChats(folder, { trackDossier: true });
+  let now = Date.parse(at);
+  const store = createLocalWeComChats(folder, { trackDossier: true, now: () => now });
   const business = { ...lead, wecom: true };
   const request = (suffix) => new Request('http://127.0.0.1/sales/team-api/local-wecom', {
     method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
@@ -120,6 +121,8 @@ test('dossier jobs retain new chat changes received while an earlier sync is run
   assert.equal(job.lead, lead.id);
   assert.equal((await store.receive(request('c'), lead.owner.id, () => [business])).status, 200);
   store.finishDossier(job);
+  assert.deepEqual(store.dossierJobs(), []);
+  now += 120000;
   const [newer] = store.dossierJobs();
   assert.ok(newer.generation > job.generation);
   store.finishDossier(newer, Object.assign(new Error('身份待核'), { status: 409 }));
@@ -186,7 +189,7 @@ test('dialogue fields distinguish subject, product interest, a price question an
   assert.equal(dossier.fields.focus.value, 'Ai 培训');
   assert.equal(dossier.fields.inquiry.value, '合作怎么收费');
   assert.equal(dossier.fields.budget.value, '');
-  assert.match(dossier.fields.material.value, /客户索要.*销售记录已发/);
+  assert.equal(dossier.fields.material.value, '销售记录已发：资料包');
   assert.doesNotMatch(dossier.fields.material.value, /如果需要/);
   assert.equal(dossier.latest.type, '销售沟通记录');
   const make = dialogueColumns => createCustomerMaster({

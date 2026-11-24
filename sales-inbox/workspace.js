@@ -139,6 +139,16 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ action: command, leadId: state.leadId, ...fields }),
       });
+      if (command === 'case-draft' && fields.preview) {
+        const form = dialog.querySelector('[data-form="case-draft"]');
+        for (const [key, value] of Object.entries(data.draft)) {
+          if (!form.elements.namedItem(key).value.trim() || ['situation', 'actionText', 'lesson'].includes(key) &&
+              form.elements.namedItem(key).value === form.elements.namedItem(key).defaultValue) {
+            form.elements.namedItem(key).value = value;
+          }
+        }
+        return;
+      }
       applyData(data);
       if (['portrait', 'reply', 'review'].includes(command)) state.selectedAnalysis.delete(state.leadId + ':' + command);
       if (!lifecycle.signal.aborted && dialog.open) dialog.close();
@@ -527,7 +537,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         <label>当时怎么处理<textarea name="actionText" required maxlength="260">${escapeHtml((review.strength || '').slice(0,260))}</textarea></label>
         <label>下次可以怎么做<textarea name="lesson" required maxlength="320">${escapeHtml((review.approach || '').slice(0,320))}</textarea></label>
         <label>匹配关键词<input name="tags" required maxlength="100" placeholder="用逗号分隔，例如 交付, 排期"></label>
-        <div class="actions"><button type="submit" class="button primary">保存案例草稿</button></div>
+        <div class="actions"><button type="button" class="button secondary" data-command="case-suggest">生成案例草稿</button>
+        <button type="submit" class="button primary">保存案例草稿</button></div>
       </form>`);
   }
 
@@ -587,6 +598,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       case 'copy': void copyDraft(); break;
       case 'bind': showBinding(); break;
       case 'case-form': showCaseForm(); break;
+      case 'case-suggest': void action('case-draft', { preview: true, reviewId: analysisFor('review')?.id }); break;
       case 'case-publish':
       case 'case-withdraw': void action(data.command, { caseId: data.caseId }); break;
       case 'close': if (!state.busy) dialog.close(); break;

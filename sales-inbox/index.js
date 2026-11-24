@@ -6,7 +6,8 @@ import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { syncChats, listArchive, readConversation, collectNow, archiveSummary, exportArchive } from './chat-sync.mjs';
-import { analyzeLeads, generateGradeSignals, readApiKey } from './profile.mjs';
+import { generateCaseDraft, generateCustomerAnalysis, profileModel, readApiKey } from './profile.mjs';
+import { createCustomerAnalysis, createCustomerAnalysisQueue } from './customer-analysis.mjs';
 import { connectionStatus, noContactPermission, probeWecom, readWeComSyncState } from './status.mjs';
 import { createChatWorkspace } from './chat-workspace.mjs';
 import { createLocalWeComChats } from './local-wecom-chats.mjs';
@@ -390,33 +391,34 @@ export function apply(ctx) {
   const originalCustomers = Boolean(wecomReportTable && dossierConfig?.table === wecomReportTable);
   const autoGradeEnabled = originalCustomers && dossierConfig.autoGrade === true;
   const localWeCom = createLocalWeComChats(folder, {
-    trackDossier: originalCustomers, corpId: () => readSyncConfig().corpId,
+    trackDossier: true, corpId: () => readSyncConfig().corpId,
     leadBusy: id => refreshingLeadData || wecomBusy.has(id),
   });
   const readMessages = lead => chatWorkspace.readMessages(lead);
+  const hasModel = () => Boolean(readApiKey());
+  const fieldVersion = originalCustomers ? dossierConfig.fieldsVersion || 'validated-original-columns-v1' : 'local-dossier-v1';
+  const unifiedAnalysis = () => customerAnalysis;
   const dossiers = createCustomerDossiers({
     file: join(folder, 'customer-dossiers.json'),
-    readMessages,
-    fieldVersion: originalCustomers ? dossierConfig.fieldsVersion || 'validated-original-columns-v1' : 'local-dossier-v1',
-    generate: readApiKey() ? generateGradeSignals : null,
+    readMessages, hasModel,
   });
   const desktopOnboarding = createWindowsOnboarding(join(HERE, 'archive'));
   const includeDailyLead = isMasterCustomer;
   const gradeSuggestions = createGradeSuggestions({
-    file: join(folder, 'sales-grade-suggestions.json'), generate: generateGradeSignals,
+    file: join(folder, 'sales-grade-suggestions.json'), unifiedAnalysis,
     readMessages,
     readContext: (lead, persist) => chatWorkspace.readCustomerContext(lead, persist),
   });
   const communicationReviews = createCommunicationReviews({
-    file: join(folder, 'communication-reviews.json'), generate: generateGradeSignals, dateFor: businessDate,
+    file: join(folder, 'communication-reviews.json'), unifiedAnalysis, dateFor: businessDate,
     readMessages: lead => chatWorkspace.readMessages(lead),
   });
   const appointmentReviews = createAppointmentReviews({
-    file: join(folder, 'appointment-reviews.json'), generate: generateGradeSignals, dateFor: businessDate,
+    file: join(folder, 'appointment-reviews.json'), unifiedAnalysis, dateFor: businessDate,
     readMessages: lead => chatWorkspace.readMessages(lead),
   });
   const diagnosisReviews = createDiagnosisReviews({
-    file: join(folder, 'diagnosis-reviews.json'), generate: generateGradeSignals, dateFor: businessDate,
+    file: join(folder, 'diagnosis-reviews.json'), unifiedAnalysis, dateFor: businessDate,
     readMessages: lead => chatWorkspace.readMessages(lead),
   });
   const masterTable = originalCustomers ? wecomReportTable : process.env.DSH_SALES_FEISHU_MASTER_TABLE || '';
@@ -564,7 +566,13 @@ export function apply(ctx) {
     loadLeads: load,
     findMember: id => accounts?.mappedMembers(wecomLoginConfig().corpId).find(person => person.id === id),
     loadFeishuReplyKnowledge: createFeishuReplyKnowledge(callFeishuCli),
-    dossierFor: dossiers.view,
+    dossierFor: dossiers.view, unifiedAnalysis, queueAnalysis: localWeCom.queueDossier, generateCaseDraft,
+  });
+  const customerAnalysis = createCustomerAnalysis({
+    folder, readMessages, readContext: chatWorkspace.readAnalysisContext,
+    refreshLead: id => load().find(lead => lead.id === id),
+    commitFiles: localWeCom.commitCustomerAnalysis, dateFor: businessDate, fieldVersion,
+    hasModel, model: profileModel, generate: generateCustomerAnalysis, autoGrade: autoGradeEnabled,
   });
   const daily = createSalesDaily({
     loadLeads: load, saveLeads: save, peopleFor, includeLead: includeDailyLead,
@@ -599,38 +607,13 @@ export function apply(ctx) {
     return () => { stopped = true; clearInterval(timer); };
   });
   ctx.effect(() => {
-    let busy = false;
     let stopped = false;
-    const timer = setInterval(async () => {
-      if (busy) return;
-      busy = true;
-      try {
-        for (const job of localWeCom.dossierJobs({ canonicalOnly: true })) {
-          if (stopped) break;
-          try {
-            const refresh = () => load().find(item => item.id === job.lead);
-            const lead = refresh();
-            let analysisError;
-            if (lead) {
-              try { await dossiers.organize(lead, refresh); }
-              catch { analysisError = Object.assign(new Error('客户资料整理暂时失败，系统会重试。'), { retryable: true }); }
-              if (autoGradeEnabled && readApiKey()) {
-                try { await gradeSuggestions.assessAutomatically(lead, refresh); }
-                catch { analysisError = Object.assign(new Error('自动评级暂时失败，系统会重试。'), { retryable: true }); }
-              }
-            }
-            if (stopped) break;
-            if (lead) dossiers.retainEvidence(lead);
-            if (lead && originalCustomers) await customerMaster.upload(job.lead);
-            localWeCom.finishDossier(job, analysisError);
-          } catch (error) {
-            localWeCom.finishDossier(job, error);
-          }
-        }
-      } catch (error) {
-        console.error('[sales-inbox] 客户档案任务暂时无法处理', error.code || error.name);
-      } finally { busy = false; }
-    }, 10000);
+    const tick = createCustomerAnalysisQueue({
+      localWeCom, loadLead: id => load().find(item => item.id === id), analysis: customerAnalysis, hasModel,
+      retainEvidence: dossiers.retainEvidence, uploadCustomer: originalCustomers ? customerMaster.upload : undefined,
+    });
+    const timer = setInterval(() => tick(() => stopped)
+      .catch(error => console.error('[sales-inbox] 客户档案任务暂时无法处理', error.code || error.name)), 10000);
     return () => { stopped = true; clearInterval(timer); };
   });
   const feishuLogin = accounts && createHarnessSalesFeishuLogin({ ctx, accounts, profileHome: process.env.DSH_HOME, companyIdentity });
@@ -652,7 +635,7 @@ export function apply(ctx) {
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: ctx.webServer.protocol === 'https:',
     leadsFor: id => ownedLeadsFor(id).map(lead => projectCustomer(lead, id)), ownedLeadsFor,
     masterConfigured, collectionStatus,
-    notificationStatus: () => ({ notifications: notices.status(), noContactPermission: noContactPermission(readWeComSyncState()),
+    notificationStatus: () => ({ notifications: notices.status(), analysisCalls: customerAnalysis.status(), noContactPermission: noContactPermission(readWeComSyncState()),
       collectionEmployees: collectionEmployees() }),
   });
   let bossConnection;
@@ -913,6 +896,7 @@ export function apply(ctx) {
               lead.firstFollowAt ||= at;
               lead.feishuSync = '同步中';
               storeLead(lead);
+              localWeCom.queueDossier(lead.id);
             }
             await syncWeComLead(lead);
             return payload(load(), lead);
@@ -1051,7 +1035,7 @@ export function apply(ctx) {
       guard(request);
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
       try {
-        return send(response, 200, { ...await connectionStatus({ leads: load() }), notifications: notices.status(),
+        return send(response, 200, { ...await connectionStatus({ leads: load() }), notifications: notices.status(), analysisCalls: customerAnalysis.status(),
           collectionEmployees: collectionEmployees() });
       } catch (error) {
         return send(response, error.status ?? 500, { error: error.message || '读不到连接状态' });
@@ -1088,15 +1072,8 @@ export function apply(ctx) {
       if (body.action === 'chat-sync') return withLeadRefresh(async () => {
         // 一键：触发企微本地采集 → 读归档库 → 合并进各客资 profile
         const result = await syncChats({ leads, allowedSourceIds: localChatSources() });
-        // 聊天有变化的客户顺手重算画像（无 key 时自动跳过，不影响主流程）
-        let ai = { total: 0, done: 0, skipped: 0, failed: 0, errors: [] };
-        try {
-          ai = await analyzeLeads(leads);
-        } catch (error) {
-          console.error('[sales-inbox] 画像分析失败', error.message);
-          ai = { total: 0, done: 0, skipped: 0, failed: 1, errors: [error.message] };
-        }
         save(leads);
+        for (const lead of leads) if (lead.profile?.chats?.length) localWeCom.queueDossier(lead.id);
         // 首联状态有变化的才回写飞书，避免每轮都打接口
         const pending = leads.filter(item => item.wecom && item.owner && item.feishuStage !== item.stage);
         for (const lead of pending) {
@@ -1106,14 +1083,22 @@ export function apply(ctx) {
             console.error('[sales-inbox] 飞书回写失败', lead.id, error.message);
           }
         }
-        return send(response, 200, { ...payload(load()), chatSync: { ...result, feishuWritten: pending.length, ai } });
+        return send(response, 200, { ...payload(load()), chatSync: { ...result, feishuWritten: pending.length } });
       });
       if (body.action === 'analyze') return withLeadRefresh(async () => {
-        // 单独重算画像：body.id 指定单个客资，不传则全量（force 忽略缓存）
-        const ids = body.id ? [String(body.id)] : null;
-        if (!readApiKey()) return send(response, 200, { ...payload(load()), ai: { ok: false, message: '没有找到 DEEPSEEK_API_KEY' } });
-        const report = await analyzeLeads(leads, { force: Boolean(body.force ?? true), ids });
-        save(leads);
+        const selected = leads.filter(lead => (!body.id || lead.id === body.id) && readMessages(lead).length);
+        const report = { total: selected.length, done: 0, skipped: 0, failed: 0, errors: [] };
+        if (!hasModel()) return send(response, 200, { ...payload(load()), ai: { ok: false, message: '没有找到 DEEPSEEK_API_KEY' } });
+        for (const lead of selected) {
+          const previous = customerAnalysis.latest(lead);
+          try {
+            const result = await customerAnalysis.analyze(lead);
+            report[result.id === previous?.id ? 'skipped' : 'done']++;
+          } catch (error) {
+            report.failed++;
+            report.errors.push(error.message);
+          }
+        }
         return send(response, 200, { ...payload(load()), ai: { ok: true, ...report } });
       });
       if (body.action === 'save-config') {
@@ -1148,6 +1133,7 @@ export function apply(ctx) {
         try {
           const result = await syncChats({ leads, allowedSourceIds: localChatSources() });
           save(leads);
+          for (const lead of leads) if (lead.profile?.chats?.length) localWeCom.queueDossier(lead.id);
           steps.push({
             key: 'collect',
             ok: true,

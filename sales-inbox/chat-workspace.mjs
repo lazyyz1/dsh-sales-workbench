@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { messageFingerprint } from './local-wecom-chats.mjs';
 import { createCustomerMemory, formalContext, contextHash } from './customer-ai-context.mjs';
 import { generateChatWorkspaceAnalysis } from './profile.mjs';
+import { CustomerAnalysisError } from './customer-analysis.mjs';
 import { redactConversationText } from './sales-grading.mjs';
 import { archiveMessageTypes, archivePayloadColumns, serializeArchiveMessage } from './setup/employee-harness/archive-messages.mjs';
 
@@ -108,7 +109,7 @@ function findCases(cases, messages, followups) {
 
 export function createChatWorkspace({
   folder, archivePath, localChatSources, localWeCom, loadLeads, generate = generateChatWorkspaceAnalysis, loadFeishuReplyKnowledge, findMember,
-  dossierFor,
+  dossierFor, unifiedAnalysis, queueAnalysis, generateCaseDraft,
 }) {
   mkdirSync(folder, { recursive: true });
   const statePath = join(folder, 'chat-workspace.json');
@@ -195,13 +196,13 @@ export function createChatWorkspace({
     };
   }
 
-  function context(lead, data, persist = false) {
+  function context(lead, data, persist = false, includeDossier = true) {
     const bindings = bindingsFor(lead, data);
     const binding = bindings[0];
     const allMessages = combinedMessages(lead, bindings, -1);
     const messages = allMessages.slice(-250);
     const customerContext = formalContext(lead);
-    const dossier = dossierFor?.(lead, allMessages);
+    const dossier = includeDossier && dossierFor?.(lead, allMessages);
     if (dossier) customerContext.dossier = Object.fromEntries(Object.values(dossier.fields)
       .filter(item => item.value)
       .map(item => [item.label, { value: redactConversationText(item.value), source: item.manual ? '人工修正' : '客户表达' }]));
@@ -216,14 +217,20 @@ export function createChatWorkspace({
     const knowledge = readJson(knowledgePath, []).slice(0, 12)
       .map(item => ({ title: text(item.title, 80), body: text(item.body, 1000) }))
       .filter(item => item.title && item.body);
+    const analysis = includeDossier ? unifiedAnalysis?.().latest(lead) : null;
     const signature = createHash('sha256').update(JSON.stringify({
-      chatKey: binding?.chatKey, messages, followups, cases, knowledge, customerContext, longTermFacts,
+      chatKey: binding?.chatKey, messages, followups, cases, knowledge, customerContext, longTermFacts, analysisId: analysis?.id,
     })).digest('hex');
-    return { binding, bindings, messages, allMessages, followups, cases, knowledge, signature, customerContext, longTermFacts };
+    return { binding, bindings, messages, allMessages, followups, cases, knowledge, signature, customerContext, longTermFacts, analysis };
   }
 
   function readCustomerContext(lead, persist) {
     const { customerContext, longTermFacts } = context(lead,state(),persist);
+    return { ...customerContext, longTermFacts };
+  }
+
+  function readAnalysisContext(lead, persist) {
+    const { customerContext, longTermFacts } = context(lead, state(), persist, false);
     return { ...customerContext, longTermFacts };
   }
 
@@ -269,10 +276,12 @@ export function createChatWorkspace({
     const selected = lead ? customers.find(item => item.id === lead.id) : null;
     const analyses = detail ? data.analyses.filter(item => item.leadId === lead.id &&
       (item.chatKey === null || detail.bindings.some(binding => item.chatKey === binding.chatKey))) : [];
+    const unifiedSignature = analyses.some(item => item.unified) ? unifiedAnalysis?.().signature(lead) : undefined;
     const history = kind => analyses.filter(item => item.kind === kind).slice(0, 5).map(result => {
       const references = result.references.filter(ref => data.cases.some(item => item.id === ref.id && item.status === 'published'));
       const knowledgeVersion = loadFeishuReplyKnowledge?.version?.();
-      return { ...result, references, stale: result.signature !== detail.signature ||
+      const signature = result.unified ? unifiedSignature : detail.signature;
+      return { ...result, references, stale: result.signature !== signature ||
         Boolean(knowledgeVersion && result.knowledgeVersion && knowledgeVersion !== result.knowledgeVersion) };
     });
     const portraits = detail ? history('portrait') : [];
@@ -315,7 +324,8 @@ export function createChatWorkspace({
       result = await generate({ kind, messages: promptMessages, target: target ? promptMessages[relevant.indexOf(target)] : null,
         followups: notes, cases, knowledge,
         feishuKnowledge: feishu?.candidates, salesPrinciples: feishu?.principles, stage: lead.stage,
-        customerContext: current.customerContext, longTermFacts: current.longTermFacts });
+        customerContext: current.customerContext, longTermFacts: current.longTermFacts,
+        portrait: current.analysis?.portrait, nextAction: current.analysis?.nextAction });
     } catch (error) {
       throw new WorkspaceError(502, error?.code === 'NO_MODEL' ? '当前未配置 AI 模型，可以先查看聊天和跟进记录' : '分析暂未生成，请重试');
     }
@@ -366,13 +376,39 @@ export function createChatWorkspace({
     item.reviewedAt = new Date().toISOString();
   }
 
-  function makeCase(data, body, lead) {
+  function caseReview(data, body, lead) {
     const analysis = data.analyses.find(item => item.id === body.reviewId && item.kind === 'review' && item.leadId === body.leadId);
     if (!analysis) throw new WorkspaceError(422, '请先完成此客户的聊单复盘');
     if (!evidenceIsCurrent(lead,data,analysis.chatKey,analysis.evidenceVersions)) {
       throw new WorkspaceError(409, '复盘依据无法与当前聊天核对，请重新复盘');
     }
     if (data.cases.some(item => item.reviewId === analysis.id)) throw new WorkspaceError(409, '该次复盘已建立案例，可到案例库查看');
+    return analysis;
+  }
+
+  async function suggestCase(data, body, lead) {
+    if (!generateCaseDraft) throw new WorkspaceError(503, '未配置案例草稿模型');
+    const { summary, strength, gap, approach } = caseReview(data, body, lead);
+    const analysis = unifiedAnalysis?.().latest(lead);
+    let result;
+    try {
+      const review = Object.fromEntries(Object.entries({ summary, strength, gap, approach })
+        .map(([key, value]) => [key, redactConversationText(value)]));
+      result = await generateCaseDraft({ review, portrait: analysis?.portrait, nextAction: analysis?.nextAction });
+    } catch (error) {
+      throw new WorkspaceError(502, error.code === 'NO_MODEL' ? '未配置案例草稿模型' : '分析暂未生成，请重试');
+    }
+    const fields = { title: 80, situation: 260, actionText: 260, lesson: 320, tags: 100 };
+    const draft = Object.fromEntries(Object.entries(fields).map(([key, max]) => [key, text(redactConversationText(result?.[key]), max)]));
+    if (Object.values(draft).some(value => !value)) throw new WorkspaceError(502, '分析暂未生成，请重试');
+    const current = loadLeads().find(item => item.id === lead.id);
+    if (!current) throw new WorkspaceError(404, '找不到这张客户卡');
+    caseReview(state(), body, current);
+    return { draft };
+  }
+
+  function makeCase(data, body, lead) {
+    const analysis = caseReview(data, body, lead);
     const fields = {
       title: text(body.title, 80), situation: text(body.situation, 260), action: text(body.actionText, 260),
       lesson: text(body.lesson, 320), outcome: body.confirmOutcome === 'yes' ? text(body.outcome, 12) : '待确认',
@@ -404,14 +440,19 @@ export function createChatWorkspace({
         data.bindings = data.bindings.filter(item => item.leadId !== lead.id);
         data.bindings.push({ leadId: lead.id, chatKey: chat.id });
         save(data);
+        queueAnalysis?.(lead.id);
         break;
       }
-      case 'reply':
       case 'portrait':
+        if (unifiedAnalysis) await unifiedAnalysis().analyze(lead);
+        else await analyze(command, lead, data, body, actor);
+        break;
+      case 'reply':
       case 'review':
         await analyze(command, lead, data, body, actor);
         break;
       case 'case-draft':
+        if (body.preview === true) return suggestCase(data, body, lead);
         makeCase(data, body, lead);
         save(data);
         break;
@@ -464,12 +505,13 @@ export function createChatWorkspace({
       }
       return Response.json(result, { headers: { 'cache-control': 'no-store' } });
     } catch (error) {
-      const status = error instanceof WorkspaceError ? error.status : error instanceof SyntaxError ? 400 : 500;
-      const message = error instanceof WorkspaceError ? error.message
+      const known = error instanceof WorkspaceError || error instanceof CustomerAnalysisError;
+      const status = known ? error.status : error instanceof SyntaxError ? 400 : 500;
+      const message = known ? error.message
         : error instanceof SyntaxError ? '数据格式有误' : '暂时无法读取聊单工作台';
       return Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } });
     }
   };
-  return Object.assign(handle, { readMessages, customerFacts, readCustomerContext });
+  return Object.assign(handle, { readMessages, customerFacts, readCustomerContext, readAnalysisContext });
 }
 

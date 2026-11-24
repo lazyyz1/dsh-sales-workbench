@@ -7,6 +7,7 @@ import { DiagnosisReviewError } from './diagnosis-review.mjs';
 import { CustomerMasterError, isMasterCustomer } from './customer-master.mjs';
 import { DossierError } from './customer-dossier.mjs';
 import { DailyUploadError } from './daily-upload.mjs';
+import { CustomerAnalysisError } from './customer-analysis.mjs';
 import { customerLifecycle, manualQueueStates, queueLabels } from './customer-lifecycle.mjs';
 
 const dayFormat = new Intl.DateTimeFormat('en-CA', {
@@ -414,7 +415,8 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
     } catch (error) {
       const known = error instanceof DailyError || error instanceof GradeSuggestionError ||
         error instanceof CommunicationReviewError || error instanceof AppointmentReviewError || error instanceof DiagnosisReviewError ||
-        error instanceof CustomerMasterError || error instanceof DailyUploadError || error instanceof DossierError;
+        error instanceof CustomerMasterError || error instanceof DailyUploadError || error instanceof DossierError ||
+        error instanceof CustomerAnalysisError;
       return Response.json({ error: known ? error.message : error instanceof SyntaxError ? '提交内容有误' : '日报操作暂不可用' },
         { status: known ? error.status : error instanceof SyntaxError ? 400 : 500, headers: noCache });
     }
