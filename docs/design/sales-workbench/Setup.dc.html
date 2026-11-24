@@ -1,0 +1,86 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>设置向导</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#0f1115}a:hover{color:#0f1115}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 900px; background: #ffffff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; color: #0f1115; font-size: 14px;">
+  <dc-import name="Sidebar" active="sales" user-name="李俊恒" user-role="管理员" hint-size="280px,900px"></dc-import>
+  <main style="flex: 999 1 560px; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 28px 24px; background: rgba(15,17,21,0.28);">
+    <section aria-label="销售设置" style="width: 100%; max-width: 860px; background: #ffffff; border-radius: 20px; box-shadow: 0 16px 48px rgba(15,17,21,0.16); display: flex; flex-wrap: wrap; overflow: hidden;">
+      <aside style="flex: 1 1 180px; max-width: 200px; padding: 18px 12px; display: flex; flex-direction: column; gap: 2px;">
+        <div style="font-size: 16px; font-weight: 500; padding: 0 8px 4px;">销售设置</div>
+        <div style="font-size: 12px; color: #81858c; padding: 0 8px 12px;">已完成 3 / 6 步</div>
+        <sc-for list="{{steps}}" as="s" hint-placeholder-count="6">
+          <a href="#" style="{{s.style}}"><span style="{{s.dot}}"></span>{{s.label}}</a>
+        </sc-for>
+      </aside>
+      <div style="flex: 999 1 480px; min-width: 0; padding: 18px 24px 22px; display: flex; flex-direction: column; gap: 4px; max-height: 760px; overflow: auto;">
+        <div style="display: flex; justify-content: space-between; align-items: center; padding-bottom: 8px;">
+          <span style="font-size: 16px; font-weight: 500;">企业微信</span>
+          <button type="button" aria-label="关闭" style="width: 28px; height: 28px; border: 0; background: transparent; border-radius: 8px; color: #61666b;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+        </div>
+        <sc-for list="{{fields}}" as="f" hint-placeholder-count="3">
+          <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid rgba(0,0,0,0.06);">
+            <label style="display: flex; flex-direction: column; gap: 2px;"><span>{{f.label}}</span><span style="font-size: 12px; color: #81858c;">{{f.help}}</span></label>
+            <input type="{{f.type}}" value="{{f.value}}" placeholder="{{f.placeholder}}" aria-label="{{f.label}}" style="width: 260px; height: 32px; padding: 0 10px; border-radius: 10px; border: 1px solid rgba(0,0,0,0.12); font: inherit; font-size: 13px; background: #f9fafb;">
+          </div>
+        </sc-for>
+        <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid rgba(0,0,0,0.06);">
+          <span style="display: flex; flex-direction: column; gap: 2px;"><span>本机出口 IP</span><span style="font-size: 12px; color: #81858c;">复制后填到企微后台：应用管理 → 自建应用 → 企业可信 IP</span></span>
+          <span style="display: flex; align-items: center; gap: 8px;"><code style="font-size: 13px; background: #f9fafb; border-radius: 8px; padding: 4px 8px;">119.123.64.165</code><button type="button" style="height: 28px; padding: 0 10px; border-radius: 10px; border: 1px solid rgba(0,0,0,0.12); background: #ffffff; font: inherit; font-size: 12px;">复制</button></span>
+        </div>
+
+        <div style="display: flex; align-items: center; justify-content: space-between; padding: 16px 0 6px;">
+          <span style="font-size: 14px; font-weight: 500;">检测结果</span>
+          <button type="button" style="height: 28px; padding: 0 10px; border-radius: 10px; border: 1px solid rgba(0,0,0,0.12); background: #ffffff; font: inherit; font-size: 12px;">重新检测</button>
+        </div>
+        <sc-for list="{{checks}}" as="c" hint-placeholder-count="3">
+          <div style="display: flex; gap: 10px; align-items: flex-start; padding: 8px 0;">
+            <span style="{{c.pill}}">{{c.state}}</span>
+            <span style="display: flex; flex-direction: column; gap: 2px;"><span style="font-size: 13px;">{{c.label}}</span><span style="font-size: 12px; color: #61666b;">{{c.message}}</span></span>
+          </div>
+        </sc-for>
+        <div style="display: flex; justify-content: flex-end; gap: 8px; padding-top: 14px;">
+          <button type="button" style="height: 32px; padding: 0 14px; border-radius: 12px; border: 1px solid rgba(0,0,0,0.12); background: #ffffff; font: inherit; font-size: 13px;">上一步</button>
+          <button type="button" style="height: 32px; padding: 0 14px; border-radius: 12px; border: 0; background: #0f1115; color: #ffffff; font: inherit; font-size: 13px;">保存并检测</button>
+        </div>
+      </div>
+    </section>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const row = 'display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border-radius: 10px; text-decoration: none; color: #0f1115;';
+    const dot = c => 'width: 7px; height: 7px; border-radius: 50%; flex: none; background: ' + c + ';';
+    const steps = [['公司飞书', '#2b8a3e'], ['企业微信', '#d9730d', true], ['飞书表格', '#2b8a3e'], ['提醒', '#c4c7cc'], ['AI 模型', '#2b8a3e'], ['员工开通', '#c4c7cc']];
+    const pill = (fg, bg) => 'flex: none; font-size: 11px; font-weight: 500; color: ' + fg + '; background: ' + bg + '; border-radius: 999px; padding: 2px 8px;';
+    return {
+      steps: steps.map(([label, color, active]) => ({ label, dot: dot(color), style: active ? row + ' background: rgba(38,49,72,0.06);' : row })),
+      fields: [
+        { label: '企业 ID', help: '企微后台 → 我的企业 → 企业 ID', type: 'text', value: 'ww••••••••1a', placeholder: '' },
+        { label: '客户联系 Secret', help: '客户与上下游 → 客户联系 → API', type: 'password', value: '', placeholder: '已填写，留空表示不修改' },
+        { label: '自建应用 AgentId（选填）', help: '只在用企微通知时需要', type: 'text', value: '', placeholder: '可不填' },
+      ],
+      checks: [
+        { state: '通过', pill: pill('#24783a', 'rgba(43,138,62,0.1)'), label: '能拿到访问凭证', message: '刚刚检测' },
+        { state: '通过', pill: pill('#24783a', 'rgba(43,138,62,0.1)'), label: '本机 IP 已在可信 IP 里', message: '' },
+        { state: '需处理', pill: pill('#b35c00', 'rgba(217,115,13,0.12)'), label: '有 1 位成员没有客户联系权限：杨杨', message: '怎么处理：企微后台 → 客户与上下游 → 客户联系 → 权限配置，把杨杨加进「可使用成员」' },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

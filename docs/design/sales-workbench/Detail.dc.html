@@ -1,0 +1,103 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>客户详情</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+a{color:#0f1115}a:hover{color:#0f1115}
+</style>
+</helmet>
+<div style="display: flex; flex-wrap: wrap; min-height: 900px; background: #ffffff; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; color: #0f1115; font-size: 14px; position: relative;">
+  <dc-import name="Sidebar" active="sales" hint-size="280px,900px"></dc-import>
+  <main style="flex: 999 1 560px; min-width: 0; display: flex; align-items: center; justify-content: center; padding: 28px 24px; background: rgba(15,17,21,0.28);">
+    <section aria-label="客户详情" style="width: 100%; max-width: 900px; background: #ffffff; border-radius: 20px; box-shadow: 0 16px 48px rgba(15,17,21,0.16); display: flex; flex-wrap: wrap; overflow: hidden;">
+      <aside style="flex: 1 1 180px; max-width: 200px; padding: 18px 12px; display: flex; flex-direction: column; gap: 2px; border-right: 1px solid rgba(0,0,0,0.06);">
+        <div style="font-size: 16px; font-weight: 500; padding: 0 8px 14px;">客户详情</div>
+        <a href="#" style="display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 10px; background: rgba(38,49,72,0.06); text-decoration: none;">概览</a>
+        <a href="#" style="display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 10px; text-decoration: none; color: #61666b;">聊天记录<span style="margin-left: auto; font-size: 12px; color: #81858c;">86</span></a>
+        <a href="#" style="display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 10px; text-decoration: none; color: #61666b;">回复草稿</a>
+        <a href="#" style="display: flex; align-items: center; gap: 8px; height: 34px; padding: 0 10px; border-radius: 10px; text-decoration: none; color: #61666b;">跟进记录</a>
+      </aside>
+      <div style="flex: 999 1 480px; min-width: 0; padding: 18px 24px 22px; display: flex; flex-direction: column; gap: 14px; max-height: 760px; overflow: auto;">
+        <div style="display: flex; align-items: flex-start; justify-content: space-between; gap: 12px;">
+          <div style="display: flex; flex-direction: column; gap: 4px;">
+            <div style="display: flex; align-items: center; gap: 8px;">
+              <h2 style="margin: 0; font-size: 18px; font-weight: 500;">李老师</h2>
+              <span style="font-size: 11px; font-weight: 600; color: #61666b; border: 1px solid rgba(0,0,0,0.12); border-radius: 6px; padding: 0 5px; line-height: 16px;">A 级</span>
+              <span style="font-size: 12px; font-weight: 500; color: #c62f35; background: rgba(229,72,77,0.1); border-radius: 999px; padding: 2px 8px;">今天到期</span>
+            </div>
+            <p style="margin: 0; font-size: 13px; color: #81858c;">企微客户联系 · 11/20 09:10 加入 · 负责人 周佳玥</p>
+          </div>
+          <button type="button" aria-label="关闭" style="width: 28px; height: 28px; border: 0; background: transparent; border-radius: 8px; color: #61666b;"><svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" aria-hidden="true"><path d="M6 6l12 12M18 6L6 18"></path></svg></button>
+        </div>
+
+        <div style="background: #f9fafb; border-radius: 16px; padding: 14px 16px; display: flex; flex-direction: column; gap: 8px;">
+          <div style="display: flex; align-items: center; gap: 8px;">
+            <span style="font-size: 10px; font-weight: 500; color: #4176e6; background: rgba(65,118,230,0.1); border-radius: 999px; padding: 2px 7px;">AI 建议</span>
+            <span style="font-size: 12px; color: #81858c;">根据 86 条聊天和 3 条跟进 · 10 分钟前</span>
+          </div>
+          <p style="margin: 0; font-size: 14px; line-height: 22px;">今天先把课表和报价发过去，顺便约周四下午电话，确认上课时间和人数。</p>
+          <div style="display: flex; flex-direction: column; gap: 4px; font-size: 13px; color: #61666b;">
+            <span>“我们这边 30 个人左右，预算已经批了” · 11/22 15:40</span>
+            <span>“周五之前能给我方案吗” · 11/23 10:02</span>
+          </div>
+          <div style="display: flex; gap: 8px; padding-top: 2px;">
+            <button type="button" style="height: 30px; padding: 0 12px; border-radius: 12px; border: 0; background: #0f1115; color: #ffffff; font: inherit; font-size: 13px;">生成回复草稿</button>
+            <button type="button" style="height: 30px; padding: 0 12px; border-radius: 12px; border: 1px solid rgba(0,0,0,0.12); background: #ffffff; font: inherit; font-size: 13px;">设为下一步</button>
+          </div>
+        </div>
+
+        <div style="display: flex; flex-direction: column;">
+          <sc-for list="{{rows}}" as="r" hint-placeholder-count="6">
+            <div style="display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid rgba(0,0,0,0.06);">
+              <div style="display: flex; flex-direction: column; gap: 2px; min-width: 0;">
+                <span style="font-size: 14px;">{{r.label}}</span>
+                <span style="font-size: 12px; color: #81858c;">{{r.hint}}</span>
+              </div>
+              <div style="display: flex; align-items: center; gap: 8px;">
+                <span style="font-size: 13px; color: #0f1115;">{{r.value}}</span>
+                <span style="{{r.actionStyle}}">{{r.action}}</span>
+              </div>
+            </div>
+          </sc-for>
+        </div>
+
+        <form style="display: flex; flex-direction: column; gap: 8px;">
+          <label for="follow" style="font-size: 14px;">记录跟进</label>
+          <textarea id="follow" rows="2" placeholder="电话或线下沟通的情况写在这里，企微聊天会自动记录" style="font: inherit; font-size: 13px; padding: 10px 12px; border: 1px solid rgba(0,0,0,0.12); border-radius: 12px; resize: vertical;"></textarea>
+          <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center; justify-content: flex-end;">
+            <label style="font-size: 13px; color: #61666b; display: flex; align-items: center; gap: 6px;">下次跟进<input type="date" value="2026-11-27" style="font: inherit; font-size: 13px; height: 30px; padding: 0 8px; border: 1px solid rgba(0,0,0,0.12); border-radius: 10px;"></label>
+            <button type="submit" style="height: 32px; padding: 0 14px; border-radius: 12px; border: 0; background: #0f1115; color: #ffffff; font: inherit; font-size: 13px;">保存</button>
+          </div>
+        </form>
+      </div>
+    </section>
+  </main>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":1440,"height":900}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const ghost = 'height: 26px; padding: 0 10px; border-radius: 10px; border: 1px solid rgba(0,0,0,0.12); font-size: 12px; display: inline-flex; align-items: center;';
+    const tag = 'font-size: 12px; font-weight: 500; color: #24783a; background: rgba(43,138,62,0.1); border-radius: 999px; padding: 2px 8px;';
+    return {
+      rows: [
+        { label: '首响', hint: '加入到第一条人工回复', value: '用时 4 分钟', action: '已首响', actionStyle: tag },
+        { label: '下一步', hint: '到期会在飞书提醒你', value: '发课表和报价 · 今天', action: '改', actionStyle: ghost },
+        { label: '客户等级', hint: 'AI 初评，你确认后生效', value: 'A 级（AI 把握高）', action: '改判', actionStyle: ghost },
+        { label: '核心需求', hint: '从聊天里提取，可修改', value: '30 人团队 AI 课', action: '', actionStyle: 'display: none;' },
+        { label: '预算', hint: '客户原话', value: '已批，金额未提', action: '', actionStyle: 'display: none;' },
+        { label: '联系方式', hint: '客户的偏好', value: '只用文字，别打电话', action: '', actionStyle: 'display: none;' },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>
