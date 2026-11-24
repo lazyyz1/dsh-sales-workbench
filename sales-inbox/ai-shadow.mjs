@@ -1,0 +1,120 @@
+import { businessDate } from './sales-daily.mjs';
+import { RequestError } from './core/request-error.mjs';
+import { verdictFor } from './ai-review.mjs';
+import { parseModelJson } from './profile.mjs';
+
+const kinds = ['communication', 'appointment', 'diagnosis', 'grade'];
+const pauseMs = 30 * 60_000;
+export function createAiShadow({ storage, now, limit = 500, alert = async () => undefined, logger = console }) {
+  const settings = storage.doc('ai-rollout');
+  const calls = storage.doc('model-usage');
+  const initial = () => ({ mode: 'shadow', since: new Date(now()).toISOString(), autoEnableThreshold: 0.9, autoEnable: false, epoch: 1 });
+  const usable = () => !storage.readOnly || storage.sqlite;
+  const state = () => usable() ? settings.get('settings') || initial() : initial();
+  const quota = () => usable() ? calls.get('circuit') || {} : {};
+  if (!storage.readOnly) settings.update('settings', current => current ?? initial());
+
+  function stats() {
+    const rows = usable() ? storage.read(db => db.prepare(
+      "SELECT 1 FROM sqlite_schema WHERE name = 'ai_judgments'").get()
+      ? db.prepare('SELECT kind, count(*) judged, count(verdict) reviewed, sum(verdict = ?) agreed FROM ai_judgments WHERE epoch = ? GROUP BY kind')
+        .all('adopt', state().epoch ?? 1) : []) : [];
+    return Object.fromEntries(kinds.map(kind => {
+      const { judged = 0, reviewed = 0, agreed = 0 } = rows.find(row => row.kind === kind) || {};
+      return [kind, { judged, reviewed, agreed: agreed ?? 0, rate: reviewed ? agreed / reviewed : null }];
+    }));
+  }
+  if (!storage.readOnly) storage.transaction(() => storage.read(db => db.exec(
+    'CREATE TABLE IF NOT EXISTS ai_judgments (kind TEXT, item TEXT, signature TEXT, epoch INTEGER, verdict TEXT, PRIMARY KEY (kind, item, signature, epoch))')));
+  const today = () => businessDate(now());
+  function view() {
+    const until = quota().pausedUntil;
+    const paused = until > now();
+    const { mode, since, autoEnableThreshold, autoEnable } = state();
+    return { mode, since, autoEnableThreshold, autoEnable, stats: stats(), daily: { limit, used: usable() ? calls.get(today()) || 0 : 0,
+      paused, pausedUntil: paused ? new Date(until).toISOString() : null } };
+  }
+  function maybeEnable() {
+    const current = state();
+    if (current.mode === 'auto' || !current.autoEnable) return;
+    const values = Object.values(stats());
+    if (values.every(row => row.reviewed && row.rate >= current.autoEnableThreshold)) {
+      settings.set('settings', { ...current, mode: 'auto', since: new Date(now()).toISOString() });
+    }
+  }
+  function update(body) {
+    storage.transaction(() => {
+      const current = state();
+      if (body?.action === 'set-mode' && ['auto', 'shadow'].includes(body.mode)) {
+        if (current.mode !== body.mode) settings.set('settings', { ...current, mode: body.mode, since: new Date(now()).toISOString(),
+          epoch: (current.epoch ?? 1) + Number(body.mode === 'shadow') });
+      } else if (body?.action === 'set-auto-enable' && typeof body.enabled === 'boolean' &&
+          (body.threshold === undefined || Number.isFinite(body.threshold) && body.threshold >= 0 && body.threshold <= 1)) {
+        settings.set('settings', { ...current, autoEnable: body.enabled, autoEnableThreshold: body.threshold ?? current.autoEnableThreshold });
+        maybeEnable();
+      } else {
+        throw Object.assign(new RequestError(400, '请选择有效的 AI 模式或 0 至 1 之间的一致率'), { code: 'INVALID_AI_SETTINGS' });
+      }
+    });
+    return view();
+  }
+  function judge(kind, item, signature) {
+    storage.transaction(() => storage.read(db => db.prepare('INSERT OR IGNORE INTO ai_judgments VALUES (?, ?, ?, ?, NULL)')
+      .run(kind, item, signature, state().epoch ?? 1)));
+  }
+  function confirm(kind, item, suggestion, explicit, same) {
+    const verdict = verdictFor(explicit, same);
+    if (!suggestion?.judgment) return undefined;
+    storage.transaction(() => {
+      storage.read(db => db.prepare('UPDATE ai_judgments SET verdict = ? WHERE kind = ? AND item = ? AND signature = ? AND epoch = ?')
+        .run(verdict, kind, item, suggestion.judgment, state().epoch ?? 1));
+      maybeEnable();
+    });
+    return verdict;
+  }
+  function canWrite(date) {
+    const current = state();
+    return current.mode === 'auto' && Boolean(date) && date > businessDate(current.since);
+  }
+
+  async function modelFetch(fetchImpl, resource, init) {
+    if (storage.readOnly) throw storage.unavailable();
+    const date = today();
+    storage.transaction(() => {
+      if (quota().pausedUntil > now()) throw Object.assign(new RequestError(503, '模型暂时暂停，请稍后再试'), { code: 'MODEL_PAUSED' });
+      const used = calls.get(date) || 0;
+      if (used >= limit) throw Object.assign(new RequestError(429, '已达到今日模型调用上限'), { code: 'MODEL_LIMIT' });
+      calls.set(date, used + 1);
+    });
+    let success = false;
+    try {
+      const response = await fetchImpl(resource, init);
+      if (response.ok) {
+        const payload = await response.clone().json().catch(() => null);
+        const content = payload?.choices?.[0]?.message?.content;
+        const wantsJson = typeof init?.body === 'string' && JSON.parse(init.body).response_format?.type === 'json_object';
+        if (typeof content === 'string' && content.trim()) {
+          if (wantsJson) {
+            try { success = Boolean(parseModelJson(content)); }
+            catch { success = false; }
+          } else success = true;
+        }
+      }
+      return response;
+    } finally {
+      const trip = storage.transaction(() => {
+        const current = quota();
+        if (current.pausedUntil > now()) return false;
+        const failures = success ? 0 : (current.failures || 0) + 1;
+        calls.set('circuit', failures >= 5 ? { failures: 0, pausedUntil: now() + pauseMs } : { failures });
+        return failures >= 5;
+      });
+      if (trip) void Promise.resolve().then(alert).catch(error => logger.warn('[sales-inbox] 模型暂停通知未送达', error.code || error.name));
+    }
+  }
+  function wrapModel(fetchImpl) {
+    return (resource, init) => new URL(resource instanceof Request ? resource.url : resource).hostname === 'api.deepseek.com'
+      ? modelFetch(fetchImpl, resource, init) : fetchImpl(resource, init);
+  }
+  return { view, update, judge, confirm, canWrite, wrapModel, mode: () => state().mode };
+}

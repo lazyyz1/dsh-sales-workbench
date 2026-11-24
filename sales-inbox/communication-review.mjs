@@ -1,3 +1,4 @@
+import { reviewProjection } from './ai-review.mjs';
 import { createHash } from 'node:crypto';
 import { businessFile } from './store/index.mjs';
 import { redactConversationText } from './sales-grading.mjs';
@@ -60,7 +61,8 @@ export function communicationStatus(lead, date, sources, records) {
   const entry = records?.[recordKey(lead, date)];
   const version = evidenceVersion(lead, sources);
   const suggestion = entry?.suggestion?.version === version ? entry.suggestion : null;
-  return { version, suggestion, ...readBusinessFact(entry, lead, date, 'communication', sources) };
+  const facts = readBusinessFact(entry, lead, date, 'communication', sources);
+  return { version, ...facts, ...reviewProjection(facts, suggestion) };
 }
 
 export function createReviewData(file) {
@@ -84,7 +86,7 @@ export function normalizeCommunication(result, messages, allowEmpty = false) {
   return { status, reason, evidence };
 }
 
-export function createCommunicationReviews({ file, generate, dateFor, readMessages, unifiedAnalysis }) {
+export function createCommunicationReviews({ file, generate, dateFor, readMessages, unifiedAnalysis, ai }) {
   const running = new Map();
   const { load, store } = createReviewData(file);
 
@@ -125,12 +127,12 @@ export function createCommunicationReviews({ file, generate, dateFor, readMessag
     confirm(lead, date, actor, body, write = store) {
       if (actor !== lead.owner?.id) throw new CommunicationReviewError(403, '由该客户的负责人确认有效沟通');
       const key = recordKey(lead, date);
-      const persist = (values, evidence = []) => saveBusinessFact({
-        file, key, load, store: write, kind: 'communication', lead, date, actor, body, values, evidence, ErrorType: CommunicationReviewError,
-      });
-      if (body.operation === 'revoke') return persist();
       const sources = communicationSourcesByDate(lead, dateFor, readMessages).get(date) || [];
       const current = communicationStatus(lead, date, sources, load());
+      const persist = (values, evidence = []) => saveBusinessFact({
+        file, key, load, store: write, kind: 'communication', lead, date, actor, body, values, evidence, ErrorType: CommunicationReviewError, ai, suggestion: current.suggestion, positiveStatus: 'effective',
+      });
+      if (body.operation === 'revoke') return persist();
       if (!body.manual && (!current.suggestion || body.version !== current.version)) {
         throw new CommunicationReviewError(409, '请先按当前记录重新进行 AI 核对');
       }

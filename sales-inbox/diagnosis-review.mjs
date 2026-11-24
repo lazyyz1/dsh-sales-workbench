@@ -1,3 +1,4 @@
+import { reviewProjection } from './ai-review.mjs';
 import { createHash } from 'node:crypto';
 import { communicationSourcesByDate, createReviewData } from './communication-review.mjs';
 import { manualTime, readBusinessFact, saveBusinessFact } from './business-facts.mjs';
@@ -35,7 +36,7 @@ export function diagnosisStatus(lead, date, sources, saved) {
       !entry?.suggestion?.unified) return null;
   const version = createHash('sha256').update('diagnosis-v1').update(JSON.stringify([lead.owner?.id, sources])).digest('hex');
   const suggestion = entry?.suggestion?.version === version ? entry.suggestion : null;
-  return { version, candidate, sourceCount: candidate ? sources.length : 0, suggestion, ...facts };
+  return { version, candidate, sourceCount: candidate ? sources.length : 0, ...facts, ...reviewProjection(facts, suggestion) };
 }
 
 export function normalizeDiagnosis(result, messages, date, allowEmpty = false) {
@@ -67,7 +68,7 @@ export function normalizeDiagnosis(result, messages, date, allowEmpty = false) {
   };
 }
 
-export function createDiagnosisReviews({ file, generate, dateFor, readMessages, unifiedAnalysis }) {
+export function createDiagnosisReviews({ file, generate, dateFor, readMessages, unifiedAnalysis, ai }) {
   const running = new Map();
   const { load, store } = createReviewData(file);
 
@@ -106,9 +107,11 @@ export function createDiagnosisReviews({ file, generate, dateFor, readMessages, 
     confirm(lead, date, actor, input, write = store) {
       const body = typeof input === 'string' ? { version: input } : input;
       if (actor !== lead.owner?.id) throw new DiagnosisReviewError(403, '由该客户的负责人确认诊断完成');
+      const records = communicationSourcesByDate(lead, dateFor, readMessages).get(date);
+      const projected = diagnosisStatus(lead, date, records, load());
       const persist = (values, evidence = []) => saveBusinessFact({
         file, key: keyFor(lead, date), load, store: write, kind: 'diagnosis', lead, date, actor, body, values, evidence,
-        ErrorType: DiagnosisReviewError,
+        ErrorType: DiagnosisReviewError, ai, suggestion: projected?.suggestion, positiveStatus: 'completed',
       });
       if (body.operation === 'revoke') return persist();
       if (body.decision === 'none') {

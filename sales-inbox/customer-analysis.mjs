@@ -155,7 +155,7 @@ function createAnalysisLedger(folder, dateFor, now) {
 }
 
 export function createCustomerAnalysis({ folder, readMessages, readContext, refreshLead, commitFiles, dateFor,
-  generate, model, hasModel = () => true, fieldVersion, autoGrade = false, now = Date.now, autoAdopt = () => true }) {
+  generate, model, hasModel = () => true, fieldVersion, autoGrade = false, now = Date.now, autoAdopt = () => true, ai }) {
   const running = new Map();
   const ledger = createAnalysisLedger(folder, dateFor, now);
   const storage = () => workbenchFor(folder);
@@ -179,11 +179,12 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
     const { lead, signature, chats, sources } = snapshot;
     const at = new Date(now()).toISOString();
     const meta = { signature, model: answer.model || snapshot.requestedModel, at };
-    const adopt = autoAdopt();
+    const writeGrade = autoGrade && (!ai || ai.canWrite(window.messages.at(-1)?.date));
     const changes = new Map();
     const grades = read(gradeFile);
     const grade = unifiedGradeRecord({ ...result.gradeSignals, nextAction: result.nextAction }, window.evidence,
-      lead, grades[lead.id], meta, autoGrade);
+      lead, grades[lead.id], { ...meta, ...(ai && { judgment: signature }) }, writeGrade);
+    if (ai) ai.judge('grade', lead.id, signature);
     const limits = [snapshot.customerContext.contactRestriction,
       ...snapshot.longTermFacts.filter(item => item.kind === 'contact').map(item => item.value)].join(' ');
     const refusesPhone = /(?:不|不要|别|拒绝|只用文字).{0,6}(?:电话|语音)|只(?:用|接受)(?:微信|文字)/.test(limits);
@@ -204,11 +205,15 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
     const dossierRows = rows.map(item => ({ ...item, ref: chatIndexes.get(item.id) }));
     const facts = dossierKeys.flatMap(field => result.dossier[field].map(fact => ({ ...fact, field })))
       .filter(item => refs.has(item.ref) && (!item.questionRef || refs.has(item.questionRef)));
-    const visited = new Set(dossierRows.filter(item => refs.has(item.ref)).map(item => item.id));
+    const eligible = item => !ai || ai.canWrite(dateFor(item.at));
+    const confirmedRows = dossierRows.filter(eligible);
+    const visited = new Set(confirmedRows.filter(item => refs.has(item.ref)).map(item => item.id));
     const older = (extraction?.facts || []).filter(item => !visited.has(item.evidenceId));
-    dossier[lead.id] = { ...dossier[lead.id], extraction: {
-      ...meta, facts: [...older, ...retainSupportedFacts({ facts }, dossierRows)],
-    } };
+    const approvedFacts = retainSupportedFacts({ facts }, confirmedRows);
+    dossier[lead.id] = { ...dossier[lead.id],
+      ...(!ai || visited.size ? { extraction: { ...meta, facts: [...older, ...approvedFacts] } } : {}),
+      ...(ai ? { shadowExtraction: { ...meta, facts: retainSupportedFacts({ facts }, dossierRows) } } : {}),
+    };
     changes.set(dossierFile, dossier);
 
     const dayResults = new Map(result.days.map(day => [day.date, day]));
@@ -228,10 +233,12 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
           ? normalizeCommunication({ ...raw, status: raw.status === 'unclear' ? 'insufficient' : raw.status }, records, true)
           : kind === 'appointment' ? normalizeAppointment(raw, appointment, dateFor, true)
           : normalizeDiagnosis(raw, records, date, true);
-        const suggestion = { ...normalized, version, at, model: meta.model, unified: true,
+        const judgment = ai ? contextHash([version, normalized.status, normalized.evidence.map(item => item.evidenceId), meta.model]) : undefined;
+        if (ai) ai.judge(kind, key, judgment);
+        const suggestion = { ...normalized, version, at, model: meta.model, unified: true, ...(judgment && { judgment }),
           confidence: kind === 'communication' && !normalized.evidence.length ? 'low' : raw.confidence };
         const entry = stored[key];
-        stored[key] = { ...entry, suggestion, ...(adopt ?
+        stored[key] = { ...entry, suggestion, ...(autoAdopt(date) && (!ai || ai.canWrite(date)) ?
           projectSystemBusinessFact({ kind, lead, date, entry, suggestion, at }) : {}) };
       }
       changes.set(file, stored);
@@ -249,7 +256,7 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
     const portrait = { ...profile, intent,
       confidence: window.messages.length < 6 ? 'low' : profile.confidence };
     const analysis = { id: randomUUID(), kind: 'portrait', leadId: lead.id, owner: lead.owner?.id, chatKey: null,
-      ...meta, unified: true, nextAction, portrait, summary: profile.summary, approach: nextAction,
+      ...meta, unified: true, ...(ai && { shadow: !ai.canWrite(window.messages.at(-1)?.date) }), nextAction, portrait, summary: profile.summary, approach: nextAction,
       talkingPoints: profile.talkingPoints, risks: profile.risks, evidence, references: [],
       analysisDays: [...new Set([...(prior?.signature === signature ? prior.analysisDays : []), ...window.dates])],
     };

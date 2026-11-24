@@ -172,11 +172,13 @@ export function unifiedGradeRecord(raw, messages, lead, stored, meta, autoGrade)
   const draft = normalizeGradeSignals(raw, messages);
   const source = new Map(messages.map(message => [message.ref, message]));
   const verified = refineAutomaticGrade({ ...draft, evidence: draft.evidence.map(({ ref, label }) => ({ ...source.get(ref), label })) });
-  const record = { ...stored, ...verified, ...meta, rulesVersion: intentRulesVersion, unified: true };
+  const confidence = verified.evidence.filter(customerSaid).length >= 2 ? 'high'
+    : verified.evidence.some(customerSaid) ? 'medium' : 'low';
+  const record = { ...stored, ...verified, ...meta, confidence, rulesVersion: intentRulesVersion, unified: true };
   if (autoGrade && lead.owner?.id && !manualGradeLocked(lead)) {
     const evidence = verified.evidence.filter(customerSaid).slice(0, 4);
     const previous = stored?.automatic;
-    record.automatic = evidence.length ? { grade: verified.grade, reason: verified.reason, evidence, ...meta,
+    record.automatic = evidence.length ? { grade: verified.grade, reason: verified.reason, evidence, ...meta, confidence,
       owner: lead.owner.id, rulesVersion: intentRulesVersion } : null;
     if (previous && previous.grade !== record.automatic?.grade) {
       record.automaticHistory = [...(stored.automaticHistory || []), previous];

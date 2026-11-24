@@ -69,7 +69,7 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
         if (target && appointment.confirmation && appointment.confirmation.decision !== 'none') target.appointmentConfirmed += 1;
         if (pending) entry.appointmentPending += 1;
         if (appointment.stale || appointment.legacyIncomplete) entry.reviewNeeded += 1;
-        if (appointment.sourceCount || appointment.factHistory.length || appointment.legacyIncomplete) {
+        if (appointment.suggestion || appointment.sourceCount || appointment.factHistory.length || appointment.legacyIncomplete) {
           appointments.push({ id: lead.id, name: lead.name, owner: lead.owner, ...appointment,
             needsConfirmation: pending || appointment.stale || appointment.legacyIncomplete });
         }
@@ -86,7 +86,7 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
         if (target && diagnosis.confirmation && diagnosis.confirmation.decision !== 'none') target.diagnosisConfirmed += 1;
         if (pending) entry.diagnosisPending += 1;
         if (diagnosis.stale || diagnosis.legacyIncomplete) entry.reviewNeeded += 1;
-        if (diagnosis.candidate || diagnosis.factHistory.length || diagnosis.legacyIncomplete) {
+        if (diagnosis.suggestion || diagnosis.candidate || diagnosis.factHistory.length || diagnosis.legacyIncomplete) {
           diagnoses.push({ id: lead.id, name: lead.name, owner: lead.owner, ...diagnosis,
             needsConfirmation: pending || diagnosis.stale || diagnosis.legacyIncomplete });
         }

@@ -15,6 +15,7 @@ import { dossierInstructions } from '../sales-inbox/customer-dossier-extraction.
 import { createDiagnosisReviews, diagnosisInstructions } from '../sales-inbox/diagnosis-review.mjs';
 import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { generateCustomerAnalysis } from '../sales-inbox/profile.mjs';
+import { createAiShadow } from '../sales-inbox/ai-shadow.mjs';
 import { businessDate, createSalesDaily } from '../sales-inbox/sales-daily.mjs';
 import { createGradeSuggestions, gradeInstructions, gradeSignalLabels } from '../sales-inbox/sales-grading.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
@@ -74,6 +75,8 @@ function fixture(t, options = {}) {
   const advice = [];
   const caseCalls = [];
   const local = createLocalWeComChats(folder, { trackDossier: true, now: () => now });
+  const storage = workbenchFor(folder);
+  const ai = options.r4 ? createAiShadow({ storage, now: () => now }) : undefined;
   const file = name => join(folder, name + '.json');
   const read = name => workbenchFor(folder).readFile(name + '.json');
   const hasModel = () => options.hasModel !== false;
@@ -96,14 +99,15 @@ function fixture(t, options = {}) {
       const result = responseFor(input);
       await options.adjust?.(result, input);
       return { result, model: 'fixture-actual', usage: { total_tokens: 100 } };
-    }, autoAdopt: () => options.autoAdopt !== false });
+    }, ai, autoAdopt: () => options.autoAdopt !== false });
   const dossiers = createCustomerDossiers({ file: file('customer-dossiers'), readMessages, hasModel });
-  const opts = { readMessages, dateFor: businessDate, unifiedAnalysis: () => analysis };
+  const opts = { readMessages, dateFor: businessDate, unifiedAnalysis: () => analysis, ai };
   const grade = createGradeSuggestions({ ...opts, file: file('sales-grade-suggestions') });
   const communication = createCommunicationReviews({ ...opts, file: file('communication-reviews') });
   const appointment = createAppointmentReviews({ ...opts, file: file('appointment-reviews') });
   const diagnosis = createDiagnosisReviews({ ...opts, file: file('diagnosis-reviews') });
-  const daily = createSalesDaily({ loadLeads: () => [current], peopleFor: () => [owner], readMessages,
+  const daily = createSalesDaily({ loadLeads: () => [current], peopleFor: () => [owner], readMessages, ai,
+    ...(ai && { transaction: storage.transaction, updateLead: (_id, mutate) => storage.transaction(() => current = mutate(current)) }),
     gradeSuggestions: grade, communicationReviews: communication, appointmentReviews: appointment, diagnosisReviews: diagnosis });
   const tick = createCustomerAnalysisQueue({ localWeCom: local, loadLead: () => current, analysis, hasModel,
     retainEvidence: dossiers.retainEvidence });
@@ -111,13 +115,72 @@ function fixture(t, options = {}) {
     assert.equal((await local.receive(request({ leadId: lead.id, source: idFor('source'), messages: rows }),
       owner.id, () => [current])).status, 200);
   };
-  return { analysis, grade, dossiers, communication, appointment, diagnosis, workspace, read, submissions, advice, caseCalls, ingest, tick,
+  return { ai, analysis, grade, dossiers, communication, appointment, diagnosis, workspace, read, submissions, advice, caseCalls, ingest, tick,
     chat: (action, actor = owner.id, fields) => workspace(request({ action, leadId: lead.id, ...fields }), actor),
     daily: (action, fields = {}) => daily(request({ action, date, id: lead.id, ...fields }), owner.id),
     dailyView: () => daily(request(null, '?view=personnel-preview&date=' + date), owner.id),
     advance(ms) { now += ms; }, update(fields) { current = { ...current, ...fields }; }, setModel(value) { requestedModel = value; },
     lead: () => current, folder };
 }
+
+test('R4 shadows all four judgments and records inferred or explicit verdicts against the shown recommendation', async t => {
+  const env = fixture(t, { r4: true });
+  await env.ingest();
+  env.advance(121000);
+  await env.tick();
+  const result = await (await env.dailyView()).json();
+  const items = [['communication', result.reviews[0]], ['appointment', result.appointments[0]], ['diagnosis', result.diagnoses[0]]];
+  for (const [kind, item] of items) {
+    assert.equal(item.source, 'ai-shadow', kind);
+    assert.equal(item.suggestion.confidence, 'high');
+    assert.equal(item.confirmation, null);
+    assert.deepEqual(item.factHistory, []);
+  }
+  assert.equal(env.grade.automatic(env.lead()), null);
+  assert.ok(['high', 'medium', 'low'].includes(env.grade.inspect(env.lead()).suggestion.confidence));
+  assert.equal(env.read('customer-dossiers')[lead.id].extraction, undefined);
+  assert.ok(env.read('customer-dossiers')[lead.id].shadowExtraction.facts.length);
+  assert.equal((await env.daily('communication-confirm', { decision: 'effective', version: result.reviews[0].version,
+    aiVerdict: 'bad' })).status, 400);
+  env.ai.update({ action: 'set-auto-enable', enabled: true, threshold: 0.9 });
+  for (const [kind, item] of items) {
+    const body = { decision: 'effective', version: item.version, ...(kind === 'appointment' && { aiVerdict: 'override' }) };
+    const response = await env.daily(kind + '-confirm', body);
+    assert.equal(response.status, 200, await response.clone().text());
+  }
+  const grade = env.grade.inspect(env.lead()).suggestion;
+  assert.equal((await env.daily('plan', { grade: grade.grade, adoptedAt: grade.at, cReason: grade.reason })).status, 200);
+  const after = await (await env.dailyView()).json();
+  assert.equal(after.reviews[0].source, 'manual');
+  assert.equal(after.reviews[0].confirmation.decision, 'effective');
+  assert.equal(after.reviews[0].confirmation.aiVerdict, 'adopt');
+  assert.equal(after.appointments[0].confirmation.aiVerdict, 'override');
+  assert.deepEqual(env.ai.view().stats, {
+    communication: { judged: 1, reviewed: 1, agreed: 1, rate: 1 },
+    appointment: { judged: 1, reviewed: 1, agreed: 0, rate: 0 },
+    diagnosis: { judged: 1, reviewed: 1, agreed: 1, rate: 1 },
+    grade: { judged: 1, reviewed: 1, agreed: 1, rate: 1 },
+  });
+  assert.equal(env.ai.view().mode, 'shadow');
+  assert.equal(env.ai.update({ action: 'set-auto-enable', enabled: true, threshold: 0 }).mode, 'auto');
+  assert.equal(env.ai.canWrite(date), false);
+});
+
+test('R4 auto mode writes only later business days even when the model judges historical evidence again', async t => {
+  const env = fixture(t, { r4: true });
+  await env.ingest();
+  env.ai.update({ action: 'set-mode', mode: 'auto' });
+  await env.analysis.analyze(env.lead());
+  const read = () => env.read('communication-reviews');
+  assert.equal(read()[date + '|' + lead.id].businessEvents, undefined);
+  env.advance(86400000);
+  const next = '2026-11-24';
+  await env.ingest([{ id: idFor('later-day'), text: '我想详细沟通下一次实施方案。', at: next + 'T09:00:00+08:00', direction: 'incoming' }]);
+  await env.analysis.analyze(env.lead());
+  assert.equal(read()[date + '|' + lead.id].businessEvents, undefined);
+  assert.equal(read()[next + '|' + lead.id].businessEvents[0].source, '系统判定');
+  assert.ok(env.grade.automatic(env.lead()));
+});
 
 test('the combined system prompt preserves all five original rule sections byte for byte', () => {
   const originals = [gradeInstructions, communicationInstructions, appointmentInstructions, diagnosisInstructions, dossierInstructions];

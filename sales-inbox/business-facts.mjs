@@ -69,7 +69,7 @@ export function projectSystemBusinessFact({ kind, lead, date, entry, suggestion,
   }] };
 }
 
-export function saveBusinessFact({ file, key, load, store, kind, lead, date, actor, body, values, evidence, ErrorType }) {
+export function saveBusinessFact({ file, key, load, store, kind, lead, date, actor, body, values, evidence, ErrorType, ai, suggestion, positiveStatus }) {
   if (actor !== lead.owner?.id) throw new ErrorType(403, '由该客户的负责人记录实际业务结果');
   const data = businessFile(file);
   return data.transaction(() => {
@@ -87,10 +87,17 @@ export function saveBusinessFact({ file, key, load, store, kind, lead, date, act
     const next = cancelled ? { ...previous, confirmed: false, source: '人工记录',
       revokeReason: String(body.reason || '').trim().slice(0, 200) }
       : { ...values, confirmed: true, evidence, source: body.manual ? '人工记录' : '聊天核对' };
+    if (!cancelled && body.aiVerdict !== undefined && !['adopt', 'override'].includes(body.aiVerdict)) {
+      throw new ErrorType(400, 'AI 复核结果只能是采纳或改判');
+    }
+    const submitted = values?.decision === 'none' ? 'none' : positiveStatus;
+    if (!cancelled && suggestion?.judgment && ai) {
+      next.aiVerdict = ai.confirm(kind, key, suggestion, body.aiVerdict, submitted === suggestion.status);
+    }
     const content = contentHash(next);
-    if (previous?.content === content) return;
+    if (previous?.content === content && previous.aiVerdict === next.aiVerdict && previous.aiJudgment === suggestion?.judgment) return;
     events.push({
-      ...next, content, eventId: previous?.eventId || randomUUID(), revision: (previous?.revision || 0) + 1,
+      ...next, ...(next.aiVerdict && { aiJudgment: suggestion?.judgment || previous?.aiJudgment }), content, eventId: previous?.eventId || randomUUID(), revision: (previous?.revision || 0) + 1,
       customerId: lead.id, kind, businessDate: date, by: actor, byName: lead.owner.name, at: new Date().toISOString(),
       businessOwner: previous?.businessOwner || previous?.by || actor,
     });

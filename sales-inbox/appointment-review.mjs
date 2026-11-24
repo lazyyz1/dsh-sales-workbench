@@ -1,3 +1,4 @@
+import { reviewProjection } from './ai-review.mjs';
 import { createHash } from 'node:crypto';
 import { communicationSourcesByDate, createReviewData } from './communication-review.mjs';
 import { manualTime, readBusinessFact, saveBusinessFact } from './business-facts.mjs';
@@ -46,7 +47,7 @@ export function appointmentStatus(lead, date, days, records) {
   if (!sources.length && !facts.confirmation && !facts.legacyIncomplete && !facts.factHistory.length && !saved?.suggestion?.unified) return null;
   const version = createHash('sha256').update('appointment-v1').update(JSON.stringify([lead.owner?.id, sources])).digest('hex');
   const suggestion = saved?.suggestion?.version === version ? saved.suggestion : null;
-  return { version, sourceCount: sources.filter(item => item.targetDay).length, suggestion, ...facts };
+  return { version, sourceCount: sources.filter(item => item.targetDay).length, ...facts, ...reviewProjection(facts, suggestion) };
 }
 
 function validSchedule(value, dateFor) {
@@ -91,7 +92,7 @@ export function normalizeAppointment(result, sources, dateFor, allowEmpty = fals
   };
 }
 
-export function createAppointmentReviews({ file, generate, dateFor, readMessages, unifiedAnalysis }) {
+export function createAppointmentReviews({ file, generate, dateFor, readMessages, unifiedAnalysis, ai }) {
   const running = new Map();
   const { load, store } = createReviewData(file);
 
@@ -132,9 +133,11 @@ export function createAppointmentReviews({ file, generate, dateFor, readMessages
     confirm(lead, date, actor, input, write = store) {
       const body = typeof input === 'string' ? { version: input } : input;
       if (actor !== lead.owner?.id) throw new AppointmentReviewError(403, '由该客户的负责人确认预约');
+      const days = communicationSourcesByDate(lead, dateFor, readMessages);
+      const projected = appointmentStatus(lead, date, days, load());
       const persist = (values, evidence = []) => saveBusinessFact({
         file, key: keyFor(lead, date), load, store: write, kind: 'appointment', lead, date, actor, body, values, evidence,
-        ErrorType: AppointmentReviewError,
+        ErrorType: AppointmentReviewError, ai, suggestion: projected?.suggestion, positiveStatus: 'ready',
       });
       if (body.operation === 'revoke') return persist();
       if (body.decision === 'none') {

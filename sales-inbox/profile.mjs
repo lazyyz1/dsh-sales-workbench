@@ -96,7 +96,7 @@ function buildPrompt(lead) {
   return lines.join('\n');
 }
 
-function parseJson(text) {
+export function parseModelJson(text) {
   const raw = String(text || '').trim();
   const fenced = raw.match(/```(?:json)?\s*([\s\S]*?)```/);
   const body = fenced ? fenced[1] : raw;
@@ -170,7 +170,7 @@ export async function analyzeLead(lead, { apiKey, force = false, timeoutMs = 600
       const result = await response.json();
       const content = result?.choices?.[0]?.message?.content;
       try {
-        const ai = normalizeProfile(parseJson(content));
+        const ai = normalizeProfile(parseModelJson(content));
         ai.basedOn = signature;
         ai.at = new Date().toISOString();
         // model 用服务端回显的那个（它才是真正被调用的模型），请求名另存
@@ -314,9 +314,8 @@ async function completeChatJson(apiKey, system, context, { temperature = 0.2, th
   const meta = { model: payload.model || model, usage: payload.usage };
   try {
     if (payload.choices?.[0]?.finish_reason === 'length') throw new Error('模型输出未完成');
-    return { result: parseJson(payload.choices?.[0]?.message?.content), ...meta };
+    return { result: parseModelJson(payload.choices?.[0]?.message?.content), ...meta };
   } catch (error) {
     throw Object.assign(error, meta);
   }
 }
-

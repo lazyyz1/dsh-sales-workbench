@@ -8,6 +8,7 @@ import { DiagnosisReviewError } from './diagnosis-review.mjs';
 import { CustomerMasterError, isMasterCustomer } from './customer-master.mjs';
 import { DossierError } from './customer-dossier.mjs';
 import { DailyUploadError } from './daily-upload.mjs';
+import { SandboxBlocked } from './sandbox.mjs';
 import { CustomerAnalysisError } from './customer-analysis.mjs';
 import { FeishuApiError } from './feishu-api.mjs';
 import { WorkbenchStorageError } from './store/index.mjs';
@@ -156,7 +157,8 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   projectCustomer = (lead, actor) => salesCustomerCard(lead, null, actor),
   appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers, queueDossier = () => {},
   includeLead = () => true, leadBusy = () => false, readDailyConfig = () => ({}),
-  commitReviewChanges, uploadConfigured = Boolean(dailyUpload), now = Date.now, reportUploadError, firstResponse }) {
+  commitReviewChanges, uploadConfigured = Boolean(dailyUpload), now = Date.now, reportUploadError, firstResponse, ai }) {
+  const canUpload = () => typeof uploadConfigured === 'function' ? uploadConfigured() : uploadConfigured;
   function masterLead(actor, id) {
     if (!customerMaster) throw new DailyError(404, '客户主表尚未连接');
     const lead = loadLeads().find(item => item.id === id);
@@ -224,7 +226,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       }
       const reclassifying = oldGrade !== grade || (grade === 'C' && cReason && cReason !== lead.cReason) ||
         (restoreAutomatic && manualGradeLocked(lead)) || (clearManually && !manualGradeLocked(lead));
-      if (reclassifying || adoptedAt) {
+      if (reclassifying || adoptedAt || body.aiVerdict !== undefined) {
         const suggestion = gradeSuggestions?.inspect(lead).suggestion;
         if (adoptedAt && (!suggestion || suggestion.at !== adoptedAt || suggestion.grade !== grade ||
             (grade === 'C' && suggestion.reason !== cReason))) {
@@ -234,7 +236,12 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           throw new DailyError(400, '请说明 C 级是待了解还是暂无意向');
         }
         const last = next.events.find(event => event.type === 'grade');
-        if (!reclassifying && last?.suggestedAt === adoptedAt && last.confirmedBy === actor) {
+        if (body.aiVerdict !== undefined && !['adopt', 'override'].includes(body.aiVerdict)) {
+          throw new DailyError(400, 'AI 复核结果只能是采纳或改判');
+        }
+        const aiVerdict = !restoreAutomatic && ai
+          ? ai.confirm('grade', lead.id, suggestion, body.aiVerdict, suggestion?.grade === grade) : undefined;
+        if (!reclassifying && last?.suggestedAt === (adoptedAt || suggestion?.at) && last.confirmedBy === actor && last.aiVerdict === aiVerdict) {
           return { ...next, grade, nextStep, nextAt };
         }
         if (grade === 'C') next.cReason = cReason;
@@ -246,6 +253,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           text: restoreAutomatic ? '恢复系统评级' : decisionText + (grade || '待分级') + (grade === 'C' ? ' · ' + cReason : '') + (gradeReason ? '（' + gradeReason + '）' : ''),
           ...(grade === 'C' ? { cReason } : {}),
           ...(gradeReason ? { gradeReason } : {}),
+          ...(aiVerdict && { aiVerdict, aiJudgment: suggestion.judgment }),
           ...(!lifecycle.isClosed && nextStep ? { confirmedNextStep: nextStep, confirmedNextAt: nextAt } : {}),
           ...(suggestion ? {
             suggestedGrade: suggestion.grade, suggestedAt: suggestion.at, suggestedReason: suggestion.reason,
@@ -305,18 +313,20 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     const automated = new Map([...Map.groupBy(systemFacts, item => item.confirmation.businessOwner)]
       .map(([id, items]) => [id, items.map(item => item.id)]));
     const report = makeDailyReport(leads, people, date + 'T12:00:00+08:00', readMessages, automated);
+    const responseRows = firstResponse?.stats(leads, people, date);
     const activity = report.rows.map((row, index) => {
+      const scopedRow = responseRows ? { ...row, firstResponse: responseRows[index] } : row;
       const metrics = preview.rows[index];
       const needsConfirmation = pendingCount(metrics);
-      const sync = dailyUpload?.status?.(people[index], date, { metrics, activity: row }) ||
+      const sync = dailyUpload?.status?.(people[index], date, { metrics, activity: scopedRow }) ||
         { receipt: dailyUpload?.receipt?.(row.id, date) ?? null };
       const hasBusiness = Boolean(row.followed || row.newCustomers || row.automaticallyCounted || needsConfirmation || factOwners.has(row.id) ||
         metrics.wechatAdded || metrics.communicationConfirmed || metrics.appointmentConfirmed || metrics.diagnosisConfirmed);
-      return { ...row, ...sync, hasBusiness, needsConfirmation,
+      return { ...scopedRow, ...sync, hasBusiness, needsConfirmation,
         dailyStatus: needsConfirmation ? '待确认 ' + needsConfirmation + ' 项' : sync.receipt ? '已上传' : hasBusiness ? '待上传' : '未产生业务' };
     });
     return { preview, activity, activityTotal: report.total,
-      firstResponse: firstResponse?.stats(leads, people, date) };
+      firstResponse: responseRows };
   }
 
   function reviewRows(at, date = businessDate(at)) {
@@ -382,7 +392,8 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     const scoped = leads.filter(lead => lead.owner?.id === person.id);
     const [metrics] = personnel(scoped, [person], date, today).rows;
     const [activity] = makeDailyReport(leads, [person], date + 'T12:00:00+08:00', readMessages).rows;
-    return { metrics, activity };
+    const responses = firstResponse?.stats(leads, [person], date);
+    return { metrics, activity: responses ? { ...activity, firstResponse: responses[0] } : activity };
   }
 
   function uploadDaily(person, date, today, mustBeReady) {
@@ -401,7 +412,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   async function tick(stopped = () => false) {
     const at = now();
     const config = dailySettings(readDailyConfig());
-    if (autoUploading || stopped() || !uploadConfigured || !dailyUpload || !config.autoUpload ||
+    if (autoUploading || stopped() || !canUpload() || !dailyUpload || !config.autoUpload ||
         !afterTime(at, config.autoUploadAt) || leadBusy()) return;
     autoUploading = true;
     try {
@@ -437,7 +448,9 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           throw new DailyError(404, '找不到这个日报视图');
         }
         if (url.searchParams.get('view') === 'customer-master') {
-          return Response.json(customerMaster.view(masterLead(actor, url.searchParams.get('id'))), { headers: noCache });
+          const lead = masterLead(actor, url.searchParams.get('id'));
+          const { automaticGrade } = projectCustomer(lead, actor);
+          return Response.json({ ...customerMaster.view(lead), ...(automaticGrade && { automaticGrade }) }, { headers: noCache });
         }
         if (url.searchParams.get('view') === 'customer-dossier') {
           if (!dossiers) throw new DailyError(404, '客户档案尚未启用');
@@ -517,7 +530,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         if (leadBusy()) throw new DailyError(409, '客户资料正在更新，请稍后上传');
         const batch = body.action === 'daily-confirm-upload';
         if (batch) {
-          if (!uploadConfigured || !commitReviewChanges) throw new DailyError(503, '日报上传尚未配置');
+          if (!canUpload() || !commitReviewChanges) throw new DailyError(503, '日报上传尚未配置');
           transaction(() => {
             const scoped = loadLeads().filter(lead => lead.owner?.id === actor);
             prepareBatch(scoped, actor, date, pendingReviewItems(personnel(scoped, [person], date, today)), body);
@@ -585,11 +598,11 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       const known = error instanceof DailyError || error instanceof GradeSuggestionError ||
         error instanceof CommunicationReviewError || error instanceof AppointmentReviewError || error instanceof DiagnosisReviewError ||
         error instanceof CustomerMasterError || error instanceof DailyUploadError || error instanceof DossierError ||
-        error instanceof CustomerAnalysisError || error instanceof FeishuApiError || error instanceof WorkbenchStorageError;
-      return Response.json({ error: known ? error.message : error instanceof SyntaxError ? '提交内容有误' : '日报操作暂不可用' },
+        error instanceof CustomerAnalysisError || error instanceof FeishuApiError || error instanceof WorkbenchStorageError || error instanceof SandboxBlocked;
+      return Response.json({ error: known ? error.message : error instanceof SyntaxError ? '提交内容有误' : '日报操作暂不可用',
+        ...(error instanceof SandboxBlocked && { code: error.code }) },
         { status: known ? error.status : error instanceof SyntaxError ? 400 : 500, headers: noCache });
     }
   };
   return Object.assign(handle, { tick, reviewRows, overdueRows });
 }
-
