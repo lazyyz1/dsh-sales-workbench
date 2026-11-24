@@ -895,6 +895,7 @@ const bundle = {
         h('div', { className: 'sales-daily-table sales-personnel-table' }, h('table', { 'aria-label': '人员日报' },
           h('thead', null, h('tr', null, h('th', { scope: 'col' }, '销售'),
             ...report.metrics.map(metric => h('th', { key: metric.id, scope: 'col' }, metric.label, h('small', null, metric.status))),
+            h('th', { scope: 'col' }, '跟进客户'), h('th', { scope: 'col' }, '企微聊天'), h('th', { scope: 'col' }, '人工记录'),
             h('th', { scope: 'col' }, '跟进记录'), h('th', { scope: 'col' }, '电话客户'),
             showReceipts && h('th', { scope: 'col' }, '飞书上传'))),
           h('tbody', null, ...report.rows.map(row => {
@@ -902,12 +903,14 @@ const bundle = {
             const receipt = activity?.receipt;
             return h('tr', { key: row.id },
               h('th', { scope: 'row' }, row.name), ...cells(row, true),
+              h('td', null, activity?.followed ?? 0), h('td', null, activity?.chatFollowed ?? 0), h('td', null, activity?.manualFollowed ?? 0),
               h('td', null, activity?.followEvents ?? 0), h('td', null, activity?.phoneCustomers ?? 0),
               showReceipts && h('td', null, ({ synced: '已核验', updated: '有更新待上传', 'needs-review': '待核对',
                 retryable: '上次未发送', 'not-uploaded': '待上传' })[activity?.syncState] || '待上传',
                 receipt && h('a', { href: receipt.url, target: '_blank', rel: 'noreferrer' }, ' · 上次回执')));
           })),
           h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, '合计'), ...cells(report.totals, false),
+            ...['followed', 'chatFollowed', 'manualFollowed'].map(key => h('td', { key }, report.activityTotal?.[key] ?? 0)),
             h('td', null, activity.reduce((sum, item) => sum + item.followEvents, 0)),
             h('td', null, activity.reduce((sum, item) => sum + item.phoneCustomers, 0)),
             showReceipts && h('td', null, activity.filter(item => item.receipt).length + ' / ' + report.rows.length))))),

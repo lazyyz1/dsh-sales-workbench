@@ -150,7 +150,7 @@ export function createChatWorkspace({
 
   function combinedMessages(lead, bindings, limit) {
     const messages = bindings.flatMap(binding => archiveSnapshot(archivePath, binding.chatKey, false, -1).messages);
-    const local = localWeCom?.summary(lead, true, -1);
+    const local = localWeCom?.summary(lead, true, -1, true);
     const byId = new Map(messages.map(message => [createHash('sha256').update(message.id).digest('hex'), message]));
     for (const message of local?.messages ?? []) byId.set(message.id, message);
     const direction = { 我: 'outgoing', 客户: 'incoming' };

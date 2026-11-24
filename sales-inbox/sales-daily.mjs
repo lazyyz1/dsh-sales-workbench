@@ -60,13 +60,16 @@ class DailyError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-export function makeDailyReport(leads, people, at = new Date().toISOString()) {
+export function makeDailyReport(leads, people, at = new Date().toISOString(), readMessages, systemCustomers) {
   const date = businessDate(at);
   const byId = new Map(people.map(person => [person.id, {
-    id: person.id, name: person.name, newCustomers: 0, hits: new Set(), calls: new Set(),
+    id: person.id, name: person.name, newCustomers: 0, chat: new Set(), manual: new Set(), calls: new Set(),
+    automatic: new Set(systemCustomers?.get(person.id)),
     followEvents: 0, due: 0, overdue: 0,
   }]));
   const allFollowed = new Set();
+  const allChat = new Set();
+  const allManual = new Set();
   const pending = [];
   const idsByName = new Map();
   for (const person of people) idsByName.set(person.name, idsByName.has(person.name) ? null : person.id);
@@ -74,14 +77,37 @@ export function makeDailyReport(leads, people, at = new Date().toISOString()) {
   for (const lead of leads) {
     const owner = byId.get(lead.owner?.id);
     const initial = byId.get(lead.initialOwnerId ?? lead.owner?.id);
-    if (initial && businessDate(lead.enteredAt) === date) initial.newCustomers += 1;
+    if (initial && lead.enteredAt && businessDate(lead.enteredAt) === date) {
+      initial.newCustomers += 1;
+      initial.automatic.add(lead.id);
+    }
+    const handoffs = (lead.events || []).filter(event => event.type === 'handoff' && event.fromOwner?.id &&
+      Number.isFinite(Date.parse(event.at))).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    for (const message of readMessages?.(lead) ?? lead.profile?.chats ?? []) {
+      if ((message.direction !== 'outgoing' && message.from !== '我') || businessDate(message.at) !== date) continue;
+      let senderId = message.senderOwnerId;
+      if (!senderId) {
+        senderId = lead.owner?.id;
+        for (const event of handoffs) {
+          if (Date.parse(message.at) >= Date.parse(event.at)) break;
+          senderId = event.fromOwner.id;
+        }
+      }
+      const sender = byId.get(senderId);
+      if (!sender) continue;
+      sender.chat.add(lead.id);
+      sender.automatic.add(lead.id);
+      allChat.add(lead.id);
+      allFollowed.add(lead.id);
+    }
     for (const event of lead.events || []) {
-      if (event.type !== 'follow' || event.revokedAt || (event.channel && !channels.has(event.channel)) ||
+      if (event.type !== 'follow' || event.revokedAt || event.actor === '企微归档' || (event.channel && !channels.has(event.channel)) ||
           businessDate(event.occurredAt || event.at) !== date) continue;
       const actor = byId.get(event.employeeId ?? idsByName.get(event.actor));
       if (!actor) continue;
-      actor.hits.add(lead.id);
+      actor.manual.add(lead.id);
       actor.followEvents += 1;
+      allManual.add(lead.id);
       allFollowed.add(lead.id);
       if (event.channel === '电话') actor.calls.add(lead.id);
     }
@@ -97,14 +123,16 @@ export function makeDailyReport(leads, people, at = new Date().toISOString()) {
   pending.sort((a, b) => (grades.includes(a.grade) ? grades.indexOf(a.grade) : 4) -
     (grades.includes(b.grade) ? grades.indexOf(b.grade) : 4) || a.nextAt.localeCompare(b.nextAt));
 
-  const rows = Array.from(byId.values(), ({ hits, calls, ...row }) => ({
-    ...row, followed: hits.size, phoneCustomers: calls.size,
+  const rows = Array.from(byId.values(), ({ chat, manual, calls, automatic, ...row }) => ({
+    ...row, followed: new Set([...chat, ...manual]).size, chatFollowed: chat.size, manualFollowed: manual.size,
+    phoneCustomers: calls.size, automaticallyCounted: automatic.size,
   }));
 
   return {
     date, at, rows, pending,
     total: {
       followed: allFollowed.size,
+      chatFollowed: allChat.size, manualFollowed: allManual.size,
       followEvents: rows.reduce((total, row) => total + row.followEvents, 0),
       pending: pending.length,
     },
@@ -297,26 +325,29 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
           for (const key of ['reviews', 'appointments', 'diagnoses']) {
             preview[key] = preview[key].map(item => ({ ...item, canConfirm: mayEditCustomer(item, actor) }));
           }
-          const activity = makeDailyReport(scopedLeads, scopedPeople, date + 'T12:00:00+08:00').rows
+          const activityReport = makeDailyReport(leads, scopedPeople, date + 'T12:00:00+08:00', readMessages);
+          const activity = activityReport.rows
             .map((row, index) => ({ ...row, ...(dailyUpload?.status?.(scopedPeople[index], date, {
               metrics: preview.rows[index], activity: row,
             }) || { receipt: dailyUpload?.receipt?.(row.id, date) ?? null }) }));
           const receipt = actor !== 'manager' ? activity[0]?.receipt : null;
           const pending = date === today ? makeDailyReport(scopedLeads, scopedPeople, at).pending : [];
           const manualTargets = actor === 'manager' ? [] : scopedLeads.map(lead => ({ id: lead.id, name: lead.name }));
-          return Response.json({ ...preview, pending, activity, receipt, manualTargets, at }, { headers: noCache });
+          return Response.json({ ...preview, pending, activity, activityTotal: activityReport.total, receipt, manualTargets, at }, { headers: noCache });
         }
         if (url.searchParams.get('view') === 'grade-suggestion') {
           if (!gradeSuggestions) throw new DailyError(404, '此工作台暂未开启 AI 初评');
           const lead = checkLead(leads.find(item => item.id === url.searchParams.get('id')), actor);
           return Response.json(gradeSuggestions.inspect(lead), { headers: noCache });
         }
-        const report = makeDailyReport(leads, people, at);
+        const report = makeDailyReport(leads, people, at, readMessages);
         if (actor !== 'manager') {
           const person = people.find(p => p.id === actor);
           report.rows = report.rows.filter(row => row.id === actor);
           report.pending = report.pending.filter(item => leads.some(lead => lead.id === item.id && lead.owner?.id === person.id));
-          report.total = { followed: report.rows[0].followed, followEvents: report.rows[0].followEvents, pending: report.pending.length };
+          const [row] = report.rows;
+          report.total = { followed: row.followed, chatFollowed: row.chatFollowed, manualFollowed: row.manualFollowed,
+            followEvents: row.followEvents, pending: report.pending.length };
         }
         return Response.json(report, { headers: noCache });
       }
@@ -351,7 +382,7 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
           const leads = loadLeads().filter(lead => lead.owner?.id === actor && includeLead(lead));
           return {
             metrics: personnel(leads, [person], date, today).rows[0],
-            activity: makeDailyReport(leads, [person], date + 'T12:00:00+08:00').rows[0],
+            activity: makeDailyReport(loadLeads().filter(includeLead), [person], date + 'T12:00:00+08:00', readMessages).rows[0],
           };
         });
         return Response.json({ receipt }, { headers: noCache });

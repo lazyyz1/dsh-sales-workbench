@@ -186,7 +186,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     } finally { db.close(); }
   }
 
-  function summary(lead, includeMessages = false, limit = 250) {
+  function summary(lead, includeMessages = false, limit = 250, includeSender = false) {
     const owner = lead?.owner?.id;
     if (!owner || !existsSync(filename)) return { count: 0, lastAt: '', messages: [] };
     const db = new DatabaseSync(filename, { readOnly: true });
@@ -200,12 +200,13 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       ).get(...params);
       const columns = includeMessages && count ? tableColumns(db, 'local_chat_messages') : null;
       const messages = columns ? db.prepare(
-        `SELECT id, sent_at at, direction, body text,
+        `SELECT id, sent_at at, direction, body text, owner sender,
           ${columns.has('kind') ? 'kind' : "'text'"} kind, ${columns.has('raw_type') ? 'raw_type' : 'NULL'} raw_type FROM (
           SELECT *, row_number() OVER (PARTITION BY id ORDER BY owner = ? DESC, sent_at DESC, owner) AS position
           FROM local_chat_messages WHERE ${target}
         ) WHERE position = 1 ORDER BY sent_at DESC, id DESC LIMIT ?`
-      ).all(owner, ...params, limit).reverse().map(({ raw_type, kind, ...row }) => ({ ...row, source: 'employee-local', type: kind,
+      ).all(owner, ...params, limit).reverse().map(({ raw_type, kind, sender, ...row }) => ({ ...row, source: 'employee-local', type: kind,
+        ...(includeSender && row.direction === 'outgoing' ? { senderOwnerId: sender } : {}),
         ...(kind === 'text' ? {} : { kind }), ...(raw_type == null ? {} : { raw_type }) })) : [];
       const revisions = includeMessages && count && hasTable(db, 'local_chat_revisions')
         ? db.prepare('SELECT DISTINCT id, fingerprint FROM local_chat_revisions WHERE ' + target).all(...params) : [];
