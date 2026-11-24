@@ -152,6 +152,16 @@ export function workbenchFor(folder) {
   return stores.get(resolve(folder)) || initializeWorkbench(folder);
 }
 
+export function storeLead(storage, id, mutate) {
+  return storage.transaction(() => {
+    const current = storage.getCustomer(id);
+    const next = mutate(current?.body);
+    if (next === undefined) return current?.body;
+    if (next.id !== id) throw new TypeError('客户 ID 与目标不符');
+    return (current ? storage.updateCustomer(id, () => next) : storage.insertCustomer(next)).body;
+  });
+}
+
 export function businessFile(file) {
   const name = basename(file);
   const workbench = () => workbenchFor(dirname(file));

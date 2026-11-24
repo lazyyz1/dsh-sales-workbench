@@ -3,7 +3,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { contextHash } from './customer-ai-context.mjs';
-import { readIdentityJson } from './customer-identity-data.mjs';
+import { workbenchFor } from './store/index.mjs';
 import { allDossierFields } from './customer-dossier.mjs';
 import { dossierExtractionRequest, dossierInstructions, retainSupportedFacts } from './customer-dossier-extraction.mjs';
 import { gradeInstructions, gradeSignalLabels, intentRulesVersion, unifiedGradeRecord } from './sales-grading.mjs';
@@ -158,7 +158,8 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
   generate, model, hasModel = () => true, fieldVersion, autoGrade = false, now = Date.now, autoAdopt = () => true }) {
   const running = new Map();
   const ledger = createAnalysisLedger(folder, dateFor, now);
-  const read = (file, fallback = {}) => readIdentityJson(join(folder, file), fallback);
+  const storage = () => workbenchFor(folder);
+  const read = (file, fallback = {}) => storage().readFile(file, fallback);
   const workspace = () => read(workspaceFile, emptyWorkspace);
   const latest = lead => workspace().analyses.find(row =>
     row.leadId === lead.id && row.kind === 'portrait' && row.unified && row.owner === lead.owner?.id);
@@ -268,11 +269,13 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
         model: requestedModel, days: window.days.map(day => ({ date: day.date,
           appointmentContextRefs: day.appointment.filter(item => !item.targetDay).map(item => item.ref) })) });
       validateResult(answer.result, window.dates);
-      const current = refreshLead(lead.id);
-      if (!current || input(current).signature !== signature) {
-        throw new CustomerAnalysisError(409, '客户记录已更新，请重新分析');
-      }
-      const analysis = write(answer.result, snapshot, window, prior, answer);
+      const analysis = storage().transaction(() => {
+        const current = refreshLead(lead.id);
+        if (!current || input(current).signature !== signature) {
+          throw new CustomerAnalysisError(409, '客户记录已更新，请重新分析');
+        }
+        return write(answer.result, { ...snapshot, lead: current }, window, latest(current) || prior, answer);
+      });
       outcome = 'success';
       return analysis;
     } catch (error) {

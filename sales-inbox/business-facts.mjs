@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { constants, copyFileSync, existsSync } from 'node:fs';
+import { businessFile } from './store/index.mjs';
 
 const hash = fields => createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 export const validBusinessTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
@@ -71,28 +71,31 @@ export function projectSystemBusinessFact({ kind, lead, date, entry, suggestion,
 
 export function saveBusinessFact({ file, key, load, store, kind, lead, date, actor, body, values, evidence, ErrorType }) {
   if (actor !== lead.owner?.id) throw new ErrorType(403, '由该客户的负责人记录实际业务结果');
-  const row = load()[key];
-  const events = [...(row?.businessEvents ?? [])];
-  const previous = events.at(-1) ?? legacyFact(row, lead, date, kind);
-  if (previous && !events.length) {
-    try { if (existsSync(file)) copyFileSync(file, file + '.before-business-events', constants.COPYFILE_EXCL); }
-    catch (error) { if (error.code !== 'EEXIST') throw error; }
-    events.push(previous);
-  }
-  if (body.operation === 'revoke' && !previous?.confirmed) return;
-  if (body.eventId && body.eventId !== previous?.eventId) throw new ErrorType(409, '记录已更新，请刷新后重试');
-  const cancelled = body.operation === 'revoke';
-  const next = cancelled ? { ...previous, confirmed: false, source: '人工记录',
-    revokeReason: String(body.reason || '').trim().slice(0, 200) }
-    : { ...values, confirmed: true, evidence, source: body.manual ? '人工记录' : '聊天核对' };
-  const content = contentHash(next);
-  if (previous?.content === content) return;
-  events.push({
-    ...next, content, eventId: previous?.eventId || randomUUID(), revision: (previous?.revision || 0) + 1,
-    customerId: lead.id, kind, businessDate: date, by: actor, byName: lead.owner.name, at: new Date().toISOString(),
-    businessOwner: previous?.businessOwner || previous?.by || actor,
+  const data = businessFile(file);
+  return data.transaction(() => {
+    const records = load();
+    const row = records[key];
+    const events = [...(row?.businessEvents ?? [])];
+    const previous = events.at(-1) ?? legacyFact(row, lead, date, kind);
+    if (previous && !events.length) {
+      data.archiveLegacy(records);
+      events.push(previous);
+    }
+    if (body.operation === 'revoke' && !previous?.confirmed) return;
+    if (body.eventId && body.eventId !== previous?.eventId) throw new ErrorType(409, '记录已更新，请刷新后重试');
+    const cancelled = body.operation === 'revoke';
+    const next = cancelled ? { ...previous, confirmed: false, source: '人工记录',
+      revokeReason: String(body.reason || '').trim().slice(0, 200) }
+      : { ...values, confirmed: true, evidence, source: body.manual ? '人工记录' : '聊天核对' };
+    const content = contentHash(next);
+    if (previous?.content === content) return;
+    events.push({
+      ...next, content, eventId: previous?.eventId || randomUUID(), revision: (previous?.revision || 0) + 1,
+      customerId: lead.id, kind, businessDate: date, by: actor, byName: lead.owner.name, at: new Date().toISOString(),
+      businessOwner: previous?.businessOwner || previous?.by || actor,
+    });
+    store(key, { businessEvents: events });
   });
-  store(key, { businessEvents: events });
 }
 
 export function manualTime(value, date, dateFor, ErrorType) {

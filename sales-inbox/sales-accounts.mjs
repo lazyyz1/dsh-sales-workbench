@@ -1,5 +1,5 @@
 import { createHash, randomBytes } from 'node:crypto';
-import { readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { businessFile } from './store/index.mjs';
 import { createReviewData } from './communication-review.mjs';
 
 const cookieName = 'sales_workbench';
@@ -10,7 +10,8 @@ const noCache = { 'cache-control': 'no-store' };
 const appIdentity = (row, appId) => row?.feishuByApp?.[appId] ?? (row?.feishu?.appId === appId ? row.feishu : null);
 
 export function createSalesAccounts({ file, ownerFile, people }) {
-  const { load, store } = createReviewData(file);
+  const { load, store, update, transaction } = createReviewData(file);
+  const ownerData = ownerFile && businessFile(ownerFile);
 
   function members(records = load()) {
     const current = new Map(people().map(person => [person.id, person]));
@@ -34,21 +35,20 @@ export function createSalesAccounts({ file, ownerFile, people }) {
   }
 
   function teamOwner() {
-    if (!ownerFile) return null;
-    try { return JSON.parse(readFileSync(ownerFile, 'utf8')); }
-    catch { return null; }
+    return ownerData?.get('value') ?? null;
   }
 
   function setTeamOwner(id, appId, tenantKey) {
     if (!ownerFile || !appId || !tenantKey || typeof id !== 'string') return false;
-    const records = load();
-    const selected = members(records).find(person => person.id === id);
-    const identity = selected && appIdentity(records[id], appId);
-    if (id && !identity?.openId) return false;
-    const value = identity ? { appId, tenantKey, openId: identity.openId } : null;
-    writeFileSync(ownerFile + '.tmp', JSON.stringify(value), 'utf8');
-    renameSync(ownerFile + '.tmp', ownerFile);
-    return true;
+    return transaction(() => {
+      const records = load();
+      const selected = members(records).find(person => person.id === id);
+      const identity = selected && appIdentity(records[id], appId);
+      if (id && !identity?.openId) return false;
+      const value = identity ? { appId, tenantKey, openId: identity.openId } : null;
+      ownerData.set('value', value);
+      return true;
+    });
   }
 
   function resolve(rawCookie) {
@@ -84,57 +84,63 @@ export function createSalesAccounts({ file, ownerFile, people }) {
   function openSession(person, secure, identity) {
     const token = random();
     const now = Date.now();
-    const sessions = (load()[person.id]?.sessions || []).filter(session => session.until > now).slice(-7);
-    store(person.id, { sessions: [...sessions, { key: hash(token), until: now + sessionSeconds * 1000, method: 'feishu',
-      identity: { appId: identity.appId, tenantKey: identity.tenantKey, openId: identity.openId } }] });
+    update(person.id, row => {
+      const sessions = (row?.sessions || []).filter(session => session.until > now).slice(-7);
+      return { ...row, sessions: [...sessions, { key: hash(token), until: now + sessionSeconds * 1000, method: 'feishu',
+        identity: { appId: identity.appId, tenantKey: identity.tenantKey, openId: identity.openId } }] };
+    });
     return Response.json({ person }, { headers: { ...noCache, 'set-cookie': cookie(token, sessionSeconds, secure) } });
   }
 
   function loginCompanyFeishu(identity, company, secure) {
     if (!company?.tenantKey || identity.tenantKey !== company.tenantKey) return null;
-    const records = load();
-    const available = members(records);
-    let person = available.find(({ id }) => appIdentity(records[id], identity.appId)?.openId === identity.openId);
-    if (person) {
-      const row = records[person.id];
-      const prior = appIdentity(row, identity.appId);
-      if (prior.tenantKey !== identity.tenantKey) {
-        const binding = { ...prior, tenantKey: identity.tenantKey };
-        store(person.id, row.feishuByApp?.[identity.appId]
-          ? { feishuByApp: { ...row.feishuByApp, [identity.appId]: binding } } : { feishu: binding });
+    return transaction(() => {
+      const records = load();
+      const available = members(records);
+      let person = available.find(({ id }) => appIdentity(records[id], identity.appId)?.openId === identity.openId);
+      if (person) {
+        const row = records[person.id];
+        const prior = appIdentity(row, identity.appId);
+        if (prior.tenantKey !== identity.tenantKey) {
+          const binding = { ...prior, tenantKey: identity.tenantKey };
+          store(person.id, row.feishuByApp?.[identity.appId]
+            ? { feishuByApp: { ...row.feishuByApp, [identity.appId]: binding } } : { feishu: binding });
+        }
+        return openSession(person, secure, identity);
       }
-      return openSession(person, secure, identity);
-    }
 
-    // Carry over the verified existing identity across apps. Display names are never used for customer access.
-    if (identity.unionId && identity.unionId === company.legacyIdentity?.unionId) {
-      person = available.find(({ id }) => records[id]?.feishu?.openId === company.legacyIdentity.openId);
-      if (person && appIdentity(records[person.id], identity.appId)) person = null;
-    }
-    const name = String(identity.name || '').trim().slice(0, 100) || '飞书用户';
-    const newMember = !person;
-    person ||= { id: 'feishu-' + hash(JSON.stringify([identity.tenantKey, identity.appId, identity.openId])).slice(0, 32), name };
-    const row = records[person.id];
-    const binding = { appId: identity.appId, openId: identity.openId, name, tenantKey: identity.tenantKey };
-    store(person.id, {
-      ...(newMember ? { member: { name } } : {}),
-      ...(row?.feishu ? { feishuByApp: { ...row.feishuByApp, [identity.appId]: binding } } : { feishu: binding }),
+      // Carry over the verified existing identity across apps. Display names are never used for customer access.
+      if (identity.unionId && identity.unionId === company.legacyIdentity?.unionId) {
+        person = available.find(({ id }) => records[id]?.feishu?.openId === company.legacyIdentity.openId);
+        if (person && appIdentity(records[person.id], identity.appId)) person = null;
+      }
+      const name = String(identity.name || '').trim().slice(0, 100) || '飞书用户';
+      const newMember = !person;
+      person ||= { id: 'feishu-' + hash(JSON.stringify([identity.tenantKey, identity.appId, identity.openId])).slice(0, 32), name };
+      const row = records[person.id];
+      const binding = { appId: identity.appId, openId: identity.openId, name, tenantKey: identity.tenantKey };
+      store(person.id, {
+        ...(newMember ? { member: { name } } : {}),
+        ...(row?.feishu ? { feishuByApp: { ...row.feishuByApp, [identity.appId]: binding } } : { feishu: binding }),
+      });
+      return openSession(person, secure, identity);
     });
-    return openSession(person, secure, identity);
   }
 
   function linkWeCom(session, identity) {
-    const id = session.person.id;
-    const records = load();
-    const row = records[id];
-    if (!row?.sessions?.some(item => item.key === session.key && item.method === 'feishu' && item.until > Date.now())) return false;
-    if (id.startsWith('wecom-') && id !== identity.ownerId) return false;
-    if (row.wecom && row.wecom.ownerId !== identity.ownerId) return false;
-    const ownedElsewhere = Object.entries(records).some(([other, record]) => other !== id &&
-      (record.wecom?.ownerId === identity.ownerId || (other === identity.ownerId && record.feishu)));
-    if (ownedElsewhere) return false;
-    store(id, { wecom: identity });
-    return true;
+    return transaction(() => {
+      const id = session.person.id;
+      const records = load();
+      const row = records[id];
+      if (!row?.sessions?.some(item => item.key === session.key && item.method === 'feishu' && item.until > Date.now())) return false;
+      if (id.startsWith('wecom-') && id !== identity.ownerId) return false;
+      if (row.wecom && row.wecom.ownerId !== identity.ownerId) return false;
+      const ownedElsewhere = Object.entries(records).some(([other, record]) => other !== id &&
+        (record.wecom?.ownerId === identity.ownerId || (other === identity.ownerId && record.feishu)));
+      if (ownedElsewhere) return false;
+      store(id, { wecom: identity });
+      return true;
+    });
   }
 
   function salesPerson(session, useWeCom) {
@@ -157,7 +163,7 @@ export function createSalesAccounts({ file, ownerFile, people }) {
   }
 
   function logout(session, secure) {
-    if (session) store(session.person.id, { sessions: session.account.sessions.filter(item => item.key !== session.key) });
+    if (session) update(session.person.id, row => row && ({ ...row, sessions: row.sessions.filter(item => item.key !== session.key) }));
     return Response.json({ ok: true }, { headers: { ...noCache, 'set-cookie': cookie('', 0, secure) } });
   }
 

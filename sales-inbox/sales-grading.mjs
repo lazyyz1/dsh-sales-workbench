@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { businessFile } from './store/index.mjs';
 
 export const intentRulesVersion = 'private-domain-2026-10-16';
 export const gradeSignalLabels = {
@@ -187,11 +187,11 @@ export function unifiedGradeRecord(raw, messages, lead, stored, meta, autoGrade)
 
 export function createGradeSuggestions({ file, generate, readMessages, readContext, unifiedAnalysis }) {
   const inProgress = new Map();
-  const readSaved = () => existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
+  const data = businessFile(file);
 
   function inspect(lead) {
     const messages = messagesFor(lead, readMessages);
-    const stored = readSaved()[lead.id];
+    const stored = data.get(lead.id);
     const signature = stored?.unified && unifiedAnalysis
       ? unifiedAnalysis().signature(lead) : signatureFor(messages, readContext?.(lead));
     const stale = Boolean(stored && stored.signature !== signature);
@@ -223,10 +223,7 @@ export function createGradeSuggestions({ file, generate, readMessages, readConte
     const suggestion = {
       ...draft, signature, at: new Date().toISOString(), rulesVersion: intentRulesVersion, model,
     };
-    const temp = file + '.tmp';
-    const current = readSaved();
-    writeFileSync(temp, JSON.stringify({ ...current, [lead.id]: { ...current[lead.id], ...suggestion } }, null, 2), 'utf8');
-    renameSync(temp, file);
+    data.store(lead.id, suggestion);
   }
 
   async function suggest(lead) {
@@ -244,7 +241,7 @@ export function createGradeSuggestions({ file, generate, readMessages, readConte
 
   function automatic(lead) {
     if (!lead || manualGradeLocked(lead)) return null;
-    const state = readSaved()[lead.id]?.automatic;
+    const state = data.get(lead.id)?.automatic;
     return state?.owner === lead.owner?.id ? state : null;
   }
 
@@ -262,10 +259,6 @@ export function createGradeSuggestions({ file, generate, readMessages, readConte
     const now = currentMessages.filter(customerSaid);
     if (signatureFor(currentMessages, null) !== signatureFor(original, null)) return null;
     const currentSignature = signatureFor(currentMessages, readContext?.(current));
-    const prior = readSaved();
-    const stored = prior[current.id] || {};
-    if (stored.automatic?.signature === currentSignature && stored.automatic?.rulesVersion === intentRulesVersion) return stored.automatic;
-
     const candidate = weak
       ? { grade: 'C', reason: '待了解', evidence: [{ ...now.at(-1), label: '仅有初步接触' }] }
       : inspect(current).suggestion;
@@ -275,12 +268,12 @@ export function createGradeSuggestions({ file, generate, readMessages, readConte
     if (!evidence.length) return null;
     const automatic = { grade: suggestion.grade, reason: suggestion.reason, evidence,
       owner: current.owner.id, signature: currentSignature, rulesVersion: intentRulesVersion, at: new Date().toISOString() };
-    const history = stored.automatic && stored.automatic.grade !== automatic.grade
-      ? [...(stored.automaticHistory || []), stored.automatic] : stored.automaticHistory || [];
-    const temp = file + '.tmp';
-    writeFileSync(temp, JSON.stringify({ ...prior, [current.id]: { ...stored, automatic, automaticHistory: history } }, null, 2), 'utf8');
-    renameSync(temp, file);
-    return automatic;
+    return data.update(current.id, (stored = {}) => {
+      if (stored.automatic?.signature === currentSignature && stored.automatic?.rulesVersion === intentRulesVersion) return stored;
+      const history = stored.automatic && stored.automatic.grade !== automatic.grade
+        ? [...(stored.automaticHistory || []), stored.automatic] : stored.automaticHistory || [];
+      return { ...stored, automatic, automaticHistory: history };
+    }).automatic;
   }
 
   return {

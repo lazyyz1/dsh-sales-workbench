@@ -149,7 +149,7 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
   };
 }
 
-export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggestions, communicationReviews, readMessages,
+export function createSalesDaily({ loadLeads, saveLeads, updateLead, transaction = work => work(), peopleFor, gradeSuggestions, communicationReviews, readMessages,
   projectCustomer = (lead, actor) => salesCustomerCard(lead, null, actor),
   appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers, queueDossier = () => {},
   includeLead = () => true, leadBusy = () => false, readDailyConfig = () => ({}),
@@ -513,8 +513,10 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
         const batch = body.action === 'daily-confirm-upload';
         if (batch) {
           if (!uploadConfigured || !commitReviewChanges) throw new DailyError(503, '日报上传尚未配置');
-          const scoped = leads.filter(lead => lead.owner?.id === actor);
-          prepareBatch(scoped, actor, date, pendingReviewItems(personnel(scoped, [person], date, today)), body);
+          transaction(() => {
+            const scoped = loadLeads().filter(lead => lead.owner?.id === actor);
+            prepareBatch(scoped, actor, date, pendingReviewItems(personnel(scoped, [person], date, today)), body);
+          });
         }
         const receipt = await uploadDaily(person, date, today, batch);
         return Response.json({ receipt }, { headers: noCache });
@@ -536,7 +538,7 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
           await diagnosisReviews.suggest(lead, date);
           checkLead(loadLeads().find(item => item.id === lead.id), actor);
         } else {
-          diagnosisReviews.confirm(lead, date, actor, body);
+          transaction(() => diagnosisReviews.confirm(checkLead(loadLeads().find(item => item.id === lead.id), actor), date, actor, body));
         }
         return Response.json({ ok: true }, { headers: noCache });
       }
@@ -548,7 +550,7 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
           await appointmentReviews.suggest(lead, date);
           checkLead(loadLeads().find(item => item.id === lead.id), actor);
         } else {
-          appointmentReviews.confirm(lead, date, actor, body);
+          transaction(() => appointmentReviews.confirm(checkLead(loadLeads().find(item => item.id === lead.id), actor), date, actor, body));
         }
         return Response.json({ ok: true }, { headers: noCache });
       }
@@ -560,7 +562,7 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
           await communicationReviews.suggest(lead, date);
           checkLead(loadLeads().find(item => item.id === lead.id), actor);
         } else {
-          communicationReviews.confirm(lead, date, actor, body);
+          transaction(() => communicationReviews.confirm(checkLead(loadLeads().find(item => item.id === lead.id), actor), date, actor, body));
         }
         return Response.json({ ok: true }, { headers: noCache });
       }
@@ -571,10 +573,15 @@ export function createSalesDaily({ loadLeads, saveLeads, peopleFor, gradeSuggest
         return Response.json(gradeSuggestions.inspect(latest), { headers: noCache });
       }
       if (leadBusy(leads[index].id)) throw new DailyError(409, '客户资料正在更新，请稍后重新保存');
-      leads[index] = mutate(leads[index], body, actor, people, at);
-      saveLeads(leads);
-      queueDossier(leads[index].id);
-      return Response.json({ ok: true, lead: projectCustomer(leads[index], actor) }, { headers: noCache });
+      const update = current => mutate(current, body, actor, people, at);
+      let saved;
+      if (updateLead) saved = updateLead(lead.id, update);
+      else {
+        saved = leads[index] = update(leads[index]);
+        saveLeads(leads);
+      }
+      queueDossier(saved.id);
+      return Response.json({ ok: true, lead: projectCustomer(saved, actor) }, { headers: noCache });
     } catch (error) {
       const known = error instanceof DailyError || error instanceof GradeSuggestionError ||
         error instanceof CommunicationReviewError || error instanceof AppointmentReviewError || error instanceof DiagnosisReviewError ||

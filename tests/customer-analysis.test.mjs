@@ -1,3 +1,4 @@
+import { workbenchFor } from '../sales-inbox/store/index.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
@@ -74,7 +75,7 @@ function fixture(t, options = {}) {
   const caseCalls = [];
   const local = createLocalWeComChats(folder, { trackDossier: true, now: () => now });
   const file = name => join(folder, name + '.json');
-  const read = name => JSON.parse(readFileSync(file(name), 'utf8'));
+  const read = name => workbenchFor(folder).readFile(name + '.json');
   const hasModel = () => options.hasModel !== false;
   const workspace = createChatWorkspace({ folder, archivePath: file('missing'), loadLeads: () => [current], localWeCom: local,
     unifiedAnalysis: () => analysis, async generate(input) {

@@ -1,6 +1,7 @@
+import { workbenchFor } from '../sales-inbox/store/index.mjs';
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { businessDate } from '../sales-inbox/sales-daily.mjs';
@@ -41,7 +42,7 @@ test('confirmed communication survives reordering and only flags a change to its
 
 test('manual facts and legacy confirmation work without a model or current chat', () => {
   const dir = mkdtempSync(join(tmpdir(), 'dsh-facts-manual-'));
-  const reviewFile = join(dir,'review.json');
+  const reviewFile = join(dir,'communication-reviews.json');
   const old = { version:'old', by:person.id,byName:person.name,at,decision:'effective' };
   writeFileSync(reviewFile, JSON.stringify({ [day+'|'+lead.id]: {confirmation:old} }));
   const options = { dateFor:businessDate,readMessages:()=>[] };
@@ -56,7 +57,7 @@ test('manual facts and legacy confirmation work without a model or current chat'
   const revised = communicationStatus(lead,day,[],review.load()).confirmation;
   review.confirm(lead,day,person.id,{ ...manual, decision:'effective' });
   assert.equal(communicationStatus(lead,day,[],review.load()).confirmation.revision,revised.revision);
-  assert.equal(JSON.parse(readFileSync(reviewFile+'.before-business-events','utf8'))[day+'|'+lead.id].confirmation.by,person.id);
+  assert.equal(workbenchFor(dir).doc('before-business-events').get('communication-reviews.json')[day+'|'+lead.id].confirmation.by,person.id);
   appointment.confirm(lead,day,person.id,{ ...manual, scheduledAt:'2026-11-20T10:00' });
   appointment.confirm(lead,day,person.id,{ ...manual, scheduledAt:'2026-11-21T10:00' });
   diagnosis.confirm(lead,day,person.id,manual);

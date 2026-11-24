@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { businessFile } from './store/index.mjs';
 import { customerLifecycle } from './customer-lifecycle.mjs';
 import { isWeComCustomerId } from './wecom-leads.mjs';
 
@@ -32,38 +32,38 @@ function extract(message) {
 }
 
 export function createCustomerMemory(file) {
+  const data = businessFile(file);
   return function project(lead, messages, persist = false) {
-    const all = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
-    const saved = all[lead.id];
-    const prior = saved && (saved.owner === lead.owner?.id || isWeComCustomerId(lead.id)) ? saved.entries || {} : {};
-    const entries = { ...prior };
-    const current = [];
-    let changed = false;
-    for (const message of messages) {
-      const id = message.id;
-      if (!id || (message.direction !== 'incoming' && message.source !== 'manual')) continue;
-      const version = contextHash([message.at, message.direction, message.text]);
-      const key = contextHash([id, version]);
-      if (!Object.hasOwn(entries, key) && persist) {
-        entries[key] = extract(message).map(row => ({ ...row, evidenceId: id, evidenceVersion: version,
-          at: message.at, capturedAt: new Date().toISOString() }));
-        changed = true;
+    if (!persist) return collect(data.get(lead.id));
+    return data.transaction(() => collect(data.get(lead.id)));
+
+    function collect(saved) {
+      const prior = saved && (saved.owner === lead.owner?.id || isWeComCustomerId(lead.id)) ? saved.entries || {} : {};
+      const entries = { ...prior };
+      const current = [];
+      let changed = false;
+      for (const message of messages) {
+        const id = message.id;
+        if (!id || (message.direction !== 'incoming' && message.source !== 'manual')) continue;
+        const version = contextHash([message.at, message.direction, message.text]);
+        const key = contextHash([id, version]);
+        if (!Object.hasOwn(entries, key) && persist) {
+          entries[key] = extract(message).map(row => ({ ...row, evidenceId: id, evidenceVersion: version,
+            at: message.at, capturedAt: new Date().toISOString() }));
+          changed = true;
+        }
+        current.push(...(entries[key] || []));
       }
-      current.push(...(entries[key] || []));
+      if (persist && changed) data.set(lead.id, { owner: lead.owner?.id, entries });
+      const grouped = new Map();
+      for (const row of current.sort((a,b) => Date.parse(a.at) - Date.parse(b.at))) {
+        const latest = grouped.get(row.kind);
+        if (!latest || Date.parse(latest[0].at) < Date.parse(row.at)) grouped.set(row.kind, [row]);
+        else if (row.value !== latest[0].value) latest.push(row);
+      }
+      return [...grouped.values()].flatMap(rows => rows.slice(-3).map(row => ({
+        ...row, state: rows.length > 1 ? '有冲突，待核' : row.withdrawn ? '已撤回或未批准' : row.certainty,
+      })));
     }
-    if (persist && changed) {
-      const temporary = file + '.tmp';
-      writeFileSync(temporary, JSON.stringify({ ...all, [lead.id]: { owner: lead.owner?.id, entries } }), { mode: 0o600, encoding: 'utf8' });
-      renameSync(temporary, file);
-    }
-    const grouped = new Map();
-    for (const row of current.sort((a,b) => Date.parse(a.at) - Date.parse(b.at))) {
-      const latest = grouped.get(row.kind);
-      if (!latest || Date.parse(latest[0].at) < Date.parse(row.at)) grouped.set(row.kind, [row]);
-      else if (row.value !== latest[0].value) latest.push(row);
-    }
-    return [...grouped.values()].flatMap(rows => rows.slice(-3).map(row => ({
-      ...row, state: rows.length > 1 ? '有冲突，待核' : row.withdrawn ? '已撤回或未批准' : row.certainty,
-    })));
   };
 }

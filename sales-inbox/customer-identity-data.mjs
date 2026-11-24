@@ -1,4 +1,4 @@
-﻿import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { contextHash } from './customer-ai-context.mjs';
 import { legacyFact } from './business-facts.mjs';
@@ -157,11 +157,12 @@ function rekeyMap(records, file, move) {
   return next;
 }
 
-export function planIdentityFiles(folder, moves, { leads, dossierTarget, legacyLead } = {}) {
+export function planIdentityFiles(folder, moves, { leads, dossierTarget, legacyLead,
+  read = name => readIdentityJson(join(folder, name), undefined) } = {}) {
   const changes = new Map();
   const files = [...keyedFiles, 'chat-workspace.json', 'customer-dossier-target.json', 'leads.json', 'lead.json'];
   for (const name of files) {
-    const original = readIdentityJson(join(folder, name), undefined);
+    const original = read(name);
     let next = name === 'leads.json' && leads !== undefined ? leads
       : name === 'customer-dossier-target.json' && dossierTarget !== undefined ? dossierTarget
         : name === 'lead.json' && legacyLead !== undefined ? legacyLead : original;

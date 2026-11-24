@@ -2,6 +2,8 @@
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { workbenchFor } from './store/index.mjs';
+import { immediate } from './store/schema.mjs';
 import { bindParticipant, boundChatLeads, ensureClaimTables, hasTable, isPendingChatId, moveLocalChatIdentity, pendingChatId,
   tableColumns } from './customer-identity-db.mjs';
 import { flushIdentityFiles, mergeIdentityLeads, planIdentityFiles, readIdentityJson, stageIdentityFiles } from './customer-identity-data.mjs';
@@ -112,10 +114,16 @@ export function openLocalWeComDatabase(filename) {
   }
 }
 
-export function createLocalWeComChats(folder, { trackDossier = false, corpId = () => '', leadBusy = () => false, now = Date.now } = {}) {
-  const filename = join(folder, 'employee-wecom-chats.sqlite');
-
-  const open = () => openLocalWeComDatabase(filename);
+export function createLocalWeComChats(folder, { trackDossier = false, corpId = () => '', leadBusy = () => false,
+  now = Date.now, storage } = {}) {
+  const unified = storage && !storage.readOnly ? storage : null;
+  const filename = unified?.filename || join(folder, 'employee-wecom-chats.sqlite');
+  const readFile = (name, fallback) => storage ? storage.readFile(name, fallback) : readIdentityJson(join(folder, name), fallback);
+  const open = () => {
+    if (storage?.readOnly) throw storage.unavailable();
+    return openLocalWeComDatabase(filename);
+  };
+  const withDatabase = (db, work) => unified ? unified.runOn(db, work) : work();
 
   function readExisting(callback, fallback) {
     if (!existsSync(filename)) return fallback;
@@ -147,7 +155,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   function queueDossier(lead) {
     if (!trackDossier) return;
     const db = open();
-    try { markDossier(db, lead); } finally { db.close(); }
+    try { immediate(db, () => markDossier(db, lead)); } finally { db.close(); }
   }
 
   function dossierJobs({ canonicalOnly = false } = {}) {
@@ -164,7 +172,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
 
   function finishDossier(job, error) {
     const db = open();
-    try {
+    try { immediate(db, () => {
       if (!error) db.prepare('DELETE FROM customer_dossier_jobs WHERE lead = ? AND generation = ?').run(job.lead, job.generation);
       else {
         const blocked = error.retryable === false || (error.status === 409 && error.retryable !== true);
@@ -172,7 +180,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
         db.prepare('UPDATE customer_dossier_jobs SET due = ?, issue = ?, attempts = attempts + 1 WHERE lead = ? AND generation = ?')
           .run(due, clean(error.message, 240), job.lead, job.generation);
       }
-    } finally { db.close(); }
+    }); } finally { db.close(); }
   }
 
   function saveImportedLeads(leads) {
@@ -225,15 +233,15 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     let body;
     try { body = await request.json(); }
     catch { return reply({ error: '上传格式有误' }, 400); }
-    const lead = body && leadsFor(actor).find(row => row.id === body.leadId && row.wecom);
-    if (!lead) return reply({ error: '找不到你负责的这位企微客户' }, 404);
-    const rows = parseRows(body.messages);
-    if (typeof body.source !== 'string' || !digest.test(body.source) || !rows) {
+    const rows = parseRows(body?.messages);
+    if (typeof body?.source !== 'string' || !digest.test(body.source) || !rows) {
       return reply({ error: '上传的企微会话格式有误' }, 400);
     }
     const db = open();
     try {
       db.exec('BEGIN IMMEDIATE');
+      const lead = withDatabase(db, () => leadsFor(actor).find(row => row.id === body.leadId && row.wecom));
+      if (!lead) return reply({ error: '找不到你负责的这位企微客户' }, 404);
       const ownerLink = db.prepare('SELECT source FROM local_chats WHERE owner = ? AND lead = ?').get(actor, lead.id);
       const sourceLink = legacyLink(db, actor, body.source);
       if ((ownerLink && ownerLink.source !== body.source && sourceLink?.lead !== lead.id) || (sourceLink && sourceLink.lead !== lead.id)) {
@@ -285,7 +293,6 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     if (typeof body.conversation !== 'string' || !digest.test(body.conversation) || (!identifying &&
         (typeof body.batch !== 'string' || !digest.test(body.batch) || !rows ||
         !['external', 'confirmed-external', 'unclassified'].includes(body.kind)))) return reply({ error: '客户或消息格式有误' }, 400);
-    const leads = leadsFor(actor.owner).filter(lead => lead.owner?.id === actor.owner);
     const participant = validWeComId(body.participantId) ? body.participantId : '';
     const name = clean(body.name, 140);
     const clues = { name, displayName: clean(body.displayName, 140), firstAt: clean(body.firstAt, 40), addedAt: clean(body.addedAt, 40),
@@ -293,6 +300,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     const db = open();
     try {
       db.exec('BEGIN IMMEDIATE');
+      const leads = withDatabase(db, () => leadsFor(actor.owner).filter(lead => lead.owner?.id === actor.owner));
       const active = db.prepare('SELECT source FROM employee_chat_active WHERE tenant = ? AND employee = ?').get(actor.tenant, actor.employee);
       if (active?.source !== body.source) return reply({ error: '请先确认当前本机企微来源' }, 409);
       const thread = db.prepare('SELECT owner, lead, last_name FROM employee_chat_threads WHERE tenant = ? AND source = ? AND conversation = ?')
@@ -327,8 +335,9 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       if (identifiers.size > 1) return reply({ error: '此会话的历史客户关联存在冲突，请先核对' }, 409);
       const [existingId] = identifiers;
       const legacyBinding = Boolean(existingId?.startsWith('local-wecom-'));
-      const hidden = legacyBinding && db.prepare('SELECT body FROM employee_chat_leads WHERE id = ? AND owner = ?')
-        .get(existingId, actor.owner);
+      const hidden = legacyBinding && (unified
+        ? db.prepare('SELECT body FROM customers WHERE id = ? AND owner_id = ?')
+        : db.prepare('SELECT body FROM employee_chat_leads WHERE id = ? AND owner = ?')).get(existingId, actor.owner);
       const existing = leads.find(lead => lead.id === existingId) || (hidden ? JSON.parse(hidden.body) : null);
       const byThread = thread && db.prepare(`SELECT id, status, target, legacy FROM employee_chat_claims
         WHERE tenant IN (?, '') AND owner = ? AND (id = ? OR (target = ? AND source = ? AND conversation = ?))`)
@@ -343,7 +352,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       let matched;
       if (!existing && (!pending || pending.status === 'pending')) {
         const boundLeadIds = boundChatLeads(db, actor.tenant);
-        for (const row of readIdentityJson(join(folder, 'chat-workspace.json'), {})?.bindings || []) boundLeadIds.add(row.leadId);
+        for (const row of withDatabase(db, () => readFile('chat-workspace.json', {}))?.bindings || []) boundLeadIds.add(row.leadId);
         const tenantCorp = corpId();
         matched = matchConversation(clues, leads.filter(lead => isWeComCustomerId(lead.id) &&
           (!tenantCorp || lead.wecom?.corpId === tenantCorp)), { ownerId: actor.owner, boundLeadIds });
@@ -379,7 +388,8 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       }
       let updatedCustomers = 0;
       if (existing?.localWeComImported && thread && name && existing.name === thread.last_name && name !== existing.name) {
-        db.prepare('UPDATE employee_chat_leads SET body = ? WHERE id = ? AND owner = ?')
+        if (unified) withDatabase(db, () => unified.updateCustomer(id, current => ({ ...current, name })));
+        else db.prepare('UPDATE employee_chat_leads SET body = ? WHERE id = ? AND owner = ?')
           .run(JSON.stringify({ ...existing, name }), id, actor.owner);
         updatedCustomers = 1;
       }
@@ -406,6 +416,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   }
 
   function recoverIdentityFiles() {
+    if (storage) return;
     if (!readExisting(db => hasTable(db, 'customer_identity_files') &&
       db.prepare('SELECT 1 FROM customer_identity_files LIMIT 1').get(), false)) return;
     const db = open();
@@ -413,19 +424,16 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   }
 
   function commitCustomerAnalysis(changes) {
-    const db = open();
-    try {
-      flushIdentityFiles(db, folder);
-      db.exec('BEGIN IMMEDIATE');
-      stageIdentityFiles(db, new Map([...changes].map(([name, body]) => [name, JSON.stringify(body, null, 2) + '\n'])));
-      db.exec('COMMIT');
-      flushIdentityFiles(db, folder);
-    } finally { db.close(); }
+    const target = storage || workbenchFor(folder);
+    target.transaction(() => {
+      for (const [name, body] of changes) target.writeFile(name, body);
+    });
   }
 
-  function claimEvents() {
+  function claimEvents(id) {
     return readExisting(db => hasTable(db, 'employee_chat_claim_events') ?
-      db.prepare('SELECT lead, body FROM employee_chat_claim_events ORDER BY rowid DESC').all()
+      db.prepare('SELECT lead, body FROM employee_chat_claim_events' + (id === undefined ? '' : ' WHERE lead = ?') +
+        ' ORDER BY rowid DESC').all(...(id === undefined ? [] : [id]))
         .map(row => [row.lead, JSON.parse(row.body)]) : [], []);
   }
 
@@ -452,17 +460,17 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       return reply({ error: '请选择待认领会话和操作' }, 400);
     }
     const reason = clean(body.reason, 500);
-    const leads = leadsFor('manager');
     const db = open();
     try {
       db.exec('BEGIN IMMEDIATE');
+      const leads = withDatabase(db, () => leadsFor('manager'));
       const claim = db.prepare(`SELECT c.* FROM employee_chat_claims c WHERE ${scope} AND c.id = ?`).get(...params, body.id);
       if (!claim) return reply({ error: '找不到这条待认领会话' }, 404);
       const state = { attach: 'attached', create: 'created', ignore: 'ignored' }[body.action];
       if (claim.status !== 'pending') {
         if (claim.status === state && (state !== 'attached' || claim.target === body.customerId)) {
           db.exec('COMMIT');
-          flushIdentityFiles(db, folder);
+          if (!unified) flushIdentityFiles(db, folder);
           return reply({ ok: true, customerId: claim.target });
         }
         return reply({ error: '此会话已处理，请刷新列表' }, 409);
@@ -495,7 +503,12 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
         moveLocalChatIdentity(db, claim.id, target.id, messageFingerprint);
         const merged = mergeIdentityLeads(target, legacy, now);
         let changedLeads;
-        if (state === 'created') {
+        if (unified) {
+          withDatabase(db, () => {
+            if (state === 'created') unified.insertCustomer(merged);
+            else if (legacy) unified.updateCustomer(target.id, () => merged);
+          });
+        } else if (state === 'created') {
           db.prepare('INSERT INTO employee_chat_leads VALUES (?, ?, ?)').run(target.id, target.owner.id, JSON.stringify(merged));
         } else if (legacy && target.localWeComImported) {
           db.prepare('UPDATE employee_chat_leads SET body = ? WHERE id = ?').run(JSON.stringify(merged), target.id);
@@ -507,14 +520,20 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
           crossOwner: target.owner.id !== claim.owner, fromOwner: { id: claim.owner, name: claim.owner_name },
           text: state === 'created' ? '认领会话并建立独立客户 · ' + reason : '会话已并入客户', ...(reason ? { reason } : {}) };
         db.prepare('INSERT INTO employee_chat_claim_events VALUES (?, ?, ?)').run(claim.id, target.id, JSON.stringify(event));
-        if (legacy) stageIdentityFiles(db, planIdentityFiles(folder, [{ from: claim.id, to: target.id, owner: target.owner.id }],
-          { leads: changedLeads }));
+        if (legacy) {
+          const move = [{ from: claim.id, to: target.id, owner: target.owner.id }];
+          if (unified) withDatabase(db, () => {
+            const files = planIdentityFiles(folder, move, { read: name => name === 'leads.json' ? undefined : readFile(name) });
+            for (const [name, body] of files) unified.writeFile(name, JSON.parse(body));
+          });
+          else stageIdentityFiles(db, planIdentityFiles(folder, move, { leads: changedLeads }));
+        }
         markDossier(db, target.id, true);
       }
       db.prepare(`UPDATE employee_chat_claims SET status = ?, target = ?, acted_by = ?, acted_at = ?, reason = ?
         WHERE id = ?`).run(state, target?.id ?? null, actor.employee || actor.owner, now, reason, claim.id);
       db.exec('COMMIT');
-      flushIdentityFiles(db, folder);
+      if (!unified) flushIdentityFiles(db, folder);
       return reply({ ok: true, customerId: target?.id ?? null });
     } finally { db.close(); }
   }

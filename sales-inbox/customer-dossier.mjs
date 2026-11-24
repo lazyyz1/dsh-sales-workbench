@@ -87,7 +87,7 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
   const data = createReviewData(file);
 
   function view(lead, messages = readMessages(lead)) {
-    const previous = data.load()[lead.id] || {};
+    const previous = data.get(lead.id) || {};
     const evidence = [];
     const fields = {};
     const rows = messages.filter(item => item.id && Number.isFinite(Date.parse(item.at)))
@@ -163,32 +163,36 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
       (!item?.restore && (typeof item?.value !== 'string' || item.value.length > 800)))) {
       throw new DossierError(400, '档案修正内容有误。');
     }
-    const old = data.load()[lead.id] || {};
-    const overrides = { ...old.overrides };
-    const at = new Date().toISOString();
-    for (const [key, item] of entries) {
-      if (item.restore) delete overrides[key];
-      else overrides[key] = { value: item.value.trim(), actor, at };
-    }
-    const revision = (old.revision || 0) + 1;
-    data.store(lead.id, { overrides, revision,
-      corrections: [...(old.corrections || []), { actor, at, revision, previous: old.overrides || {}, changes }] });
+    data.update(lead.id, (old = {}) => {
+      const overrides = { ...old.overrides };
+      const at = new Date().toISOString();
+      for (const [key, item] of entries) {
+        if (item.restore) delete overrides[key];
+        else overrides[key] = { value: item.value.trim(), actor, at };
+      }
+      const revision = (old.revision || 0) + 1;
+      return { ...old, overrides, revision,
+        corrections: [...(old.corrections || []), { actor, at, revision, previous: old.overrides || {}, changes }] };
+    });
     return view(lead);
   }
 
   function retainEvidence(lead) {
     const { evidence } = view(lead);
-    const old = data.load()[lead.id]?.evidence || {};
-    const additions = Object.fromEntries(evidence.map(item => [item.id + ':' + item.version, item])
-      .filter(([id]) => !Object.hasOwn(old, id)));
-    if (Object.keys(additions).length) data.store(lead.id, { evidence: { ...old, ...additions } });
+    if (!evidence.length) return;
+    data.update(lead.id, (row = {}) => {
+      const old = row.evidence || {};
+      const additions = Object.fromEntries(evidence.map(item => [item.id + ':' + item.version, item])
+        .filter(([id]) => !Object.hasOwn(old, id)));
+      return Object.keys(additions).length ? { ...row, evidence: { ...old, ...additions } } : undefined;
+    });
   }
 
   async function organize(lead, refresh) {
     if (!generate) return;
-    const readRequest = customer => dossierExtractionRequest(readMessages(customer), fieldVersion, data.load()[customer.id]?.revision);
+    const readRequest = customer => dossierExtractionRequest(readMessages(customer), fieldVersion, data.get(customer.id)?.revision);
     const input = readRequest(lead);
-    const previous = data.load()[lead.id]?.extraction;
+    const previous = data.get(lead.id)?.extraction;
     if (!input.eligible || previous?.signature === input.signature) return;
     const currentFields = view(lead).fields;
     const customerContext = Object.fromEntries(Object.entries(currentFields).filter(([,item]) => item.value || item.manual)

@@ -1,5 +1,5 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { businessFile } from './store/index.mjs';
 import { redactConversationText } from './sales-grading.mjs';
 import { factEvidence, manualTime, readBusinessFact, saveBusinessFact } from './business-facts.mjs';
 
@@ -64,15 +64,7 @@ export function communicationStatus(lead, date, sources, records) {
 }
 
 export function createReviewData(file) {
-  const load = () => existsSync(file) ? JSON.parse(readFileSync(file, 'utf8')) : {};
-  function store(key, fields) {
-    const current = load();
-    const next = { ...current, [key]: { ...current[key], ...fields } };
-    const temp = file + '.tmp';
-    writeFileSync(temp, JSON.stringify(next, null, 2), 'utf8');
-    renameSync(temp, file);
-  }
-  return { load, store };
+  return businessFile(file);
 }
 
 export function normalizeCommunication(result, messages, allowEmpty = false) {

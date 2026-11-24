@@ -1,30 +1,31 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
+import { isDeepStrictEqual } from 'node:util';
 import { createReviewData } from './communication-review.mjs';
 
 export const uploadVersion = fields => createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 
 export function createVersionedUpload({ file, target, url, ErrorType, lookup, send, matches, prepare = async () => {} }) {
-  const { load, store } = createReviewData(file);
+  const data = createReviewData(file);
   const running = new Set();
   const targetKey = uploadVersion(target);
   const scoped = key => targetKey + ':' + key;
   const failure = (status, message, code, retryable) => Object.assign(new ErrorType(status, message), { code, retryable });
 
   function state(key, fields) {
-    const records = load();
-    const saved = records[scoped(key)] ?? {};
-    const receipt = saved.receipt ?? (!saved.operation ? records[key]?.receipt : null) ?? null;
+    const saved = data.get(scoped(key)) ?? {};
+    const legacy = data.get(key);
+    const receipt = saved.receipt ?? (!saved.operation ? legacy?.receipt : null) ?? null;
     const operation = saved.operation;
-    const identityRecordId = saved.identityRecordId || records[key]?.identityRecordId || null;
-    const syncState = operation?.state === 'unknown' || (!operation && records[key]?.pendingCreate) ? 'needs-review'
+    const identityRecordId = saved.identityRecordId || legacy?.identityRecordId || null;
+    const syncState = operation?.state === 'unknown' || (!operation && legacy?.pendingCreate) ? 'needs-review'
       : operation?.state === 'not-sent' ? 'retryable' : !receipt ? 'not-uploaded'
         : receipt.targetKey !== targetKey ? 'needs-review'
           : receipt.version === uploadVersion(fields) ? 'synced' : 'updated';
-    return { receipt, syncState, operation, protections: saved.protections || {}, identityRecordId };
+    return { receipt, syncState, operation, protections: saved.protections || {}, identityRecordId, saved, legacy };
   }
 
-  function verified(key, id, operation) {
+  function verified(key, id, operation, expected) {
     const urlForRecord = new URL(url);
     urlForRecord.searchParams.set('record', id);
     const receipt = { recordId: id, url: urlForRecord.href, at: new Date().toISOString(), created: !operation.recordId,
@@ -32,8 +33,17 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
       confirmedFields: { ...operation.previousFields, ...operation.fields },
       protectedCount: Object.keys(operation.protections || {}).length,
       version: operation.version, targetKey, target: url, date: operation.date, operationId: operation.id };
-    store(scoped(key), { receipt, protections: operation.protections || {}, operation: { ...operation, state: 'confirmed', recordId: id } });
+    saveIfCurrent(scoped(key), expected, { receipt, protections: operation.protections || {},
+      operation: { ...operation, state: 'confirmed', recordId: id } });
     return receipt;
+  }
+
+  function saveIfCurrent(id, expected, patch) {
+    const updated = data.update(id, current => {
+      if (!isDeepStrictEqual(current ?? {}, expected)) throw failure(409, '上传状态已更新，请重新核对原行', 'UPLOAD_BUSY', true);
+      return { ...current, ...patch };
+    });
+    return JSON.parse(JSON.stringify(updated));
   }
 
   async function upload(key, fields, { date, stamp, beforeWrite, planWrite } = {}) {
@@ -45,6 +55,7 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
       await prepare();
       const before = state(key, fields);
       let lastReceipt = before.receipt;
+      let expected = before.saved;
       const remote = await lookup(key);
       if (before.identityRecordId && before.identityRecordId !== remote?.id) {
         throw new ErrorType(409, '迁移前的飞书原行暂未匹配，请先核对原行与统一客户 ID。');
@@ -52,12 +63,15 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
       if (before.syncState === 'needs-review' && before.operation?.state === 'unknown') {
         const previousId = before.operation.recordId;
         if (remote && (!previousId || remote.id === previousId) && matches(remote, before.operation.fields)) {
-          lastReceipt = verified(key, remote.id, before.operation);
+          data.transaction(() => {
+            lastReceipt = verified(key, remote.id, before.operation, expected);
+            expected = data.get(id);
+          });
           if (lastReceipt.version === version) return lastReceipt;
         } else if (!previousId || remote?.id !== previousId) {
           throw failure(409, '上次提交的结果待核对，目前不能确定远端是否完成。稍后会重新核对原行。', 'UPLOAD_UNVERIFIED', true);
         }
-      } else if (before.syncState === 'needs-review' && !remote && load()[key]?.pendingCreate) {
+      } else if (before.syncState === 'needs-review' && !remote && before.legacy?.pendingCreate) {
         throw new ErrorType(409, '旧建行结果还未查到，请核对远端原表；当前保留待核状态。');
       }
       if (!planWrite && before.syncState === 'synced' && remote && remote.id === before.receipt.recordId && matches(remote, fields)) {
@@ -75,18 +89,18 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
       const operation = { id: randomUUID(), businessKey: key, target, recordId: remote?.id ?? null,
         version, fields: payload, date, state: 'unknown', submittedAt: new Date().toISOString(),
         previousFields, protections: plan.protections || before.protections };
-      if (noChange) return verified(key, remote.id, operation);
-      store(id, { operation, protections: operation.protections });
+      if (noChange) return verified(key, remote.id, operation, expected);
+      expected = saveIfCurrent(id, expected, { operation, protections: operation.protections });
       try { await send(remote?.id, payload); }
       catch (error) {
-        if (error.definitelyNotSent) store(id, { operation: { ...operation, state: 'not-sent' } });
+        if (error.definitelyNotSent) saveIfCurrent(id, expected, { operation: { ...operation, state: 'not-sent' } });
         else throw new ErrorType(502, '上传结果待核对。可以重试核对远端原行，不会盲目新增。');
         throw new ErrorType(502, '本次未发送到飞书，可以安全重试。');
       }
       for (const pause of [0, 350, 900]) {
         if (pause) await delay(pause);
         const row = await lookup(key);
-        if (row && (!remote || row.id === remote.id) && matches(row, payload)) return verified(key, row.id, operation);
+        if (row && (!remote || row.id === remote.id) && matches(row, payload)) return verified(key, row.id, operation, expected);
       }
       throw new ErrorType(502, '飞书还未读回本次内容，已保存待核状态。');
     } finally { running.delete(id); }

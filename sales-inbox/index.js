@@ -1,7 +1,7 @@
 import { execFile, execFileSync, spawn } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createHash } from 'node:crypto';
-import { closeSync, existsSync, mkdirSync, openSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { closeSync, existsSync, mkdirSync, openSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -11,7 +11,7 @@ import { createCustomerAnalysis, createCustomerAnalysisQueue } from './customer-
 import { connectionStatus, noContactPermission, probeWecom, readWeComSyncState } from './status.mjs';
 import { createChatWorkspace } from './chat-workspace.mjs';
 import { createLocalWeComChats } from './local-wecom-chats.mjs';
-import { cleanupLegacySimulation } from './real-data-cleanup.mjs';
+import { initializeWorkbench, storeLead, WorkbenchStorageError } from './store/index.mjs';
 import { cleanupLegacyArchive } from './real-data-archive-cleanup.mjs';
 import { createWindowsOnboarding } from './setup/employee-harness/bridge.mjs';
 import { createFeishuReplyKnowledge, replyKnowledgeSources } from './feishu-reply-knowledge.mjs';
@@ -367,12 +367,14 @@ export function apply(ctx) {
   const folder = process.env.DSH_SALES_LAB_DATA;
   if (!folder) throw new Error('DSH_SALES_LAB_DATA is required for the sales workbench');
   mkdirSync(folder, { recursive: true });
-  createLocalWeComChats(folder).recoverIdentityFiles();
-  const cleanup = cleanupLegacySimulation(folder);
-  for (const warning of cleanup.warnings) console.warn('[sales-inbox] 数据清理：' + warning);
-  cleanupLegacyArchive(join(HERE, 'archive', 'serverData', 'archive.db'), join(folder, 'legacy-simulation-backups'));
-  try { ensureEnvironment(); } catch (error) { console.error('[sales-inbox] 环境自检异常', error.message); }
-  ensureSyncDaemon();
+  const storage = initializeWorkbench(folder);
+  if (!storage.readOnly) {
+    cleanupLegacyArchive(join(HERE, 'archive', 'serverData', 'archive.db'), join(folder, 'legacy-simulation-backups'));
+    try { ensureEnvironment(); } catch (error) { console.error('[sales-inbox] 环境自检异常', error.message); }
+    ensureSyncDaemon();
+  }
+  const readOnlyResponse = request => storage.readOnly && request.method !== 'GET'
+    ? Response.json({ error: storage.unavailable().message }, { status: 503, headers: { 'cache-control': 'no-store' } }) : null;
   ctx.inject(['connection'], scope => {
     scope.effect(() => scope.connection.fetch.register({
       path: '/api/sales/knowledge',
@@ -389,14 +391,11 @@ export function apply(ctx) {
       },
     }));
   });
-  const legacy = join(folder, 'lead.json');
-  const filename = join(folder, 'leads.json');
-  const dossierTarget = join(folder, 'customer-dossier-target.json');
-  const dossierConfig = existsSync(dossierTarget) ? JSON.parse(readFileSync(dossierTarget, 'utf8')) : null;
+  const dossierConfig = storage.readFile('customer-dossier-target.json', null);
   const originalCustomers = Boolean(wecomReportTable && dossierConfig?.table === wecomReportTable);
   const autoGradeEnabled = originalCustomers && dossierConfig.autoGrade === true;
   const localWeCom = createLocalWeComChats(folder, {
-    trackDossier: true, corpId: () => readSyncConfig().corpId,
+    storage, trackDossier: true, corpId: () => readSyncConfig().corpId,
     leadBusy: id => refreshingLeadData || wecomBusy.has(id),
   });
   const readMessages = lead => chatWorkspace.readMessages(lead);
@@ -437,13 +436,11 @@ export function apply(ctx) {
     dossierFor: dossiers.view, dossierJob: localWeCom.dossierJob,
     autoGradeBasis: autoGradeEnabled,
     loadAutomaticGrade: autoGradeEnabled ? gradeSuggestions.automatic : undefined,
-    callFeishu, dateFor: businessDate, loadLead: id => load().find(lead => lead.id === id),
+    callFeishu, dateFor: businessDate, loadLead: id => getLead(id),
     readMessages,
     loadSuggestion(lead) { return gradeSuggestions?.inspect(lead).suggestion; },
     loadPortrait(lead) {
-      const file = join(folder, 'chat-workspace.json');
-      if (!existsSync(file)) return null;
-      const stored = JSON.parse(readFileSync(file, 'utf8'));
+      const stored = storage.readFile('chat-workspace.json', {});
       return Object.values(stored.analyses || {}).filter(item => item.leadId === lead.id && item.kind === 'portrait')
         .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
     },
@@ -459,9 +456,7 @@ export function apply(ctx) {
       .map(lead => [lead.owner.id, { id: lead.owner.id, name: lead.owner.name }])).values()],
   });
   function wecomLoginConfig() {
-    let settings;
-    try { settings = JSON.parse(readFileSync(join(folder, 'sales-wecom-login.json'), 'utf8').replace(/^\uFEFF/, '')); }
-    catch { settings = null; }
+    const settings = storage.readFile('sales-wecom-login.json', null);
     return readWeComLoginConfig(settings, readSyncConfig());
   }
   const wecomLogin = accounts && createWeComLogin({ accounts, getConfig: wecomLoginConfig });
@@ -530,37 +525,33 @@ export function apply(ctx) {
     return [...people.values()];
   }
 
-  function load() {
-    localWeCom.recoverIdentityFiles();
-    const contacts = JSON.parse(readFileSync(filename, 'utf8'));
+  function projectLead(lead, events = []) {
+    if (lead.wecom === true && dossierConfig?.sourceIds?.[lead.id]) lead = { ...lead, wecom: dossierConfig.sourceIds[lead.id] };
+    return events.length ? { ...lead, events: [...events.filter(event => !(lead.events || []).some(row => row.id === event.id)),
+      ...(lead.events || [])].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)) } : lead;
+  }
+
+  function load(ownerId) {
     const claims = Map.groupBy(localWeCom.claimEvents(), ([id]) => id);
-    return [...contacts.map(lead => lead.wecom === true && dossierConfig?.sourceIds?.[lead.id]
-      ? { ...lead, wecom: dossierConfig.sourceIds[lead.id] } : lead), ...localWeCom.importedLeads()]
-      .filter(lead => isWeComCustomerId(lead.id)).map(lead => {
-        const events = claims.get(lead.id)?.map(([, event]) => event) || [];
-        return events.length ? { ...lead, events: [...events.filter(event => !(lead.events || []).some(row => row.id === event.id)),
-          ...(lead.events || [])].sort((a, b) => (Date.parse(b.at) || 0) - (Date.parse(a.at) || 0)) } : lead;
-      });
+    const contacts = storage.listCustomers({ ownerId }).map(row => row.body);
+    if (storage.readOnly) contacts.push(...localWeCom.importedLeads().filter(lead => !ownerId || lead.owner?.id === ownerId));
+    return contacts.filter(lead => isWeComCustomerId(lead.id))
+      .map(lead => projectLead(lead, claims.get(lead.id)?.map(([, event]) => event)));
   }
 
-  function save(leads) {
-    const temp = filename + '.tmp';
-    localWeCom.saveImportedLeads(leads.filter(lead => lead.localWeComImported));
-    const hidden = existsSync(filename) ? JSON.parse(readFileSync(filename, 'utf8'))
-      .filter(lead => !isWeComCustomerId(lead.id)) : [];
-    writeFileSync(temp, JSON.stringify([...leads.filter(lead => !lead.localWeComImported), ...hidden], null, 2), 'utf8');
-    renameSync(temp, filename);
-    return true;
+  function getLead(id) {
+    if (!isWeComCustomerId(id)) return;
+    if (storage.readOnly) return load().find(lead => lead.id === id);
+    const row = storage.getCustomer(id);
+    if (row) return projectLead(row.body, localWeCom.claimEvents(id).map(([, event]) => event));
   }
 
-  if (!existsSync(filename)) {
-    const previous = existsSync(legacy) ? JSON.parse(readFileSync(legacy, 'utf8')) : null;
-    save(previous?.id ? [previous] : []);
+  function updateLead(id, mutate) {
+    return storage.updateCustomer(id, current => mutate(projectLead(current))).body;
   }
-  if (Object.hasOwn(dossierConfig || {}, 'verifiedDialogue') &&
-      [...JSON.parse(readFileSync(filename, 'utf8')), ...localWeCom.importedLeads()]
-        .some(lead => lead.id?.startsWith('local-wecom-'))) {
-    console.warn('[sales-inbox] 发现尚未统一身份的本机客资，请先运行迁移脚本 scripts/migrate-customer-identity.mjs。');
+
+  if (!storage.readOnly && storage.listCustomers().some(row => row.id.startsWith('local-wecom-'))) {
+    console.warn('[sales-inbox] 发现尚未统一身份的本机客资。请在切换前的备份上先执行客户身份迁移，再执行 SQLite 迁移。');
   }
 
   const chatWorkspace = createChatWorkspace({
@@ -575,13 +566,13 @@ export function apply(ctx) {
   });
   const customerAnalysis = createCustomerAnalysis({
     folder, readMessages, readContext: chatWorkspace.readAnalysisContext,
-    refreshLead: id => load().find(lead => lead.id === id),
+    refreshLead: id => getLead(id),
     commitFiles: localWeCom.commitCustomerAnalysis, dateFor: businessDate, fieldVersion,
     hasModel, model: profileModel, generate: generateCustomerAnalysis, autoGrade: autoGradeEnabled,
     autoAdopt: () => dailySettings(readSyncConfig().daily).autoAdopt,
   });
   const daily = createSalesDaily({
-    loadLeads: load, saveLeads: save, peopleFor, includeLead: includeDailyLead,
+    loadLeads: load, updateLead, transaction: storage.transaction, peopleFor, includeLead: includeDailyLead,
     readMessages: chatWorkspace.readMessages,
     projectCustomer,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews,
@@ -609,23 +600,23 @@ export function apply(ctx) {
         ...accounts.mappedWeComUserIds(corpId)];
     },
   });
-  ctx.effect(() => {
+  if (!storage.readOnly) ctx.effect(() => {
     let stopped = false;
     const run = () => notices.tick(() => stopped)
       .catch(error => console.error('[sales-inbox] 企微通知任务失败', error.code || error.message));
     const timer = setInterval(run, 15000);
     return () => { stopped = true; clearInterval(timer); };
   });
-  ctx.effect(() => {
+  if (!storage.readOnly) ctx.effect(() => {
     let stopped = false;
     const timer = setInterval(() => daily.tick(() => stopped)
       .catch(error => console.error('[sales-inbox] 日报自动上传任务失败', error.code || error.message)), 60000);
     return () => { stopped = true; clearInterval(timer); };
   });
-  ctx.effect(() => {
+  if (!storage.readOnly) ctx.effect(() => {
     let stopped = false;
     const tick = createCustomerAnalysisQueue({
-      localWeCom, loadLead: id => load().find(item => item.id === id), analysis: customerAnalysis, hasModel,
+      localWeCom, loadLead: id => getLead(id), analysis: customerAnalysis, hasModel,
       retainEvidence: dossiers.retainEvidence, uploadCustomer: originalCustomers ? customerMaster.upload : undefined,
     });
     const timer = setInterval(() => tick(() => stopped)
@@ -645,7 +636,7 @@ export function apply(ctx) {
       ...(automatic ? { automaticGrade: { reason: automatic.reason, evidence: automatic.evidence, at: automatic.at } } : {}) };
   }
   function ownedLeadsFor(id) {
-    return load().filter(lead => isMasterCustomer(lead) && (id === 'manager' || lead.owner?.id === id));
+    return load(id === 'manager' ? undefined : id).filter(isMasterCustomer);
   }
   const salesTeam = accounts && createSalesTeam({
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: ctx.webServer.protocol === 'https:',
@@ -665,13 +656,13 @@ export function apply(ctx) {
       path: '/api/sales/daily',
       methods: ['GET', 'POST'],
       requestBody: 'buffered',
-      fetch: request => daily(request, 'manager'),
+      fetch: request => readOnlyResponse(request) || daily(request, 'manager'),
     }));
     scope.effect(() => scope.connection.fetch.register({
       path: '/api/sales/chat-workspace',
       methods: ['GET', 'POST'],
       requestBody: 'buffered',
-      fetch: request => chatWorkspace(request, 'manager'),
+      fetch: request => readOnlyResponse(request) || chatWorkspace(request, 'manager'),
     }));
     if (accounts) scope.effect(() => scope.connection.fetch.register({
       path: '/api/sales/sales-accounts',
@@ -689,6 +680,8 @@ export function apply(ctx) {
           }, { headers });
         }
         try {
+          const rejected = readOnlyResponse(request);
+          if (rejected) return rejected;
           if (!request.headers.get('content-type')?.startsWith('application/json')) throw new Error();
           const body = await request.json();
           if (body?.action === 'configure-feishu-team-app') {
@@ -708,11 +701,9 @@ export function apply(ctx) {
             if (!setup.enabled) return Response.json({
               error: '请填写有效的 AgentId 和 HTTPS 回调地址。地址须以 /sales/wecom-return 结尾。',
             }, { status: 400, headers });
-            const target = join(folder, 'sales-wecom-login.json');
-            writeFileSync(target + '.tmp', JSON.stringify({
+            storage.writeFile('sales-wecom-login.json', {
               agentId: setup.agentId, redirectUrl: setup.redirectUrl, required: setup.required,
-            }, null, 2), 'utf8');
-            renameSync(target + '.tmp', target);
+            });
             return Response.json({ ok: true }, { headers });
           }
           if (body?.action === 'set-team-owner') {
@@ -780,8 +771,7 @@ export function apply(ctx) {
         updates.feishuSync = error.message || '飞书同步待重试';
         localWeCom.queueDossier(lead.id);
       }
-      const current = load().find(item => item.id === lead.id) || lead;
-      storeLead({ ...current, ...updates });
+      storeLead(storage, lead.id, current => ({ ...current, ...updates }));
       return Object.assign(lead, updates);
     }
     const filter = JSON.stringify({ logic: 'and', conditions: [['同步键', '==', lead.id]] });
@@ -801,12 +791,11 @@ export function apply(ctx) {
         throw new Error('飞书联调表存在重复记录，请先核对。');
       }
       const recordId = ids[0];
-      if (!recordId && lead.feishuCreateUncertain) {
-        throw new Error('上一笔飞书创建结果待确认，请先查看联调表。');
-      }
       if (!recordId) {
-        lead.feishuCreateUncertain = true;
-        storeLead(lead);
+        storeLead(storage, lead.id, current => {
+          if (current.feishuCreateUncertain) throw new Error('上一笔飞书创建结果待确认，请先查看联调表。');
+          return { ...current, feishuCreateUncertain: true };
+        });
       }
       await callFeishu('+record-upsert', [
         ...(recordId ? ['--record-id', recordId] : []), '--json', JSON.stringify(fields),
@@ -818,16 +807,8 @@ export function apply(ctx) {
     } catch (error) {
       lead.feishuSync = error.message || '飞书同步待重试';
     }
-    storeLead(lead);
-    return lead;
-  }
-
-  function storeLead(lead) {
-    const current = load();
-    const index = current.findIndex(item => item.id === lead.id);
-    if (index === -1) current.unshift(lead);
-    else current[index] = lead;
-    save(current);
+    return storeLead(storage, lead.id, current => ({ ...current, feishuSync: lead.feishuSync,
+      ...(lead.feishuSync === '已同步' ? { feishuCreateUncertain: false, feishuStage: lead.feishuStage } : {}) }));
   }
 
   async function handleWeComLead(id, action) {
@@ -847,12 +828,12 @@ export function apply(ctx) {
     if (!wecomWorker(request)) throw new RequestError(403, '请通过本机企微同步器导入');
     const id = weComCustomerId(body.corpId, body.externalId);
     return handleWeComLead(id, async () => {
-      const existing = load().find(item => item.id === id);
-      const lead = prepareWeComImport(body, at, existing, RequestError);
-      lead.feishuSync = '同步中';
-      storeLead(lead);
-      await syncWeComLead(lead);
-      return { lead, created: !existing };
+      let created;
+      const lead = storeLead(storage, id, existing => {
+        created = !existing;
+        return { ...prepareWeComImport(body, at, existing && projectLead(existing), RequestError), feishuSync: '同步中' };
+      });
+      return { lead: await syncWeComLead(lead), created };
     });
   }
 
@@ -860,13 +841,15 @@ export function apply(ctx) {
     if (!wecomWorker(request)) throw new RequestError(403, '请通过本机企微同步器更新客户状态');
     const id = weComCustomerId(body.corpId, body.externalId);
     return handleWeComLead(id, async () => {
-      const previous = load().find(item => item.id === id);
-      const lead = applyWeComLifecycle(previous, body, at, RequestError);
-      if (previous !== lead) {
-        storeLead(lead);
-        if (body.kind !== 'matching-clues') localWeCom.queueDossier(lead.id);
-      }
-      return { lead, changed: previous !== lead };
+      let changed;
+      const lead = storeLead(storage, id, current => {
+        const previous = current && projectLead(current);
+        const next = applyWeComLifecycle(previous, body, at, RequestError);
+        changed = next !== previous;
+        return changed ? next : undefined;
+      });
+      if (changed && body.kind !== 'matching-clues') localWeCom.queueDossier(id);
+      return { lead: getLead(lead.id), changed };
     });
   }
 
@@ -899,28 +882,33 @@ export function apply(ctx) {
       async fetch(request) {
         const headers = { 'Cache-Control': 'no-store' };
         try {
+          const rejected = readOnlyResponse(request);
+          if (rejected) return rejected;
           const body = await request.json();
           if (typeof body?.id !== 'string' || (body.action !== 'follow' && body.action !== 'sync')) {
             throw new RequestError(400, '提交内容有误。');
           }
           const data = await handleWeComLead(body.id, async () => {
-            const lead = load().find(item => item.id === body.id && item.wecom);
-            if (!lead?.owner || lead.owner.id !== body.actor) throw new RequestError(403, '请切换为企微接待人。');
-            if (body.action === 'follow') {
+            const lead = storeLead(storage, body.id, current => {
+              if (!current?.wecom || !current.owner || current.owner.id !== body.actor) throw new RequestError(403, '请切换为企微接待人。');
+              if (body.action === 'sync') return undefined;
               const at = new Date().toISOString();
-              recordFollow(lead, body, at);
-              lead.firstFollowAt ||= at;
-              lead.feishuSync = '同步中';
-              storeLead(lead);
-              localWeCom.queueDossier(lead.id);
-            }
+              const next = projectLead(current);
+              next.events ||= [];
+              recordFollow(next, body, at);
+              next.firstFollowAt ||= at;
+              next.feishuSync = '同步中';
+              return next;
+            });
+            if (body.action === 'follow') localWeCom.queueDossier(lead.id);
             await syncWeComLead(lead);
             return payload(load(), lead);
           });
           return Response.json(data, { headers });
         } catch (error) {
-          return Response.json({ error: error instanceof RequestError ? error.message : '无法保存或同步，请刷新后重试。' },
-            { headers, status: error instanceof RequestError ? error.status : 400 });
+          const known = error instanceof RequestError || error instanceof WorkbenchStorageError;
+          return Response.json({ error: known ? error.message : '无法保存或同步，请刷新后重试。' },
+            { headers, status: known ? error.status : 400 });
         }
       },
     }));
@@ -1020,6 +1008,27 @@ export function apply(ctx) {
         accepted ? '企业微信身份已核验。请返回销售工作台确认账号。' : '授权未完成或已过期。请返回销售工作台重新扫码。') + '</p></html>');
   }
 
+  async function collectLeadChanges(leads) {
+    const drafts = structuredClone(leads);
+    const result = await syncChats({ leads: drafts, allowedSourceIds: localChatSources() });
+    for (const [index, draft] of drafts.entries()) {
+      const previous = leads[index];
+      if (JSON.stringify(draft.profile) === JSON.stringify(previous.profile)) continue;
+      storeLead(storage, draft.id, current => {
+        if (current.owner?.id !== previous.owner?.id) return undefined;
+        const next = { ...current, profile: draft.profile, followStat: draft.followStat };
+        if (!next.firstFollowAt && draft.firstFollowAt) next.firstFollowAt = draft.firstFollowAt;
+        if (next.stage === previous.stage && draft.stage !== previous.stage) {
+          next.stage = draft.stage;
+          next.events = [draft.events[0], ...(next.events || [])];
+        }
+        return next;
+      });
+    }
+    for (const lead of drafts) if (lead.profile?.chats?.length) localWeCom.queueDossier(lead.id);
+    return result;
+  }
+
   const routes = [
     ['/sales/api/archive', async (request, response) => {
       guard(request);
@@ -1087,11 +1096,9 @@ export function apply(ctx) {
       if (worker) throw new RequestError(403, '同步器只可导入企微客户');
       if (body.action === 'chat-sync') return withLeadRefresh(async () => {
         // 一键：触发企微本地采集 → 读归档库 → 合并进各客资 profile
-        const result = await syncChats({ leads, allowedSourceIds: localChatSources() });
-        save(leads);
-        for (const lead of leads) if (lead.profile?.chats?.length) localWeCom.queueDossier(lead.id);
+        const result = await collectLeadChanges(leads);
         // 首联状态有变化的才回写飞书，避免每轮都打接口
-        const pending = leads.filter(item => item.wecom && item.owner && item.feishuStage !== item.stage);
+        const pending = load().filter(item => item.wecom && item.owner && item.feishuStage !== item.stage);
         for (const lead of pending) {
           try {
             await syncWeComLead(lead);
@@ -1147,9 +1154,7 @@ export function apply(ctx) {
         // 一键连接：补齐环境 → 采集 → 合并，逐步返回结果
         const steps = await repairEnvironment();
         try {
-          const result = await syncChats({ leads, allowedSourceIds: localChatSources() });
-          save(leads);
-          for (const lead of leads) if (lead.profile?.chats?.length) localWeCom.queueDossier(lead.id);
+          const result = await collectLeadChanges(leads);
           steps.push({
             key: 'collect',
             ok: true,
@@ -1199,11 +1204,13 @@ export function apply(ctx) {
             const rejection = bossConnection ? bossConnection.requestRejection(request) : 401;
             if (rejection) throw new RequestError(rejection, '请使用老板登录的 Harness 工作台');
           }
+          if (storage.readOnly && request.method !== 'GET') throw storage.unavailable();
           await handle(request, response);
         } catch (error) {
-          if (!(error instanceof RequestError)) console.error('[sales-inbox]', error);
+          const known = error instanceof RequestError || error instanceof WorkbenchStorageError;
+          if (!known) console.error('[sales-inbox]', error);
           if (!response.headersSent) send(response, error.status ?? 500, {
-            error: error instanceof RequestError ? error.message : '暂时无法读取或保存客资',
+            error: known ? error.message : '暂时无法读取或保存客资',
           });
         }
       },
