@@ -57,7 +57,12 @@ function fixture({ configured = true, initialLeads } = {}) {
     },
   });
   const peopleFor = () => [sales, other];
-  const daily = createSalesDaily({ loadLeads: () => leads, saveLeads: value => { leads = value; },
+  const daily = createSalesDaily({ loadLeads: () => leads, updateLead: (id, update) => {
+      const index = leads.findIndex(lead => lead.id === id);
+      const saved = update(leads[index]);
+      leads[index] = saved;
+      return saved;
+    },
     peopleFor, readMessages: chatWorkspace.readMessages, projectCustomer, customerMaster });
   const accounts = {
     teamSession(cookie) {

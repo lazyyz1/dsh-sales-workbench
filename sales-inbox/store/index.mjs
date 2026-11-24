@@ -49,11 +49,11 @@ function createWorkbench(folder, migrationError) {
       const single = legacyFile('lead.json', null);
       const leads = legacyFile('leads.json', single?.id ? [single] : []);
       return (Array.isArray(leads) ? leads : []).filter(lead => lead?.id &&
-        (ownerId === undefined || lead.owner?.id === ownerId))
+        (ownerId === undefined || (lead.owner?.id ?? null) === ownerId))
         .map(body => ({ id: body.id, owner_id: body.owner?.id ?? null, version: 0, body }));
     }
     return read(db => (ownerId === undefined ? db.prepare('SELECT * FROM customers ORDER BY rowid').all()
-      : db.prepare('SELECT * FROM customers WHERE owner_id = ? ORDER BY rowid').all(ownerId)).map(decode));
+      : db.prepare('SELECT * FROM customers WHERE owner_id IS ? ORDER BY rowid').all(ownerId)).map(decode));
   }
   function getCustomer(id) {
     return migrationError ? listCustomers().find(row => row.id === id)
@@ -82,10 +82,19 @@ function createWorkbench(folder, migrationError) {
   }
 
   function doc(namespace) {
-    const entries = () => migrationError ? (legacyNames.has(namespace)
-      ? entriesFor(legacyNames.get(namespace), legacyFile(legacyNames.get(namespace), isSingle(namespace) ? null : {}))
-      : []) : read(db => db.prepare('SELECT key, body FROM documents WHERE namespace = ? ORDER BY rowid').all(namespace)
-      .map(row => [row.key, JSON.parse(row.body)]));
+    function entries() {
+      if (!migrationError) return read(db => db.prepare('SELECT key, body FROM documents WHERE namespace = ? ORDER BY rowid')
+        .all(namespace).map(row => [row.key, JSON.parse(row.body)]));
+      const name = legacyNames.get(namespace);
+      if (!name || name === 'leads.json') return [];
+      const data = legacyFile(name);
+      if (data === undefined) return [];
+      try { return entriesFor(name, data); }
+      catch (error) {
+        console.error('[sales-inbox] 只读模式无法读取 ' + name + '：' + error.message);
+        return [];
+      }
+    }
     const get = key => migrationError ? entries().find(([id]) => id === key)?.[1] : read(db => {
       const row = db.prepare('SELECT body FROM documents WHERE namespace = ? AND key = ?').get(namespace, key);
       return row && JSON.parse(row.body);
@@ -137,6 +146,8 @@ function createWorkbench(folder, migrationError) {
 
 export function initializeWorkbench(folder, { log = console.error } = {}) {
   folder = resolve(folder);
+  const previous = stores.get(folder);
+  if (previous && !previous.readOnly) return previous;
   let failure;
   try { migrateJsonToSqlite(folder, { apply: true }); }
   catch (error) {
@@ -165,7 +176,7 @@ export function storeLead(storage, id, mutate) {
 export function businessFile(file) {
   const name = basename(file);
   const workbench = () => workbenchFor(dirname(file));
-  const document = () => workbench().doc(files[name] || name);
+  const document = () => workbench().doc(Object.hasOwn(files, name) ? files[name] : name);
   return { load: () => Object.fromEntries(document().entries()), get: key => document().get(key),
     set: (key, value) => document().set(key, value),
     store: (key, fields) => document().update(key, current => ({ ...current, ...fields })),
@@ -173,6 +184,5 @@ export function businessFile(file) {
     transaction: work => workbench().transaction(work),
     archiveLegacy(value) {
       workbench().doc('before-business-events').update(name, original => original ?? value);
-    },
-    read: fallback => workbench().readFile(name, fallback), write: value => workbench().writeFile(name, value) };
+    } };
 }

@@ -6,7 +6,8 @@ import { workbenchFor } from './store/index.mjs';
 import { immediate } from './store/schema.mjs';
 import { bindParticipant, boundChatLeads, ensureClaimTables, hasTable, isPendingChatId, moveLocalChatIdentity, pendingChatId,
   tableColumns } from './customer-identity-db.mjs';
-import { flushIdentityFiles, mergeIdentityLeads, planIdentityFiles, readIdentityJson, stageIdentityFiles } from './customer-identity-data.mjs';
+import { flushIdentityFiles, mergeIdentityLeads, planIdentityFiles, readIdentityJson, rewriteIdentityReferences,
+  stageIdentityFiles } from './customer-identity-data.mjs';
 import { isWeComCustomerId, validWeComId, weComCustomerId } from './wecom-leads.mjs';
 import { matchConversation } from './conversation-matcher.mjs';
 import { nonTextPlaceholder } from './setup/employee-harness/archive-messages.mjs';
@@ -415,14 +416,6 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     } finally { db.close(); }
   }
 
-  function recoverIdentityFiles() {
-    if (storage) return;
-    if (!readExisting(db => hasTable(db, 'customer_identity_files') &&
-      db.prepare('SELECT 1 FROM customer_identity_files LIMIT 1').get(), false)) return;
-    const db = open();
-    try { flushIdentityFiles(db, folder); } finally { db.close(); }
-  }
-
   function commitCustomerAnalysis(changes) {
     const target = storage || workbenchFor(folder);
     target.transaction(() => {
@@ -525,6 +518,10 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
           if (unified) withDatabase(db, () => {
             const files = planIdentityFiles(folder, move, { read: name => name === 'leads.json' ? undefined : readFile(name) });
             for (const [name, body] of files) unified.writeFile(name, JSON.parse(body));
+            for (const { id, body } of unified.listCustomers()) {
+              const updated = rewriteIdentityReferences(body, claim.id, target.id);
+              if (JSON.stringify(updated) !== JSON.stringify(body)) unified.updateCustomer(id, () => updated);
+            }
           });
           else stageIdentityFiles(db, planIdentityFiles(folder, move, { leads: changedLeads }));
         }
@@ -538,6 +535,6 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     } finally { db.close(); }
   }
 
-  return { summary, receive, onboard, claims, claimEvents, recoverIdentityFiles, importedLeads, saveImportedLeads,
+  return { summary, receive, onboard, claims, claimEvents, importedLeads, saveImportedLeads,
     queueDossier, dossierJobs, dossierJob, finishDossier, commitCustomerAnalysis };
 }

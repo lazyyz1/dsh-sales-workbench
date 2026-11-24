@@ -24,7 +24,7 @@ export const files = Object.freeze({
   'feishu-manual-test.json': 'feishu-manual-test',
 });
 
-const singles = new Set(['legacy-lead', 'sales-team-owner', 'chat-product-notes',
+const singles = new Set(['legacy-lead', 'sales-team-owner', 'sales-wecom-login', 'chat-product-notes',
   'daily-feishu-simulation', 'feishu-manual-test']);
 export const isSingle = namespace => singles.has(namespace);
 export const singletonKey = 'value';

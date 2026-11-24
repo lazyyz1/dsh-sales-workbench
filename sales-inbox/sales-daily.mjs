@@ -9,6 +9,8 @@ import { CustomerMasterError, isMasterCustomer } from './customer-master.mjs';
 import { DossierError } from './customer-dossier.mjs';
 import { DailyUploadError } from './daily-upload.mjs';
 import { CustomerAnalysisError } from './customer-analysis.mjs';
+import { FeishuApiError } from './feishu-api.mjs';
+import { WorkbenchStorageError } from './store/index.mjs';
 import { customerLifecycle, manualQueueStates, queueLabels } from './customer-lifecycle.mjs';
 
 const dayFormat = new Intl.DateTimeFormat('en-CA', {
@@ -149,7 +151,7 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
   };
 }
 
-export function createSalesDaily({ loadLeads, saveLeads, updateLead, transaction = work => work(), peopleFor, gradeSuggestions, communicationReviews, readMessages,
+export function createSalesDaily({ loadLeads, updateLead, transaction = work => work(), peopleFor, gradeSuggestions, communicationReviews, readMessages,
   projectCustomer = (lead, actor) => salesCustomerCard(lead, null, actor),
   appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers, queueDossier = () => {},
   includeLead = () => true, leadBusy = () => false, readDailyConfig = () => ({}),
@@ -490,9 +492,8 @@ export function createSalesDaily({ loadLeads, saveLeads, updateLead, transaction
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new DailyError(400, '提交内容有误');
       if (body.action === 'dossier-edit') {
         if (!dossiers) throw new DailyError(404, '客户档案尚未启用');
-        const lead = masterLead(actor, body.id);
-        const dossier = dossiers.edit(lead, actor, body);
-        queueDossier(lead.id);
+        const dossier = transaction(() => dossiers.edit(masterLead(actor, body.id), actor, body));
+        queueDossier(body.id);
         return Response.json(dossier, { headers: noCache });
       }
       if (body.action === 'master-upload') {
@@ -573,20 +574,14 @@ export function createSalesDaily({ loadLeads, saveLeads, updateLead, transaction
         return Response.json(gradeSuggestions.inspect(latest), { headers: noCache });
       }
       if (leadBusy(leads[index].id)) throw new DailyError(409, '客户资料正在更新，请稍后重新保存');
-      const update = current => mutate(current, body, actor, people, at);
-      let saved;
-      if (updateLead) saved = updateLead(lead.id, update);
-      else {
-        saved = leads[index] = update(leads[index]);
-        saveLeads(leads);
-      }
+      const saved = updateLead(lead.id, current => mutate(checkLead(current, actor), body, actor, people, at));
       queueDossier(saved.id);
       return Response.json({ ok: true, lead: projectCustomer(saved, actor) }, { headers: noCache });
     } catch (error) {
       const known = error instanceof DailyError || error instanceof GradeSuggestionError ||
         error instanceof CommunicationReviewError || error instanceof AppointmentReviewError || error instanceof DiagnosisReviewError ||
         error instanceof CustomerMasterError || error instanceof DailyUploadError || error instanceof DossierError ||
-        error instanceof CustomerAnalysisError;
+        error instanceof CustomerAnalysisError || error instanceof FeishuApiError || error instanceof WorkbenchStorageError;
       return Response.json({ error: known ? error.message : error instanceof SyntaxError ? '提交内容有误' : '日报操作暂不可用' },
         { status: known ? error.status : error instanceof SyntaxError ? 400 : 500, headers: noCache });
     }

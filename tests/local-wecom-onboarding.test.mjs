@@ -508,7 +508,12 @@ test('a revised stable chat replaces its legacy mirror in the card, plan respons
   assert.equal(master.view(lead).stage, '已跟进');
   assert.equal(master.view(lead).history.filter(item => item.type === '企微聊天').length, 3);
   assert.ok(master.view(lead).history.some(item => item.detail === '预算尚未批准'));
-  const daily = createSalesDaily({ loadLeads: () => leads, saveLeads: value => { leads = value; },
+  const daily = createSalesDaily({ loadLeads: () => leads, updateLead: (id, update) => {
+      const index = leads.findIndex(lead => lead.id === id);
+      const saved = update(leads[index]);
+      leads[index] = saved;
+      return saved;
+    },
     peopleFor: () => [person], includeLead: () => true, projectCustomer: projection });
   const saved = await daily(new Request('http://127.0.0.1/sales/team-api/daily', { method: 'POST',
     headers: { 'content-type': 'application/json' }, body: JSON.stringify({

@@ -11,6 +11,7 @@ import { flushIdentityFiles, identityFiles, mergeIdentityLeads, planIdentityFile
 import { messageFingerprint, openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
 import { isWeComCustomerId, validWeComId } from '../sales-inbox/wecom-leads.mjs';
 import { matchConversation } from '../sales-inbox/conversation-matcher.mjs';
+import { hasCompletedMigration } from '../sales-inbox/store/migrate.mjs';
 
 const chatFile = 'employee-wecom-chats.sqlite';
 const noticeFile = 'wecom-notifications.sqlite';
@@ -234,6 +235,7 @@ function moveNotices(db, planned) {
 }
 
 export function migrateCustomerIdentity(folder, { apply = false, now = Date.now } = {}) {
+  if (hasCompletedMigration(folder)) throw new Error('此目录已切换到工作台 SQLite。请在切换前的旧数据副本上运行客户身份迁移。');
   const at = new Date(now()).toISOString();
   const path = join(folder, chatFile);
   let planned = plan(folder, at);

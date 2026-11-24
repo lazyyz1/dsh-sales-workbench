@@ -456,7 +456,11 @@ export function createChatWorkspace({
         break;
       case 'case-draft':
         if (body.preview === true) return suggestCase(data, body, lead);
-        changeState(current => makeCase(current, body, scope(actor).allowed.find(item => item.id === lead.id) || lead));
+        changeState(current => {
+          const latest = scope(actor).allowed.find(item => item.id === lead.id);
+          if (!latest) throw new WorkspaceError(409, '客户归属已变化，请刷新后重试');
+          makeCase(current, body, latest);
+        });
         break;
       case 'case-publish':
       case 'case-withdraw':

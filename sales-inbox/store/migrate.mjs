@@ -49,9 +49,13 @@ function snapshot(folder, retired = new Map()) {
     const path = retired.get(name) ?? join(folder, name);
     if (!existsSync(path)) return [];
     const bytes = readRegular(path);
-    const value = parseJson(bytes);
-    const rows = entriesFor(name, value);
-    return [{ name, bytes, value, rows, namespace: files[name] }];
+    try {
+      const value = parseJson(bytes);
+      const rows = entriesFor(name, value);
+      return [{ name, bytes, value, rows, namespace: files[name] }];
+    } catch (error) {
+      throw new Error('迁移源格式不正确：' + name + '（' + error.message + '）', { cause: error });
+    }
   });
 }
 
@@ -133,20 +137,23 @@ function writeDurably(file, bytes) {
   } finally { closeSync(fd); }
 }
 
-export function migrateJsonToSqlite(folder, { apply = false, now = Date.now } = {}) {
+export function hasCompletedMigration(folder) {
   const filename = join(folder, databaseName);
-  if (existsSync(filename)) {
-    // An immutable connection avoids creating sidecars for the normal, checkpointed dry run.
-    // A live WAL must be consulted if present.
-    const db = existsSync(filename + '-wal') ? connect(filename, true)
-      : !apply ? new DatabaseSync(new URL('?immutable=1', pathToFileURL(filename)), { readOnly: true })
-        : connect(filename, true);
-    try { if (completed(db)) return { status: 'completed', files: [] }; } finally { db.close(); }
-  }
+  if (!existsSync(filename)) return false;
+  // A checkpointed database can be inspected without creating WAL sidecars.
+  // A live WAL must be consulted if present.
+  const db = existsSync(filename + '-wal') ? connect(filename, true)
+    : new DatabaseSync(new URL('?immutable=1', pathToFileURL(filename)), { readOnly: true });
+  try { return completed(db); } finally { db.close(); }
+}
+
+export function migrateJsonToSqlite(folder, { apply = false, now = Date.now } = {}) {
+  if (hasCompletedMigration(folder)) return { status: 'completed', files: [] };
   const overview = rows => rows.map(({ name, namespace, rows, bytes }) =>
     ({ file: name, namespace, count: rows.length, sha256: sha256(bytes) }));
   if (!apply) return { status: 'dry-run', files: overview(snapshot(folder, recoverJournal(folder, false))) };
 
+  const filename = join(folder, databaseName);
   mkdirSync(folder, { recursive: true });
   const db = connect(filename);
   try {

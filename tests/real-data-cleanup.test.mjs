@@ -207,7 +207,12 @@ test('daily APIs require trusted identity, reject retired views/actions and reta
   const person = { id: 'employee-real', name: '真实销售' };
   let leads = [{ id: 'real-lead', owner: person, name: '真实客户', events: [] }];
   let uploadCount = 0;
-  const daily = createSalesDaily({ loadLeads: () => leads, saveLeads: rows => { leads = rows; }, peopleFor: () => [person],
+  const daily = createSalesDaily({ loadLeads: () => leads, updateLead: (id, update) => {
+      const index = leads.findIndex(lead => lead.id === id);
+      const saved = update(leads[index]);
+      leads[index] = saved;
+      return saved;
+    }, peopleFor: () => [person],
     dailyUpload: { upload: async (employee, date, readReport) => {
       uploadCount++;
       assert.deepEqual(employee, person);
