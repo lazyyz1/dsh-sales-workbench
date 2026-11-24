@@ -53,7 +53,8 @@ export function prepareWeComImport(body, at, existing, RequestError, resolveOwne
 export function applyWeComLifecycle(lead, body, at, RequestError, resolveOwner) {
   const { corpId, externalId, kind, memberId, ownerName, operationId } = body;
   if (!validWeComId(corpId) || !validWeComId(externalId) || !validWeComId(operationId) ||
-      !['removed', 'restored', 'owner-changed', 'matching-clues'].includes(kind) ||
+      !['removed', 'restored', 'owner-changed', 'matching-clues', 'transfer-failed'].includes(kind) ||
+      (kind === 'transfer-failed' && !validWeComId(memberId)) ||
       (kind === 'matching-clues' && (!validWeComId(memberId) || !body.matchingClues)) ||
       (kind === 'owner-changed' && (!validWeComId(memberId) || !validWeComName(ownerName)))) {
     throw new RequestError(400, '企微客户状态变更资料有误。');
@@ -72,6 +73,10 @@ export function applyWeComLifecycle(lead, body, at, RequestError, resolveOwner) 
   const event = { id: operationId, at, actor: '企业微信' };
   const events = lead.events || [];
   if (events.some(row => row.id === operationId)) return lead;
+  if (kind === 'transfer-failed') {
+    return { ...lead, events: [{ ...event, type: 'wecom-transfer-failed',
+      text: '企微客户接替失败', reason: String(body.reason || '').slice(0, 100), memberId }, ...events] };
+  }
   let next;
   if (kind === 'owner-changed') {
     const owner = resolveOwner ? resolveOwner(corpId, memberId, ownerName.trim()) :

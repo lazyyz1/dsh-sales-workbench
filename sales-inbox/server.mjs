@@ -89,6 +89,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     if (access) {
       gateway = createSalesGateway({
         readConfig: core.gatewayConfig, listener: access, allowFeishuCallback: Boolean(options.feishuOAuth),
+        signedCallback: core.signedCallback,
         upstream: access.origin.origin,
         fetchImpl: (url, options) => dispatch(new Request(url, options), true),
         wecomCallbackOrigin: () => {

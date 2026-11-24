@@ -2,7 +2,7 @@ import { connectionStatus, probeWecom } from '../status.mjs';
 import { reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 
-export function createConnectionRoutes({ configView, load, checkFeishu, notices, customerAnalysis,
+export function createConnectionRoutes({ configView, load, checkFeishu, notices, intakeStatus, customerAnalysis,
   collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload,
   fetchImpl, archiveHome, workerHome, workerPort, workerLogStatus }) {
   const routes = [
@@ -17,7 +17,7 @@ export function createConnectionRoutes({ configView, load, checkFeishu, notices,
           connectionStatus({ leads: load(), fetchImpl, archiveHome, workerHome, workerLogStatus }), checkFeishu(),
         ]);
         return reply(200, { ...status, feishu: { ...status.feishu, ...feishu },
-          notifications: notices.status(), analysisCalls: customerAnalysis.status(),
+          notifications: notices.status(), intake: intakeStatus(), analysisCalls: customerAnalysis.status(),
           collectionEmployees: collectionEmployees() });
       } catch (error) {
         return reply(error.status ?? 500, { error: error.message || '读不到连接状态' });

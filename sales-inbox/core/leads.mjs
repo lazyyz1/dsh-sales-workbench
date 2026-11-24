@@ -9,7 +9,8 @@ import { RequestError } from './request-error.mjs';
 
 export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig,
   chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
-  callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, logger = console, now = Date.now, transcriptionAvailable }) {
+  callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake = async () => {}, firstResponse,
+  logger = console, now = Date.now, transcriptionAvailable }) {
   const includeDailyLead = isMasterCustomer;
   const supported = id => isWeComCustomerId(id) || isLocalWeComCustomerId(id);
   const resolveOwner = (corpId, memberId, name) => {
@@ -195,21 +196,63 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       request.headers.get('x-sales-pilot') === createHash('sha256').update('sales-wecom-import:' + secret.trim()).digest('hex');
   }
 
-  async function importWeCom(request, body, at) {
-    if (!wecomWorker(request)) throw new RequestError(403, '请通过本机企微同步器导入');
-    const id = weComCustomerId(body.corpId, body.externalId);
-    return handleWeComLead(id, async () => {
-      let created;
-      const lead = storeLead(storage, id, existing => {
-        created = !existing;
-        return { ...prepareWeComImport(body, at, existing && projectLead(existing), RequestError, resolveOwner), feishuSync: '同步中' };
-      });
-      return { lead: await syncWeComLead(lead), created };
+  const intakeUploads = storage.doc('intake-uploads');
+  async function uploadIntake(id) {
+    const job = intakeUploads.get(id);
+    if (!job || wecomBusy.has(id)) return;
+    await handleWeComLead(id, async () => {
+      try {
+        await customerMaster.upload(id);
+        storage.transaction(() => {
+          updateLead(id, current => ({ ...current, feishuSync: '已同步', feishuStage: current.stage }));
+          intakeUploads.delete(id);
+        });
+      } catch (error) {
+        const attempts = job.attempts + 1;
+        const issue = (error.message || '飞书同步待重试').slice(0, 250);
+        storage.transaction(() => {
+          updateLead(id, current => ({ ...current, feishuSync: issue }));
+          intakeUploads.set(id, { attempts, issue, next: now() + Math.min(3600000, 60000 * 2 ** Math.min(6, attempts - 1)) });
+        });
+      }
     });
   }
 
-  async function changeWeComLifecycle(request, body, at) {
-    if (!wecomWorker(request)) throw new RequestError(403, '请通过本机企微同步器更新客户状态');
+  async function retryIntake(stopped) {
+    const due = intakeUploads.entries().filter(([, job]) => job.next <= now()).slice(0, 4);
+    for (const [id] of due) {
+      if (stopped()) break;
+      await uploadIntake(id);
+    }
+  }
+
+  function intakeStatus() {
+    const pending = intakeUploads.entries();
+    return { pending: pending.length, recent: pending.slice(-20).map(([customerId, job]) => ({ customerId, ...job })) };
+  }
+
+  async function ingestNewCustomer(body, at) {
+    const id = weComCustomerId(body.corpId, body.externalId);
+    const created = storage.transaction(() => {
+      if (storage.getCustomer(id)) return false;
+      const lead = prepareWeComImport(body, at, null, RequestError, resolveOwner);
+      storage.insertCustomer({ ...lead, feishuSync: '同步中' });
+      intakeUploads.set(id, { attempts: 0, issue: '', next: now() });
+      return true;
+    });
+    if (created) {
+      await uploadIntake(id);
+      if (!body.backfill) await onIntake(id);
+    }
+    return { lead: getLead(id), created };
+  }
+
+  async function importWeCom(request, body, at) {
+    if (!wecomWorker(request)) throw new RequestError(403, '请通过本机企微同步器导入');
+    return ingestNewCustomer(body, at);
+  }
+
+  async function applyLifecycle(body, at) {
     const id = weComCustomerId(body.corpId, body.externalId);
     return handleWeComLead(id, async () => {
       let changed;
@@ -222,6 +265,11 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       if (changed && body.kind !== 'matching-clues') localWeCom.queueDossier(id);
       return { lead: getLead(lead.id), changed };
     });
+  }
+
+  async function changeWeComLifecycle(request, body, at) {
+    if (!wecomWorker(request)) throw new RequestError(403, '请通过本机企微同步器更新客户状态');
+    return applyLifecycle(body, at);
   }
 
   function recordFollow(lead, body, at) {
@@ -284,7 +332,8 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
   }];
 
   return { load, getLead, updateLead, peopleFor, projectCustomer, payload, syncWeComLead, withLeadRefresh, transferCustomer,
-    wecomWorker, importWeCom, changeWeComLifecycle, busy: id => refreshingLeadData || (id ? wecomBusy.has(id) : wecomBusy.size > 0),
+    wecomWorker, importWeCom, changeWeComLifecycle, ingestNewCustomer, applyLifecycle, retryIntake, intakeStatus,
+    busy: id => refreshingLeadData || (id ? wecomBusy.has(id) : wecomBusy.size > 0),
     routes };
 }
 

@@ -1,0 +1,137 @@
+import assert from 'node:assert/strict';
+import { createCipheriv, createHash } from 'node:crypto';
+import { mkdtempSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
+import { workbenchFor } from '../sales-inbox/store/index.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+
+const corpId = 'wwFixture';
+const secret = 'fixture-secret-for-wecom';
+const callback = { enabled: true, token: 'fixture', encodingAESKey: Buffer.alloc(32, 42).toString('base64').slice(0, -1) };
+const cutoff = Date.parse('2026-11-24T10:00:00+08:00');
+const stamp = Math.floor(cutoff / 1000);
+const name = '客户样本';
+const externalId = 'contact';
+const leadId = weComCustomerId(corpId, externalId);
+
+function event(type, timestamp, memberId = 'earliest') {
+  const directory = ['create_user', 'update_user', 'delete_user'].includes(type);
+  const xml = '<xml><ToUserName>' + corpId + '</ToUserName><CreateTime>' + timestamp +
+    '</CreateTime><Event>' + (directory ? 'change_contact' : 'change_external_contact') + '</Event><ChangeType>' + type +
+    '</ChangeType><UserID>' + memberId + '</UserID>' + (directory ? '<Name>新姓名</Name>' :
+      '<ExternalUserID>contact</ExternalUserID><FailReason>customer_refused</FailReason>') + '</xml>';
+  const key = Buffer.from(callback.encodingAESKey + '=', 'base64');
+  const length = Buffer.alloc(4);
+  length.writeUInt32BE(Buffer.byteLength(xml));
+  const plain = Buffer.concat([Buffer.alloc(16), length, Buffer.from(xml + corpId)]);
+  const pad = 32 - plain.length % 32;
+  const cipher = createCipheriv('aes-256-cbc', key, key.subarray(0, 16)).setAutoPadding(false);
+  const value = Buffer.concat([cipher.update(Buffer.concat([plain, Buffer.alloc(pad, pad)])), cipher.final()]).toString('base64');
+  const nonce = 'test';
+  const signature = createHash('sha1').update([callback.token, String(timestamp), nonce, value].sort().join('')).digest('hex');
+  return new Request('https://gateway.example/sales/callback/wecom?' +
+    new URLSearchParams({ timestamp, nonce, msg_signature: signature }), {
+    method: 'POST', body: '<xml><Encrypt>' + value + '</Encrypt></xml>',
+  });
+}
+
+test('callback and worker converge on one customer and immediately try the master row, with durable retry', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'r2-intake-'));
+  t.after(() => import('node:fs/promises').then(fs => fs.rm(folder, { recursive: true, force: true })));
+  writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ corpId, secret, callGapMs: 0, intake: { callback } }));
+  const timers = new Map();
+  let now = cutoff;
+  const clock = { now: () => now, setInterval: (task, interval) => (timers.set(interval, task), interval),
+    clearInterval: interval => timers.delete(interval) };
+  const env = { DSH_SALES_FEISHU_APP_ID: 'cli_fixture', DSH_SALES_FEISHU_APP_SECRET: 'fixture',
+    DSH_SALES_FEISHU_BASE_TOKEN: 'base', DSH_SALES_FEISHU_MASTER_TABLE: 'master' };
+  let followers = [{ userid: 'other', createtime: stamp + 1 }, { userid: 'earliest', createtime: stamp }];
+  let remark = '原备注';
+  let writes = 0;
+  let fail = true;
+  let row;
+  let compete;
+  const fields = ['客户 ID', '客户称呼', '负责人', '当前进度', '最新跟进情况', '最新客户画像',
+    '正式评级', '评级建议', '下一步', '计划日期', '最后同步时间'];
+  const fakeFetch = async (url, init) => {
+    const { hostname, pathname } = new URL(url);
+    if (hostname === 'qyapi.weixin.qq.com') {
+      if (pathname.endsWith('/gettoken')) return Response.json({ errcode: 0, access_token: 'wecom-test' });
+      if (pathname.endsWith('/user/get')) return Response.json({ errcode: 0, name: '跟进员工' });
+      assert.ok(pathname.endsWith('/externalcontact/get'));
+      return Response.json({ errcode: 0, external_contact: { external_userid: externalId, name },
+        follow_user: followers.map(item => ({ ...item, remark })) });
+    }
+    assert.equal(hostname, 'open.feishu.cn');
+    if (pathname.endsWith('/tenant_access_token/internal')) return Response.json({ code: 0, tenant_access_token: 'feishu-test', expire: 7200 });
+    if (pathname.endsWith('/fields')) return Response.json({ code: 0, data: { has_more: false,
+      items: fields.map((field_name, index) => ({ field_name, field_id: 'fld' + index, type: index >= 9 ? 5 : 1 })) } });
+    if (pathname.endsWith('/records/search')) return Response.json({ code: 0, data: { has_more: false, items: row ? [row] : [] } });
+    assert.ok(pathname.endsWith('/records'));
+    writes++;
+    if (compete) await compete();
+    if (fail) throw Object.assign(new Error('fixture unavailable'), { code: 'ECONNREFUSED' });
+    row = { record_id: 'recIntake', fields: JSON.parse(init.body).fields };
+    return Response.json({ code: 0, data: { record: row } });
+  };
+  const core = createWorkbenchCore({ dataDir: folder, clock, fetch: fakeFetch,
+    config: { env, workerHome: folder, archiveHome: folder, syncDaemon: false, prepareHost: false } });
+  core.start();
+  t.after(() => core.stop());
+  const storage = workbenchFor(folder);
+  const route = core.signedCallback('/sales/callback/wecom');
+  const send = async (type, member) => assert.equal((await route.fetch(event(type, Math.floor(now / 1000), member))).status, 200);
+  async function run() {
+    timers.get(5000)();
+    for (let i = 0; core.health().scheduler.inFlight && i < 100; i++) await new Promise(resolve => setImmediate(resolve));
+    assert.equal(core.health().scheduler.inFlight, 0);
+  }
+  compete = async () => {
+    const body = { action: 'wecom-import', corpId, externalId, name, memberId: 'earliest', ownerName: '跟进员工',
+      enteredAt: new Date(cutoff).toISOString() };
+    const signed = createHash('sha256').update('sales-wecom-import:' + secret).digest('hex');
+    const result = await core.routes.get('/sales/api/lead')(new Request('http://worker.example/sales/api/lead', {
+      method: 'POST', headers: { 'content-type': 'application/json', 'x-sales-pilot': signed }, body: JSON.stringify(body),
+    }));
+    assert.equal(result.status, 200);
+    assert.equal((await result.json()).created, false);
+  };
+  await send('add_external_contact', 'other');
+  await send('add_external_contact', 'other');
+  await run();
+  assert.equal(writes, 1);
+  assert.equal(storage.listCustomers().length, 1);
+  assert.equal(storage.getCustomer(leadId).body.wecom.memberId, 'earliest');
+  assert.equal(storage.read(db => db.prepare('SELECT status FROM people').get()).status, 'pending-login');
+  assert.equal(storage.doc('intake-uploads').get(leadId).attempts, 1);
+  assert.equal(storage.doc('wecom-callback-events').entries().length, 1);
+  fail = false;
+  compete = undefined;
+  now += 60000;
+  await run();
+  assert.equal(writes, 2);
+  assert.equal(row.fields['客户 ID'], leadId);
+  assert.equal(storage.doc('intake-uploads').entries().length, 0);
+
+  remark = '修改后';
+  await send('edit_external_contact');
+  await run();
+  assert.equal(storage.getCustomer(leadId).body.wecom.remark, remark);
+  await send('transfer_fail', 'other');
+  await run();
+  assert.equal(storage.getCustomer(leadId).body.events[0].type, 'wecom-transfer-failed');
+  followers = followers.slice(0, 1);
+  await send('del_follow_user');
+  await run();
+  assert.equal(storage.getCustomer(leadId).body.wecom.memberId, 'other');
+  followers = [];
+  await send('del_external_contact', 'other');
+  await run();
+  assert.equal(storage.getCustomer(leadId).body.wecom.removed, true);
+  for (const type of ['create_user', 'update_user', 'delete_user']) await send(type, 'directory-user');
+  await run();
+  assert.equal(storage.read(db => db.prepare("SELECT count(*) count FROM people_events WHERE type = 'wecom-directory'").get()).count, 3);
+});

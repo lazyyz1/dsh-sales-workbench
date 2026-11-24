@@ -63,7 +63,7 @@ export function createWeComCallback({ readConfig, enqueue, now = Date.now }) {
     const contact = xml.Event === 'change_external_contact' && contactChanges.has(xml.ChangeType);
     const member = xml.Event === 'change_contact' && memberChanges.has(xml.ChangeType);
     if (contact || member) {
-      const externalId = xml.ExternalUserID;
+      const externalId = contact ? xml.ExternalUserID : undefined;
       const memberId = xml.UserID;
       const occurred = Number(xml.CreateTime);
       if (!validWeComId(memberId) || (contact && !validWeComId(externalId)) ||

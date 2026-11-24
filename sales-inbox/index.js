@@ -79,7 +79,7 @@ export function apply(ctx) {
   if (access) ctx.effect(() => {
     let listener;
     try {
-      listener = createSalesGateway({ readConfig: core.gatewayConfig, listener: access,
+      listener = createSalesGateway({ readConfig: core.gatewayConfig, listener: access, signedCallback: core.signedCallback,
         wecomCallbackOrigin: () => {
           const callback = core.wecomLoginConfig().redirectUrl;
           return callback ? new URL(callback).origin : null;

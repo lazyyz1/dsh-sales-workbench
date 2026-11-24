@@ -122,11 +122,11 @@ test('standalone health reports each subsystem, tracks all timers and releases t
     const state = await response.json();
     assert.deepEqual(state, {
       storage: { status: 'ready' },
-      scheduler: { running: true, timers: ['notifications', 'daily-upload', 'customer-analysis', 'wecom-sync'], inFlight: 0 },
+      scheduler: { running: true, timers: ['notifications', 'intake', 'daily-upload', 'customer-analysis', 'wecom-sync'], inFlight: 0 },
       wecomSync: { status: 'unconfigured' }, feishu: { mode: 'app', login: 'unconfigured' }, model: { configured: true },
     });
     assert.doesNotMatch(JSON.stringify(state), /fixture-model-key|fixture-secret/);
-    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [15000, 60000, 10000, 15000]);
+    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [15000, 5000, 60000, 10000, 15000]);
     for (const timer of clock.timers.values()) timer.task();
     await service.stop();
     await service.stop();

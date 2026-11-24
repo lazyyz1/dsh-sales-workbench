@@ -197,7 +197,7 @@ test('--import-existing --dry-run prints earliest owner distribution without any
   assert.deepEqual(result.owners.map(row => [row.memberId, row.count]), [['b', 1], ['a', 1]]);
   assert.ok(env.logs.some(line => line.includes('存量客户结果')));
   assert.ok(env.sleeps.includes(3));
-  assert.ok(env.sleeps.includes(120000));
+  assert.ok(env.sleeps.includes(60000));
   assert.equal(env.calls.filter(([path]) => path === '/sales/api/lead').length, 0);
   assert.deepEqual(readdirSync(env.folder), names);
   assert.deepEqual(names.map(name => readFileSync(join(env.folder, name))), bytes);
@@ -238,13 +238,13 @@ test('imports matching clues and enriches old single-owner customers inside the 
   env.records.set('old-two', legacy('old-two'));
   env.lists.set('a', ['old-one', 'old-two', 'new']);
   await env.create().tick();
-  assert.deepEqual(env.posts.map(row => row.kind), ['matching-clues']);
-  assert.equal(env.records.get('old-one').wecom.remark, fields.remark);
+  assert.deepEqual(env.posts.map(row => row.kind), [undefined]);
+  assert.equal(env.records.get('new').wecom.remark, fields.remark);
   assert.equal(env.records.get('old-two').wecom.remark, undefined);
   await env.create().tick();
   await env.create().tick();
   await env.create().tick();
-  assert.deepEqual(env.posts.map(row => row.kind), ['matching-clues', 'matching-clues', undefined]);
+  assert.deepEqual(env.posts.map(row => row.kind), [undefined, 'matching-clues', 'matching-clues']);
   for (const [id, record] of env.records) {
     for (const [key, value] of Object.entries(fields)) assert.deepEqual(record.wecom[key], value);
     assert.equal(record.wecom.name, id);
@@ -252,4 +252,5 @@ test('imports matching clues and enriches old single-owner customers inside the 
     assert.deepEqual(record.events.map(row => row.type), ['import']);
   }
   assert.ok(env.sleeps.includes(3));
+  assert.equal(env.calls.filter(([path]) => path.endsWith('/externalcontact/get')).length, 3);
 });

@@ -165,7 +165,7 @@ export function createWeComEnvironment({ home: HERE, archiveHome = join(HERE, 'a
       corpId: config.corpId || '',
       secretMasked: maskSecret(config.secret),
       hasSecret: Boolean(config.secret),
-      intervalSec: config.intervalSec ?? 120,
+      intervalSec: config.intervalSec ?? 60,
       workbenchPort: port?.() || config.workbenchPort || 3083,
       egressIp: config.egressIp || '',
       path: SYNC_CONFIG,

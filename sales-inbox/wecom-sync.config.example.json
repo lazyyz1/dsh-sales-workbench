@@ -2,9 +2,12 @@
   "corpId": "",
   "secret": "",
   "workbenchPort": 3083,
-  "intervalSec": 120,
+  "intervalSec": 60,
   "callGapMs": 120,
   "maxPerTick": 40,
+  "intake": {
+    "callback": { "enabled": false, "token": "", "encodingAESKey": "" }
+  },
   "notify": {
     "enabled": false,
     "agentId": "",

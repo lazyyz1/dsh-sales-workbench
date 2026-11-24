@@ -4,23 +4,13 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createHash, randomUUID } from 'node:crypto';
 import { businessDate } from './sales-daily.mjs';
+import { contactImport, createWeComContactApi, matchingClues } from './wecom-contact-api.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const API = 'https://qyapi.weixin.qq.com/cgi-bin';
-const tokenErrors = new Set([42001, 40014]);
-const hints = {
-  40013: 'CorpID 无效', 40001: 'Secret 无效（或已被重置）',
-  60020: '本机出口 IP 未加入该自建应用的「可信 IP」白名单',
-  48002: '应用没有「客户联系」权限，需主管理员在客户与上下游里授权', 301002: '没有该接口权限',
-};
 const readJson = file => JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-const emptyState = () => ({ baselineDone: false, seen: {}, pending: {}, missing: {}, members: [], memberWarnings: {} });
+const emptyState = () => ({ baselineDone: false, memberContacts: {}, seen: {}, pending: {}, missing: {}, members: [], memberWarnings: {} });
 const wait = ms => new Promise(done => setTimeout(done, ms));
 const stamp = () => new Date().toISOString().replace('T', ' ').slice(0, 19);
-const matchingClues = (contact, follow) => ({
-  name: contact.name, corpName: contact.corpName, remark: follow.remark, description: follow.description,
-  remark_corp_name: follow.remark_corp_name, remark_mobiles: follow.remark_mobiles, createtime: Number(follow.createtime) || null,
-});
 const clueVersion = clues => createHash('sha256').update(JSON.stringify(clues)).digest('hex');
 
 function stateLock(path) {
@@ -53,11 +43,9 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
   log = (...parts) => console.log(stamp(), ...parts), warn = (...parts) => console.warn(stamp(), 'WARN', ...parts) }) {
   const { corpId, secret } = config;
   const maxPerTick = Math.max(1, Math.floor(Number(config.maxPerTick) || 40));
-  const gap = Math.max(0, Number(config.callGapMs ?? 120));
+  const { get, detail, memberName: lookupName } = createWeComContactApi(config, { fetchImpl, now, sleep });
   const workbench = 'http://127.0.0.1:' + (config.workbenchPort || 3083);
   const worker = { 'x-sales-pilot': createHash('sha256').update('sales-wecom-import:' + secret).digest('hex') };
-  let token;
-  let called = false;
   const names = new Map();
 
   function load() {
@@ -72,40 +60,6 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
     const temp = statePath + '.tmp';
     writeFileSync(temp, JSON.stringify(state, null, 2) + '\n', 'utf8');
     renameSync(temp, statePath);
-  }
-
-  async function api(path, query) {
-    if (called && gap) await sleep(gap);
-    called = true;
-    const url = new URL(API + path);
-    url.search = new URLSearchParams(query);
-    const response = await fetchImpl(url, { signal: AbortSignal.timeout(15000), redirect: 'error' });
-    if (!response.ok) throw new Error(`企微 HTTP ${response.status}（${path}）`);
-    const data = await response.json();
-    if (data.errcode !== 0) {
-      const hint = hints[data.errcode];
-      const detail = `企微接口失败（${path}）：errcode=${data.errcode} ${data.errmsg || ''}`;
-      throw Object.assign(new Error(hint ? `${detail} → ${hint}` : detail), { code: data.errcode });
-    }
-    return data;
-  }
-
-  async function accessToken() {
-    if (!token || token.until <= now()) {
-      const body = await api('/gettoken', { corpid: corpId, corpsecret: secret });
-      if (!body.access_token) throw new Error('企微未返回 access_token');
-      token = { value: body.access_token, until: now() + Math.max(0, (Number(body.expires_in || 7200) - 300) * 1000) };
-    }
-    return token.value;
-  }
-
-  async function get(path, query = {}) {
-    try { return await api(path, { ...query, access_token: await accessToken() }); }
-    catch (error) {
-      if (!tokenErrors.has(error.code)) throw error;
-      token = undefined;
-      return api(path, { ...query, access_token: await accessToken() });
-    }
   }
 
   async function workbenchCall(body) {
@@ -150,6 +104,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
     const members = [...new Set(follow.follow_user.filter(value => typeof value === 'string' && value))];
     state.members = members;
     const present = new Map();
+    const additions = new Set();
     let complete = true;
     let readable = 0;
     for (const member of members) {
@@ -159,8 +114,12 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
         // WeCom omits an empty repeated field in some responses.
         if (result.external_userid != null && !Array.isArray(result.external_userid)) throw new Error('客户列表格式有误');
         readable++;
-        for (const id of result.external_userid || []) {
-          if (typeof id !== 'string' || !id) continue;
+        const previous = new Set(Object.hasOwn(state.memberContacts, member) ? state.memberContacts[member] : []);
+        const current = [...new Set((result.external_userid || []).filter(id => typeof id === 'string' && id))];
+        const compared = Object.hasOwn(state.memberContacts, member);
+        state.memberContacts[member] = current;
+        for (const id of current) {
+          if (compared && !previous.has(id)) additions.add(id);
           if (!present.has(id)) present.set(id, new Set());
           present.get(id).add(member);
         }
@@ -170,33 +129,13 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
       }
     }
     log(`扫描完成：${members.length} 名成员，${present.size} 位外部联系人。`);
-    return { present, complete: complete && (readable > 0 || members.length === 0) };
-  }
-
-  async function detail(id) {
-    const follows = [];
-    const cursors = new Set();
-    let cursor;
-    let contact;
-    do {
-      const data = await get('/externalcontact/get', { external_userid: id, ...(cursor ? { cursor } : {}) });
-      contact ||= data.external_contact;
-      follows.push(...(data.follow_user ?? []));
-      cursor = data.next_cursor;
-      if (cursor && cursors.has(cursor)) throw new Error('企微客户详情分页游标重复');
-      cursors.add(cursor);
-    } while (cursor);
-    if (!contact || contact.external_userid !== id) throw new Error('企微未返回客户详情');
-    return { name: String(contact.name || '').trim() || '企微客户 ' + id.slice(-6), corpName: contact.corp_name || contact.corp_full_name,
-      follows: follows.filter(item => typeof item?.userid === 'string' && item.userid)
-        .sort((a, b) => (Number(a.createtime) || Infinity) - (Number(b.createtime) || Infinity)) };
+    return { present, additions, complete: complete && (readable > 0 || members.length === 0) };
   }
 
   async function memberName(state, member, dryRun) {
     if (names.has(member)) return names.get(member);
     try {
-      const data = await get('/user/get', { userid: member });
-      const name = String(data.name || '').trim() || member;
+      const name = await lookupName(member);
       names.set(member, name);
       return name;
     } catch (error) {
@@ -218,9 +157,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
     if (!first) throw new Error('follow_user 缺少有效的 userid / createtime');
     const ownerName = await memberName(state, first.userid, dryRun);
     if (!dryRun) {
-      const result = await workbenchCall({ action: 'wecom-import', corpId, externalId: id, name: contact.name,
-        memberId: first.userid, ownerName, enteredAt: new Date(Number(first.createtime) * 1000).toISOString(),
-        addWay: Number(first.add_way) || 0, backfill, matchingClues: matchingClues(contact, first) });
+      const result = await workbenchCall(contactImport(corpId, id, contact, first, ownerName, backfill));
       log(`已导入 ${contact.name} → ${ownerName}（${result.created ? '新建' : '更新'}）`);
     }
     return { at: new Date(now()).toISOString(), owner: first.userid, name: contact.name, ownerName,
@@ -260,7 +197,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
       const state = load();
       const { leads } = await workbenchCall();
       if (!Array.isArray(leads)) throw new Error('工作台没有返回客资列表');
-      const { present, complete } = await scan(state, false);
+      const { present, additions, complete } = await scan(state, false);
       if (rebuild) {
         for (const id of Object.keys(state.seen)) if (state.seen[id].baseline) delete state.seen[id];
         state.baselineDone = false;
@@ -277,7 +214,9 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
       let processed = 0;
       const observed = [...present];
       const first = (observed.findIndex(([id]) => id === state.scanCursor) + 1) % (observed.length || 1);
-      for (const [id, owners] of [...observed.slice(first), ...observed.slice(0, first)]) {
+      const rotated = [...observed.slice(first), ...observed.slice(0, first)];
+      const fresh = ([id]) => !Object.hasOwn(state.seen, id);
+      for (const [id, owners] of [...rotated.filter(fresh), ...rotated.filter(row => !fresh(row))]) {
         if (processed >= maxPerTick) break;
         state.scanCursor = id;
         const seen = Object.hasOwn(state.seen, id) && state.seen[id];
@@ -299,7 +238,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
             continue;
           }
           delete state.missing[id];
-          if (!seen.owner || (seen.matchingClues && owners.size === 1 && owners.has(seen.owner)) || processed >= maxPerTick) continue;
+          if (!seen.owner || (seen.matchingClues && owners.has(seen.owner) && !additions.has(id)) || processed >= maxPerTick) continue;
           processed++;
           const contact = await detail(id);
           const current = contact.follows.find(item => item.userid === seen.owner);
@@ -390,7 +329,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, now = Da
             warn(`存量客户 ${id} 未能${dryRun ? '核对' : '导入'}：${error.message}`);
           }
         }
-        if (offset + maxPerTick < ids.length && !stopped()) await sleep(Math.max(30, Number(config.intervalSec) || 120) * 1000);
+        if (offset + maxPerTick < ids.length && !stopped()) await sleep(Math.max(30, Number(config.intervalSec) || 60) * 1000);
       }
       const report = { mode: dryRun ? 'dry-run' : 'import-existing', candidates: ids.length,
         ready: [...distribution.values()].reduce((sum, row) => sum + row.count, 0), imported, failed,
@@ -443,7 +382,7 @@ export async function runWeComSync(argv = process.argv.slice(2), overrides = {})
       try { await sync.tick({ rebuild, stopped: () => stopping }); rebuild = false; }
       catch (error) { console.warn(stamp(), 'WARN 本轮同步失败：' + error.message); }
       if (!stopping) await new Promise(done => {
-        const timer = setTimeout(done, Math.max(30, Number(config.intervalSec) || 120) * 1000);
+        const timer = setTimeout(done, Math.max(30, Number(config.intervalSec) || 60) * 1000);
         wake = () => { clearTimeout(timer); done(); };
       });
     }

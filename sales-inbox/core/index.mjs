@@ -23,6 +23,7 @@ import { createReportServices, createDailyService } from './reports.mjs';
 import { createNotificationServices } from './notifications.mjs';
 import { createArchiveServices } from './archive.mjs';
 import { createConnectionRoutes } from './connections.mjs';
+import { createIntake } from './intake.mjs';
 
 import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
 import { createTeamRoutes } from './team.mjs';
@@ -122,17 +123,30 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     readOnlyResponse, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
     leadsFor: id => ownedLeadsFor(id).map(lead => projectCustomer(lead, id)), ownedLeadsFor,
     masterConfigured, collectionStatus, transcriptionAvailable: config.harnessEntry === false ? false : undefined,
-    notificationStatus: async () => ({ notifications: notices.status(), analysisCalls: customerAnalysis.status(),
+    notificationStatus: async () => ({ notifications: notices.status(), intake: intakeStatus(), analysisCalls: customerAnalysis.status(),
       noContactPermission: noContactPermission(readWeComSyncState(), now()),
       collectionEmployees: collectionEmployees(), feishu: await checkFeishu() }),
   });
   const leadServices = createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig,
     chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
-    callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, logger, now, transcriptionAvailable: config.harnessEntry === true });
+    callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake: () => notices.tick(),
+    logger, now, transcriptionAvailable: config.harnessEntry === true });
   const { payload, syncWeComLead, withLeadRefresh, wecomWorker, importWeCom, changeWeComLifecycle } = leadServices;
+  const intake = createIntake({ storage, readSyncConfig, leads: leadServices, directory: accounts.directory, fetchImpl, now });
+  const intakeStatus = () => ({ uploads: leadServices.intakeStatus(), callbacks: intake.status() });
+  function signedCallback(path) {
+    const route = intake.route(path);
+    if (route) return { ...route, async fetch(request) {
+      try { return await route.fetch(request); }
+      catch (error) {
+        if (!error.status) logger.error('[sales-inbox] 回调处理失败', error.code || error.name);
+        return reply(error.status ?? 500, { error: error.status ? error.message : '回调暂时无法处理' });
+      }
+    } };
+  }
 
   const archive = createArchiveServices({ storage, localChatSources, localWeCom, archiveHome, fetchImpl });
-  const connections = createConnectionRoutes({ configView, load, checkFeishu, notices, customerAnalysis,
+  const connections = createConnectionRoutes({ configView, load, checkFeishu, notices, intakeStatus, customerAnalysis,
     collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload, fetchImpl, archiveHome, workerHome,
     workerPort: config.workerPort, workerLogStatus: config.harnessEntry === false ? daemon.logStatus : undefined });
   const teamRoutes = createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, harnessEntry: config.harnessEntry });
@@ -193,6 +207,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }]));
   const scheduler = createScheduler([
     ['notifications', 15000, notices.tick, '企微通知任务失败'],
+    ['intake', 5000, async stopped => {
+      await leadServices.retryIntake(stopped);
+      await intake.tick(stopped);
+    }, '企微进线任务失败'],
     ['daily-upload', 60000, daily.tick, '日报自动上传任务失败'],
     ['customer-analysis', 10000, analysisTick, '客户档案任务暂时无法处理'],
     ...(config.syncDaemon === false ? [] : [['wecom-sync', 15000, daemon.ensure, '企微同步器启动失败']]),
@@ -221,5 +239,5 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       model: { configured: hasModel() },
     };
   }
-  return { routes, start, stop, health, isWorker: wecomWorker, gatewayConfig, wecomLoginConfig };
+  return { routes, start, stop, health, isWorker: wecomWorker, gatewayConfig, wecomLoginConfig, signedCallback };
 }
