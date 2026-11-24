@@ -96,3 +96,33 @@ Harness 侧新增 `GET /api/sales/session-info` 返回同样三个字段。
   { "id": "ready",     "status": "done|todo" } ] }
 ```
 `collector` 的状态来自 R3 的设备与采集状态（有已配对且最近 10 分钟成功上报的设备即为 done）。
+
+## F1 补充
+
+以下字段用于 F2 更新人员、设置向导和员工引导。登录、企微选择和「确认这台电脑」由团队入口页面处理。
+
+| 接口 | F1 字段与行为 |
+| --- | --- |
+| `GET /sales/team-api/wecom-status` | `enabled` 表示可扫码。`selectionEnabled` 表示已配置企微客户联系凭据。`bindingStatus` 为 `todo`、`pending-verify`、`verified` 或 `mismatch`，附 `message`。`linked` 在已选择、待核验或核验不一致时也为 true。`wecomName` 是绑定的企微成员名称。配置扫码时优先显示扫码，同时允许选择。 |
+| `GET /sales/team-api/wecom-members` | `{ members: [{ userId, name, selectable }] }`。需要本公司飞书会话，限未绑定或核验不一致时读取。企微成员清单和姓名缓存 10 分钟，每次读取实时计算占用状态。未登录占位人员对应的成员可选。 |
+| `POST /sales/team-api/wecom-select` | `{ userId }` → `{ ok: true, bindingStatus: 'pending-verify' }`。账号已被他人绑定返回 409。错选后可选同一成员重新核验，或选择其他成员。改选时旧成员的客户仍归旧人员记录，设备恢复到待核验。 |
+| `GET /sales/team-api/customers` | 增加 `wecomBindingStatus` 和可选的 `wecomMessage`。未绑定返回 409。已选、待核验及核验不一致的员工可打开工作台，客户数据与业务写入在核验通过后开放，受限接口返回 403 `WECOM_VERIFICATION_REQUIRED`。 |
+| `GET /sales/team-api/people` | 每个人员增加 `wecomUserId`（字符串或 null）、可选 `wecomName`、`wecomBindingStatus`、可选 `wecomMessage`。 |
+| `POST /sales/team-api/people` | 管理员可提交 `{ action: 'confirm-wecom', id }`，人工核验直接标记为 `verified` 并记审计。沿用 `{ action: 'rebind', id, userId }` 和 `{ action: 'unbind', id }`。改绑为 `verified`，解绑为 `todo`。 |
+| `GET /sales/team-api/customers`、`GET /api/sales/session-info` | `setupComplete` 仅在公司飞书、企业微信、飞书表格的对应检测都为 `ok`，且安装引导正在监听、安装和证书包可用时为 true。通知和模型是选做项。必做项配置变化或同步器报告可信 IP 拒绝时重新判定。 |
+| `GET setup`、`POST setup` | `staff.copy` 提供「员工安装链接」「办公室根证书指纹」「安装文件 SHA-256」。`staff.qr` 对应 HTTP 安装链接。`staff.checks` 含 `installer`、`package`。`wecom.checks` 的 `ip` 会实时显示同步器的 60020 拒绝状态与后台路径，`wecom.copy` 的「当前出口 IP」可复制识别到的地址。 |
+| `GET /sales/team-api/notification-status` | 既有通知台账增加 `type: 'trusted-ip-changed'`，对应管理员飞书通知，`lead` 为 IP，`batch` 为变化事件 ID。`channel` 为 `feishu`，通知关闭时为 `dry-run`。 |
+
+`GET onboarding` 仍返回 `{ steps }`，每步都有 `id`、`status`、`message` 和 `action`。完成或等待自动核验时 `action` 可为 null。动作带 `url` 时可直接跳转。员工身份使用团队接口。Harness 同名管理接口取本公司管理员的状态。
+
+| 步骤 | 状态 | 可能的 `action.type` |
+| --- | --- | --- |
+| `feishu` | `done / todo` | `login` |
+| `wecom` | `todo / pending-verify / verified / mismatch` | `choose-wecom`，跳转后按配置显示扫码或选择 |
+| `installer` | `done / todo` | `download` |
+| `collector` | `done / todo / error` | `download`、`pair`、`collector` 或 `choose-wecom`。保留 `download` 字符串 |
+| `ready` | `done / todo` | null |
+
+带 `?collectorPair=<id>` 可检测当前浏览器持有的设备配对请求并给出 `pair` 动作。没有配对参数时，安装状态来自该账号的有效已配对设备。采集就绪需要绑定为 `verified`，且有效设备最近 10 分钟内成功采集。
+
+安装页为同网段独立 HTTP 入口，仅接受 `GET/HEAD /install` 和 `GET/HEAD /install/download`，响应无 Cookie。新安装包使用 `collector-device` 的 `begin`，体为 `{ action: 'begin', nonce, name }`。返回一次配对 ID。浏览器登录、绑定企微后沿用 `GET collector?pair=<id>` 与 `POST collector { action: 'pair', id }` 确认。助手凭本地保存的 nonce 调用 `claim` 取得既有格式的设备令牌，配对请求有效期 15 分钟。旧包带配对码的调用方式继续有效。
