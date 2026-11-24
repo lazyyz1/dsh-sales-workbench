@@ -4,6 +4,7 @@ import { validCollectionHours } from '../setup/employee-harness/collection-hours
 import { createFeishuNotify, noticeLink, validChatId } from '../feishu-notify.mjs';
 import { firstResponseTiming } from '../first-response.mjs';
 import { RequestError } from './request-error.mjs';
+import { wecomBindingStatus } from '../people.mjs';
 
 export function updateNotificationSettings(config, body, at) {
   const old = config.notify ?? {};
@@ -38,11 +39,13 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
   const notices = createNotifications({
     folder, fetchImpl, now, readConfig: readSyncConfig, loadLeads: load, firstResponse, feishu, gatewayOrigin, sandbox,
     peopleFor, includeDailyLead, collectionEmployees,
+    trustedIpChanges: () => readWeComSyncState().trustedIpChanges || [],
     dailyReviewRows: daily.reviewRows, overdueDailyRows: daily.overdueRows,
     recipients: {
       admins() {
         return accounts.members().filter(person => person.role === 'admin' && person.status === 'active' &&
-          person.feishu_tenant === companyIdentity()?.tenantKey).map(person => person.id);
+          person.feishu_tenant === companyIdentity()?.tenantKey &&
+          !['pending-verify', 'mismatch'].includes(wecomBindingStatus(person))).map(person => person.id);
       },
       byWeCom(corpId, userId) {
         return accounts.directory?.resolvePerson({ wecomCorpId: corpId, wecomUserId: userId })?.id ?? '';

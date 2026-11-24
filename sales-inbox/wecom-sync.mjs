@@ -47,7 +47,20 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
   log = (...parts) => console.log(stamp(), ...parts), warn = (...parts) => console.warn(stamp(), 'WARN', ...parts) }) {
   const { corpId, secret } = config;
   const maxPerTick = Math.max(1, Math.floor(Number(config.maxPerTick) || 40));
-  const { get, detail, memberName: lookupName } = createWeComContactApi(config, { fetchImpl, now, sleep });
+  let activeState;
+  const { get, detail, memberName: lookupName } = createWeComContactApi(config, { fetchImpl, now, sleep,
+    onTrustedIpError(ip) {
+      if (!activeState) return;
+      const previous = activeState.trustedIp;
+      if (previous?.status === 'blocked' && previous.ip === (ip || '') && previous.corpId === corpId) return;
+      const at = now();
+      activeState.trustedIp = { status: 'blocked', ip: ip || '', corpId, at };
+      const changes = activeState.trustedIpChanges ??= [];
+      if (ip && (changes.at(-1)?.ip !== ip || changes.at(-1)?.corpId !== corpId)) {
+        changes.push({ id: randomUUID(), ip, corpId, at });
+      }
+      save(activeState);
+    } });
   const workbench = workbenchOrigin || 'http://127.0.0.1:' + (config.workbenchPort || 3083);
   const worker = { 'x-sales-pilot': createHash('sha256').update('sales-wecom-import:' + secret).digest('hex') };
   const names = new Map();
@@ -132,6 +145,10 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
       }
     }
     log(`扫描完成：${members.length} 名成员，${present.size} 位外部联系人。`);
+    if (!dryRun && complete && state.trustedIp?.status === 'blocked') {
+      state.trustedIp = { status: 'ok', ip: '', corpId, at: now() };
+      save(state);
+    }
     return { present, additions, complete: complete && (readable > 0 || members.length === 0) };
   }
 
@@ -199,6 +216,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
     const unlock = stateLock(statePath);
     try {
       const state = load();
+      activeState = state;
       const { leads } = await workbenchCall();
       if (!Array.isArray(leads)) throw new Error('工作台没有返回客资列表');
       const { present, additions, complete } = await scan(state, false);
@@ -300,13 +318,14 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
       for (const id of present.keys()) if (!state.missing[id]?.removed && !state.seen[id]?.operation) delete state.missing[id];
       save(state);
       return { scanned: present.size, added };
-    } finally { unlock(); }
+    } finally { activeState = undefined; unlock(); }
   }
 
   async function importExisting({ dryRun = false, stopped = () => false } = {}) {
     const unlock = dryRun ? null : stateLock(statePath);
     try {
       const state = load();
+      if (!dryRun) activeState = state;
       if (!dryRun) {
         const { leads } = await workbenchCall();
         if (!Array.isArray(leads)) throw new Error('工作台没有返回客资列表');
@@ -353,7 +372,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
         owners: [...distribution.values()] };
       log('存量客户结果', JSON.stringify(report));
       return report;
-    } finally { unlock?.(); }
+    } finally { if (!dryRun) activeState = undefined; unlock?.(); }
   }
 
   return { tick, importExisting };

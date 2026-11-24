@@ -6,6 +6,8 @@ import { customerLifecycle } from './customer-lifecycle.mjs';
 import { weComOwnerId } from './sales-wecom-login.mjs';
 import { firstResponseTiming, trackedLead, workingResponseClock } from './first-response.mjs';
 import { buildFeishuNoticeCard, firstResponseCardRevision, validChatId } from './feishu-notify.mjs';
+import { isIP } from 'node:net';
+import { trustedIpFix, trustedIpMessage } from './wecom-contact-api.mjs';
 
 const minute = 60000;
 const day = 1440 * minute;
@@ -14,7 +16,8 @@ const tokenErrors = new Set([42001, 40014]);
 const retryCodes = new Set([-1, 45009, 45011, ...tokenErrors]);
 const userId = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(value);
 const labels = { assigned: '新客分配', 'first-response': '首响超时', due: '今日到期汇总', overdue: '逾期汇总',
-  handoff: '客户转交', 'collection-stale': '本机企微采集超时', 'daily-review': '日报待提交' };
+  handoff: '客户转交', 'collection-stale': '本机企微采集超时', 'daily-review': '日报待提交',
+  'trusted-ip-changed': '企业微信可信 IP 需要更新' };
 const collectionKey = row => JSON.stringify([row.tenant, row.employeeId]);
 
 function timeOfDay(value, fallback) {
@@ -71,7 +74,7 @@ function deliveryError(message, retryable = false, unknown = false) {
 
 export function createNotifications({ folder, readConfig, loadLeads, firstResponse, peopleFor, feishu, gatewayOrigin = () => '',
   includeDailyLead = () => true, knownMembers = () => [], collectionEmployees = () => [],
-  dailyReviewRows, overdueDailyRows, recipients: directory, fetchImpl = fetch, now = Date.now, sandbox }) {
+  dailyReviewRows, overdueDailyRows, recipients: directory, trustedIpChanges = () => [], fetchImpl = fetch, now = Date.now, sandbox }) {
   // Keep outbox locks and delivery recovery independent of chat ingestion.
   const filename = join(folder, 'wecom-notifications.sqlite');
   let token;
@@ -254,6 +257,12 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
   }
 
   function plan(db, at, cfg, leads, responses) {
+    const admins = directory?.admins?.() ?? [];
+    for (const event of trustedIpChanges()) {
+      if (event.corpId !== cfg.corpId || !isIP(event.ip) || typeof event.id !== 'string') continue;
+      const body = trustedIpMessage(event.ip) + '，请加到：' + trustedIpFix;
+      for (const admin of admins) enqueue(db, { ...cfg, channel: 'feishu' }, 'trusted-ip-changed', event.ip, event.id, admin, body, at);
+    }
     const date = businessDate(at);
     const known = knownMembers(cfg.corpId);
     const recipients = new Map(leads.map(lead => [lead.id, leadRecipient(lead, cfg, known)]));
@@ -365,6 +374,7 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
         WHERE type = ? AND lead = ? AND batch = ? AND recipient = ? AND next_at = ? AND attempts = ?`);
       for (const row of due) {
         if (stopped()) break;
+        const channel = row.type === 'trusted-ip-changed' ? 'feishu' : cfg.channel;
         const key = [row.type, row.lead, row.batch, row.recipient];
         const compare = [...key, row.next_at, row.attempts];
         const time = now();
@@ -400,14 +410,14 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
           continue;
         }
         if (!settings(readConfig()).enabled) {
-          finishUnsent.run('dry-run', '', null, time, cfg.channel, ...compare);
+          finishUnsent.run('dry-run', '', null, time, channel, ...compare);
           continue;
         }
-        if (!claim.run(time, cfg.channel, ...compare).changes) continue;
+        if (!claim.run(time, channel, ...compare).changes) continue;
         try {
           let messageId;
           let appId;
-          if (cfg.channel === 'wecom') await sendWeCom(row, cfg);
+          if (channel === 'wecom') await sendWeCom(row, cfg);
           else {
             if (!feishu?.configured()) throw deliveryError('飞书通知应用尚未配置', true);
             const mention = row.type === 'first-response-15' ? await feishu.mentionFor(lead.owner.id) : undefined;
@@ -415,12 +425,12 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
             messageId = await feishu.send(row, cardFor(row, cfg, response, mention));
           }
           const when = now();
-          result.run('sent', '', row.attempts + 1, null, when, cfg.channel, messageId ?? null, appId ?? null,
+          result.run('sent', '', row.attempts + 1, null, when, channel, messageId ?? null, appId ?? null,
             messageId && response ? firstResponseCardRevision(response) : null, when, ...key);
         } catch (error) {
           const delay = (error.retryable || error.definitelyNotSent && !error.forbidden) && retryDelays[row.attempts];
           const reason = error.message + (error.unknown ? '；送达结果待核对' : '');
-          result.run('failed', reason, row.attempts + 1, delay ? now() + delay : null, now(), cfg.channel, null, null, null, null, ...key);
+          result.run('failed', reason, row.attempts + 1, delay ? now() + delay : null, now(), channel, null, null, null, null, ...key);
         }
       }
       await updateCards(db, cfg, firstResponse?.snapshot(loadLeads(), now()) ?? responses, stopped);
