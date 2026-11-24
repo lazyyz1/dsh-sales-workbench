@@ -8,6 +8,7 @@
   "desktop-onboarding.js",
   "connection-panel.js",
   "knowledge-and-accounts.js",
+  "workbench-shell.js",
   "customer-list.js",
   "archive.js",
   "settings.js",

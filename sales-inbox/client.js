@@ -18,306 +18,309 @@ const bundle = {
     const conn = 'sales-conn';
     let preferredLeadId;
 
+    // 与 DeepSeek Harness 原生页面一致：白底、960 内容列、20px 标题、黑色主按钮、12px 圆角、无边框列表行。
     const styles = `
       .sales-native {
-        --paper: var(--dsw-alias-bg-layer-1, #fdfdff);
-        --ink: var(--dsw-alias-label-primary, #20292f);
-        --muted: var(--dsw-alias-label-secondary, #54616c);
-        --line: var(--dsw-alias-border-l3, #dce4e8);
-        --hover: var(--dsw-alias-interactive-bg-hover, #edf2f5);
+        --ink: var(--dsw-alias-label-primary, #0f1115);
+        --muted: var(--dsw-alias-label-secondary, #61666b);
+        --subtle: var(--dsw-alias-label-tertiary, #81858c);
+        --paper: var(--dsw-alias-bg-base, #ffffff);
+        --soft: color-mix(in srgb, var(--ink) 2.5%, var(--paper));
+        --hover: var(--dsw-alias-interactive-bg-hover, rgba(38,49,72,.06));
+        --line: color-mix(in srgb, var(--ink) 8%, transparent);
+        --line-strong: color-mix(in srgb, var(--ink) 12%, transparent);
         --accent: var(--dsw-alias-state-business-primary, #4176e6);
-        --accent-soft: color-mix(in srgb, var(--accent) 9%, var(--paper));
-        --desk: color-mix(in srgb, var(--paper) 96%, var(--accent));
-        --soft-line: color-mix(in srgb, var(--ink) 9%, transparent);
-        --card-shadow: 0 2px 8px rgb(38 59 103 / 4%);
-        background: var(--desk); color: var(--ink); min-width: 0; min-height: 100%;
-        container-type: inline-size; font-size: 13px;
+        --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
+        --green: #24783a; --green-soft: rgba(43,138,62,.1);
+        --orange: #b35c00; --orange-soft: rgba(217,115,13,.12);
+        --red: #c62f35; --red-soft: rgba(229,72,77,.1);
+        --primary-bg: var(--ink); --primary-ink: var(--paper);
+        --desk: var(--paper); --card-shadow: none;
+        background: var(--paper); color: var(--ink); min-width: 0; min-height: 100%;
+        container-type: inline-size; font-size: 14px; line-height: 1.5;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
       }
       .sales-native *, .sales-native *::before { box-sizing: border-box; }
       .sales-native button, .sales-native input, .sales-native select, .sales-native textarea { font: inherit; color: inherit; }
-      .sales-native :is(button,input,select,textarea):focus-visible { outline: 2px solid var(--accent); outline-offset: 3px; }
+      .sales-native :is(button,input,select,textarea,a):focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
       .sales-native :is(h1,h2,h3,p,dl) { margin: 0; }
-      .sales-native .sales-head {
-        padding: 17px 28px; border-bottom: 1px solid var(--soft-line); background: var(--paper);
-        display: flex; flex-wrap: wrap; gap: 16px; align-items: center; justify-content: space-between;
-      }
-      .sales-native .sales-label { font-size: 11px; color: var(--muted); margin-bottom: 7px; }
-      .sales-native h1 { font-size: 25px; font-weight: 650; line-height: 1.25; }
-      .sales-native h2 { font-size: 22px; font-weight: 650; }
-      .sales-native h3 { font-size: 13px; font-weight: 650; }
-      .sales-native .sales-actions { display: flex; gap: 9px; align-items: center; flex-wrap: wrap; }
-      .sales-native .sales-actions label { display: flex; align-items: center; gap: 6px; color: var(--muted); }
-      .sales-native .sales-grid {
-        display: grid; grid-template-columns: clamp(245px, 25%, 326px) minmax(0, 1fr);
-        align-items: start; gap: 18px; max-width: 1520px; margin: 0 auto; padding: 22px 26px 32px;
-      }
-      .sales-native .sales-grid[data-workspace="true"] { grid-template-columns: clamp(182px, 19%, 232px) minmax(0, 1fr); }
-      .sales-native .sales-workspace-pane { min-width: 0; }
-      .sales-native .sales-view-mode { display: flex; gap: 3px; background: var(--desk); border: 1px solid var(--soft-line); border-radius: 9px; padding: 3px; }
-      .sales-native .sales-view-mode button { border: 0; padding: 6px 10px; border-radius: 6px; background: transparent; white-space: nowrap; cursor: pointer; }
-      .sales-native .sales-view-mode button[aria-pressed="true"] { background: var(--paper); color: var(--accent); font-weight: 650; box-shadow: var(--card-shadow); }
-      .sales-native .sales-search { display: block; width: 100%; margin-bottom: 12px; background: var(--desk); }
-      .sales-native .sales-queue-filters { display: flex; gap: 5px; flex-wrap: wrap; margin-bottom: 12px; }
-      .sales-native .sales-button.sales-queue-filter { display: inline-flex; gap: 4px; align-items: center; padding: 4px 7px; color: var(--muted); font-size: 11px; }
-      .sales-native .sales-queue-filter[aria-pressed="true"] { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 22%, transparent); font-weight: 650; }
-      .sales-native .sales-queue-filter small { color: inherit; font-variant-numeric: tabular-nums; }
-      .sales-native .sales-grade { display: inline-block; white-space: nowrap; border-radius: 5px; background: var(--hover); color: var(--muted); padding: 2px 7px; font-weight: 650; font-size: 11px; }
-      .sales-native .sales-grade[data-grade="S"] { background: color-mix(in srgb, #b04a1b 14%, var(--paper)); color: var(--dsw-alias-state-warning, #985017); }
-      .sales-native .sales-grade[data-grade="A"] { background: color-mix(in srgb, var(--accent) 13%, var(--paper)); color: var(--accent); }
-      .sales-native .sales-grade[data-grade="B"] { background: color-mix(in srgb, #2c8172 12%, var(--paper)); color: var(--dsw-alias-state-success, #23725b); }
+      .sales-native h1 { font-size: 20px; font-weight: 500; line-height: 28px; }
+      .sales-native h2 { font-size: 16px; font-weight: 500; line-height: 24px; }
+      .sales-native h3 { font-size: 14px; font-weight: 500; line-height: 22px; }
+      .sales-native a { color: inherit; }
+
+      /* ── 页面骨架 ─────────────────────────────────────────── */
+      .sales-native .sales-page { max-width: 1008px; margin: 0 auto; padding: 28px 24px 40px; display: grid; gap: 18px; min-width: 0; }
+      .sales-native .sales-page-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; justify-content: space-between; }
+      .sales-native .sales-page-title { display: grid; gap: 4px; }
+      .sales-native .sales-subtitle { font-size: 13px; color: var(--muted); }
+      .sales-native .sales-tabs { display: flex; flex-wrap: wrap; gap: 4px; }
+      .sales-native .sales-tab { height: 28px; padding: 0 10px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); font-size: 13px; display: inline-flex; align-items: center; gap: 4px; cursor: pointer; }
+      .sales-native .sales-tab:hover { color: var(--ink); }
+      .sales-native .sales-tab[aria-current="page"] { background: var(--hover); color: var(--ink); }
+      .sales-native .sales-tab small { font-size: 11px; color: var(--red); }
+      .sales-native .sales-toolbar { display: flex; flex-wrap: wrap; gap: 10px; align-items: center; justify-content: space-between; }
+      .sales-native .sales-chips { display: flex; flex-wrap: wrap; gap: 6px; }
+      .sales-native .sales-chip { height: 28px; padding: 0 10px; border-radius: 999px; border: 1px solid var(--line-strong); background: var(--paper); font-size: 13px; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+      .sales-native .sales-chip small { color: var(--subtle); font-size: 12px; }
+      .sales-native .sales-chip[aria-pressed="true"] { background: var(--primary-bg); border-color: var(--primary-bg); color: var(--primary-ink); }
+      .sales-native .sales-chip[aria-pressed="true"] small { color: inherit; opacity: .7; }
+      .sales-native .sales-section-title { display: flex; align-items: baseline; gap: 8px; padding-top: 6px; }
+      .sales-native .sales-section-title span { font-size: 12px; color: var(--subtle); }
+      .sales-native .sales-pill { display: inline-flex; align-items: center; gap: 5px; height: 20px; padding: 0 8px; border-radius: 999px; font-size: 12px; font-weight: 500; white-space: nowrap; color: var(--muted); background: var(--hover); }
+      .sales-native .sales-pill[data-tone="orange"] { color: var(--orange); background: var(--orange-soft); }
+      .sales-native .sales-pill[data-tone="green"] { color: var(--green); background: var(--green-soft); }
+      .sales-native .sales-pill[data-tone="red"] { color: var(--red); background: var(--red-soft); }
+      .sales-native .sales-pill[data-tone="blue"] { color: var(--accent); background: var(--accent-soft); }
+      .sales-native .sales-pill[data-tone="dark"] { color: var(--primary-ink); background: var(--primary-bg); }
+      .sales-native .sales-dot-state { width: 6px; height: 6px; border-radius: 50%; background: var(--subtle); display: inline-block; }
+      .sales-native .sales-dot-state[data-tone="green"] { background: #2b8a3e; }
+      .sales-native .sales-dot-state[data-tone="orange"] { background: #d9730d; }
+      .sales-native .sales-dot-state[data-tone="red"] { background: #e5484d; }
+      .sales-native .sales-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+      .sales-native .sales-stat { background: var(--soft); border-radius: 16px; padding: 14px 16px; display: grid; gap: 4px; min-width: 0; }
+      .sales-native .sales-stat > span { font-size: 12px; color: var(--subtle); }
+      .sales-native .sales-stat strong { font-size: 22px; font-weight: 500; line-height: 30px; font-variant-numeric: tabular-nums; }
+      .sales-native .sales-stat small { font-size: 12px; color: var(--muted); }
+      .sales-native .sales-card { border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; display: grid; gap: 8px; min-width: 0; background: var(--paper); }
+      .sales-native .sales-soft-card { background: var(--soft); border-radius: 16px; padding: 14px 16px; display: grid; gap: 8px; min-width: 0; }
+      .sales-native .sales-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 14px; background: var(--soft); font-size: 13px; color: var(--muted); }
+      .sales-native .sales-banner[data-tone="orange"] { background: var(--orange-soft); color: var(--orange); }
+      .sales-native .sales-banner strong { color: var(--ink); font-weight: 500; }
+      .sales-native .sales-setting-row { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 12px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+      .sales-native .sales-setting-row > :first-child { display: grid; gap: 2px; min-width: 0; }
+      .sales-native .sales-setting-row small { font-size: 12px; color: var(--subtle); }
+
+      /* ── 列表行（原生插件页的行） ──────────────────────────── */
+      .sales-native .sales-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
+      .sales-native .sales-item { width: 100%; display: flex; gap: 14px; align-items: center; padding: 8px; border: 0; border-radius: 20px; background: transparent; text-align: start; cursor: pointer; color: inherit; }
+      .sales-native .sales-item:hover { background: var(--hover); }
+      .sales-native .sales-item[data-hot="true"] { background: color-mix(in srgb, #d9730d 5%, transparent); }
+      .sales-native .sales-tile { width: 44px; height: 44px; flex: none; border-radius: 14px; border: 1px solid var(--line-strong); display: inline-grid; place-items: center; color: var(--muted); font-weight: 500; }
+      .sales-native .sales-item-main { flex: 1; min-width: 0; display: grid; gap: 3px; }
+      .sales-native .sales-item-title { display: flex; align-items: center; gap: 8px; font-weight: 500; min-width: 0; }
+      .sales-native .sales-item-title > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .sales-native .sales-item-desc { font-size: 13px; color: var(--subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .sales-native .sales-item-side { display: grid; justify-items: end; gap: 4px; flex: none; font-size: 12px; color: var(--subtle); }
+
+      /* ── 会话工作区（三栏） ────────────────────────────────── */
+      .sales-native .sales-convo { display: grid; grid-template-columns: 280px minmax(0, 1fr); height: 100dvh; min-height: 560px; }
+      .sales-native .sales-threads { border-right: 1px solid var(--line); display: flex; flex-direction: column; min-height: 0; }
+      .sales-native .sales-threads-head { padding: 16px 14px 10px; display: grid; gap: 10px; }
+      .sales-native .sales-back { justify-self: start; border: 0; background: transparent; color: var(--muted); font-size: 13px; padding: 0; cursor: pointer; }
+      .sales-native .sales-thread-list { list-style: none; margin: 0; padding: 0 8px 12px; overflow: auto; display: grid; gap: 2px; align-content: start; }
+      .sales-native .sales-thread { width: 100%; display: flex; gap: 10px; align-items: center; padding: 8px; border: 0; border-radius: 14px; background: transparent; text-align: start; cursor: pointer; }
+      .sales-native .sales-thread:hover { background: var(--hover); }
+      .sales-native .sales-thread[aria-current="true"] { background: var(--hover); }
+      .sales-native .sales-thread .sales-tile { width: 36px; height: 36px; border-radius: 12px; font-size: 13px; }
+      .sales-native .sales-thread-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
+      .sales-native .sales-thread-main > span { display: flex; justify-content: space-between; gap: 6px; min-width: 0; }
+      .sales-native .sales-thread-main strong { font-size: 13px; font-weight: 500; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .sales-native .sales-thread-main small { font-size: 12px; color: var(--subtle); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+      .sales-native .sales-convo-main { min-width: 0; min-height: 0; display: flex; flex-direction: column; }
+      .sales-native .sales-convo-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 8px; padding: 10px 16px 0; }
+      .sales-native .sales-convo-main .sales-workspace-pane { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+      .sales-native .sales-convo-main .sales-chat-embedded { flex: 1; min-height: 0; display: flex; flex-direction: column; }
+
+      /* ── 弹窗（同原生设置弹窗） ────────────────────────────── */
+      .sales-native .sales-modal { position: fixed; inset: 0; z-index: 30; display: grid; place-items: center; padding: 24px; background: rgba(15,17,21,.28); }
+      .sales-native .sales-modal-box { width: min(100%, 900px); max-height: calc(100dvh - 48px); overflow: auto; background: var(--paper); border-radius: 20px; box-shadow: 0 16px 48px rgba(15,17,21,.16); }
+      .sales-native .sales-modal-head { position: sticky; top: 0; z-index: 1; display: flex; align-items: center; justify-content: space-between; gap: 12px; padding: 16px 22px 10px; background: var(--paper); }
+      .sales-native .sales-modal-body { padding: 4px 22px 22px; }
+      .sales-native .sales-icon-button { width: 28px; height: 28px; border: 0; border-radius: 8px; background: transparent; color: var(--muted); cursor: pointer; font-size: 18px; line-height: 1; }
+      .sales-native .sales-icon-button:hover { background: var(--hover); }
+      .sales-native .sales-split { display: grid; grid-template-columns: 200px minmax(0, 1fr); gap: 0; min-height: 420px; }
+      .sales-native .sales-split-nav { padding: 18px 12px; display: grid; gap: 2px; align-content: start; border-right: 1px solid var(--line); }
+      .sales-native .sales-split-nav button { display: flex; align-items: center; gap: 10px; height: 34px; padding: 0 10px; border: 0; border-radius: 10px; background: transparent; text-align: start; cursor: pointer; color: var(--ink); }
+      .sales-native .sales-split-nav button[aria-current="step"] { background: var(--hover); }
+      .sales-native .sales-split-main { padding: 18px 24px 22px; min-width: 0; display: grid; gap: 4px; align-content: start; }
+
+      /* ── 通用控件 ─────────────────────────────────────────── */
+      .sales-native :is(input, select, textarea) { border: 1px solid var(--line-strong); border-radius: 10px; min-width: 0; padding: 6px 10px; background: var(--paper); font-size: 13px; }
+      .sales-native textarea { border-radius: 12px; line-height: 1.6; }
+      .sales-native .sales-button { height: 32px; padding: 0 12px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--paper); font-size: 13px; cursor: pointer; white-space: nowrap; display: inline-flex; align-items: center; justify-content: center; gap: 6px; }
+      .sales-native .sales-button:hover { background: var(--hover); }
+      .sales-native .sales-button:disabled { opacity: .45; cursor: default; }
+      .sales-native .sales-primary, .sales-native .sales-button.sales-primary { background: var(--primary-bg); color: var(--primary-ink); border-color: var(--primary-bg); }
+      .sales-native .sales-primary:hover { background: var(--primary-bg); opacity: .86; }
+      .sales-native .sales-search-field { display: flex; align-items: center; gap: 6px; height: 32px; padding: 0 10px; border: 1px solid var(--line-strong); border-radius: 10px; min-width: 240px; color: var(--subtle); }
+      .sales-native .sales-search-field input { border: 0; padding: 0; flex: 1; min-width: 0; background: transparent; outline: 0; }
+      .sales-native .sales-actions { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+      .sales-native .sales-actions label { display: flex; align-items: center; gap: 6px; color: var(--muted); font-size: 13px; }
+      .sales-native .sales-muted { color: var(--muted); font-size: 13px; line-height: 1.6; }
+      .sales-native .sales-label { font-size: 12px; color: var(--subtle); }
+      .sales-native .sales-empty { padding: 32px 16px; text-align: center; color: var(--subtle); }
+      .sales-native .sales-feedback { font-size: 13px; color: var(--muted); }
+      .sales-native .sales-feedback[data-error="true"] { color: var(--red); }
+      .sales-native details > summary { cursor: pointer; }
+      .sales-native .sales-form { display: grid; gap: 8px; }
+      .sales-native .sales-form label { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
+      .sales-native .sales-form textarea { resize: vertical; min-height: 62px; width: 100%; }
+      .sales-native .sales-submit { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+      .sales-native .sales-submit label, .sales-native .sales-submit select { flex: 1; }
+
+      /* ── 旧组件换成原生样式（客户资料、日报、认领等沿用） ───── */
+      .sales-native .sales-head { display: none; }
+      .sales-native .sales-status { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; background: var(--hover); color: var(--muted); font-size: 12px; font-weight: 500; white-space: nowrap; }
+      .sales-native .sales-status[data-stage="初次跟进"], .sales-native .sales-status[data-stage="待首联"] { color: var(--orange); background: var(--orange-soft); }
+      .sales-native .sales-status[data-stage="跟进中"], .sales-native .sales-status[data-stage="已跟进"] { color: var(--accent); background: var(--accent-soft); }
+      .sales-native .sales-status[data-stage="逾期"] { color: var(--red); background: var(--red-soft); }
+      .sales-native .sales-grade { display: inline-flex; align-items: center; height: 18px; padding: 0 5px; border: 1px solid var(--line-strong); border-radius: 6px; color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; background: transparent; }
+      .sales-native .sales-grade[data-grade=""] { font-weight: 400; color: var(--subtle); }
+      .sales-native .sales-sync-tag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; background: var(--hover); color: var(--muted); font-size: 12px; white-space: nowrap; }
+      .sales-native .sales-person { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
+      .sales-native .sales-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; padding: 12px 0; }
+      .sales-native .sales-facts dt { color: var(--subtle); font-size: 12px; margin-bottom: 2px; }
+      .sales-native .sales-facts dd { margin: 0; font-weight: 500; overflow-wrap: anywhere; }
+      .sales-native .sales-note { line-height: 1.65; color: var(--muted); overflow-wrap: anywhere; }
+      .sales-native .sales-customer-header { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; }
+      .sales-native .sales-customer-name { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+      .sales-native .sales-customer-name h2 { font-size: 18px; overflow-wrap: anywhere; }
+      .sales-native .sales-customer-meta { margin-top: 4px; }
+      .sales-native .sales-customer-avatar { display: inline-grid; place-items: center; width: 36px; height: 36px; border-radius: 12px; border: 1px solid var(--line-strong); color: var(--muted); font-weight: 500; }
+      .sales-native .sales-overview { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 12px; margin: 16px 0; }
+      .sales-native .sales-next-card, .sales-native .sales-activity-card { min-width: 0; padding: 14px 16px; border-radius: 16px; background: var(--soft); }
+      .sales-native .sales-overview-label { font-size: 12px; color: var(--subtle); }
+      .sales-native .sales-next-title { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 8px; }
+      .sales-native p.sales-next-text { margin: 6px 0; font-size: 15px; font-weight: 500; line-height: 1.5; overflow-wrap: anywhere; }
+      .sales-native .sales-activity-numbers { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; margin: 6px 0 10px; }
+      .sales-native .sales-activity-numbers strong { display: block; font-size: 20px; font-weight: 500; font-variant-numeric: tabular-nums; }
+      .sales-native .sales-activity-numbers span { font-size: 12px; color: var(--subtle); }
+      .sales-native .sales-chat-strip { height: 4px; display: flex; border-radius: 4px; overflow: hidden; background: var(--line); margin-bottom: 6px; }
+      .sales-native .sales-chat-strip span:first-child { background: var(--accent); }
+      .sales-native .sales-chat-strip span:last-child { background: #d9730d; }
+      .sales-native .sales-chat-legend { display: flex; gap: 12px; flex-wrap: wrap; font-size: 12px; color: var(--muted); }
+      .sales-native .sales-customer-disclosure summary { display: flex; align-items: center; gap: 8px; font-weight: 500; }
+      .sales-native .sales-customer-disclosure[open] summary { margin-bottom: 12px; }
+      .sales-native .sales-section { border-top: 1px solid var(--line); margin-top: 14px; padding-top: 14px; }
+      .sales-native .sales-section h3 { margin-bottom: 8px; }
+      .sales-native .sales-events { list-style: none; margin: 0; padding: 0; display: grid; gap: 10px; }
+      .sales-native .sales-events li { padding: 10px 12px; border-radius: 12px; background: var(--soft); overflow-wrap: anywhere; }
+      .sales-native .sales-events p { margin-top: 4px; white-space: pre-wrap; line-height: 1.55; }
+      .sales-native .sales-event-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 13px; }
+      .sales-native .sales-events li[data-revoked="true"] > p { color: var(--subtle); }
+      .sales-native .sales-grade-assessment { display: grid; gap: 8px; padding: 12px 14px; margin: 10px 0; border-radius: 16px; background: var(--soft); }
+      .sales-native .sales-grade-assessment-head { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
+      .sales-native .sales-grade-evidence { display: grid; gap: 4px; padding: 0; margin: 0; list-style: none; }
+      .sales-native .sales-grade-evidence li { display: grid; gap: 2px; font-size: 13px; color: var(--muted); overflow-wrap: anywhere; }
+      .sales-native .sales-grade-history { padding: 8px 0; border-bottom: 1px solid var(--line); }
       .sales-native .sales-daily-plan { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
       .sales-native .sales-daily-plan input, .sales-native .sales-daily-plan select { width: 100%; }
-      .sales-native .sales-grade-assessment { display: grid; gap: 8px; padding: 11px; margin: 9px 0; border: 1px solid var(--line); border-radius: 8px; }
-      .sales-native .sales-grade-assessment-head { display: flex; gap: 8px; align-items: center; justify-content: space-between; flex-wrap: wrap; }
-      .sales-native .sales-grade-evidence { display: grid; gap: 5px; padding: 0; margin: 0; list-style: none; }
-      .sales-native .sales-grade-evidence li { display: grid; gap: 2px; padding: 5px 8px; border-inline-start: 2px solid var(--accent); background: var(--hover); overflow-wrap: anywhere; }
-      .sales-native .sales-grade-history { padding: 8px 0; border-bottom: 1px solid var(--line); }
-      .sales-native .sales-grade-history .sales-grade-evidence { margin-top: 6px; }
-      .sales-native .sales-daily-form-details { border-top: 1px solid var(--line); margin-top: 9px; padding-top: 8px; }
-      .sales-native .sales-daily-form-details summary { cursor: pointer; font-weight: 620; margin-bottom: 6px; }
-      .sales-native .sales-daily-form-details[open] summary { margin-bottom: 9px; }
-      .sales-native .sales-daily { max-width: 1380px; margin: 0 auto; min-width: 0; padding: 20px 26px 28px; }
-      .sales-native .sales-daily h2 { font-size: 15px; margin: 19px 0 8px; }
-      .sales-native .sales-daily-table { border: 1px solid var(--soft-line); border-radius: 12px; overflow-x: auto; background: var(--paper); box-shadow: var(--card-shadow); }
-      .sales-native .sales-daily-table table { border-collapse: collapse; min-width: 640px; width: 100%; font-variant-numeric: tabular-nums; }
-      .sales-native .sales-daily-table thead { background: var(--hover); color: var(--muted); text-align: start; }
-      .sales-native .sales-daily-table :is(th, td) { padding: 10px 12px; text-align: start; white-space: nowrap; }
+      .sales-native .sales-daily-form-details { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
+      .sales-native .sales-daily-form-details summary { font-weight: 500; margin-bottom: 6px; }
+      .sales-native .sales-daily { min-width: 0; display: grid; gap: 14px; align-content: start; }
+      .sales-native .sales-daily h2 { font-size: 14px; margin: 6px 0 0; }
+      .sales-native .sales-daily-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+      .sales-native .sales-daily-kpi { display: grid; align-content: start; gap: 4px; padding: 14px 16px; border-radius: 16px; background: var(--soft); min-width: 0; color: var(--subtle); font-size: 12px; }
+      .sales-native .sales-daily-kpi strong { color: var(--ink); font-size: 22px; font-weight: 500; line-height: 30px; font-variant-numeric: tabular-nums; }
+      .sales-native .sales-kpi-meta { font-size: 12px; color: var(--muted); }
+      .sales-native .sales-kpi-meta[data-pending="true"] { color: var(--orange); }
+      .sales-native .sales-daily-table { overflow-x: auto; }
+      .sales-native .sales-daily-table table { border-collapse: collapse; min-width: 640px; width: 100%; font-size: 13px; font-variant-numeric: tabular-nums; }
+      .sales-native .sales-daily-table thead { color: var(--subtle); font-size: 12px; }
+      .sales-native .sales-daily-table :is(th, td) { padding: 10px 8px; text-align: start; white-space: nowrap; font-weight: 400; }
       .sales-native .sales-daily-table tbody tr { border-top: 1px solid var(--line); }
-      .sales-native .sales-daily-table + p { margin-top: 6px; }
-      .sales-native .sales-sync-head { display: flex; align-items: flex-start; justify-content: space-between; flex-wrap: wrap; gap: 12px; }
-      .sales-native .sales-sync-head h2 { margin: 0 0 4px; font-size: 21px; }
-      .sales-native .sales-sync-tag { display: inline-block; padding: 2px 7px; border-radius: 5px; background: var(--hover); color: var(--muted); font-size: 11px; font-weight: 620; white-space: nowrap; }
-      .sales-native .sales-daily-table .sales-daily-meter { display: inline-flex; align-items: center; gap: 7px; }
+      .sales-native .sales-daily-meter { display: inline-flex; align-items: center; gap: 7px; }
       .sales-native .sales-daily-meter i { height: 4px; border-radius: 3px; background: var(--accent); }
-      .sales-native .sales-daily-kpis { display: grid; grid-template-columns: repeat(4,minmax(0,1fr)); gap: 12px; }
-      .sales-native .sales-personnel-dates { margin-bottom: 12px; }
-      .sales-native .sales-personnel-date[aria-pressed="true"] { color: var(--accent); border-color: var(--accent); font-weight: 650; }
-      .sales-native .sales-personnel-table table { min-width: 790px; }
-      .sales-native .sales-master-actions { margin: 12px 0; }
-      .sales-native .sales-master-actions select { max-width: min(320px, 65vw); }
-      .sales-native .sales-facts.sales-master-facts { gap: 16px; margin: 12px 0; padding: 16px; border: 1px solid var(--line); border-radius: 8px; }
-      .sales-native .sales-master-receipt { margin-top: 10px; color: var(--accent); font-weight: 620; }
-      .sales-native .sales-master-history { margin-top: 8px; }
-      .sales-native .sales-personnel-table th > small { display: block; font-weight: 450; font-size: 10px; margin-top: 2px; }
-      .sales-native .sales-personnel-table tfoot { background: var(--hover); border-top: 1px solid var(--line); }
-      .sales-native .sales-personnel-sources { margin-top: 13px; }
-      .sales-native .sales-personnel-sources summary { cursor: pointer; font-weight: 620; }
-      .sales-native .sales-personnel-sources dl { display: grid; grid-template-columns: minmax(82px, max-content) 1fr; gap: 7px 13px; margin: 9px 0 0; }
-      .sales-native .sales-conversation-card { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 8px; margin-bottom: 8px; padding: 10px 12px; }
-      .sales-native .sales-conversation-count { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 6px; }
-      .sales-native .sales-daily-kpi { display: grid; align-content: start; padding: 15px 16px; gap: 7px; border: 1px solid var(--soft-line); border-radius: 12px; background: var(--paper); box-shadow: var(--card-shadow); min-width: 0; color: var(--muted); font-size: 12px; }
-      .sales-native .sales-daily-kpi strong { color: var(--ink); font-size: 28px; font-variant-numeric: tabular-nums; line-height: 1.1; }
-      .sales-native .sales-kpi-meta { min-height: 17px; font-size: 11px; }
-      .sales-native .sales-kpi-meta[data-pending="true"] { color: #9a561b; }
-      .sales-native .sales-daily-pending { border: 1px solid var(--line); border-radius: 8px; overflow: clip; }
-      .sales-native .sales-daily-todo { display: grid; grid-template-columns: minmax(115px, 1fr) minmax(0, 2fr) minmax(105px, .8fr) auto; align-items: center; gap: 9px; min-height: 42px; padding: 8px 11px; width: 100%; border: 0; background: transparent; text-align: start; cursor: pointer; }
-      .sales-native .sales-daily-todo + .sales-daily-todo { border-top: 1px solid var(--line); }
+      .sales-native .sales-personnel-dates { display: flex; flex-wrap: wrap; gap: 6px; }
+      .sales-native .sales-personnel-date { border-radius: 999px; }
+      .sales-native .sales-personnel-date[aria-pressed="true"] { background: var(--primary-bg); color: var(--primary-ink); border-color: var(--primary-bg); }
+      .sales-native .sales-personnel-table tfoot { border-top: 1px solid var(--line-strong); }
+      .sales-native .sales-personnel-table th > small { display: block; font-size: 11px; color: var(--subtle); }
+      .sales-native .sales-personnel-sources summary { font-weight: 500; }
+      .sales-native .sales-personnel-sources dl { display: grid; grid-template-columns: minmax(82px, max-content) 1fr; gap: 6px 12px; margin-top: 8px; }
+      .sales-native .sales-daily-pending { display: grid; gap: 2px; }
+      .sales-native .sales-daily-todo { display: grid; grid-template-columns: minmax(115px, 1fr) minmax(0, 2fr) minmax(105px, .8fr) auto; align-items: center; gap: 10px; min-height: 44px; padding: 8px 10px; width: 100%; border: 0; border-radius: 14px; background: transparent; text-align: start; cursor: pointer; }
       .sales-native .sales-daily-todo:hover { background: var(--hover); }
       .sales-native .sales-daily-person { display: flex; align-items: center; gap: 6px; overflow-wrap: anywhere; }
-      .sales-native .sales-daily-step { overflow-wrap: anywhere; }
-      .sales-native .sales-status[data-stage="逾期"] { color: var(--dsw-alias-state-danger, #a13d39); }
-      .sales-native :is(.sales-list, .sales-side) { min-width: 0; border: 1px solid var(--soft-line); border-radius: 14px; background: var(--paper); box-shadow: var(--card-shadow); }
-      .sales-native .sales-list { padding: 14px; }
-      .sales-native .sales-list h3 { font-size: 14px; }
-      .sales-native .sales-side { padding: 23px 24px 25px; }
-      .sales-native .sales-list-head { display: flex; justify-content: space-between; align-items: center; gap: 8px; margin-bottom: 13px; }
-      .sales-native .sales-claims { margin: 10px 0; padding: 9px; border: 1px solid var(--line); border-radius: 7px; }
-      .sales-native .sales-claims summary { cursor: pointer; font-weight: 600; }
-      .sales-native .sales-claim { display: grid; gap: 6px; padding: 10px 0 4px; border-top: 1px solid var(--soft-line); margin-top: 8px; }
-      .sales-native .sales-queue { display: grid; gap: 3px; max-height: calc(100dvh - 222px); min-height: 160px; overflow: auto; }
-      .sales-native .sales-row {
-        width: 100%; border: 1px solid transparent; border-radius: 9px; background: transparent;
-        padding: 9px 8px; text-align: start; display: grid; align-items: center;
-        grid-template-columns: 32px minmax(0,1fr) auto; gap: 8px; min-height: 58px; cursor: pointer;
-      }
-      .sales-native .sales-row:hover { background: var(--desk); }
-      .sales-native .sales-row[aria-pressed="true"] { background: var(--accent-soft); border-color: color-mix(in srgb, var(--accent) 22%, transparent); }
-      .sales-native .sales-row strong { display: block; font-size: 13px; margin-bottom: 2px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .sales-native .sales-row .sales-muted { display: block; font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-      .sales-native .sales-row-tags { display: grid; gap: 4px; justify-items: end; }
-      .sales-native .sales-customer-avatar { display: grid; place-items: center; inline-size: 32px; block-size: 32px; border-radius: 8px; background: var(--desk); color: var(--ink); font-size: 13px; font-weight: 650; }
-      .sales-native .sales-row[aria-pressed="true"] .sales-customer-avatar { color: var(--accent); background: var(--paper); }
-      .sales-native .sales-grid[data-workspace="true"] .sales-row { grid-template-columns: minmax(0,1fr) auto; }
-      .sales-native .sales-grid[data-workspace="true"] .sales-customer-avatar { display: none; }
-      .sales-native .sales-muted { color: var(--muted); font-size: 12px; line-height: 1.6; }
-      .sales-native .sales-empty { padding: 28px 16px; text-align: center; }
-      .sales-native .sales-status { padding: 3px 7px; border-radius: 5px; background: var(--hover); color: var(--ink); font-size: 11px; white-space: nowrap; }
-      .sales-native .sales-status[data-stage="已跟进"] { color: var(--accent); }
-      .sales-native .sales-status[data-stage="初次跟进"] { color: #986019; background: color-mix(in srgb, #c8894c 14%, var(--paper)); }
-      .sales-native .sales-status[data-stage="跟进中"] { color: var(--accent); background: var(--accent-soft); }
-      .sales-native .sales-status[data-stage="待二次激活"] { color: #7654a7; background: color-mix(in srgb, #a37dc9 16%, var(--paper)); }
-      .sales-native .sales-status[data-stage="已结束"] { color: var(--muted); }
-      .sales-native .sales-person { display: flex; justify-content: space-between; gap: 6px; align-items: center; margin-bottom: 4px; }
-      .sales-native .sales-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 14px 10px; padding: 13px 0; }
-      .sales-native .sales-facts dt { color: var(--muted); font-size: 11px; margin-bottom: 4px; }
-      .sales-native .sales-facts dd { margin: 0; font-weight: 600; overflow-wrap: anywhere; }
-      .sales-native .sales-note { line-height: 1.65; border-inline-start: 2px solid var(--line); padding-inline-start: 9px; overflow-wrap: anywhere; }
-      .sales-native .sales-customer-header { display: flex; justify-content: space-between; align-items: flex-start; flex-wrap: wrap; gap: 12px; }
-      .sales-native .sales-customer-name { display: flex; align-items: center; flex-wrap: wrap; gap: 7px; }
-      .sales-native .sales-customer-name h2 { font-size: 24px; line-height: 1.22; overflow-wrap: anywhere; }
-      .sales-native .sales-customer-meta { margin-top: 6px; }
-      .sales-native .sales-overview { display: grid; grid-template-columns: minmax(0, 1.15fr) minmax(0, 1fr); gap: 12px; margin: 19px 0; }
-      .sales-native .sales-next-card, .sales-native .sales-activity-card { min-width: 0; padding: 15px; border: 1px solid var(--soft-line); border-radius: 11px; }
-      .sales-native .sales-next-card { background: var(--accent-soft); }
-      .sales-native .sales-activity-card { background: var(--desk); }
-      .sales-native .sales-overview-label { font-size: 12px; color: var(--muted); font-weight: 600; }
-      .sales-native .sales-next-title { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 7px; }
-      .sales-native p.sales-next-text { margin: 8px 0; color: var(--ink); font-size: 16px; font-weight: 650; line-height: 1.45; overflow-wrap: anywhere; }
-      .sales-native .sales-activity-numbers { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); gap: 9px; margin: 7px 0 10px; }
-      .sales-native .sales-activity-numbers strong { display: block; color: var(--ink); font-size: 22px; line-height: 1.14; font-variant-numeric: tabular-nums; }
-      .sales-native .sales-activity-numbers span { font-size: 11px; color: var(--muted); }
-      .sales-native .sales-chat-strip { height: 5px; display: flex; border-radius: 5px; overflow: hidden; background: var(--soft-line); margin-bottom: 6px; }
-      .sales-native .sales-chat-strip span:first-child { background: var(--accent); }
-      .sales-native .sales-chat-strip span:last-child { background: #c8894c; }
-      .sales-native .sales-chat-legend { display: flex; gap: 12px; flex-wrap: wrap; }
-      .sales-native .sales-chat-legend span::before { content: ""; display: inline-block; width: 6px; height: 6px; margin-inline-end: 5px; border-radius: 50%; background: var(--accent); vertical-align: 1px; }
-      .sales-native .sales-chat-legend span + span::before { background: #c8894c; }
-      .sales-native .sales-customer-disclosure summary { display: flex; align-items: center; gap: 8px; font-size: 13px; font-weight: 650; cursor: pointer; }
-      .sales-native .sales-customer-disclosure summary::before { content: "›"; color: var(--muted); font-size: 17px; line-height: 1; }
-      .sales-native .sales-customer-disclosure[open] summary { margin-bottom: 13px; }
-      .sales-native .sales-customer-disclosure[open] summary::before { transform: rotate(90deg); }
-      .sales-native .sales-customer-disclosure .sales-events { margin-top: 10px; }
-      .sales-native .sales-section { border-top: 1px solid var(--line); margin-top: 15px; padding-top: 15px; }
-      .sales-native .sales-section h3 { margin-bottom: 9px; }
-      .sales-native :is(input, select, textarea, .sales-button) { border: 1px solid var(--line); border-radius: 7px; min-width: 0; padding: 7px 9px; background: var(--paper); }
-      .sales-native .sales-button { cursor: pointer; white-space: nowrap; }
-      .sales-native .sales-button:hover { background: var(--hover); }
-      .sales-native .sales-button:disabled { opacity: .5; cursor: default; }
-      .sales-native .sales-primary { background: var(--accent); color: var(--dsw-alias-label-primary-inverted, #fdfefe); border-color: transparent; font-weight: 600; }
-      .sales-native .sales-primary:hover { background: var(--accent); filter: brightness(.92); }
-      .sales-native .wecom-setup {
-        --setup-ink: #0f1115;
-        --setup-muted: #61666b;
-        --setup-line: #e1e5ee;
-        --setup-background: #f5f6f7;
-        --setup-blue: #3370ff;
-        --setup-blue-ink: #245ad5;
-        --setup-blue-soft: #eef4ff;
-        padding: clamp(20px, 4cqi, 48px) clamp(14px, 4cqi, 46px);
-        color: var(--setup-ink); background: var(--setup-background);
-      }
-      .wecom-setup__card {
-        display: grid; grid-template-columns: clamp(166px, 24%, 224px) minmax(0, 1fr);
-        width: min(100%, 960px); min-height: 512px; margin: 0 auto;
-        border: 1px solid var(--setup-line); border-radius: 20px; overflow: hidden;
-        background: #fff; box-shadow: 0 8px 32px rgb(15 17 21 / 4%);
-      }
-      .wecom-setup__rail {
-        display: flex; flex-direction: column; gap: 26px;
-        padding: 27px 16px 20px; border-right: 1px solid var(--setup-line); background: #fafbfc;
-      }
+      .sales-native .sales-conversation-card { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; }
+      .sales-native .sales-conversation-count { display: inline-flex; align-items: baseline; flex-wrap: wrap; gap: 6px; }
+      .sales-native .sales-master-actions { margin: 4px 0; }
+      .sales-native .sales-facts.sales-master-facts { padding: 14px 16px; border-radius: 16px; background: var(--soft); }
+      .sales-native .sales-master-receipt { color: var(--green); }
+      .sales-native .sales-claims { display: grid; gap: 10px; }
+      .sales-native .sales-claims > summary { font-weight: 500; }
+      .sales-native .sales-claim { display: grid; gap: 8px; border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; }
+      .sales-native .sales-claim table { border-collapse: collapse; width: 100%; font-size: 13px; }
+      .sales-native .sales-claim :is(th, td) { text-align: start; padding: 6px 8px; border-top: 1px solid var(--line); font-weight: 400; }
+      .sales-native .sales-knowledge-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 12px; }
+      .sales-native .sales-knowledge-grid > section { min-width: 0; padding: 14px 16px; border-radius: 16px; background: var(--soft); }
+      .sales-native .sales-knowledge-grid ul { margin: 8px 0 0; padding: 0; list-style: none; }
+      .sales-native .sales-knowledge-grid li { padding: 8px 0; border-bottom: 1px solid var(--line); }
+      .sales-native .sales-knowledge-grid p { margin-top: 8px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .sales-native .sales-conn { display: grid; gap: 12px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); align-content: start; }
+      .sales-native .sales-conn-card { border-radius: 16px; padding: 14px 16px; background: var(--soft); }
+      .sales-native .sales-conn-card h3 { margin: 0 0 8px; }
+      .sales-native .sales-conn-row { display: grid; grid-template-columns: 10px 1fr auto; align-items: baseline; gap: 8px; padding: 8px 0; border-top: 1px solid var(--line); }
+      .sales-native .sales-conn-row:first-of-type { border-top: 0; }
+      .sales-native .sales-conn-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; min-width: 0; }
+      .sales-native .sales-conn-sub { font-size: 12px; color: var(--subtle); overflow-wrap: anywhere; text-align: end; }
+      .sales-native .sales-dot { width: 7px; height: 7px; border-radius: 50%; background: #e5484d; align-self: start; margin-top: 7px; }
+      .sales-native .sales-dot[data-ok="true"] { background: #2b8a3e; }
+      .sales-native .sales-statusbar { margin: 2px 0 0; }
+
+      /* 本机企微接入向导（桌面引导）沿用结构，换成原生配色 */
+      .sales-native .wecom-setup { --setup-ink: var(--ink); --setup-muted: var(--muted); --setup-line: var(--line); --setup-background: var(--paper); --setup-blue: var(--ink); --setup-blue-ink: var(--ink); --setup-blue-soft: var(--hover); padding: 0; color: var(--ink); background: transparent; }
+      .wecom-setup__card { display: grid; grid-template-columns: 200px minmax(0, 1fr); width: 100%; min-height: 480px; border: 1px solid var(--setup-line); border-radius: 20px; overflow: hidden; background: var(--setup-background); }
+      .wecom-setup__rail { display: flex; flex-direction: column; gap: 22px; padding: 18px 12px; border-right: 1px solid var(--setup-line); }
       .wecom-setup__brand { display: grid; gap: 3px; padding: 0 10px; }
-      .wecom-setup__brand strong { font-size: 15px; line-height: 1.4; font-weight: 650; }
+      .wecom-setup__brand strong { font-size: 16px; font-weight: 500; }
       .wecom-setup__brand span, .wecom-setup__rail-note { font-size: 12px; color: var(--setup-muted); }
-      .wecom-setup__steps { display: grid; gap: 7px; margin: 0; padding: 0; list-style: none; }
-      .wecom-setup__step { display: flex; gap: 9px; align-items: center; min-height: 42px; padding: 8px 10px; border-radius: 9px; color: var(--setup-muted); }
-      .wecom-setup__step b { font-weight: 600; }
-      .wecom-setup__step[aria-current=step] { background: var(--setup-blue-soft); color: var(--setup-blue-ink); }
+      .wecom-setup__steps { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
+      .wecom-setup__step { display: flex; gap: 9px; align-items: center; min-height: 34px; padding: 0 10px; border-radius: 10px; color: var(--setup-muted); }
+      .wecom-setup__step b { font-weight: 500; }
+      .wecom-setup__step[aria-current=step] { background: var(--setup-blue-soft); color: var(--setup-ink); }
       .wecom-setup__step[data-done=true] { color: var(--setup-ink); }
-      .wecom-setup__indicator {
-        display: grid; place-items: center; width: 22px; height: 22px; flex: 0 0 22px;
-        border: 1px solid var(--setup-line); border-radius: 50%; background: #fff;
-        font-size: 11px; line-height: 1; font-variant-numeric: tabular-nums;
-      }
-      .wecom-setup__step[aria-current=step] .wecom-setup__indicator { border-color: var(--setup-blue-ink); color: #fff; background: var(--setup-blue-ink); }
-      .wecom-setup__step[data-done=true] .wecom-setup__indicator { border-color: #dce7ff; color: var(--setup-blue-ink); background: var(--setup-blue-soft); }
-      .wecom-setup__rail .wecom-setup__rail-note { margin-top: auto; padding: 14px 10px 0; border-top: 1px solid var(--setup-line); line-height: 1.6; }
-      .wecom-setup__main { display: flex; flex-direction: column; min-width: 0; padding: clamp(20px, 4cqi, 38px); }
-      .sales-native .wecom-setup__main h2 { font-size: clamp(22px, 3cqi, 25px); font-weight: 600; line-height: 1.3; }
-      .sales-native .wecom-setup__lead { margin-top: 9px; font-size: 14px; color: var(--setup-muted); line-height: 1.65; }
-      .wecom-setup__body { display: grid; gap: 14px; margin-top: 24px; min-width: 0; }
-      .wecom-setup__notice, .wecom-setup__account, .wecom-setup__receipt, .wecom-setup__review {
-        padding: 15px 16px; border: 1px solid var(--setup-line); border-radius: 10px; min-width: 0;
-      }
-      .wecom-setup__notice { color: var(--setup-muted); background: #f7f8fa; line-height: 1.55; overflow-wrap: anywhere; }
-      .wecom-setup__notice[data-error=true] { color: #933023; border-color: #efcfca; background: #fff7f5; }
-      .wecom-setup__account { display: grid; gap: 8px; overflow-wrap: anywhere; }
-      .wecom-setup__account strong { font-size: 17px; font-weight: 650; }
+      .wecom-setup__indicator { display: grid; place-items: center; width: 20px; height: 20px; flex: 0 0 20px; border: 1px solid var(--line-strong); border-radius: 50%; font-size: 11px; }
+      .wecom-setup__step[aria-current=step] .wecom-setup__indicator { border-color: var(--setup-ink); }
+      .wecom-setup__step[data-done=true] .wecom-setup__indicator { background: var(--primary-bg); color: var(--primary-ink); border-color: var(--primary-bg); }
+      .wecom-setup__rail .wecom-setup__rail-note { margin-top: auto; padding: 12px 10px 0; border-top: 1px solid var(--setup-line); line-height: 1.6; }
+      .wecom-setup__main { display: flex; flex-direction: column; min-width: 0; padding: 22px 24px; }
+      .sales-native .wecom-setup__main h2 { font-size: 18px; font-weight: 500; }
+      .sales-native .wecom-setup__lead { margin-top: 6px; font-size: 13px; color: var(--setup-muted); line-height: 1.65; }
+      .wecom-setup__body { display: grid; gap: 12px; margin-top: 18px; min-width: 0; }
+      .wecom-setup__notice, .wecom-setup__account, .wecom-setup__receipt, .wecom-setup__review { padding: 14px 16px; border-radius: 16px; background: var(--soft); min-width: 0; }
+      .wecom-setup__notice { color: var(--setup-muted); line-height: 1.55; overflow-wrap: anywhere; }
+      .wecom-setup__notice[data-error=true] { color: var(--red); background: var(--red-soft); }
+      .wecom-setup__account { display: grid; gap: 6px; overflow-wrap: anywhere; }
+      .wecom-setup__account strong { font-size: 16px; font-weight: 500; }
       .wecom-setup__account small, .wecom-setup__hint { color: var(--setup-muted); font-size: 13px; line-height: 1.55; }
       .wecom-setup__choices { display: grid; gap: 8px; max-height: 260px; overflow: auto; }
       .wecom-setup__choice { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
-      .wecom-setup__choice:has(:checked) { border-color: #abc4fc; background: var(--setup-blue-soft); }
-      .wecom-setup__choice input { margin: 4px 0 0; accent-color: var(--setup-blue); }
+      .wecom-setup__choice:has(:checked) { box-shadow: inset 0 0 0 1px var(--ink); }
+      .wecom-setup__choice input { margin: 4px 0 0; accent-color: var(--ink); }
       .wecom-setup__choice span { display: grid; gap: 4px; min-width: 0; }
       .wecom-setup__identify { justify-self: start; }
       .wecom-setup__identity-form { display: grid; gap: 8px; }
       .wecom-setup__identity-form label { display: grid; gap: 4px; }
-      .wecom-setup__identity-form input { width: 100%; min-width: 0; text-align: left; }
+      .wecom-setup__identity-form input { width: 100%; }
       .wecom-setup__receipt { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
       .wecom-setup__metric { display: grid; gap: 4px; align-content: start; }
       .wecom-setup__metric dt { color: var(--setup-muted); font-size: 12px; }
-      .wecom-setup__metric dd { margin: 0; font-size: 20px; font-weight: 650; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
+      .wecom-setup__metric dd { margin: 0; font-size: 20px; font-weight: 500; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
       .wecom-setup__review { display: grid; gap: 9px; }
       .wecom-setup__review-list { display: grid; gap: 8px; max-height: 180px; overflow: auto; }
       .wecom-setup__review-list label { display: flex; gap: 8px; align-items: center; line-height: 1.5; overflow-wrap: anywhere; }
-      .wecom-setup__review-list input { accent-color: var(--setup-blue); }
-      .wecom-setup__footer {
-        display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between;
-        margin-top: auto; padding-top: 28px; gap: 12px;
-      }
-      .sales-native .wecom-setup__primary {
-        min-height: 48px; padding: 0 17px; border: 1px solid transparent; border-radius: 10px;
-        background: var(--setup-ink); color: #fff; font-size: 14px; font-weight: 600; cursor: pointer;
-      }
-      .sales-native .wecom-setup__primary:hover:not(:disabled) { background: #43454a; }
-      .wecom-setup__primary:disabled { opacity: .48; cursor: default; }
-      .sales-native .wecom-setup__link {
-        border: 0; border-radius: 6px; padding: 8px 5px; background: transparent;
-        color: var(--setup-muted); text-align: left; cursor: pointer;
-      }
-      .sales-native .wecom-setup__link:hover { color: var(--setup-blue-ink); }
-      @container (max-width: 590px) {
-        .wecom-setup__card { grid-template-columns: minmax(0, 1fr); min-height: 0; }
-        .wecom-setup__rail { padding: 14px; gap: 10px; border-right: 0; border-bottom: 1px solid var(--setup-line); }
-        .wecom-setup__brand { display: flex; align-items: baseline; gap: 7px; padding: 0 4px; }
-        .wecom-setup__rail-note { display: none; }
-        .wecom-setup__steps { grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 3px; }
-        .wecom-setup__step { padding: 6px 4px; gap: 4px; min-width: 0; font-size: 12px; }
-        .wecom-setup__indicator { width: 18px; height: 18px; flex-basis: 18px; font-size: 10px; }
-        .wecom-setup__receipt { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        .wecom-setup__footer { justify-content: flex-start; }
-        .sales-native .wecom-setup__primary { width: 100%; }
-      }
-      .sales-native .sales-form { display: grid; gap: 8px; }
-      .sales-native .sales-form label { display: grid; gap: 4px; color: var(--muted); font-size: 12px; }
-      .sales-native .sales-form textarea { resize: vertical; min-height: 62px; width: 100%; color: var(--ink); }
-      .sales-native .sales-submit { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
-      .sales-native .sales-submit label, .sales-native .sales-submit select { flex: 1; }
-      .sales-native .sales-events { list-style: none; margin: 0; padding: 0; display: grid; gap: 11px; }
-      .sales-native .sales-events li { padding-inline-start: 10px; border-inline-start: 2px solid var(--line); overflow-wrap: anywhere; }
-      .sales-native .sales-events p { margin-top: 4px; white-space: pre-wrap; line-height: 1.55; }
-      .sales-native .sales-event-head { display: flex; justify-content: space-between; gap: 8px; flex-wrap: wrap; }
-      .sales-native .sales-event-revoke { margin-top: 5px; }
-      .sales-native .sales-events li[data-revoked="true"] > p { color: var(--muted); }
-      .sales-native .sales-feedback { margin-top: 10px; }
-      .sales-native .sales-feedback[data-error="true"] { color: var(--dsw-alias-state-danger, #b23e46); }
-      .sales-native .sales-knowledge-grid { display: grid; grid-template-columns: minmax(0, 1fr) minmax(0, 1fr); gap: 14px; margin-top: 14px; }
-      .sales-native .sales-knowledge-grid > section { min-width: 0; padding: 16px; border: 1px solid var(--soft-line); border-radius: 12px; background: var(--paper); box-shadow: var(--card-shadow); }
-      .sales-native .sales-knowledge-grid ul { margin: 8px 0 0; padding: 0; list-style: none; }
-      .sales-native .sales-knowledge-grid li { padding: 8px 0; border-bottom: 1px solid var(--soft-line); }
-      .sales-native .sales-knowledge-grid li:last-child { border-bottom: 0; }
-      .sales-native .sales-knowledge-grid p { margin-top: 8px; line-height: 1.65; white-space: pre-wrap; overflow-wrap: anywhere; }
-      .sales-native .sales-statusbar { margin: 2px 0 0; }
-      .sales-native .sales-conn { display: grid; gap: 14px; padding: 20px 26px; grid-template-columns: repeat(auto-fit, minmax(280px, 1fr)); align-content: start; }
-      .sales-native .sales-conn-card { border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; background: var(--paper); }
-      .sales-native .sales-conn-card h3 { margin: 0 0 10px; font-size: 13px; }
-      .sales-native .sales-conn-row { display: grid; grid-template-columns: 10px 1fr auto; align-items: baseline; gap: 8px; padding: 7px 0; border-top: 1px solid var(--line); }
-      .sales-native .sales-conn-row:first-of-type { border-top: 0; }
-      .sales-native .sales-conn-main { display: flex; flex-wrap: wrap; align-items: baseline; gap: 6px; min-width: 0; }
-      .sales-native .sales-conn-sub { font-size: 11px; overflow-wrap: anywhere; text-align: end; }
-      .sales-native .sales-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--dsw-alias-state-danger, #b23e46); align-self: start; margin-top: 6px; }
-      .sales-native .sales-dot[data-ok="true"] { background: var(--dsw-alias-state-success, #2f9e63); }
-      @container (max-width: 700px) {
-        .sales-native .sales-grid, .sales-native .sales-grid[data-workspace="true"] { grid-template-columns: minmax(0,1fr); padding: 12px; gap: 12px; }
-        .sales-native .sales-queue { max-height: 45dvh; min-height: 0; }
-        .sales-native .sales-overview { grid-template-columns: minmax(0,1fr); }
-        .sales-native .sales-knowledge-grid { grid-template-columns: minmax(0,1fr); }
-        .sales-native .sales-daily-kpis { grid-template-columns: repeat(2,minmax(0,1fr)); }
-        .sales-native .sales-workspace-pane { padding: 0; }
-        .sales-native .sales-daily { padding-inline: 16px; }
+      .wecom-setup__footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; margin-top: auto; padding-top: 22px; gap: 12px; }
+      .sales-native .wecom-setup__primary { height: 36px; padding: 0 16px; border: 0; border-radius: 12px; background: var(--primary-bg); color: var(--primary-ink); font-size: 13px; cursor: pointer; }
+      .sales-native .wecom-setup__primary:hover:not(:disabled) { opacity: .86; }
+      .wecom-setup__primary:disabled { opacity: .45; cursor: default; }
+      .sales-native .wecom-setup__link { border: 0; border-radius: 8px; padding: 6px 4px; background: transparent; color: var(--setup-muted); cursor: pointer; }
+      .sales-native .wecom-setup__link:hover { color: var(--setup-ink); }
+
+      /* ── 窄屏 ─────────────────────────────────────────────── */
+      @container (max-width: 760px) {
+        .sales-native .sales-page { padding: 18px 14px 28px; }
+        .sales-native .sales-search-field { min-width: 0; flex: 1; }
+        .sales-native .sales-convo { grid-template-columns: minmax(0, 1fr); height: auto; }
+        .sales-native .sales-threads { display: none; }
+        .sales-native .sales-split { grid-template-columns: minmax(0, 1fr); }
+        .sales-native .sales-split-nav { border-right: 0; border-bottom: 1px solid var(--line); grid-auto-flow: column; overflow-x: auto; }
+        .sales-native .sales-overview, .sales-native .sales-knowledge-grid { grid-template-columns: minmax(0,1fr); }
         .sales-native .sales-daily-todo { grid-template-columns: minmax(0,1fr) auto; }
-        .sales-native .sales-daily-step { grid-column: 1 / -1; grid-row: 2; }
-        .sales-native .sales-head, .sales-native .sales-list, .sales-native .sales-side { padding: 16px; }
+        .wecom-setup__card { grid-template-columns: minmax(0, 1fr); min-height: 0; }
+        .wecom-setup__rail { border-right: 0; border-bottom: 1px solid var(--setup-line); }
+        .wecom-setup__receipt { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       }
     `;
 
@@ -332,6 +335,7 @@ const bundle = {
     }, h('path', { d: path }));
     const inboxIcon = icon('M4 5h16l2 10v4H2v-4L4 5zm-2 10h6l2 2h4l2-2h6');
     const archiveIcon = icon('M3 7h18v13H3zM3 4h18v3H3zM9 12h6');
+    const salesIcon = icon('M4 19V9M10 19V5M16 19v-7M22 19H2');
     const peopleIcon = icon('M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4m-5-6a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm6 0a3 3 0 0 0-3-3');
     const connIcon = icon('M9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0zM3.6 9a9 9 0 0 1 4.4-4.6M20.4 9a9 9 0 0 0-4.4-4.6M3.6 15a9 9 0 0 0 4.4 4.6M20.4 15a9 9 0 0 1-4.4 4.6');
 
@@ -2108,6 +2112,285 @@ const bundle = {
             : '等待首次公司飞书登录'))));
     }
 
+    // ── 工作台外壳：弹窗、测试实例标识、员工引导、设置向导（接口见 r4-api-contract.md） ──
+    async function salesApi(name, body, signal) {
+      const response = await fetch(teamApi + name, body ? {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal,
+      } : { signal });
+      checkSession(response);
+      let data = {};
+      try { data = await response.json(); } catch { data = {}; }
+      if (!response.ok) {
+        throw Object.assign(new Error(data.error || '暂时不可用，请稍后重试'), { code: data.code, status: response.status });
+      }
+      return data;
+    }
+
+    const toneOf = state => ({ ok: 'green', warn: 'orange', error: 'red', todo: '' })[state] || '';
+    const stateText = { ok: '已完成', warn: '需留意', error: '有问题', todo: '待配置' };
+    const pill = (text, tone = '', props = {}) => h('span', { className: 'sales-pill', 'data-tone': tone, ...props }, text);
+
+    function Modal({ title, onClose, children, wide = true }) {
+      useEffect(() => {
+        const onKey = event => { if (event.key === 'Escape') onClose(); };
+        window.addEventListener('keydown', onKey);
+        return () => window.removeEventListener('keydown', onKey);
+      }, [onClose]);
+      return h('div', { className: 'sales-modal', role: 'presentation', onClick: event => { if (event.target === event.currentTarget) onClose(); } },
+        h('section', { className: 'sales-modal-box', role: 'dialog', 'aria-modal': true, 'aria-label': title,
+          style: wide ? undefined : { width: 'min(100%, 560px)' } },
+          h('div', { className: 'sales-modal-head' }, h('h2', null, title),
+            h('button', { type: 'button', className: 'sales-icon-button', 'aria-label': '关闭', onClick: onClose }, '×')),
+          h('div', { className: 'sales-modal-body' }, children)));
+    }
+
+    function SandboxBanner({ sandbox }) {
+      if (!sandbox) return null;
+      return h('p', { className: 'sales-banner', 'data-tone': 'orange', role: 'status' },
+        h('strong', null, '测试实例'), '不会写入飞书、不会发企微和飞书消息，被拦下的操作在「设置 → 测试实例记录」里能看到。');
+    }
+
+    const onboardingLabels = {
+      feishu: ['飞书登录', '确认你是公司的人'],
+      wecom: ['绑定企业微信', '用自己的企微扫一下'],
+      collector: ['安装采集助手', '在你的电脑上自动同步企微聊天'],
+      ready: ['开始使用', '新客户进来会在飞书提醒你'],
+    };
+
+    function OnboardingSteps({ initial = null }) {
+      const [steps, setSteps] = useState(initial);
+      useEffect(() => {
+        if (initial) return;
+        const controller = new AbortController();
+        const load = () => salesApi('onboarding', null, controller.signal).then(result => setSteps(result.steps || []), () => setSteps([]));
+        void load();
+        const timer = window.setInterval(() => { void load(); }, 30000);
+        return () => { controller.abort(); window.clearInterval(timer); };
+      }, []);
+      if (!steps?.length || steps.every(step => step.status === 'done')) return null;
+      const current = steps.find(step => step.status !== 'done');
+      return h('section', { className: 'sales-soft-card', 'aria-label': '开通步骤' },
+        h('div', { className: 'sales-section-title' }, h('h3', null, '还差几步就能开始用'), h('span', null, '每一步只需要扫码或点一下')),
+        h('ol', { className: 'sales-items', style: { counterReset: 'none' } },
+          ...steps.map((step, index) => {
+            const [title, desc] = onboardingLabels[step.id] || [step.id, ''];
+            const done = step.status === 'done';
+            const active = step === current;
+            return h('li', { key: step.id, className: 'sales-item', style: { cursor: 'default' } },
+              h('span', { className: 'sales-tile', style: done ? { background: 'var(--primary-bg)', color: 'var(--primary-ink)', borderColor: 'var(--primary-bg)' }
+                : active ? { borderColor: 'var(--ink)', color: 'var(--ink)' } : undefined }, done ? '✓' : String(index + 1)),
+              h('span', { className: 'sales-item-main' },
+                h('span', { className: 'sales-item-title' }, h('span', null, title)),
+                h('span', { className: 'sales-item-desc' }, step.message || desc)),
+              h('span', { className: 'sales-item-side' },
+                done ? pill('已完成', 'green')
+                  : active && step.id === 'wecom' ? button('去绑定', { className: 'sales-button sales-primary',
+                    onClick: () => window.dispatchEvent(new Event('sales-binding-required')) })
+                  : active && step.id === 'collector' && step.download ? h('a', { className: 'sales-button sales-primary', href: step.download }, '下载采集助手')
+                  : null));
+          })),
+        current?.id === 'collector' && caption('下载后双击「安装采集助手」，不用填任何东西；浏览器打开后点「这是我的电脑」，右下角图标变绿就好了。'));
+    }
+
+    async function copyText(value) {
+      try { await navigator.clipboard.writeText(value); return true; } catch { return false; }
+    }
+
+    function CopyRow({ label, value }) {
+      const [done, setDone] = useState('');
+      return h('div', { className: 'sales-setting-row' },
+        h('span', null, h('span', null, label)),
+        h('span', { className: 'sales-actions' },
+          h('code', { style: { fontSize: '13px', background: 'var(--soft)', borderRadius: '8px', padding: '4px 8px', overflowWrap: 'anywhere' } }, value),
+          button(done || '复制', { onClick: async () => {
+            setDone(await copyText(value) ? '已复制' : '请手动复制');
+            window.setTimeout(() => setDone(''), 2000);
+          } })));
+    }
+
+    function initialValues(fields = []) {
+      return Object.fromEntries(fields.map(field => [field.key,
+        field.type === 'secret' ? '' : field.type === 'toggle' ? Boolean(field.value) : field.value ?? '']));
+    }
+
+    function SetupField({ field, value, onChange, disabled }) {
+      const id = 'setup-' + field.key;
+      const common = { id, name: field.key, disabled };
+      let control;
+      if (field.type === 'toggle') {
+        control = h('input', { ...common, type: 'checkbox', checked: Boolean(value), onChange: event => onChange(event.target.checked) });
+      } else if (field.type === 'select') {
+        control = h('select', { ...common, value: value ?? '', onChange: event => onChange(event.target.value), style: { width: '260px' } },
+          ...(field.options || []).map(option => h('option', { key: option.value, value: option.value }, option.label)));
+      } else {
+        const secretSet = field.type === 'secret' && field.value?.set;
+        control = h('input', {
+          ...common, autoComplete: 'off', value: value ?? '', style: { width: '260px', height: '32px' },
+          type: field.type === 'secret' ? 'password' : ['number', 'time'].includes(field.type) ? field.type : 'text',
+          placeholder: field.type === 'secret' ? (secretSet ? '已填写，留空表示不修改' : '请粘贴') : '',
+          onChange: event => onChange(event.target.value),
+        });
+      }
+      return h('div', { className: 'sales-setting-row' },
+        h('label', { htmlFor: id }, h('span', null, field.label + (field.required ? ' *' : '')), field.help && h('small', null, field.help)),
+        control);
+    }
+
+    function SetupStep({ step, onStep, sandbox }) {
+      const [values, setValues] = useState(() => initialValues(step.fields));
+      const [busy, setBusy] = useState('');
+      const [note, setNote] = useState(null);
+      const [groups, setGroups] = useState(null);
+      const [groupId, setGroupId] = useState('');
+      const fields = step.fields || [];
+      async function run(label, body, after) {
+        setBusy(label);
+        setNote(null);
+        try {
+          const result = await salesApi('setup', body);
+          if (after) after(result); else onStep(result);
+          return result;
+        } catch (error) {
+          setNote({ text: error.message, error: true });
+          return null;
+        } finally { setBusy(''); }
+      }
+      async function saveAndCheck(event) {
+        event.preventDefault();
+        const changed = Object.fromEntries(Object.entries(values)
+          .filter(([key, value]) => !(fields.find(field => field.key === key)?.type === 'secret' && value === '')));
+        const saved = await run('保存中…', { action: 'save', step: step.id, values: changed });
+        if (!saved) return;
+        setValues(initialValues(saved.fields));
+        const checked = await run('检测中…', { action: 'check', step: step.id });
+        if (checked) setNote({ text: checked.status === 'ok' ? '已保存，检测通过' : '已保存，检测结果见下方' });
+      }
+      const actions = step.actions || [];
+      return h('div', { className: 'sales-split-main', 'aria-busy': Boolean(busy) },
+        h('div', { className: 'sales-person' }, h('h2', null, step.title), pill(stateText[step.status] || stateText.todo, toneOf(step.status))),
+        step.summary && caption(step.summary),
+        note && h('p', { className: 'sales-feedback', 'data-error': note.error, role: note.error ? 'alert' : 'status' }, note.text),
+        fields.length > 0 && h('form', { onSubmit: event => void saveAndCheck(event) },
+          ...fields.map(field => h(SetupField, { key: field.key, field, value: values[field.key], disabled: Boolean(busy),
+            onChange: value => setValues(current => ({ ...current, [field.key]: value })) })),
+          h('div', { className: 'sales-actions', style: { justifyContent: 'flex-end', paddingTop: '12px' } },
+            h('button', { type: 'submit', className: 'sales-button sales-primary', disabled: Boolean(busy) }, busy || '保存并检测'))),
+        ...(step.copy || []).map(row => h(CopyRow, { key: row.label, label: row.label, value: row.value })),
+        step.qr && h('div', { className: 'sales-setting-row' },
+          h('span', null, h('span', null, '员工登录二维码'), h('small', null, '员工用飞书扫这个码，就能自动开通')),
+          h('img', { alt: '员工登录二维码', width: 136, height: 136, src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(step.qr) })),
+        h('div', { className: 'sales-person', style: { paddingTop: '14px' } }, h('h3', null, '检测结果'),
+          h('span', { className: 'sales-actions' },
+            ...actions.filter(action => action.id !== 'list-groups').map(action => button(busy === action.label ? '处理中…' : action.label,
+              { key: action.id, disabled: Boolean(busy), onClick: () => void run(action.label, { action: action.id }) })),
+            actions.some(action => action.id === 'list-groups') && button('选择播报群', { disabled: Boolean(busy),
+              onClick: () => void run('读取群…', { action: 'list-groups' }, result => setGroups(result.groups || [])) }),
+            button(busy === '检测中…' ? '检测中…' : '重新检测', { disabled: Boolean(busy), onClick: () => void run('检测中…', { action: 'check', step: step.id }) }))),
+        groups && (groups.length ? h('div', { className: 'sales-actions' },
+          h('select', { value: groupId, onChange: event => setGroupId(event.target.value), 'aria-label': '播报群' },
+            h('option', { value: '' }, '选择一个群'), ...groups.map(group => h('option', { key: group.chatId, value: group.chatId }, group.name))),
+          button('使用这个群', { className: 'sales-button sales-primary', disabled: !groupId || Boolean(busy),
+            onClick: () => void run('保存群…', { action: 'select-group', chatId: groupId }, result => { setGroups(null); onStep(result); }) }))
+          : caption('机器人还不在任何群里：先在飞书新建群「销售首响播报」，把应用机器人拉进群，再点「选择播报群」。')),
+        (step.checks || []).length ? h('ul', { className: 'sales-items', style: { gap: '6px' } },
+          ...step.checks.map(check => h('li', { key: check.id, style: { display: 'flex', gap: '10px', alignItems: 'flex-start', padding: '6px 0' } },
+            pill(stateText[check.status] || stateText.todo, toneOf(check.status)),
+            h('span', { style: { display: 'grid', gap: '2px', minWidth: 0 } }, h('span', null, check.label),
+              check.message && caption(check.message),
+              check.fix && check.status !== 'ok' && caption('怎么处理：' + check.fix)))))
+          : caption('还没有检测。'),
+        sandbox && step.id === 'notify' && caption('当前是测试实例：开启通知后也只记录，不会真的发出。'));
+    }
+
+    function SetupWizard({ initial = null }) {
+      const [setup, setSetup] = useState(initial);
+      const [active, setActive] = useState('');
+      const [error, setError] = useState('');
+      useEffect(() => {
+        if (initial) return;
+        const controller = new AbortController();
+        salesApi('setup', null, controller.signal).then(setSetup, failure => {
+          if (!controller.signal.aborted) setError(failure.status === 404 ? '设置向导的服务端还没升级到这一版。' : failure.message);
+        });
+        return () => controller.abort();
+      }, []);
+      if (error) return h('div', { className: 'sales-split-main' }, h('h2', null, '设置向导'), caption(error, { role: 'alert' }));
+      if (!setup) return h('div', { className: 'sales-split-main' }, caption('正在读取设置…'));
+      const steps = setup.steps || [];
+      const current = steps.find(step => step.id === active) || steps.find(step => step.status !== 'ok') || steps[0];
+      const done = steps.filter(step => step.status === 'ok').length;
+      function replace(step) {
+        setSetup(previous => {
+          const next = previous.steps.map(item => item.id === step.id ? step : item);
+          const states = next.map(item => item.status);
+          const overall = states.includes('error') ? 'error' : states.includes('todo') ? 'todo' : states.includes('warn') ? 'warn' : 'ok';
+          return { ...previous, steps: next, overall };
+        });
+      }
+      return h('div', { className: 'sales-split', style: { minHeight: '480px' } },
+        h('nav', { className: 'sales-split-nav', 'aria-label': '设置步骤' },
+          h('span', { className: 'sales-label', style: { padding: '0 10px 8px' } }, '已完成 ' + done + ' / ' + steps.length + ' 步'),
+          ...steps.map(step => h('button', { key: step.id, type: 'button', 'aria-current': step === current ? 'step' : undefined,
+            onClick: () => setActive(step.id) },
+          h('span', { className: 'sales-dot-state', 'data-tone': toneOf(step.status) }), step.title))),
+        current && h(SetupStep, { key: current.id, step: current, onStep: replace, sandbox: setup.sandbox }));
+    }
+
+    function SandboxLog() {
+      const [log, setLog] = useState(null);
+      const [error, setError] = useState('');
+      async function load(before) {
+        try {
+          const result = await salesApi('sandbox-log?limit=50' + (before ? '&before=' + encodeURIComponent(before) : ''));
+          setLog(current => before && current ? { ...result, entries: [...current.entries, ...result.entries] } : result);
+        } catch (failure) { setError(failure.message); }
+      }
+      useEffect(() => { void load(); }, []);
+      if (error) return caption(error, { role: 'alert' });
+      if (!log) return caption('正在读取…');
+      if (!log.enabled) return caption('当前不是测试实例，没有拦截记录。');
+      return h('div', { className: 'sales-daily' },
+        caption('测试实例里被拦下的对外操作，最新的在最上面。'),
+        log.entries.length ? h('ul', { className: 'sales-items' }, ...log.entries.map(entry => h('li', { key: entry.id, className: 'sales-card' },
+          h('div', { className: 'sales-person' }, h('span', { className: 'sales-actions' },
+            pill({ feishu: '飞书', wecom: '企微', model: 'AI' }[entry.target] || entry.target, 'blue'), h('strong', { style: { fontWeight: 500 } }, entry.action)),
+            caption(when(entry.at))),
+          caption(entry.summary),
+          h('details', null, h('summary', { className: 'sales-muted' }, '查看内容'),
+            h('pre', { style: { whiteSpace: 'pre-wrap', fontSize: '12px', margin: '8px 0 0' } }, JSON.stringify(entry.payload, null, 2))))))
+          : caption('还没有被拦截的操作。'),
+        log.next && button('加载更早的记录', { onClick: () => void load(log.next) }));
+    }
+
+    function AiShadowSettings() {
+      const [state, setState] = useState(null);
+      const [error, setError] = useState('');
+      const [busy, setBusy] = useState(false);
+      useEffect(() => { salesApi('ai-shadow').then(setState, failure => setError(failure.message)); }, []);
+      async function save(body) {
+        setBusy(true);
+        try { setState(await salesApi('ai-shadow', body)); } catch (failure) { setError(failure.message); } finally { setBusy(false); }
+      }
+      if (error) return caption(error, { role: 'alert' });
+      if (!state) return caption('正在读取…');
+      const labels = { communication: '有效沟通', appointment: '预约', diagnosis: '完成诊断', grade: '客户等级' };
+      return h('div', { className: 'sales-daily' },
+        h('div', { className: 'sales-setting-row' },
+          h('span', null, h('span', null, 'AI 判定方式'), h('small', null, state.mode === 'shadow'
+            ? '现在是「只建议」：AI 的判断只给销售参考，人确认后才计入日报' : '现在是「自动计入」：把握高的判断直接计入日报，只影响开启之后的日期')),
+          button(state.mode === 'shadow' ? '改为自动计入' : '改回只建议', { disabled: busy, onClick: () => {
+            if (state.mode === 'shadow' && !window.confirm('开启后，AI 把握高的判断会直接计入日报（只影响今天之后），确定吗？')) return;
+            void save({ action: 'set-mode', mode: state.mode === 'shadow' ? 'auto' : 'shadow' });
+          } })),
+        h('div', { className: 'sales-stats' }, ...Object.entries(labels).map(([key, label]) => {
+          const row = state.stats?.[key] || {};
+          return h('div', { key, className: 'sales-stat' }, h('span', null, label + ' · 和人一致'),
+            h('strong', null, row.rate == null ? '—' : Math.round(row.rate * 100) + '%'),
+            h('small', null, '人工确认 ' + (row.reviewed || 0) + ' / AI 判断 ' + (row.judged || 0)));
+        })),
+        state.daily && caption('今天 AI 调用 ' + state.daily.used + ' / ' + state.daily.limit + ' 次' + (state.daily.paused ? ' · 已暂停，' + when(state.daily.pausedUntil) + ' 恢复' : '')));
+    }
+
     async function collectorRequest(body) {
       const response = await fetch(teamApi + 'collector', body ? {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
@@ -2166,7 +2449,7 @@ const bundle = {
             : button('吊销设备', { disabled: busy, onClick: () => setSelected(device.id) })))));
     }
 
-    function CustomerClaims({ leads, manager, canImport, target, onChanged }) {
+    function CustomerClaims({ leads, manager, canImport, target, onChanged, inline = false }) {
       const [rows, setRows] = useState([]);
       const [coverage, setCoverage] = useState([]);
       const [backfill, setBackfill] = useState(null);
@@ -2238,11 +2521,15 @@ const bundle = {
         const timer = window.setInterval(() => { void refresh(); }, 3000);
         return () => window.clearInterval(timer);
       }, [backfill?.importing]);
-      useEffect(() => { if (target) void refresh(); }, [target?.id]);
-      return h('details', { className: 'sales-claims', open: target ? true : undefined, onToggle: event => {
-        if (event.currentTarget.open) void refresh();
-      } },
-        h('summary', null, '待认领会话' + (loaded ? ' · ' + rows.length : '')),
+      useEffect(() => { if (target || inline) void refresh(); }, [target?.id, inline]);
+      return h(inline ? 'section' : 'details', inline ? { className: 'sales-claims', 'aria-label': '待认领会话' }
+        : { className: 'sales-claims', open: target ? true : undefined, onToggle: event => {
+          if (event.currentTarget.open) void refresh();
+        } },
+        inline ? h('div', { className: 'sales-banner' },
+          '待认领 ', h('strong', null, loaded ? rows.length : '…'),
+          h('span', { style: { marginLeft: 'auto' } }, '靠添加时间、首条问候、备注名和手机号自动匹配，对上一次就永久记住'))
+          : h('summary', null, '待认领会话' + (loaded ? ' · ' + rows.length : '')),
         feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status' }),
         backfill && !backfill.ready && h('div', { className: 'sales-claim', role: 'status' },
           caption(backfill.issue || (backfill.importing ? '正在导入存量客户…' :
@@ -2305,86 +2592,113 @@ const bundle = {
         }));
     }
 
+    const minutesSince = iso => Number.isFinite(Date.parse(iso)) ? Math.max(0, Math.round((Date.now() - Date.parse(iso)) / 60000)) : null;
+    const todayKey = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
+
+    // 客户在列表 / 会话列表里显示的状态：首响优先，其次到期，最后是跟进阶段
+    function customerState(item) {
+      const response = item.firstResponse;
+      if (response?.state === 'waiting') {
+        const minutes = minutesSince(item.enteredAt);
+        return { text: minutes == null ? '待首响' : '待首响 ' + minutes + ' 分钟', tone: 'orange', hot: true };
+      }
+      if (response?.state === 'unknown' && response.reason === 'possible-reply') return { text: '可能已回复', tone: 'blue', hot: true };
+      const due = typeof item.nextAt === 'string' ? item.nextAt.slice(0, 10) : '';
+      if (due && item.queueStatus !== 'closed') {
+        const today = todayKey();
+        if (due < today) return { text: '已逾期', tone: 'red' };
+        if (due === today) return { text: '今天到期', tone: 'red' };
+      }
+      return { text: queueLabel(item), tone: item.queueStatus === 'following' ? 'blue' : '' };
+    }
+
+    function CustomerRow({ item, manager, onOpen }) {
+      const state = customerState(item);
+      const grade = displayGrade(item);
+      const lastChat = item.chatFacts?.recent?.at?.(-1);
+      const desc = [item.nextStep || (lastChat && lastChat.text) || item.note || item.source, manager && item.owner?.name]
+        .filter(Boolean).join(' · ');
+      return h('li', null, h('button', { type: 'button', className: 'sales-item', 'data-hot': state.hot || undefined, onClick: () => onOpen(item.id) },
+        h('span', { className: 'sales-tile', 'aria-hidden': true }, [...(item.name || '客')][0]),
+        h('span', { className: 'sales-item-main' },
+          h('span', { className: 'sales-item-title' }, h('span', null, item.name), grade && h('span', { className: 'sales-grade' }, grade + ' 级')),
+          h('span', { className: 'sales-item-desc' }, desc || '暂无记录')),
+        h('span', { className: 'sales-item-side' },
+          h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text),
+          item.nextAt && h('span', null, '下次 ' + item.nextAt.slice(5, 10).replace('-', '/')))));
+    }
+
     function SalesPanel({ view, navigate, initialData, onLogout }) {
-      const isInbox = view === inbox;
       const link = teamMode ? new URLSearchParams(window.location.search) : new URLSearchParams();
       const linkedId = link.get('customer');
       const [data, setData] = useState(initialData || null);
       const role = teamMode ? (data.person.role === 'owner' ? 'manager' : data.person.id) : 'manager';
-      const [workMode, setWorkMode] = useState(window.location.hash === '#sales-workspace');
-      const [showDaily, setShowDaily] = useState(reportHashes.includes(window.location.hash));
-      const [masterOpen, setMasterOpen] = useState(window.location.hash === '#sales-feishu-master');
-      const [showCollector, setShowCollector] = useState(link.get('collector') === '1');
-      const [showAccounts, setShowAccounts] = useState(false);
-      const [showKnowledge, setShowKnowledge] = useState(false);
-      const [showSetup, setShowSetup] = useState(() => teamMode &&
-        (initialData.openConnectionGuide || (!initialData.desktopOnboarding && new URLSearchParams(window.location.search).get('setup') === '1')));
-      useEffect(() => {
-        const onHashChange = () => {
-          setMasterOpen(window.location.hash === '#sales-feishu-master');
-          if (reportHashes.includes(window.location.hash)) {
-            setShowCollector(false);
-            setShowSetup(false);
-            setShowDaily(true);
-            setWorkMode(false);
-            setShowAccounts(false);
-            setShowKnowledge(false);
-          }
-        };
-        window.addEventListener('hashchange', onHashChange);
-        return () => window.removeEventListener('hashchange', onHashChange);
-      }, []);
-      const [workspaceTab, setWorkspaceTab] = useState('portrait');
+      const manager = role === 'manager';
+      const admin = Boolean(data?.peopleAdmin);
+      const settingsSections = [
+        admin && ['wizard', '设置向导'],
+        ['connection', initialData?.desktopOnboarding ? '同步企微' : '接入检查'],
+        admin && ['people', '人员'],
+        !admin && data?.salesAccountsReady && ['accounts', '销售账号'],
+        data?.salesAccountsReady && ['knowledge', '飞书知识库'],
+        admin && ['ai', 'AI 判定'],
+        ['collector', '我的采集'],
+        data?.sandbox && ['sandbox', '测试实例记录'],
+      ].filter(Boolean);
+      const initialTab = () => {
+        if (link.get('collector') === '1') return ['settings', 'collector'];
+        if (initialData?.openConnectionGuide || (!initialData?.desktopOnboarding && link.get('setup') === '1')) return ['settings', 'connection'];
+        if (window.location.hash === '#sales-feishu-master') return [manager ? 'team' : 'daily', 'master'];
+        if (window.location.hash === '#sales-daily') return [manager ? 'team' : 'daily', ''];
+        if (link.get('firstResponse')) return ['customers', ''];
+        return ['customers', ''];
+      };
+      const [[tab, subView], setRoute] = useState(initialTab);
+      const [settingsSection, setSettingsSection] = useState(() => initialTab()[0] === 'settings' ? initialTab()[1] : (admin ? 'wizard' : 'collector'));
+      const [openId, setOpenId] = useState(linkedId && initialData?.chatWorkspaceReady ? linkedId : '');
+      const [detailId, setDetailId] = useState(linkedId && !initialData?.chatWorkspaceReady ? linkedId : '');
       const [search, setSearch] = useState('');
       const [queueFilter, setQueueFilter] = useState(() => {
         const linked = initialData?.leads?.find(item => item.id === linkedId);
         return linked && !inCurrentQueue(linked) ? linked.queueStatus : 'current';
       });
-      const [assigned, setAssigned] = useState(false);
-      const [selectedId, setSelectedId] = useState(linkedId || preferredLeadId);
       const [matching, setMatching] = useState(link.get('firstResponse') === 'match' ? linkedId : '');
       const [confirming, setConfirming] = useState(link.get('firstResponse') === 'confirm' ? linkedId : '');
       const [busy, setBusy] = useState(false);
       const [feedback, setFeedback] = useState(null);
       const [masterReceipts, setMasterReceipts] = useState({});
+      const go = (next, sub = '') => {
+        setRoute([next, sub]);
+        setOpenId('');
+        setFeedback(null);
+        const hash = next === 'daily' || next === 'team' ? (sub === 'master' ? '#sales-feishu-master' : '#sales-daily') : '#sales-mine';
+        if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
+      };
       useEffect(() => {
-        const openWorkspace = () => {
-          if (window.location.hash === '#sales-workspace') setWorkMode(true);
+        const onHash = () => {
+          if (window.location.hash === '#sales-feishu-master') setRoute([manager ? 'team' : 'daily', 'master']);
+          else if (window.location.hash === '#sales-daily') setRoute([manager ? 'team' : 'daily', '']);
         };
-        window.addEventListener('hashchange', openWorkspace);
-        return () => window.removeEventListener('hashchange', openWorkspace);
-      }, []);
-      useEffect(() => {
-        if (teamMode) return;
-        const controller = new AbortController();
-        getLead(null, controller.signal).then(result => {
-          if (controller.signal.aborted) return;
-          setData(result);
-        }).catch(error => {
-          if (!controller.signal.aborted) setFeedback({ text: error.message, error: true });
-        });
-        return () => controller.abort();
-      }, [isInbox]);
+        window.addEventListener('hashchange', onHash);
+        return () => window.removeEventListener('hashchange', onHash);
+      }, [manager]);
 
       const leads = (data?.leads || []).filter(item => item.id !== 'DEMO-001' && !item.feishuPilot);
       const agents = data?.agents || [];
-      // 「待分派」入口已停用：企微客资在导入时就归属接待员工，不存在无主队列。
-      // 主管在「我的客户」看团队全量，销售看自己的；assign API 仍保留作兜底。
-      const visible = leads.filter(item => isInbox
-        ? role === 'manager' && (assigned ? !!item.owner : !item.owner)
-        : role === 'manager' || item.owner?.id === role);
+      const visible = leads.filter(item => manager || item.owner?.id === role);
       const queueCounts = { current: 0, first: 0, following: 0, reactivate: 0, closed: 0 };
       for (const item of visible) {
         if (Object.hasOwn(queueCounts, item.queueStatus) && item.queueStatus !== 'current') queueCounts[item.queueStatus]++;
         if (inCurrentQueue(item)) queueCounts.current++;
       }
-      const filtered = isInbox ? visible : visible.filter(item =>
-        queueFilter === 'current' ? inCurrentQueue(item) : item.queueStatus === queueFilter);
+      const filtered = visible.filter(item => queueFilter === 'current' ? inCurrentQueue(item) : item.queueStatus === queueFilter);
       const query = search.trim().toLocaleLowerCase();
-      const displayed = query ? filtered.filter(item => [item.name, item.owner?.name, item.source]
+      const displayed = query ? filtered.filter(item => [item.name, item.owner?.name, item.source, item.note]
         .some(value => typeof value === 'string' && value.toLocaleLowerCase().includes(query))) : filtered;
-      const lead = displayed.find(item => item.id === selectedId) ?? displayed[0];
-      const showWorkspace = !isInbox && workMode && Boolean(lead && data?.chatWorkspaceReady);
+      const waiting = visible.filter(item => ['waiting', 'unknown'].includes(item.firstResponse?.state));
+      const lead = leads.find(item => item.id === (detailId || openId));
+
+      async function refresh() { setData(await getLead()); }
 
       async function confirmReply(customerId, conversationId) {
         setBusy(true);
@@ -2395,11 +2709,10 @@ const bundle = {
           checkSession(response);
           const result = await response.json();
           if (!response.ok) throw new Error(result.error || '首响确认未保存');
-          setData(current => ({ ...current, leads: current.leads.map(item =>
-            item.id === customerId ? { ...item, firstResponse: result.firstResponse } : item) }));
           setConfirming('');
           setMatching('');
-          setData(await getLead());
+          await refresh();
+          setFeedback({ text: '已记录首响。' });
         } catch (error) {
           setFeedback({ text: error.message, error: true });
         } finally { setBusy(false); }
@@ -2418,218 +2731,206 @@ const bundle = {
           if (['plan', 'backfill', 'revoke-backfill', 'queue-status'].includes(action) || (teamMode && action === 'follow')) {
             const result = await dailyRequest(role, { ...fields, action, id: lead?.id });
             setData(current => ({ ...current, leads: current.leads.map(item => item.id === result.lead.id ? result.lead : item) }));
-            if (action === 'queue-status' && !isInbox && lead.queueStatus !== result.lead.queueStatus) {
-              setSelectedId(result.lead.id);
-              setQueueFilter(inCurrentQueue(result.lead) ? 'current' : result.lead.queueStatus);
-            }
-            const text = {
-              plan: '分级和计划已保存。',
-              backfill: '补录已保存，日报按实际发生时间更新。',
-              follow: '跟进已保存。',
-              'queue-status': '客资状态已保存为「' + queueLabel(result.lead) + '」。',
-              'revoke-backfill': '补录已撤销，日报已更新。',
-            }[action];
-            setFeedback({ text });
+            setFeedback({ text: {
+              plan: '分级和计划已保存。', backfill: '补录已保存，日报按实际发生时间更新。', follow: '跟进已保存。',
+              'queue-status': '客户状态已保存为「' + queueLabel(result.lead) + '」。', 'revoke-backfill': '补录已撤销，日报已更新。',
+            }[action] });
             return;
           }
           const payload = { ...fields, action, actor: role, id: lead?.id };
-          const result = lead?.wecom && (action === 'follow' || action === 'sync')
-            ? await wecomFollow(payload) : await getLead(payload);
-          setData(current => result.lead.wecom
-            ? result : { ...result, leads: [...(current?.leads || []).filter(item => item.wecom), ...result.leads],
-              agents: current?.agents || result.agents });
-          preferredLeadId = result.lead.id;
-          setSelectedId(preferredLeadId);
-          if (action === 'follow') setFeedback({ text: result.lead.wecom
-            ? '跟进已保存。飞书联调表 · ' + result.lead.feishuSync
-            : '跟进已保存。' });
-          if (action === 'sync') setFeedback({ text: '飞书联调表 · ' + result.lead.feishuSync });
+          const result = lead?.wecom && (action === 'follow' || action === 'sync') ? await wecomFollow(payload) : await getLead(payload);
+          setData(current => result.lead.wecom ? result : { ...result, leads: [...(current?.leads || []).filter(item => item.wecom), ...result.leads],
+            agents: current?.agents || result.agents });
+          setFeedback({ text: action === 'sync' ? '飞书联调表 · ' + result.lead.feishuSync : '跟进已保存。' });
         } catch (error) {
           setFeedback({ text: error.message, error: true });
-        } finally {
-          setBusy(false);
-        }
+        } finally { setBusy(false); }
       }
 
       function submit(event, action) {
         event.preventDefault();
-        const fields = action === 'sync' ? {} : Object.fromEntries(new FormData(event.currentTarget));
-        void commit(action, fields);
+        void commit(action, action === 'sync' ? {} : Object.fromEntries(new FormData(event.currentTarget)));
       }
 
-      // 一键更新：触发企微本地采集，把归档的聊天记录合并进各客资
       async function chatSync() {
         if (busy) return;
         setBusy(true);
-        setFeedback({ text: teamMode ? '正在读取已入库的客户…' : '正在采集企微本地记录，可能需要半分钟…' });
+        setFeedback({ text: '正在刷新…' });
         try {
-          const result = await getLead(teamMode ? null : { action: 'chat-sync' });
-          setData(result);
-          if (teamMode) {
-            setFeedback({ text: '已刷新客户列表。' });
-            return;
-          }
-          const info = result.chatSync || {};
-          setFeedback({ text: '已更新 ' + (info.matched ?? 0) + ' 个客户 · '
-            + (info.chatTotal ?? 0) + ' 条消息（归档共 ' + (info.messages ?? 0) + ' 条）' });
+          await refresh();
+          setFeedback({ text: '已刷新。' });
         } catch (error) {
           setFeedback({ text: error.message, error: true });
-        } finally {
-          setBusy(false);
-        }
+        } finally { setBusy(false); }
       }
 
-      const canViewDaily = role === 'manager' || data?.dailyAgents?.some(person => person.id === role);
-      const dailyTitle = role === 'manager' ? '团队日报' : '我的日报';
+      function openCustomer(id) {
+        preferredLeadId = id;
+        if (data?.chatWorkspaceReady) { setOpenId(id); setDetailId(''); } else setDetailId(id);
+      }
+
       const masterCustomers = data?.customerMaster ? leads : data?.masterCustomers;
       const masterConfigured = data?.customerMaster?.configured ?? Boolean(data?.masterCustomers);
-      const openReport = (master) => {
-        setShowCollector(false);
-        setMasterOpen(master);
-        setShowSetup(false);
-        setShowDaily(true);
-        setWorkMode(false);
-        setShowAccounts(false);
-        setShowKnowledge(false);
-        window.location.hash = master ? '#sales-feishu-master' : '#sales-daily';
-      };
-      const title = showCollector ? '我的采集' : showSetup ? '首次接入' : showDaily ? (masterOpen && masterCustomers ? '飞书客户主表' : dailyTitle) : isInbox ? (assigned ? '已分派客资' : '待分派')
-        : role === 'manager' ? '团队客户' : '我的客户';
-      return h('div', { className: 'sales-native' },
-        h('style', null, styles),
-        h('header', { className: 'sales-head' },
-          h('div', null, h('p', { className: 'sales-label' }, '销售工作台'),
-            h('h1', null, title)),
-          h('div', { className: 'sales-actions' },
-            h('span', null, teamMode ?
-              (role === 'manager' ? '老板 · ' : '') + data.person.name : '老板视角'),
-            data?.salesAccountsReady && !showAccounts && button('销售账号', { onClick: () => { setShowCollector(false); setShowKnowledge(false); setShowAccounts(true); } }),
-            data?.peopleAdmin && !showAccounts && button('人员', { onClick: () => { setShowCollector(false); setShowAccounts(true); } }),
-            data?.salesAccountsReady && !showKnowledge && button('飞书知识库', { onClick: () => { setShowCollector(false); setShowAccounts(false); setShowKnowledge(true); } }),
-            !isInbox && h('div', { className: 'sales-view-mode', 'aria-label': '客户工作区' },
-              h('button', { type: 'button', 'aria-pressed': !showSetup && !showDaily && !workMode,
-                onClick: () => {
-                  setShowCollector(false); setShowSetup(false); setShowDaily(false); setWorkMode(false);
-                  if (reportHashes.includes(window.location.hash)) window.location.hash = '#sales-mine';
-                } }, '客户详情'),
-              h('button', { type: 'button', 'aria-pressed': !showSetup && !showDaily && workMode, disabled: !data?.chatWorkspaceReady,
-                onClick: () => { setShowCollector(false); setShowSetup(false); setShowDaily(false); setWorkMode(true); } }, '聊单分析'),
-              h('button', { type: 'button', 'aria-pressed': !showSetup && showDaily && !masterOpen, disabled: !data,
-                onClick: () => openReport(false) }, dailyTitle),
-              masterCustomers && h('button', { type: 'button', 'aria-pressed': !showSetup && showDaily && masterOpen,
-                onClick: () => openReport(true) }, '飞书客户主表')),
-            button(busy ? '更新中…' : teamMode ? '刷新客户' : '更新聊天记录', {
-              disabled: busy || !data, onClick: () => { void chatSync(); },
-            }),
-            teamMode && button(initialData?.desktopOnboarding ? '同步企微' : '接入检查',
-              { 'aria-pressed': showSetup, onClick: () => { setShowCollector(false); setFeedback(null); setShowSetup(true); } }),
-            teamMode && !showCollector && button('我的采集', { onClick: () => setShowCollector(true) }),
-            teamMode && button('退出', { disabled: busy, onClick: onLogout }))),
-        data?.upgradeMessage && h('p', { role: 'status', className: 'sales-feedback' }, data.upgradeMessage),
-        role === 'manager' && data?.localIdentityPending > 0 && caption('有 ' + data.localIdentityPending + ' 位本机导入客户尚未统一身份'),
-        showCollector ? h(CollectorPanel, { onClose: () => setShowCollector(false) }) :
-        showSetup && initialData?.desktopOnboarding ? h(DesktopWeComOnboarding, { onClose: async () => {
-          await chatSync();
-          setShowSetup(false);
-          setShowDaily(false);
-          setWorkMode(false);
-        } }) :
-        showSetup ? h(SalesSetupPanel, { data, busy, feedback, onRefresh: () => void chatSync(),
-          onOpenChat: id => {
-            const target = leads.find(item => item.id === id);
-            setSelectedId(id);
-            setQueueFilter(target && !inCurrentQueue(target) ? target.queueStatus : 'current');
-            setSearch('');
-            setShowSetup(false);
-            setShowDaily(false);
-            setWorkMode(true);
-          },
-          onClose: () => { setFeedback(null); setShowSetup(false); setShowDaily(false); setWorkMode(false); } }) :
-        showAccounts ? data?.peopleAdmin
-          ? h(PeoplePanel, { leads, onChanged: chatSync, onClose: () => setShowAccounts(false) })
-          : h(SalesAccountsPanel, { onClose: () => setShowAccounts(false) }) :
-        showKnowledge ? h(SalesKnowledgePanel, { onClose: () => setShowKnowledge(false) }) :
-        showDaily ? (canViewDaily ? h(DailyDashboard, {
-          role,
-          masterCustomers, masterConfigured, masterOpen, selectedId,
-          canUploadDaily: data?.person?.capabilities?.uploadDaily,
-          onCustomer(id) {
-            preferredLeadId = id;
-            setSelectedId(id);
-            const target = leads.find(item => item.id === id);
-            setQueueFilter(target && !inCurrentQueue(target) ? target.queueStatus : 'current');
-            setSearch('');
-            setShowDaily(false);
-            setWorkMode(false);
-            if (window.location.hash === '#sales-feishu-master') window.location.hash = '#sales-mine';
-          },
-        }) : h('section', { className: 'sales-daily' }, caption('当前身份没有人员日报。'))) : h('div', { className: 'sales-grid', 'data-workspace': showWorkspace },
-          h('section', { className: 'sales-list', 'aria-label': '客资列表' },
-            h('div', { className: 'sales-list-head' },
-              h('h3', null, '客资列表'),
-              isInbox && role === 'manager' && leads.some(item => item.owner)
-                ? button(assigned ? '查看待分派' : '查看已分派', { onClick: () => { setAssigned(!assigned); } })
-                : caption(displayed.length + ' 条客资')),
-            !isInbox && h('input', { className: 'sales-search', type: 'search', 'aria-label': '搜索客户或负责人',
-              placeholder: '搜索客户或负责人', value: search, onChange: event => setSearch(event.target.value) }),
-            !isInbox && data?.firstResponseToday?.length > 0 && h('details', { className: 'sales-claims' },
-              h('summary', null, '今日首响看板'), h(FirstResponseReport, { rows: data.firstResponseToday })),
-            teamMode && !isInbox && h(CustomerClaims, { leads, manager: role === 'manager', canImport: data.peopleAdmin,
-              target: visible.find(item => item.id === matching), onChanged: async id => {
-              const result = await getLead();
-              setData(result);
-              if (id) {
-                const customer = result.leads.find(item => item.id === id);
-                if (customer) {
-                  setSearch('');
-                  setQueueFilter(inCurrentQueue(customer) ? 'current' : customer.queueStatus);
-                  setSelectedId(id);
-                  setMatching('');
-                }
-              }
-            } }),
-            !isInbox && h('div', { className: 'sales-queue-filters', role: 'group', 'aria-label': '客资状态筛选' },
-              ...Object.entries(queueLabels).map(([key, label]) => button(
-                h(Fragment, null, label, h('small', null, queueCounts[key])),
-                { key, className: 'sales-button sales-queue-filter', 'aria-pressed': queueFilter === key,
-                  disabled: busy, onClick: () => { setQueueFilter(key); setFeedback(null); } },
-              ))),
-            h('div', { className: 'sales-queue' },
-              displayed.length ? displayed.map(item => h('button', {
-                key: item.id, className: 'sales-row', type: 'button', 'aria-pressed': item.id === lead?.id, onClick: e => {
-                  preferredLeadId = item.id;
-                  setSelectedId(item.id);
-                  if (e.currentTarget.closest('.sales-native').clientWidth <= 700) {
-                    requestAnimationFrame(() => document.getElementById('sales-detail')?.scrollIntoView({ block: 'nearest' }));
-                  }
-                },
-              }, h('span', { className: 'sales-customer-avatar', 'aria-hidden': true }, [...(item.name || '客')][0]),
-                h('span', null, h('strong', { title: item.name }, item.name),
-                h('span', { className: 'sales-muted' }, [item.contact || item.source, item.owner?.name || '未分派'].join(' · '))),
-                h('span', { className: 'sales-row-tags' }, displayGrade(item) && gradeLabel(displayGrade(item)), status(queueLabel(item)))))
-                : caption(data ? (query ? '当前状态下没有找到符合条件的客户。' : isInbox ? '当前没有可查看的待分派客资。' : '暂无「' + queueLabels[queueFilter] + '」客户。')
-                  : (feedback?.error ? '读取失败，请刷新后重试。' : '正在读取客资…'), { className: 'sales-muted sales-empty' })),
-            feedback && caption(feedback.text, {
-              role: feedback.error ? 'alert' : 'status', className: 'sales-muted sales-feedback', 'data-error': feedback.error,
-            })),
-          showWorkspace ? h(NativeChatWorkspace, { key: lead.id + ':' + role, leadId: lead.id, role,
-            cachedAt: lead.chatFacts?.version ?? lead.profile?.chatsUpdatedAt, initialTab: workspaceTab })
-            : h(CustomerDetail, { key: lead?.id, lead, agents, role, busy, onSubmit: submit,
-              onRevokeBackfill: eventId => void commit('revoke-backfill', { eventId }),
-              dailyAgents: teamMode ? data.dailyAgents : null, readOnly: role === 'manager',
-              gradingReady: data?.gradeSuggestionReady,
-              onMasterUpload: teamMode && role !== 'manager' && lead ? () => void commit('master-upload') : null,
-              masterReceipt: teamMode && lead ? masterReceipts[lead.id] : null,
-              firstResponsePanel: lead?.firstResponse && h(FirstResponsePanel, { response: lead.firstResponse, busy,
-                owner: teamMode && lead.owner?.id === data.person.id, confirming: confirming === lead.id,
-                matching: matching === lead.id,
-                candidates: visible.filter(item => lead.firstResponse.legacyIds?.includes(item.id)),
-                onAsk: () => setConfirming(lead.id), onConfirm: () => void confirmReply(lead.id),
-                onMatch: teamMode ? () => setMatching(lead.id) : null,
-                onConfirmMatch: conversationId => void confirmReply(lead.id, conversationId) }),
-              onOpenPortrait: data?.chatWorkspaceReady ? () => { setWorkspaceTab('portrait'); setWorkMode(true); } : null,
-              phoneUnavailable: data?.transcriptionAvailable === false,
-              onOpenPhone: !teamMode && data?.chatWorkspaceReady && data.transcriptionAvailable !== false ? () => { setWorkspaceTab('phone'); setWorkMode(true); } : null })));
+      const canViewDaily = manager || data?.dailyAgents?.some(person => person.id === role);
+      const claimsCount = data?.pendingClaims ?? null;
+      const tabs = [
+        ['customers', '客户'],
+        ['first', '首响', waiting.length || ''],
+        manager ? ['team', '团队'] : ['daily', '日报'],
+        ['claims', '待认领', claimsCount || ''],
+        ['settings', '设置'],
+      ];
+
+      const detailModal = lead && detailId && h(Modal, { title: '客户资料', onClose: () => setDetailId('') },
+        h(CustomerDetail, { key: lead.id, lead, agents, role, busy, onSubmit: submit,
+          onRevokeBackfill: eventId => void commit('revoke-backfill', { eventId }),
+          dailyAgents: teamMode ? data.dailyAgents : null, readOnly: manager,
+          gradingReady: data?.gradeSuggestionReady,
+          onMasterUpload: teamMode && !manager ? () => void commit('master-upload') : null,
+          masterReceipt: masterReceipts[lead.id] || null,
+          firstResponsePanel: lead.firstResponse && h(FirstResponsePanel, { response: lead.firstResponse, busy,
+            owner: teamMode && lead.owner?.id === data.person.id, confirming: confirming === lead.id, matching: matching === lead.id,
+            candidates: visible.filter(item => lead.firstResponse.legacyIds?.includes(item.id)),
+            onAsk: () => setConfirming(lead.id), onConfirm: () => void confirmReply(lead.id),
+            onMatch: teamMode ? () => { setDetailId(''); go('claims'); setMatching(lead.id); } : null,
+            onConfirmMatch: conversationId => void confirmReply(lead.id, conversationId) }),
+          onOpenPortrait: null, phoneUnavailable: data?.transcriptionAvailable === false, onOpenPhone: null }),
+        feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': feedback.error }));
+
+      // ── 会话工作区（三栏：会话列表 / 聊天 / AI 助手） ──
+      if (tab === 'customers' && openId && lead) {
+        const threads = displayed.some(item => item.id === lead.id) ? displayed : [lead, ...displayed];
+        return h('div', { className: 'sales-native' }, h('style', null, styles),
+          h('div', { className: 'sales-convo' },
+            h('aside', { className: 'sales-threads', 'aria-label': '会话列表' },
+              h('div', { className: 'sales-threads-head' },
+                h('button', { type: 'button', className: 'sales-back', onClick: () => setOpenId('') }, '‹ 销售'),
+                h('label', { className: 'sales-search-field' }, h('input', { type: 'search', placeholder: '搜索客户', 'aria-label': '搜索客户',
+                  value: search, onChange: event => setSearch(event.target.value) }))),
+              h('ul', { className: 'sales-thread-list' }, ...threads.map(item => {
+                const state = customerState(item);
+                const last = item.chatFacts?.recent?.at?.(-1);
+                return h('li', { key: item.id }, h('button', { type: 'button', className: 'sales-thread', 'aria-current': item.id === lead.id ? 'true' : undefined,
+                  onClick: () => setOpenId(item.id) },
+                h('span', { className: 'sales-tile', 'aria-hidden': true }, [...(item.name || '客')][0]),
+                h('span', { className: 'sales-thread-main' },
+                  h('span', null, h('strong', null, item.name), h('small', null, last?.at ? when(last.at) : '')),
+                  h('span', null, h('small', null, last?.text || item.source || ''),
+                    state.tone && h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text)))));
+              }))),
+            h('section', { className: 'sales-convo-main' },
+              h('div', { className: 'sales-convo-bar' },
+                lead.firstResponse?.state === 'replied' && h('span', { className: 'sales-pill', 'data-tone': 'green' }, '首响 ' + lead.firstResponse.minutes + ' 分钟'),
+                ['waiting', 'unknown'].includes(lead.firstResponse?.state) && h('span', { className: 'sales-pill', 'data-tone': customerState(lead).tone }, customerState(lead).text),
+                button('资料', { onClick: () => setDetailId(lead.id) })),
+              h(NativeChatWorkspace, { key: lead.id + ':' + role, leadId: lead.id, role,
+                cachedAt: lead.chatFacts?.version ?? lead.profile?.chatsUpdatedAt, initialTab: 'portrait' }))),
+          detailModal);
+      }
+
+      const page = (() => {
+        if (tab === 'first') {
+          const rows = data?.firstResponseToday || [];
+          const mine = rows.find(row => row.id === role);
+          const sum = key => rows.reduce((total, row) => total + (Number(row[key]) || 0), 0);
+          return h(Fragment, null,
+            h('div', { className: 'sales-stats' },
+              h('div', { className: 'sales-stat' }, h('span', null, '等你回复'), h('strong', null, waiting.length), h('small', null, '只算开通提醒之后进来的客户')),
+              h('div', { className: 'sales-stat' }, h('span', null, '今天平均首响'), h('strong', null, (manager ? rows[0]?.averageMinutes : mine?.averageMinutes) ?? '—'), h('small', null, '分钟')),
+              h('div', { className: 'sales-stat' }, h('span', null, '超时'), h('strong', null, manager ? sum('overdue') : mine?.overdue ?? 0), h('small', null, '15 分钟起抄送主管')),
+              h('div', { className: 'sales-stat' }, h('span', null, '待确认'), h('strong', null, manager ? sum('unknown') : mine?.unknown ?? 0), h('small', null, '本机对话还没对上客户'))),
+            h('div', { className: 'sales-section-title' }, h('h3', null, '等你回复')),
+            waiting.length ? h('ul', { className: 'sales-items' }, ...waiting.map(item => {
+              const state = customerState(item);
+              const own = item.owner?.id === data.person.id;
+              return h('li', { key: item.id, className: 'sales-item', style: { cursor: 'default' }, 'data-hot': true },
+                h('span', { className: 'sales-tile', 'aria-hidden': true }, [...(item.name || '客')][0]),
+                h('span', { className: 'sales-item-main' },
+                  h('span', { className: 'sales-item-title' }, h('span', null, item.name)),
+                  h('span', { className: 'sales-item-desc' }, [item.source, item.enteredAt && when(item.enteredAt) + ' 加入', manager && item.owner?.name].filter(Boolean).join(' · '))),
+                h('span', { className: 'sales-item-side' },
+                  h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text),
+                  h('span', { className: 'sales-actions' },
+                    own && (item.firstResponse.reason === 'possible-reply'
+                      ? button('核对对话', { onClick: () => { setMatching(item.id); go('claims'); } })
+                      : button(confirming === item.id ? '确认已回复' : '我已回复', { disabled: busy,
+                        onClick: () => confirming === item.id ? void confirmReply(item.id) : setConfirming(item.id) })),
+                    button('打开客户', { className: 'sales-button sales-primary', onClick: () => { go('customers'); openCustomer(item.id); } }))));
+            })) : h('p', { className: 'sales-empty' }, '没有等你回复的客户。'),
+            rows.length > 0 && h(Fragment, null, h('div', { className: 'sales-section-title' }, h('h3', null, '今天每个人的首响')),
+              h(FirstResponseReport, { rows })),
+            caption('只在工作时段计时；开通提醒之前进来的老客户不计首响。'));
+        }
+        if (tab === 'daily' || tab === 'team') {
+          return h(Fragment, null,
+            masterCustomers && h('div', { className: 'sales-chips' },
+              h('button', { type: 'button', className: 'sales-chip', 'aria-pressed': subView !== 'master', onClick: () => go(tab, '') }, manager ? '团队日报' : '我的日报'),
+              h('button', { type: 'button', className: 'sales-chip', 'aria-pressed': subView === 'master', onClick: () => go(tab, 'master') }, '飞书客户主表')),
+            canViewDaily ? h(DailyDashboard, { role, masterCustomers, masterConfigured, masterOpen: subView === 'master', selectedId: lead?.id,
+              canUploadDaily: data?.person?.capabilities?.uploadDaily,
+              onCustomer(id) { go('customers'); setDetailId(id); } })
+              : caption('当前身份没有人员日报。'));
+        }
+        if (tab === 'claims') {
+          return h(CustomerClaims, { leads, manager, canImport: admin, inline: true,
+            target: visible.find(item => item.id === matching), onChanged: async id => {
+              await refresh();
+              if (id) setMatching('');
+            } });
+        }
+        if (tab === 'settings') {
+          const section = settingsSections.some(([id]) => id === settingsSection) ? settingsSection : settingsSections[0][0];
+          const back = () => setSettingsSection(settingsSections[0][0]);
+          const body = section === 'wizard' ? h(SetupWizard, null)
+            : section === 'connection' ? (initialData?.desktopOnboarding
+              ? h(DesktopWeComOnboarding, { onClose: async () => { await chatSync(); go('customers'); } })
+              : h(SalesSetupPanel, { data, busy, feedback, onRefresh: () => void chatSync(),
+                onOpenChat: id => { go('customers'); openCustomer(id); }, onClose: () => go('customers') }))
+            : section === 'people' ? h(PeoplePanel, { leads, onChanged: chatSync, onClose: back })
+            : section === 'accounts' ? h(SalesAccountsPanel, { onClose: back })
+            : section === 'knowledge' ? h(SalesKnowledgePanel, { onClose: back })
+            : section === 'ai' ? h(AiShadowSettings, null)
+            : section === 'sandbox' ? h(SandboxLog, null)
+            : h(CollectorPanel, { onClose: () => go('customers') });
+          return h('div', { className: 'sales-split', style: { border: '1px solid var(--line)', borderRadius: '20px' } },
+            h('nav', { className: 'sales-split-nav', 'aria-label': '设置分类' },
+              ...settingsSections.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': id === section ? 'step' : undefined,
+                onClick: () => setSettingsSection(id) }, label)),
+              teamMode && h('button', { type: 'button', onClick: onLogout, disabled: busy, style: { color: 'var(--muted)', marginTop: '12px' } }, '退出登录')),
+            h('div', { className: 'sales-split-main' }, body));
+        }
+        // 客户列表
+        return h(Fragment, null,
+          h('div', { className: 'sales-toolbar' },
+            h('div', { className: 'sales-chips', role: 'group', 'aria-label': '客户状态筛选' },
+              ...Object.entries(queueLabels).map(([key, label]) => h('button', { key, type: 'button', className: 'sales-chip',
+                'aria-pressed': queueFilter === key, disabled: busy, onClick: () => setQueueFilter(key) },
+              label, h('small', null, queueCounts[key])))),
+            h('label', { className: 'sales-search-field' }, h('input', { type: 'search', placeholder: '搜索客户、负责人、备注', 'aria-label': '搜索客户',
+              value: search, onChange: event => setSearch(event.target.value) }))),
+          displayed.length ? h('ul', { className: 'sales-items' }, ...displayed.map(item => h(CustomerRow, { key: item.id, item, manager, onOpen: openCustomer })))
+            : h('p', { className: 'sales-empty' }, data ? (query ? '没有找到符合条件的客户。' : '暂无「' + queueLabels[queueFilter] + '」客户。') : '正在读取客户…'),
+          caption(manager ? '你能看到全员的客户。' : '只显示你名下的客户。'));
+      })();
+
+      return h('div', { className: 'sales-native' }, h('style', null, styles),
+        h('div', { className: 'sales-page' },
+          h('header', { className: 'sales-page-head' },
+            h('div', { className: 'sales-page-title' }, h('h1', null, '销售'), h('p', { className: 'sales-subtitle' }, '客户进线、首响、跟进和日报都在这里')),
+            h('div', { className: 'sales-actions' },
+              teamMode && h('span', { className: 'sales-pill' }, data.person.name + (manager ? ' · 管理' : '')),
+              button(busy ? '刷新中…' : '刷新', { disabled: busy || !data, onClick: () => void chatSync() }))),
+          h(SandboxBanner, { sandbox: data?.sandbox }),
+          !manager && teamMode && h(OnboardingSteps, null),
+          data?.upgradeMessage && h('p', { className: 'sales-banner', 'data-tone': 'orange', role: 'status' }, data.upgradeMessage),
+          manager && data?.localIdentityPending > 0 && h('p', { className: 'sales-banner' },
+            '有 ', h('strong', null, data.localIdentityPending), ' 位本机导入客户还没统一身份，在「待认领」里处理。'),
+          h('nav', { className: 'sales-tabs', 'aria-label': '销售页面' }, ...tabs.map(([id, label, badge]) =>
+            h('button', { key: id, type: 'button', className: 'sales-tab', 'aria-current': tab === id ? 'page' : undefined, onClick: () => go(id) },
+              label, badge ? h('small', null, badge) : null))),
+          feedback && tab !== 'settings' && caption(feedback.text, { role: feedback.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': feedback.error }),
+          page),
+        detailModal);
     }
 
     function ArchivePanel() {
@@ -3433,15 +3734,12 @@ const bundle = {
           return () => { ready = false; unregister.forEach(dispose => dispose()); };
         });
         ctx.slots.inject('sidebar.panellist', () => {
+          // 每个部门插件只占侧栏一个入口（销售 / 人事 / …），部门内的页面用页内标签切换，方便以后合并。
+          // 企微归档仍可从 #sales-archive 打开；接入检查等管理功能放在页内「设置」和 Harness 设置弹窗里。
           const removeMine = ctx.slots.register({
-            name: 'sidebar.panellist', id: mine, order: 0, label: () => '我的客户',
-          }, peopleIcon);
-          const removeArchive = ctx.slots.register({
-            name: 'sidebar.panellist', id: archive, order: 1, label: () => '企微归档',
-          }, archiveIcon);
-          // 「连接状态」不再占侧栏：设置页「企微 / WeCom」已有完整状态块 + 一键连接。
-          // 想看链路细节去那里，销售侧栏只保留客户和企微归档入口。
-          return () => { removeArchive(); removeMine(); };
+            name: 'sidebar.panellist', id: mine, order: 0, label: () => '销售',
+          }, salesIcon);
+          return () => { removeMine(); };
         });
         // 设置页：DSH 设置里的「企微 / WeCom」分组
         ctx.slots.inject('settings.section', () => ctx.slots.register(

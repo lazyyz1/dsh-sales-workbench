@@ -57,15 +57,12 @@
           return () => { ready = false; unregister.forEach(dispose => dispose()); };
         });
         ctx.slots.inject('sidebar.panellist', () => {
+          // 每个部门插件只占侧栏一个入口（销售 / 人事 / …），部门内的页面用页内标签切换，方便以后合并。
+          // 企微归档仍可从 #sales-archive 打开；接入检查等管理功能放在页内「设置」和 Harness 设置弹窗里。
           const removeMine = ctx.slots.register({
-            name: 'sidebar.panellist', id: mine, order: 0, label: () => '我的客户',
-          }, peopleIcon);
-          const removeArchive = ctx.slots.register({
-            name: 'sidebar.panellist', id: archive, order: 1, label: () => '企微归档',
-          }, archiveIcon);
-          // 「连接状态」不再占侧栏：设置页「企微 / WeCom」已有完整状态块 + 一键连接。
-          // 想看链路细节去那里，销售侧栏只保留客户和企微归档入口。
-          return () => { removeArchive(); removeMine(); };
+            name: 'sidebar.panellist', id: mine, order: 0, label: () => '销售',
+          }, salesIcon);
+          return () => { removeMine(); };
         });
         // 设置页：DSH 设置里的「企微 / WeCom」分组
         ctx.slots.inject('settings.section', () => ctx.slots.register(
