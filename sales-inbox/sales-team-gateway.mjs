@@ -26,6 +26,7 @@ const salesPaths = new Map([
   ['/sales/team-api/customer-claims', ['GET', 'POST']],
   ['/sales/team-api/first-response', ['POST']],
   ['/sales/team-api/notification-status', ['GET']],
+  ['/sales/team-api/notify-settings', ['GET', 'POST']],
   ['/sales/team-api/collection-status', ['POST']],
   ['/sales/team-api/people', ['GET', 'POST']],
 ]);

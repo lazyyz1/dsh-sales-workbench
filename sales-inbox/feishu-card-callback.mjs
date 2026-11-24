@@ -35,7 +35,9 @@ export function createFeishuCardCallback({ readConfig, appId, companyIdentity, d
     if (signature && !verified) throw new RequestError(403, '飞书回调签名有误');
     let data;
     try { data = decode(raw, cfg.encryptKey); }
-    catch (error) { throw new RequestError(400, '飞书回调内容有误', { cause: error }); }
+    catch (error) {
+      throw new RequestError(verified ? 400 : 403, verified ? '飞书回调内容有误' : '飞书回调身份有误', { cause: error });
+    }
     if (data?.type === 'url_verification' && sameSecret(data.token, cfg.verificationToken) &&
         typeof data.challenge === 'string' && data.challenge.length <= 1024) {
       return Response.json({ challenge: data.challenge });

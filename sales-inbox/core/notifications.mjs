@@ -1,9 +1,23 @@
 import { createEmployeeCollectionStatus } from '../employee-collection-status.mjs';
-import { createWeComNotifications } from '../wecom-notify.mjs';
+import { createNotifications } from '../wecom-notify.mjs';
 import { validCollectionHours } from '../setup/employee-harness/collection-hours.mjs';
+import { createFeishuNotify, noticeLink, validChatId } from '../feishu-notify.mjs';
+import { firstResponseTiming } from '../first-response.mjs';
+import { RequestError } from './request-error.mjs';
 
-export function createNotificationServices({ folder, companyIdentity, readSyncConfig, accounts, load, localWeCom, peopleFor,
-  includeDailyLead, daily, readWeComSyncState, fetchImpl = fetch, now = Date.now }) {
+export function updateNotificationSettings(config, body, at) {
+  const old = config.notify ?? {};
+  if (typeof body?.enabled !== 'boolean' || !['feishu', 'wecom'].includes(body.channel) ||
+      (body.chatId != null && (typeof body.chatId !== 'string' || (body.chatId && !validChatId(body.chatId))))) {
+    throw new RequestError(400, '通知设置有误');
+  }
+  const enabledAt = Number.isFinite(Date.parse(old.enabledAt)) ? old.enabledAt : body.enabled ? new Date(at).toISOString() : undefined;
+  return { ...config, notify: { ...old, enabled: body.enabled, channel: body.channel, enabledAt,
+    feishu: { ...old.feishu, chatId: body.chatId || '' } } };
+}
+
+export function createNotificationServices({ folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, firstResponse, peopleFor,
+  includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now }) {
   const collectionStatus = createEmployeeCollectionStatus(folder, { now });
   function collectionEmployees(includeAdmins = false) {
     const tenant = companyIdentity()?.tenantKey;
@@ -15,10 +29,17 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     return collectionStatus.list(tenant, roster, validCollectionHours(hours) ? hours : undefined)
       .filter(row => active.has(row.employeeId));
   }
-  const notices = createWeComNotifications({
-    folder, fetchImpl, now, readConfig: readSyncConfig, loadLeads: load, localWeCom, peopleFor, includeDailyLead, collectionEmployees,
+  const gatewayOrigin = () => gatewayConfig()?.origin?.origin || '';
+  const feishu = createFeishuNotify({ readConfig: readSyncConfig, env, now, fetchImpl, directory: accounts.directory, companyIdentity });
+  const notices = createNotifications({
+    folder, fetchImpl, now, readConfig: readSyncConfig, loadLeads: load, firstResponse, feishu, gatewayOrigin,
+    peopleFor, includeDailyLead, collectionEmployees,
     dailyReviewRows: daily.reviewRows, overdueDailyRows: daily.overdueRows,
     recipients: {
+      admins() {
+        return accounts.members().filter(person => person.role === 'admin' && person.status === 'active' &&
+          person.feishu_tenant === companyIdentity()?.tenantKey).map(person => person.id);
+      },
       byWeCom(corpId, userId) {
         return accounts.directory?.resolvePerson({ wecomCorpId: corpId, wecomUserId: userId })?.id ?? '';
       },
@@ -37,5 +58,27 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
         ...accounts.members().filter(person => person.wecom_corp_id === corpId).map(person => person.wecom_user_id)];
     },
   });
-  return { collectionStatus, collectionEmployees, notices };
+  function settingsView() {
+    const cfg = readSyncConfig().notify ?? {};
+    const { hours, stages } = firstResponseTiming(cfg);
+    return { enabled: cfg.enabled === true, enabledAt: cfg.enabledAt || '', channel: cfg.channel === 'wecom' ? 'wecom' : 'feishu',
+      chatId: cfg.feishu?.chatId || '', hours, stages, feishuConfigured: feishu.configured(),
+      linkConfigured: Boolean(noticeLink(cfg.workbenchUrl || gatewayOrigin())) };
+  }
+  function saveSettings(body) {
+    const current = readSyncConfig();
+    const next = updateNotificationSettings(current, body, now());
+    if (body.enabled && body.channel === 'feishu' &&
+        (!feishu.configured() || !noticeLink(next.notify.workbenchUrl || gatewayOrigin()))) {
+      throw new RequestError(409, '请先配置飞书通知应用和销售工作台链接');
+    }
+    writeSyncConfig(next);
+    return settingsView();
+  }
+  async function groups() {
+    try { return await feishu.groups(); }
+    catch (error) { throw new RequestError(error.status || 502, error.message, { cause: error }); }
+  }
+  return { collectionStatus, collectionEmployees, notices, feishu,
+    notifySettings: { view: settingsView, save: saveSettings, groups } };
 }

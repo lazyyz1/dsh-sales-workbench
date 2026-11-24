@@ -237,20 +237,20 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
         if (!byTarget.has(key)) byTarget.set(key, { messages: [], matched: true });
         return byTarget.get(key);
       };
-      for (const [table, owner] of [['local_chats', 'owner'], ['employee_chat_threads', 'owner']]) {
+      for (const table of ['local_chats', 'employee_chat_threads']) {
         if (!hasTable(db, table)) continue;
-        for (const row of db.prepare(`SELECT DISTINCT ${owner} owner, lead FROM ${table}`).all()) slot(row.owner, row.lead);
+        for (const row of db.prepare(`SELECT DISTINCT owner, lead FROM ${table}`).all()) slot(row.owner, row.lead);
       }
       if (hasTable(db, 'local_chat_messages')) {
         const columns = tableColumns(db, 'local_chat_messages');
         for (const { lead, owner, ...message } of db.prepare(`SELECT lead, owner, sent_at at, direction,
-          ${columns.has('kind') ? 'kind' : "'text'"} kind
+          ${columns.has('kind') ? 'kind' : "'text'"} kind, ${columns.has('raw_type') ? 'raw_type' : 'NULL'} raw_type
           FROM local_chat_messages ORDER BY sent_at`).all()) slot(owner, lead).messages.push(message);
       }
       const claims = hasTable(db, 'employee_chat_claims') ? new Map(db.prepare(
         "SELECT id, owner FROM employee_chat_claims WHERE status = 'pending'").all().map(row => [row.id, row.owner])) : new Map();
-      const locals = hasTable(db, 'customers') ? db.prepare(`SELECT id, owner_id owner FROM customers
-        WHERE id GLOB 'local-wecom-*' OR json_extract(body, '$.wecom.local') = 1`).all() : [];
+      const locals = hasTable(db, 'customers') ? db.prepare(
+        "SELECT id, owner_id owner FROM customers WHERE id GLOB 'local-wecom-*'").all() : [];
       for (const { id, owner } of [...Array.from(claims, ([id, owner]) => ({ id, owner })), ...locals]) {
         const messages = byTarget.get(JSON.stringify([owner, id]))?.messages;
         if (!messages?.length) continue;

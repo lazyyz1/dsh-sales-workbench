@@ -124,7 +124,7 @@
       .sales-native .sales-empty { padding: 28px 16px; text-align: center; }
       .sales-native .sales-status { padding: 3px 7px; border-radius: 5px; background: var(--hover); color: var(--ink); font-size: 11px; white-space: nowrap; }
       .sales-native .sales-status[data-stage="已跟进"] { color: var(--accent); }
-      .sales-native .sales-status[data-stage="待首响"] { color: #986019; background: color-mix(in srgb, #c8894c 14%, var(--paper)); }
+      .sales-native .sales-status[data-stage="初次跟进"] { color: #986019; background: color-mix(in srgb, #c8894c 14%, var(--paper)); }
       .sales-native .sales-status[data-stage="跟进中"] { color: var(--accent); background: var(--accent-soft); }
       .sales-native .sales-status[data-stage="待二次激活"] { color: #7654a7; background: color-mix(in srgb, #a37dc9 16%, var(--paper)); }
       .sales-native .sales-status[data-stage="已结束"] { color: var(--muted); }

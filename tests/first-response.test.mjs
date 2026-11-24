@@ -34,7 +34,7 @@ test('first response separates unmatched, stale, matched waiting, valid human re
   assert.deepEqual(states(live), [{ state: 'unknown', reason: 'possible-reply', claimIds: ['new-claim'] }]);
   unmatched.clear();
   const evidence = { matched: true, messages: [outgoing(-1), outgoing(1, { autoWelcome: true }), outgoing(2, { kind: 'system' }),
-    outgoing(3, { kind: 'placeholder', raw_type: 10000 }), outgoing(11)] };
+    outgoing(3, { kind: 'placeholder', raw_type: 1002 }), outgoing(11)] };
   byTarget.set(JSON.stringify([seller.id, live.id]), evidence);
   byTarget.set(JSON.stringify(['P-other', live.id]), { matched: true, messages: [outgoing(2)] });
   assert.deepEqual(states(live), [{ state: 'waiting' }]);
@@ -42,6 +42,8 @@ test('first response separates unmatched, stale, matched waiting, valid human re
   assert.deepEqual(states(live), [{ state: 'unknown', reason: 'collection-not-fresh' }]);
   evidence.messages.push(outgoing(7), outgoing(6, { kind: 'link' }));
   assert.deepEqual(states(live), [{ state: 'replied', at: iso(6), source: 'chat', minutes: 6, ownerId: seller.id }]);
+  evidence.messages.push(outgoing(5, { kind: 'placeholder', raw_type: 573 }));
+  assert.equal(states(live)[0].at, iso(5));
   const other = { id: 'P-other', name: '销售乙' };
   const transferred = { ...live, owner: other, events: [{ type: 'handoff', at: iso(8), fromOwner: seller, toOwner: other }] };
   assert.equal(states(transferred)[0].ownerId, seller.id);

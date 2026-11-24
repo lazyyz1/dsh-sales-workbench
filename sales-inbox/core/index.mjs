@@ -10,7 +10,7 @@ import { cleanupLegacyArchive } from '../real-data-archive-cleanup.mjs';
 import { createWindowsOnboarding } from '../setup/employee-harness/bridge.mjs';
 import { createFeishuReplyKnowledge } from '../feishu-reply-knowledge.mjs';
 import { FeishuApiError } from '../feishu-api.mjs';
-import { dailySettings } from '../sales-daily.mjs';
+import { businessDate, dailySettings } from '../sales-daily.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
 import { createSalesTeam } from '../sales-accounts.mjs';
 import { createFeishuServices } from './feishu.mjs';
@@ -25,6 +25,7 @@ import { createArchiveServices } from './archive.mjs';
 import { createConnectionRoutes } from './connections.mjs';
 import { createIntake } from './intake.mjs';
 import { createFirstResponse } from '../first-response.mjs';
+import { createFeishuCardCallback, feishuCardPath } from '../feishu-card-callback.mjs';
 
 import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
 import { createTeamRoutes } from './team.mjs';
@@ -108,13 +109,17 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   const firstResponse = createFirstResponse({ readConfig: readSyncConfig, readLocalEvidence: localWeCom.firstResponseEvidence,
     readArchiveEvidence: chatWorkspace.firstResponseEvidence, collectionEmployees: () => collectionEmployees(true),
-    getLead, updateLead, transaction: storage.transaction, now, timeoutsFor: date => notices.timeouts?.(date) ?? [] });
+    getLead, updateLead, transaction: storage.transaction, now, legacyLinks: storage.doc('first-response-links'),
+    timeoutsFor: date => notices.timeouts(date) });
   const daily = createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
     localWeCom, leadBusy: id => leadServices.busy(id), readSyncConfig, feishuReportTables, feishuConfig, now, logger, firstResponse });
-  const { collectionStatus, collectionEmployees, notices } = createNotificationServices({
-    folder, companyIdentity, readSyncConfig, accounts, load, localWeCom, peopleFor, includeDailyLead, daily, readWeComSyncState, now, fetchImpl,
+  const { collectionStatus, collectionEmployees, notices, feishu, notifySettings } = createNotificationServices({
+    folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, firstResponse, peopleFor,
+    includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, now, fetchImpl,
   });
+  const cardCallback = createFeishuCardCallback({ readConfig: readSyncConfig, appId: feishu.appId,
+    companyIdentity, directory: accounts.directory, receiptFor: notices.cardReceipt, confirm: firstResponse.confirm, now });
 
   const feishuLogin = config.feishuOAuth
     ? createFeishuOAuth({ accounts, companyIdentity, gatewayConfig, settings: config.feishuOAuth, fetchImpl, now })
@@ -124,8 +129,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   const salesTeam = accounts && createSalesTeam({
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure,
-    readOnlyResponse, firstResponse, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
+    readOnlyResponse, firstResponse, notifySettings, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
     leadsFor: id => leadServices.projectCustomers(ownedLeadsFor(id), id), ownedLeadsFor,
+    firstResponseToday: id => {
+      const team = ownedLeadsFor('manager');
+      return firstResponse.stats(team, peopleFor(team).filter(person => id === 'manager' || person.id === id), businessDate(now()));
+    },
     masterConfigured, collectionStatus, transcriptionAvailable: config.harnessEntry === false ? false : undefined,
     notificationStatus: async () => ({ notifications: notices.status(), intake: intakeStatus(), analysisCalls: customerAnalysis.status(),
       noContactPermission: noContactPermission(readWeComSyncState(), now()),
@@ -139,9 +148,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const intake = createIntake({ storage, readSyncConfig, leads: leadServices, directory: accounts.directory, fetchImpl, now });
   const intakeStatus = () => ({ uploads: leadServices.intakeStatus(), callbacks: intake.status() });
   function signedCallback(path) {
-    const route = intake.route(path);
+    const route = path === feishuCardPath && readSyncConfig().notify?.cardCallback?.enabled === true
+      ? { methods: ['POST'], fetch: cardCallback } : intake.route(path);
     if (route) return { ...route, async fetch(request) {
-      try { return await route.fetch(request); }
+      try {
+        if (storage.readOnly) throw storage.unavailable();
+        return await route.fetch(request);
+      }
       catch (error) {
         if (!error.status) logger.error('[sales-inbox] 回调处理失败', error.code || error.name);
         return reply(error.status ?? 500, { error: error.status ? error.message : '回调暂时无法处理' });
@@ -150,7 +163,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
 
   const archive = createArchiveServices({ storage, localChatSources, localWeCom, archiveHome, fetchImpl });
-  const connections = createConnectionRoutes({ configView, load, checkFeishu, notices, intakeStatus, customerAnalysis,
+  const connections = createConnectionRoutes({ configView, load, checkFeishu, notices, intakeStatus, notifySettings, customerAnalysis,
     collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload, fetchImpl, archiveHome, workerHome,
     workerPort: config.workerPort, workerLogStatus: config.harnessEntry === false ? daemon.logStatus : undefined });
   const teamRoutes = createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, harnessEntry: config.harnessEntry });
@@ -210,7 +223,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     }
   }]));
   const scheduler = createScheduler([
-    ['notifications', 15000, notices.tick, '企微通知任务失败'],
+    ['notifications', 15000, notices.tick, '工作台通知任务失败'],
     ['intake', 5000, async stopped => {
       await leadServices.retryIntake(stopped);
       await intake.tick(stopped);

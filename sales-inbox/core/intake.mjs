@@ -23,7 +23,9 @@ export function createIntake({ storage, readSyncConfig, leads, directory, fetchI
         if (type === 'update_user' && event.name && person.status === 'pending-login') {
           db.prepare('UPDATE people SET name = ?, updated_at = ? WHERE id = ?').run(event.name.slice(0, 200), at, person.id);
         }
-        auditPerson(db, person.id, null, 'wecom-directory', at, { type, memberId });
+        auditPerson(db, person.id, null, 'wecom-directory', at, {
+          type, memberId, ...(validWeComId(event.newMemberId) ? { newMemberId: event.newMemberId } : {}),
+        });
       }));
       return;
     }
@@ -46,8 +48,15 @@ export function createIntake({ storage, readSyncConfig, leads, directory, fetchI
       return;
     }
     const earliest = contact.follows.find(follow => Number(follow.createtime) > 0);
-    const knownName = async user => directory.resolvePerson({ wecomCorpId: corpId, wecomUserId: user })?.name ||
-      await api.memberName(user);
+    async function knownName(user) {
+      const person = directory.resolvePerson({ wecomCorpId: corpId, wecomUserId: user });
+      if (person) return person.name;
+      try { return await api.memberName(user); }
+      catch (error) {
+        if (Number.isInteger(error.code) && ![-1, 45009, 45011].includes(error.code)) return user;
+        throw error;
+      }
+    }
     if (!existing) {
       if (!earliest) throw new Error('企微尚未返回有效的添加时间');
       await leads.ingestNewCustomer(contactImport(corpId, externalId, contact, earliest, await knownName(earliest.userid)), at);
@@ -109,10 +118,7 @@ export function createIntake({ storage, readSyncConfig, leads, directory, fetchI
 
   return { status, tick, route(path) {
     if (path === wecomEventPath && readSyncConfig().intake?.callback?.enabled === true) {
-      return { methods: ['GET', 'POST'], async fetch(request) {
-        if (storage.readOnly) throw storage.unavailable();
-        return callback(request);
-      } };
+      return { methods: ['GET', 'POST'], fetch: callback };
     }
   } };
 }

@@ -3,7 +3,8 @@ import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createWeComNotifications } from '../sales-inbox/wecom-notify.mjs';
+import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
+import { createFirstResponse } from '../sales-inbox/first-response.mjs';
 import { prepareWeComImport } from '../sales-inbox/wecom-leads.mjs';
 import { weComOwnerId } from '../sales-inbox/sales-wecom-login.mjs';
 
@@ -22,17 +23,23 @@ function customer(name, options = {}) {
 function setup(t, overrides = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'sales-notify-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
-  const config = { corpId, secret: 'fixture', notify: { enabled: true, agentId: 100001, managerUserIds: ['boss'], ...overrides } };
+  const config = { corpId, secret: 'fixture', notify: { enabled: true, channel: 'wecom', enabledAt: '2026-11-23T20:00:00+08:00', agentId: 100001, managerUserIds: ['boss'], ...overrides } };
   const leads = [];
   const messages = new Map();
+  const matched = new Set();
   const calls = [];
   const requests = [];
   let time = Date.parse(at('09:00'));
   let tokens = 0;
   let send = () => json({ errcode: 0 });
-  const create = () => createWeComNotifications({
+  const create = () => createNotifications({
     folder, now: () => time, readConfig: () => config, loadLeads: () => leads,
-    localWeCom: { summary: lead => ({ firstOutgoingAt: messages.get(lead.id) }) },
+    firstResponse: createFirstResponse({ readConfig: () => config, now: () => time,
+      readLocalEvidence: () => ({ byTarget: new Map(leads.filter(lead => matched.has(lead.id) || messages.has(lead.id))
+        .map(lead => [JSON.stringify([lead.owner.id, lead.id]), { matched: true, messages: messages.has(lead.id)
+          ? [{ direction: 'outgoing', at: messages.get(lead.id), kind: 'text' }] : [] }])), unmatched: new Map() }),
+      collectionEmployees: () => leads.map(lead => ({ ownerId: lead.owner.id, lastSuccessAt: time })),
+    }),
     peopleFor: values => [...new Map(values.map(lead => [lead.owner.id, lead.owner])).values()],
     knownMembers: () => ['alice', 'bob'],
     fetchImpl(url, options) {
@@ -46,7 +53,7 @@ function setup(t, overrides = {}) {
     },
   });
   const clock = value => { time = Date.parse(value); };
-  return { create, leads, messages, calls, requests, clock, config, onSend: fn => { send = fn; } };
+  return { create, leads, messages, matched, calls, requests, clock, config, onSend: fn => { send = fn; } };
 }
 
 test('new assignment sends once across restart and backfill never sends assignment or first response', async t => {
@@ -65,34 +72,29 @@ test('new assignment sends once across restart and backfill never sends assignme
 
 test('first response counts working time, defers after hours, suppresses outgoing, and copies managers', async t => {
   const env = setup(t);
-  const current = customer('今日', { enteredAt: at('09:10') });
   const overnight = customer('昨夜', { enteredAt: '2026-11-23T21:01:00+08:00' });
   const replied = customer('已回复', { enteredAt: at('09:00') });
-  const split = customer('跨工作时段', { enteredAt: '2026-11-23T20:45:00+08:00' });
-  for (const lead of [current, overnight, replied, split]) delete lead.events[0].wecomNotice;
-  env.leads.push(current, overnight, replied, split);
-  env.messages.set(replied.id, at('09:05'));
+  for (const lead of [overnight, replied]) delete lead.events[0].wecomNotice;
+  env.leads.push(overnight, replied);
+  env.matched.add(overnight.id);
+  env.messages.set(replied.id, at('09:01'));
   const notices = env.create();
   env.clock(at('08:59'));
   await notices.tick();
   assert.equal(env.calls.length, 0);
-  env.clock(at('09:16'));
+  env.clock(at('09:04'));
   await notices.tick();
-  assert.equal(env.calls.length, 2);
-  assert.ok(env.calls.every(row => row.payload.text.content.includes('跨工作时段')));
-  env.clock(at('09:30'));
-  await notices.tick();
-  assert.equal(env.calls.length, 2);
-  env.clock(at('09:31'));
-  await notices.tick();
-  assert.deepEqual(env.calls.slice(2).map(row => row.payload.touser).sort(), ['alice', 'boss']);
-  assert.ok(env.calls.slice(2).every(row => row.payload.text.content.includes('昨夜')));
-  env.clock(at('09:41'));
-  await notices.tick();
-  assert.equal(env.calls.length, 6);
+  assert.equal(env.calls.length, 0);
+  for (const [clock, count] of [['09:05', 1], ['09:15', 2], ['09:30', 3]]) {
+    env.clock(at(clock));
+    await notices.tick();
+    assert.equal(env.calls.length, count);
+  }
+  assert.deepEqual(env.calls.map(row => row.payload.touser), ['alice', 'boss', 'boss']);
+  assert.ok(env.calls.every(row => row.payload.text.content.includes('昨夜')));
   env.clock('2026-11-25T09:41:00+08:00');
   await env.create().tick();
-  assert.equal(env.calls.length, 6);
+  assert.equal(env.calls.length, 3);
 });
 
 test('daily digest groups by owner ID, uses report pending and sends once per business day', async t => {
@@ -178,14 +180,15 @@ test('first-response retries stop after an outgoing message is recorded', async 
   const lead = customer('重试前回复');
   delete lead.events[0].wecomNotice;
   env.leads.push(lead);
-  env.clock(at('09:31'));
+  env.matched.add(lead.id);
+  env.clock(at('09:05'));
   env.onSend(() => json({ errcode: 45009 }));
   await env.create().tick();
-  assert.equal(env.calls.length, 2);
-  env.messages.set(lead.id, at('09:32'));
-  env.clock(at('09:32'));
+  assert.equal(env.calls.length, 1);
+  env.messages.set(lead.id, at('09:06'));
+  env.clock(at('09:06'));
   await env.create().tick();
-  assert.equal(env.calls.length, 2);
+  assert.equal(env.calls.length, 1);
   assert.ok(env.create().status().recent.every(row => row.status === 'skipped'));
 });
 
@@ -196,6 +199,7 @@ test('an enabled notifier records an unresolved owner as skipped without fetchin
   delete lead.wecom.memberId;
   lead.owner.id = weComOwnerId(corpId, 'unknown-user');
   env.leads.push(lead);
+  env.matched.add(lead.id);
   env.clock(at('09:31'));
   await env.create().tick();
   assert.deepEqual(env.requests, []);

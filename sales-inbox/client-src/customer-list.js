@@ -164,18 +164,20 @@
       const lead = displayed.find(item => item.id === selectedId) ?? displayed[0];
       const showWorkspace = !isInbox && workMode && Boolean(lead && data?.chatWorkspaceReady);
 
-      async function confirmReply(customerId) {
+      async function confirmReply(customerId, conversationId) {
         setBusy(true);
         setFeedback(null);
         try {
           const response = await fetch(teamApi + 'first-response', { method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ customerId }) });
+            body: JSON.stringify({ customerId, conversationId }) });
           checkSession(response);
           const result = await response.json();
           if (!response.ok) throw new Error(result.error || '首响确认未保存');
           setData(current => ({ ...current, leads: current.leads.map(item =>
             item.id === customerId ? { ...item, firstResponse: result.firstResponse } : item) }));
           setConfirming('');
+          setMatching('');
+          setData(await getLead());
         } catch (error) {
           setFeedback({ text: error.message, error: true });
         } finally { setBusy(false); }
@@ -345,6 +347,8 @@
                 : caption(displayed.length + ' 条客资')),
             !isInbox && h('input', { className: 'sales-search', type: 'search', 'aria-label': '搜索客户或负责人',
               placeholder: '搜索客户或负责人', value: search, onChange: event => setSearch(event.target.value) }),
+            !isInbox && data?.firstResponseToday?.length > 0 && h('details', { className: 'sales-claims' },
+              h('summary', null, '今日首响看板'), h(FirstResponseReport, { rows: data.firstResponseToday })),
             teamMode && !isInbox && h(CustomerClaims, { leads, manager: role === 'manager',
               target: visible.find(item => item.id === matching), onChanged: async id => {
               const result = await getLead();
@@ -393,8 +397,11 @@
               masterReceipt: teamMode && lead ? masterReceipts[lead.id] : null,
               firstResponsePanel: lead?.firstResponse && h(FirstResponsePanel, { response: lead.firstResponse, busy,
                 owner: teamMode && lead.owner?.id === data.person.id, confirming: confirming === lead.id,
+                matching: matching === lead.id,
+                candidates: visible.filter(item => lead.firstResponse.legacyIds?.includes(item.id)),
                 onAsk: () => setConfirming(lead.id), onConfirm: () => void confirmReply(lead.id),
-                onMatch: teamMode ? () => setMatching(lead.id) : null }),
+                onMatch: teamMode ? () => setMatching(lead.id) : null,
+                onConfirmMatch: conversationId => void confirmReply(lead.id, conversationId) }),
               onOpenPortrait: data?.chatWorkspaceReady ? () => { setWorkspaceTab('portrait'); setWorkMode(true); } : null,
               phoneUnavailable: data?.transcriptionAvailable === false,
               onOpenPhone: !teamMode && data?.chatWorkspaceReady && data.transcriptionAvailable !== false ? () => { setWorkspaceTab('phone'); setWorkMode(true); } : null })));

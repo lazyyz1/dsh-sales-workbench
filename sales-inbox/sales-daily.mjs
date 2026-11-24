@@ -316,7 +316,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         dailyStatus: needsConfirmation ? '待确认 ' + needsConfirmation + ' 项' : sync.receipt ? '已上传' : hasBusiness ? '待上传' : '未产生业务' };
     });
     return { preview, activity, activityTotal: report.total,
-      firstResponse: firstResponse?.stats(scopedLeads, people, date) };
+      firstResponse: firstResponse?.stats(leads, people, date) };
   }
 
   function reviewRows(at, date = businessDate(at)) {
@@ -477,8 +477,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           return Response.json(gradeSuggestions.inspect(lead), { headers: noCache });
         }
         const report = makeDailyReport(leads, people, at, readMessages);
-        report.firstResponse = firstResponse?.stats(actor === 'manager' ? leads : leads.filter(lead => lead.owner?.id === actor),
-          actor === 'manager' ? people : people.filter(person => person.id === actor), report.date);
+        report.firstResponse = firstResponse?.stats(leads, actor === 'manager' ? people : people.filter(person => person.id === actor), report.date);
         if (actor !== 'manager') {
           const person = people.find(p => p.id === actor);
           report.rows = report.rows.filter(row => row.id === actor);

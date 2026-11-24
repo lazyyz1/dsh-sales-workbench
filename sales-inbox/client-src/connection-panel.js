@@ -9,11 +9,17 @@
         feishu.permissionHints?.map(hint => caption(hint, { key: hint, role: 'alert' })));
     }
 
-    function NotificationLedger({ notifications, denied = [], employees, analysisCalls, feishu }) {
+    function NotificationLedger({ notifications, denied = [], employees, analysisCalls, feishu, intake }) {
       return h(Fragment, null,
         h(FeishuConnectionDetails, { feishu }),
         analysisCalls && caption('今日统一分析 ' + analysisCalls.calls + ' 次 · 失败 ' + analysisCalls.failures +
           ' 次 · 平均耗时 ' + analysisCalls.averageMs + ' 毫秒'),
+        intake && h('details', null, h('summary', null, '进线队列 · 飞书主表 ' + intake.uploads.pending +
+          ' · 企微回调 ' + intake.callbacks.pending),
+          h('ul', null, ...[...intake.uploads.recent, ...intake.callbacks.recent].map((job, index) =>
+            h('li', { key: job.customerId || job.type + ':' + index },
+              [job.customerId || job.type, '已尝试 ' + job.attempts + ' 次', job.issue, job.next && '下次 ' + when(job.next)]
+                .filter(Boolean).join(' · '))))),
         Boolean(denied.length) && h('p', null, '无客户联系权限 · ' + denied.map(row => row.memberId).join('、')),
         Array.isArray(employees) && h('details', { open: true },
           h('summary', null, '员工采集新鲜度'),
@@ -25,12 +31,78 @@
             row.failureReason && ' · 最近失败 ' + when(row.lastFailureAt) + ' ' + row.failureReason)))
             : h('p', null, '暂无员工采集状态')),
         notifications && h('details', null,
-          h('summary', null, '通知 · ' + (notifications.enabled ? '已开启' : '演练模式')),
+          h('summary', null, '通知 · ' + (notifications.channel === 'wecom' ? '企微' : '飞书') + ' · ' +
+            (notifications.enabled ? '已开启' : '演练模式')),
           notifications.recent.length ? h('ul', null, notifications.recent.map(entry =>
             h('li', { key: JSON.stringify([entry.type, entry.lead, entry.batch, entry.recipient]) },
-              when(entry.updated) + ' · ' + entry.label + ' · ' + (entry.recipient || '无收件人') + ' · ' + ({
+              when(entry.updated) + ' · ' + (entry.channel === 'wecom' ? '企微' : '飞书') + ' · ' + entry.label +
+              ' · ' + (entry.recipient || '无收件人') + ' · ' + ({
                 pending: '待发送', sent: '已发送', failed: '失败', 'dry-run': '演练', skipped: '已跳过',
-              })[entry.status] + (entry.reason ? ' · ' + entry.reason : '')))) : h('p', null, '暂无通知记录')));
+              })[entry.status] + (entry.reason ? ' · ' + entry.reason : '') +
+              (entry.card_issue ? ' · 卡片更新 ' + entry.card_issue : '')))) : h('p', null, '暂无通知记录')));
+    }
+
+    function NotificationSettings({ team, initial }) {
+      const [form, setForm] = useState(initial || null);
+      const [groups, setGroups] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const [note, setNote] = useState(null);
+      const endpoint = team ? teamApi + 'notify-settings' : '/sales/api/config';
+      async function call(path, body, signal) {
+        const response = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' },
+          body: JSON.stringify(body) } : { signal });
+        checkSession(response);
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || '通知设置暂不可用');
+        return result;
+      }
+      useEffect(() => {
+        if (!team) return;
+        const controller = new AbortController();
+        void call(endpoint, null, controller.signal).then(setForm, error => {
+          if (!controller.signal.aborted) setNote({ text: error.message, error: true });
+        });
+        return () => controller.abort();
+      }, [endpoint, team]);
+      async function submit(kind) {
+        setBusy(true);
+        setNote(null);
+        try {
+          if (kind === 'groups') setGroups((await call(endpoint + '?view=' + (team ? 'groups' : 'notify-groups'))).groups);
+          else {
+            const saved = await call(team ? endpoint : '/sales/api/lead',
+              { action: 'save-notify', enabled: form.enabled, channel: form.channel, chatId: form.chatId });
+            setForm(saved);
+            setNote({ text: saved.enabled ? '正式发送已开启' : '演练模式已保存' });
+          }
+        } catch (error) {
+          setNote({ text: error.message, error: true });
+        } finally { setBusy(false); }
+      }
+      const edit = (key, value) => setForm(current => ({ ...current, [key]: value }));
+      const choices = groups || [];
+      return h('section', { className: 'sales-section', 'aria-label': '通知设置' },
+        h('h3', null, '通知设置'),
+        form && h('div', { className: 'sales-form' },
+          h('label', null, '通知通道', h('select', { value: form.channel, disabled: busy,
+            onChange: event => edit('channel', event.target.value) },
+          h('option', { value: 'feishu' }, '飞书'), h('option', { value: 'wecom' }, '企微（可选）'))),
+          form.channel === 'feishu' && h(Fragment, null,
+            h('label', null, '销售首响播报群', h('select', { value: form.chatId, disabled: busy,
+              onChange: event => edit('chatId', event.target.value) },
+            h('option', { value: '' }, '请选择群'),
+            form.chatId && !choices.some(row => row.id === form.chatId) && h('option', { value: form.chatId }, '当前配置的群'),
+            ...choices.map(group => h('option', { key: group.id, value: group.id }, group.name)))),
+            button('选择群', { onClick: () => void submit('groups'), disabled: busy || !form.feishuConfigured }),
+            !form.feishuConfigured && caption('请配置飞书通知应用。'),
+            !form.linkConfigured && caption('请配置销售工作台链接。'),
+            groups?.length === 0 && caption('应用尚未加入可选群。')),
+          h('label', null, h('input', { type: 'checkbox', checked: form.enabled, disabled: busy,
+            onChange: event => edit('enabled', event.target.checked) }), '开启正式发送'),
+          caption('工作时段 ' + form.hours + ' · 首响梯度 0 / ' + form.stages.join(' / ') + ' 分钟'),
+          form.enabledAt && caption('首响统计启用时间 ' + when(form.enabledAt)),
+          button('保存通知设置', { onClick: () => void submit('save'), disabled: busy })),
+        note && caption(note.text, { role: note.error ? 'alert' : 'status' }));
     }
 
     function SalesSetupPanel({ data, busy, feedback, onRefresh, onOpenChat, onClose }) {
@@ -254,8 +326,9 @@
             caption(desktop ? '已关联到客户的聊天会显示在客户卡。' : '采集请使用自己电脑上的 Harness。')),
           showLedger && h('section', null,
             h(NotificationLedger, { notifications: ledger?.notifications, denied: ledger?.noContactPermission,
-              employees: ledger?.collectionEmployees, analysisCalls: ledger?.analysisCalls, feishu: ledger?.feishu }),
+              employees: ledger?.collectionEmployees, analysisCalls: ledger?.analysisCalls, feishu: ledger?.feishu, intake: ledger?.intake }),
             ledgerError && caption(ledgerError, { role: 'alert' }),
-            button('刷新通知状态', { onClick: () => void readLedger() }))),
+            button('刷新通知状态', { onClick: () => void readLedger() })),
+          data.peopleAdmin && h(NotificationSettings, { team: true })),
         feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status' }));
     }

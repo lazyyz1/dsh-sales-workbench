@@ -3,6 +3,7 @@ import { createCipheriv, createHash } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
@@ -41,7 +42,8 @@ function event(type, timestamp, memberId = 'earliest') {
 test('callback and worker converge on one customer and immediately try the master row, with durable retry', async t => {
   const folder = mkdtempSync(join(tmpdir(), 'r2-intake-'));
   t.after(() => import('node:fs/promises').then(fs => fs.rm(folder, { recursive: true, force: true })));
-  writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ corpId, secret, callGapMs: 0, intake: { callback } }));
+  writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ corpId, secret, callGapMs: 0, intake: { callback },
+    notify: { enabled: false, enabledAt: new Date(cutoff - 1000).toISOString() } }));
   const timers = new Map();
   let now = cutoff;
   const clock = { now: () => now, setInterval: (task, interval) => (timers.set(interval, task), interval),
@@ -108,6 +110,11 @@ test('callback and worker converge on one customer and immediately try the maste
   assert.equal(storage.read(db => db.prepare('SELECT status FROM people').get()).status, 'pending-login');
   assert.equal(storage.doc('intake-uploads').get(leadId).attempts, 1);
   assert.equal(storage.doc('wecom-callback-events').entries().length, 1);
+  const ledger = new DatabaseSync(join(folder, 'wecom-notifications.sqlite'), { readOnly: true });
+  try {
+    const rows = ledger.prepare("SELECT status, channel FROM wecom_notifications WHERE type = 'assigned' AND lead = ?").all(leadId);
+    assert.deepEqual(rows.map(row => [row.status, row.channel]), [['dry-run', 'feishu']]);
+  } finally { ledger.close(); }
   fail = false;
   compete = undefined;
   now += 60000;

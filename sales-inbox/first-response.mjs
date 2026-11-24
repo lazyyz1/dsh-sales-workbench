@@ -8,6 +8,8 @@ const day = 1440 * minute;
 const fallbackHours = '09:00-21:00';
 const rounded = milliseconds => Math.round(milliseconds / minute * 10) / 10;
 const defaultStages = [5, 15, 30];
+// Task A observed these source codes on archive messages classified as system.
+const systemArchiveTypes = new Set([38, 501, 1002, 1017, 1022]);
 
 export function firstResponseTiming(notify = {}) {
   const times = notify.escalationMinutes ?? [5, 15, notify.firstResponseMinutes ?? 30];
@@ -27,9 +29,12 @@ export function workingResponseClock(entered, at, hours) {
 }
 
 export function humanOutgoing(message) {
+  const kind = message.kind || message.type || 'text';
+  const archivedNonText = kind === 'placeholder' && Number.isSafeInteger(message.raw_type) &&
+    !systemArchiveTypes.has(message.raw_type);
   return (message.direction === 'outgoing' || message.from === '我') &&
     !message.system && !message.autoWelcome && !message.automated &&
-    ['text', 'link', 'image', 'voice', 'video', 'file', 'sticker'].includes(message.kind || message.type || 'text');
+    (archivedNonText || ['text', 'link', 'image', 'voice', 'video', 'file', 'sticker'].includes(kind));
 }
 
 export function trackedLead(lead, at, { enabledAt }) {
@@ -38,12 +43,14 @@ export function trackedLead(lead, at, { enabledAt }) {
 }
 
 export function createFirstResponse({ readConfig, readLocalEvidence, readArchiveEvidence = () => [],
-  collectionEmployees, getLead, updateLead, transaction, timeoutsFor = () => [], now = Date.now }) {
+  collectionEmployees, getLead, updateLead, transaction, legacyLinks, timeoutsFor = () => [], now = Date.now }) {
   function snapshot(leads, at = now()) {
     const timing = firstResponseTiming(readConfig().notify);
     const enrolled = leads.filter(lead => trackedLead(lead, at, timing));
     const evidence = enrolled.length && readLocalEvidence();
     const employees = new Map(enrolled.length ? collectionEmployees().map(row => [row.ownerId, row]) : []);
+    const links = new Map(enrolled.length && legacyLinks ? legacyLinks.entries() : []);
+    const byCustomer = Map.groupBy(links.values(), row => row.customerId);
     return new Map(leads.map(lead => {
       if (!trackedLead(lead, at, timing)) return [lead.id, { state: 'not-tracked' }];
       const entered = Date.parse(lead.enteredAt);
@@ -52,13 +59,18 @@ export function createFirstResponse({ readConfig, readLocalEvidence, readArchive
       const archive = readArchiveEvidence(lead);
       const handoffs = (lead.events || []).filter(row => row.type === 'handoff' && row.fromOwner?.id && Number.isFinite(Date.parse(row.at)))
         .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+      const verified = (byCustomer.get(lead.id) || []).flatMap(link => {
+        const source = evidence.byTarget.get(JSON.stringify([link.ownerId, link.conversationId]));
+        return source ? [{ ownerId: link.ownerId, messages: source.messages }] : [];
+      });
       let replyAt = Infinity;
       let repliedBy;
       let since = entered;
       for (const { id, until } of [...handoffs.map(row => ({ id: row.fromOwner.id, until: Date.parse(row.at) })),
         { id: ownerId, until: at + 1 }]) {
-        const messages = evidence.byTarget.get(JSON.stringify([id, lead.id]))?.messages ?? [];
-        for (const row of (id === ownerId ? [...messages, ...archive] : messages)) {
+        const messages = [...(evidence.byTarget.get(JSON.stringify([id, lead.id]))?.messages ?? []),
+          ...verified.filter(link => link.ownerId === id).flatMap(link => link.messages), ...(id === ownerId ? archive : [])];
+        for (const row of messages) {
           const time = Date.parse(row.at);
           if (time >= since && time < until && time <= at && time < replyAt && humanOutgoing(row)) {
             replyAt = time;
@@ -77,20 +89,27 @@ export function createFirstResponse({ readConfig, readLocalEvidence, readArchive
         ownerId: replyAt <= manualAt ? repliedBy : manual.employeeId }];
       const employee = employees.get(ownerId);
       const fresh = employee?.lastSuccessAt >= Math.max(entered, at - 3 * minute) && employee.lastSuccessAt <= at;
-      if ((local?.matched || archive.length) && fresh) return [lead.id, { state: 'waiting' }];
+      const matched = local?.matched || archive.length || verified.some(link => link.ownerId === ownerId);
+      if (matched && fresh) return [lead.id, { state: 'waiting' }];
       const candidates = (evidence.unmatched.get(ownerId) || []).filter(row =>
-        Date.parse(row.firstAt) >= entered && Date.parse(row.firstAt) <= at &&
+        !links.has(row.id) && Date.parse(row.firstAt) >= entered && Date.parse(row.firstAt) <= at &&
         row.messages.some(message => humanOutgoing(message) && Date.parse(message.at) >= entered && Date.parse(message.at) <= at));
       return [lead.id, { state: 'unknown', reason: candidates.length ? 'possible-reply' :
-        local?.matched || archive.length ? 'collection-not-fresh' : 'unmatched',
-      ...(candidates.length ? { claimIds: candidates.filter(row => row.claim).map(row => row.id) } : {}) }];
+        matched ? 'collection-not-fresh' : 'unmatched',
+      ...(candidates.length ? { claimIds: candidates.filter(row => row.claim).map(row => row.id) } : {}),
+      ...(legacyLinks && candidates.some(row => !row.claim) ? { legacyIds: candidates.filter(row => !row.claim).map(row => row.id) } : {}) }];
     }));
+  }
+
+  function ownedLead(id, personId) {
+    const lead = getLead(id);
+    if (!lead || lead.owner?.id !== personId) throw new RequestError(404, '找不到此客户或你不是当前负责人');
+    return lead;
   }
 
   function confirm(id, personId) {
     return transaction(() => {
-      const lead = getLead(id);
-      if (!lead || lead.owner?.id !== personId) throw new RequestError(404, '找不到此客户或你不是当前负责人');
+      const lead = ownedLead(id, personId);
       const at = now();
       const response = snapshot([lead], at).get(id);
       if (response.state === 'not-tracked') throw new RequestError(409, '此客户未纳入首响统计');
@@ -98,6 +117,21 @@ export function createFirstResponse({ readConfig, readLocalEvidence, readArchive
       updateLead(id, current => ({ ...current, events: [{ id: randomUUID(), type: 'first-response-confirmed',
         employeeId: personId, actor: current.owner.name, at: new Date(at).toISOString(), text: '负责人确认已回复' },
       ...(current.events || [])] }));
+      return snapshot([getLead(id)], at).get(id);
+    });
+  }
+
+  function confirmLegacyMatch(id, personId, conversationId) {
+    return transaction(() => {
+      const lead = ownedLead(id, personId);
+      const at = now();
+      const response = snapshot([lead], at).get(id);
+      if (legacyLinks.get(conversationId)?.customerId === id) return response;
+      if (!response.legacyIds?.includes(conversationId)) throw new RequestError(409, '此会话已处理或不在待匹配范围内');
+      legacyLinks.set(conversationId, { ownerId: personId, customerId: id, conversationId });
+      updateLead(id, current => ({ ...current, events: [{ id: randomUUID(), type: 'first-response-matched',
+        employeeId: personId, actor: current.owner.name, at: new Date(at).toISOString(), conversationId,
+        text: '负责人核对本机会话与客户相符' }, ...(current.events || [])] }));
       return snapshot([getLead(id)], at).get(id);
     });
   }
@@ -119,5 +153,5 @@ export function createFirstResponse({ readConfig, readLocalEvidence, readArchive
     });
   }
 
-  return { snapshot, confirm, stats };
+  return { snapshot, confirm, confirmLegacyMatch, stats };
 }

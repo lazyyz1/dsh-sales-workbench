@@ -135,7 +135,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
-  readOnlyResponse, transferCustomer, firstResponse }) {
+  readOnlyResponse, transferCustomer, firstResponse, firstResponseToday, notifySettings }) {
   const json = (value, status = 200) => Response.json(value, { status, headers: noCache });
   return async request => {
     const url = new URL(request.url);
@@ -165,6 +165,13 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     }
     if (accounts.directory && !setup?.linked) return json({ error: '请先绑定企业微信', code: 'WECOM_BINDING_REQUIRED' }, 409);
     const manager = ['admin', 'manager', 'owner'].includes(session.role);
+    if (endpoint === 'notify-settings' && notifySettings) {
+      accounts.requireAdmin(session);
+      if (request.method === 'GET') {
+        return json(url.searchParams.get('view') === 'groups' ? { groups: await notifySettings.groups() } : notifySettings.view());
+      }
+      return json(notifySettings.save(await request.json()));
+    }
     if (endpoint === 'people') {
       if (session.role !== 'admin') return json({ error: '请使用管理员账号操作' }, 403);
       if (request.method === 'GET') return json({ people: accounts.list() });
@@ -184,15 +191,19 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     if (endpoint === 'first-response' && request.method === 'POST' && firstResponse) {
       const rejected = readOnlyResponse?.(request);
       if (rejected) return rejected;
-      const { customerId } = await request.json();
-      if (typeof customerId !== 'string') throw new RequestError(400, '请选择客户');
-      return json({ firstResponse: firstResponse.confirm(customerId, person.id) });
+      const { customerId, conversationId } = await request.json();
+      if (typeof customerId !== 'string' || (conversationId != null && typeof conversationId !== 'string')) {
+        throw new RequestError(400, '请选择客户或会话');
+      }
+      return json({ firstResponse: conversationId ? firstResponse.confirmLegacyMatch(customerId, person.id, conversationId)
+        : firstResponse.confirm(customerId, person.id) });
     }
     if (endpoint === 'customers' && request.method === 'GET') {
       const capabilities = { viewTeam: manager, uploadDaily: session.role === 'sales' };
       return json({ person: { ...person, role: manager ? 'owner' : session.role, feishuBound: true, capabilities },
         ...(session.role === 'admin' ? { peopleAdmin: true } : {}),
-        leads: leadsFor(actor), transcriptionAvailable, customerMaster: { configured: masterConfigured } });
+        leads: leadsFor(actor), firstResponseToday: firstResponseToday?.(actor),
+        transcriptionAvailable, customerMaster: { configured: masterConfigured } });
     }
     if (endpoint === 'daily') return daily(request, actor);
     if (endpoint === 'chat') return chatWorkspace(request, actor, session.person.id);

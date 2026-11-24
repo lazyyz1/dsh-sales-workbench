@@ -206,7 +206,7 @@
 
         status?.notifications && h('div', { className: 'sales-set-status' },
           h(NotificationLedger, { notifications: status.notifications, denied: sync?.noContactPermission,
-            employees: status.collectionEmployees, analysisCalls: status.analysisCalls, feishu: feishuStat })),
+            employees: status.collectionEmployees, analysisCalls: status.analysisCalls, feishu: feishuStat, intake: status.intake })),
 
         steps.length > 0 && h('div', { className: 'sales-set-steps' },
           steps.map(step => h('div', { className: 'sales-set-step', key: step.key },
@@ -235,9 +235,10 @@
             secret: '',
             secretMasked: result.secretMasked || '',
             hasSecret: Boolean(result.hasSecret),
-            intervalSec: result.intervalSec ?? 120,
+            intervalSec: result.intervalSec ?? 60,
             egressIp: result.egressIp || '',
             path: result.path || '',
+            notify: result.notify,
           });
         } catch (error) {
           setNote({ tone: 'bad', text: error.message });
@@ -265,7 +266,7 @@
             action: 'save-config',
             corpId: form.corpId,
             secret: form.secret,
-            intervalSec: Number(form.intervalSec) || 120,
+            intervalSec: Number(form.intervalSec) || 60,
             egressIp: form.egressIp,
           });
           const restarted = result.restarted;
@@ -312,6 +313,7 @@
       return h('div', { className: 'sales-set' },
         h('style', null, setStyles),
         h(StatusBlock),
+        form.notify && h(NotificationSettings, { initial: form.notify }),
         h('div', null,
           h('h3', null, '企微接入'),
           h('p', { className: 'hint' },

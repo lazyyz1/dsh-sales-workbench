@@ -153,7 +153,16 @@
           activity > 0 && caption('最近沟通 · ' + when(activity))));
     }
 
-    function FirstResponsePanel({ response, owner, confirming, busy, onAsk, onConfirm, onMatch }) {
+    function FirstResponseReport({ rows }) {
+      return h('div', { className: 'sales-daily-table' }, h('table', { 'aria-label': '首响统计' },
+        h('thead', null, h('tr', null, ...['销售', '平均分钟', '中位分钟', '超时', '未知']
+          .map(label => h('th', { key: label, scope: 'col' }, label)))),
+        h('tbody', null, ...rows.map(row => h('tr', { key: row.id },
+          h('th', { scope: 'row' }, row.name), h('td', null, row.averageMinutes ?? '—'),
+          h('td', null, row.medianMinutes ?? '—'), h('td', null, row.overdue), h('td', null, row.unknown))))));
+    }
+
+    function FirstResponsePanel({ response, owner, confirming, matching, candidates, busy, onAsk, onConfirm, onMatch, onConfirmMatch }) {
       const label = response.state === 'replied' ? '已首响 · ' + response.minutes + ' 分钟 · ' +
         (response.source === 'chat' ? '聊天' : '人工确认') : response.state === 'waiting' ? '待人工首响' :
         response.state === 'not-tracked' ? '未纳入首响统计' : response.reason === 'possible-reply' ? '可能已回复（待匹配）' :
@@ -161,6 +170,10 @@
       return h('section', { className: 'sales-section', 'aria-label': '首响' },
         caption(label, { role: 'status' }),
         response.reason === 'possible-reply' && onMatch && button('确认是这位客户', { onClick: onMatch }),
+        owner && matching && candidates.map(candidate => h('div', { key: candidate.id, className: 'sales-actions' },
+          h('a', { href: '/sales/team?' + new URLSearchParams({ customer: candidate.id }), target: '_blank', rel: 'noreferrer' },
+            '核对本机会话 · ' + candidate.name),
+          button('确认关联', { disabled: busy, onClick: () => onConfirmMatch(candidate.id) }))),
         owner && ['waiting', 'unknown'].includes(response.state) &&
           button(confirming ? '确认已回复' : '我已回复', { disabled: busy, onClick: confirming ? onConfirm : onAsk }));
     }
@@ -212,7 +225,7 @@
           h('form', { className: 'sales-submit', onSubmit: event => onSubmit(event, 'queue-status') },
             h('label', null, '客资状态', h('select', { name: 'queue', defaultValue: lead.queueOverride || (lead.queueStatus === 'closed' ? 'closed' : 'auto'),
               key: lead.queueOverride || lead.queueStatus },
-              h('option', { value: 'auto' }, '按实际首响识别'),
+              h('option', { value: 'auto' }, '按跟进记录识别'),
               h('option', { value: 'following' }, '跟进中'),
               h('option', { value: 'reactivate' }, '待二次激活'),
               h('option', { value: 'closed' }, '已结束'))),

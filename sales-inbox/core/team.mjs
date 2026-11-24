@@ -23,7 +23,7 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
       }
       return reply(200, readFileSync(join(HERE, asset[0]), 'utf8'), asset[1]);
     }
-    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|logout|customers|daily|chat|local-wecom|local-wecom-onboarding|customer-claims|first-response|notification-status|collection-status|people)$/.test(url.pathname)) {
+    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|logout|customers|daily|chat|local-wecom|local-wecom-onboarding|customer-claims|first-response|notification-status|notify-settings|collection-status|people)$/.test(url.pathname)) {
       throw new RequestError(404, '找不到此操作');
     }
     if (!['GET', 'POST'].includes(request.method)) throw new RequestError(405, '操作方式不支持');

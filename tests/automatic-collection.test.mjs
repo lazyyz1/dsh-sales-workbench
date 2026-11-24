@@ -14,7 +14,7 @@ import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { createEmployeeCollectionStatus } from '../sales-inbox/employee-collection-status.mjs';
 import { createSalesAccounts, createSalesTeam } from '../sales-inbox/sales-accounts.mjs';
 import { createSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
-import { createWeComNotifications } from '../sales-inbox/wecom-notify.mjs';
+import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 
 const corpId = 'wwFixture';
@@ -353,9 +353,9 @@ test('sends collection-stale once per person per business day and only after two
   const sent = [];
   const members = [{ employeeId: actor.employee, ownerId: actor.owner, memberId: 'sales-a' },
     { employeeId: 'employee-b', ownerId: 'sales-b', memberId: 'sales-b', workHours: '09:30-21:30' }];
-  const create = () => createWeComNotifications({
+  const create = () => createNotifications({
     folder: env.archive.folder, now: () => now,
-    readConfig: () => ({ corpId, secret: 'fixture', notify: { enabled: true, agentId: 10001 } }),
+    readConfig: () => ({ corpId, secret: 'fixture', notify: { enabled: true, channel: 'wecom', agentId: 10001 } }),
     loadLeads: () => [], peopleFor: () => [], collectionEmployees: () => {
       env.clock(now);
       return env.statuses.list(actor.tenant, members);

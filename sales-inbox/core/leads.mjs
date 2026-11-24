@@ -2,14 +2,14 @@ import { createHash } from 'node:crypto';
 import { storeLead, WorkbenchStorageError } from '../store/index.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
 import { manualGradeLocked } from '../sales-grading.mjs';
-import { salesCustomerCard } from '../sales-daily.mjs';
+import { businessDate, salesCustomerCard } from '../sales-daily.mjs';
 import { applyWeComLifecycle, isLocalWeComCustomerId, isWeComCustomerId, prepareWeComImport, weComCustomerId } from '../wecom-leads.mjs';
 import { readBody, reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 
 export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig,
   chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
-  callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake = async () => {}, firstResponse,
+  callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, firstResponse,
   logger = console, now = Date.now, transcriptionAvailable }) {
   const includeDailyLead = isMasterCustomer;
   const supported = id => isWeComCustomerId(id) || isLocalWeComCustomerId(id);
@@ -116,6 +116,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       upgradeMessage: storage.peopleUnavailable ? storage.unavailable().message : undefined,
       localIdentityPending: leads.filter(item => isLocalWeComCustomerId(item.id)).length,
       dailyAgents: peopleFor(leads.filter(includeDailyLead)), gradeSuggestionReady: Boolean(gradeSuggestions),
+      firstResponseToday: firstResponse.stats(leads, peopleFor(leads), businessDate(now())),
       salesAccountsReady: true, transcriptionAvailable,
       customerMaster: { configured: masterConfigured },
       masterCustomers: leads.filter(isMasterCustomer).map(item => ({
@@ -396,7 +397,7 @@ export function createLeadCallback({ load, payload, wecomWorker, importWeCom, ch
       }
       return reply(200, { ...payload(load()), repair: { steps } });
     });
-    if (['save-config', 'test-config', 'sync-now'].includes(body.action)) return connections.handleAction(body);
+    if (['save-config', 'test-config', 'sync-now', 'save-notify'].includes(body.action)) return connections.handleAction(body);
     if (['archive-collect', 'archive-export'].includes(body.action)) return archive.handleAction(body);
     throw new RequestError(400, '未知操作');
   };

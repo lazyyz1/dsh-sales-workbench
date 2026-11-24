@@ -1,7 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createCipheriv, createHash } from 'node:crypto';
+import { once } from 'node:events';
+import { request as httpRequest } from 'node:http';
 import { createWeComCallback } from '../sales-inbox/wecom-callback.mjs';
+import { createSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
 
 // Tencent's C++ Sample.cpp downloaded from the official callback library page.
 // https://developer.work.weixin.qq.com/document/path/90307
@@ -11,7 +14,7 @@ const timestamp = '1409659589';
 const nonce = '263014780';
 const origin = 'https://workbench.example/sales/callback/wecom';
 
-export function encryptedEvent(xml, recipient = corpId) {
+function encryptedEvent(xml, recipient = corpId) {
   const key = Buffer.from(callback.encodingAESKey + '=', 'base64');
   const length = Buffer.alloc(4);
   length.writeUInt32BE(Buffer.byteLength(xml));
@@ -36,6 +39,42 @@ test('official WeCom URL verification vector returns the exact decrypted echo', 
   assert.equal(await (await handle(new Request(origin + '?' + query))).text(), '1616140317555161061');
   query.set('nonce', 'changed');
   await assert.rejects(handle(new Request(origin + '?' + query)), { status: 403 });
+});
+
+test('gateway admits signed server callbacks independently of browser origin and LAN checks', async t => {
+  const url = new URL(origin);
+  const events = [];
+  const handle = receiver(events);
+  let enabled = true;
+  const gateway = createSalesGateway({ readConfig: () => ({ origin: url, peers: { check: () => false } }),
+    signedCallback: path => enabled && path === url.pathname ? { methods: ['POST'], fetch: handle } : undefined,
+    fetchImpl: () => assert.fail('signed callbacks must enter the same process directly') });
+  gateway.listen(0, '127.0.0.1');
+  await once(gateway, 'listening');
+  t.after(() => { gateway.closeAllConnections(); gateway.close(); });
+  async function send(target, headers) {
+    const xml = '<xml><ToUserName>' + corpId + '</ToUserName><CreateTime>' + timestamp +
+      '</CreateTime><Event>change_external_contact</Event><ChangeType>transfer_fail</ChangeType>' +
+      '<UserID>seller</UserID><ExternalUserID>contact</ExternalUserID></xml>';
+    const req = encryptedEvent(xml);
+    const body = await req.text();
+    return new Promise((resolve, reject) => {
+      const request = httpRequest({ host: '127.0.0.1', port: gateway.address().port, method: 'POST',
+        path: target + new URL(req.url).search, headers: { host: url.host, ...headers } }, res => {
+        res.resume();
+        res.on('end', () => resolve(res.statusCode));
+      });
+      request.on('error', reject);
+      request.end(body);
+    });
+  }
+  assert.equal(await send(url.pathname, { origin: url.origin }), 403);
+  assert.equal(await send('/sales/team-api/people', {}), 403);
+  assert.equal(await send(url.pathname, {}), 200);
+  assert.equal(events.length, 1);
+  enabled = false;
+  assert.equal(await send(url.pathname, {}), 403);
+  assert.equal(events.length, 1);
 });
 
 test('WeCom accepts five customer events and three directory events with stable replay keys', async () => {

@@ -9,7 +9,7 @@ import { createDailyUpload } from '../sales-inbox/daily-upload.mjs';
 import { createDiagnosisReviews } from '../sales-inbox/diagnosis-review.mjs';
 import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { businessDate, createSalesDaily, dailySettings, makeDailyReport } from '../sales-inbox/sales-daily.mjs';
-import { createWeComNotifications } from '../sales-inbox/wecom-notify.mjs';
+import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
 
 const date = '2026-11-23';
 const time = clock => date + 'T' + clock + ':00+08:00';
@@ -66,7 +66,7 @@ function fixture(t) {
   let now = Date.parse(time('20:29'));
   let communicationStatus = 'insufficient';
   let modelCalls = 0;
-  const config = { corpId, secret: 'fixture-secret', notify: { enabled: true, agentId: 101, managerUserIds: ['boss'] },
+  const config = { corpId, secret: 'fixture-secret', notify: { enabled: true, channel: 'wecom', agentId: 101, managerUserIds: ['boss'] },
     daily: {} };
   const reviews = {
     communicationReviews: createCommunicationReviews({ ...opts, file: join(folder, 'communication-reviews.json'),
@@ -114,8 +114,8 @@ function fixture(t) {
       reportUploadError: error => uploadErrors.push(error) });
   };
   const use = create();
-  const notify = () => createWeComNotifications({ folder, readConfig: () => config, loadLeads: () => leads, peopleFor: () => people,
-    localWeCom: { summary: () => ({}) }, now: () => now, dailyReviewRows: use.reviewRows, overdueDailyRows: use.overdueRows,
+  const notify = () => createNotifications({ folder, readConfig: () => config, loadLeads: () => leads, peopleFor: () => people,
+    now: () => now, dailyReviewRows: use.reviewRows, overdueDailyRows: use.overdueRows,
     async fetchImpl(url, options) {
       if (url.pathname.endsWith('/gettoken')) return Response.json({ errcode: 0, access_token: 'fake' });
       assert.equal(url.pathname, '/cgi-bin/message/send');

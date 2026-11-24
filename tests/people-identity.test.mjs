@@ -16,7 +16,7 @@ import { migratePeople } from '../scripts/migrate-people.mjs';
 import { migrateCustomerIdentity } from '../scripts/migrate-customer-identity.mjs';
 import { createDailyUpload } from '../sales-inbox/daily-upload.mjs';
 import { businessDate } from '../sales-inbox/sales-daily.mjs';
-import { createWeComNotifications } from '../sales-inbox/wecom-notify.mjs';
+import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
 
 const appId = 'fixture-app';
 const company = { tenantKey: 'fixture-tenant' };
@@ -409,10 +409,10 @@ test('notification outbox stores person IDs and resolves WeCom userid only when 
   const id = 'P-fixture';
   const delivered = [];
   const lead = { id: external, name: '测试客户', owner: { id, name: '测试销售' }, enteredAt: at,
-    wecom: { corpId, externalId: 'external' }, events: [{ id: 'assigned', wecomNotice: { type: 'assigned', recipient: id } }] };
-  const notices = createWeComNotifications({ folder, loadLeads: () => [lead], now: () => Date.parse(at),
-    readConfig: () => ({ corpId, secret, notify: { enabled: true, agentId: 1000003 } }),
-    localWeCom: { summary: () => ({}) }, peopleFor: () => [lead.owner],
+    wecom: { corpId, externalId: 'external' }, events: [{ id: 'assigned', type: 'import', wecomNotice: { type: 'assigned', recipient: id } }] };
+  const notices = createNotifications({ folder, loadLeads: () => [lead], now: () => Date.parse(at),
+    readConfig: () => ({ corpId, secret, notify: { enabled: true, enabledAt: at, channel: 'wecom', agentId: 1000003 } }),
+    peopleFor: () => [lead.owner], firstResponse: { snapshot: () => new Map([[lead.id, { state: 'unknown' }]]) },
     recipients: { forLead: () => id, byWeCom: () => id, toWeCom: (recipient, corp) => {
       assert.equal(recipient, id);
       assert.equal(corp, corpId);

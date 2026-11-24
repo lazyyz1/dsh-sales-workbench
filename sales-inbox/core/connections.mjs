@@ -2,13 +2,15 @@ import { connectionStatus, probeWecom } from '../status.mjs';
 import { reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 
-export function createConnectionRoutes({ configView, load, checkFeishu, notices, intakeStatus, customerAnalysis,
+export function createConnectionRoutes({ configView, load, checkFeishu, notices, intakeStatus, notifySettings, customerAnalysis,
   collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload,
   fetchImpl, archiveHome, workerHome, workerPort, workerLogStatus }) {
   const routes = [
     ['/sales/api/config', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
-      return reply(200, configView());
+      const view = new URL(request.url).searchParams.get('view');
+      if (view === 'notify-groups') return reply(200, { groups: await notifySettings.groups() });
+      return reply(200, { ...configView(), notify: notifySettings.view() });
     }],
     ['/sales/api/status', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
@@ -26,6 +28,7 @@ export function createConnectionRoutes({ configView, load, checkFeishu, notices,
   ];
 
   async function handleAction(body) {
+    if (body.action === 'save-notify') return reply(200, notifySettings.save(body));
     if (body.action === 'save-config') {
       const next = { ...readSyncConfig() };
       if (typeof body.corpId === 'string') next.corpId = body.corpId.trim();
