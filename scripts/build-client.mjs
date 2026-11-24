@@ -1,0 +1,25 @@
+import { readFileSync, writeFileSync } from 'node:fs';
+import { resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
+
+const sales = new URL('../sales-inbox/', import.meta.url);
+const normalize = text => text.replaceAll('\r\n', '\n');
+
+export function buildClient() {
+  const sources = new URL('client-src/', sales);
+  const files = JSON.parse(readFileSync(new URL('files.json', sources), 'utf8'));
+  return files.map(file => normalize(readFileSync(new URL(file, sources), 'utf8'))).join('');
+}
+
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  const output = new URL('client.js', sales);
+  const generated = buildClient();
+  if (process.argv.includes('--check')) {
+    if (normalize(readFileSync(output, 'utf8')) !== generated) {
+      console.error('sales-inbox/client.js is out of date. Run node scripts/build-client.mjs.');
+      process.exitCode = 1;
+    }
+  } else {
+    writeFileSync(output, generated);
+  }
+}
