@@ -21,6 +21,7 @@ export const routeSpecs = [
   local('/team-api', 'team', { kind: 'prefix', bodyLimit: 64000 }),
   local('/team-static', 'team', { kind: 'prefix' }),
   local('/wecom-return', 'team'),
+  local('/feishu-return', 'team', { transport: 'gateway' }),
   local('/desktop/wecom-onboarding', 'host', { bodyLimit: 64000 }),
   local('', 'team'),
 ];

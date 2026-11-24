@@ -24,6 +24,7 @@ import { createNotificationServices } from './notifications.mjs';
 import { createArchiveServices } from './archive.mjs';
 import { createConnectionRoutes } from './connections.mjs';
 
+import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
 import { createTeamRoutes } from './team.mjs';
 import { createWeComDaemon } from './wecom-daemon.mjs';
 import { createScheduler } from './scheduler.mjs';
@@ -109,7 +110,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     folder, companyIdentity, readSyncConfig, accounts, load, localWeCom, peopleFor, includeDailyLead, daily, readWeComSyncState, now, fetchImpl,
   });
 
-  const feishuLogin = config.createFeishuLogin?.({ accounts, companyIdentity, gatewayConfig }) || unavailableLogin;
+  const feishuLogin = config.feishuOAuth
+    ? createFeishuOAuth({ accounts, companyIdentity, gatewayConfig, settings: config.feishuOAuth, fetchImpl, now })
+    : config.createFeishuLogin?.({ accounts, companyIdentity, gatewayConfig }) || unavailableLogin;
   function ownedLeadsFor(id) {
     return load(id === 'manager' ? undefined : id).filter(isMasterCustomer);
   }
@@ -165,6 +168,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ['/sales/team-api', teamRoutes.handleSalesTeam],
     ['/sales/team-static', teamRoutes.handleSalesTeam],
     ['/sales/wecom-return', teamRoutes.receiveWecomLogin],
+    [feishuCallbackPath, feishuLogin.callback || (() => reply(404, { error: '找不到此操作' }))],
     ['/sales/desktop/wecom-onboarding', teamRoutes.handleHostWeComOnboarding],
     ['/sales', request => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许打开页面');
@@ -209,7 +213,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       storage: { status: storage.readOnly ? 'read-only' : 'ready' },
       scheduler: scheduler.health(),
       wecomSync: daemon.health(),
-      feishu: { mode: feishuTransport.status().mode },
+      feishu: { mode: feishuTransport.status().mode, login: config.feishuOAuth ? 'oauth' : config.createFeishuLogin ? 'scan' : 'unconfigured' },
       model: { configured: hasModel() },
     };
   }

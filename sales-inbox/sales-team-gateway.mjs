@@ -2,6 +2,7 @@ import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { readFileSync } from 'node:fs';
 import { BlockList, isIP } from 'node:net';
+import { feishuCallbackPath } from './core/feishu-oauth.mjs';
 
 const salesPaths = new Map([
   ['/sales/team', ['GET', 'HEAD']],
@@ -58,7 +59,7 @@ export function readSalesGateway(file) {
   }
 }
 
-export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, upstream = 'http://127.0.0.1:3083', fetchImpl = fetch }) {
+export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, upstream = 'http://127.0.0.1:3083', fetchImpl = fetch, allowFeishuCallback = false }) {
   const loginAttempts = new Map();
   const options = { requestTimeout: 20000, headersTimeout: 8000, keepAliveTimeout: 5000 };
   const handle = async (req, res) => {
@@ -74,7 +75,8 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         res.writeHead(302, { ...responseHeaders, location: '/sales/team' });
         return res.end();
       }
-      if (!salesPaths.get(url.pathname)?.includes(req.method)) return reply(res, 404, '找不到此操作');
+      if (!(allowFeishuCallback && url.pathname === feishuCallbackPath && req.method === 'GET') &&
+          !salesPaths.get(url.pathname)?.includes(req.method)) return reply(res, 404, '找不到此操作');
       if (req.headers['sec-fetch-site'] === 'cross-site' && req.method === 'POST') return reply(res, 403, '请在销售工作台内操作');
       if (req.method === 'POST' && req.headers.origin !== config.origin.origin) return reply(res, 403, '请在销售工作台内操作');
       if (req.headers.origin && req.headers.origin !== config.origin.origin) return reply(res, 403, '请在销售工作台内操作');

@@ -141,6 +141,12 @@ async function updateScan(result) {
   }
   const scan = app.querySelector('#feishu-scan');
   if (!scan) return;
+  if (result.phase === 'oauth' && result.url && !scan.querySelector('a')) {
+    const link = new URL(result.url);
+    if (link.origin !== 'https://accounts.feishu.cn') throw new Error('飞书授权地址无效。');
+    scan.innerHTML = '<p>请在飞书授权页确认后返回此窗口。</p><a href="' + escape(link.href) +
+      '" target="_blank" rel="noopener noreferrer">打开飞书授权页</a>';
+  }
   if (result.qr) {
     scan.innerHTML = '<img width="248" height="248" alt="飞书登录二维码" src="' + escape(result.qr) + '">' +
       '<p>用手机飞书扫一扫，再点确认。</p>' +
