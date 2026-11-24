@@ -31,7 +31,7 @@
       .sales-native a { color: inherit; }
 
       /* ── 页面骨架 ─────────────────────────────────────────── */
-      .sales-native .sales-page { max-width: 1008px; margin: 0 auto; padding: 28px 24px 40px; display: grid; gap: 18px; min-width: 0; }
+      .sales-native .sales-page { max-width: 1008px; margin: 0 auto; padding: 28px 24px 40px; display: grid; gap: 18px; min-width: 0; position: relative; }
       .sales-native .sales-page-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; justify-content: space-between; }
       .sales-native .sales-page-title { display: grid; gap: 4px; }
       .sales-native .sales-subtitle { font-size: 13px; color: var(--muted); }
@@ -58,6 +58,7 @@
       .sales-native .sales-dot-state[data-tone="green"] { background: #2b8a3e; }
       .sales-native .sales-dot-state[data-tone="orange"] { background: #d9730d; }
       .sales-native .sales-dot-state[data-tone="red"] { background: #e5484d; }
+      .sales-native .sales-dot-state[data-tone="blue"] { background: var(--accent); }
       .sales-native .sales-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
       .sales-native .sales-stats[data-columns="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
       .sales-native .sales-stats[data-columns="5"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
@@ -205,6 +206,25 @@
       .sales-native .sales-daily-form-details { border-top: 1px solid var(--line); margin-top: 10px; padding-top: 10px; }
       .sales-native .sales-daily-form-details summary { font-weight: 500; margin-bottom: 6px; }
       .sales-native .sales-daily { min-width: 0; display: grid; gap: 14px; align-content: start; }
+      .sales-native .sales-daily[aria-label="我的日报"], .sales-native .sales-team-overview { gap: 18px; }
+      .sales-native .sales-daily-upload { position: absolute; right: 24px; top: 28px; }
+      .sales-native .sales-report-master { order: 1; }
+      .sales-native .sales-review-list { display: grid; gap: 8px; min-width: 0; }
+      .sales-native .sales-review-quote { font-size: 13px; overflow-wrap: anywhere; }
+      .sales-native .sales-date-chip { position: relative; }
+      .sales-native .sales-date-chip:focus-within { outline: 2px solid var(--accent); outline-offset: 2px; }
+      .sales-native .sales-date-chip[data-selected="true"] { background: var(--primary-bg); color: var(--primary-ink); }
+      .sales-native .sales-date-chip input { cursor: pointer; position: absolute; inset: 0; width: 100%; opacity: 0; }
+      .sales-native .sales-team-alert { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 8px; border-bottom: 1px solid var(--line); font-size: 13px; }
+      .sales-native .sales-team-alert > span { display: flex; align-items: center; gap: 8px; }
+      .sales-native .sales-team-alert i { flex: none; }
+      .sales-native .sales-team-table table { min-width: 760px; }
+      .sales-native .sales-team-table tbody tr { border-top: 0; }
+      .sales-native .sales-team-table :is(td, th):first-child { width: 25%; }
+      .sales-native .sales-team-person { display: flex; align-items: center; gap: 10px; }
+      .sales-native .sales-team-person .sales-tile { width: 32px; height: 32px; border-radius: 10px; }
+      .sales-native .sales-team-person strong { display: block; font-weight: 500; }
+      .sales-native .sales-team-person small { display: block; color: var(--subtle); font-size: 12px; }
       .sales-native .sales-daily h2 { font-size: 14px; margin: 6px 0 0; }
       .sales-native .sales-daily-kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
       .sales-native .sales-daily-kpi { display: grid; align-content: start; gap: 4px; padding: 14px 16px; border-radius: 16px; background: var(--soft); min-width: 0; color: var(--subtle); font-size: 12px; }
@@ -312,6 +332,7 @@
         .sales-native .sales-page { padding: 18px 14px 28px; }
         .sales-native .sales-stats[data-columns] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .sales-native .sales-first-row { flex-wrap: wrap; }
+        .sales-native .sales-daily-upload { position: static; justify-self: start; }
         .sales-native .sales-search-field { min-width: 0; flex: 1; }
         .sales-native .sales-convo { grid-template-columns: minmax(0, 1fr); height: auto; }
         .sales-native .sales-threads { border-right: 0; }

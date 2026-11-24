@@ -214,9 +214,9 @@
     const timestamp = value => typeof value === 'number' ? value : Date.parse(value);
     const minutesSince = value => Number.isFinite(timestamp(value)) ? Math.max(0, Math.round((Date.now() - timestamp(value)) / 60000)) : null;
     const todayKey = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
-    const dateKey = at => Number.isFinite(Date.parse(at)) ? new Intl.DateTimeFormat('en-CA', {
+    const dateKey = at => Number.isFinite(timestamp(at)) ? new Intl.DateTimeFormat('en-CA', {
       timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit',
-    }).format(new Date(at)) : '';
+    }).format(new Date(timestamp(at))) : '';
 
     // 客户在列表 / 会话列表里显示的状态：首响优先，其次到期，最后是跟进阶段
     function customerState(item) {
@@ -326,6 +326,10 @@
         setFeedback(null);
         const hash = next === 'daily' || next === 'team' ? (sub === 'master' ? '#sales-feishu-master' : '#sales-daily') : '#sales-mine';
         if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
+      };
+      const showSettings = section => {
+        if (section) setSettingsSection(section);
+        go('settings');
       };
       useEffect(() => {
         const onHash = () => {
@@ -547,13 +551,18 @@
               h(FirstResponseReport, { rows })),
             caption('只在工作时段计时；开通提醒之前进来的老客户不计首响。'));
         }
+        if (tab === 'team' && !subView) {
+          return manager && h(TeamDashboard, { data, admin,
+            onCustomer: id => { go('customers'); openCustomer(id); },
+            onClaims: () => go('claims'), onSettings: section => showSettings(section === 'wecom' && !admin ? 'connection' : section),
+            onReports: view => go(view), onMaster: masterCustomers ? () => go('team', 'master') : null });
+        }
         if (tab === 'daily' || tab === 'team') {
           return h(Fragment, null,
-            masterCustomers && h('div', { className: 'sales-chips' },
-              h('button', { type: 'button', className: 'sales-chip', 'aria-pressed': subView !== 'master', onClick: () => go(tab, '') }, manager ? '团队日报' : '我的日报'),
-              h('button', { type: 'button', className: 'sales-chip', 'aria-pressed': subView === 'master', onClick: () => go(tab, 'master') }, '飞书客户主表')),
+            masterCustomers && !manager && subView !== 'master' && h('div', { className: 'sales-report-master' },
+              quietButton('飞书客户主表', { onClick: () => go(tab, 'master') })),
             canViewDaily ? h(DailyDashboard, { role, masterCustomers, masterConfigured, masterOpen: subView === 'master', selectedId: lead?.id,
-              canUploadDaily: data?.person?.capabilities?.uploadDaily,
+              canUploadDaily: data?.person?.capabilities?.uploadDaily, onBack: () => go(tab),
               onCustomer(id) { go('customers'); setDetailPanel('overview'); setDetailId(id); } })
               : caption('当前身份没有人员日报。'));
         }
