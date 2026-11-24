@@ -46,8 +46,8 @@ async function wecomToken(corpId, secret, fetchImpl) {
   return data.access_token;
 }
 
-export async function probeWecom(override, { fetchImpl = fetch, workerHome = HERE } = {}) {
-  const config = readJson(join(workerHome, 'wecom-sync.config.json'), null);
+export async function probeWecom(override, { fetchImpl = fetch, workerHome = HERE, readSyncConfig } = {}) {
+  const config = readSyncConfig ? readSyncConfig() : readJson(join(workerHome, 'wecom-sync.config.json'), null);
   const corpId = (override?.corpId || config?.corpId || '').trim();
   const secret = (override?.secret || config?.secret || '').trim();
   if (!corpId || !secret) {
@@ -139,8 +139,8 @@ function probeSync(workerHome, workerLogStatus) {
   };
 }
 
-export async function connectionStatus({ leads = [], archiveHome, workerHome = HERE, fetchImpl = fetch, workerLogStatus } = {}) {
-  const wecom = await probeWecom(undefined, { fetchImpl, workerHome });
+export async function connectionStatus({ leads = [], archiveHome, workerHome = HERE, fetchImpl = fetch, workerLogStatus, readSyncConfig } = {}) {
+  const wecom = await probeWecom(undefined, { fetchImpl, workerHome, readSyncConfig });
   const archive = await archiveSummary({ archiveHome, fetchImpl }).catch(() => ({ online: false }));
   const sync = probeSync(workerHome, workerLogStatus);
   const wecomLeads = leads.filter(item => item.wecom);

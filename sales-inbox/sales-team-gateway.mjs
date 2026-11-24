@@ -19,6 +19,10 @@ const salesPaths = new Map([
   ['/sales/team-api/wecom-confirm', ['POST']],
   ['/sales/team-api/logout', ['POST']],
   ['/sales/team-api/customers', ['GET']],
+  ['/sales/team-api/setup', ['GET', 'POST']],
+  ['/sales/team-api/sandbox-log', ['GET']],
+  ['/sales/team-api/ai-shadow', ['GET', 'POST']],
+  ['/sales/team-api/onboarding', ['GET']],
   ['/sales/team-api/daily', ['GET', 'POST']],
   ['/sales/team-api/chat', ['GET', 'POST']],
   ['/sales/team-api/local-wecom', ['POST']],
@@ -46,7 +50,7 @@ const reply = (response, status, error) => {
 
 export function readSalesGateway(file) {
   try {
-    const config = JSON.parse(readFileSync(file, 'utf8'));
+    const config = typeof file === 'string' ? JSON.parse(readFileSync(file, 'utf8')) : file;
     const origin = new URL(config.origin);
     if (origin.protocol !== 'https:' || origin.origin !== config.origin || origin.username || origin.password ||
         !Number.isInteger(config.port) || config.port < 1024 || config.port > 65535 || config.port === 3083) return null;

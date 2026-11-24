@@ -2,6 +2,7 @@ import { createHash, randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
 import { workbenchFor } from './store/index.mjs';
 import { createPeople } from './people.mjs';
+import { isR4Endpoint } from './core/r4-routes.mjs';
 import { RequestError } from './core/request-error.mjs';
 
 const cookieName = 'sales_workbench';
@@ -144,16 +145,16 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
-  readOnlyResponse, transferCustomer, firstResponse, firstResponseToday, notifySettings, collectorRoutes }) {
+  readOnlyResponse, transferCustomer, firstResponse, firstResponseToday, notifySettings, collectorRoutes, r4 }) {
   const json = (value, status = 200) => Response.json(value, { status, headers: noCache });
   return async request => {
     const url = new URL(request.url);
+    const endpoint = url.pathname.split('/').at(-1);
     const host = request.headers.get('host') || url.host;
     const origin = request.headers.get('origin');
     if ((origin && origin !== url.protocol + '//' + host) || request.headers.get('sec-fetch-site') === 'cross-site') {
-      return json({ error: '请在当前工作台内操作' }, 403);
+      return json({ error: '请在当前工作台内操作', ...(r4 && isR4Endpoint(endpoint) && { code: 'ORIGIN_DENIED' }) }, 403);
     }
-    const endpoint = url.pathname.split('/').at(-1);
     if (endpoint === 'collector-device' && collectorRoutes) return collectorRoutes.deviceRoute(request);
     if (['feishu-start', 'feishu-poll'].includes(endpoint) && request.method === 'POST') {
       if (!feishuLogin) return json({ error: '飞书扫码登录尚未配置' }, 503);
@@ -163,7 +164,9 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     const appId = await feishuLogin?.teamAppId?.();
     const session = accounts.teamSession(request.headers.get('cookie'), appId, companyIdentity?.()?.tenantKey);
     if (endpoint === 'logout' && request.method === 'POST') return accounts.logout(session, secure);
-    if (!session) return json({ error: '请用公司的飞书账号扫码登录' }, 401);
+    if (!session) return json({ error: '请用公司的飞书账号扫码登录',
+      ...(r4 && isR4Endpoint(endpoint) && { code: 'LOGIN_REQUIRED' }) }, 401);
+    if (r4 && isR4Endpoint(endpoint)) return r4.handle(endpoint, request, session);
     const setup = wecomLogin?.status(session);
     if (endpoint === 'wecom-status' && request.method === 'GET' && setup) return json(setup);
     if (endpoint === 'wecom-connection' && request.method === 'GET' && wecomLogin && (!accounts.directory || setup?.linked)) {
@@ -173,7 +176,10 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       if (endpoint === 'wecom-start') return wecomLogin.begin(session);
       if (endpoint === 'wecom-confirm') return wecomLogin.confirm(session);
     }
-    if (accounts.directory && !setup?.linked) return json({ error: '请先绑定企业微信', code: 'WECOM_BINDING_REQUIRED' }, 409);
+    if (accounts.directory && !setup?.linked) return json({
+      ...(endpoint === 'customers' && r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role)),
+      error: '请先绑定企业微信', code: 'WECOM_BINDING_REQUIRED',
+    }, 409);
     const manager = ['admin', 'manager', 'owner'].includes(session.role);
     if (endpoint === 'collector' && collectorRoutes) {
       return collectorRoutes.browserRoute(request, accounts.directory.get(session.person.id), session.role === 'admin');
@@ -213,10 +219,10 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     }
     if (endpoint === 'customers' && request.method === 'GET') {
       const capabilities = { viewTeam: manager, uploadDaily: session.role === 'sales' };
-      return json({ person: { ...person, role: manager ? 'owner' : session.role, feishuBound: true, capabilities },
+      return json({ ...r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role), person: { ...person, role: manager ? 'owner' : session.role, feishuBound: true, capabilities },
         ...(session.role === 'admin' ? { peopleAdmin: true } : {}),
         leads: leadsFor(actor), firstResponseToday: firstResponseToday?.(actor),
-        transcriptionAvailable, customerMaster: { configured: masterConfigured } });
+        transcriptionAvailable, customerMaster: { configured: typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured } });
     }
     if (endpoint === 'daily') return daily(request, actor);
     if (endpoint === 'chat') return chatWorkspace(request, actor, session.person.id);

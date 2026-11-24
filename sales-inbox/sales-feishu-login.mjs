@@ -1,3 +1,4 @@
+import { staffQrData } from './core/staff-qr.mjs';
 import { randomBytes } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { dirname, join } from 'node:path';
@@ -22,11 +23,13 @@ function verifiedUrl(value) {
   return link.href;
 }
 
-export function createHarnessSalesFeishuLogin({ ctx, accounts, profileHome, companyIdentity }) {
+export function createHarnessSalesFeishuLogin({ ctx, accounts, profileHome, companyIdentity, getApp, settings, fetchImpl, now }) {
   const require = createRequire(import.meta.url);
   const pluginPackage = () => require.resolve('dsh-feishu/package.json');
   const credentials = () => ctx.get('credentials');
   async function getTeamApp() {
+    const configured = getApp?.();
+    if (configured) return configured;
     const record = await credentials()?.readRecord?.(teamAppRecord);
     return record?.payload?.appId && record.payload.secret
       ? { id: record.payload.appId, secret: record.payload.secret } : null;
@@ -43,11 +46,8 @@ export function createHarnessSalesFeishuLogin({ ctx, accounts, profileHome, comp
     return typeof resolved?.value === 'string' && resolved.value ? { id: appId, secret: resolved.value } : null;
   }
   const login = createSalesFeishuLogin({
-    accounts, companyIdentity, getApp: getTeamApp,
-    renderQr(url) {
-      const qr = createRequire(pluginPackage())('qrcode');
-      return qr.toDataURL(url, { width: 248, margin: 3 });
-    },
+    accounts, companyIdentity, getApp: getTeamApp, fetchImpl, now,
+    renderQr: staffQrData,
   });
   return {
     ...login,
@@ -61,14 +61,15 @@ export function createHarnessSalesFeishuLogin({ ctx, accounts, profileHome, comp
       const personal = await getPersonalApp().catch(() => null);
       if (id === personal?.id) throw new Error('请填写面向同事的企业自建应用。当前应用是原个人 CLI 应用。');
       const store = credentials();
-      if (!store?.modifyRecord) throw new Error('凭据存储尚未就绪，请在主机上重试。');
+      if (!settings && !store?.modifyRecord) throw new Error('凭据存储尚未就绪，请在主机上重试。');
       try {
         await login.checkApp({ id, secret });
       } catch {
         throw new Error('团队应用凭据未通过验证。请核对应用已发布、已开启用户身份权限，以及 App ID 和 App Secret 对应。');
       }
       try {
-        await store.modifyRecord(teamAppRecord, () => ({ kind: 'grant', payload: { appId: id, secret } }));
+        if (settings) settings.setMany({ loginFeishu: { id, secret } });
+        else await store.modifyRecord(teamAppRecord, () => ({ kind: 'grant', payload: { appId: id, secret } }));
       } catch {
         throw new Error('团队应用凭据未能保存，请检查 Harness 凭据存储后重试。');
       }

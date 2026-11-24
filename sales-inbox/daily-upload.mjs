@@ -1,17 +1,21 @@
 import { createVersionedUpload } from './versioned-upload.mjs';
 
-const required = {
+export const dailyUploadFields = {
   同步键: 'text', 统计日期: 'datetime', 销售: 'text', 跟进记录: 'number', 电话客户: 'number',
   成功加微: 'number', 有效沟通: 'number', 预约: 'number', 实际完成诊断: 'number',
   统计状态: 'text', 待核及复核: 'number', 来源说明: 'text',
 };
-const columns = Object.keys(required);
+export const dailyFirstResponseFields = {
+  已首响数: 'number', 平均首响分钟: 'number', 首响中位分钟: 'number', 首响超时数: 'number', 首响未知数: 'number',
+};
 
 export class DailyUploadError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-export function createDailyUpload({ file, table, url, callFeishu, dateFor, aliasesFor = () => [] }) {
+export function createDailyUpload({ file, table, url, callFeishu, dateFor, aliasesFor = () => [], firstResponseColumns = false, preflight }) {
+  const required = { ...dailyUploadFields, ...(firstResponseColumns && dailyFirstResponseFields) };
+  const columns = Object.keys(required);
   let schema;
   const keyFor = (id, date) => date + '|' + id;
 
@@ -75,12 +79,17 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
         统计状态: pending ? '待核' : metrics.unknownAddedDates ? '含未知添加日期' : '已核',
         待核及复核: pending,
         来源说明: metrics.unknownAddedDates ? '部分客户添加日期未知；新增线索与成交缺独立来源。' : '新增线索与成交缺独立来源。',
+        ...(firstResponseColumns && {
+          已首响数: activity.firstResponse?.replied ?? 0, 平均首响分钟: activity.firstResponse?.averageMinutes ?? null,
+          首响中位分钟: activity.firstResponse?.medianMinutes ?? null, 首响超时数: activity.firstResponse?.overdue ?? 0,
+          首响未知数: activity.firstResponse?.unknown ?? 0,
+        }),
     };
   }
 
   const matches = (row, fields) => columns.every(name => name === '统计日期'
     ? dateFor(row.fields[name]) === dateFor(fields[name]) : row.fields[name] === fields[name]);
-  const transfer = createVersionedUpload({ file, target: ['daily', table, url], url, ErrorType: DailyUploadError, lookup, prepare,
+  const transfer = createVersionedUpload({ file, target: ['daily', table, url], url, ErrorType: DailyUploadError, lookup, prepare, preflight,
     send: (id, fields) => callFeishu('+record-upsert', [...(id ? ['--record-id', id] : []), '--json', JSON.stringify(fields)], table),
     matches,
     recoverMatches: (row, fields) => matches({ ...row, fields: { ...row.fields, 同步键: fields.同步键 } }, fields),

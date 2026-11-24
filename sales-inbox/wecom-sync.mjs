@@ -1,4 +1,4 @@
-﻿#!/usr/bin/env node
+#!/usr/bin/env node
 import { closeSync, existsSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -8,6 +8,10 @@ import { contactImport, createWeComContactApi, matchingClues } from './wecom-con
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const readJson = file => JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+import { createWorkbenchConfig } from './workbench-config.mjs';
+import { createSandbox } from './sandbox.mjs';
+import { connect, databaseName } from './store/schema.mjs';
+
 const emptyState = () => ({ baselineDone: false, memberContacts: {}, seen: {}, pending: {}, missing: {}, members: [], memberWarnings: {} });
 const wait = ms => new Promise(done => setTimeout(done, ms));
 const stamp = () => new Date().toISOString().replace('T', ' ').slice(0, 19);
@@ -366,8 +370,26 @@ export async function runWeComSync(argv = process.argv.slice(2), overrides = {})
   };
   const configPath = pathFor('config', 'wecom-sync.config.json');
   const statePath = pathFor('state', 'wecom-sync.state.json');
-  if (!existsSync(configPath)) throw new Error(`缺少配置文件：${configPath}，请从 wecom-sync.config.example.json 复制。`);
-  const config = readJson(configPath);
+  const folder = flag('data-dir') ? pathFor('data-dir') : process.env.DSH_SALES_LAB_DATA;
+  let fetchImpl = overrides.fetchImpl || fetch;
+  let config;
+  if (folder) {
+    const settings = createWorkbenchConfig(folder, { readOnly: true });
+    config = settings.get('worker');
+    if (!config) throw new Error('工作台尚未导入企微同步配置');
+    const read = callback => {
+      const db = connect(join(folder, databaseName));
+      try { return callback(db); } finally { db.close(); }
+    };
+    const sandbox = createSandbox({ readConfig: () => settings.get('sandbox'), storage: {
+      read, transaction: work => work(),
+    } });
+    fetchImpl = sandbox.guard(fetchImpl);
+  } else {
+    if (process.env.DSH_SALES_SANDBOX === '1') throw new Error('测试实例的同步器须使用工作台数据目录');
+    if (!existsSync(configPath)) throw new Error('缺少企微同步配置文件');
+    config = readJson(configPath);
+  }
   if (flag('workbench-port')) {
     const port = Number(opt('workbench-port'));
     if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('同步器回调端口无效。');
@@ -377,7 +399,7 @@ export async function runWeComSync(argv = process.argv.slice(2), overrides = {})
   config.secret = String(config.secret || '').trim();
   if (!/^ww[A-Za-z0-9]+$/.test(config.corpId)) throw new Error('CorpID 格式不对，应为 ww 开头的企业 ID。');
   if (config.secret.length < 20) throw new Error('Secret 太短，请填写自建应用的 Secret。');
-  const sync = createWeComSync({ config, statePath, ...overrides });
+  const sync = createWeComSync({ config, statePath, ...overrides, fetchImpl });
   if (flag('dry-run') && !flag('import-existing')) throw new Error('--dry-run 需与 --import-existing 一起使用。');
   if (flag('import-existing') && flag('rebuild')) throw new Error('请分开执行 --import-existing 与 --rebuild。');
   if (flag('import-existing')) return sync.importExisting({ dryRun: flag('dry-run'), stopped: overrides.stopped });

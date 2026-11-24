@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RequestError } from './request-error.mjs';
+import { isR4Endpoint } from './r4-routes.mjs';
 import { readBody, reply } from './http.mjs';
 
 export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, harnessEntry }) {
@@ -23,10 +24,12 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
       }
       return reply(200, readFileSync(join(HERE, asset[0]), 'utf8'), asset[1]);
     }
-    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|logout|customers|daily|chat|local-wecom|local-wecom-onboarding|customer-claims|first-response|notification-status|notify-settings|collection-status|people|collector|collector-device)$/.test(url.pathname)) {
+    const isR4 = url.pathname.startsWith('/sales/team-api/') && !url.pathname.slice('/sales/team-api/'.length).includes('/') && isR4Endpoint(url.pathname.split('/').at(-1));
+    if (!isR4 && !/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|logout|customers|daily|chat|local-wecom|local-wecom-onboarding|customer-claims|first-response|notification-status|notify-settings|collection-status|people|collector|collector-device)$/.test(url.pathname)) {
       throw new RequestError(404, '找不到此操作');
     }
-    if (!['GET', 'POST'].includes(request.method)) throw new RequestError(405, '操作方式不支持');
+    if (!['GET', 'POST'].includes(request.method) && !isR4) throw new RequestError(405, '操作方式不支持');
+    if (isR4) return salesTeam(request);
     const headers = new Headers(request.headers);
     const forwarded = new Request(url, {
       method: request.method, headers,

@@ -91,10 +91,11 @@ function matchParagraphs(blocks, messages, target, followups) {
 }
 
 export function createFeishuReplyKnowledge(readFeishu, env = process.env) {
-  const wiki = env.DSH_SALES_FEISHU_WIKI_URL || 'https://open.feishu.cn/wiki/';
-  const sources = env === process.env ? replyKnowledgeSources : replyKnowledgeFor(env);
+
   let latestVersion = '';
   const fetchSources = async ({ messages, target, followups }) => {
+    const wiki = env.DSH_SALES_FEISHU_WIKI_URL || 'https://open.feishu.cn/wiki/';
+    const sources = env === process.env ? replyKnowledgeSources : replyKnowledgeFor(env);
     const configured = sources.filter(source => source.token);
     const docs = await Promise.allSettled(configured.map(async source => {
       const data = await readFeishu(['docs', '+fetch', '--doc', wiki + source.token,

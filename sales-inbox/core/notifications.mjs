@@ -17,7 +17,7 @@ export function updateNotificationSettings(config, body, at) {
 }
 
 export function createNotificationServices({ folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, firstResponse, peopleFor,
-  includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now, deviceCollection = () => new Map() }) {
+  includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now, deviceCollection = () => new Map(), sandbox }) {
   const collectionStatus = createEmployeeCollectionStatus(folder, { now });
   function collectionEmployees(includeAdmins = false) {
     const tenant = companyIdentity()?.tenantKey;
@@ -34,9 +34,9 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     });
   }
   const gatewayOrigin = () => gatewayConfig()?.origin?.origin || '';
-  const feishu = createFeishuNotify({ readConfig: readSyncConfig, env, now, fetchImpl, directory: accounts.directory, companyIdentity });
+  const feishu = createFeishuNotify({ readConfig: readSyncConfig, env, now, fetchImpl, directory: accounts.directory, companyIdentity, sandbox });
   const notices = createNotifications({
-    folder, fetchImpl, now, readConfig: readSyncConfig, loadLeads: load, firstResponse, feishu, gatewayOrigin,
+    folder, fetchImpl, now, readConfig: readSyncConfig, loadLeads: load, firstResponse, feishu, gatewayOrigin, sandbox,
     peopleFor, includeDailyLead, collectionEmployees,
     dailyReviewRows: daily.reviewRows, overdueDailyRows: daily.overdueRows,
     recipients: {
@@ -83,6 +83,14 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     try { return await feishu.groups(); }
     catch (error) { throw new RequestError(error.status || 502, error.message, { cause: error }); }
   }
-  return { collectionStatus, collectionEmployees, notices, feishu,
+  async function modelPaused() {
+    const admins = accounts.members().filter(person => person.role === 'admin' && person.status === 'active' &&
+      person.feishu_tenant === companyIdentity()?.tenantKey);
+    const results = await Promise.allSettled(admins.map(person => feishu.send({
+      type: 'model-paused', lead: '', batch: String(now()), recipient: person.id,
+    }, { elements: [{ tag: 'markdown', content: 'AI 模型连续失败 5 次，已暂停 30 分钟。请检查模型密钥和服务状态。' }] })));
+    if (!admins.length || results.some(row => row.status === 'rejected')) throw new Error('模型暂停提醒未能送达所有管理员');
+  }
+  return { collectionStatus, collectionEmployees, notices: { ...notices, modelPaused }, feishu,
     notifySettings: { view: settingsView, save: saveSettings, groups } };
 }

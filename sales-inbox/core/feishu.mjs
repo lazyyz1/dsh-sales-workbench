@@ -8,28 +8,29 @@ import { RequestError } from './request-error.mjs';
 
 const execFileAsync = promisify(execFile);
 
-export function createFeishuServices({ env = process.env, fetchImpl = fetch, now = Date.now } = {}) {
+export function createFeishuServices({ env = process.env, fetchImpl = fetch, now = Date.now, sandbox } = {}) {
   const feishuConfig = {
-    base: env.DSH_SALES_FEISHU_BASE_TOKEN || '',
-    table: env.DSH_SALES_FEISHU_LEADS_TABLE || '',
-    url: env.DSH_SALES_FEISHU_BASE_URL || 'https://open.feishu.cn/base/',
+    get base() { return env.DSH_SALES_FEISHU_BASE_TOKEN || ''; },
+    get table() { return env.DSH_SALES_FEISHU_LEADS_TABLE || ''; },
+    get url() { return env.DSH_SALES_FEISHU_BASE_URL || 'https://open.feishu.cn/base/'; },
   };
 
-  const wecomReportTable = env.DSH_SALES_FEISHU_WECOM_REPORT_TABLE || '';
-  const feishuReportTables = {
-    daily: { id: env.DSH_SALES_FEISHU_DAILY_TABLE || '' },
-    focus: { id: env.DSH_SALES_FEISHU_FOCUS_TABLE || '' },
-  };
-  for (const table of Object.values(feishuReportTables)) {
-    const url = new URL(feishuConfig.url);
-    url.search = new URLSearchParams({ table: table.id });
-    table.url = url.href;
-  }
+  const wecomReportTable = () => env.DSH_SALES_FEISHU_WECOM_REPORT_TABLE || '';
+  const report = variable => ({
+    get id() { return env[variable] || ''; },
+    get url() {
+      const url = new URL(feishuConfig.url);
+      url.search = new URLSearchParams({ table: this.id });
+      return url.href;
+    },
+  });
+  const feishuReportTables = { daily: report('DSH_SALES_FEISHU_DAILY_TABLE'), focus: report('DSH_SALES_FEISHU_FOCUS_TABLE') };
 
   const feishuCliScript = () => env.DSH_SALES_LARK_CLI_JS ||
     join(env.APPDATA || '.', 'npm', 'node_modules', '@larksuite', 'cli', 'scripts', 'run.js');
 
   async function callFeishuCommand(args, errorMessage) {
+    sandbox?.cli(args);
     const cli = feishuCliScript();
     if (!existsSync(cli)) throw Object.assign(new RequestError(503, '本机未找到飞书命令行工具。'), { definitelyNotSent: true });
     try {
@@ -44,8 +45,11 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
     }
   }
 
-  const feishuTransport = createFeishuTransport({ cli: callFeishuCommand, env, fetchImpl, now });
-  const callFeishuCli = (args, errorMessage) => feishuTransport.call(args, errorMessage);
+  const feishuTransport = createFeishuTransport({ cli: callFeishuCommand, env, fetchImpl, now, sandbox });
+  const callFeishuCli = (args, errorMessage) => {
+    if (args[1] === '+record-upsert') sandbox?.cli(args);
+    return feishuTransport.call(args, errorMessage);
+  };
 
   async function callFeishu(action, args, table = feishuConfig.table) {
     if (!feishuConfig.base || !table) throw new RequestError(503, '请先配置飞书 Base 和对应数据表。');

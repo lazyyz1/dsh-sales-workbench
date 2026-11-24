@@ -3,7 +3,7 @@ import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'no
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
-export function createWeComEnvironment({ home: HERE, archiveHome = join(HERE, 'archive'), ensureSyncDaemon, port, logger = console }) {
+export function createWeComEnvironment({ home: HERE, archiveHome = join(HERE, 'archive'), ensureSyncDaemon, port, logger = console, settings }) {
   /**
    * 首次加载时把采集环境补齐，用户不需要在插件外做任何准备：
    * 1) 企微数据目录联接（归档器只认 %USERPROFILE%\Documents）
@@ -139,6 +139,7 @@ export function createWeComEnvironment({ home: HERE, archiveHome = join(HERE, 'a
 
   /** 读同步器配置，坏文件当成空配置。 */
   function readSyncConfig() {
+    if (settings) return settings.get('worker') || {};
     try {
       if (!existsSync(SYNC_CONFIG)) return {};
       return JSON.parse(readFileSync(SYNC_CONFIG, 'utf8').replace(/^\uFEFF/, ''));
@@ -149,26 +150,20 @@ export function createWeComEnvironment({ home: HERE, archiveHome = join(HERE, 'a
 
   /** 只保留允许界面修改的字段，其余原样带回去。 */
   function writeSyncConfig(next) {
-    writeFileSync(SYNC_CONFIG, JSON.stringify(next, null, 2) + '\n', 'utf8');
-  }
-
-  /** Secret 只回显首尾，避免整串出现在页面上。 */
-  function maskSecret(secret) {
-    if (!secret) return '';
-    if (secret.length <= 8) return '••••••••';
-    return secret.slice(0, 4) + '••••••••' + secret.slice(-4);
+    if (settings) settings.setMany({ worker: next });
+    else writeFileSync(SYNC_CONFIG, JSON.stringify(next, null, 2) + '\n', 'utf8');
   }
 
   /** 界面用的配置视图。 */
   function configView(config = readSyncConfig()) {
     return {
       corpId: config.corpId || '',
-      secretMasked: maskSecret(config.secret),
+      secretMasked: config.secret ? '••••••••' : '',
       hasSecret: Boolean(config.secret),
       intervalSec: config.intervalSec ?? 60,
       workbenchPort: port?.() || config.workbenchPort || 3083,
       egressIp: config.egressIp || '',
-      path: SYNC_CONFIG,
+      path: settings ? 'workbench.sqlite' : SYNC_CONFIG,
     };
   }
 

@@ -4,6 +4,11 @@ const local = (path, access, options = {}) => ({ path: '/sales' + path, transpor
 export const routeSpecs = [
   manager('knowledge', 'GET'),
   manager('entry-mode', 'GET'),
+  manager('session-info', 'GET'),
+  manager('setup', 'GET', 'POST'),
+  manager('sandbox-log', 'GET'),
+  manager('ai-shadow', 'GET', 'POST'),
+  manager('onboarding', 'GET'),
   manager('daily', 'GET', 'POST'),
   manager('chat-workspace', 'GET', 'POST'),
   manager('sales-accounts', 'GET', 'POST'),

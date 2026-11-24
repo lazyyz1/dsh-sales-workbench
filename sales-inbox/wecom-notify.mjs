@@ -1,4 +1,4 @@
-﻿import { existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { businessDate, businessDayStart, dailySettings, makeDailyReport } from './sales-daily.mjs';
@@ -71,7 +71,7 @@ function deliveryError(message, retryable = false, unknown = false) {
 
 export function createNotifications({ folder, readConfig, loadLeads, firstResponse, peopleFor, feishu, gatewayOrigin = () => '',
   includeDailyLead = () => true, knownMembers = () => [], collectionEmployees = () => [],
-  dailyReviewRows, overdueDailyRows, recipients: directory, fetchImpl = fetch, now = Date.now }) {
+  dailyReviewRows, overdueDailyRows, recipients: directory, fetchImpl = fetch, now = Date.now, sandbox }) {
   // Keep outbox locks and delivery recovery independent of chat ingestion.
   const filename = join(folder, 'wecom-notifications.sqlite');
   let token;
@@ -168,6 +168,7 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
       body.msgtype = 'text';
       body.text = { content: title + '\n' + row.body };
     }
+    sandbox?.check('wecom', false, '发消息', { path: '/cgi-bin/message/send', method: 'POST', body });
     let result = await api('message/send', { access_token: await accessToken(cfg) }, body);
     if (tokenErrors.has(result?.errcode)) {
       token = undefined;

@@ -8,7 +8,7 @@ import { createAppointmentReviews } from '../appointment-review.mjs';
 import { createDiagnosisReviews } from '../diagnosis-review.mjs';
 import { businessDate } from '../sales-daily.mjs';
 
-export function createAnalysisProjections({ folder, readMessages, hasModel, unifiedAnalysis, readContext }) {
+export function createAnalysisProjections({ folder, readMessages, hasModel, unifiedAnalysis, readContext, ai }) {
   const dossiers = createCustomerDossiers({
     file: join(folder, 'customer-dossiers.json'),
     readMessages, hasModel,
@@ -19,33 +19,32 @@ export function createAnalysisProjections({ folder, readMessages, hasModel, unif
     readContext,
   });
   const communicationReviews = createCommunicationReviews({
-    file: join(folder, 'communication-reviews.json'), unifiedAnalysis, dateFor: businessDate,
+    file: join(folder, 'communication-reviews.json'), unifiedAnalysis, ai, dateFor: businessDate,
     readMessages,
   });
   const appointmentReviews = createAppointmentReviews({
-    file: join(folder, 'appointment-reviews.json'), unifiedAnalysis, dateFor: businessDate,
+    file: join(folder, 'appointment-reviews.json'), unifiedAnalysis, ai, dateFor: businessDate,
     readMessages,
   });
   const diagnosisReviews = createDiagnosisReviews({
-    file: join(folder, 'diagnosis-reviews.json'), unifiedAnalysis, dateFor: businessDate,
+    file: join(folder, 'diagnosis-reviews.json'), unifiedAnalysis, ai, dateFor: businessDate,
     readMessages,
   });
   return { dossiers, gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews };
 }
 
 export function createAnalysisServices({ folder, readMessages, chatWorkspace, getLead, localWeCom,
-  fieldVersion, hasModel, profileModel, generateCustomerAnalysis, autoGradeEnabled, dailySettings, readSyncConfig,
-  dossiers, originalCustomers, customerMaster, now = Date.now }) {
+  fieldVersion, hasModel, profileModel, generateCustomerAnalysis,
+  dossiers, originalCustomers, customerMaster, ai, now = Date.now }) {
   const customerAnalysis = createCustomerAnalysis({
     folder, now, readMessages, readContext: chatWorkspace.readAnalysisContext,
     refreshLead: id => getLead(id),
     commitFiles: localWeCom.commitCustomerAnalysis, dateFor: businessDate, fieldVersion,
-    hasModel, model: profileModel, generate: generateCustomerAnalysis, autoGrade: autoGradeEnabled,
-    autoAdopt: () => dailySettings(readSyncConfig().daily).autoAdopt,
+    hasModel, model: profileModel, generate: generateCustomerAnalysis, autoGrade: true, ai,
   });
   const tick = createCustomerAnalysisQueue({
     localWeCom, loadLead: getLead, analysis: customerAnalysis, hasModel,
-    retainEvidence: dossiers.retainEvidence, uploadCustomer: originalCustomers ? customerMaster.upload : undefined,
+    retainEvidence: dossiers.retainEvidence, uploadCustomer: id => originalCustomers() ? customerMaster.upload(id) : undefined,
   });
   return { customerAnalysis, tick };
 }

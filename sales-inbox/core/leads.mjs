@@ -10,7 +10,7 @@ import { RequestError } from './request-error.mjs';
 export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig,
   chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
   callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, firstResponse,
-  logger = console, now = Date.now, transcriptionAvailable }) {
+  logger = console, now = Date.now, transcriptionAvailable, sandbox }) {
   const includeDailyLead = isMasterCustomer;
   const supported = id => isWeComCustomerId(id) || isLocalWeComCustomerId(id);
   const resolveOwner = (corpId, memberId, name) => {
@@ -94,14 +94,21 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
   function projectCustomer(lead, actor = 'manager', response) {
     const customer = salesCustomerCard(lead, lead ? chatWorkspace.customerFacts(lead) : undefined, actor);
     const card = customer && { ...customer, firstResponse: response ?? firstResponse.snapshot([lead]).get(lead.id) };
-    if (!card || !autoGradeEnabled) return card;
+    if (!card) return card;
     const automatic = manualGradeLocked(lead) ? null : gradeSuggestions.automatic(lead);
+    const candidate = gradeSuggestions.inspect(lead).suggestion;
+    const suggestion = candidate?.unified || candidate?.judgment ? candidate : null;
+    if (!autoGradeEnabled && !suggestion && !automatic) return card;
     return { ...card, effectiveGrade: lead.grade || automatic?.grade || '',
       manualGrade: lead.grade || '', gradeLocked: manualGradeLocked(lead),
       cReason: lead.cReason || (automatic?.grade === 'C' ? automatic.reason : ''),
-      autoGradeEnabled: true,
+      autoGradeEnabled: Boolean(autoGradeEnabled || automatic || suggestion),
       gradeSource: manualGradeLocked(lead) ? '人工' : automatic ? '系统' : '',
-      ...(automatic ? { automaticGrade: { reason: automatic.reason, evidence: automatic.evidence, at: automatic.at } } : {}) };
+      ...((suggestion || automatic) ? { automaticGrade: {
+        grade: (suggestion || automatic).grade, reason: (suggestion || automatic).reason,
+        evidence: (suggestion || automatic).evidence, at: (suggestion || automatic).at,
+        confidence: (suggestion || automatic).confidence || 'low',
+      } } : {}) };
   }
   function projectCustomers(leads, actor) {
     const responses = firstResponse.snapshot(leads);
@@ -118,7 +125,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       dailyAgents: peopleFor(leads.filter(includeDailyLead)), gradeSuggestionReady: Boolean(gradeSuggestions),
       firstResponseToday: firstResponse.stats(leads, peopleFor(leads), businessDate(now())),
       salesAccountsReady: true, transcriptionAvailable,
-      customerMaster: { configured: masterConfigured },
+      customerMaster: { configured: masterConfigured() },
       masterCustomers: leads.filter(isMasterCustomer).map(item => ({
         id: item.id, name: item.name, owner: item.owner?.name,
         lastChatAt: item.profile?.lastChatAt,
@@ -136,7 +143,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
   };
 
   async function syncWeComLead(lead) {
-    if (originalCustomers) {
+    if (originalCustomers()) {
       const updates = {};
       try {
         dossiers.retainEvidence(lead);
@@ -160,9 +167,10 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       '下次跟进时间': formatReportTime(lead.nextAt),
     };
     try {
+      sandbox?.check('feishu', false, '写表格', { table: wecomReportTable(), key: lead.id, fields });
       const found = await callFeishu('+record-list', [
         '--format', 'json', '--limit', '2', '--field-id', '同步键', '--filter-json', filter,
-      ], wecomReportTable);
+      ], wecomReportTable());
       const ids = found.record_id_list;
       if (!Array.isArray(ids) || ids.length > 1 || found.has_more) {
         throw new Error('飞书联调表存在重复记录，请先核对。');
@@ -176,7 +184,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       }
       await callFeishu('+record-upsert', [
         ...(recordId ? ['--record-id', recordId] : []), '--json', JSON.stringify(fields),
-      ], wecomReportTable);
+      ], wecomReportTable());
       lead.feishuCreateUncertain = false;
       lead.feishuSync = '已同步';
       // 记录这次同步出去的阶段，避免每轮重复写飞书

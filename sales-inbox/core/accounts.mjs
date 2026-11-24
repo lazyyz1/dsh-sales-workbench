@@ -4,17 +4,21 @@ import { createSalesAccounts } from '../sales-accounts.mjs';
 import { createWeComLogin, readWeComLoginConfig } from '../sales-wecom-login.mjs';
 import { readSalesGateway } from '../sales-team-gateway.mjs';
 
-export function createAccountServices({ folder, storage, readSyncConfig, fetchImpl = fetch, now = Date.now }) {
+export function createAccountServices({ folder, storage, readSyncConfig, settings, disableGateway, fetchImpl = fetch, now = Date.now }) {
   const accounts = createSalesAccounts({
     file: join(folder, 'sales-accounts.json'),
     storage, now,
   });
   function wecomLoginConfig() {
-    const settings = storage.readFile('sales-wecom-login.json', null);
-    return readWeComLoginConfig(settings, readSyncConfig());
+    const login = settings ? settings.get('login') : storage.readFile('sales-wecom-login.json', null);
+    return readWeComLoginConfig(login, readSyncConfig());
   }
   const wecomLogin = accounts && createWeComLogin({ accounts, getConfig: wecomLoginConfig, fetchImpl, now });
   function companyIdentity() {
+    if (settings) {
+      const value = settings.get('company');
+      return /^[A-Za-z0-9_-]{4,128}$/.test(value?.tenantKey || '') ? value : null;
+    }
     try {
       const data = JSON.parse(readFileSync(join(folder, 'sales-feishu-company.json'), 'utf8'));
       return /^[A-Za-z0-9_-]{4,128}$/.test(data.tenantKey || '') ? data : null;
@@ -34,12 +38,12 @@ export function createAccountServices({ folder, storage, readSyncConfig, fetchIm
       return [];
     }
   };
-  const gatewayConfig = () => readSalesGateway(gatewayFile);
+  const gatewayConfig = () => disableGateway ? null : readSalesGateway(settings ? settings.get('gateway') : gatewayFile);
   return { accounts, wecomLogin, wecomLoginConfig, companyIdentity, localChatSources, gatewayConfig };
 }
 
 export function createAccountsRoute({ accounts, gatewayConfig, feishuLogin, wecomLoginConfig, companyIdentity,
-  readOnlyResponse, readSyncConfig, storage }) {
+  readOnlyResponse, readSyncConfig, storage, settings }) {
   return {
       path: '/api/sales/sales-accounts',
       methods: ['GET', 'POST'],
@@ -78,9 +82,10 @@ export function createAccountsRoute({ accounts, gatewayConfig, feishuLogin, weco
             if (!setup.enabled) return Response.json({
               error: '请填写有效的 AgentId 和 HTTPS 回调地址。地址须以 /sales/wecom-return 结尾。',
             }, { status: 400, headers });
-            storage.writeFile('sales-wecom-login.json', {
-              agentId: setup.agentId, redirectUrl: setup.redirectUrl, required: setup.required,
-            });
+            const login = { ...settings?.stored('login'),
+              agentId: setup.agentId, redirectUrl: setup.redirectUrl, required: setup.required };
+            if (settings) settings.setMany({ login });
+            else storage.writeFile('sales-wecom-login.json', login);
             return Response.json({ ok: true }, { headers });
           }
           if (body?.action === 'set-team-owner') {

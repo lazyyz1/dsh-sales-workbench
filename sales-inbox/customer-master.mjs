@@ -9,6 +9,11 @@ const columns = [
   '客户 ID', '客户称呼', '负责人', '当前进度', '最新跟进情况', '最新客户画像',
   '正式评级', '评级建议', '下一步', '计划日期', '最后同步时间',
 ];
+export const customerMasterFields = columns.map(name => {
+  if (['计划日期', '最后同步时间'].includes(name)) return { name, type: 'datetime' };
+  if (name === '正式评级') return { name, type: 'select', options: grades.map(value => ({ name: value })) };
+  return { name, type: 'text' };
+});
 export const dossierTableFields = [
   ...columns.filter(name => !['正式评级', '计划日期', '最后同步时间'].includes(name)).map(name => ({ name, type: 'text' })),
   ...Object.values(dossierFields).map(name => ({ name, type: 'text' })),
@@ -120,13 +125,13 @@ function formalPreview(current) {
 
 export function createCustomerMaster({ file, table, url, callFeishu, loadLead, loadPortrait, loadSuggestion, dateFor, readMessages,
   dossierFor, dossierJob, loadAutomaticGrade, originalRows = {}, original = false, dialogueColumns = [],
-  autoGradeBasis = false, configured = Boolean(table && url) }) {
+  autoGradeBasis = false, configured = Boolean(table && url), preflight }) {
   const dialogue = Object.fromEntries(Object.entries(dialogueDossierFields).filter(([key]) => original && dialogueColumns.includes(key)));
   const keyColumn = original ? '同步键' : '客户 ID';
   const requested = original ? ['同步键', '首联状态', '首联时间', '下次跟进时间',
     ...dossierTableFields.map(field => field.name), ...Object.values(dialogue), ...(autoGradeBasis ? ['评级依据'] : [])] : columns;
   const transfer = createVersionedUpload({ file, target: ['customer-master',table,url], url, ErrorType: CustomerMasterError,
-    lookup, matches: sameFields,
+    preflight, lookup, matches: sameFields,
     send: (id, fields) => {
       let payload = fields;
       if (original && !id) {

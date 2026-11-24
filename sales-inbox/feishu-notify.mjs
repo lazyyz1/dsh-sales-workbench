@@ -60,13 +60,13 @@ export function buildFeishuNoticeCard({ title, body, base, leadId, response, men
   };
 }
 
-export function createFeishuNotify({ readConfig, env, fetchImpl, now, directory, companyIdentity }) {
+export function createFeishuNotify({ readConfig, env, fetchImpl, now, directory, companyIdentity, sandbox }) {
   let entry;
   const credentials = () => noticeCredentials(readConfig().notify, env);
   function client() {
     const config = credentials();
     const key = JSON.stringify(config);
-    if (entry?.key !== key) entry = { key, api: createFeishuApi({ ...config, fetchImpl, now }), mentions: new Map() };
+    if (entry?.key !== key) entry = { key, api: createFeishuApi({ ...config, fetchImpl, now, sandbox }), mentions: new Map() };
     return entry;
   }
   function address(personId) {

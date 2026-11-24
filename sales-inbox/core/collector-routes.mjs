@@ -95,6 +95,7 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
     const url = new URL(request.url);
     const id = url.searchParams.get('pair');
     if (request.method === 'GET') {
+      if (url.searchParams.get('download') === '1') return devices.download(person);
       if (id) return json(devices.pairing(id, person.id));
       return json({ devices: devices.list(person.id), ...(manager ? { backfill: backfill() } : {}) });
     }

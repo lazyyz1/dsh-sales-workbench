@@ -16,7 +16,7 @@ export function createConnectionRoutes({ configView, load, checkFeishu, notices,
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
       try {
         const [status, feishu] = await Promise.all([
-          connectionStatus({ leads: load(), fetchImpl, archiveHome, workerHome, workerLogStatus }), checkFeishu(),
+          connectionStatus({ leads: load(), fetchImpl, archiveHome, workerHome, workerLogStatus, readSyncConfig }), checkFeishu(),
         ]);
         return reply(200, { ...status, feishu: { ...status.feishu, ...feishu },
           notifications: notices.status(), intake: intakeStatus(), analysisCalls: customerAnalysis.status(),

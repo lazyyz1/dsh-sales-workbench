@@ -23,9 +23,9 @@ export function validateFeishuOAuth(raw) {
   return redirect;
 }
 
-export function createFeishuOAuth({ accounts, companyIdentity, settings, gatewayConfig, fetchImpl = fetch, now = Date.now }) {
+export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp, gatewayConfig, fetchImpl = fetch, now = Date.now }) {
   const redirect = validateFeishuOAuth(settings);
-  const { appId, appSecret } = settings;
+  const credentials = () => getApp?.() || { id: settings.appId, secret: settings.appSecret };
   const flows = new Map();
   const byState = new Map();
 
@@ -58,11 +58,12 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, gateway
     const state = nonce();
     const verifier = randomBytes(32).toString('base64url');
     const login = new URL(authorize);
+    const { id: appId } = credentials();
     login.search = new URLSearchParams({
       client_id: appId, response_type: 'code', redirect_uri: redirect.href, scope: 'auth:user.id:read',
       state, code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
     });
-    const flow = { state, verifier, url: login.href, until: now() + lifetime * 1000 };
+    const flow = { state, verifier, appId, url: login.href, until: now() + lifetime * 1000 };
     byState.set(state, key);
     flows.set(key, flow);
     return setFlow(pending(flow), key, lifetime, secure);
@@ -84,7 +85,7 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, gateway
   }
 
   return {
-    async teamAppId() { return appId; },
+    async teamAppId() { return credentials().id; },
     async configureTeamApp() { throw new Error('请在独立服务配置文件中修改飞书网页授权应用'); },
     async web(request, endpoint, secure) {
       sweep();
@@ -117,6 +118,8 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, gateway
         return callbackPage(400, flow.error);
       }
       try {
+        const { id: appId, secret: appSecret } = credentials();
+        if (flow.appId !== appId) throw new Error('飞书登录应用已更改');
         const token = await ask('v2/oauth/token', {
           method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8' },
           body: JSON.stringify({ grant_type: 'authorization_code', client_id: appId, client_secret: appSecret,

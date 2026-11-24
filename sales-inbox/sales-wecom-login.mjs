@@ -19,9 +19,9 @@ export function readWeComLoginConfig(settings, worker) {
   } catch { /* callback configuration is optional until enabled */ }
   return {
     enabled: Boolean(redirectUrl && /^\d{5,20}$/.test(String(settings?.agentId ?? '')) &&
-      /^ww[A-Za-z0-9]+$/.test(worker?.corpId || '') && worker?.secret?.length >= 20),
+      /^ww[A-Za-z0-9]+$/.test(worker?.corpId || '') && (settings?.agentSecret || worker?.secret)?.length >= 20),
     required: settings?.required === true,
-    redirectUrl, agentId: settings?.agentId, corpId: worker?.corpId, secret: worker?.secret,
+    redirectUrl, agentId: settings?.agentId, corpId: worker?.corpId, secret: worker?.secret, agentSecret: settings?.agentSecret,
   };
 }
 
@@ -94,7 +94,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
 
   async function verifyMember(userId, cfg = getConfig()) {
     if (!cfg.corpId || !cfg.secret || !memberIdPattern.test(userId || '')) throw new RequestError(400, '企微成员标识或公司配置有误');
-    const profile = await api('user/get', { access_token: await accessToken(cfg), userid: userId });
+    const profile = await api('user/get', { access_token: await accessToken({ ...cfg, secret: cfg.agentSecret || cfg.secret }), userid: userId });
     if (profile.errcode !== 0 || profile.userid !== userId || (profile.status != null && profile.status !== 1)) {
       throw new RequestError(409, '这位成员暂未开通应用访问权限，请核对企微应用可见范围。');
     }
@@ -132,7 +132,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
         cfg.agentId !== flow.agentId || cfg.redirectUrl !== flow.redirectUrl) return false;
     flow.used = true;
     try {
-      const token = await accessToken(cfg);
+      const token = await accessToken({ ...cfg, secret: cfg.agentSecret || cfg.secret });
       const identity = await api('auth/getuserinfo', { access_token: token, code: codes[0] });
       if (identity.errcode !== 0 || !memberIdPattern.test(identity.userid || '')) {
         flow.error = '请在企业微信里切换到本公司成员身份，再重新扫码。';

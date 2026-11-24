@@ -21,6 +21,8 @@ export function apply(ctx) {
       secure: protocol === 'https:',
       prepareHost: process.env.DSH_SALES_PREPARE_HOST !== '0',
       workerHome: process.env.DSH_SALES_WORKER_HOME,
+      workerPort: process.env.DSH_SALES_WORKER_PORT ? () => Number(process.env.DSH_SALES_WORKER_PORT) : undefined,
+      publicOrigin: process.env.DSH_SALES_PUBLIC_ORIGIN,
       archiveHome: process.env.DSH_SALES_ARCHIVE_HOME,
       transcribe: createHarnessTranscription(() => ctx.get?.('tools')),
       createFeishuLogin: args => createHarnessSalesFeishuLogin({ ...args, ctx, profileHome: process.env.DSH_HOME }),
@@ -80,6 +82,7 @@ export function apply(ctx) {
     let listener;
     try {
       listener = createSalesGateway({ readConfig: core.gatewayConfig, listener: access, signedCallback: core.signedCallback,
+        upstream: process.env.DSH_SALES_WORKER_PORT ? protocol + '//127.0.0.1:' + process.env.DSH_SALES_WORKER_PORT : undefined,
         wecomCallbackOrigin: () => {
           const callback = core.wecomLoginConfig().redirectUrl;
           return callback ? new URL(callback).origin : null;

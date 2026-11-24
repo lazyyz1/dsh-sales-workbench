@@ -80,5 +80,5 @@ export function createWeComContactApi({ corpId, secret, callGapMs = 120 }, { fet
     return String(data.name || '').trim() || userid;
   }
 
-  return { get, detail, memberName };
+  return { get, detail, memberName, accessToken };
 }

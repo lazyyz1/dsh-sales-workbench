@@ -13,7 +13,7 @@ export function syncProcessAlive(pid) {
   }
 }
 
-export function createWeComDaemon({ home, script, readConfig, logger, port, enabled = true, pipeLogs = false }) {
+export function createWeComDaemon({ home, script, readConfig, logger, port, enabled = true, pipeLogs = false, dataDir, env = process.env }) {
   const pidFile = join(home, 'wecom-sync.pid');
   const launchFile = pidFile + '.launch';
   let owned;
@@ -64,15 +64,16 @@ export function createWeComDaemon({ home, script, readConfig, logger, port, enab
       writeFileSync(lock, String(process.pid));
       const pid = readPid();
       if (syncProcessAlive(pid)) return { running: true, pid, started: false };
-      const args = [script, '--managed', '--config', join(home, 'wecom-sync.config.json'),
-        '--state', join(home, 'wecom-sync.state.json')];
+      const args = [script, '--managed', '--state', join(home, 'wecom-sync.state.json')];
+      if (dataDir) args.push('--data-dir', dataDir);
+      else args.push('--config', join(home, 'wecom-sync.config.json'));
       if (port) args.push('--workbench-port', String(port()));
       const out = pipeLogs ? 'pipe' : openSync(join(home, 'sync.log'), 'a');
       let err;
       try {
         err = pipeLogs ? 'pipe' : openSync(join(home, 'sync.err.log'), 'a');
         const child = spawn(process.execPath, args, {
-          cwd: home, detached: true, stdio: ['ignore', out, err, 'ipc'], windowsHide: true,
+          cwd: home, env, detached: true, stdio: ['ignore', out, err, 'ipc'], windowsHide: true,
         });
         if (pipeLogs) {
           for (const [stream, level] of [[child.stdout, 'log'], [child.stderr, 'error']]) {

@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createWorkbenchConfig } from '../sales-inbox/workbench-config.mjs';
 import { createHash } from 'node:crypto';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -180,7 +181,7 @@ test('default Feishu escalation defers off-hours, uses the selected group and bo
   assert.equal(confirmed.firstResponse[0].overdue, 1);
   assert.equal((await (await team(adminA, 'notify-settings', { ...save, enabled: false })).json()).enabledAt, enabledAt);
   assert.equal((await (await team(adminA, 'notify-settings', save)).json()).enabledAt, enabledAt);
-  assert.equal(JSON.parse(readFileSync(test.configPath, 'utf8')).notify.enabledAt, enabledAt);
+  assert.equal(createWorkbenchConfig(test.folder, { readOnly: true }).get('worker').notify.enabledAt, enabledAt);
 });
 
 test('unknown possible reply gets only the first card and a reply before escalation cancels all later tiers', async t => {
@@ -276,9 +277,10 @@ test('enabled Feishu card callback records the reply against the actual sent car
   const path = '/sales/callback/feishu-card';
   assert.equal(core.signedCallback(path), undefined);
   assert.equal((await team(adminA, 'notify-settings', { enabled: true, channel: 'feishu', chatId: 'oc_first_response' })).status, 200);
-  const config = JSON.parse(readFileSync(configPath, 'utf8'));
+  const settings = createWorkbenchConfig(folder);
+  const config = settings.get('worker');
   const cardCallback = { enabled: true, encryptKey: 'fixture-encryption', verificationToken: 'fixture-token' };
-  writeFileSync(configPath, JSON.stringify({ ...config, notify: { ...config.notify, cardCallback } }));
+  settings.setMany({ worker: { ...config, notify: { ...config.notify, cardCallback } } });
   const historical = add('old', start - 48 * 3600000, { matched: true });
   const lead = add('live', start, { matched: true });
   await fresh(0);

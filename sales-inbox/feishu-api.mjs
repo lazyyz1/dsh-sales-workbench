@@ -113,7 +113,7 @@ function excerpt(content, keyword, after) {
   return start < 0 ? '' : lines.slice(start, start + after + 1).join('\n');
 }
 
-export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Date.now, sleep = delay } = {}) {
+export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Date.now, sleep = delay, sandbox } = {}) {
   let cachedToken;
   let loadingToken;
   let lastTokenResult = null;
@@ -131,6 +131,7 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
           signal: AbortSignal.timeout(15000), redirect: 'error',
         });
       } catch (error) {
+        if (error.code === 'SANDBOX_BLOCKED') throw error;
         const definitelyNotSent = connectionErrors.has(error.cause?.code ?? error.code);
         throw new FeishuApiError(502, definitelyNotSent ? '无法连接飞书开放平台，请检查网络。' : '飞书请求结果未确认。', { definitelyNotSent });
       }
@@ -186,6 +187,11 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
   }
 
   async function authorized(path, options) {
+    const method = options?.method;
+    if (method && method !== 'GET' && !path.includes('/records/search?')) {
+      const action = path.startsWith('/bitable/') ? '写表格' : path.startsWith('/im/v1/messages') ? '发消息' : '写入数据';
+      sandbox?.check('feishu', false, action, { path, method, body: options.payload ?? null });
+    }
     let token = await accessToken();
     for (let attempt = 0; ; attempt++) {
       try {
@@ -360,18 +366,31 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
 }
 
 export function createFeishuTransport({ env = process.env, cli, now = Date.now, ...options }) {
-  const appId = env.DSH_SALES_FEISHU_APP_ID?.trim();
-  const appSecret = env.DSH_SALES_FEISHU_APP_SECRET?.trim();
-  const mode = appId && appSecret && env.DSH_SALES_FEISHU_MODE?.trim() !== 'cli' ? 'app' : 'cli';
-  const app = mode === 'app' ? createFeishuApi({ ...options, appId, appSecret, now }) : null;
-  const status = () => ({ mode, ...(app?.status() || { token: null, permissionHints: [] }) });
-  let checked;
+  let active;
+  function client() {
+    const appId = env.DSH_SALES_FEISHU_APP_ID?.trim();
+    const appSecret = env.DSH_SALES_FEISHU_APP_SECRET?.trim();
+    const mode = appId && appSecret && env.DSH_SALES_FEISHU_MODE?.trim() !== 'cli' ? 'app' : 'cli';
+    const key = JSON.stringify([mode, appId, appSecret]);
+    if (active?.key !== key) active = { key, mode, app: mode === 'app' ? createFeishuApi({ ...options, appId, appSecret, now }) : null };
+    return active;
+  }
+  const status = () => {
+    const { mode, app } = client();
+    return { mode, ...(app?.status() || { token: null, permissionHints: [] }) };
+  };
   return {
-    call: (args, errorMessage) => app ? app.call(args) : cli(args, errorMessage),
+    call: (args, errorMessage) => {
+      const { app } = client();
+      return app ? app.call(args) : cli(args, errorMessage);
+    },
     status,
     async check({ baseToken, tables = [], wikiSpace, docUrls = [] } = {}) {
+      const owner = client();
+      const { app } = owner;
       if (!app) return status();
-      if (!checked || now() >= checked.until) {
+      const target = JSON.stringify([baseToken, tables, wikiSpace, docUrls]);
+      if (owner.checked?.target !== target || now() >= owner.checked.until) {
         const promise = (async () => {
           try { await app.accessToken(); }
           catch { return; }
@@ -382,9 +401,9 @@ export function createFeishuTransport({ env = process.env, cli, now = Date.now, 
           for (const url of docUrls) checks.push(app.call(['docs', '+fetch', '--doc', url]));
           return Promise.allSettled(checks);
         })();
-        checked = { until: now() + 60_000, promise };
+        owner.checked = { target, until: now() + 60_000, promise };
       }
-      await checked.promise;
+      await owner.checked.promise;
       return status();
     },
   };

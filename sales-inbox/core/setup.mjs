@@ -1,0 +1,389 @@
+import { isIP } from 'node:net';
+import { setTimeout as delay } from 'node:timers/promises';
+import { createFeishuApi } from '../feishu-api.mjs';
+import { createWeComContactApi } from '../wecom-contact-api.mjs';
+import { firstResponseTiming } from '../first-response.mjs';
+import { validCollectionHours } from '../collector/collection-hours.mjs';
+import { validChatId } from '../feishu-notify.mjs';
+import { SandboxBlocked } from '../sandbox.mjs';
+import { feishuCallbackPath } from './feishu-oauth.mjs';
+import { reconcileSetupTables } from './setup-tables.mjs';
+import { staffQr } from './staff-qr.mjs';
+
+const definitions = {
+  feishu: ['公司飞书', [['token', '能取到访问凭证'], ['tenant', '本公司租户'], ['callback', '登录回调可用']]],
+  wecom: ['企业微信', [['token', '能取到访问凭证'], ['ip', '可信 IP'], ['members', '成员客户联系权限']]],
+  tables: ['飞书表格', [['customers', '客户主表'], ['daily', '人员日报表'], ['first-response', '首响字段']]],
+  notify: ['飞书群与提醒', [['bot', '机器人在播报群'], ['send', '发消息权限']]],
+  model: ['AI 模型', [['call', '模型测试调用']]],
+  staff: ['员工开通', [['login', '员工登录地址']]],
+};
+const summaries = { ok: '已通过检测', warn: '有事项需要核对', error: '有项目未通过检测', todo: '还没有检测' };
+const aggregate = checks => ['error', 'warn', 'todo', 'ok'].find(status => checks.some(check => check.status === status)) || 'todo';
+const groupName = '销售首响播报';
+const timeoutText = '检测超时，请重试';
+const memberFix = '企微管理后台 → 客户与上下游 → 客户联系 → 权限配置 → 使用范围，加入这些成员后重试。';
+const requestError = (status, code, error) => Object.assign(new Error(error), { status, code });
+const check = (status, message, fix) => ({ status, message, ...(fix && { fix }) });
+const label = (key, label, type, value, help, required = true, options = []) => ({
+  key, label, type, value: type === 'secret' ? { set: Boolean(value) } : value ?? '', help, required, options,
+});
+const tokenText = value => /^[\w-]{1,128}$/.test(value || '');
+const text = value => typeof value === 'string' ? value.trim() : '';
+const supportedActions = ['save', 'check', 'provision-tables', 'list-groups', 'select-group', 'create-group'];
+
+export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig, publicOrigin, readSyncState,
+  accounts, wecomLoginConfig, onWorkerChange, model, now, timeout = 19500 }) {
+  const active = new Set();
+  const history = storage.doc('setup-checks');
+  const originFor = request => {
+    const configured = URL.parse(publicOrigin || config.get('feishu')?.publicOrigin || '') || gatewayConfig()?.origin;
+    if (configured) return configured;
+    const local = new URL(request.url);
+    return ['127.0.0.1', 'localhost', '[::1]'].includes(local.hostname) ? local : null;
+  };
+  function step(id, request) {
+    const [title, specs] = definitions[id];
+    const feishu = config.get('feishu') || {};
+    const worker = config.get('worker') || {};
+    const login = config.get('login') || {};
+    const modelConfig = config.get('model') || {};
+    const notify = worker.notify || {};
+    const stage = firstResponseTiming(notify);
+    const origin = originFor(request);
+    const staffLink = origin ? new URL('/sales/team', origin).href : '';
+    const callback = origin ? new URL(feishuCallbackPath, origin).href : '';
+    const wecomCallback = wecomLoginConfig().redirectUrl || (origin?.protocol === 'https:' ? new URL('/sales/wecom-return', origin).href : '');
+    const copy = [];
+    const actions = [];
+    let fields = [];
+    const saved = storage.readOnly && !storage.sqlite ? undefined : history.get(id);
+    if (id === 'feishu') {
+      fields = [
+        label('appId', 'App ID', 'text', feishu.appId, '企业自建应用的 App ID。'),
+        label('appSecret', 'App Secret', 'secret', feishu.appSecret, '留空会保留现有密钥。'),
+        label('tenantKey', '公司租户标识', 'text', config.get('company')?.tenantKey, '检测成功时可自动识别。', false),
+        label('publicOrigin', '员工访问地址', 'text', feishu.publicOrigin, '已有可访问的 HTTPS 域名时填写，例如 https://sales.example.com。', false),
+      ];
+      copy.push({ label: '登录回调地址', value: callback });
+    } else if (id === 'wecom') {
+      fields = [
+        label('corpId', '企业 ID', 'text', worker.corpId, '企业微信管理后台的企业 ID。'),
+        label('secret', '客户联系 Secret', 'secret', worker.secret, '用于读取客户及跟进成员。'),
+        label('agentId', '自建应用 AgentId', 'text', login.agentId, '用于员工企业微信扫码绑定。', false),
+        label('agentSecret', '自建应用 Secret', 'secret', login.agentSecret, '留空会保留现有密钥。', false),
+      ];
+      copy.push({ label: '当前出口 IP', value: worker.egressIp || '' }, { label: '企微回调地址', value: wecomCallback });
+    } else if (id === 'tables') {
+      actions.push({ id: 'provision-tables', label: '自动创建表格' });
+    } else if (id === 'notify') {
+      fields = [
+        label('start', '开始时间', 'time', stage.hours.split('-')[0], '新加坡时间。'),
+        label('end', '结束时间', 'time', stage.hours.split('-')[1], '新加坡时间。'),
+        ...stage.stages.map((value, index) => label('minutes' + (index + 1), '第 ' + (index + 1) + ' 档分钟', 'number', value, '按工作时段累计。')),
+        label('chatId', '播报群', 'select', notify.feishu?.chatId, '从机器人已加入的飞书群中选择。', true,
+          (saved?.groups || []).map(row => ({ value: row.chatId, label: row.name }))),
+        label('enabled', '开启提醒', 'toggle', notify.enabled === true, '开启后记录首响统计起点。', false),
+      ];
+      actions.push({ id: 'list-groups', label: '读取飞书群' }, { id: 'create-group', label: '创建销售首响播报群' });
+    } else if (id === 'model') {
+      fields = [
+        label('apiKey', 'API Key', 'secret', modelConfig.apiKey, '留空会保留现有密钥。'),
+        label('model', '模型名', 'text', model(), '输入 DeepSeek 模型名称。'),
+      ];
+    } else {
+      copy.push({ label: '员工登录链接', value: staffLink });
+    }
+    const checks = specs.map(([key, title]) => ({ id: key, label: title,
+      ...(saved?.checks?.[key] || check('todo', '请运行检测')) }));
+    const status = aggregate(checks);
+    return { id, title, status, summary: summaries[status], fields, copy, checks, actions,
+      ...(id === 'staff' && { qr: staffLink ? staffQr(staffLink) : '' }) };
+  }
+
+  function save(id, body, request) {
+    const worker = config.stored('worker') || {};
+    const values = body.values;
+    if (!values || typeof values !== 'object' || Array.isArray(values)) throw requestError(400, 'INVALID_VALUES', '请填写设置项');
+    const allowed = step(id, request).fields;
+    for (const [key, value] of Object.entries(values)) {
+      const field = allowed.find(field => field.key === key);
+      if (!field || (field.type === 'toggle' ? typeof value !== 'boolean' :
+        field.type === 'number' ? !(typeof value === 'number' || typeof value === 'string' && /^\d+$/.test(value)) :
+          typeof value !== 'string' || value.length > 4096)) throw requestError(400, 'INVALID_VALUES', '设置字段或格式有误');
+    }
+    function apply(section, keys) {
+      const state = { ...config.stored(section) };
+      for (const key of keys) if (Object.hasOwn(values, key) &&
+        (text(values[key]) || !allowed.some(field => field.key === key && field.type === 'secret'))) state[key] = text(values[key]);
+      return state;
+    }
+    if (id === 'feishu') {
+      const feishu = apply('feishu', ['appId', 'appSecret', 'publicOrigin']);
+      if (feishu.publicOrigin) {
+        const url = URL.parse(feishu.publicOrigin);
+        if (url?.protocol !== 'https:' || url.pathname !== '/' || url.search || url.hash || url.username || url.password) {
+          throw requestError(400, 'INVALID_ORIGIN', '员工访问地址须为 HTTPS 域名，不带子路径');
+        }
+        feishu.publicOrigin = url.origin;
+      }
+      if (Object.hasOwn(values, 'appId') || text(values.appSecret)) feishu.useForLogin = true;
+      const company = apply('company', ['tenantKey']);
+      if (feishu.appId && !/^cli_[A-Za-z0-9]+$/.test(feishu.appId) ||
+          company.tenantKey && !tokenText(company.tenantKey)) throw requestError(400, 'INVALID_FEISHU', '飞书 App ID 或租户标识格式有误');
+      config.setMany({ feishu, company, ...(feishu.useForLogin && { loginFeishu: null }) });
+      for (const key of ['tables', 'notify', 'staff']) history.delete(key);
+    } else if (id === 'wecom') {
+      const next = apply('worker', ['corpId', 'secret']);
+      const login = apply('login', ['agentId', 'agentSecret']);
+      const origin = originFor(request);
+      if (origin?.protocol === 'https:' && !origin.port && origin.hostname.includes('.')) {
+        login.redirectUrl ||= new URL('/sales/wecom-return', origin).href;
+      }
+      if (next.corpId && !/^ww[A-Za-z0-9]+$/.test(next.corpId) || login.agentId && !/^\d{5,20}$/.test(login.agentId)) {
+        throw requestError(400, 'INVALID_WECOM', '企微企业 ID 或应用 AgentId 格式有误');
+      }
+      config.setMany({ worker: next, login });
+      onWorkerChange();
+      history.delete('staff');
+    } else if (id === 'notify') {
+      const previous = worker.notify || {};
+      const current = firstResponseTiming(previous);
+      const [start, end] = current.hours.split('-');
+      const workHours = (values.start ?? start) + '-' + (values.end ?? end);
+      const stageMinutes = current.stages.map((value, index) => Number(values['minutes' + (index + 1)] ?? value));
+      const chatId = values.chatId ?? previous.feishu?.chatId ?? '';
+      const enabled = values.enabled ?? previous.enabled === true;
+      if (!validCollectionHours(workHours) || !stageMinutes.every((value, i) => Number.isInteger(value) &&
+        value >= 1 && value <= 120 && (!i || value > stageMinutes[i - 1])) || chatId && !validChatId(chatId) || enabled && !chatId) {
+        throw requestError(400, 'INVALID_NOTIFY', '请核对工作时段、三档递增分钟数与播报群');
+      }
+      config.setMany({ worker: { ...worker, notify: { ...previous, workHours, escalationMinutes: stageMinutes, enabled, channel: 'feishu',
+        enabledAt: Number.isFinite(Date.parse(previous.enabledAt)) ? previous.enabledAt : enabled ? new Date(now()).toISOString() : undefined,
+        ...(originFor(request)?.protocol === 'https:' && { workbenchUrl: new URL('/sales/team', originFor(request)).href }),
+        feishu: { ...previous.feishu, chatId } } } });
+    } else if (id === 'model') {
+      config.setMany({ model: apply('model', ['apiKey', 'model']) });
+    }
+    history.delete(id);
+    return step(id, request);
+  }
+
+  async function run(id, action, request, operation) {
+    if (active.has(id)) throw requestError(409, 'CHECK_RUNNING', '该步骤正在检测，请稍后重试');
+    active.add(id);
+    const signaller = new AbortController();
+    let timer;
+    const checks = {};
+    const update = (key, status, message, fix) => {
+      if (!signaller.signal.aborted) checks[key] = check(status, message, fix);
+    };
+    const old = history.get(id);
+    try {
+      const job = Promise.resolve().then(() => operation(signaller.signal, update));
+      const result = await Promise.race([job, new Promise(resolve => {
+        timer = setTimeout(() => {
+          signaller.abort();
+          for (const [key] of definitions[id][1]) checks[key] ??= check('error', timeoutText);
+          resolve(null);
+        }, timeout);
+      })]);
+      history.set(id, { ...old, checks, ...(result?.groups && { groups: result.groups }) });
+      return result?.groups && result.list ? { groups: result.groups } : step(id, request);
+    } catch (error) {
+      if (['DUPLICATE_GROUP', 'INVALID_GROUP'].includes(error.code)) throw error;
+      let message = '检测未通过，请核对应用配置与平台权限';
+      if (Number.isFinite(error.code)) message = '平台未通过检测，错误码 ' + error.code;
+      if (error instanceof SandboxBlocked) message = '测试实例拦截了这项检测，请查看拦截记录';
+      if (['MODEL_LIMIT', 'MODEL_PAUSED'].includes(error.code)) message = error.message;
+      for (const [key] of definitions[id][1]) checks[key] ??= check('error', message);
+      history.set(id, { ...old, checks });
+      if (action === 'list-groups') {
+        throw requestError(error instanceof SandboxBlocked ? 409 : 502, error instanceof SandboxBlocked ? 'SANDBOX_BLOCKED' : 'GROUP_LIST_FAILED', message);
+      }
+      return step(id, request);
+    } finally {
+      clearTimeout(timer);
+      signaller.abort();
+      active.delete(id);
+    }
+  }
+
+  const scopedFetch = signal => (resource, init = {}) => {
+    signal.throwIfAborted();
+    return fetchImpl(resource, { ...init, signal: init.signal ? AbortSignal.any([signal, init.signal]) : signal });
+  };
+  const clientOptions = signal => ({ fetchImpl: scopedFetch(signal), sleep: ms => delay(ms, undefined, { signal }), now });
+  const feishuApi = signal => createFeishuApi({ ...config.get('feishu'), ...clientOptions(signal), sandbox });
+  async function listGroups(api) {
+    const groups = new Map();
+    const cursors = new Set();
+    let next;
+    do {
+      const query = new URLSearchParams({ page_size: 100, ...(next && { page_token: next }) });
+      const { data } = await api.authorized('/im/v1/chats?' + query);
+      if (!Array.isArray(data?.items)) throw new Error('飞书群列表读取失败');
+      for (const row of data.items) if (validChatId(row.chat_id) && text(row.name)) groups.set(row.chat_id, { chatId: row.chat_id, name: row.name });
+      next = data.has_more ? data.page_token : null;
+      if (data.has_more && (!next || cursors.has(next))) throw new Error('飞书群列表分页异常');
+      cursors.add(next);
+    } while (next);
+    return [...groups.values()];
+  }
+
+  function selectGroup(chatId) {
+    if (!validChatId(chatId)) throw requestError(400, 'INVALID_GROUP', '请选择有效的飞书群');
+    const worker = config.stored('worker') || {};
+    config.setMany({ worker: { ...worker, notify: { ...worker.notify,
+      feishu: { ...worker.notify?.feishu, chatId } } } });
+    history.set('notify', { groups: history.get('notify')?.groups });
+  }
+
+  async function testStep(id, request, signal, update, action) {
+    const worker = config.get('worker') || {};
+    const origin = originFor(request);
+    if (id === 'feishu') {
+      const api = feishuApi(signal);
+      await api.accessToken();
+      update('token', 'ok', '已取得应用访问凭证');
+      const { data } = await api.authorized('/tenant/v2/tenant/query');
+      const tenant = data?.tenant?.tenant_key;
+      const company = config.get('company');
+      if (!tokenText(tenant)) update('tenant', 'error', '飞书未返回公司租户标识，请检查应用的企业信息权限');
+      else if (company?.tenantKey && company.tenantKey !== tenant) update('tenant', 'error', '这个应用不属于当前配置的公司租户');
+      else {
+        signal.throwIfAborted();
+        if (!company?.tenantKey) config.setMany({ company: { ...company, tenantKey: tenant } });
+        update('tenant', 'ok', '应用属于公司飞书租户');
+      }
+      update('callback', origin?.protocol === 'https:' ? 'warn' : 'error', origin?.protocol === 'https:'
+        ? '已生成 HTTPS 回调地址，需要在飞书后台登记后以一次登录验证'
+        : '请配置员工可访问的 HTTPS 地址', '飞书开放平台 → 应用 → 安全设置 → 重定向 URL。');
+    } else if (id === 'wecom') {
+      if (!worker.corpId || !worker.secret) throw new Error('请先保存企微应用凭据');
+      const client = createWeComContactApi(worker, clientOptions(signal));
+      let ip = worker.egressIp || '';
+      try {
+        await client.accessToken();
+        update('token', 'ok', '已取得客户联系凭证');
+        const result = await client.get('/externalcontact/get_follow_user_list');
+        if (!Array.isArray(result.follow_user)) throw new Error('没有收到可用的成员清单');
+        update('ip', 'ok', '企微已接受当前出口请求');
+        if (!ip && !sandbox.settings().enabled) {
+          try {
+            const response = await scopedFetch(signal)('https://api.ipify.org', { redirect: 'error', signal: AbortSignal.timeout(2500) });
+            const address = (await response.text()).trim();
+            if (response.ok && isIP(address)) ip = address;
+          } catch (error) {
+            if (signal.aborted) throw error;
+          }
+        }
+        const known = new Map(accounts.members().filter(row => row.wecom_corp_id === worker.corpId && row.status !== 'disabled')
+          .map(row => [row.wecom_user_id, row.wecom_name || row.name]));
+        const state = readSyncState();
+        for (const userId of state.members || []) if (!known.has(userId)) known.set(userId, state.memberNames?.[userId] || userId);
+        const authorized = new Set(result.follow_user);
+        const missing = new Set([...known].filter(([userId]) => userId && !authorized.has(userId)).map(([, name]) => name));
+        for (const warning of Object.values(state.memberWarnings || {})) {
+          if (Number(warning.code) === 84061 && warning.userId) missing.add(known.get(warning.userId) || state.memberNames?.[warning.userId] || warning.userId);
+        }
+        update('members', missing.size ? 'warn' : known.size ? 'ok' : 'warn', missing.size
+          ? '缺少客户联系权限（含 84061）：' + [...missing].join('、')
+          : known.size ? '已知成员均在客户联系授权范围内' : '同步器还未发现成员，暂无法逐人核对', missing.size ? memberFix : undefined);
+        const login = config.get('login');
+        if (login?.agentSecret) {
+          await createWeComContactApi({ ...worker, secret: login.agentSecret }, clientOptions(signal)).accessToken();
+          update('token', 'ok', '客户联系及自建应用凭证均有效');
+        }
+      } catch (error) {
+        if (error.code === 60020) {
+          const found = error.message.match(/\b\d{1,3}(?:\.\d{1,3}){3}\b/g)?.find(value => isIP(value));
+          ip = found || ip;
+          update('ip', 'error', '当前出口 IP 未加入可信 IP', '企微管理后台 → 应用管理 → 对应应用 → 企业可信 IP。');
+        } else if (error.code === 84061) {
+          update('members', 'error', '应用缺少客户联系权限（84061）', memberFix);
+        } else if (!(error instanceof SandboxBlocked)) {
+          update('token', 'error', '企微未接受凭据或应用权限不足，请核对对应 Secret');
+        }
+        throw error;
+      } finally {
+        if (!signal.aborted && ip && ip !== worker.egressIp) config.setMany({ worker: { ...config.stored('worker'), egressIp: ip } });
+      }
+    } else if (id === 'tables') {
+      const problems = await reconcileSetupTables({ api: feishuApi(signal), config, provision: action === 'provision-tables', signal });
+      definitions.tables[1].forEach(([key], i) => update(key, problems[i] ? 'warn' : 'ok', problems[i] || '字段齐全且类型正确'));
+    } else if (id === 'notify') {
+      const credentials = worker.notify?.feishu;
+      const api = credentials?.appId || credentials?.appSecret
+        ? createFeishuApi({ ...credentials, ...clientOptions(signal), sandbox }) : feishuApi(signal);
+      let groups = await listGroups(api);
+      signal.throwIfAborted();
+      if (action === 'list-groups') {
+        const selected = worker.notify?.feishu?.chatId;
+        update('bot', selected && groups.some(row => row.chatId === selected) ? 'ok' : 'todo', '已读取机器人可见的播报群');
+        update('send', 'todo', '选择播报群后点检测，发送一条测试消息');
+        return { groups, list: true };
+      }
+      if (action === 'create-group') {
+        const found = groups.filter(row => row.name === groupName);
+        if (found.length > 1) throw requestError(409, 'DUPLICATE_GROUP', '存在多个同名播报群，请手动选择');
+        const id = found[0]?.chatId || (await api.authorized('/im/v1/chats', { method: 'POST',
+          payload: { name: groupName, chat_mode: 'group', chat_type: 'private' } })).data?.chat_id;
+        signal.throwIfAborted();
+        selectGroup(id);
+        if (!found.length) groups = [...groups, { chatId: id, name: groupName }];
+        update('bot', 'ok', '已选定销售首响播报群');
+        update('send', 'todo', '点检测后会在群里发送一条测试消息');
+        return { groups };
+      }
+      const selected = worker.notify?.feishu?.chatId;
+      if (!selected || !groups.some(row => row.chatId === selected)) {
+        update('bot', 'error', '机器人不在选中的播报群，或尚未选择群');
+        update('send', 'todo', '请先选择机器人可访问的群');
+        return { groups };
+      }
+      update('bot', 'ok', '机器人已在播报群');
+      const sent = await api.authorized('/im/v1/messages?receive_id_type=chat_id', { method: 'POST',
+        payload: { receive_id: selected, msg_type: 'text', content: JSON.stringify({ text: '销售工作台设置检测：播报群可以收到提醒。' }) } });
+      update('send', sent.data?.message_id ? 'ok' : 'error', sent.data?.message_id ? '测试消息已发送' : '未收到发送回执');
+      return { groups };
+    } else if (id === 'model') {
+      const key = config.get('model')?.apiKey;
+      if (!key) throw new Error('尚未配置模型密钥');
+      const response = await scopedFetch(signal)('https://api.deepseek.com/chat/completions', { method: 'POST',
+        headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+        body: JSON.stringify({ model: model(), max_tokens: 32, messages: [{ role: 'user', content: '请回复 OK' }] }) });
+      const data = await response.json();
+      if (!response.ok || !data.choices?.[0]?.message?.content) throw new Error('模型未返回可用结果');
+      update('call', 'ok', '模型已返回测试结果');
+    } else {
+      const ready = Boolean(origin && config.get('company')?.tenantKey && config.get('feishu')?.appId);
+      update('login', ready ? origin.protocol === 'https:' ? 'ok' : 'warn' : 'error',
+        ready ? origin.protocol === 'https:' ? '员工登录链接和二维码已生成' : '此链接仅可在本机打开' : '请先配置公司飞书和员工访问地址');
+    }
+  }
+
+  const overall = () => Object.keys(definitions).map(id => history.get(id)).every(value => value?.checks &&
+    Object.values(value.checks).every(row => row.status === 'ok' || row.status === 'warn') &&
+    Object.keys(value.checks).length > 0);
+  return {
+    complete: () => !storage.readOnly && overall(),
+    view(request) {
+      const steps = Object.keys(definitions).map(id => step(id, request));
+      return { overall: aggregate(steps), sandbox: sandbox.settings().enabled, steps };
+    },
+    async handle(request, body) {
+      const { action } = body || {};
+      if (!supportedActions.includes(action)) throw requestError(400, 'INVALID_ACTION', '请选择有效的设置操作');
+      const id = action === 'provision-tables' ? 'tables' : ['list-groups', 'select-group', 'create-group'].includes(action) ? 'notify' : body.step;
+      if (!Object.hasOwn(definitions, id)) throw requestError(400, 'INVALID_STEP', '找不到这个设置步骤');
+      if (action === 'save' || action === 'select-group') {
+        if (active.has(id)) throw requestError(409, 'CHECK_RUNNING', '该步骤正在检测，请稍后重试');
+        if (action === 'save') return save(id, body, request);
+        selectGroup(body.chatId);
+        return step(id, request);
+      }
+      return run(id, action, request, (signal, update) => testStep(id, request, signal, update, action));
+    },
+  };
+}

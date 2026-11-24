@@ -5,7 +5,7 @@ import { createReviewData } from './communication-review.mjs';
 
 export const uploadVersion = fields => createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 
-export function createVersionedUpload({ file, target, url, ErrorType, lookup, send, matches, recoverMatches = matches,
+export function createVersionedUpload({ file, target, url, ErrorType, lookup, send, preflight, matches, recoverMatches = matches,
   prepare = async () => {} }) {
   const data = createReviewData(file);
   const running = new Set();
@@ -53,6 +53,7 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
     running.add(id);
     const version = uploadVersion(fields);
     try {
+      preflight?.(target, key, fields);
       await prepare();
       const before = state(key, fields);
       let lastReceipt = before.receipt;
