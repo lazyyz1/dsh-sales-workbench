@@ -1,0 +1,17 @@
+{
+  "corpId": "",
+  "secret": "",
+  "workbenchPort": 3083,
+  "intervalSec": 120,
+  "callGapMs": 120,
+  "maxPerTick": 40,
+  "notify": {
+    "enabled": false,
+    "agentId": "",
+    "managerUserIds": [],
+    "firstResponseMinutes": 30,
+    "workHours": "09:00-21:00",
+    "dueDigestAt": "09:30",
+    "workbenchUrl": ""
+  }
+}

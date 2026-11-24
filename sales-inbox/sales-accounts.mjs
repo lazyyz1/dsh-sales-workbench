@@ -152,7 +152,10 @@ export function createSalesAccounts({ file, ownerFile, people }) {
     return Response.json({ ok: true }, { headers: { ...noCache, 'set-cookie': cookie('', 0, secure) } });
   }
 
-  return { list, members, setTeamOwner, teamSession, loginCompanyFeishu, linkWeCom, salesPerson, mappedMembers, logout };
+  const mappedWeComUserIds = corpId => Object.values(load()).filter(row => row.wecom?.corpId === corpId)
+    .map(row => row.wecom.userId).filter(Boolean);
+
+  return { list, members, setTeamOwner, teamSession, loginCompanyFeishu, linkWeCom, salesPerson, mappedMembers, mappedWeComUserIds, logout };
 }
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,

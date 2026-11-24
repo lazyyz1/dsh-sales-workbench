@@ -12,6 +12,7 @@ import { customerLifecycle, manualQueueStates, queueLabels } from './customer-li
 const dayFormat = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit',
 });
+export const businessDayStart = value => Date.parse(businessDate(value) + 'T00:00:00+08:00');
 const grades = ['S', 'A', 'B', 'C'];
 const channels = new Set(['企微', '电话', '其他']);
 const clean = value => typeof value === 'string' ? value.trim() : '';

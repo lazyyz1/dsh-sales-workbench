@@ -2423,6 +2423,15 @@ const bundle = {
           row('飞书', (feishuStat?.failed ?? 0) === 0 && (feishuStat?.leads ?? 0) > 0,
             (feishuStat?.synced ?? 0) + ' 同步 / ' + (feishuStat?.leads ?? 0) + ' 客资')),
 
+        status?.notifications && h('details', { className: 'sales-set-status' },
+          h('summary', null, '通知 · ' + (status.notifications.enabled ? '已开启' : '演练模式')),
+          status.notifications.recent.length ? h('ul', null, status.notifications.recent.map(entry =>
+            h('li', { key: JSON.stringify([entry.type, entry.lead, entry.batch, entry.recipient]) },
+              new Date(entry.updated).toLocaleString('zh-CN', { timeZone: 'Asia/Singapore' }) + ' · ' +
+              entry.label + ' · ' + (entry.recipient || '无收件人') + ' · ' + ({
+                pending: '待发送', sent: '已发送', failed: '失败', 'dry-run': '演练', skipped: '已跳过',
+              })[entry.status] + (entry.reason ? ' · ' + entry.reason : '')))) : h('p', null, '暂无通知记录')),
+
         steps.length > 0 && h('div', { className: 'sales-set-steps' },
           steps.map(step => h('div', { className: 'sales-set-step', key: step.key },
             h('span', { className: 'sales-set-dot', style: { background: step.ok ? green : red } }),

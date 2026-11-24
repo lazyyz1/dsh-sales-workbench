@@ -23,7 +23,9 @@ import { createCustomerMaster, isMasterCustomer } from './customer-master.mjs';
 import { createCustomerDossiers } from './customer-dossier.mjs';
 import { createDailyUpload } from './daily-upload.mjs';
 import { createSalesAccounts, createSalesTeam } from './sales-accounts.mjs';
-import { createWeComLogin, readWeComLoginConfig, weComOwnerId } from './sales-wecom-login.mjs';
+import { createWeComLogin, readWeComLoginConfig } from './sales-wecom-login.mjs';
+import { createWeComNotifications } from './wecom-notify.mjs';
+import { prepareWeComImport, weComCustomerId } from './wecom-leads.mjs';
 import { createSalesGateway, readSalesGateway } from './sales-team-gateway.mjs';
 import { createHarnessSalesFeishuLogin } from './sales-feishu-login.mjs';
 
@@ -573,6 +575,22 @@ export function apply(ctx) {
     customerMaster, dailyUpload, dossiers, queueDossier: localWeCom.queueDossier,
     leadBusy: id => refreshingLeadData || (id ? wecomBusy.has(id) : wecomBusy.size > 0),
   });
+  const notices = createWeComNotifications({
+    folder, readConfig: readSyncConfig, loadLeads: load, localWeCom, peopleFor, includeDailyLead,
+    knownMembers(corpId) {
+      const path = join(HERE, 'wecom-sync.state.json');
+      const state = existsSync(path) ? JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')) : {};
+      return [...(state.members || []), ...Object.values(state.seen || {}).map(row => row.owner),
+        ...accounts.mappedWeComUserIds(corpId)];
+    },
+  });
+  ctx.effect(() => {
+    let stopped = false;
+    const run = () => notices.tick(() => stopped)
+      .catch(error => console.error('[sales-inbox] 企微通知任务失败', error.code || error.message));
+    const timer = setInterval(run, 15000);
+    return () => { stopped = true; clearInterval(timer); };
+  });
   if (originalCustomers) ctx.effect(() => {
     let busy = false;
     let stopped = false;
@@ -829,32 +847,10 @@ export function apply(ctx) {
 
   async function importWeCom(request, body, at) {
     if (!wecomWorker(request)) throw new RequestError(403, '请通过本机企微同步器导入');
-    const { corpId, externalId, name, memberId, ownerName, enteredAt, addWay } = body;
-    const validId = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(value);
-    const validName = value => typeof value === 'string' && !!value.trim() && value.length <= 200;
-    if (!validId(corpId) || !validId(externalId) || !validId(memberId) ||
-        !validName(name) || !validName(ownerName) || !Number.isFinite(Date.parse(enteredAt))) {
-      throw new RequestError(400, '企微客资缺少有效的客户、接待人或添加时间。');
-    }
-    const hash = (...parts) => createHash('sha256').update(parts.join(':')).digest('hex').slice(0, 24);
-    const id = 'WECOM-' + hash(corpId, externalId);
-    const owner = { id: weComOwnerId(corpId, memberId), name: ownerName.trim() };
+    const id = weComCustomerId(body.corpId, body.externalId);
     return handleWeComLead(id, async () => {
       const existing = load().find(item => item.id === id);
-      if (existing?.owner && (existing.wecomOwnerId ?? existing.owner.id) !== owner.id) {
-        throw new RequestError(409, '该客户已归属其他接待人，请先核对企微。');
-      }
-      const lead = existing || {
-        id, name: name.trim(), contact: '',
-        source: addWay === 1 ? '企微扫码' : addWay === 10 ? '视频号添加' : '企微客户联系',
-        note: '企微新增客户，等待接待人记录首联。', enteredAt, nextAt: '',
-        events: [{ type: 'import', at, actor: '企业微信', text: '新增客户直接归属 ' + owner.name }],
-      };
-      if (!lead.owner) {
-        lead.owner = owner;
-        lead.stage = '待首联';
-      }
-      lead.wecom = { ...(typeof lead.wecom === 'object' ? lead.wecom : {}), corpId, externalId };
+      const lead = prepareWeComImport(body, at, existing, RequestError);
       lead.feishuSync = '同步中';
       storeLead(lead);
       await syncWeComLead(lead);
@@ -1042,7 +1038,7 @@ export function apply(ctx) {
       guard(request);
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
       try {
-        return send(response, 200, await connectionStatus({ leads: load() }));
+        return send(response, 200, { ...await connectionStatus({ leads: load() }), notifications: notices.status() });
       } catch (error) {
         return send(response, error.status ?? 500, { error: error.message || '读不到连接状态' });
       }

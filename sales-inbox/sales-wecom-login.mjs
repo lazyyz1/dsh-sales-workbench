@@ -136,7 +136,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
       }
       if (flow.expiresAt <= now() || flows.get(states[0]) !== flow) return false;
       flow.profile = {
-        corpId: cfg.corpId, ownerId: weComOwnerId(cfg.corpId, identity.userid),
+        corpId: cfg.corpId, ownerId: weComOwnerId(cfg.corpId, identity.userid), userId: identity.userid,
         name: String(profile.name || '企业微信成员').trim().slice(0, 100) || '企业微信成员',
       };
       return true;
