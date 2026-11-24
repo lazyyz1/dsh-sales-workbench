@@ -1545,8 +1545,19 @@ const bundle = {
               })))));
     }
 
-    function NotificationLedger({ notifications, denied = [], employees, analysisCalls }) {
+    function FeishuConnectionDetails({ feishu }) {
+      if (!feishu?.mode) return null;
+      const detail = feishu.token;
       return h(Fragment, null,
+        caption('飞书模式 · ' + (feishu.mode === 'app' ? '应用直连（app）' : '命令行（cli）')),
+        feishu.mode === 'app' && caption('应用令牌 · ' + (detail ? (detail.ok ? '最近获取成功 ' : '最近获取失败 ') +
+          when(detail.at) + (detail.message ? ' · ' + detail.message : '') : '尚未获取'), { role: detail?.ok === false ? 'alert' : 'status' }),
+        feishu.permissionHints?.map(hint => caption(hint, { key: hint, role: 'alert' })));
+    }
+
+    function NotificationLedger({ notifications, denied = [], employees, analysisCalls, feishu }) {
+      return h(Fragment, null,
+        h(FeishuConnectionDetails, { feishu }),
         analysisCalls && caption('今日统一分析 ' + analysisCalls.calls + ' 次 · 失败 ' + analysisCalls.failures +
           ' 次 · 平均耗时 ' + analysisCalls.averageMs + ' 毫秒'),
         Boolean(denied.length) && h('p', null, '无客户联系权限 · ' + denied.map(row => row.memberId).join('、')),
@@ -1789,7 +1800,7 @@ const bundle = {
             caption(desktop ? '已关联到客户的聊天会显示在客户卡。' : '采集请使用自己电脑上的 Harness。')),
           showLedger && h('section', null,
             h(NotificationLedger, { notifications: ledger?.notifications, denied: ledger?.noContactPermission,
-              employees: ledger?.collectionEmployees, analysisCalls: ledger?.analysisCalls }),
+              employees: ledger?.collectionEmployees, analysisCalls: ledger?.analysisCalls, feishu: ledger?.feishu }),
             ledgerError && caption(ledgerError, { role: 'alert' }),
             button('刷新通知状态', { onClick: () => void readLedger() }))),
         feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status' }));
@@ -2520,6 +2531,7 @@ const bundle = {
             row('最近扫描', Boolean(sync?.lastScan), sync?.lastScan || '还没有扫描记录', null)),
           h('section', { className: 'sales-conn-card' },
             h('h3', null, '飞书'),
+            h(FeishuConnectionDetails, { feishu }),
             row('客户记录', (feishu?.failed ?? 0) === 0,
               (feishu?.synced ?? 0) + ' 同步 / ' + (feishu?.leads ?? 0) + ' 企微客资',
               (feishu?.failed ?? 0) > 0 ? feishu.failed + ' 条异常' : null),
@@ -2643,7 +2655,7 @@ const bundle = {
 
         status?.notifications && h('div', { className: 'sales-set-status' },
           h(NotificationLedger, { notifications: status.notifications, denied: sync?.noContactPermission,
-            employees: status.collectionEmployees, analysisCalls: status.analysisCalls })),
+            employees: status.collectionEmployees, analysisCalls: status.analysisCalls, feishu: feishuStat })),
 
         steps.length > 0 && h('div', { className: 'sales-set-steps' },
           steps.map(step => h('div', { className: 'sales-set-step', key: step.key },

@@ -240,7 +240,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       }, ownedLeadsFor);
     }
     if (endpoint === 'notification-status' && request.method === 'GET' && notificationStatus) {
-      return actor === 'manager' ? json(notificationStatus()) : json({ error: '请使用老板账号查看通知台账' }, 403);
+      return actor === 'manager' ? json(await notificationStatus()) : json({ error: '请使用老板账号查看通知台账' }, 403);
     }
     if (endpoint === 'collection-status' && collectionStatus) {
       return collectionStatus.receive(request, {

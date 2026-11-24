@@ -4,7 +4,7 @@ const origin = 'https://open.feishu.cn/open-apis';
 const refreshEarlyMs = 5 * 60_000;
 const frequencyCodes = new Set([99991400, 1254290]);
 const expiredCodes = new Set([99991663, 99991665, 99991677]);
-const permissionCodes = new Set([99991672, 99991676, 99991679, 1254302, 1254304, 131006, 1770032]);
+const permissionCodes = new Set([99991672, 99991676, 99991679, 1254302, 1254304, 131006, 1770032, 91403]);
 const connectionErrors = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH',
   'ENETDOWN', 'UND_ERR_CONNECT_TIMEOUT', 'ERR_TLS_CERT_ALTNAME_INVALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_HAS_EXPIRED']);
 const typeNames = new Map([[1, 'text'], [2, 'number'], [3, 'select'], [4, 'select'], [5, 'datetime'], [7, 'checkbox'],
@@ -319,15 +319,20 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
       id = node.obj_token;
     }
     const path = '/docx/v1/documents/' + enc(id);
+    const { document } = await request(path, {}, resource, 'metadata');
+    if (!Number.isInteger(document?.revision_id)) throw invalidResponse();
+    let content;
     if (flag(args, '--doc-format') !== 'xml') {
       const data = await request(path + '/raw_content', {}, resource, 'content');
       if (typeof data.content !== 'string') throw invalidResponse();
-      return { document: { document_id: id, content: excerpt(data.content, flag(args, '--keyword'), Number(flag(args, '--context-after') || 0)) } };
+      const keyword = flag(args, '--keyword');
+      content = excerpt(data.content, keyword, Number(flag(args, '--context-after') || 0));
+      if (keyword) content = '<fragment mode="keyword" keyword="' + escapeXml(keyword) + '">\n' + content + '\n</fragment>';
+    } else {
+      const blocks = await allPages(path + '/blocks', { page_size: '500', document_revision_id: String(document.revision_id) }, resource, 'blocks');
+      content = renderDocumentBlocks(blocks);
     }
-    const { document } = await request(path, {}, resource, 'metadata');
-    if (!Number.isInteger(document?.revision_id)) throw invalidResponse();
-    const blocks = await allPages(path + '/blocks', { page_size: '500', document_revision_id: String(document.revision_id) }, resource, 'blocks');
-    return { document: { document_id: id, revision_id: document.revision_id, content: renderDocumentBlocks(blocks) } };
+    return { document: { document_id: id, revision_id: document.revision_id, content, reference_map: {} } };
   }
 
   async function call([service, action, ...args]) {
@@ -344,4 +349,35 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
 
   return { call, accessToken, status: () => ({ token: lastTokenResult,
     permissionHints: [...new Set(permissions.values())] }) };
+}
+
+export function createFeishuTransport({ env = process.env, cli, now = Date.now, ...options }) {
+  const appId = env.DSH_SALES_FEISHU_APP_ID?.trim();
+  const appSecret = env.DSH_SALES_FEISHU_APP_SECRET?.trim();
+  const mode = appId && appSecret && env.DSH_SALES_FEISHU_MODE?.trim() !== 'cli' ? 'app' : 'cli';
+  const app = mode === 'app' ? createFeishuApi({ ...options, appId, appSecret, now }) : null;
+  const status = () => ({ mode, ...(app?.status() || { token: null, permissionHints: [] }) });
+  let checked;
+  return {
+    call: (args, errorMessage) => app ? app.call(args) : cli(args, errorMessage),
+    status,
+    async check({ baseToken, tables = [], wikiSpace, docUrls = [] } = {}) {
+      if (!app) return status();
+      if (!checked || now() >= checked.until) {
+        const promise = (async () => {
+          try { await app.accessToken(); }
+          catch { return; }
+          const checks = baseToken ? [...new Set(tables.filter(Boolean))].map(table => app.call([
+            'base', '+field-list', '--base-token', baseToken, '--table-id', table,
+          ])) : [];
+          if (wikiSpace) checks.push(app.call(['wiki', '+node-list', '--space-id', wikiSpace, '--page-size', '1']));
+          for (const url of docUrls) checks.push(app.call(['docs', '+fetch', '--doc', url]));
+          return Promise.allSettled(checks);
+        })();
+        checked = { until: now() + 60_000, promise };
+      }
+      await checked.promise;
+      return status();
+    },
+  };
 }

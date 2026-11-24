@@ -15,6 +15,7 @@ import { initializeWorkbench, storeLead, WorkbenchStorageError } from './store/i
 import { cleanupLegacyArchive } from './real-data-archive-cleanup.mjs';
 import { createWindowsOnboarding } from './setup/employee-harness/bridge.mjs';
 import { createFeishuReplyKnowledge, replyKnowledgeSources } from './feishu-reply-knowledge.mjs';
+import { createFeishuTransport, FeishuApiError } from './feishu-api.mjs';
 import { businessDate, createSalesDaily, dailySettings, salesCustomerCard } from './sales-daily.mjs';
 import { createGradeSuggestions, manualGradeLocked } from './sales-grading.mjs';
 import { createCommunicationReviews } from './communication-review.mjs';
@@ -86,7 +87,7 @@ for (const table of Object.values(feishuReportTables)) {
 const feishuCliScript = () => process.env.DSH_SALES_LARK_CLI_JS ||
   join(process.env.APPDATA || '.', 'npm', 'node_modules', '@larksuite', 'cli', 'scripts', 'run.js');
 
-async function callFeishuCli(args, errorMessage) {
+async function callFeishuCommand(args, errorMessage) {
   const cli = feishuCliScript();
   if (!existsSync(cli)) throw Object.assign(new RequestError(503, '本机未找到飞书命令行工具。'), { definitelyNotSent: true });
   try {
@@ -100,6 +101,9 @@ async function callFeishuCli(args, errorMessage) {
     throw Object.assign(new RequestError(502, errorMessage), { definitelyNotSent: ['ENOENT', 'EACCES'].includes(error.code) });
   }
 }
+
+const feishuTransport = createFeishuTransport({ cli: callFeishuCommand });
+const callFeishuCli = (args, errorMessage) => feishuTransport.call(args, errorMessage);
 
 async function callFeishu(action, args, table = feishuConfig.table) {
   if (!feishuConfig.base || !table) throw new RequestError(503, '请先配置飞书 Base 和对应数据表。');
@@ -385,7 +389,7 @@ export function apply(ctx) {
         try {
           return Response.json(await loadSalesKnowledge(), { headers });
         } catch (error) {
-          return Response.json({ error: error instanceof RequestError ? error.message : '无法读取飞书知识库。' },
+          return Response.json({ error: error instanceof RequestError || error instanceof FeishuApiError ? error.message : '无法读取飞书知识库。' },
             { status: 502, headers });
         }
       },
@@ -427,6 +431,16 @@ export function apply(ctx) {
   });
   const masterTable = originalCustomers ? wecomReportTable : process.env.DSH_SALES_FEISHU_MASTER_TABLE || '';
   const masterConfigured = Boolean(masterTable && feishuConfig.base);
+  function checkFeishu() {
+    if (storage.readOnly) return feishuTransport.status();
+    const wiki = process.env.DSH_SALES_FEISHU_WIKI_URL || 'https://open.feishu.cn/wiki/';
+    return feishuTransport.check({
+      baseToken: feishuConfig.base,
+      tables: [wecomReportTable, masterTable, feishuReportTables.daily.id],
+      wikiSpace: process.env.DSH_SALES_FEISHU_WIKI_SPACE,
+      docUrls: replyKnowledgeSources.filter(source => source.token).map(source => wiki + source.token),
+    });
+  }
   const customerMaster = createCustomerMaster({
     file: join(folder, originalCustomers ? 'customer-dossier-sync.json' : 'customer-master-sync.json'), table: masterTable,
     url: new URL('?table=' + masterTable, feishuConfig.url).href,
@@ -642,8 +656,9 @@ export function apply(ctx) {
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: ctx.webServer.protocol === 'https:',
     leadsFor: id => ownedLeadsFor(id).map(lead => projectCustomer(lead, id)), ownedLeadsFor,
     masterConfigured, collectionStatus,
-    notificationStatus: () => ({ notifications: notices.status(), analysisCalls: customerAnalysis.status(), noContactPermission: noContactPermission(readWeComSyncState()),
-      collectionEmployees: collectionEmployees() }),
+    notificationStatus: async () => ({ notifications: notices.status(), analysisCalls: customerAnalysis.status(),
+      noContactPermission: noContactPermission(readWeComSyncState()),
+      collectionEmployees: collectionEmployees(), feishu: await checkFeishu() }),
   });
   let bossConnection;
   ctx.inject(['connection'], scope => {
@@ -1060,7 +1075,9 @@ export function apply(ctx) {
       guard(request);
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
       try {
-        return send(response, 200, { ...await connectionStatus({ leads: load() }), notifications: notices.status(), analysisCalls: customerAnalysis.status(),
+        const [status, feishu] = await Promise.all([connectionStatus({ leads: load() }), checkFeishu()]);
+        return send(response, 200, { ...status, feishu: { ...status.feishu, ...feishu },
+          notifications: notices.status(), analysisCalls: customerAnalysis.status(),
           collectionEmployees: collectionEmployees() });
       } catch (error) {
         return send(response, error.status ?? 500, { error: error.message || '读不到连接状态' });
