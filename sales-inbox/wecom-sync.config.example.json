@@ -1,0 +1,32 @@
+{
+  "corpId": "",
+  "secret": "",
+  "workbenchPort": 3083,
+  "intervalSec": 60,
+  "callGapMs": 120,
+  "maxPerTick": 40,
+  "intake": {
+    "callback": { "enabled": false, "token": "", "encodingAESKey": "" }
+  },
+  "notify": {
+    "enabled": false,
+    "enabledAt": null,
+    "channel": "feishu",
+    "feishu": { "appId": "", "appSecret": "", "chatId": "", "idType": "union_id" },
+    "cardCallback": { "enabled": false, "encryptKey": "", "verificationToken": "" },
+    "agentId": "",
+    "secret": "",
+    "managerUserIds": [],
+    "escalationMinutes": [5, 15, 30],
+    "workHours": "09:00-21:00",
+    "collectionWorkHours": "08:30-21:30",
+    "dueDigestAt": "09:30",
+    "workbenchUrl": ""
+  },
+  "daily": {
+    "autoAdopt": true,
+    "reviewAt": "20:30",
+    "autoUpload": false,
+    "autoUploadAt": "10:00"
+  }
+}

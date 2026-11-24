@@ -1,0 +1,17 @@
+[
+  "entry.js",
+  "styles.js",
+  "shared.js",
+  "report-reviews.js",
+  "reports.js",
+  "customer-detail.js",
+  "desktop-onboarding.js",
+  "connection-panel.js",
+  "knowledge-and-accounts.js",
+  "workbench-shell.js",
+  "customer-list.js",
+  "archive.js",
+  "settings.js",
+  "overlay.js",
+  "registration.js"
+]

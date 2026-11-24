@@ -1,8 +1,9 @@
-const wiki = process.env.DSH_SALES_FEISHU_WIKI_URL || 'https://open.feishu.cn/wiki/';
-export const replyKnowledgeSources = [
-  { title: '产品卖点与产品介绍', token: process.env.DSH_SALES_FEISHU_PRODUCT_NODE || '' },
-  { title: '销售原则', token: process.env.DSH_SALES_FEISHU_PRINCIPLES_NODE || '' },
+export const replyKnowledgeFor = (env = process.env) => [
+  { title: '产品卖点与产品介绍', token: env.DSH_SALES_FEISHU_PRODUCT_NODE || '' },
+  { title: '销售原则', token: env.DSH_SALES_FEISHU_PRINCIPLES_NODE || '' },
 ];
+
+export const replyKnowledgeSources = replyKnowledgeFor();
 
 const segmenter = new Intl.Segmenter('zh-CN', { granularity: 'word' });
 const genericTerms = new Set([
@@ -20,9 +21,10 @@ function xmlText(xml) {
     .replace(/\s+/g, ' ').trim();
 }
 
-function paragraphs(source, doc) {
+function paragraphs(source, doc, wiki) {
   const result = [];
   const sections = [];
+  const version = String(doc.revision_id ?? contextHash(doc.content));
   for (const block of doc.content.matchAll(/<(h[1-6]|p|li|blockquote)\b([^>]*)>([\s\S]*?)<\/\1>/g)) {
     const [, tag, attrs, content] = block;
     const body = xmlText(content);
@@ -41,6 +43,8 @@ function paragraphs(source, doc) {
       url: wiki + source.token + '#' + id,
       excerpt: body.slice(0, 520),
       revision: doc.revision_id,
+      version,
+      readAt: doc.readAt,
     });
   }
   if (!result.length) throw new Error('No readable paragraphs');
@@ -54,8 +58,14 @@ function matchParagraphs(blocks, messages, target, followups) {
   if (!focus) return [];
   const askingPrice = /价格|多少\s*钱|费用|收费|报价/.test(focus);
   const askingProductDetails = askingPrice || /权益|课程|交付/.test(focus);
-  const earlier = askingProductDetails ? normalize(incoming.slice(-4, -1).map(item => item.text).join(' ')) : '';
-  const names = productNames.filter(name => focus.includes(name) || earlier.includes(name));
+  const anchor = target || incoming.at(-1);
+  const earlier = messages.slice(0, anchor ? messages.indexOf(anchor) : messages.length).slice(-8).reverse();
+  const names = productNames.filter(name => focus.includes(name));
+  if (!names.length && (askingProductDetails || /这个|怎么|如何/.test(focus))) {
+    const latest = earlier.find(item => productNames.some(name => normalize(item.text).includes(name)));
+    if (latest) names.push(...productNames.filter(name => normalize(latest.text).includes(name)));
+  }
+  if (askingProductDetails && names.length !== 1) return [];
   const terms = new Set([...segmenter.segment(focus)].filter(item =>
     item.isWordLike && item.segment.length >= 2 && !genericTerms.has(item.segment) &&
     /[\p{L}]/u.test(item.segment)).map(item => item.segment));
@@ -65,6 +75,8 @@ function matchParagraphs(blocks, messages, target, followups) {
   const score = block => {
     const heading = normalize(block.section);
     const text = heading + ' ' + normalize(block.excerpt);
+    if (names.length && !names.some(name => heading.includes(name)) &&
+        (!names.some(name => text.includes(name)) || productNames.some(name => !names.includes(name) && heading.includes(name)))) return 0;
     const matches = [...terms].filter(term => text.includes(term));
     const product = names.filter(name => text.includes(name)).length;
     if (!product && matches.length < 2 && !matches.some(term => term.length >= 4)) return 0;
@@ -78,18 +90,28 @@ function matchParagraphs(blocks, messages, target, followups) {
     .map(({ item }, index) => ({ ...item, ref: 'K' + (index + 1) }));
 }
 
-export function createFeishuReplyKnowledge(readFeishu) {
-  return async ({ messages, target, followups }) => {
-    const docs = await Promise.allSettled(replyKnowledgeSources.map(async source => {
+export function createFeishuReplyKnowledge(readFeishu, env = process.env) {
+
+  let latestVersion = '';
+  const fetchSources = async ({ messages, target, followups }) => {
+    const wiki = env.DSH_SALES_FEISHU_WIKI_URL || 'https://open.feishu.cn/wiki/';
+    const sources = env === process.env ? replyKnowledgeSources : replyKnowledgeFor(env);
+    const configured = sources.filter(source => source.token);
+    const docs = await Promise.allSettled(configured.map(async source => {
       const data = await readFeishu(['docs', '+fetch', '--doc', wiki + source.token,
         '--doc-format', 'xml', '--detail', 'with-ids', '--as', 'user'], '飞书知识库资料暂不可读。');
       if (typeof data?.document?.content !== 'string') throw new Error('Missing document content');
-      return paragraphs(source, data.document);
+      return paragraphs(source, { ...data.document, readAt: new Date().toISOString() }, wiki);
     }));
     const read = docs.filter(result => result.status === 'fulfilled');
-    return {
-      readCount: read.length,
-      candidates: matchParagraphs(read.flatMap(doc => doc.value), messages, target, followups),
-    };
+    const blocks = read.flatMap(doc => doc.value);
+    const candidates = matchParagraphs(blocks.filter(item => item.title !== '销售原则'), messages, target, followups);
+    latestVersion = contextHash(configured.map((source,index) => [source.title, docs[index].status,
+      docs[index].value?.map(item => [item.url,item.version])]));
+    return { readCount: read.length,candidates,principles: blocks.filter(item => item.title === '销售原则').slice(0,12),
+      version: latestVersion, status: !configured.length ? 'unconfigured' : !read.length ? 'failed'
+        : candidates.length ? 'matched' : 'no-match' };
   };
+  return Object.assign(fetchSources, { version: () => latestVersion });
 }
+import { contextHash } from './customer-ai-context.mjs';

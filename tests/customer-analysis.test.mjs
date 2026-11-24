@@ -1,0 +1,533 @@
+import { workbenchFor } from '../sales-inbox/store/index.mjs';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { test } from 'node:test';
+import { appointmentInstructions, createAppointmentReviews } from '../sales-inbox/appointment-review.mjs';
+import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
+import { communicationInstructions, createCommunicationReviews } from '../sales-inbox/communication-review.mjs';
+import { analysisInstructions, createCustomerAnalysis, createCustomerAnalysisQueue } from '../sales-inbox/customer-analysis.mjs';
+import { allDossierFields, createCustomerDossiers } from '../sales-inbox/customer-dossier.mjs';
+import { dossierInstructions } from '../sales-inbox/customer-dossier-extraction.mjs';
+import { createDiagnosisReviews, diagnosisInstructions } from '../sales-inbox/diagnosis-review.mjs';
+import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
+import { generateCustomerAnalysis } from '../sales-inbox/profile.mjs';
+import { createAiShadow } from '../sales-inbox/ai-shadow.mjs';
+import { businessDate, createSalesDaily } from '../sales-inbox/sales-daily.mjs';
+import { createGradeSuggestions, gradeInstructions, gradeSignalLabels } from '../sales-inbox/sales-grading.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+
+const date = '2026-11-23';
+const time = clock => date + 'T' + clock + ':00+08:00';
+const owner = { id: 'sales-one', name: '销售甲' };
+const lead = { id: weComCustomerId('wwFixture', 'customer'), name: '客户甲', owner, wecom: true, events: [] };
+const idFor = key => createHash('sha256').update(key).digest('hex');
+const chat = (id, text, clock, direction = 'incoming') => ({ id: idFor(id), text, at: time(clock), direction });
+const messages = [
+  chat('proposal', '约明天下午3点电话可以吗？', '09:00', 'outgoing'),
+  chat('basics', '我们公司叫海蓝学校，我们需要一个销售工作台。', '09:01'),
+  chat('accepted', '好，先谈具体实施方案。', '09:02'),
+  chat('done', '诊断已完成，发现报价流程的问题是审批耗时。', '09:03', 'outgoing'),
+];
+const request = (body, search = '') => new Request('https://fixture.test/' + search, body ? {
+  method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+} : {});
+
+function responseFor(input) {
+  const ref = phrase => input.messages.find(row => row.text.includes(phrase))?.ref || '';
+  const accepted = input.messages.find(row => row.ref === ref('先谈'));
+  const company = input.messages.find(row => row.ref === ref('海蓝学校'));
+  const nextAction = '核对具体实施方案';
+  return {
+    dossier: { ...Object.fromEntries(Object.keys(allDossierFields).map(key => [key, []])),
+      company: company ? [{ ref: company.ref, quote: company.text, value: '海蓝学校' }] : [] },
+    gradeSignals: { ...Object.fromEntries(Object.keys(gradeSignalLabels).map(key => [key, []])),
+      need: company ? [company.ref] : [], consult: accepted ? [accepted.ref] : [], missing: [], nextAction },
+    days: input.days.map(({ date }) => {
+      const rows = input.messages.filter(row => row.date === date);
+      return { date,
+        communication: { status: 'effective', reason: '讨论实施', evidence: [rows.find(row => row.from === '客户')?.ref || 'M9999'],
+          confidence: 'high' },
+        appointment: { status: accepted?.date === date ? 'ready' : 'none', reason: '核对是否约定时间',
+          acceptedAt: accepted?.at || '', acceptedRef: accepted?.ref || '', scheduledAt: '2026-11-24T15:00',
+          timeRefs: [ref('约明天')], evidence: [accepted?.ref || 'M9999'], confidence: 'high' },
+        diagnosis: { status: rows.some(row => row.ref === ref('诊断已完成')) ? 'completed' : 'none', reason: '核对诊断完成',
+          completedOn: date, completedRef: ref('诊断已完成'), findingRef: ref('审批耗时'),
+          evidence: [ref('审批耗时')], confidence: 'high' } };
+    }),
+    portrait: { summary: '客户正在谈销售工作台实施', intent: '高', urgency: '中', budget: '未提及',
+      decisionMaker: '未明确', needs: ['销售工作台'], objections: [], talkingPoints: [], tags: [], risks: [],
+      evidence: [ref('海蓝学校')], nextAction, confidence: 'medium' },
+    nextAction,
+  };
+}
+
+function fixture(t, options = {}) {
+  const folder = mkdtempSync(join(tmpdir(), 'sales-unified-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  let current = { ...lead };
+  let now = Date.parse(time('10:00'));
+  let requestedModel = 'fixture-model';
+  const submissions = [];
+  const advice = [];
+  const caseCalls = [];
+  const local = createLocalWeComChats(folder, { trackDossier: true, now: () => now });
+  const storage = workbenchFor(folder);
+  const ai = options.r4 ? createAiShadow({ storage, now: () => now }) : undefined;
+  const file = name => join(folder, name + '.json');
+  const read = name => workbenchFor(folder).readFile(name + '.json');
+  const hasModel = () => options.hasModel !== false;
+  const workspace = createChatWorkspace({ folder, archivePath: file('missing'), loadLeads: () => [current], localWeCom: local,
+    unifiedAnalysis: () => analysis, async generate(input) {
+      advice.push(input);
+      return { summary: '独立草稿', approach: '先核实', draft: options.draft || '请问想先核对哪一项？',
+        evidence: [input.messages[1]?.id] };
+    }, async generateCaseDraft(input) {
+      caseCalls.push(input);
+      return { title: '实施沟通案例', situation: '客户咨询实施', actionText: '先核实', lesson: '核对细节', tags: '实施' };
+    } });
+  const readMessages = workspace.readMessages;
+  const analysis = createCustomerAnalysis({ folder, readMessages, readContext: workspace.readAnalysisContext,
+    refreshLead: () => current, commitFiles: local.commitCustomerAnalysis, dateFor: businessDate, hasModel,
+    now: () => now, autoGrade: true, model: () => requestedModel, fieldVersion: 'fixture-fields',
+    async generate(input) {
+      submissions.push(input);
+      now += 25;
+      const result = responseFor(input);
+      await options.adjust?.(result, input);
+      return { result, model: 'fixture-actual', usage: { total_tokens: 100 } };
+    }, ai, autoAdopt: () => options.autoAdopt !== false });
+  const dossiers = createCustomerDossiers({ file: file('customer-dossiers'), readMessages, hasModel });
+  const opts = { readMessages, dateFor: businessDate, unifiedAnalysis: () => analysis, ai };
+  const grade = createGradeSuggestions({ ...opts, file: file('sales-grade-suggestions') });
+  const communication = createCommunicationReviews({ ...opts, file: file('communication-reviews') });
+  const appointment = createAppointmentReviews({ ...opts, file: file('appointment-reviews') });
+  const diagnosis = createDiagnosisReviews({ ...opts, file: file('diagnosis-reviews') });
+  const daily = createSalesDaily({ loadLeads: () => [current], peopleFor: () => [owner], readMessages, ai,
+    ...(ai && { transaction: storage.transaction, updateLead: (_id, mutate) => storage.transaction(() => current = mutate(current)) }),
+    gradeSuggestions: grade, communicationReviews: communication, appointmentReviews: appointment, diagnosisReviews: diagnosis });
+  const tick = createCustomerAnalysisQueue({ localWeCom: local, loadLead: () => current, analysis, hasModel,
+    retainEvidence: dossiers.retainEvidence });
+  const ingest = async (rows = messages) => {
+    assert.equal((await local.receive(request({ leadId: lead.id, source: idFor('source'), messages: rows }),
+      owner.id, () => [current])).status, 200);
+  };
+  return { ai, analysis, grade, dossiers, communication, appointment, diagnosis, workspace, read, submissions, advice, caseCalls, ingest, tick,
+    chat: (action, actor = owner.id, fields) => workspace(request({ action, leadId: lead.id, ...fields }), actor),
+    daily: (action, fields = {}) => daily(request({ action, date, id: lead.id, ...fields }), owner.id),
+    dailyView: () => daily(request(null, '?view=personnel-preview&date=' + date), owner.id),
+    advance(ms) { now += ms; }, update(fields) { current = { ...current, ...fields }; }, setModel(value) { requestedModel = value; },
+    lead: () => current, folder };
+}
+
+test('R4 shadows all four judgments and records inferred or explicit verdicts against the shown recommendation', async t => {
+  const env = fixture(t, { r4: true });
+  await env.ingest();
+  env.advance(121000);
+  await env.tick();
+  const result = await (await env.dailyView()).json();
+  const items = [['communication', result.reviews[0]], ['appointment', result.appointments[0]], ['diagnosis', result.diagnoses[0]]];
+  for (const [kind, item] of items) {
+    assert.equal(item.source, 'ai-shadow', kind);
+    assert.equal(item.suggestion.confidence, 'high');
+    assert.equal(item.confirmation, null);
+    assert.deepEqual(item.factHistory, []);
+  }
+  assert.equal(env.grade.automatic(env.lead()), null);
+  assert.ok(['high', 'medium', 'low'].includes(env.grade.inspect(env.lead()).suggestion.confidence));
+  assert.equal(env.read('customer-dossiers')[lead.id].extraction, undefined);
+  assert.ok(env.read('customer-dossiers')[lead.id].shadowExtraction.facts.length);
+  assert.equal((await env.daily('communication-confirm', { decision: 'effective', version: result.reviews[0].version,
+    aiVerdict: 'bad' })).status, 400);
+  env.ai.update({ action: 'set-auto-enable', enabled: true, threshold: 0.9 });
+  for (const [kind, item] of items) {
+    const body = { decision: 'effective', version: item.version, ...(kind === 'appointment' && { aiVerdict: 'override' }) };
+    const response = await env.daily(kind + '-confirm', body);
+    assert.equal(response.status, 200, await response.clone().text());
+  }
+  const grade = env.grade.inspect(env.lead()).suggestion;
+  assert.equal((await env.daily('plan', { grade: grade.grade, adoptedAt: grade.at, cReason: grade.reason })).status, 200);
+  const after = await (await env.dailyView()).json();
+  assert.equal(after.reviews[0].source, 'manual');
+  assert.equal(after.reviews[0].confirmation.decision, 'effective');
+  assert.equal(after.reviews[0].confirmation.aiVerdict, 'adopt');
+  assert.equal(after.appointments[0].confirmation.aiVerdict, 'override');
+  assert.deepEqual(env.ai.view().stats, {
+    communication: { judged: 1, reviewed: 1, agreed: 1, rate: 1 },
+    appointment: { judged: 1, reviewed: 1, agreed: 0, rate: 0 },
+    diagnosis: { judged: 1, reviewed: 1, agreed: 1, rate: 1 },
+    grade: { judged: 1, reviewed: 1, agreed: 1, rate: 1 },
+  });
+  assert.equal(env.ai.view().mode, 'shadow');
+  assert.equal(env.ai.update({ action: 'set-auto-enable', enabled: true, threshold: 0 }).mode, 'auto');
+  assert.equal(env.ai.canWrite(date), false);
+});
+
+test('R4 auto mode writes only later business days even when the model judges historical evidence again', async t => {
+  const env = fixture(t, { r4: true });
+  await env.ingest();
+  env.ai.update({ action: 'set-mode', mode: 'auto' });
+  await env.analysis.analyze(env.lead());
+  const read = () => env.read('communication-reviews');
+  assert.equal(read()[date + '|' + lead.id].businessEvents, undefined);
+  env.advance(86400000);
+  const next = '2026-11-24';
+  await env.ingest([{ id: idFor('later-day'), text: '我想详细沟通下一次实施方案。', at: next + 'T09:00:00+08:00', direction: 'incoming' }]);
+  await env.analysis.analyze(env.lead());
+  assert.equal(read()[date + '|' + lead.id].businessEvents, undefined);
+  assert.equal(read()[next + '|' + lead.id].businessEvents[0].source, '系统判定');
+  assert.ok(env.grade.automatic(env.lead()));
+});
+
+test('the combined system prompt preserves all five original rule sections byte for byte', () => {
+  const originals = [gradeInstructions, communicationInstructions, appointmentInstructions, diagnosisInstructions, dossierInstructions];
+  assert.deepEqual(originals.map(idFor), [
+    '9ca4ebc82e61208a18843750856126fe44286c6925b9a48e1d5fd4fb7232af46',
+    '248851172b63de09fd9c54c1617ca4f1c5f787d9343e68f76b9180f134b9f3f2',
+    'cccdfa86ee2424f04e2fa23848c69176093f08ea1033d61aca9794b0c26fd0ee',
+    '1bb780cf2ddbd25f7c115e115ba5afab928be7c38e1b3cc7d3ec1da96d2a2eff',
+    '11069839c9fe2afb7a4cac5de753ef09250724e1f343834b62dc3309954990b6',
+  ]);
+  for (const original of originals) assert.ok(analysisInstructions.includes(original));
+});
+
+test('debounces three ingested batches and publishes every customer projection from one model call', async t => {
+  const env = fixture(t);
+  await env.ingest(messages.slice(0, 1));
+  env.advance(60000);
+  await env.ingest(messages.slice(1, 2));
+  env.advance(59000);
+  await env.ingest(messages.slice(2));
+  env.advance(119999);
+  await env.tick();
+  assert.equal(env.submissions.length, 0);
+  env.advance(1);
+  await env.tick();
+  assert.equal(env.submissions.length, 1);
+  const input = env.submissions[0];
+  for (const original of [gradeInstructions, communicationInstructions, appointmentInstructions, diagnosisInstructions, dossierInstructions]) {
+    assert.ok(input.instructions.includes(original));
+  }
+  const view = await (await env.dailyView()).json();
+  assert.deepEqual([view.reviews[0].suggestion.status, view.appointments[0].suggestion.status,
+    view.diagnoses[0].suggestion.status], ['effective', 'ready', 'completed']);
+  assert.equal(env.analysis.latest(lead).portrait.summary, '客户正在谈销售工作台实施');
+  assert.equal(env.grade.inspect(lead).suggestion.grade, 'A');
+  assert.equal(env.grade.automatic(lead).grade, 'A');
+  assert.equal(env.dossiers.view(lead).fields.company.value, '海蓝学校');
+  const refs = new Set(input.messages.map(item => item.ref));
+  for (const row of [...view.reviews[0].suggestion.evidence, ...env.grade.inspect(lead).suggestion.evidence]) assert.ok(refs.has(row.ref));
+  await env.ingest(messages);
+  env.advance(120000);
+  await env.tick();
+  await env.analysis.analyze(lead);
+  assert.equal(env.submissions.length, 1);
+  assert.deepEqual(env.analysis.status(), { calls: 1, failures: 0, averageMs: 25 });
+});
+
+test('portrait and every report suggest share single-flight and reuse the result until the signature changes', async t => {
+  const waiting = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const env = fixture(t, { async adjust() { entered.resolve(); await waiting.promise; } });
+  await env.ingest();
+  const requests = () => [env.chat('portrait'), ...['grade', 'communication', 'appointment', 'diagnosis'].map(kind => env.daily(kind + '-suggest'))];
+  const first = Promise.all(requests());
+  await entered.promise;
+  assert.equal(env.submissions.length, 1);
+  waiting.resolve();
+  for (const response of await first) assert.equal(response.status, 200, await response.text());
+  for (const response of await Promise.all(requests())) assert.equal(response.status, 200);
+  assert.equal(env.submissions.length, 1);
+  env.update({ events: [{ id: 'note', type: 'follow', actor: owner.name, text: '客户补充了经营问题', at: time('09:04') }] });
+  for (const response of await Promise.all(requests())) assert.equal(response.status, 200);
+  assert.equal(env.submissions.length, 2);
+  assert.ok(env.submissions.at(-1).messages.some(row => row.from === '人工记录'));
+  env.setModel('fixture-model-v2');
+  await env.analysis.analyze(env.lead());
+  assert.equal(env.submissions.length, 3);
+  assert.equal(env.submissions.at(-1).model, 'fixture-model-v2');
+});
+
+test('validates shared evidence, softens model grades, honors contact limits and never writes a locked automatic grade', async t => {
+  const env = fixture(t, { adjust(result, input) {
+    const ref = phrase => input.messages.find(row => row.text.includes(phrase)).ref;
+    result.gradeSignals.need = [ref('初步了解'), ref('诊断已完成'), 'M999'];
+    result.gradeSignals.advance = [ref('先了解')];
+    result.gradeSignals.resources = [ref('还没定')];
+    result.gradeSignals.decision = [ref('我来定')];
+    result.days[0].communication.evidence.push(ref('诊断已完成'), 'M999');
+    result.dossier.budget = [{ ref: ref('诊断已完成'), quote: '报价', value: '报价' }];
+    result.portrait.talkingPoints = ['现在给您打电话', '售价是 300 元'];
+    result.nextAction = '给客户打电话';
+  } });
+  await env.ingest([...messages, chat('vague', '只是初步了解，先了解，预算还没定，方案合适我来定。', '09:05')]);
+  env.update({ contactRestriction: '只用文字联系' });
+  await env.analysis.analyze(env.lead());
+  const first = env.grade.inspect(env.lead()).suggestion;
+  assert.equal(first.grade, 'B');
+  assert.match(first.reason, /具体需求待核实/);
+  assert.ok(first.evidence.every(row => row.from === '客户' && row.ref !== 'M999' && !/投入条件|近期推进/.test(row.label)));
+  const communication = env.communication.load()[date + '|' + lead.id].suggestion;
+  assert.equal(communication.evidence.length, 1);
+  assert.equal(communication.evidence[0].from, '客户');
+  assert.equal(env.dossiers.view(lead).fields.budget.value, '');
+  assert.deepEqual(env.analysis.latest(lead).portrait.talkingPoints, []);
+  assert.match(env.analysis.latest(lead).nextAction, /文字/);
+  assert.equal(env.analysis.latest(lead).portrait.intent, '中');
+  const automatic = env.read('sales-grade-suggestions')[lead.id].automatic;
+  env.update({ grade: 'S' });
+  await env.analysis.analyze(env.lead());
+  assert.deepEqual(env.read('sales-grade-suggestions')[lead.id].automatic, automatic);
+  assert.equal(env.grade.automatic(env.lead()), null);
+  assert.equal(env.submissions.length, 2);
+});
+
+test('a malformed segment rejects all writes and records failed calls and token usage', async t => {
+  let corrupt;
+  const env = fixture(t, { adjust(result) {
+    if (corrupt === 'day') delete result.days[0].diagnosis.confidence;
+    if (corrupt === 'dossier') delete result.dossier.agreement;
+  } });
+  await env.ingest();
+  await env.analysis.analyze(lead);
+  const stores = ['sales-grade-suggestions', 'communication-reviews', 'appointment-reviews', 'diagnosis-reviews',
+    'customer-dossiers', 'chat-workspace'];
+  const before = stores.map(env.read);
+  await env.ingest([chat('extra', '请补充资料', '09:10')]);
+  for (corrupt of ['day', 'dossier']) {
+    const response = await env.daily('grade-suggest');
+    assert.equal(response.status, 502);
+    assert.deepEqual(await response.json(), { error: '分析暂未生成，请重试' });
+    assert.deepEqual(stores.map(env.read), before);
+  }
+  assert.equal(env.submissions.length, 3);
+  assert.deepEqual(env.analysis.status(), { calls: 3, failures: 2, averageMs: 25 });
+  const db = new DatabaseSync(join(env.folder, 'customer-analysis-calls.sqlite'), { readOnly: true });
+  try {
+    const rows = db.prepare('SELECT * FROM customer_analysis_calls ORDER BY started_at').all();
+    assert.deepEqual(rows.map(row => [row.lead, row.model, row.outcome, JSON.parse(row.usage).total_tokens]),
+      ['success', 'failed', 'failed'].map(outcome => [lead.id, 'fixture-actual', outcome, 100]));
+    assert.notEqual(rows[0].signature, rows[1].signature);
+    assert.equal(rows[1].signature, rows[2].signature);
+  } finally { db.close(); }
+  env.advance(86400000);
+  assert.deepEqual(env.analysis.status(), { calls: 0, failures: 0, averageMs: 0 });
+});
+
+test('new evidence during a call invalidates the old response and waits before analyzing the changed input', async t => {
+  const waiting = Promise.withResolvers();
+  const entered = Promise.withResolvers();
+  const env = fixture(t, { async adjust(_result, input) {
+    if (input.messages.length === messages.length) {
+      entered.resolve();
+      await waiting.promise;
+    }
+  } });
+  await env.ingest();
+  const first = env.analysis.analyze(lead);
+  const rejected = assert.rejects(first, { status: 409 });
+  await entered.promise;
+  await env.ingest([chat('later', '刚收到资料', '09:08')]);
+  const second = env.analysis.analyze(lead);
+  assert.equal(env.submissions.length, 1);
+  waiting.resolve();
+  await rejected;
+  assert.ok(await second);
+  assert.equal(env.submissions.length, 2);
+  assert.equal(env.analysis.latest(lead).signature, env.analysis.signature(lead));
+  assert.equal(env.analysis.status().failures, 1);
+});
+
+test('a prior-day proposal can support the appointment but cannot prove communication on another day', async t => {
+  const env = fixture(t, { adjust(result, input) {
+    const proposal = input.messages.find(row => row.text.includes('24日'));
+    const current = result.days.find(day => day.date === date);
+    current.appointment.timeRefs = [proposal.ref];
+    current.communication.evidence.push(proposal.ref);
+  } });
+  await env.ingest([{ ...messages[0], at: '2026-11-22T09:00:00+08:00', text: '约24日下午3点电话可以吗？' }, ...messages.slice(1)]);
+  await env.analysis.analyze(lead);
+  assert.equal(env.submissions.length, 1);
+  const input = env.submissions[0];
+  const proposal = input.messages.find(row => row.text.includes('24日'));
+  assert.ok(input.days.find(day => day.date === date).appointmentContextRefs.includes(proposal.ref));
+  const { reviews, appointments } = await (await env.dailyView()).json();
+  assert.ok(reviews[0].suggestion.evidence.every(item => businessDate(item.at) === date));
+  assert.equal(appointments[0].confirmation.scheduledAt, '2026-11-24T15:00');
+  assert.ok(appointments[0].confirmation.evidence.some(item => item.ref === proposal.ref));
+});
+
+test('reply review and on-demand case drafting consume the latest portrait without another unified call', async t => {
+  const env = fixture(t);
+  await env.ingest();
+  await env.analysis.analyze(lead);
+  for (const [kind, actor] of [['reply', owner.id], ['review', 'manager']]) {
+    const response = await env.chat(kind, actor);
+    assert.equal(response.status, 200);
+    const latest = env.analysis.latest(lead);
+    assert.deepEqual(env.advice.at(-1).portrait, latest.portrait);
+    assert.equal(env.advice.at(-1).nextAction, latest.nextAction);
+    if (kind === 'review') {
+      const { active } = await response.json();
+      const draft = await env.chat('case-draft', 'manager', { reviewId: active.reviewHistory[0].id, preview: true });
+      assert.equal(draft.status, 200);
+      assert.equal((await draft.json()).draft.title, '实施沟通案例');
+      assert.deepEqual(env.caseCalls[0].portrait, latest.portrait);
+      assert.equal(env.caseCalls[0].nextAction, latest.nextAction);
+    }
+  }
+  assert.equal(env.advice.length, 2);
+  assert.equal(env.caseCalls.length, 1);
+  assert.equal(env.submissions.length, 1);
+});
+
+test('the queue retains regex dossier facts with no model and never starts a call', async t => {
+  const env = fixture(t, { hasModel: false });
+  await env.ingest();
+  env.advance(120000);
+  await env.tick();
+  assert.equal(env.dossiers.view(lead).fields.company.value, '海蓝学校');
+  assert.equal((await env.chat('portrait')).status, 503);
+  assert.equal(env.submissions.length, 0);
+});
+
+test('the injected model transport performs one request and returns usage even on a parse error', async () => {
+  let requests = 0;
+  const input = { instructions: '测试', messages: [], days: [], model: 'fixture' };
+  const fetchImpl = (_url, init) => {
+    requests++;
+    assert.equal(JSON.parse(init.body).model, 'fixture');
+    return Response.json({ model: 'fixture-actual', usage: { total_tokens: 99 },
+      choices: [{ message: { content: requests === 1 ? '{"valid":true}' : 'bad json' } }] });
+  };
+  const opts = { apiKey: 'fixture', fetchImpl };
+  assert.deepEqual(await generateCustomerAnalysis(input, opts),
+    { result: { valid: true }, model: 'fixture-actual', usage: { total_tokens: 99 } });
+  await assert.rejects(generateCustomerAnalysis(input, opts), { usage: { total_tokens: 99 } });
+  assert.equal(requests, 2);
+});
+
+test('high verified decisions create system facts while changed proof revises system records and flags human records', async t => {
+  const env = fixture(t);
+  await env.ingest();
+  await env.analysis.analyze(lead);
+  const preview = async () => (await env.dailyView()).json();
+  const first = await preview();
+  for (const item of [first.reviews[0], first.appointments[0], first.diagnoses[0]]) {
+    assert.equal(item.sourceLabel, '系统判定');
+    assert.equal(item.confirmation.source, '系统判定');
+    assert.equal(item.confirmation.by, 'system');
+    assert.equal(item.confirmation.businessOwner, owner.id);
+    assert.ok(item.confirmation.evidence.length);
+  }
+  assert.deepEqual([first.rows[0].communicationConfirmed, first.rows[0].appointmentConfirmed, first.rows[0].diagnosisConfirmed], [1, 1, 1]);
+  const approved = await env.daily('communication-confirm', { decision: 'effective', version: first.reviews[0].version });
+  assert.equal(approved.status, 200);
+  await env.ingest([{ ...messages[1], text: messages[1].text + ' 预算三万。' },
+    { ...messages[3], text: '诊断已完成，发现报价流程的问题是审批耗时和人员不足。' }]);
+  const stale = await preview();
+  assert.ok(stale.reviews[0].needsReview);
+  await env.analysis.analyze(lead);
+  const revised = await preview();
+  assert.equal(revised.diagnoses[0].confirmation.revision, 2);
+  assert.equal(revised.diagnoses[0].confirmation.eventId, first.diagnoses[0].confirmation.eventId);
+  assert.match(revised.diagnoses[0].confirmation.evidence[0].text, /人员不足/);
+  assert.equal(revised.reviews[0].confirmation.by, owner.id);
+  assert.equal(revised.reviews[0].sourceLabel, '人工确认');
+  assert.ok(revised.reviews[0].needsReview);
+  assert.equal(revised.reviews[0].confirmation.revision, 2);
+  assert.equal(revised.reviews[0].factHistory[0].by, 'system');
+  assert.equal(env.submissions.length, 2);
+});
+
+test('an owner can overturn and revoke system decisions and analysis cannot restore the revoked fact', async t => {
+  const env = fixture(t);
+  await env.ingest();
+  await env.analysis.analyze(lead);
+  const preview = async () => (await env.dailyView()).json();
+  const first = (await preview()).appointments[0].confirmation;
+  const edit = await env.daily('appointment-confirm', { manual: true, decision: 'none', occurredAt: time('09:02'),
+    reason: '原预约未最终达成', eventId: first.eventId });
+  assert.equal(edit.status, 200, await edit.text());
+  assert.equal((await preview()).rows[0].appointmentConfirmed, 0);
+  const remove = await env.daily('appointment-confirm', { operation: 'revoke', eventId: first.eventId, reason: '移除该记录' });
+  assert.equal(remove.status, 200);
+  await env.ingest([chat('new', '补充材料', '09:20')]);
+  await env.analysis.analyze(lead);
+  const item = (await preview()).appointments[0];
+  assert.equal(item.confirmation, null);
+  assert.equal(item.needsConfirmation, false);
+  assert.deepEqual(item.factHistory.map(row => [row.revision, row.by, row.confirmed]),
+    [[1, 'system', true], [2, owner.id, true], [3, owner.id, false]]);
+  assert.equal(env.submissions.length, 2);
+});
+
+test('uncertain and invalid decisions remain pending and disabling auto-adoption returns to manual confirmation', async t => {
+  const off = fixture(t, { autoAdopt: false });
+  await off.ingest();
+  await off.analysis.analyze(lead);
+  const pending = await (await off.dailyView()).json();
+  assert.ok([pending.reviews[0], pending.appointments[0], pending.diagnoses[0]]
+    .every(item => item.sourceLabel === '待确认' && item.needsConfirmation && !item.confirmation));
+  assert.equal((await off.daily('diagnosis-confirm', { version: pending.diagnoses[0].version })).status, 200);
+  assert.equal((await (await off.dailyView()).json()).diagnoses[0].sourceLabel, '人工确认');
+  assert.equal(off.submissions.length, 1);
+
+  const mixed = fixture(t, { adjust(result) {
+    const day = result.days[0];
+    day.communication.status = 'none';
+    day.appointment.acceptedAt = '2020-01-01T09:00:00+08:00';
+    day.diagnosis.confidence = 'medium';
+  } });
+  await mixed.ingest();
+  await mixed.analysis.analyze(lead);
+  const result = await (await mixed.dailyView()).json();
+  assert.equal(result.reviews[0].confirmation.decision, 'none');
+  assert.equal(result.rows[0].communicationConfirmed, 0);
+  assert.equal(result.appointments[0].suggestion.status, 'pending');
+  assert.ok(result.appointments[0].needsConfirmation);
+  assert.ok(result.diagnoses[0].needsConfirmation);
+  assert.equal(mixed.submissions.length, 1);
+});
+
+test('a system result that loses its supporting evidence becomes pending with an audited revision', async t => {
+  let uncertain = false;
+  const env = fixture(t, { adjust(result) {
+    if (uncertain) result.days[0].diagnosis.completedOn = '2026-11-22';
+  } });
+  await env.ingest();
+  await env.analysis.analyze(lead);
+  uncertain = true;
+  await env.ingest([{ ...messages[3], text: '昨天诊断已完成，发现报价流程的问题是审批耗时。' }]);
+  await env.analysis.analyze(lead);
+  const { diagnoses, rows } = await (await env.dailyView()).json();
+  assert.equal(rows[0].diagnosisConfirmed, 0);
+  assert.equal(diagnoses[0].confirmation, null);
+  assert.equal(diagnoses[0].suggestion.status, 'unclear');
+  assert.equal(diagnoses[0].needsConfirmation, true);
+  assert.deepEqual(diagnoses[0].factHistory.map(row => [row.by, row.revision, row.confirmed]),
+    [['system', 1, true], ['system', 2, false]]);
+  assert.equal(env.submissions.length, 2);
+});
+
+test('revoking the only manual source reopens the review window to clear its former system result', async t => {
+  const env = fixture(t, { adjust(result, input) {
+    const [day] = result.days;
+    assert.equal(day.date, date);
+    day.communication.evidence = input.messages.map(row => row.ref);
+    day.communication.status = input.messages.length ? 'effective' : 'none';
+  } });
+  const event = { id: 'manual-proof', type: 'follow', actor: owner.name, text: '客户在电话中确认需要实施工作台', at: time('09:00') };
+  env.update({ events: [event] });
+  await env.analysis.analyze(env.lead());
+  assert.equal((await (await env.dailyView()).json()).rows[0].communicationConfirmed, 1);
+  env.update({ events: [{ ...event, revokedAt: time('09:05') }] });
+  await env.analysis.analyze(env.lead());
+  const { reviews, rows } = await (await env.dailyView()).json();
+  assert.equal(rows[0].communicationConfirmed, 0);
+  assert.equal(reviews[0].factHistory.at(-1).confirmed, false);
+  assert.equal(env.submissions.length, 2);
+});

@@ -1,0 +1,434 @@
+﻿import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
+import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
+import { migrateJsonToSqlite } from '../sales-inbox/store/migrate.mjs';
+import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
+import { openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { weComOwnerId } from '../sales-inbox/sales-wecom-login.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+import { migratePeople } from '../scripts/migrate-people.mjs';
+import { migrateCustomerIdentity } from '../scripts/migrate-customer-identity.mjs';
+import { createDailyUpload } from '../sales-inbox/daily-upload.mjs';
+import { businessDate } from '../sales-inbox/sales-daily.mjs';
+import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
+
+const appId = 'fixture-app';
+const company = { tenantKey: 'fixture-tenant' };
+const corpId = 'wwFixture';
+const secret = 'fixture-credential-0123456789';
+const oldFeishu = 'feishu-' + 'a'.repeat(32);
+const oldWeCom = weComOwnerId(corpId, 'fixture-user');
+const oldBoss = weComOwnerId(corpId, 'fixture-boss');
+const oldPending = weComOwnerId(corpId, 'fixture-pending');
+const external = weComCustomerId(corpId, 'external');
+const local = 'local-wecom-' + 'b'.repeat(24);
+const day = '2026-11-24';
+const at = day + 'T12:00:00.000+08:00';
+const digest = 'a'.repeat(64);
+const link = 'Fixture Seller=Fixture WeCom';
+const save = (folder, name, data) => writeFileSync(join(folder, name), JSON.stringify(data));
+const bytesAt = folder => Object.fromEntries(readdirSync(folder, { withFileTypes: true }).filter(item => item.isFile())
+  .map(item => [item.name, readFileSync(join(folder, item.name))]));
+
+function temp(t) {
+  const folder = mkdtempSync(join(tmpdir(), 'sales-people-test-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  return folder;
+}
+
+function request(path, cookie, body, headers = {}) {
+  return new Request('https://test.example' + path, { method: body === undefined ? 'GET' : 'POST',
+    headers: { ...headers, ...(cookie ? { cookie } : {}), ...(body === undefined ? {} : { 'content-type': 'application/json' }) },
+    ...(body === undefined ? {} : { body: JSON.stringify(body) }) });
+}
+
+function identity(openId, name = openId, tenantKey = company.tenantKey) {
+  return { appId, openId, name, tenantKey };
+}
+
+function fixtureCore(folder, { fetch = async () => assert.fail('Unexpected network'), clock, syncDaemon = false } = {}) {
+  let accounts;
+  const core = createWorkbenchCore({ dataDir: folder, fetch, clock,
+    config: { env: {}, prepareHost: false, syncDaemon, workerHome: folder, archiveHome: folder,
+      createFeishuLogin(args) {
+        accounts = args.accounts;
+        return { teamAppId: () => appId };
+      },
+    },
+  });
+  return { core, accounts, route: (path, req) => core.routes.get(path)(req),
+    team: (endpoint, cookie, body) => core.routes.get('/sales/team-api')(request('/sales/team-api/' + endpoint, cookie, body)) };
+}
+
+function configure(folder) {
+  save(folder, 'sales-feishu-company.json', company);
+  save(folder, 'wecom-sync.config.json', { corpId, secret });
+  save(folder, 'sales-wecom-login.json', { agentId: '1000003', redirectUrl: 'https://test.example/sales/wecom-return' });
+}
+
+async function login(accounts, openId) {
+  const response = accounts.loginCompanyFeishu(identity(openId), company, true);
+  assert.equal(response.status, 200);
+  const { person } = await response.json();
+  const cookie = response.headers.get('set-cookie').split(';')[0];
+  return { person, cookie, session: () => accounts.teamSession(cookie, appId, company.tenantKey) };
+}
+
+test('company signup, business gate, QR validation, pending merge, collision, administration and disabled sessions', async t => {
+  const folder = temp(t);
+  configure(folder);
+  const calls = [];
+  const fetch = async (url, options) => {
+    const endpoint = url.pathname.split('/').slice(-2).join('/');
+    calls.push(endpoint);
+    assert.equal(url.origin, 'https://qyapi.weixin.qq.com');
+    if (endpoint.endsWith('gettoken')) return Response.json({ errcode: 0, access_token: 'test-token', expires_in: 7200 });
+    if (endpoint.endsWith('getuserinfo')) return Response.json({ errcode: 0, userid: url.searchParams.get('code') });
+    assert.equal(endpoint, 'user/get');
+    return Response.json({ errcode: 0, userid: url.searchParams.get('userid'), status: 1, name: '测试企微' });
+  };
+  const { accounts, team, route } = fixtureCore(folder, { fetch });
+  const worker = { 'x-sales-pilot': createHash('sha256').update('sales-wecom-import:' + secret).digest('hex') };
+  const imported = await route('/sales/api/lead', request('/sales/api/lead', null,
+    { action: 'wecom-import', corpId, externalId: 'external', name: '客户', memberId: 'fixture-user', ownerName: '企微销售', enteredAt: at }, worker));
+  assert.equal(imported.status, 200);
+  const placeholder = accounts.directory.resolvePerson({ wecomUserId: 'fixture-user', wecomCorpId: corpId });
+  assert.equal(placeholder.status, 'pending-login');
+  assert.equal((await imported.json()).lead.owner.id, placeholder.id);
+  assert.equal(accounts.loginCompanyFeishu(identity('outside', '测试', 'other-tenant'), company), null);
+  const sales = await login(accounts, 'seller');
+  assert.match(sales.person.id, /^P-/);
+  assert.equal(sales.session().role, 'sales');
+  assert.equal(accounts.directory.resolvePerson({ feishuOpenId: 'seller' }).status, 'active');
+  for (const endpoint of ['customers', 'daily', 'chat', 'local-wecom-onboarding', 'customer-claims',
+    'notification-status', 'wecom-connection', 'people']) {
+    const response = await team(endpoint, sales.cookie);
+    assert.equal(response.status, 409, endpoint);
+    assert.equal((await response.json()).error, '请先绑定企业微信');
+  }
+  assert.equal((await team('collection-status', sales.cookie, {})).status, 409);
+  async function scan(user, userId) {
+    const start = await team('wecom-start', user.cookie, {});
+    assert.equal(start.status, 200);
+    const url = new URL((await start.json()).url);
+    assert.match(url.pathname, /qrConnect$/);
+    const query = new URLSearchParams({ state: url.searchParams.get('state'), code: userId });
+    assert.equal((await route('/sales/wecom-return', request('/sales/wecom-return?' + query))).status, 200);
+    return team('wecom-confirm', user.cookie, {});
+  }
+  assert.equal((await scan(sales, 'fixture-user')).status, 200);
+  assert.equal(sales.session().person.id, placeholder.id);
+  assert.equal(accounts.directory.resolvePerson({ legacyOwnerId: sales.person.id }).id, placeholder.id);
+  assert.equal(accounts.directory.get(sales.person.id), undefined);
+  assert.deepEqual((await (await team('customers', sales.cookie)).json()).leads.map(lead => lead.owner.id), [placeholder.id]);
+  const collision = await login(accounts, 'other');
+  const rejected = await scan(collision, 'fixture-user');
+  assert.equal(rejected.status, 409);
+  assert.match((await rejected.json()).error, /seller/);
+  assert.equal(accounts.directory.resolvePerson({ wecomUserId: 'fixture-user' }).id, placeholder.id);
+  assert.equal((await team('logout', collision.cookie, {})).status, 200);
+  assert.equal(collision.session(), null);
+
+  const boss = await login(accounts, 'boss');
+  assert.equal((await scan(boss, 'fixture-boss')).status, 200);
+  assert.equal(accounts.setTeamOwner(boss.person.id, appId, company.tenantKey), true);
+  assert.equal(accounts.setTeamOwner(placeholder.id, appId, company.tenantKey), false);
+  assert.equal((await team('people', sales.cookie, { id: placeholder.id, action: 'role', role: 'admin' })).status, 403);
+  assert.equal((await team('people', boss.cookie, { id: placeholder.id, action: 'role', role: 'manager' })).status, 200);
+  assert.equal(sales.session().role, 'manager');
+  assert.equal((await team('people', boss.cookie, { id: placeholder.id, action: 'rebind', userId: 'fixture-new' })).status, 200);
+  assert.equal(sales.session(), null);
+  assert.equal(accounts.directory.resolvePerson({ wecomUserId: 'fixture-new' }).id, placeholder.id);
+  const renewed = await login(accounts, 'seller');
+  assert.equal((await team('people', boss.cookie, { id: placeholder.id, action: 'disable' })).status, 200);
+  assert.equal((await team('customers', renewed.cookie)).status, 401);
+  assert.equal(accounts.loginCompanyFeishu(identity('seller'), company), null);
+  const disabled = (await (await team('people', boss.cookie)).json()).people.find(row => row.id === placeholder.id);
+  assert.equal(disabled.customerCount, 1);
+  assert.equal(disabled.status, 'disabled');
+  const successor = await login(accounts, 'successor');
+  assert.equal((await scan(successor, 'fixture-successor')).status, 200);
+  assert.equal((await team('people', boss.cookie, { id: successor.person.id, action: 'transfer', customerId: external })).status, 200);
+  const [card] = (await (await team('customers', successor.cookie)).json()).leads;
+  assert.equal(card.owner.id, successor.person.id);
+  assert.equal(card.events[0].fromOwner.id, placeholder.id);
+  assert.equal(card.events[0].employeeId, boss.person.id);
+
+  const store = initializeWorkbench(folder);
+  const audit = store.read(db => db.prepare('SELECT type, actor_id FROM people_events WHERE person_id = ? ORDER BY id')
+    .all(placeholder.id));
+  assert.deepEqual(audit.map(row => row.type), ['discover', 'bind', 'role', 'rebind', 'disable']);
+  assert.ok(audit.slice(-3).every(row => row.actor_id === boss.person.id));
+  assert.equal((await team('people', boss.cookie, { id: successor.person.id, action: 'unbind' })).status, 200);
+  assert.equal((await team('customers', successor.cookie)).status, 401);
+  assert.equal((await team('customers', (await login(accounts, 'successor')).cookie)).status, 409);
+  assert.ok(calls.includes('user/get'));
+});
+
+function legacyFixture(folder) {
+  configure(folder);
+  const seller = { id: oldFeishu, name: 'Fixture Seller' };
+  const wecom = { id: oldWeCom, name: 'Fixture WeCom' };
+  const lead = { id: external, name: '客户', owner: wecom, enteredAt: at,
+    wecom: { corpId, externalId: 'external', memberId: 'fixture-user' },
+    events: [{ type: 'handoff', fromOwner: seller, toOwner: wecom, employeeId: oldFeishu, recordedBy: oldFeishu,
+      confirmedBy: oldWeCom, revokedBy: oldFeishu, initialOwnerId: oldFeishu, text: oldFeishu }] };
+  const imported = { id: local, name: '本机客户', owner: seller, events: [] };
+  const boss = { id: weComCustomerId(corpId, 'boss-customer'), name: '老板客户',
+    owner: { id: oldBoss, name: 'Fixture Boss' }, wecom: { corpId, externalId: 'boss-customer', memberId: 'fixture-boss' } };
+  const pending = { id: weComCustomerId(corpId, 'pending-customer'), name: '待登录客户',
+    owner: { id: oldPending, name: 'Fixture Pending' }, wecom: { corpId, externalId: 'pending-customer' } };
+  save(folder, 'leads.json', [lead, boss, pending]);
+  save(folder, 'sales-accounts.json', {
+    [oldFeishu]: { member: { name: seller.name }, feishu: identity('seller', seller.name), sessions: [] },
+    [oldBoss]: { feishu: identity('boss', boss.owner.name), sessions: [] },
+  });
+  save(folder, 'sales-team-owner.json', identity('boss'));
+  save(folder, 'wecom-sync.state.json', { members: ['fixture-pending'], seen: { 'pending-customer': { owner: 'fixture-pending', baseline: true } } });
+  save(folder, 'sales-grade-suggestions.json', { [external]: { owner: oldWeCom, automaticHistory: [{ owner: oldFeishu }] } });
+  save(folder, 'communication-reviews.json', { [day + '|' + external]: {
+    by: oldWeCom, businessOwner: oldFeishu, businessEvents: [{ by: oldWeCom, businessOwner: oldFeishu }],
+  } });
+  save(folder, 'chat-workspace.json', { bindings: [
+    { leadId: external, chatKey: JSON.stringify(['source', 'conversation']), owner: oldFeishu },
+  ], analyses: [{ leadId: external, owner: oldWeCom }] });
+  save(folder, 'customer-dossiers.json', { [external]: { corrections: [{ actor: oldFeishu }], overrides: { plan: { actor: oldWeCom } } } });
+  save(folder, 'personnel-feishu-sync.json', { [digest + ':' + day + '|' + oldWeCom]: {
+    operation: { businessKey: day + '|' + oldFeishu }, receipt: { ownerId: oldFeishu },
+  } });
+  save(folder, 'wecom-test-notices.json', { test: { recipient: oldWeCom } });
+  const chat = openLocalWeComDatabase(join(folder, 'employee-wecom-chats.sqlite'));
+  try {
+    chat.prepare('INSERT INTO employee_chat_leads VALUES (?, ?, ?)').run(local, oldFeishu, JSON.stringify(imported));
+    chat.prepare('INSERT INTO local_chat_messages (owner, lead, id, sent_at, direction, body) VALUES (?, ?, ?, ?, ?, ?)')
+      .run(oldFeishu, local, digest, at, 'outgoing', oldFeishu);
+    chat.prepare('INSERT INTO local_chat_revisions VALUES (?, ?, ?, ?)').run(oldFeishu, local, digest, digest);
+    chat.prepare('INSERT INTO local_chats VALUES (?, ?, ?)').run(oldFeishu, local, 'legacy');
+    chat.prepare('INSERT INTO employee_chat_legacy_links VALUES (?, ?, ?)').run(oldFeishu, 'legacy', local);
+    chat.prepare('INSERT INTO employee_chat_sources VALUES (?, ?, ?, ?)').run(company.tenantKey, 'source', oldFeishu, '测试');
+    chat.prepare('INSERT INTO employee_chat_active VALUES (?, ?, ?)').run(company.tenantKey, oldFeishu, 'source');
+    chat.prepare('INSERT INTO employee_chat_threads VALUES (?, ?, ?, ?, ?, ?)').run(company.tenantKey, 'source', 'conv', oldFeishu, local, '本机客户');
+    chat.prepare('INSERT INTO employee_chat_participants VALUES (?, ?, ?, ?, ?, ?)').run(company.tenantKey, 'source', 'participant', local, 'migration', at);
+    chat.prepare('INSERT INTO employee_chat_batches VALUES (?, ?, ?, ?, ?)').run(company.tenantKey, 'source', 'batch', 'digest',
+      JSON.stringify({ ownerId: oldFeishu, employeeId: oldWeCom, customerId: local }));
+    chat.prepare('INSERT INTO employee_chat_claims (id, tenant, source, conversation, name, owner, owner_name, acted_by, legacy) VALUES (?,?,?,?,?,?,?,?,?)')
+      .run('claim', company.tenantKey, 'source', 'pending', '待认领', oldFeishu, seller.name, oldBoss, JSON.stringify(imported));
+    chat.prepare('INSERT INTO employee_chat_claim_events VALUES (?, ?, ?)').run('claim', local, JSON.stringify({ employeeId: oldBoss, fromOwner: seller }));
+  } finally { chat.close(); }
+  const status = new DatabaseSync(join(folder, 'employee-collection.sqlite'));
+  try {
+    status.exec('CREATE TABLE employee_collection (tenant TEXT, employee TEXT, owner TEXT, PRIMARY KEY (tenant, employee))');
+    status.prepare('INSERT INTO employee_collection VALUES (?, ?, ?)').run(company.tenantKey, oldFeishu, oldWeCom);
+  } finally { status.close(); }
+  const notice = new DatabaseSync(join(folder, 'wecom-notifications.sqlite'));
+  try {
+    notice.exec('CREATE TABLE wecom_notifications (type TEXT, lead TEXT, batch TEXT, recipient TEXT)');
+    notice.prepare('INSERT INTO wecom_notifications VALUES (?, ?, ?, ?)').run('collection-stale', JSON.stringify([company.tenantKey, oldFeishu]), day, 'fixture-user');
+  } finally { notice.close(); }
+}
+
+test('people migration covers customer, chat, facts, grades, receipts, sources, notifications and sync state with no business reference to old IDs', async t => {
+  const folder = temp(t);
+  legacyFixture(folder);
+  const before = bytesAt(folder);
+  const preview = migratePeople(folder, { links: [link] });
+  assert.deepEqual(preview, { mode: 'dry-run', before: 4, after: 3, pending: 1, unverifiedWeCom: 0, linked: 1 });
+  assert.deepEqual(bytesAt(folder), before);
+  assert.throws(() => migratePeople(folder, { apply: true, links: [link], beforePublish(index) {
+    if (index === 3) throw new Error('injected publish failure');
+  } }), /injected publish failure/);
+  assert.deepEqual(bytesAt(folder), before);
+  const migrated = migratePeople(folder, { apply: true, links: [link] });
+  assert.ok(existsSync(join(migrated.backup, 'employee-wecom-chats.sqlite')));
+  assert.deepEqual(readFileSync(join(migrated.backup, 'originals', 'leads.json')), before['leads.json']);
+  const after = bytesAt(folder);
+  assert.equal(migratePeople(folder, { apply: true, links: [link] }).alreadyApplied, true);
+  assert.deepEqual(bytesAt(folder), after);
+
+  const { accounts, route, team } = fixtureCore(folder);
+  const p = accounts.directory.resolvePerson({ legacyOwnerId: oldWeCom });
+  assert.equal(accounts.directory.resolvePerson({ legacyOwnerId: oldFeishu }).id, p.id);
+  assert.equal(accounts.directory.resolvePerson({ feishuOpenId: 'boss' }).role, 'admin');
+  assert.equal(accounts.directory.resolvePerson({ wecomUserId: 'fixture-pending' }).status, 'pending-login');
+  const storage = initializeWorkbench(folder);
+  const lead = storage.getCustomer(external).body;
+  assert.equal(lead.owner.id, p.id);
+  assert.equal(lead.events[0].text, oldFeishu);
+  assert.equal(lead.events[0].fromOwner.id, p.id);
+  assert.equal(lead.events[0].employeeId, p.id);
+  assert.equal(storage.readFile('communication-reviews.json')[day + '|' + external].businessEvents[0].businessOwner, p.id);
+  const receipts = storage.readFile('personnel-feishu-sync.json');
+  assert.equal(receipts[digest + ':' + day + '|' + p.id].operation.businessKey, day + '|' + p.id);
+  const sqlite = new DatabaseSync(storage.filename, { readOnly: true });
+  try {
+    for (const { name } of sqlite.prepare("SELECT name FROM sqlite_schema WHERE type = 'table'").all()) {
+      if (name === 'people_aliases') continue;
+      const rows = sqlite.prepare('SELECT * FROM ' + name).all().map(row => ({ ...row }));
+      for (const row of rows) {
+        if (name === 'local_chat_messages') delete row.body;
+        if (name === 'customers' && row.id === external) row.body = JSON.stringify({ ...lead, events: lead.events.map(event => ({ ...event, text: undefined })) });
+      }
+      assert.doesNotMatch(JSON.stringify(rows), /(?:feishu-[a-f0-9]{32}|(?<!local-)wecom-[a-f0-9]{24})/, name);
+    }
+    assert.equal(sqlite.prepare('SELECT body FROM local_chat_messages').get().body, oldFeishu);
+  } finally { sqlite.close(); }
+  for (const [name, table] of [['employee-collection.sqlite', 'employee_collection'], ['wecom-notifications.sqlite', 'wecom_notifications']]) {
+    const db = new DatabaseSync(join(folder, name), { readOnly: true });
+    try {
+      const row = db.prepare('SELECT * FROM ' + table).get();
+      assert.doesNotMatch(JSON.stringify(row), /(?:feishu-[a-f0-9]{32}|wecom-[a-f0-9]{24})/);
+      assert.equal(row.employee ?? row.recipient, p.id);
+    } finally { db.close(); }
+  }
+  assert.deepEqual(readFileSync(join(folder, 'wecom-sync.state.json')), before['wecom-sync.state.json']);
+  const cards = await (await route('/api/sales/lead', request('/api/sales/lead'))).json();
+  assert.equal(cards.leads.length, 4);
+  assert.equal(cards.localIdentityPending, 1);
+  assert.equal(cards.leads.find(row => row.id === local).chatFacts.count, 1);
+  const daily = await (await route('/api/sales/daily', request('/api/sales/daily'))).json();
+  assert.equal(daily.rows.length, 3);
+  assert.equal(new Set(daily.rows.map(row => row.id)).size, 3);
+  const sales = await login(accounts, 'seller');
+  const result = await team('daily', sales.cookie, { action: 'plan', id: local, grade: 'B', nextStep: '继续跟进', nextAt: '2026-12-31' });
+  assert.equal(result.status, 200);
+  assert.equal((await result.json()).lead.identityPending, true);
+  const chat = await team('chat?lead=' + local, sales.cookie);
+  assert.equal(chat.status, 200);
+  const follow = await route('/api/sales/wecom-follow', request('/api/sales/wecom-follow', null,
+    { action: 'follow', actor: p.id, id: local, note: '继续跟进' }));
+  assert.equal(follow.status, 200);
+});
+
+test('startup interlock keeps manager pages readable and stops all tasks with legacy JSON or consolidated SQLite', async t => {
+  for (const sqliteFirst of [false, true]) {
+    const folder = temp(t);
+    legacyFixture(folder);
+    if (sqliteFirst) migrateJsonToSqlite(folder, { apply: true });
+    const clock = { now: Date.now, setInterval() { assert.fail('write task started'); } };
+    const { core, route } = fixtureCore(folder, { clock, syncDaemon: true });
+    core.start();
+    assert.equal(core.health().storage.status, 'read-only');
+    const view = await (await route('/api/sales/lead', request('/api/sales/lead'))).json();
+    assert.match(view.upgradeMessage, /migrate-people\.mjs/);
+    assert.equal(view.leads.length, 4);
+    const write = await route('/sales/api/lead', request('/sales/api/lead', undefined, { action: 'wecom-import' }));
+    assert.equal(write.status, 503);
+    assert.match((await write.json()).error, /migrate-people\.mjs/);
+    assert.equal(existsSync(join(folder, 'workbench.sqlite')), sqliteFirst);
+    assert.equal(migratePeople(folder, { apply: true, links: [link] }).after, 3);
+  }
+});
+
+test('verified binding uses the migrated alias when the historical record had no WeCom userid', async t => {
+  const folder = temp(t);
+  configure(folder);
+  save(folder, 'leads.json', [
+    { id: external, name: '测试客户', owner: { id: oldWeCom, name: 'Fixture WeCom' }, wecom: { corpId, externalId: 'external' } },
+    { id: weComCustomerId(corpId, 'second'), name: '测试客户二',
+      owner: { id: oldPending, name: '未登录成员' }, wecom: { corpId, externalId: 'second' } },
+  ]);
+  save(folder, 'sales-accounts.json', { [oldFeishu]: { member: { name: 'Fixture Seller' }, feishu: identity('seller') } });
+  assert.equal(migratePeople(folder, { apply: true, links: [link] }).unverifiedWeCom, 2);
+  const { accounts } = fixtureCore(folder);
+  const seller = await login(accounts, 'seller');
+  accounts.linkWeCom(seller.session(), { corpId, userId: 'fixture-user', name: '企微销售' });
+  assert.equal(accounts.directory.resolvePerson({ wecomUserId: 'fixture-user' }).id, seller.person.id);
+  const pending = accounts.directory.resolvePerson({ legacyOwnerId: oldPending });
+  const firstLogin = await login(accounts, 'first-login');
+  accounts.linkWeCom(firstLogin.session(), { corpId, userId: 'fixture-pending', name: '企微人员' });
+  assert.equal(firstLogin.session().person.id, pending.id);
+  assert.equal(accounts.directory.get(pending.id).status, 'active');
+  assert.throws(() => initializeWorkbench(folder).transaction(() => initializeWorkbench(folder).read(db =>
+    db.prepare('UPDATE people SET wecom_corp_id = ?, wecom_user_id = ? WHERE id = ?')
+      .run(corpId, 'fixture-user', pending.id))), /UNIQUE/);
+});
+
+test('customer identity migration runs after people and JSON consolidation, with a backup and repeatable apply', t => {
+  const folder = temp(t);
+  configure(folder);
+  save(folder, 'leads.json', [
+    { id: external, name: '客户', owner: { id: oldWeCom, name: 'Fixture WeCom' },
+      enteredAt: at, wecom: { corpId, externalId: 'external', memberId: 'fixture-user' } },
+  ]);
+  save(folder, 'sales-accounts.json', { [oldFeishu]: { member: { name: 'Fixture Seller' }, feishu: identity('seller') } });
+  const chat = openLocalWeComDatabase(join(folder, 'employee-wecom-chats.sqlite'));
+  chat.prepare('INSERT INTO employee_chat_leads VALUES (?, ?, ?)').run(local, oldFeishu,
+    JSON.stringify({ id: local, name: '客户', owner: { id: oldFeishu, name: 'Fixture Seller' } }));
+  chat.close();
+  save(folder, 'customer-dossier-target.json', { verifiedDialogue: { [external]: { local, owner: oldFeishu } } });
+  migratePeople(folder, { apply: true, links: [link] });
+  const before = bytesAt(folder);
+  assert.equal(migrateCustomerIdentity(folder).counts.verified, 1);
+  assert.deepEqual(bytesAt(folder), before);
+  const result = migrateCustomerIdentity(folder, { apply: true });
+  assert.equal(result.counts.verified, 1);
+  assert.ok(existsSync(join(result.backup, 'workbench.sqlite')));
+  const current = bytesAt(folder);
+  assert.equal(migrateCustomerIdentity(folder, { apply: true }).backup, null);
+  assert.deepEqual(bytesAt(folder), current);
+  assert.deepEqual(initializeWorkbench(folder).listCustomers().map(row => row.id), [external]);
+});
+
+test('daily upload reuses the original Feishu row after the personnel key changes', async t => {
+  const folder = temp(t);
+  const id = 'P-fixture';
+  const newKey = day + '|' + id;
+  let fields = { 同步键: day + '|' + oldFeishu };
+  let writes = 0;
+  const upload = createDailyUpload({ file: join(folder, 'personnel-feishu-sync.json'), table: 'fixture',
+    url: 'https://test.example/base', dateFor: businessDate, aliasesFor: () => [oldFeishu],
+    async callFeishu(action, args) {
+      const names = ['同步键', '统计日期', '销售', '跟进记录', '电话客户', '成功加微', '有效沟通', '预约', '实际完成诊断', '统计状态', '待核及复核', '来源说明'];
+      if (action === '+field-list') return { fields: names.map((name, i) => ({ name, type: i === 1 ? 'datetime' : i >= 3 && i <= 8 || i === 10 ? 'number' : 'text' })) };
+      if (action === '+record-upsert') {
+        assert.equal(args[args.indexOf('--record-id') + 1], 'recFixture');
+        fields = JSON.parse(args[args.indexOf('--json') + 1]);
+        writes++;
+        return {};
+      }
+      const key = JSON.parse(args[args.indexOf('--filter-json') + 1]).conditions[0][2];
+      const found = key === fields.同步键;
+      return { fields: names, record_id_list: found ? ['recFixture'] : [], data: found ? [names.map(name => fields[name])] : [] };
+    },
+  });
+  const report = () => ({ metrics: { wechatAdded: 0, communicationConfirmed: 0, appointmentConfirmed: 0, diagnosisConfirmed: 0 },
+    activity: { followEvents: 0, phoneCustomers: 0 } });
+  await upload.upload({ id, name: '测试销售' }, day, report);
+  assert.equal(fields.同步键, newKey);
+  assert.equal(writes, 1);
+});
+
+test('notification outbox stores person IDs and resolves WeCom userid only when delivering', async t => {
+  const folder = temp(t);
+  const id = 'P-fixture';
+  const delivered = [];
+  const lead = { id: external, name: '测试客户', owner: { id, name: '测试销售' }, enteredAt: at,
+    wecom: { corpId, externalId: 'external' }, events: [{ id: 'assigned', type: 'import', wecomNotice: { type: 'assigned', recipient: id } }] };
+  const notices = createNotifications({ folder, loadLeads: () => [lead], now: () => Date.parse(at),
+    readConfig: () => ({ corpId, secret, notify: { enabled: true, enabledAt: at, channel: 'wecom', agentId: 1000003 } }),
+    peopleFor: () => [lead.owner], firstResponse: { snapshot: () => new Map([[lead.id, { state: 'unknown' }]]) },
+    recipients: { forLead: () => id, byWeCom: () => id, toWeCom: (recipient, corp) => {
+      assert.equal(recipient, id);
+      assert.equal(corp, corpId);
+      return 'fixture-user';
+    } },
+    async fetchImpl(url, options) {
+      assert.equal(url.origin, 'https://qyapi.weixin.qq.com');
+      if (url.pathname.endsWith('/gettoken')) return Response.json({ errcode: 0, access_token: 'fake', expires_in: 7200 });
+      assert.match(url.pathname, /message\/send$/);
+      delivered.push(JSON.parse(options.body).touser);
+      return Response.json({ errcode: 0 });
+    },
+  });
+  await notices.tick();
+  await notices.tick();
+  assert.deepEqual(delivered, ['fixture-user']);
+  assert.equal(notices.status().recent[0].recipient, id);
+  assert.equal(notices.status().recent[0].status, 'sent');
+});

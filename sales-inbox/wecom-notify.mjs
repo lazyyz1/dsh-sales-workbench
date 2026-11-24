@@ -1,0 +1,471 @@
+import { existsSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import { businessDate, businessDayStart, dailySettings, makeDailyReport } from './sales-daily.mjs';
+import { customerLifecycle } from './customer-lifecycle.mjs';
+import { weComOwnerId } from './sales-wecom-login.mjs';
+import { firstResponseTiming, trackedLead, workingResponseClock } from './first-response.mjs';
+import { buildFeishuNoticeCard, firstResponseCardRevision, validChatId } from './feishu-notify.mjs';
+import { isIP } from 'node:net';
+import { trustedIpFix, trustedIpMessage } from './wecom-contact-api.mjs';
+
+const minute = 60000;
+const day = 1440 * minute;
+const retryDelays = [minute, 5 * minute, 30 * minute];
+const tokenErrors = new Set([42001, 40014]);
+const retryCodes = new Set([-1, 45009, 45011, ...tokenErrors]);
+const userId = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(value);
+const labels = { assigned: '新客分配', 'first-response': '首响超时', due: '今日到期汇总', overdue: '逾期汇总',
+  handoff: '客户转交', 'collection-stale': '本机企微采集超时', 'daily-review': '日报待提交',
+  'trusted-ip-changed': '企业微信可信 IP 需要更新' };
+const collectionKey = row => JSON.stringify([row.tenant, row.employeeId]);
+
+function timeOfDay(value, fallback) {
+  const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value || fallback);
+  return match ? (Number(match[1]) * 60 + Number(match[2])) * minute : timeOfDay(fallback, fallback);
+}
+
+const tiers = ['first-response-5', 'first-response-15', 'first-response-30'];
+const firstNotice = type => type === 'assigned' || tiers.includes(type);
+const customerTime = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Singapore',
+  dateStyle: 'short', timeStyle: 'short' });
+const cardFields = {
+  channel: "TEXT NOT NULL DEFAULT 'wecom'", message_id: 'TEXT', card_app: 'TEXT',
+  card_revision: 'TEXT', card_target: 'TEXT', card_next_at: 'INTEGER',
+  card_attempts: 'INTEGER NOT NULL DEFAULT 0', card_issue: "TEXT NOT NULL DEFAULT ''",
+  owner_id: 'TEXT', sent_at: 'INTEGER',
+};
+
+function settings(raw) {
+  const notify = raw.notify ?? {};
+  const daily = dailySettings(raw.daily);
+  return {
+    enabled: notify.enabled === true, corpId: raw.corpId, secret: notify.secret || raw.secret,
+    channel: notify.channel === 'wecom' ? 'wecom' : 'feishu',
+    agentId: Number(notify.agentId), managers: [...new Set(Array.isArray(notify.managerUserIds) ? notify.managerUserIds.filter(userId) : [])],
+    ...firstResponseTiming(notify),
+    chatId: validChatId(notify.feishu?.chatId) ? notify.feishu.chatId : '',
+    callback: notify.cardCallback?.enabled === true && Boolean(notify.cardCallback.encryptKey && notify.cardCallback.verificationToken),
+    digestAt: timeOfDay(notify.dueDigestAt, '09:30'),
+    reviewAt: timeOfDay(daily.reviewAt, '20:30'),
+    autoUpload: daily.autoUpload, autoUploadAt: timeOfDay(daily.autoUploadAt, '10:00'),
+    workbenchUrl: /^https?:\/\/\S+$/i.test(notify.workbenchUrl || '') ? notify.workbenchUrl : '',
+  };
+}
+
+export function resolveNoticeRecipient(lead, corpId, knownMembers) {
+  if (!lead || (lead.wecom?.corpId && lead.wecom.corpId !== corpId)) return '';
+  if (userId(lead.wecom?.memberId)) return lead.wecom.memberId;
+  if (!corpId) return '';
+  const ownerIds = new Set([lead.wecomOwnerId, lead.owner?.id].filter(Boolean));
+  const candidates = [...new Set(knownMembers)].filter(id => userId(id) && ownerIds.has(weComOwnerId(corpId, id)));
+  return candidates.length === 1 ? candidates[0] : '';
+}
+
+function collectionRecipient(employee, corpId, known) {
+  if (!employee) return '';
+  return userId(employee.memberId) ? employee.memberId :
+    resolveNoticeRecipient({ owner: { id: employee.ownerId } }, corpId, known);
+}
+
+function deliveryError(message, retryable = false, unknown = false) {
+  return Object.assign(new Error(message), { retryable, unknown });
+}
+
+export function createNotifications({ folder, readConfig, loadLeads, firstResponse, peopleFor, feishu, gatewayOrigin = () => '',
+  includeDailyLead = () => true, knownMembers = () => [], collectionEmployees = () => [],
+  dailyReviewRows, overdueDailyRows, recipients: directory, trustedIpChanges = () => [], fetchImpl = fetch, now = Date.now, sandbox }) {
+  // Keep outbox locks and delivery recovery independent of chat ingestion.
+  const filename = join(folder, 'wecom-notifications.sqlite');
+  let token;
+  let busy = false;
+  let lastDailyPlanMinute;
+  const leadRecipient = (lead, cfg, known) => cfg.channel === 'feishu' ? lead?.owner?.id ?? ''
+    : directory ? directory.forLead(lead, cfg.corpId) : resolveNoticeRecipient(lead, cfg.corpId, known);
+  const employeeRecipient = (row, cfg, known) => cfg.channel === 'feishu' ? row?.ownerId ?? ''
+    : directory ? directory.forLead({ owner: { id: row?.ownerId } }, cfg.corpId) : collectionRecipient(row, cfg.corpId, known);
+  const managers = cfg => cfg.channel === 'feishu' ? directory?.admins() ?? [] :
+    directory ? cfg.managers.map(id => directory.byWeCom(cfg.corpId, id)).filter(Boolean) : cfg.managers;
+  const existingColumns = db => new Set(db.prepare('PRAGMA table_info(wecom_notifications)').all().map(row => row.name));
+
+  function open() {
+    const db = new DatabaseSync(filename);
+    db.exec(`PRAGMA busy_timeout = 3000;
+      CREATE TABLE IF NOT EXISTS wecom_notifications (
+        type TEXT NOT NULL, lead TEXT NOT NULL, batch TEXT NOT NULL, recipient TEXT NOT NULL,
+        body TEXT NOT NULL, status TEXT NOT NULL, reason TEXT NOT NULL,
+        attempts INTEGER NOT NULL DEFAULT 0, next_at INTEGER, updated INTEGER NOT NULL,
+        PRIMARY KEY (type, lead, batch, recipient)
+      );
+      CREATE INDEX IF NOT EXISTS notice_due ON wecom_notifications (next_at);
+      CREATE INDEX IF NOT EXISTS notice_recent ON wecom_notifications (updated DESC);`);
+    db.exec('BEGIN IMMEDIATE');
+    try {
+      const columns = existingColumns(db);
+      for (const [name, type] of Object.entries(cardFields)) {
+        if (!columns.has(name)) db.exec('ALTER TABLE wecom_notifications ADD COLUMN ' + name + ' ' + type);
+      }
+      db.exec(`CREATE INDEX IF NOT EXISTS notice_message ON wecom_notifications (message_id) WHERE message_id IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS first_response_timeouts (
+          lead TEXT NOT NULL, batch TEXT NOT NULL, owner TEXT NOT NULL, date TEXT NOT NULL, at INTEGER NOT NULL,
+          PRIMARY KEY (lead, batch)
+        );
+        CREATE INDEX IF NOT EXISTS response_timeout_date ON first_response_timeouts (date);
+        COMMIT`);
+      return db;
+    } catch (error) {
+      db.close();
+      throw error;
+    }
+  }
+
+  async function api(path, params, body) {
+    const url = new URL(path, 'https://qyapi.weixin.qq.com/cgi-bin/');
+    url.search = new URLSearchParams(params);
+    const sending = Boolean(body);
+    let response;
+    try {
+      response = await fetchImpl(url, { signal: AbortSignal.timeout(12000), redirect: 'error', ...(sending ? {
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+      } : {}) });
+    } catch (error) {
+      const code = error.cause?.code || error.code;
+      const notConnected = ['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'ENETUNREACH', 'EHOSTUNREACH', 'UND_ERR_CONNECT_TIMEOUT'].includes(code);
+      throw deliveryError(`企微网络请求失败（${path}）${notConnected ? '：未连通' : ''}`, !sending || notConnected, sending && !notConnected);
+    }
+    if (!response.ok) throw deliveryError(`企微 HTTP ${response.status}（${path}）`, !sending && response.status >= 500, sending);
+    try { return await response.json(); }
+    catch { throw deliveryError(`企微响应无法读取（${path}）`, !sending, sending); }
+  }
+
+  function rejected(path, data) {
+    return deliveryError(`企微接口失败（/${path}）：errcode=${data?.errcode ?? '未知'} ${String(data?.errmsg || '').slice(0, 160)}`,
+      retryCodes.has(data?.errcode), !Number.isInteger(data?.errcode));
+  }
+
+  async function accessToken(cfg) {
+    if (token?.corpId === cfg.corpId && token?.secret === cfg.secret && token.until > now()) return token.value;
+    const result = await api('gettoken', { corpid: cfg.corpId, corpsecret: cfg.secret });
+    if (result?.errcode !== 0) throw rejected('gettoken', result);
+    if (!result.access_token) throw deliveryError('企微未返回通知应用的 access_token', true);
+    token = { corpId: cfg.corpId, secret: cfg.secret, value: result.access_token,
+      until: now() + Math.max(0, (Number(result.expires_in || 7200) - 120) * 1000) };
+    return token.value;
+  }
+
+  async function sendWeCom(row, cfg) {
+    if (!cfg.corpId || !cfg.secret || !Number.isSafeInteger(cfg.agentId) || cfg.agentId <= 0) {
+      throw deliveryError('缺少企微通知 CorpID、Secret 或 AgentId', true);
+    }
+    const title = labels[row.type];
+    const touser = directory ? directory.toWeCom(row.recipient, cfg.corpId) : row.recipient;
+    if (!touser) throw deliveryError('收件人未绑定当前公司企微或已停用');
+    const body = { touser, agentid: cfg.agentId };
+    if (cfg.workbenchUrl) {
+      body.msgtype = 'textcard';
+      const description = row.body.split('\n').map(line => line.replace(/[&<>]/g, value => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' })[value]));
+      while (description.length > 1 && Buffer.byteLength(description.join('<br>')) > 500) description.pop();
+      body.textcard = { title, description: description.join('<br>'),
+        url: cfg.workbenchUrl, btntxt: '打开工作台' };
+    } else {
+      body.msgtype = 'text';
+      body.text = { content: title + '\n' + row.body };
+    }
+    sandbox?.check('wecom', false, '发消息', { path: '/cgi-bin/message/send', method: 'POST', body });
+    let result = await api('message/send', { access_token: await accessToken(cfg) }, body);
+    if (tokenErrors.has(result?.errcode)) {
+      token = undefined;
+      result = await api('message/send', { access_token: await accessToken(cfg) }, body);
+    }
+    if (result?.errcode !== 0) throw rejected('message/send', result);
+    if (result.invaliduser || result.unlicenseduser) throw deliveryError('企微未接受此收件人，请核对应用可见范围和账号权限');
+  }
+
+  function enqueue(db, cfg, type, lead, batch, recipient, body, at, owner = null) {
+    db.prepare(`INSERT OR IGNORE INTO wecom_notifications
+      (type, lead, batch, recipient, body, status, reason, next_at, updated, channel, owner_id)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`)
+      .run(type, lead, batch, recipient, body, recipient ? 'pending' : 'skipped',
+        recipient ? '' : '无法确定收件人', recipient ? at : null, at, cfg.channel, owner);
+  }
+
+  function cardFor(row, cfg, response, mention) {
+    const isCustomer = ['assigned', 'handoff', ...tiers].includes(row.type);
+    return buildFeishuNoticeCard({ title: labels[row.type], body: row.body, base: cfg.workbenchUrl || gatewayOrigin(),
+      leadId: isCustomer ? row.lead : undefined, response, mention, callback: cfg.callback,
+      allowReply: ['assigned', 'first-response-5'].includes(row.type) });
+  }
+
+  const isWaiting = (lead, response) => response?.state === 'waiting' && !lead.wecom?.removed && !customerLifecycle(lead).isClosed;
+
+  function planFirstResponse(db, cfg, lead, response, recipient, at) {
+    if (!response || response.state === 'not-tracked' || lead.wecom?.removed || customerLifecycle(lead).isClosed) return;
+    const entered = Date.parse(lead.enteredAt);
+    const { working, elapsed } = workingResponseClock(entered, at, cfg.hours);
+    if (!working) return;
+    const owner = lead.owner?.id;
+    const batch = lead.enteredAt;
+    const summary = [String(lead.name).slice(0, 80), lead.source, customerTime.format(entered)].filter(Boolean).join(' · ');
+    const existing = db.prepare("SELECT 1 FROM wecom_notifications WHERE type = ? AND lead = ? AND batch = ? AND recipient <> ''");
+    const created = (lead.events || []).find(event => event.type === 'import' && event.wecomNotice?.type === 'assigned');
+    if (created && !existing.get('assigned', lead.id, created.id)) {
+      enqueue(db, cfg, 'assigned', lead.id, created.id, recipient, summary, at, owner);
+    }
+    if (!isWaiting(lead, response)) return;
+    for (const [index, type] of tiers.entries()) {
+      if (elapsed < cfg.stages[index] * minute || existing.get(type, lead.id, batch)) continue;
+      const body = summary + '\n已达 ' + cfg.stages[index] + ' 个工作分钟，待人工首响（负责人：' +
+        String(lead.owner?.name || '').slice(0, 40) + '）。';
+      if (index === 2) {
+        const added = db.prepare('INSERT OR IGNORE INTO first_response_timeouts VALUES (?, ?, ?, ?, ?)')
+          .run(lead.id, batch, owner, businessDate(at), at);
+        if (added.changes) for (const manager of managers(cfg)) enqueue(db, cfg, type, lead.id, batch, manager, body, at, owner);
+        continue;
+      }
+      const receivers = index === 0 ? [recipient] : cfg.channel === 'feishu' ? [cfg.chatId] : managers(cfg);
+      for (const id of receivers) enqueue(db, cfg, type, lead.id, batch, id, body, at, owner);
+    }
+  }
+
+  function planDailyNotices(db, at, cfg, leads, recipients, employees, known) {
+    const elapsed = at - businessDayStart(at);
+    const date = businessDate(at);
+    const hasNotice = db.prepare('SELECT 1 FROM wecom_notifications WHERE type = ? AND lead = ? AND batch = ?');
+    if (dailyReviewRows && elapsed >= cfg.reviewAt) {
+      for (const row of dailyReviewRows(at)) {
+        const key = 'owner:' + row.id;
+        if (!row.hasBusiness || hasNotice.get('daily-review', key, date)) continue;
+        const ids = new Set(leads.filter(lead => lead.owner?.id === row.id).map(lead => recipients.get(lead.id)).filter(Boolean));
+        const mapped = employees.find(employee => employee.ownerId === row.id);
+        const account = employeeRecipient(mapped, cfg, known) ||
+          leadRecipient({ owner: { id: row.id } }, cfg, known);
+        if (account) ids.add(account);
+        const body = '今天 ' + row.automaticallyCounted + ' 位客户已自动统计，' +
+          (row.needsConfirmation ? row.needsConfirmation + ' 项待你确认。' : '可以直接提交。');
+        enqueue(db, cfg, 'daily-review', key, date, ids.size === 1 ? [...ids][0] : '', body, at);
+      }
+    }
+    if (overdueDailyRows && cfg.autoUpload && managers(cfg).length && elapsed >= cfg.autoUploadAt) {
+      const yesterday = businessDate(at - day);
+      if (hasNotice.get('overdue', 'daily:team', yesterday)) return;
+      const rows = overdueDailyRows(at);
+      if (!rows.length) return;
+      const body = ['昨日日报还有 ' + rows.length + ' 位销售待确认。', ...rows.slice(0, 12)
+        .map(row => String(row.name).slice(0, 24) + '昨日日报待确认 ' + row.needsConfirmation + ' 项')].join('\n');
+      for (const id of managers(cfg)) enqueue(db, cfg, 'overdue', 'daily:team', yesterday, id, body, at);
+    }
+  }
+
+  function plan(db, at, cfg, leads, responses) {
+    const admins = directory?.admins?.() ?? [];
+    for (const event of trustedIpChanges()) {
+      if (event.corpId !== cfg.corpId || !isIP(event.ip) || typeof event.id !== 'string') continue;
+      const body = trustedIpMessage(event.ip) + '，请加到：' + trustedIpFix;
+      for (const admin of admins) enqueue(db, { ...cfg, channel: 'feishu' }, 'trusted-ip-changed', event.ip, event.id, admin, body, at);
+    }
+    const date = businessDate(at);
+    const known = knownMembers(cfg.corpId);
+    const recipients = new Map(leads.map(lead => [lead.id, leadRecipient(lead, cfg, known)]));
+    const hasCollectionNotice = db.prepare("SELECT 1 FROM wecom_notifications WHERE type = 'collection-stale' AND lead = ? AND batch = ?");
+    const employees = collectionEmployees();
+    for (const employee of employees) {
+      const key = collectionKey(employee);
+      if (employee.freshness !== 'stale' || hasCollectionNotice.get(key, date)) continue;
+      const recipient = employeeRecipient(employee, cfg, known);
+      enqueue(db, cfg, 'collection-stale', key, date, recipient,
+        '工作时段已超过两小时没有成功采集。请检查电脑企微登录、办公室网络和同事版 Harness。', at);
+    }
+    for (const lead of leads) {
+      if (!lead.wecom || !lead.owner) continue;
+      const recipient = recipients.get(lead.id);
+      // A persisted handoff is safe to plan again after a restart.
+      for (const event of (lead.events || []).filter(event => event.type === 'handoff' && (event.wecomNotice || event.toOwner))) {
+        const notice = event.wecomNotice;
+        const receiver = notice?.recipient ?? (cfg.channel === 'feishu' || directory ? event.toOwner?.id : notice?.memberId) ??
+          (directory ? directory.byWeCom(cfg.corpId, notice?.memberId) : notice?.memberId) ?? '';
+        const body = String(lead.name).slice(0, 80) + ' · ' + labels.handoff + '，请查看客户卡。';
+        enqueue(db, cfg, 'handoff', lead.id, event.id, receiver, body, at, event.toOwner?.id);
+      }
+      planFirstResponse(db, cfg, lead, responses.get(lead.id), recipient, at);
+    }
+    if (lastDailyPlanMinute !== Math.floor(at / minute)) {
+      planDailyNotices(db, at, cfg, leads, recipients, employees, known);
+    }
+    if (at < businessDayStart(at) + cfg.digestAt) return;
+    const dailyLeads = leads.filter(includeDailyLead);
+    const report = makeDailyReport(dailyLeads, peopleFor(dailyLeads), new Date(at).toISOString());
+    const leadById = new Map(dailyLeads.map(lead => [lead.id, lead]));
+    const groups = Map.groupBy(report.pending, row => leadById.get(row.id)?.owner?.id);
+    const lines = rows => {
+      const listed = rows.slice(0, 12).map(row => `${row.overdue ? '逾期' : '到期'} · ${String(row.name).slice(0, 24)} ${row.nextAt}`);
+      return [`共 ${rows.length} 位客户，请在工作台查看跟进计划。`, ...listed].join('\n');
+    };
+    for (const [owner, rows] of groups) {
+      const ids = [...new Set(rows.map(row => recipients.get(row.id)).filter(Boolean))];
+      const batchKey = 'owner:' + owner;
+      if (!db.prepare("SELECT 1 FROM wecom_notifications WHERE type = 'due' AND lead = ? AND batch = ?").get(batchKey, date)) {
+        enqueue(db, cfg, 'due', batchKey, date, ids.length === 1 ? ids[0] : '', lines(rows), at);
+      }
+    }
+    const overdue = report.pending.filter(row => row.overdue);
+    if (overdue.length) for (const id of managers(cfg)) enqueue(db, cfg, 'overdue', 'team', date, id, lines(overdue), at);
+  }
+
+
+  async function updateCards(db, cfg, responses, stopped) {
+    if (!cfg.enabled || !feishu?.configured()) return;
+    const due = db.prepare(`SELECT * FROM wecom_notifications WHERE channel = 'feishu' AND message_id IS NOT NULL
+      AND type IN ('assigned', 'first-response-5', 'first-response-15', 'first-response-30')
+      AND sent_at > ? ORDER BY sent_at`).all(now() - 14 * day);
+    const schedule = db.prepare(`UPDATE wecom_notifications SET card_target = ?, card_attempts = 0, card_next_at = ?, card_issue = ''
+      WHERE message_id = ? AND card_target IS NOT ?`);
+    const claim = db.prepare(`UPDATE wecom_notifications SET card_attempts = card_attempts + 1, card_next_at = ?, card_issue = ?
+      WHERE message_id = ? AND card_target = ? AND card_next_at <= ?`);
+    const finish = db.prepare(`UPDATE wecom_notifications SET card_revision = ?, card_target = NULL, card_next_at = NULL, card_issue = ''
+      WHERE message_id = ? AND card_target = ?`);
+    const fail = db.prepare(`UPDATE wecom_notifications SET card_next_at = ?, card_issue = ?
+      WHERE message_id = ? AND card_target IS ?`);
+    for (const row of due) {
+      if (stopped() || !settings(readConfig()).enabled) break;
+      const response = responses.get(row.lead);
+      if (!response || response.state === 'not-tracked') continue;
+      const revision = firstResponseCardRevision(response);
+      if (revision === row.card_revision || (row.card_revision?.startsWith('replied:') && response.state !== 'replied')) continue;
+      if (row.card_app !== feishu.appId()) {
+        fail.run(null, '通知应用已变化，须使用原应用更新卡片', row.message_id, row.card_target);
+        continue;
+      }
+      const at = now();
+      if (schedule.run(revision, at, row.message_id, revision).changes) row.card_attempts = 0;
+      if (!claim.run(at + 30000, '待确认卡片更新结果', row.message_id, revision, at).changes) continue;
+      try {
+        await feishu.update(row.message_id, cardFor(row, cfg, response));
+        finish.run(revision, row.message_id, revision);
+      } catch (error) {
+        const permanent = error.forbidden || [230011, 230031].includes(error.code);
+        const delay = !permanent && retryDelays[row.card_attempts];
+        fail.run(delay ? now() + delay : null, error.message, row.message_id, revision);
+      }
+    }
+  }
+
+  async function tick(stopped = () => false) {
+    if (busy || stopped()) return;
+    busy = true;
+    let db;
+    try {
+      const cfg = settings(readConfig());
+      const at = now();
+      const leads = loadLeads();
+      const responses = firstResponse?.snapshot(leads, at) ?? new Map();
+      db = open();
+      db.exec('BEGIN IMMEDIATE');
+      plan(db, at, cfg, leads, responses);
+      db.exec('COMMIT');
+      lastDailyPlanMinute = Math.floor(at / minute);
+      const due = db.prepare('SELECT * FROM wecom_notifications WHERE next_at <= ? ORDER BY next_at, rowid').all(at);
+      const result = db.prepare(`UPDATE wecom_notifications SET status = ?, reason = ?, attempts = ?, next_at = ?, updated = ?,
+        channel = ?, message_id = ?, card_app = ?, card_revision = ?, sent_at = ?
+        WHERE type = ? AND lead = ? AND batch = ? AND recipient = ?`);
+      const finishUnsent = db.prepare(`UPDATE wecom_notifications SET status = ?, reason = ?, next_at = ?, updated = ?, channel = ?
+        WHERE type = ? AND lead = ? AND batch = ? AND recipient = ? AND next_at = ? AND attempts = ?`);
+      const claim = db.prepare(`UPDATE wecom_notifications SET status = 'failed', reason = '发送结果未确认，已停止自动重试',
+        next_at = NULL, attempts = attempts + 1, updated = ?, channel = ?
+        WHERE type = ? AND lead = ? AND batch = ? AND recipient = ? AND next_at = ? AND attempts = ?`);
+      for (const row of due) {
+        if (stopped()) break;
+        const channel = row.type === 'trusted-ip-changed' ? 'feishu' : cfg.channel;
+        const key = [row.type, row.lead, row.batch, row.recipient];
+        const compare = [...key, row.next_at, row.attempts];
+        const time = now();
+        let response;
+        let lead;
+        let reason = '';
+        if (row.type === 'daily-review' && row.batch !== businessDate(time)) reason = '业务日已结束';
+        if (row.type === 'collection-stale') {
+          const employee = collectionEmployees().find(item => collectionKey(item) === row.lead);
+          reason = row.batch !== businessDate(time) || employee?.freshness !== 'stale' ? '采集或工作时段已变化'
+            : employeeRecipient(employee, cfg, knownMembers(cfg.corpId)) !== row.recipient ? '收件人已变化' : '';
+        }
+        if (row.type === 'first-response') reason = '已停止旧版首响规则';
+        if (firstNotice(row.type)) {
+          lead = loadLeads().find(item => item.id === row.lead);
+          response = lead && firstResponse?.snapshot([lead], time).get(lead.id);
+          if (!trackedLead(lead, time, cfg) || !response || lead.wecom.removed || customerLifecycle(lead).isClosed) {
+            reason = '客户不在当前首响提醒范围';
+          } else if (row.type !== 'assigned' && response.state === 'replied') {
+            reason = '客户已首响';
+          } else if (row.owner_id && row.owner_id !== lead.owner?.id) {
+            reason = '负责人已变化';
+          } else if (cfg.channel === 'feishu' && row.type === 'first-response-15' && row.recipient !== cfg.chatId) {
+            reason = '首响播报群已变化';
+          } else if (!workingResponseClock(Date.parse(lead.enteredAt), time, cfg.hours).working ||
+                     (row.type !== 'assigned' && !isWaiting(lead, response))) {
+            finishUnsent.run(row.status, row.reason, time + 15000, row.updated, cfg.channel, ...compare);
+            continue;
+          }
+        }
+        if (reason) {
+          finishUnsent.run('skipped', reason, null, time, row.channel, ...compare);
+          continue;
+        }
+        if (!settings(readConfig()).enabled) {
+          finishUnsent.run('dry-run', '', null, time, channel, ...compare);
+          continue;
+        }
+        if (!claim.run(time, channel, ...compare).changes) continue;
+        try {
+          let messageId;
+          let appId;
+          if (channel === 'wecom') await sendWeCom(row, cfg);
+          else {
+            if (!feishu?.configured()) throw deliveryError('飞书通知应用尚未配置', true);
+            const mention = row.type === 'first-response-15' ? await feishu.mentionFor(lead.owner.id) : undefined;
+            appId = feishu.appId();
+            messageId = await feishu.send(row, cardFor(row, cfg, response, mention));
+          }
+          const when = now();
+          result.run('sent', '', row.attempts + 1, null, when, channel, messageId ?? null, appId ?? null,
+            messageId && response ? firstResponseCardRevision(response) : null, when, ...key);
+        } catch (error) {
+          const delay = (error.retryable || error.definitelyNotSent && !error.forbidden) && retryDelays[row.attempts];
+          const reason = error.message + (error.unknown ? '；送达结果待核对' : '');
+          result.run('failed', reason, row.attempts + 1, delay ? now() + delay : null, now(), channel, null, null, null, null, ...key);
+        }
+      }
+      await updateCards(db, cfg, firstResponse?.snapshot(loadLeads(), now()) ?? responses, stopped);
+    } finally {
+      db?.close();
+      busy = false;
+    }
+  }
+
+  function readLedger(work, fallback) {
+    if (!existsSync(filename)) return fallback;
+    const db = new DatabaseSync(filename, { readOnly: true });
+    try {
+      db.exec('PRAGMA busy_timeout = 3000');
+      return work(db);
+    } finally { db.close(); }
+  }
+
+  function status() {
+    const cfg = settings(readConfig());
+    const recent = readLedger(db => {
+      const columns = existingColumns(db);
+      if (!columns.size) return [];
+      return db.prepare(`SELECT type, lead, batch, recipient, status, reason, attempts, updated,
+        ${columns.has('channel') ? 'channel, message_id, card_issue, card_next_at' : "'wecom' channel"}
+        FROM wecom_notifications ORDER BY updated DESC, rowid DESC LIMIT 20`).all()
+        .map(row => ({ ...row, label: labels[row.type] }));
+    }, []);
+    return { enabled: cfg.enabled, channel: cfg.channel, recent };
+  }
+
+  const cardReceipt = messageId => readLedger(db => existingColumns(db).has('message_id')
+    ? db.prepare("SELECT * FROM wecom_notifications WHERE message_id = ? AND channel = 'feishu' AND status = 'sent'").get(messageId) : undefined);
+  const timeouts = date => readLedger(db => db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'first_response_timeouts'").get()
+    ? db.prepare('SELECT lead, owner, at FROM first_response_timeouts WHERE date = ?').all(date) : [], []);
+
+  return { tick, status, cardReceipt, timeouts };
+}

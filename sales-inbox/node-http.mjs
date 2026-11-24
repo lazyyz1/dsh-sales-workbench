@@ -1,0 +1,31 @@
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { RequestError } from './core/request-error.mjs';
+
+export function localRequest(request, protocol = 'http:') {
+  const { headers, socket, method } = request;
+  const host = headers.host;
+  const site = headers['sec-fetch-site'];
+  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(socket.remoteAddress) ||
+      !['127.0.0.1:' + socket.localPort, 'localhost:' + socket.localPort].includes(host) ||
+      (site && !['same-origin', 'none'].includes(site) && method !== 'GET') ||
+      (headers.origin && headers.origin !== protocol + '//' + host)) {
+    throw new RequestError(403, '仅可在本机工作台操作');
+  }
+  if (!request.url?.startsWith('/') || request.url.startsWith('//') || request.url.includes('\\')) {
+    throw new RequestError(400, '地址格式有误');
+  }
+  return new Request(protocol + '//' + host + request.url, {
+    method, headers: request.headers,
+    ...(!['GET', 'HEAD'].includes(method) ? { body: Readable.toWeb(request), duplex: 'half' } : {}),
+  });
+}
+
+export async function writeResponse(response, result, method) {
+  const headers = Object.fromEntries(result.headers);
+  const cookies = result.headers.getSetCookie();
+  if (cookies.length) headers['set-cookie'] = cookies;
+  response.writeHead(result.status, headers);
+  if (!result.body || method === 'HEAD') return response.end();
+  await pipeline(Readable.fromWeb(result.body), response);
+}

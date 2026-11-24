@@ -1,20 +1,21 @@
-import { setTimeout as delay } from 'node:timers/promises';
-import { createReviewData } from './communication-review.mjs';
+import { createVersionedUpload } from './versioned-upload.mjs';
 
-const required = {
+export const dailyUploadFields = {
   同步键: 'text', 统计日期: 'datetime', 销售: 'text', 跟进记录: 'number', 电话客户: 'number',
   成功加微: 'number', 有效沟通: 'number', 预约: 'number', 实际完成诊断: 'number',
+  统计状态: 'text', 待核及复核: 'number', 来源说明: 'text',
 };
-const additions = ['成功加微', '有效沟通', '预约', '实际完成诊断'];
-const columns = Object.keys(required);
+export const dailyFirstResponseFields = {
+  已首响数: 'number', 平均首响分钟: 'number', 首响中位分钟: 'number', 首响超时数: 'number', 首响未知数: 'number',
+};
 
 export class DailyUploadError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-export function createDailyUpload({ file, table, url, callFeishu, dateFor }) {
-  const { load, store } = createReviewData(file);
-  const running = new Set();
+export function createDailyUpload({ file, table, url, callFeishu, dateFor, aliasesFor = () => [], firstResponseColumns = false, preflight }) {
+  const required = { ...dailyUploadFields, ...(firstResponseColumns && dailyFirstResponseFields) };
+  const columns = Object.keys(required);
   let schema;
   const keyFor = (id, date) => date + '|' + id;
 
@@ -27,14 +28,9 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor }) {
   function prepare() {
     schema ??= (async () => {
       const fields = await fieldTypes();
-      if (columns.some(name => (!additions.includes(name) || fields.has(name)) && fields.get(name) !== required[name])) {
-        throw new DailyUploadError(409, '飞书人员日报的字段类型有变化，请核对表格');
-      }
-      const missing = additions.filter(name => !fields.has(name)).map(name => ({ name, type: required[name] }));
-      if (missing.length) {
-        await callFeishu('+field-create', ['--json', JSON.stringify(missing)], table);
-        const updated = await fieldTypes();
-        if (columns.some(name => updated.get(name) !== required[name])) throw new DailyUploadError(502, '飞书日报字段尚未准备好');
+      const mismatch = columns.filter(name => fields.get(name) !== required[name]);
+      if (mismatch.length) {
+        throw new DailyUploadError(409, '请核对飞书日报字段及类型：' + mismatch.join('、'));
       }
     })().catch(error => {
       schema = undefined;
@@ -43,7 +39,7 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor }) {
     return schema;
   }
 
-  async function lookup(key) {
+  async function lookupExact(key) {
     const condition = JSON.stringify({ logic: 'and', conditions: [['同步键', '==', key]] });
     const result = await callFeishu('+record-list', ['--limit', '2', '--format', 'json', '--filter-json', condition,
       ...columns.flatMap(name => ['--field-id', name])], table);
@@ -59,46 +55,52 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor }) {
     return { id, fields };
   }
 
-  async function upload(person, date, readReport) {
-    const key = keyFor(person.id, date);
-    if (running.has(key)) throw new DailyUploadError(409, '这份日报正在上传');
-    running.add(key);
-    try {
-      await prepare();
-      const row = await lookup(key);
-      if (!row && load()[key]?.pendingCreate) throw new DailyUploadError(409, '上次新增结果待确认，请先核对飞书原表');
-      const { metrics, activity } = readReport();
-      const fields = {
-        同步键: key, 销售: person.name, 统计日期: date + 'T00:00:00+08:00',
+  async function lookup(key) {
+    const direct = await lookupExact(key);
+    const split = key.indexOf('|');
+    const oldKeys = aliasesFor(key.slice(split + 1)).map(id => key.slice(0, split + 1) + id);
+    let remote = direct;
+    for (const old of oldKeys) {
+      const row = await lookupExact(old);
+      if (remote && row && remote.id !== row.id) throw new DailyUploadError(409, '人员合并前后存在多条飞书日报，请先核对');
+      remote ||= row;
+    }
+    return remote;
+  }
+
+  function reportFields(person, date, { metrics, activity }) {
+    const pending = (metrics.communicationPending || 0) + (metrics.appointmentPending || 0) +
+      (metrics.diagnosisPending || 0) + (metrics.reviewNeeded || 0);
+    return {
+        同步键: keyFor(person.id, date), 销售: person.name, 统计日期: date + 'T00:00:00+08:00',
         成功加微: metrics.wechatAdded, 有效沟通: metrics.communicationConfirmed,
         预约: metrics.appointmentConfirmed, 实际完成诊断: metrics.diagnosisConfirmed,
         跟进记录: activity.followEvents, 电话客户: activity.phoneCustomers,
-      };
-      if (!row) store(key, { pendingCreate: true });
-      await callFeishu('+record-upsert', [...(row ? ['--record-id', row.id] : []), '--json', JSON.stringify(fields)], table);
-      for (const wait of [0, 350, 900]) {
-        if (wait) await delay(wait);
-        const check = await lookup(key);
-        if (!check || (row && check.id !== row.id)) continue;
-        const same = columns.every(name => name === '统计日期'
-          ? dateFor(check.fields[name]) === date
-          : check.fields[name] === fields[name]);
-        if (!same) continue;
-        const record = new URL(url);
-        record.searchParams.set('record', check.id);
-        const receipt = { date, recordId: check.id, created: !row, at: new Date().toISOString(), url: record.href };
-        store(key, { pendingCreate: false, receipt });
-        return receipt;
-      }
-      throw new DailyUploadError(502, '飞书暂未读回预期日报，请稍后核对');
-    } catch (error) {
-      if (error instanceof DailyUploadError) throw error;
-      schema = undefined;
-      throw new DailyUploadError(502, '飞书日报上传未确认，请核对表格权限后重试');
-    } finally {
-      running.delete(key);
-    }
+        统计状态: pending ? '待核' : metrics.unknownAddedDates ? '含未知添加日期' : '已核',
+        待核及复核: pending,
+        来源说明: metrics.unknownAddedDates ? '部分客户添加日期未知；新增线索与成交缺独立来源。' : '新增线索与成交缺独立来源。',
+        ...(firstResponseColumns && {
+          已首响数: activity.firstResponse?.replied ?? 0, 平均首响分钟: activity.firstResponse?.averageMinutes ?? null,
+          首响中位分钟: activity.firstResponse?.medianMinutes ?? null, 首响超时数: activity.firstResponse?.overdue ?? 0,
+          首响未知数: activity.firstResponse?.unknown ?? 0,
+        }),
+    };
   }
 
-  return { upload, receipt: (id, date) => load()[keyFor(id, date)]?.receipt ?? null };
+  const matches = (row, fields) => columns.every(name => name === '统计日期'
+    ? dateFor(row.fields[name]) === dateFor(fields[name]) : row.fields[name] === fields[name]);
+  const transfer = createVersionedUpload({ file, target: ['daily', table, url], url, ErrorType: DailyUploadError, lookup, prepare, preflight,
+    send: (id, fields) => callFeishu('+record-upsert', [...(id ? ['--record-id', id] : []), '--json', JSON.stringify(fields)], table),
+    matches,
+    recoverMatches: (row, fields) => matches({ ...row, fields: { ...row.fields, 同步键: fields.同步键 } }, fields),
+  });
+  return {
+    upload(person, date, readReport, { beforeWrite } = {}) {
+      return transfer.upload(keyFor(person.id, date), reportFields(person, date, readReport()), { date, beforeWrite });
+    },
+    status(person, date, report) {
+      const { receipt, syncState } = transfer.state(keyFor(person.id, date), reportFields(person, date, report));
+      return { receipt, syncState };
+    },
+  };
 }

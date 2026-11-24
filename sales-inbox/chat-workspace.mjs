@@ -1,8 +1,14 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
+import { workbenchFor } from './store/index.mjs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { messageFingerprint } from './local-wecom-chats.mjs';
+import { createCustomerMemory, formalContext, contextHash } from './customer-ai-context.mjs';
 import { generateChatWorkspaceAnalysis } from './profile.mjs';
+import { CustomerAnalysisError } from './customer-analysis.mjs';
+import { redactConversationText } from './sales-grading.mjs';
+import { archiveMessageTypes, archivePayloadColumns, serializeArchiveMessage } from './setup/employee-harness/archive-messages.mjs';
 
 class WorkspaceError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -11,6 +17,9 @@ class WorkspaceError extends Error {
 const text = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
 const outcomes = new Set(['有推进', '已成交', '已流失', '待确认']);
 const levels = new Set(['高', '中', '低', '未知']);
+const withSpeaker = item => item.kind === 'placeholder' ? { ...item, text: redactConversationText(
+  item.direction === 'outgoing' ? '[销售发送了一条非文本消息]' : '[客户发送了一条非文本消息]') } : item;
+const withRedactedLink = item => item?.kind === 'link' ? { ...item, text: redactConversationText(item.text) } : item;
 
 function projectPortrait(result) {
   const list = values => Array.isArray(values) ? values.map(value => text(value, 140)).filter(Boolean).slice(0, 4) : [];
@@ -51,16 +60,17 @@ function legacyPortrait(lead, detail) {
   };
 }
 
-function archiveSnapshot(filename, chatKey, includeList) {
+function archiveSnapshot(filename, chatKey, includeList, limit = 250) {
   if (!existsSync(filename)) return { conversations: [], messages: [] };
   const db = new DatabaseSync(filename, { readOnly: true });
   try {
-    const columns = db.prepare('pragma table_info(messages)').all().map(row => row.name);
+    const columns = new Set(db.prepare('pragma table_info(messages)').all().map(row => row.name));
     // Older archives have row IDs instead of the stable message ID.
-    const messageId = columns.includes('stable_message_id') ? 'm.stable_message_id' : 'cast(m.rowid as text)';
-    const source = columns.includes('source_instance_id') ? "coalesce(m.source_instance_id, 'legacy')" : "'legacy'";
+    const messageId = columns.has('stable_message_id') ? 'm.stable_message_id' : 'cast(m.rowid as text)';
+    const source = columns.has('source_instance_id') ? "coalesce(m.source_instance_id, 'legacy')" : "'legacy'";
     const direct = "from messages m join conversations c on c.conversation_id = m.conversation_id " +
-      "where coalesce(c.conversation_type, 'direct') = 'direct' and m.direction in ('incoming', 'outgoing')";
+      `where coalesce(c.conversation_type, 'direct') = 'direct' and m.direction in ('incoming', 'outgoing')
+        and m.message_type IN (${archiveMessageTypes})`;
     const conversations = includeList ? db.prepare(
       'select c.conversation_id as conversationId, c.display_name as name, ' + source + ' as source, ' +
       'max(m.sent_at) as lastAt, count(*) as count ' + direct +
@@ -68,19 +78,17 @@ function archiveSnapshot(filename, chatKey, includeList) {
     ).all().map(row => ({ ...row, id: JSON.stringify([row.source, row.conversationId]) })) : [];
     const messages = chatKey ? db.prepare(
       'select ' + messageId + ' as id, ' + source + ' as source, m.sent_at as at, ' +
-      'm.direction, m.message_type as type, m.body_text as text ' + direct +
-      ' and ' + source + ' = ? and c.conversation_id = ? order by m.sent_at desc, 1 desc limit 250'
-    ).all(...JSON.parse(chatKey)).reverse().map(row => ({
-      ...row, id: JSON.stringify([row.source, row.id]), text: row.text || '',
-    })) : [];
+      'm.direction, m.message_type as type, m.body_text as body, ' + archivePayloadColumns(columns, 'm.') + ' ' + direct +
+      ' and ' + source + ' = ? and c.conversation_id = ? order by m.sent_at desc, 1 desc limit ?'
+    ).all(...JSON.parse(chatKey), limit).reverse().flatMap(row => {
+      const message = serializeArchiveMessage(row);
+      return message ? [{ id: JSON.stringify([row.source, row.id]), source: row.source, at: row.at,
+        direction: row.direction, type: message.kind || row.type, ...message }] : [];
+    }) : [];
     return { conversations, messages };
   } finally {
     db.close();
   }
-}
-
-function readJson(path, fallback) {
-  return existsSync(path) ? JSON.parse(readFileSync(path, 'utf8').replace(/^\uFEFF/, '')) : fallback;
 }
 
 function projectCase(item) {
@@ -97,18 +105,23 @@ function findCases(cases, messages, followups) {
 }
 
 export function createChatWorkspace({
-  folder, archivePath, localChatSources, localWeCom, loadLeads, generate = generateChatWorkspaceAnalysis, demo = false, loadFeishuReplyKnowledge, findMember,
+  folder, archivePath, localChatSources, localWeCom, loadLeads, generate = generateChatWorkspaceAnalysis, loadFeishuReplyKnowledge, findMember,
+  dossierFor, unifiedAnalysis, queueAnalysis, generateCaseDraft,
 }) {
   mkdirSync(folder, { recursive: true });
-  const statePath = join(folder, 'chat-workspace.json');
-  const knowledgePath = join(folder, 'chat-product-notes.json');
+  const storage = () => workbenchFor(folder);
+  const remember = createCustomerMemory(join(folder, 'customer-long-term-facts.json'));
 
-  function state() { return readJson(statePath, { bindings: [], analyses: [], cases: [] }); }
+  function state() {
+    return { bindings: [], analyses: [], cases: [], ...storage().readFile('chat-workspace.json', {}) };
+  }
 
-  function save(next) {
-    const temporary = statePath + '.tmp';
-    writeFileSync(temporary, JSON.stringify(next, null, 2), 'utf8');
-    renameSync(temporary, statePath);
+  function changeState(mutate) {
+    return storage().transaction(() => {
+      const data = state();
+      mutate(data);
+      storage().writeFile('chat-workspace.json', data);
+    });
   }
 
   function scope(actor) {
@@ -131,41 +144,116 @@ export function createChatWorkspace({
     return !sources || sources.includes(source);
   }
 
-  function context(lead, data) {
-    const binding = data.bindings.find(item => item.leadId === lead.id && sourceAllowed(JSON.parse(item.chatKey)[0]));
-    let { messages } = archiveSnapshot(archivePath, binding?.chatKey, false);
-    const local = localWeCom?.summary(lead, true);
-    if (local?.messages.length) {
-      const byId = new Map(messages.map(message => [createHash('sha256').update(message.id).digest('hex'), message]));
-      for (const message of local.messages) byId.set(message.id, message);
-      messages = [...byId.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).slice(-250);
+  function bindingsFor(lead, data) {
+    return data.bindings.filter(item => item.leadId === lead.id && sourceAllowed(JSON.parse(item.chatKey)[0]));
+  }
+
+  function combinedMessages(lead, bindings, limit) {
+    const messages = bindings.flatMap(binding => archiveSnapshot(archivePath, binding.chatKey, false, -1).messages);
+    const local = localWeCom?.summary(lead, true, -1, true);
+    const byId = new Map(messages.map(message => [createHash('sha256').update(message.id).digest('hex'), message]));
+    for (const message of local?.messages ?? []) byId.set(message.id, message);
+    const direction = { 我: 'outgoing', 客户: 'incoming' };
+    const fingerprint = message => messageFingerprint(message.at, message.direction, message.text);
+    const known = new Map();
+    function remember(id, signature) {
+      if (!known.has(signature)) known.set(signature, new Set());
+      known.get(signature).add(id);
     }
+    for (const [id, message] of byId) remember(id, fingerprint(message));
+    // The archive may still hold an older representation of the same message ID.
+    for (const message of messages) remember(createHash('sha256').update(message.id).digest('hex'), fingerprint(message));
+    for (const revision of local?.revisions ?? []) {
+      if (byId.has(revision.id)) remember(revision.id, revision.fingerprint);
+    }
+    for (const [index, message] of (Array.isArray(lead.profile?.chats) ? lead.profile.chats : []).entries()) {
+      if (!direction[message.from] || typeof message.text !== 'string' || !message.text.trim() ||
+          !Number.isFinite(Date.parse(message.at))) continue;
+      const key = 'legacy-' + index;
+      const row = { id: key, at: message.at, direction: direction[message.from], text: message.text, source: 'legacy', type: 'text' };
+      const mirrors = known.get(fingerprint(row));
+      if (!mirrors?.size) byId.set(key, row);
+      else mirrors.delete(mirrors.values().next().value);
+    }
+    const ordered = [...byId.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    return limit < 0 ? ordered : ordered.slice(-limit);
+  }
+
+  function readMessages(lead, data = state(), forContext = true) {
+    return combinedMessages(lead, bindingsFor(lead, data), -1).map(message => ({
+      ...(forContext ? withSpeaker(message) : message), from: message.direction === 'outgoing' ? '我' : '客户',
+    }));
+  }
+
+  function firstResponseEvidence(lead) {
+    return bindingsFor(lead, state()).filter(binding => binding.ownerId === lead.owner?.id)
+      .flatMap(binding => archiveSnapshot(archivePath, binding.chatKey, false, -1).messages);
+  }
+
+  function customerFacts(lead, data = state()) {
+    const messages = readMessages(lead, data, false);
+    const outgoing = messages.filter(message => message.direction === 'outgoing');
+    return {
+      count: messages.length, incomingCount: messages.length - outgoing.length, outgoingCount: outgoing.length,
+      lastAt: messages.at(-1)?.at ?? '', firstOutgoingAt: outgoing[0]?.at ?? '',
+      version: createHash('sha256').update(JSON.stringify(messages)).digest('hex'),
+      recent: messages.slice(-24),
+    };
+  }
+
+  function context(lead, data, persist = false, includeDossier = true) {
+    const bindings = bindingsFor(lead, data);
+    const binding = bindings[0];
+    const allMessages = combinedMessages(lead, bindings, -1);
+    const messages = allMessages.slice(-250);
+    const customerContext = formalContext(lead);
+    const dossier = includeDossier && dossierFor?.(lead, allMessages);
+    if (dossier) customerContext.dossier = Object.fromEntries(Object.values(dossier.fields)
+      .filter(item => item.value)
+      .map(item => [item.label, { value: redactConversationText(item.value), source: item.manual ? '人工修正' : '客户表达' }]));
+    const manualFacts = (lead.events || []).filter(item => item.type === 'follow' && !item.revokedAt && item.actor !== '企微归档')
+      .map(item => ({ id: item.id || contextHash([item.actor, item.occurredAt || item.at, item.text]),
+        at: item.occurredAt || item.at, text: item.text, source: 'manual' }));
+    const longTermFacts = remember(lead, [...allMessages, ...manualFacts], persist);
     const followups = (lead.events || []).filter(item => item.type === 'follow' && !item.revokedAt).slice(0, 12).map(item => ({
-      at: item.at, author: item.actor, text: item.text, nextAt: item.nextAt || '',
+      at: item.occurredAt || item.at, author: item.actor, text: item.text, nextAt: item.nextAt || '', source: '人工跟进',
     }));
     const cases = findCases(data.cases, messages, followups);
-    const knowledge = readJson(knowledgePath, []).slice(0, 12)
+    const knowledge = storage().readFile('chat-product-notes.json', []).slice(0, 12)
       .map(item => ({ title: text(item.title, 80), body: text(item.body, 1000) }))
       .filter(item => item.title && item.body);
+    const analysis = includeDossier ? unifiedAnalysis?.().latest(lead) : null;
     const signature = createHash('sha256').update(JSON.stringify({
-      chatKey: binding?.chatKey, messages, followups, cases, knowledge, stage: lead.stage, nextAt: lead.nextAt,
+      chatKey: binding?.chatKey, messages, followups, cases, knowledge, customerContext, longTermFacts, analysisId: analysis?.id,
     })).digest('hex');
-    return { binding, messages, followups, cases, knowledge, signature };
+    return { binding, bindings, messages, allMessages, followups, cases, knowledge, signature, customerContext, longTermFacts, analysis };
+  }
+
+  function readCustomerContext(lead, persist) {
+    const { customerContext, longTermFacts } = context(lead,state(),persist);
+    return { ...customerContext, longTermFacts };
+  }
+
+  function readAnalysisContext(lead, persist) {
+    const { customerContext, longTermFacts } = context(lead, state(), persist, false);
+    return { ...customerContext, longTermFacts };
+  }
+
+  const evidenceVersion = item => contextHash([item.at, item.direction, item.text]);
+  function evidenceIsCurrent(lead, data, bindingKey, versions) {
+    const current = context(lead, data);
+    if ((bindingKey && !current.bindings.some(binding => binding.chatKey === bindingKey)) || !versions?.length) return false;
+    const messages = new Map(current.allMessages.map(item => [item.id, evidenceVersion(item)]));
+    return versions.every(row => messages.get(row.id) === row.version);
   }
 
   function archiveCustomers(allowed, data) {
     const { conversations } = archiveSnapshot(archivePath, null, true);
-    const available = new Map(conversations.map(item => [item.id, item]));
-    const bindings = new Map(data.bindings.map(item => [item.leadId, item.chatKey]));
     const customers = allowed.map(lead => {
-      const candidate = available.get(bindings.get(lead.id));
-      const chat = candidate && sourceAllowed(candidate.source) ? candidate : null;
-      const local = localWeCom?.summary(lead);
-      const lastAt = [chat?.lastAt, local?.lastAt].filter(Boolean).sort((a, b) => Date.parse(b) - Date.parse(a))[0] || '';
+      const { count, lastAt } = customerFacts(lead, data);
       return {
         id: lead.id, name: lead.name, owner: lead.owner?.name ?? '待分派', source: lead.source,
-        stage: lead.stage, nextAt: lead.nextAt, bound: Boolean(chat || local?.count),
-        count: (chat?.count ?? 0) + (local?.count ?? 0), lastAt,
+        stage: lead.stage, nextAt: lead.nextAt, bound: count > 0, count, lastAt,
       };
     });
     return { conversations, customers };
@@ -184,7 +272,7 @@ export function createChatWorkspace({
     return { readable: existsSync(archivePath) || linkedCustomers > 0, linkedCustomers, messageCount };
   }
 
-  function view(actor, leadId) {
+  function view(actor, leadId, employee = actor) {
     const { allowed, roles } = scope(actor);
     const data = state();
     const { conversations, customers } = archiveCustomers(allowed, data);
@@ -192,21 +280,26 @@ export function createChatWorkspace({
     const detail = lead ? context(lead, data) : null;
     const selected = lead ? customers.find(item => item.id === lead.id) : null;
     const analyses = detail ? data.analyses.filter(item => item.leadId === lead.id &&
-      item.chatKey === (detail.binding?.chatKey ?? null)) : [];
+      (item.chatKey === null || detail.bindings.some(binding => item.chatKey === binding.chatKey))) : [];
+    const unifiedSignature = analyses.some(item => item.unified) ? unifiedAnalysis?.().signature(lead) : undefined;
     const history = kind => analyses.filter(item => item.kind === kind).slice(0, 5).map(result => {
       const references = result.references.filter(ref => data.cases.some(item => item.id === ref.id && item.status === 'published'));
-      return { ...result, references, stale: result.signature !== detail.signature };
+      const knowledgeVersion = loadFeishuReplyKnowledge?.version?.();
+      const signature = result.unified ? unifiedSignature : detail.signature;
+      return { ...result, references, stale: result.signature !== signature ||
+        Boolean(knowledgeVersion && result.knowledgeVersion && knowledgeVersion !== result.knowledgeVersion) };
     });
     const portraits = detail ? history('portrait') : [];
     const legacy = detail ? legacyPortrait(lead, detail) : null;
     if (legacy) portraits.push(legacy);
     return {
-      demo, roles, customers, cases: data.cases.filter(item => actor === 'manager' || item.status === 'published').map(projectCase),
+      roles, customers, cases: data.cases.filter(item => actor === 'manager' || item.status === 'published').map(projectCase),
       choices: actor === 'manager' ? conversations.filter(item => sourceAllowed(item.source)).map(item => ({
         ...item, used: data.bindings.some(binding => binding.chatKey === item.id && binding.leadId !== lead?.id),
       })) : [],
       active: selected ? {
-        ...selected, note: lead.note, bindingId: detail.binding?.chatKey ?? null, messages: detail.messages,
+        ...selected, note: lead.note, draftScope: contextHash([employee, lead.id]), bindingId: detail.binding?.chatKey ?? null,
+        messages: detail.messages, customerContext: detail.customerContext, longTermFacts: detail.longTermFacts,
         followups: detail.followups, portraitHistory: portraits, replyHistory: history('reply'),
         reviewHistory: actor === 'manager' ? history('review') : [],
         matchedCases: detail.cases,
@@ -215,7 +308,7 @@ export function createChatWorkspace({
   }
 
   async function analyze(kind, lead, data, body, actor) {
-    const current = context(lead, data);
+    const current = context(lead, data, true);
     const { messages, followups, knowledge } = current;
     if (!messages.some(item => item.text) && !followups.length) throw new WorkspaceError(422, '先关联有内容的会话，或保存一条人工跟进');
     if (kind === 'review' && !messages.some(item => item.text)) throw new WorkspaceError(422, '先关联会话，再生成有聊天依据的复盘');
@@ -227,35 +320,51 @@ export function createChatWorkspace({
     const relevant = messages.slice(Math.max(0, selectedIndex - 23 + after), selectedIndex + 1 + after);
     const notes = followups.filter(item => kind === 'review' || !target || Date.parse(item.at) <= Date.parse(target.at)).slice(0, 6);
     const cases = findCases(data.cases, relevant, notes);
-    const feishu = kind === 'reply' && loadFeishuReplyKnowledge
+    const feishu = loadFeishuReplyKnowledge
       ? await loadFeishuReplyKnowledge({ messages: relevant, target, followups: notes })
       : null;
     let result;
     try {
-      result = await generate({ kind, messages: relevant, target, followups: notes, cases, knowledge,
-        feishuKnowledge: feishu?.candidates, stage: lead.stage });
+      const promptMessages = relevant.map(item => withRedactedLink(withSpeaker(item)));
+      result = await generate({ kind, messages: promptMessages, target: target ? promptMessages[relevant.indexOf(target)] : null,
+        followups: notes, cases, knowledge,
+        feishuKnowledge: feishu?.candidates, salesPrinciples: feishu?.principles, stage: lead.stage,
+        customerContext: current.customerContext, longTermFacts: current.longTermFacts,
+        portrait: current.analysis?.portrait, nextAction: current.analysis?.nextAction });
     } catch (error) {
       throw new WorkspaceError(502, error?.code === 'NO_MODEL' ? '当前未配置 AI 模型，可以先查看聊天和跟进记录' : '分析暂未生成，请重试');
     }
-    const latest = state();
-    const binding = latest.bindings.find(item => item.leadId === lead.id);
-    if (!scope(actor).allowed.some(item => item.id === lead.id) || binding?.chatKey !== current.binding?.chatKey) {
-      throw new WorkspaceError(409, '客户或会话关联已有变动，请刷新后重试');
-    }
-    const evidenceIds = new Set(relevant.map(item => item.id));
-    const evidence = Array.isArray(result.evidence)
-      ? Array.from(new Set(result.evidence.filter(id => evidenceIds.has(id)))).slice(0, 4) : [];
-    const usedSources = new Set(Array.isArray(result.knowledge_refs) ? result.knowledge_refs : []);
-    const feishuReferences = feishu?.candidates.filter(item => usedSources.has(item.ref)) || [];
-    latest.analyses.unshift({
-      id: randomUUID(), kind, leadId: lead.id, chatKey: binding?.chatKey ?? null, at: new Date().toISOString(),
-      signature: current.signature, summary: text(result.summary, 320), approach: text(result.approach, 500),
-      draft: text(result.draft, 800), strength: text(result.strength, 400), gap: text(result.gap, 400),
-      ...(kind === 'portrait' ? { portrait: projectPortrait(result.portrait || {}) } : {}),
-      ...(feishu ? { feishuDocumentsRead: feishu.readCount, feishuMatched: feishu.candidates.length, feishuReferences } : {}),
-      evidence, references: cases.map(item => ({ id: item.id, title: item.title })), model: text(result.model, 80),
+    changeState(latest => {
+      const allowed = scope(actor).allowed.some(item => item.id === lead.id);
+      const binding = bindingsFor(lead, latest)[0];
+      if (!allowed || binding?.chatKey !== current.binding?.chatKey) {
+        throw new WorkspaceError(409, '客户或会话关联已有变动，请刷新后重试');
+      }
+      const evidenceIds = new Set(relevant.map(item => item.id));
+      const evidence = Array.isArray(result.evidence)
+        ? Array.from(new Set(result.evidence.filter(id => evidenceIds.has(id)))).slice(0, 4) : [];
+      const usedSources = new Set(Array.isArray(result.knowledge_refs) ? result.knowledge_refs : []);
+      const feishuReferences = feishu?.candidates.filter(item => usedSources.has(item.ref)) || [];
+      const plan = current.customerContext.contactRestriction + ' ' +
+        current.longTermFacts.filter(fact => fact.kind === 'contact').map(fact => fact.value).join(' ');
+      if (kind === 'reply' && /(?:不|不要|别|拒绝|只用文字).{0,5}(?:电话|语音)|只用文字/.test(plan) &&
+          /(?:给您|给你|我来|方便).{0,5}(?:打电话|电话|通话)/.test(result.draft || '')) {
+        throw new WorkspaceError(422, '回复建议与联系限制冲突，请调整本次问题或重新生成');
+      }
+      if (kind === 'reply' && !feishuReferences.length && /(?:售价|报价|收费|价格|费用).{0,6}\d+\s*(?:元|万)/.test(result.draft || '')) {
+        throw new WorkspaceError(422, '当前资料无法核实报价，建议先询问客户具体需要');
+      }
+      latest.analyses.unshift({
+        id: randomUUID(), kind, leadId: lead.id, chatKey: binding?.chatKey ?? null, at: new Date().toISOString(),
+        signature: current.signature, summary: text(result.summary, 320), approach: text(result.approach, 500),
+        draft: text(result.draft, 800), strength: text(result.strength, 400), gap: text(result.gap, 400),
+        ...(kind === 'portrait' ? { portrait: projectPortrait(result.portrait || {}) } : {}),
+        ...(feishu ? { feishuDocumentsRead: feishu.readCount, feishuMatched: feishu.candidates.length, feishuReferences } : {}),
+        ...(feishu ? { knowledgeVersion: feishu.version, knowledgeStatus: feishu.status } : {}),
+        evidenceVersions: evidence.map(id => ({ id, version: evidenceVersion(relevant.find(item => item.id === id)) })),
+        evidence, references: cases.map(item => ({ id: item.id, title: item.title })), model: text(result.model, 80),
+      });
     });
-    save(latest);
   }
 
   function changeCase(data, id, command) {
@@ -263,28 +372,62 @@ export function createChatWorkspace({
     if (!item) throw new WorkspaceError(404, '找不到这条案例');
     const allowedStatus = command === 'case-publish' ? ['draft', 'withdrawn'] : ['published'];
     if (!allowedStatus.includes(item.status)) throw new WorkspaceError(409, '案例状态已变化，请刷新后重试');
+    if (command === 'case-publish' && item.reviewLeadId) {
+      const lead = loadLeads().find(row => row.id === item.reviewLeadId);
+      if (!lead || !evidenceIsCurrent(lead,data,item.reviewBinding,item.reviewEvidence)) {
+        throw new WorkspaceError(409, '案例引用的聊天已变更，请重新核对复盘依据');
+      }
+    }
     item.status = command === 'case-publish' ? 'published' : 'withdrawn';
     item.reviewedAt = new Date().toISOString();
   }
 
-  function makeCase(data, body) {
+  function caseReview(data, body, lead) {
     const analysis = data.analyses.find(item => item.id === body.reviewId && item.kind === 'review' && item.leadId === body.leadId);
     if (!analysis) throw new WorkspaceError(422, '请先完成此客户的聊单复盘');
-    const current = data.bindings.find(item => item.leadId === body.leadId);
-    if (analysis.chatKey !== current?.chatKey) throw new WorkspaceError(409, '会话关联已变化，请重新复盘');
+    if (!evidenceIsCurrent(lead,data,analysis.chatKey,analysis.evidenceVersions)) {
+      throw new WorkspaceError(409, '复盘依据无法与当前聊天核对，请重新复盘');
+    }
     if (data.cases.some(item => item.reviewId === analysis.id)) throw new WorkspaceError(409, '该次复盘已建立案例，可到案例库查看');
+    return analysis;
+  }
+
+  async function suggestCase(data, body, lead) {
+    if (!generateCaseDraft) throw new WorkspaceError(503, '未配置案例草稿模型');
+    const { summary, strength, gap, approach } = caseReview(data, body, lead);
+    const analysis = unifiedAnalysis?.().latest(lead);
+    let result;
+    try {
+      const review = Object.fromEntries(Object.entries({ summary, strength, gap, approach })
+        .map(([key, value]) => [key, redactConversationText(value)]));
+      result = await generateCaseDraft({ review, portrait: analysis?.portrait, nextAction: analysis?.nextAction });
+    } catch (error) {
+      throw new WorkspaceError(502, error.code === 'NO_MODEL' ? '未配置案例草稿模型' : '分析暂未生成，请重试');
+    }
+    const fields = { title: 80, situation: 260, actionText: 260, lesson: 320, tags: 100 };
+    const draft = Object.fromEntries(Object.entries(fields).map(([key, max]) => [key, text(redactConversationText(result?.[key]), max)]));
+    if (Object.values(draft).some(value => !value)) throw new WorkspaceError(502, '分析暂未生成，请重试');
+    const current = loadLeads().find(item => item.id === lead.id);
+    if (!current) throw new WorkspaceError(404, '找不到这张客户卡');
+    caseReview(state(), body, current);
+    return { draft };
+  }
+
+  function makeCase(data, body, lead) {
+    const analysis = caseReview(data, body, lead);
     const fields = {
       title: text(body.title, 80), situation: text(body.situation, 260), action: text(body.actionText, 260),
-      lesson: text(body.lesson, 320), outcome: text(body.outcome, 12),
+      lesson: text(body.lesson, 320), outcome: body.confirmOutcome === 'yes' ? text(body.outcome, 12) : '待确认',
     };
     const tags = Array.from(new Set(text(body.tags, 100).split(/[，,、\s]+/).map(tag => text(tag, 16)).filter(Boolean))).slice(0, 6);
     if (!outcomes.has(fields.outcome) || Object.values(fields).some(value => !value) || !tags.length) {
       throw new WorkspaceError(400, '请填写场景、处理动作、结果、经验和至少一个关键词');
     }
-    data.cases.unshift({ id: randomUUID(), reviewId: analysis.id, ...fields, tags, status: 'draft' });
+    data.cases.unshift({ id: randomUUID(), reviewId: analysis.id, reviewLeadId: lead.id,
+      reviewBinding: analysis.chatKey, reviewEvidence: analysis.evidenceVersions, ...fields, tags, status: 'draft' });
   }
 
-  async function action(actor, body) {
+  async function action(actor, body, employee) {
     const { allowed } = scope(actor);
     const lead = allowed.find(item => item.id === body.leadId);
     const command = body.action;
@@ -297,38 +440,48 @@ export function createChatWorkspace({
       case 'bind': {
         const chat = archiveSnapshot(archivePath, null, true).conversations.find(item => item.id === body.conversationId);
         if (!chat || !sourceAllowed(chat.source)) throw new WorkspaceError(404, '找不到这个单聊会话');
-        if (data.bindings.some(item => item.chatKey === chat.id && item.leadId !== lead.id)) {
-          throw new WorkspaceError(409, '该会话已关联其他客户');
-        }
-        data.bindings = data.bindings.filter(item => item.leadId !== lead.id);
-        data.bindings.push({ leadId: lead.id, chatKey: chat.id });
-        save(data);
+        changeState(current => {
+          if (!scope(actor).allowed.some(item => item.id === lead.id)) throw new WorkspaceError(409, '客户归属已变化，请刷新后重试');
+          if (current.bindings.some(item => item.chatKey === chat.id && item.leadId !== lead.id)) {
+            throw new WorkspaceError(409, '该会话已关联其他客户');
+          }
+          current.bindings = current.bindings.filter(item => item.leadId !== lead.id);
+          current.bindings.push({ leadId: lead.id, chatKey: chat.id, ...(actor === lead.owner?.id ? { ownerId: actor } : {}) });
+        });
+        queueAnalysis?.(lead.id);
         break;
       }
-      case 'reply':
       case 'portrait':
+        if (unifiedAnalysis) await unifiedAnalysis().analyze(lead);
+        else await analyze(command, lead, data, body, actor);
+        break;
+      case 'reply':
       case 'review':
         await analyze(command, lead, data, body, actor);
         break;
       case 'case-draft':
-        makeCase(data, body);
-        save(data);
+        if (body.preview === true) return suggestCase(data, body, lead);
+        changeState(current => {
+          const latest = scope(actor).allowed.find(item => item.id === lead.id);
+          if (!latest) throw new WorkspaceError(409, '客户归属已变化，请刷新后重试');
+          makeCase(current, body, latest);
+        });
         break;
       case 'case-publish':
       case 'case-withdraw':
-        changeCase(data, body.caseId, command);
-        save(data);
+        changeState(current => changeCase(current, body.caseId, command));
         break;
       default:
         throw new WorkspaceError(400, '未知操作');
     }
-    return view(actor, body.leadId);
+    return view(actor, body.leadId, employee);
   }
 
-  return async (request, authenticatedActor) => {
+  const handle = async (request, authenticatedActor, employee) => {
     try {
       const url = new URL(request.url);
-      const actor = authenticatedActor ?? url.searchParams.get('actor') ?? 'manager';
+      const actor = authenticatedActor;
+      if (!actor) throw new WorkspaceError(401, '请先登录工作台');
       let result;
       if (request.method === 'GET') {
         if (url.searchParams.get('view') === 'archive-status') {
@@ -348,7 +501,7 @@ export function createChatWorkspace({
           if (leadId && !scope(actor).allowed.some(lead => lead.id === leadId)) {
             throw new WorkspaceError(404, '在当前账号下找不到这张客户卡');
           }
-          result = view(actor, leadId);
+          result = view(actor, leadId, employee);
         }
       } else if (request.method === 'POST') {
         if (!request.headers.get('content-type')?.startsWith('application/json')) throw new WorkspaceError(415, '提交格式有误');
@@ -356,17 +509,19 @@ export function createChatWorkspace({
         if (raw.length > 8192) throw new WorkspaceError(413, '提交内容太长');
         const body = JSON.parse(raw);
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new WorkspaceError(400, '提交内容格式有误');
-        result = await action(actor, body);
+        result = await action(actor, body, employee);
       } else {
         throw new WorkspaceError(405, '操作方式不支持');
       }
       return Response.json(result, { headers: { 'cache-control': 'no-store' } });
     } catch (error) {
-      const status = error instanceof WorkspaceError ? error.status : error instanceof SyntaxError ? 400 : 500;
-      const message = error instanceof WorkspaceError ? error.message
+      const known = error instanceof WorkspaceError || error instanceof CustomerAnalysisError;
+      const status = known ? error.status : error instanceof SyntaxError ? 400 : 500;
+      const message = known ? error.message
         : error instanceof SyntaxError ? '数据格式有误' : '暂时无法读取聊单工作台';
       return Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } });
     }
   };
+  return Object.assign(handle, { readMessages, firstResponseEvidence, customerFacts, readCustomerContext, readAnalysisContext });
 }
 

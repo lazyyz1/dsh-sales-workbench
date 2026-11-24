@@ -1,0 +1,59 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>飞书提醒卡片</title>
+<script src="./support.js"></script>
+</head>
+<body>
+<x-dc>
+<helmet>
+<style>
+body{margin:0}
+</style>
+</helmet>
+<div style="width: 960px; height: 640px; box-sizing: border-box; padding: 36px 40px; background: #f2f3f5; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', 'PingFang SC', 'Hiragino Sans GB', 'Microsoft YaHei', sans-serif; color: #1f2329; font-size: 14px; display: flex; flex-direction: column; gap: 20px;">
+  <div style="display: flex; flex-direction: column; gap: 4px;">
+    <h1 style="margin: 0; font-size: 18px; font-weight: 600;">飞书里收到的提醒</h1>
+    <p style="margin: 0; font-size: 13px; color: #646a73;">同一位客户的卡片会随状态更新，不会一条条刷屏</p>
+  </div>
+  <div style="display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 20px; align-items: start;">
+    <sc-for list="{{cards}}" as="c" hint-placeholder-count="3">
+      <div style="display: flex; flex-direction: column; gap: 8px;">
+        <span style="font-size: 12px; color: #646a73;">{{c.where}}</span>
+        <article style="background: #ffffff; border-radius: 10px; overflow: hidden; box-shadow: 0 1px 3px rgba(31,35,41,0.08);">
+          <div style="{{c.headStyle}}">{{c.head}}</div>
+          <div style="padding: 12px 14px; display: flex; flex-direction: column; gap: 8px;">
+            <span style="font-size: 13px; color: #1f2329;">{{c.lead}}</span>
+            <sc-for list="{{c.lines}}" as="l" hint-placeholder-count="3">
+              <span style="font-size: 13px; color: #1f2329;"><span style="color: #646a73;">{{l.k}}：</span>{{l.v}}</span>
+            </sc-for>
+            <div style="{{c.btnRow}}">
+              <span style="height: 30px; padding: 0 12px; border-radius: 6px; background: #3370ff; color: #ffffff; font-size: 13px; display: inline-flex; align-items: center;">打开客户</span>
+              <span style="height: 30px; padding: 0 12px; border-radius: 6px; border: 1px solid #d0d3d6; font-size: 13px; display: inline-flex; align-items: center;">我已回复</span>
+            </div>
+          </div>
+        </article>
+      </div>
+    </sc-for>
+  </div>
+  <p style="margin: 0; font-size: 12px; color: #646a73;">示例 · 0 分钟私信负责人 → 5 分钟再提醒 → 15 分钟进「销售首响播报」群并 @ 负责人 → 30 分钟私信老板</p>
+</div>
+</x-dc>
+<script type="text/x-dc" data-dc-script data-props='{"$preview":{"width":960,"height":640}}'>
+class Component extends DCLogic {
+  renderVals() {
+    const head = bg => 'padding: 10px 14px; font-size: 14px; font-weight: 600; color: #ffffff; background: ' + bg + ';';
+    const buttons = 'display: flex; gap: 8px; padding-top: 4px;';
+    return {
+      cards: [
+        { where: '私信 · 销售本人 · 0 分钟', head: '新客户进线', headStyle: head('#3370ff'), lead: '王女士 刚加了你的企业微信，记得尽快打招呼。', lines: [{ k: '来源', v: '企微扫码' }, { k: '加入时间', v: '10:42' }], btnRow: buttons },
+        { where: '群「销售首响播报」· 15 分钟', head: '首响已超 15 分钟', headStyle: head('#ff8800'), lead: '@周佳玥 王女士 加入 15 分钟还没回复。', lines: [{ k: '加入时间', v: '10:42' }, { k: '已提醒', v: '2 次' }], btnRow: buttons },
+        { where: '同一张卡片 · 回复之后自动变成', head: '已首响 · 用时 4 分钟', headStyle: head('#34c724'), lead: '王女士 已经回复，后续提醒已取消。', lines: [{ k: '加入时间', v: '10:42' }, { k: '首条回复', v: '10:46' }], btnRow: 'display: none;' },
+      ],
+    };
+  }
+}
+</script>
+</body>
+</html>

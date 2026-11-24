@@ -1,5 +1,6 @@
 [CmdletBinding()]
-param([ValidateRange(1024,65535)][int] $Port = 3083, [switch] $Live)
+# -Live remains accepted for existing launch commands; every launch uses real data.
+param([ValidateRange(1024,65535)][int] $Port = 3083, [switch] $Live, [string] $ProfileDir, [string] $DataDir)
 
 $ErrorActionPreference = 'Stop'
 $repo = Split-Path -Parent $PSScriptRoot
@@ -13,7 +14,7 @@ if (Get-NetTCPConnection -LocalPort $Port -State Listen -ErrorAction SilentlyCon
 }
 
 $dataRoot = Join-Path $repo '.local'
-$profile = Join-Path $dataRoot 'profile'
+$profile = if ($ProfileDir) { $ProfileDir } else { Join-Path $dataRoot 'profile' }
 $web = Join-Path $profile 'profiles/web'
 $modules = Join-Path $web 'node_modules'
 $source = Join-Path $repo 'sales-inbox'
@@ -38,7 +39,8 @@ if (!(Test-Path -LiteralPath $profilePackage)) {
 }
 
 $env:DSH_HOME = $profile
-$env:DSH_SALES_LAB_DATA = if ($Live) { Join-Path $dataRoot 'sales-data' } else { Join-Path $dataRoot 'preview-data' }
-$env:DSH_SALES_LAB_DEMO = if ($Live) { '0' } else { '1' }
+$env:DSH_SALES_LAB_DATA = if ($DataDir) { $DataDir } else { Join-Path $dataRoot 'sales-data' }
+$env:DSH_SALES_WORKER_PORT = [string] $Port
+Remove-Item Env:DSH_SALES_LAB_DEMO -ErrorAction SilentlyContinue
 & node $hostBin --profile web --host 127.0.0.1 --port $Port --no-open
 exit $LASTEXITCODE

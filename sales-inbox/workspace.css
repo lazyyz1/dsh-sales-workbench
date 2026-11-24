@@ -55,7 +55,6 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
   .desk-header h1 { font-size: 21px; font-weight: 730; letter-spacing: -.03em; margin-top: 1px; }
   .desk-controls { gap: 10px; flex-wrap: wrap; }
   .identity { gap: 7px; font-size: 12px; color: var(--secondary); white-space: nowrap; }
-  .demo-indicator { color: var(--warning); background: var(--warning-bg); border-radius: 5px; padding: 3px 8px; font-size: 11px; white-space: nowrap; }
   select, textarea, input { border: 1px solid var(--line-strong); border-radius: 7px; background: var(--surface); min-width: 0; }
   select { padding: 6px 8px; }
   .button {
@@ -151,6 +150,7 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
     line-height: 1.62; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 13px;
   }
   .outgoing .message { border-radius: 11px 4px 11px 11px; background: var(--accent-soft); border-color: var(--line-strong); }
+  .conversation-turn .message.message-placeholder { color: var(--muted); background: var(--surface); }
   .message:hover, .message[aria-pressed="true"] { border-color: var(--accent); }
   .message[aria-pressed="true"] { box-shadow: inset 0 0 0 1px var(--accent); }
   .follow-note { padding: 8px 11px; margin: 2px 0 16px; border: 1px solid #e9dac2; border-radius: 7px; background: #f8f0e4; overflow-wrap: anywhere; font-size: 12px; }
@@ -389,4 +389,133 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
 }
 @media (max-width: 720px) {
   .sales-chat-embedded .button, .sales-chat-embedded .compact-nav button, .sales-chat-embedded .assistant-tabs button { min-height: 42px; }
+}
+
+/* ── Harness 原生风格：会话气泡 + 右侧 AI 助手（覆盖上面的嵌入样式） ───────────── */
+.sales-chat.sales-chat-embedded {
+  --paper: var(--dsw-alias-bg-base, #ffffff);
+  --surface: var(--dsw-alias-bg-base, #ffffff);
+  --canvas: var(--surface);
+  --soft: var(--dsw-alias-bg-secondary, light-dark(#f9fafb, color-mix(in srgb, var(--ink) 5%, var(--surface))));
+  --tint: var(--dsw-alias-interactive-bg-hover, rgba(38,49,72,.06));
+  --ink: var(--dsw-alias-label-primary, #0f1115);
+  --secondary: var(--dsw-alias-label-secondary, #61666b);
+  --muted: var(--dsw-alias-label-tertiary, #81858c);
+  --line: color-mix(in srgb, var(--ink) 6%, transparent);
+  --line-strong: color-mix(in srgb, var(--ink) 12%, transparent);
+  --accent: var(--dsw-alias-state-business-primary, #4176e6);
+  --accent-deep: var(--accent);
+  --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
+  --bubble-in: light-dark(#f3f4f6, color-mix(in srgb, var(--ink) 9%, var(--surface)));
+  --bubble-out: color-mix(in srgb, var(--accent) 12%, var(--surface));
+  font-size: 14px;
+}
+.sales-chat-embedded .notice { margin: 0 16px 8px; border: 0; border-radius: 12px; background: var(--soft); color: var(--secondary); }
+.sales-chat-embedded .desk-grid {
+  flex: 1; height: auto; min-height: 0; border: 0; border-radius: 0; box-shadow: none;
+  grid-template-columns: minmax(0, 1fr) min(46%, 380px);
+}
+.sales-chat-embedded .conversation-pane { background: var(--surface); }
+.sales-chat-embedded .conversation-head { background: var(--surface); border-bottom: 1px solid var(--line); padding: 16px 22px; }
+.sales-chat .conversation-title { display: flex; gap: 8px; align-items: center; }
+.sales-chat .grade-badge { color: var(--secondary); border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 5px; font-size: 11px; line-height: 16px; font-weight: 600; }
+.sales-chat-embedded .conversation-person .client-avatar { width: 36px; height: 36px; border-radius: 12px; background: transparent; border: 1px solid var(--line-strong); color: var(--secondary); font-size: 14px; font-weight: 500; }
+.sales-chat-embedded .conversation-person h2 { font-size: 16px; font-weight: 500; }
+.sales-chat-embedded .conversation-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
+.sales-chat-embedded .chip { border-radius: 999px; padding: 2px 8px; font-size: 12px; }
+.sales-chat-embedded .chip.quiet { background: var(--tint); color: var(--secondary); }
+.sales-chat-embedded .conversation-sub { background: var(--surface); border-bottom: 1px solid var(--line); padding: 6px 22px; color: var(--muted); font-size: 12px; }
+.sales-chat-embedded .timeline { padding: 18px 22px; background: var(--surface); }
+.sales-chat-embedded .day-divider { color: var(--muted); font-size: 12px; margin: 0 0 10px; padding-block: 6px; }
+.sales-chat-embedded .day-divider::before, .sales-chat-embedded .day-divider::after { display: none; }
+.sales-chat-embedded .conversation-turn { margin: 0 0 10px; }
+.sales-chat-embedded .message-meta { order: 2; margin: 3px 4px 0; font-size: 11px; color: var(--muted); }
+.sales-chat-embedded .message-meta .portrait-citation { display: inline; color: var(--accent-deep); font-weight: 400; }
+.sales-chat-embedded .message {
+  max-width: min(72%, 560px); border: 0; border-radius: 16px 16px 16px 6px; background: var(--bubble-in);
+  padding: 9px 13px; font-size: 14px; line-height: 1.6;
+}
+.sales-chat-embedded .outgoing .message { border-radius: 16px 16px 6px 16px; background: var(--bubble-out); border: 0; }
+.sales-chat-embedded .conversation-turn .message.message-placeholder { background: var(--surface); border: 1px dashed var(--line-strong); color: var(--muted); font-size: 13px; }
+.sales-chat-embedded .message:hover { box-shadow: 0 0 0 1px var(--line-strong); border-color: transparent; }
+.sales-chat-embedded .message[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--ink); }
+.sales-chat-embedded .follow-note { align-self: stretch; margin: 2px 0 14px; padding: 10px 12px; border: 0; border-radius: 12px; background: var(--soft); color: var(--secondary); font-size: 13px; }
+.sales-chat-embedded .follow-note h3 { color: var(--muted); font-size: 12px; font-weight: 500; }
+.sales-chat-embedded .conversation-foot { background: var(--surface); border-top: 1px solid var(--line); padding: 12px 22px 16px; min-height: 44px; flex-wrap: wrap; }
+.sales-chat-embedded .conversation-foot .actions { margin-inline-start: auto; }
+.sales-chat-embedded .conversation-foot .button { height: 22px; min-height: 22px; padding-inline: 4px; font-size: 12px; }
+.sales-chat-embedded .conversation-foot p { color: var(--muted); }
+.sales-chat-embedded .assistant-pane { background: var(--soft); border-left: 1px solid var(--line); }
+.sales-chat-embedded .assistant-tabs { border-bottom: 0; padding: 16px 16px 10px; min-height: 0; gap: 4px; flex-wrap: wrap; }
+.sales-chat-embedded .assistant-tabs button {
+  flex: none; height: 28px; padding: 0 10px; border: 0; border-radius: 8px; font-size: 13px; font-weight: 400; color: var(--secondary);
+}
+.sales-chat-embedded .assistant-tabs button[aria-selected="true"] { background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--ink); border: 0; }
+.sales-chat-embedded .assistant-content { padding: 4px 16px 18px; }
+.sales-chat-embedded .analysis-header { margin: 4px 2px 10px; }
+.sales-chat-embedded .analysis-header h2 { font-size: 14px; font-weight: 500; }
+.sales-chat-embedded .analysis-block, .sales-chat-embedded .highlight, .sales-chat-embedded .analysis-placeholder,
+.sales-chat-embedded .portrait-next, .sales-chat-embedded .chat-viz, .sales-chat-embedded .draft-area, .sales-chat-embedded .workspace-fold {
+  background: var(--surface); border: 0; border-radius: 16px; padding: 12px 16px; margin: 0 0 12px;
+}
+.sales-chat-embedded .analysis-block + .analysis-block { border-top: 0; padding-top: 12px; }
+.sales-chat-embedded .analysis-block h3, .sales-chat-embedded .draft-area label { font-size: 13px; font-weight: 500; color: var(--ink); }
+.sales-chat-embedded .assistant-content p { font-size: 13px; color: var(--secondary); }
+.sales-chat-embedded .highlight p, .sales-chat-embedded .portrait-next p { color: var(--ink); font-size: 14px; line-height: 1.6; }
+.sales-chat-embedded .portrait-signal { border: 0; background: var(--soft); border-radius: 12px; }
+.sales-chat-embedded .signal-scale i { background: var(--line); }
+.sales-chat-embedded .draft-area textarea { border: 1px solid var(--line-strong); border-radius: 12px; background: var(--surface); font-size: 13px; }
+.sales-chat-embedded .evidence-button { border: 0; border-radius: 999px; background: var(--accent-soft); color: var(--accent); padding: 2px 9px; min-height: 24px; font-size: 12px; }
+.sales-chat-embedded .stale-note { border-radius: 12px; }
+.sales-chat-embedded .workspace-fold summary { font-weight: 500; font-size: 13px; }
+.sales-chat-embedded .assistant-content .workspace-fold { background: transparent; padding: 0 4px; margin: 0; border-radius: 0; border-top: 1px solid var(--line); }
+.sales-chat-embedded .case-card { background: var(--surface); border: 0; border-radius: 14px; padding: 10px 14px; margin: 0 0 8px; }
+.sales-chat-embedded .button { height: 32px; min-height: 32px; border-radius: 12px; padding: 0 12px; font-size: 13px; font-weight: 400; }
+.sales-chat-embedded .button.primary { background: var(--ink); border-color: var(--ink); color: var(--surface); }
+.sales-chat-embedded .button.primary:hover { background: var(--ink); filter: none; opacity: .86; }
+.sales-chat-embedded .button.secondary { border-color: var(--line-strong); background: var(--surface); }
+.sales-chat-embedded .button.plain { color: var(--secondary); }
+.sales-chat-embedded #dialog { border: 0; border-radius: 20px; box-shadow: 0 16px 48px rgba(15,17,21,.16); }
+.sales-chat-embedded .notice[data-tone="error"] { color: var(--danger); }
+.sales-chat .analysis-block small, .sales-chat .assistant-settings dt { color: var(--muted); font-size: 12px; }
+.sales-chat .portrait-summary, .sales-chat .review-summary { display: grid; gap: 10px; }
+.sales-chat .portrait-summary > p { color: var(--ink); font-size: 14px; line-height: 22px; }
+.sales-chat .portrait-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
+.sales-chat .portrait-facts > div { display: grid; gap: 2px; border-radius: 12px; padding: 8px 10px; background: var(--soft); }
+.sales-chat .portrait-facts dt { font-size: 12px; color: var(--muted); }
+.sales-chat .portrait-facts dd, .sales-chat .assistant-settings dd { margin: 0; font-size: 13px; font-weight: 500; }
+.sales-chat .portrait-list { display: grid; gap: 4px; padding: 0; list-style: none; font-size: 13px; line-height: 20px; }
+.sales-chat .inline-evidence { color: var(--accent-deep); border: 0; padding: 0 2px; background: transparent; font-size: inherit; }
+.sales-chat .inline-evidence:hover { text-decoration: underline; }
+.sales-chat .portrait-tags { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 0 12px; }
+.sales-chat .portrait-tags span { border: 1px solid var(--line); background: var(--surface); border-radius: 999px; padding: 2px 9px; font-size: 12px; color: var(--secondary); }
+.sales-chat .portrait-update { width: 100%; margin-bottom: 12px; }
+.sales-chat .reply-hint { margin: 0 4px 12px; font-size: 12px; color: var(--muted); }
+.sales-chat .reply-references { margin-top: 8px; }
+.sales-chat .reply-references .evidence-button { white-space: normal; overflow-wrap: anywhere; text-decoration: none; }
+.sales-chat .reply-references .evidence-button:hover { text-decoration: underline; }
+.sales-chat .assistant-settings { padding: 0 16px; border-radius: 16px; background: var(--surface); margin: 0 0 12px; }
+.sales-chat .assistant-settings div { display: flex; justify-content: space-between; gap: 10px; padding: 12px 0; border-bottom: 1px solid var(--line); }
+.sales-chat .assistant-settings dt { white-space: nowrap; }
+.sales-chat .assistant-settings dd { text-align: end; overflow-wrap: anywhere; }
+.sales-chat .review-summary header { display: flex; justify-content: space-between; gap: 8px; }
+.sales-chat .review-summary [data-review-part="0"] small, .sales-chat .chip.success { color: var(--dsw-alias-state-success-primary, light-dark(#24783a, #83d49a)); }
+.sales-chat .chip.success { background: rgba(43,138,62,.1); }
+.sales-chat .review-summary [data-review-part="1"] small { color: var(--warning); }
+.sales-chat .case-library-heading { padding: 4px 4px 0; }
+.sales-chat .case-card summary { color: var(--secondary); cursor: pointer; font-size: 12px; }
+.sales-chat-embedded .draft-area .button.primary { flex-grow: 1; }
+.sales-chat-embedded.sales-chat-assistant-only .desk-grid { display: block; }
+.sales-chat-embedded.sales-chat-assistant-only :is(.assistant-tabs, .compact-nav),
+.sales-chat-embedded.sales-chat-assistant-only .desk-grid .conversation-pane { display: none; }
+.sales-chat-embedded.sales-chat-assistant-only .assistant-pane { display: flex; min-height: 0; border: 0; border-radius: 16px; }
+.sales-chat-embedded.sales-chat-assistant-only .assistant-content { padding: 12px; }
+@container (min-width: 626px) {
+  .sales-chat-embedded .compact-nav { display: none; }
+}
+@container (max-width: 625px) {
+  .sales-chat-embedded:not(.sales-chat-assistant-only) .compact-nav { display: flex; margin: 4px 10px; }
+  .sales-chat-embedded .conversation-head { padding: 12px 14px; }
+  .sales-chat-embedded .timeline { padding-inline: 14px; }
+  .sales-chat-embedded .analysis-mobile-entry { display: inline-flex; }
 }

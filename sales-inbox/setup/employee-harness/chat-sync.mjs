@@ -2,17 +2,21 @@
 // 归档器（WeComArchive 0.0.18）随插件一起分发，放在 ./archive/ 下，
 // 首次运行自动拉起，采集后用 node:sqlite 只读打开它写出的 serverData/archive.db。
 import { execFile, spawn } from 'node:child_process';
+import { setTimeout as wait } from 'node:timers/promises';
 import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { archiveMessageTypes, archivePayloadColumns, serializeArchiveMessage } from './archive-messages.mjs';
 
-const execFileAsync = promisify(execFile);
+import { createArchiveRuntime } from './archive-runtime.mjs';
 const HERE = dirname(fileURLToPath(import.meta.url));
 
-const ARCHIVE_BASE = 'http://127.0.0.1:9812';
+const employeeRuntime = Boolean(process.env.DSH_SALES_EMPLOYEE_PORT);
+const archiveAddress = '127.0.0.1:' + (employeeRuntime ? '19812' : '9812');
+const ARCHIVE_BASE = 'http://' + archiveAddress;
 const DEFAULT_ARCHIVE_HOME = join(HERE, 'archive');
 
 // 归档库里的系统会话，不是客户，跳过
@@ -22,7 +26,12 @@ const SKIP_NAMES = [
   '企业微信通知', '腾讯电子签',
 ];
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const archive = createArchiveRuntime({ archiveAddress, isolated: employeeRuntime, hideScript: join(HERE, 'hide-archive.ps1') });
+const { callApi, ensureServer, readAccessToken } = archive;
+export const { runCollection } = archive;
+export const readCollectionProgress = (archiveHome = DEFAULT_ARCHIVE_HOME) => archive.readCollectionProgress(archiveHome);
+export const collectorAvailability = archive.collectorAvailability;
+export const collectNow = (options = {}) => archive.collectNow({ archiveHome: DEFAULT_ARCHIVE_HOME, ...options });
 
 function normalizeName(raw) {
   const name = String(raw ?? '').trim();
@@ -37,106 +46,6 @@ function cleanText(raw) {
     .replace(/\[敏感数据已脱敏\]/g, '')
     .replace(/\s+/g, ' ')
     .trim();
-}
-
-function escapeForSingleQuoted(text) {
-  return String(text).replace(/'/g, "''");
-}
-
-// access token 由 DPAPI 保护，只有当前 Windows 用户能解
-async function readAccessToken(archiveHome) {
-  const file = join(archiveHome, 'serverData', 'access-token.dpapi');
-  if (!existsSync(file)) {
-    throw new Error('找不到 access-token.dpapi，WeComArchive 可能还没初始化过');
-  }
-  const script = [
-    'Add-Type -AssemblyName System.Security',
-    `$b=[IO.File]::ReadAllBytes('${escapeForSingleQuoted(file)}')`,
-    "$u=[System.Security.Cryptography.ProtectedData]::Unprotect($b,$null,'CurrentUser')",
-    '[Console]::Out.Write([Text.Encoding]::UTF8.GetString($u))',
-  ].join('; ');
-  const { stdout } = await execFileAsync(
-    'powershell.exe',
-    ['-NoProfile', '-NonInteractive', '-Command', script],
-    { timeout: 20000, windowsHide: true },
-  );
-  const token = String(stdout || '').trim();
-  if (!token) throw new Error('解不开 access token');
-  return token;
-}
-
-async function callApi(path, token, options = {}) {
-  const init = { ...options, headers: { Authorization: `Bearer ${token}`, ...(options.headers || {}) } };
-  if (init.body && typeof init.body === 'object') {
-    init.body = JSON.stringify(init.body);
-    init.headers['Content-Type'] = 'application/json';
-  }
-  const response = await fetch(ARCHIVE_BASE + path, init);
-  if (!response.ok) {
-    const detail = await response.text().catch(() => '');
-    throw new Error(`WeComArchive ${path} 返回 ${response.status}${detail ? '：' + detail.slice(0, 120) : ''}`);
-  }
-  return response.json();
-}
-
-async function isServerUp() {
-  try {
-    const response = await fetch(`${ARCHIVE_BASE}/api/v1/health`, { signal: AbortSignal.timeout(2000) });
-    return response.ok;
-  } catch {
-    return false;
-  }
-}
-
-// 没在跑就拉起来（GUI 程序，起来后自己监听 9812）
-// windowsHide 只压得住控制台，Tauri 的窗口得再调一次 ShowWindow(SW_HIDE) 收掉
-async function launchArchive(archiveHome) {
-  const exe = join(archiveHome, 'WeComArchive.exe');
-  if (!existsSync(exe)) throw new Error('找不到 WeComArchive.exe');
-  const child = spawn(exe, [], { cwd: archiveHome, detached: true, stdio: 'ignore', windowsHide: true });
-  await new Promise((resolve, reject) => {
-    child.once('spawn', resolve);
-    child.once('error', reject);
-  });
-  child.unref();
-  hideArchiveWindow(child.pid);
-}
-
-function hideArchiveWindow(pid) {
-  // 内联 -Command 里的 Add-Type 会被引号转义打坏，改成跑独立脚本文件
-  const scriptPath = join(HERE, 'hide-archive.ps1');
-  if (!existsSync(scriptPath)) return;
-  try {
-    const helper = spawn(
-      'powershell.exe',
-      ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-WindowStyle', 'Hidden', '-File', scriptPath, '-ArchiveProcessId', String(pid)],
-      // 注意：这里不能加 detached，detached 的子进程里 Add-Type + ShowWindow 会静默失效
-      { stdio: 'ignore', windowsHide: true },
-    );
-    helper.once('error', () => {});
-  } catch { /* 隐藏失败不影响采集 */ }
-}
-
-async function ensureServer(archiveHome) {
-  if (await isServerUp()) return { started: false };
-  await launchArchive(archiveHome);
-  for (let i = 0; i < 30; i += 1) {
-    await sleep(1000);
-    if (await isServerUp()) return { started: true };
-  }
-  throw new Error('WeComArchive 启动后 30 秒仍未监听 9812');
-}
-
-async function runCollection(token, timeoutMs) {
-  await callApi('/api/v1/collections/local?data_redaction=true', token, { method: 'POST' });
-  const startedAt = Date.now();
-  let progress = null;
-  while (Date.now() - startedAt < timeoutMs) {
-    await sleep(800);
-    progress = await callApi('/api/v1/collections/local/progress', token);
-    if (!progress.running) return progress;
-  }
-  throw new Error(`采集超时（${Math.round(timeoutMs / 1000)}s）：${progress ? progress.stage || '' : '无进度'}`);
 }
 
 function readArchive(archiveHome, allowedSourceIds) {
@@ -227,30 +136,26 @@ export function readLocalCustomerChat({ archiveHome = DEFAULT_ARCHIVE_HOME, name
     const matches = db.prepare(`SELECT c.conversation_id id, m.source_instance_id source
       FROM conversations c JOIN messages m ON m.conversation_id = c.conversation_id
       WHERE c.conversation_type = 'direct' AND trim(c.display_name) IN (?, ?, ?)
-      AND m.direction IN ('incoming', 'outgoing') AND m.message_type = 'text'
+      AND m.direction IN ('incoming', 'outgoing') AND m.message_type IN (${archiveMessageTypes})
       GROUP BY c.conversation_id, m.source_instance_id`).all(...[...names, '', ''].slice(0, 3));
     if (matches.length !== 1 || !matches[0].source) return { status: matches.length ? 'ambiguous' : 'unmatched' };
     const { id, source } = matches[0];
     const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
-    const messages = db.prepare(`SELECT stable_message_id id, sent_at at, direction, body_text body
+    const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
+    const messages = db.prepare(`SELECT stable_message_id id, sent_at at, direction, body_text body, message_type type,
+      ${archivePayloadColumns(columns)}
       FROM messages WHERE source_instance_id = ? AND conversation_id = ?
-      AND direction IN ('incoming', 'outgoing') AND message_type = 'text'
+      AND direction IN ('incoming', 'outgoing') AND message_type IN (${archiveMessageTypes})
       ORDER BY sent_at, stable_message_id`).all(source, id)
-      .filter(row => row.id && typeof row.body === 'string' && row.body.trim())
-      .map(row => ({ id: hash([source, row.id]), at: row.at, direction: row.direction, text: row.body }));
+      .flatMap(row => {
+        const body = row.id && serializeArchiveMessage(row);
+        return body ? [{ id: hash([source, row.id]), at: row.at, direction: row.direction, ...body }] : [];
+      });
     return { status: 'matched', source: hash([source, id]), messages };
   } finally { db.close(); }
 }
 
 /** 只触发一次采集，不做合并（归档页的「采集」按钮用）。 */
-export async function collectNow({ archiveHome = DEFAULT_ARCHIVE_HOME, timeoutMs = 180000 } = {}) {
-  const serverStarted = await ensureServer(archiveHome);
-  const token = await readAccessToken(archiveHome);
-  const stage = await runCollection(token, timeoutMs);
-  return { stage, serverStarted };
-}
-
-/** 归档器自身的运行状态：版本、监听、会话/消息总数，供页面顶部状态条用。 */
 export async function archiveSummary({ archiveHome = DEFAULT_ARCHIVE_HOME } = {}) {
   const up = await isServerUp();
   const local = listArchive(archiveHome);

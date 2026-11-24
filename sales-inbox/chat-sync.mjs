@@ -64,13 +64,13 @@ async function readAccessToken(archiveHome) {
   return token;
 }
 
-async function callApi(path, token, options = {}) {
+async function callApi(path, token, options = {}, fetchImpl = fetch) {
   const init = { ...options, headers: { Authorization: `Bearer ${token}`, ...(options.headers || {}) } };
   if (init.body && typeof init.body === 'object') {
     init.body = JSON.stringify(init.body);
     init.headers['Content-Type'] = 'application/json';
   }
-  const response = await fetch(ARCHIVE_BASE + path, init);
+  const response = await fetchImpl(ARCHIVE_BASE + path, init);
   if (!response.ok) {
     const detail = await response.text().catch(() => '');
     throw new Error(`WeComArchive ${path} 返回 ${response.status}${detail ? '：' + detail.slice(0, 120) : ''}`);
@@ -78,9 +78,9 @@ async function callApi(path, token, options = {}) {
   return response.json();
 }
 
-async function isServerUp() {
+async function isServerUp(fetchImpl) {
   try {
-    const response = await fetch(`${ARCHIVE_BASE}/api/v1/health`, { signal: AbortSignal.timeout(2000) });
+    const response = await fetchImpl(`${ARCHIVE_BASE}/api/v1/health`, { signal: AbortSignal.timeout(2000) });
     return response.ok;
   } catch {
     return false;
@@ -116,23 +116,23 @@ function hideArchiveWindow(pid) {
   } catch { /* 隐藏失败不影响采集 */ }
 }
 
-async function ensureServer(archiveHome) {
-  if (await isServerUp()) return { started: false };
+async function ensureServer(archiveHome, fetchImpl) {
+  if (await isServerUp(fetchImpl)) return { started: false };
   await launchArchive(archiveHome);
   for (let i = 0; i < 30; i += 1) {
     await sleep(1000);
-    if (await isServerUp()) return { started: true };
+    if (await isServerUp(fetchImpl)) return { started: true };
   }
   throw new Error('WeComArchive 启动后 30 秒仍未监听 9812');
 }
 
-async function runCollection(token, timeoutMs) {
-  await callApi('/api/v1/collections/local?data_redaction=true', token, { method: 'POST' });
+async function runCollection(token, timeoutMs, fetchImpl) {
+  await callApi('/api/v1/collections/local?data_redaction=true', token, { method: 'POST' }, fetchImpl);
   const startedAt = Date.now();
   let progress = null;
   while (Date.now() - startedAt < timeoutMs) {
     await sleep(800);
-    progress = await callApi('/api/v1/collections/local/progress', token);
+    progress = await callApi('/api/v1/collections/local/progress', token, {}, fetchImpl);
     if (!progress.running) return progress;
   }
   throw new Error(`采集超时（${Math.round(timeoutMs / 1000)}s）：${progress ? progress.stage || '' : '无进度'}`);
@@ -214,16 +214,16 @@ export function readConversation(conversationId, archiveHome = DEFAULT_ARCHIVE_H
 }
 
 /** 只触发一次采集，不做合并（归档页的「采集」按钮用）。 */
-export async function collectNow({ archiveHome = DEFAULT_ARCHIVE_HOME, timeoutMs = 180000 } = {}) {
-  const serverStarted = await ensureServer(archiveHome);
+export async function collectNow({ archiveHome = DEFAULT_ARCHIVE_HOME, fetchImpl = fetch, timeoutMs = 180000 } = {}) {
+  const serverStarted = await ensureServer(archiveHome, fetchImpl);
   const token = await readAccessToken(archiveHome);
-  const stage = await runCollection(token, timeoutMs);
+  const stage = await runCollection(token, timeoutMs, fetchImpl);
   return { stage, serverStarted };
 }
 
 /** 归档器自身的运行状态：版本、监听、会话/消息总数，供页面顶部状态条用。 */
-export async function archiveSummary({ archiveHome = DEFAULT_ARCHIVE_HOME } = {}) {
-  const up = await isServerUp();
+export async function archiveSummary({ archiveHome = DEFAULT_ARCHIVE_HOME, fetchImpl = fetch } = {}) {
+  const up = await isServerUp(fetchImpl);
   const local = listArchive(archiveHome);
   if (!up) {
     return {
@@ -236,8 +236,8 @@ export async function archiveSummary({ archiveHome = DEFAULT_ARCHIVE_HOME } = {}
   }
   const token = await readAccessToken(archiveHome);
   const [health, summary] = await Promise.all([
-    callApi('/api/v1/health', token).catch(() => null),
-    callApi('/api/v1/archive/summary', token).catch(() => null),
+    callApi('/api/v1/health', token, {}, fetchImpl).catch(() => null),
+    callApi('/api/v1/archive/summary', token, {}, fetchImpl).catch(() => null),
   ]);
   return {
     online: true,
@@ -254,9 +254,9 @@ export async function archiveSummary({ archiveHome = DEFAULT_ARCHIVE_HOME } = {}
 const EXPORT_FORMATS = new Set(['json', 'csv', 'html', 'md']);
 
 /** 导出本机归档（json/csv/html/md），返回归档器给出的落盘信息。 */
-export async function exportArchive({ format = 'json', archiveHome = DEFAULT_ARCHIVE_HOME } = {}) {
+export async function exportArchive({ format = 'json', archiveHome = DEFAULT_ARCHIVE_HOME, fetchImpl = fetch } = {}) {
   if (!EXPORT_FORMATS.has(format)) throw new Error(`不支持的格式：${format}`);
-  await ensureServer(archiveHome);
+  await ensureServer(archiveHome, fetchImpl);
   const token = await readAccessToken(archiveHome);
   return callApi('/api/v1/exports/local', token, {
     method: 'POST',
@@ -268,7 +268,7 @@ export async function exportArchive({ format = 'json', archiveHome = DEFAULT_ARC
       conversationOrder: 'descending',
       messageOrder: 'ascending',
     },
-  });
+  }, fetchImpl);
 }
 
 // 从归档消息里算「跟进」相关的时间线：以我们主动发出的消息为准
@@ -373,13 +373,13 @@ function mergeIntoLeads(leads, archive) {
  * @returns {{matched:number, chatTotal:number, conversations:number, messages:number,
  *            serverStarted:boolean, stage:string, unmatched:string[]}}
  */
-export async function syncChats({ leads, archiveHome = DEFAULT_ARCHIVE_HOME, timeoutMs = 180000, allowedSourceIds } = {}) {
+export async function syncChats({ leads, archiveHome = DEFAULT_ARCHIVE_HOME, fetchImpl = fetch, timeoutMs = 180000, allowedSourceIds } = {}) {
   if (!Array.isArray(leads)) throw new Error('syncChats 需要 leads 数组');
 
-  const { started } = await ensureServer(archiveHome);
+  const { started } = await ensureServer(archiveHome, fetchImpl);
   const token = await readAccessToken(archiveHome);
 
-  const progress = await runCollection(token, timeoutMs);
+  const progress = await runCollection(token, timeoutMs, fetchImpl);
   const archive = readArchive(archiveHome, allowedSourceIds);
   const merged = mergeIntoLeads(leads, archive);
 

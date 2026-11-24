@@ -4,12 +4,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { archiveSummary } from './chat-sync.mjs';
+import { businessDate } from './sales-daily.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const CONFIG = join(HERE, 'wecom-sync.config.json');
-const STATE = join(HERE, 'wecom-sync.state.json');
-const PID_FILE = join(HERE, 'wecom-sync.pid');
-const LOG = join(HERE, 'sync.log');
 
 const TOKEN_TTL = 5 * 60 * 1000;
 let tokenCache = { value: null, at: 0, corpId: '' };
@@ -33,14 +30,14 @@ function alive(pid) {
   }
 }
 
-async function wecomToken(corpId, secret) {
+async function wecomToken(corpId, secret, fetchImpl) {
   const now = Date.now();
   if (tokenCache.value && tokenCache.corpId === corpId && now - tokenCache.at < TOKEN_TTL) {
     return tokenCache.value;
   }
   const url = 'https://qyapi.weixin.qq.com/cgi-bin/gettoken?corpid='
     + encodeURIComponent(corpId) + '&corpsecret=' + encodeURIComponent(secret);
-  const response = await fetch(url, { signal: AbortSignal.timeout(8000) });
+  const response = await fetchImpl(url, { signal: AbortSignal.timeout(8000) });
   const data = await response.json();
   if (data.errcode) {
     throw Object.assign(new Error(data.errmsg || 'gettoken 失败'), { code: data.errcode });
@@ -49,8 +46,8 @@ async function wecomToken(corpId, secret) {
   return data.access_token;
 }
 
-export async function probeWecom(override) {
-  const config = readJson(CONFIG, null);
+export async function probeWecom(override, { fetchImpl = fetch, workerHome = HERE, readSyncConfig } = {}) {
+  const config = readSyncConfig ? readSyncConfig() : readJson(join(workerHome, 'wecom-sync.config.json'), null);
   const corpId = (override?.corpId || config?.corpId || '').trim();
   const secret = (override?.secret || config?.secret || '').trim();
   if (!corpId || !secret) {
@@ -58,7 +55,7 @@ export async function probeWecom(override) {
   }
   let token;
   try {
-    token = await wecomToken(corpId, secret);
+    token = await wecomToken(corpId, secret, fetchImpl);
   } catch (error) {
     return {
       ok: false,
@@ -74,7 +71,7 @@ export async function probeWecom(override) {
   let code = null;
   let message = '';
   try {
-    const response = await fetch(
+    const response = await fetchImpl(
       'https://qyapi.weixin.qq.com/cgi-bin/externalcontact/get_follow_user_list?access_token='
         + encodeURIComponent(token),
       { signal: AbortSignal.timeout(8000) },
@@ -103,15 +100,23 @@ export async function probeWecom(override) {
   };
 }
 
-function probeSync() {
+export function noContactPermission(state, at = Date.now()) {
+  return state.warningDay === businessDate(at) ? Object.values(state.memberWarnings || {})
+    .filter(row => row.code === 84061).map(row => ({ memberId: row.userId, code: row.code })) : [];
+}
+
+export const readWeComSyncState = (workerHome = HERE) => readJson(join(workerHome, 'wecom-sync.state.json'), {});
+
+function probeSync(workerHome, workerLogStatus) {
+  const PID_FILE = join(workerHome, 'wecom-sync.pid');
+  const LOG = join(workerHome, 'sync.log');
   const pid = existsSync(PID_FILE) ? Number(readFileSync(PID_FILE, 'utf8').trim()) : 0;
-  const state = readJson(STATE, {});
+  const state = readWeComSyncState(workerHome);
   const seen = state.seen && typeof state.seen === 'object' ? Object.keys(state.seen).length : 0;
   const pending = state.pending && typeof state.pending === 'object' ? Object.keys(state.pending).length : 0;
-  let lastLine = '';
-  let lastScan = '';
+  let { lastLine = '', lastScan = '' } = workerLogStatus?.() || {};
   try {
-    if (existsSync(LOG)) {
+    if (!lastLine && existsSync(LOG)) {
       const lines = readFileSync(LOG, 'utf8').replace(/^\uFEFF/, '').trim().split(/\r?\n/);
       lastLine = lines[lines.length - 1] || '';
       for (let i = lines.length - 1; i >= 0; i -= 1) {
@@ -130,13 +135,14 @@ function probeSync() {
     pending,
     lastScan,
     lastLine,
+    noContactPermission: noContactPermission(state),
   };
 }
 
-export async function connectionStatus({ leads = [], archiveHome } = {}) {
-  const wecom = await probeWecom();
-  const archive = await archiveSummary(archiveHome ? { archiveHome } : {}).catch(() => ({ online: false }));
-  const sync = probeSync();
+export async function connectionStatus({ leads = [], archiveHome, workerHome = HERE, fetchImpl = fetch, workerLogStatus, readSyncConfig } = {}) {
+  const wecom = await probeWecom(undefined, { fetchImpl, workerHome, readSyncConfig });
+  const archive = await archiveSummary({ archiveHome, fetchImpl }).catch(() => ({ online: false }));
+  const sync = probeSync(workerHome, workerLogStatus);
   const wecomLeads = leads.filter(item => item.wecom);
   const feishuOk = wecomLeads.filter(item => item.feishuSync === '已同步').length;
   const feishuFail = wecomLeads.filter(item => item.feishuSync && item.feishuSync !== '已同步').length;

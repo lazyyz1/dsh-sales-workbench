@@ -1,0 +1,235 @@
+import { existsSync, readFileSync } from 'node:fs';
+import { basename, dirname, join, resolve } from 'node:path';
+import { entriesFor, files, isSingle, readLegacyJson, singletonKey } from './layout.mjs';
+import { hasCompletedMigration, migrateJsonToSqlite } from './migrate.mjs';
+import { connect, databaseName, immediate, insertCustomer, putDocument } from './schema.mjs';
+import { ensurePeopleSchema, peopleMigration } from '../people.mjs';
+import { rekeyPeopleRows } from '../people-references.mjs';
+
+const stores = new Map();
+const legacyNames = new Map(Object.entries(files).map(([file, namespace]) => [namespace, file]));
+const decode = row => row && { ...row, body: JSON.parse(row.body) };
+
+export class WorkbenchStorageError extends Error {
+  constructor(status, message) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export const peopleUpgradeMessage = '数据升级未完成，请运行 scripts/migrate-people.mjs';
+const legacyReference = /(?:feishu-[a-f0-9]{32}|(?<!local-)wecom-[a-f0-9]{24})(?![a-f0-9])/;
+
+function needsPeopleMigration(folder, sqlite) {
+  if (existsSync(join(folder, 'people-migration.json')) || existsSync(join(folder, 'people-migration.lock'))) return true;
+  if (sqlite) {
+    const db = connect(join(folder, databaseName), true);
+    try {
+      if (db.prepare('SELECT 1 FROM workbench_migrations WHERE name = ?').get(peopleMigration)) return false;
+      if (db.prepare('SELECT owner_id, body FROM customers').all().some(row => legacyReference.test(row.body)) ||
+        db.prepare('SELECT namespace, key, body FROM documents').all().some(row =>
+          legacyReference.test(row.key) || legacyReference.test(row.body) || row.namespace === 'sales-team-owner')) return true;
+    } finally { db.close(); }
+  } else if (Object.keys(files).some(name => {
+    const file = join(folder, name);
+    return existsSync(file) && legacyReference.test(readFileSync(file, 'utf8'));
+  })) return true;
+  for (const name of [sqlite ? databaseName : 'employee-wecom-chats.sqlite', 'employee-collection.sqlite', 'wecom-notifications.sqlite']) {
+    const file = join(folder, name);
+    if (!existsSync(file)) continue;
+    const db = connect(file, true);
+    let found = false;
+    const visit = id => { found ||= legacyReference.test(id ?? ''); };
+    try {
+      rekeyPeopleRows(db, { has(id) { visit(id); return false; }, get(id) { visit(id); } });
+      if (found) return true;
+    } finally { db.close(); }
+  }
+  return false;
+}
+
+function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavailable = false } = {}) {
+  const filename = join(folder, databaseName);
+  let activeDb;
+  const unavailable = () => new WorkbenchStorageError(503, peopleUnavailable ? peopleUpgradeMessage :
+    '工作台迁移失败，当前为只读模式。请核对服务端迁移日志。');
+  function runOn(db, work) {
+    const previous = activeDb;
+    activeDb = db;
+    try { return work(); } finally { activeDb = previous; }
+  }
+  function read(query) {
+    if (activeDb) return query(activeDb);
+    const db = connect(filename, true);
+    try { return query(db); } finally { db.close(); }
+  }
+  function transaction(work) {
+    if (migrationError) throw unavailable();
+    if (activeDb?.isTransaction) return work();
+    const db = connect(filename);
+    try { return immediate(db, () => runOn(db, work)); } finally { db.close(); }
+  }
+
+  function legacyFile(name, fallback) {
+    const path = join(folder, name);
+    try { return existsSync(path) ? readLegacyJson(path) : fallback; }
+    catch (error) {
+      console.error('[sales-inbox] 只读模式无法读取 ' + name + '：' + error.message);
+      return fallback;
+    }
+  }
+  function listCustomers({ ownerId } = {}) {
+    if (migrationError && !sqlite) {
+      const single = legacyFile('lead.json', null);
+      const leads = legacyFile('leads.json', single?.id ? [single] : []);
+      return (Array.isArray(leads) ? leads : []).filter(lead => lead?.id &&
+        (ownerId === undefined || (lead.owner?.id ?? null) === ownerId))
+        .map(body => ({ id: body.id, owner_id: body.owner?.id ?? null, version: 0, body }));
+    }
+    return read(db => (ownerId === undefined ? db.prepare('SELECT * FROM customers ORDER BY rowid').all()
+      : db.prepare('SELECT * FROM customers WHERE owner_id IS ? ORDER BY rowid').all(ownerId)).map(decode));
+  }
+  function getCustomer(id) {
+    return migrationError && !sqlite ? listCustomers().find(row => row.id === id)
+      : read(db => decode(db.prepare('SELECT * FROM customers WHERE id = ?').get(id)));
+  }
+  function addCustomer(body) {
+    return transaction(() => {
+      if (getCustomer(body.id)) throw new WorkbenchStorageError(409, '客户已存在，请刷新后重试');
+      insertCustomer(activeDb, body);
+      return getCustomer(body.id);
+    });
+  }
+  function updateCustomer(id, mutate, { expectedVersion } = {}) {
+    return transaction(() => {
+      const current = getCustomer(id);
+      if (!current || (expectedVersion !== undefined && expectedVersion !== current.version)) {
+        throw new WorkbenchStorageError(current || expectedVersion !== undefined ? 409 : 404,
+          current || expectedVersion !== undefined ? '客户资料已更新，请刷新后重试' : '找不到该客户');
+      }
+      const next = mutate(current.body);
+      if (!next || next.id !== id || typeof next.then === 'function') throw new TypeError('客户更新必须同步返回同一客户');
+      activeDb.prepare('UPDATE customers SET body = ?, owner_id = ?, version = version + 1, updated_at = ? WHERE id = ?')
+        .run(JSON.stringify(next), next.owner?.id ?? null, new Date().toISOString(), id);
+      return getCustomer(id);
+    });
+  }
+
+  function doc(namespace) {
+    function entries() {
+      if (!migrationError || sqlite) return read(db => db.prepare('SELECT key, body FROM documents WHERE namespace = ? ORDER BY rowid')
+        .all(namespace).map(row => [row.key, JSON.parse(row.body)]));
+      const name = legacyNames.get(namespace);
+      if (!name || name === 'leads.json') return [];
+      const data = legacyFile(name);
+      if (data === undefined) return [];
+      try { return entriesFor(name, data); }
+      catch (error) {
+        console.error('[sales-inbox] 只读模式无法读取 ' + name + '：' + error.message);
+        return [];
+      }
+    }
+    const get = key => migrationError && !sqlite ? entries().find(([id]) => id === key)?.[1] : read(db => {
+      const row = db.prepare('SELECT body FROM documents WHERE namespace = ? AND key = ?').get(namespace, key);
+      return row && JSON.parse(row.body);
+    });
+    const set = (key, value) => transaction(() => putDocument(activeDb, namespace, key, value));
+    return {
+      get, set, entries,
+      update(key, mutate) {
+        return transaction(() => {
+          const value = mutate(get(key));
+          if (value !== undefined) {
+            if (typeof value?.then === 'function') throw new TypeError('文档更新必须同步完成');
+            set(key, value);
+          }
+          return value;
+        });
+      },
+      delete: key => transaction(() => activeDb.prepare('DELETE FROM documents WHERE namespace = ? AND key = ?').run(namespace, key)),
+    };
+  }
+
+  function readFile(name, fallback) {
+    if (!Object.hasOwn(files, name)) throw new Error('未知工作台业务文件：' + name);
+    if (migrationError && !sqlite) return legacyFile(name, fallback);
+    if (name === 'leads.json') return listCustomers().map(row => row.body);
+    const namespace = files[name];
+    const data = doc(namespace);
+    if (isSingle(namespace)) {
+      const value = data.get(singletonKey);
+      return value === undefined ? fallback : value;
+    }
+    const entries = data.entries();
+    if (entries.length === 1 && entries[0][0] === singletonKey && entries[0][1] === null &&
+        name === 'customer-dossier-target.json') return null;
+    return entries.length ? Object.fromEntries(entries) : fallback;
+  }
+  function writeFile(name, value) {
+    if (!Object.hasOwn(files, name) || name === 'leads.json') throw new Error('无法按文档写入业务文件：' + name);
+    const data = doc(files[name]);
+    return transaction(() => {
+      const next = new Map(entriesFor(name, value));
+      for (const [key] of data.entries()) if (!next.has(key)) data.delete(key);
+      for (const [key, value] of next) data.set(key, value);
+    });
+  }
+  return { filename, sqlite, peopleUnavailable, readOnly: Boolean(migrationError), migrationError, unavailable, runOn, read, transaction, doc,
+    getCustomer, listCustomers, insertCustomer: addCustomer, updateCustomer, readFile, writeFile };
+}
+
+export function initializeWorkbench(folder, { log = console.error, requirePeople = false } = {}) {
+  folder = resolve(folder);
+  const previous = stores.get(folder);
+  if (previous && !previous.readOnly && !requirePeople) return previous;
+  let failure;
+  let sqlite = false;
+  let peopleUnavailable = false;
+  try {
+    sqlite = hasCompletedMigration(folder);
+    const upgrading = ['.upgrade-3083.lock', '.upgrade-3083-recovery.json'].some(name => existsSync(join(folder, name)));
+    peopleUnavailable = requirePeople && (upgrading || needsPeopleMigration(folder, sqlite));
+    if (peopleUnavailable) failure = new Error(peopleUpgradeMessage);
+    else {
+      migrateJsonToSqlite(folder, { apply: true });
+      const db = connect(join(folder, databaseName));
+      try { ensurePeopleSchema(db); } finally { db.close(); }
+      sqlite = true;
+    }
+  }
+  catch (error) {
+    failure = error;
+    log('[sales-inbox] SQLite 迁移失败，使用旧数据只读启动：' + error.message);
+  }
+  const workbench = createWorkbench(folder, failure, { sqlite, peopleUnavailable });
+  stores.set(folder, workbench);
+  return workbench;
+}
+
+export function workbenchFor(folder) {
+  return stores.get(resolve(folder)) || initializeWorkbench(folder);
+}
+
+export function storeLead(storage, id, mutate) {
+  return storage.transaction(() => {
+    const current = storage.getCustomer(id);
+    const next = mutate(current?.body);
+    if (next === undefined) return current?.body;
+    if (next.id !== id) throw new TypeError('客户 ID 与目标不符');
+    return (current ? storage.updateCustomer(id, () => next) : storage.insertCustomer(next)).body;
+  });
+}
+
+export function businessFile(file) {
+  const name = basename(file);
+  const workbench = () => workbenchFor(dirname(file));
+  const document = () => workbench().doc(Object.hasOwn(files, name) ? files[name] : name);
+  return { load: () => Object.fromEntries(document().entries()), get: key => document().get(key),
+    set: (key, value) => document().set(key, value),
+    store: (key, fields) => document().update(key, current => ({ ...current, ...fields })),
+    update: (key, mutate) => document().update(key, mutate),
+    transaction: work => workbench().transaction(work),
+    archiveLegacy(value) {
+      workbench().doc('before-business-events').update(name, original => original ?? value);
+    } };
+}

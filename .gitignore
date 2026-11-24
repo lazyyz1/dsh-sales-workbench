@@ -11,6 +11,8 @@ logs/
 *.log
 *.pid
 *.sqlite*
+*.json.migrated
+workbench-backups/
 *.db
 *.db-shm
 *.db-wal
@@ -23,6 +25,12 @@ logs/
 *.zip
 wecom-sync.config.json
 wecom-sync.state.json
+wecom-sync.state.json.*
+.customer-identity-backups/
+.upgrade-3083*
+.workbench-master-key
+deployment-overrides.local.mjs
+*.identity-tmp
 wecom-callback.config.json
 sales-team-access.json
 sales-feishu-company.json
@@ -30,3 +38,5 @@ sales-accounts.json
 sales-team-owner.json
 leads.json
 employee-wecom-chats.sqlite
+onboarding-state.json*
+team-origin.txt

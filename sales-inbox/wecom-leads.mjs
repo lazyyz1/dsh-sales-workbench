@@ -1,0 +1,104 @@
+import { createHash } from 'node:crypto';
+import { weComOwnerId } from './sales-wecom-login.mjs';
+
+export const weComCustomerId = (corpId, externalId) =>
+  'WECOM-' + createHash('sha256').update(corpId + ':' + externalId).digest('hex').slice(0, 24);
+export const isWeComCustomerId = value => typeof value === 'string' && /^WECOM-[a-f0-9]{24}$/.test(value);
+export const isLocalWeComCustomerId = value => typeof value === 'string' && value.startsWith('local-wecom-');
+export const validWeComId = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(value);
+export const validWeComName = value => typeof value === 'string' && !!value.trim() && value.length <= 200;
+
+function matchingClues(body) {
+  if (!body.matchingClues || typeof body.matchingClues !== 'object') return {};
+  const input = body.matchingClues;
+  const strings = ['name', 'corpName', 'remark', 'description', 'remark_corp_name'];
+  return {
+    ...Object.fromEntries(strings.map(key => [key, typeof input[key] === 'string' ? input[key].trim().slice(0, 500) : ''])),
+    remark_mobiles: Array.isArray(input.remark_mobiles) ? input.remark_mobiles
+      .filter(value => typeof value === 'string').slice(0, 30).map(value => value.slice(0, 80)) : [],
+    createtime: Number.isSafeInteger(input.createtime) && input.createtime > 0 ? input.createtime : null,
+  };
+}
+
+export function prepareWeComImport(body, at, existing, RequestError, resolveOwner) {
+  const { corpId, externalId, name, memberId, ownerName, enteredAt, addWay, backfill } = body;
+  if (!validWeComId(corpId) || !validWeComId(externalId) || !validWeComId(memberId) ||
+      !validWeComName(name) || !validWeComName(ownerName) || !Number.isFinite(Date.parse(enteredAt))) {
+    throw new RequestError(400, '企微客资缺少有效的客户、接待人或添加时间。');
+  }
+  const id = weComCustomerId(corpId, externalId);
+  const owner = resolveOwner ? resolveOwner(corpId, memberId, ownerName.trim()) :
+    { id: weComOwnerId(corpId, memberId), name: ownerName.trim() };
+  if (existing?.owner && (existing.wecomOwnerId ?? existing.owner.id) !== owner.id) {
+    throw new RequestError(409, '该客户已归属其他接待人，请先核对企微。');
+  }
+  const lead = existing ? { ...existing } : {
+    id, name: name.trim(), contact: '',
+    source: backfill === true ? '企微存量导入' : addWay === 1 ? '企微扫码' : addWay === 10 ? '视频号添加' : '企微客户联系',
+    note: backfill === true ? '从企微同步的存量客户。' : '企微新增客户，等待接待人记录首联。', enteredAt, nextAt: '',
+    events: [{ type: 'import', id: 'wecom-import:' + id, at, actor: '企业微信',
+      text: (backfill === true ? '存量客户直接归属 ' : '新增客户直接归属 ') + owner.name,
+      ...(backfill === true ? {} : { wecomNotice: { type: 'assigned', ...(resolveOwner ? { recipient: owner.id } : { memberId }) } }) }],
+  };
+  if (!lead.owner) {
+    lead.owner = owner;
+    lead.stage = '待首联';
+  }
+  // memberName：企微里的接待员工显示名。飞书原客户表的「接待员工」和表上的自动化依赖它，不能用人员姓名代替。
+  lead.wecom = { ...(typeof lead.wecom === 'object' ? lead.wecom : {}), corpId, externalId, memberId, memberName: ownerName.trim(),
+    ...matchingClues(body),
+    ...(!existing && backfill === true ? { backfill: true } : {}) };
+  return lead;
+}
+
+export function applyWeComLifecycle(lead, body, at, RequestError, resolveOwner) {
+  const { corpId, externalId, kind, memberId, ownerName, operationId } = body;
+  if (!validWeComId(corpId) || !validWeComId(externalId) || !validWeComId(operationId) ||
+      !['removed', 'restored', 'owner-changed', 'matching-clues', 'transfer-failed'].includes(kind) ||
+      (kind === 'transfer-failed' && !validWeComId(memberId)) ||
+      (kind === 'matching-clues' && (!validWeComId(memberId) || !body.matchingClues)) ||
+      (kind === 'owner-changed' && (!validWeComId(memberId) || !validWeComName(ownerName)))) {
+    throw new RequestError(400, '企微客户状态变更资料有误。');
+  }
+  if (!lead?.wecom || lead.wecom?.local || lead.id !== weComCustomerId(corpId, externalId)) {
+    throw new RequestError(404, '找不到该企微客户。');
+  }
+  if (kind === 'matching-clues') {
+    const ownerId = resolveOwner ? resolveOwner(corpId, memberId, lead.owner?.name).id : weComOwnerId(corpId, memberId);
+    if ((lead.wecomOwnerId ?? lead.owner?.id) !== ownerId) {
+      throw new RequestError(409, '客户负责人已变化，请重新获取匹配资料。');
+    }
+    const wecom = { ...lead.wecom, memberId, ...matchingClues(body) };
+    return JSON.stringify(wecom) === JSON.stringify(lead.wecom) ? lead : { ...lead, wecom };
+  }
+  const event = { id: operationId, at, actor: '企业微信' };
+  const events = lead.events || [];
+  if (events.some(row => row.id === operationId)) return lead;
+  if (kind === 'transfer-failed') {
+    return { ...lead, events: [{ ...event, type: 'wecom-transfer-failed',
+      text: '企微客户接替失败', reason: String(body.reason || '').slice(0, 100), memberId }, ...events] };
+  }
+  let next;
+  if (kind === 'owner-changed') {
+    const owner = resolveOwner ? resolveOwner(corpId, memberId, ownerName.trim()) :
+      { id: weComOwnerId(corpId, memberId), name: ownerName.trim() };
+    if ((lead.wecomOwnerId ?? lead.owner?.id) === owner.id) {
+      const wecom = { ...lead.wecom, memberId, memberName: ownerName.trim(), ...matchingClues(body) };
+      return JSON.stringify(wecom) === JSON.stringify(lead.wecom) ? lead : { ...lead, wecom };
+    }
+    next = { ...lead, owner, initialOwnerId: lead.initialOwnerId ?? lead.owner?.id,
+      wecomOwnerId: owner.id, wecom: { ...lead.wecom, corpId, externalId, memberId, memberName: ownerName.trim(),
+        ...matchingClues({ matchingClues: body.matchingClues || {} }) } };
+    Object.assign(event, { type: 'handoff', fromOwner: lead.owner, toOwner: owner,
+      text: '企微客户转交至 ' + owner.name,
+      wecomNotice: { type: 'handoff', ...(resolveOwner ? { recipient: owner.id } : { memberId }) } });
+  } else {
+    const removed = kind === 'removed';
+    if (Boolean(lead.wecom.removed) === removed) return lead;
+    next = { ...lead, queueOverride: removed ? 'closed' : 'following',
+      wecom: { ...lead.wecom, corpId, externalId, removed } };
+    Object.assign(event, { type: 'wecom-' + kind, text: removed ? '客户已不在企微好友列表' : '客户重新出现在企微好友列表' });
+  }
+  next.events = [event, ...events];
+  return next;
+}

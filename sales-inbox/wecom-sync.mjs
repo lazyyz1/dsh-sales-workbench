@@ -1,373 +1,457 @@
 #!/usr/bin/env node
-/**
- * 企微「客户联系」→ 销售工作台 常驻同步器
- *
- * 设计原则
- *  - 只认「新增」：首次运行建立基线，不把历史客户灌进工作台。
- *  - 归属真实接待人：取 follow_user 里 createtime 最早的那位，而不是脚本传的 memberId。
- *  - 失败不吞：导入失败的客户留在 pending，下一轮重试；成功才写 seen。
- *  - 不依赖公网：纯出站轮询，只需企微后台把本机出口 IP 加进自建应用的「可信 IP」。
- *
- * 用法
- *   node wecom-sync.mjs --once          # 跑一轮就退出，验证连通性
- *   node wecom-sync.mjs                 # 常驻轮询
- *   node wecom-sync.mjs --rebuild       # 丢弃基线重新建立（不会重复导入，靠工作台侧去重）
- */
-
-import { readFileSync, writeFileSync, existsSync, renameSync } from 'node:fs';
+import { closeSync, existsSync, openSync, readFileSync, renameSync, unlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { createHash } from 'node:crypto';
+import { fileURLToPath, pathToFileURL } from 'node:url';
+import { createHash, randomUUID } from 'node:crypto';
+import { businessDate } from './sales-daily.mjs';
+import { contactImport, createWeComContactApi, matchingClues } from './wecom-contact-api.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
-const argv = process.argv.slice(2);
-const flag = name => argv.includes('--' + name);
-const optOf = name => {
-  const i = argv.indexOf('--' + name);
-  return i >= 0 && argv[i + 1] && !argv[i + 1].startsWith('--') ? argv[i + 1] : null;
-};
+const readJson = file => JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
+import { createWorkbenchConfig } from './workbench-config.mjs';
+import { createSandbox } from './sandbox.mjs';
+import { connect, databaseName } from './store/schema.mjs';
 
-const configPath = resolve(optOf('config') || join(HERE, 'wecom-sync.config.json'));
-const statePath = resolve(optOf('state') || join(HERE, 'wecom-sync.state.json'));
-
-const sleep = ms => new Promise(done => setTimeout(done, ms));
+const emptyState = () => ({ baselineDone: false, memberContacts: {}, seen: {}, pending: {}, missing: {}, members: [], memberWarnings: {} });
+const wait = ms => new Promise(done => setTimeout(done, ms));
 const stamp = () => new Date().toISOString().replace('T', ' ').slice(0, 19);
-const log = (...parts) => console.log(stamp(), ...parts);
-const warn = (...parts) => console.warn(stamp(), 'WARN', ...parts);
+const clueVersion = clues => createHash('sha256').update(JSON.stringify(clues)).digest('hex');
 
-function loadConfig() {
-  if (!existsSync(configPath)) {
-    console.error(`缺少配置文件：${configPath}`);
-    console.error('复制 wecom-sync.config.example.json 为 wecom-sync.config.json 后填入 corpId / secret。');
-    process.exit(2);
+function stateLock(path) {
+  const lock = path + '.lock';
+  let fd;
+  try { fd = openSync(lock, 'wx'); }
+  catch (error) {
+    if (error.code !== 'EEXIST') throw error;
+    const pid = Number(readFileSync(lock, 'utf8'));
+    if (!Number.isInteger(pid) || pid <= 0) throw new Error('同步状态正在使用，请稍后重试。');
+    try { process.kill(pid, 0); }
+    catch (failure) {
+      if (failure.code !== 'ESRCH') throw failure;
+      unlinkSync(lock);
+      fd = openSync(lock, 'wx');
+    }
+    if (fd === undefined) throw new Error('同步状态正在使用，请停止另一同步器后重试。');
   }
-  const raw = JSON.parse(readFileSync(configPath, 'utf8').replace(/^\uFEFF/, ''));
-  const config = {
-    corpId: String(raw.corpId || '').trim(),
-    secret: String(raw.secret || '').trim(),
-    workbenchPort: Number(raw.workbenchPort || 3083),
-    intervalSec: Math.max(30, Number(raw.intervalSec || 120)),
-    callGapMs: Math.max(0, Number(raw.callGapMs ?? 120)),
-    importExisting: raw.importExisting === true,
-    maxPerTick: Math.max(1, Number(raw.maxPerTick || 40)),
-  };
-  if (!/^ww[A-Za-z0-9]+$/.test(config.corpId)) {
-    console.error('corpId 格式不对，应为 ww 开头的企业 ID。');
-    process.exit(2);
-  }
-  if (config.secret.length < 20) {
-    console.error('secret 太短，请填写自建应用的 Secret。');
-    process.exit(2);
-  }
-  return config;
-}
-
-const config = loadConfig();
-
-/* ── 工作台本地接口 ─────────────────────────────────────────── */
-
-const WORKBENCH = `http://127.0.0.1:${config.workbenchPort}`;
-const workbenchAuth = { 'x-sales-pilot': createHash('sha256').update('sales-wecom-import:' + config.secret).digest('hex') };
-
-async function workbenchReady() {
   try {
-    const response = await fetch(`${WORKBENCH}/sales/api/lead`, { headers: workbenchAuth, signal: AbortSignal.timeout(5000) });
-    if (!response.ok) return `工作台返回 ${response.status}`;
-    const data = await response.json();
-    if (!Array.isArray(data.leads)) return '工作台没有返回客资列表';
-    return null;
+    try { writeFileSync(fd, String(process.pid)); }
+    finally { closeSync(fd); }
   } catch (error) {
-    return `连不上工作台 ${WORKBENCH}：${error.message}`;
+    unlinkSync(lock);
+    throw error;
   }
+  return () => unlinkSync(lock);
 }
 
-async function importLead(payload) {
-  const response = await fetch(`${WORKBENCH}/sales/api/lead`, {
-    method: 'POST',
-    headers: { 'content-type': 'application/json', ...workbenchAuth },
-    body: JSON.stringify({ action: 'wecom-import', ...payload }),
-    signal: AbortSignal.timeout(60000),
-  });
-  const text = await response.text();
-  let data = null;
-  try { data = JSON.parse(text); } catch { /* 非 JSON，保留原文 */ }
-  if (response.status === 409) return { skipped: true, reason: data?.error || '该客户已归属其他接待人' };
-  if (!response.ok) throw new Error(data?.error || `工作台返回 ${response.status}`);
-  return { created: data?.created === true, lead: data?.lead };
-}
+export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenchRequest = fetchImpl, workbenchOrigin, now = Date.now, sleep = wait,
+  log = (...parts) => console.log(stamp(), ...parts), warn = (...parts) => console.warn(stamp(), 'WARN', ...parts) }) {
+  const { corpId, secret } = config;
+  const maxPerTick = Math.max(1, Math.floor(Number(config.maxPerTick) || 40));
+  let activeState;
+  const { get, detail, memberName: lookupName } = createWeComContactApi(config, { fetchImpl, now, sleep,
+    onTrustedIpError(ip) {
+      if (!activeState) return;
+      const previous = activeState.trustedIp;
+      if (previous?.status === 'blocked' && previous.ip === (ip || '') && previous.corpId === corpId) return;
+      const at = now();
+      activeState.trustedIp = { status: 'blocked', ip: ip || '', corpId, at };
+      const changes = activeState.trustedIpChanges ??= [];
+      if (ip && (changes.at(-1)?.ip !== ip || changes.at(-1)?.corpId !== corpId)) {
+        changes.push({ id: randomUUID(), ip, corpId, at });
+      }
+      save(activeState);
+    } });
+  const workbench = workbenchOrigin || 'http://127.0.0.1:' + (config.workbenchPort || 3083);
+  const worker = { 'x-sales-pilot': createHash('sha256').update('sales-wecom-import:' + secret).digest('hex') };
+  const names = new Map();
 
-/* ── 企微 API ───────────────────────────────────────────────── */
-
-const API = 'https://qyapi.weixin.qq.com/cgi-bin';
-let tokenCache = { value: '', expiresAt: 0 };
-
-const TOKEN_ERRORS = {
-  40013: 'CorpID 无效',
-  40001: 'Secret 无效（或已被重置）',
-  60020: '本机出口 IP 未加入该自建应用的「可信 IP」白名单',
-  48002: '应用没有「客户联系」权限，需主管理员在客户与上下游里授权',
-  301002: '没有该接口权限',
-};
-
-async function wecomGet(path, query = {}, { retryToken = true } = {}) {
-  const url = new URL(API + path);
-  for (const [key, value] of Object.entries(query)) url.searchParams.set(key, String(value));
-  const response = await fetch(url, { signal: AbortSignal.timeout(15000) });
-  if (!response.ok) throw new Error(`企微 HTTP ${response.status}（${path}）`);
-  const data = await response.json();
-  if (data.errcode === 0) return data;
-  if (data.errcode === 42001 || data.errcode === 40014) {
-    tokenCache = { value: '', expiresAt: 0 };
-    if (retryToken) return wecomGet(path, query, { retryToken: false });
-  }
-  const hint = TOKEN_ERRORS[data.errcode];
-  const detail = `企微接口失败（${path}）：errcode=${data.errcode} ${data.errmsg || ''}`;
-  throw new Error(hint ? `${detail} → ${hint}` : detail);
-}
-
-async function getToken(force = false) {
-  if (!force && tokenCache.value && Date.now() < tokenCache.expiresAt) return tokenCache.value;
-  const data = await wecomGet('/gettoken', { corpid: config.corpId, corpsecret: config.secret });
-  tokenCache = { value: data.access_token, expiresAt: Date.now() + (Number(data.expires_in || 7200) - 300) * 1000 };
-  return tokenCache.value;
-}
-
-async function followUserList(token) {
-  const data = await wecomGet('/externalcontact/get_follow_user_list', { access_token: token });
-  return Array.isArray(data.follow_user) ? data.follow_user.filter(Boolean) : [];
-}
-
-async function externalList(token, userId) {
-  const data = await wecomGet('/externalcontact/list', { access_token: token, userid: userId });
-  return Array.isArray(data.external_userid) ? data.external_userid.filter(Boolean) : [];
-}
-
-async function externalDetail(token, externalUserId) {
-  const data = await wecomGet('/externalcontact/get', { access_token: token, external_userid: externalUserId });
-  if (!data || !data.external_contact) return null;
-  // follow_user 在响应顶层，不在 external_contact 里；必须显式合并，否则归属永远取不到
-  return {
-    ...data.external_contact,
-    follow_user: Array.isArray(data.follow_user) ? data.follow_user : [],
-  };
-}
-
-const nameCache = new Map();
-
-async function memberName(token, userId) {
-  if (nameCache.has(userId)) return nameCache.get(userId);
-  try {
-    const data = await wecomGet('/user/get', { access_token: token, userid: userId });
-    const name = String(data.name || '').trim() || userId;
-    nameCache.set(userId, name);
-    return name;
-  } catch (error) {
-    warn(`取员工姓名失败 userid=${userId}：${error.message}`);
-    nameCache.set(userId, userId);
-    return userId;
-  }
-}
-
-/* ── 状态 ───────────────────────────────────────────────────── */
-
-function loadState() {
-  if (!existsSync(statePath)) return { baselineDone: false, seen: {}, pending: {}, missing: {} };
-  try {
-    const raw = JSON.parse(readFileSync(statePath, 'utf8').replace(/^\uFEFF/, ''));
-    return {
-      baselineDone: raw.baselineDone === true,
-      seen: raw.seen && typeof raw.seen === 'object' ? raw.seen : {},
-      pending: raw.pending && typeof raw.pending === 'object' ? raw.pending : {},
-      missing: raw.missing && typeof raw.missing === 'object' ? raw.missing : {},
-    };
-  } catch (error) {
-    warn(`状态文件损坏，按空状态处理：${error.message}`);
-    return { baselineDone: false, seen: {}, pending: {}, missing: {} };
-  }
-}
-
-function saveState(state) {
-  const temp = statePath + '.tmp';
-  writeFileSync(temp, JSON.stringify(state, null, 2) + '\n', 'utf8');
-  renameSync(temp, statePath);
-}
-
-/* ── 主流程 ─────────────────────────────────────────────────── */
-
-const hash = (...parts) => createHash('sha256').update(parts.join(':')).digest('hex').slice(0, 24);
-
-/** 一轮：拉全量好友表 → 找差集 → 逐个导入 */
-async function tick(state) {
-  const token = await getToken();
-
-  let userIds;
-  try {
-    userIds = await followUserList(token);
-  } catch (error) {
-    throw new Error(`拿不到「配置了客户联系的成员」列表：${error.message}`);
-  }
-  if (userIds.length === 0) {
-    warn('这个企业还没有成员被配置客户联系权限，同步无事可做。');
-    return { scanned: 0, added: 0 };
+  function load() {
+    const state = existsSync(statePath) ? { ...emptyState(), ...readJson(statePath) } : emptyState();
+    for (const key of ['seen', 'missing', 'pending', 'memberWarnings', 'memberContacts']) {
+      state[key] = Object.assign(Object.create(null), state[key]);
+    }
+    return state;
   }
 
-  // externalId -> { members: Set, order: [] }
-  const present = new Map();
-  for (const userId of userIds) {
-    let list;
+  function save(state) {
+    const temp = statePath + '.tmp';
+    writeFileSync(temp, JSON.stringify(state, null, 2) + '\n', 'utf8');
+    renameSync(temp, statePath);
+  }
+
+  async function workbenchCall(body) {
+    const response = await workbenchRequest(workbench + '/sales/api/lead', { headers: worker, signal: AbortSignal.timeout(60000),
+      ...(body ? { method: 'POST', headers: { 'content-type': 'application/json', ...worker }, body: JSON.stringify(body) } : {}) });
+    const text = await response.text();
+    let data;
+    try { data = JSON.parse(text); }
+    catch (error) { throw new Error(`工作台返回非 JSON 响应（HTTP ${response.status}）`, { cause: error }); }
+    if (!response.ok) throw Object.assign(new Error(data?.error || `工作台返回 ${response.status}`), { status: response.status });
+    return data;
+  }
+
+  function warnMember(state, userId, error, message, dryRun = false) {
+    const key = JSON.stringify([userId, String(error.code || 'unknown')]);
+    const previous = Object.hasOwn(state.memberWarnings, key) && state.memberWarnings[key];
+    if (!previous) warn(message + error.message);
+    state.memberWarnings[key] = { userId, code: error.code || 'unknown', count: (previous?.count || 0) + 1 };
+    if (error.code === 84061 && !dryRun) save(state);
+  }
+
+  function startDay(state, dryRun) {
+    const date = businessDate(now());
+    if (state.warningDay === date) return;
+    const counts = Object.values(state.memberWarnings);
+    if (state.warningDay && counts.length) {
+      log(`${state.warningDay} 成员错误汇总：` + counts.map(row => `${row.userId}/${row.code} × ${row.count}`).join('，'));
+    }
+    state.warningDay = date;
+    state.memberWarnings = {};
+    if (!dryRun) save(state);
+  }
+
+  function denied(state, userId) {
+    return Object.hasOwn(state.memberWarnings, JSON.stringify([userId, '84061']));
+  }
+
+  async function scan(state, dryRun) {
+    startDay(state, dryRun);
+    const follow = await get('/externalcontact/get_follow_user_list');
+    if (!Array.isArray(follow.follow_user)) throw new Error('企微未返回客户联系成员列表');
+    const members = [...new Set(follow.follow_user.filter(value => typeof value === 'string' && value))];
+    state.members = members;
+    const present = new Map();
+    const additions = new Set();
+    let complete = true;
+    let readable = 0;
+    for (const member of members) {
+      if (denied(state, member)) continue;
+      try {
+        const result = await get('/externalcontact/list', { userid: member });
+        // WeCom omits an empty repeated field in some responses.
+        if (result.external_userid != null && !Array.isArray(result.external_userid)) throw new Error('客户列表格式有误');
+        readable++;
+        const previous = new Set(Object.hasOwn(state.memberContacts, member) ? state.memberContacts[member] : []);
+        const current = [...new Set((result.external_userid || []).filter(id => typeof id === 'string' && id))];
+        state.memberContacts[member] = current;
+        for (const id of current) {
+          if (!previous.has(id)) additions.add(id);
+          if (!present.has(id)) present.set(id, new Set());
+          present.get(id).add(member);
+        }
+      } catch (error) {
+        if (error.code !== 84061) complete = false;
+        warnMember(state, member, error, `拉 ${member} 的客户列表失败，本轮跳过：`, dryRun);
+      }
+    }
+    log(`扫描完成：${members.length} 名成员，${present.size} 位外部联系人。`);
+    if (!dryRun && complete && state.trustedIp?.status === 'blocked') {
+      state.trustedIp = { status: 'ok', ip: '', corpId, at: now() };
+      save(state);
+    }
+    return { present, additions, complete: complete && (readable > 0 || members.length === 0) };
+  }
+
+  async function memberName(state, member, dryRun) {
+    if (names.has(member)) return names.get(member);
     try {
-      list = await externalList(token, userId);
+      const name = await lookupName(member);
+      names.set(member, name);
+      return name;
     } catch (error) {
-      warn(`拉 ${userId} 的客户列表失败，本轮跳过此人：${error.message}`);
-      continue;
+      warnMember(state, member, error, `取员工姓名失败 userid=${member}：`, dryRun);
+      return member;
     }
-    for (const externalId of list) {
-      if (!present.has(externalId)) present.set(externalId, new Set());
-      present.get(externalId).add(userId);
-    }
-    await sleep(config.callGapMs);
   }
 
-  log(`扫描完成：${userIds.length} 名成员，${present.size} 位外部联系人。`);
-
-  // 首次运行：只建基线，不导入历史
-  if (!state.baselineDone && !config.importExisting) {
+  function baseline(state, present) {
     for (const externalId of present.keys()) {
-      state.seen[externalId] = { at: new Date().toISOString(), baseline: true };
+      if (!Object.hasOwn(state.seen, externalId)) state.seen[externalId] = { at: new Date(now()).toISOString(), baseline: true };
     }
     state.baselineDone = true;
-    saveState(state);
-    log(`已建立基线（${present.size} 位存量客户，未导入）。之后新增的客户才会进工作台。`);
-    return { scanned: present.size, added: 0, baseline: true };
-  }
-  state.baselineDone = true;
-
-  // 差集：见过的之外，加上上轮失败的
-  const candidates = [];
-  for (const externalId of present.keys()) {
-    if (!state.seen[externalId]) candidates.push(externalId);
-  }
-  for (const externalId of Object.keys(state.pending)) {
-    if (present.has(externalId) && !candidates.includes(externalId)) candidates.push(externalId);
   }
 
-  // 流失/删好友：记一笔，工作台暂不消费
-  for (const externalId of Object.keys(state.seen)) {
-    if (present.has(externalId) || state.seen[externalId]?.baseline) continue;
-    if (!state.missing[externalId]) {
-      state.missing[externalId] = { at: new Date().toISOString() };
-      log(`客户已不在任何成员的好友列表里：${externalId}（疑似删除或离职转接）`);
+  async function importContact(state, id, backfill, dryRun) {
+    const contact = await detail(id);
+    const first = contact.follows.find(item => Number(item.createtime) > 0);
+    if (!first) throw new Error('follow_user 缺少有效的 userid / createtime');
+    const ownerName = await memberName(state, first.userid, dryRun);
+    if (!dryRun) {
+      const result = await workbenchCall(contactImport(corpId, id, contact, first, ownerName, backfill));
+      log(`已导入 ${contact.name} → ${ownerName}（${result.created ? '新建' : '更新'}）`);
+    }
+    return { at: new Date(now()).toISOString(), owner: first.userid, name: contact.name, ownerName,
+      matchingClues: true, clueSnapshot: clueVersion(matchingClues(contact, first)) };
+  }
+
+  async function lifecycle(state, id, kind, extra = {}) {
+    const seen = state.seen[id];
+    const signature = JSON.stringify([kind, extra.memberId]);
+    if (seen.operation?.signature !== signature) {
+      seen.operation = { signature, id: randomUUID() };
+      save(state);
+    }
+    await workbenchCall({ action: 'wecom-lifecycle', corpId, externalId: id, kind, operationId: seen.operation.id, ...extra });
+    delete seen.operation;
+  }
+
+  function reconcile(state, rows, present, complete) {
+    for (const row of rows) {
+      if (row.corpId !== corpId || typeof row.externalId !== 'string') continue;
+      const seen = state.seen[row.externalId] ??= { at: new Date(now()).toISOString() };
+      delete state.pending[row.externalId];
+      if (row.ownerId?.startsWith('P-')) seen.ownerPersonId = row.ownerId;
+      delete seen.baseline;
+      seen.matchingClues = row.matchingClues === true || Object.hasOwn(row, 'createtime');
+      const candidates = present.get(row.externalId);
+      if (row.memberId) seen.owner = row.memberId;
+      else if (candidates?.size === 1 && complete) seen.owner = [...candidates][0];
+      // Existing uncounted missing entries are from the previous synchronizer.
+      if (row.removed) state.missing[row.externalId] = { count: 2, removed: true };
+      else if (!complete && !candidates && !state.missing[row.externalId]?.removed) delete state.missing[row.externalId];
     }
   }
 
-  let added = 0;
-  let failed = 0;
-  for (const externalId of candidates.slice(0, config.maxPerTick)) {
+  async function tick({ rebuild = false } = {}) {
+    const unlock = stateLock(statePath);
     try {
-      const contact = await externalDetail(token, externalId);
-      if (!contact || contact.external_userid !== externalId) throw new Error('企微未返回客户详情');
-
-      const follows = Array.isArray(contact.follow_user) ? contact.follow_user : [];
-      if (follows.length === 0) throw new Error('客户详情里没有 follow_user，无法确定接待人');
-
-      // 真实接待人 = 最早添加的那位
-      const first = follows
-        .filter(item => item && item.userid && Number(item.createtime) > 0)
-        .sort((a, b) => Number(a.createtime) - Number(b.createtime))[0];
-      if (!first) throw new Error('follow_user 缺少有效的 userid / createtime');
-
-      const ownerName = await memberName(token, first.userid);
-      const enteredAt = new Date(Number(first.createtime) * 1000).toISOString();
-      const name = String(contact.name || '').trim() || `企微客户 ${externalId.slice(-6)}`;
-
-      const result = await importLead({
-        corpId: config.corpId,
-        externalId,
-        name,
-        memberId: first.userid,
-        ownerName,
-        enteredAt,
-        addWay: Number(first.add_way) || 0,
-      });
-
-      if (result.skipped) {
-        log(`跳过 ${name}：${result.reason}`);
-      } else {
-        added += 1;
-        log(`已导入 ${name} → ${ownerName}（${result.created ? '新建' : '更新'}，飞书 ${result.lead?.feishuSync || '未知'}）`);
+      const state = load();
+      activeState = state;
+      const { leads } = await workbenchCall();
+      if (!Array.isArray(leads)) throw new Error('工作台没有返回客资列表');
+      const { present, additions, complete } = await scan(state, false);
+      if (rebuild) {
+        for (const id of Object.keys(state.seen)) if (state.seen[id].baseline) delete state.seen[id];
+        state.baselineDone = false;
+        delete state.backfillDone;
       }
-      state.seen[externalId] = { at: new Date().toISOString(), owner: first.userid, name };
-      delete state.pending[externalId];
-    } catch (error) {
-      failed += 1;
-      state.pending[externalId] = { at: new Date().toISOString(), error: error.message };
-      warn(`导入 ${externalId} 失败，留待下轮：${error.message}`);
-    }
-    await sleep(config.callGapMs);
+      reconcile(state, leads, present, complete);
+      if (!state.baselineDone) {
+        if (!complete) throw new Error('客户列表不完整，暂不建立基线');
+        baseline(state, present);
+        save(state);
+        log(`已建立基线（${present.size} 位存量客户，未导入）。`);
+        return { scanned: present.size, added: 0, baseline: true };
+      }
+      for (const id of additions) {
+        if (!Object.hasOwn(state.seen, id)) state.pending[id] ??= { at: new Date(now()).toISOString() };
+      }
+      if (complete) {
+        for (const id of Object.keys(state.pending)) if (!present.has(id)) delete state.pending[id];
+      }
+      // Persist the difference as work before spending this scan's detail budget.
+      save(state);
+      let added = 0;
+      let processed = 0;
+      const observed = [...present];
+      const first = (observed.findIndex(([id]) => id === state.scanCursor) + 1) % (observed.length || 1);
+      const rotated = [...observed.slice(first), ...observed.slice(0, first)];
+      const fresh = ([id]) => Object.hasOwn(state.pending, id) && !Object.hasOwn(state.seen, id);
+      for (const [id, owners] of [...rotated.filter(fresh), ...rotated.filter(row => !fresh(row))]) {
+        if (processed >= maxPerTick) break;
+        state.scanCursor = id;
+        const seen = Object.hasOwn(state.seen, id) && state.seen[id];
+        try {
+          if (!seen && fresh([id])) {
+            processed++;
+            state.seen[id] = await importContact(state, id, false, false);
+            delete state.pending[id];
+            save(state);
+            added++;
+            continue;
+          }
+          if (!seen || seen.baseline) continue;
+          if (state.missing[id]?.removed || seen.operation?.signature === JSON.stringify(['removed', undefined])) {
+            processed++;
+            await lifecycle(state, id, 'restored');
+            delete state.missing[id];
+            save(state);
+            continue;
+          }
+          delete state.missing[id];
+          if (seen.matchingClues && seen.owner && owners.has(seen.owner)) continue;
+          processed++;
+          const contact = await detail(id);
+          const current = contact.follows.find(item => item.userid === seen.owner);
+          if (current) {
+            const clues = matchingClues(contact, current);
+            if (!seen.matchingClues || seen.clueSnapshot !== clueVersion(clues)) {
+              await lifecycle(state, id, 'matching-clues', { memberId: current.userid, matchingClues: clues });
+              seen.matchingClues = true;
+            }
+            seen.clueSnapshot = clueVersion(clues);
+          } else {
+            const next = contact.follows.find(item => state.members.includes(item.userid));
+            if (next) {
+              await lifecycle(state, id, 'owner-changed', { memberId: next.userid,
+                ownerName: await memberName(state, next.userid, false), matchingClues: matchingClues(contact, next) });
+              seen.owner = next.userid;
+              seen.clueSnapshot = clueVersion(matchingClues(contact, next));
+            }
+          }
+          save(state);
+        } catch (error) {
+          if (!seen) state.pending[id] = { at: new Date(now()).toISOString(), error: error.message };
+          warn(`同步 ${id} 失败：${error.message}`);
+        }
+      }
+      for (const id of Object.keys(state.seen)) {
+        const seen = state.seen[id];
+        if (seen.baseline || present.has(id)) continue;
+        const missing = state.missing[id];
+        if (missing?.removed) continue;
+        if (!complete || (seen.owner && denied(state, seen.owner))) {
+          if (!seen.operation) delete state.missing[id];
+          continue;
+        }
+        const count = Math.min(2, (missing?.count || 0) + 1);
+        state.missing[id] = { count };
+        if (count < 2 || processed >= maxPerTick) continue;
+        processed++;
+        try {
+          await lifecycle(state, id, 'removed');
+          state.missing[id].removed = true;
+          save(state);
+        } catch (error) { warn(`记录 ${id} 流失失败：${error.message}`); }
+      }
+      // Positive observations reset a consecutive absence even if this scan's budget was exhausted.
+      for (const id of present.keys()) if (!state.missing[id]?.removed && !state.seen[id]?.operation) delete state.missing[id];
+      save(state);
+      return { scanned: present.size, added };
+    } finally { activeState = undefined; unlock(); }
   }
 
-  saveState(state);
-  const backlog = Object.keys(state.pending).length;
-  if (added || failed) log(`本轮结果：新增 ${added}，失败 ${failed}，待重试 ${backlog}。`);
-  return { scanned: present.size, added };
+  async function importExisting({ dryRun = false, stopped = () => false } = {}) {
+    const unlock = dryRun ? null : stateLock(statePath);
+    try {
+      const state = load();
+      if (!dryRun) activeState = state;
+      if (!dryRun) {
+        const { leads } = await workbenchCall();
+        if (!Array.isArray(leads)) throw new Error('工作台没有返回客资列表');
+        reconcile(state, leads, new Map(), true);
+        save(state);
+      }
+      if (!state.baselineDone) {
+        const { present, complete } = await scan(state, dryRun);
+        if (!complete) throw new Error('客户列表不完整，暂不建立基线');
+        baseline(state, present);
+        if (!dryRun) save(state);
+      }
+      const ids = Object.keys(state.seen).filter(id => state.seen[id]?.baseline);
+      const distribution = new Map();
+      let imported = 0;
+      let failed = 0;
+      for (let offset = 0; offset < ids.length && !stopped(); offset += maxPerTick) {
+        for (const id of ids.slice(offset, offset + maxPerTick)) {
+          if (stopped()) break;
+          try {
+            const result = await importContact(state, id, true, dryRun);
+            const row = distribution.get(result.owner) || { memberId: result.owner, ownerName: result.ownerName, count: 0 };
+            row.count++;
+            distribution.set(result.owner, row);
+            if (!dryRun) {
+              state.seen[id] = result;
+              delete state.pending[id];
+              save(state);
+              imported++;
+            }
+          } catch (error) {
+            failed++;
+            warn(`存量客户 ${id} 未能${dryRun ? '核对' : '导入'}：${error.message}`);
+          }
+        }
+        if (offset + maxPerTick < ids.length && !stopped()) await sleep(Math.max(30, Number(config.intervalSec) || 60) * 1000);
+      }
+      if (!dryRun && !stopped() && !failed && !Object.values(state.seen).some(row => row.baseline)) {
+        state.backfillDone = new Date(now()).toISOString();
+        save(state);
+      }
+      const report = { mode: dryRun ? 'dry-run' : 'import-existing', candidates: ids.length,
+        ready: [...distribution.values()].reduce((sum, row) => sum + row.count, 0), imported, failed,
+        owners: [...distribution.values()] };
+      log('存量客户结果', JSON.stringify(report));
+      return report;
+    } finally { if (!dryRun) activeState = undefined; unlock?.(); }
+  }
+
+  return { tick, importExisting };
 }
 
-async function main() {
-  log(`配置：${configPath}`);
-  log(`工作台：${WORKBENCH}　轮询间隔：${config.intervalSec}s　企微 CorpID：${config.corpId}`);
-
-  const problem = await workbenchReady();
-  if (problem) {
-    console.error(`${problem}\n先确认工作台已在 ${config.workbenchPort} 端口启动，再跑同步器。`);
-    process.exit(3);
+export async function runWeComSync(argv = process.argv.slice(2), overrides = {}) {
+  const flag = name => argv.includes('--' + name);
+  const opt = name => argv[argv.indexOf('--' + name) + 1];
+  if (flag('managed') && !process.connected) return;
+  const pathFor = (name, fallback) => {
+    const value = flag(name) && opt(name);
+    if (flag(name) && (!value || value.startsWith('--'))) throw new Error('请填写 --' + name + ' 的文件路径');
+    return resolve(value || join(HERE, fallback));
+  };
+  const configPath = pathFor('config', 'wecom-sync.config.json');
+  const statePath = pathFor('state', 'wecom-sync.state.json');
+  const folder = flag('data-dir') ? pathFor('data-dir') : process.env.DSH_SALES_LAB_DATA;
+  let fetchImpl = overrides.fetchImpl || fetch;
+  let config;
+  if (folder) {
+    const settings = createWorkbenchConfig(folder, { readOnly: true });
+    config = settings.get('worker');
+    if (!config) throw new Error('工作台尚未导入企微同步配置');
+    const read = callback => {
+      const db = connect(join(folder, databaseName));
+      try { return callback(db); } finally { db.close(); }
+    };
+    const sandbox = createSandbox({ readConfig: () => settings.get('sandbox'), storage: {
+      read, transaction: work => work(),
+    } });
+    fetchImpl = sandbox.guard(fetchImpl);
+  } else {
+    if (process.env.DSH_SALES_SANDBOX === '1') throw new Error('测试实例的同步器须使用工作台数据目录');
+    if (!existsSync(configPath)) throw new Error('缺少企微同步配置文件');
+    config = readJson(configPath);
   }
-  log('工作台可达。');
-
-  const state = loadState();
-  if (flag('rebuild')) {
-    state.baselineDone = false;
-    state.seen = {};
-    state.missing = {};
-    log('已清空基线，本轮重新建立。');
+  if (flag('workbench-port')) {
+    const port = Number(opt('workbench-port'));
+    if (!Number.isInteger(port) || port < 1024 || port > 65535) throw new Error('同步器回调端口无效。');
+    config.workbenchPort = port;
   }
-
-  if (config.importExisting && !state.baselineDone) {
-    warn('importExisting=true：本次会把全部存量客户导入工作台。');
-  }
-
-  if (flag('once')) {
-    const result = await tick(state);
-    log('单轮结束。', JSON.stringify(result));
-    return;
-  }
+  config.corpId = String(config.corpId || '').trim();
+  config.secret = String(config.secret || '').trim();
+  if (!/^ww[A-Za-z0-9]+$/.test(config.corpId)) throw new Error('CorpID 格式不对，应为 ww 开头的企业 ID。');
+  if (config.secret.length < 20) throw new Error('Secret 太短，请填写自建应用的 Secret。');
+  const sync = createWeComSync({ config, statePath, ...overrides, fetchImpl });
+  if (flag('dry-run') && !flag('import-existing')) throw new Error('--dry-run 需与 --import-existing 一起使用。');
+  if (flag('import-existing') && flag('rebuild')) throw new Error('请分开执行 --import-existing 与 --rebuild。');
+  if (flag('import-existing')) return sync.importExisting({ dryRun: flag('dry-run'), stopped: overrides.stopped });
+  if (flag('once')) return sync.tick({ rebuild: flag('rebuild') });
 
   let stopping = false;
-  const stop = signal => {
-    if (stopping) return;
-    stopping = true;
-    log(`收到 ${signal}，保存状态后退出。`);
-    try { saveState(state); } catch { /* 已尽力 */ }
-    process.exit(0);
-  };
-  process.on('SIGINT', () => stop('SIGINT'));
-  process.on('SIGTERM', () => stop('SIGTERM'));
-
-  while (!stopping) {
-    try {
-      await tick(state);
-    } catch (error) {
-      warn(`本轮失败：${error.message}`);
-      if (/可信 IP|没有「客户联系」权限|Secret|CorpID/.test(error.message)) {
-        console.error('配置类错误，先修好再继续跑，已暂停 60 秒后重试。');
-        await sleep(60000);
-        continue;
-      }
+  let wake;
+  const stop = () => { stopping = true; wake?.(); };
+  process.on('SIGINT', stop);
+  process.on('SIGTERM', stop);
+  if (flag('managed')) process.on('disconnect', stop);
+  try {
+    let rebuild = flag('rebuild');
+    while (!stopping) {
+      try { await sync.tick({ rebuild, stopped: () => stopping }); rebuild = false; }
+      catch (error) { console.warn(stamp(), 'WARN 本轮同步失败：' + error.message); }
+      if (!stopping) await new Promise(done => {
+        const timer = setTimeout(done, Math.max(30, Number(config.intervalSec) || 60) * 1000);
+        wake = () => { clearTimeout(timer); done(); };
+      });
     }
-    await sleep(config.intervalSec * 1000);
+  } finally {
+    process.off('SIGINT', stop);
+    process.off('SIGTERM', stop);
+    process.off('disconnect', stop);
   }
 }
 
-main().catch(error => {
-  console.error('同步器异常退出：', error.message);
-  process.exit(1);
-});
+if (process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url) {
+  runWeComSync().then(result => {
+    if (result?.failed) process.exitCode = 1;
+  }).catch(error => {
+    console.error('同步器异常退出：' + error.message);
+    process.exitCode = 1;
+  });
+}
