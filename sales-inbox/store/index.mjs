@@ -187,7 +187,8 @@ export function initializeWorkbench(folder, { log = console.error, requirePeople
   let peopleUnavailable = false;
   try {
     sqlite = hasCompletedMigration(folder);
-    peopleUnavailable = requirePeople && needsPeopleMigration(folder, sqlite);
+    const upgrading = ['.upgrade-3083.lock', '.upgrade-3083-recovery.json'].some(name => existsSync(join(folder, name)));
+    peopleUnavailable = requirePeople && (upgrading || needsPeopleMigration(folder, sqlite));
     if (peopleUnavailable) failure = new Error(peopleUpgradeMessage);
     else {
       migrateJsonToSqlite(folder, { apply: true });
