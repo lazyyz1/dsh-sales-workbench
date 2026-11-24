@@ -156,3 +156,70 @@ node scripts/migrate-json-to-sqlite.mjs --data-dir .local/sales-data --apply
 旧版开发预览目录 `.local/preview-data` 单独维护。由旧部署维护的客户档案目标配置随原行保护映射一并迁入 `customer-dossier-target` 命名空间，部署时应先确认表、字段版本和映射。完整文件与去向见 [C1 验收记录](docs/long-task/c1-storage-feishu-progress.md)。
 
 仓库包含源码和依赖锁文件。业务数据、访问凭据、证书、安装包和运行目录留在部署环境。离线测试使用临时合成数据验证业务行为，不会向员工工作台写入客户或聊天。
+
+## 独立部署
+
+### 首次部署
+
+1. 安装 Node 24，在服务账号可读的部署目录保留 `sales-inbox/` 和 `scripts/`。独立服务只使用 Node 内置模块。准备服务数据目录，按上面的顺序核对客户身份和 SQLite 迁移。
+2. 在数据目录放置 `sales-team-access.json`、`sales-feishu-company.json`、`wecom-sync.config.json` 以及适用的 `sales-local-chat-sources.json`。继续使用现有的办公网段、网关域名或 IP 和证书格式。启用 `lan` 时，`lan.certificate` 指向服务账号可读的 PFX JSON 文件，内含 `pfx`（Base64）与 `passphrase`。员工版使用的团队 HTTPS 地址和 CA 必须与网关一致。启用企微登录时，继续用原有 HTTPS 回调反代把 `/sales/wecom-return` 转给本机业务端口，代理向上游发送该本机端口的 Host。办公网关维持原来的企微回调配置。
+3. 创建独立服务 JSON。以下为格式示例。为实际配置与数据目录设置 Windows 文件访问权限。 `port` 为仅在本机监听的业务端口，默认 3093，生产使用固定值。团队访问使用 `sales-team-access.json` 的 HTTPS 端口。
+
+```json
+{
+  "port": 3093,
+  "proxyToken": "REPLACE_WITH_A_RANDOM_32_CHAR_OR_LONGER_TOKEN",
+  "syncDaemon": true,
+  "prepareHost": false,
+  "archiveHome": "D:/sales/WeComArchive",
+  "feishuOAuth": {
+    "appId": "cli_REPLACEAPPID",
+    "appSecret": "REPLACE_APP_SECRET",
+    "redirectUrl": "https://sales.example.invalid/sales/feishu-return"
+  },
+  "env": {
+    "DSH_SALES_FEISHU_MODE": "app",
+    "DSH_SALES_FEISHU_APP_ID": "cli_REPLACEAPPID",
+    "DSH_SALES_FEISHU_APP_SECRET": "REPLACE_APP_SECRET",
+    "DEEPSEEK_API_KEY": "REPLACE_MODEL_KEY"
+  }
+}
+```
+
+- `proxyToken` 用于 Harness 代理，须为 32 至 256 位字母、数字、下划线或连字符。只运行团队版时可省略。启用代理时，Harness 环境中的 `DSH_SALES_CORE_PROXY_TOKEN` 使用同一值。老板身份在 Harness 完成验证后由服务映射为 `manager`。
+- `feishuOAuth` 用于员工网页登录。在应用安全设置登记完全相同的 HTTPS 回调地址，发布应用、核可员工可用范围及身份权限，并在 `sales-feishu-company.json` 核对 `tenantKey`。复用扫码应用的 App ID 可继续识别该应用已有的用户绑定和老板映射。发起登录的窗口显示授权链接，员工在新窗口完成授权后返回工作台，原窗口通过同一会话创建账号或登录。 [飞书授权码文档](https://open.feishu.cn/document/uAjLw4CM/ukTMukTMukTM/reference/authen-v1/authorize/get) · [飞书网页登录指南](https://open.feishu.cn/document/sso/web-application-end-user-consent/guide)
+- `env` 沿用上文的飞书 Base、表 ID、知识库、模型与通道配置，覆盖进程的同名环境变量。飞书业务通道凭据与网页登录凭据分别填写。CLI 模式还需要服务账号下有效的飞书 CLI 登录。
+- `workerHome` 默认等于数据目录。同步器使用该目录的 config、state 和 PID，独立模式自动向子进程传入当前本机业务端口。可在 `archiveHome` 指定主机归档器目录，默认取插件目录下的 `archive`。 `prepareHost` 默认为 `false`。仅在确有主机交互采集需求，并确认运行账号、Windows 登录会话、归档器 DPAPI 和客户端进程后，才启用启动时的主机环境补齐。
+
+前台启动并检查本机状态。以下命令中的路径替换为部署值。
+
+```powershell
+node sales-inbox/server.mjs --data-dir 'D:/sales/data' --config 'D:/sales/service.json'
+Invoke-RestMethod 'http://127.0.0.1:3093/healthz'
+```
+
+网关启用后，打开办公 HTTPS 的 `/sales/team`。健康检查返回存储、调度器、同步器、飞书通道及模型配置状态。独立模式的录音转写接口返回 503，客户卡入口置灰。日志位于数据目录下的 `logs/workbench-YYYY-MM-DD[.序号].log`，按 UTC 日期保留最近 14 天，单文件上限 20 MiB。
+
+停止前台进程后，在有计划任务注册权限的 PowerShell 下安装。 `-WhatIf` 可先验证参数。正式安装时输入指定 Windows 账号密码。任务在开机启动，失败后按一分钟间隔最多重试五次。
+
+```powershell
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install-service.ps1 -DataDir 'D:/sales/data' -Config 'D:/sales/service.json' -User 'DOMAIN\sales-workbench' -WhatIf
+powershell.exe -NoProfile -ExecutionPolicy Bypass -File scripts/install-service.ps1 -DataDir 'D:/sales/data' -Config 'D:/sales/service.json' -User 'DOMAIN\sales-workbench'
+Start-ScheduledTask -TaskName 'DSH Sales Workbench'
+```
+
+### 从 Harness 切换
+
+1. 记录当前版本、账号、数据目录、网关证书和同步器工作目录。停止 Harness 内核心及其旧同步进程，确认团队 HTTPS 端口已释放，再保存数据与同步器状态的一致备份。
+2. 用原业务数据目录启动独立服务。若仍沿用旧同步器文件位置，将 `workerHome` 指向它所在目录。若更换目录，在停写时迁入 `wecom-sync.config.json` 和 `wecom-sync.state.json`。核对健康检查、HTTPS、员工身份、采集回执和老板视图，再打开写入功能。
+3. 在 Harness 启动环境设置 `DSH_SALES_CORE_URL=http://127.0.0.1:3093` 和 `DSH_SALES_CORE_PROXY_TOKEN`，再启动 Harness。Harness 使用原来的老板登录和侧栏。独立服务持有团队网关、工作台数据和后台调度。
+
+### 回退
+
+1. 停止 Harness 代理实例，停止独立服务和其计划任务。需要撤掉开机项时，运行 `scripts/uninstall-service.ps1`，也可先加 `-WhatIf`。确认独立监听和该服务启动的同步器已退出。
+2. 核对原插件可读取切换后的 SQLite。回退到同一工作台版本的进程内模式时复用最新数据库。若移动过同步器文件，在停写时把最新检查点和配置带回原工作目录。
+3. 从下一次 Harness 启动环境移除 `DSH_SALES_CORE_URL` 和 `DSH_SALES_CORE_PROXY_TOKEN`，用相同业务目录重启，核对旧扫码登录、办公网关和调度。若回退还涉及 C1 之前的代码，先留存新库，再按 C1 的备份与回执规则人工核对回填范围。
+
+### 构建客户端
+
+编辑 `sales-inbox/client-src/`，运行 `node scripts/build-client.mjs` 并提交生成的 `sales-inbox/client.js`。 `node scripts/build-client.mjs --check` 校验产物。Harness、团队静态页及员工包继续使用同一个 `client.js` 入口。
