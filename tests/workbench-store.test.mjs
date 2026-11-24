@@ -197,7 +197,7 @@ test('dry-run and apply migrate every business JSON with hashes and backups, pre
   const reapplied = spawnSync(process.execPath, [join('scripts', basename(script.pathname)), '--data-dir', folder, '--apply'], { encoding: 'utf8' });
   assert.equal(reapplied.status, 0, reapplied.stderr);
   assert.deepEqual(JSON.parse(reapplied.stdout), { status: 'completed', files: [] });
-  assert.throws(() => migrateCustomerIdentity(folder, { apply: true }), /已切换到工作台 SQLite/);
+  assert.deepEqual(migrateCustomerIdentity(folder, { apply: true }).counts, { verified: 0, matched: 0, pending: 0 });
   assert.deepEqual(bytesAt(folder), migrated);
 });
 

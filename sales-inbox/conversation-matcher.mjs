@@ -43,7 +43,7 @@ export function matchConversation(conversation, leads, { ownerId, boundLeadIds =
     if (exact) add(remark ? SCORE.remark : SCORE.name, remark ? '备注名一致' : '客户名称一致');
     if (similar) add(SCORE.similar, '名称部分一致');
     const difference = Math.min(...[firstAt, addedAt].map(time).filter(Number.isFinite)
-      .map(at => Math.abs(at - time(info.createtime))));
+      .map(at => Math.abs(at - (time(info.createtime) || time(lead.enteredAt)))));
     const near = difference <= TIME_WINDOW;
     const sameOrg = Boolean(organization && [info.corpName, info.remark_corp_name].some(value => normalize(value) === organization));
     if (near) add(SCORE.time, '添加时间相差 ' + Number((difference / HOUR).toFixed(1)) + ' 小时');

@@ -12,6 +12,8 @@ import { messageFingerprint, openLocalWeComDatabase } from '../sales-inbox/local
 import { isWeComCustomerId, validWeComId } from '../sales-inbox/wecom-leads.mjs';
 import { matchConversation } from '../sales-inbox/conversation-matcher.mjs';
 import { hasCompletedMigration } from '../sales-inbox/store/migrate.mjs';
+import { databaseName, insertCustomer, putDocument } from '../sales-inbox/store/schema.mjs';
+import { entriesFor, files, isSingle } from '../sales-inbox/store/layout.mjs';
 
 const chatFile = 'employee-wecom-chats.sqlite';
 const noticeFile = 'wecom-notifications.sqlite';
@@ -94,8 +96,21 @@ function validateVerified(config, canonical, local) {
   return { byLocal, warnings };
 }
 
-function plan(folder, at) {
-  const file = join(folder, chatFile);
+function readConsolidated(db, name, fallback) {
+  if (name === 'leads.json') return db.prepare('SELECT body FROM customers ORDER BY rowid').all().map(row => JSON.parse(row.body));
+  const namespace = files[name];
+  const rows = db.prepare('SELECT key, body FROM documents WHERE namespace = ? ORDER BY rowid').all(namespace);
+  if (!rows.length) return fallback;
+  if (isSingle(namespace)) return JSON.parse(rows[0].body);
+  if (rows.length === 1 && rows[0].key === 'value' && rows[0].body === 'null') return null;
+  return Object.fromEntries(rows.map(row => [row.key, JSON.parse(row.body)]));
+}
+
+function plan(folder, at, consolidated = null) {
+  const dbName = consolidated ? databaseName : chatFile;
+  const read = (name, fallback) => consolidated && Object.hasOwn(files, name) ? readConsolidated(consolidated, name, fallback)
+    : readIdentityJson(join(folder, name), fallback);
+  const file = join(folder, dbName);
   const scan = withRead(file, scanLocal, { ids: new Set(), tables: [], stored: [], threads: [], links: [], owners: new Map(),
     staged: [], firstAt: new Map(), bound: new Set() });
   const ids = scan.ids;
@@ -103,22 +118,23 @@ function plan(folder, at) {
     ? db.prepare("SELECT DISTINCT lead FROM wecom_notifications WHERE lead GLOB 'local-wecom-*'").all().map(row => row.lead) : [], []);
   for (const id of notices) ids.add(id);
 
-  const existing = readIdentityJson(join(folder, 'leads.json'), []);
-  const legacy = readIdentityJson(join(folder, 'lead.json'), null);
-  const target = readIdentityJson(join(folder, 'customer-dossier-target.json'), null);
-  const configuredTenant = readIdentityJson(join(folder, 'sales-feishu-company.json'), null)?.tenantKey || '';
-  for (const name of identityFiles) findOldReferences(readIdentityJson(join(folder, name), null), ids);
+  const existing = read('leads.json', []);
+  const legacy = read('lead.json', null);
+  const target = read('customer-dossier-target.json', null);
+  const configuredTenant = read('sales-feishu-company.json', null)?.tenantKey || '';
+  for (const name of identityFiles) findOldReferences(read(name, null), ids);
   const sqlite = new Map(scan.stored.map(row => {
     const lead = JSON.parse(row.body);
     return [row.id, { ...lead, id: row.id, owner: { id: row.owner, name: lead.owner?.name || row.owner } }];
   }));
   const contacts = new Map(existing.map(row => [row.id, row]));
-  if (legacy?.id && (!existsSync(join(folder, 'leads.json')) || oldId(legacy.id)) && !contacts.has(legacy.id)) contacts.set(legacy.id, legacy);
+  if (legacy?.id && ((!consolidated && !existsSync(join(folder, 'leads.json'))) || oldId(legacy.id)) &&
+      !contacts.has(legacy.id)) contacts.set(legacy.id, legacy);
   const all = new Map([...contacts, ...sqlite]);
   const canonical = new Map([...all].filter(([id, lead]) => isWeComCustomerId(id) && lead.wecom));
   const { byLocal, warnings } = validateVerified(target, canonical, all);
   const bound = new Set([...scan.bound, ...byLocal.values(),
-    ...(readIdentityJson(join(folder, 'chat-workspace.json'), null)?.bindings || []).map(row => row.leadId)]);
+    ...(read('chat-workspace.json', null)?.bindings || []).map(row => row.leadId)]);
   const threadsById = Map.groupBy(scan.threads, row => row.lead);
   const firstLink = new Map(scan.links.map(row => [row.lead, row]));
   const moves = [];
@@ -181,13 +197,13 @@ function plan(folder, at) {
       else delete updatedTarget.verifiedDialogue;
     }
   }
-  const changes = planIdentityFiles(folder, moves, { leads, dossierTarget: updatedTarget, legacyLead: updatedLegacy });
+  const changes = planIdentityFiles(folder, moves, { leads, dossierTarget: updatedTarget, legacyLead: updatedLegacy, read });
   return { moves, sqlite, notices, changes, staged: scan.staged,
     report: { counts: Object.fromEntries(['verified', 'matched', 'pending']
       .map(method => [method, moves.filter(move => move.method === method).length])),
       customers: moves.map(({ from, to, method, match, name, owner }) => ({ from, to, method, match, name, owner })),
       json: [...changes.keys()], sqlite: {
-        ...(moves.length ? { [chatFile]: [...new Set([...scan.tables, 'employee_chat_claims', 'employee_chat_participants',
+        ...(moves.length ? { [dbName]: [...new Set([...scan.tables, 'employee_chat_claims', 'employee_chat_participants',
           'customer_identity_files'])] } : {}),
         ...(notices.length ? { [noticeFile]: ['wecom_notifications', 'wecom_notification_identity_history'] } : {}),
       }, warnings, staged: scan.staged } };
@@ -208,6 +224,30 @@ function backup(folder, planned, at) {
   }
   writeFileSync(join(directory, 'manifest.json'), JSON.stringify({ at, copied, created }, null, 2) + '\n', { mode: 0o600 });
   return directory;
+}
+
+function saveConsolidated(db, planned) {
+  for (const move of planned.moves) db.prepare('DELETE FROM customers WHERE id = ?').run(move.from);
+  for (const [name, body] of planned.changes) {
+    const rows = entriesFor(name, JSON.parse(body));
+    if (name === 'leads.json') {
+      const read = db.prepare('SELECT body FROM customers WHERE id = ?');
+      const update = db.prepare(`UPDATE customers SET owner_id = ?, body = ?, version = version + 1, updated_at = ?
+        WHERE id = ?`);
+      for (const [id, lead] of rows) {
+        const current = read.get(id);
+        if (!current) insertCustomer(db, lead);
+        else if (current.body !== JSON.stringify(lead)) update.run(lead.owner?.id ?? null, JSON.stringify(lead), new Date().toISOString(), id);
+      }
+    } else {
+      const namespace = files[name];
+      const keep = new Set(rows.map(([key]) => key));
+      for (const { key } of db.prepare('SELECT key FROM documents WHERE namespace = ?').all(namespace)) {
+        if (!keep.has(key)) db.prepare('DELETE FROM documents WHERE namespace = ? AND key = ?').run(namespace, key);
+      }
+      for (const [key, row] of rows) putDocument(db, namespace, key, row);
+    }
+  }
 }
 
 function moveNotices(db, planned) {
@@ -235,12 +275,12 @@ function moveNotices(db, planned) {
 }
 
 export function migrateCustomerIdentity(folder, { apply = false, now = Date.now } = {}) {
-  if (hasCompletedMigration(folder)) throw new Error('此目录已切换到工作台 SQLite。请在切换前的旧数据副本上运行客户身份迁移。');
+  const unified = hasCompletedMigration(folder);
   const at = new Date(now()).toISOString();
-  const path = join(folder, chatFile);
-  let planned = plan(folder, at);
+  const path = join(folder, unified ? databaseName : chatFile);
+  let planned = unified ? withRead(path, db => plan(folder, at, db)) : plan(folder, at);
   if (!apply) return { mode: 'dry-run', ...planned.report };
-  if (planned.staged.length) {
+  if (!unified && planned.staged.length) {
     const recovery = new DatabaseSync(path);
     try { flushIdentityFiles(recovery, folder); } finally { recovery.close(); }
     planned = plan(folder, at);
@@ -271,9 +311,10 @@ export function migrateCustomerIdentity(folder, { apply = false, now = Date.now 
       if (lead) db.prepare('UPDATE employee_chat_leads SET body = ? WHERE id = ?').run(JSON.stringify(lead), id);
     }
     if (planned.notices.length) moveNotices(db, planned);
-    stageIdentityFiles(db, planned.changes);
+    if (unified) saveConsolidated(db, planned);
+    else stageIdentityFiles(db, planned.changes);
     db.exec('COMMIT');
-    flushIdentityFiles(db, folder);
+    if (!unified) flushIdentityFiles(db, folder);
   } catch (error) {
     throw new Error(`客户身份迁移未完整结束。备份目录：${backupDirectory}。原因：${error.message}`, { cause: error });
   } finally { db.close(); }
