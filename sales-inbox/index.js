@@ -7,6 +7,8 @@ import { createHarnessSalesFeishuLogin } from './sales-feishu-login.mjs';
 import { createHarnessTranscription } from './harness-transcription.mjs';
 import { createWorkbenchProxy } from './plugin-proxy.mjs';
 import { createSalesGateway } from './sales-team-gateway.mjs';
+import { createFollowupHarness } from './followup-harness.mjs';
+import { createFollowupBridgeRunner } from './followup-bridge.mjs';
 
 export const inject = ['webServer'];
 
@@ -14,10 +16,12 @@ export function apply(ctx) {
   const protocol = ctx.webServer.protocol || 'http:';
   const address = process.env.DSH_SALES_CORE_URL;
   const proxy = address && createWorkbenchProxy(address, process.env.DSH_SALES_CORE_PROXY_TOKEN);
+  const followupHarness = createFollowupHarness(ctx);
   const core = !proxy && createWorkbenchCore({
     dataDir: process.env.DSH_SALES_LAB_DATA,
     config: {
       harnessEntry: true,
+      followupHarness,
       secure: protocol === 'https:',
       prepareHost: process.env.DSH_SALES_PREPARE_HOST !== '0',
       workerHome: process.env.DSH_SALES_WORKER_HOME,
@@ -32,6 +36,11 @@ export function apply(ctx) {
   if (core) ctx.effect(() => {
     core.start();
     return () => core.stop();
+  });
+  if (proxy && process.env.DSH_SALES_FOLLOWUP_BRIDGE_TOKEN) ctx.effect(() => {
+    const runner = createFollowupBridgeRunner({ address, token: process.env.DSH_SALES_FOLLOWUP_BRIDGE_TOKEN, harness: followupHarness });
+    runner.start();
+    return () => runner.stop();
   });
 
   let bossConnection;

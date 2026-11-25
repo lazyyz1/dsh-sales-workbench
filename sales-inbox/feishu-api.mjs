@@ -384,6 +384,7 @@ export function createFeishuTransport({ env = process.env, cli, now = Date.now, 
       const { app } = client();
       return app ? app.call(args) : cli(args, errorMessage);
     },
+    application: () => client().app,
     status,
     async check({ baseToken, tables = [], wikiSpace, docUrls = [] } = {}) {
       const owner = client();

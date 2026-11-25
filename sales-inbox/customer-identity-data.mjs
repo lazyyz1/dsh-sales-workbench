@@ -29,6 +29,7 @@ const timestamp = row => Date.parse(row.at || row.recordedAt || row.occurredAt) 
 export function mergeIdentityLeads(target, local, at) {
   if (!local) return target;
   const merged = { ...local, ...target };
+  if (local.contactRestriction) merged.contactRestriction = [...new Set([target.contactRestriction, local.contactRestriction].filter(Boolean))].join('；');
   for (const key of ['wecom', 'localWeComImported', 'owner', 'enteredAt', 'source']) {
     if (!Object.hasOwn(target, key)) delete merged[key];
   }

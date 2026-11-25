@@ -1,6 +1,7 @@
 import { readBody, reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 import { wecomBindingStatus, wecomMismatchMessage } from '../people.mjs';
+import { collectorStatuses } from '../collector/protocol.mjs';
 
 const names = {
   'session-info': ['GET'], setup: ['GET', 'POST'], 'sandbox-log': ['GET'], 'ai-shadow': ['GET', 'POST'], onboarding: ['GET'],
@@ -8,42 +9,58 @@ const names = {
 const errorReply = (status, error, code) => reply(status, { error, code });
 export const isR4Endpoint = name => Object.hasOwn(names, name);
 
-export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, companyIdentity, wecomLogin, storage, now, logger }) {
+export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, wecomLogin, storage, logger }) {
   const sessionInfo = role => ({ sandbox: sandbox.settings().enabled, role, setupComplete: setup.complete() });
   function onboarding(session, request) {
     const person = session?.person || accounts.members().find(row => row.role === 'admin' && row.status === 'active');
     const binding = session ? wecomLogin.status(session) : { bindingStatus: wecomBindingStatus(person) };
     const status = binding.bindingStatus;
-    const tenant = companyIdentity()?.tenantKey;
-    const observed = person && tenant && devices.evidence(tenant).get(person.id);
-    const paired = observed?.paired === true;
-    const id = new URL(request.url).searchParams.get('collectorPair');
+    const query = new URL(request.url).searchParams;
+    const pairId = query.get('collectorPair');
+    const installId = query.get('install');
+    const inline = installId && session ? devices.installProgress(installId, person.id, session.key) : null;
+    const id = inline ? (inline.phase === 'expired' ? null : installId) : pairId || query.get('device');
+    const ownDevices = person ? devices.list(person.id).filter(row => row.state !== 'revoked') : [];
+    const current = ownDevices.find(row => row.id === id);
     let pairing;
-    if (id && session) {
-      try { pairing = devices.pairing(id, person.id); }
+    if (!current && !inline && pairId && session) {
+      try { pairing = devices.pairing(pairId, person.id, false, session.key); }
       catch (error) { if (![404, 410].includes(error.status)) throw error; }
     }
-    const installed = paired || Boolean(pairing);
-    const collected = Boolean(status === 'verified' && paired && observed.lastSuccessAt && now() - observed.lastSuccessAt <= 600000);
-    const download = staffInstaller.status().url || (status !== 'todo' ? '/sales/team-api/collector?download=1' : '');
-    const downloadAction = download ? { type: 'download', url: download } : null;
-    const pairAction = pairing && !pairing.confirmed ? { type: 'pair', url: '/sales/team?collectorPair=' + encodeURIComponent(id) } : null;
-    return { steps: [
+    if (inline?.phase === 'confirm') pairing = inline;
+    const installed = Boolean(current || pairing);
+    const collected = status === 'verified' && Number.isFinite(current?.firstSuccessAt);
+    const installation = staffInstaller.status().delivery;
+    const canDownload = session && ['verified', 'pending-verify'].includes(status);
+    const downloadAction = canDownload && installation.state === 'ready' ? installerAction(installation, inline) : null;
+    const pairAction = inline?.phase === 'confirm' ? { type: 'pair', method: 'POST', url: '/sales/team-api/collector',
+      body: { action: 'pair', id: installId }, label: '确认这台电脑' } :
+      pairing && !pairing.confirmed ? { type: 'pair', url: '/sales/team?collectorPair=' + encodeURIComponent(pairId),
+        label: '确认这台电脑' } : null;
+    const bindAction = { type: 'choose-wecom', url: pairAction?.url || '/sales/team' };
+    const confirmation = current?.accountConfirmation;
+    const accountAction = confirmation && { type: 'confirm-account', method: 'POST', url: '/sales/team-api/collector',
+      label: '确认我的企微账号', body: { action: 'confirm-account', id, challenge: confirmation.challenge } };
+    const otherComputers = ownDevices.filter(device => device.id !== id).length;
+    const { message, error } = collectorProgress({ status, current, pairing, expired: Boolean(id && !installed) });
+    const installMessage = inline?.phase === 'waiting' ? '打开浏览器下载的安装文件，安装后这里会自动继续。' :
+      inline?.phase === 'expired' ? '这次安装请求已失效，请重新下载。' : null;
+    return { ...(inline && { installPhase: inline.phase }), steps: [
       { id: 'feishu', status: person ? 'done' : 'todo', message: '', action: person ? null : { type: 'login', url: '/sales/team' } },
       { id: 'wecom', status, message: binding.message || (status === 'todo' ? '请绑定你的企业微信账号' :
-        status === 'mismatch' ? wecomMismatchMessage : ''),
-        action: status === 'todo' || status === 'mismatch' ? { type: 'choose-wecom', url: pairAction?.url || '/sales/team' } : null },
-      { id: 'installer', status: installed ? 'done' : 'todo',
-        message: installed ? pairing ? '已检测到这台电脑的采集助手' : '账号已有配对的采集助手' : '请下载并安装采集助手',
+        status === 'mismatch' ? wecomMismatchMessage : status === 'pending-verify' ? '已绑定，等待本机核验' : ''),
+        action: status === 'todo' || status === 'mismatch' ? bindAction : null },
+      { id: 'installer', status: installed ? 'done' : installation.state === 'ready' ? 'todo' : 'error',
+        availability: installation.state,
+        message: installed ? '已检测到这台电脑的采集助手' :
+          [installMessage || (id && message), installation.message || (!installMessage && '请在这台电脑下载安装采集助手。'),
+            otherComputers ? '你的账号已有 ' + otherComputers + ' 台其他电脑已连接。' : ''].filter(Boolean).join(' '),
         action: installed ? null : downloadAction },
-      { id: 'collector', status: collected ? 'done' : status === 'mismatch' || paired && observed.lastFailureAt &&
-          observed.failureReason !== '等待配对' ? 'error' : 'todo',
-        message: collected ? '' : status === 'mismatch' ? wecomMismatchMessage :
-          paired ? observed.failureReason || '请在电脑上完成一次采集' : '请确认这台电脑并完成一次采集',
-        action: collected ? null : status === 'mismatch' ? { type: 'choose-wecom', url: '/sales/team' } :
-          pairAction || (paired ? { type: 'collector', url: '/sales/team?collector=1' } : downloadAction),
-        download },
-      { id: 'ready', status: installed && collected ? 'done' : 'todo', message: '', action: null },
+      { id: 'collector', status: collected ? 'done' : error ? 'error' : 'todo', message,
+        action: collected ? null : status === 'mismatch' ? bindAction : pairAction || accountAction || null,
+        ...(current && { device: { name: current.name, lastReportAt: current.lastReportAt,
+          lastSuccessAt: current.lastCompletedAt, state: current.state } }) },
+      { id: 'ready', status: collected ? 'done' : 'todo', message: '', action: null },
     ] };
   }
   async function handle(endpoint, request, session) {
@@ -72,4 +89,30 @@ export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, ac
     }
   }
   return { sessionInfo, handle };
+}
+
+function installerAction(installation, inline) {
+  if (!installation.inlineInstaller) return installation;
+  const pending = inline?.phase === 'waiting';
+  return { type: pending ? 'download' : 'prepare-install', ...(pending && { url: inline.url }),
+    format: 'cmd', filename: '安装采集助手.cmd', version: installation.version,
+    label: pending ? '重新下载' : '下载并安装采集助手', alternate: installation };
+}
+
+function collectorProgress({ status, current, pairing, expired }) {
+  if (status === 'mismatch') return { message: wecomMismatchMessage, error: true };
+  if (pairing) return { message: '已检测到「' + pairing.name + '」，请确认这台电脑。' };
+  if (current?.accountConfirmation) {
+    const { name, organization } = current.accountConfirmation;
+    return { message: '本机企微显示为「' + name + '」（' + organization + '）。确认是你的工作账号后继续同步。' };
+  }
+  if (!current) return expired
+    ? { message: '本机配对已失效。请从采集助手重新打开工作台，或重新下载安装。', error: true }
+    : { message: '等待这台电脑启动采集助手。' };
+  if (current.state === 'pairing') return { message: '已确认这台电脑。请打开企业微信并登录你的工作账号。' };
+  if (current.state === 'ok') {
+    const messages = current.uploaded ? '同步完成，新增 ' + current.uploaded + ' 条消息' : '同步正常，本次无新增消息';
+    return { message: messages + (current.pendingClaim ? '，' + current.pendingClaim + ' 段会话待认领。' : '。') };
+  }
+  return { message: current.guide, error: collectorStatuses[current.state][2] === 'red' };
 }

@@ -39,7 +39,7 @@
               : caption('正文预览暂不可读，可从目录打开飞书原文。'))));
     }
 
-    function PeoplePanel({ leads, onClose, onChanged }) {
+    function PeoplePanel({ leads, currentPersonId, onClose, onChanged }) {
       const [people, setPeople] = useState([]);
       const [working, setWorking] = useState(true);
       const [message, setMessage] = useState('');
@@ -61,7 +61,7 @@
         try {
           await request(body);
           if (body.action === 'transfer') await onChanged();
-          setMessage('已保存');
+          setMessage(body.action === 'disable' ? '已停用。该员工的登录和采集设备权限已撤回。' : '客户已转交。');
         } catch (error) {
           setMessage(error.message);
         } finally {
@@ -74,26 +74,17 @@
         void save({ ...Object.fromEntries(new FormData(event.currentTarget)), ...data });
       };
       return h('section', { className: 'sales-daily', 'aria-busy': working },
-        h('div', { className: 'sales-person' }, h('h2', null, '人员'), button('关闭', { onClick: onClose })),
+        h('div', { className: 'sales-person' }, h('h2', null, '人员离职'), button('关闭', { onClick: onClose })),
         message && h('p', { role: 'status' }, message),
         ...people.map(person => h('article', { className: 'sales-section', key: person.id },
           h('h3', null, person.name),
           caption(person.status === 'disabled' ? '已停用 · 有 ' + person.customerCount + ' 位客户待转交' :
             person.status === 'pending-login' ? '未登录 · ' + person.customerCount + ' 位客户' :
             (person.wecomBound ? '已绑定企业微信' : '待绑定企业微信') + ' · ' + person.customerCount + ' 位客户'),
-          h('div', { className: 'sales-actions' },
-            h('label', null, '角色 ', h('select', { value: person.role, disabled: working || !person.feishuBound,
-              onChange: event => void save({ action: 'role', id: person.id, role: event.target.value }) },
-            option('sales', '销售'), option('manager', '主管'), option('admin', '管理员'))),
-            person.status !== 'disabled' && button('停用', { disabled: working,
-              onClick: () => window.confirm('停用后当前会话会立即失效。') && void save({ action: 'disable', id: person.id }) }),
-            person.wecomBound && button('解除绑定', { disabled: working,
-              onClick: () => window.confirm('解除绑定后需要重新扫码登录。') && void save({ action: 'unbind', id: person.id }) })),
-          person.feishuBound && person.status === 'active' && h('form', { className: 'sales-actions',
-            onSubmit: event => submit(event, { action: 'rebind', id: person.id }) },
-          h('label', null, '企微成员 userid ', h('input', { name: 'userId', required: true, maxLength: 128 })),
-          button('核验并绑定', { type: 'submit', disabled: working })),
-          person.customerCount > 0 && h('form', { className: 'sales-actions',
+          person.id !== currentPersonId && person.status !== 'disabled' && button('办理离职', { disabled: working,
+            onClick: () => window.confirm('停用「' + person.name + '」的登录和采集权限？现有客户档案将保留。') &&
+              void save({ action: 'disable', id: person.id }) }),
+          person.status === 'disabled' && person.customerCount > 0 && h('form', { className: 'sales-actions',
             onSubmit: event => submit(event, { action: 'transfer' }) },
           h('label', null, '客户 ', h('select', { required: true, name: 'customerId', defaultValue: '' },
             option('', '选择客户'), ...leads.filter(lead => lead.owner?.id === person.id).map(lead => option(lead.id, lead.name)))),

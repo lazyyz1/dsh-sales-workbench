@@ -42,8 +42,9 @@ export function communicationSourcesByDate(lead, dateFor, readMessages) {
     if (!day) continue;
     const ordinal = (noteNumbers.get(day) || 0) + 1;
     noteNumbers.set(day, ordinal);
-    add(factEvidence({ ref: 'F' + ordinal, at, text: redactConversationText(event.text),
-      from: '人工记录', source: event.channel ? event.channel + '跟进' : '跟进记录' }, event.id, event.text));
+    add({ ...factEvidence({ ref: 'F' + ordinal, at, text: redactConversationText(event.text),
+      from: '人工记录', source: event.channel ? event.channel + '跟进' : '跟进记录' }, event.id, event.text),
+      recorder: event.recordedBy || event.employeeId || event.actor });
   }
   for (const records of days.values()) records.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   return days;

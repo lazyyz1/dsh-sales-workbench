@@ -112,8 +112,8 @@ export function normalizeProfile(raw) {
     intent: pickEnum(raw.intent, ['高', '中', '低', '未知'], '未知'),
     needs: pickList(raw.needs, 4, 60),
     budget: clampText(raw.budget, 60) || '未提及',
-    decisionMaker: pickEnum(raw.decisionMaker, ['本人', '需上级决定', '未明确'], '未明确'),
-    urgency: pickEnum(raw.urgency, ['高', '中', '低'], '中'),
+    decisionMaker: clampText(raw.decisionMaker, 80) || '未明确',
+    urgency: pickEnum(raw.urgency, ['高', '中', '低', '未知'], '未知'),
     objections: pickList(raw.objections, 3, 60),
     nextAction: clampText(raw.nextAction, 120) || '未提及',
     talkingPoints: pickList(raw.talkingPoints, 2, 80),
@@ -260,11 +260,22 @@ export async function generateChatWorkspaceAnalysis({ kind, messages, target, fo
     '输出 JSON 对象，字段 summary, approach, draft, strength, gap 为字符串，evidence 为消息 ref 字符串数组。' +
       (kind === 'portrait' ? '另外包含 portrait 对象。' : ''),
   ].join('\n');
-  const { result, model } = await completeChatJson(apiKey, system, context, { fetchImpl, model: selectedModel });
-  if (!result || typeof result.summary !== 'string' || typeof result.approach !== 'string' ||
-      (kind === 'portrait'
-        ? !result.portrait || typeof result.portrait !== 'object' || Array.isArray(result.portrait)
-        : typeof result.draft !== 'string' || !result.draft.trim())) throw new Error('缺少可用分析');
+  const options = { fetchImpl, model: selectedModel, ...(kind === 'reply' && { maxTokens: 2000, thinking: { type: 'disabled' } }) };
+  async function requestAnalysis(instructions, requestOptions) {
+    const answer = await completeChatJson(apiKey, instructions, context, requestOptions);
+    const result = answer.result;
+    if (!result || (kind !== 'reply' && (typeof result.summary !== 'string' || typeof result.approach !== 'string')) ||
+        (kind === 'portrait'
+          ? !result.portrait || typeof result.portrait !== 'object' || Array.isArray(result.portrait)
+          : typeof result.draft !== 'string' || !result.draft.trim())) {
+      throw Object.assign(new Error('缺少可用分析'), { code: 'MODEL_OUTPUT_FORMAT' });
+    }
+    return answer;
+  }
+  const { result, model } = await requestAnalysis(system, options).catch(error => {
+    if (kind !== 'reply' || error.code !== 'MODEL_OUTPUT_FORMAT') throw error;
+    return requestAnalysis(system + '\n只输出一个完整 JSON 对象。draft 必须是一段非空的可复制正文。', { ...options, temperature: 0 });
+  });
   const evidenceRefs = new Set(Array.isArray(result.evidence) ? result.evidence : []);
   return {
     ...result,
@@ -281,11 +292,11 @@ export async function generateGradeSignals({ instructions, messages, customerCon
   });
 }
 
-export async function generateCustomerAnalysis({ instructions, messages, days, customerContext, longTermFacts, model },
-  { apiKey = readApiKey(), fetchImpl = fetch } = {}) {
+export async function generateCustomerAnalysis({ instructions, messages, days, customerContext, longTermFacts, model, evidenceOnly },
+  { apiKey = readApiKey(), fetchImpl = fetch, model: configuredModel } = {}) {
   if (!apiKey) throw Object.assign(new Error('未配置模型'), { code: 'NO_MODEL' });
   return completeChatJson(apiKey, instructions, { conversation: messages, days, customerContext, longTermFacts },
-    { model, fetchImpl, temperature: 0, maxTokens: 12000, thinking: { type: 'disabled' } });
+    { model: model || configuredModel, fetchImpl, temperature: 0, maxTokens: evidenceOnly ? 6000 : 12000, thinking: { type: 'disabled' } });
 }
 
 export async function generateCaseDraft({ review, portrait, nextAction },
@@ -316,6 +327,6 @@ async function completeChatJson(apiKey, system, context, { temperature = 0.2, th
     if (payload.choices?.[0]?.finish_reason === 'length') throw new Error('模型输出未完成');
     return { result: parseModelJson(payload.choices?.[0]?.message?.content), ...meta };
   } catch (error) {
-    throw Object.assign(error, meta);
+    throw Object.assign(error, meta, { code: 'MODEL_OUTPUT_FORMAT' });
   }
 }

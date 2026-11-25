@@ -68,12 +68,12 @@ function selectChanges(rows, loadMessage, hashId, checkpoint, recover, cutoff) {
   return { messages: changes, cursor, versions, times: rows };
 }
 
-function readDelta(filename, source, installation, externalIds, checkpoint, reset, at) {
+function readDelta(filename, source, installation, externalIds, checkpoint, reset, cutoff) {
   const db = new DatabaseSync(filename, { readOnly: true });
   try {
     db.exec('BEGIN');
     return archiveSource(db, source, installation, externalIds, (key, rows, loadMessage, hashId) =>
-      selectChanges(rows, loadMessage, hashId, checkpoint.chats[key], reset, at - recoveryWindow));
+      selectChanges(rows, loadMessage, hashId, checkpoint.chats[key], reset, cutoff));
   } finally { db.close(); }
 }
 
@@ -136,7 +136,9 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     }
     const ready = await checkClient();
     if (!ready.running) return skipped('wecom-closed');
-    if (!ready.loggedIn) return skipped('wecom-login');
+    // A running desktop client can hide its workspace while resident in the tray.
+    // The collector still has to discover a local source and verify it before upload.
+    if (!ready.loggedIn && !(desktop && ready.loggedIn === null)) return skipped('wecom-login');
     const collector = await checkCollector();
     if (collector !== 'idle') return skipped(collector === 'busy' ? 'collector-busy' : 'collector-unavailable');
     const accounts = await discoverAccounts();
@@ -146,7 +148,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
       activeSource = digest([onboarding.installation, choice.id]);
       account = { person: { id: desktop.installation } };
     }
-    if (!choice) return skipped(desktop ? 'wecom-login' : 'source-unconfirmed');
+    if (!choice) return skipped(desktop ? 'account-identify' : 'source-unconfirmed');
     if (!session.isCurrent()) return skipped('team-session');
     const previous = collectedBatches(archiveHome);
     await collect(choice.directory);
@@ -162,7 +164,11 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     const recovery = Boolean(checkpoint.identity && (checkpoint.identity !== identity ||
       !completed.some(row => row.source === choice.id && row.id === checkpoint.batch?.id && row.at === checkpoint.batch.at)));
     const externalIds = new Set((account.leads || []).map(lead => lead.wecom?.externalId).filter(Boolean));
-    const source = readDelta(archiveFile, choice.id, onboarding.installation, externalIds, checkpoint, recovery, now());
+    // Installed assistants backfill the full readable history once. Older checkpoints
+    // included hashes for messages skipped by the seven-day cutoff.
+    const repairHistory = Boolean(desktop && !checkpoint.historyComplete);
+    const cutoff = desktop ? -Infinity : now() - recoveryWindow;
+    const source = readDelta(archiveFile, choice.id, onboarding.installation, externalIds, checkpoint, recovery || repairHistory, cutoff);
     if (desktop) {
       const proof = await desktop.verify(session, source);
       if (proof.state !== 'ok') return skipped(proof.state);
@@ -193,8 +199,8 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
           if (desktop && chat.participantId && previousClues !== clues) {
             const receipt = await session.onboard({ action: 'observe', ...fields });
             if (receipt.pendingClaim) counts.pending.add(receipt.claimId);
-            checkpoint.chats[conversation] = { ...checkpoint.chats[conversation], clues };
           }
+          if (desktop) checkpoint.chats[conversation] = { clues };
           continue;
         }
         const prefix = { action: 'batch', ...fields, kind };
@@ -224,6 +230,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     if (uploadFailed) return failed('upload-failed');
     checkpoint.identity = identity;
     checkpoint.batch = changed.at(-1);
+    if (desktop) checkpoint.historyComplete = true;
     save(state);
     return { outcome: 'success', reason: '' };
   }

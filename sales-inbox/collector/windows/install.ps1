@@ -17,7 +17,7 @@ if ($office) {
         throw '安装包的工作台地址或证书指纹有误。'
     }
     $certificatePath = Join-Path $source 'office-root.cer'
-    if ((Get-FileHash -LiteralPath $certificatePath -Algorithm SHA256).Hash -ne $setup.tls.rootSha256) {
+    if ((Get-CollectorSha256 $certificatePath) -ne $setup.tls.rootSha256) {
         throw '安装包内的办公室证书校验失败。'
     }
     $certificate = [Security.Cryptography.X509Certificates.X509Certificate2]::new($certificatePath)
@@ -40,7 +40,7 @@ if (!(Test-Path -LiteralPath $destination)) {
     $stage = Join-Path $root ('stage-' + [Guid]::NewGuid().ToString('N'))
     [void][IO.Directory]::CreateDirectory($stage)
     try {
-        foreach ($file in @('node.exe','app','archive','tools','version.txt')) {
+        foreach ($file in @('node.exe','node-LICENSE.txt','app','archive','tools','version.txt')) {
             Copy-Item -LiteralPath (Join-Path $source $file) -Destination $stage -Recurse
         }
         [IO.Directory]::Move($stage, $destination)
@@ -55,8 +55,9 @@ $tools = Join-Path $root 'tools'
 foreach ($file in @('start.ps1','tray.ps1','package.ps1','uninstall.ps1')) {
     Copy-Item -LiteralPath (Join-Path $PSScriptRoot $file) -Destination $tools -Force
 }
-$uninstall = Get-ChildItem -LiteralPath $source -File -Filter '*.cmd' | Where-Object { $_.Name.StartsWith([string][char]0x5378) } | Select-Object -First 1
-if ($uninstall) { Copy-Item -LiteralPath $uninstall.FullName -Destination $root -Force }
+$uninstall = Join-Path $PSScriptRoot '卸载采集助手.cmd'
+if (!(Test-Path -LiteralPath $uninstall -PathType Leaf)) { $uninstall = Join-Path $source '卸载采集助手.cmd' }
+if (Test-Path -LiteralPath $uninstall -PathType Leaf) { Copy-Item -LiteralPath $uninstall -Destination $root -Force }
 Copy-Item -LiteralPath $config -Destination (Join-Path $root 'collector.json') -Force
 if ($office) {
     $desktop = [Environment]::GetFolderPath('DesktopDirectory')

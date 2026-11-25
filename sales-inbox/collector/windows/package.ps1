@@ -44,11 +44,20 @@ function Stop-CollectorTask([string]$Root, [string]$Name) {
     }
 }
 
+function Get-CollectorSha256([string]$Path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try {
+        $stream = [IO.File]::OpenRead($Path)
+        try { return [BitConverter]::ToString($sha.ComputeHash($stream)).Replace('-', '') }
+        finally { $stream.Dispose() }
+    } finally { $sha.Dispose() }
+}
+
 function Expand-CollectorUpdate([string]$Root, [string]$Version, [string]$Sha256) {
     if ($Version -notmatch '^\d{1,6}\.\d{1,6}\.\d{1,6}$' -or $Sha256 -notmatch '^[a-f0-9]{64}$') { throw 'Invalid update metadata.' }
     $Root = [IO.Path]::GetFullPath($Root).TrimEnd('\')
     $zip = Join-Path $Root 'update.zip'
-    if ((Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $Sha256) { throw 'Update hash mismatch.' }
+    if ((Get-CollectorSha256 $zip) -ne $Sha256) { throw 'Update hash mismatch.' }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $stage = [IO.Path]::GetFullPath((Join-Path $Root ('stage-' + [Guid]::NewGuid().ToString('N'))))
     [void](New-Item -ItemType Directory -Path $stage)

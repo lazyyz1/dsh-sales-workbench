@@ -295,9 +295,15 @@ test('people migration covers customer, chat, facts, grades, receipts, sources, 
   assert.equal(daily.rows.length, 3);
   assert.equal(new Set(daily.rows.map(row => row.id)).size, 3);
   const sales = await login(accounts, 'seller');
-  const result = await team('daily', sales.cookie, { action: 'plan', id: local, grade: 'B', nextStep: '继续跟进', nextAt: '2026-12-31' });
+  const legacyPlanGrade = await team('daily', sales.cookie, { action: 'plan', id: local, grade: 'B', nextStep: '继续跟进', nextAt: '2026-12-31' });
+  assert.equal(legacyPlanGrade.status, 409);
+  assert.match((await legacyPlanGrade.json()).error, /购买事项的等级/);
+  const result = await team('daily', sales.cookie, { action: 'plan', id: local, nextStep: '继续跟进', nextAt: '2026-12-31' });
   assert.equal(result.status, 200);
-  assert.equal((await result.json()).lead.identityPending, true);
+  const { lead: updated } = await result.json();
+  assert.equal(updated.identityPending, true);
+  assert.equal(updated.nextStep, '继续跟进');
+  assert.equal(updated.nextAt, '2026-12-31');
   const chat = await team('chat?lead=' + local, sales.cookie);
   assert.equal(chat.status, 200);
   const follow = await route('/api/sales/wecom-follow', request('/api/sales/wecom-follow', null,

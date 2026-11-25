@@ -480,10 +480,26 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
 .sales-chat .analysis-block small, .sales-chat .assistant-settings dt { color: var(--muted); font-size: 12px; }
 .sales-chat .portrait-summary, .sales-chat .review-summary { display: grid; gap: 10px; }
 .sales-chat .portrait-summary > p { color: var(--ink); font-size: 14px; line-height: 22px; }
+.sales-chat .portrait-latest { border-inline-start: 3px solid var(--accent-deep); background: var(--soft); padding: 10px 12px; border-radius: 0 10px 10px 0; margin: 0 0 10px; overflow-wrap: anywhere; }
+.sales-chat .portrait-latest h3 { margin: 0 0 4px; font-size: 13px; }
+.sales-chat .portrait-latest p { margin: 0 0 4px; line-height: 1.6; }
+.sales-chat .portrait-latest button { font-size: 11px; }
 .sales-chat .portrait-facts { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 0; }
 .sales-chat .portrait-facts > div { display: grid; gap: 2px; border-radius: 12px; padding: 8px 10px; background: var(--soft); }
 .sales-chat .portrait-facts dt { font-size: 12px; color: var(--muted); }
 .sales-chat .portrait-facts dd, .sales-chat .assistant-settings dd { margin: 0; font-size: 13px; font-weight: 500; }
+.sales-chat .followup-status { border-inline-start: 3px solid var(--accent-deep); }
+.sales-chat .followup-status h3 { margin-bottom: 6px; }
+.sales-chat .followup-status [role="status"] { font-weight: 550; }
+.sales-chat .followup-error { color: var(--danger); }
+.sales-chat .followup-sync { color: var(--secondary); }
+.sales-chat .followup-review { border-inline-start: 2px solid var(--accent-deep); padding: 8px 10px; margin: 8px 0; background: var(--soft); border-radius: 0 8px 8px 0; }
+.sales-chat .followup-review h4 { margin: 0 0 4px; font-size: 13px; }
+.sales-chat .followup-recommendation { border-inline-start: 3px solid var(--accent-deep); }
+.sales-chat .followup-recommendation[data-recommendation="pass"] { border-inline-start-color: var(--danger); }
+.sales-chat .followup-recommendation[data-recommendation="watch"] { border-inline-start-color: var(--muted); }
+.sales-chat .followup-recommendation > strong { display: block; color: var(--ink); margin-bottom: 6px; }
+.sales-chat .followup-recommendation p { margin-block: 6px; }
 .sales-chat .portrait-list { display: grid; gap: 4px; padding: 0; list-style: none; font-size: 13px; line-height: 20px; }
 .sales-chat .inline-evidence { color: var(--accent-deep); border: 0; padding: 0 2px; background: transparent; font-size: inherit; }
 .sales-chat .inline-evidence:hover { text-decoration: underline; }

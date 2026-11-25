@@ -335,7 +335,7 @@
           report.pending.length ? h('div', { className: 'sales-daily-pending' }, ...report.pending.map(item =>
             h('button', { key: item.id, type: 'button', className: 'sales-daily-todo', onClick: () => onCustomer(item.id) },
               h('span', { className: 'sales-daily-person' }, gradeLabel(item.grade), h('strong', null, item.name)),
-              h('span', { className: 'sales-daily-step' }, item.nextStep),
+              h('span', { className: 'sales-daily-step' }, [item.purchase, item.nextStep].filter(Boolean).join(' · ')),
               h('span', { className: 'sales-muted' }, item.owner + ' · ' + item.nextAt),
               h('span', { className: 'sales-status', 'data-stage': item.overdue ? '逾期' : '今日到期' }, item.overdue ? '逾期' : '今日到期'))))
             : caption('当前没有到期或逾期待办。')));

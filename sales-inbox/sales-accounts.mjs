@@ -58,6 +58,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
       const person = directory.resolvePerson({ feishuOpenId: identity.openId, feishuAppId: appId, feishuTenant: tenantKey });
       if (person?.id !== id || person.status !== 'active') return null;
       return { person: publicPerson(person), key, method: session.method, identity, role: person.role,
+        ...(session.salesView === true && { salesView: true }),
         account: { ...account, wecom: person.wecom_user_id ? {
           corpId: person.wecom_corp_id, userId: person.wecom_user_id, name: memberName(person) || person.name,
           bindingStatus: wecomBindingStatus(person),
@@ -160,8 +161,18 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   function requireAdmin(session) {
     const actor = currentSession(session);
     const admin = directory.get(actor);
-    if (admin.role !== 'admin' || wecomBindingStatus(admin) !== 'verified') throw new RequestError(403, '请使用管理员账号操作');
+    if (session.role !== 'admin' || admin.role !== 'admin' || wecomBindingStatus(admin) !== 'verified') {
+      throw new RequestError(403, '请使用管理员账号操作');
+    }
     return actor;
+  }
+
+  function setSalesView(session, enabled) {
+    return transaction(() => {
+      const id = requireAdmin(session);
+      records.update(id, row => ({ ...row, sessions: row.sessions.map(item =>
+        item.key === session.key ? { ...item, salesView: enabled } : item) }));
+    });
   }
 
   function manage(session, id, action, value) {
@@ -198,12 +209,13 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 
   return { list, members, setTeamOwner, teamSession, loginCompanyFeishu, sandboxPeople, sandboxLogin, sandboxScope, linkWeCom, manage,
     salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson),
-    collectionMembers, logout, directory, requireAdmin };
+    collectionMembers, logout, directory, requireAdmin, setSalesView };
 }
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
-  readOnlyResponse, transferCustomer, firstResponse, firstResponseToday, notifySettings, collectorRoutes, r4, sandboxLogin = false }) {
+  readOnlyResponse, transferCustomer, firstResponse, firstResponseToday, notifySettings, collectorRoutes, r4, sandboxLogin = false,
+  enableSalesView = false, followup }) {
   const json = (value, status = 200) => Response.json(value, { status, headers: noCache });
   return async request => {
     const url = new URL(request.url);
@@ -229,10 +241,27 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     }
     const scope = sandboxLogin ? accounts.sandboxScope(request.headers.get('cookie')) : null;
     const appId = scope?.appId ?? await feishuLogin?.teamAppId?.();
-    const session = accounts.teamSession(request.headers.get('cookie'), appId, scope?.tenantKey ?? companyIdentity?.()?.tenantKey);
-    if (endpoint === 'logout' && request.method === 'POST') return accounts.logout(session, secure);
-    if (!session) return json({ error: '请用公司的飞书账号扫码登录',
+    const signedIn = accounts.teamSession(request.headers.get('cookie'), appId, scope?.tenantKey ?? companyIdentity?.()?.tenantKey);
+    if (endpoint === 'logout' && request.method === 'POST') return accounts.logout(signedIn, secure);
+    if (!signedIn) return json({ error: '请用公司的飞书账号扫码登录',
       ...(r4 && isR4Endpoint(endpoint) && { code: 'LOGIN_REQUIRED' }) }, 401);
+    const canSwitchView = enableSalesView && signedIn.role === 'admin';
+    const salesView = canSwitchView && signedIn.salesView === true;
+    const session = salesView ? { ...signedIn, role: 'sales' } : signedIn;
+    if (endpoint === 'view-mode') {
+      if (!enableSalesView) return json({ error: '销售视角未开放' }, 404);
+      if (request.method !== 'POST') return json({ error: '操作方式不支持' }, 405);
+      if (origin !== url.protocol + '//' + host || !canSwitchView) return json({ error: '仅管理员可在当前工作台切换视角' }, 403);
+      const rejected = readOnlyResponse?.(request);
+      if (rejected) return rejected;
+      if (!request.headers.get('content-type')?.startsWith('application/json')) return json({ error: '提交格式有误' }, 415);
+      const body = await request.json();
+      if (!body || Object.keys(body).length !== 1 || !['admin', 'sales'].includes(body.mode)) {
+        return json({ error: '请选择管理员视角或自己的销售视角' }, 400);
+      }
+      accounts.setSalesView(signedIn, body.mode === 'sales');
+      return json({ viewMode: body.mode });
+    }
     const setup = wecomLogin?.status(session);
     if (r4 && isR4Endpoint(endpoint)) {
       if (setup?.linked && setup.bindingStatus !== 'verified' && !['onboarding', 'session-info'].includes(endpoint)) {
@@ -256,8 +285,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     }, 409);
     const manager = ['admin', 'manager', 'owner'].includes(session.role);
     if (endpoint === 'collector' && collectorRoutes) {
-      return collectorRoutes.browserRoute(request, accounts.directory.get(session.person.id),
-        session.role === 'admin' && setup.bindingStatus === 'verified');
+      return collectorRoutes.browserRoute(request, accounts.directory.get(session.person.id), session.key);
     }
     if (setup?.linked && setup.bindingStatus !== 'verified') {
       const state = { wecomBindingStatus: setup.bindingStatus, wecomMessage: setup.message };
@@ -274,6 +302,10 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
         return json(url.searchParams.get('view') === 'groups' ? { groups: await notifySettings.groups() } : notifySettings.view());
       }
       return json(notifySettings.save(await request.json()));
+    }
+    if (endpoint === 'followup-settings' && followup) {
+      accounts.requireAdmin(session);
+      return readOnlyResponse?.(request) || followup.configuration(request);
     }
     if (endpoint === 'people') {
       if (session.role !== 'admin') return json({ error: '请使用管理员账号操作' }, 403);
@@ -305,6 +337,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       const capabilities = { viewTeam: manager, uploadDaily: session.role === 'sales' };
       return json({ ...r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role),
         ...(setup?.linked && { wecomBindingStatus: setup.bindingStatus }),
+        ...(canSwitchView && { viewMode: salesView ? 'sales' : 'admin' }),
         person: { ...person, role: manager ? 'owner' : session.role, feishuBound: true, capabilities },
         ...(session.role === 'admin' ? { peopleAdmin: true } : {}),
         leads: leadsFor(actor), firstResponseToday: firstResponseToday?.(actor),
@@ -313,6 +346,10 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     }
     if (endpoint === 'daily') return daily(request, actor);
     if (endpoint === 'chat') return chatWorkspace(request, actor, session.person.id);
+    if (endpoint === 'followup' && followup) {
+      const managerId = ['admin', 'owner'].includes(session.role) ? session.person.id : undefined;
+      return readOnlyResponse?.(request) || followup.handle(request, actor, { managerId });
+    }
     if (endpoint === 'local-wecom' && request.method === 'POST' && localWeCom) {
       return localWeCom.receive(request, actor, ownedLeadsFor);
     }
@@ -323,7 +360,6 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     }
     if (endpoint === 'customer-claims' && localWeCom) {
       return localWeCom.claims(request, {
-        backfill: collectorRoutes?.backfill(),
         tenant: session.identity?.tenantKey, employee: session.person.id, owner: actor, name: person.name,
       }, ownedLeadsFor);
     }

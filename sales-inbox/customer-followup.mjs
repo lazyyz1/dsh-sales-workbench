@@ -1,0 +1,603 @@
+import { randomUUID } from 'node:crypto';
+import { contextHash } from './customer-ai-context.mjs';
+import { customerLifecycle } from './customer-lifecycle.mjs';
+import { purchasePlanApplies } from './purchase-grading.mjs';
+import { redactConversationText } from './sales-grading.mjs';
+import { RequestError } from './core/request-error.mjs';
+import { readBody, reply } from './core/http.mjs';
+import { followupRecommendation } from './followup-recommendation.mjs';
+
+const rule = 'followup-v1';
+const maxParts = 4;
+const batchMessages = 24;
+const leaseMs = 180000;
+const guard = (ok, status, message) => { if (!ok) throw new RequestError(status, message); };
+const iso = at => Number.isFinite(Date.parse(at)) ? new Date(at).toISOString() : null;
+const clean = (value, max = 220) => redactConversationText(value).slice(0, max);
+const currentName = (owner) => ({ id: owner?.id || '', name: clean(owner?.name, 100) || '待分派' });
+const simpleState = item => item.restriction?.status || 'open';
+const versionKey = (id, version) => id + '|' + version;
+const categories = ['customer', 'sales', 'results', 'blockers'];
+const automationNames = new Set(['purchase-grade', 'grade', 'handoff', 'queue-status']);
+const eligibleSuggestion = (picture, ids) => picture.stage !== '已结束' && picture.contact.canFollow && !picture.purchases.some(item =>
+  (ids.length === 0 || ids.includes(item.id)) && ['stopped', 'closed', 'paused', 'won'].includes(item.restriction));
+
+function pictureOf(lead, dossier, rating, appointments, actions) {
+  const useActive = rating?.active;
+  const legacy = rating?.legacy || (lead.grade === 'D' ? { grade: 'D', reason: lead.cReason || '' } : null);
+  const scope = rating?.items || [];
+  const stop = Boolean(rating?.globalStop || legacy?.grade === 'D' || /(?:不要|别|请勿)(?:再|主动)?联系/.test(lead.contactRestriction || ''));
+  const canFollow = !stop && (rating?.canFollow ?? true);
+  const lifecycle = customerLifecycle(lead);
+  const owner = currentName(lead.owner);
+  const livePlan = purchasePlanApplies(lead, rating) && canFollow && lifecycle.activePlan.nextStep;
+  const plan = livePlan ? [{ id: 'existing-plan', type: 'plan', state: 'pending', text: clean(lifecycle.activePlan.nextStep),
+    owner, at: lifecycle.activePlan.nextAt || null, precision: 'date', purchaseId: lead.nextPurchaseId || useActive?.id || null,
+    source: '销售已保存计划' }] : [];
+  const confirmed = appointments.map(item => ({ ...item, type: 'appointment', state: 'pending', owner }));
+  const fields = Object.fromEntries(Object.entries(dossier?.fields || {}).map(([key, item]) => [key, {
+    label: item.label, state: item.state, manual: item.manual, value: clean(item.value, 400),
+    evidenceId: item.source?.evidenceId || null,
+  }]));
+  return { owner, stage: lifecycle.stage, contact: { stopped: stop, canFollow, description: clean(lead.contactRestriction || fields.contact?.value) },
+    fields, legacy: legacy ? { grade: legacy.grade || null, reason: clean(legacy.reason), cleared: Boolean(legacy.cleared) } : null,
+    activePurchaseId: useActive?.id || null,
+    purchases: scope.map(item => ({ id: item.id, name: clean(item.name, 100),
+      grade: item.effective?.grade || null, gradeSource: item.effective?.source || null, gradeCleared: Boolean(item.effective?.cleared),
+      suggestion: item.candidate?.grade || null, suggestionStatus: item.candidate?.status || 'undecided', review: Boolean(item.review),
+      restriction: simpleState(item), next: canFollow && item.permittedOutreach ? clean(item.candidate?.nextAction) : '',
+      payment: item.payment?.status || 'unknown', blockers: (item.candidate?.missing || []).map(value => clean(value, 100)),
+      fields: Object.fromEntries(Object.entries(item.fields || {}).map(([key, value]) =>
+        [key, { value: clean(value.value, 400), state: value.state, manual: Boolean(value.manual) }])) })),
+    actions: [...plan, ...confirmed, ...actions].map(item => ({ ...item,
+      blocked: item.state === 'pending' && item.type !== 'internal' && (!canFollow ||
+        scope.some(purchase => purchase.id === item.purchaseId && !purchase.permittedOutreach)) })),
+  };
+}
+
+function readTimeline(lead, messages, dateFor) {
+  const groups = new Map();
+  function add(key, row) {
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(row);
+  }
+  for (const message of messages) {
+    if (!message.id || !clean(message.text) || !['incoming', 'outgoing'].includes(message.direction) ||
+        /^(?:\[销售发送了|\[客户发送了)|通过了你的联系人验证|我已经添加了你/.test(message.text)) continue;
+    const at = iso(message.at);
+    const source = clean(message.source, 80) || '企微聊天';
+    const sender = clean(message.senderName || message.actor, 100);
+    add('wecom:' + (at ? dateFor(at) : 'unknown'), { ref: 'msg-' + contextHash([source, message.id]).slice(0, 28),
+      originalId: message.id, at, channel: '企微', source, actor: sender, from: message.direction === 'incoming' ? '客户' : '销售',
+      text: clean(message.text), recordedAt: iso(message.recordedAt) });
+  }
+  const events = [];
+  const followEvents = new Map((lead.events || []).filter(event => event.type === 'follow' && !event.revokedAt && event.id)
+    .map(event => [event.id, event]));
+  for (const event of lead.events || []) {
+    if (!['follow', ...automationNames].includes(event.type)) continue;
+    const id = event.id || contextHash([event.type, event.at, event.actor, event.text]);
+    const at = iso(event.occurredAt || event.at);
+    const recordedAt = iso(event.recordedAt || event.at);
+    const actor = clean(event.actor, 100);
+    const text = clean(event.text || (event.product && event.product + ' · ' + (event.grade || '评级变更')), 420);
+    const root = { id, at, recordedAt, actor, text, type: event.type, revoked: Boolean(event.revokedAt) };
+    if (event.type !== 'follow' || event.revokedAt) {
+      events.push(root);
+      continue;
+    }
+    const sourceEvent = followEvents.get(event.sourceEventId);
+    const groupId = sourceEvent?.channel === event.channel && !sourceEvent.sourceEventId ? sourceEvent.id : id;
+    if (text && event.actor !== '企微归档') add('follow:' + groupId,
+      { ...root, ref: 'follow-' + contextHash(id).slice(0, 28), originalId: id, from: '补录',
+        source: '销售补录', channel: clean(event.channel, 40) || '补录' });
+  }
+  const units = [...groups].flatMap(([group, items]) => {
+    const unique = [...new Map(items.map(item => [item.ref, item])).values()]
+      .sort((a, b) => (a.at || '').localeCompare(b.at || '') || a.ref.localeCompare(b.ref));
+    if (group.startsWith('wecom:') && unique.every(item => /^(?:收到|好的?|你好|您好|嗯|谢谢|可以)[。！!.\s]*$/.test(item.text))) return [];
+    const result = [];
+    for (let offset = 0; offset < unique.length; offset += batchMessages) {
+      const rows = unique.slice(offset, offset + batchMessages);
+      result.push({ id: group + ':' + offset / batchMessages, group, version: contextHash(rows), sources: rows,
+        at: rows.at(-1).at, firstAt: rows[0].at, channel: rows[0].channel });
+    }
+    return result;
+  }).sort((a, b) => (a.at || '').localeCompare(b.at || '') || a.id.localeCompare(b.id));
+  const lastBy = type => messages.findLast(message => message.direction === type && iso(message.at))?.at || null;
+  return { units, events, lastSales: iso(lastBy('outgoing')), lastReply: iso(lastBy('incoming')) };
+}
+
+function quoteValue(value, sources, kind) {
+  guard(Array.isArray(value) && value.length <= 4, 400, '纪要的依据格式有误');
+  return value.map(quote => {
+    const source = sources.get(quote?.ref);
+    const text = clean(quote?.text);
+    guard(source && text && source.text.includes(text), 409, '无法核对纪要引用的原话');
+    guard(kind !== 'customer' || source.from === '客户', 400, '销售补录不能写成客户原话');
+    guard(kind !== 'sales' || source.from !== '客户', 400, '客户原话不能写成销售动作');
+    return { text, ref: source.ref, from: source.from, at: source.at, actor: source.actor, source: source.source, originalId: source.originalId };
+  });
+}
+
+function noteOf(raw, unit, picture, at) {
+  const valid = ['unit', ...categories, 'suggestion', 'purchaseIds', ...(unit.selected ? ['keep'] : [])];
+  guard(raw && Object.keys(raw).every(key => valid.includes(key)), 400, '档案工具只接受当前任务的纪要字段');
+  const sources = new Map(unit.sources.map(row => [row.ref, row]));
+  const purchaseIds = [...new Set(raw.purchaseIds || [])];
+  guard(purchaseIds.every(id => picture.purchases.some(item => item.id === id &&
+    unit.sources.some(row => row.text.includes(item.name)))), 409, '购买事项与纪要来源不匹配');
+  return { unit: unit.id, group: unit.group, sourceVersion: unit.version, at: unit.at, firstAt: unit.firstAt, channel: unit.channel,
+    recordedAt: unit.sources.find(row => row.recordedAt)?.recordedAt || null, processedAt: at,
+    actors: [...new Set(unit.sources.map(row => row.actor).filter(Boolean))], purchaseIds,
+    ...Object.fromEntries(categories.map(kind => [kind, quoteValue(raw[kind], sources, kind)])),
+    suggestion: eligibleSuggestion(picture, purchaseIds) ? clean(raw.suggestion) : '', sourceCount: unit.sources.length,
+    ...(unit.selected && { selected: true }), origin: 'Harness 整理' };
+}
+
+function retrospectiveOf(raw, unit, picture, prior, at) {
+  const review = raw?.retrospective;
+  const keys = ['effective', 'gap', 'next', 'evidence'];
+  guard(review && Object.keys(review).every(key => keys.includes(key)) &&
+    keys.slice(0, 3).every(key => typeof review[key] === 'string'), 400, '请提交结构化复盘和原话依据');
+  const effective = clean(review.effective), gap = clean(review.gap);
+  guard(effective || gap, 400, '本次复盘缺少可核对的评价');
+  const evidence = quoteValue(review.evidence, new Map(unit.sources.map(source => [source.ref, source])), 'retrospective');
+  guard(evidence.length, 409, '本次复盘缺少可核对的聊天原话');
+  return { effective, gap, next: eligibleSuggestion(picture, prior.purchaseIds) ? clean(review.next) : '',
+    evidence, at, sourceVersion: unit.version };
+}
+
+function viewNotes(units, notes, corrections) {
+  const groups = new Map();
+  for (const unit of units) {
+    const note = notes[unit.id];
+    if (note?.sourceVersion !== unit.version || note.skipped) continue;
+    if (!groups.has(note.group)) groups.set(note.group, []);
+    groups.get(note.group).push(note);
+  }
+  return [...groups.entries()].map(([id, items]) => {
+    const { reviewHistory: _, ...latest } = items.at(-1);
+    const reviewHistory = items.flatMap(item => (item.reviewHistory || []).map(review => ({
+      ...review, stale: review.sourceVersion !== item.sourceVersion,
+    }))).sort((a, b) => b.at.localeCompare(a.at));
+    const joined = { ...latest, group: id, ...(reviewHistory.length && { reviewHistory }), actors: [...new Set(items.flatMap(item => item.actors))],
+      purchaseIds: [...new Set(items.flatMap(item => item.purchaseIds))], firstAt: items[0].firstAt,
+      sourceCount: items.reduce((sum, item) => sum + item.sourceCount, 0),
+      ...Object.fromEntries(categories.map(key => [key, items.flatMap(item => item[key])])) };
+    const changed = corrections[id];
+    if (changed) return { ...joined, correction: changed, origin: '人工已修正' };
+    return joined;
+  }).reverse();
+}
+
+export function createCustomerFollowup({ storage, getLead, readMessages, dossierFor, ratingFor = () => null,
+  appointmentsFor = () => [], readTarget = () => null, harness, status = () => harness?.status(), publish,
+  publicationBlock = () => '', testPublication, now = Date.now, dateFor }) {
+  const files = storage.doc('customer-followup');
+  const versions = storage.doc('customer-followup-versions');
+  const tasks = storage.doc('customer-followup-tasks');
+  const outbox = storage.doc('customer-followup-outbox');
+  let running = false;
+  const manualQueue = new Set();
+
+  const empty = () => ({ notes: {}, corrections: {}, actions: [], enrolled: false });
+  const currentFile = id => files.get(id) || empty();
+  const stamp = () => new Date(now()).toISOString();
+  function scope(id, actor) {
+    const lead = typeof id === 'string' && getLead(id);
+    guard(lead && (actor === 'manager' || lead.owner?.id === actor), 404, '当前身份找不到此客户');
+    return lead;
+  }
+  function current(lead, row = currentFile(lead.id)) {
+    const messages = readMessages(lead);
+    const dossier = dossierFor(lead, messages);
+    const picture = pictureOf(lead, dossier, ratingFor(lead), appointmentsFor(lead, messages), row.actions);
+    const chronology = readTimeline(lead, messages, dateFor);
+    const chosen = Object.values(row.selectedUnits || {}).sort((a, b) => (a.at || '').localeCompare(b.at || ''));
+    const legacy = row.selectionMode ? Object.values(row.notes).filter(note => !note.selected).map(note =>
+      chronology.units.find(unit => unit.id === note.unit && unit.version === note.sourceVersion) ||
+      { id: note.unit, version: note.sourceVersion, sources: [] }) : chronology.units;
+    const timeline = { ...chronology, units: [...legacy, ...chosen] };
+    const organizeUnits = row.selectionMode ? chosen : chronology.units;
+    const inputVersion = contextHash([rule, lead.id, lead.name, picture, timeline.events,
+      organizeUnits.map(unit => [unit.id, unit.version]), row.corrections]);
+    const notes = viewNotes(timeline.units, row.notes, row.corrections).map(note => {
+      const allowed = eligibleSuggestion(picture, note.purchaseIds);
+      return { ...note, suggestion: allowed ? note.suggestion : '',
+        ...(note.reviewHistory && { reviewHistory: note.reviewHistory.map(review => ({
+          ...review, next: allowed && !review.stale ? review.next : '',
+        })) }) };
+    });
+    const pending = organizeUnits.filter(unit => row.notes[unit.id]?.sourceVersion !== unit.version);
+    const progress = [...notes.flatMap(note => note.correction ? [{ at: note.at, text: note.correction.text }] :
+      [...note.results, ...note.customer, ...note.sales].map(item => ({ ...item, text: item.from + ' · ' + item.text })))].find(item => item.text) || null;
+    return { inputVersion, picture, timeline, organizeUnits, sourceUnits: chronology.units, pending, notes, progress,
+      recommendation: followupRecommendation({ lead, messages, picture, dateFor, now: now() }),
+      identityPending: Boolean(dossier?.unresolvedIdentity), name: clean(lead.name, 100) };
+  }
+  function organizerFor(lead, actor, managerId) {
+    if (!lead.owner?.id) return null;
+    return actor === lead.owner.id ? actor : actor === 'manager' ? managerId || null : null;
+  }
+  function requestTask(id, actor, retry = false, managerId, { manual = false, refresh = false, reviewGroup } = {}) {
+    return storage.transaction(() => {
+      const lead = scope(id, actor);
+      const requestedBy = organizerFor(lead, actor, managerId);
+      guard(requestedBy, 403, '请由负责人或管理员发起整理');
+      const row = currentFile(id), input = current(lead, row);
+      guard(!input.identityPending, 409, '客户身份待核对');
+      const prior = row.latestTask && tasks.get(row.latestTask);
+      const reviewParts = reviewGroup && input.timeline.units.filter(unit => unit.group === reviewGroup &&
+        row.notes[unit.id]?.sourceVersion === unit.version && unit.sources.length).slice(-maxParts);
+      if (reviewGroup) guard(reviewParts.length, 409, '请先整理并保存这次沟通的纪要');
+      if (prior?.owner === lead.owner.id && prior.inputVersion === input.inputVersion && ['queued', 'running'].includes(prior.state)) {
+        guard(!reviewGroup || prior.reviewGroup === reviewGroup, 409, '这张卡正在处理，请完成后再复盘');
+        if (!manual || prior.manual) return prior;
+        const next = { ...prior, manual: true, requestedBy };
+        tasks.set(prior.id, next);
+        return next;
+      }
+      if (!reviewGroup && !refresh && row.inputVersion === input.inputVersion && !input.pending.length && prior?.state === 'saved') return prior;
+      if (!input.timeline.units.length && !Object.keys(row.notes).length) return null;
+      const refetch = refresh && !row.selectionMode && !input.pending.length && input.organizeUnits.length > 0;
+      const parts = (reviewParts || (refetch ? input.organizeUnits.slice(-maxParts) : input.pending.slice(0, maxParts))).map(unit => unit.id);
+      const idempotency = contextHash([id, input.inputVersion, parts, ...(refetch || reviewGroup ? [randomUUID()] : [])]);
+      const old = tasks.get(idempotency);
+      const next = old && retry && ['failed', 'cancelled'].includes(old.state)
+        ? { ...old, requestedBy, manual: old.manual || manual, finishedAt: null, state: 'queued', issue: '', lease: null } : old || {
+          id: idempotency, customerId: id, owner: lead.owner.id, requestedBy, inputVersion: input.inputVersion, parts,
+          createdAt: stamp(), manual, ...(reviewGroup && { reviewGroup }), ...(row.selectionMode && !reviewGroup && { conversation: true }), state: 'queued', trace: [],
+        };
+      if (next !== old) tasks.set(next.id, next);
+      files.set(id, { ...row, enrolled: true, latestTask: next.id });
+      return next;
+    });
+  }
+  function requestConversation(id, actor, managerId) {
+    return storage.transaction(() => {
+      const lead = scope(id, actor);
+      guard(organizerFor(lead, actor, managerId), 403, '请由负责人或管理员整理会话');
+      const row = currentFile(id), input = current(lead, row);
+      guard(!input.identityPending, 409, '客户身份待核对');
+      const previous = row.latestTask && tasks.get(row.latestTask);
+      if (previous && ['queued', 'running'].includes(previous.state)) return previous;
+      const chosen = Object.values(row.selectedUnits || {});
+      const used = new Set(chosen.flatMap(unit => unit.sources.map(source => source.ref)));
+      const latest = chosen.map(unit => unit.at || '').sort().at(-1);
+      const selectedUnits = { ...row.selectedUnits };
+      for (const unit of input.sourceUnits) {
+        const sources = unit.sources.filter(source => source.channel === '企微' && source.at && !used.has(source.ref) && (!latest || source.at >= latest));
+        if (!sources.length) continue;
+        const version = contextHash(sources);
+        const key = 'selected:' + version.slice(0, 32);
+        selectedUnits[key] = { id: key, group: key, version, sources, selected: true,
+          at: sources.at(-1).at, firstAt: sources[0].at, channel: sources[0].channel };
+      }
+      if (Object.keys(selectedUnits).length === chosen.length && !input.pending.some(unit => unit.selected)) {
+        return row.selectionMode && row.version && row.inputVersion !== input.inputVersion ?
+          requestTask(id, actor, true, managerId, { manual: true }) : null;
+      }
+      files.set(id, { ...row, selectionMode: true, selectedUnits });
+      return requestTask(id, actor, true, managerId, { manual: true });
+    });
+  }
+  function claim(id, { manualOnly = false } = {}) {
+    return storage.transaction(() => {
+      const queue = id ? [tasks.get(id)] : tasks.entries().map(([, task]) => task);
+      for (const task of queue) {
+        if (!task || manualOnly && !task.manual || !(task.state === 'queued' || task.state === 'running' && task.lease?.until <= now())) continue;
+        const lead = getLead(task.customerId);
+        const folder = lead && current(lead);
+        if (!folder || folder.identityPending || lead.owner?.id !== task.owner || folder.inputVersion !== task.inputVersion) {
+          tasks.set(task.id, { ...task, state: 'superseded', issue: '客户资料或负责人已更新' });
+          continue;
+        }
+        const active = { ...task, startedAt: stamp(), state: 'running', lease: { key: randomUUID(), until: now() + leaseMs } };
+        tasks.set(active.id, active);
+        return { id: active.id, lease: active.lease.key };
+      }
+      return null;
+    });
+  }
+  function permitted(handle, saved = false) {
+    const task = tasks.get(handle?.id);
+    guard(task && task.lease?.key === handle.lease, 403, '档案任务执行范围无效');
+    if (saved && task.state === 'saved') return task;
+    guard(task.state === 'running' && task.lease.until > now(), 409, '整理任务已结束或过期');
+    const lead = getLead(task.customerId);
+    const input = lead && current(lead);
+    guard(input && !input.identityPending && lead.owner?.id === task.owner && input.inputVersion === task.inputVersion,
+      409, '客户资料或负责人已变化，请重新整理');
+    return task;
+  }
+  function traceFor(task, trace) {
+    const evidence = trace && Object.fromEntries(['sessionId', 'tool', 'callId', 'provider', 'model']
+      .filter(key => typeof trace[key] === 'string' && trace[key].length <= 180).map(key => [key, trace[key]]));
+    return evidence ? [...task.trace, evidence].slice(-30) : task.trace;
+  }
+  function report(task) {
+    const published = task.operationId && outbox.get(task.operationId);
+    return { state: task.state, savedVersion: task.savedVersion || null,
+      publish: published ? safeReceipt(published) : null, issue: task.issue || null };
+  }
+  const service = {
+    context(handle, args, trace) {
+      guard(args && Object.keys(args).length === 0, 400, '读取范围由任务确定');
+      return storage.transaction(() => {
+        const task = permitted(handle);
+        const input = current(getLead(task.customerId));
+        tasks.set(task.id, { ...task, trace: traceFor(task, trace) });
+        return { inputVersion: task.inputVersion, customer: input.name, picture: input.picture,
+          ...(task.reviewGroup ? { mode: 'retrospective' } : task.conversation ? { mode: 'conversation', prior: input.notes.filter(note => note.selected).slice(0, 3).map(note => ({
+            at: note.at, customer: note.customer.map(item => item.text), sales: note.sales.map(item => item.text),
+            results: note.results.map(item => item.text),
+          })) } : {}), coverage: {
+          total: input.organizeUnits.length, pending: input.pending.length,
+        }, units: input.timeline.units.filter(unit => task.parts.includes(unit.id)).map(unit => ({
+          ...unit, sources: unit.sources.map(({ originalId: _, ...source }) => source),
+        })) };
+      });
+    },
+    async save(handle, args, trace) {
+      const receipt = storage.transaction(() => {
+        const task = permitted(handle, true);
+        guard(args && Object.keys(args).every(key => ['inputVersion', 'notes'].includes(key)) &&
+          args.inputVersion === task.inputVersion && Array.isArray(args.notes) && args.notes.length <= maxParts,
+        400, '保存参数必须符合当前任务的结构');
+        const digest = contextHash(args);
+        if (task.state === 'saved') {
+          guard(task.digest === digest, 409, '此操作已有不同的保存结果');
+          return report(task);
+        }
+        const lead = getLead(task.customerId);
+        const input = current(lead);
+        const entries = args.notes;
+        guard(entries.length === task.parts.length && new Set(entries.map(note => note?.unit)).size === entries.length &&
+          entries.every(note => task.parts.includes(note.unit)), 400, '请为本批每个沟通单元提交一份纪要');
+        const row = currentFile(lead.id);
+        const unitById = new Map(input.timeline.units.map(unit => [unit.id, unit]));
+        const notes = { ...row.notes };
+        for (const raw of entries) {
+          guard(!task.conversation || typeof raw.keep === 'boolean', 400, '会话整理需明确是否有值得新增的进展');
+          const unit = unitById.get(raw.unit);
+          const previous = notes[raw.unit];
+          if (task.reviewGroup) {
+            guard(previous?.sourceVersion === unit.version, 409, '原纪要已变化，请重新整理后复盘');
+            const review = retrospectiveOf(raw, unit, input.picture, previous, stamp());
+            notes[raw.unit] = { ...previous, reviewHistory: [...(previous.reviewHistory || []), review] };
+          } else if (task.conversation && raw.keep !== true) {
+            notes[raw.unit] = { skipped: true, selected: true, unit: unit.id, sourceVersion: unit.version };
+          } else {
+            const note = noteOf(raw, unit, input.picture, stamp());
+            guard(!task.conversation || note.results.length || note.customer.length || note.sales.length, 409, '有效进展需有原话依据');
+            notes[raw.unit] = { ...note,
+              ...(previous?.reviewHistory?.length && { reviewHistory: previous.reviewHistory }) };
+          }
+        }
+        const next = current(lead, { ...row, notes });
+        const priorVersion = row.version && versions.get(versionKey(lead.id, row.version));
+        if (task.conversation && entries.every(raw => raw.keep !== true) && (!priorVersion ||
+            contextHash(priorVersion.picture) === contextHash(next.picture))) {
+          const saved = { ...task, digest, state: 'saved', noProgress: true, savedVersion: row.version || null,
+            trace: traceFor(task, trace) };
+          tasks.set(task.id, saved);
+          files.set(lead.id, { ...row, notes, inputVersion: next.inputVersion, latestTask: task.id });
+          return report(saved);
+        }
+        const content = { customerId: lead.id, name: next.name, owner: next.picture.owner, picture: next.picture, notes: next.notes,
+          progress: next.progress, recommendation: next.recommendation, ...(row.selectionMode && { selectionMode: true }),
+          events: next.timeline.events, coverage: coverage(next), lastSales: next.timeline.lastSales,
+          lastReply: next.timeline.lastReply, inputVersion: next.inputVersion };
+        const version = contextHash([next.inputVersion, next.notes.map(({ processedAt: _, ...note }) => note), next.recommendation]);
+        const target = readTarget();
+        const operationId = contextHash([lead.id, version, target?.id || 'awaiting-target']);
+        const at = stamp();
+        if (!versions.get(versionKey(lead.id, version))) versions.set(versionKey(lead.id, version), { ...content, version, at });
+        if (!outbox.get(operationId)) outbox.set(operationId, { id: operationId, customerId: lead.id, owner: task.owner, version,
+          inputVersion: task.inputVersion, targetId: target?.id || null, phase: 'queued', createdAt: at });
+        const saved = { ...task, digest, state: 'saved', savedVersion: version, operationId, trace: traceFor(task, trace) };
+        tasks.set(task.id, saved);
+        files.set(lead.id, { ...row, notes, inputVersion: next.inputVersion, latestTask: task.id, version, operationId });
+        return report(saved);
+      });
+      if (receipt.publish?.id && publish) await publish.run(receipt.publish.id);
+      return report(tasks.get(handle.id));
+    },
+    result(handle, args, trace) {
+      guard(args && Object.keys(args).length === 0, 400, '结果范围由任务确定');
+      return storage.transaction(() => {
+        const task = permitted(handle, true);
+        tasks.set(task.id, { ...task, trace: traceFor(task, trace) });
+        return report(task);
+      });
+    },
+  };
+  function finish(handle, issue, result) {
+    storage.transaction(() => {
+      const task = tasks.get(handle.id);
+      if (task?.lease?.key !== handle.lease) return;
+      const harness = result || task.harness || null;
+      if (task.state === 'saved') {
+        tasks.set(task.id, { ...task, harness, finishedAt: stamp() });
+        if (task.conversation) {
+          const row = currentFile(task.customerId);
+          const lead = getLead(task.customerId);
+          if (row.latestTask === task.id && lead?.owner?.id === task.owner && current(lead, row).pending.length) {
+            const actor = task.requestedBy === task.owner ? task.owner : 'manager';
+            const next = requestTask(task.customerId, actor, false, actor === 'manager' ? task.requestedBy : undefined, { manual: true });
+            if (next?.state === 'queued') manualQueue.add(next.id);
+          }
+        }
+      }
+      else if (task.state === 'running') tasks.set(task.id, { ...task, state: 'failed', harness, finishedAt: stamp(),
+        issue: result?.failures?.length ? (result.failures.findLast(item => item.issue)?.issue || 'Harness 业务工具未通过，本次纪要未保存，可重试') :
+          issue || 'Harness 未提交可保存的纪要，请重试' });
+    });
+  }
+  function drainManualQueue() {
+    if (running || !manualQueue.size) return;
+    const id = manualQueue.values().next().value;
+    manualQueue.delete(id);
+    void tick({ id }).catch(() => {});
+  }
+  async function tick({ id, stopped = () => false, manualOnly = false } = {}) {
+    if (running || stopped() || storage.readOnly) return;
+    running = true;
+    try {
+      if (!id && !manualOnly && readTarget()?.auto === true) for (const [customerId, row] of files.entries()) {
+        const owner = row.enrolled && getLead(customerId)?.owner?.id;
+        if (owner && !stopped()) {
+          try { requestTask(customerId, owner); } catch (error) { if (!(error instanceof RequestError)) throw error; }
+        }
+      }
+      if (harness?.status()?.ready && !stopped()) {
+        const task = claim(id, { manualOnly });
+        if (task) {
+          try { finish(task, '', await harness.run(task, service, AbortSignal.timeout(105000))); }
+          catch (error) { finish(task, ['TimeoutError', 'AbortError'].includes(error?.name) ?
+            'Harness 整理超时。可重试，已保存的纪要仍可查看。' : 'Harness 暂未完成本次整理'); }
+        }
+      }
+      if (!id && !manualOnly && !stopped()) await publish?.tick();
+    } finally {
+      running = false;
+      drainManualQueue();
+    }
+  }
+  function view(id, actor, query = new URLSearchParams(), managerId) {
+    const lead = scope(id, actor);
+    const row = currentFile(id), input = current(lead, row);
+    const task = row.latestTask && tasks.get(row.latestTask);
+    const receipt = row.operationId && outbox.get(row.operationId);
+    const stale = row.inputVersion !== input.inputVersion || input.pending.length > 0;
+    const at = query.get('date');
+    const channel = query.get('channel');
+    const purchase = query.get('purchase');
+    const timeline = [...input.notes.map(note => ({ ...note, type: 'memo' })), ...input.timeline.events]
+      .filter(item => (!at || item.at && dateFor(item.at) === at) && (!channel || item.channel === channel) &&
+        (!purchase || item.purchaseIds?.includes(purchase)))
+      .sort((a, b) => (b.at || '').localeCompare(a.at || ''));
+    const offset = Math.max(0, Math.min(1000000, Number.parseInt(query.get('offset'), 10) || 0));
+    const target = readTarget();
+    const stableReceipt = receipt ? safeReceipt(receipt) : null;
+    const runtime = status() || { ready: false, reason: '等待 Harness 处理' };
+    const organizer = organizerFor(lead, actor, managerId);
+    const canEdit = actor === lead.owner?.id;
+    return { id, name: input.name, canEdit, canOrganize: Boolean(organizer),
+      canCancel: canEdit || Boolean(organizer && task?.requestedBy === organizer), inputVersion: input.inputVersion, picture: input.picture,
+      progress: input.progress, recommendation: input.recommendation, notes: timeline.slice(offset, offset + 18), total: timeline.length,
+      ...(offset + 18 < timeline.length && { next: offset + 18 }),
+      rawCount: input.timeline.units.reduce((n, unit) => n + unit.sources.length, 0),
+      coverage: coverage(input), selectionMode: Boolean(row.selectionMode), availableSources: input.sourceUnits.length,
+      lastSales: input.timeline.lastSales, lastReply: input.timeline.lastReply,
+      version: row.version || null, stale, identityPending: input.identityPending, runtime,
+      task: task ? { id: task.id, state: task.state, ...(task.noProgress && { noProgress: true }), ...(task.reviewGroup && { review: true, reviewGroup: task.reviewGroup }), issue: task.issue || null, startedAt: task.startedAt || null,
+        finishedAt: task.finishedAt || null } : null, publicationBlock: publicationBlock(),
+      ...(actor === 'manager' && managerId && testPublication && { testPublication: testPublication.status(id, row.version) }),
+      sync: stableReceipt ? { ...stableReceipt, synced: Boolean(!stale && stableReceipt.synced && stableReceipt.version === row.version) } : null,
+      targetConfigured: Boolean(target), ...(actor === 'manager' && { diagnostics: task ? { trace: task.trace, harness: task.harness || null } : null }),
+    };
+  }
+  function edit(id, actor, body) {
+    return storage.transaction(() => {
+      const lead = scope(id, actor);
+      guard(actor !== 'manager', 403, '请由当前负责销售维护档案');
+      const row = currentFile(id), input = current(lead, row);
+      guard(body.inputVersion === input.inputVersion, 409, '档案有更新，请刷新后重试');
+      if (body.action === 'correct') {
+        const text = clean(body.text, 360);
+        guard(input.notes.some(note => note.group === body.group) && (text || body.text === ''), 400, '请指定要修正的纪要');
+        const before = row.corrections[body.group];
+        row.corrections = { ...row.corrections, [body.group]: { text, actor, at: stamp(),
+          history: before ? [...(before.history || []), { text: before.text, actor: before.actor, at: before.at }] : [] } };
+      } else if (body.action === 'plan') {
+        const text = clean(body.text);
+        const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(body.at || '') ? iso(body.at + ':00+08:00') : iso(body.at);
+        const purchaseId = body.purchaseId || null;
+        guard(text && (!body.at || at) && (!purchaseId || input.picture.purchases.some(item => item.id === purchaseId)), 400, '行动或时间格式有误');
+        guard(body.internal === true || eligibleSuggestion(input.picture, purchaseId ? [purchaseId] : []),
+          409, '当前联系受限，仅能保留内部安排');
+        row.actions = [...row.actions, { id: randomUUID(), type: body.internal === true ? 'internal' : 'plan', state: 'pending',
+          text, at: body.at?.length === 10 ? body.at : at, precision: body.at?.length === 10 ? 'date' : 'minute',
+          owner: currentName(lead.owner), purchaseId, source: '销售已保存计划' }];
+      } else if (body.action === 'action-state') {
+        const entry = row.actions.find(item => item.id === body.actionId);
+        guard(entry && entry.state === 'pending' && ['completed', 'cancelled'].includes(body.state), 409, '行动状态已经变化');
+        const proof = clean(body.proof, 240);
+        guard(body.state !== 'completed' || proof, 400, '请填写完成依据');
+        row.actions = row.actions.map(item => item.id === entry.id ? { ...item, state: body.state, proof,
+          changedAt: stamp(), changedBy: actor } : item);
+      }
+      files.set(id, row);
+    });
+  }
+  async function handle(request, actor, { managerId } = {}) {
+    const url = new URL(request.url);
+    const id = url.searchParams.get('lead');
+    if (request.method === 'GET') return reply(200, view(id, actor, url.searchParams, managerId));
+    const body = await readBody(request);
+    const lead = scope(body.id, actor);
+    const currentView = () => view(lead.id, actor, undefined, managerId);
+    if (['organize', 'organize-conversation', 'review-followup'].includes(body.action)) {
+      const reviewGroup = body.action === 'review-followup' ? body.group : undefined;
+      if (body.action === 'review-followup') guard(typeof reviewGroup === 'string' && Boolean(reviewGroup), 400, '请选择要复盘的沟通');
+      const task = body.action === 'organize-conversation' ? requestConversation(lead.id, actor, managerId) :
+        requestTask(lead.id, actor, true, managerId, { manual: true, refresh: body.refresh === true, reviewGroup });
+      if (!task && body.action === 'organize-conversation') return reply(200, { ...currentView(), organizeResult: 'no-new-sources' });
+      guard(task, 422, '请先同步有内容的企微聊天，或补录一条跟进');
+      if (task.state === 'queued') {
+        manualQueue.add(task.id);
+        drainManualQueue();
+      }
+      const view = currentView();
+      return reply(202, { ...view, organizeResult: task.state === 'saved' ? 'up-to-date' : view.task?.state });
+    }
+    if (body.action === 'publish-test') {
+      guard(actor === 'manager' && managerId && testPublication, 403, '请使用管理员账号发布到测试表');
+      await testPublication.publish(lead.id, body.version);
+      return reply(200, { ...currentView(), testPublished: true });
+    }
+    if (body.action === 'retry-sync') {
+      guard(actor === lead.owner?.id, 403, '请由负责销售重试发布');
+      const row = currentFile(lead.id);
+      guard(row.operationId && publish, 409, '当前没有已保存的发布操作');
+      await publish.run(row.operationId, { retry: true });
+      return reply(200, currentView());
+    }
+    if (body.action === 'cancel') {
+      storage.transaction(() => {
+        const task = tasks.get(currentFile(lead.id).latestTask);
+        guard(actor === lead.owner?.id || (actor === 'manager' && managerId && task?.requestedBy === managerId),
+          403, '请由负责人或发起整理的管理员取消');
+        if (task && ['queued', 'running'].includes(task.state)) {
+          manualQueue.delete(task.id);
+          tasks.set(task.id, { ...task, state: 'cancelled', finishedAt: stamp(), issue: '本次整理已取消' });
+        }
+      });
+      return reply(200, currentView());
+    }
+    guard(['correct', 'plan', 'action-state'].includes(body.action), 400, '未知档案操作');
+    edit(lead.id, actor, body);
+    return reply(200, currentView());
+  }
+  return { handle, tick, claim, service, finish, view, requestTask, checkInput(id) {
+    const lead = getLead(id);
+    if (!lead) return null;
+    const input = current(lead);
+    return { inputVersion: input.inputVersion, identityPending: input.identityPending, owner: lead.owner?.id || null };
+  }, source: { files, versions, tasks, outbox } };
+}
+
+function coverage(input) {
+  const done = input.organizeUnits.filter(unit => !input.pending.includes(unit));
+  return { done: done.length, total: input.organizeUnits.length,
+    through: done.at(-1)?.at || null, from: done[0]?.firstAt || null, pending: input.pending.length };
+}
+
+function safeReceipt(row) {
+  return { id: row.id, version: row.version, phase: row.phase, issue: row.issue || null, url: row.url || null,
+    document: row.document ? { verifiedAt: row.document.verifiedAt, version: row.document.version } : null,
+    table: row.table ? { verifiedAt: row.table.verifiedAt, version: row.table.version } : null,
+    synced: row.phase === 'synced' && row.document?.version === row.version && row.table?.version === row.version };
+}

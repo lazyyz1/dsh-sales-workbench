@@ -187,6 +187,8 @@ export function archiveSource(db, source, installation, externalIds, selectDelta
   }
   return {
     key, label: identity.label || '本机来源 ' + key.slice(0, 6), hasName: Boolean(identity.label),
-    organization: identity.organization, userId: identity.userId, lastAt: chats[0]?.lastAt || '', conversations,
+    organization: identity.organization, userId: identity.userId,
+    fingerprint: identity.sender ? digest(['wecom-archive-account', identity.sender]) : '',
+    lastAt: chats[0]?.lastAt || '', conversations,
   };
 }

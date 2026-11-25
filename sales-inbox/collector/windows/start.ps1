@@ -14,9 +14,12 @@ function Start-CollectorApp([string]$Version) {
     $directory = Join-Path (Join-Path $root 'versions') $Version
     Remove-Item -LiteralPath $startedFile -Force -ErrorAction SilentlyContinue
     $env:NODE_USE_SYSTEM_CA = '1'
-    return Start-Process -FilePath (Join-Path $directory 'node.exe') -ArgumentList @(
+    $process = Start-Process -FilePath (Join-Path $directory 'node.exe') -ArgumentList @(
         ('"' + (Join-Path $directory 'app\main.mjs') + '"'), ('"' + $root + '"')
     ) -WindowStyle Hidden -PassThru -RedirectStandardError (Join-Path $root 'collector-error.log')
+    # Windows PowerShell needs the handle before the process exits to retain its exit code.
+    [void]$process.Handle
+    return $process
 }
 
 function Test-CollectorStartup($Process, [string]$Version) {

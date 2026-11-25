@@ -4,18 +4,12 @@ import { readFileSync, readdirSync, mkdirSync, writeFileSync, renameSync } from 
 import { basename, dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
-import { createZip } from '../sales-inbox/collector/zip.mjs';
+import { collectorLauncher, createZip } from '../sales-inbox/collector/zip.mjs';
 import { maxPackageBytes, versionPattern } from '../sales-inbox/collector/protocol.mjs';
 
 const root = fileURLToPath(new URL('../sales-inbox/', import.meta.url));
 const verifiedArchive = '87c8fde164e3c2517482368a9972fdffde09ae41d640dbc0e50d8986b30eb1ae';
 const hash = value => createHash('sha256').update(value).digest('hex');
-const launcher = script => Buffer.from([
-  '@echo off',
-  '"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0tools\\' + script + '.ps1" %*',
-  'if errorlevel 1 pause',
-  '',
-].join('\r\n'), 'ascii');
 
 export function makeCollectorPackage({ version, node, nodeLicense, archive, archiveHash = verifiedArchive }) {
   if (!versionPattern.test(version || '')) throw new Error('请输入形如 1.0.0 的版本。');
@@ -23,8 +17,8 @@ export function makeCollectorPackage({ version, node, nodeLicense, archive, arch
   const files = new Map([
     ['node.exe', node], ['node-LICENSE.txt', nodeLicense], ['archive/WeComArchive.exe', archive],
     ['archive/LICENSE.txt', readFileSync(join(root, 'setup', 'employee-harness', 'archive', 'LICENSE.txt'))],
-    ['version.txt', Buffer.from(version)], ['安装采集助手.cmd', launcher('install')], ['卸载采集助手.cmd', launcher('uninstall')],
-    ['安装销售工作台.cmd', launcher('install')],
+    ['version.txt', Buffer.from(version)], ['安装采集助手.cmd', collectorLauncher('tools\\install.ps1')],
+    ['tools/卸载采集助手.cmd', collectorLauncher('tools\\uninstall.ps1')],
   ]);
   const app = join(root, 'collector');
   for (const name of readdirSync(app).filter(name => name.endsWith('.mjs') && name !== 'zip.mjs')) {
@@ -58,7 +52,9 @@ function main() {
   const manifest = join(out, 'release.json');
   writeFileSync(file + '.partial', zip);
   renameSync(file + '.partial', file);
-  writeFileSync(manifest + '.partial', JSON.stringify({ version, sha256: hash(zip), staffInstaller: 1 }) + '\n', 'utf8');
+  writeFileSync(manifest + '.partial', JSON.stringify({
+    version, sha256: hash(zip), staffInstaller: 1, inlineInstaller: 1, autoUpdateFrom: '1.1.6',
+  }) + '\n', 'utf8');
   renameSync(manifest + '.partial', manifest);
   console.log(basename(file));
 }

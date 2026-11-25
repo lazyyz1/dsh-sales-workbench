@@ -2,9 +2,9 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { contextHash } from './customer-ai-context.mjs';
+import { contextHash, contactPolicy } from './customer-ai-context.mjs';
 import { workbenchFor } from './store/index.mjs';
-import { allDossierFields } from './customer-dossier.mjs';
+import { allDossierFields, createCustomerDossiers, dossierContext, mergeDossierFacts } from './customer-dossier.mjs';
 import { dossierExtractionRequest, dossierInstructions, retainSupportedFacts } from './customer-dossier-extraction.mjs';
 import { gradeInstructions, gradeSignalLabels, intentRulesVersion, unifiedGradeRecord } from './sales-grading.mjs';
 import { communicationInstructions, communicationSourcesByDate, communicationStatus, normalizeCommunication } from './communication-review.mjs';
@@ -12,6 +12,7 @@ import { appointmentInstructions, appointmentSources, appointmentStatus, normali
 import { diagnosisInstructions, diagnosisStatus, normalizeDiagnosis } from './diagnosis-review.mjs';
 import { normalizeProfile } from './profile.mjs';
 import { projectSystemBusinessFact } from './business-facts.mjs';
+import { purchaseInput, purchaseInstructions, purchaseProjection, purchaseRulesVersion, storePurchases } from './purchase-grading.mjs';
 
 const reviewFiles = {
   communication: 'communication-reviews.json',
@@ -44,19 +45,28 @@ days 是数组，按输入 days 的 date 各输出一项。此日收发和人工
 dossier 是按字段键列出的对象，键必须齐全：${dossierKeys.join(', ')}。值为该字段的 facts 项数组（field 由键标明），无依据写 []。
 gradeSignals 沿用分级节的对象格式，包含 ${gradeKeys.join(', ')}、missing、nextAction。
 days 每项为 {date, communication, appointment, diagnosis}。各项沿用分节格式并加 confidence（high、medium、low）。
-communication 将分节的 insufficient 写作 unclear，其余原样。appointment 另加 acceptedAt，为 acceptedRef 记录的原始 at，不适用时空字符串。
+communication 沿用分节的 effective、insufficient、none。appointment 另加 acceptedAt，为 acceptedRef 记录的原始 at，不适用时空字符串。
 portrait 包含 summary、intent（高、中、低、未知）、urgency（高、中、低、未知）、budget、decisionMaker、nextAction，
 needs、objections、talkingPoints、tags、risks、evidence（引用编号数组）以及 confidence。没有依据的预算或决策人写未提及。
 顶层 nextAction 是一句可执行的话，同 gradeSignals.nextAction 和 portrait.nextAction。
+customerContext.dossier 是当前有效资料；state=cleared 表示已人工清空，其他旧消息不能拿来填回。待核与客户自述要区分。
+不要把预算数字写入分析摘要或建议；结构化事实会单独展示。继续遵守仍有效的联系渠道、时间与主动联系限制。
 没有相关话题的预约或诊断，状态写 none，证据可为空，其余字段保留。只输出 {dossier, gradeSignals, days, portrait, nextAction}。`;
 
 const rulesVersion = contextHash(['customer-analysis-v1', intentRulesVersion, analysisInstructions]);
+const purchaseAnalysisInstructions = analysisInstructions.replace('## 分级信号\n' + gradeInstructions + '\n\n', '')
+  .replace(/^gradeSignals 沿用分级节的对象格式.*\n/m, '')
+  .replace('同 gradeSignals.nextAction 和 portrait.nextAction', '同 portrait.nextAction')
+  .replace('{dossier, gradeSignals, days, portrait, nextAction}', '{dossier, purchaseItems, days, portrait, nextAction}') +
+  '\n\n' + purchaseInstructions + '\ncustomerContext.purchases 中每项的人工资料只适用于该事项。没有关联到事项的历史资料不能补成该产品的预算或决策依据。' +
+  '\n预约或诊断未经确认时，未取得的日期、时间和引用留空。确认预约必须提供客户同意的原消息和具体时间依据。\n画像摘要保留客户最后一次实质表态。客户表达暂缓、自行再联系、恢复沟通或拒绝时，按原话区分。报价咨询不等于客户已确认预算。';
 const isObject = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 const isString = value => typeof value === 'string';
 const isList = value => Array.isArray(value) && value.every(isString);
 const nonempty = value => isString(value) && Boolean(value.trim());
 const validConfidence = value => confidenceLevels.includes(value?.confidence);
 const quotesPrice = value => /(?:售价|报价|收费|价格|费用).{0,6}[\d一二两三四五六七八九十百]+\s*(?:元|万)/.test(value);
+const containsMoney = value => /[\d一二两三四五六七八九十百]+\s*(?:万元|万块|万|千元|元)/.test(value);
 
 export class CustomerAnalysisError extends Error {
   constructor(status, message, retryable = true) {
@@ -66,30 +76,37 @@ export class CustomerAnalysisError extends Error {
   }
 }
 
-function validateResult(result, dates) {
+const invalidAnalysis = message => Object.assign(new Error(message), { code: 'ANALYSIS_OUTPUT_INVALID' });
+
+function validateResult(result, dates, enablePurchases) {
   const { dossier, gradeSignals, days, portrait, nextAction } = result || {};
   if (!isObject(dossier) || !dossierKeys.every(key => Array.isArray(dossier[key]) && dossier[key].every(fact =>
       isObject(fact) && nonempty(fact.ref) && nonempty(fact.quote) && nonempty(fact.value) &&
-      (fact.questionRef === undefined || isString(fact.questionRef)))) ||
-      !isObject(gradeSignals) || ![...gradeKeys, 'missing'].every(key => isList(gradeSignals[key])) ||
-      !isString(gradeSignals.nextAction) || !nonempty(nextAction) || !isObject(portrait) ||
+      (fact.questionRef == null || isString(fact.questionRef)))) ||
+      !nonempty(nextAction) || !isObject(portrait) ||
       !portraitStrings.every(key => isString(portrait[key])) || !portraitLists.every(key => isList(portrait[key])) ||
       !nonempty(portrait.summary) || !validConfidence(portrait) ||
       !['高', '中', '低', '未知'].includes(portrait.intent) || !['高', '中', '低', '未知'].includes(portrait.urgency) ||
-      !Array.isArray(days) || days.length !== dates.length) throw new Error('统一分析结果结构不完整');
+      !Array.isArray(days) || days.length !== dates.length) throw invalidAnalysis('画像资料或日期结构不完整');
+  if (enablePurchases ? !Array.isArray(result.purchaseItems) :
+    !isObject(gradeSignals) || ![...gradeKeys, 'missing'].every(key => isList(gradeSignals[key])) || !isString(gradeSignals.nextAction)) {
+    throw invalidAnalysis('评级结果结构不完整');
+  }
   const checks = {
-    communication: { statuses: ['effective', 'none', 'unclear'], strings: [], lists: [] },
+    communication: { statuses: ['effective', 'none', 'insufficient', 'unclear'], strings: [], lists: [] },
     appointment: { statuses: ['ready', 'pending', 'none'], strings: ['acceptedAt', 'scheduledAt', 'acceptedRef'], lists: ['timeRefs'] },
     diagnosis: { statuses: ['completed', 'scheduled', 'unclear', 'none'], strings: ['completedOn', 'completedRef', 'findingRef'], lists: [] },
   };
   if (new Set(days.map(day => day?.date)).size !== dates.length || days.some(day => !dates.includes(day?.date))) {
-    throw new Error('统一分析结果日期不完整');
+    throw invalidAnalysis('画像关联的分析日期不完整');
   }
   for (const day of days) for (const [kind, check] of Object.entries(checks)) {
     const item = day[kind];
+    // Missing evidence details carry no claim. The existing normalizers downgrade
+    // ready/completed when dates, confirmations or their source references fail verification.
     if (!isObject(item) || !check.statuses.includes(item.status) || !nonempty(item.reason) ||
-        !validConfidence(item) || !isList(item.evidence) || !check.strings.every(key => isString(item[key])) ||
-        !check.lists.every(key => isList(item[key]))) throw new Error('统一分析单日结果结构不完整');
+        !validConfidence(item) || !isList(item.evidence) || !check.strings.every(key => item[key] == null || isString(item[key])) ||
+        !check.lists.every(key => item[key] == null || isList(item[key]))) throw invalidAnalysis('预约、诊断或沟通核对结果格式不完整');
   }
 }
 
@@ -155,8 +172,11 @@ function createAnalysisLedger(folder, dateFor, now) {
 }
 
 export function createCustomerAnalysis({ folder, readMessages, readContext, refreshLead, commitFiles, dateFor,
-  generate, model, hasModel = () => true, fieldVersion, autoGrade = false, now = Date.now, autoAdopt = () => true, ai }) {
+  generate, model, hasModel = () => true, fieldVersion, autoGrade = false, now = Date.now, autoAdopt = () => true, ai,
+  dossiers = createCustomerDossiers({ file: join(folder, dossierFile), readMessages, fieldVersion }), organizeHistory = true,
+  enablePurchases = false }) {
   const running = new Map();
+  const purchaseFailures = new Map();
   const ledger = createAnalysisLedger(folder, dateFor, now);
   const storage = () => workbenchFor(folder);
   const read = (file, fallback = {}) => storage().readFile(file, fallback);
@@ -167,53 +187,84 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
   function input(lead, persist = false) {
     const chats = readMessages(lead);
     const { longTermFacts = [], ...customerContext } = readContext(lead, persist);
-    const savedDossier = read(dossierFile)[lead.id];
     const requestedModel = model();
-    const signature = contextHash([lead.id, lead.owner?.id, chats, (lead.events || []).filter(item => item.type === 'follow'),
-      customerContext, longTermFacts, savedDossier?.revision, savedDossier?.overrides,
-      rulesVersion, fieldVersion, requestedModel, autoGrade]);
-    return { lead, chats, longTermFacts, customerContext, requestedModel, signature };
+    const dossier = dossiers.view(lead, chats);
+    const facts = dossierContext(dossier);
+    const purchaseEdits = enablePurchases ? (lead.events || []).filter(item => item.type === 'purchase-fact') : [];
+    const purchaseFacts = enablePurchases ? purchaseInput(lead, read(gradeFile)[lead.id], dateFor(now())) : undefined;
+    const kinds = { budget: 'budget', need: 'needs', decision: 'decision' };
+    const memory = longTermFacts.filter(item => !kinds[item.kind] || !Object.hasOwn(facts, kinds[item.kind]));
+    const external = [lead.id, lead.owner?.id, chats, (lead.events || []).filter(item => item.type === 'follow'),
+      customerContext, longTermFacts.map(({ capturedAt, ...item }) => item), rulesVersion, fieldVersion, requestedModel, autoGrade, organizeHistory,
+      ...(enablePurchases ? [purchaseRulesVersion, dateFor(now()), purchaseEdits] : [])];
+    const signature = fingerprint(external, facts, dossier);
+    return { lead, chats, purchaseNeeds: dossier.fields.needs.items, longTermFacts: memory, customerContext: { ...customerContext, dossier: facts,
+      ...(enablePurchases && { purchases: purchaseFacts }) }, requestedModel, signature, external };
+  }
+
+  function allPurchaseEvidence(lead, chats) {
+    return [...communicationSourcesByDate(lead, dateFor, () => chats).values()].flat()
+      .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  }
+
+  function rating(lead) {
+    if (!enablePurchases) return;
+    const stored = read(gradeFile)[lead.id];
+    const snapshot = stored?.purchases || purchaseFailures.has(lead.id) ? input(lead) : null;
+    return purchaseProjection(lead, stored, { today: dateFor(now()),
+      stale: Boolean(stored?.purchases && stored.signature !== snapshot?.signature),
+      failed: Boolean(snapshot && purchaseFailures.get(lead.id) === snapshot.signature),
+      evidence: allPurchaseEvidence(lead, snapshot?.chats || readMessages(lead)), needs: snapshot?.purchaseNeeds });
+  }
+
+  function fingerprint(external, facts, dossier) {
+    return contextHash([external, facts, dossier.history.rule, dossier.history.done, dossier.history.total]);
   }
 
   function write(result, snapshot, window, prior, answer) {
-    const { lead, signature, chats, sources } = snapshot;
+    const { lead, chats, sources } = snapshot;
     const at = new Date(now()).toISOString();
-    const meta = { signature, model: answer.model || snapshot.requestedModel, at };
-    const writeGrade = autoGrade && (!ai || ai.canWrite(window.messages.at(-1)?.date));
-    const changes = new Map();
-    const grades = read(gradeFile);
-    const grade = unifiedGradeRecord({ ...result.gradeSignals, nextAction: result.nextAction }, window.evidence,
-      lead, grades[lead.id], { ...meta, ...(ai && { judgment: signature }) }, writeGrade);
-    if (ai) ai.judge('grade', lead.id, signature);
-    const limits = [snapshot.customerContext.contactRestriction,
-      ...snapshot.longTermFacts.filter(item => item.kind === 'contact').map(item => item.value)].join(' ');
-    const refusesPhone = /(?:不|不要|别|拒绝|只用文字).{0,6}(?:电话|语音)|只(?:用|接受)(?:微信|文字)/.test(limits);
-    const refusesContact = /(?:不要|别|请勿|拒绝)(?:再|主动)?联系/.test(limits);
-    if (refusesContact) grade.nextAction = '遵守联系限制，暂停主动联系。';
-    else if (refusesPhone && /打电话|致电|通话|电话|语音/.test(grade.nextAction) && !grade.nextAction.includes('停止触达')) {
-      grade.nextAction = '按客户允许的渠道用文字核对下一步。';
-    }
-    if (quotesPrice(grade.nextAction)) grade.nextAction = '先核实适用方案和最新报价。';
-    grades[lead.id] = grade;
-    changes.set(gradeFile, grades);
-
     const dossier = read(dossierFile);
-    const extraction = dossier[lead.id]?.extraction;
     const { rows } = dossierExtractionRequest(chats, fieldVersion, 0, -1);
     const refs = new Set(window.evidence.map(item => item.ref));
     const chatIndexes = new Map(chats.map((item, index) => [item.id, 'M' + (index + 1)]));
-    const dossierRows = rows.map(item => ({ ...item, ref: chatIndexes.get(item.id) }));
+    const dossierRows = rows.map(item => ({ ...item, ref: chatIndexes.get(item.id) })).filter(item => refs.has(item.ref));
     const facts = dossierKeys.flatMap(field => result.dossier[field].map(fact => ({ ...fact, field })))
       .filter(item => refs.has(item.ref) && (!item.questionRef || refs.has(item.questionRef)));
-    const eligible = item => !ai || ai.canWrite(dateFor(item.at));
-    const confirmedRows = dossierRows.filter(eligible);
-    const visited = new Set(confirmedRows.filter(item => refs.has(item.ref)).map(item => item.id));
-    const older = (extraction?.facts || []).filter(item => !visited.has(item.evidenceId));
-    const approvedFacts = retainSupportedFacts({ facts }, confirmedRows);
-    dossier[lead.id] = { ...dossier[lead.id],
-      ...(!ai || visited.size ? { extraction: { ...meta, facts: [...older, ...approvedFacts] } } : {}),
-      ...(ai ? { shadowExtraction: { ...meta, facts: retainSupportedFacts({ facts }, dossierRows) } } : {}),
-    };
+    const approvedFacts = retainSupportedFacts({ facts }, dossierRows, { candidates: true });
+    const processed = dossierRows.filter(row => !row.previousId || refs.has(chatIndexes.get(row.previousId)));
+    const meta = { model: answer.model || snapshot.requestedModel, at };
+    dossier[lead.id] = mergeDossierFacts(dossier[lead.id], approvedFacts, processed, fieldVersion, meta);
+    const projected = dossiers.view(lead, chats, dossier[lead.id]);
+    const currentFacts = dossierContext(projected);
+    const signature = fingerprint(snapshot.external, currentFacts, projected);
+    meta.signature = signature;
+    const writeGrade = autoGrade && (!ai || ai.canWrite(window.messages.at(-1)?.date));
+    const changes = new Map();
+    const grades = read(gradeFile);
+    const previousGrade = grades[lead.id];
+    const purchaseEvidence = enablePurchases ? allPurchaseEvidence(lead, chats) : [];
+    const grade = enablePurchases ? {
+      ...previousGrade, ...meta, rulesVersion: purchaseRulesVersion, unified: true,
+      purchases: storePurchases({ raw: result.purchaseItems, evidence: window.evidence, all: purchaseEvidence,
+        lead, old: previousGrade, signature, at, auto: writeGrade, today: dateFor(now()) }),
+    } : unifiedGradeRecord({ ...result.gradeSignals, nextAction: result.nextAction }, window.evidence,
+      lead, previousGrade, { ...meta, ...(ai && { judgment: signature }) }, writeGrade);
+    const purchase = enablePurchases ? purchaseProjection(lead, grade, { today: dateFor(now()), evidence: purchaseEvidence,
+      needs: projected.fields.needs.items }) : null;
+    if (purchase) grade.nextAction = purchase.active?.candidate.nextAction ||
+      (purchase.globalStop || purchase.legacy?.grade === 'D' ? '暂停主动联系，先核对客户许可。' : '先确认当前要推进的购买事项。');
+    if (ai && !enablePurchases) ai.judge('grade', lead.id, signature);
+    if (ai && purchase) for (const item of purchase.items.filter(row => row.candidate.grade)) {
+      ai.judge('grade', lead.id + '|' + item.id, signature);
+    }
+    const policy = contactPolicy(snapshot.customerContext.contactRestriction, currentFacts.contact, snapshot.longTermFacts);
+    if (policy.blocks(grade.nextAction)) grade.nextAction = policy.nextAction;
+    if (containsMoney(grade.nextAction)) grade.nextAction = quotesPrice(grade.nextAction) ? '先核实适用方案和最新报价。' :
+      '根据当前档案核对需求和可用预算。';
+    grades[lead.id] = grade;
+    changes.set(gradeFile, grades);
+
     changes.set(dossierFile, dossier);
 
     const dayResults = new Map(result.days.map(day => [day.date, day]));
@@ -245,20 +296,36 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
     }
 
     const nextAction = grade.nextAction || result.nextAction.trim().slice(0, 120);
-    const profile = normalizeProfile({ ...result.portrait, nextAction });
-    profile.talkingPoints = profile.talkingPoints.filter(value => !refusesContact &&
-      !(refusesPhone && /电话|致电|通话|语音/.test(value)) &&
-      !quotesPrice(value));
+    const portraitText = text => containsMoney(text) ?
+      '最新预算请查看当前资料。' : text;
+    const profile = normalizeProfile({ ...result.portrait, summary: portraitText(result.portrait.summary), nextAction });
+    profile.budget = projected.fields.budget.value || (projected.fields.budget.state === 'cleared' ? '已人工清空' : '未提及');
+    profile.decisionMaker = projected.fields.decision.value || (projected.fields.decision.state === 'cleared' ? '已人工清空' : '未明确');
+    profile.needs = projected.fields.needs.items.length ? projected.fields.needs.items.map(item => item.value) :
+      projected.fields.needs.value ? [projected.fields.needs.value] : [];
+    profile.objections = projected.fields.concerns.items.length ? projected.fields.concerns.items.map(item => item.value) :
+      projected.fields.concerns.value ? [projected.fields.concerns.value] : [];
+    if (purchase?.items.length) {
+      const fields = purchase.active?.fields;
+      profile.budget = fields?.budget.state === 'cleared' ? '已人工清空' : fields?.budget.value || '未提及';
+      profile.decisionMaker = fields?.decision.state === 'cleared' ? '已人工清空' : fields?.decision.value || '未明确';
+      profile.needs = fields?.needs.value ? [fields.needs.value] : [];
+    }
+    profile.talkingPoints = profile.talkingPoints.filter(value => !policy.blocks(value) && !quotesPrice(value) && portraitText(value) === value);
+    profile.risks = profile.risks.filter(value => !containsMoney(value));
     const evidence = window.evidence.filter(item => item.from !== '销售' && result.portrait.evidence.includes(item.ref))
       .map(item => item.evidenceId).slice(0, 4);
     const old = workspace();
-    const intent = grade.grade === 'C' && grade.reason === '待了解' ? '未知' : { S: '高', A: '高', B: '中', C: '低' }[grade.grade];
+    const level = purchase ? purchase.active?.effective?.grade || (!purchase.active?.effective?.cleared && purchase.active?.candidate.grade) :
+      grade.grade === 'C' && grade.reason === '待了解' ? null : grade.grade;
+    const intent = { S: '高', A: '高', B: '中', C: '低' }[level] || '未知';
     const portrait = { ...profile, intent,
       confidence: window.messages.length < 6 ? 'low' : profile.confidence };
     const analysis = { id: randomUUID(), kind: 'portrait', leadId: lead.id, owner: lead.owner?.id, chatKey: null,
-      ...meta, unified: true, ...(ai && { shadow: !ai.canWrite(window.messages.at(-1)?.date) }), nextAction, portrait, summary: profile.summary, approach: nextAction,
+      ...meta, unified: true, nextAction, portrait, summary: profile.summary, approach: nextAction,
       talkingPoints: profile.talkingPoints, risks: profile.risks, evidence, references: [],
       analysisDays: [...new Set([...(prior?.signature === signature ? prior.analysisDays : []), ...window.dates])],
+      coverage: { count: window.messages.length, firstAt: window.messages[0]?.at, lastAt: window.messages.at(-1)?.at },
     };
     changes.set(workspaceFile, { ...old, analyses: [analysis, ...old.analyses] });
     commitFiles(changes);
@@ -272,10 +339,10 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
     let answer;
     let outcome = 'failed';
     try {
-      answer = await generate({ instructions: analysisInstructions, messages: window.messages, customerContext, longTermFacts,
+      answer = await generate({ instructions: enablePurchases ? purchaseAnalysisInstructions : analysisInstructions, messages: window.messages, customerContext, longTermFacts,
         model: requestedModel, days: window.days.map(day => ({ date: day.date,
           appointmentContextRefs: day.appointment.filter(item => !item.targetDay).map(item => item.ref) })) });
-      validateResult(answer.result, window.dates);
+      validateResult(answer.result, window.dates, enablePurchases);
       const analysis = storage().transaction(() => {
         const current = refreshLead(lead.id);
         if (!current || input(current).signature !== signature) {
@@ -284,29 +351,32 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
         return write(answer.result, { ...snapshot, lead: current }, window, latest(current) || prior, answer);
       });
       outcome = 'success';
+      purchaseFailures.delete(lead.id);
       return analysis;
     } catch (error) {
       answer ||= error;
       if (error instanceof CustomerAnalysisError) throw error;
-      throw new CustomerAnalysisError(502, '分析暂未生成，请重试');
+      if (enablePurchases) purchaseFailures.set(lead.id, signature);
+      throw new CustomerAnalysisError(502, error?.code === 'ANALYSIS_OUTPUT_INVALID' ?
+        '模型已返回，但' + error.message + '，请重试。' : '分析暂未生成，请重试');
     } finally {
       ledger.finish(callId, answer || {}, Math.max(0, now() - started), outcome);
     }
   }
 
-  async function analyze(lead, date) {
+  async function analyze(lead, date, { force = false } = {}) {
     if (!hasModel()) throw new CustomerAnalysisError(503, '未配置客户分析模型，可继续人工登记', false);
     while (true) {
       const current = refreshLead(lead.id);
       if (!current || current.owner?.id !== lead.owner?.id) throw new CustomerAnalysisError(409, '客户归属已变化，请刷新后重试', false);
       const snapshot = input(current, true);
       const prior = latest(current);
-      if (prior?.signature === snapshot.signature && (!date || prior.analysisDays.includes(date))) return prior;
+      if (!force && prior?.signature === snapshot.signature && (!date || prior.analysisDays.includes(date))) return prior;
       const active = running.get(lead.id);
       if (active) {
         try {
           const result = await active.promise;
-          if (active.signature === snapshot.signature && (!date || result.analysisDays.includes(date))) return result;
+          if (result.signature === input(refreshLead(lead.id) || current).signature && (!date || result.analysisDays.includes(date))) return result;
         } catch (error) {
           if (active.signature === snapshot.signature) throw error;
         }
@@ -328,21 +398,34 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
       if (date && !snapshot.sources.has(date)) throw new CustomerAnalysisError(422, '当天没有可核对的聊天或人工跟进', false);
       const window = evidenceWindow(snapshot.sources, dateFor, date);
       if (!window.dates.length) throw new CustomerAnalysisError(422, '没有可分析的客户聊天或人工跟进', false);
-      const promise = Promise.resolve().then(() => run(snapshot, window, prior)).finally(() => running.delete(lead.id));
+      const promise = Promise.resolve().then(async () => {
+        if (organizeHistory) {
+          const visible = new Set(window.evidence.map(item => item.evidenceId));
+          const coveredByWindow = dossierExtractionRequest(snapshot.chats, fieldVersion, 0, -1).rows
+            .filter(row => visible.has(row.id) && (!row.previousId || visible.has(row.previousId))).map(row => row.id);
+          await dossiers.organize(current, () => refreshLead(lead.id), { exclude: coveredByWindow, maxBatches: 1 });
+        }
+        const latestLead = refreshLead(lead.id);
+        if (!latestLead || latestLead.owner?.id !== current.owner?.id ||
+            contextHash(readMessages(latestLead)) !== contextHash(snapshot.chats)) {
+          throw new CustomerAnalysisError(409, '客户记录已更新，请重新分析');
+        }
+        return run({ ...input(latestLead, true), sources: snapshot.sources }, window, prior);
+      }).finally(() => running.delete(lead.id));
       running.set(lead.id, { signature: snapshot.signature, promise });
       return promise;
     }
   }
-  return { analyze, latest, signature: lead => input(lead).signature, status: ledger.status };
+  return { analyze, latest, signature: lead => input(lead).signature, status: ledger.status, rating };
 }
 
-export function createCustomerAnalysisQueue({ localWeCom, loadLead, analysis, hasModel, retainEvidence, uploadCustomer }) {
+export function createCustomerAnalysisQueue({ localWeCom, loadLead, analysis, hasModel, retainEvidence, uploadCustomer, organize }) {
   let busy = false;
   return async function tick(stopped = () => false) {
     if (busy || stopped()) return;
     busy = true;
     try {
-      for (const job of localWeCom.dossierJobs({ canonicalOnly: true })) {
+      for (const job of localWeCom.dossierJobs({ canonicalOnly: true, includeLocal: Boolean(organize) })) {
         if (stopped()) break;
         try {
           const lead = loadLead(job.lead);
@@ -354,7 +437,15 @@ export function createCustomerAnalysisQueue({ localWeCom, loadLead, analysis, ha
           }
           if (stopped()) break;
           if (lead) {
+            const progress = hasModel() && await organize?.(lead, { maxBatches: 2 });
+            if (progress && progress.state !== 'complete') {
+              const exhausted = progress.attempts >= 3;
+              throw new CustomerAnalysisError(503, exhausted ? '历史资料部分失败，请在客户档案中重试。' : '历史资料仍在分批整理。', !exhausted);
+            }
             retainEvidence(lead);
+            if (progress && analysis.latest(lead) && analysis.latest(lead).signature !== analysis.signature(lead)) {
+              await analysis.analyze(lead);
+            }
             await uploadCustomer?.(lead.id);
           }
           localWeCom.finishDossier(job);

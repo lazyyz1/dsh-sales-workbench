@@ -10,6 +10,7 @@ import { createAutomaticCollection, createCollectionLock, readCollectionConfig }
 import { collectionWindow } from '../sales-inbox/setup/employee-harness/collection-hours.mjs';
 import { checkOffice } from '../sales-inbox/setup/employee-harness/check-office.mjs';
 import { hasWeComWorkspace } from '../sales-inbox/setup/employee-harness/bridge.mjs';
+import { automaticClientStatus } from '../sales-inbox/collector/windows-wecom.mjs';
 import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { createEmployeeCollectionStatus } from '../sales-inbox/employee-collection-status.mjs';
 import { createSalesAccounts, createSalesTeam } from '../sales-inbox/sales-accounts.mjs';
@@ -135,6 +136,10 @@ test('uses default and configurable work hours, skips unmet prerequisites and lo
   assert.equal(hasWeComWorkspace(['消息', '通讯录']), true);
   assert.equal(hasWeComWorkspace(['消息', '通讯录', '扫码登录']), false);
   assert.equal(hasWeComWorkspace(['企业微信']), false);
+  assert.deepEqual(automaticClientStatus(true, ['企业微信']), { running: true, loggedIn: null });
+  assert.deepEqual(automaticClientStatus(true, ['扫码登录']), { running: true, loggedIn: false });
+  assert.deepEqual(automaticClientStatus(true, ['消息', '通讯录']), { running: true, loggedIn: true });
+  assert.deepEqual(automaticClientStatus(false, []), { running: false, loggedIn: false });
 });
 
 test('reuses the TLS office probe and admits only the expected workbench response', async () => {

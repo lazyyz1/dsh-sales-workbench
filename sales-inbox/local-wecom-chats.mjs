@@ -11,6 +11,7 @@ import { flushIdentityFiles, mergeIdentityLeads, planIdentityFiles, readIdentity
 import { isLocalWeComCustomerId, isWeComCustomerId, validWeComId, weComCustomerId } from './wecom-leads.mjs';
 import { matchConversation } from './conversation-matcher.mjs';
 import { nonTextPlaceholder } from './setup/employee-harness/archive-messages.mjs';
+import { mergeFollowupIdentity } from './followup-identity.mjs';
 
 const digest = /^[a-f0-9]{64}$/;
 const reply = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
@@ -163,8 +164,9 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     try { immediate(db, () => markDossier(db, lead)); } finally { db.close(); }
   }
 
-  function dossierJobs({ canonicalOnly = false } = {}) {
-    const subject = canonicalOnly ? "length(lead) = 30 AND lead GLOB 'WECOM-*' AND substr(lead, 7) NOT GLOB '*[^a-f0-9]*'"
+  function dossierJobs({ canonicalOnly = false, includeLocal = false } = {}) {
+    const canonical = "(length(lead) = 30 AND lead GLOB 'WECOM-*' AND substr(lead, 7) NOT GLOB '*[^a-f0-9]*')";
+    const subject = canonicalOnly ? (includeLocal ? '(' + canonical + " OR lead GLOB 'local-wecom-*')" : canonical)
       : "lead NOT GLOB 'claim-*'";
     return readExisting(db => hasTable(db, 'customer_dossier_jobs')
       ? db.prepare(`SELECT * FROM customer_dossier_jobs WHERE due <= ? AND ${subject} ORDER BY due LIMIT 4`).all(now()) : [], []);
@@ -604,6 +606,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
         crossOwner: target.owner.id !== claim.owner, fromOwner: { id: claim.owner, name: claim.owner_name },
         text: state === 'created' ? '认领会话并建立独立客户 · ' + reason : '会话已并入客户', ...(reason ? { reason } : {}) };
       db.prepare('INSERT INTO employee_chat_claim_events VALUES (?, ?, ?)').run(claim.id, target.id, JSON.stringify(event));
+      if (unified) withDatabase(db, () => mergeFollowupIdentity(unified, claim.id, target.id, actedAt));
       if (legacy) {
         const move = [{ from: claim.id, to: target.id, owner: target.owner.id }];
         if (unified) withDatabase(db, () => {
@@ -637,7 +640,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     const manager = actor.owner === 'manager';
     const scope = "c.tenant IN (?, '')" + (manager ? '' : ' AND c.owner = ?');
     const params = manager ? [actor.tenant] : [actor.tenant, actor.owner];
-    if (request.method === 'GET') return reply({ ...(manager ? { coverage: coverage(actor.tenant) } : {}), ...(actor.backfill ? { backfill: actor.backfill } : {}), claims: readExisting(db => hasTable(db, 'employee_chat_claims')
+    if (request.method === 'GET') return reply({ ...(manager ? { coverage: coverage(actor.tenant) } : {}), claims: readExisting(db => hasTable(db, 'employee_chat_claims')
       ? db.prepare(`SELECT c.id, c.name, c.conversation, c.owner ownerId, c.owner_name ownerName,
           ${tableColumns(db, 'employee_chat_claims').has('suggestions') ? 'c.suggestions' : "'[]'"} suggestions,
           coalesce(s.label, nullif(c.source, ''), '历史会话') source,
@@ -653,7 +656,6 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     catch { return reply({ error: '提交格式有误' }, 400); }
     const bulk = body?.action === 'attach-bulk';
     if (bulk && !manager) return reply({ error: '请使用老板账号批量认领' }, 403);
-    if (bulk && actor.backfill && !actor.backfill.ready) return reply({ error: '请先导入企微存量客户' }, 409);
     const selections = bulk && Array.isArray(body.selections) ? body.selections : [body];
     if (selections.length === 0 || selections.length > 200 || !selections.every(item => isPendingChatId(item?.id) &&
       (bulk ? isWeComCustomerId(item.customerId) : ['attach', 'create', 'ignore'].includes(item.action)))) {

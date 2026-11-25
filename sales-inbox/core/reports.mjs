@@ -6,7 +6,7 @@ import { replyKnowledgeFor } from '../feishu-reply-knowledge.mjs';
 
 export function createReportServices({ folder, originalCustomers, wecomReportTable, feishuConfig, feishuReportTables,
   feishuTransport, storage, dossierConfig, localWeCom, dossiers, autoGradeEnabled, gradeSuggestions,
-  callFeishu, getLead, readMessages, env = process.env, firstResponseColumns, sandbox }) {
+  callFeishu, getLead, readMessages, env = process.env, firstResponseColumns, sandbox, unifiedAnalysis, intakeOverrides }) {
   const preflight = (destination, key, fields) => sandbox?.check('feishu', false, '写表格',
     { destination, key, fields });
   const masterTable = originalCustomers ? wecomReportTable : env.DSH_SALES_FEISHU_MASTER_TABLE || '';
@@ -21,7 +21,7 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
       docUrls: replyKnowledgeFor(env).filter(source => source.token).map(source => wiki + source.token),
     });
   }
-  const customerMaster = createCustomerMaster({
+  const masterOptions = {
     file: join(folder, originalCustomers ? 'customer-dossier-sync.json' : 'customer-master-sync.json'), table: masterTable,
     url: new URL('?table=' + masterTable, feishuConfig.url).href,
     configured: masterConfigured,
@@ -30,6 +30,7 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
     dossierFor: dossiers.view, dossierJob: localWeCom.dossierJob,
     autoGradeBasis: autoGradeEnabled, preflight,
     loadAutomaticGrade: gradeSuggestions.automatic,
+    loadPurchaseRating: gradeSuggestions.rating,
     callFeishu, dateFor: businessDate, loadLead: id => getLead(id),
     // 先用导入时记下的企微显示名；老客户没有时，按负责人绑定的企微成员查升级时补录的显示名
     weComName(lead) {
@@ -43,30 +44,38 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
     readMessages,
     loadSuggestion(lead) { return gradeSuggestions?.inspect(lead).suggestion; },
     loadPortrait(lead) {
+      const service = unifiedAnalysis?.();
+      if (service) {
+        const current = service.latest(lead);
+        return current ? { ...current, stale: current.signature !== service.signature(lead) } : null;
+      }
       const stored = storage.readFile('chat-workspace.json', {});
       return Object.values(stored.analyses || {}).filter(item => item.leadId === lead.id && item.kind === 'portrait' && !item.shadow)
         .sort((a, b) => Date.parse(b.at) - Date.parse(a.at))[0];
     },
-  });
+  };
+  const customerMaster = createCustomerMaster(masterOptions);
+  const intakeMaster = intakeOverrides ? createCustomerMaster({ ...masterOptions, ...intakeOverrides }) : customerMaster;
   const dailyUpload = createDailyUpload({
     file: join(folder, 'personnel-feishu-sync.json'), table: feishuReportTables.daily.id,
     url: feishuReportTables.daily.url, callFeishu, dateFor: businessDate, firstResponseColumns, preflight,
     aliasesFor: id => storage.readOnly ? [] : storage.read(db => db.prepare(
       'SELECT legacy_id FROM people_aliases WHERE person_id = ? ORDER BY legacy_id').all(id).map(row => row.legacy_id)),
   });
-  return { masterConfigured, customerMaster, dailyUpload, checkFeishu };
+  return { masterConfigured, customerMaster, intakeMaster, dailyUpload, checkFeishu };
 }
 
 export function createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer,
   gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
-  localWeCom, leadBusy, readSyncConfig, feishuReportTables, feishuConfig, firstResponse, ai, logger = console, now = Date.now }) {
+  localWeCom, leadBusy, readSyncConfig, feishuReportTables, feishuConfig, firstResponse, ai, logger = console, now = Date.now,
+  portraitAcceptance = false }) {
   return createSalesDaily({
     now,
     loadLeads: load, updateLead, transaction: storage.transaction, peopleFor, includeLead: includeDailyLead,
     readMessages: chatWorkspace.readMessages, firstResponse,
     projectCustomer,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews,
-    customerMaster, dailyUpload, dossiers, queueDossier: localWeCom.queueDossier,
+    customerMaster, dailyUpload, dossiers, queueDossier: portraitAcceptance ? undefined : localWeCom.queueDossier,
     leadBusy,
     readDailyConfig: () => readSyncConfig().daily, commitReviewChanges: localWeCom.commitCustomerAnalysis,
     uploadConfigured: () => Boolean(feishuReportTables.daily.id && feishuConfig.base), ai,

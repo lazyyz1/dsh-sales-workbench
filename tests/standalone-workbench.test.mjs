@@ -12,6 +12,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
 import { buildClient } from '../scripts/build-client.mjs';
 import { routeFor } from '../sales-inbox/core/routes.mjs';
+import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createWeComDaemon } from '../sales-inbox/core/wecom-daemon.mjs';
 import { apply } from '../sales-inbox/index.js';
 import { startWorkbenchServer } from '../sales-inbox/server.mjs';
@@ -19,6 +20,7 @@ import { createServiceLogger } from '../sales-inbox/service-log.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { createSalesFeishuLogin } from '../sales-inbox/sales-feishu-login.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
+import { createWorkbenchConfig } from '../sales-inbox/workbench-config.mjs';
 
 const isolatedFetch = async url => { throw new Error('Unexpected external request: ' + new URL(url).origin); };
 const proxyToken = 'isolated_workbench_test_token_123456789';
@@ -109,6 +111,37 @@ test('core dependency graph uses only built-ins and local workbench files and th
   assert.ok(plugin.trimEnd().split(/\r?\n/).length <= 300);
 });
 
+test('approved resident intake survives portrait acceptance while unrelated jobs stay paused', async () => {
+  const folder = tempRoot();
+  const clock = clockFixture();
+  const base = 'baseIntake', table = 'tblIntake', corpId = 'wwFixture', chatId = 'oc_test_intake';
+  const since = '2026-11-20T09:00:00+08:00';
+  const approval = { enabled: true, base, table, corpId, chatId, since };
+  let service;
+  try {
+    writeFileSync(join(folder, 'portrait-acceptance.local'), 'acceptance');
+    const settings = createWorkbenchConfig(folder);
+    settings.setMany({
+      'legacy-config-v1': true,
+      worker: { corpId, secret: 'fixture-only-secret-test', newFriendFeishu: { enabled: true, chatId, enabledAt: since } },
+      feishu: { base, wecomTable: table, baseUrl: 'https://fixture.feishu.cn/base/' + base },
+      dossier: { table, rows: {} },
+      residentWeComIntake: approval,
+    });
+    service = await startWorkbenchServer({ dataDir: folder, clock, fetch: isolatedFetch, config: { port: 0, syncDaemon: false } });
+    assert.deepEqual(service.health().scheduler.timers, ['wecom-new-friend', 'intake']);
+    assert.equal(service.health().feishu.readOnly, true);
+    await service.stop();
+
+    settings.setMany({ residentWeComIntake: { ...approval, enabled: false } });
+    service = await startWorkbenchServer({ dataDir: folder, clock, fetch: isolatedFetch, config: { port: 0, syncDaemon: false } });
+    assert.deepEqual(service.health().scheduler.timers, []);
+  } finally {
+    await service?.stop();
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
 test('standalone health reports each subsystem, tracks all timers and releases the listener on stop', async () => {
   const folder = tempRoot();
   const clock = clockFixture();
@@ -173,6 +206,38 @@ test('standalone command line starts from the requested JSON and logs the alloca
   } finally {
     if (child && child.exitCode === null && child.signalCode === null) child.kill();
     if (exited) await exited;
+    rmSync(folder, { recursive: true, force: true });
+  }
+});
+
+test('the Harness workbench and setup probe reuse a model key added after config migration', async () => {
+  const folder = tempRoot();
+  const env = { DSH_HOME: folder, DSH_SALES_CONFIG_KEY: '71'.repeat(32) };
+  let app;
+  let standalone;
+  try {
+    createWorkbenchConfig(folder, { env }).setMany({ model: {}, 'legacy-config-v1': true });
+    writeFileSync(join(folder, '.credentials.yaml'), 'DEEPSEEK_API_KEY: fixture-harness-key\n');
+    app = createWorkbenchCore({ dataDir: folder, config: { harnessEntry: true, env, syncDaemon: false, prepareHost: false },
+      fetch: async (url, options) => {
+        assert.equal(String(url), 'https://api.deepseek.com/chat/completions');
+        assert.equal(new Headers(options.headers).get('authorization'), 'Bearer fixture-harness-key');
+        assert.equal(JSON.parse(options.body).thinking.type, 'disabled');
+        return Response.json({ choices: [{ message: { content: 'OK' } }] });
+      } });
+    assert.equal(app.health().model.configured, true);
+    const result = await app.routes.get('/api/sales/setup')(routeRequest('/api/sales/setup', {
+      method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ action: 'check', step: 'model' }),
+    }));
+    assert.equal(result.status, 200);
+    const check = await result.json();
+    assert.equal(check.checks[0].status, 'ok');
+    assert.doesNotMatch(JSON.stringify(check), /fixture-harness-key/);
+    standalone = createWorkbenchCore({ dataDir: folder, config: { env, syncDaemon: false, prepareHost: false }, fetch: isolatedFetch });
+    assert.equal(standalone.health().model.configured, false);
+  } finally {
+    await app?.stop();
+    await standalone?.stop();
     rmSync(folder, { recursive: true, force: true });
   }
 });

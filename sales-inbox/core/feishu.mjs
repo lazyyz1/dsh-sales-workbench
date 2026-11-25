@@ -51,6 +51,16 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
     return feishuTransport.call(args, errorMessage);
   };
 
+  async function sendFeishuGroupText({ chatId, text, idempotencyKey }) {
+    const result = await callFeishuCommand(['im', '+messages-send', '--chat-id', chatId, '--as', 'bot',
+      '--text', text, '--idempotency-key', idempotencyKey, '--format', 'json'], '飞书新客群提醒发送结果未确认');
+    const message = result.message ?? result.item ?? result;
+    if (!/^om_[A-Za-z0-9_-]+$/.test(message.message_id || '') || message.chat_id && message.chat_id !== chatId) {
+      throw new RequestError(502, '飞书新客群提醒发送结果未确认');
+    }
+    return message.message_id;
+  }
+
   async function callFeishu(action, args, table = feishuConfig.table) {
     if (!feishuConfig.base || !table) throw new RequestError(503, '请先配置飞书 Base 和对应数据表。');
     return callFeishuCli(['base', action, '--base-token', feishuConfig.base, '--table-id', table, '--as', 'user', ...args],
@@ -80,5 +90,6 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
     return { title: '鑫世界私域销售部', home, nodes, hasMore: directory.value.has_more === true, sample };
   }
 
-  return { feishuConfig, wecomReportTable, feishuReportTables, feishuTransport, callFeishuCli, callFeishu, loadSalesKnowledge };
+  return { feishuConfig, wecomReportTable, feishuReportTables, feishuTransport, callFeishuCli, callFeishu,
+    loadSalesKnowledge, sendFeishuGroupText };
 }

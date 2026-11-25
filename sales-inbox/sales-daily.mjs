@@ -7,6 +7,7 @@ import { AppointmentReviewError } from './appointment-review.mjs';
 import { DiagnosisReviewError } from './diagnosis-review.mjs';
 import { CustomerMasterError, isMasterCustomer } from './customer-master.mjs';
 import { DossierError } from './customer-dossier.mjs';
+import { purchaseEditableFields, purchaseGrades, purchasePlanApplies, purchaseRepairPreview, purchaseRulesVersion } from './purchase-grading.mjs';
 import { DailyUploadError } from './daily-upload.mjs';
 import { SandboxBlocked } from './sandbox.mjs';
 import { CustomerAnalysisError } from './customer-analysis.mjs';
@@ -28,7 +29,7 @@ export function dailySettings(raw) {
     autoUpload: raw?.autoUpload === true, autoUploadAt: dailyClock(raw?.autoUploadAt, '10:00') };
 }
 const grades = ['S', 'A', 'B', 'C'];
-const channels = new Set(['企微', '电话', '其他']);
+const channels = new Set(['企微', '电话', '会议', '线下', '其他']);
 const clean = value => typeof value === 'string' ? value.trim() : '';
 const isBackfill = event => event.type === 'follow' && event.recordedBy && event.recordedAt && event.occurredAt;
 export const mayEditCustomer = (lead, actor) => Boolean(actor && actor !== 'manager' && lead.owner?.id === actor);
@@ -74,7 +75,7 @@ class DailyError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-export function makeDailyReport(leads, people, at = new Date().toISOString(), readMessages, systemCustomers) {
+export function makeDailyReport(leads, people, at = new Date().toISOString(), readMessages, systemCustomers, readRating) {
   const date = businessDate(at);
   const byId = new Map(people.map(person => [person.id, {
     id: person.id, name: person.name, newCustomers: 0, chat: new Set(), manual: new Set(), calls: new Set(),
@@ -114,9 +115,13 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
       allChat.add(lead.id);
       allFollowed.add(lead.id);
     }
+    const linkedSource = new Map((lead.events || []).filter(event => event.type === 'follow' && !event.revokedAt && event.id)
+      .map(event => [event.id, event]));
     for (const event of lead.events || []) {
       if (event.type !== 'follow' || event.revokedAt || event.actor === '企微归档' || (event.channel && !channels.has(event.channel)) ||
           businessDate(event.occurredAt || event.at) !== date) continue;
+      const original = linkedSource.get(event.sourceEventId);
+      if (original?.channel === event.channel && original?.id && !original.sourceEventId) continue;
       const actor = byId.get(event.employeeId ?? idsByName.get(event.actor));
       if (!actor) continue;
       actor.manual.add(lead.id);
@@ -127,10 +132,13 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
     }
     const { activePlan } = customerLifecycle(lead);
     if (!owner || !validDate(activePlan.nextAt) || activePlan.nextAt > date) continue;
+    const rating = readRating?.(lead);
+    if (!purchasePlanApplies(lead, rating)) continue;
     const overdue = activePlan.nextAt < date;
     owner[overdue ? 'overdue' : 'due'] += 1;
     pending.push({
-      id: lead.id, name: lead.name, owner: owner.name, grade: lead.grade || '', nextStep: activePlan.nextStep || '待补充下一步',
+      id: lead.id, name: lead.name, owner: owner.name, grade: rating ? rating.active?.effective?.grade || '' : lead.grade || '',
+      ...(rating?.active && { purchase: rating.active.name }), nextStep: activePlan.nextStep || '待补充下一步',
       nextAt: activePlan.nextAt, overdue,
     });
   }
@@ -173,6 +181,42 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     return lead;
   }
 
+  function purchaseChange(lead, actor, body, at) {
+    const purchase = gradeSuggestions?.rating?.(lead);
+    const item = purchase?.items.find(row => row.id === body.purchaseId);
+    if (!item) throw new DailyError(404, '没有找到此购买事项');
+    if (item.version !== body.version) throw new DailyError(409, '购买事项或证据有更新，请刷新后再操作');
+    if (body.action === 'purchase-select') return { ...lead, activePurchaseId: item.id };
+    let entry;
+    if (body.action === 'purchase-fact') {
+      if (!purchaseEditableFields.includes(body.field) ||
+          (body.mode !== 'restore' && (typeof body.value !== 'string' || body.value.length > 800))) {
+        throw new DailyError(400, '请选择购买事项中的资料字段');
+      }
+      entry = { type: 'purchase-fact', field: body.field, mode: body.mode === 'restore' ? 'restore' : 'manual',
+        value: clean(body.value), prior: item.fields[body.field] };
+    } else {
+      const mode = body.mode;
+      if (!['adopt', 'manual', 'clear', 'restore'].includes(mode)) throw new DailyError(400, '请选择评级操作');
+      if (mode === 'adopt' && (item.candidate.status !== 'ready' || !purchaseGrades.includes(item.candidate.grade))) {
+        throw new DailyError(409, '建议待复核，请更新后再采用');
+      }
+      if (mode === 'manual' && (!purchaseGrades.includes(body.grade) || !clean(body.reason) || clean(body.reason).length > 200)) {
+        throw new DailyError(400, '请选择 S、A、B 或 C 并填写分级理由');
+      }
+      entry = { type: 'purchase-grade', mode, grade: mode === 'adopt' ? item.candidate.grade : mode === 'manual' ? body.grade : null,
+        oldGrade: item.effective?.grade || null, reason: mode === 'adopt' ? item.candidate.reason : clean(body.reason),
+        ...(mode === 'adopt' && { evidence: item.candidate.evidence, quotation: item.quotation?.evidence || null }) };
+      if (ai && item.candidate.status === 'ready' && (mode === 'adopt' || mode === 'manual')) {
+        const matching = entry.grade === item.candidate.grade;
+        entry.aiVerdict = ai.confirm('grade', lead.id + '|' + item.id, { judgment: purchase.evidenceVersion },
+          matching ? 'adopt' : 'override', matching);
+      }
+    }
+    return { ...lead, events: [{ ...entry, purchaseId: item.id, product: item.name, actor, at, version: item.version,
+      rulesVersion: purchaseRulesVersion }, ...(lead.events || [])] };
+  }
+
   function mutate(lead, body, actor, people, at) {
     const next = { ...lead, events: [...(lead.events || [])] };
     const names = new Map(people.map(p => [p.id, p]));
@@ -204,7 +248,17 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         if (value.length > max) throw new DailyError(400, '客户备注或联系限制过长');
         next[field] = value;
       }
-      const choice = clean(body.grade);
+      const hasGrade = Object.hasOwn(body, 'grade');
+      const choice = hasGrade ? clean(body.grade) : lead.grade || '';
+      if (lead.grade === 'D') {
+        if (hasGrade && choice !== 'D') throw new DailyError(409, '旧 D 需要按原原因核对，历史等级暂时保留');
+        if (clean(body.nextStep) || clean(body.nextAt)) throw new DailyError(409, '先核对旧 D 的联系许可');
+        return next;
+      }
+      const purchase = gradeSuggestions?.rating?.(lead);
+      if (purchase && (hasGrade && choice !== (lead.grade || '') || body.adoptedAt)) {
+        throw new DailyError(409, '请在画像评级卡中调整当前购买事项的等级');
+      }
       const restoreAutomatic = choice === '__auto';
       const clearManually = choice === '__clear';
       const grade = restoreAutomatic || clearManually ? '' : choice;
@@ -212,13 +266,17 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       if (lifecycle.isClosed && (clean(body.nextStep) || clean(body.nextAt))) {
         throw new DailyError(409, '客户已结束，重新激活后可安排下一步跟进');
       }
-      const nextStep = lifecycle.isClosed ? lifecycle.rawPlan.nextStep : clean(body.nextStep);
-      const nextAt = lifecycle.isClosed ? lifecycle.rawPlan.nextAt : clean(body.nextAt);
+      const nextStep = lifecycle.isClosed || !Object.hasOwn(body, 'nextStep') ? lifecycle.rawPlan.nextStep : clean(body.nextStep);
+      const nextAt = lifecycle.isClosed || !Object.hasOwn(body, 'nextAt') ? lifecycle.rawPlan.nextAt : clean(body.nextAt);
       const gradeReason = clean(body.gradeReason);
       const cReason = clean(body.cReason);
       const adoptedAt = clean(body.adoptedAt);
       const oldGrade = lead.grade || '';
       const planChanged = nextStep !== (lead.nextStep || '') || nextAt !== (lead.nextAt || '');
+      if (purchase && !purchase.canFollow && planChanged && (nextStep || nextAt)) {
+        throw new DailyError(409, '当前购买事项的主动跟进受限，请先核对客户许可');
+      }
+      if (purchase?.active && Object.hasOwn(body, 'nextStep') && nextStep) next.nextPurchaseId = purchase.active.id;
       if (grade && !grades.includes(grade)) throw new DailyError(400, '等级请选择 S、A、B 或 C');
       if (gradeReason.length > 200) throw new DailyError(400, '分级理由最多 200 字');
       if (planChanged && (nextStep.length > 240 || Boolean(nextStep) !== Boolean(nextAt) || (nextAt && !validDate(nextAt)))) {
@@ -312,7 +370,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     const systemFacts = facts.filter(item => item.confirmation.source === '系统判定');
     const automated = new Map([...Map.groupBy(systemFacts, item => item.confirmation.businessOwner)]
       .map(([id, items]) => [id, items.map(item => item.id)]));
-    const report = makeDailyReport(leads, people, date + 'T12:00:00+08:00', readMessages, automated);
+    const report = makeDailyReport(leads, people, date + 'T12:00:00+08:00', readMessages, automated, gradeSuggestions?.rating);
     const responseRows = firstResponse?.stats(leads, people, date);
     const activity = report.rows.map((row, index) => {
       const scopedRow = responseRows ? { ...row, firstResponse: responseRows[index] } : row;
@@ -444,8 +502,14 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       if (!actor) throw new DailyError(401, '请先登录工作台');
       const at = new Date(now()).toISOString();
       if (request.method === 'GET') {
-        if (!['', 'customer-master', 'customer-dossier', 'customer-fill-preview', 'personnel-preview', 'grade-suggestion'].includes(url.searchParams.get('view') || '')) {
+        if (!['', 'customer-master', 'customer-dossier', 'customer-fill-preview', 'personnel-preview', 'grade-suggestion', 'purchase-repair-preview'].includes(url.searchParams.get('view') || '')) {
           throw new DailyError(404, '找不到这个日报视图');
+        }
+        if (url.searchParams.get('view') === 'purchase-repair-preview') {
+          const lead = masterLead(actor, url.searchParams.get('id'));
+          const purchase = gradeSuggestions?.rating?.(lead);
+          if (!purchase) throw new DailyError(404, '尚未开通购买事项评级');
+          return Response.json(purchaseRepairPreview(purchase), { headers: noCache });
         }
         if (url.searchParams.get('view') === 'customer-master') {
           const lead = masterLead(actor, url.searchParams.get('id'));
@@ -475,7 +539,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
             preview[key] = preview[key].map(item => ({ ...item, canConfirm: mayEditCustomer(item, actor) }));
           }
           const receipt = actor !== 'manager' ? activity[0]?.receipt : null;
-          const pending = date === today ? makeDailyReport(scopedLeads, scopedPeople, at).pending : [];
+          const pending = date === today ? makeDailyReport(scopedLeads, scopedPeople, at, readMessages, undefined, gradeSuggestions?.rating).pending : [];
           const manualTargets = actor === 'manager' ? [] : scopedLeads.map(lead => ({ id: lead.id, name: lead.name }));
           const pendingReviews = actor === 'manager' ? [] : pendingReviewItems(preview);
           return Response.json({ ...preview, pending, activity, activityTotal, receipt, manualTargets, at, firstResponse: report.firstResponse,
@@ -489,7 +553,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           const lead = checkLead(leads.find(item => item.id === url.searchParams.get('id')), actor);
           return Response.json(gradeSuggestions.inspect(lead), { headers: noCache });
         }
-        const report = makeDailyReport(leads, people, at, readMessages);
+        const report = makeDailyReport(leads, people, at, readMessages, undefined, gradeSuggestions?.rating);
         report.firstResponse = firstResponse?.stats(leads, actor === 'manager' ? people : people.filter(person => person.id === actor), report.date);
         if (actor !== 'manager') {
           const person = people.find(p => p.id === actor);
@@ -507,11 +571,32 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       if (raw.length > 8192) throw new DailyError(413, '提交内容过长');
       const body = JSON.parse(raw);
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new DailyError(400, '提交内容有误');
+      if (['purchase-select', 'purchase-decision', 'purchase-fact'].includes(body.action)) {
+        if (actor === 'manager') throw new DailyError(403, '请由负责销售处理此购买事项');
+        const lead = masterLead(actor, body.id);
+        const current = transaction(() => {
+          masterLead(actor, lead.id);
+          return updateLead(lead.id, latest => purchaseChange(latest, actor, body, at));
+        });
+        return Response.json(gradeSuggestions.rating(current), { headers: noCache });
+      }
       if (body.action === 'dossier-edit') {
         if (!dossiers) throw new DailyError(404, '客户档案尚未启用');
         const dossier = transaction(() => dossiers.edit(masterLead(actor, body.id), actor, body));
         queueDossier(body.id);
         return Response.json(dossier, { headers: noCache });
+      }
+      if (body.action === 'dossier-repair-preview' || body.action === 'dossier-organize') {
+        if (!dossiers) throw new DailyError(404, '客户档案尚未启用');
+        const lead = masterLead(actor, body.id);
+        const dryRun = body.action === 'dossier-repair-preview';
+        if (!dryRun && actor !== lead.owner?.id) throw new DailyError(403, '请由负责销售整理资料');
+        if (leadBusy(lead.id)) throw new DailyError(409, '客户资料正在更新，请稍后重试');
+        const refresh = () => loadLeads().find(item => item.id === lead.id);
+        const preview = await dossiers.organize(lead, refresh, { dryRun, retry: body.retry === true, maxBatches: 1 });
+        const latest = masterLead(actor, lead.id);
+        if (latest.owner?.id !== lead.owner?.id) throw new DailyError(409, '客户归属已更新，请刷新后重试');
+        return Response.json(dryRun ? preview : dossiers.view(latest), { headers: noCache });
       }
       if (body.action === 'master-upload') {
         if (actor === 'manager') throw new DailyError(403, '请由负责销售上传客户');

@@ -49,7 +49,7 @@ const weakChat = /^(?:你好|您好|老师好|谢谢|收到|好的|好|对|嗯|�
 const customerSaid = message => message?.from === '客户' && message.at && message.text && !automaticChat.test(message.text);
 
 export function manualGradeLocked(lead) {
-  if (['S', 'A', 'B', 'C'].includes(lead?.grade)) return true;
+  if (['S', 'A', 'B', 'C', 'D'].includes(lead?.grade)) return true;
   const latest = lead?.events?.find(event => event.type === 'grade');
   return latest?.decision === 'manual' || latest?.decision === 'adopted';
 }
@@ -187,9 +187,10 @@ export function unifiedGradeRecord(raw, messages, lead, stored, meta, autoGrade)
   return record;
 }
 
-export function createGradeSuggestions({ file, generate, readMessages, readContext, unifiedAnalysis }) {
+export function createGradeSuggestions({ file, generate, readMessages, readContext, unifiedAnalysis, enablePurchases = false }) {
   const inProgress = new Map();
   const data = businessFile(file);
+  const rating = lead => enablePurchases ? unifiedAnalysis?.().rating(lead) : undefined;
 
   function inspect(lead) {
     const messages = messagesFor(lead, readMessages);
@@ -199,6 +200,17 @@ export function createGradeSuggestions({ file, generate, readMessages, readConte
     const stale = Boolean(stored && stored.signature !== signature);
     const counts = { messageCount: messages.filter(message => message.from !== '人工记录').length,
       followupCount: messages.filter(message => message.from === '人工记录').length };
+    if (enablePurchases) {
+      const purchase = rating(lead);
+      const active = purchase?.active;
+      const candidate = active?.candidate;
+      return { ...counts, stale: ['review', 'failed'].includes(purchase?.status), purchase,
+        suggestion: candidate?.status === 'ready' ? {
+          grade: candidate.grade, reason: candidate.reason, nextAction: candidate.nextAction, missing: candidate.missing,
+          at: purchase.at, purchaseId: active.id, version: active.version,
+          evidence: candidate.evidence.map(proof => ({ ...proof.evidence, text: proof.quote, label: proof.kind })),
+        } : null };
+    }
     if (!stored || stale) return { ...counts, stale, suggestion: null };
     const { signature: _, automatic: _auto, automaticHistory: _history, unified, ...suggestion } = stored;
     if (unified) return { ...counts, stale, suggestion };
@@ -242,12 +254,21 @@ export function createGradeSuggestions({ file, generate, readMessages, readConte
   }
 
   function automatic(lead) {
+    if (enablePurchases) {
+      const active = rating(lead)?.active;
+      return active?.effective?.source === 'system' && !active.review ? active.effective : null;
+    }
     if (!lead || manualGradeLocked(lead)) return null;
     const state = data.get(lead.id)?.automatic;
     return state?.owner === lead.owner?.id ? state : null;
   }
 
   async function assessAutomatically(lead, refresh = () => lead) {
+    if (enablePurchases) {
+      await suggest(lead);
+      const current = refresh();
+      return current?.owner?.id === lead.owner?.id ? automatic(current) : null;
+    }
     if (manualGradeLocked(lead) || !lead.owner?.id) return null;
     const original = messagesFor(lead, readMessages);
     const replies = original.filter(customerSaid);
@@ -279,6 +300,6 @@ export function createGradeSuggestions({ file, generate, readMessages, readConte
   }
 
   return {
-    inspect, suggest, automatic, assessAutomatically,
+    inspect, suggest, automatic, assessAutomatically, rating,
   };
 }

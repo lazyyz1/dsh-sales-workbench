@@ -6,10 +6,11 @@ import { businessDate, salesCustomerCard } from '../sales-daily.mjs';
 import { applyWeComLifecycle, isLocalWeComCustomerId, isWeComCustomerId, prepareWeComImport, weComCustomerId } from '../wecom-leads.mjs';
 import { readBody, reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
+import { purchasePlanApplies } from '../purchase-grading.mjs';
 
 export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig,
   chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
-  callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, firstResponse,
+  callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, firstResponse, uploadNewCustomer = id => customerMaster.upload(id),
   logger = console, now = Date.now, transcriptionAvailable, sandbox }) {
   const includeDailyLead = isMasterCustomer;
   const supported = id => isWeComCustomerId(id) || isLocalWeComCustomerId(id);
@@ -95,6 +96,17 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     const customer = salesCustomerCard(lead, lead ? chatWorkspace.customerFacts(lead) : undefined, actor);
     const card = customer && { ...customer, firstResponse: response ?? firstResponse.snapshot([lead]).get(lead.id) };
     if (!card) return card;
+    const purchase = gradeSuggestions.rating?.(lead);
+    if (purchase) {
+      const active = purchase.active;
+      return { ...card, purchaseRating: {
+        active: active && { id: active.id, name: active.name, effective: active.effective, review: active.review,
+          candidate: { grade: active.candidate.grade, status: active.candidate.status } },
+        products: purchase.items.map(item => ({ id: item.id, name: item.name })),
+        status: purchase.status, legacy: purchase.legacy, canFollow: purchase.canFollow,
+      }, effectiveGrade: active?.effective?.grade || '', manualGrade: lead.grade || '',
+        ...(purchasePlanApplies(lead, purchase) ? {} : { nextStep: '', nextAt: '' }) };
+    }
     const automatic = manualGradeLocked(lead) ? null : gradeSuggestions.automatic(lead);
     const candidate = gradeSuggestions.inspect(lead).suggestion;
     const suggestion = candidate?.unified || candidate?.judgment ? candidate : null;
@@ -215,7 +227,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     if (!job || wecomBusy.has(id)) return;
     await handleWeComLead(id, async () => {
       try {
-        await customerMaster.upload(id);
+        await uploadNewCustomer(id);
         storage.transaction(() => {
           updateLead(id, current => ({ ...current, feishuSync: '已同步', feishuStage: current.stage }));
           intakeUploads.delete(id);
@@ -352,7 +364,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
 
 export function createLeadCallback({ load, payload, wecomWorker, importWeCom, changeWeComLifecycle, wecomMember,
   withLeadRefresh, collectLeadChanges, syncWeComLead, analyzeLeads, readMessages, hasModel, customerAnalysis,
-  repairEnvironment, connections, archive, logger, now }) {
+  repairEnvironment, connections, archive, logger, now, portraitAcceptance = false, intakeAllowed = () => true }) {
   return async request => {
     const worker = wecomWorker(request);
     if (request.method === 'GET') {
@@ -370,14 +382,17 @@ export function createLeadCallback({ load, payload, wecomWorker, importWeCom, ch
     if (!body || typeof body !== 'object') throw new RequestError(400, '提交内容格式有误');
     const leads = load();
     const at = new Date(now()).toISOString();
-    if (body.action === 'wecom-import') return reply(200, await importWeCom(request, body, at));
+    if (body.action === 'wecom-import') {
+      if (!intakeAllowed()) throw new RequestError(409, '常驻进线待管理员确认');
+      return reply(200, await importWeCom(request, body, at));
+    }
     if (body.action === 'wecom-lifecycle') return reply(200, await changeWeComLifecycle(request, body, at));
     if (worker) throw new RequestError(403, '同步器只可导入企微客户');
     if (body.action === 'chat-sync') return withLeadRefresh(async () => {
       // 一键：触发企微本地采集 → 读归档库 → 合并进各客资 profile
       const result = await collectLeadChanges(leads);
       // 首联状态有变化的才回写飞书，避免每轮都打接口
-      const pending = load().filter(item => item.wecom && item.owner && item.feishuStage !== item.stage);
+      const pending = portraitAcceptance ? [] : load().filter(item => item.wecom && item.owner && item.feishuStage !== item.stage);
       for (const lead of pending) {
         try {
           await syncWeComLead(lead);
@@ -387,9 +402,12 @@ export function createLeadCallback({ load, payload, wecomWorker, importWeCom, ch
       }
       return reply(200, { ...payload(load()), chatSync: { ...result, feishuWritten: pending.length } });
     });
-    if (body.action === 'analyze') return analyzeLeads({
-      body, leads, readMessages, hasModel, customerAnalysis, payload, load, withLeadRefresh,
-    });
+    if (body.action === 'analyze') {
+      if (portraitAcceptance && (typeof body.id !== 'string' || !body.id.trim())) {
+        throw new RequestError(409, '画像验收期间，请打开一张客户卡单独分析。');
+      }
+      return analyzeLeads({ body, leads, readMessages, hasModel, customerAnalysis, payload, load, withLeadRefresh });
+    }
     if (body.action === 'repair') return withLeadRefresh(async () => {
       // 一键连接：补齐环境 → 采集 → 合并，逐步返回结果
       const steps = await repairEnvironment();

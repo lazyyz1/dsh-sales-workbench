@@ -31,7 +31,7 @@ function bodyFor(body) {
   catch { return body; }
 }
 
-export function createSandbox({ readConfig, storage, now = Date.now }) {
+export function createSandbox({ readConfig, storage, now = Date.now, feishuReadOnly = false }) {
   const settings = () => {
     const config = readConfig() || {};
     return { enabled: config.enabled === true, allowReads: config.allowReads === true, allowModel: config.allowModel !== false };
@@ -39,6 +39,11 @@ export function createSandbox({ readConfig, storage, now = Date.now }) {
   if (!storage.readOnly) storage.transaction(() => storage.read(db => db.exec(
     'CREATE TABLE IF NOT EXISTS sandbox_log (id INTEGER PRIMARY KEY AUTOINCREMENT, at TEXT, target TEXT, action TEXT, summary TEXT, payload TEXT)')));
   function check(target, read, action, payload) {
+    if (feishuReadOnly && target === 'feishu' && !read) {
+      throw Object.assign(new RequestError(409, '画像验收期间，飞书仅允许读取和预览。'), {
+        code: 'FEISHU_READ_ONLY', definitelyNotSent: true,
+      });
+    }
     const config = settings();
     if (!config.enabled || (target === 'model' ? config.allowModel : read && config.allowReads)) return;
     const at = new Date(now()).toISOString();

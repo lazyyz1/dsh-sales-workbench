@@ -6,6 +6,8 @@ import test from 'node:test';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createWorkbenchConfig, masterKeyFile } from '../sales-inbox/workbench-config.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
+import { createSandbox } from '../sales-inbox/sandbox.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 
 const tenantKey = 'fixture_tenant';
 const corpId = 'wwFixture';
@@ -17,12 +19,13 @@ const write = (folder, name, data) => writeFileSync(join(folder, name), JSON.str
 const keys = (value, expected) => assert.deepEqual(Object.keys(value).sort(), expected.split(' ').sort());
 const ok = data => Response.json({ code: 0, data });
 
-function fixture(t, { sandbox, network, timeout, env = {}, gateway = true } = {}) {
+function fixture(t, { sandbox, network, timeout, env = {}, gateway = true, portraitAcceptance = false } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'r4-setup-'));
   t.after(() => rmSync(folder, { force: true, recursive: true }));
   const runtimeEnv = { DSH_SALES_CONFIG_KEY: '21'.repeat(32), ...env };
   write(folder, 'sales-feishu-company.json', { tenantKey });
   if (gateway) write(folder, 'sales-team-access.json', { origin, port: 3443 });
+  if (portraitAcceptance) writeFileSync(join(folder, 'portrait-acceptance.local'), '');
   write(folder, 'wecom-sync.config.json', { corpId, secret });
   write(folder, 'wecom-sync.state.json', {
     members: ['linked', 'denied'],
@@ -43,8 +46,8 @@ function fixture(t, { sandbox, network, timeout, env = {}, gateway = true } = {}
   });
   const core = start();
   t.after(() => core.stop());
-  const make = (name, user, body) => new Request(origin + name, { headers: {
-    'content-type': 'application/json', ...(user && { cookie: user.cookie }),
+  const make = (name, user, body, requestHeaders) => new Request(origin + name, { headers: {
+    'content-type': 'application/json', ...(user && { cookie: user.cookie }), ...requestHeaders,
   }, ...(body !== undefined && { method: 'POST', body: JSON.stringify(body) }) });
   const login = (id, { linked = true, admin = false } = {}) => {
     const identity = { appId, tenantKey, openId: 'ou_' + id, name: id };
@@ -56,7 +59,8 @@ function fixture(t, { sandbox, network, timeout, env = {}, gateway = true } = {}
     return { cookie, id: session.person.id, wecomId: id };
   };
   const hv = (name, body, app = core) => app.routes.get('/api/sales/' + name)(make('/api/sales/' + name, null, body));
-  const team = (name, user, body) => core.routes.get('/sales/team-api')(make('/sales/team-api/' + name, user, body));
+  const team = (name, user, body, requestHeaders) =>
+    core.routes.get('/sales/team-api')(make('/sales/team-api/' + name, user, body, requestHeaders));
   const settings = createWorkbenchConfig(folder, { env: runtimeEnv });
   return { folder, start, hv, team, login, settings, core, advance: ms => { at += ms; }, now: () => at };
 }
@@ -68,6 +72,81 @@ async function jsonOf(response, expectedStatus = 200) {
   assert.match(result.headers.get('content-type'), /^application\/json/);
   return result.json();
 }
+
+test('the portrait acceptance marker leaves Feishu reads and model access open and pauses automatic jobs', async t => {
+  const app = fixture(t);
+  writeFileSync(join(app.folder, 'portrait-acceptance.local'), '');
+  const guarded = app.start();
+  t.after(() => guarded.stop());
+  guarded.start();
+  assert.equal(guarded.health().feishu.readOnly, true);
+  assert.equal(guarded.health().storage.status, 'ready');
+  assert.deepEqual(guarded.health().scheduler.timers, []);
+  assert.equal(guarded.health().wecomSync.status, 'disabled');
+  const sandbox = createSandbox({ readConfig: () => ({}), storage: workbenchFor(app.folder), feishuReadOnly: true });
+  const fetch = sandbox.guard(url => url);
+  const records = 'https://open.feishu.cn/open-apis/bitable/v1/apps/appFixture/tables/tableFixture/records';
+  assert.equal(fetch(records + '/search', { method: 'POST' }), records + '/search');
+  assert.equal(fetch('https://api.deepseek.com/chat/completions', { method: 'POST' }), 'https://api.deepseek.com/chat/completions');
+  assert.throws(() => fetch(records, { method: 'POST' }), { code: 'FEISHU_READ_ONLY', definitelyNotSent: true });
+  assert.throws(() => sandbox.cli(['im', '+messages-send']), { code: 'FEISHU_READ_ONLY', definitelyNotSent: true });
+  assert.doesNotThrow(() => sandbox.cli(['base', '+record-list']));
+});
+
+test('temporary sales view scopes an admin session to their own customers and preserves the admin account', async t => {
+  const app = fixture(t, { portraitAcceptance: true });
+  const admin = app.login('admin-view-fixture', { admin: true });
+  const colleague = app.login('colleague-view-fixture');
+  const otherSession = app.login('admin-view-fixture', { linked: false });
+  const storage = workbenchFor(app.folder);
+  const customer = (suffix, owner) => ({
+    id: weComCustomerId(corpId, suffix), name: suffix, owner: { id: owner.id, name: owner.wecomId }, events: [],
+  });
+  const mine = customer('own-customer', admin);
+  const other = customer('other-customer', colleague);
+  storage.insertCustomer(mine);
+  storage.insertCustomer(other);
+  const changeMode = (who, mode, site = origin) => app.team('view-mode', who, { mode }, { origin: site });
+  const hasAllCustomers = data => assert.deepEqual(new Set(data.leads.map(item => item.id)), new Set([mine.id, other.id]));
+
+  assert.equal((await jsonOf(app.team('customers', admin))).viewMode, 'admin');
+  hasAllCustomers(await jsonOf(app.team('customers', admin)));
+  await jsonOf(changeMode(null, 'sales'), 401);
+  await jsonOf(changeMode(colleague, 'sales'), 403);
+  await jsonOf(changeMode(admin, 'sales', 'https://another.test'), 403);
+  await jsonOf(app.team('view-mode', admin, { mode: 'sales' }), 403);
+  await jsonOf(app.team('view-mode', admin, { mode: 'sales', personId: colleague.id }, { origin }), 400);
+  assert.deepEqual(await jsonOf(changeMode(admin, 'sales')), { viewMode: 'sales' });
+  assert.equal(storage.read(db => db.prepare('SELECT role FROM people WHERE id = ?').get(admin.id).role), 'admin');
+  hasAllCustomers(await jsonOf(app.team('customers', otherSession)));
+  const self = await jsonOf(app.team('customers', admin));
+  assert.equal(self.person.id, admin.id);
+  assert.equal(self.role, 'sales');
+  assert.equal(self.viewMode, 'sales');
+  assert.equal(self.peopleAdmin, undefined);
+  assert.equal(self.person.capabilities.viewTeam, false);
+  assert.deepEqual(self.leads.map(item => [item.id, item.capabilities.edit]), [[mine.id, true]]);
+  await jsonOf(app.team('people', admin), 403);
+  await jsonOf(app.team('setup', admin), 403);
+  await jsonOf(app.team('notify-settings', admin), 403);
+  const view = id => app.team('daily?view=customer-dossier&id=' + id, admin);
+  await jsonOf(view(other.id), 404);
+  await jsonOf(app.team('chat?lead=' + other.id, admin), 404);
+  const chats = await jsonOf(app.team('chat?lead=' + mine.id, admin));
+  assert.deepEqual(chats.customers.map(item => item.id), [mine.id]);
+  const dossier = await jsonOf(view(mine.id));
+  assert.equal(dossier.history.previewOnly, true);
+  const edit = (version, value, id = mine.id) => app.team('daily', admin,
+    { action: 'dossier-edit', id, version, changes: { budget: { value } } });
+  await jsonOf(edit(dossier.version, '2万', other.id), 404);
+  const saved = await jsonOf(edit(dossier.version, '2万'));
+  assert.equal(saved.fields.budget.value, '2万');
+  assert.equal((await jsonOf(edit(saved.version, ''))).fields.budget.state, 'cleared');
+  await jsonOf(app.team('daily', admin, { action: 'dossier-organize', id: mine.id }), 409);
+  assert.deepEqual(await jsonOf(changeMode(admin, 'admin')), { viewMode: 'admin' });
+  hasAllCustomers(await jsonOf(app.team('customers', admin)));
+  await jsonOf(app.team('people', admin));
+});
 
 function shape(step, id) {
   keys(step, 'id title status summary fields copy checks actions' + (id === 'staff' ? ' qr' : ''));
@@ -87,7 +166,7 @@ function shape(step, id) {
   for (const action of step.actions) keys(action, 'id label');
   if (id === 'staff') {
     assert.equal(step.qr, '');
-    assert.deepEqual(step.copy, [{ label: '员工安装链接', value: '' }]);
+    assert.deepEqual(step.copy, []);
   }
   return step;
 }
@@ -131,14 +210,19 @@ test('R4 registers authenticated session, setup, sandbox-log, shadow and onboard
   const onboarding = await jsonOf(app.team('onboarding', unbound));
   keys(onboarding, 'steps');
   assert.deepEqual(onboarding.steps.map(({ id, status }) => [id, status]),
-    [['feishu', 'done'], ['wecom', 'todo'], ['installer', 'todo'], ['collector', 'todo'], ['ready', 'todo']]);
-  assert.equal(onboarding.steps[3].download, '');
+    [['feishu', 'done'], ['wecom', 'todo'], ['installer', 'error'], ['collector', 'todo'], ['ready', 'todo']]);
+  assert.equal(onboarding.steps[2].action, null);
+  assert.match(onboarding.steps[2].message, /尚未发布/);
   assert.equal((await jsonOf(app.hv('onboarding'))).steps[1].status, 'verified');
   const devices = workbenchFor(app.folder).doc('collector-devices');
-  devices.set('first', { tenant: tenantKey, personId: sales.id, userId: sales.wecomId, corpId,
+  const id = '11111111-2222-4333-8444-555555555555';
+  devices.set(id, { tenant: tenantKey, personId: sales.id, userId: sales.wecomId, corpId,
     state: 'ok', lastSuccessAt: app.now(), lastReportAt: app.now(), signingKey: 'fixture' });
-  assert.deepEqual((await jsonOf(app.team('onboarding', sales))).steps.map(row => row.status), ['done', 'verified', 'done', 'done', 'done']);
+  const active = await jsonOf(app.team('onboarding?device=' + id, sales));
+  assert.deepEqual(active.steps.map(row => row.status), ['done', 'verified', 'done', 'done', 'done']);
+  assert.match(active.steps[3].message, /本次无新增消息/);
   app.advance(600001);
+  assert.equal((await jsonOf(app.team('onboarding?device=' + id, sales))).steps.at(-1).status, 'done');
   assert.equal((await jsonOf(app.team('onboarding', sales))).steps.at(-1).status, 'todo');
 });
 

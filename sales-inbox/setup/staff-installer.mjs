@@ -18,7 +18,7 @@ const page = Buffer.from(`<!doctype html><html lang="zh-CN"><meta charset="utf-8
 body{margin:0;padding:9vh 20px}main{max-width:500px;margin:auto;padding:32px;border:1px solid light-dark(#e3e5e8,#3a3b3e);border-radius:16px;background:light-dark(white,#222325)}
 h1{margin:0 0 20px;font-size:26px;font-weight:650}ol{padding-left:24px}li{margin:0 0 14px}a{display:inline-block;background:#245ad5;color:white;border-radius:8px;padding:8px 16px;text-decoration:none}p{margin:6px 0 0;font-size:14px;color:light-dark(#52565c,#b6b9c0)}
 </style><main><h1>安装销售工作台</h1><ol>
-<li><a href="/install/download">下载安装文件</a></li>
+<li><a href="/install/download">下载 Windows 安装文件（CMD）</a></li>
 <li>双击「安装销售工作台.cmd」。<p>会弹出一个安全提示。核对老板给你的证书指纹，确认后点「是」。</p></li>
 <li>浏览器会自动打开工作台。扫飞书、选自己的企微名字，再点「确认这台电脑」。</li>
 </ol></main></html>`);
@@ -48,7 +48,7 @@ async function tlsFor(config) {
   return { root, tls };
 }
 
-function launcher(zip) {
+export function windowsInstaller(zip) {
   const script = readFileSync(new URL('./install-bootstrap.ps1', import.meta.url), 'utf8');
   const command = Buffer.from(script, 'utf16le').toString('base64');
   const head = Buffer.from([
@@ -69,7 +69,11 @@ function launcher(zip) {
   return Buffer.concat(parts);
 }
 
-export function createStaffInstaller({ gatewayConfig, release, readRelease, logger }) {
+const unavailablePage = Buffer.from('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>安装文件暂不可用</title>' +
+  '<main><h1>安装文件暂不可用</h1><p>请联系管理员确认采集助手已发布、安装服务和办公室证书已就绪。</p>' +
+  '<p><a href="/install">重试安装说明</a></p></main></html>');
+
+export function createStaffInstaller({ gatewayConfig, release, readRelease, downloadStatus, logger }) {
   let server;
   let started;
   let materials;
@@ -91,8 +95,8 @@ export function createStaffInstaller({ gatewayConfig, release, readRelease, logg
       ['collector.json', Buffer.from(JSON.stringify({ origin: config.origin.origin, tls: materials.tls }))],
       ['office-root.cer', materials.root.raw],
     ]));
-    const bytes = launcher(zip);
-    cached = { bytes, sha256: manifest.sha256, installerSha256: sha256(bytes) };
+    const bytes = windowsInstaller(zip);
+    cached = { bytes, sha256: manifest.sha256, version: manifest.version, installerSha256: sha256(bytes) };
     return cached;
   }
   function status() {
@@ -103,7 +107,12 @@ export function createStaffInstaller({ gatewayConfig, release, readRelease, logg
       try { artifact = packageFor(config); }
       catch (error) { logger.warn('[sales-inbox] 安装包校验失败', error.code || error.name); }
     }
-    return { url: config?.url || '', listening, packageReady: Boolean(artifact),
+    const zip = downloadStatus();
+    const guide = artifact && { state: 'ready', type: 'navigate', format: 'cmd', filename: installerName,
+      version: artifact.version, size: artifact.bytes.length, url: config.url, label: '打开安装说明' };
+    return { url: config?.url || '', listening, packageReady: Boolean(artifact), guide,
+      delivery: zip.state === 'ready' ? zip : guide || zip,
+      installerState: !config ? 'disabled' : listening ? artifact ? 'ready' : 'package-unavailable' : 'installer-offline',
       thumbprint: listening ? materials?.root.fingerprint.replaceAll(':', '') : undefined, installerSha256: artifact?.installerSha256 };
   }
   async function start() {
@@ -127,6 +136,7 @@ export function createStaffInstaller({ gatewayConfig, release, readRelease, logg
       };
       if (!allowed) return respond(403, 'text/plain; charset=utf-8', '此地址仅供办公内网访问');
       if (!method) return respond(405, 'text/plain; charset=utf-8', '只允许下载安装文件', { allow: 'GET, HEAD' });
+      if (path === '/install' && !status().packageReady) return respond(503, 'text/html; charset=utf-8', unavailablePage);
       if (path === '/install') return respond(200, 'text/html; charset=utf-8', page);
       if (path !== '/install/download') return respond(404, 'text/plain; charset=utf-8', '找不到此地址');
       try {
@@ -136,7 +146,7 @@ export function createStaffInstaller({ gatewayConfig, release, readRelease, logg
           'content-length': cached.bytes.length,
         });
       } catch (error) { logger.warn('[sales-inbox] 员工安装文件不可用', error.code || error.name); }
-      return respond(503, 'text/plain; charset=utf-8', '安装文件还没准备好，请联系管理员。');
+      return respond(503, 'text/html; charset=utf-8', unavailablePage);
     });
     await new Promise(resolve => {
       server.once('error', error => {

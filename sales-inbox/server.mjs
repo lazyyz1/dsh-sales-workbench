@@ -11,6 +11,7 @@ import { routeFor } from './core/routes.mjs';
 import { localRequest, writeResponse } from './node-http.mjs';
 import { createSalesGateway } from './sales-team-gateway.mjs';
 import { createServiceLogger } from './service-log.mjs';
+import { createFollowupBridgeServer, followupBridgePath } from './followup-bridge.mjs';
 
 function listen(server, port, host) {
   return new Promise((resolve, reject) => {
@@ -48,14 +49,18 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     throw new Error('独立服务端口须为 1024 至 65535 且避开 Harness 端口 3083，或以 0 自动分配');
   }
   const isHarness = authorizer(proxyToken);
+  const bridgeToken = (options.env || process.env).DSH_SALES_FOLLOWUP_BRIDGE_TOKEN;
   let actualPort;
   const core = createWorkbenchCore({
     dataDir, clock, fetch: fetchImpl, logger,
-    config: { ...options, harnessEntry: false, transcribe: undefined, prepareHost: options.prepareHost === true, workerHome: options.workerHome || dataDir, workerPort: () => actualPort },
+    config: { ...options, harnessEntry: false, transcribe: undefined, followupBridge: Boolean(bridgeToken),
+      prepareHost: options.prepareHost === true, workerHome: options.workerHome || dataDir, workerPort: () => actualPort },
   });
+  const followupBridge = createFollowupBridgeServer({ token: bridgeToken, worker: core.followup, heartbeat: core.followup.heartbeat });
 
   async function dispatch(request, trustedTeam = false) {
     const path = new URL(request.url).pathname;
+    if (path === followupBridgePath) return trustedTeam ? reply(404, { error: '找不到此操作' }) : followupBridge(request);
     if (path === '/healthz') {
       if (request.method !== 'GET') return reply(405, { error: '只允许读取' });
       const status = core.health();

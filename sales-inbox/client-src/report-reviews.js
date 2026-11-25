@@ -104,11 +104,18 @@
 
     function DossierFields({ dossier }) {
       if (!dossier) return null;
-      const values = Object.values(dossier.fields).filter(item => item.value || item.manual);
+      const values = Object.values(dossier.fields).filter(item => item.value || item.manual || item.candidates?.length || item.withdrawn);
+      const source = item => caption([when(item.at), item.actor === '销售' ? '销售记录' : '客户自述', '“' + item.excerpt + '”'].join(' · '));
       return h(Fragment, null,
         dossier.unresolvedIdentity && caption('发现同名历史客资，身份待核对。', { role: 'status' }),
         values.length ? h('dl', { className: 'sales-facts sales-master-facts' },
-          ...values.map(item => fact(item.label, (item.value || '已人工清空') + (item.manual ? ' · 人工修正' : ''))))
+          ...values.map(item => h('div', { key: item.label },
+            h('dt', null, item.label), h('dd', null, item.value ? item.value + (item.manual ? ' · 人工修正' : '') :
+              item.manual ? '已人工清空' : item.withdrawn ? '已撤回或未批准' : '待核对'),
+            item.items?.length > 0 && h('details', null, h('summary', null, '查看各项依据（' + item.items.length + '）'),
+              ...item.items.map(evidence => h('div', { key: evidence.id }, h('strong', null, evidence.value), source(evidence)))),
+            item.candidates?.length > 0 && h('details', null, h('summary', null, item.manual ? '与人工值不同的聊天依据' : '待核候选'),
+              ...item.candidates.map(evidence => h('div', { key: evidence.id }, h('strong', null, evidence.value), source(evidence)))))))
           : caption('聊天中暂未识别到明确的客户资料。'));
     }
 
@@ -117,6 +124,8 @@
       const [error, setError] = useState('');
       const [editing, setEditing] = useState(false);
       const [busy, setBusy] = useState(false);
+      const [repair, setRepair] = useState(null);
+      const [sorting, setSorting] = useState(false);
       const [revision, setRevision] = useState(0);
       useEffect(() => {
         const request = new AbortController();
@@ -141,6 +150,21 @@
         } finally { setBusy(false); }
       }
 
+      async function organize(preview) {
+        setBusy(true);
+        setSorting(!preview);
+        setError('');
+        setRepair(null);
+        try {
+          const result = await dailyRequest(role, { id: lead.id, retry: dossier.history?.state === 'failed',
+            action: preview ? 'dossier-repair-preview' : 'dossier-organize' });
+          if (preview) setRepair(result);
+          else setDossier(result);
+        } catch (error) {
+          setError(error.message);
+        } finally { setBusy(false); setSorting(false); }
+      }
+
       function submit(event) {
         event.preventDefault();
         const values = new FormData(event.currentTarget);
@@ -151,6 +175,9 @@
         void save(changes);
       }
       const rows = dossier?.activities || [];
+      const history = dossier?.history;
+      const progress = { complete: '历史资料整理完成', pending: '历史资料待继续整理', organizing: '正在整理历史资料',
+        failed: '历史资料部分失败，可重试', unavailable: '历史资料等待配置分析模型' };
       return h('section', { className: 'sales-section', 'aria-label': '客户档案' },
         h('div', { className: 'sales-actions' }, h('h3', null, '客户档案'),
           canEdit && dossier && button(editing ? '收起修正' : '修正资料', {
@@ -158,6 +185,23 @@
           })),
         error && caption(error, { role: 'alert' }),
         !dossier && !error && caption('正在读取客户档案…', { role: 'status' }),
+        history?.total > 0 && caption((sorting ? '正在整理历史资料' : progress[history.state]) + ' · ' +
+          history.done + ' / ' + history.total + ' 条', { role: 'status' }),
+        history?.previewOnly && caption('历史资料仅开放差异预览。'),
+        history?.total > 0 && !['unavailable', 'complete'].includes(history.state) && h('div', { className: 'sales-actions' },
+          button('预览下一批资料差异', { disabled: busy, onClick: () => void organize(true) }),
+          canEdit && !history.previewOnly && button(history.state === 'failed' ? '重试历史整理' : '继续整理历史资料',
+            { disabled: busy, onClick: () => void organize(false) })),
+        repair && h('details', { open: true }, h('summary', null, '本批差异预览'),
+          caption('预计整理到 ' + repair.done + ' / ' + repair.total + ' 条 · 当前档案与飞书均未写入'),
+          repair.state === 'failed' && caption('本批分析失败，已完成范围保留。', { role: 'alert' }),
+          ...((repair.changes || []).map(item => caption(item.label + ' · ' + (item.preserved ? '保留人工值 ' + (item.after || '已清空') :
+            (item.before || '待补充') + ' → ' + (item.after || '待补充')), { key: item.field }))),
+          ...[['新增自动事实', repair.added], ['旧自动事实失效', repair.inactive]].filter(([,items]) => items?.length)
+            .map(([label, items]) => h('details', { key: label }, h('summary', null, label + '（' + items.length + '）'),
+              ...items.map(item => caption((dossier.fields[item.field]?.label || item.field) + ' · ' + item.value + ' · “' + item.excerpt + '”',
+                { key: item.id })))),
+          repair.summary?.after && caption('飞书摘要预览 · ' + repair.summary.after)),
         dossier && !editing && h(DossierFields, { dossier }),
         editing && dossier && h('form', { className: 'sales-form', onSubmit: submit, key: dossier.version },
           ...Object.entries(dossier.fields).map(([key,item]) => h('div', { key },

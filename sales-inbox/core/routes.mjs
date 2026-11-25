@@ -11,6 +11,7 @@ export const routeSpecs = [
   manager('onboarding', 'GET'),
   manager('daily', 'GET', 'POST'),
   manager('chat-workspace', 'GET', 'POST'),
+  manager('followup', 'GET', 'POST'),
   manager('sales-accounts', 'GET', 'POST'),
   manager('workspace.css', 'GET'),
   manager('workspace.js', 'GET'),

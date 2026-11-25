@@ -74,7 +74,7 @@ function deliveryError(message, retryable = false, unknown = false) {
 
 export function createNotifications({ folder, readConfig, loadLeads, firstResponse, peopleFor, feishu, gatewayOrigin = () => '',
   includeDailyLead = () => true, knownMembers = () => [], collectionEmployees = () => [],
-  dailyReviewRows, overdueDailyRows, recipients: directory, trustedIpChanges = () => [], fetchImpl = fetch, now = Date.now, sandbox }) {
+  dailyReviewRows, overdueDailyRows, recipients: directory, trustedIpChanges = () => [], fetchImpl = fetch, now = Date.now, sandbox, readRating }) {
   // Keep outbox locks and delivery recovery independent of chat ingestion.
   const filename = join(folder, 'wecom-notifications.sqlite');
   let token;
@@ -286,29 +286,31 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
         const body = String(lead.name).slice(0, 80) + ' · ' + labels.handoff + '，请查看客户卡。';
         enqueue(db, cfg, 'handoff', lead.id, event.id, receiver, body, at, event.toOwner?.id);
       }
-      planFirstResponse(db, cfg, lead, responses.get(lead.id), recipient, at);
+      if (!readRating || readRating(lead)?.canFollow !== false) planFirstResponse(db, cfg, lead, responses.get(lead.id), recipient, at);
     }
     if (lastDailyPlanMinute !== Math.floor(at / minute)) {
       planDailyNotices(db, at, cfg, leads, recipients, employees, known);
     }
     if (at < businessDayStart(at) + cfg.digestAt) return;
     const dailyLeads = leads.filter(includeDailyLead);
-    const report = makeDailyReport(dailyLeads, peopleFor(dailyLeads), new Date(at).toISOString());
+    const report = makeDailyReport(dailyLeads, peopleFor(dailyLeads), new Date(at).toISOString(), undefined, undefined, readRating);
     const leadById = new Map(dailyLeads.map(lead => [lead.id, lead]));
     const groups = Map.groupBy(report.pending, row => leadById.get(row.id)?.owner?.id);
-    const lines = rows => {
-      const listed = rows.slice(0, 12).map(row => `${row.overdue ? '逾期' : '到期'} · ${String(row.name).slice(0, 24)} ${row.nextAt}`);
-      return [`共 ${rows.length} 位客户，请在工作台查看跟进计划。`, ...listed].join('\n');
-    };
     for (const [owner, rows] of groups) {
       const ids = [...new Set(rows.map(row => recipients.get(row.id)).filter(Boolean))];
       const batchKey = 'owner:' + owner;
       if (!db.prepare("SELECT 1 FROM wecom_notifications WHERE type = 'due' AND lead = ? AND batch = ?").get(batchKey, date)) {
-        enqueue(db, cfg, 'due', batchKey, date, ids.length === 1 ? ids[0] : '', lines(rows), at);
+        enqueue(db, cfg, 'due', batchKey, date, ids.length === 1 ? ids[0] : '', dueNotice(rows), at);
       }
     }
     const overdue = report.pending.filter(row => row.overdue);
-    if (overdue.length) for (const id of managers(cfg)) enqueue(db, cfg, 'overdue', 'team', date, id, lines(overdue), at);
+    if (overdue.length) for (const id of managers(cfg)) enqueue(db, cfg, 'overdue', 'team', date, id, dueNotice(overdue), at);
+  }
+
+  function dueNotice(rows) {
+    const listed = rows.slice(0, 12).map(row => (row.overdue ? '逾期' : '到期') + ' · ' + String(row.name).slice(0, 24) +
+      (row.purchase ? ' · ' + row.purchase : '') + ' ' + row.nextAt);
+    return ['共 ' + rows.length + ' 位客户，请在工作台查看跟进计划。', ...listed].join('\n');
   }
 
 
@@ -391,7 +393,8 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
         if (firstNotice(row.type)) {
           lead = loadLeads().find(item => item.id === row.lead);
           response = lead && firstResponse?.snapshot([lead], time).get(lead.id);
-          if (!trackedLead(lead, time, cfg) || !response || lead.wecom.removed || customerLifecycle(lead).isClosed) {
+          if (!trackedLead(lead, time, cfg) || !response || lead.wecom.removed || customerLifecycle(lead).isClosed ||
+              readRating?.(lead)?.canFollow === false) {
             reason = '客户不在当前首响提醒范围';
           } else if (row.type !== 'assigned' && response.state === 'replied') {
             reason = '客户已首响';
@@ -404,6 +407,14 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
             finishUnsent.run(row.status, row.reason, time + 15000, row.updated, cfg.channel, ...compare);
             continue;
           }
+        }
+        if (!reason && readRating && ['due', 'overdue'].includes(row.type)) {
+          const current = loadLeads().filter(includeDailyLead);
+          const scoped = row.type === 'due' ? current.filter(item => 'owner:' + item.owner?.id === row.lead) : current;
+          const pending = makeDailyReport(scoped, peopleFor(scoped), new Date(time).toISOString(), undefined, undefined, readRating).pending;
+          const reminders = row.type === 'overdue' ? pending.filter(item => item.overdue) : pending;
+          if (row.batch !== businessDate(time) || !reminders.length) reason = '跟进计划已到期或受限';
+          else row.body = dueNotice(reminders);
         }
         if (reason) {
           finishUnsent.run('skipped', reason, null, time, row.channel, ...compare);

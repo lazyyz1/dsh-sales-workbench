@@ -5,6 +5,34 @@ import { isWeComCustomerId } from './wecom-leads.mjs';
 
 export const contextHash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 const trim = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
+const noCalls = /(?:不|不要|别|拒绝|不方便|无需|停止).{0,6}(?:电话|通话|语音)|只(?:能|用|接受)(?:用)?(?:微信|文字)/;
+const noContact = /(?:不要|别|请勿|拒绝|停止|不再)(?:再|主动|给我|与我)?(?:联系|触达)/;
+const explicitTime = /周[一二三四五六日天]|[今明后]天|工作日|周末|(?:上午|下午|晚上)?\d{1,2}[点时]/g;
+
+export function contactPolicy(formal, contact, memory = []) {
+  const evidence = contact?.restrictions || contact?.evidence?.map(item => item.value);
+  const values = [formal, contact?.value, ...(evidence || memory.filter(item => item.kind === 'contact' &&
+    item.customerRole === '客户' && item.certainty !== '待核').map(item => item.value))].filter(Boolean);
+  const stopped = values.some(value => noContact.test(value));
+  const calls = values.some(value => noCalls.test(value));
+  const times = new Set(values.filter(value => !/不要|别|拒绝/.test(value)).flatMap(value => value.match(explicitTime) || []));
+  return {
+    nextAction: stopped ? '遵守联系限制，暂停主动联系。' :
+      calls ? '在客户允许的时间用文字核对下一步。' : '按客户约定的时间跟进。',
+    blocks(value = '', draft = false) {
+      const choices = value.match(explicitTime) || [];
+      return (stopped && (draft || !/暂停主动联系|停止触达|等待客户|仅作内部|不主动联系/.test(value))) ||
+        (calls && /打电话|致电|通话|电话|语音/.test(value) && !/不(?:要|建议|能|安排)?(?:打)?电话|停止触达/.test(value)) ||
+        (times.size > 0 && optionsConflict(choices, times));
+    },
+  };
+}
+
+function optionsConflict(choices, times) {
+  const group = value => /^周[一二三四五六日天]$/.test(value) ? 'weekday' :
+    /[点时]/.test(value) ? 'clock' : /[今明后]天/.test(value) ? 'relative' : 'period';
+  return choices.some(value => !times.has(value) && [...times].some(time => group(time) === group(value)));
+}
 
 export function formalContext(lead) {
   const { stage, activePlan } = customerLifecycle(lead);
@@ -47,9 +75,9 @@ export function createCustomerMemory(file) {
         if (!id || (message.direction !== 'incoming' && message.source !== 'manual')) continue;
         const version = contextHash([message.at, message.direction, message.text]);
         const key = contextHash([id, version]);
-        if (!Object.hasOwn(entries, key) && persist) {
+        if (!Object.hasOwn(entries, key)) {
           entries[key] = extract(message).map(row => ({ ...row, evidenceId: id, evidenceVersion: version,
-            at: message.at, capturedAt: new Date().toISOString() }));
+            at: message.at }));
           changed = true;
         }
         current.push(...(entries[key] || []));
@@ -57,8 +85,12 @@ export function createCustomerMemory(file) {
       if (persist && changed) data.set(lead.id, { owner: lead.owner?.id, entries });
       const grouped = new Map();
       for (const row of current.sort((a,b) => Date.parse(a.at) - Date.parse(b.at))) {
-        const latest = grouped.get(row.kind);
-        if (!latest || Date.parse(latest[0].at) < Date.parse(row.at)) grouped.set(row.kind, [row]);
+        const topic = row.kind === 'need' ? row.value :
+          row.kind === 'contact' ? noContact.test(row.value) || /可以(?:再|主动)?联系/.test(row.value) ? 'permission' :
+            noCalls.test(row.value) || /现在可以(?:打)?电话/.test(row.value) ? 'channel' : 'time' : '';
+        const key = row.kind + ':' + topic;
+        const latest = grouped.get(key);
+        if (!latest || Date.parse(latest[0].at) < Date.parse(row.at)) grouped.set(key, [row]);
         else if (row.value !== latest[0].value) latest.push(row);
       }
       return [...grouped.values()].flatMap(rows => rows.slice(-3).map(row => ({

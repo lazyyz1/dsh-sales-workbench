@@ -34,7 +34,7 @@ const text = value => typeof value === 'string' ? value.trim() : '';
 const supportedActions = ['save', 'check', 'provision-tables', 'list-groups', 'select-group', 'create-group'];
 
 export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig, staffInstaller, publicOrigin, readSyncState,
-  accounts, wecomLoginConfig, onWorkerChange, loginReady, model, now, timeout = 19500 }) {
+  accounts, wecomLoginConfig, onWorkerChange, loginReady, model, modelKey, now, timeout = 19500 }) {
   const active = new Set();
   const history = storage.doc('setup-checks');
   const required = ['feishu', 'wecom', 'tables'];
@@ -52,9 +52,10 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
   }
   const installerChecks = installer => ({
     installer: installer.listening ? check('ok', '员工安装引导页正在办公内网监听') :
-      check('error', '员工安装引导页未监听', '请检查团队网关和安装端口配置后重启工作台。'),
-    package: installer.packageReady ? check('ok', '安装文件和办公室证书已就绪') :
-      check('error', '安装文件或办公室证书尚未就绪', '请发布新版采集助手，检查团队 HTTPS 与办公室根证书。'),
+      installer.delivery.state === 'ready' ? check('ok', '员工可从团队工作台下载 Windows ZIP') :
+        check('error', '安装入口尚未就绪', '请核对工作台 HTTPS 地址和内网安装端口。'),
+    package: installer.delivery.state === 'ready' ? check('ok', '已校验安装包版本 ' + installer.delivery.version) :
+      check('error', installer.delivery.message, '请检查发布目录及工作台 HTTPS 地址。'),
   });
   const trustedIp = () => {
     const state = readSyncState().trustedIp;
@@ -71,7 +72,6 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     const feishu = config.get('feishu') || {};
     const worker = config.get('worker') || {};
     const login = config.get('login') || {};
-    const modelConfig = config.get('model') || {};
     const notify = worker.notify || {};
     const stage = firstResponseTiming(notify);
     const origin = originFor(request);
@@ -112,11 +112,11 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       actions.push({ id: 'list-groups', label: '读取飞书群' }, { id: 'create-group', label: '创建销售首响播报群' });
     } else if (id === 'model') {
       fields = [
-        label('apiKey', 'API Key', 'secret', modelConfig.apiKey, '留空会保留现有密钥。'),
+        label('apiKey', 'API Key', 'secret', modelKey(), '留空继续使用当前模型密钥。'),
         label('model', '模型名', 'text', model(), '输入 DeepSeek 模型名称。'),
       ];
     } else {
-      copy.push({ label: '员工安装链接', value: installer.url });
+      if (installer.guide) copy.push({ label: '员工安装链接', value: installer.guide.url });
       if (installer.thumbprint) copy.push({ label: '办公室根证书指纹', value: installer.thumbprint });
       if (installer.installerSha256) copy.push({ label: '安装文件 SHA-256', value: installer.installerSha256 });
     }
@@ -126,7 +126,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       ...(live[key] || saved?.checks?.[key] || check('todo', '请运行检测')) }));
     const status = aggregate(checks);
     return { id, title, status, summary: summaries[status], fields, copy, checks, actions,
-      ...(installer && { qr: installer.url ? staffQr(installer.url) : '' }) };
+      ...(installer && { qr: installer.guide ? staffQr(installer.guide.url) : '' }) };
   }
 
   function save(id, body, request) {
@@ -379,11 +379,12 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       update('send', sent.data?.message_id ? 'ok' : 'error', sent.data?.message_id ? '测试消息已发送' : '未收到发送回执');
       return { groups };
     } else if (id === 'model') {
-      const key = config.get('model')?.apiKey;
+      const key = modelKey();
       if (!key) throw new Error('尚未配置模型密钥');
       const response = await scopedFetch(signal)('https://api.deepseek.com/chat/completions', { method: 'POST',
         headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
-        body: JSON.stringify({ model: model(), max_tokens: 32, messages: [{ role: 'user', content: '请回复 OK' }] }) });
+        body: JSON.stringify({ model: model(), thinking: { type: 'disabled' }, max_tokens: 32,
+          messages: [{ role: 'user', content: '请回复 OK' }] }) });
       const data = await response.json();
       if (!response.ok || !data.choices?.[0]?.message?.content) throw new Error('模型未返回可用结果');
       update('call', 'ok', '模型已返回测试结果');
@@ -399,7 +400,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       const saved = savedFor(id);
       return definitions[id][1].every(([key]) => saved?.checks?.[key]?.status === 'ok');
     }) &&
-    staffInstaller.status().packageReady;
+    staffInstaller.status().delivery.state === 'ready';
   return {
     complete,
     view(request) {

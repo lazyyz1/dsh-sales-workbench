@@ -55,6 +55,7 @@
     }
 
     function DailyCustomerActions({ lead, role, busy, onSubmit, gradingReady, canEdit, suggestedStep }) {
+      const scoped = Boolean(lead.purchaseRating);
       const savedGrade = lead.autoGradeEnabled ? lead.gradeLocked ? lead.manualGrade || '__clear' : '__auto' : lead.grade || '';
       const [chosenGrade, setChosenGrade] = useState(savedGrade);
       const [cReason, setCReason] = useState(lead.cReason || '');
@@ -76,7 +77,8 @@
         lead.automaticGrade && h('div', { className: 'sales-grade-evidence' },
           caption(lead.automaticGrade.reason),
           evidenceList(lead.automaticGrade.evidence, '系统评级依据')),
-        gradingReady && !lead.autoGradeEnabled && h(GradeAssessment, { lead, role, onAdopt: canEdit ? suggestion => {
+        scoped && caption('购买事项的等级、依据和人工确认在画像首屏查看。'),
+        gradingReady && !scoped && !lead.autoGradeEnabled && h(GradeAssessment, { lead, role, onAdopt: canEdit ? suggestion => {
           setChosenGrade(suggestion.grade);
           setCReason(suggestion.grade === 'C' ? suggestion.reason : '');
           setAdoptedAt(suggestion.at);
@@ -84,24 +86,26 @@
         canEdit && h('form', { className: 'sales-form', onSubmit: event => submit(event, 'plan') },
           adoptedAt && h('input', { name: 'adoptedAt', type: 'hidden', value: adoptedAt }),
           h('div', { className: 'sales-daily-plan' },
-            label('客户分级', h('select', { name: 'grade', value: chosenGrade, onChange: event => {
+            !scoped && label('客户分级', h('select', { name: 'grade', value: chosenGrade, onChange: event => {
               setChosenGrade(event.target.value);
               setAdoptedAt('');
             } },
               ...(lead.autoGradeEnabled
                 ? [option('__auto', '跟随系统评级'), option('__clear', '人工清空评级')]
                 : [option('', '待分级')]), ...['S', 'A', 'B', 'C'].map(item => option(item, item + ' 级')))),
-            lead.queueStatus !== 'closed' && label('计划跟进日期', h('input', { name: 'nextAt', type: 'date', defaultValue: lead.nextAt || '' }))),
-          lead.queueStatus !== 'closed' && label('下一步跟进', h('input', { key: suggestedStep || 'saved', name: 'nextStep', type: 'text', maxLength: 240, defaultValue: suggestedStep || lead.nextStep || '' })),
+            lead.queueStatus !== 'closed' && lead.purchaseRating?.canFollow !== false &&
+              label('计划跟进日期', h('input', { name: 'nextAt', type: 'date', defaultValue: lead.nextAt || '' }))),
+          lead.queueStatus !== 'closed' && lead.purchaseRating?.canFollow !== false &&
+            label('下一步跟进', h('input', { key: suggestedStep || 'saved', name: 'nextStep', type: 'text', maxLength: 240, defaultValue: suggestedStep || lead.nextStep || '' })),
           label('联系限制', h('input', { name: 'contactRestriction', type: 'text', maxLength: 240, defaultValue: lead.contactRestriction || '' })),
           label('客户备注', h('textarea', { name: 'note', maxLength: 500, defaultValue: lead.note || '' })),
-          chosenGrade === 'C' && label('C 级原因', h('select', { name: 'cReason', value: cReason, onChange: event => {
+          !scoped && chosenGrade === 'C' && label('C 级原因', h('select', { name: 'cReason', value: cReason, onChange: event => {
             setCReason(event.target.value);
             setAdoptedAt('');
           } }, option('', '请选择原因'), option('待了解'), option('暂无意向'))),
-          (chosenGrade !== savedGrade || adoptedAt || (chosenGrade === 'C' && cReason !== (lead.cReason || ''))) &&
+          !scoped && (chosenGrade !== savedGrade || adoptedAt || (chosenGrade === 'C' && cReason !== (lead.cReason || ''))) &&
             label('分级理由（选填）', h('input', { name: 'gradeReason', type: 'text', maxLength: 200 })),
-          h('div', null, primary('保存分级和计划'))),
+          h('div', null, primary(scoped ? '保存跟进计划' : '保存分级和计划'))),
         history.length > 0 && h('details', { className: 'sales-daily-form-details' },
           h('summary', null, '分级历史（' + history.length + '）'),
           ...history.map((event, index) => h('div', { className: 'sales-grade-history', key: event.at + ':' + index },
@@ -168,18 +172,22 @@
           if (result.active?.id === lead.id) setChat(result.active);
         }, failure => { if (!request.signal.aborted) setChatError(failure.message); });
         return () => request.abort();
-      }, [lead?.id, lead?.chatFacts?.version]);
+      }, [lead?.id, lead?.chatFacts?.version, dossier?.id === lead?.id ? dossier?.version : null]);
       if (!lead) return caption('请选择客户。');
       const assignable = !readOnly && !lead.owner && role === 'manager';
       const canFollow = lead.capabilities?.edit === true;
       const events = lead.events || [];
       const followups = events.filter(event => event.type === 'follow' && !event.revokedAt);
       const recentChats = chat?.messages ?? recentChatsFor(lead);
-      const portrait = chat?.portraitHistory?.[0];
-      const advice = portrait?.approach || lead.profile?.ai?.nextAction || lead.automaticGrade?.nextAction;
+      const portrait = chat?.id === lead.id ? chat?.portraitHistory?.[0] : null;
+      const item = chat?.purchaseRating?.active;
+      const advice = chat?.purchaseRating ? item?.candidate?.nextAction : portrait?.approach;
       const evidence = chat?.messages?.filter(message => portrait?.evidence?.includes(message.id)) || [];
-      const fields = dossier?.fields || {};
-      const value = (key, fallback) => fields[key]?.manual ? fields[key].value || '已人工清空' : fields[key]?.value || fallback;
+      const fields = (dossier?.id === lead.id ? dossier.fields : chat?.id === lead.id ? chat?.dossier?.fields : null) || {};
+      const value = key => {
+        const field = (key === 'needs' || key === 'budget') && chat?.purchaseRating?.items.length ? item?.fields[key] : fields[key];
+        return field?.state === 'cleared' ? '已人工清空' : field?.value || (field?.candidates?.length ? '待核对' : '待补充');
+      };
       const customerStatus = customerState(lead);
       const note = (lead.note || '').trim();
       const showNote = note && !/^企微新增(?:测试)?客户，等待接待人记录首联。?$/.test(note);
@@ -255,24 +263,27 @@
           panel === 'overview' && h(Fragment, null,
             h('section', { className: 'sales-soft-card', 'aria-label': 'AI 建议' },
               h('div', { className: 'sales-actions' }, pill('AI 建议', 'blue'), h('span', { className: 'sales-label' },
-                [chat && '当前有 ' + chat.messages.length + ' 条聊天和 ' + followups.length + ' 条跟进', portrait?.at && when(portrait.at)].filter(Boolean).join(' · '))),
+                [portrait?.coverage && '分析覆盖 ' + portrait.coverage.count + ' 条记录', portrait?.at && when(portrait.at)].filter(Boolean).join(' · '))),
+              portrait?.stale && caption('画像待更新 · 有新资料尚未分析', { role: 'status' }),
               h('p', null, advice || '有聊天或跟进记录后，可以生成回复草稿。'),
               ...evidence.slice(0, 2).map(message => caption('“' + message.text + '” · ' + when(message.at), { key: message.id })),
               h('div', { className: 'sales-actions' },
                 teamMode && button('生成回复草稿', { className: 'sales-button sales-primary', disabled: !recentChats.length && !followups.length,
                   onClick: () => openReply(true) }),
-                canFollow && dailyAgents && advice && lead.queueStatus !== 'closed' && button('设为下一步', { onClick: setPlan }))),
+                canFollow && dailyAgents && advice && !portrait?.stale && chat?.purchaseRating?.canFollow !== false &&
+                  lead.queueStatus !== 'closed' && button('设为下一步', { onClick: setPlan }))),
             h('div', null,
               setting('首响', '加入到第一条人工回复', first?.state === 'replied' ? h(Fragment, null,
                 '用时 ' + first.minutes + ' 分钟', pill('已首响', 'green')) : firstResponsePanel || '待核对'),
               setting('下一步', '到期会提醒负责人', [lead.nextStep, lead.nextAt].filter(Boolean).join(' · ') || '待安排',
                 canFollow && dailyAgents && quietButton('改', { onClick: () => setEditor('plan') })),
               setting('客户等级', 'AI 初评，确认后生效', h(Fragment, null, gradeLabel(displayGrade(lead)),
+                item?.name && h('small', null, item.name),
                 confidenceLabel(lead.automaticGrade?.confidence) && h('small', null, 'AI ' + confidenceLabel(lead.automaticGrade.confidence))),
                 canFollow && dailyAgents && quietButton('改判', { onClick: () => setEditor('plan') })),
-              setting('核心需求', '从聊天里提取，可修正', value('needs', portrait?.portrait?.needs?.join('、')) || '待补充'),
-              setting('预算', '根据客户表达整理', value('budget', portrait?.portrait?.budget) || '待补充'),
-              setting('联系方式', '客户的偏好', lead.contactRestriction || value('contact', lead.contact) || '待补充')),
+              setting('核心需求', '从聊天里提取，可修正', value('needs')),
+              setting('预算', '根据客户表达整理', value('budget')),
+              setting('联系方式', '客户的偏好', value('contact'))),
             followForm(),
             phoneUnavailable && h('div', { className: 'sales-actions' },
               button('导入电话录音', { disabled: true, title: '当前运行方式不支持录音转写' })),
@@ -308,12 +319,13 @@
             panel === 'phone' && h('section', { className: 'sales-soft-card' },
               h('h3', null, '导入电话录音'), caption('当前工作台没有可用的录音转写入口。可以在下方记录电话沟通。')),
             followForm(panel === 'phone'),
-            h('h3', null, '跟进与分级历史'), history,
+            teamMode && panel === 'follow' && h(NativeChatWorkspace, { leadId: lead.id, role, initialTab: 'followup', assistantOnly: true, customer: lead }),
+            h('details', { className: 'sales-disclosure' }, h('summary', null, '原始跟进与分级记录'), history),
             teamMode && h(CustomerDossier, { lead, role, canEdit: canFollow }))));
     }
 
     function NativeChatWorkspace({ leadId, role, cachedAt, initialTab, customer, onOpenDetail, onOpenPhone,
-      assistantOnly, generateOnOpen, onEvidence, initialMessage, phoneUnavailable }) {
+      assistantOnly, generateOnOpen, onEvidence, initialMessage, phoneUnavailable, canSyncWeCom }) {
       const mount = useRef(null);
       const current = useRef(null);
       current.current = { customer, onOpenDetail, onOpenPhone, onEvidence };
@@ -328,6 +340,11 @@
             onOpenDetail: onOpenDetail ? () => current.current.onOpenDetail() : undefined,
             onOpenPhone: onOpenPhone ? () => current.current.onOpenPhone() : undefined,
             onEvidence: onEvidence ? id => current.current.onEvidence(id) : undefined,
+            autoRefresh: teamMode && !assistantOnly,
+            collector: canSyncWeCom ? {
+              async choices(signal) { return collectorChoices((await collectorRequest(null, signal)).devices); },
+              sync: syncCollectorDevice,
+            } : undefined,
             chatEndpoint: teamMode ? teamApi + 'chat' : undefined });
         }).catch(() => {
           if (!disposed) setError('无法载入聊单分析，请刷新页面。');
@@ -336,7 +353,7 @@
           disposed = true;
           release?.();
         };
-      }, [leadId, role, cachedAt, initialTab, assistantOnly, generateOnOpen, initialMessage, phoneUnavailable]);
+      }, [leadId, role, cachedAt, initialTab, assistantOnly, generateOnOpen, initialMessage, phoneUnavailable, canSyncWeCom]);
       return h('section', { className: 'sales-workspace-pane', id: 'sales-detail', 'aria-label': '聊单分析' },
         h('link', { rel: 'stylesheet', href: workspaceAssets + 'workspace.css' }),
         error ? caption(error, { role: 'alert' }) : null,

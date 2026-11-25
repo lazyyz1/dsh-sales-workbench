@@ -18,7 +18,8 @@ export function updateNotificationSettings(config, body, at) {
 }
 
 export function createNotificationServices({ folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, firstResponse, peopleFor,
-  includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now, deviceCollection = () => new Map(), sandbox }) {
+  includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now, deviceCollection = () => new Map(),
+  sandbox, readRating }) {
   const collectionStatus = createEmployeeCollectionStatus(folder, { now });
   function collectionEmployees(includeAdmins = false) {
     const tenant = companyIdentity()?.tenantKey;
@@ -38,7 +39,7 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
   const feishu = createFeishuNotify({ readConfig: readSyncConfig, env, now, fetchImpl, directory: accounts.directory, companyIdentity, sandbox });
   const notices = createNotifications({
     folder, fetchImpl, now, readConfig: readSyncConfig, loadLeads: load, firstResponse, feishu, gatewayOrigin, sandbox,
-    peopleFor, includeDailyLead, collectionEmployees,
+    peopleFor, includeDailyLead, collectionEmployees, readRating,
     trustedIpChanges: () => readWeComSyncState().trustedIpChanges || [],
     dailyReviewRows: daily.reviewRows, overdueDailyRows: daily.overdueRows,
     recipients: {

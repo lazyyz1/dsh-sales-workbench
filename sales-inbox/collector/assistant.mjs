@@ -14,9 +14,10 @@ const updatePeriod = 60 * 60000;
 const pairingPoll = 3000;
 const classify = {
   'wecom-closed': 'wecom-closed', 'wecom-login': 'wecom-login', 'wrong-account': 'wrong-account',
+  'account-confirmation': 'account-confirmation', 'account-identify': 'account-identify',
   'waiting-import': 'waiting-import', 'office-offline': 'offline', 'collector-busy': 'busy', 'manual-busy': 'busy',
-  'collector-unavailable': 'incompatible', 'collect-failed': 'incompatible', 'source-unconfirmed': 'wrong-account',
-  'team-session': 'revoked', 'upload-failed': 'offline',
+  'collector-unavailable': 'incompatible', 'collect-failed': 'collect-failed', 'source-unconfirmed': 'wrong-account',
+  'team-session': 'revoked', 'upload-failed': 'upload-failed',
 };
 
 export async function loadDevice(root, storage) {
@@ -32,6 +33,7 @@ export async function loadDevice(root, storage) {
   const reuse = existing && !existing.revoked && existing.origin === origin && existing.tls?.fingerprint === config.tls?.fingerprint &&
     existing.pairingCode === config.pairingCode;
   const device = reuse ? existing : { origin, pairingCode: config.pairingCode, tls: config.tls,
+    ...(config.pairingCode && config.waitInWorkbench === true && { waitInWorkbench: true }),
     installation: randomUUID(), nonce: randomBytes(32).toString('base64url') };
   await storage.write(device);
   rmSync(file, { force: true });
@@ -54,8 +56,9 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
   function publish(state) {
     status = state;
     const [label, guide, color] = collectorStatuses[state];
+    const pairingId = state !== 'revoked' && (device.pairingId || device.token?.split('.')[0]);
     writeJson(statusFile, { state, label, guide, color, origin, at: now(),
-      ...(device.pairingId ? { pairingId: device.pairingId } : {}) });
+      ...(pairingId ? { pairingId } : {}) });
   }
   publish(status);
 
@@ -96,7 +99,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
         device.pairingId = id;
         await storage.write(device);
       }
-      if (!browserOpened) {
+      if (!browserOpened && !device.waitInWorkbench) {
         openBrowser(origin + '/sales/team?collectorPair=' + encodeURIComponent(device.pairingId));
         browserOpened = true;
       }
@@ -140,7 +143,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
         const customers = [...new Set(source.conversations.flatMap(row => row.participantId && row.name ? [row.name] : []))]
           .slice(0, maxAccountSample);
         return post('verify', { source: source.key, observed: { name: source.hasName ? source.label : '',
-          userId: source.userId, customers } });
+          userId: source.userId, organization: source.organization, fingerprint: source.fingerprint, customers } });
       },
     },
     sessionFor: () => ({
@@ -168,7 +171,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
     },
     async collect(policy, manual) {
       if (policy.backfill) {
-        publish('busy');
+        await report('busy');
         await automatic.tick(manual ? 'manual' : 'automatic');
       } else await report('waiting-import');
       return undefined;

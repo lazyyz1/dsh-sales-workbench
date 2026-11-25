@@ -78,7 +78,7 @@ async function openWorkbench(data) {
       if (document.body.dataset.salesScreen !== 'workbench') return;
       try {
         const status = await request('wecom-status');
-        if (status.bindingStatus === 'verified') return void run(enterWorkbench);
+        if (status.bindingStatus === 'verified') return notify();
         if (status.bindingStatus === 'mismatch') return void run(() => showWeCom(status));
       } catch (error) {
         if (error.status === 401) return showLogin();
@@ -100,16 +100,21 @@ async function enterWorkbench(openConnectionGuide = false) {
   const pairingId = params.get('collectorPair');
   if (pairingId) {
     clearTimeout(pollTimer);
-    const pairing = await request('collector?pair=' + encodeURIComponent(pairingId));
-    document.body.dataset.salesScreen = 'login';
-    app.innerHTML = '<section class="sales-login"><h1>确认这台电脑</h1><p>' +
-      (pairing.confirmed ? '采集助手已配对。' : '电脑名 · ' + escape(pairing.name)) + '</p>' +
-      (pairing.confirmed ? '<a href="/sales/team">进入工作台</a>' :
-        '<button class="primary" data-action="collector-pair">确认这台电脑</button>') + '</section>';
-    return;
+    try {
+      const pairing = await request('collector?pair=' + encodeURIComponent(pairingId));
+      if (pairing.confirmed) rememberComputer(pairingId);
+      else {
+        document.body.dataset.salesScreen = 'login';
+        app.innerHTML = '<section class="sales-login"><h1>确认这台电脑</h1><p>电脑名 · ' + escape(pairing.name) +
+          '</p><button class="primary" data-action="collector-pair">确认这台电脑</button></section>';
+        return;
+      }
+    } catch (error) {
+      if (![404, 410].includes(error.status)) throw error;
+    }
   }
   const data = await request('customers');
-  const desktopOnboarding = desktop && data.person.role === 'sales';
+  const desktopOnboarding = desktop && data.person.role === 'sales' && data.viewMode !== 'sales';
   if (desktopOnboarding) {
     let linked = false;
     try {
@@ -119,7 +124,17 @@ async function enterWorkbench(openConnectionGuide = false) {
     await openWorkbench({ ...data, desktopOnboarding, openConnectionGuide: !linked });
     return;
   }
-  await openWorkbench({ ...data, openConnectionGuide: openConnectionGuide && data.person.role !== 'owner' });
+  await openWorkbench({ ...data, openConnectionGuide: openConnectionGuide && data.person.role !== 'owner' && data.viewMode !== 'sales' });
+}
+
+function rememberComputer(id, newConnection = false) {
+  const url = new URL(window.location.href);
+  url.searchParams.delete('collectorPair');
+  url.searchParams.delete('device');
+  if (newConnection) url.searchParams.set('connect', '1');
+  try { window.localStorage.setItem('sales.collector-device', id); }
+  catch { url.searchParams.set('device', id); }
+  window.history.replaceState(null, '', url.pathname + url.search + url.hash);
 }
 
 async function showWeCom(setup) {
@@ -262,9 +277,15 @@ app.addEventListener('click', event => {
   });
   if (action === 'wecom-confirm') void run(async () => { await request('wecom-confirm', {}); await enterWorkbench(); });
   if (action === 'collector-pair') void run(async () => {
-    await request('collector', { action: 'pair', id: new URLSearchParams(window.location.search).get('collectorPair') });
-    window.history.replaceState(null, '', '/sales/team');
-    await enterWorkbench();
+    const id = new URLSearchParams(window.location.search).get('collectorPair');
+    try {
+      await request('collector', { action: 'pair', id });
+      rememberComputer(id, true);
+      await enterWorkbench();
+    } catch (error) {
+      if (![404, 410].includes(error.status)) throw error;
+      await enterWorkbench();
+    }
   });
   if (action === 'enter-workbench') void run(enterWorkbench);
   if (action === 'sandbox-login') void run(async () => {

@@ -633,11 +633,18 @@ const bundle = {
 
     function DossierFields({ dossier }) {
       if (!dossier) return null;
-      const values = Object.values(dossier.fields).filter(item => item.value || item.manual);
+      const values = Object.values(dossier.fields).filter(item => item.value || item.manual || item.candidates?.length || item.withdrawn);
+      const source = item => caption([when(item.at), item.actor === '销售' ? '销售记录' : '客户自述', '“' + item.excerpt + '”'].join(' · '));
       return h(Fragment, null,
         dossier.unresolvedIdentity && caption('发现同名历史客资，身份待核对。', { role: 'status' }),
         values.length ? h('dl', { className: 'sales-facts sales-master-facts' },
-          ...values.map(item => fact(item.label, (item.value || '已人工清空') + (item.manual ? ' · 人工修正' : ''))))
+          ...values.map(item => h('div', { key: item.label },
+            h('dt', null, item.label), h('dd', null, item.value ? item.value + (item.manual ? ' · 人工修正' : '') :
+              item.manual ? '已人工清空' : item.withdrawn ? '已撤回或未批准' : '待核对'),
+            item.items?.length > 0 && h('details', null, h('summary', null, '查看各项依据（' + item.items.length + '）'),
+              ...item.items.map(evidence => h('div', { key: evidence.id }, h('strong', null, evidence.value), source(evidence)))),
+            item.candidates?.length > 0 && h('details', null, h('summary', null, item.manual ? '与人工值不同的聊天依据' : '待核候选'),
+              ...item.candidates.map(evidence => h('div', { key: evidence.id }, h('strong', null, evidence.value), source(evidence)))))))
           : caption('聊天中暂未识别到明确的客户资料。'));
     }
 
@@ -646,6 +653,8 @@ const bundle = {
       const [error, setError] = useState('');
       const [editing, setEditing] = useState(false);
       const [busy, setBusy] = useState(false);
+      const [repair, setRepair] = useState(null);
+      const [sorting, setSorting] = useState(false);
       const [revision, setRevision] = useState(0);
       useEffect(() => {
         const request = new AbortController();
@@ -670,6 +679,21 @@ const bundle = {
         } finally { setBusy(false); }
       }
 
+      async function organize(preview) {
+        setBusy(true);
+        setSorting(!preview);
+        setError('');
+        setRepair(null);
+        try {
+          const result = await dailyRequest(role, { id: lead.id, retry: dossier.history?.state === 'failed',
+            action: preview ? 'dossier-repair-preview' : 'dossier-organize' });
+          if (preview) setRepair(result);
+          else setDossier(result);
+        } catch (error) {
+          setError(error.message);
+        } finally { setBusy(false); setSorting(false); }
+      }
+
       function submit(event) {
         event.preventDefault();
         const values = new FormData(event.currentTarget);
@@ -680,6 +704,9 @@ const bundle = {
         void save(changes);
       }
       const rows = dossier?.activities || [];
+      const history = dossier?.history;
+      const progress = { complete: '历史资料整理完成', pending: '历史资料待继续整理', organizing: '正在整理历史资料',
+        failed: '历史资料部分失败，可重试', unavailable: '历史资料等待配置分析模型' };
       return h('section', { className: 'sales-section', 'aria-label': '客户档案' },
         h('div', { className: 'sales-actions' }, h('h3', null, '客户档案'),
           canEdit && dossier && button(editing ? '收起修正' : '修正资料', {
@@ -687,6 +714,23 @@ const bundle = {
           })),
         error && caption(error, { role: 'alert' }),
         !dossier && !error && caption('正在读取客户档案…', { role: 'status' }),
+        history?.total > 0 && caption((sorting ? '正在整理历史资料' : progress[history.state]) + ' · ' +
+          history.done + ' / ' + history.total + ' 条', { role: 'status' }),
+        history?.previewOnly && caption('历史资料仅开放差异预览。'),
+        history?.total > 0 && !['unavailable', 'complete'].includes(history.state) && h('div', { className: 'sales-actions' },
+          button('预览下一批资料差异', { disabled: busy, onClick: () => void organize(true) }),
+          canEdit && !history.previewOnly && button(history.state === 'failed' ? '重试历史整理' : '继续整理历史资料',
+            { disabled: busy, onClick: () => void organize(false) })),
+        repair && h('details', { open: true }, h('summary', null, '本批差异预览'),
+          caption('预计整理到 ' + repair.done + ' / ' + repair.total + ' 条 · 当前档案与飞书均未写入'),
+          repair.state === 'failed' && caption('本批分析失败，已完成范围保留。', { role: 'alert' }),
+          ...((repair.changes || []).map(item => caption(item.label + ' · ' + (item.preserved ? '保留人工值 ' + (item.after || '已清空') :
+            (item.before || '待补充') + ' → ' + (item.after || '待补充')), { key: item.field }))),
+          ...[['新增自动事实', repair.added], ['旧自动事实失效', repair.inactive]].filter(([,items]) => items?.length)
+            .map(([label, items]) => h('details', { key: label }, h('summary', null, label + '（' + items.length + '）'),
+              ...items.map(item => caption((dossier.fields[item.field]?.label || item.field) + ' · ' + item.value + ' · “' + item.excerpt + '”',
+                { key: item.id })))),
+          repair.summary?.after && caption('飞书摘要预览 · ' + repair.summary.after)),
         dossier && !editing && h(DossierFields, { dossier }),
         editing && dossier && h('form', { className: 'sales-form', onSubmit: submit, key: dossier.version },
           ...Object.entries(dossier.fields).map(([key,item]) => h('div', { key },
@@ -1038,7 +1082,7 @@ const bundle = {
           report.pending.length ? h('div', { className: 'sales-daily-pending' }, ...report.pending.map(item =>
             h('button', { key: item.id, type: 'button', className: 'sales-daily-todo', onClick: () => onCustomer(item.id) },
               h('span', { className: 'sales-daily-person' }, gradeLabel(item.grade), h('strong', null, item.name)),
-              h('span', { className: 'sales-daily-step' }, item.nextStep),
+              h('span', { className: 'sales-daily-step' }, [item.purchase, item.nextStep].filter(Boolean).join(' · ')),
               h('span', { className: 'sales-muted' }, item.owner + ' · ' + item.nextAt),
               h('span', { className: 'sales-status', 'data-stage': item.overdue ? '逾期' : '今日到期' }, item.overdue ? '逾期' : '今日到期'))))
             : caption('当前没有到期或逾期待办。')));
@@ -1216,6 +1260,7 @@ const bundle = {
     }
 
     function DailyCustomerActions({ lead, role, busy, onSubmit, gradingReady, canEdit, suggestedStep }) {
+      const scoped = Boolean(lead.purchaseRating);
       const savedGrade = lead.autoGradeEnabled ? lead.gradeLocked ? lead.manualGrade || '__clear' : '__auto' : lead.grade || '';
       const [chosenGrade, setChosenGrade] = useState(savedGrade);
       const [cReason, setCReason] = useState(lead.cReason || '');
@@ -1237,7 +1282,8 @@ const bundle = {
         lead.automaticGrade && h('div', { className: 'sales-grade-evidence' },
           caption(lead.automaticGrade.reason),
           evidenceList(lead.automaticGrade.evidence, '系统评级依据')),
-        gradingReady && !lead.autoGradeEnabled && h(GradeAssessment, { lead, role, onAdopt: canEdit ? suggestion => {
+        scoped && caption('购买事项的等级、依据和人工确认在画像首屏查看。'),
+        gradingReady && !scoped && !lead.autoGradeEnabled && h(GradeAssessment, { lead, role, onAdopt: canEdit ? suggestion => {
           setChosenGrade(suggestion.grade);
           setCReason(suggestion.grade === 'C' ? suggestion.reason : '');
           setAdoptedAt(suggestion.at);
@@ -1245,24 +1291,26 @@ const bundle = {
         canEdit && h('form', { className: 'sales-form', onSubmit: event => submit(event, 'plan') },
           adoptedAt && h('input', { name: 'adoptedAt', type: 'hidden', value: adoptedAt }),
           h('div', { className: 'sales-daily-plan' },
-            label('客户分级', h('select', { name: 'grade', value: chosenGrade, onChange: event => {
+            !scoped && label('客户分级', h('select', { name: 'grade', value: chosenGrade, onChange: event => {
               setChosenGrade(event.target.value);
               setAdoptedAt('');
             } },
               ...(lead.autoGradeEnabled
                 ? [option('__auto', '跟随系统评级'), option('__clear', '人工清空评级')]
                 : [option('', '待分级')]), ...['S', 'A', 'B', 'C'].map(item => option(item, item + ' 级')))),
-            lead.queueStatus !== 'closed' && label('计划跟进日期', h('input', { name: 'nextAt', type: 'date', defaultValue: lead.nextAt || '' }))),
-          lead.queueStatus !== 'closed' && label('下一步跟进', h('input', { key: suggestedStep || 'saved', name: 'nextStep', type: 'text', maxLength: 240, defaultValue: suggestedStep || lead.nextStep || '' })),
+            lead.queueStatus !== 'closed' && lead.purchaseRating?.canFollow !== false &&
+              label('计划跟进日期', h('input', { name: 'nextAt', type: 'date', defaultValue: lead.nextAt || '' }))),
+          lead.queueStatus !== 'closed' && lead.purchaseRating?.canFollow !== false &&
+            label('下一步跟进', h('input', { key: suggestedStep || 'saved', name: 'nextStep', type: 'text', maxLength: 240, defaultValue: suggestedStep || lead.nextStep || '' })),
           label('联系限制', h('input', { name: 'contactRestriction', type: 'text', maxLength: 240, defaultValue: lead.contactRestriction || '' })),
           label('客户备注', h('textarea', { name: 'note', maxLength: 500, defaultValue: lead.note || '' })),
-          chosenGrade === 'C' && label('C 级原因', h('select', { name: 'cReason', value: cReason, onChange: event => {
+          !scoped && chosenGrade === 'C' && label('C 级原因', h('select', { name: 'cReason', value: cReason, onChange: event => {
             setCReason(event.target.value);
             setAdoptedAt('');
           } }, option('', '请选择原因'), option('待了解'), option('暂无意向'))),
-          (chosenGrade !== savedGrade || adoptedAt || (chosenGrade === 'C' && cReason !== (lead.cReason || ''))) &&
+          !scoped && (chosenGrade !== savedGrade || adoptedAt || (chosenGrade === 'C' && cReason !== (lead.cReason || ''))) &&
             label('分级理由（选填）', h('input', { name: 'gradeReason', type: 'text', maxLength: 200 })),
-          h('div', null, primary('保存分级和计划'))),
+          h('div', null, primary(scoped ? '保存跟进计划' : '保存分级和计划'))),
         history.length > 0 && h('details', { className: 'sales-daily-form-details' },
           h('summary', null, '分级历史（' + history.length + '）'),
           ...history.map((event, index) => h('div', { className: 'sales-grade-history', key: event.at + ':' + index },
@@ -1329,18 +1377,22 @@ const bundle = {
           if (result.active?.id === lead.id) setChat(result.active);
         }, failure => { if (!request.signal.aborted) setChatError(failure.message); });
         return () => request.abort();
-      }, [lead?.id, lead?.chatFacts?.version]);
+      }, [lead?.id, lead?.chatFacts?.version, dossier?.id === lead?.id ? dossier?.version : null]);
       if (!lead) return caption('请选择客户。');
       const assignable = !readOnly && !lead.owner && role === 'manager';
       const canFollow = lead.capabilities?.edit === true;
       const events = lead.events || [];
       const followups = events.filter(event => event.type === 'follow' && !event.revokedAt);
       const recentChats = chat?.messages ?? recentChatsFor(lead);
-      const portrait = chat?.portraitHistory?.[0];
-      const advice = portrait?.approach || lead.profile?.ai?.nextAction || lead.automaticGrade?.nextAction;
+      const portrait = chat?.id === lead.id ? chat?.portraitHistory?.[0] : null;
+      const item = chat?.purchaseRating?.active;
+      const advice = chat?.purchaseRating ? item?.candidate?.nextAction : portrait?.approach;
       const evidence = chat?.messages?.filter(message => portrait?.evidence?.includes(message.id)) || [];
-      const fields = dossier?.fields || {};
-      const value = (key, fallback) => fields[key]?.manual ? fields[key].value || '已人工清空' : fields[key]?.value || fallback;
+      const fields = (dossier?.id === lead.id ? dossier.fields : chat?.id === lead.id ? chat?.dossier?.fields : null) || {};
+      const value = key => {
+        const field = (key === 'needs' || key === 'budget') && chat?.purchaseRating?.items.length ? item?.fields[key] : fields[key];
+        return field?.state === 'cleared' ? '已人工清空' : field?.value || (field?.candidates?.length ? '待核对' : '待补充');
+      };
       const customerStatus = customerState(lead);
       const note = (lead.note || '').trim();
       const showNote = note && !/^企微新增(?:测试)?客户，等待接待人记录首联。?$/.test(note);
@@ -1416,24 +1468,27 @@ const bundle = {
           panel === 'overview' && h(Fragment, null,
             h('section', { className: 'sales-soft-card', 'aria-label': 'AI 建议' },
               h('div', { className: 'sales-actions' }, pill('AI 建议', 'blue'), h('span', { className: 'sales-label' },
-                [chat && '当前有 ' + chat.messages.length + ' 条聊天和 ' + followups.length + ' 条跟进', portrait?.at && when(portrait.at)].filter(Boolean).join(' · '))),
+                [portrait?.coverage && '分析覆盖 ' + portrait.coverage.count + ' 条记录', portrait?.at && when(portrait.at)].filter(Boolean).join(' · '))),
+              portrait?.stale && caption('画像待更新 · 有新资料尚未分析', { role: 'status' }),
               h('p', null, advice || '有聊天或跟进记录后，可以生成回复草稿。'),
               ...evidence.slice(0, 2).map(message => caption('“' + message.text + '” · ' + when(message.at), { key: message.id })),
               h('div', { className: 'sales-actions' },
                 teamMode && button('生成回复草稿', { className: 'sales-button sales-primary', disabled: !recentChats.length && !followups.length,
                   onClick: () => openReply(true) }),
-                canFollow && dailyAgents && advice && lead.queueStatus !== 'closed' && button('设为下一步', { onClick: setPlan }))),
+                canFollow && dailyAgents && advice && !portrait?.stale && chat?.purchaseRating?.canFollow !== false &&
+                  lead.queueStatus !== 'closed' && button('设为下一步', { onClick: setPlan }))),
             h('div', null,
               setting('首响', '加入到第一条人工回复', first?.state === 'replied' ? h(Fragment, null,
                 '用时 ' + first.minutes + ' 分钟', pill('已首响', 'green')) : firstResponsePanel || '待核对'),
               setting('下一步', '到期会提醒负责人', [lead.nextStep, lead.nextAt].filter(Boolean).join(' · ') || '待安排',
                 canFollow && dailyAgents && quietButton('改', { onClick: () => setEditor('plan') })),
               setting('客户等级', 'AI 初评，确认后生效', h(Fragment, null, gradeLabel(displayGrade(lead)),
+                item?.name && h('small', null, item.name),
                 confidenceLabel(lead.automaticGrade?.confidence) && h('small', null, 'AI ' + confidenceLabel(lead.automaticGrade.confidence))),
                 canFollow && dailyAgents && quietButton('改判', { onClick: () => setEditor('plan') })),
-              setting('核心需求', '从聊天里提取，可修正', value('needs', portrait?.portrait?.needs?.join('、')) || '待补充'),
-              setting('预算', '根据客户表达整理', value('budget', portrait?.portrait?.budget) || '待补充'),
-              setting('联系方式', '客户的偏好', lead.contactRestriction || value('contact', lead.contact) || '待补充')),
+              setting('核心需求', '从聊天里提取，可修正', value('needs')),
+              setting('预算', '根据客户表达整理', value('budget')),
+              setting('联系方式', '客户的偏好', value('contact'))),
             followForm(),
             phoneUnavailable && h('div', { className: 'sales-actions' },
               button('导入电话录音', { disabled: true, title: '当前运行方式不支持录音转写' })),
@@ -1469,12 +1524,13 @@ const bundle = {
             panel === 'phone' && h('section', { className: 'sales-soft-card' },
               h('h3', null, '导入电话录音'), caption('当前工作台没有可用的录音转写入口。可以在下方记录电话沟通。')),
             followForm(panel === 'phone'),
-            h('h3', null, '跟进与分级历史'), history,
+            teamMode && panel === 'follow' && h(NativeChatWorkspace, { leadId: lead.id, role, initialTab: 'followup', assistantOnly: true, customer: lead }),
+            h('details', { className: 'sales-disclosure' }, h('summary', null, '原始跟进与分级记录'), history),
             teamMode && h(CustomerDossier, { lead, role, canEdit: canFollow }))));
     }
 
     function NativeChatWorkspace({ leadId, role, cachedAt, initialTab, customer, onOpenDetail, onOpenPhone,
-      assistantOnly, generateOnOpen, onEvidence, initialMessage, phoneUnavailable }) {
+      assistantOnly, generateOnOpen, onEvidence, initialMessage, phoneUnavailable, canSyncWeCom }) {
       const mount = useRef(null);
       const current = useRef(null);
       current.current = { customer, onOpenDetail, onOpenPhone, onEvidence };
@@ -1489,6 +1545,11 @@ const bundle = {
             onOpenDetail: onOpenDetail ? () => current.current.onOpenDetail() : undefined,
             onOpenPhone: onOpenPhone ? () => current.current.onOpenPhone() : undefined,
             onEvidence: onEvidence ? id => current.current.onEvidence(id) : undefined,
+            autoRefresh: teamMode && !assistantOnly,
+            collector: canSyncWeCom ? {
+              async choices(signal) { return collectorChoices((await collectorRequest(null, signal)).devices); },
+              sync: syncCollectorDevice,
+            } : undefined,
             chatEndpoint: teamMode ? teamApi + 'chat' : undefined });
         }).catch(() => {
           if (!disposed) setError('无法载入聊单分析，请刷新页面。');
@@ -1497,7 +1558,7 @@ const bundle = {
           disposed = true;
           release?.();
         };
-      }, [leadId, role, cachedAt, initialTab, assistantOnly, generateOnOpen, initialMessage, phoneUnavailable]);
+      }, [leadId, role, cachedAt, initialTab, assistantOnly, generateOnOpen, initialMessage, phoneUnavailable, canSyncWeCom]);
       return h('section', { className: 'sales-workspace-pane', id: 'sales-detail', 'aria-label': '聊单分析' },
         h('link', { rel: 'stylesheet', href: workspaceAssets + 'workspace.css' }),
         error ? caption(error, { role: 'alert' }) : null,
@@ -1794,9 +1855,12 @@ const bundle = {
         feishu.permissionHints?.map(hint => caption(hint, { key: hint, role: 'alert' })));
     }
 
-    function NotificationLedger({ notifications, denied = [], employees, analysisCalls, feishu, intake }) {
+    function NotificationLedger({ notifications, newFriendGroup, denied = [], employees, analysisCalls, feishu, intake }) {
       return h(Fragment, null,
         h(FeishuConnectionDetails, { feishu }),
+        newFriendGroup?.enabled && caption('新客群提醒已开启 · ' + (newFriendGroup.chatName || '已配置的飞书群') +
+          ' · 自 ' + when(newFriendGroup.since) + ' 起已发送 ' + newFriendGroup.sent + ' 条' +
+          (newFriendGroup.awaitingReceipt ? ' · 待确认 ' + newFriendGroup.awaitingReceipt + ' 条' : ''), { role: 'status' }),
         analysisCalls && caption('今日统一分析 ' + analysisCalls.calls + ' 次 · 失败 ' + analysisCalls.failures +
           ' 次 · 平均耗时 ' + analysisCalls.averageMs + ' 毫秒'),
         intake && h('details', null, h('summary', null, '进线队列 · 飞书主表 ' + intake.uploads.pending +
@@ -1890,17 +1954,97 @@ const bundle = {
         note && caption(note.text, { role: note.error ? 'alert' : 'status' }));
     }
 
+    function collectorChoices(devices, choice = '') {
+      const online = devices.filter(row => !['offline', 'revoked'].includes(row.state));
+      const chosen = online.find(row => row.id === choice) ||
+        online.find(row => row.id === currentCollectorDevice()) || (online.length === 1 ? online[0] : null);
+      return { online, chosen };
+    }
+
+    async function syncCollectorDevice(id, signal, onProgress) {
+      const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(185000)]);
+      try {
+        const result = await collectorRequest({ action: 'request-sync', id }, requestSignal);
+        let receipt = result.manualCollection;
+        while (['queued', 'running'].includes(receipt.status)) {
+          onProgress(receipt.status === 'running' ? '采集助手正在读取和同步。' : '已发出请求，等待这台电脑的采集助手。');
+          await new Promise(resolve => window.setTimeout(resolve, 2000));
+          requestSignal.throwIfAborted();
+          const status = await collectorRequest(null, requestSignal);
+          const device = status.devices.find(row => row.id === id);
+          if (!device || device.state === 'revoked') throw new Error('采集设备已解除配对。');
+          if (device.manualCollection?.id !== receipt.id) throw new Error('采集请求已变化，请重试。');
+          receipt = device.manualCollection;
+        }
+        if (receipt.status !== 'done') throw new Error(receipt.message || '采集未完成，请重试。');
+        return (receipt.uploaded ? '已采集并同步 ' + receipt.uploaded + ' 条新增消息。' : '采集和同步已完成，本次没有新增消息。') +
+          (receipt.pendingClaim ? '有 ' + receipt.pendingClaim + ' 段会话待认领。' : '');
+      } catch (error) {
+        if (requestSignal.reason?.name === 'TimeoutError') throw new Error('等待采集回执超时，请稍后重试。');
+        throw error;
+      }
+    }
+
+    function CollectorManualSync() {
+      const [devices, setDevices] = useState(null);
+      const [choice, setChoice] = useState('');
+      const [sending, setSending] = useState(false);
+      const [message, setMessage] = useState('');
+      const [error, setError] = useState('');
+      const [revision, setRevision] = useState(0);
+      const running = useRef(null);
+      const { online, chosen } = collectorChoices(devices || [], choice);
+      useEffect(() => {
+        const controller = new AbortController();
+        async function refresh() {
+          try {
+            const result = await collectorRequest(null, controller.signal);
+            if (!controller.signal.aborted) {
+              setDevices(result.devices);
+              setError('');
+            }
+          } catch (failure) {
+            if (!controller.signal.aborted) setError(failure.message);
+          }
+        }
+        void refresh();
+        return () => controller.abort();
+      }, [revision]);
+      useEffect(() => () => running.current?.abort(), []);
+
+      async function synchronize() {
+        const controller = new AbortController();
+        running.current = controller;
+        setSending(true);
+        setMessage('');
+        setError('');
+        try {
+          const result = await syncCollectorDevice(chosen.id, controller.signal, setMessage);
+          if (!controller.signal.aborted) setMessage(result);
+        } catch (failure) {
+          if (!controller.signal.aborted) setError(failure.message);
+        } finally {
+          if (!controller.signal.aborted) setSending(false);
+          running.current = null;
+        }
+      }
+
+      return h('section', { 'aria-label': '采集本机企微' },
+        h('h3', null, '采集本机企微'),
+        online.length > 1 ? h('label', null, '选择电脑 ',
+          h('select', { value: chosen?.id || '', disabled: sending, onChange: event => setChoice(event.target.value) },
+            h('option', { value: '' }, '请选择'),
+            ...online.map(row => h('option', { key: row.id, value: row.id }, row.name + (row.lastReportAt ? ' · ' + when(row.lastReportAt) : '')))))
+          : chosen && caption('将从「' + chosen.name + '」采集。'),
+        h('div', { className: 'sales-actions' },
+          button(sending ? '采集中…' : '采集本机企微', { disabled: !chosen || sending, onClick: () => void synchronize() }),
+          quietButton('刷新设备状态', { disabled: sending, onClick: () => setRevision(value => value + 1) })),
+        error ? caption(error, { role: 'alert' }) : caption(message || (devices && !online.length
+          ? '暂无在线的采集助手。请在员工电脑打开采集助手后刷新。' : ''), { role: 'status' }));
+    }
+
     function SalesSetupPanel({ data, busy, feedback, onRefresh, onOpenChat, onClose }) {
       const contacts = (data.leads || []).filter(item => item.wecom);
-      const desktop = new URLSearchParams(location.search).get('desktop') === '1';
-      const automatic = useAutomaticCollection(desktop);
-      const [device, setDevice] = useState(null);
-      const [deviceMessage, setDeviceMessage] = useState('');
-      const [chooseDevicePath, setChooseDevicePath] = useState(false);
-      const [choosingDevice, setChoosingDevice] = useState(false);
-      const [collectingLocal, setCollectingLocal] = useState(false);
-      const [localCollectionMessage, setLocalCollectionMessage] = useState('');
-      const [syncingLocal, setSyncingLocal] = useState(false);
       const [connectionMessage, setConnectionMessage] = useState('');
       const [archiveMessage, setArchiveMessage] = useState('');
       const [checkingConnection, setCheckingConnection] = useState(false);
@@ -1928,52 +2072,6 @@ const bundle = {
         return () => controller.abort();
       }, [showLedger]);
       const leadId = contacts.some(item => item.id === selected) ? selected : contacts[0]?.id || '';
-      async function checkDevice(signal) {
-        try {
-          const response = await fetch('/sales/desktop/status', { signal });
-          if (!response.ok) throw new Error();
-          setDevice(await response.json());
-        } catch {
-          if (!signal?.aborted) setDeviceMessage('本机检测暂不可用，请在 Windows 开始菜单打开企业微信。');
-        }
-      }
-      useEffect(() => {
-        if (!desktop) return;
-        const controller = new AbortController();
-        void checkDevice(controller.signal);
-        return () => controller.abort();
-      }, [desktop]);
-      async function launchWeCom() {
-        setDeviceMessage('');
-        try {
-          const response = await fetch('/sales/desktop/open-wecom', { method: 'POST',
-            headers: { 'content-type': 'application/json' }, body: '{}' });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error);
-          setChooseDevicePath(false);
-          setDeviceMessage('已打开企业微信。请登录自己的账号，完成后回来检测连接。');
-          await checkDevice();
-        } catch (error) {
-          setChooseDevicePath(true);
-          setDeviceMessage(error.message);
-        }
-      }
-      async function selectDevicePath() {
-        setChoosingDevice(true);
-        setDeviceMessage('');
-        try {
-          const response = await fetch('/sales/desktop/select-wecom', { method: 'POST',
-            headers: { 'content-type': 'application/json' }, body: '{}' });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error);
-          if (result.installed) {
-            setChooseDevicePath(false);
-            await checkDevice();
-            setDeviceMessage('已记住这台电脑的企微安装位置。可以点「打开企业微信」。');
-          }
-        } catch (error) { setDeviceMessage(error.message); }
-        finally { setChoosingDevice(false); }
-      }
       async function readSetupStatus(path, failure) {
         const response = await fetch(teamApi + path);
         checkSession(response);
@@ -1982,48 +2080,11 @@ const bundle = {
         return result;
       }
 
-      async function collectLocal() {
-        setCollectingLocal(true);
-        setLocalCollectionMessage('');
-        try {
-          const response = await fetch('/sales/desktop/collect-wecom', {
-            method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
-          });
-          checkSession(response);
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || '本机采集未完成。');
-          setLocalCollectionMessage('本机采集完成。选择客户后就可以同步这位客户的单聊。');
-        } catch (error) {
-          setLocalCollectionMessage(error.message);
-        } finally {
-          setCollectingLocal(false);
-        }
-      }
-
-      async function syncLocal() {
-        setSyncingLocal(true);
-        setArchiveStatus('正在同步到 3083…');
-        try {
-          const response = await fetch('/sales/desktop/sync-wecom', {
-            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ leadId }),
-          });
-          checkSession(response);
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || '3083 未确认同步。');
-          setArchiveStatus('已同步「' + result.customer + '」。3083 已保存 ' + result.stored + ' 条本机聊天。');
-        } catch (error) {
-          setArchiveStatus(error.message);
-        } finally {
-          setSyncingLocal(false);
-        }
-      }
-
       async function checkConnection() {
         setConnectionMessage('');
         setArchiveMessage('');
         setCheckingConnection(true);
         try {
-          if (desktop) void checkDevice();
           const [company, archive] = await Promise.allSettled([
             readSetupStatus('wecom-connection', '暂时连不上公司企微。'),
             readSetupStatus('chat?view=archive-status', '暂时读不到后端归档。'),
@@ -2063,54 +2124,32 @@ const bundle = {
       return h('section', { className: 'sales-daily', 'aria-label': '接入检查' },
         h('div', { className: 'sales-sync-head' }, h('h2', null, '接入检查'),
           h('div', { className: 'sales-actions' },
-            button(busy ? '正在刷新…' : '刷新客户', { disabled: busy, onClick: () => {
-              onRefresh();
-              if (desktop) void checkDevice();
-            } }),
+            button(busy ? '正在刷新…' : '刷新客户', { disabled: busy, onClick: onRefresh }),
             button('进入工作台', { className: 'sales-button sales-primary', onClick: onClose }))),
         h('div', { className: 'sales-knowledge-grid' },
           h('section', null, h('h3', null, '飞书登录'),
             caption((data.person.feishuBound ? '已绑定飞书 · ' : '已登录工作台 · ') + data.person.name)),
           h('section', null, h('h3', null, '1. 登录本机企业微信'),
-            desktop && caption(device?.running ? '已检测到企业微信正在运行。登录状态请在企微窗口核对。' :
-              device?.installed ? '已找到企业微信，可以打开后登录。' :
-              device ? '未自动找到企业微信。已经安装时，可选择安装位置。' : '正在检查本机客户端。'),
-            desktop && button('打开企业微信', { onClick: () => void launchWeCom() }),
-            desktop && (chooseDevicePath || device?.installed === false) &&
-              h('div', { className: 'sales-actions' },
-                button(choosingDevice ? '正在选择…' : '选择企微安装位置', {
-                  disabled: choosingDevice, onClick: () => void selectDevicePath(),
-                }),
-                h('a', { href: 'https://work.weixin.qq.com/', target: '_blank', rel: 'noreferrer' }, '企微官网下载')),
-            !desktop && h('a', { href: 'wxwork://', className: 'sales-button' }, '打开企业微信'),
-            !desktop && caption('请登录自己的企微账号。如果没有弹出客户端，从电脑的开始菜单打开。'),
-            deviceMessage && caption(deviceMessage, { role: 'status' })),
+            h('a', { href: 'wxwork://', className: 'sales-button' }, '打开企业微信'),
+            caption('使用已绑定的工作企微账号。')),
           h('section', null, h('h3', null, '2. 检测公司连接'),
             button(checkingConnection ? '正在检测…' : '我已登录，检测连接', { disabled: checkingConnection, onClick: () => void checkConnection() }),
             connectionMessage && caption(connectionMessage, { role: 'status' })),
-          desktop && h('section', null, h('h3', null, '采集本机企微'),
-            button(automatic ? '自动采集中' : collectingLocal ? '正在采集本机企微…' : '采集本机企微', {
-              disabled: automatic || collectingLocal, onClick: () => void collectLocal(),
-            }),
-            localCollectionMessage && caption(localCollectionMessage, { role: 'status' })),
-          h('section', null, h('h3', null, desktop ? '选择客户并同步聊天' : '查看已同步聊天'),
+          h(CollectorManualSync),
+          h('section', null, h('h3', null, '查看已同步聊天'),
             archiveMessage && caption(archiveMessage, { role: 'status' }),
             caption(contacts.length ? '已接入 ' + contacts.length + ' 位企微客户。请选择一位检查聊天。' : '当前账号暂无企微客户。'),
             leadId && h('label', null, '客户 ',
-              h('select', { value: leadId, disabled: syncingLocal || archiveStatus === '正在检查…', onChange: event => {
+              h('select', { value: leadId, disabled: archiveStatus === '正在检查…', onChange: event => {
                 setSelected(event.target.value);
                 setArchiveStatus('');
               } }, ...contacts.map(item => h('option', { key: item.id, value: item.id }, item.name)))),
             leadId && h('div', { className: 'sales-actions' },
-              desktop && button(syncingLocal ? '正在同步…' : '同步所选客户的单聊', {
-                disabled: automatic || collectingLocal || syncingLocal, onClick: () => void syncLocal(),
-              }),
               button('检查已入库聊天', { onClick: () => void checkChat(), disabled: archiveStatus === '正在检查…' }),
               button('打开聊单分析', { onClick: () => onOpenChat(leadId) })),
-            archiveStatus && caption(archiveStatus, { role: 'status' }),
-            caption(desktop ? '已关联到客户的聊天会显示在客户卡。' : '采集请使用自己电脑上的 Harness。')),
+            archiveStatus && caption(archiveStatus, { role: 'status' })),
           showLedger && h('section', null,
-            h(NotificationLedger, { notifications: ledger?.notifications, denied: ledger?.noContactPermission,
+            h(NotificationLedger, { notifications: ledger?.notifications, newFriendGroup: ledger?.newFriendGroup, denied: ledger?.noContactPermission,
               employees: ledger?.collectionEmployees, analysisCalls: ledger?.analysisCalls, feishu: ledger?.feishu, intake: ledger?.intake }),
             ledgerError && caption(ledgerError, { role: 'alert' }),
             button('刷新通知状态', { onClick: () => void readLedger() })),
@@ -2158,7 +2197,7 @@ const bundle = {
               : caption('正文预览暂不可读，可从目录打开飞书原文。'))));
     }
 
-    function PeoplePanel({ leads, onClose, onChanged }) {
+    function PeoplePanel({ leads, currentPersonId, onClose, onChanged }) {
       const [people, setPeople] = useState([]);
       const [working, setWorking] = useState(true);
       const [message, setMessage] = useState('');
@@ -2180,7 +2219,7 @@ const bundle = {
         try {
           await request(body);
           if (body.action === 'transfer') await onChanged();
-          setMessage('已保存');
+          setMessage(body.action === 'disable' ? '已停用。该员工的登录和采集设备权限已撤回。' : '客户已转交。');
         } catch (error) {
           setMessage(error.message);
         } finally {
@@ -2193,26 +2232,17 @@ const bundle = {
         void save({ ...Object.fromEntries(new FormData(event.currentTarget)), ...data });
       };
       return h('section', { className: 'sales-daily', 'aria-busy': working },
-        h('div', { className: 'sales-person' }, h('h2', null, '人员'), button('关闭', { onClick: onClose })),
+        h('div', { className: 'sales-person' }, h('h2', null, '人员离职'), button('关闭', { onClick: onClose })),
         message && h('p', { role: 'status' }, message),
         ...people.map(person => h('article', { className: 'sales-section', key: person.id },
           h('h3', null, person.name),
           caption(person.status === 'disabled' ? '已停用 · 有 ' + person.customerCount + ' 位客户待转交' :
             person.status === 'pending-login' ? '未登录 · ' + person.customerCount + ' 位客户' :
             (person.wecomBound ? '已绑定企业微信' : '待绑定企业微信') + ' · ' + person.customerCount + ' 位客户'),
-          h('div', { className: 'sales-actions' },
-            h('label', null, '角色 ', h('select', { value: person.role, disabled: working || !person.feishuBound,
-              onChange: event => void save({ action: 'role', id: person.id, role: event.target.value }) },
-            option('sales', '销售'), option('manager', '主管'), option('admin', '管理员'))),
-            person.status !== 'disabled' && button('停用', { disabled: working,
-              onClick: () => window.confirm('停用后当前会话会立即失效。') && void save({ action: 'disable', id: person.id }) }),
-            person.wecomBound && button('解除绑定', { disabled: working,
-              onClick: () => window.confirm('解除绑定后需要重新扫码登录。') && void save({ action: 'unbind', id: person.id }) })),
-          person.feishuBound && person.status === 'active' && h('form', { className: 'sales-actions',
-            onSubmit: event => submit(event, { action: 'rebind', id: person.id }) },
-          h('label', null, '企微成员 userid ', h('input', { name: 'userId', required: true, maxLength: 128 })),
-          button('核验并绑定', { type: 'submit', disabled: working })),
-          person.customerCount > 0 && h('form', { className: 'sales-actions',
+          person.id !== currentPersonId && person.status !== 'disabled' && button('办理离职', { disabled: working,
+            onClick: () => window.confirm('停用「' + person.name + '」的登录和采集权限？现有客户档案将保留。') &&
+              void save({ action: 'disable', id: person.id }) }),
+          person.status === 'disabled' && person.customerCount > 0 && h('form', { className: 'sales-actions',
             onSubmit: event => submit(event, { action: 'transfer' }) },
           h('label', null, '客户 ', h('select', { required: true, name: 'customerId', defaultValue: '' },
             option('', '选择客户'), ...leads.filter(lead => lead.owner?.id === person.id).map(lead => option(lead.id, lead.name)))),
@@ -2332,6 +2362,67 @@ const bundle = {
     const stateText = { ok: '已完成', warn: '需留意', error: '有问题', todo: '待配置' };
     const pill = (text, tone = '', props = {}) => h('span', { className: 'sales-pill', 'data-tone': tone, ...props }, text);
 
+    function FollowupSettings() {
+      const [status, setStatus] = useState(null);
+      const [message, setMessage] = useState('');
+      const [busy, setBusy] = useState(false);
+      const [candidates, setCandidates] = useState([]);
+      const loadStatus = () => salesApi('followup-settings').then(setStatus);
+      useEffect(() => { loadStatus().catch(error => setMessage(error.message)); }, []);
+      async function run(body) {
+        setBusy(true);
+        setMessage('');
+        try {
+          const result = await salesApi('followup-settings', body);
+          if (result.candidates) setCandidates(result.candidates);
+          setMessage(result.message || result.warning || (result.url ? '原文档已绑定' : '设置已保存'));
+          await loadStatus();
+        } catch (error) { setMessage(error.message); }
+        finally { setBusy(false); }
+      }
+      function save(event) {
+        event.preventDefault();
+        const input = Object.fromEntries(new FormData(event.currentTarget));
+        try {
+          const parents = JSON.parse(input.parents || '{}');
+          void run({ action: 'save', config: { enabled: Boolean(input.enabled), auto: Boolean(input.auto),
+            allowMove: Boolean(input.allowMove), space: input.space, rootNode: input.rootNode, parents,
+            linkField: input.linkField, progressField: input.progressField } });
+        } catch { setMessage('销售目录映射须为 JSON 对象。'); }
+      }
+      const config = status?.config || {};
+      const field = (name, label, value = '') => h('label', null, label, h('input', { name, defaultValue: config[name] || value, disabled: busy }));
+      return h('section', { className: 'sales-section', 'aria-label': '客户跟进档案设置' },
+        status && h(Fragment, null,
+          caption(status.runtime.ready ? 'Harness 整理已接入' : status.runtime.reason),
+          caption(!status.targetReady ? '尚未配置发布目标' : !status.writePermitted ? '当前为飞书只读验收' :
+            status.transportReady ? '待核实飞书发布权限' : '待配置飞书应用'),
+          caption(status.original.configured ? '原客户表匹配键 · ' + status.original.keyField : '现有原客户表尚未配置'),
+          h('form', { className: 'sales-form', onSubmit: save },
+            field('space', '客户跟进空间 ID'), field('rootNode', '客户跟进根节点'),
+            field('linkField', '档案链接字段', '跟进档案'), field('progressField', '进度字段', '最新跟进情况'),
+            h('label', null, '销售 ID 与目录节点映射',
+              h('textarea', { name: 'parents', defaultValue: JSON.stringify(config.parents || {}, null, 2), rows: 4, disabled: busy })),
+            h('details', null, h('summary', null, '销售 ID'),
+              ...status.people.map(person => caption(person.name + ' · ' + person.id, { key: person.id }))),
+            ...[['enabled', '允许发布'], ['auto', '自动整理已启用客户'], ['allowMove', '允许移动原节点到已核对的新销售目录']]
+              .map(([name, label]) => h('label', { key: name }, h('input', { name, type: 'checkbox',
+                defaultChecked: config[name] === true, disabled: busy }), ' ' + label)),
+            h('div', { className: 'sales-actions' }, button('保存档案配置', { type: 'submit', disabled: busy }),
+              button('核对目录和字段', { disabled: busy, onClick: () => void run({ action: 'check' }) }))),
+          status.targetReady && h('form', { className: 'sales-form', onSubmit: event => {
+            event.preventDefault();
+            if (!status.writePermitted) return;
+            void run({ action: 'bind', ...Object.fromEntries(new FormData(event.currentTarget)) });
+          } }, h('label', null, '确认要绑定的客户 ID', h('input', { name: 'id', required: true })),
+            button('只读核对候选', { disabled: busy, onClick: event => void run({ action: 'candidates', id: event.currentTarget.form.elements.id.value }) }),
+            ...candidates.map(item => caption(item.title + ' · ' + item.nodeToken, { key: item.nodeToken })),
+            status.writePermitted && h(Fragment, null,
+              h('label', null, '已经核对的原文档节点', h('input', { name: 'nodeToken', required: true })),
+              button('绑定原文档', { type: 'submit', disabled: busy })))),
+        message && caption(message, { role: 'status' }));
+    }
+
     function CloseButton({ onClose }) {
       return onClose && h('button', { type: 'button', className: 'sales-icon-button', 'aria-label': '关闭', onClick: onClose },
         icon('M6 6l12 12M18 6L6 18')());
@@ -2361,50 +2452,83 @@ const bundle = {
     const onboardingLabels = {
       feishu: ['飞书登录', '确认你是公司的人'],
       wecom: ['绑定企业微信', '用自己的企微扫一下'],
-      installer: ['安装采集助手', '在你的电脑上自动同步企微聊天，用于判断首响和写日报'],
-      collector: ['安装采集助手', '在你的电脑上自动同步企微聊天，用于判断首响和写日报'],
-      ready: ['开始使用', '新客户进来会在飞书提醒你'],
+      installer: ['下载并安装采集助手', '在这台电脑安装采集助手'],
+      collector: ['连接电脑并验证同步', '确认本机后验证一次同步'],
+      ready: ['开通完成', '完成首次同步后进入工作台'],
     };
-    const sampleOnboarding = [
-      { id: 'feishu', status: 'done', message: '已确认你是公司的人' },
-      { id: 'wecom', status: 'done', message: '已绑定：孙晓（企微）' },
-      { id: 'collector', status: 'todo', download: '/sales/team-api/collector?download=1' },
-      { id: 'ready', status: 'todo' },
-    ];
-    const stepDone = step => ['done', 'verified'].includes(step.status);
+    const collectorZipLabel = '下载 Windows 安装包（ZIP）';
+    const stepDone = step => ['done', 'verified'].includes(step.status) || step.id === 'wecom' && step.status === 'pending-verify';
     const onboardingComplete = steps => Boolean(steps?.length && steps.every(stepDone));
-    const needsAdminSetup = data => (data?.role === 'admin' || data?.peopleAdmin === true) && data?.setupComplete === false;
     function actionUrl(value) {
       if (!value || typeof value !== 'string') return null;
       try { return new URL(value, window.location?.href || 'http://localhost'); } catch { return null; }
     }
 
+    function currentCollectorDevice() {
+      const device = new URLSearchParams(window.location.search).get('device');
+      if (device) return device;
+      try { return window.localStorage.getItem('sales.collector-device'); }
+      catch { return null; }
+    }
+
     function onboardingAction(step) {
-      const fallback = step.id === 'wecom' ? { label: '去绑定', type: 'bind' }
-        : step.download ? { label: '下载采集助手', href: step.download } : null;
+      const fallback = step.id === 'wecom' ? { label: '去绑定', type: 'bind' } : null;
       const provided = step.action;
       if (!provided) return fallback;
       const action = typeof provided === 'string' ? { type: provided } : provided;
       const href = action.href || action.url || action.path || action.download;
-      return { ...action, href, label: action.label || action.title || fallback?.label || '继续' };
+      return { ...action, href, label: action.label || action.title ||
+        (action.type === 'download' ? collectorZipLabel : fallback?.label || '继续') };
     }
 
-    function OnboardingSteps({ steps: supplied, initial, name, preview = false, onClose, onRetry, onConnection }) {
+    function collectorDownloadUrl(href) {
+      const url = actionUrl(href);
+      if (url?.origin !== window.location.origin || url.pathname !== teamApi + 'collector' ||
+          !(url.searchParams.get('download') === '1' || /^[a-f0-9-]{36}$/.test(url.searchParams.get('installer') || ''))) return null;
+      return url.pathname + url.search;
+    }
+
+    function CollectorDownloadLink({ href, label = collectorZipLabel, className = 'sales-button', disabled, onRequest }) {
+      const url = collectorDownloadUrl(href);
+      if (!url) return caption('安装包地址有误，请刷新开通状态。', { role: 'alert' });
+      if (disabled) return button(label, { className, disabled: true });
+      // The server sends an attachment only for a validated package. Let the browser
+      // download it without buffering the file in the embedded workbench.
+      return h('a', { className, href: url, onClick: onRequest }, label);
+    }
+
+    function OnboardingSteps({ steps: supplied, initial, name, onClose, onRetry, onConnection, onEnter, onBack, onPrepareInstall, stateError }) {
       const steps = supplied || initial;
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
-      if (!steps?.length || onboardingComplete(steps)) return null;
+      const [notice, setNotice] = useState('');
+      const complete = onboardingComplete(steps);
+      if (!steps?.length || complete && !onEnter) return null;
       const current = steps.find(step => !stepDone(step));
       const remaining = steps.filter(step => !stepDone(step)).length;
       const primary = { className: 'sales-button sales-primary' };
       function renderAction(step) {
         const action = onboardingAction(step);
         if (!action) return null;
-        if (preview) return h('span', { className: 'sales-button sales-primary', 'aria-disabled': true }, action.label);
         const type = action.type || action.kind || action.id;
         const href = actionUrl(action.href);
+        if (type === 'prepare-install') return button(busy ? '正在准备安装器…' : action.label, {
+          ...primary, disabled: busy, onClick: async () => {
+            setBusy(true);
+            setError('');
+            try {
+              await onPrepareInstall();
+              setNotice('已发起下载。在浏览器打开「安装采集助手.cmd」后，本页会自动继续。');
+            } catch (failure) { setError(failure.message); }
+            finally { setBusy(false); }
+          },
+        });
+        if (type === 'download') return h(CollectorDownloadLink, { ...primary, href: action.href, label: action.label, disabled: busy, onRequest: () => {
+          setError('');
+          setNotice('已发起下载。请在浏览器下载列表中查看。');
+        } });
         if (href && ['http:', 'https:'].includes(href.protocol) && action.method?.toUpperCase() !== 'POST') {
-          return h('a', { ...primary, href: action.href, ...(type === 'download' && { download: true }) }, action.label);
+          return h('a', { ...primary, href: action.href }, action.label);
         }
         if (['bind', 'bind-wecom', 'wecom-bind', 'rebind'].includes(type)) return button(action.label, { ...primary,
           onClick: () => window.dispatchEvent(new Event('sales-binding-required')) });
@@ -2413,6 +2537,7 @@ const bundle = {
           endpoint.pathname.startsWith(teamApi)) return button(action.label, { ...primary, disabled: busy, onClick: async () => {
           setBusy(true);
           setError('');
+          setNotice('');
           try {
             await salesApi(endpoint.pathname.slice(teamApi.length) + endpoint.search, action.body || {});
             await onRetry?.();
@@ -2422,10 +2547,13 @@ const bundle = {
         if (['install', 'collector', 'connection'].includes(type) && onConnection) return button(action.label, { ...primary, onClick: onConnection });
         return button(action.label, { ...primary, onClick: onRetry });
       }
+      const format = current?.id === 'installer' && current.action?.format;
+      const file = format && current.action;
+      const device = steps.find(step => step.id === 'collector')?.device;
       return h('main', { className: 'sales-onboarding', 'aria-label': '员工首次登录' },
         h('div', { className: 'sales-onboarding-inner' },
-          h('header', null, h('h1', null, '欢迎' + (name ? '，' + name : '')),
-            caption('还差 ' + remaining + ' 步就能开始用。每一步只需要扫码或点一下。')),
+          h('header', null, h('h1', null, complete ? '开通完成' : '欢迎' + (name ? '，' + name : '')),
+            caption(complete ? '这台电脑已完成首次同步。' : '还差 ' + remaining + ' 步就能开始使用。')),
           h('ol', { className: 'sales-items sales-onboarding-steps' },
             ...steps.map((step, index) => {
               const [title, description] = onboardingLabels[step.id] || [step.id, ''];
@@ -2437,45 +2565,93 @@ const bundle = {
                 'aria-current': active ? 'step' : undefined },
                 h('span', { className: 'sales-onboarding-mark', 'aria-hidden': true }, done ? '✓' : index + 1),
                 h('span', { className: 'sales-item-main' }, h('strong', null, step.title || title), h('small', null, message)),
-                done ? h('span', { className: 'sales-positive' }, '已完成') : active && renderAction(step));
+                done ? h('span', { className: 'sales-positive' }, step.status === 'pending-verify' ? '已绑定' : '已完成') : active && renderAction(step));
             })),
-          steps.some(step => ['collector', 'installer'].includes(step.id) && !stepDone(step)) && h('section', { className: 'sales-soft-card sales-onboarding-help' },
-            h('h3', null, '安装采集助手只要三下'),
-            h('ol', null, h('li', null, '点上面的「下载采集助手」'),
-              h('li', null, '双击下载好的「安装采集助手」，不用填任何东西'),
-              h('li', null, '浏览器自动打开，点「这是我的电脑」，等待右下角图标变绿'))),
-          error && caption(error, { role: 'alert' }),
-          preview ? h('div', { className: 'sales-actions' }, caption('示例员工的开通进度'), quietButton('返回设置', { onClick: onClose }))
+          file && h('section', { className: 'sales-soft-card sales-onboarding-help' },
+            h('h3', null, file.filename),
+            file.version && caption('版本 ' + file.version + (Number.isFinite(file.size) ? ' · ' + (file.size / 1048576).toFixed(1) + ' MB（发布包）' : '')),
+            format === 'zip' ? h('ol', null, h('li', null, '解压整个 ZIP，保留 InstallData 文件夹。'),
+              h('li', null, '双击解压目录内的「安装采集助手.cmd」。'),
+              h('li', null, '浏览器打开后，点「确认这台电脑」。配对码在下载后 15 分钟内有效。'))
+              : file.alternate ? h(Fragment, null,
+                caption('打开浏览器下载的安装文件，按 Windows 提示操作。装好后回到这里确认电脑。'),
+                h(CollectorDownloadLink, { href: file.alternate.url, label: '改用 ZIP 安装包' }))
+                : h('ol', null, h('li', null, '打开安装说明并下载「安装销售工作台.cmd」。'),
+                  h('li', null, '双击运行安装文件，按提示操作。'), h('li', null, '浏览器打开后，点「确认这台电脑」。'))),
+          device && caption(device.name + (device.lastSuccessAt ? ' · 最近成功同步 ' + when(device.lastSuccessAt)
+            : device.lastReportAt ? ' · 最近连接 ' + when(device.lastReportAt) : '')),
+          (error || stateError) && caption(error || stateError, { role: 'alert' }),
+          notice && current?.id === 'installer' && caption(notice, { role: 'status' }),
+          complete ? button('进入销售工作台', { ...primary, onClick: onEnter })
             : h('div', { className: 'sales-actions' }, quietButton('刷新开通状态', { onClick: onRetry }),
-              onConnection && quietButton('接入检查', { onClick: onConnection }), quietButton('退出登录', { onClick: onClose }))));
+              onConnection && quietButton('设备管理', { onClick: onConnection }),
+              onBack && quietButton('返回工作台', { onClick: onBack }), quietButton('退出登录', { onClick: onClose }))));
     }
 
-    function useOnboarding(enabled) {
+    function useOnboarding(enabled, personId) {
       const [state, setState] = useState({ steps: null, error: '' });
       const [revision, setRevision] = useState(0);
-      const complete = onboardingComplete(state.steps);
+      const [review, setReview] = useState(false);
+      const installStorageKey = 'sales.collector-install.' + (personId || '');
+      const [installId, setInstallId] = useState(() => {
+        try { return window.sessionStorage.getItem(installStorageKey); } catch { return null; }
+      });
+      const wasPending = useRef(false);
+      const ready = onboardingComplete(state.steps);
+      async function prepareInstall() {
+        const result = await salesApi('collector', { action: 'prepare-install' });
+        const url = collectorDownloadUrl(result.url);
+        if (!url || !/^[a-f0-9-]{36}$/.test(result.id || '')) throw new Error('安装器地址无效，请重试。');
+        try { window.sessionStorage.setItem(installStorageKey, result.id); } catch {}
+        setInstallId(result.id);
+        const link = document.createElement('a');
+        link.href = url;
+        document.body.appendChild(link);
+        link.click();
+        link.remove();
+      }
       useEffect(() => {
-        if (!enabled || complete) return;
+        if (!enabled || ready) return;
         const controller = new AbortController();
+        const query = new URLSearchParams();
+        const pairing = new URLSearchParams(window.location.search).get('collectorPair');
+        const device = currentCollectorDevice();
+        if (pairing) query.set('collectorPair', pairing);
+        if (device) query.set('device', device);
+        if (installId) query.set('install', installId);
         let reading = false;
         async function load() {
           if (reading) return;
           reading = true;
           try {
-            const result = await salesApi('onboarding', null, controller.signal);
-            if (!controller.signal.aborted) setState({ steps: Array.isArray(result.steps) ? result.steps : [], error: '' });
+            const result = await salesApi('onboarding?' + query, null,
+              AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]));
+            if (!controller.signal.aborted) {
+              const steps = Array.isArray(result.steps) ? result.steps : [];
+              if (installId && result.installPhase === 'paired') {
+                try {
+                  window.localStorage.setItem('sales.collector-device', installId);
+                  if (onboardingComplete(steps)) window.sessionStorage.removeItem(installStorageKey);
+                } catch {}
+              }
+              if (!installId && onboardingComplete(steps) && wasPending.current) setReview(true);
+              if (steps.length && !onboardingComplete(steps)) wasPending.current = true;
+              setState({ steps, error: '', inlineComplete: result.installPhase === 'paired' && onboardingComplete(steps) });
+            }
           } catch (failure) {
             if (!controller.signal.aborted) setState(current => ({ ...current,
               ...(failure.status === 404 ? { steps: [], error: '' } : { error: failure.message }) }));
           } finally { reading = false; }
         }
         void load();
-        const timer = window.setInterval(load, 15000);
+        const timer = window.setInterval(load, installId ? 2500 : 15000);
         const onFocus = () => { if (!document.hidden) void load(); };
         window.addEventListener('focus', onFocus);
         return () => { controller.abort(); window.clearInterval(timer); window.removeEventListener('focus', onFocus); };
-      }, [enabled, complete, revision]);
-      return { ...state, complete, retry: () => setRevision(value => value + 1) };
+      }, [enabled, personId, ready, revision, installId]);
+      return { ...state, complete: ready && !review, review, prepareInstall,
+        dismissInlineResult: () => setState(current => ({ ...current, inlineComplete: false })),
+        enter: () => setReview(false), retry: () => setRevision(value => value + 1) };
     }
 
     async function copyText(value) {
@@ -2523,7 +2699,7 @@ const bundle = {
         control);
     }
 
-    function SetupStep({ step, onStep, sandbox, onPrevious, onPreview }) {
+    function SetupStep({ step, onStep, sandbox, onPrevious, onConnect }) {
       const [values, setValues] = useState(() => initialValues(step.fields));
       const [busy, setBusy] = useState('');
       const [note, setNote] = useState(null);
@@ -2560,8 +2736,8 @@ const bundle = {
             onChange: value => setValues(current => ({ ...current, [field.key]: value })) }))),
         ...(step.copy || []).map(row => h(CopyRow, { key: row.label, label: row.label, value: row.value })),
         step.qr && h('div', { className: 'sales-setting-row' },
-          h('span', null, h('span', null, '员工登录二维码'), h('small', null, '员工用飞书扫这个码，就能自动开通')),
-          h('img', { alt: '员工登录二维码', width: 136, height: 136, src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(step.qr) })),
+          h('span', null, h('span', null, '员工安装指引二维码'), h('small', null, '在办公内网打开安装指引。')),
+          h('img', { alt: '员工安装指引二维码', width: 136, height: 136, src: 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(step.qr) })),
         h('div', { className: 'sales-person', style: { paddingTop: '14px' } }, h('h3', null, '检测结果'),
           h('span', { className: 'sales-actions' },
             ...actions.filter(action => action.id !== 'list-groups').map(action => button(busy === action.label ? '处理中…' : action.label,
@@ -2584,7 +2760,7 @@ const bundle = {
           : caption('还没有检测。'),
         sandbox && step.id === 'notify' && caption('当前是测试实例：开启通知后也只记录，不会真的发出。'),
         h('div', { className: 'sales-actions sales-settings-footer' },
-          step.id === 'staff' && onPreview && button('预览员工首次登录', { onClick: onPreview }),
+          step.id === 'staff' && onConnect && button('连接本机企微', { onClick: onConnect }),
           onPrevious && button('上一步', { disabled: Boolean(busy), onClick: onPrevious }),
           fields.length > 0 && h('button', { type: 'submit', form: 'sales-setup-form', className: 'sales-button sales-primary',
             disabled: Boolean(busy) }, busy || '保存并检测')));
@@ -2593,7 +2769,7 @@ const bundle = {
     const setupLabels = { feishu: '公司飞书', wecom: '企业微信', tables: '飞书表格', notify: '提醒', model: 'AI 模型', staff: '员工开通' };
 
     function SetupWizard({ initial = null, admin = true, section = '', sections = [], onSelect, renderSection,
-      onClose, onLogout, forced = false, onSetupChanged, onPreview }) {
+      onClose, onLogout, onSetupChanged, onConnect }) {
       const [setup, setSetup] = useState(initial);
       const [active, setActive] = useState('');
       const [error, setError] = useState('');
@@ -2633,9 +2809,8 @@ const bundle = {
           onLogout && h('button', { type: 'button', className: 'sales-logout', onClick: onLogout }, '退出登录')),
         h('div', { className: 'sales-split-main sales-settings-main' },
           h('header', { className: 'sales-person' }, h('h2', null, heading), h(CloseButton, { onClose })),
-          forced && h('p', { className: 'sales-banner', role: 'status' }, '先完成这几步，员工才能自己开通'),
           other ? renderSection?.(other[0]) : current ? h(SetupStep, { key: current.id, step: current, onStep: replace,
-            sandbox: setup.sandbox, onPrevious: previous ? () => select(previous.id) : null, onPreview })
+            sandbox: setup.sandbox, onPrevious: previous ? () => select(previous.id) : null, onConnect })
             : error ? h(Fragment, null, caption(error, { role: 'alert' }), button('重新读取设置', { onClick: () => setRevision(value => value + 1) }))
             : caption('正在读取设置…', { role: 'status' })));
     }
@@ -2681,7 +2856,8 @@ const bundle = {
       return h('div', { className: 'sales-daily' },
         h('div', { className: 'sales-setting-row' },
           h('span', null, h('span', null, 'AI 判定方式'), h('small', null, state.mode === 'shadow'
-            ? '现在是「只建议」：AI 的判断只给销售参考，人确认后才计入日报' : '现在是「自动计入」：把握高的判断直接计入日报，只影响开启之后的日期')),
+            ? '现在是「只建议」：日报判断由销售确认后计入。客户明确表达的资料会自动入档。'
+            : '现在是「自动计入」：把握高的判断计入启用后的日报。客户资料持续整理。')),
           button(state.mode === 'shadow' ? '改为自动计入' : '改回只建议', { disabled: busy, onClick: () => {
             if (state.mode === 'shadow' && !window.confirm('开启后，AI 把握高的判断会直接计入日报（只影响今天之后），确定吗？')) return;
             void save({ action: 'set-mode', mode: state.mode === 'shadow' ? 'auto' : 'shadow' });
@@ -2695,68 +2871,75 @@ const bundle = {
         state.daily && caption('今天 AI 调用 ' + state.daily.used + ' / ' + state.daily.limit + ' 次' + (state.daily.paused ? ' · 已暂停，' + when(state.daily.pausedUntil) + ' 恢复' : '')));
     }
 
-    async function collectorRequest(body) {
+    async function collectorRequest(body, signal) {
       const response = await fetch(teamApi + 'collector', body ? {
-        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
-      } : {});
+        method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body), signal,
+      } : { signal });
       checkSession(response);
-      if (response.ok && body?.action === 'download') return response.blob();
-      const result = await response.json();
-      if (!response.ok) throw new Error(result.error || '暂时无法读取采集状态。');
+      const result = await response.json().catch(() => null);
+      if (!response.ok || !result) throw new Error(result?.error || '暂时无法读取采集助手回执，请刷新重试。');
       return result;
     }
 
     function CollectorPanel({ onClose }) {
       const [devices, setDevices] = useState([]);
+      const [installation, setInstallation] = useState(null);
       const [busy, setBusy] = useState(false);
       const [issue, setIssue] = useState('');
+      const [notice, setNotice] = useState('');
       const [selected, setSelected] = useState('');
+      const current = currentCollectorDevice();
       async function run(body) {
         setBusy(true);
         setIssue('');
+        setNotice('');
         try {
           const result = await collectorRequest(body);
-          if (body?.action === 'download') {
-            const url = URL.createObjectURL(result);
-            const link = document.createElement('a');
-            link.href = url;
-            link.download = 'SalesCollector.zip';
-            document.body.appendChild(link);
-            link.click();
-            link.remove();
-            window.setTimeout(() => URL.revokeObjectURL(url), 60000);
-          } else {
-            setDevices(result.devices);
-            setSelected('');
-          }
+          setDevices(result.devices);
+          setInstallation(result.installation);
+          setSelected('');
+          if (body?.action === 'revoke') setNotice('已解除配对。这台电脑停止同步。');
         } catch (error) { setIssue(error.message); }
         finally { setBusy(false); }
       }
       useEffect(() => { void run(); }, []);
-      return h('section', { className: 'sales-daily', 'aria-label': '我的采集' },
+      const ordered = [...devices].sort((a, b) => Number(a.state === 'revoked') - Number(b.state === 'revoked') ||
+        Number(b.id === current) - Number(a.id === current) || (b.lastReportAt ?? b.pairedAt) - (a.lastReportAt ?? a.pairedAt));
+      return h('section', { className: 'sales-daily', 'aria-label': '设备管理' },
         h('div', { className: 'sales-actions' },
-          button('下载采集助手', { disabled: busy, onClick: () => void run({ action: 'download' }) }),
+          installation?.state === 'ready' && h(CollectorDownloadLink, { href: installation.url, label: installation.label,
+            disabled: busy, onRequest: () => { setIssue(''); setNotice('已发起下载。请在浏览器下载列表中查看。'); } }),
           button('刷新状态', { disabled: busy, onClick: () => void run() }),
           button('返回客户', { onClick: onClose })),
-        caption('下载后解压整个文件夹，双击「安装采集助手」，在浏览器确认这台电脑。配对码 15 分钟内有效。'),
+        installation && caption(installation.message || '下载后解压整个 ZIP，双击「安装采集助手.cmd」，在浏览器确认这台电脑。配对码 15 分钟内有效。'),
         issue && caption(issue, { role: 'alert' }),
-        h('h2', null, '我的设备'),
+        notice && caption(notice, { role: 'status' }),
+        h('h2', null, '已配对电脑'),
         !devices.length && !busy && caption('暂时没有已配对电脑。'),
-        ...devices.map(device => h('article', { key: device.id, className: 'sales-claim' },
-          h('strong', null, device.name + ' · ' + device.status),
+        ...ordered.map(device => h('article', { key: device.id, className: 'sales-claim' },
+          h('div', { className: 'sales-actions' }, h('strong', null, device.name),
+            pill(device.state === 'revoked' ? '已解除配对' : device.status, device.color === 'yellow' ? 'orange' : device.color),
+            device.id === current && device.state !== 'revoked' && pill('当前浏览器已确认')),
           caption(device.guide),
-          device.lastSuccessAt && caption('最近采集 ' + when(device.lastSuccessAt)),
+          caption('配对于 ' + when(device.pairedAt) + (device.lastReportAt ? ' · 最近连接 ' + when(device.lastReportAt) : '')),
+          caption(device.lastCompletedAt ? '最近成功同步 ' + when(device.lastCompletedAt) +
+            (Number.isSafeInteger(device.lastUploaded) ? ' · 新增 ' + device.lastUploaded + ' 条消息' : '') : '尚未有成功同步记录'),
+          device.accountConfirmation && h('div', { className: 'sales-actions' },
+            caption(device.accountConfirmation.name + ' · ' + device.accountConfirmation.organization),
+            button('确认我的企微账号', { disabled: busy, onClick: () => void run({
+              action: 'confirm-account', id: device.id, challenge: device.accountConfirmation.challenge,
+            }) })),
           device.state !== 'revoked' && (selected === device.id
             ? h('div', { className: 'sales-actions' }, caption('确认后这台电脑会停止上传。'),
-              button('确认吊销', { disabled: busy, onClick: () => void run({ action: 'revoke', id: device.id }) }),
+              button('确认解除配对', { disabled: busy, onClick: () => void run({ action: 'revoke', id: device.id }) }),
               button('取消', { onClick: () => setSelected('') }))
-            : button('吊销设备', { disabled: busy, onClick: () => setSelected(device.id) })))));
+            : h('div', { className: 'sales-actions' },
+              button('解除配对', { disabled: busy, onClick: () => setSelected(device.id) }))))));
     }
 
-    function CustomerClaims({ leads, manager, canImport, target, onChanged, inline = false }) {
+    function CustomerClaims({ leads, manager, target, onChanged, inline = false }) {
       const [rows, setRows] = useState([]);
       const [coverage, setCoverage] = useState([]);
-      const [backfill, setBackfill] = useState(null);
       const [selected, setSelected] = useState(new Set());
       const [loaded, setLoaded] = useState(false);
       const [busy, setBusy] = useState('');
@@ -2777,7 +2960,6 @@ const bundle = {
           const result = await request();
           setRows(result.claims);
           setCoverage(result.coverage || []);
-          setBackfill(result.backfill);
           setSelected(current => new Set([...current].filter(id => result.claims.some(row => row.id === id))));
           setLoaded(true);
         } catch (error) {
@@ -2815,21 +2997,9 @@ const bundle = {
         } catch (error) { setFeedback({ text: error.message, error: true }); }
         finally { setBusy(''); }
       }
-      async function importExisting() {
-        setBusy('backfill');
-        setFeedback(null);
-        try { setBackfill((await collectorRequest({ action: 'backfill' })).backfill); }
-        catch (error) { setFeedback({ text: error.message, error: true }); }
-        finally { setBusy(''); }
-      }
-      useEffect(() => {
-        if (!backfill?.importing) return;
-        const timer = window.setInterval(() => { void refresh(); }, 3000);
-        return () => window.clearInterval(timer);
-      }, [backfill?.importing]);
       useEffect(() => { if (target || inline) void refresh(); }, [target?.id, inline]);
       const coverageCount = key => coverage.reduce((sum, row) => sum + (row[key] ?? 0), 0);
-      const canBulk = manager && backfill?.ready !== false && mostLikely.length > 0;
+      const canBulk = manager && mostLikely.length > 0;
       return h(inline ? 'section' : 'details', inline ? { className: 'sales-claims', 'aria-label': '待认领会话' }
         : { className: 'sales-claims', open: target ? true : undefined, onToggle: event => {
           if (event.currentTarget.open) void refresh();
@@ -2845,10 +3015,6 @@ const bundle = {
           className: 'sales-button sales-primary' + (inline ? ' sales-page-action' : ''),
           disabled: Boolean(busy),
           onClick: () => { if (window.confirm('确认按推荐并入 ' + mostLikely.length + ' 条会话？')) void bulkAttach(mostLikely); } }),
-        backfill && !backfill.ready && h('div', { className: 'sales-claim', role: 'status' },
-          caption(backfill.issue || (backfill.importing ? '正在导入存量客户…' :
-            '请先导入企微存量客户，再运行采集匹配。' + (backfill.remaining ? ' 还有 ' + backfill.remaining + ' 位待导入。' : ''))),
-          canImport && button('导入企微存量客户', { disabled: Boolean(busy || backfill.importing), onClick: () => void importExisting() })),
         h('details', { className: 'sales-claims' },
           h('summary', null, '匹配与批量操作'),
           h('div', { className: 'sales-actions' },
@@ -2959,11 +3125,13 @@ const bundle = {
     function CustomerRow({ item, manager, onOpen }) {
       const state = customerState(item);
       const grade = displayGrade(item);
+      const purchase = item.purchaseRating?.active;
       return h('li', null, h('button', { type: 'button', className: 'sales-item', 'data-hot': state.hot || undefined, onClick: () => onOpen(item.id) },
         h('span', { className: 'sales-tile', 'aria-hidden': true }, [...(item.name || '客')][0]),
         h('span', { className: 'sales-item-main' },
           h('span', { className: 'sales-item-title' }, h('span', null, item.name), grade && h('span', { className: 'sales-grade' }, grade + ' 级')),
-          h('span', { className: 'sales-item-desc' }, customerDescription(item, manager))),
+          h('span', { className: 'sales-item-desc' }, [purchase?.name, purchase?.review && '评级待复核',
+            item.purchaseRating?.canFollow === false && '主动跟进受限', customerDescription(item, manager)].filter(Boolean).join(' · '))),
         h('span', { className: 'sales-item-side' },
           h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text),
           item.nextAt && h('span', null, '下次 ' + item.nextAt.slice(5, 10).replace('-', '/')))));
@@ -2995,19 +3163,24 @@ const bundle = {
         ? data.person.id : 'manager';
       const manager = role === 'manager';
       const admin = data?.role === 'admin' || Boolean(data?.peopleAdmin);
+      const temporarySalesView = data?.viewMode === 'sales';
+      const companySetup = admin && link.get('setup') === '1';
       const settingsSections = [
-        !admin && ['collector', '我的采集'],
+        !admin && ['collector', '设备管理'],
         !admin && ['connection', initialData?.desktopOnboarding ? '同步企微' : '接入检查'],
-        admin && ['people', '人员'],
-        (admin || data?.salesAccountsReady) && ['knowledge', '飞书知识库'],
-        admin && ['ai', 'AI 判定'],
-        admin && ['sandbox', '测试实例记录'],
-        admin && ['collector', '我的采集'],
+        admin && ['people', '人员离职'],
+        admin && ['followup', '客户跟进档案'],
+        (companySetup || !admin && data?.salesAccountsReady) && ['knowledge', '飞书知识库'],
+        companySetup && ['ai', 'AI 判定'],
+        companySetup && ['sandbox', '测试实例记录'],
+        admin && ['collector', '设备管理'],
         admin && ['connection', '接入检查'],
         !admin && data?.salesAccountsReady && ['accounts', '销售账号'],
       ].filter(Boolean);
       const initialTab = () => {
         if (link.get('collector') === '1') return ['settings', 'collector'];
+        if (admin && link.get('connect') === '1') return ['onboarding', ''];
+        if (companySetup) return ['settings', ''];
         if (initialData?.openConnectionGuide || (!initialData?.desktopOnboarding && link.get('setup') === '1')) return ['settings', 'connection'];
         if (window.location.hash === '#sales-feishu-master') return [manager ? 'team' : 'daily', 'master'];
         if (window.location.hash === '#sales-daily') return [manager ? 'team' : 'daily', ''];
@@ -3016,11 +3189,11 @@ const bundle = {
       };
       const [[tab, subView], setRoute] = useState(initialTab);
       const [settingsSection, setSettingsSection] = useState(() => initialTab()[0] === 'settings' ? initialTab()[1] : '');
-      const [previewEmployee, setPreviewEmployee] = useState(false);
       const [settingsReturn, setSettingsReturn] = useState(['customers', '']);
       const [setupError, setSetupError] = useState('');
-      const forcedSetup = needsAdminSetup(data);
-      const onboarding = useOnboarding(teamMode && Boolean(data?.person) && !manager);
+      const showSelfOnboarding = teamMode && admin && tab === 'onboarding';
+      const onboarding = useOnboarding(teamMode && Boolean(data?.person) && !temporarySalesView &&
+        (!manager || showSelfOnboarding), data?.person?.id);
       const [openId, setOpenId] = useState(linkedId && initialData?.chatWorkspaceReady ? linkedId : '');
       const [detailId, setDetailId] = useState(linkedId && !initialData?.chatWorkspaceReady ? linkedId : '');
       const [detailPanel, setDetailPanel] = useState('overview');
@@ -3047,6 +3220,12 @@ const bundle = {
         setSettingsSection(section || '');
         go('settings');
       };
+      function exitSelfOnboarding() {
+        const target = new URL(window.location.href);
+        target.searchParams.delete('connect');
+        window.history.replaceState(null, '', target.pathname + target.search + target.hash);
+        go('customers');
+      }
       useEffect(() => {
         const onHash = () => {
           if (window.location.hash === '#sales-feishu-master') setRoute([manager ? 'team' : 'daily', 'master']);
@@ -3076,22 +3255,36 @@ const bundle = {
       const conversation = leads.find(item => item.id === openId);
 
       async function refresh() { setData(await getLead()); }
+      async function switchViewMode() {
+        setBusy(true);
+        setFeedback(null);
+        try {
+          await salesApi('view-mode', { mode: data.viewMode === 'sales' ? 'admin' : 'sales' });
+          window.location.reload();
+        } catch (error) {
+          setFeedback({ text: error.message, error: true });
+          setBusy(false);
+        }
+      }
       async function checkSetupComplete() {
-        if (!forcedSetup) return;
+        if (!admin) return;
         try {
           const session = await salesApi('session-info');
           setSetupError('');
-          if (session.setupComplete) {
-            setData(current => ({ ...current, setupComplete: true }));
-            go('customers');
-            await refresh();
-          }
+          setData(current => ({ ...current, setupComplete: session.setupComplete }));
         } catch (failure) { setSetupError(failure.message); }
       }
       useEffect(() => {
         if (!onboarding.complete) return;
         refresh().catch(error => setFeedback({ text: error.message, error: true }));
       }, [onboarding.complete]);
+
+      useEffect(() => {
+        if (!onboarding.inlineComplete) return;
+        if (showSelfOnboarding) exitSelfOnboarding();
+        setFeedback({ text: '已完成这台电脑的首次同步。', error: false });
+        onboarding.dismissInlineResult();
+      }, [onboarding.inlineComplete, showSelfOnboarding]);
 
       async function confirmReply(customerId, conversationId) {
         setBusy(true);
@@ -3216,21 +3409,20 @@ const bundle = {
             onMatch: teamMode ? () => matchResponse(lead) : null,
             onConfirmMatch: conversationId => void confirmReply(lead.id, conversationId) }) }));
 
-      const onboardingPending = !manager && teamMode && !onboarding.complete && onboarding.steps?.length !== 0;
+      const onboardingPending = !manager && teamMode && !temporarySalesView && !onboarding.complete && onboarding.steps?.length !== 0;
       const closeSettings = () => {
         if (onboardingPending) go('customers');
         else go(...settingsReturn);
       };
-      if (previewEmployee) return h('div', { className: 'sales-native' }, h('style', null, styles),
-        h(OnboardingSteps, { steps: sampleOnboarding, name: '孙晓', preview: true, onClose: () => setPreviewEmployee(false) }));
-      if (forcedSetup || tab === 'settings') {
+      if (tab === 'settings') {
         const renderSection = section => {
           const back = () => setSettingsSection(admin ? '' : 'collector');
           return section === 'connection' ? (initialData?.desktopOnboarding
             ? h(DesktopWeComOnboarding, { onClose: async () => { await chatSync(); go('customers'); } })
-            : h(SalesSetupPanel, { data, busy, feedback, onRefresh: () => void chatSync(),
+            : h(SalesSetupPanel, { data: companySetup ? data : { ...data, peopleAdmin: false }, busy, feedback, onRefresh: () => void chatSync(),
               onOpenChat: id => { go('customers'); openCustomer(id); }, onClose: () => go('customers') }))
-            : section === 'people' ? h(PeoplePanel, { leads, onChanged: chatSync, onClose: back })
+            : section === 'people' ? h(PeoplePanel, { leads, currentPersonId: data?.person?.id, onChanged: chatSync, onClose: back })
+            : section === 'followup' ? h(FollowupSettings)
             : section === 'accounts' ? h(SalesAccountsPanel, { onClose: back })
             : section === 'knowledge' ? h(SalesKnowledgePanel, { onClose: back })
             : section === 'ai' ? h(AiShadowSettings)
@@ -3238,24 +3430,27 @@ const bundle = {
             : h(CollectorPanel, { onClose: closeSettings });
         };
         const sections = onboardingPending ? settingsSections.filter(([id]) => ['collector', 'connection'].includes(id)) : settingsSections;
-        const section = forcedSetup ? (Object.hasOwn(setupLabels, settingsSection) ? settingsSection : '')
-          : settingsSection || (!admin ? sections[0]?.[0] : '');
+        const section = settingsSection || (!companySetup ? sections[0]?.[0] : '');
         return h('div', { className: 'sales-native' }, h('style', null, styles),
-          h(Modal, { title: '销售设置', variant: 'settings', onClose: forcedSetup ? null : closeSettings },
+          h(Modal, { title: '销售设置', variant: 'settings', onClose: closeSettings },
             setupError && caption(setupError, { role: 'alert' }),
-            h(SetupWizard, { initial: data?.setup, admin, section, sections: forcedSetup ? [] : sections,
-              onSelect: setSettingsSection, renderSection, onPreview: () => setPreviewEmployee(true),
-              onClose: forcedSetup ? null : closeSettings, onLogout: teamMode ? onLogout : null,
-              forced: forcedSetup, onSetupChanged: checkSetupComplete })));
+            h(SetupWizard, { initial: companySetup ? data?.setup : null, admin: companySetup, section, sections,
+              onSelect: setSettingsSection, renderSection,
+              onConnect: teamMode && data?.person && admin ? () => go('onboarding') : undefined,
+              onClose: closeSettings, onLogout: teamMode ? onLogout : null, onSetupChanged: checkSetupComplete })));
       }
-      if (onboardingPending) return h('div', { className: 'sales-native' }, h('style', null, styles),
+      if (onboardingPending || showSelfOnboarding) return h('div', { className: 'sales-native' }, h('style', null, styles),
         h(SandboxBanner, { sandbox: data?.sandbox }),
         onboarding.steps?.length ? h(OnboardingSteps, { steps: onboarding.steps, name: data.person.name,
-          onClose: onLogout, onRetry: onboarding.retry, onConnection: () => showSettings('connection') })
+          onClose: onLogout, onRetry: onboarding.retry, onConnection: () => showSettings('collector'),
+          onPrepareInstall: onboarding.prepareInstall,
+          onBack: showSelfOnboarding ? exitSelfOnboarding : undefined, stateError: onboarding.error,
+          onEnter: showSelfOnboarding ? exitSelfOnboarding : onboarding.review ? onboarding.enter : undefined })
           : h('section', { className: 'sales-onboarding', 'aria-label': '员工首次登录' },
               h('div', { className: 'sales-onboarding-inner' },
                 caption(onboarding.error || '正在读取员工开通状态…', { role: onboarding.error ? 'alert' : 'status' }),
                 onboarding.error && button('重试', { onClick: onboarding.retry }),
+                showSelfOnboarding && quietButton('返回工作台', { onClick: exitSelfOnboarding }),
                 quietButton('退出登录', { onClick: onLogout }))));
 
       // ── 会话工作区（三栏：会话列表 / 聊天 / AI 助手） ──
@@ -3284,6 +3479,7 @@ const bundle = {
             h('section', { className: 'sales-convo-main' },
               h(NativeChatWorkspace, { key: lead.id + ':' + role, leadId: lead.id, role,
                 customer: lead, cachedAt: lead.chatFacts?.version ?? lead.profile?.chatsUpdatedAt, initialTab: 'portrait', initialMessage: focusedMessage,
+                canSyncWeCom: teamMode && Boolean(data?.person?.id && lead.owner?.id === data.person.id),
                 onOpenDetail: () => { setDetailPanel('overview'); setDetailId(lead.id); },
                 onOpenPhone: () => { setDetailPanel('phone'); setDetailId(lead.id); },
                 phoneUnavailable: data?.transcriptionAvailable === false }))),
@@ -3341,7 +3537,7 @@ const bundle = {
         if (tab === 'team' && !subView) {
           return manager && h(TeamDashboard, { data, admin,
             onCustomer: id => { go('customers'); openCustomer(id); },
-            onClaims: () => go('claims'), onSettings: section => showSettings(section === 'wecom' && !admin ? 'connection' : section),
+            onClaims: () => go('claims'), onSettings: section => showSettings(section === 'wecom' && !companySetup ? 'connection' : section),
             onReports: view => go(view), onMaster: masterCustomers ? () => go('team', 'master') : null });
         }
         if (tab === 'daily' || tab === 'team') {
@@ -3354,7 +3550,7 @@ const bundle = {
               : caption('当前身份没有人员日报。'));
         }
         if (tab === 'claims') {
-          return h(CustomerClaims, { leads, manager, canImport: admin, inline: true,
+          return h(CustomerClaims, { leads, manager, inline: true,
             target: visible.find(item => item.id === matching), onChanged: async id => {
               await refresh();
               if (id) setMatching('');
@@ -3377,9 +3573,13 @@ const bundle = {
       return h('div', { className: 'sales-native' }, h('style', null, styles),
         h('div', { className: 'sales-page' },
           h('header', { className: 'sales-page-head' },
-            h('div', { className: 'sales-page-title' }, h('h1', null, '销售'), h('p', { className: 'sales-subtitle' }, '客户进线、首响、跟进和日报都在这里')),
+            h('div', { className: 'sales-page-title' }, h('h1', null, '销售'), h('p', { className: 'sales-subtitle' },
+              temporarySalesView ? data.person.name + ' · 销售视角' : '客户进线、首响、跟进和日报都在这里')),
             tab === 'customers' && h('div', { className: 'sales-actions' },
+              data?.viewMode && button(data.viewMode === 'sales' ? '返回管理员视角' : '进入销售视角',
+                { disabled: busy, onClick: () => void switchViewMode() }),
               teamMode && !manager && h(CollectionPill, { revision: data }),
+              teamMode && data?.person && admin && button('连接本机企微', { onClick: () => go('onboarding') }),
               button(busy ? '刷新中…' : '刷新', { disabled: busy || !data, onClick: () => void chatSync() }))),
           h(SandboxBanner, { sandbox: data?.sandbox }),
           data?.upgradeMessage && h('p', { className: 'sales-banner', 'data-tone': 'orange', role: 'status' }, data.upgradeMessage),

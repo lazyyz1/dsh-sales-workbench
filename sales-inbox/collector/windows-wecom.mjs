@@ -68,6 +68,13 @@ export function hasWeComWorkspace(labels) {
     new Set(labels.filter(label => workspaceLabels.includes(label))).size >= 2;
 }
 
+export function automaticClientStatus(running, labels) {
+  if (!running) return { running: false, loggedIn: false };
+  const loggedIn = labels.some(label => loginLabels.includes(label)) ? false :
+    hasWeComWorkspace(labels) ? true : null;
+  return { running: true, loggedIn };
+}
+
 export async function checkAutomaticClient() {
   if (process.platform !== 'win32' || !process.env.SystemRoot) return { running: false };
   const script = `
@@ -90,9 +97,9 @@ export async function checkAutomaticClient() {
   try {
     const { stdout } = await runWindows(script, {}, ['-NonInteractive']);
     const result = JSON.parse(stdout);
-    return { running: result.running === true, loggedIn: hasWeComWorkspace(result.names || []) };
+    return automaticClientStatus(result.running === true, Array.isArray(result.names) ? result.names : []);
   } catch {
-    return { running: (await inspectWeCom()).running, loggedIn: false };
+    return automaticClientStatus((await inspectWeCom()).running, []);
   }
 }
 

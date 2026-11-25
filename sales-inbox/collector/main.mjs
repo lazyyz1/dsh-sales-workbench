@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createCollectorAssistant, loadDevice } from './assistant.mjs';
 import { createDeviceStorage, writeJson } from './device-storage.mjs';
 import { createArchiveRuntime } from './archive-runtime.mjs';
-import { checkAutomaticClient, discoverWindowsAccounts, inspectWeCom } from './windows-wecom.mjs';
+import { checkAutomaticClient, discoverWindowsAccounts } from './windows-wecom.mjs';
 import { policyPoll, versionPattern } from './protocol.mjs';
 
 const home = dirname(fileURLToPath(import.meta.url));
@@ -51,10 +51,7 @@ if (existsSync(openRequest)) {
 
 const assistant = createCollectorAssistant({
   root, version, archiveHome, device, storage, openBrowser, officeCheck: settings.officeCheck === true,
-  checkClient: async () => {
-    const device = await inspectWeCom();
-    return device.running ? checkAutomaticClient() : { running: false };
-  },
+  checkClient: checkAutomaticClient,
   async checkCollector() {
     if (!existsSync(archiveExecutable)) return 'unavailable';
     const current = await archive.collectorAvailability(archiveHome);

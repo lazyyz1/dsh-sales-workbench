@@ -21,6 +21,7 @@ import { createLeadServices, createLeadCallback } from './leads.mjs';
 import { createAnalysisProjections, createAnalysisServices, analyzeLeads } from './analysis.mjs';
 import { createReportServices, createDailyService } from './reports.mjs';
 import { createNotificationServices } from './notifications.mjs';
+import { createNewFriendNotices, newFriendRecordLink } from '../wecom-new-friend-notices.mjs';
 import { createArchiveServices } from './archive.mjs';
 import { createConnectionRoutes } from './connections.mjs';
 import { createIntake } from './intake.mjs';
@@ -43,12 +44,16 @@ import { createSalesFeishuLogin } from '../sales-feishu-login.mjs';
 import { staffQrData } from './staff-qr.mjs';
 import { createStaffInstaller } from '../setup/staff-installer.mjs';
 import { createR4Routes } from './r4-routes.mjs';
+import { createFollowupServices } from './followup.mjs';
 
 const HERE = fileURLToPath(new URL('../', import.meta.url));
 
 export function createWorkbenchCore({ dataDir: folder, config = {}, clock = globalThis, fetch: rawFetch = globalThis.fetch, logger = console } = {}) {
   if (!folder) throw new Error('DSH_SALES_LAB_DATA is required for the sales workbench');
   const sourceEnv = config.env || process.env;
+  const portraitAcceptance = existsSync(join(folder, 'portrait-acceptance.local'));
+  const enablePurchases = true;
+  const useHarnessModel = config.harnessEntry === true && sourceEnv.DSH_SALES_SANDBOX_LOCAL !== '1';
   const now = clock.now ? () => clock.now() : Date.now;
   const archiveHome = config.archiveHome || (sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1' ? join(folder, 'archive') : join(HERE, 'archive'));
   const workerHome = config.workerHome || folder;
@@ -56,7 +61,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     const legacyHome = !config.workerHome && !existsSync(join(folder, 'wecom-sync.config.json')) ? HERE : workerHome;
     const values = readLegacyConfig({ folder, workerHome: legacyHome, env: sourceEnv, oauth: config.feishuOAuth,
       sandbox: config.sandbox, deployment: readLegacyDeployment(legacyHome),
-      modelKey: readApiKey(sourceEnv, config.harnessEntry === true && sourceEnv.DSH_SALES_SANDBOX_LOCAL !== '1') });
+      modelKey: readApiKey(sourceEnv, useHarnessModel) });
     if (storage.sqlite) values.dossier = storage.readFile('customer-dossier-target.json', values.dossier);
     return values;
   };
@@ -64,19 +69,57 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const storage = initializeWorkbench(folder, { requirePeople: true, log: (...args) => logger.error(...args) });
   const settings = createWorkbenchConfig(folder, { env: sourceEnv, legacy, readOnly: storage.readOnly });
   const env = settings.env;
-  const sandbox = createSandbox({ readConfig: () => settings.get('sandbox'), storage, now });
+  const sandbox = createSandbox({ readConfig: () => settings.get('sandbox'), storage, now, feishuReadOnly: portraitAcceptance });
   const ai = createAiShadow({ storage, now, logger, alert: () => notices.modelPaused() });
   const fetchImpl = sandbox.guard(ai.wrapModel(rawFetch));
   const { ensureEnvironment, repairEnvironment, readSyncConfig, writeSyncConfig, configView } =
     createWeComEnvironment({ home: workerHome, logger, archiveHome, settings, port: config.workerPort, ensureSyncDaemon: () => daemon.ensure() });
+  const residentSetting = () => settings.get('residentWeComIntake');
+  function approvedIntake() {
+    const approval = residentSetting();
+    const configured = readSyncConfig();
+    const reminder = configured.newFriendFeishu;
+    return approval?.enabled === true && !sandbox.settings().enabled && !storage.readOnly &&
+      approval.corpId === configured.corpId && approval.base === env.DSH_SALES_FEISHU_BASE_TOKEN &&
+      approval.table === env.DSH_SALES_FEISHU_WECOM_REPORT_TABLE && approval.table === settings.get('dossier')?.table &&
+      approval.chatId === reminder?.chatId && reminder?.enabled === true &&
+      Number.isFinite(Date.parse(approval.since)) ? approval : null;
+  }
+  const intakeEnabled = () => residentSetting() ? Boolean(approvedIntake()) : !portraitAcceptance;
   const daemon = createWeComDaemon({ home: workerHome, script: join(HERE, 'wecom-sync.mjs'),
-    readConfig: readSyncConfig, logger, enabled: config.syncDaemon !== false, port: config.workerPort,
+    readConfig: readSyncConfig, logger, enabled: intakeEnabled() && config.syncDaemon !== false, port: config.workerPort,
+    intakeSince: portraitAcceptance ? approvedIntake()?.since : undefined,
     pipeLogs: config.harnessEntry === false, dataDir: folder, env: sourceEnv });
   const ensureSyncDaemon = daemon.ensure;
   const restartSyncDaemon = daemon.restart;
   const readWeComSyncState = () => readSyncState(workerHome);
-  const { feishuConfig, wecomReportTable, feishuReportTables, feishuTransport, callFeishuCli, callFeishu, loadSalesKnowledge } =
+  const { feishuConfig, wecomReportTable, feishuReportTables, feishuTransport, callFeishuCli, callFeishu, loadSalesKnowledge, sendFeishuGroupText } =
     createFeishuServices({ env, fetchImpl, now, sandbox });
+  const automaticIntakeSandbox = createSandbox({ readConfig: () => settings.get('sandbox'), storage, now });
+  const automaticIntakeFeishu = createFeishuServices({ env, now, sandbox: automaticIntakeSandbox,
+    fetchImpl: automaticIntakeSandbox.guard(rawFetch) });
+  function requireIntakeApproval() {
+    const approval = approvedIntake();
+    if (!approval) throw new RequestError(409, '常驻进线的飞书表格或测试群与已确认配置不符');
+    return approval;
+  }
+  const intakeOverrides = portraitAcceptance ? {
+    preflight(destination, customer) {
+      const approval = requireIntakeApproval();
+      const lead = getLead(customer);
+      if (destination?.[1] !== approval.table || lead?.wecom?.corpId !== approval.corpId ||
+          !Number.isFinite(Date.parse(lead?.enteredAt)) || Date.parse(lead.enteredAt) < Date.parse(approval.since)) {
+        throw new RequestError(409, '该客户或原表不在已确认的进线范围内');
+      }
+    },
+    callFeishu(action, args, table) {
+      const approval = requireIntakeApproval();
+      if (table !== approval.table || !['+record-list', '+record-upsert'].includes(action)) {
+        throw new RequestError(409, '常驻进线只可读取和更新已确认的客户原表');
+      }
+      return automaticIntakeFeishu.callFeishu(action, args, table);
+    },
+  } : undefined;
   const readOnlyResponse = request => storage.readOnly && request?.method !== 'GET'
     ? Response.json({ error: storage.unavailable().message }, { status: 503, headers: { 'cache-control': 'no-store' } }) : null;
   const load = ownerId => leadServices.load(ownerId);
@@ -95,13 +138,14 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       (row.wecom_corp_id && row.wecom_corp_id === readSyncConfig().corpId)),
   });
   const readMessages = lead => chatWorkspace.readMessages(lead);
-  const apiKey = () => readApiKey(env, false);
+  const apiKey = () => readApiKey(env, useHarnessModel);
   const hasModel = () => Boolean(apiKey());
   const modelOptions = () => ({ apiKey: apiKey(), fetchImpl, model: profileModel(env) });
   const fieldVersion = originalCustomers() ? dossierConfig.fieldsVersion || 'validated-original-columns-v1' : 'local-dossier-v1';
   const unifiedAnalysis = () => customerAnalysis;
   const { dossiers, gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews } =
-    createAnalysisProjections({ folder, readMessages, hasModel, unifiedAnalysis, ai,
+    createAnalysisProjections({ folder, readMessages, hasModel, unifiedAnalysis, ai, fieldVersion, portraitAcceptance, enablePurchases,
+      generateDossier: input => generateCustomerAnalysis(input, modelOptions()),
       readContext: (lead, persist) => chatWorkspace.readCustomerContext(lead, persist) });
   const desktopOnboarding = createWindowsOnboarding(archiveHome);
   const includeDailyLead = isMasterCustomer;
@@ -113,7 +157,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       env.DSH_SALES_FEISHU_MASTER_TABLE, feishuReportTables.daily.id, firstResponseColumns]);
     if (reports?.key !== key) reports = { key, ...createReportServices({
       folder, originalCustomers: originalCustomers(), wecomReportTable: wecomReportTable(), feishuConfig, feishuReportTables,
-      feishuTransport, storage, dossierConfig, localWeCom, dossiers, autoGradeEnabled, gradeSuggestions, callFeishu, getLead, readMessages, env, firstResponseColumns, sandbox,
+      feishuTransport, storage, dossierConfig, localWeCom, dossiers, autoGradeEnabled, gradeSuggestions, callFeishu, getLead, readMessages, env, firstResponseColumns, sandbox, unifiedAnalysis, intakeOverrides,
     }) };
     return reports;
   }
@@ -131,28 +175,32 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     loadLeads: load,
     findMember: id => accounts?.mappedMembers(wecomLoginConfig().corpId).find(person => person.id === id),
     loadFeishuReplyKnowledge: createFeishuReplyKnowledge(callFeishuCli, env),
-    dossierFor: dossiers.view, unifiedAnalysis, queueAnalysis: localWeCom.queueDossier, generateCaseDraft: input => generateCaseDraft(input, modelOptions()),
+    dossierFor: dossiers.view, unifiedAnalysis, queueAnalysis: portraitAcceptance ? undefined : localWeCom.queueDossier,
+    generateCaseDraft: input => generateCaseDraft(input, modelOptions()),
     generate: input => generateChatWorkspaceAnalysis(input, modelOptions()),
   });
   const { customerAnalysis, tick: analysisTick } = createAnalysisServices({
     folder, readMessages, chatWorkspace, getLead, localWeCom, fieldVersion, hasModel, profileModel: () => profileModel(env), generateCustomerAnalysis: input => generateCustomerAnalysis(input, modelOptions()),
-    dossiers, originalCustomers, customerMaster, now, ai,
+    dossiers, originalCustomers, customerMaster, now, ai, portraitAcceptance, enablePurchases,
   });
   const devices = createCollectorDevices({ storage, directory: accounts.directory, tenant: () => companyIdentity()?.tenantKey,
     corpId: () => readSyncConfig().corpId, publicOrigin: () => gatewayConfig()?.origin?.origin,
     publicTls: () => staffInstaller.tls(),
     releaseDir: join(folder, 'collector-release'), now });
-  const staffInstaller = createStaffInstaller({ gatewayConfig, release: devices.release, readRelease: devices.readRelease, logger });
+  const staffInstaller = createStaffInstaller({ gatewayConfig, release: devices.release, readRelease: devices.readRelease,
+    downloadStatus: devices.downloadStatus, logger });
   const firstResponse = createFirstResponse({ readConfig: readSyncConfig, readLocalEvidence: localWeCom.firstResponseEvidence,
     readArchiveEvidence: chatWorkspace.firstResponseEvidence, collectionEmployees: () => collectionEmployees(true),
     getLead, updateLead, transaction: storage.transaction, now, legacyLinks: storage.doc('first-response-links'),
     timeoutsFor: date => notices.timeouts(date) });
   const daily = createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
-    localWeCom, leadBusy: id => leadServices.busy(id), readSyncConfig, feishuReportTables, feishuConfig, now, logger, firstResponse, ai });
+    localWeCom, leadBusy: id => leadServices.busy(id), readSyncConfig, feishuReportTables, feishuConfig, now, logger, firstResponse, ai,
+    portraitAcceptance });
   const { collectionStatus, collectionEmployees, notices, feishu, notifySettings } = createNotificationServices({
     folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, firstResponse, peopleFor,
     includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, now, fetchImpl, deviceCollection: devices.evidence, sandbox,
+    readRating: gradeSuggestions.rating,
   });
   const cardCallback = createFeishuCardCallback({ readConfig: readSyncConfig, appId: feishu.appId,
     companyIdentity, directory: accounts.directory, receiptFor: notices.cardReceipt, confirm: firstResponse.confirm, now });
@@ -174,16 +222,20 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const setup = createSetup({ config: settings, storage, sandbox, fetchImpl, gatewayConfig, staffInstaller, publicOrigin: config.publicOrigin,
     readSyncState: readWeComSyncState, accounts, wecomLoginConfig, onWorkerChange: () => {
       if (active) void daemon.restart().catch(error => logger.warn('[sales-inbox] 同步器重启失败', error.code || error.name));
-    }, loginReady: async () => Boolean(await feishuLogin.teamAppId()), model: () => profileModel(env), now, timeout: config.setupTimeoutMs });
-  const r4 = createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, companyIdentity, wecomLogin, storage, now, logger });
+    }, loginReady: async () => Boolean(await feishuLogin.teamAppId()), model: () => profileModel(env), modelKey: apiKey,
+    now, timeout: config.setupTimeoutMs });
+  const r4 = createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, wecomLogin, storage, logger });
+  const followup = createFollowupServices({ storage, settings, accounts, getLead, readMessages, dossiers, gradeSuggestions,
+    appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
+    harness: config.followupHarness, canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
+    isSandbox: () => sandbox.settings().enabled, folder, now });
   function ownedLeadsFor(id) {
     return load(id === 'manager' ? undefined : id).filter(isMasterCustomer);
   }
-  const collectorRoutes = createCollectorRoutes({ devices, localWeCom, ownedLeadsFor, readSyncConfig, readSyncState: readWeComSyncState,
-    firstResponse, verifyMember: wecomLogin.verifyMember, workerHome, fetchImpl, now, logger,
-    workbenchRequest: (url, init) => routes.get('/sales/api/lead')(new Request(url, init)) });
+  const collectorRoutes = createCollectorRoutes({ devices, localWeCom, ownedLeadsFor, readSyncConfig,
+    firstResponse, now });
   const salesTeam = accounts && createSalesTeam({
-    accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure,
+    accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure, followup,
     readOnlyResponse, firstResponse, notifySettings, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
     leadsFor: id => leadServices.projectCustomers(ownedLeadsFor(id), id), ownedLeadsFor,
     firstResponseToday: id => {
@@ -191,15 +243,19 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return firstResponse.stats(team, peopleFor(team).filter(person => id === 'manager' || person.id === id), businessDate(now()));
     },
     masterConfigured, collectionStatus, collectorRoutes, r4, transcriptionAvailable: config.harnessEntry === false || sandbox.settings().enabled ? false : undefined,
+    enableSalesView: portraitAcceptance,
     // 测试实例专用的「选择身份登录」：只有本机测试实例（start-sandbox.ps1 设置的环境）且测试实例开关打开时才有
     sandboxLogin: sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1' && sandbox.settings().enabled,
-    notificationStatus: async () => ({ notifications: notices.status(), intake: intakeStatus(), analysisCalls: customerAnalysis.status(),
+    notificationStatus: async () => ({ notifications: notices.status(), newFriendGroup: newFriends.status(),
+      intake: intakeStatus(), analysisCalls: customerAnalysis.status(),
       noContactPermission: noContactPermission(readWeComSyncState(), now()),
       collectionEmployees: collectionEmployees(), feishu: await checkFeishu() }),
   });
   const leadServices = createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig,
     chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
-    callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake: () => notices.tick(), firstResponse,
+    callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse,
+    onIntake: () => portraitAcceptance ? undefined : notices.tick(), firstResponse,
+    uploadNewCustomer: id => reportServices().intakeMaster.upload(id),
     logger, now, sandbox, transcriptionAvailable: config.harnessEntry === true && !sandbox.settings().enabled });
   const { payload, syncWeComLead, withLeadRefresh, wecomWorker, importWeCom, changeWeComLifecycle } = leadServices;
   const intake = createIntake({ storage, readSyncConfig, leads: leadServices, directory: accounts.directory, fetchImpl, now });
@@ -246,6 +302,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ['/api/sales/entry-mode', () => Response.json({ mode: 'team' }, { headers: { 'cache-control': 'no-store' } })],
     ['/api/sales/daily', request => readOnlyResponse(request) || daily(request, 'manager')],
     ['/api/sales/chat-workspace', request => readOnlyResponse(request) || chatWorkspace(request, 'manager')],
+    ['/api/sales/followup', request => readOnlyResponse(request) || followup.handle(request, 'manager', { managerId: 'manager' })],
     ['/api/sales/sales-accounts', accountsRoute.fetch],
     ['/api/sales/workspace.css', workspaceAsset('workspace.css', 'text/css; charset=utf-8')],
     ['/api/sales/workspace.js', workspaceAsset('workspace.js', 'text/javascript; charset=utf-8')],
@@ -257,7 +314,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ['/sales/api/lead', createLeadCallback({ load, payload, wecomWorker, importWeCom, changeWeComLifecycle,
       wecomMember: lead => accounts.directory?.get(lead.wecomOwnerId ?? lead.owner?.id)?.wecom_user_id ?? lead.wecom.memberId,
       withLeadRefresh, collectLeadChanges: archive.collectLeadChanges, syncWeComLead, analyzeLeads, readMessages, hasModel,
-      customerAnalysis, repairEnvironment, connections, archive, logger, now })],
+      customerAnalysis, repairEnvironment, connections, archive, logger, now, portraitAcceptance,
+      intakeAllowed: () => !residentSetting() || intakeEnabled() })],
     ['/sales/team', teamRoutes.handleSalesTeam],
     ['/sales/team-api', teamRoutes.handleSalesTeam],
     ['/sales/team-static', teamRoutes.handleSalesTeam],
@@ -283,20 +341,48 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return reply(error.status ?? 500, { error: known ? error.message : '暂时无法读取或保存客资' });
     }
   }]));
+  const newFriends = createNewFriendNotices({ storage, now, loadLeads: () => load(),
+    readConfig: () => {
+      if (!intakeEnabled() || sandbox.settings().enabled || !originalCustomers()) return null;
+      const reminder = readSyncConfig().newFriendFeishu;
+      const start = approvedIntake()?.since;
+      return start && Date.parse(start) > Date.parse(reminder?.enabledAt) ? { ...reminder, enabledAt: start } : reminder;
+    },
+    recordLink: id => newFriendRecordLink(customerMaster.originalReceipt(id), feishuConfig.url, wecomReportTable()),
+    send(args) {
+      if (!portraitAcceptance) return sendFeishuGroupText(args);
+      if (args.chatId !== requireIntakeApproval().chatId) throw new RequestError(409, '提醒群与已确认的测试群不符');
+      return automaticIntakeFeishu.sendFeishuGroupText(args);
+    },
+    onError: error => logger.warn('[sales-inbox] 新客群提醒发送待确认', error.status || error.code || error.name),
+  });
   const scheduler = createScheduler([
-    ['notifications', 15000, notices.tick, '工作台通知任务失败'],
-    ['intake', 5000, async stopped => {
-      await leadServices.retryIntake(stopped);
-      await intake.tick(stopped);
-    }, '企微进线任务失败'],
-    ['daily-upload', 60000, daily.tick, '日报自动上传任务失败'],
-    ['customer-analysis', 10000, analysisTick, '客户档案任务暂时无法处理'],
-    ...(config.syncDaemon === false ? [] : [['wecom-sync', 15000, daemon.ensure, '企微同步器启动失败']]),
+    ...(!portraitAcceptance ? [['notifications', 15000, notices.tick, '工作台通知任务失败']] : []),
+    ...(intakeEnabled() ? [
+      ...(newFriends.enabled() ? [['wecom-new-friend', 8000, newFriends.tick, '新客群提醒任务失败']] : []),
+      ['intake', 5000, async stopped => {
+        if (!intakeEnabled()) return;
+        await leadServices.retryIntake(stopped);
+        if (!portraitAcceptance) await intake.tick(stopped);
+      }, '企微进线任务失败'],
+    ] : []),
+    ...(!portraitAcceptance ? [
+      ['daily-upload', 60000, daily.tick, '日报自动上传任务失败'],
+      ['customer-analysis', 10000, analysisTick, '客户档案任务暂时无法处理'],
+    ] : []),
+    ...(config.followupHarness || config.followupBridge || followup.auto() ? [
+      ['customer-followup', 6000, stopped => followup.tick({ stopped, manualOnly: portraitAcceptance }), '客户跟进档案任务暂时无法处理'],
+    ] : []),
+    ...(intakeEnabled() && config.syncDaemon !== false ? [
+      ['wecom-sync', 15000, () => intakeEnabled() && daemon.ensure(), '企微同步器启动失败'],
+    ] : []),
   ], { clock, logger });
   let active = false;
   function start() {
     if (active || storage.readOnly) return;
-    if (config.prepareHost !== false && !sandbox.settings().enabled) {
+    if (portraitAcceptance) logger.log('[sales-inbox] 画像验收模式：' + (approvedIntake() ?
+      '进线、原表和测试群提醒按确认范围常驻运行' : '仅处理手动发起的跟进整理'));
+    if (!portraitAcceptance && config.prepareHost !== false && !sandbox.settings().enabled) {
       cleanupLegacyArchive(join(archiveHome, 'serverData', 'archive.db'), join(folder, 'legacy-simulation-backups'));
       try { ensureEnvironment(); } catch (error) { logger.error('[sales-inbox] 环境自检异常', error.message); }
     }
@@ -306,16 +392,17 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   function stop() {
     active = false;
-    return Promise.all([scheduler.stop(), daemon.stop(), collectorRoutes.stop(), staffInstaller.stop()]);
+    return Promise.all([scheduler.stop(), daemon.stop(), staffInstaller.stop()]);
   }
   function health() {
     return {
       storage: { status: storage.readOnly ? 'read-only' : 'ready' },
       scheduler: scheduler.health(),
       wecomSync: daemon.health(),
-      feishu: { mode: feishuTransport.status().mode, login: oauth ? 'oauth' : config.createFeishuLogin || getApp() ? 'scan' : 'unconfigured' },
+      feishu: { mode: feishuTransport.status().mode, login: oauth ? 'oauth' : config.createFeishuLogin || getApp() ? 'scan' : 'unconfigured',
+        ...(portraitAcceptance && { readOnly: true }) },
       model: { configured: hasModel() },
     };
   }
-  return { routes, start, stop, health, isWorker: wecomWorker, gatewayConfig, wecomLoginConfig, signedCallback, staffInstaller };
+  return { routes, start, stop, health, isWorker: wecomWorker, gatewayConfig, wecomLoginConfig, signedCallback, staffInstaller, followup };
 }
