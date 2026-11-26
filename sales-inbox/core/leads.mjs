@@ -11,7 +11,7 @@ import { purchasePlanApplies } from '../purchase-grading.mjs';
 export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig,
   chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
   callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, firstResponse, uploadNewCustomer = id => customerMaster.upload(id),
-  logger = console, now = Date.now, transcriptionAvailable, sandbox }) {
+  logger = console, now = Date.now, transcriptionAvailable, sandbox, publish }) {
   const includeDailyLead = isMasterCustomer;
   const supported = id => isWeComCustomerId(id) || isLocalWeComCustomerId(id);
   const resolveOwner = (corpId, memberId, name) => {
@@ -80,15 +80,19 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       if (lead.owner.id === id) return lead;
       const owner = { id, name: person.name };
       const at = new Date(now()).toISOString();
-      return updateLead(customerId, current => ({ ...current, owner,
+      const eventId = 'handoff-' + crypto.randomUUID();
+      const updated = updateLead(customerId, current => ({ ...current, owner,
         initialOwnerId: current.initialOwnerId ?? current.owner.id,
         ...(current.wecom?.externalId && !current.wecom.local ? {
           wecomOwnerId: current.wecomOwnerId ?? current.owner.id,
         } : {}),
-        events: [{ id: 'handoff-' + crypto.randomUUID(), type: 'handoff', at, actor: session.person.name,
+        events: [{ id: eventId, type: 'handoff', at, actor: session.person.name,
           employeeId: session.person.id, fromOwner: current.owner, toOwner: owner,
           text: '客户转交至 ' + owner.name }, ...(current.events || [])],
       }));
+      publish?.('sales.customer-transferred', eventId,
+        { customerId, fromOwner: lead.owner.id, toOwner: id, realActorId: session.person.id, at });
+      return updated;
     });
   }
 

@@ -130,7 +130,7 @@ export function createChatWorkspace({
   function scope(actor) {
     const leads = loadLeads();
     const owners = new Map();
-    for (const lead of leads) if (lead.owner) owners.set(lead.owner.id, lead.owner.name);
+    for (const lead of leads) if (lead.owner && canReadOwner(actor, lead.owner.id)) owners.set(lead.owner.id, lead.owner.name);
     const id = actorId(actor);
     if (!hasAllScope(actor) && !owners.has(id)) {
       const member = findMember?.(id);
@@ -300,8 +300,9 @@ export function createChatWorkspace({
     const legacy = detail ? legacyPortrait(lead, detail) : null;
     if (legacy) portraits.push(legacy);
     return {
-      roles, customers, cases: data.cases.filter(item => can(actor, 'chat:review') || item.status === 'published').map(projectCase),
-      choices: can(actor, 'chat:review') ? conversations.filter(item => sourceAllowed(item.source)).map(item => ({
+      roles, customers, cases: data.cases.filter(item => item.status === 'published' ||
+        (can(actor, 'chat:review') && (hasAllScope(actor) || allowed.some(lead => lead.id === item.reviewLeadId)))).map(projectCase),
+      choices: can(actor, 'chat:review') && hasAllScope(actor) ? conversations.filter(item => sourceAllowed(item.source)).map(item => ({
         ...item, used: data.bindings.some(binding => binding.chatKey === item.id && binding.leadId !== lead?.id),
       })) : [],
       active: selected ? {
@@ -467,6 +468,9 @@ export function createChatWorkspace({
     if (['bind', 'review', 'case-draft', 'case-publish', 'case-withdraw'].includes(command) && !can(actor, 'chat:review')) {
       throw new WorkspaceError(403, '请使用老板账号操作');
     }
+    if (['bind', 'case-publish', 'case-withdraw'].includes(command) && !hasAllScope(actor)) {
+      throw new WorkspaceError(403, '当前操作需要全局聊天复盘权限');
+    }
     const data = state();
     if (!lead && !['case-publish', 'case-withdraw'].includes(command)) throw new WorkspaceError(404, '请先选择可查看的客户');
     switch (command) {
@@ -522,7 +526,7 @@ export function createChatWorkspace({
         }
         const candidate = url.searchParams.get('candidate');
         if (candidate) {
-          if (!can(actor, 'chat:review')) throw new WorkspaceError(403, '请使用老板账号操作');
+          if (!can(actor, 'chat:review') || !hasAllScope(actor)) throw new WorkspaceError(403, '请使用老板账号操作');
           const chats = archiveSnapshot(archivePath, null, true).conversations;
           if (!chats.some(chat => chat.id === candidate && sourceAllowed(chat.source))) {
             throw new WorkspaceError(404, '找不到这个单聊会话');

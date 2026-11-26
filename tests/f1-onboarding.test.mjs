@@ -36,9 +36,12 @@ const ok = data => Response.json({ code: 0, data });
 const wecom = data => Response.json({ errcode: 0, ...data });
 const noNetwork = url => assert.fail('Unexpected fixture request: ' + new URL(url).pathname);
 
-function temporary(t) {
+function temporary(t, stop = () => {}) {
   const folder = mkdtempSync(join(tmpdir(), 'f1-onboarding-'));
-  t.after(() => rmSync(folder, { force: true, recursive: true }));
+  t.after(async () => {
+    await stop();
+    rmSync(folder, { force: true, recursive: true });
+  });
   jsonFile(join(folder, 'sales-feishu-company.json'), { tenantKey });
   jsonFile(join(folder, 'wecom-sync.config.json'), { corpId, secret, callGapMs: 0, notify: { enabled: false } });
   jsonFile(join(folder, 'wecom-sync.state.json'), { baselineDone: true, backfillDone: fixtureAt, seen: {} });
@@ -234,7 +237,8 @@ function inspectInstaller(folder, bytes) {
 }
 
 test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assistant pairing, collection and readiness', async t => {
-  const folder = temporary(t);
+  let service;
+  const folder = temporary(t, () => service?.stop());
   const cert = generateCertificates(folder);
   const release = writeRelease(folder);
   const port = await freePort();
@@ -246,9 +250,8 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
   } });
   const clock = simulatedClock();
   const platforms = platformFixture();
-  const service = await startWorkbenchServer({ dataDir: folder, clock, fetch: platforms.fetch,
+  service = await startWorkbenchServer({ dataDir: folder, clock, fetch: platforms.fetch,
     config: { port: 0, proxyToken, syncDaemon: false, env } });
-  t.after(() => service.stop());
   const https = pinnedFetch(origin, cert.tls);
   const browser = (path, { cookie, body } = {}) => https(origin + path, {
     method: body !== undefined ? 'POST' : 'GET',
@@ -455,10 +458,11 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
 });
 
 function directCore(t, network) {
-  const folder = temporary(t);
+  let core;
+  const folder = temporary(t, () => core?.stop());
   const clock = simulatedClock();
   let accounts;
-  const core = createWorkbenchCore({
+  core = createWorkbenchCore({
     dataDir: folder, clock, fetch: network,
     config: { env, prepareHost: false, syncDaemon: false, createFeishuLogin(args) {
       accounts = args.accounts;
@@ -466,7 +470,6 @@ function directCore(t, network) {
     } },
     logger: { log() {}, warn() {}, error: assert.fail },
   });
-  t.after(() => core.stop());
   const storage = workbenchFor(folder);
   const settings = createWorkbenchConfig(folder, { env });
   const origin = 'http://127.0.0.1:3097';

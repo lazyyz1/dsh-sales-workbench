@@ -2,31 +2,32 @@ import { createRevocationService } from './core/revocation.mjs';
 import { randomUUID } from 'node:crypto';
 import { RequestError } from './core/request-error.mjs';
 import { weComOwnerId } from './sales-wecom-login.mjs';
+import { roleBindings } from './platform/authorization.mjs';
+import { ensureFeishuKeys, feishuKeys, feishuOpenTable, feishuProvider, lookupFeishu, writeFeishuKey } from './platform/identity.mjs';
 
 export const newPersonId = () => 'P-' + randomUUID();
 export const legacyPersonId = /^(?:feishu-[a-f0-9]{32}|wecom-[a-f0-9]{24})$/;
 export const peopleMigration = 'people-v1';
 
 export function ensurePeopleSchema(db) {
-  db.exec(`CREATE TABLE IF NOT EXISTS people (
+  const peopleTable = `CREATE TABLE IF NOT EXISTS people (
     id TEXT PRIMARY KEY CHECK (id GLOB 'P-*'), name TEXT NOT NULL,
     role TEXT NOT NULL CHECK (role IN ('admin', 'sales', 'manager')),
     status TEXT NOT NULL CHECK (status IN ('active', 'disabled', 'pending-login')),
-    feishu_tenant TEXT, feishu_app_id TEXT, feishu_open_id TEXT UNIQUE, feishu_union_id TEXT, feishu_user_id TEXT,
+    feishu_tenant TEXT, feishu_app_id TEXT, feishu_open_id TEXT, feishu_union_id TEXT, feishu_user_id TEXT,
     wecom_corp_id TEXT, wecom_user_id TEXT, created_at TEXT NOT NULL, updated_at TEXT NOT NULL,
+    wecom_binding_status TEXT CHECK (wecom_binding_status IN ('pending-verify', 'verified', 'mismatch')),
     UNIQUE (wecom_corp_id, wecom_user_id),
     CHECK ((wecom_corp_id IS NULL) = (wecom_user_id IS NULL)),
     CHECK ((feishu_tenant IS NULL) = (feishu_open_id IS NULL)),
     CHECK ((feishu_app_id IS NULL) = (feishu_open_id IS NULL))
-  );
+  )`;
+  db.exec(`${peopleTable};
   CREATE TABLE IF NOT EXISTS people_aliases (
     legacy_id TEXT PRIMARY KEY, person_id TEXT NOT NULL REFERENCES people(id)
   );
   CREATE INDEX IF NOT EXISTS people_alias_person ON people_aliases (person_id);
-  CREATE TABLE IF NOT EXISTS people_feishu (
-    open_id TEXT PRIMARY KEY, tenant TEXT NOT NULL, app_id TEXT NOT NULL,
-    person_id TEXT NOT NULL REFERENCES people(id), UNIQUE (person_id, app_id)
-  );
+  ${feishuOpenTable.replace('CREATE TABLE', 'CREATE TABLE IF NOT EXISTS')};
   CREATE TABLE IF NOT EXISTS people_events (
     id INTEGER PRIMARY KEY, person_id TEXT NOT NULL, actor_id TEXT,
     type TEXT NOT NULL, at TEXT NOT NULL, detail TEXT NOT NULL CHECK (json_valid(detail))
@@ -34,10 +35,14 @@ export function ensurePeopleSchema(db) {
   const columns = new Set(db.prepare('PRAGMA table_info(people)').all().map(row => row.name));
   for (const field of ['feishu_union_id', 'feishu_user_id']) {
     if (!columns.has(field)) db.exec('ALTER TABLE people ADD COLUMN ' + field + ' TEXT');
-    db.exec(`CREATE UNIQUE INDEX IF NOT EXISTS people_${field} ON people (feishu_tenant, ${field})`);
   }
   if (!columns.has('wecom_binding_status')) db.exec(`ALTER TABLE people ADD COLUMN wecom_binding_status TEXT
     CHECK (wecom_binding_status IN ('pending-verify', 'verified', 'mismatch'))`);
+  ensureFeishuKeys(db, peopleTable);
+  db.exec(`CREATE TABLE IF NOT EXISTS people_access (
+    person_id TEXT PRIMARY KEY REFERENCES people(id), roles TEXT NOT NULL CHECK (json_valid(roles)),
+    teams TEXT NOT NULL CHECK (json_valid(teams))
+  )`);
 }
 
 export const wecomMismatchMessage = '你选的企微账号和电脑上登录的不一致';
@@ -57,7 +62,7 @@ function keepFeishuIdentifiers(db, id, { unionId, userId }, at) {
 
 export function attachFeishu(db, id, identity, at) {
   const { openId, appId, tenantKey } = identity;
-  db.prepare('INSERT INTO people_feishu VALUES (?, ?, ?, ?)').run(openId, tenantKey, appId, id);
+  for (const key of feishuKeys(identity)) writeFeishuKey(db, key, id);
   db.prepare(`UPDATE people SET feishu_tenant = coalesce(feishu_tenant, ?), feishu_app_id = coalesce(feishu_app_id, ?),
     feishu_open_id = coalesce(feishu_open_id, ?), updated_at = ? WHERE id = ?`).run(tenantKey, appId, openId, at, id);
   keepFeishuIdentifiers(db, id, identity, at);
@@ -74,15 +79,22 @@ export function createPeople(storage, now = Date.now) {
   const at = () => new Date(now()).toISOString();
   const get = id => storage.read(db => db.prepare('SELECT * FROM people WHERE id = ?').get(id));
   const list = () => storage.read(db => db.prepare('SELECT * FROM people ORDER BY rowid').all());
-  const resolvePerson = ({ feishuOpenId, feishuUnionId, feishuUserId, feishuAppId, feishuTenant, wecomUserId, wecomCorpId, legacyOwnerId }) =>
+  const access = id => storage.read(db => {
+    const row = db.prepare('SELECT roles, teams FROM people_access WHERE person_id = ?').get(id);
+    return row ? { roles: JSON.parse(row.roles), teamIds: JSON.parse(row.teams) } : { roles: null, teamIds: [] };
+  });
+  const resolvePerson = ({ feishuOpenId, feishuUnionId, feishuUserId, feishuAppId, feishuTenant, providerId, wecomUserId, wecomCorpId, legacyOwnerId }) =>
     storage.read(db => {
-      if (feishuOpenId) return db.prepare(`SELECT p.* FROM people p JOIN people_feishu f ON f.person_id = p.id
-        WHERE f.open_id = ? AND (? IS NULL OR f.app_id = ?) AND (? IS NULL OR f.tenant = ?)`)
-        .get(feishuOpenId, feishuAppId ?? null, feishuAppId ?? null, feishuTenant ?? null, feishuTenant ?? null);
-      if (feishuTenant && feishuUnionId) return db.prepare('SELECT * FROM people WHERE feishu_tenant = ? AND feishu_union_id = ?')
-        .get(feishuTenant, feishuUnionId);
-      if (feishuTenant && feishuUserId) return db.prepare('SELECT * FROM people WHERE feishu_tenant = ? AND feishu_user_id = ?')
-        .get(feishuTenant, feishuUserId);
+      if (feishuOpenId) {
+        const rows = db.prepare(`SELECT p.* FROM people p JOIN people_feishu f ON f.person_id = p.id
+          WHERE f.open_id = ? AND (? IS NULL OR f.app_id = ?) AND (? IS NULL OR f.tenant = ?)`)
+          .all(feishuOpenId, feishuAppId ?? null, feishuAppId ?? null, feishuTenant ?? null, feishuTenant ?? null);
+        return rows.length === 1 ? rows[0] : undefined;
+      }
+      if ((providerId || feishuTenant) && feishuUnionId) return get(lookupFeishu(db,
+        ['people_feishu_union', ['provider_id', 'union_id'], [feishuProvider(feishuTenant, providerId), feishuUnionId]]) ?? '');
+      if (feishuTenant && feishuUserId) return get(lookupFeishu(db,
+        ['people_feishu_user', ['tenant', 'user_id'], [feishuTenant, feishuUserId]]) ?? '');
       if (wecomUserId) {
         const rows = db.prepare('SELECT * FROM people WHERE wecom_user_id = ? AND (? IS NULL OR wecom_corp_id = ?)')
           .all(wecomUserId, wecomCorpId ?? null, wecomCorpId ?? null);
@@ -95,6 +107,10 @@ export function createPeople(storage, now = Date.now) {
   function feishuOpenIdFor(id, app, tenant) {
     return storage.read(db => db.prepare('SELECT open_id FROM people_feishu WHERE person_id = ? AND app_id = ? AND tenant = ?')
       .get(id, app, tenant)?.open_id);
+  }
+  function feishuUnionIdFor(id, tenant, providerId) {
+    return storage.read(db => db.prepare('SELECT union_id FROM people_feishu_union WHERE person_id = ? AND provider_id = ? ORDER BY rowid LIMIT 1')
+      .get(id, feishuProvider(tenant, providerId))?.union_id);
   }
 
   function unresolvedLegacyBinding(db, corpId, userId) {
@@ -129,27 +145,25 @@ export function createPeople(storage, now = Date.now) {
   }
 
   function login(identity, legacyIdentity) {
-    return storage.read(db => {
+    return storage.transaction(() => storage.read(db => {
       const time = at();
-      const prior = resolvePerson({ feishuOpenId: identity.openId });
-      if (prior) {
-        const verified = prior.status === 'active' && resolvePerson({ feishuOpenId: identity.openId,
-          feishuAppId: identity.appId, feishuTenant: identity.tenantKey });
-        if (!verified) return null;
-        keepFeishuIdentifiers(db, verified.id, identity, time);
-        return get(verified.id);
+      const keys = feishuKeys(identity);
+      const open = lookupFeishu(db, keys[0]);
+      const candidates = new Set(keys.map(key => lookupFeishu(db, key)).filter(Boolean));
+      if (!identity.providerId && identity.unionId && identity.unionId === legacyIdentity?.unionId) {
+        const prior = resolvePerson({ feishuOpenId: legacyIdentity.openId, feishuAppId: legacyIdentity.appId, feishuTenant: identity.tenantKey });
+        if (prior) candidates.add(prior.id);
       }
-      const linked = resolvePerson({ feishuTenant: identity.tenantKey, feishuUnionId: identity.unionId }) ||
-        resolvePerson({ feishuTenant: identity.tenantKey, feishuUserId: identity.userId });
-      const legacy = linked || (identity.unionId && identity.unionId === legacyIdentity?.unionId &&
-        resolvePerson({ feishuOpenId: legacyIdentity.openId, feishuTenant: identity.tenantKey }));
-      if (legacy && (legacy.status !== 'active' || db.prepare('SELECT 1 FROM people_feishu WHERE person_id = ? AND app_id = ?')
-        .get(legacy.id, identity.appId))) return null;
+      if (candidates.size > 1) return null;
+      const linked = [...candidates][0];
+      const legacy = linked && get(linked);
+      if (legacy && (legacy.status !== 'active' || legacy.feishu_tenant !== identity.tenantKey ||
+          (!open && feishuOpenIdFor(legacy.id, identity.appId, identity.tenantKey)))) return null;
       const id = legacy?.id || insertPerson(db, { name: identity.name }, time);
       attachFeishu(db, id, identity, time);
-      auditPerson(db, id, id, legacy ? 'feishu-link' : 'open', time);
+      if (!open) auditPerson(db, id, id, legacy ? 'feishu-link' : 'open', time);
       return get(id);
-    });
+    }));
   }
 
   function bind(id, identity, { actorId = id, admin = false, bindingStatus = 'verified' } = {}) {
@@ -174,7 +188,7 @@ export function createPeople(storage, now = Date.now) {
       if (linked && linked.id !== id) {
         db.prepare(`UPDATE people SET feishu_tenant = NULL, feishu_app_id = NULL, feishu_open_id = NULL,
           feishu_union_id = NULL, feishu_user_id = NULL WHERE id = ?`).run(id);
-        db.prepare('UPDATE people_feishu SET person_id = ? WHERE person_id = ?').run(linked.id, id);
+        moveIdentity(db, id, linked.id);
         db.prepare('UPDATE people_aliases SET person_id = ? WHERE person_id = ?').run(linked.id, id);
         db.prepare('INSERT INTO people_aliases VALUES (?, ?)').run(id, linked.id);
         db.prepare(`UPDATE people SET name = ?, role = ?, status = 'active', feishu_tenant = ?, feishu_app_id = ?,
@@ -218,7 +232,7 @@ export function createPeople(storage, now = Date.now) {
       db.prepare(`UPDATE people SET name = ?, role = 'sales', status = 'pending-login', feishu_tenant = NULL,
         feishu_app_id = NULL, feishu_open_id = NULL, feishu_union_id = NULL, feishu_user_id = NULL,
         wecom_binding_status = NULL, updated_at = ? WHERE id = ?`).run(memberName || person.name, time, person.id);
-      db.prepare('UPDATE people_feishu SET person_id = ? WHERE person_id = ?').run(id, person.id);
+      moveIdentity(db, person.id, id);
       db.prepare(`UPDATE people SET feishu_tenant = ?, feishu_app_id = ?, feishu_open_id = ?,
         feishu_union_id = ?, feishu_user_id = ? WHERE id = ?`).run(person.feishu_tenant, person.feishu_app_id,
         person.feishu_open_id, person.feishu_union_id, person.feishu_user_id, id);
@@ -246,8 +260,28 @@ export function createPeople(storage, now = Date.now) {
       if (action === 'role' && ['sales', 'manager', 'admin'].includes(value)) {
         if (value !== 'admin') revocation.protectAdmin(db, current);
         if (!current.feishu_open_id) throw new RequestError(409, '请等待该人员完成首次登录');
-        db.prepare('UPDATE people SET role = ?, updated_at = ? WHERE id = ?').run(value, time, id);
-        auditPerson(db, id, actorId, 'role', time, { from: current.role, to: value });
+        const change = () => {
+          db.prepare('DELETE FROM people_access WHERE person_id = ?').run(id);
+          db.prepare('UPDATE people SET role = ?, updated_at = ? WHERE id = ?').run(value, time, id);
+        };
+        const detail = { from: current.role, to: value };
+        if (access(id).roles) revocation.revoke(current, actorId, 'role', detail, change);
+        else {
+          change();
+          auditPerson(db, id, actorId, 'role', time, detail);
+        }
+      } else if (action === 'access') {
+        const { roles, teamIds } = value ?? {};
+        if (!Array.isArray(roles) || !roles.length || roles.some(role => !Object.hasOwn(roleBindings, role)) ||
+            !Array.isArray(teamIds) || teamIds.length > 100 || teamIds.some(team => typeof team !== 'string' || !/^[\w-]{1,64}$/.test(team))) {
+          throw new RequestError(400, '请选择有效角色和团队');
+        }
+        if (!current.feishu_open_id) throw new RequestError(409, '请等待该人员首次登录飞书');
+        revocation.protectAdmin(db, current, roles);
+        revocation.revoke(current, actorId, 'access', { previous: access(id), roles, teamIds }, () => {
+          db.prepare('INSERT OR REPLACE INTO people_access VALUES (?, ?, ?)')
+            .run(id, JSON.stringify([...new Set(roles)]), JSON.stringify([...new Set(teamIds)]));
+        });
       } else if (action === 'enable') {
         if (current.status !== 'disabled' || !current.feishu_open_id) throw new RequestError(409, '仅可恢复已开通飞书身份的停用人员');
         revocation.revoke(current, actorId, 'enable', {}, () => {
@@ -261,5 +295,12 @@ export function createPeople(storage, now = Date.now) {
       } else throw new RequestError(400, '人员操作有误');
     }));
   }
-  return { get, list, resolvePerson, bindingOwner, feishuOpenIdFor, forWeCom, login, bind, manage, offboard, setBindingStatus, releaseUnverifiedBinding };
+  return { get, list, access, resolvePerson, bindingOwner, feishuOpenIdFor, feishuUnionIdFor,
+    forWeCom, login, bind, manage, offboard, setBindingStatus, releaseUnverifiedBinding };
+}
+
+function moveIdentity(db, from, to) {
+  for (const table of ['people_feishu', 'people_feishu_union', 'people_feishu_user', 'people_access']) {
+    db.prepare(`UPDATE ${table} SET person_id = ? WHERE person_id = ?`).run(to, from);
+  }
 }

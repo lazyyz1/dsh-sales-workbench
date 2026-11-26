@@ -73,7 +73,13 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now, directory,
   }
   function address(personId) {
     const cfg = readConfig().notify?.feishu;
-    return feishuNoticeRecipient(directory?.get(personId), credentials().appId, companyIdentity()?.tenantKey,
+    const company = companyIdentity();
+    const { appId } = credentials();
+    const person = directory?.get(personId);
+    const provider = company?.feishuProviders?.[appId] ?? company?.providerId;
+    const union = person && directory.feishuUnionIdFor ? directory.feishuUnionIdFor(personId, company?.tenantKey, provider) :
+      provider ? undefined : person?.feishu_union_id;
+    return feishuNoticeRecipient(person && { ...person, feishu_union_id: union }, appId, company?.tenantKey,
       (id, app, tenant) => directory.feishuOpenIdFor(id, app, tenant), cfg?.idType === 'user_id');
   }
   async function mentionFor(personId) {

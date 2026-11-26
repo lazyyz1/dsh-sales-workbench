@@ -656,7 +656,9 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       return staged ? JSON.parse(staged.body) : readFile(name);
     };
     const claim = db.prepare(`SELECT c.* FROM employee_chat_claims c WHERE ${scope} AND c.id = ?`).get(...params, body.id);
-    if (!claim) return reply({ error: '找不到这条待认领会话' }, 404);
+    if (!claim || (actor.dataScope === 'TEAM' && !canAccessOwner(actor, claim.owner, 'claims:manage'))) {
+      return reply({ error: '找不到这条待认领会话' }, 404);
+    }
     const state = { attach: 'attached', create: 'created', ignore: 'ignored' }[body.action];
     if (claim.status !== 'pending') {
       if (claim.status === state && (state !== 'attached' || claim.target === body.customerId)) {
@@ -739,7 +741,9 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     const keys = [tenant, body.source, body.conversation];
     const thread = db.prepare(`SELECT * FROM employee_chat_threads WHERE tenant = ? AND source = ? AND conversation = ?`)
       .get(...keys);
-    if (!thread || (!manager && thread.owner !== actor.owner)) {
+    const allowedOwner = id => manager || (actor.dataScope === 'TEAM'
+      ? canAccessOwner(actor, id, 'claims:manage') : id === actor.owner);
+    if (!thread || !allowedOwner(thread.owner)) {
       return problem(404, 'BINDING_NOT_FOUND', '找不到此会话关联');
     }
     const oldClaim = db.prepare('SELECT * FROM employee_chat_claims WHERE tenant = ? AND source = ? AND conversation = ? LIMIT 1').get(...keys);
@@ -755,7 +759,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     const current = leads.find(lead => lead.id === thread.lead);
     const target = body.action === 'rebind' && leads.find(lead => lead.id === body.customerId && isWeComCustomerId(lead.id) &&
       !lead.wecom?.removed && lead.owner?.id === thread.owner && lead.wecom?.corpId === current?.wecom?.corpId);
-    if ((!manager && current?.owner?.id !== actor.owner) || (body.action === 'rebind' && !target)) {
+    if (!allowedOwner(current?.owner?.id) || (body.action === 'rebind' && !target)) {
       return problem(403, 'BINDING_FORBIDDEN', '请选择同一负责人名下的企微客户');
     }
     if (target?.id === thread.lead) return reply({ ok: true, customerId: target.id });
@@ -819,6 +823,9 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   // 页内「待认领」标签上的数字：销售只算自己的，老板算全部。
   function pendingClaimCount(tenant, owner) {
     if (!tenant || !owner) return 0;
+    if (owner.dataScope === 'TEAM') return readExisting(db => hasTable(db, 'employee_chat_claims') ?
+      db.prepare("SELECT owner FROM employee_chat_claims WHERE tenant IN (?, '') AND status = 'pending'").all(tenant)
+        .filter(row => canReadOwner(owner, row.owner)).length : 0, 0);
     const manager = hasAllScope(owner);
     return readExisting(db => hasTable(db, 'employee_chat_claims')
       ? db.prepare("SELECT count(*) n FROM employee_chat_claims c WHERE c.tenant IN (?, '') AND c.status = 'pending'" +
@@ -828,9 +835,12 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   async function claims(request, actor, leadsFor) {
     if (!actor.tenant || !actor.owner) return reply({ error: '请使用公司的销售账号' }, 403);
     const manager = hasAllScope(actor) || actor.owner === 'manager';
-    const scope = "c.tenant IN (?, '')" + (manager ? '' : ' AND c.owner = ?');
-    const params = manager ? [actor.tenant] : [actor.tenant, actor.owner];
-    if (request.method === 'GET') return reply({ ...(manager ? { coverage: coverage(actor.tenant) } : {}), claims: readExisting(db => hasTable(db, 'employee_chat_claims')
+    const team = actor.dataScope === 'TEAM';
+    const scope = "c.tenant IN (?, '')" + (manager || team ? '' : ' AND c.owner = ?');
+    const params = manager || team ? [actor.tenant] : [actor.tenant, actor.owner];
+    if (request.method === 'GET') {
+      const visible = team ? new Set(leadsFor(actor).map(lead => lead.id)) : null;
+      return reply({ ...(manager ? { coverage: coverage(actor.tenant) } : {}), claims: readExisting(db => hasTable(db, 'employee_chat_claims')
       ? db.prepare(`SELECT c.id, c.name, c.conversation, c.owner ownerId, c.owner_name ownerName,
           ${tableColumns(db, 'employee_chat_claims').has('suggestions') ? 'c.suggestions' : "'[]'"} suggestions,
           coalesce(s.label, nullif(c.source, ''), '历史会话') source,
@@ -838,7 +848,10 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
           (SELECT max(sent_at) FROM local_chat_messages WHERE lead = c.id) lastAt
         FROM employee_chat_claims c LEFT JOIN employee_chat_sources s ON s.tenant = c.tenant AND s.source = c.source
         WHERE ${scope} AND c.status = 'pending' ORDER BY lastAt DESC, c.id`).all(...params)
-        .map(({ suggestions, ...row }) => ({ ...row, suggestions: JSON.parse(suggestions) })) : [], []) });
+        .filter(row => !team || canReadOwner(actor, row.ownerId))
+        .map(({ suggestions, ...row }) => ({ ...row,
+          suggestions: JSON.parse(suggestions).filter(item => !visible || visible.has(item.leadId)) })) : [], []) });
+    }
     if (request.method !== 'POST') return reply({ error: '操作方式不支持' }, 405);
     if (!request.headers.get('content-type')?.startsWith('application/json')) return reply({ error: '提交格式有误' }, 415);
     let body;
@@ -885,4 +898,4 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   return { summary, firstResponseEvidence, receive, onboard, claims, pendingClaimCount, claimEvents, importedLeads, saveImportedLeads,
     queueDossier, dossierJobs, dossierJob, finishDossier, projectionPending, finishProjection, commitCustomerAnalysis };
 }
-import { actorId, assertActorCurrent, hasAllScope } from './core/authorization.mjs';
+import { actorId, assertActorCurrent, canAccessOwner, canReadOwner, hasAllScope } from './core/authorization.mjs';

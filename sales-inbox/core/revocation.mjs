@@ -7,13 +7,22 @@ export function revokeDevice(row, time) {
 
 export function createRevocationService(storage, now, audit) {
   const sessions = storage.doc('sales-accounts');
+  const sessionLimits = storage.doc('sales-session-limits');
   const devices = storage.doc('collector-devices');
 
-  function protectAdmin(db, person) {
-    if (person.role !== 'admin' || person.status !== 'active') return;
-    const another = db.prepare(`SELECT 1 FROM people WHERE id <> ? AND role = 'admin' AND status = 'active'
-      AND wecom_user_id IS NOT NULL AND coalesce(wecom_binding_status, 'verified') = 'verified'`).get(person.id);
-    if (!another) throw new RequestError(409, '请先保留另一位已绑定企微的管理员');
+  function protectAdmin(db, person, replacement = []) {
+    if (person.status !== 'active') return;
+    const rows = db.prepare(`SELECT p.*, a.roles FROM people p LEFT JOIN people_access a ON a.person_id = p.id
+      WHERE p.status = 'active'`).all();
+    const privileges = row => row?.roles ? JSON.parse(row.roles).filter(role => ['boss', 'platform_admin'].includes(role)) :
+      row?.role === 'admin' ? ['boss', 'platform_admin'] : [];
+    const current = rows.find(row => row.id === person.id);
+    for (const role of privileges(current)) {
+      if (replacement.includes(role)) continue;
+      const another = rows.some(row => row.id !== person.id && row.feishu_open_id && privileges(row).includes(role) &&
+        (row.roles || (row.wecom_user_id && ['verified', null].includes(row.wecom_binding_status))));
+      if (!another) throw new RequestError(409, '请先保留另一位可登录的对应管理员');
+    }
   }
 
   function revoke(person, actorId, type, detail, change) {
@@ -23,6 +32,7 @@ export function createRevocationService(storage, now, audit) {
       if (['disable', 'wecom-directory', 'unbind'].includes(type)) protectAdmin(db, person);
       change(db, at);
       sessions.delete(person.id);
+      sessionLimits.delete(person.id);
       for (const [id, row] of devices.entries()) {
         if (row.personId === person.id) devices.set(id, revokeDevice(row, time));
       }

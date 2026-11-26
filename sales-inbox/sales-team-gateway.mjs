@@ -2,6 +2,8 @@ import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { readFileSync } from 'node:fs';
 import { BlockList, isIP } from 'node:net';
+import { gzipSync } from 'node:zlib';
+import { acceptsGzip } from './core/http.mjs';
 import { feishuCallbackPath } from './core/feishu-oauth.mjs';
 import { publicHttpsOrigin, rateLimit, sanitizedHeaders, wecomReturnCsp, workbenchCsp } from './core/trusted-web.mjs';
 
@@ -79,7 +81,7 @@ export function readSalesGateway(file) {
     const cf = config.trustCloudflare === true ? cloudflarePeers(config.cloudflareCidrs) : null;
     const trustedCf = cf ? { trustCloudflare: true, cloudflarePeers: cf } : {};
     if (!config.lan) return { origin, port: config.port, host: '127.0.0.1', ...trustedCf };
-    const { host, subnet, prefix, certificate, rootCertificate } = config.lan;
+    const { host, subnet, prefix, certificate, rootCertificate, collectorTls } = config.lan;
     const installerPort = config.lan.installerPort ?? (config.port === 3444 ? 3445 : 3444);
     if (isIP(host) !== 4 || origin.hostname !== host || Number(origin.port || 443) !== config.port ||
         isIP(subnet) !== 4 || !Number.isInteger(prefix) || prefix < 1 || prefix > 32 ||
@@ -90,7 +92,7 @@ export function readSalesGateway(file) {
     const install = Number.isInteger(installerPort) && installerPort >= 1024 && installerPort <= 65535 &&
       ![3083, config.port].includes(installerPort) && (!rootCertificate || typeof rootCertificate === 'string');
     return { origin, port: config.port, host, peers, certificate, ...trustedCf,
-      ...(install && { installerPort, rootCertificate }) };
+      ...(install && { installerPort, rootCertificate, ...(collectorTls?.mode === 'private' && { collectorTls }) }) };
   } catch {
     return null;
   }
@@ -99,6 +101,7 @@ export function readSalesGateway(file) {
 export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, upstream = 'http://127.0.0.1:3083',
   fetchImpl = fetch, allowFeishuCallback = false, signedCallback = () => undefined, now = Date.now }) {
   const loginAllowed = rateLimit(now, { limit: 12, capacity: 2048, duration: 60000 });
+  const gzipAssets = new Map();
   const options = { requestTimeout: 20000, headersTimeout: 8000, keepAliveTimeout: 5000 };
   const handle = async (req, res) => {
     try {
@@ -159,6 +162,11 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       }
 
       const requestHeaders = new Headers();
+      const staticPath = url.pathname.startsWith('/sales/team-static/');
+      if (staticPath) {
+        requestHeaders.set('accept-encoding', 'identity');
+        if (req.headers['if-none-match']) requestHeaders.set('if-none-match', req.headers['if-none-match']);
+      }
       const sessions = (req.headers.cookie || '').split(';').map(value => value.trim())
         .filter(value => /^(sales_workbench|sales_feishu_flow)=[A-Za-z0-9_-]{32}$/.test(value));
       if (url.pathname === '/sales/team-api/collector-device' && req.headers.authorization) {
@@ -187,7 +195,9 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         method: req.method === 'HEAD' ? 'GET' : req.method, headers: requestHeaders, body,
         redirect: 'manual', signal: AbortSignal.timeout(90000),
       }, { peer: ip, publicUrl: url });
-      if (result.status >= 300 && result.status < 400) return reply(res, 502, '销售工作台暂不可用');
+      if (result.status >= 300 && result.status < 400 && !(staticPath && result.status === 304)) {
+        return reply(res, 502, '销售工作台暂不可用');
+      }
       const headers = { ...responseHeaders };
       if (url.pathname === '/sales/team') headers['content-security-policy'] = workbenchCsp(callbackOrigin);
       if (isWecomReturn) headers['content-security-policy'] = wecomReturnCsp(url.origin, config.origin.origin);
@@ -197,7 +207,21 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       if (disposition && url.pathname === '/sales/team-api/collector') headers['content-disposition'] = disposition;
       const cookies = result.headers.getSetCookie().filter(cookie => /^(sales_workbench|sales_feishu_flow)=/.test(cookie));
       if (cookies.length) headers['set-cookie'] = cookies.map(cookie => /;\s*secure\b/i.test(cookie) ? cookie : cookie + '; Secure');
-      const output = req.method === 'HEAD' ? undefined : Buffer.from(await result.arrayBuffer());
+      let output = req.method === 'HEAD' || result.status === 304 ? undefined : Buffer.from(await result.arrayBuffer());
+      if (staticPath && (result.status === 200 || result.status === 304) && result.headers.has('etag')) {
+        for (const name of ['etag', 'cache-control', 'vary']) headers[name] = result.headers.get(name);
+        if (result.status === 200 && acceptsGzip(req.headers['accept-encoding'])) {
+          headers['content-encoding'] = 'gzip';
+          if (output) {
+            const cached = gzipAssets.get(url.pathname);
+            if (cached?.etag === headers.etag) output = cached.bytes;
+            else {
+              output = gzipSync(output);
+              gzipAssets.set(url.pathname, { etag: headers.etag, bytes: output });
+            }
+          }
+        }
+      }
       res.writeHead(result.status, headers);
       res.end(output);
     } catch {

@@ -93,6 +93,10 @@ async function enterWorkbench(openConnectionGuide = false) {
   const params = new URLSearchParams(window.location.search);
   const desktop = params.get('desktop') === '1';
   const setup = await request('wecom-status');
+  if (setup.salesAccess === false) {
+    await openWorkbench(await request('customers'));
+    return;
+  }
   if (!setup.linked || setup.bindingStatus === 'mismatch') {
     await showWeCom(setup);
     return;

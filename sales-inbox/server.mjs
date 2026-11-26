@@ -13,6 +13,7 @@ import { createSalesGateway } from './sales-team-gateway.mjs';
 import { createServiceLogger } from './service-log.mjs';
 import { createFollowupBridgeServer, followupBridgePath } from './followup-bridge.mjs';
 import { withRequestPeer } from './core/trusted-web.mjs';
+import { acquireSchedulerLease } from './core/scheduler.mjs';
 
 function listen(server, port, host) {
   return new Promise((resolve, reject) => {
@@ -28,7 +29,7 @@ function close(server) {
   if (!server?.listening) return Promise.resolve();
   return new Promise((resolve, reject) => {
     server.close(error => error ? reject(error) : resolve());
-    server.closeAllConnections();
+    server.closeIdleConnections();
   });
 }
 
@@ -52,12 +53,20 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   const isHarness = authorizer(proxyToken);
   const bridgeToken = (options.env || process.env).DSH_SALES_FOLLOWUP_BRIDGE_TOKEN;
   let actualPort;
-  const core = createWorkbenchCore({
-    dataDir, clock, fetch: fetchImpl, logger,
-    config: { ...options, harnessEntry: false, transcribe: undefined, followupBridge: Boolean(bridgeToken),
-      prepareHost: options.prepareHost === true, workerHome: options.workerHome || dataDir, workerPort: () => actualPort },
-  });
-  const followupBridge = createFollowupBridgeServer({ token: bridgeToken, worker: core.followup, heartbeat: core.followup.heartbeat });
+  const release = acquireSchedulerLease(dataDir);
+  let core;
+  let followupBridge;
+  try {
+    core = createWorkbenchCore({
+      dataDir, clock, fetch: fetchImpl, logger,
+      config: { ...options, harnessEntry: false, schedulerLeaseHeld: true, transcribe: undefined, followupBridge: Boolean(bridgeToken),
+        prepareHost: options.prepareHost === true, workerHome: options.workerHome || dataDir, workerPort: () => actualPort },
+    });
+    followupBridge = createFollowupBridgeServer({ token: bridgeToken, worker: core.followup, heartbeat: core.followup.heartbeat });
+  } catch (error) {
+    try { await core?.stop(); } finally { release(); }
+    throw error;
+  }
 
   async function dispatch(request, trustedTeam = false) {
     const path = new URL(request.url).pathname;
@@ -105,18 +114,28 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
         },
       });
       await listen(gateway, access.port, access.host);
-      await core.staffInstaller.start();
     }
-    core.start();
+    await core.start();
+    if (gateway) await core.staffInstaller.start();
   } catch (error) {
-    await Promise.allSettled([close(gateway), close(server), core.stop()]);
+    try {
+      await Promise.allSettled([close(gateway), close(server)]);
+      await core.stop();
+    } finally { release(); }
     throw error;
   }
   let stopping;
   return {
     origin: 'http://127.0.0.1:' + actualPort,
     health: core.health,
-    stop() { return stopping ??= Promise.all([close(gateway), close(server), core.stop()]); },
+    stop() {
+      return stopping ??= (async () => {
+        const results = await Promise.allSettled([close(gateway), close(server), core.quiesce()]);
+        try { await core.stop(); } finally { release(); }
+        const failure = results.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
+      })();
+    },
   };
 }
 
@@ -131,7 +150,7 @@ export function readServiceConfig(file) {
   for (const key of ['archiveHome', 'workerHome']) {
     if (config[key]) config[key] = resolve(dirname(file), config[key]);
   }
-  for (const key of ['syncDaemon', 'prepareHost']) {
+  for (const key of ['syncDaemon', 'prepareHost', 'cloud']) {
     if (config[key] !== undefined && typeof config[key] !== 'boolean') throw new Error(key + ' 须为布尔值');
   }
   const env = config.env || {};

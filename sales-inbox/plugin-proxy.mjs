@@ -1,4 +1,5 @@
-import { reply } from './core/http.mjs';
+import { gzipSync } from 'node:zlib';
+import { acceptsGzip, reply } from './core/http.mjs';
 
 export function createWorkbenchProxy(address, token, fetchImpl = fetch) {
   const base = new URL(address);
@@ -16,6 +17,12 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch) {
     target.pathname = incoming.pathname;
     target.search = incoming.search;
     const headers = new Headers();
+    const staticPath = incoming.pathname.startsWith('/sales/team-static/') || /^\/api\/sales\/workspace\.(js|css)$/.test(incoming.pathname);
+    if (staticPath) {
+      headers.set('accept-encoding', 'identity');
+      const match = request?.headers.get('if-none-match');
+      if (match) headers.set('if-none-match', match);
+    }
     for (const name of ['cookie', 'content-type', 'sec-fetch-site', 'sec-fetch-dest', 'accept']) {
       const value = request?.headers.get(name);
       if (value) headers.set(name, value);
@@ -31,11 +38,16 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch) {
     }
     try {
       const method = request?.method || spec.methods[0];
-      return await fetchImpl(target, {
+      const result = await fetchImpl(target, {
         method, headers, redirect: 'manual',
         ...(request?.body ? { body: request.body, duplex: 'half' } : {}),
         signal: AbortSignal.timeout(95000),
       });
+      if (!staticPath || result.status !== 200 || !acceptsGzip(request?.headers.get('accept-encoding') || '')) return result;
+      const responseHeaders = new Headers(result.headers);
+      responseHeaders.delete('content-length');
+      responseHeaders.set('content-encoding', 'gzip');
+      return new Response(method === 'HEAD' ? null : gzipSync(Buffer.from(await result.arrayBuffer())), { headers: responseHeaders });
     } catch {
       return reply(503, { error: '无法连接独立销售工作台服务，请检查服务是否正在运行' });
     }

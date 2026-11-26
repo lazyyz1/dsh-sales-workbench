@@ -45,6 +45,7 @@
 
     function PeoplePanel({ leads, currentPersonId, onClose, onChanged }) {
       const [people, setPeople] = useState([]);
+      const [rolesEditable, setRolesEditable] = useState(false);
       const [working, setWorking] = useState(true);
       const [message, setMessage] = useState('');
       async function request(body) {
@@ -55,6 +56,7 @@
         const data = await response.json();
         if (!response.ok) throw new Error(data.error);
         setPeople(data.people);
+        setRolesEditable(data.rolesEditable === true);
       }
       useEffect(() => {
         request().catch(error => setMessage(error.message)).finally(() => setWorking(false));
@@ -65,8 +67,15 @@
         try {
           await request(body);
           if (body.action === 'transfer') await onChanged();
-          setMessage(body.action === 'disable' ? '已停用。该员工的登录和采集设备权限已撤回。' :
-            body.action === 'enable' ? '已恢复。该员工需重新登录飞书并配对电脑。' : '客户已转交。');
+          setMessage({
+            disable: '已停用。该员工的登录和采集设备权限已撤回。',
+            enable: '已恢复。该员工需重新登录飞书并配对电脑。',
+            transfer: '客户已转交。',
+            access: '角色和团队已保存。该员工需重新登录飞书并配对电脑。',
+            rebind: '企微已重新绑定。该员工需重新登录飞书并配对电脑。',
+            unbind: '企微已解绑，原采集设备权限已撤回。',
+            'confirm-wecom': '企微已人工核验。',
+          }[body.action]);
         } catch (error) {
           setMessage(error.message);
         } finally {
@@ -74,18 +83,50 @@
         }
       }
       const option = (value, title) => h('option', { key: value, value }, title);
+      const roles = { boss: '老板', platform_admin: '平台运维', hr_admin: '人事管理员',
+        sales_manager: '销售主管', sales_rep: '销售', am_rep: '客户经理', production_rep: '拍剪' };
+      const wecomLabels = { todo: '待绑定企业微信', verified: '企微已核验', 'pending-verify': '企微待核验', mismatch: '企微账号不一致' };
       const submit = (event, data) => {
         event.preventDefault();
         void save({ ...Object.fromEntries(new FormData(event.currentTarget)), ...data });
       };
       return h('section', { className: 'sales-daily', 'aria-busy': working },
-        h('div', { className: 'sales-person' }, h('h2', null, '人员离职'), button('关闭', { onClick: onClose })),
+        h('div', { className: 'sales-person' }, h('h2', null, '人员管理'), button('关闭', { onClick: onClose })),
         message && h('p', { role: 'status' }, message),
         ...people.map(person => h('article', { className: 'sales-section', key: person.id },
           h('h3', null, person.name),
-          caption(person.status === 'disabled' ? '已停用 · 有 ' + person.customerCount + ' 位客户待转交' :
-            person.status === 'pending-login' ? '未登录 · ' + person.customerCount + ' 位客户' :
-            (person.wecomBound ? '已绑定企业微信' : '待绑定企业微信') + ' · ' + person.customerCount + ' 位客户'),
+          caption([person.status === 'disabled' ? '已停用' : person.status === 'pending-login' ? '未登录' :
+            (wecomLabels[person.wecomBindingStatus] || wecomLabels.todo),
+          Number.isInteger(person.customerCount) ? person.customerCount + ' 位客户' : null].filter(Boolean).join(' · ')),
+          person.feishuBound && rolesEditable && h('details', { key: JSON.stringify([person.roles, person.teamIds]) },
+            h('summary', null, '角色与团队'),
+            h('form', { onSubmit: event => {
+              event.preventDefault();
+              const fields = new FormData(event.currentTarget);
+              const assigned = fields.getAll('roles');
+              if (!assigned.length) { setMessage('请至少选择一个角色。'); return; }
+              if (window.confirm('保存后，该员工需重新登录飞书并配对电脑。')) {
+                void save({ id: person.id, action: 'access', roles: assigned,
+                  teamIds: fields.get('teams').split(/[,，\s]+/).filter(Boolean) });
+              }
+            } },
+            h('fieldset', { className: 'sales-actions', disabled: working }, h('legend', null, '角色'),
+              ...Object.entries(roles).map(([id, title]) => h('label', { key: id },
+                h('input', { type: 'checkbox', name: 'roles', value: id, defaultChecked: (person.roles ??
+                  ({ admin: ['boss', 'platform_admin'], manager: ['sales_manager'], sales: ['sales_rep'] })[person.role] ?? []).includes(id) }), title))),
+            h('label', null, '团队 ID（用逗号分隔） ', h('input', { name: 'teams', defaultValue: person.teamIds?.join(', ') || '' })),
+            button('保存角色与团队', { type: 'submit', disabled: working }))),
+          person.status === 'active' && h('div', { className: 'sales-actions' },
+            person.wecomBindingStatus === 'pending-verify' && button('人工核验企微', { disabled: working,
+              onClick: () => window.confirm('已人工核对这位员工的企微账号？') && void save({ action: 'confirm-wecom', id: person.id }) }),
+            person.wecomBound && button('解绑企微', { disabled: working,
+              onClick: () => window.confirm('解绑将撤回原登录和设备权限，继续吗？') && void save({ action: 'unbind', id: person.id }) }),
+            h('form', { className: 'sales-actions', onSubmit: event => {
+              event.preventDefault();
+              if (window.confirm('确认使用此成员 ID 绑定？员工需要重新登录和配对。')) submit(event, { action: 'rebind', id: person.id });
+            } },
+            h('label', null, '企微成员 ID ', h('input', { name: 'userId', required: true, maxLength: 128 })),
+            button(person.wecomBound ? '更换绑定' : '绑定企微', { type: 'submit', disabled: working }))),
           person.id !== currentPersonId && person.status !== 'disabled' && button('办理离职', { disabled: working,
             onClick: () => window.confirm('停用「' + person.name + '」的登录和采集权限？现有客户档案将保留。') &&
               void save({ action: 'disable', id: person.id }) }),

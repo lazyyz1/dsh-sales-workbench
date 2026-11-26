@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { connect } from 'node:tls';
 import { appendZipEntries } from '../collector/zip.mjs';
-import { certificateIdentity, sha256 } from '../collector/pinned-https.mjs';
+import { certificateIdentity, collectorTlsOptions, sha256 } from '../collector/pinned-https.mjs';
 
 const installerName = '安装销售工作台.cmd';
 const headers = {
@@ -36,6 +36,10 @@ function inspectTls(config, options, inspect) {
 }
 
 async function tlsFor(config) {
+  if (config.collectorTls) {
+    await inspectTls(config, { ...collectorTlsOptions(config.collectorTls), rejectUnauthorized: true }, () => true);
+    return { tls: config.collectorTls };
+  }
   // Learn the public chain from the HTTPS listener just bound by this process. No HTTP is sent.
   const peer = await inspectTls(config, { rejectUnauthorized: false }, socket => socket.getPeerX509Certificate());
   let root = config.rootCertificate ? new X509Certificate(readFileSync(config.rootCertificate)) : peer;
@@ -48,13 +52,14 @@ async function tlsFor(config) {
   return { root, tls };
 }
 
-export function windowsInstaller(zip) {
+export function windowsInstaller(zip, { verifyPayload = false } = {}) {
   const script = readFileSync(new URL('./install-bootstrap.ps1', import.meta.url), 'utf8');
   const command = Buffer.from(script, 'utf16le').toString('base64');
   const head = Buffer.from([
     '@echo off', 'setlocal', 'set "SALES_WORKBENCH_PREVIEW="',
     'if /i "%~1"=="-WhatIf" set "SALES_WORKBENCH_PREVIEW=1"',
     'set "SALES_WORKBENCH_INSTALLER=%~f0"',
+    'set "SALES_WORKBENCH_PAYLOAD_HASH=' + (verifyPayload ? sha256(zip) : '') + '"',
     '"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -EncodedCommand ' + command,
     'set "SALES_WORKBENCH_EXIT=%errorlevel%"',
     'if not "%SALES_WORKBENCH_EXIT%"=="0" pause',
@@ -86,16 +91,16 @@ export function createStaffInstaller({ gatewayConfig, release, readRelease, down
   }
   const matches = config => Boolean(config && started?.url === config.url &&
     started.origin.origin === config.origin.origin && started.certificate === config.certificate &&
-    started.rootCertificate === config.rootCertificate);
+    started.rootCertificate === config.rootCertificate && JSON.stringify(started.collectorTls) === JSON.stringify(config.collectorTls));
   function packageFor(config) {
     const manifest = release();
     if (!materials || manifest?.staffInstaller !== 1) return null;
     if (cached?.sha256 === manifest.sha256) return cached;
     const zip = appendZipEntries(readRelease(manifest), new Map([
       ['collector.json', Buffer.from(JSON.stringify({ origin: config.origin.origin, tls: materials.tls }))],
-      ['office-root.cer', materials.root.raw],
+      ...(materials.root ? [['office-root.cer', materials.root.raw]] : []),
     ]));
-    const bytes = windowsInstaller(zip);
+    const bytes = windowsInstaller(zip, { verifyPayload: Boolean(manifest.signature) });
     cached = { bytes, sha256: manifest.sha256, version: manifest.version, installerSha256: sha256(bytes) };
     return cached;
   }
@@ -113,7 +118,7 @@ export function createStaffInstaller({ gatewayConfig, release, readRelease, down
     return { url: config?.url || '', listening, packageReady: Boolean(artifact), guide,
       delivery: zip.state === 'ready' ? zip : guide || zip,
       installerState: !config ? 'disabled' : listening ? artifact ? 'ready' : 'package-unavailable' : 'installer-offline',
-      thumbprint: listening ? materials?.root.fingerprint.replaceAll(':', '') : undefined, installerSha256: artifact?.installerSha256 };
+      thumbprint: listening ? materials?.root?.fingerprint.replaceAll(':', '') : undefined, installerSha256: artifact?.installerSha256 };
   }
   async function start() {
     const config = current();

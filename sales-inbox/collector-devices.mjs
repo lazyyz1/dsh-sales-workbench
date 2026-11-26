@@ -8,6 +8,7 @@ import { wecomBindingStatus, wecomMismatchMessage } from './people.mjs';
 import { windowsInstaller } from './setup/staff-installer.mjs';
 import { rateLimit } from './core/trusted-web.mjs';
 import { revokeDevice } from './core/revocation.mjs';
+import { collectorReleaseKey, verifyRelease } from './collector/release-signature.mjs';
 
 const pairingLifetime = 15 * 60000;
 const manualCollectionLifetime = 3 * 60000;
@@ -21,7 +22,9 @@ const equal = (left, right) => typeof left === 'string' && typeof right === 'str
   left.length === right.length && timingSafeEqual(Buffer.from(left), Buffer.from(right));
 const reply = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
 
-export function createCollectorDevices({ storage, directory, tenant, corpId, publicOrigin, publicTls = () => undefined, releaseDir, now = Date.now }) {
+export function createCollectorDevices({ storage, directory, tenant, corpId, publicOrigin, publicTls = () => undefined,
+  releaseDir, releasePublicKey, requireSigned = false, now = Date.now }) {
+  const releaseKey = releasePublicKey && collectorReleaseKey(releasePublicKey);
   const records = storage.doc('collector-devices');
   const anonymous = storage.doc('collector-anonymous-pairing');
   if (!storage.readOnly) storage.transaction(() => {
@@ -388,6 +391,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       const manifest = JSON.parse(raw);
       if (!versionPattern.test(manifest?.version || '') || !packageHashPattern.test(manifest?.sha256 || '') ||
         manifest.autoUpdateFrom !== undefined && !versionPattern.test(manifest.autoUpdateFrom)) return invalidPackage;
+      if ((requireSigned && !releaseKey) || (releaseKey && !verifyRelease(manifest, releaseKey))) return invalidPackage;
       const file = join(releaseDir, 'collector-' + manifest.version + '.zip');
       const stats = statSync(file, { bigint: true });
       const size = Number(stats.size);
@@ -395,7 +399,8 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       const key = [raw, size, stats.ino, stats.mtimeNs, stats.ctimeNs].join(':');
       if (cachedRelease?.key === key) return cachedRelease.result;
       const row = { version: manifest.version, sha256: manifest.sha256, file, size, staffInstaller: manifest.staffInstaller,
-        inlineInstaller: manifest.inlineInstaller === 1, autoUpdateFrom: manifest.autoUpdateFrom };
+        inlineInstaller: manifest.inlineInstaller === 1, autoUpdateFrom: manifest.autoUpdateFrom,
+        ...(releaseKey && { signature: manifest.signature }) };
       let result;
       try { readRelease(row); result = { state: 'ready', row }; }
       catch { result = invalidPackage; }
@@ -433,7 +438,9 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     const row = release();
     if (!row) throw new RequestError(503, invalidPackage.message);
     const zip = readRelease(row);
-    return zipResponse(addCollectorConfig(zip, { origin, pairingCode: issue(person), tls: row.staffInstaller === 1 ? publicTls() : undefined }), true);
+    const config = { origin, pairingCode: issue(person), tls: row.staffInstaller === 1 || releaseKey ? publicTls() : undefined,
+      ...(releaseKey && { releasePublicKey }) };
+    return zipResponse(addCollectorConfig(zip, config), true);
   }
   function prepareInstaller(person, sessionKey) {
     const availability = downloadStatus();
@@ -449,8 +456,10 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     const availability = downloadStatus();
     const row = release();
     if (!availability.inlineInstaller || !row?.inlineInstaller) throw new RequestError(503, '单文件安装器暂不可用。');
-    const config = { origin: publicOrigin(), pairingCode: installCode(id), tls: publicTls(), waitInWorkbench: true };
-    const file = windowsInstaller(appendZipEntries(readRelease(row), new Map([['collector.json', Buffer.from(JSON.stringify(config))]])));
+    const config = { origin: publicOrigin(), pairingCode: installCode(id), tls: publicTls(), waitInWorkbench: true,
+      ...(releaseKey && { releasePublicKey }) };
+    const file = windowsInstaller(appendZipEntries(readRelease(row), new Map([['collector.json', Buffer.from(JSON.stringify(config))]])),
+      { verifyPayload: Boolean(releaseKey) });
     return new Response(file, { headers: {
       'cache-control': 'no-store', 'content-type': 'application/octet-stream', 'content-length': String(file.length),
       'content-disposition': "attachment; filename=SalesCollectorSetup.cmd; filename*=UTF-8''" + encodeURIComponent('安装采集助手.cmd'),
@@ -463,7 +472,9 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       return zipResponse(readRelease(row));
     }
     const supported = !row?.autoUpdateFrom || !isNewerVersion(row.autoUpdateFrom, version);
-    return reply({ release: row && supported && isNewerVersion(row.version, version) ? { version: row.version, sha256: row.sha256 } : null });
+    return reply({ release: row && supported && isNewerVersion(row.version, version) ? {
+      version: row.version, sha256: row.sha256, ...(row.signature && { signature: row.signature }),
+    } : null });
   }
   return { issue, begin, pairing, claim, authenticate, revoke, list, authorizeSource, confirmSource, rejectSource, heartbeat, report, evidence, download, update,
     observeAccount, approveAccount, accountSyncRequested, requestSync, manualSyncRequested,

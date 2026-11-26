@@ -1,6 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { businessFile } from './store/index.mjs';
-import { actorId, assertActorCurrent, can, canReadOwner } from './core/authorization.mjs';
+import { actorId, assertActorCurrent, can, canAccessOwner, canReadOwner, canWriteOwner } from './core/authorization.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
 
 const hash = fields => createHash('sha256').update(JSON.stringify(fields)).digest('hex');
@@ -10,8 +10,8 @@ export const validBusinessTime = value => typeof value === 'string' && Number.is
 export function factActor(actor, ownerId, ErrorType) {
   assertActorCurrent(actor);
   const realActorId = actorId(actor);
-  if (realActorId && realActorId === ownerId) return { realActorId, onBehalfOf: null };
-  if (realActorId && actor?.onBehalfOf === ownerId && canReadOwner(actor, ownerId) && can(actor, 'facts:confirm-for-owner')) {
+  if (realActorId && realActorId === ownerId && canWriteOwner(actor, ownerId)) return { realActorId, onBehalfOf: null };
+  if (realActorId && actor?.onBehalfOf === ownerId && canReadOwner(actor, ownerId) && canAccessOwner(actor, ownerId, 'facts:confirm-for-owner')) {
     return { realActorId, onBehalfOf: ownerId };
   }
   throw new ErrorType(403, '由负责人或获授权的代办人员核验业务事实');

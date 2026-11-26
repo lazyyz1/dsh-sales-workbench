@@ -92,7 +92,8 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
   const employeeRecipient = (row, cfg, known) => cfg.channel === 'feishu' ? row?.ownerId ?? ''
     : directory ? directory.forLead({ owner: { id: row?.ownerId } }, cfg.corpId) : collectionRecipient(row, cfg.corpId, known);
   const managers = cfg => cfg.channel === 'feishu' ? directory?.admins() ?? [] :
-    directory ? cfg.managers.map(id => directory.byWeCom(cfg.corpId, id)).filter(Boolean) : cfg.managers;
+    directory ? cfg.managers.map(id => directory.byWeCom(cfg.corpId, id))
+      .filter(id => id && (!directory.canReceiveTeam || directory.canReceiveTeam(id))) : cfg.managers;
   const existingColumns = db => new Set(db.prepare('PRAGMA table_info(wecom_notifications)').all().map(row => row.name));
 
   function open() {
@@ -339,6 +340,8 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
       WHERE message_id = ? AND card_target IS ?`);
     for (const row of due) {
       if (stopped() || !settings(readConfig()).enabled) break;
+      if (row.type !== 'first-response-15' && directory?.canReceiveCustomer && !directory.canReceiveCustomer(row.recipient)) continue;
+      if (row.type === 'first-response-30' && directory && !directory.admins().includes(row.recipient)) continue;
       const states = responses.get(row.lead);
       const response = Array.isArray(states) ? states.find(item => item.ownerId === row.owner_id &&
         (row.type === 'assigned' ? item.cohort === 'intake' : item.batch === row.batch)) : states;
@@ -395,6 +398,13 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
         let response;
         let lead;
         let reason = '';
+        const groupDelivery = channel === 'feishu' && row.type === 'first-response-15';
+        if (row.recipient && !groupDelivery && row.type !== 'trusted-ip-changed' &&
+            directory?.canReceiveCustomer && !directory.canReceiveCustomer(row.recipient)) reason = '收件人已无客资权限';
+        if (['first-response-30', 'daily-overdue', 'overdue'].includes(row.type) ||
+            (channel === 'wecom' && row.type === 'first-response-15')) {
+          if (!managers(cfg).includes(row.recipient)) reason = '主管收件权限已变化';
+        }
         if (row.type === 'daily-review' && row.batch !== businessDate(time)) reason = '业务日已结束';
         if (row.type === 'collection-stale') {
           const employee = collectionEmployees().find(item => collectionKey(item) === row.lead);
@@ -420,7 +430,7 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
             continue;
           }
         }
-        if (row.type === 'daily-overdue') {
+        if (!reason && row.type === 'daily-overdue') {
           const rows = row.batch === businessDate(time - day) && cfg.autoUpload && managers(cfg).includes(row.recipient)
             ? overdueDailyRows?.(time) || [] : [];
           if (!rows.length) reason = '昨日日报已无待确认事项';

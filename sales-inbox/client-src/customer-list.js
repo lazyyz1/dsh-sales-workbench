@@ -293,20 +293,20 @@
       const manager = role === 'manager';
       const admin = data?.role === 'admin' || Boolean(data?.peopleAdmin);
       const temporarySalesView = data?.viewMode === 'sales';
-      const companySetup = admin;
+      const salesAccess = data?.salesAccess !== false;
+      const companySetup = data?.settingsAdmin ?? admin;
       const settingsSections = [
-        !admin && ['collector', '设备管理'],
-        !admin && ['connection', initialData?.desktopOnboarding ? '同步企微' : '接入检查'],
-        admin && ['people', '人员离职'],
-        admin && ['followup', '客户跟进档案'],
-        (companySetup || !admin && data?.salesAccountsReady) && ['knowledge', '飞书知识库'],
+        (data?.peopleAdmin ?? admin) && ['people', data?.settingsAdmin === undefined ? '人员离职' : '人员管理'],
+        companySetup && ['followup', '客户跟进档案'],
+        salesAccess && (companySetup || !admin && data?.salesAccountsReady) && ['knowledge', '飞书知识库'],
         companySetup && ['ai', 'AI 判定'],
         companySetup && ['sandbox', '测试实例记录'],
-        admin && ['collector', '设备管理'],
-        admin && ['connection', '接入检查'],
+        salesAccess && ['collector', '设备管理'],
+        salesAccess && ['connection', initialData?.desktopOnboarding ? '同步企微' : '接入检查'],
         !admin && data?.salesAccountsReady && ['accounts', '销售账号'],
       ].filter(Boolean);
       const initialTab = () => {
+        if (!salesAccess) return ['settings', ''];
         if (link.get('collector') === '1') return ['settings', 'collector'];
         if (admin && link.get('connect') === '1') return ['onboarding', ''];
         if (companySetup && link.get('setup') === '1') return ['settings', ''];
@@ -321,7 +321,7 @@
       const [settingsReturn, setSettingsReturn] = useState(['customers', '']);
       const [setupError, setSetupError] = useState('');
       const showSelfOnboarding = teamMode && admin && tab === 'onboarding';
-      const onboarding = useOnboarding(teamMode && Boolean(data?.person) && !temporarySalesView &&
+      const onboarding = useOnboarding(salesAccess && teamMode && Boolean(data?.person) && !temporarySalesView &&
         (!manager || showSelfOnboarding), data?.person?.id);
       const [openId, setOpenId] = useState(linkedId && initialData?.chatWorkspaceReady ? linkedId : '');
       const [detailId, setDetailId] = useState(linkedId && !initialData?.chatWorkspaceReady ? linkedId : '');
@@ -527,9 +527,9 @@
           onClose: closeDetail, initialPanel: detailPanel, feedback, phoneUnavailable: data?.transcriptionAvailable === false,
           onOpenChat: data?.chatWorkspaceReady ? message => { closeDetail(); openCustomer(lead.id, typeof message === 'string' ? message : ''); } : null,
           onRevokeBackfill: eventId => void commit('revoke-backfill', { eventId }),
-          dailyAgents: teamMode ? data.dailyAgents : null, readOnly: manager,
+          dailyAgents: teamMode ? data.dailyAgents : null, readOnly: manager && lead.capabilities?.edit !== true,
           gradingReady: data?.gradeSuggestionReady,
-          onMasterUpload: teamMode && !manager ? () => void commit('master-upload') : null,
+          onMasterUpload: teamMode && (!manager || lead.capabilities?.edit === true) ? () => void commit('master-upload') : null,
           masterReceipt: masterReceipts[lead.id] || null,
           firstResponsePanel: lead.firstResponse && h(FirstResponsePanel, { response: lead.firstResponse, busy,
             owner: teamMode && lead.owner?.id === data.person.id, confirming: confirming === lead.id, matching: matching === lead.id,
@@ -538,8 +538,9 @@
             onMatch: teamMode ? () => matchResponse(lead) : null,
             onConfirmMatch: conversationId => void confirmReply(lead.id, conversationId) }) }));
 
-      const onboardingPending = !manager && teamMode && !temporarySalesView && !onboarding.complete && onboarding.steps?.length !== 0;
+      const onboardingPending = salesAccess && !manager && teamMode && !temporarySalesView && !onboarding.complete && onboarding.steps?.length !== 0;
       const closeSettings = () => {
+        if (!salesAccess) { setSettingsSection(''); return; }
         if (onboardingPending) go('customers');
         else go(...settingsReturn);
       };
@@ -565,7 +566,7 @@
             setupError && caption(setupError, { role: 'alert' }),
             h(SetupWizard, { initial: companySetup ? data?.setup : null, admin: companySetup, section, sections,
               onSelect: setSettingsSection, renderSection,
-              onConnect: teamMode && data?.person && admin ? () => go('onboarding') : undefined,
+              onConnect: salesAccess && teamMode && data?.person && admin ? () => go('onboarding') : undefined,
               onClose: closeSettings, onLogout: teamMode ? onLogout : null, onSetupChanged: checkSetupComplete })));
       }
       if (onboardingPending || showSelfOnboarding) return h('div', { className: 'sales-native' }, h('style', null, styles),

@@ -3,8 +3,9 @@ import { storeLead } from '../store/index.mjs';
 import { reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 
-export function createArchiveServices({ storage, localChatSources, localWeCom, archiveHome, fetchImpl }) {
+export function createArchiveServices({ storage, localChatSources, localWeCom, archiveHome, fetchImpl, hostCollection = true }) {
   async function collectLeadChanges(leads) {
+    if (!hostCollection) throw new RequestError(409, '云端实例使用员工采集助手');
     const drafts = structuredClone(leads);
     const result = await syncChats({ leads: drafts, archiveHome, fetchImpl, allowedSourceIds: localChatSources() });
     for (const [index, draft] of drafts.entries()) {
@@ -39,6 +40,7 @@ export function createArchiveServices({ storage, localChatSources, localWeCom, a
     }],
     ['/sales/api/archive/summary', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
+      if (!hostCollection) return reply(200, { online: false, disabled: true });
       try {
         return reply(200, await archiveSummary({ archiveHome, fetchImpl }));
       } catch (error) {
@@ -47,6 +49,9 @@ export function createArchiveServices({ storage, localChatSources, localWeCom, a
     }],
   ];
   async function handleAction(body) {
+    if (!hostCollection && ['archive-collect', 'archive-export'].includes(body.action)) {
+      throw new RequestError(409, '云端实例使用员工采集助手');
+    }
     if (body.action === 'archive-collect') {
       // 归档页的「采集」：只跑采集，不合并客资
       const collect = await collectNow({ archiveHome, fetchImpl });

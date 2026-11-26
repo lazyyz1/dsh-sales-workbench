@@ -1,4 +1,4 @@
-import { actorId, assertActorCurrent, can, canReadOwner, hasAllScope, withBrowserWrite } from './core/authorization.mjs';
+import { actorId, assertActorCurrent, can, canAccessOwner, canReadOwner, canWriteOwner, hasAllScope, withBrowserWrite } from './core/authorization.mjs';
 import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { customerLifecycle } from './customer-lifecycle.mjs';
@@ -189,6 +189,8 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
   const tasks = storage.doc('customer-followup-tasks');
   const outbox = storage.doc('customer-followup-outbox');
   let running = false;
+  let paused = false;
+  let manualWork;
   const manualQueue = new Set();
 
   const empty = () => ({ notes: {}, corrections: {}, actions: [], enrolled: false });
@@ -229,8 +231,8 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
   }
   function organizerFor(lead, actor, managerId) {
     if (!lead.owner?.id) return null;
-    if (!hasAllScope(actor)) return actorId(actor) === lead.owner.id ? actorId(actor) : null;
-    return can(actor, 'followup:organize-for-owner') ? managerId || null : null;
+    if (canWriteOwner(actor, lead.owner.id)) return actorId(actor);
+    return canAccessOwner(actor, lead.owner.id, 'followup:organize-for-owner') ? managerId || null : null;
   }
   const taskIsCurrent = task => task.credentialEpoch == null ||
     credentialEpoch?.(task.requestedBy) === task.credentialEpoch;
@@ -459,13 +461,13 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
     });
   }
   function drainManualQueue() {
-    if (running || !manualQueue.size) return;
+    if (paused || running || !manualQueue.size) return;
     const id = manualQueue.values().next().value;
     manualQueue.delete(id);
-    void withBrowserWrite(undefined, () => tick({ id })).catch(() => {});
+    manualWork = withBrowserWrite(undefined, () => tick({ id })).catch(() => {});
   }
   async function tick({ id, stopped = () => false, manualOnly = false } = {}) {
-    if (running || stopped() || storage.readOnly) return;
+    if (paused || running || stopped() || storage.readOnly) return;
     running = true;
     try {
       if (!id && !manualOnly && readTarget()?.auto === true) for (const [customerId, row] of files.entries()) {
@@ -506,7 +508,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
     const stableReceipt = receipt ? safeReceipt(receipt) : null;
     const runtime = status() || { ready: false, reason: '等待 Harness 处理' };
     const organizer = organizerFor(lead, actor, managerId);
-    const canEdit = !hasAllScope(actor) && actorId(actor) === lead.owner?.id;
+    const canEdit = canWriteOwner(actor, lead.owner?.id);
     return { id, name: input.name, canEdit, canOrganize: Boolean(organizer),
       canCancel: canEdit || Boolean(organizer && task?.requestedBy === organizer), inputVersion: input.inputVersion, picture: input.picture,
       progress: input.progress, recommendation: input.recommendation, notes: timeline.slice(offset, offset + 18), total: timeline.length,
@@ -526,7 +528,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
     const actor = actorId(context);
     return storage.transaction(() => {
       const lead = scope(id, context);
-      guard(!hasAllScope(context), 403, '请由当前负责销售维护档案');
+      guard(canWriteOwner(context, lead.owner?.id), 403, '请由当前负责销售维护档案');
       const row = currentFile(id), input = current(lead, row);
       guard(body.inputVersion === input.inputVersion, 409, '档案有更新，请刷新后重试');
       if (body.action === 'correct') {
@@ -587,7 +589,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
       return reply(200, { ...currentView(), testPublished: true });
     }
     if (body.action === 'retry-sync') {
-      guard(!hasAllScope(actor) && actorId(actor) === lead.owner?.id, 403, '请由负责销售重试发布');
+      guard(canWriteOwner(actor, lead.owner?.id), 403, '请由负责销售重试发布');
       const row = currentFile(lead.id);
       guard(row.operationId && publish, 409, '当前没有已保存的发布操作');
       await publish.run(row.operationId, { retry: true });
@@ -596,7 +598,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
     if (body.action === 'cancel') {
       storage.transaction(() => {
         const task = tasks.get(currentFile(lead.id).latestTask);
-        guard(!hasAllScope(actor) && actorId(actor) === lead.owner?.id || (hasAllScope(actor) && managerId && task?.requestedBy === managerId),
+        guard(canWriteOwner(actor, lead.owner?.id) || (managerId && task?.requestedBy === managerId),
           403, '请由负责人或发起整理的管理员取消');
         if (task && ['queued', 'running'].includes(task.state)) {
           manualQueue.delete(task.id);
@@ -609,7 +611,9 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
     edit(lead.id, actor, body);
     return reply(200, currentView());
   }
-  return { handle, tick, claim, service, finish, view, requestTask, checkInput(id) {
+  return { handle, tick, claim, service, finish, view, requestTask,
+    pause() { paused = true; return manualWork; }, resume() { paused = false; drainManualQueue(); },
+    checkInput(id) {
     const lead = getLead(id);
     if (!lead) return null;
     const input = current(lead);

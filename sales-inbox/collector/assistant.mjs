@@ -9,6 +9,7 @@ import { createCollectionSchedule } from './schedule.mjs';
 import { stageUpdate } from './update.mjs';
 import { httpsOrigin, writeJson } from './device-storage.mjs';
 import { pinnedFetch } from './pinned-https.mjs';
+import { collectorReleaseKey } from './release-signature.mjs';
 
 const updatePeriod = 60 * 60000;
 const pairingPoll = 3000;
@@ -30,10 +31,14 @@ export async function loadDevice(root, storage) {
     throw new Error('请重新下载采集助手');
   }
   if (config.tls) pinnedFetch(origin, config.tls);
+  if (config.releasePublicKey) collectorReleaseKey(config.releasePublicKey);
   const existing = await storage.read().catch(() => null);
-  const reuse = existing && !existing.revoked && existing.origin === origin && existing.tls?.fingerprint === config.tls?.fingerprint &&
-    existing.pairingCode === config.pairingCode;
-  const device = reuse ? existing : { origin, pairingCode: config.pairingCode, tls: config.tls,
+  const reuse = existing && !existing.revoked && existing.origin === origin && existing.pairingCode === config.pairingCode;
+  if (reuse && existing.releasePublicKey && existing.releasePublicKey !== config.releasePublicKey) {
+    throw new Error('安装包发布公钥发生变化，请重新配对');
+  }
+  const trust = { tls: config.tls, releasePublicKey: config.releasePublicKey };
+  const device = reuse ? { ...existing, ...trust } : { origin, pairingCode: config.pairingCode, ...trust,
     ...(config.pairingCode && config.waitInWorkbench === true && { waitInWorkbench: true }),
     installation: randomUUID(), nonce: randomBytes(32).toString('base64url') };
   await storage.write(device);
@@ -44,7 +49,8 @@ export async function loadDevice(root, storage) {
 export function createCollectorAssistant({ root, archiveHome, device, storage, version, checkClient, checkCollector,
   discoverAccounts, collect, openBrowser, officeCheck = false, fetchImpl, now = Date.now, log = console.warn }) {
   const origin = httpsOrigin(device.origin);
-  fetchImpl ??= device.tls ? pinnedFetch(origin, device.tls) : fetch;
+  fetchImpl ??= pinnedFetch(origin, device.tls);
+  const releaseKey = device.releasePublicKey && collectorReleaseKey(device.releasePublicKey);
   const endpoint = origin + '/sales/team-api/collector-device';
   let stopped = false;
   let pairing = false;
@@ -199,7 +205,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
       const failedFile = join(root, 'update-failed.json');
       const failed = existsSync(failedFile) ? JSON.parse(readFileSync(failedFile, 'utf8')) : null;
       if (release && failed?.version === release.version && now() - failed.at < 24 * updatePeriod) return;
-      stageReady = await stageUpdate({ root, version, release,
+      stageReady = await stageUpdate({ root, version, release, releaseKey,
         download: version => api('?release=' + encodeURIComponent(version), undefined, 120000) });
     } catch (error) { log('采集助手暂未更新', error.code || error.name); }
     finally { checkingUpdate = false; }

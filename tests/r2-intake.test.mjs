@@ -45,7 +45,11 @@ function event(type, timestamp, memberId = 'earliest') {
 
 test('callback and worker converge on one customer and immediately try the master row, with durable retry', async t => {
   const folder = mkdtempSync(join(tmpdir(), 'r2-intake-'));
-  t.after(() => import('node:fs/promises').then(fs => fs.rm(folder, { recursive: true, force: true })));
+  let core;
+  t.after(async () => {
+    await core?.stop();
+    await (await import('node:fs/promises')).rm(folder, { recursive: true, force: true });
+  });
   writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ corpId, secret, callGapMs: 0, intake: { callback },
     notify: { enabled: false, enabledAt: new Date(cutoff - 1000).toISOString() } }));
   const timers = new Map();
@@ -83,10 +87,9 @@ test('callback and worker converge on one customer and immediately try the maste
     row = { record_id: 'recIntake', fields: JSON.parse(init.body).fields };
     return Response.json({ code: 0, data: { record: row } });
   };
-  const core = createWorkbenchCore({ dataDir: folder, clock, fetch: fakeFetch,
+  core = createWorkbenchCore({ dataDir: folder, clock, fetch: fakeFetch,
     config: { env, workerHome: folder, archiveHome: folder, syncDaemon: false, prepareHost: false } });
   core.start();
-  t.after(() => core.stop());
   const storage = workbenchFor(folder);
   const route = core.signedCallback('/sales/callback/wecom');
   const send = async (type, member) => assert.equal((await route.fetch(event(type, Math.floor(now / 1000), member))).status, 200);

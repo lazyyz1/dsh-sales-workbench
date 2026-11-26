@@ -1,4 +1,4 @@
-. (Join-Path $PSScriptRoot 'package.ps1')
+﻿. (Join-Path $PSScriptRoot 'package.ps1')
 Add-Type -AssemblyName System.Windows.Forms, System.Drawing
 $root = Get-CollectorRoot
 $statusFile = Join-Path $root 'status.json'
@@ -44,12 +44,12 @@ $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 1000
 $timer.add_Tick({
     if (!(Test-Path -LiteralPath $statusFile)) { return }
-    try {
-        $script:status = [IO.File]::ReadAllText($statusFile, [Text.Encoding]::UTF8) | ConvertFrom-Json
-        if ($icons.ContainsKey([string]$script:status.color)) { $tray.Icon = $icons[$script:status.color] }
-        $tray.Text = '采集助手 · ' + $script:status.label
-        $collect.Enabled = $script:status.state -notin @('busy','pairing','revoked')
-    } catch [IO.IOException] { Write-Verbose '采集状态正在更新。' }
+    $next = Read-CollectorStatus $statusFile
+    if (!$next -or $next.label -isnot [string] -or $next.label.Length -gt 50) { return }
+    $script:status = $next
+    if ($icons.ContainsKey([string]$script:status.color)) { $tray.Icon = $icons[[string]$script:status.color] }
+    $tray.Text = '采集助手 · ' + $script:status.label
+    $collect.Enabled = $script:status.state -notin @('busy','pairing','revoked')
 })
 $tray.Visible = $true
 $timer.Start()

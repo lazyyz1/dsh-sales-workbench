@@ -5,6 +5,7 @@ import { createFeishuNotify, noticeLink, validChatId } from '../feishu-notify.mj
 import { firstResponseTiming } from '../first-response.mjs';
 import { RequestError } from './request-error.mjs';
 import { wecomBindingStatus } from '../people.mjs';
+import { actorContext, can } from './authorization.mjs';
 
 export function updateNotificationSettings(config, body, at) {
   const old = config.notify ?? {};
@@ -36,6 +37,9 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     });
   }
   const gatewayOrigin = () => gatewayConfig()?.origin?.origin || '';
+  const isBoss = person => accounts.rolesFor(person).some(role => ['boss', 'admin'].includes(role));
+  const canReceiveCustomer = person => person && person.status !== 'disabled' &&
+    can(actorContext(person.id, accounts.rolesFor(person)), 'customers:read');
   const feishu = createFeishuNotify({ readConfig: readSyncConfig, env, now, fetchImpl, directory: accounts.directory, companyIdentity, sandbox });
   const notices = createNotifications({
     folder, fetchImpl, now, readConfig: readSyncConfig, loadLeads: load, firstResponse, feishu, gatewayOrigin, sandbox,
@@ -44,20 +48,26 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     dailyReviewRows: daily.reviewRows, overdueDailyRows: daily.overdueRows,
     recipients: {
       admins() {
-        return accounts.members().filter(person => person.role === 'admin' && person.status === 'active' &&
+        return accounts.members().filter(person => isBoss(person) && person.status === 'active' &&
           person.feishu_tenant === companyIdentity()?.tenantKey &&
           !['pending-verify', 'mismatch'].includes(wecomBindingStatus(person))).map(person => person.id);
       },
       byWeCom(corpId, userId) {
-        return accounts.directory?.resolvePerson({ wecomCorpId: corpId, wecomUserId: userId })?.id ?? '';
+        const person = accounts.directory?.resolvePerson({ wecomCorpId: corpId, wecomUserId: userId });
+        return canReceiveCustomer(person) ? person.id : '';
       },
       forLead(lead, corpId) {
         const person = accounts.directory?.get(lead?.owner?.id ?? '');
-        return person && person.wecom_corp_id === corpId && person.status !== 'disabled' ? person.id : '';
+        return canReceiveCustomer(person) && person.wecom_corp_id === corpId && person.status !== 'disabled' ? person.id : '';
       },
       toWeCom(id, corpId) {
         const person = accounts.directory?.get(id);
-        return person && person.wecom_corp_id === corpId && person.status !== 'disabled' ? person.wecom_user_id : '';
+        return canReceiveCustomer(person) && person.wecom_corp_id === corpId && person.status !== 'disabled' ? person.wecom_user_id : '';
+      },
+      canReceiveCustomer: id => canReceiveCustomer(accounts.directory?.get(id)),
+      canReceiveTeam: id => {
+        const person = accounts.directory?.get(id);
+        return canReceiveCustomer(person) && (!accounts.directory.access(id).roles || isBoss(person));
       },
     },
     knownMembers(corpId) {
@@ -88,7 +98,7 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     catch (error) { throw new RequestError(error.status || 502, error.message, { cause: error }); }
   }
   async function modelPaused() {
-    const admins = accounts.members().filter(person => person.role === 'admin' && person.status === 'active' &&
+    const admins = accounts.members().filter(person => can(actorContext(person.id, accounts.rolesFor(person)), 'settings:manage') && person.status === 'active' &&
       person.feishu_tenant === companyIdentity()?.tenantKey);
     const results = await Promise.allSettled(admins.map(person => feishu.send({
       type: 'model-paused', lead: '', batch: String(now()), recipient: person.id,

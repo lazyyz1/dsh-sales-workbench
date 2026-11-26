@@ -139,10 +139,12 @@ function probeSync(workerHome, workerLogStatus) {
   };
 }
 
-export async function connectionStatus({ leads = [], archiveHome, workerHome = HERE, fetchImpl = fetch, workerLogStatus, readSyncConfig } = {}) {
+export async function connectionStatus({ leads = [], archiveHome, workerHome = HERE, fetchImpl = fetch, workerLogStatus,
+  readSyncConfig, hostCollection = true } = {}) {
   const wecom = await probeWecom(undefined, { fetchImpl, workerHome, readSyncConfig });
-  const archive = await archiveSummary({ archiveHome, fetchImpl }).catch(() => ({ online: false }));
-  const sync = probeSync(workerHome, workerLogStatus);
+  const archive = hostCollection ? await archiveSummary({ archiveHome, fetchImpl }).catch(() => ({ online: false })) :
+    { online: false, disabled: true };
+  const sync = hostCollection ? probeSync(workerHome, workerLogStatus) : { running: false, disabled: true };
   const wecomLeads = leads.filter(item => item.wecom);
   const feishuOk = wecomLeads.filter(item => item.feishuSync === '已同步').length;
   const feishuFail = wecomLeads.filter(item => item.feishuSync && item.feishuSync !== '已同步').length;

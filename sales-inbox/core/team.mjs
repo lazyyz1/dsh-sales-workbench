@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RequestError } from './request-error.mjs';
 import { isR4Endpoint } from './r4-routes.mjs';
-import { readBody, reply } from './http.mjs';
+import { readBody, reply, staticAsset } from './http.mjs';
 import { publicHttpsOrigin, requestPeer, sanitizedHeaders, withRequestPeer, wecomReturnCsp, workbenchCsp } from './trusted-web.mjs';
 
 export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, harnessEntry, workbenchOrigin, callbackUrl }) {
@@ -14,9 +14,14 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
     ['/sales/team-static/workspace.js', ['workspace.js', 'text/javascript; charset=utf-8']],
     ['/sales/team-static/workspace.css', ['workspace.css', 'text/css; charset=utf-8']],
   ]);
+  const staticHandlers = new Map([...teamAssets].filter(([path]) => path.startsWith('/sales/team-static/'))
+    .map(([path, [file, type]]) => [path, staticAsset(join(HERE, file), type)]));
   async function handleSalesTeam(request) {
     const url = new URL(request.url);
     const asset = teamAssets.get(url.pathname);
+    if (['GET', 'HEAD'].includes(request.method) && staticHandlers.has(url.pathname)) {
+      return staticHandlers.get(url.pathname)(request);
+    }
     if (request.method === 'GET' && asset) {
       if (harnessEntry && url.pathname === '/sales/team' && request.headers.get('sec-fetch-dest') === 'document') {
         // The iframe and office gateway still use the team document directly.

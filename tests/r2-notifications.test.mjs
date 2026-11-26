@@ -24,9 +24,12 @@ const appId = 'cli_test';
 const env = { DSH_SALES_FEISHU_APP_ID: appId, DSH_SALES_FEISHU_APP_SECRET: 'fake-app-secret' };
 const workbenchUrl = 'https://workbench.example';
 
-function folderFor(t) {
+function folderFor(t, stop = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), 'r2-notify-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(async () => {
+    await stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
   return dir;
 }
 function platform() {
@@ -63,7 +66,8 @@ function platform() {
 }
 
 async function setup(t) {
-  const folder = folderFor(t);
+  let core;
+  const folder = folderFor(t, () => core?.stop());
   const fake = platform();
   let now = start - 12 * 3600000;
   const timers = new Map();
@@ -73,7 +77,7 @@ async function setup(t) {
   writeFileSync(configPath, JSON.stringify({ corpId, notify: { enabled: false, workbenchUrl, workHours: '09:00-21:00' } }));
   writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify({ tenantKey }));
   let accounts;
-  const core = createWorkbenchCore({ dataDir: folder, clock, fetch: fake.fetch, config: {
+  core = createWorkbenchCore({ dataDir: folder, clock, fetch: fake.fetch, config: {
     workerHome: folder, archiveHome: folder, env, prepareHost: false, syncDaemon: false,
     createFeishuLogin(args) { accounts = args.accounts; return { teamAppId: () => appId }; },
   } });
@@ -97,7 +101,6 @@ async function setup(t) {
   accounts.manage(adminA.session(), inactive.id, 'role', 'admin');
   accounts.manage(adminA.session(), inactive.id, 'disable');
   core.start();
-  t.after(() => core.stop());
   const team = (user, path, body) => core.routes.get('/sales/team-api')(new Request(workbenchUrl + '/sales/team-api/' + path, {
     headers: { cookie: user.cookie, 'content-type': 'application/json' },
     ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),

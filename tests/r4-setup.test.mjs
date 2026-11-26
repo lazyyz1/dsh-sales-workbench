@@ -21,7 +21,11 @@ const ok = data => Response.json({ code: 0, data });
 
 function fixture(t, { sandbox, network, timeout, env = {}, gateway = true, portraitAcceptance = false } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'r4-setup-'));
-  t.after(() => rmSync(folder, { force: true, recursive: true }));
+  const cores = [];
+  t.after(async () => {
+    for (const core of cores.reverse()) await core.stop();
+    rmSync(folder, { force: true, recursive: true });
+  });
   const runtimeEnv = { DSH_SALES_CONFIG_KEY: '21'.repeat(32), ...env };
   write(folder, 'sales-feishu-company.json', { tenantKey });
   if (gateway) write(folder, 'sales-team-access.json', { origin, port: 3443 });
@@ -35,17 +39,20 @@ function fixture(t, { sandbox, network, timeout, env = {}, gateway = true, portr
   let accounts;
   let at = fixedNow;
   const logger = { error: assert.fail, warn() {}, log() {} };
-  const start = () => createWorkbenchCore({ dataDir: folder,
-    fetch: network || (() => assert.fail('Unexpected fetch')),
-    clock: { now: () => at },
-    config: { workerHome: folder, prepareHost: false, syncDaemon: false, env: runtimeEnv, sandbox,
-      setupTimeoutMs: timeout, createFeishuLogin(args) {
-        accounts = args.accounts;
-        return { teamAppId: () => appId };
-      } }, logger,
-  });
+  const start = () => {
+    const core = createWorkbenchCore({ dataDir: folder,
+      fetch: network || (() => assert.fail('Unexpected fetch')),
+      clock: { now: () => at },
+      config: { workerHome: folder, prepareHost: false, syncDaemon: false, env: runtimeEnv, sandbox,
+        setupTimeoutMs: timeout, createFeishuLogin(args) {
+          accounts = args.accounts;
+          return { teamAppId: () => appId };
+        } }, logger,
+    });
+    cores.push(core);
+    return core;
+  };
   const core = start();
-  t.after(() => core.stop());
   const make = (name, user, body, requestHeaders) => new Request(origin + name, { headers: {
     'content-type': 'application/json', ...(user && { cookie: user.cookie }), ...requestHeaders,
   }, ...(body !== undefined && { method: 'POST', body: JSON.stringify(body) }) });
@@ -77,7 +84,6 @@ test('the portrait acceptance marker leaves Feishu reads and model access open a
   const app = fixture(t);
   writeFileSync(join(app.folder, 'portrait-acceptance.local'), '');
   const guarded = app.start();
-  t.after(() => guarded.stop());
   guarded.start();
   assert.equal(guarded.health().feishu.readOnly, true);
   assert.equal(guarded.health().storage.status, 'ready');
@@ -264,7 +270,6 @@ test('imports the old config once, encrypts credentials and never echoes secrets
   }
   writeFileSync(join(app.folder, 'wecom-sync.config.json'), 'malformed legacy config ignored after import');
   const restarted = app.start();
-  t.after(() => restarted.stop());
   const setup = await jsonOf(app.hv('setup', undefined, restarted));
   assert.equal(setup.steps[4].fields.find(field => field.key === 'model').value, 'deployment-selected');
   assert.deepEqual(setup.steps[0].fields.find(field => field.key === 'appSecret').value, { set: true });

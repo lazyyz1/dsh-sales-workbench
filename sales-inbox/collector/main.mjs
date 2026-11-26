@@ -9,6 +9,7 @@ import { createDeviceStorage, writeJson } from './device-storage.mjs';
 import { createArchiveRuntime } from './archive-runtime.mjs';
 import { checkAutomaticClient, discoverWindowsAccounts } from './windows-wecom.mjs';
 import { policyPoll, versionPattern } from './protocol.mjs';
+import { collectorReleaseKey, verifyRelease } from './release-signature.mjs';
 
 const home = dirname(fileURLToPath(import.meta.url));
 const versionHome = dirname(home);
@@ -16,6 +17,16 @@ const version = readFileSync(join(versionHome, 'version.txt'), 'utf8').trim();
 if (process.argv.includes('--verify-package')) {
   if (!versionPattern.test(version) || !existsSync(join(versionHome, 'archive', 'WeComArchive.exe'))) {
     throw new Error('采集助手安装包不完整');
+  }
+  process.exit(0);
+}
+if (process.argv[2] === '--verify-release') {
+  const folder = process.argv[3];
+  const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const saved = await createDeviceStorage(folder, powershell).read();
+  const manifest = JSON.parse(readFileSync(join(folder, 'update.json'), 'utf8'));
+  if (!saved || (saved.releasePublicKey && !verifyRelease(manifest, collectorReleaseKey(saved.releasePublicKey)))) {
+    throw new Error('采集助手更新签名校验失败');
   }
   process.exit(0);
 }

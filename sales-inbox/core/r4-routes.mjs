@@ -69,8 +69,8 @@ export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, ac
     if (!names[endpoint].includes(request.method)) return errorReply(405, '不支持此操作方式', 'METHOD_NOT_ALLOWED');
     if (!trustedHarness && !['session-info', 'onboarding'].includes(endpoint)) {
       if (!can(session.actor, 'settings:manage')) return errorReply(403, '请使用管理员账号操作', 'ADMIN_ONLY');
-      if (!session.wecomSetup?.linked) return errorReply(403, '请先绑定企业微信。首次配置请使用本机 Harness。', 'WECOM_BINDING_REQUIRED');
-      if (session.wecomSetup.bindingStatus !== 'verified') {
+      if (!session.roles && !session.wecomSetup?.linked) return errorReply(403, '请先绑定企业微信。首次配置请使用本机 Harness。', 'WECOM_BINDING_REQUIRED');
+      if (!session.roles && session.wecomSetup.bindingStatus !== 'verified') {
         return errorReply(403, session.wecomSetup.message, 'WECOM_VERIFICATION_REQUIRED');
       }
     }

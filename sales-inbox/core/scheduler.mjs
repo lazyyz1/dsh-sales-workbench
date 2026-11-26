@@ -1,6 +1,32 @@
+import { mkdirSync } from 'node:fs';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+
+export function acquireSchedulerLease(folder) {
+  mkdirSync(folder, { recursive: true });
+  // The separate SQLite file uses an OS lock. Keep its inode in place across restarts.
+  const db = new DatabaseSync(join(folder, '.scheduler-lock.sqlite'));
+  try {
+    db.exec('PRAGMA busy_timeout = 0; BEGIN IMMEDIATE');
+  } catch (error) {
+    db.close();
+    if ([5, 6].includes(error.errcode & 255)) {
+      throw Object.assign(new Error('此数据目录已有工作台实例持有调度锁'), { code: 'WORKBENCH_ALREADY_RUNNING' });
+    }
+    throw error;
+  }
+  let held = true;
+  return () => {
+    if (!held) return;
+    held = false;
+    db.close();
+  };
+}
+
 export function createScheduler(tasks, { clock = globalThis, logger = console } = {}) {
   const timers = new Map();
   const inFlight = new Set();
+  const runningTasks = new Set();
   let running = false;
   let stopping;
 
@@ -9,10 +35,14 @@ export function createScheduler(tasks, { clock = globalThis, logger = console } 
     running = true;
     for (const [name, interval, tick, errorLabel] of tasks) {
       const timer = clock.setInterval(() => {
-        if (!running) return;
+        if (!running || runningTasks.has(name)) return;
+        runningTasks.add(name);
         const work = Promise.resolve().then(() => running && tick(() => !running))
           .catch(error => logger.error('[sales-inbox]', errorLabel, error.code || error.message))
-          .finally(() => inFlight.delete(work));
+          .finally(() => {
+            runningTasks.delete(name);
+            inFlight.delete(work);
+          });
         inFlight.add(work);
       }, interval);
       timers.set(name, timer);

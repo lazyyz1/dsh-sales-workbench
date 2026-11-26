@@ -6,6 +6,7 @@ import { appointmentStatus } from '../appointment-review.mjs';
 import { businessDate } from '../sales-daily.mjs';
 import { RequestError } from './request-error.mjs';
 import { readBody, reply } from './http.mjs';
+import { canReadOwner } from './authorization.mjs';
 
 export function createFollowupServices({ storage, settings, accounts, getLead, readMessages, dossiers, gradeSuggestions,
   appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
@@ -64,16 +65,17 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
   publisher = createFollowupPublisher({ storage, source: followup.source, readTarget, transport,
     checkInput: followup.checkInput, expectedRow: id => customerMaster.originalReceipt(id), canWrite, now });
 
-  async function configuration(request) {
+  async function configuration(request, actor = 'manager') {
     if (request.method === 'GET') {
       return reply(200, { config: settings.get('followup') || {}, original: { configured: Boolean(original().base && original().table),
-        table: original().table || null, keyField: original().keyField }, people: accounts.list().map(({ id, name }) => ({ id, name })),
+        table: original().table || null, keyField: original().keyField }, people: accounts.list({ includeCustomers: false }).map(({ id, name }) => ({ id, name })),
       targetReady: Boolean(readTarget()), transportReady: Boolean(transport()), writePermitted: canWrite(),
       runtime: harness?.status() || proxyRunner.status() });
     }
     const body = await readBody(request);
     if (body.action === 'candidates') {
       const lead = getLead(body.id);
+      if (!canReadOwner(actor, lead?.owner?.id)) throw new RequestError(403, '无权读取此客户的跟进档案');
       const target = readTarget();
       const api = transport();
       const parent = target?.parents[lead?.owner?.id];
@@ -89,6 +91,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     }
     if (body.action === 'bind') {
       const lead = getLead(body.id);
+      if (!canReadOwner(actor, lead?.owner?.id)) throw new RequestError(403, '无权绑定此客户的跟进档案');
       if (!lead?.owner?.id) throw new RequestError(404, '找不到已分派的客户');
       const result = await publisher.bind(lead.id, lead.owner.id, body.nodeToken);
       return reply(200, { url: result.url });

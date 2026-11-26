@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { generateCaseDraft, generateChatWorkspaceAnalysis, generateCustomerAnalysis, profileModel, readApiKey } from '../profile.mjs';
@@ -33,7 +33,7 @@ import { createFeishuCardCallback, feishuCardPath } from '../feishu-card-callbac
 import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
 import { createTeamRoutes } from './team.mjs';
 import { createWeComDaemon } from './wecom-daemon.mjs';
-import { createScheduler } from './scheduler.mjs';
+import { acquireSchedulerLease, createScheduler } from './scheduler.mjs';
 import { reply } from './http.mjs';
 import { routeSpecs } from './routes.mjs';
 import { createWorkbenchConfig, readLegacyConfig, readLegacyDeployment } from '../workbench-config.mjs';
@@ -45,7 +45,10 @@ import { staffQrData } from './staff-qr.mjs';
 import { createStaffInstaller } from '../setup/staff-installer.mjs';
 import { createR4Routes } from './r4-routes.mjs';
 import { createFollowupServices } from './followup.mjs';
-import { actorId, hasAllScope } from './authorization.mjs';
+import { actorId, canReadOwner } from './authorization.mjs';
+import { createPlatformRegistry } from '../platform/registry.mjs';
+import { salesManifest } from '../platform/sales.mjs';
+import { staticAsset } from './http.mjs';
 import { publicHttpsOrigin } from './trusted-web.mjs';
 
 const HERE = fileURLToPath(new URL('../', import.meta.url));
@@ -53,11 +56,12 @@ const HERE = fileURLToPath(new URL('../', import.meta.url));
 export function createWorkbenchCore({ dataDir: folder, config = {}, clock = globalThis, fetch: rawFetch = globalThis.fetch, logger = console } = {}) {
   if (!folder) throw new Error('DSH_SALES_LAB_DATA is required for the sales workbench');
   const sourceEnv = config.env || process.env;
+  const hostCollection = config.cloud !== true && process.platform === 'win32';
   const portraitAcceptance = existsSync(join(folder, 'portrait-acceptance.local'));
   const enablePurchases = true;
   const useHarnessModel = config.harnessEntry === true && sourceEnv.DSH_SALES_SANDBOX_LOCAL !== '1';
   const now = clock.now ? () => clock.now() : Date.now;
-  const archiveHome = config.archiveHome || (sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1' ? join(folder, 'archive') : join(HERE, 'archive'));
+  const archiveHome = config.archiveHome || (!hostCollection || sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1' ? join(folder, 'archive') : join(HERE, 'archive'));
   const workerHome = config.workerHome || folder;
   const legacy = () => {
     const legacyHome = !config.workerHome && !existsSync(join(folder, 'wecom-sync.config.json')) ? HERE : workerHome;
@@ -69,13 +73,15 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   };
   mkdirSync(folder, { recursive: true });
   const storage = initializeWorkbench(folder, { requirePeople: true, log: (...args) => logger.error(...args) });
-  const settings = createWorkbenchConfig(folder, { env: sourceEnv, legacy, readOnly: storage.readOnly });
+  const settings = createWorkbenchConfig(folder, { env: sourceEnv, legacy, readOnly: storage.readOnly, storage });
   const env = settings.env;
   const sandbox = createSandbox({ readConfig: () => settings.get('sandbox'), storage, now, feishuReadOnly: portraitAcceptance });
   const ai = createAiShadow({ storage, now, logger, alert: () => notices.modelPaused() });
   const fetchImpl = sandbox.guard(ai.wrapModel(rawFetch));
-  const { ensureEnvironment, repairEnvironment, readSyncConfig, writeSyncConfig, configView } =
+  const { ensureEnvironment, repairEnvironment: repairHost, readSyncConfig, writeSyncConfig, configView } =
     createWeComEnvironment({ home: workerHome, logger, archiveHome, settings, port: config.workerPort, ensureSyncDaemon: () => daemon.ensure() });
+  const hostUnavailable = () => { throw new RequestError(409, '云端实例由员工采集助手提供企微会话'); };
+  const repairEnvironment = hostCollection ? repairHost : hostUnavailable;
   const residentSetting = () => settings.get('residentWeComIntake');
   function approvedIntake() {
     const approval = residentSetting();
@@ -89,7 +95,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   const intakeEnabled = () => residentSetting() ? Boolean(approvedIntake()) : !portraitAcceptance;
   const daemon = createWeComDaemon({ home: workerHome, script: join(HERE, 'wecom-sync.mjs'),
-    readConfig: readSyncConfig, logger, enabled: intakeEnabled() && config.syncDaemon !== false, port: config.workerPort,
+    readConfig: readSyncConfig, logger, enabled: hostCollection && intakeEnabled() && config.syncDaemon !== false, port: config.workerPort,
     intakeSince: portraitAcceptance ? approvedIntake()?.since : undefined,
     pipeLogs: config.harnessEntry === false, dataDir: folder, env: sourceEnv });
   const ensureSyncDaemon = daemon.ensure;
@@ -149,7 +155,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     createAnalysisProjections({ folder, readMessages, hasModel, unifiedAnalysis, ai, fieldVersion, portraitAcceptance, enablePurchases,
       generateDossier: input => generateCustomerAnalysis(input, modelOptions()),
       readContext: (lead, persist) => chatWorkspace.readCustomerContext(lead, persist) });
-  const desktopOnboarding = createWindowsOnboarding(archiveHome);
+  const desktopOnboarding = hostCollection ? createWindowsOnboarding(archiveHome) : hostUnavailable;
   const includeDailyLead = isMasterCustomer;
   let reports;
   function reportServices() {
@@ -185,10 +191,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     folder, readMessages, chatWorkspace, getLead, localWeCom, fieldVersion, hasModel, profileModel: () => profileModel(env), generateCustomerAnalysis: input => generateCustomerAnalysis(input, modelOptions()),
     dossiers, originalCustomers, customerMaster, now, ai, portraitAcceptance, enablePurchases,
   });
+  const releasePublicKey = sourceEnv.DSH_SALES_COLLECTOR_RELEASE_PUBLIC_KEY;
   const devices = createCollectorDevices({ storage, directory: accounts.directory, tenant: () => companyIdentity()?.tenantKey,
     corpId: () => readSyncConfig().corpId, publicOrigin: () => gatewayConfig()?.origin?.origin,
-    publicTls: () => staffInstaller.tls(),
-    releaseDir: join(folder, 'collector-release'), now });
+    publicTls: () => staffInstaller.tls() ?? (releasePublicKey && !gatewayConfig()?.peers ? { mode: 'public' } : undefined),
+    releaseDir: join(folder, 'collector-release'), releasePublicKey,
+    requireSigned: !hostCollection, now });
   const staffInstaller = createStaffInstaller({ gatewayConfig, release: devices.release, readRelease: devices.readRelease,
     downloadStatus: devices.downloadStatus, logger });
   const firstResponse = createFirstResponse({ readConfig: readSyncConfig, readLocalEvidence: localWeCom.firstResponseEvidence,
@@ -234,7 +242,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     isSandbox: () => sandbox.settings().enabled, folder, now });
   function ownedLeadsFor(actor) {
     const id = actorId(actor);
-    return id ? load(hasAllScope(actor) ? undefined : id).filter(isMasterCustomer) : [];
+    return id ? load(typeof actor === 'string' && id !== 'manager' ? id : undefined)
+      .filter(lead => isMasterCustomer(lead) && canReadOwner(actor, lead.owner?.id)) : [];
   }
   const workbenchOrigin = () => gatewayConfig()?.origin.origin ||
     publicHttpsOrigin(config.publicOrigin || settings.get('feishu')?.publicOrigin);
@@ -254,7 +263,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     leadsFor: id => leadServices.projectCustomers(ownedLeadsFor(id), id), ownedLeadsFor,
     firstResponseToday: actor => {
       const team = ownedLeadsFor('manager');
-      return firstResponse.report(team, peopleFor(team).filter(person => hasAllScope(actor) || person.id === actorId(actor)), businessDate(now()));
+      return firstResponse.report(team, peopleFor(team).filter(person => canReadOwner(actor, person.id)), businessDate(now()));
     },
     masterConfigured, collectionStatus, collectorRoutes, r4, transcriptionAvailable: config.harnessEntry === false || sandbox.settings().enabled ? false : undefined,
     enableSalesView: portraitAcceptance,
@@ -269,6 +278,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
     callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse,
     onIntake: () => portraitAcceptance ? undefined : notices.tick(), firstResponse,
+    publish: (...args) => platform.context('sales').publish(...args),
     uploadNewCustomer: id => reportServices().intakeMaster.upload(id),
     logger, now, sandbox, transcriptionAvailable: config.harnessEntry === true && !sandbox.settings().enabled });
   const { payload, syncWeComLead, withLeadRefresh, wecomWorker, importWeCom, changeWeComLifecycle } = leadServices;
@@ -289,18 +299,16 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     } };
   }
 
-  const archive = createArchiveServices({ storage, localChatSources, localWeCom, archiveHome, fetchImpl });
+  const archive = createArchiveServices({ storage, localChatSources, localWeCom, archiveHome, fetchImpl, hostCollection });
   const connections = createConnectionRoutes({ configView, load, checkFeishu, notices, intakeStatus, notifySettings, customerAnalysis,
     collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload, fetchImpl, archiveHome, workerHome,
-    workerPort: config.workerPort, workerLogStatus: config.harnessEntry === false ? daemon.logStatus : undefined });
+    hostCollection, workerPort: config.workerPort, workerLogStatus: config.harnessEntry === false ? daemon.logStatus : undefined });
   const teamRoutes = createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, harnessEntry: config.harnessEntry,
     workbenchOrigin, callbackUrl: () => wecomLoginConfig().redirectUrl });
   const accountsRoute = createAccountsRoute({
     accounts, gatewayConfig, feishuLogin, wecomLoginConfig, companyIdentity, readOnlyResponse, readSyncConfig, storage, settings,
   });
-  const workspaceAsset = (file, type) => () => new Response(readFileSync(join(HERE, file)), {
-    headers: { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
-  });
+  const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
   const handlers = new Map([
     ['/api/sales/knowledge', knowledge],
     ...['session-info', 'setup', 'sandbox-log', 'ai-shadow', 'onboarding'].map(name =>
@@ -335,12 +343,14 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       } });
     }],
   ]);
+  const platform = createPlatformRegistry({ storage, now, manifests: [salesManifest(handlers, routeSpecs)] });
+  platform.init();
   const routes = new Map(routeSpecs.map(spec => [spec.path, async request => {
     try {
       if (storage.readOnly && request && request.method !== 'GET' &&
           !['/api/sales/setup', '/api/sales/ai-shadow'].includes(spec.path) &&
           !(spec.path === '/sales/team-api' && /\/(?:setup|ai-shadow)$/.test(new URL(request.url).pathname))) throw storage.unavailable();
-      return await handlers.get(spec.path)(request);
+      return await platform.dispatch(spec.path, request);
     } catch (error) {
       const known = error instanceof RequestError || error instanceof WorkbenchStorageError;
       if (!known) logger.error('[sales-inbox]', error);
@@ -364,6 +374,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     onError: error => logger.warn('[sales-inbox] 新客群提醒发送待确认', error.status || error.code || error.name),
   });
   const scheduler = createScheduler([
+    ...(platform.hasSubscribers ? [['platform-outbox', 2000, platform.drain, '平台事件投递失败']] : []),
     ...(!portraitAcceptance ? [['notifications', 15000, notices.tick, '工作台通知任务失败']] : []),
     ...(intakeEnabled() ? [
       ...(newFriends.enabled() ? [['wecom-new-friend', 8000, newFriends.tick, '新客群提醒任务失败']] : []),
@@ -380,26 +391,55 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...(config.followupHarness || config.followupBridge || followup.auto() ? [
       ['customer-followup', 6000, stopped => followup.tick({ stopped, manualOnly: portraitAcceptance }), '客户跟进档案任务暂时无法处理'],
     ] : []),
-    ...(intakeEnabled() && config.syncDaemon !== false ? [
+    ...(hostCollection && intakeEnabled() && config.syncDaemon !== false ? [
       ['wecom-sync', 15000, () => intakeEnabled() && daemon.ensure(), '企微同步器启动失败'],
     ] : []),
   ], { clock, logger });
   let active = false;
+  let release;
+  let startup;
+  let stopping;
   function start() {
-    if (active || storage.readOnly) return;
+    if (active || storage.readOnly) return startup;
+    if (stopping) return stopping.then(start);
+    release = config.schedulerLeaseHeld ? null : acquireSchedulerLease(folder);
+    try {
+      storage.open();
+    } catch (error) {
+      storage.close();
+      release?.();
+      throw error;
+    }
     if (portraitAcceptance) logger.log('[sales-inbox] 画像验收模式：' + (approvedIntake() ?
       '进线、原表和测试群提醒按确认范围常驻运行' : '仅处理手动发起的跟进整理'));
-    if (!portraitAcceptance && config.prepareHost !== false && !sandbox.settings().enabled) {
+    if (hostCollection && !portraitAcceptance && config.prepareHost !== false && !sandbox.settings().enabled) {
       cleanupLegacyArchive(join(archiveHome, 'serverData', 'archive.db'), join(folder, 'legacy-simulation-backups'));
       try { ensureEnvironment(); } catch (error) { logger.error('[sales-inbox] 环境自检异常', error.message); }
     }
+    followup.resume();
     daemon.start();
     scheduler.start();
     active = true;
+    startup = platform.start();
+    return startup;
+  }
+  function quiesce() {
+    active = false;
+    return Promise.all([scheduler.stop(), followup.pause()]);
   }
   function stop() {
-    active = false;
-    return Promise.all([scheduler.stop(), daemon.stop(), staffInstaller.stop()]);
+    return stopping ??= (async () => {
+      const results = await Promise.allSettled([quiesce(), daemon.stop(), staffInstaller.stop(), startup]);
+      try { await platform.stop(); } finally {
+        settings.clear();
+        storage.close();
+        release?.();
+        release = undefined;
+        startup = undefined;
+      }
+      const failure = results.find(result => result.status === 'rejected');
+      if (failure) throw failure.reason;
+    })().finally(() => { stopping = undefined; });
   }
   function health() {
     return {
@@ -411,5 +451,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       model: { configured: hasModel() },
     };
   }
-  return { routes, start, stop, health, isWorker: wecomWorker, gatewayConfig, wecomLoginConfig, signedCallback, staffInstaller, followup };
+  return { routes, start, stop, quiesce, health, isWorker: request => hostCollection && wecomWorker(request),
+    gatewayConfig, wecomLoginConfig, signedCallback, staffInstaller, followup, platform };
 }
