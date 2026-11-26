@@ -2,11 +2,10 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { archiveMessageTypes, archivePayloadColumns, serializeArchiveMessage } from './archive-messages.mjs';
+import { archiveMessageTypes, archivePayloadColumns, outgoingMessageKind, serializeArchiveMessage } from './archive-messages.mjs';
 
 export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 // The raw system types classified by the 0.0.18 parser, including old stubs tagged unsupported.
-const systemRawTypes = new Set([38, 40, 501, 503, 671, 10000, 1001, 1002, 1004, 1006, 1017, 1018, 1022, 1051, 1052, 1055, 1073, 2063]);
 
 function read(archiveHome, callback, empty) {
   const file = join(archiveHome, 'serverData', 'archive.db');
@@ -31,7 +30,8 @@ export function sourceIdentity(db, source) {
     ? db.prepare('SELECT display_name, metadata_json FROM participants WHERE participant_id = ?').get(own[0].id) : null;
   const info = metadata(person);
   return { sender: own.length === 1 ? own[0].id : undefined, label: person?.display_name || '',
-    organization: info.organization || '', userId: typeof info.wecom_userid === 'string' ? info.wecom_userid : '' };
+    organization: info.organization || '', userId: typeof info.wecom_userid === 'string' ? info.wecom_userid : '',
+    corpId: typeof info.corp_id === 'string' ? info.corp_id : undefined };
 }
 
 const databaseFiles = ['message.db', 'session.db', 'user.db'];
@@ -115,19 +115,18 @@ function isContactAddition(row) {
   } catch { return false; }
 }
 
-export function archiveSource(db, source, installation, externalIds, selectDelta) {
+export function archiveSource(db, source, installation, externalIds, selectDelta, onlyConversation) {
   const chats = db.prepare(`SELECT c.conversation_id id, c.display_name name, max(m.sent_at) lastAt
     FROM messages m JOIN conversations c ON c.conversation_id = m.conversation_id
     WHERE m.source_instance_id = ? AND c.conversation_type = 'direct'
-      AND (m.message_type = 'system' OR (m.direction IN ('incoming', 'outgoing') AND m.message_type IN (${archiveMessageTypes})))
+      AND (m.message_type = 'system' OR m.message_type IN (${archiveMessageTypes}))
     GROUP BY c.conversation_id, c.display_name ORDER BY lastAt DESC`).all(source);
   const participants = db.prepare('SELECT participant_id, display_name, participant_kind, metadata_json FROM participants WHERE participant_id = ?');
   const senders = db.prepare(`SELECT DISTINCT sender_id id FROM messages WHERE source_instance_id = ?
     AND conversation_id = ? AND direction = 'incoming' AND sender_id IS NOT NULL AND message_type IN (${archiveMessageTypes})`);
   const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
   const filter = `FROM messages WHERE source_instance_id = ? AND conversation_id = ?
-    AND direction IN ('incoming', 'outgoing') AND message_type IN (${archiveMessageTypes})
-    AND stable_message_id IS NOT NULL AND (message_type <> 'text' OR trim(body_text) <> '')`;
+    AND message_type IN (${archiveMessageTypes})`;
   const projection = `SELECT stable_message_id id, sent_at at, direction, body_text body, message_type type, ${archivePayloadColumns(columns)}`;
   const allMessages = !selectDelta && db.prepare(projection + ' ' + filter + ' ORDER BY sent_at, stable_message_id');
   let messageById;
@@ -153,26 +152,26 @@ export function archiveSource(db, source, installation, externalIds, selectDelta
     return body ? { id: digest([source, row.id]), at: row.at, direction: row.direction, ...body } : null;
   };
   for (const chat of chats) {
+    const keyForChat = digest([key, chat.id]);
+    if (onlyConversation && keyForChat !== onlyConversation) continue;
     let contacts = senders.all(source, chat.id);
     if (contacts.length === 0 && identity.sender && peers) contacts = peers.all(chat.id, identity.sender);
     const peer = contacts.length === 1 && contacts[0].id !== identity.sender
       ? participants.get(contacts[0].id) ?? { participant_id: contacts[0].id } : null;
     const kind = classify(peer, externalIds);
-    if (kind === 'exclude' || /^(文件传输助手|企业微信团队|系统通知)$/.test(peer?.display_name || chat.name || '')) continue;
-    const keyForChat = digest([key, chat.id]);
+    if (kind === 'exclude' || /^(MAIL|FILEASSIST)$/i.test(chat.id || '') ||
+        /^(文件传输助手|企业微信团队|系统通知|企业邮箱|智能助理)$/.test(peer?.display_name || chat.name || '')) continue;
     const selected = selectDelta ? selectDelta(keyForChat, versionRows.all(source, chat.id),
       id => serialize(messageById.get(source, chat.id, id)), id => digest([source, id]))
       : { messages: allMessages.all(source, chat.id).map(serialize).filter(Boolean) };
     const timeline = (selected.times || selected.messages).filter(row => Number.isFinite(Date.parse(row.at)));
     const firstAt = timeline.reduce((first, row) => !first || Date.parse(row.at) < Date.parse(first) ? row.at : first, '');
-    const firstOutgoingAt = timeline.filter(row => row.direction === 'outgoing' &&
-      !systemRawTypes.has(Number(row.raw_type)) &&
-      (!(row.kind === 'placeholder' || row.type === 'unsupported') || (row.raw_type != null && /^-?\d+$/.test(row.raw_type)))).reduce(
+    const firstOutgoingAt = timeline.filter(row => outgoingMessageKind(row) === 'human').reduce(
       (first, row) => !first || Date.parse(row.at) < Date.parse(first) ? row.at : first, '');
     const { times, ...selection } = selected;
     const addedAt = addition.iterate(source, chat.id).find(row => Number.isFinite(Date.parse(row.at)) &&
       isContactAddition(row))?.at;
-    if (!firstAt && !addedAt) continue;
+    if (!firstAt && !addedAt && !selection.repair?.length) continue;
     const info = metadata(peer);
     conversations.push({
       conversation: keyForChat, legacy: digest([source, chat.id]),
@@ -187,6 +186,8 @@ export function archiveSource(db, source, installation, externalIds, selectDelta
   }
   return {
     key, label: identity.label || '本机来源 ' + key.slice(0, 6), hasName: Boolean(identity.label),
-    organization: identity.organization, userId: identity.userId, lastAt: chats[0]?.lastAt || '', conversations,
+    organization: identity.organization, userId: identity.userId, corpId: identity.corpId,
+    fingerprint: identity.sender ? digest(['wecom-archive-account', identity.sender]) : '',
+    lastAt: chats[0]?.lastAt || '', conversations,
   };
 }

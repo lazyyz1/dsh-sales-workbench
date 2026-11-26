@@ -100,28 +100,29 @@ test('first read, explicit source consent, stable customer and message import, a
   assert.equal(preview.sources[0].customers, 2);
   assert.equal(preview.sources[0].unknown.length, 1);
   const source = preview.sources[0].key;
-  const partial = await click('confirm', { source });
+  const pending = await click('confirm', { source });
+  assert.equal(pending.receipt.pendingClaim, 2);
+  assert.equal(pending.receipt.newMessages, 0);
+  const { claims: partialClaims } = await customerClaims(store);
+  await createClaimCustomer(store, partialClaims[0]);
+  const partial = await click('resume');
   assert.equal(partial.receipt.failures.length, 1);
   assert.equal(partial.resumable, true);
-  assert.equal(lostReceipt.pendingClaim, 1);
   assert.equal(lostReceipt.newCustomers, 0);
-  assert.equal(lostReceipt.customerId, undefined);
-  assert.equal(owned(actor.owner).length, 0);
-  const { claims: partialClaims } = await customerClaims(store);
-  assert.deepEqual(partialClaims.map(claim => claim.id), [lostReceipt.claimId]);
-  await createClaimCustomer(store, partialClaims[0]);
+  assert.ok(lostReceipt.customerId);
   assert.equal(owned(actor.owner).length, 1);
   bridge = create();
   const first = await click('resume');
   assert.equal(first.receipt.newCustomers, 0);
   assert.equal(first.receipt.pendingClaim, 1);
-  assert.equal(first.receipt.newMessages, 4);
+  assert.equal(first.receipt.newMessages, lostReceipt.newMessages);
   assert.equal(first.resumable, false);
   assert.equal(first.sources[0].unknown.length, 1);
   const { claims: resumedClaims } = await customerClaims(store);
   assert.equal(resumedClaims.length, 1);
   assert.equal(owned(actor.owner).length, 1);
   await createClaimCustomer(store, resumedClaims[0]);
+  assert.equal((await click('resume')).receipt.newMessages, 4);
   const leads = owned(actor.owner);
   assert.equal(leads.length, 2);
   const lead = leads.find(item => store.summary(item).count === 3);
@@ -310,11 +311,13 @@ test('old conversation mapping is kept and batch ownership comes from the signed
   const owned = id => id === actor.owner ? [lead] : [];
   assert.equal((await store.receive(request({ leadId: lead.id, source: oldScope, messages: [message] }), actor.owner, owned)).status, 200);
   const source = 'a'.repeat(64);
-  const batch = { action: 'batch', source, legacy: oldScope, batch: 'b'.repeat(64),
+  const batch = { action: 'batch', collectorProtocolVersion: 2, source, legacy: oldScope, batch: 'b'.repeat(64),
     conversation: 'c'.repeat(64), owner: 'other', kind: 'external', messages: [message] };
   assert.equal((await store.onboard(request(batch), actor, owned)).status, 409);
   await store.onboard(request({ action: 'confirm', source }), actor, owned);
-  const result = await (await store.onboard(request(batch), actor, owned)).json();
+  const grant = await (await store.onboard(request({ action: 'identify', collectorProtocolVersion: 2, source,
+    conversation: batch.conversation, legacy: oldScope }), actor, owned)).json();
+  const result = await (await store.onboard(request({ ...batch, admission: grant.admission }), actor, owned)).json();
   assert.equal(result.customerId, lead.id);
   assert.equal(result.newCustomers, 0);
   assert.equal(result.existingMessages, 1);

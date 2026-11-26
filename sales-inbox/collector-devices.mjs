@@ -2,11 +2,17 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { RequestError } from './core/request-error.mjs';
-import { collectorStatuses, isNewerVersion, maxPackageBytes, normalFreshness, normalInterval, packageHashPattern, urgentFreshness, urgentInterval, versionPattern } from './collector/protocol.mjs';
-import { addCollectorConfig } from './collector/zip.mjs';
+import { collectorProtocolVersion, collectorStatuses, isNewerVersion, maxPackageBytes, normalFreshness, normalInterval, packageHashPattern, urgentFreshness, urgentInterval, versionPattern } from './collector/protocol.mjs';
+import { addCollectorConfig, appendZipEntries, collectorPackageVersion } from './collector/zip.mjs';
 import { wecomBindingStatus, wecomMismatchMessage } from './people.mjs';
+import { windowsInstaller } from './setup/staff-installer.mjs';
+import { rateLimit } from './core/trusted-web.mjs';
+import { revokeDevice } from './core/revocation.mjs';
+import { collectorReleaseKey, verifyRelease } from './collector/release-signature.mjs';
 
 const pairingLifetime = 15 * 60000;
+const manualCollectionLifetime = 3 * 60000;
+const manualCollectionRunLifetime = 15 * 60000;
 const keyPattern = /^[A-Za-z0-9_-]{43}$/;
 const idPattern = /^[a-f0-9-]{36}$/;
 const sourcePattern = /^[a-f0-9]{64}$/;
@@ -16,9 +22,23 @@ const equal = (left, right) => typeof left === 'string' && typeof right === 'str
   left.length === right.length && timingSafeEqual(Buffer.from(left), Buffer.from(right));
 const reply = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
 
-export function createCollectorDevices({ storage, directory, tenant, corpId, publicOrigin, publicTls = () => undefined, releaseDir, now = Date.now }) {
+export function createCollectorDevices({ storage, directory, tenant, corpId, publicOrigin, publicTls = () => undefined,
+  releaseDir, releasePublicKey, requireSigned = false, now = Date.now }) {
+  const releaseKey = releasePublicKey && collectorReleaseKey(releasePublicKey);
   const records = storage.doc('collector-devices');
+  const anonymous = storage.doc('collector-anonymous-pairing');
+  if (!storage.readOnly) storage.transaction(() => {
+    for (const [id, row] of records.entries()) {
+      if (!row.anonymous || row.personId || row.signingKey) continue;
+      if (row.expiresAt > now()) anonymous.set(id, row);
+      records.delete(id);
+    }
+  });
+  const anonymousAllowed = rateLimit(now, { limit: 16, capacity: 512, duration: 60000 });
   const names = storage.doc('collector-member-names');
+  const installKey = randomBytes(32);
+  const installCode = id => id + '.' + createHmac('sha256', installKey).update(id).digest('base64url');
+  const installerUrl = id => '/sales/team-api/collector?installer=' + encodeURIComponent(id);
   const nameKey = row => JSON.stringify([row.personId, row.corpId, row.userId]);
   const identityFor = person => ({ personId: person.id, tenant: person.feishu_tenant,
     corpId: person.wecom_corp_id, userId: person.wecom_user_id });
@@ -29,15 +49,17 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       (!corpId() || row.corpId === corpId()) && person.wecom_corp_id === row.corpId && person.wecom_user_id === row.userId);
   }
 
-  function issue(person) {
+  function issue(person, installSession) {
     return storage.transaction(() => {
       for (const [id, row] of records.entries()) {
-        if (!row.signingKey && row.expiresAt <= now()) records.delete(id);
+        if (row.pairedAt == null && !row.signingKey && (row.expiresAt <= now() ||
+          installSession && row.installSession === installSession && row.personId === person.id)) records.delete(id);
       }
       const id = randomUUID();
-      const code = id + '.' + random();
+      const code = installSession ? installCode(id) : id + '.' + random();
       const row = { personId: person.id, tenant: person.feishu_tenant, corpId: person.wecom_corp_id,
-        userId: person.wecom_user_id, expiresAt: now() + pairingLifetime, code: hash(code) };
+        userId: person.wecom_user_id, expiresAt: now() + pairingLifetime, code: hash(code),
+        ...(installSession && { installSession }) };
       if (!row.corpId || !row.userId || !current(row)) throw new RequestError(409, '请先绑定企业微信');
       records.set(id, row);
       return code;
@@ -46,73 +68,94 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
 
   const unavailable = () => new RequestError(410, '配对码已过期或已用过，请重新下载采集助手');
   function pending(id) {
-    const row = idPattern.test(id || '') && records.get(id);
+    const row = typeof id === 'string' && idPattern.test(id) && (records.get(id) || anonymous.get(id));
     if (!(row?.anonymous && !row.personId || current(row)) || row.expiresAt <= now()) throw unavailable();
     return row;
   }
   const signature = (id, row, nonce) => createHmac('sha256', row.signingKey).update(id + '.' + nonce).digest('base64url');
 
-  function begin({ code, nonce, name } = {}) {
+  function begin({ code, nonce, name } = {}, peer = 'unknown') {
     if (typeof nonce !== 'string' || !keyPattern.test(nonce) ||
       typeof name !== 'string' || !name.trim() || name.length > 100) throw unavailable();
     return storage.transaction(() => {
       if (code === undefined) {
         const proof = hash(nonce);
         let active = 0;
-        for (const [id, row] of records.entries()) {
-          if (!row.anonymous) continue;
+        for (const [id, row] of anonymous.entries()) {
           if (row.expiresAt <= now()) {
-            if (!row.signingKey) records.delete(id);
+            anonymous.delete(id);
             continue;
           }
-          if (row.nonce === proof && (!row.personId || current(row))) return { id };
+          if (equal(row.nonce, proof)) return { id };
           active++;
         }
-        if (active >= 256) throw new RequestError(429, '待确认的电脑过多，请稍后再试');
+        if (active >= 256 || !anonymousAllowed(peer)) throw new RequestError(429, '待确认的电脑过多，请稍后再试');
         const id = randomUUID();
-        records.set(id, { anonymous: true, nonce: proof, name: name.trim(), expiresAt: now() + pairingLifetime });
+        anonymous.set(id, { anonymous: true, nonce: proof, name: name.trim(), expiresAt: now() + pairingLifetime });
         return { id };
       }
       if (typeof code !== 'string' || code.length !== 80) throw unavailable();
       const id = code.split('.')[0];
       const row = pending(id);
-      if (!equal(row.code, hash(code)) || (row.nonce && !equal(row.nonce, hash(nonce)))) throw unavailable();
+      if (!row.personId || !equal(row.code, hash(code)) || (row.nonce && !equal(row.nonce, hash(nonce)))) throw unavailable();
       if (!row.nonce) records.set(id, { ...row, nonce: hash(nonce), name: name.trim() });
       return { id };
     });
   }
 
-  function pairing(id, personId, confirm = false) {
+  function pairing(id, personId, confirm = false, sessionKey) {
     const operation = () => {
+      const existing = idPattern.test(id || '') && records.get(id);
+      if (existing?.signingKey) {
+        if (existing.personId !== personId || !current(existing)) throw new RequestError(404, '找不到这台电脑');
+        return { name: existing.name, confirmed: true };
+      }
       const row = pending(id);
-      if (!row.nonce || row.personId && row.personId !== personId) throw new RequestError(404, '找不到这台待配对的电脑');
+      if (!row.nonce || row.personId && row.personId !== personId ||
+        row.installSession && row.installSession !== sessionKey) throw new RequestError(404, '找不到这台待配对的电脑');
       if (confirm && !row.signingKey) {
         const person = directory.get(personId);
         if (!person?.wecom_user_id || wecomBindingStatus(person) === 'mismatch' || !current(identityFor(person))) {
           throw new RequestError(409, '请先选定你的企业微信账号');
         }
-        records.set(id, { ...row, ...identityFor(person), code: null, signingKey: random(), pairedAt: now() });
+        const time = now();
+        records.set(id, { ...row, anonymous: false, ...identityFor(person), code: null, signingKey: random(), pairedAt: time,
+          ...(row.installSession && { expiresAt: time + pairingLifetime }) });
+        if (row.anonymous) anonymous.delete(id);
       }
       return { name: row.name, confirmed: confirm || Boolean(row.signingKey) };
     };
     return confirm ? storage.transaction(operation) : operation();
   }
 
+  function installProgress(id, personId, sessionKey) {
+    const row = idPattern.test(id || '') && records.get(id);
+    if (!row || !row.installSession || row.installSession !== sessionKey || row.personId !== personId ||
+      !current(row) || !row.signingKey && (row.expiresAt <= now() || !row.nonce && row.code !== hash(installCode(id)))) {
+      return { phase: 'expired' };
+    }
+    if (row.signingKey) return { phase: 'paired', name: row.name };
+    if (row.nonce) return { phase: 'confirm', name: row.name };
+    return { phase: 'waiting', url: installerUrl(id) };
+  }
+
   function claim({ id, nonce } = {}) {
-    if (!keyPattern.test(nonce || '')) throw unavailable();
+    if (typeof nonce !== 'string' || !keyPattern.test(nonce)) throw unavailable();
     const row = pending(id);
     if (!equal(row.nonce, hash(nonce))) throw unavailable();
     return row.signingKey ? { token: [id, nonce, signature(id, row, nonce)].join('.') } : { waiting: true };
   }
 
-  const revoked = () => new RequestError(401, '令牌被吊销');
+  const revoked = () => new RequestError(401, '令牌被吊销', { code: 'DEVICE_REVOKED' });
+  const invalidToken = () => new RequestError(401, '设备凭据无效', { code: 'INVALID_DEVICE_TOKEN' });
   function authenticate(header) {
     const parts = /^Bearer ([a-f0-9-]{36})\.([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{43})$/.exec(header || '');
-    if (!parts) throw revoked();
+    if (!parts) throw invalidToken();
     const [, id, nonce, check] = parts;
     const row = records.get(id);
-    if (!row?.signingKey || !current(row) || !equal(row.nonce, hash(nonce)) ||
-        !equal(signature(id, row, nonce), check)) throw revoked();
+    if (row?.revokedAt != null) throw revoked();
+    if (!row?.signingKey || !equal(row.nonce, hash(nonce)) || !equal(signature(id, row, nonce), check)) throw invalidToken();
+    if (!current(row)) throw revoked();
     const person = directory.get(row.personId);
     return { id, person, row, actor: { tenant: row.tenant, employee: row.personId, owner: row.personId,
       name: person.name, deviceId: id, assertCurrent() {
@@ -125,53 +168,159 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   function revoke(personId, id) {
     storage.transaction(() => {
       const row = idPattern.test(id || '') && records.get(id);
-      if (!row?.signingKey || row.personId !== personId) throw new RequestError(404, '找不到这台设备');
-      if (row.revokedAt == null) records.set(id, { ...row, revokedAt: now(), lastSuccessAt: null });
+      if ((!row?.signingKey && row?.pairedAt == null) || row.personId !== personId) throw new RequestError(404, '找不到这台设备');
+      if (row.revokedAt == null) records.set(id, revokeDevice(row, now()));
     });
   }
 
   function list(personId) {
-    return records.entries().filter(([, row]) => row.personId === personId && row.signingKey).map(([id, row]) => {
+    return records.entries().filter(([, row]) => row.personId === personId && (row.signingKey || row.pairedAt != null)).map(([id, row]) => {
       const state = current(row) ? row.state || 'pairing' : 'revoked';
-      const [label, help, color] = collectorStatuses[state];
-      const disconnected = state !== 'revoked' && now() - (row.lastReportAt ?? row.pairedAt) > (row.interval === urgentInterval ? urgentFreshness : normalFreshness);
+      const display = state === 'ok' ? row.pendingRepair ? 'pending-repair' : row.reviewRequired ? 'review-required' : state : state;
+      const [label, help, color] = collectorStatuses[display];
+      const disconnected = state !== 'revoked' && deviceOffline(row);
       const [status, guide, tone] = disconnected ? collectorStatuses.offline : [label, help, color];
       return { id, name: row.name, state: disconnected ? 'offline' : state, status, guide, color: tone,
-        pairedAt: row.pairedAt, lastReportAt: row.lastReportAt, lastSuccessAt: row.lastSuccessAt, uploaded: row.uploaded,
-        pendingClaim: row.pendingClaim };
+        pairedAt: row.pairedAt, lastReportAt: row.lastReportAt, lastHeartbeatAt: heartbeatAt(row),
+        lastSuccessAt: row.lastSuccessAt, evidenceCutoffAt: row.evidenceCutoffAt ?? null,
+        firstSuccessAt: row.firstSuccessAt ?? row.lastSuccessAt, lastCompletedAt: row.lastCompletedAt ?? row.lastSuccessAt,
+        lastUploaded: row.lastUploaded ?? (row.lastSuccessAt != null && row.state === 'ok' ? row.uploaded : undefined),
+        uploaded: row.uploaded,
+        pendingClaim: row.pendingClaim, pendingRepair: row.pendingRepair, reviewRequired: row.reviewRequired,
+        manualCollection: manualCollectionView(row.manualCollection),
+        ...(state !== 'revoked' && row.accountCandidate?.until > now() && !approved(row, row.accountCandidate) && {
+          accountConfirmation: { challenge: row.accountCandidate.challenge, name: row.accountCandidate.name,
+            organization: row.accountCandidate.organization },
+        }) };
     });
   }
 
-  function authorizeSource(auth, source) {
+  const heartbeatAt = row => row.lastHeartbeatAt ?? row.lastReportAt ?? row.pairedAt;
+  const deviceOffline = row => now() - heartbeatAt(row) >
+    (row.interval === urgentInterval ? urgentFreshness : normalFreshness);
+  const manualPending = run => Boolean(run && !run.finishedAt && run.expiresAt > now());
+  const manualSyncRequested = row => manualPending(row.manualCollection) && !row.manualCollection.startedAt;
+
+  function manualCollectionView(run) {
+    if (!run) return undefined;
+    if (!run.finishedAt && !manualPending(run)) return { id: run.id, status: 'failed', message: '采集助手暂未回传结果，请稍后重试。' };
+    if (!run.finishedAt) return { id: run.id, status: run.startedAt ? 'running' : 'queued' };
+    if (run.outcome !== 'ok') return { id: run.id, status: 'failed', message: collectorStatuses[run.outcome][1] };
+    return { id: run.id, status: 'done', uploaded: run.uploaded, pendingClaim: run.pendingClaim, at: run.finishedAt };
+  }
+
+  function requestSync(personId, id) {
+    return storage.transaction(() => {
+      const row = idPattern.test(id || '') && records.get(id);
+      if (!row?.signingKey || row.personId !== personId || !current(row)) throw new RequestError(404, '找不到这台已配对电脑。');
+      if (deviceOffline(row)) throw new RequestError(409, '这台电脑的采集助手离线，请打开后重试。');
+      if (manualPending(row.manualCollection)) return manualCollectionView(row.manualCollection);
+      const run = { id: randomUUID(), expiresAt: now() + manualCollectionLifetime };
+      records.set(id, { ...row, manualCollection: run });
+      return manualCollectionView(run);
+    });
+  }
+
+  function recordManualCollection(run, state, at, uploaded, pendingClaim) {
+    if (!manualPending(run)) return run;
+    if (state === 'busy') return run.startedAt ? run : { ...run, startedAt: at, expiresAt: at + manualCollectionRunLifetime };
+    if (run.startedAt) return { ...run, outcome: state, finishedAt: at, uploaded, pendingClaim };
+    return run;
+  }
+
+  const approved = (row, candidate) => Boolean(candidate && row.approvedAccount?.source === candidate.source &&
+    row.approvedAccount.fingerprint === candidate.fingerprint && row.approvedAccount.name === candidate.name &&
+    row.approvedAccount.organization === candidate.organization);
+
+  function canUseAccount(row, fingerprint) {
+    return !records.entries().some(([, other]) => other.personId !== row.personId && other.tenant === row.tenant &&
+      other.corpId === row.corpId && (other.accountFingerprint === fingerprint ||
+        other.approvedAccount?.fingerprint === fingerprint) && current(other));
+  }
+
+  function observeAccount(auth, source, profile) {
     if (!sourcePattern.test(source || '')) throw new RequestError(400, '本机来源有误');
-    records.update(auth.id, row => ({ ...row, verifiedSource: source, verifiedState: true, sourceConfirmed: false,
-      verifiedAt: now(), verifiedUntil: now() + normalFreshness }));
+    return storage.transaction(() => {
+      const { row } = auth.actor.assertCurrent();
+      if (!canUseAccount(row, profile.fingerprint)) return 'wrong-account';
+      const candidate = { ...profile, source };
+      if (approved(row, candidate)) return 'ok';
+      const previous = row.accountCandidate;
+      const same = previous?.source === source && previous.fingerprint === profile.fingerprint &&
+        previous.name === profile.name && previous.organization === profile.organization;
+      records.set(auth.id, { ...row, verifiedState: false, accountCandidate: {
+        ...candidate, challenge: same ? previous.challenge : randomUUID(), until: now() + normalFreshness,
+      } });
+      return 'account-confirmation';
+    });
+  }
+
+  function approveAccount(personId, id, challenge) {
+    storage.transaction(() => {
+      const row = idPattern.test(id || '') && records.get(id);
+      const candidate = row?.accountCandidate;
+      if (!row?.signingKey || row.personId !== personId || !current(row)) throw new RequestError(404, '找不到这台设备');
+      if (!candidate || candidate.challenge !== challenge || candidate.until <= now() ||
+        !canUseAccount(row, candidate.fingerprint)) throw new RequestError(409, '本机账号已变化，请刷新后核对。');
+      const { source, fingerprint, name, organization } = candidate;
+      records.set(id, { ...row, state: 'busy', approvedAccount: { source, fingerprint, name, organization } });
+    });
+  }
+
+  const accountSyncRequested = row => Boolean(row.accountCandidate?.until > now() && approved(row, row.accountCandidate));
+
+  function authorizeSource(auth, source, fingerprint, archiveCutoffAt) {
+    if (!sourcePattern.test(source || '')) throw new RequestError(400, '本机来源有误');
+    storage.transaction(() => {
+      const { row } = auth.actor.assertCurrent();
+      const validFingerprint = sourcePattern.test(fingerprint || '');
+      if (validFingerprint && !canUseAccount(row, fingerprint)) {
+        throw new RequestError(409, '此本机企微账号已关联其他员工', { code: 'SOURCE_CONFLICT' });
+      }
+      const at = now();
+      records.set(auth.id, { ...row, accountCandidate: undefined, verifiedSource: source, verifiedState: true, sourceConfirmed: false,
+        ...(validFingerprint && { accountFingerprint: fingerprint }), verifiedAt: at, verifiedUntil: at + normalFreshness,
+        verifiedArchiveCutoffAt: Number.isSafeInteger(archiveCutoffAt) && archiveCutoffAt <= at && archiveCutoffAt > 0 ? archiveCutoffAt : null });
+    });
   }
 
   function confirmSource(auth) {
-    const active = auth.actor.assertCurrent().row;
-    if (active.verifiedState && active.verifiedAt === auth.row.verifiedAt && active.verifiedSource === auth.row.verifiedSource) {
-      records.update(auth.id, row => ({ ...row, sourceConfirmed: true }));
-    }
+    storage.transaction(() => {
+      const active = auth.actor.assertCurrent().row;
+      if (active.verifiedState && active.verifiedAt === auth.row.verifiedAt && active.verifiedSource === auth.row.verifiedSource) {
+        records.update(auth.id, row => ({ ...row, sourceConfirmed: true }));
+      }
+    });
   }
 
-  function rejectSource(auth, interval) {
+  function rejectSource(auth, interval, lockBinding) {
     return storage.transaction(() => {
       const result = report(auth, { state: 'wrong-account', uploaded: 0, pendingClaim: 0 }, interval);
-      if (wecomBindingStatus(directory.get(auth.person.id)) === 'pending-verify') {
+      if (lockBinding && wecomBindingStatus(directory.get(auth.person.id)) === 'pending-verify') {
         directory.setBindingStatus(auth.person.id, auth.person.id, 'mismatch', { deviceId: auth.id });
         for (const [id, row] of records.entries()) {
-          if (row.personId === auth.person.id) records.set(id, { ...row, verifiedState: false, lastSuccessAt: null });
+          if (row.personId === auth.person.id) records.set(id, { ...row, verifiedState: false, evidenceCutoffAt: null });
         }
       }
       return result;
     });
   }
 
+  function heartbeat(auth, interval, supported) {
+    storage.transaction(() => {
+      auth.actor.assertCurrent();
+      records.update(auth.id, row => ({ ...row, interval, lastHeartbeatAt: now(),
+        ...(!supported ? { state: 'upgrade-required' }
+          : ['offline', 'upgrade-required'].includes(row.state) ? { state: 'waiting-import' } : {}) }));
+    });
+  }
+
   function report(auth, body, interval = normalInterval) {
     const count = value => Number.isSafeInteger(value) && value >= 0;
-    const { state, uploaded, pendingClaim } = body || {};
-    if (!Object.hasOwn(collectorStatuses, state) || !count(uploaded) || !count(pendingClaim)) {
+    const { state, uploaded, pendingClaim, pendingRepair, evidenceCutoffAt, reviewRequired = false } = body || {};
+    if (!Object.hasOwn(collectorStatuses, state) || !count(uploaded) || !count(pendingClaim) ||
+        (pendingRepair != null && !count(pendingRepair)) || (evidenceCutoffAt != null && !count(evidenceCutoffAt)) ||
+        typeof reviewRequired !== 'boolean') {
       throw new RequestError(400, '采集状态有误');
     }
     const success = state === 'ok';
@@ -179,11 +328,28 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       const { row: active, person } = auth.actor.assertCurrent();
       const binding = wecomBindingStatus(person);
       if (success && binding === 'mismatch') throw new RequestError(403, wecomMismatchMessage);
-      if (success && (!active.verifiedState || active.verifiedUntil <= now() || !Number.isFinite(active.verifiedAt) || active.verifiedAt === active.lastSuccessAt)) throw new RequestError(409, '请先核对本机企业微信账号');
-      if (success && binding === 'pending-verify' && !active.sourceConfirmed) throw new RequestError(409, '本轮采集尚未确认本机来源');
-      records.update(auth.id, row => ({ ...row, state, uploaded, pendingClaim, interval, lastReportAt: now(),
-        lastSuccessAt: success ? active.verifiedAt : state === 'busy' ? row.lastSuccessAt : null,
-        verifiedState: state === 'busy' || success ? row.verifiedState : false }));
+      if (success && (!active.verifiedState || active.verifiedUntil <= now() || !Number.isFinite(active.verifiedAt))) {
+        throw new RequestError(403, '请重新核对本机企业微信账号', { code: 'VERIFICATION_EXPIRED' });
+      }
+      if (success && !active.sourceConfirmed) {
+        throw new RequestError(409, '本轮采集尚未确认本机来源', { code: 'SOURCE_UNCONFIRMED' });
+      }
+      const cutoff = success && !pendingClaim && !pendingRepair && !reviewRequired && body.collectorProtocolVersion === collectorProtocolVersion
+        && evidenceCutoffAt > 0 && evidenceCutoffAt === active.verifiedArchiveCutoffAt ? evidenceCutoffAt : null;
+      const at = now();
+      records.update(auth.id, row => ({ ...row, state, uploaded, pendingClaim, reviewRequired, pendingRepair: pendingRepair ?? row.pendingRepair,
+        interval, lastReportAt: at, lastHeartbeatAt: at,
+        manualCollection: recordManualCollection(row.manualCollection, state, at, uploaded, pendingClaim),
+        ...(['wrong-account', 'account-identify'].includes(state) && { accountCandidate: undefined }),
+        firstSuccessAt: row.firstSuccessAt ?? row.lastSuccessAt ?? (success ? at : null),
+        lastCompletedAt: success ? at : row.lastCompletedAt ?? row.lastSuccessAt,
+        lastUploaded: success ? uploaded : row.lastUploaded ?? (row.state === 'ok' ? row.uploaded : undefined),
+        lastSuccessAt: success ? at : row.lastSuccessAt,
+        evidenceCutoffAt: row.evidenceSource === row.verifiedSource
+          ? (Math.max(cutoff || 0, row.evidenceCutoffAt || 0) || null) : cutoff,
+        evidenceSource: row.verifiedSource,
+        verifiedState: ['wecom-closed', 'wecom-login', 'wrong-account', 'account-identify', 'account-confirmation'].includes(state)
+          ? false : row.verifiedState }));
       if (success && binding === 'pending-verify') directory.setBindingStatus(person.id, person.id, 'verified', { deviceId: auth.id });
       return reply({ ok: true });
     });
@@ -192,48 +358,112 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   function evidence(tenantKey) {
     const latest = new Map();
     for (const [, row] of records.entries()) {
-      if (row.tenant !== tenantKey || !row.signingKey) continue;
+      if (row.tenant !== tenantKey || !row.signingKey && row.pairedAt == null) continue;
       const authorized = current(row);
       const lastSuccessAt = authorized ? row.lastSuccessAt || 0 : 0;
       const lastReportAt = row.lastReportAt ?? row.pairedAt;
+      const lastHeartbeatAt = heartbeatAt(row);
+      const evidenceCutoffAt = authorized ? row.evidenceCutoffAt ?? null : null;
       const previous = latest.get(row.personId);
       if (previous && (previous.paired && !authorized ||
-        previous.paired === authorized && (previous.lastSuccessAt > lastSuccessAt ||
-          previous.lastSuccessAt === lastSuccessAt && previous.lastReportAt > lastReportAt))) continue;
+        previous.paired === authorized && ((previous.evidenceCutoffAt || 0) > (evidenceCutoffAt || 0) ||
+          previous.evidenceCutoffAt === evidenceCutoffAt && previous.lastHeartbeatAt > lastHeartbeatAt))) continue;
       const state = authorized ? row.state || 'pairing' : 'revoked';
-      latest.set(row.personId, { paired: authorized, lastSuccessAt, lastReportAt, outcome: state === 'ok' ? 'success' : 'skipped',
+      latest.set(row.personId, { paired: authorized, lastSuccessAt, lastReportAt, lastHeartbeatAt, evidenceCutoffAt,
+        outcome: state === 'ok' ? 'success' : 'skipped',
         lastFailureAt: state === 'ok' ? undefined : lastReportAt,
         failureReason: state === 'ok' ? '' : collectorStatuses[state][0],
-        uploaded: row.uploaded || 0, pendingClaim: row.pendingClaim || 0 });
+        uploaded: row.uploaded || 0, pendingClaim: row.pendingClaim || 0, pendingRepair: row.pendingRepair || 0 });
     }
     return latest;
   }
 
-  function release() {
+  const notPublished = { state: 'not-published', message: '管理员尚未发布采集助手，请联系管理员。' };
+  const invalidPackage = { state: 'invalid-package', message: '安装包缺失或校验失败，请联系管理员重新发布。' };
+  const originUnavailable = { state: 'origin-unavailable', message: '工作台 HTTPS 入口尚未配置，请联系管理员。' };
+  let cachedRelease;
+  function inspectRelease() {
+    let raw;
     try {
-      const manifest = JSON.parse(readFileSync(join(releaseDir, 'release.json'), 'utf8'));
-      if (!versionPattern.test(manifest.version || '') || !packageHashPattern.test(manifest.sha256 || '')) return null;
+      raw = readFileSync(join(releaseDir, 'release.json'), 'utf8');
+    } catch (error) { return error.code === 'ENOENT' ? notPublished : invalidPackage; }
+    try {
+      const manifest = JSON.parse(raw);
+      if (!versionPattern.test(manifest?.version || '') || !packageHashPattern.test(manifest?.sha256 || '') ||
+        manifest.autoUpdateFrom !== undefined && !versionPattern.test(manifest.autoUpdateFrom)) return invalidPackage;
+      if ((requireSigned && !releaseKey) || (releaseKey && !verifyRelease(manifest, releaseKey))) return invalidPackage;
       const file = join(releaseDir, 'collector-' + manifest.version + '.zip');
-      const size = statSync(file).size;
-      return size > 0 && size <= maxPackageBytes ? { version: manifest.version, sha256: manifest.sha256, file, staffInstaller: manifest.staffInstaller } : null;
-    } catch { return null; }
+      const stats = statSync(file, { bigint: true });
+      const size = Number(stats.size);
+      if (!stats.isFile() || size === 0 || size > maxPackageBytes) return invalidPackage;
+      const key = [raw, size, stats.ino, stats.mtimeNs, stats.ctimeNs].join(':');
+      if (cachedRelease?.key === key) return cachedRelease.result;
+      const row = { version: manifest.version, sha256: manifest.sha256, file, size, staffInstaller: manifest.staffInstaller,
+        inlineInstaller: manifest.inlineInstaller === 1, autoUpdateFrom: manifest.autoUpdateFrom,
+        ...(releaseKey && { signature: manifest.signature }) };
+      let result;
+      try { readRelease(row); result = { state: 'ready', row }; }
+      catch { result = invalidPackage; }
+      cachedRelease = { key, result };
+      return result;
+    } catch { return invalidPackage; }
+  }
+  const release = () => inspectRelease().row || null;
+  function downloadStatus() {
+    if (storage.readOnly) return { state: 'storage-unavailable', message: '工作台暂时无法配对设备，请联系管理员。' };
+    const result = inspectRelease();
+    if (!result.row) return result;
+    if (URL.parse(publicOrigin() || '')?.protocol !== 'https:') return originUnavailable;
+    const { version, size } = result.row;
+    return { state: 'ready', format: 'zip', filename: 'SalesCollector.zip', version, size,
+      type: 'download', url: '/sales/team-api/collector?download=1', label: '下载 Windows 安装包（ZIP）',
+      ...(result.row.inlineInstaller && { inlineInstaller: true }) };
   }
   const zipResponse = (zip, download = false) => new Response(zip, { headers: {
-    'cache-control': 'no-store', 'content-type': 'application/zip',
+    'cache-control': 'no-store', 'content-type': 'application/zip', 'content-length': String(zip.length),
     ...(download ? { 'content-disposition': 'attachment; filename="SalesCollector.zip"' } : {}),
   } });
   function readRelease(row) {
-    const zip = readFileSync(row.file);
-    if (hash(zip) !== row.sha256) throw new RequestError(503, '采集助手安装包校验失败');
-    return zip;
+    try {
+      const zip = readFileSync(row.file);
+      if (zip.length === row.size && hash(zip) === row.sha256 && collectorPackageVersion(zip) === row.version) return zip;
+    } catch {}
+    throw new RequestError(503, invalidPackage.message);
   }
 
   function download(person) {
-    const row = release();
+    const availability = downloadStatus();
+    if (availability.state !== 'ready') throw new RequestError(503, availability.message);
     const origin = publicOrigin();
-    if (!row || !origin) throw new RequestError(503, '管理员尚未发布采集助手或配置工作台 HTTPS 地址');
+    const row = release();
+    if (!row) throw new RequestError(503, invalidPackage.message);
     const zip = readRelease(row);
-    return zipResponse(addCollectorConfig(zip, { origin, pairingCode: issue(person), tls: row.staffInstaller === 1 ? publicTls() : undefined }), true);
+    const config = { origin, pairingCode: issue(person), tls: row.staffInstaller === 1 || releaseKey ? publicTls() : undefined,
+      ...(releaseKey && { releasePublicKey }) };
+    return zipResponse(addCollectorConfig(zip, config), true);
+  }
+  function prepareInstaller(person, sessionKey) {
+    const availability = downloadStatus();
+    if (!availability.inlineInstaller) throw new RequestError(503, availability.message || '单文件安装器尚未发布，请下载 ZIP 安装包。');
+    if (!sessionKey) throw new RequestError(401, '请重新登录销售工作台');
+    if (wecomBindingStatus(person) === 'mismatch') throw new RequestError(409, wecomMismatchMessage);
+    const id = issue(person, sessionKey).split('.')[0];
+    return { id, url: installerUrl(id) };
+  }
+
+  function downloadInstaller(id, person, sessionKey) {
+    if (installProgress(id, person.id, sessionKey).phase !== 'waiting') throw unavailable();
+    const availability = downloadStatus();
+    const row = release();
+    if (!availability.inlineInstaller || !row?.inlineInstaller) throw new RequestError(503, '单文件安装器暂不可用。');
+    const config = { origin: publicOrigin(), pairingCode: installCode(id), tls: publicTls(), waitInWorkbench: true,
+      ...(releaseKey && { releasePublicKey }) };
+    const file = windowsInstaller(appendZipEntries(readRelease(row), new Map([['collector.json', Buffer.from(JSON.stringify(config))]])),
+      { verifyPayload: Boolean(releaseKey) });
+    return new Response(file, { headers: {
+      'cache-control': 'no-store', 'content-type': 'application/octet-stream', 'content-length': String(file.length),
+      'content-disposition': "attachment; filename=SalesCollectorSetup.cmd; filename*=UTF-8''" + encodeURIComponent('安装采集助手.cmd'),
+    } });
   }
   function update(version, downloadVersion) {
     const row = release();
@@ -241,11 +471,14 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       if (row?.version !== downloadVersion) throw new RequestError(404, '找不到这个版本的采集助手');
       return zipResponse(readRelease(row));
     }
-    return reply({ release: row && isNewerVersion(row.version, version) ? { version: row.version, sha256: row.sha256 } : null });
+    const supported = !row?.autoUpdateFrom || !isNewerVersion(row.autoUpdateFrom, version);
+    return reply({ release: row && supported && isNewerVersion(row.version, version) ? {
+      version: row.version, sha256: row.sha256, ...(row.signature && { signature: row.signature }),
+    } : null });
   }
-  return { issue, begin, pairing, claim, authenticate, revoke, list, authorizeSource, confirmSource, rejectSource, report, evidence, download, update,
-    release, readRelease,
+  return { issue, begin, pairing, claim, authenticate, revoke, list, authorizeSource, confirmSource, rejectSource, heartbeat, report, evidence, download, update,
+    observeAccount, approveAccount, accountSyncRequested, requestSync, manualSyncRequested,
+    release, readRelease, downloadStatus, prepareInstaller, downloadInstaller, installProgress,
     memberName: row => names.get(nameKey(row)),
-    rememberMemberName: ({ row }, profile) => names.set(nameKey(row), profile.name),
   };
 }

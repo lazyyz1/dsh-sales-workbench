@@ -8,7 +8,7 @@ import { RequestError } from './request-error.mjs';
 
 const execFileAsync = promisify(execFile);
 
-export function createFeishuServices({ env = process.env, fetchImpl = fetch, now = Date.now, sandbox } = {}) {
+export function createFeishuServices({ env = process.env, fetchImpl = fetch, now = Date.now, sandbox, readProfile } = {}) {
   const feishuConfig = {
     get base() { return env.DSH_SALES_FEISHU_BASE_TOKEN || ''; },
     get table() { return env.DSH_SALES_FEISHU_LEADS_TABLE || ''; },
@@ -51,6 +51,16 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
     return feishuTransport.call(args, errorMessage);
   };
 
+  async function sendFeishuGroupText({ chatId, text, idempotencyKey }) {
+    const result = await callFeishuCommand(['im', '+messages-send', '--chat-id', chatId, '--as', 'bot',
+      '--text', text, '--idempotency-key', idempotencyKey, '--format', 'json'], '飞书新客群提醒发送结果未确认');
+    const message = result.message ?? result.item ?? result;
+    if (!/^om_[A-Za-z0-9_-]+$/.test(message.message_id || '') || message.chat_id && message.chat_id !== chatId) {
+      throw new RequestError(502, '飞书新客群提醒发送结果未确认');
+    }
+    return message.message_id;
+  }
+
   async function callFeishu(action, args, table = feishuConfig.table) {
     if (!feishuConfig.base || !table) throw new RequestError(503, '请先配置飞书 Base 和对应数据表。');
     return callFeishuCli(['base', action, '--base-token', feishuConfig.base, '--table-id', table, '--as', 'user', ...args],
@@ -58,10 +68,11 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
   }
 
   async function loadSalesKnowledge() {
+    const profile = readProfile?.();
     const space = env.DSH_SALES_FEISHU_WIKI_SPACE || '';
-    const sampleToken = replyKnowledgeFor(env)[0].token;
+    const sampleToken = profile ? profile.products.find(product => product.knowledgeNode)?.knowledgeNode : replyKnowledgeFor(env)[0].token;
     if (!space || !sampleToken) throw new RequestError(503, '请先配置飞书知识库。');
-    const wikiLink = token => new URL('/wiki/' + token, feishuConfig.url).href;
+    const wikiLink = token => new URL('/wiki/' + token, profile?.knowledge.wikiUrl || feishuConfig.url).href;
     const [directory, excerpt] = await Promise.allSettled([
       callFeishuCli(['wiki', '+node-list', '--space-id', space, '--page-size', '50', '--as', 'user', '--format', 'json'],
         '无法读取飞书销售知识库目录，请检查本机飞书授权。'),
@@ -77,8 +88,10 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
     const doc = excerpt.status === 'fulfilled' ? excerpt.value.document : null;
     const content = typeof doc?.content === 'string' ? doc.content.replace(/^<fragment[^>]*>\s*|\s*<\/fragment>$/g, '').trim() : '';
     const sample = content ? { title: '产品卖点与产品介绍', url: wikiLink(sampleToken), content: content.slice(0, 700) } : null;
-    return { title: '鑫世界私域销售部', home, nodes, hasMore: directory.value.has_more === true, sample };
+    return { title: profile ? profile.companyName + profile.departmentName : '鑫世界私域销售部', home, nodes,
+      hasMore: directory.value.has_more === true, sample };
   }
 
-  return { feishuConfig, wecomReportTable, feishuReportTables, feishuTransport, callFeishuCli, callFeishu, loadSalesKnowledge };
+  return { feishuConfig, wecomReportTable, feishuReportTables, feishuTransport, callFeishuCli, callFeishu,
+    loadSalesKnowledge, sendFeishuGroupText };
 }

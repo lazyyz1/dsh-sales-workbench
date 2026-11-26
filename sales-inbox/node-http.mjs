@@ -1,6 +1,20 @@
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { RequestError } from './core/request-error.mjs';
+import { sanitizedHeaders, withRequestPeer } from './core/trusted-web.mjs';
+import { recordingUploadPath } from './recording-media.mjs';
+
+export function uploadStream(request) {
+  const chunks = request.iterator({ destroyOnReturn: false });
+  return new ReadableStream({
+    async pull(controller) {
+      const { value, done } = await chunks.next();
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel() { void chunks.return().finally(() => request.resume()).catch(() => {}); },
+  });
+}
 
 export function localRequest(request, protocol = 'http:') {
   const { headers, socket, method } = request;
@@ -15,10 +29,11 @@ export function localRequest(request, protocol = 'http:') {
   if (!request.url?.startsWith('/') || request.url.startsWith('//') || request.url.includes('\\')) {
     throw new RequestError(400, '地址格式有误');
   }
-  return new Request(protocol + '//' + host + request.url, {
-    method, headers: request.headers,
-    ...(!['GET', 'HEAD'].includes(method) ? { body: Readable.toWeb(request), duplex: 'half' } : {}),
-  });
+  return withRequestPeer(new Request(protocol + '//' + host + request.url, {
+    method, headers: sanitizedHeaders(headers),
+    ...(!['GET', 'HEAD'].includes(method) ? { body: request.url.split('?')[0] === recordingUploadPath
+      ? uploadStream(request) : Readable.toWeb(request), duplex: 'half' } : {}),
+  }), socket.remoteAddress);
 }
 
 export async function writeResponse(response, result, method) {

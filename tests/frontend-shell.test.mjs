@@ -2,14 +2,14 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { runInNewContext } from 'node:vm';
 import { buildClient } from '../scripts/build-client.mjs';
-import { portraitEvidence, workspaceTabs } from '../sales-inbox/workspace.js';
+import { latestPortraitCustomerMessage, portraitEvidence, workspaceTabs } from '../sales-inbox/workspace.js';
 
 // 用最小的假 React 渲染组件树，只检查结构和文案，不依赖浏览器。
 function loadTeamFactory(exportsList, { href = 'http://localhost/', onboarding, fetch } = {}) {
   let factory;
   const client = buildClient().replace('    if (teamMode) return { SalesPanel };',
     '    if (teamMode) return { SalesPanel, ' + exportsList.join(', ') + ' };');
-  runInNewContext(client, { URL, URLSearchParams, fetch, window: { location: new URL(href),
+  runInNewContext(client, { URL, URLSearchParams, AbortSignal, fetch, window: { location: new URL(href), setTimeout: callback => queueMicrotask(callback),
     [Symbol.for('dsh-sales-inbox.team-view')]: value => { factory = value; } } });
   const react = {
     Fragment: 'fragment',
@@ -88,11 +88,13 @@ test('onboarding shows the next step with its action and hides when everything i
   const { OnboardingSteps } = loadTeamFactory(['OnboardingSteps']);
   const pending = render({ tag: OnboardingSteps, props: { initial: [
     { id: 'feishu', status: 'done' }, { id: 'wecom', status: 'done' },
-    { id: 'collector', status: 'todo', download: '/download' }, { id: 'ready', status: 'todo' },
+    { id: 'installer', status: 'todo', action: { type: 'navigate', format: 'cmd', filename: '安装销售工作台.cmd',
+      label: '打开安装说明', url: 'http://192.0.2.1/install' } }, { id: 'ready', status: 'todo' },
   ] }, children: [] });
   assert.match(text(pending), /安装采集助手/);
-  const link = findAll(pending, node => node.tag === 'a' && node.props.href === '/download');
-  assert.equal(text(link[0]), '下载采集助手');
+  const [link] = findAll(pending, node => node.tag === 'a' && node.props.href === 'http://192.0.2.1/install');
+  assert.equal(text(link), '打开安装说明');
+  assert.equal(link.props.download, undefined);
   const done = render({ tag: OnboardingSteps, props: { initial: [{ id: 'feishu', status: 'done' }, { id: 'ready', status: 'done' }] }, children: [] });
   assert.equal(done, null);
 });
@@ -121,13 +123,25 @@ test('customer rows prioritize the plan, identify the latest speaker and fall ba
 });
 
 test('conversation tabs expose review to supervisors and link only attributable portrait evidence', () => {
-  assert.deepEqual(workspaceTabs(false).map(([, label]) => label), ['画像', '回复', '资料']);
-  assert.deepEqual(workspaceTabs(true).map(([, label]) => label), ['画像', '回复', '资料', '复盘']);
+  assert.deepEqual(workspaceTabs(false).map(([, label]) => label), ['画像', '跟进', '回复', '资料']);
+  assert.deepEqual(workspaceTabs(true).map(([, label]) => label), ['画像', '跟进', '回复', '资料', '复盘']);
   const quoted = [{ id: 'a', text: '我们想要培训课程，只用文字沟通' }, { id: 'b', text: '团队的预算是三万元' }];
   assert.equal(portraitEvidence('客户只接受文字沟通', quoted)?.id, 'a');
   assert.equal(portraitEvidence('次日发送报价', quoted), undefined);
   assert.equal(portraitEvidence('任意文本', quoted, 'b')?.id, 'b');
   assert.equal(portraitEvidence('文字沟通', [...quoted, { id: 'c', text: '文字沟通即可' }]), undefined);
+});
+
+test('portrait customer remarks quote the last substantive customer text rather than sales or placeholders', () => {
+  const messages = [
+    { id: 'system', direction: 'incoming', text: '我已经添加了你，现在可以开始聊天。' },
+    { id: 'client', direction: 'incoming', text: '等后面有时间再咨询。' },
+    { id: 'ack', direction: 'incoming', text: '谢谢！' },
+    { id: 'picture', direction: 'incoming', kind: 'placeholder', text: '[非文本消息]' },
+    { id: 'sales', direction: 'outgoing', text: '客户已购买' },
+  ];
+  assert.equal(latestPortraitCustomerMessage(messages)?.id, 'client');
+  assert.equal(latestPortraitCustomerMessage(messages.filter(item => item.id !== 'client')), undefined);
 });
 
 test('customer details put first response, plan, grade, dossier and upload in overview and withdrawal in follow-up history', () => {
@@ -147,7 +161,7 @@ test('customer details put first response, plan, grade, dossier and upload in ov
   assert.match(text(component(CustomerDetail, { ...props, initialPanel: 'follow' })), /电话跟进.*撤销补录/);
   const chat = component(CustomerDetail, { ...props, initialPanel: 'chat', onOpenChat() {} });
   assert.match(text(chat), /打开会话工作区/);
-  assert.match(text(component(CustomerDetail, { ...props, initialPanel: 'phone' })), /导入电话录音.*电话沟通记录/);
+  assert.match(text(component(CustomerDetail, { ...props, initialPanel: 'phone' })), /电话录音.*电话沟通记录/);
 });
 
 test('daily review shows confidence and evidence and submits adopted and overridden verdicts without changing decision', async () => {
@@ -207,30 +221,157 @@ test('settings render a single flat navigation for each role', () => {
   assert.equal(text(navigation(sales)[0]), '销售设置我的采集接入检查退出登录');
 });
 
-test('onboarding supports action labels and verified status, gates customers until complete and has a read-only preview', () => {
-  const steps = [{ id: 'feishu', status: 'done' }, { id: 'wecom', status: 'verified' },
-    { id: 'installer', status: 'todo', action: { label: '安装 Windows 助手', href: '/installer', type: 'download' } },
+test('the employee only sees personal onboarding when company checks are incomplete', () => {
+  const steps = [{ id: 'feishu', status: 'done' }, { id: 'wecom', status: 'pending-verify', message: '已绑定，等待本机核验' },
+    { id: 'installer', status: 'todo', action: { format: 'zip', filename: 'SalesCollector.zip',
+      version: '1.1.1', size: 41943040, href: '/sales/team-api/collector?download=1', type: 'download' } },
     { id: 'ready', status: 'todo' }];
-  const initialData = { role: 'sales', person: { id: 'sun', name: '孙晓', role: 'sales' }, leads: [] };
+  const initialData = { role: 'sales', setupComplete: false, person: { id: 'sun', name: '孙晓', role: 'sales' }, leads: [] };
   const pending = loadTeamFactory(['OnboardingSteps'], { onboarding: { steps } });
   const pendingPage = component(pending.SalesPanel, { initialData });
-  assert.match(text(pendingPage), /欢迎，孙晓.*安装 Windows 助手/);
+  assert.match(text(pendingPage), /欢迎，孙晓.*等待本机核验.*下载 Windows 安装包（ZIP）/);
   assert.equal(findAll(pendingPage, node => node.props.className === 'sales-page').length, 0);
-  assert.equal(findAll(pendingPage, node => node.tag === 'a' && node.props.href === '/installer').length, 1);
-  const preview = component(pending.OnboardingSteps, { steps, preview: true });
-  assert.equal(findAll(preview, node => node.tag === 'a').length, 0);
-  assert.match(text(preview), /返回设置/);
+  const [download] = findAll(pendingPage, node => node.tag === 'a' && text(node) === '下载 Windows 安装包（ZIP）');
+  assert.equal(download.props.href, '/sales/team-api/collector?download=1');
+  assert.equal(download.props.download, undefined);
+  assert.match(text(pendingPage), /40\.0 MB.*解压整个 ZIP.*InstallData.*安装采集助手\.cmd/);
+  assert.doesNotMatch(text(pendingPage), /App Secret|查看公司接入/);
   const complete = loadTeamFactory(['OnboardingSteps'], { onboarding: { steps: steps.map(step => ({ ...step, status: 'done' })) } });
   assert.equal(findAll(component(complete.SalesPanel, { initialData }), node => node.props.className === 'sales-page').length, 1);
 });
 
-test('admin with incomplete setup enters the wizard before customers', () => {
-  const { SalesPanel } = loadTeamFactory(['needsAdminSetup']);
+test('the admin workbench stays open and everyday settings expose the company wizard', () => {
+  const { SalesPanel } = loadTeamFactory([]);
   const initialData = { role: 'admin', setupComplete: false,
     person: { id: 'actor', name: '管理员', role: 'owner' }, leads: [], setup: { steps: [{ id: 'feishu', title: '公司飞书', status: 'todo' }] } };
-  const wizard = component(SalesPanel, { initialData });
-  assert.match(text(wizard), /先完成这几步，员工才能自己开通/);
-  assert.equal(findAll(wizard, node => node.props.className === 'sales-page').length, 0);
-  const workbench = component(SalesPanel, { initialData: { ...initialData, setupComplete: true } });
+  const workbench = component(SalesPanel, { initialData });
   assert.equal(findAll(workbench, node => node.props.className === 'sales-page').length, 1);
+  assert.match(text(workbench), /连接本机企微/);
+  assert.doesNotMatch(text(workbench), /部分公司接入项待检查/);
+  const normal = loadTeamFactory([], { href: 'http://localhost/sales/team?collector=1' });
+  const settings = component(normal.SalesPanel, { initialData });
+  assert.match(text(settings), /人员离职.*设备管理/);
+  for (const label of ['公司飞书', 'AI 判定', '测试实例记录', '飞书知识库']) assert.ok(text(settings).includes(label), label);
+  const maintenance = loadTeamFactory([], { href: 'http://localhost/sales/team?setup=1' });
+  assert.match(text(component(maintenance.SalesPanel, { initialData })), /公司飞书/);
+});
+
+test('NativeChatWorkspace refreshes on chat facts version changes without disposing its mounted instance', async () => {
+  const source = buildClient();
+  const start = source.indexOf('    function NativeChatWorkspace(');
+  const end = source.indexOf('\n    function ', start + 1);
+  const refs = [];
+  const effects = [];
+  let refIndex;
+  let effectIndex;
+  let mounted = 0;
+  let refreshed = 0;
+  let disposed = 0;
+  const root = {};
+  const componentSource = source.slice(start, end).replace("import(workspaceAssets + 'workspace.js')", 'loadWorkspace()');
+  const workspace = runInNewContext(componentSource + '\nNativeChatWorkspace', {
+    workspaceAssets: '/fixture/',
+    teamApi: '/fixture/', teamMode: true, checkSession() {},
+    useRef() {
+      const index = refIndex++;
+      return refs[index] ??= { current: index === 0 ? root : null };
+    },
+    useState: initial => [initial, () => {}],
+    useEffect(effect, dependencies) {
+      const index = effectIndex++;
+      const previous = effects[index];
+      if (previous && dependencies.every((value, i) => value === previous.dependencies[i])) return;
+      previous?.cleanup?.();
+      effects[index] = { dependencies, cleanup: effect() };
+    },
+    h: (tag, props) => ({ tag, props }),
+    async loadWorkspace() {
+      return { mountChatWorkspace(node) {
+        assert.equal(node, root);
+        mounted++;
+        return Object.assign(() => { disposed++; }, { refresh() { refreshed++; } });
+      } };
+    },
+  });
+  async function draw(leadId, cachedAt) {
+    refIndex = effectIndex = 0;
+    const outer = workspace({ leadId, role: 'person', cachedAt, customer: { id: leadId } });
+    assert.equal(outer.props.id, undefined);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await draw('one', 'version-1');
+  await draw('one', 'version-2');
+  await draw('one', 'version-2');
+  assert.deepEqual([mounted, refreshed, disposed], [1, 1, 0]);
+  await draw('two', 'version-2');
+  assert.deepEqual([mounted, refreshed, disposed], [2, 1, 1]);
+  effects[0].cleanup();
+});
+
+test('the administrator computer link resumes live onboarding with the signed-in account', () => {
+  const steps = [{ id: 'feishu', status: 'done' }, { id: 'collector', status: 'todo', message: '等待这台电脑启动采集助手。' }];
+  const { SalesPanel } = loadTeamFactory([], { href: 'http://localhost/sales/team?connect=1', onboarding: { steps } });
+  const page = component(SalesPanel, { initialData: { role: 'admin', setupComplete: false,
+    person: { id: 'actor', name: '当前账号', role: 'admin' }, leads: [] } });
+  assert.match(text(page), /欢迎，当前账号.*等待这台电脑启动采集助手.*返回工作台/);
+  assert.doesNotMatch(text(page), /示例|公司接入|App Secret/);
+});
+
+test('collector links only navigate to the owned download endpoint and let response headers control attachments', () => {
+  const { CollectorDownloadLink } = loadTeamFactory(['CollectorDownloadLink'], { href: 'http://localhost/sales/team' });
+  const link = component(CollectorDownloadLink, { href: 'http://localhost/sales/team-api/collector?download=1' });
+  assert.equal(link.tag, 'a');
+  assert.equal(link.props.href, '/sales/team-api/collector?download=1');
+  assert.equal(link.props.download, undefined);
+  const installer = component(CollectorDownloadLink, { href: '/sales/team-api/collector?installer=11111111-1111-4111-8111-111111111111' });
+  assert.equal(installer.tag, 'a');
+  assert.equal(installer.props.download, undefined);
+  for (const href of ['https://outside.invalid/sales/team-api/collector?download=1', '/sales/team-api/collector?download=0', '/install']) {
+    const invalid = component(CollectorDownloadLink, { href });
+    assert.equal(invalid.props.role, 'alert');
+    assert.match(text(invalid), /安装包地址有误/);
+  }
+});
+
+test('the opening guide offers one Windows installer and a same-page confirmation', () => {
+  const { OnboardingSteps } = loadTeamFactory(['OnboardingSteps']);
+  const open = { id: 'installer', status: 'todo', action: { type: 'prepare-install', format: 'cmd',
+    filename: '安装采集助手.cmd', version: '1.1.3', label: '下载并安装采集助手',
+    alternate: { url: '/sales/team-api/collector?download=1' } } };
+  const install = component(OnboardingSteps, { steps: [open] });
+  assert.equal(findAll(install, node => node.tag === 'button' && text(node) === '下载并安装采集助手').length, 1);
+  assert.match(text(install), /打开浏览器下载的安装文件.*回到这里确认电脑/);
+  const confirm = component(OnboardingSteps, { steps: [{ ...open, status: 'done' },
+    { id: 'collector', status: 'todo', message: '已检测到「SALES-PC」，请确认这台电脑。', action: {
+      type: 'pair', method: 'POST', url: '/sales/team-api/collector', body: { action: 'pair', id: 'device' }, label: '确认这台电脑' } }] });
+  assert.equal(findAll(confirm, node => node.tag === 'button' && text(node) === '确认这台电脑').length, 1);
+  assert.equal(findAll(confirm, node => node.tag === 'a').length, 0);
+});
+
+test('collector requests turn an empty endpoint error into readable feedback', async () => {
+  const { collectorRequest } = loadTeamFactory(['collectorRequest'], {
+    fetch: async () => new Response(null, { status: 405 }),
+  });
+  await assert.rejects(collectorRequest({ action: 'request-sync' }), /无法读取采集助手回执/);
+});
+
+test('chat and settings can wait for the same identified device receipt', async () => {
+  const messages = [];
+  const calls = [];
+  const receipts = [
+    { manualCollection: { id: 'run', status: 'queued' } },
+    { devices: [{ id: 'computer', state: 'ok', manualCollection: { id: 'run', status: 'running' } }] },
+    { devices: [{ id: 'computer', state: 'ok', manualCollection: { id: 'run', status: 'done', uploaded: 4, pendingClaim: 0 } }] },
+  ];
+  const { syncCollectorDevice, collectorChoices } = loadTeamFactory(['syncCollectorDevice', 'collectorChoices'], {
+    fetch: async (url, options) => {
+      calls.push(options.method ? JSON.parse(options.body) : null);
+      return Response.json(receipts.shift());
+    },
+  });
+  assert.equal(collectorChoices([{ id: 'old', state: 'offline' }, { id: 'computer', state: 'ok' }]).chosen.id, 'computer');
+  assert.equal(collectorChoices([{ id: 'a', state: 'ok' }, { id: 'b', state: 'ok' }]).chosen, null);
+  assert.equal(await syncCollectorDevice('computer', new AbortController().signal, text => messages.push(text)), '已采集并同步 4 条新增消息。');
+  assert.deepEqual(calls, [{ action: 'request-sync', id: 'computer' }, null, null]);
+  assert.match(messages.join(' '), /等待.*正在读取和同步/);
 });

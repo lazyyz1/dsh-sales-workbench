@@ -1,7 +1,7 @@
 import { reviewProjection } from './ai-review.mjs';
 import { createHash } from 'node:crypto';
 import { communicationSourcesByDate, createReviewData } from './communication-review.mjs';
-import { manualTime, readBusinessFact, saveBusinessFact } from './business-facts.mjs';
+import { factActor, manualTime, readBusinessFact, saveBusinessFact } from './business-facts.mjs';
 
 const diagnosisCue = /诊断/;
 const resultCue = /卡点|发现|结论|确认|问题|原因|定位|建议|改进/;
@@ -9,7 +9,7 @@ const completionCue = /诊断.{0,8}(?:完成|做完|结束)|(?:已完成|完成�
 const unresolvedCue = /(?:尚未|还没|没有|未能|没|预计|计划|准备|将要|等|如果).{0,12}(?:完成|做完|结束|诊断)|(?:完成诊断|诊断结束|做完诊断)后|(?:结论|结果).{0,5}(?:待定|待确认|还没|未出)/;
 const statuses = new Set(['completed', 'scheduled', 'unclear', 'none']);
 const text = (value, max) => typeof value === 'string' ? value.trim().slice(0, max) : '';
-const refOf = value => text(value, 300).match(/^([MF][1-9]\d*)(?=$|[\s:：])/)?.[1];
+const refOf = value => text(value, 300).match(/^([MFR][1-9]\d*)(?=$|[\s:：])/)?.[1];
 const keyFor = (lead, date) => date + '|' + lead.id;
 const clauses = value => value.split(/[，。！？；,.!?;\n]/);
 
@@ -68,12 +68,12 @@ export function normalizeDiagnosis(result, messages, date, allowEmpty = false) {
   };
 }
 
-export function createDiagnosisReviews({ file, generate, dateFor, readMessages, unifiedAnalysis, ai }) {
+export function createDiagnosisReviews({ file, generate, dateFor, readMessages, readRecordings, unifiedAnalysis, ai }) {
   const running = new Map();
   const { load, store } = createReviewData(file);
 
   function evidenceFor(lead, date) {
-    const sources = communicationSourcesByDate(lead, dateFor, readMessages).get(date);
+    const sources = communicationSourcesByDate(lead, dateFor, readMessages, readRecordings).get(date);
     const state = diagnosisStatus(lead, date, sources, load());
     if (!state || !sources?.length) throw new DiagnosisReviewError(422, '当天没有可核对的诊断记录');
     return { sources, state };
@@ -83,7 +83,7 @@ export function createDiagnosisReviews({ file, generate, dateFor, readMessages, 
     const messages = sources.slice(-40);
     let answer;
     try {
-      answer = await generate({ instructions: diagnosisInstructions + '\n本次统计日期为 ' + date + '（新加坡时间）。', messages });
+      answer = await generate({ instructions: diagnosisInstructions + '\n本次统计日期为 ' + date + '（业务时间）。', messages });
     } catch (error) {
       if (error.code === 'NO_MODEL') throw new DiagnosisReviewError(503, '未配置诊断核对模型');
       throw new DiagnosisReviewError(502, '模型暂时无法核对诊断，请重试');
@@ -106,8 +106,8 @@ export function createDiagnosisReviews({ file, generate, dateFor, readMessages, 
     },
     confirm(lead, date, actor, input, write = store) {
       const body = typeof input === 'string' ? { version: input } : input;
-      if (actor !== lead.owner?.id) throw new DiagnosisReviewError(403, '由该客户的负责人确认诊断完成');
-      const records = communicationSourcesByDate(lead, dateFor, readMessages).get(date);
+      factActor(actor, lead.owner?.id, DiagnosisReviewError);
+      const records = communicationSourcesByDate(lead, dateFor, readMessages, readRecordings).get(date);
       const projected = diagnosisStatus(lead, date, records, load());
       const persist = (values, evidence = []) => saveBusinessFact({
         file, key: keyFor(lead, date), load, store: write, kind: 'diagnosis', lead, date, actor, body, values, evidence,
@@ -120,7 +120,7 @@ export function createDiagnosisReviews({ file, generate, dateFor, readMessages, 
           if (!reason) throw new DiagnosisReviewError(400, '请填写诊断核对依据');
           return persist({ decision: 'none', reason, occurredAt: manualTime(body.occurredAt, date, dateFor, DiagnosisReviewError) });
         }
-        const sources = communicationSourcesByDate(lead, dateFor, readMessages).get(date);
+        const sources = communicationSourcesByDate(lead, dateFor, readMessages, readRecordings).get(date);
         const state = diagnosisStatus(lead, date, sources, load());
         if (!state?.suggestion || state.version !== body.version) {
           throw new DiagnosisReviewError(409, '请先按当前记录重新核对诊断');

@@ -120,6 +120,7 @@ export function createSalesFeishuLogin({ accounts, getApp, companyIdentity, rend
   async function start(token, active, secure) {
     if (active) return stateResponse(active, null, secure);
     if (flows.size >= 64) return json({ error: '扫码请求较多，请稍后重试' }, 429);
+    const issuedAtEpoch = accounts.loginWatermark?.();
     const app = await getApp();
     if (!app) return json({ error: '工作台尚未配置飞书登录应用' }, 503);
     if (!companyIdentity()?.tenantKey) return json({ error: '工作台尚未配置公司飞书身份' }, 503);
@@ -129,7 +130,7 @@ export function createSalesFeishuLogin({ accounts, getApp, companyIdentity, rend
     const flow = {
       appId: app.id, qr: await renderQr(url), url, interval,
       code: data.device_code, expiresAt: now() + lifetime * 1000, nextPoll: now() + interval * 1000,
-      cookieAge: lifetime,
+      cookieAge: lifetime, issuedAtEpoch,
     };
     const key = randomBytes(24).toString('base64url');
     flows.set(key, flow);
@@ -173,7 +174,7 @@ export function createSalesFeishuLogin({ accounts, getApp, companyIdentity, rend
         appId: app.id, openId: profile.data.open_id, tenantKey: profile.data.tenant_key,
         unionId: profile.data.union_id, userId: profile.data.user_id, name: profile.data.name,
       };
-      const loggedIn = accounts.loginCompanyFeishu(identity, company, secure);
+      const loggedIn = accounts.loginCompanyFeishu(identity, company, secure, flow.issuedAtEpoch);
       return finish(token, loggedIn || json({ error: '请在飞书切换到本公司的组织身份，再重新扫码' }, 403), secure);
     } catch {
       return json({ phase: 'scan', interval: flow.interval });

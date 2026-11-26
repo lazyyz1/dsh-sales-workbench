@@ -24,9 +24,12 @@ const appId = 'cli_test';
 const env = { DSH_SALES_FEISHU_APP_ID: appId, DSH_SALES_FEISHU_APP_SECRET: 'fake-app-secret' };
 const workbenchUrl = 'https://workbench.example';
 
-function folderFor(t) {
+function folderFor(t, stop = () => {}) {
   const dir = mkdtempSync(join(tmpdir(), 'r2-notify-'));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  t.after(async () => {
+    await stop();
+    rmSync(dir, { recursive: true, force: true });
+  });
   return dir;
 }
 function platform() {
@@ -63,7 +66,8 @@ function platform() {
 }
 
 async function setup(t) {
-  const folder = folderFor(t);
+  let core;
+  const folder = folderFor(t, () => core?.stop());
   const fake = platform();
   let now = start - 12 * 3600000;
   const timers = new Map();
@@ -73,7 +77,7 @@ async function setup(t) {
   writeFileSync(configPath, JSON.stringify({ corpId, notify: { enabled: false, workbenchUrl, workHours: '09:00-21:00' } }));
   writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify({ tenantKey }));
   let accounts;
-  const core = createWorkbenchCore({ dataDir: folder, clock, fetch: fake.fetch, config: {
+  core = createWorkbenchCore({ dataDir: folder, clock, fetch: fake.fetch, config: {
     workerHome: folder, archiveHome: folder, env, prepareHost: false, syncDaemon: false,
     createFeishuLogin(args) { accounts = args.accounts; return { teamAppId: () => appId }; },
   } });
@@ -97,7 +101,6 @@ async function setup(t) {
   accounts.manage(adminA.session(), inactive.id, 'role', 'admin');
   accounts.manage(adminA.session(), inactive.id, 'disable');
   core.start();
-  t.after(() => core.stop());
   const team = (user, path, body) => core.routes.get('/sales/team-api')(new Request(workbenchUrl + '/sales/team-api/' + path, {
     headers: { cookie: user.cookie, 'content-type': 'application/json' },
     ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
@@ -112,7 +115,7 @@ async function setup(t) {
   async function fresh(minutes) {
     now = start + minutes * 60000;
     const response = await collection.receive(new Request(workbenchUrl, { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ outcome: 'success', reason: '', workHours: '08:30-21:30', uploaded: 0, pendingClaim: 0 }) }),
+      body: JSON.stringify({ outcome: 'success', reason: '', workHours: '08:30-21:30', uploaded: 0, pendingClaim: 0, evidenceCutoffAt: now }) }),
     { tenant: tenantKey, employee: alice.id, owner: alice.id, name: alice.name });
     assert.equal(response.status, 200);
   }
@@ -153,7 +156,13 @@ test('default Feishu escalation defers off-hours, uses the selected group and bo
     const previous = outgoing.length;
     await fresh(minute);
     await tick(start + minute * 60000);
-    assert.deepEqual(outgoing.slice(previous).map(row => row.to), receivers);
+    const delivered = outgoing.slice(previous);
+    assert.deepEqual(delivered.map(row => row.to), receivers);
+    if ([5, 15, 30].includes(minute)) for (const row of delivered) {
+      assert.match(row.card.header.title.content, new RegExp('首响.*' + minute + ' 分钟'));
+      assert.match(row.card.elements[0].text.content, new RegExp('已达 ' + minute + ' 个工作分钟'));
+      assert.ok(!JSON.stringify(row.card).includes('undefined'));
+    }
   }
   assert.equal(new Set(outgoing.map(item => item.uuid)).size, 5);
   const group = outgoing.find(row => row.type === 'chat_id');
@@ -172,7 +181,7 @@ test('default Feishu escalation defers off-hours, uses the selected group and bo
   await tick(start + 32 * 60000);
   await tick(start + 35 * 60000);
   assert.deepEqual(edits.map(item => item.id).sort(), outgoing.map(item => item.id).sort());
-  assert.ok(edits.every(item => item.card.header.title.content === '已首响 · 用时 571 分钟'));
+  assert.ok(edits.every(item => item.card.header.title.content === '已首响 · 用时 31 工作分钟'));
   assert.equal(outgoing.length, 5);
   const ledger = await (await team(adminA, 'notification-status')).json();
   assert.equal(ledger.notifications.recent.filter(row => row.channel === 'feishu' && row.status === 'sent').length, 5);
@@ -242,8 +251,69 @@ test('due, overdue, daily-review, collection and handoff use Feishu by default a
   await create().tick();
   await create().tick();
   assert.deepEqual(fake.outgoing.map(row => row.card.header.title.content).sort(),
-    ['今日到期汇总', '逾期汇总', '逾期汇总', '日报待提交', '本机企微采集超时', '客户转交'].sort());
+    ['今日到期汇总', '逾期汇总', '昨日日报逾期汇总', '日报待提交', '本机企微采集超时', '客户转交'].sort());
   assert.ok(create().status().recent.every(row => row.status === 'sent' && row.channel === 'feishu'));
+});
+
+test('WeCom sends 5, 15 and 30 minute reminders with distinct titles when no purchase is selected', async t => {
+  const folder = folderFor(t);
+  const seller = { id: 'sales', name: '合成销售' };
+  const owner = 'boss';
+  const corpId = 'wwFixture';
+  const lead = { id: 'WECOM-fixture', name: '合成客户', owner: seller, enteredAt: iso(start),
+    wecom: { corpId, externalId: 'fixture', memberId: seller.id } };
+  const payloads = [];
+  let clock = start;
+  const service = createNotifications({ folder, now: () => clock, loadLeads: () => [lead], peopleFor: () => [seller],
+    readConfig: () => ({ corpId, secret: 'fixture', notify: { enabled: true, channel: 'wecom', enabledAt: iso(start),
+      agentId: 7, workbenchUrl, managerUserIds: [owner] } }),
+    readRating: () => ({ canProactiveOutreach: false, canReplyOrConfirmFirstResponse: true, canRecordInternalWork: true }),
+    firstResponse: { snapshot: () => new Map([[lead.id, { state: 'waiting', enteredAt: lead.enteredAt, batch: lead.enteredAt }]]) },
+    async fetchImpl(url, options) {
+      if (url.pathname.endsWith('/gettoken')) return Response.json({ errcode: 0, access_token: 'fixture' });
+      assert.equal(url.pathname, '/cgi-bin/message/send');
+      payloads.push(JSON.parse(options.body));
+      return Response.json({ errcode: 0 });
+    },
+  });
+  for (const [minute, recipient] of [[5, seller.id], [15, owner], [30, owner]]) {
+    clock = start + minute * 60000;
+    await service.tick();
+    assert.equal(payloads.length, [5, 15, 30].indexOf(minute) + 1);
+    const payload = payloads.at(-1);
+    assert.equal(payload.touser, recipient);
+    assert.match(payload.textcard.title, new RegExp('首响.*' + minute + ' 分钟'));
+    assert.match(payload.textcard.description, new RegExp('已达 ' + minute + ' 个工作分钟'));
+    assert.ok(!JSON.stringify(payload).includes('undefined'));
+  }
+});
+
+test('yesterday daily digest is revalidated independently of rated customer plans', async t => {
+  for (const remaining of [[], [{ name: '乙', needsConfirmation: 2 }]]) {
+    const folder = folderFor(t);
+    const sent = [];
+    let queries = 0;
+    const service = createNotifications({ folder, now: () => start + 11 * 3600000, loadLeads: () => [], peopleFor: () => [],
+      readConfig: () => ({ corpId: 'wwFixture', secret: 'fixture',
+        notify: { enabled: true, channel: 'wecom', agentId: 7, managerUserIds: ['boss'] }, daily: { autoUpload: true } }),
+      readRating: () => assert.fail('no customers in this digest'),
+      overdueDailyRows: () => queries++ === 0 ? [{ name: '甲', needsConfirmation: 3 }] : remaining,
+      async fetchImpl(url, options) {
+        if (url.pathname.endsWith('/gettoken')) return Response.json({ errcode: 0, access_token: 'fixture' });
+        sent.push(JSON.parse(options.body).text.content);
+        return Response.json({ errcode: 0 });
+      },
+    });
+    await service.tick();
+    assert.equal(queries, 2);
+    const digest = service.status().recent.find(row => row.type === 'daily-overdue');
+    assert.equal(digest.status, remaining.length ? 'sent' : 'skipped');
+    assert.equal(sent.length, Boolean(remaining.length) ? 1 : 0);
+    if (remaining.length) {
+      assert.match(sent[0], /昨日日报逾期汇总.*\n.*\n乙昨日日报待确认 2 项/);
+      assert.doesNotMatch(sent[0], /甲/);
+    }
+  }
 });
 
 test('confirmed legacy conversation preserves both customer cards and supplies the real outgoing time exactly once', async t => {
@@ -303,10 +373,17 @@ test('enabled Feishu card callback records the reply against the actual sent car
   const nonce = 'fixture';
   const signature = createHash('sha256').update(stamp + nonce + cardCallback.encryptKey).update(body).digest('hex');
   for (let repeat = 0; repeat < 2; repeat++) {
+    const started = performance.now();
     const result = await core.signedCallback(path).fetch(new Request(workbenchUrl + path, {
       method: 'POST', body, headers: { 'x-lark-signature': signature, 'x-lark-request-timestamp': stamp, 'x-lark-request-nonce': nonce },
     }));
     assert.equal(result.status, 200, await result.clone().text());
+    assert.ok(performance.now() - started < 3000);
+    const { card, toast } = await result.json();
+    assert.equal(toast.type, 'success');
+    assert.equal(card.type, 'raw');
+    assert.match(card.data.header.title.content, /已首响/);
+    assert.ok(card.data.elements.every(node => !node.actions?.some(action => action.value?.action === 'first-response')));
   }
   await fresh(31);
   await tick(start + 31 * 60000);

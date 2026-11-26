@@ -15,6 +15,9 @@ try {
             }
         } finally { $outputFile.Dispose() }
     } finally { $inputFile.Dispose() }
+    if ($env:SALES_WORKBENCH_PAYLOAD_HASH -and (Get-FileHash -LiteralPath $zip -Algorithm SHA256).Hash -ne $env:SALES_WORKBENCH_PAYLOAD_HASH) {
+        throw 'Collector installer payload checksum mismatch.'
+    }
     Add-Type -AssemblyName System.IO.Compression.FileSystem
     $files = Join-Path $temporary 'files'
     [IO.Compression.ZipFile]::ExtractToDirectory($zip, $files)

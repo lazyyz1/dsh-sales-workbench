@@ -43,7 +43,7 @@ function stateLock(path) {
   return () => unlinkSync(lock);
 }
 
-export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenchRequest = fetchImpl, workbenchOrigin, now = Date.now, sleep = wait,
+export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenchRequest = fetchImpl, workbenchOrigin, now = Date.now, sleep = wait, intakeSince,
   log = (...parts) => console.log(stamp(), ...parts), warn = (...parts) => console.warn(stamp(), 'WARN', ...parts) }) {
   const { corpId, secret } = config;
   const maxPerTick = Math.max(1, Math.floor(Number(config.maxPerTick) || 40));
@@ -171,8 +171,8 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
     state.baselineDone = true;
   }
 
-  async function importContact(state, id, backfill, dryRun) {
-    const contact = await detail(id);
+  async function importContact(state, id, backfill, dryRun, knownContact) {
+    const contact = knownContact || await detail(id);
     const first = contact.follows.find(item => Number(item.createtime) > 0);
     if (!first) throw new Error('follow_user 缺少有效的 userid / createtime');
     const ownerName = await memberName(state, first.userid, dryRun);
@@ -247,6 +247,37 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
       const first = (observed.findIndex(([id]) => id === state.scanCursor) + 1) % (observed.length || 1);
       const rotated = [...observed.slice(first), ...observed.slice(0, first)];
       const fresh = ([id]) => Object.hasOwn(state.pending, id) && !Object.hasOwn(state.seen, id);
+      if (intakeSince) {
+        const candidates = [];
+        for (const [id] of rotated.filter(fresh).slice(0, maxPerTick)) {
+          state.scanCursor = id;
+          try {
+            const contact = await detail(id);
+            const at = Number(contact.follows.find(item => Number(item.createtime) > 0)?.createtime) * 1000;
+            if (!Number.isFinite(at)) throw new Error('企微尚未返回有效添加时间');
+            if (at < Date.parse(intakeSince)) {
+              state.seen[id] = { at: new Date(now()).toISOString(), baseline: true };
+              delete state.pending[id];
+            } else candidates.push({ id, contact, at });
+          } catch (error) {
+            state.pending[id] = { at: new Date(now()).toISOString(), error: error.message };
+            warn('进线详情待重试：' + error.message);
+          }
+        }
+        for (const { id, contact } of candidates.sort((a, b) => a.at - b.at)) {
+          try {
+            state.seen[id] = await importContact(state, id, false, false, contact);
+            delete state.pending[id];
+            added++;
+            save(state);
+          } catch (error) {
+            state.pending[id] = { at: new Date(now()).toISOString(), error: error.message };
+            warn('新增客资待重试：' + error.message);
+          }
+        }
+        save(state);
+        return { scanned: present.size, added };
+      }
       for (const [id, owners] of [...rotated.filter(fresh), ...rotated.filter(row => !fresh(row))]) {
         if (processed >= maxPerTick) break;
         state.scanCursor = id;
@@ -418,7 +449,9 @@ export async function runWeComSync(argv = process.argv.slice(2), overrides = {})
   config.secret = String(config.secret || '').trim();
   if (!/^ww[A-Za-z0-9]+$/.test(config.corpId)) throw new Error('CorpID 格式不对，应为 ww 开头的企业 ID。');
   if (config.secret.length < 20) throw new Error('Secret 太短，请填写自建应用的 Secret。');
-  const sync = createWeComSync({ config, statePath, ...overrides, fetchImpl });
+  const intakeSince = flag('intake-since') ? opt('intake-since') : undefined;
+  if (flag('intake-since') && !Number.isFinite(Date.parse(intakeSince))) throw new Error('进线恢复起点无效。');
+  const sync = createWeComSync({ config, statePath, ...overrides, fetchImpl, intakeSince });
   if (flag('dry-run') && !flag('import-existing')) throw new Error('--dry-run 需与 --import-existing 一起使用。');
   if (flag('import-existing') && flag('rebuild')) throw new Error('请分开执行 --import-existing 与 --rebuild。');
   if (flag('import-existing')) return sync.importExisting({ dryRun: flag('dry-run'), stopped: overrides.stopped });

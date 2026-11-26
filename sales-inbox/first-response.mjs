@@ -3,14 +3,15 @@ import { randomUUID } from 'node:crypto';
 import { businessDate } from './sales-daily.mjs';
 import { collectionWindow, validCollectionHours } from './setup/employee-harness/collection-hours.mjs';
 import { RequestError } from './core/request-error.mjs';
+import { ownershipPeriods } from './business-ownership.mjs';
+import { outgoingMessageKind } from './collector/archive-messages.mjs';
 
 const minute = 60000;
 const day = 1440 * minute;
 const fallbackHours = '09:00-21:00';
 const rounded = milliseconds => Math.round(milliseconds / minute * 10) / 10;
 const defaultStages = [5, 15, 30];
-// Task A observed these source codes on archive messages classified as system.
-const systemArchiveTypes = new Set([38, 501, 1002, 1017, 1022]);
+const rulesVersion = 'first-response-v2';
 
 export function firstResponseTiming(notify = {}) {
   const times = notify.escalationMinutes ?? [5, 15, notify.firstResponseMinutes ?? 30];
@@ -30,76 +31,76 @@ export function workingResponseClock(entered, at, hours) {
 }
 
 export function humanOutgoing(message) {
-  const kind = message.kind || message.type || 'text';
-  const archivedNonText = kind === 'placeholder' && Number.isSafeInteger(message.raw_type) &&
-    !systemArchiveTypes.has(message.raw_type);
-  return (message.direction === 'outgoing' || message.from === '我') &&
-    !message.system && !message.autoWelcome && !message.automated &&
-    (archivedNonText || ['text', 'link', 'image', 'voice', 'video', 'file', 'sticker'].includes(kind));
+  return outgoingMessageKind(message) === 'human';
 }
 
-export function trackedLead(lead, at, { enabledAt }) {
-  return Boolean(lead?.wecom?.externalId && !lead.wecom.backfill && !lead.wecom.local &&
-    Number.isFinite(enabledAt) && Date.parse(lead.enteredAt) >= enabledAt && Date.parse(lead.enteredAt) <= at);
+export function trackedLead(lead, at, { enabledAt }, period = lead && ownershipPeriods(lead).at(-1)) {
+  return Boolean(lead?.wecom?.externalId && !lead.wecom.local && (!lead.wecom.backfill || period.isHandoff) &&
+    period.owner?.id && Number.isFinite(enabledAt) && period.start >= enabledAt && period.start <= at);
 }
 
 export function createFirstResponse({ readConfig, readLocalEvidence, readArchiveEvidence = () => [],
   collectionEmployees, getLead, updateLead, transaction, legacyLinks, timeoutsFor = () => [], now = Date.now }) {
-  function snapshot(leads, at = now()) {
+  function collect(leads, at, manualOnly = false) {
     const timing = firstResponseTiming(readConfig().notify);
-    const enrolled = leads.filter(lead => trackedLead(lead, at, timing));
-    const evidence = enrolled.length && readLocalEvidence();
-    const employees = new Map(enrolled.length ? collectionEmployees().map(row => [row.ownerId, row]) : []);
-    const links = new Map(enrolled.length && legacyLinks ? legacyLinks.entries() : []);
+    const periods = leads.map(lead => [lead, ownershipPeriods(lead)]);
+    const enrolled = !manualOnly && periods.some(([lead, rows]) => rows.some(row => trackedLead(lead, at, timing, row)));
+    const evidence = enrolled ? readLocalEvidence() : { byTarget: new Map(), unmatched: new Map() };
+    const employees = new Map(enrolled ? collectionEmployees().map(row => [row.ownerId, row]) : []);
+    const links = new Map(enrolled && legacyLinks ? legacyLinks.entries() : []);
     const byCustomer = Map.groupBy(links.values(), row => row.customerId);
-    return new Map(leads.map(lead => {
-      if (!trackedLead(lead, at, timing)) return [lead.id, { state: 'not-tracked' }];
-      const entered = Date.parse(lead.enteredAt);
-      const ownerId = lead.owner?.id;
+    return new Map(periods.map(([lead, rows]) => [lead.id, rows.map(period => {
+      if (!trackedLead(lead, at, timing, period)) return { state: 'not-tracked' };
+      const { start: entered, end, owner } = period;
+      const ownerId = owner.id;
+      const enteredAt = new Date(entered).toISOString();
+      const base = { ownerId, enteredAt, repliedAt: null, naturalMinutes: null, workingMinutes: null, workHours: timing.hours,
+        ruleVersion: rulesVersion, batch: period.isHandoff ? enteredAt : lead.enteredAt,
+        cohort: period.isHandoff ? 'handoff' : 'intake' };
+      const inPeriod = value => {
+        const time = Date.parse(value);
+        return time >= entered && time < end && time <= at;
+      };
       const local = evidence.byTarget.get(JSON.stringify([ownerId, lead.id]));
-      const archive = readArchiveEvidence(lead);
-      const handoffs = (lead.events || []).filter(row => row.type === 'handoff' && row.fromOwner?.id && Number.isFinite(Date.parse(row.at)))
+      const archive = manualOnly ? [] : readArchiveEvidence({ ...lead, owner });
+      const linked = (byCustomer.get(lead.id) || []).filter(link => link.ownerId === ownerId)
+        .flatMap(link => evidence.byTarget.get(JSON.stringify([ownerId, link.conversationId]))?.messages || []);
+      const messages = [...(local?.messages || []), ...archive, ...linked].filter(row => inPeriod(row.at));
+      const manual = (lead.events || []).filter(row => row.type === 'first-response-confirmed' && row.employeeId === ownerId &&
+        inPeriod(row.repliedAt || row.at) && Date.parse(row.at) <= at);
+      const replies = [...messages.filter(humanOutgoing).map(row => ({ at: row.at, source: 'chat' })),
+        ...manual.map(row => ({ at: row.repliedAt || row.at, source: row.repliedAt ? 'backfill' : 'manual' }))]
         .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-      const verified = (byCustomer.get(lead.id) || []).flatMap(link => {
-        const source = evidence.byTarget.get(JSON.stringify([link.ownerId, link.conversationId]));
-        return source ? [{ ownerId: link.ownerId, messages: source.messages }] : [];
-      });
-      let replyAt = Infinity;
-      let repliedBy;
-      let since = entered;
-      for (const { id, until } of [...handoffs.map(row => ({ id: row.fromOwner.id, until: Date.parse(row.at) })),
-        { id: ownerId, until: at + 1 }]) {
-        const messages = [...(evidence.byTarget.get(JSON.stringify([id, lead.id]))?.messages ?? []),
-          ...verified.filter(link => link.ownerId === id).flatMap(link => link.messages), ...(id === ownerId ? archive : [])];
-        for (const row of messages) {
-          const time = Date.parse(row.at);
-          if (time >= since && time < until && time <= at && time < replyAt && humanOutgoing(row)) {
-            replyAt = time;
-            repliedBy = id;
-          }
-        }
-        since = Math.max(since, until);
+      const reply = replies[0];
+      const click = manual.filter(row => !row.repliedAt).sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
+      if (reply) {
+        const replied = Date.parse(reply.at);
+        const elapsed = workingResponseClock(entered, replied, timing.hours).elapsed;
+        const workingMinutes = rounded(elapsed);
+        return { ...base, state: 'replied', at: reply.at, repliedAt: reply.at, source: reply.source, minutes: workingMinutes,
+          naturalMinutes: rounded(replied - entered), workingMinutes, confirmedByClick: Boolean(click), confirmedAt: click?.at ?? null,
+          metSla: elapsed <= timing.stages.at(-1) * minute };
       }
-      const manual = (lead.events || []).filter(row => row.type === 'first-response-confirmed')
-        .filter(row => Date.parse(row.at) >= entered && Date.parse(row.at) <= at)
-        .sort((a, b) => Date.parse(a.at) - Date.parse(b.at))[0];
-      const manualAt = manual ? Date.parse(manual.at) : Infinity;
-      const replied = Math.min(replyAt, manualAt);
-      if (Number.isFinite(replied)) return [lead.id, { state: 'replied', at: new Date(replied).toISOString(),
-        source: replyAt <= manualAt ? 'chat' : 'manual', minutes: rounded(replied - entered),
-        ownerId: replyAt <= manualAt ? repliedBy : manual.employeeId }];
+      if (messages.some(row => outgoingMessageKind(row) === 'unknown')) return { ...base, state: 'unknown', reason: 'unverified-message-type' };
       const employee = employees.get(ownerId);
-      const fresh = employee?.lastSuccessAt >= Math.max(entered, at - urgentFreshness) && employee.lastSuccessAt <= at;
-      const matched = local?.matched || archive.length || verified.some(link => link.ownerId === ownerId);
-      if (matched && fresh) return [lead.id, { state: 'waiting' }];
+      const cutoff = employee?.evidenceCutoffAt === undefined ? employee?.lastSuccessAt : employee.evidenceCutoffAt;
+      const asOf = Math.min(end, at);
+      const elapsed = workingResponseClock(entered, asOf, timing.hours).elapsed;
+      const fresh = cutoff >= Math.max(entered, asOf - urgentFreshness) && cutoff <= at;
+      const matched = local?.matched || archive.length || linked.length;
+      if (matched && fresh) return { ...base, state: 'waiting', elapsedWorkingMinutes: rounded(elapsed),
+        metSla: elapsed >= timing.stages.at(-1) * minute ? false : null };
       const candidates = (evidence.unmatched.get(ownerId) || []).filter(row =>
-        !links.has(row.id) && Date.parse(row.firstAt) >= entered && Date.parse(row.firstAt) <= at &&
-        row.messages.some(message => humanOutgoing(message) && Date.parse(message.at) >= entered && Date.parse(message.at) <= at));
-      return [lead.id, { state: 'unknown', reason: candidates.length ? 'possible-reply' :
+        !links.has(row.id) && inPeriod(row.firstAt) && row.messages.some(message => humanOutgoing(message) && inPeriod(message.at)));
+      return { ...base, state: 'unknown', reason: candidates.length ? 'possible-reply' :
         matched ? 'collection-not-fresh' : 'unmatched',
-      ...(candidates.length ? { claimIds: candidates.filter(row => row.claim).map(row => row.id) } : {}),
-      ...(legacyLinks && candidates.some(row => !row.claim) ? { legacyIds: candidates.filter(row => !row.claim).map(row => row.id) } : {}) }];
-    }));
+        ...(candidates.length && { claimIds: candidates.filter(row => row.claim).map(row => row.id) }),
+        ...(legacyLinks && candidates.some(row => !row.claim) && { legacyIds: candidates.filter(row => !row.claim).map(row => row.id) }) };
+    })]));
+  }
+
+  function snapshot(leads, at = now()) {
+    return new Map([...collect(leads, at)].map(([id, rows]) => [id, rows.at(-1)]));
   }
 
   function ownedLead(id, personId) {
@@ -108,17 +109,37 @@ export function createFirstResponse({ readConfig, readLocalEvidence, readArchive
     return lead;
   }
 
-  function confirm(id, personId) {
+  function confirm(id, personId, { repliedAt, evidence, batch, intakeOnly, realActorId = personId, fastClick = false } = {}) {
     return transaction(() => {
       const lead = ownedLead(id, personId);
       const at = now();
-      const response = snapshot([lead], at).get(id);
+      const clickOnly = fastClick && repliedAt === undefined;
+      const response = collect([lead], at, clickOnly).get(id).at(-1);
       if (response.state === 'not-tracked') throw new RequestError(409, '此客户未纳入首响统计');
-      if (response.state === 'replied') return response;
+      if ((intakeOnly && response.cohort !== 'intake') || (batch && batch !== response.batch)) {
+        throw new RequestError(409, '首响卡片所属接管批次已结束');
+      }
+      const actual = Date.parse(repliedAt);
+      const reference = typeof evidence === 'string' ? evidence.trim() : '';
+      if (repliedAt !== undefined && (!Number.isFinite(actual) || actual < Date.parse(response.enteredAt) ||
+          actual > at || reference.length < 3 || reference.length > 500)) {
+        throw new RequestError(400, '补录须提供当前接管期内的实际回复时间和核对凭据');
+      }
+      if (response.state === 'replied' && (repliedAt === undefined ? response.confirmedByClick : actual >= Date.parse(response.repliedAt))) {
+        return response;
+      }
+      const resultAt = repliedAt === undefined ? at : actual;
+      const entered = Date.parse(response.enteredAt);
+      const timing = firstResponseTiming(readConfig().notify);
       updateLead(id, current => ({ ...current, events: [{ id: randomUUID(), type: 'first-response-confirmed',
-        employeeId: personId, actor: current.owner.name, at: new Date(at).toISOString(), text: '负责人确认已回复' },
+        employeeId: personId, businessOwner: personId, realActorId, onBehalfOf: realActorId === personId ? null : personId,
+        actor: current.owner.name, at: new Date(at).toISOString(), confirmedByClick: repliedAt === undefined,
+        enteredAt: response.enteredAt, ruleVersion: rulesVersion, workHours: timing.hours,
+        naturalMinutes: rounded(resultAt - entered), workingMinutes: rounded(workingResponseClock(entered, resultAt, timing.hours).elapsed),
+        ...(repliedAt !== undefined && { repliedAt: new Date(actual).toISOString(), evidence: reference,
+          previousRepliedAt: response.repliedAt }), text: repliedAt === undefined ? '负责人确认已回复' : '补录实际首响时间' },
       ...(current.events || [])] }));
-      return snapshot([getLead(id)], at).get(id);
+      return collect([getLead(id)], at, clickOnly).get(id).at(-1);
     });
   }
 
@@ -137,22 +158,34 @@ export function createFirstResponse({ readConfig, readLocalEvidence, readArchive
     });
   }
 
-  function stats(leads, people, date, at = now()) {
-    const cohort = leads.filter(lead => businessDate(lead.enteredAt) === date);
-    const states = snapshot(cohort, at);
-    const perOwner = Map.groupBy(cohort, lead => states.get(lead.id)?.ownerId ?? lead.owner?.id);
+  function report(leads, people, date, at = now(), dateFor = businessDate, batchStates) {
+    const states = [...(batchStates || collect(leads, at)).values()].flat();
+    const perOwner = Map.groupBy(states.filter(row => row.enteredAt && dateFor(row.enteredAt) === date), row => row.ownerId);
     const timeouts = Map.groupBy(timeoutsFor(date), row => row.owner);
-    return people.map(person => {
-      const responses = (perOwner.get(person.id) || []).map(lead => states.get(lead.id));
-      const durations = responses.filter(row => row.state === 'replied').map(row => row.minutes).sort((a, b) => a - b);
+    function summarize(responses, overdue) {
+      const durations = responses.filter(row => row.state === 'replied').map(row =>
+        workingResponseClock(Date.parse(row.enteredAt), Date.parse(row.repliedAt), row.workHours).elapsed).sort((a, b) => a - b);
       const mid = Math.floor(durations.length / 2);
-      const mean = values => Math.round(values.reduce((sum, value) => sum + value, 0) / values.length * 10) / 10;
-      return { id: person.id, name: person.name, replied: durations.length,
+      const mean = values => rounded(values.reduce((sum, value) => sum + value, 0) / values.length);
+      return { replied: durations.length,
         averageMinutes: durations.length ? mean(durations) : null,
         medianMinutes: durations.length ? mean(durations.length % 2 ? [durations[mid]] : durations.slice(mid - 1, mid + 1)) : null,
-        overdue: timeouts.get(person.id)?.length ?? 0, unknown: responses.filter(row => row.state === 'unknown').length };
-    });
+        overdue, unknown: responses.filter(row => row.state === 'unknown').length,
+        cohort: { intake: responses.filter(row => row.cohort === 'intake').length,
+          handoff: responses.filter(row => row.cohort === 'handoff').length,
+          withinSla: responses.filter(row => row.metSla === true).length,
+          missed: responses.filter(row => row.metSla === false).length,
+          lateReply: responses.filter(row => row.state === 'replied' && row.metSla === false).length } };
+    }
+    const rows = people.map(person => ({ id: person.id, name: person.name,
+      ...summarize(perOwner.get(person.id) || [], timeouts.get(person.id)?.length ?? 0) }));
+    const total = summarize(people.flatMap(person => perOwner.get(person.id) || []), rows.reduce((sum, row) => sum + row.overdue, 0));
+    const samples = people.flatMap(person => (perOwner.get(person.id) || []).filter(row => row.state === 'replied').map(row =>
+      workingResponseClock(Date.parse(row.enteredAt), Date.parse(row.repliedAt), row.workHours).elapsed));
+    return { rows, total, samples };
   }
 
-  return { snapshot, confirm, confirmLegacyMatch, stats };
+  const snapshotBatches = (leads, at = now()) => collect(leads, at);
+  return { snapshot, snapshotBatches, confirm, confirmLegacyMatch, report,
+    stats: (...args) => report(...args).rows };
 }

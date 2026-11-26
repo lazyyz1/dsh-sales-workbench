@@ -1,3 +1,5 @@
+import { bossBoardPath, bossSalesPath } from '../platform/boss-board.mjs';
+
 const manager = (path, ...methods) => ({ path: '/api/sales/' + path, methods, transport: 'connection', access: 'manager' });
 const local = (path, access, options = {}) => ({ path: '/sales' + path, transport: 'web', access, kind: 'exact', ...options });
 
@@ -8,9 +10,13 @@ export const routeSpecs = [
   manager('setup', 'GET', 'POST'),
   manager('sandbox-log', 'GET'),
   manager('ai-shadow', 'GET', 'POST'),
+  manager('business-profile', 'GET', 'POST'),
+  manager('behavior-quality', 'GET', 'POST'),
+  manager('boss-board', 'GET'),
   manager('onboarding', 'GET'),
   manager('daily', 'GET', 'POST'),
   manager('chat-workspace', 'GET', 'POST'),
+  manager('followup', 'GET', 'POST'),
   manager('sales-accounts', 'GET', 'POST'),
   manager('workspace.css', 'GET'),
   manager('workspace.js', 'GET'),
@@ -25,6 +31,7 @@ export const routeSpecs = [
   local('/team', 'team'),
   local('/team-api', 'team', { kind: 'prefix', bodyLimit: 64000 }),
   local('/team-static', 'team', { kind: 'prefix' }),
+  ...[bossBoardPath, bossSalesPath].map(path => ({ path, methods: ['GET'], transport: 'web', access: 'team', kind: 'exact' })),
   local('/wecom-return', 'team'),
   local('/feishu-return', 'team', { transport: 'gateway' }),
   local('/desktop/wecom-onboarding', 'host', { bodyLimit: 64000 }),

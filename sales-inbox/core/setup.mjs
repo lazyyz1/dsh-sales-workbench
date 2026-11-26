@@ -1,5 +1,5 @@
 import { isIP } from 'node:net';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createFeishuApi } from '../feishu-api.mjs';
 import { createWeComContactApi, trustedIpFix, trustedIpMessage } from '../wecom-contact-api.mjs';
@@ -10,6 +10,7 @@ import { SandboxBlocked } from '../sandbox.mjs';
 import { feishuCallbackPath } from './feishu-oauth.mjs';
 import { reconcileSetupTables } from './setup-tables.mjs';
 import { staffQr } from './staff-qr.mjs';
+import { publicHttpsOrigin } from './trusted-web.mjs';
 
 const definitions = {
   feishu: ['公司飞书', [['token', '能取到访问凭证'], ['tenant', '本公司租户'], ['callback', '登录回调可用']]],
@@ -34,8 +35,9 @@ const text = value => typeof value === 'string' ? value.trim() : '';
 const supportedActions = ['save', 'check', 'provision-tables', 'list-groups', 'select-group', 'create-group'];
 
 export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig, staffInstaller, publicOrigin, readSyncState,
-  accounts, wecomLoginConfig, onWorkerChange, loginReady, model, now, timeout = 19500 }) {
+  accounts, wecomLoginConfig, onWorkerChange, loginReady, model, modelKey, now, timeout = 19500 }) {
   const active = new Set();
+  const versionKey = randomBytes(32);
   const history = storage.doc('setup-checks');
   const required = ['feishu', 'wecom', 'tables'];
   function checkScope(id) {
@@ -52,26 +54,26 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
   }
   const installerChecks = installer => ({
     installer: installer.listening ? check('ok', '员工安装引导页正在办公内网监听') :
-      check('error', '员工安装引导页未监听', '请检查团队网关和安装端口配置后重启工作台。'),
-    package: installer.packageReady ? check('ok', '安装文件和办公室证书已就绪') :
-      check('error', '安装文件或办公室证书尚未就绪', '请发布新版采集助手，检查团队 HTTPS 与办公室根证书。'),
+      installer.delivery.state === 'ready' ? check('ok', '员工可从团队工作台下载 Windows ZIP') :
+        check('error', '安装入口尚未就绪', '请核对工作台 HTTPS 地址和内网安装端口。'),
+    package: installer.delivery.state === 'ready' ? check('ok', '已校验安装包版本 ' + installer.delivery.version) :
+      check('error', installer.delivery.message, '请检查发布目录及工作台 HTTPS 地址。'),
   });
   const trustedIp = () => {
     const state = readSyncState().trustedIp;
     return state?.corpId === config.get('worker')?.corpId ? state : undefined;
   };
   const originFor = request => {
-    const configured = URL.parse(publicOrigin || config.get('feishu')?.publicOrigin || '') || gatewayConfig()?.origin;
-    if (configured) return configured;
+    const configured = gatewayConfig()?.origin.origin || publicHttpsOrigin(publicOrigin || config.get('feishu')?.publicOrigin);
+    if (configured) return new URL(configured);
     const local = new URL(request.url);
-    return ['127.0.0.1', 'localhost', '[::1]'].includes(local.hostname) ? local : null;
+    return ['127.0.0.1', 'localhost', '[::1]'].includes(local.hostname) ? new URL(local.origin) : null;
   };
   function step(id, request) {
     const [title, specs] = definitions[id];
     const feishu = config.get('feishu') || {};
     const worker = config.get('worker') || {};
     const login = config.get('login') || {};
-    const modelConfig = config.get('model') || {};
     const notify = worker.notify || {};
     const stage = firstResponseTiming(notify);
     const origin = originFor(request);
@@ -101,22 +103,24 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     } else if (id === 'tables') {
       actions.push({ id: 'provision-tables', label: '自动创建表格' });
     } else if (id === 'notify') {
+      const chatId = notify.feishu?.chatId;
+      const groups = (saved?.groups || []).map(row => ({ value: row.chatId, label: row.name }));
+      if (chatId && !groups.some(row => row.value === chatId)) groups.unshift({ value: chatId, label: '已选择 · ' + chatId });
       fields = [
-        label('start', '开始时间', 'time', stage.hours.split('-')[0], '新加坡时间。'),
-        label('end', '结束时间', 'time', stage.hours.split('-')[1], '新加坡时间。'),
+        label('start', '开始时间', 'time', stage.hours.split('-')[0], '业务时间。'),
+        label('end', '结束时间', 'time', stage.hours.split('-')[1], '业务时间。'),
         ...stage.stages.map((value, index) => label('minutes' + (index + 1), '第 ' + (index + 1) + ' 档分钟', 'number', value, '按工作时段累计。')),
-        label('chatId', '播报群', 'select', notify.feishu?.chatId, '从机器人已加入的飞书群中选择。', true,
-          (saved?.groups || []).map(row => ({ value: row.chatId, label: row.name }))),
+        label('chatId', '播报群', 'select', chatId, '从机器人已加入的飞书群中选择。', true, groups),
         label('enabled', '开启提醒', 'toggle', notify.enabled === true, '开启后记录首响统计起点。', false),
       ];
       actions.push({ id: 'list-groups', label: '读取飞书群' }, { id: 'create-group', label: '创建销售首响播报群' });
     } else if (id === 'model') {
       fields = [
-        label('apiKey', 'API Key', 'secret', modelConfig.apiKey, '留空会保留现有密钥。'),
+        label('apiKey', 'API Key', 'secret', modelKey(), '留空继续使用当前模型密钥。'),
         label('model', '模型名', 'text', model(), '输入 DeepSeek 模型名称。'),
       ];
     } else {
-      copy.push({ label: '员工安装链接', value: installer.url });
+      if (installer.guide) copy.push({ label: '员工安装链接', value: installer.guide.url });
       if (installer.thumbprint) copy.push({ label: '办公室根证书指纹', value: installer.thumbprint });
       if (installer.installerSha256) copy.push({ label: '安装文件 SHA-256', value: installer.installerSha256 });
     }
@@ -125,8 +129,18 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     const checks = specs.map(([key, title]) => ({ id: key, label: title,
       ...(live[key] || saved?.checks?.[key] || check('todo', '请运行检测')) }));
     const status = aggregate(checks);
-    return { id, title, status, summary: summaries[status], fields, copy, checks, actions,
-      ...(installer && { qr: installer.url ? staffQr(installer.url) : '' }) };
+    return { id, title, status, summary: summaries[status], fields, copy, checks, actions, version: versionFor(id),
+      ...(installer && { qr: installer.guide ? staffQr(installer.guide.url) : '' }) };
+  }
+
+  function versionFor(id) {
+    const sections = { feishu: ['feishu', 'company', 'loginFeishu'], wecom: ['worker', 'login'],
+      notify: ['worker', 'feishu'], model: ['model'], tables: ['feishu', 'dossier'], staff: ['feishu', 'worker', 'login'] };
+    return createHmac('sha256', versionKey).update(JSON.stringify(sections[id].map(section => config.get(section)))).digest('hex');
+  }
+
+  function requireVersion(id, version) {
+    if (version !== versionFor(id)) throw requestError(409, 'CONFIG_CHANGED', '配置已变化，请重新打开设置后核对修改');
   }
 
   function save(id, body, request) {
@@ -220,7 +234,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
         ...(result?.groups && { groups: result.groups }) });
       return result?.groups && result.list ? { groups: result.groups } : step(id, request);
     } catch (error) {
-      if (['DUPLICATE_GROUP', 'INVALID_GROUP'].includes(error.code)) throw error;
+      if (['DUPLICATE_GROUP', 'INVALID_GROUP', 'CONFIG_CHANGED'].includes(error.code)) throw error;
       let message = '检测未通过，请核对应用配置与平台权限';
       if (Number.isFinite(error.code)) message = '平台未通过检测，错误码 ' + error.code;
       if (error instanceof SandboxBlocked) message = '测试实例拦截了这项检测，请查看拦截记录';
@@ -260,7 +274,8 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     return [...groups.values()];
   }
 
-  function selectGroup(chatId) {
+  function selectGroup(chatId, version) {
+    requireVersion('notify', version);
     if (!validChatId(chatId)) throw requestError(400, 'INVALID_GROUP', '请选择有效的飞书群');
     const worker = config.stored('worker') || {};
     config.setMany({ worker: { ...worker, notify: { ...worker.notify,
@@ -268,7 +283,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     history.set('notify', { groups: history.get('notify')?.groups });
   }
 
-  async function testStep(id, request, signal, update, action) {
+  async function testStep(id, request, signal, update, action, version) {
     const worker = config.get('worker') || {};
     const origin = originFor(request);
     if (id === 'feishu') {
@@ -356,12 +371,13 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
         return { groups, list: true };
       }
       if (action === 'create-group') {
+        requireVersion('notify', version);
         const found = groups.filter(row => row.name === groupName);
         if (found.length > 1) throw requestError(409, 'DUPLICATE_GROUP', '存在多个同名播报群，请手动选择');
         const id = found[0]?.chatId || (await api.authorized('/im/v1/chats', { method: 'POST',
           payload: { name: groupName, chat_mode: 'group', chat_type: 'private' } })).data?.chat_id;
         signal.throwIfAborted();
-        selectGroup(id);
+        selectGroup(id, version);
         if (!found.length) groups = [...groups, { chatId: id, name: groupName }];
         update('bot', 'ok', '已选定销售首响播报群');
         update('send', 'todo', '点检测后会在群里发送一条测试消息');
@@ -379,11 +395,12 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       update('send', sent.data?.message_id ? 'ok' : 'error', sent.data?.message_id ? '测试消息已发送' : '未收到发送回执');
       return { groups };
     } else if (id === 'model') {
-      const key = config.get('model')?.apiKey;
+      const key = modelKey();
       if (!key) throw new Error('尚未配置模型密钥');
       const response = await scopedFetch(signal)('https://api.deepseek.com/chat/completions', { method: 'POST',
         headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
-        body: JSON.stringify({ model: model(), max_tokens: 32, messages: [{ role: 'user', content: '请回复 OK' }] }) });
+        body: JSON.stringify({ model: model(), thinking: { type: 'disabled' }, max_tokens: 32,
+          messages: [{ role: 'user', content: '请回复 OK' }] }) });
       const data = await response.json();
       if (!response.ok || !data.choices?.[0]?.message?.content) throw new Error('模型未返回可用结果');
       update('call', 'ok', '模型已返回测试结果');
@@ -399,7 +416,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       const saved = savedFor(id);
       return definitions[id][1].every(([key]) => saved?.checks?.[key]?.status === 'ok');
     }) &&
-    staffInstaller.status().packageReady;
+    staffInstaller.status().delivery.state === 'ready';
   return {
     complete,
     view(request) {
@@ -413,11 +430,13 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       if (!Object.hasOwn(definitions, id)) throw requestError(400, 'INVALID_STEP', '找不到这个设置步骤');
       if (action === 'save' || action === 'select-group') {
         if (active.has(id)) throw requestError(409, 'CHECK_RUNNING', '该步骤正在检测，请稍后重试');
+        requireVersion(id, body.version);
         if (action === 'save') return save(id, body, request);
-        selectGroup(body.chatId);
+        selectGroup(body.chatId, body.version);
         return step(id, request);
       }
-      return run(id, action, request, (signal, update) => testStep(id, request, signal, update, action));
+      if (action === 'create-group' || body.version !== undefined) requireVersion(id, body.version);
+      return run(id, action, request, (signal, update) => testStep(id, request, signal, update, action, body.version));
     },
   };
 }

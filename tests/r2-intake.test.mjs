@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { createCipheriv, createHash } from 'node:crypto';
+import { createCipheriv, createHash, randomBytes } from 'node:crypto';
 import { mkdtempSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -8,6 +8,10 @@ import test from 'node:test';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
+import { createCollectorDevices } from '../sales-inbox/collector-devices.mjs';
+import { createIntake } from '../sales-inbox/core/intake.mjs';
+import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 
 const corpId = 'wwFixture';
 const secret = 'fixture-secret-for-wecom';
@@ -41,7 +45,11 @@ function event(type, timestamp, memberId = 'earliest') {
 
 test('callback and worker converge on one customer and immediately try the master row, with durable retry', async t => {
   const folder = mkdtempSync(join(tmpdir(), 'r2-intake-'));
-  t.after(() => import('node:fs/promises').then(fs => fs.rm(folder, { recursive: true, force: true })));
+  let core;
+  t.after(async () => {
+    await core?.stop();
+    await (await import('node:fs/promises')).rm(folder, { recursive: true, force: true });
+  });
   writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ corpId, secret, callGapMs: 0, intake: { callback },
     notify: { enabled: false, enabledAt: new Date(cutoff - 1000).toISOString() } }));
   const timers = new Map();
@@ -79,10 +87,9 @@ test('callback and worker converge on one customer and immediately try the maste
     row = { record_id: 'recIntake', fields: JSON.parse(init.body).fields };
     return Response.json({ code: 0, data: { record: row } });
   };
-  const core = createWorkbenchCore({ dataDir: folder, clock, fetch: fakeFetch,
+  core = createWorkbenchCore({ dataDir: folder, clock, fetch: fakeFetch,
     config: { env, workerHome: folder, archiveHome: folder, syncDaemon: false, prepareHost: false } });
   core.start();
-  t.after(() => core.stop());
   const storage = workbenchFor(folder);
   const route = core.signedCallback('/sales/callback/wecom');
   const send = async (type, member) => assert.equal((await route.fetch(event(type, Math.floor(now / 1000), member))).status, 200);
@@ -141,4 +148,43 @@ test('callback and worker converge on one customer and immediately try the maste
   for (const type of ['create_user', 'update_user', 'delete_user']) await send(type, 'directory-user');
   await run();
   assert.equal(storage.read(db => db.prepare("SELECT count(*) count FROM people_events WHERE type = 'wecom-directory'").get()).count, 3);
+});
+
+test('signed WeCom directory deletion revokes the linked person and all credentials exactly once', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'r2-intake-offboard-'));
+  t.after(() => import('node:fs/promises').then(fs => fs.rm(folder, { recursive: true, force: true })));
+  const storage = initializeWorkbench(folder);
+  const now = () => cutoff;
+  const tenantKey = 'test-tenant';
+  const appId = 'cli_fixture';
+  const accounts = createSalesAccounts({ storage, now });
+  const identity = { appId, tenantKey, openId: 'ou_leaving', name: 'Leaving' };
+  const signin = () => accounts.loginCompanyFeishu(identity, { tenantKey }, true);
+  const cookie = signin().headers.get('set-cookie').split(';')[0];
+  const session = () => accounts.teamSession(cookie, appId, tenantKey);
+  const personId = session().person.id;
+  accounts.linkWeCom(session(), { corpId, userId: 'leaving' });
+  const devices = createCollectorDevices({ storage, directory: accounts.directory, tenant: () => tenantKey,
+    corpId: () => corpId, releaseDir: folder, now });
+  const makeCode = () => devices.issue(accounts.directory.get(personId));
+  const proof = randomBytes(32).toString('base64url');
+  const { id } = devices.begin({ code: makeCode(), nonce: proof, name: 'Worker' });
+  devices.pairing(id, personId, true);
+  const bearer = 'Bearer ' + devices.claim({ id, nonce: proof }).token;
+  const unused = makeCode();
+  const intake = createIntake({ storage, now, directory: accounts.directory, readSyncConfig: () => ({ corpId, secret, intake: { callback } }),
+    fetchImpl: () => assert.fail('directory deletion requires no outbound calls') });
+  const route = intake.route('/sales/callback/wecom');
+  assert.equal((await route.fetch(event('delete_user', stamp, 'leaving'))).status, 200);
+  await intake.tick(() => false);
+  assert.equal(accounts.directory.get(personId).status, 'disabled');
+  assert.equal(session(), null);
+  assert.equal(signin(), null);
+  assert.throws(() => devices.authenticate(bearer), { status: 401 });
+  assert.throws(() => devices.begin({ code: unused, nonce: proof, name: 'Worker' }), { status: 410 });
+  assert.equal((await route.fetch(event('delete_user', stamp, 'leaving'))).status, 200);
+  await intake.tick(() => false);
+  assert.equal(intake.status().pending, 0);
+  const rows = storage.read(db => db.prepare("SELECT * FROM people_events WHERE type = 'wecom-directory'").all());
+  assert.deepEqual(rows.map(row => [row.person_id, JSON.parse(row.detail).credentialsRevoked]), [[personId, true]]);
 });

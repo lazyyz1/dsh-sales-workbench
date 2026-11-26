@@ -81,8 +81,9 @@ export function moveLocalChatIdentity(db, from, to, fingerprint) {
       db.prepare('INSERT OR IGNORE INTO local_chat_revisions VALUES (?, ?, ?, ?)').run(row.owner, to, row.id,
         fingerprint(row.sent_at, row.direction, row.body));
     }
-    db.prepare(`INSERT OR IGNORE INTO local_chat_messages (owner, lead, id, sent_at, direction, body, kind, raw_type)
-      SELECT owner, ?, id, sent_at, direction, body, kind, raw_type FROM local_chat_messages WHERE lead = ?`).run(to, from);
+    const provenance = tableColumns(db, 'local_chat_messages').has('chat_source') ? ', chat_source, chat_key' : '';
+    db.prepare(`INSERT OR IGNORE INTO local_chat_messages (owner, lead, id, sent_at, direction, body, kind, raw_type${provenance})
+      SELECT owner, ?, id, sent_at, direction, body, kind, raw_type${provenance} FROM local_chat_messages WHERE lead = ?`).run(to, from);
     db.prepare('DELETE FROM local_chat_messages WHERE lead = ?').run(from);
   }
   if (hasTable(db, 'local_chat_revisions')) {
@@ -100,6 +101,9 @@ export function moveLocalChatIdentity(db, from, to, fingerprint) {
   }
   if (hasTable(db, 'employee_chat_threads')) {
     db.prepare('UPDATE employee_chat_threads SET lead = ? WHERE lead = ?').run(to, from);
+  }
+  if (hasTable(db, 'employee_chat_admissions')) {
+    db.prepare('DELETE FROM employee_chat_admissions WHERE lead = ?').run(from);
   }
   db.prepare('UPDATE employee_chat_participants SET lead = ? WHERE lead = ?').run(to, from);
   if (hasTable(db, 'employee_chat_batches')) {

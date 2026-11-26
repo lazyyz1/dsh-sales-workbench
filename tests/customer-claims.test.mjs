@@ -26,7 +26,8 @@ function fixture(t) {
   const local = createLocalWeComChats(folder, { corpId: () => corpId });
   const first = record(people.a, 'wx-one');
   const second = record(people.b, 'wx-two');
-  const all = owner => [first, second, ...local.importedLeads()].filter(lead => owner === 'manager' || lead.owner.id === owner);
+  const extra = [];
+  const all = owner => [first, second, ...extra, ...local.importedLeads()].filter(lead => owner === 'manager' || lead.owner.id === owner);
   const accounts = {
     teamSession(cookie) {
       const [tenant, name] = (cookie || '').split(':');
@@ -41,7 +42,13 @@ function fixture(t) {
     ...(body ? { body: JSON.stringify(body) } : {}),
   }));
   const source = 'a'.repeat(64);
-  const onboard = (body, owner) => call('local-wecom-onboarding', owner, body);
+  const onboard = (body, owner) => call('local-wecom-onboarding', owner, body && { collectorProtocolVersion: 2, ...body });
+  const identify = ({ messages, batch, kind, ...clues }, owner) => onboard({ ...clues, action: 'identify' }, owner);
+  const upload = async (input, owner) => {
+    const response = await identify(input, owner);
+    const grant = await response.clone().json();
+    return grant.admission ? onboard({ ...input, admission: grant.admission }, owner) : response;
+  };
   const confirm = owner => onboard({ action: 'confirm', source: owner === 'b' ? 'b'.repeat(64) : source, label: '来源名称' }, owner);
   const batch = (key, options = {}) => ({
     action: 'batch', source, name: '同名客户', conversation: key.repeat(64), batch: key.repeat(64), kind: 'external',
@@ -53,33 +60,42 @@ function fixture(t) {
     const db = new DatabaseSync(join(folder, 'employee-wecom-chats.sqlite'), { readOnly: true });
     try { return db.prepare(query).all(); } finally { db.close(); }
   };
-  return { folder, local, first, second, all, call, onboard, confirm, batch, list, act, inspect };
+    const seedHistoricalBody = (claimId, input) => {
+    const db = new DatabaseSync(join(folder, 'employee-wecom-chats.sqlite'));
+    try {
+      for (const msg of input.messages) db.prepare('INSERT INTO local_chat_messages (owner, lead, id, sent_at, direction, body) VALUES (?, ?, ?, ?, ?, ?)')
+        .run('a', claimId, msg.id, new Date(msg.at).toISOString(), msg.direction, msg.text);
+      db.prepare('INSERT INTO employee_chat_batches (tenant, source, batch, payload, receipt) VALUES (?, ?, ?, ?, ?)')
+        .run('fixture', input.source, input.batch, 'legacy-digest', JSON.stringify({ claimId, pendingClaim: 1 }));
+    } finally { db.close(); }
+  };
+  return { folder, local, first, second, extra, all, call, onboard, identify, upload, confirm, batch, list, act, inspect, seedHistoricalBody };
 }
 
 test('external ID binds to the owner’s canonical customer and a verified thread keeps that binding', async t => {
   const env = fixture(t);
   await env.confirm();
   const firstBatch = env.batch('c', { externalId: 'wx-one' });
-  const first = await env.onboard(firstBatch);
+  const first = await env.upload(firstBatch);
   assert.equal(first.status, 200);
   assert.equal((await first.json()).customerId, env.first.id);
   assert.equal(env.local.summary(env.first).count, 1);
-  const subsequent = await env.onboard({ ...firstBatch, externalId: 'wx-two', batch: 'd'.repeat(64) });
+  const subsequent = await env.upload({ ...firstBatch, externalId: 'wx-two', batch: 'd'.repeat(64) });
   assert.equal((await subsequent.json()).customerId, env.first.id);
   assert.deepEqual(await env.list('boss'), []);
   assert.equal(env.local.importedLeads().length, 0);
 });
 
-test('unmatched batches stage messages and receipts under a claim without creating local-wecom IDs', async t => {
+test('unmatched preflights stage only clues under a claim without creating local-wecom IDs', async t => {
   const env = fixture(t);
   await env.confirm();
   const input = env.batch('c', { externalId: 'wx-two' });
-  const receipt = await (await env.onboard(input)).json();
+  const receipt = await (await env.identify(input)).json();
   assert.equal(receipt.pendingClaim, 1);
   assert.equal(receipt.customerId, undefined);
-  assert.equal(receipt.newMessages, 1);
-  assert.equal(receipt.newCustomers, 0);
-  assert.deepEqual(await (await env.onboard(input)).json(), receipt);
+  assert.equal(receipt.newMessages, undefined);
+  assert.equal(receipt.newCustomers, undefined);
+  assert.deepEqual(await (await env.identify(input)).json(), receipt);
   assert.equal(env.all('manager').length, 2);
   assert.equal(env.inspect("SELECT * FROM employee_chat_leads WHERE id GLOB 'local-wecom-*'").length, 0);
   const [claim] = await env.list('a');
@@ -87,8 +103,8 @@ test('unmatched batches stage messages and receipts under a claim without creati
   assert.equal(claim.name, '同名客户');
   assert.equal(claim.ownerName, people.a.name);
   assert.equal(claim.source, '来源名称');
-  assert.equal(claim.lastAt, new Date(date).toISOString());
-  assert.equal(claim.messageCount, 1);
+  assert.equal(claim.lastAt, null);
+  assert.equal(claim.messageCount, 0);
   assert.deepEqual(await env.list('b'), []);
   assert.deepEqual(await env.list('boss', 'another-tenant'), []);
   assert.deepEqual((await env.list('boss')).map(row => row.id), [claim.id]);
@@ -108,9 +124,7 @@ test('pre-migration thread still accepts messages without exposing the old custo
       input.source, input.conversation, 'a', oldId, input.name);
     db.prepare('INSERT INTO customer_dossier_jobs VALUES (?, ?, ?, ?, ?)').run(oldId, 1, 0, 0, '');
   } finally { db.close(); }
-  const response = await env.local.onboard(new Request('https://office.example.test/sales/team-api/local-wecom-onboarding', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(input),
-  }), { tenant: 'fixture', employee: 'a', owner: 'a', name: '甲销售' }, () => [env.first]);
+  const response = await env.upload(input);
   const receipt = await response.json();
   assert.equal(receipt.customerId, undefined);
   assert.equal(receipt.legacyBinding, true);
@@ -122,7 +136,8 @@ test('attach checks owner, supports audited manager override, and moves messages
   const env = fixture(t);
   await env.confirm();
   const input = env.batch('c');
-  const { claimId } = await (await env.onboard(input)).json();
+  const { claimId } = await (await env.identify(input)).json();
+  env.seedHistoricalBody(claimId, input);
   assert.equal((await env.act(claimId, 'attach', { customerId: env.second.id }, 'b')).status, 404);
   assert.equal((await env.act(claimId, 'attach', { customerId: env.second.id })).status, 403);
   assert.equal((await env.act(claimId, 'attach', { customerId: env.second.id }, 'boss')).status, 200);
@@ -130,24 +145,25 @@ test('attach checks owner, supports audited manager override, and moves messages
   assert.deepEqual(await env.list('boss'), []);
   assert.equal(env.local.summary(env.second).count, 1);
   assert.equal(env.inspect('SELECT lead FROM employee_chat_threads')[0].lead, env.second.id);
-  assert.equal((await (await env.onboard(input)).json()).customerId, env.second.id);
+  assert.equal((await (await env.identify(input)).json()).code, 'OWNERSHIP_CHANGED');
+  assert.equal(JSON.parse(env.inspect('SELECT receipt FROM employee_chat_batches')[0].receipt).customerId, env.second.id);
   assert.equal(env.inspect('SELECT generation FROM customer_dossier_jobs')[0].generation, 1);
   const [[id, event]] = env.local.claimEvents();
   assert.equal(id, env.second.id);
   assert.equal(event.crossOwner, true);
   assert.deepEqual(event.fromOwner, people.a);
-  const appended = await env.onboard({ ...input, batch: 'd'.repeat(64), messages: env.batch('d').messages });
-  assert.equal(appended.status, 200);
-  assert.equal(env.local.summary(env.second).count, 2);
-  const sameOwner = await (await env.onboard(env.batch('e'))).json();
+  assert.equal(env.local.summary(env.second).count, 1);
+  const next = env.batch('e');
+  const sameOwner = await (await env.identify(next)).json();
   assert.equal((await env.act(sameOwner.claimId, 'attach', { customerId: env.first.id })).status, 200);
+  assert.equal((await env.upload(next)).status, 200);
   assert.equal(env.local.summary(env.first).count, 1);
 });
 
 test('create requires a reason and generates a canonical independent customer; ignore stays ignored', async t => {
   const env = fixture(t);
   await env.confirm();
-  const { claimId } = await (await env.onboard(env.batch('c'))).json();
+  const { claimId } = await (await env.identify(env.batch('c'))).json();
   assert.equal((await env.act(claimId, 'create', {})).status, 400);
   const creation = await env.act(claimId, 'create', { reason: '客户未出现在接口列表，已核对' });
   assert.equal(creation.status, 200);
@@ -156,15 +172,20 @@ test('create requires a reason and generates a canonical independent customer; i
   assert.equal(customerId, weComCustomerId(corpId, lead.wecom.externalId));
   assert.equal(lead.id, customerId);
   assert.equal(lead.enteredAt, null);
+  assert.equal(env.local.summary(lead).count, 0);
+  assert.equal((await (await env.upload(env.batch('c'))).json()).newMessages, 1);
   assert.equal(env.local.summary(lead).count, 1);
   assert.match(env.local.claimEvents()[0][1].reason, /客户未出现在接口列表/);
   const other = env.batch('d', { externalId: 'wx-two' });
-  const { claimId: otherId } = await (await env.onboard(other)).json();
+  const { claimId: otherId } = await (await env.identify(other)).json();
   assert.equal((await env.act(otherId, 'create', { reason: '需要建卡' })).status, 409);
+  env.seedHistoricalBody(otherId, other);
   assert.equal((await env.act(otherId, 'ignore', {})).status, 200);
   assert.deepEqual(await env.list('a'), []);
-  const resync = await env.onboard({ ...other, batch: 'e'.repeat(64) });
-  assert.equal((await resync.json()).ignored, true);
+  const resync = await env.identify(other);
+  assert.deepEqual(await resync.json(), { eligible: false, code: 'CONVERSATION_IGNORED' });
+  assert.equal(env.inspect("SELECT * FROM local_chat_messages WHERE lead LIKE 'claim-%'").length, 0);
+  assert.equal(env.inspect("SELECT * FROM employee_chat_batches WHERE json_extract(receipt, '$.claimId') IS NOT NULL").length, 0);
   assert.equal(env.local.importedLeads().length, 1);
 });
 
@@ -246,14 +267,107 @@ test('employee import replays a lost batch and counts each pending conversation 
     },
   });
   const preview = await click('read-account', { accountId: 'archive-fixture' });
-  const interrupted = await click('confirm', { source: preview.sources[0].key });
+  const pending = await click('confirm', { source: preview.sources[0].key });
+  assert.equal(pending.receipt.pendingClaim, 1);
+  const [claim] = await env.list('a');
+  assert.equal(claim.messageCount, 0);
+  assert.equal((await env.act(claim.id, 'attach', { customerId: env.first.id })).status, 200);
+  const interrupted = await click('resume');
   assert.equal(interrupted.resumable, true);
-  assert.equal((await env.list('a'))[0].messageCount, 100);
+  assert.equal(env.local.summary(env.first).count, 100);
   bridge = create();
   const finished = await click('resume');
   assert.equal(finished.resumable, false);
-  assert.equal(finished.receipt.pendingClaim, 1);
+  assert.equal(finished.receipt.pendingClaim, 0);
   assert.equal(finished.receipt.newCustomers, 0);
   assert.equal(finished.receipt.newMessages, 101);
-  assert.equal((await env.list('a'))[0].messageCount, 101);
+  assert.equal(env.local.summary(env.first).count, 101);
+  assert.deepEqual(await env.list('a'), []);
+});
+
+test('cuts off old and unadmitted direct uploads and isolates invalid messages within an admitted batch', async t => {
+  const env = fixture(t);
+  await env.confirm();
+  const input = env.batch('c', { externalId: 'wx-one' });
+  const legacy = await env.onboard({ ...input, collectorProtocolVersion: undefined });
+  assert.equal(legacy.status, 426);
+  assert.equal((await legacy.json()).code, 'COLLECTOR_UPGRADE_REQUIRED');
+  assert.equal((await env.call('local-wecom', 'a', { ...input, leadId: env.first.id })).status, 426);
+  assert.equal((await (await env.onboard(input)).json()).code, 'ADMISSION_REQUIRED');
+  const { admission } = await (await env.identify(input)).json();
+  const [valid] = input.messages;
+  const payload = { ...input, admission, messages: [{ ...valid, text: '大'.repeat(6000) }, valid,
+    { ...valid, text: 'a'.repeat(7501) }, { ...valid, at: 'invalid' }] };
+  const receipt = await (await env.onboard(payload)).json();
+  assert.equal(receipt.newMessages, 1);
+  assert.deepEqual(receipt.rejectedMessages.map(row => [row.index, row.code]),
+    [[0, 'INVALID_MESSAGE'], [2, 'INVALID_MESSAGE'], [3, 'INVALID_MESSAGE']]);
+  assert.deepEqual(await (await env.onboard(payload)).json(), receipt);
+  assert.equal((await (await env.onboard({ ...payload, messages: [valid] })).json()).code, 'BATCH_CHANGED');
+  assert.equal(env.local.summary(env.first).count, 1);
+});
+
+test('purges historical ignored bodies and private claim data when opening the active database', async t => {
+  const env = fixture(t);
+  await env.confirm();
+  const input = env.batch('c');
+  const { claimId } = await (await env.identify(input)).json();
+  env.seedHistoricalBody(claimId, input);
+  const db = new DatabaseSync(join(env.folder, 'employee-wecom-chats.sqlite'));
+  try {
+    db.prepare("UPDATE employee_chat_claims SET status = 'ignored', legacy = ?, clues_only = 0 WHERE id = ?")
+      .run(JSON.stringify({ note: '历史隐私' }), claimId);
+    db.prepare('INSERT INTO local_chat_revisions VALUES (?, ?, ?, ?)').run('a', claimId, input.messages[0].id, 'legacy-fingerprint');
+  } finally { db.close(); }
+  createLocalWeComChats(env.folder);
+  assert.equal(env.inspect('SELECT count(*) n FROM local_chat_messages')[0].n, 0);
+  assert.equal(env.inspect('SELECT count(*) n FROM local_chat_revisions')[0].n, 0);
+  assert.equal(env.inspect('SELECT count(*) n FROM employee_chat_batches')[0].n, 0);
+  const [ignored] = env.inspect('SELECT id, status, name, legacy FROM employee_chat_claims');
+  assert.deepEqual({ ...ignored }, { id: claimId, status: 'ignored', name: '', legacy: null });
+  assert.equal((await (await env.identify(input)).json()).code, 'CONVERSATION_IGNORED');
+});
+
+test('revalidates historical timestamp-only bindings before granting V2 body upload', async t => {
+  const env = fixture(t);
+  await env.confirm();
+  const input = env.batch('c', { participantId: '12345' });
+  const db = new DatabaseSync(join(env.folder, 'employee-wecom-chats.sqlite'));
+  try {
+    db.prepare('INSERT INTO employee_chat_threads VALUES (?, ?, ?, ?, ?, ?)')
+      .run('fixture', input.source, input.conversation, 'a', env.first.id, input.name);
+    db.prepare('INSERT INTO employee_chat_participants VALUES (?, ?, ?, ?, ?, ?)')
+      .run('fixture', input.source, input.participantId, env.first.id, 'added-time', date);
+  } finally { db.close(); }
+  const denied = await env.identify(input);
+  assert.equal(denied.status, 409);
+  assert.equal((await denied.json()).code, 'BINDING_CONFLICT');
+  assert.equal((await (await env.identify({ ...input, externalId: 'wx-one' })).json()).customerId, env.first.id);
+});
+
+test('unbind and rebind revoke prior admission, clear stale evidence, and let the original message replay to the corrected customer', async t => {
+  const env = fixture(t);
+  const corrected = record(people.a, 'corrected');
+  env.extra.push(corrected);
+  await env.confirm();
+  const input = env.batch('c', { externalId: 'wx-one', participantId: '12345' });
+  const grant = await (await env.identify(input)).json();
+  const payload = { ...input, admission: grant.admission };
+  assert.equal((await env.onboard(payload)).status, 200);
+  const change = { source: input.source, conversation: input.conversation, reason: '已核对会话真实身份' };
+  assert.equal((await env.call('customer-claims', 'b', { action: 'unbind', ...change })).status, 404);
+  assert.equal((await env.call('customer-claims', 'a', { action: 'unbind', ...change })).status, 200);
+  assert.equal((await (await env.onboard(payload)).json()).code, 'ADMISSION_REQUIRED');
+  assert.equal((await (await env.identify(input)).json()).eligible, false);
+  assert.equal(env.local.summary(env.first).count, 0);
+  assert.equal(env.local.projectionPending(env.first.id), true);
+  assert.equal((await env.call('customer-claims', 'a', { action: 'rebind', ...change, customerId: corrected.id })).status, 200);
+  const correctedGrant = await (await env.identify(input)).json();
+  assert.notEqual(correctedGrant.admission, grant.admission);
+  assert.equal(correctedGrant.customerId, corrected.id);
+  assert.equal((await (await env.onboard(payload)).json()).code, 'ADMISSION_CHANGED');
+  assert.equal((await (await env.onboard({ ...input, admission: correctedGrant.admission })).json()).newMessages, 1);
+  assert.equal(env.local.summary(corrected).count, 1);
+  assert.equal(env.local.projectionPending(corrected.id), true);
+  assert.deepEqual(env.inspect('SELECT lead FROM employee_chat_participants').map(row => row.lead), [corrected.id]);
 });

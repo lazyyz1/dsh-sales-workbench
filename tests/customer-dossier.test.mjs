@@ -55,7 +55,8 @@ test('customer dossier accepts explicit statements and preserves field edits and
   view = archive.view(lead);
   assert.equal(view.fields.company.value, '');
   assert.equal(view.fields.company.automatic, '海蓝教育');
-  assert.match(view.fields.budget.value, /没批/);
+  assert.equal(view.fields.budget.state, 'unknown');
+  assert.match(view.fields.budget.withdrawn.excerpt, /没批/);
   assert.match(view.fields.contact.value, /别电话/);
   assert.match(view.fields.needs.value, /内部销售工作台；测试班课程/);
   assert.ok(view.activities.some(item => item.type.includes('历史依据') && item.detail.includes('海蓝学校')));
@@ -189,7 +190,8 @@ test('dialogue fields distinguish subject, product interest, a price question an
   assert.equal(dossier.fields.focus.value, 'Ai 培训');
   assert.equal(dossier.fields.inquiry.value, '合作怎么收费');
   assert.equal(dossier.fields.budget.value, '');
-  assert.equal(dossier.fields.material.value, '销售记录已发：资料包');
+  assert.deepEqual(dossier.fields.material.items.map(item => item.value),
+    ['客户索要：请把资料发给我', '销售记录已发：资料包']);
   assert.doesNotMatch(dossier.fields.material.value, /如果需要/);
   assert.equal(dossier.latest.type, '销售沟通记录');
   const make = dialogueColumns => createCustomerMaster({

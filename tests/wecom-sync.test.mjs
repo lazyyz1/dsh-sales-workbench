@@ -18,10 +18,10 @@ const corpId = 'wwFixture';
 const secret = 'fixture-only-secret-not-real';
 const day = '2026-11-24T09:00:00+08:00';
 const follow = (userid, createtime = 1234) => ({ userid, createtime });
-function fixture(t) {
+function fixture(t, { maxPerTick = 1 } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'sales-sync-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
-  const config = { corpId, secret, workbenchPort: 9, callGapMs: 3, maxPerTick: 1 };
+  const config = { corpId, secret, workbenchPort: 9, callGapMs: 3, maxPerTick };
   const statePath = join(folder, 'state.json');
   const configPath = join(folder, 'config.json');
   writeFileSync(configPath, JSON.stringify(config));
@@ -84,6 +84,25 @@ function fixture(t) {
     cli: (args, extra = {}) => runWeComSync(['--config', configPath, '--state', statePath, ...args], { ...overrides, ...extra }),
     clock: value => { now = Date.parse(value); }, loseReply: predicate => { replyLost = predicate; } };
 }
+
+test('resident intake imports new customers in time order and skips pre-resume and existing changes', async t => {
+  const env = fixture(t, { maxPerTick: 10 });
+  const since = '2026-11-24T08:00:00+08:00';
+  const timestamp = clock => Date.parse('2026-11-24T' + clock + ':00+08:00') / 1000;
+  env.lists.set('a', ['old-owner']);
+  env.details.set('old-owner', [follow('a', timestamp('07:30'))]);
+  await env.create().tick();
+  env.lists.set('a', ['later', 'earlier', 'before-window']);
+  env.lists.set('b', ['old-owner']);
+  env.details.set('later', [follow('a', timestamp('08:50'))]);
+  env.details.set('earlier', [follow('a', timestamp('08:40'))]);
+  env.details.set('before-window', [follow('a', timestamp('07:55'))]);
+  await env.cli(['--once', '--intake-since', since]);
+  assert.deepEqual(env.posts.map(row => [row.action, row.externalId]), [['wecom-import','earlier'],['wecom-import','later']]);
+  assert.equal(env.state().seen['before-window'].baseline, true);
+  await env.cli(['--once', '--intake-since', since]);
+  assert.equal(env.posts.length, 2);
+});
 
 test('removal needs two consecutive complete misses, restores, and keeps prior history', async t => {
   const env = fixture(t);

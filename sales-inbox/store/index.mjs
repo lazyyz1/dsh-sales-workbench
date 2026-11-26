@@ -51,6 +51,7 @@ function needsPeopleMigration(folder, sqlite) {
 function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavailable = false } = {}) {
   const filename = join(folder, databaseName);
   let activeDb;
+  let sharedDb;
   const unavailable = () => new WorkbenchStorageError(503, peopleUnavailable ? peopleUpgradeMessage :
     '工作台迁移失败，当前为只读模式。请核对服务端迁移日志。');
   function runOn(db, work) {
@@ -60,14 +61,18 @@ function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavail
   }
   function read(query) {
     if (activeDb) return query(activeDb);
+    if (sharedDb) return query(sharedDb);
     const db = connect(filename, true);
     try { return query(db); } finally { db.close(); }
   }
   function transaction(work) {
     if (migrationError) throw unavailable();
     if (activeDb?.isTransaction) return work();
-    const db = connect(filename);
-    try { return immediate(db, () => runOn(db, work)); } finally { db.close(); }
+    const db = sharedDb ?? connect(filename);
+    try { return immediate(db, () => runOn(db, () => {
+      assertBrowserWrite();
+      return work();
+    })); } finally { if (db !== sharedDb) db.close(); }
   }
 
   function legacyFile(name, fallback) {
@@ -175,6 +180,8 @@ function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavail
     });
   }
   return { filename, sqlite, peopleUnavailable, readOnly: Boolean(migrationError), migrationError, unavailable, runOn, read, transaction, doc,
+    open() { if (sqlite) sharedDb ??= connect(filename, Boolean(migrationError)); },
+    close() { sharedDb?.close(); sharedDb = undefined; },
     getCustomer, listCustomers, insertCustomer: addCustomer, updateCustomer, readFile, writeFile };
 }
 
@@ -233,3 +240,4 @@ export function businessFile(file) {
       workbench().doc('before-business-events').update(name, original => original ?? value);
     } };
 }
+import { assertBrowserWrite } from '../core/authorization.mjs';

@@ -7,8 +7,9 @@ import { fileURLToPath } from 'node:url';
 import { createCollectorAssistant, loadDevice } from './assistant.mjs';
 import { createDeviceStorage, writeJson } from './device-storage.mjs';
 import { createArchiveRuntime } from './archive-runtime.mjs';
-import { checkAutomaticClient, discoverWindowsAccounts, inspectWeCom } from './windows-wecom.mjs';
+import { checkAutomaticClient, discoverWindowsAccounts } from './windows-wecom.mjs';
 import { policyPoll, versionPattern } from './protocol.mjs';
+import { collectorReleaseKey, verifyRelease } from './release-signature.mjs';
 
 const home = dirname(fileURLToPath(import.meta.url));
 const versionHome = dirname(home);
@@ -16,6 +17,16 @@ const version = readFileSync(join(versionHome, 'version.txt'), 'utf8').trim();
 if (process.argv.includes('--verify-package')) {
   if (!versionPattern.test(version) || !existsSync(join(versionHome, 'archive', 'WeComArchive.exe'))) {
     throw new Error('采集助手安装包不完整');
+  }
+  process.exit(0);
+}
+if (process.argv[2] === '--verify-release') {
+  const folder = process.argv[3];
+  const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+  const saved = await createDeviceStorage(folder, powershell).read();
+  const manifest = JSON.parse(readFileSync(join(folder, 'update.json'), 'utf8'));
+  if (!saved || (saved.releasePublicKey && !verifyRelease(manifest, collectorReleaseKey(saved.releasePublicKey)))) {
+    throw new Error('采集助手更新签名校验失败');
   }
   process.exit(0);
 }
@@ -51,10 +62,7 @@ if (existsSync(openRequest)) {
 
 const assistant = createCollectorAssistant({
   root, version, archiveHome, device, storage, openBrowser, officeCheck: settings.officeCheck === true,
-  checkClient: async () => {
-    const device = await inspectWeCom();
-    return device.running ? checkAutomaticClient() : { running: false };
-  },
+  checkClient: checkAutomaticClient,
   async checkCollector() {
     if (!existsSync(archiveExecutable)) return 'unavailable';
     const current = await archive.collectorAvailability(archiveHome);
@@ -62,7 +70,7 @@ const assistant = createCollectorAssistant({
   },
   discoverAccounts: () => discoverWindowsAccounts(archiveHome, { quiet: true }),
   async collect(sourceRoot) {
-    const result = await archive.collectNow({ archiveHome, sourceRoot, timeoutMs: 40000 });
+    const result = await archive.collectNow({ archiveHome, sourceRoot, timeoutMs: 180000 });
     if (result.stage?.stage !== '采集完成') throw new Error('暂时无法读取企业微信');
   },
 });
@@ -72,6 +80,7 @@ const manualFile = join(root, 'request-collect');
 const exitFile = join(root, 'request-exit');
 let nextPolicy = 0;
 let collecting;
+let heartbeat;
 try {
   while (!existsSync(exitFile)) {
     const manual = existsSync(manualFile);
@@ -82,6 +91,9 @@ try {
         console.warn('本轮采集未完成', error.code || error.name);
       }).finally(() => { collecting = undefined; });
       void assistant.update();
+    } else if (collecting && !heartbeat && Date.now() >= nextPolicy) {
+      nextPolicy = Date.now() + policyPoll;
+      heartbeat = assistant.heartbeat().finally(() => { heartbeat = undefined; });
     }
     if (assistant.updateReady && !collecting) {
       process.exitCode = 42;
@@ -92,5 +104,6 @@ try {
 } finally {
   assistant.stop();
   await collecting;
+  await heartbeat;
   archive.stop();
 }

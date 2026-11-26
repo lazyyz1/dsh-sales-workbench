@@ -13,7 +13,7 @@ export function syncProcessAlive(pid) {
   }
 }
 
-export function createWeComDaemon({ home, script, readConfig, logger, port, enabled = true, pipeLogs = false, dataDir, env = process.env }) {
+export function createWeComDaemon({ home, script, readConfig, logger, port, enabled = true, pipeLogs = false, dataDir, env = process.env, intakeSince }) {
   const pidFile = join(home, 'wecom-sync.pid');
   const launchFile = pidFile + '.launch';
   let owned;
@@ -68,6 +68,7 @@ export function createWeComDaemon({ home, script, readConfig, logger, port, enab
       if (dataDir) args.push('--data-dir', dataDir);
       else args.push('--config', join(home, 'wecom-sync.config.json'));
       if (port) args.push('--workbench-port', String(port()));
+      if (intakeSince) args.push('--intake-since', intakeSince);
       const out = pipeLogs ? 'pipe' : openSync(join(home, 'sync.log'), 'a');
       let err;
       try {

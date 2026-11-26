@@ -4,9 +4,11 @@ import { join } from 'node:path';
 import { Readable, Transform } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { isNewerVersion, maxPackageBytes, packageHashPattern } from './protocol.mjs';
+import { verifyRelease } from './release-signature.mjs';
 
-export async function stageUpdate({ root, version, release, download }) {
+export async function stageUpdate({ root, version, release, releaseKey, download }) {
   if (!release || !isNewerVersion(release.version, version) || !packageHashPattern.test(release.sha256 || '')) return false;
+  if (releaseKey && !verifyRelease(release, releaseKey)) throw new Error('采集助手更新签名校验失败');
   const temp = join(root, 'update.zip.partial');
   const marker = join(root, 'update.json.partial');
   const zip = join(root, 'update.zip');

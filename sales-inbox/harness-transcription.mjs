@@ -1,21 +1,46 @@
 import { randomUUID } from 'node:crypto';
-import { readBody, reply } from './core/http.mjs';
+import { createWriteStream } from 'node:fs';
+import { mkdtemp, rmdir, unlink } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { pipeline } from 'node:stream/promises';
 
-export function createHarnessTranscription(getTools) {
-  const name = 'audio_transcribe';
-  return async request => {
+const toolName = 'audio_transcribe';
+const localFields = ['input', 'audio_path', 'audioPath', 'file_path', 'filePath', 'path', 'file', 'audio_file'];
+const mediaTypes = new Map([
+  ['audio/mpeg', 'mp3'], ['audio/wav', 'wav'], ['audio/mp4', 'm4a'],
+  ['audio/ogg', 'ogg'], ['audio/aac', 'aac'], ['audio/amr', 'amr'],
+]);
+const failure = code => Object.assign(new Error(code), { code });
+
+export function createHarnessTranscription(getTools, { pathField } = {}) {
+  if (pathField && !localFields.includes(pathField)) throw new Error('不支持的 Harness 录音路径参数');
+  async function transcribe(readMedia, signal) {
     const tools = getTools();
-    if (!tools?.get(name)) return reply(503, { error: '当前运行方式不支持录音转写' });
-    const body = await readBody(request, 64000);
-    if (!body?.arguments || typeof body.arguments !== 'object' || Array.isArray(body.arguments)) {
-      return reply(400, { error: '请提供录音转写工具需要的参数' });
+    const tool = tools?.get(toolName);
+    if (!tool) throw failure('TOOL_UNAVAILABLE');
+    const schema = tool.inputSchema ?? tool.parameters ?? tool.definition?.inputSchema ?? tool.definition?.parameters;
+    const field = pathField || (schema?.properties && localFields.find(key => Object.hasOwn(schema.properties, key))) ||
+      (!schema?.properties && 'file_path');
+    if (!field || schema?.required?.some(key => key !== field)) throw failure('TOOL_UNAVAILABLE');
+    let response;
+    try { response = await readMedia(); } catch { throw failure('MEDIA_UNAVAILABLE'); }
+    const extension = mediaTypes.get(response.headers.get('content-type'));
+    if (!response.ok || !response.body || !extension) {
+      await response.body?.cancel();
+      throw failure('MEDIA_UNAVAILABLE');
     }
-    const result = await tools.execute({
-      callId: randomUUID(), name, arguments: body.arguments,
-      signal: AbortSignal.any([request.signal, AbortSignal.timeout(90000)]),
-    });
-    return result.isError
-      ? reply(422, { error: result.error.message || '录音转写未完成' })
-      : reply(200, { result: result.value });
-  };
+    const directory = await mkdtemp(join(tmpdir(), 'sales-asr-'));
+    const file = join(directory, 'audio.' + extension);
+    try {
+      await pipeline(response.body, createWriteStream(file, { flags: 'wx', mode: 0o600 }), { signal });
+      const result = await tools.execute({ callId: randomUUID(), name: toolName, arguments: { [field]: file }, signal });
+      if (result?.isError) throw failure('TRANSCRIPTION_FAILED');
+      return result?.value;
+    } finally {
+      try { await unlink(file); } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      await rmdir(directory);
+    }
+  }
+  return transcribe;
 }

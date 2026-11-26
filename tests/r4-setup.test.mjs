@@ -6,6 +6,8 @@ import test from 'node:test';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createWorkbenchConfig, masterKeyFile } from '../sales-inbox/workbench-config.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
+import { createSandbox } from '../sales-inbox/sandbox.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 
 const tenantKey = 'fixture_tenant';
 const corpId = 'wwFixture';
@@ -17,12 +19,17 @@ const write = (folder, name, data) => writeFileSync(join(folder, name), JSON.str
 const keys = (value, expected) => assert.deepEqual(Object.keys(value).sort(), expected.split(' ').sort());
 const ok = data => Response.json({ code: 0, data });
 
-function fixture(t, { sandbox, network, timeout, env = {}, gateway = true } = {}) {
+function fixture(t, { sandbox, network, timeout, env = {}, gateway = true, portraitAcceptance = false } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'r4-setup-'));
-  t.after(() => rmSync(folder, { force: true, recursive: true }));
+  const cores = [];
+  t.after(async () => {
+    for (const core of cores.reverse()) await core.stop();
+    rmSync(folder, { force: true, recursive: true });
+  });
   const runtimeEnv = { DSH_SALES_CONFIG_KEY: '21'.repeat(32), ...env };
   write(folder, 'sales-feishu-company.json', { tenantKey });
   if (gateway) write(folder, 'sales-team-access.json', { origin, port: 3443 });
+  if (portraitAcceptance) writeFileSync(join(folder, 'portrait-acceptance.local'), '');
   write(folder, 'wecom-sync.config.json', { corpId, secret });
   write(folder, 'wecom-sync.state.json', {
     members: ['linked', 'denied'],
@@ -32,19 +39,22 @@ function fixture(t, { sandbox, network, timeout, env = {}, gateway = true } = {}
   let accounts;
   let at = fixedNow;
   const logger = { error: assert.fail, warn() {}, log() {} };
-  const start = () => createWorkbenchCore({ dataDir: folder,
-    fetch: network || (() => assert.fail('Unexpected fetch')),
-    clock: { now: () => at },
-    config: { workerHome: folder, prepareHost: false, syncDaemon: false, env: runtimeEnv, sandbox,
-      setupTimeoutMs: timeout, createFeishuLogin(args) {
-        accounts = args.accounts;
-        return { teamAppId: () => appId };
-      } }, logger,
-  });
+  const start = () => {
+    const core = createWorkbenchCore({ dataDir: folder,
+      fetch: network || (() => assert.fail('Unexpected fetch')),
+      clock: { now: () => at },
+      config: { workerHome: folder, prepareHost: false, syncDaemon: false, env: runtimeEnv, sandbox,
+        setupTimeoutMs: timeout, createFeishuLogin(args) {
+          accounts = args.accounts;
+          return { teamAppId: () => appId };
+        } }, logger,
+    });
+    cores.push(core);
+    return core;
+  };
   const core = start();
-  t.after(() => core.stop());
-  const make = (name, user, body) => new Request(origin + name, { headers: {
-    'content-type': 'application/json', ...(user && { cookie: user.cookie }),
+  const make = (name, user, body, requestHeaders) => new Request(origin + name, { headers: {
+    'content-type': 'application/json', ...(user && { cookie: user.cookie }), ...requestHeaders,
   }, ...(body !== undefined && { method: 'POST', body: JSON.stringify(body) }) });
   const login = (id, { linked = true, admin = false } = {}) => {
     const identity = { appId, tenantKey, openId: 'ou_' + id, name: id };
@@ -56,7 +66,8 @@ function fixture(t, { sandbox, network, timeout, env = {}, gateway = true } = {}
     return { cookie, id: session.person.id, wecomId: id };
   };
   const hv = (name, body, app = core) => app.routes.get('/api/sales/' + name)(make('/api/sales/' + name, null, body));
-  const team = (name, user, body) => core.routes.get('/sales/team-api')(make('/sales/team-api/' + name, user, body));
+  const team = (name, user, body, requestHeaders) =>
+    core.routes.get('/sales/team-api')(make('/sales/team-api/' + name, user, body, requestHeaders));
   const settings = createWorkbenchConfig(folder, { env: runtimeEnv });
   return { folder, start, hv, team, login, settings, core, advance: ms => { at += ms; }, now: () => at };
 }
@@ -69,8 +80,83 @@ async function jsonOf(response, expectedStatus = 200) {
   return result.json();
 }
 
+test('the portrait acceptance marker leaves Feishu reads and model access open and pauses automatic jobs', async t => {
+  const app = fixture(t);
+  writeFileSync(join(app.folder, 'portrait-acceptance.local'), '');
+  const guarded = app.start();
+  guarded.start();
+  assert.equal(guarded.health().feishu.readOnly, true);
+  assert.equal(guarded.health().storage.status, 'ready');
+  assert.deepEqual(guarded.health().scheduler.timers, []);
+  assert.equal(guarded.health().wecomSync.status, 'disabled');
+  const sandbox = createSandbox({ readConfig: () => ({}), storage: workbenchFor(app.folder), feishuReadOnly: true });
+  const fetch = sandbox.guard(url => url);
+  const records = 'https://open.feishu.cn/open-apis/bitable/v1/apps/appFixture/tables/tableFixture/records';
+  assert.equal(fetch(records + '/search', { method: 'POST' }), records + '/search');
+  assert.equal(fetch('https://api.deepseek.com/chat/completions', { method: 'POST' }), 'https://api.deepseek.com/chat/completions');
+  assert.throws(() => fetch(records, { method: 'POST' }), { code: 'FEISHU_READ_ONLY', definitelyNotSent: true });
+  assert.throws(() => sandbox.cli(['im', '+messages-send']), { code: 'FEISHU_READ_ONLY', definitelyNotSent: true });
+  assert.doesNotThrow(() => sandbox.cli(['base', '+record-list']));
+});
+
+test('temporary sales view scopes an admin session to their own customers and preserves the admin account', async t => {
+  const app = fixture(t, { portraitAcceptance: true });
+  const admin = app.login('admin-view-fixture', { admin: true });
+  const colleague = app.login('colleague-view-fixture');
+  const otherSession = app.login('admin-view-fixture', { linked: false });
+  const storage = workbenchFor(app.folder);
+  const customer = (suffix, owner) => ({
+    id: weComCustomerId(corpId, suffix), name: suffix, owner: { id: owner.id, name: owner.wecomId }, events: [],
+  });
+  const mine = customer('own-customer', admin);
+  const other = customer('other-customer', colleague);
+  storage.insertCustomer(mine);
+  storage.insertCustomer(other);
+  const changeMode = (who, mode, site = origin) => app.team('view-mode', who, { mode }, { origin: site });
+  const hasAllCustomers = data => assert.deepEqual(new Set(data.leads.map(item => item.id)), new Set([mine.id, other.id]));
+
+  assert.equal((await jsonOf(app.team('customers', admin))).viewMode, 'admin');
+  hasAllCustomers(await jsonOf(app.team('customers', admin)));
+  await jsonOf(changeMode(null, 'sales'), 401);
+  await jsonOf(changeMode(colleague, 'sales'), 403);
+  await jsonOf(changeMode(admin, 'sales', 'https://another.test'), 403);
+  await jsonOf(app.team('view-mode', admin, { mode: 'sales' }), 403);
+  await jsonOf(app.team('view-mode', admin, { mode: 'sales', personId: colleague.id }, { origin }), 400);
+  assert.deepEqual(await jsonOf(changeMode(admin, 'sales')), { viewMode: 'sales' });
+  assert.equal(storage.read(db => db.prepare('SELECT role FROM people WHERE id = ?').get(admin.id).role), 'admin');
+  hasAllCustomers(await jsonOf(app.team('customers', otherSession)));
+  const self = await jsonOf(app.team('customers', admin));
+  assert.equal(self.person.id, admin.id);
+  assert.equal(self.role, 'sales');
+  assert.equal(self.viewMode, 'sales');
+  assert.equal(self.peopleAdmin, undefined);
+  assert.equal(self.person.capabilities.viewTeam, false);
+  assert.deepEqual(self.leads.map(item => [item.id, item.capabilities.edit]), [[mine.id, true]]);
+  await jsonOf(app.team('people', admin), 403);
+  await jsonOf(app.team('setup', admin), 403);
+  await jsonOf(app.team('notify-settings', admin), 403);
+  const view = id => app.team('daily?view=customer-dossier&id=' + id, admin);
+  await jsonOf(view(other.id), 403);
+  await jsonOf(app.team('chat?lead=' + other.id, admin), 403);
+  const chats = await jsonOf(app.team('chat?lead=' + mine.id, admin));
+  assert.deepEqual(chats.customers.map(item => item.id), [mine.id]);
+  const dossier = await jsonOf(view(mine.id));
+  assert.equal(dossier.history.previewOnly, true);
+  const edit = (version, value, id = mine.id) => app.team('daily', admin,
+    { action: 'dossier-edit', id, version, changes: { budget: { value } } });
+  await jsonOf(edit(dossier.version, '2万', other.id), 403);
+  const saved = await jsonOf(edit(dossier.version, '2万'));
+  assert.equal(saved.fields.budget.value, '2万');
+  assert.equal((await jsonOf(edit(saved.version, ''))).fields.budget.state, 'cleared');
+  await jsonOf(app.team('daily', admin, { action: 'dossier-organize', id: mine.id }), 409);
+  assert.deepEqual(await jsonOf(changeMode(admin, 'admin')), { viewMode: 'admin' });
+  hasAllCustomers(await jsonOf(app.team('customers', admin)));
+  await jsonOf(app.team('people', admin));
+});
+
 function shape(step, id) {
-  keys(step, 'id title status summary fields copy checks actions' + (id === 'staff' ? ' qr' : ''));
+  keys(step, 'id title status summary fields copy checks actions version' + (id === 'staff' ? ' qr' : ''));
+  assert.match(step.version, /^[a-f0-9]{64}$/);
   assert.equal(step.id, id);
   assert.ok(['ok', 'warn', 'error', 'todo'].includes(step.status));
   for (const field of step.fields) {
@@ -87,7 +173,7 @@ function shape(step, id) {
   for (const action of step.actions) keys(action, 'id label');
   if (id === 'staff') {
     assert.equal(step.qr, '');
-    assert.deepEqual(step.copy, [{ label: '员工安装链接', value: '' }]);
+    assert.deepEqual(step.copy, []);
   }
   return step;
 }
@@ -105,8 +191,23 @@ test('R4 registers authenticated session, setup, sandbox-log, shadow and onboard
   assert.equal((await jsonOf(app.team('customers', unbound), 409)).code, 'WECOM_BINDING_REQUIRED');
   for (const endpoint of ['setup', 'sandbox-log', 'ai-shadow']) {
     assert.deepEqual(await jsonOf(app.team(endpoint, sales), 403), { error: '请使用管理员账号操作', code: 'ADMIN_ONLY' });
-    assert.equal((await jsonOf(app.team(endpoint), 401)).code, 'LOGIN_REQUIRED');
+    const response = await app.team(endpoint);
+    assert.equal((await jsonOf(response, 401)).code, 'LOGIN_REQUIRED');
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    assert.match(response.headers.get('content-security-policy'), /frame-ancestors/);
   }
+  const storage = workbenchFor(app.folder);
+  storage.transaction(() => storage.read(db => db.prepare("UPDATE people SET role = 'admin' WHERE id = ?").run(unbound.id)));
+  for (const endpoint of ['setup', 'sandbox-log', 'ai-shadow']) {
+    const response = await app.team(endpoint, unbound);
+    assert.equal((await jsonOf(response, 403)).code, 'WECOM_BINDING_REQUIRED');
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    assert.match(response.headers.get('content-security-policy'), /frame-ancestors/);
+  }
+  assert.equal((await jsonOf(app.team('session-info', unbound))).role, 'admin');
+  assert.equal((await jsonOf(app.team('onboarding', unbound))).steps[1].status, 'todo');
   const getSetup = await jsonOf(app.team('setup', admin));
   keys(getSetup, 'overall sandbox steps');
   assert.deepEqual(getSetup, await jsonOf(app.hv('setup')));
@@ -131,14 +232,19 @@ test('R4 registers authenticated session, setup, sandbox-log, shadow and onboard
   const onboarding = await jsonOf(app.team('onboarding', unbound));
   keys(onboarding, 'steps');
   assert.deepEqual(onboarding.steps.map(({ id, status }) => [id, status]),
-    [['feishu', 'done'], ['wecom', 'todo'], ['installer', 'todo'], ['collector', 'todo'], ['ready', 'todo']]);
-  assert.equal(onboarding.steps[3].download, '');
+    [['feishu', 'done'], ['wecom', 'todo'], ['installer', 'error'], ['collector', 'todo'], ['ready', 'todo']]);
+  assert.equal(onboarding.steps[2].action, null);
+  assert.match(onboarding.steps[2].message, /尚未发布/);
   assert.equal((await jsonOf(app.hv('onboarding'))).steps[1].status, 'verified');
   const devices = workbenchFor(app.folder).doc('collector-devices');
-  devices.set('first', { tenant: tenantKey, personId: sales.id, userId: sales.wecomId, corpId,
+  const id = '11111111-2222-4333-8444-555555555555';
+  devices.set(id, { tenant: tenantKey, personId: sales.id, userId: sales.wecomId, corpId,
     state: 'ok', lastSuccessAt: app.now(), lastReportAt: app.now(), signingKey: 'fixture' });
-  assert.deepEqual((await jsonOf(app.team('onboarding', sales))).steps.map(row => row.status), ['done', 'verified', 'done', 'done', 'done']);
+  const active = await jsonOf(app.team('onboarding?device=' + id, sales));
+  assert.deepEqual(active.steps.map(row => row.status), ['done', 'verified', 'done', 'done', 'done']);
+  assert.match(active.steps[3].message, /本次无新增消息/);
   app.advance(600001);
+  assert.equal((await jsonOf(app.team('onboarding?device=' + id, sales))).steps.at(-1).status, 'done');
   assert.equal((await jsonOf(app.team('onboarding', sales))).steps.at(-1).status, 'todo');
 });
 
@@ -148,10 +254,11 @@ test('imports the old config once, encrypts credentials and never echoes secrets
   const old = await jsonOf(app.hv('setup'));
   assert.deepEqual(old.steps[1].fields.find(field => field.key === 'secret').value, { set: true });
   const fresh = 'replacement-secret-known-only-to-fixture';
-  const after = shape(await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', values: { appId, appSecret: fresh } })), 'feishu');
+  const after = shape(await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', version: old.steps[0].version,
+    values: { appId, appSecret: fresh } })), 'feishu');
   assert.deepEqual(after.fields.find(field => field.key === 'appSecret').value, { set: true });
   assert.ok(!JSON.stringify(after).includes(fresh));
-  const preserved = await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', values: { appSecret: '' } }));
+  const preserved = await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', version: after.version, values: { appSecret: '' } }));
   assert.deepEqual(preserved.fields.find(field => field.key === 'appSecret').value, { set: true });
   assert.equal(app.settings.get('feishu').appSecret, fresh);
   const configRows = workbenchFor(app.folder).read(db => db.prepare('SELECT * FROM workbench_config').all());
@@ -163,7 +270,6 @@ test('imports the old config once, encrypts credentials and never echoes secrets
   }
   writeFileSync(join(app.folder, 'wecom-sync.config.json'), 'malformed legacy config ignored after import');
   const restarted = app.start();
-  t.after(() => restarted.stop());
   const setup = await jsonOf(app.hv('setup', undefined, restarted));
   assert.equal(setup.steps[4].fields.find(field => field.key === 'model').value, 'deployment-selected');
   assert.deepEqual(setup.steps[0].fields.find(field => field.key === 'appSecret').value, { set: true });
@@ -229,7 +335,9 @@ test('checks success and failure for all wizard steps, provisions tables and cor
     assert.fail('Unexpected fixture path ' + path);
   } });
   const admin = app.login('admin', { admin: true });
-  const post = async (action, step, values) => jsonOf(app.team('setup', admin, { action, step, values }));
+  const versionOf = async step => (await jsonOf(app.team('setup', admin))).steps.find(row => row.id === step).version;
+  const post = async (action, step, values) => jsonOf(app.team('setup', admin, { action, step, values,
+    ...((action === 'create-group' || action === 'save') && { version: await versionOf(step || 'notify') }) }));
   const checked = id => post('check', id).then(step => shape(step, id));
   await post('save', 'feishu', { appId, appSecret: secret });
   assert.deepEqual((await checked('feishu')).checks.map(check => check.status), ['ok', 'ok', 'ok']);
@@ -260,9 +368,16 @@ test('checks success and failure for all wizard steps, provisions tables and cor
   assert.equal((await checked('notify')).checks[0].status, 'error');
   assert.equal((await post('create-group')).id, 'notify');
   assert.deepEqual(await post('list-groups'), { groups: [{ chatId: 'oc_fixture', name: '销售首响播报' }] });
-  const selected = await jsonOf(app.hv('setup', { action: 'select-group', chatId: 'oc_fixture' }));
+  const beforeSelect = await versionOf('notify');
+  const selected = await jsonOf(app.hv('setup', { action: 'select-group', chatId: 'oc_fixture_two', version: beforeSelect }));
   shape(selected, 'notify');
-  await post('save', 'notify', { enabled: true, start: '08:00', end: '18:00', minutes1: 3, minutes2: 9, minutes3: 20 });
+  assert.equal(selected.fields.find(field => field.key === 'chatId').value, 'oc_fixture_two');
+  assert.equal((await jsonOf(app.hv('setup', { action: 'save', step: 'notify', version: beforeSelect, values: { chatId: '' } }), 409)).code,
+    'CONFIG_CHANGED');
+  const restored = await jsonOf(app.hv('setup', { action: 'select-group', chatId: 'oc_fixture', version: selected.version }));
+  const saved = await jsonOf(app.hv('setup', { action: 'save', step: 'notify', version: restored.version,
+    values: { enabled: true, start: '08:00', end: '18:00', minutes1: 3, minutes2: 9, minutes3: 20 } }));
+  assert.equal(saved.fields.find(field => field.key === 'chatId').value, 'oc_fixture');
   assert.equal(app.settings.get('worker').notify.enabledAt, new Date(app.now()).toISOString());
   assert.deepEqual(app.settings.get('worker').notify.escalationMinutes, [3, 9, 20]);
   assert.equal((await checked('notify')).status, 'ok');
@@ -277,7 +392,8 @@ test('checks success and failure for all wizard steps, provisions tables and cor
   assert.deepEqual(staff.checks.map(({ id, status }) => [id, status]), [['installer', 'error'], ['package', 'error']]);
   await post('save', 'feishu', { appId: '' });
   assert.equal((await checked('staff')).status, 'error');
-  assert.equal((await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', values: { unknown: true } }), 400)).code, 'INVALID_VALUES');
+  assert.equal((await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', version: await versionOf('feishu'),
+    values: { unknown: true } }), 400)).code, 'INVALID_VALUES');
 });
 
 test('wizard timeout returns the affected step and aborts its upstream request', async t => {
@@ -285,7 +401,8 @@ test('wizard timeout returns the affected step and aborts its upstream request',
   const app = fixture(t, { timeout: 30, network: (_, { signal }) => new Promise((_, reject) => {
     signal.addEventListener('abort', () => { aborted = true; reject(signal.reason); }, { once: true });
   }) });
-  await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', values: { appId, appSecret: secret } }));
+  const { steps } = await jsonOf(app.hv('setup'));
+  await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', version: steps[0].version, values: { appId, appSecret: secret } }));
   const result = shape(await jsonOf(app.hv('setup', { action: 'check', step: 'feishu' })), 'feishu');
   assert.ok(result.checks.every(item => item.status === 'error' && item.message === '检测超时，请重试'));
   assert.ok(aborted);

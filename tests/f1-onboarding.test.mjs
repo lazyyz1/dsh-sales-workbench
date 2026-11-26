@@ -36,9 +36,12 @@ const ok = data => Response.json({ code: 0, data });
 const wecom = data => Response.json({ errcode: 0, ...data });
 const noNetwork = url => assert.fail('Unexpected fixture request: ' + new URL(url).pathname);
 
-function temporary(t) {
+function temporary(t, stop = () => {}) {
   const folder = mkdtempSync(join(tmpdir(), 'f1-onboarding-'));
-  t.after(() => rmSync(folder, { force: true, recursive: true }));
+  t.after(async () => {
+    await stop();
+    rmSync(folder, { force: true, recursive: true });
+  });
   jsonFile(join(folder, 'sales-feishu-company.json'), { tenantKey });
   jsonFile(join(folder, 'wecom-sync.config.json'), { corpId, secret, callGapMs: 0, notify: { enabled: false } });
   jsonFile(join(folder, 'wecom-sync.state.json'), { baselineDone: true, backfillDone: fixtureAt, seen: {} });
@@ -198,9 +201,10 @@ function inspectInstaller(folder, bytes) {
     ? spawnSync(join(process.env.SystemRoot, 'System32/tar.exe'), ['-xf', zip, '-C', destination], { windowsHide: true, encoding: 'utf8' })
     : spawnSync('unzip', ['-oq', zip, '-d', destination], { encoding: 'utf8' });
   assert.equal(extracted.status, 0, extracted.stderr);
-  for (const file of ['安装销售工作台.cmd', 'node.exe', 'archive/WeComArchive.exe', 'tools/tray.ps1', 'app/pinned-https.mjs']) {
+  for (const file of ['node.exe', 'archive/WeComArchive.exe', 'tools/tray.ps1', 'app/pinned-https.mjs', 'tools/卸载采集助手.cmd']) {
     assert.ok(existsSync(join(destination, file)), file);
   }
+  assert.equal(existsSync(join(destination, '安装销售工作台.cmd')), false);
   const config = JSON.parse(readFileSync(join(destination, 'collector.json'), 'utf8'));
   assert.ok(!Object.hasOwn(config, 'pairingCode'));
   assert.ok(!Object.hasOwn(config, 'token'));
@@ -233,7 +237,8 @@ function inspectInstaller(folder, bytes) {
 }
 
 test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assistant pairing, collection and readiness', async t => {
-  const folder = temporary(t);
+  let service;
+  const folder = temporary(t, () => service?.stop());
   const cert = generateCertificates(folder);
   const release = writeRelease(folder);
   const port = await freePort();
@@ -245,9 +250,8 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
   } });
   const clock = simulatedClock();
   const platforms = platformFixture();
-  const service = await startWorkbenchServer({ dataDir: folder, clock, fetch: platforms.fetch,
+  service = await startWorkbenchServer({ dataDir: folder, clock, fetch: platforms.fetch,
     config: { port: 0, proxyToken, syncDaemon: false, env } });
-  t.after(() => service.stop());
   const https = pinnedFetch(origin, cert.tls);
   const browser = (path, { cookie, body } = {}) => https(origin + path, {
     method: body !== undefined ? 'POST' : 'GET',
@@ -261,9 +265,11 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
   const store = workbenchFor(folder);
   const directory = createPeople(store, clock.now);
   const placeholder = directory.forWeCom(corpId, 'staff', '测试销售');
-  const first = seedCustomer(store, placeholder.id, 'fixture-first', '测试客户');
+  const first = seedCustomer(store, placeholder.id, fixturePeer, '测试客户');
   seedCustomer(store, placeholder.id, 'fixture-second', '陌生会话');
-  await readJson(host('setup', { action: 'save', step: 'feishu', values: { appId, appSecret: secret } }));
+  const companySettings = await readJson(host('setup'));
+  await readJson(host('setup', { action: 'save', step: 'feishu', version: companySettings.steps.find(row => row.id === 'feishu').version,
+    values: { appId, appSecret: secret } }));
   assert.equal((await readJson(host('session-info'))).setupComplete, false);
 
   const page = await fetch(installUrl);
@@ -374,6 +380,14 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
   assert.equal(pending.wecomBindingStatus, 'pending-verify');
   assert.equal(pending.leads.length, 0);
   assert.equal((await readJson(team('chat', employee), 403)).code, 'WECOM_VERIFICATION_REQUIRED');
+  const downloadStep = (await readJson(team('onboarding', employee))).steps.find(step => step.id === 'installer');
+  assert.equal(downloadStep.action.type, 'download');
+  assert.equal(downloadStep.action.format, 'zip');
+  assert.equal(downloadStep.action.filename, 'SalesCollector.zip');
+  const personalZip = await team('collector?download=1', employee);
+  assert.equal(personalZip.status, 200);
+  assert.equal(personalZip.headers.get('content-type'), 'application/zip');
+  assert.equal(Buffer.from(await personalZip.arrayBuffer()).readUInt32LE(0), 0x04034b50);
   t.diagnostic('05 GET wecom-members / POST wecom-select → 200，合并到占位人员；GET customers → 200 pending-verify');
 
   assert.equal((await readJson(team('collector?pair=' + pairId, employee))).confirmed, false);
@@ -381,8 +395,9 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
   clock.advance(3000);
   await agent.tick();
   assert.ok(persisted.token);
-  const paired = await readJson(team('onboarding', employee));
+  const paired = await readJson(team('onboarding?device=' + pairId, employee));
   assert.equal(paired.steps.find(step => step.id === 'wecom').status, 'pending-verify');
+  assert.equal(paired.steps.find(step => step.id === 'collector').device.name, 'F1-LOOPBACK-PC');
   t.diagnostic('06 GET collector?pair=… / POST collector pair / POST collector-device claim → 200，助手取得设备令牌');
 
   clock.advance(60000);
@@ -398,15 +413,24 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
   } finally { db.close(); }
   t.diagnostic('07 POST collector-device verify/onboard/report → 成功，合成聊天入库，绑定 verified，工作台可读所属客户');
 
-  const ready = await readJson(team('onboarding', employee));
+  const ready = await readJson(team('onboarding?device=' + pairId, employee));
   assert.deepEqual(ready.steps.map(row => [row.id, row.status, row.action]),
     [['feishu', 'done', null], ['wecom', 'verified', null], ['installer', 'done', null], ['collector', 'done', null], ['ready', 'done', null]]);
   clock.advance(600001);
-  assert.equal((await readJson(team('onboarding', employee))).steps.at(-1).status, 'todo');
-  t.diagnostic('08 GET onboarding → 200，飞书/安装/采集/就绪 done、企微 verified；超过十分钟后就绪回到 todo');
+  const offline = await readJson(team('onboarding?device=' + pairId, employee));
+  assert.equal(offline.steps.at(-1).status, 'done');
+  assert.equal(offline.steps.find(step => step.id === 'collector').device.state, 'offline');
+  const anotherBrowser = await readJson(team('onboarding', employee));
+  assert.equal(anotherBrowser.steps.find(step => step.id === 'installer').status, 'todo');
+  assert.match(anotherBrowser.steps.find(step => step.id === 'installer').message, /已有 1 台其他电脑/);
+  assert.equal(anotherBrowser.steps.at(-1).status, 'todo');
+  t.diagnostic('08 当前设备完成后离线不会重新开通；新浏览器未确认本机，继续显示安装步骤');
 
   const boss = await logIn('boss');
   await readJson(team('wecom-select', { ...boss, body: { userId: 'boss' } }));
+  assert.equal((await team('collector?pair=' + pairId, boss)).status, 404);
+  assert.equal((await team('collector', { ...boss, body: { action: 'revoke', id: pairId } })).status, 404);
+  assert.equal((await readJson(team('onboarding?device=' + pairId, boss))).steps.find(step => step.id === 'collector').device, undefined);
   await readJson(host('sales-accounts', { action: 'set-team-owner', id: boss.person.id }));
   for (const step of ['feishu', 'wecom']) {
     assert.equal((await readJson(host('setup', { action: 'check', step }))).status, 'ok');
@@ -420,6 +444,12 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
   rmSync(manifest);
   assert.equal((await readJson(host('session-info'))).setupComplete, false);
   assert.equal((await fetch(installUrl + '/download')).status, 503);
+  const missing = (await readJson(team('onboarding', employee))).steps.find(step => step.id === 'installer');
+  assert.equal(missing.action, null);
+  assert.match(missing.message, /尚未发布/);
+  const missingZip = await team('collector?download=1', employee);
+  assert.equal(missingZip.status, 503);
+  assert.equal(missingZip.headers.get('content-disposition'), null);
   writeFileSync(manifest, manifestData);
   const settings = createWorkbenchConfig(folder, { env });
   settings.setMany({ feishu: { ...settings.stored('feishu'), dailyTable: 'changedTable' } });
@@ -428,10 +458,11 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
 });
 
 function directCore(t, network) {
-  const folder = temporary(t);
+  let core;
+  const folder = temporary(t, () => core?.stop());
   const clock = simulatedClock();
   let accounts;
-  const core = createWorkbenchCore({
+  core = createWorkbenchCore({
     dataDir: folder, clock, fetch: network,
     config: { env, prepareHost: false, syncDaemon: false, createFeishuLogin(args) {
       accounts = args.accounts;
@@ -439,7 +470,6 @@ function directCore(t, network) {
     } },
     logger: { log() {}, warn() {}, error: assert.fail },
   });
-  t.after(() => core.stop());
   const storage = workbenchFor(folder);
   const settings = createWorkbenchConfig(folder, { env });
   const origin = 'http://127.0.0.1:3097';
@@ -458,7 +488,8 @@ function directCore(t, network) {
     if (admin) assert.equal(accounts.setTeamOwner(session.person.id, appId, tenantKey), true);
     return { cookie, id: session.person.id };
   }
-  const device = (action, fields, token) => team('collector-device', { token, body: { action, ...fields } });
+  const device = (action, fields, token) => team('collector-device', { token,
+    body: { action, collectorProtocolVersion: 2, ...fields } });
   const select = (user, userId) => team('wecom-select', { ...user, body: { userId } });
   return { core, folder, clock, accounts, settings, storage, team, login, device, select };
 }
@@ -504,7 +535,7 @@ test('F1 selection cache, unique claims, mismatch upload freeze, correction and 
   const { token } = await readJson(app.device('claim', { id, nonce: proof }));
   const source = 'a'.repeat(64);
   const rejected = await readJson(app.device('verify', { source, observed: {
-    userId: 'wrong', name: '测试销售', customers: ['测试客户', '陌生会话'],
+    userId: 'staff', name: '测试销售', customers: ['测试客户', '陌生会话'],
   } }, token));
   assert.equal(rejected.message, wecomMismatchMessage);
   const mismatch = await readJson(app.team('onboarding', staff));
@@ -516,7 +547,7 @@ test('F1 selection cache, unique claims, mismatch upload freeze, correction and 
   const blocked = rosterView.people.find(row => row.id === placeholder.id);
   assert.equal(blocked.wecomBindingStatus, 'mismatch');
   assert.equal(blocked.wecomMessage, wecomMismatchMessage);
-  assert.equal((await app.device('onboard', { payload: { action: 'confirm', source } }, token)).status, 403);
+  assert.equal((await app.device('onboard', { payload: { action: 'confirm', source, collectorProtocolVersion: 2 } }, token)).status, 403);
   assert.equal((await app.device('report', { state: 'ok', uploaded: 1, pendingClaim: 0 }, token)).status, 403);
   assert.equal((await app.team('local-wecom', { ...staff, body: {} })).status, 403);
 
@@ -524,18 +555,25 @@ test('F1 selection cache, unique claims, mismatch upload freeze, correction and 
   seedCustomer(app.storage, correct.id, 'staff-a', '测试客户');
   seedCustomer(app.storage, correct.id, 'staff-b', '陌生会话');
   await readJson(app.select(staff, 'staff'));
-  assert.equal((await readJson(app.team('customers', staff))).person.id, correct.id);
+  assert.equal((await app.team('customers', staff)).status, 401);
+  const renewed = app.login('employee');
+  assert.equal((await readJson(app.team('customers', renewed))).person.id, correct.id);
   assert.equal(app.accounts.directory.get(placeholder.id).status, 'pending-login');
   assert.equal(app.storage.getCustomer(oldCustomer).owner_id, placeholder.id);
-  assert.equal((await app.device('onboard', { payload: { action: 'confirm', source } }, token)).status, 403);
-  const accepted = await readJson(app.device('verify', { source, observed: { name: '测试销售', customers: ['测试客户', '陌生会话'] } }, token));
+  assert.equal((await app.device('onboard', { payload: { action: 'confirm', source, collectorProtocolVersion: 2 } }, token)).status, 401);
+  assert.equal((await app.device('claim', { id, nonce: proof })).status, 410);
+  const newProof = nonce();
+  const { id: newDevice } = await readJson(app.device('begin', { nonce: newProof, name: 'Fixture PC' }));
+  await readJson(app.team('collector', { ...renewed, body: { action: 'pair', id: newDevice } }));
+  const { token: newToken } = await readJson(app.device('claim', { id: newDevice, nonce: newProof }));
+  const accepted = await readJson(app.device('verify', { source, observed: { name: '测试销售', customers: ['测试客户', '陌生会话'] } }, newToken));
   assert.equal(accepted.state, 'ok');
-  assert.equal((await readJson(app.team('wecom-status', staff))).bindingStatus, 'pending-verify');
-  assert.equal((await app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0 }, token)).status, 409);
-  await readJson(app.device('onboard', { payload: { action: 'confirm', source } }, token));
-  await readJson(app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0 }, token));
-  assert.equal((await readJson(app.team('wecom-status', staff))).bindingStatus, 'verified');
-  assert.equal((await app.select(staff, 'later')).status, 409);
+  assert.equal((await readJson(app.team('wecom-status', renewed))).bindingStatus, 'pending-verify');
+  assert.equal((await app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0 }, newToken)).status, 409);
+  await readJson(app.device('onboard', { payload: { action: 'confirm', source, collectorProtocolVersion: 2 } }, newToken));
+  await readJson(app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0 }, newToken));
+  assert.equal((await readJson(app.team('wecom-status', renewed))).bindingStatus, 'verified');
+  assert.equal((await app.select(renewed, 'later')).status, 409);
 
   await readJson(app.select(other, 'later'));
   assert.equal((await app.team('people', { ...other, body: { action: 'confirm-wecom', id: other.id } })).status, 403);

@@ -92,10 +92,11 @@ Harness 侧新增 `GET /api/sales/session-info` 返回同样三个字段。
 { "steps": [
   { "id": "feishu",    "status": "done" },
   { "id": "wecom",     "status": "done|todo|error", "message": "" },
-  { "id": "collector", "status": "done|todo|error", "message": "", "download": "/sales/team-api/collector?download=1" },
+  { "id": "installer", "status": "done|todo|error", "availability": "not-published", "action": null },
+  { "id": "collector", "status": "done|todo|error", "message": "", "action": null },
   { "id": "ready",     "status": "done|todo" } ] }
 ```
-`collector` 的状态来自 R3 的设备与采集状态（有已配对且最近 10 分钟成功上报的设备即为 done）。
+开通进度使用当前确认设备的首次同步回执。设备是否离线由设备管理单独展示。
 
 ## F1 补充
 
@@ -109,20 +110,26 @@ Harness 侧新增 `GET /api/sales/session-info` 返回同样三个字段。
 | `GET /sales/team-api/customers` | 增加 `wecomBindingStatus` 和可选的 `wecomMessage`。未绑定返回 409。已选、待核验及核验不一致的员工可打开工作台，客户数据与业务写入在核验通过后开放，受限接口返回 403 `WECOM_VERIFICATION_REQUIRED`。 |
 | `GET /sales/team-api/people` | 每个人员增加 `wecomUserId`（字符串或 null）、可选 `wecomName`、`wecomBindingStatus`、可选 `wecomMessage`。 |
 | `POST /sales/team-api/people` | 管理员可提交 `{ action: 'confirm-wecom', id }`，人工核验直接标记为 `verified` 并记审计。沿用 `{ action: 'rebind', id, userId }` 和 `{ action: 'unbind', id }`。改绑为 `verified`，解绑为 `todo`。 |
-| `GET /sales/team-api/customers`、`GET /api/sales/session-info` | `setupComplete` 仅在公司飞书、企业微信、飞书表格的对应检测都为 `ok`，且安装引导正在监听、安装和证书包可用时为 true。通知和模型是选做项。必做项配置变化或同步器报告可信 IP 拒绝时重新判定。 |
+| `GET /sales/team-api/customers`、`GET /api/sales/session-info` | `setupComplete` 需要公司飞书、企业微信、飞书表格的对应检测都为 `ok`，且采集助手有可用的安装入口。通知和模型是选做项。必做项配置变化或同步器报告可信 IP 拒绝时重新判定。 |
 | `GET setup`、`POST setup` | `staff.copy` 提供「员工安装链接」「办公室根证书指纹」「安装文件 SHA-256」。`staff.qr` 对应 HTTP 安装链接。`staff.checks` 含 `installer`、`package`。`wecom.checks` 的 `ip` 会实时显示同步器的 60020 拒绝状态与后台路径，`wecom.copy` 的「当前出口 IP」可复制识别到的地址。 |
 | `GET /sales/team-api/notification-status` | 既有通知台账增加 `type: 'trusted-ip-changed'`，对应管理员飞书通知，`lead` 为 IP，`batch` 为变化事件 ID。`channel` 为 `feishu`，通知关闭时为 `dry-run`。 |
 
-`GET onboarding` 仍返回 `{ steps }`，每步都有 `id`、`status`、`message` 和 `action`。完成或等待自动核验时 `action` 可为 null。动作带 `url` 时可直接跳转。员工身份使用团队接口。Harness 同名管理接口取本公司管理员的状态。
+`GET onboarding` 仍返回 `{ steps }`，每步都有 `id`、`status`、`message` 和 `action`。完成、等待自动核验或没有可用操作时 `action` 为 null。安装步骤额外返回 `availability`。下载动作含格式、文件名、版本、发布包大小及同源 URL。浏览器直接访问该地址，服务端只在安装包通过校验后发送附件响应头。
 
 | 步骤 | 状态 | 可能的 `action.type` |
 | --- | --- | --- |
 | `feishu` | `done / todo` | `login` |
 | `wecom` | `todo / pending-verify / verified / mismatch` | `choose-wecom`，跳转后按配置显示扫码或选择 |
-| `installer` | `done / todo` | `download` |
-| `collector` | `done / todo / error` | `download`、`pair`、`collector` 或 `choose-wecom`。保留 `download` 字符串 |
+| `installer` | `done / todo / error` | `prepare-install` 准备本次会话的单文件 CMD，`download` 下载 CMD 或 ZIP，`navigate` 打开内网安装说明 |
+| `collector` | `done / todo / error` | `pair` 或 `choose-wecom` |
 | `ready` | `done / todo` | null |
 
-带 `?collectorPair=<id>` 可检测当前浏览器持有的设备配对请求并给出 `pair` 动作。没有配对参数时，安装状态来自该账号的有效已配对设备。采集就绪需要绑定为 `verified`，且有效设备最近 10 分钟内成功采集。
+带 `?collectorPair=<id>` 可检测配对请求并给出 `pair` 动作。确认后浏览器保存这台电脑的标识，并用 `?device=<id>` 读取属于当前员工的设备状态。开通需要企微绑定为 `verified` 和这台电脑的首次成功回执，有效读取得到零条新增消息也算成功。其他设备的回执不会完成当前浏览器的首次开通。短时离线在「设备管理」展示，已完成的开通状态保留。`GET collector` 返回当前员工自己的设备与安装就绪状态，`POST collector { action: 'revoke', id }` 仅能解除当前员工名下设备。
+
+支持同页安装的发布包在清单中标记 `inlineInstaller: 1`。`POST collector { action: 'prepare-install' }` 返回当前飞书会话专用的安装标识和同源 CMD 下载地址。原页面以 `onboarding?install=<id>` 轮询进度。采集助手启动后报告电脑名，页面提交原有 `pair` 动作确认本机，收到首次成功同步的回执后进入工作台。安装等待和确认限发起安装的同一登录会话，仍保留 ZIP 下载入口。
+
+员工开通直接核对本机与工作台的企微身份。能识别到一致的企业成员 ID 时直接验证。只能识别显示名时，助手上报姓名、公司及本机账号指纹，员工核对后通过 `POST collector { action: 'confirm-account', id, challenge }` 确认该来源。设备所属员工、来源和确认记录均匹配后才允许同步。管理员日常通过「人员离职」停用账号，工作台撤回该员工的会话和设备权限，并保留原客户档案供交接。
+
+「采集本机企微」通过 `POST collector { action: 'request-sync', id }` 向当前员工指定的在线设备派发请求。页面从设备状态读取这次请求的排队、运行和结果。只有该设备实际开始采集并上报核验后的成功回执，页面才显示本次同步完成。
 
 安装页为同网段独立 HTTP 入口，仅接受 `GET/HEAD /install` 和 `GET/HEAD /install/download`，响应无 Cookie。新安装包使用 `collector-device` 的 `begin`，体为 `{ action: 'begin', nonce, name }`。返回一次配对 ID。浏览器登录、绑定企微后沿用 `GET collector?pair=<id>` 与 `POST collector { action: 'pair', id }` 确认。助手凭本地保存的 nonce 调用 `claim` 取得既有格式的设备令牌，配对请求有效期 15 分钟。旧包带配对码的调用方式继续有效。

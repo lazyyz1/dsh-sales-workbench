@@ -15,6 +15,7 @@ import { matchConversation } from '../sales-inbox/conversation-matcher.mjs';
 import { hasCompletedMigration } from '../sales-inbox/store/migrate.mjs';
 import { databaseName, insertCustomer, putDocument } from '../sales-inbox/store/schema.mjs';
 import { entriesFor, files, isSingle } from '../sales-inbox/store/layout.mjs';
+import { mergeFollowupIdentity } from '../sales-inbox/followup-identity.mjs';
 
 const chatFile = 'employee-wecom-chats.sqlite';
 const noticeFile = 'wecom-notifications.sqlite';
@@ -240,7 +241,25 @@ function backup(folder, planned, at) {
 }
 
 function saveConsolidated(db, planned) {
-  for (const move of planned.moves) db.prepare('DELETE FROM customers WHERE id = ?').run(move.from);
+  const documents = {
+    transaction: work => work(),
+    doc(namespace) {
+      return {
+        get(key) {
+          const row = db.prepare('SELECT body FROM documents WHERE namespace = ? AND key = ?').get(namespace, key);
+          return row && JSON.parse(row.body);
+        },
+        entries: () => db.prepare('SELECT key, body FROM documents WHERE namespace = ?').all(namespace)
+          .map(row => [row.key, JSON.parse(row.body)]),
+        set: (key, value) => putDocument(db, namespace, key, value),
+        delete: key => db.prepare('DELETE FROM documents WHERE namespace = ? AND key = ?').run(namespace, key),
+      };
+    },
+  };
+  for (const move of planned.moves) {
+    mergeFollowupIdentity(documents, move.from, move.to, new Date().toISOString());
+    db.prepare('DELETE FROM customers WHERE id = ?').run(move.from);
+  }
   for (const [name, body] of planned.changes) {
     const rows = entriesFor(name, JSON.parse(body));
     if (name === 'leads.json') {

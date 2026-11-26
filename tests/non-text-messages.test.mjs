@@ -15,7 +15,7 @@ import { salesCustomerCard } from '../sales-inbox/sales-daily.mjs';
 const corpId = 'wwFixture';
 const actor = { tenant: 'fixture', employee: 'staff', owner: 'sales' };
 const lead = { id: weComCustomerId(corpId, 'customer'), name: '测试客户', owner: { id: actor.owner },
-  wecom: { corpId, externalId: 'customer', createtime: Date.parse(fixtureAt) / 1000 }, events: [] };
+  wecom: { corpId, externalId: 'customer', remark_mobiles: ['13800138000'], createtime: Date.parse(fixtureAt) / 1000 }, events: [] };
 const read = archive => latestArchiveSources(archive.archiveHome, [], 'installation', { expectedSource: fixtureSource })[0];
 const request = body => new Request('https://fixture.test', { method: 'POST', headers: { 'content-type': 'application/json' },
   body: JSON.stringify(body) });
@@ -38,7 +38,8 @@ test('system addition provides time without uploading system messages and unsupp
   archive.message('notice', { type: 'system', body: '其他通知', raw: 1002 });
   archive.message('unknown', { type: 'unsupported', at: '2026-11-29T02:00:00.000Z', body: '不可上传的原始字段', raw: 573 });
   archive.collected('read');
-  const source = read(archive);
+  const source = latestArchiveSources(archive.archiveHome, [], 'installation', { expectedSource: fixtureSource,
+    externalIds: new Set(['customer']) })[0];
   const [chat] = source.conversations;
   assert.equal(chat.addedAt, fixtureAt);
   assert.equal(chat.firstAt, '2026-11-29T02:00:00.000Z');
@@ -46,7 +47,9 @@ test('system addition provides time without uploading system messages and unsupp
   const service = createLocalWeComChats(archive.folder);
   const onboard = body => service.onboard(request(body), actor, () => [lead]);
   await onboard({ action: 'confirm', source: source.key });
-  const reply = await onboard({ action: 'batch', ...conversationFields(source, chat), kind: 'external',
+  const fields = { ...conversationFields(source, chat), name: lead.name };
+  const { admission } = await (await onboard({ action: 'identify', ...fields, metadata: { mobile: '13800138000' } })).json();
+  const reply = await onboard({ action: 'batch', ...fields, admission, kind: 'external',
     batch: 'a'.repeat(64), messages: chat.messages });
   assert.equal((await reply.json()).customerId, lead.id);
   assert.equal(service.summary(lead, true).messages[0].raw_type, 573);

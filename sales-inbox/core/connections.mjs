@@ -4,7 +4,7 @@ import { RequestError } from './request-error.mjs';
 
 export function createConnectionRoutes({ configView, load, checkFeishu, notices, intakeStatus, notifySettings, customerAnalysis,
   collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload,
-  fetchImpl, archiveHome, workerHome, workerPort, workerLogStatus }) {
+  fetchImpl, archiveHome, workerHome, workerPort, workerLogStatus, hostCollection = true }) {
   const routes = [
     ['/sales/api/config', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
@@ -16,7 +16,7 @@ export function createConnectionRoutes({ configView, load, checkFeishu, notices,
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
       try {
         const [status, feishu] = await Promise.all([
-          connectionStatus({ leads: load(), fetchImpl, archiveHome, workerHome, workerLogStatus, readSyncConfig }), checkFeishu(),
+          connectionStatus({ leads: load(), fetchImpl, archiveHome, workerHome, workerLogStatus, readSyncConfig, hostCollection }), checkFeishu(),
         ]);
         return reply(200, { ...status, feishu: { ...status.feishu, ...feishu },
           notifications: notices.status(), intake: intakeStatus(), analysisCalls: customerAnalysis.status(),

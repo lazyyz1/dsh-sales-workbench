@@ -11,6 +11,10 @@ import { routeFor } from './core/routes.mjs';
 import { localRequest, writeResponse } from './node-http.mjs';
 import { createSalesGateway } from './sales-team-gateway.mjs';
 import { createServiceLogger } from './service-log.mjs';
+import { createFollowupBridgeServer, followupBridgePath } from './followup-bridge.mjs';
+import { audioBridgePath, createAudioBridgeServer } from './audio-bridge.mjs';
+import { withRequestPeer } from './core/trusted-web.mjs';
+import { acquireSchedulerLease } from './core/scheduler.mjs';
 
 function listen(server, port, host) {
   return new Promise((resolve, reject) => {
@@ -26,7 +30,7 @@ function close(server) {
   if (!server?.listening) return Promise.resolve();
   return new Promise((resolve, reject) => {
     server.close(error => error ? reject(error) : resolve());
-    server.closeAllConnections();
+    server.closeIdleConnections();
   });
 }
 
@@ -48,14 +52,31 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     throw new Error('独立服务端口须为 1024 至 65535 且避开 Harness 端口 3083，或以 0 自动分配');
   }
   const isHarness = authorizer(proxyToken);
+  const bridgeToken = (options.env || process.env).DSH_SALES_FOLLOWUP_BRIDGE_TOKEN;
+  const audioToken = (options.env || process.env).DSH_SALES_ASR_BRIDGE_TOKEN;
+  if (audioToken && (audioToken === bridgeToken || audioToken === proxyToken)) throw new Error('录音任务桥必须使用独立密钥');
   let actualPort;
-  const core = createWorkbenchCore({
-    dataDir, clock, fetch: fetchImpl, logger,
-    config: { ...options, harnessEntry: false, transcribe: undefined, prepareHost: options.prepareHost === true, workerHome: options.workerHome || dataDir, workerPort: () => actualPort },
-  });
+  const release = acquireSchedulerLease(dataDir);
+  let core;
+  let followupBridge, audioBridge;
+  try {
+    core = createWorkbenchCore({
+      dataDir, clock, fetch: fetchImpl, logger,
+      config: { ...options, harnessEntry: false, schedulerLeaseHeld: true, transcribe: undefined,
+        followupBridge: Boolean(bridgeToken), audioBridge: Boolean(audioToken),
+        prepareHost: options.prepareHost === true, workerHome: options.workerHome || dataDir, workerPort: () => actualPort },
+    });
+    followupBridge = createFollowupBridgeServer({ token: bridgeToken, worker: core.followup, heartbeat: core.followup.heartbeat });
+    audioBridge = createAudioBridgeServer({ token: audioToken, recordings: core.recordings, fallback: core.recordings.fallback });
+  } catch (error) {
+    try { await core?.stop(); } finally { release(); }
+    throw error;
+  }
 
   async function dispatch(request, trustedTeam = false) {
     const path = new URL(request.url).pathname;
+    if (path === audioBridgePath) return trustedTeam ? reply(404, { error: '找不到此操作' }) : audioBridge(request);
+    if (path === followupBridgePath) return trustedTeam ? reply(404, { error: '找不到此操作' }) : followupBridge(request);
     if (path === '/healthz') {
       if (request.method !== 'GET') return reply(405, { error: '只允许读取' });
       const status = core.health();
@@ -65,7 +86,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     if (!spec || (trustedTeam && spec.access !== 'team') || (spec.transport === 'gateway' && !trustedTeam)) return reply(404, { error: '找不到此操作' });
     if (spec.methods && !spec.methods.includes(request.method)) return reply(405, { error: '操作方式不支持' });
     const authorized = spec.access === 'team' || isHarness(request) ||
-      (spec.access === 'worker' && core.isWorker(request)) || path === '/api/sales/transcribe';
+      (spec.access === 'worker' && core.isWorker(request));
     if (!authorized) return reply(401, { error: '请使用老板登录的 Harness 工作台或本机企微同步器' });
     return core.routes.get(spec.path)(request);
   }
@@ -91,25 +112,36 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
         readConfig: core.gatewayConfig, listener: access, allowFeishuCallback: Boolean(options.feishuOAuth),
         signedCallback: core.signedCallback,
         upstream: access.origin.origin,
-        fetchImpl: (url, options) => dispatch(new Request(url, options), true),
+        fetchImpl: (_url, init, { peer, publicUrl }) =>
+          dispatch(withRequestPeer(new Request(publicUrl, init), peer), true),
         wecomCallbackOrigin: () => {
           const callback = core.wecomLoginConfig().redirectUrl;
           return callback ? new URL(callback).origin : null;
         },
       });
       await listen(gateway, access.port, access.host);
-      await core.staffInstaller.start();
     }
-    core.start();
+    await core.start();
+    if (gateway) await core.staffInstaller.start();
   } catch (error) {
-    await Promise.allSettled([close(gateway), close(server), core.stop()]);
+    try {
+      await Promise.allSettled([close(gateway), close(server)]);
+      await core.stop();
+    } finally { release(); }
     throw error;
   }
   let stopping;
   return {
     origin: 'http://127.0.0.1:' + actualPort,
     health: core.health,
-    stop() { return stopping ??= Promise.all([close(gateway), close(server), core.stop()]); },
+    stop() {
+      return stopping ??= (async () => {
+        const results = await Promise.allSettled([close(gateway), close(server), core.quiesce()]);
+        try { await core.stop(); } finally { release(); }
+        const failure = results.find(result => result.status === 'rejected');
+        if (failure) throw failure.reason;
+      })();
+    },
   };
 }
 
@@ -124,7 +156,7 @@ export function readServiceConfig(file) {
   for (const key of ['archiveHome', 'workerHome']) {
     if (config[key]) config[key] = resolve(dirname(file), config[key]);
   }
-  for (const key of ['syncDaemon', 'prepareHost']) {
+  for (const key of ['syncDaemon', 'prepareHost', 'cloud']) {
     if (config[key] !== undefined && typeof config[key] !== 'boolean') throw new Error(key + ' 须为布尔值');
   }
   const env = config.env || {};

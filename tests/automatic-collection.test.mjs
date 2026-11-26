@@ -10,12 +10,15 @@ import { createAutomaticCollection, createCollectionLock, readCollectionConfig }
 import { collectionWindow } from '../sales-inbox/setup/employee-harness/collection-hours.mjs';
 import { checkOffice } from '../sales-inbox/setup/employee-harness/check-office.mjs';
 import { hasWeComWorkspace } from '../sales-inbox/setup/employee-harness/bridge.mjs';
+import { automaticClientStatus } from '../sales-inbox/collector/windows-wecom.mjs';
 import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { createEmployeeCollectionStatus } from '../sales-inbox/employee-collection-status.mjs';
 import { createSalesAccounts, createSalesTeam } from '../sales-inbox/sales-accounts.mjs';
 import { createSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
 import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+import { maxMessageBytes, maxMessageCharacters } from '../sales-inbox/collector/archive-messages.mjs';
+import { maxBatchBytes } from '../sales-inbox/collector/protocol.mjs';
 
 const corpId = 'wwFixture';
 const actor = { employee: 'employee-fixture', name: '测试销售', owner: 'sales-fixture', tenant: 'tenant-fixture' };
@@ -38,14 +41,15 @@ async function setup(t, { confirmedUnknown = true } = {}) {
   const local = createLocalWeComChats(folder, { corpId: () => corpId });
   let now = time('10:00');
   const statuses = createEmployeeCollectionStatus(folder, { now: () => now });
-  const leads = owner => owner === actor.owner ? [lead] : [];
+  let roster = [lead];
+  const leads = owner => roster.filter(row => owner === 'manager' || row.owner.id === owner);
   const reports = [];
   const uploads = [];
   const probes = [];
   const logs = [];
   const assertResults = async result => {
     const value = await result.json();
-    if (!result.ok) throw Object.assign(new Error(value.error), { status: result.status });
+    if (!result.ok) throw Object.assign(new Error(value.error), { status: result.status, code: value.code });
     return value;
   };
   const onboard = body => local.onboard(teamRequest('local-wecom-onboarding', body), actor, leads);
@@ -57,16 +61,18 @@ async function setup(t, { confirmedUnknown = true } = {}) {
   const lock = createCollectionLock();
   let collectCount = 0;
   let interceptCollect;
+  let interceptUpload;
   let loseReply = false;
   const session = {
     isCurrent: () => flags.current,
     account() {
       if (!flags.authenticated) throw Object.assign(new Error('fixture session expired'), { status: 401 });
-      return { person: { id: actor.owner, role: 'sales' }, leads: [lead] };
+      return { person: { id: actor.owner, role: 'sales' }, leads: leads(actor.owner) };
     },
     async onboard(body) {
       if (body?.action === 'batch') uploads.push(body);
       if (body?.action === 'identify') probes.push(body);
+      await interceptUpload?.(body);
       const result = await assertResults(await onboard(body));
       if (loseReply && body?.action === 'batch') {
         loseReply = false;
@@ -90,6 +96,7 @@ async function setup(t, { confirmedUnknown = true } = {}) {
     },
   });
   return { archive, local, statuses, flags, lock, reports, uploads, probes, logs, create, config,
+    onboard, leads, roster: value => { roster = value; }, interceptUpload: fn => { interceptUpload = fn; },
     clock: value => { now = value; }, collectCount: () => collectCount,
     checkpoint: () => Object.values(JSON.parse(readFileSync(stateFile, 'utf8')).sources)[0],
     intercept: fn => { interceptCollect = fn; }, loseReply: () => { loseReply = true; } };
@@ -135,6 +142,10 @@ test('uses default and configurable work hours, skips unmet prerequisites and lo
   assert.equal(hasWeComWorkspace(['消息', '通讯录']), true);
   assert.equal(hasWeComWorkspace(['消息', '通讯录', '扫码登录']), false);
   assert.equal(hasWeComWorkspace(['企业微信']), false);
+  assert.deepEqual(automaticClientStatus(true, ['企业微信']), { running: true, loggedIn: null });
+  assert.deepEqual(automaticClientStatus(true, ['扫码登录']), { running: true, loggedIn: false });
+  assert.deepEqual(automaticClientStatus(true, ['消息', '通讯录']), { running: true, loggedIn: true });
+  assert.deepEqual(automaticClientStatus(false, []), { running: false, loggedIn: false });
 });
 
 test('reuses the TLS office probe and admits only the expected workbench response', async () => {
@@ -157,22 +168,25 @@ test('reuses the TLS office probe and admits only the expected workbench respons
   assert.equal(await check(503, ['/sales/team-static/sales-team.js']), false);
 });
 
-test('uploads only direct external chats and stages verified unmatched chats without including bot, group, document or system data', async t => {
+test('preflights both external branches and stages unmatched clues without including bot, group, document or system data', async t => {
   const env = await setup(t);
+  env.archive.write(db => db.exec("UPDATE participants SET participant_kind = 'external' WHERE display_name = '测试客户'"));
   env.archive.message('out', { direction: 'outgoing', from: fixtureOwn });
   env.archive.message('in');
   env.archive.message('unknown', { conversation: 'unknown', from: '12345678901234567' });
   env.archive.message('bot', { conversation: 'bot', from: '66666' });
   for (const conversation of ['group', 'document', 'system']) env.archive.message(conversation, { conversation });
   const result = await env.create().tick();
-  assert.deepEqual([result.outcome, result.uploaded, result.pendingClaim], ['success', 3, 1]);
-  assert.deepEqual(new Set(env.uploads.map(row => row.conversation)), new Set([contact, claimChat]));
+  assert.deepEqual([result.outcome, result.uploaded, result.pendingClaim], ['success', 2, 1]);
+  assert.deepEqual(new Set(env.uploads.map(row => row.conversation)), new Set([contact]));
   assert.equal(env.local.summary(lead).count, 2);
   const claims = await env.local.claims(teamRequest('customer-claims'), actor, () => [lead]);
   assert.equal((await claims.json()).claims[0].name, '陌生会话');
-  assert.ok(env.probes.some(row => row.conversation === contact && row.messages === undefined));
+  assert.deepEqual(new Set(env.probes.map(row => row.conversation)), new Set([contact, claimChat]));
+  assert.ok(env.probes.every(row => row.messages === undefined));
+  assert.ok(env.uploads.every(row => row.kind === 'external' && row.admission));
   const [status] = env.statuses.list(actor.tenant);
-  assert.deepEqual([status.freshness, status.uploaded, status.pendingClaim], ['fresh', 3, 1]);
+  assert.deepEqual([status.freshness, status.uploaded, status.pendingClaim], ['fresh', 2, 1]);
 });
 
 test('keeps unclassified chats without a customer match local until employee review and blocks mismatched collection sources', async t => {
@@ -237,6 +251,107 @@ test('retries a lost receipt with the same batch and leaves source checkpoint be
   assert.equal(env.uploads[0].batch, env.uploads[1].batch);
   assert.equal(env.local.summary(lead).count, 1);
   assert.equal(env.checkpoint().chats[contact].cursor.stable_message_id, 'a');
+});
+
+test('denied external and confirmed-external conversations send no body before or after ignore', async t => {
+  const env = await setup(t);
+  env.archive.write(db => db.exec(`UPDATE participants SET participant_kind = 'external', metadata_json = '{}'
+    WHERE display_name = '测试客户'`));
+  env.archive.message('private-external', { body: '隐私正文外部标记' });
+  env.archive.message('private-reviewed', { conversation: 'unknown', from: '12345678901234567', body: '隐私正文已确认标记' });
+  assert.equal((await env.create().tick()).pendingClaim, 2);
+  const list = await env.local.claims(teamRequest('customer-claims'), actor, env.leads);
+  for (const claim of (await list.json()).claims) {
+    assert.equal(claim.messageCount, 0);
+    const response = await env.local.claims(teamRequest('customer-claims', { action: 'ignore', id: claim.id }), actor, env.leads);
+    assert.equal(response.status, 200);
+  }
+  env.archive.write(db => db.exec(`UPDATE participants SET metadata_json = '{"mobile":"13800138001"}' WHERE display_name = '测试客户'`));
+  assert.equal((await env.create().tick()).pendingClaim, 0);
+  assert.equal(env.uploads.length, 0);
+  assert.equal(env.probes.length, 4);
+  assert.ok(!JSON.stringify(env.probes).includes('隐私正文'));
+});
+
+test('consumes a late completed batch after timeout without starting a second native collection', async t => {
+  const env = await setup(t);
+  env.archive.message('late-message');
+  env.intercept(() => { throw Object.assign(new Error('fixture timed out'), { code: 'COLLECTION_TIMEOUT' }); });
+  assert.equal((await env.create().tick()).reason, 'collector-busy');
+  assert.equal(env.checkpoint().batch, undefined);
+  env.archive.collected('late-batch', fixtureAt);
+  assert.equal((await env.create().tick()).uploaded, 1);
+  assert.equal(env.collectCount(), 1);
+  assert.equal(env.checkpoint().batch.id, 'late-batch');
+  assert.equal(env.local.summary(lead).count, 1);
+});
+
+test('truncates by wire character and byte budgets and isolates malformed rows until repaired', async t => {
+  const env = await setup(t);
+  env.archive.message('ascii', { body: 'a'.repeat(9001) });
+  env.archive.message('cjk', { body: '编'.repeat(7400) });
+  env.archive.message('json-escape', { body: 'x' + '\u0000'.repeat(8000) });
+  env.archive.message('bad', { at: 'invalid-date', body: '坏消息' });
+  env.archive.message('untouched', { body: '正常消息' });
+  const first = await env.create().tick();
+  assert.equal(first.uploaded, 4);
+  assert.equal(first.pendingRepair, 1);
+  assert.equal(first.evidenceCutoffAt, undefined);
+  assert.ok(env.uploads.every(batch => Buffer.byteLength(JSON.stringify(batch)) <= maxBatchBytes));
+  const rows = env.uploads.flatMap(batch => batch.messages);
+  const [ascii, cjk] = ['ascii', 'cjk'].map(id => rows.find(row => row.id === digest([fixtureSource, id])).text);
+  assert.equal(ascii.length, maxMessageCharacters);
+  assert.ok(Buffer.byteLength(cjk) <= maxMessageBytes && cjk.length < maxMessageCharacters);
+  assert.ok([ascii, cjk].every(body => body.endsWith('[已截断]')));
+  env.archive.write(db => db.prepare("UPDATE messages SET sent_at = ? WHERE stable_message_id = 'bad'").run(fixtureAt));
+  const repaired = await env.create().tick();
+  assert.equal(repaired.uploaded, 1);
+  assert.equal(repaired.pendingRepair, 0);
+  assert.equal(repaired.evidenceCutoffAt, Date.parse(fixtureAt));
+  assert.equal(env.local.summary(lead).count, 5);
+});
+
+test('replays original stored batch bytes after a receipt is lost and the archive message changes', async t => {
+  const env = await setup(t);
+  env.archive.message('changed', { body: 'original' });
+  env.loseReply();
+  assert.equal((await env.create().tick()).outcome, 'failed');
+  env.archive.write(db => db.exec("UPDATE messages SET body_text = 'edited' WHERE stable_message_id = 'changed'"));
+  assert.equal((await env.create().tick()).outcome, 'failed');
+  assert.deepEqual(env.uploads[1], env.uploads[0]);
+  assert.equal((await env.create().tick()).outcome, 'success');
+  assert.notEqual(env.uploads[2].batch, env.uploads[0].batch);
+  assert.equal(env.local.summary(lead, true).messages[0].text, 'edited');
+  assert.equal(env.local.summary(lead).count, 1);
+});
+
+test('persists termination only for ownership changes and continues with other conversations', async t => {
+  const env = await setup(t);
+  const second = { ...lead, id: weComCustomerId(corpId, '12345678901234567'), name: '陌生会话',
+    wecom: { corpId, externalId: '12345678901234567' } };
+  env.roster([lead, second]);
+  env.archive.message('old-owner');
+  env.archive.message('second', { conversation: 'unknown', from: '12345678901234567' });
+  await env.create().tick();
+  const watermark = env.checkpoint().chats[contact].watermark;
+  env.archive.message('next-first');
+  env.archive.message('next-second', { conversation: 'unknown', from: '12345678901234567' });
+  env.interceptUpload(body => {
+    if (body?.conversation === contact && body.action === 'batch') {
+      throw Object.assign(new Error('fixture changed batch'), { status: 409, code: 'BATCH_CHANGED' });
+    }
+  });
+  const conflict = await env.create().tick();
+  assert.equal(conflict.uploaded, 1);
+  assert.equal(env.checkpoint().chats[contact].status, 'recalibrating');
+  env.interceptUpload(undefined);
+  env.roster([{ ...lead, owner: { id: 'other-owner' } }, second]);
+  env.archive.message('third-second', { conversation: 'unknown', from: '12345678901234567' });
+  const result = await env.create().tick();
+  assert.equal(result.uploaded, 1);
+  assert.equal(env.checkpoint().chats[contact].status, 'terminated');
+  assert.deepEqual(env.checkpoint().chats[contact].watermark, watermark);
+  assert.equal(env.local.summary(second).count, 3);
 });
 
 test('shares the manual lock in both directions and reports automatic collection to the disabled manual button', async t => {

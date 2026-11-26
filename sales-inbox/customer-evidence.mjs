@@ -1,0 +1,92 @@
+import { factEvidence } from './business-facts.mjs';
+import { contextHash } from './customer-ai-context.mjs';
+import { redactConversationText } from './sales-grading.mjs';
+
+const occurredAt = event => event.occurredAt || event.at;
+const minute = at => Math.floor(Date.parse(at) / 60000);
+const callKey = event => event.callId || event.id || contextHash([occurredAt(event), event.actor, event.text]);
+const isManual = event => event.type === 'follow' && !event.revokedAt && event.actor !== '企微归档';
+const speakerRole = speaker => {
+  if (/^(?:客户|customer)$/i.test(speaker)) return '客户';
+  if (/^(?:销售|sales|agent)$/i.test(speaker)) return '销售';
+  return '未知';
+};
+
+/** Raw source adapters and a conservative cross-source projection for one customer. */
+export function customerEvidence(lead, readMessages, readRecordings) {
+  const chats = readMessages?.(lead) ?? lead.profile?.chats ?? [];
+  const manual = (lead.events || []).filter(isManual);
+  const recordings = readRecordings?.(lead) ?? [];
+  const manualCalls = manual.filter(event => event.channel === '电话');
+  const byManualId = new Map(manualCalls.filter(row => row.id).map(row => [row.id, row]));
+  const originals = manualCalls.filter(row => !row.sourceEventId || !byManualId.has(row.sourceEventId));
+  const manualByMinute = Map.groupBy(originals, row => minute(occurredAt(row)));
+  const active = recordings.filter(row => !row.revokedAt);
+  const calls = [];
+  const recordingsByCall = Map.groupBy(active, row => row.callId);
+  const byMinute = Map.groupBy([...recordingsByCall.values()], rows => minute(rows[0].occurredAt));
+  const linked = new Set();
+  for (const [callId, rows] of recordingsByCall) {
+    const first = rows[0];
+    const time = minute(first.occurredAt);
+    const candidates = manualByMinute.get(time) || [];
+    // Explicit links can resolve ambiguous minutes. Infer a link only when it is one-to-one.
+    const manualCallId = rows.find(row => row.manualCallId)?.manualCallId;
+    const explicit = manualCallId && manualCalls.find(row => callKey(row) === manualCallId || row.id === manualCallId);
+    const match = explicit || (candidates.length === 1 && byMinute.get(time).length === 1 ? candidates[0] : null);
+    const root = match && (byManualId.get(match.sourceEventId) || match);
+    const notes = root ? manualCalls.filter(row => row === root || root.id && row.sourceEventId === root.id) : [];
+    for (const item of notes) linked.add(item);
+    calls.push({ callId, occurredAt: first.occurredAt, businessOwner: first.businessOwner, recordings: rows, notes });
+  }
+  for (const row of originals) {
+    if (!linked.has(row)) calls.push({ callId: callKey(row), occurredAt: occurredAt(row), businessOwner: row.businessOwner,
+      recordings: [], notes: manualCalls.filter(item => item === row || row.id && item.sourceEventId === row.id) });
+  }
+  const recordingSources = calls.flatMap(call => call.recordings.flatMap(recording =>
+    (recording.transcript?.segments || []).map((part, index) => ({
+      evidenceId: 'recording:' + recording.id + ':' + index,
+      evidenceVersion: contextHash([recording.transcriptVersion, part]),
+      recordingId: recording.id, callId: call.callId, transcriptVersion: recording.transcriptVersion,
+      at: recording.occurredAt, startSec: part.startSec, endSec: part.endSec, speaker: part.speaker,
+      from: speakerRole(part.speaker), source: '电话转写', text: redactConversationText(part.text),
+      recorder: recording.uploadedBy, recordedAt: recording.uploadedAt, businessOwner: recording.businessOwner,
+    }))));
+  return { chats, manual, calls, recordings, recordingSources };
+}
+
+export function communicationSourcesByDate(lead, dateFor, readMessages, readRecordings) {
+  const days = new Map();
+  function add(item) {
+    const day = item.at && dateFor(item.at);
+    if (!day || !item.text) return;
+    if (!days.has(day)) days.set(day, []);
+    days.get(day).push(item);
+  }
+  const { chats, manual, calls, recordingSources } = customerEvidence(lead, readMessages, readRecordings);
+  for (const [index, message] of chats.entries()) {
+    if (!['我', '客户'].includes(message.from) || typeof message.text !== 'string' ||
+        /通过了你的联系人验证请求|已添加你为联系人|已添加了.+现在可以开始聊天/.test(message.text)) continue;
+    add(factEvidence({ ref: 'M' + (index + 1), at: message.at, text: redactConversationText(message.text),
+      from: message.from === '我' ? '销售' : '客户', source: '企微聊天' },
+    message.source === 'legacy' || /^legacy-\d+$/.test(message.id || '') ? null : message.id, message.text));
+  }
+  const noteNumbers = new Map();
+  const callForNote = new Map(calls.filter(call => call.recordings.length).flatMap(call => call.notes.map(note => [note, call.callId])));
+  for (const event of manual) {
+    if (typeof event.text !== 'string' || !event.text.trim() ||
+        /^(?:【测试】|\[测试\]|（测试）|测试[:：])/.test(event.text.trim())) continue;
+    const at = occurredAt(event);
+    const day = at && dateFor(at);
+    if (!day) continue;
+    const ordinal = (noteNumbers.get(day) || 0) + 1;
+    noteNumbers.set(day, ordinal);
+    add({ ...factEvidence({ ref: 'F' + ordinal, at, text: redactConversationText(event.text),
+      from: '人工记录', source: event.channel ? event.channel + '跟进' : '跟进记录' }, event.id, event.text),
+      ...(callForNote.has(event) && { callId: callForNote.get(event) }),
+      recorder: event.recordedBy || event.employeeId || event.actor });
+  }
+  for (const [index, source] of recordingSources.entries()) add({ ...source, ref: 'R' + (index + 1) });
+  for (const records of days.values()) records.sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+  return days;
+}

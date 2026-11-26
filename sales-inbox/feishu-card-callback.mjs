@@ -19,7 +19,7 @@ function decode(raw, key) {
   return JSON.parse(Buffer.concat([cipher.update(encrypted.subarray(16)), cipher.final()]).toString('utf8'));
 }
 
-export function createFeishuCardCallback({ readConfig, appId, companyIdentity, directory, receiptFor, confirm, now = Date.now }) {
+export function createFeishuCardCallback({ readConfig, appId, companyIdentity, directory, receiptFor, confirm, cardFor, now = Date.now }) {
   return async request => {
     if (request.method !== 'POST') throw new RequestError(405, '操作方式不支持');
     const cfg = readConfig().notify?.cardCallback;
@@ -62,7 +62,10 @@ export function createFeishuCardCallback({ readConfig, appId, companyIdentity, d
     if (person?.status !== 'active' || !person.wecom_user_id || person.id !== receipt.recipient) {
       throw new RequestError(403, '请使用当前负责人的飞书账号操作');
     }
-    confirm(value.customerId, person.id);
-    return Response.json({ toast: { type: 'success', content: '已记录首响' } });
+    const response = confirm(value.customerId, person.id, { fastClick: true,
+      ...(receipt.type === 'assigned' ? { intakeOnly: true } : { batch: receipt.batch }) });
+    const card = cardFor?.(receipt, response);
+    return Response.json({ toast: { type: 'success', content: '已记录首响' },
+      ...(card && { card: { type: 'raw', data: card } }) });
   };
 }

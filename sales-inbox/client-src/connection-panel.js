@@ -9,9 +9,12 @@
         feishu.permissionHints?.map(hint => caption(hint, { key: hint, role: 'alert' })));
     }
 
-    function NotificationLedger({ notifications, denied = [], employees, analysisCalls, feishu, intake }) {
+    function NotificationLedger({ notifications, newFriendGroup, denied = [], employees, analysisCalls, feishu, intake }) {
       return h(Fragment, null,
         h(FeishuConnectionDetails, { feishu }),
+        newFriendGroup?.enabled && caption('新客群提醒已开启 · ' + (newFriendGroup.chatName || '已配置的飞书群') +
+          ' · 自 ' + when(newFriendGroup.since) + ' 起已发送 ' + newFriendGroup.sent + ' 条' +
+          (newFriendGroup.awaitingReceipt ? ' · 待确认 ' + newFriendGroup.awaitingReceipt + ' 条' : ''), { role: 'status' }),
         analysisCalls && caption('今日统一分析 ' + analysisCalls.calls + ' 次 · 失败 ' + analysisCalls.failures +
           ' 次 · 平均耗时 ' + analysisCalls.averageMs + ' 毫秒'),
         intake && h('details', null, h('summary', null, '进线队列 · 飞书主表 ' + intake.uploads.pending +
@@ -105,17 +108,97 @@
         note && caption(note.text, { role: note.error ? 'alert' : 'status' }));
     }
 
+    function collectorChoices(devices, choice = '') {
+      const online = devices.filter(row => !['offline', 'revoked'].includes(row.state));
+      const chosen = online.find(row => row.id === choice) ||
+        online.find(row => row.id === currentCollectorDevice()) || (online.length === 1 ? online[0] : null);
+      return { online, chosen };
+    }
+
+    async function syncCollectorDevice(id, signal, onProgress) {
+      const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(185000)]);
+      try {
+        const result = await collectorRequest({ action: 'request-sync', id }, requestSignal);
+        let receipt = result.manualCollection;
+        while (['queued', 'running'].includes(receipt.status)) {
+          onProgress(receipt.status === 'running' ? '采集助手正在读取和同步。' : '已发出请求，等待这台电脑的采集助手。');
+          await new Promise(resolve => window.setTimeout(resolve, 2000));
+          requestSignal.throwIfAborted();
+          const status = await collectorRequest(null, requestSignal);
+          const device = status.devices.find(row => row.id === id);
+          if (!device || device.state === 'revoked') throw new Error('采集设备已解除配对。');
+          if (device.manualCollection?.id !== receipt.id) throw new Error('采集请求已变化，请重试。');
+          receipt = device.manualCollection;
+        }
+        if (receipt.status !== 'done') throw new Error(receipt.message || '采集未完成，请重试。');
+        return (receipt.uploaded ? '已采集并同步 ' + receipt.uploaded + ' 条新增消息。' : '采集和同步已完成，本次没有新增消息。') +
+          (receipt.pendingClaim ? '有 ' + receipt.pendingClaim + ' 段会话待认领。' : '');
+      } catch (error) {
+        if (requestSignal.reason?.name === 'TimeoutError') throw new Error('等待采集回执超时，请稍后重试。');
+        throw error;
+      }
+    }
+
+    function CollectorManualSync() {
+      const [devices, setDevices] = useState(null);
+      const [choice, setChoice] = useState('');
+      const [sending, setSending] = useState(false);
+      const [message, setMessage] = useState('');
+      const [error, setError] = useState('');
+      const [revision, setRevision] = useState(0);
+      const running = useRef(null);
+      const { online, chosen } = collectorChoices(devices || [], choice);
+      useEffect(() => {
+        const controller = new AbortController();
+        async function refresh() {
+          try {
+            const result = await collectorRequest(null, controller.signal);
+            if (!controller.signal.aborted) {
+              setDevices(result.devices);
+              setError('');
+            }
+          } catch (failure) {
+            if (!controller.signal.aborted) setError(failure.message);
+          }
+        }
+        void refresh();
+        return () => controller.abort();
+      }, [revision]);
+      useEffect(() => () => running.current?.abort(), []);
+
+      async function synchronize() {
+        const controller = new AbortController();
+        running.current = controller;
+        setSending(true);
+        setMessage('');
+        setError('');
+        try {
+          const result = await syncCollectorDevice(chosen.id, controller.signal, setMessage);
+          if (!controller.signal.aborted) setMessage(result);
+        } catch (failure) {
+          if (!controller.signal.aborted) setError(failure.message);
+        } finally {
+          if (!controller.signal.aborted) setSending(false);
+          running.current = null;
+        }
+      }
+
+      return h('section', { 'aria-label': '采集本机企微' },
+        h('h3', null, '采集本机企微'),
+        online.length > 1 ? h('label', null, '选择电脑 ',
+          h('select', { value: chosen?.id || '', disabled: sending, onChange: event => setChoice(event.target.value) },
+            h('option', { value: '' }, '请选择'),
+            ...online.map(row => h('option', { key: row.id, value: row.id }, row.name + (row.lastReportAt ? ' · ' + when(row.lastReportAt) : '')))))
+          : chosen && caption('将从「' + chosen.name + '」采集。'),
+        h('div', { className: 'sales-actions' },
+          button(sending ? '采集中…' : '采集本机企微', { disabled: !chosen || sending, onClick: () => void synchronize() }),
+          quietButton('刷新设备状态', { disabled: sending, onClick: () => setRevision(value => value + 1) })),
+        error ? caption(error, { role: 'alert' }) : caption(message || (devices && !online.length
+          ? '暂无在线的采集助手。请在员工电脑打开采集助手后刷新。' : ''), { role: 'status' }));
+    }
+
     function SalesSetupPanel({ data, busy, feedback, onRefresh, onOpenChat, onClose }) {
       const contacts = (data.leads || []).filter(item => item.wecom);
-      const desktop = new URLSearchParams(location.search).get('desktop') === '1';
-      const automatic = useAutomaticCollection(desktop);
-      const [device, setDevice] = useState(null);
-      const [deviceMessage, setDeviceMessage] = useState('');
-      const [chooseDevicePath, setChooseDevicePath] = useState(false);
-      const [choosingDevice, setChoosingDevice] = useState(false);
-      const [collectingLocal, setCollectingLocal] = useState(false);
-      const [localCollectionMessage, setLocalCollectionMessage] = useState('');
-      const [syncingLocal, setSyncingLocal] = useState(false);
       const [connectionMessage, setConnectionMessage] = useState('');
       const [archiveMessage, setArchiveMessage] = useState('');
       const [checkingConnection, setCheckingConnection] = useState(false);
@@ -143,52 +226,6 @@
         return () => controller.abort();
       }, [showLedger]);
       const leadId = contacts.some(item => item.id === selected) ? selected : contacts[0]?.id || '';
-      async function checkDevice(signal) {
-        try {
-          const response = await fetch('/sales/desktop/status', { signal });
-          if (!response.ok) throw new Error();
-          setDevice(await response.json());
-        } catch {
-          if (!signal?.aborted) setDeviceMessage('本机检测暂不可用，请在 Windows 开始菜单打开企业微信。');
-        }
-      }
-      useEffect(() => {
-        if (!desktop) return;
-        const controller = new AbortController();
-        void checkDevice(controller.signal);
-        return () => controller.abort();
-      }, [desktop]);
-      async function launchWeCom() {
-        setDeviceMessage('');
-        try {
-          const response = await fetch('/sales/desktop/open-wecom', { method: 'POST',
-            headers: { 'content-type': 'application/json' }, body: '{}' });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error);
-          setChooseDevicePath(false);
-          setDeviceMessage('已打开企业微信。请登录自己的账号，完成后回来检测连接。');
-          await checkDevice();
-        } catch (error) {
-          setChooseDevicePath(true);
-          setDeviceMessage(error.message);
-        }
-      }
-      async function selectDevicePath() {
-        setChoosingDevice(true);
-        setDeviceMessage('');
-        try {
-          const response = await fetch('/sales/desktop/select-wecom', { method: 'POST',
-            headers: { 'content-type': 'application/json' }, body: '{}' });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error);
-          if (result.installed) {
-            setChooseDevicePath(false);
-            await checkDevice();
-            setDeviceMessage('已记住这台电脑的企微安装位置。可以点「打开企业微信」。');
-          }
-        } catch (error) { setDeviceMessage(error.message); }
-        finally { setChoosingDevice(false); }
-      }
       async function readSetupStatus(path, failure) {
         const response = await fetch(teamApi + path);
         checkSession(response);
@@ -197,48 +234,11 @@
         return result;
       }
 
-      async function collectLocal() {
-        setCollectingLocal(true);
-        setLocalCollectionMessage('');
-        try {
-          const response = await fetch('/sales/desktop/collect-wecom', {
-            method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
-          });
-          checkSession(response);
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || '本机采集未完成。');
-          setLocalCollectionMessage('本机采集完成。选择客户后就可以同步这位客户的单聊。');
-        } catch (error) {
-          setLocalCollectionMessage(error.message);
-        } finally {
-          setCollectingLocal(false);
-        }
-      }
-
-      async function syncLocal() {
-        setSyncingLocal(true);
-        setArchiveStatus('正在同步到 3083…');
-        try {
-          const response = await fetch('/sales/desktop/sync-wecom', {
-            method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ leadId }),
-          });
-          checkSession(response);
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || '3083 未确认同步。');
-          setArchiveStatus('已同步「' + result.customer + '」。3083 已保存 ' + result.stored + ' 条本机聊天。');
-        } catch (error) {
-          setArchiveStatus(error.message);
-        } finally {
-          setSyncingLocal(false);
-        }
-      }
-
       async function checkConnection() {
         setConnectionMessage('');
         setArchiveMessage('');
         setCheckingConnection(true);
         try {
-          if (desktop) void checkDevice();
           const [company, archive] = await Promise.allSettled([
             readSetupStatus('wecom-connection', '暂时连不上公司企微。'),
             readSetupStatus('chat?view=archive-status', '暂时读不到后端归档。'),
@@ -278,54 +278,32 @@
       return h('section', { className: 'sales-daily', 'aria-label': '接入检查' },
         h('div', { className: 'sales-sync-head' }, h('h2', null, '接入检查'),
           h('div', { className: 'sales-actions' },
-            button(busy ? '正在刷新…' : '刷新客户', { disabled: busy, onClick: () => {
-              onRefresh();
-              if (desktop) void checkDevice();
-            } }),
+            button(busy ? '正在刷新…' : '刷新客户', { disabled: busy, onClick: onRefresh }),
             button('进入工作台', { className: 'sales-button sales-primary', onClick: onClose }))),
         h('div', { className: 'sales-knowledge-grid' },
           h('section', null, h('h3', null, '飞书登录'),
             caption((data.person.feishuBound ? '已绑定飞书 · ' : '已登录工作台 · ') + data.person.name)),
           h('section', null, h('h3', null, '1. 登录本机企业微信'),
-            desktop && caption(device?.running ? '已检测到企业微信正在运行。登录状态请在企微窗口核对。' :
-              device?.installed ? '已找到企业微信，可以打开后登录。' :
-              device ? '未自动找到企业微信。已经安装时，可选择安装位置。' : '正在检查本机客户端。'),
-            desktop && button('打开企业微信', { onClick: () => void launchWeCom() }),
-            desktop && (chooseDevicePath || device?.installed === false) &&
-              h('div', { className: 'sales-actions' },
-                button(choosingDevice ? '正在选择…' : '选择企微安装位置', {
-                  disabled: choosingDevice, onClick: () => void selectDevicePath(),
-                }),
-                h('a', { href: 'https://work.weixin.qq.com/', target: '_blank', rel: 'noreferrer' }, '企微官网下载')),
-            !desktop && h('a', { href: 'wxwork://', className: 'sales-button' }, '打开企业微信'),
-            !desktop && caption('请登录自己的企微账号。如果没有弹出客户端，从电脑的开始菜单打开。'),
-            deviceMessage && caption(deviceMessage, { role: 'status' })),
+            h('a', { href: 'wxwork://', className: 'sales-button' }, '打开企业微信'),
+            caption('使用已绑定的工作企微账号。')),
           h('section', null, h('h3', null, '2. 检测公司连接'),
             button(checkingConnection ? '正在检测…' : '我已登录，检测连接', { disabled: checkingConnection, onClick: () => void checkConnection() }),
             connectionMessage && caption(connectionMessage, { role: 'status' })),
-          desktop && h('section', null, h('h3', null, '采集本机企微'),
-            button(automatic ? '自动采集中' : collectingLocal ? '正在采集本机企微…' : '采集本机企微', {
-              disabled: automatic || collectingLocal, onClick: () => void collectLocal(),
-            }),
-            localCollectionMessage && caption(localCollectionMessage, { role: 'status' })),
-          h('section', null, h('h3', null, desktop ? '选择客户并同步聊天' : '查看已同步聊天'),
+          h(CollectorManualSync),
+          h('section', null, h('h3', null, '查看已同步聊天'),
             archiveMessage && caption(archiveMessage, { role: 'status' }),
             caption(contacts.length ? '已接入 ' + contacts.length + ' 位企微客户。请选择一位检查聊天。' : '当前账号暂无企微客户。'),
             leadId && h('label', null, '客户 ',
-              h('select', { value: leadId, disabled: syncingLocal || archiveStatus === '正在检查…', onChange: event => {
+              h('select', { value: leadId, disabled: archiveStatus === '正在检查…', onChange: event => {
                 setSelected(event.target.value);
                 setArchiveStatus('');
               } }, ...contacts.map(item => h('option', { key: item.id, value: item.id }, item.name)))),
             leadId && h('div', { className: 'sales-actions' },
-              desktop && button(syncingLocal ? '正在同步…' : '同步所选客户的单聊', {
-                disabled: automatic || collectingLocal || syncingLocal, onClick: () => void syncLocal(),
-              }),
               button('检查已入库聊天', { onClick: () => void checkChat(), disabled: archiveStatus === '正在检查…' }),
               button('打开聊单分析', { onClick: () => onOpenChat(leadId) })),
-            archiveStatus && caption(archiveStatus, { role: 'status' }),
-            caption(desktop ? '已关联到客户的聊天会显示在客户卡。' : '采集请使用自己电脑上的 Harness。')),
+            archiveStatus && caption(archiveStatus, { role: 'status' })),
           showLedger && h('section', null,
-            h(NotificationLedger, { notifications: ledger?.notifications, denied: ledger?.noContactPermission,
+            h(NotificationLedger, { notifications: ledger?.notifications, newFriendGroup: ledger?.newFriendGroup, denied: ledger?.noContactPermission,
               employees: ledger?.collectionEmployees, analysisCalls: ledger?.analysisCalls, feishu: ledger?.feishu, intake: ledger?.intake }),
             ledgerError && caption(ledgerError, { role: 'alert' }),
             button('刷新通知状态', { onClick: () => void readLedger() })),

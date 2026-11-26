@@ -17,15 +17,20 @@ export function createIntake({ storage, readSyncConfig, leads, directory, fetchI
     const { id, corpId, type, externalId, memberId } = event;
     const at = new Date(event.occurred * 1000).toISOString();
     if (!externalId) {
-      const person = type === 'delete_user' ? directory.resolvePerson({ wecomCorpId: corpId, wecomUserId: memberId })
-        : directory.forWeCom(corpId, memberId, event.name || memberId);
-      if (person) storage.transaction(() => storage.read(db => {
-        if (type === 'update_user' && event.name && person.status === 'pending-login') {
+      storage.transaction(() => storage.read(db => {
+        const person = type === 'delete_user' ? directory.bindingOwner(corpId, memberId)
+          : directory.forWeCom(corpId, memberId, event.name || memberId);
+        const detail = { type, memberId, eventId: id, occurredAt: at,
+          ...(validWeComId(event.newMemberId) ? { newMemberId: event.newMemberId } : {}) };
+        if (person && type === 'delete_user') {
+          directory.offboard(person.id, null, 'wecom-directory', detail);
+        } else if (person) {
+          if (type === 'update_user' && event.name && person.status === 'pending-login') {
           db.prepare('UPDATE people SET name = ?, updated_at = ? WHERE id = ?').run(event.name.slice(0, 200), at, person.id);
+          }
+          auditPerson(db, person.id, null, 'wecom-directory', at, detail);
         }
-        auditPerson(db, person.id, null, 'wecom-directory', at, {
-          type, memberId, ...(validWeComId(event.newMemberId) ? { newMemberId: event.newMemberId } : {}),
-        });
+        queue.set(id, { event, doneAt: now() });
       }));
       return;
     }
@@ -100,7 +105,7 @@ export function createIntake({ storage, readSyncConfig, leads, directory, fetchI
         try {
           if (!validWeComId(config.corpId) || !config.secret) throw new Error('企微客户联系凭证未配置');
           await process(job.event, client.api);
-          queue.set(id, { event: job.event, doneAt: now() });
+          if (job.event.externalId) queue.set(id, { event: job.event, doneAt: now() });
         } catch (error) {
           failed.add(subject);
           queue.set(id, { ...job, attempts: job.attempts + 1, issue: error.message.slice(0, 250),

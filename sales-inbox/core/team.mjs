@@ -2,9 +2,15 @@ import { readFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { RequestError } from './request-error.mjs';
 import { isR4Endpoint } from './r4-routes.mjs';
-import { readBody, reply } from './http.mjs';
+import { readBody, reply, staticAsset } from './http.mjs';
+import { publicHttpsOrigin, requestPeer, sanitizedHeaders, withRequestPeer, wecomReturnCsp, workbenchCsp } from './trusted-web.mjs';
+import { recordingPath, recordingUploadPath, recordingMediaPath } from '../recording-media.mjs';
 
-export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, harnessEntry }) {
+const recordingRoutes = new Map([
+  [recordingPath, ['GET', 'POST']], [recordingUploadPath, ['POST']], [recordingMediaPath, ['GET', 'HEAD']],
+]);
+
+export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, harnessEntry, workbenchOrigin, callbackUrl }) {
   const teamAssets = new Map([
     ['/sales/team', ['sales-team.html', 'text/html; charset=utf-8']],
     ['/sales/team-static/sales-team.js', ['sales-team.js', 'text/javascript; charset=utf-8']],
@@ -13,29 +19,42 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
     ['/sales/team-static/workspace.js', ['workspace.js', 'text/javascript; charset=utf-8']],
     ['/sales/team-static/workspace.css', ['workspace.css', 'text/css; charset=utf-8']],
   ]);
+  const staticHandlers = new Map([...teamAssets].filter(([path]) => path.startsWith('/sales/team-static/'))
+    .map(([path, [file, type]]) => [path, staticAsset(join(HERE, file), type)]));
   async function handleSalesTeam(request) {
     const url = new URL(request.url);
+    const recordingMethods = recordingRoutes.get(url.pathname);
+    if (recordingMethods) {
+      if (!recordingMethods.includes(request.method)) throw new RequestError(405, '操作方式不支持');
+      return salesTeam(request);
+    }
     const asset = teamAssets.get(url.pathname);
+    if (['GET', 'HEAD'].includes(request.method) && staticHandlers.has(url.pathname)) {
+      return staticHandlers.get(url.pathname)(request);
+    }
     if (request.method === 'GET' && asset) {
       if (harnessEntry && url.pathname === '/sales/team' && request.headers.get('sec-fetch-dest') === 'document') {
         // The iframe and office gateway still use the team document directly.
         const entry = url.searchParams.get('setup') === '1' ? 'setup' : 'workbench';
         return new Response(null, { status: 302, headers: { Location: '/?sales-entry=' + entry, 'Cache-Control': 'no-store' } });
       }
-      return reply(200, readFileSync(join(HERE, asset[0]), 'utf8'), asset[1]);
+      const result = reply(200, readFileSync(join(HERE, asset[0]), 'utf8'), asset[1]);
+      if (url.pathname === '/sales/team') result.headers.set('Content-Security-Policy',
+        workbenchCsp(URL.parse(callbackUrl() || '')?.origin, "'self'"));
+      return result;
     }
     const isR4 = url.pathname.startsWith('/sales/team-api/') && !url.pathname.slice('/sales/team-api/'.length).includes('/') && isR4Endpoint(url.pathname.split('/').at(-1));
-    if (!isR4 && !/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|wecom-members|wecom-select|logout|customers|daily|chat|local-wecom|local-wecom-onboarding|customer-claims|first-response|notification-status|notify-settings|collection-status|people|collector|collector-device|sandbox-login)$/.test(url.pathname)) {
+    if (!isR4 && !/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|wecom-members|wecom-select|logout|view-mode|customers|knowledge|daily|chat|followup|followup-settings|local-wecom|local-wecom-onboarding|customer-claims|first-response|notification-status|notify-settings|collection-status|people|collector|collector-device|sandbox-login|boss-board|boss-board-sales)$/.test(url.pathname)) {
       throw new RequestError(404, '找不到此操作');
     }
     if (!['GET', 'POST'].includes(request.method) && !isR4) throw new RequestError(405, '操作方式不支持');
-    if (isR4) return salesTeam(request);
-    const headers = new Headers(request.headers);
-    const forwarded = new Request(url, {
+    if (isR4) return salesTeam(withRequestPeer(new Request(request, { headers: sanitizedHeaders(request.headers) }), requestPeer(request)));
+    const headers = sanitizedHeaders(request.headers);
+    const forwarded = withRequestPeer(new Request(url, {
       method: request.method, headers,
       ...(request.method === 'POST' ? { body: JSON.stringify(await readBody(request,
         /\/(chat|collector-device|customer-claims|local-wecom(?:-onboarding)?)$/.test(url.pathname) ? 64000 : 8192)) } : {}),
-    });
+    }), requestPeer(request));
     const result = await salesTeam(forwarded);
     result.headers.set('X-Content-Type-Options', 'nosniff');
     result.headers.set('Referrer-Policy', 'no-referrer');
@@ -59,7 +78,7 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
           body: JSON.stringify(payload) }
         : { headers }));
       const data = await result.json();
-      if (!result.ok) throw new RequestError(result.status, data.error);
+      if (!result.ok) throw new RequestError(result.status, data.error, { code: data.code });
       return data;
     };
     const data = await desktopOnboarding({ account, command: args.command || 'status', params: args, callTeam });
@@ -69,11 +88,19 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
   async function receiveWecomLogin(request) {
     if (request.method !== 'GET') throw new RequestError(405, '操作方式不支持');
     const url = new URL(request.url);
+    const trustedCallback = URL.parse(callbackUrl() || '');
+    const parent = publicHttpsOrigin(workbenchOrigin());
+    const host = request.headers.get('host');
+    const origin = request.headers.get('origin');
+    if (url.pathname !== '/sales/wecom-return' || url.origin !== (trustedCallback?.origin ?? parent) ||
+        (host != null && host !== url.host) || (origin != null && origin !== url.origin && origin !== parent)) {
+      return reply(403, { error: '企微回调地址或来源无效' });
+    }
     const check = !url.search;
     const accepted = !check && await wecomLogin.complete(url);
     const headers = {
       'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',
-      'Content-Security-Policy': "default-src 'none'; base-uri 'none'", 'X-Content-Type-Options': 'nosniff',
+      'Content-Security-Policy': wecomReturnCsp(url.origin, parent), 'X-Content-Type-Options': 'nosniff',
     };
     return new Response('<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>企业微信登录</title><p>' +
       (check ? '销售工作台的企业微信回调地址已连通。' :

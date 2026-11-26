@@ -2,12 +2,30 @@ import { businessDate } from './sales-daily.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { verdictFor } from './ai-review.mjs';
 import { parseModelJson } from './profile.mjs';
+import { randomUUID } from 'node:crypto';
+import { setTimeout as delay } from 'node:timers/promises';
 
 const kinds = ['communication', 'appointment', 'diagnosis', 'grade'];
 const pauseMs = 30 * 60_000;
-export function createAiShadow({ storage, now, limit = 500, alert = async () => undefined, logger = console }) {
+
+export function qualityGate(rows, rule) {
+  const reviewed = rows.filter(row => row.verdict);
+  const falsePositives = reviewed.filter(row => row.verdict === 'false_positive').length;
+  const distribution = Object.fromEntries(['wecom', 'call'].map(source =>
+    [source, reviewed.filter(row => row.source === source).length]));
+  const rate = reviewed.length ? falsePositives / reviewed.length : null;
+  const paused = falsePositives >= rule.pauseFalsePositives ||
+    (reviewed.length >= rule.minSamples && rate > rule.maxFalsePositiveRate);
+  return { reviewed: reviewed.length, falsePositives, distribution, rate, paused,
+    ready: !paused && reviewed.length >= rule.minSamples && rate <= rule.maxFalsePositiveRate &&
+      Object.entries(distribution).every(([source, count]) => count >= rule.minPerSource[source]) };
+}
+
+export function createAiShadow({ storage, now, limit = 500, alert = async () => undefined, logger = console,
+  dateFor = businessDate, retries = 0 }) {
   const settings = storage.doc('ai-rollout');
   const calls = storage.doc('model-usage');
+  const receipts = storage.doc('model-task-receipts');
   const initial = () => ({ mode: 'shadow', since: new Date(now()).toISOString(), autoEnableThreshold: 0.9, autoEnable: false, epoch: 1 });
   const usable = () => !storage.readOnly || storage.sqlite;
   const state = () => usable() ? settings.get('settings') || initial() : initial();
@@ -26,7 +44,7 @@ export function createAiShadow({ storage, now, limit = 500, alert = async () => 
   }
   if (!storage.readOnly) storage.transaction(() => storage.read(db => db.exec(
     'CREATE TABLE IF NOT EXISTS ai_judgments (kind TEXT, item TEXT, signature TEXT, epoch INTEGER, verdict TEXT, PRIMARY KEY (kind, item, signature, epoch))')));
-  const today = () => businessDate(now());
+  const today = () => dateFor(now());
   function view() {
     const until = quota().pausedUntil;
     const paused = until > now();
@@ -74,47 +92,79 @@ export function createAiShadow({ storage, now, limit = 500, alert = async () => 
   }
   function canWrite(date) {
     const current = state();
-    return current.mode === 'auto' && Boolean(date) && date > businessDate(current.since);
+    return current.mode === 'auto' && Boolean(date) && date > dateFor(current.since);
   }
 
-  async function modelFetch(fetchImpl, resource, init) {
+  function admit(provider, id = randomUUID()) {
     if (storage.readOnly) throw storage.unavailable();
     const date = today();
     storage.transaction(() => {
+      if (receipts.get(id)) throw new RequestError(409, '模型任务已领取');
       if (quota().pausedUntil > now()) throw Object.assign(new RequestError(503, '模型暂时暂停，请稍后再试'), { code: 'MODEL_PAUSED' });
       const used = calls.get(date) || 0;
       if (used >= limit) throw Object.assign(new RequestError(429, '已达到今日模型调用上限'), { code: 'MODEL_LIMIT' });
       calls.set(date, used + 1);
+      receipts.set(id, { provider, date, startedAt: now(), state: 'running' });
     });
-    let success = false;
+    return id;
+  }
+  function settle(id, { success, attempts = 1, usage, model, status } = {}) {
+    const trip = storage.transaction(() => {
+      const receipt = receipts.get(id);
+      if (receipt?.state !== 'running') return false;
+      receipts.set(id, { ...receipt, state: success ? 'success' : 'failed', finishedAt: now(), attempts,
+        ...(usage && { usage }), ...(typeof model === 'string' && { model: model.slice(0, 120) }),
+        ...(Number.isInteger(status) && { status }) });
+      const current = quota();
+      if (current.pausedUntil > now()) return false;
+      const failures = success ? 0 : (current.failures || 0) + 1;
+      calls.set('circuit', failures >= 5 ? { failures: 0, pausedUntil: now() + pauseMs } : { failures });
+      return failures >= 5;
+    });
+    if (trip) void Promise.resolve().then(alert).catch(error => logger.warn('[sales-inbox] 模型暂停通知未送达', error.code || error.name));
+  }
+
+  async function modelFetch(fetchImpl, resource, init) {
+    const id = admit('deepseek');
+    const receipt = { success: false, attempts: 0 };
     try {
-      const response = await fetchImpl(resource, init);
-      if (response.ok) {
-        const payload = await response.clone().json().catch(() => null);
-        const content = payload?.choices?.[0]?.message?.content;
-        const wantsJson = typeof init?.body === 'string' && JSON.parse(init.body).response_format?.type === 'json_object';
-        if (typeof content === 'string' && content.trim()) {
-          if (wantsJson) {
-            try { success = Boolean(parseModelJson(content)); }
-            catch { success = false; }
-          } else success = true;
+      let response;
+      for (let attempt = 0; attempt <= retries; attempt++) {
+        receipt.attempts++;
+        try {
+          const timeout = retries ? AbortSignal.timeout(14000) : null;
+          const signal = timeout && (init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout);
+          response = await fetchImpl(resource, signal ? { ...init, signal } : init);
+          receipt.status = response.status;
+          if (response.status !== 429 && response.status < 500 || attempt === retries) break;
+          await response.body?.cancel();
+          const header = response.headers.get('retry-after');
+          const retryAfter = /^\d+$/.test(header || '') ? Number(header) * 1000 : (Date.parse(header) - now() || 0);
+          await delay(Math.min(2000, Math.max(retryAfter, 200 * 2 ** attempt)), undefined, { signal: init?.signal });
+        } catch (error) {
+          if (attempt === retries || init?.signal?.aborted || !['TimeoutError', 'TypeError', 'ECONNRESET', 'ETIMEDOUT'].includes(error.code || error.name)) throw error;
+          await delay(200 * 2 ** attempt, undefined, { signal: init?.signal });
         }
+      }
+      if (!response?.ok) return response;
+      const payload = await response.clone().json().catch(() => null);
+      const content = payload?.choices?.[0]?.message?.content;
+      receipt.model = payload?.model;
+      receipt.usage = payload?.usage;
+      if (typeof content === 'string' && content.trim()) {
+        try {
+          const wantsJson = typeof init?.body === 'string' && JSON.parse(init.body)?.response_format?.type === 'json_object';
+          receipt.success = !wantsJson || Boolean(parseModelJson(content));
+        } catch { receipt.success = false; }
       }
       return response;
     } finally {
-      const trip = storage.transaction(() => {
-        const current = quota();
-        if (current.pausedUntil > now()) return false;
-        const failures = success ? 0 : (current.failures || 0) + 1;
-        calls.set('circuit', failures >= 5 ? { failures: 0, pausedUntil: now() + pauseMs } : { failures });
-        return failures >= 5;
-      });
-      if (trip) void Promise.resolve().then(alert).catch(error => logger.warn('[sales-inbox] 模型暂停通知未送达', error.code || error.name));
+      settle(id, receipt);
     }
   }
   function wrapModel(fetchImpl) {
     return (resource, init) => new URL(resource instanceof Request ? resource.url : resource).hostname === 'api.deepseek.com'
       ? modelFetch(fetchImpl, resource, init) : fetchImpl(resource, init);
   }
-  return { view, update, judge, confirm, canWrite, wrapModel, mode: () => state().mode };
+  return { view, update, judge, confirm, canWrite, wrapModel, admit, settle, taskReceipt: id => receipts.get(id), mode: () => state().mode };
 }

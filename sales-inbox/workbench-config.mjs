@@ -63,6 +63,43 @@ function schema(db) {
   db.exec('CREATE TABLE IF NOT EXISTS workbench_config (section TEXT PRIMARY KEY, payload TEXT NOT NULL)');
 }
 
+function decrypt(section, payload, key) {
+  const [iv, tag, ciphertext] = payload.split('.').map(part => Buffer.from(part, 'base64'));
+  const cipher = createDecipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from(section));
+  cipher.setAuthTag(tag);
+  return JSON.parse(Buffer.concat([cipher.update(ciphertext), cipher.final()]));
+}
+
+function validateKey(folder, key) {
+  if (key.length !== 32) throw new Error('主密钥须为 32 字节');
+  const db = connect(join(folder, databaseName), true);
+  try {
+    for (const row of db.prepare('SELECT section, payload FROM workbench_config').iterate()) decrypt(row.section, row.payload, key);
+  } finally { db.close(); }
+}
+
+export function exportWorkbenchKey(folder, output, { env = process.env } = {}) {
+  const key = masterKey(folder, env, false);
+  try {
+    validateKey(folder, key);
+    writeFileSync(output, key, { flag: 'wx', mode: 0o600, flush: true });
+  } finally { key.fill(0); }
+}
+
+export function resealWorkbenchKey(folder, { input, env = process.env } = {}) {
+  if (input) {
+    const stat = lstatSync(input);
+    if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077))) throw new Error('导入密钥须为私有普通文件');
+  }
+  const key = input ? readFileSync(input) : masterKey(folder, env, false);
+  try {
+    validateKey(folder, key);
+    writeFileSync(join(folder, masterKeyFile), process.platform === 'win32' ? protect(key) : key,
+      { flag: 'wx', mode: 0o600, flush: true });
+  } finally { key.fill(0); }
+}
+
 export function readLegacyDeployment(source) {
   const path = ['', 'sales-inbox'].map(sub => join(source, sub, 'deployment-overrides.local.mjs')).find(existsSync);
   if (!path) return {};
@@ -106,17 +143,11 @@ export function readLegacyConfig({ folder, workerHome = folder, oauth, env = {},
   };
 }
 
-export function createWorkbenchConfig(folder, { env = process.env, legacy, readOnly = false } = {}) {
+export function createWorkbenchConfig(folder, { env = process.env, legacy, readOnly = false, storage } = {}) {
   const file = join(folder, databaseName);
   let key;
+  const cache = new Map();
   const keyFor = create => key ??= masterKey(folder, env, create);
-  function decode(section, payload) {
-    const [iv, tag, ciphertext] = payload.split('.').map(part => Buffer.from(part, 'base64'));
-    const cipher = createDecipheriv('aes-256-gcm', keyFor(false), iv);
-    cipher.setAAD(Buffer.from(section));
-    cipher.setAuthTag(tag);
-    return JSON.parse(Buffer.concat([cipher.update(ciphertext), cipher.final()]));
-  }
   function put(db, section, value) {
     const iv = randomBytes(12);
     const cipher = createCipheriv('aes-256-gcm', keyFor(true), iv);
@@ -126,6 +157,7 @@ export function createWorkbenchConfig(folder, { env = process.env, legacy, readO
     db.prepare('INSERT OR REPLACE INTO workbench_config VALUES (?, ?)').run(section, payload);
   }
   function withDb(write, fn) {
+    if (storage) return write ? storage.transaction(() => storage.read(fn)) : storage.read(fn);
     const db = connect(file, !write);
     try { return write ? immediate(db, () => fn(db)) : fn(db); }
     finally { db.close(); }
@@ -141,11 +173,17 @@ export function createWorkbenchConfig(folder, { env = process.env, legacy, readO
     });
   }
   function stored(section) {
-    if (!existsSync(file)) return legacy?.()[section];
+    if (!storage?.sqlite && !existsSync(file)) return legacy?.()[section];
     return withDb(false, db => {
-      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'workbench_config'").get()) return legacy?.()[section];
+      if (readOnly && !db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'workbench_config'").get()) return legacy?.()[section];
       const row = db.prepare('SELECT payload FROM workbench_config WHERE section = ?').get(section);
-      if (row) return decode(section, row.payload);
+      if (row) {
+        const previous = cache.get(section);
+        const value = previous?.payload === row.payload ? previous.value : decrypt(section, row.payload, keyFor(false));
+        cache.set(section, { payload: row.payload, value });
+        return structuredClone(value);
+      }
+      cache.delete(section);
       if (readOnly && !db.prepare('SELECT 1 FROM workbench_config WHERE section = ?').get(migration)) return legacy?.()[section];
     });
   }
@@ -158,9 +196,11 @@ export function createWorkbenchConfig(folder, { env = process.env, legacy, readO
   }
   function setMany(values) {
     if (readOnly) throw new Error('当前工作台配置只读');
-    return withDb(true, db => {
+    withDb(true, db => {
+      assertBrowserWrite();
       for (const [section, value] of Object.entries(values)) put(db, section, value);
     });
+    for (const section of Object.keys(values)) cache.delete(section);
   }
   const vars = new Map(Object.entries(settings).flatMap(([section, fields]) =>
     Object.entries(fields).map(([field, variable]) => [variable, [section, field]])));
@@ -171,5 +211,6 @@ export function createWorkbenchConfig(folder, { env = process.env, legacy, readO
       return entry ? stored(entry[0])?.[entry[1]] : undefined;
     },
   });
-  return { get, stored, setMany, env: effectiveEnv };
+  return { get, stored, setMany, env: effectiveEnv, clear() { cache.clear(); key?.fill(0); key = undefined; } };
 }
+import { assertBrowserWrite } from './core/authorization.mjs';

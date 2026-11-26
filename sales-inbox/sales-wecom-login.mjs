@@ -201,7 +201,8 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     const flow = flows.get(states[0]);
     const cfg = getConfig();
     if (!flow || flow.used || !cfg.enabled || cfg.corpId !== flow.corpId ||
-        cfg.agentId !== flow.agentId || cfg.redirectUrl !== flow.redirectUrl) return false;
+        cfg.agentId !== flow.agentId || cfg.redirectUrl !== flow.redirectUrl ||
+        callback.origin + callback.pathname !== flow.redirectUrl) return false;
     flow.used = true;
     try {
       const token = await accessToken({ ...cfg, secret: cfg.agentSecret || cfg.secret });

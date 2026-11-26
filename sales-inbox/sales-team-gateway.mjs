@@ -2,9 +2,23 @@ import { createServer } from 'node:http';
 import { createServer as createHttpsServer } from 'node:https';
 import { readFileSync } from 'node:fs';
 import { BlockList, isIP } from 'node:net';
+import { gzipSync } from 'node:zlib';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { uploadStream } from './node-http.mjs';
+import { recordingPath, recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
+import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
+import { acceptsGzip } from './core/http.mjs';
 import { feishuCallbackPath } from './core/feishu-oauth.mjs';
+import { publicHttpsOrigin, rateLimit, sanitizedHeaders, wecomReturnCsp, workbenchCsp } from './core/trusted-web.mjs';
 
 const salesPaths = new Map([
+  [bossBoardPath, ['GET']],
+  [bossSalesPath, ['GET']],
+  ['/sales/team-api/boss-board', ['GET']],
+  ['/sales/team-api/boss-board-sales', ['GET']],
+  ['/sales/team-api/behavior-quality', ['GET', 'POST']],
+  ['/sales/team-api/business-profile', ['GET', 'POST']],
   ['/sales/team', ['GET', 'HEAD']],
   ['/sales/team-static/sales-team.js', ['GET', 'HEAD']],
   ['/sales/team-static/workbench.js', ['GET', 'HEAD']],
@@ -20,13 +34,22 @@ const salesPaths = new Map([
   ['/sales/team-api/wecom-members', ['GET']],
   ['/sales/team-api/wecom-select', ['POST']],
   ['/sales/team-api/logout', ['POST']],
+  ['/sales/team-api/view-mode', ['POST']],
   ['/sales/team-api/customers', ['GET']],
+  ['/sales/team-api/session-info', ['GET']],
+  ['/sales/team-api/knowledge', ['GET']],
+  ['/sales/wecom-return', ['GET']],
   ['/sales/team-api/setup', ['GET', 'POST']],
   ['/sales/team-api/sandbox-log', ['GET']],
   ['/sales/team-api/ai-shadow', ['GET', 'POST']],
   ['/sales/team-api/onboarding', ['GET']],
   ['/sales/team-api/daily', ['GET', 'POST']],
   ['/sales/team-api/chat', ['GET', 'POST']],
+  [recordingPath, ['GET', 'POST']],
+  [recordingUploadPath, ['POST']],
+  [recordingMediaPath, ['GET', 'HEAD']],
+  ['/sales/team-api/followup', ['GET', 'POST']],
+  ['/sales/team-api/followup-settings', ['GET', 'POST']],
   ['/sales/team-api/local-wecom', ['POST']],
   ['/sales/team-api/local-wecom-onboarding', ['GET', 'POST']],
   ['/sales/team-api/customer-claims', ['GET', 'POST']],
@@ -43,8 +66,21 @@ const responseHeaders = {
   'referrer-policy': 'no-referrer',
   'x-content-type-options': 'nosniff',
   'x-robots-tag': 'noindex, nofollow',
-  'content-security-policy': "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; frame-src https://open.work.weixin.qq.com https://login.work.weixin.qq.com; connect-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'",
+  'content-security-policy': "default-src 'none'; base-uri 'none'; frame-ancestors 'none'",
 };
+
+function cloudflarePeers(subnets) {
+  if (!Array.isArray(subnets) || !subnets.length) return null;
+  const peers = new BlockList();
+  for (const entry of subnets) {
+    const [address, prefix, extra] = typeof entry === 'string' ? entry.split('/') : [];
+    const version = isIP(address || '');
+    if (!version || extra !== undefined || !/^[1-9]\d{0,2}$/.test(prefix || '') ||
+        Number(prefix) > (version === 4 ? 32 : 128)) return null;
+    peers.addSubnet(address, Number(prefix), version === 4 ? 'ipv4' : 'ipv6');
+  }
+  return peers;
+}
 const reply = (response, status, error) => {
   response.writeHead(status, { ...responseHeaders, 'content-type': 'application/json; charset=utf-8' });
   response.end(JSON.stringify({ error }));
@@ -56,8 +92,10 @@ export function readSalesGateway(file) {
     const origin = new URL(config.origin);
     if (origin.protocol !== 'https:' || origin.origin !== config.origin || origin.username || origin.password ||
         !Number.isInteger(config.port) || config.port < 1024 || config.port > 65535 || config.port === 3083) return null;
-    if (!config.lan) return { origin, port: config.port, host: '127.0.0.1' };
-    const { host, subnet, prefix, certificate, rootCertificate } = config.lan;
+    const cf = config.trustCloudflare === true ? cloudflarePeers(config.cloudflareCidrs) : null;
+    const trustedCf = cf ? { trustCloudflare: true, cloudflarePeers: cf } : {};
+    if (!config.lan) return { origin, port: config.port, host: '127.0.0.1', ...trustedCf };
+    const { host, subnet, prefix, certificate, rootCertificate, collectorTls } = config.lan;
     const installerPort = config.lan.installerPort ?? (config.port === 3444 ? 3445 : 3444);
     if (isIP(host) !== 4 || origin.hostname !== host || Number(origin.port || 443) !== config.port ||
         isIP(subnet) !== 4 || !Number.isInteger(prefix) || prefix < 1 || prefix > 32 ||
@@ -67,25 +105,35 @@ export function readSalesGateway(file) {
     if (!peers.check(host, 'ipv4')) return null;
     const install = Number.isInteger(installerPort) && installerPort >= 1024 && installerPort <= 65535 &&
       ![3083, config.port].includes(installerPort) && (!rootCertificate || typeof rootCertificate === 'string');
-    return { origin, port: config.port, host, peers, certificate,
-      ...(install && { installerPort, rootCertificate }) };
+    return { origin, port: config.port, host, peers, certificate, ...trustedCf,
+      ...(install && { installerPort, rootCertificate, ...(collectorTls?.mode === 'private' && { collectorTls }) }) };
   } catch {
     return null;
   }
 }
 
 export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, upstream = 'http://127.0.0.1:3083',
-  fetchImpl = fetch, allowFeishuCallback = false, signedCallback = () => undefined }) {
-  const loginAttempts = new Map();
+  fetchImpl = fetch, allowFeishuCallback = false, signedCallback = () => undefined, now = Date.now }) {
+  const loginAllowed = rateLimit(now, { limit: 12, capacity: 2048, duration: 60000 });
+  const gzipAssets = new Map();
   const options = { requestTimeout: 20000, headersTimeout: 8000, keepAliveTimeout: 5000 };
   const handle = async (req, res) => {
     try {
       const config = readConfig();
-      if (!config || req.headers.host !== config.origin.host) return reply(res, 404, '找不到此地址');
+      if (!config || !publicHttpsOrigin(config.origin.origin)) return reply(res, 404, '找不到此地址');
       if (!req.url?.startsWith('/') || req.url.length > 4096 || req.url.startsWith('//') || req.url.includes('\\')) {
         return reply(res, 400, '地址格式有误');
       }
+      const callbackOrigin = publicHttpsOrigin(wecomCallbackOrigin?.());
       const url = new URL(req.url, config.origin);
+      const isWecomReturn = req.method === 'GET' && url.pathname === '/sales/wecom-return';
+      if (req.headers.host !== config.origin.host) {
+        if (!isWecomReturn || !callbackOrigin || req.headers.host !== new URL(callbackOrigin).host) {
+          return reply(res, 404, '找不到此地址');
+        }
+        url.host = req.headers.host;
+      }
+      if (isWecomReturn && callbackOrigin && url.origin !== callbackOrigin) return reply(res, 404, '找不到此地址');
       const webhook = signedCallback(url.pathname);
       if (webhook) {
         if (!webhook.methods.includes(req.method)) return reply(res, 405, '操作方式不支持');
@@ -97,7 +145,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
           if (size > 65536) return reply(res, 413, '提交内容过长');
           chunks.push(chunk);
         }
-        const result = await webhook.fetch(new Request(url, { method: req.method, headers: req.headers,
+        const result = await webhook.fetch(new Request(url, { method: req.method, headers: sanitizedHeaders(req.headers),
           ...(req.method === 'POST' ? { body: Buffer.concat(chunks) } : {}) }));
         res.writeHead(result.status, { ...responseHeaders, 'content-type': result.headers.get('content-type') || 'text/plain' });
         return res.end(Buffer.from(await result.arrayBuffer()));
@@ -112,32 +160,49 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       if (!(allowFeishuCallback && url.pathname === feishuCallbackPath && req.method === 'GET') &&
           !salesPaths.get(url.pathname)?.includes(req.method)) return reply(res, 404, '找不到此操作');
       if (req.headers['sec-fetch-site'] === 'cross-site' && req.method === 'POST') return reply(res, 403, '请在销售工作台内操作');
-      if (req.method === 'POST' && req.headers.origin !== config.origin.origin) return reply(res, 403, '请在销售工作台内操作');
-      if (req.headers.origin && req.headers.origin !== config.origin.origin) return reply(res, 403, '请在销售工作台内操作');
+      const origin = req.headers.origin;
+      if (req.method === 'POST' && origin !== config.origin.origin ||
+          origin && origin !== url.origin && !(isWecomReturn && origin === config.origin.origin)) {
+        return reply(res, 403, '请在销售工作台内操作');
+      }
 
+      const peer = req.socket.remoteAddress;
+      const visitor = req.headers['cf-connecting-ip'];
+      const version = isIP(peer || '');
+      const ip = config.trustCloudflare === true && version && config.cloudflarePeers?.check(peer, version === 4 ? 'ipv4' : 'ipv6') &&
+        typeof visitor === 'string' && isIP(visitor) ? visitor : peer;
       if (url.pathname === '/sales/team-api/feishu-start') {
-        const now = Date.now();
-        const visitor = !config.peers && req.headers['cf-connecting-ip'];
-        const ip = typeof visitor === 'string' && isIP(visitor) ? visitor : req.socket.remoteAddress;
-        for (const [key, window] of loginAttempts) if (window.until <= now) loginAttempts.delete(key);
-        const window = loginAttempts.get(ip) || { count: 0, until: now + 60000 };
-        if (window.count >= 12 || (!loginAttempts.has(ip) && loginAttempts.size >= 2048)) return reply(res, 429, '登录尝试过多，请稍后重试');
-        loginAttempts.set(ip, { ...window, count: window.count + 1 });
+        if (!loginAllowed(ip)) return reply(res, 429, '登录尝试过多，请稍后重试');
       }
 
       const requestHeaders = new Headers();
+      const staticPath = url.pathname.startsWith('/sales/team-static/');
+      if (staticPath) {
+        requestHeaders.set('accept-encoding', 'identity');
+        if (req.headers['if-none-match']) requestHeaders.set('if-none-match', req.headers['if-none-match']);
+      }
       const sessions = (req.headers.cookie || '').split(';').map(value => value.trim())
         .filter(value => /^(sales_workbench|sales_feishu_flow)=[A-Za-z0-9_-]{32}$/.test(value));
       if (url.pathname === '/sales/team-api/collector-device' && req.headers.authorization) {
         requestHeaders.set('authorization', req.headers.authorization);
       }
       if (sessions.length) requestHeaders.set('cookie', sessions.join('; '));
+      const upload = url.pathname === recordingUploadPath;
+      const media = url.pathname === recordingMediaPath;
+      if (media && req.headers.range) requestHeaders.set('range', req.headers.range);
       let body;
-      if (req.method === 'POST') {
+      if (upload) {
+        for (const name of ['content-type', 'content-length', 'content-encoding', 'x-sales-recording-metadata']) {
+          if (req.headers[name]) requestHeaders.set(name, req.headers[name]);
+        }
+        requestHeaders.set('origin', upstream);
+        body = uploadStream(req);
+      } else if (req.method === 'POST') {
         if (!req.headers['content-type']?.startsWith('application/json')) return reply(res, 415, '提交格式有误');
         requestHeaders.set('content-type', 'application/json');
         requestHeaders.set('origin', upstream);
-        const limit = /\/(chat|collector-device|customer-claims|local-wecom(?:-onboarding)?)$/.test(url.pathname) ? 65536 : 10000;
+        const limit = url.pathname === recordingPath ? 1024 * 1024 :
+          /\/(chat|collector-device|customer-claims|local-wecom(?:-onboarding)?|business-profile)$/.test(url.pathname) ? 65536 : 10000;
         if (Number(req.headers['content-length']) > limit) return reply(res, 413, '提交内容过长');
         const chunks = [];
         let size = 0;
@@ -151,23 +216,45 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
 
       const path = url.pathname + url.search;
       const result = await fetchImpl(upstream + path, {
-        method: req.method === 'HEAD' ? 'GET' : req.method, headers: requestHeaders, body,
-        redirect: 'manual', signal: AbortSignal.timeout(90000),
-      });
-      if (result.status >= 300 && result.status < 400) return reply(res, 502, '销售工作台暂不可用');
-      const headers = { ...responseHeaders };
-      const origin = url.pathname === '/sales/team' && wecomCallbackOrigin?.();
-      if (origin) {
-        headers['content-security-policy'] = headers['content-security-policy'].replace(
-          'https://login.work.weixin.qq.com;', 'https://login.work.weixin.qq.com ' + origin + ';');
+        method: req.method === 'HEAD' && !media ? 'GET' : req.method, headers: requestHeaders, body,
+        ...(upload && { duplex: 'half' }),
+        redirect: 'manual', signal: AbortSignal.timeout(upload ? 140000 : 90000),
+      }, { peer: ip, publicUrl: url });
+      if (upload && !req.complete) req.resume();
+      if (result.status >= 300 && result.status < 400 && !(staticPath && result.status === 304)) {
+        return reply(res, 502, '销售工作台暂不可用');
       }
+      const headers = { ...responseHeaders };
+      if (url.pathname === '/sales/team') headers['content-security-policy'] = workbenchCsp(callbackOrigin);
+      if (isWecomReturn) headers['content-security-policy'] = wecomReturnCsp(url.origin, config.origin.origin);
       const contentType = result.headers.get('content-type');
       if (contentType) headers['content-type'] = contentType;
       const disposition = result.headers.get('content-disposition');
-      if (disposition && url.pathname === '/sales/team-api/collector') headers['content-disposition'] = disposition;
+      if (disposition && (media || url.pathname === '/sales/team-api/collector')) headers['content-disposition'] = disposition;
       const cookies = result.headers.getSetCookie().filter(cookie => /^(sales_workbench|sales_feishu_flow)=/.test(cookie));
       if (cookies.length) headers['set-cookie'] = cookies.map(cookie => /;\s*secure\b/i.test(cookie) ? cookie : cookie + '; Secure');
-      const output = req.method === 'HEAD' ? undefined : Buffer.from(await result.arrayBuffer());
+      if (media) {
+        for (const name of ['accept-ranges', 'content-range', 'content-length']) {
+          if (result.headers.has(name)) headers[name] = result.headers.get(name);
+        }
+        res.writeHead(result.status, headers);
+        return result.body && req.method !== 'HEAD' ? await pipeline(Readable.fromWeb(result.body), res) : res.end();
+      }
+      let output = req.method === 'HEAD' || result.status === 304 ? undefined : Buffer.from(await result.arrayBuffer());
+      if (staticPath && (result.status === 200 || result.status === 304) && result.headers.has('etag')) {
+        for (const name of ['etag', 'cache-control', 'vary']) headers[name] = result.headers.get(name);
+        if (result.status === 200 && acceptsGzip(req.headers['accept-encoding'])) {
+          headers['content-encoding'] = 'gzip';
+          if (output) {
+            const cached = gzipAssets.get(url.pathname);
+            if (cached?.etag === headers.etag) output = cached.bytes;
+            else {
+              output = gzipSync(output);
+              gzipAssets.set(url.pathname, { etag: headers.etag, bytes: output });
+            }
+          }
+        }
+      }
       res.writeHead(result.status, headers);
       res.end(output);
     } catch {

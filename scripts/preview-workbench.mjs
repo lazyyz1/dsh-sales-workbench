@@ -1,6 +1,7 @@
 import { createServer } from 'node:http';
-import { mkdir, readFile, readdir } from 'node:fs/promises';
-import { resolve } from 'node:path';
+import { mkdir, mkdtemp, readFile, readdir } from 'node:fs/promises';
+import { join, resolve } from 'node:path';
+import { tmpdir } from 'node:os';
 import { fileURLToPath } from 'node:url';
 import { createPreviewData, previewTime } from './preview-workbench-data.mjs';
 
@@ -17,12 +18,44 @@ const assets = {
   'workspace.css': 'sales-inbox/workspace.css',
 };
 const data = createPreviewData();
+const portraitPreview = 'PortraitAcceptance';
+const purchasePreview = 'PurchaseAcceptance';
+let portraitFixture;
+let purchaseFixture;
+async function loadPortraitFixture() {
+  if (portraitFixture) return portraitFixture;
+  portraitFixture = (async () => {
+    const { createPortraitAcceptance, historicalChats, sampleChat } = await import('../tests/fixtures/portrait-acceptance.mjs');
+    const fixture = createPortraitAcceptance(await mkdtemp(join(tmpdir(), 'sales-portrait-preview-')));
+    const receipt = await fixture.ingest(historicalChats());
+    if (!receipt.ok) throw new Error('未能导入画像验收场景');
+    return { fixture, sampleChat };
+  })();
+  return portraitFixture;
+}
+async function loadPurchaseFixture() {
+  if (purchaseFixture) return purchaseFixture;
+  purchaseFixture = (async () => {
+    const { createPortraitAcceptance, historicalChats } = await import('../tests/fixtures/portrait-acceptance.mjs');
+    const { initialPurchaseMessages, completePurchaseMessages, defaultPurchaseResponse, samplePurchaseChats, revisedQuote, stopped } =
+      await import('../tests/fixtures/purchase-acceptance.mjs');
+    const fixture = createPortraitAcceptance(await mkdtemp(join(tmpdir(), 'sales-purchase-preview-')),
+      { purchaseItems: defaultPurchaseResponse });
+    const receipt = await fixture.ingest([...historicalChats().slice(0, 128), ...samplePurchaseChats(initialPurchaseMessages, 128)]);
+    if (!receipt.ok) throw new Error('未能导入购买事项验收场景');
+    return { fixture, stages: { complete: samplePurchaseChats(completePurchaseMessages, 131),
+      revise: samplePurchaseChats(revisedQuote, 138), stop: samplePurchaseChats(stopped, 139) } };
+  })();
+  return purchaseFixture;
+}
 const designOnly = new Set(['Sidebar', 'FeishuCards', 'BossBoard']);
 const extra = new Set(['WorkspaceDetail', 'SalesSettings', 'AdminFirst', 'Dark', 'Mobile']);
-const views = new Set([...Object.keys(designs), ...extra]);
+const views = new Set([...Object.keys(designs), ...extra, ...(process.argv.includes('--portrait-acceptance') ? [portraitPreview] : []),
+  ...(process.argv.includes('--purchase-acceptance') ? [purchasePreview] : [])]);
 const managerViews = new Set(['Team', 'Setup', 'Claims', 'AdminFirst', 'WorkspaceReview', 'BossBoard']);
 const appSrc = name => '/preview/app?scenario=' + name + (['Detail', 'Workspace', 'WorkspaceReply', 'WorkspaceReview',
   'WorkspaceDetail', 'Dark', 'Mobile'].includes(name) ? '&customer=teacher' : '') +
+  ([portraitPreview, purchasePreview].includes(name) ? '&customer=portrait-customer' : '') +
   (name === 'AdminFirst' ? '' : ['Team'].includes(name) ? '#sales-daily' : '');
 const html = (title, body, script) => `<!doctype html><html lang="zh-CN"><meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1"><title>${title}</title>
@@ -122,6 +155,10 @@ function waitFor(selector) {
   });
 }
 try {
+  if (['PortraitAcceptance', 'PurchaseAcceptance'].includes(scenario)) {
+    await waitFor('.conversation-head');
+    document.body.dataset.previewReady = scenario;
+  }
   if (['FirstResponse', 'Claims', 'Daily', 'Setup', 'SalesSettings'].includes(scenario)) {
     const label = { FirstResponse:'首响', Claims:'待认领', Daily:'日报', Setup:'设置', SalesSettings:'设置' }[scenario];
     await waitFor('.sales-tabs');
@@ -138,7 +175,7 @@ try {
     (await waitFor('[data-message="message-9"]')).click();
     await waitFor('.draft-area');
   } else if (scenario === 'WorkspaceReview' || scenario === 'WorkspaceDetail') {
-    (await waitFor(scenario === 'WorkspaceReview' ? '#tab-review' : '#tab-detail')).click();
+    (await waitFor(scenario === 'WorkspaceReview' ? '[data-tab="review"]' : '[data-tab="detail"]')).click();
     await waitFor(scenario === 'WorkspaceReview' ? '.case-library-heading' : '.assistant-settings');
   } else if (selectors[scenario]) await waitFor(selectors[scenario]);
   document.body.dataset.previewReady = scenario;
@@ -201,6 +238,23 @@ export const previewServer = createServer(async (req, res) => {
         for await (const chunk of req) { raw += chunk; if (raw.length > 64000) return json(res, { error: '请求过大' }, 413); }
         body = JSON.parse(raw);
       }
+      if ([portraitPreview, purchasePreview].includes(scenario)) {
+        const { fixture } = await (scenario === portraitPreview ? loadPortraitFixture() : loadPurchaseFixture());
+        if (name === 'customers') {
+          const rows = fixture.readMessages(fixture.lead);
+          const defaults = data('Main', name, url.searchParams);
+          return json(res, { ...defaults, person: { ...defaults.person, ...fixture.lead.owner },
+            leads: [{ ...fixture.lead, capabilities: { edit: true }, chatFacts: { count: rows.length, version: String(rows.length),
+              recent: rows.slice(-24), lastAt: rows.at(-1)?.at, incomingCount: rows.length, outgoingCount: 0 } }],
+            firstResponseToday: [], pendingClaims: 0 });
+        }
+        if (name === 'daily' && body?.action?.includes('upload')) return json(res, { error: '独立预览只读，不上传飞书。' }, 409);
+        if (name === 'chat' || name === 'daily' && (body?.action?.startsWith('dossier-') || body?.action?.startsWith('purchase-') ||
+          ['customer-dossier', 'customer-fill-preview', 'customer-master', 'purchase-repair-preview'].includes(url.searchParams.get('view')))) {
+          const response = name === 'chat' ? await fixture.chat(body) : await fixture.daily(body, url.search);
+          return send(res, 'application/json', await response.text(), response.status);
+        }
+      }
       if (name === 'collector' && url.searchParams.has('download')) {
         data(scenario, name, url.searchParams, body);
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'content-disposition': 'attachment; filename=preview-collector.txt' });
@@ -208,6 +262,29 @@ export const previewServer = createServer(async (req, res) => {
       }
       const result = data(scenario, name, url.searchParams, body);
       return typeof result === 'undefined' ? json(res, { error: '该接口没有预览数据' }, 404) : json(res, result);
+    }
+    if (views.has(purchasePreview) && path === '/preview/purchase-acceptance-state') {
+      const { fixture, stages } = await loadPurchaseFixture();
+      if (req.method === 'POST') {
+        const stage = url.searchParams.get('stage');
+        if (!Object.hasOwn(stages, stage)) return json(res, { error: '未知验收步骤' }, 400);
+        if (!(await fixture.ingest(stages[stage])).ok) return json(res, { error: '未能追加验收记录' }, 400);
+      }
+      const rating = fixture.analysis.rating(fixture.lead);
+      const dossier = fixture.dossiers.view(fixture.lead);
+      return json(res, { id: fixture.lead.id, count: dossier.history.total, organized: dossier.history.done,
+        facts: dossier.evidence.length, calls: fixture.calls.length, writes: fixture.writes, grade: rating.active?.candidate.grade,
+        ratingStatus: rating.status, review: rating.active?.review, contact: rating.active?.restriction.status });
+    }
+    if (views.has(portraitPreview) && path === '/preview/portrait-acceptance-state') {
+      const { fixture, sampleChat } = await loadPortraitFixture();
+      if (req.method === 'POST') {
+        const response = await fixture.ingest([sampleChat(131, '预算撤回，暂时不采购了。')]);
+        if (!response.ok) return json(res, { error: '未能追加验收记录' }, 400);
+      }
+      const dossier = fixture.dossiers.view(fixture.lead);
+      return json(res, { id: fixture.lead.id, count: dossier.history.total, organized: dossier.history.done,
+        facts: dossier.evidence.length, calls: fixture.calls.length, writes: fixture.writes });
     }
     if (['/preview/knowledge', '/preview/daily-receipt', '/preview/customer-receipt'].includes(path)) return text(res, '本地示例资料');
     text(res, '页面不存在', 404);
@@ -227,11 +304,12 @@ await new Promise((accept, reject) => {
 });
 const origin = 'http://127.0.0.1:' + previewServer.address().port;
 console.log('工作台预览 ' + origin);
-if (process.argv.includes('--screenshots') || process.argv.includes('--verify')) {
+if (['--screenshots', '--verify', '--verify-m2'].some(flag => process.argv.includes(flag))) {
   try {
     await mkdir(outputDir, { recursive: true });
     const { captureWorkbench } = await import('./preview-workbench-browser.mjs');
     await captureWorkbench({ origin, outputDir, views: [...views], designs: Object.keys(designs), designOnly,
-      screenshots: process.argv.includes('--screenshots'), verify: process.argv.includes('--verify') });
+      screenshots: process.argv.includes('--screenshots'), verify: process.argv.includes('--verify'),
+      verifyM2: process.argv.includes('--verify-m2') });
   } finally { previewServer.close(); }
 }

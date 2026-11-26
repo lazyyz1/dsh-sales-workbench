@@ -1,0 +1,143 @@
+import { RequestError } from './core/request-error.mjs';
+import { dailyFirstResponseFields, dailyUploadFields } from './daily-upload.mjs';
+import { businessTimezone } from './business-clock.mjs';
+
+export const qualityCategories = {
+  perfunctory_reply: '回复敷衍', over_promise: '违规承诺',
+  missing_discovery: '漏问关键信息', contact_limit_breach: '违反联系限制',
+};
+export const automationKeys = ['autoAdoptInternal', 'autoPublishFeishuDossier', 'autoUploadDaily', 'autoQualityAlert'];
+const defaultProducts = [
+  { productId: 'private-board', name: '私董会', aliases: ['私董'] },
+  { productId: 'enterprise-custom', name: '入企定制', aliases: ['入企'] },
+  { productId: 'operations-course', name: '经营实操课', aliases: ['经营实操'] },
+];
+const defaultSignals = { S: ['fit', 'planAccepted', 'quoteAccepted', 'funds', 'decision', 'buy'],
+  A: ['fit', 'progress'], B: ['fit'], C: ['low'] };
+const defaultRules = {
+  perfunctory_reply: { severity: 'medium', phrases: ['哦', '嗯', '自己看', '不知道'] },
+  over_promise: { severity: 'high', phrases: ['保底', '保证盈利', '保证赚钱', '承诺收益', '包赚', '稳赚'] },
+  missing_discovery: { severity: 'medium', phrases: [] },
+  contact_limit_breach: { severity: 'high', phrases: ['不要再联系', '别再联系', '不要打电话', '别打电话', '只发文字'] },
+};
+
+export function defaultBusinessProfile({ company, feishu, worker } = {}) {
+  return {
+    revision: 1, companyName: company?.companyName || company?.name || company?.tenantName || '鑫世界',
+    departmentName: '私域销售部', timezone: businessTimezone,
+    products: defaultProducts.map(item => ({ ...item, aliases: [...item.aliases], knowledgeNode: feishu?.product || '',
+      principlesNode: feishu?.principles || '' })),
+    knowledge: { ttlSeconds: 300, wikiUrl: feishu?.wikiUrl || '' },
+    grading: { ruleVersion: 'sabc-v5.1', signals: structuredClone(defaultSignals) },
+    quality: {
+      ruleVersion: 'quality-v1',
+      rules: Object.fromEntries(Object.entries(defaultRules).map(([category, rule]) => [category,
+        { ...rule, phrases: [...rule.phrases], minSamples: 20, maxFalsePositiveRate: 0.1, pauseFalsePositives: 3,
+          minPerSource: { wecom: 1, call: 1 }, notifyPeople: [] }])),
+      discovery: { initial: ['具体业务需求', '当前经营情况'], evaluation: ['预算', '决策人', '预计时间'],
+        proposal: ['方案范围', '确认价格', '下一步时间'] },
+    },
+    feishu: { tables: Object.fromEntries(['leadsTable', 'wecomTable', 'masterTable', 'dailyTable', 'focusTable']
+      .map(key => [key, feishu?.[key] || ''])), dailyFields: {}, masterFields: {} },
+    automation: { autoAdoptInternal: worker?.daily?.autoAdopt !== false, autoPublishFeishuDossier: true,
+      autoUploadDaily: worker?.daily?.autoUpload === true, autoQualityAlert: false },
+    daily: { cutoff: '21:30', uploadAt: worker?.daily?.autoUploadAt || '10:00', catchupDays: 7 },
+  };
+}
+
+const productKey = value => typeof value === 'string' ? value.normalize('NFKC').trim().toLowerCase().replace(/\s+/g, '') : '';
+export function productMatches(products, name) {
+  const key = productKey(name);
+  return products.filter(product => [product.name, ...product.aliases].some(alias => productKey(alias) === key));
+}
+
+export function previewProductMapping(products, rows) {
+  const aliases = Map.groupBy(products.flatMap(row => [row.name, ...row.aliases]
+    .map(alias => ({ alias: productKey(alias), productId: row.productId }))), row => row.alias);
+  return {
+    aliases: [...aliases].flatMap(([alias, values]) => {
+      const productIds = [...new Set(values.map(row => row.productId))];
+      return productIds.length > 1 ? [{ alias, productIds }] : [];
+    }),
+    opportunities: rows.map(({ leadId, opportunityId, name }) => {
+      const matches = productMatches(products, name);
+      return { leadId, opportunityId, name, productId: matches.length === 1 ? matches[0].productId : null,
+        ...(matches.length > 1 && { collision: matches.map(item => item.productId) }) };
+    }),
+  };
+}
+
+const object = value => value && typeof value === 'object' && !Array.isArray(value);
+const string = (value, size = 160) => typeof value === 'string' && value.length <= size;
+const nonempty = value => string(value) && value.trim();
+const list = (value, check = nonempty) => Array.isArray(value) && value.length <= 100 && value.every(check);
+const integer = (value, min, max) => Number.isInteger(value) && value >= min && value <= max;
+const time = value => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+const token = value => string(value) && /^[\w-]*$/.test(value);
+const signalKeys = new Set([...Object.values(defaultSignals).flat(), 'interest', 'budget']);
+const dailyColumns = Object.keys({ ...dailyUploadFields, ...dailyFirstResponseFields });
+function validate(profile) {
+  const { companyName, departmentName, timezone, products, knowledge, grading, quality, feishu, automation, daily } = profile ?? {};
+  const valid = nonempty(companyName) && nonempty(departmentName) && nonempty(timezone) &&
+    list(products, row => object(row) && token(row.productId) && row.productId && nonempty(row.name) && list(row.aliases) &&
+      token(row.knowledgeNode) && token(row.principlesNode)) && new Set(products.map(row => row.productId)).size === products.length &&
+    object(knowledge) && integer(knowledge.ttlSeconds, 0, 3600) && string(knowledge.wikiUrl, 300) &&
+    (!knowledge.wikiUrl || /^https:\/\/[\w-]+(?:\.[\w-]+)*\.(?:feishu\.cn|larksuite\.com)\/wiki\/$/.test(knowledge.wikiUrl)) &&
+    object(grading) && nonempty(grading.ruleVersion) && Object.keys(defaultSignals).every(key =>
+      list(grading.signals?.[key], item => signalKeys.has(item)) && grading.signals[key].length) &&
+    object(quality) && nonempty(quality.ruleVersion) && object(quality.discovery) &&
+    Object.keys(quality.discovery).length > 0 && Object.keys(quality.discovery).length <= 20 &&
+    Object.entries(quality.discovery).every(([key, value]) => nonempty(key) && list(value) && value.length) &&
+    Object.keys(qualityCategories).every(category => {
+      const row = quality.rules?.[category];
+      return object(row) && ['low', 'medium', 'high'].includes(row.severity) && list(row.phrases) && list(row.notifyPeople) &&
+        integer(row.minSamples, 1, 10000) && Number.isFinite(row.maxFalsePositiveRate) && row.maxFalsePositiveRate >= 0 &&
+        row.maxFalsePositiveRate <= 1 && integer(row.pauseFalsePositives, 1, 10000) &&
+        ['wecom', 'call'].every(source => integer(row.minPerSource?.[source], 0, 10000));
+    }) && object(feishu?.tables) && Object.values(feishu.tables).every(token) &&
+    object(feishu.dailyFields) && Object.entries(feishu.dailyFields).every(([key, value]) =>
+      dailyColumns.includes(key) && nonempty(value) && value === value.trim()) &&
+    new Set(dailyColumns.map(name => feishu.dailyFields[name] || name)).size === dailyColumns.length &&
+    object(feishu.masterFields) && Object.keys(feishu.masterFields).length <= 100 &&
+    Object.entries(feishu.masterFields).every(([key, value]) => nonempty(key) && nonempty(value) && value === value.trim()) &&
+    new Set(Object.values(feishu.masterFields)).size === Object.keys(feishu.masterFields).length &&
+    automationKeys.every(key => typeof automation?.[key] === 'boolean') &&
+    time(daily?.cutoff) && time(daily?.uploadAt) && integer(daily?.catchupDays, 1, 31);
+  try { new Intl.DateTimeFormat('zh-CN', { timeZone: timezone }); }
+  catch { throw new RequestError(400, '业务时区无效'); }
+  if (!valid) throw new RequestError(400, '请核对业务配置的字段、规则和取值');
+  if (previewProductMapping(products, []).aliases.length) throw new RequestError(409, '不同产品存在相同别名，请先处理碰撞');
+}
+
+export function createBusinessProfile({ settings, storage, defaults, opportunities = () => [] }) {
+  let saved = settings.get('business_profile');
+  const read = () => saved?.revision > 1 ? saved : defaults();
+  if (!storage.readOnly && !saved) {
+    saved = defaults();
+    settings.setMany({ business_profile: saved });
+  }
+  const preview = products => previewProductMapping(products, opportunities());
+  function update(body) {
+    if (body.action === 'preview-products') {
+      if (!list(body.products, item => object(item) && nonempty(item.productId) && nonempty(item.name) && list(item.aliases))) {
+        throw new RequestError(400, '产品目录格式有误');
+      }
+      return preview(body.products);
+    }
+    if (body.action !== 'save' || !object(body.profile)) throw new RequestError(400, '业务配置操作无效');
+    const next = storage.transaction(() => {
+      const current = settings.get('business_profile');
+      if (current.revision !== body.revision) throw new RequestError(409, '业务配置已更新，请重新读取');
+      if (Object.keys(body.profile).some(key => key === 'revision' || !Object.hasOwn(current, key))) {
+        throw new RequestError(400, '业务配置包含无法识别的字段');
+      }
+      const next = { ...(current.revision === 1 ? defaults() : current), ...body.profile, revision: current.revision + 1 };
+      validate(next);
+      settings.setMany({ business_profile: next });
+      return next;
+    });
+    saved = next;
+    return next;
+  }
+  return { read, update, timezone: () => saved?.timezone || businessTimezone };
+}

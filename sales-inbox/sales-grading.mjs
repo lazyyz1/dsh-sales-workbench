@@ -42,14 +42,22 @@ export const gradeInstructions = [
 const limit = (text, max) => typeof text === 'string' ? text.trim().slice(0, max) : '';
 export const redactConversationText = text => limit(text, 500)
   .replace(/\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/g, '[邮箱已隐藏]')
-  .replace(/(?:\+?86[- ]?)?1[3-9](?:[- ]?\d){9,12}(?!\d)|\b\d{7,}\b/g, '[号码已隐藏]');
+  .replace(/(?<![a-z0-9])(?:(?:\+?86[- ]?)?1[3-9](?:[- ]?\d){9}|(?:\(0\d{2,3}\)|0\d{2,3}[- ])\d{7,8}|0\d{9,11}|\d{7,8})(?![a-z0-9])/gi,
+    (number, index, input) => {
+      const before = input.slice(Math.max(0, index - 20), index);
+      const after = input.slice(index + number.length);
+      if (/^\s*(?:万[元块]?|元|块钱|人民币|美元|[¥￥])/.test(after) ||
+          /(?:营收|收入|预算|金额|订单号|单号|合同号|流水号|编号|报价|[¥￥])\s*(?:是|为|约|[:：#])?\s*$/.test(before)) return number;
+      return /^(?:\+?86[- ]?)?1[3-9](?:[- ]?\d){9}$|^\(?0/.test(number) ||
+        /(?:联系|座机|电话|手机|拨打|号码)\s*(?:是|为|[:：])?\s*$/.test(before) ? '[号码已隐藏]' : number;
+    });
 const validAt = value => Number.isFinite(Date.parse(value)) ? value : null;
 const automaticChat = /我已经添加了你|现在可以开始聊天|通过了你的联系人验证|已添加你为联系人|好友申请|系统通知/;
 const weakChat = /^(?:你好|您好|老师好|谢谢|收到|好的|好|对|嗯|可以|可以的|先发资料看看)[，。！.!\s]*$/;
 const customerSaid = message => message?.from === '客户' && message.at && message.text && !automaticChat.test(message.text);
 
 export function manualGradeLocked(lead) {
-  if (['S', 'A', 'B', 'C'].includes(lead?.grade)) return true;
+  if (['S', 'A', 'B', 'C', 'D'].includes(lead?.grade)) return true;
   const latest = lead?.events?.find(event => event.type === 'grade');
   return latest?.decision === 'manual' || latest?.decision === 'adopted';
 }
@@ -103,7 +111,7 @@ export function normalizeGradeSignals(raw, messages) {
   const phoneInterest = [];
   for (const key of Object.keys(signals)) {
     // Some model responses append an explanation after the reference. Resolve only the ID.
-    const ids = raw[key].map(value => limit(value, 500).match(/^([MF][1-9]\d*)(?=$|[\s:：])/)?.[1]);
+    const ids = raw[key].map(value => limit(value, 500).match(/^([MFR][1-9]\d*)(?=$|[\s:：])/)?.[1]);
     references[key] = [...new Set(ids)].filter(ref => {
       const message = source.get(ref);
       if (message?.from !== '客户' && message?.from !== '人工记录') return false;
@@ -187,9 +195,10 @@ export function unifiedGradeRecord(raw, messages, lead, stored, meta, autoGrade)
   return record;
 }
 
-export function createGradeSuggestions({ file, generate, readMessages, readContext, unifiedAnalysis }) {
+export function createGradeSuggestions({ file, generate, readMessages, readContext, unifiedAnalysis, enablePurchases = false }) {
   const inProgress = new Map();
   const data = businessFile(file);
+  const rating = lead => enablePurchases ? unifiedAnalysis?.().rating(lead) : undefined;
 
   function inspect(lead) {
     const messages = messagesFor(lead, readMessages);
@@ -199,6 +208,17 @@ export function createGradeSuggestions({ file, generate, readMessages, readConte
     const stale = Boolean(stored && stored.signature !== signature);
     const counts = { messageCount: messages.filter(message => message.from !== '人工记录').length,
       followupCount: messages.filter(message => message.from === '人工记录').length };
+    if (enablePurchases) {
+      const purchase = rating(lead);
+      const active = purchase?.active;
+      const candidate = active?.candidate;
+      return { ...counts, stale: ['review', 'failed'].includes(purchase?.status), purchase,
+        suggestion: candidate?.status === 'ready' ? {
+          grade: candidate.grade, reason: candidate.reason, nextAction: candidate.nextAction, missing: candidate.missing,
+          at: purchase.at, purchaseId: active.id, version: active.version,
+          evidence: candidate.evidence.map(proof => ({ ...proof.evidence, text: proof.quote, label: proof.kind })),
+        } : null };
+    }
     if (!stored || stale) return { ...counts, stale, suggestion: null };
     const { signature: _, automatic: _auto, automaticHistory: _history, unified, ...suggestion } = stored;
     if (unified) return { ...counts, stale, suggestion };
@@ -242,12 +262,21 @@ export function createGradeSuggestions({ file, generate, readMessages, readConte
   }
 
   function automatic(lead) {
+    if (enablePurchases) {
+      const active = rating(lead)?.active;
+      return active?.effective?.source === 'system' && !active.review ? active.effective : null;
+    }
     if (!lead || manualGradeLocked(lead)) return null;
     const state = data.get(lead.id)?.automatic;
     return state?.owner === lead.owner?.id ? state : null;
   }
 
   async function assessAutomatically(lead, refresh = () => lead) {
+    if (enablePurchases) {
+      await suggest(lead);
+      const current = refresh();
+      return current?.owner?.id === lead.owner?.id ? automatic(current) : null;
+    }
     if (manualGradeLocked(lead) || !lead.owner?.id) return null;
     const original = messagesFor(lead, readMessages);
     const replies = original.filter(customerSaid);
@@ -279,6 +308,6 @@ export function createGradeSuggestions({ file, generate, readMessages, readConte
   }
 
   return {
-    inspect, suggest, automatic, assessAutomatically,
+    inspect, suggest, automatic, assessAutomatically, rating,
   };
 }

@@ -1,12 +1,16 @@
 import { createWorkbenchCore } from './core/index.mjs';
 import { reply } from './core/http.mjs';
 import { RequestError } from './core/request-error.mjs';
-import { routeSpecs } from './core/routes.mjs';
+import { routeFor, routeSpecs } from './core/routes.mjs';
+import { withRequestPeer } from './core/trusted-web.mjs';
 import { localRequest, writeResponse } from './node-http.mjs';
 import { createHarnessSalesFeishuLogin } from './sales-feishu-login.mjs';
 import { createHarnessTranscription } from './harness-transcription.mjs';
 import { createWorkbenchProxy } from './plugin-proxy.mjs';
 import { createSalesGateway } from './sales-team-gateway.mjs';
+import { createFollowupHarness } from './followup-harness.mjs';
+import { createFollowupBridgeRunner } from './followup-bridge.mjs';
+import { createAudioBridgeRunner } from './audio-bridge.mjs';
 
 export const inject = ['webServer'];
 
@@ -14,24 +18,37 @@ export function apply(ctx) {
   const protocol = ctx.webServer.protocol || 'http:';
   const address = process.env.DSH_SALES_CORE_URL;
   const proxy = address && createWorkbenchProxy(address, process.env.DSH_SALES_CORE_PROXY_TOKEN);
+  const followupHarness = createFollowupHarness(ctx);
+  const transcribe = createHarnessTranscription(() => ctx.get?.('tools'), { pathField: process.env.DSH_SALES_ASR_PATH_FIELD });
   const core = !proxy && createWorkbenchCore({
     dataDir: process.env.DSH_SALES_LAB_DATA,
     config: {
       harnessEntry: true,
+      followupHarness,
       secure: protocol === 'https:',
       prepareHost: process.env.DSH_SALES_PREPARE_HOST !== '0',
       workerHome: process.env.DSH_SALES_WORKER_HOME,
       workerPort: process.env.DSH_SALES_WORKER_PORT ? () => Number(process.env.DSH_SALES_WORKER_PORT) : undefined,
       publicOrigin: process.env.DSH_SALES_PUBLIC_ORIGIN,
       archiveHome: process.env.DSH_SALES_ARCHIVE_HOME,
-      transcribe: createHarnessTranscription(() => ctx.get?.('tools')),
+      transcribe,
       createFeishuLogin: args => createHarnessSalesFeishuLogin({ ...args, ctx, profileHome: process.env.DSH_HOME }),
     },
+  });
+  if (proxy && process.env.DSH_SALES_ASR_BRIDGE_TOKEN) ctx.effect(() => {
+    const runner = createAudioBridgeRunner({ address, token: process.env.DSH_SALES_ASR_BRIDGE_TOKEN, transcribe });
+    runner.start();
+    return () => runner.stop();
   });
 
   if (core) ctx.effect(() => {
     core.start();
     return () => core.stop();
+  });
+  if (proxy && process.env.DSH_SALES_FOLLOWUP_BRIDGE_TOKEN) ctx.effect(() => {
+    const runner = createFollowupBridgeRunner({ address, token: process.env.DSH_SALES_FOLLOWUP_BRIDGE_TOKEN, harness: followupHarness });
+    runner.start();
+    return () => runner.stop();
   });
 
   let bossConnection;
@@ -82,7 +99,12 @@ export function apply(ctx) {
     let listener;
     try {
       listener = createSalesGateway({ readConfig: core.gatewayConfig, listener: access, signedCallback: core.signedCallback,
-        upstream: process.env.DSH_SALES_WORKER_PORT ? protocol + '//127.0.0.1:' + process.env.DSH_SALES_WORKER_PORT : undefined,
+        upstream: access.origin.origin,
+        fetchImpl: (_url, init, { peer, publicUrl }) => {
+          const spec = routeFor(publicUrl.pathname);
+          return spec?.access === 'team' ? core.routes.get(spec.path)(withRequestPeer(new Request(publicUrl, init), peer))
+            : reply(404, { error: '找不到此操作' });
+        },
         wecomCallbackOrigin: () => {
           const callback = core.wecomLoginConfig().redirectUrl;
           return callback ? new URL(callback).origin : null;

@@ -3,6 +3,30 @@ import { existsSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'no
 import { homedir } from 'node:os';
 import { join } from 'node:path';
 
+export function verifyDpapi(file, execute = execFileSync) {
+  const script = [
+    "$ErrorActionPreference = 'Stop'",
+    'Add-Type -AssemblyName System.Security',
+    '$blob = [IO.File]::ReadAllBytes($env:DSH_SALES_DPAPI_FILE)',
+    "try { $null = [System.Security.Cryptography.ProtectedData]::Unprotect($blob, $null, 'CurrentUser') } " +
+      "catch { if ($_.Exception.InnerException -is [System.Security.Cryptography.CryptographicException]) " +
+      "{ [Console]::Out.Write('unreadable'); exit 0 }; throw }",
+    "[Console]::Out.Write('verified')",
+  ].join('; ');
+  try {
+    const out = execute('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], {
+      timeout: 8000, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
+      env: { ...process.env, DSH_SALES_DPAPI_FILE: file },
+    });
+    const status = String(out).trim();
+    if (status === 'verified' || status === 'unreadable') return status;
+    throw new Error('DPAPI returned an unexpected result');
+  } catch (error) {
+    if (error.code === 'ETIMEDOUT') throw new Error('DPAPI 检查超时', { cause: error });
+    throw new Error('DPAPI 检查进程执行失败', { cause: error });
+  }
+}
+
 export function createWeComEnvironment({ home: HERE, archiveHome = join(HERE, 'archive'), ensureSyncDaemon, port, logger = console, settings }) {
   /**
    * 首次加载时把采集环境补齐，用户不需要在插件外做任何准备：
@@ -28,7 +52,7 @@ export function createWeComEnvironment({ home: HERE, archiveHome = join(HERE, 'a
     try {
       const blob = join(archiveHome, 'serverData', 'access-token.dpapi');
       // 这个 blob 用当前 Windows 账号的 DPAPI 加密，换机后解不开会让采集直接报错
-      if (existsSync(blob) && !verifyDpapi(blob)) {
+      if (existsSync(blob) && verifyDpapi(blob) === 'unreadable') {
         rmSync(blob, { force: true });
         notes.push('归档器令牌属于其他 Windows 账号，已清除待重建');
       }
@@ -108,7 +132,7 @@ export function createWeComEnvironment({ home: HERE, archiveHome = join(HERE, 'a
       const blob = join(archiveHome, 'serverData', 'access-token.dpapi');
       if (!existsSync(blob)) {
         steps.push({ key: 'token', ok: true, text: '归档器首次运行时会生成令牌' });
-      } else if (verifyDpapi(blob)) {
+      } else if (verifyDpapi(blob) === 'verified') {
         steps.push({ key: 'token', ok: true, text: '归档器令牌有效' });
       } else {
         rmSync(blob, { force: true });
@@ -165,22 +189,6 @@ export function createWeComEnvironment({ home: HERE, archiveHome = join(HERE, 'a
       egressIp: config.egressIp || '',
       path: settings ? 'workbench.sqlite' : SYNC_CONFIG,
     };
-  }
-
-  /** 用 PowerShell 试解一次 DPAPI blob，解不开返回 false。 */
-  function verifyDpapi(file) {
-    const script = [
-      'Add-Type -AssemblyName System.Security',
-      `$b=[IO.File]::ReadAllBytes('${file}')`,
-      "$u=[System.Security.Cryptography.ProtectedData]::Unprotect($b,$null,'CurrentUser')",
-      '[Console]::Out.Write($u.Length)',
-    ].join('; ');
-    try {
-      const out = execFileSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { timeout: 8000, windowsHide: true });
-      return String(out).trim() !== '';
-    } catch {
-      return false;
-    }
   }
 
   return { ensureEnvironment, repairEnvironment, readSyncConfig, writeSyncConfig, configView };

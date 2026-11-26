@@ -20,7 +20,7 @@ export function createCollectionSchedule({ policy, collect, unavailable, now = D
     } finally { checking = false; }
     if (!settings) return;
     const interval = settings.interval === normalInterval ? normalInterval : urgentInterval;
-    if (!manual && requestedAt - lastStarted < interval) {
+    if (!manual && !settings.syncNow && requestedAt - lastStarted < interval) {
       nextDue = lastStarted + interval;
       return;
     }

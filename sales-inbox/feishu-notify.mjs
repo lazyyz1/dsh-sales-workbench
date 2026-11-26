@@ -41,9 +41,10 @@ export function firstResponseCardRevision(response) {
 export function buildFeishuNoticeCard({ title, body, base, leadId, response, mention, callback = false, allowReply = false }) {
   const done = response?.state === 'replied';
   const possible = response?.reason === 'possible-reply';
-  const heading = done ? '已首响 · 用时 ' + response.minutes + ' 分钟' : title;
+  const heading = done ? '已首响 · 用时 ' + response.minutes + (response.workingMinutes == null ? ' 分钟' : ' 工作分钟') : title;
   const details = [body, possible ? '可能已回复（待匹配）' : '',
-    done ? (response.source === 'manual' ? '人工确认' : '聊天记录') + ' · ' + response.at : ''].filter(Boolean).join('\n');
+    done ? ({ manual: '点击确认', backfill: '实际回复补录', chat: '聊天记录' }[response.source] || '已核验') +
+      ' · ' + response.at : ''].filter(Boolean).join('\n');
   const urlButton = (text, url) => url ? [{ tag: 'button', text: plain(text), type: 'default', url }] : [];
   const actions = urlButton(leadId ? '打开客户卡' : '打开工作台', noticeLink(base, leadId));
   if (allowReply && !done) {
@@ -72,7 +73,13 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now, directory,
   }
   function address(personId) {
     const cfg = readConfig().notify?.feishu;
-    return feishuNoticeRecipient(directory?.get(personId), credentials().appId, companyIdentity()?.tenantKey,
+    const company = companyIdentity();
+    const { appId } = credentials();
+    const person = directory?.get(personId);
+    const provider = company?.feishuProviders?.[appId] ?? company?.providerId;
+    const union = person && directory.feishuUnionIdFor ? directory.feishuUnionIdFor(personId, company?.tenantKey, provider) :
+      provider ? undefined : person?.feishu_union_id;
+    return feishuNoticeRecipient(person && { ...person, feishu_union_id: union }, appId, company?.tenantKey,
       (id, app, tenant) => directory.feishuOpenIdFor(id, app, tenant), cfg?.idType === 'user_id');
   }
   async function mentionFor(personId) {

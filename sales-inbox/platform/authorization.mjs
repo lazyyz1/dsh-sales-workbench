@@ -1,0 +1,55 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
+
+const browserWrite = new AsyncLocalStorage();
+const staff = ['knowledge:read', 'customers:read'];
+const supervisor = ['chat:review', 'claims:manage', 'facts:confirm-for-owner', 'followup:organize-for-owner', 'quality:review'];
+
+export const roleBindings = Object.freeze({
+  boss: { scope: 'ALL', permissions: [...staff, ...supervisor, 'boss:board', 'notifications:read', 'people:manage', 'roles:manage'] },
+  platform_admin: { scope: 'SELF', permissions: ['settings:manage'] },
+  hr_admin: { scope: 'ALL', permissions: ['people:read', 'people:manage', 'boss:board'] },
+  sales_manager: { scope: 'TEAM', permissions: [...staff, ...supervisor] },
+  sales_rep: { scope: 'SELF', permissions: [...staff, 'customers:write'] },
+  am_rep: { scope: 'SELF', permissions: ['am:access'] },
+  production_rep: { scope: 'SELF', permissions: ['production:access'] },
+});
+
+const legacyBindings = {
+  admin: { scope: 'ALL', permissions: [...staff, ...supervisor, 'boss:board', 'notifications:read', 'people:manage', 'roles:manage', 'settings:manage'] },
+  owner: { scope: 'ALL', permissions: [...staff, ...supervisor, 'boss:board', 'notifications:read'] },
+  manager: { scope: 'ALL', permissions: [...staff, ...supervisor.filter(permission => permission !== 'followup:organize-for-owner'), 'boss:board', 'notifications:read'] },
+  sales: roleBindings.sales_rep,
+};
+
+export function actorContext(realActorId, roles, assertCurrent, { teamIds = [], teamsFor = () => [] } = {}) {
+  const assigned = [...new Set(Array.isArray(roles) ? roles : [roles])];
+  const bindings = assigned.map(role => Object.hasOwn(roleBindings, role) ? roleBindings[role] : legacyBindings[role]).filter(Boolean);
+  const scopeOf = permission => {
+    const scopes = bindings.filter(binding => binding.permissions.includes(permission)).map(binding => binding.scope);
+    return ['ALL', 'TEAM', 'SELF'].find(scope => scopes.includes(scope));
+  };
+  return Object.freeze({ realActorId, roles: Object.freeze(assigned),
+    permissions: Object.freeze([...new Set(bindings.flatMap(binding => binding.permissions))]),
+    dataScope: scopeOf('customers:read') || 'SELF', teamIds: Object.freeze([...new Set(teamIds)]),
+    onBehalfOf: null, assertCurrent,
+    ...(assigned.some(role => Object.hasOwn(roleBindings, role)) && { scopeOf, teamsFor }),
+  });
+}
+
+// Trusted Harness and older in-process services retain their string adapter.
+export const actorId = actor => typeof actor === 'string' ? actor : actor?.realActorId;
+export const hasAllScope = actor => actor === 'manager' || actor?.dataScope === 'ALL';
+export const can = (actor, permission) => actor === 'manager' || actor?.permissions?.includes(permission) === true;
+export function canAccessOwner(actor, ownerId, permission) {
+  if (actor === 'manager') return true;
+  if (typeof actor === 'string') return Boolean(ownerId && actor === ownerId);
+  if (!can(actor, permission)) return false;
+  const scope = actor.scopeOf?.(permission) ?? actor.dataScope;
+  return scope === 'ALL' || Boolean(ownerId && (actorId(actor) === ownerId ||
+    (scope === 'TEAM' && actor.teamsFor?.(ownerId).some(team => actor.teamIds.includes(team)))));
+}
+export const canReadOwner = (actor, ownerId) => canAccessOwner(actor, ownerId, 'customers:read');
+export const canWriteOwner = (actor, ownerId) => actor !== 'manager' && canAccessOwner(actor, ownerId, 'customers:write');
+export const assertActorCurrent = actor => actor?.assertCurrent?.();
+export const withBrowserWrite = (actor, operation) => browserWrite.run(actor, operation);
+export const assertBrowserWrite = () => assertActorCurrent(browserWrite.getStore());
