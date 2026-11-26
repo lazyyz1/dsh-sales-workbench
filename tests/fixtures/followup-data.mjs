@@ -145,7 +145,7 @@ export function fixture(t, options = {}) {
   let enabled = true, publishAllowed = true;
   let publisher;
   const config = {
-    storage, getLead: id => id === customer ? lead : null, readMessages: () => messages,
+    storage, getLead: id => id === customer ? lead : null, readMessages: () => messages, readRecordings: options.readRecordings,
     dossierFor: () => ({ fields }), ratingFor: () => ({ activePurchaseId: 'item-a', active: scope[0], items: scope, canFollow: true }),
     appointmentsFor: () => appointments, readTarget: () => enabled ? target : null, now: () => now, dateFor: businessDate,
     harness: options.harness,

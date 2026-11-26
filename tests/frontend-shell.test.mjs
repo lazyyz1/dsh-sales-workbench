@@ -161,7 +161,7 @@ test('customer details put first response, plan, grade, dossier and upload in ov
   assert.match(text(component(CustomerDetail, { ...props, initialPanel: 'follow' })), /电话跟进.*撤销补录/);
   const chat = component(CustomerDetail, { ...props, initialPanel: 'chat', onOpenChat() {} });
   assert.match(text(chat), /打开会话工作区/);
-  assert.match(text(component(CustomerDetail, { ...props, initialPanel: 'phone' })), /导入电话录音.*电话沟通记录/);
+  assert.match(text(component(CustomerDetail, { ...props, initialPanel: 'phone' })), /电话录音.*电话沟通记录/);
 });
 
 test('daily review shows confidence and evidence and submits adopted and overridden verdicts without changing decision', async () => {

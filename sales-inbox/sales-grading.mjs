@@ -103,7 +103,7 @@ export function normalizeGradeSignals(raw, messages) {
   const phoneInterest = [];
   for (const key of Object.keys(signals)) {
     // Some model responses append an explanation after the reference. Resolve only the ID.
-    const ids = raw[key].map(value => limit(value, 500).match(/^([MF][1-9]\d*)(?=$|[\s:：])/)?.[1]);
+    const ids = raw[key].map(value => limit(value, 500).match(/^([MFR][1-9]\d*)(?=$|[\s:：])/)?.[1]);
     references[key] = [...new Set(ids)].filter(ref => {
       const message = source.get(ref);
       if (message?.from !== '客户' && message?.from !== '人工记录') return false;

@@ -3,6 +3,10 @@ import { createServer as createHttpsServer } from 'node:https';
 import { readFileSync } from 'node:fs';
 import { BlockList, isIP } from 'node:net';
 import { gzipSync } from 'node:zlib';
+import { Readable } from 'node:stream';
+import { pipeline } from 'node:stream/promises';
+import { uploadStream } from './node-http.mjs';
+import { recordingPath, recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
 import { acceptsGzip } from './core/http.mjs';
 import { feishuCallbackPath } from './core/feishu-oauth.mjs';
 import { publicHttpsOrigin, rateLimit, sanitizedHeaders, wecomReturnCsp, workbenchCsp } from './core/trusted-web.mjs';
@@ -34,6 +38,9 @@ const salesPaths = new Map([
   ['/sales/team-api/onboarding', ['GET']],
   ['/sales/team-api/daily', ['GET', 'POST']],
   ['/sales/team-api/chat', ['GET', 'POST']],
+  [recordingPath, ['GET', 'POST']],
+  [recordingUploadPath, ['POST']],
+  [recordingMediaPath, ['GET', 'HEAD']],
   ['/sales/team-api/followup', ['GET', 'POST']],
   ['/sales/team-api/followup-settings', ['GET', 'POST']],
   ['/sales/team-api/local-wecom', ['POST']],
@@ -173,12 +180,22 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         requestHeaders.set('authorization', req.headers.authorization);
       }
       if (sessions.length) requestHeaders.set('cookie', sessions.join('; '));
+      const upload = url.pathname === recordingUploadPath;
+      const media = url.pathname === recordingMediaPath;
+      if (media && req.headers.range) requestHeaders.set('range', req.headers.range);
       let body;
-      if (req.method === 'POST') {
+      if (upload) {
+        for (const name of ['content-type', 'content-length', 'content-encoding', 'x-sales-recording-metadata']) {
+          if (req.headers[name]) requestHeaders.set(name, req.headers[name]);
+        }
+        requestHeaders.set('origin', upstream);
+        body = uploadStream(req);
+      } else if (req.method === 'POST') {
         if (!req.headers['content-type']?.startsWith('application/json')) return reply(res, 415, '提交格式有误');
         requestHeaders.set('content-type', 'application/json');
         requestHeaders.set('origin', upstream);
-        const limit = /\/(chat|collector-device|customer-claims|local-wecom(?:-onboarding)?)$/.test(url.pathname) ? 65536 : 10000;
+        const limit = url.pathname === recordingPath ? 1024 * 1024 :
+          /\/(chat|collector-device|customer-claims|local-wecom(?:-onboarding)?)$/.test(url.pathname) ? 65536 : 10000;
         if (Number(req.headers['content-length']) > limit) return reply(res, 413, '提交内容过长');
         const chunks = [];
         let size = 0;
@@ -192,9 +209,11 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
 
       const path = url.pathname + url.search;
       const result = await fetchImpl(upstream + path, {
-        method: req.method === 'HEAD' ? 'GET' : req.method, headers: requestHeaders, body,
-        redirect: 'manual', signal: AbortSignal.timeout(90000),
+        method: req.method === 'HEAD' && !media ? 'GET' : req.method, headers: requestHeaders, body,
+        ...(upload && { duplex: 'half' }),
+        redirect: 'manual', signal: AbortSignal.timeout(upload ? 140000 : 90000),
       }, { peer: ip, publicUrl: url });
+      if (upload && !req.complete) req.resume();
       if (result.status >= 300 && result.status < 400 && !(staticPath && result.status === 304)) {
         return reply(res, 502, '销售工作台暂不可用');
       }
@@ -204,9 +223,16 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const contentType = result.headers.get('content-type');
       if (contentType) headers['content-type'] = contentType;
       const disposition = result.headers.get('content-disposition');
-      if (disposition && url.pathname === '/sales/team-api/collector') headers['content-disposition'] = disposition;
+      if (disposition && (media || url.pathname === '/sales/team-api/collector')) headers['content-disposition'] = disposition;
       const cookies = result.headers.getSetCookie().filter(cookie => /^(sales_workbench|sales_feishu_flow)=/.test(cookie));
       if (cookies.length) headers['set-cookie'] = cookies.map(cookie => /;\s*secure\b/i.test(cookie) ? cookie : cookie + '; Secure');
+      if (media) {
+        for (const name of ['accept-ranges', 'content-range', 'content-length']) {
+          if (result.headers.has(name)) headers[name] = result.headers.get(name);
+        }
+        res.writeHead(result.status, headers);
+        return result.body && req.method !== 'HEAD' ? await pipeline(Readable.fromWeb(result.body), res) : res.end();
+      }
       let output = req.method === 'HEAD' || result.status === 304 ? undefined : Buffer.from(await result.arrayBuffer());
       if (staticPath && (result.status === 200 || result.status === 304) && result.headers.has('etag')) {
         for (const name of ['etag', 'cache-control', 'vary']) headers[name] = result.headers.get(name);

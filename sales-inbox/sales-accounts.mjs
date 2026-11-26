@@ -259,7 +259,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
   readOnlyResponse, transferCustomer, firstResponse, firstResponseToday, notifySettings, collectorRoutes, r4, sandboxLogin = false,
-  enableSalesView = false, followup, knowledge }) {
+  enableSalesView = false, followup, knowledge, recordings }) {
   const json = (value, status = 200) => reply(status, value);
   return async request => {
     const url = new URL(request.url);
@@ -440,6 +440,11 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     if (endpoint === 'chat') return business(() => chatWorkspace(request, businessActor));
     if (endpoint === 'followup' && followup) {
       return readOnlyResponse?.(request) || business(() => followup.handle(request, businessActor));
+    }
+    if (recordings && ['recordings', 'recordings-upload', 'recording-media'].includes(endpoint)) {
+      if (request.method === 'POST' && origin !== url.origin) return json({ error: '请在当前工作台内操作' }, 403);
+      return business(() => recordings.handle(request, businessActor, scope?.tenantKey ?? companyIdentity?.()?.tenantKey,
+        endpoint === 'recordings-upload' ? 'upload' : endpoint === 'recording-media' ? 'media' : 'details'));
     }
     if (endpoint === 'local-wecom' && request.method === 'POST' && localWeCom) {
       if (session.roles && !canWriteOwner(actor, person.id)) return json({ error: '只有负责销售可以上报会话' }, 403);

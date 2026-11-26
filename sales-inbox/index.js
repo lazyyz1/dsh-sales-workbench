@@ -10,6 +10,7 @@ import { createWorkbenchProxy } from './plugin-proxy.mjs';
 import { createSalesGateway } from './sales-team-gateway.mjs';
 import { createFollowupHarness } from './followup-harness.mjs';
 import { createFollowupBridgeRunner } from './followup-bridge.mjs';
+import { createAudioBridgeRunner } from './audio-bridge.mjs';
 
 export const inject = ['webServer'];
 
@@ -18,6 +19,7 @@ export function apply(ctx) {
   const address = process.env.DSH_SALES_CORE_URL;
   const proxy = address && createWorkbenchProxy(address, process.env.DSH_SALES_CORE_PROXY_TOKEN);
   const followupHarness = createFollowupHarness(ctx);
+  const transcribe = createHarnessTranscription(() => ctx.get?.('tools'), { pathField: process.env.DSH_SALES_ASR_PATH_FIELD });
   const core = !proxy && createWorkbenchCore({
     dataDir: process.env.DSH_SALES_LAB_DATA,
     config: {
@@ -29,9 +31,14 @@ export function apply(ctx) {
       workerPort: process.env.DSH_SALES_WORKER_PORT ? () => Number(process.env.DSH_SALES_WORKER_PORT) : undefined,
       publicOrigin: process.env.DSH_SALES_PUBLIC_ORIGIN,
       archiveHome: process.env.DSH_SALES_ARCHIVE_HOME,
-      transcribe: createHarnessTranscription(() => ctx.get?.('tools')),
+      transcribe,
       createFeishuLogin: args => createHarnessSalesFeishuLogin({ ...args, ctx, profileHome: process.env.DSH_HOME }),
     },
+  });
+  if (proxy && process.env.DSH_SALES_ASR_BRIDGE_TOKEN) ctx.effect(() => {
+    const runner = createAudioBridgeRunner({ address, token: process.env.DSH_SALES_ASR_BRIDGE_TOKEN, transcribe });
+    runner.start();
+    return () => runner.stop();
   });
 
   if (core) ctx.effect(() => {

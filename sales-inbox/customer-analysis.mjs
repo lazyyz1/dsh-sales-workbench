@@ -171,7 +171,7 @@ function createAnalysisLedger(folder, dateFor, now) {
   };
 }
 
-export function createCustomerAnalysis({ folder, readMessages, readContext, refreshLead, commitFiles, dateFor,
+export function createCustomerAnalysis({ folder, readMessages, readRecordings, readContext, refreshLead, commitFiles, dateFor,
   generate, model, hasModel = () => true, fieldVersion, autoGrade = false, now = Date.now, autoAdopt = () => true, ai,
   dossiers = createCustomerDossiers({ file: join(folder, dossierFile), readMessages, fieldVersion }), organizeHistory = true,
   enablePurchases = false }) {
@@ -186,6 +186,9 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
 
   function input(lead, persist = false) {
     const chats = readMessages(lead);
+    const sources = communicationSourcesByDate(lead, dateFor, () => chats, readRecordings);
+    const recordingVersions = [...sources.values()].flat().filter(item => item.recordingId)
+      .map(item => [item.evidenceId, item.evidenceVersion]);
     const { longTermFacts = [], ...customerContext } = readContext(lead, persist);
     const requestedModel = model();
     const dossier = dossiers.view(lead, chats);
@@ -196,14 +199,16 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
     const memory = longTermFacts.filter(item => !kinds[item.kind] || !Object.hasOwn(facts, kinds[item.kind]));
     const external = [lead.id, lead.owner?.id, chats, (lead.events || []).filter(item => item.type === 'follow'),
       customerContext, longTermFacts.map(({ capturedAt, ...item }) => item), rulesVersion, fieldVersion, requestedModel, autoGrade, organizeHistory,
-      ...(enablePurchases ? [purchaseRulesVersion, dateFor(now()), purchaseEdits] : [])];
+      ...(enablePurchases ? [purchaseRulesVersion, dateFor(now()), purchaseEdits] : []),
+      ...(recordingVersions.length ? [recordingVersions] : [])];
     const signature = fingerprint(external, facts, dossier);
-    return { lead, chats, purchaseNeeds: dossier.fields.needs.items, longTermFacts: memory, customerContext: { ...customerContext, dossier: facts,
+    return { lead, chats, sources, recordingVersions, purchaseNeeds: dossier.fields.needs.items, longTermFacts: memory,
+      customerContext: { ...customerContext, dossier: facts,
       ...(enablePurchases && { purchases: purchaseFacts }) }, requestedModel, signature, external };
   }
 
   function allPurchaseEvidence(lead, chats) {
-    return [...communicationSourcesByDate(lead, dateFor, () => chats).values()].flat()
+    return [...communicationSourcesByDate(lead, dateFor, () => chats, readRecordings).values()].flat()
       .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
   }
 
@@ -383,7 +388,6 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
         }
         continue;
       }
-      snapshot.sources = communicationSourcesByDate(current, dateFor, () => snapshot.chats);
       const today = dateFor(now());
       for (const day of snapshot.sources.keys()) if (day > today) snapshot.sources.delete(day);
       // An evidence-only day can disappear when its last manual record is revoked.
@@ -407,11 +411,12 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
           await dossiers.organize(current, () => refreshLead(lead.id), { exclude: coveredByWindow, maxBatches: 1 });
         }
         const latestLead = refreshLead(lead.id);
-        if (!latestLead || latestLead.owner?.id !== current.owner?.id ||
-            contextHash(readMessages(latestLead)) !== contextHash(snapshot.chats)) {
+        const refreshed = latestLead && input(latestLead, true);
+        if (!refreshed || latestLead.owner?.id !== current.owner?.id ||
+            contextHash([refreshed.chats, refreshed.recordingVersions]) !== contextHash([snapshot.chats, snapshot.recordingVersions])) {
           throw new CustomerAnalysisError(409, '客户记录已更新，请重新分析');
         }
-        return run({ ...input(latestLead, true), sources: snapshot.sources }, window, prior);
+        return run({ ...refreshed, sources: snapshot.sources }, window, prior);
       }).finally(() => running.delete(lead.id));
       running.set(lead.id, { signature: snapshot.signature, promise });
       return promise;

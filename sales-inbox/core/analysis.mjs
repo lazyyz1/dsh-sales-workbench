@@ -9,7 +9,7 @@ import { createDiagnosisReviews } from '../diagnosis-review.mjs';
 import { businessDate } from '../sales-daily.mjs';
 import { isWeComCustomerId } from '../wecom-leads.mjs';
 
-export function createAnalysisProjections({ folder, readMessages, hasModel, unifiedAnalysis, readContext, ai, fieldVersion, generateDossier,
+export function createAnalysisProjections({ folder, readMessages, readRecordings, hasModel, unifiedAnalysis, readContext, ai, fieldVersion, generateDossier,
   portraitAcceptance = false, enablePurchases = false }) {
   const dossiers = createCustomerDossiers({
     file: join(folder, 'customer-dossiers.json'),
@@ -22,24 +22,24 @@ export function createAnalysisProjections({ folder, readMessages, hasModel, unif
   });
   const communicationReviews = createCommunicationReviews({
     file: join(folder, 'communication-reviews.json'), unifiedAnalysis, ai, dateFor: businessDate,
-    readMessages,
+    readMessages, readRecordings,
   });
   const appointmentReviews = createAppointmentReviews({
     file: join(folder, 'appointment-reviews.json'), unifiedAnalysis, ai, dateFor: businessDate,
-    readMessages,
+    readMessages, readRecordings,
   });
   const diagnosisReviews = createDiagnosisReviews({
     file: join(folder, 'diagnosis-reviews.json'), unifiedAnalysis, ai, dateFor: businessDate,
-    readMessages,
+    readMessages, readRecordings,
   });
   return { dossiers, gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews };
 }
 
-export function createAnalysisServices({ folder, readMessages, chatWorkspace, getLead, localWeCom,
+export function createAnalysisServices({ folder, readMessages, readRecordings, chatWorkspace, getLead, localWeCom,
   fieldVersion, hasModel, profileModel, generateCustomerAnalysis,
   dossiers, originalCustomers, customerMaster, ai, now = Date.now, portraitAcceptance = false, enablePurchases = false }) {
   const customerAnalysis = createCustomerAnalysis({
-    folder, now, readMessages, readContext: chatWorkspace.readAnalysisContext,
+    folder, now, readMessages, readRecordings, readContext: chatWorkspace.readAnalysisContext,
     refreshLead: id => getLead(id),
     commitFiles: localWeCom.commitCustomerAnalysis, dateFor: businessDate, fieldVersion,
     hasModel, model: profileModel, generate: generateCustomerAnalysis, autoGrade: !portraitAcceptance,

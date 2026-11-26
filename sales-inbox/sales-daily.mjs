@@ -16,6 +16,7 @@ import { CustomerAnalysisError } from './customer-analysis.mjs';
 import { FeishuApiError } from './feishu-api.mjs';
 import { WorkbenchStorageError } from './store/index.mjs';
 import { customerLifecycle, manualQueueStates, queueLabels } from './customer-lifecycle.mjs';
+import { customerEvidence } from './customer-evidence.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
 import { outgoingMessageKind } from './collector/archive-messages.mjs';
 
@@ -79,12 +80,12 @@ export class DailyError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-export function makeDailyReport(leads, people, at = new Date().toISOString(), readMessages, systemCustomers, readRating) {
+export function makeDailyReport(leads, people, at = new Date().toISOString(), readMessages, systemCustomers, readRating, readRecordings) {
   const date = businessDate(at);
   const byId = new Map(people.map(person => [person.id, {
     id: person.id, name: person.name, newCustomers: 0, chat: new Set(), manual: new Set(), calls: new Set(),
     automatic: new Set(systemCustomers?.get(person.id)),
-    followEvents: 0, due: 0, overdue: 0,
+    followEvents: 0, phoneCalls: 0, recordingsImported: 0, due: 0, overdue: 0,
   }]));
   const allFollowed = new Set();
   const allChat = new Set();
@@ -100,7 +101,8 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
       initial.newCustomers += 1;
       initial.automatic.add(lead.id);
     }
-    for (const message of readMessages?.(lead) ?? lead.profile?.chats ?? []) {
+    const { chats, manual, calls, recordings } = customerEvidence(lead, readMessages, readRecordings);
+    for (const message of chats) {
       if (!['human', 'unknown'].includes(outgoingMessageKind(message)) || businessDate(message.at) !== date) continue;
       const sender = byId.get(message.senderOwnerId ?? businessOwnerAt(lead, message.at));
       if (!sender) continue;
@@ -111,8 +113,8 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
     }
     const linkedSource = new Map((lead.events || []).filter(event => event.type === 'follow' && !event.revokedAt && event.id)
       .map(event => [event.id, event]));
-    for (const event of lead.events || []) {
-      if (event.type !== 'follow' || event.revokedAt || event.actor === '企微归档' || (event.channel && !channels.has(event.channel)) ||
+    for (const event of manual) {
+      if (event.channel === '电话' || (event.channel && !channels.has(event.channel)) ||
           businessDate(event.occurredAt || event.at) !== date) continue;
       const original = linkedSource.get(event.sourceEventId);
       if (original?.channel === event.channel && original?.id && !original.sourceEventId) continue;
@@ -122,7 +124,26 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
       actor.followEvents += 1;
       allManual.add(lead.id);
       allFollowed.add(lead.id);
-      if (event.channel === '电话') actor.calls.add(lead.id);
+    }
+    for (const call of calls) {
+      if (businessDate(call.occurredAt) !== date) continue;
+      const note = call.notes[0];
+      const actor = byId.get(call.businessOwner ?? note?.employeeId ?? idsByName.get(note?.actor));
+      if (!actor) continue;
+      actor.calls.add(lead.id);
+      actor.phoneCalls++;
+      if (note) {
+        actor.manual.add(lead.id);
+        actor.followEvents++;
+        allManual.add(lead.id);
+        allFollowed.add(lead.id);
+      }
+    }
+    for (const recording of recordings) {
+      if (businessDate(recording.uploadedAt) === date) {
+        const uploader = byId.get(recording.uploadedBy);
+        if (uploader) uploader.recordingsImported++;
+      }
     }
     const { activePlan } = customerLifecycle(lead);
     if (!owner || !validDate(activePlan.nextAt) || activePlan.nextAt > date) continue;
@@ -150,12 +171,14 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
       followed: allFollowed.size,
       chatFollowed: allChat.size, manualFollowed: allManual.size,
       followEvents: rows.reduce((total, row) => total + row.followEvents, 0),
+      phoneCalls: rows.reduce((total, row) => total + row.phoneCalls, 0),
+      recordingsImported: rows.reduce((total, row) => total + row.recordingsImported, 0),
       pending: pending.length,
     },
   };
 }
 
-export function createSalesDaily({ loadLeads, updateLead, transaction = work => work(), peopleFor, gradeSuggestions, communicationReviews, readMessages,
+export function createSalesDaily({ loadLeads, updateLead, transaction = work => work(), peopleFor, gradeSuggestions, communicationReviews, readMessages, readRecordings,
   projectCustomer = (lead, actor) => salesCustomerCard(lead, null, actor),
   appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers, queueDossier = () => {},
   includeLead = () => true, leadBusy = () => false, readDailyConfig = () => ({}),
@@ -367,14 +390,14 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
 
   function personnel(leads, people, date, today, canReadLead) {
     return makePersonnelPreview(leads, people, {
-      date, today, dateFor: businessDate, readMessages, reviewRecords: communicationReviews?.load(),
+      date, today, dateFor: businessDate, readMessages, readRecordings, reviewRecords: communicationReviews?.load(),
       appointmentRecords: appointmentReviews?.load(), diagnosisRecords: diagnosisReviews?.load(), canReadLead, funnel: funnelLedger?.read(),
     });
   }
 
   function reportFor(leads, people, date, today, canReadLead) {
     const { systemCustomers, ...preview } = personnel(leads, people, date, today, canReadLead);
-    const report = makeDailyReport(leads, people, date + 'T12:00:00+08:00', readMessages, systemCustomers, gradeSuggestions?.rating);
+    const report = makeDailyReport(leads, people, date + 'T12:00:00+08:00', readMessages, systemCustomers, gradeSuggestions?.rating, readRecordings);
     const responseRows = firstResponse?.stats(leads, people, date);
     const snapshots = report.rows.map((row, index) => ({
       metrics: preview.rows[index],
@@ -572,7 +595,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
             });
           }
           const receipt = ownWrites ? activity.find(row => row.id === owner)?.receipt : null;
-          const pending = date === today ? makeDailyReport(scopedLeads, scopedPeople, at, readMessages, undefined, gradeSuggestions?.rating).pending : [];
+          const pending = date === today ? makeDailyReport(scopedLeads, scopedPeople, at, readMessages, undefined, gradeSuggestions?.rating, readRecordings).pending : [];
           const manualTargets = scopedLeads.filter(lead => mayEditCustomer(lead, actor)).map(lead => ({ id: lead.id, name: lead.name }));
           const pendingReviews = ownWrites ? pendingReviewItems(preview).filter(item => !team || manualTargets.some(lead => lead.id === item.id)) : [];
           return Response.json({ ...preview, pending, activity, activityTotal, receipt, manualTargets, at, firstResponse: report.firstResponse,
@@ -586,7 +609,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           const lead = checkLead(leads.find(item => item.id === url.searchParams.get('id')), actor);
           return Response.json(gradeSuggestions.inspect(lead), { headers: noCache });
         }
-        const report = makeDailyReport(leads, people, at, readMessages, undefined, gradeSuggestions?.rating);
+        const report = makeDailyReport(leads, people, at, readMessages, undefined, gradeSuggestions?.rating, readRecordings);
         report.firstResponse = firstResponse?.stats(leads, scopedPeople, report.date);
         if (!all) {
           const ids = new Set(scopedPeople.map(person => person.id));

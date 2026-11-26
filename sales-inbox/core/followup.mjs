@@ -8,7 +8,7 @@ import { RequestError } from './request-error.mjs';
 import { readBody, reply } from './http.mjs';
 import { canReadOwner } from './authorization.mjs';
 
-export function createFollowupServices({ storage, settings, accounts, getLead, readMessages, dossiers, gradeSuggestions,
+export function createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, dossiers, gradeSuggestions,
   appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
   harness, canWrite, isSandbox, folder, now, companyIdentity, accessTokenFor }) {
   const original = () => ({
@@ -55,13 +55,13 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     },
   });
   const followup = createCustomerFollowup({
-    storage, getLead, readMessages, dossierFor: dossiers.view, ratingFor: gradeSuggestions.rating,
+    storage, getLead, readMessages, readRecordings, dossierFor: dossiers.view, ratingFor: gradeSuggestions.rating,
     credentialEpoch: accounts.credentialEpoch,
     appointmentsFor(lead, messages) {
       const saved = appointmentReviews.load();
       const acceptedDates = Object.keys(saved).filter(key => key.endsWith('|' + lead.id));
       if (!acceptedDates.length) return [];
-      const days = communicationSourcesByDate(lead, businessDate, () => messages);
+      const days = communicationSourcesByDate(lead, businessDate, () => messages, readRecordings);
       return acceptedDates.flatMap(key => {
         const state = appointmentStatus(lead, key.slice(0, 10), days, saved);
         const item = state?.confirmation;

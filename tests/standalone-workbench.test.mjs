@@ -155,11 +155,11 @@ test('standalone health reports each subsystem, tracks all timers and releases t
     const state = await response.json();
     assert.deepEqual(state, {
       storage: { status: 'ready' },
-      scheduler: { running: true, timers: ['notifications', 'intake', 'daily-upload', 'customer-analysis', 'wecom-sync'], inFlight: 0 },
+      scheduler: { running: true, timers: ['audio-transcription', 'notifications', 'intake', 'daily-upload', 'customer-analysis', 'wecom-sync'], inFlight: 0 },
       wecomSync: { status: 'unconfigured' }, feishu: { mode: 'app', login: 'unconfigured' }, model: { configured: true },
     });
     assert.doesNotMatch(JSON.stringify(state), /fixture-model-key|fixture-secret/);
-    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [15000, 5000, 60000, 10000, 15000]);
+    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [2000, 15000, 5000, 60000, 10000, 15000]);
     for (const timer of clock.timers.values()) timer.task();
     await service.stop();
     await service.stop();
@@ -279,7 +279,7 @@ test('standalone gateway preserves TLS, allowed employee routes, origin policy, 
   }
 });
 
-test('standalone allows only authenticated loopback sync callbacks and explicitly disables transcription', async () => {
+test('standalone allows only authenticated loopback sync callbacks and retires free-form transcription', async () => {
   const folder = tempRoot();
   let service;
   try {
@@ -297,10 +297,10 @@ test('standalone allows only authenticated loopback sync callbacks and explicitl
     assert.equal(nonWorker.status, 403);
     const anonymous = await request(service.origin, '/api/sales/transcribe', { body: {} });
     assert.equal(anonymous.status, 401);
-    const disabled = await request(service.origin, '/api/sales/transcribe', { body: {},
+    const retired = await request(service.origin, '/api/sales/transcribe', { body: {},
       headers: { authorization: 'Bearer ' + proxyToken } });
-    assert.equal(disabled.status, 503);
-    assert.deepEqual(JSON.parse(disabled.text), { error: '当前运行方式不支持录音转写' });
+    assert.equal(retired.status, 410);
+    assert.match(JSON.parse(retired.text).error, /导入录音/);
   } finally {
     await service?.stop();
     rmSync(folder, { recursive: true, force: true });
@@ -346,7 +346,7 @@ async function harness(t, env, tools) {
   return { registered, origin: 'http://127.0.0.1:' + port };
 }
 
-test('plugin defaults to an in-process core and only calls the Harness audio tool through its runtime', async t => {
+test('plugin defaults to an in-process core and rejects caller-selected audio tool arguments', async t => {
   const folder = tempRoot();
   const executed = [];
   try {
@@ -361,10 +361,9 @@ test('plugin defaults to an in-process core and only calls the Harness audio too
     const transcription = await registered.get('/api/sales/transcribe')(routeRequest('/api/sales/transcribe', {
       method: 'POST', body: JSON.stringify({ arguments: { fixture: true } }),
     }));
-    assert.deepEqual(await transcription.json(), { result: 'mock transcription' });
-    assert.equal(executed.length, 1);
-    assert.equal(executed[0].name, 'audio_transcribe');
-    assert.deepEqual(executed[0].arguments, { fixture: true });
+    assert.equal(transcription.status, 410);
+    assert.match((await transcription.json()).error, /导入录音/);
+    assert.equal(executed.length, 0);
   } finally {
     t.after(() => rmSync(folder, { recursive: true, force: true }));
   }
@@ -441,7 +440,7 @@ test('client build reproduces the committed script and works as both a Harness b
   assert.equal(typeof teamFactory, 'function');
 });
 
-test('the standalone customer detail renders a disabled recording button with the 503 explanation', async () => {
+test('the standalone customer detail opens the recording panel for the owner', async () => {
   const { runInNewContext } = await import('node:vm');
   let factory;
   let render;
@@ -451,14 +450,15 @@ test('the standalone customer detail renders a disabled recording button with th
   const react = { useState(value) { return [value]; }, useEffect() {}, useRef(value) { return { current: value }; },
     Fragment: 'fragment', createElement(tag, props, ...children) { return { tag, props, children }; } };
   ({ CustomerDetail: render } = factory(() => react, { team: true }));
-  const view = render({ lead: { id: 'fixture', name: '测试客户', owner, events: [] }, role: owner.id, phoneUnavailable: true });
+  const view = render({ lead: { id: 'fixture', name: '测试客户', owner, events: [], capabilities: { edit: true } },
+    role: owner.id, phoneUnavailable: false });
   function find(node) {
     if (node?.tag === 'button' && node.children.includes('导入电话录音')) return node;
     return node?.children?.map(find).find(Boolean);
   }
   const button = find(view);
-  assert.equal(button?.props.disabled, true);
-  assert.equal(button.props.title, '当前运行方式不支持录音转写');
+  assert.equal(typeof button?.props.onClick, 'function');
+  assert.equal(button.props.disabled, undefined);
 });
 
 test('Windows deployment scripts parse and accept their parameters with WhatIf', { skip: process.platform !== 'win32' }, () => {
@@ -583,7 +583,7 @@ test('Feishu OAuth rejects wrong and expired state and issues the same account s
     assert.deepEqual(JSON.parse(bound.text).person, {
       ...person, role: 'sales', feishuBound: true, capabilities: { viewTeam: false, uploadDaily: true },
     });
-    assert.equal(JSON.parse(bound.text).transcriptionAvailable, false);
+    assert.equal(JSON.parse(bound.text).transcriptionAvailable, true);
 
     profile.tenant_key = 'another-company';
     const wrong = await begin();

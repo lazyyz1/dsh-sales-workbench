@@ -1,5 +1,6 @@
 import { gzipSync } from 'node:zlib';
 import { acceptsGzip, reply } from './core/http.mjs';
+import { recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
 
 export function createWorkbenchProxy(address, token, fetchImpl = fetch) {
   const base = new URL(address);
@@ -27,6 +28,11 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch) {
       const value = request?.headers.get(name);
       if (value) headers.set(name, value);
     }
+    const upload = incoming.pathname === recordingUploadPath;
+    if (upload) for (const name of ['content-encoding', 'x-sales-recording-metadata']) {
+      if (request.headers.has(name)) headers.set(name, request.headers.get(name));
+    }
+    if (incoming.pathname === recordingMediaPath && request.headers.has('range')) headers.set('range', request.headers.get('range'));
     const origin = request?.headers.get('origin');
     if (origin) {
       if (origin !== incoming.origin) return reply(403, { error: '请在当前工作台内操作' });
@@ -41,7 +47,7 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch) {
       const result = await fetchImpl(target, {
         method, headers, redirect: 'manual',
         ...(request?.body ? { body: request.body, duplex: 'half' } : {}),
-        signal: AbortSignal.timeout(95000),
+        signal: AbortSignal.timeout(upload ? 145000 : 95000),
       });
       if (!staticPath || result.status !== 200 || !acceptsGzip(request?.headers.get('accept-encoding') || '')) return result;
       const responseHeaders = new Headers(result.headers);

@@ -1,0 +1,314 @@
+import { createHash, randomUUID } from 'node:crypto';
+import { existsSync, linkSync } from 'node:fs';
+import { join } from 'node:path';
+import { assertActorCurrent, actorId, canAccessOwner, canReadOwner, canWriteOwner } from './platform/authorization.mjs';
+import { businessOwnerAt } from './business-ownership.mjs';
+import { validBusinessTime } from './business-facts.mjs';
+import { readBody, reply } from './core/http.mjs';
+import { RequestError } from './core/request-error.mjs';
+import { recordingMedia, recordingMediaPath, stageRecording } from './recording-media.mjs';
+
+const leaseMs = 240000;
+const callIdFormat = /^[A-Za-z0-9_-]{1,100}$/;
+const hash = value => createHash('sha256').update(value).digest('hex');
+const fail = (status, message) => { throw new RequestError(status, message); };
+const allowed = (value, keys) => value && typeof value === 'object' && !Array.isArray(value) &&
+  Object.keys(value).every(key => keys.includes(key));
+
+export function normalizeTranscript(value, duration, { strict = false } = {}) {
+  if (typeof value === 'string') value = { text: value };
+  const fullText = typeof value?.text === 'string' ? value.text : value?.transcript;
+  const raw = value?.segments?.length ? value.segments :
+    typeof fullText === 'string' ? [{ startSec: 0, endSec: duration, text: fullText }] : [];
+  if (!Array.isArray(raw) || !raw.length || raw.length > 20000) fail(422, '未收到可用的转写段落');
+  let characters = 0;
+  const segments = raw.map(segment => {
+    if (strict && !allowed(segment, ['startSec', 'endSec', 'speaker', 'text'])) fail(400, '转写段落包含不支持的字段');
+    const startSec = segment?.startSec ?? segment?.start;
+    const endSec = segment?.endSec ?? segment?.end;
+    const text = typeof segment?.text === 'string' ? segment.text.trim() : '';
+    characters += text.length;
+    if (!Number.isFinite(startSec) || !Number.isFinite(endSec) || startSec < 0 || endSec < startSec ||
+        endSec > duration + (strict ? 0 : 1) || !text || characters > 240000) fail(422, '转写段落文本或时间戳有误');
+    const speaker = typeof segment.speaker === 'string' && segment.speaker.trim();
+    return { startSec: Math.min(startSec, duration), endSec: Math.min(endSec, duration),
+      speaker: speaker && !/^(unknown(?:[ _-]speaker)?|unidentified|n\/a|未识别|无法区分)$/i.test(speaker) ? speaker.slice(0, 80) : '未知', text };
+  }).sort((a, b) => a.startSec - b.startSec);
+  if (Buffer.byteLength(JSON.stringify(segments)) > 950000) fail(422, '转写文本过长，请拆分录音后导入');
+  return { segments, text: segments.map(item => item.text).join('\n') };
+}
+
+export function createRecordings({ storage, folder, getLead, tenantFor, canWrite = () => true, now = Date.now,
+  transcribe, cloud, bridge = false, onEvidence = () => {}, maxBytes }) {
+  let active, pending;
+  const directory = tenant => join(folder, 'recordings', hash(tenant));
+  const fileFor = row => join(directory(row.tenant), row.sha256);
+  const select = 'SELECT body FROM phone_recordings WHERE recording_id = ? AND customer_id = ?';
+  const parse = row => row ? JSON.parse(row.body) : null;
+  const read = (db, id, customerId) => parse(db.prepare(select).get(id, customerId));
+  const save = (db, row) => db.prepare('UPDATE phone_recordings SET body = ? WHERE recording_id = ?').run(JSON.stringify(row), row.id);
+  function init() {
+    if (storage.readOnly) return;
+    storage.transaction(() => storage.read(db => db.exec(`
+      CREATE TABLE IF NOT EXISTS phone_recordings (
+        recording_id TEXT PRIMARY KEY, customer_id TEXT NOT NULL, tenant TEXT NOT NULL, content_hash TEXT NOT NULL,
+        occurred_at TEXT NOT NULL, body TEXT NOT NULL, UNIQUE(tenant, customer_id, content_hash, occurred_at)
+      );
+      CREATE TABLE IF NOT EXISTS audio_transcription_jobs (
+        recording_id TEXT NOT NULL, customer_id TEXT NOT NULL, version INTEGER NOT NULL, state TEXT NOT NULL,
+        lease TEXT, expires INTEGER, attempts INTEGER NOT NULL DEFAULT 0, queued_at INTEGER NOT NULL, issue TEXT,
+        PRIMARY KEY(recording_id, version)
+      );
+      CREATE INDEX IF NOT EXISTS audio_transcription_queue ON audio_transcription_jobs(state, queued_at);
+      CREATE TABLE IF NOT EXISTS audio_transcript_versions (
+        recording_id TEXT NOT NULL, version INTEGER NOT NULL, body TEXT NOT NULL, PRIMARY KEY(recording_id, version)
+      );
+    `)));
+  }
+  init();
+  const rowsFor = (lead, tenant = tenantFor(lead)) => storage.readOnly || !tenant ? [] : storage.read(db =>
+    db.prepare('SELECT body FROM phone_recordings WHERE customer_id = ? AND tenant = ? ORDER BY occurred_at DESC, rowid DESC')
+      .all(lead.id, tenant).map(parse));
+  const scope = (id, actor, action, tenant) => {
+    assertActorCurrent(actor);
+    const lead = id && getLead(id);
+    if (!lead) fail(404, '找不到该客户');
+    const owner = lead.owner?.id;
+    if (!tenant || tenant !== tenantFor(lead) || !owner || !canReadOwner(actor, owner) ||
+        action && (action === 'upload' ? !canWriteOwner(actor, owner) :
+          !canWriteOwner(actor, owner) && !canAccessOwner(actor, owner, 'followup:organize-for-owner'))) {
+      fail(403, '无权操作该客户的电话录音');
+    }
+    if (action && (!canWrite() || storage.readOnly)) fail(503, '当前工作台处于录音只读模式');
+    return lead;
+  };
+  const enqueue = (db, row, version) => db.prepare(`INSERT INTO audio_transcription_jobs
+    (recording_id, customer_id, version, state, queued_at) VALUES (?, ?, ?, 'queued', ?)
+    ON CONFLICT(recording_id, version) DO UPDATE SET state = 'queued', lease = NULL, expires = NULL, issue = NULL, queued_at = excluded.queued_at`)
+    .run(row.id, row.customerId, version, now());
+  const view = (row, includeText = false) => {
+    const { tenant, sha256, extension, type, transcript, ...publicRow } = row;
+    return { ...publicRow,
+      ...(!row.revokedAt && { mediaRef: recordingMediaPath + '?' + new URLSearchParams({ customerId: row.customerId, recordingId: row.id }) }),
+      ...(includeText && !row.revokedAt && { transcript }) };
+  };
+  const stamp = () => new Date(now()).toISOString();
+  function saveTranscript(db, row, version, transcript, editor) {
+    db.prepare('INSERT INTO audio_transcript_versions VALUES (?, ?, ?)').run(row.id, version,
+      JSON.stringify({ ...transcript, at: stamp(), editor }));
+    const next = { ...row, transcript, transcriptVersion: version, state: 'ready', issue: null };
+    save(db, next);
+    onEvidence(next, db);
+    return next;
+  }
+  async function upload(request, actor, tenant) {
+    const params = new URL(request.url).searchParams;
+    const customerId = params.get('customerId');
+    scope(customerId, actor, 'upload', tenant);
+    const keys = ['customerId', 'extension', 'occurredAt', 'callId'];
+    const time = params.get('occurredAt');
+    const metadataHeader = request.headers.get('x-sales-recording-metadata') || '';
+    let metadata = {};
+    try {
+      if (metadataHeader.length > 11000) throw new Error('size');
+      if (metadataHeader) metadata = JSON.parse(decodeURIComponent(metadataHeader));
+      if (!allowed(metadata, ['note', 'participants']) || Object.values(metadata).some(value => typeof value !== 'string')) throw new Error('shape');
+    } catch { fail(400, '录音备注或参与人格式有误'); }
+    const note = metadata.note?.trim() ?? '';
+    const explicitCall = params.get('callId');
+    const participants = (metadata.participants || '').split(/[,，]/).map(value => value.trim()).filter(Boolean);
+    const calendarDay = time?.slice(0, 10);
+    if ([...params.keys()].some(key => !keys.includes(key) || params.getAll(key).length !== 1) ||
+        !validBusinessTime(time) || !/(?:Z|[+-]\d{2}:\d{2})$/.test(time) || Date.parse(time) > now() ||
+        !new Date(calendarDay + 'T00:00:00Z').toISOString().startsWith(calendarDay) ||
+        note.length > 500 || explicitCall !== null && !callIdFormat.test(explicitCall) ||
+        participants.length > 12 || participants.some(value => value.length > 80)) fail(400, '请填写有效的实际通话时间和录音信息');
+    const occurredAt = new Date(time).toISOString();
+    const staged = await stageRecording(request, directory(tenant), params.get('extension'), maxBytes);
+    try {
+      const result = storage.transaction(() => storage.read(db => {
+        const lead = scope(customerId, actor, 'upload', tenant);
+        const existing = parse(db.prepare(`SELECT body FROM phone_recordings
+          WHERE tenant = ? AND customer_id = ? AND content_hash = ? AND occurred_at = ?`).get(tenant, customerId, staged.sha256, occurredAt));
+        if (existing) {
+          if (existing.revokedAt) fail(409, '相同录音已撤销，请核对实际通话信息');
+          if (!existsSync(fileFor(existing))) linkSync(staged.file, fileFor(existing));
+          return { row: existing, duplicate: true };
+        }
+        const businessOwner = businessOwnerAt(lead, occurredAt);
+        if (!businessOwner) fail(409, '通话发生时的负责人待核对');
+        if (explicitCall && !lead.events?.some(event => event.type === 'follow' && event.channel === '电话' &&
+            !event.revokedAt && [event.id, event.callId].includes(explicitCall) &&
+            Math.floor(Date.parse(event.occurredAt || event.at) / 60000) === Math.floor(Date.parse(occurredAt) / 60000))) {
+          fail(400, '请选择同一分钟内该客户的电话补录');
+        }
+        const { sha256, size, type, extension, duration } = staged;
+        const sameTime = db.prepare(`SELECT body FROM phone_recordings
+          WHERE tenant = ? AND customer_id = ? AND occurred_at = ? ORDER BY rowid`).all(tenant, customerId, occurredAt)
+          .map(parse).filter(row => !row.revokedAt);
+        const existingCalls = Map.groupBy(sameTime, row => row.callId);
+        const matchingCall = explicitCall && sameTime.find(row => row.manualCallId === explicitCall)?.callId;
+        const onlyCall = existingCalls.size === 1 ? existingCalls.values().next().value : [];
+        const callId = matchingCall || (onlyCall.every(row => !explicitCall || !row.manualCallId) && onlyCall[0]?.callId) ||
+          explicitCall || 'call-' + hash(JSON.stringify([customerId, occurredAt])).slice(0, 32);
+        const row = { id: randomUUID(), customerId, tenant, callId,
+          ...(explicitCall && { manualCallId: explicitCall }), occurredAt, note, sha256, size, type, extension, duration,
+          participants: [...new Set(participants.length ? participants : [lead.name, actorId(actor)].filter(Boolean))],
+          uploadedBy: actorId(actor), businessOwner, uploadedAt: stamp(), transcriptVersion: 0, state: 'queued' };
+        try { linkSync(staged.file, fileFor(row)); } catch (error) { if (error.code !== 'EEXIST') throw error; }
+        db.prepare('INSERT INTO phone_recordings VALUES (?, ?, ?, ?, ?, ?)').run(row.id, customerId, tenant, sha256, occurredAt, JSON.stringify(row));
+        enqueue(db, row, 1);
+        return { row, duplicate: false };
+      }));
+      return reply(result.duplicate ? 200 : 202, { recording: view(result.row), duplicate: result.duplicate });
+    } finally { await staged.cleanup(); }
+  }
+
+  async function handle(request, actor, tenant, kind) {
+    if (kind === 'upload') return upload(request, actor, tenant);
+    const { searchParams: params } = new URL(request.url);
+    const customerId = params.get('customerId'), id = params.get('recordingId');
+    const lead = scope(customerId, actor, false, tenant);
+    const keys = ['customerId', 'recordingId', ...(kind === 'media' ? ['download'] : [])];
+    if ([...params.keys()].some(key => !keys.includes(key) || params.getAll(key).length !== 1)) fail(400, '录音请求参数有误');
+    if (request.method === 'GET' && kind !== 'media' && !id) return reply(200, {
+      recordings: rowsFor(lead, tenant).map(row => ({
+        ...view(row), ...(!row.revokedAt && row.transcript && { preview: row.transcript.text.slice(0, 240) }),
+      })),
+      manualCalls: (lead.events || []).filter(event => event.id && event.type === 'follow' && event.channel === '电话' && !event.revokedAt)
+        .map(event => ({ id: event.id, occurredAt: event.occurredAt || event.at, text: event.text || '' })),
+      canUpload: canWrite() && !storage.readOnly && canWriteOwner(actor, lead.owner.id),
+      canEdit: canWrite() && !storage.readOnly && (canWriteOwner(actor, lead.owner.id) ||
+        canAccessOwner(actor, lead.owner.id, 'followup:organize-for-owner')),
+    });
+    const row = !storage.readOnly && storage.read(db => read(db, id || '', customerId));
+    if (!row || row.tenant !== tenant) fail(404, '找不到该录音');
+    if (row.revokedAt) fail(410, '录音已撤销');
+    if (kind === 'media') {
+      if (!existsSync(fileFor(row))) fail(404, '录音文件暂不可用');
+      return recordingMedia(fileFor(row), row, request);
+    }
+    if (request.method === 'GET') return reply(200, { recording: view(row, true) });
+    scope(customerId, actor, 'edit', tenant);
+    if (!request.headers.get('content-type')?.startsWith('application/json')) fail(415, '请选择录音操作');
+    const body = await readBody(request, 1024 * 1024);
+    if (!allowed(body, ['action', 'version', 'segments', 'reason']) || !['retry', 'correct', 'revoke'].includes(body.action) ||
+        !Number.isInteger(body.version) || body.version < 0) fail(400, '请选择录音操作和当前版本');
+    const reason = typeof body.reason === 'string' ? body.reason.trim() : '';
+    const next = storage.transaction(() => storage.read(db => {
+      scope(customerId, actor, 'edit', tenant);
+      const current = read(db, id, customerId);
+      if (current.revokedAt || current.transcriptVersion !== body.version) fail(409, '录音状态已更新，请刷新');
+      if (body.action === 'correct') {
+        if (current.state !== 'ready') fail(409, '请等待转写完成后再纠错');
+        const transcript = normalizeTranscript({ segments: body.segments }, current.duration, { strict: true });
+        return saveTranscript(db, current, body.version + 1, transcript, actorId(actor));
+      }
+      if (body.action === 'retry' && current.state !== 'failed') fail(409, '仅失败的录音可以重试');
+      if (body.action === 'revoke' && (!reason || reason.length > 500)) fail(400, '请填写撤销原因');
+      const result = body.action === 'retry' ? { ...current, state: 'queued', issue: null } :
+        { ...current, state: 'revoked', revokedAt: stamp(), revokedBy: actorId(actor), revokeReason: reason, issue: null };
+      if (body.action === 'retry') enqueue(db, current, body.version + 1);
+      else db.prepare(`UPDATE audio_transcription_jobs SET state = 'cancelled', lease = NULL, expires = NULL
+        WHERE recording_id = ? AND state IN ('queued', 'running')`).run(id);
+      save(db, result);
+      if (body.action === 'revoke') onEvidence(result, db);
+      return result;
+    }));
+    return reply(200, { recording: view(next, true) });
+  }
+
+  const jobFor = (db, task) => db.prepare(`SELECT * FROM audio_transcription_jobs WHERE recording_id = ? AND customer_id = ?
+    AND version = ? AND state = 'running' AND lease = ? AND expires > ?`)
+    .get(task.recordingId, task.customerId, task.version, task.handle, now());
+  function resolveTask(db, task) {
+    if (!allowed(task, ['recordingId', 'customerId', 'version', 'handle']) || typeof task.recordingId !== 'string' ||
+        typeof task.customerId !== 'string' || !Number.isInteger(task.version) || typeof task.handle !== 'string' ||
+        !jobFor(db, task)) fail(403, '录音任务凭据失效');
+    const row = read(db, task.recordingId, task.customerId);
+    const lead = row && getLead(task.customerId);
+    if (!lead?.owner?.id || row.tenant !== tenantFor(lead) || row.revokedAt || row.transcriptVersion + 1 !== task.version) {
+      fail(403, '录音任务已失效');
+    }
+    return row;
+  }
+  function claim() {
+    if (storage.readOnly || !canWrite()) return null;
+    return storage.transaction(() => storage.read(db => {
+      const job = db.prepare(`SELECT * FROM audio_transcription_jobs WHERE state = 'queued' OR (state = 'running' AND expires <= ?)
+        ORDER BY queued_at LIMIT 1`).get(now());
+      if (!job) return null;
+      const { recording_id: recordingId, customer_id: customerId, version } = job;
+      const row = read(db, recordingId, customerId);
+      const lead = row && getLead(customerId);
+      if (!lead?.owner?.id || row.tenant !== tenantFor(lead) || row.revokedAt || row.transcriptVersion + 1 !== version) {
+        db.prepare("UPDATE audio_transcription_jobs SET state = 'cancelled', lease = NULL, expires = NULL WHERE recording_id = ? AND version = ?")
+          .run(recordingId, version);
+        return null;
+      }
+      const handle = randomUUID();
+      db.prepare(`UPDATE audio_transcription_jobs SET state = 'running', lease = ?, expires = ?, attempts = attempts + 1
+        WHERE recording_id = ? AND version = ?`).run(handle, now() + leaseMs, recordingId, version);
+      save(db, { ...row, state: 'running' });
+      return { recordingId, customerId, version, handle };
+    }));
+  }
+  function media(task, request) {
+    if (!canWrite()) fail(403, '录音任务已暂停');
+    const row = storage.read(db => resolveTask(db, task));
+    if (!existsSync(fileFor(row))) fail(404, '录音文件暂不可用');
+    return recordingMedia(fileFor(row), row, request, { internal: true });
+  }
+  function finish(task, result, issue) {
+    if (!canWrite()) fail(403, '录音任务已暂停');
+    storage.transaction(() => storage.read(db => {
+      const row = resolveTask(db, task);
+      let transcript;
+      try { if (!issue) transcript = normalizeTranscript(result, row.duration); }
+      catch { issue = 'INVALID_TRANSCRIPT'; }
+      const failures = {
+        TOOL_UNAVAILABLE: 'Harness 未注册录音转写工具',
+        TRANSCRIPTION_FAILED: '转写工具未完成处理，可重试',
+        INVALID_TRANSCRIPT: '转写结果缺少有效文本或时间戳，可重试',
+        MEDIA_UNAVAILABLE: '转写任务无法读取原录音，可重试',
+        TIMEOUT: '录音转写超时，可重试',
+      };
+      const failure = Object.hasOwn(failures, issue) ? failures[issue] : '录音转写失败，可重试';
+      db.prepare(`UPDATE audio_transcription_jobs SET state = ?, issue = ?, lease = NULL, expires = NULL
+        WHERE recording_id = ? AND version = ?`).run(transcript ? 'done' : 'failed', transcript ? null : failure, row.id, task.version);
+      if (transcript) saveTranscript(db, row, task.version, transcript, 'system');
+      else save(db, { ...row, state: 'failed', issue: failure });
+    }));
+  }
+  const taskMedia = (task, signal) => media(task, new Request('http://localhost/internal/sales-asr', { signal }));
+  async function fallback(task, issue, signal) {
+    const row = storage.read(db => resolveTask(db, task));
+    let result;
+    try { result = await cloud(row, () => taskMedia(task, signal), signal); }
+    catch { issue = 'TRANSCRIPTION_FAILED'; }
+    finish(task, result, result ? undefined : issue);
+  }
+  async function tick() {
+    if (bridge || active?.signal.aborted || pending) return pending;
+    const task = claim();
+    if (!task) return;
+    const signal = AbortSignal.any([AbortSignal.timeout(180000), ...(active ? [active.signal] : [])]);
+    pending = (async () => {
+      let result, issue;
+      try {
+        if (transcribe) result = await transcribe(() => taskMedia(task, signal), signal);
+        else issue = 'TOOL_UNAVAILABLE';
+      } catch (error) { issue = signal.aborted ? 'TIMEOUT' : error.code || 'TRANSCRIPTION_FAILED'; }
+      if (!active?.signal.aborted) {
+        try {
+          if (cloud && !signal.aborted && ['TOOL_UNAVAILABLE', 'TRANSCRIPTION_FAILED'].includes(issue)) await fallback(task, issue, signal);
+          else finish(task, result, issue);
+        } catch (error) { if (error.status !== 403) throw error; }
+      }
+    })().finally(() => { pending = null; });
+    return pending;
+  }
+  return { handle, rowsFor, claim, media, finish, tick, fallback: cloud && fallback,
+    resume() { active = new AbortController(); },
+    async pause() { active?.abort(); await pending; } };
+}

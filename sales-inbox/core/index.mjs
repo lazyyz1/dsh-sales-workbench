@@ -46,6 +46,8 @@ import { createStaffInstaller } from '../setup/staff-installer.mjs';
 import { createR4Routes } from './r4-routes.mjs';
 import { createFollowupServices } from './followup.mjs';
 import { actorId, canReadOwner } from './authorization.mjs';
+import { createRecordings } from '../recordings.mjs';
+import { createCloudTranscription } from '../cloud-transcription.mjs';
 import { createPlatformRegistry } from '../platform/registry.mjs';
 import { salesManifest } from '../platform/sales.mjs';
 import { staticAsset } from './http.mjs';
@@ -146,13 +148,14 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       (row.wecom_corp_id && row.wecom_corp_id === readSyncConfig().corpId)),
   });
   const readMessages = lead => chatWorkspace.readMessages(lead);
+  const readRecordings = lead => recordings.rowsFor(lead);
   const apiKey = () => readApiKey(env, useHarnessModel);
   const hasModel = () => Boolean(apiKey());
   const modelOptions = () => ({ apiKey: apiKey(), fetchImpl, model: profileModel(env) });
   const fieldVersion = originalCustomers() ? dossierConfig.fieldsVersion || 'validated-original-columns-v1' : 'local-dossier-v1';
   const unifiedAnalysis = () => customerAnalysis;
   const { dossiers, gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews } =
-    createAnalysisProjections({ folder, readMessages, hasModel, unifiedAnalysis, ai, fieldVersion, portraitAcceptance, enablePurchases,
+    createAnalysisProjections({ folder, readMessages, readRecordings, hasModel, unifiedAnalysis, ai, fieldVersion, portraitAcceptance, enablePurchases,
       generateDossier: input => generateCustomerAnalysis(input, modelOptions()),
       readContext: (lead, persist) => chatWorkspace.readCustomerContext(lead, persist) });
   const desktopOnboarding = hostCollection ? createWindowsOnboarding(archiveHome) : hostUnavailable;
@@ -175,6 +178,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const dailyUpload = new Proxy({}, { get: (_, key) => reportServices().dailyUpload[key] });
   const { accounts, wecomLogin, wecomLoginConfig, companyIdentity, localChatSources, gatewayConfig } =
     createAccountServices({ folder, storage, readSyncConfig, settings, disableGateway: sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1', fetchImpl, now });
+  const recordings = createRecordings({ storage, folder, getLead, now,
+    tenantFor: lead => lead.tenantKey ?? companyIdentity()?.tenantKey,
+    canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
+    transcribe: config.transcribe, bridge: config.audioBridge,
+    cloud: createCloudTranscription(config.audioAsr, fetchImpl),
+    onEvidence: (row, db) => localWeCom.queueDossier(row.customerId, db),
+  });
   const chatWorkspace = createChatWorkspace({
     folder,
     archivePath: join(archiveHome, 'serverData', 'archive.db'),
@@ -188,7 +198,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     generate: input => generateChatWorkspaceAnalysis(input, modelOptions()),
   });
   const { customerAnalysis, tick: analysisTick } = createAnalysisServices({
-    folder, readMessages, chatWorkspace, getLead, localWeCom, fieldVersion, hasModel, profileModel: () => profileModel(env), generateCustomerAnalysis: input => generateCustomerAnalysis(input, modelOptions()),
+    folder, readMessages, readRecordings, chatWorkspace, getLead, localWeCom, fieldVersion, hasModel, profileModel: () => profileModel(env), generateCustomerAnalysis: input => generateCustomerAnalysis(input, modelOptions()),
     dossiers, originalCustomers, customerMaster, now, ai, portraitAcceptance, enablePurchases,
   });
   const releasePublicKey = sourceEnv.DSH_SALES_COLLECTOR_RELEASE_PUBLIC_KEY;
@@ -203,7 +213,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     readArchiveEvidence: chatWorkspace.firstResponseEvidence, collectionEmployees: () => collectionEmployees(true),
     getLead, updateLead, transaction: storage.transaction, now, legacyLinks: storage.doc('first-response-links'),
     timeoutsFor: date => notices.timeouts(date) });
-  const daily = createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer,
+  const daily = createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer, readRecordings,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
     localWeCom, leadBusy: id => leadServices.busy(id), readSyncConfig, feishuReportTables, feishuConfig, now, logger, firstResponse, ai,
     portraitAcceptance });
@@ -236,7 +246,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     }, loginReady: async () => Boolean(await feishuLogin.teamAppId()), model: () => profileModel(env), modelKey: apiKey,
     now, timeout: config.setupTimeoutMs });
   const r4 = createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, wecomLogin, storage, logger });
-  const followup = createFollowupServices({ storage, settings, accounts, getLead, readMessages, dossiers, gradeSuggestions,
+  const followup = createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, dossiers, gradeSuggestions,
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
     harness: config.followupHarness, canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
     isSandbox: () => sandbox.settings().enabled, folder, now, companyIdentity, accessTokenFor: feishuLogin.followupAccessToken });
@@ -258,14 +268,14 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const collectorRoutes = createCollectorRoutes({ devices, localWeCom, ownedLeadsFor, readSyncConfig,
     firstResponse, now });
   const salesTeam = accounts && createSalesTeam({
-    accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure, followup, knowledge,
+    accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure, followup, knowledge, recordings,
     readOnlyResponse, firstResponse, notifySettings, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
     leadsFor: id => leadServices.projectCustomers(ownedLeadsFor(id), id), ownedLeadsFor,
     firstResponseToday: actor => {
       const team = ownedLeadsFor('manager');
       return firstResponse.report(team, peopleFor(team).filter(person => canReadOwner(actor, person.id)), businessDate(now()));
     },
-    masterConfigured, collectionStatus, collectorRoutes, r4, transcriptionAvailable: config.harnessEntry === false || sandbox.settings().enabled ? false : undefined,
+    masterConfigured, collectionStatus, collectorRoutes, r4, transcriptionAvailable: !portraitAcceptance && !sandbox.settings().enabled,
     enableSalesView: portraitAcceptance,
     // 测试实例专用的「选择身份登录」：只有本机测试实例（start-sandbox.ps1 设置的环境）且测试实例开关打开时才有
     sandboxLogin: sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1' && sandbox.settings().enabled,
@@ -280,7 +290,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     onIntake: () => portraitAcceptance ? undefined : notices.tick(), firstResponse,
     publish: (...args) => platform.context('sales').publish(...args),
     uploadNewCustomer: id => reportServices().intakeMaster.upload(id),
-    logger, now, sandbox, transcriptionAvailable: config.harnessEntry === true && !sandbox.settings().enabled });
+    logger, now, sandbox, transcriptionAvailable: !portraitAcceptance && !sandbox.settings().enabled });
   const { payload, syncWeComLead, withLeadRefresh, wecomWorker, importWeCom, changeWeComLifecycle } = leadServices;
   const intake = createIntake({ storage, readSyncConfig, leads: leadServices, directory: accounts.directory, fetchImpl, now });
   const intakeStatus = () => ({ uploads: leadServices.intakeStatus(), callbacks: intake.status() });
@@ -321,8 +331,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ['/api/sales/workspace.css', workspaceAsset('workspace.css', 'text/css; charset=utf-8')],
     ['/api/sales/workspace.js', workspaceAsset('workspace.js', 'text/javascript; charset=utf-8')],
     ...leadServices.routes.map(route => [route.path, route.fetch]),
-    ['/api/sales/transcribe', request => config.transcribe && !sandbox.settings().enabled
-      ? readOnlyResponse(request) || config.transcribe(request) : reply(503, { error: '当前运行方式不支持录音转写' })],
+    ['/api/sales/transcribe', () => reply(410, { error: '请在客户详情中导入录音并查看转写任务' })],
     ...archive.routes,
     ...connections.routes,
     ['/sales/api/lead', createLeadCallback({ load, payload, wecomWorker, importWeCom, changeWeComLifecycle,
@@ -376,6 +385,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const scheduledFollowup = config.followupHarness || config.followupBridge || !portraitAcceptance && followup.configured();
   const scheduler = createScheduler([
     ...(platform.hasSubscribers ? [['platform-outbox', 2000, platform.drain, '平台事件投递失败']] : []),
+    ...(!config.audioBridge && !portraitAcceptance ? [['audio-transcription', 2000, recordings.tick, '录音转写任务处理失败']] : []),
     ...(!portraitAcceptance ? [['notifications', 15000, notices.tick, '工作台通知任务失败']] : []),
     ...(intakeEnabled() ? [
       ...(newFriends.enabled() ? [['wecom-new-friend', 8000, newFriends.tick, '新客群提醒任务失败']] : []),
@@ -421,6 +431,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       try { ensureEnvironment(); } catch (error) { logger.error('[sales-inbox] 环境自检异常', error.message); }
     }
     followup.resume();
+    recordings.resume();
     daemon.start();
     scheduler.start();
     active = true;
@@ -429,7 +440,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   function quiesce() {
     active = false;
-    return Promise.all([scheduler.stop(), followup.pause()]);
+    return Promise.all([scheduler.stop(), followup.pause(), recordings.pause()]);
   }
   function stop() {
     return stopping ??= (async () => {
@@ -456,5 +467,5 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     };
   }
   return { routes, start, stop, quiesce, health, isWorker: request => hostCollection && wecomWorker(request),
-    gatewayConfig, wecomLoginConfig, signedCallback, staffInstaller, followup, platform };
+    gatewayConfig, wecomLoginConfig, signedCallback, staffInstaller, followup, recordings, platform };
 }

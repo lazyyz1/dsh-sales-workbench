@@ -30,7 +30,8 @@ test('daily follow-up unions outgoing chat and manual records while keeping sour
   const report = makeDailyReport(leads, [sales], time('20:30'), lead => lead.messages);
   const [row] = report.rows;
   assert.deepEqual([row.followed, row.chatFollowed, row.manualFollowed, row.followEvents, row.phoneCustomers], [3, 2, 2, 3, 1]);
-  assert.deepEqual(report.total, { followed: 3, chatFollowed: 2, manualFollowed: 2, followEvents: 3, pending: 0 });
+  assert.deepEqual(report.total, { followed: 3, chatFollowed: 2, manualFollowed: 2, followEvents: 3,
+    phoneCalls: 2, recordingsImported: 0, pending: 0 });
   assert.equal(row.automaticallyCounted, 2);
 });
 

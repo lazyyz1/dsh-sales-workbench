@@ -66,14 +66,14 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
   return { masterConfigured, customerMaster, intakeMaster, dailyUpload, checkFeishu };
 }
 
-export function createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer,
+export function createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer, readRecordings,
   gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
   localWeCom, leadBusy, readSyncConfig, feishuReportTables, feishuConfig, firstResponse, ai, logger = console, now = Date.now,
   portraitAcceptance = false }) {
   return createSalesDaily({
     now,
     loadLeads: load, updateLead, transaction: storage.transaction, peopleFor, includeLead: includeDailyLead,
-    readMessages: chatWorkspace.readMessages, firstResponse,
+    readMessages: chatWorkspace.readMessages, readRecordings, firstResponse,
     projectCustomer,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews,
     funnelLedger: createFunnelLedger({ storage, dateFor: businessDate, ErrorType: DailyError }),

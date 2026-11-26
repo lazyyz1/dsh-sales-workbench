@@ -9,7 +9,7 @@ const clockCue = /(?:[01]?\d|2[0-3])[:：][0-5]\d|(?:\d{1,2}|[一二三四五六
 const acceptedCue = /^(?:好(?:的|啊|呀)?|行|可以|同意|没问题|就这么定)(?:[，。！,!.\s]|$)|(?:同意|确认|就定|约好了|约定)/;
 const statuses = new Set(['ready', 'pending', 'none']);
 const trim = (value, max) => typeof value === 'string' ? value.trim().slice(0, max) : '';
-const refOf = value => trim(value, 300).match(/^([MFP][1-9]\d*)(?=$|[\s:：])/)?.[1];
+const refOf = value => trim(value, 300).match(/^([MFRP][1-9]\d*)(?=$|[\s:：])/)?.[1];
 const keyFor = (lead, date) => date + '|' + lead.id;
 
 export const appointmentInstructions = [
@@ -92,12 +92,12 @@ export function normalizeAppointment(result, sources, dateFor, allowEmpty = fals
   };
 }
 
-export function createAppointmentReviews({ file, generate, dateFor, readMessages, unifiedAnalysis, ai }) {
+export function createAppointmentReviews({ file, generate, dateFor, readMessages, readRecordings, unifiedAnalysis, ai }) {
   const running = new Map();
   const { load, store } = createReviewData(file);
 
   function ensureCandidate(lead, date) {
-    const days = communicationSourcesByDate(lead, dateFor, readMessages);
+    const days = communicationSourcesByDate(lead, dateFor, readMessages, readRecordings);
     const state = appointmentStatus(lead, date, days, load());
     const sources = appointmentSources(days, date);
     if (!state || !sources?.length) throw new AppointmentReviewError(422, '当天没有可核对的预约记录');
@@ -133,7 +133,7 @@ export function createAppointmentReviews({ file, generate, dateFor, readMessages
     confirm(lead, date, actor, input, write = store) {
       const body = typeof input === 'string' ? { version: input } : input;
       factActor(actor, lead.owner?.id, AppointmentReviewError);
-      const days = communicationSourcesByDate(lead, dateFor, readMessages);
+      const days = communicationSourcesByDate(lead, dateFor, readMessages, readRecordings);
       const projected = appointmentStatus(lead, date, days, load());
       const persist = (values, evidence = []) => saveBusinessFact({
         file, key: keyFor(lead, date), load, store: write, kind: 'appointment', lead, date, actor, body, values, evidence,
@@ -146,7 +146,7 @@ export function createAppointmentReviews({ file, generate, dateFor, readMessages
           if (!reason) throw new AppointmentReviewError(400, '请填写预约核对依据');
           return persist({ decision: 'none', reason, occurredAt: manualTime(body.occurredAt, date, dateFor, AppointmentReviewError) });
         }
-        const days = communicationSourcesByDate(lead, dateFor, readMessages);
+        const days = communicationSourcesByDate(lead, dateFor, readMessages, readRecordings);
         const state = appointmentStatus(lead, date, days, load());
         if (!state?.suggestion || state.version !== body.version) {
           throw new AppointmentReviewError(409, '请先按当前记录重新核对预约');

@@ -7,6 +7,7 @@ import { redactConversationText } from './sales-grading.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { readBody, reply } from './core/http.mjs';
 import { followupRecommendation } from './followup-recommendation.mjs';
+import { customerEvidence } from './customer-evidence.mjs';
 
 const rule = 'followup-v1';
 const maxParts = 4;
@@ -65,13 +66,16 @@ function pictureOf(lead, dossier, rating, appointments, actions, dateFor) {
   };
 }
 
-function readTimeline(lead, messages, dateFor) {
+function readTimeline(lead, messages, dateFor, readRecordings) {
+  const { chats, calls, recordingSources } = customerEvidence(lead, () => messages, readRecordings);
+  const callForNote = new Map(calls.filter(call => call.recordings.some(recording => recording.transcript))
+    .flatMap(call => call.notes.map(note => [note, call.callId])));
   const groups = new Map();
   function add(key, row) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(row);
   }
-  for (const message of messages) {
+  for (const message of chats) {
     if (!message.id || !clean(message.text) || !['incoming', 'outgoing'].includes(message.direction) ||
         /^(?:\[销售发送了|\[客户发送了)|通过了你的联系人验证|我已经添加了你/.test(message.text)) continue;
     const at = iso(message.at);
@@ -98,13 +102,22 @@ function readTimeline(lead, messages, dateFor) {
     }
     const sourceEvent = followEvents.get(event.sourceEventId);
     const groupId = sourceEvent?.channel === event.channel && !sourceEvent.sourceEventId ? sourceEvent.id : id;
-    if (text && event.actor !== '企微归档') add('follow:' + groupId,
+    const callId = callForNote.get(event);
+    if (text && event.actor !== '企微归档') add(callId ? 'call:' + callId : 'follow:' + groupId,
       { ...root, ref: 'follow-' + contextHash(id).slice(0, 28), originalId: id, from: '补录',
         source: '销售补录', channel: clean(event.channel, 40) || '补录' });
   }
+  for (const item of recordingSources) {
+    add('call:' + item.callId, {
+      ref: item.evidenceId, originalId: item.evidenceId, at: item.at, channel: '电话', source: item.source,
+      from: item.from, actor: clean(item.speaker, 80), text: clean(item.text, 1600), recordedAt: item.recordedAt,
+      recordingId: item.recordingId, transcriptVersion: item.transcriptVersion, evidenceVersion: item.evidenceVersion,
+      startSec: item.startSec, endSec: item.endSec,
+    });
+  }
   const units = [...groups].flatMap(([group, items]) => {
     const unique = [...new Map(items.map(item => [item.ref, item])).values()]
-      .sort((a, b) => (a.at || '').localeCompare(b.at || '') || a.ref.localeCompare(b.ref));
+      .sort((a, b) => (a.at || '').localeCompare(b.at || '') || (a.startSec ?? 0) - (b.startSec ?? 0) || a.ref.localeCompare(b.ref));
     if (group.startsWith('wecom:') && unique.every(item => /^(?:收到|好的?|你好|您好|嗯|谢谢|可以)[。！!.\s]*$/.test(item.text))) return [];
     const result = [];
     for (let offset = 0; offset < unique.length; offset += batchMessages) {
@@ -125,8 +138,10 @@ function quoteValue(value, sources, kind) {
     const text = clean(quote?.text);
     guard(source && text && source.text.includes(text), 409, '无法核对纪要引用的原话');
     guard(kind !== 'customer' || source.from === '客户', 400, '销售补录不能写成客户原话');
-    guard(kind !== 'sales' || source.from !== '客户', 400, '客户原话不能写成销售动作');
-    return { text, ref: source.ref, from: source.from, at: source.at, actor: source.actor, source: source.source, originalId: source.originalId };
+    guard(kind !== 'sales' || ['销售', '补录'].includes(source.from), 400, '销售动作须对应销售原话或补录');
+    return { text, ref: source.ref, from: source.from, at: source.at, actor: source.actor, source: source.source, originalId: source.originalId,
+      ...(source.recordingId && { recordingId: source.recordingId, transcriptVersion: source.transcriptVersion,
+        startSec: source.startSec, endSec: source.endSec }) };
   });
 }
 
@@ -182,7 +197,7 @@ function viewNotes(units, notes, corrections, perUnit = false) {
   }).reverse();
 }
 
-export function createCustomerFollowup({ storage, getLead, readMessages, dossierFor, ratingFor = () => null,
+export function createCustomerFollowup({ storage, getLead, readMessages, readRecordings, dossierFor, ratingFor = () => null,
   appointmentsFor = () => [], readTarget = () => null, harness, status = () => harness?.status(), publish,
   publicationBlock = () => '', testPublication, now = Date.now, dateFor, credentialEpoch }) {
   const files = storage.doc('customer-followup');
@@ -207,16 +222,18 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
     const messages = readMessages(lead);
     const dossier = dossierFor(lead, messages);
     const picture = pictureOf(lead, dossier, ratingFor(lead), appointmentsFor(lead, messages), row.actions, dateFor);
-    const chronology = readTimeline(lead, messages, dateFor);
+    const chronology = readTimeline(lead, messages, dateFor, readRecordings);
     const sources = new Map(chronology.units.flatMap(unit => unit.sources.map(source => [source.ref, source])));
     const chosen = Object.values(row.selectedUnits || {}).flatMap(unit => {
       const currentSources = unit.sources.map(source => sources.get(source.ref)).filter(Boolean);
       return currentSources.length ? [{ ...unit, sources: currentSources, version: contextHash(currentSources),
         at: currentSources.at(-1).at, firstAt: currentSources[0].at }] : [];
     }).sort((a, b) => (a.at || '').localeCompare(b.at || ''));
-    const legacy = row.selectionMode ? chronology.units.filter(unit => row.notes[unit.id] && !row.notes[unit.id].selected) : chronology.units;
+    const calls = chronology.units.filter(unit => unit.group.startsWith('call:'));
+    const legacy = row.selectionMode ? chronology.units.filter(unit => unit.group.startsWith('call:') ||
+      row.notes[unit.id] && !row.notes[unit.id].selected) : chronology.units;
     const timeline = { ...chronology, units: [...legacy, ...chosen] };
-    const organizeUnits = row.selectionMode ? chosen : chronology.units;
+    const organizeUnits = row.selectionMode ? [...chosen, ...calls] : chronology.units;
     const inputVersion = contextHash([rule, lead.id, lead.name, picture, timeline.events,
       timeline.units.map(unit => [unit.id, unit.version]), row.corrections]);
     const included = note => {
@@ -298,7 +315,8 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
         selectedUnits[key] = { id: key, group: key, version, sources, selected: true,
           at: sources.at(-1).at, firstAt: sources[0].at, channel: sources[0].channel };
       }
-      if (Object.keys(selectedUnits).length === chosen.length && !input.pending.some(unit => unit.selected)) {
+      if (Object.keys(selectedUnits).length === chosen.length &&
+          !input.pending.some(unit => unit.selected || unit.group.startsWith('call:'))) {
         return row.selectionMode && row.version && row.inputVersion !== input.inputVersion ?
           requestTask(id, actor, true, managerId, { manual: true }) : null;
       }
@@ -503,6 +521,11 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
     const task = row.latestTask && tasks.get(row.latestTask);
     const receipt = row.operationId && outbox.get(row.operationId);
     const stale = row.inputVersion !== input.inputVersion || input.pending.length > 0;
+    const callUnits = new Map(input.timeline.units.filter(unit => unit.group.startsWith('call:')).map(unit => [unit.id, unit]));
+    const recordingRevisions = Object.values(row.notes).filter(note => note.unit?.startsWith('call:') &&
+      callUnits.get(note.unit)?.version !== note.sourceVersion).map(note => ({
+      unit: note.unit, state: callUnits.has(note.unit) ? 'needs-revision' : 'withdrawn',
+    }));
     const at = query.get('date');
     const channel = query.get('channel');
     const purchase = query.get('purchase');
@@ -525,7 +548,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
       rawCount: input.timeline.units.reduce((n, unit) => n + unit.sources.length, 0),
       coverage: coverage(input), selectionMode: Boolean(row.selectionMode), availableSources: input.sourceUnits.length,
       lastSales: input.timeline.lastSales, lastReply: input.timeline.lastReply,
-      version: row.version || null, stale, identityPending: input.identityPending, runtime,
+      version: row.version || null, stale, recordingRevisions, identityPending: input.identityPending, runtime,
       task: task ? { id: task.id, state: task.state, ...(task.noProgress && { noProgress: true }), ...(task.reviewGroup && { review: true, reviewGroup: task.reviewGroup }), issue: task.issue || null, startedAt: task.startedAt || null,
         finishedAt: task.finishedAt || null } : null, publicationBlock: publicationBlock(),
       ...(hasAllScope(actor) && managerId && testPublication && { testPublication: testPublication.status(id, row.version) }),

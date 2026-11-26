@@ -4,6 +4,11 @@ import { RequestError } from './request-error.mjs';
 import { isR4Endpoint } from './r4-routes.mjs';
 import { readBody, reply, staticAsset } from './http.mjs';
 import { publicHttpsOrigin, requestPeer, sanitizedHeaders, withRequestPeer, wecomReturnCsp, workbenchCsp } from './trusted-web.mjs';
+import { recordingPath, recordingUploadPath, recordingMediaPath } from '../recording-media.mjs';
+
+const recordingRoutes = new Map([
+  [recordingPath, ['GET', 'POST']], [recordingUploadPath, ['POST']], [recordingMediaPath, ['GET', 'HEAD']],
+]);
 
 export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, harnessEntry, workbenchOrigin, callbackUrl }) {
   const teamAssets = new Map([
@@ -18,6 +23,11 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
     .map(([path, [file, type]]) => [path, staticAsset(join(HERE, file), type)]));
   async function handleSalesTeam(request) {
     const url = new URL(request.url);
+    const recordingMethods = recordingRoutes.get(url.pathname);
+    if (recordingMethods) {
+      if (!recordingMethods.includes(request.method)) throw new RequestError(405, '操作方式不支持');
+      return salesTeam(request);
+    }
     const asset = teamAssets.get(url.pathname);
     if (['GET', 'HEAD'].includes(request.method) && staticHandlers.has(url.pathname)) {
       return staticHandlers.get(url.pathname)(request);

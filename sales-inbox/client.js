@@ -992,12 +992,13 @@ const bundle = {
               h('input', { type: 'date', 'aria-label': '选择日期', value: date, max: report.today, disabled: uploading,
                 onClick: event => { try { event.currentTarget.showPicker?.(); } catch { /* native date control remains available */ } },
                 onChange: event => { if (event.target.value) chooseDate(event.target.value); } }))),
-          h('div', { className: 'sales-actions' }, h('span', { className: 'sales-label' }, '数字自动从聊天和跟进记录算出'),
+          h('div', { className: 'sales-actions' }, h('span', { className: 'sales-label' }, '跟进按聊天、补录和电话记录汇总'),
             quietButton('刷新日报', { disabled: uploading, onClick: () => setRevision(value => value + 1) }))),
         h('div', { className: 'sales-stats', 'data-columns': 5 },
           stat('新加微', report.totals.wechatAdded, '来自企微'),
           stat('跟进客户', report.activityTotal?.followed ?? 0,
-            '聊天 ' + (report.activityTotal?.chatFollowed ?? 0) + ' · 电话 ' + activity.reduce((sum, row) => sum + (row.phoneCustomers ?? 0), 0)),
+            '聊天 ' + (report.activityTotal?.chatFollowed ?? 0) + ' · 电话 ' + (report.activityTotal?.phoneCalls ?? 0) +
+            ' 通 · 导入 ' + (report.activityTotal?.recordingsImported ?? 0) + ' 份'),
           stat('有效沟通', report.totals.communicationConfirmed, pendingNote(report.totals.communicationPending)),
           stat('预约', report.totals.appointmentConfirmed, pendingNote(report.totals.appointmentPending)),
           stat('完成诊断', report.totals.diagnosisConfirmed, pendingNote(report.totals.diagnosisPending))),
@@ -1183,7 +1184,7 @@ const bundle = {
           stat('今天新客', report.totals.wechatAdded, roster.size + ' 人'),
           stat('平均首响', average == null ? '—' : average + ' 分钟', '超时 ' + overdue + ' 位'),
           stat('跟进客户', report.activityTotal?.followed ?? 0, '聊天 ' + (report.activityTotal?.chatFollowed ?? 0) +
-            ' · 电话 ' + activity.reduce((sum, row) => sum + (row.phoneCustomers ?? 0), 0)),
+            ' · 电话 ' + (report.activityTotal?.phoneCalls ?? 0) + ' 通 · 导入 ' + (report.activityTotal?.recordingsImported ?? 0) + ' 份'),
           stat('日报', activity.filter(row => row.receipt && row.id !== 'manager').length + ' / ' + roster.size, '已上传 / 团队人数')),
         h('div', { className: 'sales-section-title' }, h('h3', null, '需要你处理')),
         (error || ledgerError) && caption(error || ledgerError, { role: 'alert' }),
@@ -1377,6 +1378,146 @@ const bundle = {
           button(confirming ? '确认已回复' : '我已回复', { disabled: busy, onClick: confirming ? onConfirm : onAsk }));
     }
 
+    const recordingStates = { queued: '排队中', running: '转写中', ready: '已转写', failed: '转写失败', revoked: '已撤销' };
+
+    function CustomerRecordings({ leadId }) {
+      const [data, setData] = useState(null);
+      const [detail, setDetail] = useState(null);
+      const [editing, setEditing] = useState('');
+      const [busy, setBusy] = useState(false);
+      const [feedback, setFeedback] = useState(null);
+      const controller = useRef(null);
+      const params = id => new URLSearchParams({ customerId: leadId, ...(id && { recordingId: id }) });
+      const fetchList = signal => salesApi('recordings?' + params(), null, signal);
+      useEffect(() => {
+        const scope = new AbortController();
+        controller.current = scope;
+        let timer;
+        async function poll() {
+          try { setData(await fetchList(scope.signal)); }
+          catch (error) {
+            if (!scope.signal.aborted) {
+              if ([401, 403, 404].includes(error.status)) { setData(null); setDetail(null); setEditing(''); }
+              setFeedback({ error: true, text: error.message });
+            }
+          }
+          if (!scope.signal.aborted) timer = setTimeout(poll, 3500);
+        }
+        void poll();
+        return () => { scope.abort(); clearTimeout(timer); };
+      }, [leadId]);
+      const perform = async operation => {
+        const signal = controller.current.signal;
+        setBusy(true);
+        setFeedback(null);
+        try { await operation(signal); }
+        catch (error) { if (!signal.aborted) setFeedback({ error: true, text: error.message }); }
+        finally { if (!signal.aborted) setBusy(false); }
+      };
+      const changed = async signal => {
+        setData(await fetchList(signal));
+        document.dispatchEvent(new Event('sales-recordings-changed'));
+      };
+      const upload = event => {
+        event.preventDefault();
+        const form = event.currentTarget;
+        const fields = new FormData(form);
+        const file = fields.get('file');
+        if (!file?.size || file.size > 50 * 1024 * 1024) {
+          setFeedback({ error: true, text: '请选择一份不超过 50 MiB 的音频文件' });
+          return;
+        }
+        void perform(async signal => {
+          const query = params();
+          query.set('extension', file.name.split('.').at(-1).toLowerCase());
+          query.set('occurredAt', fields.get('occurredAt') + '+08:00');
+          if (fields.get('callId')) query.set('callId', fields.get('callId'));
+          const response = await fetch(teamApi + 'recordings-upload?' + query, {
+            method: 'POST', body: file, signal,
+            headers: { 'content-type': 'application/octet-stream', 'x-sales-recording-metadata': encodeURIComponent(JSON.stringify({
+              note: fields.get('note'), participants: fields.get('participants'),
+            })) },
+          });
+          checkSession(response);
+          const result = await response.json();
+          if (!response.ok) throw new Error(result.error || '录音上传失败');
+          form.reset();
+          setFeedback({ text: result.duplicate ? '这份录音已导入' : '录音已上传，等待转写' });
+          await changed(signal);
+        });
+      };
+      const openTranscript = row => perform(async signal => {
+        const result = await salesApi('recordings?' + params(row.id), null, signal);
+        setEditing('');
+        setDetail(result.recording);
+      });
+      const write = (row, action, values = {}) => perform(async signal => {
+        const result = await salesApi('recordings?' + params(row.id), { action, version: row.transcriptVersion, ...values }, signal);
+        setEditing('');
+        setDetail(action === 'correct' ? result.recording : null);
+        setFeedback({ text: { correct: '转写已修订，相关分析与纪要待更新', retry: '已重新排队', revoke: '已撤销录音，相关分析与纪要待更新' }[action] });
+        await changed(signal);
+      });
+      const correct = event => {
+        event.preventDefault();
+        const form = new FormData(event.currentTarget);
+        const segments = detail.transcript.segments.map((part, index) => ({
+          ...part, text: form.get('text-' + index), speaker: form.get('speaker-' + index),
+        }));
+        void write(detail, 'correct', { segments });
+      };
+      return h('section', { className: 'sales-soft-card', 'aria-label': '电话录音' },
+        h('h3', null, '电话录音'),
+        data?.canUpload && h('form', { className: 'sales-form', onSubmit: upload },
+          h('label', null, '录音文件', h('input', { name: 'file', type: 'file', accept: '.mp3,.wav,.m4a,.ogg,.aac,.amr', required: true })),
+          h('label', null, '实际通话时间（UTC+8）', h('input', { name: 'occurredAt', type: 'datetime-local', required: true })),
+          data.manualCalls.length > 0 && h('label', null, '关联已有电话补录', h('select', { name: 'callId' },
+            h('option', { value: '' }, '按通话时间核对'),
+            ...data.manualCalls.map(row => h('option', { key: row.id, value: row.id },
+              when(row.occurredAt) + ' · ' + row.text.slice(0, 60))))),
+          h('label', null, '参与人（选填，以逗号分隔）', h('input', { name: 'participants', maxLength: 240 })),
+          h('label', null, '备注（选填）', h('textarea', { name: 'note', maxLength: 500, rows: 2 })),
+          button(busy ? '处理中…' : '上传录音', { type: 'submit', disabled: busy })),
+        feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status' }),
+        !data && !feedback && caption('正在读取电话录音…'),
+        data && (data.recordings.length ? h('ol', { className: 'sales-events' }, ...data.recordings.map(row => {
+          const media = row.mediaRef;
+          const current = detail?.id === row.id && detail.transcriptVersion === row.transcriptVersion;
+          return h('li', { key: row.id, 'data-revoked': Boolean(row.revokedAt) },
+            h('strong', null, when(row.occurredAt) + ' · ' + recordingStates[row.state]),
+            row.note && h('p', null, row.note),
+            row.issue && caption(row.issue, { role: 'status' }),
+            !row.revokedAt && h(Fragment, null,
+              h('audio', { src: media, controls: true, preload: 'none', 'aria-label': '播放电话录音' }),
+              h('div', { className: 'sales-actions' },
+                h('a', { href: media + '&download=1' }, '下载录音'),
+                row.state === 'ready' && button(current ? '收起原文' : '查看转写原文', {
+                  disabled: busy, onClick: () => current ? (setDetail(null), setEditing('')) : openTranscript(row),
+                }),
+                data.canEdit && row.state === 'failed' && button('重试转写', { disabled: busy, onClick: () => write(row, 'retry') }),
+                data.canEdit && button('撤销录音', { disabled: busy, onClick: () => setEditing('revoke:' + row.id) })),
+              editing === 'revoke:' + row.id && h('form', { className: 'sales-form', onSubmit: event => {
+                event.preventDefault();
+                void write(row, 'revoke', { reason: new FormData(event.currentTarget).get('reason') });
+              } },
+              h('label', null, '撤销原因', h('input', { name: 'reason', required: true, maxLength: 500 })),
+              button('确认撤销', { type: 'submit', disabled: busy }),
+              button('取消', { onClick: () => setEditing('') })),
+              current && detail.transcript && h(Fragment, null,
+                caption('转写版本 ' + row.transcriptVersion),
+                editing === 'correct' ? h('form', { className: 'sales-form', onSubmit: correct },
+                  ...detail.transcript.segments.map((part, index) => h('div', { key: index },
+                    h('label', null, part.startSec + '–' + part.endSec + ' 秒 · 说话人',
+                      h('input', { name: 'speaker-' + index, defaultValue: part.speaker, maxLength: 80 })),
+                    h('label', null, '转写文本', h('textarea', { name: 'text-' + index, defaultValue: part.text, required: true, rows: 2 })))),
+                  button('保存纠错并重新分析', { type: 'submit', disabled: busy }),
+                  button('取消', { onClick: () => setEditing('') })) :
+                  h(Fragment, null, ...detail.transcript.segments.map((part, index) =>
+                    h('p', { key: index }, part.startSec + '–' + part.endSec + ' 秒 · ' + part.speaker + ' · ' + part.text)),
+                  data.canEdit && button('纠错', { disabled: busy, onClick: () => setEditing('correct') })))));
+        })) : caption('暂无导入的电话录音。')));
+    }
+
     function CustomerDetail({ lead, agents, dailyAgents, role, busy, onSubmit, onRevokeBackfill, gradingReady,
       readOnly, onMasterUpload, masterReceipt, firstResponsePanel, initialPanel = 'overview', onClose, feedback, onOpenChat, phoneUnavailable }) {
       const [panel, setPanel] = useState(initialPanel);
@@ -1428,17 +1569,20 @@ const bundle = {
           h('option', { value: '' }, '选择跟进人'),
           ...agents.map(agent => h('option', { key: agent.id, value: agent.id }, agent.name))),
         button('确认分派', { type: 'submit', disabled: busy, className: 'sales-button sales-primary' }))
-        : canFollow ? h('form', { className: 'sales-form', onSubmit: e => onSubmit(e, 'follow'), key: 'follow-' + (lead.events?.[0]?.id || '') },
+        : canFollow ? h('form', { className: 'sales-form', onSubmit: e => onSubmit(e, phone && teamMode ? 'backfill' : 'follow'),
+          key: 'follow-' + (lead.events?.[0]?.id || '') },
           h('label', null, phone ? '电话沟通记录' : '记录跟进', h('textarea', {
             name: 'note', rows: 2, required: true, maxLength: 500,
             placeholder: '电话或线下沟通的情况写在这里，企微聊天会自动记录',
           })),
-          teamMode && lead.queueStatus !== 'closed' && followDate && followDate !== (lead.nextAt || '') && !lead.nextStep &&
+          phone && teamMode && h(Fragment, null, h('input', { type: 'hidden', name: 'channel', value: '电话' }),
+            h('label', null, '实际通话时间（UTC+8）', h('input', { type: 'datetime-local', name: 'occurredAt', required: true }))),
+          !phone && teamMode && lead.queueStatus !== 'closed' && followDate && followDate !== (lead.nextAt || '') && !lead.nextStep &&
             h('label', null, '下一步跟进', h('input', { name: 'followNextStep', required: true, maxLength: 240 })),
           h('div', { className: 'sales-actions sales-detail-actions' },
-            teamMode && h('label', null, '渠道', h('select', { name: 'channel', defaultValue: phone ? '电话' : '企微' },
+            !phone && teamMode && h('label', null, '渠道', h('select', { name: 'channel', defaultValue: '企微' },
               ...['企微', '电话', '其他'].map(channel => h('option', { key: channel }, channel)))),
-            lead.queueStatus !== 'closed' && h('label', null, '下次跟进', h('input', { name: 'nextAt', type: 'date',
+            !phone && lead.queueStatus !== 'closed' && h('label', null, '下次跟进', h('input', { name: 'nextAt', type: 'date',
               value: followDate, onChange: event => setFollowDate(event.target.value) })),
             button('保存', { type: 'submit', disabled: busy, className: 'sales-button sales-primary' }))) : null;
       const plan = dailyAgents && h('details', { className: 'sales-disclosure', ref: planEditor, open: editor ? true : undefined,
@@ -1510,8 +1654,8 @@ const bundle = {
               setting('预算', '根据客户表达整理', value('budget')),
               setting('联系方式', '客户的偏好', value('contact'))),
             followForm(),
-            phoneUnavailable && h('div', { className: 'sales-actions' },
-              button('导入电话录音', { disabled: true, title: '当前运行方式不支持录音转写' })),
+            teamMode && lead.owner && h('div', { className: 'sales-actions' },
+              button(canFollow && !phoneUnavailable ? '导入电话录音' : '查看电话录音', { onClick: () => setPanel('phone') })),
             plan,
             teamMode && h('details', { className: 'sales-disclosure' }, h('summary', null, '完整档案与修正'),
               h(CustomerDossier, { lead, role, canEdit: canFollow, onLoaded: setDossier })),
@@ -1541,8 +1685,7 @@ const bundle = {
             assistantOnly: true, customer: lead, generateOnOpen: replyGeneration, onEvidence: onOpenChat })
             : caption('请在团队工作台查看回复草稿。')),
           (panel === 'follow' || panel === 'phone') && h(Fragment, null,
-            panel === 'phone' && h('section', { className: 'sales-soft-card' },
-              h('h3', null, '导入电话录音'), caption('当前工作台没有可用的录音转写入口。可以在下方记录电话沟通。')),
+            panel === 'phone' && teamMode && h(CustomerRecordings, { leadId: lead.id, key: lead.id }),
             followForm(panel === 'phone'),
             teamMode && panel === 'follow' && h(NativeChatWorkspace, { leadId: lead.id, role, initialTab: 'followup', assistantOnly: true, customer: lead }),
             h('details', { className: 'sales-disclosure' }, h('summary', null, '原始跟进与分级记录'), history),

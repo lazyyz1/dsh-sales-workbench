@@ -84,6 +84,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     followup: null,
     followupError: '',
     followupFeedback: null,
+    recordings: [],
   };
   let followupRequest = 0;
   let followupPoll;
@@ -164,10 +165,30 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       state.followup = null;
       state.followupError = '';
       state.followupFeedback = null;
+      state.recordings = [];
     }
     state.data = data;
     state.leadId = data.active?.id || '';
     if (!data.active?.messages.some(item => item.id === state.selectedMessage)) state.selectedMessage = '';
+  }
+
+  const recordingsEndpoint = chatEndpoint.endsWith('/chat') && chatEndpoint.replace(/chat$/, 'recordings');
+  let recordingRequest = 0;
+  async function refreshRecordings(id = state.leadId) {
+    if (!recordingsEndpoint || !id || assistantOnly || lifecycle.signal.aborted) return;
+    const request = ++recordingRequest;
+    let recordings = [];
+    try {
+      const response = await fetch(recordingsEndpoint + '?' + new URLSearchParams({ customerId: id }), { signal: lifecycle.signal });
+      onSession?.(response);
+      if (response.ok) recordings = (await response.json()).recordings ?? [];
+    } catch { /* A later workspace refresh can reload the timeline. */ }
+    if (lifecycle.signal.aborted || request !== recordingRequest || state.leadId !== id ||
+        JSON.stringify(state.recordings) === JSON.stringify(recordings)) return;
+    const readinessChanged = state.recordings.some(row => row.state === 'ready') !== recordings.some(row => row.state === 'ready');
+    state.recordings = recordings;
+    paintConversation({ incremental: true });
+    if (readinessChanged && state.tab === 'portrait' && !dialog.open) paintAssistant();
   }
 
   async function load(leadId = state.leadId, { jump = false, actor = state.actor } = {}) {
@@ -191,6 +212,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     } finally {
       state.busy = '';
       paint();
+      void refreshRecordings();
       if (state.tab === 'followup') void readFollowup();
     }
   }
@@ -212,6 +234,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       const next = data.active;
       if (!lifecycle.signal.aborted && next?.id === previous.id) {
         applyData(data);
+        await refreshRecordings(previous.id);
         paintConversation({ incremental: true });
       }
     } catch {
@@ -337,7 +360,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const prior = scrollNode?.dataset.lead === lead.id ? scrollNode.scrollTop : null;
     const cited = new Set(analysisFor('portrait')?.evidence || []);
     const rows = [...lead.messages.map(item => ({ message: item, at: item.at })),
-      ...lead.followups.map(item => ({ followup: item, at: item.at }))].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+      ...lead.followups.map(item => ({ followup: item, at: item.at })),
+      ...state.recordings.map(item => ({ recording: item, at: item.occurredAt }))].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     let lastDay = '';
     const currentDate = today();
     const thread = rows.map(row => {
@@ -345,6 +369,15 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       const clock = fmt(time, row.at);
       const divider = date && date !== lastDay ? `<div class="day-divider">${date === currentDate ? '今天 · ' : ''}${escapeHtml(fmt(chatDay, row.at))}</div>` : '';
       lastDay = date;
+      if (row.recording) {
+        const recording = row.recording;
+        const label = { queued: '排队中', running: '转写中', ready: '已转写', failed: '转写失败', revoked: '已撤销' }[recording.state];
+        const evidence = [...cited].some(id => id.startsWith('recording:' + recording.id + ':'));
+        return divider + `<article class="follow-note"><h3>电话录音 · ${escapeHtml(clock)} · ${escapeHtml(label)}</h3>
+          ${recording.preview ? '<p>' + escapeHtml(recording.preview) + '</p>' : ''}
+          ${evidence ? '<span class="portrait-citation">画像依据</span>' : ''}
+          ${onOpenPhone ? '<button type="button" class="button plain" data-command="phone">查看电话录音</button>' : ''}</article>`;
+      }
       if (row.followup) return divider + `<article class="follow-note"><h3>跟进记录 · ${escapeHtml(row.followup.author)} · ${clock}</h3>
         <p>${escapeHtml(row.followup.text)}</p>
         ${row.followup.nextAt ? '<p class="muted">下次跟进 ' + escapeHtml(row.followup.nextAt) + '</p>' : ''}</article>`;
@@ -374,8 +407,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         <div class="head-actions">
           ${collector ? '<button type="button" class="button secondary" data-command="sync-wecom" title="后台会自动同步，点这里立即同步"' +
             (state.syncing ? ' disabled>同步中…</button>' : '>同步企微</button>') : ''}
-          ${onOpenPhone ? '<button type="button" class="button secondary" data-command="phone"' +
-            (phoneUnavailable ? ' disabled title="当前运行方式不支持录音转写"' : '') + '>导入电话录音</button>' : ''}
+          ${onOpenPhone ? '<button type="button" class="button secondary" data-command="phone">' +
+            (phoneUnavailable ? '查看电话录音' : '导入电话录音') + '</button>' : ''}
           ${onOpenDetail ? '<button type="button" class="button secondary" data-command="detail">资料</button>' : ''}
           ${state.actor === 'manager' && !lead.bound ? '<button type="button" class="button secondary" data-command="bind">关联会话</button>' : ''}
         </div>
@@ -661,7 +694,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     if (!lead) return '<p class="empty">请选择客户。</p>';
     const result = analysisFor('portrait');
     const history = lead.portraitHistory || [];
-    const canGenerate = lead.messages.some(portraitChatText) || lead.followups.length;
+    const canGenerate = lead.messages.some(portraitChatText) || lead.followups.length || state.recordings.some(row => row.state === 'ready');
     const button = '<button type="button" class="button secondary portrait-update" data-command="portrait"' +
       (state.busy || !canGenerate ? ' disabled' : '') + '>' +
       (state.busy === 'portrait' ? '分析中…' : result && !result.legacy ? '更新画像' : '生成画像') + '</button>';
@@ -673,7 +706,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         failed: '历史资料部分失败，可在客户档案中重试', unavailable: '历史资料等待配置分析模型' })[historyState.state] +
         ' · ' + historyState.done + ' / ' + historyState.total + ' 条') + '</p>' : '';
     if (!result?.portrait) return ratingCard + '<p class="analysis-placeholder">' + (canGenerate
-      ? '用已关联的聊天和跟进生成画像。' : '先关联企微聊天，或记录一次跟进。') + '</p>' + historyLabel + button + statistics;
+      ? '用聊天、跟进和电话转写生成画像。' : '请先同步聊天、记录跟进或导入电话录音。') + '</p>' + historyLabel + button + statistics;
     const profile = result.portrait;
     const fields = lead.dossier?.fields || lead.customerContext?.dossier;
     const scoped = lead.purchaseRating?.items.length ? lead.purchaseRating.active?.fields || {} : fields;
@@ -1314,6 +1347,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   if (autoRefresh) {
     const timer = setInterval(() => { if (!state.syncing) void refreshTimeline(); }, 60000);
     lifecycle.signal.addEventListener('abort', () => clearInterval(timer), { once: true });
+    document.addEventListener('sales-recordings-changed', () => { void refreshTimeline(); }, { signal: lifecycle.signal });
   }
   void load().then(() => {
     if (lifecycle.signal.aborted || !active()) return;

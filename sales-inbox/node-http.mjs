@@ -2,6 +2,19 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { RequestError } from './core/request-error.mjs';
 import { sanitizedHeaders, withRequestPeer } from './core/trusted-web.mjs';
+import { recordingUploadPath } from './recording-media.mjs';
+
+export function uploadStream(request) {
+  const chunks = request.iterator({ destroyOnReturn: false });
+  return new ReadableStream({
+    async pull(controller) {
+      const { value, done } = await chunks.next();
+      if (done) controller.close();
+      else controller.enqueue(value);
+    },
+    cancel() { void chunks.return().finally(() => request.resume()).catch(() => {}); },
+  });
+}
 
 export function localRequest(request, protocol = 'http:') {
   const { headers, socket, method } = request;
@@ -18,7 +31,8 @@ export function localRequest(request, protocol = 'http:') {
   }
   return withRequestPeer(new Request(protocol + '//' + host + request.url, {
     method, headers: sanitizedHeaders(headers),
-    ...(!['GET', 'HEAD'].includes(method) ? { body: Readable.toWeb(request), duplex: 'half' } : {}),
+    ...(!['GET', 'HEAD'].includes(method) ? { body: request.url.split('?')[0] === recordingUploadPath
+      ? uploadStream(request) : Readable.toWeb(request), duplex: 'half' } : {}),
   }), socket.remoteAddress);
 }
 

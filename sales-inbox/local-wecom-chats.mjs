@@ -203,8 +203,9 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       .run(lead, now() + 120000);
   }
 
-  function queueDossier(lead) {
+  function queueDossier(lead, transactionDb) {
     if (!trackDossier) return;
+    if (transactionDb) return markDossier(transactionDb, lead);
     const db = open();
     try { immediate(db, () => markDossier(db, lead)); } finally { db.close(); }
   }

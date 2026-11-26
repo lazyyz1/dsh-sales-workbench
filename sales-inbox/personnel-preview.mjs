@@ -15,7 +15,7 @@ const metrics = [
   { id: 'payment', label: '付款', detail: '按已核验的付款凭据计入，退款和撤销保留修订过程。' },
 ];
 
-export function makePersonnelPreview(leads, people, { date, today, dateFor, reviewRecords, appointmentRecords, diagnosisRecords, readMessages,
+export function makePersonnelPreview(leads, people, { date, today, dateFor, reviewRecords, appointmentRecords, diagnosisRecords, readMessages, readRecordings,
   canReadLead = () => true, funnel = { histories: [], coverage: {} } }) {
   const entries = new Map(people.map(person => [person.id, {
     id: person.id, name: person.name, wechatAdded: 0, communicationPending: 0, communicationConfirmed: 0,
@@ -111,7 +111,7 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
       return entries.has(last?.businessOwner ?? last?.by);
     });
     if (!mayRead && !historical && !cohortRow) continue;
-    const evidence = communicationSourcesByDate(lead, dateFor, readMessages);
+    const evidence = communicationSourcesByDate(lead, dateFor, readMessages, readRecordings);
     if (mayRead) for (const day of evidence.keys()) if (day <= today) allDates.add(day);
     for (const day of storedDays.get(lead.id) || []) {
       if (mayRead || [reviewRecords, appointmentRecords, diagnosisRecords].some(records => {

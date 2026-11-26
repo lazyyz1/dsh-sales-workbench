@@ -12,6 +12,7 @@ import { localRequest, writeResponse } from './node-http.mjs';
 import { createSalesGateway } from './sales-team-gateway.mjs';
 import { createServiceLogger } from './service-log.mjs';
 import { createFollowupBridgeServer, followupBridgePath } from './followup-bridge.mjs';
+import { audioBridgePath, createAudioBridgeServer } from './audio-bridge.mjs';
 import { withRequestPeer } from './core/trusted-web.mjs';
 import { acquireSchedulerLease } from './core/scheduler.mjs';
 
@@ -52,17 +53,21 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   }
   const isHarness = authorizer(proxyToken);
   const bridgeToken = (options.env || process.env).DSH_SALES_FOLLOWUP_BRIDGE_TOKEN;
+  const audioToken = (options.env || process.env).DSH_SALES_ASR_BRIDGE_TOKEN;
+  if (audioToken && (audioToken === bridgeToken || audioToken === proxyToken)) throw new Error('录音任务桥必须使用独立密钥');
   let actualPort;
   const release = acquireSchedulerLease(dataDir);
   let core;
-  let followupBridge;
+  let followupBridge, audioBridge;
   try {
     core = createWorkbenchCore({
       dataDir, clock, fetch: fetchImpl, logger,
-      config: { ...options, harnessEntry: false, schedulerLeaseHeld: true, transcribe: undefined, followupBridge: Boolean(bridgeToken),
+      config: { ...options, harnessEntry: false, schedulerLeaseHeld: true, transcribe: undefined,
+        followupBridge: Boolean(bridgeToken), audioBridge: Boolean(audioToken),
         prepareHost: options.prepareHost === true, workerHome: options.workerHome || dataDir, workerPort: () => actualPort },
     });
     followupBridge = createFollowupBridgeServer({ token: bridgeToken, worker: core.followup, heartbeat: core.followup.heartbeat });
+    audioBridge = createAudioBridgeServer({ token: audioToken, recordings: core.recordings, fallback: core.recordings.fallback });
   } catch (error) {
     try { await core?.stop(); } finally { release(); }
     throw error;
@@ -70,6 +75,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
 
   async function dispatch(request, trustedTeam = false) {
     const path = new URL(request.url).pathname;
+    if (path === audioBridgePath) return trustedTeam ? reply(404, { error: '找不到此操作' }) : audioBridge(request);
     if (path === followupBridgePath) return trustedTeam ? reply(404, { error: '找不到此操作' }) : followupBridge(request);
     if (path === '/healthz') {
       if (request.method !== 'GET') return reply(405, { error: '只允许读取' });
