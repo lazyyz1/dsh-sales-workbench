@@ -61,7 +61,7 @@
           configured && selected?.capabilities?.edit && button(busy ? '正在上传…' : '手动上传飞书', { disabled: busy || !customer,
             className: 'sales-button sales-primary', onClick: () => void upload() }),
           configured && button('预览自动填充', { disabled: busy || !customer, onClick: () => void seeChanges() }),
-          customer?.url && h('a', { href: receipt?.target === customer.url && receipt?.url ? receipt.url : customer.url,
+          httpsLink(customer?.url) && h('a', { href: (receipt?.target === customer.url && httpsLink(receipt.url)) || httpsLink(customer.url),
             target: '_blank', rel: 'noreferrer' }, '打开飞书客户主表')) : caption('暂无客户'),
         error && h('div', { className: 'sales-actions' }, caption(error, { role: 'alert' }),
           !customer && button('重新读取', { onClick: () => setRevision(value => value + 1) })),
@@ -310,7 +310,7 @@
               h('td', null, activity?.followEvents ?? 0), h('td', null, activity?.phoneCustomers ?? 0),
               showReceipts && h('td', null, activity?.dailyStatus || '未产生业务',
                 activity?.syncState === 'updated' && caption('有更新待上传'),
-                receipt && h('a', { href: receipt.url, target: '_blank', rel: 'noreferrer' }, ' · 上次回执')));
+                httpsLink(receipt?.url) && h('a', { href: httpsLink(receipt.url), target: '_blank', rel: 'noreferrer' }, ' · 上次回执')));
           })),
           h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, '合计'), ...cells(report.totals, false),
             ...['followed', 'chatFollowed', 'manualFollowed'].map(key => h('td', { key }, report.activityTotal?.[key] ?? 0)),

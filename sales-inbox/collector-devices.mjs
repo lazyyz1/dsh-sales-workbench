@@ -6,6 +6,8 @@ import { collectorStatuses, isNewerVersion, maxPackageBytes, normalFreshness, no
 import { addCollectorConfig, appendZipEntries, collectorPackageVersion } from './collector/zip.mjs';
 import { wecomBindingStatus, wecomMismatchMessage } from './people.mjs';
 import { windowsInstaller } from './setup/staff-installer.mjs';
+import { rateLimit } from './core/trusted-web.mjs';
+import { revokeDevice } from './core/revocation.mjs';
 
 const pairingLifetime = 15 * 60000;
 const manualCollectionLifetime = 3 * 60000;
@@ -20,6 +22,15 @@ const reply = (value, status = 200) => Response.json(value, { status, headers: {
 
 export function createCollectorDevices({ storage, directory, tenant, corpId, publicOrigin, publicTls = () => undefined, releaseDir, now = Date.now }) {
   const records = storage.doc('collector-devices');
+  const anonymous = storage.doc('collector-anonymous-pairing');
+  if (!storage.readOnly) storage.transaction(() => {
+    for (const [id, row] of records.entries()) {
+      if (!row.anonymous || row.personId || row.signingKey) continue;
+      if (row.expiresAt > now()) anonymous.set(id, row);
+      records.delete(id);
+    }
+  });
+  const anonymousAllowed = rateLimit(now, { limit: 16, capacity: 512, duration: 60000 });
   const names = storage.doc('collector-member-names');
   const installKey = randomBytes(32);
   const installCode = id => id + '.' + createHmac('sha256', installKey).update(id).digest('base64url');
@@ -37,7 +48,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   function issue(person, installSession) {
     return storage.transaction(() => {
       for (const [id, row] of records.entries()) {
-        if (!row.signingKey && (row.expiresAt <= now() ||
+        if (row.pairedAt == null && !row.signingKey && (row.expiresAt <= now() ||
           installSession && row.installSession === installSession && row.personId === person.id)) records.delete(id);
       }
       const id = randomUUID();
@@ -53,37 +64,36 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
 
   const unavailable = () => new RequestError(410, '配对码已过期或已用过，请重新下载采集助手');
   function pending(id) {
-    const row = idPattern.test(id || '') && records.get(id);
+    const row = typeof id === 'string' && idPattern.test(id) && (records.get(id) || anonymous.get(id));
     if (!(row?.anonymous && !row.personId || current(row)) || row.expiresAt <= now()) throw unavailable();
     return row;
   }
   const signature = (id, row, nonce) => createHmac('sha256', row.signingKey).update(id + '.' + nonce).digest('base64url');
 
-  function begin({ code, nonce, name } = {}) {
+  function begin({ code, nonce, name } = {}, peer = 'unknown') {
     if (typeof nonce !== 'string' || !keyPattern.test(nonce) ||
       typeof name !== 'string' || !name.trim() || name.length > 100) throw unavailable();
     return storage.transaction(() => {
       if (code === undefined) {
         const proof = hash(nonce);
         let active = 0;
-        for (const [id, row] of records.entries()) {
-          if (!row.anonymous) continue;
+        for (const [id, row] of anonymous.entries()) {
           if (row.expiresAt <= now()) {
-            if (!row.signingKey) records.delete(id);
+            anonymous.delete(id);
             continue;
           }
-          if (row.nonce === proof && (!row.personId || current(row))) return { id };
+          if (equal(row.nonce, proof)) return { id };
           active++;
         }
-        if (active >= 256) throw new RequestError(429, '待确认的电脑过多，请稍后再试');
+        if (active >= 256 || !anonymousAllowed(peer)) throw new RequestError(429, '待确认的电脑过多，请稍后再试');
         const id = randomUUID();
-        records.set(id, { anonymous: true, nonce: proof, name: name.trim(), expiresAt: now() + pairingLifetime });
+        anonymous.set(id, { anonymous: true, nonce: proof, name: name.trim(), expiresAt: now() + pairingLifetime });
         return { id };
       }
       if (typeof code !== 'string' || code.length !== 80) throw unavailable();
       const id = code.split('.')[0];
       const row = pending(id);
-      if (!equal(row.code, hash(code)) || (row.nonce && !equal(row.nonce, hash(nonce)))) throw unavailable();
+      if (!row.personId || !equal(row.code, hash(code)) || (row.nonce && !equal(row.nonce, hash(nonce)))) throw unavailable();
       if (!row.nonce) records.set(id, { ...row, nonce: hash(nonce), name: name.trim() });
       return { id };
     });
@@ -105,8 +115,9 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
           throw new RequestError(409, '请先选定你的企业微信账号');
         }
         const time = now();
-        records.set(id, { ...row, ...identityFor(person), code: null, signingKey: random(), pairedAt: time,
+        records.set(id, { ...row, anonymous: false, ...identityFor(person), code: null, signingKey: random(), pairedAt: time,
           ...(row.installSession && { expiresAt: time + pairingLifetime }) });
+        if (row.anonymous) anonymous.delete(id);
       }
       return { name: row.name, confirmed: confirm || Boolean(row.signingKey) };
     };
@@ -125,7 +136,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   }
 
   function claim({ id, nonce } = {}) {
-    if (!keyPattern.test(nonce || '')) throw unavailable();
+    if (typeof nonce !== 'string' || !keyPattern.test(nonce)) throw unavailable();
     const row = pending(id);
     if (!equal(row.nonce, hash(nonce))) throw unavailable();
     return row.signingKey ? { token: [id, nonce, signature(id, row, nonce)].join('.') } : { waiting: true };
@@ -151,13 +162,13 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   function revoke(personId, id) {
     storage.transaction(() => {
       const row = idPattern.test(id || '') && records.get(id);
-      if (!row?.signingKey || row.personId !== personId) throw new RequestError(404, '找不到这台设备');
-      if (row.revokedAt == null) records.set(id, { ...row, revokedAt: now(), lastSuccessAt: null });
+      if ((!row?.signingKey && row?.pairedAt == null) || row.personId !== personId) throw new RequestError(404, '找不到这台设备');
+      if (row.revokedAt == null) records.set(id, revokeDevice(row, now()));
     });
   }
 
   function list(personId) {
-    return records.entries().filter(([, row]) => row.personId === personId && row.signingKey).map(([id, row]) => {
+    return records.entries().filter(([, row]) => row.personId === personId && (row.signingKey || row.pairedAt != null)).map(([id, row]) => {
       const state = current(row) ? row.state || 'pairing' : 'revoked';
       const [label, help, color] = collectorStatuses[state];
       const disconnected = state !== 'revoked' && deviceOffline(row);
@@ -260,10 +271,12 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   }
 
   function confirmSource(auth) {
-    const active = auth.actor.assertCurrent().row;
-    if (active.verifiedState && active.verifiedAt === auth.row.verifiedAt && active.verifiedSource === auth.row.verifiedSource) {
-      records.update(auth.id, row => ({ ...row, sourceConfirmed: true }));
-    }
+    storage.transaction(() => {
+      const active = auth.actor.assertCurrent().row;
+      if (active.verifiedState && active.verifiedAt === auth.row.verifiedAt && active.verifiedSource === auth.row.verifiedSource) {
+        records.update(auth.id, row => ({ ...row, sourceConfirmed: true }));
+      }
+    });
   }
 
   function rejectSource(auth, interval) {
@@ -309,7 +322,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   function evidence(tenantKey) {
     const latest = new Map();
     for (const [, row] of records.entries()) {
-      if (row.tenant !== tenantKey || !row.signingKey) continue;
+      if (row.tenant !== tenantKey || !row.signingKey && row.pairedAt == null) continue;
       const authorized = current(row);
       const lastSuccessAt = authorized ? row.lastSuccessAt || 0 : 0;
       const lastReportAt = row.lastReportAt ?? row.pairedAt;

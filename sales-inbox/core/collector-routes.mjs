@@ -3,6 +3,7 @@ import { archiveNameConflicts, checkArchiveAccount, confirmableArchiveAccount } 
 import { normalInterval, urgentInterval } from '../collector/protocol.mjs';
 import { RequestError } from './request-error.mjs';
 import { wecomBindingStatus, wecomMismatchMessage } from '../people.mjs';
+import { requestPeer } from './trusted-web.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 
@@ -24,7 +25,7 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
     }
     if (!request.headers.get('content-type')?.startsWith('application/json')) return json({ error: '提交格式有误' }, 415);
     const body = await request.json();
-    if (body?.action === 'begin') return json(devices.begin(body));
+    if (body?.action === 'begin') return json(devices.begin(body, requestPeer(request)));
     if (body?.action === 'claim') return json(devices.claim(body));
     const auth = devices.authenticate(request.headers.get('authorization'));
     const mismatch = wecomBindingStatus(auth.person) === 'mismatch';
@@ -80,7 +81,7 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
     return json({ error: '找不到此操作' }, 404);
   }
 
-  async function browserRoute(request, person, sessionKey) {
+  async function browserRoute(request, person, sessionKey, assertCurrent = () => {}) {
     const url = new URL(request.url);
     const id = url.searchParams.get('pair');
     if (request.method === 'GET') {
@@ -91,6 +92,7 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
     }
     if (!request.headers.get('content-type')?.startsWith('application/json')) return json({ error: '提交格式有误' }, 415);
     const body = await request.json();
+    assertCurrent();
     if (body?.action === 'download') return devices.download(person);
     if (body?.action === 'prepare-install') return json(devices.prepareInstaller(person, sessionKey), 201);
     if (body?.action === 'pair') return json(devices.pairing(body.id, person.id, true, sessionKey));

@@ -10,6 +10,7 @@ import { SandboxBlocked } from '../sandbox.mjs';
 import { feishuCallbackPath } from './feishu-oauth.mjs';
 import { reconcileSetupTables } from './setup-tables.mjs';
 import { staffQr } from './staff-qr.mjs';
+import { publicHttpsOrigin } from './trusted-web.mjs';
 
 const definitions = {
   feishu: ['公司飞书', [['token', '能取到访问凭证'], ['tenant', '本公司租户'], ['callback', '登录回调可用']]],
@@ -62,10 +63,10 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     return state?.corpId === config.get('worker')?.corpId ? state : undefined;
   };
   const originFor = request => {
-    const configured = URL.parse(publicOrigin || config.get('feishu')?.publicOrigin || '') || gatewayConfig()?.origin;
-    if (configured) return configured;
+    const configured = gatewayConfig()?.origin.origin || publicHttpsOrigin(publicOrigin || config.get('feishu')?.publicOrigin);
+    if (configured) return new URL(configured);
     const local = new URL(request.url);
-    return ['127.0.0.1', 'localhost', '[::1]'].includes(local.hostname) ? local : null;
+    return ['127.0.0.1', 'localhost', '[::1]'].includes(local.hostname) ? new URL(local.origin) : null;
   };
   function step(id, request) {
     const [title, specs] = definitions[id];

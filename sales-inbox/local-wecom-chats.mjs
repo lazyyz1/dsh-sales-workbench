@@ -267,8 +267,9 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     }, { byTarget, unmatched });
   }
 
-  async function receive(request, actor, leadsFor) {
-    if (actor === 'manager') return reply({ error: '请使用负责此客户的销售账号' }, 403);
+  async function receive(request, context, leadsFor) {
+    const actor = actorId(context);
+    if (hasAllScope(context)) return reply({ error: '请使用负责此客户的销售账号' }, 403);
     if (!request.headers.get('content-type')?.startsWith('application/json')) return reply({ error: '上传格式有误' }, 415);
     let body;
     try { body = await request.json(); }
@@ -280,6 +281,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     const db = open();
     try {
       db.exec('BEGIN IMMEDIATE');
+      withDatabase(db, () => assertActorCurrent(context));
       const lead = withDatabase(db, () => leadsFor(actor).find(row => row.id === body.leadId && row.wecom));
       if (!lead) return reply({ error: '找不到你负责的这位企微客户' }, 404);
       const ownerLink = db.prepare('SELECT source FROM local_chats WHERE owner = ? AND lead = ?').get(actor, lead.id);
@@ -298,7 +300,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   }
 
   async function onboard(request, actor, leadsFor) {
-    if (!actor.tenant || !actor.employee || !actor.owner || actor.owner === 'manager') {
+    if (!actor.tenant || !actor.employee || !actor.owner || hasAllScope(actor) || actor.owner === 'manager') {
       return reply({ error: '请使用公司的销售账号' }, 403);
     }
     if (request.method === 'GET') return reply({ source: currentSource(actor) });
@@ -542,7 +544,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   }
 
   function applyClaim(db, actor, leads, scope, params, body, bulk) {
-    const manager = actor.owner === 'manager';
+    const manager = hasAllScope(actor) || actor.owner === 'manager';
     const reason = clean(body.reason, 500);
     const legacyProjection = name => {
       const staged = db.prepare('SELECT body FROM customer_identity_files WHERE name = ?').get(name);
@@ -629,15 +631,15 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   // 页内「待认领」标签上的数字：销售只算自己的，老板算全部。
   function pendingClaimCount(tenant, owner) {
     if (!tenant || !owner) return 0;
-    const manager = owner === 'manager';
+    const manager = hasAllScope(owner);
     return readExisting(db => hasTable(db, 'employee_chat_claims')
       ? db.prepare("SELECT count(*) n FROM employee_chat_claims c WHERE c.tenant IN (?, '') AND c.status = 'pending'" +
-        (manager ? '' : ' AND c.owner = ?')).get(...(manager ? [tenant] : [tenant, owner])).n : 0, 0);
+        (manager ? '' : ' AND c.owner = ?')).get(...(manager ? [tenant] : [tenant, actorId(owner)])).n : 0, 0);
   }
 
   async function claims(request, actor, leadsFor) {
     if (!actor.tenant || !actor.owner) return reply({ error: '请使用公司的销售账号' }, 403);
-    const manager = actor.owner === 'manager';
+    const manager = hasAllScope(actor) || actor.owner === 'manager';
     const scope = "c.tenant IN (?, '')" + (manager ? '' : ' AND c.owner = ?');
     const params = manager ? [actor.tenant] : [actor.tenant, actor.owner];
     if (request.method === 'GET') return reply({ ...(manager ? { coverage: coverage(actor.tenant) } : {}), claims: readExisting(db => hasTable(db, 'employee_chat_claims')
@@ -668,6 +670,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     const db = open();
     try {
       db.exec('BEGIN IMMEDIATE');
+      withDatabase(db, () => assertActorCurrent(actor));
       const leads = withDatabase(db, () => leadsFor('manager'));
       for (const item of selections) {
         const result = applyClaim(db, actor, leads, scope, params, bulk ? { ...item, action: 'attach' } : item, bulk);
@@ -687,3 +690,4 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   return { summary, firstResponseEvidence, receive, onboard, claims, pendingClaimCount, claimEvents, importedLeads, saveImportedLeads,
     queueDossier, dossierJobs, dossierJob, finishDossier, commitCustomerAnalysis };
 }
+import { actorId, assertActorCurrent, hasAllScope } from './core/authorization.mjs';

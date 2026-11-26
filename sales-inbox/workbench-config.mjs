@@ -159,6 +159,7 @@ export function createWorkbenchConfig(folder, { env = process.env, legacy, readO
   function setMany(values) {
     if (readOnly) throw new Error('当前工作台配置只读');
     return withDb(true, db => {
+      assertBrowserWrite();
       for (const [section, value] of Object.entries(values)) put(db, section, value);
     });
   }
@@ -173,3 +174,4 @@ export function createWorkbenchConfig(folder, { env = process.env, legacy, readO
   });
   return { get, stored, setMany, env: effectiveEnv };
 }
+import { assertBrowserWrite } from './core/authorization.mjs';

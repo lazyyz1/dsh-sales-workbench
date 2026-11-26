@@ -1,6 +1,7 @@
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { assertActorCurrent, hasAllScope } from './core/authorization.mjs';
 import { collectionIssues, collectionWindow, defaultCollectionHours, validCollectionHours } from './setup/employee-harness/collection-hours.mjs';
 
 const staleAfter = 2 * 60 * 60 * 1000;
@@ -18,7 +19,7 @@ export function createEmployeeCollectionStatus(folder, { now = Date.now } = {}) 
   const filename = join(folder, 'employee-collection.sqlite');
 
   async function receive(request, actor) {
-    if (!actor.tenant || !actor.employee || !actor.owner || actor.owner === 'manager') {
+    if (!actor.tenant || !actor.employee || !actor.owner || hasAllScope(actor) || actor.owner === 'manager') {
       return json({ error: '请使用公司的销售账号上报' }, 403);
     }
     if (request.method !== 'POST') return json({ error: '操作方式不支持' }, 405);
@@ -33,6 +34,7 @@ export function createEmployeeCollectionStatus(folder, { now = Date.now } = {}) 
       return json({ error: '采集状态有误' }, 400);
     }
     const at = now();
+    assertActorCurrent(actor);
     const db = new DatabaseSync(filename);
     try {
       db.exec(`PRAGMA busy_timeout = 3000;

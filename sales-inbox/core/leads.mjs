@@ -1,4 +1,4 @@
-import { createHash } from 'node:crypto';
+import { createHash, timingSafeEqual } from 'node:crypto';
 import { storeLead, WorkbenchStorageError } from '../store/index.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
 import { manualGradeLocked } from '../sales-grading.mjs';
@@ -217,8 +217,10 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
   function wecomWorker(request) {
     if (request.headers.get('origin') || request.headers.get('sec-fetch-site')) return false;
     const secret = readSyncConfig().secret;
-    return typeof secret === 'string' && secret.trim().length >= 20 &&
-      request.headers.get('x-sales-pilot') === createHash('sha256').update('sales-wecom-import:' + secret.trim()).digest('hex');
+    const signature = request.headers.get('x-sales-pilot');
+    if (typeof secret !== 'string' || secret.trim().length < 20 || !/^[a-f0-9]{64}$/.test(signature || '')) return false;
+    const expected = createHash('sha256').update('sales-wecom-import:' + secret.trim()).digest();
+    return timingSafeEqual(Buffer.from(signature, 'hex'), expected);
   }
 
   const intakeUploads = storage.doc('intake-uploads');
@@ -334,6 +336,9 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
             const lead = storeLead(storage, body.id, current => {
               if ((!current?.wecom && !isLocalWeComCustomerId(body.id)) || !current?.owner ||
                   current.owner.id !== body.actor) throw new RequestError(403, '请切换为企微接待人。');
+              if (accounts.directory?.get(current.owner.id)?.status === 'disabled') {
+                throw new RequestError(403, '该客户负责人已停用，请先转交客户。');
+              }
               if (body.action === 'sync') return undefined;
               const at = new Date(now()).toISOString();
               const next = projectLead(current);

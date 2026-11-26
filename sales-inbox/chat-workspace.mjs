@@ -1,3 +1,5 @@
+import { actorId, assertActorCurrent, can, canReadOwner, hasAllScope } from './core/authorization.mjs';
+import { RequestError } from './core/request-error.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { workbenchFor } from './store/index.mjs';
@@ -129,13 +131,14 @@ export function createChatWorkspace({
     const leads = loadLeads();
     const owners = new Map();
     for (const lead of leads) if (lead.owner) owners.set(lead.owner.id, lead.owner.name);
-    if (actor !== 'manager' && !owners.has(actor)) {
-      const member = findMember?.(actor);
+    const id = actorId(actor);
+    if (!hasAllScope(actor) && !owners.has(id)) {
+      const member = findMember?.(id);
       if (!member) throw new WorkspaceError(403, '销售身份无效，请重新登录');
-      owners.set(actor, member.name);
+      owners.set(id, member.name);
     }
     return {
-      allowed: actor === 'manager' ? leads : leads.filter(lead => lead.owner?.id === actor),
+      allowed: leads.filter(lead => canReadOwner(actor, lead.owner?.id)),
       roles: [{ id: 'manager', name: '老板' }, ...Array.from(owners, ([id, name]) => ({ id, name }))],
     };
   }
@@ -276,7 +279,7 @@ export function createChatWorkspace({
     return { readable: existsSync(archivePath) || linkedCustomers > 0, linkedCustomers, messageCount };
   }
 
-  function view(actor, leadId, employee = actor) {
+  function view(actor, leadId, employee = actorId(actor)) {
     const { allowed, roles } = scope(actor);
     const data = state();
     const { conversations, customers } = archiveCustomers(allowed, data);
@@ -297,8 +300,8 @@ export function createChatWorkspace({
     const legacy = detail ? legacyPortrait(lead, detail) : null;
     if (legacy) portraits.push(legacy);
     return {
-      roles, customers, cases: data.cases.filter(item => actor === 'manager' || item.status === 'published').map(projectCase),
-      choices: actor === 'manager' ? conversations.filter(item => sourceAllowed(item.source)).map(item => ({
+      roles, customers, cases: data.cases.filter(item => can(actor, 'chat:review') || item.status === 'published').map(projectCase),
+      choices: can(actor, 'chat:review') ? conversations.filter(item => sourceAllowed(item.source)).map(item => ({
         ...item, used: data.bindings.some(binding => binding.chatKey === item.id && binding.leadId !== lead?.id),
       })) : [],
       active: selected ? {
@@ -307,7 +310,7 @@ export function createChatWorkspace({
         dossier: detail.dossier,
         purchaseRating: unifiedAnalysis?.().rating?.(lead),
         followups: detail.followups, portraitHistory: portraits, replyHistory: history('reply'),
-        reviewHistory: actor === 'manager' ? history('review') : [],
+        reviewHistory: can(actor, 'chat:review') ? history('review') : [],
         matchedCases: detail.cases,
       } : null,
     };
@@ -461,7 +464,7 @@ export function createChatWorkspace({
     const { allowed } = scope(actor);
     const lead = allowed.find(item => item.id === body.leadId);
     const command = body.action;
-    if (['bind', 'review', 'case-draft', 'case-publish', 'case-withdraw'].includes(command) && actor !== 'manager') {
+    if (['bind', 'review', 'case-draft', 'case-publish', 'case-withdraw'].includes(command) && !can(actor, 'chat:review')) {
       throw new WorkspaceError(403, '请使用老板账号操作');
     }
     const data = state();
@@ -476,7 +479,7 @@ export function createChatWorkspace({
             throw new WorkspaceError(409, '该会话已关联其他客户');
           }
           current.bindings = current.bindings.filter(item => item.leadId !== lead.id);
-          current.bindings.push({ leadId: lead.id, chatKey: chat.id, ...(actor === lead.owner?.id ? { ownerId: actor } : {}) });
+          current.bindings.push({ leadId: lead.id, chatKey: chat.id, ...(!hasAllScope(actor) && actorId(actor) === lead.owner?.id ? { ownerId: actorId(actor) } : {}) });
         });
         queueAnalysis?.(lead.id);
         break;
@@ -519,7 +522,7 @@ export function createChatWorkspace({
         }
         const candidate = url.searchParams.get('candidate');
         if (candidate) {
-          if (actor !== 'manager') throw new WorkspaceError(403, '请使用老板账号操作');
+          if (!can(actor, 'chat:review')) throw new WorkspaceError(403, '请使用老板账号操作');
           const chats = archiveSnapshot(archivePath, null, true).conversations;
           if (!chats.some(chat => chat.id === candidate && sourceAllowed(chat.source))) {
             throw new WorkspaceError(404, '找不到这个单聊会话');
@@ -539,13 +542,14 @@ export function createChatWorkspace({
         if (raw.length > 8192) throw new WorkspaceError(413, '提交内容太长');
         const body = JSON.parse(raw);
         if (!body || typeof body !== 'object' || Array.isArray(body)) throw new WorkspaceError(400, '提交内容格式有误');
+        assertActorCurrent(actor);
         result = await action(actor, body, employee);
       } else {
         throw new WorkspaceError(405, '操作方式不支持');
       }
       return Response.json(result, { headers: { 'cache-control': 'no-store' } });
     } catch (error) {
-      const known = error instanceof WorkspaceError || error instanceof CustomerAnalysisError;
+      const known = error instanceof RequestError || error instanceof WorkspaceError || error instanceof CustomerAnalysisError;
       const status = known ? error.status : error instanceof SyntaxError ? 400 : 500;
       const message = known ? error.message
         : error instanceof SyntaxError ? '数据格式有误' : '暂时无法读取聊单工作台';

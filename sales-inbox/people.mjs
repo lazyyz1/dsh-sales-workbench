@@ -1,3 +1,4 @@
+import { createRevocationService } from './core/revocation.mjs';
 import { randomUUID } from 'node:crypto';
 import { RequestError } from './core/request-error.mjs';
 import { weComOwnerId } from './sales-wecom-login.mjs';
@@ -69,6 +70,7 @@ export function insertPerson(db, { id = newPersonId(), name, status = 'active', 
 }
 
 export function createPeople(storage, now = Date.now) {
+  const revocation = createRevocationService(storage, now, auditPerson);
   const at = () => new Date(now()).toISOString();
   const get = id => storage.read(db => db.prepare('SELECT * FROM people WHERE id = ?').get(id));
   const list = () => storage.read(db => db.prepare('SELECT * FROM people ORDER BY rowid').all());
@@ -151,14 +153,16 @@ export function createPeople(storage, now = Date.now) {
   }
 
   function bind(id, identity, { actorId = id, admin = false, bindingStatus = 'verified' } = {}) {
-    return storage.read(db => {
+    return storage.transaction(() => storage.read(db => {
       const current = get(id);
       if (!current || current.status !== 'active') throw new RequestError(409, '人员状态已变更，请重新登录');
       const { corpId, userId } = identity;
       const canonical = resolvePerson({ wecomCorpId: corpId, wecomUserId: userId });
       const linked = canonical ?? unresolvedLegacyBinding(db, corpId, userId);
       if (canonical?.id === id) {
-        if (wecomBindingStatus(current) !== bindingStatus) setBindingStatus(id, actorId, bindingStatus);
+        if (admin || wecomBindingStatus(current) === 'mismatch') {
+          revocation.revoke(current, actorId, 'rebind', { corpId, userId }, () => setBindingStatus(id, actorId, bindingStatus));
+        } else if (wecomBindingStatus(current) !== bindingStatus) setBindingStatus(id, actorId, bindingStatus);
         return id;
       }
       if (current.wecom_user_id && !admin) throw new RequestError(409, '请联系管理员换绑企业微信');
@@ -182,13 +186,18 @@ export function createPeople(storage, now = Date.now) {
         auditPerson(db, linked.id, linked.id, 'bind', time, { corpId, userId, merged: id, bindingStatus });
         return linked.id;
       }
-      db.prepare('UPDATE people SET wecom_corp_id = ?, wecom_user_id = ?, wecom_binding_status = ?, updated_at = ? WHERE id = ?')
+      const change = () => db.prepare('UPDATE people SET wecom_corp_id = ?, wecom_user_id = ?, wecom_binding_status = ?, updated_at = ? WHERE id = ?')
         .run(corpId, userId, bindingStatus, time, id);
-      auditPerson(db, id, actorId, current.wecom_user_id ? 'rebind' : 'bind', time, {
+      const detail = {
         previousCorpId: current.wecom_corp_id, previousUserId: current.wecom_user_id, corpId, userId, bindingStatus,
-      });
+      };
+      if (admin || current.wecom_user_id) revocation.revoke(current, actorId, 'rebind', detail, change);
+      else {
+        change();
+        auditPerson(db, id, actorId, 'bind', time, detail);
+      }
       return id;
-    });
+    }));
   }
 
   function setBindingStatus(id, actorId, status, detail = {}) {
@@ -203,9 +212,9 @@ export function createPeople(storage, now = Date.now) {
   }
 
   function releaseUnverifiedBinding(person, memberName) {
-    return storage.read(db => {
-      const time = at();
-      const id = insertPerson(db, { name: person.name, role: person.role }, time);
+    let id;
+    revocation.revoke(person, person.id, 'wecom-reselect', { corpId: person.wecom_corp_id, userId: person.wecom_user_id }, (db, time) => {
+      id = insertPerson(db, { name: person.name, role: person.role }, time);
       db.prepare(`UPDATE people SET name = ?, role = 'sales', status = 'pending-login', feishu_tenant = NULL,
         feishu_app_id = NULL, feishu_open_id = NULL, feishu_union_id = NULL, feishu_user_id = NULL,
         wecom_binding_status = NULL, updated_at = ? WHERE id = ?`).run(memberName || person.name, time, person.id);
@@ -214,34 +223,43 @@ export function createPeople(storage, now = Date.now) {
         feishu_union_id = ?, feishu_user_id = ? WHERE id = ?`).run(person.feishu_tenant, person.feishu_app_id,
         person.feishu_open_id, person.feishu_union_id, person.feishu_user_id, id);
       db.prepare("UPDATE people_aliases SET person_id = ? WHERE person_id = ? AND legacy_id GLOB 'feishu-*'").run(id, person.id);
-      auditPerson(db, person.id, id, 'wecom-reselect', time, { corpId: person.wecom_corp_id, userId: person.wecom_user_id });
-      return id;
+    });
+    return id;
+  }
+
+  function offboard(id, actorId, type = 'disable', detail = {}) {
+    return storage.transaction(() => {
+      const person = get(id);
+      if (!person) throw new RequestError(404, '找不到该人员');
+      revocation.revoke(person, actorId, type, detail, (db, time) => {
+        db.prepare("UPDATE people SET status = 'disabled', updated_at = ? WHERE id = ?").run(time, id);
+      });
     });
   }
 
   function manage(id, actorId, action, value) {
-    return storage.read(db => {
+    if (action === 'disable') return offboard(id, actorId);
+    return storage.transaction(() => storage.read(db => {
       const current = get(id);
       if (!current) throw new RequestError(404, '找不到该人员');
       const time = at();
-      if (current.role === 'admin' && current.status === 'active' &&
-          (action === 'disable' || action === 'unbind' || (action === 'role' && value !== 'admin')) &&
-          !db.prepare(`SELECT 1 FROM people WHERE id <> ? AND role = 'admin' AND status = 'active'
-            AND wecom_user_id IS NOT NULL AND coalesce(wecom_binding_status, 'verified') = 'verified'`)
-            .get(id)) throw new RequestError(409, '请先保留另一位已绑定企微的管理员');
       if (action === 'role' && ['sales', 'manager', 'admin'].includes(value)) {
+        if (value !== 'admin') revocation.protectAdmin(db, current);
         if (!current.feishu_open_id) throw new RequestError(409, '请等待该人员完成首次登录');
         db.prepare('UPDATE people SET role = ?, updated_at = ? WHERE id = ?').run(value, time, id);
         auditPerson(db, id, actorId, 'role', time, { from: current.role, to: value });
-      } else if (action === 'disable') {
-        db.prepare("UPDATE people SET status = 'disabled', updated_at = ? WHERE id = ?").run(time, id);
-        auditPerson(db, id, actorId, 'disable', time);
+      } else if (action === 'enable') {
+        if (current.status !== 'disabled' || !current.feishu_open_id) throw new RequestError(409, '仅可恢复已开通飞书身份的停用人员');
+        revocation.revoke(current, actorId, 'enable', {}, () => {
+          db.prepare("UPDATE people SET status = 'active', updated_at = ? WHERE id = ?").run(time, id);
+        });
       } else if (action === 'unbind') {
-        db.prepare('UPDATE people SET wecom_corp_id = NULL, wecom_user_id = NULL, wecom_binding_status = NULL, updated_at = ? WHERE id = ?')
-          .run(time, id);
-        auditPerson(db, id, actorId, 'unbind', time, { corpId: current.wecom_corp_id, userId: current.wecom_user_id });
+        revocation.revoke(current, actorId, 'unbind', { corpId: current.wecom_corp_id, userId: current.wecom_user_id }, () => {
+          db.prepare('UPDATE people SET wecom_corp_id = NULL, wecom_user_id = NULL, wecom_binding_status = NULL, updated_at = ? WHERE id = ?')
+            .run(time, id);
+        });
       } else throw new RequestError(400, '人员操作有误');
-    });
+    }));
   }
-  return { get, list, resolvePerson, bindingOwner, feishuOpenIdFor, forWeCom, login, bind, manage, setBindingStatus, releaseUnverifiedBinding };
+  return { get, list, resolvePerson, bindingOwner, feishuOpenIdFor, forWeCom, login, bind, manage, offboard, setBindingStatus, releaseUnverifiedBinding };
 }

@@ -295,7 +295,10 @@ test('standalone allows only authenticated loopback sync callbacks and explicitl
       body: { action: 'test-config' }, headers: { 'x-sales-pilot': signed, 'content-type': 'application/json' },
     });
     assert.equal(nonWorker.status, 403);
-    const disabled = await request(service.origin, '/api/sales/transcribe', { body: {} });
+    const anonymous = await request(service.origin, '/api/sales/transcribe', { body: {} });
+    assert.equal(anonymous.status, 401);
+    const disabled = await request(service.origin, '/api/sales/transcribe', { body: {},
+      headers: { authorization: 'Bearer ' + proxyToken } });
     assert.equal(disabled.status, 503);
     assert.deepEqual(JSON.parse(disabled.text), { error: '当前运行方式不支持录音转写' });
   } finally {
@@ -587,6 +590,23 @@ test('Feishu OAuth rejects wrong and expired state and issues the same account s
     assert.equal((await cb(wrong.state)).status, 403);
     assert.equal((await post('feishu-poll', wrong.cookie)).status, 403);
     assert.equal(initializeWorkbench(folder).readFile('sales-accounts.json', {})[person.id].sessions.length, 2);
+
+    profile.tenant_key = company.tenantKey;
+    const preDeparture = await begin();
+    assert.equal((await cb(preDeparture.state)).status, 200);
+    accounts.directory.offboard(person.id, null, 'wecom-directory', { type: 'delete_user' });
+    assert.equal((await request(gateway.origin, '/sales/team-api/session-info', { headers: { cookie } })).status, 401);
+    const departed = await begin();
+    assert.equal((await cb(departed.state)).status, 200);
+    const refused = await post('feishu-poll', departed.cookie);
+    assert.equal(refused.status, 403);
+    assert.ok(refused.headers['set-cookie'].every(value => !value.startsWith('sales_workbench=')));
+    assert.equal(initializeWorkbench(folder).readFile('sales-accounts.json', {})[person.id], undefined);
+    accounts.directory.manage(person.id, 'fixture-admin', 'enable');
+    assert.equal((await post('feishu-poll', preDeparture.cookie)).status, 403);
+    const fresh = await begin();
+    assert.equal((await cb(fresh.state)).status, 200);
+    assert.equal((await post('feishu-poll', fresh.cookie)).status, 200);
   } finally {
     await service?.stop();
     rmSync(folder, { recursive: true, force: true });

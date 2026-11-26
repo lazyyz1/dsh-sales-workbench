@@ -1,3 +1,4 @@
+import { actorId, assertActorCurrent, can, canReadOwner, hasAllScope, withBrowserWrite } from './core/authorization.mjs';
 import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { customerLifecycle } from './customer-lifecycle.mjs';
@@ -173,7 +174,7 @@ function viewNotes(units, notes, corrections) {
 
 export function createCustomerFollowup({ storage, getLead, readMessages, dossierFor, ratingFor = () => null,
   appointmentsFor = () => [], readTarget = () => null, harness, status = () => harness?.status(), publish,
-  publicationBlock = () => '', testPublication, now = Date.now, dateFor }) {
+  publicationBlock = () => '', testPublication, now = Date.now, dateFor, credentialEpoch }) {
   const files = storage.doc('customer-followup');
   const versions = storage.doc('customer-followup-versions');
   const tasks = storage.doc('customer-followup-tasks');
@@ -186,7 +187,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
   const stamp = () => new Date(now()).toISOString();
   function scope(id, actor) {
     const lead = typeof id === 'string' && getLead(id);
-    guard(lead && (actor === 'manager' || lead.owner?.id === actor), 404, '当前身份找不到此客户');
+    guard(lead && canReadOwner(actor, lead.owner?.id), 404, '当前身份找不到此客户');
     return lead;
   }
   function current(lead, row = currentFile(lead.id)) {
@@ -218,23 +219,29 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
   }
   function organizerFor(lead, actor, managerId) {
     if (!lead.owner?.id) return null;
-    return actor === lead.owner.id ? actor : actor === 'manager' ? managerId || null : null;
+    if (!hasAllScope(actor)) return actorId(actor) === lead.owner.id ? actorId(actor) : null;
+    return can(actor, 'followup:organize-for-owner') ? managerId || null : null;
   }
-  function requestTask(id, actor, retry = false, managerId, { manual = false, refresh = false, reviewGroup } = {}) {
+  const taskIsCurrent = task => task.credentialEpoch == null ||
+    credentialEpoch?.(task.requestedBy) === task.credentialEpoch;
+  function requestTask(id, actor, retry = false, managerId, { manual = false, refresh = false, reviewGroup, inherited } = {}) {
     return storage.transaction(() => {
       const lead = scope(id, actor);
       const requestedBy = organizerFor(lead, actor, managerId);
       guard(requestedBy, 403, '请由负责人或管理员发起整理');
+      const epoch = inherited?.credentialEpoch ?? (typeof actor === 'object' ? credentialEpoch?.(requestedBy) : undefined);
+      const authorization = { requestedBy, credentialEpoch: epoch, onBehalfOf: requestedBy === lead.owner.id ? null : lead.owner.id };
       const row = currentFile(id), input = current(lead, row);
       guard(!input.identityPending, 409, '客户身份待核对');
       const prior = row.latestTask && tasks.get(row.latestTask);
       const reviewParts = reviewGroup && input.timeline.units.filter(unit => unit.group === reviewGroup &&
         row.notes[unit.id]?.sourceVersion === unit.version && unit.sources.length).slice(-maxParts);
       if (reviewGroup) guard(reviewParts.length, 409, '请先整理并保存这次沟通的纪要');
-      if (prior?.owner === lead.owner.id && prior.inputVersion === input.inputVersion && ['queued', 'running'].includes(prior.state)) {
+      if (prior?.owner === lead.owner.id && prior.inputVersion === input.inputVersion && taskIsCurrent(prior) &&
+          ['queued', 'running'].includes(prior.state)) {
         guard(!reviewGroup || prior.reviewGroup === reviewGroup, 409, '这张卡正在处理，请完成后再复盘');
         if (!manual || prior.manual) return prior;
-        const next = { ...prior, manual: true, requestedBy };
+        const next = { ...prior, manual: true, ...authorization };
         tasks.set(prior.id, next);
         return next;
       }
@@ -244,9 +251,9 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
       const parts = (reviewParts || (refetch ? input.organizeUnits.slice(-maxParts) : input.pending.slice(0, maxParts))).map(unit => unit.id);
       const idempotency = contextHash([id, input.inputVersion, parts, ...(refetch || reviewGroup ? [randomUUID()] : [])]);
       const old = tasks.get(idempotency);
-      const next = old && retry && ['failed', 'cancelled'].includes(old.state)
-        ? { ...old, requestedBy, manual: old.manual || manual, finishedAt: null, state: 'queued', issue: '', lease: null } : old || {
-          id: idempotency, customerId: id, owner: lead.owner.id, requestedBy, inputVersion: input.inputVersion, parts,
+      const next = old && retry && (['failed', 'cancelled'].includes(old.state) || !taskIsCurrent(old))
+        ? { ...old, ...authorization, manual: old.manual || manual, finishedAt: null, state: 'queued', issue: '', lease: null } : old || {
+          id: idempotency, customerId: id, owner: lead.owner.id, ...authorization, inputVersion: input.inputVersion, parts,
           createdAt: stamp(), manual, ...(reviewGroup && { reviewGroup }), ...(row.selectionMode && !reviewGroup && { conversation: true }), state: 'queued', trace: [],
         };
       if (next !== old) tasks.set(next.id, next);
@@ -287,6 +294,10 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
       const queue = id ? [tasks.get(id)] : tasks.entries().map(([, task]) => task);
       for (const task of queue) {
         if (!task || manualOnly && !task.manual || !(task.state === 'queued' || task.state === 'running' && task.lease?.until <= now())) continue;
+        if (!taskIsCurrent(task)) {
+          tasks.set(task.id, { ...task, state: 'cancelled', lease: null, finishedAt: stamp(), issue: '发起人的权限已撤回' });
+          continue;
+        }
         const lead = getLead(task.customerId);
         const folder = lead && current(lead);
         if (!folder || folder.identityPending || lead.owner?.id !== task.owner || folder.inputVersion !== task.inputVersion) {
@@ -303,6 +314,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
   function permitted(handle, saved = false) {
     const task = tasks.get(handle?.id);
     guard(task && task.lease?.key === handle.lease, 403, '档案任务执行范围无效');
+    guard(taskIsCurrent(task), 403, '发起人的权限已撤回');
     if (saved && task.state === 'saved') return task;
     guard(task.state === 'running' && task.lease.until > now(), 409, '整理任务已结束或过期');
     const lead = getLead(task.customerId);
@@ -420,12 +432,13 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
       const harness = result || task.harness || null;
       if (task.state === 'saved') {
         tasks.set(task.id, { ...task, harness, finishedAt: stamp() });
-        if (task.conversation) {
+        if (task.conversation && taskIsCurrent(task)) {
           const row = currentFile(task.customerId);
           const lead = getLead(task.customerId);
           if (row.latestTask === task.id && lead?.owner?.id === task.owner && current(lead, row).pending.length) {
             const actor = task.requestedBy === task.owner ? task.owner : 'manager';
-            const next = requestTask(task.customerId, actor, false, actor === 'manager' ? task.requestedBy : undefined, { manual: true });
+            const next = requestTask(task.customerId, actor, false, actor === 'manager' ? task.requestedBy : undefined,
+              { manual: true, inherited: task });
             if (next?.state === 'queued') manualQueue.add(next.id);
           }
         }
@@ -439,7 +452,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
     if (running || !manualQueue.size) return;
     const id = manualQueue.values().next().value;
     manualQueue.delete(id);
-    void tick({ id }).catch(() => {});
+    void withBrowserWrite(undefined, () => tick({ id })).catch(() => {});
   }
   async function tick({ id, stopped = () => false, manualOnly = false } = {}) {
     if (running || stopped() || storage.readOnly) return;
@@ -483,7 +496,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
     const stableReceipt = receipt ? safeReceipt(receipt) : null;
     const runtime = status() || { ready: false, reason: '等待 Harness 处理' };
     const organizer = organizerFor(lead, actor, managerId);
-    const canEdit = actor === lead.owner?.id;
+    const canEdit = !hasAllScope(actor) && actorId(actor) === lead.owner?.id;
     return { id, name: input.name, canEdit, canOrganize: Boolean(organizer),
       canCancel: canEdit || Boolean(organizer && task?.requestedBy === organizer), inputVersion: input.inputVersion, picture: input.picture,
       progress: input.progress, recommendation: input.recommendation, notes: timeline.slice(offset, offset + 18), total: timeline.length,
@@ -494,15 +507,16 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
       version: row.version || null, stale, identityPending: input.identityPending, runtime,
       task: task ? { id: task.id, state: task.state, ...(task.noProgress && { noProgress: true }), ...(task.reviewGroup && { review: true, reviewGroup: task.reviewGroup }), issue: task.issue || null, startedAt: task.startedAt || null,
         finishedAt: task.finishedAt || null } : null, publicationBlock: publicationBlock(),
-      ...(actor === 'manager' && managerId && testPublication && { testPublication: testPublication.status(id, row.version) }),
+      ...(hasAllScope(actor) && managerId && testPublication && { testPublication: testPublication.status(id, row.version) }),
       sync: stableReceipt ? { ...stableReceipt, synced: Boolean(!stale && stableReceipt.synced && stableReceipt.version === row.version) } : null,
-      targetConfigured: Boolean(target), ...(actor === 'manager' && { diagnostics: task ? { trace: task.trace, harness: task.harness || null } : null }),
+      targetConfigured: Boolean(target), ...(hasAllScope(actor) && { diagnostics: task ? { trace: task.trace, harness: task.harness || null } : null }),
     };
   }
-  function edit(id, actor, body) {
+  function edit(id, context, body) {
+    const actor = actorId(context);
     return storage.transaction(() => {
-      const lead = scope(id, actor);
-      guard(actor !== 'manager', 403, '请由当前负责销售维护档案');
+      const lead = scope(id, context);
+      guard(!hasAllScope(context), 403, '请由当前负责销售维护档案');
       const row = currentFile(id), input = current(lead, row);
       guard(body.inputVersion === input.inputVersion, 409, '档案有更新，请刷新后重试');
       if (body.action === 'correct') {
@@ -533,10 +547,12 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
     });
   }
   async function handle(request, actor, { managerId } = {}) {
+    if (typeof actor !== 'string' && can(actor, 'followup:organize-for-owner')) managerId = actorId(actor);
     const url = new URL(request.url);
     const id = url.searchParams.get('lead');
     if (request.method === 'GET') return reply(200, view(id, actor, url.searchParams, managerId));
     const body = await readBody(request);
+    assertActorCurrent(actor);
     const lead = scope(body.id, actor);
     const currentView = () => view(lead.id, actor, undefined, managerId);
     if (['organize', 'organize-conversation', 'review-followup'].includes(body.action)) {
@@ -554,12 +570,12 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
       return reply(202, { ...view, organizeResult: task.state === 'saved' ? 'up-to-date' : view.task?.state });
     }
     if (body.action === 'publish-test') {
-      guard(actor === 'manager' && managerId && testPublication, 403, '请使用管理员账号发布到测试表');
+      guard(hasAllScope(actor) && managerId && testPublication, 403, '请使用管理员账号发布到测试表');
       await testPublication.publish(lead.id, body.version);
       return reply(200, { ...currentView(), testPublished: true });
     }
     if (body.action === 'retry-sync') {
-      guard(actor === lead.owner?.id, 403, '请由负责销售重试发布');
+      guard(!hasAllScope(actor) && actorId(actor) === lead.owner?.id, 403, '请由负责销售重试发布');
       const row = currentFile(lead.id);
       guard(row.operationId && publish, 409, '当前没有已保存的发布操作');
       await publish.run(row.operationId, { retry: true });
@@ -568,7 +584,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
     if (body.action === 'cancel') {
       storage.transaction(() => {
         const task = tasks.get(currentFile(lead.id).latestTask);
-        guard(actor === lead.owner?.id || (actor === 'manager' && managerId && task?.requestedBy === managerId),
+        guard(!hasAllScope(actor) && actorId(actor) === lead.owner?.id || (hasAllScope(actor) && managerId && task?.requestedBy === managerId),
           403, '请由负责人或发起整理的管理员取消');
         if (task && ['queued', 'running'].includes(task.state)) {
           manualQueue.delete(task.id);

@@ -1,7 +1,8 @@
 import { createWorkbenchCore } from './core/index.mjs';
 import { reply } from './core/http.mjs';
 import { RequestError } from './core/request-error.mjs';
-import { routeSpecs } from './core/routes.mjs';
+import { routeFor, routeSpecs } from './core/routes.mjs';
+import { withRequestPeer } from './core/trusted-web.mjs';
 import { localRequest, writeResponse } from './node-http.mjs';
 import { createHarnessSalesFeishuLogin } from './sales-feishu-login.mjs';
 import { createHarnessTranscription } from './harness-transcription.mjs';
@@ -91,7 +92,12 @@ export function apply(ctx) {
     let listener;
     try {
       listener = createSalesGateway({ readConfig: core.gatewayConfig, listener: access, signedCallback: core.signedCallback,
-        upstream: process.env.DSH_SALES_WORKER_PORT ? protocol + '//127.0.0.1:' + process.env.DSH_SALES_WORKER_PORT : undefined,
+        upstream: access.origin.origin,
+        fetchImpl: (_url, init, { peer, publicUrl }) => {
+          const spec = routeFor(publicUrl.pathname);
+          return spec?.access === 'team' ? core.routes.get(spec.path)(withRequestPeer(new Request(publicUrl, init), peer))
+            : reply(404, { error: '找不到此操作' });
+        },
         wecomCallbackOrigin: () => {
           const callback = core.wecomLoginConfig().redirectUrl;
           return callback ? new URL(callback).origin : null;

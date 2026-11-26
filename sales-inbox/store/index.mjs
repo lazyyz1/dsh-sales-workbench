@@ -67,7 +67,10 @@ function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavail
     if (migrationError) throw unavailable();
     if (activeDb?.isTransaction) return work();
     const db = connect(filename);
-    try { return immediate(db, () => runOn(db, work)); } finally { db.close(); }
+    try { return immediate(db, () => runOn(db, () => {
+      assertBrowserWrite();
+      return work();
+    })); } finally { db.close(); }
   }
 
   function legacyFile(name, fallback) {
@@ -233,3 +236,4 @@ export function businessFile(file) {
       workbench().doc('before-business-events').update(name, original => original ?? value);
     } };
 }
+import { assertBrowserWrite } from '../core/authorization.mjs';

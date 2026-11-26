@@ -8,6 +8,7 @@ import { createSalesTeam } from '../sales-inbox/sales-accounts.mjs';
 import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
 import { createCustomerMaster } from '../sales-inbox/customer-master.mjs';
+import { canReadOwner } from '../sales-inbox/core/authorization.mjs';
 
 const dayBefore = businessDate(Date.now() - 86400000);
 const today = businessDate(Date.now());
@@ -31,7 +32,7 @@ function fixture({ configured = true, initialLeads } = {}) {
     events: [{ type: 'follow', id: 'old-follow', employeeId: sales.id, actor: sales.name, channel: '电话',
       at: activityAt, occurredAt: activityAt, recordedAt: activityAt, recordedBy: sales.id, text: '已电话沟通' }],
   }, { id: 'other-customer', name: '乙负责的客户', owner: other, events: [] }];
-  const owned = actor => leads.filter(lead => actor === 'manager' || lead.owner?.id === actor);
+  const owned = actor => leads.filter(lead => canReadOwner(actor, lead.owner?.id));
   const localWeCom = createLocalWeComChats(folder);
   const chatWorkspace = createChatWorkspace({ folder, archivePath: join(folder, 'empty.db'), loadLeads: () => leads, localWeCom });
   const projectCustomer = (lead, actor) => salesCustomerCard(lead, chatWorkspace.customerFacts(lead), actor);

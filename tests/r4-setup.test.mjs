@@ -184,8 +184,23 @@ test('R4 registers authenticated session, setup, sandbox-log, shadow and onboard
   assert.equal((await jsonOf(app.team('customers', unbound), 409)).code, 'WECOM_BINDING_REQUIRED');
   for (const endpoint of ['setup', 'sandbox-log', 'ai-shadow']) {
     assert.deepEqual(await jsonOf(app.team(endpoint, sales), 403), { error: '请使用管理员账号操作', code: 'ADMIN_ONLY' });
-    assert.equal((await jsonOf(app.team(endpoint), 401)).code, 'LOGIN_REQUIRED');
+    const response = await app.team(endpoint);
+    assert.equal((await jsonOf(response, 401)).code, 'LOGIN_REQUIRED');
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    assert.match(response.headers.get('content-security-policy'), /frame-ancestors/);
   }
+  const storage = workbenchFor(app.folder);
+  storage.transaction(() => storage.read(db => db.prepare("UPDATE people SET role = 'admin' WHERE id = ?").run(unbound.id)));
+  for (const endpoint of ['setup', 'sandbox-log', 'ai-shadow']) {
+    const response = await app.team(endpoint, unbound);
+    assert.equal((await jsonOf(response, 403)).code, 'WECOM_BINDING_REQUIRED');
+    assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
+    assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
+    assert.match(response.headers.get('content-security-policy'), /frame-ancestors/);
+  }
+  assert.equal((await jsonOf(app.team('session-info', unbound))).role, 'admin');
+  assert.equal((await jsonOf(app.team('onboarding', unbound))).steps[1].status, 'todo');
   const getSetup = await jsonOf(app.team('setup', admin));
   keys(getSetup, 'overall sandbox steps');
   assert.deepEqual(getSetup, await jsonOf(app.hv('setup')));

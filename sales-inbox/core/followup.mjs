@@ -41,6 +41,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
   });
   const followup = createCustomerFollowup({
     storage, getLead, readMessages, dossierFor: dossiers.view, ratingFor: gradeSuggestions.rating,
+    credentialEpoch: accounts.credentialEpoch,
     appointmentsFor(lead, messages) {
       const saved = appointmentReviews.load();
       const acceptedDates = Object.keys(saved).filter(key => key.endsWith('|' + lead.id));

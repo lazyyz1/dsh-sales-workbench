@@ -45,6 +45,8 @@ import { staffQrData } from './staff-qr.mjs';
 import { createStaffInstaller } from '../setup/staff-installer.mjs';
 import { createR4Routes } from './r4-routes.mjs';
 import { createFollowupServices } from './followup.mjs';
+import { actorId, hasAllScope } from './authorization.mjs';
+import { publicHttpsOrigin } from './trusted-web.mjs';
 
 const HERE = fileURLToPath(new URL('../', import.meta.url));
 
@@ -229,18 +231,29 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
     harness: config.followupHarness, canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
     isSandbox: () => sandbox.settings().enabled, folder, now });
-  function ownedLeadsFor(id) {
-    return load(id === 'manager' ? undefined : id).filter(isMasterCustomer);
+  function ownedLeadsFor(actor) {
+    const id = actorId(actor);
+    return id ? load(hasAllScope(actor) ? undefined : id).filter(isMasterCustomer) : [];
+  }
+  const workbenchOrigin = () => gatewayConfig()?.origin.origin ||
+    publicHttpsOrigin(config.publicOrigin || settings.get('feishu')?.publicOrigin);
+  async function knowledge() {
+    try {
+      return reply(200, await loadSalesKnowledge());
+    } catch (error) {
+      return reply(502, { error: error instanceof RequestError || error instanceof FeishuApiError
+        ? error.message : '无法读取飞书知识库。' });
+    }
   }
   const collectorRoutes = createCollectorRoutes({ devices, localWeCom, ownedLeadsFor, readSyncConfig,
     firstResponse, now });
   const salesTeam = accounts && createSalesTeam({
-    accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure, followup,
+    accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure, followup, knowledge,
     readOnlyResponse, firstResponse, notifySettings, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
     leadsFor: id => leadServices.projectCustomers(ownedLeadsFor(id), id), ownedLeadsFor,
-    firstResponseToday: id => {
+    firstResponseToday: actor => {
       const team = ownedLeadsFor('manager');
-      return firstResponse.stats(team, peopleFor(team).filter(person => id === 'manager' || person.id === id), businessDate(now()));
+      return firstResponse.stats(team, peopleFor(team).filter(person => hasAllScope(actor) || person.id === actorId(actor)), businessDate(now()));
     },
     masterConfigured, collectionStatus, collectorRoutes, r4, transcriptionAvailable: config.harnessEntry === false || sandbox.settings().enabled ? false : undefined,
     enableSalesView: portraitAcceptance,
@@ -279,7 +292,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const connections = createConnectionRoutes({ configView, load, checkFeishu, notices, intakeStatus, notifySettings, customerAnalysis,
     collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload, fetchImpl, archiveHome, workerHome,
     workerPort: config.workerPort, workerLogStatus: config.harnessEntry === false ? daemon.logStatus : undefined });
-  const teamRoutes = createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, harnessEntry: config.harnessEntry });
+  const teamRoutes = createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, harnessEntry: config.harnessEntry,
+    workbenchOrigin, callbackUrl: () => wecomLoginConfig().redirectUrl });
   const accountsRoute = createAccountsRoute({
     accounts, gatewayConfig, feishuLogin, wecomLoginConfig, companyIdentity, readOnlyResponse, readSyncConfig, storage, settings,
   });
@@ -287,16 +301,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     headers: { 'Content-Type': type, 'Cache-Control': 'no-store', 'X-Content-Type-Options': 'nosniff' },
   });
   const handlers = new Map([
-    ['/api/sales/knowledge', async () => {
-      const headers = { 'Cache-Control': 'no-store' };
-      try {
-        return Response.json(await loadSalesKnowledge(), { headers });
-      } catch (error) {
-        return Response.json({
-          error: error instanceof RequestError || error instanceof FeishuApiError ? error.message : '无法读取飞书知识库。',
-        }, { status: 502, headers });
-      }
-    }],
+    ['/api/sales/knowledge', knowledge],
     ...['session-info', 'setup', 'sandbox-log', 'ai-shadow', 'onboarding'].map(name =>
       ['/api/sales/' + name, request => r4.handle(name, request)]),
     ['/api/sales/entry-mode', () => Response.json({ mode: 'team' }, { headers: { 'cache-control': 'no-store' } })],

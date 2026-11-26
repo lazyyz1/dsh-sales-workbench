@@ -430,7 +430,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       : items.length ? '' : result.feishuMatched ? '本次建议未引用飞书资料。' : '已核对两篇文档，本轮没有相关段落。';
     return '<section class="reply-references" aria-label="飞书资料引用"><small>参考资料</small>' +
       (status ? '<p class="muted">' + status + '</p>' : '') +
-      '<div class="evidence-list">' + items.map(item => '<a class="evidence-button" href="' + escapeHtml(item.url) +
+      '<div class="evidence-list">' + items.filter(item => URL.parse(item.url || '')?.protocol === 'https:').map(item => '<a class="evidence-button" href="' + escapeHtml(item.url) +
         '" target="_blank" rel="noreferrer" title="' + escapeHtml(item.excerpt) + '">' +
         escapeHtml([item.title, item.section].filter(Boolean).join(' · ')) + '</a>').join('') + '</div>' +
       fold('查看资料摘录', items.filter(item => item.excerpt).map(item =>
@@ -1039,7 +1039,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
 
   function showDialog(title, body) {
     byId('dialog-content').innerHTML = `<section class="dialog-inner">
-      <header class="dialog-head"><h2 id="dialog-title">${title}</h2>
+      <header class="dialog-head"><h2 id="dialog-title">${escapeHtml(title)}</h2>
         <button type="button" class="dialog-close" data-command="close" aria-label="关闭">×</button></header>
       <div class="dialog-body">${body}<p id="dialog-error" class="dialog-error" role="alert"></p></div></section>`;
     dialog.setAttribute('aria-labelledby', 'dialog-title');

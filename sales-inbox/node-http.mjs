@@ -1,6 +1,7 @@
 import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { RequestError } from './core/request-error.mjs';
+import { sanitizedHeaders, withRequestPeer } from './core/trusted-web.mjs';
 
 export function localRequest(request, protocol = 'http:') {
   const { headers, socket, method } = request;
@@ -15,10 +16,10 @@ export function localRequest(request, protocol = 'http:') {
   if (!request.url?.startsWith('/') || request.url.startsWith('//') || request.url.includes('\\')) {
     throw new RequestError(400, '地址格式有误');
   }
-  return new Request(protocol + '//' + host + request.url, {
-    method, headers: request.headers,
+  return withRequestPeer(new Request(protocol + '//' + host + request.url, {
+    method, headers: sanitizedHeaders(headers),
     ...(!['GET', 'HEAD'].includes(method) ? { body: Readable.toWeb(request), duplex: 'half' } : {}),
-  });
+  }), socket.remoteAddress);
 }
 
 export async function writeResponse(response, result, method) {

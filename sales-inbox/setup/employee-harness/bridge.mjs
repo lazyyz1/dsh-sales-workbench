@@ -20,6 +20,7 @@ const preferredWeComFile = process.env.DSH_HOME ? join(process.env.DSH_HOME, '..
 const cookieName = /^(sales_workbench|sales_feishu_flow)=/;
 const routes = new Map([
   ['customers', ['GET']], ['daily', ['GET', 'POST']], ['chat', ['GET', 'POST']],
+  ['knowledge', ['GET']], ['session-info', ['GET']],
   ['customer-claims', ['GET', 'POST']], ['notification-status', ['GET']],
   ['logout', ['POST']], ['feishu-start', ['POST']], ['feishu-poll', ['POST']],
   ['wecom-status', ['GET']], ['wecom-start', ['POST']], ['wecom-confirm', ['POST']], ['wecom-connection', ['GET']],

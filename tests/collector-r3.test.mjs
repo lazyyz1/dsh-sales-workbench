@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpath
 import { tmpdir } from 'node:os';
 import { join, resolve } from 'node:path';
 import { once } from 'node:events';
+import { request as httpRequest } from 'node:http';
 import test from 'node:test';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
@@ -432,7 +433,7 @@ test('team gateway carries verified device auth and ZIP download headers through
   const user = app.login('gateway', '企微成员');
   const { token } = await app.pair(user);
   let local;
-  const gateway = createSalesGateway({ readConfig: () => ({ origin: local }), upstream: origin,
+  const gateway = createSalesGateway({ readConfig: () => ({ origin: new URL(origin) }), upstream: origin,
     fetchImpl(url, init) {
       assert.equal(new URL(url).origin, origin);
       return app.core.routes.get('/sales/team-api')(new Request(url, init));
@@ -441,13 +442,25 @@ test('team gateway carries verified device auth and ZIP download headers through
   await once(gateway, 'listening');
   t.after(() => new Promise(resolve => gateway.close(resolve)));
   local = new URL('http://127.0.0.1:' + gateway.address().port);
-  const post = (endpoint, headers, action) => fetch(new URL('/sales/team-api/' + endpoint, local), { method: 'POST',
-    headers: { 'content-type': 'application/json', ...headers }, body: JSON.stringify({ action }) });
+  const post = (endpoint, headers, action) => new Promise((resolve, reject) => {
+    const req = httpRequest(new URL('/sales/team-api/' + endpoint, local), { method: 'POST',
+      headers: { host: new URL(origin).host, 'content-type': 'application/json', ...headers },
+      agent: false, signal: AbortSignal.timeout(5000),
+    }, async res => {
+      try {
+        const chunks = [];
+        for await (const chunk of res) chunks.push(chunk);
+        resolve(new Response(Buffer.concat(chunks), { status: res.statusCode, headers: res.headers }));
+      } catch (error) { reject(error); }
+    });
+    req.once('error', reject);
+    req.end(JSON.stringify({ action }));
+  });
   const bearer = { authorization: 'Bearer ' + token };
   assert.equal((await post('collector-device', bearer, 'policy')).status, 403);
-  assert.equal((await post('collector-device', { ...bearer, origin: local.origin }, 'policy')).status, 200);
-  assert.equal((await post('collector', { ...bearer, origin: local.origin }, 'download')).status, 401);
-  const download = await post('collector', { origin: local.origin, cookie: user.cookie }, 'download');
+  assert.equal((await post('collector-device', { ...bearer, origin }, 'policy')).status, 200);
+  assert.equal((await post('collector', { ...bearer, origin }, 'download')).status, 401);
+  const download = await post('collector', { origin, cookie: user.cookie }, 'download');
   assert.equal(download.status, 200);
   assert.match(download.headers.get('content-disposition'), /SalesCollector\.zip/);
   assert.equal(Buffer.from(await download.arrayBuffer()).readUInt32LE(0), 0x04034b50);

@@ -1,4 +1,8 @@
 
+    const httpsLink = value => {
+      const url = typeof value === 'string' && URL.parse(value);
+      return url?.protocol === 'https:' && !url.username && !url.password ? url.href : null;
+    };
     const timeFormat = new Intl.DateTimeFormat('zh-CN', {
       timeZone: 'Asia/Singapore', month: 'numeric', day: 'numeric',
       hour: '2-digit', minute: '2-digit', hourCycle: 'h23',

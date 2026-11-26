@@ -7,7 +7,8 @@
         const controller = new AbortController();
         setContent(null);
         setError('');
-        fetch('/api/sales/knowledge', { signal: controller.signal }).then(async response => {
+        fetch(teamMode ? teamApi + 'knowledge' : '/api/sales/knowledge', { signal: controller.signal }).then(async response => {
+          checkSession(response);
           const result = await response.json();
           if (!response.ok) throw new Error(result.error || '无法读取飞书知识库。');
           if (!controller.signal.aborted) setContent(result);
@@ -16,7 +17,10 @@
         });
         return () => controller.abort();
       }, [revision]);
-      const link = (label, url) => h('a', { href: url, target: '_blank', rel: 'noreferrer' }, label);
+      const link = (label, url) => {
+        const href = httpsLink(url);
+        return href ? h('a', { href, target: '_blank', rel: 'noreferrer' }, label) : label;
+      };
       return h('section', { className: 'sales-daily', 'aria-label': '飞书知识库' },
         h('div', { className: 'sales-sync-head' },
           h('h2', null, content?.title || '飞书知识库'),
@@ -61,7 +65,8 @@
         try {
           await request(body);
           if (body.action === 'transfer') await onChanged();
-          setMessage(body.action === 'disable' ? '已停用。该员工的登录和采集设备权限已撤回。' : '客户已转交。');
+          setMessage(body.action === 'disable' ? '已停用。该员工的登录和采集设备权限已撤回。' :
+            body.action === 'enable' ? '已恢复。该员工需重新登录飞书并配对电脑。' : '客户已转交。');
         } catch (error) {
           setMessage(error.message);
         } finally {
@@ -84,6 +89,9 @@
           person.id !== currentPersonId && person.status !== 'disabled' && button('办理离职', { disabled: working,
             onClick: () => window.confirm('停用「' + person.name + '」的登录和采集权限？现有客户档案将保留。') &&
               void save({ action: 'disable', id: person.id }) }),
+          person.status === 'disabled' && person.feishuBound && button('恢复在职', { disabled: working,
+            onClick: () => window.confirm('恢复「' + person.name + '」的登录资格？员工需重新登录飞书并配对电脑。') &&
+              void save({ action: 'enable', id: person.id }) }),
           person.status === 'disabled' && person.customerCount > 0 && h('form', { className: 'sales-actions',
             onSubmit: event => submit(event, { action: 'transfer' }) },
           h('label', null, '客户 ', h('select', { required: true, name: 'customerId', defaultValue: '' },
@@ -164,7 +172,8 @@
       return h('section', { className: 'sales-daily', 'aria-label': '销售账号' },
         h('div', { className: 'sales-sync-head' }, h('h2', null, '销售账号'),
           onClose && button('返回工作台', { onClick: onClose, disabled: busy })),
-        h('a', { href: loginUrl, target: '_blank', rel: 'noreferrer' }, '打开销售登录页'),
+        (loginUrl === '/sales/team' || httpsLink(loginUrl)) &&
+          h('a', { href: loginUrl, target: '_blank', rel: 'noreferrer' }, '打开销售登录页'),
         error && caption(error, { role: 'alert' }),
         h('details', null, h('summary', null, teamFeishuReady ? '团队飞书扫码 · 已配置' : '团队飞书扫码 · 待配置'),
           caption('同事用公司飞书登录并完成企业微信扫码后，工作台显示名下客户。'),

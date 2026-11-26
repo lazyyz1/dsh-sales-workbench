@@ -4,6 +4,8 @@ import { workbenchFor } from './store/index.mjs';
 import { createPeople, wecomBindingStatus, wecomMismatchMessage } from './people.mjs';
 import { isR4Endpoint } from './core/r4-routes.mjs';
 import { RequestError } from './core/request-error.mjs';
+import { reply } from './core/http.mjs';
+import { actorContext, can, hasAllScope, withBrowserWrite } from './core/authorization.mjs';
 
 const cookieName = 'sales_workbench';
 const sessionSeconds = 8 * 60 * 60;
@@ -14,7 +16,6 @@ const publicPerson = ({ id, name }) => ({ id, name });
 export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)), now = Date.now }) {
   const directory = storage.readOnly ? null : createPeople(storage, now);
   const records = storage.doc('sales-accounts');
-  const devices = storage.doc('collector-devices');
   const memberNames = storage.doc('collector-member-names');
   const memberName = row => memberNames.get(JSON.stringify([row.id, row.wecom_corp_id, row.wecom_user_id]));
   const members = () => directory?.list() ?? [];
@@ -102,13 +103,13 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return null;
   }
 
-  function loginCompanyFeishu(identity, company, secure) {
+  function loginCompanyFeishu(identity, company, secure, issuedAtEpoch) {
     if (!directory || !company?.tenantKey || identity.tenantKey !== company.tenantKey ||
         !identity.openId || !identity.appId) return null;
     return transaction(() => {
       const person = directory.login({ ...identity, name: String(identity.name || '').trim().slice(0, 100) || '飞书用户' },
         company.legacyIdentity);
-      if (!person) return null;
+      if (!person || (issuedAtEpoch != null && credentialEpoch(person.id) > issuedAtEpoch)) return null;
       const token = randomBytes(24).toString('base64url');
       const at = now();
       records.update(person.id, row => ({
@@ -124,8 +125,10 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 
   function currentSession(session) {
     const id = session.person.id;
-    if (directory.get(id)?.status !== 'active' || !records.get(id)?.sessions?.some(item =>
-      item.key === session.key && item.method === 'feishu' && item.until > now())) {
+    const person = directory.get(id);
+    if (person?.status !== 'active' || person.role !== session.role || !records.get(id)?.sessions?.some(item =>
+      item.key === session.key && item.method === 'feishu' && item.until > now() &&
+      Boolean(item.salesView) === Boolean(session.salesView))) {
       throw new RequestError(401, '请重新登录工作台');
     }
     return id;
@@ -143,25 +146,19 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
       const base = binding === 'mismatch' && changed ? directory.releaseUnverifiedBinding(current, memberName(current)) : id;
       const target = directory.bind(base, identity, { bindingStatus });
       if (identity.name) memberNames.set(JSON.stringify([target, identity.corpId, identity.userId]), identity.name);
-      if (target !== id) {
+      if (target !== id && binding !== 'mismatch') {
         records.set(target, records.get(id));
         records.delete(id);
-      }
-      if (binding === 'mismatch') {
-        for (const [deviceId, row] of devices.entries()) {
-          if (row.personId !== id || row.revokedAt != null || !row.signingKey) continue;
-          devices.set(deviceId, { ...row, personId: target, corpId: identity.corpId, userId: identity.userId,
-            state: 'pairing', verifiedState: false, lastSuccessAt: null });
-        }
       }
       return true;
     });
   }
 
   function requireAdmin(session) {
+    if (session.role !== 'admin') throw new RequestError(403, '请使用管理员账号操作');
     const actor = currentSession(session);
     const admin = directory.get(actor);
-    if (session.role !== 'admin' || admin.role !== 'admin' || wecomBindingStatus(admin) !== 'verified') {
+    if (wecomBindingStatus(admin) !== 'verified') {
       throw new RequestError(403, '请使用管理员账号操作');
     }
     return actor;
@@ -184,12 +181,6 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
         directory.setBindingStatus(id, actor, 'verified', { manual: true });
       }
       else directory.manage(id, actor, action, value);
-      if (['disable', 'unbind', 'rebind'].includes(action)) {
-        records.delete(id);
-        for (const [deviceId, row] of devices.entries()) {
-          if (row.personId === id && row.revokedAt == null) devices.set(deviceId, { ...row, revokedAt: now(), lastSuccessAt: null });
-        }
-      }
       if (action === 'rebind' && value.name) memberNames.set(JSON.stringify([id, value.corpId, value.userId]), value.name);
     });
   }
@@ -207,22 +198,31 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     }));
   }
 
+  function credentialEpoch(id) {
+    if (!directory) return null;
+    return storage.read(db => db.prepare(`SELECT coalesce((SELECT max(id) FROM people_events
+      WHERE person_id = p.id AND json_extract(detail, '$.credentialsRevoked') = 1), 0) AS epoch
+      FROM people p WHERE p.id = ? AND p.status = 'active'`).get(id)?.epoch ?? null);
+  }
+  const loginWatermark = () => directory && storage.read(db =>
+    db.prepare('SELECT coalesce(max(id), 0) AS epoch FROM people_events').get().epoch);
+
   return { list, members, setTeamOwner, teamSession, loginCompanyFeishu, sandboxPeople, sandboxLogin, sandboxScope, linkWeCom, manage,
     salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson),
-    collectionMembers, logout, directory, requireAdmin, setSalesView };
+    collectionMembers, logout, directory, requireAdmin, currentSession, credentialEpoch, loginWatermark, setSalesView };
 }
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
   readOnlyResponse, transferCustomer, firstResponse, firstResponseToday, notifySettings, collectorRoutes, r4, sandboxLogin = false,
-  enableSalesView = false, followup }) {
-  const json = (value, status = 200) => Response.json(value, { status, headers: noCache });
+  enableSalesView = false, followup, knowledge }) {
+  const json = (value, status = 200) => reply(status, value);
   return async request => {
     const url = new URL(request.url);
     const endpoint = url.pathname.split('/').at(-1);
     const host = request.headers.get('host') || url.host;
     const origin = request.headers.get('origin');
-    if ((origin && origin !== url.protocol + '//' + host) || request.headers.get('sec-fetch-site') === 'cross-site') {
+    if (host !== url.host || (origin && origin !== url.origin) || request.headers.get('sec-fetch-site') === 'cross-site') {
       return json({ error: '请在当前工作台内操作', ...(r4 && isR4Endpoint(endpoint) && { code: 'ORIGIN_DENIED' }) }, 403);
     }
     if (endpoint === 'collector-device' && collectorRoutes) return collectorRoutes.deviceRoute(request);
@@ -248,6 +248,21 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     const canSwitchView = enableSalesView && signedIn.role === 'admin';
     const salesView = canSwitchView && signedIn.salesView === true;
     const session = salesView ? { ...signedIn, role: 'sales' } : signedIn;
+    const actor = actorContext(session.person.id, session.role, () => accounts.currentSession?.(signedIn));
+    const setup = wecomLogin?.status(session);
+    const assertCurrent = () => {
+      actor.assertCurrent();
+      if (accounts.directory && wecomBindingStatus(accounts.directory.get(actor.realActorId)) !== setup?.bindingStatus) {
+        throw new RequestError(403, '企微绑定状态已更新，请重新打开工作台');
+      }
+    };
+    const businessActor = Object.freeze({ ...actor, assertCurrent });
+    const business = async operation => {
+      assertCurrent();
+      const result = await withBrowserWrite(businessActor, operation);
+      assertCurrent();
+      return result;
+    };
     if (endpoint === 'view-mode') {
       if (!enableSalesView) return json({ error: '销售视角未开放' }, 404);
       if (request.method !== 'POST') return json({ error: '操作方式不支持' }, 405);
@@ -262,12 +277,8 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       accounts.setSalesView(signedIn, body.mode === 'sales');
       return json({ viewMode: body.mode });
     }
-    const setup = wecomLogin?.status(session);
     if (r4 && isR4Endpoint(endpoint)) {
-      if (setup?.linked && setup.bindingStatus !== 'verified' && !['onboarding', 'session-info'].includes(endpoint)) {
-        return json({ error: setup.message, code: 'WECOM_VERIFICATION_REQUIRED' }, 403);
-      }
-      return r4.handle(endpoint, request, session);
+      return r4.handle(endpoint, request, { ...session, actor: businessActor, wecomSetup: setup });
     }
     if (endpoint === 'wecom-status' && request.method === 'GET' && setup) return json(setup);
     if (endpoint === 'wecom-members' && request.method === 'GET' && wecomLogin) return wecomLogin.members(session);
@@ -283,9 +294,9 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       ...(endpoint === 'customers' && r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role)),
       error: '请先绑定企业微信', code: 'WECOM_BINDING_REQUIRED',
     }, 409);
-    const manager = ['admin', 'manager', 'owner'].includes(session.role);
+    const manager = hasAllScope(actor);
     if (endpoint === 'collector' && collectorRoutes) {
-      return collectorRoutes.browserRoute(request, accounts.directory.get(session.person.id), session.key);
+      return business(() => collectorRoutes.browserRoute(request, accounts.directory.get(session.person.id), session.key, assertCurrent));
     }
     if (setup?.linked && setup.bindingStatus !== 'verified') {
       const state = { wecomBindingStatus: setup.bindingStatus, wecomMessage: setup.message };
@@ -301,14 +312,16 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       if (request.method === 'GET') {
         return json(url.searchParams.get('view') === 'groups' ? { groups: await notifySettings.groups() } : notifySettings.view());
       }
-      return json(notifySettings.save(await request.json()));
+      const body = await request.json();
+      accounts.requireAdmin(session);
+      return json(notifySettings.save(body));
     }
     if (endpoint === 'followup-settings' && followup) {
       accounts.requireAdmin(session);
-      return readOnlyResponse?.(request) || followup.configuration(request);
+      return readOnlyResponse?.(request) || business(() => followup.configuration(request));
     }
     if (endpoint === 'people') {
-      if (session.role !== 'admin') return json({ error: '请使用管理员账号操作' }, 403);
+      if (!can(actor, 'people:manage')) return json({ error: '请使用管理员账号操作' }, 403);
       if (request.method === 'GET') return json({ people: accounts.list() });
       const rejected = readOnlyResponse?.(request);
       if (rejected) return rejected;
@@ -322,7 +335,13 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     }
     const person = accounts.salesPerson(session, setup?.linked);
     if (session.role === 'sales' && person.id === 'manager') return json({ error: '销售账号身份无效' }, 403);
-    const actor = manager ? 'manager' : person.id;
+    const collectionActor = { ...businessActor, tenant: session.identity?.tenantKey, employee: actor.realActorId,
+      owner: actor.realActorId, name: person.name };
+    if (endpoint === 'knowledge' && knowledge) {
+      if (request.method !== 'GET') return json({ error: '操作方式不支持' }, 405);
+      if (!can(actor, 'knowledge:read')) return json({ error: '当前账号没有知识库权限' }, 403);
+      return business(knowledge);
+    }
     if (endpoint === 'first-response' && request.method === 'POST' && firstResponse) {
       const rejected = readOnlyResponse?.(request);
       if (rejected) return rejected;
@@ -330,8 +349,8 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       if (typeof customerId !== 'string' || (conversationId != null && typeof conversationId !== 'string')) {
         throw new RequestError(400, '请选择客户或会话');
       }
-      return json({ firstResponse: conversationId ? firstResponse.confirmLegacyMatch(customerId, person.id, conversationId)
-        : firstResponse.confirm(customerId, person.id) });
+      return business(() => json({ firstResponse: conversationId ? firstResponse.confirmLegacyMatch(customerId, person.id, conversationId)
+        : firstResponse.confirm(customerId, person.id) }));
     }
     if (endpoint === 'customers' && request.method === 'GET') {
       const capabilities = { viewTeam: manager, uploadDaily: session.role === 'sales' };
@@ -344,32 +363,26 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
         pendingClaims: localWeCom?.pendingClaimCount?.(session.identity?.tenantKey, actor) ?? 0,
         transcriptionAvailable, customerMaster: { configured: typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured } });
     }
-    if (endpoint === 'daily') return daily(request, actor);
-    if (endpoint === 'chat') return chatWorkspace(request, actor, session.person.id);
+    if (endpoint === 'daily') return business(() => daily(request, businessActor));
+    if (endpoint === 'chat') return business(() => chatWorkspace(request, businessActor));
     if (endpoint === 'followup' && followup) {
-      const managerId = ['admin', 'owner'].includes(session.role) ? session.person.id : undefined;
-      return readOnlyResponse?.(request) || followup.handle(request, actor, { managerId });
+      return readOnlyResponse?.(request) || business(() => followup.handle(request, businessActor));
     }
     if (endpoint === 'local-wecom' && request.method === 'POST' && localWeCom) {
-      return localWeCom.receive(request, actor, ownedLeadsFor);
+      return localWeCom.receive(request, collectionActor, ownedLeadsFor);
     }
     if (endpoint === 'local-wecom-onboarding' && localWeCom) {
-      return localWeCom.onboard(request, {
-        tenant: session.identity?.tenantKey, employee: session.person.id, owner: actor, name: person.name,
-      }, ownedLeadsFor);
+      return localWeCom.onboard(request, collectionActor, ownedLeadsFor);
     }
     if (endpoint === 'customer-claims' && localWeCom) {
-      return localWeCom.claims(request, {
-        tenant: session.identity?.tenantKey, employee: session.person.id, owner: actor, name: person.name,
-      }, ownedLeadsFor);
+      return localWeCom.claims(request, collectionActor, ownedLeadsFor);
     }
     if (endpoint === 'notification-status' && request.method === 'GET' && notificationStatus) {
-      return actor === 'manager' ? json(await notificationStatus()) : json({ error: '请使用老板账号查看通知台账' }, 403);
+      return can(actor, 'notifications:read') ? business(async () => json(await notificationStatus()))
+        : json({ error: '请使用老板账号查看通知台账' }, 403);
     }
     if (endpoint === 'collection-status' && collectionStatus) {
-      return collectionStatus.receive(request, {
-        tenant: session.identity?.tenantKey, employee: session.person.id, owner: actor, name: person.name,
-      });
+      return collectionStatus.receive(request, collectionActor);
     }
     return json({ error: '找不到此操作' }, 404);
   };

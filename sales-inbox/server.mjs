@@ -12,6 +12,7 @@ import { localRequest, writeResponse } from './node-http.mjs';
 import { createSalesGateway } from './sales-team-gateway.mjs';
 import { createServiceLogger } from './service-log.mjs';
 import { createFollowupBridgeServer, followupBridgePath } from './followup-bridge.mjs';
+import { withRequestPeer } from './core/trusted-web.mjs';
 
 function listen(server, port, host) {
   return new Promise((resolve, reject) => {
@@ -70,7 +71,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     if (!spec || (trustedTeam && spec.access !== 'team') || (spec.transport === 'gateway' && !trustedTeam)) return reply(404, { error: '找不到此操作' });
     if (spec.methods && !spec.methods.includes(request.method)) return reply(405, { error: '操作方式不支持' });
     const authorized = spec.access === 'team' || isHarness(request) ||
-      (spec.access === 'worker' && core.isWorker(request)) || path === '/api/sales/transcribe';
+      (spec.access === 'worker' && core.isWorker(request));
     if (!authorized) return reply(401, { error: '请使用老板登录的 Harness 工作台或本机企微同步器' });
     return core.routes.get(spec.path)(request);
   }
@@ -96,7 +97,8 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
         readConfig: core.gatewayConfig, listener: access, allowFeishuCallback: Boolean(options.feishuOAuth),
         signedCallback: core.signedCallback,
         upstream: access.origin.origin,
-        fetchImpl: (url, options) => dispatch(new Request(url, options), true),
+        fetchImpl: (_url, init, { peer, publicUrl }) =>
+          dispatch(withRequestPeer(new Request(publicUrl, init), peer), true),
         wecomCallbackOrigin: () => {
           const callback = core.wecomLoginConfig().redirectUrl;
           return callback ? new URL(callback).origin : null;

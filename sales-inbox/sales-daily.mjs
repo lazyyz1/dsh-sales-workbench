@@ -1,3 +1,5 @@
+import { actorId, assertActorCurrent, canReadOwner, hasAllScope } from './core/authorization.mjs';
+import { RequestError } from './core/request-error.mjs';
 import { createHash, randomUUID } from 'node:crypto';
 import { basename } from 'node:path';
 import { GradeSuggestionError, intentRulesVersion, manualGradeLocked } from './sales-grading.mjs';
@@ -32,7 +34,7 @@ const grades = ['S', 'A', 'B', 'C'];
 const channels = new Set(['企微', '电话', '会议', '线下', '其他']);
 const clean = value => typeof value === 'string' ? value.trim() : '';
 const isBackfill = event => event.type === 'follow' && event.recordedBy && event.recordedAt && event.occurredAt;
-export const mayEditCustomer = (lead, actor) => Boolean(actor && actor !== 'manager' && lead.owner?.id === actor);
+export const mayEditCustomer = (lead, actor) => Boolean(actor && !hasAllScope(actor) && lead.owner?.id === actorId(actor));
 
 function backfillId(event) {
   if (event.id) return event.id;
@@ -175,7 +177,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   }
 
   function checkLead(lead, actor) {
-    if (!lead || !includeLead(lead) || (actor !== 'manager' && lead.owner?.id !== actor)) {
+    if (!lead || !includeLead(lead) || !canReadOwner(actor, lead.owner?.id)) {
       throw new DailyError(404, '在当前身份下找不到这张客户卡');
     }
     return lead;
@@ -499,7 +501,9 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         throw new DailyError(403, '请在当前工作台内操作');
       }
       const actor = authenticatedActor;
-      if (!actor) throw new DailyError(401, '请先登录工作台');
+      const owner = actorId(actor);
+      const all = hasAllScope(actor);
+      if (!owner) throw new DailyError(401, '请先登录工作台');
       const at = new Date(now()).toISOString();
       if (request.method === 'GET') {
         if (!['', 'customer-master', 'customer-dossier', 'customer-fill-preview', 'personnel-preview', 'grade-suggestion', 'purchase-repair-preview'].includes(url.searchParams.get('view') || '')) {
@@ -526,25 +530,25 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         }
         const leads = loadLeads().filter(includeLead);
         const people = peopleFor(leads);
-        if (actor !== 'manager' && !people.some(p => p.id === actor)) throw new DailyError(403, '销售账号无效');
+        if (!all && !people.some(p => p.id === owner)) throw new DailyError(403, '销售账号无效');
         if (url.searchParams.get('view') === 'personnel-preview') {
           const today = businessDate(at);
           const date = url.searchParams.get('date') ?? today;
           if (!validDate(date) || date > today) throw new DailyError(400, '请选择今天或之前的统计日期');
-          const scopedLeads = actor === 'manager' ? leads : leads.filter(lead => lead.owner?.id === actor);
-          const scopedPeople = actor === 'manager' ? people : people.filter(person => person.id === actor);
+          const scopedLeads = all ? leads : leads.filter(lead => lead.owner?.id === owner);
+          const scopedPeople = all ? people : people.filter(person => person.id === owner);
           const report = reportFor(leads, scopedPeople, date, today, scopedLeads);
           const { preview, activity, activityTotal } = report;
           for (const key of ['reviews', 'appointments', 'diagnoses']) {
             preview[key] = preview[key].map(item => ({ ...item, canConfirm: mayEditCustomer(item, actor) }));
           }
-          const receipt = actor !== 'manager' ? activity[0]?.receipt : null;
+          const receipt = !all ? activity[0]?.receipt : null;
           const pending = date === today ? makeDailyReport(scopedLeads, scopedPeople, at, readMessages, undefined, gradeSuggestions?.rating).pending : [];
-          const manualTargets = actor === 'manager' ? [] : scopedLeads.map(lead => ({ id: lead.id, name: lead.name }));
-          const pendingReviews = actor === 'manager' ? [] : pendingReviewItems(preview);
+          const manualTargets = all ? [] : scopedLeads.map(lead => ({ id: lead.id, name: lead.name }));
+          const pendingReviews = all ? [] : pendingReviewItems(preview);
           return Response.json({ ...preview, pending, activity, activityTotal, receipt, manualTargets, at, firstResponse: report.firstResponse,
-            pendingReviews, batchVersion: batchVersion(date, actor, pendingReviews),
-            overdueDaily: actor === 'manager' && date === today ? overdueRows(Date.parse(at))
+            pendingReviews, batchVersion: batchVersion(date, owner, pendingReviews),
+            overdueDaily: all && date === today ? overdueRows(Date.parse(at))
               .map(({ id, name, needsConfirmation }) => ({ id, name, needsConfirmation })) : [],
           }, { headers: noCache });
         }
@@ -554,10 +558,10 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           return Response.json(gradeSuggestions.inspect(lead), { headers: noCache });
         }
         const report = makeDailyReport(leads, people, at, readMessages, undefined, gradeSuggestions?.rating);
-        report.firstResponse = firstResponse?.stats(leads, actor === 'manager' ? people : people.filter(person => person.id === actor), report.date);
-        if (actor !== 'manager') {
-          const person = people.find(p => p.id === actor);
-          report.rows = report.rows.filter(row => row.id === actor);
+        report.firstResponse = firstResponse?.stats(leads, all ? people : people.filter(person => person.id === owner), report.date);
+        if (!all) {
+          const person = people.find(p => p.id === owner);
+          report.rows = report.rows.filter(row => row.id === owner);
           report.pending = report.pending.filter(item => leads.some(lead => lead.id === item.id && lead.owner?.id === person.id));
           const [row] = report.rows;
           report.total = { followed: row.followed, chatFollowed: row.chatFollowed, manualFollowed: row.manualFollowed,
@@ -570,19 +574,20 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       const raw = await request.text();
       if (raw.length > 8192) throw new DailyError(413, '提交内容过长');
       const body = JSON.parse(raw);
+      assertActorCurrent(actor);
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new DailyError(400, '提交内容有误');
       if (['purchase-select', 'purchase-decision', 'purchase-fact'].includes(body.action)) {
-        if (actor === 'manager') throw new DailyError(403, '请由负责销售处理此购买事项');
+        if (all) throw new DailyError(403, '请由负责销售处理此购买事项');
         const lead = masterLead(actor, body.id);
         const current = transaction(() => {
           masterLead(actor, lead.id);
-          return updateLead(lead.id, latest => purchaseChange(latest, actor, body, at));
+          return updateLead(lead.id, latest => purchaseChange(latest, owner, body, at));
         });
         return Response.json(gradeSuggestions.rating(current), { headers: noCache });
       }
       if (body.action === 'dossier-edit') {
         if (!dossiers) throw new DailyError(404, '客户档案尚未启用');
-        const dossier = transaction(() => dossiers.edit(masterLead(actor, body.id), actor, body));
+        const dossier = transaction(() => dossiers.edit(masterLead(actor, body.id), all ? null : owner, body));
         queueDossier(body.id);
         return Response.json(dossier, { headers: noCache });
       }
@@ -590,7 +595,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         if (!dossiers) throw new DailyError(404, '客户档案尚未启用');
         const lead = masterLead(actor, body.id);
         const dryRun = body.action === 'dossier-repair-preview';
-        if (!dryRun && actor !== lead.owner?.id) throw new DailyError(403, '请由负责销售整理资料');
+        if (!dryRun && !mayEditCustomer(lead, actor)) throw new DailyError(403, '请由负责销售整理资料');
         if (leadBusy(lead.id)) throw new DailyError(409, '客户资料正在更新，请稍后重试');
         const refresh = () => loadLeads().find(item => item.id === lead.id);
         const preview = await dossiers.organize(lead, refresh, { dryRun, retry: body.retry === true, maxBatches: 1 });
@@ -599,26 +604,26 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         return Response.json(dryRun ? preview : dossiers.view(latest), { headers: noCache });
       }
       if (body.action === 'master-upload') {
-        if (actor === 'manager') throw new DailyError(403, '请由负责销售上传客户');
+        if (all) throw new DailyError(403, '请由负责销售上传客户');
         const lead = masterLead(actor, body.id);
         if (leadBusy(lead.id)) throw new DailyError(409, '客户资料正在更新，请稍后上传');
         return Response.json(await customerMaster.upload(lead.id), { headers: noCache });
       }
       if (['daily-upload', 'daily-confirm-upload'].includes(body.action)) {
-        if (!dailyUpload || actor === 'manager') throw new DailyError(403, '请由销售上传自己的日报');
+        if (!dailyUpload || all) throw new DailyError(403, '请由销售上传自己的日报');
         const today = businessDate(at);
         const date = clean(body.date);
         if (!validDate(date) || date > today) throw new DailyError(400, '请选择今天或之前的统计日期');
         const leads = loadLeads().filter(includeLead);
-        const person = peopleFor(leads).find(item => item.id === actor);
+        const person = peopleFor(leads).find(item => item.id === owner);
         if (!person) throw new DailyError(403, '销售账号无效');
         if (leadBusy()) throw new DailyError(409, '客户资料正在更新，请稍后上传');
         const batch = body.action === 'daily-confirm-upload';
         if (batch) {
           if (!canUpload() || !commitReviewChanges) throw new DailyError(503, '日报上传尚未配置');
           transaction(() => {
-            const scoped = loadLeads().filter(lead => lead.owner?.id === actor);
-            prepareBatch(scoped, actor, date, pendingReviewItems(personnel(scoped, [person], date, today)), body);
+            const scoped = loadLeads().filter(lead => lead.owner?.id === owner);
+            prepareBatch(scoped, owner, date, pendingReviewItems(personnel(scoped, [person], date, today)), body);
           });
         }
         const receipt = await uploadDaily(person, date, today, batch);
@@ -628,9 +633,9 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       const reportLeads = leads.filter(includeLead);
       const people = peopleFor(reportLeads);
       const index = leads.findIndex(item => item.id === body.id);
-      if (actor !== 'manager' && !people.some(p => p.id === actor)) throw new DailyError(403, '销售账号无效');
+      if (!all && !people.some(p => p.id === owner)) throw new DailyError(403, '销售账号无效');
       const lead = checkLead(leads[index], actor);
-      if (actor === 'manager' && !['grade-suggest', 'communication-suggest', 'appointment-suggest', 'diagnosis-suggest'].includes(body.action)) {
+      if (all && !['grade-suggest', 'communication-suggest', 'appointment-suggest', 'diagnosis-suggest'].includes(body.action)) {
         throw new DailyError(403, '请由负责销售更新客户和确认日报');
       }
       if (body.action === 'diagnosis-suggest' || body.action === 'diagnosis-confirm') {
@@ -641,7 +646,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           await diagnosisReviews.suggest(lead, date);
           checkLead(loadLeads().find(item => item.id === lead.id), actor);
         } else {
-          transaction(() => diagnosisReviews.confirm(checkLead(loadLeads().find(item => item.id === lead.id), actor), date, actor, body));
+          transaction(() => diagnosisReviews.confirm(checkLead(loadLeads().find(item => item.id === lead.id), actor), date, owner, body));
         }
         return Response.json({ ok: true }, { headers: noCache });
       }
@@ -653,7 +658,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           await appointmentReviews.suggest(lead, date);
           checkLead(loadLeads().find(item => item.id === lead.id), actor);
         } else {
-          transaction(() => appointmentReviews.confirm(checkLead(loadLeads().find(item => item.id === lead.id), actor), date, actor, body));
+          transaction(() => appointmentReviews.confirm(checkLead(loadLeads().find(item => item.id === lead.id), actor), date, owner, body));
         }
         return Response.json({ ok: true }, { headers: noCache });
       }
@@ -665,7 +670,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           await communicationReviews.suggest(lead, date);
           checkLead(loadLeads().find(item => item.id === lead.id), actor);
         } else {
-          transaction(() => communicationReviews.confirm(checkLead(loadLeads().find(item => item.id === lead.id), actor), date, actor, body));
+          transaction(() => communicationReviews.confirm(checkLead(loadLeads().find(item => item.id === lead.id), actor), date, owner, body));
         }
         return Response.json({ ok: true }, { headers: noCache });
       }
@@ -676,11 +681,11 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         return Response.json(gradeSuggestions.inspect(latest), { headers: noCache });
       }
       if (leadBusy(leads[index].id)) throw new DailyError(409, '客户资料正在更新，请稍后重新保存');
-      const saved = updateLead(lead.id, current => mutate(checkLead(current, actor), body, actor, people, at));
+      const saved = updateLead(lead.id, current => mutate(checkLead(current, actor), body, owner, people, at));
       queueDossier(saved.id);
       return Response.json({ ok: true, lead: projectCustomer(saved, actor) }, { headers: noCache });
     } catch (error) {
-      const known = error instanceof DailyError || error instanceof GradeSuggestionError ||
+      const known = error instanceof RequestError || error instanceof DailyError || error instanceof GradeSuggestionError ||
         error instanceof CommunicationReviewError || error instanceof AppointmentReviewError || error instanceof DiagnosisReviewError ||
         error instanceof CustomerMasterError || error instanceof DailyUploadError || error instanceof DossierError ||
         error instanceof CustomerAnalysisError || error instanceof FeishuApiError || error instanceof WorkbenchStorageError || error instanceof SandboxBlocked;

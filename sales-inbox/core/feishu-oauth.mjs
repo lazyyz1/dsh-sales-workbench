@@ -63,7 +63,8 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp,
       client_id: appId, response_type: 'code', redirect_uri: redirect.href, scope: 'auth:user.id:read',
       state, code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
     });
-    const flow = { state, verifier, appId, url: login.href, until: now() + lifetime * 1000 };
+    const flow = { state, verifier, appId, url: login.href, until: now() + lifetime * 1000,
+      issuedAtEpoch: accounts.loginWatermark?.() };
     byState.set(state, key);
     flows.set(key, flow);
     return setFlow(pending(flow), key, lifetime, secure);
@@ -96,7 +97,7 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp,
       if (!flow) return json({ error: '飞书授权已过期，请重新登录' }, 410);
       if (!flow.identity && !flow.error) return pending(flow);
       discard(key);
-      const session = flow.identity && accounts.loginCompanyFeishu(flow.identity, companyIdentity(), secure);
+      const session = flow.identity && accounts.loginCompanyFeishu(flow.identity, companyIdentity(), secure, flow.issuedAtEpoch);
       return setFlow(session || json({ error: flow.error || '请在飞书切换到本公司的组织身份，再重新登录' }, 403),
         '', 0, secure);
     },
