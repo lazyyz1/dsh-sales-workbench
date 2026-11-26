@@ -1,7 +1,7 @@
 import { roleBindings } from './authorization.mjs';
 import { platformVersion } from './registry.mjs';
 
-export function salesManifest(routes, specs) {
+export function salesManifest(routes, specs, bossBoardProvider = null) {
   const defaultRoleBindings = Object.fromEntries(Object.entries(roleBindings).filter(([role]) =>
     !['am_rep', 'production_rep'].includes(role)));
   return {
@@ -12,6 +12,6 @@ export function salesManifest(routes, specs) {
     navItems: [{ id: 'sales', href: '/sales/team', title: '销售工作台', permission: 'customers:read' }],
     routes: specs.map(spec => ({ ...spec, compatibility: true, fetch: routes.get(spec.path) })),
     events: { publishes: ['sales.customer-transferred'], subscribes: {} },
-    bossBoardProvider: null,
+    bossBoardProvider,
   };
 }

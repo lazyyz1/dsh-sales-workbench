@@ -10,7 +10,6 @@ import { cleanupLegacyArchive } from '../real-data-archive-cleanup.mjs';
 import { createWindowsOnboarding } from '../setup/employee-harness/bridge.mjs';
 import { createFeishuReplyKnowledge } from '../feishu-reply-knowledge.mjs';
 import { FeishuApiError } from '../feishu-api.mjs';
-import { businessDate } from '../sales-daily.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
 import { createSalesTeam } from '../sales-accounts.mjs';
 import { createFeishuServices } from './feishu.mjs';
@@ -45,13 +44,18 @@ import { staffQrData } from './staff-qr.mjs';
 import { createStaffInstaller } from '../setup/staff-installer.mjs';
 import { createR4Routes } from './r4-routes.mjs';
 import { createFollowupServices } from './followup.mjs';
-import { actorId, canReadOwner } from './authorization.mjs';
+import { actorContext, actorId, can, canAccessOwner, canReadOwner } from './authorization.mjs';
 import { createRecordings } from '../recordings.mjs';
 import { createCloudTranscription } from '../cloud-transcription.mjs';
 import { createPlatformRegistry } from '../platform/registry.mjs';
 import { salesManifest } from '../platform/sales.mjs';
 import { staticAsset } from './http.mjs';
 import { publicHttpsOrigin } from './trusted-web.mjs';
+import { createBusinessProfile, defaultBusinessProfile } from '../business-profile.mjs';
+import { dateInTimezone, instantForDate } from '../business-clock.mjs';
+import { createBehaviorQuality } from '../behavior-quality.mjs';
+import { communicationSourcesByDate } from '../customer-evidence.mjs';
+import { boardWindow, bossBoardPath, bossSalesPath, createBossBoard, salesBoardProjection } from '../platform/boss-board.mjs';
 
 const HERE = fileURLToPath(new URL('../', import.meta.url));
 
@@ -76,9 +80,28 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   mkdirSync(folder, { recursive: true });
   const storage = initializeWorkbench(folder, { requirePeople: true, log: (...args) => logger.error(...args) });
   const settings = createWorkbenchConfig(folder, { env: sourceEnv, legacy, readOnly: storage.readOnly, storage });
-  const env = settings.env;
+  const defaults = () => defaultBusinessProfile({ company: settings.get('company'), feishu: settings.get('feishu'), worker: settings.get('worker') });
+  const profile = createBusinessProfile({ settings, storage, defaults, opportunities: () =>
+    Object.entries(storage.readFile('sales-grade-suggestions.json', {})).flatMap(([leadId, row]) =>
+      (row.purchases?.items || []).map(item => ({ leadId, opportunityId: item.id, name: item.name }))) });
+  const readProfile = profile.read;
+  const tableSettings = new Map([
+    ['DSH_SALES_FEISHU_LEADS_TABLE', 'leadsTable'], ['DSH_SALES_FEISHU_WECOM_REPORT_TABLE', 'wecomTable'],
+    ['DSH_SALES_FEISHU_MASTER_TABLE', 'masterTable'], ['DSH_SALES_FEISHU_DAILY_TABLE', 'dailyTable'],
+    ['DSH_SALES_FEISHU_FOCUS_TABLE', 'focusTable'],
+  ]);
+  const env = new Proxy(settings.env, { get: (target, key) => {
+    const field = tableSettings.get(key);
+    const business = field && readProfile();
+    return business?.revision > 1 && Object.hasOwn(business.feishu.tables, field) ? business.feishu.tables[field] : target[key];
+  } });
+  const dateFor = Object.assign(value => dateInTimezone(value, profile.timezone()), {
+    instant: (date, time) => instantForDate(date, time, profile.timezone()),
+  });
+  const autoPublish = () => readProfile().automation.autoPublishFeishuDossier;
   const sandbox = createSandbox({ readConfig: () => settings.get('sandbox'), storage, now, feishuReadOnly: portraitAcceptance });
-  const ai = createAiShadow({ storage, now, logger, alert: () => notices.modelPaused() });
+  const ai = createAiShadow({ storage, now, logger, dateFor, limit: config.modelQuota, retries: 2,
+    alert: () => notices.modelPaused() });
   const fetchImpl = sandbox.guard(ai.wrapModel(rawFetch));
   const { ensureEnvironment, repairEnvironment: repairHost, readSyncConfig, writeSyncConfig, configView } =
     createWeComEnvironment({ home: workerHome, logger, archiveHome, settings, port: config.workerPort, ensureSyncDaemon: () => daemon.ensure() });
@@ -104,7 +127,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const restartSyncDaemon = daemon.restart;
   const readWeComSyncState = () => readSyncState(workerHome);
   const { feishuConfig, wecomReportTable, feishuReportTables, feishuTransport, callFeishuCli, callFeishu, loadSalesKnowledge, sendFeishuGroupText } =
-    createFeishuServices({ env, fetchImpl, now, sandbox });
+    createFeishuServices({ env, fetchImpl, now, sandbox, readProfile });
   const automaticIntakeSandbox = createSandbox({ readConfig: () => settings.get('sandbox'), storage, now });
   const automaticIntakeFeishu = createFeishuServices({ env, now, sandbox: automaticIntakeSandbox,
     fetchImpl: automaticIntakeSandbox.guard(rawFetch) });
@@ -155,7 +178,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const fieldVersion = originalCustomers() ? dossierConfig.fieldsVersion || 'validated-original-columns-v1' : 'local-dossier-v1';
   const unifiedAnalysis = () => customerAnalysis;
   const { dossiers, gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews } =
-    createAnalysisProjections({ folder, readMessages, readRecordings, hasModel, unifiedAnalysis, ai, fieldVersion, portraitAcceptance, enablePurchases,
+    createAnalysisProjections({ folder, readMessages, readRecordings, hasModel, unifiedAnalysis, ai, fieldVersion, portraitAcceptance, enablePurchases, dateFor,
       generateDossier: input => generateCustomerAnalysis(input, modelOptions()),
       readContext: (lead, persist) => chatWorkspace.readCustomerContext(lead, persist) });
   const desktopOnboarding = hostCollection ? createWindowsOnboarding(archiveHome) : hostUnavailable;
@@ -163,12 +186,15 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   let reports;
   function reportServices() {
     const feishu = settings.get('feishu');
+    const business = readProfile();
     const firstResponseColumns = Boolean(feishu?.dailyFirstResponse && feishu.dailyFirstResponseTable === feishuReportTables.daily.id);
     const key = JSON.stringify([feishuConfig.base, feishuConfig.url, wecomReportTable(),
-      env.DSH_SALES_FEISHU_MASTER_TABLE, feishuReportTables.daily.id, firstResponseColumns]);
+      env.DSH_SALES_FEISHU_MASTER_TABLE, feishuReportTables.daily.id, firstResponseColumns, business.feishu.dailyFields,
+      business.feishu.masterFields, business.timezone]);
     if (reports?.key !== key) reports = { key, ...createReportServices({
       folder, originalCustomers: originalCustomers(), wecomReportTable: wecomReportTable(), feishuConfig, feishuReportTables,
       feishuTransport, storage, dossierConfig, localWeCom, dossiers, autoGradeEnabled, gradeSuggestions, callFeishu, getLead, readMessages, env, firstResponseColumns, sandbox, unifiedAnalysis, intakeOverrides,
+      business, dateFor, atDate: business.timezone === 'Asia/Shanghai' ? undefined : date => instantForDate(date, '00:00', business.timezone),
     }) };
     return reports;
   }
@@ -192,14 +218,19 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     localWeCom,
     loadLeads: load,
     findMember: id => accounts?.mappedMembers(wecomLoginConfig().corpId).find(person => person.id === id),
-    loadFeishuReplyKnowledge: createFeishuReplyKnowledge(callFeishuCli, env),
+    loadFeishuReplyKnowledge: createFeishuReplyKnowledge(callFeishuCli, env, readProfile, now),
     dossierFor: dossiers.view, unifiedAnalysis, queueAnalysis: portraitAcceptance ? undefined : localWeCom.queueDossier,
     generateCaseDraft: input => generateCaseDraft(input, modelOptions()),
     generate: input => generateChatWorkspaceAnalysis(input, modelOptions()),
   });
+  const quality = createBehaviorQuality({ storage, profile: readProfile, now, getLead,
+    currentEvidence: lead => [...communicationSourcesByDate(lead, dateFor, readMessages, readRecordings).values()].flat(),
+    send: (row, card) => feishu.send(row, card), nameFor: id => accounts.directory?.get(id)?.name,
+    onSendError: error => logger.warn('[sales-inbox] 行为质检预警待重试', error.code || error.name),
+    workbenchUrl: () => workbenchOrigin() || readSyncConfig().notify?.workbenchUrl });
   const { customerAnalysis, tick: analysisTick } = createAnalysisServices({
     folder, readMessages, readRecordings, chatWorkspace, getLead, localWeCom, fieldVersion, hasModel, profileModel: () => profileModel(env), generateCustomerAnalysis: input => generateCustomerAnalysis(input, modelOptions()),
-    dossiers, originalCustomers, customerMaster, now, ai, portraitAcceptance, enablePurchases,
+    dossiers, originalCustomers, customerMaster, now, ai, portraitAcceptance, enablePurchases, readProfile, quality, dateFor, autoPublish,
   });
   const releasePublicKey = sourceEnv.DSH_SALES_COLLECTOR_RELEASE_PUBLIC_KEY;
   const devices = createCollectorDevices({ storage, directory: accounts.directory, tenant: () => companyIdentity()?.tenantKey,
@@ -216,7 +247,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const daily = createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer, readRecordings,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
     localWeCom, leadBusy: id => leadServices.busy(id), readSyncConfig, feishuReportTables, feishuConfig, now, logger, firstResponse, ai,
-    portraitAcceptance });
+    portraitAcceptance, readProfile, dateFor, uploadTargetVersion: () => reportServices().key,
+    collectionFor: id => collectionEmployees(true).find(row => row.ownerId === id) });
   const { collectionStatus, collectionEmployees, notices, feishu, notifySettings } = createNotificationServices({
     folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, firstResponse, peopleFor,
     includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, now, fetchImpl, deviceCollection: devices.evidence, sandbox,
@@ -245,11 +277,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       if (active) void daemon.restart().catch(error => logger.warn('[sales-inbox] 同步器重启失败', error.code || error.name));
     }, loginReady: async () => Boolean(await feishuLogin.teamAppId()), model: () => profileModel(env), modelKey: apiKey,
     now, timeout: config.setupTimeoutMs });
-  const r4 = createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, wecomLogin, storage, logger });
+  const r4 = createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, wecomLogin, storage, logger, profile, quality });
   const followup = createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, dossiers, gradeSuggestions,
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
     harness: config.followupHarness, canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
-    isSandbox: () => sandbox.settings().enabled, folder, now, companyIdentity, accessTokenFor: feishuLogin.followupAccessToken });
+    isSandbox: () => sandbox.settings().enabled, folder, now, companyIdentity, accessTokenFor: feishuLogin.followupAccessToken,
+    aiExecution: ai, autoPublish, dateFor, env });
   function ownedLeadsFor(actor) {
     const id = actorId(actor);
     return id ? load(typeof actor === 'string' && id !== 'manager' ? id : undefined)
@@ -267,16 +300,27 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   const collectorRoutes = createCollectorRoutes({ devices, localWeCom, ownedLeadsFor, readSyncConfig,
     firstResponse, now });
+  const salesBoardProvider = { schemaVersion: 1, permission: 'boss:board', read(query, _context, _signal, actor) {
+    const at = Date.parse(query.asOf);
+    return salesBoardProjection({ daily, collection: () => collectionEmployees(true),
+      quality: quality.summaries, profile: readProfile(), reviewAllowed: can(actor, 'quality:review'),
+      customerDetails: can(actor, 'customers:read'), at, dates: boardWindow(at, query.range, query.timezone).dates,
+      scoped: id => canAccessOwner(actor, id, 'boss:board') });
+  } };
+  const bossBoard = createBossBoard({ registry: () => platform, profile: readProfile, now,
+    people: () => accounts.members().filter(row => row.status === 'active' && row.feishu_tenant === companyIdentity()?.tenantKey)
+      .map(row => ({ personId: row.id, name: row.name,
+        department: accounts.rolesFor(row).includes('sales_rep') ? 'sales' : null })) });
   const salesTeam = accounts && createSalesTeam({
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure, followup, knowledge, recordings,
     readOnlyResponse, firstResponse, notifySettings, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
     leadsFor: id => leadServices.projectCustomers(ownedLeadsFor(id), id), ownedLeadsFor,
     firstResponseToday: actor => {
       const team = ownedLeadsFor('manager');
-      return firstResponse.report(team, peopleFor(team).filter(person => canReadOwner(actor, person.id)), businessDate(now()));
+      return firstResponse.report(team, peopleFor(team).filter(person => canReadOwner(actor, person.id)), dateFor(now()), now(), dateFor);
     },
     masterConfigured, collectionStatus, collectorRoutes, r4, transcriptionAvailable: !portraitAcceptance && !sandbox.settings().enabled,
-    enableSalesView: portraitAcceptance,
+    enableSalesView: portraitAcceptance, bossBoard, timezone: profile.timezone,
     // 测试实例专用的「选择身份登录」：只有本机测试实例（start-sandbox.ps1 设置的环境）且测试实例开关打开时才有
     sandboxLogin: sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1' && sandbox.settings().enabled,
     notificationStatus: async () => ({ notifications: notices.status(), newFriendGroup: newFriends.status(),
@@ -290,6 +334,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     onIntake: () => portraitAcceptance ? undefined : notices.tick(), firstResponse,
     publish: (...args) => platform.context('sales').publish(...args),
     uploadNewCustomer: id => reportServices().intakeMaster.upload(id),
+    autoPublish,
     logger, now, sandbox, transcriptionAvailable: !portraitAcceptance && !sandbox.settings().enabled });
   const { payload, syncWeComLead, withLeadRefresh, wecomWorker, importWeCom, changeWeComLifecycle } = leadServices;
   const intake = createIntake({ storage, readSyncConfig, leads: leadServices, directory: accounts.directory, fetchImpl, now });
@@ -321,8 +366,11 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
   const handlers = new Map([
     ['/api/sales/knowledge', knowledge],
-    ...['session-info', 'setup', 'sandbox-log', 'ai-shadow', 'onboarding'].map(name =>
+    ...['session-info', 'setup', 'sandbox-log', 'ai-shadow', 'onboarding', 'business-profile', 'behavior-quality'].map(name =>
       ['/api/sales/' + name, request => r4.handle(name, request)]),
+    ['/api/sales/boss-board', request => bossBoard(request, actorContext('manager', 'manager'))],
+    [bossBoardPath, salesTeam],
+    [bossSalesPath, salesTeam],
     ['/api/sales/entry-mode', () => Response.json({ mode: 'team' }, { headers: { 'cache-control': 'no-store' } })],
     ['/api/sales/daily', request => readOnlyResponse(request) || daily(request, 'manager')],
     ['/api/sales/chat-workspace', request => readOnlyResponse(request) || chatWorkspace(request, 'manager')],
@@ -352,7 +400,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       } });
     }],
   ]);
-  const platform = createPlatformRegistry({ storage, now, manifests: [salesManifest(handlers, routeSpecs)] });
+  const platform = createPlatformRegistry({ storage, now,
+    manifests: [salesManifest(handlers, routeSpecs, salesBoardProvider), ...(config.departmentManifests || [])] });
   platform.init();
   const routes = new Map(routeSpecs.map(spec => [spec.path, async request => {
     try {
@@ -386,7 +435,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const scheduler = createScheduler([
     ...(platform.hasSubscribers ? [['platform-outbox', 2000, platform.drain, '平台事件投递失败']] : []),
     ...(!config.audioBridge && !portraitAcceptance ? [['audio-transcription', 2000, recordings.tick, '录音转写任务处理失败']] : []),
-    ...(!portraitAcceptance ? [['notifications', 15000, notices.tick, '工作台通知任务失败']] : []),
+    ...(!portraitAcceptance ? [['notifications', 15000, async stopped => {
+      await notices.tick(stopped);
+      if (!stopped() && !sandbox.settings().enabled) await quality.tick(stopped);
+    }, '工作台通知任务失败']] : []),
     ...(intakeEnabled() ? [
       ...(newFriends.enabled() ? [['wecom-new-friend', 8000, newFriends.tick, '新客群提醒任务失败']] : []),
       ['intake', 5000, async stopped => {

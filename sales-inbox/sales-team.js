@@ -93,6 +93,10 @@ async function enterWorkbench(openConnectionGuide = false) {
   const params = new URLSearchParams(window.location.search);
   const desktop = params.get('desktop') === '1';
   const setup = await request('wecom-status');
+  if (setup.bossBoard && (!setup.linked || setup.bindingStatus === 'mismatch') && params.get('bind') !== '1') {
+    await openWorkbench({ ...await request('customers?view=board'), boardOnly: true });
+    return;
+  }
   if (setup.salesAccess === false) {
     await openWorkbench(await request('customers'));
     return;

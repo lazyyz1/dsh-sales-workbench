@@ -11,6 +11,7 @@ import { purchasePlanApplies } from '../purchase-grading.mjs';
 export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig,
   chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
   callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, firstResponse, uploadNewCustomer = id => customerMaster.upload(id),
+  autoPublish = () => true,
   logger = console, now = Date.now, transcriptionAvailable, sandbox, publish }) {
   const includeDailyLead = isMasterCustomer;
   const supported = id => isWeComCustomerId(id) || isLocalWeComCustomerId(id);
@@ -155,13 +156,14 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     if (!iso) return null;
     if (iso.length === 10) return iso + ' 00:00';
     return new Intl.DateTimeFormat('sv-SE', {
-      timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit',
+      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
       hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     }).format(new Date(iso));
   };
 
   async function syncWeComLead(lead) {
     if (originalCustomers()) {
+      if (!autoPublish()) return lead;
       const updates = {};
       try {
         dossiers.retainEvidence(lead);
@@ -232,7 +234,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
   const intakeUploads = storage.doc('intake-uploads');
   async function uploadIntake(id) {
     const job = intakeUploads.get(id);
-    if (!job || wecomBusy.has(id)) return;
+    if (!job || wecomBusy.has(id) || originalCustomers() && !autoPublish()) return;
     await handleWeComLead(id, async () => {
       try {
         await uploadNewCustomer(id);

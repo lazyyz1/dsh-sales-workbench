@@ -382,4 +382,18 @@
         .wecom-setup__rail { border-right: 0; border-bottom: 1px solid var(--setup-line); }
         .wecom-setup__receipt { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       }
+      .sales-business-center { max-width: 820px; }
+      .sales-config-group { min-width: 0; display: grid; gap: 10px; padding: 12px; border: 1px solid var(--sales-line, #dce1e8); border-radius: 12px; }
+      .sales-config-group legend { padding: 0 6px; font-weight: 600; }
+      .sales-config-detail { display: grid; padding: 8px 0; }
+      .sales-config-detail summary { cursor: pointer; }
+      .sales-config-detail .sales-set-field { margin: 8px 0; }
+      .sales-business-center .sales-set-field { display: grid; gap: 4px; }
+      .sales-business-center .sales-set-input { width: 100%; padding: 7px 9px; color: var(--ink); background: var(--paper); border: 1px solid var(--line-strong); border-radius: 8px; }
+      .sales-boss-board { display: grid; gap: 14px; max-width: 1100px; margin: 18px auto; }
+      .sales-boss-board h2, .sales-board-card h3, .sales-board-card h4 { margin: 0; }
+      .sales-board-card { display: grid; gap: 12px; border: 1px solid var(--sales-line, #dce1e8); border-radius: 18px; padding: 16px 18px; }
+      .sales-board-card[data-state="unconfigured"], .sales-board-card[data-state="forbidden"] { border-style: dashed; }
+      .sales-board-metrics { display: grid; gap: 10px; grid-template-columns: repeat(auto-fit, minmax(126px, 1fr)); }
+      .sales-board-metrics .sales-stat { border-radius: 12px; padding: 10px 12px; }
     `;

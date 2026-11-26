@@ -136,13 +136,32 @@ function formalPreview(current) {
 
 export function createCustomerMaster({ file, table, url, callFeishu, loadLead, loadPortrait, loadSuggestion, dateFor, readMessages,
   dossierFor, dossierJob, projectionPending, loadAutomaticGrade, loadPurchaseRating, originalRows = {}, original = false, dialogueColumns = [],
-  autoGradeBasis = false, configured = Boolean(table && url), preflight, weComName = lead => lead.wecom?.memberName || null }) {
+  autoGradeBasis = false, configured = Boolean(table && url), preflight, fieldMapping = {},
+  weComName = lead => lead.wecom?.memberName || null }) {
   const dialogue = Object.fromEntries(Object.entries(dialogueDossierFields).filter(([key]) => original && dialogueColumns.includes(key)));
   const keyColumn = original ? '同步键' : '客户 ID';
   const requested = original ? ['同步键', '接待员工', '首联状态', '首联时间', '下次跟进时间',
     ...dossierTableFields.map(field => field.name), ...Object.values(dialogue), ...(autoGradeBasis ? ['评级依据'] : [])] : columns;
+  const mapped = name => Object.hasOwn(fieldMapping, name) ? fieldMapping[name] : name;
+  const mappedNames = [...new Set([...requested, ...(original ? ['联调记录', '添加方式', '添加时间'] : [])])];
+  const namesValid = new Set(mappedNames.map(mapped)).size === mappedNames.length;
+  let schema;
+  function prepare() {
+    if (!Object.keys(fieldMapping).length) return;
+    if (!namesValid) throw new CustomerMasterError(409, '客户表字段映射冲突');
+    schema ??= (async () => {
+      const result = await callFeishu('+field-list', [], table);
+      const types = new Map((result.fields || []).map(field => [field.name, field.type]));
+      const expected = new Map((original ? dossierTableFields : customerMasterFields).map(field => [field.name, field.type]));
+      const extras = { 首联状态: 'select', 首联时间: 'datetime', 下次跟进时间: 'datetime', 添加时间: 'datetime' };
+      const wrong = mappedNames.filter(name => Object.hasOwn(fieldMapping, name) &&
+        types.get(mapped(name)) !== (expected.get(name) || extras[name] || 'text'));
+      if (wrong.length) throw new CustomerMasterError(409, '请核对客户表字段映射及类型：' + wrong.join('、'));
+    })().catch(error => { schema = undefined; throw error; });
+    return schema;
+  }
   const transfer = createVersionedUpload({ file, target: ['customer-master',table,url], url, ErrorType: CustomerMasterError,
-    preflight, lookup, matches: sameFields,
+    preflight, prepare, lookup, matches: sameFields,
     send: (id, fields) => {
       let payload = fields;
       if (original && !id) {
@@ -151,7 +170,8 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
           '添加时间': lead.enteredAt || null, '首联状态': [lead.firstFollowAt ? '已首联' : '待首联'],
           '首联时间': lead.firstFollowAt || null, '下次跟进时间': fields['计划日期'], ...fields };
       }
-      return callFeishu('+record-upsert', [...(id ? ['--record-id', id] : []), '--json', JSON.stringify(payload)], table);
+      const encoded = Object.fromEntries(Object.entries(payload).map(([column, value]) => [mapped(column), value]));
+      return callFeishu('+record-upsert', [...(id ? ['--record-id', id] : []), '--json', JSON.stringify(encoded)], table);
     },
   });
 
@@ -202,19 +222,20 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
   }
 
   async function lookup(id) {
-    const filter = JSON.stringify({ logic: 'and', conditions: [[keyColumn, '==', id]] });
+    if (!namesValid) throw new CustomerMasterError(409, '客户表字段映射冲突');
+    const filter = JSON.stringify({ logic: 'and', conditions: [[mapped(keyColumn), '==', id]] });
     const result = await callFeishu('+record-list', [
-      '--format', 'json', '--limit', '2', ...requested.flatMap(column => ['--field-id', column]), '--filter-json', filter,
+      '--format', 'json', '--limit', '2', ...requested.flatMap(column => ['--field-id', mapped(column)]), '--filter-json', filter,
     ], table);
     if (!Array.isArray(result.record_id_list) || !Array.isArray(result.data) || !Array.isArray(result.fields) ||
-        !requested.every(column => result.fields.includes(column)) || result.record_id_list.length !== result.data.length) {
+        !requested.every(column => result.fields.includes(mapped(column))) || result.record_id_list.length !== result.data.length) {
       throw new CustomerMasterError(502, '飞书客户主表的返回字段有误，请核对表结构');
     }
     if (result.record_id_list.length > 1 || result.has_more) {
       throw new CustomerMasterError(409, '飞书有多行使用这个客户 ID，请合并重复行后再上传');
     }
     if (!result.record_id_list.length) return null;
-    const fields = Object.fromEntries(requested.map(column => [column, result.data[0][result.fields.indexOf(column)]]));
+    const fields = Object.fromEntries(requested.map(column => [column, result.data[0][result.fields.indexOf(mapped(column))]]));
     const recordId = result.record_id_list[0];
     if (fields[keyColumn] !== id || !/^rec[A-Za-z0-9_]+$/.test(recordId)) {
       throw new CustomerMasterError(409, '飞书返回的客户 ID 与所选客户不一致');

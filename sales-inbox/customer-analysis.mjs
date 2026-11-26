@@ -2,7 +2,7 @@ import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { contextHash, contactPolicy } from './customer-ai-context.mjs';
+import { contextHash, contactPolicy, retainAnalysisHistory } from './customer-ai-context.mjs';
 import { workbenchFor } from './store/index.mjs';
 import { allDossierFields, createCustomerDossiers, dossierContext, mergeDossierFacts } from './customer-dossier.mjs';
 import { dossierExtractionRequest, dossierInstructions, retainSupportedFacts } from './customer-dossier-extraction.mjs';
@@ -13,6 +13,8 @@ import { diagnosisInstructions, diagnosisStatus, normalizeDiagnosis } from './di
 import { normalizeProfile } from './profile.mjs';
 import { projectSystemBusinessFact } from './business-facts.mjs';
 import { purchaseInput, purchaseInstructions, purchaseProjection, purchaseRulesVersion, storePurchases } from './purchase-grading.mjs';
+import { qualityInput, qualityInstructions, validateQuality } from './behavior-quality.mjs';
+import { businessOwnerAt } from './business-ownership.mjs';
 
 const reviewFiles = {
   communication: 'communication-reviews.json',
@@ -110,6 +112,38 @@ function validateResult(result, dates, enablePurchases) {
   }
 }
 
+function partitionResult(result, dates, enablePurchases) {
+  const { dossier, portrait, nextAction, days, gradeSignals, purchaseItems } = result || {};
+  const validDossier = isObject(dossier) && dossierKeys.every(key => Array.isArray(dossier[key]) && dossier[key].every(fact =>
+    isObject(fact) && nonempty(fact.ref) && nonempty(fact.quote) && nonempty(fact.value) &&
+    (fact.questionRef == null || isString(fact.questionRef))));
+  const validPortrait = isObject(portrait) && portraitStrings.every(key => isString(portrait[key])) &&
+    portraitLists.every(key => isList(portrait[key])) && nonempty(portrait.summary) && validConfidence(portrait) &&
+    ['高', '中', '低', '未知'].includes(portrait.intent) && ['高', '中', '低', '未知'].includes(portrait.urgency);
+  const validGrade = enablePurchases ? Array.isArray(purchaseItems) && purchaseItems.every(item =>
+    nonempty(item?.name) && nonempty(item.ref) && nonempty(item.quote) && Array.isArray(item.signals)) :
+    isObject(gradeSignals) && [...gradeKeys, 'missing'].every(key => isList(gradeSignals[key])) && isString(gradeSignals.nextAction);
+  const checks = {
+    communication: { statuses: ['effective', 'none', 'insufficient', 'unclear'] },
+    appointment: { statuses: ['ready', 'pending', 'none'], strings: ['acceptedAt', 'scheduledAt', 'acceptedRef'], lists: ['timeRefs'] },
+    diagnosis: { statuses: ['completed', 'scheduled', 'unclear', 'none'], strings: ['completedOn', 'completedRef', 'findingRef'] },
+  };
+  const cleanDays = dates.flatMap(date => {
+    const entries = Array.isArray(days) ? days.filter(row => row?.date === date) : [];
+    if (entries.length !== 1) return [];
+    return [{ date, ...Object.fromEntries(Object.entries(checks).filter(([kind, check]) => {
+      const item = entries[0][kind];
+      return isObject(item) && check.statuses.includes(item.status) && nonempty(item.reason) && validConfidence(item) &&
+        isList(item.evidence) && (check.strings || []).every(key => item[key] == null || isString(item[key])) &&
+        (check.lists || []).every(key => item[key] == null || isList(item[key]));
+    }).map(([kind]) => [kind, entries[0][kind]])) }];
+  });
+  return { dossier: validDossier ? dossier : null, portrait: validPortrait ? portrait : null,
+    nextAction: nonempty(nextAction) ? nextAction : validPortrait ? portrait.nextAction : '',
+    gradeSignals: validGrade ? gradeSignals : null, purchaseItems: validGrade ? purchaseItems : null,
+    validGrade, days: cleanDays };
+}
+
 function evidenceWindow(sources, dateFor, requestedDate) {
   // Match the existing per-day review limit and include the prior appointment context.
   const dates = [...sources.keys()].sort().slice(-7);
@@ -174,7 +208,7 @@ function createAnalysisLedger(folder, dateFor, now) {
 export function createCustomerAnalysis({ folder, readMessages, readRecordings, readContext, refreshLead, commitFiles, dateFor,
   generate, model, hasModel = () => true, fieldVersion, autoGrade = false, now = Date.now, autoAdopt = () => true, ai,
   dossiers = createCustomerDossiers({ file: join(folder, dossierFile), readMessages, fieldVersion }), organizeHistory = true,
-  enablePurchases = false }) {
+  enablePurchases = false, readProfile, quality }) {
   const running = new Map();
   const purchaseFailures = new Map();
   const ledger = createAnalysisLedger(folder, dateFor, now);
@@ -194,15 +228,17 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     const dossier = dossiers.view(lead, chats);
     const facts = dossierContext(dossier);
     const purchaseEdits = enablePurchases ? (lead.events || []).filter(item => item.type === 'purchase-fact') : [];
-    const purchaseFacts = enablePurchases ? purchaseInput(lead, read(gradeFile)[lead.id], dateFor(now())) : undefined;
+    const profile = readProfile?.();
+    const purchaseFacts = enablePurchases ? purchaseInput(lead, read(gradeFile)[lead.id]) : undefined;
     const kinds = { budget: 'budget', need: 'needs', decision: 'decision' };
     const memory = longTermFacts.filter(item => !kinds[item.kind] || !Object.hasOwn(facts, kinds[item.kind]));
     const external = [lead.id, lead.owner?.id, chats, (lead.events || []).filter(item => item.type === 'follow'),
       customerContext, longTermFacts.map(({ capturedAt, ...item }) => item), rulesVersion, fieldVersion, requestedModel, autoGrade, organizeHistory,
-      ...(enablePurchases ? [purchaseRulesVersion, dateFor(now()), purchaseEdits] : []),
+      ...(enablePurchases ? [purchaseRulesVersion, purchaseEdits] : []),
+      ...(profile ? [profile.products, profile.grading, profile.quality, profile.timezone] : []),
       ...(recordingVersions.length ? [recordingVersions] : [])];
     const signature = fingerprint(external, facts, dossier);
-    return { lead, chats, sources, recordingVersions, purchaseNeeds: dossier.fields.needs.items, longTermFacts: memory,
+    return { lead, chats, sources, recordingVersions, profile, purchaseNeeds: dossier.fields.needs.items, longTermFacts: memory,
       customerContext: { ...customerContext, dossier: facts,
       ...(enablePurchases && { purchases: purchaseFacts }) }, requestedModel, signature, external };
   }
@@ -217,6 +253,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     const stored = read(gradeFile)[lead.id];
     const snapshot = stored?.purchases || purchaseFailures.has(lead.id) ? input(lead) : null;
     return purchaseProjection(lead, stored, { today: dateFor(now()),
+      profile: readProfile?.(),
       stale: Boolean(stored?.purchases && stored.signature !== snapshot?.signature),
       failed: Boolean(snapshot && purchaseFailures.get(lead.id) === snapshot.signature),
       contactCorrection: snapshot?.customerContext.dossier.contact?.correction || dossiers.view(lead).contactCorrection,
@@ -228,58 +265,67 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
   }
 
   function write(result, snapshot, window, prior, answer) {
-    const { lead, chats, sources } = snapshot;
+    const { lead, chats, sources, profile: businessProfile } = snapshot;
     const at = new Date(now()).toISOString();
     const dossier = read(dossierFile);
     const { rows } = dossierExtractionRequest(chats, fieldVersion, 0, -1);
     const refs = new Set(window.evidence.map(item => item.ref));
     const chatIndexes = new Map(chats.map((item, index) => [item.id, 'M' + (index + 1)]));
     const dossierRows = rows.map(item => ({ ...item, ref: chatIndexes.get(item.id) })).filter(item => refs.has(item.ref));
-    const facts = dossierKeys.flatMap(field => result.dossier[field].map(fact => ({ ...fact, field })))
-      .filter(item => refs.has(item.ref) && (!item.questionRef || refs.has(item.questionRef)));
+    const facts = result.dossier ? dossierKeys.flatMap(field => result.dossier[field].map(fact => ({ ...fact, field })))
+      .filter(item => refs.has(item.ref) && (!item.questionRef || refs.has(item.questionRef))) : [];
     const approvedFacts = retainSupportedFacts({ facts }, dossierRows, { candidates: true });
     const processed = dossierRows.filter(row => !row.previousId || refs.has(chatIndexes.get(row.previousId)));
     const meta = { model: answer.model || snapshot.requestedModel, at };
-    dossier[lead.id] = mergeDossierFacts(dossier[lead.id], approvedFacts, processed, fieldVersion, meta);
+    const validDossier = result.dossier && (!businessProfile || !dossier[lead.id] ||
+      !dossierKeys.some(field => result.dossier[field].length) || approvedFacts.length > 0);
+    if (validDossier) dossier[lead.id] = mergeDossierFacts(dossier[lead.id], approvedFacts, processed, fieldVersion, meta);
     const projected = dossiers.view(lead, chats, dossier[lead.id]);
     const currentFacts = dossierContext(projected);
     const signature = fingerprint(snapshot.external, currentFacts, projected);
     meta.signature = signature;
-    const writeGrade = autoGrade && (!ai || ai.canWrite(window.messages.at(-1)?.date));
+    const writeGrade = autoGrade && (!businessProfile || businessProfile.automation.autoAdoptInternal) && (!ai || ai.canWrite(window.messages.at(-1)?.date));
     const changes = new Map();
     const grades = read(gradeFile);
     const previousGrade = grades[lead.id];
     const purchaseEvidence = enablePurchases ? allPurchaseEvidence(lead, chats) : [];
-    const grade = enablePurchases ? {
-      ...previousGrade, ...meta, rulesVersion: purchaseRulesVersion, unified: true,
+    const isAnchored = item => window.evidence.some(row => row.ref === item.ref && row.from !== '销售' && row.text.includes(item.quote));
+    const validGrade = result.validGrade !== false && (!businessProfile || !enablePurchases ||
+      !result.purchaseItems.length || result.purchaseItems.every(isAnchored));
+    const grade = !validGrade ? { ...previousGrade } : enablePurchases ? {
+      ...previousGrade, ...meta, rulesVersion: businessProfile?.grading.ruleVersion || purchaseRulesVersion, unified: true,
       purchases: storePurchases({ raw: result.purchaseItems, evidence: window.evidence, all: purchaseEvidence,
-        lead, old: previousGrade, signature, at, auto: writeGrade, today: dateFor(now()) }),
+        lead, old: previousGrade, signature, at, auto: writeGrade, today: dateFor(now()), profile: businessProfile }),
     } : unifiedGradeRecord({ ...result.gradeSignals, nextAction: result.nextAction }, window.evidence,
       lead, previousGrade, { ...meta, ...(ai && { judgment: signature }) }, writeGrade);
-    const purchase = enablePurchases ? purchaseProjection(lead, grade, { today: dateFor(now()), evidence: purchaseEvidence,
+    const purchase = enablePurchases ? purchaseProjection(lead, grade, { today: dateFor(now()), evidence: purchaseEvidence, profile: businessProfile,
       needs: projected.fields.needs.items, contactCorrection: projected.contactCorrection }) : null;
     if (purchase) grade.nextAction = purchase.active?.candidate.nextAction ||
       (purchase.globalStop || purchase.legacy?.grade === 'D' ? '暂停主动联系，先核对客户许可。' : '先确认当前要推进的购买事项。');
-    if (ai && !enablePurchases) ai.judge('grade', lead.id, signature);
-    if (ai && purchase) for (const item of purchase.items.filter(row => row.candidate.grade)) {
+    if (ai && validGrade && !enablePurchases) ai.judge('grade', lead.id, signature);
+    if (ai && validGrade && purchase) for (const item of purchase.items.filter(row => row.candidate.grade)) {
       ai.judge('grade', lead.id + '|' + item.id, signature);
     }
     const policy = contactPolicy(snapshot.customerContext.contactRestriction, currentFacts.contact, snapshot.longTermFacts);
     if (policy.blocks(grade.nextAction)) grade.nextAction = policy.nextAction;
     if (containsMoney(grade.nextAction)) grade.nextAction = quotesPrice(grade.nextAction) ? '先核实适用方案和最新报价。' :
       '根据当前档案核对需求和可用预算。';
-    grades[lead.id] = grade;
-    changes.set(gradeFile, grades);
+    if (validGrade) {
+      grades[lead.id] = grade;
+      changes.set(gradeFile, grades);
+    }
 
-    changes.set(dossierFile, dossier);
+    if (validDossier) changes.set(dossierFile, dossier);
 
     const dayResults = new Map(result.days.map(day => [day.date, day]));
+    const committedDays = new Set(window.dates);
     for (const [kind, file] of Object.entries(reviewFiles)) {
       const stored = read(file);
       for (const day of window.days) {
         const { date, records, appointment } = day;
         const key = date + '|' + lead.id;
-        const raw = dayResults.get(date)[kind];
+        const raw = dayResults.get(date)?.[kind];
+        if (!raw) { committedDays.delete(date); continue; }
         const candidate = { ...stored[key], suggestion: { unified: true } };
         const versionRecords = { [key]: candidate };
         const sameDay = sources.get(date);
@@ -290,17 +336,33 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
           ? normalizeCommunication({ ...raw, status: raw.status === 'unclear' ? 'insufficient' : raw.status }, records, true)
           : kind === 'appointment' ? normalizeAppointment(raw, appointment, dateFor, true)
           : normalizeDiagnosis(raw, records, date, true);
+        const positive = ['effective', 'ready', 'completed'].includes(raw.status);
+        if (businessProfile && ((raw.status !== 'none' && raw.evidence.length && !normalized.evidence.length) ||
+            (positive && stored[key]?.suggestion && raw.status !== normalized.status))) {
+          committedDays.delete(date);
+          continue;
+        }
+        if (businessProfile && !sameDay.length && !stored[key]?.businessEvents?.length) continue;
         const judgment = ai ? contextHash([version, normalized.status, normalized.evidence.map(item => item.evidenceId), meta.model]) : undefined;
         if (ai) ai.judge(kind, key, judgment);
         const suggestion = { ...normalized, version, at, model: meta.model, unified: true, ...(judgment && { judgment }),
           confidence: kind === 'communication' && !normalized.evidence.length ? 'low' : raw.confidence };
         const entry = stored[key];
-        stored[key] = { ...entry, suggestion, ...(autoAdopt(date) && (!ai || ai.canWrite(date)) ?
-          projectSystemBusinessFact({ kind, lead, date, entry, suggestion, at }) : {}) };
+        const updated = autoAdopt(date) && (!businessProfile || businessProfile.automation.autoAdoptInternal) && (!ai || ai.canWrite(date)) ?
+          projectSystemBusinessFact({ kind, lead, date, entry, suggestion, at }) : {};
+        if (businessProfile && !sameDay.length) {
+          if (Object.keys(updated).length) stored[key] = { ...entry, ...updated };
+        } else stored[key] = { ...entry, suggestion, ...updated };
       }
       changes.set(file, stored);
     }
 
+    const analysisDays = [...new Set([...(prior?.signature === signature ? prior.analysisDays : []), ...committedDays])];
+    if (!result.portrait || businessProfile && prior && result.portrait.evidence.length &&
+      !window.evidence.some(item => item.from !== '销售' && result.portrait.evidence.includes(item.ref))) {
+      commitFiles(changes);
+      return { ...prior, ...meta, analysisDays, partial: true };
+    }
     const nextAction = grade.nextAction || result.nextAction.trim().slice(0, 120);
     const portraitText = text => containsMoney(text) ?
       '最新预算请查看当前资料。' : text;
@@ -330,10 +392,10 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     const analysis = { id: randomUUID(), kind: 'portrait', leadId: lead.id, owner: lead.owner?.id, chatKey: null,
       ...meta, unified: true, nextAction, portrait, summary: profile.summary, approach: nextAction,
       talkingPoints: profile.talkingPoints, risks: profile.risks, evidence, references: [],
-      analysisDays: [...new Set([...(prior?.signature === signature ? prior.analysisDays : []), ...window.dates])],
+      analysisDays, ...(businessProfile && (!validDossier || !validGrade || committedDays.size !== window.dates.length) && { partial: true }),
       coverage: { count: window.messages.length, firstAt: window.messages[0]?.at, lastAt: window.messages.at(-1)?.at },
     };
-    changes.set(workspaceFile, { ...old, analyses: [analysis, ...old.analyses] });
+    changes.set(workspaceFile, { ...old, analyses: retainAnalysisHistory([analysis, ...old.analyses]) });
     commitFiles(changes);
     return analysis;
   }
@@ -345,16 +407,34 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     let answer;
     let outcome = 'failed';
     try {
-      answer = await generate({ instructions: enablePurchases ? purchaseAnalysisInstructions : analysisInstructions, messages: window.messages, customerContext, longTermFacts,
+      const qualityConfig = snapshot.profile?.quality;
+      const currentOwner = item => (item.businessOwner || businessOwnerAt(lead, item.at)) === lead.owner?.id;
+      const qualityEvidence = qualityConfig ? window.evidence.filter(currentOwner) : [];
+      const included = new Set(qualityEvidence.map(item => item.evidenceId));
+      const qualityContext = qualityConfig && qualityInput(lead, qualityEvidence, qualityConfig,
+        [...snapshot.sources.values()].every(rows => rows.every(row => !currentOwner(row) || included.has(row.evidenceId))) &&
+          !qualityEvidence.some(row => row.recordingId && row.from === '未知'));
+      const instructions = (enablePurchases ? purchaseAnalysisInstructions : analysisInstructions) + (qualityContext ? '\n\n' + qualityInstructions : '');
+      answer = await generate({ instructions, messages: window.messages,
+        customerContext: { ...customerContext, ...(snapshot.profile && enablePurchases && {
+          productCatalog: snapshot.profile.products.map(({ productId, name, aliases }) => ({ productId, name, aliases })),
+          gradingRules: snapshot.profile.grading,
+        }), ...(qualityContext && { qualityContext: { ...qualityContext,
+          rules: Object.fromEntries(Object.entries(qualityConfig.rules).map(([key, value]) => [key, value.phrases])) } }) }, longTermFacts,
         model: requestedModel, days: window.days.map(day => ({ date: day.date,
           appointmentContextRefs: day.appointment.filter(item => !item.targetDay).map(item => item.ref) })) });
-      validateResult(answer.result, window.dates, enablePurchases);
+      const result = snapshot.profile ? partitionResult(answer.result, window.dates, enablePurchases) : answer.result;
+      if (!snapshot.profile) validateResult(result, window.dates, enablePurchases);
+      const risks = qualityContext && validateQuality(answer.result?.quality, qualityEvidence, qualityContext, qualityConfig);
+      if (snapshot.profile && !result.dossier && !result.portrait && !result.validGrade &&
+          !result.days.some(day => Object.keys(day).length > 1) && !risks?.length) throw invalidAnalysis('没有可核验的结果');
       const analysis = storage().transaction(() => {
         const current = refreshLead(lead.id);
         if (!current || input(current).signature !== signature) {
           throw new CustomerAnalysisError(409, '客户记录已更新，请重新分析');
         }
-        return write(answer.result, { ...snapshot, lead: current }, window, latest(current) || prior, answer);
+        if (risks) quality?.record(current, risks);
+        return write(result, { ...snapshot, lead: current }, window, latest(current) || prior, answer);
       });
       outcome = 'success';
       purchaseFailures.delete(lead.id);
@@ -370,7 +450,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     }
   }
 
-  async function analyze(lead, date, { force = false } = {}) {
+  async function analyze(lead, date, { force = false, historyBatches = 1 } = {}) {
     if (!hasModel()) throw new CustomerAnalysisError(503, '未配置客户分析模型，可继续人工登记', false);
     while (true) {
       const current = refreshLead(lead.id);
@@ -408,7 +488,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
           const visible = new Set(window.evidence.map(item => item.evidenceId));
           const coveredByWindow = dossierExtractionRequest(snapshot.chats, fieldVersion, 0, -1).rows
             .filter(row => visible.has(row.id) && (!row.previousId || visible.has(row.previousId))).map(row => row.id);
-          await dossiers.organize(current, () => refreshLead(lead.id), { exclude: coveredByWindow, maxBatches: 1 });
+          await dossiers.organize(current, () => refreshLead(lead.id), { exclude: coveredByWindow, maxBatches: historyBatches });
         }
         const latestLead = refreshLead(lead.id);
         const refreshed = latestLead && input(latestLead, true);
@@ -425,33 +505,32 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
   return { analyze, latest, signature: lead => input(lead).signature, status: ledger.status, rating };
 }
 
-export function createCustomerAnalysisQueue({ localWeCom, loadLead, analysis, hasModel, retainEvidence, uploadCustomer, organize }) {
+export function createCustomerAnalysisQueue({ localWeCom, loadLead, analysis, hasModel, retainEvidence, uploadCustomer, organize, coverage }) {
   let busy = false;
   return async function tick(stopped = () => false) {
     if (busy || stopped()) return;
     busy = true;
     try {
-      for (const job of localWeCom.dossierJobs({ canonicalOnly: true, includeLocal: Boolean(organize) })) {
+      for (const job of localWeCom.dossierJobs({ canonicalOnly: true, includeLocal: Boolean(organize || coverage) })) {
         if (stopped()) break;
         try {
           const lead = loadLead(job.lead);
+          let progress;
           if (lead && hasModel()) {
-            try { await analysis.analyze(lead); }
+            progress = await organize?.(lead, { maxBatches: 2 });
+            try { await analysis.analyze(lead, undefined, { historyBatches: 2 }); }
             catch (error) {
               if (!(error instanceof CustomerAnalysisError && error.status === 422)) throw error;
             }
           }
           if (stopped()) break;
           if (lead) {
-            const progress = hasModel() && await organize?.(lead, { maxBatches: 2 });
+            if (hasModel() && coverage) progress = coverage(lead);
             if (progress && progress.state !== 'complete') {
               const exhausted = progress.attempts >= 3;
               throw new CustomerAnalysisError(503, exhausted ? '历史资料部分失败，请在客户档案中重试。' : '历史资料仍在分批整理。', !exhausted);
             }
             retainEvidence(lead);
-            if (progress && analysis.latest(lead) && analysis.latest(lead).signature !== analysis.signature(lead)) {
-              await analysis.analyze(lead);
-            }
             if (localWeCom.projectionPending?.(lead.id)) localWeCom.finishProjection(job);
             await uploadCustomer?.(lead.id);
           }

@@ -199,7 +199,7 @@ function viewNotes(units, notes, corrections, perUnit = false) {
 
 export function createCustomerFollowup({ storage, getLead, readMessages, readRecordings, dossierFor, ratingFor = () => null,
   appointmentsFor = () => [], readTarget = () => null, harness, status = () => harness?.status(), publish,
-  publicationBlock = () => '', testPublication, now = Date.now, dateFor, credentialEpoch }) {
+  publicationBlock = () => '', testPublication, now = Date.now, dateFor, credentialEpoch, aiExecution, autoPublish = () => true }) {
   const files = storage.doc('customer-followup');
   const versions = storage.doc('customer-followup-versions');
   const tasks = storage.doc('customer-followup-tasks');
@@ -339,7 +339,14 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
           tasks.set(task.id, { ...task, state: 'superseded', issue: '客户资料或负责人已更新' });
           continue;
         }
-        const active = { ...task, startedAt: stamp(), state: 'running', lease: { key: randomUUID(), until: now() + leaseMs } };
+        const lease = { key: randomUUID(), until: now() + leaseMs };
+        if (aiExecution && task.state === 'running' && task.lease) aiExecution.settle(task.lease.key, { success: false });
+        try { aiExecution?.admit('harness', lease.key); }
+        catch (error) {
+          if (['MODEL_PAUSED', 'MODEL_LIMIT'].includes(error.code)) return null;
+          throw error;
+        }
+        const active = { ...task, startedAt: stamp(), state: 'running', lease };
         tasks.set(active.id, active);
         return { id: active.id, lease: active.lease.key };
       }
@@ -450,7 +457,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
         files.set(lead.id, { ...row, notes, inputVersion: next.inputVersion, latestTask: task.id, version, operationId });
         return report(saved);
       });
-      if (receipt.publish?.id && publish) await publish.run(receipt.publish.id);
+      if (receipt.publish?.id && publish && autoPublish()) await publish.run(receipt.publish.id);
       return report(tasks.get(handle.id));
     },
     result(handle, args, trace) {
@@ -466,6 +473,8 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     storage.transaction(() => {
       const task = tasks.get(handle.id);
       if (task?.lease?.key !== handle.lease) return;
+      aiExecution?.settle(handle.lease, { success: task.state === 'saved', model: result?.model,
+        usage: result?.usage });
       const harness = result || task.harness || null;
       if (task.state === 'saved') {
         tasks.set(task.id, { ...task, harness, finishedAt: stamp() });

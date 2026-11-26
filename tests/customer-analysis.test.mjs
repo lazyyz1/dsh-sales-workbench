@@ -19,6 +19,7 @@ import { createAiShadow } from '../sales-inbox/ai-shadow.mjs';
 import { businessDate, createSalesDaily } from '../sales-inbox/sales-daily.mjs';
 import { createGradeSuggestions, gradeInstructions, gradeSignalLabels } from '../sales-inbox/sales-grading.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+import { defaultBusinessProfile } from '../sales-inbox/business-profile.mjs';
 
 const date = '2026-11-23';
 const time = clock => date + 'T' + clock + ':00+08:00';
@@ -94,6 +95,7 @@ function fixture(t, options = {}) {
     refreshLead: () => current, commitFiles: local.commitCustomerAnalysis, dateFor: businessDate, hasModel,
     now: () => now, autoGrade: true, model: () => requestedModel, fieldVersion: 'fixture-fields',
     enablePurchases: options.enablePurchases === true,
+    readProfile: options.readProfile,
     async generate(input) {
       submissions.push(input);
       now += 25;
@@ -167,6 +169,68 @@ test('R4 shadows all four judgments and records inferred or explicit verdicts ag
   assert.equal(env.ai.canWrite(date), false);
 });
 
+test('M5 caches purchase analysis across midnight and commits good partitions independently', async t => {
+  const profile = defaultBusinessProfile();
+  let partial = false;
+  const env = fixture(t, { enablePurchases: true, readProfile: () => profile, adjust(result) {
+    result.purchaseItems = [];
+    result.quality = [];
+    if (partial) {
+      delete result.days[0].diagnosis.confidence;
+      result.days[0].communication.reason = '补充沟通证据后复核';
+      result.purchaseItems = 'invalid';
+      result.portrait.summary = '新增明确需求';
+    }
+  } });
+  await env.ingest();
+  const first = await env.analysis.analyze(env.lead());
+  const signature = env.analysis.signature(env.lead());
+  env.advance(86400000);
+  assert.equal(env.analysis.signature(env.lead()), signature);
+  assert.equal((await env.analysis.analyze(env.lead())).id, first.id);
+  assert.equal(env.submissions.length, 1);
+  const key = date + '|' + lead.id;
+  const grade = env.read('sales-grade-suggestions');
+  const diagnosis = env.read('diagnosis-reviews');
+  partial = true;
+  await env.ingest([chat('additional', '现在还要补一条材料', '09:30')]);
+  const next = await env.analysis.analyze(env.lead());
+  assert.equal(next.portrait.summary, '新增明确需求');
+  assert.equal(env.read('communication-reviews')[key].suggestion.reason, '补充沟通证据后复核');
+  assert.deepEqual(env.read('diagnosis-reviews'), diagnosis);
+  assert.deepEqual(env.read('sales-grade-suggestions'), grade);
+  assert.equal(next.analysisDays.includes(date), false);
+  assert.equal(env.submissions.length, 2);
+});
+
+test('M5 historical organizer prepares the model input before the single queue analysis', async () => {
+  let state = 0;
+  const calls = [];
+  const tick = createCustomerAnalysisQueue({
+    localWeCom: { dossierJobs: () => [{ lead: 'c1' }], finishDossier: (_job, error) => assert.equal(error, undefined) },
+    loadLead: id => ({ id }), hasModel: () => true,
+    organize: async () => { calls.push('organize'); state++; return { state: 'complete' }; },
+    analysis: { analyze: async () => { calls.push('analyze'); assert.equal(state, 1); } },
+    retainEvidence: () => {}, uploadCustomer: async () => calls.push('publish'),
+  });
+  await tick();
+  assert.deepEqual(calls, ['organize', 'analyze', 'publish']);
+});
+
+test('M5 internal adoption switch leaves valid suggestions visible and only enables new system decisions when opened', async t => {
+  const profile = defaultBusinessProfile();
+  profile.automation.autoAdoptInternal = false;
+  const env = fixture(t, { readProfile: () => profile });
+  await env.ingest();
+  await env.analysis.analyze(env.lead());
+  assert.equal((await (await env.dailyView()).json()).reviews[0].source, 'ai-shadow');
+  profile.automation.autoAdoptInternal = true;
+  await env.analysis.analyze(env.lead(), date, { force: true });
+  assert.equal((await (await env.dailyView()).json()).reviews[0].confirmation.by, 'system');
+  assert.equal(profile.automation.autoQualityAlert, false);
+  assert.equal(profile.automation.autoUploadDaily, false);
+});
+
 test('R4 auto mode writes only later business days even when the model judges historical evidence again', async t => {
   const env = fixture(t, { r4: true });
   await env.ingest();
@@ -188,7 +252,7 @@ test('the combined prompt preserves the four business judgment sections and incl
   assert.deepEqual(originals.map(idFor), [
     '9ca4ebc82e61208a18843750856126fe44286c6925b9a48e1d5fd4fb7232af46',
     '248851172b63de09fd9c54c1617ca4f1c5f787d9343e68f76b9180f134b9f3f2',
-    'cccdfa86ee2424f04e2fa23848c69176093f08ea1033d61aca9794b0c26fd0ee',
+    'b6fa705b0b1861459ea42b4be50ae3990993d91bc5be23d0ac7dd0f62953ba4d',
     '1bb780cf2ddbd25f7c115e115ba5afab928be7c38e1b3cc7d3ec1da96d2a2eff',
     'f97a43ba6193d447453167b72b5b998616e97c28c889dd5de20d90ac8b8e9baf',
   ]);

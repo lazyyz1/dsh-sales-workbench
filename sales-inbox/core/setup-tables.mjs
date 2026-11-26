@@ -43,7 +43,7 @@ export async function reconcileSetupTables({ api, config, provision, signal }) {
   let feishu = config.get('feishu') || {};
   let base = feishu.base;
   if (!base && provision) {
-    const result = await request('/bitable/v1/apps', { name: '销售工作台', time_zone: 'Asia/Singapore' });
+    const result = await request('/bitable/v1/apps', { name: '销售工作台', time_zone: 'Asia/Shanghai' });
     base = result.app?.app_token;
     if (!token(base)) throw new Error('飞书未返回新建多维表格的标识');
     save({ base });

@@ -54,7 +54,7 @@
             caption('填入下方等级，保存后生效。'))));
     }
 
-    function DailyCustomerActions({ lead, role, busy, onSubmit, gradingReady, canEdit, suggestedStep }) {
+    function DailyCustomerActions({ lead, role, busy, onSubmit, gradingReady, canEdit, suggestedStep, timezone }) {
       const scoped = Boolean(lead.purchaseRating);
       const savedGrade = lead.autoGradeEnabled ? lead.gradeLocked ? lead.manualGrade || '__clear' : '__auto' : lead.grade || '';
       const [chosenGrade, setChosenGrade] = useState(savedGrade);
@@ -121,7 +121,7 @@
         canEdit && h('details', { className: 'sales-daily-form-details' }, h('summary', null, '补录一条跟进'),
           h('form', { className: 'sales-form', onSubmit: event => submit(event, 'backfill') },
             h('div', { className: 'sales-daily-plan' },
-              label('实际发生时间（新加坡时间）', h('input', { name: 'occurredAt', type: 'datetime-local', defaultValue: singaporeInput(), required: true })),
+              label('实际发生时间（业务时间）', h('input', { name: 'occurredAt', type: 'datetime-local', defaultValue: businessTimeInput(timezone), required: true })),
               label('沟通渠道', h('select', { name: 'channel', defaultValue: '企微' }, ...['企微', '电话', '其他'].map(item => option(item))))),
             label('补录沟通结果', h('textarea', { name: 'note', maxLength: 500, required: true })),
             h('div', null, primary('保存补录')))));
@@ -297,7 +297,7 @@
     }
 
     function CustomerDetail({ lead, agents, dailyAgents, role, busy, onSubmit, onRevokeBackfill, gradingReady,
-      readOnly, onMasterUpload, masterReceipt, firstResponsePanel, initialPanel = 'overview', onClose, feedback, onOpenChat, phoneUnavailable }) {
+      readOnly, onMasterUpload, masterReceipt, firstResponsePanel, initialPanel = 'overview', onClose, feedback, onOpenChat, phoneUnavailable, timezone }) {
       const [panel, setPanel] = useState(initialPanel);
       const [editor, setEditor] = useState('');
       const [replyGeneration, setReplyGeneration] = useState(false);
@@ -366,7 +366,7 @@
       const plan = dailyAgents && h('details', { className: 'sales-disclosure', ref: planEditor, open: editor ? true : undefined,
         onToggle: event => { if (!event.currentTarget.open && editor) setEditor(''); } },
         h('summary', null, canFollow ? '编辑分级和跟进计划' : '查看分级和跟进计划'),
-        h(DailyCustomerActions, { lead, role, busy, onSubmit, gradingReady, canEdit: canFollow,
+        h(DailyCustomerActions, { lead, role, busy, onSubmit, gradingReady, timezone, canEdit: canFollow,
           suggestedStep: editor === 'suggestion' ? advice : undefined }));
       const history =           events.length ? h('ol', { className: 'sales-events' }, events.map((event, i) => {
             const backfill = event.type === 'follow' && event.recordedBy && event.id;

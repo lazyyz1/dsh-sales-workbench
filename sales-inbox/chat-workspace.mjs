@@ -6,7 +6,7 @@ import { workbenchFor } from './store/index.mjs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { messageFingerprint } from './local-wecom-chats.mjs';
-import { createCustomerMemory, formalContext, contextHash, contactPolicy } from './customer-ai-context.mjs';
+import { createCustomerMemory, formalContext, contextHash, contactPolicy, retainAnalysisHistory } from './customer-ai-context.mjs';
 import { dossierContext } from './customer-dossier.mjs';
 import { generateChatWorkspaceAnalysis } from './profile.mjs';
 import { CustomerAnalysisError } from './customer-analysis.mjs';
@@ -398,6 +398,7 @@ export function createChatWorkspace({
         evidenceVersions: evidence.map(id => ({ id, version: evidenceVersion(relevant.find(item => item.id === id)) })),
         evidence, references: cases.map(item => ({ id: item.id, title: item.title })), model: text(result.model, 80),
       });
+      latest.analyses = retainAnalysisHistory(latest.analyses);
     });
   }
 

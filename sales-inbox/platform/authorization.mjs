@@ -2,12 +2,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 const browserWrite = new AsyncLocalStorage();
 const staff = ['knowledge:read', 'customers:read'];
-const supervisor = ['chat:review', 'claims:manage', 'facts:confirm-for-owner', 'followup:organize-for-owner'];
+const supervisor = ['chat:review', 'claims:manage', 'facts:confirm-for-owner', 'followup:organize-for-owner', 'quality:review'];
 
 export const roleBindings = Object.freeze({
-  boss: { scope: 'ALL', permissions: [...staff, ...supervisor, 'notifications:read', 'people:manage', 'roles:manage'] },
+  boss: { scope: 'ALL', permissions: [...staff, ...supervisor, 'boss:board', 'notifications:read', 'people:manage', 'roles:manage'] },
   platform_admin: { scope: 'SELF', permissions: ['settings:manage'] },
-  hr_admin: { scope: 'ALL', permissions: ['people:read', 'people:manage'] },
+  hr_admin: { scope: 'ALL', permissions: ['people:read', 'people:manage', 'boss:board'] },
   sales_manager: { scope: 'TEAM', permissions: [...staff, ...supervisor] },
   sales_rep: { scope: 'SELF', permissions: [...staff, 'customers:write'] },
   am_rep: { scope: 'SELF', permissions: ['am:access'] },
@@ -15,9 +15,9 @@ export const roleBindings = Object.freeze({
 });
 
 const legacyBindings = {
-  admin: { scope: 'ALL', permissions: [...staff, ...supervisor, 'notifications:read', 'people:manage', 'roles:manage', 'settings:manage'] },
-  owner: { scope: 'ALL', permissions: [...staff, ...supervisor, 'notifications:read'] },
-  manager: { scope: 'ALL', permissions: [...staff, ...supervisor.filter(permission => permission !== 'followup:organize-for-owner'), 'notifications:read'] },
+  admin: { scope: 'ALL', permissions: [...staff, ...supervisor, 'boss:board', 'notifications:read', 'people:manage', 'roles:manage', 'settings:manage'] },
+  owner: { scope: 'ALL', permissions: [...staff, ...supervisor, 'boss:board', 'notifications:read'] },
+  manager: { scope: 'ALL', permissions: [...staff, ...supervisor.filter(permission => permission !== 'followup:organize-for-owner'), 'boss:board', 'notifications:read'] },
   sales: roleBindings.sales_rep,
 };
 

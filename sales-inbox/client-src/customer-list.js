@@ -216,7 +216,7 @@
     const minutesSince = value => Number.isFinite(timestamp(value)) ? Math.max(0, Math.round((Date.now() - timestamp(value)) / 60000)) : null;
     const todayKey = () => new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
     const dateKey = at => Number.isFinite(timestamp(at)) ? new Intl.DateTimeFormat('en-CA', {
-      timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit',
+      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
     }).format(new Date(timestamp(at))) : '';
 
     // 客户在列表 / 会话列表里显示的状态：首响优先，其次到期，最后是跟进阶段
@@ -294,10 +294,13 @@
       const admin = data?.role === 'admin' || Boolean(data?.peopleAdmin);
       const temporarySalesView = data?.viewMode === 'sales';
       const salesAccess = data?.salesAccess !== false;
+      const boardAccess = teamMode ? data?.bossBoard === true : manager;
+      const [qualityId, setQualityId] = useState(link.get('quality'));
       const companySetup = data?.settingsAdmin ?? admin;
       const settingsSections = [
         (data?.peopleAdmin ?? admin) && ['people', data?.settingsAdmin === undefined ? '人员离职' : '人员管理'],
         companySetup && ['followup', '客户跟进档案'],
+        companySetup && ['business', '业务配置中心'],
         salesAccess && (companySetup || !admin && data?.salesAccountsReady) && ['knowledge', '飞书知识库'],
         companySetup && ['ai', 'AI 判定'],
         companySetup && ['sandbox', '测试实例记录'],
@@ -306,6 +309,8 @@
         !admin && data?.salesAccountsReady && ['accounts', '销售账号'],
       ].filter(Boolean);
       const initialTab = () => {
+        if (boardAccess && (qualityId || !salesAccess || window.location.hash === '#sales-boss-board')) return ['boss', ''];
+        if (qualityId && data?.qualityReview) return ['settings', 'quality'];
         if (!salesAccess) return ['settings', ''];
         if (link.get('collector') === '1') return ['settings', 'collector'];
         if (admin && link.get('connect') === '1') return ['onboarding', ''];
@@ -341,7 +346,8 @@
         setRoute([next, sub]);
         setOpenId('');
         setFeedback(null);
-        const hash = next === 'daily' || next === 'team' ? (sub === 'master' ? '#sales-feishu-master' : '#sales-daily') : '#sales-mine';
+        const hash = next === 'boss' ? '#sales-boss-board' : next === 'daily' || next === 'team' ?
+          (sub === 'master' ? '#sales-feishu-master' : '#sales-daily') : '#sales-mine';
         if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
       };
       const showSettings = section => {
@@ -513,11 +519,12 @@
       const canViewDaily = manager || data?.dailyAgents?.some(person => person.id === role);
       const claimsCount = data?.pendingClaims ?? null;
       const tabs = [
-        ['customers', '客户'],
-        ['first', '首响', waiting.length || ''],
-        ['daily', '日报'],
-        ['claims', '待认领', claimsCount || ''],
-        manager && ['team', '团队'],
+        salesAccess && ['customers', '客户'],
+        salesAccess && ['first', '首响', waiting.length || ''],
+        salesAccess && ['daily', '日报'],
+        salesAccess && ['claims', '待认领', claimsCount || ''],
+        salesAccess && manager && ['team', '团队'],
+        boardAccess && ['boss', '老板看板'],
         ['settings', '设置'],
       ].filter(Boolean);
 
@@ -529,6 +536,7 @@
           onRevokeBackfill: eventId => void commit('revoke-backfill', { eventId }),
           dailyAgents: teamMode ? data.dailyAgents : null, readOnly: manager && lead.capabilities?.edit !== true,
           gradingReady: data?.gradeSuggestionReady,
+          timezone: data?.businessTimezone,
           onMasterUpload: teamMode && (!manager || lead.capabilities?.edit === true) ? () => void commit('master-upload') : null,
           masterReceipt: masterReceipts[lead.id] || null,
           firstResponsePanel: lead.firstResponse && h(FirstResponsePanel, { response: lead.firstResponse, busy,
@@ -540,7 +548,11 @@
 
       const onboardingPending = salesAccess && !manager && teamMode && !temporarySalesView && !onboarding.complete && onboarding.steps?.length !== 0;
       const closeSettings = () => {
-        if (!salesAccess) { setSettingsSection(''); return; }
+        if (!salesAccess) {
+          setSettingsSection('');
+          if (boardAccess) go('boss');
+          return;
+        }
         if (onboardingPending) go('customers');
         else go(...settingsReturn);
       };
@@ -553,13 +565,16 @@
               onOpenChat: id => { go('customers'); openCustomer(id); }, onClose: () => go('customers') }))
             : section === 'people' ? h(PeoplePanel, { leads, currentPersonId: data?.person?.id, onChanged: chatSync, onClose: back })
             : section === 'followup' ? h(FollowupSettings)
+            : section === 'business' ? h(BusinessProfileSettings)
+            : section === 'quality' ? h(QualityReviews, { initialId: qualityId })
             : section === 'accounts' ? h(SalesAccountsPanel, { onClose: back })
             : section === 'knowledge' ? h(SalesKnowledgePanel, { onClose: back })
             : section === 'ai' ? h(AiShadowSettings)
             : section === 'sandbox' ? h(SandboxLog)
             : h(CollectorPanel, { onClose: closeSettings });
         };
-        const sections = onboardingPending ? settingsSections.filter(([id]) => ['collector', 'connection'].includes(id)) : settingsSections;
+        const sections = onboardingPending ? settingsSections.filter(([id]) => ['collector', 'connection'].includes(id)) :
+          data?.qualityReview ? [...settingsSections, ['quality', '行为质检复核']] : settingsSections;
         const section = settingsSection || (!companySetup ? sections[0]?.[0] : '');
         return h('div', { className: 'sales-native' }, h('style', null, styles),
           h(Modal, { title: '销售设置', variant: 'settings', onClose: closeSettings },
@@ -669,6 +684,9 @@
             h('div', { className: 'sales-toolbar' }, caption('只在工作时段计时；开通提醒之前进来的老客户不计首响。'),
               quietButton('刷新首响', { disabled: busy, onClick: () => void chatSync() })));
         }
+        if (tab === 'boss' && boardAccess) {
+          return h(BossBoard, { onCustomer: id => { go('customers'); openCustomer(id); }, qualityId, onQuality: setQualityId });
+        }
         if (tab === 'team' && !subView) {
           return manager && h(TeamDashboard, { data, admin,
             onCustomer: id => { go('customers'); openCustomer(id); },
@@ -680,7 +698,7 @@
             masterCustomers && !manager && subView !== 'master' && h('div', { className: 'sales-report-master' },
               quietButton('飞书客户主表', { onClick: () => go(tab, 'master') })),
             canViewDaily ? h(DailyDashboard, { role, masterCustomers, masterConfigured, masterOpen: subView === 'master', selectedId: lead?.id,
-              canUploadDaily: data?.person?.capabilities?.uploadDaily, onBack: () => go(tab),
+              canUploadDaily: data?.person?.capabilities?.uploadDaily, timezone: data?.businessTimezone, onBack: () => go(tab),
               onCustomer(id) { go('customers'); setDetailPanel('overview'); setDetailId(id); } })
               : caption('当前身份没有人员日报。'));
         }
@@ -715,7 +733,8 @@
                 { disabled: busy, onClick: () => void switchViewMode() }),
               teamMode && !manager && h(CollectionPill, { revision: data }),
               teamMode && data?.person && admin && button('连接本机企微', { onClick: () => go('onboarding') }),
-              button(busy ? '刷新中…' : '刷新', { disabled: busy || !data, onClick: () => void chatSync() }))),
+              button(busy ? '刷新中…' : '刷新', { disabled: busy || !data, onClick: () => void chatSync() })),
+            data?.boardOnly && h('a', { href: '/sales/team?bind=1' }, '绑定企微')),
           h(SandboxBanner, { sandbox: data?.sandbox }),
           data?.upgradeMessage && h('p', { className: 'sales-banner', 'data-tone': 'orange', role: 'status' }, data.upgradeMessage),
           manager && data?.localIdentityPending > 0 && h('p', { className: 'sales-banner' },

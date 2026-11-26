@@ -103,11 +103,11 @@
             button('打开客户卡', { disabled: busy, onClick: () => onCustomer(customer.id) }))));
     }
 
-    function DailyDashboard({ role, masterCustomers, masterConfigured, masterOpen, selectedId, onCustomer, canUploadDaily, onBack }) {
+    function DailyDashboard({ role, masterCustomers, masterConfigured, masterOpen, selectedId, onCustomer, canUploadDaily, onBack, timezone }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
-      const [date, setDate] = useState(() => singaporeInput().slice(0, 10));
+      const [date, setDate] = useState(() => businessTimeInput(timezone).slice(0, 10));
       const [uploading, setUploading] = useState(false);
       const [uploadFeedback, setUploadFeedback] = useState(null);
       const [editor, setEditor] = useState(null);
@@ -117,7 +117,7 @@
       const [batchChoices, setBatchChoices] = useState({});
       const [yesterdayUploaded, setYesterdayUploaded] = useState(false);
       const factEditor = useRef(null);
-      const today = singaporeInput().slice(0, 10);
+      const today = businessTimeInput(timezone).slice(0, 10);
       const yesterday = new Date(Date.parse(today + 'T00:00:00Z') - 86400000).toISOString().slice(0, 10);
       const showMaster = masterOpen && masterCustomers;
       useEffect(() => { if (editor) factEditor.current?.scrollIntoView({ block: 'nearest' }); }, [editor]);
@@ -146,15 +146,16 @@
         setDate(day);
       }
 
-      async function uploadDaily() {
+      async function uploadDaily(action = 'daily-confirm-upload') {
         setUploading(true);
         setUploadFeedback(null);
         try {
           const choices = report.pendingReviews.filter(item => batchChoices[item.kind + '|' + item.id])
             .map(({ kind, id }) => ({ kind, id, decision: 'none' }));
-          const { receipt } = await dailyRequest(role, { action: 'daily-confirm-upload', date,
+          const { receipt } = await dailyRequest(role, { action, date,
             version: report.batchVersion, decisions: choices });
-          setUploadFeedback({ text: receipt.created ? '已上传到飞书' : '飞书日报原行已更新' });
+          setUploadFeedback({ text: receipt.mode === 'withdrawn' ? '飞书已读回撤回状态' :
+            receipt.mode === 'manual' ? '已人工定版' : receipt.created ? '已上传到飞书' : '飞书日报原行已更新' });
           setRevision(value => value + 1);
         } catch (error) {
           setUploadFeedback({ text: error.message, error: true });
@@ -187,7 +188,7 @@
       }
       if (!report) return h('section', { className: 'sales-daily' }, caption(error || '正在读取人员日报…', { role: error ? 'alert' : 'status' }),
         error && button('返回今天', { onClick: () => {
-          setDate(singaporeInput().slice(0, 10));
+          setDate(businessTimeInput(timezone).slice(0, 10));
           setRevision(value => value + 1);
         } }));
       const max = Math.max(1, ...report.rows.map(row => row.wechatAdded));
@@ -226,7 +227,11 @@
         canUploadDaily && h('div', { className: 'sales-daily-upload' }, button(uploading ? '正在上传…' : '确认并上传飞书', {
           className: 'sales-button sales-primary', disabled: uploading || !batchReady, onClick: () => void uploadDaily(),
           title: batchReady ? undefined : '请先核对待确认事项',
-        })),
+        }), h('div', { className: 'sales-actions' },
+          quietButton('人工定版', { disabled: uploading || report.pendingReviews.length > 0,
+            onClick: () => { if (window.confirm('人工定版后，自动任务会跳过这份日报。')) void uploadDaily('daily-finalize'); } }),
+          report.receipt && report.receipt.mode !== 'withdrawn' && quietButton('撤回日报', { disabled: uploading,
+            onClick: () => { if (window.confirm('将飞书原记录标记为已撤回。')) void uploadDaily('daily-withdraw'); } }))),
         h('div', { className: 'sales-toolbar sales-report-toolbar' },
           h('div', { className: 'sales-chips' },
             ...[[report.today, '今天 ' + report.today.slice(5).replace('-', '/')], [yesterday, '昨天' + (yesterdayUploaded ? ' · 已上传' : '')]]
@@ -270,11 +275,10 @@
               onChange: event => setEditor({ ...editor, kind: event.target.value }) },
               h('option', { value: 'communication' }, '有效沟通'), h('option', { value: 'appointment' }, '预约'),
               h('option', { value: 'diagnosis' }, '完成诊断')))),
-          h('label', null, editor.kind === 'appointment' ? '客户同意时间（新加坡时间）' : '实际发生时间（新加坡时间）',
+          h('label', null, editor.kind === 'appointment' ? '客户同意时间（业务时间）' : '实际发生时间（业务时间）',
             h('input', { type: 'datetime-local', name: 'occurredAt', required: true,
               defaultValue: editor.item.confirmation?.occurredAt
-                ? new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Singapore', dateStyle: 'short', timeStyle: 'short' })
-                  .format(new Date(editor.item.confirmation.occurredAt)).replace(' ', 'T')
+                ? businessTimeInput(timezone, new Date(editor.item.confirmation.occurredAt))
                 : '' })),
           editor.kind === 'appointment' && h('label', null, '约定时间 ',
             h('input', { type: 'datetime-local', name: 'scheduledAt',
@@ -321,7 +325,7 @@
             h('td', null, activity.reduce((sum, item) => sum + (item.followEvents ?? 0), 0)),
             h('td', null, activity.reduce((sum, item) => sum + (item.phoneCustomers ?? 0), 0)),
             showReceipts && h('td', null, activity.filter(item => item.receipt).length + ' / ' + report.rows.length))))),
-        caption('表内按事实发生日和当时的负责人汇总，统计日期使用新加坡时间。'),
+        caption('表内按事实发生日和当时的负责人汇总，统计日期使用业务时间。'),
         report.leadCohort && h('section', { 'aria-label': '当日新增线索批次转化' }, h('h2', null, '当日新增线索批次转化'),
           caption('截至 ' + report.today + ' 已核验：' +
             [['size', '线索'], ['added', '加微'], ['communication', '有效沟通'], ['appointment', '预约'],

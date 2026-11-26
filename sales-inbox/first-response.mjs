@@ -158,9 +158,9 @@ export function createFirstResponse({ readConfig, readLocalEvidence, readArchive
     });
   }
 
-  function report(leads, people, date, at = now()) {
-    const states = [...collect(leads, at).values()].flat();
-    const perOwner = Map.groupBy(states.filter(row => row.enteredAt && businessDate(row.enteredAt) === date), row => row.ownerId);
+  function report(leads, people, date, at = now(), dateFor = businessDate, batchStates) {
+    const states = [...(batchStates || collect(leads, at)).values()].flat();
+    const perOwner = Map.groupBy(states.filter(row => row.enteredAt && dateFor(row.enteredAt) === date), row => row.ownerId);
     const timeouts = Map.groupBy(timeoutsFor(date), row => row.owner);
     function summarize(responses, overdue) {
       const durations = responses.filter(row => row.state === 'replied').map(row =>
@@ -180,7 +180,9 @@ export function createFirstResponse({ readConfig, readLocalEvidence, readArchive
     const rows = people.map(person => ({ id: person.id, name: person.name,
       ...summarize(perOwner.get(person.id) || [], timeouts.get(person.id)?.length ?? 0) }));
     const total = summarize(people.flatMap(person => perOwner.get(person.id) || []), rows.reduce((sum, row) => sum + row.overdue, 0));
-    return { rows, total };
+    const samples = people.flatMap(person => (perOwner.get(person.id) || []).filter(row => row.state === 'replied').map(row =>
+      workingResponseClock(Date.parse(row.enteredAt), Date.parse(row.repliedAt), row.workHours).elapsed));
+    return { rows, total, samples };
   }
 
   const snapshotBatches = (leads, at = now()) => collect(leads, at);

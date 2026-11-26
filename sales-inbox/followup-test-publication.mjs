@@ -15,7 +15,7 @@ const atom = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,150}$/.test
 const keyField = '同步键';
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
-const stamp = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit',
+const stamp = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit',
   day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
 const time = value => Number.isFinite(Date.parse(value)) ? stamp.format(new Date(value)) : '时间待核对';
 const knownLink = value => typeof value === 'string' ?

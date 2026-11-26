@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { businessFile } from './store/index.mjs';
 import { actorId, assertActorCurrent, can, canAccessOwner, canReadOwner, canWriteOwner } from './core/authorization.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
+import { localBusinessInstant } from './business-clock.mjs';
 
 const hash = fields => createHash('sha256').update(JSON.stringify(fields)).digest('hex');
 export const validBusinessTime = value => typeof value === 'string' && Number.isFinite(Date.parse(value)) &&
@@ -33,7 +34,7 @@ export function createFunnelLedger({ storage, dateFor, ErrorType }) {
     assertActorCurrent(actor);
     if (!can(actor, 'settings:manage')) throw new ErrorType(403, '仅配置管理员可登记来源覆盖起始日');
     if (typeof kind !== 'string' || !Object.hasOwn(funnelKinds, kind) ||
-        dateFor(start + 'T00:00:00+08:00') !== start || start > today) {
+        typeof start !== 'string' || dateFor(localBusinessInstant(start + 'T00:00', dateFor)) !== start || start > today) {
       throw new ErrorType(400, '请选择有效来源和覆盖起始日');
     }
     coverage.set(kind, { start, realActorId: actorId(actor) });
@@ -206,9 +207,9 @@ export function saveBusinessFact({ file, key, load, store, kind, lead, date, act
 }
 
 export function manualTime(value, date, dateFor, ErrorType) {
-  const at = typeof value === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value) ? value + ':00+08:00' : value;
+  const at = localBusinessInstant(value, dateFor);
   if (!validBusinessTime(at) || dateFor(at) !== date || Date.parse(at) > Date.now()) {
-    throw new ErrorType(400, '请填写统计日当天已发生的新加坡时间');
+    throw new ErrorType(400, '请填写统计日当天已发生的业务时间');
   }
   return new Date(at).toISOString();
 }

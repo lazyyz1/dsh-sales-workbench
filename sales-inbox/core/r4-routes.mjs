@@ -6,11 +6,12 @@ import { assertActorCurrent, can, withBrowserWrite } from './authorization.mjs';
 
 const names = {
   'session-info': ['GET'], setup: ['GET', 'POST'], 'sandbox-log': ['GET'], 'ai-shadow': ['GET', 'POST'], onboarding: ['GET'],
+  'business-profile': ['GET', 'POST'], 'behavior-quality': ['GET', 'POST'],
 };
 const errorReply = (status, error, code) => reply(status, { error, code });
 export const isR4Endpoint = name => Object.hasOwn(names, name);
 
-export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, wecomLogin, storage, logger }) {
+export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, wecomLogin, storage, logger, profile, quality }) {
   const sessionInfo = role => ({ sandbox: sandbox.settings().enabled, role, setupComplete: setup.complete() });
   function onboarding(session, request) {
     const person = session?.person || accounts.members().find(row => row.role === 'admin' && row.status === 'active');
@@ -67,7 +68,7 @@ export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, ac
   async function handle(endpoint, request, session) {
     const trustedHarness = !session;
     if (!names[endpoint].includes(request.method)) return errorReply(405, '不支持此操作方式', 'METHOD_NOT_ALLOWED');
-    if (!trustedHarness && !['session-info', 'onboarding'].includes(endpoint)) {
+    if (!trustedHarness && !['session-info', 'onboarding', 'behavior-quality'].includes(endpoint)) {
       if (!can(session.actor, 'settings:manage')) return errorReply(403, '请使用管理员账号操作', 'ADMIN_ONLY');
       if (!session.roles && !session.wecomSetup?.linked) return errorReply(403, '请先绑定企业微信。首次配置请使用本机 Harness。', 'WECOM_BINDING_REQUIRED');
       if (!session.roles && session.wecomSetup.bindingStatus !== 'verified') {
@@ -79,12 +80,16 @@ export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, ac
       if (endpoint === 'session-info') return reply(200, sessionInfo(role));
       if (endpoint === 'onboarding') return reply(200, onboarding(session, request));
       if (endpoint === 'sandbox-log') return reply(200, sandbox.list(new URL(request.url)));
-      if (request.method === 'GET') return reply(200, endpoint === 'setup' ? setup.view(request) : ai.view());
+      const actor = session?.actor || 'manager';
+      if (request.method === 'GET') return reply(200, endpoint === 'setup' ? setup.view(request) :
+        endpoint === 'business-profile' ? profile.read() : endpoint === 'behavior-quality' ? quality.review(actor) : ai.view());
       if (storage.readOnly) return errorReply(503, storage.unavailable().message, 'STORAGE_READ_ONLY');
-      const body = await readBody(request);
+      const body = await readBody(request, endpoint === 'business-profile' ? 64000 : 8192);
       assertActorCurrent(session?.actor);
       const data = await withBrowserWrite(session?.actor,
-        () => endpoint === 'setup' ? setup.handle(request, body) : ai.update(body));
+        () => endpoint === 'setup' ? setup.handle(request, body) :
+          endpoint === 'business-profile' ? profile.update(body) :
+          endpoint === 'behavior-quality' ? quality.review(actor, body) : ai.update(body));
       return reply(200, data);
     } catch (error) {
       if (error instanceof SyntaxError) return errorReply(400, '请求数据格式有误', 'INVALID_JSON');

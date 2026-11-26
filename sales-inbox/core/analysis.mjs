@@ -10,7 +10,7 @@ import { businessDate } from '../sales-daily.mjs';
 import { isWeComCustomerId } from '../wecom-leads.mjs';
 
 export function createAnalysisProjections({ folder, readMessages, readRecordings, hasModel, unifiedAnalysis, readContext, ai, fieldVersion, generateDossier,
-  portraitAcceptance = false, enablePurchases = false }) {
+  portraitAcceptance = false, enablePurchases = false, dateFor = businessDate }) {
   const dossiers = createCustomerDossiers({
     file: join(folder, 'customer-dossiers.json'),
     readMessages, hasModel, fieldVersion, generate: generateDossier, previewOnly: portraitAcceptance,
@@ -21,15 +21,15 @@ export function createAnalysisProjections({ folder, readMessages, readRecordings
     readContext, enablePurchases,
   });
   const communicationReviews = createCommunicationReviews({
-    file: join(folder, 'communication-reviews.json'), unifiedAnalysis, ai, dateFor: businessDate,
+    file: join(folder, 'communication-reviews.json'), unifiedAnalysis, ai, dateFor,
     readMessages, readRecordings,
   });
   const appointmentReviews = createAppointmentReviews({
-    file: join(folder, 'appointment-reviews.json'), unifiedAnalysis, ai, dateFor: businessDate,
+    file: join(folder, 'appointment-reviews.json'), unifiedAnalysis, ai, dateFor,
     readMessages, readRecordings,
   });
   const diagnosisReviews = createDiagnosisReviews({
-    file: join(folder, 'diagnosis-reviews.json'), unifiedAnalysis, ai, dateFor: businessDate,
+    file: join(folder, 'diagnosis-reviews.json'), unifiedAnalysis, ai, dateFor,
     readMessages, readRecordings,
   });
   return { dossiers, gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews };
@@ -37,19 +37,21 @@ export function createAnalysisProjections({ folder, readMessages, readRecordings
 
 export function createAnalysisServices({ folder, readMessages, readRecordings, chatWorkspace, getLead, localWeCom,
   fieldVersion, hasModel, profileModel, generateCustomerAnalysis,
-  dossiers, originalCustomers, customerMaster, ai, now = Date.now, portraitAcceptance = false, enablePurchases = false }) {
+  dossiers, originalCustomers, customerMaster, ai, now = Date.now, portraitAcceptance = false, enablePurchases = false,
+  readProfile, quality, dateFor = businessDate, autoPublish = () => true }) {
   const customerAnalysis = createCustomerAnalysis({
     folder, now, readMessages, readRecordings, readContext: chatWorkspace.readAnalysisContext,
     refreshLead: id => getLead(id),
-    commitFiles: localWeCom.commitCustomerAnalysis, dateFor: businessDate, fieldVersion,
+    commitFiles: localWeCom.commitCustomerAnalysis, dateFor, fieldVersion, readProfile, quality,
     hasModel, model: profileModel, generate: generateCustomerAnalysis, autoGrade: !portraitAcceptance,
-    autoAdopt: () => !portraitAcceptance, ai, dossiers, organizeHistory: !portraitAcceptance, enablePurchases,
+    autoAdopt: () => !portraitAcceptance && (!readProfile || readProfile().automation.autoAdoptInternal),
+    ai, dossiers, organizeHistory: !portraitAcceptance, enablePurchases,
   });
   const tick = createCustomerAnalysisQueue({
     localWeCom, loadLead: getLead, analysis: customerAnalysis, hasModel,
     retainEvidence: dossiers.retainEvidence,
-    uploadCustomer: id => originalCustomers() && isWeComCustomerId(id) ? customerMaster.upload(id) : undefined,
-    organize: (lead, jobOptions) => dossiers.organize(lead, () => getLead(lead.id), jobOptions),
+    uploadCustomer: id => autoPublish() && originalCustomers() && isWeComCustomerId(id) ? customerMaster.upload(id) : undefined,
+    coverage: dossiers.coverage,
   });
   return { customerAnalysis, tick };
 }

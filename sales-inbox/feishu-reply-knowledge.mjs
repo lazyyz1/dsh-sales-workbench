@@ -1,3 +1,6 @@
+import { contextHash } from './customer-ai-context.mjs';
+import { defaultBusinessProfile } from './business-profile.mjs';
+
 export const replyKnowledgeFor = (env = process.env) => [
   { title: '产品卖点与产品介绍', token: env.DSH_SALES_FEISHU_PRODUCT_NODE || '' },
   { title: '销售原则', token: env.DSH_SALES_FEISHU_PRINCIPLES_NODE || '' },
@@ -11,7 +14,6 @@ const genericTerms = new Set([
   '觉得', '可以', '一下', '现在', '需要', '想要', '时候', '正在', '怎么', '你好', '您好', '我们',
   '你们', '这个', '那个', '这样', '没有', '还是', '具体', '信息',
 ]);
-const productNames = ['私董会', '入企定制', '经营实操课'];
 const clean = value => typeof value === 'string' ? value.trim() : '';
 const normalize = value => clean(value).normalize('NFKC').toLowerCase();
 
@@ -45,13 +47,16 @@ function paragraphs(source, doc, wiki) {
       revision: doc.revision_id,
       version,
       readAt: doc.readAt,
+      products: source.products,
     });
   }
   if (!result.length) throw new Error('No readable paragraphs');
   return result;
 }
 
-function matchParagraphs(blocks, messages, target, followups) {
+function matchParagraphs(blocks, messages, target, followups, products) {
+  const includes = (text, product) => [product.name, ...product.aliases].some(name => text.includes(normalize(name)));
+  const productNames = products;
   const incoming = messages.filter(item => item.direction === 'incoming' && clean(item.text));
   const focus = normalize((target?.direction === 'incoming' ? target.text : incoming.at(-1)?.text) ||
     (messages.length ? '' : followups[0]?.text));
@@ -60,10 +65,10 @@ function matchParagraphs(blocks, messages, target, followups) {
   const askingProductDetails = askingPrice || /权益|课程|交付/.test(focus);
   const anchor = target || incoming.at(-1);
   const earlier = messages.slice(0, anchor ? messages.indexOf(anchor) : messages.length).slice(-8).reverse();
-  const names = productNames.filter(name => focus.includes(name));
+  const names = productNames.filter(product => includes(focus, product));
   if (!names.length && (askingProductDetails || /这个|怎么|如何/.test(focus))) {
-    const latest = earlier.find(item => productNames.some(name => normalize(item.text).includes(name)));
-    if (latest) names.push(...productNames.filter(name => normalize(latest.text).includes(name)));
+    const latest = earlier.find(item => productNames.some(product => includes(normalize(item.text), product)));
+    if (latest) names.push(...productNames.filter(product => includes(normalize(latest.text), product)));
   }
   if (askingProductDetails && names.length !== 1) return [];
   const terms = new Set([...segmenter.segment(focus)].filter(item =>
@@ -75,12 +80,13 @@ function matchParagraphs(blocks, messages, target, followups) {
   const score = block => {
     const heading = normalize(block.section);
     const text = heading + ' ' + normalize(block.excerpt);
-    if (names.length && !names.some(name => heading.includes(name)) &&
-        (!names.some(name => text.includes(name)) || productNames.some(name => !names.includes(name) && heading.includes(name)))) return 0;
+    const dedicated = names.length === 1 && block.products.length === 1 && block.products.includes(names[0].productId);
+    if (names.length && !dedicated && !names.some(product => includes(heading, product)) &&
+        (!names.some(product => includes(text, product)) || productNames.some(product => !names.includes(product) && includes(heading, product)))) return 0;
     const matches = [...terms].filter(term => text.includes(term));
-    const product = names.filter(name => text.includes(name)).length;
+    const product = dedicated ? 1 : names.filter(product => includes(text, product)).length;
     if (!product && matches.length < 2 && !matches.some(term => term.length >= 4)) return 0;
-    const namedSection = names.some(name => heading.includes(name));
+    const namedSection = names.some(product => includes(heading, product));
     const priceSection = askingPrice && namedSection && /报价|价格|费用|收费/.test(heading);
     return product * 7 + (namedSection ? 3 : 0) + (priceSection ? 5 : 0) +
       matches.reduce((sum, term) => sum + (heading.includes(term) ? 2 : 1) + (term.length >= 4 ? 2 : 0), 0);
@@ -90,28 +96,53 @@ function matchParagraphs(blocks, messages, target, followups) {
     .map(({ item }, index) => ({ ...item, ref: 'K' + (index + 1) }));
 }
 
-export function createFeishuReplyKnowledge(readFeishu, env = process.env) {
-
+export function createFeishuReplyKnowledge(readFeishu, env = process.env, profile, now = Date.now) {
+  const cache = new Map();
   let latestVersion = '';
   const fetchSources = async ({ messages, target, followups }) => {
-    const wiki = env.DSH_SALES_FEISHU_WIKI_URL || 'https://open.feishu.cn/wiki/';
-    const sources = env === process.env ? replyKnowledgeSources : replyKnowledgeFor(env);
-    const configured = sources.filter(source => source.token);
+    const current = profile?.() || defaultBusinessProfile({ feishu: {
+      product: env === process.env ? replyKnowledgeSources[0].token : env.DSH_SALES_FEISHU_PRODUCT_NODE,
+      principles: env === process.env ? replyKnowledgeSources[1].token : env.DSH_SALES_FEISHU_PRINCIPLES_NODE,
+      wikiUrl: env.DSH_SALES_FEISHU_WIKI_URL,
+    } });
+    const wiki = current.knowledge.wikiUrl || 'https://open.feishu.cn/wiki/';
+    const byDocument = new Map();
+    for (const product of current.products) for (const [title, token] of [
+      ['产品卖点与产品介绍', product.knowledgeNode], ['销售原则', product.principlesNode],
+    ]) {
+      if (!token) continue;
+      const key = title + ':' + token;
+      if (!byDocument.has(key)) byDocument.set(key, { title, token, products: [] });
+      byDocument.get(key).products.push(product.productId);
+    }
+    const configured = [...byDocument.values()];
+    const ttl = current.knowledge.ttlSeconds * 1000;
     const docs = await Promise.allSettled(configured.map(async source => {
-      const data = await readFeishu(['docs', '+fetch', '--doc', wiki + source.token,
-        '--doc-format', 'xml', '--detail', 'with-ids', '--as', 'user'], '飞书知识库资料暂不可读。');
-      if (typeof data?.document?.content !== 'string') throw new Error('Missing document content');
-      return paragraphs(source, { ...data.document, readAt: new Date().toISOString() }, wiki);
+      const key = wiki + source.token;
+      let entry = cache.get(key);
+      if (!entry || entry.at + ttl <= now()) {
+        entry = { at: now(), promise: Promise.resolve().then(() => readFeishu(['docs', '+fetch', '--doc', key,
+          '--doc-format', 'xml', '--detail', 'with-ids', '--as', 'user'], '飞书知识库资料暂不可读。')).then(data => {
+          if (typeof data?.document?.content !== 'string') throw new Error('Missing document content');
+          return { ...data.document, readAt: new Date(now()).toISOString() };
+        }) };
+        cache.set(key, entry);
+        if (cache.size > 256) cache.delete(cache.keys().next().value);
+      }
+      try { return paragraphs(source, await entry.promise, wiki); }
+      catch (error) {
+        if (cache.get(key) === entry) cache.delete(key);
+        throw error;
+      }
     }));
     const read = docs.filter(result => result.status === 'fulfilled');
     const blocks = read.flatMap(doc => doc.value);
-    const candidates = matchParagraphs(blocks.filter(item => item.title !== '销售原则'), messages, target, followups);
-    latestVersion = contextHash(configured.map((source,index) => [source.title, docs[index].status,
-      docs[index].value?.map(item => [item.url,item.version])]));
+    const candidates = matchParagraphs(blocks.filter(item => item.title !== '销售原则'), messages, target, followups, current.products);
+    latestVersion = contextHash([current.products, configured.map((source, index) => [source.title, docs[index].status,
+      docs[index].value?.map(item => [item.url, item.version])])]);
     return { readCount: read.length,candidates,principles: blocks.filter(item => item.title === '销售原则').slice(0,12),
       version: latestVersion, status: !configured.length ? 'unconfigured' : !read.length ? 'failed'
         : candidates.length ? 'matched' : 'no-match' };
   };
   return Object.assign(fetchSources, { version: () => latestVersion });
 }
-import { contextHash } from './customer-ai-context.mjs';

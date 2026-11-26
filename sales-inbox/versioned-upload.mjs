@@ -33,8 +33,14 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
       written: Object.keys(operation.fields).length > 0,
       confirmedFields: { ...operation.previousFields, ...operation.fields },
       protectedCount: Object.keys(operation.protections || {}).length,
-      version: operation.version, targetKey, target: url, date: operation.date, operationId: operation.id };
+      version: operation.version, targetKey, target: url, date: operation.date, operationId: operation.id,
+      ...(operation.mode && { mode: operation.mode }),
+      ...(operation.revision && { revision: operation.revision }) };
+    const changed = Object.entries(operation.fields).flatMap(([field, value]) => !isDeepStrictEqual(value, operation.previousFields[field]) ?
+      [{ field, before: operation.previousFields[field] ?? null, after: value }] : []);
     saveIfCurrent(scoped(key), expected, { receipt, protections: operation.protections || {},
+      ...(operation.mode && { revisions: [...(expected.revisions || []).slice(-31),
+        { at: receipt.at, version: receipt.version, mode: receipt.mode, revision: receipt.revision, changed }] }),
       operation: { ...operation, state: 'confirmed', recordId: id } });
     return receipt;
   }
@@ -47,7 +53,23 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
     return JSON.parse(JSON.stringify(updated));
   }
 
-  async function upload(key, fields, { date, stamp, beforeWrite, planWrite } = {}) {
+  async function recover(key) {
+    const id = scoped(key);
+    if (running.has(id)) return null;
+    const saved = data.get(id);
+    if (saved?.operation?.state !== 'unknown') return null;
+    running.add(id);
+    try {
+      const remote = await lookup(key);
+      const operation = saved.operation;
+      if (remote && (!operation.recordId || remote.id === operation.recordId) && recoverMatches(remote, operation.fields)) {
+        return verified(key, remote.id, operation, saved);
+      }
+      return null;
+    } finally { running.delete(id); }
+  }
+
+  async function upload(key, fields, { date, stamp, beforeWrite, planWrite, mode, beforeSubmit } = {}) {
     const id = scoped(key);
     if (running.has(id)) throw failure(409, '这条记录正在上传', 'UPLOAD_BUSY', true);
     running.add(id);
@@ -76,13 +98,15 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
       } else if (before.syncState === 'needs-review' && !remote && before.legacy?.pendingCreate) {
         throw new ErrorType(409, '旧建行结果还未查到，请核对远端原表；当前保留待核状态。');
       }
-      if (!planWrite && before.syncState === 'synced' && remote && remote.id === before.receipt.recordId && matches(remote, fields)) {
+      if (!planWrite && before.syncState === 'synced' && (!mode || before.receipt.mode === mode) &&
+          remote && remote.id === before.receipt.recordId && matches(remote, fields)) {
         return before.receipt;
       }
       if (before.receipt?.targetKey === targetKey && before.receipt.recordId !== remote?.id) {
         throw new ErrorType(409, '飞书上的原记录已变化，请先核对，避免另建一行。');
       }
       await beforeWrite?.(remote);
+      beforeSubmit?.(lastReceipt, remote, before.operation);
       const previousFields = lastReceipt?.confirmedFields || (before.operation?.state === 'confirmed' ? before.operation.fields : {});
       const plan = planWrite?.({ remote, fields, previousFields, protections: before.protections }) || { fields };
       const pending = plan.fields;
@@ -90,7 +114,8 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
       const payload = noChange ? {} : stamp ? stamp(pending) : pending;
       const operation = { id: randomUUID(), businessKey: key, target, recordId: remote?.id ?? null,
         version, fields: payload, date, state: 'unknown', submittedAt: new Date().toISOString(),
-        previousFields, protections: plan.protections || before.protections };
+        previousFields, protections: plan.protections || before.protections,
+        ...(mode && { mode, revision: (lastReceipt?.revision || Number(Boolean(lastReceipt))) + 1 }) };
       if (noChange) return verified(key, remote.id, operation, expected);
       expected = saveIfCurrent(id, expected, { operation, protections: operation.protections });
       try { await send(remote?.id, payload); }
@@ -107,5 +132,5 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
       throw new ErrorType(502, '飞书还未读回本次内容，已保存待核状态。');
     } finally { running.delete(id); }
   }
-  return { upload, state };
+  return { upload, state, recover };
 }

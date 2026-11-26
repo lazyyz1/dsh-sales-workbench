@@ -100,3 +100,16 @@ export function createCustomerMemory(file) {
     }
   };
 }
+export function retainAnalysisHistory(rows) {
+  const counts = new Map();
+  const retained = [];
+  for (const row of rows) {
+    const key = JSON.stringify([row.owner, row.leadId, row.chatKey, row.kind]);
+    const count = counts.get(key) || 0;
+    if (count >= 20) continue;
+    counts.set(key, count + 1);
+    retained.push(row);
+    if (retained.length === 10000) break;
+  }
+  return retained;
+}

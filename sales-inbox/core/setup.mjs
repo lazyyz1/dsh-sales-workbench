@@ -107,8 +107,8 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       const groups = (saved?.groups || []).map(row => ({ value: row.chatId, label: row.name }));
       if (chatId && !groups.some(row => row.value === chatId)) groups.unshift({ value: chatId, label: '已选择 · ' + chatId });
       fields = [
-        label('start', '开始时间', 'time', stage.hours.split('-')[0], '新加坡时间。'),
-        label('end', '结束时间', 'time', stage.hours.split('-')[1], '新加坡时间。'),
+        label('start', '开始时间', 'time', stage.hours.split('-')[0], '业务时间。'),
+        label('end', '结束时间', 'time', stage.hours.split('-')[1], '业务时间。'),
         ...stage.stages.map((value, index) => label('minutes' + (index + 1), '第 ' + (index + 1) + ' 档分钟', 'number', value, '按工作时段累计。')),
         label('chatId', '播报群', 'select', chatId, '从机器人已加入的飞书群中选择。', true, groups),
         label('enabled', '开启提醒', 'toggle', notify.enabled === true, '开启后记录首响统计起点。', false),

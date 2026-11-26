@@ -2,6 +2,7 @@ import { reviewProjection } from './ai-review.mjs';
 import { createHash } from 'node:crypto';
 import { communicationSourcesByDate, createReviewData } from './communication-review.mjs';
 import { factActor, manualTime, readBusinessFact, saveBusinessFact } from './business-facts.mjs';
+import { localBusinessInstant } from './business-clock.mjs';
 
 const appointmentCue = /预约|约(?:一下|时间|个|在|谈)|电话|通话|诊断|面谈|语音|视频会议|演示|到访|见面/;
 const calendarCue = /今天|今早|今晚|明天|明早|明晚|后天|(?:周|星期|礼拜)[一二三四五六日天1-7]|\d{1,2}(?:日|号)|\d{1,2}[-/]\d{1,2}/;
@@ -17,7 +18,7 @@ export const appointmentInstructions = [
   'targetDay=true 是统计日证据，targetDay=false 仅是之前的上下文。只有客户在统计日同意了具体预约时间，才可能判 ready；销售自己提出的计划或未得到同意的问句不算。',
   'ready 同时需要：客户同意的记录、明确的预约日期、明确到时分的时间（明天下午3点等可用消息时间推导），以及电话、咨询、诊断预约等安排。仅提到电话、问什么时候下班、说有空再聊、只说某个下午等判 pending。',
   '没有预约话题判 none。已有时间提议但客户尚未同意，或有预约意愿但尚未约定日期时间，判 pending，不猜测时间。',
-  'acceptedRef 引用统计日客户同意的原话，或人工跟进中明确记录客户已同意的事实。timeRefs 引用支持日期和具体时间的原文，其中可含上一日的销售提议。scheduledAt 为约定的预约时间，格式 YYYY-MM-DDTHH:mm（新加坡时间）。',
+  'acceptedRef 引用统计日客户同意的原话，或人工跟进中明确记录客户已同意的事实。timeRefs 引用支持日期和具体时间的原文，其中可含上一日的销售提议。scheduledAt 为约定的预约时间，格式 YYYY-MM-DDTHH:mm（业务时间）。',
   'reason 用一到两句话说清依据或缺口。evidence 引用原始 ref，最多四条。预约和诊断实际完成是不同事件。',
   '只输出 JSON：{"status":"ready|pending|none","reason":"","acceptedRef":"","timeRefs":[],"scheduledAt":"","evidence":[]}。',
 ].join('\n');
@@ -52,7 +53,7 @@ export function appointmentStatus(lead, date, days, records) {
 
 function validSchedule(value, dateFor) {
   if (!/^\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d$/.test(value)) return false;
-  return dateFor(value + ':00+08:00') === value.slice(0, 10);
+  return dateFor(localBusinessInstant(value, dateFor)) === value.slice(0, 10);
 }
 
 function acceptedTime(accepted, sources, scheduledAt, dateFor) {
@@ -66,7 +67,7 @@ function acceptedTime(accepted, sources, scheduledAt, dateFor) {
   const explicit = acceptedCue.test(accepted.text) ||
     (accepted.from === '客户' && calendarCue.test(accepted.text) && clockCue.test(accepted.text) &&
       appointmentCue.test(accepted.text));
-  return explicit && Date.parse(scheduledAt + ':00+08:00') >= Date.parse(accepted.at) - 60000;
+  return explicit && Date.parse(localBusinessInstant(scheduledAt, dateFor)) >= Date.parse(accepted.at) - 60000;
 }
 
 export function normalizeAppointment(result, sources, dateFor, allowEmpty = false) {
@@ -158,7 +159,7 @@ export function createAppointmentReviews({ file, generate, dateFor, readMessages
         const scheduledAt = trim(body.scheduledAt, 18);
         const acceptedAt = manualTime(body.occurredAt, date, dateFor, AppointmentReviewError);
         if (!reason || !validSchedule(scheduledAt, dateFor) ||
-            Date.parse(scheduledAt + ':00+08:00') < Date.parse(acceptedAt)) {
+            Date.parse(localBusinessInstant(scheduledAt, dateFor)) < Date.parse(acceptedAt)) {
           throw new AppointmentReviewError(400, '请填写客户同意的时间、具体预约时间与依据');
         }
         return persist({ reason, scheduledAt, acceptedAt, occurredAt: acceptedAt });

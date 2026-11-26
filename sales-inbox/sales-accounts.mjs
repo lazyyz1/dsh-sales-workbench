@@ -6,6 +6,7 @@ import { isR4Endpoint } from './core/r4-routes.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { reply } from './core/http.mjs';
 import { actorContext, can, canWriteOwner, withBrowserWrite } from './core/authorization.mjs';
+import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
 
 const cookieName = 'sales_workbench';
 const sessionSeconds = 8 * 60 * 60;
@@ -53,7 +54,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   }
 
   function cookie(token, maxAge, secure) {
-    return cookieName + '=' + token + '; Path=/sales; HttpOnly; SameSite=Strict; Max-Age=' + maxAge + (secure ? '; Secure' : '');
+    return cookieName + '=' + token + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + maxAge + (secure ? '; Secure' : '');
   }
 
   function issueSession(id, identity, secure, sandbox = false) {
@@ -73,7 +74,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 
   function teamSession(rawCookie, appId, tenantKey) {
     const token = (rawCookie || '').split(';').map(value => value.trim())
-      .find(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+      .findLast(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
     if (!directory || !appId || !tenantKey || !/^[A-Za-z0-9_-]{32}$/.test(token || '')) return null;
     const key = hash(token);
     const at = now();
@@ -118,7 +119,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 
   function sandboxScope(rawCookie) {
     const token = (rawCookie || '').split(';').map(value => value.trim())
-      .find(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+      .findLast(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
     if (!/^[A-Za-z0-9_-]{32}$/.test(token || '')) return null;
     const key = hash(token);
     for (const [id, account] of records.entries()) {
@@ -229,7 +230,9 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
         return row;
       });
     });
-    return Response.json({ ok: true }, { headers: { ...noCache, 'set-cookie': cookie('', 0, secure) } });
+    const headers = new Headers({ ...noCache, 'set-cookie': cookie('', 0, secure) });
+    headers.append('set-cookie', cookie('', 0, secure).replace('Path=/;', 'Path=/sales;'));
+    return Response.json({ ok: true }, { headers });
   }
 
   function collectionMembers(tenant, corpId) {
@@ -259,7 +262,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
   readOnlyResponse, transferCustomer, firstResponse, firstResponseToday, notifySettings, collectorRoutes, r4, sandboxLogin = false,
-  enableSalesView = false, followup, knowledge, recordings }) {
+  enableSalesView = false, followup, knowledge, recordings, bossBoard, timezone }) {
   const json = (value, status = 200) => reply(status, value);
   return async request => {
     const url = new URL(request.url);
@@ -296,6 +299,8 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       () => accounts.currentSession?.(signedIn), {
         teamIds: session.teamIds, teamsFor: id => accounts.directory?.access(id).teamIds ?? [],
       });
+    if (bossBoard && ([bossBoardPath, bossSalesPath].includes(url.pathname) ||
+        ['boss-board', 'boss-board-sales'].includes(endpoint))) return bossBoard(request, actor);
     const setup = wecomLogin?.status(session);
     const assertCurrent = () => {
       actor.assertCurrent();
@@ -311,7 +316,8 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       return result;
     };
     if (endpoint === 'wecom-status' && request.method === 'GET' && setup) {
-      return json({ ...setup, ...(session.roles && { salesAccess: can(actor, 'customers:read') }) });
+      return json({ ...setup, ...(session.roles && { salesAccess: can(actor, 'customers:read') }),
+        ...(can(actor, 'boss:board') && { bossBoard: true }) });
     }
     if (endpoint === 'view-mode') {
       if (!enableSalesView) return json({ error: '销售视角未开放' }, 404);
@@ -371,11 +377,14 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       accounts.requirePermission(session, 'settings:manage');
       return readOnlyResponse?.(request) || business(() => followup.configuration(request, actor));
     }
-    if (endpoint === 'customers' && request.method === 'GET' && session.roles && !can(actor, 'customers:read')) {
+    const boardOnly = url.searchParams.get('view') === 'board' && can(actor, 'boss:board');
+    if (endpoint === 'customers' && request.method === 'GET' && (boardOnly || session.roles && !can(actor, 'customers:read'))) {
       const role = can(actor, 'settings:manage') ? 'admin' : session.role;
       return json({ ...r4?.sessionInfo(role), person: { ...session.person, role, feishuBound: true,
         capabilities: { viewTeam: false, uploadDaily: false } }, peopleAdmin: can(actor, 'people:manage'),
-        settingsAdmin: can(actor, 'settings:manage'), salesAccess: false,
+        settingsAdmin: can(actor, 'settings:manage'), salesAccess: false, businessTimezone: timezone?.(),
+        ...(can(actor, 'boss:board') && { bossBoard: true }),
+        ...(can(actor, 'quality:review') && { qualityReview: true }),
         leads: [], pendingClaims: 0, customerMaster: { configured: false } });
     }
     if (!can(actor, 'customers:read')) return json({ error: '当前账号没有客资权限' }, 403);
@@ -399,7 +408,8 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       if (endpoint === 'customers' && request.method === 'GET') return json({
         ...r4?.sessionInfo(session.role), person: { ...session.person, role: session.role, feishuBound: true,
           capabilities: { viewTeam: false, uploadDaily: false } }, leads: [], pendingClaims: 0,
-        customerMaster: { configured: false }, ...state,
+          customerMaster: { configured: false }, ...state, businessTimezone: timezone?.(),
+          ...(can(actor, 'boss:board') && { bossBoard: true }),
       });
       return json({ error: setup.message, code: 'WECOM_VERIFICATION_REQUIRED', ...state }, 403);
     }
@@ -430,7 +440,10 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
         ...(setup?.linked && { wecomBindingStatus: setup.bindingStatus }),
         ...(canSwitchView && { viewMode: salesView ? 'sales' : 'admin' }),
         person: { ...person, role: manager ? 'owner' : session.role, feishuBound: true, capabilities },
+        businessTimezone: timezone?.(),
         ...(can(actor, 'people:manage') ? { peopleAdmin: true } : {}),
+        ...(can(actor, 'boss:board') && { bossBoard: true }),
+        ...(can(actor, 'quality:review') && { qualityReview: true }),
         ...(session.roles && { role: manager ? 'manager' : 'sales', settingsAdmin: can(actor, 'settings:manage'), salesAccess: true }),
         leads: leadsFor(actor), firstResponseToday: responseReport?.rows, firstResponseTodayTotals: responseReport?.total,
         pendingClaims: localWeCom?.pendingClaimCount?.(session.identity?.tenantKey, actor) ?? 0,

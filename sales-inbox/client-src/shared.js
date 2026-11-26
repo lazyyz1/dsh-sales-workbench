@@ -4,12 +4,12 @@
       return url?.protocol === 'https:' && !url.username && !url.password ? url.href : null;
     };
     const timeFormat = new Intl.DateTimeFormat('zh-CN', {
-      timeZone: 'Asia/Singapore', month: 'numeric', day: 'numeric',
+      timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric',
       hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     });
     const when = iso => timeFormat.format(new Date(iso));
     const clockFormat = new Intl.DateTimeFormat('zh-CN', {
-      timeZone: 'Asia/Singapore', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+      timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     });
     const clock = value => clockFormat.format(new Date(value));
     const icon = path => ({ size = 16 } = {}) => h('svg', {
@@ -107,9 +107,9 @@
 
     const gradeLabel = value => h('span', { className: 'sales-grade', 'data-grade': value || '' }, value ? value + ' 级' : '待分级');
     const displayGrade = lead => lead.effectiveGrade ?? lead.grade;
-    const singaporeInput = () => new Intl.DateTimeFormat('sv-SE', {
-      timeZone: 'Asia/Singapore', dateStyle: 'short', timeStyle: 'short',
-    }).format(new Date()).replace(' ', 'T');
+    const businessTimeInput = (timeZone = 'Asia/Shanghai', date = new Date()) => new Intl.DateTimeFormat('sv-SE', {
+      timeZone, dateStyle: 'short', timeStyle: 'short',
+    }).format(date).replace(' ', 'T');
 
     async function dailyRequest(actor, payload, signal, view, id, date) {
       const options = payload ? {
@@ -126,4 +126,4 @@
       return data;
     }
 
-    const reportHashes = ['#sales-daily', '#sales-feishu-master'];
+    const reportHashes = ['#sales-daily', '#sales-feishu-master', '#sales-boss-board'];

@@ -83,7 +83,7 @@ export function createDiagnosisReviews({ file, generate, dateFor, readMessages, 
     const messages = sources.slice(-40);
     let answer;
     try {
-      answer = await generate({ instructions: diagnosisInstructions + '\n本次统计日期为 ' + date + '（新加坡时间）。', messages });
+      answer = await generate({ instructions: diagnosisInstructions + '\n本次统计日期为 ' + date + '（业务时间）。', messages });
     } catch (error) {
       if (error.code === 'NO_MODEL') throw new DiagnosisReviewError(503, '未配置诊断核对模型');
       throw new DiagnosisReviewError(502, '模型暂时无法核对诊断，请重试');

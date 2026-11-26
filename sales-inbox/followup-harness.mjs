@@ -6,6 +6,20 @@ export const followupTools = {
   save: 'save_and_publish_customer_followup',
   result: 'get_customer_followup_result',
 };
+
+export function meterHarnessPublication(harness, execution) {
+  if (!harness?.runPublication || !execution) return harness;
+  return { ...harness, async runPublication(...args) {
+    const id = execution.admit('harness');
+    let trace;
+    try {
+      trace = await harness.runPublication(...args);
+      return trace;
+    } finally {
+      execution.settle(id, { success: Boolean(trace && !trace.failures?.length), model: trace?.model, usage: trace?.usage });
+    }
+  } };
+}
 const names = Object.values(followupTools);
 const noArgs = { type: 'object', properties: {}, additionalProperties: false };
 const text = { type: 'string', maxLength: 220 };

@@ -1,11 +1,11 @@
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[char]));
-const time = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Singapore', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
-const day = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Singapore', year: 'numeric', month: 'long', day: 'numeric'});
-const chartDate = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit'});
-const chartDay = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Singapore', month: 'numeric', day: 'numeric'});
-const chatDay = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Singapore', month: 'numeric', day: 'numeric', weekday: 'short'});
+const time = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
+const day = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Shanghai', year: 'numeric', month: 'long', day: 'numeric'});
+const chartDate = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'});
+const chartDay = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric'});
+const chatDay = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', weekday: 'short'});
 const today = () => day.format(new Date());
 const fmt = (formatter, value) => Number.isFinite(Date.parse(value)) ? formatter.format(new Date(value)) : '';
 const briefDate = value => {
@@ -569,8 +569,11 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       const title = '<h4>' + escapeHtml(item.name) + (rating.active?.id === item.id ? ' · 当前事项' : '') + '</h4>';
       const gate = purchaseScopes[item.restriction.status] + (item.restriction.channel ? ' · ' + item.restriction.channel.quote : '') +
         (candidate.grade === 'C' ? ' · 复联许可 ' + item.restriction.recontact : '');
+      const quoteState = { unknown: '有效期待核', valid: '有效', expired: '已过期', withdrawn: '已撤回', accepted: '已接受' }[item.quoteState];
+      const expiry = item.quotation?.validUntil ? ' · 有效至 ' + item.quotation.validUntil : '';
       const offer = item.quotation ? '<p>报价依据 · ' + escapeHtml(item.quotation.quote) +
-        ' · ' + (item.quotation.usable ? '有效至 ' + escapeHtml(item.quotation.validUntil) : '有效性待核') + '</p>' : '';
+        ' · ' + escapeHtml((quoteState || (item.quotation.usable ? '有效' : '有效期待核')) + expiry) + '</p>' :
+        quoteState ? '<p>报价状态 · ' + escapeHtml(quoteState) + '</p>' : '';
       const details = '<p>已确认 · ' + escapeHtml(candidate.satisfied.map(row => row.label).join('、') || '暂无') +
         '</p><p>关键缺项 · ' + escapeHtml(candidate.missing.join('、') || '暂无') + '</p>' + offer +
         (item.plan ? '<p>方案依据 · ' + escapeHtml(item.plan.quote) + '</p>' : '') +
@@ -591,7 +594,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         '<p>预算 · ' + escapeHtml(factValue(item.fields.budget)) + '</p>' + fold('查看条件和聊天依据', details) + history + actions + '</div>';
     });
     return '<section class="analysis-block" aria-label="购买事项评级"><h3>购买事项评级</h3>' +
-      (rating.at ? '<small>评估于 ' + escapeHtml(fmt(chartDate, rating.at) + ' ' + fmt(time, rating.at)) + '</small>' : '') +
+      (rating.at ? '<small>评估于 ' + escapeHtml(fmt(chartDate, rating.at) + ' ' + fmt(time, rating.at) +
+        ' · ' + rating.rulesVersion) + '</small>' : '') +
       (rating.globalStop ? '<p class="stale-note">停止主动联系</p>' : '') + legacy +
       (compactItems.join('') || '<p>' + escapeHtml(purchaseStates[rating.status] || '待判断') + ' · 产品方向待确认</p>') +
       '</section>';

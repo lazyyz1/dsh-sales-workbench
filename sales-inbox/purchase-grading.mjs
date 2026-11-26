@@ -1,4 +1,5 @@
 import { contextHash } from './customer-ai-context.mjs';
+import { productMatches } from './business-profile.mjs';
 
 export const purchaseRulesVersion = 'purchase-intent-2026-11-25-v2';
 export const purchaseGrades = ['S', 'A', 'B', 'C'];
@@ -42,7 +43,7 @@ const hashItem = name => 'purchase-' + contextHash(compact(name)).slice(0, 20);
 const when = proof => Date.parse(proof.evidence.at);
 const byTime = (a, b) => when(a) - when(b);
 const within = (a, b) => Date.parse(b.at) - Date.parse(a.at) >= 0 && Date.parse(b.at) - Date.parse(a.at) <= 1200000;
-const byDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit' });
+const byDate = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' });
 const dayOf = at => byDate.format(new Date(at));
 const daysAfter = (day, n) => new Date(Date.parse(day + 'T00:00:00Z') + n * 86400000).toISOString().slice(0, 10);
 const sentenceList = text => text.match(/[^，、。；！？!?\n]+[！？?]?/g) || [];
@@ -120,7 +121,7 @@ function scopeText(message, quote, name, others) {
   return '';
 }
 
-export function collectPurchaseEvidence(raw, evidence, stored = [], all = evidence) {
+export function collectPurchaseEvidence(raw, evidence, stored = [], all = evidence, products) {
   const source = new Map(evidence.map((message, index) => [message.ref, [message, index]]));
   const current = new Map(all.map(message => {
     const found = evidenceFor(message);
@@ -129,30 +130,56 @@ export function collectPurchaseEvidence(raw, evidence, stored = [], all = eviden
   const active = found => Boolean(found?.id && current.get(found.id) === found.version);
   const items = new Map(stored.map(item => [item.id, { ...item,
     proofs: item.proofs.filter(proof => active(proof.evidence) && (!proof.question || active(proof.question)) && (!proof.basis || active(proof.basis))) }]));
-  const drafts = Array.isArray(raw) ? raw : [];
+  const drafts = Array.isArray(raw) ? (products ? [...raw].sort((a, b) =>
+    Date.parse(source.get(a?.ref)?.[0]?.at) - Date.parse(source.get(b?.ref)?.[0]?.at)) : raw) : [];
+  const draftIds = new Map();
+  const productFor = name => products && productMatches(products, name)[0]?.productId;
   for (const item of drafts) {
     const name = plainName(item?.name);
     const root = source.get(item?.ref)?.[0];
     const quote = trim(item?.quote, 400);
     if (!name || !root || !sameText(root.text, quote) || !sameText(quote, name) || system.test(quote) ||
         tentative.test(quote) || !isCustomerRecord(root, quote) || !Array.isArray(item.signals)) continue;
-    const id = hashItem(name);
+    const rootEvidence = evidenceFor(root);
+    const productId = productFor(name);
+    const related = [...items.values()].filter(previous => productId ? productFor(previous.name) === productId :
+      hashItem(previous.name) === hashItem(name));
+    const sameRoot = related.find(previous => previous.root.id === rootEvidence.id);
+    const mostRecent = related.filter(previous => Date.parse(previous.root.at) <= Date.parse(root.at))
+      .sort((a, b) => Date.parse(a.root.at) - Date.parse(b.root.at)).at(-1);
+    const separate = products && mostRecent && /再次|再买|再订|续费|增购|复购|第二次|另[一\d]|新一(?:期|批)/.test(quote) &&
+      (Date.parse(root.at) - Date.parse(mostRecent.root.at) > 86400000 ||
+        mostRecent.proofs.some(row => ['won', 'close', 'paid'].includes(row.kind) && when(row) < Date.parse(root.at)));
+    const id = !products ? hashItem(name) : sameRoot?.id || (!separate && mostRecent?.id) ||
+      (related.length ? hashItem(name + '|' + rootEvidence.id) : hashItem(name));
     const existing = items.get(id);
-    items.set(id, { ...existing, id, name, root: evidenceFor(root), proofs: existing?.proofs || [] });
+    draftIds.set(item, id);
+    items.set(id, { ...existing, id, name: products && existing ? existing.name : name,
+      root: products && existing ? existing.root : rootEvidence, proofs: existing?.proofs || [] });
+  }
+  function inOpportunity(item, message) {
+    if (!products) return true;
+    const related = [...items.values()].filter(other => other.id !== item.id &&
+      (productFor(item.name) ? productFor(other.name) === productFor(item.name) : hashItem(other.name) === hashItem(item.name)));
+    if (!related.length) return true;
+    const at = Date.parse(message.at);
+    const start = Date.parse(item.root.at);
+    const end = Math.min(Infinity, ...related.map(row => Date.parse(row.root.at)).filter(value => value > start));
+    return at >= start && at < end;
   }
   for (const draft of drafts) {
     const name = plainName(draft?.name);
-    const item = items.get(hashItem(name));
+    const item = items.get(products ? draftIds.get(draft) : hashItem(name));
     if (!item || !Array.isArray(draft.signals)) continue;
     const otherNames = [...items.values()].filter(currentItem => currentItem.id !== item.id &&
-      !sameText(name, currentItem.name)).map(currentItem => currentItem.name);
+      !sameText(name, currentItem.name) && (!products || !productFor(name) || productFor(name) !== productFor(currentItem.name))).map(currentItem => currentItem.name);
     const distinct = new Map(item.proofs.map(proof => [proofKey(proof), proof]));
     for (const signal of draft.signals) {
       const kind = signal?.kind;
       if (!Object.hasOwn(labels, kind)) continue;
       const value = trim(signal.quote, 400);
       const [message, index] = source.get(signal.ref) || [];
-      if (!message || !sameText(message.text, value) || !evidenceFor(message).id) continue;
+      if (!message || !inOpportunity(item, message) || !sameText(message.text, value) || !evidenceFor(message).id) continue;
       const text = scopeText(message, value, name, otherNames);
       if (!text || system.test(text)) continue;
       const previous = evidence[index - 1];
@@ -161,7 +188,7 @@ export function collectPurchaseEvidence(raw, evidence, stored = [], all = eviden
       const wantsContext = shortReply.test(text);
       if (wantsContext && (!question || !/[?？]|能否|是否|可以吗/.test(question.text) || /以及|同时|还是|或者|[?？].*[?？]/.test(question.text))) continue;
       const basis = source.get(signal.basisRef)?.[0];
-      if (basis && (basis.from !== '销售' && basis.from !== '人工记录' || Date.parse(basis.at) > Date.parse(message.at) ||
+      if (basis && (!inOpportunity(item, basis) || basis.from !== '销售' && basis.from !== '人工记录' || Date.parse(basis.at) > Date.parse(message.at) ||
           !sameText(basis.text, name) || otherNames.some(other => sameText(basis.text, other)))) continue;
       if (!sameText(text, name) && !question && !basis && item.root.id !== evidenceFor(message).id &&
           (otherNames.length || !within(item.root, message))) continue;
@@ -195,11 +222,20 @@ export function collectPurchaseEvidence(raw, evidence, stored = [], all = eviden
   }
   // Apply clearly worded changes even when the current response omitted a negative signal.
   for (const item of items.values()) {
-    const otherNames = [...items.values()].filter(other => other.id !== item.id && !sameText(item.name, other.name)).map(other => other.name);
+    const otherNames = [...items.values()].filter(other => other.id !== item.id && !sameText(item.name, other.name) &&
+      (!products || !productFor(item.name) || productFor(item.name) !== productFor(other.name))).map(other => other.name);
+    const product = products && productMatches(products, item.name)[0];
+    const names = product ? [product.name, ...product.aliases] : [item.name];
     for (const message of all) {
+      if (!inOpportunity(item, message)) continue;
       if (message.from === '销售' && evidenceFor(message).id) {
         for (const quoted of sentenceList(message.text)) {
-          if (!sameText(quoted, item.name) || tentative.test(quoted) || otherNames.some(name => sameText(quoted, name))) continue;
+          if (!names.some(name => sameText(quoted, name)) || tentative.test(quoted) || otherNames.some(name => sameText(quoted, name))) continue;
+          if (products && /(?:撤回|作废|取消).{0,12}(?:报价|价格)|(?:报价|价格).{0,12}(?:已作废|撤回|不再有效)/.test(quoted) &&
+              !item.proofs.some(proof => proof.kind === 'rejectQuote' && proof.evidence.id === evidenceFor(message).id)) {
+            item.proofs.push({ kind: 'rejectQuote', quote: quoted, evidence: evidenceFor(message) });
+            continue;
+          }
           for (const kind of ['plan', 'quote']) {
             if (!supports(kind, quoted) || item.proofs.some(proof => proof.kind === kind && proof.evidence.id === evidenceFor(message).id)) continue;
             const validUntil = kind === 'quote' && /有效期|有效至|有效到|截止/.test(quoted) ? dateMention(quoted, message.at) : null;
@@ -209,7 +245,7 @@ export function collectPurchaseEvidence(raw, evidence, stored = [], all = eviden
       }
       if (!isCustomerRecord(message, message.text) || !evidenceFor(message).id) continue;
       for (const quote of sentenceList(message.text)) {
-        const scoped = sameText(quote, item.name) && !otherNames.some(name => sameText(quote, name)) ||
+        const scoped = names.some(name => sameText(quote, name)) && !otherNames.some(name => sameText(quote, name)) ||
           items.size === 1 && within(item.root, message);
         if (!scoped || tentative.test(quote)) continue;
         for (const kind of ['rejectQuote', 'withdrawFunds', 'veto', 'pause', 'low', 'stop', 'close', 'channel']) {
@@ -262,7 +298,7 @@ function purchaseFields(lead, item, active) {
   }));
 }
 
-function evaluate(item, lead, today, globalStop, version, previous) {
+function evaluate(item, lead, today, globalStop, version, previous, profile) {
   const latest = kind => item.proofs.findLast(proof => proof.kind === kind);
   const after = (proof, later) => proof && (!later || when(proof) > when(later)) ? proof : null;
   const plan = latest('plan');
@@ -271,8 +307,15 @@ function evaluate(item, lead, today, globalStop, version, previous) {
   const low = latest('low');
   const progress = latest('progress');
   const cancelled = [pause, low].filter(Boolean).sort(byTime).at(-1);
-  const verifiedQuote = quote?.validUntil >= today && (!plan || when(quote) >= when(plan)) ? quote : null;
   const bound = (proof, current) => proof?.basis?.id === current?.evidence?.id && proof?.basis?.version === current?.evidence?.version ? proof : null;
+  const rejection = latest('rejectQuote');
+  const acceptedQuote = quote && bound(after(after(latest('quoteAccepted'), rejection), cancelled), quote);
+  const withdrawn = quote && ((rejection && when(rejection) >= when(quote) && !acceptedQuote) ||
+    (plan && when(quote) < when(plan)));
+  const quoteState = !quote ? 'unknown' : withdrawn ? 'withdrawn' : quote.validUntil && quote.validUntil < today ? 'expired' :
+    acceptedQuote ? 'accepted' : quote.validUntil ? 'valid' : 'unknown';
+  const verifiedQuote = profile ? ['valid', 'accepted'].includes(quoteState) ? quote : null :
+    quote?.validUntil >= today && (!plan || when(quote) >= when(plan)) ? quote : null;
   const active = {
     fit: latest('fit'),
     planAccepted: bound(after(latest('planAccepted'), cancelled), plan),
@@ -289,8 +332,12 @@ function evaluate(item, lead, today, globalStop, version, previous) {
     active.funds = null;
   }
   if (fields.decision.manual && (fields.decision.state === 'cleared' || fields.decision.conflict)) active.decision = null;
-  const satisfied = Object.keys(requiredForS).filter(kind => active[kind]).map(kind => ({ kind, label: labels[kind], proof: active[kind] }));
-  const missing = Object.keys(requiredForS).filter(kind => !active[kind]).map(kind => labels[kind]);
+  const signals = profile?.grading.signals;
+  const proofFor = kind => active[kind] || (kind === 'progress' ? progress || active.buy : kind === 'low' ? low : latest(kind));
+  const configuredS = signals?.S || Object.keys(requiredForS);
+  const proof = kind => Object.hasOwn(active, kind) ? active[kind] : proofFor(kind);
+  const satisfied = configuredS.filter(kind => proof(kind)).map(kind => ({ kind, label: labels[kind], proof: proof(kind) }));
+  const missing = configuredS.filter(kind => !proof(kind)).map(kind => labels[kind]);
   const decisive = [progress, active.buy].filter(Boolean).sort(byTime).at(-1);
   const lowNow = low && (!decisive || when(low) >= when(decisive));
   const paused = pause && (!decisive || when(pause) >= when(decisive));
@@ -307,10 +354,14 @@ function evaluate(item, lead, today, globalStop, version, previous) {
     channel: channel || null, allowance,
     recontact: allowance ? '仅限明确范围' : '未确认', recontactProof: resume || null,
   };
-  const grade = closed || won ? null : lowNow ? 'C' : !missing.length && !paused ? 'S' :
+  const meets = grade => signals[grade].every(kind => kind === 'low' ? lowNow : proof(kind));
+  const grade = signals ? closed || won ? null : lowNow && meets('C') ? 'C' : !missing.length && !paused && !lowNow ? 'S' :
+    !paused && meets('A') ? 'A' : meets('B') ? 'B' : meets('C') ? 'C' : null :
+    closed || won ? null : lowNow ? 'C' : !missing.length && !paused ? 'S' :
     active.fit && decisive && !paused ? 'A' : active.fit ? 'B' : null;
   const status = grade ? 'ready' : 'undecided';
-  const reason = ({ S: '六项条件均有当前有效证据', A: '需求明确且有实质推进，仍有关键条件待确认',
+  const reason = ({ S: signals ? 'S 级配置条件均有当前有效证据' : '六项条件均有当前有效证据',
+    A: '需求明确且有实质推进，仍有关键条件待确认',
     B: '有具体业务问题，仍处于了解或比较', C: '有明确的低意向或远期采购证据' })[grade] ||
     (won ? '事项已成交' : closed ? '事项已关闭' : '缺少可核验的具体需求或推进依据');
   let nextAction = ({ S: '落实已认可方案剩余的购买安排。', A: '核对「' + missing.slice(0, 2).join('、') + '」，约定一个推进动作。',
@@ -336,11 +387,13 @@ function evaluate(item, lead, today, globalStop, version, previous) {
     latest('rejectQuote'), latest('withdrawFunds'), latest('veto'), latest('objection'), resume, closed, won, paid].filter(Boolean)
     .map(row => [(row.evidence?.id || 'formal') + ':' + row.quote, row])).values()];
   return {
-    id: item.id, name: item.name, plan, quotation: quote ? { ...quote, usable: Boolean(verifiedQuote) } : null,
+    id: item.id, name: item.name, plan,
+    ...(profile && { productId: productMatches(profile.products, item.name)[0]?.productId || null, quoteState }),
+    quotation: quote ? { ...quote, usable: Boolean(verifiedQuote), ...(profile && { state: quoteState }) } : null,
     candidate: { grade, status, reason: lowNow ? reason + ' · ' + low.quote :
       grade === 'B' && item.dossierFallback ? '客户已明确想做此事项，功能范围和实施方案还没谈清' : reason,
       satisfied, missing: missing.slice(0, 2), evidence, nextAction,
-      quality: review ? '关键条件有变化' : grade === 'S' ? '六项依据完整' : grade ? '部分条件待核' : '证据不足' },
+      quality: review ? '关键条件有变化' : grade === 'S' ? (signals ? '规则依据完整' : '六项依据完整') : grade ? '部分条件待核' : '证据不足' },
     effective: receipt, review, previousGrade: priorLevel, restriction, permittedOutreach: !blocking,
     payment: paid ? { status: 'paid', proof: paid } : active.buy && /付款|支付/.test(active.buy.quote) ?
       { status: 'planned', proof: active.buy } : { status: 'unknown', proof: null },
@@ -361,7 +414,7 @@ function legacyFor(lead, stored) {
 }
 
 export function purchaseProjection(lead, stored, { today, stale = false, failed = false, evidence = [], needs = [],
-  contactCorrection } = {}) {
+  contactCorrection, profile } = {}) {
   const legacy = legacyFor(lead, stored);
   const saved = stored?.purchases;
   const global = evidence.findLast(item => isCustomerRecord(item, item.text) && sentenceList(item.text).some(clause =>
@@ -372,7 +425,7 @@ export function purchaseProjection(lead, stored, { today, stale = false, failed 
   const sourceItems = saved?.items?.length ? saved.items : saved ? purchasesFromDossier(needs, evidence) : [];
   const items = sourceItems.map(item => {
     const previous = item.previousCandidate;
-    const projected = evaluate(item, lead, today, globalStop, saved.evidenceVersion, previous);
+    const projected = evaluate(item, lead, today, globalStop, saved.evidenceVersion, previous, profile);
     if (stale || failed) projected.candidate.status = failed ? 'failed' : 'review';
     if (legacy?.grade === 'D') {
       projected.permittedOutreach = false;
@@ -396,7 +449,7 @@ export function purchaseProjection(lead, stored, { today, stale = false, failed 
     isCustomerRecord(item, item.text) && Date.parse(item.at) >= Date.parse(permission?.at) && noPhone.test(item.text));
   const canProactiveOutreach = Boolean(active?.permittedOutreach && active.restriction.allowance && currentPermission &&
     !newerRefusal && !(active.restriction.allowance.channel === '电话' && noCalls));
-  return { items, active, legacy, globalStop, rulesVersion: purchaseRulesVersion, at: saved?.at || null,
+  return { items, active, legacy, globalStop, rulesVersion: profile?.grading.ruleVersion || purchaseRulesVersion, at: saved?.at || null,
     evidenceVersion: saved?.evidenceVersion || null,
     canReplyOrConfirmFirstResponse: true, canRecordInternalWork: true, canProactiveOutreach,
     // Preserve the legacy projection for clients displaying a purchase's general contact status.
@@ -419,15 +472,15 @@ export function outreachPlanMatches(lead, allowance) {
     lead.nextAt === allowance.day && lead.nextOutreachChannel === allowance.channel && !clashes.test(lead.nextStep || ''));
 }
 
-export function storePurchases({ raw, evidence, all, lead, old, signature, at, auto, today }) {
-  const provisional = collectPurchaseEvidence(raw, evidence, old?.purchases?.items, all);
-  const previous = purchaseProjection(lead, old, { today, evidence: all });
+export function storePurchases({ raw, evidence, all, lead, old, signature, at, auto, today, profile }) {
+  const provisional = collectPurchaseEvidence(raw, evidence, old?.purchases?.items, all, profile?.products);
+  const previous = purchaseProjection(lead, old, { today, evidence: all, profile });
   const items = provisional.map(item => {
     const earlier = previous.items.find(row => row.id === item.id);
     const lastGrade = item.candidateGrade || earlier?.candidate.grade;
     const prior = lastGrade ? { grade: lastGrade, at: old?.purchases?.at } : item.previousCandidate;
     const snapshot = { ...item, previousCandidate: prior || null };
-    const projection = evaluate(snapshot, lead, today, previous.globalStop, signature, prior);
+    const projection = evaluate(snapshot, lead, today, previous.globalStop, signature, prior, profile);
     snapshot.candidateGrade = projection.candidate.grade;
     if (auto && !previous.legacy?.locked && !projection.locked && projection.candidate.grade &&
         !Object.values(projection.fields).some(field => field.conflict)) {

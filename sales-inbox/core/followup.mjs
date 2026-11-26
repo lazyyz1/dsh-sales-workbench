@@ -7,12 +7,14 @@ import { businessDate } from '../sales-daily.mjs';
 import { RequestError } from './request-error.mjs';
 import { readBody, reply } from './http.mjs';
 import { canReadOwner } from './authorization.mjs';
+import { meterHarnessPublication } from '../followup-harness.mjs';
 
 export function createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, dossiers, gradeSuggestions,
   appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
-  harness, canWrite, isSandbox, folder, now, companyIdentity, accessTokenFor }) {
+  harness, canWrite, isSandbox, folder, now, companyIdentity, accessTokenFor, aiExecution, autoPublish, dateFor = businessDate,
+  env = settings.env }) {
   const original = () => ({
-    base: feishuConfig.base, table: originalCustomers() ? wecomReportTable() : settings.env.DSH_SALES_FEISHU_MASTER_TABLE,
+    base: feishuConfig.base, table: originalCustomers() ? wecomReportTable() : env.DSH_SALES_FEISHU_MASTER_TABLE,
     keyField: originalCustomers() ? '同步键' : '客户 ID', url: feishuConfig.url,
   });
   const readTarget = () => {
@@ -44,7 +46,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
   } };
   let publisher;
   const testPublication = createFollowupTestPublication({
-    storage, folder, harness, now, env: settings.env,
+    storage, folder, harness: meterHarnessPublication(harness, aiExecution), now, env,
     readConfig: () => isSandbox() ? null : settings.get('followupTest'),
     readOriginal: original, expectedRow: id => customerMaster.originalReceipt(id),
     checkInput: id => followup.checkInput(id),
@@ -61,7 +63,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
       const saved = appointmentReviews.load();
       const acceptedDates = Object.keys(saved).filter(key => key.endsWith('|' + lead.id));
       if (!acceptedDates.length) return [];
-      const days = communicationSourcesByDate(lead, businessDate, () => messages, readRecordings);
+      const days = communicationSourcesByDate(lead, dateFor, () => messages, readRecordings);
       return acceptedDates.flatMap(key => {
         const state = appointmentStatus(lead, key.slice(0, 10), days, saved);
         const item = state?.confirmation;
@@ -71,14 +73,14 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
           source: item.source || '预约核验', evidence: (item.evidence || []).map(evidence => evidence.evidenceId).filter(Boolean) }];
       });
     },
-    readTarget, harness, testPublication, status: () => harness?.status() || proxyRunner.status(),
+    readTarget, harness, testPublication, aiExecution, autoPublish, status: () => harness?.status() || proxyRunner.status(),
     publicationBlock: () => !canWrite() ? '只读验收，档案留在工作台' : !readTarget() ? '飞书档案位置待配置' :
       !transport() ? '飞书发布应用待配置' : '',
     publish: { run: (...args) => publisher.run(...args), tick: () => publisher.tick(),
-      aclStatus: (...args) => publisher.aclStatus(...args), needsMigration: id => publisher.needsMigration(id) }, now, dateFor: businessDate,
+      aclStatus: (...args) => publisher.aclStatus(...args), needsMigration: id => publisher.needsMigration(id) }, now, dateFor,
   });
   publisher = createFollowupPublisher({ storage, source: followup.source, readTarget, transport,
-    checkInput: followup.checkInput, expectedRow: id => customerMaster.originalReceipt(id), canWrite, now, membersFor,
+    checkInput: followup.checkInput, expectedRow: id => customerMaster.originalReceipt(id), canWrite, now, membersFor, autoPublish,
     ownerFor: id => getLead(id)?.owner?.id,
     formerOwnersFor: id => (getLead(id)?.events || []).filter(event => event.type === 'handoff').map(event => event.fromOwner?.id) });
 

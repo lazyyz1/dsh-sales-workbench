@@ -21,6 +21,9 @@ import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { createSalesFeishuLogin } from '../sales-inbox/sales-feishu-login.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { createWorkbenchConfig } from '../sales-inbox/workbench-config.mjs';
+import { platformVersion } from '../sales-inbox/platform/registry.mjs';
+import { bossBoardPath, bossSalesPath } from '../sales-inbox/platform/boss-board.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 
 const isolatedFetch = async url => { throw new Error('Unexpected external request: ' + new URL(url).origin); };
 const proxyToken = 'isolated_workbench_test_token_123456789';
@@ -45,6 +48,117 @@ function clockFixture() {
     clearInterval(key) { assert.ok(timers.delete(key)); },
   };
 }
+
+test('M5 gateway serves versioned BossBoard with static HR provider, internal identity and isolated sales evidence', async t => {
+  const folder = tempRoot();
+  const clock = clockFixture();
+  const tenant = { tenantKey: 'm5-fixture-tenant' };
+  const appId = 'cli_m5_fixture';
+  const corpId = 'wwM5Fixture';
+  let service;
+  let hrMode = 'ok';
+  let salesperson;
+  t.after(async () => { await service?.stop(); rmSync(folder, { recursive: true, force: true }); });
+  const gateway = await configureGateway(folder);
+  writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify(tenant));
+  writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ corpId }));
+  const makeManifest = (id, bossBoardProvider, permissions = []) => ({ id, name: id, version: '1.0.0',
+    compatPlatformVersion: platformVersion, storageScope: id, permissions, bossBoardProvider });
+  const departments = [
+    makeManifest('hr', { schemaVersion: 1, read(args, context) {
+      assert.equal(args.schemaVersion, 1);
+      assert.equal(args.timezone, 'Asia/Shanghai');
+      assert.equal(args.personIds.includes(salesperson.id), true);
+      assert.equal(typeof context.storage.doc, 'function');
+      assert.deepEqual(Object.keys(context), ['storage', 'publish']);
+      assert.equal(args.actor, undefined);
+      assert.equal(args.leads, undefined);
+      if (hrMode === 'failed') throw new Error('HR fixture unavailable');
+      return { status: 'ok', members: [
+        { personId: salesperson.id, attendance: 'present', attendanceNote: '不可外泄的人事说明', lastSyncAt: atFixture },
+        { personId: 'external-open-id', attendance: 'late' },
+      ], metrics: [{ metricId: 'hr.present', value: 1, unit: '人', sampleSize: 2, label: '已出勤', rawSalary: 10000 }],
+      alerts: [{ category: 'quality', text: '不可外泄的插件数据' }] };
+    } }),
+    makeManifest('am', { schemaVersion: 1, permission: 'am:access', read: () => assert.fail('无部门权限') }, ['am:access']),
+  ];
+  const atFixture = new Date(clock.now()).toISOString();
+  service = await startWorkbenchServer({ dataDir: folder, clock, fetch: isolatedFetch,
+    config: { port: 0, proxyToken, syncDaemon: false, departmentManifests: departments,
+      env: { DSH_SALES_CONFIG_KEY: 'a'.repeat(64) }, createFeishuLogin: () => ({ teamAppId: () => appId }) } });
+  const storage = initializeWorkbench(folder);
+  const accounts = createSalesAccounts({ storage, now: clock.now });
+  const add = async (name, role) => {
+    const authorize = () => accounts.loginCompanyFeishu({ appId, tenantKey: tenant.tenantKey, openId: 'ou_m5_' + name, name }, tenant, true);
+    const { person } = await authorize().json();
+    accounts.directory.manage(person.id, 'm5-fixture', 'access', { roles: [role], teamIds: ['sales'] });
+    const response = authorize();
+    assert.match(response.headers.get('set-cookie'), /Path=\/;/);
+    return { ...person, cookie: sessionCookie(response.headers.get('set-cookie')) };
+  };
+  const boss = await add('boss', 'boss');
+  const hr = await add('hr', 'hr_admin');
+  const admin = await add('platform-admin', 'platform_admin');
+  const second = await add('new-owner', 'sales_rep');
+  salesperson = await add('seller', 'sales_rep');
+  const id = weComCustomerId(corpId, 'm5-fixture-customer');
+  const transferred = { id, name: '涉密客资名', owner: { id: salesperson.id, name: salesperson.name },
+    grade: 'S', enteredAt: new Date(clock.now() - 120000).toISOString(), events: [],
+    wecom: { corpId, externalId: 'm5-fixture-customer' } };
+  storage.insertCustomer(transferred);
+  const get = (path, person) => request(gateway.origin, path, { headers: person ? { cookie: person.cookie } : {} });
+  assert.equal((await get(bossBoardPath)).status, 401);
+  assert.equal((await get(bossBoardPath, salesperson)).status, 403);
+  assert.equal((await get('/sales/team-api/business-profile', hr)).status, 403);
+  const settings = await get('/sales/team-api/business-profile', admin);
+  assert.equal(settings.status, 200);
+  const business = JSON.parse(settings.text);
+  assert.equal(business.timezone, 'Asia/Shanghai');
+  const renamed = await request(gateway.origin, '/sales/team-api/business-profile', {
+    headers: { ...jsonHeaders(gateway.origin), cookie: admin.cookie },
+    body: { action: 'save', revision: business.revision, profile: { departmentName: '增长与销售' } },
+  });
+  assert.equal(renamed.status, 200, renamed.text);
+  assert.equal((await get(bossBoardPath + '?range=year', boss)).status, 400);
+  const boardResponse = await get(bossBoardPath + '?range=week', boss);
+  assert.equal(boardResponse.status, 200, boardResponse.text);
+  const result = JSON.parse(boardResponse.text);
+  assert.equal(result.schemaVersion, 1);
+  assert.equal(result.range, 'week');
+  assert.equal(result.departments.find(row => row.department === 'am').status, 'forbidden');
+  assert.equal(result.departments.find(row => row.department === 'production').status, 'unconfigured');
+  const hrBoard = result.departments.find(row => row.department === 'hr');
+  assert.equal(hrBoard.status, 'ok');
+  assert.equal(hrBoard.coverage.unmappedPeople, 1);
+  assert.equal(hrBoard.members[0].lastSyncAt, null);
+  assert.doesNotMatch(boardResponse.text, /attendanceNote|external-open-id|rawSalary|不可外泄/);
+  const sales = JSON.parse((await get(bossSalesPath, boss)).text);
+  assert.equal(sales.department, 'sales');
+  assert.equal(sales.label, '增长与销售');
+  const staff = sales.members.find(row => row.personId === salesperson.id);
+  assert.equal(staff.attendance, 'present');
+  assert.equal(staff.deviceOnline, null);
+  assert.ok(sales.focus.some(row => row.id === id));
+  const hrSales = await get(bossSalesPath, hr);
+  assert.equal(hrSales.status, 200);
+  assert.doesNotMatch(hrSales.text, /涉密客资名|riskCategory|proof|\bquote\b/);
+  assert.equal((await get('/sales/team-api/chat?lead=' + id, hr)).status, 403);
+  assert.equal((await get('/sales/team-api/behavior-quality', hr)).status, 403);
+  const evidence = await request(gateway.origin, '/sales/team-api/behavior-quality', {
+    headers: { ...jsonHeaders(gateway.origin), cookie: hr.cookie }, body: { action: 'evidence', id: 'opaque' },
+  });
+  assert.equal(evidence.status, 403);
+  storage.updateCustomer(id, customer => ({ ...customer, owner: { id: second.id, name: second.name },
+    events: [{ type: 'handoff', fromOwner: transferred.owner, at: atFixture }] }));
+  accounts.directory.manage(salesperson.id, 'm5-fixture', 'access', { roles: ['am_rep'], teamIds: ['am'] });
+  const moved = JSON.parse((await get(bossSalesPath, boss)).text);
+  assert.ok(moved.focus.some(row => row.personId === second.id));
+  assert.equal(moved.members.find(row => row.personId === salesperson.id).businessActivity.newCustomers, 1);
+  hrMode = 'failed';
+  const delayed = JSON.parse((await get(bossBoardPath, boss)).text);
+  assert.equal(delayed.departments.find(row => row.department === 'hr').status, 'delayed');
+  assert.ok(delayed.departments.find(row => row.department === 'sales').metrics.length);
+});
 
 function listener(server, port = 0) {
   return new Promise((resolve, reject) => {

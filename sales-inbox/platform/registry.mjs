@@ -1,6 +1,7 @@
 import { can } from './authorization.mjs';
 import { createOutbox } from './outbox.mjs';
 import { reply } from '../core/http.mjs';
+import { bossBoardPath, bossSalesPath } from './boss-board.mjs';
 
 export const platformVersion = '1.0.0';
 const idPattern = /^[a-z][a-z0-9-]*$/;
@@ -21,7 +22,8 @@ export function createPlatformRegistry({ storage, manifests, now }) {
     modules.set(id, manifest);
     for (const route of manifest.routes ?? []) {
       if ((!route.path.startsWith('/api/' + id + '/') &&
-          !(id === 'sales' && route.compatibility && /^\/sales(?:\/|$)/.test(route.path))) ||
+          !(id === 'sales' && route.compatibility && (/^\/sales(?:\/|$)/.test(route.path) ||
+            [bossBoardPath, bossSalesPath].includes(route.path)))) ||
           (route.compatibility && id !== 'sales') || routes.has(route.path) || typeof route.fetch !== 'function' ||
           (!route.compatibility && !manifest.permissions?.includes(route.permission))) {
         throw new Error('Invalid plugin route: ' + route.path);
@@ -101,6 +103,21 @@ export function createPlatformRegistry({ storage, manifests, now }) {
     return route.fetch(request, contexts.get(route.plugin), actor);
   }
   return { init, start, stop, dispatch, context: id => contexts.get(id), outbox,
+    bossBoardDepartments: () => [...modules.values()].filter(module => module.bossBoardProvider).map(module => module.id),
+    async bossBoardData(id, query, actor) {
+      const module = modules.get(id);
+      const provider = module?.bossBoardProvider;
+      if (!can(actor, 'boss:board') || provider?.permission && !permitted(module, actor, provider.permission)) return { status: 'forbidden' };
+      if (!provider) return { status: 'unconfigured' };
+      if (provider.schemaVersion !== 1 || typeof provider.read !== 'function') return { status: 'delayed' };
+      const signal = AbortSignal.timeout(1500);
+      return new Promise((resolve, reject) => {
+        const timedOut = () => resolve({ status: 'delayed' });
+        signal.addEventListener('abort', timedOut, { once: true });
+        Promise.resolve().then(() => provider.read(query, contexts.get(id), signal, id === 'sales' ? actor : undefined)).then(resolve, reject)
+          .finally(() => signal.removeEventListener('abort', timedOut));
+      });
+    },
     hasSubscribers: [...modules.values()].some(manifest => Object.keys(manifest.events?.subscribes ?? {}).length),
     health: () => Object.fromEntries([...modules].map(([id, manifest]) =>
       [id, { started: started.has(id), ...manifest.lifecycle?.healthCheck?.(contexts.get(id)) }])),

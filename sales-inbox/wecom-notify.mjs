@@ -34,7 +34,7 @@ function titleFor(type, cfg) {
   const label = labels[type] || '销售工作台提醒';
   return tier < 0 ? label : label.replace(/\d+ 分钟$/, cfg.stages[tier] + ' 分钟');
 }
-const customerTime = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Singapore',
+const customerTime = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai',
   dateStyle: 'short', timeStyle: 'short' });
 const cardFields = {
   channel: "TEXT NOT NULL DEFAULT 'wecom'", message_id: 'TEXT', card_app: 'TEXT',

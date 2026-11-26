@@ -7,11 +7,18 @@ import { Readable } from 'node:stream';
 import { pipeline } from 'node:stream/promises';
 import { uploadStream } from './node-http.mjs';
 import { recordingPath, recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
+import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
 import { acceptsGzip } from './core/http.mjs';
 import { feishuCallbackPath } from './core/feishu-oauth.mjs';
 import { publicHttpsOrigin, rateLimit, sanitizedHeaders, wecomReturnCsp, workbenchCsp } from './core/trusted-web.mjs';
 
 const salesPaths = new Map([
+  [bossBoardPath, ['GET']],
+  [bossSalesPath, ['GET']],
+  ['/sales/team-api/boss-board', ['GET']],
+  ['/sales/team-api/boss-board-sales', ['GET']],
+  ['/sales/team-api/behavior-quality', ['GET', 'POST']],
+  ['/sales/team-api/business-profile', ['GET', 'POST']],
   ['/sales/team', ['GET', 'HEAD']],
   ['/sales/team-static/sales-team.js', ['GET', 'HEAD']],
   ['/sales/team-static/workbench.js', ['GET', 'HEAD']],
@@ -195,7 +202,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         requestHeaders.set('content-type', 'application/json');
         requestHeaders.set('origin', upstream);
         const limit = url.pathname === recordingPath ? 1024 * 1024 :
-          /\/(chat|collector-device|customer-claims|local-wecom(?:-onboarding)?)$/.test(url.pathname) ? 65536 : 10000;
+          /\/(chat|collector-device|customer-claims|local-wecom(?:-onboarding)?|business-profile)$/.test(url.pathname) ? 65536 : 10000;
         if (Number(req.headers['content-length']) > limit) return reply(res, 413, '提交内容过长');
         const chunks = [];
         let size = 0;

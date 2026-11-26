@@ -11,7 +11,7 @@ const atom = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,150}$/.test
 const error = (status, message) => new RequestError(status, message);
 const guard = (ok, status, message) => { if (!ok) throw error(status, message); };
 const displayTime = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
+  timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
 });
 const time = value => !value ? '待确认' : /^\d{4}-\d{2}-\d{2}$/.test(value) ? value :
   Number.isFinite(Date.parse(value)) ? displayTime.format(new Date(value)) : '待确认';
@@ -192,7 +192,7 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
 
 export function createFollowupPublisher({ storage, source, readTarget, transport, checkInput,
   expectedRow = () => null, membersFor = () => [], formerOwnersFor = () => [], ownerFor = id => checkInput(id)?.owner, canWrite = () => true,
-  now = Date.now, safeCapacity }) {
+  now = Date.now, safeCapacity, autoPublish = () => true }) {
   const bindings = storage.doc('customer-followup-bindings');
   const creates = storage.doc('customer-followup-create-claims');
   const publishDoc = createDocxLedger({ storage, safeCapacity, now });
@@ -492,6 +492,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     const target = readTarget();
     if (!target || !canWrite() || storage.readOnly) return;
     await tickAcl();
+    if (!autoPublish()) return;
     const found = outbox.entries().find(([, row]) => ['queued', 'waiting-target', 'retry', 'partial', 'creating', 'writing-document'].includes(row.phase) &&
       (!row.lease || row.lease.until <= now()) && (!row.due || row.due <= now()));
     if (found) await run(found[0]);

@@ -12,7 +12,7 @@
 适用 Windows 10 或 Windows 11 64 位。电脑需要能访问办公室网络及飞书登录服务。
 团队工作台地址、证书和本机端口由启动器处理。系统消息只作身份匹配的时间线索。链接和非文本占位消息会显示在单聊里。
 
-自动采集默认每 10 分钟，在新加坡时间 08:30–21:30 之间运行。修改频率或时段时，在 %LOCALAPPDATA%\DSH-Sales-Employee（或启动器指定的数据目录）创建 collection.config.json，填写下例并重启同事版 Harness。
+自动采集默认每 10 分钟，在业务时间 08:30–21:30 之间运行。修改频率或时段时，在 %LOCALAPPDATA%\DSH-Sales-Employee（或启动器指定的数据目录）创建 collection.config.json，填写下例并重启同事版 Harness。
 
 {"enabled":true,"intervalMinutes":10,"workHours":"08:30-21:30"}
 

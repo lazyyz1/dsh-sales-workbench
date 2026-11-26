@@ -7,8 +7,8 @@ const retryDelay = 60000;
 // Feishu's send idempotency window is one hour.
 const retryWindow = 55 * 60000;
 const closed = status => ['existing', 'sent', 'needs-review'].includes(status);
-const singaporeTime = new Intl.DateTimeFormat('zh-CN', {
-  timeZone: 'Asia/Singapore', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
+const businessTime = new Intl.DateTimeFormat('zh-CN', {
+  timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
 });
 const plain = value => String(value ?? '').replace(/[<>\r\n]/g, ' ').trim().slice(0, 90);
 
@@ -26,7 +26,7 @@ function formatNotice(lead, url) {
   return [
     '<at user_id="all"></at>',
     '企微新增好友',
-    '加微时间　' + singaporeTime.format(new Date(lead.enteredAt)) + '（新加坡时间）',
+    '加微时间　' + businessTime.format(new Date(lead.enteredAt)) + '（业务时间）',
     '接待账号　' + plain(lead.wecom.memberName || lead.owner.name),
     '客户称呼　' + plain(lead.name),
     '添加方式　' + plain(lead.source),
