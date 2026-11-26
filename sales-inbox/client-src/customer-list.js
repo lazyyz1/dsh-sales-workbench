@@ -300,6 +300,7 @@
       const settingsSections = [
         (data?.peopleAdmin ?? admin) && ['people', data?.settingsAdmin === undefined ? '人员离职' : '人员管理'],
         companySetup && ['followup', '客户跟进档案'],
+        salesAccess && teamMode && ['my-followup-location', '我的飞书目录'],
         companySetup && ['business', '业务配置中心'],
         salesAccess && (companySetup || !admin && data?.salesAccountsReady) && ['knowledge', '飞书知识库'],
         companySetup && ['ai', 'AI 判定'],
@@ -565,6 +566,7 @@
               onOpenChat: id => { go('customers'); openCustomer(id); }, onClose: () => go('customers') }))
             : section === 'people' ? h(PeoplePanel, { leads, currentPersonId: data?.person?.id, onChanged: chatSync, onClose: back })
             : section === 'followup' ? h(FollowupSettings)
+            : section === 'my-followup-location' ? h(MyFollowupLocation, { personName: data?.person?.name })
             : section === 'business' ? h(BusinessProfileSettings)
             : section === 'quality' ? h(QualityReviews, { initialId: qualityId })
             : section === 'accounts' ? h(SalesAccountsPanel, { onClose: back })

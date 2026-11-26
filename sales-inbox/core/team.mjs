@@ -44,7 +44,7 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
       return result;
     }
     const isR4 = url.pathname.startsWith('/sales/team-api/') && !url.pathname.slice('/sales/team-api/'.length).includes('/') && isR4Endpoint(url.pathname.split('/').at(-1));
-    if (!isR4 && !/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|wecom-members|wecom-select|logout|view-mode|customers|knowledge|daily|chat|followup|followup-settings|local-wecom|local-wecom-onboarding|customer-claims|first-response|notification-status|notify-settings|collection-status|people|collector|collector-device|sandbox-login|boss-board|boss-board-sales)$/.test(url.pathname)) {
+    if (!isR4 && !/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|wecom-members|wecom-select|logout|view-mode|customers|knowledge|daily|chat|followup|followup-settings|followup-location|local-wecom|local-wecom-onboarding|customer-claims|first-response|notification-status|notify-settings|collection-status|people|collector|collector-device|sandbox-login|boss-board|boss-board-sales)$/.test(url.pathname)) {
       throw new RequestError(404, '找不到此操作');
     }
     if (!['GET', 'POST'].includes(request.method) && !isR4) throw new RequestError(405, '操作方式不支持');

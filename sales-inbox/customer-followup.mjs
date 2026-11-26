@@ -154,16 +154,58 @@ function quoteValue(value, sources, kind) {
 }
 
 function noteOf(raw, unit, picture, at) {
-  const valid = ['unit', ...categories, 'suggestion', 'purchaseIds', ...(unit.selected ? ['keep'] : [])];
+  const valid = ['unit', 'title', 'summary', 'factsUpdated', ...categories, 'suggestion', 'purchaseIds', ...(unit.selected ? ['keep'] : [])];
   guard(raw && Object.keys(raw).every(key => valid.includes(key)), 400, '档案工具只接受当前任务的纪要字段');
   const sources = new Map(unit.sources.map(row => [row.ref, row]));
   const purchaseIds = [...new Set(raw.purchaseIds || [])].filter(id => picture.purchases.some(item => item.id === id));
+  const title = typeof raw.title === 'string' ? clean(raw.title, 80) : '';
+  const summary = typeof raw.summary === 'string' ? clean(raw.summary, 220) : '';
+  const factsUpdated = Array.isArray(raw.factsUpdated) ? raw.factsUpdated.map(item => clean(item, 120)).filter(Boolean).slice(0, 4) : [];
   return { unit: unit.id, group: unit.group, sourceVersion: unit.version, at: unit.at, firstAt: unit.firstAt, channel: unit.channel,
     recordedAt: unit.sources.find(row => row.recordedAt)?.recordedAt || null, processedAt: at,
     actors: [...new Set(unit.sources.map(row => row.actor).filter(Boolean))], purchaseIds,
+    ...(title && { title }), ...(summary && { summary }), ...(factsUpdated.length && { factsUpdated }),
     ...Object.fromEntries(categories.map(kind => [kind, quoteValue(raw[kind], sources, kind)])),
     suggestion: eligibleSuggestion(picture, purchaseIds) ? clean(raw.suggestion) : '', sourceCount: unit.sources.length,
     ...(unit.selected && { selected: true }), origin: 'Harness 整理' };
+}
+
+function minutesOf(raw, picture) {
+  if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return null;
+  const listOf = (value, max, maxLen) => Array.isArray(value) ? value.map(item => clean(item, maxLen)).filter(Boolean).slice(0, max) : [];
+  const allowedTones = new Set(['blue', 'teal', 'green', 'orange', 'rose', 'purple', 'gray']);
+  const allowedKinds = new Set(['confirmed', 'sales_commitment', 'ai_suggestion']);
+  const card = raw.summaryCard && typeof raw.summaryCard === 'object' ? {
+    ...(raw.summaryCard.headline && { headline: clean(raw.summaryCard.headline, 80) }),
+    overviewLines: listOf(raw.summaryCard.overviewLines, 3, 120),
+    needs: listOf(raw.summaryCard.needs, 5, 100),
+    purchases: listOf(raw.summaryCard.purchases, 5, 100),
+    progress: listOf(raw.summaryCard.progress, 5, 100),
+    blockers: listOf(raw.summaryCard.blockers, 5, 100),
+    strategy: listOf(raw.summaryCard.strategy, 5, 100),
+    journeySteps: Array.isArray(raw.summaryCard.journeySteps) ? raw.summaryCard.journeySteps.slice(0, 7).flatMap(step => {
+      const label = clean(step?.label, 60), detail = clean(step?.detail, 100);
+      return label && detail ? [{ label, at: clean(step?.at, 32), detail, tone: allowedTones.has(step?.tone) ? step.tone : 'blue' }] : [];
+    }) : [],
+  } : null;
+  const topics = Array.isArray(raw.topics) ? raw.topics.slice(0, 5).flatMap(topic => {
+    const title = clean(topic?.title, 60), points = listOf(topic?.points, 5, 220);
+    return title && points.length ? [{ title, points }] : [];
+  }) : [];
+  const milestones = Array.isArray(raw.milestones) ? raw.milestones.slice(0, 8).flatMap(row => {
+    const date = clean(row?.date, 32), actor = clean(row?.actor, 60), summary = clean(row?.summary, 220);
+    return date && summary ? [{ date, actor: actor || '跟进记录', summary }] : [];
+  }) : [];
+  const todos = Array.isArray(raw.todos) ? raw.todos.slice(0, 8).flatMap(item => {
+    const kind = allowedKinds.has(item?.kind) ? item.kind : 'ai_suggestion';
+    const text = clean(item?.text, 220);
+    if (!text || (kind === 'ai_suggestion' && !picture.contact.canFollow)) return [];
+    return [{ kind, text, ...(item?.due && { due: clean(item.due, 40) }) }];
+  }) : [];
+  const tldr = clean(raw.tldr, 220);
+  if (!tldr && !card && !topics.length && !milestones.length && !todos.length) return null;
+  return { ...(tldr && { tldr }), ...(card && { summaryCard: card }), ...(topics.length && { topics }),
+    ...(milestones.length && { milestones }), ...(todos.length && { todos }) };
 }
 
 function retrospectiveOf(raw, unit, picture, prior, at) {
@@ -204,7 +246,7 @@ function viewNotes(units, notes, corrections, perUnit = false) {
 }
 
 export function createCustomerFollowup({ storage, getLead, readMessages, readRecordings, dossierFor, ratingFor = () => null,
-  appointmentsFor = () => [], readTarget = () => null, harness, status = () => harness?.status(), publish,
+  appointmentsFor = () => [], readTarget = () => null, ownerLocationFor = () => null, harness, status = () => harness?.status(), publish,
   publicationBlock = () => '', testPublication, now = Date.now, dateFor, credentialEpoch, aiExecution, autoPublish = () => true }) {
   const files = storage.doc('customer-followup');
   const versions = storage.doc('customer-followup-versions');
@@ -402,7 +444,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     async save(handle, args, trace) {
       const receipt = storage.transaction(() => {
         const task = permitted(handle, true);
-        guard(args && Object.keys(args).every(key => ['inputVersion', 'notes'].includes(key)) &&
+        guard(args && Object.keys(args).every(key => ['inputVersion', 'notes', 'minutes'].includes(key)) &&
           args.inputVersion === task.inputVersion && Array.isArray(args.notes) && args.notes.length <= maxParts,
         400, '保存参数必须符合当前任务的结构');
         const digest = contextHash(args);
@@ -436,6 +478,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
           }
         }
         const next = current(lead, { ...row, notes });
+        const minutes = !task.reviewGroup && args.minutes ? minutesOf(args.minutes, next.picture) : (row.minutes || null);
         const priorVersion = row.version && versions.get(versionKey(lead.id, row.version));
         if (task.conversation && entries.length && entries.every(raw => raw.keep !== true) && (!priorVersion ||
             contextHash([priorVersion.picture, priorVersion.notes, priorVersion.events]) ===
@@ -443,15 +486,16 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
           const saved = { ...task, digest, state: 'saved', noProgress: true, savedVersion: row.version || null,
             trace: traceFor(task, trace) };
           tasks.set(task.id, saved);
-          files.set(lead.id, { ...row, notes, inputVersion: next.inputVersion, latestTask: task.id });
+          files.set(lead.id, { ...row, notes, ...(minutes && { minutes }), inputVersion: next.inputVersion, latestTask: task.id });
           return report(saved);
         }
         const content = { customerId: lead.id, name: next.name, owner: next.picture.owner, picture: next.picture, notes: next.notes,
+          ...(minutes && { minutes }),
           progress: next.progress, recommendation: next.recommendation, ...(row.selectionMode && { selectionMode: true }),
           publicationNotes: next.publicationNotes, publicationPending: next.pending.map(unit => unit.id),
           events: next.timeline.events, coverage: coverage(next), lastSales: next.timeline.lastSales,
           lastReply: next.timeline.lastReply, inputVersion: next.inputVersion };
-        const version = contextHash([next.inputVersion, next.notes.map(({ processedAt: _, ...note }) => note), next.recommendation]);
+        const version = contextHash([next.inputVersion, next.notes.map(({ processedAt: _, ...note }) => note), next.recommendation, minutes || null]);
         const target = readTarget();
         const operationId = contextHash([lead.id, version, target?.id || 'awaiting-target']);
         const at = stamp();
@@ -460,7 +504,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
           inputVersion: task.inputVersion, targetId: target?.id || null, phase: 'queued', createdAt: at });
         const saved = { ...task, digest, state: 'saved', savedVersion: version, operationId, trace: traceFor(task, trace) };
         tasks.set(task.id, saved);
-        files.set(lead.id, { ...row, notes, inputVersion: next.inputVersion, latestTask: task.id, version, operationId });
+        files.set(lead.id, { ...row, notes, ...(minutes && { minutes }), inputVersion: next.inputVersion, latestTask: task.id, version, operationId });
         return report(saved);
       });
       if (receipt.publish?.id && publish && autoPublish()) await publish.run(receipt.publish.id);
@@ -556,9 +600,11 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     const runtime = status() || { ready: false, reason: '等待 Harness 处理' };
     const organizer = organizerFor(lead, actor, managerId);
     const canEdit = canWriteOwner(actor, lead.owner?.id);
+    const ownerLocation = lead.owner?.id ? ownerLocationFor(lead.owner.id) : null;
     return { id, name: input.name, canEdit, canOrganize: Boolean(organizer),
       canCancel: canEdit || Boolean(organizer && task?.requestedBy === organizer), inputVersion: input.inputVersion, picture: input.picture,
-      progress: input.progress, recommendation: input.recommendation, notes: timeline.slice(offset, offset + 18), total: timeline.length,
+      progress: input.progress, recommendation: input.recommendation, ...(row.minutes && { minutes: row.minutes }),
+      notes: timeline.slice(offset, offset + 18), total: timeline.length,
       ...(offset + 18 < timeline.length && { next: offset + 18 }),
       rawCount: input.timeline.units.reduce((n, unit) => n + unit.sources.length, 0),
       coverage: coverage(input), selectionMode: Boolean(row.selectionMode), availableSources: input.sourceUnits.length,
@@ -570,6 +616,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       sync: stableReceipt ? { ...stableReceipt, ...(migration && { issue: '已保存的飞书档案待迁移到三区结构' }),
         synced: Boolean(!stale && !migration && stableReceipt.synced && stableReceipt.version === row.version &&
           (!target || !receipt.targetId || target.id === receipt.targetId)) } : null,
+      ownerLocation, allowSelfSelectLocation: Boolean(target?.allowSalesSelfSelect),
       acl, targetConfigured: Boolean(target), ...(hasAllScope(actor) && { diagnostics: task ? { trace: task.trace, harness: task.harness || null } : null }),
     };
   }
@@ -699,8 +746,10 @@ function coverage(input) {
 function safeReceipt(row) {
   return { id: row.id, version: row.version, phase: row.phase, issue: row.issue || null, url: row.url || null,
     document: row.document ? { verifiedAt: row.document.verifiedAt, version: row.document.version,
-      overview: row.document.overview, pages: row.document.pages } : null,
+      overview: row.document.overview, pages: row.document.pages, rich: Boolean(row.document.rich) } : null,
     table: row.table ? { verifiedAt: row.table.verifiedAt, version: row.table.version } : null,
+    tableSkipped: Boolean(row.tableSkipped),
     conflict: row.conflict || null, tableIssue: row.tableIssue || null,
-    synced: row.phase === 'synced' && row.document?.version === row.version && row.table?.version === row.version };
+    synced: row.phase === 'synced' && row.document?.version === row.version &&
+      (row.tableSkipped === true || row.table?.version === row.version) };
 }

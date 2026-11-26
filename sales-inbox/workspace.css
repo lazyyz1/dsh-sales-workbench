@@ -881,6 +881,11 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
 .sales-chat .settings-sub { margin-inline-start: 6px; font-weight: 400; color: var(--secondary); }
 .sales-chat .settings-due { color: var(--c-red); font-weight: 600; }
 .sales-chat .settings-contact { display: inline-block; padding: 2px 8px; border-radius: 7px; text-align: start; color: var(--c-orange); background: var(--c-orange-soft); font-weight: 500; }
+.sales-chat .followup-location-bar { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--line); }
+.sales-chat .loc-list { list-style: none; margin: 8px 0; padding: 0; display: grid; gap: 6px; }
+.sales-chat .loc-node { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; padding: 8px 10px; border: 1px solid var(--line); border-radius: 10px; }
+.sales-chat .loc-node strong { display: inline-flex; align-items: center; gap: 6px; font-size: 13px; }
+.sales-chat .memo-title { margin: 4px 0 2px; font-size: 13px; color: var(--ink); }
 
 @container (max-width: 625px) {
   .sales-chat-embedded .assistant-tabs { margin: 10px 10px 8px; }

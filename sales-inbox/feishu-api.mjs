@@ -121,15 +121,16 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
   const schemas = new Map();
   const permissions = new Map();
 
-  async function exchange(path, { method = 'GET', payload, token } = {}) {
+  async function exchange(path, { method = 'GET', payload, rawBody, headers: extraHeaders, token } = {}) {
     for (let attempt = 0; ; attempt++) {
       let response;
       try {
+        const hasBody = rawBody !== undefined || payload !== undefined;
         response = await fetchImpl(origin + path, {
           method, headers: { ...(token ? { authorization: 'Bearer ' + token } : {}),
-            ...(payload === undefined ? {} : { 'content-type': 'application/json' }) },
-          ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
-          signal: AbortSignal.timeout(15000), redirect: 'error',
+            ...(rawBody !== undefined ? extraHeaders : payload === undefined ? {} : { 'content-type': 'application/json' }) },
+          ...(hasBody ? { body: rawBody !== undefined ? rawBody : JSON.stringify(payload) } : {}),
+          signal: AbortSignal.timeout(rawBody !== undefined ? 30000 : 15000), redirect: 'error',
         });
       } catch (error) {
         if (error.code === 'SANDBOX_BLOCKED') throw error;
@@ -191,8 +192,9 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
   async function authorized(path, options) {
     const method = options?.method;
     if (method && method !== 'GET' && !path.includes('/records/search?')) {
-      const action = path.startsWith('/bitable/') ? '写表格' : path.startsWith('/im/v1/messages') ? '发消息' : '写入数据';
-      sandbox?.check('feishu', false, action, { path, method, body: options.payload ?? null });
+      const action = path.startsWith('/bitable/') ? '写表格' : path.startsWith('/im/v1/messages') ? '发消息' :
+        path.startsWith('/drive/v1/medias/') ? '上传素材' : '写入数据';
+      sandbox?.check('feishu', false, action, { path, method, body: options.rawBody !== undefined ? '[binary]' : (options.payload ?? null) });
     }
     let token = await accessToken();
     for (let attempt = 0; ; attempt++) {
@@ -206,6 +208,33 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
         throw error;
       }
     }
+  }
+
+  async function uploadMedia({ fileName, buffer, parentType = 'docx_image', parentNode, contentType = 'image/png' }) {
+    if (!tokenValue(parentNode) || !fileName || !Buffer.isBuffer(buffer) || !buffer.length) {
+      throw invalidArguments('飞书素材上传参数有误。');
+    }
+    const boundary = '----dshFeishuBoundary' + Math.random().toString(36).slice(2) + Date.now().toString(36);
+    const safeName = String(fileName).replace(/["\r\n\\]/g, '_');
+    const field = (name, value) => Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="${name}"\r\n\r\n${value}\r\n`, 'utf8');
+    const head = Buffer.from(
+      `--${boundary}\r\nContent-Disposition: form-data; name="file"; filename="${safeName}"\r\nContent-Type: ${contentType}\r\n\r\n`, 'utf8');
+    const tail = Buffer.from(`\r\n--${boundary}--\r\n`, 'utf8');
+    const rawBody = Buffer.concat([
+      field('file_name', safeName),
+      field('parent_type', parentType),
+      field('parent_node', parentNode),
+      field('size', String(buffer.length)),
+      head, buffer, tail,
+    ]);
+    const result = await authorized('/drive/v1/medias/upload_all', {
+      method: 'POST', rawBody,
+      headers: { 'content-type': 'multipart/form-data; boundary=' + boundary },
+    });
+    const fileToken = result?.data?.file_token;
+    if (!tokenValue(fileToken)) throw invalidResponse();
+    return fileToken;
   }
 
   function followupPermissions(accessTokenFor) {
@@ -408,7 +437,7 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
     }
   }
 
-  return { call, accessToken, authorized, followupPermissions, status: () => ({ token: lastTokenResult,
+  return { call, accessToken, authorized, uploadMedia, followupPermissions, status: () => ({ token: lastTokenResult,
     permissionHints: [...new Set(permissions.values())] }) };
 }
 
