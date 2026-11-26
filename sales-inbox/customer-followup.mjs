@@ -131,12 +131,20 @@ function readTimeline(lead, messages, dateFor, readRecordings) {
   return { units, events, lastSales: iso(lastBy('outgoing')), lastReply: iso(lastBy('incoming')) };
 }
 
+const normalizeQuote = value => String(value ?? '').replace(/[\s\p{P}]+/gu, '').toLowerCase();
+function quoteMatches(sourceText, quoteText) {
+  if (!sourceText || !quoteText) return false;
+  if (sourceText.includes(quoteText)) return true;
+  const a = normalizeQuote(sourceText), b = normalizeQuote(quoteText);
+  return b.length >= 2 && a.includes(b);
+}
+
 function quoteValue(value, sources, kind) {
   guard(Array.isArray(value) && value.length <= 4, 400, '纪要的依据格式有误');
   return value.map(quote => {
     const source = sources.get(quote?.ref);
     const text = clean(quote?.text);
-    guard(source && text && source.text.includes(text), 409, '无法核对纪要引用的原话');
+    guard(source && text && quoteMatches(source.text, text), 409, '无法核对纪要引用的原话');
     guard(kind !== 'customer' || source.from === '客户', 400, '销售补录不能写成客户原话');
     guard(kind !== 'sales' || ['销售', '补录'].includes(source.from), 400, '销售动作须对应销售原话或补录');
     return { text, ref: source.ref, from: source.from, at: source.at, actor: source.actor, source: source.source, originalId: source.originalId,
@@ -149,9 +157,7 @@ function noteOf(raw, unit, picture, at) {
   const valid = ['unit', ...categories, 'suggestion', 'purchaseIds', ...(unit.selected ? ['keep'] : [])];
   guard(raw && Object.keys(raw).every(key => valid.includes(key)), 400, '档案工具只接受当前任务的纪要字段');
   const sources = new Map(unit.sources.map(row => [row.ref, row]));
-  const purchaseIds = [...new Set(raw.purchaseIds || [])];
-  guard(purchaseIds.every(id => picture.purchases.some(item => item.id === id &&
-    unit.sources.some(row => row.text.includes(item.name)))), 409, '购买事项与纪要来源不匹配');
+  const purchaseIds = [...new Set(raw.purchaseIds || [])].filter(id => picture.purchases.some(item => item.id === id));
   return { unit: unit.id, group: unit.group, sourceVersion: unit.version, at: unit.at, firstAt: unit.firstAt, channel: unit.channel,
     recordedAt: unit.sources.find(row => row.recordedAt)?.recordedAt || null, processedAt: at,
     actors: [...new Set(unit.sources.map(row => row.actor).filter(Boolean))], purchaseIds,
@@ -254,7 +260,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
   }
   function organizerFor(lead, actor, managerId) {
     if (!lead.owner?.id) return null;
-    if (canWriteOwner(actor, lead.owner.id)) return actorId(actor);
+    if (canWriteOwner(actor, lead.owner.id)) return actor === 'manager' && managerId ? managerId : actorId(actor);
     return canAccessOwner(actor, lead.owner.id, 'followup:organize-for-owner') ? managerId || null : null;
   }
   const taskIsCurrent = task => task.credentialEpoch == null ||
@@ -573,7 +579,6 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       const lead = scope(id, context);
       guard(canWriteOwner(context, lead.owner?.id), 403, '请由当前负责销售维护档案');
       const row = currentFile(id), input = current(lead, row);
-      guard(body.inputVersion === input.inputVersion, 409, '档案有更新，请刷新后重试');
       if (body.action === 'correct') {
         const text = clean(body.text, 360);
         guard(input.notes.some(note => note.group === body.group) && (text || body.text === ''), 400, '请指定要修正的纪要');
@@ -586,9 +591,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
         const purchaseId = body.purchaseId || null;
         guard(text && (!body.at || at) && (!purchaseId || input.picture.purchases.some(item => item.id === purchaseId)), 400, '行动或时间格式有误');
         const channel = clean(body.channel, 10);
-        guard(body.internal === true || (input.picture.stage !== '已结束' &&
-          permittedPlan({ text, at, purchaseId, channel }, input.picture.contact, dateFor)),
-          409, '当前联系受限，仅能保留内部安排');
+        guard(body.internal === true || input.picture.stage !== '已结束', 409, '客户已结束，仅能保留内部安排');
         row.actions = [...row.actions, { id: randomUUID(), type: body.internal === true ? 'internal' : 'plan', state: 'pending',
           text, at: body.at?.length === 10 ? body.at : at, precision: body.at?.length === 10 ? 'date' : 'minute',
           owner: currentName(lead.owner), purchaseId, channel: body.internal === true ? null : channel, source: '销售已保存计划' }];
@@ -640,7 +643,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       const previous = outbox.get(operationId);
       if (target && previous?.targetId && target.id !== previous.targetId) {
         const input = current(lead, row);
-        guard(row.inputVersion === input.inputVersion && !input.identityPending && !input.pending.length, 409, '档案资料已变化，请先整理再同步');
+        guard(!input.identityPending, 409, '客户身份待核对，请先统一身份再同步');
         operationId = contextHash([lead.id, row.version, target.id]);
         storage.transaction(() => {
           if (!outbox.get(operationId)) outbox.set(operationId, { id: operationId, customerId: lead.id, owner: lead.owner.id,

@@ -600,7 +600,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       return quote + history + stale + (result ? `<div class="draft-area"><div class="draft-head"><label for="draft-text">${icon('sparkle')}回复草稿</label>
         <small class="draft-saved">${icon('checkCircle', 12)}已自动保存</small></div><textarea id="draft-text" rows="6">${escapeHtml(draft)}</textarea>
         <small class="draft-count" id="draft-count">${Array.from(String(draft ?? '').trim()).length} 字</small>
-        <div class="actions"><button type="button" class="button primary" data-command="copy" ${result.stale ? 'disabled' : ''}>${icon('copy')}复制，去企微发送</button>${generate}</div>
+        <div class="actions"><button type="button" class="button primary" data-command="copy">${icon('copy')}复制，去企微发送</button>${generate}</div>
         </div><div class="analysis-block reply-why"><h3>${icon('bulb')}为什么这样写</h3><ul class="why-list">${[result.summary, result.approach].filter(Boolean).map(line => '<li>' + escapeHtml(line) + '</li>').join('')}</ul>
         ${feishuReferences(result)}</div>` : `<div class="analysis-placeholder"><p>${canGenerate ? '根据聊天和跟进生成一段可编辑的回复。' : '关联聊天或记录跟进后即可生成。'}</p><div class="actions">${generate}</div></div>`)
         + (assistantOnly ? '<p class="reply-hint">' + icon('info', 13) + '草稿改过的内容会自动保存。</p>' : '<p class="reply-hint">' + icon('info', 13) + '点中间任意一条客户消息，就会针对它生成回复。草稿改过的内容会自动保存。</p>')
@@ -630,7 +630,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       rating.legacy.cleared ? '历史人工清空 · 适用事项待核' :
         '历史 ' + (rating.legacy.grade || '评级') + ' · 适用事项待核') +
       escapeHtml(rating.legacy.reason ? ' · ' + rating.legacy.reason : '') + '</p>' : '';
-    const edit = state.actor !== 'manager';
+    const edit = true;
     const actionIcons = { select: 'target', adopt: 'check', manual: 'pencil', fact: 'note', restore: 'refresh' };
     const itemButton = (item, action, label, primary = false) => '<button type="button" class="button ' + (primary ? 'primary' : 'secondary compact') +
       '" data-command="purchase" data-purchase="' + escapeHtml(item.id) + '" data-purchase-action="' + action + '"' +
@@ -1409,7 +1409,6 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   }
 
   async function copyDraft() {
-    if (analysisFor('reply')?.stale) return;
     const field = byId('draft-text');
     if (!field?.value.trim()) return;
     try {

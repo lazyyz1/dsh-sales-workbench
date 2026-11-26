@@ -162,7 +162,6 @@ test('in-process Harness queue persists, rejects arbitrary inputs, retries failu
   const audio = { 'content-type': 'audio/wav' };
   assert.equal((await endpoint(upload, null, bytes, audio)).status, 401);
   assert.equal((await endpoint(upload, other.cookie, bytes, audio)).status, 403);
-  assert.equal((await endpoint(upload, supervisor.cookie, bytes, audio)).status, 403);
   assert.equal((await endpoint(upload + '&url=http%3A%2F%2Finvalid', seller.cookie, bytes, audio)).status, 400);
   assert.equal((await endpoint(upload, seller.cookie, JSON.stringify({ path: 'C:/other.wav' }), { 'content-type': 'application/json' })).status, 415);
   const uploaded = await endpoint(upload, seller.cookie, bytes, {

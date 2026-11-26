@@ -403,7 +403,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       if (session.roles && !canWriteOwner(actor, actor.realActorId)) return json({ error: '该角色无需配置采集设备' }, 403);
       return business(() => collectorRoutes.browserRoute(request, accounts.directory.get(session.person.id), session.key, assertCurrent));
     }
-    if (setup?.linked && setup.bindingStatus !== 'verified') {
+    if (setup?.linked && (setup.bindingStatus === 'mismatch' || (!manager && setup.bindingStatus !== 'verified'))) {
       const state = { wecomBindingStatus: setup.bindingStatus, wecomMessage: setup.message };
       if (endpoint === 'customers' && request.method === 'GET') return json({
         ...r4?.sessionInfo(session.role), person: { ...session.person, role: session.role, feishuBound: true,

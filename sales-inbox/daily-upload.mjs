@@ -21,6 +21,8 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
   const columns = Object.keys(required);
   const remoteName = name => fieldMapping[name] || name;
   const encode = fields => Object.fromEntries(Object.entries(fields).map(([key, value]) => [remoteName(key), value]));
+  const coreColumns = ['同步键', '统计日期', '销售'];
+  let activeColumns = columns;
   let schema;
   const keyFor = (id, date) => date + '|' + id;
 
@@ -33,10 +35,13 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
   function prepare() {
     schema ??= (async () => {
       const fields = await fieldTypes();
-      const mismatch = columns.filter(name => fields.get(remoteName(name)) !== required[name]);
+      const wrongType = columns.filter(name => fields.has(remoteName(name)) && fields.get(remoteName(name)) !== required[name]);
+      const missingCore = coreColumns.filter(name => !fields.has(remoteName(name)));
+      const mismatch = [...missingCore, ...wrongType];
       if (mismatch.length) {
         throw new DailyUploadError(409, '请核对飞书日报字段及类型：' + mismatch.join('、'));
       }
+      activeColumns = columns.filter(name => fields.get(remoteName(name)) === required[name]);
     })().catch(error => {
       schema = undefined;
       throw error;
@@ -47,15 +52,15 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
   async function lookupExact(key) {
     const condition = JSON.stringify({ logic: 'and', conditions: [[remoteName('同步键'), '==', key]] });
     const result = await callFeishu('+record-list', ['--limit', '2', '--format', 'json', '--filter-json', condition,
-      ...columns.flatMap(name => ['--field-id', remoteName(name)])], table);
+      ...activeColumns.flatMap(name => ['--field-id', remoteName(name)])], table);
     if (!Array.isArray(result.fields) || !Array.isArray(result.data) || !Array.isArray(result.record_id_list) ||
-        result.record_id_list.length !== result.data.length || !columns.every(name => result.fields.includes(remoteName(name)))) {
+        result.record_id_list.length !== result.data.length || !activeColumns.every(name => result.fields.includes(remoteName(name)))) {
       throw new DailyUploadError(502, '无法核对飞书人员日报的记录');
     }
     if (result.record_id_list.length > 1 || result.has_more) throw new DailyUploadError(409, '这个销售和日期有重复日报，请先核对');
     if (!result.record_id_list.length) return null;
     const id = result.record_id_list[0];
-    const fields = Object.fromEntries(columns.map(name => [name, result.data[0][result.fields.indexOf(remoteName(name))]]));
+    const fields = Object.fromEntries(activeColumns.map(name => [name, result.data[0][result.fields.indexOf(remoteName(name))]]));
     if (fields.同步键 !== key || !/^rec[A-Za-z0-9_]+$/.test(id)) throw new DailyUploadError(409, '飞书返回的日报同步键不一致');
     return { id, fields };
   }
@@ -100,10 +105,11 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
     };
   }
 
-  const matches = (row, fields) => columns.every(name => name === '统计日期'
+  const filterActive = fields => Object.fromEntries(activeColumns.map(name => [name, fields[name]]));
+  const matches = (row, fields) => activeColumns.every(name => name === '统计日期'
     ? dateFor(row.fields[name]) === dateFor(fields[name]) : row.fields[name] === fields[name]);
   const transfer = createVersionedUpload({ file, target: ['daily', table, url], url, ErrorType: DailyUploadError, lookup, prepare, preflight,
-    send: (id, fields) => callFeishu('+record-upsert', [...(id ? ['--record-id', id] : []), '--json', JSON.stringify(encode(fields))], table),
+    send: (id, fields) => callFeishu('+record-upsert', [...(id ? ['--record-id', id] : []), '--json', JSON.stringify(encode(filterActive(fields)))], table),
     matches,
     recoverMatches: (row, fields) => matches({ ...row, fields: { ...row.fields, 同步键: fields.同步键 } }, fields),
   });

@@ -237,6 +237,8 @@ test('daily APIs require trusted identity, reject retired views/actions and reta
   assert.equal((await upload.json()).receipt.recordId, 'recVerified');
   assert.equal(uploadCount, 1);
   assert.equal((await daily(request({ action: 'daily-upload', date: '2020-01-02' }), 'manager')).status, 403);
-  assert.equal((await daily(request({ action: 'backfill', id: 'real-lead', employeeId: person.id,
-    occurredAt: '2020-01-02T10:30', channel: '电话', note: '老板不能冒充销售补录' }), 'manager')).status, 403);
+  const managerBackfill = await daily(request({ action: 'backfill', id: 'real-lead',
+    occurredAt: '2020-01-02T10:30', channel: '电话', note: '管理员协助补录电话记录' }), 'manager');
+  assert.equal(managerBackfill.status, 200);
+  assert.equal(leads[0].events[0].recordedBy, 'manager');
 });

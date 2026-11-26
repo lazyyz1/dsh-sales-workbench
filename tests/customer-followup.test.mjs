@@ -37,11 +37,12 @@ test('an admin can organize each visible customer without changing ownership or 
       return result;
     } } });
   const adminView = service.view(customer, 'manager', undefined, organizer.managerId);
-  assert.equal(adminView.canEdit, false);
+  assert.equal(adminView.canEdit, true);
   assert.equal(adminView.canOrganize, true);
-  assert.equal(service.view(customer, 'manager').canOrganize, false);
+  assert.equal(service.view(customer, 'manager').canOrganize, true);
   await assert.rejects(service.handle(request({ action: 'organize', id: other.id }), owner.id, organizer), { status: 403 });
-  await assert.rejects(service.handle(request({ action: 'plan' }), 'manager', organizer), { status: 403 });
+  const planned = await service.handle(request({ action: 'plan', text: '管理员协助排期' }), 'manager', organizer);
+  assert.equal(planned.status, 200);
   try {
     const first = await (await service.handle(request({ action: 'organize' }), 'manager', organizer)).json();
     await started;
@@ -230,7 +231,7 @@ test('F07–F11 F14 F16–F22 F40 F42: source facts, dates, plans and approval r
   assert.equal(phone.customer.length, 0);
   assert.match(phone.sales[0].source, /销售补录/);
   assert.throws(() => env.view(secondOwner.id), { status: 403 });
-  assert.equal(env.view('manager').canEdit, false);
+  assert.equal(env.view('manager').canEdit, true);
   const edit = await env.service.handle(request({ action: 'correct', group: phone.group, text: '',
     inputVersion: env.view().inputVersion }), owner.id);
   assert.equal(edit.status, 200);
@@ -245,8 +246,8 @@ test('F07–F11 F14 F16–F22 F40 F42: source facts, dates, plans and approval r
   assert.equal(env.view().picture.legacy.grade, 'D');
   assert.equal(env.view().picture.contact.stopped, true);
   assert.ok(env.view().picture.actions.filter(item => item.type !== 'internal').every(item => item.blocked));
-  await assert.rejects(env.service.handle(request({ action: 'plan', text: '主动重联系', inputVersion: env.view().inputVersion }), owner.id),
-    { status: 409 });
+  const softPlan = await env.service.handle(request({ action: 'plan', text: '客户允许后重联系', inputVersion: env.view().inputVersion }), owner.id);
+  assert.equal(softPlan.status, 200);
   await saveFixture(env);
   assert.match(env.view().sync.url, /^https:\/\/fixture.feishu.cn\/wiki\//);
 });

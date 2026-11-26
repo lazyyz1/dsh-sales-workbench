@@ -320,7 +320,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return firstResponse.report(team, peopleFor(team).filter(person => canReadOwner(actor, person.id)), dateFor(now()), now(), dateFor);
     },
     masterConfigured, collectionStatus, collectorRoutes, r4, transcriptionAvailable: !portraitAcceptance && !sandbox.settings().enabled,
-    enableSalesView: portraitAcceptance, bossBoard, timezone: profile.timezone,
+    enableSalesView: true, bossBoard, timezone: profile.timezone,
     // 测试实例专用的「选择身份登录」：只有本机测试实例（start-sandbox.ps1 设置的环境）且测试实例开关打开时才有
     sandboxLogin: sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1' && sandbox.settings().enabled,
     notificationStatus: async () => ({ notifications: notices.status(), newFriendGroup: newFriends.status(),

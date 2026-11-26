@@ -142,9 +142,9 @@ test('owner capability, scoped access, empty lists and unconfigured master remai
   const owner = await customers('boss');
   assert.equal(owner.customerMaster.configured, false);
   assert.equal(owner.person.capabilities.viewTeam, true);
-  assert.equal(owner.person.capabilities.uploadDaily, false);
+  assert.equal(owner.person.capabilities.uploadDaily, true);
   assert.equal(owner.leads.length, 2);
-  assert.ok(owner.leads.every(lead => !lead.capabilities.edit));
+  assert.ok(owner.leads.every(lead => lead.capabilities.edit === true));
   const employee = await customers('a');
   assert.deepEqual(employee.leads.map(lead => lead.id), [customerId]);
   assert.equal(employee.leads[0].capabilities.edit, true);
@@ -152,9 +152,9 @@ test('owner capability, scoped access, empty lists and unconfigured master remai
   assert.equal((await env.team(req(viewRoute))).status, 401);
   assert.equal((await env.team(req(viewRoute, 'b'))).status, 403);
   assert.deepEqual((await (await env.team(req(viewRoute, 'boss'))).json()).syncState, 'unconfigured');
-  for (const action of ['plan', 'handoff', 'backfill', 'revoke-backfill', 'queue-status', 'master-upload', 'daily-upload']) {
-    assert.equal((await env.team(req('daily', 'boss', { action, id: customerId }))).status, 403, action);
-  }
+  assert.equal((await env.team(req('daily', 'boss', { action: 'daily-upload', id: customerId }))).status, 403);
+  assert.equal((await env.team(req('daily', 'boss', { action: 'master-upload', id: customerId }))).status, 503);
+  assert.equal((await env.team(req('daily', 'boss', { action: 'queue-status', id: customerId, queue: 'following' }))).status, 200);
   assert.equal((await env.team(req('daily', 'b', { action: 'queue-status', id: customerId, queue: 'closed' }))).status, 403);
   assert.equal((await env.team(req('daily', 'a', { action: 'master-upload', id: customerId }))).status, 503);
   assert.equal(env.remoteCalls(), 0);

@@ -199,6 +199,7 @@ test('M5 quality evidence binds exact speaker and time, contact limits and disco
 test('M5 category rollout requires volume and source mix, pauses for false positives and sends summary only', async t => {
   const { storage } = fixture(t);
   const profile = defaultBusinessProfile();
+  Object.assign(profile.quality.rules.over_promise, { minSamples: 20, maxFalsePositiveRate: 0.1, pauseFalsePositives: 3, minPerSource: { wecom: 1, call: 1 } });
   profile.quality.rules.over_promise.notifyPeople = ['P-boss'];
   const sent = [];
   const messages = Array.from({ length: 22 }, (_, i) => salesText('M' + (i + 1), '保证盈利 ' + i, i, '销售', i === 19 ? '电话转写' : '企微聊天'));
