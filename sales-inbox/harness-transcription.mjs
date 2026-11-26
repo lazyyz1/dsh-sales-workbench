@@ -6,7 +6,7 @@ import { join } from 'node:path';
 import { pipeline } from 'node:stream/promises';
 
 const toolName = 'audio_transcribe';
-const localFields = ['audio_path', 'audioPath', 'file_path', 'filePath', 'path', 'file', 'audio_file'];
+const localFields = ['input', 'audio_path', 'audioPath', 'file_path', 'filePath', 'path', 'file', 'audio_file'];
 const mediaTypes = new Map([
   ['audio/mpeg', 'mp3'], ['audio/wav', 'wav'], ['audio/mp4', 'm4a'],
   ['audio/ogg', 'ogg'], ['audio/aac', 'aac'], ['audio/amr', 'amr'],

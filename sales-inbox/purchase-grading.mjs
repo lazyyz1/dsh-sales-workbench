@@ -401,7 +401,9 @@ function evaluate(item, lead, today, globalStop, version, previous, profile) {
   };
 }
 
-const oldGrade = lead => lead.grade || (lead.events || []).find(event => event.type === 'grade')?.toGrade || '';
+const gradeText = value => typeof value === 'string' ? value.trim() :
+  value && typeof value === 'object' ? String(value.official || value.grade || '').trim() : '';
+const oldGrade = lead => gradeText(lead.grade) || gradeText((lead.events || []).find(event => event.type === 'grade')?.toGrade);
 function legacyFor(lead, stored) {
   const latest = (lead.events || []).find(event => event.type === 'grade');
   const cleared = !lead.grade && ['manual', 'adopted'].includes(latest?.decision) && !latest.toGrade;
