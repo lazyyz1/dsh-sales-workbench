@@ -8,6 +8,7 @@ import { createSalesTeam } from '../sales-inbox/sales-accounts.mjs';
 import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
 import { createCustomerMaster } from '../sales-inbox/customer-master.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { canReadOwner } from '../sales-inbox/core/authorization.mjs';
 
 const dayBefore = businessDate(Date.now() - 86400000);
@@ -16,7 +17,7 @@ const sales = { id: 'sales-a', name: '销售甲' };
 const other = { id: 'sales-b', name: '销售乙' };
 const boss = { id: 'boss', name: '负责人' };
 const actors = new Map([['a', sales], ['b', other], ['boss', boss]]);
-const customerId = 'WECOM-fixture-customer';
+const customerId = weComCustomerId('wwFixture', 'external-fixture');
 const req = (route, session, body) => new Request('http://127.0.0.1/sales/team-api/' + route, {
   method: body ? 'POST' : 'GET',
   headers: { ...(session ? { cookie: session } : {}), ...(body ? { 'content-type': 'application/json' } : {}) },
@@ -27,7 +28,7 @@ function fixture({ configured = true, initialLeads } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'sales-owner-'));
   const activityAt = dayBefore + 'T07:00:00+08:00';
   let leads = initialLeads ?? [{
-    id: customerId, name: '甲负责的客户', owner: sales, wecom: { externalId: 'external-fixture' },
+    id: customerId, name: '甲负责的客户', owner: sales, wecom: { corpId: 'wwFixture', externalId: 'external-fixture' },
     stage: '待首联', grade: 'B', nextAt: dayBefore, nextStep: '核对旧计划',
     events: [{ type: 'follow', id: 'old-follow', employeeId: sales.id, actor: sales.name, channel: '电话',
       at: activityAt, occurredAt: activityAt, recordedAt: activityAt, recordedBy: sales.id, text: '已电话沟通' }],
@@ -68,7 +69,7 @@ function fixture({ configured = true, initialLeads } = {}) {
   const accounts = {
     teamSession(cookie) {
       const person = actors.get(cookie);
-      return person && { person, role: cookie === 'boss' ? 'owner' : 'sales' };
+      return person && { person, role: cookie === 'boss' ? 'owner' : 'sales', identity: { tenantKey: 'fixture' } };
     },
     salesPerson: session => session.person,
   };
@@ -100,7 +101,13 @@ test('closing archives the plan and does not remove historical activity or reope
   await daily('a', { action: 'queue-status', queue: 'closed' });
   assert.equal(env.leads()[0].events.filter(event => event.type === 'queue-status').length, 1);
   const message = { id: 'a'.repeat(64), direction: 'outgoing', at: today + 'T07:00:00+08:00', text: '员工聊天' };
-  const sync = await env.team(req('local-wecom', 'a', { leadId: customerId, source: 'b'.repeat(64), messages: [message] }));
+  const submit = body => env.team(req('local-wecom-onboarding', 'a', {
+    source: 'b'.repeat(64), collectorProtocolVersion: 2, ...body,
+  }));
+  await submit({ action: 'confirm' });
+  const conversation = 'c'.repeat(64);
+  const { admission } = await (await submit({ action: 'identify', conversation, externalId: 'external-fixture' })).json();
+  const sync = await submit({ action: 'batch', conversation, admission, batch: 'd'.repeat(64), messages: [message] });
   assert.equal(sync.status, 200);
   const list = await (await env.team(req('customers', 'boss'))).json();
   const loaded = list.leads.find(item => item.id === customerId);

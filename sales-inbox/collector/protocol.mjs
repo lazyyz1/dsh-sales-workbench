@@ -7,6 +7,11 @@ export const normalFreshness = 2 * normalInterval;
 export const maxPackageBytes = 256 * 1024 * 1024;
 export const versionPattern = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 export const packageHashPattern = /^[a-f0-9]{64}$/;
+// M1b is the cutoff. Older assistants retain pairing, heartbeat and update access.
+export const collectorProtocolVersion = 2;
+export const obsoleteCollector = { code: 'COLLECTOR_UPGRADE_REQUIRED', error: '请升级采集助手后再同步聊天' };
+export const maxBatchBytes = 57000;
+export const maxBatchRows = 100;
 
 export const collectorStatuses = Object.freeze({
   ok: ['正常', '采集助手会自动同步，电脑开机后打开企业微信即可。', 'green'],
@@ -23,6 +28,9 @@ export const collectorStatuses = Object.freeze({
   'collect-failed': ['读取失败', '确认企业微信已登录后，从采集助手托盘菜单点「立即采集」。', 'red'],
   'upload-failed': ['上传失败', '工作台还没有确认上传。检查网络后，从采集助手托盘菜单点「立即采集」。', 'red'],
   'waiting-import': ['等待同步', '请刷新连接状态后重试。', 'yellow'],
+  'upgrade-required': ['采集助手需要升级', '请在工作台下载新版采集助手。', 'yellow'],
+  'review-required': ['部分会话待核对', '请核对工作台的待认领会话或联系管理员。', 'yellow'],
+  'pending-repair': ['部分消息待补', '其他可同步消息会继续入库。请联系管理员核对本机归档。', 'yellow'],
 });
 
 export function isNewerVersion(next, current) {

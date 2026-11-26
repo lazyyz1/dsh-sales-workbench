@@ -446,6 +446,7 @@ export function createCustomerAnalysisQueue({ localWeCom, loadLead, analysis, ha
             if (progress && analysis.latest(lead) && analysis.latest(lead).signature !== analysis.signature(lead)) {
               await analysis.analyze(lead);
             }
+            if (localWeCom.projectionPending?.(lead.id)) localWeCom.finishProjection(job);
             await uploadCustomer?.(lead.id);
           }
           localWeCom.finishDossier(job);

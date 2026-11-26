@@ -6,6 +6,8 @@ import { basename, dirname, isAbsolute, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { createDesktopOnboarding } from './local-onboarding.mjs';
+import { conversationFields, messageBatches, readOnboardingState } from './batches.mjs';
+import { digest } from './archive-onboarding.mjs';
 import { teamOrigin as upstream } from './team-origin.mjs';
 import { createAutomaticCollection, createCollectionLock, readCollectionConfig } from './automatic-collection.mjs';
 import { checkOffice } from './check-office.mjs';
@@ -194,34 +196,34 @@ async function ownSalesAccount(ca, headers, origin) {
   return account;
 }
 
-async function syncCustomerChat(ca, headers, origin, archiveHome, account, leadId) {
+async function syncCustomerChat(callTeam, archiveHome, account, leadId) {
   const lead = account.leads?.find(item => item.id === leadId && item.wecom);
   if (!lead) throw requestError(404, '找不到你负责的这位企微客户。');
   const { readLocalCustomerChat } = await import('./chat-sync.mjs');
-  const chat = readLocalCustomerChat({ archiveHome, name: lead.name.trim(), salesName: account.person.name?.trim() });
+  const active = (await callTeam()).source?.source;
+  const installation = readOnboardingState(join(archiveHome, 'onboarding-state.json'))?.installation;
+  if (!active || !installation) throw requestError(409, '请先确认本机企微来源。');
+  const externalIds = new Set(account.leads.map(item => item.wecom?.externalId).filter(Boolean));
+  const chat = readLocalCustomerChat({ archiveHome, name: lead.name.trim(), salesName: account.person.name?.trim(),
+    installation, active, externalIds });
   if (chat.status === 'not-collected') throw requestError(409, '请先点「采集本机企微」。');
   if (chat.status === 'ambiguous') throw requestError(409, '本机有多个同名单聊，请先区分客户备注。');
   if (chat.status !== 'matched' || !chat.messages.length) throw requestError(404, '本机找不到这位客户的单聊消息，请核对客户备注。');
-  if (chat.messages.some(message => message.text.length > 8000)) throw requestError(413, '本机有超长消息，暂时无法同步。');
-  const url = new URL('/sales/team-api/local-wecom', origin);
-  const pack = messages => Buffer.from(JSON.stringify({ leadId, source: chat.source, messages }));
-  let batch = [];
-  let receipt;
-  async function sendBatch() {
-    const response = await relay(ca, { method: 'POST', headers }, url, pack(batch));
-    const result = JSON.parse(response.body);
-    if (response.status !== 200) throw requestError(response.status, result.error || '3083 未确认本次同步。');
-    receipt = result;
+  const fields = conversationFields({ key: active }, chat.conversation);
+  const grant = await callTeam({ action: 'identify', ...fields, expectedCustomerId: lead.id });
+  if (!grant.eligible || !grant.admission || grant.customerId !== lead.id) {
+    throw requestError(409, '请先在待认领列表中核对并关联这段会话。');
   }
-  for (const message of chat.messages) {
-    if (batch.length && (batch.length === 100 || pack([...batch, message]).length > 60000)) {
-      await sendBatch();
-      batch = [];
-    }
-    batch.push(message);
+  const prefix = { action: 'batch', ...fields, admission: grant.admission, kind: 'confirmed-external' };
+  const messages = chat.messages.filter(message => Date.parse(message.at) >= (grant.startAt || 0));
+  let submitted = 0;
+  let pendingRepair = 0;
+  for (const batch of messageBatches(prefix, messages, (index, rows) => digest([grant.admission, index, rows]))) {
+    const receipt = await callTeam(batch);
+    pendingRepair += receipt.rejectedMessages?.length || 0;
+    submitted += batch.messages.length - (receipt.rejectedMessages?.length || 0);
   }
-  if (batch.length) await sendBatch();
-  return { ...receipt, submitted: chat.messages.length };
+  return { customer: lead.name, submitted, pendingRepair };
 }
 
 function windowsOnboardingDependencies(archiveHome) {
@@ -272,7 +274,8 @@ export function apply(ctx) {
     const response = await relay(ca, { method: body ? 'POST' : 'GET', headers }, new URL('/sales/team-api/' + endpoint, upstream),
       body ? Buffer.from(JSON.stringify(body)) : undefined);
     const result = JSON.parse(response.body);
-    if (response.status !== 200) throw requestError(response.status, result.error || '公司工作台暂未确认此次操作。');
+    if (response.status !== 200) throw Object.assign(requestError(response.status, result.error || '公司工作台暂未确认此次操作。'),
+      { code: result.code });
     return result;
   }
   function rememberSession(headers) {
@@ -382,7 +385,8 @@ export function apply(ctx) {
           catch (error) { throw error.status ? error : requestError(400, '请选择要同步的客户。'); }
           const account = await ownSalesAccount(ca, req.headers, origin);
           return await lock.run('manual', async () =>
-            send(res, 200, await syncCustomerChat(ca, req.headers, origin, archiveHome, account, body?.leadId)));
+            send(res, 200, await syncCustomerChat(payload => callTeam(req.headers, 'local-wecom-onboarding', payload),
+              archiveHome, account, body?.leadId)));
         }
         const endpoint = /^\/sales\/team-api\/([a-z-]+)$/.exec(url.pathname)?.[1];
         if (!isEmployeeTeamRoute(endpoint, req.method)) throw requestError(404, '找不到这个操作。');

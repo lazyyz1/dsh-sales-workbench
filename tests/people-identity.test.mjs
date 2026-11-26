@@ -215,7 +215,7 @@ function legacyFixture(folder) {
     chat.prepare('INSERT INTO employee_chat_active VALUES (?, ?, ?)').run(company.tenantKey, oldFeishu, 'source');
     chat.prepare('INSERT INTO employee_chat_threads VALUES (?, ?, ?, ?, ?, ?)').run(company.tenantKey, 'source', 'conv', oldFeishu, local, '本机客户');
     chat.prepare('INSERT INTO employee_chat_participants VALUES (?, ?, ?, ?, ?, ?)').run(company.tenantKey, 'source', 'participant', local, 'migration', at);
-    chat.prepare('INSERT INTO employee_chat_batches VALUES (?, ?, ?, ?, ?)').run(company.tenantKey, 'source', 'batch', 'digest',
+    chat.prepare('INSERT INTO employee_chat_batches (tenant, source, batch, payload, receipt) VALUES (?, ?, ?, ?, ?)').run(company.tenantKey, 'source', 'batch', 'digest',
       JSON.stringify({ ownerId: oldFeishu, employeeId: oldWeCom, customerId: local }));
     chat.prepare('INSERT INTO employee_chat_claims (id, tenant, source, conversation, name, owner, owner_name, acted_by, legacy) VALUES (?,?,?,?,?,?,?,?,?)')
       .run('claim', company.tenantKey, 'source', 'pending', '待认领', oldFeishu, seller.name, oldBoss, JSON.stringify(imported));

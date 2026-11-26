@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { collectedBatches, digest, latestArchiveSources, matchedArchiveSource } from './archive-onboarding.mjs';
 
 import { conversationFields, messageBatches, readOnboardingState } from './batches.mjs';
+import { collectorProtocolVersion } from './protocol.mjs';
 export { conversationFields, messageBatches, readOnboardingState } from './batches.mjs';
 
 class OnboardingError extends Error {
@@ -11,16 +12,6 @@ class OnboardingError extends Error {
 }
 
 const fields = ['newCustomers', 'updatedCustomers', 'newMessages', 'existingMessages', 'revisedMessages'];
-
-function uploadBatches(source, job, selected) {
-  return source.conversations.flatMap(chat => {
-    if (chat.kind !== 'external' && !selected.has(chat.conversation)) return [];
-    const { source: key, conversation, legacy, name, ...clues } = conversationFields(source, chat);
-    const prefix = { action: 'batch', source: key, conversation, legacy, name,
-      kind: chat.kind === 'external' ? 'external' : 'confirmed-external', ...clues };
-    return messageBatches(prefix, chat.messages, ordinal => digest([job.id, key, conversation, ordinal]));
-  });
-}
 
 export function createDesktopOnboarding({ archiveHome, collect, discoverAccounts, checkClient, collectionProgress, checkDevice, openClient,
   file = join(archiveHome, 'onboarding-state.json') }) {
@@ -274,8 +265,7 @@ export function createDesktopOnboarding({ archiveHome, collect, discoverAccounts
           if (chat.kind === 'unknown' && requestedKeys.has(chat.conversation)) known.add(chat.conversation);
         }
       }
-      const batches = uploadBatches(source, job, known);
-      if (command === 'confirm') await callTeam({ action: 'confirm', source: source.key, label: source.label });
+      if (command === 'confirm') await callTeam({ action: 'confirm', collectorProtocolVersion, source: source.key, label: source.label });
       if (job.selected !== source.key) {
         job.receipts = {};
         job.failures = {};
@@ -286,19 +276,38 @@ export function createDesktopOnboarding({ archiveHome, collect, discoverAccounts
       job.incomplete = true;
       job.paused = false;
       save(state);
-      for (const batch of batches) {
+      let incomplete = false;
+      for (const chat of source.conversations) {
         if (running.cancelled) { job.paused = true; break; }
-        if (job.receipts[batch.batch]) continue;
+        if (chat.kind !== 'external' && !known.has(chat.conversation)) continue;
+        const clues = conversationFields(source, chat);
         running.stage = !Object.keys(job.receipts).length ? '正在导入客户' : '正在同步聊天';
         try {
-          job.receipts[batch.batch] = await callTeam(batch);
-          delete job.failures[batch.batch];
+          const admission = await callTeam({ action: 'identify', ...clues });
+          if (!admission.eligible || !admission.admission) {
+            if (admission.claimId) job.receipts[chat.conversation] = admission;
+            continue;
+          }
+          if (admission.updatedCustomers || job.receipts[chat.conversation]?.pendingClaim) {
+            job.receipts[chat.conversation] = { updatedCustomers: admission.updatedCustomers || 0 };
+          }
+          const prefix = { action: 'batch', ...clues, admission: admission.admission,
+            kind: chat.kind === 'external' ? 'external' : 'confirmed-external' };
+          const messages = chat.messages.filter(message => Date.parse(message.at) >= (admission.startAt || 0));
+          for (const batch of messageBatches(prefix, messages, (ordinal, rows) =>
+            digest([job.id, source.key, chat.conversation, admission.admission, ordinal, rows]))) {
+            if (running.cancelled) { job.paused = true; break; }
+            if (!job.receipts[batch.batch]) job.receipts[batch.batch] = await callTeam(batch);
+          }
+          delete job.failures[chat.conversation];
         } catch (error) {
-          job.failures[batch.batch] = { customer: batch.name, message: error.status ? error.message : '公司服务暂时不可达' };
+          if (['CONVERSATION_IGNORED', 'OWNERSHIP_CHANGED'].includes(error.code)) continue;
+          incomplete = true;
+          job.failures[chat.conversation] = { customer: chat.name, message: error.status ? error.message : '公司服务暂时不可达' };
           if (!error.status || error.status >= 500 || error.status === 401) break;
         } finally { save(state); }
       }
-      job.incomplete = batches.some(batch => !job.receipts[batch.batch]);
+      job.incomplete = incomplete || job.paused;
       save(state);
       return project(job, { source: source.key, label: source.label }, null);
     } finally { running = null; }

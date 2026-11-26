@@ -9,6 +9,7 @@ import { existsSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
+import { archiveSource, digest } from './archive-onboarding.mjs';
 import { archiveMessageTypes, archivePayloadColumns, serializeArchiveMessage } from './archive-messages.mjs';
 
 import { createArchiveRuntime } from './archive-runtime.mjs';
@@ -123,7 +124,7 @@ export function readConversation(conversationId, archiveHome = DEFAULT_ARCHIVE_H
   };
 }
 
-export function readLocalCustomerChat({ archiveHome = DEFAULT_ARCHIVE_HOME, name, salesName }) {
+export function readLocalCustomerChat({ archiveHome = DEFAULT_ARCHIVE_HOME, name, salesName, installation, active, externalIds }) {
   const file = join(archiveHome, 'serverData', 'archive.db');
   if (!existsSync(file)) return { status: 'not-collected' };
   const db = new DatabaseSync(file, { readOnly: true });
@@ -137,9 +138,15 @@ export function readLocalCustomerChat({ archiveHome = DEFAULT_ARCHIVE_HOME, name
       FROM conversations c JOIN messages m ON m.conversation_id = c.conversation_id
       WHERE c.conversation_type = 'direct' AND trim(c.display_name) IN (?, ?, ?)
       AND m.direction IN ('incoming', 'outgoing') AND m.message_type IN (${archiveMessageTypes})
-      GROUP BY c.conversation_id, m.source_instance_id`).all(...[...names, '', ''].slice(0, 3));
+      GROUP BY c.conversation_id, m.source_instance_id`).all(...[...names, '', ''].slice(0, 3))
+      .filter(match => !installation || digest([installation, match.source]) === active);
     if (matches.length !== 1 || !matches[0].source) return { status: matches.length ? 'ambiguous' : 'unmatched' };
     const { id, source } = matches[0];
+    if (installation) {
+      const key = digest([active, id]);
+      const [conversation] = archiveSource(db, source, installation, externalIds, undefined, key).conversations;
+      return conversation ? { status: 'matched', conversation, messages: conversation.messages } : { status: 'unmatched' };
+    }
     const hash = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
     const columns = new Set(db.prepare('PRAGMA table_info(messages)').all().map(row => row.name));
     const messages = db.prepare(`SELECT stable_message_id id, sent_at at, direction, body_text body, message_type type,

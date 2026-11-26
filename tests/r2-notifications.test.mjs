@@ -112,7 +112,7 @@ async function setup(t) {
   async function fresh(minutes) {
     now = start + minutes * 60000;
     const response = await collection.receive(new Request(workbenchUrl, { method: 'POST', headers: { 'content-type': 'application/json' },
-      body: JSON.stringify({ outcome: 'success', reason: '', workHours: '08:30-21:30', uploaded: 0, pendingClaim: 0 }) }),
+      body: JSON.stringify({ outcome: 'success', reason: '', workHours: '08:30-21:30', uploaded: 0, pendingClaim: 0, evidenceCutoffAt: now }) }),
     { tenant: tenantKey, employee: alice.id, owner: alice.id, name: alice.name });
     assert.equal(response.status, 200);
   }

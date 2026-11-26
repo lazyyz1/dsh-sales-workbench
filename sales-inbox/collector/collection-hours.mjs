@@ -30,5 +30,7 @@ export const collectionIssues = Object.freeze({
   'collector-unavailable': '本机采集器暂不可用',
   'collect-failed': '本机采集或读取未完成',
   'upload-failed': '公司工作台未确认聊天上传',
+  'upgrade-required': '需要升级采集助手',
+  'device-revoked': '采集设备已撤权',
   'report-failed': '公司工作台未确认采集状态',
 });

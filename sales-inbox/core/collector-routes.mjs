@@ -1,6 +1,6 @@
 import { firstResponseTiming, trackedLead } from '../first-response.mjs';
-import { archiveNameConflicts, checkArchiveAccount, confirmableArchiveAccount } from '../collector/account-check.mjs';
-import { normalInterval, urgentInterval } from '../collector/protocol.mjs';
+import { archiveNameConflicts, archiveScopeConflicts, checkArchiveAccount, confirmableArchiveAccount } from '../collector/account-check.mjs';
+import { collectorProtocolVersion, normalInterval, obsoleteCollector, urgentInterval } from '../collector/protocol.mjs';
 import { RequestError } from './request-error.mjs';
 import { wecomBindingStatus, wecomMismatchMessage } from '../people.mjs';
 import { requestPeer } from './trusted-web.mjs';
@@ -30,19 +30,23 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
     const auth = devices.authenticate(request.headers.get('authorization'));
     const mismatch = wecomBindingStatus(auth.person) === 'mismatch';
     if (body?.action === 'onboard') {
-      if (mismatch) throw new RequestError(403, wecomMismatchMessage);
       const { payload } = body;
+      if (payload?.collectorProtocolVersion !== collectorProtocolVersion) return json(obsoleteCollector, 426);
+      if (mismatch) throw new RequestError(403, wecomMismatchMessage, { code: 'ACCOUNT_MISMATCH' });
       if (!auth.row.verifiedState || auth.row.verifiedUntil <= now() || payload?.source !== auth.row.verifiedSource ||
           !['identify', 'batch', 'observe', 'confirm'].includes(payload?.action)) {
-        throw new RequestError(403, '请登录你自己的企业微信');
+        throw new RequestError(403, '请重新核对本机企业微信账号', { code: 'VERIFICATION_EXPIRED' });
       }
       const response = await localWeCom.onboard(new Request(request.url, { method: 'POST',
         headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }), {
         ...auth.actor,
         assertCurrent() {
           const current = auth.actor.assertCurrent();
-          if (wecomBindingStatus(current.person) === 'mismatch' || !current.row.verifiedState) {
-            throw new RequestError(403, wecomMismatchMessage);
+          if (wecomBindingStatus(current.person) === 'mismatch') {
+            throw new RequestError(403, wecomMismatchMessage, { code: 'ACCOUNT_MISMATCH' });
+          }
+          if (!current.row.verifiedState || current.row.verifiedUntil <= now() || current.row.verifiedSource !== payload.source) {
+            throw new RequestError(403, '请重新核对本机企业微信账号', { code: 'VERIFICATION_EXPIRED' });
           }
           return current;
         },
@@ -51,22 +55,31 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
       return response;
     }
     const leads = () => ownedLeadsFor(auth.person.id).filter(lead => lead.wecom?.corpId === auth.row.corpId);
-    // Older installed assistants still consult backfill before starting a round.
-    if (body?.action === 'policy') return json({ interval: intervalFor(leads()), backfill: true,
-      ...((devices.accountSyncRequested(auth.row) || devices.manualSyncRequested(auth.row)) && { syncNow: true }) });
-    if (body?.action === 'report') return devices.report(auth, body, intervalFor(leads()));
+    if (body?.action === 'policy') {
+      const interval = intervalFor(leads());
+      const supported = body.collectorProtocolVersion === collectorProtocolVersion;
+      devices.heartbeat(auth, interval, supported);
+      return json({ interval, backfill: supported, ...(!supported && obsoleteCollector),
+        ...(supported && (devices.accountSyncRequested(auth.row) || devices.manualSyncRequested(auth.row)) && { syncNow: true }) });
+    }
+    if (body?.action === 'report') {
+      if (body.collectorProtocolVersion !== collectorProtocolVersion) return json(obsoleteCollector, 426);
+      return devices.report(auth, body, intervalFor(leads()));
+    }
     if (body?.action === 'verify') {
+      if (body.collectorProtocolVersion !== collectorProtocolVersion) return json(obsoleteCollector, 426);
       if (mismatch) return json({ state: 'wrong-account', message: wecomMismatchMessage });
       const memberName = devices.memberName(auth.row) || auth.person.name;
       const ownLeads = leads();
       const binding = wecomBindingStatus(auth.actor.assertCurrent().person);
       if (binding === 'mismatch') return json({ state: 'wrong-account', message: wecomMismatchMessage });
       const observed = body.observed;
-      const expected = { userId: auth.row.userId, name: memberName };
-      const explicitConflict = observed?.userId && observed.userId !== expected.userId ||
-        (!observed?.userId || binding === 'pending-verify') && archiveNameConflicts(observed, expected);
+      const expected = { userId: auth.row.userId, name: memberName,
+        tenant: auth.row.tenant, corpId: auth.row.corpId, deviceSource: body.source };
+      const scopeConflict = archiveScopeConflicts(observed, expected);
+      const explicitConflict = scopeConflict || archiveNameConflicts(observed, expected);
       if (explicitConflict) {
-        devices.rejectSource(auth, intervalFor(ownLeads));
+        devices.rejectSource(auth, intervalFor(ownLeads), !scopeConflict && Boolean(observed?.userId));
         return json({ state: 'wrong-account', message: wecomMismatchMessage });
       }
       if (!checkArchiveAccount(observed, expected, ownLeads)) {
@@ -75,7 +88,7 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
         const state = devices.observeAccount(auth, body.source, profile);
         if (state !== 'ok') return json({ state });
       }
-      devices.authorizeSource(auth, body.source, observed?.fingerprint);
+      devices.authorizeSource(auth, body.source, observed?.fingerprint, body.archiveCutoffAt);
       return json({ state: 'ok', externalIds: ownLeads.map(lead => lead.wecom?.externalId).filter(Boolean) });
     }
     return json({ error: '找不到此操作' }, 404);

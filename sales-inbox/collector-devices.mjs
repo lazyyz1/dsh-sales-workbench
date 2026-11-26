@@ -2,7 +2,7 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { RequestError } from './core/request-error.mjs';
-import { collectorStatuses, isNewerVersion, maxPackageBytes, normalFreshness, normalInterval, packageHashPattern, urgentFreshness, urgentInterval, versionPattern } from './collector/protocol.mjs';
+import { collectorProtocolVersion, collectorStatuses, isNewerVersion, maxPackageBytes, normalFreshness, normalInterval, packageHashPattern, urgentFreshness, urgentInterval, versionPattern } from './collector/protocol.mjs';
 import { addCollectorConfig, appendZipEntries, collectorPackageVersion } from './collector/zip.mjs';
 import { wecomBindingStatus, wecomMismatchMessage } from './people.mjs';
 import { windowsInstaller } from './setup/staff-installer.mjs';
@@ -11,6 +11,7 @@ import { revokeDevice } from './core/revocation.mjs';
 
 const pairingLifetime = 15 * 60000;
 const manualCollectionLifetime = 3 * 60000;
+const manualCollectionRunLifetime = 15 * 60000;
 const keyPattern = /^[A-Za-z0-9_-]{43}$/;
 const idPattern = /^[a-f0-9-]{36}$/;
 const sourcePattern = /^[a-f0-9]{64}$/;
@@ -142,14 +143,16 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     return row.signingKey ? { token: [id, nonce, signature(id, row, nonce)].join('.') } : { waiting: true };
   }
 
-  const revoked = () => new RequestError(401, '令牌被吊销');
+  const revoked = () => new RequestError(401, '令牌被吊销', { code: 'DEVICE_REVOKED' });
+  const invalidToken = () => new RequestError(401, '设备凭据无效', { code: 'INVALID_DEVICE_TOKEN' });
   function authenticate(header) {
     const parts = /^Bearer ([a-f0-9-]{36})\.([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{43})$/.exec(header || '');
-    if (!parts) throw revoked();
+    if (!parts) throw invalidToken();
     const [, id, nonce, check] = parts;
     const row = records.get(id);
-    if (!row?.signingKey || !current(row) || !equal(row.nonce, hash(nonce)) ||
-        !equal(signature(id, row, nonce), check)) throw revoked();
+    if (row?.revokedAt != null) throw revoked();
+    if (!row?.signingKey || !equal(row.nonce, hash(nonce)) || !equal(signature(id, row, nonce), check)) throw invalidToken();
+    if (!current(row)) throw revoked();
     const person = directory.get(row.personId);
     return { id, person, row, actor: { tenant: row.tenant, employee: row.personId, owner: row.personId,
       name: person.name, deviceId: id, assertCurrent() {
@@ -170,15 +173,18 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   function list(personId) {
     return records.entries().filter(([, row]) => row.personId === personId && (row.signingKey || row.pairedAt != null)).map(([id, row]) => {
       const state = current(row) ? row.state || 'pairing' : 'revoked';
-      const [label, help, color] = collectorStatuses[state];
+      const display = state === 'ok' ? row.pendingRepair ? 'pending-repair' : row.reviewRequired ? 'review-required' : state : state;
+      const [label, help, color] = collectorStatuses[display];
       const disconnected = state !== 'revoked' && deviceOffline(row);
       const [status, guide, tone] = disconnected ? collectorStatuses.offline : [label, help, color];
       return { id, name: row.name, state: disconnected ? 'offline' : state, status, guide, color: tone,
-        pairedAt: row.pairedAt, lastReportAt: row.lastReportAt, lastSuccessAt: row.lastSuccessAt,
+        pairedAt: row.pairedAt, lastReportAt: row.lastReportAt, lastHeartbeatAt: heartbeatAt(row),
+        lastSuccessAt: row.lastSuccessAt, evidenceCutoffAt: row.evidenceCutoffAt ?? null,
         firstSuccessAt: row.firstSuccessAt ?? row.lastSuccessAt, lastCompletedAt: row.lastCompletedAt ?? row.lastSuccessAt,
         lastUploaded: row.lastUploaded ?? (row.lastSuccessAt != null && row.state === 'ok' ? row.uploaded : undefined),
         uploaded: row.uploaded,
-        pendingClaim: row.pendingClaim, manualCollection: manualCollectionView(row.manualCollection),
+        pendingClaim: row.pendingClaim, pendingRepair: row.pendingRepair, reviewRequired: row.reviewRequired,
+        manualCollection: manualCollectionView(row.manualCollection),
         ...(state !== 'revoked' && row.accountCandidate?.until > now() && !approved(row, row.accountCandidate) && {
           accountConfirmation: { challenge: row.accountCandidate.challenge, name: row.accountCandidate.name,
             organization: row.accountCandidate.organization },
@@ -186,7 +192,8 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     });
   }
 
-  const deviceOffline = row => now() - (row.lastReportAt ?? row.pairedAt) >
+  const heartbeatAt = row => row.lastHeartbeatAt ?? row.lastReportAt ?? row.pairedAt;
+  const deviceOffline = row => now() - heartbeatAt(row) >
     (row.interval === urgentInterval ? urgentFreshness : normalFreshness);
   const manualPending = run => Boolean(run && !run.finishedAt && run.expiresAt > now());
   const manualSyncRequested = row => manualPending(row.manualCollection) && !row.manualCollection.startedAt;
@@ -213,7 +220,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
 
   function recordManualCollection(run, state, at, uploaded, pendingClaim) {
     if (!manualPending(run)) return run;
-    if (state === 'busy') return run.startedAt ? run : { ...run, startedAt: at };
+    if (state === 'busy') return run.startedAt ? run : { ...run, startedAt: at, expiresAt: at + manualCollectionRunLifetime };
     if (run.startedAt) return { ...run, outcome: state, finishedAt: at, uploaded, pendingClaim };
     return run;
   }
@@ -259,14 +266,18 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
 
   const accountSyncRequested = row => Boolean(row.accountCandidate?.until > now() && approved(row, row.accountCandidate));
 
-  function authorizeSource(auth, source, fingerprint) {
+  function authorizeSource(auth, source, fingerprint, archiveCutoffAt) {
     if (!sourcePattern.test(source || '')) throw new RequestError(400, '本机来源有误');
     storage.transaction(() => {
       const { row } = auth.actor.assertCurrent();
       const validFingerprint = sourcePattern.test(fingerprint || '');
-      if (validFingerprint && !canUseAccount(row, fingerprint)) throw new RequestError(409, '此本机企微账号已关联其他员工');
+      if (validFingerprint && !canUseAccount(row, fingerprint)) {
+        throw new RequestError(409, '此本机企微账号已关联其他员工', { code: 'SOURCE_CONFLICT' });
+      }
+      const at = now();
       records.set(auth.id, { ...row, accountCandidate: undefined, verifiedSource: source, verifiedState: true, sourceConfirmed: false,
-        ...(validFingerprint && { accountFingerprint: fingerprint }), verifiedAt: now(), verifiedUntil: now() + normalFreshness });
+        ...(validFingerprint && { accountFingerprint: fingerprint }), verifiedAt: at, verifiedUntil: at + normalFreshness,
+        verifiedArchiveCutoffAt: Number.isSafeInteger(archiveCutoffAt) && archiveCutoffAt <= at && archiveCutoffAt > 0 ? archiveCutoffAt : null });
     });
   }
 
@@ -279,23 +290,34 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     });
   }
 
-  function rejectSource(auth, interval) {
+  function rejectSource(auth, interval, lockBinding) {
     return storage.transaction(() => {
       const result = report(auth, { state: 'wrong-account', uploaded: 0, pendingClaim: 0 }, interval);
-      if (wecomBindingStatus(directory.get(auth.person.id)) === 'pending-verify') {
+      if (lockBinding && wecomBindingStatus(directory.get(auth.person.id)) === 'pending-verify') {
         directory.setBindingStatus(auth.person.id, auth.person.id, 'mismatch', { deviceId: auth.id });
         for (const [id, row] of records.entries()) {
-          if (row.personId === auth.person.id) records.set(id, { ...row, verifiedState: false, lastSuccessAt: null });
+          if (row.personId === auth.person.id) records.set(id, { ...row, verifiedState: false, evidenceCutoffAt: null });
         }
       }
       return result;
     });
   }
 
+  function heartbeat(auth, interval, supported) {
+    storage.transaction(() => {
+      auth.actor.assertCurrent();
+      records.update(auth.id, row => ({ ...row, interval, lastHeartbeatAt: now(),
+        ...(!supported ? { state: 'upgrade-required' }
+          : ['offline', 'upgrade-required'].includes(row.state) ? { state: 'waiting-import' } : {}) }));
+    });
+  }
+
   function report(auth, body, interval = normalInterval) {
     const count = value => Number.isSafeInteger(value) && value >= 0;
-    const { state, uploaded, pendingClaim } = body || {};
-    if (!Object.hasOwn(collectorStatuses, state) || !count(uploaded) || !count(pendingClaim)) {
+    const { state, uploaded, pendingClaim, pendingRepair, evidenceCutoffAt, reviewRequired = false } = body || {};
+    if (!Object.hasOwn(collectorStatuses, state) || !count(uploaded) || !count(pendingClaim) ||
+        (pendingRepair != null && !count(pendingRepair)) || (evidenceCutoffAt != null && !count(evidenceCutoffAt)) ||
+        typeof reviewRequired !== 'boolean') {
       throw new RequestError(400, '采集状态有误');
     }
     const success = state === 'ok';
@@ -303,17 +325,28 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       const { row: active, person } = auth.actor.assertCurrent();
       const binding = wecomBindingStatus(person);
       if (success && binding === 'mismatch') throw new RequestError(403, wecomMismatchMessage);
-      if (success && (!active.verifiedState || active.verifiedUntil <= now() || !Number.isFinite(active.verifiedAt) || active.verifiedAt === active.lastSuccessAt)) throw new RequestError(409, '请先核对本机企业微信账号');
-      if (success && !active.sourceConfirmed) throw new RequestError(409, '本轮采集尚未确认本机来源');
+      if (success && (!active.verifiedState || active.verifiedUntil <= now() || !Number.isFinite(active.verifiedAt))) {
+        throw new RequestError(403, '请重新核对本机企业微信账号', { code: 'VERIFICATION_EXPIRED' });
+      }
+      if (success && !active.sourceConfirmed) {
+        throw new RequestError(409, '本轮采集尚未确认本机来源', { code: 'SOURCE_UNCONFIRMED' });
+      }
+      const cutoff = success && !pendingClaim && !pendingRepair && !reviewRequired && body.collectorProtocolVersion === collectorProtocolVersion
+        && evidenceCutoffAt > 0 && evidenceCutoffAt === active.verifiedArchiveCutoffAt ? evidenceCutoffAt : null;
       const at = now();
-      records.update(auth.id, row => ({ ...row, state, uploaded, pendingClaim, interval, lastReportAt: at,
+      records.update(auth.id, row => ({ ...row, state, uploaded, pendingClaim, reviewRequired, pendingRepair: pendingRepair ?? row.pendingRepair,
+        interval, lastReportAt: at, lastHeartbeatAt: at,
         manualCollection: recordManualCollection(row.manualCollection, state, at, uploaded, pendingClaim),
         ...(['wrong-account', 'account-identify'].includes(state) && { accountCandidate: undefined }),
         firstSuccessAt: row.firstSuccessAt ?? row.lastSuccessAt ?? (success ? at : null),
         lastCompletedAt: success ? at : row.lastCompletedAt ?? row.lastSuccessAt,
         lastUploaded: success ? uploaded : row.lastUploaded ?? (row.state === 'ok' ? row.uploaded : undefined),
-        lastSuccessAt: success ? active.verifiedAt : state === 'busy' ? row.lastSuccessAt : null,
-        verifiedState: state === 'busy' || success ? row.verifiedState : false }));
+        lastSuccessAt: success ? at : row.lastSuccessAt,
+        evidenceCutoffAt: row.evidenceSource === row.verifiedSource
+          ? (Math.max(cutoff || 0, row.evidenceCutoffAt || 0) || null) : cutoff,
+        evidenceSource: row.verifiedSource,
+        verifiedState: ['wecom-closed', 'wecom-login', 'wrong-account', 'account-identify', 'account-confirmation'].includes(state)
+          ? false : row.verifiedState }));
       if (success && binding === 'pending-verify') directory.setBindingStatus(person.id, person.id, 'verified', { deviceId: auth.id });
       return reply({ ok: true });
     });
@@ -326,15 +359,18 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       const authorized = current(row);
       const lastSuccessAt = authorized ? row.lastSuccessAt || 0 : 0;
       const lastReportAt = row.lastReportAt ?? row.pairedAt;
+      const lastHeartbeatAt = heartbeatAt(row);
+      const evidenceCutoffAt = authorized ? row.evidenceCutoffAt ?? null : null;
       const previous = latest.get(row.personId);
       if (previous && (previous.paired && !authorized ||
-        previous.paired === authorized && (previous.lastSuccessAt > lastSuccessAt ||
-          previous.lastSuccessAt === lastSuccessAt && previous.lastReportAt > lastReportAt))) continue;
+        previous.paired === authorized && ((previous.evidenceCutoffAt || 0) > (evidenceCutoffAt || 0) ||
+          previous.evidenceCutoffAt === evidenceCutoffAt && previous.lastHeartbeatAt > lastHeartbeatAt))) continue;
       const state = authorized ? row.state || 'pairing' : 'revoked';
-      latest.set(row.personId, { paired: authorized, lastSuccessAt, lastReportAt, outcome: state === 'ok' ? 'success' : 'skipped',
+      latest.set(row.personId, { paired: authorized, lastSuccessAt, lastReportAt, lastHeartbeatAt, evidenceCutoffAt,
+        outcome: state === 'ok' ? 'success' : 'skipped',
         lastFailureAt: state === 'ok' ? undefined : lastReportAt,
         failureReason: state === 'ok' ? '' : collectorStatuses[state][0],
-        uploaded: row.uploaded || 0, pendingClaim: row.pendingClaim || 0 });
+        uploaded: row.uploaded || 0, pendingClaim: row.pendingClaim || 0, pendingRepair: row.pendingRepair || 0 });
     }
     return latest;
   }
@@ -429,7 +465,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     const supported = !row?.autoUpdateFrom || !isNewerVersion(row.autoUpdateFrom, version);
     return reply({ release: row && supported && isNewerVersion(row.version, version) ? { version: row.version, sha256: row.sha256 } : null });
   }
-  return { issue, begin, pairing, claim, authenticate, revoke, list, authorizeSource, confirmSource, rejectSource, report, evidence, download, update,
+  return { issue, begin, pairing, claim, authenticate, revoke, list, authorizeSource, confirmSource, rejectSource, heartbeat, report, evidence, download, update,
     observeAccount, approveAccount, accountSyncRequested, requestSync, manualSyncRequested,
     release, readRelease, downloadStatus, prepareInstaller, downloadInstaller, installProgress,
     memberName: row => names.get(nameKey(row)),

@@ -262,7 +262,7 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
   const store = workbenchFor(folder);
   const directory = createPeople(store, clock.now);
   const placeholder = directory.forWeCom(corpId, 'staff', '测试销售');
-  const first = seedCustomer(store, placeholder.id, 'fixture-first', '测试客户');
+  const first = seedCustomer(store, placeholder.id, fixturePeer, '测试客户');
   seedCustomer(store, placeholder.id, 'fixture-second', '陌生会话');
   await readJson(host('setup', { action: 'save', step: 'feishu', values: { appId, appSecret: secret } }));
   assert.equal((await readJson(host('session-info'))).setupComplete, false);
@@ -483,7 +483,8 @@ function directCore(t, network) {
     if (admin) assert.equal(accounts.setTeamOwner(session.person.id, appId, tenantKey), true);
     return { cookie, id: session.person.id };
   }
-  const device = (action, fields, token) => team('collector-device', { token, body: { action, ...fields } });
+  const device = (action, fields, token) => team('collector-device', { token,
+    body: { action, collectorProtocolVersion: 2, ...fields } });
   const select = (user, userId) => team('wecom-select', { ...user, body: { userId } });
   return { core, folder, clock, accounts, settings, storage, team, login, device, select };
 }
@@ -529,7 +530,7 @@ test('F1 selection cache, unique claims, mismatch upload freeze, correction and 
   const { token } = await readJson(app.device('claim', { id, nonce: proof }));
   const source = 'a'.repeat(64);
   const rejected = await readJson(app.device('verify', { source, observed: {
-    userId: 'wrong', name: '测试销售', customers: ['测试客户', '陌生会话'],
+    userId: 'staff', name: '测试销售', customers: ['测试客户', '陌生会话'],
   } }, token));
   assert.equal(rejected.message, wecomMismatchMessage);
   const mismatch = await readJson(app.team('onboarding', staff));
@@ -541,7 +542,7 @@ test('F1 selection cache, unique claims, mismatch upload freeze, correction and 
   const blocked = rosterView.people.find(row => row.id === placeholder.id);
   assert.equal(blocked.wecomBindingStatus, 'mismatch');
   assert.equal(blocked.wecomMessage, wecomMismatchMessage);
-  assert.equal((await app.device('onboard', { payload: { action: 'confirm', source } }, token)).status, 403);
+  assert.equal((await app.device('onboard', { payload: { action: 'confirm', source, collectorProtocolVersion: 2 } }, token)).status, 403);
   assert.equal((await app.device('report', { state: 'ok', uploaded: 1, pendingClaim: 0 }, token)).status, 403);
   assert.equal((await app.team('local-wecom', { ...staff, body: {} })).status, 403);
 
@@ -554,7 +555,7 @@ test('F1 selection cache, unique claims, mismatch upload freeze, correction and 
   assert.equal((await readJson(app.team('customers', renewed))).person.id, correct.id);
   assert.equal(app.accounts.directory.get(placeholder.id).status, 'pending-login');
   assert.equal(app.storage.getCustomer(oldCustomer).owner_id, placeholder.id);
-  assert.equal((await app.device('onboard', { payload: { action: 'confirm', source } }, token)).status, 401);
+  assert.equal((await app.device('onboard', { payload: { action: 'confirm', source, collectorProtocolVersion: 2 } }, token)).status, 401);
   assert.equal((await app.device('claim', { id, nonce: proof })).status, 410);
   const newProof = nonce();
   const { id: newDevice } = await readJson(app.device('begin', { nonce: newProof, name: 'Fixture PC' }));
@@ -564,7 +565,7 @@ test('F1 selection cache, unique claims, mismatch upload freeze, correction and 
   assert.equal(accepted.state, 'ok');
   assert.equal((await readJson(app.team('wecom-status', renewed))).bindingStatus, 'pending-verify');
   assert.equal((await app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0 }, newToken)).status, 409);
-  await readJson(app.device('onboard', { payload: { action: 'confirm', source } }, newToken));
+  await readJson(app.device('onboard', { payload: { action: 'confirm', source, collectorProtocolVersion: 2 } }, newToken));
   await readJson(app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0 }, newToken));
   assert.equal((await readJson(app.team('wecom-status', renewed))).bindingStatus, 'verified');
   assert.equal((await app.select(renewed, 'later')).status, 409);

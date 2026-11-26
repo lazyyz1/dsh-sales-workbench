@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createAutomaticCollection, createCollectionLock } from './automatic-collection.mjs';
 import { defaultCollectionHours } from './collection-hours.mjs';
 import { maxAccountSample } from './account-check.mjs';
-import { collectorStatuses } from './protocol.mjs';
+import { collectorProtocolVersion, collectorStatuses } from './protocol.mjs';
 import { createCollectionSchedule } from './schedule.mjs';
 import { stageUpdate } from './update.mjs';
 import { httpsOrigin, writeJson } from './device-storage.mjs';
@@ -17,7 +17,8 @@ const classify = {
   'account-confirmation': 'account-confirmation', 'account-identify': 'account-identify',
   'waiting-import': 'waiting-import', 'office-offline': 'offline', 'collector-busy': 'busy', 'manual-busy': 'busy',
   'collector-unavailable': 'incompatible', 'collect-failed': 'collect-failed', 'source-unconfirmed': 'wrong-account',
-  'team-session': 'revoked', 'upload-failed': 'upload-failed',
+  'team-session': 'upload-failed', 'upload-failed': 'upload-failed', 'device-revoked': 'revoked',
+  'upgrade-required': 'upgrade-required',
 };
 
 export async function loadDevice(root, storage) {
@@ -50,43 +51,47 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
   let browserOpened = false;
   let nextUpdate = now();
   let lastPairing = -Infinity;
-  let offline = false;
+  let lastOnlineState = 'waiting-import';
+  let pendingRepair = 0;
+  let reviewRequired = false;
   let status = device.revoked ? 'revoked' : device.token ? 'busy' : 'pairing';
   const statusFile = join(root, 'status.json');
   function publish(state) {
     status = state;
-    const [label, guide, color] = collectorStatuses[state];
+    if (!['offline', 'revoked'].includes(state)) lastOnlineState = state;
+    const display = state === 'ok' ? pendingRepair ? 'pending-repair' : reviewRequired ? 'review-required' : state : state;
+    const [label, guide, color] = collectorStatuses[display];
     const pairingId = state !== 'revoked' && (device.pairingId || device.token?.split('.')[0]);
-    writeJson(statusFile, { state, label, guide, color, origin, at: now(),
+    writeJson(statusFile, { state, label, guide, color, origin, at: now(), pendingRepair, reviewRequired,
       ...(pairingId ? { pairingId } : {}) });
   }
   publish(status);
 
   async function api(path = '', body, timeout = 10000) {
-    if (stopped || device.revoked) throw Object.assign(new Error('令牌被吊销'), { status: 401 });
+    if (stopped || device.revoked) throw Object.assign(new Error('采集助手已停止'), { status: 401, code: 'DEVICE_REVOKED' });
     const response = await fetchImpl(endpoint + path, {
       method: body ? 'POST' : 'GET', redirect: 'error', signal: AbortSignal.timeout(timeout),
       headers: { origin, ...(body ? { 'content-type': 'application/json' } : {}),
         ...(device.token ? { authorization: 'Bearer ' + device.token } : {}) },
       ...(body ? { body: JSON.stringify(body) } : {}),
     });
-    if (device.token && response.status === 401) {
+    if (response.ok) return response;
+    const problem = await response.json().catch(() => ({}));
+    if (device.token && [401, 403].includes(response.status) && problem?.code === 'DEVICE_REVOKED') {
       device.revoked = true;
       delete device.token;
       publish('revoked');
       await storage.write(device);
     }
-    if (!response.ok) throw Object.assign(new Error('工作台没有接受请求'), { status: response.status });
-    return response;
+    throw Object.assign(new Error(problem?.error || '工作台没有接受请求'), { status: response.status, code: problem?.code });
   }
-  const post = async (action, body, timeout) => (await api('', { action, ...body }, timeout)).json();
+  const post = async (action, body, timeout) => (await api('', { action, collectorProtocolVersion, ...body }, timeout)).json();
 
   function unavailable(error) {
     if (device.revoked || error.status === 410) publish('revoked');
-    else {
-      offline = true;
-      publish('offline');
-    }
+    else if (error.code === 'COLLECTOR_UPGRADE_REQUIRED') publish('upgrade-required');
+    else if (!error.status || error.status >= 500) publish('offline');
+    else publish('upload-failed');
   }
 
   async function pair() {
@@ -126,11 +131,16 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
     } finally { pairing = false; }
   }
 
-  async function report(state, uploaded = 0, pendingClaim = 0) {
+  async function report(state, { uploaded = 0, pendingClaim = 0, pendingRepair: repair, needsReview, evidenceCutoffAt } = {}) {
     if (device.revoked || stopped) return;
+    pendingRepair = repair ?? pendingRepair;
+    if (state === 'ok') reviewRequired = Boolean(needsReview);
     publish(state);
-    try { await post('report', { state, uploaded, pendingClaim }); }
-    catch (error) { unavailable(error); }
+    try { await post('report', { state, uploaded, pendingClaim, reviewRequired, pendingRepair, evidenceCutoffAt }); }
+    catch (error) {
+      if (state === 'ok' && ['VERIFICATION_EXPIRED', 'SOURCE_UNCONFIRMED'].includes(error.code)) throw error;
+      unavailable(error);
+    }
   }
 
   const automatic = createAutomaticCollection({
@@ -139,18 +149,21 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
     lock: createCollectionLock(),
     desktop: {
       installation: device.installation,
-      async verify(_session, source) {
-        const customers = [...new Set(source.conversations.flatMap(row => row.participantId && row.name ? [row.name] : []))]
-          .slice(0, maxAccountSample);
+      async verify(_session, source, archiveCutoffAt) {
+        const customers = source.userId || !source.fingerprint || !source.hasName ? [] :
+          [...new Set(source.conversations.flatMap(row => row.participantId && row.name ? [row.name] : []))].slice(0, maxAccountSample);
         return post('verify', { source: source.key, observed: { name: source.hasName ? source.label : '',
-          userId: source.userId, organization: source.organization, fingerprint: source.fingerprint, customers } });
+          userId: source.userId, organization: source.organization, fingerprint: source.fingerprint, customers,
+          corpId: source.corpId, deviceSource: source.key },
+          ...(Number.isFinite(archiveCutoffAt) && { archiveCutoffAt }) });
       },
     },
     sessionFor: () => ({
       isCurrent: () => Boolean(device.token && !device.revoked && !stopped),
       onboard: payload => post('onboard', { payload }),
-      report: result => report(result.outcome === 'success' ? 'ok' : classify[result.reason] || 'incompatible',
-        result.uploaded, result.pendingClaim),
+      report: result => report(result.outcome === 'success' ? 'ok' : classify[result.reason] || 'incompatible', {
+        ...result, pendingRepair: result.outcome === 'success' || result.pendingRepair ? result.pendingRepair : undefined,
+      }),
     }),
     checkOffice: async () => !officeCheck || (await fetchImpl(origin + '/sales/team', {
       method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(4000),
@@ -160,20 +173,18 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
 
   let stageReady = false;
   let checkingUpdate = false;
+  async function policy() {
+    const result = await post('policy', {}, 4000);
+    if (status === 'offline') publish(lastOnlineState);
+    return device.revoked ? null : result;
+  }
   const schedule = createCollectionSchedule({
-    async policy() {
-      const result = await post('policy', {}, 4000);
-      if (offline) {
-        offline = false;
-        await report('offline');
-      }
-      return device.revoked ? null : result;
-    },
+    policy,
     async collect(policy, manual) {
       if (policy.backfill) {
         await report('busy');
         await automatic.tick(manual ? 'manual' : 'automatic');
-      } else await report('waiting-import');
+      } else await report(policy.code === 'COLLECTOR_UPGRADE_REQUIRED' ? 'upgrade-required' : 'waiting-import');
       return undefined;
     },
     unavailable, now,
@@ -202,6 +213,11 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
       return undefined;
     },
     update,
+    async heartbeat() {
+      if (!device.token || device.revoked || stopped) return;
+      try { await policy(); }
+      catch (error) { unavailable(error); }
+    },
     get nextDue() { return device.token && !device.revoked ? schedule.nextDue : Infinity; },
     get updateReady() { return stageReady; },
     get status() { return status; },

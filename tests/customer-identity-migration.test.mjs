@@ -62,10 +62,11 @@ function fixture(t) {
     localWeComImported: true, enteredAt: null, events: [] });
   const manual = { ...old(aliased, '名字不同'), grade: 'C', cReason: '暂无意向',
     events: [dupe, { id: 'old-grade', type: 'grade', decision: 'manual', at, toGrade: 'C' }] };
-  const named = { ...old(sameName, 'Ｎａｍｅ'), participantId: '12345678901234567' };
+  const named = { ...old(sameName, 'Ｎａｍｅ'), participantId: '12345678901234567', metadata: { organization: 'Fixture Company' } };
   const orphan = { ...old(unknown, '重复名称'), note: '经营主题必须保留', grade: 'B',
     events: [{ id: 'pending-followup', type: 'follow', text: '待合并的历史跟进', at }] };
   const timed = customer(b, 'name');
+  timed.wecom.corpName = 'Fixture Company';
   timed.wecom.createtime = Date.parse(at) / 1000;
   const anchors = [api, timed, customer(c, '重复名称', secondary)];
   put('leads.json', anchors);
@@ -116,7 +117,7 @@ function fixture(t) {
     db.prepare('INSERT INTO local_chats VALUES (?, ?, ?)').run(primary.id, lead.id, lead.id + '-source');
     db.prepare('INSERT INTO employee_chat_threads VALUES (?, ?, ?, ?, ?, ?)').run('company-fixture',
       lead.id + '-source', 'conversation', primary.id, lead.id, lead.name);
-    db.prepare('INSERT INTO employee_chat_batches VALUES (?, ?, ?, ?, ?)').run('company-fixture',
+    db.prepare('INSERT INTO employee_chat_batches (tenant, source, batch, payload, receipt) VALUES (?, ?, ?, ?, ?)').run('company-fixture',
       lead.id + '-source', 'batch', 'hash', JSON.stringify({ customerId: lead.id, newCustomers: 1 }));
     db.prepare('INSERT INTO customer_dossier_jobs VALUES (?, ?, ?, ?, ?)').run(lead.id, 1, 1234, 0, '');
   }
@@ -143,7 +144,7 @@ test('migration defaults to a byte-identical dry run and reports verified, corro
   assert.deepEqual(report.counts, { verified: 1, matched: 1, pending: 1 });
   assert.equal(report.customers.find(row => row.from === aliased).to, a);
   assert.equal(report.customers.find(row => row.from === sameName).to, b);
-  assert.equal(report.customers.find(row => row.from === sameName).match.method, 'name+time');
+  assert.equal(report.customers.find(row => row.from === sameName).match.method, 'name+org');
   assert.equal(report.customers.find(row => row.from === unknown).to, pending);
   assert.deepEqual([...report.json].sort(), [...jsonFiles].sort());
   assert.deepEqual(snapshot(env.folder), original);

@@ -27,7 +27,7 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
     configured: masterConfigured,
     original: originalCustomers, originalRows: originalCustomers ? dossierConfig.rows : {},
     dialogueColumns: Array.isArray(dossierConfig?.dialogueColumns) ? dossierConfig.dialogueColumns : [],
-    dossierFor: dossiers.view, dossierJob: localWeCom.dossierJob,
+    dossierFor: dossiers.view, dossierJob: localWeCom.dossierJob, projectionPending: localWeCom.projectionPending,
     autoGradeBasis: autoGradeEnabled, preflight,
     loadAutomaticGrade: gradeSuggestions.automatic,
     loadPurchaseRating: gradeSuggestions.rating,

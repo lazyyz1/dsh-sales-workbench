@@ -337,7 +337,7 @@ test('revocation rolls back on audit failure, rejects in-flight device and brows
   const browserWrite = team(openTeam('daily', seller.cookie, {}));
   const deviceWrite = team(new Request(publicOrigin + '/sales/team-api/collector-device', { method: 'POST',
     headers: { authorization: device.header, 'content-type': 'application/json' },
-    body: JSON.stringify({ action: 'onboard', payload: { action: 'confirm', source } }),
+    body: JSON.stringify({ action: 'onboard', payload: { action: 'confirm', source, collectorProtocolVersion: 2 } }),
   }));
   await Promise.all([browserStarted.promise, deviceReached.promise]);
   storage.transaction(() => storage.read(db => db.exec(

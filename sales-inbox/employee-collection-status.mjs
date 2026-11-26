@@ -2,6 +2,7 @@ import { existsSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { assertActorCurrent, hasAllScope } from './core/authorization.mjs';
+import { tableColumns } from './customer-identity-db.mjs';
 import { collectionIssues, collectionWindow, defaultCollectionHours, validCollectionHours } from './setup/employee-harness/collection-hours.mjs';
 
 const staleAfter = 2 * 60 * 60 * 1000;
@@ -30,7 +31,9 @@ export function createEmployeeCollectionStatus(folder, { now = Date.now } = {}) 
     const success = body?.outcome === 'success';
     if (!['success', 'skipped', 'failed'].includes(body?.outcome) ||
         (success ? body.reason !== '' : !Object.hasOwn(collectionIssues, body.reason)) ||
-        !count(body.uploaded) || !count(body.pendingClaim) || !validCollectionHours(body.workHours)) {
+        !count(body.uploaded) || !count(body.pendingClaim) || !validCollectionHours(body.workHours) ||
+        (body.pendingRepair != null && !count(body.pendingRepair)) ||
+        (body.evidenceCutoffAt != null && !count(body.evidenceCutoffAt))) {
       return json({ error: '采集状态有误' }, 400);
     }
     const at = now();
@@ -44,14 +47,23 @@ export function createEmployeeCollectionStatus(folder, { now = Date.now } = {}) 
           outcome TEXT NOT NULL, uploaded INTEGER NOT NULL, pending INTEGER NOT NULL, hours TEXT NOT NULL,
           PRIMARY KEY (tenant, employee)
         );`);
-      db.prepare(`INSERT INTO employee_collection VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+      const columns = tableColumns(db, 'employee_collection');
+      if (!columns.has('evidence_cutoff')) db.exec('ALTER TABLE employee_collection ADD COLUMN evidence_cutoff INTEGER');
+      if (!columns.has('pending_repair')) db.exec('ALTER TABLE employee_collection ADD COLUMN pending_repair INTEGER');
+      const cutoff = success && !body.pendingClaim && !body.pendingRepair && body.evidenceCutoffAt <= at ? body.evidenceCutoffAt : null;
+      db.prepare(`INSERT INTO employee_collection (tenant, employee, owner, name, last_report, last_success, last_failure,
+        last_failure_at, outcome, uploaded, pending, hours, evidence_cutoff, pending_repair)
+        VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
         ON CONFLICT (tenant, employee) DO UPDATE SET owner = excluded.owner, name = excluded.name,
           last_report = excluded.last_report, last_success = coalesce(excluded.last_success, last_success),
           last_failure = coalesce(excluded.last_failure, last_failure),
           last_failure_at = coalesce(excluded.last_failure_at, last_failure_at), outcome = excluded.outcome,
-          uploaded = excluded.uploaded, pending = excluded.pending, hours = excluded.hours`)
+          uploaded = excluded.uploaded, pending = excluded.pending, hours = excluded.hours,
+          evidence_cutoff = coalesce(max(evidence_cutoff, excluded.evidence_cutoff), excluded.evidence_cutoff, evidence_cutoff),
+          pending_repair = coalesce(excluded.pending_repair, pending_repair)`)
         .run(actor.tenant, actor.employee, actor.owner, actor.name || actor.owner, at, success ? at : null,
-          success ? null : body.reason, success ? null : at, body.outcome, body.uploaded, body.pendingClaim, body.workHours);
+          success ? null : body.reason, success ? null : at, body.outcome, body.uploaded, body.pendingClaim, body.workHours,
+          cutoff, success || body.pendingRepair ? body.pendingRepair ?? 0 : null);
       return json({ ok: true, recordedAt: at });
     } finally { db.close(); }
   }
@@ -64,7 +76,10 @@ export function createEmployeeCollectionStatus(folder, { now = Date.now } = {}) 
       try {
         db.exec('PRAGMA busy_timeout = 3000');
         if (db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'employee_collection'").get()) {
+          const columns = tableColumns(db, 'employee_collection');
           const stored = db.prepare(`SELECT employee employeeId, owner ownerId, name, last_report lastReportAt,
+            last_report lastHeartbeatAt, ${columns.has('evidence_cutoff') ? 'evidence_cutoff' : 'NULL'} evidenceCutoffAt,
+            ${columns.has('pending_repair') ? 'pending_repair' : 'NULL'} pendingRepair,
             last_success lastSuccessAt, last_failure lastFailure, last_failure_at lastFailureAt,
             outcome, uploaded, pending pendingClaim, hours workHours FROM employee_collection WHERE tenant = ?`).all(tenant);
           for (const row of stored) {

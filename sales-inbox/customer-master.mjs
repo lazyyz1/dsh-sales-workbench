@@ -135,7 +135,7 @@ function formalPreview(current) {
 }
 
 export function createCustomerMaster({ file, table, url, callFeishu, loadLead, loadPortrait, loadSuggestion, dateFor, readMessages,
-  dossierFor, dossierJob, loadAutomaticGrade, loadPurchaseRating, originalRows = {}, original = false, dialogueColumns = [],
+  dossierFor, dossierJob, projectionPending, loadAutomaticGrade, loadPurchaseRating, originalRows = {}, original = false, dialogueColumns = [],
   autoGradeBasis = false, configured = Boolean(table && url), preflight, weComName = lead => lead.wecom?.memberName || null }) {
   const dialogue = Object.fromEntries(Object.entries(dialogueDossierFields).filter(([key]) => original && dialogueColumns.includes(key)));
   const keyColumn = original ? '同步键' : '客户 ID';
@@ -294,6 +294,10 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
 
   async function upload(id) {
     if (!configured) throw new CustomerMasterError(503, '飞书客户主表尚未配置');
+    const assertProjectionCurrent = () => {
+      if (projectionPending?.(id)) throw new CustomerMasterError(409, '会话关联已修正，客户证据正在重新整理');
+    };
+    assertProjectionCurrent();
     const lead = loadLead(id);
     if (!isMasterCustomer(lead)) throw new CustomerMasterError(404, '找不到这张客户卡');
     const current = currentFor(lead);
@@ -302,6 +306,7 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
       planWrite: original ? plan => planOriginalWrite(plan, current) : undefined,
       stamp: fields => ({ ...fields, '最后同步时间': new Date().toISOString() }),
       beforeWrite(remote) {
+        assertProjectionCurrent();
         if (!original || remote) return;
         if (current.dossier?.unresolvedIdentity) throw new CustomerMasterError(409, '发现可能是同一客户的原档案，先核实身份再建飞书记录。');
         if (originalRows[id] || lead.feishuStage || lead.feishuCreateUncertain) {

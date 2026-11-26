@@ -63,7 +63,7 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
           body: JSON.stringify(payload) }
         : { headers }));
       const data = await result.json();
-      if (!result.ok) throw new RequestError(result.status, data.error);
+      if (!result.ok) throw new RequestError(result.status, data.error, { code: data.code });
       return data;
     };
     const data = await desktopOnboarding({ account, command: args.command || 'status', params: args, callTeam });

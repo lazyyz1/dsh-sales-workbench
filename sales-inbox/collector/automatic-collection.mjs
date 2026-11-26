@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { archiveSource, collectedBatches, digest } from './archive-onboarding.mjs';
 import { collectionIssues, collectionWindow, defaultCollectionHours, validCollectionHours } from './collection-hours.mjs';
 import { conversationFields, messageBatches, readOnboardingState } from './batches.mjs';
+import { collectorProtocolVersion } from './protocol.mjs';
 
 const minute = 60000;
 const recoveryWindow = 7 * 24 * 60 * minute;
@@ -45,35 +46,34 @@ function archiveIdentity(filename) {
 
 function selectChanges(rows, loadMessage, hashId, checkpoint, recover, cutoff) {
   const versions = Object.create(null);
-  const retry = new Set(checkpoint?.attempt?.messages);
+  const repair = [];
+  const rowsToSend = [];
   const anchor = checkpoint?.cursor && rows.find(row => row.id === checkpoint.cursor.stable_message_id);
-  const fallback = recover || !checkpoint?.versions || Array.isArray(checkpoint.versions) || typeof checkpoint.versions !== 'object' ||
-    (checkpoint.cursor && (!anchor || !Number.isFinite(Date.parse(checkpoint.cursor.sent_at))));
+  const fallback = recover || !checkpoint?.versions || !anchor && Boolean(checkpoint.cursor);
   let cursor = fallback ? null : checkpoint.cursor;
-  const changes = [];
   for (const { id: stableId, at, version } of rows) {
-    if (!stableId || !Number.isFinite(Date.parse(at))) continue;
-    const id = hashId(stableId);
-    versions[id] = version;
-    if (!retry.has(id) && (fallback ? Date.parse(at) < cutoff : checkpoint.versions[id] === version)) continue;
-    const message = loadMessage(stableId);
-    if (!message) continue;
-    changes.push(message);
+    const id = hashId(stableId || version);
     const time = Date.parse(at);
+    if (!stableId || !Number.isFinite(time)) { repair.push(id); continue; }
+    versions[id] = version;
+    if (time < cutoff || (!fallback && checkpoint.versions[id] === version)) continue;
+    const message = loadMessage(stableId);
+    if (!message) { repair.push(id); continue; }
+    rowsToSend.push(message);
     if (!cursor || stableId === cursor.stable_message_id || time > Date.parse(cursor.sent_at) ||
       (time === Date.parse(cursor.sent_at) && stableId > cursor.stable_message_id)) {
       cursor = { sent_at: at, stable_message_id: stableId };
     }
   }
-  return { messages: changes, cursor, versions, times: rows };
+  return { messages: rowsToSend, cursor, versions, repair, times: rows };
 }
 
-function readDelta(filename, source, installation, externalIds, checkpoint, reset, cutoff) {
+function readDelta(filename, source, installation, externalIds, checkpoint, reset, cutoff, only) {
   const db = new DatabaseSync(filename, { readOnly: true });
   try {
     db.exec('BEGIN');
     return archiveSource(db, source, installation, externalIds, (key, rows, loadMessage, hashId) =>
-      selectChanges(rows, loadMessage, hashId, checkpoint.chats[key], reset, cutoff));
+      selectChanges(rows, loadMessage, hashId, checkpoint.chats[key], reset, cutoff), only);
   } finally { db.close(); }
 }
 
@@ -150,89 +150,184 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     }
     if (!choice) return skipped(desktop ? 'account-identify' : 'source-unconfirmed');
     if (!session.isCurrent()) return skipped('team-session');
-    const previous = collectedBatches(archiveHome);
-    await collect(choice.directory);
-    const completed = collectedBatches(archiveHome);
-    const before = new Map(previous.map(row => [row.id, row.at]));
-    const changed = completed.filter(row => before.get(row.id) !== row.at);
-    if (!changed.length || changed.some(row => row.source !== choice.id)) return skipped('source-unconfirmed');
-
     const employee = account.person.id;
     const scope = digest([employee, activeSource]);
     const checkpoint = state.sources[scope] ??= { chats: {} };
+    const sameBatch = (a, b) => a.id === b?.id && a.at === b.at;
+    let completed = collectedBatches(archiveHome);
+    const previousAttempt = checkpoint.collection;
+    const newBatches = baseline => {
+      const before = new Map(baseline.map(row => [row.id, row.at]));
+      return completed.filter(row => before.get(row.id) !== row.at);
+    };
+    let changed = previousAttempt ? newBatches(previousAttempt.before) : [];
+    if (!changed.length) {
+      checkpoint.collection = { before: completed };
+      save(state);
+      await collect(choice.directory);
+      completed = collectedBatches(archiveHome);
+      changed = newBatches(checkpoint.collection.before);
+    }
+    if (!changed.length || changed.some(row => row.source !== choice.id)) {
+      delete checkpoint.collection;
+      save(state);
+      return skipped('source-unconfirmed');
+    }
+    const batch = changed.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id)).at(-1);
     const identity = archiveIdentity(archiveFile);
     const recovery = Boolean(checkpoint.identity && (checkpoint.identity !== identity ||
-      !completed.some(row => row.source === choice.id && row.id === checkpoint.batch?.id && row.at === checkpoint.batch.at)));
+      !completed.some(row => row.source === choice.id && sameBatch(row, checkpoint.batch))));
     const externalIds = new Set((account.leads || []).map(lead => lead.wecom?.externalId).filter(Boolean));
-    // Installed assistants backfill the full readable history once. Older checkpoints
-    // included hashes for messages skipped by the seven-day cutoff.
-    const repairHistory = Boolean(desktop && !checkpoint.historyComplete);
+    // Installed assistants backfill the full readable history once.
     const cutoff = desktop ? -Infinity : now() - recoveryWindow;
-    const source = readDelta(archiveFile, choice.id, onboarding.installation, externalIds, checkpoint, recovery || repairHistory, cutoff);
-    if (desktop) {
-      const proof = await desktop.verify(session, source);
-      if (proof.state !== 'ok') return skipped(proof.state);
-      for (const external of proof.externalIds) externalIds.add(external);
-      await session.onboard({ action: 'confirm', source: activeSource, label: source.label });
+    const source = readDelta(archiveFile, choice.id, onboarding.installation, externalIds, checkpoint,
+      recovery || Boolean(desktop && !checkpoint.historyComplete), cutoff);
+    const candidateCutoff = Date.parse(batch.at);
+    async function confirmSource() {
+      if (desktop) {
+        const proof = await desktop.verify(session, source, candidateCutoff);
+        if (proof.state !== 'ok') {
+          if (['account-identify', 'wrong-account'].includes(proof.state)) {
+            // A subsequent read can pick up the first outgoing message or an account switch.
+            delete checkpoint.collection;
+            save(state);
+          }
+          throw Object.assign(new Error(proof.state), { collectionReason: proof.state });
+        }
+        for (const external of proof.externalIds || []) externalIds.add(external);
+      }
+      await session.onboard({ action: 'confirm', collectorProtocolVersion, source: activeSource, label: source.label });
     }
-    const accepted = new Set(user?.accepted?.[activeSource] || []);
-    let uploadFailed = false;
-    for (const chat of source.conversations) {
-      if (!session.isCurrent()) return skipped('team-session');
-      const { conversation, cursor, versions, messages } = chat;
-      const fields = conversationFields(source, chat);
-      const clues = desktop ? digest(fields) : undefined;
-      const previousClues = checkpoint.chats[conversation]?.clues;
-      const kind = chat.kind === 'external' || externalIds.has(chat.participantId) ? 'external' : accepted.has(conversation) ? 'confirmed-external' : 'unclassified';
-      if (desktop && externalIds.has(chat.participantId)) fields.externalId = chat.participantId;
-      try {
-        if (!messages.length) {
-          if (desktop && previousClues !== clues && (chat.participantId || chat.addedAt)) {
-            const receipt = await session.onboard({ ...fields, action: 'observe' });
-            if (receipt.pendingClaim) counts.pending.add(receipt.claimId);
-          }
-          checkpoint.chats[conversation] = { cursor, versions, clues };
-          continue;
-        }
-        // Numeric participant IDs carry no external flag. Ask using match clues before sending any chat body.
-        if (kind === 'unclassified' && !(await session.onboard({ action: 'identify', ...fields })).eligible) {
-          if (desktop && chat.participantId && previousClues !== clues) {
-            const receipt = await session.onboard({ action: 'observe', ...fields });
-            if (receipt.pendingClaim) counts.pending.add(receipt.claimId);
-          }
-          if (desktop) checkpoint.chats[conversation] = { clues };
-          continue;
-        }
-        const prefix = { action: 'batch', ...fields, kind };
-        const version = digest([prefix, messages]);
-        const retry = checkpoint.chats[conversation]?.attempt;
-        const attempt = retry?.version === version ? retry : { id: randomUUID(), version, messages: messages.map(row => row.id) };
-        checkpoint.chats[conversation] = { ...checkpoint.chats[conversation], attempt };
-        save(state);
-        const batches = messageBatches(prefix, messages, ordinal => digest([attempt.id, ordinal]));
-        let reviewRequired = false;
-        for (const batch of batches) {
-          if (!session.isCurrent()) return skipped('team-session');
-          const receipt = await session.onboard(batch);
-          if (receipt.reviewRequired) { reviewRequired = true; break; }
-          if (receipt.pendingClaim && receipt.claimId) counts.pending.add(receipt.claimId);
-          if (!receipt.ignored) counts.uploaded += batch.messages.length;
-        }
-        if (reviewRequired) continue;
-        checkpoint.chats[conversation] = { cursor, versions, clues };
-        save(state);
-      } catch (error) {
-        if ([401, 403, 428].includes(error.status)) return skipped('team-session');
-        uploadFailed = true;
+    async function submit(payload) {
+      try { return await session.onboard(payload); }
+      catch (error) {
+        if (!desktop || !['VERIFICATION_EXPIRED', 'SOURCE_UNCONFIRMED'].includes(error.code)) throw error;
+        await confirmSource();
+        return session.onboard(payload);
       }
     }
-    // Keep the old generation until every failed upload can be replayed safely.
+    if (desktop) {
+      await confirmSource();
+      counts.renew = confirmSource;
+    }
+
+    const accepted = new Set(user?.accepted?.[activeSource] || []);
+    let uploadFailed = false;
+    let needsReview = false;
+    const handled = new Set();
+    for (const chat of source.conversations) {
+      if (!session.isCurrent()) return skipped(desktop ? 'device-revoked' : 'team-session');
+      const { conversation } = chat;
+      handled.add(conversation);
+      const old = checkpoint.chats[conversation] || {};
+      const fields = conversationFields(source, chat);
+      const kind = chat.kind === 'external' || externalIds.has(chat.participantId) ? 'external' :
+        accepted.has(conversation) ? 'confirmed-external' : 'unclassified';
+      if (externalIds.has(chat.participantId)) fields.externalId = chat.participantId;
+      try {
+        const admission = await submit({ action: 'identify', ...fields });
+        if (!admission.eligible || !admission.admission) {
+          if (admission.claimId) counts.pending.add(admission.claimId);
+          if (admission.code === 'CONVERSATION_IGNORED') {
+            checkpoint.chats[conversation] = { cursor: old.cursor, watermark: old.watermark, status: 'ignored' };
+          } else {
+            checkpoint.chats[conversation] = { cursor: old.cursor, watermark: old.watermark, status: 'review-required' };
+            needsReview = true;
+          }
+          save(state);
+          continue;
+        }
+        const sameAdmission = old.admission === admission.admission;
+        const retry = sameAdmission && old.attempt?.batches ? old.attempt : null;
+        const floor = Math.max(cutoff, admission.startAt || 0);
+        const needsReplay = !retry && (!sameAdmission || old.needsReplay);
+        const selected = needsReplay ? readDelta(archiveFile, choice.id, onboarding.installation, externalIds,
+          checkpoint, true, floor, conversation).conversations[0] || chat : chat;
+        const messages = selected.messages.filter(message => Date.parse(message.at) >= floor);
+        const confirmed = selected.cursor && Date.parse(selected.cursor.sent_at) >= floor ? selected.cursor : null;
+        const pending = new Set([...(needsReplay ? [] : (old.repair || []).filter(id => Object.hasOwn(selected.versions, id))),
+          ...selected.repair]);
+        for (const message of messages) pending.delete(message.id);
+        const prefix = { action: 'batch', ...fields, kind, admission: admission.admission };
+        const batchId = randomUUID();
+        const attempt = retry || {
+          batches: messageBatches(prefix, messages, ordinal => digest([batchId, ordinal])),
+          next: 0, cursor: confirmed, versions: selected.versions, repair: [...pending], watermark: sameAdmission ? old.watermark : null,
+        };
+        if (retry && Object.keys(selected.versions).some(id => selected.versions[id] !== attempt.versions[id])) {
+          // Keep the replay byte-for-byte. A later round sends changes made since it was prepared.
+          uploadFailed = true;
+        }
+        checkpoint.chats[conversation] = { ...old, admission: admission.admission, startAt: admission.startAt, attempt };
+        save(state);
+        for (; attempt.next < attempt.batches.length;) {
+          if (!session.isCurrent()) return skipped(desktop ? 'device-revoked' : 'team-session');
+          const payload = attempt.batches[attempt.next];
+          const receipt = await submit({ ...payload, admission: admission.admission });
+          for (const { index } of receipt.rejectedMessages || []) {
+            attempt.repair.push(payload.messages[index].id);
+          }
+          const rejected = new Set((receipt.rejectedMessages || []).map(row => row.index));
+          for (const [index, message] of payload.messages.entries()) {
+            if (rejected.has(index) || Date.parse(message.at) < floor) continue;
+            if (!attempt.watermark || Date.parse(message.at) >= Date.parse(attempt.watermark.at)) {
+              attempt.watermark = { at: message.at, id: message.id };
+            }
+          }
+          counts.uploaded += payload.messages.length - (receipt.rejectedMessages?.length || 0) - (receipt.beforeOwnership || 0);
+          attempt.batches[attempt.next] = null;
+          attempt.next++;
+          save(state);
+        }
+        checkpoint.chats[conversation] = { admission: admission.admission, startAt: admission.startAt,
+          cursor: attempt.cursor, watermark: attempt.watermark, versions: attempt.versions, repair: [...new Set(attempt.repair)] };
+        save(state);
+      } catch (error) {
+        switch (error.code) {
+          case 'DEVICE_REVOKED': return skipped('device-revoked');
+          case 'COLLECTOR_UPGRADE_REQUIRED': return skipped('upgrade-required');
+          case 'ACCOUNT_MISMATCH': return skipped('wrong-account');
+          case 'OWNERSHIP_CHANGED':
+          case 'CONVERSATION_IGNORED':
+            checkpoint.chats[conversation] = { cursor: old.cursor,
+              watermark: checkpoint.chats[conversation]?.attempt?.watermark || old.watermark,
+              status: error.code === 'OWNERSHIP_CHANGED' ? 'terminated' : 'ignored' };
+            break;
+          case 'BATCH_CHANGED':
+          case 'ADMISSION_CHANGED':
+          case 'ADMISSION_REQUIRED':
+            checkpoint.chats[conversation] = { cursor: old.cursor, watermark: old.watermark, needsReplay: true, status: 'recalibrating' };
+            uploadFailed = true;
+            break;
+          case 'BINDING_CONFLICT':
+          case 'SOURCE_CONFLICT':
+            needsReview = true;
+            checkpoint.chats[conversation] = { ...checkpoint.chats[conversation], status: 'review-required' };
+            break;
+          default:
+            if (error.collectionReason) return skipped(error.collectionReason);
+            if (!desktop && [401, 403, 428].includes(error.status)) return skipped('team-session');
+            uploadFailed = true;
+        }
+        save(state);
+      }
+    }
+    for (const [key, chat] of Object.entries(checkpoint.chats)) {
+      if (!handled.has(key) && chat.attempt?.batches) uploadFailed = true;
+      counts.repair += chat.repair?.length || chat.attempt?.repair?.length || 0;
+    }
     if (uploadFailed) return failed('upload-failed');
     checkpoint.identity = identity;
-    checkpoint.batch = changed.at(-1);
+    checkpoint.batch = batch;
+    if (!needsReview && !counts.repair && Number.isFinite(candidateCutoff) && candidateCutoff <= now()) {
+      checkpoint.evidenceCutoffAt = Math.max(checkpoint.evidenceCutoffAt || 0, candidateCutoff);
+    }
+    delete checkpoint.collection;
     if (desktop) checkpoint.historyComplete = true;
     save(state);
-    return { outcome: 'success', reason: '' };
+    return { outcome: 'success', reason: '', ...(needsReview && { needsReview: true }),
+      ...(!needsReview && !counts.repair && Number.isFinite(candidateCutoff) && candidateCutoff <= now() &&
+        { evidenceCutoffAt: candidateCutoff }) };
   }
 
   async function tick(mode = 'automatic') {
@@ -241,17 +336,28 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     try {
       const state = readState();
       const session = sessionFor();
-      const counts = { uploaded: 0, pending: new Set() };
+      const counts = { uploaded: 0, pending: new Set(), repair: 0 };
       let result;
       try {
         result = lock.active ? skipped('manual-busy') : await lock.run(mode, () => collectRound(session, state, counts));
       } catch (error) {
-        result = ['COLLECTION_TIMEOUT', 'COLLECTOR_BUSY'].includes(error.code) ? skipped('collector-busy') : failed('collect-failed');
+        const reason = error.collectionReason || {
+          DEVICE_REVOKED: 'device-revoked', COLLECTOR_UPGRADE_REQUIRED: 'upgrade-required', ACCOUNT_MISMATCH: 'wrong-account',
+          SOURCE_CONFLICT: 'source-unconfirmed', COLLECTION_TIMEOUT: 'collector-busy', COLLECTOR_BUSY: 'collector-busy',
+        }[error.code];
+        result = reason ? skipped(reason) : failed('collect-failed');
       }
       if (result.reason && (!desktop || Object.hasOwn(collectionIssues, result.reason))) logOnce(state, result.reason);
-      const report = { ...result, uploaded: counts.uploaded, pendingClaim: counts.pending.size, workHours: config.workHours };
+      const report = { ...result, uploaded: counts.uploaded, pendingClaim: counts.pending.size, pendingRepair: counts.repair, workHours: config.workHours };
       if (session?.isCurrent()) {
-        try { await session.report(report); }
+        try {
+          try { await session.report(report); }
+          catch (error) {
+            if (!counts.renew || !['VERIFICATION_EXPIRED', 'SOURCE_UNCONFIRMED'].includes(error.code)) throw error;
+            await counts.renew();
+            await session.report(report);
+          }
+        }
         catch { logOnce(state, 'report-failed'); }
       }
       return report;

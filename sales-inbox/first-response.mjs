@@ -89,7 +89,8 @@ export function createFirstResponse({ readConfig, readLocalEvidence, readArchive
         source: replyAt <= manualAt ? 'chat' : 'manual', minutes: rounded(replied - entered),
         ownerId: replyAt <= manualAt ? repliedBy : manual.employeeId }];
       const employee = employees.get(ownerId);
-      const fresh = employee?.lastSuccessAt >= Math.max(entered, at - urgentFreshness) && employee.lastSuccessAt <= at;
+      const cutoff = employee?.evidenceCutoffAt === undefined ? employee?.lastSuccessAt : employee.evidenceCutoffAt;
+      const fresh = cutoff >= Math.max(entered, at - urgentFreshness) && cutoff <= at;
       const matched = local?.matched || archive.length || verified.some(link => link.ownerId === ownerId);
       if (matched && fresh) return [lead.id, { state: 'waiting' }];
       const candidates = (evidence.unmatched.get(ownerId) || []).filter(row =>

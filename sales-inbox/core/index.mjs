@@ -343,7 +343,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     } catch (error) {
       const known = error instanceof RequestError || error instanceof WorkbenchStorageError;
       if (!known) logger.error('[sales-inbox]', error);
-      return reply(error.status ?? 500, { error: known ? error.message : '暂时无法读取或保存客资' });
+      return reply(error.status ?? 500, { error: known ? error.message : '暂时无法读取或保存客资',
+        ...(error instanceof RequestError && error.code && { code: error.code }) });
     }
   }]));
   const newFriends = createNewFriendNotices({ storage, now, loadLeads: () => load(),

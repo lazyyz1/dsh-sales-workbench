@@ -59,7 +59,7 @@ const assistant = createCollectorAssistant({
   },
   discoverAccounts: () => discoverWindowsAccounts(archiveHome, { quiet: true }),
   async collect(sourceRoot) {
-    const result = await archive.collectNow({ archiveHome, sourceRoot, timeoutMs: 40000 });
+    const result = await archive.collectNow({ archiveHome, sourceRoot, timeoutMs: 180000 });
     if (result.stage?.stage !== '采集完成') throw new Error('暂时无法读取企业微信');
   },
 });
@@ -69,6 +69,7 @@ const manualFile = join(root, 'request-collect');
 const exitFile = join(root, 'request-exit');
 let nextPolicy = 0;
 let collecting;
+let heartbeat;
 try {
   while (!existsSync(exitFile)) {
     const manual = existsSync(manualFile);
@@ -79,6 +80,9 @@ try {
         console.warn('本轮采集未完成', error.code || error.name);
       }).finally(() => { collecting = undefined; });
       void assistant.update();
+    } else if (collecting && !heartbeat && Date.now() >= nextPolicy) {
+      nextPolicy = Date.now() + policyPoll;
+      heartbeat = assistant.heartbeat().finally(() => { heartbeat = undefined; });
     }
     if (assistant.updateReady && !collecting) {
       process.exitCode = 42;
@@ -89,5 +93,6 @@ try {
 } finally {
   assistant.stop();
   await collecting;
+  await heartbeat;
   archive.stop();
 }

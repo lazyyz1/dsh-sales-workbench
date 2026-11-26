@@ -25,11 +25,11 @@ foreach ($name in @('runtime.tar.gz','node/node.exe','node/LICENSE','node/Micros
 }
 foreach ($name in @('打开同事版.cmd','使用说明.txt')) { $files[$name] = Join-Path $employee $name }
 foreach ($name in @('bridge.mjs','check-office.mjs','client.js','cordis.patch.yml','package.json','chat-sync.mjs',
-    'hide-archive.ps1','archive-onboarding.mjs','archive-messages.mjs','local-onboarding.mjs','team-origin.mjs',
+    'hide-archive.ps1','archive-onboarding.mjs','archive-messages.mjs','local-onboarding.mjs','team-origin.mjs','protocol.mjs',
     'automatic-collection.mjs','collection-hours.mjs','archive/LICENSE.txt')) {
     $files["plugin/$name"] = Join-Path $employee $name
 }
-foreach ($name in @('automatic-collection.mjs','collection-hours.mjs','archive-messages.mjs','archive-onboarding.mjs','archive-runtime.mjs','batches.mjs','windows-wecom.mjs')) {
+foreach ($name in @('automatic-collection.mjs','collection-hours.mjs','archive-messages.mjs','archive-onboarding.mjs','archive-runtime.mjs','batches.mjs','windows-wecom.mjs','protocol.mjs')) {
     $files["plugin/$name"] = Join-Path (Join-Path $sales 'collector') $name
 }
 foreach ($name in @('sales-team.html','sales-team.js','workspace.js','workspace.css')) {
