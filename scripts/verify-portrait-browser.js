@@ -22,7 +22,7 @@ async (page) => {
 
   async function changeBudget(value, expected) {
     await frame.locator('.conversation-head [data-command="detail"]').click();
-    const drawer = frame.locator('#sales-detail');
+    const drawer = frame.locator('.sales-detail-main');
     const summary = drawer.getByText('完整档案与修正', { exact: true });
     if (await summary.locator('..').getAttribute('open') === null) await summary.click();
     await button('修正资料', drawer).click();

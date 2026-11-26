@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { createAppointmentReviews } from '../sales-inbox/appointment-review.mjs';
 import { createCommunicationReviews } from '../sales-inbox/communication-review.mjs';
-import { createDailyUpload } from '../sales-inbox/daily-upload.mjs';
+import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { createDiagnosisReviews } from '../sales-inbox/diagnosis-review.mjs';
 import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { businessDate, createSalesDaily, dailySettings, makeDailyReport } from '../sales-inbox/sales-daily.mjs';
@@ -45,7 +45,7 @@ test('daily chat gives each actual sender credit across a handoff and deduplicat
   assert.equal(result.total.followed, 1);
 });
 
-function fixture(t) {
+function fixture(t, includeLead = () => true) {
   const folder = mkdtempSync(join(tmpdir(), 'sales-daily-automation-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const corpId = 'wwFixture';
@@ -78,8 +78,7 @@ function fixture(t) {
       async generate() { modelCalls++; return { result: { status: 'completed', completedRef: 'M3', findingRef: 'M3',
         completedOn: date, evidence: ['M3'], reason: '有完成与卡点证据' } }; } }),
   };
-  const required = { 同步键: 'text', 统计日期: 'datetime', 销售: 'text', 跟进记录: 'number', 电话客户: 'number',
-    成功加微: 'number', 有效沟通: 'number', 预约: 'number', 实际完成诊断: 'number', 统计状态: 'text', 待核及复核: 'number', 来源说明: 'text' };
+  const required = dailyUploadFields;
   const remote = new Map();
   const writes = [];
   const sent = [];
@@ -109,7 +108,7 @@ function fixture(t) {
         return {};
       },
     });
-    return createSalesDaily({ ...reviews, loadLeads: () => leads, peopleFor: () => people, readMessages, dailyUpload,
+    return createSalesDaily({ ...reviews, loadLeads: () => leads, peopleFor: () => people, readMessages, dailyUpload, includeLead,
       readDailyConfig: () => config.daily, now: () => now, commitReviewChanges: store.commitCustomerAnalysis,
       reportUploadError: error => uploadErrors.push(error) });
   };
@@ -170,6 +169,22 @@ test('a stale batch cannot overwrite an intervening manual confirmation or uploa
   assert.equal(env.writes.length, 0);
   assert.equal((await (await env.call(sales.id)).json()).reviews[0].confirmation.decision, 'none');
   assert.equal(env.modelCalls(), 1);
+});
+
+test('batch confirmation re-reads only the included leads inside the transaction', async t => {
+  const env = fixture(t, lead => !lead.excluded);
+  env.setCommunicationStatus('effective');
+  const excluded = { ...env.a, id: 'excluded', excluded: true };
+  env.leads.push(excluded);
+  for (const lead of [env.a, excluded]) {
+    for (const review of Object.values(env.reviews)) await review.suggest(lead, date);
+  }
+  const preview = await (await env.call(sales.id)).json();
+  assert.deepEqual(new Set(preview.pendingReviews.map(row => row.id)), new Set([env.a.id]));
+  const response = await env.call(sales.id, { action: 'daily-confirm-upload', date, version: preview.batchVersion });
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal(env.writes.length, 1);
+  for (const review of Object.values(env.reviews)) assert.equal(review.load()[date + '|' + excluded.id].businessEvents, undefined);
 });
 
 function clearFirstCustomer(env) {

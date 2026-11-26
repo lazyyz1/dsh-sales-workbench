@@ -49,7 +49,8 @@
         setError('');
         try {
           await dailyRequest(role, { action: kind + '-' + operation, id: item.id, date, version: item.version,
-            decision, reason, ...(operation === 'confirm' && { aiVerdict: reviewVerdict(kind, draft, decision) }) });
+            decision, reason, ...(operation === 'confirm' && { aiVerdict: reviewVerdict(kind, draft, decision),
+              onBehalfOf: item.onBehalfOf, eventId: confirmed?.eventId, revision: item.factHistory?.at(-1)?.revision }) });
           onUpdate();
         } catch (failure) { setError(failure.message); }
         finally { setBusy(false); }
@@ -60,7 +61,8 @@
       return h('article', { className: 'sales-conversation-card', 'aria-label': item.name + ' · ' + spec.label },
         h('div', { className: 'sales-grade-assessment-head' },
           h('div', { className: 'sales-actions' }, h('strong', null, item.name), h('small', { className: 'sales-label' }, spec.label),
-            role === 'manager' && item.owner?.name && h('small', { className: 'sales-label' }, item.owner.name)),
+            role === 'manager' && item.owner?.name && h('small', { className: 'sales-label' },
+              item.onBehalfOf ? '代办 · ' + item.owner.name : item.owner.name)),
           draft ? pill('AI 建议：' + (appointmentTime ? '已约 ' + appointmentTime.slice(5).replace('T', ' ').replace('-', '/') : spec.statuses[draft.status] || '待核对')
             + (confidence ? '（' + confidence + '）' : ''), 'blue')
             : item.sourceLabel && pill(item.sourceLabel)),
@@ -171,6 +173,7 @@
         const changes = Object.fromEntries(Object.entries(dossier.fields)
           .filter(([key,item]) => values.get(key).trim() !== item.value)
           .map(([key]) => [key, { value: values.get(key) }]));
+        if (changes.contact) changes.contact.reason = values.get('contactCorrectionReason');
         if (!Object.keys(changes).length) { setEditing(false); return; }
         void save(changes);
       }
@@ -206,6 +209,7 @@
         editing && dossier && h('form', { className: 'sales-form', onSubmit: submit, key: dossier.version },
           ...Object.entries(dossier.fields).map(([key,item]) => h('div', { key },
             h('label', null, item.label, h('textarea', { name: key, defaultValue: item.value, rows: 1, maxLength: 800, disabled: busy })),
+            key === 'contact' && h('label', null, '联系限制修正依据', h('input', { name: 'contactCorrectionReason', maxLength: 500, disabled: busy })),
             item.manual && button('恢复自动整理', { disabled: busy, onClick: () => void save({ [key]: { restore: true } }) }))),
           button(busy ? '保存中…' : '保存修正', { type: 'submit', disabled: busy })),
         dossier && h('details', { className: 'sales-customer-disclosure' },

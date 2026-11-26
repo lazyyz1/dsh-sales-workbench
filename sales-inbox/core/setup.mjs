@@ -1,5 +1,5 @@
 import { isIP } from 'node:net';
-import { createHash } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createFeishuApi } from '../feishu-api.mjs';
 import { createWeComContactApi, trustedIpFix, trustedIpMessage } from '../wecom-contact-api.mjs';
@@ -37,6 +37,7 @@ const supportedActions = ['save', 'check', 'provision-tables', 'list-groups', 's
 export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig, staffInstaller, publicOrigin, readSyncState,
   accounts, wecomLoginConfig, onWorkerChange, loginReady, model, modelKey, now, timeout = 19500 }) {
   const active = new Set();
+  const versionKey = randomBytes(32);
   const history = storage.doc('setup-checks');
   const required = ['feishu', 'wecom', 'tables'];
   function checkScope(id) {
@@ -102,12 +103,14 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     } else if (id === 'tables') {
       actions.push({ id: 'provision-tables', label: '自动创建表格' });
     } else if (id === 'notify') {
+      const chatId = notify.feishu?.chatId;
+      const groups = (saved?.groups || []).map(row => ({ value: row.chatId, label: row.name }));
+      if (chatId && !groups.some(row => row.value === chatId)) groups.unshift({ value: chatId, label: '已选择 · ' + chatId });
       fields = [
         label('start', '开始时间', 'time', stage.hours.split('-')[0], '新加坡时间。'),
         label('end', '结束时间', 'time', stage.hours.split('-')[1], '新加坡时间。'),
         ...stage.stages.map((value, index) => label('minutes' + (index + 1), '第 ' + (index + 1) + ' 档分钟', 'number', value, '按工作时段累计。')),
-        label('chatId', '播报群', 'select', notify.feishu?.chatId, '从机器人已加入的飞书群中选择。', true,
-          (saved?.groups || []).map(row => ({ value: row.chatId, label: row.name }))),
+        label('chatId', '播报群', 'select', chatId, '从机器人已加入的飞书群中选择。', true, groups),
         label('enabled', '开启提醒', 'toggle', notify.enabled === true, '开启后记录首响统计起点。', false),
       ];
       actions.push({ id: 'list-groups', label: '读取飞书群' }, { id: 'create-group', label: '创建销售首响播报群' });
@@ -126,8 +129,18 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     const checks = specs.map(([key, title]) => ({ id: key, label: title,
       ...(live[key] || saved?.checks?.[key] || check('todo', '请运行检测')) }));
     const status = aggregate(checks);
-    return { id, title, status, summary: summaries[status], fields, copy, checks, actions,
+    return { id, title, status, summary: summaries[status], fields, copy, checks, actions, version: versionFor(id),
       ...(installer && { qr: installer.guide ? staffQr(installer.guide.url) : '' }) };
+  }
+
+  function versionFor(id) {
+    const sections = { feishu: ['feishu', 'company', 'loginFeishu'], wecom: ['worker', 'login'],
+      notify: ['worker', 'feishu'], model: ['model'], tables: ['feishu', 'dossier'], staff: ['feishu', 'worker', 'login'] };
+    return createHmac('sha256', versionKey).update(JSON.stringify(sections[id].map(section => config.get(section)))).digest('hex');
+  }
+
+  function requireVersion(id, version) {
+    if (version !== versionFor(id)) throw requestError(409, 'CONFIG_CHANGED', '配置已变化，请重新打开设置后核对修改');
   }
 
   function save(id, body, request) {
@@ -221,7 +234,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
         ...(result?.groups && { groups: result.groups }) });
       return result?.groups && result.list ? { groups: result.groups } : step(id, request);
     } catch (error) {
-      if (['DUPLICATE_GROUP', 'INVALID_GROUP'].includes(error.code)) throw error;
+      if (['DUPLICATE_GROUP', 'INVALID_GROUP', 'CONFIG_CHANGED'].includes(error.code)) throw error;
       let message = '检测未通过，请核对应用配置与平台权限';
       if (Number.isFinite(error.code)) message = '平台未通过检测，错误码 ' + error.code;
       if (error instanceof SandboxBlocked) message = '测试实例拦截了这项检测，请查看拦截记录';
@@ -261,7 +274,8 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     return [...groups.values()];
   }
 
-  function selectGroup(chatId) {
+  function selectGroup(chatId, version) {
+    requireVersion('notify', version);
     if (!validChatId(chatId)) throw requestError(400, 'INVALID_GROUP', '请选择有效的飞书群');
     const worker = config.stored('worker') || {};
     config.setMany({ worker: { ...worker, notify: { ...worker.notify,
@@ -269,7 +283,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     history.set('notify', { groups: history.get('notify')?.groups });
   }
 
-  async function testStep(id, request, signal, update, action) {
+  async function testStep(id, request, signal, update, action, version) {
     const worker = config.get('worker') || {};
     const origin = originFor(request);
     if (id === 'feishu') {
@@ -357,12 +371,13 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
         return { groups, list: true };
       }
       if (action === 'create-group') {
+        requireVersion('notify', version);
         const found = groups.filter(row => row.name === groupName);
         if (found.length > 1) throw requestError(409, 'DUPLICATE_GROUP', '存在多个同名播报群，请手动选择');
         const id = found[0]?.chatId || (await api.authorized('/im/v1/chats', { method: 'POST',
           payload: { name: groupName, chat_mode: 'group', chat_type: 'private' } })).data?.chat_id;
         signal.throwIfAborted();
-        selectGroup(id);
+        selectGroup(id, version);
         if (!found.length) groups = [...groups, { chatId: id, name: groupName }];
         update('bot', 'ok', '已选定销售首响播报群');
         update('send', 'todo', '点检测后会在群里发送一条测试消息');
@@ -415,11 +430,13 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       if (!Object.hasOwn(definitions, id)) throw requestError(400, 'INVALID_STEP', '找不到这个设置步骤');
       if (action === 'save' || action === 'select-group') {
         if (active.has(id)) throw requestError(409, 'CHECK_RUNNING', '该步骤正在检测，请稍后重试');
+        requireVersion(id, body.version);
         if (action === 'save') return save(id, body, request);
-        selectGroup(body.chatId);
+        selectGroup(body.chatId, body.version);
         return step(id, request);
       }
-      return run(id, action, request, (signal, update) => testStep(id, request, signal, update, action));
+      if (action === 'create-group' || body.version !== undefined) requireVersion(id, body.version);
+      return run(id, action, request, (signal, update) => testStep(id, request, signal, update, action, body.version));
     },
   };
 }

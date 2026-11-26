@@ -11,7 +11,8 @@ const explicitTime = /周[一二三四五六日天]|[今明后]天|工作日|周
 
 export function contactPolicy(formal, contact, memory = []) {
   const evidence = contact?.restrictions || contact?.evidence?.map(item => item.value);
-  const values = [formal, contact?.value, ...(evidence || memory.filter(item => item.kind === 'contact' &&
+  const formalRestriction = contact?.correction && contact.correction.formal === formal ? contact.correction.value : formal;
+  const values = [formalRestriction, contact?.value, ...(evidence || memory.filter(item => item.kind === 'contact' &&
     item.customerRole === '客户' && item.certainty !== '待核').map(item => item.value))].filter(Boolean);
   const stopped = values.some(value => noContact.test(value));
   const calls = values.some(value => noCalls.test(value));

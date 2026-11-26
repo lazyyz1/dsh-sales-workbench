@@ -205,7 +205,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     readRating: gradeSuggestions.rating,
   });
   const cardCallback = createFeishuCardCallback({ readConfig: readSyncConfig, appId: feishu.appId,
-    companyIdentity, directory: accounts.directory, receiptFor: notices.cardReceipt, confirm: firstResponse.confirm, now });
+    companyIdentity, directory: accounts.directory, receiptFor: notices.cardReceipt, confirm: firstResponse.confirm,
+    cardFor: notices.callbackCard, now });
 
   const oauth = settings.get('oauth');
   const businessLoginApp = () => {
@@ -253,7 +254,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     leadsFor: id => leadServices.projectCustomers(ownedLeadsFor(id), id), ownedLeadsFor,
     firstResponseToday: actor => {
       const team = ownedLeadsFor('manager');
-      return firstResponse.stats(team, peopleFor(team).filter(person => hasAllScope(actor) || person.id === actorId(actor)), businessDate(now()));
+      return firstResponse.report(team, peopleFor(team).filter(person => hasAllScope(actor) || person.id === actorId(actor)), businessDate(now()));
     },
     masterConfigured, collectionStatus, collectorRoutes, r4, transcriptionAvailable: config.harnessEntry === false || sandbox.settings().enabled ? false : undefined,
     enableSalesView: portraitAcceptance,

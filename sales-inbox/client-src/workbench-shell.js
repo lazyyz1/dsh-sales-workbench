@@ -355,12 +355,32 @@
     }
 
     function SetupStep({ step, onStep, sandbox, onPrevious, onConnect }) {
-      const [values, setValues] = useState(() => initialValues(step.fields));
+      const [draft, setDraft] = useState(null);
       const [busy, setBusy] = useState('');
       const [note, setNote] = useState(null);
       const [groups, setGroups] = useState(null);
       const [groupId, setGroupId] = useState('');
       const fields = step.fields || [];
+      const baseline = initialValues(fields);
+      const values = { ...baseline, ...draft?.values };
+      const version = draft?.version ?? step.version;
+      function edit(key, value) {
+        setDraft(current => {
+          const changed = { ...current?.values, [key]: value };
+          if (value === baseline[key]) delete changed[key];
+          return Object.keys(changed).length ? { version: current?.version ?? step.version, values: changed } : null;
+        });
+      }
+      function mergeGroup(result) {
+        setDraft(current => {
+          if (!current) return null;
+          const values = { ...current.values };
+          delete values.chatId;
+          return Object.keys(values).length ? { version: result.version, values } : null;
+        });
+        setGroups(null);
+        onStep(result);
+      }
       async function run(label, body, after) {
         setBusy(label);
         setNote(null);
@@ -375,12 +395,10 @@
       }
       async function saveAndCheck(event) {
         event.preventDefault();
-        const changed = Object.fromEntries(Object.entries(values)
-          .filter(([key, value]) => !(fields.find(field => field.key === key)?.type === 'secret' && value === '')));
-        const saved = await run('保存中…', { action: 'save', step: step.id, values: changed });
+        const saved = await run('保存中…', { action: 'save', step: step.id, values: draft?.values || {}, version });
         if (!saved) return;
-        setValues(initialValues(saved.fields));
-        const checked = await run('检测中…', { action: 'check', step: step.id });
+        setDraft(null);
+        const checked = await run('检测中…', { action: 'check', step: step.id, version: saved.version });
         if (checked) setNote({ text: checked.status === 'ok' ? '已保存，检测通过' : '已保存，检测结果见下方' });
       }
       const actions = step.actions || [];
@@ -388,7 +406,7 @@
         note && h('p', { className: 'sales-feedback', 'data-error': note.error, role: note.error ? 'alert' : 'status' }, note.text),
         fields.length > 0 && h('form', { id: 'sales-setup-form', onSubmit: event => void saveAndCheck(event) },
           ...fields.map(field => h(SetupField, { key: field.key, field, value: values[field.key], disabled: Boolean(busy),
-            onChange: value => setValues(current => ({ ...current, [field.key]: value })) }))),
+            onChange: value => edit(field.key, value) }))),
         ...(step.copy || []).map(row => h(CopyRow, { key: row.label, label: row.label, value: row.value })),
         step.qr && h('div', { className: 'sales-setting-row' },
           h('span', null, h('span', null, '员工安装指引二维码'), h('small', null, '在办公内网打开安装指引。')),
@@ -396,7 +414,8 @@
         h('div', { className: 'sales-person', style: { paddingTop: '14px' } }, h('h3', null, '检测结果'),
           h('span', { className: 'sales-actions' },
             ...actions.filter(action => action.id !== 'list-groups').map(action => button(busy === action.label ? '处理中…' : action.label,
-              { key: action.id, disabled: Boolean(busy), onClick: () => void run(action.label, { action: action.id }) })),
+              { key: action.id, disabled: Boolean(busy), onClick: () => void (action.id === 'create-group'
+                ? run(action.label, { action: action.id, version }, mergeGroup) : run(action.label, { action: action.id })) })),
             actions.some(action => action.id === 'list-groups') && button('选择播报群', { disabled: Boolean(busy),
               onClick: () => void run('读取群…', { action: 'list-groups' }, result => setGroups(result.groups || [])) }),
             quietButton(busy === '检测中…' ? '检测中…' : '重新检测', { disabled: Boolean(busy), onClick: () => void run('检测中…', { action: 'check', step: step.id }) }))),
@@ -404,7 +423,7 @@
           h('select', { value: groupId, onChange: event => setGroupId(event.target.value), 'aria-label': '播报群' },
             h('option', { value: '' }, '选择一个群'), ...groups.map(group => h('option', { key: group.chatId, value: group.chatId }, group.name))),
           button('使用这个群', { className: 'sales-button sales-primary', disabled: !groupId || Boolean(busy),
-            onClick: () => void run('保存群…', { action: 'select-group', chatId: groupId }, result => { setGroups(null); onStep(result); }) }))
+            onClick: () => void run('保存群…', { action: 'select-group', chatId: groupId, version }, mergeGroup) }))
           : caption('机器人还不在任何群里：先在飞书新建群「销售首响播报」，把应用机器人拉进群，再点「选择播报群」。')),
         (step.checks || []).length ? h('ul', { className: 'sales-items', style: { gap: '6px' } },
           ...step.checks.map(check => h('li', { key: check.id, style: { display: 'flex', gap: '10px', alignItems: 'flex-start', padding: '6px 0' } },

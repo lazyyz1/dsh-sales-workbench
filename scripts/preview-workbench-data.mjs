@@ -101,10 +101,16 @@ const setup = {
         fix: '企微后台 → 客户与上下游 → 客户联系 → 权限配置，把杨杨加进「可使用成员」' },
     ] },
     { id: 'tables', title: '飞书表格', status: 'ok', actions: [{ id: 'provision-tables', label: '自动创建表格' }] },
-    { id: 'notify', title: '飞书群与提醒', status: 'todo', actions: [{ id: 'list-groups', label: '读取飞书群' }] },
+    { id: 'notify', title: '飞书群与提醒', status: 'todo', actions: [
+      { id: 'list-groups', label: '读取飞书群' }, { id: 'create-group', label: '创建销售首响播报群' },
+    ], fields: [
+      { key: 'chatId', label: '播报群', type: 'select', value: '', options: [{ value: '', label: '请选择' }] },
+      { key: 'start', label: '上班时间', type: 'time', value: '09:00' },
+      { key: 'enabled', label: '开启提醒', type: 'toggle', value: false },
+    ] },
     { id: 'model', title: 'AI 模型', status: 'ok', fields: [{ key: 'apiKey', label: 'API Key', type: 'secret', value: { set: true } }] },
     { id: 'staff', title: '员工开通', status: 'todo', copy: [{ label: '员工登录链接', value: '/preview/Onboarding' }] },
-  ].map(step => ({ fields: [], checks: [], actions: [], copy: [], ...step })),
+  ].map(step => ({ fields: [], checks: [], actions: [], copy: [], version: 1, ...step })),
 };
 const people = [
   { ...owner, role: 'sales', status: 'active', feishuBound: true, wecomBound: true, customerCount: 8 },
@@ -180,10 +186,18 @@ export function createPreviewData() {
         if (!body) return state.setup;
         if (body.action === 'list-groups') return { groups: [{ chatId: 'oc_example', name: '销售首响播报' }] };
         const step = state.setup.steps.find(item => item.id === (body.step || (body.action === 'provision-tables' ? 'tables' : 'notify')));
+        if (['save', 'select-group', 'create-group'].includes(body.action)) {
+          if (body.version !== step.version) return { error: '配置已变化' };
+          step.version++;
+        }
         if (body.action === 'save') {
           for (const field of step.fields) if (Object.hasOwn(body.values, field.key)) {
             field.value = field.type === 'secret' ? { set: Boolean(body.values[field.key]) } : body.values[field.key];
           }
+        } else if (['select-group', 'create-group'].includes(body.action)) {
+          const field = step.fields.find(row => row.key === 'chatId');
+          field.value = body.chatId || 'oc_created';
+          field.options = [{ value: field.value, label: '销售首响播报' }];
         } else {
           step.status = 'ok';
           for (const check of step.checks) check.status = 'ok';

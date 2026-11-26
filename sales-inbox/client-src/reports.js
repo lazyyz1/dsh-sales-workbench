@@ -167,7 +167,8 @@
         setFactBusy(true);
         setFactError('');
         try {
-          await dailyRequest(role, { id: item.id, date, action: kind + '-confirm', eventId: item.confirmation?.eventId, ...fields });
+          await dailyRequest(role, { id: item.id, date, action: kind + '-confirm', eventId: item.confirmation?.eventId,
+            revision: item.factHistory?.at(-1)?.revision, onBehalfOf: item.onBehalfOf, ...fields });
           setEditor(null);
           setRevision(value => value + 1);
         } catch (error) {
@@ -209,13 +210,15 @@
       const pendingNote = count => count ? count + ' 项待确认' : '已计入';
       const cells = (row, withBar) => report.metrics.map(({ id, status }) => {
         const reviewed = reviewedMetrics[id];
+        const funnelValue = row[{ newLeads: 'newLeads', sale: 'sales', payment: 'payments' }[id]];
         const value = id === 'wechatAdded'
           ? h('span', { className: 'sales-daily-meter' }, h('strong', null, row.wechatAdded),
             withBar && row.wechatAdded > 0 && h('i', { 'aria-hidden': true, style: { width: 42 * row.wechatAdded / max + 'px' } }))
           : reviewed
             ? h('span', { className: 'sales-conversation-count' }, h('strong', null, row[reviewed[0]]),
               row[reviewed[1]] > 0 && h('small', { className: 'sales-muted' }, row[reviewed[1]] + ' ' + reviewed[2]))
-            : h('span', { className: 'sales-muted', 'aria-label': status }, '—');
+            : h('span', { className: 'sales-muted', 'aria-label': status },
+              funnelValue > 0 || status !== '缺来源' ? (funnelValue ?? '—') : '—');
         return h('td', { key: id }, value);
       });
       const showReceipts = role === 'manager' || teamMode;
@@ -314,10 +317,15 @@
           })),
           h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, '合计'), ...cells(report.totals, false),
             ...['followed', 'chatFollowed', 'manualFollowed'].map(key => h('td', { key }, report.activityTotal?.[key] ?? 0)),
-            h('td', null, activity.reduce((sum, item) => sum + item.followEvents, 0)),
-            h('td', null, activity.reduce((sum, item) => sum + item.phoneCustomers, 0)),
+            h('td', null, activity.reduce((sum, item) => sum + (item.followEvents ?? 0), 0)),
+            h('td', null, activity.reduce((sum, item) => sum + (item.phoneCustomers ?? 0), 0)),
             showReceipts && h('td', null, activity.filter(item => item.receipt).length + ' / ' + report.rows.length))))),
-        caption('按客户负责人归属，同一天同一客户去重。统计日期使用新加坡时间。'),
+        caption('表内按事实发生日和当时的负责人汇总，统计日期使用新加坡时间。'),
+        report.leadCohort && h('section', { 'aria-label': '当日新增线索批次转化' }, h('h2', null, '当日新增线索批次转化'),
+          caption('截至 ' + report.today + ' 已核验：' +
+            [['size', '线索'], ['added', '加微'], ['communication', '有效沟通'], ['appointment', '预约'],
+              ['diagnosis', '完成诊断'], ['sale', '成交'], ['payment', '付款']]
+              .map(([key, label]) => label + ' ' + (report.leadCohort[key] ?? 0)).join(' · '))),
         report.firstResponse && h('section', { 'aria-label': '首响统计' }, h('h2', null, '首响统计'),
           h(FirstResponseReport, { rows: report.firstResponse })),
         h('div', { className: 'sales-actions', role: 'group', 'aria-label': '日报事项筛选' },

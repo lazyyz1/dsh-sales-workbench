@@ -89,7 +89,11 @@ export function applyWeComLifecycle(lead, body, at, RequestError, resolveOwner) 
     next = { ...lead, owner, initialOwnerId: lead.initialOwnerId ?? lead.owner?.id,
       wecomOwnerId: owner.id, wecom: { ...lead.wecom, corpId, externalId, memberId, memberName: ownerName.trim(),
         ...matchingClues({ matchingClues: body.matchingClues || {} }) } };
-    Object.assign(event, { type: 'handoff', fromOwner: lead.owner, toOwner: owner,
+    const takeover = next.wecom.createtime * 1000;
+    const previous = Math.max(Date.parse(lead.enteredAt), ...events.filter(row => row.type === 'handoff')
+      .map(row => Date.parse(row.handoffAt || row.at)).filter(Number.isFinite));
+    const handoffAt = takeover > previous && takeover <= Date.parse(at) ? new Date(takeover).toISOString() : at;
+    Object.assign(event, { type: 'handoff', handoffAt, fromOwner: lead.owner, toOwner: owner,
       text: '企微客户转交至 ' + owner.name,
       wecomNotice: { type: 'handoff', ...(resolveOwner ? { recipient: owner.id } : { memberId }) } });
   } else {

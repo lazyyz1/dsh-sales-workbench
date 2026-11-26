@@ -64,6 +64,7 @@ export function followupRecommendation({ lead, messages, picture, dateFor, now }
   };
   const reviewOn = (at, delta) => ({ date: workDay(maxDay(today, addDays(dateFor(at), delta))), type: 'review' });
 
+  const canProactiveOutreach = contact.canProactiveOutreach ?? contact.canFollow;
   if (contact.stopped || (latest && stop.test(latest.text))) {
     return recommendation('pass', '建议 PASS · 停止主动联系', '客户明确限制主动联系，后续保留历史供核对。',
       '暂停主动触达，仅在客户主动提出新的具体问题时核对允许的沟通范围。',
@@ -87,7 +88,12 @@ export function followupRecommendation({ lead, messages, picture, dateFor, now }
       '把原因记进客户档案，停止为本轮投入。客户明确提出新需求时再核对。',
       { blocker: '客户明确拒绝本轮事项', basis: [evidence(latest, '最近客户表态')] });
   }
-  if (contact.canFollow === false || active?.grade === 'C') {
+  const pendingQuestion = !finalSend && latest && received?.id === latest.id && /[？?]|请问|怎么|如何|多少|能否|想了解/.test(latest.text);
+  if (canProactiveOutreach === false && pendingQuestion && contact.canReplyOrConfirmFirstResponse !== false) {
+    return recommendation('reply', '优先回复客户问题', '最新客户消息有待回答的问题。',
+      question?.action || '先答客户这一个问题。', { basis: [evidence(latest, '客户待答问题')] });
+  }
+  if (canProactiveOutreach === false || active?.grade === 'C') {
     return recommendation('watch', '留意 · 等待明确复联许可', '当前事项的跟进条件或复联许可待核对。',
       '仅内部核对客户可能接受的渠道、时间和触达范围。', { blocker: '复联条件待核对' });
   }

@@ -6,14 +6,15 @@ const day = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Singapore', year: 
 const chartDate = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit', day: '2-digit'});
 const chartDay = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Singapore', month: 'numeric', day: 'numeric'});
 const chatDay = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Singapore', month: 'numeric', day: 'numeric', weekday: 'short'});
-const today = day.format(new Date());
+const today = () => day.format(new Date());
 const fmt = (formatter, value) => Number.isFinite(Date.parse(value)) ? formatter.format(new Date(value)) : '';
 const briefDate = value => {
   const date = fmt(day, value);
-  return date === today ? fmt(time, value) : date;
+  return date === today() ? fmt(time, value) : date;
 };
 const draftCache = new Map();
 const replyTargets = new Map();
+const workspaceInstance = Symbol.for('dsh-sales-workbench.workspace-instance');
 const evidenceText = value => String(value ?? '').toLowerCase().replace(/[\p{P}\p{Z}\s]/gu, '');
 const wordSegments = new Intl.Segmenter('zh-CN', { granularity: 'word' });
 export function portraitEvidence(value, evidence, messageId) {
@@ -57,10 +58,15 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   chatEndpoint = '/api/sales/chat-workspace', customer, onOpenDetail, onOpenPhone, onSession, generateOnOpen = false,
   assistantOnly = false, onEvidence, initialMessage, phoneUnavailable, collector, autoRefresh = false } = {}) {
   const lifecycle = new AbortController();
-  const byId = id => root.querySelector('#' + id);
+  const document = root.ownerDocument;
+  const prefix = embedded ? 'sales-chat-' + (document[workspaceInstance] = (document[workspaceInstance] ?? 0) + 1) + '-' : '';
+  const scopedId = id => prefix + id;
+  const scopedMarkup = html => prefix ? html.replace(/\s(id|for|aria-controls)="([\w-]+)"/g,
+    (_, attribute, id) => ' ' + attribute + '="' + scopedId(id) + '"') : html;
+  const byId = id => root.querySelector('#' + scopedId(id));
   if (embedded) {
     root.classList.add('sales-chat', 'sales-chat-embedded');
-    root.innerHTML = nativeMarkup(actor === 'manager');
+    root.innerHTML = scopedMarkup(nativeMarkup(actor === 'manager'));
     root.classList.toggle('sales-chat-assistant-only', assistantOnly);
   }
   const state = {
@@ -81,6 +87,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   };
   let followupRequest = 0;
   let followupPoll;
+  let timelineRefreshTimer;
   const grid = root.querySelector('.desk-grid');
   const dialog = byId('dialog');
   const roleSelect = byId('role');
@@ -189,16 +196,23 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   }
 
   async function refreshTimeline() {
-    if (!active() || state.busy || dialog.open || root.ownerDocument.hidden || lifecycle.signal.aborted) return;
+    if (root.ownerDocument.hidden || lifecycle.signal.aborted) return;
+    if (state.busy) {
+      timelineRefreshTimer ??= setTimeout(() => {
+        timelineRefreshTimer = undefined;
+        void refreshTimeline();
+      }, 250);
+      return;
+    }
+    if (!active()) return;
     const previous = active();
     state.busy = 'refresh-timeline';
     try {
       const data = await api({ lead: previous.id });
       const next = data.active;
-      if (next?.id === previous.id && (next.count !== previous.count || next.syncedAt !== previous.syncedAt ||
-        JSON.stringify(next.messages) !== JSON.stringify(previous.messages))) {
+      if (!lifecycle.signal.aborted && next?.id === previous.id) {
         applyData(data);
-        paintConversation();
+        paintConversation({ incremental: true });
       }
     } catch {
       // A refresh can retry while the workbench or network is temporarily unavailable.
@@ -312,7 +326,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       </button>`).join('') : '<p class="empty">' + (query ? '没有符合搜索条件的客户。' : '此处暂无客户。') + '</p>';
   }
 
-  function paintConversation() {
+  function paintConversation({ incremental = false } = {}) {
     const node = byId('conversation');
     if (!active()) {
       node.innerHTML = '<p class="empty">' + (state.data ? '请选择一位客户。' : '正在载入聊天与跟进…') + '</p>';
@@ -325,10 +339,11 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const rows = [...lead.messages.map(item => ({ message: item, at: item.at })),
       ...lead.followups.map(item => ({ followup: item, at: item.at }))].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     let lastDay = '';
+    const currentDate = today();
     const thread = rows.map(row => {
       const date = fmt(day, row.at);
       const clock = fmt(time, row.at);
-      const divider = date && date !== lastDay ? `<div class="day-divider">${date === today ? '今天 · ' : ''}${escapeHtml(fmt(chatDay, row.at))}</div>` : '';
+      const divider = date && date !== lastDay ? `<div class="day-divider">${date === currentDate ? '今天 · ' : ''}${escapeHtml(fmt(chatDay, row.at))}</div>` : '';
       lastDay = date;
       if (row.followup) return divider + `<article class="follow-note"><h3>跟进记录 · ${escapeHtml(row.followup.author)} · ${clock}</h3>
         <p>${escapeHtml(row.followup.text)}</p>
@@ -350,7 +365,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(syncedAt)) / 60000));
     const syncLabel = lead.bound ? '聊天已同步' + (Number.isFinite(elapsed) ? '（' + elapsed + ' 分钟前）'
       : last ? '（最近消息 ' + fmt(chartDay, lead.lastAt) + ' ' + last + '）' : '') : '待关联企微会话';
-    node.innerHTML = `
+    const markup = scopedMarkup(`
       <header class="conversation-head">
         <div class="conversation-person">
           <div><div class="conversation-title"><h2>${escapeHtml(lead.name)}</h2>${/^[SABC]$/.test(grade) ? '<span class="grade-badge">' + escapeHtml(grade) + ' 级</span>' : ''}</div>
@@ -378,7 +393,18 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
           ${state.actor === 'manager' && lead.bound ? '<button type="button" class="button plain" data-command="bind">调整关联</button>' : ''}
           <button type="button" class="button secondary analysis-mobile-entry" data-command="to-analysis">看分析</button>
         </div>
-      </div>`;
+      </div>`);
+    if (incremental && scrollNode) {
+      const template = root.ownerDocument.createElement('template');
+      template.innerHTML = markup;
+      const refreshed = template.content.querySelector('#' + scopedId('timeline'));
+      const header = node.querySelector('.conversation-head');
+      const newHeader = template.content.querySelector('.conversation-head');
+      if (header.innerHTML !== newHeader.innerHTML) header.replaceWith(newHeader);
+      if (scrollNode.innerHTML !== refreshed.innerHTML) scrollNode.replaceChildren(...refreshed.childNodes);
+    } else {
+      node.innerHTML = markup;
+    }
     const timeline = byId('timeline');
     timeline.scrollTop = prior ?? (rows.length > 12 ? timeline.scrollHeight : 0);
     paintSelection();
@@ -547,6 +573,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         signal: lifecycle.signal, method: 'POST', headers: { 'content-type': 'application/json' },
         body: JSON.stringify({ action: command, id: state.leadId, ...fields }),
       });
+      onSession?.(response);
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || '购买事项操作未完成');
       if (active()) active().purchaseRating = result;
@@ -935,6 +962,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         const endpoint = chatEndpoint.endsWith('/chat') ? chatEndpoint.replace(/chat$/, 'daily') : '/api/sales/daily';
         const res = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' }, signal: lifecycle.signal,
           body: JSON.stringify({ id, ...body }) });
+        onSession?.(res);
         const data = await res.json();
         if (!res.ok) throw new Error(data.error || '补录未完成');
       } else {
@@ -983,7 +1011,9 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         '<label>沟通方式<select name="channel"><option>电话</option><option>会议</option><option>线下</option><option>其他</option></select></label>' +
         '<label>发生了什么<textarea name="note" required maxlength="500"></textarea></label>'],
       'follow-plan': ['新增安排', 'plan', '<label>内容<input name="text" required maxlength="220"></label>' + purchaseOptions +
-        '<label>计划时间<input name="at" type="datetime-local"></label><label><input type="checkbox" name="internal">内部安排</label>'],
+        '<label>计划时间<input name="at" type="datetime-local"></label>' +
+        '<label>联系渠道<select name="channel"><option value="">请选择</option><option>微信</option><option>文字</option><option>电话</option></select></label>' +
+        '<label><input type="checkbox" name="internal" checked>内部安排</label>'],
       'follow-correct': ['修正纪要', 'correct', '<input type="hidden" name="group" value="' + escapeHtml(trigger.group) +
         '"><label>修正内容<textarea name="text" maxlength="360"></textarea></label>'],
       'follow-action': ['记录行动结果', 'action-state', '<input type="hidden" name="actionId" value="' + escapeHtml(trigger.actionId) +
@@ -1006,7 +1036,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       button.setAttribute('aria-selected', String(selected));
       button.tabIndex = selected ? 0 : -1;
     });
-    container.setAttribute('aria-labelledby', 'tab-' + state.tab);
+    container.setAttribute('aria-labelledby', scopedId('tab-' + state.tab));
     if (state.tab === 'portrait') container.innerHTML = renderPortrait();
     else if (state.tab === 'followup') container.innerHTML = renderFollowup();
     else if (state.tab === 'detail') container.innerHTML = renderDetail();
@@ -1014,6 +1044,10 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       container.innerHTML = renderAdvice('review') + '<h3 class="case-library-heading">案例库</h3>' + renderCases();
     } else if (state.tab === 'cases' && !embedded) container.innerHTML = renderCases();
     else container.innerHTML = renderAdvice('reply');
+    if (prefix) {
+      container.querySelectorAll('[id]').forEach(element => { element.id = scopedId(element.id); });
+      container.querySelectorAll('label[for]').forEach(label => { label.htmlFor = scopedId(label.htmlFor); });
+    }
   }
 
   function paint({ conversation = true } = {}) {
@@ -1038,11 +1072,11 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   }
 
   function showDialog(title, body) {
-    byId('dialog-content').innerHTML = `<section class="dialog-inner">
+    byId('dialog-content').innerHTML = scopedMarkup(`<section class="dialog-inner">
       <header class="dialog-head"><h2 id="dialog-title">${escapeHtml(title)}</h2>
         <button type="button" class="dialog-close" data-command="close" aria-label="关闭">×</button></header>
-      <div class="dialog-body">${body}<p id="dialog-error" class="dialog-error" role="alert"></p></div></section>`;
-    dialog.setAttribute('aria-labelledby', 'dialog-title');
+      <div class="dialog-body">${body}<p id="dialog-error" class="dialog-error" role="alert"></p></div></section>`);
+    dialog.setAttribute('aria-labelledby', scopedId('dialog-title'));
     dialog.showModal();
   }
 
@@ -1236,9 +1270,9 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     selected.focus();
   });
   byId('search')?.addEventListener('input', event => { state.query = event.target.value; paintClients(); });
-  byId('analysis').addEventListener('input', event => { if (event.target.id === 'draft-text') rememberDraft(); });
+  byId('analysis').addEventListener('input', event => { if (event.target.id === scopedId('draft-text')) rememberDraft(); });
   byId('analysis').addEventListener('change', event => {
-    if (event.target.id !== 'analysis-history') return;
+    if (event.target.id !== scopedId('analysis-history')) return;
     rememberDraft();
     state.selectedAnalysis.set(state.leadId + ':' + state.tab, event.target.value);
     paintAssistant();
@@ -1255,12 +1289,14 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     if (initialMessage && state.selectedMessage) focusEvidence(state.selectedMessage);
     if (generateOnOpen && (active().messages.some(item => item.text) || active().followups.length)) void action('reply');
   });
-  return () => {
+  const release = () => {
     rememberDraft();
     lifecycle.abort();
     clearTimeout(followupPoll);
+    clearTimeout(timelineRefreshTimer);
     root.replaceChildren();
   };
+  return Object.assign(release, { refresh: refreshTimeline });
 }
 
 const standalone = typeof document === 'undefined' ? null : document.querySelector('[data-chat-standalone]');

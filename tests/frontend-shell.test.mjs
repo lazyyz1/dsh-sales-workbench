@@ -240,7 +240,7 @@ test('the employee only sees personal onboarding when company checks are incompl
   assert.equal(findAll(component(complete.SalesPanel, { initialData }), node => node.props.className === 'sales-page').length, 1);
 });
 
-test('incomplete company checks leave the admin workbench open and everyday settings focus on offboarding', () => {
+test('the admin workbench stays open and everyday settings expose the company wizard', () => {
   const { SalesPanel } = loadTeamFactory([]);
   const initialData = { role: 'admin', setupComplete: false,
     person: { id: 'actor', name: '管理员', role: 'owner' }, leads: [], setup: { steps: [{ id: 'feishu', title: '公司飞书', status: 'todo' }] } };
@@ -251,9 +251,61 @@ test('incomplete company checks leave the admin workbench open and everyday sett
   const normal = loadTeamFactory([], { href: 'http://localhost/sales/team?collector=1' });
   const settings = component(normal.SalesPanel, { initialData });
   assert.match(text(settings), /人员离职.*设备管理/);
-  assert.doesNotMatch(text(settings), /公司飞书|App Secret|存量客户/);
+  for (const label of ['公司飞书', 'AI 判定', '测试实例记录', '飞书知识库']) assert.ok(text(settings).includes(label), label);
   const maintenance = loadTeamFactory([], { href: 'http://localhost/sales/team?setup=1' });
   assert.match(text(component(maintenance.SalesPanel, { initialData })), /公司飞书/);
+});
+
+test('NativeChatWorkspace refreshes on chat facts version changes without disposing its mounted instance', async () => {
+  const source = buildClient();
+  const start = source.indexOf('    function NativeChatWorkspace(');
+  const end = source.indexOf('\n    function ', start + 1);
+  const refs = [];
+  const effects = [];
+  let refIndex;
+  let effectIndex;
+  let mounted = 0;
+  let refreshed = 0;
+  let disposed = 0;
+  const root = {};
+  const componentSource = source.slice(start, end).replace("import(workspaceAssets + 'workspace.js')", 'loadWorkspace()');
+  const workspace = runInNewContext(componentSource + '\nNativeChatWorkspace', {
+    workspaceAssets: '/fixture/',
+    teamApi: '/fixture/', teamMode: true, checkSession() {},
+    useRef() {
+      const index = refIndex++;
+      return refs[index] ??= { current: index === 0 ? root : null };
+    },
+    useState: initial => [initial, () => {}],
+    useEffect(effect, dependencies) {
+      const index = effectIndex++;
+      const previous = effects[index];
+      if (previous && dependencies.every((value, i) => value === previous.dependencies[i])) return;
+      previous?.cleanup?.();
+      effects[index] = { dependencies, cleanup: effect() };
+    },
+    h: (tag, props) => ({ tag, props }),
+    async loadWorkspace() {
+      return { mountChatWorkspace(node) {
+        assert.equal(node, root);
+        mounted++;
+        return Object.assign(() => { disposed++; }, { refresh() { refreshed++; } });
+      } };
+    },
+  });
+  async function draw(leadId, cachedAt) {
+    refIndex = effectIndex = 0;
+    const outer = workspace({ leadId, role: 'person', cachedAt, customer: { id: leadId } });
+    assert.equal(outer.props.id, undefined);
+    await new Promise(resolve => setImmediate(resolve));
+  }
+  await draw('one', 'version-1');
+  await draw('one', 'version-2');
+  await draw('one', 'version-2');
+  assert.deepEqual([mounted, refreshed, disposed], [1, 1, 0]);
+  await draw('two', 'version-2');
+  assert.deepEqual([mounted, refreshed, disposed], [2, 1, 1]);
+  effects[0].cleanup();
 });
 
 test('the administrator computer link resumes live onboarding with the signed-in account', () => {

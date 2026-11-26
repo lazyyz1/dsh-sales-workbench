@@ -1,7 +1,7 @@
 import { reviewProjection } from './ai-review.mjs';
 import { createHash } from 'node:crypto';
 import { communicationSourcesByDate, createReviewData } from './communication-review.mjs';
-import { manualTime, readBusinessFact, saveBusinessFact } from './business-facts.mjs';
+import { factActor, manualTime, readBusinessFact, saveBusinessFact } from './business-facts.mjs';
 
 const appointmentCue = /预约|约(?:一下|时间|个|在|谈)|电话|通话|诊断|面谈|语音|视频会议|演示|到访|见面/;
 const calendarCue = /今天|今早|今晚|明天|明早|明晚|后天|(?:周|星期|礼拜)[一二三四五六日天1-7]|\d{1,2}(?:日|号)|\d{1,2}[-/]\d{1,2}/;
@@ -132,7 +132,7 @@ export function createAppointmentReviews({ file, generate, dateFor, readMessages
     },
     confirm(lead, date, actor, input, write = store) {
       const body = typeof input === 'string' ? { version: input } : input;
-      if (actor !== lead.owner?.id) throw new AppointmentReviewError(403, '由该客户的负责人确认预约');
+      factActor(actor, lead.owner?.id, AppointmentReviewError);
       const days = communicationSourcesByDate(lead, dateFor, readMessages);
       const projected = appointmentStatus(lead, date, days, load());
       const persist = (values, evidence = []) => saveBusinessFact({

@@ -150,12 +150,12 @@ test('owner capability, scoped access, empty lists and unconfigured master remai
   assert.equal(employee.leads[0].capabilities.edit, true);
   const viewRoute = 'daily?view=customer-master&id=' + customerId;
   assert.equal((await env.team(req(viewRoute))).status, 401);
-  assert.equal((await env.team(req(viewRoute, 'b'))).status, 404);
+  assert.equal((await env.team(req(viewRoute, 'b'))).status, 403);
   assert.deepEqual((await (await env.team(req(viewRoute, 'boss'))).json()).syncState, 'unconfigured');
   for (const action of ['plan', 'handoff', 'backfill', 'revoke-backfill', 'queue-status', 'master-upload', 'daily-upload']) {
     assert.equal((await env.team(req('daily', 'boss', { action, id: customerId }))).status, 403, action);
   }
-  assert.equal((await env.team(req('daily', 'b', { action: 'queue-status', id: customerId, queue: 'closed' }))).status, 404);
+  assert.equal((await env.team(req('daily', 'b', { action: 'queue-status', id: customerId, queue: 'closed' }))).status, 403);
   assert.equal((await env.team(req('daily', 'a', { action: 'master-upload', id: customerId }))).status, 503);
   assert.equal(env.remoteCalls(), 0);
   const empty = fixture({ configured: false, initialLeads: [] });

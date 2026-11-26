@@ -16,6 +16,8 @@ const tokenErrors = new Set([42001, 40014]);
 const retryCodes = new Set([-1, 45009, 45011, ...tokenErrors]);
 const userId = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(value);
 const labels = { assigned: '新客分配', 'first-response': '首响超时', due: '今日到期汇总', overdue: '逾期汇总',
+  'first-response-5': '首响提醒 · 5 分钟', 'first-response-15': '首响升级 · 15 分钟',
+  'first-response-30': '首响超时 · 30 分钟', 'daily-overdue': '昨日日报逾期汇总',
   handoff: '客户转交', 'collection-stale': '本机企微采集超时', 'daily-review': '日报待提交',
   'trusted-ip-changed': '企业微信可信 IP 需要更新' };
 const collectionKey = row => JSON.stringify([row.tenant, row.employeeId]);
@@ -27,6 +29,11 @@ function timeOfDay(value, fallback) {
 
 const tiers = ['first-response-5', 'first-response-15', 'first-response-30'];
 const firstNotice = type => type === 'assigned' || tiers.includes(type);
+function titleFor(type, cfg) {
+  const tier = tiers.indexOf(type);
+  const label = labels[type] || '销售工作台提醒';
+  return tier < 0 ? label : label.replace(/\d+ 分钟$/, cfg.stages[tier] + ' 分钟');
+}
 const customerTime = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Singapore',
   dateStyle: 'short', timeStyle: 'short' });
 const cardFields = {
@@ -157,7 +164,7 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
     if (!cfg.corpId || !cfg.secret || !Number.isSafeInteger(cfg.agentId) || cfg.agentId <= 0) {
       throw deliveryError('缺少企微通知 CorpID、Secret 或 AgentId', true);
     }
-    const title = labels[row.type];
+    const title = titleFor(row.type, cfg);
     const touser = directory ? directory.toWeCom(row.recipient, cfg.corpId) : row.recipient;
     if (!touser) throw deliveryError('收件人未绑定当前公司企微或已停用');
     const body = { touser, agentid: cfg.agentId };
@@ -191,7 +198,7 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
 
   function cardFor(row, cfg, response, mention) {
     const isCustomer = ['assigned', 'handoff', ...tiers].includes(row.type);
-    return buildFeishuNoticeCard({ title: labels[row.type], body: row.body, base: cfg.workbenchUrl || gatewayOrigin(),
+    return buildFeishuNoticeCard({ title: titleFor(row.type, cfg), body: row.body, base: cfg.workbenchUrl || gatewayOrigin(),
       leadId: isCustomer ? row.lead : undefined, response, mention, callback: cfg.callback,
       allowReply: ['assigned', 'first-response-5'].includes(row.type) });
   }
@@ -200,15 +207,15 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
 
   function planFirstResponse(db, cfg, lead, response, recipient, at) {
     if (!response || response.state === 'not-tracked' || lead.wecom?.removed || customerLifecycle(lead).isClosed) return;
-    const entered = Date.parse(lead.enteredAt);
+    const entered = Date.parse(response.enteredAt || lead.enteredAt);
     const { working, elapsed } = workingResponseClock(entered, at, cfg.hours);
     if (!working) return;
     const owner = lead.owner?.id;
-    const batch = lead.enteredAt;
+    const batch = response.batch || lead.enteredAt;
     const summary = [String(lead.name).slice(0, 80), lead.source, customerTime.format(entered)].filter(Boolean).join(' · ');
     const existing = db.prepare("SELECT 1 FROM wecom_notifications WHERE type = ? AND lead = ? AND batch = ? AND recipient <> ''");
     const created = (lead.events || []).find(event => event.type === 'import' && event.wecomNotice?.type === 'assigned');
-    if (created && !existing.get('assigned', lead.id, created.id)) {
+    if (created && response.cohort !== 'handoff' && !existing.get('assigned', lead.id, created.id)) {
       enqueue(db, cfg, 'assigned', lead.id, created.id, recipient, summary, at, owner);
     }
     if (!isWaiting(lead, response)) return;
@@ -247,12 +254,11 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
     }
     if (overdueDailyRows && cfg.autoUpload && managers(cfg).length && elapsed >= cfg.autoUploadAt) {
       const yesterday = businessDate(at - day);
-      if (hasNotice.get('overdue', 'daily:team', yesterday)) return;
+      if (hasNotice.get('daily-overdue', 'daily:team', yesterday) || db.prepare(
+        "SELECT 1 FROM wecom_notifications WHERE type = 'overdue' AND lead = 'daily:team' AND batch = ? AND status = 'sent'").get(yesterday)) return;
       const rows = overdueDailyRows(at);
       if (!rows.length) return;
-      const body = ['昨日日报还有 ' + rows.length + ' 位销售待确认。', ...rows.slice(0, 12)
-        .map(row => String(row.name).slice(0, 24) + '昨日日报待确认 ' + row.needsConfirmation + ' 项')].join('\n');
-      for (const id of managers(cfg)) enqueue(db, cfg, 'overdue', 'daily:team', yesterday, id, body, at);
+      for (const id of managers(cfg)) enqueue(db, cfg, 'daily-overdue', 'daily:team', yesterday, id, dailyOverdueNotice(rows), at);
     }
   }
 
@@ -286,7 +292,7 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
         const body = String(lead.name).slice(0, 80) + ' · ' + labels.handoff + '，请查看客户卡。';
         enqueue(db, cfg, 'handoff', lead.id, event.id, receiver, body, at, event.toOwner?.id);
       }
-      if (!readRating || readRating(lead)?.canFollow !== false) planFirstResponse(db, cfg, lead, responses.get(lead.id), recipient, at);
+      planFirstResponse(db, cfg, lead, responses.get(lead.id), recipient, at);
     }
     if (lastDailyPlanMinute !== Math.floor(at / minute)) {
       planDailyNotices(db, at, cfg, leads, recipients, employees, known);
@@ -313,6 +319,10 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
     return ['共 ' + rows.length + ' 位客户，请在工作台查看跟进计划。', ...listed].join('\n');
   }
 
+  function dailyOverdueNotice(rows) {
+    return ['昨日日报还有 ' + rows.length + ' 位销售待确认。', ...rows.slice(0, 12)
+      .map(row => String(row.name).slice(0, 24) + '昨日日报待确认 ' + row.needsConfirmation + ' 项')].join('\n');
+  }
 
   async function updateCards(db, cfg, responses, stopped) {
     if (!cfg.enabled || !feishu?.configured()) return;
@@ -329,7 +339,9 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
       WHERE message_id = ? AND card_target IS ?`);
     for (const row of due) {
       if (stopped() || !settings(readConfig()).enabled) break;
-      const response = responses.get(row.lead);
+      const states = responses.get(row.lead);
+      const response = Array.isArray(states) ? states.find(item => item.ownerId === row.owner_id &&
+        (row.type === 'assigned' ? item.cohort === 'intake' : item.batch === row.batch)) : states;
       if (!response || response.state === 'not-tracked') continue;
       const revision = firstResponseCardRevision(response);
       if (revision === row.card_revision || (row.card_revision?.startsWith('replied:') && response.state !== 'replied')) continue;
@@ -393,12 +405,12 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
         if (firstNotice(row.type)) {
           lead = loadLeads().find(item => item.id === row.lead);
           response = lead && firstResponse?.snapshot([lead], time).get(lead.id);
-          if (!trackedLead(lead, time, cfg) || !response || lead.wecom.removed || customerLifecycle(lead).isClosed ||
-              readRating?.(lead)?.canFollow === false) {
+          if (!trackedLead(lead, time, cfg) || !response || lead.wecom.removed || customerLifecycle(lead).isClosed) {
             reason = '客户不在当前首响提醒范围';
           } else if (row.type !== 'assigned' && response.state === 'replied') {
             reason = '客户已首响';
-          } else if (row.owner_id && row.owner_id !== lead.owner?.id) {
+          } else if ((row.owner_id && row.owner_id !== lead.owner?.id) ||
+              (row.type === 'assigned' ? response.cohort === 'handoff' : response.batch && response.batch !== row.batch)) {
             reason = '负责人已变化';
           } else if (cfg.channel === 'feishu' && row.type === 'first-response-15' && row.recipient !== cfg.chatId) {
             reason = '首响播报群已变化';
@@ -407,6 +419,12 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
             finishUnsent.run(row.status, row.reason, time + 15000, row.updated, cfg.channel, ...compare);
             continue;
           }
+        }
+        if (row.type === 'daily-overdue') {
+          const rows = row.batch === businessDate(time - day) && cfg.autoUpload && managers(cfg).includes(row.recipient)
+            ? overdueDailyRows?.(time) || [] : [];
+          if (!rows.length) reason = '昨日日报已无待确认事项';
+          else row.body = dailyOverdueNotice(rows);
         }
         if (!reason && readRating && ['due', 'overdue'].includes(row.type)) {
           const current = loadLeads().filter(includeDailyLead);
@@ -444,7 +462,8 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
           result.run('failed', reason, row.attempts + 1, delay ? now() + delay : null, now(), channel, null, null, null, null, ...key);
         }
       }
-      await updateCards(db, cfg, firstResponse?.snapshot(loadLeads(), now()) ?? responses, stopped);
+      await updateCards(db, cfg, firstResponse?.snapshotBatches?.(loadLeads(), now()) ??
+        firstResponse?.snapshot(loadLeads(), now()) ?? responses, stopped);
     } finally {
       db?.close();
       busy = false;
@@ -478,5 +497,5 @@ export function createNotifications({ folder, readConfig, loadLeads, firstRespon
   const timeouts = date => readLedger(db => db.prepare("SELECT 1 FROM sqlite_master WHERE name = 'first_response_timeouts'").get()
     ? db.prepare('SELECT lead, owner, at FROM first_response_timeouts WHERE date = ?').all(date) : [], []);
 
-  return { tick, status, cardReceipt, timeouts };
+  return { tick, status, cardReceipt, timeouts, callbackCard: (row, response) => cardFor(row, settings(readConfig()), response) };
 }

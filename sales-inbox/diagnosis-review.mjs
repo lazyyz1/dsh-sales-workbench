@@ -1,7 +1,7 @@
 import { reviewProjection } from './ai-review.mjs';
 import { createHash } from 'node:crypto';
 import { communicationSourcesByDate, createReviewData } from './communication-review.mjs';
-import { manualTime, readBusinessFact, saveBusinessFact } from './business-facts.mjs';
+import { factActor, manualTime, readBusinessFact, saveBusinessFact } from './business-facts.mjs';
 
 const diagnosisCue = /诊断/;
 const resultCue = /卡点|发现|结论|确认|问题|原因|定位|建议|改进/;
@@ -106,7 +106,7 @@ export function createDiagnosisReviews({ file, generate, dateFor, readMessages, 
     },
     confirm(lead, date, actor, input, write = store) {
       const body = typeof input === 'string' ? { version: input } : input;
-      if (actor !== lead.owner?.id) throw new DiagnosisReviewError(403, '由该客户的负责人确认诊断完成');
+      factActor(actor, lead.owner?.id, DiagnosisReviewError);
       const records = communicationSourcesByDate(lead, dateFor, readMessages).get(date);
       const projected = diagnosisStatus(lead, date, records, load());
       const persist = (values, evidence = []) => saveBusinessFact({

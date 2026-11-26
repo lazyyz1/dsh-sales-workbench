@@ -130,15 +130,15 @@ test('temporary sales view scopes an admin session to their own customers and pr
   await jsonOf(app.team('setup', admin), 403);
   await jsonOf(app.team('notify-settings', admin), 403);
   const view = id => app.team('daily?view=customer-dossier&id=' + id, admin);
-  await jsonOf(view(other.id), 404);
-  await jsonOf(app.team('chat?lead=' + other.id, admin), 404);
+  await jsonOf(view(other.id), 403);
+  await jsonOf(app.team('chat?lead=' + other.id, admin), 403);
   const chats = await jsonOf(app.team('chat?lead=' + mine.id, admin));
   assert.deepEqual(chats.customers.map(item => item.id), [mine.id]);
   const dossier = await jsonOf(view(mine.id));
   assert.equal(dossier.history.previewOnly, true);
   const edit = (version, value, id = mine.id) => app.team('daily', admin,
     { action: 'dossier-edit', id, version, changes: { budget: { value } } });
-  await jsonOf(edit(dossier.version, '2万', other.id), 404);
+  await jsonOf(edit(dossier.version, '2万', other.id), 403);
   const saved = await jsonOf(edit(dossier.version, '2万'));
   assert.equal(saved.fields.budget.value, '2万');
   assert.equal((await jsonOf(edit(saved.version, ''))).fields.budget.state, 'cleared');
@@ -149,7 +149,8 @@ test('temporary sales view scopes an admin session to their own customers and pr
 });
 
 function shape(step, id) {
-  keys(step, 'id title status summary fields copy checks actions' + (id === 'staff' ? ' qr' : ''));
+  keys(step, 'id title status summary fields copy checks actions version' + (id === 'staff' ? ' qr' : ''));
+  assert.match(step.version, /^[a-f0-9]{64}$/);
   assert.equal(step.id, id);
   assert.ok(['ok', 'warn', 'error', 'todo'].includes(step.status));
   for (const field of step.fields) {
@@ -247,10 +248,11 @@ test('imports the old config once, encrypts credentials and never echoes secrets
   const old = await jsonOf(app.hv('setup'));
   assert.deepEqual(old.steps[1].fields.find(field => field.key === 'secret').value, { set: true });
   const fresh = 'replacement-secret-known-only-to-fixture';
-  const after = shape(await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', values: { appId, appSecret: fresh } })), 'feishu');
+  const after = shape(await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', version: old.steps[0].version,
+    values: { appId, appSecret: fresh } })), 'feishu');
   assert.deepEqual(after.fields.find(field => field.key === 'appSecret').value, { set: true });
   assert.ok(!JSON.stringify(after).includes(fresh));
-  const preserved = await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', values: { appSecret: '' } }));
+  const preserved = await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', version: after.version, values: { appSecret: '' } }));
   assert.deepEqual(preserved.fields.find(field => field.key === 'appSecret').value, { set: true });
   assert.equal(app.settings.get('feishu').appSecret, fresh);
   const configRows = workbenchFor(app.folder).read(db => db.prepare('SELECT * FROM workbench_config').all());
@@ -328,7 +330,9 @@ test('checks success and failure for all wizard steps, provisions tables and cor
     assert.fail('Unexpected fixture path ' + path);
   } });
   const admin = app.login('admin', { admin: true });
-  const post = async (action, step, values) => jsonOf(app.team('setup', admin, { action, step, values }));
+  const versionOf = async step => (await jsonOf(app.team('setup', admin))).steps.find(row => row.id === step).version;
+  const post = async (action, step, values) => jsonOf(app.team('setup', admin, { action, step, values,
+    ...((action === 'create-group' || action === 'save') && { version: await versionOf(step || 'notify') }) }));
   const checked = id => post('check', id).then(step => shape(step, id));
   await post('save', 'feishu', { appId, appSecret: secret });
   assert.deepEqual((await checked('feishu')).checks.map(check => check.status), ['ok', 'ok', 'ok']);
@@ -359,9 +363,16 @@ test('checks success and failure for all wizard steps, provisions tables and cor
   assert.equal((await checked('notify')).checks[0].status, 'error');
   assert.equal((await post('create-group')).id, 'notify');
   assert.deepEqual(await post('list-groups'), { groups: [{ chatId: 'oc_fixture', name: '销售首响播报' }] });
-  const selected = await jsonOf(app.hv('setup', { action: 'select-group', chatId: 'oc_fixture' }));
+  const beforeSelect = await versionOf('notify');
+  const selected = await jsonOf(app.hv('setup', { action: 'select-group', chatId: 'oc_fixture_two', version: beforeSelect }));
   shape(selected, 'notify');
-  await post('save', 'notify', { enabled: true, start: '08:00', end: '18:00', minutes1: 3, minutes2: 9, minutes3: 20 });
+  assert.equal(selected.fields.find(field => field.key === 'chatId').value, 'oc_fixture_two');
+  assert.equal((await jsonOf(app.hv('setup', { action: 'save', step: 'notify', version: beforeSelect, values: { chatId: '' } }), 409)).code,
+    'CONFIG_CHANGED');
+  const restored = await jsonOf(app.hv('setup', { action: 'select-group', chatId: 'oc_fixture', version: selected.version }));
+  const saved = await jsonOf(app.hv('setup', { action: 'save', step: 'notify', version: restored.version,
+    values: { enabled: true, start: '08:00', end: '18:00', minutes1: 3, minutes2: 9, minutes3: 20 } }));
+  assert.equal(saved.fields.find(field => field.key === 'chatId').value, 'oc_fixture');
   assert.equal(app.settings.get('worker').notify.enabledAt, new Date(app.now()).toISOString());
   assert.deepEqual(app.settings.get('worker').notify.escalationMinutes, [3, 9, 20]);
   assert.equal((await checked('notify')).status, 'ok');
@@ -376,7 +387,8 @@ test('checks success and failure for all wizard steps, provisions tables and cor
   assert.deepEqual(staff.checks.map(({ id, status }) => [id, status]), [['installer', 'error'], ['package', 'error']]);
   await post('save', 'feishu', { appId: '' });
   assert.equal((await checked('staff')).status, 'error');
-  assert.equal((await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', values: { unknown: true } }), 400)).code, 'INVALID_VALUES');
+  assert.equal((await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', version: await versionOf('feishu'),
+    values: { unknown: true } }), 400)).code, 'INVALID_VALUES');
 });
 
 test('wizard timeout returns the affected step and aborts its upstream request', async t => {
@@ -384,7 +396,8 @@ test('wizard timeout returns the affected step and aborts its upstream request',
   const app = fixture(t, { timeout: 30, network: (_, { signal }) => new Promise((_, reject) => {
     signal.addEventListener('abort', () => { aborted = true; reject(signal.reason); }, { once: true });
   }) });
-  await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', values: { appId, appSecret: secret } }));
+  const { steps } = await jsonOf(app.hv('setup'));
+  await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', version: steps[0].version, values: { appId, appSecret: secret } }));
   const result = shape(await jsonOf(app.hv('setup', { action: 'check', step: 'feishu' })), 'feishu');
   assert.ok(result.checks.every(item => item.status === 'error' && item.message === '检测超时，请重试'));
   assert.ok(aborted);

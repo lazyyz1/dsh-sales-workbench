@@ -104,6 +104,8 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
           candidate: { grade: active.candidate.grade, status: active.candidate.status } },
         products: purchase.items.map(item => ({ id: item.id, name: item.name })),
         status: purchase.status, legacy: purchase.legacy, canFollow: purchase.canFollow,
+        canReplyOrConfirmFirstResponse: purchase.canReplyOrConfirmFirstResponse,
+        canRecordInternalWork: purchase.canRecordInternalWork, canProactiveOutreach: purchase.canProactiveOutreach,
       }, effectiveGrade: active?.effective?.grade || '', manualGrade: lead.grade || '',
         ...(purchasePlanApplies(lead, purchase) ? {} : { nextStep: '', nextAt: '' }) };
     }

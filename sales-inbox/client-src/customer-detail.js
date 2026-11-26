@@ -93,9 +93,9 @@
               ...(lead.autoGradeEnabled
                 ? [option('__auto', '跟随系统评级'), option('__clear', '人工清空评级')]
                 : [option('', '待分级')]), ...['S', 'A', 'B', 'C'].map(item => option(item, item + ' 级')))),
-            lead.queueStatus !== 'closed' && lead.purchaseRating?.canFollow !== false &&
+            lead.queueStatus !== 'closed' && lead.purchaseRating?.canProactiveOutreach !== false &&
               label('计划跟进日期', h('input', { name: 'nextAt', type: 'date', defaultValue: lead.nextAt || '' }))),
-          lead.queueStatus !== 'closed' && lead.purchaseRating?.canFollow !== false &&
+          lead.queueStatus !== 'closed' && lead.purchaseRating?.canProactiveOutreach !== false &&
             label('下一步跟进', h('input', { key: suggestedStep || 'saved', name: 'nextStep', type: 'text', maxLength: 240, defaultValue: suggestedStep || lead.nextStep || '' })),
           label('联系限制', h('input', { name: 'contactRestriction', type: 'text', maxLength: 240, defaultValue: lead.contactRestriction || '' })),
           label('客户备注', h('textarea', { name: 'note', maxLength: 500, defaultValue: lead.note || '' })),
@@ -129,18 +129,22 @@
 
     function FirstResponseReport({ rows }) {
       return h('div', { className: 'sales-daily-table' }, h('table', { 'aria-label': '首响统计' },
-        h('thead', null, h('tr', null, ...['销售', '平均分钟', '中位分钟', '超时', '未知']
+        h('thead', null, h('tr', null, ...['销售', '当日进线', '当日接管', '批次按时', '批次未达标', '平均工作分钟',
+          '中位工作分钟', '当日实际触发超时', '批次待核']
           .map(label => h('th', { key: label, scope: 'col' }, label)))),
         h('tbody', null, ...rows.map(row => h('tr', { key: row.id },
-          h('th', { scope: 'row' }, row.name), h('td', null, row.averageMinutes ?? '—'),
+          h('th', { scope: 'row' }, row.name), h('td', null, row.cohort?.intake ?? 0), h('td', null, row.cohort?.handoff ?? 0),
+          h('td', null, row.cohort?.withinSla ?? 0), h('td', null, row.cohort?.missed ?? 0),
+          h('td', null, row.averageMinutes ?? '—'),
           h('td', null, row.medianMinutes ?? '—'), h('td', null, row.overdue), h('td', null, row.unknown))))));
     }
 
     function FirstResponsePanel({ response, owner, confirming, matching, candidates, busy, onAsk, onConfirm, onMatch, onConfirmMatch }) {
-      const label = response.state === 'replied' ? '已首响 · ' + response.minutes + ' 分钟 · ' +
-        (response.source === 'chat' ? '聊天' : '人工确认') : response.state === 'waiting' ? '待人工首响' :
+      const label = response.state === 'replied' ? '已首响 · ' + response.minutes + ' 工作分钟 · ' +
+        ({ chat: '聊天', manual: '点击确认', backfill: '实际回复补录' }[response.source] || '已核验') : response.state === 'waiting' ? '待人工首响' :
         response.state === 'not-tracked' ? '未纳入首响统计' : response.reason === 'possible-reply' ? '可能已回复（待匹配）' :
-        response.reason === 'collection-not-fresh' ? '首响未知 · 采集未更新' : '首响未知 · 会话未匹配';
+        response.reason === 'collection-not-fresh' ? '首响未知 · 采集未更新' :
+        response.reason === 'unverified-message-type' ? '首响未知 · 消息类型待核' : '首响未知 · 会话未匹配';
       return h('section', { className: 'sales-section', 'aria-label': '首响' },
         caption(label, { role: 'status' }),
         response.reason === 'possible-reply' && onMatch && button('确认是这位客户', { onClick: onMatch }),
@@ -252,7 +256,7 @@
           ...nav.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': (panel === id || panel === 'phone' && id === 'follow') ? 'step' : undefined,
             onClick: () => id === 'reply' ? openReply(false) : setPanel(id) }, label,
           id === 'chat' && h('small', null, lead.chatFacts?.count ?? recentChats.length)))),
-        h('div', { className: 'sales-split-main sales-detail-main', id: 'sales-detail' },
+        h('div', { className: 'sales-split-main sales-detail-main' },
           h('header', { className: 'sales-customer-header' },
             h('div', null, h('div', { className: 'sales-customer-name' }, h('h2', null, lead.name),
               displayGrade(lead) && gradeLabel(displayGrade(lead)), pill(customerStatus.text, customerStatus.tone),
@@ -270,7 +274,7 @@
               h('div', { className: 'sales-actions' },
                 teamMode && button('生成回复草稿', { className: 'sales-button sales-primary', disabled: !recentChats.length && !followups.length,
                   onClick: () => openReply(true) }),
-                canFollow && dailyAgents && advice && !portrait?.stale && chat?.purchaseRating?.canFollow !== false &&
+                canFollow && dailyAgents && advice && !portrait?.stale && chat?.purchaseRating?.canProactiveOutreach !== false &&
                   lead.queueStatus !== 'closed' && button('设为下一步', { onClick: setPlan }))),
             h('div', null,
               setting('首响', '加入到第一条人工回复', first?.state === 'replied' ? h(Fragment, null,
@@ -327,6 +331,7 @@
     function NativeChatWorkspace({ leadId, role, cachedAt, initialTab, customer, onOpenDetail, onOpenPhone,
       assistantOnly, generateOnOpen, onEvidence, initialMessage, phoneUnavailable, canSyncWeCom }) {
       const mount = useRef(null);
+      const workspace = useRef(null);
       const current = useRef(null);
       current.current = { customer, onOpenDetail, onOpenPhone, onEvidence };
       const [error, setError] = useState('');
@@ -335,7 +340,7 @@
         let disposed = false;
         let release;
         import(workspaceAssets + 'workspace.js').then(({ mountChatWorkspace }) => {
-          if (!disposed) release = mountChatWorkspace(node, { actor: role, leadId, embedded: true, initialTab,
+          if (!disposed) workspace.current = release = mountChatWorkspace(node, { actor: role, leadId, embedded: true, initialTab,
             assistantOnly, generateOnOpen, initialMessage, phoneUnavailable, onSession: checkSession, customer: () => current.current.customer,
             onOpenDetail: onOpenDetail ? () => current.current.onOpenDetail() : undefined,
             onOpenPhone: onOpenPhone ? () => current.current.onOpenPhone() : undefined,
@@ -351,10 +356,12 @@
         });
         return () => {
           disposed = true;
+          workspace.current = null;
           release?.();
         };
-      }, [leadId, role, cachedAt, initialTab, assistantOnly, generateOnOpen, initialMessage, phoneUnavailable, canSyncWeCom]);
-      return h('section', { className: 'sales-workspace-pane', id: 'sales-detail', 'aria-label': '聊单分析' },
+      }, [leadId, role, initialTab, assistantOnly, generateOnOpen, initialMessage, phoneUnavailable, canSyncWeCom]);
+      useEffect(() => { void workspace.current?.refresh(); }, [cachedAt]);
+      return h('section', { className: 'sales-workspace-pane', 'aria-label': '聊单分析' },
         h('link', { rel: 'stylesheet', href: workspaceAssets + 'workspace.css' }),
         error ? caption(error, { role: 'alert' }) : null,
         h('div', { ref: mount }));

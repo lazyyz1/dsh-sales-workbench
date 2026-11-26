@@ -208,11 +208,11 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
   .case-fields textarea { min-height: 68px; resize: vertical; }
   .empty { color: var(--muted); padding: 18px 10px; font-size: 12.5px; }
   .timeline .empty { margin: 10px auto; max-width: 360px; text-align: center; }
-  #dialog {
+  .sales-chat dialog {
     width: min(94vw, 490px); max-height: 88dvh; border: 1px solid var(--line-strong);
     border-radius: 12px; color: var(--ink); background: var(--surface); box-shadow: var(--shadow); padding: 0; overflow-y: auto;
   }
-  #dialog::backdrop { background: rgb(25 37 56 / 31%); }
+  .sales-chat dialog::backdrop { background: rgb(25 37 56 / 31%); }
   .dialog-inner { padding: 17px; }
   .dialog-head { display: flex; gap: 10px; align-items: start; justify-content: space-between; margin-bottom: 12px; }
   .dialog-head h2 { font-size: 17px; }
@@ -475,7 +475,7 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
 .sales-chat-embedded .button.primary:hover { background: var(--ink); filter: none; opacity: .86; }
 .sales-chat-embedded .button.secondary { border-color: var(--line-strong); background: var(--surface); }
 .sales-chat-embedded .button.plain { color: var(--secondary); }
-.sales-chat-embedded #dialog { border: 0; border-radius: 20px; box-shadow: 0 16px 48px rgba(15,17,21,.16); }
+.sales-chat-embedded dialog { border: 0; border-radius: 20px; box-shadow: 0 16px 48px rgba(15,17,21,.16); }
 .sales-chat-embedded .notice[data-tone="error"] { color: var(--danger); }
 .sales-chat .analysis-block small, .sales-chat .assistant-settings dt { color: var(--muted); font-size: 12px; }
 .sales-chat .portrait-summary, .sales-chat .review-summary { display: grid; gap: 10px; }

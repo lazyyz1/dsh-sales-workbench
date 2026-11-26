@@ -1,7 +1,8 @@
 import { join } from 'node:path';
 import { createCustomerMaster } from '../customer-master.mjs';
 import { createDailyUpload } from '../daily-upload.mjs';
-import { businessDate, createSalesDaily } from '../sales-daily.mjs';
+import { businessDate, createSalesDaily, DailyError } from '../sales-daily.mjs';
+import { createFunnelLedger } from '../business-facts.mjs';
 import { replyKnowledgeFor } from '../feishu-reply-knowledge.mjs';
 
 export function createReportServices({ folder, originalCustomers, wecomReportTable, feishuConfig, feishuReportTables,
@@ -75,6 +76,7 @@ export function createDailyService({ load, updateLead, storage, peopleFor, inclu
     readMessages: chatWorkspace.readMessages, firstResponse,
     projectCustomer,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews,
+    funnelLedger: createFunnelLedger({ storage, dateFor: businessDate, ErrorType: DailyError }),
     customerMaster, dailyUpload, dossiers, queueDossier: portraitAcceptance ? undefined : localWeCom.queueDossier,
     leadBusy,
     readDailyConfig: () => readSyncConfig().daily, commitReviewChanges: localWeCom.commitCustomerAnalysis,

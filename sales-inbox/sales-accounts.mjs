@@ -345,21 +345,22 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     if (endpoint === 'first-response' && request.method === 'POST' && firstResponse) {
       const rejected = readOnlyResponse?.(request);
       if (rejected) return rejected;
-      const { customerId, conversationId } = await request.json();
+      const { customerId, conversationId, repliedAt, evidence } = await request.json();
       if (typeof customerId !== 'string' || (conversationId != null && typeof conversationId !== 'string')) {
         throw new RequestError(400, '请选择客户或会话');
       }
       return business(() => json({ firstResponse: conversationId ? firstResponse.confirmLegacyMatch(customerId, person.id, conversationId)
-        : firstResponse.confirm(customerId, person.id) }));
+        : firstResponse.confirm(customerId, person.id, { repliedAt, evidence, realActorId: actor.realActorId }) }));
     }
     if (endpoint === 'customers' && request.method === 'GET') {
       const capabilities = { viewTeam: manager, uploadDaily: session.role === 'sales' };
+      const responseReport = firstResponseToday?.(actor);
       return json({ ...r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role),
         ...(setup?.linked && { wecomBindingStatus: setup.bindingStatus }),
         ...(canSwitchView && { viewMode: salesView ? 'sales' : 'admin' }),
         person: { ...person, role: manager ? 'owner' : session.role, feishuBound: true, capabilities },
         ...(session.role === 'admin' ? { peopleAdmin: true } : {}),
-        leads: leadsFor(actor), firstResponseToday: firstResponseToday?.(actor),
+        leads: leadsFor(actor), firstResponseToday: responseReport?.rows, firstResponseTodayTotals: responseReport?.total,
         pendingClaims: localWeCom?.pendingClaimCount?.(session.identity?.tenantKey, actor) ?? 0,
         transcriptionAvailable, customerMaster: { configured: typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured } });
     }

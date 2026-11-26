@@ -2,11 +2,10 @@ import { createHash } from 'node:crypto';
 import { existsSync, readdirSync, realpathSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
-import { archiveMessageTypes, archivePayloadColumns, serializeArchiveMessage } from './archive-messages.mjs';
+import { archiveMessageTypes, archivePayloadColumns, outgoingMessageKind, serializeArchiveMessage } from './archive-messages.mjs';
 
 export const digest = value => createHash('sha256').update(JSON.stringify(value)).digest('hex');
 // The raw system types classified by the 0.0.18 parser, including old stubs tagged unsupported.
-const systemRawTypes = new Set([38, 40, 501, 503, 671, 10000, 1001, 1002, 1004, 1006, 1017, 1018, 1022, 1051, 1052, 1055, 1073, 2063]);
 
 function read(archiveHome, callback, empty) {
   const file = join(archiveHome, 'serverData', 'archive.db');
@@ -166,9 +165,7 @@ export function archiveSource(db, source, installation, externalIds, selectDelta
       : { messages: allMessages.all(source, chat.id).map(serialize).filter(Boolean) };
     const timeline = (selected.times || selected.messages).filter(row => Number.isFinite(Date.parse(row.at)));
     const firstAt = timeline.reduce((first, row) => !first || Date.parse(row.at) < Date.parse(first) ? row.at : first, '');
-    const firstOutgoingAt = timeline.filter(row => row.direction === 'outgoing' &&
-      !systemRawTypes.has(Number(row.raw_type)) &&
-      (!(row.kind === 'placeholder' || row.type === 'unsupported') || (row.raw_type != null && /^-?\d+$/.test(row.raw_type)))).reduce(
+    const firstOutgoingAt = timeline.filter(row => outgoingMessageKind(row) === 'human').reduce(
       (first, row) => !first || Date.parse(row.at) < Date.parse(first) ? row.at : first, '');
     const { times, ...selection } = selected;
     const addedAt = addition.iterate(source, chat.id).find(row => Number.isFinite(Date.parse(row.at)) &&

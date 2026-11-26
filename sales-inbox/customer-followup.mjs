@@ -2,7 +2,7 @@ import { actorId, assertActorCurrent, can, canReadOwner, hasAllScope, withBrowse
 import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { customerLifecycle } from './customer-lifecycle.mjs';
-import { purchasePlanApplies } from './purchase-grading.mjs';
+import { outreachPlanMatches, purchasePlanApplies } from './purchase-grading.mjs';
 import { redactConversationText } from './sales-grading.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { readBody, reply } from './core/http.mjs';
@@ -22,16 +22,24 @@ const categories = ['customer', 'sales', 'results', 'blockers'];
 const automationNames = new Set(['purchase-grade', 'grade', 'handoff', 'queue-status']);
 const eligibleSuggestion = (picture, ids) => picture.stage !== '已结束' && picture.contact.canFollow && !picture.purchases.some(item =>
   (ids.length === 0 || ids.includes(item.id)) && ['stopped', 'closed', 'paused', 'won'].includes(item.restriction));
+const permittedPlan = (item, contact, dateFor) => outreachPlanMatches({
+  nextStep: item.text, nextAt: dateFor(item.at), nextPurchaseId: item.purchaseId, nextOutreachChannel: item.channel,
+}, contact.outreachPermission);
 
-function pictureOf(lead, dossier, rating, appointments, actions) {
+function pictureOf(lead, dossier, rating, appointments, actions, dateFor) {
   const useActive = rating?.active;
   const legacy = rating?.legacy || (lead.grade === 'D' ? { grade: 'D', reason: lead.cReason || '' } : null);
   const scope = rating?.items || [];
   const stop = Boolean(rating?.globalStop || legacy?.grade === 'D' || /(?:不要|别|请勿)(?:再|主动)?联系/.test(lead.contactRestriction || ''));
-  const canFollow = !stop && (rating?.canFollow ?? true);
+  const canProactiveOutreach = rating?.canProactiveOutreach ?? !stop;
+  const canFollow = canProactiveOutreach;
+  const contact = { stopped: stop && !canProactiveOutreach, canFollow,
+    canProactiveOutreach, canReplyOrConfirmFirstResponse: true, canRecordInternalWork: true,
+    outreachPermission: rating?.canProactiveOutreach ? { ...useActive.restriction.allowance, purchaseId: useActive.id } : null,
+    description: clean(dossier?.fields?.contact?.value || lead.contactRestriction) };
   const lifecycle = customerLifecycle(lead);
   const owner = currentName(lead.owner);
-  const livePlan = purchasePlanApplies(lead, rating) && canFollow && lifecycle.activePlan.nextStep;
+  const livePlan = lifecycle.activePlan.nextStep;
   const plan = livePlan ? [{ id: 'existing-plan', type: 'plan', state: 'pending', text: clean(lifecycle.activePlan.nextStep),
     owner, at: lifecycle.activePlan.nextAt || null, precision: 'date', purchaseId: lead.nextPurchaseId || useActive?.id || null,
     source: '销售已保存计划' }] : [];
@@ -40,7 +48,7 @@ function pictureOf(lead, dossier, rating, appointments, actions) {
     label: item.label, state: item.state, manual: item.manual, value: clean(item.value, 400),
     evidenceId: item.source?.evidenceId || null,
   }]));
-  return { owner, stage: lifecycle.stage, contact: { stopped: stop, canFollow, description: clean(lead.contactRestriction || fields.contact?.value) },
+  return { owner, stage: lifecycle.stage, contact,
     fields, legacy: legacy ? { grade: legacy.grade || null, reason: clean(legacy.reason), cleared: Boolean(legacy.cleared) } : null,
     activePurchaseId: useActive?.id || null,
     purchases: scope.map(item => ({ id: item.id, name: clean(item.name, 100),
@@ -52,6 +60,7 @@ function pictureOf(lead, dossier, rating, appointments, actions) {
         [key, { value: clean(value.value, 400), state: value.state, manual: Boolean(value.manual) }])) })),
     actions: [...plan, ...confirmed, ...actions].map(item => ({ ...item,
       blocked: item.state === 'pending' && item.type !== 'internal' && (!canFollow ||
+        (item.type === 'plan' && (item.id === 'existing-plan' ? !purchasePlanApplies(lead, rating) : !permittedPlan(item, contact, dateFor))) ||
         scope.some(purchase => purchase.id === item.purchaseId && !purchase.permittedOutreach)) })),
   };
 }
@@ -187,13 +196,14 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
   const stamp = () => new Date(now()).toISOString();
   function scope(id, actor) {
     const lead = typeof id === 'string' && getLead(id);
-    guard(lead && canReadOwner(actor, lead.owner?.id), 404, '当前身份找不到此客户');
+    guard(lead, 404, '找不到此客户');
+    guard(canReadOwner(actor, lead.owner?.id), 403, '无权访问当前客户的跟进档案');
     return lead;
   }
   function current(lead, row = currentFile(lead.id)) {
     const messages = readMessages(lead);
     const dossier = dossierFor(lead, messages);
-    const picture = pictureOf(lead, dossier, ratingFor(lead), appointmentsFor(lead, messages), row.actions);
+    const picture = pictureOf(lead, dossier, ratingFor(lead), appointmentsFor(lead, messages), row.actions, dateFor);
     const chronology = readTimeline(lead, messages, dateFor);
     const chosen = Object.values(row.selectedUnits || {}).sort((a, b) => (a.at || '').localeCompare(b.at || ''));
     const legacy = row.selectionMode ? Object.values(row.notes).filter(note => !note.selected).map(note =>
@@ -530,11 +540,13 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
         const at = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(body.at || '') ? iso(body.at + ':00+08:00') : iso(body.at);
         const purchaseId = body.purchaseId || null;
         guard(text && (!body.at || at) && (!purchaseId || input.picture.purchases.some(item => item.id === purchaseId)), 400, '行动或时间格式有误');
-        guard(body.internal === true || eligibleSuggestion(input.picture, purchaseId ? [purchaseId] : []),
+        const channel = clean(body.channel, 10);
+        guard(body.internal === true || (input.picture.stage !== '已结束' &&
+          permittedPlan({ text, at, purchaseId, channel }, input.picture.contact, dateFor)),
           409, '当前联系受限，仅能保留内部安排');
         row.actions = [...row.actions, { id: randomUUID(), type: body.internal === true ? 'internal' : 'plan', state: 'pending',
           text, at: body.at?.length === 10 ? body.at : at, precision: body.at?.length === 10 ? 'date' : 'minute',
-          owner: currentName(lead.owner), purchaseId, source: '销售已保存计划' }];
+          owner: currentName(lead.owner), purchaseId, channel: body.internal === true ? null : channel, source: '销售已保存计划' }];
       } else if (body.action === 'action-state') {
         const entry = row.actions.find(item => item.id === body.actionId);
         guard(entry && entry.state === 'pending' && ['completed', 'cancelled'].includes(body.state), 409, '行动状态已经变化');

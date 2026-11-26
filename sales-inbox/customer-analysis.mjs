@@ -214,6 +214,7 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
     return purchaseProjection(lead, stored, { today: dateFor(now()),
       stale: Boolean(stored?.purchases && stored.signature !== snapshot?.signature),
       failed: Boolean(snapshot && purchaseFailures.get(lead.id) === snapshot.signature),
+      contactCorrection: snapshot?.customerContext.dossier.contact?.correction || dossiers.view(lead).contactCorrection,
       evidence: allPurchaseEvidence(lead, snapshot?.chats || readMessages(lead)), needs: snapshot?.purchaseNeeds });
   }
 
@@ -251,7 +252,7 @@ export function createCustomerAnalysis({ folder, readMessages, readContext, refr
     } : unifiedGradeRecord({ ...result.gradeSignals, nextAction: result.nextAction }, window.evidence,
       lead, previousGrade, { ...meta, ...(ai && { judgment: signature }) }, writeGrade);
     const purchase = enablePurchases ? purchaseProjection(lead, grade, { today: dateFor(now()), evidence: purchaseEvidence,
-      needs: projected.fields.needs.items }) : null;
+      needs: projected.fields.needs.items, contactCorrection: projected.contactCorrection }) : null;
     if (purchase) grade.nextAction = purchase.active?.candidate.nextAction ||
       (purchase.globalStop || purchase.legacy?.grade === 'D' ? '暂停主动联系，先核对客户许可。' : '先确认当前要推进的购买事项。');
     if (ai && !enablePurchases) ai.judge('grade', lead.id, signature);

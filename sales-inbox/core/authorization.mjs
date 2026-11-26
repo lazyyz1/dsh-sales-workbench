@@ -2,7 +2,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 
 const browserWrite = new AsyncLocalStorage();
 const staffPermissions = ['knowledge:read', 'customers:read'];
-const supervisorPermissions = ['chat:review', 'claims:manage', 'notifications:read'];
+const supervisorPermissions = ['chat:review', 'claims:manage', 'notifications:read', 'facts:confirm-for-owner'];
 
 export function actorContext(realActorId, role, assertCurrent) {
   const all = ['admin', 'manager', 'owner'].includes(role);

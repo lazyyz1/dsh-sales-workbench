@@ -299,8 +299,8 @@ function evaluate(item, lead, today, globalStop, version, previous) {
   const resume = latest('resume');
   const channel = latest('channel');
   const fresh = resume && (!stopProof || stopProof.evidence && when(resume) > when(stopProof));
-  const allowance = fresh && resume.allowance?.day === today &&
-    !(channel && resume.allowance.channel === '电话') ? resume.allowance : null;
+  const allowance = fresh && resume.allowance?.day >= today &&
+    !(channel && resume.allowance.channel === '电话' && when(channel) >= when(resume)) ? resume.allowance : null;
   const restriction = {
     status: stopProof ? 'stopped' : closed ? 'closed' : won ? 'won' : paused ? 'paused' : 'open',
     proof: stopProof || closed || won || (paused ? pause : null),
@@ -360,13 +360,15 @@ function legacyFor(lead, stored) {
     contactRestriction: lead.contactRestriction || '' };
 }
 
-export function purchaseProjection(lead, stored, { today, stale = false, failed = false, evidence = [], needs = [] } = {}) {
+export function purchaseProjection(lead, stored, { today, stale = false, failed = false, evidence = [], needs = [],
+  contactCorrection } = {}) {
   const legacy = legacyFor(lead, stored);
   const saved = stored?.purchases;
-  const global = evidence.findLast(item => item.from === '客户' && sentenceList(item.text).some(clause =>
-    !tentative.test(clause) && /^(?:我说过|麻烦|请|以后|从今以后|以后都)?(?:不要|别|请勿|停止|拒绝)(?:再|主动|给我|与我)?(?:联系|触达)(?:我)?[。！!\s]*$/.test(clause.trim())));
+  const global = evidence.findLast(item => isCustomerRecord(item, item.text) && sentenceList(item.text).some(clause =>
+    !tentative.test(clause) && /^(?:客户(?:原话|明确(?:说|表示)?|表示)|我说过|麻烦|请|以后都?|从今以后|:|：|\s)*(?:不要|别|请勿|停止|拒绝|不再)(?:再|主动|给我|与我)*(?:联系|触达)(?:我)?[。！!\s]*$/.test(clause.trim())));
+  const formalRestriction = contactCorrection && contactCorrection.formal === lead.contactRestriction ? contactCorrection.value : lead.contactRestriction;
   const globalStop = global ? { kind: 'stop', quote: global.text, evidence: evidenceFor(global) } :
-    stop.test(lead.contactRestriction || '') ? { kind: 'stop', quote: lead.contactRestriction } : null;
+    stop.test(formalRestriction || '') ? { kind: 'stop', quote: formalRestriction } : null;
   const sourceItems = saved?.items?.length ? saved.items : saved ? purchasesFromDossier(needs, evidence) : [];
   const items = sourceItems.map(item => {
     const previous = item.previousCandidate;
@@ -382,18 +384,39 @@ export function purchaseProjection(lead, stored, { today, stale = false, failed 
     return projected;
   });
   const active = items.find(item => item.id === lead.activePurchaseId) || (items.length === 1 ? items[0] : null);
+  const permission = active?.restriction.recontactProof?.evidence;
+  const currentPermission = permission && evidence.find(item => {
+    const source = evidenceFor(item);
+    return source.id === permission.id && source.version === permission.version;
+  });
+  const newerRefusal = permission && evidence.some(item => isCustomerRecord(item, item.text) && Date.parse(item.at) > Date.parse(permission.at) &&
+    sentenceList(item.text).some(clause => sameText(clause, active.name) && !tentative.test(clause) &&
+      (supports('stop', clause) || supports('pause', clause) || supports('close', clause))));
+  const noCalls = (formalRestriction && noPhone.test(formalRestriction)) || evidence.some(item =>
+    isCustomerRecord(item, item.text) && Date.parse(item.at) >= Date.parse(permission?.at) && noPhone.test(item.text));
+  const canProactiveOutreach = Boolean(active?.permittedOutreach && active.restriction.allowance && currentPermission &&
+    !newerRefusal && !(active.restriction.allowance.channel === '电话' && noCalls));
   return { items, active, legacy, globalStop, rulesVersion: purchaseRulesVersion, at: saved?.at || null,
     evidenceVersion: saved?.evidenceVersion || null,
+    canReplyOrConfirmFirstResponse: true, canRecordInternalWork: true, canProactiveOutreach,
+    // Preserve the legacy projection for clients displaying a purchase's general contact status.
     canFollow: (!globalStop || Boolean(active?.restriction.allowance)) && legacy?.grade !== 'D' &&
       (active ? active.permittedOutreach : !items.length),
     status: failed ? 'failed' : stale ? 'review' : active ? active.candidate.status : items.length ? 'choose' : 'undecided' };
 }
 
 export function purchasePlanApplies(lead, rating) {
-  if (!rating) return true;
-  const allowance = rating.active?.restriction.allowance;
-  if (allowance && (lead.nextAt !== allowance.day || !lead.nextStep?.includes(allowance.channel))) return false;
-  return rating.canFollow && (lead.nextPurchaseId ? lead.nextPurchaseId === rating.active?.id : rating.items.length <= 1);
+  if (!rating) return lead.grade !== 'D' && !stop.test(lead.contactRestriction || '');
+  return Boolean(rating.canProactiveOutreach && outreachPlanMatches(lead, {
+    ...rating.active?.restriction.allowance, purchaseId: rating.active?.id,
+  }));
+}
+
+export function outreachPlanMatches(lead, allowance) {
+  const clashes = allowance?.channel === '电话' ? /(?:用|通过|改发)(?:企微|微信|文字)|发(?:企微|微信)/
+    : /打电话|致电|电话联系|语音联系/;
+  return Boolean(allowance?.channel && allowance.day && allowance.purchaseId && lead.nextPurchaseId === allowance.purchaseId &&
+    lead.nextAt === allowance.day && lead.nextOutreachChannel === allowance.channel && !clashes.test(lead.nextStep || ''));
 }
 
 export function storePurchases({ raw, evidence, all, lead, old, signature, at, auto, today }) {

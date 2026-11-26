@@ -40,7 +40,7 @@ test('an admin can organize each visible customer without changing ownership or 
   assert.equal(adminView.canEdit, false);
   assert.equal(adminView.canOrganize, true);
   assert.equal(service.view(customer, 'manager').canOrganize, false);
-  await assert.rejects(service.handle(request({ action: 'organize', id: other.id }), owner.id, organizer), { status: 404 });
+  await assert.rejects(service.handle(request({ action: 'organize', id: other.id }), owner.id, organizer), { status: 403 });
   await assert.rejects(service.handle(request({ action: 'plan' }), 'manager', organizer), { status: 403 });
   try {
     const first = await (await service.handle(request({ action: 'organize' }), 'manager', organizer)).json();
@@ -229,7 +229,7 @@ test('F07–F11 F14 F16–F22 F40 F42: source facts, dates, plans and approval r
   assert.ok(phone.actors.includes('历史销售'));
   assert.equal(phone.customer.length, 0);
   assert.match(phone.sales[0].source, /销售补录/);
-  assert.throws(() => env.view(secondOwner.id), { status: 404 });
+  assert.throws(() => env.view(secondOwner.id), { status: 403 });
   assert.equal(env.view('manager').canEdit, false);
   const edit = await env.service.handle(request({ action: 'correct', group: phone.group, text: '',
     inputVersion: env.view().inputVersion }), owner.id);
@@ -376,7 +376,7 @@ test('F27 F34 F36, H08 H13: stale ownership cannot publish, known old document s
   const previous = env.service.service.context(task, {});
   env.setLead({ owner: secondOwner, events: [handoff] });
   await assert.rejects(env.service.service.save(task, { inputVersion: previous.inputVersion, notes: notesFor(previous) }), { status: 409 });
-  assert.throws(() => env.view(owner.id), { status: 404 });
+  assert.throws(() => env.view(owner.id), { status: 403 });
   const saved = await saveFixture(env);
   assert.equal(saved.saved.publish.synced, true);
   assert.equal(env.api.nodes.get(older.node_token).parent_node_token, 'seller-node-2');

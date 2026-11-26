@@ -175,7 +175,7 @@ try {
     (await waitFor('[data-message="message-9"]')).click();
     await waitFor('.draft-area');
   } else if (scenario === 'WorkspaceReview' || scenario === 'WorkspaceDetail') {
-    (await waitFor(scenario === 'WorkspaceReview' ? '#tab-review' : '#tab-detail')).click();
+    (await waitFor(scenario === 'WorkspaceReview' ? '[data-tab="review"]' : '[data-tab="detail"]')).click();
     await waitFor(scenario === 'WorkspaceReview' ? '.case-library-heading' : '.assistant-settings');
   } else if (selectors[scenario]) await waitFor(selectors[scenario]);
   document.body.dataset.previewReady = scenario;
@@ -304,11 +304,12 @@ await new Promise((accept, reject) => {
 });
 const origin = 'http://127.0.0.1:' + previewServer.address().port;
 console.log('工作台预览 ' + origin);
-if (process.argv.includes('--screenshots') || process.argv.includes('--verify')) {
+if (['--screenshots', '--verify', '--verify-m2'].some(flag => process.argv.includes(flag))) {
   try {
     await mkdir(outputDir, { recursive: true });
     const { captureWorkbench } = await import('./preview-workbench-browser.mjs');
     await captureWorkbench({ origin, outputDir, views: [...views], designs: Object.keys(designs), designOnly,
-      screenshots: process.argv.includes('--screenshots'), verify: process.argv.includes('--verify') });
+      screenshots: process.argv.includes('--screenshots'), verify: process.argv.includes('--verify'),
+      verifyM2: process.argv.includes('--verify-m2') });
   } finally { previewServer.close(); }
 }

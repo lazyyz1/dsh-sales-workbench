@@ -3,10 +3,12 @@ import { createVersionedUpload } from './versioned-upload.mjs';
 export const dailyUploadFields = {
   同步键: 'text', 统计日期: 'datetime', 销售: 'text', 跟进记录: 'number', 电话客户: 'number',
   成功加微: 'number', 有效沟通: 'number', 预约: 'number', 实际完成诊断: 'number',
+  新增线索: 'number', 成交: 'number', 付款: 'number', 退款: 'number', 事实版本: 'text',
   统计状态: 'text', 待核及复核: 'number', 来源说明: 'text',
 };
 export const dailyFirstResponseFields = {
   已首响数: 'number', 平均首响分钟: 'number', 首响中位分钟: 'number', 首响超时数: 'number', 首响未知数: 'number',
+  首响进线批次: 'number', 首响接管批次: 'number', 首响按时批次: 'number', 首响未达标批次: 'number',
 };
 
 export class DailyUploadError extends Error {
@@ -71,18 +73,26 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
   function reportFields(person, date, { metrics, activity }) {
     const pending = (metrics.communicationPending || 0) + (metrics.appointmentPending || 0) +
       (metrics.diagnosisPending || 0) + (metrics.reviewNeeded || 0);
+    const coverage = Object.entries({ lead: '新增线索', sale: '成交', payment: '付款' }).map(([kind, name]) => {
+      const value = metrics.coverage?.[kind];
+      return name + (value?.missing !== false ? '缺来源' : '可统计') + '（覆盖自 ' + (value?.start ?? '未登记') + '）';
+    });
     return {
         同步键: keyFor(person.id, date), 销售: person.name, 统计日期: date + 'T00:00:00+08:00',
         成功加微: metrics.wechatAdded, 有效沟通: metrics.communicationConfirmed,
         预约: metrics.appointmentConfirmed, 实际完成诊断: metrics.diagnosisConfirmed,
+        新增线索: metrics.newLeads ?? 0, 成交: metrics.sales ?? 0, 付款: metrics.payments ?? 0, 退款: metrics.refunds ?? 0,
+        事实版本: metrics.factVersion ?? 'legacy',
         跟进记录: activity.followEvents, 电话客户: activity.phoneCustomers,
         统计状态: pending ? '待核' : metrics.unknownAddedDates ? '含未知添加日期' : '已核',
         待核及复核: pending,
-        来源说明: metrics.unknownAddedDates ? '部分客户添加日期未知；新增线索与成交缺独立来源。' : '新增线索与成交缺独立来源。',
+        来源说明: [...(metrics.unknownAddedDates ? ['部分客户添加日期未知'] : []), ...coverage].join('；'),
         ...(firstResponseColumns && {
           已首响数: activity.firstResponse?.replied ?? 0, 平均首响分钟: activity.firstResponse?.averageMinutes ?? null,
           首响中位分钟: activity.firstResponse?.medianMinutes ?? null, 首响超时数: activity.firstResponse?.overdue ?? 0,
           首响未知数: activity.firstResponse?.unknown ?? 0,
+          首响进线批次: activity.firstResponse?.cohort?.intake ?? 0, 首响接管批次: activity.firstResponse?.cohort?.handoff ?? 0,
+          首响按时批次: activity.firstResponse?.cohort?.withinSla ?? 0, 首响未达标批次: activity.firstResponse?.cohort?.missed ?? 0,
         }),
     };
   }

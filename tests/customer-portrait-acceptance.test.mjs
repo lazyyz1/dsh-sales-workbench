@@ -209,7 +209,7 @@ test('T23 权限隔离、归属变更和远端手填字段保护', async t => {
   const env = setup(t);
   await ingest(env, historicalChats());
   await env.analysis.analyze(env.lead);
-  assert.equal((await env.daily({ action: 'dossier-organize' }, '', 'another-owner')).status, 404);
+  assert.equal((await env.daily({ action: 'dossier-organize' }, '', 'another-owner')).status, 403);
   const unauthorizedChat = await env.chat(null, 'another-owner');
   assert.ok([200, 403, 404].includes(unauthorizedChat.status));
   assert.ok(!(await unauthorizedChat.json()).active);

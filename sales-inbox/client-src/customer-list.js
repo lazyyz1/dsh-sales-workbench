@@ -223,8 +223,9 @@
     function customerState(item) {
       const response = item.firstResponse;
       if (response?.state === 'waiting') {
-        const minutes = minutesSince(item.enteredAt);
-        return { text: minutes == null ? '待首响' : '待首响 ' + minutes + ' 分钟', tone: 'orange', hot: true };
+        const minutes = response.elapsedWorkingMinutes ?? minutesSince(response.enteredAt || item.enteredAt);
+        const unit = response.elapsedWorkingMinutes == null ? ' 分钟' : ' 工作分钟';
+        return { text: minutes == null ? '待首响' : '待首响 ' + minutes + unit, tone: 'orange', hot: true };
       }
       if (response?.state === 'unknown' && response.reason === 'possible-reply') return { text: '可能已回复', tone: 'blue', hot: true };
       const due = typeof item.nextAt === 'string' ? item.nextAt.slice(0, 10) : '';
@@ -259,7 +260,7 @@
         h('span', { className: 'sales-item-main' },
           h('span', { className: 'sales-item-title' }, h('span', null, item.name), grade && h('span', { className: 'sales-grade' }, grade + ' 级')),
           h('span', { className: 'sales-item-desc' }, [purchase?.name, purchase?.review && '评级待复核',
-            item.purchaseRating?.canFollow === false && '主动跟进受限', customerDescription(item, manager)].filter(Boolean).join(' · '))),
+            item.purchaseRating?.canProactiveOutreach === false && '主动跟进受限', customerDescription(item, manager)].filter(Boolean).join(' · '))),
         h('span', { className: 'sales-item-side' },
           h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text),
           item.nextAt && h('span', null, '下次 ' + item.nextAt.slice(5, 10).replace('-', '/')))));
@@ -292,7 +293,7 @@
       const manager = role === 'manager';
       const admin = data?.role === 'admin' || Boolean(data?.peopleAdmin);
       const temporarySalesView = data?.viewMode === 'sales';
-      const companySetup = admin && link.get('setup') === '1';
+      const companySetup = admin;
       const settingsSections = [
         !admin && ['collector', '设备管理'],
         !admin && ['connection', initialData?.desktopOnboarding ? '同步企微' : '接入检查'],
@@ -308,7 +309,7 @@
       const initialTab = () => {
         if (link.get('collector') === '1') return ['settings', 'collector'];
         if (admin && link.get('connect') === '1') return ['onboarding', ''];
-        if (companySetup) return ['settings', ''];
+        if (companySetup && link.get('setup') === '1') return ['settings', ''];
         if (initialData?.openConnectionGuide || (!initialData?.desktopOnboarding && link.get('setup') === '1')) return ['settings', 'connection'];
         if (window.location.hash === '#sales-feishu-master') return [manager ? 'team' : 'daily', 'master'];
         if (window.location.hash === '#sales-daily') return [manager ? 'team' : 'daily', ''];
@@ -617,19 +618,22 @@
       const page = (() => {
         if (tab === 'first') {
           const rows = data?.firstResponseToday || [];
-          const today = visible.filter(item => dateKey(item.enteredAt) === todayKey() && item.wecom);
+          const summary = data?.firstResponseTodayTotals;
+          const today = visible.filter(item => item.wecom && dateKey(item.firstResponse?.enteredAt || item.enteredAt) === todayKey());
           const replied = today.filter(item => item.firstResponse?.state === 'replied');
           const durations = replied.map(item => item.firstResponse.minutes).filter(Number.isFinite).sort((a, b) => a - b);
           const mid = Math.floor(durations.length / 2);
-          const average = durations.length && Math.round(durations.reduce((sum, value) => sum + value, 0) / durations.length * 10) / 10;
-          const median = durations.length % 2 ? durations[mid] : (durations[mid - 1] + durations[mid]) / 2;
+          const average = summary ? summary.averageMinutes : durations.length
+            ? Math.round(durations.reduce((sum, value) => sum + value, 0) / durations.length * 10) / 10 : null;
+          const median = summary ? summary.medianMinutes : durations.length % 2 ? durations[mid] : (durations[mid - 1] + durations[mid]) / 2;
           const unknown = rows.reduce((total, row) => total + (row.unknown || 0), 0);
           const overdue = rows.reduce((total, row) => total + (row.overdue || 0), 0);
           return h(Fragment, null,
             h('div', { className: 'sales-stats', 'data-columns': 4 },
-              stat('今天新客', today.length, replied.length + ' 位已首响'),
-              stat('平均首响', durations.length ? average + ' 分钟' : '—', durations.length ? '中位数 ' + median + ' 分钟' : '暂无首响'),
-              stat('首响超时', overdue, '按首响统计口径'),
+              stat('当日进线 / 接管批次', summary ? summary.cohort.intake + ' / ' + summary.cohort.handoff : today.length,
+                (summary?.replied ?? replied.length) + ' 批已首响'),
+              stat('平均首响', average == null ? '—' : average + ' 工作分钟', average == null ? '暂无首响' : '中位数 ' + median + ' 工作分钟'),
+              stat('当日实际触发超时', overdue, '按超时触发日汇总'),
               stat('待确认', unknown, '首响状态待核对')),
             h('div', { className: 'sales-section-title' }, h('h3', null, '等你回复')),
             waiting.length ? h('ul', { className: 'sales-items' }, ...waiting.map(item => {
@@ -640,7 +644,8 @@
                 h('span', { className: 'sales-tile', 'aria-hidden': true }, [...(item.name || '客')][0]),
                 h('span', { className: 'sales-item-main' },
                   h('span', { className: 'sales-item-title' }, h('span', null, item.name)),
-                  h('span', { className: 'sales-item-desc' }, [item.source, item.enteredAt && clock(item.enteredAt) + ' 加入', manager && item.owner?.name].filter(Boolean).join(' · ')),
+                  h('span', { className: 'sales-item-desc' }, [item.source, clock(item.firstResponse.enteredAt || item.enteredAt) +
+                    (item.firstResponse.cohort === 'handoff' ? ' 接管' : ' 加入'), manager && item.owner?.name].filter(Boolean).join(' · ')),
                   possible && h('span', { className: 'sales-actions' }, pill('等你确认对话', 'orange'))),
                 h('span', { className: 'sales-item-side' },
                   h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text),
@@ -654,8 +659,9 @@
             h('div', { className: 'sales-section-title' }, h('h3', null, '今天已首响')),
             replied.length ? h('div', null, ...replied.map(item => h('div', { key: item.id, className: 'sales-list-line' },
               h('button', { className: 'sales-back', type: 'button', onClick: () => { go('customers'); openCustomer(item.id); } }, item.name),
-              h('span', { className: 'sales-label' }, clock(item.enteredAt) + ' 加入'),
-              h('span', { className: item.firstResponse.minutes >= 15 ? 'sales-warning' : 'sales-positive' }, item.firstResponse.minutes + ' 分钟'))))
+              h('span', { className: 'sales-label' }, clock(item.firstResponse.enteredAt || item.enteredAt) +
+                (item.firstResponse.cohort === 'handoff' ? ' 接管' : ' 加入')),
+              h('span', { className: item.firstResponse.minutes >= 15 ? 'sales-warning' : 'sales-positive' }, item.firstResponse.minutes + ' 工作分钟'))))
               : caption('今天还没有已确认的首响。'),
             rows.length > 0 && h('details', { className: 'sales-disclosure' }, h('summary', null, '今天每个人的首响'),
               h(FirstResponseReport, { rows })),

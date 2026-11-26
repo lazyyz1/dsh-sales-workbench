@@ -14,7 +14,7 @@ import { weComOwnerId } from '../sales-inbox/sales-wecom-login.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { migratePeople } from '../scripts/migrate-people.mjs';
 import { migrateCustomerIdentity } from '../scripts/migrate-customer-identity.mjs';
-import { createDailyUpload } from '../sales-inbox/daily-upload.mjs';
+import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { businessDate } from '../sales-inbox/sales-daily.mjs';
 import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
 
@@ -298,12 +298,13 @@ test('people migration covers customer, chat, facts, grades, receipts, sources, 
   const legacyPlanGrade = await team('daily', sales.cookie, { action: 'plan', id: local, grade: 'B', nextStep: '继续跟进', nextAt: '2026-12-31' });
   assert.equal(legacyPlanGrade.status, 409);
   assert.match((await legacyPlanGrade.json()).error, /购买事项的等级/);
-  const result = await team('daily', sales.cookie, { action: 'plan', id: local, nextStep: '继续跟进', nextAt: '2026-12-31' });
+  const unapproved = await team('daily', sales.cookie, { action: 'plan', id: local, nextStep: '继续跟进', nextAt: '2026-12-31' });
+  assert.equal(unapproved.status, 409);
+  const result = await team('daily', sales.cookie, { action: 'plan', id: local, note: '继续核对资料' });
   assert.equal(result.status, 200);
   const { lead: updated } = await result.json();
   assert.equal(updated.identityPending, true);
-  assert.equal(updated.nextStep, '继续跟进');
-  assert.equal(updated.nextAt, '2026-12-31');
+  assert.equal(updated.note, '继续核对资料');
   const chat = await team('chat?lead=' + local, sales.cookie);
   assert.equal(chat.status, 200);
   const follow = await route('/api/sales/wecom-follow', request('/api/sales/wecom-follow', null,
@@ -390,8 +391,8 @@ test('daily upload reuses the original Feishu row after the personnel key change
   const upload = createDailyUpload({ file: join(folder, 'personnel-feishu-sync.json'), table: 'fixture',
     url: 'https://test.example/base', dateFor: businessDate, aliasesFor: () => [oldFeishu],
     async callFeishu(action, args) {
-      const names = ['同步键', '统计日期', '销售', '跟进记录', '电话客户', '成功加微', '有效沟通', '预约', '实际完成诊断', '统计状态', '待核及复核', '来源说明'];
-      if (action === '+field-list') return { fields: names.map((name, i) => ({ name, type: i === 1 ? 'datetime' : i >= 3 && i <= 8 || i === 10 ? 'number' : 'text' })) };
+      const names = Object.keys(dailyUploadFields);
+      if (action === '+field-list') return { fields: names.map(name => ({ name, type: dailyUploadFields[name] })) };
       if (action === '+record-upsert') {
         assert.equal(args[args.indexOf('--record-id') + 1], 'recFixture');
         fields = JSON.parse(args[args.indexOf('--json') + 1]);

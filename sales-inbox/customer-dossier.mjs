@@ -129,7 +129,7 @@ export function dossierContext(dossier) {
       ({ value: redactConversationText(value), evidenceId, version, at, source: actor === '销售' ? '销售记录' : '客户自述' }));
     return [[key, { label: item.label, state: item.state, value: redactConversationText(item.value),
       source: item.manual ? '人工修正' : item.source ? '客户或销售原话' : '待核', evidence,
-      ...(key === 'contact' && { restrictions: dossier.contactLimits }),
+      ...(key === 'contact' && { restrictions: dossier.contactLimits, correction: dossier.contactCorrection }),
       ...(item.candidates.length ? { pending: item.candidates.map(({ value, evidenceId, version, at }) =>
         ({ value: redactConversationText(value), evidenceId, version, at })) } : {}) }]];
   }));
@@ -260,7 +260,10 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
       id: lead.id, fields, latest: activities.find(item => !item.evidenceId || item.progress) || activities[0] || null,
       activities: [...activities, ...revisions].sort(chronological).reverse(),
       evidence, history: coverage(lead, messages, previous),
-      contactLimits: evidence.filter(item => item.field === 'contact' && !item.state && !item.action).map(item => item.value),
+      contactCorrection: previous.overrides?.contact?.reason ? previous.overrides.contact : null,
+      contactLimits: evidence.filter(item => item.field === 'contact' && !item.state && !item.action &&
+        (item.actor !== '销售' || !previous.overrides?.contact?.suppressed?.includes(item.id + ':' + item.version)))
+        .map(item => item.value),
       lastContactAt: rows.at(-1)?.at ?? null, unresolvedIdentity: candidates.length > 0,
       version: contextHash([evidence, previous.overrides || {}, previous.revision || 0, candidates]),
     };
@@ -268,18 +271,26 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
 
   function edit(lead, actor, { version, changes } = {}) {
     if (actor !== lead.owner?.id) throw new DossierError(403, '请由负责销售修正资料。');
-    if (version !== view(lead).version) throw new DossierError(409, '档案有新变化，请刷新后再修改。');
+    const current = view(lead);
+    if (version !== current.version) throw new DossierError(409, '档案有新变化，请刷新后再修改。');
     const entries = Object.entries(changes || {});
     if (!entries.length || entries.some(([key, item]) => !Object.hasOwn(allFields, key) ||
       (!item?.restore && (typeof item?.value !== 'string' || item.value.length > 800)))) {
       throw new DossierError(400, '档案修正内容有误。');
+    }
+    if (changes.contact && !changes.contact.restore && (!trim(changes.contact.reason) || trim(changes.contact.reason).length > 500)) {
+      throw new DossierError(400, '请说明修正联系限制的依据');
     }
     data.update(lead.id, (old = {}) => {
       const overrides = { ...old.overrides };
       const at = new Date().toISOString();
       for (const [key, item] of entries) {
         if (item.restore) delete overrides[key];
-        else overrides[key] = { value: item.value.trim(), actor, at };
+        else overrides[key] = { value: item.value.trim(), actor, at, ...(key === 'contact' && {
+          reason: trim(item.reason), formal: lead.contactRestriction,
+          suppressed: current.evidence.filter(row => row.field === 'contact' && row.actor === '销售')
+            .map(row => row.id + ':' + row.version),
+        }) };
       }
       const revision = (old.revision || 0) + 1;
       return { ...old, overrides, revision,

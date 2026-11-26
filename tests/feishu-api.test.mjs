@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { createDailyUpload } from '../sales-inbox/daily-upload.mjs';
+import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { createFeishuApi, createFeishuTransport } from '../sales-inbox/feishu-api.mjs';
 import { businessDate } from '../sales-inbox/sales-daily.mjs';
 
@@ -255,8 +255,8 @@ test('connection checks expose token acquisition and resource permission hints a
 test('app-mode versioned daily upload recovers a committed create by reading the original row, without sending twice', async t => {
   const folder = mkdtempSync(join(tmpdir(), 'feishu-daily-sqlite-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
-  const labels = ['同步键', '统计日期', '销售', '跟进记录', '电话客户', '成功加微', '有效沟通', '预约', '实际完成诊断', '统计状态', '待核及复核', '来源说明'];
-  const types = [1, 5, 1, 2, 2, 2, 2, 2, 2, 1, 2, 1];
+  const labels = [...Object.keys(dailyUploadFields)];
+  const types = Object.values(dailyUploadFields).map(type => ({ text: 1, datetime: 5, number: 2 })[type]);
   const schema = labels.map((field_name, index) => ({ field_name, field_id: 'fld' + index, type: types[index] }));
   let writes = 0;
   let stored;

@@ -123,5 +123,5 @@ test('Feishu callback verifies encrypted raw bytes, URL challenge, tenant and it
   const bad = structuredClone(data);
   bad.event.context.open_message_id = 'om_other';
   await assert.rejects(handle(request(encrypt(bad))), { status: 403 });
-  assert.deepEqual(calls, [[lid, person.id]]);
+  assert.deepEqual(calls, [[lid, person.id, { intakeOnly: true, fastClick: true }]]);
 });

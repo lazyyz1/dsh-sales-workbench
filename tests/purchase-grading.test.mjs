@@ -3,8 +3,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { test } from 'node:test';
-import { collectPurchaseEvidence, purchaseProjection, purchaseRepairPreview, storePurchases } from '../sales-inbox/purchase-grading.mjs';
-import { makeDailyReport } from '../sales-inbox/sales-daily.mjs';
+import { collectPurchaseEvidence, purchasePlanApplies, purchaseProjection, purchaseRepairPreview, storePurchases } from '../sales-inbox/purchase-grading.mjs';
+import { createCustomerDossiers, dossierContext } from '../sales-inbox/customer-dossier.mjs';
+import { contactPolicy } from '../sales-inbox/customer-ai-context.mjs';
+import { workbenchFor } from '../sales-inbox/store/index.mjs';
+import { createSalesDaily, makeDailyReport } from '../sales-inbox/sales-daily.mjs';
 import { createPortraitAcceptance, historicalChats, sampleChat } from './fixtures/portrait-acceptance.mjs';
 import { completePurchaseMessages, course, defaultPurchaseResponse, initialPurchaseMessages, responsesFor, revisedQuote,
   samplePurchaseChats, stopped, workbenchProduct } from './fixtures/purchase-acceptance.mjs';
@@ -45,12 +48,22 @@ test('G02 人工 B 与 AI S 各有来源', () => {
   assert.equal(result.active.candidate.grade, 'S');
   assert.match(result.active.candidate.quality, /六项/);
 });
-test('G03 课程 B 与工作台 A 分开，预算不能串用', () => {
+test('G03 课程 B 与工作台 A 分开，允许内部工作并拒绝未选事项的主动排期', async () => {
   const classes = [['fit', 'AI课程需要帮助提升工具使用能力'], ['interest', 'AI课程想先比较课程内容'], ['budget', 'AI课程预算2万']];
   const result = project([...initialPurchaseMessages, ...classes], { groups: [{ name: workbenchProduct, entries: initialPurchaseMessages },
     { name: course, entries: classes }] });
   assert.equal(result.active, null);
   assert.deepEqual(result.items.map(item => [item.name, item.candidate.grade, item.fields.budget.value]), [[workbenchProduct, 'A', '5万'], [course, 'B', '2万']]);
+  assert.deepEqual([result.canReplyOrConfirmFirstResponse, result.canRecordInternalWork, result.canProactiveOutreach], [true, true, false]);
+  let latest = structuredClone(lead);
+  const service = createSalesDaily({ loadLeads: () => [latest], peopleFor: () => [lead.owner],
+    updateLead: (id, update) => latest = update(latest), gradeSuggestions: { rating: () => result },
+    now: () => Date.parse(at) });
+  const submit = body => service(new Request('https://fixture.test/daily', { method: 'POST',
+    headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: lead.id, ...body }) }), lead.owner.id);
+  assert.equal((await submit({ action: 'backfill', occurredAt: today + 'T08:55', channel: '电话', note: '补录已发生的沟通' })).status, 200);
+  assert.equal(latest.events[0].type, 'follow');
+  assert.equal((await submit({ action: 'plan', nextAt: today, nextStep: '通过微信主动推介课程' })).status, 409);
 });
 test('G04 只有寒暄或无产品线索保持待判断', () => {
   assert.equal(project([['interest', '你好'], ['interest', '先发资料看看']]).status, 'undecided');
@@ -184,7 +197,40 @@ test('G26 到期且复联无许可不会恢复主动建议', () => {
   const allowed = project(entries);
   assert.deepEqual(allowed.active.restriction.allowance, { channel: '微信', day: today });
   assert.equal(allowed.canFollow, true);
+  assert.equal(allowed.canProactiveOutreach, true);
+  const plan = { ...lead, nextPurchaseId: allowed.active.id, nextAt: today, nextOutreachChannel: '微信', nextStep: '发送工作台方案' };
+  assert.equal(purchasePlanApplies(plan, allowed), true);
+  for (const change of [{ nextPurchaseId: 'other' }, { nextOutreachChannel: '电话' }, { nextStep: '致电客户' }, { nextAt: '2026-11-26' }]) {
+    assert.equal(purchasePlanApplies({ ...plan, ...change }, allowed), false);
+  }
+  const revoked = purchaseProjection(lead, allowed.stored, { today, stale: true, evidence: source([
+    ...entries, ['stop', '销售工作台别再联系我'],
+  ]) });
+  assert.equal(revoked.canProactiveOutreach, false);
+  const phonePermission = project([...full, ['channel', '销售工作台不要电话联系'], ...stopped,
+    ['resume', '销售工作台我允许你在2026年11月25日通过电话再联系我']]);
+  assert.equal(phonePermission.canProactiveOutreach, true);
+  assert.equal(phonePermission.active.restriction.allowance.channel, '电话');
   assert.equal(project(entries, { date: '2026-11-26' }).canFollow, false);
+});
+
+test('a reasoned contact correction takes effect while actual customer refusal remains in force', t => {
+  const folder = mkdtempSync(join(tmpdir(), 'm2-contact-correction-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  let messages = [];
+  const customer = { ...lead, contactRestriction: '不要再联系' };
+  const dossier = createCustomerDossiers({ file: join(folder, 'customer-dossiers.json'), readMessages: () => messages });
+  const edit = { version: dossier.view(customer).version, changes: { contact: { value: '', reason: '这项限制误录自另一客户' } } };
+  assert.throws(() => dossier.edit(customer, 'other', edit), { status: 403 });
+  assert.throws(() => dossier.edit(customer, customer.owner.id, { ...edit, changes: { contact: { value: '' } } }), { status: 400 });
+  const corrected = dossier.edit(customer, customer.owner.id, edit);
+  assert.equal(contactPolicy(customer.contactRestriction, dossierContext(corrected).contact).blocks('主动发消息'), false);
+  assert.equal(workbenchFor(folder).readFile('customer-dossiers.json')[lead.id].corrections.at(-1).changes.contact.reason, edit.changes.contact.reason);
+  messages = [{ id: 'real-stop', at: new Date(at).toISOString(), direction: 'incoming', text: '麻烦以后不要再联系我' }];
+  const updated = dossier.view(customer);
+  const evidence = source([['stop', messages[0].text]]);
+  assert.ok(purchaseProjection(customer, null, { today, evidence, contactCorrection: updated.contactCorrection }).globalStop);
+  assert.equal(contactPolicy(customer.contactRestriction, dossierContext(updated).contact).blocks('主动发消息'), true);
 });
 test('G27 不适配或无效单独关闭，避免变 C', () => {
   const result = project([initialPurchaseMessages[0], ['close', '销售工作台实际不适配我们的流程不用跟进']]);

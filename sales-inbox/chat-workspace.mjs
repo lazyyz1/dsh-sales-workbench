@@ -330,7 +330,7 @@ export function createChatWorkspace({
     }
     const target = selected || (kind === 'reply' ? messages.findLast(replyable) : null);
     const purchase = unifiedAnalysis?.().rating?.(lead);
-    const restrictedReply = kind === 'reply' && purchase && !purchase.canFollow;
+    const restrictedReply = kind === 'reply' && purchase && !purchase.canProactiveOutreach;
     const boundary = purchase?.globalStop?.evidence?.at || purchase?.active?.restriction?.proof?.evidence?.at;
     const responding = restrictedReply && target?.direction === 'incoming' &&
       /[？?]|怎么|请问|多少|能否|能不能|想了解|想问|请发|可以发/.test(target.text) &&
@@ -354,7 +354,7 @@ export function createChatWorkspace({
         feishuKnowledge: feishu?.candidates, salesPrinciples: feishu?.principles, stage: lead.stage,
         customerContext: { ...current.customerContext, ...(purchase && { purchase: {
           product: purchase.active?.name, restriction: purchase.active?.restriction,
-          permission: purchase.canFollow ? '按客户允许渠道' : '只回复所选客户问题，不安排主动触达',
+          permission: purchase.canProactiveOutreach ? '按客户允许渠道' : '只回复所选客户问题，不安排主动触达',
         } }) }, longTermFacts: current.longTermFacts,
         portrait: current.analysis?.portrait, nextAction: current.analysis?.nextAction });
     } catch (error) {
@@ -532,6 +532,7 @@ export function createChatWorkspace({
         } else {
           const leadId = url.searchParams.get('lead');
           if (leadId && !scope(actor).allowed.some(lead => lead.id === leadId)) {
+            if (loadLeads().some(lead => lead.id === leadId)) throw new WorkspaceError(403, '无权访问当前客户聊天原文');
             throw new WorkspaceError(404, '在当前账号下找不到这张客户卡');
           }
           result = view(actor, leadId, employee);

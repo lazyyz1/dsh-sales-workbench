@@ -201,7 +201,8 @@ test('dialog markup escapes product titles and external references must use HTTP
   const markup = runInNewContext(escape + fn('showDialog', '  function showBinding(') +
     fn('feishuReferences', '  const block =') +
     'showDialog(title, "<p>body</p>"); feishuReferences(references)', {
-    URL, byId: () => content, dialog: { setAttribute() {}, showModal() {} }, title: payload, fold: () => '',
+    URL, byId: () => content, scopedId: value => value, scopedMarkup: value => value,
+    dialog: { setAttribute() {}, showModal() {} }, title: payload, fold: () => '',
     references: { feishuDocumentsRead: 2, feishuReferences: [
       { title: 'unsafe', url: 'javascript:alert(1)' }, { title: 'http', url: 'http://example.test/' },
       { title: 'safe', url: 'https://example.test/' },
@@ -296,7 +297,7 @@ test('team passes real actors and blocks cross-owner reads and management for sa
   }
   assert.equal((await team(openTeam('people', seller.cookie))).status, 403);
   assert.equal((await team(openTeam('people', manager.cookie))).status, 403);
-  assert.equal((await team(openTeam('daily?view=customer-master&id=' + customers[1].id, seller.cookie))).status, 404);
+  assert.equal((await team(openTeam('daily?view=customer-master&id=' + customers[1].id, seller.cookie))).status, 403);
   assert.equal((await team(openTeam('knowledge'))).status, 401);
   assert.equal((await team(openTeam('knowledge', seller.cookie))).status, 200);
   assert.equal((await team(openTeam('knowledge', seller.cookie, {}))).status, 405);

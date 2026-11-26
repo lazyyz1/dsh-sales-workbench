@@ -264,7 +264,9 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
   const placeholder = directory.forWeCom(corpId, 'staff', '测试销售');
   const first = seedCustomer(store, placeholder.id, fixturePeer, '测试客户');
   seedCustomer(store, placeholder.id, 'fixture-second', '陌生会话');
-  await readJson(host('setup', { action: 'save', step: 'feishu', values: { appId, appSecret: secret } }));
+  const companySettings = await readJson(host('setup'));
+  await readJson(host('setup', { action: 'save', step: 'feishu', version: companySettings.steps.find(row => row.id === 'feishu').version,
+    values: { appId, appSecret: secret } }));
   assert.equal((await readJson(host('session-info'))).setupComplete, false);
 
   const page = await fetch(installUrl);

@@ -88,7 +88,7 @@ async function openBrowser(profile) {
   } catch (error) { browser.kill(); await closed; throw error; }
 }
 
-export async function captureWorkbench({ origin, outputDir, views, designs, designOnly, screenshots, verify }) {
+export async function captureWorkbench({ origin, outputDir, views, designs, designOnly, screenshots, verify, verifyM2 }) {
   const profile = await mkdtemp(join(tmpdir(), 'sales-workbench-preview-'));
   let browser;
   try {
@@ -133,8 +133,6 @@ export async function captureWorkbench({ origin, outputDir, views, designs, desi
         }
       }
     }
-    if (!verify) return;
-
     const waitFor = selector => retry(() => app('return Boolean(doc?.querySelector(' + JSON.stringify(selector) + '));'), selector);
     const bodyText = () => app('return doc.body.innerText;');
     async function click(label, scope = 'body') {
@@ -146,6 +144,75 @@ export async function captureWorkbench({ origin, outputDir, views, designs, desi
       assert.equal(await app(`const node = doc.querySelector(${JSON.stringify(selector)});
         if (node && !node.disabled) { node.click(); return true; } return false;`), true, '点击 ' + selector);
     }
+    if (verifyM2) {
+      await navigate('Setup');
+      await click('提醒', '.sales-split-nav');
+      await waitFor('#setup-start');
+      await app(`const toggle = doc.querySelector('#setup-enabled'); toggle.click();
+        const originalFetch = win.fetch.bind(win);
+        win.m2Saves = [];
+        win.fetch = (url, options) => {
+          if (String(url).includes('/setup') && options?.body) win.m2Saves.push(JSON.parse(options.body));
+          return originalFetch(url, options);
+        };`);
+      await click('选择播报群');
+      await waitFor('select[aria-label="播报群"]');
+      await app(`const select = doc.querySelector('select[aria-label="播报群"]');
+        select.value = 'oc_example'; select.dispatchEvent(new win.Event('change', { bubbles: true }));`);
+      await click('使用这个群');
+      await retry(() => app("return doc.querySelector('#setup-chatId').value === 'oc_example'"), '选群结果可见');
+      assert.equal(await app("return doc.querySelector('#setup-enabled').checked"), true);
+      await click('创建销售首响播报群');
+      await retry(() => app("return doc.querySelector('#setup-chatId').value === 'oc_created'"), '建群结果可见');
+      assert.equal(await app("return doc.querySelector('#setup-enabled').checked"), true);
+      await click('保存并检测');
+      await retry(async () => (await bodyText()).includes('已保存，检测通过'), '保存并检测');
+      assert.deepEqual(await app("return win.m2Saves.filter(body => body.action === 'save')"),
+        [{ action: 'save', step: 'notify', values: { enabled: true }, version: 3 }]);
+      assert.equal(await app("return doc.querySelector('#setup-chatId').value"), 'oc_created');
+      console.log('M2 浏览器通过：选群、建群与未保存字段共存，仅提交脏字段和最新配置版本');
+
+      await navigate('Workspace');
+      await app(`const originalFetch = win.fetch.bind(win);
+        win.m2Version = 0;
+        win.fetch = async (url, options) => {
+          const response = await originalFetch(url, options);
+          if (!String(url).includes('/chat?') || !win.m2Version) return response;
+          const data = await response.json();
+          const sample = data.active.messages.at(-1);
+          data.active.messages.push({ ...sample, id: 'm2-arrived', text: 'M2 后台新增消息' });
+          data.active.count++;
+          return win.Response.json(data);
+        };
+        const container = doc.createElement('section');
+        container.className = 'm2-second-workspace';
+        doc.querySelector('.sales-convo-main').append(container);
+        globalThis.fetch = (...args) => win.fetch(...args);
+        import(new URL('/sales/team-static/workspace.js', win.location.href).href).then(module => {
+          win.m2Release = module.mountChatWorkspace(container, { embedded: true, leadId: 'teacher', actor: 'manager',
+            initialTab: 'reply', chatEndpoint: '/sales/team-api/chat' });
+        });`);
+      await waitFor('.m2-second-workspace .draft-area');
+      assert.equal(await app(`const root = doc.querySelector('.m2-second-workspace');
+        win.m2Timeline = root.querySelector('.timeline');
+        win.m2Timeline.style.height = '100px';
+        win.m2Timeline.scrollTop = 35;
+        win.m2Scroll = win.m2Timeline.scrollTop;
+        win.m2Dialog = root.querySelector('dialog');
+        win.m2Dialog.show();
+        win.m2Version++;
+        return win.m2Release.refresh().then(() => Boolean(root.querySelector('[data-message="m2-arrived"]')));`), true);
+      assert.deepEqual(await app(`const root = doc.querySelector('.m2-second-workspace');
+        const ids = [...doc.querySelectorAll('[id]')].map(node => node.id);
+        const tab = root.querySelector('[aria-selected="true"]');
+        return { duplicateIds: ids.length - new Set(ids).size, sameTimeline: win.m2Timeline === root.querySelector('.timeline'),
+          sameScroll: win.m2Timeline.scrollTop === win.m2Scroll && win.m2Scroll > 0, dialogOpen: win.m2Dialog.open,
+          ariaLink: Boolean(doc.getElementById(tab.getAttribute('aria-controls'))) };`),
+      { duplicateIds: 0, sameTimeline: true, sameScroll: true, dialogOpen: true, ariaLink: true });
+      await app('win.m2Release();');
+      console.log('M2 浏览器通过：后台消息增量更新，保留滚动和弹窗，两实例无重复 ID');
+    }
+    if (!verify) return;
 
     await navigate('FirstResponse');
     await click('我已回复');
@@ -175,19 +242,19 @@ export async function captureWorkbench({ origin, outputDir, views, designs, desi
     await clickSelector('[data-message="message-9"]');
     await waitFor('.draft-area');
     assert.match(await bodyText(), /价格大概什么范围/);
-    await app('const draft = doc.querySelector("#draft-text"); draft.value = "保留的草稿"; draft.dispatchEvent(new win.Event("input", {bubbles:true}));');
+    await app('const draft = doc.querySelector(".draft-area textarea"); draft.value = "保留的草稿"; draft.dispatchEvent(new win.Event("input", {bubbles:true}));');
     await click('画像', '.assistant-tabs');
     await click('回复', '.assistant-tabs');
-    assert.equal(await app('return doc.querySelector("#draft-text").value;'), '保留的草稿');
+    assert.equal(await app('return doc.querySelector(".draft-area textarea").value;'), '保留的草稿');
     console.log('浏览器通过：会话权限、原话跳转、资料和草稿恢复');
 
     await navigate('WorkspaceReview');
     assert.deepEqual(await app('return [...doc.querySelectorAll("[role=tab]")].map(node => node.textContent);'), ['画像', '回复', '资料', '复盘']);
     await click('存为案例草稿');
-    await waitFor('#dialog[open] [data-form="case-draft"]');
-    await click('生成案例草稿', '#dialog');
-    await retry(() => app('return doc.querySelector("#dialog input[name=title]").value;'), '读取预填案例');
-    await click('保存案例草稿', '#dialog');
+    await waitFor('.sales-chat dialog[open] [data-form="case-draft"]');
+    await click('生成案例草稿', '.sales-chat dialog');
+    await retry(() => app('return doc.querySelector(".sales-chat dialog input[name=title]").value;'), '读取预填案例');
+    await click('保存案例草稿', '.sales-chat dialog');
     await waitFor('[data-case="case-preview"]');
     await clickSelector('[data-case="case-preview"] summary');
     await click('审核并发布', '[data-case="case-preview"]');
