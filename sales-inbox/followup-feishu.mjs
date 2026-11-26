@@ -2,8 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { customerMasterFields } from './customer-master.mjs';
-import { createDocxLedger, sections, splitFollowupField } from './followup-docx-ledger.mjs';
-import { createFollowupBitable, syncFollowupBitable } from './followup-bitable.mjs';
+import { createDocxLedger, createRichMinutesLedger, sections, splitFollowupField } from './followup-docx-ledger.mjs';
+import { createFollowupBitable, followupLinkField, syncFollowupBitable } from './followup-bitable.mjs';
 import { reconcileFollowupAcl } from './followup-acl.mjs';
 
 const enc = encodeURIComponent;
@@ -15,10 +15,58 @@ const displayTime = new Intl.DateTimeFormat('zh-CN', {
 });
 const time = value => !value ? '待确认' : /^\d{4}-\d{2}-\d{2}$/.test(value) ? value :
   Number.isFinite(Date.parse(value)) ? displayTime.format(new Date(value)) : '待确认';
-const titleFor = snapshot => snapshot.customerId + '｜' + snapshot.name + '｜跟进档案';
+const titleFor = (snapshot, target) => target?.renderMode === 'rich-minutes'
+  ? snapshot.name + '｜跟进纪要（' + snapshot.customerId.slice(-6) + '）'
+  : snapshot.customerId + '｜' + snapshot.name + '｜跟进档案';
 const activeStatus = value => ({ open: '在谈', paused: '暂停', stopped: '停止联系', closed: '已关闭', won: '已成交' })[value] || '待判断';
 const actionType = value => ({ plan: '销售计划', internal: '内部安排', appointment: '客户已约定' })[value] || '待核';
 const fieldState = value => value?.state === 'cleared' ? '已人工清空' : value?.value || '待确认';
+
+export function parseWikiNodeToken(input) {
+  const raw = String(input ?? '').trim();
+  if (!raw) return '';
+  if (atom(raw)) return raw;
+  try {
+    const url = new URL(raw);
+    if (!/^https:\/\/(?:[a-z0-9-]+\.)?feishu\.cn$/i.test(url.origin)) return '';
+    const match = url.pathname.match(/^\/wiki\/([A-Za-z0-9_-]{1,150})/);
+    return match?.[1] || '';
+  } catch {
+    return '';
+  }
+}
+
+export async function verifyWikiNodeInScope(api, target, nodeToken) {
+  guard(atom(nodeToken), 400, '飞书知识库节点标识无效');
+  const node = await api.node(nodeToken);
+  guard(node?.node_token === nodeToken && String(node.space_id) === target.space && node.node_type === 'origin',
+    409, '所选目录不在公司指定的飞书知识库中');
+  const pathTitles = [node.title || node.node_token];
+  if (!target.rootNode || nodeToken === target.rootNode) {
+    return { node, pathTitles };
+  }
+  if (node.parent_node_token === target.rootNode) {
+    let rootTitle = '';
+    try { rootTitle = (await api.node(target.rootNode))?.title || ''; } catch { /* Direct child already matches rootNode. */ }
+    if (rootTitle) pathTitles.unshift(rootTitle);
+    return { node, pathTitles };
+  }
+  const visited = new Set([nodeToken]);
+  let cursor = node.parent_node_token;
+  for (let depth = 0; depth < 10 && cursor; depth++) {
+    if (visited.has(cursor)) break;
+    visited.add(cursor);
+    const parent = await api.node(cursor);
+    if (cursor === target.rootNode) {
+      if (parent?.title) pathTitles.unshift(parent.title);
+      return { node, pathTitles };
+    }
+    if (!parent || String(parent.space_id) !== target.space) break;
+    pathTitles.unshift(parent.title || parent.node_token);
+    cursor = parent.parent_node_token;
+  }
+  throw error(409, '所选目录不在公司指定的客户跟进知识库范围内');
+}
 
 export function renderFollowupOverview(snapshot) {
   const { picture, coverage } = snapshot;
@@ -58,6 +106,7 @@ function memoUnits(snapshot, previous = {}) {
   const notes = (snapshot.publicationNotes || snapshot.notes).map(note => {
     const id = 'memo:' + (note.unit || note.group);
     const label = time(note.at) + ' · ' + note.channel;
+    const richTitle = label + (note.title ? '｜' + note.title : '');
     const lines = [
       '参与人 ' + (note.actors.join('、') || '历史参与人待核'), '来源 ' + note.origin,
       ...(note.recordedAt ? ['录入于 ' + time(note.recordedAt)] : []),
@@ -76,18 +125,40 @@ function memoUnits(snapshot, previous = {}) {
         ...review.evidence.map(item => '复盘依据 ' + time(item.at) + ' · ' + item.text),
       ]),
     ].flatMap(splitFollowupField);
-    return { id, version: contextHash([note.sourceVersion, label, lines]), label, lines, at: note.at };
+    const quotes = note.correction ? [{ prefix: '人工修正', text: note.correction.text || '已人工清空', suffix: '' }] : [
+      ...note.customer.map(item => ({ prefix: '客户原话', text: item.text, suffix: time(item.at) + ' · ' + item.source })),
+      ...note.sales.map(item => ({ prefix: item.from === '补录' ? '销售补录' : '销售原话', text: item.text, suffix: time(item.at) })),
+      ...note.results.map(item => ({ prefix: '推进结果', text: item.text, suffix: item.from + ' · ' + time(item.at) })),
+      ...note.blockers.map(item => ({ prefix: '待核卡点', text: item.text, suffix: time(item.at) })),
+    ];
+    const latestReview = (note.reviewHistory || [])[0] || null;
+    return {
+      id, version: contextHash([note.sourceVersion, richTitle, note.summary || '', note.factsUpdated || [], lines]),
+      label, richTitle, lines, at: note.at,
+      summary: note.summary || '',
+      factsUpdated: note.factsUpdated || [],
+      metaLine: ['参与人 ' + (note.actors.join('、') || '待核'), '来源 ' + note.origin,
+        note.recordedAt ? '录入于 ' + time(note.recordedAt) : ''].filter(Boolean).join(' · '),
+      quotes,
+      extraBullets: note.suggestion && picture.contact.canFollow ? ['AI 建议（未执行）：' + note.suggestion] : [],
+      review: latestReview ? {
+        effective: latestReview.effective || '', gap: latestReview.gap || '',
+        next: picture.contact.canFollow && !latestReview.stale ? latestReview.next || '' : '',
+      } : null,
+    };
   });
   const events = snapshot.events.map(item => {
     const label = time(item.at) + ' · ' + ({ handoff: '客户转交', grade: '评级变更', 'purchase-grade': '事项评级',
       'queue-status': '跟进状态', follow: '撤销跟进' })[item.type];
     const lines = splitFollowupField(item.text);
-    return { id: 'event:' + item.id, label, lines, version: contextHash([label, lines, item.revoked]), at: item.at };
+    return { id: 'event:' + item.id, label, richTitle: label, lines, extraBullets: lines, quotes: [],
+      version: contextHash([label, lines, item.revoked]), at: item.at };
   });
   const current = new Set([...notes, ...events].map(unit => unit.id));
   const pending = new Set((snapshot.publicationPending || []).map(id => 'memo:' + id));
   const removed = Object.entries(previous).flatMap(([id, entry]) => current.has(id) || pending.has(id) || !id.startsWith('memo:') ? [] :
-    [{ id, version: 'withdrawn', label: entry.label, lines: ['来源证据已撤销或修订，本条旧纪要失效。'] }]);
+    [{ id, version: 'withdrawn', label: entry.label, richTitle: entry.label + '（已失效）',
+      lines: ['来源证据已撤销或修订，本条旧纪要失效。'], extraBullets: ['来源证据已撤销或修订，本条旧纪要失效。'], quotes: [] }]);
   return [...notes, ...events].sort((a, b) => (a.at || '').localeCompare(b.at || '') || a.id.localeCompare(b.id)).concat(removed);
 }
 
@@ -98,22 +169,59 @@ export function renderFollowupDocument(snapshot) {
 
 export function validateFollowupTarget(value, original) {
   if (!value || value.enabled !== true) return null;
-  const { space, rootNode, parents, linkField, progressField, baseUrl } = value;
-  const keyField = original?.keyField;
-  guard(atom(space) && atom(rootNode) && parents && typeof parents === 'object' && !Array.isArray(parents) &&
-    Object.entries(parents).every(([id, node]) => atom(id) && atom(node)) && Object.keys(parents).length &&
-    new Set(Object.values(parents)).size === Object.keys(parents).length &&
-    typeof linkField === 'string' && linkField.trim() && typeof progressField === 'string' && progressField.trim() &&
-    new Set([linkField, progressField, keyField]).size === 3 &&
-    !customerMasterFields.some(field => field.name === progressField || field.name === linkField) &&
-    atom(original?.base) && atom(original?.table), 400,
-  '请配置客户跟进空间、销售子节点、原表及字段映射');
+  const allowSalesSelfSelect = value.allowSalesSelfSelect === true;
+  const allowSalesCreateFolder = allowSalesSelfSelect && value.allowSalesCreateFolder !== false;
+  const space = String(value.space || '').trim();
+  const rootNode = parseWikiNodeToken(value.rootNode || '');
+  const parents = value.parents && typeof value.parents === 'object' && !Array.isArray(value.parents) ? value.parents : {};
+  const parentEntries = Object.entries(parents).filter(([id, node]) => id && node);
+  const linkField = String(value.linkField ?? (allowSalesSelfSelect ? followupLinkField : '')).trim();
+  const progressField = String(value.progressField ?? '').trim();
+  const keyField = original?.keyField || '';
+  const hasOriginal = Boolean(atom(original?.base) && atom(original?.table) && keyField);
+  const bitableEnabled = value.bitableEnabled === false ? false : Boolean(hasOriginal && linkField);
+
+  guard(atom(space), 400, '请配置客户跟进知识库空间 ID');
+  guard(allowSalesSelfSelect || atom(rootNode), 400, '请配置客户跟进知识库根节点');
+  guard(!value.rootNode || atom(rootNode), 400, '客户跟进根节点格式有误');
+  guard(parentEntries.every(([id, node]) => atom(id) && atom(node)), 400, '销售目录映射格式有误');
+  guard(new Set(parentEntries.map(([, node]) => node)).size === parentEntries.length, 400, '不同销售不能映射到同一个目录节点');
+  guard(allowSalesSelfSelect || parentEntries.length > 0, 400, '请配置销售目录节点映射，或开启销售自助选择目录');
+
+  if (!allowSalesSelfSelect && value.bitableEnabled !== false) {
+    guard(hasOriginal && Boolean(linkField) && Boolean(progressField), 400, '请配置客户跟进空间、销售子节点、原表及字段映射');
+  }
+  if (bitableEnabled) {
+    guard(hasOriginal && Boolean(linkField), 400, '请先配置飞书客户主表及跟进档案链接字段');
+    const names = [keyField, linkField, ...(progressField ? [progressField] : [])];
+    guard(new Set(names).size === names.length, 400, '主表匹配键、档案链接与跟进摘要字段不能重名');
+    guard(!customerMasterFields.some(field => field.name === linkField || (progressField && field.name === progressField)),
+      400, '档案链接或跟进摘要字段不能占用客户主表固有字段');
+  }
+
   let origin;
-  try { origin = new URL(baseUrl || original.url).origin; } catch { throw error(400, '飞书链接域名有误'); }
+  const rawOrigin = value.baseUrl || original?.url || 'https://feishu.cn';
+  try { origin = new URL(rawOrigin).origin; } catch { throw error(400, '飞书链接域名有误'); }
   guard(/^https:\/\/(?:[a-z0-9-]+\.)?feishu\.cn$/i.test(origin), 400, '请使用公司的飞书域名');
-  return { id: contextHash([space, rootNode, original.base, original.table, keyField, linkField, progressField]),
-    space, rootNode, parents, linkField, progressField, origin, keyField, base: original.base,
-    table: original.table, auto: value.auto === true, allowMove: value.allowMove === true };
+
+  const cleanParents = Object.fromEntries(parentEntries);
+  const renderMode = value.renderMode === 'classic' ? 'classic' : 'rich-minutes';
+  const id = !allowSalesSelfSelect && bitableEnabled && progressField
+    ? contextHash([space, rootNode, original.base, original.table, keyField, linkField, progressField])
+    : contextHash([space, rootNode || '', bitableEnabled ? original.base : '', bitableEnabled ? original.table : '',
+      bitableEnabled ? keyField : '', bitableEnabled ? linkField : '', bitableEnabled ? progressField : '']);
+
+  return {
+    id, space, spaceName: typeof value.spaceName === 'string' ? value.spaceName.trim().slice(0, 80) : '',
+    rootNode: rootNode || null, parents: cleanParents,
+    allowSalesSelfSelect, allowSalesCreateFolder,
+    renderMode, enableGraphics: value.enableGraphics !== false,
+    model: typeof value.model === 'string' ? value.model.trim().slice(0, 80) : '',
+    bitableEnabled, linkField: bitableEnabled ? linkField : '', progressField: bitableEnabled ? progressField : '',
+    origin, keyField: bitableEnabled ? keyField : '', base: bitableEnabled ? original.base : '',
+    table: bitableEnabled ? original.table : '',
+    auto: value.auto === true, allowMove: value.allowMove === true,
+  };
 }
 
 export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
@@ -126,7 +234,9 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
     const result = [], seen = new Set();
     let cursor;
     do {
-      const page = await data(path + '?' + new URLSearchParams({ page_size: '50', ...params, ...(cursor && { page_token: cursor }) }));
+      const cleanParams = Object.fromEntries(Object.entries({ page_size: '50', ...params, ...(cursor && { page_token: cursor }) })
+        .filter(([, value]) => value !== undefined && value !== null && value !== ''));
+      const page = await data(path + '?' + new URLSearchParams(cleanParams));
       guard(Array.isArray(page.items) || page.total === 0 && !page.has_more, 502, '飞书分页结果不完整');
       result.push(...(page.items || []));
       cursor = page.has_more ? page.page_token : null;
@@ -149,10 +259,18 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
     ...createFollowupBitable((path, { method, query, payload } = {}) =>
       data(path + (query ? '?' + new URLSearchParams(query) : ''), method, payload)),
     ...api.followupPermissions?.(accessTokenFor),
+    spaces: () => pages('/wiki/v2/spaces'),
     async node(token) { return (await data('/wiki/v2/spaces/get_node?token=' + enc(token))).node; },
-    children: (space, token) => pages(spacePath(space), { parent_node_token: token }),
+    children: (space, token) => pages(spacePath(space), token ? { parent_node_token: token } : {}),
     async create(space, parent, title) {
-      return (await data(spacePath(space), 'POST', { obj_type: 'docx', node_type: 'origin', parent_node_token: parent, title })).node;
+      return (await data(spacePath(space), 'POST', {
+        obj_type: 'docx', node_type: 'origin', ...(parent ? { parent_node_token: parent } : {}), title,
+      })).node;
+    },
+    async createFolder(space, parent, title) {
+      return (await data(spacePath(space), 'POST', {
+        obj_type: 'docx', node_type: 'origin', ...(parent ? { parent_node_token: parent } : {}), title,
+      })).node;
     },
     async move(space, node, parent) {
       return (await data(spacePath(space) + '/' + enc(node) + '/move', 'POST',
@@ -167,16 +285,29 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
       blocks.sort((a, b) => (order.get(a.block_id) ?? Number.MAX_SAFE_INTEGER) - (order.get(b.block_id) ?? Number.MAX_SAFE_INTEGER));
       const shape = block => {
         const content = Object.values(block).find(value => Array.isArray(value?.elements));
-        const children = (block.children || []).map(child => byId.get(child)).filter(Boolean).map(shape);
+        const nested = (block.children || []).map(child => byId.get(child)).filter(Boolean).map(shape);
         return { id: block.block_id, parent: block.parent_id, type: block.block_type,
           text: content?.elements.map(item => item.text_run?.content || item.equation?.content || '').join('') || '',
-          style: contextHash([block, children.map(child => child.style)]), raw: block };
+          style: contextHash([block, nested.map(child => child.style)]), raw: block };
       };
       return { revision, blocks: blocks.filter(block => block.block_id !== id).map(shape) };
     },
     async append(id, revision, token, blocks, index) {
       return data(paths(id) + '/blocks/' + enc(id) + '/children' + query(revision, token), 'POST',
         { index, children: blocks.map(content => ({ block_type: 2, text: { elements: elements(content), style: {} } })) });
+    },
+    async appendRich(id, revision, token, { childrenId, descendants, index }) {
+      return data(paths(id) + '/blocks/' + enc(id) + '/descendant' + query(revision, token), 'POST',
+        { children_id: childrenId, descendants, index });
+    },
+    async uploadImage(imageBlockId, fileName, buffer) {
+      guard(typeof api.uploadMedia === 'function', 502, '飞书素材上传未就绪');
+      return api.uploadMedia({ fileName, buffer, parentType: 'docx_image', parentNode: imageBlockId, contentType: 'image/png' });
+    },
+    async replaceImage(id, imageBlockId, revision, token, { fileToken, width, height }) {
+      return data(paths(id) + '/blocks/' + enc(imageBlockId) + query(revision, token), 'PATCH', {
+        replace_image: { token: fileToken, ...(width ? { width } : {}), ...(height ? { height } : {}) },
+      });
     },
     async patch(id, revision, token, blocks) {
       return data(paths(id) + '/blocks/batch_update' + query(revision, token), 'PATCH', {
@@ -191,17 +322,24 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
 }
 
 export function createFollowupPublisher({ storage, source, readTarget, transport, checkInput,
-  expectedRow = () => null, membersFor = () => [], formerOwnersFor = () => [], ownerFor = id => checkInput(id)?.owner, canWrite = () => true,
-  now = Date.now, safeCapacity, autoPublish = () => true }) {
+  expectedRow = () => null, membersFor = () => [], formerOwnersFor = () => [], ownerFor = id => checkInput(id)?.owner,
+  ownerLocationFor = () => null, workbenchUrlFor = () => '', canWrite = () => true,
+  now = Date.now, safeCapacity, autoPublish = () => true, generateGraphics }) {
   const bindings = storage.doc('customer-followup-bindings');
   const creates = storage.doc('customer-followup-create-claims');
-  const publishDoc = createDocxLedger({ storage, safeCapacity, now });
+  const publishClassicDoc = createDocxLedger({ storage, safeCapacity, now });
+  const publishRichDoc = createRichMinutesLedger({ storage, now, ...(generateGraphics && { generateGraphics }) });
   const aclAudit = storage.doc('customer-followup-acl-audit');
   const running = new Set();
   const { outbox, versions, files } = source;
   const date = () => new Date(now()).toISOString();
   const boundKey = (id, target) => id + '|' + target.id;
   const leaseLength = 240000;
+  const resolveParentToken = (ownerId, target) => {
+    const selfSelected = ownerLocationFor(ownerId);
+    if (selfSelected?.space === target.space && atom(selfSelected.nodeToken)) return selfSelected.nodeToken;
+    return target.parents?.[ownerId] || null;
+  };
   const hold = (op, patch) => storage.transaction(() => {
     const current = outbox.get(op.id);
     guard(current?.lease?.key === op.lease.key, 409, '飞书发布任务版本已变化');
@@ -222,18 +360,19 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       return op;
     });
   }
-  function active(op, target) {
+  function active(op, target, expectedParent) {
     const current = checkInput(op.customerId);
     const targetNow = readTarget();
+    const parentNow = targetNow && resolveParentToken(op.owner, targetNow);
     guard(canWrite() && current && !current.identityPending && current.owner === op.owner &&
       current.inputVersion === op.inputVersion && files.get(op.customerId)?.operationId === op.id &&
-      targetNow?.id === target.id && targetNow.parents[op.owner] === target.parents[op.owner] &&
+      targetNow?.id === target.id && (!expectedParent || parentNow === expectedParent) &&
       op.lease.until > now(), 409, '客户、负责人或配置已变化，旧发布待核对');
     if (op.lease.until - now() < 60000) hold(op, { lease: { ...op.lease, until: now() + leaseLength } });
   }
-  function saveBinding(key, op, target, node) {
+  function saveBinding(key, op, target, node, parent) {
     guard(node?.obj_type === 'docx' && atom(node.obj_token) && atom(node.node_token) &&
-      node.parent_node_token === target.parents[op.owner] && String(node.space_id) === target.space, 409, '文档身份或目录无法核验');
+      node.parent_node_token === parent && String(node.space_id) === target.space, 409, '文档身份或目录无法核验');
     const binding = { nodeToken: node.node_token, documentId: node.obj_token, parent: node.parent_node_token, owner: op.owner,
       url: target.origin + '/wiki/' + node.node_token, space: target.space, rootNode: target.rootNode,
       base: target.base, table: target.table };
@@ -245,35 +384,14 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     });
   }
   async function parentFor(op, target, api) {
-    const parent = target.parents[op.owner];
-    guard(parent, 409, '未配置当前负责销售的客户跟进目录');
-    const node = await api.node(parent);
-    guard(node?.node_token === parent && String(node.space_id) === target.space && node.parent_node_token === target.rootNode &&
-      node.node_type === 'origin', 409, '当前销售目录与客户跟进根节点不匹配');
+    const parent = resolveParentToken(op.owner, target);
+    guard(parent, 409, target.allowSalesSelfSelect
+      ? '请先在「我的飞书档案位置」选择你在知识库中的个人目录'
+      : '未配置当前负责销售的客户跟进目录');
+    await verifyWikiNodeInScope(api, target, parent);
     return parent;
   }
 
-  async function priorBinding(op, target, api, key) {
-    const prior = bindings.entries().filter(([id, value]) => id.startsWith(op.customerId + '|') && id !== key &&
-      (!value.space || value.space === target.space && value.rootNode === target.rootNode));
-    for (const [oldKey, candidate] of prior) {
-      const node = await api.node(candidate.nodeToken);
-      const parent = node?.parent_node_token && await api.node(node.parent_node_token);
-      if (node?.obj_token !== candidate.documentId || String(node.space_id) !== target.space ||
-          parent?.parent_node_token !== target.rootNode) continue;
-      active(op, target);
-      return storage.transaction(() => {
-        guard(!bindings.get(key) && bindings.get(oldKey)?.documentId === candidate.documentId, 409, '旧档案绑定已变化');
-        const sameTable = candidate.base === target.base && candidate.table === target.table;
-        const migrated = { ...candidate, space: target.space, rootNode: target.rootNode,
-          base: target.base, table: target.table, row: sameTable ? candidate.row : null };
-        bindings.set(key, migrated);
-        bindings.delete(oldKey);
-        return migrated;
-      });
-    }
-    return null;
-  }
   async function verifyBinding(binding, target, api) {
     const verified = await api.node(binding.nodeToken);
     guard(verified?.obj_token === binding.documentId && verified?.obj_type === 'docx' &&
@@ -283,7 +401,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
   async function reconcile(key, binding, owner, parent, target, api, checked, force = false) {
     const verified = await verifyBinding(binding, target, api);
     if (!force && binding.owner === owner && binding.acl?.status !== 'acl-review-needed') {
-      guard(verified.parent_node_token === parent, 409, '原文档位置有变化，请核对目录权限，保留原绑定');
+      guard(verified.parent_node_token === parent || verified.parent_node_token === binding.parent, 409, '原文档位置有变化，请核对目录权限，保留原绑定');
       return binding;
     }
     checked();
@@ -306,18 +424,19 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
   async function locate(op, snapshot, target, api, key, parent) {
     let binding = bindings.get(key);
     if (!binding) {
-      // An unknown create cannot be retried. Titles are candidates for an administrator, never proof.
       guard(!creates.get(key), 409, '创建结果待核对，请绑定已找到的原文档');
       const children = await api.children(target.space, parent);
-      guard(!children.some(node => node.title?.startsWith(snapshot.customerId + '｜')), 409, '找到可能的旧档案，请先核对并绑定');
-      active(op, target);
+      const docTitle = titleFor(snapshot, target);
+      guard(!children.some(node => node.title?.startsWith(snapshot.customerId + '｜') || node.title === docTitle),
+        409, '找到可能的旧档案，请先核对并绑定');
+      active(op, target, parent);
       storage.transaction(() => {
         guard(!creates.get(key), 409, '已有另一个文档创建操作待核对');
         creates.set(key, { operation: op.id, at: date() });
         hold(op, { createRequested: true, phase: 'creating' });
       });
       let node;
-      try { node = await api.create(target.space, parent, titleFor(snapshot)); }
+      try { node = await api.create(target.space, parent, docTitle); }
       catch (failure) {
         if (failure.definitelyNotSent) storage.transaction(() => {
           creates.delete(key);
@@ -325,19 +444,30 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
         });
         throw failure;
       }
-      binding = saveBinding(key, op, target, node);
+      binding = saveBinding(key, op, target, node, parent);
     }
 
-    return reconcile(key, binding, op.owner, parent, target, api, () => active(op, target));
+    return reconcile(key, binding, op.owner, parent, target, api, () => active(op, target, parent));
   }
   async function writeTable(op, api, target, key, binding, content) {
-    const row = await syncFollowupBitable({ api, target, customer: op.customerId, url: binding.url,
-      progress: (content.progress?.text || content.picture.stage || '').slice(0, 150) + ' · 档案 ' + content.version.slice(0, 12),
-      previous: binding.row, expected: expectedRow(op.customerId), active: () => active(op, target) });
+    if (!target.bitableEnabled) {
+      storage.transaction(() => {
+        hold(op, { table: null, tableSkipped: true, phase: 'synced', issue: null, tableIssue: null });
+      });
+      return;
+    }
+    const useRich = target.renderMode === 'rich-minutes' && typeof api.appendRich === 'function';
+    const row = await syncFollowupBitable({
+      api, target, customer: op.customerId, url: binding.url,
+      linkText: useRich ? (content.name ? content.name + ' · 跟进纪要' : '跟进纪要') : '跟进档案',
+      progress: (content.minutes?.tldr || content.progress?.text || content.picture.stage || '').slice(0, 150) +
+        ' · 档案 ' + content.version.slice(0, 12),
+      previous: binding.row, expected: expectedRow(op.customerId), active: () => active(op, target),
+    });
     active(op, target);
     storage.transaction(() => {
       bindings.set(key, { ...bindings.get(key), row });
-      hold(op, { table: { version: op.version, verifiedAt: date(), recordId: row.id }, phase: 'synced', issue: null, tableIssue: null });
+      hold(op, { table: { version: op.version, verifiedAt: date(), recordId: row.id }, tableSkipped: false, phase: 'synced', issue: null, tableIssue: null });
     });
   }
   async function run(id, { retry = false, decision } = {}) {
@@ -374,34 +504,52 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       active(op, target);
       const key = boundKey(op.customerId, target);
       const existing = bindings.get(key);
-      // A Bitable retry consumes the durable document receipt without touching the Docx.
-      let binding = op.document && existing?.owner === op.owner && existing.acl?.status !== 'acl-review-needed' ? existing :
-        await locate(op, content, target, api, key, await parentFor(op, target, api));
+      let binding;
+      let resolvedParent;
+      if (op.document && existing?.owner === op.owner && existing.acl?.status !== 'acl-review-needed') {
+        binding = existing;
+      } else {
+        resolvedParent = await parentFor(op, target, api);
+        binding = await locate(op, content, target, api, key, resolvedParent);
+      }
       if (binding.acl?.status === 'acl-review-needed') {
         hold(op, { phase: 'needs-review', issue: '转接后的飞书访问权限待核对', url: binding.url });
         if (decision) throw error(409, '转接后的飞书访问权限待核对');
         return;
       }
       if (!op.document || decision) {
-        const checked = () => { decision?.assertCurrent?.(); active(op, target); };
-        const result = await publishDoc({ key, binding, api, target, op, decision,
-          overview: renderFollowupOverview(content), units: previous => memoUnits(content, previous),
-          active: checked,
-          async beforePageWrite() {
-            const current = bindings.get(key);
-            if (!current.acl?.former?.length) return;
-            const updated = await reconcile(key, current, op.owner, current.parent, target, api, checked, true);
-            guard(updated.acl.status === 'verified', 409, '转接后的飞书访问权限待核对');
-          },
-          reportConflict: conflict => hold(op, { conflict, phase: 'needs-review', issue: '飞书 AI 概览已有人工修改' }),
-        });
+        const checked = () => { decision?.assertCurrent?.(); active(op, target, resolvedParent); };
+        const useRich = target.renderMode === 'rich-minutes' && typeof api.appendRich === 'function' &&
+          (!binding.ledger?.anchors || binding.ledger.rich === true);
+        const rowUrl = target.bitableEnabled ? target.origin + '/base/' + target.base + '?table=' + target.table +
+          (binding.row?.id ? '&record=' + binding.row.id : '') : '';
+        const workbenchUrl = workbenchUrlFor(op.customerId) || '';
+        const result = useRich
+          ? await publishRichDoc({
+            key, binding, api, target, op, content, units: previous => memoUnits(content, previous),
+            rowUrl, workbenchUrl, active: checked, decision,
+            reportConflict: conflict => hold(op, { conflict, phase: 'needs-review', issue: '飞书 AI 概览已有人工修改' }),
+          })
+          : await publishClassicDoc({
+            key, binding, api, target, op, decision,
+            overview: renderFollowupOverview(content), units: previous => memoUnits(content, previous),
+            active: checked,
+            async beforePageWrite() {
+              const current = bindings.get(key);
+              if (!current.acl?.former?.length) return;
+              const updated = await reconcile(key, current, op.owner, current.parent, target, api, checked, true);
+              guard(updated.acl.status === 'verified', 409, '转接后的飞书访问权限待核对');
+            },
+            reportConflict: conflict => hold(op, { conflict, phase: 'needs-review', issue: '飞书 AI 概览已有人工修改' }),
+          });
         binding = bindings.get(key);
         if (result.conflict) {
           hold(op, { conflict: result.conflict, phase: 'needs-review', issue: '飞书 AI 概览已有人工修改', url: binding.url });
           return;
         }
         hold(op, { document: { version: op.version, verifiedAt: date(), revision: result.revision, pages: result.pages,
-          overview: result.frozen ? 'kept-feishu' : 'synced' }, url: binding.url, conflict: null, phase: 'partial', issue: null });
+          rich: Boolean(result.rich), overview: result.frozen ? 'kept-feishu' : 'synced' },
+        url: binding.url, conflict: null, phase: 'partial', issue: null });
       }
       await writeTable(op, api, target, key, binding, content);
     } catch (failure) {
@@ -427,10 +575,44 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
     const api = transport();
     guard(api, 409, '未配置飞书发布应用');
     const virtual = { customerId: id, owner };
-    await parentFor(virtual, target, api);
+    const parent = await parentFor(virtual, target, api);
     const node = await api.node(nodeToken);
     guard(checkInput(id)?.owner === owner && !checkInput(id)?.identityPending, 409, '客户身份或负责人已变化');
-    return saveBinding(boundKey(id, target), virtual, target, node);
+    return saveBinding(boundKey(id, target), virtual, target, node, parent);
+  }
+  async function migrateOwnerDocuments(ownerId, newParentToken) {
+    const target = readTarget();
+    const api = target && canWrite() && transport();
+    if (!target || !api || !target.allowMove) return { moved: 0, skipped: 0, failed: [] };
+    let moved = 0, skipped = 0;
+    const failed = [];
+    for (const [key, binding] of bindings.entries()) {
+      const [customerId, targetId] = key.split('|');
+      if (targetId !== target.id || binding.owner !== ownerId || ownerFor(customerId) !== ownerId) continue;
+      if (binding.parent === newParentToken) { skipped++; continue; }
+      try {
+        await api.move(target.space, binding.nodeToken, newParentToken);
+        const verified = await api.node(binding.nodeToken);
+        if (verified?.parent_node_token === newParentToken) {
+          bindings.set(key, { ...binding, parent: newParentToken });
+          moved++;
+        } else {
+          failed.push({ customerId, reason: '移动后父目录未确认' });
+        }
+      } catch (err) {
+        failed.push({ customerId, reason: err.message || '移动失败' });
+      }
+    }
+    return { moved, skipped, failed };
+  }
+  async function syncLinkBackfill(customerId) {
+    const target = readTarget();
+    if (!target?.bitableEnabled || !canWrite() || storage.readOnly) return false;
+    const opId = files.get(customerId)?.operationId;
+    const op = opId && outbox.get(opId);
+    if (!op || !op.document || op.table?.version === op.version) return false;
+    await run(opId, { retry: true });
+    return outbox.get(opId)?.table?.version === op.version;
   }
 
   function aclStatus(customer, owner) {
@@ -459,7 +641,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
           binding.acl?.owner === owner && Date.parse(binding.acl.at || 0) + 60000 > now()) continue;
       running.add(customer);
       const checked = () => guard(canWrite() && readTarget()?.id === target.id &&
-        readTarget().parents[owner] === target.parents[owner] && ownerFor(customer) === owner &&
+        resolveParentToken(owner, readTarget()) === resolveParentToken(owner, target) && ownerFor(customer) === owner &&
         bindings.get(key)?.documentId === binding.documentId, 409, '档案归属或目录配置已变更');
       try {
         let parent;
@@ -488,7 +670,7 @@ export function createFollowupPublisher({ storage, source, readTarget, transport
       break;
     }
   }
-  return { run, bind, aclStatus, needsMigration, tickAcl, async tick() {
+  return { run, bind, aclStatus, needsMigration, tickAcl, migrateOwnerDocuments, syncLinkBackfill, async tick() {
     const target = readTarget();
     if (!target || !canWrite() || storage.readOnly) return;
     await tickAcl();

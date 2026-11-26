@@ -1,6 +1,8 @@
 import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { RequestError } from './core/request-error.mjs';
+import { buildRichMemoUnitBlocks, buildRichOverviewBlocks, buildRichTodoAndLinksBlocks, richSectionHeadings } from './followup-minutes-renderer.mjs';
+import { renderFollowupGraphics } from './followup-graphics.mjs';
 
 export const sections = ['AI 概览', '跟进纪要', '人工备注'];
 const memoSections = ['跟进纪要（续篇）', '人工备注'];
@@ -325,5 +327,206 @@ export function createDocxLedger({ storage, safeCapacity = 3500, now = Date.now 
     doc = await read(main);
     const conflict = !ledger.frozen && (hasConflict || diverged(doc)) ? diff(doc) : null;
     return { revision: doc.revision, conflict, frozen: Boolean(ledger.frozen), pages: ledger.pages.map(page => page.url) };
+  };
+}
+
+export function createRichMinutesLedger({ storage, now = Date.now, generateGraphics = renderFollowupGraphics }) {
+  const bindings = storage.doc('customer-followup-bindings');
+  const receipts = storage.doc('customer-followup-memo-receipts');
+  const backups = storage.doc('customer-followup-overview-backups');
+  const date = () => new Date(now()).toISOString();
+
+  return async function publishRich({ key, binding, api, target, op, content, units, rowUrl, workbenchUrl, active, decision, reportConflict }) {
+    const ledger = binding.ledger?.rich ? binding.ledger : {
+      rich: true, anchors: null, overview: [], overviewHash: null, todoLinksHash: null, pages: [], units: {},
+    };
+    const save = () => {
+      active();
+      bindings.set(key, { ...bindings.get(key), ledger });
+    };
+    const read = () => api.readDoc(binding.documentId);
+    const rootBlocks = doc => order(doc, binding.documentId);
+    const sectionIndexes = doc => {
+      const blocks = rootBlocks(doc);
+      const indexes = (ledger.anchors || []).map(id => blocks.findIndex(block => block.id === id));
+      requireDoc(indexes.length === richSectionHeadings.length && indexes.every((idx, i) => idx >= 0 && (!i || idx > indexes[i - 1])),
+        '飞书智能纪要分区锚点已移动或删除，请核对原文档');
+      return { blocks, indexes };
+    };
+    const rangeProofs = (doc, startAnchor, endAnchor) => {
+      const { blocks, indexes } = sectionIndexes(doc);
+      return blocks.slice(indexes[startAnchor] + 1, indexes[endAnchor]).map(proof);
+    };
+
+    let doc = await read();
+
+    // 1. Initialize the 5 Heading-1 anchors (总结 / 跟进纪要 / 待办 / 相关链接 / 人工备注)
+    if (!ledger.anchors) {
+      const headings = [...richSectionHeadings, ...(doc.blocks.length ? ['旧版档案（历史归档）'] : [])];
+      const nodes = headings.map((text, idx) => ({
+        block_id: 'sec_' + idx, block_type: 3, heading1: { elements: [{ text_run: { content: text, text_element_style: {} } }], style: {} },
+      }));
+      active();
+      const res = await api.appendRich(binding.documentId, doc.revision, randomUUID(), {
+        childrenId: nodes.map(n => n.block_id), descendants: nodes, index: 0,
+      });
+      const idMap = new Map((res?.block_id_relations || []).map(rel => [rel.temporary_block_id, rel.block_id]));
+      const ids = richSectionHeadings.map((_, idx) => idMap.get('sec_' + idx)).filter(Boolean);
+      doc = await read();
+      const resolved = ids.length === richSectionHeadings.length ? ids :
+        rootBlocks(doc).slice(0, richSectionHeadings.length).map(block => block.id);
+      requireDoc(resolved.length === richSectionHeadings.length, '飞书智能纪要分区初始化失败');
+      ledger.anchors = resolved;
+      save();
+    }
+
+    const buildDiff = remote => {
+      const current = rangeProofs(remote, 0, 1);
+      const byId = new Map((ledger.overview || []).map(block => [block.id, block]));
+      return {
+        revision: remote.revision, version: op.version,
+        feishu: current.map(({ id, text, type, style }) => ({
+          blockId: id, text, type, changed: byId.get(id)?.style !== style || byId.get(id)?.text !== text,
+        })),
+        ai: [content.minutes?.tldr || content.progress?.text || ('客户全景档案：' + content.name)],
+        removed: (ledger.overview || []).filter(block => !current.some(item => item.id === block.id)).map(proof),
+      };
+    };
+
+    if (decision) {
+      const current = buildDiff(doc);
+      if (decision.revision !== doc.revision || op.conflict?.revision !== decision.revision || op.conflict.version !== op.version) {
+        reportConflict(current);
+        throw new RequestError(409, '飞书文档版本已变化，请查看最新差异后再决定');
+      }
+      active();
+      if (decision.action === 'keep-feishu') {
+        ledger.frozen = { at: date(), actor: decision.actor, revision: doc.revision };
+        delete ledger.overwrite;
+      } else {
+        const { blocks, indexes } = sectionIndexes(doc);
+        const top = blocks.slice(indexes[0] + 1, indexes[1]);
+        const byParent = Map.groupBy(doc.blocks, block => block.parent);
+        const subtree = block => [block, ...(byParent.get(block.id) || []).flatMap(subtree)];
+        const backupKey = binding.documentId + '|' + doc.revision;
+        if (!backups.get(backupKey)) backups.set(backupKey, { documentId: binding.documentId, revision: doc.revision,
+          operationId: op.id, actor: decision.actor, at: date(), blocks: top.flatMap(subtree) });
+        ledger.overwrite = { operation: op.id, revision: doc.revision };
+      }
+      ledger.overview = rangeProofs(doc, 0, 1);
+      save();
+    }
+
+    const diverged = remote => !equal(rangeProofs(remote, 0, 1), ledger.overview || []) ||
+      Boolean(ledger.overwrite && (ledger.overwrite.operation !== op.id || ledger.overwrite.revision !== remote.revision));
+
+    async function clearRange(startAnchor, endAnchor) {
+      const { indexes } = sectionIndexes(doc);
+      const start = indexes[startAnchor] + 1;
+      const end = indexes[endAnchor];
+      if (end > start) {
+        active();
+        await api.remove(binding.documentId, doc.revision, randomUUID(), start, end);
+        doc = await read();
+      }
+    }
+
+    async function insertRichAt(anchorIndex, payload, pngMap = {}) {
+      if (!payload.childrenId?.length) return [];
+      const { indexes } = sectionIndexes(doc);
+      active();
+      const res = await api.appendRich(binding.documentId, doc.revision, randomUUID(), {
+        childrenId: payload.childrenId, descendants: payload.descendants, index: indexes[anchorIndex],
+      });
+      const relations = new Map((res?.block_id_relations || []).map(rel => [rel.temporary_block_id, rel.block_id]));
+      doc = await read();
+      if (payload.images?.length && typeof api.uploadImage === 'function' && typeof api.replaceImage === 'function') {
+        for (const img of payload.images) {
+          const realId = relations.get(img.tempId);
+          const png = pngMap[img.slot];
+          if (!realId || !png?.buffer) continue;
+          try {
+            active();
+            const fileToken = await api.uploadImage(realId, png.fileName, png.buffer);
+            active();
+            await api.replaceImage(binding.documentId, realId, doc.revision, randomUUID(), {
+              fileToken, width: png.width, height: png.height,
+            });
+            doc = await read();
+          } catch {
+            // Keep document publish resilient if image upload fails transiently.
+          }
+        }
+      }
+      return payload.childrenId.map(temp => relations.get(temp)).filter(Boolean);
+    }
+
+    // 2. Update 「总结」 section (with 1+3+2 Summary Card PNG + Native Table + Grid 2-Col Journey Flowchart PNG)
+    const graphics = target.enableGraphics !== false ? await generateGraphics(content) : { specs: null, summaryPng: null, journeyPng: null };
+    const overviewPayload = buildRichOverviewBlocks(content, {
+      includeSummaryImage: Boolean(graphics.summaryPng?.buffer),
+      includeJourneyImage: Boolean(graphics.journeyPng?.buffer),
+    });
+    const nextOverviewHash = contextHash([overviewPayload, graphics.specs?.summaryHash || '', graphics.specs?.journeyHash || '']);
+
+    let hasConflict = false;
+    if (!ledger.frozen) {
+      if (diverged(doc)) {
+        hasConflict = true;
+      } else if (ledger.overviewHash !== nextOverviewHash || ledger.overwrite) {
+        try {
+          await clearRange(0, 1);
+          await insertRichAt(1, overviewPayload, { summary: graphics.summaryPng, journey: graphics.journeyPng });
+          ledger.overview = rangeProofs(doc, 0, 1);
+          ledger.overviewHash = nextOverviewHash;
+          delete ledger.overwrite;
+          save();
+        } catch (err) {
+          if (err.status !== 409) throw err;
+          doc = await read();
+          if (decision) {
+            reportConflict(buildDiff(doc));
+            throw err;
+          }
+          if (!diverged(doc)) throw err;
+          hasConflict = true;
+        }
+      }
+    }
+
+    // 3. Append new or revised 「跟进纪要」 units chronologically before 「待办」
+    for (const unit of units(ledger.units || {})) {
+      const previous = Object.hasOwn(ledger.units || {}, unit.id) ? ledger.units[unit.id] : null;
+      if (previous?.version === unit.version) continue;
+      const revision = (previous?.revision || 0) + 1;
+      const payload = buildRichMemoUnitBlocks({
+        ...unit,
+        richTitle: (unit.richTitle || unit.label) + (revision > 1 ? ' · 第 ' + revision + ' 版' : ''),
+      });
+      const addedIds = await insertRichAt(2, payload);
+      storage.transaction(() => {
+        receipts.set(binding.documentId + '|' + contextHash([unit.id, revision]), {
+          id: unit.id, version: unit.version, revision, label: unit.label,
+          anchor: addedIds[0] || null, blocks: addedIds, complete: true, verifiedAt: date(),
+        });
+        ledger.units[unit.id] = { version: unit.version, revision, label: unit.label, anchor: addedIds[0] || null };
+        save();
+      });
+    }
+
+    // 4. Refresh 「待办」 and 「相关链接」 sections (leaving 「人工备注」 untouched)
+    const todoAndLinks = buildRichTodoAndLinksBlocks(content, { rowUrl, workbenchUrl });
+    if (ledger.todoLinksHash !== todoAndLinks.hash) {
+      await clearRange(2, 3);
+      await insertRichAt(3, todoAndLinks.todoPayload);
+      await clearRange(3, 4);
+      await insertRichAt(4, todoAndLinks.linkPayload);
+      ledger.todoLinksHash = todoAndLinks.hash;
+      save();
+    }
+
+    doc = await read();
+    const conflict = !ledger.frozen && (hasConflict || diverged(doc)) ? buildDiff(doc) : null;
+    return { revision: doc.revision, conflict, frozen: Boolean(ledger.frozen), pages: [], rich: true };
   };
 }

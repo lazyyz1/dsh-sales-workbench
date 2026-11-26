@@ -200,7 +200,18 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   const masterConfigured = () => reportServices().masterConfigured;
   const checkFeishu = () => reportServices().checkFeishu();
-  const customerMaster = new Proxy({}, { get: (_, key) => reportServices().customerMaster[key] });
+  let followup;
+  const customerMaster = new Proxy({}, {
+    get: (_, key) => {
+      const target = reportServices().customerMaster;
+      if (key !== 'upload') return target[key];
+      return async id => {
+        const result = await target.upload(id);
+        void followup?.syncLinkBackfill?.(id).catch(() => {});
+        return result;
+      };
+    },
+  });
   const dailyUpload = new Proxy({}, { get: (_, key) => reportServices().dailyUpload[key] });
   const { accounts, wecomLogin, wecomLoginConfig, companyIdentity, localChatSources, gatewayConfig } =
     createAccountServices({ folder, storage, readSyncConfig, settings, disableGateway: sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1', fetchImpl, now });
@@ -278,18 +289,18 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     }, loginReady: async () => Boolean(await feishuLogin.teamAppId()), model: () => profileModel(env), modelKey: apiKey,
     now, timeout: config.setupTimeoutMs });
   const r4 = createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, wecomLogin, storage, logger, profile, quality });
-  const followup = createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, dossiers, gradeSuggestions,
+  const workbenchOrigin = () => gatewayConfig()?.origin.origin ||
+    publicHttpsOrigin(config.publicOrigin || settings.get('feishu')?.publicOrigin);
+  followup = createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, dossiers, gradeSuggestions,
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
     harness: config.followupHarness, canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
     isSandbox: () => sandbox.settings().enabled, folder, now, companyIdentity, accessTokenFor: feishuLogin.followupAccessToken,
-    aiExecution: ai, autoPublish, dateFor, env });
+    aiExecution: ai, autoPublish, workbenchOrigin, dateFor, env });
   function ownedLeadsFor(actor) {
     const id = actorId(actor);
     return id ? load(typeof actor === 'string' && id !== 'manager' ? id : undefined)
       .filter(lead => isMasterCustomer(lead) && canReadOwner(actor, lead.owner?.id)) : [];
   }
-  const workbenchOrigin = () => gatewayConfig()?.origin.origin ||
-    publicHttpsOrigin(config.publicOrigin || settings.get('feishu')?.publicOrigin);
   async function knowledge() {
     try {
       return reply(200, await loadSalesKnowledge());

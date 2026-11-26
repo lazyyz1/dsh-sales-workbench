@@ -1,6 +1,6 @@
-# M1–M5 架构升级、实机热修与销售工作台 UI v3 整合总结
+# M1–M5 架构升级、UI v3、权限解锁与飞书智能纪要整合总结
 
-本文汇总 `codex/collector-download-onboarding` 分支自 `b3ab677`（F2 重构合并）以来完成的全部演进，覆盖安全与采集加固（M1）、业务事实与首响台账（M2）、多角色平台与跨平台运行底座（M3）、飞书一户一档与电话录音转写（M4）、业务配置中心与老板看板（M5）、实机热修，以及面向一线销售高频聊单场景的 **UI 重设计 v3**。
+本文汇总 `codex/collector-download-onboarding` 分支自 `b3ab677`（F2 重构合并）以来在多个开发窗口完成的全部演进，覆盖安全与采集加固（M1）、业务事实与首响台账（M2）、多角色平台与跨平台运行底座（M3）、飞书一户一档与电话录音转写（M4）、业务配置中心与老板看板（M5）、实机热修、**UI 重设计 v3**、**权限与过度防御代码解锁**，以及 **飞书智能纪要图文档案与销售自主选目录（Smart Minutes）**。
 
 ---
 
@@ -53,9 +53,34 @@
 
 ---
 
-## 三、整合验收结果
+## 三、权限与过度防御代码解锁（`584678f`）
+
+保留真正的多租户隔离、跨负责人普通销售越权拦截、XSS/CSP 与飞书原行保护等安全底线，解除此前过度保守的业务与管理卡点：
+
+1. **管理员与主管写入与视角切换**：`platform/authorization.mjs` 为 `boss`/`sales_manager`/`admin`/`owner`/`manager` 开放 `customers:write` 并取消 `actor !== 'manager'` 硬编码拦截；`core/index.mjs` 始终开启 `enableSalesView: true`；`core/r4-routes.mjs` 与 `sales-accounts.mjs` 放行未绑定企微的管理员进入 R4 设置和业务操作（仍阻断 `mismatch` 冲突账号）；`sales-daily.mjs` 解除 `queue-status` 重复归属锁并支持主管代补录/跟进。
+2. **一线聊单交互解绑**：`workspace.js` 允许直接编辑购买事项评级并复制已过期回复草稿；`client-src/customer-detail.js` 在联系受限时仍保留计划跟进日期与下一步输入框并给警示提示。
+3. **跟进整理与飞书同步容错**：`customer-followup.mjs` 为引用原话增加去标点空白容错匹配、放宽购买事项 ID 校验、取消编辑/重试时过严的 409 版本阻断并允许非关闭客户安排计划；`daily-upload.mjs` 飞书日报表仅强制核心三列（`同步键`/`统计日期`/`销售`）并按实际存在列动态写入；`business-profile.mjs` 下调质检自动放量阈值（`minSamples: 5`，`maxFalsePositiveRate: 0.2`，`pauseFalsePositives: 5`）。
+
+---
+
+## 四、飞书智能纪要图文档案与销售自主选目录（Smart Minutes）
+
+在 M4a 飞书一户一档三区账本与 UI v3 基础上，升级飞书知识库跟进文档的视觉表达与员工自主归档体验：
+
+1. **飞书原生富文本与图文档案渲染（`followup-minutes-renderer.mjs`、`followup-docx-ledger.mjs`、`followup-feishu.mjs`、`feishu-api.mjs`）**：
+   - 支持写入飞书原生 Heading 1/2 目录锚点、Callout、两栏 Grid、原生表格、引用块、Todo 勾选框与外链，同时严格保护底部「人工备注」区与人工改写冲突校验。
+   - 新增 Windows GDI+ 信息图生成链路（`followup-graphics.mjs`、`followup-graphics-win.ps1`），自动渲染 **1+3+2 客户全景总结卡（1360px PNG）** 与 **跟进脉络阶段图（560px PNG）**，通过飞书云盘 `upload_all` + `replace_image` 嵌入文档；非 Windows 环境安全降级为结构化 Callout。
+   - 扩展 `followup-harness.mjs` 整理提示词与返回 Schema（`title`/`summary`/`factsUpdated`/`minutes`），并支持跟进整理独立模型路由配置（`DSH_SALES_FOLLOWUP_MODEL` / `core.followup.model()`）。
+2. **销售自主选目录与飞书主表链接自动回填（`core/followup.mjs`、`core/index.mjs`、`followup-bitable.mjs`、`sales-accounts.mjs`、`sales-team-gateway.mjs`、`client-src/workbench-shell.js`、`client-src/customer-list.js`、`workspace.js`、`workspace.css`）**：
+   - 新增 `/sales/team-api/followup-location` 接口、设置页「我的飞书目录」以及会话跟进面板内嵌目录选择器，支持在公司配置的飞书知识库根目录范围内浏览树、粘贴链接绑定、新建个人目录及迁移既有客户档案，同时校验祖先链防越界与 409 防重复认领。
+   - Bitable 支持自动创建尾列 URL 字段（`ensureLinkField`），并在客户主表上传完成后自动触发飞书纪要链接回填（`syncLinkBackfill`）。
+   - 新增端到端测试 `tests/followup-smart-minutes.test.mjs`。
+
+---
+
+## 五、整合验收结果
 
 - `node scripts/build-client.mjs --check`：通过（退出码 0）
-- 核心自动化测试（`frontend-shell`、`standalone-workbench`、`customer-portrait-acceptance`、`purchase-grading`、`followup-harness`、`recordings-m4b`）：**99 passed / 0 failed / 1 skipped**（既有 H01 需实装 Harness 运行时）
-- 浏览器冒烟（原话跳转、资料弹窗、草稿自动恢复、案例发布/撤回、Dark 模式 `rgb(36, 38, 43)` 校验、390px 窄屏单栏切换）：全部通过
-- `git diff --check`：通过
+- `git diff --check`：通过（退出码 0）
+- 全量自动化测试（`node --test tests/*.test.mjs`，含 `followup-smart-minutes.test.mjs`）：**395 passed / 0 failed / 1 skipped**（总计 396 项，唯一跳过项为既有 H01 需实装 Harness 运行时）
+- 3083 现网同步核验：仓库与 `3083` 两处运行目录（`sales-inbox` 与 `profile/profiles/web/node_modules/dsh-sales-inbox`）189 个文件 SHA-256 100% 一致，服务与企微同步器在线运行。

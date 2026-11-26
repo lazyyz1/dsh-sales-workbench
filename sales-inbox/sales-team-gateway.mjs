@@ -50,6 +50,7 @@ const salesPaths = new Map([
   [recordingMediaPath, ['GET', 'HEAD']],
   ['/sales/team-api/followup', ['GET', 'POST']],
   ['/sales/team-api/followup-settings', ['GET', 'POST']],
+  ['/sales/team-api/followup-location', ['GET', 'POST']],
   ['/sales/team-api/local-wecom', ['POST']],
   ['/sales/team-api/local-wecom-onboarding', ['GET', 'POST']],
   ['/sales/team-api/customer-claims', ['GET', 'POST']],

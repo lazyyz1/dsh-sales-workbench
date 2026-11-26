@@ -22,6 +22,7 @@ const iconPaths = {
   mic: 'M12 3.5a3 3 0 0 0-3 3V11a3 3 0 0 0 6 0V6.5a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v3',
   note: 'M6 3.5h8.5l3.5 3.5v13.5H6zM14 3.5V7.5h4M9 12h6M9 15.5h4',
   file: 'M6 3.5h8l4.5 4.5v12.5H6zM13.5 3.5v5h5M9 13h6.5M9 16.5h4.5',
+  folder: 'M3.5 6.5a1.5 1.5 0 0 1 1.5-1.5h4.5l2 2h7.5a1.5 1.5 0 0 1 1.5 1.5v9.5a1.5 1.5 0 0 1-1.5 1.5H5a1.5 1.5 0 0 1-1.5-1.5z',
   table: 'M3.5 5h17v14h-17zM3.5 10h17M3.5 14.5h17M9.5 10v9',
   lock: 'M6 10.5h12v10H6zM8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3',
   check: 'M5 12.5 9.5 17 19 7',
@@ -955,6 +956,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   }
 
   const followupUrl = chatEndpoint.endsWith('/chat') ? chatEndpoint.replace(/chat$/, 'followup') : '/api/sales/followup';
+  const followupLocationUrl = chatEndpoint.endsWith('/chat') ? chatEndpoint.replace(/chat$/, 'followup-location') : '';
   const followTime = at => at ? /^(?:\d{4}-\d{2}-\d{2})$/.test(at) ? at :
     [fmt(chartDate, at), fmt(time, at)].filter(Boolean).join(' ') || '时间待核' : '时间待核';
   const actionTypes = { appointment: '客户已约定', plan: '销售计划', internal: '内部安排' };
@@ -1026,7 +1028,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         '</p><small>' + escapeHtml(followTime(item.at) + ' · ' + item.source) + '</small>' +
         (active()?.messages.some(message => message.id === item.originalId) ? '<button type="button" class="inline-evidence" data-evidence="' +
           escapeHtml(item.originalId) + '">查看原话</button>' : '')).join('');
-      const summary = note.correction ? note.correction.text || '已人工清空' : note.results[0]?.text || records[0]?.text || '暂无已核实结果';
+      const summary = note.correction ? note.correction.text || '已人工清空' : note.summary || note.results[0]?.text || records[0]?.text || '暂无已核实结果';
       const [latestReview, ...olderReviews] = note.reviewHistory || [];
       const reviewLine = (tone, label, value) => '<div class="review-line" data-tone="' + tone + '"><strong>' + label + '</strong><p' +
         (placeholderValue(value) ? ' class="is-placeholder"' : '') + '>' + escapeHtml(value) + '</p></div>';
@@ -1044,7 +1046,9 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       return '<article class="memo-item" data-channel="' + channel + '"><span class="memo-node" aria-hidden="true"></span>' +
         '<header class="memo-head"><time>' + escapeHtml(followTime(note.at)) + '</time>' +
         (note.channel ? '<span class="channel-pill" data-channel="' + channel + '">' + icon(channelIcons[channel], 11) + escapeHtml(note.channel) + '</span>' : '') +
-        '<small>' + escapeHtml([note.origin, ...note.actors].filter(Boolean).join(' · ')) + '</small></header><p class="memo-summary">' + escapeHtml(summary) + '</p>' +
+        '<small>' + escapeHtml([note.origin, ...note.actors].filter(Boolean).join(' · ')) + '</small></header>' +
+        (note.title ? '<p class="memo-title"><strong>' + escapeHtml(note.title) + '</strong></p>' : '') +
+        '<p class="memo-summary">' + escapeHtml(summary) + '</p>' +
         (note.recordedAt ? '<small class="memo-recorded">录入 ' + escapeHtml(followTime(note.recordedAt)) + '</small>' : '') +
         fold('来源与修订', detail + (note.correction?.history || []).map(item =>
           '<p>' + escapeHtml('旧修订 · ' + followTime(item.at) + ' · ' + (item.text || '已清空')) + '</p>').join('')) +
@@ -1174,10 +1178,17 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       '<div class="status-line"><span class="status-dot" data-tone="' + statusTone + '" aria-hidden="true"></span><p role="' +
       (feedback?.error || task?.state === 'failed' ? 'alert" class="followup-error' : 'status') + '">' + escapeHtml(label) + '</p></div>' +
       '<div class="sync-grid">' + chip('飞书', 'link', syncLabel, syncTone, true) +
-      receipt('文档正文', sync?.document, sync?.conflict ? '概览待确认' : '待发布', 'file', Boolean(sync?.conflict)) +
-      receipt('Bitable', sync?.table, sync?.tableIssue ? '待同步 · ' + sync.tableIssue : '待同步', 'table', Boolean(sync?.tableIssue)) +
+      receipt('图文纪要', sync?.document, sync?.conflict ? '概览待确认' : '待发布', 'file', Boolean(sync?.conflict)) +
+      (sync?.tableSkipped ? chip('主表链接', 'table', '未启用', 'gray') :
+        receipt('主表链接', sync?.table, sync?.tableIssue ? '待回写 · ' + sync.tableIssue : '待回写', 'table', Boolean(sync?.tableIssue))) +
       (data.acl?.status === 'acl-review-needed' ? chip('转接权限', 'lock', '待核查', 'red') :
         data.acl?.status === 'verified' ? chip('转接权限', 'lock', '已核对', 'green') : '') + '</div>' +
+      (followupLocationUrl && (data.ownerLocation || (data.allowSelfSelectLocation && data.canEdit)) ? '<div class="followup-location-bar">' +
+        (data.ownerLocation
+          ? '<span class="followup-note">' + icon('folder', 12) + '归档目录：' + escapeHtml((data.ownerLocation.pathTitles || [data.ownerLocation.title]).join(' / ')) + '</span>' +
+            (data.allowSelfSelectLocation && data.canEdit ? followButton('follow-location', '更换目录', '', 'secondary compact') : '')
+          : '<span class="followup-error">' + icon('alert', 12) + '请先选择你在飞书知识库中的个人目录</span>' +
+            followButton('follow-location', '选择我的飞书目录', '', 'primary compact')) + '</div>' : '') +
       (continuations.length ? '<details><summary>跟进纪要续篇</summary><ol>' + continuations.map((url, index) =>
         '<li><a href="' + escapeHtml(url) + '" target="_blank" rel="noreferrer">续篇 ' + (index + 1) + '</a></li>').join('') + '</ol></details>' : '') +
       (sync?.document?.overview === 'kept-feishu' ? '<p class="followup-note">' + icon('info', 12) + 'AI 概览已保留飞书人工版</p>' : '') +
@@ -1190,8 +1201,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       followupRecommendationCard(data.recommendation) + '<div class="analysis-block followup-overview"><h3>' + icon('detail', 13) + '当前概况</h3>' +
       '<div class="overview-pills"><span class="soft-pill">' + icon('portrait', 11) + escapeHtml(picture.owner.name) + '</span><span class="soft-pill" data-tone="blue">' +
       icon('flag', 11) + escapeHtml(picture.stage) + '</span><span class="soft-pill" data-tone="' + (picture.contact.stopped ? 'red' : picture.contact.description ? 'orange' : 'gray') +
-      '">' + icon(picture.contact.stopped ? 'ban' : 'message', 11) + escapeHtml(contactText) + '</span></div><p' + (data.progress?.text ? '' : ' class="is-placeholder"') + '>' +
-      escapeHtml(data.progress?.text || '尚无已整理的实际结果') + '</p>' +
+      '">' + icon(picture.contact.stopped ? 'ban' : 'message', 11) + escapeHtml(contactText) + '</span></div><p' + ((data.minutes?.tldr || data.progress?.text) ? '' : ' class="is-placeholder"') + '>' +
+      escapeHtml(data.minutes?.tldr || data.progress?.text || '尚无已整理的实际结果') + '</p>' +
       (purchaseRows ? '<ul class="purchase-mini">' + purchaseRows + '</ul>' : '') + '</div>' +
       '<div class="analysis-block followup-actions"><header class="block-head"><h3>' + icon('checkCircle', 13) + '下一步安排</h3>' +
       (data.canEdit ? followButton('follow-plan', '新增安排', '', 'secondary compact') : '') + '</header>' +
@@ -1285,6 +1296,58 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       contents + '<button class="button primary" type="submit">保存</button></form>');
     if (action === 'backfill') dialog.querySelector('input[name="occurredAt"]').value =
       chartDate.format(new Date()) + 'T' + time.format(new Date());
+  }
+
+  const locState = { stack: [], parent: '', allowCreate: false };
+  async function openFollowupLocationPicker(parent = '', nextStack = []) {
+    if (!followupLocationUrl) return;
+    try {
+      const [infoRes, treeRes] = await Promise.all([
+        fetch(followupLocationUrl, { signal: lifecycle.signal }),
+        fetch(followupLocationUrl + '?' + new URLSearchParams({ view: 'tree', ...(parent && { parent }) }), { signal: lifecycle.signal }),
+      ]);
+      onSession?.(infoRes); onSession?.(treeRes);
+      const info = await infoRes.json();
+      const tree = await treeRes.json();
+      if (!infoRes.ok) throw new Error(info.error || '无法读取飞书知识库配置');
+      if (!treeRes.ok) throw new Error(tree.error || '无法读取飞书知识库目录');
+      locState.stack = nextStack;
+      locState.parent = tree.parent || '';
+      locState.allowCreate = Boolean(info.allowCreateFolder);
+      const crumb = tree.breadcrumb?.length ? tree.breadcrumb.join(' / ') : (tree.spaceName || '知识库根目录');
+      const rows = (tree.nodes || []).map(node => '<li class="loc-node"><strong>' + icon('folder', 13) + escapeHtml(node.title) + '</strong><span class="actions">' +
+        (node.isMine ? '<span class="soft-pill" data-tone="green">当前已选</span>' :
+          node.claimedByOther ? '<span class="soft-pill" data-tone="orange">已被 ' + escapeHtml(node.ownerName || '同事') + ' 使用</span>' :
+            '<button type="button" class="button primary compact" data-command="follow-loc-pick" data-token="' + escapeHtml(node.nodeToken) + '">选为我的目录</button>') +
+        (node.hasChild ? '<button type="button" class="button secondary compact" data-command="follow-loc-open" data-token="' +
+          escapeHtml(node.nodeToken) + '" data-title="' + escapeHtml(node.title) + '">进入下级</button>' : '') + '</span></li>').join('');
+      const body = '<p class="followup-note">当前位置：' + escapeHtml(crumb) + '</p>' +
+        (nextStack.length ? '<div class="actions"><button type="button" class="button secondary compact" data-command="follow-loc-back">返回上一级</button></div>' : '') +
+        (rows ? '<ul class="loc-list">' + rows + '</ul>' : '<p class="is-placeholder">当前目录下暂无子节点。</p>') +
+        (info.allowCreateFolder ? '<form data-form="follow-loc-create" class="case-fields"><label>在此处新建我的个人目录<input name="title" maxlength="80" required placeholder="例如：张三｜客户跟进"></label><button type="submit" class="button secondary">新建并绑定</button></form>' : '') +
+        '<form data-form="follow-loc-url" class="case-fields"><label>或粘贴飞书知识库目录链接<input name="url" required placeholder="https://xxx.feishu.cn/wiki/..."></label><button type="submit" class="button secondary">按链接绑定</button></form>';
+      if (dialog.open) dialog.close();
+      showDialog('选择我的飞书知识库目录', body);
+    } catch (error) {
+      if (dialog.open && byId('dialog-error')) byId('dialog-error').textContent = error.message;
+      else state.followupFeedback = { text: error.message, error: true }, paintAssistant();
+    }
+  }
+  async function saveFollowupLocation(payload) {
+    if (!followupLocationUrl) return;
+    try {
+      const res = await fetch(followupLocationUrl, { method: 'POST', headers: { 'content-type': 'application/json' },
+        signal: lifecycle.signal, body: JSON.stringify(payload) });
+      onSession?.(res);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.error || '目录绑定失败');
+      if (dialog.open) dialog.close();
+      state.followupFeedback = { text: data.created ? '已新建并绑定你的飞书目录' : '已绑定你的飞书目录' };
+      await readFollowup();
+    } catch (error) {
+      if (dialog.open && byId('dialog-error')) byId('dialog-error').textContent = error.message;
+      else state.followupFeedback = { text: error.message, error: true }, paintAssistant();
+    }
   }
 
   function paintAssistant() {
@@ -1498,6 +1561,14 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       case 'copy': void copyDraft(); break;
       case 'purchase': purchaseCommand(data); break;
       case 'follow-refresh': void readFollowup(); break;
+      case 'follow-location': void openFollowupLocationPicker('', []); break;
+      case 'follow-loc-open': void openFollowupLocationPicker(data.token, [...locState.stack, { token: data.token, title: data.title }]); break;
+      case 'follow-loc-back': {
+        const prev = locState.stack.slice(0, -1);
+        void openFollowupLocationPicker(prev.at(-1)?.token || '', prev);
+        break;
+      }
+      case 'follow-loc-pick': void saveFollowupLocation({ action: 'select', nodeToken: data.token }); break;
       case 'follow-organize': void writeFollowup({ action: 'organize-conversation' }); break;
       case 'follow-cancel': void writeFollowup({ action: 'cancel' }); break;
       case 'follow-review': void writeFollowup({ action: 'review-followup', group: data.group }); break;
@@ -1530,6 +1601,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const form = event.target;
     const fields = Object.fromEntries(new FormData(form));
     if (form.dataset.form === 'follow-filter') { void fullFollowup(fields); return; }
+    if (form.dataset.form === 'follow-loc-create') { void saveFollowupLocation({ action: 'create', parentToken: locState.parent, title: fields.title }); return; }
+    if (form.dataset.form === 'follow-loc-url') { void saveFollowupLocation({ action: 'select', url: fields.url }); return; }
     if (form.dataset.form === 'follow-write') {
       void writeFollowup({ ...fields, action: form.dataset.action, internal: fields.internal === 'on' });
       return;

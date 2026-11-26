@@ -454,6 +454,10 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     if (endpoint === 'followup' && followup) {
       return readOnlyResponse?.(request) || business(() => followup.handle(request, businessActor));
     }
+    if (endpoint === 'followup-location' && followup) {
+      return (request.method === 'POST' ? readOnlyResponse?.(request) : null) ||
+        business(() => followup.location(request, businessActor));
+    }
     if (recordings && ['recordings', 'recordings-upload', 'recording-media'].includes(endpoint)) {
       if (request.method === 'POST' && origin !== url.origin) return json({ error: '请在当前工作台内操作' }, 403);
       return business(() => recordings.handle(request, businessActor, scope?.tenantKey ?? companyIdentity?.()?.tenantKey,

@@ -18,9 +18,12 @@ export function apply(ctx) {
   const protocol = ctx.webServer.protocol || 'http:';
   const address = process.env.DSH_SALES_CORE_URL;
   const proxy = address && createWorkbenchProxy(address, process.env.DSH_SALES_CORE_PROXY_TOKEN);
-  const followupHarness = createFollowupHarness(ctx);
+  let core;
+  const followupHarness = createFollowupHarness(ctx, {
+    readModel: () => core?.followup?.model?.() || process.env.DSH_SALES_FOLLOWUP_MODEL || '',
+  });
   const transcribe = createHarnessTranscription(() => ctx.get?.('tools'), { pathField: process.env.DSH_SALES_ASR_PATH_FIELD });
-  const core = !proxy && createWorkbenchCore({
+  core = !proxy && createWorkbenchCore({
     dataDir: process.env.DSH_SALES_LAB_DATA,
     config: {
       harnessEntry: true,

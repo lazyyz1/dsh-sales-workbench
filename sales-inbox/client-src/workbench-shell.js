@@ -19,19 +19,35 @@
 
     function FollowupSettings() {
       const [status, setStatus] = useState(null);
+      const [spaces, setSpaces] = useState([]);
+      const [tree, setTree] = useState(null);
+      const [spaceId, setSpaceId] = useState('');
+      const [spaceName, setSpaceName] = useState('');
+      const [rootNode, setRootNode] = useState('');
+      const [linkField, setLinkField] = useState('跟进纪要');
       const [message, setMessage] = useState('');
       const [busy, setBusy] = useState(false);
       const [candidates, setCandidates] = useState([]);
-      const loadStatus = () => salesApi('followup-settings').then(setStatus);
+      const loadStatus = () => salesApi('followup-settings').then(next => {
+        setStatus(next);
+        const cfg = next?.config || {};
+        setSpaceId(cfg.space || '');
+        setSpaceName(cfg.spaceName || '');
+        setRootNode(cfg.rootNode || '');
+        setLinkField(cfg.linkField || '跟进纪要');
+      });
       useEffect(() => { loadStatus().catch(error => setMessage(error.message)); }, []);
-      async function run(body) {
+      async function run(body, reload = true) {
         setBusy(true);
         setMessage('');
         try {
           const result = await salesApi('followup-settings', body);
           if (result.candidates) setCandidates(result.candidates);
-          setMessage(result.message || result.warning || (result.url ? '原文档已绑定' : '设置已保存'));
-          await loadStatus();
+          if (result.spaces) setSpaces(result.spaces);
+          if (result.nodes) setTree(result);
+          setMessage(result.message || result.warning || (result.url ? '原文档已绑定' :
+            result.spaces ? '已读取 ' + result.spaces.length + ' 个知识库' : result.nodes ? '' : '设置已保存'));
+          if (reload) await loadStatus();
         } catch (error) { setMessage(error.message); }
         finally { setBusy(false); }
       }
@@ -40,41 +56,207 @@
         const input = Object.fromEntries(new FormData(event.currentTarget));
         try {
           const parents = JSON.parse(input.parents || '{}');
-          void run({ action: 'save', config: { enabled: Boolean(input.enabled), auto: Boolean(input.auto),
-            allowMove: Boolean(input.allowMove), space: input.space, rootNode: input.rootNode, parents,
-            linkField: input.linkField, progressField: input.progressField } });
+          void run({ action: 'save', config: {
+            enabled: Boolean(input.enabled),
+            auto: Boolean(input.auto),
+            allowMove: Boolean(input.allowMove),
+            allowSalesSelfSelect: Boolean(input.allowSalesSelfSelect),
+            allowSalesCreateFolder: Boolean(input.allowSalesCreateFolder),
+            bitableEnabled: Boolean(input.bitableEnabled),
+            enableGraphics: Boolean(input.enableGraphics),
+            renderMode: input.renderMode || 'rich-minutes',
+            model: (input.model || '').trim(),
+            space: spaceId.trim(),
+            spaceName: spaceName.trim(),
+            rootNode: rootNode.trim(),
+            parents,
+            linkField: linkField.trim(),
+            progressField: (input.progressField || '').trim(),
+          } });
         } catch { setMessage('销售目录映射须为 JSON 对象。'); }
       }
       const config = status?.config || {};
-      const field = (name, label, value = '') => h('label', null, label, h('input', { name, defaultValue: config[name] || value, disabled: busy }));
+      const defaultSelf = config.allowSalesSelfSelect !== undefined ? config.allowSalesSelfSelect === true : true;
+      const defaultCreate = config.allowSalesCreateFolder !== undefined ? config.allowSalesCreateFolder === true : true;
+      const defaultGraphics = config.enableGraphics !== undefined ? config.enableGraphics === true : true;
+      const defaultBitable = config.bitableEnabled !== undefined ? config.bitableEnabled === true : true;
       return h('section', { className: 'sales-section', 'aria-label': '客户跟进档案设置' },
         status && h(Fragment, null,
-          caption(status.runtime.ready ? 'Harness 整理已接入' : status.runtime.reason),
+          caption(status.runtime.ready ? 'Harness 整理已接入' + (status.runtime.model ? ' · ' + status.runtime.model : '') : status.runtime.reason),
           caption(!status.targetReady ? '尚未配置发布目标' : !status.writePermitted ? '当前为飞书只读验收' :
-            status.transportReady ? '待核实飞书发布权限' : '待配置飞书应用'),
-          caption(status.original.configured ? '原客户表匹配键 · ' + status.original.keyField : '现有原客户表尚未配置'),
+            status.transportReady ? '飞书应用已就绪' : '待配置飞书应用'),
+          caption(status.original.configured ? '飞书客户主表匹配键 · ' + status.original.keyField : '现有客户主表尚未配置（可先单独写知识库）'),
           h('form', { className: 'sales-form', onSubmit: save },
-            field('space', '客户跟进空间 ID'), field('rootNode', '客户跟进根节点'),
-            field('linkField', '专属档案链接字段', '跟进档案'), field('progressField', '专属跟进摘要字段', '工作台跟进摘要'),
-            h('label', null, '销售 ID 与目录节点映射',
-              h('textarea', { name: 'parents', defaultValue: JSON.stringify(config.parents || {}, null, 2), rows: 4, disabled: busy })),
-            h('details', null, h('summary', null, '销售 ID'),
+            h('div', { className: 'sales-actions' },
+              button('读取飞书知识库列表', { disabled: busy || !status.transportReady, onClick: () => void run({ action: 'spaces' }, false) }),
+              spaceId && button('浏览知识库目录选根节点', { disabled: busy || !status.transportReady,
+                onClick: () => void run({ action: 'tree', space: spaceId }, false) })),
+            spaces.length > 0 && h('label', null, '选择目标知识库',
+              h('select', { value: spaceId, disabled: busy, onChange: event => {
+                const chosen = spaces.find(item => item.spaceId === event.target.value);
+                setSpaceId(event.target.value);
+                if (chosen) setSpaceName(chosen.name);
+                setTree(null);
+              } },
+              h('option', { value: '' }, '请选择知识库'),
+              ...spaces.map(item => h('option', { key: item.spaceId, value: item.spaceId }, item.name + ' (' + item.spaceId + ')')))),
+            h('label', null, '目标知识库空间 ID', h('input', { name: 'space', value: spaceId, disabled: busy,
+              onChange: event => setSpaceId(event.target.value), placeholder: '点上方按钮选择或直接填 Space ID' })),
+            h('label', null, '知识库显示名（选填）', h('input', { name: 'spaceName', value: spaceName, disabled: busy,
+              onChange: event => setSpaceName(event.target.value), placeholder: '例如：销售客户跟进知识库' })),
+            h('label', null, '允许的总目录根节点（留空=整个知识库，可填节点 Token 或飞书链接）',
+              h('input', { name: 'rootNode', value: rootNode, disabled: busy,
+                onChange: event => setRootNode(event.target.value), placeholder: '可选，锁定在某个父目录下' })),
+            tree && h('div', { className: 'sales-soft-card' },
+              caption('目录浏览（点击「设为根节点」或展开下级）'),
+              tree.nodes.length ? h('ul', { className: 'sales-items' }, ...tree.nodes.map(node =>
+                h('li', { key: node.nodeToken, className: 'sales-actions' },
+                  h('span', null, node.title),
+                  button('设为根节点', { disabled: busy, onClick: () => { setRootNode(node.nodeToken); setTree(null); } }),
+                  node.hasChild && quietButton('展开下级', { disabled: busy,
+                    onClick: () => void run({ action: 'tree', space: spaceId, parent: node.nodeToken }, false) }))))
+                : caption('当前层级暂无子节点')),
+            h('label', null, '文档排版模式',
+              h('select', { name: 'renderMode', defaultValue: config.renderMode || 'rich-minutes', disabled: busy },
+                h('option', { value: 'rich-minutes' }, '飞书智能纪要图文版（推荐 · 1+3+2 全景卡 + 分栏流程图 + 表格 + Todo）'),
+                h('option', { value: 'classic' }, '经典三区纯文本版'))),
+            h('label', null, '整理模型覆盖（选填，留空使用 Harness 默认模型）',
+              h('input', { name: 'model', defaultValue: config.model || '', disabled: busy, placeholder: '例如：hydrogen 或 deepseek-v4-pro' })),
+            h('label', null, '主表跟进档案超链接字段名',
+              h('input', { name: 'linkField', value: linkField, disabled: busy, onChange: event => setLinkField(event.target.value) })),
+            status.original.configured && h('div', { className: 'sales-actions' },
+              button('一键在主表末尾建「' + (linkField || '跟进纪要') + '」超链接列', {
+                disabled: busy || !status.transportReady || !status.writePermitted,
+                onClick: () => void run({ action: 'ensure-link-field', fieldName: linkField || '跟进纪要' }, false),
+              })),
+            h('label', null, '主表跟进摘要字段名（选填，留空则仅回写链接）',
+              h('input', { name: 'progressField', defaultValue: config.progressField || '', disabled: busy, placeholder: '可选，如：工作台跟进摘要' })),
+            ...[
+              ['enabled', '启用飞书一户一档写入', config.enabled === true],
+              ['allowSalesSelfSelect', '允许销售在指定知识库内自助选择自己的目录（推荐）', defaultSelf],
+              ['allowSalesCreateFolder', '允许销售在允许范围内一键新建个人目录', defaultCreate],
+              ['enableGraphics', '生成高清图文卡片（1+3+2 全景卡与竖向推进流程图）', defaultGraphics],
+              ['bitableEnabled', '创建文档后自动将链接回写飞书客户主表', defaultBitable],
+              ['allowMove', '客户转接或更换目录时允许移动原文档', config.allowMove === true],
+              ['auto', '后台自动整理（建议关闭，以销售手动整理为主）', config.auto === true],
+            ].map(([name, label, checked]) => h('label', { key: name }, h('input', { name, type: 'checkbox',
+              defaultChecked: checked, disabled: busy }), ' ' + label)),
+            h('details', null, h('summary', null, '高级：管理员手动指定销售目录 JSON（兼容旧配置）'),
+              h('textarea', { name: 'parents', defaultValue: JSON.stringify(config.parents || {}, null, 2), rows: 4, disabled: busy }),
               ...status.people.map(person => caption(person.name + ' · ' + person.id, { key: person.id }))),
-            ...[['enabled', '允许发布'], ['auto', '自动整理已启用客户'], ['allowMove', '允许移动原节点到已核对的新销售目录']]
-              .map(([name, label]) => h('label', { key: name }, h('input', { name, type: 'checkbox',
-                defaultChecked: config[name] === true, disabled: busy }), ' ' + label)),
-            h('div', { className: 'sales-actions' }, button('保存档案配置', { type: 'submit', disabled: busy }),
-              button('核对目录和字段', { disabled: busy, onClick: () => void run({ action: 'check' }) }))),
-          status.targetReady && h('form', { className: 'sales-form', onSubmit: event => {
-            event.preventDefault();
-            if (!status.writePermitted) return;
-            void run({ action: 'bind', ...Object.fromEntries(new FormData(event.currentTarget)) });
-          } }, h('label', null, '确认要绑定的客户 ID', h('input', { name: 'id', required: true })),
-            button('只读核对候选', { disabled: busy, onClick: event => void run({ action: 'candidates', id: event.currentTarget.form.elements.id.value }) }),
-            ...candidates.map(item => caption(item.title + ' · ' + item.nodeToken, { key: item.nodeToken })),
-            status.writePermitted && h(Fragment, null,
-              h('label', null, '已经核对的原文档节点', h('input', { name: 'nodeToken', required: true })),
-              button('绑定原文档', { type: 'submit', disabled: busy })))),
+            h('div', { className: 'sales-actions' }, button('保存档案配置', { type: 'submit', className: 'sales-button sales-primary', disabled: busy }),
+              button('核对目录和字段', { disabled: busy, onClick: () => void run({ action: 'check' }, false) }))),
+          status.locations?.length > 0 && h('details', { open: true }, h('summary', null, '销售个人目录绑定总览'),
+            ...status.locations.map(item => caption(
+              item.name + ' · ' + (item.location
+                ? (item.location.pathTitles?.join(' / ') || item.location.title) + (item.location.source === 'self' ? '（销售自选）' : '（管理员配置）')
+                : '尚未选择个人目录'), { key: item.id }))),
+          status.targetReady && h('details', null, h('summary', null, '手动绑定历史已有客户文档'),
+            h('form', { className: 'sales-form', onSubmit: event => {
+              event.preventDefault();
+              if (!status.writePermitted) return;
+              void run({ action: 'bind', ...Object.fromEntries(new FormData(event.currentTarget)) });
+            } }, h('label', null, '确认要绑定的客户 ID', h('input', { name: 'id', required: true })),
+              button('只读核对候选', { disabled: busy, onClick: event => void run({ action: 'candidates', id: event.currentTarget.form.elements.id.value }, false) }),
+              ...candidates.map(item => caption(item.title + ' · ' + item.nodeToken, { key: item.nodeToken })),
+              status.writePermitted && h(Fragment, null,
+                h('label', null, '已经核对的原文档节点', h('input', { name: 'nodeToken', required: true })),
+                button('绑定原文档', { type: 'submit', disabled: busy }))))),
+        message && caption(message, { role: 'status' }));
+    }
+
+    function MyFollowupLocation({ personName }) {
+      const [info, setInfo] = useState(null);
+      const [tree, setTree] = useState(null);
+      const [stack, setStack] = useState([]);
+      const [pasteUrl, setPasteUrl] = useState('');
+      const [newTitle, setNewTitle] = useState((personName || '我') + '｜客户跟进');
+      const [migrate, setMigrate] = useState(false);
+      const [busy, setBusy] = useState(false);
+      const [message, setMessage] = useState('');
+      const loadInfo = () => salesApi('followup-location').then(setInfo);
+      const loadTree = async (parent = '', nextStack = []) => {
+        setBusy(true);
+        setMessage('');
+        try {
+          const query = new URLSearchParams({ view: 'tree', ...(parent && { parent }) });
+          const result = await salesApi('followup-location?' + query);
+          setTree(result);
+          setStack(nextStack);
+        } catch (error) { setMessage(error.message); }
+        finally { setBusy(false); }
+      };
+      useEffect(() => {
+        loadInfo().catch(error => setMessage(error.message));
+      }, []);
+      async function commit(body) {
+        setBusy(true);
+        setMessage('');
+        try {
+          const result = await salesApi('followup-location', body);
+          const movedText = result.migration ? ' · 已迁移 ' + result.migration.moved + ' 份旧文档' : '';
+          setMessage((result.created ? '已新建并绑定个人目录' : result.cleared ? '已清除个人目录选择' : '个人飞书目录已保存') + movedText);
+          setPasteUrl('');
+          await loadInfo();
+          if (tree) await loadTree(tree.parent || '', stack);
+        } catch (error) { setMessage(error.message); }
+        finally { setBusy(false); }
+      }
+      return h('section', { className: 'sales-section', 'aria-label': '我的飞书档案位置' },
+        h('h3', null, '我的飞书跟进档案位置'),
+        caption('选择保存在公司指定飞书知识库中属于你的那部分目录，后续手动整理客户纪要时会自动归档到此目录。'),
+        !info && !message && caption('正在读取飞书知识库设置…'),
+        info && !info.configured && caption('管理员尚未配置公司的飞书客户跟进知识库，请联系管理员先完成配置。'),
+        info && info.configured && h(Fragment, null,
+          h('div', { className: 'sales-soft-card' },
+            caption('目标知识库 · ' + (info.space.name || info.space.id)),
+            info.current
+              ? h(Fragment, null,
+                h('p', null, h('strong', null, '当前归档目录：'), (info.current.pathTitles || [info.current.title]).join(' / ')),
+                h('div', { className: 'sales-actions' },
+                  httpsLink(info.current.url) && h('a', { href: info.current.url, target: '_blank', rel: 'noreferrer', className: 'sales-button' }, '在飞书打开目录'),
+                  info.allowSelfSelect && info.current.source === 'self' && quietButton('解除自选', { disabled: busy, onClick: () => void commit({ action: 'clear' }) })))
+              : caption('尚未选择个人目录，请从下方知识库目录树中选择或一键新建。')),
+          info.allowSelfSelect && h(Fragment, null,
+            info.existingDocCount > 0 && info.allowMove && h('label', null,
+              h('input', { type: 'checkbox', checked: migrate, disabled: busy, onChange: event => setMigrate(event.target.checked) }),
+              ' 切换目录时，同时将名下已有 ' + info.existingDocCount + ' 份客户文档移动到新目录'),
+            h('div', { className: 'sales-actions' },
+              button(tree ? '刷新知识库目录树' : '浏览知识库目录选择', {
+                className: 'sales-button sales-primary', disabled: busy,
+                onClick: () => void loadTree(tree?.parent || '', stack),
+              }),
+              stack.length > 0 && quietButton('返回上一级', { disabled: busy, onClick: () => {
+                const prev = stack.slice(0, -1);
+                void loadTree(prev.at(-1)?.nodeToken || '', prev);
+              } })),
+            tree && h('div', { className: 'sales-soft-card' },
+              caption('当前位置：' + (tree.breadcrumb?.length ? tree.breadcrumb.join(' / ') : (tree.spaceName || '知识库根目录'))),
+              tree.nodes.length ? h('ul', { className: 'sales-items' }, ...tree.nodes.map(node =>
+                h('li', { key: node.nodeToken, className: 'sales-actions' },
+                  h('strong', null, node.title),
+                  node.isMine && pill('当前已选', 'green'),
+                  node.claimedByOther && pill('已被 ' + node.ownerName + ' 使用', 'orange'),
+                  !node.claimedByOther && !node.isMine && button('选为我的目录', {
+                    disabled: busy, onClick: () => void commit({ action: 'select', nodeToken: node.nodeToken, migrateExisting: migrate }),
+                  }),
+                  node.hasChild && quietButton('进入下级', {
+                    disabled: busy, onClick: () => void loadTree(node.nodeToken, [...stack, node]),
+                  }))))
+                : caption('当前目录下暂无子节点，你可以直接在这里新建自己的目录。'),
+              info.allowCreateFolder && h('form', { className: 'sales-actions', onSubmit: event => {
+                event.preventDefault();
+                void commit({ action: 'create', parentToken: tree.parent || '', title: newTitle, migrateExisting: migrate });
+              } },
+              h('input', { value: newTitle, disabled: busy, maxLength: 80, onChange: event => setNewTitle(event.target.value), placeholder: '新目录名称' }),
+              button('在此处新建我的目录', { type: 'submit', disabled: busy || !newTitle.trim() }))),
+            h('form', { className: 'sales-actions', onSubmit: event => {
+              event.preventDefault();
+              void commit({ action: 'select', url: pasteUrl, migrateExisting: migrate });
+            } },
+            h('input', { value: pasteUrl, disabled: busy, onChange: event => setPasteUrl(event.target.value),
+              placeholder: '或直接粘贴你的飞书知识库节点链接 https://xxx.feishu.cn/wiki/...' }),
+            button('按链接绑定', { type: 'submit', disabled: busy || !pasteUrl.trim() })))),
         message && caption(message, { role: 'status' }));
     }
 
