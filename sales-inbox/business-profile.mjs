@@ -32,8 +32,8 @@ export function defaultBusinessProfile({ company, feishu, worker } = {}) {
     quality: {
       ruleVersion: 'quality-v1',
       rules: Object.fromEntries(Object.entries(defaultRules).map(([category, rule]) => [category,
-        { ...rule, phrases: [...rule.phrases], minSamples: 20, maxFalsePositiveRate: 0.1, pauseFalsePositives: 3,
-          minPerSource: { wecom: 1, call: 1 }, notifyPeople: [] }])),
+        { ...rule, phrases: [...rule.phrases], minSamples: 5, maxFalsePositiveRate: 0.2, pauseFalsePositives: 5,
+          minPerSource: { wecom: 1, call: 0 }, notifyPeople: [] }])),
       discovery: { initial: ['具体业务需求', '当前经营情况'], evaluation: ['预算', '决策人', '预计时间'],
         proposal: ['方案范围', '确认价格', '下一步时间'] },
     },

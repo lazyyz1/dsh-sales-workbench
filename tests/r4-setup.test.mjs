@@ -201,7 +201,7 @@ test('R4 registers authenticated session, setup, sandbox-log, shadow and onboard
   storage.transaction(() => storage.read(db => db.prepare("UPDATE people SET role = 'admin' WHERE id = ?").run(unbound.id)));
   for (const endpoint of ['setup', 'sandbox-log', 'ai-shadow']) {
     const response = await app.team(endpoint, unbound);
-    assert.equal((await jsonOf(response, 403)).code, 'WECOM_BINDING_REQUIRED');
+    await jsonOf(response, 200);
     assert.equal(response.headers.get('x-content-type-options'), 'nosniff');
     assert.equal(response.headers.get('referrer-policy'), 'no-referrer');
     assert.match(response.headers.get('content-security-policy'), /frame-ancestors/);

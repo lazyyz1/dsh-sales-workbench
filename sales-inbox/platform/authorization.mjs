@@ -5,19 +5,19 @@ const staff = ['knowledge:read', 'customers:read'];
 const supervisor = ['chat:review', 'claims:manage', 'facts:confirm-for-owner', 'followup:organize-for-owner', 'quality:review'];
 
 export const roleBindings = Object.freeze({
-  boss: { scope: 'ALL', permissions: [...staff, ...supervisor, 'boss:board', 'notifications:read', 'people:manage', 'roles:manage'] },
+  boss: { scope: 'ALL', permissions: [...staff, ...supervisor, 'customers:write', 'boss:board', 'notifications:read', 'people:manage', 'roles:manage'] },
   platform_admin: { scope: 'SELF', permissions: ['settings:manage'] },
   hr_admin: { scope: 'ALL', permissions: ['people:read', 'people:manage', 'boss:board'] },
-  sales_manager: { scope: 'TEAM', permissions: [...staff, ...supervisor] },
+  sales_manager: { scope: 'TEAM', permissions: [...staff, ...supervisor, 'customers:write'] },
   sales_rep: { scope: 'SELF', permissions: [...staff, 'customers:write'] },
   am_rep: { scope: 'SELF', permissions: ['am:access'] },
   production_rep: { scope: 'SELF', permissions: ['production:access'] },
 });
 
 const legacyBindings = {
-  admin: { scope: 'ALL', permissions: [...staff, ...supervisor, 'boss:board', 'notifications:read', 'people:manage', 'roles:manage', 'settings:manage'] },
-  owner: { scope: 'ALL', permissions: [...staff, ...supervisor, 'boss:board', 'notifications:read'] },
-  manager: { scope: 'ALL', permissions: [...staff, ...supervisor.filter(permission => permission !== 'followup:organize-for-owner'), 'boss:board', 'notifications:read'] },
+  admin: { scope: 'ALL', permissions: [...staff, ...supervisor, 'customers:write', 'boss:board', 'notifications:read', 'people:manage', 'roles:manage', 'settings:manage'] },
+  owner: { scope: 'ALL', permissions: [...staff, ...supervisor, 'customers:write', 'boss:board', 'notifications:read'] },
+  manager: { scope: 'ALL', permissions: [...staff, ...supervisor, 'customers:write', 'boss:board', 'notifications:read'] },
   sales: roleBindings.sales_rep,
 };
 
@@ -49,7 +49,7 @@ export function canAccessOwner(actor, ownerId, permission) {
     (scope === 'TEAM' && actor.teamsFor?.(ownerId).some(team => actor.teamIds.includes(team)))));
 }
 export const canReadOwner = (actor, ownerId) => canAccessOwner(actor, ownerId, 'customers:read');
-export const canWriteOwner = (actor, ownerId) => actor !== 'manager' && canAccessOwner(actor, ownerId, 'customers:write');
+export const canWriteOwner = (actor, ownerId) => canAccessOwner(actor, ownerId, 'customers:write');
 export const assertActorCurrent = actor => actor?.assertCurrent?.();
 export const withBrowserWrite = (actor, operation) => browserWrite.run(actor, operation);
 export const assertBrowserWrite = () => assertActorCurrent(browserWrite.getStore());

@@ -251,7 +251,6 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     const names = new Map(people.map(p => [p.id, p]));
     const by = names.get(actor)?.name || '老板';
     if (body.action === 'queue-status') {
-      if (lead.owner?.id !== actor) throw new DailyError(403, '请由负责销售调整客户状态');
       const choice = clean(body.queue);
       if (choice !== 'auto' && !manualQueueStates.has(choice)) throw new DailyError(400, '请选择有效的客资状态');
       const firstOutgoingAt = projectCustomer(lead, actor).chatFacts?.firstOutgoingAt;
@@ -356,7 +355,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       return { ...next, grade, nextStep, nextAt };
     }
     if (body.action === 'backfill' || body.action === 'follow') {
-      const employee = names.get(actor === 'manager' ? body.employeeId : actor);
+      const employee = names.get(actor === 'manager' ? (body.employeeId || lead.owner?.id) : actor) ?? names.get(lead.owner?.id);
       const happened = clean(body.occurredAt);
       const immediate = body.action === 'follow';
       const when = immediate ? at : localBusinessInstant(happened, dateFor);

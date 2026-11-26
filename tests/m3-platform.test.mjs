@@ -141,7 +141,8 @@ test('browser permissions separate operations and HR from customer data while mu
   assert.equal(canReadOwner(actor, east.id), true);
   assert.equal(canReadOwner(actor, west.id), false);
   assert.equal(canWriteOwner(actor, supervisor.id), true);
-  assert.equal(canWriteOwner(actor, east.id), false);
+  assert.equal(canWriteOwner(actor, east.id), true);
+  assert.equal(canWriteOwner(actor, west.id), false);
   assert.equal(canAccessOwner(actor, north.id, 'facts:confirm-for-owner'), true);
   assert.equal(canAccessOwner(actor, west.id, 'facts:confirm-for-owner'), false);
   const customers = await (await team('customers', supervisor)).json();
@@ -149,7 +150,7 @@ test('browser permissions separate operations and HR from customer data while mu
   assert.equal(customers.leads.find(row => row.id === supervisor.customerId).capabilities.edit, true);
   const changeQueue = id => ({ action: 'queue-status', id, queue: 'auto' });
   assert.equal((await team('daily', supervisor, changeQueue(supervisor.customerId))).status, 200);
-  assert.equal((await team('daily', supervisor, changeQueue(north.customerId))).status, 403);
+  assert.equal((await team('daily', supervisor, changeQueue(north.customerId))).status, 200);
   assert.equal((await team('daily', supervisor, changeQueue(west.customerId))).status, 403);
   assert.equal((await team('chat?lead=' + west.customerId, supervisor)).status, 403);
   assert.equal((await team('setup', operations)).status, 200);
