@@ -256,9 +256,9 @@
       const grade = displayGrade(item);
       const purchase = item.purchaseRating?.active;
       return h('li', null, h('button', { type: 'button', className: 'sales-item', 'data-hot': state.hot || undefined, onClick: () => onOpen(item.id) },
-        h('span', { className: 'sales-tile', 'aria-hidden': true }, [...(item.name || '客')][0]),
+        avatarTile(item.name),
         h('span', { className: 'sales-item-main' },
-          h('span', { className: 'sales-item-title' }, h('span', null, item.name), grade && h('span', { className: 'sales-grade' }, grade + ' 级')),
+          h('span', { className: 'sales-item-title' }, h('span', null, item.name), grade && gradeLabel(grade)),
           h('span', { className: 'sales-item-desc' }, [purchase?.name, purchase?.review && '评级待复核',
             item.purchaseRating?.canProactiveOutreach === false && '主动跟进受限', customerDescription(item, manager)].filter(Boolean).join(' · '))),
         h('span', { className: 'sales-item-side' },
@@ -613,11 +613,13 @@
               h('ul', { className: 'sales-thread-list' }, ...threads.map(item => {
                 const state = customerState(item);
                 const last = lastCustomerChat(item);
+                const grade = displayGrade(item);
                 return h('li', { key: item.id }, h('button', { type: 'button', className: 'sales-thread', 'aria-current': item.id === lead.id ? 'true' : undefined,
                   onClick: () => openCustomer(item.id) },
-                h('span', { className: 'sales-tile', 'aria-hidden': true }, [...(item.name || '客')][0]),
+                avatarTile(item.name),
                 h('span', { className: 'sales-thread-main' },
-                  h('span', null, h('strong', null, item.name), h('small', null, last?.at ? dateKey(last.at) === todayKey() ? clock(last.at) : when(last.at).split(' ')[0] : '')),
+                  h('span', null, h('span', { className: 'sales-thread-name' }, h('strong', null, item.name), /^[SABC]$/.test(grade || '') && gradeLabel(grade)),
+                    h('small', null, last?.at ? dateKey(last.at) === todayKey() ? clock(last.at) : when(last.at).split(' ')[0] : '')),
                   h('span', null, h('small', null, last?.text || item.source || ''),
                     state.tone && h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text)))));
               }))),
@@ -657,7 +659,7 @@
               const own = item.owner?.id === data?.person?.id;
               const possible = item.firstResponse.reason === 'possible-reply';
               return h('li', { key: item.id, className: 'sales-item sales-first-row' },
-                h('span', { className: 'sales-tile', 'aria-hidden': true }, [...(item.name || '客')][0]),
+                avatarTile(item.name),
                 h('span', { className: 'sales-item-main' },
                   h('span', { className: 'sales-item-title' }, h('span', null, item.name)),
                   h('span', { className: 'sales-item-desc' }, [item.source, clock(item.firstResponse.enteredAt || item.enteredAt) +

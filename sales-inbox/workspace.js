@@ -1,6 +1,71 @@
 const escapeHtml = value => String(value ?? '').replace(/[&<>"']/g, char => ({
   '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;',
 }[char]));
+// SF Symbols 风格线性图标：零依赖、aria-hidden、不含文字节点，不改变按钮 textContent。
+const iconPaths = {
+  portrait: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20a7.5 7.5 0 0 1 15 0',
+  followup: 'M12 21a9 9 0 1 0-9-9M12 7v5l3 2M3 16v5h5',
+  reply: 'M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5zM12.5 8.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z',
+  detail: 'M3.5 5.5h17v13h-17zM7.5 10a1.5 1.5 0 1 0 3 0 1.5 1.5 0 0 0-3 0M6.5 15c.6-1.4 1.6-2 2.5-2s1.9.6 2.5 2M14 10h3.5M14 13.5h3',
+  review: 'M12 15a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM8.8 13.8 7.5 21l4.5-2.5 4.5 2.5-1.3-7.2',
+  sparkle: 'M11 3.5l1.6 4.4 4.4 1.6-4.4 1.6L11 15.5l-1.6-4.4L5 9.5l4.4-1.6zM18 14.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z',
+  flame: 'M12 21c-3.9 0-6.5-2.6-6.5-6.2 0-2.9 1.8-4.9 3.4-6.4.3 1.9 1.1 2.9 2.3 3.4.4-3.3 1.6-5.9 4-7.8.5 3.1 3.8 5.6 3.8 10.5 0 3.8-3 6.5-7 6.5z',
+  zap: 'M13 3 5 13.5h6L10 21l8-10.5h-6z',
+  wallet: 'M4 7.5h15.5v11H4zM4 7.5l11-3v3M16 13h.5',
+  decision: 'M9.5 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3.5 20a6 6 0 0 1 11 -3.3M15.5 16.5l2 2 3.5-4',
+  building: 'M4.5 20.5v-16h9v16M13.5 9h6v11.5M7.5 8h3M7.5 11.5h3M7.5 15h3M3 20.5h18',
+  users: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM2.5 20a6.5 6.5 0 0 1 13 0M16 4.3a3.5 3.5 0 0 1 0 6.4M18.5 14.3A6.5 6.5 0 0 1 21.5 20',
+  trend: 'M3.5 17 9 11.5l4 4 7.5-7.5M15 8h5.5v5.5',
+  target: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 16.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM12 12.5v-1',
+  message: 'M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5z',
+  phone: 'M5.5 3.5h3.5l1.8 4.6-2.3 1.4a11 11 0 0 0 6 6l1.4-2.3 4.6 1.8v3.5a2 2 0 0 1-2.2 2A16.5 16.5 0 0 1 3.5 5.7a2 2 0 0 1 2-2.2',
+  mic: 'M12 3.5a3 3 0 0 0-3 3V11a3 3 0 0 0 6 0V6.5a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v3',
+  note: 'M6 3.5h8.5l3.5 3.5v13.5H6zM14 3.5V7.5h4M9 12h6M9 15.5h4',
+  file: 'M6 3.5h8l4.5 4.5v12.5H6zM13.5 3.5v5h5M9 13h6.5M9 16.5h4.5',
+  table: 'M3.5 5h17v14h-17zM3.5 10h17M3.5 14.5h17M9.5 10v9',
+  lock: 'M6 10.5h12v10H6zM8.5 10.5V7.5a3.5 3.5 0 0 1 7 0v3',
+  check: 'M5 12.5 9.5 17 19 7',
+  checkCircle: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM8 12.3l2.7 2.7L16 9.8',
+  circle: 'M12 20a8 8 0 1 0 0-16 8 8 0 0 0 0 16z',
+  alert: 'M12 4 2.8 19.5h18.4zM12 10v4.3M12 17h.01',
+  info: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 11v5M12 8h.01',
+  arrow: 'M5 12h14M13 6l6 6-6 6',
+  refresh: 'M19.5 10A7.5 7.5 0 0 0 6 6.6L4 8.5M4 4v4.5h4.5M4.5 14A7.5 7.5 0 0 0 18 17.4l2-1.9M20 20v-4.5h-4.5',
+  copy: 'M9 9h11v11H9zM5 15H4V4h11v1',
+  quote: 'M6 7h4v4c0 3.2-1.4 5-4 6M14 7h4v4c0 3.2-1.4 5-4 6',
+  book: 'M4.5 5a1.5 1.5 0 0 1 1.5-1.5h13v14H6A1.5 1.5 0 0 0 4.5 19zM4.5 19a1.5 1.5 0 0 0 1.5 1.5h13M8.5 7.5h6',
+  external: 'M14 4h6v6M20 4l-8.5 8.5M18 14v6H4V6h6',
+  calendar: 'M4 5.5h16v15H4zM4 10h16M8.5 3v4M15.5 3v4',
+  clock: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 7v5l3.2 2',
+  plus: 'M12 5v14M5 12h14',
+  pencil: 'M4 20h4L19.5 8.5l-4-4L4 16zM13.5 6.5l4 4',
+  close: 'M6 6l12 12M18 6 6 18',
+  locate: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 15.5a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM12 3v2.5M12 18.5V21M3 12h2.5M18.5 12H21',
+  compare: 'M7 4v11M7 15a3 3 0 1 0 0 6 3 3 0 0 0 0-6zM17 20V9M17 9a3 3 0 1 0 0-6 3 3 0 0 0 0 6zM10 7H7M14 17h3',
+  spinner: 'M12 3a9 9 0 1 0 9 9',
+  star: 'M12 3.5l2.6 5.4 5.9.8-4.3 4.1 1 5.8L12 16.8l-5.2 2.8 1-5.8-4.3-4.1 5.9-.8z',
+  bulb: 'M9.5 18h5M10.5 21h3M12 3a6 6 0 0 0-3.6 10.8c.7.6 1.1 1.3 1.1 2.2h5c0-.9.4-1.6 1.1-2.2A6 6 0 0 0 12 3z',
+  flag: 'M5.5 21V4h11l-2 4 2 4h-11',
+  ban: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM5.7 5.7l12.6 12.6',
+  tag: 'M3.5 12V3.5H12l8.5 8.5-8.5 8.5zM7.7 7.7h.01',
+  video: 'M3.5 7h11.5v10H3.5zM15 10.5l5.5-3v9l-5.5-3',
+  pin: 'M12 21s-6.5-5.8-6.5-11a6.5 6.5 0 0 1 13 0c0 5.2-6.5 11-6.5 11zM12 12a2.2 2.2 0 1 0 0-4.4 2.2 2.2 0 0 0 0 4.4z',
+  link: 'M10 14a4 4 0 0 0 5.7 0l3-3a4 4 0 0 0-5.7-5.7l-1 1M14 10a4 4 0 0 0-5.7 0l-3 3a4 4 0 0 0 5.7 5.7l1-1',
+  upload: 'M12 15V4M7.5 8.5 12 4l4.5 4.5M4.5 15v5h15v-5',
+  receipt: 'M6 3.5h12v17l-3-2-3 2-3-2-3 2zM9 8.5h6M9 12h6M9 15.5h3.5',
+  shield: 'M12 3.5 5 6v5.5c0 4.3 3 7.6 7 9 4-1.4 7-4.7 7-9V6zM9 12l2.2 2.2L15.5 10',
+  layers: 'M12 4 3 8.5l9 4.5 9-4.5zM3 13l9 4.5 9-4.5',
+};
+const icon = (name, size = 14) => '<svg class="ws-icon" width="' + size + '" height="' + size +
+  '" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.65" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true" focusable="false"><path d="' +
+  (iconPaths[name] || iconPaths.circle) + '"/></svg>';
+const avatarTone = name => {
+  let hash = 0;
+  for (const char of String(name || '')) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  return hash % 5;
+};
+const placeholderValue = value => !String(value ?? '').trim() ||
+  /^(?:待补充|未提及|未明确|待确认|待核对|待安排|待判断|待核|暂无|尚无.*|时间待核)$/.test(String(value).trim());
 const time = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
 const day = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Shanghai', year: 'numeric', month: 'long', day: 'numeric'});
 const chartDate = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'});
@@ -46,11 +111,12 @@ export const workspaceTabs = manager => [
 ];
 
 const nativeMarkup = manager => '<p id="notice" class="notice" role="status" hidden></p>' +
-  '<nav class="compact-nav" aria-label="工作区"><button type="button" data-pane="conversation" aria-pressed="true">聊天</button><button type="button" data-pane="assistant" aria-pressed="false">分析</button></nav>' +
+  '<nav class="compact-nav" aria-label="工作区"><button type="button" data-pane="conversation" aria-pressed="true">' + icon('message') + '聊天</button><button type="button" data-pane="assistant" aria-pressed="false">' + icon('sparkle') + '分析</button></nav>' +
   '<div class="desk-grid" data-pane="conversation"><section id="conversation" class="conversation-pane" aria-label="聊天与跟进"></section>' +
   '<aside class="assistant-pane" aria-label="聊单分析"><div class="assistant-tabs" id="assistant-tabs" role="tablist" aria-label="聊单工具">' +
   workspaceTabs(manager).map(([id, label]) =>
-    '<button type="button" role="tab" id="tab-' + id + '" data-tab="' + id + '" aria-controls="analysis">' + label + '</button>'
+    '<button type="button" role="tab" id="tab-' + id + '" data-tab="' + id + '" aria-controls="analysis">' + icon(id) + label +
+      '<span class="tab-dot" aria-hidden="true"></span></button>'
   ).join('') + '</div><div id="analysis" class="assistant-content" role="tabpanel" tabindex="0"></div></aside></div>' +
   '<dialog id="dialog"><div id="dialog-content"></div></dialog>';
 
@@ -89,6 +155,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   let followupRequest = 0;
   let followupPoll;
   let timelineRefreshTimer;
+  let copiedTimer;
   const grid = root.querySelector('.desk-grid');
   const dialog = byId('dialog');
   const roleSelect = byId('role');
@@ -246,7 +313,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const button = root.querySelector('[data-command="sync-wecom"]');
     if (button) {
       button.disabled = state.syncing;
-      button.textContent = state.syncing ? '同步中…' : '同步企微';
+      button.classList.toggle('is-busy', state.syncing);
+      button.innerHTML = icon(state.syncing ? 'spinner' : 'refresh') + (state.syncing ? '同步中…' : '同步企微');
     }
   }
 
@@ -328,8 +396,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     }
   }
 
-  function avatar(name, index = 0) {
-    return `<span aria-hidden="true" class="client-avatar" data-tone="${index % 4}">${escapeHtml(Array.from(name || '客')[0])}</span>`;
+  function avatar(name) {
+    return `<span aria-hidden="true" class="client-avatar" data-tone="${avatarTone(name)}">${escapeHtml(Array.from(name || '客')[0])}</span>`;
   }
 
   function paintClients() {
@@ -339,9 +407,9 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       (state.filter === 'all' || item.bound === (state.filter === 'connected')) &&
       (!query || [item.name, item.owner, item.source].some(value => String(value || '').toLocaleLowerCase().includes(query))));
     byId('client-count').textContent = list.length + ' 位';
-    byId('clients').innerHTML = list.length ? list.map((item, index) => `
+    byId('clients').innerHTML = list.length ? list.map(item => `
       <button type="button" class="client-row" data-lead="${escapeHtml(item.id)}" aria-pressed="${item.id === state.leadId}" ${state.busy ? 'disabled' : ''}>
-        ${avatar(item.name, index)}
+        ${avatar(item.name)}
         <span class="row-copy">
           <span class="row-title"><strong>${escapeHtml(item.name)}</strong><time datetime="${escapeHtml(item.lastAt)}">${escapeHtml(briefDate(item.lastAt))}</time></span>
           <span class="row-meta">${escapeHtml(item.owner)} · ${escapeHtml(item.bound ? item.stage : '待关联聊天')}</span>
@@ -373,19 +441,23 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         const recording = row.recording;
         const label = { queued: '排队中', running: '转写中', ready: '已转写', failed: '转写失败', revoked: '已撤销' }[recording.state];
         const evidence = [...cited].some(id => id.startsWith('recording:' + recording.id + ':'));
-        return divider + `<article class="follow-note"><h3>电话录音 · ${escapeHtml(clock)} · ${escapeHtml(label)}</h3>
+        const tone = { queued: 'gray', running: 'blue', ready: 'green', failed: 'red', revoked: 'gray' }[recording.state] || 'gray';
+        return divider + `<article class="follow-note follow-recording" data-state="${escapeHtml(recording.state)}">
+          <header class="follow-note-head"><span class="follow-note-icon" aria-hidden="true">${icon('mic')}</span>
+            <h3>电话录音 · ${escapeHtml(clock)}</h3><span class="note-pill" data-tone="${tone}">${tone === 'blue' ? icon('spinner', 11) : ''}${escapeHtml(label)}</span></header>
           ${recording.preview ? '<p>' + escapeHtml(recording.preview) + '</p>' : ''}
-          ${evidence ? '<span class="portrait-citation">画像依据</span>' : ''}
-          ${onOpenPhone ? '<button type="button" class="button plain" data-command="phone">查看电话录音</button>' : ''}</article>`;
+          ${evidence || onOpenPhone ? '<div class="follow-note-foot">' + (evidence ? '<span class="portrait-citation">' + icon('sparkle', 11) + '画像依据</span>' : '') +
+            (onOpenPhone ? '<button type="button" class="button plain" data-command="phone">' + icon('mic', 13) + '查看电话录音</button>' : '') + '</div>' : ''}</article>`;
       }
-      if (row.followup) return divider + `<article class="follow-note"><h3>跟进记录 · ${escapeHtml(row.followup.author)} · ${clock}</h3>
+      if (row.followup) return divider + `<article class="follow-note follow-manual">
+        <header class="follow-note-head"><span class="follow-note-icon" aria-hidden="true">${icon('note')}</span><h3>跟进记录 · ${escapeHtml(row.followup.author)} · ${clock}</h3></header>
         <p>${escapeHtml(row.followup.text)}</p>
-        ${row.followup.nextAt ? '<p class="muted">下次跟进 ' + escapeHtml(row.followup.nextAt) + '</p>' : ''}</article>`;
+        ${row.followup.nextAt ? '<span class="note-pill" data-tone="orange">' + icon('calendar', 11) + '下次跟进 ' + escapeHtml(row.followup.nextAt) + '</span>' : ''}</article>`;
       const msg = row.message;
       const outgoing = msg.direction === 'outgoing';
       return divider + `<div class="conversation-turn ${outgoing ? 'outgoing' : 'incoming'}">
         <button type="button" class="message${msg.kind === 'placeholder' ? ' message-placeholder' : ''}" data-message="${escapeHtml(msg.id)}" aria-pressed="${msg.id === state.selectedMessage}" aria-label="${outgoing ? '销售' : '客户'} ${escapeHtml(clock + ' ' + (msg.text || msg.type || '非文字消息'))}">${escapeHtml(msg.text || '【' + (msg.type || '非文字消息') + '】')}</button>
-        <div class="message-meta"><time datetime="${escapeHtml(msg.at)}">${escapeHtml(clock)}</time>${cited.has(msg.id) ? '<span class="portrait-citation">画像依据</span>' : ''}</div>
+        <div class="message-meta"><time datetime="${escapeHtml(msg.at)}">${escapeHtml(clock)}</time>${cited.has(msg.id) ? '<span class="portrait-citation">' + icon('sparkle', 11) + '画像依据</span>' : ''}</div>
       </div>`;
     }).join('');
     const card = lead.id === leadId ? customer?.() : null;
@@ -401,16 +473,17 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const markup = scopedMarkup(`
       <header class="conversation-head">
         <div class="conversation-person">
-          <div><div class="conversation-title"><h2>${escapeHtml(lead.name)}</h2>${/^[SABC]$/.test(grade) ? '<span class="grade-badge">' + escapeHtml(grade) + ' 级</span>' : ''}</div>
+          ${avatar(lead.name)}
+          <div><div class="conversation-title"><h2>${escapeHtml(lead.name)}</h2>${/^[SABC]$/.test(grade) ? '<span class="grade-badge" data-grade="' + escapeHtml(grade) + '">' + escapeHtml(grade) + ' 级</span>' : ''}</div>
           <p class="conversation-meta">${escapeHtml([lead.source || '企微', firstLabel, syncLabel].filter(Boolean).join(' · '))}</p></div>
         </div>
         <div class="head-actions">
-          ${collector ? '<button type="button" class="button secondary" data-command="sync-wecom" title="后台会自动同步，点这里立即同步"' +
-            (state.syncing ? ' disabled>同步中…</button>' : '>同步企微</button>') : ''}
-          ${onOpenPhone ? '<button type="button" class="button secondary" data-command="phone">' +
+          ${collector ? '<button type="button" class="button secondary' + (state.syncing ? ' is-busy' : '') + '" data-command="sync-wecom" title="后台会自动同步，点这里立即同步"' +
+            (state.syncing ? ' disabled>' + icon('spinner') + '同步中…</button>' : '>' + icon('refresh') + '同步企微</button>') : ''}
+          ${onOpenPhone ? '<button type="button" class="button secondary" data-command="phone">' + icon('mic') +
             (phoneUnavailable ? '查看电话录音' : '导入电话录音') + '</button>' : ''}
-          ${onOpenDetail ? '<button type="button" class="button secondary" data-command="detail">资料</button>' : ''}
-          ${state.actor === 'manager' && !lead.bound ? '<button type="button" class="button secondary" data-command="bind">关联会话</button>' : ''}
+          ${onOpenDetail ? '<button type="button" class="button secondary" data-command="detail">' + icon('detail') + '资料</button>' : ''}
+          ${state.actor === 'manager' && !lead.bound ? '<button type="button" class="button secondary" data-command="bind">' + icon('link') + '关联会话</button>' : ''}
         </div>
       </header>
       <div id="timeline" class="timeline" data-lead="${escapeHtml(lead.id)}" aria-label="消息时间线">
@@ -487,11 +560,12 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const status = read < 2
       ? (read ? '只读到 1 篇飞书资料。' : '飞书资料暂不可读。')
       : items.length ? '' : result.feishuMatched ? '本次建议未引用飞书资料。' : '已核对两篇文档，本轮没有相关段落。';
-    return '<section class="reply-references" aria-label="飞书资料引用"><small>参考资料</small>' +
-      (status ? '<p class="muted">' + status + '</p>' : '') +
-      '<div class="evidence-list">' + items.filter(item => URL.parse(item.url || '')?.protocol === 'https:').map(item => '<a class="evidence-button" href="' + escapeHtml(item.url) +
-        '" target="_blank" rel="noreferrer" title="' + escapeHtml(item.excerpt) + '">' +
-        escapeHtml([item.title, item.section].filter(Boolean).join(' · ')) + '</a>').join('') + '</div>' +
+    return '<section class="reply-references" aria-label="飞书资料引用"><h4>' + icon('book') + '参考资料' +
+      (read ? '<small>已核对 ' + read + ' 篇</small>' : '') + '</h4>' +
+      (status ? '<p class="reference-note" data-tone="' + (read < 2 ? 'orange' : 'gray') + '">' + icon(read < 2 ? 'alert' : 'info', 13) + status + '</p>' : '') +
+      '<div class="evidence-list">' + items.filter(item => URL.parse(item.url || '')?.protocol === 'https:').map(item => '<a class="evidence-button reference-link" href="' + escapeHtml(item.url) +
+        '" target="_blank" rel="noreferrer" title="' + escapeHtml(item.excerpt) + '">' + icon('file', 12) +
+        escapeHtml([item.title, item.section].filter(Boolean).join(' · ')) + icon('external', 11) + '</a>').join('') + '</div>' +
       fold('查看资料摘录', items.filter(item => item.excerpt).map(item =>
         block(escapeHtml(item.title), item.excerpt)).join('')) + '</section>';
   }
@@ -513,27 +587,32 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const result = analysisFor(kind);
     const history = historySelector(lead[kind + 'History'] || [], result);
     const canGenerate = lead.messages.some(item => item.text) || (replyMode && lead.followups.length);
-    const generate = `<button type="button" class="button ${result ? 'secondary' : 'primary'}" data-command="${kind}" ${!canGenerate || state.busy ? 'disabled' : ''}>${state.busy === kind ? '分析中…' : result ? '重新生成' : replyMode ? '生成回复' : '生成复盘'}</button>`;
-    const stale = result?.stale ? '<p class="stale-note">依据有更新，请重新生成。</p>' : '';
+    const generate = `<button type="button" class="button ${result ? 'secondary' : 'primary'}${state.busy === kind ? ' is-busy' : ''}" data-command="${kind}" ${!canGenerate || state.busy ? 'disabled' : ''}>${icon(state.busy === kind ? 'spinner' : result ? 'refresh' : 'sparkle')}${state.busy === kind ? '分析中…' : result ? '重新生成' : replyMode ? '生成回复' : '生成复盘'}</button>`;
+    const stale = result?.stale ? '<p class="stale-note">' + icon('alert', 13) + '依据有更新，请重新生成。</p>' : '';
     if (replyMode) {
       const target = result && state.busy !== 'reply'
         ? lead.messages.find(item => item.id === replyTarget(result) && replyable(item))
         : defaultReplyTarget(lead, state.selectedMessage);
-      const quote = target ? `<div class="analysis-block"><small>回复这一句 · ${escapeHtml(fmt(chartDay, target.at) + ' ' + fmt(time, target.at))}</small><p>“${escapeHtml(target.text)}”</p></div>` : '';
-      return quote + history + stale + (result ? `<div class="draft-area"><label for="draft-text">回复草稿</label><textarea id="draft-text" rows="6">${escapeHtml(savedDraft(result))}</textarea>
-        <div class="actions"><button type="button" class="button primary" data-command="copy" ${result.stale ? 'disabled' : ''}>复制，去企微发送</button>${generate}</div>
-        </div><div class="analysis-block"><h3>为什么这样写</h3>${[result.summary, result.approach].filter(Boolean).map(line => '<p>· ' + escapeHtml(line) + '</p>').join('')}
+      const quote = target ? `<div class="analysis-block reply-target"><header class="reply-target-head"><small>${icon('quote', 13)}回复这一句 · ${escapeHtml(fmt(chartDay, target.at) + ' ' + fmt(time, target.at))}</small>
+        <button type="button" class="evidence-locate" data-evidence="${escapeHtml(target.id)}" title="在聊天中定位这条消息">${icon('locate', 12)}定位</button></header>
+        <p>“${escapeHtml(target.text)}”</p></div>` : '';
+      const draft = result ? savedDraft(result) : '';
+      return quote + history + stale + (result ? `<div class="draft-area"><div class="draft-head"><label for="draft-text">${icon('sparkle')}回复草稿</label>
+        <small class="draft-saved">${icon('checkCircle', 12)}已自动保存</small></div><textarea id="draft-text" rows="6">${escapeHtml(draft)}</textarea>
+        <small class="draft-count" id="draft-count">${Array.from(String(draft ?? '').trim()).length} 字</small>
+        <div class="actions"><button type="button" class="button primary" data-command="copy" ${result.stale ? 'disabled' : ''}>${icon('copy')}复制，去企微发送</button>${generate}</div>
+        </div><div class="analysis-block reply-why"><h3>${icon('bulb')}为什么这样写</h3><ul class="why-list">${[result.summary, result.approach].filter(Boolean).map(line => '<li>' + escapeHtml(line) + '</li>').join('')}</ul>
         ${feishuReferences(result)}</div>` : `<div class="analysis-placeholder"><p>${canGenerate ? '根据聊天和跟进生成一段可编辑的回复。' : '关联聊天或记录跟进后即可生成。'}</p><div class="actions">${generate}</div></div>`)
-        + (assistantOnly ? '<p class="reply-hint">草稿改过的内容会自动保存。</p>' : '<p class="reply-hint">点中间任意一条客户消息，就会针对它生成回复。草稿改过的内容会自动保存。</p>')
+        + (assistantOnly ? '<p class="reply-hint">' + icon('info', 13) + '草稿改过的内容会自动保存。</p>' : '<p class="reply-hint">' + icon('info', 13) + '点中间任意一条客户消息，就会针对它生成回复。草稿改过的内容会自动保存。</p>')
         + (result ? getEvidence(result) : '') + fold('参考案例', caseReferences(result?.references || lead.matchedCases || []))
         + (state.actor !== 'manager' ? fold('案例库', renderCases()) : '');
     }
-    if (!result) return `<div class="analysis-placeholder"><h3>这段沟通的复盘</h3><p>${canGenerate ? '从对话里找出有效做法和改进建议。' : '关联聊天后即可分析。'}</p><div class="actions">${generate}</div></div>`;
+    if (!result) return `<div class="analysis-placeholder"><h3>${icon('review')}这段沟通的复盘</h3><p>${canGenerate ? '从对话里找出有效做法和改进建议。' : '关联聊天后即可分析。'}</p><div class="actions">${generate}</div></div>`;
     return history + stale + `<section class="analysis-block review-summary">
-      <header><h3>这段沟通的复盘</h3><small>只有主管能看</small></header>
-      ${[['做得好', result.strength], ['可以更好', result.gap], ['建议', result.approach]].map(([label, value], index) =>
-        value ? '<div data-review-part="' + index + '"><small>' + label + '</small><p>· ' + escapeHtml(value) + '</p></div>' : '').join('')}
-      <button class="button primary" type="button" data-command="case-form" ${state.busy ? 'disabled' : ''}>存为案例草稿</button>
+      <header><h3>${icon('review')}这段沟通的复盘</h3><small>只有主管能看</small></header>
+      ${[['做得好', result.strength, 'green', 'checkCircle'], ['可以更好', result.gap, 'orange', 'alert'], ['建议', result.approach, 'blue', 'bulb']].map(([label, value, tone, glyph], index) =>
+        value ? '<div class="review-part" data-review-part="' + index + '" data-tone="' + tone + '"><small>' + icon(glyph, 12) + label + '</small><p>' + escapeHtml(value) + '</p></div>' : '').join('')}
+      <button class="button primary" type="button" data-command="case-form" ${state.busy ? 'disabled' : ''}>${icon('star')}存为案例草稿</button>
       </section>` + fold('复盘详情', block('沟通局面', result.summary) + block('示范回复', result.draft) + getEvidence(result)
         + `<div class="actions">${generate}</div>`);
   }
@@ -552,8 +631,16 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         '历史 ' + (rating.legacy.grade || '评级') + ' · 适用事项待核') +
       escapeHtml(rating.legacy.reason ? ' · ' + rating.legacy.reason : '') + '</p>' : '';
     const edit = state.actor !== 'manager';
-    const itemButton = (item, action, label) => '<button type="button" class="button secondary" data-command="purchase" data-purchase="' +
-      escapeHtml(item.id) + '" data-purchase-action="' + action + '"' + (state.busy ? ' disabled' : '') + '>' + label + '</button>';
+    const actionIcons = { select: 'target', adopt: 'check', manual: 'pencil', fact: 'note', restore: 'refresh' };
+    const itemButton = (item, action, label, primary = false) => '<button type="button" class="button ' + (primary ? 'primary' : 'secondary compact') +
+      '" data-command="purchase" data-purchase="' + escapeHtml(item.id) + '" data-purchase-action="' + action + '"' +
+      (state.busy ? ' disabled' : '') + '>' + icon(actionIcons[action], 13) + label + '</button>';
+    const chips = (values, kind) => values.length ? values.map(value => '<span class="condition-chip" data-kind="' + kind + '">' +
+      icon(kind === 'ok' ? 'check' : 'circle', 11) + escapeHtml(value) + '</span>').join('') :
+      '<span class="condition-chip is-placeholder">暂无</span>';
+    const metaChip = (tone, glyph, text) => '<span class="meta-chip" data-tone="' + tone + '">' + icon(glyph, 12) + escapeHtml(text) + '</span>';
+    const scopeTones = { stopped: 'red', closed: 'gray', won: 'green', paused: 'orange', open: 'blue' };
+    const quoteTones = { unknown: 'orange', valid: 'green', expired: 'red', withdrawn: 'gray', accepted: 'green' };
     const ordered = rating.active ? [rating.active, ...rating.items.filter(item => item.id !== rating.active.id)] : rating.items;
     const proofRows = item => item.candidate.evidence.map(proof => '<li><p>' + escapeHtml(proof.quote) + '</p><small>' +
       escapeHtml([proof.evidence?.from, fmt(chartDate, proof.evidence?.at), fmt(time, proof.evidence?.at), proof.evidence?.recorder].filter(Boolean).join(' · ')) +
@@ -566,38 +653,52 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       const advice = candidate.status === 'ready' ? '建议 ' + candidate.grade + ' 类' +
         (current?.grade === candidate.grade && !item.review ? '' : ' · 待采用') :
         (purchaseStates[candidate.status] || '待判断') + (candidate.grade ? ' · 最近证据支持 ' + candidate.grade + ' 类' : '');
-      const title = '<h4>' + escapeHtml(item.name) + (rating.active?.id === item.id ? ' · 当前事项' : '') + '</h4>';
+      const isActive = rating.active?.id === item.id;
+      const shownGrade = current?.cleared ? '' : current?.grade || '';
+      const title = '<header class="purchase-head"><span class="grade-badge grade-badge-lg" data-grade="' + escapeHtml(shownGrade) + '" title="' +
+        escapeHtml(shownGrade ? '当前生效 ' + shownGrade + ' 类' : '尚无生效等级') + '">' + escapeHtml(shownGrade || '—') + '</span>' +
+        '<h4>' + escapeHtml(item.name) + '</h4>' + (isActive ? '<span class="soft-pill" data-tone="blue">当前事项</span>' : '') + '</header>';
       const gate = purchaseScopes[item.restriction.status] + (item.restriction.channel ? ' · ' + item.restriction.channel.quote : '') +
         (candidate.grade === 'C' ? ' · 复联许可 ' + item.restriction.recontact : '');
       const quoteState = { unknown: '有效期待核', valid: '有效', expired: '已过期', withdrawn: '已撤回', accepted: '已接受' }[item.quoteState];
       const expiry = item.quotation?.validUntil ? ' · 有效至 ' + item.quotation.validUntil : '';
       const offer = item.quotation ? '<p>报价依据 · ' + escapeHtml(item.quotation.quote) +
-        ' · ' + escapeHtml((quoteState || (item.quotation.usable ? '有效' : '有效期待核')) + expiry) + '</p>' :
-        quoteState ? '<p>报价状态 · ' + escapeHtml(quoteState) + '</p>' : '';
-      const details = '<p>已确认 · ' + escapeHtml(candidate.satisfied.map(row => row.label).join('、') || '暂无') +
-        '</p><p>关键缺项 · ' + escapeHtml(candidate.missing.join('、') || '暂无') + '</p>' + offer +
-        (item.plan ? '<p>方案依据 · ' + escapeHtml(item.plan.quote) + '</p>' : '') +
-        (item.payment.status !== 'unknown' ? '<p>付款 · ' + (item.payment.status === 'paid' ? '已有收款核验' : '已表达付款安排') + '</p>' : '') +
+        ' · ' + escapeHtml((quoteState || (item.quotation.usable ? '有效' : '有效期待核')) + expiry) + '</p>' : '';
+      const meta = '<div class="purchase-meta">' + metaChip(scopeTones[item.restriction.status] || 'gray',
+        item.restriction.status === 'stopped' ? 'ban' : 'message', gate) +
+        (item.quotation || quoteState ? metaChip(quoteTones[item.quoteState] || (item.quotation?.usable ? 'green' : 'orange'), 'receipt',
+          '报价 · ' + (quoteState || (item.quotation.usable ? '有效' : '有效期待核')) + expiry) : '') +
+        (item.payment.status !== 'unknown' ? metaChip(item.payment.status === 'paid' ? 'green' : 'blue', 'wallet',
+          '付款 · ' + (item.payment.status === 'paid' ? '已有收款核验' : '已表达付款安排')) : '') + '</div>';
+      const conditions = '<div class="purchase-conditions"><div class="condition-row"><small>已确认</small><div>' +
+        chips(candidate.satisfied.map(row => row.label), 'ok') + '</div></div><div class="condition-row"><small>关键缺项</small><div>' +
+        chips(candidate.missing, 'missing') + '</div></div></div>';
+      const details = offer + (item.plan ? '<p>方案依据 · ' + escapeHtml(item.plan.quote) + '</p>' : '') +
         '<ul class="portrait-list">' + proofRows(item) + '</ul>';
-      const actions = edit ? '<div class="actions">' +
-        (rating.active?.id !== item.id ? itemButton(item, 'select', '设为当前事项') : '') +
-        (candidate.status === 'ready' ? itemButton(item, 'adopt', '采用建议') : '') +
+      const actions = edit ? '<div class="actions purchase-actions">' +
+        (candidate.status === 'ready' ? itemButton(item, 'adopt', '采用建议', true) : '') +
+        (!isActive ? itemButton(item, 'select', '设为当前事项') : '') +
         itemButton(item, 'manual', '人工改判') + itemButton(item, 'fact', '修正事项资料') +
         (item.locked ? itemButton(item, 'restore', '恢复自动评级') : '') + '</div>' : '';
       const history = item.history.length ? fold('评级历史', item.history.map(row => '<p>' +
         escapeHtml([fmt(chartDate, row.at), purchaseSource[row.mode] || ({ adopt: '人工采用建议', clear: '人工清空', restore: '恢复自动' })[row.mode],
           row.grade, row.reason].filter(Boolean).join(' · ')) + '</p>').join('')) : '';
-      return '<div class="analysis-block">' + title + '<p><strong>当前生效 · ' + escapeHtml(official) + '</strong></p><p>AI · ' +
-        escapeHtml(advice) + '</p>' + (item.review && item.previousGrade ? '<p class="stale-note">上次评级 ' +
-          escapeHtml(item.previousGrade) + ' · 待复核</p>' : '') + '<p>' + escapeHtml(candidate.reason) + '</p><small>证据质量 · ' + escapeHtml(candidate.quality) +
-        '</small><p>' + escapeHtml(gate) + '</p><p>下一步 · ' + escapeHtml(candidate.nextAction) + '</p>' +
-        '<p>预算 · ' + escapeHtml(factValue(item.fields.budget)) + '</p>' + fold('查看条件和聊天依据', details) + history + actions + '</div>';
+      const adviceState = candidate.status === 'ready' ? (current?.grade === candidate.grade && !item.review ? 'agreed' : 'pending') : candidate.status;
+      return '<article class="purchase-item" data-grade="' + escapeHtml(shownGrade) + '"' + (isActive ? ' data-active="true"' : '') + '>' + title +
+        '<div class="purchase-status"><p class="purchase-effective"><strong>当前生效 · ' + escapeHtml(official) + '</strong></p>' +
+        '<p class="purchase-ai" data-state="' + escapeHtml(adviceState) + '">' + icon('sparkle', 12) + 'AI · ' + escapeHtml(advice) + '</p></div>' +
+        (item.review && item.previousGrade ? '<p class="stale-note">' + icon('alert', 13) + '上次评级 ' +
+          escapeHtml(item.previousGrade) + ' · 待复核</p>' : '') + '<p class="purchase-reason">' + escapeHtml(candidate.reason) +
+        '</p><small class="purchase-quality">证据质量 · ' + escapeHtml(candidate.quality) + '</small>' + conditions + meta +
+        '<p class="purchase-next">' + icon('arrow', 13) + '下一步 · ' + escapeHtml(candidate.nextAction) + '</p>' +
+        '<p class="purchase-budget">' + icon('wallet', 13) + '预算 · ' + escapeHtml(factValue(item.fields.budget)) + '</p>' +
+        actions + fold('查看条件和聊天依据', details) + history + '</article>';
     });
-    return '<section class="analysis-block" aria-label="购买事项评级"><h3>购买事项评级</h3>' +
+    return '<section class="analysis-block purchase-rating" aria-label="购买事项评级"><header class="block-head"><h3>' + icon('target') + '购买事项评级</h3>' +
       (rating.at ? '<small>评估于 ' + escapeHtml(fmt(chartDate, rating.at) + ' ' + fmt(time, rating.at) +
-        ' · ' + rating.rulesVersion) + '</small>' : '') +
-      (rating.globalStop ? '<p class="stale-note">停止主动联系</p>' : '') + legacy +
-      (compactItems.join('') || '<p>' + escapeHtml(purchaseStates[rating.status] || '待判断') + ' · 产品方向待确认</p>') +
+        ' · ' + rating.rulesVersion) + '</small>' : '') + '</header>' +
+      (rating.globalStop ? '<p class="stale-note purchase-stop">' + icon('ban', 13) + '停止主动联系</p>' : '') + legacy +
+      (compactItems.join('') || '<p class="is-placeholder">' + escapeHtml(purchaseStates[rating.status] || '待判断') + ' · 产品方向待确认</p>') +
       '</section>';
   }
 
@@ -699,13 +800,14 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const result = analysisFor('portrait');
     const history = lead.portraitHistory || [];
     const canGenerate = lead.messages.some(portraitChatText) || lead.followups.length || state.recordings.some(row => row.state === 'ready');
-    const button = '<button type="button" class="button secondary portrait-update" data-command="portrait"' +
-      (state.busy || !canGenerate ? ' disabled' : '') + '>' +
+    const button = '<button type="button" class="button secondary portrait-update' + (state.busy === 'portrait' ? ' is-busy' : '') + '" data-command="portrait"' +
+      (state.busy || !canGenerate ? ' disabled' : '') + '>' + icon(state.busy === 'portrait' ? 'spinner' : result && !result.legacy ? 'refresh' : 'sparkle') +
       (state.busy === 'portrait' ? '分析中…' : result && !result.legacy ? '更新画像' : '生成画像') + '</button>';
     const statistics = fold('聊天统计', conversationCharts(lead.messages));
     const ratingCard = renderPurchaseRating(lead.purchaseRating);
     const historyState = lead.dossier?.history;
-    const historyLabel = historyState?.total ? '<p class="stale-note">' +
+    const historyTone = { complete: 'green', failed: 'red', organizing: 'blue' }[historyState?.state] || 'orange';
+    const historyLabel = historyState?.total ? '<p class="stale-note history-note" data-tone="' + historyTone + '">' + icon(historyTone === 'green' ? 'checkCircle' : historyTone === 'blue' ? 'spinner' : 'alert', 13) +
       escapeHtml(({ pending: '历史资料待继续整理', organizing: '正在整理历史资料', complete: '历史资料整理完成',
         failed: '历史资料部分失败，可在客户档案中重试', unavailable: '历史资料等待配置分析模型' })[historyState.state] +
         ' · ' + historyState.done + ' / ' + historyState.total + ' 条') + '</p>' : '';
@@ -726,36 +828,58 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const evidence = lead.messages.filter(message => (result.evidence || []).includes(message.id));
     const latestCustomer = latestPortraitCustomerMessage(lead.messages);
     const latestText = latestCustomer?.text.trim() || '';
-    const latestRemark = latestCustomer ? '<div class="portrait-latest"><h3>最近客户原话</h3><p>“' +
+    const latestRemark = latestCustomer ? '<div class="portrait-latest"><h3>' + icon('quote', 13) + '最近客户原话</h3><p>“' +
       escapeHtml(latestText.slice(0, 150) + (latestText.length > 150 ? '…' : '')) +
-      '”</p><button class="inline-evidence" type="button" data-evidence="' + escapeHtml(latestCustomer.id) + '">' +
+      '”</p><button class="inline-evidence evidence-chip" type="button" data-evidence="' + escapeHtml(latestCustomer.id) + '">' + icon('clock', 11) +
       escapeHtml(fmt(chartDate, latestCustomer.at) + ' ' + fmt(time, latestCustomer.at)) + ' · 查看消息</button></div>' : '';
-    const list = (label, items = []) => items.filter(Boolean).length ? '<div class="analysis-block"><h3>' + label + '</h3><ul class="portrait-list">' +
-      items.filter(Boolean).map(item => {
-        const value = typeof item === 'string' ? item : item.text;
-        const message = item.messageId ? lead.messages.find(message => message.id === item.messageId) : portraitEvidence(value, evidence, item.messageId);
-        return '<li>· ' + escapeHtml(value) + (message
-          ? ' <button class="inline-evidence" type="button" data-evidence="' + escapeHtml(message.id) +
-            '" aria-label="跳到画像依据 ' + escapeHtml(fmt(time, message.at)) + '">· ' + escapeHtml(fmt(time, message.at)) + '</button>'
-          : '') + (item.excerpt ? '<details><summary>客户原话 · ' + escapeHtml(fmt(chartDate, item.at)) + '</summary><p>' +
-            escapeHtml(item.excerpt) + '</p></details>' : '') + '</li>';
-      }).join('') + '</ul></div>' : '';
-    const status = result.legacy ? '<p class="stale-note">旧版画像 · 待更新</p>' :
-      result.stale ? '<p class="stale-note">画像待更新 · 有新资料尚未分析</p>' : '';
+    const listKinds = { 咨询重点: ['inquiry', 'locate'], 需求: ['needs', 'checkCircle'], 顾虑: ['concerns', 'alert'], 下一步: ['next', 'arrow'],
+      历史下一步建议: ['next', 'arrow'], 话术参考: ['talk', 'message'], 风险: ['risk', 'alert'] };
+    const list = (label, items = []) => {
+      const rows = items.filter(Boolean);
+      const [kind, glyph] = listKinds[label] || ['other', 'circle'];
+      return rows.length ? '<div class="analysis-block portrait-group" data-kind="' + kind + '"><h3><span class="group-icon" aria-hidden="true">' + icon(glyph, 13) +
+        '</span>' + label + '<small class="group-count">' + rows.length + '</small></h3><ul class="portrait-list">' +
+        rows.map(item => {
+          const value = typeof item === 'string' ? item : item.text;
+          const message = item.messageId ? lead.messages.find(message => message.id === item.messageId) : portraitEvidence(value, evidence, item.messageId);
+          return '<li><span class="portrait-item-text">' + escapeHtml(value) + '</span>' + (message
+            ? ' <button class="inline-evidence evidence-chip" type="button" data-evidence="' + escapeHtml(message.id) +
+              '" aria-label="跳到画像依据 ' + escapeHtml(fmt(time, message.at)) + '">' + icon('clock', 11) + escapeHtml(fmt(time, message.at)) + '</button>'
+            : '') + (item.excerpt ? '<details><summary>客户原话 · ' + escapeHtml(fmt(chartDate, item.at)) + '</summary><p>' +
+              escapeHtml(item.excerpt) + '</p></details>' : '') + '</li>';
+        }).join('') + '</ul></div>' : '';
+    };
+    const status = result.legacy ? '<p class="stale-note">' + icon('alert', 13) + '旧版画像 · 待更新</p>' :
+      result.stale ? '<p class="stale-note">' + icon('alert', 13) + '画像待更新 · 有新资料尚未分析</p>' : '';
+    const factIcons = { 客户业务: 'building', 意向: 'flame', 紧迫度: 'zap', 预算: 'wallet', 决策人: 'decision' };
+    const signalLevel = value => {
+      const text = String(value ?? '').trim();
+      if (placeholderValue(text) || /未知|不明|未提及|待确认/.test(text)) return 0;
+      if (/低|弱|不急|观望|暂缓|冷/.test(text)) return 1;
+      if (/高|强|急|紧|马上|立即|尽快|热/.test(text)) return 3;
+      return 2;
+    };
+    const factCell = ([label, value]) => {
+      const shown = value || '待确认';
+      const scaled = label === '意向' || label === '紧迫度';
+      const level = scaled ? signalLevel(shown) : 0;
+      return '<div class="portrait-fact" data-kind="' + (factIcons[label] || 'circle') + '"' + (scaled ? ' data-level="' + level + '"' : '') +
+        '><dt>' + icon(factIcons[label] || 'circle', 13) + label + '</dt><dd' + (placeholderValue(shown) ? ' class="is-placeholder"' : '') + '>' +
+        escapeHtml(shown) + '</dd>' + (scaled ? '<span class="signal-scale" aria-hidden="true"><i></i><i></i><i></i></span>' : '') + '</div>';
+    };
     const tags = Array.isArray(profile.tags) ? profile.tags : result.tags || [];
     const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(result.at)) / 60000));
     const updated = Number.isFinite(elapsed) ? elapsed < 60 ? elapsed + ' 分钟前' : briefDate(result.at) : '';
     const covered = result.coverage ? '本轮分析 ' + result.coverage.count + ' 条 · ' + [result.coverage.firstAt, result.coverage.lastAt]
       .map(value => fmt(chartDate, value)).filter(Boolean).join(' 至 ') : '历史分析';
     return historySelector(history, result) + status + `<section class="analysis-block portrait-summary" aria-label="客户画像概况">
-      <small>${escapeHtml(covered)}${updated ? ' · 更新于 ' + escapeHtml(updated) : ''}</small>
-      <p>${escapeHtml(result.summary)}</p><dl class="portrait-facts">${facts.map(([label, value]) =>
-        '<div><dt>' + label + '</dt><dd>' + escapeHtml(value || '待确认') + '</dd></div>').join('')}</dl></section>`
+      <small class="portrait-meta">${icon('sparkle', 12)}${escapeHtml(covered)}${updated ? ' · 更新于 ' + escapeHtml(updated) : ''}</small>
+      <p>${escapeHtml(result.summary)}</p><dl class="portrait-facts">${facts.map(factCell).join('')}</dl></section>`
       + latestRemark + list('咨询重点', currentItems(fields?.inquiry, []))
       + list('需求', currentItems(scoped?.needs, profile.needs)) + list('顾虑', currentItems(fields?.concerns, profile.objections))
       + ratingCard
       + (lead.purchaseRating ? '' : list(result.stale ? '历史下一步建议' : '下一步', [result.approach]))
-      + (tags.length ? '<div class="portrait-tags">' + tags.map(tag => '<span>' + escapeHtml(tag) + '</span>').join('') + '</div>' : '')
+      + (tags.length ? '<div class="portrait-tags">' + tags.map(tag => '<span>' + icon('tag', 11) + escapeHtml(tag) + '</span>').join('') + '</div>' : '')
       + button + historyLabel + getEvidence(result) + fold('更多画像内容', list('话术参考', result.talkingPoints) + list('风险', result.risks))
       + statistics + (result.approach && !result.stale ? '<button class="button plain" type="button" data-tab="reply">查看回复建议 ›</button>' : '');
   }
@@ -774,21 +898,42 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const dossier = lead.dossier?.fields || context.dossier || {};
     const fields = lead.purchaseRating?.items.length ? { ...dossier, needs: lead.purchaseRating.active?.fields.needs,
       budget: lead.purchaseRating.active?.fields.budget } : dossier;
-    const rows = [
-      ['首响', first?.state === 'replied' ? '用时 ' + first.minutes + ' 分钟' : first?.state === 'waiting' ? '待首响' : '待核对'],
-      ['下一步', [card?.nextStep ?? context.plan?.nextStep, card?.nextAt ?? context.plan?.nextAt].filter(Boolean).join(' · ')],
-      ['客户等级', lead.purchaseRating ? [lead.purchaseRating.active?.name,
-        lead.purchaseRating.active?.effective?.grade || '待判断'].filter(Boolean).join(' · ') : card?.effectiveGrade || card?.grade || context.grade],
-      ['公司／机构', factValue(fields.company)],
-      ['机构规模', factValue(fields.scale)],
-      ['年流水', factValue(fields.annualRevenue)],
-      ['核心需求', factValue(fields.needs)],
-      ['预算', factValue(fields.budget)],
-      ['联系方式', factValue(fields.contact)],
+    const firstText = first?.state === 'replied' ? '用时 ' + first.minutes + ' 分钟' : first?.state === 'waiting' ? '待首响' : '待核对';
+    const firstTone = first?.state === 'replied' ? 'green' : first?.state === 'waiting' ? 'orange' : '';
+    const grade = lead.purchaseRating ? lead.purchaseRating.active?.effective?.grade : card?.effectiveGrade || card?.grade || context.grade;
+    const gradeName = lead.purchaseRating ? lead.purchaseRating.active?.name : '';
+    const gradeText = lead.purchaseRating ? [gradeName, grade || '待判断'].filter(Boolean).join(' · ') : grade;
+    const gradeCell = /^[SABC]$/.test(grade || '') ? '<span class="grade-badge" data-grade="' + escapeHtml(grade) + '">' + escapeHtml(grade) + ' 级</span>' +
+      (gradeName ? '<span class="settings-sub">' + escapeHtml(gradeName) + '</span>' : '') : '';
+    const nextText = [card?.nextStep ?? context.plan?.nextStep, card?.nextAt ?? context.plan?.nextAt].filter(Boolean).join(' · ');
+    const nextDate = String(card?.nextAt ?? context.plan?.nextAt ?? '').slice(0, 10);
+    const todayKey = chartDate.format(new Date());
+    const contact = factValue(fields.contact);
+    const groups = [
+      ['跟进与评级', [
+        ['首响', firstText, 'zap', 'orange', firstTone ? '<span class="soft-pill" data-tone="' + firstTone + '">' + escapeHtml(firstText) + '</span>' : ''],
+        ['客户等级', gradeText, 'review', 's', gradeCell],
+        ['下一步', nextText, 'calendar', 'blue', nextText && /^\d{4}-\d{2}-\d{2}$/.test(nextDate) && nextDate <= todayKey
+          ? '<span class="settings-due" data-tone="red">' + escapeHtml(nextText) + '</span>' : ''],
+      ]],
+      ['企业与背景', [
+        ['公司／机构', factValue(fields.company), 'building', 'indigo'],
+        ['机构规模', factValue(fields.scale), 'users', 'teal'],
+        ['年流水', factValue(fields.annualRevenue), 'trend', 'green'],
+      ]],
+      ['需求与偏好', [
+        ['核心需求', factValue(fields.needs), 'target', 'blue'],
+        ['预算', factValue(fields.budget), 'wallet', 'orange'],
+        ['联系方式', contact, 'message', 'green', placeholderValue(contact) ? '' : '<span class="settings-contact">' + escapeHtml(contact) + '</span>'],
+      ]],
     ];
-    return '<dl class="assistant-settings">' + rows.map(([label, value]) =>
-      '<div><dt>' + label + '</dt><dd>' + escapeHtml(value || '待补充') + '</dd></div>').join('') + '</dl>'
-      + (onOpenDetail ? '<button type="button" class="button secondary portrait-update" data-command="detail">查看全部资料</button>' : '');
+    return groups.map(([title, rows]) => '<section class="settings-group" aria-label="' + title + '"><h3 class="settings-group-title">' + title +
+      '</h3><dl class="assistant-settings">' + rows.map(([label, value, glyph, tone, html]) => {
+        const shown = value || '待补充';
+        return '<div><dt><span class="row-icon" data-tone="' + tone + '" aria-hidden="true">' + icon(glyph, 13) + '</span>' + label + '</dt><dd' +
+          (placeholderValue(shown) ? ' class="is-placeholder"' : '') + '>' + (html || escapeHtml(shown)) + '</dd></div>';
+      }).join('') + '</dl></section>').join('')
+      + (onOpenDetail ? '<button type="button" class="button secondary portrait-update" data-command="detail">' + icon('detail') + '查看全部资料</button>' : '');
   }
 
   function renderCases() {
@@ -796,15 +941,15 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const captions = { published: '已发布', draft: '草稿', withdrawn: '已撤回' };
     return cases.length ? cases.map(item => {
       const command = item.status === 'published' ? 'case-withdraw' : 'case-publish';
-      return `<article class="case-card" data-case="${escapeHtml(item.id)}" tabindex="-1">
-        <div class="case-card-head"><h3>${escapeHtml(item.title)}</h3><span class="chip ${item.status === 'draft' ? 'warn' : item.status === 'published' ? 'success' : 'quiet'}">${captions[item.status] || '待审核'}</span></div>
+      return `<article class="case-card" data-case="${escapeHtml(item.id)}" data-status="${escapeHtml(item.status)}" tabindex="-1">
+        <div class="case-card-head"><h3>${icon('star', 13)}${escapeHtml(item.title)}</h3><span class="chip ${item.status === 'draft' ? 'warn' : item.status === 'published' ? 'success' : 'quiet'}">${captions[item.status] || '待审核'}</span></div>
         <p>${escapeHtml(item.status === 'published' ? '回复建议会自动参考' : item.status === 'draft' ? '待审核' : '已从回复参考中移除')}</p>
+        ${item.tags?.length ? '<div class="case-tags">' + item.tags.map(tag => '<span>' + escapeHtml(tag) + '</span>').join('') + '</div>' : ''}
         <details><summary>查看案例</summary>
           <p><strong>${escapeHtml(item.outcome)}</strong> · ${escapeHtml(item.situation)}</p>
           <p><strong>处理</strong>　${escapeHtml(item.action)}</p>
           <p><strong>经验</strong>　${escapeHtml(item.lesson)}</p>
-          <div class="case-tags">${escapeHtml((item.tags || []).join(' · '))}</div>
-          ${state.actor === 'manager' ? `<div class="actions"><button type="button" class="button secondary" data-command="${command}" data-case-id="${escapeHtml(item.id)}" ${state.busy ? 'disabled' : ''}>${item.status === 'published' ? '撤回' : '审核并发布'}</button></div>` : ''}
+          ${state.actor === 'manager' ? `<div class="actions"><button type="button" class="button secondary" data-command="${command}" data-case-id="${escapeHtml(item.id)}" ${state.busy ? 'disabled' : ''}>${icon(item.status === 'published' ? 'ban' : 'upload', 13)}${item.status === 'published' ? '撤回' : '审核并发布'}</button></div>` : ''}
         </details></article>`;
     }).join('') : '<p class="empty">暂无可查看的团队案例。</p>';
   }
@@ -817,8 +962,14 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   const followStatus = { queued: '等待同步', creating: '新建文档待确认', 'writing-document': '正在更新正文',
     'waiting-target': '未配置飞书或当前只读', partial: '正文已确认，表格待更新',
     'needs-review': '发布需要核对', retry: '等待重试', synced: '上次版本已核对', superseded: '已有更新版本' };
-  const followButton = (command, caption, attrs = '') => '<button type="button" class="button secondary" data-command="' +
-    command + '" ' + attrs + '>' + caption + '</button>';
+  const followIcons = { 'follow-organize': 'sparkle', 'follow-cancel': 'spinner', 'follow-add': 'plus', 'follow-full': 'file',
+    'follow-publish-test': 'upload', 'follow-retry': 'refresh', 'follow-refresh': 'refresh', 'follow-review': 'sparkle',
+    'follow-correct': 'pencil', 'follow-action': 'checkCircle', 'follow-plan': 'plus', 'follow-next': 'arrow',
+    'keep-feishu': 'file', 'overwrite-ai': 'sparkle' };
+  const followButton = (command, caption, attrs = '', tone = 'secondary') => '<button type="button" class="button ' + tone + '" data-command="' +
+    command + '" ' + attrs + '>' + (followIcons[command] ? icon(followIcons[command], 13) : '') + caption + '</button>';
+  const channelKinds = { 企微: 'wecom', 微信: 'wecom', 电话: 'phone', 会议: 'meeting', 线下: 'offline' };
+  const channelIcons = { wecom: 'message', phone: 'phone', meeting: 'video', offline: 'pin', event: 'layers', other: 'note' };
   async function followRequest(query = {}, body) {
     let response;
     const publication = ['retry-sync', 'keep-feishu', 'overwrite-ai'].includes(body?.action);
@@ -867,8 +1018,9 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   function memoRows(notes, canEdit, canReview = false) {
     const events = { handoff: '客户转交', grade: '评级变更', 'purchase-grade': '事项评级', 'queue-status': '客户状态', follow: '撤销跟进' };
     return notes.map(note => {
-      if (note.type !== 'memo') return '<article class="analysis-block"><small>' + escapeHtml(followTime(note.at)) +
-        ' · ' + escapeHtml(events[note.type] || '业务记录') + '</small><p>' + escapeHtml(note.text) + '</p></article>';
+      if (note.type !== 'memo') return '<article class="memo-item" data-channel="event"><span class="memo-node" aria-hidden="true"></span>' +
+        '<header class="memo-head"><time>' + escapeHtml(followTime(note.at)) + '</time><span class="channel-pill" data-channel="event">' +
+        icon(channelIcons.event, 11) + escapeHtml(events[note.type] || '业务记录') + '</span></header><p>' + escapeHtml(note.text) + '</p></article>';
       const records = [note.customer, note.sales, note.results, note.blockers].flat();
       const detail = records.map(item => '<p>' + escapeHtml(item.from + ' · ' + item.text) +
         '</p><small>' + escapeHtml(followTime(item.at) + ' · ' + item.source) + '</small>' +
@@ -876,22 +1028,27 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
           escapeHtml(item.originalId) + '">查看原话</button>' : '')).join('');
       const summary = note.correction ? note.correction.text || '已人工清空' : note.results[0]?.text || records[0]?.text || '暂无已核实结果';
       const [latestReview, ...olderReviews] = note.reviewHistory || [];
-      const reviewRows = review => '<p><strong>做得好</strong> · ' + escapeHtml(review.effective || '待核对') +
-        '</p><p><strong>可改进</strong> · ' + escapeHtml(review.gap || '待核对') + '</p>' +
-        (review.next ? '<p><strong>下次建议</strong> · ' + escapeHtml(review.next) + '</p>' : '');
+      const reviewLine = (tone, label, value) => '<div class="review-line" data-tone="' + tone + '"><strong>' + label + '</strong><p' +
+        (placeholderValue(value) ? ' class="is-placeholder"' : '') + '>' + escapeHtml(value) + '</p></div>';
+      const reviewRows = review => reviewLine('green', '做得好', review.effective || '待核对') +
+        reviewLine('orange', '可改进', review.gap || '待核对') + (review.next ? reviewLine('blue', '下次建议', review.next) : '');
       const reviewSource = review => review.evidence.map(item => '<p>' + escapeHtml(followTime(item.at) + ' · ' + item.text) + '</p>' +
         (active()?.messages.some(message => message.id === item.originalId) ? '<button class="inline-evidence" type="button" data-evidence="' +
           escapeHtml(item.originalId) + '">查看原话</button>' : '')).join('');
-      const reviews = latestReview ? '<section class="followup-review" aria-label="本次复盘"><h4>本次复盘</h4><small>' +
+      const reviews = latestReview ? '<section class="followup-review" aria-label="本次复盘"><header><h4>' + icon('star', 12) + '本次复盘</h4><small' +
+        (latestReview.stale ? ' class="review-stale"' : '') + '>' +
         escapeHtml('Harness · ' + followTime(latestReview.at) + (latestReview.stale ? ' · 原资料有更新，待复盘' : '')) +
-        '</small>' + reviewRows(latestReview) + fold('复盘依据', reviewSource(latestReview)) +
+        '</small></header>' + reviewRows(latestReview) + fold('复盘依据', reviewSource(latestReview)) +
         fold('复盘历史', olderReviews.map(item => '<small>' + escapeHtml(followTime(item.at)) + '</small>' + reviewRows(item)).join('')) + '</section>' : '';
-      return '<article class="analysis-block"><small>' + escapeHtml([followTime(note.at), note.channel, note.origin,
-        ...note.actors].filter(Boolean).join(' · ')) + '</small><p>' + escapeHtml(summary) + '</p>' +
-        (note.recordedAt ? '<small>录入 ' + escapeHtml(followTime(note.recordedAt)) + '</small>' : '') +
+      const channel = channelKinds[note.channel] || 'other';
+      return '<article class="memo-item" data-channel="' + channel + '"><span class="memo-node" aria-hidden="true"></span>' +
+        '<header class="memo-head"><time>' + escapeHtml(followTime(note.at)) + '</time>' +
+        (note.channel ? '<span class="channel-pill" data-channel="' + channel + '">' + icon(channelIcons[channel], 11) + escapeHtml(note.channel) + '</span>' : '') +
+        '<small>' + escapeHtml([note.origin, ...note.actors].filter(Boolean).join(' · ')) + '</small></header><p class="memo-summary">' + escapeHtml(summary) + '</p>' +
+        (note.recordedAt ? '<small class="memo-recorded">录入 ' + escapeHtml(followTime(note.recordedAt)) + '</small>' : '') +
         fold('来源与修订', detail + (note.correction?.history || []).map(item =>
           '<p>' + escapeHtml('旧修订 · ' + followTime(item.at) + ' · ' + (item.text || '已清空')) + '</p>').join('')) +
-        reviews + '<div class="actions">' +
+        reviews + '<div class="actions memo-actions">' +
         (canReview ? followButton('follow-review',
           state.followup?.task?.state === 'failed' && state.followup.task.reviewGroup === note.group ? '重试复盘' :
             latestReview ? '重新复盘' : '复盘本次沟通', 'data-group="' +
@@ -901,11 +1058,18 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     }).join('');
   }
   function followActions(picture, canEdit) {
-    return picture.actions.map(item => '<p><strong>' + escapeHtml(actionTypes[item.type] || '待核') + '</strong> · ' + escapeHtml(item.text) +
-      '<br><small>' + escapeHtml([item.owner.name, item.at ? followTime(item.at) : '未定时间',
-        item.blocked ? '联系受限' : actionStates[item.state]].join(' · ')) + '</small>' +
-      (canEdit && item.source === '销售已保存计划' && item.state === 'pending' && item.id !== 'existing-plan' ?
-        ' ' + followButton('follow-action', '记录结果', 'data-action-id="' + escapeHtml(item.id) + '"') : '') + '</p>').join('');
+    const stateIcons = { pending: 'clock', completed: 'checkCircle', cancelled: 'close', blocked: 'ban' };
+    return picture.actions.map(item => {
+      const stateKey = item.blocked ? 'blocked' : item.state;
+      return '<article class="action-card" data-type="' + escapeHtml(item.type) + '" data-state="' + escapeHtml(stateKey) + '">' +
+        '<div class="action-main"><span class="type-pill" data-type="' + escapeHtml(item.type) + '">' + escapeHtml(actionTypes[item.type] || '待核') +
+        '</span><p>' + escapeHtml(item.text) + '</p></div><div class="action-foot"><small class="action-meta">' +
+        '<span>' + icon('portrait', 11) + escapeHtml(item.owner.name) + '</span><span' + (item.at ? '' : ' class="is-placeholder"') + '>' + icon('calendar', 11) +
+        escapeHtml(item.at ? followTime(item.at) : '未定时间') + '</span><span class="state-pill" data-state="' + escapeHtml(stateKey) + '">' +
+        icon(stateIcons[stateKey] || 'circle', 11) + escapeHtml(item.blocked ? '联系受限' : actionStates[item.state]) + '</span></small>' +
+        (canEdit && item.source === '销售已保存计划' && item.state === 'pending' && item.id !== 'existing-plan' ?
+          followButton('follow-action', '记录结果', 'data-action-id="' + escapeHtml(item.id) + '"', 'secondary compact') : '') + '</div></article>';
+    }).join('');
   }
   function followupRecommendationCard(advice) {
     if (!advice) return '';
@@ -915,11 +1079,18 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const basis = (advice.evidence || []).map(item => '<p>' + escapeHtml(item.label + ' · ' + followTime(item.at)) +
       '　「' + escapeHtml(item.text) + '」' + (active()?.messages.some(message => message.id === item.id) ?
         ' <button type="button" class="inline-evidence" data-evidence="' + escapeHtml(item.id) + '">查看原话</button>' : '') + '</p>').join('');
+    const tone = { reply: 'orange', activate: 'blue', planned: 'indigo', delivery: 'green', pass: 'red', watch: 'gray', unknown: 'gray' }[advice.state] || 'blue';
+    const glyph = { reply: 'flame', activate: 'zap', planned: 'calendar', delivery: 'checkCircle', pass: 'ban' }[advice.state] || 'flag';
+    const row = (kind, glyphName, label, value) => '<div data-kind="' + kind + '"><dt>' + icon(glyphName, 12) + escapeHtml(label) + '</dt><dd' +
+      (placeholderValue(value) ? ' class="is-placeholder"' : '') + '>' + escapeHtml(value) + '</dd></div>';
     return '<section class="analysis-block followup-recommendation" aria-label="跟进优先级" data-recommendation="' +
-      escapeHtml(advice.state) + '"><h3>跟进优先级</h3><strong>' + escapeHtml(advice.label) + '</strong><p>' + escapeHtml(advice.why) +
-      '</p>' + (duration ? '<small>' + escapeHtml(duration) + '</small>' : '') + '<p><b>卡点</b> · ' + escapeHtml(advice.blocker) +
-      '</p><p><b>建议</b> · ' + escapeHtml(advice.action) + '</p>' + (when ? '<p><b>' + escapeHtml(timing) + '</b> · ' +
-        escapeHtml(when.at ? followTime(when.at) : when.date) + '</p>' : '') + fold('判断依据', basis) + '</section>';
+      escapeHtml(advice.state) + '" data-tone="' + tone + '"><header class="block-head"><h3>' + icon('flag', 13) + '跟进优先级</h3></header>' +
+      '<strong class="rec-pill" data-tone="' + tone + '">' + icon(glyph, 13) + escapeHtml(advice.label) + '</strong>' +
+      (duration ? '<div class="rec-timing" title="' + escapeHtml(duration) + '"><span class="time-pill">' + icon('clock', 11) + '已过 ' + escapeHtml(advice.days) +
+        ' 天</span><span class="time-pill">' + icon('message', 11) + '联系 ' + escapeHtml(advice.attempts) + ' 天</span></div>' : '') +
+      '<p class="rec-why">' + escapeHtml(advice.why) + '</p><dl class="rec-rows">' + row('blocker', 'alert', '卡点', advice.blocker) +
+      row('action', 'bulb', '建议', advice.action) + (when ? row('time', 'calendar', timing, when.at ? followTime(when.at) : when.date) : '') +
+      '</dl>' + fold('判断依据', basis) + '</section>';
   }
 
   function followupConflict(conflict, canEdit) {
@@ -929,11 +1100,12 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const removed = conflict.removed.map(block => block.text || '〔非文本或空白区块〕');
     const attrs = 'data-revision="' + escapeHtml(conflict.revision) + '" data-version="' + escapeHtml(conflict.version) + '"' +
       (state.busy ? ' disabled' : '');
-    return '<section class="analysis-block followup-conflict" aria-label="飞书 AI 概览差异"><h3>飞书 AI 概览差异</h3>' +
-      '<p>核对版本 ' + escapeHtml(conflict.revision) + '</p><div class="followup-diff">' +
-      '<section><h4>飞书当前版</h4>' + (paragraphs(remote) || '<p>概览为空</p>') +
+    return '<section class="analysis-block followup-conflict" aria-label="飞书 AI 概览差异"><header class="block-head"><h3>' + icon('compare', 13) +
+      '飞书 AI 概览差异</h3><small>核对版本 ' + escapeHtml(conflict.revision) + '</small></header>' +
+      '<p class="conflict-hint">' + icon('alert', 13) + '飞书里的概览被人工改过，与 AI 拟写版不一致，请选择保留哪一版。</p><div class="followup-diff">' +
+      '<section class="diff-feishu"><h4>' + icon('file', 12) + '飞书当前版</h4>' + (paragraphs(remote) || '<p class="is-placeholder">概览为空</p>') +
       (removed.length ? '<details><summary>已移除区块</summary>' + paragraphs(removed) + '</details>' : '') + '</section>' +
-      '<section><h4>AI 拟写版</h4>' + paragraphs(conflict.ai) + '</section></div>' + (canEdit ? '<div class="actions">' +
+      '<section class="diff-ai"><h4>' + icon('sparkle', 12) + 'AI 拟写版</h4>' + paragraphs(conflict.ai) + '</section></div>' + (canEdit ? '<div class="actions">' +
       followButton('keep-feishu', '保留飞书人工版', attrs) + followButton('overwrite-ai', '用 AI 最新版覆盖', attrs) + '</div>' : '') + '</section>';
   }
 
@@ -961,52 +1133,73 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       task?.review && task.state === 'saved' ? '复盘已保存到跟进档案' :
       task?.noProgress ? '本轮没有值得新增的进展' : '已整理并保存到工作台');
     const syncLabel = sync?.synced ? '已同步' : sync?.issue || data.publicationBlock || followStatus[sync?.phase] || '待首次发布';
-    const receipt = (label, value, waiting) => '<p class="followup-sync"><strong>' + label + '</strong> · ' +
-      escapeHtml(value?.version === data.version && value ? '已核对' : waiting) + '</p>';
+    const syncTone = sync?.synced ? 'green' : sync?.issue || data.publicationBlock || sync?.conflict ? 'red' : 'orange';
+    const chip = (label, glyph, value, tone, wide = false) => '<div class="sync-chip' + (wide ? ' is-wide' : '') + '" data-tone="' + tone + '"><span class="sync-chip-label">' + icon(glyph, 12) +
+      label + '</span><strong>' + icon(tone === 'green' ? 'checkCircle' : tone === 'red' ? 'alert' : 'clock', 11) + escapeHtml(value) + '</strong></div>';
+    const receipt = (label, value, waiting, glyph = 'file', issue = false) => {
+      const verified = value?.version === data.version && value;
+      return chip(label, glyph, verified ? '已核对' : waiting, verified ? 'green' : issue ? 'red' : 'orange');
+    };
+    const statusTone = feedback?.error || task?.state === 'failed' ? 'red' : running || feedback?.pending ? 'blue' :
+      blocked || data.stale || ['cancelled', 'superseded'].includes(task?.state) ? 'orange' : !data.coverage.total ? 'gray' : 'green';
     const subtitle = data.coverage.total ? '已整理 ' + data.coverage.done + '/' + data.coverage.total + (data.selectionMode ? ' 段会话已核对' : ' 组沟通资料') +
       (data.coverage.pending ? ' · 剩余 ' + data.coverage.pending + ' 组' : '') : '';
     const completedAt = task?.finishedAt && task.state === 'saved' ? '保存于 ' + followTime(task.finishedAt) : '';
     const retrySelection = data.selectionMode && data.coverage.pending > 0;
     const buttonLabel = feedback?.pending ? '正在提交…' : retrySelection ? '继续整理此会话' : '整理此会话';
     const retrySync = data.canEdit && data.targetConfigured && sync && !sync.synced && !data.publicationBlock && !sync.conflict
-      ? followButton('follow-retry', '重试同步', state.busy ? 'disabled' : '') : '';
+      ? followButton('follow-retry', '重试同步', state.busy ? 'disabled' : '', 'secondary compact') : '';
     const documentUrl = pilot?.receipt?.url || sync?.url;
     const allowedLink = url => /^https:\/\/(?:[a-z0-9-]+\.)?feishu\.cn\/(?:wiki|docx)\/[A-Za-z0-9_-]+$/i.test(url || '');
     const continuations = (sync?.document?.pages || []).filter(allowedLink);
-    return '<section aria-label="客户跟进档案"><div class="actions">' +
-      (canOrganize && !running ? followButton('follow-organize', buttonLabel, state.busy || blocked || !data.availableSources && !retrySelection ? 'disabled' : '') : '') +
-      ((data.canCancel ?? data.canEdit) && running ? followButton('follow-cancel', '取消整理', state.busy ? 'disabled' : '') : '') +
-      (data.canEdit ? followButton('follow-add', '补充跟进') : '') + followButton('follow-full', '完整档案') +
+    const blockers = current?.blockers?.join('、') || '待核对';
+    const contactText = picture.contact.stopped ? '停止联系' : picture.contact.description || '按已确认渠道沟通';
+    const purchaseRows = picture.purchases.map(row => {
+      const grade = row.gradeCleared ? '' : row.grade || '';
+      return '<li><span class="grade-badge" data-grade="' + escapeHtml(grade) + '">' +
+        escapeHtml(row.gradeCleared ? '已清空' : grade ? grade + ' 类' : '待判断') + '</span><strong>' + escapeHtml(row.name) + '</strong><small>' +
+        escapeHtml([row.gradeCleared ? '已人工清空' : grade ? '生效 ' + grade + ' 类' : '',
+          row.gradeSource ? ({ manual: '人工', system: '系统', adopted: '人工采用' })[row.gradeSource] || '' : '',
+          row.review ? '待复核' : '', row.suggestion ? 'AI 建议 ' + row.suggestion + ' 类' : ''].filter(Boolean).join(' · ')) + '</small></li>';
+    }).join('');
+    return '<section aria-label="客户跟进档案"><div class="followup-commands"><div class="actions">' +
+      (canOrganize && !running ? followButton('follow-organize', buttonLabel, state.busy || blocked || !data.availableSources && !retrySelection ? 'disabled' : '', 'primary') : '') +
+      ((data.canCancel ?? data.canEdit) && running ? followButton('follow-cancel', '取消整理', state.busy ? 'disabled' : '', 'secondary is-busy danger') : '') +
+      (data.canEdit ? followButton('follow-add', '补充跟进') : '') + '</div><div class="actions">' + followButton('follow-full', '完整档案', '', 'secondary compact') +
       (pilot?.available ? followButton('follow-publish-test', '发布到飞书测试表',
-        state.busy || blocked || running || data.stale || !data.version ? 'disabled' : '') : '') +
-      (allowedLink(documentUrl) ? '<a class="button secondary" href="' + escapeHtml(documentUrl) + '" target="_blank" rel="noreferrer">打开飞书</a>' : '') +
-      '</div><div class="analysis-block followup-status"><h3>整理状态</h3><p role="' +
-      (feedback?.error || task?.state === 'failed' ? 'alert" class="followup-error' : 'status') + '">' + escapeHtml(label) + '</p>' +
-      (subtitle ? '<small>' + escapeHtml(subtitle + (completedAt ? ' · ' + completedAt : '')) + '</small>' : '') +
-      '<p class="followup-sync"><strong>飞书</strong> · ' + escapeHtml(syncLabel) + '</p>' +
-      receipt('文档正文', sync?.document, sync?.conflict ? '概览待确认' : '待发布') +
-      receipt('Bitable', sync?.table, sync?.tableIssue ? '待同步 · ' + sync.tableIssue : '待同步') +
+        state.busy || blocked || running || data.stale || !data.version ? 'disabled' : '', 'secondary compact') : '') +
+      (allowedLink(documentUrl) ? '<a class="button secondary compact" href="' + escapeHtml(documentUrl) + '" target="_blank" rel="noreferrer">' + icon('external', 13) + '打开飞书</a>' : '') +
+      '</div></div><div class="analysis-block followup-status" data-tone="' + statusTone + '"><header class="block-head"><h3>' + icon('layers', 13) + '整理状态</h3>' +
+      (subtitle ? '<small>' + escapeHtml(subtitle + (completedAt ? ' · ' + completedAt : '')) + '</small>' : '') + '</header>' +
+      '<div class="status-line"><span class="status-dot" data-tone="' + statusTone + '" aria-hidden="true"></span><p role="' +
+      (feedback?.error || task?.state === 'failed' ? 'alert" class="followup-error' : 'status') + '">' + escapeHtml(label) + '</p></div>' +
+      '<div class="sync-grid">' + chip('飞书', 'link', syncLabel, syncTone, true) +
+      receipt('文档正文', sync?.document, sync?.conflict ? '概览待确认' : '待发布', 'file', Boolean(sync?.conflict)) +
+      receipt('Bitable', sync?.table, sync?.tableIssue ? '待同步 · ' + sync.tableIssue : '待同步', 'table', Boolean(sync?.tableIssue)) +
+      (data.acl?.status === 'acl-review-needed' ? chip('转接权限', 'lock', '待核查', 'red') :
+        data.acl?.status === 'verified' ? chip('转接权限', 'lock', '已核对', 'green') : '') + '</div>' +
       (continuations.length ? '<details><summary>跟进纪要续篇</summary><ol>' + continuations.map((url, index) =>
         '<li><a href="' + escapeHtml(url) + '" target="_blank" rel="noreferrer">续篇 ' + (index + 1) + '</a></li>').join('') + '</ol></details>' : '') +
-      (sync?.document?.overview === 'kept-feishu' ? '<p>AI 概览已保留飞书人工版</p>' : '') +
+      (sync?.document?.overview === 'kept-feishu' ? '<p class="followup-note">' + icon('info', 12) + 'AI 概览已保留飞书人工版</p>' : '') +
       (data.acl?.status === 'acl-review-needed' ? '<p class="followup-error" role="alert">转接权限待核查 · ' +
-        escapeHtml(data.acl.issues.join('；')) + '</p>' + followButton('follow-refresh', '刷新权限状态') :
-        data.acl?.status === 'verified' ? '<p>转接权限已核对</p>' : '') +
-      (pilot?.available ? receipt('测试文档', pilot.document, '待发布') + receipt('测试 Bitable', pilot.table,
-        pilot.tableIssue ? '待同步 · ' + pilot.tableIssue : '待同步') : '') + retrySync + readError + '</div>' +
+        escapeHtml(data.acl.issues.join('；')) + '</p>' + followButton('follow-refresh', '刷新权限状态', '', 'secondary compact') : '') +
+      (pilot?.available ? '<small class="sync-grid-title">测试表回执</small><div class="sync-grid">' + receipt('测试文档', pilot.document, '待发布') +
+        receipt('测试 Bitable', pilot.table, pilot.tableIssue ? '待同步 · ' + pilot.tableIssue : '待同步', 'table', Boolean(pilot.tableIssue)) + '</div>' : '') +
+      (retrySync ? '<div class="actions">' + retrySync + '</div>' : '') + readError + '</div>' +
       followupConflict(sync?.conflict, data.canEdit && !data.stale && !data.publicationBlock) +
-      followupRecommendationCard(data.recommendation) + '<div class="analysis-block"><h3>当前概况</h3><p>' + escapeHtml(picture.owner.name + ' · ' + picture.stage) + '</p><p>' +
-      escapeHtml(data.progress?.text || '尚无已整理的实际结果') + '</p><p>' +
-      escapeHtml(picture.contact.stopped ? '停止联系' : picture.contact.description || '按已确认渠道沟通') + '</p>' +
-      picture.purchases.map(row => '<p><strong>' + escapeHtml(row.name) + '</strong> · ' +
-        escapeHtml(row.gradeCleared ? '已人工清空' : row.grade ? '生效 ' + row.grade + ' 类' : '待判断') +
-        (row.gradeSource ? ' · ' + escapeHtml(({ manual: '人工', system: '系统', adopted: '人工采用' })[row.gradeSource] || '') : '') +
-        (row.review ? ' · 待复核' : '') +
-        (row.suggestion ? ' · AI 建议 ' + escapeHtml(row.suggestion) + ' 类' : '') + '</p>').join('') + '</div>' +
-      '<div class="analysis-block"><h3>下一步安排</h3>' + (followActions(picture, data.canEdit) || '<p>暂无已保存安排</p>') +
-      (data.canEdit ? followButton('follow-plan', '新增安排') : '') + '</div><div class="analysis-block"><h3>主要卡点</h3><p>' +
-      escapeHtml(current?.blockers?.join('、') || '待核对') + '</p></div><h3>最近纪要</h3>' +
-      (memoRows(data.notes.slice(0, 4), data.canEdit, canOrganize && !running && !blocked) || '<p>尚无已整理纪要。可以补录或整理已有聊天。</p>') + '</section>';
+      followupRecommendationCard(data.recommendation) + '<div class="analysis-block followup-overview"><h3>' + icon('detail', 13) + '当前概况</h3>' +
+      '<div class="overview-pills"><span class="soft-pill">' + icon('portrait', 11) + escapeHtml(picture.owner.name) + '</span><span class="soft-pill" data-tone="blue">' +
+      icon('flag', 11) + escapeHtml(picture.stage) + '</span><span class="soft-pill" data-tone="' + (picture.contact.stopped ? 'red' : picture.contact.description ? 'orange' : 'gray') +
+      '">' + icon(picture.contact.stopped ? 'ban' : 'message', 11) + escapeHtml(contactText) + '</span></div><p' + (data.progress?.text ? '' : ' class="is-placeholder"') + '>' +
+      escapeHtml(data.progress?.text || '尚无已整理的实际结果') + '</p>' +
+      (purchaseRows ? '<ul class="purchase-mini">' + purchaseRows + '</ul>' : '') + '</div>' +
+      '<div class="analysis-block followup-actions"><header class="block-head"><h3>' + icon('checkCircle', 13) + '下一步安排</h3>' +
+      (data.canEdit ? followButton('follow-plan', '新增安排', '', 'secondary compact') : '') + '</header>' +
+      (followActions(picture, data.canEdit) || '<p class="is-placeholder">暂无已保存安排</p>') + '</div>' +
+      '<div class="analysis-block followup-blockers"' + (placeholderValue(blockers) ? ' data-empty="true"' : '') + '><h3>' + icon('alert', 13) + '主要卡点</h3><p' +
+      (placeholderValue(blockers) ? ' class="is-placeholder"' : '') + '>' + escapeHtml(blockers) + '</p></div><h3 class="timeline-heading">' + icon('clock', 13) + '最近纪要</h3>' +
+      (data.notes.length ? '<div class="memo-timeline">' + memoRows(data.notes.slice(0, 4), data.canEdit, canOrganize && !running && !blocked) + '</div>'
+        : '<p class="is-placeholder memo-empty">尚无已整理纪要。可以补录或整理已有聊天。</p>') + '</section>';
   }
 
   async function writeFollowup(body) {
@@ -1060,8 +1253,9 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         data.picture.purchases.map(item => '<option value="' + escapeHtml(item.id) + '"' + (item.id === query.purchase ? ' selected' : '') +
           '>' + escapeHtml(item.name) + '</option>').join('') + '</select></label><button type="submit" class="button secondary">筛选</button></form>';
       const controls = data.next == null ? '' : followButton('follow-next', '下一页', 'data-offset="' + data.next + '"');
+      const memos = memoRows(data.notes, data.canEdit, data.canOrganize && !data.identityPending && !['queued', 'running'].includes(data.task?.state));
       const body = '<p>' + escapeHtml(data.progress?.text || '暂无已整理结果') + '</p>' + followActions(data.picture, data.canEdit) +
-        filters + (memoRows(data.notes, data.canEdit, data.canOrganize && !data.identityPending && !['queued', 'running'].includes(data.task?.state)) || '<p>这个范围没有已整理的记录。</p>') + controls;
+        filters + (memos ? '<div class="memo-timeline">' + memos + '</div>' : '<p class="is-placeholder">这个范围没有已整理的记录。</p>') + controls;
       if (dialog.open) dialog.close();
       showDialog('完整客户跟进档案', body);
     } catch (error) { notify(error.message, true); }
@@ -1097,10 +1291,26 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const container = byId('analysis');
     const reviewTab = byId('tab-review');
     if (reviewTab) reviewTab.hidden = state.actor !== 'manager';
+    const lead = active();
+    const followTask = state.followup?.task;
+    const reply = lead && analysisFor('reply');
+    const dots = {
+      portrait: lead && (analysisFor('portrait')?.stale || analysisFor('portrait')?.legacy) ? 'orange' : '',
+      followup: ['queued', 'running'].includes(followTask?.state) ? 'blue-pulse' :
+        followTask?.state === 'failed' || state.followup?.sync?.conflict || state.followup?.acl?.status === 'acl-review-needed' || state.followupError ? 'red' :
+          state.followup?.stale ? 'orange' : '',
+      reply: reply?.stale ? 'orange' : reply || state.selectedMessage ? 'blue' : '',
+      review: lead && analysisFor('review')?.stale ? 'orange' : '',
+    };
     byId('assistant-tabs').querySelectorAll('[data-tab]').forEach(button => {
       const selected = button.dataset.tab === state.tab;
       button.setAttribute('aria-selected', String(selected));
       button.tabIndex = selected ? 0 : -1;
+      const dot = button.querySelector('.tab-dot');
+      if (dot) {
+        if (dots[button.dataset.tab]) dot.dataset.tone = dots[button.dataset.tab];
+        else delete dot.dataset.tone;
+      }
     });
     container.setAttribute('aria-labelledby', scopedId('tab-' + state.tab));
     if (state.tab === 'portrait') container.innerHTML = renderPortrait();
@@ -1140,7 +1350,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   function showDialog(title, body) {
     byId('dialog-content').innerHTML = scopedMarkup(`<section class="dialog-inner">
       <header class="dialog-head"><h2 id="dialog-title">${escapeHtml(title)}</h2>
-        <button type="button" class="dialog-close" data-command="close" aria-label="关闭">×</button></header>
+        <button type="button" class="dialog-close" data-command="close" aria-label="关闭">${icon('close', 16)}</button></header>
       <div class="dialog-body">${body}<p id="dialog-error" class="dialog-error" role="alert"></p></div></section>`);
     dialog.setAttribute('aria-labelledby', scopedId('dialog-title'));
     dialog.showModal();
@@ -1205,6 +1415,18 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     try {
       await navigator.clipboard.writeText(field.value);
       notify('已复制回复草稿。');
+      const button = byId('analysis').querySelector('[data-command="copy"]');
+      if (button && !lifecycle.signal.aborted) {
+        const original = button.innerHTML;
+        button.dataset.copied = 'true';
+        button.innerHTML = icon('check') + '已复制';
+        clearTimeout(copiedTimer);
+        copiedTimer = setTimeout(() => {
+          if (!button.isConnected) return;
+          delete button.dataset.copied;
+          button.innerHTML = original;
+        }, 2000);
+      }
     } catch {
       field.focus();
       field.select();
@@ -1338,7 +1560,12 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     selected.focus();
   });
   byId('search')?.addEventListener('input', event => { state.query = event.target.value; paintClients(); });
-  byId('analysis').addEventListener('input', event => { if (event.target.id === scopedId('draft-text')) rememberDraft(); });
+  byId('analysis').addEventListener('input', event => {
+    if (event.target.id !== scopedId('draft-text')) return;
+    rememberDraft();
+    const count = byId('draft-count');
+    if (count) count.textContent = Array.from(event.target.value.trim()).length + ' 字';
+  });
   byId('analysis').addEventListener('change', event => {
     if (event.target.id !== scopedId('analysis-history')) return;
     rememberDraft();
@@ -1363,6 +1590,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     lifecycle.abort();
     clearTimeout(followupPoll);
     clearTimeout(timelineRefreshTimer);
+    clearTimeout(copiedTimer);
     root.replaceChildren();
   };
   return Object.assign(release, { refresh: refreshTimeline });

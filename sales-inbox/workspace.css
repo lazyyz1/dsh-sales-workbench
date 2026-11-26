@@ -286,8 +286,8 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
 .sales-chat .workspace-fold > .evidence-list, .sales-chat .fold-body { padding: 0 0 9px; }
 .sales-chat .fold-body > .analysis-block { margin-bottom: 7px; padding-top: 4px; border-top: 0; }
 .sales-chat .chat-viz {
-  --chart-client: #3166dc;
-  --chart-sales: #be601e;
+  --chart-client: var(--c-brand, #2f66e0);
+  --chart-sales: var(--c-orange-vivid, #e8820c);
   background: var(--surface); border: 1px solid var(--line); border-radius: 11px;
   padding: 13px 14px 10px; margin: 0 0 13px;
 }
@@ -418,8 +418,12 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
 .sales-chat-embedded .conversation-pane { background: var(--surface); }
 .sales-chat-embedded .conversation-head { background: var(--surface); border-bottom: 1px solid var(--line); padding: 16px 22px; }
 .sales-chat .conversation-title { display: flex; gap: 8px; align-items: center; }
-.sales-chat .grade-badge { color: var(--secondary); border: 1px solid var(--line-strong); border-radius: 6px; padding: 0 5px; font-size: 11px; line-height: 16px; font-weight: 600; }
-.sales-chat-embedded .conversation-person .client-avatar { width: 36px; height: 36px; border-radius: 12px; background: transparent; border: 1px solid var(--line-strong); color: var(--secondary); font-size: 14px; font-weight: 500; }
+.sales-chat .grade-badge {
+  display: inline-flex; align-items: center; justify-content: center; white-space: nowrap; flex: none;
+  color: var(--c-grade, var(--secondary)); background: var(--c-grade-soft, transparent);
+  border: 1px solid var(--c-grade-line, var(--line-strong)); border-radius: 6px; padding: 0 6px; font-size: 11px; line-height: 16px; font-weight: 600;
+}
+.sales-chat-embedded .conversation-person .client-avatar { width: 36px; height: 36px; border-radius: 12px; border: 0; font-size: 14px; font-weight: 600; }
 .sales-chat-embedded .conversation-person h2 { font-size: 16px; font-weight: 500; }
 .sales-chat-embedded .conversation-meta { font-size: 12px; color: var(--muted); margin-top: 2px; }
 .sales-chat-embedded .chip { border-radius: 999px; padding: 2px 8px; font-size: 12px; }
@@ -440,17 +444,29 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
 .sales-chat-embedded .message:hover { box-shadow: 0 0 0 1px var(--line-strong); border-color: transparent; }
 .sales-chat-embedded .message[aria-pressed="true"] { box-shadow: 0 0 0 2px var(--ink); }
 .sales-chat-embedded .follow-note { align-self: stretch; margin: 2px 0 14px; padding: 10px 12px; border: 0; border-radius: 12px; background: var(--soft); color: var(--secondary); font-size: 13px; }
-.sales-chat-embedded .follow-note h3 { color: var(--muted); font-size: 12px; font-weight: 500; }
+.sales-chat-embedded .follow-note h3 { color: var(--ink); font-size: 12px; font-weight: 500; margin: 0; }
 .sales-chat-embedded .conversation-foot { background: var(--surface); border-top: 1px solid var(--line); padding: 12px 22px 16px; min-height: 44px; flex-wrap: wrap; }
 .sales-chat-embedded .conversation-foot .actions { margin-inline-start: auto; }
 .sales-chat-embedded .conversation-foot .button { height: 22px; min-height: 22px; padding-inline: 4px; font-size: 12px; }
 .sales-chat-embedded .conversation-foot p { color: var(--muted); }
 .sales-chat-embedded .assistant-pane { background: var(--soft); border-left: 1px solid var(--line); }
-.sales-chat-embedded .assistant-tabs { border-bottom: 0; padding: 16px 16px 10px; min-height: 0; gap: 4px; flex-wrap: wrap; }
-.sales-chat-embedded .assistant-tabs button {
-  flex: none; height: 28px; padding: 0 10px; border: 0; border-radius: 8px; font-size: 13px; font-weight: 400; color: var(--secondary);
+/* Apple Segmented Control：浅灰凹槽 + 选中白卡微阴影 + 图标 + 状态微点 */
+.sales-chat-embedded .assistant-tabs {
+  border-bottom: 0; margin: 14px 14px 10px; padding: 3px; min-height: 0; gap: 2px; flex-wrap: nowrap;
+  border-radius: 10px; background: color-mix(in srgb, var(--ink) 5%, transparent);
 }
-.sales-chat-embedded .assistant-tabs button[aria-selected="true"] { background: color-mix(in srgb, var(--ink) 8%, transparent); color: var(--ink); border: 0; }
+.sales-chat-embedded .assistant-tabs button {
+  position: relative; flex: 1 1 0; display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+  height: 28px; min-width: 0; padding: 0 6px; border: 0; border-radius: 8px; background: transparent;
+  font-size: 12.5px; font-weight: 400; color: var(--secondary); transition: background-color .16s ease, color .16s ease, box-shadow .16s ease;
+}
+.sales-chat-embedded .assistant-tabs button:hover { color: var(--ink); }
+.sales-chat-embedded .assistant-tabs button .ws-icon { flex: none; opacity: .78; }
+.sales-chat-embedded .assistant-tabs button[aria-selected="true"] {
+  background: light-dark(var(--surface), color-mix(in srgb, var(--ink) 14%, var(--soft))); color: var(--ink); border: 0; font-weight: 500;
+  box-shadow: 0 1px 3px rgba(0,0,0,.08), 0 0 0 .5px color-mix(in srgb, var(--ink) 7%, transparent);
+}
+.sales-chat-embedded .assistant-tabs button[aria-selected="true"] .ws-icon { opacity: 1; color: var(--c-brand); }
 .sales-chat-embedded .assistant-content { padding: 4px 16px 18px; }
 .sales-chat-embedded .analysis-header { margin: 4px 2px 10px; }
 .sales-chat-embedded .analysis-header h2 { font-size: 14px; font-weight: 500; }
@@ -488,20 +504,14 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
 .sales-chat .portrait-facts > div { display: grid; gap: 2px; border-radius: 12px; padding: 8px 10px; background: var(--soft); }
 .sales-chat .portrait-facts dt { font-size: 12px; color: var(--muted); }
 .sales-chat .portrait-facts dd, .sales-chat .assistant-settings dd { margin: 0; font-size: 13px; font-weight: 500; }
-.sales-chat .followup-status { border-inline-start: 3px solid var(--accent-deep); }
-.sales-chat .followup-status h3 { margin-bottom: 6px; }
+.sales-chat .followup-status h3 { margin-bottom: 0; }
 .sales-chat .followup-status [role="status"] { font-weight: 550; }
 .sales-chat .followup-error { color: var(--danger); }
 .sales-chat .followup-sync { color: var(--secondary); }
 .sales-chat .followup-diff { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .75rem; }
 .sales-chat .followup-diff section { max-height: 24rem; overflow: auto; overflow-wrap: anywhere; }
-.sales-chat .followup-review { border-inline-start: 2px solid var(--accent-deep); padding: 8px 10px; margin: 8px 0; background: var(--soft); border-radius: 0 8px 8px 0; }
-.sales-chat .followup-review h4 { margin: 0 0 4px; font-size: 13px; }
-.sales-chat .followup-recommendation { border-inline-start: 3px solid var(--accent-deep); }
-.sales-chat .followup-recommendation[data-recommendation="pass"] { border-inline-start-color: var(--danger); }
-.sales-chat .followup-recommendation[data-recommendation="watch"] { border-inline-start-color: var(--muted); }
-.sales-chat .followup-recommendation > strong { display: block; color: var(--ink); margin-bottom: 6px; }
-.sales-chat .followup-recommendation p { margin-block: 6px; }
+.sales-chat .followup-review { padding: 10px; margin: 4px 0; background: var(--soft); border-radius: 10px; display: grid; gap: 6px; }
+.sales-chat .followup-review h4 { margin: 0; font-size: 12.5px; }
 .sales-chat .portrait-list { display: grid; gap: 4px; padding: 0; list-style: none; font-size: 13px; line-height: 20px; }
 .sales-chat .inline-evidence { color: var(--accent-deep); border: 0; padding: 0 2px; background: transparent; font-size: inherit; }
 .sales-chat .inline-evidence:hover { text-decoration: underline; }
@@ -536,4 +546,348 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
   .sales-chat-embedded .conversation-head { padding: 12px 14px; }
   .sales-chat-embedded .timeline { padding-inline: 14px; }
   .sales-chat-embedded .analysis-mobile-entry { display: inline-flex; }
+}
+
+/* ══ Harness 原生骨架 × Apple HIG 语义层（1A + 2A） ═══════════════════════════════
+ * 语义色均用 light-dark() 跟随宿主 color-scheme；主按钮仍为深炭黑 / 暗色反白。 */
+.sales-chat {
+  --c-brand: light-dark(#2f66e0, #7ca6ff); --c-brand-soft: light-dark(rgba(65,118,230,.10), rgba(124,166,255,.16));
+  --c-green: light-dark(#1b7f3c, #5bd48a); --c-green-soft: light-dark(rgba(48,164,108,.12), rgba(91,212,138,.15));
+  --c-orange: light-dark(#b35900, #f6ad55); --c-orange-soft: light-dark(rgba(245,148,11,.13), rgba(246,173,85,.16));
+  --c-orange-vivid: light-dark(#e8820c, #f6ad55);
+  --c-red: light-dark(#c92a2a, #ff8787); --c-red-soft: light-dark(rgba(229,72,77,.11), rgba(255,135,135,.15));
+  --c-indigo: light-dark(#5b4bc4, #a5b4fc); --c-indigo-soft: light-dark(rgba(99,102,241,.11), rgba(165,180,252,.16));
+  --c-gray: light-dark(#5c6672, #94a3b8); --c-gray-soft: light-dark(rgba(100,116,139,.12), rgba(148,163,184,.15));
+  --c-teal: light-dark(#0f766e, #5eead4); --c-teal-soft: light-dark(rgba(20,184,166,.12), rgba(94,234,212,.14));
+  --c-s: light-dark(#9a5b00, #fbbf24); --c-s-soft: light-dark(rgba(245,158,11,.15), rgba(251,191,36,.16)); --c-s-line: light-dark(rgba(217,119,6,.25), rgba(251,191,36,.32));
+  --c-a: light-dark(#c42b3a, #ff7b86); --c-a-soft: light-dark(rgba(239,68,68,.12), rgba(255,123,134,.16)); --c-a-line: light-dark(rgba(239,68,68,.24), rgba(255,123,134,.32));
+  --c-b: light-dark(#2563eb, #60a5fa); --c-b-soft: light-dark(rgba(59,130,246,.12), rgba(96,165,250,.16)); --c-b-line: light-dark(rgba(59,130,246,.24), rgba(96,165,250,.32));
+  --c-c: light-dark(#5c6672, #94a3b8); --c-c-soft: light-dark(rgba(100,116,139,.12), rgba(148,163,184,.15)); --c-c-line: light-dark(rgba(100,116,139,.22), rgba(148,163,184,.3));
+  --c-placeholder: light-dark(rgba(15,17,21,.38), rgba(255,255,255,.36));
+}
+.sales-chat [data-tone="brand"], .sales-chat [data-tone="blue"] { --tone: var(--c-brand); --tone-soft: var(--c-brand-soft); }
+.sales-chat [data-tone="green"] { --tone: var(--c-green); --tone-soft: var(--c-green-soft); }
+.sales-chat [data-tone="orange"] { --tone: var(--c-orange); --tone-soft: var(--c-orange-soft); }
+.sales-chat [data-tone="red"] { --tone: var(--c-red); --tone-soft: var(--c-red-soft); }
+.sales-chat [data-tone="indigo"] { --tone: var(--c-indigo); --tone-soft: var(--c-indigo-soft); }
+.sales-chat [data-tone="teal"] { --tone: var(--c-teal); --tone-soft: var(--c-teal-soft); }
+.sales-chat [data-tone="s"] { --tone: var(--c-s); --tone-soft: var(--c-s-soft); }
+.sales-chat [data-tone="gray"] { --tone: var(--c-gray); --tone-soft: var(--c-gray-soft); }
+.sales-chat [data-grade="S"] { --c-grade: var(--c-s); --c-grade-soft: var(--c-s-soft); --c-grade-line: var(--c-s-line); }
+.sales-chat [data-grade="A"] { --c-grade: var(--c-a); --c-grade-soft: var(--c-a-soft); --c-grade-line: var(--c-a-line); }
+.sales-chat [data-grade="B"] { --c-grade: var(--c-b); --c-grade-soft: var(--c-b-soft); --c-grade-line: var(--c-b-line); }
+.sales-chat [data-grade="C"] { --c-grade: var(--c-c); --c-grade-soft: var(--c-c-soft); --c-grade-line: var(--c-c-line); }
+.sales-chat .grade-badge[data-grade=""] { color: var(--c-placeholder); background: transparent; border-style: dashed; font-weight: 500; }
+.sales-chat .grade-badge-lg { min-width: 28px; height: 28px; padding: 0 6px; border-radius: 8px; font-size: 14px; font-weight: 700; line-height: 1; }
+
+/* 图标与通用状态 */
+.sales-chat .ws-icon { flex: none; display: inline-block; vertical-align: -2px; }
+.sales-chat .button .ws-icon { margin-inline-start: -1px; }
+.sales-chat :is(.button, button).is-busy .ws-icon, .sales-chat .note-pill[data-tone="blue"] .ws-icon { animation: ws-spin 1s linear infinite; }
+@keyframes ws-spin { to { transform: rotate(360deg); } }
+@keyframes ws-pulse { 0%, 100% { box-shadow: 0 0 0 0 var(--c-brand-soft); opacity: 1; } 50% { box-shadow: 0 0 0 4px var(--c-brand-soft); opacity: .7; } }
+.sales-chat .is-placeholder { color: var(--c-placeholder) !important; font-weight: 400 !important; }
+.sales-chat .button.compact { height: 28px; min-height: 28px; padding: 0 10px; border-radius: 10px; font-size: 12px; }
+.sales-chat .button.danger { color: var(--c-red); border-color: color-mix(in srgb, var(--c-red) 32%, transparent); }
+.sales-chat .button.primary[data-copied="true"] { background: var(--c-green); border-color: var(--c-green); color: light-dark(#fff, #0f1115); opacity: 1; }
+.sales-chat .soft-pill { display: inline-flex; align-items: center; gap: 4px; min-height: 20px; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; font-weight: 500; line-height: 1.35;
+  color: var(--tone); background: var(--tone-soft); }
+.sales-chat .soft-pill:not([data-tone]) { --tone: var(--secondary); --tone-soft: color-mix(in srgb, var(--ink) 6%, transparent); }
+.sales-chat .block-head { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; margin-bottom: 8px; }
+.sales-chat .block-head h3 { margin: 0; }
+.sales-chat .assistant-content :is(h3, h4) { display: flex; align-items: center; gap: 6px; }
+.sales-chat .assistant-content :is(h3, h4) > .ws-icon { color: var(--muted); }
+.sales-chat .assistant-content .stale-note { display: flex; align-items: flex-start; gap: 6px; }
+.sales-chat .assistant-content .stale-note > .ws-icon { margin-top: 3px; }
+.sales-chat .assistant-content p.history-note { color: var(--tone); background: var(--tone-soft); }
+.sales-chat .dialog-close { display: grid; place-items: center; color: var(--secondary); }
+.sales-chat .compact-nav button { display: inline-flex; align-items: center; justify-content: center; gap: 5px; }
+
+/* 确定性柔和多色头像（5 组） */
+.sales-chat .client-avatar[data-tone] { border: 0; }
+.sales-chat .client-avatar[data-tone="0"] { background: light-dark(#e6eefc, rgba(124,166,255,.18)); color: light-dark(#2f5fc4, #a9c4ff); }
+.sales-chat .client-avatar[data-tone="1"] { background: light-dark(#dff3f0, rgba(94,234,212,.15)); color: light-dark(#16756c, #7fdccf); }
+.sales-chat .client-avatar[data-tone="2"] { background: light-dark(#fbf0dc, rgba(251,191,36,.16)); color: light-dark(#8a5a00, #f5c76a); }
+.sales-chat .client-avatar[data-tone="3"] { background: light-dark(#ecebfb, rgba(165,180,252,.18)); color: light-dark(#5246b8, #b9c2fd); }
+.sales-chat .client-avatar[data-tone="4"] { background: light-dark(#fbe7ec, rgba(251,146,170,.16)); color: light-dark(#b23a5a, #f9a8bf); }
+
+/* 分段控件状态微点 */
+.sales-chat .assistant-tabs button { position: relative; }
+.sales-chat .tab-dot { position: absolute; top: 4px; right: 4px; width: 6px; height: 6px; border-radius: 50%; display: none; background: var(--tone); pointer-events: none; }
+.sales-chat .tab-dot[data-tone] { display: block; }
+.sales-chat .tab-dot[data-tone="blue-pulse"] { --tone: var(--c-brand); animation: ws-pulse 1.6s ease-in-out infinite; }
+
+/* 中栏时间线：电话录音 / 手工跟进 / 画像依据 */
+.sales-chat .follow-note-head { display: flex; align-items: center; flex-wrap: wrap; gap: 6px 7px; margin-bottom: 4px; }
+.sales-chat .follow-note-icon { width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; flex: none; }
+.sales-chat .follow-note p { color: var(--secondary); }
+.sales-chat .follow-note.follow-recording { background: linear-gradient(135deg, color-mix(in srgb, var(--c-indigo) 9%, var(--surface)), color-mix(in srgb, var(--c-brand) 7%, var(--surface))); border-color: transparent; }
+.sales-chat .follow-recording .follow-note-icon { color: var(--c-indigo); background: var(--c-indigo-soft); }
+.sales-chat .follow-note.follow-manual { background: light-dark(#f8f3ea, rgba(246,173,85,.08)); border-color: transparent; }
+.sales-chat .follow-manual .follow-note-icon { color: var(--c-orange); background: var(--c-orange-soft); }
+.sales-chat .follow-manual > .note-pill { margin-top: 6px; }
+.sales-chat .note-pill { display: inline-flex; align-items: center; gap: 3px; height: 19px; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 500; white-space: nowrap; color: var(--tone); background: var(--tone-soft); }
+.sales-chat .follow-note-foot { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; margin-top: 6px; }
+.sales-chat .follow-note-foot .button { display: inline-flex; gap: 4px; height: 24px; min-height: 24px; padding-inline: 4px; }
+.sales-chat :is(.message-meta, .follow-note) .portrait-citation {
+  display: inline-flex; align-items: center; gap: 3px; height: 18px; padding: 0 7px; border-radius: 999px;
+  background: var(--c-brand-soft); color: var(--c-brand); font-size: 11px; font-weight: 500;
+}
+
+/* 画像 */
+.sales-chat .portrait-meta { display: inline-flex; align-items: center; gap: 5px; }
+.sales-chat .portrait-meta .ws-icon { color: var(--c-brand); }
+.sales-chat .portrait-facts > .portrait-fact { position: relative; align-content: start; gap: 3px; padding: 9px 10px 10px; }
+.sales-chat .portrait-fact dt { display: flex; align-items: center; gap: 5px; }
+.sales-chat .portrait-fact[data-kind="flame"] dt .ws-icon { color: var(--c-a); }
+.sales-chat .portrait-fact[data-kind="zap"] dt .ws-icon { color: var(--c-orange-vivid); }
+.sales-chat .portrait-fact[data-kind="wallet"] dt .ws-icon { color: var(--c-green); }
+.sales-chat .portrait-fact[data-kind="decision"] dt .ws-icon { color: var(--c-indigo); }
+.sales-chat .portrait-fact[data-kind="building"] dt .ws-icon { color: var(--c-gray); }
+.sales-chat .portrait-fact dd { overflow-wrap: anywhere; color: var(--ink); }
+.sales-chat .portrait-fact .signal-scale { display: flex; gap: 4px; margin-top: 5px; }
+.sales-chat .portrait-fact .signal-scale i { height: 4px; flex: 1; border-radius: 3px; background: color-mix(in srgb, var(--ink) 9%, transparent); }
+.sales-chat .portrait-fact[data-level="3"] .signal-scale i { background: linear-gradient(90deg, var(--c-orange-vivid), var(--c-a)); }
+.sales-chat .portrait-fact[data-level="2"] .signal-scale i:nth-child(-n+2) { background: var(--c-brand); }
+.sales-chat .portrait-fact[data-level="1"] .signal-scale i:first-child { background: var(--c-gray); }
+.sales-chat .portrait-fact[data-level="0"] .signal-scale i { background: color-mix(in srgb, var(--ink) 5%, transparent); }
+.sales-chat .portrait-latest { background: var(--c-brand-soft); border-inline-start-color: var(--c-brand); border-radius: 4px 12px 12px 4px; }
+.sales-chat .portrait-latest h3 { color: var(--c-brand); gap: 5px; }
+.sales-chat .portrait-latest h3 .ws-icon { color: inherit; }
+.sales-chat .assistant-content .portrait-latest p { color: var(--ink); }
+.sales-chat .inline-evidence.evidence-chip {
+  display: inline-flex; align-items: center; gap: 3px; padding: 0 7px; height: 20px; border-radius: 999px; vertical-align: 1px;
+  background: var(--c-brand-soft); color: var(--c-brand); font-size: 11px; font-variant-numeric: tabular-nums; white-space: nowrap;
+}
+.sales-chat .inline-evidence.evidence-chip:hover { text-decoration: none; background: color-mix(in srgb, var(--c-brand) 18%, transparent); }
+.sales-chat .portrait-group { --group-tone: var(--c-brand); --group-soft: var(--c-brand-soft); }
+.sales-chat .portrait-group[data-kind="needs"] { --group-tone: var(--c-green); --group-soft: var(--c-green-soft); }
+.sales-chat .portrait-group[data-kind="concerns"], .sales-chat .portrait-group[data-kind="risk"] { --group-tone: var(--c-orange); --group-soft: var(--c-orange-soft); }
+.sales-chat .portrait-group[data-kind="talk"] { --group-tone: var(--c-indigo); --group-soft: var(--c-indigo-soft); }
+.sales-chat .analysis-block.portrait-group[data-kind="concerns"] { box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-orange) 24%, transparent); }
+.sales-chat .portrait-group h3 { margin-bottom: 8px; }
+.sales-chat .group-icon { width: 22px; height: 22px; border-radius: 7px; display: grid; place-items: center; flex: none; color: var(--group-tone); background: var(--group-soft); }
+.sales-chat .group-icon .ws-icon { color: inherit; }
+.sales-chat .group-count { margin-inline-start: auto; min-width: 20px; height: 18px; padding: 0 6px; border-radius: 999px; display: inline-grid; place-items: center;
+  font-size: 11px; font-weight: 500; color: var(--muted); background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.sales-chat .portrait-list li { position: relative; padding-inline-start: 13px; overflow-wrap: anywhere; }
+.sales-chat .portrait-list li::before { content: ''; position: absolute; left: 2px; top: .62em; width: 5px; height: 5px; border-radius: 50%; background: var(--group-tone, var(--line-strong)); }
+.sales-chat .portrait-item-text { color: var(--ink); }
+.sales-chat .portrait-tags span { display: inline-flex; align-items: center; gap: 4px; border: 0; background: color-mix(in srgb, var(--ink) 5%, transparent); color: var(--secondary); }
+.sales-chat .portrait-tags span .ws-icon { color: var(--c-brand); }
+
+/* 购买事项评级 */
+.sales-chat .purchase-rating > .block-head small { font-size: 11px; }
+.sales-chat .purchase-item {
+  display: grid; gap: 7px; margin-top: 10px; padding: 12px; border-radius: 12px; background: var(--soft);
+  border-inline-start: 3px solid var(--c-grade, var(--line-strong));
+}
+.sales-chat .purchase-item[data-active="true"] { box-shadow: 0 0 0 1px color-mix(in srgb, var(--c-brand) 22%, transparent); }
+.sales-chat .purchase-head { display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
+.sales-chat .assistant-content .purchase-head h4 { flex: 1 1 8rem; min-width: 0; margin: 0; font-size: 13.5px; font-weight: 600; color: var(--ink); overflow-wrap: anywhere; }
+.sales-chat .purchase-status { display: grid; gap: 2px; padding: 8px 10px; border-radius: 10px; background: var(--surface); }
+.sales-chat .purchase-item p.purchase-effective strong { color: var(--ink); font-weight: 600; }
+.sales-chat .purchase-item p.purchase-ai { display: flex; align-items: center; gap: 5px; color: var(--c-brand); font-weight: 500; }
+.sales-chat .purchase-item p.purchase-ai[data-state="agreed"] { color: var(--c-green); }
+.sales-chat .purchase-item p.purchase-ai:is([data-state="review"], [data-state="failed"], [data-state="choose"]) { color: var(--c-orange); }
+.sales-chat .purchase-item p.purchase-ai[data-state="undecided"] { color: var(--c-gray); }
+.sales-chat .purchase-item p.purchase-reason { color: var(--ink); }
+.sales-chat .purchase-quality { margin-top: -3px; }
+.sales-chat .purchase-conditions { display: grid; gap: 6px; }
+.sales-chat .condition-row { display: grid; grid-template-columns: 58px minmax(0, 1fr); gap: 6px; align-items: start; }
+.sales-chat .condition-row > small { line-height: 22px; font-size: 11.5px; }
+.sales-chat .condition-row > div { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.sales-chat .condition-chip { display: inline-flex; align-items: center; gap: 3px; min-height: 22px; padding: 1px 8px; border-radius: 999px; font-size: 11.5px; line-height: 1.35; overflow-wrap: anywhere; }
+.sales-chat .condition-chip[data-kind="ok"] { color: var(--c-green); background: var(--c-green-soft); }
+.sales-chat .condition-chip[data-kind="missing"] { color: var(--c-orange); border: 1px dashed color-mix(in srgb, var(--c-orange) 55%, transparent); }
+.sales-chat .condition-chip.is-placeholder { border: 1px dashed var(--line-strong); }
+.sales-chat .purchase-meta { display: flex; flex-wrap: wrap; gap: 4px; }
+.sales-chat .meta-chip { display: inline-flex; align-items: center; gap: 4px; min-height: 22px; padding: 2px 8px; border-radius: 7px; font-size: 11.5px; line-height: 1.35;
+  color: var(--tone); background: var(--tone-soft); overflow-wrap: anywhere; }
+.sales-chat .purchase-item p.purchase-next { display: flex; align-items: flex-start; gap: 6px; padding: 7px 10px; border-radius: 9px; background: var(--c-brand-soft); color: var(--c-brand); font-weight: 500; }
+.sales-chat .purchase-item p.purchase-next .ws-icon, .sales-chat .purchase-item p.purchase-budget .ws-icon { margin-top: 3px; }
+.sales-chat .purchase-item p.purchase-budget { display: flex; align-items: flex-start; gap: 6px; color: var(--secondary); }
+.sales-chat .purchase-item p.purchase-budget .ws-icon { color: var(--c-green); }
+.sales-chat .assistant-content p.purchase-stop { color: var(--c-red); background: var(--c-red-soft); font-weight: 600; }
+.sales-chat .purchase-actions { gap: 6px; padding-top: 2px; }
+.sales-chat .purchase-item .workspace-fold { padding-inline: 2px; }
+
+/* 跟进：命令条 + 状态仪表 */
+.sales-chat .followup-commands { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px; margin: 0 0 12px; }
+.sales-chat .followup-commands > .actions:last-child { margin-inline-start: auto; }
+.sales-chat .analysis-block.followup-status { border-inline-start: 0; }
+.sales-chat .status-line { display: flex; align-items: center; gap: 8px; margin: 0 0 10px; }
+.sales-chat .assistant-content .status-line p { color: var(--ink); font-weight: 550; }
+.sales-chat .assistant-content .status-line p.followup-error { color: var(--c-red); }
+.sales-chat .status-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; background: var(--tone, var(--c-gray)); box-shadow: 0 0 0 3px var(--tone-soft, var(--c-gray-soft)); }
+.sales-chat .status-dot[data-tone="blue"] { animation: ws-pulse 1.6s ease-in-out infinite; }
+.sales-chat .sync-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 96px), 1fr)); gap: 6px; }
+.sales-chat .sync-grid-title { display: block; margin: 10px 0 6px; }
+.sales-chat .sync-chip.is-wide { grid-column: 1 / -1; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 10px; }
+.sales-chat a.button { text-decoration: none; color: inherit; }
+.sales-chat .sync-chip { display: grid; gap: 3px; align-content: start; min-width: 0; padding: 8px 9px; border-radius: 10px; background: var(--soft); }
+.sales-chat .sync-chip-label { display: flex; align-items: center; gap: 4px; font-size: 11px; color: var(--muted); }
+.sales-chat .sync-chip strong { display: flex; align-items: flex-start; gap: 3px; font-size: 12px; font-weight: 500; line-height: 1.35; color: var(--tone); overflow-wrap: anywhere; }
+.sales-chat .sync-chip strong .ws-icon { margin-top: 2px; }
+.sales-chat .followup-status > .actions, .sales-chat .followup-status > .button { margin-top: 8px; }
+.sales-chat .followup-status details { margin-top: 8px; font-size: 12px; }
+.sales-chat .assistant-content p.followup-note { display: flex; align-items: center; gap: 5px; margin-top: 8px; color: var(--muted); font-size: 12px; }
+.sales-chat .followup-status > p.followup-error[role="alert"] { margin-top: 8px; padding: 6px 9px; border-radius: 9px; background: var(--c-red-soft); }
+
+/* 飞书 AI 概览差异 */
+.sales-chat .analysis-block.followup-conflict {
+  background: linear-gradient(180deg, var(--c-red-soft), transparent 64px), var(--surface);
+  box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-red) 26%, transparent);
+}
+.sales-chat .followup-conflict .block-head h3, .sales-chat .followup-conflict .block-head h3 .ws-icon { color: var(--c-red); }
+.sales-chat .assistant-content p.conflict-hint { display: flex; align-items: flex-start; gap: 6px; margin-bottom: 8px; color: var(--c-orange); font-size: 12px; }
+.sales-chat .assistant-content p.conflict-hint .ws-icon { margin-top: 3px; }
+.sales-chat .followup-diff section { padding: 8px 10px; border-radius: 10px; }
+.sales-chat .followup-diff .diff-feishu { background: var(--c-orange-soft); }
+.sales-chat .followup-diff .diff-ai { background: var(--c-brand-soft); }
+.sales-chat .followup-diff h4 { margin: 0 0 4px; font-size: 12px; font-weight: 600; }
+.sales-chat .followup-diff .diff-feishu h4, .sales-chat .followup-diff .diff-feishu h4 .ws-icon { color: var(--c-orange); }
+.sales-chat .followup-diff .diff-ai h4, .sales-chat .followup-diff .diff-ai h4 .ws-icon { color: var(--c-brand); }
+.sales-chat .assistant-content .followup-diff p { color: var(--ink); }
+.sales-chat .followup-conflict > .actions { margin-top: 10px; }
+
+/* 跟进优先级卡 */
+.sales-chat .analysis-block.followup-recommendation { background: linear-gradient(180deg, var(--tone-soft), transparent 72px), var(--surface); }
+.sales-chat .followup-recommendation .block-head { margin-bottom: 6px; }
+.sales-chat .followup-recommendation > .rec-pill {
+  display: inline-flex; align-items: center; gap: 5px; margin: 0 0 8px; padding: 4px 10px; border-radius: 999px;
+  color: var(--tone); background: var(--tone-soft); font-size: 12.5px; font-weight: 600; line-height: 1.35;
+}
+.sales-chat .rec-timing { display: flex; flex-wrap: wrap; gap: 5px; margin-bottom: 6px; }
+.sales-chat .time-pill { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; font-variant-numeric: tabular-nums;
+  color: var(--secondary); background: color-mix(in srgb, var(--ink) 6%, transparent); }
+.sales-chat .assistant-content p.rec-why { color: var(--ink); margin-bottom: 8px; }
+.sales-chat .rec-rows { display: grid; gap: 5px; margin: 0 0 4px; }
+.sales-chat .rec-rows > div { display: grid; grid-template-columns: 86px minmax(0, 1fr); gap: 8px; align-items: start; padding: 7px 9px; border-radius: 9px; background: var(--soft); }
+.sales-chat .rec-rows dt { display: flex; align-items: center; gap: 4px; font-size: 12px; font-weight: 600; color: var(--secondary); }
+.sales-chat .rec-rows [data-kind="blocker"] dt { color: var(--c-red); }
+.sales-chat .rec-rows [data-kind="action"] dt { color: var(--c-brand); }
+.sales-chat .rec-rows [data-kind="time"] dt { color: var(--c-indigo); }
+.sales-chat .rec-rows dd { margin: 0; font-size: 12.5px; line-height: 1.5; color: var(--ink); overflow-wrap: anywhere; }
+
+/* 当前概况 / 下一步安排 / 主要卡点 */
+.sales-chat .overview-pills { display: flex; flex-wrap: wrap; gap: 5px; margin: 2px 0 8px; }
+.sales-chat .assistant-content .followup-overview > p { color: var(--ink); }
+.sales-chat .purchase-mini { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 4px; }
+.sales-chat .purchase-mini li { display: flex; align-items: center; flex-wrap: wrap; gap: 4px 7px; padding: 6px 8px; border-radius: 9px; background: var(--soft); }
+.sales-chat .purchase-mini strong { font-size: 12.5px; font-weight: 500; overflow-wrap: anywhere; }
+.sales-chat .purchase-mini small { font-size: 11.5px; }
+.sales-chat .followup-actions .block-head { margin-bottom: 4px; }
+.sales-chat .action-card { display: grid; gap: 6px; margin-top: 6px; padding: 9px 10px; border-radius: 10px; background: var(--soft); }
+.sales-chat .action-card:is([data-state="completed"], [data-state="cancelled"]) { opacity: .78; }
+.sales-chat .action-main { display: flex; align-items: flex-start; gap: 7px; min-width: 0; }
+.sales-chat .assistant-content .action-main p { color: var(--ink); min-width: 0; }
+.sales-chat .type-pill { flex: none; display: inline-flex; align-items: center; height: 20px; padding: 0 7px; border-radius: 6px; font-size: 11px; font-weight: 600; margin-top: 1px;
+  color: var(--c-gray); background: var(--c-gray-soft); }
+.sales-chat .type-pill[data-type="appointment"] { color: var(--c-green); background: var(--c-green-soft); }
+.sales-chat .type-pill[data-type="plan"] { color: var(--c-brand); background: var(--c-brand-soft); }
+.sales-chat .type-pill[data-type="internal"] { color: var(--c-indigo); background: var(--c-indigo-soft); }
+.sales-chat .action-foot { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 6px; }
+.sales-chat .action-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; color: var(--muted); font-size: 11.5px; }
+.sales-chat .action-meta > span { display: inline-flex; align-items: center; gap: 3px; }
+.sales-chat .action-meta > .state-pill { height: 19px; padding: 0 7px; border-radius: 999px; font-weight: 500; color: var(--c-brand); background: var(--c-brand-soft); }
+.sales-chat .action-meta > .state-pill[data-state="completed"] { color: var(--c-green); background: var(--c-green-soft); }
+.sales-chat .action-meta > .state-pill[data-state="cancelled"] { color: var(--c-gray); background: var(--c-gray-soft); }
+.sales-chat .action-meta > .state-pill[data-state="blocked"] { color: var(--c-red); background: var(--c-red-soft); }
+.sales-chat .analysis-block.followup-blockers:not([data-empty]) { background: color-mix(in srgb, var(--c-orange) 8%, var(--surface)); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-orange) 20%, transparent); }
+.sales-chat .followup-blockers h3 .ws-icon { color: var(--c-orange); }
+.sales-chat .assistant-content .followup-blockers:not([data-empty]) p { color: var(--ink); }
+
+/* 最近纪要：时间轴 */
+.sales-chat .timeline-heading { margin: 4px 4px 8px; font-size: 13px; font-weight: 500; }
+.sales-chat .memo-timeline { position: relative; padding-inline-start: 18px; margin: 0 0 12px; }
+.sales-chat .memo-timeline::before { content: ''; position: absolute; left: 6px; top: 10px; bottom: 10px; width: 1.5px; border-radius: 1px; background: var(--line-strong); }
+.sales-chat .memo-item { --ch: var(--c-gray); position: relative; display: grid; gap: 5px; margin: 0 0 8px; padding: 10px 12px; border-radius: 14px; background: var(--surface); }
+.sales-chat .memo-item[data-channel="wecom"] { --ch: var(--c-green); }
+.sales-chat .memo-item[data-channel="phone"] { --ch: var(--c-brand); }
+.sales-chat .memo-item[data-channel="meeting"] { --ch: var(--c-indigo); }
+.sales-chat .memo-item[data-channel="offline"] { --ch: var(--c-orange); }
+.sales-chat .memo-node { position: absolute; left: -16px; top: 14px; width: 9px; height: 9px; border-radius: 50%; background: var(--soft); border: 2px solid var(--ch); }
+.sales-chat .memo-head { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 7px; font-size: 11.5px; color: var(--muted); }
+.sales-chat .memo-head time { color: var(--secondary); font-weight: 500; }
+.sales-chat .channel-pill { display: inline-flex; align-items: center; gap: 3px; height: 19px; padding: 0 7px; border-radius: 999px; font-size: 11px; font-weight: 500;
+  color: var(--ch); background: color-mix(in srgb, var(--ch) 13%, transparent); }
+.sales-chat .assistant-content p.memo-summary { color: var(--ink); }
+.sales-chat .memo-actions .button { height: 28px; min-height: 28px; padding: 0 10px; border-radius: 10px; font-size: 12px; }
+.sales-chat .followup-review header { display: flex; align-items: baseline; justify-content: space-between; flex-wrap: wrap; gap: 4px 8px; }
+.sales-chat .followup-review h4 .ws-icon { color: var(--c-indigo); }
+.sales-chat .followup-review small.review-stale { color: var(--c-orange); }
+.sales-chat .review-line { display: grid; gap: 1px; padding: 2px 0 2px 9px; border-inline-start: 3px solid var(--tone); border-radius: 2px; }
+.sales-chat .review-line strong { font-size: 11.5px; font-weight: 600; color: var(--tone); }
+.sales-chat .assistant-content .review-line p:not(.is-placeholder) { color: var(--ink); }
+
+/* 回复 */
+.sales-chat .analysis-block.reply-target { background: var(--c-brand-soft); box-shadow: inset 3px 0 0 var(--c-brand); border-radius: 6px 14px 14px 6px; }
+.sales-chat .reply-target-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 4px; }
+.sales-chat .reply-target-head small { display: inline-flex; align-items: center; gap: 5px; color: var(--c-brand); font-variant-numeric: tabular-nums; }
+.sales-chat .evidence-locate { flex: none; display: inline-flex; align-items: center; gap: 3px; height: 22px; padding: 0 8px; border: 0; border-radius: 999px; cursor: pointer;
+  font-size: 11.5px; color: var(--c-brand); background: var(--surface); box-shadow: 0 0 0 1px color-mix(in srgb, var(--c-brand) 22%, transparent); }
+.sales-chat .evidence-locate:hover { background: color-mix(in srgb, var(--c-brand) 8%, var(--surface)); }
+.sales-chat .assistant-content .reply-target p { color: var(--ink); font-size: 14px; line-height: 1.6; }
+.sales-chat .draft-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.sales-chat .draft-head label { display: inline-flex; align-items: center; gap: 5px; }
+.sales-chat .draft-head label .ws-icon { color: var(--c-brand); }
+.sales-chat .draft-saved { display: inline-flex; align-items: center; gap: 3px; font-size: 11.5px; color: var(--muted); }
+.sales-chat .draft-saved .ws-icon { color: var(--c-green); }
+.sales-chat .draft-area textarea { line-height: 1.65; transition: border-color .15s ease, box-shadow .15s ease; }
+.sales-chat .draft-area textarea:focus { outline: none; border-color: color-mix(in srgb, var(--c-brand) 55%, transparent); box-shadow: 0 0 0 3px var(--c-brand-soft); }
+.sales-chat .draft-count { align-self: flex-end; margin-top: -2px; font-size: 11px; color: var(--muted); font-variant-numeric: tabular-nums; }
+.sales-chat .reply-why h3 .ws-icon { color: var(--c-orange-vivid); }
+.sales-chat .why-list { list-style: none; margin: 4px 0 0; padding: 0; display: grid; gap: 5px; }
+.sales-chat .why-list li { position: relative; padding-inline-start: 14px; color: var(--secondary); font-size: 13px; line-height: 1.6; overflow-wrap: anywhere; white-space: pre-wrap; }
+.sales-chat .why-list li::before { content: ''; position: absolute; left: 2px; top: .66em; width: 6px; height: 6px; border-radius: 50%; background: color-mix(in srgb, var(--c-brand) 60%, transparent); }
+.sales-chat .reply-references { margin-top: 10px; padding-top: 10px; border-top: 1px solid var(--line); }
+.sales-chat .reply-references h4 { margin: 0 0 6px; font-size: 12.5px; font-weight: 500; color: var(--ink); }
+.sales-chat .reply-references h4 .ws-icon { color: var(--c-indigo); }
+.sales-chat .reply-references h4 small { margin-inline-start: auto; font-size: 11px; font-weight: 400; color: var(--muted); }
+.sales-chat .assistant-content p.reference-note { display: flex; align-items: flex-start; gap: 5px; padding: 6px 9px; border-radius: 9px; font-size: 12px; color: var(--tone); background: var(--tone-soft); }
+.sales-chat .assistant-content p.reference-note .ws-icon { margin-top: 2px; }
+.sales-chat .reference-link { display: inline-flex; align-items: center; gap: 4px; }
+.sales-chat .reference-link .ws-icon:last-child { opacity: .6; }
+.sales-chat .reply-hint { display: flex; align-items: flex-start; gap: 5px; }
+.sales-chat .reply-hint .ws-icon { margin-top: 2px; flex: none; }
+
+/* 复盘 & 案例库 */
+.sales-chat .review-summary header h3 .ws-icon, .sales-chat .analysis-placeholder h3 .ws-icon { color: var(--c-indigo); }
+.sales-chat .review-part { display: grid; gap: 2px; padding: 8px 10px; border-radius: 10px; background: var(--tone-soft); border-inline-start: 3px solid var(--tone); }
+.sales-chat .review-summary .review-part small { display: inline-flex; align-items: center; gap: 4px; color: var(--tone); font-weight: 600; }
+.sales-chat .assistant-content .review-part p { color: var(--ink); }
+.sales-chat .case-card { --case-tone: var(--c-gray); }
+.sales-chat .case-card[data-status="published"] { --case-tone: var(--c-green); }
+.sales-chat .case-card[data-status="draft"] { --case-tone: var(--c-orange); }
+.sales-chat .case-card[data-status] { border-inline-start: 3px solid var(--case-tone); }
+.sales-chat .case-card h3 { display: flex; align-items: center; gap: 5px; }
+.sales-chat .case-card h3 .ws-icon { color: var(--c-indigo); }
+.sales-chat .case-card .chip.success { color: var(--c-green); background: var(--c-green-soft); }
+.sales-chat .case-card .chip.warn { color: var(--c-orange); background: var(--c-orange-soft); }
+.sales-chat .case-card .chip.quiet { color: var(--c-gray); background: var(--c-gray-soft); }
+.sales-chat .case-card .case-tags { display: flex; flex-wrap: wrap; gap: 4px; margin: 6px 0 4px; }
+.sales-chat .case-tags span { padding: 1px 8px; border-radius: 999px; font-size: 11px; color: var(--c-indigo); background: var(--c-indigo-soft); }
+
+/* 资料：Apple 设置风分组 Inset 列表 */
+.sales-chat .settings-group { margin: 0 0 12px; }
+.sales-chat .assistant-content .settings-group-title { display: block; margin: 0 8px 6px; font-size: 11.5px; font-weight: 500; color: var(--muted); letter-spacing: .02em; }
+.sales-chat .settings-group .assistant-settings { margin: 0; padding: 0 14px; }
+.sales-chat .settings-group .assistant-settings > div { align-items: center; padding: 10px 0; border-bottom: 0; }
+.sales-chat .settings-group .assistant-settings > div + div { border-top: 1px solid var(--line); }
+.sales-chat .settings-group .assistant-settings dt { display: flex; align-items: center; gap: 9px; color: var(--secondary); font-size: 12.5px; }
+.sales-chat .row-icon { width: 22px; height: 22px; border-radius: 6px; display: grid; place-items: center; flex: none; color: var(--tone); background: var(--tone-soft); }
+.sales-chat .settings-group .assistant-settings dd { min-width: 0; color: var(--ink); }
+.sales-chat .settings-sub { margin-inline-start: 6px; font-weight: 400; color: var(--secondary); }
+.sales-chat .settings-due { color: var(--c-red); font-weight: 600; }
+.sales-chat .settings-contact { display: inline-block; padding: 2px 8px; border-radius: 7px; text-align: start; color: var(--c-orange); background: var(--c-orange-soft); font-weight: 500; }
+
+@container (max-width: 625px) {
+  .sales-chat-embedded .assistant-tabs { margin: 10px 10px 8px; }
+  .sales-chat-embedded .assistant-tabs button { padding: 0 4px; gap: 4px; font-size: 12px; }
+  .sales-chat .condition-row { grid-template-columns: minmax(0, 1fr); gap: 3px; }
+  .sales-chat .rec-rows > div { grid-template-columns: minmax(0, 1fr); gap: 2px; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .sales-chat .ws-icon, .sales-chat .tab-dot, .sales-chat .status-dot { animation: none !important; }
 }

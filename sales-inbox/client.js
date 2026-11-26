@@ -36,6 +36,17 @@ const bundle = {
         --red: var(--dsw-alias-state-danger-primary, light-dark(#c62f35, #ff9092)); --red-soft: rgba(229,72,77,.1);
         --primary-bg: var(--ink); --primary-ink: var(--paper);
         --desk: var(--paper); --card-shadow: none;
+        /* Apple HIG 语义色（亮 / 暗随宿主 color-scheme 自适应） */
+        --c-brand: light-dark(#2f66e0, #7ca6ff); --c-brand-soft: light-dark(rgba(65,118,230,.10), rgba(124,166,255,.16));
+        --c-green: light-dark(#1b7f3c, #5bd48a); --c-green-soft: light-dark(rgba(48,164,108,.12), rgba(91,212,138,.15));
+        --c-orange: light-dark(#b35900, #f6ad55); --c-orange-soft: light-dark(rgba(245,148,11,.13), rgba(246,173,85,.16));
+        --c-red: light-dark(#c92a2a, #ff8787); --c-red-soft: light-dark(rgba(229,72,77,.11), rgba(255,135,135,.15));
+        --c-indigo: light-dark(#5b4bc4, #a5b4fc); --c-indigo-soft: light-dark(rgba(99,102,241,.11), rgba(165,180,252,.16));
+        --c-s: light-dark(#9a5b00, #fbbf24); --c-s-soft: light-dark(rgba(245,158,11,.15), rgba(251,191,36,.16)); --c-s-line: light-dark(rgba(217,119,6,.25), rgba(251,191,36,.32));
+        --c-a: light-dark(#c42b3a, #ff7b86); --c-a-soft: light-dark(rgba(239,68,68,.12), rgba(255,123,134,.16)); --c-a-line: light-dark(rgba(239,68,68,.24), rgba(255,123,134,.32));
+        --c-b: light-dark(#2563eb, #60a5fa); --c-b-soft: light-dark(rgba(59,130,246,.12), rgba(96,165,250,.16)); --c-b-line: light-dark(rgba(59,130,246,.24), rgba(96,165,250,.32));
+        --c-c: light-dark(#5c6672, #94a3b8); --c-c-soft: light-dark(rgba(100,116,139,.12), rgba(148,163,184,.15)); --c-c-line: light-dark(rgba(100,116,139,.22), rgba(148,163,184,.3));
+        --c-placeholder: light-dark(rgba(15,17,21,.38), rgba(255,255,255,.36));
         background: var(--paper); color: var(--ink); min-width: 0; min-height: 100%;
         container-type: inline-size; font-size: 14px; line-height: 1.5;
         font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", "Helvetica Neue", Helvetica, Arial, sans-serif;
@@ -108,6 +119,12 @@ const bundle = {
       .sales-native .sales-disclosure { padding: 12px 0; border-top: 1px solid var(--line); }
       .sales-native .sales-disclosure[open] > summary { margin-bottom: 10px; }
       .sales-native .sales-tile { width: 44px; height: 44px; flex: none; border-radius: 14px; border: 1px solid var(--line-strong); display: inline-grid; place-items: center; color: var(--muted); font-weight: 500; }
+      .sales-native :is(.sales-tile, .sales-customer-avatar)[data-tone] { border: 0; font-weight: 600; }
+      .sales-native :is(.sales-tile, .sales-customer-avatar)[data-tone="0"] { background: light-dark(#e6eefc, rgba(124,166,255,.18)); color: light-dark(#2f5fc4, #a9c4ff); }
+      .sales-native :is(.sales-tile, .sales-customer-avatar)[data-tone="1"] { background: light-dark(#dff3f0, rgba(94,234,212,.15)); color: light-dark(#16756c, #7fdccf); }
+      .sales-native :is(.sales-tile, .sales-customer-avatar)[data-tone="2"] { background: light-dark(#fbf0dc, rgba(251,191,36,.16)); color: light-dark(#8a5a00, #f5c76a); }
+      .sales-native :is(.sales-tile, .sales-customer-avatar)[data-tone="3"] { background: light-dark(#ecebfb, rgba(165,180,252,.18)); color: light-dark(#5246b8, #b9c2fd); }
+      .sales-native :is(.sales-tile, .sales-customer-avatar)[data-tone="4"] { background: light-dark(#fbe7ec, rgba(251,146,170,.16)); color: light-dark(#b23a5a, #f9a8bf); }
       .sales-native .sales-item-main { flex: 1; min-width: 0; display: grid; gap: 3px; }
       .sales-native .sales-item-title { display: flex; align-items: center; gap: 8px; font-weight: 500; min-width: 0; }
       .sales-native .sales-item-title > span:first-child { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -123,7 +140,11 @@ const bundle = {
       .sales-native .sales-thread-list { list-style: none; margin: 0; padding: 0 8px 12px; overflow: auto; display: grid; gap: 2px; align-content: start; }
       .sales-native .sales-thread { width: 100%; display: flex; gap: 10px; align-items: center; padding: 8px; border: 0; border-radius: 14px; background: transparent; text-align: start; cursor: pointer; }
       .sales-native .sales-thread:hover { background: var(--hover); }
-      .sales-native .sales-thread[aria-current="true"] { background: var(--hover); }
+      .sales-native .sales-thread { position: relative; }
+      .sales-native .sales-thread[aria-current="true"] { background: color-mix(in srgb, var(--c-brand) 7%, transparent); }
+      .sales-native .sales-thread[aria-current="true"]::before { content: ''; position: absolute; left: 0; top: 10px; bottom: 10px; width: 3px; border-radius: 0 3px 3px 0; background: var(--c-brand); }
+      .sales-native .sales-thread-name { display: flex; align-items: center; gap: 6px; min-width: 0; }
+      .sales-native .sales-thread-name .sales-grade { height: 16px; padding: 0 4px; font-size: 10.5px; }
       .sales-native .sales-thread .sales-tile { width: 36px; height: 36px; border-radius: 12px; font-size: 13px; }
       .sales-native .sales-thread-main { flex: 1; min-width: 0; display: grid; gap: 2px; }
       .sales-native .sales-thread-main > span { display: flex; justify-content: space-between; gap: 6px; min-width: 0; }
@@ -161,6 +182,35 @@ const bundle = {
       .sales-native .sales-detail-actions { justify-content: flex-end; }
       .sales-native .sales-form .sales-detail-actions label { display: flex; align-items: center; gap: 6px; }
       .sales-native .sales-detail-split nav small { margin-inline-start: auto; color: var(--subtle); }
+      /* 客户详情：SF 风格线性图标导航 + Apple 设置风资料行 */
+      .sales-native .sales-glyph { flex: none; display: inline-block; vertical-align: -2px; }
+      .sales-native .sales-detail-split nav button .sales-glyph { color: var(--muted); }
+      .sales-native .sales-detail-split nav button[aria-current="step"] { font-weight: 500; }
+      .sales-native .sales-detail-split nav button[aria-current="step"] .sales-glyph { color: var(--c-brand); }
+      .sales-native .sales-customer-identity { display: flex; align-items: center; gap: 12px; min-width: 0; }
+      .sales-native .sales-customer-identity .sales-customer-avatar { width: 40px; height: 40px; flex: none; font-size: 16px; }
+      .sales-native .sales-soft-card.sales-ai-card { background: linear-gradient(160deg, var(--c-brand-soft), transparent 70%), var(--soft); box-shadow: inset 0 0 0 1px color-mix(in srgb, var(--c-brand) 12%, transparent); }
+      .sales-native .sales-ai-card .sales-pill .sales-glyph { margin-inline-start: -2px; }
+      .sales-native .sales-ai-card > p { color: var(--ink); }
+      .sales-native .sales-ai-quote { padding-inline-start: 10px; border-inline-start: 2px solid color-mix(in srgb, var(--c-brand) 45%, transparent); }
+      .sales-native .sales-stale-note { color: var(--c-orange); }
+      .sales-native .sales-setting-list { display: grid; padding: 0 14px; border-radius: 14px; background: var(--soft); }
+      .sales-native .sales-setting-list > .sales-setting-row:last-child { border-bottom: 0; }
+      .sales-native .sales-setting-row > .sales-setting-label { display: flex; align-items: center; gap: 10px; }
+      .sales-native .sales-setting-copy { display: grid; gap: 2px; min-width: 0; }
+      .sales-native .sales-row-icon { width: 22px; height: 22px; flex: none; border-radius: 6px; display: inline-grid; place-items: center; color: var(--c-brand); background: var(--c-brand-soft); }
+      .sales-native .sales-row-icon[data-tone="orange"] { color: var(--c-orange); background: var(--c-orange-soft); }
+      .sales-native .sales-row-icon[data-tone="green"] { color: var(--c-green); background: var(--c-green-soft); }
+      .sales-native .sales-row-icon[data-tone="indigo"] { color: var(--c-indigo); background: var(--c-indigo-soft); }
+      .sales-native .sales-row-icon[data-tone="s"] { color: var(--c-s); background: var(--c-s-soft); }
+      .sales-native .is-placeholder { color: var(--c-placeholder); font-weight: 400; }
+      .sales-native .sales-card-title { display: flex; align-items: center; gap: 8px; }
+      .sales-native .sales-recordings .sales-events li { background: var(--paper); border-inline-start: 3px solid var(--line-strong); }
+      .sales-native .sales-recordings .sales-events li[data-recording-state="ready"] { border-inline-start-color: var(--c-green); }
+      .sales-native .sales-recordings .sales-events li[data-recording-state="running"], .sales-native .sales-recordings .sales-events li[data-recording-state="queued"] { border-inline-start-color: var(--c-brand); }
+      .sales-native .sales-recordings .sales-events li[data-recording-state="failed"] { border-inline-start-color: var(--c-red); }
+      .sales-native .sales-detail-main .sales-events li { border-radius: 12px; }
+      .sales-native .sales-detail-main .sales-event-head strong { font-weight: 500; }
 
       .sales-native .sales-onboarding { min-height: 100dvh; display: grid; place-items: center; padding: 40px 24px; }
       .sales-native .sales-onboarding-inner { width: min(100%, 560px); display: grid; gap: 22px; }
@@ -210,8 +260,12 @@ const bundle = {
       .sales-native .sales-status[data-stage="初次跟进"], .sales-native .sales-status[data-stage="待首联"] { color: var(--orange); background: var(--orange-soft); }
       .sales-native .sales-status[data-stage="跟进中"], .sales-native .sales-status[data-stage="已跟进"] { color: var(--accent); background: var(--accent-soft); }
       .sales-native .sales-status[data-stage="逾期"] { color: var(--red); background: var(--red-soft); }
-      .sales-native .sales-grade { display: inline-flex; align-items: center; height: 18px; padding: 0 5px; border: 1px solid var(--line-strong); border-radius: 6px; color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; background: transparent; }
-      .sales-native .sales-grade[data-grade=""] { font-weight: 400; color: var(--subtle); }
+      .sales-native .sales-grade { display: inline-flex; align-items: center; flex: none; height: 18px; padding: 0 6px; border: 1px solid var(--line-strong); border-radius: 6px; color: var(--muted); font-size: 11px; font-weight: 600; white-space: nowrap; background: transparent; }
+      .sales-native .sales-grade[data-grade="S"] { color: var(--c-s); background: var(--c-s-soft); border-color: var(--c-s-line); }
+      .sales-native .sales-grade[data-grade="A"] { color: var(--c-a); background: var(--c-a-soft); border-color: var(--c-a-line); }
+      .sales-native .sales-grade[data-grade="B"] { color: var(--c-b); background: var(--c-b-soft); border-color: var(--c-b-line); }
+      .sales-native .sales-grade[data-grade="C"] { color: var(--c-c); background: var(--c-c-soft); border-color: var(--c-c-line); }
+      .sales-native .sales-grade[data-grade=""] { font-weight: 400; color: var(--c-placeholder); border-style: dashed; }
       .sales-native .sales-sync-tag { display: inline-flex; align-items: center; height: 20px; padding: 0 8px; border-radius: 999px; background: var(--hover); color: var(--muted); font-size: 12px; white-space: nowrap; }
       .sales-native .sales-person { display: flex; justify-content: space-between; gap: 8px; align-items: center; }
       .sales-native .sales-facts { display: grid; grid-template-columns: 1fr 1fr; gap: 12px 16px; padding: 12px 0; }
@@ -440,6 +494,36 @@ const bundle = {
     const peopleIcon = icon('M16 21v-2a4 4 0 0 0-4-4H6a4 4 0 0 0-4 4v2m20 0v-2a4 4 0 0 0-3-4m-5-6a4 4 0 1 1-8 0 4 4 0 0 1 8 0zm6 0a3 3 0 0 0-3-3');
     const connIcon = icon('M9 12a3 3 0 1 0 6 0 3 3 0 0 0-6 0zM3.6 9a9 9 0 0 1 4.4-4.6M20.4 9a9 9 0 0 0-4.4-4.6M3.6 15a9 9 0 0 0 4.4 4.6M20.4 15a9 9 0 0 1-4.4 4.6');
     const searchIcon = icon('M17 11a6 6 0 1 1-12 0 6 6 0 0 1 12 0zm3 9-4-4');
+    // SF Symbols 风格线性图标（与 workspace.js 同一套路径）：aria-hidden、无文字节点。
+    const glyphPaths = {
+      overview: 'M4 4.5h7v7H4zM13 4.5h7v4h-7zM13 10.5h7v9h-7zM4 13.5h7v6H4z',
+      chat: 'M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5z',
+      reply: 'M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5zM12.5 8.5l.7 1.8 1.8.7-1.8.7-.7 1.8-.7-1.8-1.8-.7 1.8-.7z',
+      follow: 'M12 21a9 9 0 1 0-9-9M12 7v5l3 2M3 16v5h5',
+      sparkle: 'M11 3.5l1.6 4.4 4.4 1.6-4.4 1.6L11 15.5l-1.6-4.4L5 9.5l4.4-1.6zM18 14.5l.8 2 2 .8-2 .8-.8 2-.8-2-2-.8 2-.8z',
+      zap: 'M13 3 5 13.5h6L10 21l8-10.5h-6z',
+      calendar: 'M4 5.5h16v15H4zM4 10h16M8.5 3v4M15.5 3v4',
+      award: 'M12 15a5.5 5.5 0 1 0 0-11 5.5 5.5 0 0 0 0 11zM8.8 13.8 7.5 21l4.5-2.5 4.5 2.5-1.3-7.2',
+      target: 'M12 21a9 9 0 1 0 0-18 9 9 0 0 0 0 18zM12 16.5a4.5 4.5 0 1 0 0-9 4.5 4.5 0 0 0 0 9zM12 12.5v-1',
+      wallet: 'M4 7.5h15.5v11H4zM4 7.5l11-3v3M16 13h.5',
+      message: 'M20 11.5a7.5 7.5 0 0 1-11 6.6L4 19.5l1.4-4.6A7.5 7.5 0 1 1 20 11.5z',
+      mic: 'M12 3.5a3 3 0 0 0-3 3V11a3 3 0 0 0 6 0V6.5a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v3',
+      note: 'M6 3.5h8.5l3.5 3.5v13.5H6zM14 3.5V7.5h4M9 12h6M9 15.5h4',
+      quote: 'M6 7h4v4c0 3.2-1.4 5-4 6M14 7h4v4c0 3.2-1.4 5-4 6',
+    };
+    const glyph = (name, size = 16) => h('svg', {
+      className: 'sales-glyph', width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
+      strokeWidth: 1.65, strokeLinecap: 'round', strokeLinejoin: 'round', 'aria-hidden': true, focusable: 'false',
+    }, h('path', { d: glyphPaths[name] }));
+    // 按名字哈希出 0..4 的柔和头像色组，与 workspace.js 的 avatarTone 同一算法，列表与会话头像颜色一致。
+    const avatarTone = name => {
+      let hash = 0;
+      for (const char of String(name || '')) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+      return hash % 5;
+    };
+    const avatarTile = (name, className = 'sales-tile') => h('span', { className, 'data-tone': avatarTone(name), 'aria-hidden': true }, [...(name || '客')][0]);
+    const placeholderText = value => /^(?:待补充|待核对|待安排|未提及|待确认|待判断)$/.test(String(value ?? '').trim());
+    const quietValue = value => placeholderText(value) ? h('span', { className: 'is-placeholder' }, value) : value;
 
     // 侧栏红点：链路异常才亮，正常时保持干净
     let health = null;
@@ -1484,8 +1568,8 @@ const bundle = {
         }));
         void write(detail, 'correct', { segments });
       };
-      return h('section', { className: 'sales-soft-card', 'aria-label': '电话录音' },
-        h('h3', null, '电话录音'),
+      return h('section', { className: 'sales-soft-card sales-recordings', 'aria-label': '电话录音' },
+        h('h3', { className: 'sales-card-title' }, h('span', { className: 'sales-row-icon', 'data-tone': 'indigo', 'aria-hidden': true }, glyph('mic', 13)), '电话录音'),
         data?.canUpload && h('form', { className: 'sales-form', onSubmit: upload },
           h('label', null, '录音文件', h('input', { name: 'file', type: 'file', accept: '.mp3,.wav,.m4a,.ogg,.aac,.amr', required: true })),
           h('label', null, '实际通话时间（UTC+8）', h('input', { name: 'occurredAt', type: 'datetime-local', required: true })),
@@ -1501,7 +1585,7 @@ const bundle = {
         data && (data.recordings.length ? h('ol', { className: 'sales-events' }, ...data.recordings.map(row => {
           const media = row.mediaRef;
           const current = detail?.id === row.id && detail.transcriptVersion === row.transcriptVersion;
-          return h('li', { key: row.id, 'data-revoked': Boolean(row.revokedAt) },
+          return h('li', { key: row.id, 'data-revoked': Boolean(row.revokedAt), 'data-recording-state': row.state },
             h('strong', null, when(row.occurredAt) + ' · ' + recordingStates[row.state]),
             row.note && h('p', null, row.note),
             row.issue && caption(row.issue, { role: 'status' }),
@@ -1578,9 +1662,10 @@ const bundle = {
       const setPlan = () => setEditor('suggestion');
       const openReply = generate => { setReplyGeneration(generate); setPanel('reply'); };
       const nav = [['overview', '概览'], ['chat', '聊天记录'], ['reply', '回复草稿'], ['follow', '跟进记录']];
-      const setting = (label, hint, content, action) => h('div', { className: 'sales-setting-row', key: label },
-        h('div', null, label, hint && h('small', null, hint)),
-        h('div', { className: 'sales-detail-value' }, content, action));
+      const setting = (label, hint, content, action, icon = '', tone = '') => h('div', { className: 'sales-setting-row', key: label },
+        h('div', { className: 'sales-setting-label' }, icon && h('span', { className: 'sales-row-icon', 'data-tone': tone, 'aria-hidden': true }, glyph(icon, 13)),
+          h('span', { className: 'sales-setting-copy' }, label, hint && h('small', null, hint))),
+        h('div', { className: 'sales-detail-value' }, typeof content === 'string' ? quietValue(content) : content, action));
       const first = lead.firstResponse;
       const followForm = (phone = false) => assignable ? h('form', { className: 'sales-submit', onSubmit: e => onSubmit(e, 'assign') },
         h('select', { name: 'owner', 'aria-label': '跟进人', defaultValue: '', required: true },
@@ -1637,40 +1722,41 @@ const bundle = {
         h('nav', { className: 'sales-split-nav', 'aria-label': '客户详情分区' },
           h('h2', null, '客户详情'),
           ...nav.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': (panel === id || panel === 'phone' && id === 'follow') ? 'step' : undefined,
-            onClick: () => id === 'reply' ? openReply(false) : setPanel(id) }, label,
+            onClick: () => id === 'reply' ? openReply(false) : setPanel(id) }, glyph(id), label,
           id === 'chat' && h('small', null, lead.chatFacts?.count ?? recentChats.length)))),
         h('div', { className: 'sales-split-main sales-detail-main' },
           h('header', { className: 'sales-customer-header' },
-            h('div', null, h('div', { className: 'sales-customer-name' }, h('h2', null, lead.name),
+            h('div', { className: 'sales-customer-identity' }, avatarTile(lead.name, 'sales-customer-avatar'),
+              h('div', null, h('div', { className: 'sales-customer-name' }, h('h2', null, lead.name),
               displayGrade(lead) && gradeLabel(displayGrade(lead)), pill(customerStatus.text, customerStatus.tone),
               lead.identityPending && status('待统一身份')),
-            caption([lead.source, lead.enteredAt && when(lead.enteredAt) + ' 加入', lead.owner?.name ? '负责人 ' + lead.owner.name : '未分派'].filter(Boolean).join(' · '))),
+            caption([lead.source, lead.enteredAt && when(lead.enteredAt) + ' 加入', lead.owner?.name ? '负责人 ' + lead.owner.name : '未分派'].filter(Boolean).join(' · ')))),
             h(CloseButton, { onClose })),
           feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': feedback.error }),
           panel === 'overview' && h(Fragment, null,
-            h('section', { className: 'sales-soft-card', 'aria-label': 'AI 建议' },
-              h('div', { className: 'sales-actions' }, pill('AI 建议', 'blue'), h('span', { className: 'sales-label' },
+            h('section', { className: 'sales-soft-card sales-ai-card', 'aria-label': 'AI 建议' },
+              h('div', { className: 'sales-actions' }, pill(h(Fragment, null, glyph('sparkle', 12), 'AI 建议'), 'blue'), h('span', { className: 'sales-label' },
                 [portrait?.coverage && '分析覆盖 ' + portrait.coverage.count + ' 条记录', portrait?.at && when(portrait.at)].filter(Boolean).join(' · '))),
-              portrait?.stale && caption('画像待更新 · 有新资料尚未分析', { role: 'status' }),
-              h('p', null, advice || '有聊天或跟进记录后，可以生成回复草稿。'),
-              ...evidence.slice(0, 2).map(message => caption('“' + message.text + '” · ' + when(message.at), { key: message.id })),
+              portrait?.stale && caption('画像待更新 · 有新资料尚未分析', { role: 'status', className: 'sales-muted sales-stale-note' }),
+              h('p', { className: advice ? undefined : 'is-placeholder' }, advice || '有聊天或跟进记录后，可以生成回复草稿。'),
+              ...evidence.slice(0, 2).map(message => caption('“' + message.text + '” · ' + when(message.at), { key: message.id, className: 'sales-muted sales-ai-quote' })),
               h('div', { className: 'sales-actions' },
                 teamMode && button('生成回复草稿', { className: 'sales-button sales-primary', disabled: !recentChats.length && !followups.length,
                   onClick: () => openReply(true) }),
                 canFollow && dailyAgents && advice && !portrait?.stale && chat?.purchaseRating?.canProactiveOutreach !== false &&
                   lead.queueStatus !== 'closed' && button('设为下一步', { onClick: setPlan }))),
-            h('div', null,
+            h('div', { className: 'sales-setting-list' },
               setting('首响', '加入到第一条人工回复', first?.state === 'replied' ? h(Fragment, null,
-                '用时 ' + first.minutes + ' 分钟', pill('已首响', 'green')) : firstResponsePanel || '待核对'),
+                '用时 ' + first.minutes + ' 分钟', pill('已首响', 'green')) : firstResponsePanel || '待核对', null, 'zap', 'orange'),
               setting('下一步', '到期会提醒负责人', [lead.nextStep, lead.nextAt].filter(Boolean).join(' · ') || '待安排',
-                canFollow && dailyAgents && quietButton('改', { onClick: () => setEditor('plan') })),
+                canFollow && dailyAgents && quietButton('改', { onClick: () => setEditor('plan') }), 'calendar', 'blue'),
               setting('客户等级', 'AI 初评，确认后生效', h(Fragment, null, gradeLabel(displayGrade(lead)),
                 item?.name && h('small', null, item.name),
                 confidenceLabel(lead.automaticGrade?.confidence) && h('small', null, 'AI ' + confidenceLabel(lead.automaticGrade.confidence))),
-                canFollow && dailyAgents && quietButton('改判', { onClick: () => setEditor('plan') })),
-              setting('核心需求', '从聊天里提取，可修正', value('needs')),
-              setting('预算', '根据客户表达整理', value('budget')),
-              setting('联系方式', '客户的偏好', value('contact'))),
+                canFollow && dailyAgents && quietButton('改判', { onClick: () => setEditor('plan') }), 'award', 's'),
+              setting('核心需求', '从聊天里提取，可修正', value('needs'), null, 'target', 'blue'),
+              setting('预算', '根据客户表达整理', value('budget'), null, 'wallet', 'orange'),
+              setting('联系方式', '客户的偏好', value('contact'), null, 'message', 'green')),
             followForm(),
             teamMode && lead.owner && h('div', { className: 'sales-actions' },
               button(canFollow && !phoneUnavailable ? '导入电话录音' : '查看电话录音', { onClick: () => setPanel('phone') })),
@@ -3639,9 +3725,9 @@ const bundle = {
       const grade = displayGrade(item);
       const purchase = item.purchaseRating?.active;
       return h('li', null, h('button', { type: 'button', className: 'sales-item', 'data-hot': state.hot || undefined, onClick: () => onOpen(item.id) },
-        h('span', { className: 'sales-tile', 'aria-hidden': true }, [...(item.name || '客')][0]),
+        avatarTile(item.name),
         h('span', { className: 'sales-item-main' },
-          h('span', { className: 'sales-item-title' }, h('span', null, item.name), grade && h('span', { className: 'sales-grade' }, grade + ' 级')),
+          h('span', { className: 'sales-item-title' }, h('span', null, item.name), grade && gradeLabel(grade)),
           h('span', { className: 'sales-item-desc' }, [purchase?.name, purchase?.review && '评级待复核',
             item.purchaseRating?.canProactiveOutreach === false && '主动跟进受限', customerDescription(item, manager)].filter(Boolean).join(' · '))),
         h('span', { className: 'sales-item-side' },
@@ -3996,11 +4082,13 @@ const bundle = {
               h('ul', { className: 'sales-thread-list' }, ...threads.map(item => {
                 const state = customerState(item);
                 const last = lastCustomerChat(item);
+                const grade = displayGrade(item);
                 return h('li', { key: item.id }, h('button', { type: 'button', className: 'sales-thread', 'aria-current': item.id === lead.id ? 'true' : undefined,
                   onClick: () => openCustomer(item.id) },
-                h('span', { className: 'sales-tile', 'aria-hidden': true }, [...(item.name || '客')][0]),
+                avatarTile(item.name),
                 h('span', { className: 'sales-thread-main' },
-                  h('span', null, h('strong', null, item.name), h('small', null, last?.at ? dateKey(last.at) === todayKey() ? clock(last.at) : when(last.at).split(' ')[0] : '')),
+                  h('span', null, h('span', { className: 'sales-thread-name' }, h('strong', null, item.name), /^[SABC]$/.test(grade || '') && gradeLabel(grade)),
+                    h('small', null, last?.at ? dateKey(last.at) === todayKey() ? clock(last.at) : when(last.at).split(' ')[0] : '')),
                   h('span', null, h('small', null, last?.text || item.source || ''),
                     state.tone && h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text)))));
               }))),
@@ -4040,7 +4128,7 @@ const bundle = {
               const own = item.owner?.id === data?.person?.id;
               const possible = item.firstResponse.reason === 'possible-reply';
               return h('li', { key: item.id, className: 'sales-item sales-first-row' },
-                h('span', { className: 'sales-tile', 'aria-hidden': true }, [...(item.name || '客')][0]),
+                avatarTile(item.name),
                 h('span', { className: 'sales-item-main' },
                   h('span', { className: 'sales-item-title' }, h('span', null, item.name)),
                   h('span', { className: 'sales-item-desc' }, [item.source, clock(item.firstResponse.enteredAt || item.enteredAt) +
