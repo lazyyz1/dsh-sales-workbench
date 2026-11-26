@@ -1,4 +1,5 @@
 import { execFile } from 'node:child_process';
+import { createHash } from 'node:crypto';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -8,7 +9,8 @@ import { RequestError } from './request-error.mjs';
 
 const execFileAsync = promisify(execFile);
 
-export function createFeishuServices({ env = process.env, fetchImpl = fetch, now = Date.now, sandbox, readProfile } = {}) {
+export function createFeishuServices({ env = process.env, fetchImpl = fetch, now = Date.now, sandbox, readProfile,
+  execute = execFileAsync } = {}) {
   const feishuConfig = {
     get base() { return env.DSH_SALES_FEISHU_BASE_TOKEN || ''; },
     get table() { return env.DSH_SALES_FEISHU_LEADS_TABLE || ''; },
@@ -34,7 +36,7 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
     const cli = feishuCliScript();
     if (!existsSync(cli)) throw Object.assign(new RequestError(503, '本机未找到飞书命令行工具。'), { definitelyNotSent: true });
     try {
-      const { stdout } = await execFileAsync(process.execPath, [
+      const { stdout } = await execute(process.execPath, [
         cli, ...args,
       ], { windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024, encoding: 'utf8' });
       const { ok, data } = JSON.parse(stdout);
@@ -52,11 +54,24 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
   };
 
   async function sendFeishuGroupText({ chatId, text, idempotencyKey }) {
+    const errorMessage = '飞书新客群提醒发送结果未确认';
+    const app = feishuTransport.application();
+    if (app) {
+      const uuid = typeof idempotencyKey === 'string' && idempotencyKey && (/^[A-Za-z0-9_-]{1,50}$/.test(idempotencyKey) ? idempotencyKey :
+        createHash('sha256').update(idempotencyKey).digest('hex').slice(0, 48));
+      const response = await app.authorized('/im/v1/messages?receive_id_type=chat_id', {
+        method: 'POST', payload: { receive_id: chatId, msg_type: 'text', content: JSON.stringify({ text }), ...(uuid && { uuid }) },
+      });
+      const message = response?.data;
+      if (typeof message?.message_id !== 'string' || !/^om_[A-Za-z0-9_-]+$/.test(message.message_id) ||
+          (Object.hasOwn(message, 'chat_id') && message.chat_id !== chatId)) throw new RequestError(502, errorMessage);
+      return message.message_id;
+    }
     const result = await callFeishuCommand(['im', '+messages-send', '--chat-id', chatId, '--as', 'bot',
-      '--text', text, '--idempotency-key', idempotencyKey, '--format', 'json'], '飞书新客群提醒发送结果未确认');
+      '--text', text, '--idempotency-key', idempotencyKey, '--format', 'json'], errorMessage);
     const message = result.message ?? result.item ?? result;
     if (!/^om_[A-Za-z0-9_-]+$/.test(message.message_id || '') || message.chat_id && message.chat_id !== chatId) {
-      throw new RequestError(502, '飞书新客群提醒发送结果未确认');
+      throw new RequestError(502, errorMessage);
     }
     return message.message_id;
   }

@@ -78,9 +78,20 @@
 
 ---
 
-## 五、整合验收结果
+## 五、飞书销售团队自建应用迁移（去个人 CLI + 跨应用身份无缝衔接）
+
+将工作台所有飞书能力统一收敛到单一公司级「销售团队自建应用」，彻底摆脱个人 `@larksuite/cli` 登录依赖并保障老员工零重复建号切换：
+
+1. **企微新客进群播报去个人 CLI（`sales-inbox/core/feishu.mjs`）**：`sendFeishuGroupText` 在自建应用就绪时直接调用 `POST /im/v1/messages?receive_id_type=chat_id`，保留 `@all` 提醒与确定性 `uuid`（≤50 字符）幂等键及 `message_id`/`chat_id` 回执校验；仅在显式 `DSH_SALES_FEISHU_MODE=cli` 或未配置应用凭证时回退 CLI。
+2. **统一团队应用登录与测试发布去 CLI（`sales-inbox/sales-feishu-login.mjs`、`sales-inbox/index.js`、`sales-inbox/followup-test-publication.mjs`、`sales-inbox/core/followup.mjs`）**：放开 Harness `dsh-feishu` 插件与团队登录共用同一企业自建应用的硬拦截；`followup-test-publication` 支持优先走团队自建应用直连飞书 Base/文档/Bitable 接口。
+3. **跨应用员工身份幂等迁移脚本（`scripts/migrate-feishu-app-identities.mjs`、`sales-inbox/people.mjs`）**：支持 `--dry-run` 只读预检、`--map` 显式映射、租户强校验、冲突与重名拦截、写前 `VACUUM INTO` 自动备份以及单事务补齐 `people_feishu` / `people_feishu_union` / `people_feishu_user`（保留旧应用记录便于回退）；已迁移的 `pending-login` 员工首次用新应用登录可按审计记录自动激活，不破坏原 `person_id` 与企微绑定。
+4. **专项测试**：新增 `tests/feishu-team-app-migration.test.mjs`（8 项用例全部通过）。
+
+---
+
+## 六、整合验收结果
 
 - `node scripts/build-client.mjs --check`：通过（退出码 0）
 - `git diff --check`：通过（退出码 0）
-- 全量自动化测试（`node --test tests/*.test.mjs`，含 `followup-smart-minutes.test.mjs`）：**395 passed / 0 failed / 1 skipped**（总计 396 项，唯一跳过项为既有 H01 需实装 Harness 运行时）
-- 3083 现网同步核验：仓库与 `3083` 两处运行目录（`sales-inbox` 与 `profile/profiles/web/node_modules/dsh-sales-inbox`）189 个文件 SHA-256 100% 一致，服务与企微同步器在线运行。
+- 全量自动化测试（`node --test tests/*.test.mjs`，含 `feishu-team-app-migration.test.mjs`）：**403 passed / 0 failed / 1 skipped**（总计 404 项，唯一跳过项为既有 H01 需实装 Harness 运行时）
+- 3083 现网同步核验：仓库与 `3083` 两处运行目录（`sales-inbox` 与 `profile/profiles/web/node_modules/dsh-sales-inbox`）SHA-256 100% 一致，已清理 `followup.progressField` 固有字段冲突，服务与企微同步器在线运行。

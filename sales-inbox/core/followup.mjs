@@ -84,7 +84,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
   } };
   let publisher;
   const testPublication = createFollowupTestPublication({
-    storage, folder, harness: meterHarnessPublication(harness, aiExecution), now, env,
+    storage, folder, harness: meterHarnessPublication(harness, aiExecution), now, env, feishuTransport,
     readConfig: () => isSandbox() ? null : settings.get('followupTest'),
     readOriginal: original, expectedRow: id => customerMaster.originalReceipt(id),
     checkInput: id => followup.checkInput(id),

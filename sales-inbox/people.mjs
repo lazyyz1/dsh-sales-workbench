@@ -53,6 +53,12 @@ export function auditPerson(db, personId, actorId, type, at, detail = {}) {
     .run(personId, actorId, type, at, JSON.stringify(detail));
 }
 
+export function hasFeishuMigration(db, personId, { appId, tenantKey, openId }) {
+  return Boolean(db.prepare(`SELECT 1 FROM people_events WHERE person_id = ? AND type = 'feishu-app-migrate'
+    AND json_extract(detail, '$.appId') = ? AND json_extract(detail, '$.tenantKey') = ?
+    AND json_extract(detail, '$.openId') = ?`).get(personId, appId, tenantKey, openId));
+}
+
 function keepFeishuIdentifiers(db, id, { unionId, userId }, at) {
   const union = /^on_[A-Za-z0-9_-]{1,125}$/.test(unionId || '') ? unionId : null;
   const user = /^[A-Za-z0-9_.@-]{1,128}$/.test(userId || '') ? userId : null;
@@ -157,11 +163,13 @@ export function createPeople(storage, now = Date.now) {
       if (candidates.size > 1) return null;
       const linked = [...candidates][0];
       const legacy = linked && get(linked);
-      if (legacy && (legacy.status !== 'active' || legacy.feishu_tenant !== identity.tenantKey ||
+      const activate = open && legacy?.status === 'pending-login' && hasFeishuMigration(db, legacy.id, identity);
+      if (legacy && ((legacy.status !== 'active' && !activate) || legacy.feishu_tenant !== identity.tenantKey ||
           (!open && feishuOpenIdFor(legacy.id, identity.appId, identity.tenantKey)))) return null;
       const id = legacy?.id || insertPerson(db, { name: identity.name }, time);
       attachFeishu(db, id, identity, time);
-      if (!open) auditPerson(db, id, id, legacy ? 'feishu-link' : 'open', time);
+      if (activate) db.prepare("UPDATE people SET status = 'active' WHERE id = ?").run(id);
+      if (activate || !open) auditPerson(db, id, id, legacy ? 'feishu-link' : 'open', time);
       return get(id);
     }));
   }
