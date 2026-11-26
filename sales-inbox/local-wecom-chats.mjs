@@ -492,8 +492,15 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
         return reply(receipt);
       }
 
-      const binding = participant && db.prepare(`SELECT lead, method FROM employee_chat_participants
+      const sourceBinding = participant && db.prepare(`SELECT lead, method FROM employee_chat_participants
         WHERE tenant = ? AND source = ? AND participant_id = ?`).get(actor.tenant, body.source, participant);
+      const deviceBinding = !sourceBinding && participant && actor.employee && (() => {
+        const rows = db.prepare(`SELECT DISTINCT p.lead, p.method FROM employee_chat_participants p
+          JOIN employee_chat_device_sources d USING (tenant, source)
+          WHERE p.tenant = ? AND d.employee = ? AND p.participant_id = ?`).all(actor.tenant, actor.employee, participant);
+        return rows.length === 1 ? rows[0] : null;
+      })();
+      const binding = sourceBinding || deviceBinding;
       const legacy = legacySource && legacyLink(db, actor.owner, legacySource);
       const externalId = validWeComId(body.externalId) ? body.externalId : '';
       const external = externalId && !claim?.acted_by ? leads.filter(lead => isWeComCustomerId(lead.id) && !lead.wecom?.local &&

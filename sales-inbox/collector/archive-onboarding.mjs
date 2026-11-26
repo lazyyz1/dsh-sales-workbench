@@ -159,7 +159,8 @@ export function archiveSource(db, source, installation, externalIds, selectDelta
     const peer = contacts.length === 1 && contacts[0].id !== identity.sender
       ? participants.get(contacts[0].id) ?? { participant_id: contacts[0].id } : null;
     const kind = classify(peer, externalIds);
-    if (kind === 'exclude' || /^(文件传输助手|企业微信团队|系统通知)$/.test(peer?.display_name || chat.name || '')) continue;
+    if (kind === 'exclude' || /^(MAIL|FILEASSIST)$/i.test(chat.id || '') ||
+        /^(文件传输助手|企业微信团队|系统通知|企业邮箱|智能助理)$/.test(peer?.display_name || chat.name || '')) continue;
     const selected = selectDelta ? selectDelta(keyForChat, versionRows.all(source, chat.id),
       id => serialize(messageById.get(source, chat.id, id)), id => digest([source, id]))
       : { messages: allMessages.all(source, chat.id).map(serialize).filter(Boolean) };
