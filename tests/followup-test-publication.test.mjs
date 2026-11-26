@@ -14,9 +14,8 @@ test('an administrator can publish only the current customer version to the pinn
   const snapshot = env.service.source.versions.get(customer + '|' + result.saved.savedVersion);
   const target = { base: 'baseFixture', table: 'tblFixture', keyField: '同步键', url: 'https://fixture.feishu.cn/base/baseFixture' };
   const config = { enabled: true, base: target.base, table: target.table };
-  const fields = ['同步键','客户称呼','最新跟进情况','跟进档案'];
-  const values = { 同步键: customer, 客户称呼: null, 最新跟进情况: null, 跟进档案: null };
-  let creates = 0, calls = 0, updates = 0, xml = '', uniqueRow = true;
+  const values = { 同步键: customer, 客户称呼: '人工登记的姓名', 最新跟进情况: '人工跟进', 工作台跟进摘要: null, 跟进档案: null };
+  let creates = 0, calls = 0, updates = 0, documentUpdates = 0, xml = '', uniqueRow = true, tableOffline = true;
   let resultVersion = snapshot.version;
   let notes = snapshot.notes;
   const tool = createFollowupTestPublication({
@@ -29,12 +28,32 @@ test('an administrator can publish only the current customer version to the pinn
       if (command === 'pwsh.exe') return { stdout: '' };
       assert.equal(args.at(-1), 'user');
       let data;
+      if (args[1] === 'api') {
+        const [, , method, path] = args;
+        assert.ok(path.startsWith('/open-apis/bitable/v1/apps/baseFixture/tables/tblFixture/'));
+        if (method === 'GET') data = { has_more: false, items: Object.keys(values).map(field_name =>
+          ({ field_name, type: field_name === '跟进档案' ? 15 : 1 })) };
+        else {
+          const payload = JSON.parse(readFileSync(join(options.cwd, 'fields.json'), 'utf8'));
+          if (method === 'POST') {
+            assert.deepEqual(payload.filter.conditions, [{ field_name: '同步键', operator: 'is', value: [customer] }]);
+            assert.deepEqual(payload.field_names, ['同步键', '跟进档案', '工作台跟进摘要']);
+            data = { has_more: false, items: uniqueRow ? [{ record_id: 'recFixture', fields: values }] : [] };
+          } else {
+            assert.equal(method, 'PUT');
+            assert.ok(path.endsWith('/records/recFixture'));
+            assert.deepEqual(Object.keys(payload.fields).sort(), ['工作台跟进摘要', '跟进档案']);
+            assert.deepEqual(payload.fields.跟进档案, { text: '跟进档案', link: 'https://fixture.feishu.cn/docx/docfixture' });
+            if (tableOffline) throw new Error('测试表权限待同步');
+            Object.assign(values, payload.fields);
+            updates++;
+            data = { record: { record_id: 'recFixture', fields: values } };
+          }
+        }
+        return { stdout: JSON.stringify({ ok: true, data }) };
+      }
       switch (args[2]) {
         case '+base-get': data = { base: { name: '销售客资流转 · 专用测试' } }; break;
-        case '+record-list':
-          assert.equal(args[args.indexOf('--table-id') + 1], target.table);
-          assert.deepEqual(JSON.parse(args[args.indexOf('--filter-json') + 1]).conditions, [['同步键','==',customer]]);
-          data = { record_id_list: uniqueRow ? ['recFixture'] : [], fields, data: uniqueRow ? [fields.map(field => values[field])] : [] }; break;
         case '+base-block-list':
           data = { blocks: creates ? [{ id: 'fixed', docx_token: 'docfixture', name: '【联调】' + snapshot.name + ' · 跟进纪要' }] : [] }; break;
         case '+base-block-create': creates++; data = { block: { id: 'fixed', docx_token: 'docfixture' } }; break;
@@ -42,13 +61,8 @@ test('an administrator can publish only the current customer version to the pinn
         case '+update':
           assert.equal(args[args.indexOf('--block-id') + 1], '0');
           xml = readFileSync(join(options.cwd, 'doc.xml'), 'utf8') + xml;
+          documentUpdates++;
           data = { result: 'success', warnings: [] };
-          break;
-        case '+record-upsert':
-          assert.equal(args[args.indexOf('--record-id') + 1], 'recFixture');
-          Object.assign(values, JSON.parse(readFileSync(join(options.cwd, 'fields.json'), 'utf8')));
-          updates++;
-          data = { updated: true };
           break;
         default: assert.fail('unexpected outbound command');
       }
@@ -65,7 +79,15 @@ test('an administrator can publish only the current customer version to the pinn
   await assert.rejects(service.handle(request('old-version'), 'manager', manager), { status: 409 });
   assert.equal(calls,0);
 
-  assert.equal((await service.handle(request(snapshot.version), 'manager', manager)).status,200);
+  const partial = await (await service.handle(request(snapshot.version), 'manager', manager)).json();
+  assert.equal(partial.testPublished, false);
+  assert.equal(partial.testPublication.document.version, snapshot.version);
+  assert.equal(partial.testPublication.table, null);
+  assert.ok(partial.testPublication.tableIssue);
+  assert.equal(documentUpdates, 1);
+  tableOffline = false;
+  assert.equal((await (await service.handle(request(snapshot.version), 'manager', manager)).json()).testPublished, true);
+  assert.equal(documentUpdates, 1);
   assert.equal(creates,1);
   assert.equal(updates,1);
   assert.equal(tool.status(customer,snapshot.version).receipt.current,true);
@@ -77,13 +99,16 @@ test('an administrator can publish only the current customer version to the pinn
   assert.equal((await service.handle(request(resultVersion), 'manager', manager)).status,200);
   assert.equal(creates,1);
   assert.equal(updates,1);
-  assert.match(xml,/^<p>3083 已保存档案版本 ffffffffffffffff/);
+  assert.match(xml,/^<p>档案修订 ffffffffffffffff/);
   assert.match(xml,/本次 AI 复盘|下次核对使用人/);
 
-  values.最新跟进情况 = '人工保留';
-  await assert.rejects(service.handle(request(resultVersion), 'manager', manager), /人工修改/);
+  assert.equal(values.客户称呼, '人工登记的姓名');
+  assert.equal(values.最新跟进情况, '人工跟进');
+  values.工作台跟进摘要 = '人工保留';
+  const conflict = await (await service.handle(request(resultVersion), 'manager', manager)).json();
+  assert.match(conflict.testPublication.tableIssue, /人工修改/);
   uniqueRow = false;
-  await assert.rejects(service.handle(request(resultVersion), 'manager', manager), /唯一/);
+  assert.match((await (await service.handle(request(resultVersion), 'manager', manager)).json()).testPublication.tableIssue, /唯一/);
   config.table = 'wrongTable';
   await assert.rejects(service.handle(request(resultVersion), 'manager', manager), /暂不可用/);
   assert.equal(creates,1);

@@ -5,6 +5,7 @@ const refreshEarlyMs = 5 * 60_000;
 const frequencyCodes = new Set([99991400, 1254290]);
 const expiredCodes = new Set([99991663, 99991665, 99991677]);
 const permissionCodes = new Set([99991672, 99991676, 99991679, 1254302, 1254304, 131006, 1770032, 91403]);
+const revisionCodes = new Set([1770021]);
 const connectionErrors = new Set(['ENOTFOUND', 'EAI_AGAIN', 'ECONNREFUSED', 'EHOSTUNREACH', 'ENETUNREACH',
   'ENETDOWN', 'UND_ERR_CONNECT_TIMEOUT', 'ERR_TLS_CERT_ALTNAME_INVALID', 'UNABLE_TO_VERIFY_LEAF_SIGNATURE', 'CERT_HAS_EXPIRED']);
 const typeNames = new Map([[1, 'text'], [2, 'number'], [3, 'select'], [4, 'select'], [5, 'datetime'], [7, 'checkbox'],
@@ -152,12 +153,13 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
       if (response.ok && code === 0) return body;
       const invalidToken = response.status === 401 || expiredCodes.has(code);
       const forbidden = response.status === 403 || permissionCodes.has(code);
-      const status = limited ? 429 : invalidToken ? 401 : forbidden ? 403 : 502;
+      const conflict = response.status === 409 || path.startsWith('/docx/') && revisionCodes.has(code);
+      const status = limited ? 429 : invalidToken ? 401 : forbidden ? 403 : conflict ? 409 : 502;
       const reason = limited ? '飞书请求频率过高，请稍后重试。'
         : invalidToken ? '飞书应用访问凭证已失效。' : forbidden ? '飞书应用访问权限不足。' : '飞书开放平台操作失败。';
       throw new FeishuApiError(status, reason + '（飞书错误码 ' + (code ?? response.status) + '）', {
         code: code ?? response.status, invalidToken, forbidden,
-        definitelyNotSent: limited || invalidToken || forbidden,
+        definitelyNotSent: limited || invalidToken || forbidden || conflict,
       });
     }
   }
@@ -204,6 +206,51 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
         throw error;
       }
     }
+  }
+
+  function followupPermissions(accessTokenFor) {
+    const path = (resource, suffix, query = {}) => '/drive/v1/permissions/' + enc(resource.token) + suffix + '?' +
+      new URLSearchParams({ type: resource.type, ...query });
+    async function permission(url, options) {
+      const result = await authorized(url, options);
+      if (!object(result.data)) throw invalidResponse();
+      return result.data;
+    }
+    return {
+      async members(resource) {
+        const scopes = resource.type === 'wiki' ? ['container', 'single_page'] : [null];
+        const results = await Promise.all(scopes.map(async scope => {
+          const { items } = await permission(path(resource, '/members', scope ? { perm_type: scope } : {}));
+          if (!Array.isArray(items)) throw invalidResponse();
+          return items.map(item => ({ ...item, ...(scope && { perm_type: item.perm_type || scope }) }));
+        }));
+        return results.flat();
+      },
+      revoke(resource, member) {
+        return authorized(path(resource, '/members/' + enc(member.member_id), { member_type: member.member_type }), { method: 'DELETE',
+          ...(member.perm_type && { payload: { perm_type: member.perm_type } }) });
+      },
+      grant(resource, member, existing) {
+        return permission(path(resource, existing ? '/members/' + enc(member.member_id) : '/members'), {
+          method: existing ? 'PUT' : 'POST', payload: { member_id: member.member_id, member_type: member.member_type,
+            perm: 'edit', ...(resource.type === 'wiki' && { perm_type: 'container' }) },
+        });
+      },
+      async linkSharing(resource) {
+        return (await permission(path(resource, '/public'))).permission_public?.link_share_entity;
+      },
+      async probeAccess(resource, personId) {
+        const token = await accessTokenFor?.(personId);
+        if (!token) return 'unverified';
+        try {
+          const result = await exchange(path(resource, '/members/auth', { action: 'view' }), { token });
+          if (typeof result.data?.auth_result === 'boolean') return result.data.auth_result ? 'allowed' : 'denied';
+        } catch {
+          // An expired token, missing scope or transport failure is not a denial of the link.
+        }
+        return 'unverified';
+      },
+    };
   }
 
   async function request(path, options, resource, operation) {
@@ -361,7 +408,7 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
     }
   }
 
-  return { call, accessToken, authorized, status: () => ({ token: lastTokenResult,
+  return { call, accessToken, authorized, followupPermissions, status: () => ({ token: lastTokenResult,
     permissionHints: [...new Set(permissions.values())] }) };
 }
 

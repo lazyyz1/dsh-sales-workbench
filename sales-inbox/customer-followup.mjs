@@ -158,24 +158,25 @@ function retrospectiveOf(raw, unit, picture, prior, at) {
     evidence, at, sourceVersion: unit.version };
 }
 
-function viewNotes(units, notes, corrections) {
+function viewNotes(units, notes, corrections, perUnit = false) {
   const groups = new Map();
   for (const unit of units) {
     const note = notes[unit.id];
     if (note?.sourceVersion !== unit.version || note.skipped) continue;
-    if (!groups.has(note.group)) groups.set(note.group, []);
-    groups.get(note.group).push(note);
+    const key = perUnit ? note.unit : note.group;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(note);
   }
-  return [...groups.entries()].map(([id, items]) => {
+  return [...groups.values()].map(items => {
     const { reviewHistory: _, ...latest } = items.at(-1);
     const reviewHistory = items.flatMap(item => (item.reviewHistory || []).map(review => ({
       ...review, stale: review.sourceVersion !== item.sourceVersion,
     }))).sort((a, b) => b.at.localeCompare(a.at));
-    const joined = { ...latest, group: id, ...(reviewHistory.length && { reviewHistory }), actors: [...new Set(items.flatMap(item => item.actors))],
+    const joined = { ...latest, ...(reviewHistory.length && { reviewHistory }), actors: [...new Set(items.flatMap(item => item.actors))],
       purchaseIds: [...new Set(items.flatMap(item => item.purchaseIds))], firstAt: items[0].firstAt,
       sourceCount: items.reduce((sum, item) => sum + item.sourceCount, 0),
       ...Object.fromEntries(categories.map(key => [key, items.flatMap(item => item[key])])) };
-    const changed = corrections[id];
+    const changed = corrections[joined.group];
     if (changed) return { ...joined, correction: changed, origin: '人工已修正' };
     return joined;
   }).reverse();
@@ -207,25 +208,30 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
     const dossier = dossierFor(lead, messages);
     const picture = pictureOf(lead, dossier, ratingFor(lead), appointmentsFor(lead, messages), row.actions, dateFor);
     const chronology = readTimeline(lead, messages, dateFor);
-    const chosen = Object.values(row.selectedUnits || {}).sort((a, b) => (a.at || '').localeCompare(b.at || ''));
-    const legacy = row.selectionMode ? Object.values(row.notes).filter(note => !note.selected).map(note =>
-      chronology.units.find(unit => unit.id === note.unit && unit.version === note.sourceVersion) ||
-      { id: note.unit, version: note.sourceVersion, sources: [] }) : chronology.units;
+    const sources = new Map(chronology.units.flatMap(unit => unit.sources.map(source => [source.ref, source])));
+    const chosen = Object.values(row.selectedUnits || {}).flatMap(unit => {
+      const currentSources = unit.sources.map(source => sources.get(source.ref)).filter(Boolean);
+      return currentSources.length ? [{ ...unit, sources: currentSources, version: contextHash(currentSources),
+        at: currentSources.at(-1).at, firstAt: currentSources[0].at }] : [];
+    }).sort((a, b) => (a.at || '').localeCompare(b.at || ''));
+    const legacy = row.selectionMode ? chronology.units.filter(unit => row.notes[unit.id] && !row.notes[unit.id].selected) : chronology.units;
     const timeline = { ...chronology, units: [...legacy, ...chosen] };
     const organizeUnits = row.selectionMode ? chosen : chronology.units;
     const inputVersion = contextHash([rule, lead.id, lead.name, picture, timeline.events,
-      organizeUnits.map(unit => [unit.id, unit.version]), row.corrections]);
-    const notes = viewNotes(timeline.units, row.notes, row.corrections).map(note => {
+      timeline.units.map(unit => [unit.id, unit.version]), row.corrections]);
+    const included = note => {
       const allowed = eligibleSuggestion(picture, note.purchaseIds);
       return { ...note, suggestion: allowed ? note.suggestion : '',
         ...(note.reviewHistory && { reviewHistory: note.reviewHistory.map(review => ({
           ...review, next: allowed && !review.stale ? review.next : '',
         })) }) };
-    });
+    };
+    const notes = viewNotes(timeline.units, row.notes, row.corrections).map(included);
+    const publicationNotes = viewNotes(timeline.units, row.notes, row.corrections, true).map(included);
     const pending = organizeUnits.filter(unit => row.notes[unit.id]?.sourceVersion !== unit.version);
     const progress = [...notes.flatMap(note => note.correction ? [{ at: note.at, text: note.correction.text }] :
       [...note.results, ...note.customer, ...note.sales].map(item => ({ ...item, text: item.from + ' · ' + item.text })))].find(item => item.text) || null;
-    return { inputVersion, picture, timeline, organizeUnits, sourceUnits: chronology.units, pending, notes, progress,
+    return { inputVersion, picture, timeline, organizeUnits, sourceUnits: chronology.units, pending, notes, publicationNotes, progress,
       recommendation: followupRecommendation({ lead, messages, picture, dateFor, now: now() }),
       identityPending: Boolean(dossier?.unresolvedIdentity), name: clean(lead.name, 100) };
   }
@@ -283,10 +289,9 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
       if (previous && ['queued', 'running'].includes(previous.state)) return previous;
       const chosen = Object.values(row.selectedUnits || {});
       const used = new Set(chosen.flatMap(unit => unit.sources.map(source => source.ref)));
-      const latest = chosen.map(unit => unit.at || '').sort().at(-1);
       const selectedUnits = { ...row.selectedUnits };
       for (const unit of input.sourceUnits) {
-        const sources = unit.sources.filter(source => source.channel === '企微' && source.at && !used.has(source.ref) && (!latest || source.at >= latest));
+        const sources = unit.sources.filter(source => source.channel === '企微' && source.at && !used.has(source.ref));
         if (!sources.length) continue;
         const version = contextHash(sources);
         const key = 'selected:' + version.slice(0, 32);
@@ -401,8 +406,9 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
         }
         const next = current(lead, { ...row, notes });
         const priorVersion = row.version && versions.get(versionKey(lead.id, row.version));
-        if (task.conversation && entries.every(raw => raw.keep !== true) && (!priorVersion ||
-            contextHash(priorVersion.picture) === contextHash(next.picture))) {
+        if (task.conversation && entries.length && entries.every(raw => raw.keep !== true) && (!priorVersion ||
+            contextHash([priorVersion.picture, priorVersion.notes, priorVersion.events]) ===
+            contextHash([next.picture, next.notes, next.timeline.events]))) {
           const saved = { ...task, digest, state: 'saved', noProgress: true, savedVersion: row.version || null,
             trace: traceFor(task, trace) };
           tasks.set(task.id, saved);
@@ -411,6 +417,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
         }
         const content = { customerId: lead.id, name: next.name, owner: next.picture.owner, picture: next.picture, notes: next.notes,
           progress: next.progress, recommendation: next.recommendation, ...(row.selectionMode && { selectionMode: true }),
+          publicationNotes: next.publicationNotes, publicationPending: next.pending.map(unit => unit.id),
           events: next.timeline.events, coverage: coverage(next), lastSales: next.timeline.lastSales,
           lastReply: next.timeline.lastReply, inputVersion: next.inputVersion };
         const version = contextHash([next.inputVersion, next.notes.map(({ processedAt: _, ...note }) => note), next.recommendation]);
@@ -506,6 +513,8 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
     const offset = Math.max(0, Math.min(1000000, Number.parseInt(query.get('offset'), 10) || 0));
     const target = readTarget();
     const stableReceipt = receipt ? safeReceipt(receipt) : null;
+    const migration = publish?.needsMigration?.(id);
+    const acl = publish?.aclStatus?.(id, lead.owner?.id);
     const runtime = status() || { ready: false, reason: '等待 Harness 处理' };
     const organizer = organizerFor(lead, actor, managerId);
     const canEdit = canWriteOwner(actor, lead.owner?.id);
@@ -520,8 +529,10 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
       task: task ? { id: task.id, state: task.state, ...(task.noProgress && { noProgress: true }), ...(task.reviewGroup && { review: true, reviewGroup: task.reviewGroup }), issue: task.issue || null, startedAt: task.startedAt || null,
         finishedAt: task.finishedAt || null } : null, publicationBlock: publicationBlock(),
       ...(hasAllScope(actor) && managerId && testPublication && { testPublication: testPublication.status(id, row.version) }),
-      sync: stableReceipt ? { ...stableReceipt, synced: Boolean(!stale && stableReceipt.synced && stableReceipt.version === row.version) } : null,
-      targetConfigured: Boolean(target), ...(hasAllScope(actor) && { diagnostics: task ? { trace: task.trace, harness: task.harness || null } : null }),
+      sync: stableReceipt ? { ...stableReceipt, ...(migration && { issue: '已保存的飞书档案待迁移到三区结构' }),
+        synced: Boolean(!stale && !migration && stableReceipt.synced && stableReceipt.version === row.version &&
+          (!target || !receipt.targetId || target.id === receipt.targetId)) } : null,
+      acl, targetConfigured: Boolean(target), ...(hasAllScope(actor) && { diagnostics: task ? { trace: task.trace, harness: task.harness || null } : null }),
     };
   }
   function edit(id, context, body) {
@@ -585,14 +596,37 @@ export function createCustomerFollowup({ storage, getLead, readMessages, dossier
     }
     if (body.action === 'publish-test') {
       guard(hasAllScope(actor) && managerId && testPublication, 403, '请使用管理员账号发布到测试表');
-      await testPublication.publish(lead.id, body.version);
-      return reply(200, { ...currentView(), testPublished: true });
+      const result = await testPublication.publish(lead.id, body.version);
+      return reply(200, { ...currentView(), testPublished: result.published });
     }
     if (body.action === 'retry-sync') {
       guard(canWriteOwner(actor, lead.owner?.id), 403, '请由负责销售重试发布');
       const row = currentFile(lead.id);
       guard(row.operationId && publish, 409, '当前没有已保存的发布操作');
-      await publish.run(row.operationId, { retry: true });
+      let operationId = row.operationId;
+      const target = readTarget();
+      const previous = outbox.get(operationId);
+      if (target && previous?.targetId && target.id !== previous.targetId) {
+        const input = current(lead, row);
+        guard(row.inputVersion === input.inputVersion && !input.identityPending && !input.pending.length, 409, '档案资料已变化，请先整理再同步');
+        operationId = contextHash([lead.id, row.version, target.id]);
+        storage.transaction(() => {
+          if (!outbox.get(operationId)) outbox.set(operationId, { id: operationId, customerId: lead.id, owner: lead.owner.id,
+            version: row.version, inputVersion: input.inputVersion, targetId: target.id, phase: 'queued', createdAt: stamp() });
+          files.set(lead.id, { ...row, operationId });
+        });
+      }
+      await publish.run(operationId, { retry: true });
+      return reply(200, currentView());
+    }
+    if (['keep-feishu', 'overwrite-ai'].includes(body.action)) {
+      guard(canWriteOwner(actor, lead.owner?.id), 403, '请由负责销售确认飞书概览差异');
+      const row = currentFile(lead.id);
+      const receipt = row.operationId && outbox.get(row.operationId);
+      guard(receipt?.conflict && publish && receipt.version === body.version && Number.isInteger(body.revision) && body.revision > 0,
+        409, '档案冲突已变化，请刷新后查看差异');
+      await publish.run(row.operationId, { retry: true, decision: { action: body.action, revision: body.revision,
+        actor: actorId(actor), assertCurrent: () => assertActorCurrent(actor) } });
       return reply(200, currentView());
     }
     if (body.action === 'cancel') {
@@ -629,7 +663,9 @@ function coverage(input) {
 
 function safeReceipt(row) {
   return { id: row.id, version: row.version, phase: row.phase, issue: row.issue || null, url: row.url || null,
-    document: row.document ? { verifiedAt: row.document.verifiedAt, version: row.document.version } : null,
+    document: row.document ? { verifiedAt: row.document.verifiedAt, version: row.document.version,
+      overview: row.document.overview, pages: row.document.pages } : null,
     table: row.table ? { verifiedAt: row.table.verifiedAt, version: row.table.version } : null,
+    conflict: row.conflict || null, tableIssue: row.tableIssue || null,
     synced: row.phase === 'synced' && row.document?.version === row.version && row.table?.version === row.version };
 }

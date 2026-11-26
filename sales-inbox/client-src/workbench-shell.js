@@ -55,7 +55,7 @@
           caption(status.original.configured ? '原客户表匹配键 · ' + status.original.keyField : '现有原客户表尚未配置'),
           h('form', { className: 'sales-form', onSubmit: save },
             field('space', '客户跟进空间 ID'), field('rootNode', '客户跟进根节点'),
-            field('linkField', '档案链接字段', '跟进档案'), field('progressField', '进度字段', '最新跟进情况'),
+            field('linkField', '专属档案链接字段', '跟进档案'), field('progressField', '专属跟进摘要字段', '工作台跟进摘要'),
             h('label', null, '销售 ID 与目录节点映射',
               h('textarea', { name: 'parents', defaultValue: JSON.stringify(config.parents || {}, null, 2), rows: 4, disabled: busy })),
             h('details', null, h('summary', null, '销售 ID'),

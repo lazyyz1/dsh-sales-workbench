@@ -493,6 +493,8 @@ html:has(body[data-chat-standalone]), body[data-chat-standalone] { margin: 0; mi
 .sales-chat .followup-status [role="status"] { font-weight: 550; }
 .sales-chat .followup-error { color: var(--danger); }
 .sales-chat .followup-sync { color: var(--secondary); }
+.sales-chat .followup-diff { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 13rem), 1fr)); gap: .75rem; }
+.sales-chat .followup-diff section { max-height: 24rem; overflow: auto; overflow-wrap: anywhere; }
 .sales-chat .followup-review { border-inline-start: 2px solid var(--accent-deep); padding: 8px 10px; margin: 8px 0; background: var(--soft); border-radius: 0 8px 8px 0; }
 .sales-chat .followup-review h4 { margin: 0 0 4px; font-size: 13px; }
 .sales-chat .followup-recommendation { border-inline-start: 3px solid var(--accent-deep); }

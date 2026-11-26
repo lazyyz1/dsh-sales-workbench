@@ -4,7 +4,8 @@ import { RequestError } from './core/request-error.mjs';
 const requireDoc = (condition, error) => { if (!condition) throw new RequestError(409, error); };
 const title = '客户档案概览';
 const history = '跟进纪要';
-const versionPrefix = '3083 概览版本 ';
+const versionPrefix = '档案概览修订 ';
+const legacyVersionPrefix = '3083 概览版本 ';
 const markerPrefix = '纪要编号 ';
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
@@ -76,7 +77,7 @@ function overviewRange(xml) {
   const first = findBlock(xml, title, 'h1');
   if (!first) return null;
   const marker = [...xml.matchAll(/<p\b[^>]*>([^<]*)<\/p>/g)].map(match => match[1])
-    .find(value => value.startsWith(versionPrefix));
+    .find(value => value.startsWith(versionPrefix) || value.startsWith(legacyVersionPrefix));
   const end = marker && findBlock(xml, marker, 'p');
   requireDoc(end && end.index > first.index, '飞书客户概览区待核对');
   return { first, end, marker, hash: contextHash(xml.slice(first.index, end.end)) };

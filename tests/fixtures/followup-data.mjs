@@ -26,10 +26,12 @@ export function fakeFeishu() {
   const table = { id: 'recFixture', fields: { 同步键: customer, 人工备注: '原表人工内容' }, linkType: 'url' };
   const calls = [];
   const errors = {};
+  const tokens = new Map(), permissions = new Map(), links = new Map(), probes = new Map();
+  const hooks = {};
   const fail = (slot) => { if (errors[slot]) throw errors[slot]; };
   let ids = 0;
   const trace = (op, extra = {}) => calls.push({ op, ...extra });
-  return { nodes, documents, calls, errors, table,
+  return { nodes, documents, calls, errors, table, tokens, permissions, links, probes, hooks,
     async node(token) { fail('node'); return nodes.get(token); },
     async children(_space, parent) { return [...nodes.values()].filter(item => item.parent_node_token === parent); },
     async create(space, parent, title) {
@@ -48,31 +50,74 @@ export function fakeFeishu() {
       nodes.get(token).parent_node_token = parent;
     },
     async readDoc(id) {
+      hooks.readDoc?.(id);
       fail('doc');
       const source = documents.get(id);
       if (!source) throw Object.assign(new Error('文档已删除'), { status: 404 });
       return structuredClone(source);
     },
-    async append(id, revision, token, lines) {
-      trace('append', { id, revision, token, lines });
+    async append(id, revision, token, lines, index) {
+      trace('append', { id, revision, token, lines, index });
+      if (tokens.has(token)) return tokens.get(token);
+      hooks.beforeAppend?.(id, lines);
       const source = documents.get(id);
       if (source.revision !== revision) throw Object.assign(new Error('文档版本已变化'), { status: 409 });
-      source.blocks.push(...lines.map(text => ({ id: 'block-' + ++ids, type: 2, parent: id, text, style: 'plain' })));
+      assert.ok(lines.length <= 40 && lines.every(line => line.length <= 1200));
+      const added = lines.map(text => ({ id: 'block-' + ++ids, type: 2, parent: id, text, style: 'plain' }));
+      source.blocks.splice(index, 0, ...added);
       source.revision++;
+      const result = { document_revision_id: source.revision, children: added.map(block => ({ block_id: block.id })) };
+      tokens.set(token, result);
+      hooks.afterAppend?.(id, added);
       fail('append');
+      return result;
     },
     async patch(id, revision, token, blocks) {
-      trace('patch', { id, revision, token });
+      trace('patch', { id, revision, token, blocks });
+      if (tokens.has(token)) return tokens.get(token);
       const source = documents.get(id);
+      hooks.beforePatch?.(id, blocks);
       if (source.revision !== revision) throw Object.assign(new Error('文档版本已变化'), { status: 409 });
       for (const block of blocks) {
         const target = source.blocks.find(item => item.id === block.id);
         assert.ok(target.id !== 'human-note');
         target.text = block.text;
+        target.style = 'plain';
       }
       source.revision++;
+      const result = { document_revision_id: source.revision };
+      tokens.set(token, result);
       fail('patch');
+      return result;
     },
+    async remove(id, revision, token, start, end) {
+      trace('remove', { id, token, start, end });
+      if (tokens.has(token)) return tokens.get(token);
+      const doc = documents.get(id);
+      if (doc.revision !== revision) throw Object.assign(new Error('文档版本已变化'), { status: 409 });
+      assert.ok(doc.blocks.slice(start, end).every(block => block.id !== 'human-note'));
+      doc.blocks.splice(start, end - start);
+      const result = { document_revision_id: ++doc.revision };
+      tokens.set(token, result);
+      return result;
+    },
+    async members(resource) { return structuredClone(permissions.get(resource.token) || []); },
+    async revoke(resource, member) {
+      trace('revoke', { resource, member });
+      permissions.set(resource.token, permissions.get(resource.token).filter(row => row.member_id !== member.member_id ||
+        row.perm_type !== member.perm_type));
+    },
+    async grant(resource, member) {
+      trace('grant', { resource, member });
+      const keep = (permissions.get(resource.token) || []).filter(row => row.member_id !== member.member_id || row.perm_type !== 'container');
+      permissions.set(resource.token, [...keep, { ...member, perm_type: 'container', perm: 'edit' }]);
+    },
+    async linkSharing(resource) { return links.get(resource.token) || 'closed'; },
+    async probeAccess(resource, person) {
+      trace('probe', { resource, person });
+      return probes.get(resource.token + '|' + person) || 'denied';
+    },
+    async preflight() { fail('preflight'); return { link: table.linkType }; },
     async row() { fail('row'); return table.missing ? null : structuredClone(table); },
     async writeRow(_target, id, fields) {
       trace('row', { id, fields });
@@ -104,19 +149,22 @@ export function fixture(t, options = {}) {
     dossierFor: () => ({ fields }), ratingFor: () => ({ activePurchaseId: 'item-a', active: scope[0], items: scope, canFollow: true }),
     appointmentsFor: () => appointments, readTarget: () => enabled ? target : null, now: () => now, dateFor: businessDate,
     harness: options.harness,
-    publish: { run: (...args) => publisher.run(...args), tick: () => publisher.tick() },
+    publish: { run: (...args) => publisher.run(...args), tick: () => publisher.tick(), aclStatus: (...args) => publisher.aclStatus(...args),
+      needsMigration: id => publisher.needsMigration(id) },
   };
   let service = createCustomerFollowup(config);
   function restorePublisher() {
     publisher = createFollowupPublisher({ storage, source: service.source, readTarget: config.readTarget, transport: () => api,
-      checkInput: service.checkInput, now: () => now, canWrite: () => publishAllowed });
+      checkInput: service.checkInput, now: () => now, canWrite: () => publishAllowed, safeCapacity: options.safeCapacity,
+      membersFor: id => [{ member_id: id, member_type: 'userid' }] });
   }
   restorePublisher();
   return { storage, api, target, fields, get service() { return service; }, get publisher() { return publisher; },
     get lead() { return lead; }, get messages() { return messages; },
     add(...rows) { messages = [...messages, ...rows]; },
+    setMessages(value) { messages = value; },
     setLead(patch) { lead = { ...lead, ...patch }; }, setAppointments(value) { appointments = value; },
-    disableTarget() { enabled = false; }, readOnlyTarget() { publishAllowed = false; }, advance(ms) { now += ms; },
+    disableTarget() { enabled = false; }, readOnlyTarget() { publishAllowed = false; }, allowWrites() { publishAllowed = true; }, advance(ms) { now += ms; },
     restart() { service = createCustomerFollowup(config); restorePublisher(); },
     view(actor = lead.owner.id) { return service.view(customer, actor); },
     request(retry) { return service.requestTask(customer, lead.owner.id, retry); },

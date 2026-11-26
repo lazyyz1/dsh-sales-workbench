@@ -5,13 +5,14 @@ import { promisify } from 'node:util';
 import { fileURLToPath } from 'node:url';
 import { RequestError } from './core/request-error.mjs';
 import { updateChronologicalDoc } from './followup-chronological-doc.mjs';
+import { createFollowupBitable, followupLinkField, followupProgressField, syncFollowupBitable } from './followup-bitable.mjs';
 
 const exec = promisify(execFile);
 const check = (condition, message, status = 409) => {
   if (!condition) throw new RequestError(status, message);
 };
 const atom = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,150}$/.test(value);
-const names = { key: '同步键', name: '客户称呼', progress: '最新跟进情况', link: '跟进档案' };
+const keyField = '同步键';
 const escape = value => String(value ?? '').replace(/[&<>"']/g, char =>
   ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[char]);
 const stamp = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Singapore', year: 'numeric', month: '2-digit',
@@ -107,11 +108,12 @@ export function createFollowupTestPublication({ storage, folder, readConfig, rea
     const config = readConfig();
     const source = readOriginal();
     if (config?.enabled !== true || !atom(source.base) || !atom(source.table) || config.base !== source.base ||
-        config.table !== source.table || source.keyField !== names.key) return null;
+        config.table !== source.table || source.keyField !== keyField) return null;
     try {
       const origin = new URL(source.url).origin;
       if (!/^https:\/\/[a-z0-9-]+\.feishu\.cn$/i.test(origin)) return null;
-      return { base: source.base, table: source.table, origin, id: source.base + '|' + source.table };
+      return { base: source.base, table: source.table, origin, id: source.base + '|' + source.table,
+        keyField, linkField: followupLinkField, progressField: followupProgressField };
     } catch { return null; }
   }
   const identity = (target, customer) => target.id + '|' + customer;
@@ -119,9 +121,12 @@ export function createFollowupTestPublication({ storage, folder, readConfig, rea
     const where = target();
     if (!where || !harness?.runPublication || !existsSync(cli())) return {};
     const record = records.get(identity(where, customer));
-    const published = record?.receipt;
-    return { available: true, ...(published && { receipt: { url: published.url, at: published.at,
-      version: published.version, current: version === published.version } }) };
+
+    const document = record?.document || record?.receipt;
+    const table = !record?.tableIssue && (record?.table || record?.receipt);
+    return { available: true, document: document || null, table: table ? { version: table.version, at: table.at } : null,
+      tableIssue: record?.tableIssue || null, ...(document && { receipt: { url: document.url, at: document.at,
+        version: document.version, current: version === document.version && version === table?.version } }) };
   }
   async function command(cwd, args) {
     try {
@@ -136,98 +141,93 @@ export function createFollowupTestPublication({ storage, folder, readConfig, rea
   }
   async function write(customer, snapshot, where, cwd, ensureCurrent) {
     const id = identity(where, customer);
-    const args = ['--base-token', where.base, '--table-id', where.table];
+
     const testBase = await command(cwd, ['base', '+base-get', '--base-token', where.base]);
     check(testBase.base?.name === '销售客资流转 · 专用测试', '发布范围须为原专用测试 Base');
-    const readRow = () => command(cwd, ['base', '+record-list', ...args, '--limit', '2', '--format', 'json',
-      ...Object.values(names).flatMap(field => ['--field-id', field]), '--filter-json',
-      JSON.stringify({ logic: 'and', conditions: [[names.key, '==', customer]] })]).then(result => {
-      check(!result.has_more && result.record_id_list?.length === 1 && result.data?.length === 1, '未匹配唯一的飞书原行');
-      const values = Object.fromEntries(result.fields.map((name, index) => [name, result.data[0][index]]));
-      check(values[names.key] === customer && atom(result.record_id_list[0]), '同步键与客户不一致');
-      return { id: result.record_id_list[0], values };
+    const api = createFollowupBitable(async (path, { method = 'GET', query, payload } = {}) => {
+      if (query) writeFileSync(join(cwd, 'query.json'), JSON.stringify(query));
+      if (payload) writeFileSync(join(cwd, 'fields.json'), JSON.stringify(payload));
+      return command(cwd, ['api', method, '/open-apis' + path, ...(query ? ['--params', '@./query.json'] : []),
+        ...(payload ? ['--data', '@./fields.json'] : [])]);
     });
-    const before = await readRow();
-    const content = prepareSnapshot(snapshot);
     const prior = records.get(id) || {};
-    if (prior.receipt?.version === snapshot.version) content.progress = prior.receipt.progress;
-    const previousRow = expectedRow(customer);
-    check(!previousRow?.recordId || previousRow.recordId === before.id, '原行与已知客户绑定不一致');
-    check(!prior.receipt?.row || prior.receipt.row === before.id, '原行与之前发布回执不一致');
-    const baseline = prior.receipt?.progress ?? previousRow?.confirmedFields?.[names.progress];
-    check(!before.values[names.progress] || before.values[names.progress] === baseline ||
-      before.values[names.progress] === content.progress, '飞书跟进栏已有内容，需先核对人工修改');
-    check(!before.values[names.name] || before.values[names.name] === snapshot.name, '飞书客户名称已被修改');
-    const currentLink = knownLink(before.values[names.link]);
-    check(!before.values[names.link] || currentLink?.startsWith(where.origin + '/docx/'), '原行档案链接需要核对');
-    const list = await command(cwd, ['base', '+base-block-list', '--base-token', where.base, '--type', 'docx']);
-    const title = '【联调】' + snapshot.name + ' · 跟进纪要';
-    const match = list.blocks.find(block => atom(block.docx_token) && currentLink === where.origin + '/docx/' + block.docx_token);
-    let binding = prior.binding || (match && { id: match.id, token: match.docx_token });
-    if (binding) check(list.blocks.some(block => block.id === binding.id && block.docx_token === binding.token),
-      '已绑定的文档不在测试 Base 内');
-    if (!binding) {
-      check(!currentLink, '原档案链接不在测试 Base');
-      check(!prior.creating && !list.blocks.some(block => block.name === title), '原文档创建结果待核对');
-      ensureCurrent();
-      records.set(id, { ...prior, creating: true });
-      const { block } = await command(cwd, ['base', '+base-block-create', '--base-token', where.base, '--type', 'docx', '--name', title]);
-      check(atom(block?.id) && atom(block.docx_token), '飞书文档创建结果待核对');
-      binding = { id: block.id, token: block.docx_token };
-    }
-    records.set(id, { ...prior, creating: false, binding });
-    const url = where.origin + '/docx/' + binding.token;
-    check(!currentLink || currentLink === url, '原档案链接已变化');
-    const marker = '3083 已保存档案版本 ' + snapshot.version.slice(0, 16);
-    const readDoc = async () => (await command(cwd, ['docs', '+fetch', '--doc', url, '--doc-format', 'xml',
-      ...(snapshot.selectionMode ? ['--detail', 'with-ids'] : [])])).document;
-    let doc = await readDoc();
-    check(doc?.document_id === binding.token && typeof doc.content === 'string', '飞书正文未核对');
-    const rowUrl = where.origin + '/base/' + where.base + '?table=' + where.table + '&record=' + before.id;
-    let overviewProof = prior.overviewProof;
-    const graphic = process.platform === 'win32' && content.timeline.length > 0;
-    if (snapshot.selectionMode) {
-      const update = async (version, commandName, position, xml) => {
+    const content = prepareSnapshot(snapshot);
+    let document = prior.document || prior.receipt;
+    if (document?.version !== snapshot.version) {
+      let row;
+      try { row = await api.row(where, customer); } catch { /* The table receives its own independent receipt. */ }
+      const currentLink = knownLink(row?.fields[where.linkField]);
+      const list = await command(cwd, ['base', '+base-block-list', '--base-token', where.base, '--type', 'docx']);
+      const title = '【联调】' + snapshot.name + ' · 跟进纪要';
+      const match = list.blocks.find(block => atom(block.docx_token) && currentLink === where.origin + '/docx/' + block.docx_token);
+      let binding = prior.binding || (match && { id: match.id, token: match.docx_token });
+      if (binding) check(list.blocks.some(block => block.id === binding.id && block.docx_token === binding.token),
+        '已绑定的文档不在测试 Base 内');
+      if (!binding) {
+        check(!currentLink, '原档案链接不在测试 Base');
+        check(!prior.creating && !list.blocks.some(block => block.name === title), '原文档创建结果待核对');
         ensureCurrent();
-        writeFileSync(join(cwd, 'doc.xml'), xml);
-        const result = await command(cwd, ['docs', '+update', '--doc', url, '--command', commandName, ...position,
-          '--revision-id', String(version.revision_id), '--doc-format', 'xml', '--content', '@./doc.xml']);
-        check(result.result === 'success' && !result.warnings?.length, '部分正文未成功写入');
-      };
-      ({ doc, overviewProof } = await updateChronologicalDoc({ snapshot, progress: content.progress,
-        rowUrl, doc, readDoc, update, overviewProof }));
-      records.set(id, { ...prior, creating: false, binding, overviewProof });
-    } else if (!doc.content.includes(marker)) {
-      ensureCurrent();
-      if (graphic) {
-        writeFileSync(join(cwd, 'draft.json'), JSON.stringify({ timeline: content.timeline }));
-        const script = fileURLToPath(new URL('./followup-test-graphic.ps1', import.meta.url));
-        await execute('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', script], { cwd, windowsHide: true, timeout: 23000 });
+        records.set(id, { ...prior, creating: true });
+        const { block } = await command(cwd, ['base', '+base-block-create', '--base-token', where.base, '--type', 'docx', '--name', title]);
+        check(atom(block?.id) && atom(block.docx_token), '飞书文档创建结果待核对');
+        binding = { id: block.id, token: block.docx_token };
       }
-      writeFileSync(join(cwd, 'doc.xml'), render(snapshot, content, marker, rowUrl, graphic));
+      records.set(id, { ...prior, creating: false, binding });
+      const url = where.origin + '/docx/' + binding.token;
+      const marker = '档案修订 ' + snapshot.version.slice(0, 16);
+      const readDoc = async () => (await command(cwd, ['docs', '+fetch', '--doc', url, '--doc-format', 'xml',
+        ...(snapshot.selectionMode ? ['--detail', 'with-ids'] : [])])).document;
+      let doc = await readDoc();
+      check(doc?.document_id === binding.token && typeof doc.content === 'string', '飞书正文未核对');
+      const rowUrl = where.origin + '/base/' + where.base + '?table=' + where.table + (row ? '&record=' + row.id : '');
+      let overviewProof = prior.overviewProof;
+      const graphic = process.platform === 'win32' && content.timeline.length > 0;
+      if (snapshot.selectionMode) {
+        const update = async (version, commandName, position, xml) => {
+          ensureCurrent();
+          writeFileSync(join(cwd, 'doc.xml'), xml);
+          const result = await command(cwd, ['docs', '+update', '--doc', url, '--command', commandName, ...position,
+            '--revision-id', String(version.revision_id), '--doc-format', 'xml', '--content', '@./doc.xml']);
+          check(result.result === 'success' && !result.warnings?.length, '部分正文未成功写入');
+        };
+        ({ doc, overviewProof } = await updateChronologicalDoc({ snapshot, progress: content.progress,
+          rowUrl, doc, readDoc, update, overviewProof }));
+        records.set(id, { ...prior, creating: false, binding, overviewProof });
+      } else if (!doc.content.includes(marker) && !doc.content.includes('3083 已保存档案版本 ' + snapshot.version.slice(0, 16))) {
+        ensureCurrent();
+        if (graphic) {
+          writeFileSync(join(cwd, 'draft.json'), JSON.stringify({ timeline: content.timeline }));
+          const script = fileURLToPath(new URL('./followup-test-graphic.ps1', import.meta.url));
+          await execute('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', script], { cwd, windowsHide: true, timeout: 23000 });
+        }
+        writeFileSync(join(cwd, 'doc.xml'), render(snapshot, content, marker, rowUrl, graphic));
+        ensureCurrent();
+        const update = await command(cwd, ['docs', '+update', '--doc', url, '--command', 'block_insert_after', '--block-id', '0',
+          '--revision-id', String(doc.revision_id),
+          '--doc-format', 'xml', '--content', '@./doc.xml']);
+        check(update.result === 'success' && !update.warnings?.length, '部分正文未成功写入');
+        doc = await readDoc();
+      }
+      if (!snapshot.selectionMode) check((doc.content.includes(marker) || doc.content.includes('3083 已保存档案版本 ' + snapshot.version.slice(0, 16))) && (!graphic || doc.content.includes('<img')), '飞书正文版本或图片尚未读回');
       ensureCurrent();
-      const update = await command(cwd, ['docs', '+update', '--doc', url, '--command', 'block_insert_after', '--block-id', '0',
-        '--revision-id', String(doc.revision_id),
-        '--doc-format', 'xml', '--content', '@./doc.xml']);
-      check(update.result === 'success' && !update.warnings?.length, '部分正文未成功写入');
-      doc = await readDoc();
+      document = { url, at: new Date(now()).toISOString(), version: snapshot.version, revision: doc.revision_id };
+      records.set(id, { ...prior, binding, document, creating: false, ...(overviewProof && { overviewProof }) });
     }
-    if (!snapshot.selectionMode) check(doc.content.includes(marker) && (!graphic || doc.content.includes('<img')), '飞书正文版本或图片尚未读回');
-    ensureCurrent();
-    const prewrite = await readRow();
-    check(prewrite.id === before.id && JSON.stringify(prewrite.values) === JSON.stringify(before.values), '原行刚有修改，请核对后重试');
-    if (before.values[names.progress] !== content.progress || currentLink !== url || !before.values[names.name]) {
-      const fields = { [names.progress]: content.progress, [names.link]: '[查看跟进纪要](' + url + ')',
-        ...(!before.values[names.name] && { [names.name]: snapshot.name }) };
-      writeFileSync(join(cwd, 'fields.json'), JSON.stringify(fields));
-      await command(cwd, ['base', '+record-upsert', ...args, '--record-id', before.id, '--json', '@./fields.json']);
+    const existing = records.get(id) || prior;
+    const legacyUrl = existing.receipt?.url;
+    const previous = existing.table || (legacyUrl && { id: existing.receipt.row,
+      fields: { [where.linkField]: { text: '查看跟进纪要', link: legacyUrl } } });
+    try {
+      const row = await syncFollowupBitable({ api, target: where, customer, url: document.url, progress: content.progress,
+        previous, expected: expectedRow(customer), active: ensureCurrent });
+      ensureCurrent();
+      const table = { ...row, at: new Date(now()).toISOString(), version: snapshot.version };
+      records.set(id, { ...existing, document, table, tableIssue: null });
+      return { document, table };
+    } catch (failure) {
+      records.set(id, { ...existing, document, tableIssue: String(failure.message || '飞书测试表待同步').slice(0, 220) });
+      return { document };
     }
-    const confirmed = await readRow();
-    check(confirmed.id === before.id && confirmed.values[names.progress] === content.progress &&
-      knownLink(confirmed.values[names.link]) === url && confirmed.values[names.name] === snapshot.name, '飞书原行尚未读回');
-    const receipt = { url, row: before.id, at: new Date(now()).toISOString(), version: snapshot.version, progress: content.progress };
-    records.set(id, { binding, receipt, ...(overviewProof && { overviewProof }) });
-    return receipt;
   }
   async function publish(customer, expectedVersion) {
     const where = target();
@@ -253,11 +253,11 @@ export function createFollowupTestPublication({ storage, folder, readConfig, rea
       let verified;
       let rejection;
       const trace = await harness.runPublication(async () => {
-        if (verified) return verified;
+        if (verified) return { url: verified.document.url, version: verified.document.version, verified: true };
         try {
           ensureCurrent();
           verified = await write(customer, snapshot, where, cwd, ensureCurrent);
-          return { url: verified.url, version: verified.version, verified: true };
+          return { url: verified.document.url, version: verified.document.version, verified: true };
         } catch (error) {
           rejection = error;
           throw error;
@@ -266,8 +266,8 @@ export function createFollowupTestPublication({ storage, folder, readConfig, rea
       if (!verified && rejection instanceof RequestError) throw rejection;
       check(verified && trace?.sessionId, 'Harness 未返回飞书发布回执', 502);
       const existing = records.get(id);
-      if (existing?.receipt?.version === verified.version) records.set(id, { ...existing, trace });
-      return { ...status(customer, snapshot.version), published: true };
+      if (existing?.document?.version === verified.document.version) records.set(id, { ...existing, trace });
+      return { ...status(customer, snapshot.version), published: verified.table?.version === snapshot.version };
     } finally {
       running.delete(id);
       if (cwd && dirname(resolve(cwd)) === resolve(dir)) rmSync(cwd, { recursive: true, force: true });

@@ -10,7 +10,7 @@ import { canReadOwner } from './authorization.mjs';
 
 export function createFollowupServices({ storage, settings, accounts, getLead, readMessages, dossiers, gradeSuggestions,
   appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
-  harness, canWrite, isSandbox, folder, now }) {
+  harness, canWrite, isSandbox, folder, now, companyIdentity, accessTokenFor }) {
   const original = () => ({
     base: feishuConfig.base, table: originalCustomers() ? wecomReportTable() : settings.env.DSH_SALES_FEISHU_MASTER_TABLE,
     keyField: originalCustomers() ? '同步键' : '客户 ID', url: feishuConfig.url,
@@ -21,8 +21,22 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
   };
   const transport = () => {
     const api = feishuTransport.application();
-    return api ? createFollowupFeishuTransport(api) : null;
+    return api ? createFollowupFeishuTransport(api, { accessTokenFor }) : null;
   };
+  function membersFor(id) {
+    const tenant = companyIdentity?.()?.tenantKey;
+    const app = settings.env.DSH_SALES_FEISHU_APP_ID?.trim();
+    const person = accounts.directory.get(id);
+    if (!tenant || person?.feishu_tenant !== tenant) return [];
+    const openId = app && accounts.directory.feishuOpenIdFor(id, app, tenant);
+    const company = companyIdentity();
+    const unionId = accounts.directory.feishuUnionIdFor(id, tenant, company.feishuProviders?.[app] ?? company.providerId);
+    return [
+      ...(person.feishu_user_id ? [{ member_type: 'userid', member_id: person.feishu_user_id }] : []),
+      ...(openId ? [{ member_type: 'openid', member_id: openId }] : []),
+      ...(unionId ? [{ member_type: 'unionid', member_id: unionId }] : []),
+    ];
+  }
   let heartbeat;
   const proxyRunner = { status() {
     return heartbeat && now() - heartbeat.at < 20000 && heartbeat.ready
@@ -60,10 +74,13 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     readTarget, harness, testPublication, status: () => harness?.status() || proxyRunner.status(),
     publicationBlock: () => !canWrite() ? '只读验收，档案留在工作台' : !readTarget() ? '飞书档案位置待配置' :
       !transport() ? '飞书发布应用待配置' : '',
-    publish: { run: (...args) => publisher.run(...args), tick: () => publisher.tick() }, now, dateFor: businessDate,
+    publish: { run: (...args) => publisher.run(...args), tick: () => publisher.tick(),
+      aclStatus: (...args) => publisher.aclStatus(...args), needsMigration: id => publisher.needsMigration(id) }, now, dateFor: businessDate,
   });
   publisher = createFollowupPublisher({ storage, source: followup.source, readTarget, transport,
-    checkInput: followup.checkInput, expectedRow: id => customerMaster.originalReceipt(id), canWrite, now });
+    checkInput: followup.checkInput, expectedRow: id => customerMaster.originalReceipt(id), canWrite, now, membersFor,
+    ownerFor: id => getLead(id)?.owner?.id,
+    formerOwnersFor: id => (getLead(id)?.events || []).filter(event => event.type === 'handoff').map(event => event.fromOwner?.id) });
 
   async function configuration(request, actor = 'manager') {
     if (request.method === 'GET') {
@@ -105,12 +122,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
       for (const token of Object.values(target.parents)) {
         if ((await api.node(token))?.parent_node_token !== target.rootNode) throw new RequestError(409, '销售目录不在客户跟进根节点下');
       }
-      const fields = await feishuTransport.application().call(['base', '+field-list', '--base-token', target.base, '--table-id', target.table]);
-      if (![target.keyField, target.linkField, target.progressField].every(name => fields.fields.some(row => row.name === name)) ||
-          !fields.fields.some(row => row.name === target.linkField && ['url', 'text'].includes(row.type)) ||
-          !fields.fields.some(row => row.name === target.progressField && row.type === 'text')) {
-        throw new RequestError(409, '原表缺少匹配键、跟进档案或进度摘要字段');
-      }
+      await api.preflight(target);
       return reply(200, { checked: true, message: '目录和原表字段已读通。发布权限以实际发布回执为准。' });
     }
     if (body.action !== 'save' || !body.config || typeof body.config.enabled !== 'boolean') throw new RequestError(400, '档案设置格式有误');
@@ -120,5 +132,5 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
     settings.setMany({ followup: config });
     return reply(200, { saved: true, config });
   }
-  return { ...followup, configuration, heartbeat(ready) { heartbeat = { ready, at: now() }; }, auto: () => readTarget()?.auto === true };
+  return { ...followup, configuration, heartbeat(ready) { heartbeat = { ready, at: now() }; }, configured: () => Boolean(readTarget()) };
 }

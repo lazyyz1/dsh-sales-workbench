@@ -784,9 +784,10 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     command + '" ' + attrs + '>' + caption + '</button>';
   async function followRequest(query = {}, body) {
     let response;
+    const publication = ['retry-sync', 'keep-feishu', 'overwrite-ai'].includes(body?.action);
     try {
       response = await fetch(followupUrl + '?' + new URLSearchParams({ lead: state.leadId, ...query }), {
-        signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(body?.action === 'publish-test' ? 80000 : body?.action === 'retry-sync' ? 55000 : 12000)]),
+        signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(body?.action === 'publish-test' ? 80000 : publication ? 55000 : 12000)]),
         ...(body && { method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ id: state.leadId, ...body }) }),
       });
@@ -796,7 +797,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     }
     onSession?.(response);
     const result = await response.json().catch(() => null);
-    if (!response.ok || !result) throw new Error(result?.error || '跟进档案暂不可用');
+    if (!response.ok || !result) throw Object.assign(new Error(result?.error || '跟进档案暂不可用'), { status: response.status });
     return result;
   }
   const shouldPollFollowup = task =>
@@ -884,6 +885,21 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         escapeHtml(when.at ? followTime(when.at) : when.date) + '</p>' : '') + fold('判断依据', basis) + '</section>';
   }
 
+  function followupConflict(conflict, canEdit) {
+    if (!conflict) return '';
+    const paragraphs = lines => lines.map(line => '<p>' + escapeHtml(line) + '</p>').join('');
+    const remote = conflict.feishu.map(block => (block.changed ? '已修改 · ' : '') + (block.text || '〔非文本或空白区块〕'));
+    const removed = conflict.removed.map(block => block.text || '〔非文本或空白区块〕');
+    const attrs = 'data-revision="' + escapeHtml(conflict.revision) + '" data-version="' + escapeHtml(conflict.version) + '"' +
+      (state.busy ? ' disabled' : '');
+    return '<section class="analysis-block followup-conflict" aria-label="飞书 AI 概览差异"><h3>飞书 AI 概览差异</h3>' +
+      '<p>核对版本 ' + escapeHtml(conflict.revision) + '</p><div class="followup-diff">' +
+      '<section><h4>飞书当前版</h4>' + (paragraphs(remote) || '<p>概览为空</p>') +
+      (removed.length ? '<details><summary>已移除区块</summary>' + paragraphs(removed) + '</details>' : '') + '</section>' +
+      '<section><h4>AI 拟写版</h4>' + paragraphs(conflict.ai) + '</section></div>' + (canEdit ? '<div class="actions">' +
+      followButton('keep-feishu', '保留飞书人工版', attrs) + followButton('overwrite-ai', '用 AI 最新版覆盖', attrs) + '</div>' : '') + '</section>';
+  }
+
   function renderFollowup() {
     const data = state.followup;
     const readError = state.followupError
@@ -907,29 +923,41 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       data.stale ? (data.version ? '有资料待整理，已保存的纪要仍可查看' : '待整理') :
       task?.review && task.state === 'saved' ? '复盘已保存到跟进档案' :
       task?.noProgress ? '本轮没有值得新增的进展' : '已整理并保存到工作台');
-    const syncLabel = pilot?.available ? (pilot.receipt?.current ? '测试表已核对' : data.stale || !data.version ?
-      '先整理并保存当前档案' : '可手动发布到测试表') :
-      sync?.synced ? '已同步' : data.publicationBlock || sync?.issue || followStatus[sync?.phase] || '待首次发布';
+    const syncLabel = sync?.synced ? '已同步' : sync?.issue || data.publicationBlock || followStatus[sync?.phase] || '待首次发布';
+    const receipt = (label, value, waiting) => '<p class="followup-sync"><strong>' + label + '</strong> · ' +
+      escapeHtml(value?.version === data.version && value ? '已核对' : waiting) + '</p>';
     const subtitle = data.coverage.total ? '已整理 ' + data.coverage.done + '/' + data.coverage.total + (data.selectionMode ? ' 段会话已核对' : ' 组沟通资料') +
       (data.coverage.pending ? ' · 剩余 ' + data.coverage.pending + ' 组' : '') : '';
     const completedAt = task?.finishedAt && task.state === 'saved' ? '保存于 ' + followTime(task.finishedAt) : '';
     const retrySelection = data.selectionMode && data.coverage.pending > 0;
     const buttonLabel = feedback?.pending ? '正在提交…' : retrySelection ? '继续整理此会话' : '整理此会话';
-    const retrySync = data.canEdit && data.targetConfigured && sync && !sync.synced && !data.publicationBlock
+    const retrySync = data.canEdit && data.targetConfigured && sync && !sync.synced && !data.publicationBlock && !sync.conflict
       ? followButton('follow-retry', '重试同步', state.busy ? 'disabled' : '') : '';
     const documentUrl = pilot?.receipt?.url || sync?.url;
-    const allowedLink = /^https:\/\/(?:[a-z0-9-]+\.)?feishu\.cn\/(?:wiki|docx)\/[A-Za-z0-9_-]+$/i.test(documentUrl || '');
+    const allowedLink = url => /^https:\/\/(?:[a-z0-9-]+\.)?feishu\.cn\/(?:wiki|docx)\/[A-Za-z0-9_-]+$/i.test(url || '');
+    const continuations = (sync?.document?.pages || []).filter(allowedLink);
     return '<section aria-label="客户跟进档案"><div class="actions">' +
       (canOrganize && !running ? followButton('follow-organize', buttonLabel, state.busy || blocked || !data.availableSources && !retrySelection ? 'disabled' : '') : '') +
       ((data.canCancel ?? data.canEdit) && running ? followButton('follow-cancel', '取消整理', state.busy ? 'disabled' : '') : '') +
       (data.canEdit ? followButton('follow-add', '补充跟进') : '') + followButton('follow-full', '完整档案') +
       (pilot?.available ? followButton('follow-publish-test', '发布到飞书测试表',
         state.busy || blocked || running || data.stale || !data.version ? 'disabled' : '') : '') +
-      (allowedLink ? '<a class="button secondary" href="' + escapeHtml(documentUrl) + '" target="_blank" rel="noreferrer">打开飞书</a>' : '') +
+      (allowedLink(documentUrl) ? '<a class="button secondary" href="' + escapeHtml(documentUrl) + '" target="_blank" rel="noreferrer">打开飞书</a>' : '') +
       '</div><div class="analysis-block followup-status"><h3>整理状态</h3><p role="' +
       (feedback?.error || task?.state === 'failed' ? 'alert" class="followup-error' : 'status') + '">' + escapeHtml(label) + '</p>' +
       (subtitle ? '<small>' + escapeHtml(subtitle + (completedAt ? ' · ' + completedAt : '')) + '</small>' : '') +
-      '<p class="followup-sync"><strong>飞书</strong> · ' + escapeHtml(syncLabel) + '</p>' + retrySync + readError + '</div>' +
+      '<p class="followup-sync"><strong>飞书</strong> · ' + escapeHtml(syncLabel) + '</p>' +
+      receipt('文档正文', sync?.document, sync?.conflict ? '概览待确认' : '待发布') +
+      receipt('Bitable', sync?.table, sync?.tableIssue ? '待同步 · ' + sync.tableIssue : '待同步') +
+      (continuations.length ? '<details><summary>跟进纪要续篇</summary><ol>' + continuations.map((url, index) =>
+        '<li><a href="' + escapeHtml(url) + '" target="_blank" rel="noreferrer">续篇 ' + (index + 1) + '</a></li>').join('') + '</ol></details>' : '') +
+      (sync?.document?.overview === 'kept-feishu' ? '<p>AI 概览已保留飞书人工版</p>' : '') +
+      (data.acl?.status === 'acl-review-needed' ? '<p class="followup-error" role="alert">转接权限待核查 · ' +
+        escapeHtml(data.acl.issues.join('；')) + '</p>' + followButton('follow-refresh', '刷新权限状态') :
+        data.acl?.status === 'verified' ? '<p>转接权限已核对</p>' : '') +
+      (pilot?.available ? receipt('测试文档', pilot.document, '待发布') + receipt('测试 Bitable', pilot.table,
+        pilot.tableIssue ? '待同步 · ' + pilot.tableIssue : '待同步') : '') + retrySync + readError + '</div>' +
+      followupConflict(sync?.conflict, data.canEdit && !data.stale && !data.publicationBlock) +
       followupRecommendationCard(data.recommendation) + '<div class="analysis-block"><h3>当前概况</h3><p>' + escapeHtml(picture.owner.name + ' · ' + picture.stage) + '</p><p>' +
       escapeHtml(data.progress?.text || '尚无已整理的实际结果') + '</p><p>' +
       escapeHtml(picture.contact.stopped ? '停止联系' : picture.contact.description || '按已确认渠道沟通') + '</p>' +
@@ -980,6 +1008,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       if (id !== state.leadId || lifecycle.signal.aborted) return;
       if (dialog.open && byId('dialog-error')) byId('dialog-error').textContent = error.message;
       else state.followupFeedback = { text: error.message, error: true };
+      if (error.status === 409 && ['keep-feishu', 'overwrite-ai'].includes(body.action)) await readFollowup();
     } finally { state.busy = ''; if (!lifecycle.signal.aborted) paintAssistant(); }
   }
 
@@ -1215,6 +1244,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       case 'follow-cancel': void writeFollowup({ action: 'cancel' }); break;
       case 'follow-review': void writeFollowup({ action: 'review-followup', group: data.group }); break;
       case 'follow-retry': void writeFollowup({ action: 'retry-sync' }); break;
+      case 'keep-feishu':
+      case 'overwrite-ai': void writeFollowup({ action: data.command, revision: Number(data.revision), version: data.version }); break;
       case 'follow-publish-test': void writeFollowup({ action: 'publish-test', version: state.followup?.version }); break;
       case 'follow-full': void fullFollowup(); break;
       case 'follow-next': {

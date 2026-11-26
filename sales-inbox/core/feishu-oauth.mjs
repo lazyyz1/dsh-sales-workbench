@@ -28,6 +28,8 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp,
   const credentials = () => getApp?.() || { id: settings.appId, secret: settings.appSecret };
   const flows = new Map();
   const byState = new Map();
+  const followupTokens = new Map();
+  const followupScope = 'docs:permission.member:auth';
 
   function discard(key) {
     const flow = flows.get(key);
@@ -37,6 +39,7 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp,
 
   function sweep() {
     for (const [key, flow] of flows) if (flow.until <= now()) discard(key);
+    for (const [id, credential] of followupTokens) if (credential.until <= now()) followupTokens.delete(id);
   }
 
   function setFlow(response, key, age, secure) {
@@ -60,7 +63,8 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp,
     const login = new URL(authorize);
     const { id: appId } = credentials();
     login.search = new URLSearchParams({
-      client_id: appId, response_type: 'code', redirect_uri: redirect.href, scope: 'auth:user.id:read',
+      client_id: appId, response_type: 'code', redirect_uri: redirect.href,
+      scope: 'auth:user.id:read' + (settings.followupAccessProbe === true ? ' ' + followupScope : ''),
       state, code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
     });
     const flow = { state, verifier, appId, url: login.href, until: now() + lifetime * 1000,
@@ -86,6 +90,14 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp,
   }
 
   return {
+    followupAccessToken(id) {
+      const saved = followupTokens.get(id);
+      if (saved?.until > now() && saved.tenant === companyIdentity()?.tenantKey && saved.appId === credentials().id) {
+        try { if (accounts.currentSession(saved.session) === id) return saved.token; }
+        catch { /* Revoked sessions cannot supply an access probe. */ }
+      }
+      followupTokens.delete(id);
+    },
     async teamAppId() { return credentials().id; },
     async configureTeamApp() { throw new Error('请在独立服务配置文件中修改飞书网页授权应用'); },
     async web(request, endpoint, secure) {
@@ -98,6 +110,11 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp,
       if (!flow.identity && !flow.error) return pending(flow);
       discard(key);
       const session = flow.identity && accounts.loginCompanyFeishu(flow.identity, companyIdentity(), secure, flow.issuedAtEpoch);
+      if (session && flow.followupCredential) {
+        const { appId, tenantKey } = flow.identity;
+        const signedIn = accounts.teamSession(session.headers.get('set-cookie'), appId, tenantKey);
+        if (signedIn) followupTokens.set(signedIn.person.id, { ...flow.followupCredential, appId, tenant: tenantKey, session: signedIn });
+      }
       return setFlow(session || json({ error: flow.error || '请在飞书切换到本公司的组织身份，再重新登录' }, 403),
         '', 0, secure);
     },
@@ -136,6 +153,10 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp,
         if (now() >= flow.until || flows.get(key) !== flow) return callbackPage(410, '飞书授权已过期。请返回工作台重新登录。');
         flow.identity = { appId, openId: data.open_id, tenantKey: data.tenant_key, unionId: data.union_id,
           userId: data.user_id, name: data.name };
+        if (settings.followupAccessProbe === true && typeof token.scope === 'string' &&
+            token.scope.split(/\s+/).includes(followupScope) && token.expires_in > 0) {
+          flow.followupCredential = { token: token.access_token, until: now() + Math.min(token.expires_in, 7200) * 1000 };
+        }
         return callbackPage(200, '飞书身份已核验。请返回发起登录的工作台窗口。');
       } catch {
         flow.error = '无法完成飞书网页授权，请稍后重试';

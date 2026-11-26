@@ -182,8 +182,8 @@ test('F01–F06 F12 F13 F23 F24 F30 F43 F46, H03 H06 H12: one stored version dri
   const document = env.api.documents.get(binding.documentId);
   const content = env.service.source.versions.get(customer + '|' + current.version);
   const written = document.blocks.filter(block => block.id !== 'human-note').map(block => block.text);
-  assert.deepEqual(written, renderFollowupDocument(content, binding.marker));
-  assert.equal(document.blocks[0].text, '老板人工补充');
+  assert.deepEqual(written, renderFollowupDocument(content));
+  assert.equal(document.blocks.at(-1).text, '老板人工补充');
   assert.deepEqual(document.comments, ['保留评论']);
   assert.match(written.join(''), /负责人 测试销售甲|主要卡点 报价待确认/);
   assert.equal(env.api.table.fields.跟进档案.link, current.sync.url);
@@ -348,19 +348,20 @@ test('F32 F35: a missing original row does not create a row, and manual clearing
   assert.equal(env.api.table.fields.跟进档案, null);
 });
 
-test('F26 F27 F30 F31: table retry reads the current managed region before publishing the link', async t => {
+test('F26 F27 F30 F31: table retry uses the saved document receipt even if its overview changed', async t => {
   const env = fixture(t);
   env.api.errors.writeRow = syncError('表写入权限不足', 403, true);
   const pending = await saveFixture(env);
   assert.ok(pending.saved.publish.document);
   const binding = env.storage.doc('customer-followup-bindings').get(customer + '|' + env.target.id);
-  const block = env.api.documents.get(binding.documentId).blocks.find(item => item.id === binding.blocks[0].id);
+  const block = env.api.documents.get(binding.documentId).blocks.find(item => item.id === binding.ledger.overview[0].id);
   block.text = '已经人工改过托管区';
+  env.api.errors.doc = new Error('表格重试不会读取或重写正文');
   delete env.api.errors.writeRow;
   await env.publisher.run(pending.saved.publish.id, { retry: true });
-  assert.equal(env.view().sync.synced, false);
-  assert.match(env.view().sync.issue, /系统区有新修改/);
-  assert.equal(env.api.table.fields.跟进档案, undefined);
+  assert.equal(env.view().sync.synced, true);
+  assert.equal(block.text, '已经人工改过托管区');
+  assert.equal(env.api.table.fields.跟进档案.link, pending.saved.publish.url);
 });
 
 test('F27 F34 F36, H08 H13: stale ownership cannot publish, known old document stays fixed on handoff', async t => {
@@ -369,7 +370,7 @@ test('F27 F34 F36, H08 H13: stale ownership cannot publish, known old document s
   await env.publisher.bind(customer, owner.id, older.node_token);
   await saveFixture(env);
   const doc = env.api.documents.get(older.obj_token);
-  assert.equal(doc.blocks[0].text, '老板人工补充');
+  assert.equal(doc.blocks.at(-1).text, '老板人工补充');
   const handoff = { type: 'handoff', at: baseAt, actor: owner.name, text: '已转交', toOwner: secondOwner };
   env.add(msg('first-after', '请求更新'));
   const task = env.service.claim(env.request().id);

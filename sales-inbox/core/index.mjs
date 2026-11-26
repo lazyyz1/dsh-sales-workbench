@@ -239,7 +239,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const followup = createFollowupServices({ storage, settings, accounts, getLead, readMessages, dossiers, gradeSuggestions,
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
     harness: config.followupHarness, canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
-    isSandbox: () => sandbox.settings().enabled, folder, now });
+    isSandbox: () => sandbox.settings().enabled, folder, now, companyIdentity, accessTokenFor: feishuLogin.followupAccessToken });
   function ownedLeadsFor(actor) {
     const id = actorId(actor);
     return id ? load(typeof actor === 'string' && id !== 'manager' ? id : undefined)
@@ -373,6 +373,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     },
     onError: error => logger.warn('[sales-inbox] 新客群提醒发送待确认', error.status || error.code || error.name),
   });
+  const scheduledFollowup = config.followupHarness || config.followupBridge || !portraitAcceptance && followup.configured();
   const scheduler = createScheduler([
     ...(platform.hasSubscribers ? [['platform-outbox', 2000, platform.drain, '平台事件投递失败']] : []),
     ...(!portraitAcceptance ? [['notifications', 15000, notices.tick, '工作台通知任务失败']] : []),
@@ -386,9 +387,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ] : []),
     ...(!portraitAcceptance ? [
       ['daily-upload', 60000, daily.tick, '日报自动上传任务失败'],
-      ['customer-analysis', 10000, analysisTick, '客户档案任务暂时无法处理'],
+      ['customer-analysis', 10000, async stopped => {
+        if (!scheduledFollowup && followup.configured()) await followup.tick({ stopped });
+        if (!stopped()) await analysisTick(stopped);
+      }, '客户档案任务暂时无法处理'],
     ] : []),
-    ...(config.followupHarness || config.followupBridge || followup.auto() ? [
+    ...(scheduledFollowup ? [
       ['customer-followup', 6000, stopped => followup.tick({ stopped, manualOnly: portraitAcceptance }), '客户跟进档案任务暂时无法处理'],
     ] : []),
     ...(hostCollection && intakeEnabled() && config.syncDaemon !== false ? [
