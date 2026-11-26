@@ -35,7 +35,7 @@ export function apply(ctx) {
       publicOrigin: process.env.DSH_SALES_PUBLIC_ORIGIN,
       archiveHome: process.env.DSH_SALES_ARCHIVE_HOME,
       transcribe,
-      createFeishuLogin: args => createHarnessSalesFeishuLogin({ ...args, ctx, profileHome: process.env.DSH_HOME }),
+      createFeishuLogin: args => createHarnessSalesFeishuLogin({ ...args, ctx }),
     },
   });
   if (proxy && process.env.DSH_SALES_ASR_BRIDGE_TOKEN) ctx.effect(() => {

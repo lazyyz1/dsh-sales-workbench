@@ -1,8 +1,5 @@
 import { staffQrData } from './core/staff-qr.mjs';
 import { randomBytes } from 'node:crypto';
-import { createRequire } from 'node:module';
-import { dirname, join } from 'node:path';
-import { pathToFileURL } from 'node:url';
 
 const accountsUrl = 'https://accounts.feishu.cn';
 const api = 'https://open.feishu.cn/open-apis';
@@ -23,9 +20,7 @@ function verifiedUrl(value) {
   return link.href;
 }
 
-export function createHarnessSalesFeishuLogin({ ctx, accounts, profileHome, companyIdentity, getApp, settings, fetchImpl, now }) {
-  const require = createRequire(import.meta.url);
-  const pluginPackage = () => require.resolve('dsh-feishu/package.json');
+export function createHarnessSalesFeishuLogin({ ctx, accounts, companyIdentity, getApp, settings, fetchImpl, now }) {
   const credentials = () => ctx.get('credentials');
   async function getTeamApp() {
     const configured = getApp?.();
@@ -33,17 +28,6 @@ export function createHarnessSalesFeishuLogin({ ctx, accounts, profileHome, comp
     const record = await credentials()?.readRecord?.(teamAppRecord);
     return record?.payload?.appId && record.payload.secret
       ? { id: record.payload.appId, secret: record.payload.secret } : null;
-  }
-  async function getPersonalApp() {
-    if (!profileHome) return null;
-    const pluginPath = dirname(pluginPackage());
-    const { readEntryFile } = await import(pathToFileURL(join(pluginPath, 'lib', 'entry-config.js')).href);
-    const entry = readEntryFile(join(profileHome, 'profiles', 'web', 'cordis.patch.yml'));
-    const { appId, appSecretRef, brand } = entry.values || {};
-    if (entry.ok !== true || !/^cli_[A-Za-z0-9]+$/.test(appId || '') ||
-        typeof appSecretRef !== 'string' || (brand && brand !== 'feishu')) return null;
-    const resolved = await credentials()?.resolve(appSecretRef);
-    return typeof resolved?.value === 'string' && resolved.value ? { id: appId, secret: resolved.value } : null;
   }
   const login = createSalesFeishuLogin({
     accounts, companyIdentity, getApp: getTeamApp, fetchImpl, now,
@@ -58,8 +42,6 @@ export function createHarnessSalesFeishuLogin({ ctx, accounts, profileHome, comp
       if (!/^cli_[A-Za-z0-9]{8,64}$/.test(id) || !/^[!-~]{12,350}$/.test(secret)) {
         throw new Error('请填写企业自建应用的 App ID 和 App Secret。');
       }
-      const personal = await getPersonalApp().catch(() => null);
-      if (id === personal?.id) throw new Error('请填写面向同事的企业自建应用。当前应用是原个人 CLI 应用。');
       const store = credentials();
       if (!settings && !store?.modifyRecord) throw new Error('凭据存储尚未就绪，请在主机上重试。');
       try {
