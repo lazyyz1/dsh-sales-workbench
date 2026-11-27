@@ -285,7 +285,7 @@
       useEffect(() => {
         if (showMaster || role === 'manager') return;
         const request = new AbortController();
-        dailyRequest(role, null, request.signal, 'personnel-preview', null, yesterday)
+        dailyRequest(role, null, request.signal, 'receipt', null, yesterday)
           .then(result => setYesterdayUploaded(Boolean(result.receipt)), () => {});
         return () => request.abort();
       }, [role, showMaster, yesterday, revision]);
@@ -562,7 +562,7 @@
         void read(salesApi('notification-status', null, request.signal), setLedger, setLedgerError);
         if (admin) void read(salesApi('people', null, request.signal), result => setDirectory(result.people || []));
         return () => request.abort();
-      }, [admin, revision, data]);
+      }, [admin, revision, data.person?.id]);
       if (!report) return h('section', { className: 'sales-daily' },
         caption(error || '正在读取团队数据…', { role: error ? 'alert' : 'status' }),
         error && button('重新读取', { onClick: () => setRevision(value => value + 1) }));

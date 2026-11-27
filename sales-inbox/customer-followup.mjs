@@ -8,6 +8,7 @@ import { RequestError } from './core/request-error.mjs';
 import { readBody, reply } from './core/http.mjs';
 import { followupRecommendation } from './followup-recommendation.mjs';
 import { customerEvidence } from './customer-evidence.mjs';
+import { projectionValue } from './store/projection.mjs';
 
 const rule = 'followup-v1';
 const maxParts = 4;
@@ -67,7 +68,11 @@ function pictureOf(lead, dossier, rating, appointments, actions, dateFor) {
 }
 
 function readTimeline(lead, messages, dateFor, readRecordings) {
-  const { chats, calls, recordingSources } = customerEvidence(lead, () => messages, readRecordings);
+  const evidence = customerEvidence(lead, () => messages, readRecordings);
+  return projectionValue([readTimeline, lead, evidence, dateFor], () => projectTimeline(lead, evidence, dateFor));
+}
+
+function projectTimeline(lead, { chats, calls, recordingSources }, dateFor) {
   const callForNote = new Map(calls.filter(call => call.recordings.some(recording => recording.transcript))
     .flatMap(call => call.notes.map(note => [note, call.callId])));
   const groups = new Map();
@@ -127,7 +132,7 @@ function readTimeline(lead, messages, dateFor, readRecordings) {
     }
     return result;
   }).sort((a, b) => (a.at || '').localeCompare(b.at || '') || a.id.localeCompare(b.id));
-  const lastBy = type => messages.findLast(message => message.direction === type && iso(message.at))?.at || null;
+  const lastBy = type => chats.findLast(message => message.direction === type && iso(message.at))?.at || null;
   return { units, events, lastSales: iso(lastBy('outgoing')), lastReply: iso(lastBy('incoming')) };
 }
 

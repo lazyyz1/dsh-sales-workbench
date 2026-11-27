@@ -9,6 +9,7 @@ import { RequestError } from './request-error.mjs';
 import { isRetired } from '../retired-tables.mjs';
 import { purchasePlanApplies } from '../purchase-grading.mjs';
 import { customerTransfers } from '../customer-transfers.mjs';
+import { projectionValue } from '../store/projection.mjs';
 
 export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig,
   chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
@@ -53,21 +54,30 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
   }
 
   function load(ownerId) {
+    return projectionValue([load, ownerId], () => readLeads(ownerId));
+  }
+
+  const mappedPeople = () => projectionValue([mappedPeople], () => new Map(accounts.mappedMembers().map(person => [person.id, person])));
+  function withOwnerName(lead) {
+    const person = mappedPeople().get(lead.owner?.id);
+    return person ? { ...lead, owner: person } : lead;
+  }
+
+  function readLeads(ownerId) {
     const claims = Map.groupBy(localWeCom.claimEvents(), ([id]) => id);
     const contacts = storage.listCustomers({ ownerId }).map(row => row.body);
     if (storage.readOnly && !storage.sqlite) contacts.push(...localWeCom.importedLeads().filter(lead => !ownerId || lead.owner?.id === ownerId));
-    const people = new Map(accounts.mappedMembers().map(person => [person.id, person]));
-    return contacts.filter(lead => supported(lead.id)).map(lead => {
-      const person = people.get(lead.owner?.id);
-      return projectLead(person ? { ...lead, owner: person } : lead, claims.get(lead.id)?.map(([, event]) => event));
-    });
+    return contacts.filter(lead => supported(lead.id)).map(lead =>
+      projectLead(withOwnerName(lead), claims.get(lead.id)?.map(([, event]) => event)));
   }
 
-  function getLead(id) {
+  function getLead(id, { direct = false } = {}) {
     if (!supported(id)) return;
-    if (storage.readOnly) return load().find(lead => lead.id === id);
-    const row = storage.getCustomer(id);
-    if (row) return projectLead(row.body, localWeCom.claimEvents(id).map(([, event]) => event));
+    return projectionValue([getLead, id, direct], () => {
+      if (storage.readOnly && (!direct || !storage.sqlite)) return load().find(lead => lead.id === id);
+      const row = storage.getCustomer(id);
+      if (row) return projectLead(row.body, localWeCom.claimEvents(id).map(([, event]) => event));
+    });
   }
 
   function updateLead(id, mutate) {
@@ -402,7 +412,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       },
   }];
 
-  return { load, getLead, updateLead, peopleFor, projectCustomer, projectCustomers, payload, syncWeComLead, withLeadRefresh, transferCustomer,
+  return { load, getLead, withOwnerName, updateLead, peopleFor, projectCustomer, projectCustomers, payload, syncWeComLead, withLeadRefresh, transferCustomer,
     wecomWorker, importWeCom, changeWeComLifecycle, ingestNewCustomer, applyLifecycle, retryIntake, intakeStatus,
     busy: id => refreshingLeadData || (id ? wecomBusy.has(id) : wecomBusy.size > 0),
     routes };

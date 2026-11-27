@@ -2,7 +2,8 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { entriesFor, files, isSingle, readLegacyJson, singletonKey } from './layout.mjs';
 import { hasCompletedMigration, migrateJsonToSqlite } from './migrate.mjs';
-import { connect, databaseName, immediate, insertCustomer, putDocument } from './schema.mjs';
+import { connect, databaseName, ensureSessionIndex, immediate, insertCustomer, putDocument } from './schema.mjs';
+import { projectionDatabase, projectionValue } from './projection.mjs';
 import { ensurePeopleSchema, peopleMigration } from '../people.mjs';
 import { rekeyPeopleRows } from '../people-references.mjs';
 
@@ -52,6 +53,8 @@ function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavail
   const filename = join(folder, databaseName);
   let activeDb;
   let sharedDb;
+  const readKey = {};
+  const project = (keys, read) => activeDb ? read() : projectionValue([readKey, ...keys], read);
   const unavailable = () => new WorkbenchStorageError(503, peopleUnavailable ? peopleUpgradeMessage :
     '工作台迁移失败，当前为只读模式。请核对服务端迁移日志。');
   function runOn(db, work) {
@@ -62,8 +65,7 @@ function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavail
   function read(query) {
     if (activeDb) return query(activeDb);
     if (sharedDb) return query(sharedDb);
-    const db = connect(filename, true);
-    try { return query(db); } finally { db.close(); }
+    return projectionDatabase(filename, query);
   }
   function transaction(work) {
     if (migrationError) throw unavailable();
@@ -83,16 +85,22 @@ function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavail
       return fallback;
     }
   }
-  function listCustomers({ ownerId } = {}) {
+  function listCustomers({ ownerId, ownerIds } = {}) {
+    const owners = ownerIds === undefined ? ownerId === undefined ? undefined : [ownerId] : [...new Set(ownerIds)];
+    if (owners?.length === 0) return [];
     if (migrationError && !sqlite) {
       const single = legacyFile('lead.json', null);
       const leads = legacyFile('leads.json', single?.id ? [single] : []);
       return (Array.isArray(leads) ? leads : []).filter(lead => lead?.id &&
-        (ownerId === undefined || (lead.owner?.id ?? null) === ownerId))
+        (!owners || owners.includes(lead.owner?.id ?? null)))
         .map(body => ({ id: body.id, owner_id: body.owner?.id ?? null, version: 0, body }));
     }
-    return read(db => (ownerId === undefined ? db.prepare('SELECT * FROM customers ORDER BY rowid').all()
-      : db.prepare('SELECT * FROM customers WHERE owner_id IS ? ORDER BY rowid').all(ownerId)).map(decode));
+    return read(db => {
+      if (!owners) return db.prepare('SELECT * FROM customers ORDER BY rowid').all().map(decode);
+      if (owners.length === 1) return db.prepare('SELECT * FROM customers WHERE owner_id IS ? ORDER BY rowid').all(owners[0]).map(decode);
+      const matches = 'owner_id IN (SELECT value FROM json_each(?))' + (owners.includes(null) ? ' OR owner_id IS NULL' : '');
+      return db.prepare('SELECT * FROM customers WHERE ' + matches + ' ORDER BY rowid').all(JSON.stringify(owners)).map(decode);
+    });
   }
   function getCustomer(id) {
     return migrationError && !sqlite ? listCustomers().find(row => row.id === id)
@@ -121,9 +129,14 @@ function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavail
   }
 
   function doc(namespace) {
+    const readProjected = ['sales-accounts', 'sales-session-limits'].includes(namespace)
+      ? (_keys, read) => read() : project;
     function entries() {
+      return readProjected(['entries', namespace], readEntries);
+    }
+    function readEntries() {
       if (!migrationError || sqlite) return read(db => db.prepare('SELECT key, body FROM documents WHERE namespace = ? ORDER BY rowid')
-        .all(namespace).map(row => [row.key, JSON.parse(row.body)]));
+        .all(namespace).map(row => [row.key, readProjected(['document', namespace, row.key], () => JSON.parse(row.body))]));
       const name = legacyNames.get(namespace);
       if (!name || name === 'leads.json') return [];
       const data = legacyFile(name);
@@ -134,10 +147,10 @@ function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavail
         return [];
       }
     }
-    const get = key => migrationError && !sqlite ? entries().find(([id]) => id === key)?.[1] : read(db => {
+    const get = key => readProjected(['document', namespace, key], () => migrationError && !sqlite ? entries().find(([id]) => id === key)?.[1] : read(db => {
       const row = db.prepare('SELECT body FROM documents WHERE namespace = ? AND key = ?').get(namespace, key);
       return row && JSON.parse(row.body);
-    });
+    }));
     const set = (key, value) => transaction(() => putDocument(activeDb, namespace, key, value));
     return {
       get, set, entries,
@@ -157,18 +170,22 @@ function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavail
 
   function readFile(name, fallback) {
     if (!Object.hasOwn(files, name)) throw new Error('未知工作台业务文件：' + name);
-    if (migrationError && !sqlite) return legacyFile(name, fallback);
+    const value = project(['file', name], () => readBusinessFile(name));
+    return value === undefined ? fallback : value;
+  }
+
+  function readBusinessFile(name) {
+    if (migrationError && !sqlite) return legacyFile(name);
     if (name === 'leads.json') return listCustomers().map(row => row.body);
     const namespace = files[name];
     const data = doc(namespace);
     if (isSingle(namespace)) {
-      const value = data.get(singletonKey);
-      return value === undefined ? fallback : value;
+      return data.get(singletonKey);
     }
     const entries = data.entries();
     if (entries.length === 1 && entries[0][0] === singletonKey && entries[0][1] === null &&
         name === 'customer-dossier-target.json') return null;
-    return entries.length ? Object.fromEntries(entries) : fallback;
+    return entries.length ? Object.fromEntries(entries) : undefined;
   }
   function writeFile(name, value) {
     if (!Object.hasOwn(files, name) || name === 'leads.json') throw new Error('无法按文档写入业务文件：' + name);
@@ -200,7 +217,10 @@ export function initializeWorkbench(folder, { log = console.error, requirePeople
     else {
       migrateJsonToSqlite(folder, { apply: true });
       const db = connect(join(folder, databaseName));
-      try { ensurePeopleSchema(db); } finally { db.close(); }
+      try {
+        ensurePeopleSchema(db);
+        ensureSessionIndex(db);
+      } finally { db.close(); }
       sqlite = true;
     }
   }

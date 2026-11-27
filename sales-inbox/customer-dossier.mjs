@@ -1,4 +1,5 @@
 import { createReviewData } from './communication-review.mjs';
+import { projectionValue } from './store/projection.mjs';
 import { contextHash } from './customer-ai-context.mjs';
 import { redactConversationText } from './sales-grading.mjs';
 import { dossierExtractionRequest, extraDossierFields, retainSupportedFacts, dossierRuleVersion, factClauses, factIdentity,
@@ -159,8 +160,14 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
   hasModel = () => Boolean(generate), previewOnly = false }) {
   const data = createReviewData(file);
   const running = new Map();
+  const contactCorrectionFor = previous => previous?.overrides?.contact?.reason ? previous.overrides.contact : null;
+  const contactCorrection = lead => contactCorrectionFor(data.get(lead.id));
 
-  function view(lead, messages = readMessages(lead), previous = data.get(lead.id) || {}) {
+  function view(lead, messages = readMessages(lead), previous) {
+    return projectionValue([view, lead, messages, previous], () => project(lead, messages, previous ?? data.get(lead.id) ?? {}));
+  }
+
+  function project(lead, messages, previous) {
     const evidence = [];
     const fields = {};
     const rows = messages.filter(item => item.id && Number.isFinite(Date.parse(item.at)))
@@ -260,7 +267,7 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
       id: lead.id, fields, latest: activities.find(item => !item.evidenceId || item.progress) || activities[0] || null,
       activities: [...activities, ...revisions].sort(chronological).reverse(),
       evidence, history: coverage(lead, messages, previous),
-      contactCorrection: previous.overrides?.contact?.reason ? previous.overrides.contact : null,
+      contactCorrection: contactCorrectionFor(previous),
       contactLimits: evidence.filter(item => item.field === 'contact' && !item.state && !item.action &&
         (item.actor !== '销售' || !previous.overrides?.contact?.suppressed?.includes(item.id + ':' + item.version)))
         .map(item => item.value),
@@ -406,5 +413,5 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
     }
   }
 
-  return { view, edit, retainEvidence, organize, coverage };
+  return { view, contactCorrection, edit, retainEvidence, organize, coverage };
 }

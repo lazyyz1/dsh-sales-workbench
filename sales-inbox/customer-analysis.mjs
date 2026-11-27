@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { contextHash, contactPolicy, retainAnalysisHistory } from './customer-ai-context.mjs';
 import { workbenchFor } from './store/index.mjs';
+import { projectionValue } from './store/projection.mjs';
 import { allDossierFields, createCustomerDossiers, dossierContext, mergeDossierFacts } from './customer-dossier.mjs';
 import { dossierExtractionRequest, dossierInstructions, retainSupportedFacts } from './customer-dossier-extraction.mjs';
 import { gradeInstructions, gradeSignalLabels, intentRulesVersion, unifiedGradeRecord } from './sales-grading.mjs';
@@ -271,6 +272,10 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     row.leadId === lead.id && row.kind === 'portrait' && row.unified && row.owner === lead.owner?.id);
 
   function input(lead, persist = false) {
+    return persist ? projectInput(lead, persist) : projectionValue([input, lead], () => projectInput(lead, false));
+  }
+
+  function projectInput(lead, persist) {
     const chats = readMessages(lead);
     const sources = communicationSourcesByDate(lead, dateFor, () => chats, readRecordings);
     const recordingVersions = [...sources.values()].flat().filter(item => item.recordingId)
@@ -301,6 +306,10 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
   }
 
   function rating(lead) {
+    return projectionValue([rating, lead], () => projectRating(lead));
+  }
+
+  function projectRating(lead) {
     if (!enablePurchases) return;
     const stored = read(gradeFile)[lead.id];
     const snapshot = stored?.purchases || purchaseFailures.has(lead.id) ? input(lead) : null;
@@ -308,7 +317,8 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
       profile: readProfile?.(),
       stale: Boolean(stored?.purchases && stored.signature !== snapshot?.signature),
       failed: Boolean(snapshot && purchaseFailures.get(lead.id) === snapshot.signature),
-      contactCorrection: snapshot?.customerContext.dossier.contact?.correction || dossiers.view(lead).contactCorrection,
+      contactCorrection: snapshot?.customerContext.dossier.contact?.correction ||
+        (dossiers.contactCorrection ? dossiers.contactCorrection(lead) : dossiers.view(lead).contactCorrection),
       evidence: allPurchaseEvidence(lead, snapshot?.chats || readMessages(lead)), needs: snapshot?.purchaseNeeds });
   }
 

@@ -124,6 +124,7 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
         } });
     },
     recover: (person, date) => transfer.recover(keyFor(person.id, date)),
+    receipt: (personId, date) => transfer.state(keyFor(personId, date)).receipt,
     status(person, date, report) {
       const { receipt, syncState, operation } = transfer.state(keyFor(person.id, date), reportFields(person, date, report));
       return { receipt, syncState, ...(operation?.state === 'unknown' && { operationPending: true,

@@ -30,11 +30,12 @@ export class AppointmentReviewError extends Error {
 export function appointmentSources(days, date) {
   const current = days.get(date);
   if (!current?.length) return null;
+  const hasCue = current.some(item => appointmentCue.test(item.text));
+  const accepts = current.some(item => item.from !== '销售' && acceptedCue.test(item.text));
+  if (!hasCue && !accepts) return null;
   const prior = [...days].filter(([day]) => day < date).flatMap(([, sources]) => sources)
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).slice(-12);
-  const replyingToProposal = current.some(item => item.from !== '销售' && acceptedCue.test(item.text)) &&
-    prior.some(item => appointmentCue.test(item.text) && clockCue.test(item.text));
-  if (!current.some(item => appointmentCue.test(item.text)) && !replyingToProposal) return null;
+  if (!hasCue && !prior.some(item => appointmentCue.test(item.text) && clockCue.test(item.text))) return null;
   return [
     ...prior.map((item, index) => ({ ...item, ref: 'P' + (index + 1), targetDay: false })),
     ...current.map(item => ({ ...item, targetDay: true })),
@@ -44,7 +45,8 @@ export function appointmentSources(days, date) {
 export function appointmentStatus(lead, date, days, records) {
   const saved = records?.[keyFor(lead, date)];
   const sources = appointmentSources(days, date) || [];
-  const facts = readBusinessFact(saved, lead, date, 'appointment', [...days.values()].flat());
+  if (!saved && !sources.length) return null;
+  const facts = readBusinessFact(saved, lead, date, 'appointment', saved ? [...days.values()].flat() : []);
   if (!sources.length && !facts.confirmation && !facts.legacyIncomplete && !facts.factHistory.length && !saved?.suggestion?.unified) return null;
   const version = createHash('sha256').update('appointment-v1').update(JSON.stringify([lead.owner?.id, sources])).digest('hex');
   const suggestion = saved?.suggestion?.version === version ? saved.suggestion : null;

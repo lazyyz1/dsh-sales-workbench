@@ -3,11 +3,12 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 const browserWrite = new AsyncLocalStorage();
 const staff = ['knowledge:read', 'customers:read'];
 const supervisor = ['chat:review', 'claims:manage', 'facts:confirm-for-owner', 'followup:organize-for-owner', 'quality:review'];
+const boardReaders = ['hr:board:read', 'am:board:read', 'production:board:read'];
 
 export const roleBindings = Object.freeze({
-  boss: { scope: 'ALL', permissions: [...staff, ...supervisor, 'customers:write', 'boss:board', 'notifications:read', 'people:manage', 'roles:manage'] },
+  boss: { scope: 'ALL', permissions: [...staff, ...supervisor, ...boardReaders, 'customers:write', 'boss:board', 'notifications:read', 'people:manage', 'roles:manage'] },
   platform_admin: { scope: 'SELF', permissions: ['settings:manage'] },
-  hr_admin: { scope: 'ALL', permissions: ['people:read', 'people:manage', 'boss:board'] },
+  hr_admin: { scope: 'ALL', permissions: ['boss:board', 'hr:board:read', 'hr:people:read', 'hr:attendance:manage'] },
   sales_manager: { scope: 'TEAM', permissions: [...staff, ...supervisor, 'customers:write'] },
   sales_rep: { scope: 'SELF', permissions: [...staff, 'customers:write'] },
   am_rep: { scope: 'SELF', permissions: ['am:access'] },
@@ -15,13 +16,13 @@ export const roleBindings = Object.freeze({
 });
 
 const legacyBindings = {
-  admin: { scope: 'ALL', permissions: [...staff, ...supervisor, 'customers:write', 'boss:board', 'notifications:read', 'people:manage', 'roles:manage', 'settings:manage'] },
-  owner: { scope: 'ALL', permissions: [...staff, ...supervisor, 'customers:write', 'boss:board', 'notifications:read'] },
-  manager: { scope: 'ALL', permissions: [...staff, ...supervisor, 'customers:write', 'boss:board', 'notifications:read'] },
+  admin: { scope: 'ALL', permissions: [...staff, ...supervisor, ...boardReaders, 'customers:write', 'boss:board', 'notifications:read', 'people:manage', 'roles:manage', 'settings:manage'] },
+  owner: { scope: 'ALL', permissions: [...staff, ...supervisor, ...boardReaders, 'customers:write', 'boss:board', 'notifications:read'] },
+  manager: { scope: 'ALL', permissions: [...staff, ...supervisor, ...boardReaders, 'customers:write', 'boss:board', 'notifications:read'] },
   sales: roleBindings.sales_rep,
 };
 
-export function actorContext(realActorId, roles, assertCurrent, { teamIds = [], teamsFor = () => [] } = {}) {
+export function actorContext(realActorId, roles, assertCurrent, { teamIds = [], teamsFor = () => [], tenantId } = {}) {
   const assigned = [...new Set(Array.isArray(roles) ? roles : [roles])];
   const bindings = assigned.map(role => Object.hasOwn(roleBindings, role) ? roleBindings[role] : legacyBindings[role]).filter(Boolean);
   const scopeOf = permission => {
@@ -31,7 +32,7 @@ export function actorContext(realActorId, roles, assertCurrent, { teamIds = [], 
   return Object.freeze({ realActorId, roles: Object.freeze(assigned),
     permissions: Object.freeze([...new Set(bindings.flatMap(binding => binding.permissions))]),
     dataScope: scopeOf('customers:read') || 'SELF', teamIds: Object.freeze([...new Set(teamIds)]),
-    onBehalfOf: null, assertCurrent,
+    onBehalfOf: null, assertCurrent, ...(tenantId && { tenantId }),
     ...(assigned.some(role => Object.hasOwn(roleBindings, role)) && { scopeOf, teamsFor }),
   });
 }

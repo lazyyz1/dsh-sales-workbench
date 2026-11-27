@@ -4,7 +4,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { existsSync, mkdirSync } from 'node:fs';
 import { workbenchFor } from './store/index.mjs';
 import { join } from 'node:path';
-import { DatabaseSync } from 'node:sqlite';
+import { projectionDatabase, projectionValue } from './store/projection.mjs';
 import { messageFingerprint } from './local-wecom-chats.mjs';
 import { createCustomerMemory, formalContext, contextHash, contactPolicy, retainAnalysisHistory } from './customer-ai-context.mjs';
 import { dossierContext } from './customer-dossier.mjs';
@@ -64,10 +64,8 @@ function legacyPortrait(lead, detail) {
 }
 
 function archiveSnapshot(filename, chatKey, includeList, limit = 250) {
-  if (!existsSync(filename)) return { conversations: [], messages: [] };
-  const db = new DatabaseSync(filename, { readOnly: true });
-  try {
-    const columns = new Set(db.prepare('pragma table_info(messages)').all().map(row => row.name));
+  return projectionValue([archiveSnapshot, filename, chatKey, includeList, limit], () => projectionDatabase(filename, db => {
+    const columns = projectionValue([archiveSnapshot, db], () => new Set(db.prepare('pragma table_info(messages)').all().map(row => row.name)));
     // Older archives have row IDs instead of the stable message ID.
     const messageId = columns.has('stable_message_id') ? 'm.stable_message_id' : 'cast(m.rowid as text)';
     const source = columns.has('source_instance_id') ? "coalesce(m.source_instance_id, 'legacy')" : "'legacy'";
@@ -89,9 +87,7 @@ function archiveSnapshot(filename, chatKey, includeList, limit = 250) {
         direction: row.direction, type: message.kind || row.type, ...message }] : [];
     }) : [];
     return { conversations, messages };
-  } finally {
-    db.close();
-  }
+  }, { conversations: [], messages: [] }));
 }
 
 function projectCase(item) {
@@ -109,19 +105,20 @@ function findCases(cases, messages, followups) {
 
 export function createChatWorkspace({
   folder, archivePath, localChatSources, localWeCom, loadLeads, generate = generateChatWorkspaceAnalysis, loadFeishuReplyKnowledge, findMember,
-  dossierFor, unifiedAnalysis, queueAnalysis, generateCaseDraft,
+  dossierFor, unifiedAnalysis, queueAnalysis, generateCaseDraft, getLead = id => loadLeads().find(lead => lead.id === id),
 }) {
   mkdirSync(folder, { recursive: true });
   const storage = () => workbenchFor(folder);
   const remember = createCustomerMemory(join(folder, 'customer-long-term-facts.json'));
 
   function state() {
-    return { bindings: [], analyses: [], cases: [], ...storage().readFile('chat-workspace.json', {}) };
+    return projectionValue([state], readState);
   }
+  const readState = () => ({ bindings: [], analyses: [], cases: [], ...storage().readFile('chat-workspace.json', {}) });
 
   function changeState(mutate) {
     return storage().transaction(() => {
-      const data = state();
+      const data = readState();
       mutate(data);
       storage().writeFile('chat-workspace.json', data);
     });
@@ -129,6 +126,10 @@ export function createChatWorkspace({
 
   function scope(actor) {
     const leads = loadLeads();
+    return scopeFromLeads(actor, leads);
+  }
+
+  function scopeFromLeads(actor, leads) {
     const owners = new Map();
     for (const lead of leads) if (lead.owner && canReadOwner(actor, lead.owner.id)) owners.set(lead.owner.id, lead.owner.name);
     const id = actorId(actor);
@@ -153,10 +154,20 @@ export function createChatWorkspace({
   }
 
   function combinedMessages(lead, bindings, limit) {
+    return projectionValue([combinedMessages, lead, ...bindings, limit], () => mergeMessages(lead, bindings, limit));
+  }
+
+  function mergeMessages(lead, bindings, limit) {
     const messages = bindings.flatMap(binding => archiveSnapshot(archivePath, binding.chatKey, false, -1).messages);
     const local = localWeCom?.summary(lead, true, -1, true);
     const byId = new Map(messages.map(message => [createHash('sha256').update(message.id).digest('hex'), message]));
     for (const message of local?.messages ?? []) byId.set(message.id, message);
+    if (Array.isArray(lead.profile?.chats) && lead.profile.chats.length) mergeLegacyMessages(lead.profile.chats, byId, messages, local?.revisions);
+    const ordered = [...byId.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    return limit < 0 ? ordered : ordered.slice(-limit);
+  }
+
+  function mergeLegacyMessages(chats, byId, messages, revisions) {
     const direction = { 我: 'outgoing', 客户: 'incoming' };
     const fingerprint = message => messageFingerprint(message.at, message.direction, message.text);
     const known = new Map();
@@ -167,10 +178,10 @@ export function createChatWorkspace({
     for (const [id, message] of byId) remember(id, fingerprint(message));
     // The archive may still hold an older representation of the same message ID.
     for (const message of messages) remember(createHash('sha256').update(message.id).digest('hex'), fingerprint(message));
-    for (const revision of local?.revisions ?? []) {
+    for (const revision of revisions ?? []) {
       if (byId.has(revision.id)) remember(revision.id, revision.fingerprint);
     }
-    for (const [index, message] of (Array.isArray(lead.profile?.chats) ? lead.profile.chats : []).entries()) {
+    for (const [index, message] of chats.entries()) {
       if (!direction[message.from] || typeof message.text !== 'string' || !message.text.trim() ||
           !Number.isFinite(Date.parse(message.at))) continue;
       const key = 'legacy-' + index;
@@ -179,14 +190,12 @@ export function createChatWorkspace({
       if (!mirrors?.size) byId.set(key, row);
       else mirrors.delete(mirrors.values().next().value);
     }
-    const ordered = [...byId.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
-    return limit < 0 ? ordered : ordered.slice(-limit);
   }
 
   function readMessages(lead, data = state(), forContext = true) {
-    return combinedMessages(lead, bindingsFor(lead, data), -1).map(message => ({
+    return projectionValue([readMessages, lead, data, forContext], () => combinedMessages(lead, bindingsFor(lead, data), -1).map(message => ({
       ...(forContext ? withSpeaker(message) : message), from: message.direction === 'outgoing' ? '我' : '客户',
-    }));
+    })));
   }
 
   function firstResponseEvidence(lead) {
@@ -206,7 +215,10 @@ export function createChatWorkspace({
   }
 
   function customerFacts(lead, data = state()) {
-    const messages = readMessages(lead, data, false);
+    return projectionValue([customerFacts, lead, data], () => summarizeMessages(readMessages(lead, data, false)));
+  }
+
+  function summarizeMessages(messages) {
     const outgoing = messages.filter(message => message.direction === 'outgoing');
     return {
       count: messages.length, incomingCount: messages.length - outgoing.length, outgoingCount: outgoing.length,
@@ -268,14 +280,16 @@ export function createChatWorkspace({
 
   function archiveCustomers(allowed, data) {
     const { conversations } = archiveSnapshot(archivePath, null, true);
-    const customers = allowed.map(lead => {
-      const { count, lastAt } = customerFacts(lead, data);
-      return {
-        id: lead.id, name: lead.name, owner: lead.owner?.name ?? '待分派', source: lead.source,
-        stage: lead.stage, nextAt: lead.nextAt, bound: count > 0, count, lastAt,
-      };
-    });
+    const customers = allowed.map(lead => chatCustomer(lead, data));
     return { conversations, customers };
+  }
+
+  function chatCustomer(lead, data) {
+    const { count, lastAt } = customerFacts(lead, data);
+    return {
+      id: lead.id, name: lead.name, owner: lead.owner?.name ?? '待分派', source: lead.source,
+      stage: lead.stage, nextAt: lead.nextAt, bound: count > 0, count, lastAt,
+    };
   }
 
   function archiveStatus(actor) {
@@ -291,11 +305,19 @@ export function createChatWorkspace({
     return { readable: existsSync(archivePath) || linkedCustomers > 0, linkedCustomers, messageCount };
   }
 
-  function view(actor, leadId, employee = actorId(actor)) {
-    const { allowed, roles } = scope(actor);
-    const data = state();
-    const { conversations, customers } = archiveCustomers(allowed, data);
+  function view(actor, leadId, employee = actorId(actor), single = false) {
+    const direct = single && leadId ? getLead(leadId) : null;
+    if (single && !direct) throw new WorkspaceError(404, '在当前账号下找不到这张客户卡');
+    if (direct && !canReadOwner(actor, direct.owner?.id)) throw new WorkspaceError(403, '无权访问当前客户聊天原文');
+    const { allowed, roles } = single ? scopeFromLeads(actor, [direct]) : scope(actor);
     const lead = allowed.find(item => item.id === leadId) || allowed[0];
+    if (leadId && lead?.id !== leadId) {
+      if (getLead(leadId)) throw new WorkspaceError(403, '无权访问当前客户聊天原文');
+      throw new WorkspaceError(404, '在当前账号下找不到这张客户卡');
+    }
+    const data = state();
+    const { conversations, customers } = single ? { conversations: [], customers: [chatCustomer(lead, data)] }
+      : archiveCustomers(allowed, data);
     const detail = lead ? context(lead, data) : null;
     const selected = lead ? customers.find(item => item.id === lead.id) : null;
     const analyses = detail ? data.analyses.filter(item => item.leadId === lead.id && (!item.owner || item.owner === lead.owner?.id) &&
@@ -548,11 +570,7 @@ export function createChatWorkspace({
           result = { messages: messages.slice(-3).map(({ at, direction, text: body }) => ({ at, direction, text: text(body, 120) })) };
         } else {
           const leadId = url.searchParams.get('lead');
-          if (leadId && !scope(actor).allowed.some(lead => lead.id === leadId)) {
-            if (loadLeads().some(lead => lead.id === leadId)) throw new WorkspaceError(403, '无权访问当前客户聊天原文');
-            throw new WorkspaceError(404, '在当前账号下找不到这张客户卡');
-          }
-          result = view(actor, leadId, employee);
+          result = view(actor, leadId, employee, url.searchParams.get('mode') === 'single' || url.searchParams.get('single') === '1');
         }
       } else if (request.method === 'POST') {
         if (!request.headers.get('content-type')?.startsWith('application/json')) throw new WorkspaceError(415, '提交格式有误');

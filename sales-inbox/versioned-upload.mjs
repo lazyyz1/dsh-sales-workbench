@@ -22,7 +22,7 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
     const syncState = operation?.state === 'unknown' || (!operation && legacy?.pendingCreate) ? 'needs-review'
       : operation?.state === 'not-sent' ? 'retryable' : !receipt ? 'not-uploaded'
         : receipt.targetKey !== targetKey ? 'needs-review'
-          : receipt.version === uploadVersion(fields) ? 'synced' : 'updated';
+          : fields !== undefined && receipt.version === uploadVersion(fields) ? 'synced' : 'updated';
     return { receipt, syncState, operation, protections: saved.protections || {}, identityRecordId, saved, legacy };
   }
 

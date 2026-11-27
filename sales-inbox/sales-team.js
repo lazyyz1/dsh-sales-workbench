@@ -73,16 +73,17 @@ async function openWorkbench(data) {
 async function enterWorkbench(openConnectionGuide = false) {
   const params = new URLSearchParams(window.location.search);
   const desktop = params.get('desktop') === '1';
-  const setup = await request('wecom-status');
-  if (setup.bossBoard && (!setup.linked || setup.bindingStatus === 'mismatch') && params.get('bind') !== '1') {
-    await openWorkbench({ ...await request('customers?view=board'), boardOnly: true });
+  const data = await request('customers?view=bootstrap');
+  const setup = data.wecomSetup;
+  if (data.boardOnly && params.get('bind') !== '1') {
+    await openWorkbench(data);
     return;
   }
-  if (setup.salesAccess === false) {
-    await openWorkbench(await request('customers'));
+  if (data.salesAccess === false && !data.boardOnly) {
+    await openWorkbench(data);
     return;
   }
-  if (!setup.linked || setup.bindingStatus === 'mismatch') {
+  if (setup && (!setup.linked || setup.bindingStatus === 'mismatch')) {
     await showWeCom(setup);
     return;
   }
@@ -102,7 +103,6 @@ async function enterWorkbench(openConnectionGuide = false) {
       if (![404, 410].includes(error.status)) throw error;
     }
   }
-  const data = await request('customers');
   const desktopOnboarding = desktop && data.person.role === 'sales' && data.viewMode !== 'sales';
   if (desktopOnboarding) {
     let linked = false;

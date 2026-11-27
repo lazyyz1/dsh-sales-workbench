@@ -107,7 +107,13 @@
         }));
     }
 
-    async function getLead(payload, signal) {
+    let customerRead;
+    function getLead(payload, signal) {
+      if (!teamMode || payload || signal) return fetchLead(payload, signal);
+      return customerRead ??= fetchLead(null, AbortSignal.timeout(15000)).finally(() => { customerRead = undefined; });
+    }
+
+    async function fetchLead(payload, signal) {
       const request = payload ? {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -179,4 +185,4 @@
       return data;
     }
 
-    const reportHashes = ['#sales-daily', '#sales-feishu-master', '#sales-boss-board'];
+    const reportHashes = ['#sales-daily', '#sales-feishu-master', '#sales-boss-board', '#sales-team', '#sales-reports', '#sales-settings'];

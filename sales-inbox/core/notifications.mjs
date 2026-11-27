@@ -7,6 +7,7 @@ import { followupResponseTiming, validResponseStages } from '../followup-respons
 import { RequestError } from './request-error.mjs';
 import { wecomBindingStatus } from '../people.mjs';
 import { actorContext, can } from './authorization.mjs';
+import { projectionValue } from '../store/projection.mjs';
 
 export function updateNotificationSettings(config, body, at) {
   const old = config.notify ?? {};
@@ -55,6 +56,9 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
   sandbox, readRating }) {
   const collectionStatus = createEmployeeCollectionStatus(folder, { now });
   function collectionEmployees(includeAdmins = false) {
+    return projectionValue([collectionEmployees, includeAdmins], () => readCollectionEmployees(includeAdmins));
+  }
+  function readCollectionEmployees(includeAdmins) {
     const tenant = companyIdentity()?.tenantKey;
     if (!tenant) return [];
     const config = readSyncConfig();

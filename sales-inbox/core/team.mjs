@@ -66,8 +66,11 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
     if (!['GET', 'POST'].includes(request.method)) throw new RequestError(405, '操作方式不支持');
     const base = new URL(request.url).origin;
     const headers = new Headers(request.headers);
-    const access = await salesTeam(new Request(base + '/sales/team-api/customers', { headers }));
+    const access = await salesTeam(new Request(base + '/sales/team-api/customers?view=bootstrap', { headers }));
     const account = await access.json();
+    if (access.ok && account.wecomSetup && !account.wecomSetup.linked) {
+      return reply(409, { error: '请先绑定企业微信', code: 'WECOM_BINDING_REQUIRED' });
+    }
     if (!access.ok || account.person?.role !== 'sales') {
       return reply(access.ok ? 403 : access.status, access.ok ? { error: '请使用销售账号登录公司飞书' } : account);
     }

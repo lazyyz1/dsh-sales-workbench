@@ -59,6 +59,8 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
   }
 
   const feishuTransport = createFeishuTransport({ cli: callFeishuCommand, env, fetchImpl, now, sandbox });
+  const knowledgeCache = new Map();
+  const knowledgeInFlight = new Map();
   const callFeishuCli = (args, errorMessage) => {
     if (args[1] === '+record-upsert') sandbox?.cli(args);
     return feishuTransport.call(args, errorMessage);
@@ -94,18 +96,39 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
       '飞书操作未确认，请检查本机飞书登录和表格权限，再重试。');
   }
 
-  async function loadSalesKnowledge() {
+  async function knowledgeRead(scope, revision, args, errorMessage, valid) {
+    sandbox?.cli(args);
+    if (!scope?.tenantId) return callFeishuCli(args, errorMessage);
+    const credentials = createHash('sha256').update(JSON.stringify([env.DSH_SALES_FEISHU_MODE,
+      env.DSH_SALES_FEISHU_APP_ID, env.DSH_SALES_FEISHU_APP_SECRET])).digest('hex');
+    const key = JSON.stringify([scope, revision, credentials, feishuCliScript(), args]);
+    const saved = knowledgeCache.get(key);
+    if (saved && saved.until > now()) return saved.value;
+    if (knowledgeInFlight.has(key)) return knowledgeInFlight.get(key);
+    const reading = callFeishuCli(args, errorMessage).then(value => {
+      if (valid(value)) {
+        knowledgeCache.delete(key);
+        knowledgeCache.set(key, { value, until: now() + 60000 });
+        if (knowledgeCache.size > 128) knowledgeCache.delete(knowledgeCache.keys().next().value);
+      }
+      return value;
+    }).finally(() => knowledgeInFlight.delete(key));
+    knowledgeInFlight.set(key, reading);
+    return reading;
+  }
+
+  async function loadSalesKnowledge(scope) {
     const profile = readProfile?.();
     const space = env.DSH_SALES_FEISHU_WIKI_SPACE || '';
     const sampleToken = profile ? profile.products.find(product => product.knowledgeNode)?.knowledgeNode : replyKnowledgeFor(env)[0].token;
     if (!space || !sampleToken) throw new RequestError(503, '请先配置飞书知识库。');
     const wikiLink = token => new URL('/wiki/' + token, profile?.knowledge.wikiUrl || feishuConfig.url).href;
     const [directory, excerpt] = await Promise.allSettled([
-      callFeishuCli(['wiki', '+node-list', '--space-id', space, '--page-size', '50', '--as', 'user', '--format', 'json'],
-        '无法读取飞书销售知识库目录，请检查本机飞书授权。'),
-      callFeishuCli(['docs', '+fetch', '--doc', wikiLink(sampleToken), '--scope', 'keyword', '--keyword', '先说客户为什么需要',
+      knowledgeRead(scope, profile?.revision, ['wiki', '+node-list', '--space-id', space, '--page-size', '50', '--as', 'user', '--format', 'json'],
+        '无法读取飞书销售知识库目录，请检查本机飞书授权。', value => Array.isArray(value?.nodes)),
+      knowledgeRead(scope, profile?.revision, ['docs', '+fetch', '--doc', wikiLink(sampleToken), '--scope', 'keyword', '--keyword', '先说客户为什么需要',
         '--context-after', '1', '--doc-format', 'markdown', '--as', 'user'],
-      '无法读到产品介绍正文，请在飞书里打开原文。'),
+      '无法读到产品介绍正文，请在飞书里打开原文。', value => typeof value?.document?.content === 'string'),
     ]);
     if (directory.status === 'rejected') throw directory.reason;
     if (!Array.isArray(directory.value.nodes)) throw new RequestError(502, '飞书返回了无法读取的知识目录。');

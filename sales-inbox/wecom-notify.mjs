@@ -9,6 +9,7 @@ import { buildFeishuNoticeCard, firstResponseCardRevision, groupTimeoutType, val
 import { followupResponseTiming } from './followup-response.mjs';
 import { isIP } from 'node:net';
 import { trustedIpFix, trustedIpMessage } from './wecom-contact-api.mjs';
+import { withReadProjectionSync } from './store/projection.mjs';
 
 const minute = 60000;
 const day = 1440 * minute;
@@ -454,13 +455,21 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
     try {
       const cfg = settings(readConfig());
       const at = now();
-      const leads = loadLeads();
-      const responses = firstResponse?.snapshot(leads, at) ?? new Map();
-      const followups = (cfg.enabled && cfg.channel === 'feishu' && cfg.chatId ? followupResponse?.snapshot(leads, at, responses) : null) ?? new Map();
       db = open();
-      db.exec('BEGIN IMMEDIATE');
-      plan(db, at, cfg, leads, responses, followups);
-      db.exec('COMMIT');
+      const { responses } = withReadProjectionSync(() => {
+        const leads = loadLeads();
+        const responses = firstResponse?.snapshot(leads, at) ?? new Map();
+        const followups = (cfg.enabled && cfg.channel === 'feishu' && cfg.chatId ? followupResponse?.snapshot(leads, at, responses) : null) ?? new Map();
+        db.exec('BEGIN IMMEDIATE');
+        try {
+          plan(db, at, cfg, leads, responses, followups);
+          db.exec('COMMIT');
+        } catch (error) {
+          try { db.exec('ROLLBACK'); } catch {}
+          throw error;
+        }
+        return { responses };
+      });
       lastDailyPlanMinute = Math.floor(at / minute);
       const due = db.prepare('SELECT * FROM wecom_notifications WHERE next_at <= ? ORDER BY next_at, rowid').all(at);
       const result = db.prepare(`UPDATE wecom_notifications SET status = ?, reason = ?, attempts = ?, next_at = ?, updated = ?,
@@ -588,12 +597,15 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
             originalBody, ...key);
         }
       }
-      const latestLeads = loadLeads();
-      const latestAt = now();
-      const first = firstResponse?.snapshotBatches?.(latestLeads, latestAt) ?? firstResponse?.snapshot(latestLeads, latestAt) ?? responses;
-      const latestFirst = new Map([...first].map(([id, state]) => [id, Array.isArray(state) ? state.at(-1) : state]));
-      const latest = settings(readConfig());
-      const latestFollowups = latest.enabled && feishu?.configured() ? followupResponse?.snapshot(latestLeads, latestAt, latestFirst) : null;
+      const { latestLeads, first, latest, latestFollowups } = withReadProjectionSync(() => {
+        const latestLeads = loadLeads();
+        const latestAt = now();
+        const first = firstResponse?.snapshotBatches?.(latestLeads, latestAt) ?? firstResponse?.snapshot(latestLeads, latestAt) ?? responses;
+        const latestFirst = new Map([...first].map(([id, state]) => [id, Array.isArray(state) ? state.at(-1) : state]));
+        const latest = settings(readConfig());
+        const latestFollowups = latest.enabled && feishu?.configured() ? followupResponse?.snapshot(latestLeads, latestAt, latestFirst) : null;
+        return { latestLeads, first, latest, latestFollowups };
+      });
       await updateCards(db, latest, latestLeads, first, latestFollowups ?? new Map(), stopped);
     } finally {
       db?.close();

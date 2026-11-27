@@ -88,10 +88,12 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
       env: { DSH_SALES_CONFIG_KEY: 'a'.repeat(64) }, createFeishuLogin: () => ({ teamAppId: () => appId }) } });
   const storage = initializeWorkbench(folder);
   const accounts = createSalesAccounts({ storage, now: clock.now });
+  const fixtureRole = (id, role, team) => storage.transaction(() => storage.read(db =>
+    db.prepare('INSERT OR REPLACE INTO people_access VALUES (?, ?, ?)').run(id, JSON.stringify([role]), JSON.stringify([team]))));
   const add = async (name, role) => {
     const authorize = () => accounts.loginCompanyFeishu({ appId, tenantKey: tenant.tenantKey, openId: 'ou_m5_' + name, name }, tenant, true);
     const { person } = await authorize().json();
-    accounts.directory.manage(person.id, 'm5-fixture', 'access', { roles: [role], teamIds: ['sales'] });
+    fixtureRole(person.id, role, 'sales');
     const response = authorize();
     assert.match(response.headers.get('set-cookie'), /Path=\/;/);
     return { ...person, cookie: sessionCookie(response.headers.get('set-cookie')) };
@@ -150,7 +152,7 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
   assert.equal(evidence.status, 403);
   storage.updateCustomer(id, customer => ({ ...customer, owner: { id: second.id, name: second.name },
     events: [{ type: 'handoff', fromOwner: transferred.owner, at: atFixture }] }));
-  accounts.directory.manage(salesperson.id, 'm5-fixture', 'access', { roles: ['am_rep'], teamIds: ['am'] });
+  fixtureRole(salesperson.id, 'am_rep', 'am');
   const moved = JSON.parse((await get(bossSalesPath, boss)).text);
   assert.ok(moved.focus.some(row => row.personId === second.id));
   assert.equal(moved.members.find(row => row.personId === salesperson.id).businessActivity.newCustomers, 1);

@@ -2,6 +2,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { projectionDatabase, projectionValue } from './store/projection.mjs';
 import { workbenchFor } from './store/index.mjs';
 import { immediate } from './store/schema.mjs';
 import { bindParticipant, boundChatLeads, ensureClaimTables, hasTable, isPendingChatId, moveLocalChatIdentity, pendingChatId,
@@ -177,10 +178,12 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   }
 
   function readExisting(callback, fallback) {
-    if (!existsSync(filename)) return fallback;
-    const db = new DatabaseSync(filename, { readOnly: true });
-    try { return callback(db); } finally { db.close(); }
+    return projectionDatabase(filename, callback, fallback);
   }
+
+  const readTable = (db, table) => projectionValue([hasTable, db, table], () => hasTable(db, table));
+  const columnsFor = (db, table) => projectionValue([tableColumns, db, table], () => tableColumns(db, table));
+  const statementFor = (db, sql) => projectionValue([statementFor, db, sql], () => db.prepare(sql));
 
   function currentSource(actor) {
     return readExisting(db => hasTable(db, 'employee_chat_active') ? db.prepare(`SELECT a.source, s.label
@@ -259,32 +262,34 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     } finally { db.close(); }
   }
 
-  function summary(lead, includeMessages = false, limit = 250, includeSender = false) {
+  function summary(lead, includeMessages = false, limit = 250, includeSender = false, through) {
     const owner = lead?.owner?.id;
-    if (!owner || !existsSync(filename)) return { count: 0, lastAt: '', messages: [] };
-    const db = new DatabaseSync(filename, { readOnly: true });
-    try {
-      if (!hasTable(db, 'local_chat_messages')) return { count: 0, lastAt: '', messages: [] };
+    const empty = { count: 0, lastAt: '', messages: [] };
+    if (!owner || through !== undefined && !Number.isFinite(Date.parse(through))) return empty;
+    return projectionValue([summary, lead.id, owner, includeMessages, limit, includeSender, through], () => readExisting(db => {
+      if (!readTable(db, 'local_chat_messages')) return empty;
       const canonical = isWeComCustomerId(lead.id) || (storage && isLocalWeComCustomerId(lead.id));
       const target = canonical ? 'lead = ?' : 'lead = ? AND owner = ?';
       const params = canonical ? [lead.id] : [lead.id, owner];
-      const { count, lastAt, firstOutgoingAt } = db.prepare(
-        "SELECT count(DISTINCT id) count, max(sent_at) lastAt, min(CASE WHEN direction = 'outgoing' THEN sent_at END) firstOutgoingAt FROM local_chat_messages WHERE " + target
-      ).get(...params);
-      const columns = includeMessages && count ? tableColumns(db, 'local_chat_messages') : null;
-      const messages = columns ? db.prepare(
+      const window = through === undefined ? target : target + ' AND julianday(sent_at) <= julianday(?)';
+      const windowParams = through === undefined ? params : [...params, through];
+      const { count, lastAt, firstOutgoingAt } = statementFor(db,
+        "SELECT count(DISTINCT id) count, max(sent_at) lastAt, min(CASE WHEN direction = 'outgoing' THEN sent_at END) firstOutgoingAt FROM local_chat_messages WHERE " + window
+      ).get(...windowParams);
+      const columns = includeMessages && count ? columnsFor(db, 'local_chat_messages') : null;
+      const messages = columns ? statementFor(db,
         `SELECT id, sent_at at, direction, body text, owner sender,
           ${columns.has('kind') ? 'kind' : "'text'"} kind, ${columns.has('raw_type') ? 'raw_type' : 'NULL'} raw_type FROM (
           SELECT *, row_number() OVER (PARTITION BY id ORDER BY owner = ? DESC, sent_at DESC, owner) AS position
-          FROM local_chat_messages WHERE ${target}
+          FROM local_chat_messages WHERE ${window}
         ) WHERE position = 1 ORDER BY sent_at DESC, id DESC LIMIT ?`
-      ).all(owner, ...params, limit).reverse().map(({ raw_type, kind, sender, ...row }) => ({ ...row, source: 'employee-local', type: kind,
+      ).all(owner, ...windowParams, limit).reverse().map(({ raw_type, kind, sender, ...row }) => ({ ...row, source: 'employee-local', type: kind,
         ...(includeSender && row.direction === 'outgoing' ? { senderOwnerId: sender } : {}),
         ...(kind === 'text' ? {} : { kind }), ...(raw_type == null ? {} : { raw_type }) })) : [];
-      const revisions = includeMessages && count && hasTable(db, 'local_chat_revisions')
-        ? db.prepare('SELECT DISTINCT id, fingerprint FROM local_chat_revisions WHERE ' + target).all(...params) : [];
+      const revisions = through === undefined && includeMessages && count && readTable(db, 'local_chat_revisions')
+        ? statementFor(db, 'SELECT DISTINCT id, fingerprint FROM local_chat_revisions WHERE ' + target).all(...params) : [];
       return { count, lastAt: lastAt || '', firstOutgoingAt, messages, revisions };
-    } finally { db.close(); }
+    }, empty));
   }
 
   function legacyLink(db, owner, source) {
@@ -293,6 +298,10 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   }
 
   function firstResponseEvidence() {
+    return projectionValue([firstResponseEvidence], readFirstResponseEvidence);
+  }
+
+  function readFirstResponseEvidence() {
     const byTarget = new Map();
     const unmatched = new Map();
     return readExisting(db => {
@@ -302,11 +311,11 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
         return byTarget.get(key);
       };
       for (const table of ['local_chats', 'employee_chat_threads']) {
-        if (!hasTable(db, table)) continue;
+        if (!readTable(db, table)) continue;
         for (const row of db.prepare(`SELECT DISTINCT owner, lead FROM ${table}`).all()) slot(row.owner, row.lead);
       }
-      if (hasTable(db, 'local_chat_messages')) {
-        const columns = tableColumns(db, 'local_chat_messages');
+      if (readTable(db, 'local_chat_messages')) {
+        const columns = columnsFor(db, 'local_chat_messages');
         for (const { lead, owner, ...message } of db.prepare(`SELECT lead, owner, sent_at at, direction,
           ${columns.has('kind') ? 'kind' : "'text'"} kind, ${columns.has('raw_type') ? 'raw_type' : 'NULL'} raw_type
           FROM local_chat_messages ORDER BY sent_at`).all()) slot(owner, lead).messages.push(message);
@@ -611,10 +620,10 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   }
 
   function claimEvents(id) {
-    return readExisting(db => hasTable(db, 'employee_chat_claim_events') ?
+    return projectionValue([claimEvents, id], () => readExisting(db => readTable(db, 'employee_chat_claim_events') ?
       db.prepare('SELECT lead, body FROM employee_chat_claim_events' + (id === undefined ? '' : ' WHERE lead = ?') +
         ' ORDER BY rowid DESC').all(...(id === undefined ? [] : [id]))
-        .map(row => [row.lead, JSON.parse(row.body)]) : [], []);
+        .map(row => [row.lead, JSON.parse(row.body)]) : [], []));
   }
 
   function coverage(tenant) {

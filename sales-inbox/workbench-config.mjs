@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { runInNewContext } from 'node:vm';
 import { connect, databaseName, immediate } from './store/schema.mjs';
 import { readLegacyJson } from './store/layout.mjs';
+import { projectionValue } from './store/projection.mjs';
 
 export const masterKeyFile = '.workbench-master-key';
 const migration = 'legacy-config-v1';
@@ -174,6 +175,9 @@ export function createWorkbenchConfig(folder, { env = process.env, legacy, readO
     });
   }
   function stored(section) {
+    return projectionValue([stored, section], () => readStored(section));
+  }
+  function readStored(section) {
     if (!storage?.sqlite && !existsSync(file)) return legacy?.()[section];
     return withDb(false, db => {
       if (readOnly && !db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'workbench_config'").get()) return legacy?.()[section];

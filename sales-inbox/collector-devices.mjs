@@ -9,6 +9,7 @@ import { windowsInstaller } from './setup/staff-installer.mjs';
 import { rateLimit } from './core/trusted-web.mjs';
 import { revokeDevice } from './core/revocation.mjs';
 import { collectorReleaseKey, verifyRelease } from './collector/release-signature.mjs';
+import { projectionValue } from './store/projection.mjs';
 
 const pairingLifetime = 15 * 60000;
 const manualCollectionLifetime = 3 * 60000;
@@ -383,6 +384,9 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   const originUnavailable = { state: 'origin-unavailable', message: '工作台 HTTPS 入口尚未配置，请联系管理员。' };
   let cachedRelease;
   function inspectRelease() {
+    return projectionValue([inspectRelease], readReleaseStatus);
+  }
+  function readReleaseStatus() {
     let raw;
     try {
       raw = readFileSync(join(releaseDir, 'release.json'), 'utf8');
@@ -391,16 +395,17 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       const manifest = JSON.parse(raw);
       if (!versionPattern.test(manifest?.version || '') || !packageHashPattern.test(manifest?.sha256 || '') ||
         manifest.autoUpdateFrom !== undefined && !versionPattern.test(manifest.autoUpdateFrom)) return invalidPackage;
-      if ((requireSigned && !releaseKey) || (releaseKey && !verifyRelease(manifest, releaseKey))) return invalidPackage;
       const file = join(releaseDir, 'collector-' + manifest.version + '.zip');
       const stats = statSync(file, { bigint: true });
       const size = Number(stats.size);
       if (!stats.isFile() || size === 0 || size > maxPackageBytes) return invalidPackage;
       const key = [raw, size, stats.ino, stats.mtimeNs, stats.ctimeNs].join(':');
       if (cachedRelease?.key === key) return cachedRelease.result;
+      if ((requireSigned && !releaseKey) || (releaseKey && !verifyRelease(manifest, releaseKey))) return invalidPackage;
       const row = { version: manifest.version, sha256: manifest.sha256, file, size, staffInstaller: manifest.staffInstaller,
         inlineInstaller: manifest.inlineInstaller === 1, autoUpdateFrom: manifest.autoUpdateFrom,
         ...(releaseKey && { signature: manifest.signature }) };
+      Object.defineProperty(row, 'verificationStamp', { value: key });
       let result;
       try { readRelease(row); result = { state: 'ready', row }; }
       catch { result = invalidPackage; }

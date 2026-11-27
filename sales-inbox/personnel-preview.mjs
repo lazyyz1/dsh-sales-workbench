@@ -5,6 +5,7 @@ import { createHash } from 'node:crypto';
 import { funnelKinds } from './business-facts.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
 import { summarizeConfirmedDeals } from './customer-deals.mjs';
+import { projectionValue } from './store/projection.mjs';
 
 const metrics = [
   { id: 'newLeads', label: '新增线索', detail: '按独立表单、线索池或渠道导入记录的发生时间计入。' },
@@ -15,6 +16,23 @@ const metrics = [
   { id: 'sale', label: '成交', detail: '按已核验订单、合同或付款凭据确认的成交时间计入。' },
   { id: 'payment', label: '付款', detail: '按已核验的付款凭据计入，退款和撤销保留修订过程。' },
 ];
+
+function reviewDays(reviews, appointments, diagnoses, dateFor, today) {
+  return projectionValue([reviewDays, reviews, appointments, diagnoses, dateFor, today], () => {
+    const days = new Map();
+    for (const records of [reviews, appointments, diagnoses]) {
+      for (const [key, value] of Object.entries(records || {})) {
+        if (!value?.confirmation && !value?.businessEvents?.length) continue;
+        const day = key.slice(0, 10);
+        const id = key.slice(11);
+        if (key[10] !== '|' || dateFor(day + 'T12:00:00+08:00') !== day || day > today) continue;
+        if (!days.has(id)) days.set(id, new Set());
+        days.get(id).add(day);
+      }
+    }
+    return days;
+  });
+}
 
 export function makePersonnelPreview(leads, people, { date, today, dateFor, reviewRecords, appointmentRecords, diagnosisRecords, readMessages, readRecordings,
   canReadLead = () => true, funnel = { histories: [], coverage: {} }, deals = [] }) {
@@ -99,17 +117,7 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
   const reviews = [];
   const appointments = [];
   const diagnoses = [];
-  const storedDays = new Map();
-  for (const records of [reviewRecords, appointmentRecords, diagnosisRecords]) {
-    for (const [key, value] of Object.entries(records || {})) {
-      if (!value?.confirmation && !value?.businessEvents?.length) continue;
-      const day = key.slice(0, 10);
-      const id = key.slice(11);
-      if (key[10] !== '|' || dateFor(day + 'T12:00:00+08:00') !== day || day > today) continue;
-      if (!storedDays.has(id)) storedDays.set(id, new Set());
-      storedDays.get(id).add(day);
-    }
-  }
+  const storedDays = reviewDays(reviewRecords, appointmentRecords, diagnosisRecords, dateFor, today);
   for (const lead of leads) {
     const entry = entries.get(lead.owner?.id);
     if (seen.has(lead.id)) continue;

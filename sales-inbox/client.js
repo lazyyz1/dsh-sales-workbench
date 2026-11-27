@@ -896,7 +896,13 @@ const bundle = {
         }));
     }
 
-    async function getLead(payload, signal) {
+    let customerRead;
+    function getLead(payload, signal) {
+      if (!teamMode || payload || signal) return fetchLead(payload, signal);
+      return customerRead ??= fetchLead(null, AbortSignal.timeout(15000)).finally(() => { customerRead = undefined; });
+    }
+
+    async function fetchLead(payload, signal) {
       const request = payload ? {
         method: 'POST',
         headers: { 'content-type': 'application/json' },
@@ -968,7 +974,7 @@ const bundle = {
       return data;
     }
 
-    const reportHashes = ['#sales-daily', '#sales-feishu-master', '#sales-boss-board'];
+    const reportHashes = ['#sales-daily', '#sales-feishu-master', '#sales-boss-board', '#sales-team', '#sales-reports', '#sales-settings'];
 
     const conversationLabels = { effective: '聊到了具体业务', insufficient: '提了一句，不确定算不算', none: '没聊业务' };
     const confidenceLabel = confidence => ({ high: '比较确定', medium: '不太确定', low: '拿不准' })[confidence] || '';
@@ -1478,7 +1484,7 @@ const bundle = {
       useEffect(() => {
         if (showMaster || role === 'manager') return;
         const request = new AbortController();
-        dailyRequest(role, null, request.signal, 'personnel-preview', null, yesterday)
+        dailyRequest(role, null, request.signal, 'receipt', null, yesterday)
           .then(result => setYesterdayUploaded(Boolean(result.receipt)), () => {});
         return () => request.abort();
       }, [role, showMaster, yesterday, revision]);
@@ -1755,7 +1761,7 @@ const bundle = {
         void read(salesApi('notification-status', null, request.signal), setLedger, setLedgerError);
         if (admin) void read(salesApi('people', null, request.signal), result => setDirectory(result.people || []));
         return () => request.abort();
-      }, [admin, revision, data]);
+      }, [admin, revision, data.person?.id]);
       if (!report) return h('section', { className: 'sales-daily' },
         caption(error || '正在读取团队数据…', { role: error ? 'alert' : 'status' }),
         error && button('重新读取', { onClick: () => setRevision(value => value + 1) }));
@@ -2141,6 +2147,17 @@ const bundle = {
         })) : caption('暂无导入的电话录音。')));
     }
 
+    const detailChatReads = new Map();
+    function readDetailChat(id, version) {
+      const key = JSON.stringify([id, version]);
+      if (!detailChatReads.has(key)) {
+        const query = new URLSearchParams({ lead: id, mode: 'single' });
+        detailChatReads.set(key, salesApi('chat?' + query, null, AbortSignal.timeout(15000))
+          .finally(() => detailChatReads.delete(key)));
+      }
+      return detailChatReads.get(key);
+    }
+
     function CustomerDetail({ lead, agents, dailyAgents, role, busy, onSubmit, onRevokeBackfill, gradingReady,
       readOnly, onMasterUpload, masterReceipt, firstResponsePanel, onConfirmFollowup, initialPanel = 'overview', onClose, feedback, onOpenChat, phoneUnavailable, timezone, onDealSaved }) {
       const [panel, setPanel] = useState(initialPanel);
@@ -2151,17 +2168,20 @@ const bundle = {
       const [dossier, setDossier] = useState(null);
       const [followDate, setFollowDate] = useState(lead?.nextAt || '');
       const [chatError, setChatError] = useState('');
+      const [chatRefresh, setChatRefresh] = useState(0);
+      const chatVersion = lead?.chatFacts?.version ?? lead?.profile?.chatsUpdatedAt;
       const planEditor = useRef(null);
       useEffect(() => { if (editor) planEditor.current?.scrollIntoView({ block: 'nearest' }); }, [editor]);
       useEffect(() => setFollowDate(lead?.nextAt || ''), [lead?.nextAt]);
       useEffect(() => {
         if (!teamMode || !lead) return;
-        const request = new AbortController();
-        salesApi('chat?' + new URLSearchParams({ lead: lead.id }), null, request.signal).then(result => {
-          if (result.active?.id === lead.id) setChat(result.active);
-        }, failure => { if (!request.signal.aborted) setChatError(failure.message); });
-        return () => request.abort();
-      }, [lead?.id, lead?.chatFacts?.version, dossier?.id === lead?.id ? dossier?.version : null]);
+        let active = true;
+        setChatError('');
+        readDetailChat(lead.id, chatVersion).then(result => {
+          if (active && result.active?.id === lead.id) setChat(result.active);
+        }, failure => { if (active) setChatError(failure.message); });
+        return () => { active = false; };
+      }, [lead?.id, chatVersion, chatRefresh]);
       if (!lead) return caption('请选择客户。');
       const assignable = !readOnly && !lead.owner && role === 'manager';
       const canFollow = lead.capabilities?.edit === true;
@@ -2323,7 +2343,8 @@ const bundle = {
               canFollow && lead.feishuSync !== '已同步' && button('重试飞书同步', { disabled: busy, onClick: e => onSubmit(e, 'sync') }))),
           panel === 'chat' && h(Fragment, null,
             onOpenChat && button('打开会话工作区', { onClick: onOpenChat }),
-            chatError && caption(chatError, { role: 'alert' }),
+            chatError && h(Fragment, null, caption(chatError, { role: 'alert' }),
+              quietButton('重新读取聊天', { onClick: () => setChatRefresh(value => value + 1) })),
             recentChats.length ? h('ol', { className: 'sales-events' }, ...recentChats.map((item, i) =>
               h('li', { key: item.id || item.at + ':' + i }, h('div', { className: 'sales-event-head' },
                 h('strong', null, item.from || (item.direction === 'outgoing' ? '销售' : '客户')),
@@ -4525,8 +4546,12 @@ const bundle = {
             h('b', null, message.direction === 'incoming' ? '客户' : '我们'), ' ', message.text)))));
     }
 
-    function CollectionPill({ revision }) {
-      const [device, setDevice] = useState(null);
+    function CollectionPill({ revision, collection }) {
+      const [device, setDevice] = useState(() => collection?.paired === false ? false : collection && {
+        state: collection.outcome === 'success' ? 'ok' : '',
+        status: collection.outcome === 'success' ? '正常' : '状态待确认',
+        lastSuccessAt: collection.lastSyncAt,
+      });
       useEffect(() => {
         let active = true;
         collectorRequest().then(({ devices }) => {
@@ -4535,7 +4560,7 @@ const bundle = {
         }, () => { if (active) setDevice(null); });
         return () => { active = false; };
       }, [revision]);
-      if (device === null) return null;
+      if (device == null) return null;
       const elapsed = minutesSince(device?.lastSuccessAt);
       const healthy = elapsed !== null && (device.state === 'ok' || device.status === '正常');
       return pill(h(Fragment, null, h('span', { className: 'sales-dot-state', 'data-tone': healthy ? 'green' : 'orange' }),
@@ -4576,6 +4601,9 @@ const bundle = {
         if (boardAccess && (qualityId || !salesAccess || window.location.hash === '#sales-boss-board')) return ['boss', ''];
         if (qualityId && data?.qualityReview) return ['settings', 'quality'];
         if (!salesAccess) return ['settings', ''];
+        if (window.location.hash === '#sales-settings') return ['settings', ''];
+        if (window.location.hash === '#sales-team' && manager) return ['team', ''];
+        if (window.location.hash === '#sales-reports') return ['daily', ''];
         if (link.get('collector') === '1') return ['settings', 'collector'];
         if (admin && link.get('connect') === '1') return ['onboarding', ''];
         if (companySetup && link.get('setup') === '1') return ['settings', ''];
@@ -4592,6 +4620,7 @@ const bundle = {
       const showSelfOnboarding = teamMode && admin && tab === 'onboarding';
       const onboarding = useOnboarding(salesAccess && teamMode && Boolean(data?.person) && !temporarySalesView &&
         (!manager || showSelfOnboarding), data?.person?.id);
+      const onboardingPending = salesAccess && !manager && teamMode && !temporarySalesView && !onboarding.complete && onboarding.steps?.length !== 0;
       const openResponseDetail = ['confirm', 'followup'].includes(link.get('firstResponse'));
       const [linkedFollowupRound, setLinkedFollowupRound] = useState(link.get('followupRound'));
       const [openId, setOpenId] = useState(linkedId && initialData?.chatWorkspaceReady && !openResponseDetail ? linkedId : '');
@@ -4615,8 +4644,9 @@ const bundle = {
         setRoute([next, sub]);
         setOpenId('');
         setFeedback(null);
-        const hash = next === 'boss' ? '#sales-boss-board' : next === 'daily' || next === 'team' ?
-          (sub === 'master' ? '#sales-feishu-master' : '#sales-daily') : '#sales-mine';
+        const hash = sub === 'master' ? '#sales-feishu-master' : ({
+          boss: '#sales-boss-board', daily: '#sales-reports', team: '#sales-team', settings: '#sales-settings',
+        })[next] || '#sales-mine';
         if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
       };
       const showSettings = section => {
@@ -4634,10 +4664,14 @@ const bundle = {
         const onHash = () => {
           if (window.location.hash === '#sales-feishu-master') setRoute([manager ? 'team' : 'daily', 'master']);
           else if (window.location.hash === '#sales-daily') setRoute([manager ? 'team' : 'daily', '']);
+          else if (window.location.hash === '#sales-reports') setRoute(['daily', '']);
+          else if (window.location.hash === '#sales-team' && manager) setRoute(['team', '']);
+          else if (window.location.hash === '#sales-settings') setRoute(['settings', '']);
+          else if (window.location.hash === '#sales-boss-board' && boardAccess) setRoute(['boss', '']);
         };
         window.addEventListener('hashchange', onHash);
         return () => window.removeEventListener('hashchange', onHash);
-      }, [manager]);
+      }, [manager, boardAccess]);
 
       const leads = (data?.leads || []).filter(item => item.id !== 'DEMO-001' && !item.feishuPilot);
       const agents = data?.agents || [];
@@ -4665,7 +4699,10 @@ const bundle = {
       const lead = leads.find(item => item.id === (detailId || openId));
       const conversation = leads.find(item => item.id === openId);
 
-      async function refresh() { setData(await getLead()); }
+      async function refresh() {
+        const result = await getLead();
+        setData(current => ({ ...current, ...result, bootstrap: false }));
+      }
       async function confirmFollowup(lead) {
         setBusy(true);
         setFeedback(null);
@@ -4696,10 +4733,22 @@ const bundle = {
           setData(current => ({ ...current, setupComplete: session.setupComplete }));
         } catch (failure) { setSetupError(failure.message); }
       }
+      const needsCustomers = ['customers', 'first', 'team', 'claims'].includes(tab) || subView === 'master' ||
+        tab === 'settings' && settingsSection === 'people';
       useEffect(() => {
-        if (!onboarding.complete) return;
-        refresh().catch(error => setFeedback({ text: error.message, error: true }));
-      }, [onboarding.complete]);
+        if (!teamMode || !salesAccess || !needsCustomers || !data?.bootstrap || onboardingPending) return;
+        let active = true;
+        getLead().then(result => {
+          if (active) {
+            if (linkedId) {
+              const linked = result.leads?.find(item => item.id === linkedId);
+              if (linked && !inCurrentQueue(linked)) setQueueFilter(linked.queueStatus);
+            }
+            setData(current => ({ ...current, ...result, bootstrap: false }));
+          }
+        }, error => { if (active) setFeedback({ text: error.message, error: true }); });
+        return () => { active = false; };
+      }, [salesAccess, needsCustomers, data?.bootstrap, onboardingPending, linkedId]);
 
       useEffect(() => {
         if (!onboarding.inlineComplete) return;
@@ -4840,7 +4889,6 @@ const bundle = {
             onMatch: teamMode ? () => matchResponse(lead) : null,
             onConfirmMatch: conversationId => void confirmReply(lead.id, conversationId) }) }));
 
-      const onboardingPending = salesAccess && !manager && teamMode && !temporarySalesView && !onboarding.complete && onboarding.steps?.length !== 0;
       const closeSettings = () => {
         if (!salesAccess) {
           setSettingsSection('');
@@ -4929,6 +4977,10 @@ const bundle = {
       }
 
       const page = (() => {
+        if (data?.bootstrap && (subView === 'master' || tab === 'customers' || tab === 'first')) {
+          return feedback?.error ? quietButton('重新读取客户', { disabled: busy, onClick: () => void chatSync() })
+            : caption('正在读取客户…', { role: 'status' });
+        }
         if (tab === 'first') {
           const rows = data?.firstResponseToday || [];
           const summary = data?.firstResponseTodayTotals;
@@ -5043,7 +5095,7 @@ const bundle = {
             tab === 'customers' && h('div', { className: 'sales-actions' },
               data?.viewMode && button(data.viewMode === 'sales' ? '返回管理员视角' : '进入销售视角',
                 { disabled: busy, onClick: () => void switchViewMode() }),
-              teamMode && !manager && h(CollectionPill, { revision: data }),
+              teamMode && !manager && h(CollectionPill, { revision: data, collection: data?.collection }),
               teamMode && data?.person && admin && button('连接本机企微', { onClick: () => go('onboarding') }),
               button(busy ? '刷新中…' : '刷新', { disabled: busy || !data, onClick: () => void chatSync() })),
             data?.boardOnly && h('a', { href: '/sales/team?bind=1' }, '绑定企微')),

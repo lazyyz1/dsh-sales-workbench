@@ -2,12 +2,12 @@ import { assertActorCurrent, can, canAccessOwner } from './authorization.mjs';
 import { dateInTimezone, shiftBusinessDate } from '../business-clock.mjs';
 import { reply } from '../core/http.mjs';
 import { qualityCategories } from '../business-profile.mjs';
+import { attendanceStates } from './department-http-provider.mjs';
 
 export const bossBoardPath = '/api/boss-board/v1';
 export const bossSalesPath = bossBoardPath + '/departments/sales';
 const departments = { sales: '销售', hr: '人事', am: '客户经理', production: '拍剪' };
 const statuses = ['ok', 'delayed', 'unconfigured', 'forbidden'];
-const attendanceStates = ['present', 'late', 'absent', 'leave', 'off-duty', 'unknown'];
 const scalar = value => typeof value === 'string' ? value.slice(0, 120) : '';
 const iso = value => value != null && Number.isFinite(+new Date(value)) ? new Date(value).toISOString() : null;
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
@@ -67,22 +67,32 @@ export function createBossBoard({ registry, profile, now, people }) {
       scope: actor.scopeOf?.('boss:board') || actor.dataScope || 'ALL' };
     const scoped = personId => canAccessOwner(actor, personId, 'boss:board');
     const roster = people().filter(person => scoped(person.personId));
-    const registered = registry().bossBoardDepartments();
-    const ids = [...new Set([...Object.keys(departments), ...registered])];
-    const results = await Promise.all(ids.map(async id => {
+    const snapshot = Object.freeze({ schemaVersion: 1, range, timezone, asOf: query.asOf, scope: query.scope,
+      from: window.from, to: window.to, personIds: Object.freeze(roster.map(row => row.personId)) });
+    const platform = registry();
+    async function loadDepartment(id) {
       try {
-        const result = await registry().bossBoardData(id, Object.freeze({ schemaVersion: 1, range, timezone, asOf: query.asOf,
-          scope: query.scope, from: window.from, to: window.to, personIds: Object.freeze(roster.map(row => row.personId)) }), actor);
+        const result = await platform.bossBoardData(id, snapshot, actor);
         if (id === 'sales') return { ...base(id, query, 'ok'), ...result };
         return externalBoard(id, query, result, roster);
       } catch { return base(id, query, 'delayed'); }
-    }));
+    }
+    function overlayAttendance(salesBoard, hrBoard) {
+      const attendance = new Map(hrBoard?.members.map(row => [row.personId, row.attendance]));
+      salesBoard.members = salesBoard.members.map(row => ({ ...row, attendance: attendance.get(row.personId) || 'unknown' }));
+    }
+    if ([bossSalesPath, '/sales/team-api/boss-board-sales'].includes(url.pathname)) {
+      const salesBoard = await loadDepartment('sales');
+      assertActorCurrent(actor);
+      const cached = platform.cachedBossBoardAttendance(snapshot, actor);
+      overlayAttendance(salesBoard, cached);
+      return reply(200, salesBoard);
+    }
+    const ids = [...new Set([...Object.keys(departments), ...platform.bossBoardDepartments()])];
+    const results = await Promise.all(ids.map(loadDepartment));
     assertActorCurrent(actor);
     const salesBoard = results[0];
-    const attendance = new Map(results.find(row => row.department === 'hr')?.members.map(row => [row.personId, row.attendance]));
-    salesBoard.members = salesBoard.members.map(row => ({ ...row, attendance: attendance.get(row.personId) || 'unknown' }));
-    const single = [bossSalesPath, '/sales/team-api/boss-board-sales'].includes(url.pathname);
-    if (single) return reply(200, salesBoard);
+    overlayAttendance(salesBoard, results.find(row => row.department === 'hr'));
     const members = new Map(results.slice(1).reverse().flatMap(board => board.members.map(row => [row.personId, row])));
     for (const row of salesBoard.members) members.set(row.personId, { ...members.get(row.personId), ...row });
     return reply(200, { ...base('all', query, 'ok'), label: '老板看板',

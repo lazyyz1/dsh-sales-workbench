@@ -12,6 +12,7 @@ import { customerTransfers } from './customer-transfers.mjs';
 const cookieName = 'sales_workbench';
 const sessionSeconds = 8 * 60 * 60;
 const maxSessionSeconds = 7 * 24 * 60 * 60;
+const sessionTouchInterval = 5 * 60 * 1000;
 const activeSession = (session, at, limits) => session.until > at && (limits?.[session.key] ?? session.until) > at;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const noCache = { 'cache-control': 'no-store' };
@@ -25,9 +26,10 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const memberName = row => memberNames.get(JSON.stringify([row.id, row.wecom_corp_id, row.wecom_user_id]));
   const members = () => directory?.list() ?? [];
   const rolesFor = person => person ? directory.access(person.id).roles ?? [person.role] : [];
-  const list = ({ includeCustomers = true } = {}) => {
+  const list = ({ includeCustomers = true, tenantId } = {}) => {
     const counts = includeCustomers ? Map.groupBy(storage.listCustomers(), row => row.owner_id) : null;
-    return members().map(row => ({ ...publicPerson(row), role: row.role, ...directory.access(row.id), status: row.status,
+    return members().filter(row => tenantId === undefined || row.feishu_tenant === tenantId)
+      .map(row => ({ ...publicPerson(row), role: row.role, ...directory.access(row.id), status: row.status,
       feishuBound: Boolean(row.feishu_open_id), wecomBound: Boolean(row.wecom_user_id),
       wecomUserId: row.wecom_user_id, wecomName: memberName(row), wecomBindingStatus: wecomBindingStatus(row),
       ...(wecomBindingStatus(row) === 'mismatch' && { wecomMessage: wecomMismatchMessage }),
@@ -79,17 +81,27 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     if (!directory || !appId || !tenantKey || !/^[A-Za-z0-9_-]{32}$/.test(token || '')) return null;
     const key = hash(token);
     const at = now();
-    for (const [id, account] of records.entries()) {
-      const session = account.sessions?.find(item => item.key === key && item.until > at);
+    const ids = storage.read(db => db.prepare('SELECT person_id FROM sales_session_index WHERE session_key = ?').all(key));
+    for (const { person_id: id } of ids) {
+      const account = records.get(id);
+      const session = account?.sessions?.find(item => item.key === key && item.until > at);
       const identity = session?.identity;
       if (session?.method !== 'feishu' || identity?.appId !== appId || identity?.tenantKey !== tenantKey) continue;
       const person = directory.resolvePerson({ feishuOpenId: identity.openId, feishuAppId: appId, feishuTenant: tenantKey });
       if (person?.id !== id || person.status !== 'active') return null;
       const limits = sessionLimits.get(id);
       if (!activeSession(session, at, limits)) return null;
-      const until = Math.min(limits?.[key] ?? session.until, at + sessionSeconds * 1000);
-      if (until > session.until) records.update(id, row => ({ ...row, sessions: row.sessions.map(item =>
-        item.key === key ? { ...item, until } : item) }));
+      if (limits?.[key] > session.until && at + sessionSeconds * 1000 - session.until >= sessionTouchInterval) {
+        records.update(id, row => {
+          const current = row?.sessions?.find(item => item.key === key);
+          const currentLimits = sessionLimits.get(id);
+          if (!current || !activeSession(current, at, currentLimits) ||
+              at + sessionSeconds * 1000 - current.until < sessionTouchInterval) return;
+          const until = Math.min(currentLimits?.[key] ?? current.until, at + sessionSeconds * 1000);
+          if (until <= current.until) return;
+          return { ...row, sessions: row.sessions.map(item => item.key === key ? { ...item, until } : item) };
+        });
+      }
       return { person: publicPerson(person), key, method: session.method, identity, role: person.role,
         ...directory.access(id),
         ...(session.salesView === true && { salesView: true }),
@@ -234,7 +246,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
   readOnlyResponse, transferCustomer, firstResponse, followupResponse, firstResponseToday, notifySettings, collectorRoutes, r4,
-  enableSalesView = false, followup, knowledge, recordings, bossBoard, timezone }) {
+  enableSalesView = false, followup, knowledge, recordings, bossBoard, timezone, collectionFor }) {
   const json = (value, status = 200) => reply(status, value);
   return async request => {
     const url = new URL(request.url);
@@ -261,6 +273,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     const actor = actorContext(session.person.id, salesView ? 'sales' : session.roles ?? session.role,
       () => accounts.currentSession?.(signedIn), {
         teamIds: session.teamIds, teamsFor: id => accounts.directory?.access(id).teamIds ?? [],
+        tenantId: session.identity?.tenantKey,
       });
     if (bossBoard && ([bossBoardPath, bossSalesPath].includes(url.pathname) ||
         ['boss-board', 'boss-board-sales'].includes(endpoint))) return bossBoard(request, actor);
@@ -307,6 +320,10 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     if (!session.roles && accounts.directory && !setup?.linked &&
         ['people', 'notify-settings', 'followup-settings'].includes(endpoint)) return bindingRequired();
     if (endpoint === 'people') {
+      if (request.method === 'GET' && !can(actor, 'people:manage') && can(actor, 'hr:people:read') && actor.tenantId) {
+        accounts.requirePermission(session, 'hr:people:read');
+        return json({ people: accounts.list({ includeCustomers: false, tenantId: actor.tenantId }), rolesEditable: false });
+      }
       if (!can(actor, 'people:manage')) return json({ error: '请使用管理员账号操作' }, 403);
       accounts.requirePermission(session, 'people:manage');
       const includeCustomers = actor.dataScope === 'ALL';
@@ -339,6 +356,29 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       if (!can(actor, 'settings:manage')) return json({ error: '请使用管理员账号操作' }, 403);
       accounts.requirePermission(session, 'settings:manage');
       return readOnlyResponse?.(request) || business(() => followup.configuration(request, actor));
+    }
+    if (endpoint === 'customers' && request.method === 'GET' && url.searchParams.get('view') === 'bootstrap') {
+      const hasBoard = can(actor, 'boss:board');
+      const manager = actor.dataScope !== 'SELF';
+      const boardOnly = hasBoard && Boolean(setup && (!setup.linked || setup.bindingStatus === 'mismatch'));
+      const salesAccess = can(actor, 'customers:read') && !boardOnly;
+      const usable = salesAccess && (!accounts.directory || setup?.linked && setup.bindingStatus !== 'mismatch' &&
+        (manager || setup.bindingStatus === 'verified'));
+      const uploadDaily = Boolean(usable && canWriteOwner(actor, session.person.id));
+      const collection = uploadDaily ? collectionFor?.(session.person.id, session.identity?.tenantKey) : null;
+      const settingsAdmin = can(actor, 'settings:manage');
+      const role = usable ? manager ? 'owner' : session.role : settingsAdmin ? 'admin' : session.role;
+      return json({ ...r4?.sessionInfo(role), bootstrap: true, boardOnly, wecomSetup: setup,
+        wecomBindingStatus: setup?.bindingStatus, wecomMessage: setup?.message,
+        person: { ...session.person, role, feishuBound: true, capabilities: { viewTeam: Boolean(usable && manager), uploadDaily } },
+        ...(canSwitchView && { viewMode: salesView ? 'sales' : 'admin' }),
+        ...(session.roles && { role: usable ? manager ? 'manager' : 'sales' : role }),
+        salesAccess, settingsAdmin, peopleAdmin: can(actor, 'people:manage'), bossBoard: hasBoard,
+        qualityReview: can(actor, 'quality:review'), businessTimezone: timezone?.(),
+        collection: collection ? { paired: collection.paired, lastHeartbeatAt: collection.lastHeartbeatAt,
+          lastSyncAt: collection.lastSuccessAt, outcome: collection.outcome } : null,
+        transcriptionAvailable, customerMaster: { configured: Boolean(usable &&
+          (typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured)) } });
     }
     const boardOnly = url.searchParams.get('view') === 'board' && can(actor, 'boss:board');
     if (endpoint === 'customers' && request.method === 'GET' && (boardOnly || session.roles && !can(actor, 'customers:read'))) {
@@ -383,7 +423,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     if (endpoint === 'knowledge' && knowledge) {
       if (request.method !== 'GET') return json({ error: '操作方式不支持' }, 405);
       if (!can(actor, 'knowledge:read')) return json({ error: '当前账号没有知识库权限' }, 403);
-      return business(knowledge);
+      return business(() => knowledge(businessActor));
     }
     if (endpoint === 'followup-response' && request.method === 'POST' && followupResponse) {
       if (!canWriteOwner(actor, person.id)) return json({ error: '请由负责销售确认跟进回复' }, 403);
@@ -413,9 +453,12 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
         const last = customerTransfers(lead).filter(row => row.from?.id === id).at(-1);
         if (!last) return [];
         let messages = [];
-        try { messages = localWeCom?.summary?.(lead, true, 6)?.messages || []; } catch { messages = []; }
-        return [{ id: lead.id, name: lead.name, at: last.at, to: lead.owner?.name || last.to?.name || '', via: last.via,
-          messages: messages.map(row => ({ direction: row.direction, text: String(row.text || '').slice(0, 140), at: row.at })) }];
+        try {
+          messages = localWeCom?.summary?.({ ...lead, owner: last.from }, true, 6, false, last.at)?.messages || [];
+        } catch { messages = []; }
+        return [{ id: lead.id, name: lead.name, at: last.at, to: last.to?.name || '', via: last.via,
+          messages: messages.filter(row => Date.parse(row.at) <= Date.parse(last.at))
+            .map(row => ({ direction: row.direction, text: String(row.text || '').slice(0, 140), at: row.at })) }];
       }).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
       const capabilities = { viewTeam: manager, uploadDaily: canWriteOwner(actor, person.id) };
       const responseReport = firstResponseToday?.(actor);

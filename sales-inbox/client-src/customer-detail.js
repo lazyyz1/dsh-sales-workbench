@@ -293,6 +293,17 @@
         })) : caption('暂无导入的电话录音。')));
     }
 
+    const detailChatReads = new Map();
+    function readDetailChat(id, version) {
+      const key = JSON.stringify([id, version]);
+      if (!detailChatReads.has(key)) {
+        const query = new URLSearchParams({ lead: id, mode: 'single' });
+        detailChatReads.set(key, salesApi('chat?' + query, null, AbortSignal.timeout(15000))
+          .finally(() => detailChatReads.delete(key)));
+      }
+      return detailChatReads.get(key);
+    }
+
     function CustomerDetail({ lead, agents, dailyAgents, role, busy, onSubmit, onRevokeBackfill, gradingReady,
       readOnly, onMasterUpload, masterReceipt, firstResponsePanel, onConfirmFollowup, initialPanel = 'overview', onClose, feedback, onOpenChat, phoneUnavailable, timezone, onDealSaved }) {
       const [panel, setPanel] = useState(initialPanel);
@@ -303,17 +314,20 @@
       const [dossier, setDossier] = useState(null);
       const [followDate, setFollowDate] = useState(lead?.nextAt || '');
       const [chatError, setChatError] = useState('');
+      const [chatRefresh, setChatRefresh] = useState(0);
+      const chatVersion = lead?.chatFacts?.version ?? lead?.profile?.chatsUpdatedAt;
       const planEditor = useRef(null);
       useEffect(() => { if (editor) planEditor.current?.scrollIntoView({ block: 'nearest' }); }, [editor]);
       useEffect(() => setFollowDate(lead?.nextAt || ''), [lead?.nextAt]);
       useEffect(() => {
         if (!teamMode || !lead) return;
-        const request = new AbortController();
-        salesApi('chat?' + new URLSearchParams({ lead: lead.id }), null, request.signal).then(result => {
-          if (result.active?.id === lead.id) setChat(result.active);
-        }, failure => { if (!request.signal.aborted) setChatError(failure.message); });
-        return () => request.abort();
-      }, [lead?.id, lead?.chatFacts?.version, dossier?.id === lead?.id ? dossier?.version : null]);
+        let active = true;
+        setChatError('');
+        readDetailChat(lead.id, chatVersion).then(result => {
+          if (active && result.active?.id === lead.id) setChat(result.active);
+        }, failure => { if (active) setChatError(failure.message); });
+        return () => { active = false; };
+      }, [lead?.id, chatVersion, chatRefresh]);
       if (!lead) return caption('请选择客户。');
       const assignable = !readOnly && !lead.owner && role === 'manager';
       const canFollow = lead.capabilities?.edit === true;
@@ -475,7 +489,8 @@
               canFollow && lead.feishuSync !== '已同步' && button('重试飞书同步', { disabled: busy, onClick: e => onSubmit(e, 'sync') }))),
           panel === 'chat' && h(Fragment, null,
             onOpenChat && button('打开会话工作区', { onClick: onOpenChat }),
-            chatError && caption(chatError, { role: 'alert' }),
+            chatError && h(Fragment, null, caption(chatError, { role: 'alert' }),
+              quietButton('重新读取聊天', { onClick: () => setChatRefresh(value => value + 1) })),
             recentChats.length ? h('ol', { className: 'sales-events' }, ...recentChats.map((item, i) =>
               h('li', { key: item.id || item.at + ':' + i }, h('div', { className: 'sales-event-head' },
                 h('strong', null, item.from || (item.direction === 'outgoing' ? '销售' : '客户')),

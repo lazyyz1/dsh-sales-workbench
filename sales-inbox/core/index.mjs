@@ -6,6 +6,7 @@ import { noContactPermission, readWeComSyncState as readSyncState } from '../sta
 import { createChatWorkspace } from '../chat-workspace.mjs';
 import { createLocalWeComChats } from '../local-wecom-chats.mjs';
 import { initializeWorkbench, WorkbenchStorageError } from '../store/index.mjs';
+import { projectionValue, withReadProjection, withReadProjectionSync } from '../store/projection.mjs';
 import { cleanupLegacyArchive } from '../real-data-archive-cleanup.mjs';
 import { createWindowsOnboarding } from '../setup/employee-harness/bridge.mjs';
 import { createFeishuReplyKnowledge } from '../feishu-reply-knowledge.mjs';
@@ -51,6 +52,7 @@ import { actorContext, actorId, can, canAccessOwner, canReadOwner } from './auth
 import { createRecordings } from '../recordings.mjs';
 import { createCloudTranscription } from '../cloud-transcription.mjs';
 import { createPlatformRegistry } from '../platform/registry.mjs';
+import { createHttpDepartmentManifest } from '../platform/department-http-provider.mjs';
 import { salesManifest } from '../platform/sales.mjs';
 import { staticAsset } from './http.mjs';
 import { publicHttpsOrigin } from './trusted-web.mjs';
@@ -64,6 +66,12 @@ import { DailyError } from '../sales-daily.mjs';
 import { boardWindow, bossBoardPath, bossSalesPath, createBossBoard, salesBoardProjection } from '../platform/boss-board.mjs';
 
 const HERE = fileURLToPath(new URL('../', import.meta.url));
+const projectionReads = new Set([
+  bossBoardPath, bossSalesPath, '/api/sales/boss-board', '/api/sales/chat-workspace', '/api/sales/daily',
+  '/api/sales/followup', '/api/sales/knowledge', '/api/sales/lead', '/api/sales/setup', '/api/sales/session-info',
+  ...['boss-board', 'boss-board-sales', 'chat', 'customers', 'daily', 'followup', 'knowledge', 'setup', 'session-info']
+    .map(endpoint => '/sales/team-api/' + endpoint),
+]);
 
 export function createWorkbenchCore({ dataDir: folder, config = {}, clock = globalThis, fetch: rawFetch = globalThis.fetch, logger = console } = {}) {
   if (!folder) throw new Error('DSH_SALES_LAB_DATA is required for the sales workbench');
@@ -90,7 +98,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const profile = createBusinessProfile({ settings, storage, defaults, opportunities: () =>
     Object.entries(storage.readFile('sales-grade-suggestions.json', {})).flatMap(([leadId, row]) =>
       (row.purchases?.items || []).map(item => ({ leadId, opportunityId: item.id, name: item.name }))) });
-  const readProfile = profile.read;
+  const readProfile = () => projectionValue([readProfile], profile.read);
   const tableSettings = new Map([
     ['DSH_SALES_FEISHU_LEADS_TABLE', 'leadsTable'], ['DSH_SALES_FEISHU_WECOM_REPORT_TABLE', 'wecomTable'],
     ['DSH_SALES_FEISHU_MASTER_TABLE', 'masterTable'], ['DSH_SALES_FEISHU_DAILY_TABLE', 'dailyTable'],
@@ -101,7 +109,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     const business = field && readProfile();
     return business?.revision > 1 && Object.hasOwn(business.feishu.tables, field) ? business.feishu.tables[field] : target[key];
   } });
-  const dateFor = Object.assign(value => dateInTimezone(value, profile.timezone()), {
+  const dateFor = Object.assign(value => projectionValue([dateFor, value], () => dateInTimezone(value, profile.timezone())), {
     instant: (date, time) => instantForDate(date, time, profile.timezone()),
   });
   const autoPublish = () => readProfile().automation.autoPublishFeishuDossier;
@@ -177,7 +185,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       (row.wecom_corp_id && row.wecom_corp_id === readSyncConfig().corpId)),
   });
   const readMessages = lead => chatWorkspace.readMessages(lead);
-  const readRecordings = lead => recordings.rowsFor(lead);
+  const readRecordings = lead => projectionValue([readRecordings, lead], () => recordings.rowsFor(lead));
   const apiKey = () => readApiKey(env, useHarnessModel);
   const hasModel = () => Boolean(apiKey());
   const modelOptions = () => ({ apiKey: apiKey(), fetchImpl, model: profileModel(env) });
@@ -191,6 +199,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const includeDailyLead = isMasterCustomer;
   let reports;
   function reportServices() {
+    return projectionValue([reportServices], configureReportServices);
+  }
+  function configureReportServices() {
     const business = readProfile();
     const firstResponseColumns = true;
     const dailyTarget = resolveDailyTarget({ base: feishuConfig.base, url: feishuConfig.url, dailyTable: feishuReportTables.daily.id,
@@ -235,6 +246,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     localChatSources,
     localWeCom,
     loadLeads: load,
+    getLead: id => {
+      const lead = leadServices.getLead(id, { direct: true });
+      return lead && leadServices.withOwnerName(lead);
+    },
     findMember: id => accounts?.mappedMembers(wecomLoginConfig().corpId).find(person => person.id === id),
     loadFeishuReplyKnowledge: createFeishuReplyKnowledge(callFeishuCli, env, readProfile, now),
     dossierFor: dossiers.view, unifiedAnalysis, queueAnalysis: portraitAcceptance ? undefined : localWeCom.queueDossier,
@@ -259,10 +274,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     const legacy = rating?.legacy && !rating.legacy.cleared ? rating.legacy.grade : '';
     return set || legacy || lead.grade || '';
   };
-  const dailyExtras = person => ({
+  const dailyExtras = person => projectionValue([dailyExtras, person.id], () => ({
     pipeline: load().filter(lead => lead.owner?.id === person.id && !lead.wecom?.removed && /^[SA]$/.test(gradeOf(lead)) &&
       followStatusOf(lead).queueStatus !== 'closed').length,
-  });
+  }));
   // 跟进状态自动识别用：每位销售的聊天同步到了哪一刻（一分钟缓存一次）
   let followSyncCache = { at: 0, latest: new Map(), fresh: new Map() };
   function followSync(ownerId) {
@@ -353,12 +368,16 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     aiExecution: ai, autoPublish, workbenchOrigin, dateFor, env });
   function ownedLeadsFor(actor) {
     const id = actorId(actor);
-    return id ? load(typeof actor === 'string' && id !== 'manager' ? id : undefined)
+    const self = typeof actor === 'string' ? id !== 'manager' : actor?.dataScope === 'SELF';
+    return id ? load(self ? id : undefined)
       .filter(lead => isMasterCustomer(lead) && canReadOwner(actor, lead.owner?.id)) : [];
   }
-  async function knowledge() {
+  async function knowledge(actor) {
     try {
-      return reply(200, await loadSalesKnowledge());
+      const scope = actor ? { tenantId: actor.tenantId, personId: actor.realActorId, permission: 'knowledge:read',
+        scope: actor.scopeOf?.('knowledge:read') ?? actor.dataScope, roles: actor.roles, teamIds: actor.teamIds }
+        : { tenantId: companyIdentity()?.tenantKey, permission: 'knowledge:read', scope: 'trusted-harness' };
+      return reply(200, await loadSalesKnowledge(scope));
     } catch (error) {
       return reply(502, { error: error instanceof RequestError || error instanceof FeishuApiError
         ? error.message : '无法读取飞书知识库。' });
@@ -386,6 +405,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return firstResponse.report(team, peopleFor(team).filter(person => canReadOwner(actor, person.id)), dateFor(now()), now(), dateFor);
     },
     masterConfigured, collectionStatus, collectorRoutes, r4, transcriptionAvailable: !portraitAcceptance && !sandbox.settings().enabled,
+    collectionFor: (id, tenant) => devices.evidence(tenant).get(id),
     enableSalesView: false, bossBoard, timezone: profile.timezone,
     notificationStatus: async () => ({ notifications: notices.status(), newFriendGroup: newFriends.status(),
       intake: intakeStatus(), analysisCalls: customerAnalysis.status(),
@@ -430,10 +450,11 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
   const handlers = new Map([
-    ['/api/sales/knowledge', knowledge],
+    ['/api/sales/knowledge', () => knowledge()],
     ...['session-info', 'setup', 'ai-shadow', 'onboarding', 'business-profile', 'behavior-quality'].map(name =>
       ['/api/sales/' + name, request => r4.handle(name, request)]),
-    ['/api/sales/boss-board', request => bossBoard(request, actorContext('manager', 'manager'))],
+    ['/api/sales/boss-board', request => bossBoard(request, actorContext('manager', 'manager', null,
+      { tenantId: companyIdentity()?.tenantKey }))],
     [bossBoardPath, salesTeam],
     [bossSalesPath, salesTeam],
     ['/api/sales/entry-mode', () => Response.json({ mode: 'team' }, { headers: { 'cache-control': 'no-store' } })],
@@ -482,15 +503,20 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       } });
     }],
   ]);
+  const httpDepartments = (config.departmentHttp || []).map(({ privateKeyEnv, ...options }) =>
+    createHttpDepartmentManifest({ ...options, privateKey: options.privateKey ?? sourceEnv[privateKeyEnv] },
+      { fetchImpl: rawFetch, now, logger }));
   const platform = createPlatformRegistry({ storage, now,
-    manifests: [salesManifest(handlers, routeSpecs, salesBoardProvider), ...(config.departmentManifests || [])] });
+    manifests: [salesManifest(handlers, routeSpecs, salesBoardProvider), ...(config.departmentManifests || []), ...httpDepartments] });
   platform.init();
   const routes = new Map(routeSpecs.map(spec => [spec.path, async request => {
     try {
       if (storage.readOnly && request && request.method !== 'GET' &&
           !['/api/sales/setup', '/api/sales/ai-shadow'].includes(spec.path) &&
           !(spec.path === '/sales/team-api' && /\/(?:setup|ai-shadow)$/.test(new URL(request.url).pathname))) throw storage.unavailable();
-      return await platform.dispatch(spec.path, request);
+      const dispatch = () => platform.dispatch(spec.path, request);
+      return await (request?.method === 'GET' && projectionReads.has(new URL(request.url).pathname)
+        ? withReadProjection(dispatch) : dispatch());
     } catch (error) {
       const known = error instanceof RequestError || error instanceof WorkbenchStorageError;
       if (!known) logger.error('[sales-inbox]', error);
@@ -518,13 +544,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...(!portraitAcceptance ? [
       ['ai-table-fill', 60000, stopped => !sandbox.settings().enabled && aiTable.tick(stopped), '客户跟进总表自动填写失败'],
       ['ai-table-basics', 120000, stopped => !sandbox.settings().enabled && aiTable.basics(stopped), '客户跟进总表新客户建行失败'],
-      ['deal-suggest', 300000, () => {
+      ['deal-suggest', 300000, () => withReadProjectionSync(() => {
         for (const lead of load()) {
           let outcome = null;
           try { outcome = unifiedAnalysis()?.latest(lead)?.portrait?.card?.outcome; } catch { outcome = null; }
           if (outcome?.state === 'won') deals.suggest(lead, outcome);
         }
-      }, '可能成交识别失败'],
+      }), '可能成交识别失败'],
       ['claims-auto', 120000, () => { localWeCom.autoResolveClaims(ownedLeadsFor, {
         colleagues: accounts.members().map(row => row.name),
       }); }, '待认领自动匹配失败'],

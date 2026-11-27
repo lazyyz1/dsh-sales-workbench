@@ -37,6 +37,41 @@ export function immediate(db, write) {
   }
 }
 
+export function ensureSessionIndex(db) {
+  if (db.prepare("SELECT 1 FROM workbench_migrations WHERE name = 'sales-session-index-v1'").get()) return;
+  immediate(db, () => {
+    if (db.prepare("SELECT 1 FROM workbench_migrations WHERE name = 'sales-session-index-v1'").get()) return;
+    db.exec(`
+      CREATE TABLE sales_session_index (
+        session_key TEXT NOT NULL, person_id TEXT NOT NULL, PRIMARY KEY (session_key, person_id)
+      ) WITHOUT ROWID;
+      CREATE INDEX sales_session_person ON sales_session_index (person_id);
+      CREATE TRIGGER sales_session_insert AFTER INSERT ON documents WHEN NEW.namespace = 'sales-accounts'
+      BEGIN
+        INSERT OR IGNORE INTO sales_session_index
+          SELECT session.value ->> '$.key', NEW.key FROM json_each(NEW.body, '$.sessions') session
+          WHERE session.type = 'object';
+      END;
+      CREATE TRIGGER sales_session_update AFTER UPDATE ON documents
+        WHEN OLD.namespace = 'sales-accounts' OR NEW.namespace = 'sales-accounts'
+      BEGIN
+        DELETE FROM sales_session_index WHERE person_id = OLD.key AND OLD.namespace = 'sales-accounts';
+        INSERT OR IGNORE INTO sales_session_index
+          SELECT session.value ->> '$.key', NEW.key FROM json_each(NEW.body, '$.sessions') session
+          WHERE NEW.namespace = 'sales-accounts' AND session.type = 'object';
+      END;
+      CREATE TRIGGER sales_session_delete AFTER DELETE ON documents WHEN OLD.namespace = 'sales-accounts'
+      BEGIN
+        DELETE FROM sales_session_index WHERE person_id = OLD.key;
+      END;
+      INSERT OR IGNORE INTO sales_session_index
+        SELECT session.value ->> '$.key', doc.key FROM documents doc, json_each(doc.body, '$.sessions') session
+        WHERE doc.namespace = 'sales-accounts' AND session.type = 'object';
+    `);
+    db.prepare('INSERT INTO workbench_migrations VALUES (?, ?)').run('sales-session-index-v1', new Date().toISOString());
+  });
+}
+
 export function insertCustomer(db, body) {
   return db.prepare('INSERT INTO customers VALUES (?, ?, ?, 1, ?)').run(
     body.id, body.owner?.id ?? null, JSON.stringify(body), new Date().toISOString());

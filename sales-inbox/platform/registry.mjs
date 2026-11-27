@@ -1,17 +1,19 @@
-import { can } from './authorization.mjs';
+import { assertActorCurrent, can, canAccessOwner } from './authorization.mjs';
 import { createOutbox } from './outbox.mjs';
 import { reply } from '../core/http.mjs';
 import { bossBoardPath, bossSalesPath } from './boss-board.mjs';
+import { attendanceStates, snapshotPartition, snapshotStaleMs } from './department-http-provider.mjs';
 
 export const platformVersion = '1.0.0';
 const idPattern = /^[a-z][a-z0-9-]*$/;
 
-export function createPlatformRegistry({ storage, manifests, now }) {
+export function createPlatformRegistry({ storage, manifests, now = Date.now }) {
   const outbox = createOutbox(storage, { now });
   const modules = new Map();
   const routes = new Map();
   const initialized = new Set();
   const started = new Set();
+  const localAttendance = new Map();
 
   for (const manifest of manifests) {
     const { id, name, version, compatPlatformVersion, storageScope } = manifest;
@@ -102,19 +104,70 @@ export function createPlatformRegistry({ storage, manifests, now }) {
     if (!route.compatibility && !permitted(modules.get(route.plugin), actor, route.permission)) return reply(403, { error: '没有模块访问权限' });
     return route.fetch(request, contexts.get(route.plugin), actor);
   }
+  function boardAccess(id, query, actor) {
+    assertActorCurrent(actor);
+    const module = modules.get(id);
+    const provider = module?.bossBoardProvider;
+    if (!can(actor, 'boss:board') || provider?.permission && !permitted(module, actor, provider.permission)) return null;
+    if (!provider) return {};
+    const departmentScope = provider.permission && actor.scopeOf?.(provider.permission);
+    const personIds = Object.freeze(query.personIds.filter(personId => canAccessOwner(actor, personId, 'boss:board') &&
+      (!departmentScope || canAccessOwner(actor, personId, provider.permission))));
+    const scope = query.scope === 'SELF' || departmentScope === 'SELF' ? 'SELF'
+      : query.scope === 'TEAM' || departmentScope === 'TEAM' ? 'TEAM' : query.scope;
+    const scopedQuery = Object.freeze({ ...query, tenantId: actor?.tenantId, scope, personIds });
+    const permissionVersion = JSON.stringify([module.version, provider.permission, query.scope, departmentScope,
+      [...(actor?.roles || [])].sort(), [...(actor?.permissions || [])].sort(), [...(actor?.teamIds || [])].sort()]);
+    return { provider, scopedQuery, access: { permissionVersion } };
+  }
+
+  function rememberLocalAttendance(query, { permissionVersion }, value) {
+    const partition = snapshotPartition(query, permissionVersion);
+    if (value?.status === 'forbidden' || value?.status === 'unconfigured') {
+      localAttendance.delete(partition);
+      return;
+    }
+    const asOf = Date.parse(query.asOf);
+    const watermark = value?.watermark == null ? null : Date.parse(value.watermark);
+    if (!['ok', 'delayed'].includes(value?.status) || !Number.isFinite(asOf) ||
+        watermark !== null && !(watermark <= asOf) || localAttendance.get(partition)?.asOf > asOf) return;
+    const ids = new Set(query.personIds);
+    const members = (Array.isArray(value.members) ? value.members : []).filter(row =>
+      ids.delete(row?.personId) && attendanceStates.includes(row.attendance))
+      .map(({ personId, attendance }) => ({ personId, attendance }));
+    localAttendance.delete(partition);
+    localAttendance.set(partition, { asOf, watermark, at: now(), value: { status: value.status, members } });
+    if (localAttendance.size > 128) localAttendance.delete(localAttendance.keys().next().value);
+  }
+
   return { init, start, stop, dispatch, context: id => contexts.get(id), outbox,
     bossBoardDepartments: () => [...modules.values()].filter(module => module.bossBoardProvider).map(module => module.id),
+    cachedBossBoardAttendance(query, actor) {
+      const auth = boardAccess('hr', query, actor);
+      if (!auth?.provider || auth.provider.schemaVersion !== 1) return null;
+      const { provider, scopedQuery, access } = auth;
+      if (provider.transport === 'http') return provider.peek(scopedQuery, access);
+      const entry = localAttendance.get(snapshotPartition(scopedQuery, access.permissionVersion));
+      const asOf = Date.parse(scopedQuery.asOf);
+      return entry && now() - entry.at <= snapshotStaleMs && entry.asOf <= asOf &&
+        (entry.watermark === null || entry.watermark <= asOf) ? entry.value : null;
+    },
     async bossBoardData(id, query, actor) {
-      const module = modules.get(id);
-      const provider = module?.bossBoardProvider;
-      if (!can(actor, 'boss:board') || provider?.permission && !permitted(module, actor, provider.permission)) return { status: 'forbidden' };
+      const allowed = boardAccess(id, query, actor);
+      if (!allowed) return { status: 'forbidden' };
+      const { provider, scopedQuery, access } = allowed;
       if (!provider) return { status: 'unconfigured' };
       if (provider.schemaVersion !== 1 || typeof provider.read !== 'function') return { status: 'delayed' };
       const signal = AbortSignal.timeout(1500);
       return new Promise((resolve, reject) => {
         const timedOut = () => resolve({ status: 'delayed' });
         signal.addEventListener('abort', timedOut, { once: true });
-        Promise.resolve().then(() => provider.read(query, contexts.get(id), signal, id === 'sales' ? actor : undefined)).then(resolve, reject)
+        Promise.resolve().then(() => provider.transport === 'http'
+          ? scopedQuery.tenantId ? provider.read(scopedQuery, undefined, signal, access) : { status: 'unconfigured' }
+          : provider.read(query, contexts.get(id), signal, id === 'sales' ? actor : undefined)).then(value => {
+            if (id === 'hr' && provider.transport !== 'http' && !signal.aborted) rememberLocalAttendance(scopedQuery, access, value);
+            resolve(value);
+          }).catch(reject)
           .finally(() => signal.removeEventListener('abort', timedOut));
       });
     },

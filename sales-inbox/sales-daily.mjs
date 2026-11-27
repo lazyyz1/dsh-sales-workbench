@@ -15,6 +15,7 @@ import { SandboxBlocked } from './sandbox.mjs';
 import { CustomerAnalysisError } from './customer-analysis.mjs';
 import { FeishuApiError } from './feishu-api.mjs';
 import { WorkbenchStorageError } from './store/index.mjs';
+import { projectionValue, withReadProjectionSync } from './store/projection.mjs';
 import { customerLifecycle, manualQueueStates, queueLabels } from './customer-lifecycle.mjs';
 import { customerEvidence } from './customer-evidence.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
@@ -77,6 +78,16 @@ export class DailyError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
+function activityByDay(evidence, dateFor) {
+  return projectionValue([activityByDay, evidence, dateFor], () => ({
+    chats: Map.groupBy(evidence.chats.filter(row => ['human', 'unknown'].includes(outgoingMessageKind(row))), row => dateFor(row.at)),
+    manual: Map.groupBy(evidence.manual.filter(row => row.channel !== '电话' && (!row.channel || channels.has(row.channel))),
+      row => dateFor(row.occurredAt || row.at)),
+    calls: Map.groupBy(evidence.calls, row => dateFor(row.occurredAt)),
+    recordings: Map.groupBy(evidence.recordings, row => dateFor(row.uploadedAt)),
+  }));
+}
+
 export function makeDailyReport(leads, people, at = new Date().toISOString(), readMessages, systemCustomers, readRating, readRecordings,
   dateFor = businessDate) {
   const date = dateFor(at);
@@ -99,9 +110,8 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
       initial.newCustomers += 1;
       initial.automatic.add(lead.id);
     }
-    const { chats, manual, calls, recordings } = customerEvidence(lead, readMessages, readRecordings);
-    for (const message of chats) {
-      if (!['human', 'unknown'].includes(outgoingMessageKind(message)) || dateFor(message.at) !== date) continue;
+    const { chats, manual, calls, recordings } = activityByDay(customerEvidence(lead, readMessages, readRecordings), dateFor);
+    for (const message of chats.get(date) || []) {
       const sender = byId.get(message.senderOwnerId ?? businessOwnerAt(lead, message.at));
       if (!sender) continue;
       sender.chat.add(lead.id);
@@ -111,9 +121,7 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
     }
     const linkedSource = new Map((lead.events || []).filter(event => event.type === 'follow' && !event.revokedAt && event.id)
       .map(event => [event.id, event]));
-    for (const event of manual) {
-      if (event.channel === '电话' || (event.channel && !channels.has(event.channel)) ||
-          dateFor(event.occurredAt || event.at) !== date) continue;
+    for (const event of manual.get(date) || []) {
       const original = linkedSource.get(event.sourceEventId);
       if (original?.channel === event.channel && original?.id && !original.sourceEventId) continue;
       const actor = byId.get(event.businessOwner ?? event.employeeId ?? idsByName.get(event.actor));
@@ -123,8 +131,7 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
       allManual.add(lead.id);
       allFollowed.add(lead.id);
     }
-    for (const call of calls) {
-      if (dateFor(call.occurredAt) !== date) continue;
+    for (const call of calls.get(date) || []) {
       const note = call.notes[0];
       const actor = byId.get(call.businessOwner ?? note?.employeeId ?? idsByName.get(note?.actor));
       if (!actor) continue;
@@ -137,11 +144,9 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
         allFollowed.add(lead.id);
       }
     }
-    for (const recording of recordings) {
-      if (dateFor(recording.uploadedAt) === date) {
-        const uploader = byId.get(recording.uploadedBy);
-        if (uploader) uploader.recordingsImported++;
-      }
+    for (const recording of recordings.get(date) || []) {
+      const uploader = byId.get(recording.uploadedBy);
+      if (uploader) uploader.recordingsImported++;
     }
     const { activePlan } = customerLifecycle(lead);
     if (!owner || !validDate(activePlan.nextAt) || activePlan.nextAt > date) continue;
@@ -459,8 +464,10 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   }
 
   function reviewRows(at, date = dateFor(at)) {
-    const leads = loadLeads().filter(includeLead);
-    return reportFor(leads, peopleFor(leads).filter(person => person.id !== 'manager'), date, dateFor(at)).activity;
+    return withReadProjectionSync(() => {
+      const leads = loadLeads().filter(includeLead);
+      return reportFor(leads, peopleFor(leads).filter(person => person.id !== 'manager'), date, dateFor(at)).activity;
+    });
   }
 
   function overdueRows(at) {
@@ -567,8 +574,9 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     try {
       const days = settings ? Array.from({ length: settings.catchupDays + 1 }, (_, index) => shiftBusinessDate(today, index - settings.catchupDays))
         : [shiftBusinessDate(today, -1)];
-      for (const date of days) {
-        for (const person of reviewRows(at, date)) {
+      const planned = withReadProjectionSync(() => aggregate(days).reports.map((report, index) => [days[index], report.activity]));
+      for (const [date, rows] of planned) {
+        for (const person of rows) {
           if (stopped() || leadBusy()) return;
           try {
             if (person.syncState === 'needs-review' && dailyUpload.recover) {
@@ -617,8 +625,15 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       const at = new Date(now()).toISOString();
       if (request.method === 'GET') {
         if (!['', 'customer-master', 'customer-dossier', 'customer-fill-preview', 'personnel-preview', 'grade-suggestion',
-          'purchase-repair-preview', 'funnel-facts', 'deals'].includes(url.searchParams.get('view') || '')) {
+          'purchase-repair-preview', 'funnel-facts', 'deals', 'receipt'].includes(url.searchParams.get('view') || '')) {
           throw new DailyError(404, '找不到这个日报视图');
+        }
+        if (url.searchParams.get('view') === 'receipt') {
+          const today = dateFor(at);
+          const date = url.searchParams.get('date') ?? today;
+          if (!validDate(date) || date > today) throw new DailyError(400, '请选择今天或之前的统计日期');
+          const receipt = ownWrites ? dailyUpload?.receipt?.(owner, date) ?? null : null;
+          return Response.json({ date, receipt }, { headers: noCache });
         }
         // 成交：AI 发现的「可能成交」等确认，加上最近 30 天确认过的成交
         if (url.searchParams.get('view') === 'deals') {
@@ -699,7 +714,8 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
             });
           }
           const receipt = ownWrites ? activity.find(row => row.id === owner)?.receipt : null;
-          const pending = date === today ? makeDailyReport(scopedLeads, scopedPeople, at, readMessages, undefined, gradeSuggestions?.rating, readRecordings, dateFor).pending : [];
+          const scopedIds = new Set(scopedLeads.map(lead => lead.id));
+          const pending = date === today ? report.pendingPlans.filter(item => scopedIds.has(item.id)) : [];
           const manualTargets = scopedLeads.filter(lead => mayEditCustomer(lead, actor)).map(lead => ({ id: lead.id, name: lead.name }));
           const pendingReviews = ownWrites ? pendingReviewItems(preview).filter(item => !team || manualTargets.some(lead => lead.id === item.id)) : [];
           return Response.json({ ...preview, pending, activity, activityTotal, receipt, manualTargets, at, firstResponse: report.firstResponse,
