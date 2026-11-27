@@ -23,7 +23,7 @@ const categories = ['customer', 'sales', 'results', 'blockers'];
 const automationNames = new Set(['purchase-grade', 'grade', 'handoff', 'queue-status']);
 const eligibleSuggestion = (picture, ids) => picture.stage !== '已结束' && picture.contact.canFollow && !picture.purchases.some(item =>
   (ids.length === 0 || ids.includes(item.id)) && ['stopped', 'closed', 'paused', 'won'].includes(item.restriction));
-const permittedPlan = (item, contact, dateFor) => outreachPlanMatches({
+const permittedPlan = (item, contact, dateFor) => !contact.outreachPermission ? contact.canProactiveOutreach !== false : outreachPlanMatches({
   nextStep: item.text, nextAt: dateFor(item.at), nextPurchaseId: item.purchaseId, nextOutreachChannel: item.channel,
 }, contact.outreachPermission);
 
@@ -36,7 +36,7 @@ function pictureOf(lead, dossier, rating, appointments, actions, dateFor) {
   const canFollow = canProactiveOutreach;
   const contact = { stopped: stop && !canProactiveOutreach, canFollow,
     canProactiveOutreach, canReplyOrConfirmFirstResponse: true, canRecordInternalWork: true,
-    outreachPermission: rating?.canProactiveOutreach ? { ...useActive.restriction.allowance, purchaseId: useActive.id } : null,
+    outreachPermission: rating?.canProactiveOutreach && useActive?.restriction?.allowance ? { ...useActive.restriction.allowance, purchaseId: useActive.id } : null,
     description: clean(dossier?.fields?.contact?.value || lead.contactRestriction) };
   const lifecycle = customerLifecycle(lead);
   const owner = currentName(lead.owner);
@@ -247,7 +247,7 @@ function viewNotes(units, notes, corrections, perUnit = false) {
 
 export function createCustomerFollowup({ storage, getLead, readMessages, readRecordings, dossierFor, ratingFor = () => null,
   appointmentsFor = () => [], readTarget = () => null, ownerLocationFor = () => null, harness, status = () => harness?.status(), publish,
-  publicationBlock = () => '', testPublication, now = Date.now, dateFor, credentialEpoch, aiExecution, autoPublish = () => true }) {
+  publicationBlock = () => '', now = Date.now, dateFor, credentialEpoch, aiExecution, autoPublish = () => true }) {
   const files = storage.doc('customer-followup');
   const versions = storage.doc('customer-followup-versions');
   const tasks = storage.doc('customer-followup-tasks');
@@ -612,7 +612,6 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       version: row.version || null, stale, recordingRevisions, identityPending: input.identityPending, runtime,
       task: task ? { id: task.id, state: task.state, ...(task.noProgress && { noProgress: true }), ...(task.reviewGroup && { review: true, reviewGroup: task.reviewGroup }), issue: task.issue || null, startedAt: task.startedAt || null,
         finishedAt: task.finishedAt || null } : null, publicationBlock: publicationBlock(),
-      ...(hasAllScope(actor) && managerId && testPublication && { testPublication: testPublication.status(id, row.version) }),
       sync: stableReceipt ? { ...stableReceipt, ...(migration && { issue: '已保存的飞书档案待迁移到三区结构' }),
         synced: Boolean(!stale && !migration && stableReceipt.synced && stableReceipt.version === row.version &&
           (!target || !receipt.targetId || target.id === receipt.targetId)) } : null,
@@ -675,11 +674,6 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       }
       const view = currentView();
       return reply(202, { ...view, organizeResult: task.state === 'saved' ? 'up-to-date' : view.task?.state });
-    }
-    if (body.action === 'publish-test') {
-      guard(hasAllScope(actor) && managerId && testPublication, 403, '请使用管理员账号发布到测试表');
-      const result = await testPublication.publish(lead.id, body.version);
-      return reply(200, { ...currentView(), testPublished: result.published });
     }
     if (body.action === 'retry-sync') {
       guard(canWriteOwner(actor, lead.owner?.id), 403, '请由负责销售重试发布');

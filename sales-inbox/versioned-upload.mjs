@@ -60,6 +60,7 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
     if (saved?.operation?.state !== 'unknown') return null;
     running.add(id);
     try {
+      await prepare();
       const remote = await lookup(key);
       const operation = saved.operation;
       if (remote && (!operation.recordId || remote.id === operation.recordId) && recoverMatches(remote, operation.fields)) {

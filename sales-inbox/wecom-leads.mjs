@@ -93,6 +93,13 @@ export function applyWeComLifecycle(lead, body, at, RequestError, resolveOwner) 
     const previous = Math.max(Date.parse(lead.enteredAt), ...events.filter(row => row.type === 'handoff')
       .map(row => Date.parse(row.handoffAt || row.at)).filter(Number.isFinite));
     const handoffAt = takeover > previous && takeover <= Date.parse(at) ? new Date(takeover).toISOString() : at;
+    // 接手的人不用自己安排：自动排一条今天的下一步，原来的计划也带上
+    if (lead.queueOverride !== 'closed' && lead.stage !== '已结束') {
+      const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date(at));
+      const before = String(lead.nextStep || '').trim();
+      Object.assign(next, { nextAt: today, nextStep: ('刚从 ' + (lead.owner?.name || '同事') + ' 接手：先看看以前聊到哪，再跟客户打个招呼' +
+        (before ? '。原来的计划：' + before : '')).slice(0, 200) });
+    }
     Object.assign(event, { type: 'handoff', handoffAt, fromOwner: lead.owner, toOwner: owner,
       text: '企微客户转交至 ' + owner.name,
       wecomNotice: { type: 'handoff', ...(resolveOwner ? { recipient: owner.id } : { memberId }) } });

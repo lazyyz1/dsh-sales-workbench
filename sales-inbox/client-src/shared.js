@@ -38,6 +38,16 @@
       mic: 'M12 3.5a3 3 0 0 0-3 3V11a3 3 0 0 0 6 0V6.5a3 3 0 0 0-3-3zM5.5 11a6.5 6.5 0 0 0 13 0M12 17.5v3',
       note: 'M6 3.5h8.5l3.5 3.5v13.5H6zM14 3.5V7.5h4M9 12h6M9 15.5h4',
       quote: 'M6 7h4v4c0 3.2-1.4 5-4 6M14 7h4v4c0 3.2-1.4 5-4 6',
+      desktop: 'M3.5 5h17v11h-17zM9 20h6M12 16v4',
+      folder: 'M3.5 6.5h6l2 2h9v10h-17z',
+      plug: 'M9 3.5v5M15 3.5v5M6.5 8.5h11V12a5.5 5.5 0 0 1-11 0zM12 17.5v3',
+      sliders: 'M5 4v16M12 4v16M19 4v16M3 9h4M10 15h4M17 7h4',
+      book: 'M5 4.5h10a3 3 0 0 1 3 3v12.5H8a3 3 0 0 1-3-3zM5 17a3 3 0 0 1 3-3h10',
+      users: 'M9 11a3.5 3.5 0 1 0 0-7 3.5 3.5 0 0 0 0 7zM3 20c0-3.3 2.7-5.5 6-5.5s6 2.2 6 5.5M16 4.3a3.5 3.5 0 0 1 0 6.4M18 14.8c1.8.7 3 2.6 3 5.2',
+      shield: 'M12 3.5l7.5 3v5.5c0 4.5-3.2 7.6-7.5 8.5-4.3-.9-7.5-4-7.5-8.5V6.5zM9 12l2 2 4-4',
+      back: 'M15 5l-7 7 7 7',
+      lock: 'M6 11h12v9.5H6zM8.5 11V8a3.5 3.5 0 0 1 7 0v3',
+      user: 'M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8zM4.5 20.5c0-4 3.4-6.5 7.5-6.5s7.5 2.5 7.5 6.5',
     };
     const glyph = (name, size = 16) => h('svg', {
       className: 'sales-glyph', width: size, height: size, viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor',
@@ -50,7 +60,7 @@
       return hash % 5;
     };
     const avatarTile = (name, className = 'sales-tile') => h('span', { className, 'data-tone': avatarTone(name), 'aria-hidden': true }, [...(name || '客')][0]);
-    const placeholderText = value => /^(?:待补充|待核对|待安排|未提及|待确认|待判断)$/.test(String(value ?? '').trim());
+    const placeholderText = value => /^(?:待补充|待确认|待安排|未提及|待判断|还不知道|还没安排|还没定|有几个说法，待确认)$/.test(String(value ?? '').trim());
     const quietValue = value => placeholderText(value) ? h('span', { className: 'is-placeholder' }, value) : value;
 
     // 侧栏红点：链路异常才亮，正常时保持干净
@@ -125,12 +135,25 @@
     const caption = (text, props = {}) => h('p', { className: 'sales-muted', ...props }, text);
     const status = stage => h('span', { className: 'sales-status', 'data-stage': stage }, stage);
     const pendingResponse = item => ['waiting', 'unknown'].includes(item.firstResponse?.state);
+    const firstResponseStatus = response => {
+      if (response?.state === 'replied') return '已首响 · 用时 ' + response.minutes + ' 工作分钟';
+      if (response?.state === 'waiting') return response.working === false ? '非工作时段暂停' : '等待首响';
+      if (response?.state === 'unknown') return response.reason === 'possible-reply' ? '可能已回复 · 待核对会话' : '采集待核';
+      return '未纳入统计';
+    };
+    const followupResponseStatus = response => response.state === 'replied' ? '已回复跟进' :
+      '等我们回 · 已等 ' + response.elapsedWorkingMinutes + ' 工作分钟' + (response.working === false ? ' · 非工作时段暂停' : '') +
+      (response.collectionUncertain ? ' · 采集待核' : '');
+    const resolveAgentName = (id, agents = []) => Array.isArray(agents) && agents.find(agent => agent.id === id)?.name ||
+      (!id || /^P-/.test(id) ? '未知操作人' : id);
     const quietButton = (label, props = {}) => button(label, { className: 'sales-button sales-small-button', ...props });
     const stat = (label, value, note) => h('div', { className: 'sales-stat', key: label },
       h('span', null, label), h('strong', null, value), note && h('small', null, note));
-    const eventLabel = { assign: '分派客资', follow: '记录跟进', import: '新增客户', handoff: '客户交接', grade: '客户分级',
-      'queue-status': '客资状态', 'wecom-removed': '企微客户流失', 'wecom-restored': '企微客户恢复', 'identity-claim': '认领会话' };
-    const queueLabels = { current: '当前', first: '初次跟进', following: '跟进中', reactivate: '待二次激活', closed: '已结束' };
+    const eventLabel = { assign: '分派客资', follow: '记录跟进', import: '新增客户', handoff: '客户交接', grade: '调整等级',
+      'purchase-grade': '事项评级', 'purchase-fact': '修改事项资料', 'purchase-decision': '确认购买事项',
+      'first-response-confirmed': '确认已首响', 'first-response-matched': '核对会话归属', 'followup-response-confirmed': '确认已回复跟进',
+      'queue-status': '更新状态', 'wecom-removed': '企微客户流失', 'wecom-restored': '企微客户恢复', 'identity-claim': '认领会话' };
+    const queueLabels = { current: '全部在跟', first: '刚加上', following: '跟进中', reactivate: '待二次激活', closed: '已结束' };
     const inCurrentQueue = item => !['reactivate', 'closed'].includes(item.queueStatus);
     const queueLabel = item => queueLabels[item.queueStatus] || item.stage;
     const fact = (label, value) => h('div', { key: label }, h('dt', null, label), h('dd', null, value));

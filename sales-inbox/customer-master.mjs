@@ -4,6 +4,7 @@ import { createVersionedUpload } from './versioned-upload.mjs';
 import { currentDossierSummary, dossierFields } from './customer-dossier.mjs';
 import { dialogueDossierFields } from './customer-dossier-extraction.mjs';
 import { purchasePlanApplies } from './purchase-grading.mjs';
+import { isRetired, retiredMessage } from './retired-tables.mjs';
 
 const grades = ['S', 'A', 'B', 'C'];
 const columns = [
@@ -302,7 +303,7 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
     const current = currentFor(lead);
     const fields = contentFields(current, original, dialogue, autoGradeBasis);
     const formalCandidates = formalPreview(current);
-    const remote = await lookup(id);
+    const remote = isRetired(table) ? null : await lookup(id);
     if (!remote) return { id, linked: false, changes: [], protected: [], formalCandidates };
     const before = transfer.state(id, fields);
     const plan = original ? planOriginalWrite({ remote, fields,
@@ -314,6 +315,7 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
   }
 
   async function upload(id) {
+    if (isRetired(table)) return { id, skipped: true, message: retiredMessage };
     if (!configured) throw new CustomerMasterError(503, '飞书客户主表尚未配置');
     const assertProjectionCurrent = () => {
       if (projectionPending?.(id)) throw new CustomerMasterError(409, '会话关联已修正，客户证据正在重新整理');

@@ -4,6 +4,7 @@ import { diagnosisStatus } from './diagnosis-review.mjs';
 import { createHash } from 'node:crypto';
 import { funnelKinds } from './business-facts.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
+import { summarizeConfirmedDeals } from './customer-deals.mjs';
 
 const metrics = [
   { id: 'newLeads', label: '新增线索', detail: '按独立表单、线索池或渠道导入记录的发生时间计入。' },
@@ -16,12 +17,12 @@ const metrics = [
 ];
 
 export function makePersonnelPreview(leads, people, { date, today, dateFor, reviewRecords, appointmentRecords, diagnosisRecords, readMessages, readRecordings,
-  canReadLead = () => true, funnel = { histories: [], coverage: {} } }) {
+  canReadLead = () => true, funnel = { histories: [], coverage: {} }, deals = [] }) {
   const entries = new Map(people.map(person => [person.id, {
     id: person.id, name: person.name, wechatAdded: 0, communicationPending: 0, communicationConfirmed: 0,
     appointmentPending: 0, appointmentConfirmed: 0,
     diagnosisPending: 0, diagnosisConfirmed: 0, reviewNeeded: 0, unknownAddedDates: false,
-    newLeads: 0, sales: 0, payments: 0, refunds: 0,
+    newLeads: 0, sales: 0, payments: 0, saleAmount: 0, paymentAmount: 0, refunds: 0,
   }]));
   const versions = new Map(people.map(person => [person.id, []]));
   const systemCustomers = new Map();
@@ -36,17 +37,21 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
   };
   const coverage = Object.fromEntries(Object.keys(funnelKinds).map(kind => {
     const start = funnel.coverage[kind]?.start ?? null;
-    return [kind, { start, missing: !start || date < start }];
+    return [kind, { start, missing: kind !== 'sale' && kind !== 'payment' && (!start || date < start) }];
   }));
   const funnelForDay = metrics.map(metric => {
     const kind = metric.id === 'newLeads' ? 'lead' : metric.id;
+    // 成交、付款改由「成交记录」统计：AI 发现、销售确认，或销售直接登记
+    if (kind === 'sale' || kind === 'payment') return { ...metric, status: '可统计',
+      detail: kind === 'sale' ? '销售确认的成交（AI 从聊天里发现后确认，或在客户详情里登记），按成交日期计入。' : '成交时填了收款金额的，按成交日期计入。' };
     if (!Object.hasOwn(coverage, kind)) return metric;
     const { missing, start } = coverage[kind];
     return { ...metric, status: missing ? '缺来源' : '可统计', detail: metric.detail +
       (start ? ' 来源覆盖自 ' + start + ' 起。' : ' 来源覆盖起始日尚未登记。') };
   });
   const allDates = new Set();
-  const events = funnel.histories.map(history => history.at(-1)).filter(Boolean);
+  const dealKinds = new Set(['sale', 'payment']);
+  const events = funnel.histories.map(history => history.at(-1)).filter(fact => fact && !dealKinds.has(fact.kind));
   const includedIds = new Set(leads.map(lead => lead.id));
   const cohort = new Map();
   for (const history of funnel.histories) {
@@ -54,17 +59,33 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
     if (!fact) continue;
     const entry = entries.get(fact.businessOwner);
     if (!entry || (fact.customerId && !includedIds.has(fact.customerId))) continue;
-    if (fact.businessDate <= today) allDates.add(fact.businessDate);
     const adjustmentDate = fact.adjustmentAt && dateFor(fact.adjustmentAt);
+    if (fact.status === 'refunded' && adjustmentDate === date) entry.refunds += 1;
+    if (dealKinds.has(fact.kind)) continue;
+    if (fact.businessDate <= today) allDates.add(fact.businessDate);
     if (adjustmentDate && adjustmentDate <= today) allDates.add(adjustmentDate);
     if (history.some(revision => revision.businessDate === date || (revision.adjustmentAt && dateFor(revision.adjustmentAt) === date))) {
       trackVersion(fact);
     }
-    if (fact.status === 'refunded' && adjustmentDate === date) entry.refunds += 1;
     if (fact.businessDate !== date || fact.status === 'revoked') continue;
     entry[funnelKinds[fact.kind]] += 1;
     if (fact.kind === 'lead') cohort.set(fact.eventId, { fact, added: false, communication: false, appointment: false, diagnosis: false,
       sale: false, payment: false });
+  }
+  const visibleDeals = (deals || []).filter(deal => entries.has(deal.ownerId) && deal.date <= today);
+  const dealsToday = visibleDeals.filter(deal => deal.date === date);
+  const byOwner = Map.groupBy(dealsToday, deal => deal.ownerId);
+  for (const deal of visibleDeals) allDates.add(deal.date);
+  for (const [id, entry] of entries) {
+    const { count, payments, amount, paid } = summarizeConfirmedDeals(byOwner.get(id) || []);
+    Object.assign(entry, { sales: count, payments, saleAmount: amount, paymentAmount: paid });
+  }
+  const confirmedByCustomer = Map.groupBy(visibleDeals.filter(deal => deal.status === 'confirmed'), deal => deal.customerId);
+  for (const row of cohort.values()) {
+    const related = (confirmedByCustomer.get(row.fact.customerId) || [])
+      .filter(deal => deal.ownerId === row.fact.businessOwner && deal.date >= row.fact.businessDate);
+    row.sale = related.length > 0;
+    row.payment = related.some(deal => deal.paid > 0);
   }
   for (const event of events) {
     const row = cohort.get(event.leadEventId);
@@ -190,6 +211,9 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
   const sumKeys = ['wechatAdded', 'communicationPending', 'communicationConfirmed', 'appointmentPending', 'appointmentConfirmed',
     'diagnosisPending', 'diagnosisConfirmed', 'newLeads', 'sales', 'payments', 'refunds'];
   const totals = Object.fromEntries(sumKeys.map(key => [key, rows.reduce((sum, row) => sum + row[key], 0)]));
+  const dealTotals = summarizeConfirmedDeals(dealsToday);
+  totals.saleAmount = dealTotals.amount;
+  totals.paymentAmount = dealTotals.paid;
   for (const row of rows) {
     row.coverage = coverage;
     row.factCount = versions.get(row.id).length;

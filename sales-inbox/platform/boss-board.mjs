@@ -95,7 +95,7 @@ export function createBossBoard({ registry, profile, now, people }) {
 }
 
 const funnel = [
-  ['wechatAdded', '成功加微'], ['communicationConfirmed', '有效沟通'], ['appointmentConfirmed', '预约'],
+  ['wechatAdded', '新加的好友'], ['communicationConfirmed', '有效沟通'], ['appointmentConfirmed', '预约'],
   ['diagnosisConfirmed', '完成诊断'], ['sales', '成交'], ['payments', '付款'],
 ];
 const minuteValue = value => Math.round(value / 6000) / 10;
@@ -125,33 +125,33 @@ export function salesBoardProjection({ daily, collection, quality, profile, revi
     const overdue = sum(row => row.firstResponse?.overdue, window);
     if (overdue) alerts.push({ category: 'sla', personId: person.id, count: overdue, label: '首响超时' });
     if (!source?.evidenceCutoffAt || source.freshness === 'stale' || source.pendingClaim || source.pendingRepair) {
-      alerts.push({ category: 'collection', personId: person.id, label: '采集证据待核' });
+      alerts.push({ category: 'collection', personId: person.id, label: '聊天同步情况待确认' });
     }
     if (window.some(row => row.hasBusiness && (row.needsConfirmation || !row.receipt || row.syncState === 'updated'))) {
-      alerts.push({ category: 'daily', personId: person.id, label: today?.dailyStatus || '日报待同步' });
+      alerts.push({ category: 'daily', personId: person.id, label: today?.dailyStatus || '日报还没同步' });
     }
     return { personId: person.id, name: person.name, attendance: 'unknown', deviceOnline: online, lastSyncAt: iso(source?.lastSuccessAt),
       businessActivity: { followed: sum(row => row.followed, window), phoneCalls: sum(row => row.phoneCalls, window),
-        newCustomers: sum(row => row.newCustomers, window) }, daily: today?.dailyStatus || '未产生业务' };
+        newCustomers: sum(row => row.newCustomers, window) }, daily: today?.dailyStatus || '今天没业务' };
   });
   const risks = reviewAllowed ? quality().filter(row => scoped(row.personId) && row.at <= new Date(at).toISOString() &&
     dates.includes(dateInTimezone(row.at, profile.timezone))) : [];
   alerts.push(...risks.map(row => ({ ...row, category: 'quality', riskCategory: row.category, label: qualityCategories[row.category] })));
-  const definition = '统计期内按事实发生时的负责人归属汇总，与日报一致';
+  const definition = '按当时负责的销售来算，和日报一致';
   const factSources = { newLeads: 'lead', sales: 'sale', payments: 'payment' };
   const funnelMetric = (key, label, metricId = 'sales.funnel.' + key) => {
     const value = sum(row => row.preview.totals[key]);
     const coverage = latest?.preview.coverage?.[factSources[key]];
     const missing = factSources[key] && coverage?.missing !== false;
-    const note = missing ? '部分统计期缺少来源' : coverage?.start ? '来源覆盖自 ' + coverage.start : '';
+    const note = missing ? '部分日期没有数据' : coverage?.start ? '数据从 ' + coverage.start : '';
     return metric(metricId, label, value, key === 'newLeads' ? '条' : '项', value, definition, note, missing ? 'warning' : 'neutral');
   };
   const metrics = [
-    metric('sales.first_response.average', '平均首响', average, '分钟', n, '统计期内首响进线及接管批次的工作分钟平均值'),
-    metric('sales.first_response.median', '首响中位数', median, '分钟', n, '统计期内首响进线及接管批次的原始工作分钟中位数'),
+    metric('sales.first_response.average', '平均多久回复', average, '分钟', n, '工作时间内，从客户发来消息到第一次回复，平均用了几分钟'),
+    metric('sales.first_response.median', '回复时间中位数', median, '分钟', n, '一半的客户在这个时间内得到了回复'),
     funnelMetric('newLeads', '新增线索', 'sales.newLeads'),
     ...funnel.map(([key, label]) => funnelMetric(key, label)),
-    metric('sales.focus', 'S/A 重点客户', focus.length, '位', focus.length, '截至当前按有效等级或待核分级统计'),
+    metric('sales.focus', 'S/A 重点客户', focus.length, '位', focus.length, '按现在的等级算（包括还没确认的）'),
   ];
   return { label: profile.departmentName, watermark, coverage: { observed: synced.length, expected: people.length,
     sources: latest?.preview.coverage || {} }, status: people.length && (synced.length < people.length ||

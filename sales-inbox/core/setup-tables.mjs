@@ -1,6 +1,8 @@
 import { dossierTableFields, customerMasterFields } from '../customer-master.mjs';
+import { isRetired } from '../retired-tables.mjs';
 import { dailyFirstResponseFields, dailyUploadFields } from '../daily-upload.mjs';
 import { dialogueDossierFields } from '../customer-dossier-extraction.mjs';
+import { resolveDailyTarget } from './feishu.mjs';
 
 const typeCodes = { text: 1, number: 2, select: 3, datetime: 5 };
 const responseFields = [
@@ -48,8 +50,7 @@ export async function reconcileSetupTables({ api, config, provision, signal }) {
     if (!token(base)) throw new Error('飞书未返回新建多维表格的标识');
     save({ base });
   }
-  if (!token(base)) return ['请先自动创建多维表格', '请先自动创建人员日报表', '请先自动创建客户主表'];
-  const path = '/bitable/v1/apps/' + encodeURIComponent(base) + '/tables';
+  const path = token(base) ? '/bitable/v1/apps/' + encodeURIComponent(base) + '/tables' : null;
   const originalTable = config.get('dossier')?.table;
   const master = feishu.masterTable || feishu.wecomTable || originalTable;
   const original = Boolean(master && originalTable === master);
@@ -58,19 +59,21 @@ export async function reconcileSetupTables({ api, config, provision, signal }) {
       .map(([, name]) => ({ name, type: 'text' })),
     ...(config.get('dossier')?.autoGrade ? [{ name: '评级依据', type: 'text' }] : []),
   ]) : customerMasterFields;
-  const tables = provision && (!master || !feishu.dailyTable) ? await pages(path) : [];
-  async function table(id, name, fields, patch) {
+  const tables = new Map();
+  async function table(id, name, fields, patch, tablesPath = path) {
+    if (!tablesPath) return null;
     if (!id && provision) {
-      const existing = tables.filter(row => row.name === name);
+      if (!tables.has(tablesPath)) tables.set(tablesPath, await pages(tablesPath));
+      const existing = tables.get(tablesPath).filter(row => row.name === name);
       if (existing.length > 1) throw new Error('存在重名的飞书数据表，请先核对');
-      const result = existing.length ? existing[0] : await request(path, {
+      const result = existing.length ? existing[0] : await request(tablesPath, {
         table: { name, default_view_name: '全部', fields: fields.map(fieldBody) },
       });
       id = result.table_id;
       if (!token(id)) throw new Error('飞书未返回有效的数据表标识');
       save(patch(id));
     }
-    return token(id) ? path + '/' + encodeURIComponent(id) + '/fields' : null;
+    return token(id) ? tablesPath + '/' + encodeURIComponent(id) + '/fields' : null;
   }
   async function check(fieldsPath, fields, stored) {
     if (!fieldsPath) return '还没有连接数据表';
@@ -89,9 +92,12 @@ export async function reconcileSetupTables({ api, config, provision, signal }) {
   if (provision && master && (!feishu.masterTable || !feishu.wecomTable)) {
     save({ ...(!feishu.masterTable && { masterTable: master }), ...(!feishu.wecomTable && { wecomTable: master }) });
   }
-  const dailyPath = await table(feishu.dailyTable, '人员日报', columns, id => ({ dailyTable: id }));
+  // 人员日报表放在「客户跟进档案（工作台）」知识库里自己的多维表格，单独检查
+  const daily = resolveDailyTarget({ ...feishu, base });
+  const dailyPath = token(daily.base) && await table(daily.table, '人员日报', columns, id => ({ dailyTable: id }),
+    '/bitable/v1/apps/' + encodeURIComponent(daily.base) + '/tables');
   feishu = config.get('feishu') || {};
-  const responsePath = feishu.wecomTable && feishu.wecomTable !== master
+  const responsePath = path && feishu.wecomTable && feishu.wecomTable !== master && !isRetired(feishu.wecomTable)
     && masterPath !== path + '/' + encodeURIComponent(feishu.wecomTable) + '/fields'
     ? path + '/' + encodeURIComponent(feishu.wecomTable) + '/fields' : masterPath;
   const [masterStored, dailyStored, responseStored] = await Promise.all([
@@ -103,6 +109,7 @@ export async function reconcileSetupTables({ api, config, provision, signal }) {
   return [
     await check(masterPath, masterFields.filter(field => !responseFields.some(other => other.name === field.name)), masterStored),
     dailyIssue,
-    await check(responsePath, responseFields, responsePath === masterPath ? masterStored : responseStored),
+    // 旧的企微进线联调表已停用，它的首联字段不用再检查
+    isRetired(feishu.wecomTable) ? '' : await check(responsePath, responseFields, responsePath === masterPath ? masterStored : responseStored),
   ];
 }

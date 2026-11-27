@@ -194,12 +194,24 @@ export function createChatWorkspace({
       .flatMap(binding => archiveSnapshot(archivePath, binding.chatKey, false, -1).messages);
   }
 
+  function followupResponseEvidence(lead) {
+    const messages = new Map(firstResponseEvidence(lead).map(message => {
+      const id = createHash('sha256').update(message.id).digest('hex');
+      return [id, { ...message, id }];
+    }));
+    for (const message of localWeCom?.summary(lead, true, -1, true).messages || []) {
+      if (!message.senderOwnerId || message.senderOwnerId === lead.owner.id) messages.set(message.id, message);
+    }
+    return [...messages.values()];
+  }
+
   function customerFacts(lead, data = state()) {
     const messages = readMessages(lead, data, false);
     const outgoing = messages.filter(message => message.direction === 'outgoing');
     return {
       count: messages.length, incomingCount: messages.length - outgoing.length, outgoingCount: outgoing.length,
       lastAt: messages.at(-1)?.at ?? '', firstOutgoingAt: outgoing[0]?.at ?? '',
+      lastOutgoingAt: outgoing.at(-1)?.at ?? '', lastIncomingAt: messages.filter(message => message.direction !== 'outgoing').at(-1)?.at ?? '',
       version: createHash('sha256').update(JSON.stringify(messages)).digest('hex'),
       recent: messages.slice(-24),
     };
@@ -333,12 +345,10 @@ export function createChatWorkspace({
     const purchase = unifiedAnalysis?.().rating?.(lead);
     const restrictedReply = kind === 'reply' && purchase && !purchase.canProactiveOutreach;
     const boundary = purchase?.globalStop?.evidence?.at || purchase?.active?.restriction?.proof?.evidence?.at;
-    const responding = restrictedReply && target?.direction === 'incoming' &&
-      /[？?]|怎么|请问|多少|能否|能不能|想了解|想问|请发|可以发/.test(target.text) &&
-      (!boundary || Date.parse(target.at) > Date.parse(boundary));
-    if (restrictedReply && !responding) {
-      throw new WorkspaceError(409, '当前跟进受限。仅可处理客户主动提出的具体问题。');
-    }
+    // 客户发来的消息总是可以回；受限时只是让 AI 只回这句、不主动约下次。
+    const responding = restrictedReply && target?.direction === 'incoming' && (!boundary || Date.parse(target.at) > Date.parse(boundary));
+    if (restrictedReply && !target) throw new WorkspaceError(409, '这个客户说过别主动联系，等他发消息来再回。');
+    const style = ['short', 'warm', 'push'].includes(body.style) ? (restrictedReply && body.style === 'push' ? '' : body.style) : '';
     const selectedIndex = target ? messages.indexOf(target) : messages.length - 1;
     const after = kind === 'review' && target ? Math.min(6, messages.length - selectedIndex - 1) : 0;
     const relevant = messages.slice(Math.max(0, selectedIndex - 23 + after), selectedIndex + 1 + after);
@@ -355,9 +365,10 @@ export function createChatWorkspace({
         feishuKnowledge: feishu?.candidates, salesPrinciples: feishu?.principles, stage: lead.stage,
         customerContext: { ...current.customerContext, ...(purchase && { purchase: {
           product: purchase.active?.name, restriction: purchase.active?.restriction,
-          permission: purchase.canProactiveOutreach ? '按客户允许渠道' : '只回复所选客户问题，不安排主动触达',
+          permission: purchase.canProactiveOutreach ? '可以正常跟进' : '只回复客户这句话，不主动约下次',
         } }) }, longTermFacts: current.longTermFacts,
-        portrait: current.analysis?.portrait, nextAction: current.analysis?.nextAction });
+        portrait: current.analysis?.portrait, nextAction: current.analysis?.nextAction,
+        ...(kind === 'reply' && { style, restricted: Boolean(restrictedReply) }) });
     } catch (error) {
       const issue = error?.code === 'NO_MODEL' ? '当前未配置 AI 模型，可以先查看聊天和跟进记录' :
         kind !== 'reply' ? '分析暂未生成，请重试' : error?.code === 'MODEL_OUTPUT_FORMAT' ?
@@ -382,16 +393,17 @@ export function createChatWorkspace({
         .filter(value => /电话|语音|文字|微信/.test(value)) }) : policy;
       if (kind === 'reply' && (!permittedAnswer && restrictedReply ||
           answerPolicy.blocks(result.draft || '', true) || answerPolicy.blocks(result.approach || ''))) {
-        throw new WorkspaceError(422, '回复建议与联系限制冲突，请调整本次问题或重新生成');
+        throw new WorkspaceError(422, restrictedReply ? 'AI 写的回复里约了下次联系，但这个客户说过别主动联系。点「重新生成」再试一次。' : 'AI 写的回复和客户要求的联系方式冲突了（比如客户说过别打电话）。点「重新生成」再试一次。');
       }
       if (kind === 'reply' && !feishuReferences.length && /(?:售价|报价|收费|价格|费用).{0,6}\d+\s*(?:元|万)/.test(result.draft || '')) {
-        throw new WorkspaceError(422, '当前资料无法核实报价，建议先询问客户具体需要');
+        throw new WorkspaceError(422, 'AI 写了一个资料里查不到的价格，没敢给你。点「重新生成」，或先问清客户具体要什么。');
       }
       latest.analyses.unshift({
         id: randomUUID(), kind, leadId: lead.id, owner: lead.owner?.id, chatKey: binding?.chatKey ?? null, at: new Date().toISOString(),
         signature: current.signature, summary: text(result.summary, 320), approach: text(result.approach, 500),
         draft: text(result.draft, 800), strength: text(result.strength, 400), gap: text(result.gap, 400),
         ...(kind === 'reply' && target && { targetMessageId: target.id }),
+        ...(kind === 'reply' && style && { style }),
         ...(kind === 'portrait' ? { portrait: projectPortrait(result.portrait || {}) } : {}),
         ...(feishu ? { feishuDocumentsRead: feishu.readCount, feishuMatched: feishu.candidates.length, feishuReferences } : {}),
         ...(feishu ? { knowledgeVersion: feishu.version, knowledgeStatus: feishu.status } : {}),
@@ -562,6 +574,6 @@ export function createChatWorkspace({
       return Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } });
     }
   };
-  return Object.assign(handle, { readMessages, firstResponseEvidence, customerFacts, readCustomerContext, readAnalysisContext });
+  return Object.assign(handle, { readMessages, firstResponseEvidence, followupResponseEvidence, customerFacts, readCustomerContext, readAnalysisContext });
 }
 

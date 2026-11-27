@@ -1,10 +1,12 @@
-import { createHash } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { createFeishuApi } from './feishu-api.mjs';
 
 const validOpen = value => /^ou_[A-Za-z0-9_-]{1,125}$/.test(value || '');
 const validUnion = value => /^on_[A-Za-z0-9_-]{1,125}$/.test(value || '');
 const validUser = value => /^[A-Za-z0-9_.@-]{1,128}$/.test(value || '') && value !== 'all';
 export const validChatId = value => /^oc_[A-Za-z0-9_-]{1,125}$/.test(value || '');
+export const groupTimeoutType = type => /^(?:first-response-(?:5|15|30)|followup-response-(?:30|60))$/.test(type);
+const groupCacheMs = 5 * 60000;
 const plain = content => ({ tag: 'plain_text', content });
 
 export function noticeCredentials(notify = {}, env = {}) {
@@ -23,13 +25,14 @@ export function feishuNoticeRecipient(person, appId, tenant, lookupOpenId, prefe
   return null;
 }
 
-export function noticeLink(base, leadId, action) {
+export function noticeLink(base, leadId, action, roundId) {
   if (!URL.canParse(base || '')) return '';
   const origin = new URL(base);
   if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password) return '';
   const target = new URL('/sales/team', origin);
   if (leadId) target.searchParams.set('customer', leadId);
   if (action) target.searchParams.set('firstResponse', action);
+  if (roundId) target.searchParams.set('followupRound', roundId);
   return target.href;
 }
 
@@ -38,37 +41,41 @@ export function firstResponseCardRevision(response) {
   return response?.reason === 'possible-reply' ? 'possible-reply' : 'unconfirmed';
 }
 
-export function buildFeishuNoticeCard({ title, body, base, leadId, response, mention, callback = false, allowReply = false }) {
+export function buildFeishuNoticeCard({ title, body, base, leadId, response, mention, mentions = [], followup = false, roundId,
+  callback = false, allowReply = false, completedTitle }) {
   const done = response?.state === 'replied';
   const possible = response?.reason === 'possible-reply';
-  const heading = done ? '已首响 · 用时 ' + response.minutes + (response.workingMinutes == null ? ' 分钟' : ' 工作分钟') : title;
+  const heading = done ? completedTitle || (followup ? '已回复跟进' : '已首响') + ' · 用时 ' +
+    (response.workingMinutes ?? response.minutes) + (response.workingMinutes == null ? ' 分钟' : ' 工作分钟') : title;
+  const atTags = [...new Set([mention, ...mentions].filter(validOpen))];
   const details = [body, possible ? '可能已回复（待匹配）' : '',
-    done ? ({ manual: '点击确认', backfill: '实际回复补录', chat: '聊天记录' }[response.source] || '已核验') +
-      ' · ' + response.at : ''].filter(Boolean).join('\n');
+    done && (response.repliedAt || response.at) ? ({ manual: '点击确认', backfill: '实际回复补录', chat: '聊天记录' }[response.source] || '已核验') +
+      ' · ' + (response.repliedAt || response.at) : ''].filter(Boolean).join('\n');
   const urlButton = (text, url) => url ? [{ tag: 'button', text: plain(text), type: 'default', url }] : [];
   const actions = urlButton(leadId ? '打开客户卡' : '打开工作台', noticeLink(base, leadId));
   if (allowReply && !done) {
-    if (callback) actions.push({ tag: 'button', text: plain('我已回复'), type: 'primary',
+    if (callback && !followup) actions.push({ tag: 'button', text: plain('我已回复'), type: 'primary',
       value: { action: 'first-response', customerId: leadId } });
-    else actions.push(...urlButton('我已回复', noticeLink(base, leadId, 'confirm')));
+    else actions.push(...urlButton('我已回复', noticeLink(base, leadId, followup ? 'followup' : 'confirm', roundId)));
   }
   if (possible) actions.push(...urlButton('确认是这位客户', noticeLink(base, leadId, 'match')));
   return {
     config: { update_multi: true, enable_forward: false },
     header: { template: done ? 'green' : 'blue', title: plain(heading) },
     elements: [{ tag: 'div', text: plain(details) },
-      ...(mention && !done ? [{ tag: 'markdown', content: '<at id=' + mention + '></at>' }] : []),
+      ...(atTags.length && !done ? [{ tag: 'markdown', content: atTags.map(id => '<at id=' + id + '></at>').join(' ') }] : []),
       ...(actions.length ? [{ tag: 'action', actions }] : [])],
   };
 }
 
-export function createFeishuNotify({ readConfig, env, fetchImpl, now, directory, companyIdentity, sandbox }) {
+export function createFeishuNotify({ readConfig, env, fetchImpl, now = Date.now, directory, wecomName, companyIdentity, sandbox }) {
   let entry;
   const credentials = () => noticeCredentials(readConfig().notify, env);
   function client() {
     const config = credentials();
     const key = JSON.stringify(config);
-    if (entry?.key !== key) entry = { key, api: createFeishuApi({ ...config, fetchImpl, now, sandbox }), mentions: new Map() };
+    if (entry?.key !== key) entry = { key, api: createFeishuApi({ ...config, fetchImpl, now, sandbox }),
+      mentions: new Map(), groups: new Map() };
     return entry;
   }
   function address(personId) {
@@ -80,7 +87,7 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now, directory,
     const union = person && directory.feishuUnionIdFor ? directory.feishuUnionIdFor(personId, company?.tenantKey, provider) :
       provider ? undefined : person?.feishu_union_id;
     return feishuNoticeRecipient(person && { ...person, feishu_union_id: union }, appId, company?.tenantKey,
-      (id, app, tenant) => directory.feishuOpenIdFor(id, app, tenant), cfg?.idType === 'user_id');
+      (id, app, tenant) => directory.feishuOpenIdFor?.(id, app, tenant), cfg?.idType === 'user_id');
   }
   async function mentionFor(personId) {
     const recipient = address(personId);
@@ -94,9 +101,77 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now, directory,
     mentions.set(recipient.id, id);
     return id;
   }
+  async function groupMembers(chatId, { fresh = false } = {}) {
+    if (!validChatId(chatId)) throw new Error('请选择有效的飞书群');
+    const { api, groups } = client();
+    const cached = groups.get(chatId);
+    if (!fresh && cached && (cached.expiresAt === undefined || cached.expiresAt > now())) return cached.result;
+    const pending = {};
+    pending.result = (async () => {
+      const members = new Map();
+      const seen = new Set();
+      let page;
+      do {
+        const query = new URLSearchParams({ member_id_type: 'open_id', page_size: 100, ...(page && { page_token: page }) });
+        const { data } = await api.authorized('/im/v1/chats/' + chatId + '/members?' + query);
+        if (!Array.isArray(data?.items)) throw new Error('飞书返回的群成员列表有误');
+        for (const row of data.items) if (validOpen(row.member_id)) members.set(row.member_id, row);
+        page = data.has_more ? data.page_token : undefined;
+        if ((data.has_more && !page) || (page && seen.has(page))) throw new Error('飞书群成员分页有误');
+        seen.add(page);
+      } while (page);
+      pending.expiresAt = now() + groupCacheMs;
+      return [...members.values()];
+    })().catch(error => {
+      pending.expiresAt = now() + 15000;
+      throw error;
+    });
+    groups.set(chatId, pending);
+    return pending.result;
+  }
+  function invalidateGroupCache(chatId) {
+    if (chatId) entry?.groups.delete(chatId);
+    else entry?.groups.clear();
+  }
+  async function groupInfo(chatId) {
+    if (!validChatId(chatId)) throw new Error('请选择有效的飞书群');
+    const { api } = client();
+    const { data } = await api.authorized('/im/v1/chats/' + chatId);
+    if (!data) throw new Error('飞书未返回群详情');
+    if (data.moderation_permission) return data;
+    const moderation = await api.authorized('/im/v1/chats/' + chatId + '/moderation');
+    return { ...data, moderation_permission: moderation.data?.moderation_setting };
+  }
+  async function resolveGroupMentions(chatId, personIds, { fresh = false, names = new Map() } = {}) {
+    const ids = [...new Set(personIds.filter(Boolean))];
+    if (!ids.length) return new Map();
+    let members;
+    try { members = await groupMembers(chatId, { fresh }); } catch { members = null; }
+    const { corpId } = readConfig();
+    const tenant = companyIdentity()?.tenantKey;
+    const { appId } = credentials();
+    const openIds = new Set(members?.map(row => row.member_id));
+    return new Map(ids.map(id => {
+      const person = directory?.get(id);
+      const unavailable = reason => [id, { openId: null, inGroup: false, reason }];
+      if (!members) return unavailable('members-unavailable');
+      if (!person || person.status === 'disabled' || (person.feishu_tenant && person.feishu_tenant !== tenant) ||
+          (!person.feishu_tenant && (!corpId || person.wecom_corp_id !== corpId))) return unavailable('person-unavailable');
+      const bound = appId && tenant && person.feishu_tenant === tenant &&
+        (directory.feishuOpenIdFor?.(id, appId, tenant) || (person.feishu_app_id === appId ? person.feishu_open_id : ''));
+      if (openIds.has(bound)) return [id, { openId: bound, matchedBy: 'open_id', inGroup: true }];
+      const candidates = new Set([person.name, wecomName?.(person), person.wecom_name, names.get(id)]
+        .filter(value => typeof value === 'string' && value.trim()).map(value => value.trim()));
+      const matches = members.filter(row => typeof row.name === 'string' && candidates.has(row.name.trim()));
+      if (matches.length === 1) return [id, { openId: matches[0].member_id, matchedBy: 'name', inGroup: true }];
+      return unavailable(matches.length ? 'ambiguous-name' : 'not-in-group');
+    }));
+  }
+  const resolveGroupMention = async (chatId, personId) => (await resolveGroupMentions(chatId, [personId])).get(personId);
+
   async function send(row, card) {
-    const recipient = validChatId(row.recipient) && row.type === 'first-response-15'
-      ? { type: 'chat_id', id: row.recipient } : address(row.recipient);
+    const group = groupTimeoutType(row.type) || row.type === 'test-notify';
+    const recipient = group ? (validChatId(row.recipient) ? { type: 'chat_id', id: row.recipient } : null) : address(row.recipient);
     if (!recipient) throw Object.assign(new Error('收件人缺少本应用可用的飞书身份或已停用'), { retryable: true });
     const uuid = createHash('sha256').update(JSON.stringify([row.type, row.lead, row.batch, row.recipient])).digest('hex').slice(0, 48);
     let result;
@@ -117,6 +192,21 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now, directory,
       method: 'PATCH', payload: { content: JSON.stringify(card) },
     });
   }
+  async function sendTestCard(chatId, actorId) {
+    const mention = await resolveGroupMention(chatId, actorId);
+    const mentioned = mention?.inGroup === true;
+    const mentionNote = mentioned ? '已识别当前操作人并 @' : '暂未在群内识别到当前操作人的飞书账号';
+    const title = '【演练】销售工作台超时提醒测试';
+    const body = '这条演练用于验证播报卡片发送和原卡更新。' + '\n' + mentionNote;
+    const messageId = await send({ type: 'test-notify', lead: '', batch: randomUUID(), recipient: chatId },
+      buildFeishuNoticeCard({ title, body, mention: mention?.openId }));
+    let patched = false;
+    try {
+      await update(messageId, buildFeishuNoticeCard({ title, body, response: { state: 'replied' }, completedTitle: title + ' · 更新成功' }));
+      patched = true;
+    } catch { /* Keep the send receipt when the edit fails. */ }
+    return { ok: patched, messageId, patched, mentioned, mentionNote };
+  }
   async function groups() {
     const found = new Map();
     const seen = new Set();
@@ -136,6 +226,7 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now, directory,
     } while (page);
     return [...found.values()];
   }
-  return { send, update, groups, mentionFor, appId: () => credentials().appId,
+  return { send, update, groups, groupInfo, groupMembers, resolveGroupMention, resolveGroupMentions, invalidateGroupCache, sendTestCard,
+    mentionFor, application: () => client().api, appId: () => credentials().appId,
     configured: () => Boolean(credentials().appId && credentials().appSecret) };
 }

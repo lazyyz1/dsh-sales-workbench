@@ -125,3 +125,67 @@ test('Feishu callback verifies encrypted raw bytes, URL challenge, tenant and it
   await assert.rejects(handle(request(encrypt(bad))), { status: 403 });
   assert.deepEqual(calls, [[lid, person.id, { intakeOnly: true, fastClick: true }]]);
 });
+
+test('group mentions prefer an app-scoped open ID, safely fall back by unique exact name and refresh cached membership', async () => {
+  const people = new Map([
+    ['bound', { ...person, name: '同名销售' }],
+    ['pending', { name: '新销售', status: 'pending-login', wecom_corp_id: 'wwFixture' }],
+    ['wrong-app', { ...person, name: '另一应用销售', wecom_name: '企微销售' }],
+    ['ambiguous', { ...person, name: '同名销售' }],
+    ['absent', { ...person, name: '暂未进群' }],
+    ['foreign', { ...person, name: '新销售', feishu_tenant: 'foreign' }],
+  ]);
+  let time = 1000;
+  let pageCalls = 0;
+  let joined = false;
+  let denied = false;
+  const writes = [];
+  const notify = createFeishuNotify({ companyIdentity, now: () => time,
+    readConfig: () => ({ corpId: 'wwFixture', notify: { feishu: { appId, appSecret: 'fixture' } } }),
+    directory: { get: id => people.has(id) ? { ...people.get(id), id } : undefined,
+      feishuOpenIdFor: id => ({ bound: 'ou_bound', 'wrong-app': 'ou_missing' })[id] },
+    async fetchImpl(url, init) {
+      const { pathname, searchParams } = new URL(url);
+      if (pathname.endsWith('/tenant_access_token/internal')) return Response.json({ code: 0, tenant_access_token: 'fixture', expire: 7200 });
+      if (pathname.endsWith('/members')) {
+        assert.equal(searchParams.get('member_id_type'), 'open_id');
+        assert.equal(searchParams.get('page_size'), '100');
+        pageCalls++;
+        if (denied) return Response.json({ code: 232011 });
+        const member = (member_id, name) => ({ member_id, name });
+        return Response.json({ code: 0, data: searchParams.has('page_token') ? { items: [member('ou_same', '同名销售'),
+          member('ou_wecom', '企微销售'), ...(joined ? [member('ou_new', '暂未进群')] : [])] } : {
+          items: [member('ou_bound', '同名销售'), member('ou_pending', '新销售')], has_more: true, page_token: 'two',
+        } });
+      }
+      assert.ok(init.method === 'POST' || init.method === 'PATCH');
+      writes.push({ pathname, receiveType: searchParams.get('receive_id_type'), payload: JSON.parse(init.body) });
+      return Response.json({ code: 0, data: { message_id: 'om_test' } });
+    } });
+  const matches = await notify.resolveGroupMentions('oc_fixture', [...people.keys()]);
+  assert.deepEqual(matches.get('bound'), { openId: 'ou_bound', inGroup: true, matchedBy: 'open_id' });
+  assert.deepEqual(matches.get('pending'), { openId: 'ou_pending', inGroup: true, matchedBy: 'name' });
+  assert.equal(matches.get('wrong-app').openId, 'ou_wecom');
+  assert.equal(matches.get('ambiguous').reason, 'ambiguous-name');
+  assert.equal(matches.get('absent').reason, 'not-in-group');
+  assert.equal(matches.get('foreign').reason, 'person-unavailable');
+  joined = true;
+  assert.equal((await notify.resolveGroupMention('oc_fixture', 'absent')).inGroup, false);
+  assert.equal(pageCalls, 2);
+  time += 5 * 60000;
+  assert.equal((await notify.resolveGroupMention('oc_fixture', 'absent')).openId, 'ou_new');
+  assert.equal(pageCalls, 4);
+
+  const drill = await notify.sendTestCard('oc_fixture', 'pending');
+  assert.deepEqual(drill, { ok: true, messageId: 'om_test', patched: true, mentioned: true, mentionNote: '已识别当前操作人并 @' });
+  assert.equal(writes.length, 2);
+  assert.equal(writes[0].receiveType, 'chat_id');
+  assert.equal(writes[0].payload.receive_id, 'oc_fixture');
+  assert.match(writes[0].payload.content, /【演练】.*ou_pending/);
+  assert.match(writes[1].pathname, /om_test$/);
+  assert.equal(JSON.parse(writes[1].payload.content).header.template, 'green');
+  denied = true;
+  notify.invalidateGroupCache();
+  assert.equal((await notify.resolveGroupMention('oc_fixture', 'pending')).reason, 'members-unavailable');
+  assert.ok(!JSON.stringify(buildFeishuNoticeCard({ title: '提醒', body: '测试', mentions: ['all', 'ou_ok', 'ou_ok'] })).includes('<at id=all>'));
+});

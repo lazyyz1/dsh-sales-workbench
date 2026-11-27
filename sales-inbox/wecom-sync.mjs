@@ -278,7 +278,11 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
         save(state);
         return { scanned: present.size, added };
       }
-      for (const [id, owners] of [...rotated.filter(fresh), ...rotated.filter(row => !fresh(row))]) {
+      // 负责人对不上的（老板刚在企微移交过的）排在最前面，下一轮就能识别，不用等轮转
+      const moved = ([id, owners]) => { const row = Object.hasOwn(state.seen, id) && state.seen[id];
+        return Boolean(row && !row.baseline && row.owner && !owners.has(row.owner)); };
+      for (const [id, owners] of [...rotated.filter(fresh), ...rotated.filter(row => !fresh(row) && moved(row)),
+        ...rotated.filter(row => !fresh(row) && !moved(row))]) {
         if (processed >= maxPerTick) break;
         state.scanCursor = id;
         const seen = Object.hasOwn(state.seen, id) && state.seen[id];

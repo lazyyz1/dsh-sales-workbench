@@ -17,6 +17,9 @@ const permissionHints = {
   wiki: '知识库或文档无权限。请把应用添加为知识库成员，并授予目标节点和文档的阅读权限。',
 };
 const enc = encodeURIComponent;
+const diagnosticToken = value => /^[A-Za-z0-9_.-]{1,100}$/.test(String(value ?? '')) ? String(value) : undefined;
+const diagnosticSegments = new Set('auth v3 tenant_access_token internal bitable v1 apps tables fields records search batch_create batch_update im messages chats drive medias upload_all permissions members public docx documents raw_content blocks wiki v2 spaces nodes get_node'.split(' '));
+const diagnosticPath = path => path.split('?')[0].split('/').map(part => !part || diagnosticSegments.has(part) ? part : ':id').join('/');
 const object = value => value && typeof value === 'object' && !Array.isArray(value);
 const tokenValue = value => typeof value === 'string' && /^[A-Za-z0-9_-]+$/.test(value);
 const invalidResponse = () => new FeishuApiError(502, '飞书开放平台返回的数据格式有误。');
@@ -123,6 +126,8 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
 
   async function exchange(path, { method = 'GET', payload, rawBody, headers: extraHeaders, token } = {}) {
     for (let attempt = 0; ; attempt++) {
+      const started = now();
+      const requestDiagnostic = () => ({ method, path: diagnosticPath(path), elapsedMs: Math.max(0, now() - started) });
       let response;
       try {
         const hasBody = rawBody !== undefined || payload !== undefined;
@@ -135,13 +140,27 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
       } catch (error) {
         if (error.code === 'SANDBOX_BLOCKED') throw error;
         const definitelyNotSent = connectionErrors.has(error.cause?.code ?? error.code);
-        throw new FeishuApiError(502, definitelyNotSent ? '无法连接飞书开放平台，请检查网络。' : '飞书请求结果未确认。', { definitelyNotSent });
+        throw new FeishuApiError(502, definitelyNotSent ? '无法连接飞书开放平台，请检查网络。' : '飞书请求结果未确认。', {
+          definitelyNotSent, diagnostic: { ...requestDiagnostic(), stage: 'fetch',
+            causeCode: diagnosticToken(error.cause?.code ?? error.code),
+            causeName: diagnosticToken(error.cause?.name ?? error.name) },
+        });
       }
-      let body;
+      let body, diagnostic;
+      const lengthHeader = response.headers.get('content-length');
+      const declaredLength = lengthHeader && /^\d+$/.test(lengthHeader) ? Number(lengthHeader) : null;
+      const copy = declaredLength == null ? response.clone?.() : null;
       try { body = await response.json(); }
-      catch (error) {
-        if (![401, 403, 429].includes(response.status)) throw invalidResponse();
+      catch {
+        const raw = copy && await copy.arrayBuffer().catch(() => null);
+        diagnostic = { ...requestDiagnostic(), stage: 'json', httpStatus: response.status,
+          contentType: response.headers.get('content-type')?.split(';', 1)[0].trim().slice(0, 100),
+          requestId: diagnosticToken(response.headers.get('x-tt-logid') || response.headers.get('x-request-id')),
+          bodyLength: raw?.byteLength ?? declaredLength };
+        if (![401, 403, 429].includes(response.status)) throw Object.assign(invalidResponse(), { diagnostic });
         body = { code: response.status };
+      } finally {
+        if (copy && !copy.bodyUsed) void copy.body?.cancel().catch(() => {});
       }
       const code = typeof body?.code === 'number' ? body.code : undefined;
       const limited = response.status === 429 || frequencyCodes.has(code);
@@ -159,7 +178,7 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
       const reason = limited ? '飞书请求频率过高，请稍后重试。'
         : invalidToken ? '飞书应用访问凭证已失效。' : forbidden ? '飞书应用访问权限不足。' : '飞书开放平台操作失败。';
       throw new FeishuApiError(status, reason + '（飞书错误码 ' + (code ?? response.status) + '）', {
-        code: code ?? response.status, invalidToken, forbidden,
+        code: code ?? response.status, invalidToken, forbidden, ...(diagnostic && { diagnostic }),
         definitelyNotSent: limited || invalidToken || forbidden || conflict,
       });
     }
@@ -306,7 +325,7 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
     do {
       const query = new URLSearchParams({ ...params, ...(cursor ? { page_token: cursor } : {}) });
       const data = await request(path + '?' + query, {}, resource, operation);
-      if (!Array.isArray(data.items) && !(data.items == null && data.total === 0)) throw invalidResponse();
+      if (!Array.isArray(data.items) && !(data.items == null && !data.has_more)) throw invalidResponse();
       items.push(...(data.items || []));
       cursor = data.has_more ? data.page_token : null;
       if (data.has_more && (typeof cursor !== 'string' || !cursor || cursors.has(cursor))) throw invalidResponse();
@@ -462,18 +481,20 @@ export function createFeishuTransport({ env = process.env, cli, now = Date.now, 
     },
     application: () => client().app,
     status,
-    async check({ baseToken, tables = [], wikiSpace, docUrls = [] } = {}) {
+    async check({ baseToken, tables = [], tableTargets = [], wikiSpace, docUrls = [] } = {}) {
       const owner = client();
       const { app } = owner;
       if (!app) return status();
-      const target = JSON.stringify([baseToken, tables, wikiSpace, docUrls]);
+      const targets = new Map([...(baseToken ? tables.map(table => ({ base: baseToken, table })) : []), ...tableTargets]
+        .filter(row => row.base && row.table).map(row => [JSON.stringify([row.base, row.table]), row]));
+      const target = JSON.stringify([[...targets.keys()], wikiSpace, docUrls]);
       if (owner.checked?.target !== target || now() >= owner.checked.until) {
         const promise = (async () => {
           try { await app.accessToken(); }
           catch { return; }
-          const checks = baseToken ? [...new Set(tables.filter(Boolean))].map(table => app.call([
-            'base', '+field-list', '--base-token', baseToken, '--table-id', table,
-          ])) : [];
+          const checks = [...targets.values()].map(({ base, table }) => app.call([
+            'base', '+field-list', '--base-token', base, '--table-id', table,
+          ]));
           if (wikiSpace) checks.push(app.call(['wiki', '+node-list', '--space-id', wikiSpace, '--page-size', '1']));
           for (const url of docUrls) checks.push(app.call(['docs', '+fetch', '--doc', url]));
           return Promise.allSettled(checks);

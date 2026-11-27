@@ -358,11 +358,15 @@ test('G32—G36 真实本地接口共享模型调用、保护人工值、拒绝�
   assert.equal(item.candidate.grade, 'A');
   assert.equal(item.fields.budget.value, '5万');
   assert.equal((await actionFor(env, item, { action: 'purchase-decision', mode: 'adopt' })).status, 200);
+  assert.deepEqual([env.lead.events[0].type, env.lead.events[0].actor, env.lead.events[0].actorId],
+    ['purchase-grade', env.lead.owner.name, env.lead.owner.id]);
   item = env.analysis.rating(env.lead).active;
   assert.equal(item.effective.source, 'adopted');
   assert.equal(env.ai.view().stats.grade.agreed, 1);
   const edit = (item, value, mode = 'manual') => actionFor(env, item, { action: 'purchase-fact', field: 'budget', mode, value });
   assert.equal((await edit(item, '2万')).status, 200);
+  assert.deepEqual([env.lead.events[0].type, env.lead.events[0].actor, env.lead.events[0].actorId],
+    ['purchase-fact', env.lead.owner.name, env.lead.owner.id]);
   const revised = await env.analysis.analyze(env.lead);
   assert.equal(revised.portrait.budget, '2万');
   assert.equal(env.calls.at(-1).customerContext.purchases[0].fields.budget.value, '2万');

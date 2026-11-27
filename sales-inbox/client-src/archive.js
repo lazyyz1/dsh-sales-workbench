@@ -54,11 +54,11 @@
             body: JSON.stringify({ action: 'archive-collect' }),
           });
           const result = await response.json();
-          if (!response.ok) throw new Error(result.error || '采集失败');
+          if (!response.ok) throw new Error(result.error || '同步失败');
           setData({ conversations: result.conversations || [], totalMessages: result.totalMessages || 0 });
           if (result.summary) setSummary(result.summary);
           const stage = result.collect?.stage;
-          setNote({ text: '采集完成 · ' + (result.totalMessages || 0) + ' 条消息' + (stage && stage.stage ? ' · ' + stage.stage : '') });
+          setNote({ text: '同步完成 · ' + (result.totalMessages || 0) + ' 条消息' + (stage && stage.stage ? ' · ' + stage.stage : '') });
           if (activeId) void loadDetail(activeId);
         } catch (error) {
           setNote({ error: true, text: error.message });
@@ -115,7 +115,7 @@
               className: 'sales-button sales-primary',
               disabled: busy || exporting,
               onClick: () => { void collect(); },
-            }, busy ? '采集中…' : '采集'))),
+            }, busy ? '同步中…' : '同步'))),
         h('div', { className: 'sales-grid' },
           h('section', { className: 'sales-list' },
             h('div', { className: 'sales-list-head' },
@@ -133,7 +133,7 @@
                     h('div', { className: 'sales-muted' },
                       conv.count + ' 条 · ' + (conv.lastAt ? when(conv.lastAt) : '—'))),
                   h('span', { className: 'sales-status' }, conv.lastFrom || '—')))
-                : h('div', { className: 'sales-empty sales-muted' }, '还没有归档数据，点右上角「采集」'))),
+                : h('div', { className: 'sales-empty sales-muted' }, '还没有数据，点右上角「同步」'))),
           h('aside', { className: 'sales-side' }, detail
             ? h('div', null,
               h('div', { className: 'sales-list-head' },

@@ -29,6 +29,8 @@ export function createConnectionRoutes({ configView, load, checkFeishu, notices,
 
   async function handleAction(body) {
     if (body.action === 'save-notify') return reply(200, notifySettings.save(body));
+    if (body.action === 'check-notify') return reply(200, await notifySettings.check(body));
+    if (body.action === 'test-notify') return reply(200, await notifySettings.testNotify());
     if (body.action === 'save-config') {
       const next = { ...readSyncConfig() };
       if (typeof body.corpId === 'string') next.corpId = body.corpId.trim();

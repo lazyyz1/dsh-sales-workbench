@@ -155,7 +155,8 @@ test('temporary sales view scopes an admin session to their own customers and pr
 });
 
 function shape(step, id) {
-  keys(step, 'id title status summary fields copy checks actions version' + (id === 'staff' ? ' qr' : ''));
+  keys(step, 'id title status summary fields copy checks actions version' + (id === 'staff' ? ' qr' : '') +
+    (id === 'notify' && step.notificationCheck ? ' notificationCheck' : ''));
   assert.match(step.version, /^[a-f0-9]{64}$/);
   assert.equal(step.id, id);
   assert.ok(['ok', 'warn', 'error', 'todo'].includes(step.status));
@@ -170,7 +171,7 @@ function shape(step, id) {
   }
   for (const part of step.copy) keys(part, 'label value');
   for (const check of step.checks) keys(check, 'id label status message' + (check.fix ? ' fix' : ''));
-  for (const action of step.actions) keys(action, 'id label');
+  for (const action of step.actions) keys(action, 'id label' + (action.id === 'test-notify' ? ' disabled' : ''));
   if (id === 'staff') {
     assert.equal(step.qr, '');
     assert.deepEqual(step.copy, []);
@@ -290,6 +291,7 @@ test('checks success and failure for all wizard steps, provisions tables and cor
   let failModel = false;
   let badIP = false;
   let failSend = false;
+  let restrictedSpeech = false;
   const tables = new Map();
   const groups = [];
   const writes = [];
@@ -328,9 +330,26 @@ test('checks success and failure for all wizard steps, provisions tables and cor
       writes.push('group');
       return ok(groups.at(-1));
     }
+    if (path.endsWith('/chats/oc_fixture')) {
+      assert.equal(method, 'GET');
+      return ok({ name: '销售首响播报', moderation_permission: restrictedSpeech ? 'only_owner' : 'all_members' });
+    }
+    if (path.endsWith('/chats/oc_fixture/members')) {
+      assert.equal(method, 'GET');
+      return ok({ items: [{ member_id: 'ou_admin', name: 'admin' }] });
+    }
     if (path.endsWith('/im/v1/messages')) {
+      assert.equal(method, 'POST');
+      assert.equal(payload.msg_type, 'interactive');
+      assert.match(payload.content, /【演练】/);
       writes.push('message');
-      return failSend ? Response.json({ code: 403 }) : ok({ message_id: 'om_test' });
+      return ok({ message_id: 'om_test' });
+    }
+    if (path.endsWith('/im/v1/messages/om_test')) {
+      assert.equal(method, 'PATCH');
+      assert.equal(JSON.parse(payload.content).header.template, 'green');
+      writes.push('patch');
+      return failSend ? Response.json({ code: 403 }) : ok({});
     }
     assert.fail('Unexpected fixture path ' + path);
   } });
@@ -360,10 +379,10 @@ test('checks success and failure for all wizard steps, provisions tables and cor
   assert.equal(writes.length, 2);
   assert.equal((await jsonOf(app.team('customers', admin))).customerMaster.configured, true);
   tables.get('tbl0').fields.delete('首联时间');
-  tables.get('tbl1').fields.get('跟进记录').type = 1;
-  assert.match((await post('provision-tables')).checks[1].message, /字段类型需调整：跟进记录/);
+  tables.get('tbl1').fields.get('跟进客户').type = 1;
+  assert.match((await post('provision-tables')).checks[1].message, /字段类型需调整：跟进客户/);
   assert.ok(writes.includes('首联时间'));
-  assert.equal(tables.get('tbl1').fields.get('跟进记录').type, 1);
+  assert.equal(tables.get('tbl1').fields.get('跟进客户').type, 1);
   assert.deepEqual(await post('list-groups'), { groups: [] });
   assert.equal((await checked('notify')).checks[0].status, 'error');
   assert.equal((await post('create-group')).id, 'notify');
@@ -376,12 +395,25 @@ test('checks success and failure for all wizard steps, provisions tables and cor
     'CONFIG_CHANGED');
   const restored = await jsonOf(app.hv('setup', { action: 'select-group', chatId: 'oc_fixture', version: selected.version }));
   const saved = await jsonOf(app.hv('setup', { action: 'save', step: 'notify', version: restored.version,
-    values: { enabled: true, start: '08:00', end: '18:00', minutes1: 3, minutes2: 9, minutes3: 20 } }));
+    values: { enabled: true, start: '08:00', end: '18:00', minutes1: 3, minutes2: 9, minutes3: 20,
+      followupMinutes1: 35, followupMinutes2: 70, dailyChatId: 'oc_fixture' } }));
   assert.equal(saved.fields.find(field => field.key === 'chatId').value, 'oc_fixture');
   assert.equal(app.settings.get('worker').notify.enabledAt, new Date(app.now()).toISOString());
+  assert.equal(app.settings.get('worker').notify.deliveryEnabledAt, new Date(app.now()).toISOString());
   assert.deepEqual(app.settings.get('worker').notify.escalationMinutes, [3, 9, 20]);
-  assert.equal((await checked('notify')).status, 'ok');
+  assert.deepEqual(app.settings.get('worker').notify.followupStages, [35, 70]);
+  const inspected = await checked('notify');
+  assert.equal(inspected.notificationCheck.ok, true);
+  assert.equal(inspected.notificationCheck.groups.length, 1);
+  assert.match(inspected.checks[2].message, /已识别 \d+\/\d+ 位活跃成员可 @/);
+  assert.deepEqual(writes.filter(row => row === 'message' || row === 'patch'), []);
+  const drill = await post('test-notify');
+  assert.equal(drill.ok, true);
+  assert.equal(drill.mentioned, true);
+  assert.deepEqual(writes.filter(row => row === 'message' || row === 'patch'), ['message', 'patch']);
   failSend = true;
+  assert.equal((await post('test-notify')).patched, false);
+  restrictedSpeech = true;
   assert.equal((await checked('notify')).checks[1].status, 'error');
   await post('save', 'model', { apiKey: secret, model: 'r4-fixture' });
   assert.equal((await checked('model')).status, 'ok');

@@ -150,13 +150,13 @@ test('confirm and upload validates every decision, commits the batch, and reuses
   assert.equal(after.activity[0].dailyStatus, '已上传');
   assert.deepEqual([after.reviews[0].sourceLabel, after.appointments[0].sourceLabel, after.diagnoses[0].sourceLabel],
     ['人工确认', '人工确认', '人工确认']);
-  assert.deepEqual(env.writes.map(row => [row.有效沟通, row.预约, row.实际完成诊断, row.待核及复核]), [[0, 1, 1, 0]]);
+  assert.deepEqual(env.writes.map(row => [row.有效沟通, row.约了时间, row.完成诊断, row.数据状态]), [[0, 1, 1, '已确认']]);
   assert.equal((await env.call(actor, request)).status, 409);
   assert.equal((await env.call(actor, { ...request, version: after.batchVersion })).status, 200);
   assert.equal(env.writes.length, 1);
   assert.equal(env.modelCalls(), 3);
   const client = readFileSync(new URL('../sales-inbox/client.js', import.meta.url), 'utf8');
-  for (const label of ['确认并上传', '日报状态', '待你确认', '系统判定']) assert.ok(client.includes(label));
+  for (const label of ['确认无误，上传到飞书', '日报状态', '待你确认', '系统判断']) assert.ok(client.includes(label));
 });
 
 test('a stale batch cannot overwrite an intervening manual confirmation or upload', async t => {
@@ -216,7 +216,7 @@ test('auto-upload selects only completed unsubmitted yesterday reports after cut
   assert.deepEqual(env.writes.map(row => row.同步键), [date + '|' + sales.id]);
   const results = await (await env.call('manager')).json();
   assert.deepEqual(results.activity.map(row => [row.id, row.dailyStatus]),
-    [[sales.id, '已上传'], [other.id, '待确认 2 项'], ['idle', '未产生业务']]);
+    [[sales.id, '已上传'], [other.id, '待确认 2 项'], ['idle', '今天没业务']]);
   const current = await (await env.call('manager', null, today)).json();
   assert.deepEqual(current.overdueDaily, [{ id: other.id, name: other.name, needsConfirmation: 2 }]);
   const employee = await (await env.call(sales.id, null, today)).json();

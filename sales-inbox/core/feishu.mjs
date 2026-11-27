@@ -6,8 +6,19 @@ import { join } from 'node:path';
 import { createFeishuTransport } from '../feishu-api.mjs';
 import { replyKnowledgeFor } from '../feishu-reply-knowledge.mjs';
 import { RequestError } from './request-error.mjs';
+import { isRetired, retiredMessage } from '../retired-tables.mjs';
 
 const execFileAsync = promisify(execFile);
+
+export function resolveDailyTarget({ base, url = 'https://open.feishu.cn/base/', dailyBase, dailyUrl, dailyTable }) {
+  const targetBase = dailyBase || base;
+  const targetUrl = new URL(dailyUrl || url, url);
+  if (!dailyUrl && targetBase && (dailyBase && dailyBase !== base || targetUrl.pathname === '/base/')) {
+    targetUrl.pathname = '/base/' + encodeURIComponent(targetBase);
+  }
+  targetUrl.searchParams.set('table', dailyTable || '');
+  return { base: targetBase, table: dailyTable, url: targetUrl.href };
+}
 
 export function createFeishuServices({ env = process.env, fetchImpl = fetch, now = Date.now, sandbox, readProfile,
   execute = execFileAsync } = {}) {
@@ -53,9 +64,9 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
     return feishuTransport.call(args, errorMessage);
   };
 
-  async function sendFeishuGroupText({ chatId, text, idempotencyKey }) {
-    const errorMessage = '飞书新客群提醒发送结果未确认';
-    const app = feishuTransport.application();
+  async function sendFeishuGroupText({ chatId, text, idempotencyKey }, application = feishuTransport.application) {
+    const errorMessage = '飞书群消息发送结果未确认';
+    const app = application();
     if (app) {
       const uuid = typeof idempotencyKey === 'string' && idempotencyKey && (/^[A-Za-z0-9_-]{1,50}$/.test(idempotencyKey) ? idempotencyKey :
         createHash('sha256').update(idempotencyKey).digest('hex').slice(0, 48));
@@ -77,6 +88,7 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
   }
 
   async function callFeishu(action, args, table = feishuConfig.table) {
+    if (isRetired(table)) throw new RequestError(410, retiredMessage);
     if (!feishuConfig.base || !table) throw new RequestError(503, '请先配置飞书 Base 和对应数据表。');
     return callFeishuCli(['base', action, '--base-token', feishuConfig.base, '--table-id', table, '--as', 'user', ...args],
       '飞书操作未确认，请检查本机飞书登录和表格权限，再重试。');

@@ -6,12 +6,15 @@ import { businessDate, salesCustomerCard } from '../sales-daily.mjs';
 import { applyWeComLifecycle, isLocalWeComCustomerId, isWeComCustomerId, prepareWeComImport, weComCustomerId } from '../wecom-leads.mjs';
 import { readBody, reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
+import { isRetired } from '../retired-tables.mjs';
 import { purchasePlanApplies } from '../purchase-grading.mjs';
+import { customerTransfers } from '../customer-transfers.mjs';
 
 export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig,
   chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
-  callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, firstResponse, uploadNewCustomer = id => customerMaster.upload(id),
-  autoPublish = () => true,
+  callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, firstResponse, followupResponse, companyIdentity,
+  uploadNewCustomer = id => customerMaster.upload(id),
+  autoPublish = () => true, portraitCard = () => null, followStatusOf = null,
   logger = console, now = Date.now, transcriptionAvailable, sandbox, publish }) {
   const includeDailyLead = isMasterCustomer;
   const supported = id => isWeComCustomerId(id) || isLocalWeComCustomerId(id);
@@ -99,8 +102,31 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
 
   function projectCustomer(lead, actor = 'manager', response) {
     const customer = salesCustomerCard(lead, lead ? chatWorkspace.customerFacts(lead) : undefined, actor);
-    const card = customer && { ...customer, firstResponse: response ?? firstResponse.snapshot([lead]).get(lead.id) };
+    let headline = '';
+    try { headline = customer ? portraitCard(lead)?.headline || '' : ''; } catch { headline = ''; }
+    const card = customer && { ...customer, firstResponse: response ?? firstResponse.snapshot([lead]).get(lead.id), ...(headline && { headline }),
+      transfers: customerTransfers(lead) };
     if (!card) return card;
+    // 跟进状态由工作台自动判断（聊天时间 + DeepSeek 看客户态度），销售不用自己整理
+    let follow = null;
+    try { follow = followStatusOf?.(lead, card.chatFacts) || null; } catch { follow = null; }
+    if (follow) Object.assign(card, { queueStatus: follow.queueStatus, statusReason: follow.reason, autoStatus: true,
+      ...(follow.uncertain && { statusUncertain: follow.uncertain }), ...(follow.ai && { statusByAi: true }),
+      ...(follow.suggestedNextAt && !card.nextAt && { nextAt: follow.suggestedNextAt, nextStep: card.nextStep || '客户约的时间到了，再联系一下' }) });
+    const followup = followupResponse?.snapshot([lead], undefined, new Map([[lead.id, card.firstResponse]]),
+      new Map([[lead.id, follow?.queueStatus]])).get(lead.id);
+    if (followup) card.followupResponse = followup;
+    let identity;
+    if (card.events?.some(event => /^P-/.test(event.actor || ''))) {
+      identity = { tenant: companyIdentity?.()?.tenantKey, corp: readSyncConfig().corpId };
+      card.events = card.events.map(event => {
+        if (!/^P-/.test(event.actor || '')) return event;
+        const person = accounts.directory?.get(event.actor);
+        const visible = person && (person.feishu_tenant ? person.feishu_tenant === identity.tenant :
+          identity.corp && person.wecom_corp_id === identity.corp);
+        return { ...event, actorName: visible && person.name || '未知操作人' };
+      });
+    }
     const purchase = gradeSuggestions.rating?.(lead);
     if (purchase) {
       const active = purchase.active;
@@ -111,7 +137,12 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
         status: purchase.status, legacy: purchase.legacy, canFollow: purchase.canFollow,
         canReplyOrConfirmFirstResponse: purchase.canReplyOrConfirmFirstResponse,
         canRecordInternalWork: purchase.canRecordInternalWork, canProactiveOutreach: purchase.canProactiveOutreach,
-      }, effectiveGrade: active?.effective?.grade || '', manualGrade: lead.grade || '',
+      }, ...(() => {
+        // 新评级里没定的，就用以前定的等级，免得列表上看不到
+        const set = active?.effective && !active.effective.cleared ? active.effective.grade || '' : '';
+        const legacy = purchase.legacy && !purchase.legacy.cleared ? purchase.legacy.grade || '' : '';
+        return { effectiveGrade: set || legacy, gradeOrigin: set ? 'set' : legacy ? 'legacy' : '', suggestedGrade: active?.candidate?.grade || '' };
+      })(), manualGrade: lead.grade || '',
         ...(purchasePlanApplies(lead, purchase) ? {} : { nextStep: '', nextAt: '' }) };
     }
     const automatic = manualGradeLocked(lead) ? null : gradeSuggestions.automatic(lead);
@@ -162,6 +193,8 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
   };
 
   async function syncWeComLead(lead) {
+    // 旧客户表已停用：基本信息由「客户跟进总表」的新客户建行任务负责
+    if (isRetired(wecomReportTable())) return lead;
     if (originalCustomers()) {
       if (!autoPublish()) return lead;
       const updates = {};
@@ -436,7 +469,7 @@ export function createLeadCallback({ load, payload, wecomWorker, importWeCom, ch
       }
       return reply(200, { ...payload(load()), repair: { steps } });
     });
-    if (['save-config', 'test-config', 'sync-now', 'save-notify'].includes(body.action)) return connections.handleAction(body);
+    if (['save-config', 'test-config', 'sync-now', 'save-notify', 'check-notify', 'test-notify'].includes(body.action)) return connections.handleAction(body);
     if (['archive-collect', 'archive-export'].includes(body.action)) return archive.handleAction(body);
     throw new RequestError(400, '未知操作');
   };

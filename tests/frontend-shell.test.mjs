@@ -51,16 +51,41 @@ test('the sidebar registers a single department entry named 销售', () => {
   assert.doesNotMatch(client, /label: \(\) => '我的客户'/);
 });
 
-test('customer state puts first response before due dates and stages', () => {
-  const { customerState: inSandbox } = loadTeamFactory(['customerState']);
+test('customer state distinguishes first response, paused working time, collection and follow-up reply', () => {
+  const { customerState: inSandbox, firstResponseStatus, eventLabel, resolveAgentName } = loadTeamFactory([
+    'customerState', 'firstResponseStatus', 'eventLabel', 'resolveAgentName']);
   const customerState = item => JSON.parse(JSON.stringify(inSandbox(item)));
   const today = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit' }).format(new Date());
   const entered = new Date(Date.now() - 6 * 60000).toISOString();
-  assert.deepEqual(customerState({ firstResponse: { state: 'waiting' }, enteredAt: entered, nextAt: today }), { text: '待首响 6 分钟', tone: 'orange', hot: true });
+  assert.deepEqual(customerState({ firstResponse: { state: 'waiting' }, enteredAt: entered, nextAt: today }), { text: '等待首响 · 6 分钟', tone: 'orange', hot: true });
   assert.equal(customerState({ firstResponse: { state: 'unknown', reason: 'possible-reply' } }).text, '可能已回复');
-  assert.deepEqual(customerState({ firstResponse: { state: 'replied' }, nextAt: today, queueStatus: 'following' }), { text: '今天到期', tone: 'red' });
-  assert.equal(customerState({ nextAt: '2000-01-01', queueStatus: 'following' }).text, '已逾期');
+  assert.deepEqual(customerState({ firstResponse: { state: 'replied' }, nextAt: today, queueStatus: 'following' }), { text: '今天该跟了', tone: 'red' });
+  assert.equal(customerState({ nextAt: '2000-01-01', queueStatus: 'following' }).text, '过了该跟的日子');
   assert.equal(customerState({ nextAt: '2000-01-01', queueStatus: 'closed' }).text, '已结束');
+  assert.equal(firstResponseStatus({ state: 'not-tracked' }), '未纳入统计');
+  assert.equal(firstResponseStatus({ state: 'waiting', working: false }), '非工作时段暂停');
+  assert.equal(customerState({ firstResponse: { state: 'unknown', reason: 'unmatched' } }).text, '采集待核');
+  assert.equal(customerState({ followupResponse: { state: 'waiting', elapsedWorkingMinutes: 35 } }).text, '等我们回 · 已等 35 工作分钟');
+  assert.equal(customerState({ followupResponse: { state: 'replied' } }).text, '已回复跟进');
+  assert.deepEqual(['purchase-grade', 'purchase-fact', 'purchase-decision', 'first-response-confirmed', 'first-response-matched',
+    'queue-status', 'grade'].map(type => eventLabel[type]), ['事项评级', '修改事项资料', '确认购买事项', '确认已首响', '核对会话归属', '更新状态', '调整等级']);
+  assert.equal(resolveAgentName('P-missing'), '未知操作人');
+  assert.equal(resolveAgentName('P-fixture', [{ id: 'P-fixture', name: '验收销售' }]), '验收销售');
+});
+
+test('notification settings show both group fields, follow-up tiers and a separate rehearsal action', () => {
+  const { NotificationSettings, SetupStep } = loadTeamFactory(['NotificationSettings', 'SetupStep']);
+  const initial = { channel: 'feishu', chatId: 'oc_fixture', dailyChatId: '', feishuConfigured: true,
+    linkConfigured: true, followupMinutes1: 30, followupMinutes2: 60 };
+  const settings = render({ tag: NotificationSettings, props: { initial }, children: [] });
+  const setup = render({ tag: SetupStep, children: [], props: { step: { id: 'notify', fields: [
+    { key: 'chatId', label: '超时提醒播报群', type: 'select', value: 'oc_fixture' },
+    { key: 'dailyChatId', label: '日报上传播报群', type: 'select', value: '' },
+    { key: 'followupMinutes1', label: '跟进未回复第 1 档（分钟）', type: 'number', value: 30 },
+    { key: 'followupMinutes2', label: '跟进未回复第 2 档（分钟）', type: 'number', value: 60 },
+  ], actions: [{ id: 'test-notify', label: '发一条演练卡片到群' }] } } });
+  for (const tree of [settings, setup]) for (const label of ['超时提醒播报群', '日报上传播报群', '跟进未回复第 1 档（分钟）',
+    '跟进未回复第 2 档（分钟）', '两个播报共用一群', '保存并检测', '发一条演练卡片到群']) assert.ok(text(tree).includes(label), label);
 });
 
 test('the setup wizard renders steps, masks secrets and shows fixes for failed checks', () => {
@@ -154,14 +179,17 @@ test('customer details put first response, plan, grade, dossier and upload in ov
     firstResponsePanel: component(FirstResponsePanel, { response: { state: 'waiting' }, owner: true }),
   };
   const overview = component(CustomerDetail, props);
-  for (const label of ['概览', '聊天记录', '回复草稿', '跟进记录', '记录跟进', '补录一条跟进', '我已回复', '改判', '下一步',
-    '编辑分级和跟进计划', '联系限制', '客户备注', '完整档案与修正', '核心需求', '预算', '联系方式', '调整客资状态', '手动上传飞书', '上次飞书上传记录']) {
+  for (const label of ['概览', '聊天记录', '回复草稿', '跟进记录', '补记一条跟进', '我已回复', '下一步',
+    '改等级和下一步', '全部资料（可以改）', '客户想要什么', '预算', '联系方式',
+    '现在同步到飞书客户表', '看上次同步的飞书记录', '登记成交']) {
     assert.ok(text(overview).includes(label), label);
   }
   assert.match(text(component(CustomerDetail, { ...props, initialPanel: 'follow' })), /电话跟进.*撤销补录/);
   const chat = component(CustomerDetail, { ...props, initialPanel: 'chat', onOpenChat() {} });
   assert.match(text(chat), /打开会话工作区/);
-  assert.match(text(component(CustomerDetail, { ...props, initialPanel: 'phone' })), /电话录音.*电话沟通记录/);
+  assert.match(text(component(CustomerDetail, { ...props, initialPanel: 'phone' })), /电话录音.*电话里聊了什么/);
+  assert.doesNotMatch(text(component(CustomerDetail, { ...props,
+    lead: { ...props.lead, capabilities: { edit: false } } })), /登记成交/);
 });
 
 test('daily review shows confidence and evidence and submits adopted and overridden verdicts without changing decision', async () => {
@@ -175,10 +203,10 @@ test('daily review shows confidence and evidence and submits adopted and overrid
     suggestion: { status: 'effective', confidence: 'medium', reason: '谈到方案细节',
       evidence: [{ from: '客户', text: '我和合伙人商量', at: '2026-11-24T06:12:00Z' }] } };
   const tree = component(DailyReviewCard, { kind: 'communication', item, role: 'sales', date: '2026-11-24', onUpdate });
-  assert.match(text(tree), /把握一般.*谈到方案细节.*“我和合伙人商量”/);
+  assert.match(text(tree), /不太确定.*谈到方案细节.*“我和合伙人商量”/);
   const buttons = findAll(tree, node => node.tag === 'button');
-  buttons.find(node => text(node) === '确认有效').props.onClick();
-  buttons.find(node => text(node) === '算无效').props.onClick();
+  buttons.find(node => text(node) === '算有效').props.onClick();
+  buttons.find(node => text(node) === '不算').props.onClick();
   assert.deepEqual(requests.map(({ action, decision, aiVerdict }) => ({ action, decision, aiVerdict })), [
     { action: 'communication-confirm', decision: 'effective', aiVerdict: 'adopt' },
     { action: 'communication-confirm', decision: 'none', aiVerdict: 'override' },
@@ -188,6 +216,19 @@ test('daily review shows confidence and evidence and submits adopted and overrid
     suggestion: { ...item.suggestion, status: 'ready', scheduledAt: '2026-11-25T14:00' } }, onEdit: row => { edited = row; } });
   findAll(booking, node => node.tag === 'button' && text(node) === '改时间 / 不算')[0].props.onClick();
   assert.equal(edited.id, item.id);
+});
+
+test('notification settings keep the daily broadcast group separate from first response', () => {
+  const { NotificationSettings } = loadTeamFactory(['NotificationSettings']);
+  const initial = { channel: 'feishu', enabled: false, hours: '09:00–18:30', stages: [5, 15],
+    chatId: 'oc_first', dailyChatId: 'oc_daily', feishuConfigured: true, linkConfigured: true };
+  const page = component(NotificationSettings, { team: true, initial });
+  const [channel, firstResponse, daily] = findAll(page, item => item.tag === 'select');
+  assert.equal(channel.props.value, 'feishu');
+  assert.equal(firstResponse.props.value, 'oc_first');
+  assert.equal(daily.props.value, 'oc_daily');
+  assert.match(text(daily), /不发送.*当前配置的群/);
+  assert.match(text(page), /日报上传播报群/);
 });
 
 test('team issues cover permission, late first response, claims, stale collection and missing report with working destinations', () => {

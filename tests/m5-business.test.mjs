@@ -262,8 +262,8 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
     readProfile: () => profile, collectionFor: () => cutoff && { paired: true, evidenceCutoffAt: cutoff }, allowLegacyUpload: false,
     reportUploadError: error => errors.push(error),
     readMessages: () => [], readRecordings: () => [], readDailyConfig: () => ({}),
-    funnelLedger: { read: () => ({ histories: late ? [[{ id: 'sale', kind: 'sale', active: true, businessDate: historicalDate,
-      occurredAt: customer.enteredAt, businessOwner: owner.id }]] : [], coverage: {} }) },
+    deals: { all: () => late ? [{ id: 'deal-fixture', customerId: customer.id, ownerId: owner.id, date: historicalDate,
+      status: 'confirmed', amount: 200, paid: 100 }] : [] },
     dailyUpload: createDailyUpload({ file: join(folder, 'personnel-feishu-sync.json'), table: 'fixture',
       url: 'https://fixture.test/base', dateFor: businessDate, fieldMapping: mapping, async callFeishu(action, args) {
         if (action === '+field-list') return { fields: fields.map(name => ({ name, type: dailyUploadFields[name] || 'text' })) };
@@ -302,6 +302,7 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   cutoff = now;
   await service.tick();
   assert.equal(writes.length, 2);
+  assert.deepEqual([writes[1].成交单数, writes[1].成交金额, writes[1].收款金额], [1, 200, 100]);
   assert.equal(service.reviewRows(now, historicalDate)[0].receipt.revision, 2);
   const write = async action => await service(post('https://fixture.test/daily', { action, date: historicalDate }), owner.id);
   assert.equal((await write('daily-finalize')).status, 200);
@@ -309,7 +310,7 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   await service.tick();
   assert.equal(writes.length, 3);
   assert.equal((await write('daily-withdraw')).status, 200);
-  assert.equal(writes.at(-1).统计状态, '已撤回');
+  assert.equal(writes.at(-1).数据状态, '已撤回');
   assert.equal(service.reviewRows(now, historicalDate)[0].receipt.mode, 'withdrawn');
 });
 

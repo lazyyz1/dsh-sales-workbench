@@ -81,18 +81,19 @@ export function createFirstResponse({ readConfig, readLocalEvidence, readArchive
           naturalMinutes: rounded(replied - entered), workingMinutes, confirmedByClick: Boolean(click), confirmedAt: click?.at ?? null,
           metSla: elapsed <= timing.stages.at(-1) * minute };
       }
-      if (messages.some(row => outgoingMessageKind(row) === 'unknown')) return { ...base, state: 'unknown', reason: 'unverified-message-type' };
       const employee = employees.get(ownerId);
       const cutoff = employee?.evidenceCutoffAt === undefined ? employee?.lastSuccessAt : employee.evidenceCutoffAt;
       const asOf = Math.min(end, at);
-      const elapsed = workingResponseClock(entered, asOf, timing.hours).elapsed;
+      const { elapsed, working } = workingResponseClock(entered, asOf, timing.hours);
+      const clock = { working, elapsedWorkingMinutes: rounded(elapsed) };
+      if (messages.some(row => outgoingMessageKind(row) === 'unknown')) return { ...base, ...clock, state: 'unknown', reason: 'unverified-message-type' };
       const fresh = cutoff >= Math.max(entered, asOf - urgentFreshness) && cutoff <= at;
       const matched = local?.matched || archive.length || linked.length;
-      if (matched && fresh) return { ...base, state: 'waiting', elapsedWorkingMinutes: rounded(elapsed),
+      if (matched && fresh) return { ...base, ...clock, state: 'waiting',
         metSla: elapsed >= timing.stages.at(-1) * minute ? false : null };
       const candidates = (evidence.unmatched.get(ownerId) || []).filter(row =>
         !links.has(row.id) && inPeriod(row.firstAt) && row.messages.some(message => humanOutgoing(message) && inPeriod(message.at)));
-      return { ...base, state: 'unknown', reason: candidates.length ? 'possible-reply' :
+      return { ...base, ...clock, state: 'unknown', reason: candidates.length ? 'possible-reply' :
         matched ? 'collection-not-fresh' : 'unmatched',
         ...(candidates.length && { claimIds: candidates.filter(row => row.claim).map(row => row.id) }),
         ...(legacyLinks && candidates.some(row => !row.claim) && { legacyIds: candidates.filter(row => !row.claim).map(row => row.id) }) };

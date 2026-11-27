@@ -829,6 +829,53 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   }
 
   // 页内「待认领」标签上的数字：销售只算自己的，老板算全部。
+  // 待认领自动处理：本机企微的会话名常是「我方账号、客户名」，去掉我方账号后按名字找同一销售名下唯一的客户；
+  // 系统会话和同事之间的会话直接忽略。
+  const systemChat = /^(智能助理|企业邮箱|文件传输助手|微信团队|企业微信团队|微盘|日程|审批|打卡|汇报|公告)$/;
+  const plainName = value => typeof value === 'string' ? value.normalize('NFKC').toLowerCase().replace(/\s+/g, '') : '';
+  function autoResolveClaims(leadsFor, { colleagues = [] } = {}) {
+    if (storage?.readOnly || !existsSync(filename)) return { attached: 0, ignored: 0 };
+    const db = open();
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      if (!hasTable(db, 'employee_chat_claims')) { db.exec('ROLLBACK'); return { attached: 0, ignored: 0 }; }
+      const pending = db.prepare("SELECT id, name, owner FROM employee_chat_claims WHERE status = 'pending'").all();
+      if (!pending.length) { db.exec('ROLLBACK'); return { attached: 0, ignored: 0 }; }
+      const leads = withDatabase(db, () => leadsFor('manager'));
+      const staff = new Set([...colleagues, ...leads.flatMap(lead => [lead.owner?.name, lead.wecom?.memberName])].map(plainName).filter(Boolean));
+      const bound = boundChatLeads(db);
+      const actor = { owner: 'manager', employee: 'auto-claim', name: '系统自动认领', tenant: '' };
+      let attached = 0, ignored = 0;
+      for (const claim of pending) {
+        const parts = String(claim.name || '').split('、').map(plainName).filter(part => part && !staff.has(part));
+        const ignore = systemChat.test(String(claim.name || '').trim()) || !parts.length;
+        if (ignore) {
+          if (applyClaim(db, actor, leads, '1 = 1', [], { id: claim.id, action: 'ignore', reason: '系统或同事会话，自动忽略' }).ok) ignored++;
+          continue;
+        }
+        const matches = leads.filter(lead => lead.owner?.id === claim.owner && isWeComCustomerId(lead.id) && !lead.wecom?.removed &&
+          !lead.wecom?.local && [lead.name, lead.wecom?.name, lead.wecom?.remark].some(value => parts.includes(plainName(value))));
+        if (matches.length !== 1 || bound.has(matches[0].id) || leadBusy(matches[0].id)) continue;
+        if (applyClaim(db, actor, leads, '1 = 1', [], { id: claim.id, action: 'attach', customerId: matches[0].id }).ok) {
+          bound.add(matches[0].id);
+          attached++;
+        }
+      }
+      db.exec('COMMIT');
+      if (!unified) flushIdentityFiles(db, folder);
+      return { attached, ignored };
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* 已经结束 */ }
+      throw error;
+    } finally { db.close(); }
+  }
+
+  // 每位销售最后一条同步进来的聊天时间，用来判断「几天没回」该算到哪天为止
+  function ownerLatest() {
+    return readExisting(db => hasTable(db, 'local_chat_messages') ? new Map(db.prepare(
+      'SELECT owner, max(sent_at) last FROM local_chat_messages GROUP BY owner').all().map(row => [row.owner, Date.parse(row.last)])) : new Map(), new Map());
+  }
+
   function pendingClaimCount(tenant, owner) {
     if (!tenant || !owner) return 0;
     if (owner.dataScope === 'TEAM') return readExisting(db => hasTable(db, 'employee_chat_claims') ?
@@ -853,11 +900,14 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
           ${tableColumns(db, 'employee_chat_claims').has('suggestions') ? 'c.suggestions' : "'[]'"} suggestions,
           coalesce(s.label, nullif(c.source, ''), '历史会话') source,
           (SELECT count(*) FROM local_chat_messages WHERE lead = c.id) messageCount,
-          (SELECT max(sent_at) FROM local_chat_messages WHERE lead = c.id) lastAt
+          (SELECT max(sent_at) FROM local_chat_messages WHERE lead = c.id) lastAt,
+          (SELECT count(*) FROM local_chat_messages WHERE lead = c.id AND direction = 'incoming') incomingCount,
+          (SELECT json_group_array(json_object('from', direction, 'text', substr(body, 1, 90), 'at', sent_at)) FROM
+            (SELECT direction, body, sent_at FROM local_chat_messages WHERE lead = c.id ORDER BY sent_at DESC LIMIT 3)) preview
         FROM employee_chat_claims c LEFT JOIN employee_chat_sources s ON s.tenant = c.tenant AND s.source = c.source
         WHERE ${scope} AND c.status = 'pending' ORDER BY lastAt DESC, c.id`).all(...params)
         .filter(row => !team || canReadOwner(actor, row.ownerId))
-        .map(({ suggestions, ...row }) => ({ ...row,
+        .map(({ suggestions, preview, ...row }) => ({ ...row, preview: JSON.parse(preview || '[]').reverse(),
           suggestions: JSON.parse(suggestions).filter(item => !visible || visible.has(item.leadId)) })) : [], []) });
     }
     if (request.method !== 'POST') return reply({ error: '操作方式不支持' }, 405);
@@ -903,7 +953,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     } finally { db.close(); }
   }
 
-  return { summary, firstResponseEvidence, receive, onboard, claims, pendingClaimCount, claimEvents, importedLeads, saveImportedLeads,
+  return { summary, firstResponseEvidence, receive, onboard, claims, pendingClaimCount, autoResolveClaims, ownerLatest, claimEvents, importedLeads, saveImportedLeads,
     queueDossier, dossierJobs, dossierJob, finishDossier, projectionPending, finishProjection, commitCustomerAnalysis };
 }
 import { actorId, assertActorCurrent, canAccessOwner, canReadOwner, hasAllScope } from './core/authorization.mjs';

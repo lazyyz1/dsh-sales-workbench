@@ -4,7 +4,7 @@ import { businessTimezone } from './business-clock.mjs';
 
 export const qualityCategories = {
   perfunctory_reply: '回复敷衍', over_promise: '违规承诺',
-  missing_discovery: '漏问关键信息', contact_limit_breach: '违反联系限制',
+  missing_discovery: '有关键问题没问', contact_limit_breach: '违反联系限制',
 };
 export const automationKeys = ['autoAdoptInternal', 'autoPublishFeishuDossier', 'autoUploadDaily', 'autoQualityAlert'];
 const defaultProducts = [
@@ -102,7 +102,8 @@ function validate(profile) {
     Object.entries(feishu.masterFields).every(([key, value]) => nonempty(key) && nonempty(value) && value === value.trim()) &&
     new Set(Object.values(feishu.masterFields)).size === Object.keys(feishu.masterFields).length &&
     automationKeys.every(key => typeof automation?.[key] === 'boolean') &&
-    time(daily?.cutoff) && time(daily?.uploadAt) && integer(daily?.catchupDays, 1, 31);
+    time(daily?.cutoff) && time(daily?.uploadAt) && integer(daily?.catchupDays, 1, 31) &&
+    (daily.newDays == null || integer(daily.newDays, 1, 14)) && (daily.waitDays == null || integer(daily.waitDays, 1, 30));
   try { new Intl.DateTimeFormat('zh-CN', { timeZone: timezone }); }
   catch { throw new RequestError(400, '业务时区无效'); }
   if (!valid) throw new RequestError(400, '请核对业务配置的字段、规则和取值');

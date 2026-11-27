@@ -133,7 +133,7 @@
         detail = '可以同步最新聊天，或进入我的客户继续跟进。';
         primary = ['同步最新记录', () => void run('sync')];
         if (receipt && !state?.resumable) {
-          title = state.imported ? '同步完成' : state.requiresReview ? '有会话待核对' : '本次未识别到可同步客户';
+          title = state.imported ? '同步完成' : state.requiresReview ? '有聊天待确认' : '本次未识别到可同步客户';
           detail = state.imported ? '本次同步结果如下，可到客户卡查看聊天。'
             : state.requiresReview ? '本机读取已完成。请先核对会话，确认是外部客户后再同步。' : '可以重新读取本机工作账号。';
           primary = ['进入我的客户', onClose];
@@ -151,15 +151,15 @@
       }
       if (busy) {
         title = opening ? '正在打开企业微信' : identifying ? '正在处理本机账号资料' : listing ? '正在识别本机账号'
-          : collectorWaiting ? '等待本机采集状态' : reading ? '正在读取本机企微' : '正在同步客户和聊天';
+          : collectorWaiting ? '等这台电脑同步' : reading ? '正在读取本机企微' : '正在同步客户和聊天';
         detail = collectorWaiting ? '页面会继续核对本机状态。你可以先回到客户工作台。'
           : opening ? '请在电脑企业微信里登录你的工作账号。'
             : identifying ? '这一步只处理本机账号资料。' : listing ? '正在检查这台电脑上的企微账号。'
-              : reading ? '历史消息较多时，本机读取会继续进行。完成后会显示账号供你核对。' : '同步进度以公司工作台的回执为准。';
+              : reading ? '历史消息较多时，本机读取会继续进行。完成后会显示账号供你核对。' : '同步进度以工作台显示为准。';
       }
       const collectorEnded = !busy && state?.phase === 'collector-ended';
       if (collectorEnded) {
-        title = '本机采集已结束';
+        title = '这台电脑同步完了';
         detail = state.stage;
         primary = ['重新连接本机企微', connect];
       }
@@ -237,7 +237,7 @@
                   [candidate.organization, candidate.code && '编号 ' + candidate.code].filter(Boolean).join(' · ')),
                 candidate.lastAt && h('small', null, '最近记录 ' + when(candidate.lastAt)),
                 hint('读取 ' + candidate.messages + ' 条单聊文字 · ' + candidate.customers + ' 位可识别客户' +
-                  (unknown.length ? ' · ' + unknown.length + ' 段会话待核对' : '')),
+                  (unknown.length ? ' · ' + unknown.length + ' 段聊天待确认' : '')),
                 candidate.needsIdentity && h('div', { className: 'wecom-setup__identity-form' },
                   editIdentity(candidate, 'name', '企微姓名'),
                   editIdentity(candidate, 'company', '公司名称'))),
@@ -250,7 +250,7 @@
                 unknown.length > 0 && h('div', { className: 'wecom-setup__notice' },
                   hint(unknown.length + ' 段会话待识别，确认是外部客户后再同步。'),
                   quiet('批量核对待识别会话', () => setReview(true))),
-                receipt.pendingClaim > 0 && hint('请在客户区打开「待认领会话」核对归属。'),
+                receipt.pendingClaim > 0 && hint('去「待认领」确认是哪个客户的。'),
                 receipt.failures.length > 0 && h('div', { className: 'wecom-setup__notice', 'data-error': true },
                   h('p', null, receipt.failures.length + ' 个批次未同步成功'),
                   ...receipt.failures.slice(0, 3).map((item, index) => h('p', { key: index }, (item.customer || '该会话') + ' · ' + item.message)))),
@@ -274,7 +274,7 @@
                     !state?.resumable && !collectorEnded && (state?.active || sourcePending) &&
                       quiet(state?.active ? '更换账号' : '重新选择账号', openPicker),
                     !automatic && receipt && !state.resumable && quiet('同步最新记录', () => void run('sync')))),
-              !busy && button(automatic ? '自动采集中' : primary[0], {
+              !busy && button(automatic ? '自动同步中' : primary[0], {
                 className: 'wecom-setup__primary', onClick: primary[1], disabled: automatic || primary[2],
               })))));
     }

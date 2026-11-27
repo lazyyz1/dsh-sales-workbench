@@ -1,5 +1,11 @@
 export const businessTimezone = 'Asia/Shanghai';
 
+export function validBusinessDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
+  const instant = new Date(value + 'T00:00:00Z');
+  return Number.isFinite(+instant) && instant.toISOString().slice(0, 10) === value;
+}
+
 const formats = new Map();
 function formatter(timezone) {
   if (!formats.has(timezone)) formats.set(timezone, new Intl.DateTimeFormat('en-CA', {

@@ -5,7 +5,7 @@ import { collectorStatuses } from '../collector/protocol.mjs';
 import { assertActorCurrent, can, withBrowserWrite } from './authorization.mjs';
 
 const names = {
-  'session-info': ['GET'], setup: ['GET', 'POST'], 'sandbox-log': ['GET'], 'ai-shadow': ['GET', 'POST'], onboarding: ['GET'],
+  'session-info': ['GET'], setup: ['GET', 'POST'], 'ai-shadow': ['GET', 'POST'], onboarding: ['GET'],
   'business-profile': ['GET', 'POST'], 'behavior-quality': ['GET', 'POST'],
 };
 const errorReply = (status, error, code) => reply(status, { error, code });
@@ -68,7 +68,10 @@ export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, ac
   async function handle(endpoint, request, session) {
     const trustedHarness = !session;
     if (!names[endpoint].includes(request.method)) return errorReply(405, '不支持此操作方式', 'METHOD_NOT_ALLOWED');
-    if (!trustedHarness && !['session-info', 'onboarding', 'behavior-quality'].includes(endpoint)) {
+    // 主管可以看「业务规则」「AI 怎么判断」，但只有超级管理员能改
+    const readOnlyView = request.method === 'GET' && ['business-profile', 'ai-shadow'].includes(endpoint) && can(session?.actor, 'customers:read') &&
+      session?.actor?.dataScope === 'ALL';
+    if (!trustedHarness && !readOnlyView && !['session-info', 'onboarding', 'behavior-quality'].includes(endpoint)) {
       if (!can(session.actor, 'settings:manage')) return errorReply(403, '请使用管理员账号操作', 'ADMIN_ONLY');
       if (session.wecomSetup?.bindingStatus === 'mismatch') {
         return errorReply(403, session.wecomSetup.message, 'WECOM_VERIFICATION_REQUIRED');
@@ -78,7 +81,6 @@ export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, ac
     try {
       if (endpoint === 'session-info') return reply(200, sessionInfo(role));
       if (endpoint === 'onboarding') return reply(200, onboarding(session, request));
-      if (endpoint === 'sandbox-log') return reply(200, sandbox.list(new URL(request.url)));
       const actor = session?.actor || 'manager';
       if (request.method === 'GET') return reply(200, endpoint === 'setup' ? setup.view(request) :
         endpoint === 'business-profile' ? profile.read() : endpoint === 'behavior-quality' ? quality.review(actor) : ai.view());
@@ -86,7 +88,7 @@ export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, ac
       const body = await readBody(request, endpoint === 'business-profile' ? 64000 : 8192);
       assertActorCurrent(session?.actor);
       const data = await withBrowserWrite(session?.actor,
-        () => endpoint === 'setup' ? setup.handle(request, body) :
+        () => endpoint === 'setup' ? setup.handle(request, body, session?.person?.id) :
           endpoint === 'business-profile' ? profile.update(body) :
           endpoint === 'behavior-quality' ? quality.review(actor, body) : ai.update(body));
       return reply(200, data);

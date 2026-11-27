@@ -111,7 +111,7 @@ test('workbench reply link records one authenticated owner confirmation and dail
     notify: { enabled: false, enabledAt: iso(-1) } }));
   let accounts;
   const core = createWorkbenchCore({ dataDir: folder, clock: { now: () => time(10) }, fetch: () => assert.fail('unexpected fetch'),
-    config: { workerHome: folder, archiveHome: folder, env: {}, createFeishuLogin(args) {
+    config: { workerHome: folder, archiveHome: folder, env: { DSH_SALES_CONFIG_KEY: '21'.repeat(32) }, createFeishuLogin(args) {
       accounts = args.accounts;
       return { teamAppId: () => 'cli_test' };
     } } });

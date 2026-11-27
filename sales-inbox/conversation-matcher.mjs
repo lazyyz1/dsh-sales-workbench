@@ -34,7 +34,10 @@ export function matchConversation(conversation, leads, { ownerId, boundLeadIds =
         lead.wecom.local || lead.wecom.removed) continue;
     const info = lead.wecom;
     const organizations = [organization, normalize(info.corpName), normalize(info.remark_corp_name)].filter(Boolean);
-    const observed = [conversation.name, conversation.displayName, metadata.english_name].flatMap(value => names(value, organizations));
+    // 本机企微的会话名可能是「我方账号、客户名」，把每一段都当作可能的名字
+    const observed = [conversation.name, conversation.displayName, metadata.english_name,
+      ...[conversation.name, conversation.displayName].flatMap(value => typeof value === 'string' && value.includes('、') ? value.split('、') : [])]
+      .flatMap(value => names(value, organizations));
     const remarks = names(info.remark, organizations);
     const namesOnLead = [info.name, lead.name].flatMap(value => names(value, organizations));
     const remark = observed.some(value => remarks.includes(value));
