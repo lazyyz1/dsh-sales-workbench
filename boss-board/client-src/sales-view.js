@@ -1,0 +1,334 @@
+    const qualityCopy = {
+      perfunctory_reply: '回复偏敷衍',
+      over_promise: '疑似承诺过头',
+      missing_discovery: '关键问题未问全',
+      contact_limit_breach: '触达了拒联客户',
+    };
+
+    const dailyTone = text => {
+      if (!text || text === '今天没业务') return '';
+      if (text === '已上传') return 'green';
+      if (text.includes('待确认')) return 'orange';
+      if (text.includes('改动') || text.includes('待上传')) return 'blue';
+      return 'orange';
+    };
+
+    function classifyFocusDate(nextAt, todayStr) {
+      if (!nextAt) return { text: '待安排', tone: '' };
+      const day = String(nextAt).slice(0, 10);
+      if (day < todayStr) return { text: '已逾期 · ' + day.slice(5), tone: 'red' };
+      if (day === todayStr) return { text: '今日待跟', tone: 'orange' };
+      return { text: day.slice(5), tone: 'blue' };
+    }
+
+    function SalesExecutiveView({ dept, period, timezone, onNavigate }) {
+      const [alertFilter, setAlertFilter] = useState('all');
+      const [focusGrade, setFocusGrade] = useState('all');
+      const [memberQuery, setMemberQuery] = useState('');
+      const [onlyIssues, setOnlyIssues] = useState(false);
+
+      const metricsById = useMemo(
+        () => new Map((dept.metrics || []).map(row => [row.metricId, row])),
+        [dept.metrics],
+      );
+      const getVal = id => metricsById.get(id)?.value ?? null;
+      const getMetric = id => metricsById.get(id);
+
+      const funnelStages = [
+        { id: 'sales.funnel.wechatAdded', label: '新加好友' },
+        { id: 'sales.funnel.communicationConfirmed', label: '有效沟通' },
+        { id: 'sales.funnel.appointmentConfirmed', label: '预约时间' },
+        { id: 'sales.funnel.diagnosisConfirmed', label: '完成诊断' },
+        { id: 'sales.funnel.sales', label: '确认成交' },
+        { id: 'sales.funnel.payments', label: '确认付款' },
+      ].map((stage, idx) => {
+        const m = getMetric(stage.id);
+        return { ...stage, idx, value: m?.value ?? 0, unit: m?.unit || '项', note: m?.note || '', tone: m?.tone || 'neutral' };
+      });
+      const funnelMax = Math.max(1, ...funnelStages.map(s => s.value || 0));
+
+      const members = dept.members || [];
+      const memberById = useMemo(() => new Map(members.map(m => [m.personId, m])), [members]);
+      const hasAttendance = members.some(m => m.attendance && m.attendance !== 'unknown');
+
+      const focusRows = dept.focus || [];
+      const todayStr = period?.to || new Date().toISOString().slice(0, 10);
+      const sCount = focusRows.filter(r => r.grade === 'S').length;
+      const aCount = focusRows.filter(r => r.grade === 'A').length;
+      const overdueFocus = focusRows.filter(r => r.nextAt && String(r.nextAt).slice(0, 10) < todayStr).length;
+
+      const filteredFocus = focusRows.filter(r => focusGrade === 'all' || r.grade === focusGrade);
+
+      const alerts = dept.alerts || [];
+      const alertOrder = { sla: 0, quality: 1, collection: 2, daily: 3 };
+      const sortedAlerts = useMemo(
+        () => [...alerts].sort((a, b) => (alertOrder[a.category] ?? 9) - (alertOrder[b.category] ?? 9)),
+        [alerts],
+      );
+      const alertCounts = useMemo(() => ({
+        all: alerts.length,
+        sla: alerts.filter(a => a.category === 'sla').length,
+        daily: alerts.filter(a => a.category === 'daily').length,
+        collection: alerts.filter(a => a.category === 'collection').length,
+        quality: alerts.filter(a => a.category === 'quality').length,
+      }), [alerts]);
+      const shownAlerts = sortedAlerts.filter(a => alertFilter === 'all' || a.category === alertFilter);
+
+      const issuePersonIds = useMemo(() => new Set(alerts.map(a => a.personId).filter(Boolean)), [alerts]);
+      const filteredMembers = members.filter(m => {
+        if (memberQuery.trim() && !String(m.name || '').toLowerCase().includes(memberQuery.trim().toLowerCase())) return false;
+        if (onlyIssues && !issuePersonIds.has(m.personId) && m.deviceOnline !== false) return false;
+        return true;
+      });
+
+      const avgResp = getMetric('sales.first_response.average');
+      const medResp = getMetric('sales.first_response.median');
+      const newLeads = getMetric('sales.newLeads');
+      const wechatAdded = getMetric('sales.funnel.wechatAdded');
+      const commConfirmed = getMetric('sales.funnel.communicationConfirmed');
+      const salesMetric = getMetric('sales.funnel.sales');
+      const payMetric = getMetric('sales.funnel.payments');
+      const slaOverdueTotal = alerts.filter(a => a.category === 'sla').reduce((sum, a) => sum + (a.count || 1), 0);
+
+      const deptStatus = statusMeta[dept.status] || statusMeta.delayed;
+
+      const kpiCards = [
+        {
+          key: 'deals',
+          label: '成交与付款',
+          icon: 'wallet',
+          iconTone: 'green',
+          value: salesMetric?.value ?? 0,
+          unit: '单',
+          sub: '确认付款 ' + (payMetric?.value ?? 0) + ' 笔',
+          pillText: salesMetric?.tone === 'warning' ? '部分日期缺数据' : '已核实口径',
+          pillTone: salesMetric?.tone === 'warning' ? 'orange' : 'green',
+          title: salesMetric?.definition,
+        },
+        {
+          key: 'intake',
+          label: '新增与建联',
+          icon: 'sales',
+          iconTone: '',
+          value: wechatAdded?.value ?? 0,
+          unit: '位新好友',
+          sub: '线索 ' + (newLeads?.value ?? 0) + ' 条 · 有效沟通 ' + (commConfirmed?.value ?? 0),
+          pillText: newLeads?.note || '周期统计',
+          pillTone: newLeads?.tone === 'warning' ? 'orange' : 'blue',
+          title: wechatAdded?.definition,
+        },
+        {
+          key: 'sla',
+          label: '首响速度 (SLA)',
+          icon: 'zap',
+          iconTone: slaOverdueTotal > 0 ? 'orange' : 'green',
+          value: avgResp?.value == null ? '—' : avgResp.value,
+          unit: avgResp?.value == null ? '' : '分钟',
+          sub: (medResp?.value == null ? '暂无回复样本' : '中位 ' + medResp.value + ' 分') + ' · ' + (avgResp?.sampleSize || 0) + ' 样本',
+          pillText: slaOverdueTotal > 0 ? '超时 ' + slaOverdueTotal + ' 次' : '无首响超时',
+          pillTone: slaOverdueTotal > 0 ? 'red' : 'green',
+          title: avgResp?.definition,
+        },
+        {
+          key: 'focus',
+          label: 'S / A 重点储备',
+          icon: 'target',
+          iconTone: 'gold',
+          value: focusRows.length,
+          unit: '位',
+          sub: 'S 级 ' + sCount + ' · A 级 ' + aCount,
+          pillText: overdueFocus > 0 ? '逾期未跟 ' + overdueFocus + ' 位' : '按计划推进',
+          pillTone: overdueFocus > 0 ? 'orange' : 'blue',
+          title: getMetric('sales.focus')?.definition,
+        },
+      ];
+
+      function formatAlertText(row) {
+        const who = memberById.get(row.personId)?.name || '销售成员';
+        if (row.category === 'sla') return who + ' 有客户首响超时' + (row.count ? '（' + row.count + ' 次）' : '');
+        if (row.category === 'collection') return who + ' 的企微采集同步待确认';
+        if (row.category === 'daily') return who + ' 日报：' + row.label;
+        if (row.category === 'quality') return who + '：' + (qualityCopy[row.riskCategory] || row.label);
+        return who + '：' + row.label;
+      }
+
+      const alertDotTone = cat => ({ sla: 'red', quality: 'purple', collection: 'orange', daily: 'blue' })[cat] || '';
+
+      return h(Fragment, null,
+        // Status strip & quick jump
+        h('div', { style: { display: 'flex', alignItems: 'center', justifyContent: 'space-between', gap: '10px', flexWrap: 'wrap' } },
+          h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
+            h('span', { className: 'bb-pill', 'data-tone': deptStatus.tone },
+              h('span', { className: 'bb-dot', 'data-tone': deptStatus.tone }), deptStatus.label),
+            dept.watermark && h('span', { className: 'bb-meta-line bb-num' },
+              '聊天同步水位截至 ' + formatTime(dept.watermark, timezone)),
+            dept.coverage?.expected > 0 && h('span', { className: 'bb-meta-line bb-num' },
+              '· 同步覆盖 ' + (dept.coverage.observed ?? 0) + ' / ' + dept.coverage.expected + ' 人')),
+          dept.workbenchLink && h('button', {
+            type: 'button',
+            className: 'bb-btn',
+            onClick: () => onNavigate?.(dept.workbenchLink),
+          }, '进入销售工作台', h(Icon, { name: 'arrowUpRight', size: 14 }))),
+
+        // Layer 1: 4 Hero KPI Command Cards
+        h('section', { className: 'bb-kpi-grid', 'aria-label': '销售核心结果指标' },
+          ...kpiCards.map(card => h('article', { key: card.key, className: 'bb-kpi', title: card.title },
+            h('div', { className: 'bb-kpi-top' },
+              h('span', { className: 'bb-kpi-label' }, card.label),
+              h('span', { className: 'bb-icon-tile', 'data-tone': card.iconTone || undefined },
+                h(Icon, { name: card.icon, size: 16 }))),
+            h('div', { className: 'bb-kpi-value bb-num' },
+              h('span', null, card.value),
+              card.unit && h('span', { className: 'bb-kpi-unit' }, card.unit)),
+            h('div', { className: 'bb-kpi-foot' },
+              h('span', { className: 'bb-num' }, card.sub),
+              h('span', { className: 'bb-pill', 'data-tone': card.pillTone }, card.pillText))))),
+
+        // Layer 2: Asymmetric 62% Visual Funnel + 38% Alert Radar
+        h('div', { className: 'bb-split-62' },
+          h('section', { className: 'bb-card', 'aria-label': '销售转化漏斗' },
+            h('div', { className: 'bb-card-head' },
+              h('div', { className: 'bb-card-title' },
+                h('span', { className: 'bb-icon-tile' }, h(Icon, { name: 'funnel', size: 15 })),
+                h('h2', null, '六级转化漏斗')),
+              h('span', { className: 'bb-meta-line' }, '按当时负责销售口径 · 含环节转化率')),
+            h('div', { className: 'bb-funnel' },
+              ...funnelStages.map((stage, i) => {
+                const prev = i > 0 ? funnelStages[i - 1].value : null;
+                const rate = prev && prev > 0 ? Math.round((stage.value / prev) * 100) : null;
+                const pct = stage.value > 0 ? Math.max(6, Math.round((stage.value / funnelMax) * 100)) : 0;
+                return h('div', { key: stage.id, className: 'bb-funnel-row', title: stage.note || undefined },
+                  h('span', { className: 'bb-funnel-name' }, stage.label),
+                  h('div', { className: 'bb-funnel-track' },
+                    pct > 0 && h('div', { className: 'bb-funnel-bar', 'data-stage': String(i), style: { width: pct + '%' } }),
+                    rate !== null && h('span', { className: 'bb-funnel-rate bb-num' }, '转化 ' + rate + '%')),
+                  h('span', { className: 'bb-funnel-val bb-num' }, stage.value, h('small', null, stage.unit)));
+              })),
+            funnelStages.some(s => s.note) && h('div', { className: 'bb-meta-line' },
+              '数据覆盖提示：' + [...new Set(funnelStages.map(s => s.note).filter(Boolean))].join(' · '))),
+
+          h('section', { className: 'bb-card', 'aria-label': '老板关注雷达' },
+            h('div', { className: 'bb-card-head' },
+              h('div', { className: 'bb-card-title' },
+                h('span', { className: 'bb-icon-tile', 'data-tone': alerts.length ? 'orange' : 'green' },
+                  h(Icon, { name: alerts.length ? 'alert' : 'check', size: 15 })),
+                h('h2', null, '老板关注雷达')),
+              alerts.length > 0 && h('span', { className: 'bb-pill bb-num', 'data-tone': 'orange' }, alerts.length + ' 项')),
+            alerts.length > 0 && h('div', { className: 'bb-chips', role: 'group', 'aria-label': '按预警类型筛选' },
+              ...[
+                ['all', '全部', alertCounts.all],
+                ['sla', '超时', alertCounts.sla],
+                ['daily', '日报', alertCounts.daily],
+                ['collection', '同步', alertCounts.collection],
+                ['quality', '质检', alertCounts.quality],
+              ].filter(([k, , c]) => k === 'all' || c > 0).map(([key, label, c]) =>
+                h('button', {
+                  key, type: 'button', className: 'bb-chip bb-num',
+                  'aria-pressed': alertFilter === key,
+                  onClick: () => setAlertFilter(key),
+                }, label + ' ' + c))),
+            shownAlerts.length > 0
+              ? h('ul', { className: 'bb-list' },
+                ...shownAlerts.map((row, idx) => h('li', { key: row.id || row.category + row.personId + idx, className: 'bb-list-row' },
+                  h('span', { className: 'bb-dot', 'data-tone': alertDotTone(row.category) }),
+                  h('div', { className: 'bb-list-main' },
+                    h('span', { className: 'bb-list-title' }, formatAlertText(row)),
+                    row.at && h('span', { className: 'bb-list-sub bb-num' }, formatTime(row.at, timezone))),
+                  row.drilldown && h('button', {
+                    type: 'button',
+                    className: 'bb-btn-link',
+                    onClick: () => onNavigate?.(row.drilldown),
+                  }, row.category === 'quality' ? '核对' : '查看', h(Icon, { name: 'arrowUpRight', size: 13 })))))
+              : h('div', { className: 'bb-empty-ok' },
+                h(Icon, { name: 'check', size: 16 }),
+                h('span', null, '销售链路运行平稳，当前无超时、同步异常或待核质检')))),
+
+        // Layer 3: Asymmetric 64% Sales Team Matrix + 36% S/A Focus Wall
+        h('div', { className: 'bb-split-64' },
+          h('section', { className: 'bb-card', 'aria-label': '销售团队战报与同步态' },
+            h('div', { className: 'bb-card-head' },
+              h('div', { className: 'bb-card-title' },
+                h('span', { className: 'bb-icon-tile', 'data-tone': 'purple' }, h(Icon, { name: 'hr', size: 15 })),
+                h('h2', null, '销售团队战报'),
+                h('span', { className: 'bb-pill bb-num' }, members.length + ' 人')),
+              h('div', { className: 'bb-toolbar' },
+                h('label', { className: 'bb-search' },
+                  h(Icon, { name: 'search', size: 13 }),
+                  h('input', {
+                    type: 'search',
+                    placeholder: '搜索姓名',
+                    'aria-label': '搜索销售姓名',
+                    value: memberQuery,
+                    onChange: e => setMemberQuery(e.target.value),
+                  })),
+                h('button', {
+                  type: 'button',
+                  className: 'bb-chip',
+                  'aria-pressed': onlyIssues,
+                  onClick: () => setOnlyIssues(v => !v),
+                }, '仅看有异常'))),
+            filteredMembers.length > 0
+              ? h('div', { className: 'bb-table-wrap' },
+                h('table', { className: 'bb-table' },
+                  h('thead', null, h('tr', null,
+                    h('th', null, '销售'),
+                    hasAttendance && h('th', null, '今日考勤'),
+                    h('th', null, '电脑与同步'),
+                    h('th', null, '跟进 / 电话 / 新客'),
+                    h('th', null, '日报状态'))),
+                  h('tbody', null, ...filteredMembers.map(row => {
+                    const att = attendanceMeta[row.attendance] || attendanceMeta.unknown;
+                    const syncDot = row.deviceOnline === true ? 'green' : row.deviceOnline === false ? 'red' : '';
+                    const syncText = row.deviceOnline === true ? '在线' : row.deviceOnline === false ? '离线' : '未装助手';
+                    const act = row.businessActivity;
+                    return h('tr', { key: row.personId },
+                      h('td', null, h('span', { className: 'bb-person-cell' },
+                        h('span', { className: 'bb-avatar', 'data-tone': String(avatarTone(row.name)) }, [...(row.name || '销')][0]),
+                        row.name)),
+                      hasAttendance && h('td', null, h('span', { className: 'bb-pill', 'data-tone': att.tone }, att.label)),
+                      h('td', null, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
+                        h('span', { className: 'bb-dot', 'data-tone': syncDot }),
+                        h('span', null, syncText),
+                        row.lastSyncAt && h('span', { className: 'bb-meta-line bb-num' }, '· ' + formatClock(row.lastSyncAt, timezone)))),
+                      h('td', { className: 'bb-num' }, act
+                        ? '跟进 ' + (act.followed ?? 0) + ' · 电话 ' + (act.phoneCalls ?? 0) + ' · 新客 ' + (act.newCustomers ?? 0)
+                        : '—'),
+                      h('td', null, h('span', { className: 'bb-pill', 'data-tone': dailyTone(row.daily) }, row.daily || '—')));
+                  }))))
+              : h('div', { className: 'bb-empty-muted' }, memberQuery || onlyIssues ? '没有符合筛选条件的销售成员' : '暂无成员数据')),
+
+          h('section', { className: 'bb-card', 'aria-label': 'S/A 重点客户推进墙' },
+            h('div', { className: 'bb-card-head' },
+              h('div', { className: 'bb-card-title' },
+                h('span', { className: 'bb-icon-tile', 'data-tone': 'gold' }, h(Icon, { name: 'target', size: 15 })),
+                h('h2', null, 'S/A 重点客户')),
+              h('div', { className: 'bb-chips', role: 'group', 'aria-label': '按客户等级筛选' },
+                ...[
+                  ['all', '全部 ' + focusRows.length],
+                  ['S', 'S ' + sCount],
+                  ['A', 'A ' + aCount],
+                ].map(([key, label]) => h('button', {
+                  key, type: 'button', className: 'bb-chip bb-num',
+                  'aria-pressed': focusGrade === key,
+                  onClick: () => setFocusGrade(key),
+                }, label)))),
+            filteredFocus.length > 0
+              ? h('ul', { className: 'bb-list' },
+                ...filteredFocus.map(row => {
+                  const ownerName = memberById.get(row.personId)?.name || '';
+                  const plan = classifyFocusDate(row.nextAt, todayStr);
+                  return h('li', { key: row.id },
+                    h('button', {
+                      type: 'button',
+                      className: 'bb-focus-btn',
+                      onClick: () => row.drilldown && onNavigate?.(row.drilldown),
+                    },
+                      h('span', { className: 'bb-pill', 'data-grade': row.grade }, row.grade + ' 级'),
+                      h('span', { className: 'bb-list-main' },
+                        h('span', { className: 'bb-list-title' }, row.name),
+                        ownerName && h('span', { className: 'bb-list-sub' }, '负责：' + ownerName)),
+                      h('span', { className: 'bb-pill bb-num', 'data-tone': plan.tone }, plan.text),
+                      h(Icon, { name: 'chevronRight', size: 14 })));
+                }))
+              : h('div', { className: 'bb-empty-muted' }, '当前暂无 ' + (focusGrade === 'all' ? 'S/A' : focusGrade + ' 级') + ' 重点客户'))));
+    }

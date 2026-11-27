@@ -13,6 +13,11 @@ import { feishuCallbackPath } from './core/feishu-oauth.mjs';
 import { publicHttpsOrigin, rateLimit, sanitizedHeaders, wecomReturnCsp, workbenchCsp } from './core/trusted-web.mjs';
 
 const salesPaths = new Map([
+  ['/boss-board', ['GET', 'HEAD']],
+  ['/boss-board-static/boss-board.js', ['GET', 'HEAD']],
+  ['/boss-board-static/web-entry.js', ['GET', 'HEAD']],
+  ['/api/boss-board/v1/board', ['GET']],
+  ['/api/boss-board/v1/departments', ['GET']],
   [bossBoardPath, ['GET']],
   [bossSalesPath, ['GET']],
   ['/sales/team-api/boss-board', ['GET']],
@@ -177,7 +182,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       }
 
       const requestHeaders = new Headers();
-      const staticPath = url.pathname.startsWith('/sales/team-static/');
+      const staticPath = url.pathname.startsWith('/sales/team-static/') || url.pathname.startsWith('/boss-board-static/');
       if (staticPath) {
         requestHeaders.set('accept-encoding', 'identity');
         if (req.headers['if-none-match']) requestHeaders.set('if-none-match', req.headers['if-none-match']);
@@ -227,6 +232,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       }
       const headers = { ...responseHeaders };
       if (url.pathname === '/sales/team') headers['content-security-policy'] = workbenchCsp(callbackOrigin);
+      if (url.pathname === '/boss-board') headers['content-security-policy'] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";
       if (isWecomReturn) headers['content-security-policy'] = wecomReturnCsp(url.origin, config.origin.origin);
       const contentType = result.headers.get('content-type');
       if (contentType) headers['content-type'] = contentType;

@@ -640,6 +640,27 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       model: { configured: hasModel() },
     };
   }
+  const bossBoardHost = {
+    readSalesBoard(query, actor) {
+      return withReadProjection(() => salesBoardProvider.read(query, null, null, actor));
+    },
+    profile: readProfile,
+    people: () => accounts.members()
+      .filter(row => row.status === 'active' && row.feishu_tenant === companyIdentity()?.tenantKey)
+      .map(row => ({ personId: row.id, name: row.name, department: accounts.rolesFor(row).includes('sales_rep') ? 'sales' : null })),
+    harnessBossActor: () => actorContext('manager', 'manager', null, { tenantId: companyIdentity()?.tenantKey }),
+    async resolveTeamActor(request) {
+      const appId = await feishuLogin?.teamAppId?.();
+      const signedIn = accounts.teamSession(request.headers.get('cookie'), appId, companyIdentity?.()?.tenantKey);
+      if (!signedIn) return reply(401, { error: '请用公司的飞书账号扫码登录' });
+      return actorContext(signedIn.person.id, signedIn.roles ?? signedIn.role,
+        () => accounts.currentSession?.(signedIn), {
+          teamIds: signedIn.teamIds,
+          teamsFor: id => accounts.directory?.access(id).teamIds ?? [],
+          tenantId: signedIn.identity?.tenantKey,
+        });
+    },
+  };
   return { routes, start, stop, quiesce, health, isWorker: request => hostCollection && wecomWorker(request),
-    gatewayConfig, wecomLoginConfig, signedCallback, staffInstaller, followup, recordings, platform };
+    gatewayConfig, wecomLoginConfig, signedCallback, staffInstaller, followup, recordings, platform, bossBoardHost };
 }

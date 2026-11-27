@@ -4660,6 +4660,25 @@ const bundle = {
         window.history.replaceState(null, '', target.pathname + target.search + target.hash);
         go('customers');
       }
+      const openStandaloneBoard = () => {
+        try {
+          if (window.top && window.top !== window && window.top.location.origin === window.location.origin) {
+            window.top.location.hash = '#boss-board';
+            return true;
+          }
+        } catch {}
+        if (teamMode) {
+          window.location.assign('/boss-board');
+          return true;
+        }
+        return false;
+      };
+      useEffect(() => {
+        if (!boardAccess) return;
+        if (window.location.hash === '#sales-boss-board' || (!salesAccess && !qualityId)) {
+          openStandaloneBoard();
+        }
+      }, [boardAccess, salesAccess, qualityId]);
       useEffect(() => {
         const onHash = () => {
           if (window.location.hash === '#sales-feishu-master') setRoute([manager ? 'team' : 'daily', 'master']);
@@ -4667,7 +4686,9 @@ const bundle = {
           else if (window.location.hash === '#sales-reports') setRoute(['daily', '']);
           else if (window.location.hash === '#sales-team' && manager) setRoute(['team', '']);
           else if (window.location.hash === '#sales-settings') setRoute(['settings', '']);
-          else if (window.location.hash === '#sales-boss-board' && boardAccess) setRoute(['boss', '']);
+          else if (window.location.hash === '#sales-boss-board' && boardAccess) {
+            if (!openStandaloneBoard()) setRoute(['boss', '']);
+          }
         };
         window.addEventListener('hashchange', onHash);
         return () => window.removeEventListener('hashchange', onHash);
@@ -4860,7 +4881,6 @@ const bundle = {
         salesAccess && ['daily', '日报'],
         salesAccess && ['claims', '待认领', claimsCount || ''],
         salesAccess && manager && ['team', '团队'],
-        boardAccess && ['boss', '老板看板'],
         ['settings', '设置'],
       ].filter(Boolean);
 
@@ -5855,15 +5875,22 @@ const bundle = {
     }
 
     function TeamSalesPanel() {
-      const route = () => {
-        const hash = window.location.hash;
-        return hash === '#sales-workspace' || reportHashes.includes(hash) ? hash : '';
+      const parseRoute = () => {
+        const raw = window.location.hash || '';
+        const qIndex = raw.indexOf('?');
+        const baseHash = qIndex >= 0 ? raw.slice(0, qIndex) : raw;
+        const hashQuery = qIndex >= 0 ? new URLSearchParams(raw.slice(qIndex + 1)) : new URLSearchParams();
+        const searchQuery = new URLSearchParams(window.location.search);
+        const customer = hashQuery.get('customer') || searchQuery.get('customer') || '';
+        const quality = hashQuery.get('quality') || searchQuery.get('quality') || '';
+        const hash = baseHash === '#sales-workspace' || reportHashes.includes(baseHash) ? baseHash : '';
+        return { hash, customer, quality };
       };
-      const [hash, setHash] = useState(route);
+      const [nav, setNav] = useState(parseRoute);
       const [mode, setMode] = useState('');
       useEffect(() => {
         const controller = new AbortController();
-        const update = () => setHash(route());
+        const update = () => setNav(parseRoute());
         window.addEventListener('hashchange', update);
         fetch('/api/sales/entry-mode', { signal: controller.signal })
           .then(response => {
@@ -5875,8 +5902,12 @@ const bundle = {
         return () => { controller.abort(); window.removeEventListener('hashchange', update); };
       }, []);
       if (mode !== 'team') return caption(mode ? '暂时无法打开团队工作台' : '正在打开团队工作台…');
-      const setup = !hash && new URLSearchParams(window.location.search).get('sales-entry') === 'setup';
-      return h('iframe', { title: '团队销售工作台', src: '/sales/team?desktop=1' + (setup ? '&setup=1' : '') + hash,
+      const params = new URLSearchParams({ desktop: '1' });
+      const setup = !nav.hash && !nav.customer && !nav.quality && new URLSearchParams(window.location.search).get('sales-entry') === 'setup';
+      if (setup) params.set('setup', '1');
+      if (nav.customer) params.set('customer', nav.customer);
+      if (nav.quality) params.set('quality', nav.quality);
+      return h('iframe', { title: '团队销售工作台', src: '/sales/team?' + params.toString() + nav.hash,
         style: { width: '100%', height: '100%', minHeight: '600px', border: 0, display: 'block' } });
     }
 
@@ -5889,17 +5920,19 @@ const bundle = {
         const navigate = panel => layout?.selectPanel(panel);
         const activateLink = () => {
           if (!ready || !layout) return;
+          const rawHash = window.location.hash || '';
+          const baseHash = rawHash.includes('?') ? rawHash.slice(0, rawHash.indexOf('?')) : rawHash;
           // 退役入口的旧书签统一落到真实客户工作台。
-          if (['#sales', '#sales-feishu', '#sales-feishu-sync'].includes(window.location.hash)) {
+          if (['#sales', '#sales-feishu', '#sales-feishu-sync'].includes(baseHash)) {
             window.location.hash = '#sales-mine';
             navigate(mine);
           }
-          if (window.location.hash === '#sales-mine') navigate(mine);
-          if (window.location.hash === '#sales-workspace') navigate(mine);
-          if (reportHashes.includes(window.location.hash)) navigate(mine);
-          if (window.location.hash === '#sales-archive') navigate(archive);
-          if (window.location.hash === '#sales-conn') navigate(conn);
-          if (!window.location.hash && new URLSearchParams(window.location.search).has('sales-entry')) navigate(mine);
+          if (baseHash === '#sales-mine') navigate(mine);
+          if (baseHash === '#sales-workspace') navigate(mine);
+          if (reportHashes.includes(baseHash) && baseHash !== '#sales-boss-board') navigate(mine);
+          if (baseHash === '#sales-archive') navigate(archive);
+          if (baseHash === '#sales-conn') navigate(conn);
+          if (!baseHash && new URLSearchParams(window.location.search).has('sales-entry')) navigate(mine);
         };
 
         ctx.slots.inject('main', () => {

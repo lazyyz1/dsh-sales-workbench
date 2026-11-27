@@ -128,3 +128,50 @@ function authenticate(request, rawBody, deployment) {
 注册函数自动填入 `storageScope: "hr"`、`compatPlatformVersion: "1.0.0"` 和 `bossBoardProvider.schemaVersion: 1`。本机联调可在该项显式设 `allowLoopbackHttp: true`，并使用 `http://127.0.0.1:<端口>/internal/boss-board/v1/departments/hr/snapshot`。部署时使用工作台信任其证书的 HTTPS 服务，将 Ed25519 公钥配置在 HR 服务端。
 
 用独立测试租户和 Ed25519 测试密钥联调。先调用销售专属看板，检查成员出勤为 `unknown` 且 HR 请求计数为零。再请求完整看板 `?range=week`，核对请求签名、人员范围和 `to`，随后请求销售专属月看板验证缓存融合。测试过期签名、改动正文、额外响应字段、超时、HTTP 503 和 HTTP 403。仓库回归测试可运行 `node --test --test-isolation=none tests/department-http-provider.test.mjs`。
+
+
+---
+
+## 独立「老板看板」插件（`dsh-boss-board`）扩展能力
+
+老板看板已独立拆分为 Harness 侧栏插件 `dsh-boss-board`，提供统一的顶部部门切换外壳与健康查询接口，同时支持各部门业务负责人**完全自主设计自己部门的前端看板页面**。
+
+### 1. 部门接入健康清单（不触发快照扇出）
+
+- `GET /api/boss-board/v1/departments`
+- 返回当前账号可见的部门清单及其运行状态：
+
+```json
+{
+  "schemaVersion": 1,
+  "asOf": "2026-11-27T09:00:00.000Z",
+  "departments": [
+    { "id": "sales", "label": "销售", "status": "ok", "latencyMs": 148, "watermark": "2026-11-27T08:58:00.000Z", "cacheAgeMs": 3200 },
+    { "id": "hr", "label": "人事", "status": "unconfigured", "latencyMs": null, "watermark": null, "cacheAgeMs": null }
+  ]
+}
+```
+
+### 2. 前端部门视图插槽（由部门负责人自由定制页面）
+
+如果只接入后端快照接口，老板看板会自动使用内置的默认指标与成员视图渲染。当部门业务负责人希望按本部门信息层级自由设计专属前端页面时，只需在自己插件的前端脚本中注册自定义视图：
+
+```js
+// 方式一：调用全局注册器（支持早于或晚于 dsh-boss-board 加载）
+window.__DSH_BOSS_BOARD__?.registerDepartmentView('hr', {
+  label: '人事',
+  order: 20,
+  render({ range, period, timezone, data, board, loading, refresh, onNavigate }) {
+    // 返回 React Element，100% 自主控制布局、图表、筛选与交互
+    // 顶部「今天 / 本周 / 本月」切换与部门切换条由老板看板外壳统一提供
+  },
+});
+
+// 方式二：派发自定义事件（无加载顺序依赖）
+window.dispatchEvent(new CustomEvent('dsh-boss-board:register-view', {
+  detail: { id: 'hr', label: '人事', render(props) { /* ... */ } },
+}));
+```
+
+- 每个自定义部门视图均由外壳包裹独立的 React `ErrorBoundary`：**人事/拍剪等前端异常不会影响销售看板或其他部门**，用户可一键退回默认视图。
+- 跨插件跳转请使用结构化白名单钻取（`onNavigate({ target: 'sales.customer', ref: '...' })`），禁止直接拼装任意外部 URL。

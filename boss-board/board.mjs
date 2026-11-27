@@ -1,0 +1,279 @@
+import { attendanceStates, boardStatuses, metricIdPattern } from './contract.mjs';
+import { resolveDrilldown } from './drilldowns.mjs';
+import { canAccessOwner, canActor } from './registry.mjs';
+
+export const bossBoardApiPath = '/api/boss-board/v1';
+export const bossBoardViewApiPath = '/api/boss-board/v1/board';
+export const bossBoardDepartmentsApiPath = '/api/boss-board/v1/departments';
+export const bossBoardSalesApiPath = '/api/boss-board/v1/departments/sales';
+
+const scalar = value => typeof value === 'string' ? value.slice(0, 120) : '';
+const iso = value => value != null && Number.isFinite(+new Date(value)) ? new Date(value).toISOString() : null;
+const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
+
+export function dateInTimezone(at, timezone = 'Asia/Shanghai') {
+  try {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date(at));
+  } catch {
+    return new Intl.DateTimeFormat('en-CA', {
+      timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
+    }).format(new Date(at));
+  }
+}
+
+export function shiftBusinessDate(date, days) {
+  const value = new Date(date + 'T00:00:00Z');
+  value.setUTCDate(value.getUTCDate() + days);
+  return value.toISOString().slice(0, 10);
+}
+
+export function boardWindow(at, range, timezone = 'Asia/Shanghai') {
+  const to = dateInTimezone(at, timezone);
+  const weekday = new Date(to + 'T00:00:00Z').getUTCDay();
+  const from = range === 'month'
+    ? to.slice(0, 8) + '01'
+    : range === 'week'
+      ? shiftBusinessDate(to, -(weekday + 6) % 7)
+      : to;
+  const dates = [];
+  for (let d = from; d <= to; d = shiftBusinessDate(d, 1)) dates.push(d);
+  return { from, to, dates };
+}
+
+function jsonReply(status, body) {
+  return new Response(JSON.stringify(body), {
+    status,
+    headers: {
+      'content-type': 'application/json; charset=utf-8',
+      'cache-control': 'no-store',
+    },
+  });
+}
+
+function enrichSalesBoard(baseBoard, result) {
+  const board = { ...baseBoard, ...result, department: 'sales' };
+  const funnelMetricIds = (board.metrics || [])
+    .filter(m => m.metricId.includes('.funnel.'))
+    .map(m => m.metricId);
+
+  // Attach safe structured drilldowns to focus customers and alerts
+  if (Array.isArray(board.focus)) {
+    board.focus = board.focus.map(row => ({
+      ...row,
+      drilldown: resolveDrilldown({ target: 'sales.customer', ref: row.id }, 'sales'),
+    }));
+  }
+  if (Array.isArray(board.alerts)) {
+    board.alerts = board.alerts.map(row => {
+      const rawTarget = row.category === 'quality'
+        ? { target: 'sales.quality', ref: row.id }
+        : row.category === 'daily'
+          ? { target: 'sales.daily' }
+          : row.category === 'collection'
+            ? { target: 'sales.device' }
+            : row.category === 'sla'
+              ? { target: 'sales.first-response' }
+              : null;
+      return {
+        ...row,
+        drilldown: resolveDrilldown(row.drilldown || rawTarget, 'sales'),
+      };
+    });
+  }
+  if (!Array.isArray(board.sections) || !board.sections.length) {
+    board.sections = [
+      ...(funnelMetricIds.length ? [{ sectionId: 'sales.funnel', type: 'funnel', title: '成交漏斗', metricIds: funnelMetricIds }] : []),
+      ...(Array.isArray(board.focus) ? [{ sectionId: 'sales.focus', type: 'records', title: 'S/A 重点客户', rowType: 'sales.focus.v1', rows: board.focus }] : []),
+    ];
+  }
+  board.workbenchLink = resolveDrilldown({ target: 'sales.workbench' }, 'sales');
+  return board;
+}
+
+export function createStandaloneBossBoard({ registry, profile, now = Date.now, people }) {
+  const base = (id, label, query, status) => ({
+    schemaVersion: 1,
+    schemaRevision: '1.1',
+    department: id,
+    label,
+    ...query,
+    status,
+    watermark: null,
+    coverage: {},
+    metrics: [],
+    sections: [],
+    alerts: [],
+    members: [],
+  });
+
+  function externalBoard(id, label, query, result, roster) {
+    const status = boardStatuses.includes(result?.status) ? result.status : 'delayed';
+    const board = base(id, label, query, status);
+    if (status !== 'ok' && status !== 'delayed') return board;
+    const byId = new Map(roster.map(person => [person.personId, person]));
+    const seen = new Set();
+    let unmapped = 0;
+    board.members = (Array.isArray(result?.members) ? result.members : []).flatMap(item => {
+      const person = byId.get(item?.personId);
+      if (!person || seen.has(person.personId)) { unmapped++; return []; }
+      seen.add(person.personId);
+      return [{
+        personId: person.personId,
+        name: person.name,
+        department: person.department,
+        attendance: attendanceStates.includes(item.attendance) ? item.attendance : 'unknown',
+        deviceOnline: null,
+        lastSyncAt: null,
+        businessActivity: null,
+        ...(item.attributes && { attributes: item.attributes }),
+      }];
+    });
+    board.watermark = iso(result.watermark);
+    board.coverage = {
+      mappedPeople: board.members.length,
+      unmappedPeople: unmapped,
+      ...(Number.isFinite(result.coverage?.sampleSize) && { sampleSize: count(result.coverage.sampleSize) }),
+    };
+    const metricIds = new Set();
+    board.metrics = (Array.isArray(result?.metrics) ? result.metrics : []).slice(0, 100).flatMap(item => {
+      if (!item || !metricIdPattern.test(item.metricId || '') || metricIds.has(item.metricId) ||
+          (item.value !== null && !Number.isFinite(item.value))) return [];
+      metricIds.add(item.metricId);
+      return [{
+        metricId: item.metricId,
+        value: item.value,
+        unit: scalar(item.unit),
+        sampleSize: count(item.sampleSize),
+        definition: scalar(item.definition),
+        label: scalar(item.label),
+        note: scalar(item.note),
+        tone: ['neutral', 'good', 'warning', 'danger'].includes(item.tone) ? item.tone : 'neutral',
+      }];
+    });
+    if (Array.isArray(result?.sections)) {
+      board.sections = result.sections.slice(0, 20).map(sec => ({
+        ...sec,
+        ...(Array.isArray(sec.rows) && {
+          rows: sec.rows.map(row => ({ ...row, drilldown: resolveDrilldown(row.drilldown, id) })),
+        }),
+      }));
+    }
+    if (Array.isArray(result?.alerts)) {
+      board.alerts = result.alerts.slice(0, 200).map(row => ({
+        ...row,
+        drilldown: resolveDrilldown(row.drilldown, id),
+      }));
+    }
+    return board;
+  }
+
+  function overlayAttendance(salesBoard, hrBoard) {
+    if (!salesBoard || !Array.isArray(salesBoard.members)) return;
+    const attendance = new Map((hrBoard?.members || []).map(row => [row.personId, row.attendance]));
+    salesBoard.members = salesBoard.members.map(row => ({
+      ...row,
+      attendance: attendance.get(row.personId) || 'unknown',
+    }));
+  }
+
+  return async function handle(request, actor) {
+    if (!canActor(actor, 'boss:board')) return jsonReply(403, { error: '没有老板看板权限' });
+    if (request.method !== 'GET') return jsonReply(405, { error: '看板只支持读取' });
+    const url = new URL(request.url);
+    const reg = typeof registry === 'function' ? registry() : registry;
+
+    // Lightweight health/status endpoint (zero snapshot fan-out)
+    if (url.pathname === bossBoardDepartmentsApiPath) {
+      actor?.assertCurrent?.();
+      return jsonReply(200, {
+        schemaVersion: 1,
+        asOf: new Date(now()).toISOString(),
+        departments: reg.departmentsStatus(actor),
+      });
+    }
+
+    const range = url.searchParams.get('range') || 'today';
+    if (!['today', 'week', 'month'].includes(range)) return jsonReply(400, { error: '请选择今天、本周或本月' });
+    const timezone = profile?.()?.timezone || 'Asia/Shanghai';
+    const at = now();
+    const window = boardWindow(at, range, timezone);
+    const query = {
+      range,
+      timezone,
+      asOf: new Date(at).toISOString(),
+      period: { from: window.from, to: window.to },
+      scope: actor === 'manager' ? 'ALL' : (actor.scopeOf?.('boss:board') || actor.dataScope || 'ALL'),
+    };
+    const allPeople = people ? people() : [];
+    const roster = allPeople.filter(person => canAccessOwner(actor, person.personId, 'boss:board'));
+    const snapshot = Object.freeze({
+      schemaVersion: 1,
+      range,
+      timezone,
+      asOf: query.asOf,
+      scope: query.scope,
+      from: window.from,
+      to: window.to,
+      personIds: Object.freeze([...new Set(roster.map(row => row.personId))].sort()),
+    });
+
+    async function loadDepartment(id) {
+      const meta = reg.departmentMeta(id);
+      try {
+        const result = await reg.readDepartment(id, snapshot, actor);
+        if (id === 'sales') {
+          if (['forbidden', 'unconfigured'].includes(result?.status)) {
+            return base(id, meta.label, query, result.status);
+          }
+          return enrichSalesBoard(base(id, meta.label, query, result?.status || 'ok'), result);
+        }
+        return externalBoard(id, meta.label, query, result, roster);
+      } catch {
+        return base(id, meta.label, query, 'delayed');
+      }
+    }
+
+    // Sales-only short-circuit: ZERO synchronous remote calls to HR / AM / Production
+    if ([bossBoardSalesApiPath, '/sales/team-api/boss-board-sales'].includes(url.pathname)) {
+      const salesBoard = await loadDepartment('sales');
+      actor?.assertCurrent?.();
+      const cachedHr = reg.cachedAttendance(snapshot, actor);
+      overlayAttendance(salesBoard, cachedHr);
+      return jsonReply(200, salesBoard);
+    }
+
+    const ids = reg.listDepartmentIds();
+    const results = await Promise.all(ids.map(loadDepartment));
+    actor?.assertCurrent?.();
+    const salesBoard = results.find(row => row.department === 'sales');
+    const hrBoard = results.find(row => row.department === 'hr');
+    if (salesBoard) overlayAttendance(salesBoard, hrBoard);
+
+    const members = new Map();
+    for (const board of results.filter(row => row.department !== 'sales').reverse()) {
+      for (const row of board.members) members.set(row.personId, row);
+    }
+    if (salesBoard) {
+      for (const row of salesBoard.members) {
+        members.set(row.personId, { ...members.get(row.personId), ...row });
+      }
+    }
+
+    const activeDepts = results.filter(row => row.status !== 'forbidden');
+    return jsonReply(200, {
+      ...base('all', '老板看板', query, 'ok'),
+      watermark: activeDepts.map(row => row.watermark).filter(Boolean).sort()[0] ?? null,
+      coverage: {
+        departments: results.length,
+        ready: results.filter(row => row.status === 'ok').length,
+        configured: results.filter(row => !['unconfigured', 'forbidden'].includes(row.status)).length,
+      },
+      metrics: results.flatMap(board => board.metrics.map(row => ({ ...row, department: board.department }))),
+      alerts: results.flatMap(board => board.alerts.map(row => ({ ...row, department: board.department }))),
+      members: [...members.values()],
+      departments: results,
+    });
+  };
+}

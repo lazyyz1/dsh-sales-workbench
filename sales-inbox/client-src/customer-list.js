@@ -436,6 +436,25 @@
         window.history.replaceState(null, '', target.pathname + target.search + target.hash);
         go('customers');
       }
+      const openStandaloneBoard = () => {
+        try {
+          if (window.top && window.top !== window && window.top.location.origin === window.location.origin) {
+            window.top.location.hash = '#boss-board';
+            return true;
+          }
+        } catch {}
+        if (teamMode) {
+          window.location.assign('/boss-board');
+          return true;
+        }
+        return false;
+      };
+      useEffect(() => {
+        if (!boardAccess) return;
+        if (window.location.hash === '#sales-boss-board' || (!salesAccess && !qualityId)) {
+          openStandaloneBoard();
+        }
+      }, [boardAccess, salesAccess, qualityId]);
       useEffect(() => {
         const onHash = () => {
           if (window.location.hash === '#sales-feishu-master') setRoute([manager ? 'team' : 'daily', 'master']);
@@ -443,7 +462,9 @@
           else if (window.location.hash === '#sales-reports') setRoute(['daily', '']);
           else if (window.location.hash === '#sales-team' && manager) setRoute(['team', '']);
           else if (window.location.hash === '#sales-settings') setRoute(['settings', '']);
-          else if (window.location.hash === '#sales-boss-board' && boardAccess) setRoute(['boss', '']);
+          else if (window.location.hash === '#sales-boss-board' && boardAccess) {
+            if (!openStandaloneBoard()) setRoute(['boss', '']);
+          }
         };
         window.addEventListener('hashchange', onHash);
         return () => window.removeEventListener('hashchange', onHash);
@@ -636,7 +657,6 @@
         salesAccess && ['daily', '日报'],
         salesAccess && ['claims', '待认领', claimsCount || ''],
         salesAccess && manager && ['team', '团队'],
-        boardAccess && ['boss', '老板看板'],
         ['settings', '设置'],
       ].filter(Boolean);
 

@@ -45,8 +45,13 @@ export function apply(ctx) {
   });
 
   if (core) ctx.effect(() => {
+    const hostKey = Symbol.for('dsh.boss-board.host');
+    globalThis[hostKey] = core.bossBoardHost;
     core.start();
-    return () => core.stop();
+    return () => {
+      if (globalThis[hostKey] === core.bossBoardHost) delete globalThis[hostKey];
+      return core.stop();
+    };
   });
   if (proxy && process.env.DSH_SALES_FOLLOWUP_BRIDGE_TOKEN) ctx.effect(() => {
     const runner = createFollowupBridgeRunner({ address, token: process.env.DSH_SALES_FOLLOWUP_BRIDGE_TOKEN, harness: followupHarness });
@@ -104,6 +109,11 @@ export function apply(ctx) {
       listener = createSalesGateway({ readConfig: core.gatewayConfig, listener: access, signedCallback: core.signedCallback,
         upstream: access.origin.origin,
         fetchImpl: (_url, init, { peer, publicUrl }) => {
+          const bossPlugin = globalThis[Symbol.for('dsh.boss-board.plugin')];
+          if (bossPlugin && (publicUrl.pathname === '/boss-board' || publicUrl.pathname.startsWith('/boss-board-static/') ||
+              ['/api/boss-board/v1/board', '/api/boss-board/v1/departments'].includes(publicUrl.pathname))) {
+            return bossPlugin.handleWeb(withRequestPeer(new Request(publicUrl, init), peer), { isHarnessManager: false });
+          }
           const spec = routeFor(publicUrl.pathname);
           return spec?.access === 'team' ? core.routes.get(spec.path)(withRequestPeer(new Request(publicUrl, init), peer))
             : reply(404, { error: '找不到此操作' });
