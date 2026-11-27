@@ -83,7 +83,7 @@ test('Feishu sends and patches interactive cards, lists bot groups and resolves 
   const update = calls.at(-1);
   assert.equal(update.path.pathname, '/open-apis/im/v1/messages/om_fixture');
   assert.equal(update.method, 'PATCH');
-  assert.equal(JSON.parse(update.body.content).header.title.content, '已首响 · 用时 2.5 分钟');
+  assert.equal(JSON.parse(update.body.content).header.title.content, '新客已回复 · 用时 2.5 分钟');
   assert.equal(JSON.parse(update.body.content).config.update_multi, true);
 });
 

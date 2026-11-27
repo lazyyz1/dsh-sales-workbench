@@ -41,12 +41,15 @@ export function firstResponseCardRevision(response) {
   return response?.reason === 'possible-reply' ? 'possible-reply' : 'unconfirmed';
 }
 
+const validTemplates = new Set(['blue', 'wathet', 'turquoise', 'green', 'yellow', 'orange', 'red', 'carmine', 'violet', 'purple', 'indigo', 'grey']);
+
 export function buildFeishuNoticeCard({ title, body, base, leadId, response, mention, mentions = [], followup = false, roundId,
-  callback = false, allowReply = false, completedTitle }) {
+  callback = false, allowReply = false, completedTitle, template = 'blue' }) {
   const done = response?.state === 'replied';
   const possible = response?.reason === 'possible-reply';
-  const heading = done ? completedTitle || (followup ? '已回复跟进' : '已首响') + ' · 用时 ' +
+  const heading = done ? completedTitle || (followup ? '客户消息已回复' : '新客已回复') + ' · 用时 ' +
     (response.workingMinutes ?? response.minutes) + (response.workingMinutes == null ? ' 分钟' : ' 工作分钟') : title;
+  const headerTemplate = done ? 'green' : validTemplates.has(template) ? template : 'blue';
   const atTags = [...new Set([mention, ...mentions].filter(validOpen))];
   const details = [body, possible ? '可能已回复（待匹配）' : '',
     done && (response.repliedAt || response.at) ? ({ manual: '点击确认', backfill: '实际回复补录', chat: '聊天记录' }[response.source] || '已核验') +
@@ -61,7 +64,7 @@ export function buildFeishuNoticeCard({ title, body, base, leadId, response, men
   if (possible) actions.push(...urlButton('确认是这位客户', noticeLink(base, leadId, 'match')));
   return {
     config: { update_multi: true, enable_forward: false },
-    header: { template: done ? 'green' : 'blue', title: plain(heading) },
+    header: { template: headerTemplate, title: plain(heading) },
     elements: [{ tag: 'div', text: plain(details) },
       ...(atTags.length && !done ? [{ tag: 'markdown', content: atTags.map(id => '<at id=' + id + '></at>').join(' ') }] : []),
       ...(actions.length ? [{ tag: 'action', actions }] : [])],

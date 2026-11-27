@@ -17,11 +17,18 @@ const tokenErrors = new Set([42001, 40014]);
 const retryCodes = new Set([-1, 45009, 45011, ...tokenErrors]);
 const userId = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(value);
 const labels = { assigned: '新客分配', 'first-response': '首响超时', due: '今日到期汇总', overdue: '逾期汇总',
-  'first-response-5': '首响提醒 · 5 分钟', 'first-response-15': '首响升级 · 15 分钟',
-  'first-response-30': '首响超时 · 30 分钟', 'daily-overdue': '昨日日报逾期汇总',
-  'followup-response-30': '跟进未回复 · 30 分钟', 'followup-response-60': '跟进超时升级 · 60 分钟',
+  'first-response-5': '新客待回复 · 已等 5 分钟', 'first-response-15': '新客催回复 · 已等 15 分钟',
+  'first-response-30': '新客已超时 · 已等 30 分钟（已提醒主管）', 'daily-overdue': '昨日日报逾期汇总',
+  'followup-response-30': '客户消息待回复 · 已等 30 分钟', 'followup-response-60': '客户消息超时 · 已等 60 分钟（已提醒主管）',
   handoff: '客户转交', 'collection-stale': '本机企微采集超时', 'daily-review': '日报待提交',
   'trusted-ip-changed': '企业微信可信 IP 需要更新' };
+const cardTemplates = {
+  'first-response-5': 'blue',
+  'first-response-15': 'orange',
+  'first-response-30': 'red',
+  'followup-response-30': 'orange',
+  'followup-response-60': 'red',
+};
 const collectionKey = row => JSON.stringify([row.tenant, row.employeeId]);
 
 function timeOfDay(value, fallback) {
@@ -37,7 +44,7 @@ function titleFor(type, cfg) {
   const followup = followupTiers.includes(type);
   const tier = (followup ? followupTiers : tiers).indexOf(type);
   const label = labels[type] || '销售工作台提醒';
-  return tier < 0 ? label : label.replace(/\d+ 分钟$/, (followup ? cfg.followupStages : cfg.stages)[tier] + ' 分钟');
+  return tier < 0 ? label : label.replace(/\d+ 分钟/, (followup ? cfg.followupStages : cfg.stages)[tier] + ' 分钟');
 }
 const customerTime = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Asia/Shanghai',
   dateStyle: 'short', timeStyle: 'short' });
@@ -217,7 +224,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
     return buildFeishuNoticeCard({ title: titleFor(row.type, cfg), body, base: cfg.workbenchUrl || gatewayOrigin(),
       leadId: timeout || ['assigned', 'handoff'].includes(row.type) ? row.lead : undefined, response, mentions,
       followup, roundId: followup ? row.batch : undefined, callback: cfg.callback && row.type === 'assigned',
-      allowReply: timeout || row.type === 'assigned' });
+      allowReply: timeout || row.type === 'assigned', template: cardTemplates[row.type] || 'blue' });
   }
 
   const isWaiting = (lead, response) => response?.state === 'waiting' && !lead.wecom?.removed && !customerLifecycle(lead).isClosed;
@@ -549,7 +556,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
             if (!feishu?.configured()) throw deliveryError('飞书通知应用尚未配置', true);
             appId = feishu.appId();
             if (groupDelivery) {
-              const people = [row.owner_id, ...(row.type === 'first-response-30' ? directory?.groupAdmins?.() ?? managers(cfg) : [])];
+              const people = [row.owner_id, ...(['first-response-30', 'followup-response-60'].includes(row.type) ? directory?.groupAdmins?.() ?? managers(cfg) : [])];
               const matches = await feishu.resolveGroupMentions(row.recipient, people,
                 { names: new Map([[row.owner_id, lead.owner.name]]) });
               mentions = [...new Set([...matches.values()].map(match => match.openId).filter(Boolean))];

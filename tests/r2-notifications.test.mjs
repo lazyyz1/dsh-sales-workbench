@@ -167,7 +167,8 @@ test('Feishu timeout tiers use one selected group, mention sales and active admi
       assert.equal(row.type, 'chat_id');
       assert.deepEqual([...row.card.elements.find(item => item.tag === 'markdown').content.matchAll(/<at id=(\w+)>/g)]
         .map(match => match[1]).sort(), minute === 30 ? ['ou_adminA', 'ou_adminB', 'ou_alice'] : ['ou_alice']);
-      assert.match(row.card.header.title.content, new RegExp('首响.*' + minute + ' 分钟'));
+      assert.match(row.card.header.title.content, new RegExp('新客.*' + minute + ' 分钟'));
+      assert.equal(row.card.header.template, ({ 5: 'blue', 15: 'orange', 30: 'red' })[minute]);
       assert.match(row.card.elements[0].text.content, new RegExp('已达 ' + minute + ' 个工作分钟'));
       assert.ok(!JSON.stringify(row.card).includes('undefined'));
     }
@@ -191,7 +192,8 @@ test('Feishu timeout tiers use one selected group, mention sales and active admi
   await tick(start + 32 * 60000);
   await tick(start + 35 * 60000);
   assert.deepEqual(edits.map(item => item.id).sort(), outgoing.map(item => item.id).sort());
-  assert.ok(edits.every(item => item.card.header.title.content === '已首响 · 用时 31 工作分钟'));
+  assert.ok(edits.every(item => item.card.header.title.content === '新客已回复 · 用时 31 工作分钟'));
+  assert.ok(edits.every(item => item.card.header.template === 'green'));
   assert.equal(outgoing.length, 4);
   const ledger = await (await team(adminA, 'notification-status')).json();
   assert.equal(ledger.notifications.recent.filter(row => row.channel === 'feishu' && row.status === 'sent').length, 4);
@@ -251,7 +253,7 @@ test('first response skips crossed tiers and pre-enable backlog, and unmatched c
   await tick(start + 35 * 60000);
   const notices = outgoing.filter(row => row.type === 'chat_id');
   assert.equal(notices.length, 2);
-  assert.ok(notices.every(row => row.card.header.title.content === '首响超时 · 30 分钟'));
+  assert.ok(notices.every(row => row.card.header.title.content === '新客已超时 · 已等 30 分钟（已提醒主管）' && row.card.header.template === 'red'));
   const unknown = notices.find(row => row.card.elements[0].text.content.startsWith('unmatched-now'));
   assert.match(unknown.card.elements[0].text.content, /暂未同步到企微聊天.*请点工作台确认/);
   assert.match(unknown.card.elements[0].text.content, /负责人：alice（暂未在群内识别到飞书账号/);
@@ -282,7 +284,8 @@ test('follow-up group cards notify at 30 and 60 minutes, preserve mentions while
   await tick(start + 32 * 60000);
   await tick(start + 62 * 60000);
   const cards = outgoing.filter(row => row.type === 'chat_id');
-  assert.deepEqual(cards.map(row => row.card.header.title.content), ['跟进未回复 · 30 分钟', '跟进超时升级 · 60 分钟']);
+  assert.deepEqual(cards.map(row => row.card.header.title.content), ['客户消息待回复 · 已等 30 分钟', '客户消息超时 · 已等 60 分钟（已提醒主管）']);
+  assert.deepEqual(cards.map(row => row.card.header.template), ['orange', 'red']);
   assert.ok(cards.every(row => row.to === 'oc_first_response' && !JSON.stringify(row.card).includes('测试私聊正文')));
   assert.match(edits.find(row => row.id === cards[0].id).card.elements.find(row => row.tag === 'markdown').content, /<at id=ou_alice>/);
   const body = { customerId: lead.id, roundId: 'round-1' };
@@ -294,13 +297,14 @@ test('follow-up group cards notify at 30 and 60 minutes, preserve mentions while
   put('round-2', 65, 'incoming');
   await fresh(125);
   await tick(start + 125 * 60000);
-  assert.ok(cards.every(card => edits.some(row => row.id === card.id && row.card.header.title.content === '已回复跟进 · 用时 61 工作分钟')));
+  assert.ok(cards.every(card => edits.some(row => row.id === card.id && row.card.header.title.content === '客户消息已回复 · 用时 61 工作分钟' && row.card.header.template === 'green')));
   const second = outgoing.filter(row => row.type === 'chat_id').at(-1);
-  assert.equal(second.card.header.title.content, '跟进超时升级 · 60 分钟');
+  assert.equal(second.card.header.title.content, '客户消息超时 · 已等 60 分钟（已提醒主管）');
+  assert.equal(second.card.header.template, 'red');
   assert.equal(outgoing.filter(row => row.type === 'chat_id').length, 3);
   put('actual-reply', 126, 'outgoing');
   await tick(start + 127 * 60000);
-  assert.ok(edits.some(row => row.id === second.id && row.card.header.title.content === '已回复跟进 · 用时 61 工作分钟'));
+  assert.ok(edits.some(row => row.id === second.id && row.card.header.title.content === '客户消息已回复 · 用时 61 工作分钟' && row.card.header.template === 'green'));
 });
 
 test('historical internal actor IDs resolve by tenant without rewriting stored events', async t => {
@@ -398,7 +402,7 @@ test('WeCom sends 5, 15 and 30 minute reminders with distinct titles when no pur
     assert.equal(payloads.length, [5, 15, 30].indexOf(minute) + 1);
     const payload = payloads.at(-1);
     assert.equal(payload.touser, recipient);
-    assert.match(payload.textcard.title, new RegExp('首响.*' + minute + ' 分钟'));
+    assert.match(payload.textcard.title, new RegExp('新客.*' + minute + ' 分钟'));
     assert.match(payload.textcard.description, new RegExp('已达 ' + minute + ' 个工作分钟'));
     assert.ok(!JSON.stringify(payload).includes('undefined'));
   }
@@ -498,7 +502,7 @@ test('enabled Feishu card callback records the reply against the actual sent car
     const { card, toast } = await result.json();
     assert.equal(toast.type, 'success');
     assert.equal(card.type, 'raw');
-    assert.match(card.data.header.title.content, /已首响/);
+    assert.match(card.data.header.title.content, /新客已回复/);
     assert.ok(card.data.elements.every(node => !node.actions?.some(action => action.value?.action === 'first-response')));
   }
   await fresh(31);
