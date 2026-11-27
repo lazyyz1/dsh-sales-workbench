@@ -47,7 +47,7 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
     autoGradeBasis: autoGradeEnabled, preflight,
     loadAutomaticGrade: gradeSuggestions.automatic,
     loadPurchaseRating: gradeSuggestions.rating,
-    callFeishu: (...args) => callFeishu(...args, masterBase), dateFor, loadLead: id => getLead(id),
+    callFeishu: (action, args, table) => callFeishu(action, args, table, masterBase), dateFor, loadLead: id => getLead(id),
     // 先用导入时记下的企微显示名；老客户没有时，按负责人绑定的企微成员查升级时补录的显示名
     weComName(lead) {
       if (lead.wecom?.memberName) return lead.wecom.memberName;
@@ -74,7 +74,7 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
   const intakeMaster = intakeOverrides ? createCustomerMaster({ ...masterOptions, ...intakeOverrides }) : customerMaster;
   const dailyUpload = createDailyUpload({
     file: join(folder, 'personnel-feishu-sync.json'), table: dailyTarget.table, url: dailyTarget.url,
-    callFeishu: explicit ? (...args) => callFeishu(...args, dailyTarget.base) : env.DSH_SALES_FEISHU_DAILY_BASE
+    callFeishu: explicit ? (action, args, table) => callFeishu(action, args, table, dailyTarget.base) : env.DSH_SALES_FEISHU_DAILY_BASE
       ? createAppBaseCaller({ app: () => feishuTransport.application(), base: () => dailyTarget.base }) : callFeishu,
     dateFor, firstResponseColumns, preflight, extrasFor: dailyExtras,
     fieldMapping: business?.feishu.dailyFields, atDate,

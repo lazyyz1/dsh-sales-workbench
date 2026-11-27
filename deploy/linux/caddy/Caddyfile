@@ -46,7 +46,7 @@
 			}
 			import sales_gateway
 		}
-		@sales path /sales/* /boss-board /boss-board-static/* /api/boss-board/v1/*
+		@sales path /sales/* /boss-board /boss-board-static/* /api/boss-board/v1 /api/boss-board/v1/*
 		handle @sales {
 			request_body {
 				max_size 1048576

@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 const browserWrite = new AsyncLocalStorage();
 const staff = ['knowledge:read', 'customers:read'];
 const supervisor = ['chat:review', 'claims:manage', 'facts:confirm-for-owner', 'followup:organize-for-owner', 'quality:review'];
-const boardReaders = ['hr:board:read', 'am:board:read', 'production:board:read'];
+const boardReaders = ['sales:board:read', 'hr:board:read', 'am:board:read', 'production:board:read'];
 
 export const roleBindings = Object.freeze({
   boss: { scope: 'ALL', permissions: [...staff, ...supervisor, ...boardReaders, 'customers:write', 'boss:board', 'notifications:read', 'people:manage', 'roles:manage'] },
@@ -40,7 +40,9 @@ export function actorContext(realActorId, roles, assertCurrent, { teamIds = [], 
 // Trusted Harness and older in-process services retain their string adapter.
 export const actorId = actor => typeof actor === 'string' ? actor : actor?.realActorId;
 export const hasAllScope = actor => actor === 'manager' || actor?.dataScope === 'ALL';
-export const can = (actor, permission) => actor === 'manager' || actor?.permissions?.includes(permission) === true;
+export const can = (actor, permission) => actor === 'manager' || actor?.permissions?.includes(permission) === true ||
+  Boolean(permission === 'sales:board:read' && !actor?.scopeOf && actor?.permissions?.includes('boss:board') &&
+    actor.roles?.some(role => ['boss', 'admin', 'owner', 'manager'].includes(role)));
 export function canAccessOwner(actor, ownerId, permission) {
   if (actor === 'manager') return true;
   if (typeof actor === 'string') return Boolean(ownerId && actor === ownerId);

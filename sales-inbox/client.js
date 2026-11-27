@@ -4191,7 +4191,7 @@ const bundle = {
           caption(board.period.from + ' 至 ' + board.period.to + ' · ' + board.timezone),
         (board?.departments || []).some(dept => dept.status === 'unconfigured') && caption(
           (board.departments.filter(dept => dept.status === 'unconfigured').map(dept => dept.label).join('、')) + ' 还没接入，接入后会显示在这里。'),
-        ...(board?.departments || []).filter(dept => dept.status !== 'unconfigured').map(dept => h('section', { key: dept.department,
+        ...(board?.departments || []).filter(dept => !['unconfigured', 'forbidden'].includes(dept.status)).map(dept => h('section', { key: dept.department,
           className: 'sales-board-card', 'data-state': dept.status },
           h('header', { className: 'sales-person' }, h('div', { className: 'sales-actions' },
             dept.department === 'sales' ? salesIcon() : peopleIcon(), h('h3', null, dept.label)),
@@ -4660,6 +4660,7 @@ const bundle = {
         window.history.replaceState(null, '', target.pathname + target.search + target.hash);
         go('customers');
       }
+      const standaloneTeamWeb = teamMode && (() => { try { return window.top === window; } catch { return true; } })();
       const openStandaloneBoard = () => {
         try {
           if (window.top && window.top !== window && window.top.location.origin === window.location.origin) {
@@ -5113,6 +5114,7 @@ const bundle = {
             h('div', { className: 'sales-page-title' }, h('h1', null, '销售'), h('p', { className: 'sales-subtitle' },
               temporarySalesView ? data.person.name + ' · 销售视角' : '新客户、回复速度、跟进和日报，都在这里')),
             tab === 'customers' && h('div', { className: 'sales-actions' },
+              standaloneTeamWeb && boardAccess && quietButton('老板看板 ↗', { onClick: () => window.location.assign('/boss-board') }),
               data?.viewMode && button(data.viewMode === 'sales' ? '返回管理员视角' : '进入销售视角',
                 { disabled: busy, onClick: () => void switchViewMode() }),
               teamMode && !manager && h(CollectionPill, { revision: data, collection: data?.collection }),

@@ -60,6 +60,7 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
   const corpId = 'wwM5Fixture';
   let service;
   let hrMode = 'ok';
+  let hrCalls = 0;
   let salesperson;
   t.after(async () => { await service?.stop(); rmSync(folder, { recursive: true, force: true }); });
   const gateway = await configureGateway(folder);
@@ -69,6 +70,7 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
     compatPlatformVersion: platformVersion, storageScope: id, permissions, bossBoardProvider });
   const departments = [
     makeManifest('hr', { schemaVersion: 1, read(args, context) {
+      hrCalls++;
       assert.equal(args.schemaVersion, 1);
       assert.equal(args.timezone, 'Asia/Shanghai');
       assert.equal(args.personIds.includes(salesperson.id), true);
@@ -92,9 +94,10 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
   const storage = initializeWorkbench(folder);
   const accounts = createSalesAccounts({ storage, now: clock.now });
   const fixtureRole = (id, role, team) => storage.transaction(() => storage.read(db =>
-    db.prepare('INSERT OR REPLACE INTO people_access VALUES (?, ?, ?)').run(id, JSON.stringify([role]), JSON.stringify([team]))));
+    db.prepare('INSERT OR REPLACE INTO people_access VALUES (?, ?, ?)').run(id, JSON.stringify([role].flat()), JSON.stringify([team]))));
   const add = async (name, role) => {
-    const authorize = () => accounts.loginCompanyFeishu({ appId, tenantKey: tenant.tenantKey, openId: 'ou_m5_' + name, name }, tenant, true);
+    const identity = { appId, tenantKey: tenant.tenantKey, openId: 'ou_m5_' + name, name };
+    const authorize = () => accounts.loginCompanyFeishu(identity, tenant, true);
     const { person } = await authorize().json();
     fixtureRole(person.id, role, 'sales');
     const response = authorize();
@@ -103,6 +106,8 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
   };
   const boss = await add('boss', 'boss');
   const hr = await add('hr', 'hr_admin');
+  const hrAndSales = await add('hr-and-sales', ['hr_admin', 'sales_rep']);
+  const salesAdmin = await add('legacy-admin', 'admin');
   const admin = await add('platform-admin', 'platform_admin');
   const second = await add('new-owner', 'sales_rep');
   salesperson = await add('seller', 'sales_rep');
@@ -142,11 +147,27 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
   assert.equal(sales.label, '增长与销售');
   const staff = sales.members.find(row => row.personId === salesperson.id);
   assert.equal(staff.attendance, 'present');
+  assert.equal(hrCalls, 1, 'sales-only v1 reuses attendance from the v1 root');
   assert.equal(staff.deviceOnline, null);
   assert.ok(sales.focus.some(row => row.id === id));
-  const hrSales = await get(bossSalesPath, hr);
-  assert.equal(hrSales.status, 200);
-  assert.doesNotMatch(hrSales.text, /涉密客资名|riskCategory|proof|\bquote\b/);
+  const fullPaths = [bossBoardPath, bossBoardPath + '/board', '/sales/team-api/boss-board'];
+  const salesPaths = [bossSalesPath, '/sales/team-api/boss-board-sales'];
+  for (const person of [hr, hrAndSales, boss, salesAdmin]) {
+    for (const path of [...fullPaths, ...salesPaths]) {
+      const response = await get(path, person);
+      assert.equal(response.status, 200, response.text);
+      const body = JSON.parse(response.text);
+      const department = fullPaths.includes(path) ? body.departments.find(row => row.department === 'sales') : body;
+      if (person === hr || person === hrAndSales) {
+        assert.equal(department.status, 'forbidden', path);
+        for (const key of ['metrics', 'focus', 'members', 'alerts', 'sections']) assert.deepEqual(department[key] ?? [], [], path);
+        assert.doesNotMatch(response.text, /涉密客资名|sales\.funnel|riskCategory|proof|\bquote\b/);
+      } else {
+        assert.ok(department.metrics.length, path);
+        assert.ok(department.focus.some(row => row.id === id), path);
+      }
+    }
+  }
   assert.equal((await get('/sales/team-api/chat?lead=' + id, hr)).status, 403);
   assert.equal((await get('/sales/team-api/behavior-quality', hr)).status, 403);
   const evidence = await request(gateway.origin, '/sales/team-api/behavior-quality', {
@@ -210,6 +231,17 @@ const routeRequest = (path, options) => new Request('http://localhost:4777' + pa
 const sessionCookie = header => header.split(';')[0];
 const jsonHeaders = origin => ({ origin, 'content-type': 'application/json' });
 
+async function assertHarnessTeamLink(origin) {
+  const query = new URLSearchParams({ setup: '1', customer: '客户 A&/?', quality: 'Q+1#detail', ignored: 'value' });
+  const path = '/sales/team?' + query;
+  const redirect = await request(origin, path, { headers: { 'sec-fetch-dest': 'document' } });
+  assert.equal(redirect.status, 302);
+  assert.equal(redirect.headers['cache-control'], 'no-store');
+  assert.equal(redirect.headers.location, '/?' + new URLSearchParams({ 'sales-entry': 'setup',
+    customer: query.get('customer'), quality: query.get('quality') }));
+  assert.equal((await request(origin, path, { headers: { 'sec-fetch-dest': 'iframe' } })).status, 200);
+}
+
 test('core dependency graph uses only built-ins and local workbench files and the plugin stays under 300 lines', () => {
   const directory = new URL('../sales-inbox/core/', import.meta.url);
   const files = new Set();
@@ -221,13 +253,15 @@ test('core dependency graph uses only built-ins and local workbench files and th
     for (const [, name] of imports) {
       if (name.startsWith('node:')) continue;
       assert.ok(name.startsWith('.'), file.href + ' imports ' + name);
-      scan(new URL(name, file));
+      const target = new URL(name, file);
+      assert.ok(target.href.startsWith(new URL('../sales-inbox/', import.meta.url).href), file.href + ' imports ' + name);
+      scan(target);
     }
     assert.doesNotMatch(source, /\brequire\s*\(\s*['"](?:@deepseek-ai\/|dsh[-/]|cordis)/);
   }
   for (const file of readdirSync(directory).filter(file => file.endsWith('.mjs'))) scan(new URL(file, directory));
   const plugin = readFileSync(new URL('../sales-inbox/index.js', import.meta.url), 'utf8');
-  assert.ok(plugin.trimEnd().split(/\r?\n/).length <= 300);
+  assert.ok(plugin.trimEnd().split(/\r?\n/).length < 300);
 });
 
 test('approved resident intake survives portrait acceptance while unrelated jobs stay paused', async () => {
@@ -300,7 +334,8 @@ test('standalone command line starts from the requested JSON and logs the alloca
   let exited;
   try {
     const config = join(folder, 'config with spaces.json');
-    writeFileSync(config, JSON.stringify({ port: 0, syncDaemon: false, env: { DEEPSEEK_API_KEY: '' } }));
+    writeFileSync(config, JSON.stringify({ port: 0, syncDaemon: false,
+      env: { DEEPSEEK_API_KEY: '', DSH_SALES_CONFIG_KEY: fixtureConfigKey } }));
     const entry = fileURLToPath(new URL('../sales-inbox/server.mjs', import.meta.url));
     child = spawn(process.execPath, [entry, '--data-dir', folder, '--config', config], {
       stdio: 'ignore', windowsHide: true,
@@ -453,7 +488,11 @@ async function harness(t, env, tools, { bossBoard = false } = {}) {
       requestRejection: req => req.headers.cookie === 'harness_session=fixture' ? undefined : 401,
       fetch: { register: route => { registered.set(route.path, route.fetch); } },
     },
-    webServer: { protocol: 'http:', register: route => { web.set(route.path, route.handler); return () => web.delete(route.path); } },
+    webServer: { protocol: 'http:', register: route => {
+      assert.equal(web.has(route.path), false, 'duplicate web handler for ' + route.path);
+      web.set(route.path, route.handler);
+      return () => web.delete(route.path);
+    } },
   };
   apply(context);
   if (bossBoard) applyBossBoard(context);
@@ -473,13 +512,18 @@ test('plugin defaults to an in-process core and rejects caller-selected audio to
   const folder = tempRoot();
   const executed = [];
   try {
-    const { registered } = await harness(t, { DSH_SALES_LAB_DATA: folder, DSH_SALES_PREPARE_HOST: '0',
+    const { registered, origin } = await harness(t, { DSH_SALES_LAB_DATA: folder, DSH_SALES_PREPARE_HOST: '0',
       DSH_SALES_ARCHIVE_HOME: folder, DSH_SALES_WORKER_HOME: folder }, {
       get(name) { return name === 'audio_transcribe' ? {} : undefined; },
       async execute(call) { executed.push(call); return { isError: false, value: 'mock transcription' }; },
     }, { bossBoard: true });
-    const boardPath = '/api/boss-board/v1/board';
-    assert.equal((await registered.get(boardPath)(routeRequest(boardPath))).status, 200);
+    for (const path of [bossBoardPath, bossBoardPath + '/board', bossBoardPath + '/departments', bossSalesPath]) {
+      const result = await registered.get(path)(routeRequest(path));
+      assert.equal(result.status, 200);
+      assert.equal((await request(origin, path, { headers: { cookie: 'harness_session=fixture' } })).status, 200);
+      assert.doesNotMatch(JSON.stringify(await result.json()), /"(?:department|id)":"sales"[^}]*"status":"forbidden"/);
+    }
+    await assertHarnessTeamLink(origin);
     const leads = await registered.get('/api/sales/lead')(routeRequest('/api/sales/lead'));
     assert.equal((await leads.json()).transcriptionAvailable, true);
     assert.ok(readdirSync(folder).includes('workbench.sqlite'));
@@ -507,6 +551,7 @@ test('Harness proxy maps only admitted manager requests, preserves worker and se
     writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ secret, corpId: 'wwFixture' }));
     service = await startWorkbenchServer({ dataDir: folder, clock: clockFixture(), config: { port: 0, env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey }, proxyToken, syncDaemon: false } });
     const harnessPlugin = await harness(t, { DSH_SALES_CORE_URL: service.origin, DSH_SALES_CORE_PROXY_TOKEN: proxyToken });
+    await assertHarnessTeamLink(harnessPlugin.origin);
     const dailyPath = '/api/sales/daily';
     const daily = await harnessPlugin.registered.get(dailyPath)(routeRequest(dailyPath + '?actor=employeeA',
       { headers: { 'x-sales-actor': 'employeeA', authorization: 'Bearer not-the-proxy-token' } }));
@@ -795,19 +840,21 @@ test('standalone gateway serves Boss Board with scoped team cookies while Harnes
       .run(person.id, JSON.stringify([role]), '["sales"]')));
     return sessionCookie(login().headers.get('set-cookie'));
   }
-  const paths = ['/api/boss-board/v1/board', '/api/boss-board/v1/departments'];
+  const paths = [bossBoardPath, bossBoardPath + '/board', bossBoardPath + '/departments', bossSalesPath];
   assert.equal((await request(gateway.origin, '/boss-board')).status, 200);
   assert.equal((await request(gateway.origin, '/boss-board-static/web-entry.js')).status, 200);
   const bossCookie = await cookie('boss');
   const sellerCookie = await cookie('sales_rep');
+  const hrCookie = await cookie('hr_admin');
   for (const path of paths) {
     assert.equal((await request(gateway.origin, path)).status, 401);
     assert.equal((await request(gateway.origin, path, { headers: { cookie: sellerCookie } })).status, 403);
     assert.equal((await request(gateway.origin, path, { headers: { cookie: bossCookie } })).status, 200);
-    assert.equal((await request(service.origin, path, { headers: { cookie: bossCookie } })).status, 404);
+    assert.equal((await request(service.origin, path, { headers: { cookie: bossCookie } })).status,
+      [bossBoardPath, bossSalesPath].includes(path) ? 200 : 404);
   }
-  for (const name of ['board', 'departments', 'departments/sales']) {
-    const path = '/internal/boss-board/harness/v1/' + name;
+  for (const name of ['', '/board', '/departments', '/departments/sales']) {
+    const path = '/internal/boss-board/harness/v1' + name;
     assert.equal((await request(service.origin, path)).status, 401);
     assert.equal((await request(service.origin, path, { headers: { authorization: 'Bearer ' + proxyToken } })).status, 200);
     assert.equal((await request(gateway.origin, path, { headers: { authorization: 'Bearer ' + proxyToken } })).status, 404);
@@ -816,7 +863,10 @@ test('standalone gateway serves Boss Board with scoped team cookies while Harnes
     undefined, { bossBoard: true });
   assert.equal((await request(proxy.origin, paths[0], { headers: { authorization: 'Bearer ' + proxyToken } })).status, 401);
   assert.equal((await request(proxy.origin, paths[0], { headers: { cookie: 'harness_session=fixture' } })).status, 200);
-  for (const path of [...paths, paths[1] + '/sales']) {
+  const addressed = await request(proxy.origin, bossSalesPath, { headers: { cookie: hrCookie } });
+  assert.equal(addressed.status, 200);
+  assert.equal(JSON.parse(addressed.text).status, 'forbidden');
+  for (const path of paths) {
     assert.equal((await proxy.registered.get(path)(routeRequest(path + '?range=week'))).status, 200);
   }
   await service.stop();

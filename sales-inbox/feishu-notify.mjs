@@ -162,7 +162,9 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now = Date.now,
           (!person.feishu_tenant && (!corpId || person.wecom_corp_id !== corpId))) return unavailable('person-unavailable');
       const bound = appId && tenant && person.feishu_tenant === tenant &&
         (directory.feishuOpenIdFor?.(id, appId, tenant) || (person.feishu_app_id === appId ? person.feishu_open_id : ''));
-      if (openIds.has(bound)) return [id, { openId: bound, matchedBy: 'open_id', inGroup: true }];
+      if (bound) return openIds.has(bound)
+        ? [id, { openId: bound, matchedBy: 'open_id', inGroup: true }]
+        : unavailable('not-in-group');
       const candidates = new Set([person.name, wecomName?.(person), person.wecom_name, names.get(id)]
         .filter(value => typeof value === 'string' && value.trim()).map(value => value.trim()));
       const matches = members.filter(row => typeof row.name === 'string' && candidates.has(row.name.trim()));

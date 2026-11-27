@@ -41,11 +41,12 @@ export function trackedLead(lead, at, { enabledAt }, period = lead && ownershipP
 
 export function createFirstResponse({ readConfig, readLocalEvidence, readArchiveEvidence = () => [],
   collectionEmployees, getLead, updateLead, transaction, legacyLinks, timeoutsFor = () => [], now = Date.now }) {
-  function collect(leads, at, manualOnly = false) {
+  function collect(leads, at, manualOnly = false, scopeLocalEvidence = false) {
     const timing = firstResponseTiming(readConfig().notify);
     const periods = leads.map(lead => [lead, ownershipPeriods(lead)]);
     const enrolled = !manualOnly && periods.some(([lead, rows]) => rows.some(row => trackedLead(lead, at, timing, row)));
-    const evidence = enrolled ? readLocalEvidence() : { byTarget: new Map(), unmatched: new Map() };
+    const owners = scopeLocalEvidence ? [...new Set(periods.flatMap(([, rows]) => rows.map(row => row.owner?.id).filter(Boolean)))].sort() : undefined;
+    const evidence = enrolled ? readLocalEvidence(owners) : { byTarget: new Map(), unmatched: new Map() };
     const employees = new Map(enrolled ? collectionEmployees().map(row => [row.ownerId, row]) : []);
     const links = new Map(enrolled && legacyLinks ? legacyLinks.entries() : []);
     const byCustomer = Map.groupBy(links.values(), row => row.customerId);
@@ -100,8 +101,8 @@ export function createFirstResponse({ readConfig, readLocalEvidence, readArchive
     })]));
   }
 
-  function snapshot(leads, at = now()) {
-    return new Map([...collect(leads, at)].map(([id, rows]) => [id, rows.at(-1)]));
+  function snapshot(leads, at = now(), { scopeLocalEvidence = false } = {}) {
+    return new Map([...collect(leads, at, false, scopeLocalEvidence)].map(([id, rows]) => [id, rows.at(-1)]));
   }
 
   function ownedLead(id, personId) {

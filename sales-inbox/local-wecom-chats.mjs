@@ -1,4 +1,4 @@
-﻿import { existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -297,13 +297,17 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       UNION SELECT lead FROM employee_chat_legacy_links WHERE owner = ? AND source = ?`).get(owner, source, owner, source);
   }
 
-  function firstResponseEvidence() {
-    return projectionValue([firstResponseEvidence], readFirstResponseEvidence);
+  function firstResponseEvidence(owners) {
+    return projectionValue([firstResponseEvidence, ...(owners || [])], () => readFirstResponseEvidence(owners));
   }
 
-  function readFirstResponseEvidence() {
+  function readFirstResponseEvidence(owners) {
     const byTarget = new Map();
     const unmatched = new Map();
+    if (owners?.length === 0) return { byTarget, unmatched };
+    const params = owners || [];
+    const inOwners = owners ? ' IN (' + owners.map(() => '?').join(', ') + ')' : '';
+    const where = owners ? ' WHERE owner' + inOwners : '';
     return readExisting(db => {
       const slot = (owner, lead) => {
         const key = JSON.stringify([owner, lead]);
@@ -312,18 +316,20 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       };
       for (const table of ['local_chats', 'employee_chat_threads']) {
         if (!readTable(db, table)) continue;
-        for (const row of db.prepare(`SELECT DISTINCT owner, lead FROM ${table}`).all()) slot(row.owner, row.lead);
+        for (const row of db.prepare(`SELECT DISTINCT owner, lead FROM ${table}${where}`).all(...params)) slot(row.owner, row.lead);
       }
       if (readTable(db, 'local_chat_messages')) {
         const columns = columnsFor(db, 'local_chat_messages');
         for (const { lead, owner, ...message } of db.prepare(`SELECT lead, owner, sent_at at, direction,
           ${columns.has('kind') ? 'kind' : "'text'"} kind, ${columns.has('raw_type') ? 'raw_type' : 'NULL'} raw_type
-          FROM local_chat_messages ORDER BY sent_at`).all()) slot(owner, lead).messages.push(message);
+          FROM local_chat_messages${where} ORDER BY sent_at`).all(...params)) slot(owner, lead).messages.push(message);
       }
       const claims = hasTable(db, 'employee_chat_claims') ? new Map(db.prepare(
-        "SELECT id, owner FROM employee_chat_claims WHERE status = 'pending'").all().map(row => [row.id, row.owner])) : new Map();
+        "SELECT id, owner FROM employee_chat_claims WHERE status = 'pending'" + (owners ? ' AND owner' + inOwners : '')
+      ).all(...params).map(row => [row.id, row.owner])) : new Map();
       const locals = hasTable(db, 'customers') ? db.prepare(
-        "SELECT id, owner_id owner FROM customers WHERE id GLOB 'local-wecom-*'").all() : [];
+        "SELECT id, owner_id owner FROM customers WHERE id GLOB 'local-wecom-*'" +
+          (owners ? ' AND owner_id' + inOwners : '')).all(...params) : [];
       for (const { id, owner } of [...Array.from(claims, ([id, owner]) => ({ id, owner })), ...locals]) {
         const messages = byTarget.get(JSON.stringify([owner, id]))?.messages;
         if (!messages?.length) continue;

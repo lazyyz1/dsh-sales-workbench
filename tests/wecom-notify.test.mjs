@@ -1,4 +1,4 @@
-﻿import assert from 'node:assert/strict';
+import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,6 +7,56 @@ import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
 import { createFirstResponse } from '../sales-inbox/first-response.mjs';
 import { prepareWeComImport } from '../sales-inbox/wecom-leads.mjs';
 import { weComOwnerId } from '../sales-inbox/sales-wecom-login.mjs';
+
+test('queued top-tier first and follow-up timeouts move to the new Feishu group without duplicate sends', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'sales-feishu-group-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const firstLead = { ...customer('first'), events: [] };
+  const followLead = { ...customer('follow', { memberId: 'bob' }), events: [] };
+  const leads = [firstLead, followLead];
+  const notify = { enabled: true, enabledAt: at('09:00'), feishu: { chatId: 'oc_old' } };
+  let time = Date.parse(at('10:15'));
+  let switchOnLookup = true;
+  const sent = [];
+  const evidenceReads = [];
+  const ledger = createNotifications({ folder, readConfig: () => ({ corpId, notify }), now: () => time,
+    loadLeads: () => leads, peopleFor: () => leads.map(lead => lead.owner),
+    firstResponse: createFirstResponse({ readConfig: () => ({ notify }), readLocalEvidence(owners) {
+      evidenceReads.push(owners);
+      return { byTarget: new Map(leads.filter(lead => !owners || owners.includes(lead.owner.id)).map(lead => [
+        JSON.stringify([lead.owner.id, lead.id]), { matched: true, messages: lead === firstLead ? [] :
+          [{ at: at('09:01'), direction: 'outgoing', kind: 'text' }] },
+      ])), unmatched: new Map() };
+    }, collectionEmployees: () => leads.map(lead => ({ ownerId: lead.owner.id, lastSuccessAt: time })) }),
+    followupResponse: { snapshot: rows => new Map(rows.filter(lead => lead === followLead)
+      .map(lead => [lead.id, { state: 'waiting', roundId: 'message-1', since: at('09:05') }])) },
+    fetchImpl: () => assert.fail('unexpected network request'),
+    feishu: { configured: () => true, appId: () => 'cli_fixture',
+      async resolveGroupMentions() {
+        if (switchOnLookup) { switchOnLookup = false; notify.feishu.chatId = 'oc_new'; }
+        return new Map();
+      },
+      async send(row) { sent.push([row.type, row.recipient]); return 'om_' + sent.length; },
+      update: () => assert.fail('unexpected card update'),
+    } });
+  await ledger.tick();
+  assert.deepEqual(sent, []);
+  const topTiers = ['first-response-30', 'followup-response-60'];
+  for (const type of topTiers) {
+    const entry = ledger.status().recent.find(row => row.type === type && row.recipient === 'oc_old');
+    assert.equal(entry.status, 'skipped');
+    assert.match(entry.reason, /群或通道已变化/);
+  }
+  assert.deepEqual(evidenceReads[0], undefined, 'planning uses the batch projection');
+  assert.ok(evidenceReads.some(owners => owners?.length === 1 && owners[0] === firstLead.owner.id));
+  assert.ok(evidenceReads.some(owners => owners?.length === 1 && owners[0] === followLead.owner.id));
+  for (const chatId of ['oc_new', 'oc_new', 'oc_old', 'oc_third']) {
+    time += 1000;
+    notify.feishu.chatId = chatId;
+    await ledger.tick();
+  }
+  assert.deepEqual(sent, topTiers.map(type => [type, 'oc_new']));
+});
 
 const day = '2026-11-24';
 const corpId = 'wwFixture';

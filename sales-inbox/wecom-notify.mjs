@@ -38,6 +38,8 @@ function timeOfDay(value, fallback) {
 }
 
 const tiers = ['first-response-5', 'first-response-15', 'first-response-30'];
+const timeoutDestinationChanged = '超时播报群或通道已变化';
+const timeoutDeliveryUnconfirmed = '发送结果未确认，已停止自动重试';
 const followupTiers = ['followup-response-30', 'followup-response-60'];
 const highestTier = (stages, elapsed) => stages.findLastIndex(stage => elapsed >= stage * minute);
 const firstNotice = type => type === 'assigned' || tiers.includes(type);
@@ -214,6 +216,19 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
         recipient ? '' : '无法确定收件人', recipient ? at : null, at, cfg.channel, owner, since);
   }
 
+  function enqueueGroupTimeout(db, cfg, types, lead, batch, body, at, owner, since = null) {
+    const existing = db.prepare(`SELECT 1 FROM wecom_notifications
+      WHERE type = ? AND lead = ? AND batch = ? AND round_since IS ? AND (round_since IS NULL OR owner_id = ?)
+        AND (status = 'sent' OR (status = 'failed' AND (reason = ? OR reason LIKE '%送达结果待核对'))
+          OR (recipient = ? AND (status <> 'skipped' OR reason <> ?)))`);
+    if (types.some(type => existing.get(type, lead, batch, since, owner, timeoutDeliveryUnconfirmed, cfg.chatId, timeoutDestinationChanged))) return;
+    db.prepare(`UPDATE wecom_notifications SET body = ?, status = 'pending', reason = '', attempts = 0, next_at = ?,
+      updated = ?, channel = 'feishu', owner_id = ?, round_since = ?
+      WHERE type = ? AND lead = ? AND batch = ? AND recipient = ? AND status = 'skipped' AND reason = ?`)
+      .run(body, at, at, owner, since, types[0], lead, batch, cfg.chatId, timeoutDestinationChanged);
+    enqueue(db, cfg, types[0], lead, batch, cfg.chatId, body, at, owner, since);
+  }
+
   function cardFor(row, cfg, response, mentions = row.card_mentions ? JSON.parse(row.card_mentions) : []) {
     const timeout = groupTimeoutType(row.type);
     const followup = followupTiers.includes(row.type);
@@ -253,9 +268,8 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
       const index = highestTier(cfg.stages, elapsed);
       if (index === 2 && isWaiting(lead, response)) db.prepare('INSERT OR IGNORE INTO first_response_timeouts VALUES (?, ?, ?, ?, ?)')
         .run(lead.id, batch, owner, businessDate(at), at);
-      if (index < 0 || !(entered >= cfg.deliveryEnabledAt) || !cfg.enabled || !cfg.chatId || !canRemind(lead, response, cfg) ||
-          tiers.slice(index).some(type => existing.get(type, lead.id, batch))) return;
-      enqueue(db, cfg, tiers[index], lead.id, batch, cfg.chatId,
+      if (index < 0 || !(entered >= cfg.deliveryEnabledAt) || !cfg.enabled || !cfg.chatId || !canRemind(lead, response, cfg)) return;
+      enqueueGroupTimeout(db, cfg, tiers.slice(index), lead.id, batch,
         summary + '\n已达 ' + cfg.stages[index] + ' 个工作分钟，待人工首响。', at, owner);
       return;
     }
@@ -281,9 +295,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
     const clock = workingResponseClock(Date.parse(response.since), at, cfg.hours);
     const index = highestTier(cfg.followupStages, clock.elapsed);
     if (!clock.working || index < 0) return;
-    const existing = db.prepare('SELECT 1 FROM wecom_notifications WHERE type = ? AND lead = ? AND batch = ? AND owner_id = ? AND round_since = ?');
-    if (followupTiers.slice(index).some(type => existing.get(type, lead.id, response.roundId, lead.owner.id, response.since))) return;
-    enqueue(db, cfg, followupTiers[index], lead.id, response.roundId, cfg.chatId,
+    enqueueGroupTimeout(db, cfg, followupTiers.slice(index), lead.id, response.roundId,
       String(lead.name).slice(0, 80) + ' · ' + customerTime.format(Date.parse(response.since)) + '\n已达 ' +
       cfg.followupStages[index] + ' 个工作分钟，待回复客户来信。', at, lead.owner.id, response.since);
   }
@@ -430,7 +442,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
   }
 
   function groupTimeoutIssue(row, cfg, lead, first, followup, at) {
-    if (cfg.channel !== 'feishu' || row.channel !== 'feishu' || row.recipient !== cfg.chatId || !cfg.chatId) return '超时播报群或通道已变化';
+    if (cfg.channel !== 'feishu' || row.channel !== 'feishu' || row.recipient !== cfg.chatId || !cfg.chatId) return timeoutDestinationChanged;
     if (!lead || lead.owner?.id !== row.owner_id || lead.wecom?.removed || customerLifecycle(lead).isClosed) return '客户或负责人已变化';
     const isFollowup = followupTiers.includes(row.type);
     const response = isFollowup ? followup : first;
@@ -477,7 +489,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
         WHERE type = ? AND lead = ? AND batch = ? AND recipient = ?`);
       const finishUnsent = db.prepare(`UPDATE wecom_notifications SET status = ?, reason = ?, next_at = ?, updated = ?, channel = ?
         WHERE type = ? AND lead = ? AND batch = ? AND recipient = ? AND next_at = ? AND attempts = ?`);
-      const claim = db.prepare(`UPDATE wecom_notifications SET status = 'failed', reason = '发送结果未确认，已停止自动重试',
+      const claim = db.prepare(`UPDATE wecom_notifications SET status = 'failed', reason = ?,
         next_at = NULL, attempts = attempts + 1, updated = ?, channel = ?
         WHERE type = ? AND lead = ? AND batch = ? AND recipient = ? AND next_at = ? AND attempts = ?`);
       for (const row of due) {
@@ -505,7 +517,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
         if (row.type === 'first-response') reason = '已停止旧版首响规则';
         if (groupDelivery) {
           lead = getLead(row.lead);
-          const first = lead && firstResponse?.snapshot([lead], time).get(lead.id);
+          const first = lead && firstResponse?.snapshot([lead], time, { scopeLocalEvidence: true }).get(lead.id);
           const followup = lead && followupTiers.includes(row.type) && followupResponse?.snapshot([lead], time,
             new Map([[lead.id, first]])).get(lead.id);
           response = followupTiers.includes(row.type) ? followup : first;
@@ -516,7 +528,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
           }
         } else if (firstNotice(row.type)) {
           lead = getLead(row.lead);
-          response = lead && firstResponse?.snapshot([lead], time).get(lead.id);
+          response = lead && firstResponse?.snapshot([lead], time, { scopeLocalEvidence: true }).get(lead.id);
           if (!trackedLead(lead, time, cfg) || !response || lead.wecom.removed || customerLifecycle(lead).isClosed) {
             reason = '客户不在当前首响提醒范围';
           } else if (row.type !== 'assigned' && response.state === 'replied') {
@@ -554,7 +566,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
           finishUnsent.run('dry-run', '', null, time, channel, ...compare);
           continue;
         }
-        if (!claim.run(time, channel, ...compare).changes) continue;
+        if (!claim.run(timeoutDeliveryUnconfirmed, time, channel, ...compare).changes) continue;
         const originalBody = row.body;
         try {
           let messageId;
@@ -574,7 +586,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
               const latest = settings(readConfig());
               const latestAt = now();
               const latestLead = getLead(row.lead);
-              const first = latestLead && firstResponse?.snapshot([latestLead], latestAt).get(latestLead.id);
+              const first = latestLead && firstResponse?.snapshot([latestLead], latestAt, { scopeLocalEvidence: true }).get(latestLead.id);
               const followup = latestLead && followupTiers.includes(row.type) && followupResponse?.snapshot([latestLead], latestAt,
                 new Map([[latestLead.id, first]])).get(latestLead.id);
               const changed = stopped() || !latest.enabled || appId !== feishu.appId() ? '通知投递状态已变化' :

@@ -83,7 +83,9 @@ test('sales-only aliases short-circuit remote work and fuse authorized to-date c
   assert.deepEqual(month.body.members[0], { ...salesMember, attendance: 'present' });
   assert.equal(month.body.members[1].attendance, 'unknown');
   assert.equal((await f.get(bossSalesPath, act('boss', 'tenant-b'))).body.members[0].attendance, 'unknown');
-  assert.equal((await f.get(bossSalesPath, act('hr_admin'))).body.members[0].attendance, 'unknown');
+  const hrSales = await f.get(bossSalesPath, act('hr_admin'));
+  assert.equal(hrSales.body.status, 'forbidden');
+  assert.deepEqual(hrSales.body.members, []);
   assert.equal((await f.get(bossBoardPath + '?range=week')).status, 200);
   assert.equal(f.calls.length, 1);
   const fullMonth = await f.get(bossBoardPath + '?range=month');

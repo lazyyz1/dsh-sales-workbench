@@ -15,14 +15,15 @@ import { createFollowupBridgeServer, followupBridgePath } from './followup-bridg
 import { audioBridgePath, createAudioBridgeServer } from './audio-bridge.mjs';
 import { withRequestPeer } from './core/trusted-web.mjs';
 import { createBossBoardPluginService, loadConfiguredHttpDepartments } from '../boss-board/service.mjs';
+import { bossBoardApiPaths, bossBoardApiPath, bossBoardSalesApiPath } from '../boss-board/board.mjs';
 import { acquireSchedulerLease } from './core/scheduler.mjs';
 
 export { readServiceConfig } from './service-config.mjs';
 
 const bossWeb = path => path === '/boss-board' || path.startsWith('/boss-board-static/') ||
-  ['/api/boss-board/v1/board', '/api/boss-board/v1/departments'].includes(path);
-const bossHarness = new Map(['board', 'departments', 'departments/sales'].map(path =>
-  ['/internal/boss-board/harness/v1/' + path, '/api/boss-board/v1/' + path]));
+  bossBoardApiPaths.includes(path);
+const bossHarness = new Map(bossBoardApiPaths.map(path =>
+  ['/internal/boss-board/harness' + path.slice('/api/boss-board'.length), path]));
 
 function listen(server, port, host) {
   return new Promise((resolve, reject) => {
@@ -85,7 +86,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
 
   async function dispatch(request, trustedTeam = false) {
     const path = new URL(request.url).pathname;
-    if (trustedTeam && bossWeb(path)) return bossBoard.handleWeb(request);
+    if (trustedTeam ? bossWeb(path) : [bossBoardApiPath, bossBoardSalesApiPath].includes(path)) return bossBoard.handleWeb(request);
     if (!trustedTeam && bossHarness.has(path)) {
       if (!isHarness(request)) return reply(401, { error: '需要 Harness 服务身份' });
       if (request.method !== 'GET') return reply(405, { error: '只允许读取' });

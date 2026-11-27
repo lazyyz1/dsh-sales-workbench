@@ -8,6 +8,14 @@ import { transferText } from './customer-transfers.mjs';
 import { followStatusLabels } from './follow-status.mjs';
 
 export const aiTableDefaults = { base: 'UIX5bxioGa3d70sz3hqc1Sw0n6g', table: 'tblmR9Nnw69fpwK4', at: '18:30' };
+export const aiTableOutputColumns = Object.freeze([
+  '客户编号', '客户', '负责销售', '等级', '从哪来', '加好友时间', '第一次回复', '移交记录',
+  '热度', '一句话画像', '客户身份', '教学科目', '所在城市', '学员规模', '想要什么', '感兴趣的',
+  '还没回答的问题', '问过的问题', '客户担心什么', '下次顺口问', 'AI建议下一步', '销售定的下一步',
+  '客户最近说的话', '聊天条数', '客户说了几句', '跟进档案', 'AI更新时间', '下次跟进日期',
+  '客户最后回复', '几天没回', '我们最后发消息', '跟进状态', '状态理由', '成交日期', '成交金额',
+]);
+export const aiTableColumn = (fieldMap, name) => Object.hasOwn(fieldMap || {}, name) ? fieldMap[name].trim() : name;
 
 const smallTalk = /^(?:你好|您好|好的?|嗯+|哦+|收到|谢谢|多谢|了解|可以|明白了?|行|没问题|ok|\[.{1,6}\])[\s，。！？、,.!?~～]*$/i;
 const askLike = /[？?]|怎么|多少|如何|能不能|可以.{0,6}吗|有没有|是什么|什么样/;
@@ -98,7 +106,6 @@ export function createAiTableFill({ folder, load, analysis, readMessages, feishu
 
   const unconfigured = { status: 'unconfigured' };
   const targetKey = config => createHash('sha256').update(JSON.stringify(config)).digest('hex');
-  const field = (config, name) => Object.hasOwn(config.fieldMap || {}, name) ? config.fieldMap[name].trim() : name;
   function guard(app, config, stopped) {
     const key = targetKey(config);
     return () => {
@@ -109,7 +116,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, feishu
 
   async function existingRows(app, config, stopped) {
     const { base, table } = config;
-    const idField = field(config, '客户编号');
+    const idField = aiTableColumn(config.fieldMap, '客户编号');
     const rows = new Map();
     const cursors = new Set();
     let pageToken = '';
@@ -142,7 +149,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, feishu
   async function writeBatch(app, config, action, records) {
     const body = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/records/${action}`,
       { method: 'POST', payload: { records: records.map(record => ({ ...record,
-        fields: Object.fromEntries(Object.entries(record.fields).map(([name, value]) => [field(config, name), value])),
+        fields: Object.fromEntries(Object.entries(record.fields).map(([name, value]) => [aiTableColumn(config.fieldMap, name), value])),
       })) } });
     const returned = body?.data?.records;
     if (!Array.isArray(returned) || returned.length !== records.length ||

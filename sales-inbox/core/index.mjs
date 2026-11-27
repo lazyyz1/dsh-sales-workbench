@@ -416,12 +416,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   const collectorRoutes = createCollectorRoutes({ devices, localWeCom, ownedLeadsFor, readSyncConfig,
     firstResponse, now });
-  const salesBoardProvider = { schemaVersion: 1, permission: 'boss:board', read(query, _context, _signal, actor) {
+  const salesBoardProvider = { schemaVersion: 1, permission: 'sales:board:read', read(query, _context, _signal, actor) {
     const at = Date.parse(query.asOf);
     return salesBoardProjection({ daily, collection: () => collectionEmployees(true),
       quality: quality.summaries, profile: readProfile(), reviewAllowed: can(actor, 'quality:review'),
       customerDetails: can(actor, 'customers:read'), at, dates: boardWindow(at, query.range, query.timezone).dates,
-      scoped: id => canAccessOwner(actor, id, 'boss:board') });
+      scoped: id => canAccessOwner(actor, id, 'sales:board:read') && canAccessOwner(actor, id, 'boss:board') });
   } };
   const bossBoard = createBossBoard({ registry: () => platform, profile: readProfile, now,
     people: () => accounts.members().filter(row => row.status === 'active' && row.feishu_tenant === companyIdentity()?.tenantKey)
@@ -686,6 +686,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     };
   }
   const bossBoardHost = {
+    departments: platform.bossBoardDepartmentProviders().map(provider => ({ ...provider,
+      async read(query, _signal, actor) {
+        const { status, watermark, coverage, metrics, members } = await platform.bossBoardData(provider.id, query, actor);
+        return { status, watermark, coverage, metrics,
+          members: Array.isArray(members) ? members.map(row => ({ personId: row?.personId, attendance: row?.attendance })) : [] };
+      } })),
     readSalesBoard(query, actor) {
       return withReadProjection(() => salesBoardProvider.read(query, null, null, actor));
     },

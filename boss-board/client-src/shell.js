@@ -35,8 +35,8 @@
           setBoard(boardData);
           if (healthData?.departments) setHealthList(healthData.departments);
           setSelectedTab(current => {
-            if (current) return current;
             const visible = (boardData.departments || []).filter(d => d.status !== 'forbidden');
+            if (current && (current === 'overview' || visible.some(d => d.department === current))) return current;
             const active = visible.filter(d => d.status !== 'unconfigured');
             // Smart default: if 1 department is active (e.g. sales), land directly on it;
             // once multiple departments connect, boss can switch freely between Overview and each department.
@@ -48,6 +48,10 @@
         }, failure => {
           if (controller.signal.aborted) return;
           setLoading(false);
+          if (failure.status === 401 || failure.status === 403) {
+            setBoard(null);
+            setHealthList([]);
+          }
           if (failure.status === 401 && onSessionExpired) onSessionExpired();
           setError(failure.message);
         });

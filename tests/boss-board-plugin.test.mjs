@@ -6,7 +6,10 @@ import { createHttpDepartmentProvider } from '../boss-board/http-provider.mjs';
 import { resolveDrilldown } from '../boss-board/drilldowns.mjs';
 import { validateDepartmentSnapshot, verifyDepartmentSnapshotRequest } from '../boss-board/contract.mjs';
 import { buildBossBoardClient } from '../scripts/build-boss-board-client.mjs';
-import { readFileSync } from 'node:fs';
+import fs, { readFileSync } from 'node:fs';
+import { syncBuiltinESMExports } from 'node:module';
+import { actorContext } from '../sales-inbox/platform/authorization.mjs';
+import { RequestError } from '../sales-inbox/core/request-error.mjs';
 
 const at = Date.parse('2026-11-27T08:00:00.000Z');
 const { privateKey, publicKey } = generateKeyPairSync('ed25519');
@@ -39,6 +42,84 @@ const people = [
   { personId: 'P-00000000-0000-0000-0000-000000000001', name: '周佳玥', department: 'sales' },
   { personId: 'P-00000000-0000-0000-0000-000000000002', name: '李俊恒', department: 'sales' },
 ];
+
+test('sales access requires an explicit scoped permission or a legacy board role', async () => {
+  const seen = [];
+  const service = createBossBoardPluginService({ now: () => at, getHost: () => ({ people: () => people,
+    readSalesBoard(query) { seen.push(query); return { status: 'ok' }; } }) });
+  const request = new Request('http://fixture.test/api/boss-board/v1/departments/sales');
+  for (const actor of [actorContext('hr', ['hr_admin', 'sales_rep']),
+    { ...bossActor, permissions: ['boss:board', 'customers:read'], scopeOf: () => 'ALL' },
+    { ...hrOnlyActor, roles: ['hr_admin', 'sales_rep'], permissions: ['boss:board', 'customers:read'] }]) {
+    const board = await (await service.handleApi(request, actor)).json();
+    assert.equal(board.status, 'forbidden');
+    assert.equal(seen.length, 0);
+  }
+  for (const role of ['boss', 'admin', 'owner', 'manager']) {
+    const legacy = { ...bossActor, roles: [role], permissions: ['boss:board'] };
+    assert.equal((await (await service.handleApi(request, legacy)).json()).status, 'ok');
+    assert.equal((await (await service.handleApi(request, actorContext(role, role))).json()).status, 'ok');
+  }
+  const scoped = { ...bossActor, realActorId: people[0].personId,
+    scopeOf: permission => permission === 'sales:board:read' ? 'SELF' : 'ALL' };
+  assert.equal((await (await service.handleApi(request, scoped)).json()).status, 'ok');
+  assert.equal(seen.at(-1).scope, 'SELF');
+  assert.deepEqual(seen.at(-1).personIds, [people[0].personId]);
+});
+
+test('a revoked session during provider work returns 401 JSON and permission errors preserve 403', async () => {
+  const started = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  let revoked = false;
+  const actor = { ...bossActor, assertCurrent() { if (revoked) throw new RequestError(401, '会话已撤销'); } };
+  const host = { profile: () => ({ timezone: 'Asia/Shanghai' }), people: () => people,
+    resolveTeamActor: () => actor, async readSalesBoard() { started.resolve(); return finish.promise; } };
+  const service = createBossBoardPluginService({ now: () => at, getHost: () => host });
+  const request = new Request('http://fixture.test/api/boss-board/v1');
+  const pending = service.handleWeb(request);
+  await started.promise;
+  revoked = true;
+  finish.resolve(makeSalesPayload());
+  const response = await pending;
+  assert.equal(response.status, 401);
+  assert.match(response.headers.get('content-type'), /^application\/json/);
+  assert.deepEqual(await response.json(), { error: '会话已撤销' });
+  host.readSalesBoard = () => { throw new RequestError(403, '权限已变更'); };
+  const blocked = await service.handleApi(request, bossActor);
+  assert.equal(blocked.status, 403);
+  assert.deepEqual(await blocked.json(), { error: '权限已变更' });
+});
+
+test('static assets reuse bytes and validators until their mtime or size changes', async t => {
+  const read = fs.readFileSync;
+  const stat = fs.statSync;
+  const isAsset = file => typeof file === 'string' && /[\\/]boss-board[\\/]web-entry\.js$/.test(file);
+  let reads = 0;
+  let body = Buffer.from('abc');
+  let mtimeMs = 1;
+  t.mock.method(fs, 'readFileSync', (file, ...args) => isAsset(file) ? (reads++, body) : read(file, ...args));
+  t.mock.method(fs, 'statSync', (file, ...args) => isAsset(file) ? { mtimeMs, size: body.length } : stat(file, ...args));
+  syncBuiltinESMExports();
+  t.after(() => { t.mock.restoreAll(); syncBuiltinESMExports(); });
+  const service = createBossBoardPluginService();
+  const handle = init => service.handleWeb(new Request('http://fixture.test/boss-board-static/web-entry.js', init));
+  const first = await handle();
+  assert.equal(await first.text(), 'abc');
+  const validator = first.headers.get('etag');
+  const conditional = () => handle({ headers: { 'if-none-match': validator } });
+  assert.equal((await conditional()).status, 304);
+  assert.equal(await (await handle({ method: 'HEAD' })).text(), '');
+  assert.equal(reads, 1);
+  mtimeMs++;
+  body = Buffer.from('def');
+  const changed = await conditional();
+  assert.equal(changed.status, 200);
+  assert.notEqual(changed.headers.get('etag'), validator);
+  assert.equal(await changed.text(), 'def');
+  body = Buffer.from('extended');
+  assert.equal(await (await handle()).text(), 'extended');
+  assert.equal(reads, 3);
+});
 
 function makeSalesPayload() {
   return {
@@ -153,6 +234,15 @@ test('standalone boss-board serves sales + HTTP HR, isolates sales failures, and
   assert.equal(salesDept.focus[0].drilldown.harnessHash, '#sales-mine?customer=WECOM-lead-1');
   assert.equal(salesDept.focus[0].drilldown.webHref, '/sales/team?customer=WECOM-lead-1');
   assert.equal(salesDept.alerts.find(a => a.category === 'quality').drilldown.harnessHash, '#sales-mine?quality=Q-99');
+
+  const hrBeforeRoot = hrCalls;
+  const root = new Request('http://fixture.test/api/boss-board/v1?range=week');
+  assert.equal((await service.handleWeb(root, { isHarnessManager: true })).status, 200);
+  assert.equal(hrCalls, hrBeforeRoot + 1);
+  const salesOnly = new Request('http://fixture.test/api/boss-board/v1/departments/sales?range=week');
+  const sales = await service.handleWeb(salesOnly, { isHarnessManager: true });
+  assert.equal((await sales.json()).members[1].attendance, 'late');
+  assert.equal(hrCalls, hrBeforeRoot + 1);
 
   // 4. Lightweight /departments health endpoint returns status without fanning out
   const callsBeforeHealth = salesCalls + hrCalls;

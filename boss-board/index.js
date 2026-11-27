@@ -1,4 +1,4 @@
-import { bossBoardDepartmentsApiPath, bossBoardSalesApiPath, bossBoardViewApiPath } from './board.mjs';
+import { bossBoardApiPath, bossBoardApiPaths, bossBoardSalesApiPath } from './board.mjs';
 import { createBossBoardPluginService, loadConfiguredHttpDepartments, jsonResponse } from './service.mjs';
 
 export { createBossBoardPluginService } from './service.mjs';
@@ -25,7 +25,7 @@ async function writeResponse(res, webResponse, method = 'GET') {
   res.end(buf);
 }
 
-function harnessProxy(request, env = process.env) {
+function harnessProxy(request, { isHarnessManager = true } = {}, env = process.env) {
   const base = URL.parse(env.DSH_SALES_CORE_URL || '');
   const token = env.DSH_SALES_CORE_PROXY_TOKEN;
   if (base?.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(base.hostname) ||
@@ -35,9 +35,10 @@ function harnessProxy(request, env = process.env) {
   }
   base.hostname = '127.0.0.1';
   const incoming = new URL(request.url);
-  base.pathname = '/internal/boss-board/harness' + incoming.pathname.slice('/api/boss-board'.length);
+  base.pathname = isHarnessManager ? '/internal/boss-board/harness' + incoming.pathname.slice('/api/boss-board'.length) : incoming.pathname;
   base.search = incoming.search;
-  return fetch(base, { headers: { authorization: 'Bearer ' + token }, redirect: 'error',
+  const headers = isHarnessManager ? { authorization: 'Bearer ' + token } : { cookie: request.headers.get('cookie') || '' };
+  return fetch(base, { method: request.method, headers, redirect: 'error',
     signal: AbortSignal.timeout(10000) }).catch(() => jsonResponse(503, { error: '独立老板看板服务暂不可用' }));
 }
 
@@ -53,8 +54,7 @@ export function apply(ctx) {
   let bossConnection;
   ctx.inject(['connection'], scope => {
     bossConnection = scope.connection;
-    const managerRoutes = [bossBoardViewApiPath, bossBoardDepartmentsApiPath, bossBoardSalesApiPath];
-    for (const path of managerRoutes) {
+    for (const path of bossBoardApiPaths) {
       scope.effect(() => scope.connection.fetch.register({
         path,
         methods: ['GET'],
@@ -68,8 +68,7 @@ export function apply(ctx) {
     const specs = [
       { kind: 'exact', path: '/boss-board' },
       { kind: 'prefix', path: '/boss-board-static' },
-      { kind: 'exact', path: bossBoardViewApiPath },
-      { kind: 'exact', path: bossBoardDepartmentsApiPath },
+      ...bossBoardApiPaths.map(path => ({ kind: 'exact', path })),
     ];
     const disposers = specs.map(spec => ctx.webServer.register({
       kind: spec.kind,
@@ -80,6 +79,10 @@ export function apply(ctx) {
           const isStatic = spec.path === '/boss-board' || spec.path === '/boss-board-static';
           const denied = isStatic ? undefined : bossConnection ? bossConnection.requestRejection(req) : 401;
           if (denied && !getHost() && process.env.DSH_SALES_CORE_URL) {
+            if ([bossBoardApiPath, bossBoardSalesApiPath].includes(spec.path)) {
+              const result = await harnessProxy(webReq, { isHarnessManager: false });
+              return writeResponse(res, result, req.method);
+            }
             return writeResponse(res, jsonResponse(denied, { error: '请先登录 Harness' }), req.method);
           }
           const result = await (!isStatic && !denied ? managerFetch(webReq) : service.handleWeb(webReq));

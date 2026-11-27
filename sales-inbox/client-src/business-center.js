@@ -273,7 +273,7 @@
           caption(board.period.from + ' 至 ' + board.period.to + ' · ' + board.timezone),
         (board?.departments || []).some(dept => dept.status === 'unconfigured') && caption(
           (board.departments.filter(dept => dept.status === 'unconfigured').map(dept => dept.label).join('、')) + ' 还没接入，接入后会显示在这里。'),
-        ...(board?.departments || []).filter(dept => dept.status !== 'unconfigured').map(dept => h('section', { key: dept.department,
+        ...(board?.departments || []).filter(dept => !['unconfigured', 'forbidden'].includes(dept.status)).map(dept => h('section', { key: dept.department,
           className: 'sales-board-card', 'data-state': dept.status },
           h('header', { className: 'sales-person' }, h('div', { className: 'sales-actions' },
             dept.department === 'sales' ? salesIcon() : peopleIcon(), h('h3', null, dept.label)),

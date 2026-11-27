@@ -3,6 +3,7 @@ import { createWorkbenchCore } from './core/index.mjs';
 import { reply } from './core/http.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { routeFor, routeSpecs } from './core/routes.mjs';
+import { harnessTeamRedirect } from './core/team.mjs';
 import { withRequestPeer } from './core/trusted-web.mjs';
 import { localRequest, writeResponse } from './node-http.mjs';
 import { createHarnessSalesFeishuLogin } from './sales-feishu-login.mjs';
@@ -14,6 +15,7 @@ import { createFollowupBridgeRunner } from './followup-bridge.mjs';
 import { createAudioBridgeRunner } from './audio-bridge.mjs';
 
 export const inject = ['webServer'];
+const bossApiPath = path => /^\/api\/boss-board\/v1(?:\/board|\/departments(?:\/sales)?)?$/.test(path);
 
 export function apply(ctx) {
   const protocol = ctx.webServer.protocol || 'http:';
@@ -74,7 +76,7 @@ export function apply(ctx) {
   });
 
   ctx.effect(() => {
-    const disposers = routeSpecs.filter(route => route.transport === 'web').map(spec => ctx.webServer.register({
+    const disposers = routeSpecs.filter(route => route.transport === 'web' && !bossApiPath(route.path)).map(spec => ctx.webServer.register({
       kind: spec.kind, path: spec.path,
       async handler(request, response) {
         try {
@@ -87,13 +89,7 @@ export function apply(ctx) {
             if (rejection) throw new RequestError(rejection, spec.access === 'host'
               ? '请从本机 Harness 打开销售工作台' : '请使用老板登录的 Harness 工作台');
           }
-          if (proxy && request.method === 'GET' && spec.path === '/sales/team' && webRequest.headers.get('sec-fetch-dest') === 'document') {
-            const entry = new URL(webRequest.url).searchParams.get('setup') === '1' ? 'setup' : 'workbench';
-            return writeResponse(response, new Response(null, { status: 302,
-              headers: { Location: '/?sales-entry=' + entry, 'Cache-Control': 'no-store' },
-            }), request.method);
-          }
-          const result = await (proxy ? proxy(spec, webRequest, manager) : core.routes.get(spec.path)(webRequest));
+          const result = await (proxy ? harnessTeamRedirect(webRequest) || proxy(spec, webRequest, manager) : core.routes.get(spec.path)(webRequest));
           await writeResponse(response, result, request.method);
         } catch (error) {
           if (!(error instanceof RequestError)) console.error('[sales-inbox]', error.code || error.name);
@@ -115,7 +111,7 @@ export function apply(ctx) {
         fetchImpl: (_url, init, { peer, publicUrl }) => {
           const bossPlugin = globalThis[Symbol.for('dsh.boss-board.plugin')];
           if (bossPlugin && (publicUrl.pathname === '/boss-board' || publicUrl.pathname.startsWith('/boss-board-static/') ||
-              ['/api/boss-board/v1/board', '/api/boss-board/v1/departments'].includes(publicUrl.pathname))) {
+              bossApiPath(publicUrl.pathname))) {
             return bossPlugin.handleWeb(withRequestPeer(new Request(publicUrl, init), peer), { isHarnessManager: false });
           }
           const spec = routeFor(publicUrl.pathname);

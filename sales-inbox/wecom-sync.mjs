@@ -199,8 +199,9 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
       seen.operation = { signature, id: randomUUID() };
       save(state);
     }
-    await lifecycleLead({ action: 'wecom-lifecycle', corpId, externalId: id, kind, operationId: seen.operation.id, ...extra });
+    const result = await lifecycleLead({ action: 'wecom-lifecycle', corpId, externalId: id, kind, operationId: seen.operation.id, ...extra });
     delete seen.operation;
+    return result;
   }
 
   function reconcile(state, rows, present, complete) {
@@ -216,6 +217,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
       else if (candidates?.size === 1 && complete) seen.owner = [...candidates][0];
       // Existing uncounted missing entries are from the previous synchronizer.
       if (row.removed) state.missing[row.externalId] = { count: 2, removed: true };
+      else if (state.missing[row.externalId]?.removed) delete state.missing[row.externalId];
       else if (!complete && !candidates && !state.missing[row.externalId]?.removed) delete state.missing[row.externalId];
     }
   }
@@ -227,11 +229,13 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
       activeState = state;
       const leads = await leadRows();
       if (!Array.isArray(leads)) throw new Error('工作台没有返回客资列表');
+      const scanStartedAt = now();
       const { present, additions, complete, removalComplete } = await scan(state, false);
       if (rebuild) {
         for (const id of Object.keys(state.seen)) if (state.seen[id].baseline) delete state.seen[id];
         state.baselineDone = false;
         delete state.backfillDone;
+        delete state.intakeSinceApplied;
       }
       reconcile(state, leads, present, complete);
       if (!state.baselineDone) {
@@ -248,6 +252,16 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
       }
       for (const id of additions) {
         if (!Object.hasOwn(state.seen, id)) state.pending[id] ??= { at: new Date(now()).toISOString() };
+      }
+      if (complete && intakeSince && intakeSince !== state.intakeSinceApplied) {
+        if (recoverSinceOnBaseline || Date.parse(intakeSince) < Date.parse(state.intakeSinceApplied)) {
+          for (const id of present.keys()) {
+            if (!state.seen[id]?.baseline) continue;
+            delete state.seen[id];
+            state.pending[id] ??= { at: new Date(now()).toISOString() };
+          }
+        }
+        state.intakeSinceApplied = intakeSince;
       }
       if (complete) {
         for (const id of Object.keys(state.pending)) if (!present.has(id)) delete state.pending[id];
@@ -357,8 +371,9 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
         if (count < 2 || processed >= maxPerTick) continue;
         processed++;
         try {
-          await lifecycle(state, id, 'removed');
-          state.missing[id].removed = true;
+          const result = await lifecycle(state, id, 'removed', { scanStartedAt });
+          if (result?.staleObservation) delete state.missing[id];
+          else state.missing[id].removed = true;
           save(state);
         } catch (error) { warn(`记录 ${id} 流失失败：${error.message}`); }
       }

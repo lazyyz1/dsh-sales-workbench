@@ -14,9 +14,8 @@ export function canActor(actor, permission) {
   if (!actor || typeof actor !== 'object') return false;
   if (actor.permissions?.includes(permission)) return true;
   // Backward compatibility: legacy boss/admin/owner/manager with boss:board can read sales board.
-  if (permission === 'sales:board:read' && actor.permissions?.includes('boss:board') &&
-      (actor.permissions?.includes('customers:read') ||
-       actor.roles?.some(role => ['boss', 'admin', 'owner', 'manager'].includes(role)))) {
+  if (permission === 'sales:board:read' && !actor.scopeOf && actor.permissions?.includes('boss:board') &&
+      actor.roles?.some(role => ['boss', 'admin', 'owner', 'manager'].includes(role))) {
     return true;
   }
   return false;
@@ -25,7 +24,7 @@ export function canActor(actor, permission) {
 export function canAccessOwner(actor, ownerId, permission) {
   if (actor === 'manager') return true;
   if (!canActor(actor, permission)) return false;
-  const scope = actor.scopeOf?.(permission) ?? actor.dataScope ?? 'ALL';
+  const scope = actor.scopeOf?.(permission) ?? actor.dataScope;
   if (scope === 'ALL') return true;
   if (!ownerId) return false;
   return actor.realActorId === ownerId ||
@@ -39,9 +38,13 @@ export function createBossBoardRegistry({ providers = [], now = Date.now } = {})
 
   function register(provider) {
     if (!provider?.id) throw new Error('Boss Board provider requires id');
+    if (provider.id === 'hr') localCache.clear();
     byId.set(provider.id, provider);
     return () => {
-      if (byId.get(provider.id) === provider) byId.delete(provider.id);
+      if (byId.get(provider.id) !== provider) return;
+      byId.delete(provider.id);
+      localHealth.delete(provider.id);
+      if (provider.id === 'hr') localCache.clear();
     };
   }
 
@@ -54,7 +57,7 @@ export function createBossBoardRegistry({ providers = [], now = Date.now } = {})
       id,
       label: provider?.name || preset?.label || id,
       order: provider?.order ?? preset?.order ?? 100,
-      permission: provider?.permission || preset?.permission || (id + ':board:read'),
+      permission: id === 'sales' ? preset.permission : provider?.permission || preset?.permission || (id + ':board:read'),
       description: preset?.description || '',
       configured: Boolean(provider && provider.enabled !== false),
       disabled: Boolean(provider && provider.enabled === false),
@@ -73,10 +76,10 @@ export function createBossBoardRegistry({ providers = [], now = Date.now } = {})
     const provider = byId.get(id);
     if (!provider) return { meta, provider: null };
     if (provider.enabled === false) return { meta, provider, disabled: true };
-    const deptScope = actor === 'manager' ? 'ALL' : actor?.scopeOf?.(meta.permission);
+    const deptScope = actor === 'manager' ? 'ALL' : actor.scopeOf?.(meta.permission) ?? actor.dataScope;
     const personIds = Object.freeze((query.personIds || []).filter(personId =>
       canAccessOwner(actor, personId, 'boss:board') &&
-      (!deptScope || canAccessOwner(actor, personId, meta.permission))));
+      canAccessOwner(actor, personId, meta.permission)));
     const scope = query.scope === 'SELF' || deptScope === 'SELF' ? 'SELF'
       : query.scope === 'TEAM' || deptScope === 'TEAM' ? 'TEAM' : query.scope;
     const scopedQuery = Object.freeze({
@@ -134,7 +137,7 @@ export function createBossBoardRegistry({ providers = [], now = Date.now } = {})
     const { provider, scopedQuery, access } = auth;
     const started = now();
     const signal = AbortSignal.timeout(1500);
-    return new Promise((resolve) => {
+    return new Promise((resolve, reject) => {
       const timedOut = () => {
         localHealth.set(id, { status: 'delayed', latencyMs: Math.round(now() - started), watermark: localHealth.get(id)?.watermark ?? null, savedAt: now() });
         resolve({ status: 'delayed' });
@@ -151,7 +154,8 @@ export function createBossBoardRegistry({ providers = [], now = Date.now } = {})
           }
           resolve(value || { status: 'delayed' });
         })
-        .catch(() => {
+        .catch(error => {
+          if (error?.status === 401 || error?.status === 403) return reject(error);
           localHealth.set(id, { status: 'delayed', latencyMs: Math.max(0, Math.round(now() - started)), watermark: localHealth.get(id)?.watermark ?? null, savedAt: now() });
           resolve({ status: 'delayed' });
         })

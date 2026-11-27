@@ -36,8 +36,9 @@ export function createIntake({ storage, readSyncConfig, leads, directory, fetchI
     }
 
     const existing = leads.getLead(weComCustomerId(corpId, externalId));
-    const lifecycle = (kind, extra = {}) => leads.applyLifecycle({ corpId, externalId, kind,
-      operationId: id + '-' + kind, ...extra }, at);
+    const lifecycle = (kind, extra = {}) => leads.applyLifecycle(
+      { corpId, externalId, kind, operationId: id + '-' + kind, ...extra }, at,
+      { observedByCallback: ['restored', 'matching-clues', 'owner-changed'].includes(kind) });
     if (type === 'transfer_fail') {
       if (existing) await lifecycle('transfer-failed', { memberId, reason: event.reason });
       return;
@@ -64,7 +65,9 @@ export function createIntake({ storage, readSyncConfig, leads, directory, fetchI
     }
     if (!existing) {
       if (!earliest) throw new Error('企微尚未返回有效的添加时间');
-      await leads.ingestNewCustomer(contactImport(corpId, externalId, contact, earliest, await knownName(earliest.userid)), at);
+      const result = await leads.ingestNewCustomer(contactImport(corpId, externalId, contact, earliest, await knownName(earliest.userid)),
+        at, { observedByCallback: true });
+      if (!result.created) await lifecycle('restored');
       return;
     }
     const current = contact.follows.find(follow => follow.userid === existing.wecom.memberId);
@@ -76,7 +79,7 @@ export function createIntake({ storage, readSyncConfig, leads, directory, fetchI
       if (removal && existing.wecom.memberId === memberId) await lifecycle('removed');
       return;
     }
-    if (existing.wecom.removed && type === 'add_external_contact') await lifecycle('restored');
+    if (type === 'add_external_contact') await lifecycle('restored');
     const changes = { memberId: next.userid, matchingClues: matchingClues(contact, next) };
     if (current) await lifecycle('matching-clues', changes);
     else await lifecycle('owner-changed', { ...changes, ownerName: await knownName(next.userid) });

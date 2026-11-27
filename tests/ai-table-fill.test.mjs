@@ -9,12 +9,25 @@ import { createFeishuApi, createFeishuTransport } from '../sales-inbox/feishu-ap
 import { createScheduler } from '../sales-inbox/core/scheduler.mjs';
 import { resolveDailyTarget } from '../sales-inbox/core/feishu.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
+import { createFeishuTargets } from '../sales-inbox/core/feishu-targets.mjs';
 import { reconcileSetupTables } from '../sales-inbox/core/setup-tables.mjs';
 import { dailyUploadFields, dailyFirstResponseFields } from '../sales-inbox/daily-upload.mjs';
 
 const fixtureLead = () => ({ id: 'C-1', name: '客户', owner: { id: 'P-1', name: '甲' } });
 const matchesSearch = path => path.includes('/records/search?');
 const deferred = () => Promise.withResolvers();
+
+test('AI output mapping is normalized and rejects collisions with any default output column', () => {
+  const aiTable = { enabled: true, base: 'aiBase', table: 'aiTable', at: '18:30' };
+  const targets = createFeishuTargets({ readConfig: () => ({ tenantKey: 'tenant', aiTable }), tenantKey: () => 'tenant', legacy: false });
+  for (const fieldMap of [{ 移交记录: '客户编号' }, { 移交记录: ' 客户编号 ' }, { 客户: '成交金额' },
+    { 客户: '同一列 ', 等级: ' 同一列' }, { 客户: '   ' }]) {
+    aiTable.fieldMap = fieldMap;
+    assert.equal(targets.aiTable(), null, JSON.stringify(fieldMap));
+  }
+  aiTable.fieldMap = { 移交记录: ' 客户编号 ', 客户编号: ' 唯一 ID ' };
+  assert.deepEqual(targets.aiTable().fieldMap, { 移交记录: '客户编号', 客户编号: '唯一 ID' });
+});
 
 function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals, messages } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'ai-table-fill-'));

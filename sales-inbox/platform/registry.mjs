@@ -142,6 +142,9 @@ export function createPlatformRegistry({ storage, manifests, now = Date.now }) {
 
   return { init, start, stop, dispatch, context: id => contexts.get(id), outbox,
     bossBoardDepartments: () => [...modules.values()].filter(module => module.bossBoardProvider).map(module => module.id),
+    bossBoardDepartmentProviders: () => [...modules.values()].filter(module => module.id !== 'sales' && module.bossBoardProvider)
+      .map(({ id, name, version, bossBoardProvider: provider }) => ({ id, name, revision: version,
+        permission: provider.permission, enabled: provider.enabled })),
     cachedBossBoardAttendance(query, actor) {
       const auth = boardAccess('hr', query, actor);
       if (!auth?.provider || auth.provider.schemaVersion !== 1) return null;

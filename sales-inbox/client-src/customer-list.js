@@ -436,6 +436,7 @@
         window.history.replaceState(null, '', target.pathname + target.search + target.hash);
         go('customers');
       }
+      const standaloneTeamWeb = teamMode && (() => { try { return window.top === window; } catch { return true; } })();
       const openStandaloneBoard = () => {
         try {
           if (window.top && window.top !== window && window.top.location.origin === window.location.origin) {
@@ -889,6 +890,7 @@
             h('div', { className: 'sales-page-title' }, h('h1', null, '销售'), h('p', { className: 'sales-subtitle' },
               temporarySalesView ? data.person.name + ' · 销售视角' : '新客户、回复速度、跟进和日报，都在这里')),
             tab === 'customers' && h('div', { className: 'sales-actions' },
+              standaloneTeamWeb && boardAccess && quietButton('老板看板 ↗', { onClick: () => window.location.assign('/boss-board') }),
               data?.viewMode && button(data.viewMode === 'sales' ? '返回管理员视角' : '进入销售视角',
                 { disabled: busy, onClick: () => void switchViewMode() }),
               teamMode && !manager && h(CollectionPill, { revision: data, collection: data?.collection }),

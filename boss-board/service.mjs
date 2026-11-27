@@ -1,11 +1,9 @@
 import { createHash } from 'node:crypto';
-import { existsSync, readFileSync } from 'node:fs';
+import { existsSync, readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
-  bossBoardDepartmentsApiPath,
-  bossBoardSalesApiPath,
-  bossBoardViewApiPath,
+  bossBoardApiPaths,
   createStandaloneBossBoard,
 } from './board.mjs';
 import { createHttpDepartmentProvider } from './http-provider.mjs';
@@ -20,12 +18,22 @@ function jsonResponse(status, body) {
   });
 }
 
+function apiError(error) {
+  if (error?.status === 401 || error?.status === 403) {
+    return jsonResponse(error.status, { error: error.message || '请重新登录工作台' });
+  }
+  throw error;
+}
+
 function staticAsset(file, contentType) {
   let cached;
   return request => {
-    const body = readFileSync(file);
-    const etag = '"' + createHash('sha256').update(body).digest('hex').slice(0, 16) + '"';
-    cached = { body, etag };
+    const { mtimeMs, size } = statSync(file);
+    if (!cached || cached.mtimeMs !== mtimeMs || cached.size !== size) {
+      const body = readFileSync(file);
+      const etag = '"' + createHash('sha256').update(body).digest('hex').slice(0, 16) + '"';
+      cached = { body, etag, mtimeMs, size };
+    }
     const headers = {
       'content-type': contentType,
       'cache-control': 'no-cache',
@@ -63,7 +71,7 @@ export function loadConfiguredHttpDepartments(env = process.env, logger = consol
   return list;
 }
 
-export function createBossBoardPluginService({ getHost = () => null, httpProviders = [], now = Date.now, logger = console } = {}) {
+export function createBossBoardPluginService({ getHost = () => null, httpProviders = [], now = Date.now } = {}) {
   const registry = createBossBoardRegistry({
     providers: [
       {
@@ -83,9 +91,21 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
     ],
     now,
   });
+  const configured = new Set(httpProviders.map(provider => provider.id));
+  let hostProviders = [];
+  let currentHost;
+  function getRegistry() {
+    const host = getHost();
+    if (host !== currentHost) {
+      for (const dispose of hostProviders) dispose();
+      hostProviders = (host?.departments || []).filter(provider => !configured.has(provider.id)).map(registry.register);
+      currentHost = host;
+    }
+    return registry;
+  }
 
   const board = createStandaloneBossBoard({
-    registry: () => registry,
+    registry: getRegistry,
     profile: () => getHost()?.profile?.() || { timezone: 'Asia/Shanghai' },
     people: () => getHost()?.people?.() || [],
     now,
@@ -98,7 +118,7 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
 
   async function handleApi(request, actor) {
     if (!actor) return jsonResponse(401, { error: '请先登录工作台' });
-    return await board(request, actor);
+    return board(request, actor).catch(apiError);
   }
 
   async function handleWeb(request, { isHarnessManager = false } = {}) {
@@ -119,7 +139,7 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
       if (!['GET', 'HEAD'].includes(request.method)) return jsonResponse(405, { error: '操作方式不支持' });
       return staticFiles.get(url.pathname)(request);
     }
-    if ([bossBoardViewApiPath, bossBoardDepartmentsApiPath, bossBoardSalesApiPath].includes(url.pathname)) {
+    if (bossBoardApiPaths.includes(url.pathname)) {
       const host = getHost();
       if (!host) return jsonResponse(503, { status: 'unconfigured', error: '老板看板服务尚未连接' });
       let actor = null;
@@ -127,7 +147,9 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
         actor = host.harnessBossActor?.();
         if (!actor) return jsonResponse(503, { status: 'unconfigured', error: '老板看板身份服务尚未连接' });
       } else if (host?.resolveTeamActor) {
-        const resolved = await host.resolveTeamActor(request);
+        let resolved;
+        try { resolved = await host.resolveTeamActor(request); }
+        catch (error) { return apiError(error); }
         if (resolved instanceof Response) return resolved;
         actor = resolved;
       }

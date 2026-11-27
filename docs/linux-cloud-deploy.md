@@ -16,7 +16,7 @@
 2. 创建无登录权限的系统用户及组 `dsh-sales`。代理模式另建 `dsh-harness` 用户及组。把 `deploy/linux/systemd/` 下对应的单元安装到 `/etc/systemd/system/`。
 3. 从 `deploy/linux/config/` 安装 `core.json.example` 和 `core.env.example` 为 `/etc/dsh-sales/core.json` 和 `core.env`。JSON 需允许 `dsh-sales` 读取。有秘密的环境文件由 root 持有并设为 `0600`，由 systemd 注入。填写 HTTPS 域名、反代凭据与飞书 OAuth。Core 的代理令牌和反代密钥各用 `openssl rand -hex 32` 独立生成。代理模式安装 `harness.env`，与 Core 使用相同代理令牌。进程内模式使用 `core.env`。
 4. 加密配置使用 `DSH_SALES_CONFIG_KEY`（64 位十六进制）。全新实例也可让 Core 生成服务用户持有的 `0600` 文件密钥。已有加密配置时，预检会尝试解密全部配置段。密钥资料单独保管。
-5. 运行 `systemctl daemon-reload` 后选择一种模式。服务自动运行预检。在私有 Harness 设置向导核对公司租户、飞书 App、企微客户联系 CorpID/Secret 与员工身份。Boss Board 的公网 API 根据团队会话及账号角色返回结果。
+5. 运行 `systemctl daemon-reload` 后选择一种模式。服务自动运行预检。若 Node.js 24 不在 `/usr/bin/node`，在对应环境文件用 `DSH_NODE` 指定绝对路径，预检和启动会共用该路径。在私有 Harness 设置向导核对公司租户、飞书 App、企微客户联系 CorpID/Secret 与员工身份。Boss Board 的公网 API 根据团队会话及账号角色返回结果。
 
 ~~~bash
 # 独立 Core

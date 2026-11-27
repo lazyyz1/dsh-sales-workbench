@@ -132,7 +132,8 @@ test('group mentions prefer an app-scoped open ID, safely fall back by unique ex
   const people = new Map([
     ['bound', { ...person, name: '同名销售' }],
     ['pending', { name: '新销售', status: 'pending-login', wecom_corp_id: 'wwFixture' }],
-    ['wrong-app', { ...person, name: '另一应用销售', wecom_name: '企微销售' }],
+    ['outside-group', { ...person, name: '企微销售' }],
+    ['unbound', { ...person, feishu_app_id: 'other-app', name: '另一应用销售', wecom_name: '企微销售' }],
     ['ambiguous', { ...person, name: '同名销售' }],
     ['absent', { ...person, name: '暂未进群' }],
     ['foreign', { ...person, name: '新销售', feishu_tenant: 'foreign' }],
@@ -145,7 +146,7 @@ test('group mentions prefer an app-scoped open ID, safely fall back by unique ex
   const notify = createFeishuNotify({ companyIdentity, now: () => time,
     readConfig: () => ({ corpId: 'wwFixture', notify: { feishu: { appId, appSecret: 'fixture' } } }),
     directory: { get: id => people.has(id) ? { ...people.get(id), id } : undefined,
-      feishuOpenIdFor: id => ({ bound: 'ou_bound', 'wrong-app': 'ou_missing' })[id] },
+      feishuOpenIdFor: id => ({ bound: 'ou_bound', 'outside-group': 'ou_missing' })[id] },
     async fetchImpl(url, init) {
       const { pathname, searchParams } = new URL(url);
       if (pathname.endsWith('/tenant_access_token/internal')) return Response.json({ code: 0, tenant_access_token: 'fixture', expire: 7200 });
@@ -167,7 +168,8 @@ test('group mentions prefer an app-scoped open ID, safely fall back by unique ex
   const matches = await notify.resolveGroupMentions('oc_fixture', [...people.keys()]);
   assert.deepEqual(matches.get('bound'), { openId: 'ou_bound', inGroup: true, matchedBy: 'open_id' });
   assert.deepEqual(matches.get('pending'), { openId: 'ou_pending', inGroup: true, matchedBy: 'name' });
-  assert.equal(matches.get('wrong-app').openId, 'ou_wecom');
+  assert.deepEqual(matches.get('outside-group'), { openId: null, inGroup: false, reason: 'not-in-group' });
+  assert.deepEqual(matches.get('unbound'), { openId: 'ou_wecom', inGroup: true, matchedBy: 'name' });
   assert.equal(matches.get('ambiguous').reason, 'ambiguous-name');
   assert.equal(matches.get('absent').reason, 'not-in-group');
   assert.equal(matches.get('foreign').reason, 'person-unavailable');

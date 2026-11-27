@@ -6,6 +6,7 @@ export const bossBoardApiPath = '/api/boss-board/v1';
 export const bossBoardViewApiPath = '/api/boss-board/v1/board';
 export const bossBoardDepartmentsApiPath = '/api/boss-board/v1/departments';
 export const bossBoardSalesApiPath = '/api/boss-board/v1/departments/sales';
+export const bossBoardApiPaths = Object.freeze([bossBoardApiPath, bossBoardViewApiPath, bossBoardDepartmentsApiPath, bossBoardSalesApiPath]);
 
 const scalar = value => typeof value === 'string' ? value.slice(0, 120) : '';
 const iso = value => value != null && Number.isFinite(+new Date(value)) ? new Date(value).toISOString() : null;
@@ -230,7 +231,8 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
           return enrichSalesBoard(base(id, meta.label, query, result?.status || 'ok'), result);
         }
         return externalBoard(id, meta.label, query, result, roster);
-      } catch {
+      } catch (error) {
+        if (error?.status === 401 || error?.status === 403) throw error;
         return base(id, meta.label, query, 'delayed');
       }
     }

@@ -309,11 +309,12 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     return { pending: pending.length, recent: pending.slice(-20).map(([customerId, job]) => ({ customerId, ...job })) };
   }
 
-  async function ingestNewCustomer(body, at) {
+  async function ingestNewCustomer(body, at, { observedByCallback = false } = {}) {
     const id = weComCustomerId(body.corpId, body.externalId);
     const created = storage.transaction(() => {
       if (storage.getCustomer(id)) return false;
       const lead = prepareWeComImport(body, at, null, RequestError, resolveOwner);
+      if (observedByCallback) lead.wecom.observedAt = now();
       storage.insertCustomer({ ...lead, feishuSync: '同步中' });
       intakeUploads.set(id, { attempts: 0, issue: '', next: now() });
       return true;
@@ -330,18 +331,25 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     return ingestNewCustomer(body, at);
   }
 
-  async function applyLifecycle(body, at) {
+  async function applyLifecycle(body, at, { observedByCallback = false } = {}) {
     const id = weComCustomerId(body.corpId, body.externalId);
     return handleWeComLead(id, async () => {
-      let changed;
+      let changed = false;
+      let staleObservation = false;
       const lead = storeLead(storage, id, current => {
         const previous = current && projectLead(current);
+        if (body.kind === 'removed' && Number.isFinite(body.scanStartedAt) &&
+            previous?.wecom?.observedAt >= body.scanStartedAt) {
+          staleObservation = true;
+          return;
+        }
         const next = applyWeComLifecycle(previous, body, at, RequestError, resolveOwner);
         changed = next !== previous;
+        if (observedByCallback) return { ...next, wecom: { ...next.wecom, observedAt: now() } };
         return changed ? next : undefined;
       });
       if (changed && body.kind !== 'matching-clues') localWeCom.queueDossier(id);
-      return { lead: getLead(lead.id), changed };
+      return { lead: getLead(lead.id), changed, ...(staleObservation && { staleObservation }) };
     });
   }
 

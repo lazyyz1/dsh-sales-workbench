@@ -138,14 +138,15 @@ test('Linux core polls under the scheduler, releases SQLite before network, and 
   await core.stop();
 });
 
-test('core intakeSince recovers qualifying cutover contacts in chronological order on the initial scan', async t => {
+test('core intakeSince recovers qualifying contacts after a baseline and when the cutoff moves earlier', async t => {
   const { createWeComApiSync } = await import('../sales-inbox/core/wecom-api-sync.mjs');
   const dataDir = init(t);
   const now = () => Date.parse('2026-11-27T09:00:00Z');
   const seen = [];
+  let intakeSince;
   const date = { early: 120, earlier: 180, older: 600 };
   const daemon = createWeComApiSync({ storage: initializeWorkbench(dataDir), now, logger: quiet, enabled: () => true,
-    readConfig: () => ({ corpId, secret, callGapMs: 0, intakeSince: '2026-11-27T08:56:00Z' }),
+    readConfig: () => ({ corpId, secret, callGapMs: 0, intakeSince }),
     listLeads: () => [], ingestNewCustomer: body => { seen.push(body.externalId); return { created: true }; },
     applyLifecycle: () => assert.fail('no removal in cutoff mode'),
     async fetchImpl(raw) {
@@ -160,10 +161,21 @@ test('core intakeSince recovers qualifying cutover contacts in chronological ord
     } });
   daemon.start();
   await daemon.tick();
-  assert.deepEqual(seen, ['earlier', 'early']);
-  assert.equal(daemon.state().seen.older.baseline, true);
+  assert.deepEqual(seen, []);
+  assert.equal(daemon.state().baselineDone, true);
+  assert.equal(daemon.state().seen.early.baseline, true);
+  intakeSince = '2026-11-27T08:56:00Z';
   await daemon.ensure();
   assert.deepEqual(seen, ['earlier', 'early']);
+  assert.equal(daemon.state().seen.older.baseline, true);
+  assert.equal(daemon.state().intakeSinceApplied, intakeSince);
+  await daemon.ensure();
+  assert.deepEqual(seen, ['earlier', 'early']);
+  intakeSince = '2026-11-27T08:50:00Z';
+  await daemon.ensure();
+  assert.deepEqual(seen, ['earlier', 'early', 'older']);
+  assert.equal(daemon.state().intakeSinceApplied, intakeSince);
+  assert.deepEqual(daemon.state().pending, {});
   await daemon.stop();
 });
 
@@ -189,6 +201,79 @@ test('unchecked Feishu targets make zero calls and retired rules match tenant, b
   await reconcileSetupTables({ api: { authorized: reject }, config: { get: () => ({}) }, targets,
     provision: true, signal: new AbortController().signal });
   assert.equal(remote, 0);
+});
+
+test('the second missing scan cannot remove a customer restored by a WeCom callback during the scan', { timeout: 8000 }, async t => {
+  const dataDir = init(t, { corpId, secret, intervalSec: 30, callGapMs: 0,
+    intake: { callback: { enabled: true, token: 'fixture', encodingAESKey: 'a'.repeat(43) } } });
+  const storage = initializeWorkbench(dataDir);
+  const state = () => storage.doc('wecom-api-sync').get(corpId);
+  const events = storage.doc('wecom-callback-events');
+  const timers = new Map();
+  const externalId = 'recovering';
+  const customerId = weComCustomerId(corpId, externalId);
+  let at = Date.parse('2026-11-27T09:00:00Z');
+  let present = [];
+  let detailVisible = true;
+  let pauseScan = false;
+  const scanning = Promise.withResolvers();
+  const finishScan = Promise.withResolvers();
+  const core = createWorkbenchCore({ dataDir, logger: quiet,
+    config: { cloud: true, platform: 'linux', env: { DSH_SALES_CONFIG_KEY: 'b'.repeat(64) } },
+    clock: { now: () => at, setInterval(fn) { timers.set(fn, fn); return fn; }, clearInterval(fn) { timers.delete(fn); } },
+    async fetch(raw) {
+      const url = new URL(raw);
+      if (url.pathname.endsWith('/gettoken')) return Response.json({ errcode: 0, access_token: 'fixture' });
+      if (url.pathname.endsWith('/get_follow_user_list')) return Response.json({ errcode: 0, follow_user: ['owner'] });
+      if (url.pathname.endsWith('/list')) {
+        if (pauseScan) { scanning.resolve(); await finishScan.promise; }
+        return Response.json({ errcode: 0, external_userid: present });
+      }
+      if (url.pathname.endsWith('/externalcontact/get')) return Response.json(detailVisible ? {
+        errcode: 0, external_contact: { external_userid: externalId, name: 'Fixture' },
+        follow_user: [{ userid: 'owner', createtime: at / 1000 - 60 }],
+      } : { errcode: 60136 });
+      if (url.pathname.endsWith('/user/get')) return Response.json({ errcode: 0, name: 'Seller' });
+      assert.fail(url.href);
+    } });
+  t.after(async () => { finishScan.resolve(); await core.stop(); });
+  await core.start();
+  async function scan() {
+    const result = await core.routes.get('/sales/api/lead')(request('/sales/api/lead', { action: 'sync-now' }));
+    assert.equal(result.status, 200, await result.clone().text());
+  }
+  const lead = () => storage.getCustomer(customerId)?.body;
+  await scan();
+  present = [externalId];
+  await scan();
+  assert.equal(lead().name, 'Fixture');
+  present = [];
+  await scan();
+  assert.equal(state().missing[externalId].count, 1);
+  pauseScan = true;
+  const second = scan();
+  await scanning.promise;
+  const observed = async (id, type, visible) => {
+    detailVisible = visible;
+    at += 1000;
+    events.set(id, { event: { id, corpId, externalId, memberId: 'owner', type, occurred: at / 1000 }, attempts: 0, next: at });
+    const timer = [...timers.values()][core.health().scheduler.timers.indexOf('intake')];
+    timer();
+    while ((events.get(id)?.doneAt ?? 0) === 0 && events.get(id)?.attempts === 0) await new Promise(setImmediate);
+    assert.equal(events.get(id).doneAt, at);
+  };
+  await observed('fixture-delete', 'del_external_contact', false);
+  assert.equal(lead().wecom.removed, true);
+  await observed('fixture-restore', 'add_external_contact', true);
+  assert.equal(lead().wecom.removed, false);
+  assert.equal(lead().wecom.observedAt, at);
+  finishScan.resolve();
+  await second;
+  assert.equal(lead().wecom.removed, false);
+  assert.equal(lead().queueOverride, 'following');
+  assert.equal(lead().events.filter(row => row.type === 'wecom-removed').length, 1);
+  assert.equal(state().missing[externalId], undefined);
+  await core.stop();
 });
 
 test('AI runs honor the customer ID map and stop before writing a second batch after a target change', async t => {

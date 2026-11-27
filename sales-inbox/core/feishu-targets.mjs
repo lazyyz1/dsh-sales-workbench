@@ -1,4 +1,4 @@
-import { aiTableDefaults } from '../ai-table-fill.mjs';
+import { aiTableColumn, aiTableDefaults, aiTableOutputColumns } from '../ai-table-fill.mjs';
 import { legacyRetiredTable } from '../retired-tables.mjs';
 
 const token = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
@@ -29,10 +29,12 @@ export function createFeishuTargets({ readConfig, tenantKey, legacy = true, lega
     const row = scoped('aiTable');
     if (row?.enabled !== true || !token(row.base) || !token(row.table) ||
         !/^([01]\d|2[0-3]):[0-5]\d$/.test(row.at || '') || retired(row.base, row.table).status === 'retired') return null;
-    const fieldMap = row.fieldMap ?? {};
-    if (!fieldMap || typeof fieldMap !== 'object' || Array.isArray(fieldMap) ||
-        Object.values(fieldMap).some(value => typeof value !== 'string' || !value.trim() || value.length > 100) ||
-        new Set(Object.values(fieldMap)).size !== Object.keys(fieldMap).length) return null;
+    const mapping = row.fieldMap ?? {};
+    if (typeof mapping !== 'object' || Array.isArray(mapping) ||
+        Object.values(mapping).some(value => typeof value !== 'string')) return null;
+    const fieldMap = Object.fromEntries(Object.entries(mapping).map(([key, value]) => [key, value.trim()]));
+    const names = [...new Set([...aiTableOutputColumns, ...Object.keys(fieldMap)])].map(name => aiTableColumn(fieldMap, name));
+    if (names.some(name => !name || name.length > 100) || new Set(names).size !== names.length) return null;
     return { base: row.base, table: row.table, at: row.at, tenantKey: tenantKey(), fieldMap };
   }
   function retired(base, tableId) {

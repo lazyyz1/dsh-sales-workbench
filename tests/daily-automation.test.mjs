@@ -10,6 +10,7 @@ import { createDiagnosisReviews } from '../sales-inbox/diagnosis-review.mjs';
 import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { businessDate, createSalesDaily, dailySettings, makeDailyReport } from '../sales-inbox/sales-daily.mjs';
 import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
+import { createReportServices } from '../sales-inbox/core/reports.mjs';
 
 const date = '2026-11-23';
 const time = clock => date + 'T' + clock + ':00+08:00';
@@ -46,7 +47,7 @@ test('daily chat gives each actual sender credit across a handoff and deduplicat
   assert.equal(result.total.followed, 1);
 });
 
-function fixture(t, includeLead = () => true) {
+function fixture(t, includeLead = () => true, readProfile) {
   const folder = mkdtempSync(join(tmpdir(), 'sales-daily-automation-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const corpId = 'wwFixture';
@@ -85,6 +86,7 @@ function fixture(t, includeLead = () => true) {
   const sent = [];
   const uploadErrors = [];
   let interceptLookup;
+  let loseWriteResponse = false;
   const create = () => {
     const dailyUpload = createDailyUpload({ file: join(folder, 'personnel-feishu-sync.json'), url: 'https://fixture.test/base',
       table: 'fixture-only', dateFor: businessDate,
@@ -106,11 +108,15 @@ function fixture(t, includeLead = () => true) {
         const id = remote.get(key)?.id || 'rec' + String(remote.size + 1);
         remote.set(key, { id, fields });
         writes.push(fields);
+        if (loseWriteResponse) {
+          loseWriteResponse = false;
+          throw new Error('fixture lost the write response');
+        }
         return {};
       },
     });
     return createSalesDaily({ ...reviews, loadLeads: () => leads, peopleFor: () => people, readMessages, dailyUpload, includeLead,
-      readDailyConfig: () => config.daily, now: () => now, commitReviewChanges: store.commitCustomerAnalysis,
+      readDailyConfig: () => config.daily, readProfile, now: () => now, commitReviewChanges: store.commitCustomerAnalysis,
       reportUploadError: error => uploadErrors.push(error) });
   };
   const use = create();
@@ -125,6 +131,7 @@ function fixture(t, includeLead = () => true) {
   const call = (actor, body, day = date, handle = use) => handle(new Request('https://fixture.test/daily?view=personnel-preview&date=' + day,
     body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}), actor);
   return { a, b, leads, use, create, notify, call, config, remote, writes, sent, uploadErrors, reviews,
+    loseWriteResponse: () => { loseWriteResponse = true; },
     modelCalls: () => modelCalls, setCommunicationStatus: status => { communicationStatus = status; },
     clock: value => { now = Date.parse(value); }, intercept: fn => { interceptLookup = fn; } };
 }
@@ -239,6 +246,68 @@ test('automatic upload rechecks evidence immediately before writing after a remo
   assert.match(env.uploadErrors[0].message, /日报证据有更新/);
   await env.create().tick();
   assert.equal(env.writes.length, 0);
+});
+
+test('manual finalization locks a recovered automatic daily row without rewriting matching fields', async t => {
+  const profile = { timezone: 'Asia/Shanghai', revision: 1, automation: { autoUploadDaily: true },
+    daily: { catchupDays: 1, cutoff: '23:00', uploadAt: '10:00' } };
+  const env = fixture(t, undefined, () => profile);
+  clearFirstCustomer(env);
+  env.clock('2026-11-24T10:00:00+08:00');
+  env.loseWriteResponse();
+  await env.use.tick();
+  assert.equal(env.writes.length, 1);
+  assert.equal(env.uploadErrors.length, 1);
+  const activity = async (handle = env.use) => (await (await env.call('manager', null, date, handle)).json()).activity.find(row => row.id === sales.id);
+  assert.equal((await activity()).syncState, 'needs-review');
+  const finalize = await env.call(sales.id, { action: 'daily-finalize', date });
+  assert.equal(finalize.status, 200, await finalize.clone().text());
+  const { receipt } = await finalize.json();
+  assert.equal(receipt.mode, 'manual');
+  assert.equal(receipt.written, false);
+  assert.equal(env.writes.length, 1);
+  const reopened = env.create();
+  assert.equal((await activity(reopened)).receipt.mode, 'manual');
+  env.a.events = [follow('电话')];
+  assert.equal((await activity(reopened)).syncState, 'updated');
+  await reopened.tick();
+  assert.equal(env.writes.length, 1);
+  assert.equal((await activity(reopened)).receipt.mode, 'manual');
+});
+
+test('customer and daily report services pass action, parameters, table and their configured Base separately', async t => {
+  assert.doesNotMatch(createReportServices.toString(), /callFeishu\(\.\.\./);
+  const folder = mkdtempSync(join(tmpdir(), 'report-base-routing-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const calls = [];
+  const dailyRows = new Map();
+  const service = createReportServices({ folder, env: { DSH_SALES_FEISHU_MASTER_TABLE: 'masterTable' },
+    feishuConfig: { base: 'fallbackBase', url: 'https://fixture.test/base/fallbackBase' },
+    masterTarget: { base: 'masterBase', url: 'https://fixture.test/base/masterBase' },
+    dailyTarget: { base: 'dailyBase', table: 'dailyTable', url: 'https://fixture.test/base/dailyBase' },
+    targets: { legacyEnabled: () => false, retired: () => ({ status: 'unconfigured' }) },
+    localWeCom: {}, dossiers: {}, gradeSuggestions: { inspect: () => ({}) },
+    storage: { readOnly: true, readFile: (_path, fallback) => fallback },
+    firstResponseColumns: false,
+    getLead: id => ({ id, name: 'Fixture', owner: sales }),
+    async callFeishu(action, args, table, base) {
+      calls.push([action, table, base]);
+      if (action === '+field-list') return { fields: Object.entries(dailyUploadFields).map(([name, type]) => ({ name, type })) };
+      if (action === '+record-upsert') {
+        const fields = JSON.parse(args[args.indexOf('--json') + 1]);
+        dailyRows.set(fields.同步键, fields);
+        return {};
+      }
+      assert.equal(action, '+record-list');
+      const fields = args.flatMap((arg, i) => arg === '--field-id' ? [args[i + 1]] : []);
+      const key = JSON.parse(args[args.indexOf('--filter-json') + 1]).conditions[0][2];
+      const found = dailyRows.get(key);
+      return { fields, record_id_list: found ? ['rec_fixture'] : [], data: found ? [fields.map(name => found[name])] : [] };
+    } });
+  assert.equal((await service.customerMaster.preview('C-fixture')).linked, false);
+  assert.equal((await service.dailyUpload.upload(sales, date, () => ({ metrics: {}, activity: {} }))).recordId, 'rec_fixture');
+  assert.deepEqual(calls, [['+record-list', 'masterTable', 'masterBase'], ...
+    ['+field-list', '+record-list', '+record-upsert', '+record-list'].map(action => [action, 'dailyTable', 'dailyBase'])]);
 });
 
 test('daily-review sends once per employee per business day with the matching wording and manager overdue digest', async t => {

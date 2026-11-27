@@ -12,6 +12,16 @@ const recordingRoutes = new Map([
 
 import { hostArchiveDisabled } from './runtime-capabilities.mjs';
 
+export function harnessTeamRedirect(request) {
+  const { pathname, searchParams } = new URL(request.url);
+  if (request.method !== 'GET' || pathname !== '/sales/team' || request.headers.get('sec-fetch-dest') !== 'document') return;
+  const params = new URLSearchParams({ 'sales-entry': searchParams.get('setup') === '1' ? 'setup' : 'workbench' });
+  for (const key of ['customer', 'quality']) {
+    if (searchParams.has(key)) params.set(key, searchParams.get(key));
+  }
+  return new Response(null, { status: 302, headers: { Location: '/?' + params, 'Cache-Control': 'no-store' } });
+}
+
 export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, hostArchiveCollection = true, harnessEntry, workbenchOrigin, callbackUrl }) {
   const teamAssets = new Map([
     ['/sales/team', ['sales-team.html', 'text/html; charset=utf-8']],
@@ -35,11 +45,8 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
       return staticHandlers.get(url.pathname)(request);
     }
     if (request.method === 'GET' && asset) {
-      if (harnessEntry && url.pathname === '/sales/team' && request.headers.get('sec-fetch-dest') === 'document') {
-        // The iframe and office gateway still use the team document directly.
-        const entry = url.searchParams.get('setup') === '1' ? 'setup' : 'workbench';
-        return new Response(null, { status: 302, headers: { Location: '/?sales-entry=' + entry, 'Cache-Control': 'no-store' } });
-      }
+      const redirect = harnessEntry && harnessTeamRedirect(request);
+      if (redirect) return redirect;
       const result = reply(200, readFileSync(join(HERE, asset[0]), 'utf8'), asset[1]);
       if (url.pathname === '/sales/team') result.headers.set('Content-Security-Policy',
         workbenchCsp(URL.parse(callbackUrl() || '')?.origin, "'self'"));
