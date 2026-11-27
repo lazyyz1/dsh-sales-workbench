@@ -1,0 +1,15 @@
+[
+  {
+    "id": "hr",
+    "name": "人力资源",
+    "url": "http://127.0.0.1:3493/internal/boss-board/v1/departments/hr/snapshot",
+    "allowLoopbackHttp": true,
+    "enabled": false,
+    "issuer": "dsh-boss-board",
+    "audience": "dsh-hr",
+    "kid": "sales-bossboard-1",
+    "privateKeyEnv": "DSH_BOSS_BOARD_HR_PRIVATE_KEY",
+    "permission": "hr:board:read",
+    "timeoutMs": 800
+  }
+]

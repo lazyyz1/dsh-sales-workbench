@@ -37,31 +37,31 @@ function matchesMagic(extension, bytes) {
   }
 }
 
-async function decodeDuration(file, extension, signal) {
+async function decodeDuration(file, extension, signal, execute) {
   const [, demuxer, codecs] = formats[extension];
   // Force the expected demuxer and prohibit references outside the uploaded file.
   const input = ['-protocol_whitelist', 'file', '-f', demuxer,
     ...(demuxer === 'mov' ? ['-enable_drefs', '0', '-use_absolute_path', '0'] : []), '-i', file];
   try {
-    const { stdout } = await exec('ffprobe', ['-v', 'error', ...input, '-show_entries', 'stream=codec_type,codec_name',
+    const { stdout } = await execute('ffprobe', ['-v', 'error', ...input, '-show_entries', 'stream=codec_type,codec_name',
       '-of', 'json'], { signal, timeout: 15000, windowsHide: true, maxBuffer: 16384 });
     const streams = JSON.parse(stdout).streams;
     const audio = streams.filter(stream => stream.codec_type === 'audio');
     if (audio.length !== 1 || streams.some(stream => stream.codec_type === 'video') ||
         codecs && !codecs.includes(audio[0].codec_name)) throw new Error('format');
-    const decoded = await exec('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', ...input, '-map', '0:a:0',
+    const decoded = await execute('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', ...input, '-map', '0:a:0',
       '-vn', '-sn', '-dn', '-t', String(maxSeconds + 1), '-stats_period', '5', '-progress', 'pipe:1', '-f', 'null', '-'],
     { signal, timeout: 90000, windowsHide: true, maxBuffer: 32768 });
     const seconds = Number([...decoded.stdout.matchAll(/^out_time_us=(\d+)\r?$/gm)].at(-1)?.[1]) / 1e6;
     if (seconds > 0 && seconds <= maxSeconds) return seconds;
   } catch (error) {
-    if (error.code === 'ENOENT') throw new RequestError(503, '录音校验服务未安装 FFmpeg / ffprobe');
+    if (error.code === 'ENOENT') throw new RequestError(503, '录音校验服务未安装 FFmpeg / ffprobe', { code: 'MEDIA_TOOLS_MISSING' });
     if (signal.aborted) throw signal.reason;
   }
   throw new RequestError(422, '音频无法解码或时长超出四小时');
 }
 
-export async function stageRecording(request, directory, extension, maxBytes = maxRecordingBytes) {
+export async function stageRecording(request, directory, extension, maxBytes = maxRecordingBytes, { execute = exec } = {}) {
   if (!Object.hasOwn(formats, extension) || !request.body) throw new RequestError(415, '请选择支持的音频文件');
   const type = request.headers.get('content-type')?.split(';')[0].trim();
   if (!type || !/^(audio\/[\w.+-]+|application\/(octet-stream|ogg))$/.test(type) || request.headers.has('content-encoding')) {
@@ -89,7 +89,7 @@ export async function stageRecording(request, directory, extension, maxBytes = m
   try {
     await pipeline(request.body, meter, createWriteStream(file, { flags: 'wx', mode: 0o600 }), { signal: request.signal });
     if (!matchesMagic(extension, header)) throw new RequestError(415, '音频内容与文件格式不符');
-    const duration = await decodeDuration(file, extension, request.signal);
+    const duration = await decodeDuration(file, extension, request.signal, execute);
     return { file, cleanup, sha256: hash.digest('hex'), size, extension, type: formats[extension][0], duration };
   } catch (error) {
     await cleanup();

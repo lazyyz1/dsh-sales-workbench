@@ -64,6 +64,7 @@ function legacyPortrait(lead, detail) {
 }
 
 function archiveSnapshot(filename, chatKey, includeList, limit = 250) {
+  if (!filename) return { conversations: [], messages: [] };
   return projectionValue([archiveSnapshot, filename, chatKey, includeList, limit], () => projectionDatabase(filename, db => {
     const columns = projectionValue([archiveSnapshot, db], () => new Set(db.prepare('pragma table_info(messages)').all().map(row => row.name)));
     // Older archives have row IDs instead of the stable message ID.
@@ -302,7 +303,7 @@ export function createChatWorkspace({
       linkedCustomers++;
       messageCount += customer.count;
     }
-    return { readable: existsSync(archivePath) || linkedCustomers > 0, linkedCustomers, messageCount };
+    return { readable: Boolean(archivePath && existsSync(archivePath)) || linkedCustomers > 0, linkedCustomers, messageCount };
   }
 
   function view(actor, leadId, employee = actorId(actor), single = false) {

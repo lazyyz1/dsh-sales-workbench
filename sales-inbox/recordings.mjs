@@ -165,7 +165,15 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
   }
 
   async function handle(request, actor, tenant, kind) {
-    if (kind === 'upload') return upload(request, actor, tenant);
+    if (kind === 'upload') {
+      try { return await upload(request, actor, tenant); }
+      catch (error) {
+        if (error instanceof RequestError && error.code === 'MEDIA_TOOLS_MISSING') {
+          return reply(503, { error: error.message, code: error.code });
+        }
+        throw error;
+      }
+    }
     const { searchParams: params } = new URL(request.url);
     const customerId = params.get('customerId'), id = params.get('recordingId');
     const lead = scope(customerId, actor, false, tenant);

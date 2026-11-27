@@ -10,7 +10,9 @@ const recordingRoutes = new Map([
   [recordingPath, ['GET', 'POST']], [recordingUploadPath, ['POST']], [recordingMediaPath, ['GET', 'HEAD']],
 ]);
 
-export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, harnessEntry, workbenchOrigin, callbackUrl }) {
+import { hostArchiveDisabled } from './runtime-capabilities.mjs';
+
+export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, hostArchiveCollection = true, harnessEntry, workbenchOrigin, callbackUrl }) {
   const teamAssets = new Map([
     ['/sales/team', ['sales-team.html', 'text/html; charset=utf-8']],
     ['/sales/team-static/sales-team.js', ['sales-team.js', 'text/javascript; charset=utf-8']],
@@ -64,6 +66,7 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
 
   async function handleHostWeComOnboarding(request) {
     if (!['GET', 'POST'].includes(request.method)) throw new RequestError(405, '操作方式不支持');
+    if (!hostArchiveCollection) return reply(409, hostArchiveDisabled);
     const base = new URL(request.url).origin;
     const headers = new Headers(request.headers);
     const access = await salesTeam(new Request(base + '/sales/team-api/customers?view=bootstrap', { headers }));

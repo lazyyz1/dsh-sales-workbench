@@ -5,7 +5,9 @@ const root = document.querySelector('#bb-app');
 const esc = v => String(v ?? '').replace(/[&<>"']/g, ch => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[ch]);
 const state = { range: 'today', tab: '', board: null, health: [], loading: true, error: '' };
 
+let loadVersion = 0;
 async function load() {
+  const version = ++loadVersion;
   state.loading = true;
   render();
   try {
@@ -13,14 +15,18 @@ async function load() {
       fetch('/api/boss-board/v1/board?range=' + state.range, { headers: { accept: 'application/json' } }),
       fetch('/api/boss-board/v1/departments', { headers: { accept: 'application/json' } }).catch(() => null),
     ]);
-    if (bRes.status === 401) {
-      root.innerHTML = '<div class="bb-web-loading"><p>请先使用公司飞书账号登录工作台后再查看老板看板。</p><a href="/sales/team">去飞书扫码登录</a></div>';
+    if (version !== loadVersion) return;
+    const denied = [bRes.status, hRes?.status];
+    if (denied.includes(401) || denied.includes(403)) {
+      Object.assign(state, { board: null, health: [], tab: '', error: '',
+        access: denied.includes(401) ? 401 : 403 });
       return;
     }
     const bData = await bRes.json().catch(() => null);
     if (!bRes.ok || !bData) throw new Error(bData?.error || '老板看板暂时无法读取');
-    state.board = bData;
-    if (hRes?.ok) state.health = (await hRes.json().catch(() => null))?.departments || [];
+    const health = hRes?.ok ? (await hRes.json().catch(() => null))?.departments : null;
+    if (version !== loadVersion) return;
+    Object.assign(state, { board: bData, health: health || [], access: null });
     if (!state.tab) {
       const visible = (bData.departments || []).filter(d => d.status !== 'forbidden');
       const active = visible.filter(d => d.status !== 'unconfigured');
@@ -28,14 +34,24 @@ async function load() {
     }
     state.error = '';
   } catch (err) {
-    state.error = err.message;
+    if (version === loadVersion) state.error = err.message;
   } finally {
-    state.loading = false;
-    render();
+    if (version === loadVersion) {
+      state.loading = false;
+      render();
+    }
   }
 }
 
 function render() {
+  if (state.access === 401) {
+    root.innerHTML = '<div class="bb-web-loading"><p>请先使用公司飞书账号登录工作台后再查看老板看板。</p><a href="/sales/team">去飞书扫码登录</a></div>';
+    return;
+  }
+  if (state.access === 403) {
+    root.innerHTML = '<div class="bb-web-loading"><p>当前账号没有老板看板权限。</p><a href="/sales/team">返回销售工作台</a></div>';
+    return;
+  }
   if (state.error && !state.board) {
     root.innerHTML = `<div class="bb-web-loading"><p>${esc(state.error)}</p><a href="/boss-board">重试</a></div>`;
     return;

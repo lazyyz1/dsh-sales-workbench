@@ -1,0 +1,34 @@
+{
+  "cloud": true,
+  "port": 3093,
+  "prepareHost": false,
+  "gateway": {
+    "origin": "https://sales.example.com",
+    "port": 3443,
+    "reverseProxy": {
+      "trustedCidrs": [
+        "127.0.0.1/32"
+      ],
+      "clientIpHeader": "X-Sales-Client-IP",
+      "authHeader": "X-Sales-Proxy-Auth",
+      "authSecretEnv": "DSH_SALES_REVERSE_PROXY_SECRET"
+    }
+  },
+  "feishuOAuth": {
+    "appId": "cli_REPLACEWITHAPPID",
+    "appSecretEnv": "DSH_SALES_OAUTH_APP_SECRET",
+    "redirectUrl": "https://sales.example.com/sales/feishu-return"
+  },
+  "feishuTargets": {
+    "tenantKey": "REPLACE_WITH_TENANT",
+    "aiTable": {
+      "enabled": false,
+      "tenantKey": "REPLACE_WITH_TENANT",
+      "base": "REPLACE_WITH_BASE",
+      "table": "REPLACE_WITH_AI_TABLE",
+      "at": "18:30",
+      "fieldMap": {}
+    },
+    "retiredTables": []
+  }
+}

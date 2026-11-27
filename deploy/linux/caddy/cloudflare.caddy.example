@@ -1,0 +1,6 @@
+# Replace the documentation CIDRs with the complete current Cloudflare IPv4
+# and IPv6 list from https://www.cloudflare.com/ips/. Add the following inside
+# the existing global servers block in Caddyfile.
+trusted_proxies static 192.0.2.0/24 2001:db8::/32
+trusted_proxies_strict
+client_ip_headers CF-Connecting-IP

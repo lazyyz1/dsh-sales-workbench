@@ -3,6 +3,7 @@ import { basename, dirname, join, resolve } from 'node:path';
 import { entriesFor, files, isSingle, readLegacyJson, singletonKey } from './layout.mjs';
 import { hasCompletedMigration, migrateJsonToSqlite } from './migrate.mjs';
 import { connect, databaseName, ensureSessionIndex, immediate, insertCustomer, putDocument } from './schema.mjs';
+import { ensureFeishuCardEvents } from './feishu-card-events.mjs';
 import { projectionDatabase, projectionValue } from './projection.mjs';
 import { ensurePeopleSchema, peopleMigration } from '../people.mjs';
 import { rekeyPeopleRows } from '../people-references.mjs';
@@ -220,6 +221,7 @@ export function initializeWorkbench(folder, { log = console.error, requirePeople
       try {
         ensurePeopleSchema(db);
         ensureSessionIndex(db);
+        ensureFeishuCardEvents(db);
       } finally { db.close(); }
       sqlite = true;
     }

@@ -310,7 +310,9 @@ test('scheduler holds its writer lease across separate processes and waits for i
   await exited;
   const server = await startWorkbenchServer({ dataDir: folder, config: { port: 0, cloud: true, prepareHost: true, syncDaemon: true,
     env: { DSH_SALES_CONFIG_KEY: 'd'.repeat(64) } }, logger: quiet });
-  assert.equal(server.health().wecomSync.status, 'disabled');
+  assert.equal(server.health().wecomSync.mode, 'core');
+  assert.equal(server.health().wecomSync.status, 'unconfigured');
+  assert.equal(server.health().scheduler.timers.includes('wecom-api-sync'), true);
   assert.equal(server.health().scheduler.timers.includes('wecom-sync'), false);
   await server.stop();
   acquireSchedulerLease(folder)();

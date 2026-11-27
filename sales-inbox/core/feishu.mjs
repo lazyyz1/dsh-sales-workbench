@@ -21,7 +21,7 @@ export function resolveDailyTarget({ base, url = 'https://open.feishu.cn/base/',
 }
 
 export function createFeishuServices({ env = process.env, fetchImpl = fetch, now = Date.now, sandbox, readProfile,
-  execute = execFileAsync } = {}) {
+  targets, allowCli = true, execute = execFileAsync } = {}) {
   const feishuConfig = {
     get base() { return env.DSH_SALES_FEISHU_BASE_TOKEN || ''; },
     get table() { return env.DSH_SALES_FEISHU_LEADS_TABLE || ''; },
@@ -45,7 +45,7 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
   async function callFeishuCommand(args, errorMessage) {
     sandbox?.cli(args);
     const cli = feishuCliScript();
-    if (!existsSync(cli)) throw Object.assign(new RequestError(503, '本机未找到飞书命令行工具。'), { definitelyNotSent: true });
+    if (!allowCli || !existsSync(cli)) throw Object.assign(new RequestError(503, '本机未找到飞书命令行工具。'), { definitelyNotSent: true });
     try {
       const { stdout } = await execute(process.execPath, [
         cli, ...args,
@@ -89,10 +89,17 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
     return message.message_id;
   }
 
-  async function callFeishu(action, args, table = feishuConfig.table) {
-    if (isRetired(table)) throw new RequestError(410, retiredMessage);
-    if (!feishuConfig.base || !table) throw new RequestError(503, '请先配置飞书 Base 和对应数据表。');
-    return callFeishuCli(['base', action, '--base-token', feishuConfig.base, '--table-id', table, '--as', 'user', ...args],
+  async function callFeishu(action, args, table = feishuConfig.table, base) {
+    const explicit = targets && !targets.legacyEnabled();
+    const allowed = explicit ? ['leads', 'wecom', 'master', 'daily', 'focus'].map(name => targets.table(name))
+      .filter(row => row?.table === table && (!base || row.base === base)) : [];
+    const bases = new Set(allowed.map(row => row.base));
+    const destination = explicit ? bases.size === 1 && allowed[0].base : base || feishuConfig.base;
+    if (targets ? targets.retired(destination, table).status === 'retired' : isRetired(table)) {
+      throw new RequestError(410, retiredMessage);
+    }
+    if (!destination || !table) throw new RequestError(503, '请先配置飞书 Base 和对应数据表。', { code: 'unconfigured' });
+    return callFeishuCli(['base', action, '--base-token', destination, '--table-id', table, '--as', 'user', ...args],
       '飞书操作未确认，请检查本机飞书登录和表格权限，再重试。');
   }
 
@@ -120,9 +127,11 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
   async function loadSalesKnowledge(scope) {
     const profile = readProfile?.();
     const space = env.DSH_SALES_FEISHU_WIKI_SPACE || '';
-    const sampleToken = profile ? profile.products.find(product => product.knowledgeNode)?.knowledgeNode : replyKnowledgeFor(env)[0].token;
+    const legacy = !targets || targets.legacyEnabled();
+    const sampleToken = profile && legacy ? profile.products.find(product => product.knowledgeNode)?.knowledgeNode : replyKnowledgeFor(env)[0].token;
     if (!space || !sampleToken) throw new RequestError(503, '请先配置飞书知识库。');
-    const wikiLink = token => new URL('/wiki/' + token, profile?.knowledge.wikiUrl || feishuConfig.url).href;
+    const wikiBase = (legacy ? profile?.knowledge.wikiUrl : env.DSH_SALES_FEISHU_WIKI_URL) || feishuConfig.url;
+    const wikiLink = token => new URL('/wiki/' + token, wikiBase).href;
     const [directory, excerpt] = await Promise.allSettled([
       knowledgeRead(scope, profile?.revision, ['wiki', '+node-list', '--space-id', space, '--page-size', '50', '--as', 'user', '--format', 'json'],
         '无法读取飞书销售知识库目录，请检查本机飞书授权。', value => Array.isArray(value?.nodes)),

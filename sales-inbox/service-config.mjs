@@ -1,0 +1,43 @@
+import { readFileSync } from 'node:fs';
+import { dirname, resolve } from 'node:path';
+import { validateFeishuOAuth } from './core/feishu-oauth.mjs';
+import { readSalesGateway } from './sales-team-gateway.mjs';
+
+export function readServiceConfig(file, processEnv = process.env) {
+  let config;
+  try { config = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); }
+  catch (error) { throw new Error('无法读取独立服务 JSON 配置', { cause: error }); }
+  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('独立服务配置须为 JSON 对象');
+  for (const key of ['archiveHome', 'workerHome']) {
+    if (config[key]) config[key] = resolve(dirname(file), config[key]);
+  }
+  for (const key of ['syncDaemon', 'prepareHost', 'cloud']) {
+    if (config[key] !== undefined && typeof config[key] !== 'boolean') throw new Error(key + ' 须为布尔值');
+  }
+  const env = config.env || {};
+  if (typeof env !== 'object' || Array.isArray(env) || Object.entries(env).some(([key, value]) =>
+    !/^(DSH_SALES_[A-Z_]+|SALES_PROFILE_MODEL|DEEPSEEK_API_KEY)$/.test(key) || typeof value !== 'string')) {
+    throw new Error('env 仅接受工作台配置项及字符串值');
+  }
+  config.env = { ...processEnv, ...env };
+  config.proxyToken ??= config.env.DSH_SALES_CORE_PROXY_TOKEN || undefined;
+  if (config.proxyToken !== undefined && !/^[A-Za-z0-9_-]{32,256}$/.test(config.proxyToken)) {
+    throw new Error('独立服务代理令牌格式有误');
+  }
+  if (config.gateway?.reverseProxy?.authSecretEnv) {
+    const reverse = config.gateway.reverseProxy;
+    reverse.authSecret = config.env[reverse.authSecretEnv];
+    delete reverse.authSecretEnv;
+  }
+  if (config.gateway && !readSalesGateway(config.gateway)) throw new Error('团队入口或反向代理配置无效');
+  if (config.feishuOAuth) {
+    const oauth = config.feishuOAuth;
+    if (oauth.appSecretEnv) {
+      oauth.appSecret = config.env[oauth.appSecretEnv];
+      delete oauth.appSecretEnv;
+    }
+    const redirect = validateFeishuOAuth(oauth);
+    if (config.gateway && redirect.origin !== config.gateway.origin) throw new Error('飞书授权回调与团队入口必须使用同一源');
+  }
+  return config;
+}

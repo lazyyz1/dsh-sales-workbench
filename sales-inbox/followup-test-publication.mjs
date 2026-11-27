@@ -238,7 +238,8 @@ export function createFollowupTestPublication({ storage, folder, readConfig, rea
       }
       if (!snapshot.selectionMode) check((doc.content.includes(marker) || doc.content.includes('3083 已保存档案版本 ' + snapshot.version.slice(0, 16))) && (!graphic || doc.content.includes('<img')), '飞书正文版本或图片尚未读回');
       ensureCurrent();
-      document = { url, at: new Date(now()).toISOString(), version: snapshot.version, revision: doc.revision_id };
+      document = { url, at: new Date(now()).toISOString(), version: snapshot.version, revision: doc.revision_id,
+        ...(process.platform !== 'win32' && { graphics: { status: 'degraded', reason: 'non-windows-platform' } }) };
       records.set(id, { ...prior, binding, document, creating: false, ...(overviewProof && { overviewProof }) });
     }
     const existing = records.get(id) || prior;

@@ -1,0 +1,60 @@
+{
+	servers {
+		# Optional, only with a reviewed Cloudflare range file.
+		# import cloudflare.caddy
+		timeouts {
+			read_body 150s
+		}
+	}
+}
+
+(sales_gateway) {
+	reverse_proxy 127.0.0.1:3443 {
+		header_up -Forwarded
+		header_up -X-Forwarded-*
+		header_up -CF-*
+		header_up -X-Real-IP
+		header_up X-Sales-Client-IP {client_ip}
+		header_up X-Sales-Proxy-Auth "{$DSH_SALES_REVERSE_PROXY_SECRET}"
+		transport http {
+			dial_timeout 5s
+			response_header_timeout 150s
+			write_timeout 150s
+		}
+	}
+}
+
+{$DSH_SALES_DOMAIN} {
+	route {
+		@hr path /api/hr /api/hr/*
+		handle @hr {
+			respond 404
+		}
+		@home path / /sales
+		handle @home {
+			redir /sales/team 302
+		}
+		handle /sales/team-api/recordings-upload {
+			request_body {
+				max_size 52428800
+			}
+			import sales_gateway
+		}
+		handle /sales/callback/* {
+			request_body {
+				max_size 65536
+			}
+			import sales_gateway
+		}
+		@sales path /sales/* /boss-board /boss-board-static/* /api/boss-board/v1/*
+		handle @sales {
+			request_body {
+				max_size 1048576
+			}
+			import sales_gateway
+		}
+		handle {
+			respond 404
+		}
+	}
+}

@@ -1,3 +1,4 @@
+import { readServiceConfig } from './service-config.mjs';
 import { createWorkbenchCore } from './core/index.mjs';
 import { reply } from './core/http.mjs';
 import { RequestError } from './core/request-error.mjs';
@@ -18,6 +19,7 @@ export function apply(ctx) {
   const protocol = ctx.webServer.protocol || 'http:';
   const address = process.env.DSH_SALES_CORE_URL;
   const proxy = address && createWorkbenchProxy(address, process.env.DSH_SALES_CORE_PROXY_TOKEN);
+  const cloudConfig = !proxy && process.env.DSH_SALES_CORE_CONFIG ? readServiceConfig(process.env.DSH_SALES_CORE_CONFIG) : {};
   let core;
   const followupHarness = createFollowupHarness(ctx, {
     readModel: () => core?.followup?.model?.() || process.env.DSH_SALES_FOLLOWUP_MODEL || '',
@@ -26,14 +28,15 @@ export function apply(ctx) {
   core = !proxy && createWorkbenchCore({
     dataDir: process.env.DSH_SALES_LAB_DATA,
     config: {
+      ...cloudConfig,
       harnessEntry: true,
       followupHarness,
       secure: protocol === 'https:',
       prepareHost: process.env.DSH_SALES_PREPARE_HOST !== '0',
-      workerHome: process.env.DSH_SALES_WORKER_HOME,
+      workerHome: process.env.DSH_SALES_WORKER_HOME || cloudConfig.workerHome,
       workerPort: process.env.DSH_SALES_WORKER_PORT ? () => Number(process.env.DSH_SALES_WORKER_PORT) : undefined,
-      publicOrigin: process.env.DSH_SALES_PUBLIC_ORIGIN,
-      archiveHome: process.env.DSH_SALES_ARCHIVE_HOME,
+      publicOrigin: process.env.DSH_SALES_PUBLIC_ORIGIN || cloudConfig.publicOrigin,
+      archiveHome: process.env.DSH_SALES_ARCHIVE_HOME || cloudConfig.archiveHome,
       transcribe,
       createFeishuLogin: args => createHarnessSalesFeishuLogin({ ...args, ctx }),
     },
@@ -107,6 +110,7 @@ export function apply(ctx) {
     let listener;
     try {
       listener = createSalesGateway({ readConfig: core.gatewayConfig, listener: access, signedCallback: core.signedCallback,
+        allowFeishuCallback: core.allowFeishuCallback,
         upstream: access.origin.origin,
         fetchImpl: (_url, init, { peer, publicUrl }) => {
           const bossPlugin = globalThis[Symbol.for('dsh.boss-board.plugin')];

@@ -1,6 +1,7 @@
 // 每天固定时间（默认 18:30，按公司时区）由 DeepSeek Harness 把「客户跟进总表」填完整：
 // 1. 有新聊天、或还没有新版画像卡的客户，先让 AI 重新看一遍聊天（客户分析 / 画像）；
 // 2. 按客户编号把画像、等级、热度、问过的问题、最近动态等写进飞书表（只写这张表自己的字段，不碰其他表）。
+import { createHash } from 'node:crypto';
 import { existsSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
 import { transferText } from './customer-transfers.mjs';
@@ -95,18 +96,32 @@ export function createAiTableFill({ folder, load, analysis, readMessages, feishu
     return { ...omitNulls(fields), ...statusFields(lead) };
   }
 
-  async function existingRows(app, base, table) {
+  const unconfigured = { status: 'unconfigured' };
+  const targetKey = config => createHash('sha256').update(JSON.stringify(config)).digest('hex');
+  const field = (config, name) => Object.hasOwn(config.fieldMap || {}, name) ? config.fieldMap[name].trim() : name;
+  function guard(app, config, stopped) {
+    const key = targetKey(config);
+    return () => {
+      const current = settings();
+      return stopped() || !current || targetKey(current) !== key || feishu() !== app;
+    };
+  }
+
+  async function existingRows(app, config, stopped) {
+    const { base, table } = config;
+    const idField = field(config, '客户编号');
     const rows = new Map();
     const cursors = new Set();
     let pageToken = '';
     do {
+      if (stopped()) return rows;
       const query = new URLSearchParams({ page_size: '500', ...(pageToken && { page_token: pageToken }) });
       const { data } = await app.authorized(`/bitable/v1/apps/${base}/tables/${table}/records/search?${query}`,
-        { method: 'POST', payload: { field_names: ['客户编号'] } }) ?? {};
+        { method: 'POST', payload: { field_names: [idField] } }) ?? {};
       const items = data?.items ?? (data?.total === 0 && data.has_more === false ? [] : undefined);
       if (!Array.isArray(items) || typeof data.has_more !== 'boolean') throw new Error('客户跟进总表索引响应缺少有效的 data/items');
       for (const item of items) {
-        const key = item?.fields?.客户编号;
+        const key = item?.fields?.[idField];
         const id = Array.isArray(key) ? key.map(part => part?.text || '').join('') : key;
         if (!id) continue;
         if (typeof id !== 'string' || typeof item.record_id !== 'string' || !item.record_id) {
@@ -126,7 +141,9 @@ export function createAiTableFill({ folder, load, analysis, readMessages, feishu
 
   async function writeBatch(app, config, action, records) {
     const body = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/records/${action}`,
-      { method: 'POST', payload: { records } });
+      { method: 'POST', payload: { records: records.map(record => ({ ...record,
+        fields: Object.fromEntries(Object.entries(record.fields).map(([name, value]) => [field(config, name), value])),
+      })) } });
     const returned = body?.data?.records;
     if (!Array.isArray(returned) || returned.length !== records.length ||
         returned.some(item => typeof item?.record_id !== 'string' || !item.record_id)) {
@@ -143,18 +160,20 @@ export function createAiTableFill({ folder, load, analysis, readMessages, feishu
     while (running) await running.catch(() => {});
     return exclusive(async () => {
       const config = settings();
+      if (!config) return unconfigured;
       const app = feishu();
-      if (!app) throw new Error('飞书应用没配置，填不了表');
+      if (!app) return unconfigured;
+      const cancelled = guard(app, config, stopped);
       const started = now();
       const report = { reason, startedAt: new Date(started).toISOString(), analyzed: 0, written: 0, skipped: 0, failed: [] };
       const leads = load().filter(lead => !onlyIds || onlyIds.includes(lead.id));
-      const rows = stopped() ? new Map() : await existingRows(app, config.base, config.table);
+      const rows = await existingRows(app, config, cancelled);
       const creates = [], updates = [];
       const docs = followupUrls();
       let responses = new Map();
       try { responses = firstResponses(leads); } catch { /* 首响算不出来就先空着 */ }
       for (const lead of leads) {
-        if (stopped()) break;
+        if (cancelled()) break;
         let messages = [];
         try { messages = readMessages(lead).filter(item => item.kind !== 'placeholder'); } catch { messages = []; }
         if (!messages.some(item => item.text?.trim())) {
@@ -183,19 +202,19 @@ export function createAiTableFill({ folder, load, analysis, readMessages, feishu
         if (recordId) updates.push({ record_id: recordId, fields }); else creates.push({ fields });
       }
       // 写入前重新核对新建行，避免其他表格编辑者已建同一客户行。
-      const fresh = creates.length && !stopped() ? await existingRows(app, config.base, config.table) : rows;
+      const fresh = creates.length && !cancelled() ? await existingRows(app, config, cancelled) : rows;
       for (const item of creates.splice(0)) {
         const recordId = fresh.get(item.fields.客户编号);
         if (recordId) updates.push({ record_id: recordId, fields: item.fields }); else creates.push({ fields: omitNulls(item.fields) });
       }
       for (const [path, list] of [['batch_create', creates], ['batch_update', updates]]) {
-        for (let index = 0; index < list.length && !stopped(); index += 100) {
+        for (let index = 0; index < list.length && !cancelled(); index += 100) {
           report.written += await writeBatch(app, config, path, list.slice(index, index + 100));
         }
       }
       report.finishedAt = new Date(now()).toISOString();
-      report.stopped = stopped();
-      writeState({ ...readState(), ...(reason === 'schedule' && !report.stopped && { lastRunDate: dateFor(started) }), last: report });
+      report.stopped = cancelled();
+      writeState({ ...readState(), ...(reason === 'schedule' && !report.stopped && { lastRunDate: dateFor(started), lastTarget: targetKey(config) }), last: report, lastReportTarget: targetKey(config) });
       logger.info?.('[sales-inbox] 客户跟进总表已更新', report.written, '行，AI 重新分析', report.analyzed, '位，失败', report.failed.length);
       return report;
     });
@@ -203,22 +222,32 @@ export function createAiTableFill({ folder, load, analysis, readMessages, feishu
 
   // 客户一进来就先建一行基本信息（不调 AI），后面的内容等每天的定时任务补；下班后进来的，第二天补。
   let knownIds = null;
+  let knownTarget;
   // 客户被移交后，不等 18:30，马上把总表里的「负责销售」「移交记录」改过来
   let ownerMarks = null;
   const ownerMark = lead => (lead.owner?.id || '') + '|' + transferText(lead);
   function basics(stopped = () => false) {
-    if (running || now() < retryBasicsAt || stopped()) return;
+    if (running || stopped()) return;
     return exclusive(async () => {
       const config = settings();
+      if (!config) return unconfigured;
       const app = feishu();
-      if (!app) return;
+      if (!app) return unconfigured;
+      const key = targetKey(config);
+      if (knownTarget !== key) {
+        knownTarget = key;
+        knownIds = ownerMarks = null;
+        retryBasicsAt = readFailures = 0;
+      }
+      if (now() < retryBasicsAt) return;
+      const cancelled = guard(app, config, stopped);
       const leads = load();
       const marks = new Map(leads.map(lead => [lead.id, ownerMark(lead)]));
       const moved = ownerMarks ? leads.filter(lead => ownerMarks.has(lead.id) && ownerMarks.get(lead.id) !== marks.get(lead.id)) : [];
       if (knownIds && !moved.length && leads.every(lead => knownIds.has(lead.id))) return;
       let rows;
       try {
-        rows = await existingRows(app, config.base, config.table);
+        rows = await existingRows(app, config, cancelled);
         readFailures = 0;
         retryBasicsAt = 0;
       } catch (error) {
@@ -226,9 +255,10 @@ export function createAiTableFill({ folder, load, analysis, readMessages, feishu
         retryBasicsAt = now() + Math.min(10, 2 ** readFailures) * 60000;
         throw error;
       }
+      if (cancelled()) return;
       const ownerUpdates = moved.filter(lead => rows.has(lead.id)).map(lead => ({ record_id: rows.get(lead.id),
         fields: { 负责销售: clip(lead.owner?.name, 50), 移交记录: transferText(lead) } }));
-      for (let index = 0; index < ownerUpdates.length && !stopped(); index += 100) {
+      for (let index = 0; index < ownerUpdates.length && !cancelled(); index += 100) {
         const batch = ownerUpdates.slice(index, index + 100);
         await writeBatch(app, config, 'batch_update', batch);
         logger.info?.('[sales-inbox] 客户跟进总表更新移交', batch.length);
@@ -237,7 +267,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, feishu
       const missing = leads.filter(lead => !knownIds.has(lead.id));
       let responses = new Map();
       try { responses = firstResponses(missing); } catch { /* 首响算不出来就先空着 */ }
-      for (let index = 0; index < missing.length && !stopped(); index += 100) {
+      for (let index = 0; index < missing.length && !cancelled(); index += 100) {
         const batch = missing.slice(index, index + 100);
         const records = batch.map(lead => ({ fields: Object.fromEntries(Object.entries({
           客户: clip(lead.name, 100) || lead.id, 负责销售: clip(lead.owner?.name, 50), 等级: '还没定',
@@ -248,18 +278,29 @@ export function createAiTableFill({ folder, load, analysis, readMessages, feishu
         for (const lead of batch) knownIds.add(lead.id);
         logger.info?.('[sales-inbox] 客户跟进总表新建基本行', records.length);
       }
-      if (!stopped()) ownerMarks = marks;
+      if (!cancelled()) ownerMarks = marks;
     });
   }
 
   // 每分钟看一次：到了设定时间、今天还没跑过，就跑一次。
   async function tick(stopped) {
     const config = settings();
+    if (!config) return unconfigured;
     const today = dateFor(now());
-    if (readState().lastRunDate === today) return;
+    const saved = readState();
+    if (saved.lastRunDate === today && (saved.lastTarget === targetKey(config) || (!saved.lastTarget && config === aiTableDefaults))) return;
     if (timezoneClock(now()) < config.at) return;
     await run({ reason: 'schedule', stopped });
   }
 
-  return { tick, basics, run, status: () => ({ ...settings(), running: Boolean(running), ...readState() }) };
+  return { tick, basics, run, status: () => {
+    const config = settings();
+    if (!config) return { ...unconfigured, running: false };
+    const { last, lastReportTarget, lastRunDate, lastTarget } = readState();
+    const key = targetKey(config);
+    const legacy = config === aiTableDefaults;
+    return { ...config, running: Boolean(running),
+      ...((lastReportTarget === key || legacy && !lastReportTarget) && { last }),
+      ...((lastTarget === key || legacy && !lastTarget) && { lastRunDate }) };
+  } };
 }

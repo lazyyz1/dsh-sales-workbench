@@ -11,14 +11,18 @@ import { meterHarnessPublication } from '../followup-harness.mjs';
 export function createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, dossiers, gradeSuggestions,
   appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
   harness, canWrite, isSandbox, folder, now, companyIdentity, accessTokenFor, aiExecution, autoPublish, workbenchOrigin, dateFor = businessDate,
-  env = settings.env }) {
+  env = settings.env, targets }) {
   const ownerLocations = storage.doc('followup-owner-locations');
-  const original = () => ({
-    base: feishuConfig.base, table: originalCustomers() ? wecomReportTable() : env.DSH_SALES_FEISHU_MASTER_TABLE,
-    keyField: originalCustomers() ? '同步键' : '客户 ID', url: feishuConfig.url,
-  });
+  const followupConfig = () => targets ? targets.value('followup', settings.get('followup')) : settings.get('followup');
+  const original = () => {
+    const target = targets?.table(originalCustomers() ? 'wecom' : 'master');
+    const base = target?.base || feishuConfig.base;
+    const table = target?.table || (originalCustomers() ? wecomReportTable() : env.DSH_SALES_FEISHU_MASTER_TABLE);
+    return { base, table, url: target?.url || feishuConfig.url, keyField: originalCustomers() ? '同步键' : '客户 ID',
+      retired: targets && targets.retired(base, table).status === 'retired' };
+  };
   const readTarget = () => {
-    try { return validateFollowupTarget(settings.get('followup'), original()); }
+    try { return validateFollowupTarget(followupConfig(), original()); }
     catch { return null; }
   };
   const transport = () => {
@@ -241,7 +245,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
       const target = readTarget();
       const locations = people.map(person => ({ ...person, location: ownerLocationFor(person.id) }));
       return reply(200, {
-        config: settings.get('followup') || {},
+        config: followupConfig() || {},
         original: { configured: Boolean(original().base && original().table),
           table: original().table || null, keyField: original().keyField },
         people, locations,

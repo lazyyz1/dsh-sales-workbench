@@ -12,29 +12,34 @@ import { createAppBaseCaller } from '../feishu-app-base.mjs';
 export function createReportServices({ folder, originalCustomers, wecomReportTable, feishuConfig,
   feishuTransport, storage, dossierConfig, localWeCom, dossiers, autoGradeEnabled, gradeSuggestions,
   callFeishu, getLead, readMessages, env = process.env, firstResponseColumns, sandbox, unifiedAnalysis, intakeOverrides,
-  business, dateFor = businessDate, atDate, dailyExtras, dailyTarget }) {
+  business, dateFor = businessDate, atDate, dailyExtras, dailyTarget, masterTarget, wecomTarget, targets }) {
   const preflight = (destination, key, fields) => sandbox?.check('feishu', false, '写表格',
     { destination, key, fields });
   const masterTable = originalCustomers ? wecomReportTable : env.DSH_SALES_FEISHU_MASTER_TABLE || '';
-  const masterConfigured = Boolean(masterTable && feishuConfig.base);
-  const dailyConfigured = Boolean(dailyTarget.table && dailyTarget.base);
+  const masterBase = masterTarget?.base || feishuConfig.base;
+  const retired = (base, table) => targets ? targets.retired(base, table).status === 'retired' : isRetired(table);
+  const masterConfigured = Boolean(masterTable && masterBase);
+  const explicit = targets && !targets.legacyEnabled();
+  const dailyConfigured = Boolean(dailyTarget.table && dailyTarget.base && !retired(dailyTarget.base, dailyTarget.table));
   function checkFeishu() {
     if (storage.readOnly) return feishuTransport.status();
-    const wiki = business?.knowledge.wikiUrl || env.DSH_SALES_FEISHU_WIKI_URL || 'https://open.feishu.cn/wiki/';
-    const docs = business ? [...new Set(business.products.flatMap(row => [row.knowledgeNode, row.principlesNode]).filter(Boolean))]
+    const wiki = (!explicit && business?.knowledge.wikiUrl) || env.DSH_SALES_FEISHU_WIKI_URL || 'https://open.feishu.cn/wiki/';
+    const docs = !explicit && business ? [...new Set(business.products.flatMap(row => [row.knowledgeNode, row.principlesNode]).filter(Boolean))]
       : replyKnowledgeFor(env).map(source => source.token).filter(Boolean);
+    const tableTargets = [wecomTarget || { base: feishuConfig.base, table: wecomReportTable },
+      masterTarget || { base: masterBase, table: masterTable }, dailyTarget]
+      .filter(row => row.base && row.table && !retired(row.base, row.table));
+    if (explicit && !tableTargets.length && !env.DSH_SALES_FEISHU_WIKI_SPACE && !docs.length) return { status: 'unconfigured' };
     return feishuTransport.check({
-      baseToken: feishuConfig.base,
-      tables: [wecomReportTable, masterTable].filter(table => table && !isRetired(table)),
-      tableTargets: dailyConfigured && !isRetired(dailyTarget.table) ? [dailyTarget] : [],
+      tableTargets,
       wikiSpace: env.DSH_SALES_FEISHU_WIKI_SPACE,
       docUrls: docs.map(token => wiki + token),
     });
   }
   const masterOptions = {
     file: join(folder, originalCustomers ? 'customer-dossier-sync.json' : 'customer-master-sync.json'), table: masterTable,
-    url: new URL('?table=' + masterTable, feishuConfig.url).href,
-    configured: masterConfigured,
+    url: masterTarget?.url || new URL('?table=' + masterTable, feishuConfig.url).href,
+    configured: masterConfigured, retired: table => retired(masterBase, table),
     original: originalCustomers, originalRows: originalCustomers ? dossierConfig.rows : {},
     dialogueColumns: Array.isArray(dossierConfig?.dialogueColumns) ? dossierConfig.dialogueColumns : [],
     fieldMapping: business?.feishu.masterFields,
@@ -42,7 +47,7 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
     autoGradeBasis: autoGradeEnabled, preflight,
     loadAutomaticGrade: gradeSuggestions.automatic,
     loadPurchaseRating: gradeSuggestions.rating,
-    callFeishu, dateFor, loadLead: id => getLead(id),
+    callFeishu: (...args) => callFeishu(...args, masterBase), dateFor, loadLead: id => getLead(id),
     // 先用导入时记下的企微显示名；老客户没有时，按负责人绑定的企微成员查升级时补录的显示名
     weComName(lead) {
       if (lead.wecom?.memberName) return lead.wecom.memberName;
@@ -69,7 +74,7 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
   const intakeMaster = intakeOverrides ? createCustomerMaster({ ...masterOptions, ...intakeOverrides }) : customerMaster;
   const dailyUpload = createDailyUpload({
     file: join(folder, 'personnel-feishu-sync.json'), table: dailyTarget.table, url: dailyTarget.url,
-    callFeishu: env.DSH_SALES_FEISHU_DAILY_BASE
+    callFeishu: explicit ? (...args) => callFeishu(...args, dailyTarget.base) : env.DSH_SALES_FEISHU_DAILY_BASE
       ? createAppBaseCaller({ app: () => feishuTransport.application(), base: () => dailyTarget.base }) : callFeishu,
     dateFor, firstResponseColumns, preflight, extrasFor: dailyExtras,
     fieldMapping: business?.feishu.dailyFields, atDate,
@@ -79,13 +84,13 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
   return { masterConfigured, dailyConfigured, customerMaster, intakeMaster, dailyUpload, checkFeishu };
 }
 
-export function createDailyGroupNotice({ storage, readSyncConfig, sendFeishuGroupText, logger = console }) {
+export function createDailyGroupNotice({ storage, readSyncConfig, sendFeishuGroupText, groupTarget = (_, fallback) => fallback, logger = console }) {
   const running = new Map();
   const count = value => Number.isFinite(value) ? value : 0;
   return async (person, date, receipt) => {
     try {
       if (receipt.mode === 'withdrawn') return;
-      const chatId = readSyncConfig().notify?.feishu?.dailyChatId;
+      const chatId = groupTarget('daily', readSyncConfig().notify?.feishu?.dailyChatId);
       if (typeof chatId !== 'string' || !validChatId(chatId)) return;
       const idempotencyKey = 'daily-upload-' + createHash('sha256')
         .update([chatId, person.id, date, receipt.version].join('|')).digest('hex').slice(0, 32);

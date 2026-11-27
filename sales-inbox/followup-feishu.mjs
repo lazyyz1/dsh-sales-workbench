@@ -180,7 +180,7 @@ export function validateFollowupTarget(value, original) {
   const progressField = String(value.progressField ?? '').trim();
   const keyField = original?.keyField || '';
   const hasOriginal = Boolean(atom(original?.base) && atom(original?.table) && keyField);
-  const bitableEnabled = value.bitableEnabled === false || isRetired(original?.table) ? false : Boolean(hasOriginal && linkField);
+  const bitableEnabled = value.bitableEnabled === false || (original?.retired ?? isRetired(original?.table)) ? false : Boolean(hasOriginal && linkField);
 
   guard(atom(space), 400, '请配置客户跟进知识库空间 ID');
   guard(allowSalesSelfSelect || atom(rootNode), 400, '请配置客户跟进知识库根节点');

@@ -527,6 +527,7 @@ export function createRichMinutesLedger({ storage, now = Date.now, generateGraph
 
     doc = await read();
     const conflict = !ledger.frozen && (hasConflict || diverged(doc)) ? buildDiff(doc) : null;
-    return { revision: doc.revision, conflict, frozen: Boolean(ledger.frozen), pages: [], rich: true };
+    return { revision: doc.revision, conflict, frozen: Boolean(ledger.frozen), pages: [], rich: true,
+      ...(graphics.degraded && { graphics: { status: 'degraded', reason: graphics.reason } }) };
   };
 }

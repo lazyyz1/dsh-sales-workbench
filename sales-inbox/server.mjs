@@ -1,9 +1,9 @@
 import { createServer } from 'node:http';
 import { timingSafeEqual } from 'node:crypto';
-import { readFileSync } from 'node:fs';
-import { dirname, join, resolve } from 'node:path';
+import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
+import { readServiceConfig } from './service-config.mjs';
 import { createWorkbenchCore } from './core/index.mjs';
 import { reply } from './core/http.mjs';
 import { RequestError } from './core/request-error.mjs';
@@ -14,7 +14,15 @@ import { createServiceLogger } from './service-log.mjs';
 import { createFollowupBridgeServer, followupBridgePath } from './followup-bridge.mjs';
 import { audioBridgePath, createAudioBridgeServer } from './audio-bridge.mjs';
 import { withRequestPeer } from './core/trusted-web.mjs';
+import { createBossBoardPluginService, loadConfiguredHttpDepartments } from '../boss-board/service.mjs';
 import { acquireSchedulerLease } from './core/scheduler.mjs';
+
+export { readServiceConfig } from './service-config.mjs';
+
+const bossWeb = path => path === '/boss-board' || path.startsWith('/boss-board-static/') ||
+  ['/api/boss-board/v1/board', '/api/boss-board/v1/departments'].includes(path);
+const bossHarness = new Map(['board', 'departments', 'departments/sales'].map(path =>
+  ['/internal/boss-board/harness/v1/' + path, '/api/boss-board/v1/' + path]));
 
 function listen(server, port, host) {
   return new Promise((resolve, reject) => {
@@ -58,7 +66,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   let actualPort;
   const release = acquireSchedulerLease(dataDir);
   let core;
-  let followupBridge, audioBridge;
+  let followupBridge, audioBridge, bossBoard;
   try {
     core = createWorkbenchCore({
       dataDir, clock, fetch: fetchImpl, logger,
@@ -66,6 +74,8 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
         followupBridge: Boolean(bridgeToken), audioBridge: Boolean(audioToken),
         prepareHost: options.prepareHost === true, workerHome: options.workerHome || dataDir, workerPort: () => actualPort },
     });
+    bossBoard = createBossBoardPluginService({ getHost: () => core.bossBoardHost,
+      httpProviders: loadConfiguredHttpDepartments(options.env || process.env, logger), now: clock?.now ? () => clock.now() : Date.now, logger });
     followupBridge = createFollowupBridgeServer({ token: bridgeToken, worker: core.followup, heartbeat: core.followup.heartbeat });
     audioBridge = createAudioBridgeServer({ token: audioToken, recordings: core.recordings, fallback: core.recordings.fallback });
   } catch (error) {
@@ -75,6 +85,14 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
 
   async function dispatch(request, trustedTeam = false) {
     const path = new URL(request.url).pathname;
+    if (trustedTeam && bossWeb(path)) return bossBoard.handleWeb(request);
+    if (!trustedTeam && bossHarness.has(path)) {
+      if (!isHarness(request)) return reply(401, { error: '需要 Harness 服务身份' });
+      if (request.method !== 'GET') return reply(405, { error: '只允许读取' });
+      const target = new URL(request.url);
+      target.pathname = bossHarness.get(path);
+      return bossBoard.handleWeb(new Request(target), { isHarnessManager: true });
+    }
     if (path === audioBridgePath) return trustedTeam ? reply(404, { error: '找不到此操作' }) : audioBridge(request);
     if (path === followupBridgePath) return trustedTeam ? reply(404, { error: '找不到此操作' }) : followupBridge(request);
     if (path === '/healthz') {
@@ -109,7 +127,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     const access = core.gatewayConfig();
     if (access) {
       gateway = createSalesGateway({
-        readConfig: core.gatewayConfig, listener: access, allowFeishuCallback: Boolean(options.feishuOAuth),
+        readConfig: core.gatewayConfig, listener: access, allowFeishuCallback: core.allowFeishuCallback,
         signedCallback: core.signedCallback,
         upstream: access.origin.origin,
         fetchImpl: (_url, init, { peer, publicUrl }) =>
@@ -143,28 +161,6 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
       })();
     },
   };
-}
-
-export function readServiceConfig(file) {
-  let config;
-  try {
-    config = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, ''));
-  } catch (error) {
-    throw new Error('无法读取独立服务 JSON 配置', { cause: error });
-  }
-  if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('独立服务配置须为 JSON 对象');
-  for (const key of ['archiveHome', 'workerHome']) {
-    if (config[key]) config[key] = resolve(dirname(file), config[key]);
-  }
-  for (const key of ['syncDaemon', 'prepareHost', 'cloud']) {
-    if (config[key] !== undefined && typeof config[key] !== 'boolean') throw new Error(key + ' 须为布尔值');
-  }
-  const env = config.env || {};
-  if (typeof env !== 'object' || Array.isArray(env) || Object.entries(env).some(([key, value]) =>
-    !/^(DSH_SALES_[A-Z_]+|SALES_PROFILE_MODEL|DEEPSEEK_API_KEY)$/.test(key) || typeof value !== 'string')) {
-    throw new Error('env 仅接受工作台配置项及字符串值');
-  }
-  return { ...config, env: { ...process.env, ...env } };
 }
 
 async function main() {

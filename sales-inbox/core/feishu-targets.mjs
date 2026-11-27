@@ -1,0 +1,81 @@
+import { aiTableDefaults } from '../ai-table-fill.mjs';
+import { legacyRetiredTable } from '../retired-tables.mjs';
+
+const token = value => typeof value === 'string' && /^[A-Za-z0-9_-]{1,128}$/.test(value);
+const httpsUrl = value => {
+  const url = typeof value === 'string' && URL.parse(value);
+  return url?.protocol === 'https:' && !url.username && !url.password ? url.href : undefined;
+};
+const tableNames = ['leads', 'wecom', 'master', 'daily', 'focus'];
+
+export function createFeishuTargets({ readConfig, tenantKey, legacy = true, legacyEnv = {}, legacyAi = () => false }) {
+  function scoped(name) {
+    const config = readConfig();
+    const value = config?.[name];
+    const tenant = tenantKey();
+    return value && typeof value === 'object' && value.enabled !== false && token(tenant) &&
+      (!config.tenantKey || config.tenantKey === tenant) && (value.tenantKey ?? config.tenantKey) === tenant ? value : null;
+  }
+  const legacyEnabled = () => readConfig() == null && legacy;
+  function table(name) {
+    const row = scoped(name);
+    if (!tableNames.includes(name) || !token(row?.base) || !token(row?.table)) return null;
+    const url = new URL(httpsUrl(row.url) || 'https://open.feishu.cn/base/' + row.base);
+    url.searchParams.set('table', row.table);
+    return { base: row.base, table: row.table, url: url.href };
+  }
+  function aiTable() {
+    if (legacyEnabled() && legacyAi()) return aiTableDefaults;
+    const row = scoped('aiTable');
+    if (row?.enabled !== true || !token(row.base) || !token(row.table) ||
+        !/^([01]\d|2[0-3]):[0-5]\d$/.test(row.at || '') || retired(row.base, row.table).status === 'retired') return null;
+    const fieldMap = row.fieldMap ?? {};
+    if (!fieldMap || typeof fieldMap !== 'object' || Array.isArray(fieldMap) ||
+        Object.values(fieldMap).some(value => typeof value !== 'string' || !value.trim() || value.length > 100) ||
+        new Set(Object.values(fieldMap)).size !== Object.keys(fieldMap).length) return null;
+    return { base: row.base, table: row.table, at: row.at, tenantKey: tenantKey(), fieldMap };
+  }
+  function retired(base, tableId) {
+    if (legacyEnabled() && legacyAi()) return legacyRetiredTable(tableId);
+    const rows = readConfig()?.retiredTables;
+    const tenant = tenantKey();
+    const row = token(tenant) && token(base) && token(tableId) && Array.isArray(rows) &&
+      rows.find(entry => (entry?.tenantKey ?? entry?.tenant) === tenant && entry.base === base && entry.table === tableId);
+    return row ? { status: 'retired', replacementUrl: httpsUrl(row.replacementUrl) } : { status: 'unconfigured' };
+  }
+  function group(name, fallback) {
+    if (legacyEnabled()) return fallback;
+    const row = scoped('groups');
+    const chatId = row?.[name];
+    return typeof chatId === 'string' && /^oc_[A-Za-z0-9_-]+$/.test(chatId) ? chatId : '';
+  }
+  function knowledge() {
+    const row = scoped('knowledge');
+    if (!row) return null;
+    return { tenantKey: tenantKey(), url: httpsUrl(row.url), space: token(row.space) ? row.space : undefined,
+      product: token(row.product) ? row.product : undefined,
+      principles: token(row.principles) ? row.principles : undefined };
+  }
+  function value(name, fallback) {
+    return legacyEnabled() ? fallback : scoped(name);
+  }
+  const variables = {
+    DSH_SALES_FEISHU_BASE_TOKEN: () => (table('leads') || table('wecom') || table('master') || table('focus'))?.base,
+    DSH_SALES_FEISHU_BASE_URL: () => (table('leads') || table('wecom') || table('master') || table('focus'))?.url,
+    DSH_SALES_FEISHU_LEADS_TABLE: () => table('leads')?.table,
+    DSH_SALES_FEISHU_WECOM_REPORT_TABLE: () => table('wecom')?.table,
+    DSH_SALES_FEISHU_MASTER_TABLE: () => table('master')?.table,
+    DSH_SALES_FEISHU_DAILY_TABLE: () => table('daily')?.table,
+    DSH_SALES_FEISHU_DAILY_BASE: () => table('daily')?.base,
+    DSH_SALES_FEISHU_DAILY_URL: () => table('daily')?.url,
+    DSH_SALES_FEISHU_FOCUS_TABLE: () => table('focus')?.table,
+    DSH_SALES_FEISHU_WIKI_SPACE: () => knowledge()?.space,
+    DSH_SALES_FEISHU_WIKI_URL: () => knowledge()?.url,
+    DSH_SALES_FEISHU_PRODUCT_NODE: () => knowledge()?.product,
+    DSH_SALES_FEISHU_PRINCIPLES_NODE: () => knowledge()?.principles,
+  };
+  const env = new Proxy(legacyEnv, { get(target, name) {
+    return !legacyEnabled() && Object.hasOwn(variables, name) ? variables[name]() : target[name];
+  } });
+  return { table, aiTable, retired, group, knowledge, value, env, legacyEnabled };
+}

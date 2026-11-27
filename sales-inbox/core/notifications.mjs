@@ -53,7 +53,7 @@ export function notificationFields(notify = {}) {
 
 export function createNotificationServices({ folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, getLead, firstResponse, followupResponse, peopleFor,
   includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now, deviceCollection = () => new Map(),
-  sandbox, readRating }) {
+  sandbox, readRating, groupTarget = (_, fallback) => fallback }) {
   const collectionStatus = createEmployeeCollectionStatus(folder, { now });
   function collectionEmployees(includeAdmins = false) {
     return projectionValue([collectionEmployees, includeAdmins], () => readCollectionEmployees(includeAdmins));
@@ -76,10 +76,18 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
   const isBoss = person => accounts.rolesFor(person).some(role => ['boss', 'admin'].includes(role));
   const canReceiveCustomer = person => person && person.status !== 'disabled' &&
     can(actorContext(person.id, accounts.rolesFor(person)), 'customers:read');
-  const feishu = createFeishuNotify({ readConfig: readSyncConfig, env, now, fetchImpl, directory: accounts.directory,
+  const notificationConfig = () => {
+    const config = readSyncConfig();
+    const feishu = config.notify?.feishu;
+    const chatId = groupTarget('notifications', feishu?.chatId);
+    const dailyChatId = groupTarget('daily', feishu?.dailyChatId);
+    return chatId === feishu?.chatId && dailyChatId === feishu?.dailyChatId ? config :
+      { ...config, notify: { ...config.notify, feishu: { ...feishu, chatId, dailyChatId } } };
+  };
+  const feishu = createFeishuNotify({ readConfig: notificationConfig, env, now, fetchImpl, directory: accounts.directory,
     wecomName: accounts.memberName, companyIdentity, sandbox });
   const notices = createNotifications({
-    folder, fetchImpl, now, readConfig: readSyncConfig, loadLeads: load, getLead, firstResponse, followupResponse, feishu, gatewayOrigin, sandbox,
+    folder, fetchImpl, now, readConfig: notificationConfig, loadLeads: load, getLead, firstResponse, followupResponse, feishu, gatewayOrigin, sandbox,
     peopleFor, includeDailyLead, collectionEmployees, readRating,
     trustedIpChanges: () => readWeComSyncState().trustedIpChanges || [],
     dailyReviewRows: daily.reviewRows, overdueDailyRows: daily.overdueRows,
@@ -118,7 +126,7 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     },
   });
   function settingsView() {
-    const cfg = readSyncConfig().notify ?? {};
+    const cfg = notificationConfig().notify ?? {};
     return { ...notificationFields(cfg), feishuConfigured: feishu.configured(),
       linkConfigured: Boolean(noticeLink(cfg.workbenchUrl || gatewayOrigin())) };
   }

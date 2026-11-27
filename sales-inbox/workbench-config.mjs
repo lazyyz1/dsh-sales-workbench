@@ -37,14 +37,14 @@ function protect(bytes, decrypt = false) {
   { input: bytes.toString('base64') + '\n', windowsHide: true, timeout: 8000, stdio: ['pipe', 'pipe', 'ignore'] }).toString(), 'base64');
 }
 
-function masterKey(folder, env, create) {
+function masterKey(folder, env, create, platform = process.platform) {
   if (env.DSH_SALES_CONFIG_KEY) {
     const raw = env.DSH_SALES_CONFIG_KEY;
     if (!/^[a-f0-9]{64}$/i.test(raw)) throw new Error('DSH_SALES_CONFIG_KEY 须为 64 位十六进制');
     return Buffer.from(raw, 'hex');
   }
   const path = join(folder, masterKeyFile);
-  const windows = process.platform === 'win32';
+  const windows = platform === 'win32';
   if (!existsSync(path) && create) {
     const key = randomBytes(32);
     try {
@@ -65,6 +65,14 @@ function schema(db) {
   db.exec('CREATE TABLE IF NOT EXISTS workbench_config (section TEXT PRIMARY KEY, payload TEXT NOT NULL)');
 }
 
+function encrypt(section, value, key) {
+  const iv = randomBytes(12);
+  const cipher = createCipheriv('aes-256-gcm', key, iv);
+  cipher.setAAD(Buffer.from(section));
+  const encrypted = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
+  return [iv, cipher.getAuthTag(), encrypted].map(part => part.toString('base64')).join('.');
+}
+
 function decrypt(section, payload, key) {
   const [iv, tag, ciphertext] = payload.split('.').map(part => Buffer.from(part, 'base64'));
   const cipher = createDecipheriv('aes-256-gcm', key, iv);
@@ -81,6 +89,20 @@ function validateKey(folder, key) {
   } finally { db.close(); }
 }
 
+export function checkWorkbenchKey(folder, { env = process.env } = {}) {
+  const file = join(folder, databaseName);
+  if (!existsSync(file)) return;
+  const db = connect(file, true);
+  let configured;
+  try {
+    configured = db.prepare("SELECT 1 FROM sqlite_schema WHERE name = 'workbench_config'").get() &&
+      db.prepare('SELECT 1 FROM workbench_config LIMIT 1').get();
+  } finally { db.close(); }
+  if (!configured) return;
+  const key = masterKey(folder, env, false);
+  try { validateKey(folder, key); } finally { key.fill(0); }
+}
+
 export function exportWorkbenchKey(folder, output, { env = process.env } = {}) {
   const key = masterKey(folder, env, false);
   try {
@@ -89,12 +111,43 @@ export function exportWorkbenchKey(folder, output, { env = process.env } = {}) {
   } finally { key.fill(0); }
 }
 
-export function resealWorkbenchKey(folder, { input, env = process.env } = {}) {
-  if (input) {
-    const stat = lstatSync(input);
-    if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077))) throw new Error('导入密钥须为私有普通文件');
+function privateKeyBytes(input) {
+  const stat = lstatSync(input);
+  if (!stat.isFile() || (process.platform !== 'win32' && (stat.mode & 0o077))) {
+    throw new Error('导入密钥须为私有普通文件');
   }
-  const key = input ? readFileSync(input) : masterKey(folder, env, false);
+  return readFileSync(input);
+}
+
+export function reEncryptWorkbenchConfig(folder, { input, env = process.env } = {}) {
+  const raw = env.DSH_SALES_CONFIG_KEY;
+  if (!/^[a-f0-9]{64}$/i.test(raw || '')) throw new Error('请提供新的 64 位十六进制 DSH_SALES_CONFIG_KEY');
+  const next = Buffer.from(raw, 'hex');
+  let previous;
+  let db;
+  try {
+    const oldEnv = { ...env, DSH_SALES_CONFIG_KEY: env.DSH_SALES_OLD_CONFIG_KEY };
+    previous = input ? privateKeyBytes(input) : masterKey(folder, oldEnv, false);
+    if (previous.length !== 32 || next.equals(previous)) throw new Error('请使用有效的旧密钥和不同的新密钥');
+    const file = join(folder, databaseName);
+    if (!lstatSync(file).isFile()) throw new Error('工作台数据库须为普通文件');
+    db = connect(file);
+    return immediate(db, () => {
+      const rows = db.prepare('SELECT section, payload FROM workbench_config ORDER BY section').all();
+      if (!rows.length) throw new Error('工作台尚无可轮换的配置');
+      const update = db.prepare('UPDATE workbench_config SET payload = ? WHERE section = ?');
+      for (const { section, payload } of rows) update.run(encrypt(section, decrypt(section, payload, previous), next), section);
+      return rows.length;
+    });
+  } finally {
+    db?.close();
+    previous?.fill(0);
+    next.fill(0);
+  }
+}
+
+export function resealWorkbenchKey(folder, { input, env = process.env } = {}) {
+  const key = input ? privateKeyBytes(input) : masterKey(folder, env, false);
   try {
     validateKey(folder, key);
     writeFileSync(join(folder, masterKeyFile), process.platform === 'win32' ? protect(key) : key,
@@ -145,18 +198,13 @@ export function readLegacyConfig({ folder, workerHome = folder, oauth, env = {},
   };
 }
 
-export function createWorkbenchConfig(folder, { env = process.env, legacy, readOnly = false, storage } = {}) {
+export function createWorkbenchConfig(folder, { env = process.env, legacy, readOnly = false, storage, platform, deployment = {} } = {}) {
   const file = join(folder, databaseName);
   let key;
   const cache = new Map();
-  const keyFor = create => key ??= masterKey(folder, env, create);
+  const keyFor = create => key ??= masterKey(folder, env, create, platform);
   function put(db, section, value) {
-    const iv = randomBytes(12);
-    const cipher = createCipheriv('aes-256-gcm', keyFor(true), iv);
-    cipher.setAAD(Buffer.from(section));
-    const encrypted = Buffer.concat([cipher.update(JSON.stringify(value)), cipher.final()]);
-    const payload = [iv, cipher.getAuthTag(), encrypted].map(part => part.toString('base64')).join('.');
-    db.prepare('INSERT OR REPLACE INTO workbench_config VALUES (?, ?)').run(section, payload);
+    db.prepare('INSERT OR REPLACE INTO workbench_config VALUES (?, ?)').run(section, encrypt(section, value, keyFor(true)));
   }
   function withDb(write, fn) {
     if (storage) return write ? storage.transaction(() => storage.read(fn)) : storage.read(fn);
@@ -194,7 +242,7 @@ export function createWorkbenchConfig(folder, { env = process.env, legacy, readO
   }
   function get(section) {
     const overrides = Object.entries(settings[section] || {}).filter(([, variable]) => env[variable] !== undefined);
-    const value = stored(section);
+    const value = Object.hasOwn(deployment, section) ? structuredClone(deployment[section]) : stored(section);
     if (!overrides.length) return value;
     return { ...value, ...Object.fromEntries(overrides.map(([field, variable]) =>
       [field, section === 'sandbox' ? env[variable] === '1' : env[variable]])) };

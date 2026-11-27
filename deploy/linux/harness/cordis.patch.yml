@@ -1,0 +1,5 @@
+- insert:
+    - id: sales-inbox
+      name: dsh-sales-inbox
+    - id: boss-board
+      name: dsh-boss-board

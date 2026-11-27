@@ -211,3 +211,17 @@ test('boss-board client build script matches committed client.js', () => {
   const committed = readFileSync(new URL('../boss-board/client.js', import.meta.url), 'utf8').replaceAll('\r\n', '\n');
   assert.equal(built, committed);
 });
+
+test('missing Boss Board bridge returns unconfigured even for authenticated Harness without consulting providers', async () => {
+  const service = createBossBoardPluginService({
+    getHost: () => undefined,
+    httpProviders: [{ id: 'hr', name: 'HR', read: () => assert.fail('provider must not be called') }],
+  });
+  const request = new Request('http://fixture.invalid/api/boss-board/v1/board');
+  const empty = await service.handleWeb(request, { isHarnessManager: true });
+  assert.equal(empty.status, 503);
+  assert.equal((await empty.json()).status, 'unconfigured');
+  const noActor = createBossBoardPluginService({ getHost: () => ({ readSalesBoard: () => assert.fail('no actor') }) });
+  assert.equal((await noActor.handleWeb(request, { isHarnessManager: true })).status, 503);
+  assert.equal((await noActor.handleWeb(request)).status, 401);
+});

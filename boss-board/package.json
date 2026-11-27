@@ -5,6 +5,7 @@
   "type": "module",
   "exports": {
     ".": "./index.js",
+    "./service": "./service.mjs",
     "./client": "./client.js",
     "./contract": "./contract.mjs",
     "./package.json": "./package.json"

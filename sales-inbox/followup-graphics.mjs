@@ -136,7 +136,8 @@ export function buildFollowupGraphicSpecs(snapshot) {
 export async function renderFollowupGraphics(snapshot, { execute = exec, platform = process.platform } = {}) {
   const specs = buildFollowupGraphicSpecs(snapshot);
   if (platform !== 'win32' || !existsSync(scriptPath)) {
-    return { specs, summaryPng: null, journeyPng: null, degraded: true };
+    return { specs, summaryPng: null, journeyPng: null, degraded: true,
+      reason: platform !== 'win32' ? 'non-windows-platform' : 'renderer-unavailable' };
   }
   const dir = mkdtempSync(join(tmpdir(), 'dsh-followup-gfx-'));
   try {
@@ -161,7 +162,7 @@ export async function renderFollowupGraphics(snapshot, { execute = exec, platfor
       degraded: false,
     };
   } catch {
-    return { specs, summaryPng: null, journeyPng: null, degraded: true };
+    return { specs, summaryPng: null, journeyPng: null, degraded: true, reason: 'render-failed' };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }
