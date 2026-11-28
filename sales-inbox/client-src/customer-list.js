@@ -391,7 +391,7 @@
         if (window.location.hash === '#sales-reports') return ['daily', ''];
         if (link.get('collector') === '1') return ['settings', 'collector'];
         if (admin && link.get('connect') === '1') return ['onboarding', ''];
-        if (companySetup && link.get('setup') === '1') return ['settings', ''];
+        if (companySetup && link.get('setup') === '1') return ['settings', 'connect'];
         if (initialData?.openConnectionGuide || (!initialData?.desktopOnboarding && link.get('setup') === '1')) return ['settings', 'connection'];
         if (window.location.hash === '#sales-feishu-master') return [manager ? 'team' : 'daily', 'master'];
         if (window.location.hash === '#sales-daily') return [manager ? 'team' : 'daily', ''];

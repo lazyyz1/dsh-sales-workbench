@@ -298,8 +298,10 @@ test('people migration covers customer, chat, facts, grades, receipts, sources, 
   const legacyPlanGrade = await team('daily', sales.cookie, { action: 'plan', id: local, grade: 'B', nextStep: '继续跟进', nextAt: '2026-12-31' });
   assert.equal(legacyPlanGrade.status, 409);
   assert.match((await legacyPlanGrade.json()).error, /购买事项的等级/);
-  const unapproved = await team('daily', sales.cookie, { action: 'plan', id: local, nextStep: '继续跟进', nextAt: '2026-12-31' });
-  assert.equal(unapproved.status, 409);
+  // 客户没有被限制联系过时，销售自己定的下一步直接生效
+  const unrestricted = await team('daily', sales.cookie, { action: 'plan', id: local, nextStep: '继续跟进', nextAt: '2026-12-31' });
+  assert.equal(unrestricted.status, 200);
+  assert.equal((await unrestricted.json()).lead.nextStep, '继续跟进');
   const result = await team('daily', sales.cookie, { action: 'plan', id: local, note: '继续核对资料' });
   assert.equal(result.status, 200);
   const { lead: updated } = await result.json();
