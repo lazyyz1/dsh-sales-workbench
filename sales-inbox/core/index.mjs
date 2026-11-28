@@ -31,6 +31,11 @@ import { createCollectorRoutes } from './collector-routes.mjs';
 import { createFirstResponse } from '../first-response.mjs';
 import { createFollowupResponse } from '../followup-response.mjs';
 import { createFeishuCardCallback, feishuCardPath } from '../feishu-card-callback.mjs';
+import { feishuEventBodyLimit, feishuEventPath } from '../feishu-event-callback.mjs';
+import { noticeCredentials } from '../feishu-notify.mjs';
+import { createNotificationMutes } from '../store/notification-mutes.mjs';
+import { createFeishuBot } from './feishu-bot.mjs';
+import { readBotConfig } from './feishu-bot-config.mjs';
 
 import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
 import { createTeamRoutes } from './team.mjs';
@@ -52,7 +57,7 @@ import { staffQrData } from './staff-qr.mjs';
 import { createStaffInstaller } from '../setup/staff-installer.mjs';
 import { createR4Routes } from './r4-routes.mjs';
 import { createFollowupServices } from './followup.mjs';
-import { actorContext, actorId, can, canAccessOwner, canReadOwner } from './authorization.mjs';
+import { actorContext, actorId, can, canAccessOwner, canReadOwner, withBrowserWrite } from './authorization.mjs';
 import { createRecordings } from '../recordings.mjs';
 import { createCloudTranscription } from '../cloud-transcription.mjs';
 import { createPlatformRegistry } from '../platform/registry.mjs';
@@ -81,7 +86,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   if (!folder) throw new Error('DSH_SALES_LAB_DATA is required for the sales workbench');
   const sourceEnv = config.env || process.env;
   const capabilities = runtimeCapabilities({ config, platform: config.platform, readWorker: () => readSyncConfig(),
-    companyIdentity: () => companyIdentity(), feishuAppId: () => feishu.appId() });
+    companyIdentity: () => companyIdentity(), feishuAppId: () => feishu.appId(), feishuBotAllowed: () => botEditable() });
   const hostArchiveCollection = capabilities.hostArchiveCollection;
   const portraitAcceptance = existsSync(join(folder, 'portrait-acceptance.local'));
   const enablePurchases = true;
@@ -101,8 +106,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const storage = initializeWorkbench(folder, { requirePeople: true, log: (...args) => logger.error(...args) });
   const deployment = Object.fromEntries([['gateway', config.gateway], ['oauth', config.feishuOAuth], ['feishuTargets', config.feishuTargets]]
     .filter(([, value]) => value !== undefined));
+  let feishuBot;
   const settings = createWorkbenchConfig(folder, { env: sourceEnv, legacy, readOnly: storage.readOnly, storage, deployment,
-    platform: hostArchiveCollection ? 'win32' : 'linux' });
+    platform: hostArchiveCollection ? 'win32' : 'linux', onChange: sections => {
+      if (sections.some(section => ['worker', 'sandbox', 'company', 'feishu', 'feishuTargets'].includes(section))) {
+        withBrowserWrite(null, () => feishuBot?.reconcile());
+      }
+    } });
   const defaults = () => defaultBusinessProfile({ company: settings.get('company'), feishu: settings.get('feishu'), worker: settings.get('worker') });
   const profile = createBusinessProfile({ settings, storage, defaults, opportunities: () =>
     Object.entries(storage.readFile('sales-grade-suggestions.json', {})).flatMap(([leadId, row]) =>
@@ -133,6 +143,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   const autoPublish = () => readProfile().automation.autoPublishFeishuDossier;
   const sandbox = createSandbox({ readConfig: () => settings.get('sandbox'), storage, now, feishuReadOnly: portraitAcceptance });
+  const botEditable = () => !portraitAcceptance && !storage.readOnly && !sandbox.settings().enabled;
   const ai = createAiShadow({ storage, now, logger, dateFor, limit: config.modelQuota, retries: 2,
     alert: () => notices.modelPaused() });
   const fetchImpl = sandbox.guard(ai.wrapModel(rawFetch));
@@ -361,10 +372,22 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     now, logger, firstResponse, ai,
     portraitAcceptance, readProfile, dateFor, uploadTargetVersion: () => reportServices().key,
     collectionFor: id => collectionEmployees(true).find(row => row.ownerId === id) });
+  const mutes = createNotificationMutes(storage, { now });
   const { collectionStatus, collectionEmployees, notices, feishu, notifySettings } = createNotificationServices({
     folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, getLead, firstResponse, followupResponse, peopleFor,
     includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, now, fetchImpl, deviceCollection: devices.evidence, sandbox,
-    readRating: gradeSuggestions.rating, groupTarget: feishuTargets.group,
+    readRating: gradeSuggestions.rating, groupTarget: feishuTargets.group, mutes, bot: () => feishuBot,
+  });
+  feishuBot = createFeishuBot({ storage, mutes, accounts, load, getLead, firstResponse, followupResponse, notices,
+    readConfig() {
+      const { notify, corpId } = readSyncConfig();
+      const chatIds = [feishuTargets.group('notifications', notify?.feishu?.chatId), feishuTargets.group('daily', notify?.feishu?.dailyChatId)];
+      return { ...readBotConfig(notify, { credentials: noticeCredentials(notify, env), tenant: companyIdentity()?.tenantKey, chatIds, env }), corpId };
+    },
+    isSandbox: () => sandbox.settings().enabled, editable: botEditable, dateFor, timezone: profile.timezone, ai, apiKey,
+    replyMessage: (id, options) => feishu.application().replyMessage(id, options), modelFetch: sandbox.guard(rawFetch),
+    fetchImpl, WebSocketImpl: config.feishuWebSocket, now, logger,
+    clock: typeof clock.setTimeout === 'function' && typeof clock.clearTimeout === 'function' ? clock : globalThis,
   });
   const cardCallback = createFeishuCardCallback({ readConfig: readSyncConfig, appId: feishu.appId,
     companyIdentity, directory: accounts.directory, receiptFor: notices.cardReceipt, confirm: firstResponse.confirm,
@@ -458,7 +481,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const intake = createIntake({ storage, readSyncConfig, leads: leadServices, directory: accounts.directory, fetchImpl, now });
   const intakeStatus = () => ({ uploads: leadServices.intakeStatus(), callbacks: intake.status() });
   function signedCallback(path) {
-    const route = path === feishuCardPath && capabilities.signedCallbacks.feishuCard
+    const route = path === feishuEventPath
+      ? capabilities.signedCallbacks.feishuEvent && { methods: ['POST'], bodyLimit: feishuEventBodyLimit, fetch: feishuBot.callback }
+      : path === feishuCardPath && capabilities.signedCallbacks.feishuCard
       ? { methods: ['POST'], fetch: cardCallback } : capabilities.signedCallbacks.wecom ? intake.route(path) : null;
     if (route) return { ...route, async fetch(request) {
       try {
@@ -602,6 +627,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...(platform.hasSubscribers ? [['platform-outbox', 2000, platform.drain, '平台事件投递失败']] : []),
     ...(!config.audioBridge && !portraitAcceptance ? [['audio-transcription', 2000, recordings.tick, '录音转写任务处理失败']] : []),
     ...(!portraitAcceptance ? [['notifications', 15000, async stopped => {
+      const tenant = companyIdentity()?.tenantKey;
+      if (tenant && !stopped()) mutes.expire(tenant);
       await notices.tick(stopped);
       if (!stopped() && !sandbox.settings().enabled) await quality.tick(stopped);
     }, '工作台通知任务失败']] : []),
@@ -654,12 +681,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     daemon.start();
     scheduler.start();
     active = true;
+    feishuBot.start();
     startup = platform.start();
     return startup;
   }
   function quiesce() {
     active = false;
-    return Promise.all([scheduler.stop(), followup.pause(), recordings.pause()]);
+    return Promise.all([feishuBot.stop(), scheduler.stop(), followup.pause(), recordings.pause()]);
   }
   function stop() {
     return stopping ??= (async () => {
@@ -682,6 +710,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       wecomSync: daemon.health(),
       feishu: { mode: feishuTransport.status().mode, login: oauth ? 'oauth' : config.createFeishuLogin || getApp() ? 'scan' : 'unconfigured',
         ...(portraitAcceptance && { readOnly: true }) },
+      feishuBot: feishuBot.status(),
       model: { configured: hasModel() },
     };
   }

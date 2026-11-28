@@ -12,6 +12,19 @@ const API = 'https://api.deepseek.com/chat/completions';
 export const profileModel = (env = process.env) => env.SALES_PROFILE_MODEL || 'deepseek-flash';
 const MODEL = profileModel();
 
+export async function requestBotIntent({ apiKey, fetchImpl, signal, system, text, parse }) {
+  const response = await fetchImpl(API, {
+    method: 'POST', redirect: 'error', signal,
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey },
+    body: JSON.stringify({ model: 'deepseek-flash', temperature: 0, max_tokens: 300,
+      response_format: { type: 'json_object' }, messages: [
+        { role: 'system', content: system }, { role: 'user', content: JSON.stringify({ text }) },
+      ] }),
+  });
+  if (!response.ok) throw new Error('Bot classification unavailable');
+  return parse((await response.json())?.choices?.[0]?.message?.content);
+}
+
 const SCHEMA_HINT = `{
   "summary": "一句话画像，30-60字，说清他是谁、想要什么",
   "intent": "高|中|低|未知",

@@ -2749,7 +2749,7 @@ const bundle = {
         });
         return () => controller.abort();
       }, [endpoint, team]);
-      async function submit(kind) {
+      async function submit(kind, extra) {
         setBusy(true);
         setNote(null);
         try {
@@ -2758,9 +2758,24 @@ const bundle = {
             const result = await call(team ? endpoint : '/sales/api/lead', { action: 'test-notify' });
             setNote({ text: (result.patched ? '演练卡片已发送并变绿' : '演练卡片已发送，原卡更新失败') + ' · ' + result.mentionNote,
               error: !result.patched });
+          } else if (kind === 'unmute') {
+            const payload = extra || { all: true };
+            const result = await call(team ? endpoint : '/sales/api/lead', { action: 'unmute', ...payload });
+            setForm(current => current ? { ...current, mutes: result.mutes || { active: [], globalUntil: null } } : current);
+            setNote({ text: result.updated > 0 ? '已提前恢复 ' + result.updated + ' 条超时提醒静默，仅对新轮次恢复播报' : '当前没有可恢复的静默规则', error: false });
           } else {
             const { enabled, channel, chatId, dailyChatId, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2 } = form;
-            const fields = { enabled, channel, chatId, dailyChatId, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2 };
+            const bot = form.bot || {};
+            const fields = {
+              enabled, channel, chatId, dailyChatId, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2,
+              ...(team && form.bot ? {
+                botMode: bot.mode || 'off',
+                botAiMode: bot.aiMode || 'rules',
+                botOpenId: (bot.botOpenId || '').trim(),
+                botAllowDm: Boolean(bot.allowDm),
+                botRequireGlobalConfirmation: Boolean(bot.requireGlobalConfirmation),
+              } : {}),
+            };
             const saved = await call(team ? endpoint : '/sales/api/lead',
               { action: 'save-notify', ...fields });
             setForm(saved);
@@ -2773,6 +2788,20 @@ const bundle = {
         } finally { setBusy(false); }
       }
       const edit = (key, value) => setForm(current => ({ ...current, [key]: value }));
+      const editBot = (key, value) => setForm(current => ({ ...current, bot: { ...(current?.bot || {}), [key]: value } }));
+      const botStateText = {
+        off: '未开启',
+        connecting: '正在建立飞书长连接…',
+        online: '在线（已连上飞书，可随时在群里 @机器人 下指令）',
+        listening: '在线（等待飞书 HTTPS 回调）',
+        backoff: '连接波动，自动退避重连中',
+        open: '连续异常熔断中，稍后自动探测恢复',
+        blocked_config: '配置待补全（请核对机器人 Open ID、播报群与应用权限）',
+        suspended: '已暂停（沙箱或只读模式下不建立真实连接）',
+      };
+      const muteScopeText = row => row.scope === 'global'
+        ? (row.layer === 'team' ? '团队全局静默' : '全公司超时提醒静默')
+        : (row.scope === 'owner' ? '指定负责人静默 · ' : '指定客户静默 · ') + row.targetKey;
       const choices = groups || [];
       const field = (key, label, type) => h('label', { key }, label, h('input', { type, value: form[key] ?? '', disabled: busy,
         onChange: event => edit(key, event.target.value) }));
@@ -2807,6 +2836,39 @@ const bundle = {
           ...[1, 2].map(index => field('followupMinutes' + index, '跟进未回复第 ' + index + ' 档（分钟）', 'number')),
           form.enabledAt && caption('首响统计启用时间 ' + when(form.enabledAt)),
           form.deliveryEnabledAt && caption('播报生效时间 ' + when(form.deliveryEnabledAt)),
+          team && form.bot && h('fieldset', { className: 'sales-form', style: { border: '1px solid var(--line)', borderRadius: '10px', padding: '12px 14px', marginTop: '8px' } },
+            h('legend', { style: { fontWeight: 600, padding: '0 6px' } }, '飞书机器人 AI 对话控制（群内 @机器人）'),
+            caption('连接状态：' + (botStateText[form.bot.status?.state] || form.bot.status?.state || '未开启') +
+              (form.bot.status?.pendingReplies ? ' · 待发回执 ' + form.bot.status.pendingReplies + ' 条' : '')),
+            h('label', null, '接收方式', h('select', { value: form.bot.mode || 'off', disabled: busy,
+              onChange: event => editBot('mode', event.target.value) },
+            h('option', { value: 'off' }, '关闭'),
+            h('option', { value: 'ws' }, '飞书长连接（推荐 · 本机与云端通用）'),
+            h('option', { value: 'callback' }, 'HTTPS 事件回调（云端反代）'))),
+            h('label', null, '自然语言理解', h('select', { value: form.bot.aiMode || 'rules', disabled: busy,
+              onChange: event => editBot('aiMode', event.target.value) },
+            h('option', { value: 'deepseek' }, 'DeepSeek AI 理解 + 快路径（推荐）'),
+            h('option', { value: 'rules' }, '仅固定指令与快路径（0 模型额度）'),
+            h('option', { value: 'off' }, '关闭语义解析'))),
+            h('label', null, '机器人 Open ID', h('input', { type: 'text', placeholder: '例如 ou_xxxxxxxx（用于识别群里 @机器人）',
+              value: form.bot.botOpenId || '', disabled: busy, onChange: event => editBot('botOpenId', event.target.value) })),
+            h('label', null, h('input', { type: 'checkbox', checked: Boolean(form.bot.allowDm), disabled: busy,
+              onChange: event => editBot('allowDm', event.target.checked) }), '允许员工私聊机器人查数或确认回复'),
+            h('label', null, h('input', { type: 'checkbox', checked: Boolean(form.bot.requireGlobalConfirmation), disabled: busy,
+              onChange: event => editBot('requireGlobalConfirmation', event.target.checked) }), '全局静默需要二次回复确认码（严格模式）'),
+            caption('启用前请在飞书开放平台开通 im:message.group_at_msg:readonly 权限，并在「事件与回调」启用长连接订阅 im.message.receive_v1。')),
+          team && form.mutes && h('div', { style: { border: '1px solid var(--line)', borderRadius: '10px', padding: '12px 14px', marginTop: '8px', display: 'grid', gap: '8px' } },
+            h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
+              h('strong', null, '当前超时提醒静默状态（' + (form.mutes.active?.length || 0) + ' 条生效）'),
+              form.mutes.active?.length > 0 && button('一键全部恢复', { disabled: busy, onClick: () => void submit('unmute', { all: true }) })),
+            form.mutes.active?.length > 0
+              ? h('ul', { className: 'sales-items', style: { margin: 0 } }, ...form.mutes.active.map(row =>
+                h('li', { key: [row.layer, row.scope, row.targetKey].join(':'), className: 'sales-list-line' },
+                  h('span', null, muteScopeText(row) + ' · 自动恢复于 ' + when(row.mutedUntil)),
+                  quietButton('恢复', { disabled: busy, onClick: () => void submit('unmute', {
+                    layer: row.layer, scope: row.scope, targetKey: row.targetKey, revision: row.revision,
+                  }) }))))
+              : caption('当前无静默规则，超时提醒按上方工作时段正常播报。')),
           h('div', { className: 'sales-actions' },
             button('保存并检测', { onClick: () => void submit('save'), disabled: busy }),
             button('发一条演练卡片到群', { onClick: () => void submit('test-notify'),

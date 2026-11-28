@@ -124,18 +124,19 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
   const schemas = new Map();
   const permissions = new Map();
 
-  async function exchange(path, { method = 'GET', payload, rawBody, headers: extraHeaders, token } = {}) {
+  async function exchange(path, { method = 'GET', payload, rawBody, headers: extraHeaders, token, preSend, signal, retryLimit = 3 } = {}) {
     for (let attempt = 0; ; attempt++) {
       const started = now();
       const requestDiagnostic = () => ({ method, path: diagnosticPath(path), elapsedMs: Math.max(0, now() - started) });
       let response;
+      preSend?.();
       try {
         const hasBody = rawBody !== undefined || payload !== undefined;
         response = await fetchImpl(origin + path, {
           method, headers: { ...(token ? { authorization: 'Bearer ' + token } : {}),
             ...(rawBody !== undefined ? extraHeaders : payload === undefined ? {} : { 'content-type': 'application/json' }) },
           ...(hasBody ? { body: rawBody !== undefined ? rawBody : JSON.stringify(payload) } : {}),
-          signal: AbortSignal.timeout(rawBody !== undefined ? 30000 : 15000), redirect: 'error',
+          signal: AbortSignal.any([AbortSignal.timeout(rawBody !== undefined ? 30000 : 15000), ...(signal ? [signal] : [])]), redirect: 'error',
         });
       } catch (error) {
         if (error.code === 'SANDBOX_BLOCKED') throw error;
@@ -164,7 +165,7 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
       }
       const code = typeof body?.code === 'number' ? body.code : undefined;
       const limited = response.status === 429 || frequencyCodes.has(code);
-      if (limited && attempt < 3) {
+      if (limited && attempt < retryLimit) {
         const hint = response.headers.get('retry-after') || response.headers.get('x-ogw-ratelimit-reset');
         const wait = hint && (Number.isFinite(Number(hint)) ? Number(hint) * 1000 : Date.parse(hint) - now());
         await sleep(Math.min(30000, Math.max(250 * 2 ** attempt, Number.isFinite(wait) ? wait : 0)));
@@ -227,6 +228,17 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
         throw error;
       }
     }
+  }
+
+  async function replyMessage(messageId, { text, inGroup, uuid, preSend, signal }) {
+    if (!/^om_[A-Za-z0-9_-]{1,125}$/.test(messageId) || !/^[0-9a-f]{48}$/.test(uuid)) throw new TypeError('Invalid Feishu reply identity');
+    const result = await authorized('/im/v1/messages/' + encodeURIComponent(messageId) + '/reply', {
+      method: 'POST', preSend, signal, retryLimit: 0, payload: { content: JSON.stringify({ text }), msg_type: 'text',
+        reply_in_thread: Boolean(inGroup), uuid },
+    });
+    const id = result.data?.message_id;
+    if (!/^om_[A-Za-z0-9_-]{1,125}$/.test(id || '')) throw invalidResponse();
+    return id;
   }
 
   async function uploadMedia({ fileName, buffer, parentType = 'docx_image', parentNode, contentType = 'image/png' }) {
@@ -456,7 +468,7 @@ export function createFeishuApi({ appId, appSecret, fetchImpl = fetch, now = Dat
     }
   }
 
-  return { call, accessToken, authorized, uploadMedia, followupPermissions, status: () => ({ token: lastTokenResult,
+  return { call, accessToken, authorized, replyMessage, uploadMedia, followupPermissions, status: () => ({ token: lastTokenResult,
     permissionHints: [...new Set(permissions.values())] }) };
 }
 

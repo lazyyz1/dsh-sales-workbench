@@ -205,11 +205,13 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       if (webhook) {
         if (!webhook.methods.includes(req.method)) return reply(res, 405, '操作方式不支持');
         if (req.headers.origin || req.headers['sec-fetch-site']) return reply(res, 403, '只接受平台回调');
+        const bodyLimit = webhook.bodyLimit ?? 65536;
+        if (Number(req.headers['content-length']) > bodyLimit) return reply(res, 413, '提交内容过长');
         const chunks = [];
         let size = 0;
         for await (const chunk of req) {
           size += chunk.length;
-          if (size > 65536) return reply(res, 413, '提交内容过长');
+          if (size > bodyLimit) return reply(res, 413, '提交内容过长');
           chunks.push(chunk);
         }
         const headers = sanitizedHeaders(req.headers);

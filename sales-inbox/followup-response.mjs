@@ -90,13 +90,15 @@ export function createFollowupResponse({ readConfig, readMessages, collectionEmp
     if (reply) return result({ id: roundId, at: since }, followupResponseTiming(readConfig().notify).hours, at, reply);
   }
 
-  function confirm(id, ownerId, roundId) {
+  function confirm(id, ownerId, roundId, { expectedSince } = {}) {
     return transaction(() => {
       const lead = getLead(id);
       if (!lead || lead.owner?.id !== ownerId) throw new RequestError(404, '找不到此客户或你不是当前负责人');
       const at = now();
       const current = snapshot([lead], at).get(id);
-      if (!current || current.roundId !== roundId) throw new RequestError(409, '该轮跟进已变化，请刷新客户卡');
+      if (!current || current.roundId !== roundId || (expectedSince !== undefined && current.since !== expectedSince)) {
+        throw new RequestError(409, '该轮跟进已变化，请刷新客户卡');
+      }
       if (current.state === 'replied') return current;
       const event = { id: randomUUID(), type: 'followup-response-confirmed', actor: lead.owner.name, actorId: ownerId, roundId,
         since: current.since, at: new Date(at).toISOString(), text: '负责人确认已回复跟进' };

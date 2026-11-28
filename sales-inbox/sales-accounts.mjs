@@ -342,14 +342,25 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       return json({ people: accounts.list({ includeCustomers }), rolesEditable: can(actor, 'roles:manage') });
     }
     if (endpoint === 'notify-settings' && notifySettings) {
-      if (!can(actor, 'settings:manage')) return json({ error: '请使用管理员账号操作' }, 403);
-      const authorize = () => accounts.requirePermission(session, 'settings:manage');
-      authorize();
+      const settingsPermission = can(actor, 'settings:manage') ? 'settings:manage' : 'bot:mute:global';
+      const canManage = can(actor, settingsPermission);
       if (request.method === 'GET') {
+        if (!canManage) return json({ error: '请使用管理员账号操作' }, 403);
+        accounts.requirePermission(session, settingsPermission);
         return json(url.searchParams.get('view') === 'groups' ? { groups: await notifySettings.groups() } : notifySettings.view());
       }
+      if (!canManage && !can(actor, 'bot:mute:scoped')) return json({ error: '请使用管理员账号操作' }, 403);
       const body = await request.json();
-      authorize();
+      if (body?.action === 'unmute') {
+        const permission = can(actor, 'bot:mute:global') ? 'bot:mute:global' : 'bot:mute:scoped';
+        accounts.requirePermission(session, permission);
+        return readOnlyResponse?.(request) || json(await business(() => notifySettings.handle(body, session.person.id)));
+      }
+      if (!canManage) return json({ error: '请使用管理员账号操作' }, 403);
+      accounts.requirePermission(session, settingsPermission);
+      if (Object.keys(body || {}).some(key => ['botMode', 'botAiMode', 'botOpenId', 'botAllowDm', 'botRequireGlobalConfirmation'].includes(key))) {
+        accounts.requirePermission(session, 'bot:mute:global');
+      }
       return readOnlyResponse?.(request) || json(await notifySettings.handle(body, session.person.id));
     }
     if (endpoint === 'followup-settings' && followup) {

@@ -174,7 +174,7 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now = Date.now,
   }
   const resolveGroupMention = async (chatId, personId) => (await resolveGroupMentions(chatId, [personId])).get(personId);
 
-  async function send(row, card) {
+  async function send(row, card, { preSend, onReceipt } = {}) {
     const group = groupTimeoutType(row.type) || row.type === 'test-notify';
     const recipient = group ? (validChatId(row.recipient) ? { type: 'chat_id', id: row.recipient } : null) : address(row.recipient);
     if (!recipient) throw Object.assign(new Error('收件人缺少本应用可用的飞书身份或已停用'), { retryable: true });
@@ -182,7 +182,7 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now = Date.now,
     let result;
     try {
       result = await client().api.authorized('/im/v1/messages?receive_id_type=' + recipient.type, {
-        method: 'POST', payload: { receive_id: recipient.id, msg_type: 'interactive', content: JSON.stringify(card), uuid },
+        method: 'POST', preSend, payload: { receive_id: recipient.id, msg_type: 'interactive', content: JSON.stringify(card), uuid },
       });
     } catch (error) {
       throw Object.assign(error, { retryable: error.status === 429 || error.status === 503 ||
@@ -190,6 +190,7 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now = Date.now,
     }
     const id = result.data?.message_id;
     if (!/^om_[A-Za-z0-9_-]+$/.test(id || '')) throw Object.assign(new Error('飞书未返回可更新的消息 ID'), { unknown: true });
+    onReceipt?.({ chatId: group ? recipient.id : validChatId(result.data?.chat_id) ? result.data.chat_id : null });
     return id;
   }
   async function update(id, card) {
@@ -232,6 +233,6 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now = Date.now,
     return [...found.values()];
   }
   return { send, update, groups, groupInfo, groupMembers, resolveGroupMention, resolveGroupMentions, invalidateGroupCache, sendTestCard,
-    mentionFor, application: () => client().api, appId: () => credentials().appId,
+    mentionFor, application: () => client().api, appId: () => credentials().appId, tenantKey: () => companyIdentity()?.tenantKey,
     configured: () => Boolean(credentials().appId && credentials().appSecret) };
 }

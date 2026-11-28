@@ -198,7 +198,7 @@ export function readLegacyConfig({ folder, workerHome = folder, oauth, env = {},
   };
 }
 
-export function createWorkbenchConfig(folder, { env = process.env, legacy, readOnly = false, storage, platform, deployment = {} } = {}) {
+export function createWorkbenchConfig(folder, { env = process.env, legacy, readOnly = false, storage, platform, deployment = {}, onChange } = {}) {
   const file = join(folder, databaseName);
   let key;
   const cache = new Map();
@@ -254,6 +254,7 @@ export function createWorkbenchConfig(folder, { env = process.env, legacy, readO
       for (const [section, value] of Object.entries(values)) put(db, section, value);
     });
     for (const section of Object.keys(values)) cache.delete(section);
+    onChange?.(Object.keys(values));
   }
   const vars = new Map(Object.entries(settings).flatMap(([section, fields]) =>
     Object.entries(fields).map(([field, variable]) => [variable, [section, field]])));

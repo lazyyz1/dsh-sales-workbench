@@ -8,6 +8,7 @@ import { RequestError } from './request-error.mjs';
 import { wecomBindingStatus } from '../people.mjs';
 import { actorContext, can } from './authorization.mjs';
 import { projectionValue } from '../store/projection.mjs';
+import { botSettings, updateBotSettings } from './feishu-bot-config.mjs';
 
 export function updateNotificationSettings(config, body, at) {
   const old = config.notify ?? {};
@@ -36,7 +37,9 @@ export function updateNotificationSettings(config, body, at) {
   const deliveryEnabledAt = enabled && (old.enabled !== true || !Number.isFinite(Date.parse(old.deliveryEnabledAt)) ||
     current.channel !== channel || current.chatId !== chatId)
     ? timestamp : old.deliveryEnabledAt || enabledAt;
+  const bot = updateBotSettings(old, body, at);
   return { ...config, notify: { ...old, enabled, channel, enabledAt, deliveryEnabledAt, workHours, escalationMinutes, followupStages,
+    ...(bot && { bot }),
     feishu: { ...old.feishu, chatId, dailyChatId } } };
 }
 
@@ -53,7 +56,7 @@ export function notificationFields(notify = {}) {
 
 export function createNotificationServices({ folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, getLead, firstResponse, followupResponse, peopleFor,
   includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now, deviceCollection = () => new Map(),
-  sandbox, readRating, groupTarget = (_, fallback) => fallback }) {
+  sandbox, readRating, groupTarget = (_, fallback) => fallback, mutes, bot = () => undefined }) {
   const collectionStatus = createEmployeeCollectionStatus(folder, { now });
   function collectionEmployees(includeAdmins = false) {
     return projectionValue([collectionEmployees, includeAdmins], () => readCollectionEmployees(includeAdmins));
@@ -89,6 +92,13 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
   const notices = createNotifications({
     folder, fetchImpl, now, readConfig: notificationConfig, loadLeads: load, getLead, firstResponse, followupResponse, feishu, gatewayOrigin, sandbox,
     peopleFor, includeDailyLead, collectionEmployees, readRating,
+    timeoutMuteIssue(lead, roundStart, at) {
+      const tenant = companyIdentity()?.tenantKey;
+      const ownerId = lead.owner?.id;
+      if (!mutes || !tenant || (lead.tenantKey && lead.tenantKey !== tenant)) return '';
+      const teamIds = ownerId ? accounts.directory?.access(ownerId).teamIds ?? [] : [];
+      return mutes.issue({ tenant, customerId: lead.id, ownerId, teamIds }, roundStart, at);
+    },
     trustedIpChanges: () => readWeComSyncState().trustedIpChanges || [],
     dailyReviewRows: daily.reviewRows, overdueDailyRows: daily.overdueRows,
     recipients: {
@@ -127,7 +137,10 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
   });
   function settingsView() {
     const cfg = notificationConfig().notify ?? {};
+    const service = bot();
     return { ...notificationFields(cfg), feishuConfigured: feishu.configured(),
+      bot: { ...botSettings(cfg), status: service?.status() ?? { state: 'off' } },
+      mutes: service?.viewMutes() ?? { active: [], globalUntil: null },
       linkConfigured: Boolean(noticeLink(cfg.workbenchUrl || gatewayOrigin())) };
   }
   function saveSettings(body, origin) {
@@ -190,6 +203,7 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     if (!body || typeof body !== 'object' || Array.isArray(body)) throw new RequestError(400, '请填写通知设置');
     if (body.action === 'check') return checkSettings(body);
     if (body.action === 'test-notify') return testNotify(actorId);
+    if (body.action === 'unmute' && bot()) return bot().unmute(body, actorId);
     if (body.action === undefined || ['save-notify', 'save'].includes(body.action)) return saveSettings(body);
     throw new RequestError(400, '请选择有效的通知设置操作');
   }

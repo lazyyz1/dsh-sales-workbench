@@ -4,19 +4,22 @@ const browserWrite = new AsyncLocalStorage();
 const staff = ['knowledge:read', 'customers:read'];
 const supervisor = ['chat:review', 'claims:manage', 'facts:confirm-for-owner', 'followup:organize-for-owner', 'quality:review'];
 const boardReaders = ['sales:board:read', 'hr:board:read', 'am:board:read', 'production:board:read'];
+const botSelf = ['bot:summary:read', 'bot:reply:confirm-own'];
+const botAdmin = [...botSelf, 'bot:mute:global', 'bot:mute:scoped'];
 
 export const roleBindings = Object.freeze({
-  boss: { scope: 'ALL', permissions: [...staff, ...supervisor, ...boardReaders, 'customers:write', 'boss:board', 'notifications:read', 'people:manage', 'roles:manage'] },
+  boss: { scope: 'ALL', permissions: [...staff, ...supervisor, ...boardReaders, ...botAdmin, 'customers:write', 'boss:board', 'notifications:read', 'people:manage', 'roles:manage'] },
   platform_admin: { scope: 'SELF', permissions: ['settings:manage'] },
   hr_admin: { scope: 'ALL', permissions: ['boss:board', 'hr:board:read', 'hr:people:read', 'hr:attendance:manage'] },
-  sales_manager: { scope: 'TEAM', permissions: [...staff, ...supervisor, 'customers:write'] },
-  sales_rep: { scope: 'SELF', permissions: [...staff, 'customers:write'] },
+  sales_manager: { scope: 'TEAM', scopes: { 'bot:reply:confirm-own': 'SELF' },
+    permissions: [...staff, ...supervisor, ...botSelf, 'bot:mute:scoped', 'customers:write'] },
+  sales_rep: { scope: 'SELF', permissions: [...staff, ...botSelf, 'customers:write'] },
   am_rep: { scope: 'SELF', permissions: ['am:access'] },
   production_rep: { scope: 'SELF', permissions: ['production:access'] },
 });
 
 const legacyBindings = {
-  admin: { scope: 'ALL', permissions: [...staff, ...supervisor, ...boardReaders, 'customers:write', 'boss:board', 'notifications:read', 'people:manage', 'roles:manage', 'settings:manage'] },
+  admin: { scope: 'ALL', permissions: [...staff, ...supervisor, ...boardReaders, ...botAdmin, 'customers:write', 'boss:board', 'notifications:read', 'people:manage', 'roles:manage', 'settings:manage'] },
   owner: { scope: 'ALL', permissions: [...staff, ...supervisor, ...boardReaders, 'customers:write', 'boss:board', 'notifications:read'] },
   manager: { scope: 'ALL', permissions: [...staff, ...supervisor, ...boardReaders, 'customers:write', 'boss:board', 'notifications:read'] },
   sales: roleBindings.sales_rep,
@@ -26,7 +29,7 @@ export function actorContext(realActorId, roles, assertCurrent, { teamIds = [], 
   const assigned = [...new Set(Array.isArray(roles) ? roles : [roles])];
   const bindings = assigned.map(role => Object.hasOwn(roleBindings, role) ? roleBindings[role] : legacyBindings[role]).filter(Boolean);
   const scopeOf = permission => {
-    const scopes = bindings.filter(binding => binding.permissions.includes(permission)).map(binding => binding.scope);
+    const scopes = bindings.filter(binding => binding.permissions.includes(permission)).map(binding => binding.scopes?.[permission] ?? binding.scope);
     return ['ALL', 'TEAM', 'SELF'].find(scope => scopes.includes(scope));
   };
   return Object.freeze({ realActorId, roles: Object.freeze(assigned),

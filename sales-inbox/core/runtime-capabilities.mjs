@@ -3,7 +3,7 @@ export const hostArchiveDisabled = Object.freeze({ disabled: true, reason: 'host
 const configured = value => typeof value === 'string' && value.trim().length > 0;
 
 export function runtimeCapabilities({ config = {}, platform = process.platform, readWorker = () => ({}),
-  companyIdentity = () => null, feishuAppId = () => null } = {}) {
+  companyIdentity = () => null, feishuAppId = () => null, feishuBotAllowed = () => true } = {}) {
   const hostArchiveCollection = platform === 'win32' && config.cloud !== true;
   const wecomApiSync = hostArchiveCollection
     ? config.syncDaemon === false ? 'disabled' : 'legacy-worker'
@@ -19,6 +19,9 @@ export function runtimeCapabilities({ config = {}, platform = process.platform, 
       const callback = readWorker().notify?.cardCallback;
       return callback?.enabled === true && (hostArchiveCollection ||
         Boolean(configured(callback.encryptKey) && configured(callback.verificationToken) && companyIdentity()?.tenantKey && feishuAppId()));
+    },
+    get feishuEvent() {
+      return feishuBotAllowed() && readWorker().notify?.bot?.mode === 'callback';
     },
   };
   return { hostArchiveCollection, wecomApiSync, signedCallbacks,

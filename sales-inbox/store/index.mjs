@@ -2,10 +2,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { entriesFor, files, isSingle, readLegacyJson, singletonKey } from './layout.mjs';
 import { hasCompletedMigration, migrateJsonToSqlite } from './migrate.mjs';
-import { connect, databaseName, ensureSessionIndex, immediate, insertCustomer, putDocument } from './schema.mjs';
-import { ensureFeishuCardEvents } from './feishu-card-events.mjs';
+import { connect, databaseName, ensureSchema, ensureSessionIndex, immediate, insertCustomer, putDocument } from './schema.mjs';
 import { projectionDatabase, projectionValue } from './projection.mjs';
-import { ensurePeopleSchema, peopleMigration } from '../people.mjs';
+import { peopleMigration } from '../people.mjs';
 import { rekeyPeopleRows } from '../people-references.mjs';
 
 const stores = new Map();
@@ -68,14 +67,21 @@ function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavail
     if (sharedDb) return query(sharedDb);
     return projectionDatabase(filename, query);
   }
-  function transaction(work) {
+  function transaction(work, { busyTimeoutMs } = {}) {
     if (migrationError) throw unavailable();
     if (activeDb?.isTransaction) return work();
     const db = sharedDb ?? connect(filename);
-    try { return immediate(db, () => runOn(db, () => {
-      assertBrowserWrite();
-      return work();
-    })); } finally { if (db !== sharedDb) db.close(); }
+    const previousTimeout = busyTimeoutMs === undefined ? null : db.prepare('PRAGMA busy_timeout').get().timeout;
+    try {
+      if (previousTimeout !== null) db.exec('PRAGMA busy_timeout = ' + Math.max(0, Math.trunc(busyTimeoutMs)));
+      return immediate(db, () => runOn(db, () => {
+        assertBrowserWrite();
+        return work();
+      }));
+    } finally {
+      if (db !== sharedDb) db.close();
+      else if (previousTimeout !== null) db.exec('PRAGMA busy_timeout = ' + previousTimeout);
+    }
   }
 
   function legacyFile(name, fallback) {
@@ -219,9 +225,8 @@ export function initializeWorkbench(folder, { log = console.error, requirePeople
       migrateJsonToSqlite(folder, { apply: true });
       const db = connect(join(folder, databaseName));
       try {
-        ensurePeopleSchema(db);
+        immediate(db, () => ensureSchema(db));
         ensureSessionIndex(db);
-        ensureFeishuCardEvents(db);
       } finally { db.close(); }
       sqlite = true;
     }

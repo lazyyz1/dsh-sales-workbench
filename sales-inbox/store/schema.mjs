@@ -1,5 +1,7 @@
 import { DatabaseSync } from 'node:sqlite';
 import { ensureFeishuCardEvents } from './feishu-card-events.mjs';
+import { ensureFeishuBotEvents } from './feishu-bot-events.mjs';
+import { ensureNotificationMutes } from './notification-mutes.mjs';
 import { ensurePeopleSchema } from '../people.mjs';
 
 export const databaseName = 'workbench.sqlite';
@@ -24,6 +26,8 @@ export function ensureSchema(db) {
   CREATE TABLE IF NOT EXISTS workbench_migrations (name TEXT PRIMARY KEY, completed_at TEXT NOT NULL);`);
   ensurePeopleSchema(db);
   ensureFeishuCardEvents(db);
+  ensureFeishuBotEvents(db);
+  ensureNotificationMutes(db);
 }
 
 export function immediate(db, write) {

@@ -144,7 +144,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     if (gateway) await core.staffInstaller.start();
   } catch (error) {
     try {
-      await Promise.allSettled([close(gateway), close(server)]);
+      await Promise.allSettled([core.quiesce(), close(gateway), close(server)]);
       await core.stop();
     } finally { release(); }
     throw error;
@@ -155,7 +155,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     health: core.health,
     stop() {
       return stopping ??= (async () => {
-        const results = await Promise.allSettled([close(gateway), close(server), core.quiesce()]);
+        const results = await Promise.allSettled([core.quiesce(), close(gateway), close(server)]);
         try { await core.stop(); } finally { release(); }
         const failure = results.find(result => result.status === 'rejected');
         if (failure) throw failure.reason;
