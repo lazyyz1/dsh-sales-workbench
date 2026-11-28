@@ -12,7 +12,7 @@
 
 ## 安装与配置
 
-1. 准备 Linux、Node.js 24、FFmpeg 和 ffprobe。部署审核后的源码到 `/opt/dsh-sales-workbench`，发布目录由 root 所有且服务账号只读。需要 Harness 时运行 `npm ci --prefix runtime` 安装锁定版本。
+1. 准备 Linux、Node.js 24、FFmpeg 和 ffprobe。部署审核后的源码到 `/opt/dsh-sales-workbench`，发布目录由 root 所有且服务账号只读。需要 Harness 时，在准备发布目录时运行 `npm ci --prefix runtime` 和 `npm install --prefix deploy/linux/harness --ignore-scripts --no-package-lock`。
 2. 创建无登录权限的系统用户及组 `dsh-sales`。代理模式另建 `dsh-harness` 用户及组。把 `deploy/linux/systemd/` 下对应的单元安装到 `/etc/systemd/system/`。
 3. 从 `deploy/linux/config/` 安装 `core.json.example` 和 `core.env.example` 为 `/etc/dsh-sales/core.json` 和 `core.env`。JSON 需允许 `dsh-sales` 读取。有秘密的环境文件由 root 持有并设为 `0600`，由 systemd 注入。填写 HTTPS 域名、反代凭据与飞书 OAuth。Core 的代理令牌和反代密钥各用 `openssl rand -hex 32` 独立生成。代理模式安装 `harness.env`，与 Core 使用相同代理令牌。进程内模式使用 `core.env`。
 4. 加密配置使用 `DSH_SALES_CONFIG_KEY`（64 位十六进制）。全新实例也可让 Core 生成服务用户持有的 `0600` 文件密钥。已有加密配置时，预检会尝试解密全部配置段。密钥资料单独保管。
@@ -29,6 +29,10 @@ sudo systemctl enable --now dsh-sales-harness-inproc.service
 ~~~
 
 切换模式时先用 `systemctl disable --now` 停用上一模式的单元，再启用下一模式，避免重启后争抢端口或数据目录。`journalctl -u <unit> -n 100` 可查看预检与启动日志。独立模式用 `curl --fail http://127.0.0.1:3093/healthz` 查看存储、调度和企微轮询状态。进程内模式检查 Harness 私有入口和公网团队页。
+
+升级现有 Harness 时，在停服窗口备份 `$DSH_HOME/profiles/web` 的 `package.json` 和 `cordis.patch.yml`，用新版模板更新这两个文件。需要启用 SiliconFlow 电话转写时，在 Harness 服务的私有环境文件设置 `DSH_SALES_ASR_API_KEY`。代理模式使用 `harness.env`，并在 Core 和 Harness 的环境文件配置相同的独立 `DSH_SALES_ASR_BRIDGE_TOKEN`。进程内模式使用 `core.env`。
+
+SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可降低上传体积，超时长录音需先拆分再上传。[SiliconFlow 转写接口](https://docs.siliconflow.cn/docs/api/audio-transcriptions-post)
 
 纯 Core 首次引导时，可先在新的私有数据目录放置 `sales-feishu-company.json`，内容为公司已验证的 `tenantKey`。受信管理员可用 Core 代理令牌以 `Authorization: Bearer …` 调用回环 `/api/sales/setup` 和 `/api/sales/sales-accounts`。需要图形界面时临时启用私有 Harness 代理完成初始化。
 

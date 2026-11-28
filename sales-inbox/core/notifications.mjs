@@ -90,7 +90,13 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
   const feishu = createFeishuNotify({ readConfig: notificationConfig, env, now, fetchImpl, directory: accounts.directory,
     wecomName: accounts.memberName, companyIdentity, sandbox });
   const notices = createNotifications({
-    folder, fetchImpl, now, readConfig: notificationConfig, loadLeads: load, getLead, firstResponse, followupResponse, feishu, gatewayOrigin, sandbox,
+    folder, fetchImpl, now, loadLeads: load, getLead, firstResponse, followupResponse, feishu, gatewayOrigin, sandbox,
+    readConfig() {
+      const config = notificationConfig();
+      const notify = config.notify ?? {};
+      const wsCallback = notify.bot?.mode === 'ws' && bot()?.status?.()?.state === 'connected';
+      return { ...config, notify: { ...notify, wsCallback } };
+    },
     peopleFor, includeDailyLead, collectionEmployees, readRating,
     timeoutMuteIssue(lead, roundStart, at) {
       const tenant = companyIdentity()?.tenantKey;

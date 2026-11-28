@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { generateCaseDraft, generateChatWorkspaceAnalysis, generateCustomerAnalysis, profileModel, readApiKey } from '../profile.mjs';
+import { generateCaseDraft, generateChatWorkspaceAnalysis, generateCustomerAnalysis, labelRecordingSpeakers, profileModel, readApiKey } from '../profile.mjs';
 import { noContactPermission, readWeComSyncState as readSyncState } from '../status.mjs';
 import { createChatWorkspace } from '../chat-workspace.mjs';
 import { createLocalWeComChats } from '../local-wecom-chats.mjs';
@@ -275,11 +275,21 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const dailyUpload = new Proxy({}, { get: (_, key) => reportServices().dailyUpload[key] });
   const { accounts, wecomLogin, wecomLoginConfig, companyIdentity, localChatSources, gatewayConfig } =
     createAccountServices({ folder, storage, readSyncConfig, settings, disableGateway: sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1', fetchImpl, now });
+  const speakerModelFetch = ai.wrapModel(sandbox.guard(rawFetch), { attempts: 1, timeoutMs: 25000 });
   const recordings = createRecordings({ storage, folder, getLead, now,
     tenantFor: lead => lead.tenantKey ?? companyIdentity()?.tenantKey,
     canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
     transcribe: config.transcribe, bridge: config.audioBridge,
     cloud: createCloudTranscription(config.audioAsr, fetchImpl),
+    diarize({ row, lead, transcript }, signal) {
+      if (sandbox.settings().enabled) return null;
+      const key = apiKey();
+      if (!key) return null;
+      const salesName = row.businessOwner && (accounts.directory.get(row.businessOwner)?.name ??
+        (row.businessOwner === lead.owner?.id ? lead.owner?.name : undefined));
+      return labelRecordingSpeakers({ ...transcript, duration: row.duration, salesName,
+        customerName: lead.name }, { apiKey: key, model: profileModel(env), fetchImpl: speakerModelFetch, signal });
+    },
     onEvidence: (row, db) => localWeCom.queueDossier(row.customerId, db),
   });
   const chatWorkspace = createChatWorkspace({
@@ -343,7 +353,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       rules: followRules(readProfile()), now: now() });
   }
   // 每天 18:30 由 DeepSeek Harness 填写飞书「客户跟进总表」
-  const aiTable = createAiTableFill({ folder, load: () => load(), analysis: customerAnalysis, readMessages,
+  const aiTable = createAiTableFill({ folder, load: () => load(), analysis: customerAnalysis, readMessages, readRecordings,
     settings: feishuTargets.aiTable, feishu: () => feishuTransport.application(), hasModel, now, dateFor, logger,
     firstResponses: leads => firstResponse.snapshot(leads), followStatusOf, deals,
     followupUrls: () => new Map(storage.doc('customer-followup-bindings').entries().filter(([, value]) => value?.url).map(([key, value]) => [key.split('|')[0], value.url])),

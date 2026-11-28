@@ -5,9 +5,9 @@ import test from 'node:test';
 const read = path => readFileSync(new URL('../deploy/linux/' + path, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 
 test('Harness discovers each workbench bundle exactly once through the Linux profile', () => {
-  const { dsh: { profile: { bundles } } } = JSON.parse(read('harness/package.json'));
-  assert.deepEqual(bundles.filter(name => name.startsWith('dsh-')), ['dsh-sales-inbox', 'dsh-boss-board']);
-  assert.deepEqual(JSON.parse(read('harness/cordis.patch.yml')), []);
+  const { dependencies, dsh: { profile: { bundles } } } = JSON.parse(read('harness/package.json'));
+  assert.deepEqual(bundles.filter(name => name.startsWith('dsh-')), ['dsh-sales-inbox', 'dsh-boss-board', 'dsh-audio-tools']);
+  assert.equal(dependencies['dsh-audio-tools'], '0.1.4');
   for (const name of ['sales-inbox', 'boss-board']) {
     const readBundle = path => readFileSync(new URL(`../${name}/${path}`, import.meta.url), 'utf8');
     const bundle = JSON.parse(readBundle('package.json'));
@@ -16,7 +16,17 @@ test('Harness discovers each workbench bundle exactly once through the Linux pro
     assert.equal(bundle.dsh.client.platform, 'web');
     assert.match(readBundle('cordis.patch.yml'), new RegExp(`name: dsh-${name}`));
   }
-  assert.match(read('launch-harness.sh'), /for bundle in sales-inbox boss-board/);
+  const launch = read('launch-harness.sh');
+  assert.match(launch, /^audio_package="\$here\/harness\/node_modules\/dsh-audio-tools"$/m);
+  assert.match(launch, /for bundle in "\$root\/sales-inbox" "\$root\/boss-board" "\$audio_package"/);
+});
+
+test('Linux Harness configures the audio bundle for SiliconFlow with an environment-only API key', () => {
+  const patch = read('harness/cordis.patch.yml');
+  assert.match(patch, /^- id: dsh-audio\n  disabled: !!js "!process\.env\.DSH_SALES_ASR_API_KEY"\n  config:\n/m);
+  assert.match(patch, /^    backend: api\n    language: zh\n    apiBaseUrl: 'https:\/\/api\.siliconflow\.cn\/v1'\n    apiModel: 'FunAudioLLM\/SenseVoiceSmall'\n    timeoutMs: 180000\n/m);
+  assert.match(patch, /^    apiKey: !!js "process\.env\.DSH_SALES_ASR_API_KEY \|\| ''"$/m);
+  assert.match(read('config/harness.env.example'), /^# DSH_SALES_ASR_API_KEY=$/m);
 });
 
 test('both public proxy templates route the exact Boss Board v1 root and its subpaths', () => {

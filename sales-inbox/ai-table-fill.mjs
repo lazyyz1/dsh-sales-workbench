@@ -28,7 +28,7 @@ const stamp = at => { const n = Date.parse(at); return Number.isFinite(n) ? n : 
 const firstReplyText = response => !response ? '' : response.state === 'replied' ? (Number.isFinite(response.minutes) ? response.minutes + ' 分钟后回复' : '已回复') :
   response.state === 'waiting' ? '还没回复' : response.state === 'not-tracked' ? '不计时（下班后加的或老客户）' : '还没确认';
 
-export function createAiTableFill({ folder, load, analysis, readMessages, feishu, hasModel, now = Date.now, dateFor, timezoneClock, followupUrls = () => new Map(), firstResponses = () => new Map(), followStatusOf = () => null, deals = null,
+export function createAiTableFill({ folder, load, analysis, readMessages, readRecordings = () => [], feishu, hasModel, now = Date.now, dateFor, timezoneClock, followupUrls = () => new Map(), firstResponses = () => new Map(), followStatusOf = () => null, deals = null,
   logger = console, settings = () => aiTableDefaults }) {
   const statePath = join(folder, 'ai-table-fill.json');
   const readState = () => { try { return existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {}; } catch { return {}; } };
@@ -183,8 +183,9 @@ export function createAiTableFill({ folder, load, analysis, readMessages, feishu
         if (cancelled()) break;
         let messages = [];
         try { messages = readMessages(lead).filter(item => item.kind !== 'placeholder'); } catch { messages = []; }
-        if (!messages.some(item => item.text?.trim())) {
-          // 还没聊过天：只更新基本信息
+        if (!messages.some(item => item.text?.trim()) &&
+            !readRecordings(lead).some(recording => !recording.revokedAt && recording.state === 'ready' && recording.transcript?.text?.trim())) {
+          // 尚无可用沟通内容，只更新基本信息。
           report.skipped++;
           const recordId = rows.get(lead.id);
           if (recordId) updates.push({ record_id: recordId, fields: { 客户: clip(lead.name, 100) || lead.id, 负责销售: clip(lead.owner?.name, 50),

@@ -4,11 +4,36 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { createNotificationServices } from '../sales-inbox/core/notifications.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { buildFeishuNoticeCard, createFeishuNotify, feishuNoticeRecipient } from '../sales-inbox/feishu-notify.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { createFeishuCardEvents } from '../sales-inbox/store/feishu-card-events.mjs';
 import { createFeishuCardCallback } from '../sales-inbox/feishu-card-callback.mjs';
+
+test('Feishu confirmation cards switch between WS callbacks and workbench links with live bot status', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'sales-notify-ws-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  let state = 'off', mode = 'ws', legacyCallback;
+  const { notices } = createNotificationServices({
+    folder, readSyncConfig: () => ({ notify: { bot: { mode }, workbenchUrl: 'https://fixture.test', cardCallback: legacyCallback } }),
+    accounts: {}, daily: {}, bot: () => ({ status: () => ({ state }) }),
+  });
+  const button = (type = 'first-response-5') => notices.callbackCard({ type, lead: 'C-1', body: 'fixture' }, { state: 'waiting' })
+    .elements.find(element => element.tag === 'action').actions.find(action => action.text.content === '我已回复');
+  for (const disconnected of ['off', 'connecting', 'backoff', 'disconnected']) {
+    state = disconnected;
+    assert.match(button().url, /^https:\/\/fixture\.test\//);
+    assert.equal(button().value, undefined);
+  }
+  state = 'connected';
+  assert.deepEqual(button().value, { action: 'first-response', customerId: 'C-1' });
+  assert.equal(button().url, undefined);
+  mode = 'https';
+  assert.match(button().url, /^https:\/\/fixture\.test\//);
+  legacyCallback = { enabled: true, encryptKey: 'fixture', verificationToken: 'fixture' };
+  assert.deepEqual(button('assigned').value, { action: 'first-response', customerId: 'C-1' });
+});
 
 const tenantKey = 'tenant-fixture';
 const appId = 'cli_notice';

@@ -14,6 +14,9 @@ bash "$here/preflight.sh" "$mode"
 
 : "${DSH_HOME:?Set DSH_HOME to a writable private Harness profile directory}"
 profile="$DSH_HOME/profiles/web"
+audio_package="$here/harness/node_modules/dsh-audio-tools"
+[[ -r "$audio_package/package.json" && -r "$audio_package/cordis.patch.yml" ]] ||
+  { printf '%s\n' 'Install Linux Harness dependencies with npm install --prefix deploy/linux/harness --ignore-scripts --no-package-lock' >&2; exit 1; }
 mkdir -p -- "$profile/node_modules"
 for file in package.json cordis.yml cordis.patch.yml; do
   if [[ ! -e "$profile/$file" ]]; then
@@ -23,10 +26,11 @@ for file in package.json cordis.yml cordis.patch.yml; do
     exit 1
   fi
 done
-for bundle in sales-inbox boss-board; do
-  path="$profile/node_modules/dsh-$bundle"
-  if [[ ! -e "$path" && ! -L "$path" ]]; then ln -s -- "$root/$bundle" "$path"; fi
-  [[ -L "$path" && "$(readlink -f -- "$path")" == "$root/$bundle" ]] ||
+for bundle in "$root/sales-inbox" "$root/boss-board" "$audio_package"; do
+  name=${bundle##*/}
+  path="$profile/node_modules/dsh-${name#dsh-}"
+  if [[ ! -e "$path" && ! -L "$path" ]]; then ln -s -- "$bundle" "$path"; fi
+  [[ -L "$path" && "$(readlink -f -- "$path")" == "$bundle" ]] ||
     { printf 'Unexpected plugin binding: %s\n' "$path" >&2; exit 1; }
 done
 

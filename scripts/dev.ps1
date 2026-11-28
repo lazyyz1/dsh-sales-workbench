@@ -23,19 +23,23 @@ $plugin = Join-Path $modules 'dsh-sales-inbox'
 if (!(Test-Path -LiteralPath $plugin)) {
     [void](New-Item -ItemType Junction -Path $plugin -Target $source)
 }
+$bossPlugin = Join-Path $modules 'dsh-boss-board'
+if (!(Test-Path -LiteralPath $bossPlugin)) {
+    [void](New-Item -ItemType Junction -Path $bossPlugin -Target (Join-Path $repo 'boss-board'))
+}
 $profilePackage = Join-Path $web 'package.json'
 if (!(Test-Path -LiteralPath $profilePackage)) {
     $manifest = @'
 {
   "name": "dsh-profile-web",
   "private": true,
-  "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } }
+  "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-sales-inbox", "dsh-boss-board"] } }
 }
 '@
     $utf8 = [Text.UTF8Encoding]::new($false)
     [IO.File]::WriteAllText($profilePackage, $manifest, $utf8)
     [IO.File]::WriteAllText((Join-Path $web 'cordis.yml'), '[]', $utf8)
-    Copy-Item -LiteralPath (Join-Path $source 'cordis.patch.yml') -Destination (Join-Path $web 'cordis.patch.yml')
+    [IO.File]::WriteAllText((Join-Path $web 'cordis.patch.yml'), '[]', $utf8)
 }
 
 $env:DSH_HOME = $profile

@@ -1,7 +1,8 @@
 {
   "name": "dsh-profile-sales-linux",
   "private": true,
+  "dependencies": { "dsh-audio-tools": "0.1.4" },
   "dsh": {
-    "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-sales-inbox", "dsh-boss-board"] }
+    "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-sales-inbox", "dsh-boss-board", "dsh-audio-tools"] }
   }
 }

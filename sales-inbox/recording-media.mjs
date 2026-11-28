@@ -23,6 +23,12 @@ const formats = {
   amr: ['audio/amr', 'amr', ['amr_nb', 'amr_wb']],
 };
 
+export async function transcodeForAsr(sourcePath, targetPath, { signal, execute = exec } = {}) {
+  await execute('ffmpeg', ['-nostdin', '-v', 'error', '-y', '-protocol_whitelist', 'file', '-i', sourcePath,
+    '-map', '0:a:0', '-vn', '-sn', '-dn', '-ac', '1', '-ar', '16000', '-b:a', '12k', '-f', 'mp3', targetPath],
+  { signal, windowsHide: true });
+}
+
 function matchesMagic(extension, bytes) {
   const has = (value, offset = 0) => bytes.subarray(offset, offset + value.length).equals(Buffer.from(value));
   const adts = bytes[0] === 255 && (bytes[1] & 246) === 240;

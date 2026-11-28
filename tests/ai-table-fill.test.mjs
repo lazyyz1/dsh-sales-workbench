@@ -29,7 +29,7 @@ test('AI output mapping is normalized and rejects collisions with any default ou
   assert.deepEqual(targets.aiTable().fieldMap, { 移交记录: '客户编号', 客户编号: '唯一 ID' });
 });
 
-function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals, messages } = {}) {
+function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals, messages, readRecordings, analysis, hasModel = () => false } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'ai-table-fill-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const requests = [];
@@ -53,12 +53,36 @@ function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals,
     return { data: { records } };
   } };
   let at = Date.parse('2026-11-27T18:30:00+08:00');
-  const service = createAiTableFill({ folder, load: () => leads, analysis: { latest: () => null }, feishu: () => app,
+  const service = createAiTableFill({ folder, load: () => leads, analysis: analysis ?? { latest: () => null }, feishu: () => app,
     readMessages: messages || (() => [{ direction: 'incoming', text: '课程多少钱？', at: new Date(at).toISOString() }]),
-    hasModel: () => false, now: () => at, dateFor: () => '2026-11-27', timezoneClock: () => '18:30',
+    readRecordings, hasModel, now: () => at, dateFor: () => '2026-11-27', timezoneClock: () => '18:30',
     deals, logger: {}, settings: () => ({ base: 'mockBase', table: 'tblMock', at: '18:30' }) });
   return { service, requests, rows, advance: minutes => { at += minutes * 60000; } };
 }
+
+test('a ready phone transcript is enough to analyze and write a customer with no chat history', async t => {
+  const lead = fixtureLead();
+  const other = { ...lead, id: 'C-2' };
+  const ready = { state: 'ready', transcript: { text: '客户在电话中确认下周三试用。' } };
+  const ignored = [{ ...ready, revokedAt: '2026-11-27T12:00:00Z' }, { ...ready, state: 'running' },
+    { ...ready, transcript: { text: '   ' } }];
+  const analyzed = [];
+  const { service, rows } = makeFixture(t, {
+    leads: [lead, other], messages: () => [], hasModel: () => true,
+    readRecordings: customer => customer.id === lead.id ? [...ignored, ready] : ignored,
+    analysis: { latest: () => null, async analyze(customer) {
+      analyzed.push(customer.id);
+      return { summary: ready.transcript.text };
+    } },
+  });
+  const report = await service.run();
+  assert.deepEqual(analyzed, [lead.id]);
+  assert.equal(report.analyzed, 1);
+  assert.equal(report.written, 1);
+  assert.equal(report.skipped, 1);
+  assert.equal(rows.get(lead.id).fields.一句话画像, ready.transcript.text);
+  assert.equal(rows.has(other.id), false);
+});
 
 test('pagination only projects customer IDs, and only an update sends null deal fields', async t => {
   const other = { ...fixtureLead(), id: 'C-2' };

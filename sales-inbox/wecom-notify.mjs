@@ -71,7 +71,6 @@ function settings(raw) {
     remindUnmatchedFirstResponse: notify.remindUnmatchedFirstResponse !== false,
     chatId: validChatId(notify.feishu?.chatId) ? notify.feishu.chatId : '',
     callback: notify.cardCallback?.enabled === true && Boolean(notify.cardCallback.encryptKey && notify.cardCallback.verificationToken),
-    wsCallback: notify.bot?.mode === 'ws',
     digestAt: timeOfDay(notify.dueDigestAt, '09:30'),
     reviewAt: timeOfDay(daily.reviewAt, '20:30'),
     autoUpload: daily.autoUpload, autoUploadAt: timeOfDay(daily.autoUploadAt, '10:00'),
@@ -239,6 +238,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
   function cardFor(row, cfg, response, mentions = row.card_mentions ? JSON.parse(row.card_mentions) : []) {
     const timeout = groupTimeoutType(row.type);
     const followup = followupTiers.includes(row.type);
+    const wsCallback = (timeout || row.type === 'assigned') && readConfig().notify?.wsCallback === true;
     const done = response?.state === 'replied';
     const needsSync = response?.state === 'unknown' && ['unmatched', 'collection-not-fresh'].includes(response.reason);
     const original = done && timeout ? row.body.replace(/，待(?:人工首响|回复客户来信)。/g, '。') : row.body;
@@ -246,7 +246,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
       response?.collectionUncertain && '企微采集待核，如已回复请点工作台确认。'].filter(Boolean).join('\n');
     return buildFeishuNoticeCard({ title: titleFor(row.type, cfg), body, base: cfg.workbenchUrl || gatewayOrigin(),
       leadId: timeout || ['assigned', 'handoff'].includes(row.type) ? row.lead : undefined, response, mentions,
-      followup, roundId: followup ? row.batch : undefined, callback: (cfg.callback && row.type === 'assigned') || (cfg.wsCallback && (timeout || row.type === 'assigned')),
+      followup, roundId: followup ? row.batch : undefined, callback: (cfg.callback && row.type === 'assigned') || wsCallback,
       allowReply: timeout || row.type === 'assigned', template: cardTemplates[row.type] || 'blue' });
   }
 
