@@ -1,0 +1,14 @@
+[
+  {
+    "id": "hr",
+    "name": "人事",
+    "revision": "1.1",
+    "url": "http://127.0.0.1:3494/internal/boss-board/v1/departments/hr/snapshot",
+    "allowLoopbackHttp": true,
+    "issuer": "dsh-boss-board",
+    "audience": "hr-boss-board",
+    "kid": "hr-snapshot-key",
+    "privateKeyEnv": "DSH_BOSS_BOARD_HR_PRIVATE_KEY",
+    "permission": "hr:board:read"
+  }
+]

@@ -1,0 +1,291 @@
+.card {
+  --review-accent: var(--dsw-alias-link);
+  margin-block: 12px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg);
+  border-end-start-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  min-inline-size: 0;
+}
+
+.card[data-status='applied'] {
+  --review-accent: var(--dsw-alias-state-success-primary);
+}
+
+.card[data-status='failed'], .card[data-status='uncertain'], .card[data-status='stale'] {
+  --review-accent: var(--dsw-alias-state-error-primary);
+}
+
+.trigger {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 10px;
+  inline-size: 100%;
+  min-inline-size: 0;
+  border: 0;
+  border-radius: inherit;
+  padding: 12px 14px;
+  background: transparent;
+  color: inherit;
+  text-align: start;
+  cursor: pointer;
+}
+
+.icon {
+  display: grid;
+  place-items: center;
+  inline-size: 36px;
+  block-size: 36px;
+  border-radius: var(--dsw-radius-md);
+  background: color-mix(in srgb, var(--review-accent) 11%, var(--dsw-alias-bg-layer-1));
+  color: color-mix(in srgb, var(--review-accent) 75%, var(--dsw-alias-label-primary));
+}
+
+.summary {
+  display: grid;
+  gap: 3px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.summary strong {
+  font-size: 14px;
+  font-weight: 500;
+}
+
+.detail, .chevron {
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+}
+
+.status, .delivery {
+  justify-self: start;
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  border-radius: var(--dsw-radius-sm);
+  font-size: 12px;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+
+.status {
+  background: color-mix(in srgb, var(--review-accent) 10%, var(--dsw-alias-bg-layer-1));
+  color: color-mix(in srgb, var(--review-accent) 64%, var(--dsw-alias-label-primary));
+}
+
+.status::before {
+  content: '';
+  flex: 0 0 6px;
+  block-size: 6px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.delivery {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: var(--dsw-alias-label-secondary);
+}
+
+.delivery[data-delivery='sent'] {
+  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 64%, var(--dsw-alias-label-primary));
+}
+
+.delivery[data-delivery='failed'], .notice {
+  color: color-mix(in srgb, var(--dsw-alias-state-error-primary) 62%, var(--dsw-alias-label-primary));
+}
+
+.receipt {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px 10px;
+  border-block-start: 1px solid var(--dsw-alias-border-l2);
+  padding: 9px 14px;
+}
+
+.links, .buttons {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+}
+
+.links a, .source {
+  color: var(--dsw-alias-link);
+  font-size: 12px;
+  text-decoration: none;
+}
+
+.links a {
+  padding: 4px 8px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.card > .notice {
+  margin: 0 14px 10px;
+}
+
+.bubble {
+  box-sizing: border-box;
+  position: fixed;
+  inset: auto 12px 12px auto;
+  margin: 0;
+  inline-size: min(500px, calc(100vw - 24px));
+  max-block-size: min(540px, calc(100dvh - 24px));
+  overflow: auto;
+  padding: 0;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg);
+  border-end-start-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  box-shadow: 0 12px 32px color-mix(in srgb, black 19%, transparent);
+  overflow-wrap: anywhere;
+}
+
+.bubble:popover-open {
+  display: grid;
+  grid-template-rows: auto minmax(0, 1fr) auto;
+}
+
+@supports (position-area: block-start span-inline-end) {
+  .bubble {
+    inset: auto;
+    position-area: block-start span-inline-end;
+    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+    margin-block: 8px;
+  }
+}
+
+.header, .body, .actions {
+  padding: 12px 14px;
+}
+
+.header {
+  display: grid;
+  grid-template-columns: auto minmax(0, 1fr) auto;
+  align-items: center;
+  gap: 10px;
+  border-block-end: 1px solid var(--dsw-alias-border-l2);
+}
+
+.close {
+  min-block-size: 32px;
+  border: 0;
+  border-radius: var(--dsw-radius-sm);
+  padding-inline: 8px;
+  color: var(--dsw-alias-label-secondary);
+  background: transparent;
+  cursor: pointer;
+}
+
+.body {
+  display: grid;
+  gap: 8px;
+  overflow: auto;
+}
+
+.body p, .actions p {
+  margin: 0;
+}
+
+.changes {
+  display: grid;
+  gap: 5px;
+}
+
+.columns, .change {
+  display: grid;
+  grid-template-columns: minmax(64px, .8fr) repeat(2, minmax(0, 1fr));
+  align-items: baseline;
+  gap: 8px;
+  font-size: 13px;
+}
+
+.changes[data-single-value='true'] > div {
+  grid-template-columns: minmax(76px, .7fr) minmax(0, 1.3fr);
+}
+
+.columns {
+  padding: 0 8px 3px;
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.change {
+  padding: 6px 8px;
+  border-radius: var(--dsw-radius-sm);
+  background: var(--dsw-alias-bg-module-platform);
+}
+
+.oldValue, .newValue {
+  min-inline-size: 0;
+  padding: 4px 7px;
+  border-radius: var(--dsw-radius-sm);
+}
+
+.oldValue {
+  color: var(--dsw-alias-label-secondary);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.newValue {
+  background: color-mix(in srgb, var(--review-accent) 10%, var(--dsw-alias-bg-layer-1));
+}
+
+.actions {
+  display: grid;
+  gap: 10px;
+  border-block-start: 1px solid var(--dsw-alias-border-l2);
+}
+
+.buttons {
+  justify-content: flex-end;
+}
+
+.deleteButton {
+  --dsw-alias-button-primary-fill: color-mix(in srgb, var(--dsw-alias-state-error-primary) 15%, var(--dsw-alias-bg-layer-1));
+  --dsw-alias-button-primary-hover: color-mix(in srgb, var(--dsw-alias-state-error-primary) 23%, var(--dsw-alias-bg-layer-1));
+  --dsw-alias-label-primary-foreground: var(--dsw-alias-label-primary);
+}
+
+@media (hover: hover) {
+  .trigger:hover, .close:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+
+  .links a:hover, .source:hover {
+    text-decoration: underline;
+  }
+}
+
+@media (max-width: 520px) {
+  .bubble {
+    inset: auto 12px 12px;
+    margin: 0;
+    position-area: none;
+  }
+
+  .trigger {
+    grid-template-columns: auto minmax(0, 1fr) auto;
+    gap: 5px 8px;
+  }
+
+  .trigger .icon {
+    grid-row: span 2;
+  }
+
+  .trigger .status {
+    grid-column: 2;
+  }
+
+  .chevron {
+    grid-column: 3;
+    grid-row: 1 / 3;
+  }
+}

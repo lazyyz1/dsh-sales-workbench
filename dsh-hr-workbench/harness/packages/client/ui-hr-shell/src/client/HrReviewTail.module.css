@@ -1,0 +1,378 @@
+.card {
+  margin-block: 12px;
+  padding: 14px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg);
+  background: var(--dsw-alias-bg-layer-1);
+  color: var(--dsw-alias-label-primary);
+  display: grid;
+  gap: 8px;
+  min-inline-size: 0;
+}
+
+.header, .row, .actions {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 8px;
+  flex-wrap: wrap;
+}
+
+.header strong {
+  font-weight: 500;
+}
+
+.header .detail {
+  display: block;
+}
+
+.card p, .items {
+  margin: 0;
+}
+
+.detail {
+  font-size: 12px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.items {
+  list-style: none;
+  padding: 0;
+}
+
+.row {
+  padding: 6px 0;
+  border-top: 1px solid var(--dsw-alias-border-l2);
+  overflow-wrap: anywhere;
+}
+
+.row input {
+  margin-inline-end: 6px;
+}
+
+.taskCard {
+  margin-block: 0;
+  gap: 10px;
+  background: var(--dsw-alias-bg-base);
+}
+
+.taskItems .row { padding-block: 5px; }
+.taskItems .row:first-child { border-block-start: 0; padding-block-start: 0; }
+.taskName { font-size: 15px; font-weight: 500; line-height: 22px; }
+.taskIdentity { min-inline-size: 0; display: grid; gap: 3px; }
+.taskPeople { display: flex; flex-wrap: wrap; gap: 3px 12px; color: var(--dsw-alias-label-secondary); font-size: 12px; }
+
+.taskTransition {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 6px;
+  color: var(--dsw-alias-label-secondary);
+}
+
+.taskDetails {
+  padding-block-start: 8px;
+  border-block-start: 1px solid var(--dsw-alias-border-l2);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  overflow-wrap: anywhere;
+}
+.taskDetails summary { inline-size: fit-content; cursor: pointer; }
+.taskDetails ul { display: flex; flex-wrap: wrap; gap: 4px 12px; margin: 6px 0 0; padding: 0; list-style: none; }
+
+.actions {
+  justify-content: flex-start;
+}
+
+.wordFileGroup {
+  display: grid;
+  gap: 6px;
+  justify-items: start;
+}
+
+.wordFile {
+  display: flex;
+  align-items: stretch;
+  gap: 6px;
+  max-inline-size: 100%;
+}
+
+.wordFileTile,
+.wordFileDownload {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  min-block-size: 40px;
+  padding: 6px 10px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-md);
+  color: var(--dsw-alias-label-primary);
+  text-decoration: none;
+}
+
+.wordFileTile {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.wordFileDownload {
+  padding-inline: 8px;
+}
+
+.wordFileTile:hover,
+.wordFileDownload:hover {
+  background: var(--dsw-alias-interactive-bg-hover);
+}
+
+.notice {
+  color: var(--dsw-alias-label-secondary);
+}
+
+.contractFields {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 175px), 1fr));
+  gap: 10px 12px;
+}
+
+.contractField {
+  display: grid;
+  gap: 4px;
+  align-content: start;
+  min-inline-size: 0;
+}
+
+.contractField input,
+.contractField select {
+  min-inline-size: 0;
+  max-inline-size: 100%;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 6px;
+  padding: 5px 7px;
+  color: inherit;
+  background: transparent;
+}
+
+.contractField select option {
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+}
+
+.contractField input[aria-invalid="true"] {
+  border-color: var(--dsw-alias-state-error-primary);
+}
+
+.documentMissing {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.documentPreview {
+  display: grid;
+  gap: 4px;
+  max-block-size: 240px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+
+.candidate {
+  display: grid;
+  gap: 6px;
+  padding-block: 8px;
+  border-block-start: 1px solid var(--dsw-alias-border-l2);
+  overflow-wrap: anywhere;
+}
+
+.contractValue {
+  overflow-wrap: anywhere;
+}
+
+.templateCheck {
+  display: flex;
+  align-items: baseline;
+  gap: 6px;
+}
+
+.maintenanceCard {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  inline-size: 100%;
+  min-inline-size: 0;
+  text-align: start;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  cursor: pointer;
+}
+
+.maintenanceSummary {
+  display: grid;
+  gap: 3px;
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.maintenanceBubble {
+  position: fixed;
+  inset: auto 12px 12px auto;
+  margin: 0;
+  inline-size: min(560px, calc(100vw - 24px));
+  max-block-size: min(590px, calc(100dvh - 24px));
+  box-sizing: border-box;
+  overflow: auto;
+  padding: 16px;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: var(--dsw-radius-lg);
+  color: var(--dsw-alias-label-primary);
+  background: var(--dsw-alias-bg-layer-1);
+  box-shadow: 0 8px 32px rgb(0 0 0 / 20%);
+  overflow-wrap: anywhere;
+}
+
+.maintenanceBubble > p {
+  margin-block: 6px;
+}
+
+.maintenanceBubble > footer {
+  margin-block-start: 10px;
+}
+
+@supports (position-area: block-start span-inline-end) {
+  .maintenanceBubble {
+    inset: auto;
+    position-area: block-start span-inline-end;
+    position-try-fallbacks: flip-inline, flip-block, flip-block flip-inline;
+    margin-block-end: 6px;
+  }
+}
+
+.closeBubble {
+  border: 0;
+  background: transparent;
+  color: var(--dsw-alias-label-secondary);
+  cursor: pointer;
+}
+
+.maintenanceSubject {
+  font-weight: 500;
+}
+
+.changeTable [role='row'] {
+  display: grid;
+  grid-template-columns: minmax(58px, .7fr) minmax(0, 1fr) minmax(0, 1fr);
+  gap: 8px;
+  padding-block: 6px;
+  border-block-end: 1px solid var(--dsw-alias-border-l2);
+}
+
+.changeTable input {
+  box-sizing: border-box;
+  inline-size: 100%;
+  min-inline-size: 0;
+  color: inherit;
+  background: transparent;
+  border: 1px solid var(--dsw-alias-border-l2);
+  border-radius: 4px;
+  padding: 4px;
+}
+
+.card[data-receipt='applied'] {
+  box-sizing: border-box;
+  max-inline-size: 32rem;
+  padding: 0;
+  gap: 0;
+}
+
+.card[data-receipt='applied'] .maintenanceCard {
+  align-items: flex-start;
+  padding: 13px 16px 12px;
+  border-radius: var(--dsw-radius-lg) var(--dsw-radius-lg) 0 0;
+  font: inherit;
+  font-size: 14px;
+  line-height: 20px;
+}
+
+.card[data-receipt='applied'] .maintenanceSummary strong {
+  font-weight: 500;
+}
+
+.card[data-receipt='applied'] > .notice {
+  padding: 0 16px 8px;
+}
+
+.card[data-receipt='applied'] .receiptStatus {
+  gap: 4px;
+  color: color-mix(in srgb, var(--dsw-alias-state-success-primary) 55%, var(--dsw-alias-label-primary));
+}
+
+.receiptLinks {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 4px 8px;
+  padding: 8px 16px;
+  border-block-start: 1px solid var(--dsw-alias-border-l2);
+}
+
+.receiptLinks a {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  box-sizing: border-box;
+  max-inline-size: 100%;
+  min-block-size: 28px;
+  padding: 4px 8px;
+  border-radius: var(--dsw-radius-sm);
+  color: var(--dsw-alias-label-secondary);
+  font-size: 12px;
+  line-height: 18px;
+  text-decoration: none;
+}
+
+.receiptLinks a[data-primary] {
+  background: var(--dsw-alias-interactive-bg-hover);
+  color: color-mix(in srgb, var(--dsw-alias-link) 80%, var(--dsw-alias-label-primary));
+}
+
+.receiptLinks a > span {
+  min-inline-size: 0;
+  overflow-wrap: anywhere;
+}
+
+.receiptLinks a > svg {
+  flex: none;
+}
+
+.card[data-receipt='applied'] .maintenanceCard:focus-visible,
+.receiptLinks a:focus-visible {
+  outline: 2px solid var(--dsw-alias-link);
+  outline-offset: -2px;
+}
+
+@media (hover: hover) {
+  .card[data-receipt='applied'] .maintenanceCard:hover,
+  .receiptLinks a:hover {
+    background: var(--dsw-alias-interactive-bg-hover);
+  }
+
+  .receiptLinks a:hover {
+    text-decoration: underline;
+  }
+}
+
+@media (pointer: coarse) {
+  .receiptLinks a {
+    min-block-size: 44px;
+  }
+}
+
+.weekSection { display: grid; gap: 6px; margin-top: 8px; }
+.weekTable { width: 100%; border-collapse: collapse; font-size: 13px; }
+.weekTable td { padding: 6px; border-top: 1px solid var(--hr-line, rgb(0 0 0 / 8%)); vertical-align: top; }
+.weekTable td small { display: block; font-size: 12px; opacity: .7; }
+.weekTable tr[data-changed='true'] td { background: var(--hr-blue-bg, rgb(0 90 200 / 6%)); }
+.weekTable tr[data-conflict='true'] td { background: var(--hr-rose-bg, rgb(200 0 60 / 8%)); }
+.weekTable select { font: inherit; }
+.weekConflict { color: var(--hr-rose, #b3261e); opacity: 1 !important; }
+.weekFlags { display: inline-flex; gap: 8px; margin-inline-start: 8px; }
+.weekFlags label { display: inline-flex; align-items: center; gap: 4px; }

@@ -1,0 +1,3 @@
+- insert:
+    - id: hr-boss-board-view
+      name: ./boss-board/view/index.js
