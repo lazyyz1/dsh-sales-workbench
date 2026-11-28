@@ -4,12 +4,28 @@ import { DatabaseSync } from 'node:sqlite';
 import { assertActorCurrent, hasAllScope } from './core/authorization.mjs';
 import { tableColumns } from './customer-identity-db.mjs';
 import { collectionIssues, collectionWindow, defaultCollectionHours, validCollectionHours } from './setup/employee-harness/collection-hours.mjs';
+import { businessDayKey, scheduledTimestamp } from './collector/schedule.mjs';
 
 const staleAfter = 2 * 60 * 60 * 1000;
+const dailyGraceAfter = 90 * 60 * 1000;
+const dailyRecentWindow = 28 * 60 * 60 * 1000;
 const count = value => Number.isSafeInteger(value) && value >= 0;
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 
-export function collectionFreshness(row, at, fallbackHours = defaultCollectionHours) {
+export function collectionFreshness(row, at, fallbackHours = defaultCollectionHours, collectorSettings = null) {
+  if (row?.circuitOpen) return { ...row, freshness: 'circuit-open' };
+  if (collectorSettings?.mode === 'daily_once') {
+    const today = businessDayKey(at);
+    const todayDue = scheduledTimestamp(today, collectorSettings.dailyAt || '18:30', 0);
+    const lastSuccess = row.lastSuccessAt || 0;
+    if (at >= todayDue + dailyGraceAfter) {
+      return { ...row, freshness: lastSuccess >= todayDue ? 'fresh' : 'stale' };
+    }
+    if (lastSuccess >= todayDue || (lastSuccess > 0 && at - lastSuccess <= dailyRecentWindow)) {
+      return { ...row, freshness: 'fresh' };
+    }
+    return { ...row, freshness: 'waiting' };
+  }
   const window = collectionWindow(at, row.workHours || fallbackHours);
   const stale = window.working && at - Math.max(window.start, row.lastSuccessAt || 0) > staleAfter;
   return { ...row, freshness: !window.working ? 'off-hours' : stale ? 'stale'

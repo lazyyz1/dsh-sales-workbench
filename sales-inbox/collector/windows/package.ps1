@@ -86,10 +86,11 @@ function Register-CollectorStartup([string]$Root, [string]$Name, [string]$Comman
     $shortcutPath = Get-CollectorStartupShortcut $Name
     try {
         $action = New-ScheduledTaskAction -Execute $Command -Argument $Arguments
-        $trigger = New-ScheduledTaskTrigger -AtLogOn -User $account.Name
+        $triggerLogon = New-ScheduledTaskTrigger -AtLogOn -User $account.Name
+        $triggerDaily = New-ScheduledTaskTrigger -Daily -At '18:29'
         $principal = New-ScheduledTaskPrincipal -UserId $account.User.Value -LogonType Interactive -RunLevel Limited
         $settings = New-ScheduledTaskSettingsSet -MultipleInstances IgnoreNew -AllowStartIfOnBatteries -DontStopIfGoingOnBatteries -ExecutionTimeLimit ([TimeSpan]::Zero)
-        [void](Register-ScheduledTask -TaskName $Name -Action $action -Trigger $trigger -Principal $principal -Settings $settings -Force -ErrorAction Stop)
+        [void](Register-ScheduledTask -TaskName $Name -Action $action -Trigger @($triggerLogon, $triggerDaily) -Principal $principal -Settings $settings -Force -ErrorAction Stop)
         Remove-Item -LiteralPath $shortcutPath -Force -ErrorAction SilentlyContinue
         Start-ScheduledTask -TaskName $Name -ErrorAction Stop
     } catch {

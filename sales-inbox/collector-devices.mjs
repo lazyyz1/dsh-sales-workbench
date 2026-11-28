@@ -2,7 +2,19 @@ import { createHash, createHmac, randomBytes, randomUUID, timingSafeEqual } from
 import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { RequestError } from './core/request-error.mjs';
-import { collectorProtocolVersion, collectorStatuses, isNewerVersion, maxPackageBytes, normalFreshness, normalInterval, packageHashPattern, urgentFreshness, urgentInterval, versionPattern } from './collector/protocol.mjs';
+import {
+  collectorProtocolVersion,
+  collectorStatuses,
+  globalCircuitTripDevices,
+  isNewerVersion,
+  maxPackageBytes,
+  normalFreshness,
+  normalInterval,
+  packageHashPattern,
+  urgentFreshness,
+  urgentInterval,
+  versionPattern,
+} from './collector/protocol.mjs';
 import { addCollectorConfig, appendZipEntries, collectorPackageVersion } from './collector/zip.mjs';
 import { wecomBindingStatus, wecomMismatchMessage } from './people.mjs';
 import { windowsInstaller } from './setup/staff-installer.mjs';
@@ -28,6 +40,16 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   const releaseKey = releasePublicKey && collectorReleaseKey(releasePublicKey);
   const records = storage.doc('collector-devices');
   const anonymous = storage.doc('collector-anonymous-pairing');
+  const circuitStore = storage.doc('collector-circuit-breaker');
+  const globalBreakerFor = tenantKey => tenantKey ? (circuitStore.get(tenantKey) || null) : null;
+  const cleanCircuit = raw => raw && typeof raw === 'object' ? {
+    tripped: true,
+    reason: String(raw.reason || 'archive-rejected').slice(0, 64),
+    detail: String(raw.detail || '检测到企业微信版本更新或本机接口拒绝').slice(0, 240),
+    wecomVersion: String(raw.wecomVersion || '').slice(0, 64),
+    previousVersion: String(raw.previousVersion || '').slice(0, 64),
+    trippedAt: Number.isFinite(raw.trippedAt) ? raw.trippedAt : now(),
+  } : null;
   if (!storage.readOnly) storage.transaction(() => {
     for (const [id, row] of records.entries()) {
       if (!row.anonymous || row.personId || row.signingKey) continue;
@@ -179,7 +201,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       const state = current(row) ? row.state || 'pairing' : 'revoked';
       const display = state === 'ok' ? row.pendingRepair ? 'pending-repair' : row.reviewRequired ? 'review-required' : state : state;
       const [label, help, color] = collectorStatuses[display];
-      const disconnected = state !== 'revoked' && deviceOffline(row);
+      const disconnected = state !== 'revoked' && state !== 'circuit-open' && deviceOffline(row);
       const [status, guide, tone] = disconnected ? collectorStatuses.offline : [label, help, color];
       return { id, name: row.name, state: disconnected ? 'offline' : state, status, guide, color: tone,
         pairedAt: row.pairedAt, lastReportAt: row.lastReportAt, lastHeartbeatAt: heartbeatAt(row),
@@ -187,6 +209,8 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         firstSuccessAt: row.firstSuccessAt ?? row.lastSuccessAt, lastCompletedAt: row.lastCompletedAt ?? row.lastSuccessAt,
         lastUploaded: row.lastUploaded ?? (row.lastSuccessAt != null && row.state === 'ok' ? row.uploaded : undefined),
         uploaded: row.uploaded,
+        wecomVersion: row.wecomVersion || '',
+        ...(row.circuitBreaker?.tripped && { circuitBreaker: row.circuitBreaker }),
         pendingClaim: row.pendingClaim, pendingRepair: row.pendingRepair, reviewRequired: row.reviewRequired,
         manualCollection: manualCollectionView(row.manualCollection),
         ...(state !== 'revoked' && row.accountCandidate?.until > now() && !approved(row, row.accountCandidate) && {
@@ -214,6 +238,10 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     return storage.transaction(() => {
       const row = idPattern.test(id || '') && records.get(id);
       if (!row?.signingKey || row.personId !== personId || !current(row)) throw new RequestError(404, '找不到这台已配对电脑。');
+      const globalBreaker = globalBreakerFor(row.tenant);
+      if (row.circuitBreaker?.tripped || globalBreaker?.tripped) {
+        throw new RequestError(409, '安全熔断已触发，已暂停采集以防封号。请排查企业微信兼容性并先解除熔断。');
+      }
       if (deviceOffline(row)) throw new RequestError(409, '这台电脑的采集助手离线，请打开后重试。');
       if (manualPending(row.manualCollection)) return manualCollectionView(row.manualCollection);
       const run = { id: randomUUID(), expiresAt: now() + manualCollectionLifetime };
@@ -338,9 +366,16 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       const cutoff = success && !pendingClaim && !pendingRepair && !reviewRequired && body.collectorProtocolVersion === collectorProtocolVersion
         && evidenceCutoffAt > 0 && evidenceCutoffAt === active.verifiedArchiveCutoffAt ? evidenceCutoffAt : null;
       const at = now();
-      records.update(auth.id, row => ({ ...row, state, uploaded, pendingClaim, reviewRequired, pendingRepair: pendingRepair ?? row.pendingRepair,
+      const wecomVersion = typeof body.wecomVersion === 'string' && body.wecomVersion.trim()
+        ? body.wecomVersion.trim().slice(0, 64) : undefined;
+      const breaker = state === 'circuit-open'
+        ? (cleanCircuit(body.circuitBreaker) || cleanCircuit({ reason: 'archive-rejected', detail: '本机采集触发安全熔断', wecomVersion, trippedAt: at }))
+        : null;
+      records.update(auth.id, row => ({ ...row, state: breaker ? 'circuit-open' : state, uploaded, pendingClaim, reviewRequired, pendingRepair: pendingRepair ?? row.pendingRepair,
         interval, lastReportAt: at, lastHeartbeatAt: at,
-        manualCollection: recordManualCollection(row.manualCollection, state, at, uploaded, pendingClaim),
+        ...(wecomVersion && { wecomVersion }),
+        ...(breaker ? { circuitBreaker: breaker } : success ? { circuitBreaker: undefined } : {}),
+        manualCollection: recordManualCollection(row.manualCollection, breaker ? 'circuit-open' : state, at, uploaded, pendingClaim),
         ...(['wrong-account', 'account-identify'].includes(state) && { accountCandidate: undefined }),
         firstSuccessAt: row.firstSuccessAt ?? row.lastSuccessAt ?? (success ? at : null),
         lastCompletedAt: success ? at : row.lastCompletedAt ?? row.lastSuccessAt,
@@ -351,9 +386,102 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         evidenceSource: row.verifiedSource,
         verifiedState: ['wecom-closed', 'wecom-login', 'wrong-account', 'account-identify', 'account-confirmation'].includes(state)
           ? false : row.verifiedState }));
+      if (breaker && active.tenant) {
+        const recentTripped = records.entries().filter(([, row]) =>
+          row.tenant === active.tenant && current(row) && row.circuitBreaker?.tripped &&
+          at - (row.circuitBreaker.trippedAt || 0) <= 24 * 60 * 60000);
+        const distinctDevices = new Set(recentTripped.map(([id]) => id));
+        if (distinctDevices.size >= globalCircuitTripDevices) {
+          const existing = globalBreakerFor(active.tenant);
+          if (!existing?.tripped) {
+            circuitStore.set(active.tenant, {
+              tripped: true,
+              reason: 'multi-device-trip',
+              detail: `24 小时内已有 ${distinctDevices.size} 台员工电脑触发安全熔断（最新企微版本 ${breaker.wecomVersion || '未知'}），已自动开启全公司全局熔断暂停所有设备采集。`,
+              wecomVersion: breaker.wecomVersion || '',
+              trippedAt: at,
+              deviceIds: [...distinctDevices],
+            });
+          }
+        }
+      }
       if (success && binding === 'pending-verify') directory.setBindingStatus(person.id, person.id, 'verified', { deviceId: auth.id });
       return reply({ ok: true });
     });
+  }
+
+  function circuitStatus(tenantKey, deviceRow) {
+    const globalBreaker = globalBreakerFor(tenantKey);
+    const localTripped = Boolean(deviceRow?.circuitBreaker?.tripped);
+    const globalTripped = Boolean(globalBreaker?.tripped);
+    const circuitOpen = localTripped || globalTripped;
+    const circuitReason = globalTripped ? globalBreaker.detail : localTripped ? deviceRow.circuitBreaker.detail : '';
+    const resetAt = Math.max(Number(deviceRow?.circuitResetAt || 0), Number(globalBreaker?.resetAt || 0));
+    return {
+      circuitOpen,
+      ...(circuitReason && { circuitReason }),
+      ...(resetAt > 0 && { circuitResetAt: resetAt }),
+      ...(globalTripped && { globalCircuitBreaker: globalBreaker }),
+    };
+  }
+
+  function resetCircuitBreaker(personId, id, { global = false } = {}) {
+    return storage.transaction(() => {
+      const at = now();
+      if (global) {
+        const key = tenant();
+        if (!key) throw new RequestError(400, '公司身份尚未配置');
+        const existing = globalBreakerFor(key);
+        circuitStore.set(key, { ...(existing || {}), tripped: false, resetAt: at, resetBy: personId });
+        for (const [deviceId, row] of records.entries()) {
+          if (row.tenant === key && row.circuitBreaker?.tripped) {
+            records.set(deviceId, { ...row, circuitBreaker: undefined, circuitResetAt: at,
+              state: row.state === 'circuit-open' ? 'waiting-import' : row.state });
+          }
+        }
+        return { ok: true, resetAt: at, global: true };
+      }
+      const row = idPattern.test(id || '') && records.get(id);
+      if (!row?.signingKey || (personId && row.personId !== personId)) throw new RequestError(404, '找不到这台已配对电脑。');
+      records.set(id, { ...row, circuitBreaker: undefined, circuitResetAt: at,
+        state: row.state === 'circuit-open' ? 'waiting-import' : row.state });
+      return { ok: true, resetAt: at, id };
+    });
+  }
+
+  function circuitAlerts(tenantKey) {
+    if (!tenantKey) return [];
+    const list = [];
+    const globalBreaker = globalBreakerFor(tenantKey);
+    if (globalBreaker?.tripped) {
+      list.push({
+        id: 'global:' + globalBreaker.trippedAt,
+        scope: 'global',
+        tenant: tenantKey,
+        reason: globalBreaker.reason,
+        detail: globalBreaker.detail,
+        wecomVersion: globalBreaker.wecomVersion || '',
+        trippedAt: globalBreaker.trippedAt,
+      });
+    }
+    for (const [id, row] of records.entries()) {
+      if (row.tenant !== tenantKey || !current(row) || !row.circuitBreaker?.tripped) continue;
+      const person = directory.get(row.personId);
+      list.push({
+        id: id + ':' + row.circuitBreaker.trippedAt,
+        deviceId: id,
+        deviceName: row.name,
+        personId: row.personId,
+        personName: person?.name || row.personId,
+        scope: 'device',
+        tenant: tenantKey,
+        reason: row.circuitBreaker.reason,
+        detail: row.circuitBreaker.detail,
+        wecomVersion: row.circuitBreaker.wecomVersion || row.wecomVersion || '',
+        trippedAt: row.circuitBreaker.trippedAt,
+      });
+    }
+    return list;
   }
 
   function evidence(tenantKey) {
@@ -370,10 +498,15 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         previous.paired === authorized && ((previous.evidenceCutoffAt || 0) > (evidenceCutoffAt || 0) ||
           previous.evidenceCutoffAt === evidenceCutoffAt && previous.lastHeartbeatAt > lastHeartbeatAt))) continue;
       const state = authorized ? row.state || 'pairing' : 'revoked';
+      const globalBreaker = globalBreakerFor(tenantKey);
+      const circuitOpen = Boolean(authorized && (row.circuitBreaker?.tripped || globalBreaker?.tripped));
       latest.set(row.personId, { paired: authorized, lastSuccessAt, lastReportAt, lastHeartbeatAt, evidenceCutoffAt,
         outcome: state === 'ok' ? 'success' : 'skipped',
         lastFailureAt: state === 'ok' ? undefined : lastReportAt,
         failureReason: state === 'ok' ? '' : collectorStatuses[state][0],
+        circuitOpen,
+        ...(circuitOpen && { circuitDetail: (globalBreaker?.tripped ? globalBreaker.detail : row.circuitBreaker?.detail) || '' }),
+        ...(row.wecomVersion && { wecomVersion: row.wecomVersion }),
         uploaded: row.uploaded || 0, pendingClaim: row.pendingClaim || 0, pendingRepair: row.pendingRepair || 0 });
     }
     return latest;
@@ -483,6 +616,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   }
   return { issue, begin, pairing, claim, authenticate, revoke, list, authorizeSource, confirmSource, rejectSource, heartbeat, report, evidence, download, update,
     observeAccount, approveAccount, accountSyncRequested, requestSync, manualSyncRequested,
+    circuitStatus, resetCircuitBreaker, circuitAlerts, globalBreakerFor,
     release, readRelease, downloadStatus, prepareInstaller, downloadInstaller, installProgress,
     memberName: row => names.get(nameKey(row)),
   };

@@ -7,7 +7,7 @@ import { fileURLToPath } from 'node:url';
 import { createCollectorAssistant, loadDevice } from './assistant.mjs';
 import { createDeviceStorage, writeJson } from './device-storage.mjs';
 import { createArchiveRuntime } from './archive-runtime.mjs';
-import { checkAutomaticClient, discoverWindowsAccounts } from './windows-wecom.mjs';
+import { checkAutomaticClient, discoverWindowsAccounts, readWeComVersion } from './windows-wecom.mjs';
 import { policyPoll, versionPattern } from './protocol.mjs';
 import { collectorReleaseKey, verifyRelease } from './release-signature.mjs';
 
@@ -63,6 +63,8 @@ if (existsSync(openRequest)) {
 const assistant = createCollectorAssistant({
   root, version, archiveHome, device, storage, openBrowser, officeCheck: settings.officeCheck === true,
   checkClient: checkAutomaticClient,
+  readWeComVersion,
+  stopArchive: () => archive.stop(),
   async checkCollector() {
     if (!existsSync(archiveExecutable)) return 'unavailable';
     const current = await archive.collectorAvailability(archiveHome);
@@ -70,11 +72,18 @@ const assistant = createCollectorAssistant({
   },
   discoverAccounts: () => discoverWindowsAccounts(archiveHome, { quiet: true }),
   async collect(sourceRoot) {
-    const result = await archive.collectNow({ archiveHome, sourceRoot, timeoutMs: 180000 });
-    if (result.stage?.stage !== '采集完成') throw new Error('暂时无法读取企业微信');
+    try {
+      const result = await archive.collectNow({ archiveHome, sourceRoot, timeoutMs: 180000, exitAfter: true });
+      if (result.stage?.stage !== '采集完成') {
+        throw Object.assign(new Error('暂时无法读取企业微信：' + String(result.stage?.stage || '状态异常')), { code: 'ARCHIVE_STAGE_ERROR' });
+      }
+    } finally {
+      await archive.stop();
+    }
   },
 });
 
+const runOnce = process.argv.includes('--run-once');
 writeJson(join(root, 'started.json'), { version, pid: process.pid });
 const manualFile = join(root, 'request-collect');
 const exitFile = join(root, 'request-exit');
@@ -82,28 +91,32 @@ let nextPolicy = 0;
 let collecting;
 let heartbeat;
 try {
-  while (!existsSync(exitFile)) {
-    const manual = existsSync(manualFile);
-    if (manual) rmSync(manualFile, { force: true });
-    if (!collecting && (Date.now() >= Math.min(nextPolicy, assistant.nextDue) || manual)) {
-      nextPolicy = Date.now() + (assistant.status === 'pairing' ? 3000 : policyPoll);
-      collecting = assistant.tick(manual).catch(error => {
-        console.warn('本轮采集未完成', error.code || error.name);
-      }).finally(() => { collecting = undefined; });
-      void assistant.update();
-    } else if (collecting && !heartbeat && Date.now() >= nextPolicy) {
-      nextPolicy = Date.now() + policyPoll;
-      heartbeat = assistant.heartbeat().finally(() => { heartbeat = undefined; });
+  if (runOnce) {
+    await assistant.tick(true);
+  } else {
+    while (!existsSync(exitFile)) {
+      const manual = existsSync(manualFile);
+      if (manual) rmSync(manualFile, { force: true });
+      if (!collecting && (Date.now() >= Math.min(nextPolicy, assistant.nextDue) || manual)) {
+        nextPolicy = Date.now() + (assistant.status === 'pairing' ? 3000 : policyPoll);
+        collecting = assistant.tick(manual).catch(error => {
+          console.warn('本轮采集未完成', error.code || error.name);
+        }).finally(() => { collecting = undefined; });
+        void assistant.update();
+      } else if (collecting && !heartbeat && Date.now() >= nextPolicy) {
+        nextPolicy = Date.now() + policyPoll;
+        heartbeat = assistant.heartbeat().finally(() => { heartbeat = undefined; });
+      }
+      if (assistant.updateReady && !collecting) {
+        process.exitCode = 42;
+        break;
+      }
+      await wait(250);
     }
-    if (assistant.updateReady && !collecting) {
-      process.exitCode = 42;
-      break;
-    }
-    await wait(250);
   }
 } finally {
   assistant.stop();
   await collecting;
   await heartbeat;
-  archive.stop();
+  await archive.stop();
 }

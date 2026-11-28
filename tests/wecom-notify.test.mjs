@@ -14,7 +14,7 @@ test('queued top-tier first and follow-up timeouts move to the new Feishu group 
   const firstLead = { ...customer('first'), events: [] };
   const followLead = { ...customer('follow', { memberId: 'bob' }), events: [] };
   const leads = [firstLead, followLead];
-  const notify = { enabled: true, enabledAt: at('09:00'), feishu: { chatId: 'oc_old' } };
+  const notify = { enabled: true, enabledAt: at('09:00'), firstResponseAlerts: true, followupResponseAlerts: true, feishu: { chatId: 'oc_old' } };
   let time = Date.parse(at('10:15'));
   let switchOnLookup = true;
   const sent = [];
@@ -73,7 +73,7 @@ function customer(name, options = {}) {
 function setup(t, overrides = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'sales-notify-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
-  const config = { corpId, secret: 'fixture', notify: { enabled: true, channel: 'wecom', enabledAt: '2026-11-23T20:00:00+08:00', agentId: 100001, managerUserIds: ['boss'], ...overrides } };
+  const config = { corpId, secret: 'fixture', collector: { mode: 'realtime' }, notify: { enabled: true, channel: 'wecom', firstResponseAlerts: true, followupResponseAlerts: true, enabledAt: '2026-11-23T20:00:00+08:00', agentId: 100001, managerUserIds: ['boss'], ...overrides } };
   const leads = [];
   const messages = new Map();
   const matched = new Set();

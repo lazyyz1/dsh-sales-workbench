@@ -10,6 +10,7 @@ import { followupResponseTiming } from './followup-response.mjs';
 import { isIP } from 'node:net';
 import { trustedIpFix, trustedIpMessage } from './wecom-contact-api.mjs';
 import { withReadProjectionSync } from './store/projection.mjs';
+import { normalizeCollectorSettings } from './collector/protocol.mjs';
 
 const minute = 60000;
 const day = 1440 * minute;
@@ -22,13 +23,15 @@ const labels = { assigned: '新客分配', 'first-response': '首响超时', due
   'first-response-30': '新客已超时 · 已等 30 分钟（已提醒主管）', 'daily-overdue': '昨日日报逾期汇总',
   'followup-response-30': '客户消息待回复 · 已等 30 分钟', 'followup-response-60': '客户消息超时 · 已等 60 分钟（已提醒主管）',
   handoff: '客户转交', 'collection-stale': '本机企微采集超时', 'daily-review': '日报待提交',
-  'trusted-ip-changed': '企业微信可信 IP 需要更新' };
+  'trusted-ip-changed': '企业微信可信 IP 需要更新',
+  'collector-circuit-open': '⚠️ 企微采集安全熔断已触发' };
 const cardTemplates = {
   'first-response-5': 'blue',
   'first-response-15': 'orange',
   'first-response-30': 'red',
   'followup-response-30': 'orange',
   'followup-response-60': 'red',
+  'collector-circuit-open': 'red',
 };
 const collectionKey = row => JSON.stringify([row.tenant, row.employeeId]);
 
@@ -62,11 +65,15 @@ function settings(raw) {
   const notify = raw.notify ?? {};
   const daily = dailySettings(raw.daily);
   const followup = followupResponseTiming(notify);
+  const collector = normalizeCollectorSettings(raw);
   return {
     enabled: notify.enabled === true, corpId: raw.corpId, secret: notify.secret || raw.secret,
     channel: notify.channel === 'wecom' ? 'wecom' : 'feishu',
     agentId: Number(notify.agentId), managers: [...new Set(Array.isArray(notify.managerUserIds) ? notify.managerUserIds.filter(userId) : [])],
     ...firstResponseTiming(notify),
+    firstResponseAlerts: collector.firstResponseAlerts,
+    followupResponseAlerts: collector.followupResponseAlerts,
+    collectorMode: collector.mode,
     deliveryEnabledAt: followup.deliveryEnabledAt, followupStages: followup.stages,
     remindUnmatchedFirstResponse: notify.remindUnmatchedFirstResponse !== false,
     chatId: validChatId(notify.feishu?.chatId) ? notify.feishu.chatId : '',
@@ -100,7 +107,7 @@ function deliveryError(message, retryable = false, unknown = false) {
 export function createNotifications({ folder, readConfig, loadLeads, getLead = id => loadLeads().find(lead => lead.id === id),
   firstResponse, followupResponse, peopleFor, feishu, gatewayOrigin = () => '',
   includeDailyLead = () => true, knownMembers = () => [], collectionEmployees = () => [],
-  dailyReviewRows, overdueDailyRows, recipients: directory, trustedIpChanges = () => [], fetchImpl = fetch, now = Date.now, sandbox, readRating,
+  dailyReviewRows, overdueDailyRows, recipients: directory, trustedIpChanges = () => [], collectorCircuitAlerts = () => [], fetchImpl = fetch, now = Date.now, sandbox, readRating,
   timeoutMuteIssue = () => '' }) {
   // Keep outbox locks and delivery recovery independent of chat ingestion.
   const filename = join(folder, 'wecom-notifications.sqlite');
@@ -344,17 +351,29 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
       const body = trustedIpMessage(event.ip) + '，请加到：' + trustedIpFix;
       for (const admin of admins) enqueue(db, { ...cfg, channel: 'feishu' }, 'trusted-ip-changed', event.ip, event.id, admin, body, at);
     }
+    for (const alert of collectorCircuitAlerts()) {
+      const target = alert.scope === 'global' ? 'global' : (alert.deviceId || alert.personId || 'device');
+      const who = alert.scope === 'global' ? '全公司采集助手（全局熔断）' : `${alert.personName || '员工'}（${alert.deviceName || '电脑'}）`;
+      const ver = alert.wecomVersion ? `\n当前企业微信版本：${alert.wecomVersion}` : '';
+      const body = `${who} 已触发安全熔断并自动停止企微聊天采集，以防封号。${ver}\n原因：${alert.detail || '企微版本更新或采集接口拒绝'}\n请排查兼容性后在工作台「我的采集」手动解除熔断。`;
+      for (const admin of admins) enqueue(db, { ...cfg, channel: 'feishu' }, 'collector-circuit-open', target, String(alert.id), admin, body, at);
+      if (cfg.channel === 'feishu' && cfg.chatId) {
+        enqueue(db, { ...cfg, channel: 'feishu' }, 'collector-circuit-open', target, String(alert.id), cfg.chatId, body, at);
+      }
+    }
     const date = businessDate(at);
     const known = knownMembers(cfg.corpId);
     const recipients = new Map(leads.map(lead => [lead.id, leadRecipient(lead, cfg, known)]));
     const hasCollectionNotice = db.prepare("SELECT 1 FROM wecom_notifications WHERE type = 'collection-stale' AND lead = ? AND batch = ?");
     const employees = collectionEmployees();
-    for (const employee of employees) {
-      const key = collectionKey(employee);
-      if (employee.freshness !== 'stale' || hasCollectionNotice.get(key, date)) continue;
-      const recipient = employeeRecipient(employee, cfg, known);
-      enqueue(db, cfg, 'collection-stale', key, date, recipient,
-        '工作时段已超过两小时没有成功采集。请检查电脑企微登录、办公室网络和同事版 Harness。', at);
+    if (cfg.collectorMode !== 'daily_once') {
+      for (const employee of employees) {
+        const key = collectionKey(employee);
+        if (employee.freshness !== 'stale' || hasCollectionNotice.get(key, date)) continue;
+        const recipient = employeeRecipient(employee, cfg, known);
+        enqueue(db, cfg, 'collection-stale', key, date, recipient,
+          '工作时段已超过两小时没有成功采集。请检查电脑企微登录、办公室网络和同事版 Harness。', at);
+      }
     }
     for (const lead of leads) {
       if (!lead.wecom || !lead.owner) continue;
@@ -367,8 +386,8 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
         const body = String(lead.name).slice(0, 80) + ' · ' + labels.handoff + '，请查看客户卡。';
         enqueue(db, cfg, 'handoff', lead.id, event.id, receiver, body, at, event.toOwner?.id);
       }
-      planFirstResponse(db, cfg, lead, responses.get(lead.id), recipient, at);
-      planFollowupResponse(db, cfg, lead, followups.get(lead.id), at);
+      if (cfg.firstResponseAlerts) planFirstResponse(db, cfg, lead, responses.get(lead.id), recipient, at);
+      if (cfg.followupResponseAlerts) planFollowupResponse(db, cfg, lead, followups.get(lead.id), at);
     }
     if (lastDailyPlanMinute !== Math.floor(at / minute)) {
       planDailyNotices(db, at, cfg, leads, recipients, employees, known);

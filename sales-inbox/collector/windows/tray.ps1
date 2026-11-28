@@ -40,6 +40,7 @@ $exit.add_Click({
     [IO.File]::WriteAllText((Join-Path $root 'request-exit'), '')
     [Windows.Forms.Application]::Exit()
 })
+$lastCircuitAlertAt = $null
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 1000
 $timer.add_Tick({
@@ -48,8 +49,18 @@ $timer.add_Tick({
     if (!$next -or $next.label -isnot [string] -or $next.label.Length -gt 50) { return }
     $script:status = $next
     if ($icons.ContainsKey([string]$script:status.color)) { $tray.Icon = $icons[[string]$script:status.color] }
-    $tray.Text = '采集助手 · ' + $script:status.label
-    $collect.Enabled = $script:status.state -notin @('busy','pairing','revoked')
+    $tray.Text = ('采集助手 · ' + $script:status.label).Substring(0, [Math]::Min(63, ('采集助手 · ' + $script:status.label).Length))
+    $collect.Enabled = $script:status.state -notin @('busy','pairing','revoked','circuit-open')
+    if ($script:status.state -eq 'circuit-open') {
+        $trippedAt = if ($script:status.circuitBreaker) { [string]$script:status.circuitBreaker.trippedAt } else { '1' }
+        if ($script:lastCircuitAlertAt -ne $trippedAt) {
+            $script:lastCircuitAlertAt = $trippedAt
+            $tray.BalloonTipTitle = '企微采集安全熔断已触发'
+            $tray.BalloonTipText = [string]$script:status.guide
+            $tray.BalloonTipIcon = [Windows.Forms.ToolTipIcon]::Error
+            $tray.ShowBalloonTip(10000)
+        }
+    }
 })
 $tray.Visible = $true
 $timer.Start()

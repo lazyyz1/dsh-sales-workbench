@@ -8,9 +8,17 @@
   "intake": {
     "callback": { "enabled": false, "token": "", "encodingAESKey": "" }
   },
+  "collector": {
+    "mode": "daily_once",
+    "dailyAt": "18:30",
+    "catchupMissedDay": true,
+    "circuitBreakerEnabled": true
+  },
   "notify": {
     "enabled": false,
     "enabledAt": null,
+    "firstResponseAlerts": false,
+    "followupResponseAlerts": false,
     "channel": "feishu",
     "feishu": { "appId": "", "appSecret": "", "chatId": "", "idType": "union_id" },
     "cardCallback": { "enabled": false, "encryptKey": "", "verificationToken": "" },

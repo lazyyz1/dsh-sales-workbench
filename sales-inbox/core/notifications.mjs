@@ -9,6 +9,7 @@ import { wecomBindingStatus } from '../people.mjs';
 import { actorContext, can } from './authorization.mjs';
 import { projectionValue } from '../store/projection.mjs';
 import { botSettings, updateBotSettings } from './feishu-bot-config.mjs';
+import { normalizeCollectorSettings } from '../collector/protocol.mjs';
 
 export function updateNotificationSettings(config, body, at) {
   const old = config.notify ?? {};
@@ -56,7 +57,7 @@ export function notificationFields(notify = {}) {
 
 export function createNotificationServices({ folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, getLead, firstResponse, followupResponse, peopleFor,
   includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now, deviceCollection = () => new Map(),
-  sandbox, readRating, groupTarget = (_, fallback) => fallback, mutes, bot = () => undefined }) {
+  collectorCircuitAlerts = () => [], sandbox, readRating, groupTarget = (_, fallback) => fallback, mutes, bot = () => undefined }) {
   const collectionStatus = createEmployeeCollectionStatus(folder, { now });
   function collectionEmployees(includeAdmins = false) {
     return projectionValue([collectionEmployees, includeAdmins], () => readCollectionEmployees(includeAdmins));
@@ -65,6 +66,7 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     const tenant = companyIdentity()?.tenantKey;
     if (!tenant) return [];
     const config = readSyncConfig();
+    const collectorCfg = normalizeCollectorSettings(config);
     const hours = config.notify?.collectionWorkHours;
     const roster = accounts.collectionMembers(tenant, config.corpId);
     const active = new Set(roster.filter(row => includeAdmins || row.role !== 'owner').map(row => row.employeeId));
@@ -72,7 +74,7 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     const desktop = deviceCollection(tenant);
     return collectionStatus.list(tenant, roster, fallback).filter(row => active.has(row.employeeId)).map(row => {
       const observed = desktop.get(row.ownerId);
-      return observed ? collectionFreshness({ ...row, ...observed }, now(), fallback) : row;
+      return collectionFreshness(observed ? { ...row, ...observed } : row, now(), fallback, collectorCfg);
     });
   }
   const gatewayOrigin = () => gatewayConfig()?.origin?.origin || '';
@@ -106,6 +108,7 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
       return mutes.issue({ tenant, customerId: lead.id, ownerId, teamIds }, roundStart, at);
     },
     trustedIpChanges: () => readWeComSyncState().trustedIpChanges || [],
+    collectorCircuitAlerts,
     dailyReviewRows: daily.reviewRows, overdueDailyRows: daily.overdueRows,
     recipients: {
       admins() {

@@ -1,6 +1,6 @@
 import { firstResponseTiming, trackedLead } from '../first-response.mjs';
 import { archiveNameConflicts, archiveScopeConflicts, checkArchiveAccount, confirmableArchiveAccount } from '../collector/account-check.mjs';
-import { collectorProtocolVersion, normalInterval, obsoleteCollector, urgentInterval } from '../collector/protocol.mjs';
+import { collectorProtocolVersion, normalInterval, normalizeCollectorSettings, obsoleteCollector, urgentInterval } from '../collector/protocol.mjs';
 import { RequestError } from './request-error.mjs';
 import { wecomBindingStatus, wecomMismatchMessage } from '../people.mjs';
 import { requestPeer } from './trusted-web.mjs';
@@ -8,7 +8,13 @@ import { requestPeer } from './trusted-web.mjs';
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 
 export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, readSyncConfig, firstResponse, now }) {
+  function collectorPolicyConfig() {
+    return normalizeCollectorSettings(readSyncConfig());
+  }
+
   function intervalFor(leads) {
+    const cfg = collectorPolicyConfig();
+    if (cfg.mode !== 'realtime') return normalInterval;
     const at = now();
     const timing = firstResponseTiming(readSyncConfig().notify);
     const pending = leads.filter(lead => trackedLead(lead, at, timing));
@@ -56,11 +62,22 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
     }
     const leads = () => ownedLeadsFor(auth.person.id).filter(lead => lead.wecom?.corpId === auth.row.corpId);
     if (body?.action === 'policy') {
+      const cfg = collectorPolicyConfig();
       const interval = intervalFor(leads());
       const supported = body.collectorProtocolVersion === collectorProtocolVersion;
       devices.heartbeat(auth, interval, supported);
-      return json({ interval, backfill: supported, ...(!supported && obsoleteCollector),
-        ...(supported && (devices.accountSyncRequested(auth.row) || devices.manualSyncRequested(auth.row)) && { syncNow: true }) });
+      const circuit = devices.circuitStatus(auth.row.tenant, auth.row);
+      return json({
+        interval,
+        mode: cfg.mode,
+        dailyAt: cfg.dailyAt,
+        catchupMissedDay: cfg.catchupMissedDay,
+        circuitBreakerEnabled: cfg.circuitBreakerEnabled,
+        backfill: supported && !circuit.circuitOpen,
+        ...circuit,
+        ...(!supported && obsoleteCollector),
+        ...(supported && !circuit.circuitOpen && (devices.accountSyncRequested(auth.row) || devices.manualSyncRequested(auth.row)) && { syncNow: true }),
+      });
     }
     if (body?.action === 'report') {
       if (body.collectorProtocolVersion !== collectorProtocolVersion) return json(obsoleteCollector, 426);
@@ -101,7 +118,14 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
       if (url.searchParams.has('installer')) return devices.downloadInstaller(url.searchParams.get('installer'), person, sessionKey);
       if (url.searchParams.get('download') === '1') return devices.download(person);
       if (id) return json(devices.pairing(id, person.id, false, sessionKey));
-      return json({ devices: devices.list(person.id), installation: devices.downloadStatus() });
+      const cfg = collectorPolicyConfig();
+      const globalBreaker = devices.globalBreakerFor?.(person.feishu_tenant);
+      return json({
+        devices: devices.list(person.id),
+        installation: devices.downloadStatus(),
+        collectorPolicy: { mode: cfg.mode, dailyAt: cfg.dailyAt, catchupMissedDay: cfg.catchupMissedDay },
+        ...(globalBreaker?.tripped && { globalCircuitBreaker: globalBreaker }),
+      });
     }
     if (!request.headers.get('content-type')?.startsWith('application/json')) return json({ error: '提交格式有误' }, 415);
     const body = await request.json();
@@ -116,6 +140,17 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
     if (body?.action === 'confirm-account') {
       devices.approveAccount(person.id, body.id, body.challenge);
       return json({ devices: devices.list(person.id), installation: devices.downloadStatus() });
+    }
+    if (body?.action === 'reset-circuit') {
+      devices.resetCircuitBreaker(person.id, body.id, { global: body.global === true });
+      const cfg = collectorPolicyConfig();
+      const globalBreaker = devices.globalBreakerFor?.(person.feishu_tenant);
+      return json({
+        devices: devices.list(person.id),
+        installation: devices.downloadStatus(),
+        collectorPolicy: { mode: cfg.mode, dailyAt: cfg.dailyAt, catchupMissedDay: cfg.catchupMissedDay },
+        ...(globalBreaker?.tripped && { globalCircuitBreaker: globalBreaker }),
+      });
     }
     if (body?.action === 'revoke') {
       devices.revoke(person.id, body.id);

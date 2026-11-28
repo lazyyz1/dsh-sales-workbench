@@ -79,7 +79,7 @@ async function setup(t) {
   const clock = { now: () => now, setInterval: (fn, ms) => (timers.set(ms, fn), ms),
     clearInterval: ms => timers.delete(ms) };
   const configPath = join(folder, 'wecom-sync.config.json');
-  writeFileSync(configPath, JSON.stringify({ corpId, notify: { enabled: false, workbenchUrl, workHours: '09:00-21:00' } }));
+  writeFileSync(configPath, JSON.stringify({ corpId, collector: { mode: 'realtime' }, notify: { enabled: false, firstResponseAlerts: true, followupResponseAlerts: true, workbenchUrl, workHours: '09:00-21:00' } }));
   writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify({ tenantKey }));
   let accounts;
   core = createWorkbenchCore({ dataDir: folder, clock, fetch: fake.fetch, config: {
@@ -354,7 +354,7 @@ test('due, overdue, daily-review, collection and handoff use Feishu by default a
   const lead = { id: 'WECOM-fixture', owner: seller, name: '合成客户', enteredAt: iso(start), wecom: { externalId: 'test' },
     events: [{ id: 'handoff', type: 'handoff', toOwner: seller }], nextAt: '2026-11-23' };
   const now = () => start + 11 * 3600000 + 45 * 60000;
-  let config = { notify: { enabled: false, workbenchUrl }, daily: { autoUpload: true } };
+  let config = { collector: { mode: 'realtime' }, notify: { enabled: false, workbenchUrl }, daily: { autoUpload: true } };
   const feishu = createFeishuNotify({ readConfig: () => config, env, companyIdentity: () => ({ tenantKey }), now,
     fetchImpl: fake.fetch, directory: { get: id => people.get(id), feishuOpenIdFor: () => null } });
   const create = () => createNotifications({ folder, readConfig: () => config, loadLeads: () => [lead], feishu, now,
@@ -385,7 +385,7 @@ test('WeCom sends 5, 15 and 30 minute reminders with distinct titles when no pur
   const payloads = [];
   let clock = start;
   const service = createNotifications({ folder, now: () => clock, loadLeads: () => [lead], peopleFor: () => [seller],
-    readConfig: () => ({ corpId, secret: 'fixture', notify: { enabled: true, channel: 'wecom', enabledAt: iso(start),
+    readConfig: () => ({ corpId, secret: 'fixture', collector: { mode: 'realtime' }, notify: { enabled: true, firstResponseAlerts: true, channel: 'wecom', enabledAt: iso(start),
       agentId: 7, workbenchUrl, managerUserIds: [owner] } }),
     readRating: () => ({ canProactiveOutreach: false, canReplyOrConfirmFirstResponse: true, canRecordInternalWork: true }),
     firstResponse: { snapshot: () => new Map([[lead.id, { state: 'waiting', enteredAt: lead.enteredAt, batch: lead.enteredAt }]]) },

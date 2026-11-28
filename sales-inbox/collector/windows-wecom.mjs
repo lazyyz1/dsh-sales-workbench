@@ -45,6 +45,25 @@ function validWeComPath(value) {
   return typeof value === 'string' && isAbsolute(value) && basename(value).toLowerCase() === 'wxwork.exe' && existsSync(value);
 }
 
+export async function readWeComVersion(preferred) {
+  if (process.platform !== 'win32' || !process.env.SystemRoot) return '';
+  const { executable } = await inspectWeCom(preferred);
+  if (!executable) return '';
+  const escaped = executable.replace(/'/g, "''");
+  const script = [
+    '[Console]::OutputEncoding = [Text.Encoding]::UTF8',
+    `$info = [Diagnostics.FileVersionInfo]::GetVersionInfo('${escaped}')`,
+    '$ver = if ($info.FileVersion) { $info.FileVersion } else { $info.ProductVersion }',
+    '[Console]::Write(([string]$ver).Trim())',
+  ].join('\n');
+  try {
+    const { stdout } = await runWindows(script, {}, ['-NonInteractive']);
+    return String(stdout || '').trim().slice(0, 64);
+  } catch {
+    return '';
+  }
+}
+
 export async function inspectWeCom(preferred) {
   if (process.platform !== 'win32' || !process.env.SystemRoot) return { running: false };
   let result;

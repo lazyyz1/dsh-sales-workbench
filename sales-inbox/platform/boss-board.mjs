@@ -3,6 +3,7 @@ import { dateInTimezone, shiftBusinessDate } from '../business-clock.mjs';
 import { reply } from '../core/http.mjs';
 import { qualityCategories } from '../business-profile.mjs';
 import { attendanceStates } from './department-http-provider.mjs';
+import { normalizeCollectorSettings } from '../collector/protocol.mjs';
 
 export const bossBoardPath = '/api/boss-board/v1';
 export const bossSalesPath = bossBoardPath + '/departments/sales';
@@ -111,7 +112,8 @@ const funnel = [
 ];
 const minuteValue = value => Math.round(value / 6000) / 10;
 
-export function salesBoardProjection({ daily, radar, collection, quality, profile, reviewAllowed, customerDetails, at, dates, scoped }) {
+export function salesBoardProjection({ daily, radar, collection, circuitAlerts, syncConfig, quality, profile, reviewAllowed, customerDetails, at, dates, scoped }) {
+  const collectorCfg = normalizeCollectorSettings(syncConfig);
   const { reports, people, focus } = daily.aggregate(dates, scoped);
   const samples = reports.flatMap(row => row.firstResponseSamples).sort((a, b) => a - b);
   const n = samples.length;
@@ -146,12 +148,14 @@ export function salesBoardProjection({ daily, radar, collection, quality, profil
     const online = source?.paired === false ? false :
       Number.isFinite(heartbeat) ? at - heartbeat <= Math.max(source.interval || 10, 1) * 2 * 60000 : null;
     const overdue = sum(row => row.firstResponse?.overdue, window);
-    if (overdue) alerts.push({ category: 'customer', severity: 'danger', personId: person.id, count: overdue,
+    if (overdue && collectorCfg.firstResponseAlerts) alerts.push({ category: 'customer', severity: 'danger', personId: person.id, count: overdue,
       label: clip(person.name + ' 有 ' + overdue + ' 位新客户首响超时'), drilldown: { target: 'sales.first-response' } });
     const late = today?.overdue || 0;
     if (late) alerts.push({ category: 'people', severity: 'warning', personId: person.id, count: late,
       label: clip(person.name + ' 有 ' + late + ' 位客户过了约定的日子还没跟'), drilldown: { target: 'sales.team' } });
-    if (source && (source.freshness === 'stale' || source.pendingRepair)) {
+    if (source?.circuitOpen) {
+      brokenSync.push(person.name + '（已触发安全熔断）');
+    } else if (source && (source.freshness === 'stale' || source.pendingRepair)) {
       brokenSync.push(person.name + (Number.isFinite(source.evidenceCutoffAt) ? '（停在 ' + md(source.evidenceCutoffAt) + '）' : ''));
     } else if (!source && person.status === 'active') brokenSync.push(person.name + '（还没装同步助手）');
     return { personId: person.id, name: person.name, attendance: 'unknown', deviceOnline: online, lastSyncAt: iso(source?.lastSuccessAt),
@@ -171,6 +175,15 @@ export function salesBoardProjection({ daily, radar, collection, quality, profil
   const risks = reviewAllowed ? quality().filter(row => scoped(row.personId) && row.at <= new Date(at).toISOString() &&
     dates.includes(dateInTimezone(row.at, profile.timezone))) : [];
   alerts.push(...risks.map(row => ({ ...row, category: 'quality', severity: 'warning', riskCategory: row.category, label: qualityCategories[row.category] })));
+  const activeCircuit = circuitAlerts ? circuitAlerts().filter(item => item.scope === 'global' || scoped(item.personId)) : [];
+  for (const item of activeCircuit) {
+    const label = item.scope === 'global'
+      ? '⚠️ 企微采集已触发全公司安全熔断（暂停自动抓聊天以防封号）：' + (item.detail || '企微版本不兼容或被拒绝')
+      : '⚠️ ' + (item.personName || '员工') + ' 企微采集触发安全熔断（已暂停）：' +
+        (item.wecomVersion ? '企微 ' + item.wecomVersion + ' · ' : '') + (item.detail || '接口异常');
+    alerts.push({ category: 'system', severity: 'danger', personId: item.personId,
+      label: clip(label), drilldown: { target: 'sales.device' } });
+  }
   if (extra.denied.length) alerts.push({ category: 'system', severity: 'info',
     label: clip('企微账号没开「客户联系」权限，他们的新客户进不来：' + extra.denied.join('、')), drilldown: { target: 'sales.device' } });
   if (brokenSync.length) alerts.push({ category: 'system', severity: 'info',

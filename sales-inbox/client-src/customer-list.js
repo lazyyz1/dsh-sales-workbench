@@ -12,6 +12,8 @@
     function CollectorPanel({ onClose }) {
       const [devices, setDevices] = useState([]);
       const [installation, setInstallation] = useState(null);
+      const [collectorPolicy, setCollectorPolicy] = useState(null);
+      const [globalCircuit, setGlobalCircuit] = useState(null);
       const [busy, setBusy] = useState(false);
       const [issue, setIssue] = useState('');
       const [notice, setNotice] = useState('');
@@ -25,8 +27,11 @@
           const result = await collectorRequest(body);
           setDevices(result.devices);
           setInstallation(result.installation);
+          if (result.collectorPolicy) setCollectorPolicy(result.collectorPolicy);
+          setGlobalCircuit(result.globalCircuitBreaker || null);
           setSelected('');
           if (body?.action === 'revoke') setNotice('已解除配对。这台电脑停止同步。');
+          if (body?.action === 'reset-circuit') setNotice('已解除安全熔断，下次定时采集或手动同步将恢复。');
         } catch (error) { setIssue(error.message); }
         finally { setBusy(false); }
       }
@@ -39,9 +44,13 @@
           pill(device.state === 'revoked' ? '已解除配对' : device.status, device.state === 'revoked' ? '' : device.color === 'yellow' ? 'orange' : device.color),
           device.id === current && device.state !== 'revoked' && pill('就是这台', 'blue')),
         device.state !== 'revoked' && device.guide && h('p', null, device.guide),
+        device.circuitBreaker?.tripped && h('div', { className: 'sales-actions', role: 'alert' },
+          caption('⚠️ 安全熔断：' + (device.circuitBreaker.wecomVersion ? '企微 ' + device.circuitBreaker.wecomVersion + ' · ' : '') + device.circuitBreaker.detail),
+          button('排查后解除熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: device.id }) })),
         h('small', null, [device.lastCompletedAt ? '最近同步 ' + when(device.lastCompletedAt) +
           (Number.isSafeInteger(device.lastUploaded) ? '，新增 ' + device.lastUploaded + ' 条' : '') : '还没成功同步过',
-        '配对于 ' + when(device.pairedAt)].join(' · ')),
+        device.wecomVersion ? '企微 ' + device.wecomVersion : '',
+        '配对于 ' + when(device.pairedAt)].filter(Boolean).join(' · ')),
         device.accountConfirmation && h('div', { className: 'sales-actions' },
           caption(device.accountConfirmation.name + ' · ' + device.accountConfirmation.organization),
           button('确认我的企微账号', { disabled: busy, onClick: () => void run({
@@ -58,6 +67,13 @@
             installation?.state === 'ready' && h(CollectorDownloadLink, { href: installation.url, label: '下载同步助手',
               disabled: busy, onRequest: () => { setIssue(''); setNotice('已开始下载，在浏览器的下载列表里能看到。'); } }),
             quietButton('刷新', { disabled: busy, onClick: () => void run() }))),
+        collectorPolicy && h('p', { className: 'sales-set-hint' },
+          collectorPolicy.mode === 'daily_once'
+            ? '当前低频安全模式：每天 ' + (collectorPolicy.dailyAt || '18:30') + ' 定时抓一次聊天，抓完自动退出采集组件；遇到企微改版或异常拒绝会自动安全熔断防封号。'
+            : '当前实时同步模式。'),
+        globalCircuit?.tripped && h('div', { className: 'sales-actions', role: 'alert' },
+          caption('⚠️ 全公司安全熔断已开启：' + globalCircuit.detail),
+          button('排查后解除全局熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', global: true }) })),
         installation && h('p', { className: 'sales-set-hint' }, installation.message || '下载后解压，双击「安装同步助手.cmd」，再在浏览器里确认这台电脑。配对码 15 分钟内有效。'),
         issue && caption(issue, { role: 'alert' }),
         notice && caption(notice, { role: 'status' }),

@@ -51,10 +51,10 @@ function unzip(zip, destination, path = join(destination, 'download.zip')) {
   assert.equal(extraction.status, 0, extraction.stderr);
 }
 
-function fixture(t, { ready = true, network = impossible, inlineInstaller = false } = {}) {
+function fixture(t, { ready = true, network = impossible, inlineInstaller = false, collector } = {}) {
   const folder = temporary(t);
   let at = start;
-  const config = { corpId, secret: 'synthetic-secret-with-enough-characters', notify: { enabled: false, enabledAt: iso(-2) } };
+  const config = { corpId, secret: 'synthetic-secret-with-enough-characters', ...(collector && { collector }), notify: { enabled: false, enabledAt: iso(-2) } };
   const statePath = join(folder, 'wecom-sync.state.json');
   writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify({ tenantKey }));
   writeFileSync(join(folder, 'sales-team-access.json'), JSON.stringify({ origin, port: 3443 }));
@@ -559,7 +559,7 @@ test('urgent polling switches within sixty seconds, prevents overlap and shares 
   await schedule.run();
   assert.equal(starts.length, 3);
 
-  const app = fixture(t);
+  const app = fixture(t, { collector: { mode: 'realtime' } });
   const user = app.login('seller', '销售');
   const id = app.lead(user, 'new', '客户');
   const { token } = await app.pair(user);
@@ -582,7 +582,7 @@ test('urgent polling switches within sixty seconds, prevents overlap and shares 
 });
 
 test('a second verified device corroborates a bound customer; stale batches cannot upload after revocation', async t => {
-  const app = fixture(t);
+  const app = fixture(t, { collector: { mode: 'realtime' } });
   const user = app.login('seller', '销售');
   const target = app.lead(user, 'lead', '测试客户');
   const first = await app.pair(user);

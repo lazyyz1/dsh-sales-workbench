@@ -470,7 +470,7 @@ test('sends collection-stale once per person per business day and only after two
     { employeeId: 'employee-b', ownerId: 'sales-b', memberId: 'sales-b', workHours: '09:30-21:30' }];
   const create = () => createNotifications({
     folder: env.archive.folder, now: () => now,
-    readConfig: () => ({ corpId, secret: 'fixture', notify: { enabled: true, channel: 'wecom', agentId: 10001 } }),
+    readConfig: () => ({ corpId, secret: 'fixture', collector: { mode: 'realtime' }, notify: { enabled: true, channel: 'wecom', agentId: 10001 } }),
     loadLeads: () => [], peopleFor: () => [], collectionEmployees: () => {
       env.clock(now);
       return env.statuses.list(actor.tenant, members);

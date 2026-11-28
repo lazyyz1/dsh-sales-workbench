@@ -46,7 +46,10 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
     const response = await fetch(ARCHIVE_BASE + path, init);
     if (!response.ok) {
       const detail = await response.text().catch(() => '');
-      throw new Error(`WeComArchive ${path} 返回 ${response.status}${detail ? '：' + detail.slice(0, 120) : ''}`);
+      throw Object.assign(
+        new Error(`WeComArchive ${path} 返回 ${response.status}${detail ? '：' + detail.slice(0, 120) : ''}`),
+        { code: 'ARCHIVE_REJECTED', status: response.status },
+      );
     }
     return response.json();
   }
@@ -104,7 +107,8 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
       await sleep(1000);
       if (await isServerUp()) return { started: true };
     }
-    throw new Error('WeComArchive 启动后 30 秒仍未监听 ' + archiveAddress);
+    await stop();
+    throw Object.assign(new Error('WeComArchive 启动后 30 秒仍未监听 ' + archiveAddress), { code: 'ARCHIVE_START_FAILED' });
   }
 
   async function runCollection(token, timeoutMs, sourceRoot, { call = callApi, signal = AbortSignal.timeout(timeoutMs) } = {}) {
@@ -138,17 +142,39 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
     }
   }
 
-  async function collectNow({ archiveHome, timeoutMs = 180000, sourceRoot } = {}) {
-    const serverStarted = await ensureServer(archiveHome);
-    const token = await readAccessToken(archiveHome);
-    const progress = await callApi('/api/v1/collections/local/progress', token, { signal: AbortSignal.timeout(3500) });
-    if (progress.running !== false) throw Object.assign(new Error('本机采集器正在运行或状态未知'), { code: 'COLLECTOR_BUSY', status: 409 });
-    const stage = await runCollection(token, timeoutMs, sourceRoot);
-    return { stage, serverStarted };
+  async function collectNow({ archiveHome, timeoutMs = 180000, sourceRoot, exitAfter = true } = {}) {
+    try {
+      const serverStarted = await ensureServer(archiveHome);
+      const token = await readAccessToken(archiveHome);
+      const progress = await callApi('/api/v1/collections/local/progress', token, { signal: AbortSignal.timeout(3500) });
+      if (progress.running !== false) throw Object.assign(new Error('本机采集器正在运行或状态未知'), { code: 'COLLECTOR_BUSY', status: 409 });
+      const stage = await runCollection(token, timeoutMs, sourceRoot);
+      if (stage?.error || (stage?.stage && stage.stage !== '采集完成' && /失败|错误|拒绝|不兼容|error|fail/i.test(String(stage.stage)))) {
+        throw Object.assign(new Error(String(stage.error || stage.stage)), { code: 'ARCHIVE_STAGE_ERROR' });
+      }
+      return { stage, serverStarted };
+    } finally {
+      if (exitAfter) await stop();
+    }
   }
 
-  function stop() {
-    if (owned && owned.exitCode === null) owned.kill();
+  async function stop() {
+    const child = owned;
+    owned = undefined;
+    if (!child || child.exitCode !== null) return;
+    if (process.platform === 'win32' && child.pid) {
+      try {
+        await execFileAsync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { timeout: 8000, windowsHide: true });
+      } catch {
+        try { child.kill(); } catch {}
+      }
+    } else {
+      try { child.kill(); } catch {}
+    }
+    for (let i = 0; i < 10; i += 1) {
+      if (!await isServerUp()) break;
+      await sleep(300);
+    }
   }
 
   return { callApi, readAccessToken, ensureServer, runCollection, readCollectionProgress, collectorAvailability, collectNow, stop };

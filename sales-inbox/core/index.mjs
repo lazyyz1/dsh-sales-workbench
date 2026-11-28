@@ -438,7 +438,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const mutes = createNotificationMutes(storage, { now });
   const { collectionStatus, collectionEmployees, notices, feishu, notifySettings } = createNotificationServices({
     folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, getLead, firstResponse, followupResponse, peopleFor,
-    includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, now, fetchImpl, deviceCollection: devices.evidence, sandbox,
+    includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, now, fetchImpl, deviceCollection: devices.evidence,
+    collectorCircuitAlerts: () => devices.circuitAlerts(companyIdentity()?.tenantKey), sandbox,
     readRating: gradeSuggestions.rating, groupTarget: feishuTargets.group, mutes, bot: () => feishuBot,
   });
   const cardCallback = createFeishuCardCallback({ readConfig: readSyncConfig, appId: feishu.appId,
@@ -508,6 +509,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const salesBoardProvider = { schemaVersion: 1, permission: 'sales:board:read', read(query, _context, _signal, actor) {
     const at = Date.parse(query.asOf);
     return salesBoardProjection({ daily, radar: bossRadar, collection: () => collectionEmployees(true),
+      circuitAlerts: () => devices.circuitAlerts(companyIdentity()?.tenantKey),
+      syncConfig: readSyncConfig(),
       quality: quality.summaries, profile: readProfile(), reviewAllowed: can(actor, 'quality:review'),
       customerDetails: can(actor, 'customers:read'), at, dates: boardWindow(at, query.range, query.timezone).dates,
       scoped: id => canAccessOwner(actor, id, 'sales:board:read') && canAccessOwner(actor, id, 'boss:board') });
