@@ -175,3 +175,24 @@ window.dispatchEvent(new CustomEvent('dsh-boss-board:register-view', {
 
 - 每个自定义部门视图均由外壳包裹独立的 React `ErrorBoundary`：**人事/拍剪等前端异常不会影响销售看板或其他部门**，用户可一键退回默认视图。
 - 跨插件跳转请使用结构化白名单钻取（`onNavigate({ target: 'sales.customer', ref: '...' })`），禁止直接拼装任意外部 URL。
+
+### 3. HR 只读人员映射导出（`GET /sales/team-api/hr-people-map`）
+
+用于 HR 服务同步 `boss_board_person_links(tenant_id, person_id, employee_id)`，避免手工按姓名对照：
+
+- **鉴权**：仅允许已登录且具备 `hr:people:read`（`hr_admin`）或 `people:manage`（`boss` / `admin`）权限的账号调用；普通销售、销售主管返回 `403`，未登录返回 `401`，非 `GET` 返回 `405`。不需要绑定企业微信销售账号。
+- **数据最小化与租户隔离**：仅返回当前同一飞书企业租户下 `status = 'active'` 的最小字段，不返回 `open_id`、企微账号或任何销售客户数据。
+
+```json
+{
+  "tenantId": "194626b1f988dcaf",
+  "people": [
+    {
+      "personId": "P-bc9421a0-cbd8-4a46-9081-2770fde09e47",
+      "feishuUserId": "af672c9g",
+      "feishuUnionId": "on_9705371497a61195877976febea65294",
+      "status": "active"
+    }
+  ]
+}
+```

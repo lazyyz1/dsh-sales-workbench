@@ -277,6 +277,23 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       });
     if (bossBoard && ([bossBoardPath, bossSalesPath].includes(url.pathname) ||
         ['boss-board', 'boss-board-sales'].includes(endpoint))) return bossBoard(request, actor);
+    if (endpoint === 'hr-people-map') {
+      if (request.method !== 'GET') return json({ error: '操作方式不支持' }, 405);
+      const permission = can(actor, 'hr:people:read') ? 'hr:people:read' : can(actor, 'people:manage') ? 'people:manage' : null;
+      if (!permission) return json({ error: '无权查看人员映射' }, 403);
+      accounts.requirePermission(session, permission);
+      const tenant = actor.tenantId || companyIdentity?.()?.tenantKey;
+      if (!tenant) return json({ error: '公司租户尚未初始化' }, 503);
+      const people = (accounts.members?.() || [])
+        .filter(row => row.status === 'active' && row.feishu_tenant === tenant)
+        .map(row => ({
+          personId: row.id,
+          feishuUserId: row.feishu_user_id || null,
+          feishuUnionId: row.feishu_union_id || null,
+          status: row.status,
+        }));
+      return json({ tenantId: tenant, people });
+    }
     const setup = wecomLogin?.status(session);
     const assertCurrent = () => {
       actor.assertCurrent();
