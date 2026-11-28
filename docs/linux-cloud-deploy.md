@@ -12,7 +12,7 @@
 
 ## 安装与配置
 
-1. 准备 Linux、Node.js 24、FFmpeg 和 ffprobe。部署审核后的源码到 `/opt/dsh-sales-workbench`，发布目录由 root 所有且服务账号只读。需要 Harness 时，在准备发布目录时运行 `npm ci --prefix runtime` 和 `npm install --prefix deploy/linux/harness --ignore-scripts --no-package-lock`。
+1. 准备 Linux、Node.js 24、FFmpeg 和 ffprobe。若希望 Linux 云端飞书跟进纪要同样自动生成全景档案与跟进脉络 PNG 配图，另安装轻量矢量渲染器与中文字体：`sudo apt-get install -y librsvg2-bin fonts-noto-cjk`（未安装时自动安全降级为结构化文本）。部署审核后的源码到 `/opt/dsh-sales-workbench`，发布目录由 root 所有且服务账号只读。需要 Harness 时，在准备发布目录时运行 `npm ci --prefix runtime` 和 `npm install --prefix deploy/linux/harness --ignore-scripts --no-package-lock`。
 2. 创建无登录权限的系统用户及组 `dsh-sales`。代理模式另建 `dsh-harness` 用户及组。把 `deploy/linux/systemd/` 下对应的单元安装到 `/etc/systemd/system/`。
 3. 从 `deploy/linux/config/` 安装 `core.json.example` 和 `core.env.example` 为 `/etc/dsh-sales/core.json` 和 `core.env`。JSON 需允许 `dsh-sales` 读取。有秘密的环境文件由 root 持有并设为 `0600`，由 systemd 注入。填写 HTTPS 域名、反代凭据与飞书 OAuth。Core 的代理令牌和反代密钥各用 `openssl rand -hex 32` 独立生成。代理模式安装 `harness.env`，与 Core 使用相同代理令牌。进程内模式使用 `core.env`。
 4. 加密配置使用 `DSH_SALES_CONFIG_KEY`（64 位十六进制）。全新实例也可让 Core 生成服务用户持有的 `0600` 文件密钥。已有加密配置时，预检会尝试解密全部配置段。密钥资料单独保管。
@@ -41,7 +41,7 @@ SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可�
 - Linux 在 Core 内轮询。正常首轮建立存量基线，随后导入新增。切换窗口需要补收时，把 `worker.intakeSince` 设置为带时区的 ISO 8601 时间。此模式按加好友时间补收并跳过旧联系人。核对完成后移除此字段，即可恢复生命周期同步。成员权限不足或扫描不完整时暂停判定移除。权限恢复后连续两次完整缺失才记为流失。
 - 云端把 `feishuTargets` 写入 `core.json`，使 `tenantKey` 与已验证的公司租户一致。按需配置 `leads`、`wecom`、`master`、`daily`、`focus`。每项使用 `{ "base": "…", "table": "…", "url": "https://…/base/…" }`，日报可独立指定 Base。先核对租户和字段权限，再启用写入。
 - `aiTable` 使用 `enabled: true`、`tenantKey`（可继承顶层值）、`base`、`table`、`at`，以及可选 `fieldMap`，例如 `{ "客户编号": "Customer ID" }`。`retiredTables` 使用 `[{ "tenantKey": "…", "base": "…", "table": "…", "replacementUrl": "https://…" }]`。同租户、同 Base、同表命中时停止访问。
-- `knowledge` 使用 `space`、`url`、`product`、`principles`。跟进发布使用 `followup` 的 `enabled`、`space`、`rootNode`、`parents`（人员 ID 到节点的映射），以及适用的 `linkField`、`progressField`。可按原档案配置开启 `allowSalesSelfSelect`。Linux 文档以原生表格、文本和纪要块呈现。FFmpeg 和 ffprobe 用于校验新录音，已有录音支持 HTTP Range。
+- `knowledge` 使用 `space`、`url`、`product`、`principles`。跟进发布使用 `followup` 的 `enabled`、`space`、`rootNode`、`parents`（人员 ID 到节点的映射），以及适用的 `linkField`、`progressField`。可按原档案配置开启 `allowSalesSelfSelect`。Linux 装好 `librsvg2-bin` 与 `fonts-noto-cjk` 后会通过 SVG→PNG 渲染出与 Windows 一致的全景档案与脉络配图（未装时自动降级为原生表格、文本和纪要块）。FFmpeg 和 ffprobe 用于校验新录音，已有录音支持 HTTP Range。
 - `groups` 使用 `notifications`、`daily`、`newFriend` 三个可选群聊 ID，分别对应原有通知开关。需要签名回调时，企微配置 `worker.intake.callback` 的 `enabled`、`token`、`encodingAESKey`。飞书配置 `worker.notify.cardCallback` 的 `enabled`、`encryptKey`、`verificationToken` 和同租户的播报应用。回调路径分别是 `/sales/callback/wecom` 与 `/sales/callback/feishu-card`。OAuth 使用单独的 `/sales/feishu-return`，其 HTTPS 源须与团队入口相同。
 - 新库可在私有数据目录准备 `wecom-sync.config.json`，首启会导入加密配置。已迁移库读取加密的 `worker` 段。企微普通凭据可在设置向导更新。修改回调或补收起点时，在停服窗口用当前密钥环境读取 `createWorkbenchConfig()` 的 `worker`，合并所需字段后用 `setMany({ worker: … })` 保存。避免输出凭据和回调原文。
 - 员工继续在 Windows 上运行采集助手。云端支持 HTTPS 下载安装、配对和上传。把签名包与 `release.json` 放入数据目录的 `collector-release/`，并配置对应发布公钥。更换域名后让员工从新地址重新下载并配对。
