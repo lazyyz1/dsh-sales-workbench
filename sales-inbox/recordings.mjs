@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, linkSync } from 'node:fs';
+import { existsSync, linkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertActorCurrent, actorId, canAccessOwner, canReadOwner, canWriteOwner } from './platform/authorization.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
@@ -355,7 +355,42 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     })().finally(() => { pending = null; });
     return pending;
   }
-  return { handle, rowsFor, claim, media, finish, finishTranscription, tick, fallback: cloud && fallback,
+  function cleanupRevokedMedia(retentionDays = 30) {
+    if (storage.readOnly || !canWrite() || !Number.isFinite(retentionDays) || retentionDays < 0) return { purgedFiles: 0, markedRows: 0 };
+    const cutoff = now() - retentionDays * 86400000;
+    let purgedFiles = 0;
+    let markedRows = 0;
+    storage.transaction(() => storage.read(db => {
+      const rows = db.prepare('SELECT body FROM phone_recordings').all().map(parse).filter(Boolean);
+      const retained = new Set();
+      for (const row of rows) {
+        const revokedAt = row.revokedAt ? Date.parse(row.revokedAt) : NaN;
+        if (!row.revokedAt || !Number.isFinite(revokedAt) || revokedAt > cutoff) {
+          retained.add(JSON.stringify([row.tenant, row.sha256]));
+        }
+      }
+      const unlinked = new Set();
+      for (const row of rows) {
+        if (!row.revokedAt || row.mediaPurgedAt) continue;
+        const revokedAt = Date.parse(row.revokedAt);
+        if (!Number.isFinite(revokedAt) || revokedAt > cutoff) continue;
+        const blobKey = JSON.stringify([row.tenant, row.sha256]);
+        if (!retained.has(blobKey) && !unlinked.has(blobKey)) {
+          const target = fileFor(row);
+          if (existsSync(target)) {
+            try { unlinkSync(target); purgedFiles++; } catch (error) { if (error.code !== 'ENOENT') throw error; }
+          }
+          unlinked.add(blobKey);
+        }
+        if (!retained.has(blobKey)) {
+          save(db, { ...row, mediaPurgedAt: stamp() });
+          markedRows++;
+        }
+      }
+    }));
+    return { purgedFiles, markedRows };
+  }
+  return { handle, rowsFor, claim, media, finish, finishTranscription, tick, cleanupRevokedMedia, fallback: cloud && fallback,
     resume() { active = new AbortController(); },
     async pause() { active?.abort(); await pending; } };
 }

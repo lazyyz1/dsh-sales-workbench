@@ -383,6 +383,9 @@ test('resolves cross-app staff via union_id/user_id fallback and sends cooldown-
   const crossEvent = f.make('/状态', { openId: 'ou_cross_newapp' });
   crossEvent.event.sender.sender_id.union_id = 'on_cross_shared';
   assert.equal(f.bot.ingest(crossEvent, 'callback'), true);
+  // Simulate restart clearing in-memory senderIds cache between ingest and processing
+  await f.bot.stop();
+  f.bot.start();
   await f.clock.advance(1000);
   const crossReply = f.posts.findLast(p => p.path.includes('/' + crossEvent.event.message.message_id + '/'));
   assert.match(crossReply.text, /0 条生效静默/u);

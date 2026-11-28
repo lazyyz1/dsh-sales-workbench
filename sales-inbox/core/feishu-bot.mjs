@@ -188,11 +188,16 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
       (latest.mode !== 'callback' || callbackReady(latest));
   }
 
+  const activeEventPerson = (latest, openId, personId) => {
+    const direct = personFor(latest, openId);
+    if (direct?.id === personId) return direct;
+    const saved = personId ? accounts.directory.get(personId) : null;
+    return saved?.status === 'active' && saved.feishu_tenant === latest.tenant ? saved : null;
+  };
   async function processEvent(event, cfg, signal) {
     const currentSender = latest => {
       if (event.created_at <= latest.enabledAt || now() > event.expires_at || !canAddress(latest, event.in_group, event.chat_id)) return null;
-      const person = personFor(latest, event.open_id);
-      return person?.id === event.person_id ? person : null;
+      return activeEventPerson(latest, event.open_id, event.person_id);
     };
     if (!currentSender(cfg)) {
       events.finishEvent(event, () => 'stale');
@@ -263,7 +268,7 @@ facts 里可能包含：
       const latest = config();
       const origin = events.replyOrigin(reply);
       if (!origin || origin.created_at <= latest.enabledAt || !canAddress(latest, reply.in_group, origin.chat_id) ||
-          personFor(latest, origin.open_id)?.id !== origin.person_id) {
+          !activeEventPerson(latest, origin.open_id, origin.person_id)) {
         throw Object.assign(new Error('Feishu bot reply no longer applies'), { code: 'BOT_EXPIRED' });
       }
     };

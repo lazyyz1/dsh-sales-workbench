@@ -621,6 +621,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     },
     onError: error => logger.warn('[sales-inbox] 新客群提醒发送待确认', error.status || error.code || error.name),
   });
+  let lastRetentionCleanupAt = 0;
   const scheduledFollowup = config.followupHarness || config.followupBridge || !portraitAcceptance && followup.configured();
   const scheduler = createScheduler([
     ...(!portraitAcceptance ? [
@@ -654,7 +655,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       }, '企微进线任务失败'],
     ] : []),
     ...(!portraitAcceptance ? [
-      ['daily-upload', 60000, daily.tick, '日报自动上传任务失败'],
+      ['daily-upload', 60000, async stopped => {
+        if (now() - lastRetentionCleanupAt >= 21600000) {
+          lastRetentionCleanupAt = now();
+          try { recordings.cleanupRevokedMedia(30); } catch (error) { logger.warn('[sales-inbox] 已撤销录音物理文件清理失败', error.code || error.name); }
+        }
+        return daily.tick(stopped);
+      }, '日报自动上传任务失败'],
       ['customer-analysis', 10000, async stopped => {
         if (!scheduledFollowup && followup.configured()) await followup.tick({ stopped });
         if (!stopped()) await analysisTick(stopped);

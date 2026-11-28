@@ -81,7 +81,12 @@ node sales-inbox/wecom-sync.mjs --import-existing --dry-run
 node sales-inbox/wecom-sync.mjs --import-existing
 ```
 
-存量成功导入后记录 `backfillDone`。采集助手在存量准备好以后才开始匹配。导入按 `maxPerTick` 分批，并遵守 `callGapMs` 和轮询间隔。中断后使用原状态文件重跑相同命令即可继续。存量客户标记为「企微存量导入」，免发新客分配和首响超时通知。常驻同步器在新加坡时间换日后重试当天因 84061 跳过的成员。
+存量成功导入后记录 `backfillDone`。员工个人安装、配对桌面采集助手并开始同步与会话匹配不再要求等待全公司存量回填完成，完成飞书登录并核对企微账号后即可按个人范围生效。导入按 `maxPerTick` 分批，并遵守 `callGapMs` 和轮询间隔。中断后使用原状态文件重跑相同命令即可继续。存量客户标记为「企微存量导入」，免发新客分配和首响超时通知。常驻同步器在新加坡时间换日后重试当天因 84061 跳过的成员。
+
+### 电话录音转写与 Boss Board 插件
+
+- **电话录音转写**：客户详情支持上传 MP3/WAV/M4A/OGG/AAC/AMR（上限 50 MiB / 4 小时），保留原文件供 Range 播放与下载；转写前自动以 FFmpeg 压缩为 16 kHz / 12 kbps 单声道 MP3，对接 `dsh-audio-tools`（本机 `whisper.cpp` 或云端 OpenAI 兼容接口如硅基流动 `FunAudioLLM/SenseVoiceSmall`），并在缺少说话人标签时使用 DeepSeek 自动切分标注「销售 / 客户」。已撤销的录音保留审计元数据，其未被其他有效录音引用的物理音频文件将在撤销 **30 天后**自动清理。
+- **Boss Board 老板看板**：独立插件位于 `boss-board/`（统一提供 v1.1 与 v1 兼容契约）；`sales-inbox/platform/department-http-provider.mjs` 仅保留作为既有 Core 进程内 v1 兼容桥。Windows 开发脚本 `scripts/dev.ps1` 默认同时挂载 `dsh-sales-inbox` 与 `dsh-boss-board`。
 
 ### 首响与工作台通知
 

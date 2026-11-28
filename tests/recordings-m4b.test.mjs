@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { tmpdir } from 'node:os';
@@ -379,6 +379,45 @@ test('in-process Harness queue persists, rejects arbitrary inputs, retries failu
   assert.equal((await amended.json()).recording.transcriptVersion, 2);
   assert.equal((await mutate(supervisor, correction)).status, 409);
   assert.equal((await mutate(other, { ...correction, version: 2 })).status, 403);
+});
+
+test('cleanupRevokedMedia purges unreferenced revoked blobs after retention while keeping active and shared blobs', async t => {
+  const { folder } = temporary(t);
+  const storage = initializeWorkbench(folder);
+  let current = Date.parse('2026-11-28T04:00:00Z');
+  const leadA = { id: 'leadA', name: '甲', owner: { id: 'P-1' }, enteredAt: '2026-11-01T00:00:00Z' };
+  const leadB = { id: 'leadB', name: '乙', owner: { id: 'P-1' }, enteredAt: '2026-11-01T00:00:00Z' };
+  const rec = createRecordings({ storage, folder, getLead: id => id === 'leadA' ? leadA : leadB,
+    tenantFor: () => 't1', now: () => current });
+  const tenantDir = join(folder, 'recordings', createHash('sha256').update('t1').digest('hex'));
+  mkdirSync(tenantDir, { recursive: true });
+  const oldRevokedBlob = join(tenantDir, 'hash-old');
+  const recentRevokedBlob = join(tenantDir, 'hash-recent');
+  const sharedBlob = join(tenantDir, 'hash-shared');
+  writeFileSync(oldRevokedBlob, 'old');
+  writeFileSync(recentRevokedBlob, 'recent');
+  writeFileSync(sharedBlob, 'shared');
+  storage.transaction(() => storage.read(db => {
+    const insert = db.prepare('INSERT INTO phone_recordings VALUES (?, ?, ?, ?, ?, ?)');
+    insert.run('r-old', 'leadA', 't1', 'hash-old', '2026-10-01T00:00:00Z', JSON.stringify({
+      id: 'r-old', customerId: 'leadA', tenant: 't1', sha256: 'hash-old', state: 'revoked', revokedAt: '2026-10-15T00:00:00Z',
+    }));
+    insert.run('r-recent', 'leadA', 't1', 'hash-recent', '2026-11-20T00:00:00Z', JSON.stringify({
+      id: 'r-recent', customerId: 'leadA', tenant: 't1', sha256: 'hash-recent', state: 'revoked', revokedAt: '2026-11-25T00:00:00Z',
+    }));
+    insert.run('r-shared-revoked', 'leadA', 't1', 'hash-shared', '2026-10-01T00:00:00Z', JSON.stringify({
+      id: 'r-shared-revoked', customerId: 'leadA', tenant: 't1', sha256: 'hash-shared', state: 'revoked', revokedAt: '2026-10-10T00:00:00Z',
+    }));
+    insert.run('r-shared-active', 'leadB', 't1', 'hash-shared', '2026-10-02T00:00:00Z', JSON.stringify({
+      id: 'r-shared-active', customerId: 'leadB', tenant: 't1', sha256: 'hash-shared', state: 'ready',
+    }));
+  }));
+  const first = rec.cleanupRevokedMedia(30);
+  assert.deepEqual(first, { purgedFiles: 1, markedRows: 1 });
+  assert.equal(existsSync(oldRevokedBlob), false);
+  assert.equal(existsSync(recentRevokedBlob), true);
+  assert.equal(existsSync(sharedBlob), true);
+  assert.deepEqual(rec.cleanupRevokedMedia(30), { purgedFiles: 0, markedRows: 0 });
 });
 
 function tlsRequest(origin, path, { cookie, body, headers = {} } = {}) {
