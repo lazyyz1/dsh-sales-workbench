@@ -1,6 +1,8 @@
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, readFileSync, rmSync } from 'node:fs';
 import { hostname } from 'node:os';
+import { once } from 'node:events';
+import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
@@ -43,7 +45,11 @@ device.name = hostname().slice(0, 100);
 const archiveHome = join(root, 'archive-data');
 mkdirSync(archiveHome, { recursive: true });
 const archiveExecutable = join(versionHome, 'archive', 'WeComArchive.exe');
-const archive = createArchiveRuntime({ archiveAddress: '127.0.0.1:19813', archiveExecutable, isolated: true,
+const port = createServer().listen(0, '127.0.0.1');
+await once(port, 'listening');
+const archiveAddress = '127.0.0.1:' + port.address().port;
+await new Promise((resolve, reject) => port.close(error => error ? reject(error) : resolve()));
+const archive = createArchiveRuntime({ archiveAddress, archiveExecutable, isolated: true,
   hideScript: join(versionHome, 'tools', 'hide-archive.ps1') });
 const preferences = join(root, 'preferences.json');
 const settings = existsSync(preferences) ? JSON.parse(readFileSync(preferences, 'utf8')) : {};
@@ -72,13 +78,9 @@ const assistant = createCollectorAssistant({
   },
   discoverAccounts: () => discoverWindowsAccounts(archiveHome, { quiet: true }),
   async collect(sourceRoot) {
-    try {
-      const result = await archive.collectNow({ archiveHome, sourceRoot, timeoutMs: 180000, exitAfter: true });
-      if (result.stage?.stage !== '采集完成') {
-        throw Object.assign(new Error('暂时无法读取企业微信：' + String(result.stage?.stage || '状态异常')), { code: 'ARCHIVE_STAGE_ERROR' });
-      }
-    } finally {
-      await archive.stop();
+    const result = await archive.collectNow({ archiveHome, sourceRoot, timeoutMs: 180000, exitAfter: true });
+    if (result.stage?.stage !== '采集完成') {
+      throw Object.assign(new Error('暂时无法读取企业微信：' + String(result.stage?.stage || '状态异常')), { code: 'ARCHIVE_STAGE_ERROR' });
     }
   },
 });

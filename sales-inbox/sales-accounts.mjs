@@ -418,6 +418,15 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
         ...(can(actor, 'quality:review') && { qualityReview: true }),
         leads: [], pendingClaims: 0, customerMaster: { configured: false } });
     }
+    if (endpoint === 'collector' && collectorRoutes) {
+      const isAdmin = can(actor, 'people:manage') || can(actor, 'settings:manage');
+      if (!isAdmin) {
+        if (!can(actor, 'customers:read')) return json({ error: '当前账号没有客资权限' }, 403);
+        if (session.roles && !canWriteOwner(actor, actor.realActorId)) return json({ error: '该角色无需配置采集设备' }, 403);
+      }
+      return business(() => collectorRoutes.browserRoute(request, accounts.directory.get(session.person.id), session.key, assertCurrent,
+        isAdmin, accounts.directory && !setup?.linked ? bindingRequired : undefined));
+    }
     if (!can(actor, 'customers:read')) return json({ error: '当前账号没有客资权限' }, 403);
     if (endpoint === 'wecom-members' && request.method === 'GET' && wecomLogin) return wecomLogin.members(session);
     if (endpoint === 'wecom-connection' && request.method === 'GET' && wecomLogin && (!accounts.directory || setup?.bindingStatus === 'verified')) {
@@ -430,10 +439,6 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     }
     if (accounts.directory && !setup?.linked) return bindingRequired();
     const manager = actor.dataScope !== 'SELF';
-    if (endpoint === 'collector' && collectorRoutes) {
-      if (session.roles && !canWriteOwner(actor, actor.realActorId)) return json({ error: '该角色无需配置采集设备' }, 403);
-      return business(() => collectorRoutes.browserRoute(request, accounts.directory.get(session.person.id), session.key, assertCurrent));
-    }
     if (setup?.linked && (setup.bindingStatus === 'mismatch' || (!manager && setup.bindingStatus !== 'verified'))) {
       const state = { wecomBindingStatus: setup.bindingStatus, wecomMessage: setup.message };
       if (endpoint === 'customers' && request.method === 'GET') return json({
@@ -523,6 +528,10 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     }
     if (endpoint === 'local-wecom-onboarding' && localWeCom) {
       if (session.roles && !canWriteOwner(actor, person.id)) return json({ error: '只有负责销售可以配置采集' }, 403);
+      if (request.method === 'GET') {
+        const blocked = collectorRoutes?.legacyReadRejection(collectionActor.tenant, url.searchParams.get('collectorPolicyVersion'));
+        if (blocked) return blocked;
+      }
       return localWeCom.onboard(request, collectionActor, ownedLeadsFor);
     }
     if (endpoint === 'customer-claims' && localWeCom) {

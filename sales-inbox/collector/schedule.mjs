@@ -10,7 +10,7 @@ import {
 const MINUTE = 60000;
 const DAY = 1440 * MINUTE;
 const TZ_OFFSET = 8 * 60 * MINUTE;
-const EVENING_CUTOFF_MINUTES = 23 * 60;
+const DAILY_WINDOW = 270 * MINUTE;
 const MORNING_CATCHUP_MINUTES = 8 * 60;
 const MAX_UPLOAD_RETRIES = 6;
 
@@ -47,9 +47,9 @@ export function createCollectionSchedule({
   let memoryState = { initialSyncDone: false, lastCompletedDay: '', pendingUploadRetry: false, uploadRetries: 0 };
 
   const readState = () => ({ ...memoryState, ...(getState?.() || {}) });
-  const writeState = patch => {
+  const writeState = async patch => {
     memoryState = { ...readState(), ...patch };
-    setState?.(memoryState);
+    await setState?.(memoryState);
   };
 
   async function run(manual = false) {
@@ -79,74 +79,76 @@ export function createCollectionSchedule({
       const tomorrow = shiftDayKey(today, 1);
       const todayDue = scheduledTimestamp(today, dailyAt, jitterMs);
       const tomorrowDue = scheduledTimestamp(tomorrow, dailyAt, jitterMs);
-      const eveningCutoff = scheduledTimestamp(today, '23:00', 0);
-      const morningStart = scheduledTimestamp(today, '08:00', 0);
+      const yesterdayDue = scheduledTimestamp(yesterday, dailyAt, jitterMs);
+      const morningStart = scheduledTimestamp(today, '00:00') + MORNING_CATCHUP_MINUTES * MINUTE;
       const state = readState();
+      const nextRegularDue = requestedAt < todayDue && state.lastCompletedDay < today ? todayDue : tomorrowDue;
+      const requested = manual || settings.syncNow;
+      if (!manual && state.retryAfter > requestedAt) {
+        nextDue = state.retryAfter;
+        return;
+      }
 
       let targetDay = '';
       let initialRun = false;
-      if (manual || settings.syncNow) {
-        targetDay = requestedAt >= todayDue ? today : state.lastCompletedDay || '';
-      } else if (!state.initialSyncDone && !state.lastCompletedDay) {
-        if (lastStarted > -Infinity && requestedAt - lastStarted < dailyRetryDelayMs) {
-          nextDue = lastStarted + dailyRetryDelayMs;
-          return;
-        }
-        initialRun = true;
+      if (state.pendingUploadRetry && state.uploadRetries < MAX_UPLOAD_RETRIES) {
+        targetDay = state.pendingTargetDay ?? (requestedAt >= todayDue ? today : yesterday);
+      } else if (requested || (!state.initialSyncDone && !state.lastCompletedDay)) {
+        initialRun = !state.initialSyncDone && !state.lastCompletedDay;
         if (requestedAt >= todayDue) targetDay = today;
-      } else if (state.pendingUploadRetry && state.uploadRetries < MAX_UPLOAD_RETRIES) {
-        if (requestedAt - lastStarted < uploadRetryDelayMs) {
-          nextDue = lastStarted + uploadRetryDelayMs;
-          return;
-        }
-        targetDay = state.pendingTargetDay || (requestedAt >= todayDue ? today : yesterday);
-      } else if (requestedAt >= todayDue && state.lastCompletedDay !== today) {
-        if (lastStarted >= todayDue && requestedAt - lastStarted < dailyRetryDelayMs) {
-          nextDue = lastStarted + dailyRetryDelayMs;
-          return;
-        }
-        if (requestedAt <= eveningCutoff) targetDay = today;
-      } else if (catchup && state.lastCompletedDay && state.lastCompletedDay < yesterday && requestedAt >= morningStart) {
-        if (lastStarted >= morningStart && requestedAt - lastStarted < dailyRetryDelayMs) {
-          nextDue = lastStarted + dailyRetryDelayMs;
-          return;
-        }
+      } else if (requestedAt >= todayDue && requestedAt <= todayDue + DAILY_WINDOW && state.lastCompletedDay < today) {
+        targetDay = today;
+      } else if (state.lastCompletedDay < yesterday && (state.lastKnownDay || state.lastCompletedDay) <= yesterday &&
+          (requestedAt <= yesterdayDue + DAILY_WINDOW || (catchup && requestedAt >= morningStart))) {
         targetDay = yesterday;
       }
 
-      if (!targetDay && !initialRun && !manual && !settings.syncNow) {
-        nextDue = state.lastCompletedDay === today || requestedAt > eveningCutoff ? tomorrowDue : todayDue;
+      if (!targetDay && !initialRun && !requested && !state.pendingUploadRetry) {
+        nextDue = nextRegularDue;
+        if (catchup && requestedAt < morningStart && state.lastCompletedDay < yesterday && state.lastKnownDay !== today) {
+          nextDue = Math.min(nextDue, morningStart);
+        }
         return;
       }
 
       collecting = true;
       lastStarted = requestedAt;
+      const retry = (at, patch = {}) => {
+        nextDue = at;
+        return writeState({ retryAfter: at, ...patch });
+      };
+      const resetRetries = { pendingUploadRetry: false, pendingTargetDay: '', uploadRetries: 0 };
       try {
-        const result = await collect(settings, manual);
+        let result;
+        try { result = await collect(settings, manual); }
+        catch (error) {
+          await retry(initialRun ? now() + dailyRetryDelayMs : nextRegularDue);
+          throw error;
+        }
         if (result?.outcome === 'circuit-open' || isCircuitOpen()) {
-          writeState({ pendingUploadRetry: false, uploadRetries: 0 });
+          await writeState({ ...resetRetries, retryAfter: 0 });
           nextDue = Infinity;
         } else if (result?.outcome === 'success') {
-          writeState({
+          await writeState({
             initialSyncDone: true,
-            ...(targetDay && { lastCompletedDay: targetDay }),
-            pendingUploadRetry: false,
-            pendingTargetDay: '',
-            uploadRetries: 0,
+            lastKnownDay: today,
+            ...(targetDay > (state.lastCompletedDay || '') && { lastCompletedDay: targetDay }),
+            ...resetRetries,
+            retryAfter: 0,
           });
-          nextDue = targetDay === today ? tomorrowDue : (requestedAt < todayDue ? todayDue : tomorrowDue);
+          nextDue = nextRegularDue;
         } else if (result?.outcome === 'failed' && result?.reason === 'upload-failed') {
           const retries = (state.uploadRetries || 0) + 1;
-          writeState({
-            pendingUploadRetry: retries < MAX_UPLOAD_RETRIES,
-            pendingTargetDay: targetDay,
-            uploadRetries: retries,
-          });
-          nextDue = retries < MAX_UPLOAD_RETRIES ? requestedAt + uploadRetryDelayMs : tomorrowDue;
+          await retry(retries < MAX_UPLOAD_RETRIES ? now() + uploadRetryDelayMs : nextRegularDue, retries < MAX_UPLOAD_RETRIES ? {
+            pendingUploadRetry: true, pendingTargetDay: targetDay, uploadRetries: retries,
+          } : resetRetries);
         } else if (result?.outcome === 'skipped' && ['wecom-closed', 'wecom-login', 'office-offline'].includes(result?.reason)) {
-          nextDue = requestedAt + dailyRetryDelayMs <= eveningCutoff ? requestedAt + dailyRetryDelayMs : tomorrowDue;
+          const retryAt = now() + dailyRetryDelayMs;
+          const cutoff = scheduledTimestamp(targetDay || today, dailyAt, jitterMs) + DAILY_WINDOW;
+          await retry(initialRun || state.pendingUploadRetry || targetDay === yesterday && requestedAt >= morningStart || retryAt <= cutoff
+            ? retryAt : nextRegularDue);
         } else {
-          nextDue = initialRun ? requestedAt + dailyRetryDelayMs : tomorrowDue;
+          await retry(initialRun ? now() + dailyRetryDelayMs : nextRegularDue, resetRetries);
         }
       } finally { collecting = false; }
       return;

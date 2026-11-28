@@ -2772,11 +2772,11 @@ const bundle = {
         Array.isArray(employees) && h('details', { open: true },
           h('summary', null, '每个人的聊天同步情况'),
           employees.length ? h('ul', null, employees.map(row => h('li', { key: row.employeeId },
-            h('strong', null, row.name), ' · ' + ({ fresh: '同步正常', waiting: '等待本时段首次成功', stale: '超过两小时未成功',
-              'off-hours': '非工作时段' })[row.freshness],
+            h('strong', null, row.name), ' · ' + ({ fresh: '同步正常', waiting: '等待每日定时采集', stale: '今日尚未完成采集',
+              'circuit-open': '⚠️ 安全熔断已暂停', 'off-hours': '非工作时段' })[row.freshness],
             ' · 最近成功 ' + (row.lastSuccessAt ? when(row.lastSuccessAt) : '暂无'),
             row.lastReportAt && ' · 本轮上传 ' + row.uploaded + ' 条，待认领 ' + row.pendingClaim + ' 个',
-            row.failureReason && ' · 最近失败 ' + when(row.lastFailureAt) + ' ' + row.failureReason)))
+            row.failureReason && ' · 最近异常 ' + when(row.lastFailureAt) + ' ' + row.failureReason)))
             : h('p', null, '还没有同步记录')),
         notifications && h('details', null,
           h('summary', null, '通知 · ' + (notifications.channel === 'wecom' ? '企微' : '飞书') + ' · ' +
@@ -2828,10 +2828,22 @@ const bundle = {
             setForm(current => current ? { ...current, mutes: result.mutes || { active: [], globalUntil: null } } : current);
             setNote({ text: result.updated > 0 ? '已提前恢复 ' + result.updated + ' 条超时提醒静默，仅对新轮次恢复播报' : '当前没有可恢复的静默规则', error: false });
           } else {
-            const { enabled, channel, chatId, dailyChatId, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2 } = form;
+            const { enabled, channel, chatId, dailyChatId, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2,
+              collectorMode, dailyCollectAt, catchupMissedDay, firstResponseAlerts, followupResponseAlerts } = form;
+            const mode = collectorMode || 'daily_once';
+            const collectAt = String(dailyCollectAt || '').trim();
+            if (mode === 'daily_once' && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(collectAt)) {
+              setNote({ text: '请填写有效的每日抓取时间（例如 18:30）。', error: true });
+              return;
+            }
             const bot = form.bot || {};
             const fields = {
               enabled, channel, chatId, dailyChatId, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2,
+              collectorMode: mode,
+              dailyCollectAt: collectAt || '18:30',
+              catchupMissedDay: catchupMissedDay !== false,
+              firstResponseAlerts: Boolean(firstResponseAlerts),
+              followupResponseAlerts: Boolean(followupResponseAlerts),
               ...(team && form.bot ? {
                 botMode: bot.mode || 'off',
                 botAiMode: bot.aiMode || 'rules',
@@ -2844,8 +2856,12 @@ const bundle = {
               { action: 'save-notify', ...fields });
             setForm(saved);
             setSavedChatId(saved.chatId);
-            const result = await call(team ? endpoint : '/sales/api/lead', { action: team ? 'check' : 'check-notify' });
-            setNote({ text: '通知设置已保存 · ' + result.summary, error: !result.ok });
+            if (saved.enabled || saved.chatId) {
+              const result = await call(team ? endpoint : '/sales/api/lead', { action: team ? 'check' : 'check-notify' });
+              setNote({ text: '设置已保存 · 飞书检测：' + result.summary, error: !result.ok });
+            } else {
+              setNote({ text: '采集与通知设置已保存。', error: false });
+            }
           }
         } catch (error) {
           setNote({ text: error.message, error: true });
@@ -2896,12 +2912,29 @@ const bundle = {
               onClick: () => edit(form.chatId ? 'dailyChatId' : 'chatId', form.chatId || form.dailyChatId) })),
           !form.feishuConfigured && caption('请配置飞书通知应用。'),
           groups?.length === 0 && caption('应用尚未加入可选群。'),
+          h('fieldset', { className: 'sales-form', style: { border: '1px solid var(--line)', borderRadius: '10px', padding: '12px 14px', marginTop: '8px' } },
+            h('legend', { style: { fontWeight: 600, padding: '0 6px' } }, '企微聊天低频定时采集（防封号）'),
+            h('label', null, '采集策略', h('select', { value: form.collectorMode || 'daily_once', disabled: busy,
+              onChange: event => edit('collectorMode', event.target.value) },
+            h('option', { value: 'daily_once' }, '每天定时抓 1 次 · 抓完即退（推荐，防封号）'),
+            h('option', { value: 'realtime' }, '高频实时轮询（旧模式）'))),
+            (form.collectorMode || 'daily_once') === 'daily_once' && h(Fragment, null,
+              h('div', { className: 'sales-actions' },
+                field('dailyCollectAt', '每日定时抓取时间', 'time'),
+                quietButton('恢复默认 18:30', { disabled: busy, onClick: () => edit('dailyCollectAt', '18:30') })),
+              h('label', null, h('input', { type: 'checkbox', checked: form.catchupMissedDay !== false, disabled: busy,
+                onChange: event => edit('catchupMissedDay', event.target.checked) }), '当天关机错过时，次日开机自动补采 1 次')),
+            caption('遇到企微版本升级或本机采集拒绝会自动触发安全熔断，并在飞书和老板看板标红告警。')),
           h('label', null, h('input', { type: 'checkbox', checked: form.enabled, disabled: busy,
-            onChange: event => edit('enabled', event.target.checked) }), '开启超时提醒播报'),
+            onChange: event => edit('enabled', event.target.checked) }), '开启飞书群提醒播报（日报 / 安全熔断 / 通知）'),
+          h('label', null, h('input', { type: 'checkbox', checked: Boolean(form.firstResponseAlerts), disabled: busy,
+            onChange: event => setForm(current => ({ ...current, firstResponseAlerts: event.target.checked, followupResponseAlerts: event.target.checked })) }),
+            '开启实时首响与跟进超时播报（每日抓 1 次模式下建议关闭，避免白天误报）'),
           field('start', '上班时间', 'time'), field('end', '下班时间', 'time'),
-          ...[1, 2, 3].map(index => field('minutes' + index, '首响第 ' + index + ' 档（分钟）', 'number')),
-          ...[1, 2].map(index => field('followupMinutes' + index, '跟进未回复第 ' + index + ' 档（分钟）', 'number')),
-          form.enabledAt && caption('首响统计启用时间 ' + when(form.enabledAt)),
+          Boolean(form.firstResponseAlerts) && h(Fragment, null,
+            ...[1, 2, 3].map(index => field('minutes' + index, '首响第 ' + index + ' 档（分钟）', 'number')),
+            ...[1, 2].map(index => field('followupMinutes' + index, '跟进未回复第 ' + index + ' 档（分钟）', 'number'))),
+          form.enabledAt && caption('提醒启用时间 ' + when(form.enabledAt)),
           form.deliveryEnabledAt && caption('播报生效时间 ' + when(form.deliveryEnabledAt)),
           team && form.bot && h('fieldset', { className: 'sales-form', style: { border: '1px solid var(--line)', borderRadius: '10px', padding: '12px 14px', marginTop: '8px' } },
             h('legend', { style: { fontWeight: 600, padding: '0 6px' } }, '飞书机器人 AI 对话控制（群内 @机器人）'),
@@ -4368,6 +4401,8 @@ const bundle = {
       const [installation, setInstallation] = useState(null);
       const [collectorPolicy, setCollectorPolicy] = useState(null);
       const [globalCircuit, setGlobalCircuit] = useState(null);
+      const [canManageCircuit, setCanManageCircuit] = useState(false);
+      const [trippedDevices, setTrippedDevices] = useState([]);
       const [busy, setBusy] = useState(false);
       const [issue, setIssue] = useState('');
       const [notice, setNotice] = useState('');
@@ -4379,13 +4414,15 @@ const bundle = {
         setNotice('');
         try {
           const result = await collectorRequest(body);
-          setDevices(result.devices);
+          setDevices(result.devices || []);
           setInstallation(result.installation);
           if (result.collectorPolicy) setCollectorPolicy(result.collectorPolicy);
           setGlobalCircuit(result.globalCircuitBreaker || null);
+          setCanManageCircuit(Boolean(result.canManageCircuit));
+          setTrippedDevices(Array.isArray(result.trippedDevices) ? result.trippedDevices : []);
           setSelected('');
           if (body?.action === 'revoke') setNotice('已解除配对。这台电脑停止同步。');
-          if (body?.action === 'reset-circuit') setNotice('已解除安全熔断，下次定时采集或手动同步将恢复。');
+          if (body?.action === 'reset-circuit') setNotice(body.global ? '已解除全公司全局熔断（单机异常设备需逐台排查后解除）。' : '已解除该设备安全熔断，下次定时采集或手动同步将恢复。');
         } catch (error) { setIssue(error.message); }
         finally { setBusy(false); }
       }
@@ -4400,7 +4437,9 @@ const bundle = {
         device.state !== 'revoked' && device.guide && h('p', null, device.guide),
         device.circuitBreaker?.tripped && h('div', { className: 'sales-actions', role: 'alert' },
           caption('⚠️ 安全熔断：' + (device.circuitBreaker.wecomVersion ? '企微 ' + device.circuitBreaker.wecomVersion + ' · ' : '') + device.circuitBreaker.detail),
-          button('排查后解除熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: device.id }) })),
+          canManageCircuit
+            ? button('排查后解除熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: device.id }) })
+            : caption('请联系管理员排查企微版本兼容性后解除熔断。')),
         h('small', null, [device.lastCompletedAt ? '最近同步 ' + when(device.lastCompletedAt) +
           (Number.isSafeInteger(device.lastUploaded) ? '，新增 ' + device.lastUploaded + ' 条' : '') : '还没成功同步过',
         device.wecomVersion ? '企微 ' + device.wecomVersion : '',
@@ -4427,7 +4466,14 @@ const bundle = {
             : '当前实时同步模式。'),
         globalCircuit?.tripped && h('div', { className: 'sales-actions', role: 'alert' },
           caption('⚠️ 全公司安全熔断已开启：' + globalCircuit.detail),
-          button('排查后解除全局熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', global: true }) })),
+          canManageCircuit
+            ? button('排查后解除全局熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', global: true }) })
+            : caption('全公司定时采集已暂停，请联系管理员排查兼容性后解除。')),
+        canManageCircuit && trippedDevices.length > 0 && h('div', { className: 'sales-card', role: 'alert' },
+          h('strong', null, '⚠️ 全公司待排查熔断设备（' + trippedDevices.length + ' 台）'),
+          ...trippedDevices.map(item => h('div', { key: item.id, className: 'sales-actions' },
+            caption((item.personName || '员工') + ' · ' + item.name + (item.wecomVersion ? ' · 企微 ' + item.wecomVersion : '') + ' · ' + (item.circuitBreaker?.detail || '采集异常')),
+            button('解除该设备熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: item.id }) })))),
         installation && h('p', { className: 'sales-set-hint' }, installation.message || '下载后解压，双击「安装同步助手.cmd」，再在浏览器里确认这台电脑。配对码 15 分钟内有效。'),
         issue && caption(issue, { role: 'alert' }),
         notice && caption(notice, { role: 'status' }),

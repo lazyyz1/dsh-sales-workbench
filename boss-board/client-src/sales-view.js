@@ -63,8 +63,10 @@
       // 雷达分三类：客户（跟钱有关）→ 人 → 系统和数据
       const alertGroup = cat => ({ customer: 'customer', sla: 'customer', people: 'people', daily: 'people', quality: 'people', system: 'system', collection: 'system' })[cat] || 'people';
       const alertOrder = { customer: 0, people: 1, system: 2 };
+      const alertRank = row => (row.alertKind === 'circuit-open' || (row.category === 'system' && row.severity === 'danger'))
+        ? -1 : (alertOrder[alertGroup(row.category)] ?? 9);
       const sortedAlerts = useMemo(
-        () => [...alerts].sort((a, b) => (alertOrder[alertGroup(a.category)] ?? 9) - (alertOrder[alertGroup(b.category)] ?? 9)),
+        () => [...alerts].sort((a, b) => alertRank(a) - alertRank(b)),
         [alerts],
       );
       const alertCounts = useMemo(() => ({
@@ -78,7 +80,7 @@
       const issuePersonIds = useMemo(() => new Set(alerts.map(a => a.personId).filter(Boolean)), [alerts]);
       const filteredMembers = members.filter(m => {
         if (memberQuery.trim() && !String(m.name || '').toLowerCase().includes(memberQuery.trim().toLowerCase())) return false;
-        if (onlyIssues && !issuePersonIds.has(m.personId) && m.deviceOnline !== false) return false;
+        if (onlyIssues && !issuePersonIds.has(m.personId) && m.deviceOnline !== false && !m.circuitOpen && m.freshness !== 'stale') return false;
         return true;
       });
 
@@ -90,6 +92,11 @@
       const salesMetric = getMetric('sales.funnel.sales');
       const payMetric = getMetric('sales.funnel.payments');
       const slaOverdueTotal = alerts.filter(a => a.category === 'sla').reduce((sum, a) => sum + (a.count || 1), 0);
+      const followedTotal = members.reduce((sum, m) => sum + (m.businessActivity?.followed || 0), 0);
+      const phoneTotal = members.reduce((sum, m) => sum + (m.businessActivity?.phoneCalls || 0), 0);
+      const customerAlertsCount = alerts.filter(a => a.category === 'customer').length;
+      const circuitAlertsCount = alerts.filter(a => a.alertKind === 'circuit-open' || (a.category === 'system' && a.severity === 'danger')).length;
+      const dataDelayed = dept.status === 'delayed' || (dept.coverage?.expected > 0 && (dept.coverage?.observed ?? 0) === 0);
 
       const deptStatus = statusMeta[dept.status] || statusMeta.delayed;
 
@@ -119,16 +126,24 @@
           title: wechatAdded?.definition,
         },
         {
-          key: 'sla',
-          label: '首响速度 (SLA)',
+          key: 'activity',
+          label: '聊单跟进与卡点',
           icon: 'zap',
-          iconTone: slaOverdueTotal > 0 ? 'orange' : 'green',
-          value: avgResp?.value == null ? '—' : avgResp.value,
-          unit: avgResp?.value == null ? '' : '分钟',
-          sub: (medResp?.value == null ? '暂无回复样本' : '中位 ' + medResp.value + ' 分') + ' · ' + (avgResp?.sampleSize || 0) + ' 样本',
-          pillText: slaOverdueTotal > 0 ? '超时 ' + slaOverdueTotal + ' 次' : '无首响超时',
-          pillTone: slaOverdueTotal > 0 ? 'red' : 'green',
-          title: avgResp?.definition,
+          iconTone: circuitAlertsCount > 0 ? 'red' : (customerAlertsCount > 0 || dataDelayed) ? 'orange' : 'green',
+          value: dataDelayed && followedTotal === 0 ? '—' : followedTotal,
+          unit: dataDelayed && followedTotal === 0 ? '' : '位跟进',
+          sub: '电话 ' + phoneTotal + ' 通' + (avgResp?.value != null ? ' · 均响 ' + avgResp.value + ' 分' : ''),
+          pillText: circuitAlertsCount > 0
+            ? '⚠️ 采集熔断 ' + circuitAlertsCount
+            : customerAlertsCount > 0
+              ? '待关注卡点 ' + customerAlertsCount + ' 项'
+              : slaOverdueTotal > 0
+                ? '首响超时 ' + slaOverdueTotal + ' 次'
+                : dataDelayed
+                  ? '同步延迟 / 待采集'
+                  : '跟进正常',
+          pillTone: circuitAlertsCount > 0 ? 'red' : (customerAlertsCount > 0 || slaOverdueTotal > 0 || dataDelayed) ? 'orange' : 'green',
+          title: '合并企微外发聊单与人工跟进（含电话录音、聊单卡点与采集安全状态）',
         },
         {
           key: 'focus',
@@ -154,7 +169,10 @@
         return who + '：' + row.label;
       }
 
-      const alertDotTone = cat => ({ customer: 'red', sla: 'red', people: 'orange', daily: 'orange', quality: 'purple', system: '', collection: '' })[cat] || '';
+      const alertDotTone = row => {
+        if (row?.severity === 'danger') return 'red';
+        return ({ customer: 'red', sla: 'red', people: 'orange', daily: 'orange', quality: 'purple', system: '', collection: '' })[row?.category] || '';
+      };
       const alertAction = cat => ({ customer: '打开客户', sla: '打开客户', quality: '核对', system: '去处理' })[cat] || '查看';
 
       return h(Fragment, null,
@@ -232,7 +250,7 @@
             shownAlerts.length > 0
               ? h('ul', { className: 'bb-list' },
                 ...shownAlerts.map((row, idx) => h('li', { key: row.id || row.category + row.personId + idx, className: 'bb-list-row' },
-                  h('span', { className: 'bb-dot', 'data-tone': alertDotTone(row.category) }),
+                  h('span', { className: 'bb-dot', 'data-tone': alertDotTone(row) }),
                   h('div', { className: 'bb-list-main' },
                     h('span', { className: 'bb-list-title bb-alert-text', title: formatAlertText(row) }, formatAlertText(row)),
                     row.at && h('span', { className: 'bb-list-sub bb-num' }, formatTime(row.at, timezone))),
@@ -280,8 +298,8 @@
                     h('th', null, '日报状态'))),
                   h('tbody', null, ...filteredMembers.map(row => {
                     const att = attendanceMeta[row.attendance] || attendanceMeta.unknown;
-                    const syncDot = row.deviceOnline === true ? 'green' : row.deviceOnline === false ? 'red' : '';
-                    const syncText = row.deviceOnline === true ? '在线' : row.deviceOnline === false ? '离线' : '未装助手';
+                    const syncDot = row.circuitOpen ? 'red' : row.freshness === 'stale' ? 'orange' : row.deviceOnline === true ? 'green' : row.deviceOnline === false ? 'red' : '';
+                    const syncText = row.circuitOpen ? '安全熔断' : row.freshness === 'stale' ? '今日待采集' : row.deviceOnline === true ? '在线' : row.deviceOnline === false ? '离线' : '未装助手';
                     const act = row.businessActivity;
                     return h('tr', { key: row.personId },
                       h('td', null, h('span', { className: 'bb-person-cell' },
@@ -290,7 +308,9 @@
                       hasAttendance && h('td', null, h('span', { className: 'bb-pill', 'data-tone': att.tone }, att.label)),
                       h('td', null, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
                         h('span', { className: 'bb-dot', 'data-tone': syncDot }),
-                        h('span', null, syncText),
+                        row.circuitOpen
+                          ? h('span', { className: 'bb-pill', 'data-tone': 'red' }, syncText)
+                          : h('span', null, syncText),
                         row.lastSyncAt && h('span', { className: 'bb-meta-line bb-num' }, '· ' + formatClock(row.lastSyncAt, timezone)))),
                       h('td', { className: 'bb-num' }, act
                         ? '跟进 ' + (act.followed ?? 0) + ' · 电话 ' + (act.phoneCalls ?? 0) + ' · 新客 ' + (act.newCustomers ?? 0)

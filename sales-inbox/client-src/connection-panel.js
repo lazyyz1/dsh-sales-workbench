@@ -27,11 +27,11 @@
         Array.isArray(employees) && h('details', { open: true },
           h('summary', null, '每个人的聊天同步情况'),
           employees.length ? h('ul', null, employees.map(row => h('li', { key: row.employeeId },
-            h('strong', null, row.name), ' · ' + ({ fresh: '同步正常', waiting: '等待本时段首次成功', stale: '超过两小时未成功',
-              'off-hours': '非工作时段' })[row.freshness],
+            h('strong', null, row.name), ' · ' + ({ fresh: '同步正常', waiting: '等待每日定时采集', stale: '今日尚未完成采集',
+              'circuit-open': '⚠️ 安全熔断已暂停', 'off-hours': '非工作时段' })[row.freshness],
             ' · 最近成功 ' + (row.lastSuccessAt ? when(row.lastSuccessAt) : '暂无'),
             row.lastReportAt && ' · 本轮上传 ' + row.uploaded + ' 条，待认领 ' + row.pendingClaim + ' 个',
-            row.failureReason && ' · 最近失败 ' + when(row.lastFailureAt) + ' ' + row.failureReason)))
+            row.failureReason && ' · 最近异常 ' + when(row.lastFailureAt) + ' ' + row.failureReason)))
             : h('p', null, '还没有同步记录')),
         notifications && h('details', null,
           h('summary', null, '通知 · ' + (notifications.channel === 'wecom' ? '企微' : '飞书') + ' · ' +
@@ -83,10 +83,22 @@
             setForm(current => current ? { ...current, mutes: result.mutes || { active: [], globalUntil: null } } : current);
             setNote({ text: result.updated > 0 ? '已提前恢复 ' + result.updated + ' 条超时提醒静默，仅对新轮次恢复播报' : '当前没有可恢复的静默规则', error: false });
           } else {
-            const { enabled, channel, chatId, dailyChatId, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2 } = form;
+            const { enabled, channel, chatId, dailyChatId, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2,
+              collectorMode, dailyCollectAt, catchupMissedDay, firstResponseAlerts, followupResponseAlerts } = form;
+            const mode = collectorMode || 'daily_once';
+            const collectAt = String(dailyCollectAt || '').trim();
+            if (mode === 'daily_once' && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(collectAt)) {
+              setNote({ text: '请填写有效的每日抓取时间（例如 18:30）。', error: true });
+              return;
+            }
             const bot = form.bot || {};
             const fields = {
               enabled, channel, chatId, dailyChatId, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2,
+              collectorMode: mode,
+              dailyCollectAt: collectAt || '18:30',
+              catchupMissedDay: catchupMissedDay !== false,
+              firstResponseAlerts: Boolean(firstResponseAlerts),
+              followupResponseAlerts: Boolean(followupResponseAlerts),
               ...(team && form.bot ? {
                 botMode: bot.mode || 'off',
                 botAiMode: bot.aiMode || 'rules',
@@ -99,8 +111,12 @@
               { action: 'save-notify', ...fields });
             setForm(saved);
             setSavedChatId(saved.chatId);
-            const result = await call(team ? endpoint : '/sales/api/lead', { action: team ? 'check' : 'check-notify' });
-            setNote({ text: '通知设置已保存 · ' + result.summary, error: !result.ok });
+            if (saved.enabled || saved.chatId) {
+              const result = await call(team ? endpoint : '/sales/api/lead', { action: team ? 'check' : 'check-notify' });
+              setNote({ text: '设置已保存 · 飞书检测：' + result.summary, error: !result.ok });
+            } else {
+              setNote({ text: '采集与通知设置已保存。', error: false });
+            }
           }
         } catch (error) {
           setNote({ text: error.message, error: true });
@@ -151,12 +167,29 @@
               onClick: () => edit(form.chatId ? 'dailyChatId' : 'chatId', form.chatId || form.dailyChatId) })),
           !form.feishuConfigured && caption('请配置飞书通知应用。'),
           groups?.length === 0 && caption('应用尚未加入可选群。'),
+          h('fieldset', { className: 'sales-form', style: { border: '1px solid var(--line)', borderRadius: '10px', padding: '12px 14px', marginTop: '8px' } },
+            h('legend', { style: { fontWeight: 600, padding: '0 6px' } }, '企微聊天低频定时采集（防封号）'),
+            h('label', null, '采集策略', h('select', { value: form.collectorMode || 'daily_once', disabled: busy,
+              onChange: event => edit('collectorMode', event.target.value) },
+            h('option', { value: 'daily_once' }, '每天定时抓 1 次 · 抓完即退（推荐，防封号）'),
+            h('option', { value: 'realtime' }, '高频实时轮询（旧模式）'))),
+            (form.collectorMode || 'daily_once') === 'daily_once' && h(Fragment, null,
+              h('div', { className: 'sales-actions' },
+                field('dailyCollectAt', '每日定时抓取时间', 'time'),
+                quietButton('恢复默认 18:30', { disabled: busy, onClick: () => edit('dailyCollectAt', '18:30') })),
+              h('label', null, h('input', { type: 'checkbox', checked: form.catchupMissedDay !== false, disabled: busy,
+                onChange: event => edit('catchupMissedDay', event.target.checked) }), '当天关机错过时，次日开机自动补采 1 次')),
+            caption('遇到企微版本升级或本机采集拒绝会自动触发安全熔断，并在飞书和老板看板标红告警。')),
           h('label', null, h('input', { type: 'checkbox', checked: form.enabled, disabled: busy,
-            onChange: event => edit('enabled', event.target.checked) }), '开启超时提醒播报'),
+            onChange: event => edit('enabled', event.target.checked) }), '开启飞书群提醒播报（日报 / 安全熔断 / 通知）'),
+          h('label', null, h('input', { type: 'checkbox', checked: Boolean(form.firstResponseAlerts), disabled: busy,
+            onChange: event => setForm(current => ({ ...current, firstResponseAlerts: event.target.checked, followupResponseAlerts: event.target.checked })) }),
+            '开启实时首响与跟进超时播报（每日抓 1 次模式下建议关闭，避免白天误报）'),
           field('start', '上班时间', 'time'), field('end', '下班时间', 'time'),
-          ...[1, 2, 3].map(index => field('minutes' + index, '首响第 ' + index + ' 档（分钟）', 'number')),
-          ...[1, 2].map(index => field('followupMinutes' + index, '跟进未回复第 ' + index + ' 档（分钟）', 'number')),
-          form.enabledAt && caption('首响统计启用时间 ' + when(form.enabledAt)),
+          Boolean(form.firstResponseAlerts) && h(Fragment, null,
+            ...[1, 2, 3].map(index => field('minutes' + index, '首响第 ' + index + ' 档（分钟）', 'number')),
+            ...[1, 2].map(index => field('followupMinutes' + index, '跟进未回复第 ' + index + ' 档（分钟）', 'number'))),
+          form.enabledAt && caption('提醒启用时间 ' + when(form.enabledAt)),
           form.deliveryEnabledAt && caption('播报生效时间 ' + when(form.deliveryEnabledAt)),
           team && form.bot && h('fieldset', { className: 'sales-form', style: { border: '1px solid var(--line)', borderRadius: '10px', padding: '12px 14px', marginTop: '8px' } },
             h('legend', { style: { fontWeight: 600, padding: '0 6px' } }, '飞书机器人 AI 对话控制（群内 @机器人）'),

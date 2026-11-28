@@ -108,6 +108,12 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       fields = [
         label('channel', '提醒通道', 'select', notify.channel, '飞书超时提醒发送到配置的群。', false,
           [{ value: 'feishu', label: '飞书群机器人' }, { value: 'wecom', label: '企微应用（可选）' }]),
+        label('collectorMode', '采集模式', 'select', notify.collectorMode, '', false,
+          [{ value: 'daily_once', label: '每日定时采集' }, { value: 'realtime', label: '实时采集' }]),
+        label('dailyCollectAt', '每日采集时间', 'time', notify.dailyCollectAt, '按北京时间执行。'),
+        label('catchupMissedDay', '补采错过的采集', 'toggle', notify.catchupMissedDay, '', false),
+        label('firstResponseAlerts', '开启首响超时提醒', 'toggle', notify.firstResponseAlerts, '', false),
+        label('followupResponseAlerts', '开启跟进未回复提醒', 'toggle', notify.followupResponseAlerts, '', false),
         label('start', '上班时间', 'time', notify.start, '从上班时间开始累计等待时长。'),
         label('end', '下班时间', 'time', notify.end, '下班后暂停计时，到下一个工作时段继续。'),
         ...stages.map((value, index) => label('minutes' + (index + 1), '首响第 ' + (index + 1) + ' 档（分钟）', 'number', value,

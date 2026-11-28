@@ -128,7 +128,7 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
     return board(request, actor).catch(apiError);
   }
 
-  async function handleWeb(request, { isHarnessManager = false } = {}) {
+  async function handleWeb(request, { isHarnessManager = false, remoteAddress } = {}) {
     const url = new URL(request.url);
     if (url.pathname === '/boss-board') {
       if (!['GET', 'HEAD'].includes(request.method)) return jsonResponse(405, { error: '操作方式不支持' });
@@ -150,7 +150,8 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
       const host = getHost();
       if (!host) return jsonResponse(503, { status: 'unconfigured', error: '老板看板服务尚未连接' });
       const devOpen = env?.DSH_BOSS_BOARD_DEV_OPEN === '1' &&
-        ['127.0.0.1', 'localhost'].includes(url.hostname) &&
+        ['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(remoteAddress) &&
+        !request.headers.has('x-forwarded-for') && !request.headers.has('x-sales-proxy-auth') &&
         !env?.DSH_SALES_CORE_CONFIG &&
         env?.DSH_SALES_CLOUD !== '1';
       let actor = null;

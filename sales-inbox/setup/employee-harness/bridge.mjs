@@ -11,6 +11,7 @@ import { digest } from './archive-onboarding.mjs';
 import { teamOrigin as upstream } from './team-origin.mjs';
 import { createAutomaticCollection, createCollectionLock, readCollectionConfig } from './automatic-collection.mjs';
 import { checkOffice } from './check-office.mjs';
+import { collectorDeviceProtocolVersion } from './protocol.mjs';
 
 export const inject = ['webServer', 'connection'];
 const here = fileURLToPath(new URL('.', import.meta.url));
@@ -270,8 +271,12 @@ export function apply(ctx) {
   const onboarding = createDesktopOnboarding(dependencies);
   const lock = createCollectionLock();
   let currentSession;
-  async function callTeam(headers, endpoint, body) {
-    const response = await relay(ca, { method: body ? 'POST' : 'GET', headers }, new URL('/sales/team-api/' + endpoint, upstream),
+  async function callTeam(headers, endpoint, body, manual = true) {
+    const url = new URL('/sales/team-api/' + endpoint, upstream);
+    if (manual && !body && endpoint === 'local-wecom-onboarding') {
+      url.searchParams.set('collectorPolicyVersion', collectorDeviceProtocolVersion);
+    }
+    const response = await relay(ca, { method: body ? 'POST' : 'GET', headers }, url,
       body ? Buffer.from(JSON.stringify(body)) : undefined);
     const result = JSON.parse(response.body);
     if (response.status !== 200) throw Object.assign(requestError(response.status, result.error || '公司工作台暂未确认此次操作。'),
@@ -285,7 +290,7 @@ export function apply(ctx) {
     const auth = { cookie };
     const session = { cookie, isCurrent: () => currentSession === session,
       account: () => ownSalesAccount(ca, auth, upstream),
-      onboard: body => callTeam(auth, 'local-wecom-onboarding', body),
+      onboard: body => callTeam(auth, 'local-wecom-onboarding', body, false),
       report: body => callTeam(auth, 'collection-status', body),
     };
     currentSession = session;
@@ -362,6 +367,7 @@ export function apply(ctx) {
         if (url.pathname === '/sales/desktop/collect-wecom' && req.method === 'POST') {
           await readBody(req, 1024);
           await ownSalesAccount(ca, req.headers, origin);
+          await callTeam(req.headers, 'local-wecom-onboarding');
           if (!existsSync(join(archiveHome, 'WeComArchive.exe'))) {
             throw requestError(503, '这台电脑的 Harness 缺少本机采集组件。');
           }

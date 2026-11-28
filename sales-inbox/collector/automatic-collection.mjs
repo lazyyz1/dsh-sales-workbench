@@ -5,7 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { archiveSource, collectedBatches, digest } from './archive-onboarding.mjs';
 import { collectionIssues, collectionWindow, defaultCollectionHours, validCollectionHours } from './collection-hours.mjs';
 import { conversationFields, messageBatches, readOnboardingState } from './batches.mjs';
-import { collectorProtocolVersion } from './protocol.mjs';
+import { collectorProtocolVersion, maxAccountSample } from './protocol.mjs';
 
 const minute = 60000;
 const recoveryWindow = 7 * 24 * 60 * minute;
@@ -47,6 +47,7 @@ function archiveIdentity(filename) {
 function selectChanges(rows, loadMessage, hashId, checkpoint, recover, cutoff) {
   const versions = Object.create(null);
   const repair = [];
+  const previouslyRejected = new Set(checkpoint?.repair);
   const rowsToSend = [];
   const anchor = checkpoint?.cursor && rows.find(row => row.id === checkpoint.cursor.stable_message_id);
   const fallback = recover || !checkpoint?.versions || !anchor && Boolean(checkpoint.cursor);
@@ -55,10 +56,13 @@ function selectChanges(rows, loadMessage, hashId, checkpoint, recover, cutoff) {
     const id = hashId(stableId || version);
     const time = Date.parse(at);
     if (!stableId || !Number.isFinite(time)) { repair.push(id); continue; }
-    versions[id] = version;
-    if (time < cutoff || (!fallback && checkpoint.versions[id] === version)) continue;
+    if (time < cutoff || (!fallback && !previouslyRejected.has(id) && checkpoint.versions[id] === version)) {
+      versions[id] = version;
+      continue;
+    }
     const message = loadMessage(stableId);
     if (!message) { repair.push(id); continue; }
+    versions[id] = version;
     rowsToSend.push(message);
     if (!cursor || stableId === cursor.stable_message_id || time > Date.parse(cursor.sent_at) ||
       (time === Date.parse(cursor.sent_at) && stableId > cursor.stable_message_id)) {
@@ -79,6 +83,14 @@ function readDelta(filename, source, installation, externalIds, checkpoint, rese
 
 const skipped = reason => ({ outcome: 'skipped', reason });
 const failed = reason => ({ outcome: 'failed', reason });
+const hasUploadAttempt = chat => Boolean(chat.attempt?.batches);
+const batchesAfter = (completed, baseline) => {
+  const before = new Map(baseline.map(row => [row.id, row.at]));
+  return completed.filter(row => before.get(row.id) !== row.at);
+};
+const completedChat = (admission, startAt, attempt) => ({
+  admission, startAt, cursor: attempt.cursor, watermark: attempt.watermark, versions: attempt.versions, repair: [...new Set(attempt.repair)],
+});
 
 export function createAutomaticCollection({ archiveHome, stateFile, config = defaults, lock, sessionFor, checkOffice,
   checkClient, checkCollector, discoverAccounts, collect, desktop, now = Date.now, log = console.info }) {
@@ -125,6 +137,8 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
         account = await session.account();
         activeSource = (await session.onboard()).source?.source;
       } catch (error) {
+        if (error.code === 'COLLECTOR_UPGRADE_REQUIRED') return skipped('upgrade-required');
+        if (error.code === 'CIRCUIT_OPEN') return skipped('circuit-open');
         return skipped([401, 403, 428].includes(error.status) ? 'team-session' : 'office-offline');
       }
       onboarding = readOnboardingState(onboardingFile);
@@ -134,55 +148,82 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
         return skipped('manual-busy');
       }
     }
-    const ready = await checkClient();
-    if (!ready.running) return skipped('wecom-closed');
-    // A running desktop client can hide its workspace while resident in the tray.
-    // The collector still has to discover a local source and verify it before upload.
-    if (!ready.loggedIn && !(desktop && ready.loggedIn === null)) return skipped('wecom-login');
-    const collector = await checkCollector();
-    if (collector !== 'idle') return skipped(collector === 'busy' ? 'collector-busy' : 'collector-unavailable');
-    const accounts = await discoverAccounts();
-    choice = desktop ? accounts[0] : accounts.find(row => digest([onboarding.installation, row.id]) === activeSource);
-    if (desktop && choice) {
+    if (desktop) {
       onboarding = { installation: desktop.installation };
-      activeSource = digest([onboarding.installation, choice.id]);
       account = { person: { id: desktop.installation } };
+    }
+    const employee = account.person.id;
+    let completed;
+    const sourceKey = id => digest([onboarding.installation, id]);
+    // Recover older checkpoints by matching the archive batch's source to the scoped key.
+    for (const [key, saved] of Object.entries(state.sources)) {
+      const pending = Object.values(saved.chats).some(hasUploadAttempt);
+      if (!saved.collection && !pending) continue;
+      completed ??= collectedBatches(archiveHome);
+      const changed = saved.collection ? batchesAfter(completed, saved.collection.before) : [];
+      if (!changed.length && !pending) continue;
+      const candidates = [saved.sourceId, ...changed.map(row => row.source), saved.batch?.source, ...completed.map(row => row.source)];
+      const id = candidates.find(id => id && digest([employee, sourceKey(id)]) === key && (desktop || sourceKey(id) === activeSource));
+      if (id && (pending || changed.some(row => row.source === id))) {
+        choice = { id };
+        break;
+      }
+    }
+    if (!choice) {
+      const ready = await checkClient();
+      if (!ready.running) return skipped('wecom-closed');
+      // A running client can hide its workspace while resident in the tray.
+      if (!ready.loggedIn && !(desktop && ready.loggedIn === null)) return skipped('wecom-login');
+      const collector = await checkCollector();
+      if (collector !== 'idle') return skipped(collector === 'busy' ? 'collector-busy' : 'collector-unavailable');
+      const accounts = await discoverAccounts();
+      choice = desktop ? accounts[0] : accounts.find(row => sourceKey(row.id) === activeSource);
     }
     if (!choice) return skipped(desktop ? 'account-identify' : 'source-unconfirmed');
     if (!session.isCurrent()) return skipped('team-session');
-    const employee = account.person.id;
+    if (desktop) activeSource = sourceKey(choice.id);
+    completed ??= collectedBatches(archiveHome);
     const scope = digest([employee, activeSource]);
     const checkpoint = state.sources[scope] ??= { chats: {} };
+    checkpoint.sourceId = choice.id;
     const sameBatch = (a, b) => a.id === b?.id && a.at === b.at;
-    let completed = collectedBatches(archiveHome);
     const previousAttempt = checkpoint.collection;
-    const newBatches = baseline => {
-      const before = new Map(baseline.map(row => [row.id, row.at]));
-      return completed.filter(row => before.get(row.id) !== row.at);
-    };
-    let changed = previousAttempt ? newBatches(previousAttempt.before) : [];
-    if (!changed.length) {
+    const pendingUploads = Object.values(checkpoint.chats).some(hasUploadAttempt);
+    let changed = previousAttempt ? batchesAfter(completed, previousAttempt.before) : [];
+    if (!changed.length && !pendingUploads) {
       checkpoint.collection = { before: completed };
       save(state);
       await collect(choice.directory);
       completed = collectedBatches(archiveHome);
-      changed = newBatches(checkpoint.collection.before);
+      changed = batchesAfter(completed, checkpoint.collection.before);
     }
-    if (!changed.length || changed.some(row => row.source !== choice.id)) {
+    if ((!changed.length && !pendingUploads) || changed.some(row => row.source !== choice.id)) {
       delete checkpoint.collection;
       save(state);
       return skipped('source-unconfirmed');
     }
-    const batch = changed.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id)).at(-1);
+    const batch = changed.sort((a, b) => Date.parse(a.at) - Date.parse(b.at) || a.id.localeCompare(b.id)).at(-1) ||
+      previousAttempt?.batch || checkpoint.batch || completed.filter(row => row.source === choice.id).sort((a, b) => Date.parse(a.at) - Date.parse(b.at)).at(-1);
+    if (checkpoint.collection && batch) checkpoint.collection.batch = batch;
     const identity = archiveIdentity(archiveFile);
     const recovery = Boolean(checkpoint.identity && (checkpoint.identity !== identity ||
       !completed.some(row => row.source === choice.id && sameBatch(row, checkpoint.batch))));
     const externalIds = new Set((account.leads || []).map(lead => lead.wecom?.externalId).filter(Boolean));
     // Installed assistants backfill the full readable history once.
     const cutoff = desktop ? -Infinity : now() - recoveryWindow;
-    const source = readDelta(archiveFile, choice.id, onboarding.installation, externalIds, checkpoint,
-      recovery || Boolean(desktop && !checkpoint.historyComplete), cutoff);
-    const candidateCutoff = Date.parse(batch.at);
+    const source = identity ? readDelta(archiveFile, choice.id, onboarding.installation, externalIds, checkpoint,
+      recovery || Boolean(desktop && !checkpoint.historyComplete), cutoff) : checkpoint.sourceProof;
+    if (!source) return failed('upload-failed');
+    if (desktop && identity) {
+      const { conversations, ...proof } = source;
+      const samples = new Map();
+      for (const { name, participantId } of conversations) {
+        if (name && participantId) samples.set(name, { name, participantId });
+        if (samples.size === maxAccountSample) break;
+      }
+      checkpoint.sourceProof = { ...proof, conversations: [...samples.values()] };
+    }
+    const candidateCutoff = Date.parse(batch?.at);
     async function confirmSource() {
       if (desktop) {
         const proof = await desktop.verify(session, source, candidateCutoff);
@@ -215,7 +256,15 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     let uploadFailed = false;
     let needsReview = false;
     const handled = new Set();
-    for (const chat of source.conversations) {
+    const conversations = new Map((identity ? source.conversations : []).map(chat => [chat.conversation, chat]));
+    for (const [key, saved] of Object.entries(checkpoint.chats)) {
+      if (conversations.has(key) || !hasUploadAttempt(saved)) continue;
+      const attempt = saved.attempt;
+      const payload = attempt.batches[attempt.next];
+      if (payload) conversations.set(key, { ...payload, storedOnly: true });
+      else if (attempt.next >= attempt.batches.length) checkpoint.chats[key] = completedChat(saved.admission, saved.startAt, attempt);
+    }
+    for (const chat of conversations.values()) {
       if (!session.isCurrent()) return skipped(desktop ? 'device-revoked' : 'team-session');
       const { conversation } = chat;
       handled.add(conversation);
@@ -241,12 +290,18 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
         const retry = sameAdmission && old.attempt?.batches ? old.attempt : null;
         const floor = Math.max(cutoff, admission.startAt || 0);
         const needsReplay = !retry && (!sameAdmission || old.needsReplay);
+        if (!retry && chat.storedOnly) {
+          checkpoint.chats[conversation] = { cursor: old.cursor, watermark: old.watermark, needsReplay: true };
+          save(state);
+          uploadFailed = true;
+          continue;
+        }
         const selected = needsReplay ? readDelta(archiveFile, choice.id, onboarding.installation, externalIds,
           checkpoint, true, floor, conversation).conversations[0] || chat : chat;
-        const messages = selected.messages.filter(message => Date.parse(message.at) >= floor);
+        const messages = (selected.messages || []).filter(message => Date.parse(message.at) >= floor);
         const confirmed = selected.cursor && Date.parse(selected.cursor.sent_at) >= floor ? selected.cursor : null;
         const pending = new Set([...(needsReplay ? [] : (old.repair || []).filter(id => Object.hasOwn(selected.versions, id))),
-          ...selected.repair]);
+          ...(selected.repair || [])]);
         for (const message of messages) pending.delete(message.id);
         const prefix = { action: 'batch', ...fields, kind, admission: admission.admission };
         const batchId = randomUUID();
@@ -254,7 +309,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
           batches: messageBatches(prefix, messages, ordinal => digest([batchId, ordinal])),
           next: 0, cursor: confirmed, versions: selected.versions, repair: [...pending], watermark: sameAdmission ? old.watermark : null,
         };
-        if (retry && Object.keys(selected.versions).some(id => selected.versions[id] !== attempt.versions[id])) {
+        if (retry && selected.versions && Object.keys(selected.versions).some(id => selected.versions[id] !== attempt.versions[id])) {
           // Keep the replay byte-for-byte. A later round sends changes made since it was prepared.
           uploadFailed = true;
         }
@@ -263,9 +318,11 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
         for (; attempt.next < attempt.batches.length;) {
           if (!session.isCurrent()) return skipped(desktop ? 'device-revoked' : 'team-session');
           const payload = attempt.batches[attempt.next];
-          const receipt = await submit({ ...payload, admission: admission.admission });
+          const receipt = await submit({ ...payload, collectorProtocolVersion, admission: admission.admission });
           for (const { index } of receipt.rejectedMessages || []) {
-            attempt.repair.push(payload.messages[index].id);
+            const id = payload.messages[index].id;
+            attempt.repair.push(id);
+            delete attempt.versions[id];
           }
           const rejected = new Set((receipt.rejectedMessages || []).map(row => row.index));
           for (const [index, message] of payload.messages.entries()) {
@@ -279,8 +336,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
           attempt.next++;
           save(state);
         }
-        checkpoint.chats[conversation] = { admission: admission.admission, startAt: admission.startAt,
-          cursor: attempt.cursor, watermark: attempt.watermark, versions: attempt.versions, repair: [...new Set(attempt.repair)] };
+        checkpoint.chats[conversation] = completedChat(admission.admission, admission.startAt, attempt);
         save(state);
       } catch (error) {
         switch (error.code) {
@@ -323,8 +379,9 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
       checkpoint.evidenceCutoffAt = Math.max(checkpoint.evidenceCutoffAt || 0, candidateCutoff);
     }
     delete checkpoint.collection;
-    if (desktop) checkpoint.historyComplete = true;
+    if (desktop && identity) checkpoint.historyComplete = true;
     save(state);
+    if (desktop && counts.repair) return failed('pending-repair');
     return { outcome: 'success', reason: '', ...(needsReview && { needsReview: true }),
       ...(!needsReview && !counts.repair && Number.isFinite(candidateCutoff) && candidateCutoff <= now() &&
         { evidenceCutoffAt: candidateCutoff }) };
@@ -347,7 +404,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
         }[error.code];
         result = reason ? skipped(reason) : failed('collect-failed');
       }
-      if (result.reason && (!desktop || Object.hasOwn(collectionIssues, result.reason))) logOnce(state, result.reason);
+      if (Object.hasOwn(collectionIssues, result.reason)) logOnce(state, result.reason);
       const report = { ...result, uploaded: counts.uploaded, pendingClaim: counts.pending.size, pendingRepair: counts.repair, workHours: config.workHours };
       if (session?.isCurrent()) {
         try {

@@ -2,14 +2,26 @@ import { execFile, spawn } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
+import { createConnection } from 'node:net';
 import { join } from 'node:path';
 
 const execFileAsync = promisify(execFile);
+const rejectedStatus = new Set([401, 403]);
+const archiveStopped = () => Object.assign(new Error('本轮归档读取已停止'), { code: 'ARCHIVE_STOPPED' });
+
+export function archiveFailureCode(status, detail = '') {
+  if (rejectedStatus.has(status) || /权限拒绝|访问被拒绝|access denied|unauthorized|forbidden/i.test(detail)) return 'ARCHIVE_REJECTED';
+  if (status === 404 || /不兼容|unsupported version|incompatible|decrypt(?:ion)? (?:failed|error)/i.test(detail)) return 'INCOMPATIBLE';
+  return 'ARCHIVE_REQUEST_FAILED';
+}
 
 export function createArchiveRuntime({ archiveAddress, hideScript, isolated, archiveExecutable }) {
   const ARCHIVE_BASE = 'http://' + archiveAddress;
+  const address = new URL(ARCHIVE_BASE);
   const sleep = ms => wait(ms);
   let owned;
+  let currentRead;
+  let stopping;
 
   function escapeForSingleQuoted(text) {
     return String(text).replace(/'/g, "''");
@@ -48,7 +60,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
       const detail = await response.text().catch(() => '');
       throw Object.assign(
         new Error(`WeComArchive ${path} 返回 ${response.status}${detail ? '：' + detail.slice(0, 120) : ''}`),
-        { code: 'ARCHIVE_REJECTED', status: response.status },
+        { code: archiveFailureCode(response.status, detail), status: response.status },
       );
     }
     return response.json();
@@ -63,6 +75,28 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
     }
   }
 
+  function portInUse() {
+    return new Promise(resolve => {
+      const socket = createConnection({ host: address.hostname, port: Number(address.port || '80') });
+      const done = open => { socket.destroy(); resolve(open); };
+      socket.once('connect', () => done(true));
+      socket.once('error', () => done(false));
+      socket.setTimeout(1000, () => done(false));
+    });
+  }
+
+  async function verifyListener(child) {
+    if (!child || child.exitCode !== null || child.signalCode !== null) return false;
+    if (process.platform !== 'win32') return true;
+    const { stdout } = await execFileAsync('netstat.exe', ['-ano', '-p', 'TCP'], { timeout: 3000, windowsHide: true });
+    return stdout.split(/\r?\n/).some(line => {
+      const [protocol, local, remote, , pid] = line.trim().split(/\s+/);
+      return protocol === 'TCP' && local === archiveAddress && remote === '0.0.0.0:0' && Number(pid) === child.pid;
+    });
+  }
+
+  const portOccupied = () => Object.assign(new Error('归档端口已被其他进程占用'), { code: 'ARCHIVE_PORT_IN_USE' });
+
   // 员工插件使用单独的回环地址和数据目录，避免连到电脑上原来运行的采集器。
   // windowsHide 只压得住控制台，Tauri 的窗口得再调一次 ShowWindow(SW_HIDE) 收掉
   async function launchArchive(archiveHome) {
@@ -75,7 +109,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
       WECOM_ARCHIVE_SERVER_ALLOW_REMOTE: 'false',
       WEBVIEW2_USER_DATA_FOLDER: join(archiveHome, 'webview2'),
     } : process.env;
-    const child = spawn(exe, [], { cwd: archiveHome, env, detached: true, stdio: 'ignore', windowsHide: true });
+    const child = spawn(exe, [], { cwd: archiveHome, env, detached: !archiveExecutable, stdio: 'ignore', windowsHide: true });
     await new Promise((resolve, reject) => {
       child.once('spawn', resolve);
       child.once('error', reject);
@@ -100,18 +134,26 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
     } catch (error) { console.warn('无法隐藏采集组件窗口', error.code || error.name); }
   }
 
-  async function ensureServer(archiveHome) {
-    if (await isServerUp()) return { started: false };
+  async function ensureServer(archiveHome, signal) {
+    if (await isServerUp()) {
+      if (archiveExecutable && !await verifyListener(owned)) throw portOccupied();
+      return { started: false };
+    }
+    if (archiveExecutable && await portInUse()) throw portOccupied();
+    signal?.throwIfAborted();
     await launchArchive(archiveHome);
     for (let i = 0; i < 30; i += 1) {
-      await sleep(1000);
-      if (await isServerUp()) return { started: true };
+      await wait(1000, undefined, { signal });
+      if (owned && (owned.exitCode !== null || owned.signalCode !== null)) break;
+      if (await isServerUp()) {
+        if (archiveExecutable && !await verifyListener(owned)) throw portOccupied();
+        return { started: true };
+      }
     }
-    await stop();
     throw Object.assign(new Error('WeComArchive 启动后 30 秒仍未监听 ' + archiveAddress), { code: 'ARCHIVE_START_FAILED' });
   }
 
-  async function runCollection(token, timeoutMs, sourceRoot, { call = callApi, signal = AbortSignal.timeout(timeoutMs) } = {}) {
+  async function runCollection(token, timeoutMs, sourceRoot, { call = callApi, signal = AbortSignal.timeout(timeoutMs), cancelled } = {}) {
     const query = new URLSearchParams({ data_redaction: 'true', include_media: 'false' });
     if (sourceRoot) query.set('source_root', sourceRoot);
     try {
@@ -122,6 +164,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
         await wait(800, undefined, { signal });
       }
     } catch (error) {
+      if (cancelled?.aborted) throw archiveStopped();
       if (!signal.aborted) throw error;
       throw Object.assign(new Error('本次等待已超时，本机采集器可能还在后台处理。'), { code: 'COLLECTION_TIMEOUT', status: 504 });
     }
@@ -134,47 +177,83 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
 
   async function collectorAvailability(archiveHome) {
     if (!await isServerUp()) return 'offline';
+    if (archiveExecutable && !await verifyListener(owned)) return 'unavailable';
     try {
       const progress = await readCollectionProgress(archiveHome);
       return progress.running === true ? 'busy' : progress.running === false ? 'idle' : 'unavailable';
-    } catch {
+    } catch (error) {
+      if (archiveExecutable && ['ARCHIVE_REJECTED', 'INCOMPATIBLE'].includes(error.code)) throw error;
       return 'unavailable';
     }
   }
 
   async function collectNow({ archiveHome, timeoutMs = 180000, sourceRoot, exitAfter = true } = {}) {
+    if (currentRead) throw Object.assign(new Error('本机采集器正在运行'), { code: 'COLLECTOR_BUSY', status: 409 });
+    const controller = new AbortController();
+    const { signal } = controller;
+    currentRead = controller;
+    let failure;
     try {
-      const serverStarted = await ensureServer(archiveHome);
+      const serverStarted = await ensureServer(archiveHome, signal);
       const token = await readAccessToken(archiveHome);
-      const progress = await callApi('/api/v1/collections/local/progress', token, { signal: AbortSignal.timeout(3500) });
+      signal.throwIfAborted();
+      const progress = await callApi('/api/v1/collections/local/progress', token, { signal: AbortSignal.any([signal, AbortSignal.timeout(3500)]) });
       if (progress.running !== false) throw Object.assign(new Error('本机采集器正在运行或状态未知'), { code: 'COLLECTOR_BUSY', status: 409 });
-      const stage = await runCollection(token, timeoutMs, sourceRoot);
+      const stage = await runCollection(token, timeoutMs, sourceRoot,
+        { signal: AbortSignal.any([signal, AbortSignal.timeout(timeoutMs)]), cancelled: signal });
       if (stage?.error || (stage?.stage && stage.stage !== '采集完成' && /失败|错误|拒绝|不兼容|error|fail/i.test(String(stage.stage)))) {
-        throw Object.assign(new Error(String(stage.error || stage.stage)), { code: 'ARCHIVE_STAGE_ERROR' });
+        const detail = String(stage.error || stage.stage);
+        throw Object.assign(new Error(detail), { code: archiveFailureCode(undefined, detail) });
       }
       return { stage, serverStarted };
+    } catch (error) {
+      failure = signal.aborted ? archiveStopped() : error;
+      throw failure;
     } finally {
-      if (exitAfter) await stop();
+      try { if (exitAfter) await stop(Boolean(failure)); }
+      catch (error) {
+        if (!failure) throw error;
+        console.warn('归档停止未确认', error.code || error.name);
+      }
+      finally { currentRead = undefined; }
     }
   }
 
-  async function stop() {
+  async function stopOwned(force) {
     const child = owned;
-    owned = undefined;
-    if (!child || child.exitCode !== null) return;
-    if (process.platform === 'win32' && child.pid) {
-      try {
-        await execFileAsync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { timeout: 8000, windowsHide: true });
-      } catch {
-        try { child.kill(); } catch {}
+    if (!child) return;
+    const exited = () => child.exitCode !== null || child.signalCode !== null;
+    if (!exited() && process.platform === 'win32' && child.pid) {
+      if (!force) {
+        try {
+          await execFileAsync('taskkill.exe', ['/PID', String(child.pid), '/T'], { timeout: 2000, windowsHide: true });
+          if (!exited()) await sleep(500);
+        } catch {}
       }
-    } else {
+      if (!exited()) {
+        try {
+          await execFileAsync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { timeout: 8000, windowsHide: true });
+        } catch {
+          try { child.kill(); } catch {}
+        }
+      }
+    } else if (!exited()) {
       try { child.kill(); } catch {}
     }
     for (let i = 0; i < 10; i += 1) {
-      if (!await isServerUp()) break;
+      if (exited() && !await portInUse()) {
+        owned = undefined;
+        return;
+      }
       await sleep(300);
     }
+    throw Object.assign(new Error('归档进程退出未确认，或监听端口仍被占用'), { code: 'ARCHIVE_STOP_FAILED' });
+  }
+
+  function stop(force = true) {
+    currentRead?.abort(archiveStopped());
+    stopping ??= stopOwned(force).finally(() => { stopping = undefined; });
+    return stopping;
   }
 
   return { callApi, readAccessToken, ensureServer, runCollection, readCollectionProgress, collectorAvailability, collectNow, stop };

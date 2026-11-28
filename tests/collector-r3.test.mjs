@@ -12,7 +12,7 @@ import { createSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
 import { matchConversation } from '../sales-inbox/conversation-matcher.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
-import { collectorProtocolVersion, collectorStatuses, normalFreshness, normalInterval, urgentFreshness, urgentInterval } from '../sales-inbox/collector/protocol.mjs';
+import { collectorDeviceProtocolVersion, collectorProtocolVersion, collectorStatuses, normalFreshness, normalInterval, urgentFreshness, urgentInterval } from '../sales-inbox/collector/protocol.mjs';
 import { archiveSource, digest, discoverArchiveAccounts } from '../sales-inbox/collector/archive-onboarding.mjs';
 import { createCollectorAssistant, loadDevice } from '../sales-inbox/collector/assistant.mjs';
 import { checkArchiveAccount } from '../sales-inbox/collector/account-check.mjs';
@@ -95,7 +95,7 @@ function fixture(t, { ready = true, network = impossible, inlineInstaller = fals
     return { cookie, person: session.person, userId: key };
   }
   const device = (action, body, token) => request('collector-device', { token, body: {
-    action, collectorProtocolVersion, ...body,
+    action, collectorProtocolVersion: collectorDeviceProtocolVersion, ...body,
     ...(body.payload && { payload: { collectorProtocolVersion, ...body.payload } }),
   } });
   const browser = (user, action, body) => request('collector', { user, body: action && { action, ...body } });

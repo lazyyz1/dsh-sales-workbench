@@ -14,6 +14,7 @@ import { staffQr } from '../sales-inbox/core/staff-qr.mjs';
 import { createWorkbenchConfig } from '../sales-inbox/workbench-config.mjs';
 import { startWorkbenchServer } from '../sales-inbox/server.mjs';
 import { createCollectorAssistant, loadDevice } from '../sales-inbox/collector/assistant.mjs';
+import { collectorDeviceProtocolVersion } from '../sales-inbox/collector/protocol.mjs';
 import { pinnedFetch, sha256 } from '../sales-inbox/collector/pinned-https.mjs';
 import { createWeComSync } from '../sales-inbox/wecom-sync.mjs';
 import { wecomRejectedIp } from '../sales-inbox/wecom-contact-api.mjs';
@@ -489,7 +490,7 @@ function directCore(t, network) {
     return { cookie, id: session.person.id };
   }
   const device = (action, fields, token) => team('collector-device', { token,
-    body: { action, collectorProtocolVersion: 2, ...fields } });
+    body: { action, collectorProtocolVersion: collectorDeviceProtocolVersion, ...fields } });
   const select = (user, userId) => team('wecom-select', { ...user, body: { userId } });
   return { core, folder, clock, accounts, settings, storage, team, login, device, select };
 }

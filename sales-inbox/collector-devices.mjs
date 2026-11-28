@@ -3,7 +3,7 @@ import { readFileSync, statSync } from 'node:fs';
 import { join } from 'node:path';
 import { RequestError } from './core/request-error.mjs';
 import {
-  collectorProtocolVersion,
+  collectorDeviceProtocolVersion,
   collectorStatuses,
   globalCircuitTripDevices,
   isNewerVersion,
@@ -29,6 +29,7 @@ const manualCollectionRunLifetime = 15 * 60000;
 const keyPattern = /^[A-Za-z0-9_-]{43}$/;
 const idPattern = /^[a-f0-9-]{36}$/;
 const sourcePattern = /^[a-f0-9]{64}$/;
+const highConfidenceTrips = new Set(['wecom-version-changed', 'archive-rejected', 'incompatible']);
 const random = () => randomBytes(32).toString('base64url');
 const hash = value => createHash('sha256').update(value).digest('hex');
 const equal = (left, right) => typeof left === 'string' && typeof right === 'string' &&
@@ -42,14 +43,16 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   const anonymous = storage.doc('collector-anonymous-pairing');
   const circuitStore = storage.doc('collector-circuit-breaker');
   const globalBreakerFor = tenantKey => tenantKey ? (circuitStore.get(tenantKey) || null) : null;
-  const cleanCircuit = raw => raw && typeof raw === 'object' ? {
+  const cleanCircuit = (raw, wecomVersion, at, globalResetSeq) => ({
+    id: randomUUID(),
     tripped: true,
-    reason: String(raw.reason || 'archive-rejected').slice(0, 64),
-    detail: String(raw.detail || '检测到企业微信版本更新或本机接口拒绝').slice(0, 240),
-    wecomVersion: String(raw.wecomVersion || '').slice(0, 64),
-    previousVersion: String(raw.previousVersion || '').slice(0, 64),
-    trippedAt: Number.isFinite(raw.trippedAt) ? raw.trippedAt : now(),
-  } : null;
+    reason: typeof raw?.reason === 'string' ? raw.reason.slice(0, 64) : 'unknown',
+    detail: String(raw?.detail || '本机采集触发安全熔断').slice(0, 240),
+    wecomVersion: String(raw?.wecomVersion || wecomVersion || '').slice(0, 64),
+    previousVersion: String(raw?.previousVersion || '').slice(0, 64),
+    trippedAt: at,
+    globalResetSeq,
+  });
   if (!storage.readOnly) storage.transaction(() => {
     for (const [id, row] of records.entries()) {
       if (!row.anonymous || row.personId || row.signingKey) continue;
@@ -198,7 +201,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
 
   function list(personId) {
     return records.entries().filter(([, row]) => row.personId === personId && (row.signingKey || row.pairedAt != null)).map(([id, row]) => {
-      const state = current(row) ? row.state || 'pairing' : 'revoked';
+      const state = current(row) ? row.circuitBreaker?.tripped ? 'circuit-open' : row.state || 'pairing' : 'revoked';
       const display = state === 'ok' ? row.pendingRepair ? 'pending-repair' : row.reviewRequired ? 'review-required' : state : state;
       const [label, help, color] = collectorStatuses[display];
       const disconnected = state !== 'revoked' && state !== 'circuit-open' && deviceOffline(row);
@@ -339,7 +342,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     storage.transaction(() => {
       auth.actor.assertCurrent();
       records.update(auth.id, row => ({ ...row, interval, lastHeartbeatAt: now(),
-        ...(!supported ? { state: 'upgrade-required' }
+        ...(row.circuitBreaker?.tripped ? { state: 'circuit-open' } : !supported ? { state: 'upgrade-required' }
           : ['offline', 'upgrade-required'].includes(row.state) ? { state: 'waiting-import' } : {}) }));
     });
   }
@@ -363,18 +366,24 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       if (success && !active.sourceConfirmed) {
         throw new RequestError(409, '本轮采集尚未确认本机来源', { code: 'SOURCE_UNCONFIRMED' });
       }
-      const cutoff = success && !pendingClaim && !pendingRepair && !reviewRequired && body.collectorProtocolVersion === collectorProtocolVersion
+      const cutoff = success && !pendingClaim && !pendingRepair && !reviewRequired && body.collectorProtocolVersion === collectorDeviceProtocolVersion
         && evidenceCutoffAt > 0 && evidenceCutoffAt === active.verifiedArchiveCutoffAt ? evidenceCutoffAt : null;
       const at = now();
       const wecomVersion = typeof body.wecomVersion === 'string' && body.wecomVersion.trim()
         ? body.wecomVersion.trim().slice(0, 64) : undefined;
-      const breaker = state === 'circuit-open'
-        ? (cleanCircuit(body.circuitBreaker) || cleanCircuit({ reason: 'archive-rejected', detail: '本机采集触发安全熔断', wecomVersion, trippedAt: at }))
-        : null;
+      const reportedSeq = body.circuitBreaker?.resetSeq;
+      if (state === 'circuit-open' && active.circuitResetSeq && reportedSeq !== active.circuitResetSeq) {
+        return reply({ ok: true, ...circuitStatus(active.tenant, active) });
+      }
+      const newTrip = state === 'circuit-open' && !active.circuitBreaker?.tripped;
+      const existing = newTrip ? globalBreakerFor(active.tenant) : null;
+      const globalResetSeq = existing?.circuitResetSeq || 0;
+      const breaker = newTrip ? cleanCircuit(body.circuitBreaker, wecomVersion, at, globalResetSeq)
+        : active.circuitBreaker?.tripped && active.circuitBreaker;
       records.update(auth.id, row => ({ ...row, state: breaker ? 'circuit-open' : state, uploaded, pendingClaim, reviewRequired, pendingRepair: pendingRepair ?? row.pendingRepair,
         interval, lastReportAt: at, lastHeartbeatAt: at,
         ...(wecomVersion && { wecomVersion }),
-        ...(breaker ? { circuitBreaker: breaker } : success ? { circuitBreaker: undefined } : {}),
+        ...(newTrip && { circuitBreaker: breaker }),
         manualCollection: recordManualCollection(row.manualCollection, breaker ? 'circuit-open' : state, at, uploaded, pendingClaim),
         ...(['wrong-account', 'account-identify'].includes(state) && { accountCandidate: undefined }),
         firstSuccessAt: row.firstSuccessAt ?? row.lastSuccessAt ?? (success ? at : null),
@@ -386,15 +395,19 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         evidenceSource: row.verifiedSource,
         verifiedState: ['wecom-closed', 'wecom-login', 'wrong-account', 'account-identify', 'account-confirmation'].includes(state)
           ? false : row.verifiedState }));
-      if (breaker && active.tenant) {
+      if (newTrip && highConfidenceTrips.has(breaker.reason) && active.tenant) {
         const recentTripped = records.entries().filter(([, row]) =>
           row.tenant === active.tenant && current(row) && row.circuitBreaker?.tripped &&
-          at - (row.circuitBreaker.trippedAt || 0) <= 24 * 60 * 60000);
+          highConfidenceTrips.has(row.circuitBreaker.reason) && row.circuitBreaker.trippedAt <= at &&
+          row.circuitBreaker.trippedAt >= at - 24 * 60 * 60000 &&
+          (row.circuitBreaker.globalResetSeq != null ? row.circuitBreaker.globalResetSeq === globalResetSeq
+            : existing?.resetAt == null || row.circuitBreaker.trippedAt > existing.resetAt));
         const distinctDevices = new Set(recentTripped.map(([id]) => id));
         if (distinctDevices.size >= globalCircuitTripDevices) {
-          const existing = globalBreakerFor(active.tenant);
           if (!existing?.tripped) {
             circuitStore.set(active.tenant, {
+              ...existing,
+              id: randomUUID(),
               tripped: true,
               reason: 'multi-device-trip',
               detail: `24 小时内已有 ${distinctDevices.size} 台员工电脑触发安全熔断（最新企微版本 ${breaker.wecomVersion || '未知'}），已自动开启全公司全局熔断暂停所有设备采集。`,
@@ -406,7 +419,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         }
       }
       if (success && binding === 'pending-verify') directory.setBindingStatus(person.id, person.id, 'verified', { deviceId: auth.id });
-      return reply({ ok: true });
+      return reply({ ok: true, ...(state === 'circuit-open' && circuitStatus(active.tenant, records.get(auth.id))) });
     });
   }
 
@@ -420,33 +433,49 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     return {
       circuitOpen,
       ...(circuitReason && { circuitReason }),
+      circuitResetSeq: Math.max(deviceRow?.circuitResetSeq || 0, globalBreaker?.circuitResetSeq || 0),
+      deviceCircuitResetSeq: deviceRow?.circuitResetSeq || 0,
+      deviceCircuitResetAt: deviceRow?.circuitResetAt || 0,
       ...(resetAt > 0 && { circuitResetAt: resetAt }),
       ...(globalTripped && { globalCircuitBreaker: globalBreaker }),
     };
   }
 
-  function resetCircuitBreaker(personId, id, { global = false } = {}) {
+  function resetCircuitBreaker(personId, id, { isAdmin = false, global = false, clearDevices = false } = {}) {
+    if (!isAdmin) throw new RequestError(403, '请使用管理员账号解除采集熔断');
     return storage.transaction(() => {
+      const key = tenant();
+      const person = directory.get(personId);
+      if (!key || person?.status !== 'active' || person.feishu_tenant !== key) {
+        throw new RequestError(403, '无法管理此公司的采集熔断');
+      }
       const at = now();
+      const existing = globalBreakerFor(key);
+      const seq = (existing?.resetSerial || 0) + 1;
+      const resetDevice = (deviceId, row) => records.set(deviceId, { ...row, circuitBreaker: undefined,
+        circuitResetAt: at, circuitResetBy: personId, circuitResetSeq: seq,
+        state: row.state === 'circuit-open' ? 'waiting-import' : row.state });
       if (global) {
-        const key = tenant();
-        if (!key) throw new RequestError(400, '公司身份尚未配置');
-        const existing = globalBreakerFor(key);
-        circuitStore.set(key, { ...(existing || {}), tripped: false, resetAt: at, resetBy: personId });
-        for (const [deviceId, row] of records.entries()) {
-          if (row.tenant === key && row.circuitBreaker?.tripped) {
-            records.set(deviceId, { ...row, circuitBreaker: undefined, circuitResetAt: at,
-              state: row.state === 'circuit-open' ? 'waiting-import' : row.state });
+        circuitStore.set(key, { ...existing, tripped: false, resetAt: at, resetBy: personId, circuitResetSeq: seq, resetSerial: seq });
+        if (clearDevices) {
+          for (const [deviceId, row] of records.entries()) {
+            if (row.tenant === key && (row.signingKey || row.circuitBreaker?.tripped)) resetDevice(deviceId, row);
           }
         }
-        return { ok: true, resetAt: at, global: true };
+        return { ok: true, resetAt: at, circuitResetSeq: seq, global: true };
       }
       const row = idPattern.test(id || '') && records.get(id);
-      if (!row?.signingKey || (personId && row.personId !== personId)) throw new RequestError(404, '找不到这台已配对电脑。');
-      records.set(id, { ...row, circuitBreaker: undefined, circuitResetAt: at,
-        state: row.state === 'circuit-open' ? 'waiting-import' : row.state });
-      return { ok: true, resetAt: at, id };
+      if (!row || row.tenant !== key) throw new RequestError(404, '找不到这台电脑。');
+      resetDevice(id, row);
+      circuitStore.set(key, { ...existing, resetSerial: seq });
+      return { ok: true, resetAt: at, circuitResetSeq: seq, id };
     });
+  }
+
+  function trippedDevices(tenantKey) {
+    return records.entries().filter(([, row]) => row.tenant === tenantKey && current(row) && row.circuitBreaker?.tripped)
+      .map(([id, row]) => ({ id, name: row.name, personId: row.personId, personName: directory.get(row.personId)?.name || row.personId,
+        wecomVersion: row.circuitBreaker.wecomVersion || row.wecomVersion || '', circuitBreaker: row.circuitBreaker }));
   }
 
   function circuitAlerts(tenantKey) {
@@ -455,7 +484,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     const globalBreaker = globalBreakerFor(tenantKey);
     if (globalBreaker?.tripped) {
       list.push({
-        id: 'global:' + globalBreaker.trippedAt,
+        id: 'global:' + (globalBreaker.id || globalBreaker.trippedAt),
         scope: 'global',
         tenant: tenantKey,
         reason: globalBreaker.reason,
@@ -464,21 +493,19 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         trippedAt: globalBreaker.trippedAt,
       });
     }
-    for (const [id, row] of records.entries()) {
-      if (row.tenant !== tenantKey || !current(row) || !row.circuitBreaker?.tripped) continue;
-      const person = directory.get(row.personId);
+    for (const { id, name, personId, personName, wecomVersion, circuitBreaker } of trippedDevices(tenantKey)) {
       list.push({
-        id: id + ':' + row.circuitBreaker.trippedAt,
+        id: id + ':' + (circuitBreaker.id || circuitBreaker.trippedAt),
         deviceId: id,
-        deviceName: row.name,
-        personId: row.personId,
-        personName: person?.name || row.personId,
+        deviceName: name,
+        personId,
+        personName,
         scope: 'device',
         tenant: tenantKey,
-        reason: row.circuitBreaker.reason,
-        detail: row.circuitBreaker.detail,
-        wecomVersion: row.circuitBreaker.wecomVersion || row.wecomVersion || '',
-        trippedAt: row.circuitBreaker.trippedAt,
+        reason: circuitBreaker.reason,
+        detail: circuitBreaker.detail,
+        wecomVersion,
+        trippedAt: circuitBreaker.trippedAt,
       });
     }
     return list;
@@ -486,6 +513,8 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
 
   function evidence(tenantKey) {
     const latest = new Map();
+    const tripped = new Map(trippedDevices(tenantKey).map(row => [row.personId, row.circuitBreaker]));
+    const globalBreaker = globalBreakerFor(tenantKey);
     for (const [, row] of records.entries()) {
       if (row.tenant !== tenantKey || !row.signingKey && row.pairedAt == null) continue;
       const authorized = current(row);
@@ -498,14 +527,14 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         previous.paired === authorized && ((previous.evidenceCutoffAt || 0) > (evidenceCutoffAt || 0) ||
           previous.evidenceCutoffAt === evidenceCutoffAt && previous.lastHeartbeatAt > lastHeartbeatAt))) continue;
       const state = authorized ? row.state || 'pairing' : 'revoked';
-      const globalBreaker = globalBreakerFor(tenantKey);
-      const circuitOpen = Boolean(authorized && (row.circuitBreaker?.tripped || globalBreaker?.tripped));
+      const localBreaker = tripped.get(row.personId);
+      const circuitOpen = Boolean(authorized && (localBreaker || globalBreaker?.tripped));
       latest.set(row.personId, { paired: authorized, lastSuccessAt, lastReportAt, lastHeartbeatAt, evidenceCutoffAt,
         outcome: state === 'ok' ? 'success' : 'skipped',
         lastFailureAt: state === 'ok' ? undefined : lastReportAt,
         failureReason: state === 'ok' ? '' : collectorStatuses[state][0],
         circuitOpen,
-        ...(circuitOpen && { circuitDetail: (globalBreaker?.tripped ? globalBreaker.detail : row.circuitBreaker?.detail) || '' }),
+        ...(circuitOpen && { circuitDetail: (globalBreaker?.tripped ? globalBreaker.detail : localBreaker?.detail) || '' }),
         ...(row.wecomVersion && { wecomVersion: row.wecomVersion }),
         uploaded: row.uploaded || 0, pendingClaim: row.pendingClaim || 0, pendingRepair: row.pendingRepair || 0 });
     }
@@ -616,7 +645,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   }
   return { issue, begin, pairing, claim, authenticate, revoke, list, authorizeSource, confirmSource, rejectSource, heartbeat, report, evidence, download, update,
     observeAccount, approveAccount, accountSyncRequested, requestSync, manualSyncRequested,
-    circuitStatus, resetCircuitBreaker, circuitAlerts, globalBreakerFor,
+    circuitStatus, resetCircuitBreaker, circuitAlerts, globalBreakerFor, trippedDevices,
     release, readRelease, downloadStatus, prepareInstaller, downloadInstaller, installProgress,
     memberName: row => names.get(nameKey(row)),
   };

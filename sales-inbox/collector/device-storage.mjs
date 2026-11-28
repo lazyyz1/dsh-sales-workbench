@@ -40,14 +40,20 @@ function dpapi(powershell, protect, input) {
 
 export function createDeviceStorage(root, powershell, crypt = (protect, input) => dpapi(powershell, protect, input)) {
   const file = join(root, 'device.dpapi');
+  let pending = Promise.resolve();
   return {
     async read() {
       return existsSync(file) ? JSON.parse(await crypt(false, readFileSync(file))) : null;
     },
-    async write(device) {
-      const temp = file + '.partial';
-      writeFileSync(temp, await crypt(true, Buffer.from(JSON.stringify(device))), { mode: 0o600 });
-      renameSync(temp, file);
+    write(device) {
+      const snapshot = Buffer.from(JSON.stringify(device));
+      const written = pending.then(async () => {
+        const temp = file + '.partial';
+        writeFileSync(temp, await crypt(true, snapshot), { mode: 0o600 });
+        renameSync(temp, file);
+      });
+      pending = written.catch(() => {});
+      return written;
     },
   };
 }

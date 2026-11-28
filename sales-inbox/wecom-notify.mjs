@@ -5,7 +5,7 @@ import { businessDate, businessDayStart, dailySettings, makeDailyReport } from '
 import { customerLifecycle } from './customer-lifecycle.mjs';
 import { weComOwnerId } from './sales-wecom-login.mjs';
 import { firstResponseTiming, trackedLead, workingResponseClock } from './first-response.mjs';
-import { buildFeishuNoticeCard, firstResponseCardRevision, groupTimeoutType, validChatId } from './feishu-notify.mjs';
+import { buildFeishuNoticeCard, collectorSecurityNotice, firstResponseCardRevision, groupTimeoutType, validChatId } from './feishu-notify.mjs';
 import { followupResponseTiming } from './followup-response.mjs';
 import { isIP } from 'node:net';
 import { trustedIpFix, trustedIpMessage } from './wecom-contact-api.mjs';
@@ -44,6 +44,8 @@ const tiers = ['first-response-5', 'first-response-15', 'first-response-30'];
 const timeoutDestinationChanged = '超时播报群或通道已变化';
 const timeoutDeliveryUnconfirmed = '发送结果未确认，已停止自动重试';
 const followupTiers = ['followup-response-30', 'followup-response-60'];
+const disabledTimeout = (type, cfg) => (type === 'first-response' || tiers.includes(type)) && !cfg.firstResponseAlerts
+  ? '首响超时提醒已关闭' : followupTiers.includes(type) && !cfg.followupResponseAlerts ? '跟进超时提醒已关闭' : '';
 const highestTier = (stages, elapsed) => stages.findLastIndex(stage => elapsed >= stage * minute);
 const firstNotice = type => type === 'assigned' || tiers.includes(type);
 function titleFor(type, cfg) {
@@ -111,6 +113,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
   timeoutMuteIssue = () => '' }) {
   // Keep outbox locks and delivery recovery independent of chat ingestion.
   const filename = join(folder, 'wecom-notifications.sqlite');
+  const circuitAdmins = () => directory?.circuitAdmins?.() ?? directory?.admins?.() ?? [];
   let token;
   let busy = false;
   let lastDailyPlanMinute;
@@ -264,6 +267,19 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
     ? response.state === 'replied' ? ['replied', response.repliedAt, response.source].join(':') : response.collectionUncertain ? 'collection-uncertain' : 'unconfirmed'
     : response?.state === 'unknown' && ['unmatched', 'collection-not-fresh'].includes(response.reason) ? 'collection-uncertain' : firstResponseCardRevision(response);
 
+  const intakeSummary = (lead, entered) =>
+    [String(lead.name).slice(0, 80), lead.source, customerTime.format(entered)].filter(Boolean).join(' · ');
+
+  function planAssigned(db, cfg, lead, response, recipient, at) {
+    const created = (lead.events || []).find(event => event.type === 'import' && event.wecomNotice?.type === 'assigned');
+    if (!created || !response || response.state === 'not-tracked' || response.cohort === 'handoff' ||
+        lead.wecom.removed || customerLifecycle(lead).isClosed) return;
+    const entered = Date.parse(response.enteredAt || lead.enteredAt);
+    if (!workingResponseClock(entered, at, cfg.hours).working || (cfg.channel === 'feishu' && !(entered >= cfg.deliveryEnabledAt))) return;
+    const existing = db.prepare("SELECT 1 FROM wecom_notifications WHERE type = 'assigned' AND lead = ? AND batch = ? AND recipient <> ''");
+    if (!existing.get(lead.id, created.id)) enqueue(db, cfg, 'assigned', lead.id, created.id, recipient, intakeSummary(lead, entered), at, lead.owner.id);
+  }
+
   function planFirstResponse(db, cfg, lead, response, recipient, at) {
     if (!response || response.state === 'not-tracked' || lead.wecom?.removed || customerLifecycle(lead).isClosed) return;
     const entered = Date.parse(response.enteredAt || lead.enteredAt);
@@ -271,13 +287,8 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
     if (!working) return;
     const owner = lead.owner?.id;
     const batch = response.batch || lead.enteredAt;
-    const summary = [String(lead.name).slice(0, 80), lead.source, customerTime.format(entered)].filter(Boolean).join(' · ');
+    const summary = intakeSummary(lead, entered);
     const existing = db.prepare("SELECT 1 FROM wecom_notifications WHERE type = ? AND lead = ? AND batch = ? AND recipient <> ''");
-    const created = (lead.events || []).find(event => event.type === 'import' && event.wecomNotice?.type === 'assigned');
-    if (created && (cfg.channel === 'wecom' || entered >= cfg.deliveryEnabledAt) &&
-        response.cohort !== 'handoff' && !existing.get('assigned', lead.id, created.id)) {
-      enqueue(db, cfg, 'assigned', lead.id, created.id, recipient, summary, at, owner);
-    }
     if (cfg.channel === 'feishu') {
       const index = highestTier(cfg.stages, elapsed);
       if (index === 2 && isWaiting(lead, response)) db.prepare('INSERT OR IGNORE INTO first_response_timeouts VALUES (?, ?, ?, ?, ?)')
@@ -356,8 +367,8 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
       const who = alert.scope === 'global' ? '全公司采集助手（全局熔断）' : `${alert.personName || '员工'}（${alert.deviceName || '电脑'}）`;
       const ver = alert.wecomVersion ? `\n当前企业微信版本：${alert.wecomVersion}` : '';
       const body = `${who} 已触发安全熔断并自动停止企微聊天采集，以防封号。${ver}\n原因：${alert.detail || '企微版本更新或采集接口拒绝'}\n请排查兼容性后在工作台「我的采集」手动解除熔断。`;
-      for (const admin of admins) enqueue(db, { ...cfg, channel: 'feishu' }, 'collector-circuit-open', target, String(alert.id), admin, body, at);
-      if (cfg.channel === 'feishu' && cfg.chatId) {
+      for (const admin of circuitAdmins()) enqueue(db, { ...cfg, channel: 'feishu' }, 'collector-circuit-open', target, String(alert.id), admin, body, at);
+      if (cfg.chatId) {
         enqueue(db, { ...cfg, channel: 'feishu' }, 'collector-circuit-open', target, String(alert.id), cfg.chatId, body, at);
       }
     }
@@ -386,6 +397,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
         const body = String(lead.name).slice(0, 80) + ' · ' + labels.handoff + '，请查看客户卡。';
         enqueue(db, cfg, 'handoff', lead.id, event.id, receiver, body, at, event.toOwner?.id);
       }
+      planAssigned(db, cfg, lead, responses.get(lead.id), recipient, at);
       if (cfg.firstResponseAlerts) planFirstResponse(db, cfg, lead, responses.get(lead.id), recipient, at);
       if (cfg.followupResponseAlerts) planFollowupResponse(db, cfg, lead, followups.get(lead.id), at);
     }
@@ -497,6 +509,8 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
   function timeoutGate(row, cfg, channel, appId, stopped, groupDelivery) {
     if (stopped() || sandbox?.settings?.().enabled) throw skipDelivery('通知投递状态已变化');
     const latest = settings(readConfig());
+    const disabled = disabledTimeout(row.type, latest);
+    if (disabled) throw skipDelivery(disabled);
     if (!latest.enabled || latest.channel !== channel || row.channel !== channel ||
         (channel === 'feishu' && appId !== feishu.appId()) ||
         (channel === 'wecom' && ['corpId', 'agentId', 'secret'].some(key => latest[key] !== cfg[key]))) {
@@ -534,13 +548,18 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
     return followup || first;
   }
 
-  function skipMutedQueue(db, leads, responses, at) {
+  function skipIneligibleTimeouts(db, cfg, leads, responses, at) {
     const byId = new Map(leads.map(lead => [lead.id, lead]));
     const queued = db.prepare(`SELECT * FROM wecom_notifications WHERE next_at IS NOT NULL AND
-      type IN ('first-response-5','first-response-15','first-response-30','followup-response-30','followup-response-60')`);
+      type IN ('first-response','first-response-5','first-response-15','first-response-30','followup-response-30','followup-response-60')`);
     const skip = db.prepare(`UPDATE wecom_notifications SET status = 'skipped', reason = ?, next_at = NULL, updated = ?
       WHERE type = ? AND lead = ? AND batch = ? AND recipient = ? AND next_at IS NOT NULL`);
     for (const row of queued.all()) {
+      const disabled = disabledTimeout(row.type, cfg);
+      if (disabled) {
+        skip.run(disabled, at, row.type, row.lead, row.batch, row.recipient);
+        continue;
+      }
       const lead = byId.get(row.lead);
       if (!lead || (row.owner_id && lead.owner?.id !== row.owner_id)) continue;
       const since = Date.parse(row.round_since || responses.get(row.lead)?.enteredAt || lead.enteredAt);
@@ -564,7 +583,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
         db.exec('BEGIN IMMEDIATE');
         try {
           plan(db, at, cfg, leads, responses, followups);
-          skipMutedQueue(db, leads, responses, at);
+          skipIneligibleTimeouts(db, cfg, leads, responses, at);
           db.exec('COMMIT');
         } catch (error) {
           try { db.exec('ROLLBACK'); } catch {}
@@ -584,15 +603,22 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
         WHERE type = ? AND lead = ? AND batch = ? AND recipient = ? AND next_at = ? AND attempts = ?`);
       for (const row of due) {
         if (stopped()) break;
-        const channel = row.type === 'trusted-ip-changed' ? 'feishu' : cfg.channel;
+        const securityNotice = collectorSecurityNotice(row.type);
+        const forceFeishu = securityNotice || row.type === 'trusted-ip-changed';
+        const channel = forceFeishu ? 'feishu' : cfg.channel;
         const key = [row.type, row.lead, row.batch, row.recipient];
         const compare = [...key, row.next_at, row.attempts];
         const time = now();
+        const disabled = disabledTimeout(row.type, settings(readConfig()));
+        if (disabled) {
+          finishUnsent.run('skipped', disabled, null, time, row.channel, ...compare);
+          continue;
+        }
         let response;
         let lead;
         let reason = '';
         const groupDelivery = groupTimeoutType(row.type) && (channel === 'feishu' || row.channel === 'feishu');
-        if (row.recipient && !groupDelivery && row.type !== 'trusted-ip-changed' &&
+        if (row.recipient && !groupDelivery && !forceFeishu &&
             directory?.canReceiveCustomer && !directory.canReceiveCustomer(row.recipient)) reason = '收件人已无客资权限';
         if (['daily-overdue', 'overdue'].includes(row.type) ||
             (!groupDelivery && ['first-response-15', 'first-response-30'].includes(row.type))) {
@@ -652,7 +678,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
           finishUnsent.run('skipped', reason, null, time, row.channel, ...compare);
           continue;
         }
-        if (!settings(readConfig()).enabled) {
+        if (!securityNotice && !settings(readConfig()).enabled) {
           finishUnsent.run('dry-run', '', null, time, channel, ...compare);
           continue;
         }
@@ -664,12 +690,18 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
           let mentions;
           let chatId;
           let tenant;
-          const preSend = groupTimeoutType(row.type) ? () => timeoutGate(row, cfg, channel, appId, stopped, groupDelivery) : undefined;
+          const preSend = securityNotice ? () => {
+            const latest = settings(readConfig());
+            if (stopped() || sandbox?.settings?.().enabled) throw skipDelivery('通知投递状态已变化');
+            const eligible = validChatId(row.recipient) ? row.recipient === latest.chatId : circuitAdmins().includes(row.recipient);
+            if (!eligible || appId !== feishu.appId()) throw skipDelivery('安全告警收件人或飞书应用已变化');
+          } : groupTimeoutType(row.type) ? () => timeoutGate(row, cfg, channel, appId, stopped, groupDelivery) : undefined;
           if (channel === 'wecom') await sendWeCom(row, cfg, preSend);
           else {
             if (!feishu?.configured()) throw deliveryError('飞书通知应用尚未配置', true);
             appId = feishu.appId();
             tenant = feishu.tenantKey?.();
+            if (securityNotice) preSend();
             if (groupDelivery) {
               const people = [row.owner_id, ...(['first-response-30', 'followup-response-60'].includes(row.type) ? directory?.groupAdmins?.() ?? managers(cfg) : [])];
               const matches = await feishu.resolveGroupMentions(row.recipient, people,

@@ -5,6 +5,7 @@ import { isR4Endpoint } from './r4-routes.mjs';
 import { readBody, reply, staticAsset } from './http.mjs';
 import { publicHttpsOrigin, requestPeer, sanitizedHeaders, withRequestPeer, wecomReturnCsp, workbenchCsp } from './trusted-web.mjs';
 import { recordingPath, recordingUploadPath, recordingMediaPath } from '../recording-media.mjs';
+import { collectorDeviceProtocolVersion } from '../collector/protocol.mjs';
 
 const recordingRoutes = new Map([
   [recordingPath, ['GET', 'POST']], [recordingUploadPath, ['POST']], [recordingMediaPath, ['GET', 'HEAD']],
@@ -86,7 +87,7 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
     }
     const args = request.method === 'POST' ? await readBody(request, 64000) : {};
     const callTeam = async payload => {
-      const result = await salesTeam(new Request(base + '/sales/team-api/local-wecom-onboarding', payload
+      const result = await salesTeam(new Request(base + '/sales/team-api/local-wecom-onboarding?collectorPolicyVersion=' + collectorDeviceProtocolVersion, payload
         ? { method: 'POST', headers: { cookie: headers.get('cookie') || '', origin: base, 'content-type': 'application/json' },
           body: JSON.stringify(payload) }
         : { headers }));

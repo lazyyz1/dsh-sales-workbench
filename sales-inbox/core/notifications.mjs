@@ -9,18 +9,33 @@ import { wecomBindingStatus } from '../people.mjs';
 import { actorContext, can } from './authorization.mjs';
 import { projectionValue } from '../store/projection.mjs';
 import { botSettings, updateBotSettings } from './feishu-bot-config.mjs';
-import { normalizeCollectorSettings } from '../collector/protocol.mjs';
+import { dailyTimePattern, normalizeCollectorSettings } from '../collector/protocol.mjs';
 
 export function updateNotificationSettings(config, body, at) {
   const old = config.notify ?? {};
+  const oldCollector = config.collector ?? {};
   const invalid = message => new RequestError(400, message, { code: 'INVALID_NOTIFY' });
   if (body.enabled !== undefined && typeof body.enabled !== 'boolean' ||
       body.channel !== undefined && !['feishu', 'wecom'].includes(body.channel) ||
+      body.collectorMode !== undefined && !['daily_once', 'realtime'].includes(body.collectorMode) ||
+      body.dailyCollectAt !== undefined && (typeof body.dailyCollectAt !== 'string' || !dailyTimePattern.test(body.dailyCollectAt.trim())) ||
+      body.catchupMissedDay !== undefined && typeof body.catchupMissedDay !== 'boolean' ||
+      body.firstResponseAlerts !== undefined && typeof body.firstResponseAlerts !== 'boolean' ||
+      body.followupResponseAlerts !== undefined && typeof body.followupResponseAlerts !== 'boolean' ||
       [body.chatId, body.dailyChatId].some(id => id !== undefined && (typeof id !== 'string' || (id && !validChatId(id))))) {
-    throw invalid('请核对提醒开关、通道和播报群');
+    throw invalid('请核对提醒开关、采集时间、通道和播报群');
   }
-  const current = notificationFields(old);
+  const current = notificationFields(old, oldCollector);
   const { enabled = current.enabled, channel = current.channel, chatId = current.chatId, dailyChatId = current.dailyChatId } = body;
+  const collectorMode = body.collectorMode ?? current.collectorMode;
+  const dailyCollectAt = body.dailyCollectAt !== undefined ? body.dailyCollectAt.trim() : current.dailyCollectAt;
+  const catchupMissedDay = body.catchupMissedDay !== undefined ? body.catchupMissedDay : current.catchupMissedDay;
+  const firstResponseAlerts = body.firstResponseAlerts !== undefined
+    ? body.firstResponseAlerts
+    : (body.collectorMode !== undefined ? collectorMode === 'realtime' : current.firstResponseAlerts);
+  const followupResponseAlerts = body.followupResponseAlerts !== undefined
+    ? body.followupResponseAlerts
+    : (body.firstResponseAlerts !== undefined ? body.firstResponseAlerts : (body.collectorMode !== undefined ? collectorMode === 'realtime' : current.followupResponseAlerts));
   const workHours = (body.start ?? current.start) + '-' + (body.end ?? current.end);
   const values = (prefix, defaults) => defaults.map((value, i) => {
     const input = body[prefix + (i + 1)];
@@ -39,19 +54,27 @@ export function updateNotificationSettings(config, body, at) {
     current.channel !== channel || current.chatId !== chatId)
     ? timestamp : old.deliveryEnabledAt || enabledAt;
   const bot = updateBotSettings(old, body, at);
-  return { ...config, notify: { ...old, enabled, channel, enabledAt, deliveryEnabledAt, workHours, escalationMinutes, followupStages,
-    ...(bot && { bot }),
-    feishu: { ...old.feishu, chatId, dailyChatId } } };
+  return {
+    ...config,
+    collector: { ...oldCollector, mode: collectorMode, dailyAt: dailyCollectAt, catchupMissedDay },
+    notify: { ...old, enabled, channel, enabledAt, deliveryEnabledAt, workHours, escalationMinutes, followupStages,
+      firstResponseAlerts, followupResponseAlerts,
+      ...(bot && { bot }),
+      feishu: { ...old.feishu, chatId, dailyChatId } },
+  };
 }
 
-export function notificationFields(notify = {}) {
+export function notificationFields(notify = {}, collector = {}) {
   const { hours, stages } = firstResponseTiming(notify);
   const followupStages = followupResponseTiming(notify).stages;
+  const normalized = normalizeCollectorSettings({ notify, collector });
   const [start, end] = hours.split('-');
   const [minutes1, minutes2, minutes3] = stages;
   const [followupMinutes1, followupMinutes2] = followupStages;
   return { enabled: notify.enabled === true, enabledAt: notify.enabledAt || '', deliveryEnabledAt: notify.deliveryEnabledAt || notify.enabledAt || '',
     channel: notify.channel === 'wecom' ? 'wecom' : 'feishu', chatId: notify.feishu?.chatId || '', dailyChatId: notify.feishu?.dailyChatId || '',
+    collectorMode: normalized.mode, dailyCollectAt: normalized.dailyAt, catchupMissedDay: normalized.catchupMissedDay,
+    firstResponseAlerts: normalized.firstResponseAlerts, followupResponseAlerts: normalized.followupResponseAlerts,
     hours, stages, followupStages, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2 };
 }
 
@@ -111,6 +134,13 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     collectorCircuitAlerts,
     dailyReviewRows: daily.reviewRows, overdueDailyRows: daily.overdueRows,
     recipients: {
+      circuitAdmins() {
+        return accounts.members().filter(person => {
+          if (person.status !== 'active' || person.feishu_tenant !== companyIdentity()?.tenantKey) return false;
+          const actor = actorContext(person.id, accounts.rolesFor(person));
+          return can(actor, 'people:manage') || can(actor, 'settings:manage');
+        }).map(person => person.id);
+      },
       admins() {
         return accounts.members().filter(person => isBoss(person) && person.status === 'active' &&
           person.feishu_tenant === companyIdentity()?.tenantKey &&
@@ -145,9 +175,10 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     },
   });
   function settingsView() {
-    const cfg = notificationConfig().notify ?? {};
+    const full = notificationConfig();
+    const cfg = full.notify ?? {};
     const service = bot();
-    return { ...notificationFields(cfg), feishuConfigured: feishu.configured(),
+    return { ...notificationFields(cfg, full.collector ?? {}), feishuConfigured: feishu.configured(),
       bot: { ...botSettings(cfg), status: service?.status() ?? { state: 'off' } },
       mutes: service?.viewMutes() ?? { active: [], globalUntil: null },
       linkConfigured: Boolean(noticeLink(cfg.workbenchUrl || gatewayOrigin())) };

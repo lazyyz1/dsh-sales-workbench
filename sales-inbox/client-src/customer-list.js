@@ -14,6 +14,8 @@
       const [installation, setInstallation] = useState(null);
       const [collectorPolicy, setCollectorPolicy] = useState(null);
       const [globalCircuit, setGlobalCircuit] = useState(null);
+      const [canManageCircuit, setCanManageCircuit] = useState(false);
+      const [trippedDevices, setTrippedDevices] = useState([]);
       const [busy, setBusy] = useState(false);
       const [issue, setIssue] = useState('');
       const [notice, setNotice] = useState('');
@@ -25,13 +27,15 @@
         setNotice('');
         try {
           const result = await collectorRequest(body);
-          setDevices(result.devices);
+          setDevices(result.devices || []);
           setInstallation(result.installation);
           if (result.collectorPolicy) setCollectorPolicy(result.collectorPolicy);
           setGlobalCircuit(result.globalCircuitBreaker || null);
+          setCanManageCircuit(Boolean(result.canManageCircuit));
+          setTrippedDevices(Array.isArray(result.trippedDevices) ? result.trippedDevices : []);
           setSelected('');
           if (body?.action === 'revoke') setNotice('已解除配对。这台电脑停止同步。');
-          if (body?.action === 'reset-circuit') setNotice('已解除安全熔断，下次定时采集或手动同步将恢复。');
+          if (body?.action === 'reset-circuit') setNotice(body.global ? '已解除全公司全局熔断（单机异常设备需逐台排查后解除）。' : '已解除该设备安全熔断，下次定时采集或手动同步将恢复。');
         } catch (error) { setIssue(error.message); }
         finally { setBusy(false); }
       }
@@ -46,7 +50,9 @@
         device.state !== 'revoked' && device.guide && h('p', null, device.guide),
         device.circuitBreaker?.tripped && h('div', { className: 'sales-actions', role: 'alert' },
           caption('⚠️ 安全熔断：' + (device.circuitBreaker.wecomVersion ? '企微 ' + device.circuitBreaker.wecomVersion + ' · ' : '') + device.circuitBreaker.detail),
-          button('排查后解除熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: device.id }) })),
+          canManageCircuit
+            ? button('排查后解除熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: device.id }) })
+            : caption('请联系管理员排查企微版本兼容性后解除熔断。')),
         h('small', null, [device.lastCompletedAt ? '最近同步 ' + when(device.lastCompletedAt) +
           (Number.isSafeInteger(device.lastUploaded) ? '，新增 ' + device.lastUploaded + ' 条' : '') : '还没成功同步过',
         device.wecomVersion ? '企微 ' + device.wecomVersion : '',
@@ -73,7 +79,14 @@
             : '当前实时同步模式。'),
         globalCircuit?.tripped && h('div', { className: 'sales-actions', role: 'alert' },
           caption('⚠️ 全公司安全熔断已开启：' + globalCircuit.detail),
-          button('排查后解除全局熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', global: true }) })),
+          canManageCircuit
+            ? button('排查后解除全局熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', global: true }) })
+            : caption('全公司定时采集已暂停，请联系管理员排查兼容性后解除。')),
+        canManageCircuit && trippedDevices.length > 0 && h('div', { className: 'sales-card', role: 'alert' },
+          h('strong', null, '⚠️ 全公司待排查熔断设备（' + trippedDevices.length + ' 台）'),
+          ...trippedDevices.map(item => h('div', { key: item.id, className: 'sales-actions' },
+            caption((item.personName || '员工') + ' · ' + item.name + (item.wecomVersion ? ' · 企微 ' + item.wecomVersion : '') + ' · ' + (item.circuitBreaker?.detail || '采集异常')),
+            button('解除该设备熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: item.id }) })))),
         installation && h('p', { className: 'sales-set-hint' }, installation.message || '下载后解压，双击「安装同步助手.cmd」，再在浏览器里确认这台电脑。配对码 15 分钟内有效。'),
         issue && caption(issue, { role: 'alert' }),
         notice && caption(notice, { role: 'status' }),

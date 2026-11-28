@@ -6,6 +6,7 @@ const validUnion = value => /^on_[A-Za-z0-9_-]{1,125}$/.test(value || '');
 const validUser = value => /^[A-Za-z0-9_.@-]{1,128}$/.test(value || '') && value !== 'all';
 export const validChatId = value => /^oc_[A-Za-z0-9_-]{1,125}$/.test(value || '');
 export const groupTimeoutType = type => /^(?:first-response-(?:5|15|30)|followup-response-(?:30|60))$/.test(type);
+export const collectorSecurityNotice = type => type === 'collector-circuit-open';
 const groupCacheMs = 5 * 60000;
 const plain = content => ({ tag: 'plain_text', content });
 
@@ -15,9 +16,9 @@ export function noticeCredentials(notify = {}, env = {}) {
     appSecret: custom ? notify.feishu.appSecret || '' : env.DSH_SALES_FEISHU_APP_SECRET || '' };
 }
 
-export function feishuNoticeRecipient(person, appId, tenant, lookupOpenId, preferUserId = false) {
+export function feishuNoticeRecipient(person, appId, tenant, lookupOpenId, preferUserId = false, securityNotice = false) {
   if (!appId || !tenant || person?.status !== 'active' || person.feishu_tenant !== tenant ||
-      ['pending-verify', 'mismatch'].includes(person.wecom_binding_status)) return null;
+      (!securityNotice && ['pending-verify', 'mismatch'].includes(person.wecom_binding_status))) return null;
   const openId = lookupOpenId(person.id, appId, tenant) || (person.feishu_app_id === appId ? person.feishu_open_id : '');
   if (validOpen(openId)) return { type: 'open_id', id: openId };
   if (!preferUserId && validUnion(person.feishu_union_id)) return { type: 'union_id', id: person.feishu_union_id };
@@ -81,7 +82,7 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now = Date.now,
       mentions: new Map(), groups: new Map() };
     return entry;
   }
-  function address(personId) {
+  function address(personId, securityNotice = false) {
     const cfg = readConfig().notify?.feishu;
     const company = companyIdentity();
     const { appId } = credentials();
@@ -90,7 +91,7 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now = Date.now,
     const union = person && directory.feishuUnionIdFor ? directory.feishuUnionIdFor(personId, company?.tenantKey, provider) :
       provider ? undefined : person?.feishu_union_id;
     return feishuNoticeRecipient(person && { ...person, feishu_union_id: union }, appId, company?.tenantKey,
-      (id, app, tenant) => directory.feishuOpenIdFor?.(id, app, tenant), cfg?.idType === 'user_id');
+      (id, app, tenant) => directory.feishuOpenIdFor?.(id, app, tenant), cfg?.idType === 'user_id', securityNotice);
   }
   async function mentionFor(personId) {
     const recipient = address(personId);
@@ -175,8 +176,9 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now = Date.now,
   const resolveGroupMention = async (chatId, personId) => (await resolveGroupMentions(chatId, [personId])).get(personId);
 
   async function send(row, card, { preSend, onReceipt } = {}) {
-    const group = groupTimeoutType(row.type) || row.type === 'test-notify';
-    const recipient = group ? (validChatId(row.recipient) ? { type: 'chat_id', id: row.recipient } : null) : address(row.recipient);
+    const securityNotice = collectorSecurityNotice(row.type);
+    const group = groupTimeoutType(row.type) || row.type === 'test-notify' || (securityNotice && validChatId(row.recipient));
+    const recipient = group ? (validChatId(row.recipient) ? { type: 'chat_id', id: row.recipient } : null) : address(row.recipient, securityNotice);
     if (!recipient) throw Object.assign(new Error('收件人缺少本应用可用的飞书身份或已停用'), { retryable: true });
     const uuid = createHash('sha256').update(JSON.stringify([row.type, row.lead, row.batch, row.recipient])).digest('hex').slice(0, 48);
     let result;

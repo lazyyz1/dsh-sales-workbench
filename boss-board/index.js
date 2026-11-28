@@ -85,7 +85,8 @@ export function apply(ctx) {
             }
             return writeResponse(res, jsonResponse(denied, { error: '请先登录 Harness' }), req.method);
           }
-          const result = await (!isStatic && !denied ? managerFetch(webReq) : service.handleWeb(webReq));
+          const result = await (!isStatic && !denied ? managerFetch(webReq) :
+            service.handleWeb(webReq, { remoteAddress: req.socket?.remoteAddress }));
           await writeResponse(res, result, req.method);
         } catch (error) {
           console.error('[boss-board]', error?.message || error);

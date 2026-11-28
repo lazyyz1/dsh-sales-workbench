@@ -1,19 +1,25 @@
 import assert from 'node:assert/strict';
 import { randomBytes, createHash } from 'node:crypto';
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createCollectionSchedule, scheduledTimestamp } from '../sales-inbox/collector/schedule.mjs';
 import { createCollectorAssistant } from '../sales-inbox/collector/assistant.mjs';
-import { collectorProtocolVersion, normalInterval, normalizeCollectorSettings } from '../sales-inbox/collector/protocol.mjs';
+import { collectorDeviceProtocolVersion as collectorProtocolVersion, normalInterval, normalizeCollectorSettings } from '../sales-inbox/collector/protocol.mjs';
+import { archiveFailureCode, createArchiveRuntime } from '../sales-inbox/collector/archive-runtime.mjs';
+import { createAutomaticCollection, createCollectionLock } from '../sales-inbox/collector/automatic-collection.mjs';
 import { collectionFreshness } from '../sales-inbox/employee-collection-status.mjs';
 import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
+import { createFeishuNotify } from '../sales-inbox/feishu-notify.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
 import { makeCollectorPackage } from '../scripts/build-collector.mjs';
-import { fixtureOwn, fixturePeer, fixtureSource, syntheticArchive } from './archive-fixture.mjs';
+import { fixtureOwn, fixtureSource, syntheticArchive } from './archive-fixture.mjs';
 
 const origin = 'https://collector.example.test';
 const corpId = 'wwCircuitTest';
@@ -49,7 +55,7 @@ function appFixture(t, initialAt = Date.parse('2026-11-28T10:00:00+08:00')) {
     clock: { now: () => at },
     fetch: () => assert.fail('unexpected external fetch'),
     config: {
-      workerHome: folder, archiveHome: folder, prepareHost: false, syncDaemon: false, env: {},
+      workerHome: folder, archiveHome: folder, prepareHost: false, syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: randomBytes(32).toString('hex') },
       createFeishuLogin(args) { accounts = args.accounts; return { teamAppId: () => 'cli_fixture' }; },
     },
   });
@@ -60,12 +66,12 @@ function appFixture(t, initialAt = Date.parse('2026-11-28T10:00:00+08:00')) {
     headers: { ...(user ? { cookie: user.cookie } : {}), ...(token ? { authorization: 'Bearer ' + token } : {}), 'content-type': 'application/json', origin },
     ...(body ? { method: 'POST', body: JSON.stringify(body) } : {}),
   }));
-  function login(key, name, admin = false) {
+  function login(key, name, admin = false, linked = true) {
     const ident = { appId: 'cli_fixture', openId: key, name, tenantKey };
     const res = accounts.loginCompanyFeishu(ident, { tenantKey }, false);
     const cookie = res.headers.get('set-cookie').split(';')[0];
     const session = accounts.teamSession(cookie, ident.appId, tenantKey);
-    accounts.linkWeCom(session, { corpId, userId: key, name }, 'verified');
+    if (linked) accounts.linkWeCom(session, { corpId, userId: key, name }, 'verified');
     if (admin) accounts.setTeamOwner(session.person.id, ident.appId, tenantKey);
     return { cookie, person: session.person, userId: key };
   }
@@ -99,6 +105,11 @@ test('default collector policy is daily_once at 18:30 with first-response broadc
   assert.equal(pol.dailyAt, '18:30');
   assert.equal(pol.interval, normalInterval);
   assert.equal(pol.circuitOpen, false);
+  const old = await (await app.request('collector-device', { token, body: { action: 'policy', collectorProtocolVersion: 2 } })).json();
+  assert.equal(old.backfill, false);
+  assert.equal(old.code, 'COLLECTOR_UPGRADE_REQUIRED');
+  assert.equal((await app.request('local-wecom-onboarding', { user: seller })).status, 426);
+  assert.equal((await app.request('local-wecom-onboarding?collectorPolicyVersion=' + collectorProtocolVersion, { user: seller })).status, 200);
 
   // Daytime freshness in daily_once mode is NOT falsely stale before 20:00
   const freshDaytime = collectionFreshness({ lastSuccessAt: Date.parse('2026-11-27T18:31:00+08:00') }, Date.parse('2026-11-28T15:00:00+08:00'), undefined, cfg);
@@ -159,22 +170,75 @@ test('daily_once schedule collects once at 18:30, skips daytime, retries failed 
   assert.equal(runs.length, 3);
 });
 
+test('first install records its business day and a restarted assistant can catch up the missed evening', async () => {
+  let at = Date.parse('2026-11-28T10:00:00+08:00');
+  let state;
+  let runs = 0;
+  const start = () => createCollectionSchedule({
+    now: () => at,
+    policy: async () => ({ mode: 'daily_once', dailyAt: '18:30' }),
+    getState: () => state, setState: next => { state = next; },
+    collect: async () => { runs++; return { outcome: 'success' }; },
+  });
+  await start().run();
+  assert.equal(state.lastKnownDay, '2026-11-28');
+  assert.equal(state.lastCompletedDay, '');
+  at = Date.parse('2026-11-29T09:00:00+08:00');
+  await start().run();
+  assert.equal(runs, 2);
+  assert.equal(state.lastCompletedDay, '2026-11-28');
+});
+
+test('23:30 runs inside its cross-midnight window and a persisted cooldown survives a restart', async () => {
+  let at = Date.parse('2026-11-28T23:30:00+08:00');
+  let state = { initialSyncDone: true, lastCompletedDay: '2026-11-27' };
+  let runs = 0;
+  let result = { outcome: 'failed', reason: 'upload-failed' };
+  const start = () => createCollectionSchedule({
+    now: () => at,
+    policy: async () => ({ mode: 'daily_once', dailyAt: '23:30', catchupMissedDay: false }),
+    getState: () => state, setState: next => { state = next; },
+    collect: async () => { runs++; return result; },
+  });
+  await start().run();
+  assert.equal(runs, 1);
+  at += 15000;
+  const uploadRetry = start();
+  await uploadRetry.run();
+  assert.equal(runs, 1);
+  assert.equal(uploadRetry.nextDue, state.retryAfter);
+  at = state.retryAfter;
+  result = { outcome: 'failed', reason: 'collect-failed' };
+  await uploadRetry.run();
+  assert.equal(runs, 2);
+  assert.equal(state.retryAfter, Date.parse('2026-11-29T23:30:00+08:00'));
+  at = Date.parse('2026-11-29T00:15:00+08:00');
+  await start().run();
+  assert.equal(runs, 2);
+  state.retryAfter = 0;
+  result = { outcome: 'success' };
+  await start().run();
+  assert.equal(runs, 3);
+  assert.equal(state.lastCompletedDay, '2026-11-28');
+});
+
 test('local circuit breaker stops archive immediately, trips on WeCom version update or HTTP reject, and recovers after admin reset', async t => {
   const app = appFixture(t, Date.parse('2026-11-28T18:30:00+08:00'));
   const seller = app.login('seller-cb', '测试销售');
+  const admin = app.login('admin-cb', '管理员', true);
   const { id: deviceId, token } = await app.pair(seller, 'SALES-PC');
   const archive = syntheticArchive(t);
   archive.message('m1');
   archive.message('m2', { direction: 'outgoing', from: fixtureOwn, at: '2026-11-28T18:01:00+08:00' });
 
   let wecomVersion = '4.1.30.6000';
-  let shouldReject = false;
+  let rejectReport = true;
   let stopCalls = 0;
   let collectCalls = 0;
   const device = { origin, token, installation: 'inst-cb', lastWeComVersion: '4.1.30.6000', scheduleState: { initialSyncDone: true, lastCompletedDay: '2026-11-27' } };
   const agent = createCollectorAssistant({
     root: archive.folder, archiveHome: archive.archiveHome, device, version: '1.0.0',
-    storage: { write: async () => {} }, now: app.now, jitterMs: 0, log: () => {},
+    storage: { write: async () => {} }, now: () => app.now() + 60 * 60000, jitterMs: 0, log: () => {},
     checkClient: async () => ({ running: true, loggedIn: true }),
     checkCollector: async () => 'idle',
     discoverAccounts: () => [{ id: fixtureSource, directory: 'fixture' }],
@@ -182,21 +246,32 @@ test('local circuit breaker stops archive immediately, trips on WeCom version up
     stopArchive: async () => { stopCalls++; },
     async collect() {
       collectCalls++;
-      if (shouldReject) throw Object.assign(new Error('WeComArchive 返回 500：decrypt failed'), { code: 'ARCHIVE_REJECTED' });
       archive.collected('batch-' + collectCalls, new Date(app.now()).toISOString());
     },
-    fetchImpl: (url, init) => app.core.routes.get('/sales/team-api')(new Request(url, init)),
+    fetchImpl: (url, init) => {
+      if (init.body && JSON.parse(init.body).state === 'circuit-open' && rejectReport) throw new Error('fixture network unavailable');
+      return app.core.routes.get('/sales/team-api')(new Request(url, init));
+    },
   });
 
-  // Simulate WeCom upgrading to new version and failing -> must trip circuit breaker immediately and stopArchive
+  // A version change trips before reading and the failed report survives until a policy poll.
   wecomVersion = '4.1.32.6005';
-  shouldReject = true;
   await agent.tick(true);
   assert.equal(agent.status, 'circuit-open');
   assert.equal(device.circuitBreaker?.tripped, true);
   assert.equal(device.circuitBreaker?.reason, 'wecom-version-changed');
   assert.equal(device.circuitBreaker?.wecomVersion, '4.1.32.6005');
   assert.ok(stopCalls >= 1, 'archive must be terminated on circuit trip');
+  assert.equal(collectCalls, 0);
+  assert.equal(device.circuitBreaker.reported, false);
+  assert.equal((await (await app.request('collector', { user: admin })).json()).trippedDevices.length, 0);
+  rejectReport = false;
+  await agent.heartbeat();
+  assert.equal(device.circuitBreaker.reported, true);
+  const listing = await (await app.request('collector', { user: admin })).json();
+  assert.equal(listing.canManageCircuit, true);
+  assert.equal(listing.trippedDevices[0].circuitBreaker.trippedAt, app.now());
+  assert.ok(device.circuitBreaker.trippedAt > app.now());
 
   // Subsequent ticks must NEVER call collect again while circuit is open
   const before = collectCalls;
@@ -208,13 +283,14 @@ test('local circuit breaker stops archive immediately, trips on WeCom version up
   const syncRes = await app.request('collector', { user: seller, body: { action: 'request-sync', id: deviceId } });
   assert.equal(syncRes.status, 409);
 
-  // Admin/user resets circuit breaker -> next policy poll clears local circuit breaker
+  const ownReset = await app.request('collector', { user: seller, body: { action: 'reset-circuit', id: deviceId } });
+  assert.equal(ownReset.status, 403);
   app.advance(5000);
-  const resetRes = await app.request('collector', { user: seller, body: { action: 'reset-circuit', id: deviceId } });
+  const resetRes = await app.request('collector', { user: admin, body: { action: 'reset-circuit', id: deviceId } });
   assert.equal(resetRes.status, 200);
-  shouldReject = false;
   await agent.heartbeat();
   assert.equal(device.circuitBreaker, undefined);
+  assert.equal(device.lastWeComVersion, wecomVersion);
 });
 
 test('two tripped devices trigger global company circuit breaker, Feishu alert, and Boss Board danger alert', async t => {
@@ -249,7 +325,13 @@ test('two tripped devices trigger global company circuit breaker, Feishu alert, 
   const boardRes = await app.core.bossBoardHost.readSalesBoard({
     range: 'today', timezone: 'Asia/Shanghai', asOf: new Date(app.now()).toISOString(),
   }, app.core.bossBoardHost.harnessBossActor());
-  assert.ok(boardRes.alerts.some(a => a.category === 'system' && a.severity === 'danger' && /安全熔断/.test(a.label)));
+  const alert = boardRes.alerts.find(a => a.alertKind === 'circuit-open' && !a.personId);
+  assert.equal(alert.severity, 'danger');
+  assert.equal(alert.at, new Date(app.now()).toISOString());
+  assert.ok(alert.id);
+  assert.equal(boardRes.status, 'delayed');
+  assert.equal(boardRes.members.find(row => row.personId === s3.person.id).circuitOpen, true);
+  assert.ok(Object.hasOwn(boardRes.members[0], 'freshness'));
 
   // Notifications: daily_once skips first-response broadcasts AND enqueues collector-circuit-open alert!
   const sent = [];
@@ -271,9 +353,221 @@ test('two tripped devices trigger global company circuit breaker, Feishu alert, 
   assert.ok(sent.some(row => row.type === 'collector-circuit-open'), 'must send collector-circuit-open Feishu alert');
 
   // Boss resets global circuit breaker -> Device 3 policy unlocks!
+  const sellerView = await (await app.request('collector', { user: s1 })).json();
+  assert.equal(sellerView.canManageCircuit, false);
+  assert.equal(sellerView.trippedDevices, undefined);
+  assert.equal((await app.request('collector', { user: s1, body: { action: 'reset-circuit', global: true } })).status, 403);
   app.advance(5000);
   const resetGlobal = await app.request('collector', { user: boss, body: { action: 'reset-circuit', global: true } });
   assert.equal(resetGlobal.status, 200);
+  const { trippedDevices } = await resetGlobal.json();
+  assert.deepEqual(new Set(trippedDevices.map(row => row.id)), new Set([d1.id, d2.id]));
+  assert.equal(trippedDevices.find(row => row.id === d2.id).personName, '销售B');
+  const globalBreaker = app.storage.doc('collector-circuit-breaker').get(tenantKey);
+  assert.equal(globalBreaker.resetBy, boss.person.id);
+  assert.equal(globalBreaker.resetAt, app.now());
   const pol3After = await (await app.request('collector-device', { token: d3.token, body: { action: 'policy', collectorProtocolVersion } })).json();
   assert.equal(pol3After.circuitOpen, false);
+  assert.ok(pol3After.circuitResetSeq > pol3.circuitResetSeq);
+  const polAfter = async token => (await app.request('collector-device', { token, body: { action: 'policy', collectorProtocolVersion } })).json();
+  assert.equal((await polAfter(d1.token)).circuitOpen, true);
+  assert.equal((await polAfter(d2.token)).circuitOpen, true);
+  assert.equal((await app.request('collector', { user: boss, body: { action: 'reset-circuit', id: d1.id } })).status, 200);
+  const resetDevice = await polAfter(d1.token);
+  assert.equal(resetDevice.circuitOpen, false);
+  assert.ok(resetDevice.circuitResetSeq > pol3After.circuitResetSeq);
+  assert.equal((await polAfter(d2.token)).circuitOpen, true);
+  assert.equal((await app.request('collector', { user: boss, body: { action: 'reset-circuit', global: true, clearDevices: true } })).status, 200);
+  assert.equal((await polAfter(d2.token)).circuitOpen, false);
+});
+
+test('ordinary failures and duplicate reports cannot escalate a circuit or clear it with a successful receipt', async t => {
+  const app = appFixture(t);
+  const admin = app.login('admin-filter', '管理员', true);
+  const seller = app.login('seller-filter', '销售');
+  const unbound = app.login('unbound-filter', '未绑定销售', false, false);
+  assert.equal((await app.request('collector', { user: unbound, body: { action: 'reset-circuit', global: true } })).status, 403);
+  const ordinary = await app.pair(seller, '网络故障');
+  const rejected = await app.pair(seller, '接口拒绝');
+  const devices = app.storage.doc('collector-devices');
+  const report = (device, state, breaker) => app.request('collector-device', { token: device.token,
+    body: { action: 'report', collectorProtocolVersion, state, uploaded: 0, pendingClaim: 0, circuitBreaker: breaker } });
+  await report(ordinary, 'circuit-open', { reason: 'repeated-collect-failure', trippedAt: app.now() + 86400000 });
+  await report(rejected, 'circuit-open', { reason: 'archive-rejected', trippedAt: 1, resetSeq: 0 });
+  const first = devices.get(rejected.id).circuitBreaker.trippedAt;
+  assert.equal(first, app.now());
+  app.advance(1000);
+  await report(rejected, 'circuit-open', { reason: 'incompatible' });
+  assert.equal(devices.get(rejected.id).circuitBreaker.trippedAt, first);
+  assert.equal(app.storage.doc('collector-circuit-breaker').get(tenantKey)?.tripped, undefined);
+  devices.update(rejected.id, row => ({ ...row, verifiedState: true, verifiedAt: app.now(),
+    verifiedUntil: app.now() + 60000, sourceConfirmed: true }));
+  assert.equal((await report(rejected, 'ok')).status, 200);
+  assert.equal(devices.get(rejected.id).state, 'circuit-open');
+  assert.equal(devices.get(rejected.id).circuitBreaker.tripped, true);
+
+  const crossTenant = await app.pair(seller, '其他租户');
+  devices.update(crossTenant.id, row => ({ ...row, tenant: 'other-tenant' }));
+  assert.equal((await app.request('collector', { user: admin, body: { action: 'reset-circuit', id: crossTenant.id } })).status, 404);
+  await app.request('collector', { user: admin, body: { action: 'reset-circuit', id: rejected.id } });
+  assert.equal((await report(rejected, 'circuit-open', { reason: 'archive-rejected', resetSeq: 0 })).status, 200);
+  assert.equal(devices.get(rejected.id).circuitBreaker, undefined);
+});
+
+test('disabled local breaker lets an updated WeCom read proceed, while a server circuit stops an in-flight read', async t => {
+  const archive = syntheticArchive(t);
+  const entered = Promise.withResolvers();
+  const finish = Promise.withResolvers();
+  let circuitOpen = false;
+  let stopped = 0;
+  const states = [];
+  const device = { origin, token: 'fixture.token', installation: 'disabled-breaker', lastWeComVersion: '1.0.0' };
+  const agent = createCollectorAssistant({
+    root: archive.folder, archiveHome: archive.archiveHome, device, version: '1.0.0', jitterMs: 0,
+    storage: { write: async () => {} }, log: () => {},
+    now: () => Date.parse('2026-11-28T18:30:00+08:00'),
+    checkClient: async () => ({ running: true, loggedIn: true }),
+    checkCollector: async () => 'idle',
+    discoverAccounts: () => [{ id: fixtureSource, directory: 'fixture' }],
+    readWeComVersion: async () => '2.0.0',
+    async stopArchive() { stopped++; finish.resolve(); },
+    async collect() { entered.resolve(); await finish.promise; },
+    async fetchImpl(url, init) {
+      const body = JSON.parse(init.body);
+      if (body.action === 'policy') {
+        return Response.json({ mode: 'daily_once', backfill: !circuitOpen, circuitBreakerEnabled: false, circuitOpen });
+      }
+      states.push(body.state);
+      return Response.json({ ok: true });
+    },
+  });
+  const active = agent.tick(true);
+  await Promise.race([entered.promise, active.then(() => assert.fail('the disabled local breaker blocked collection'))]);
+  circuitOpen = true;
+  await agent.heartbeat();
+  assert.ok(stopped >= 1);
+  await active;
+  assert.equal(agent.status, 'circuit-open');
+  assert.equal(device.circuitBreaker, undefined);
+  assert.deepEqual(states, ['busy']);
+  assert.equal(archiveFailureCode(403), 'ARCHIVE_REJECTED');
+  assert.equal(archiveFailureCode(500), 'ARCHIVE_REQUEST_FAILED');
+  assert.equal(archiveFailureCode(500, 'unsupported version'), 'INCOMPATIBLE');
+});
+
+test('the real Feishu adapter sends security notices to admins and groups with normal delivery disabled', async t => {
+  const folder = tempDir(t);
+  const config = { notify: { enabled: false, channel: 'wecom', feishu: { chatId: 'oc_security', appId: 'cli_security', appSecret: 'fixture' } } };
+  const sent = [];
+  const readConfig = () => config;
+  const directory = {
+    get: () => ({ id: 'admin', status: 'active', feishu_tenant: tenantKey, feishu_app_id: 'cli_security',
+      feishu_open_id: 'ou_security', wecom_binding_status: 'mismatch' }),
+    circuitAdmins: () => ['admin'],
+    canReceiveCustomer: () => false,
+  };
+  let sandboxEnabled = false;
+  const sandbox = { settings: () => ({ enabled: sandboxEnabled }), check() {
+    if (sandboxEnabled) assert.fail('sandboxed delivery reached the adapter');
+  } };
+  const feishu = createFeishuNotify({ readConfig, env: {}, directory, companyIdentity: () => ({ tenantKey }), sandbox,
+    fetchImpl: async (url, init) => {
+      const parsed = new URL(url);
+      if (parsed.pathname.includes('tenant_access_token')) {
+        return Response.json({ code: 0, tenant_access_token: 'fixture-token', expire: 7200 });
+      }
+      const body = JSON.parse(init.body);
+      sent.push([parsed.searchParams.get('receive_id_type'), body.receive_id]);
+      return Response.json({ code: 0, data: { message_id: 'om_' + sent.length } });
+    } });
+  let eventId = 'event-1';
+  const notifier = createNotifications({ folder, readConfig, sandbox, feishu, recipients: directory,
+    loadLeads: () => [], peopleFor: () => [], collectorCircuitAlerts: () => [{ id: eventId, scope: 'global' }] });
+  await notifier.tick();
+  assert.deepEqual(sent, [['open_id', 'ou_security'], ['chat_id', 'oc_security']]);
+  assert.equal(notifier.status().recent.filter(row => row.status === 'sent' && row.channel === 'feishu').length, 2);
+  sandboxEnabled = true;
+  eventId = 'event-2';
+  await notifier.tick();
+  assert.equal(sent.length, 2);
+});
+
+test('switching off followup cancels queued tasks even before they are due', async t => {
+  const folder = tempDir(t);
+  const config = { notify: { enabled: true, firstResponseAlerts: true, followupResponseAlerts: true } };
+  const at = Date.parse('2026-11-28T10:00:00+08:00');
+  const notifier = createNotifications({ folder, readConfig: () => config, now: () => at,
+    loadLeads: () => [], peopleFor: () => [], fetchImpl: () => assert.fail('unexpected delivery') });
+  await notifier.tick();
+  const db = new DatabaseSync(join(folder, 'wecom-notifications.sqlite'));
+  try {
+    db.prepare(`INSERT INTO wecom_notifications (type, lead, batch, recipient, body, status, reason, next_at, updated)
+      VALUES ('followup-response-30', 'lead', 'round', 'oc_group', 'old pending notice', 'pending', '', ?, ?)`).run(at + 60000, at);
+    config.notify.followupResponseAlerts = false;
+    await notifier.tick();
+    const row = db.prepare("SELECT status, next_at, reason FROM wecom_notifications WHERE batch = 'round'").get();
+    assert.deepEqual({ ...row }, { status: 'skipped', next_at: null, reason: '跟进超时提醒已关闭' });
+  } finally { db.close(); }
+});
+
+test('desktop resumes archived uploads while WeCom is closed and retries rejected rows without a version change', async t => {
+  const archive = syntheticArchive(t);
+  archive.message('a');
+  let nativeReads = 0;
+  let running = true;
+  let loseUpload = true;
+  let rejectRow = true;
+  const batches = [];
+  const now = () => Date.parse('2026-11-28T18:30:00+08:00');
+  const session = {
+    isCurrent: () => true,
+    async report() {},
+    async onboard(body) {
+      if (body.action === 'identify') return { eligible: true, admission: 'fixture-admission', startAt: 0 };
+      if (body.action !== 'batch') return { ok: true };
+      batches.push(body);
+      if (loseUpload) throw new Error('fixture outage');
+      return { rejectedMessages: rejectRow ? [{ index: 0 }] : [] };
+    },
+  };
+  const start = () => createAutomaticCollection({
+    archiveHome: archive.archiveHome, stateFile: join(archive.folder, 'checkpoint.json'),
+    desktop: { installation: 'offline-resume', verify: async () => ({ state: 'ok' }) },
+    lock: createCollectionLock(), sessionFor: () => session, now, log: () => {},
+    checkOffice: () => true, checkClient: () => ({ running, loggedIn: running }), checkCollector: () => 'idle',
+    discoverAccounts: () => [{ id: fixtureSource, directory: 'fixture' }],
+    async collect() { archive.collected('batch-' + ++nativeReads, new Date(now()).toISOString()); },
+  });
+  assert.equal((await start().tick()).reason, 'upload-failed');
+  running = false;
+  loseUpload = false;
+  const archived = readFileSync(archive.file);
+  rmSync(archive.file);
+  const partial = await start().tick();
+  assert.equal(partial.reason, 'pending-repair');
+  assert.equal(partial.pendingRepair, 1);
+  assert.equal(nativeReads, 1);
+  assert.equal(batches[1].batch, batches[0].batch);
+  running = true;
+  rejectRow = false;
+  writeFileSync(archive.file, archived);
+  const repaired = await start().tick();
+  assert.equal(repaired.outcome, 'success');
+  assert.equal(repaired.pendingRepair, 0);
+  assert.equal(repaired.uploaded, 1);
+  assert.equal(batches[2].messages[0].id, batches[0].messages[0].id);
+});
+
+test('desktop refuses an unowned archive listener even if it answers health checks', async t => {
+  const paths = [];
+  const listener = createServer((req, res) => { paths.push(req.url); res.end('{}'); }).listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  t.after(() => new Promise(resolve => listener.close(resolve)));
+  const runtime = createArchiveRuntime({
+    archiveAddress: '127.0.0.1:' + listener.address().port, archiveExecutable: 'fixture-archive.exe', isolated: true,
+  });
+  await assert.rejects(runtime.collectNow({ archiveHome: tempDir(t) }), { code: 'ARCHIVE_PORT_IN_USE' });
+  assert.equal(await runtime.collectorAvailability(tempDir(t)), 'unavailable');
+  assert.deepEqual(paths, ['/api/v1/health', '/api/v1/health']);
+  assert.equal(listener.listening, true);
 });

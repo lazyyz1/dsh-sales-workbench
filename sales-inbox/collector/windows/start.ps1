@@ -9,6 +9,22 @@ $startedFile = Join-Path $root 'started.json'
 $updateFile = Join-Path $root 'update.json'
 $power = Join-Path $env:SystemRoot 'System32\WindowsPowerShell\v1.0\powershell.exe'
 
+function Stop-OrphanedCollectorArchive {
+    $processes = @(Get-CollectorProcesses $root)
+    if ($processes | Where-Object Name -eq 'node.exe') { return }
+    foreach ($orphan in ($processes | Where-Object Name -eq 'WeComArchive.exe')) {
+        $process = Get-Process -Id $orphan.ProcessId -ErrorAction SilentlyContinue
+        if (!$process -or $process.Path -ne $orphan.ExecutablePath) { continue }
+        try {
+            [void]$process.Handle
+            if (!$process.HasExited -and !($process.CloseMainWindow() -and $process.WaitForExit(1500))) {
+                $process.Kill()
+                if (!$process.WaitForExit(3000)) { throw 'An orphaned archive process is still running.' }
+            }
+        } finally { $process.Dispose() }
+    }
+}
+
 function Start-CollectorApp([string]$Version) {
     $directory = Join-Path (Join-Path $root 'versions') $Version
     Remove-Item -LiteralPath $startedFile -Force -ErrorAction SilentlyContinue
@@ -49,7 +65,10 @@ try {
     $crashes = 0
     while ($true) {
         if (Test-Path -LiteralPath $exitRequest) { break }
-        if (!$app -or $app.HasExited) { $app = Start-CollectorApp $version }
+        if (!$app -or $app.HasExited) {
+            Stop-OrphanedCollectorArchive
+            $app = Start-CollectorApp $version
+        }
         $since = [DateTime]::UtcNow
         $app.WaitForExit()
         if (Test-Path -LiteralPath $exitRequest) { break }

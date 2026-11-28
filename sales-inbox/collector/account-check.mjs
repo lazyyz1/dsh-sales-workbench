@@ -1,7 +1,10 @@
+import { maxAccountSample } from './protocol.mjs';
+
+export { maxAccountSample };
+
 // A name alone cannot identify a local account. Count distinct, uniquely matched customers.
 const minimumMatches = 2;
 const minimumRatio = 0.3;
-export const maxAccountSample = 24;
 const normalize = value => typeof value === 'string' ? value.normalize('NFKC').toLowerCase().replace(/\s+/g, '') : '';
 
 export function archiveNameConflicts(observed, expected) {

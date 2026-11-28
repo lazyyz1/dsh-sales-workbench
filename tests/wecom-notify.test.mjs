@@ -81,6 +81,7 @@ function setup(t, overrides = {}) {
   const requests = [];
   let time = Date.parse(at('09:00'));
   let tokens = 0;
+  let onToken = () => {};
   let send = () => json({ errcode: 0 });
   const create = () => createNotifications({
     folder, now: () => time, readConfig: () => config, loadLeads: () => leads,
@@ -94,7 +95,10 @@ function setup(t, overrides = {}) {
     knownMembers: () => ['alice', 'bob'],
     fetchImpl(url, options) {
       requests.push(url.pathname);
-      if (url.pathname.endsWith('/gettoken')) return json({ errcode: 0, access_token: 'token-' + ++tokens, expires_in: 600 });
+      if (url.pathname.endsWith('/gettoken')) {
+        onToken();
+        return json({ errcode: 0, access_token: 'token-' + ++tokens, expires_in: 600 });
+      }
       assert.equal(url.pathname, '/cgi-bin/message/send');
       assert.equal(options.method, 'POST');
       const payload = JSON.parse(options.body);
@@ -103,7 +107,8 @@ function setup(t, overrides = {}) {
     },
   });
   const clock = value => { time = Date.parse(value); };
-  return { create, leads, messages, matched, calls, requests, clock, config, onSend: fn => { send = fn; } };
+  return { create, leads, messages, matched, calls, requests, clock, config,
+    onSend: fn => { send = fn; }, onToken: fn => { onToken = fn; } };
 }
 
 test('new assignment sends once across restart and backfill never sends assignment or first response', async t => {
@@ -240,6 +245,46 @@ test('first-response retries stop after an outgoing message is recorded', async 
   await env.create().tick();
   assert.equal(env.calls.length, 1);
   assert.ok(env.create().status().recent.every(row => row.status === 'skipped'));
+});
+
+test('disabling first-response cancels queued retries without canceling new assignments', async t => {
+  const env = setup(t);
+  const lead = customer('旧首响重试');
+  delete lead.events[0].wecomNotice;
+  env.leads.push(lead);
+  env.matched.add(lead.id);
+  env.clock(at('09:05'));
+  env.onSend(() => json({ errcode: 45009 }));
+  const notifier = env.create();
+  await notifier.tick();
+  assert.equal(env.calls.length, 1);
+  assert.equal(notifier.status().recent[0].status, 'failed');
+  env.config.notify.firstResponseAlerts = false;
+  env.config.notify.followupResponseAlerts = false;
+  env.leads.push(customer('新客仍通知'));
+  env.onSend(() => json({ errcode: 0 }));
+  await notifier.tick();
+  const recent = notifier.status().recent;
+  assert.equal(recent.find(row => row.type === 'first-response-5').reason, '首响超时提醒已关闭');
+  assert.equal(recent.find(row => row.type === 'assigned').status, 'sent');
+  env.clock(at('09:07'));
+  await notifier.tick();
+  assert.equal(env.calls.length, 2);
+});
+
+test('a first-response switch flipped during token acquisition also prevents sending', async t => {
+  const env = setup(t);
+  const lead = customer('投递前关闭');
+  delete lead.events[0].wecomNotice;
+  env.leads.push(lead);
+  env.matched.add(lead.id);
+  env.clock(at('09:05'));
+  env.onToken(() => { env.config.notify.firstResponseAlerts = false; });
+  const notifier = env.create();
+  await notifier.tick();
+  assert.deepEqual(env.requests, ['/cgi-bin/gettoken']);
+  assert.equal(notifier.status().recent[0].status, 'skipped');
+  assert.equal(notifier.status().recent[0].reason, '首响超时提醒已关闭');
 });
 
 test('an enabled notifier records an unresolved owner as skipped without fetching a token', async t => {

@@ -159,6 +159,7 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
       brokenSync.push(person.name + (Number.isFinite(source.evidenceCutoffAt) ? '（停在 ' + md(source.evidenceCutoffAt) + '）' : ''));
     } else if (!source && person.status === 'active') brokenSync.push(person.name + '（还没装同步助手）');
     return { personId: person.id, name: person.name, attendance: 'unknown', deviceOnline: online, lastSyncAt: iso(source?.lastSuccessAt),
+      circuitOpen: Boolean(source?.circuitOpen), freshness: source?.freshness || null,
       businessActivity: { followed: sum(row => row.followed, window), phoneCalls: sum(row => row.phoneCalls, window),
         newCustomers: sum(row => row.newCustomers, window) }, daily: today?.dailyStatus || '今天没业务' };
   });
@@ -181,7 +182,7 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
       ? '⚠️ 企微采集已触发全公司安全熔断（暂停自动抓聊天以防封号）：' + (item.detail || '企微版本不兼容或被拒绝')
       : '⚠️ ' + (item.personName || '员工') + ' 企微采集触发安全熔断（已暂停）：' +
         (item.wecomVersion ? '企微 ' + item.wecomVersion + ' · ' : '') + (item.detail || '接口异常');
-    alerts.push({ category: 'system', severity: 'danger', personId: item.personId,
+    alerts.push({ id: item.id, alertKind: 'circuit-open', at: iso(item.trippedAt), category: 'system', severity: 'danger', personId: item.personId,
       label: clip(label), drilldown: { target: 'sales.device' } });
   }
   if (extra.denied.length) alerts.push({ category: 'system', severity: 'info',
@@ -206,8 +207,9 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
     ...funnel.map(([key, label]) => funnelMetric(key, label)),
     metric('sales.focus', 'S/A 重点客户', focus.length, '位', focus.length, '按现在的等级算（包括还没确认的）'),
   ];
+  const delayed = activeCircuit.some(item => item.scope === 'global') || members.some(member => member.circuitOpen || member.freshness === 'stale') ||
+    synced.length < current.length;
   return { label: profile.departmentName, watermark, coverage: { observed: synced.length, expected: current.length,
-    sources: latest?.preview.coverage || {} }, status: current.length && (synced.length < current.length ||
-      current.some(person => collected.get(person.id)?.freshness === 'stale')) ? 'delayed' : 'ok', metrics, alerts, members,
+    sources: latest?.preview.coverage || {} }, status: delayed ? 'delayed' : 'ok', metrics, alerts, members,
     ...(customerDetails && { focus }) };
 }

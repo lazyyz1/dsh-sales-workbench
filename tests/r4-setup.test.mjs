@@ -394,10 +394,18 @@ test('checks success and failure for all wizard steps, provisions tables and cor
   assert.equal((await jsonOf(app.hv('setup', { action: 'save', step: 'notify', version: beforeSelect, values: { chatId: '' } }), 409)).code,
     'CONFIG_CHANGED');
   const restored = await jsonOf(app.hv('setup', { action: 'select-group', chatId: 'oc_fixture', version: selected.version }));
-  const saved = await jsonOf(app.hv('setup', { action: 'save', step: 'notify', version: restored.version,
+  const collectorSettings = { collectorMode: 'daily_once', dailyCollectAt: '23:30', catchupMissedDay: false,
+    firstResponseAlerts: true, followupResponseAlerts: false };
+  const saved = await jsonOf(app.team('setup', admin, { action: 'save', step: 'notify', version: restored.version,
     values: { enabled: true, start: '08:00', end: '18:00', minutes1: 3, minutes2: 9, minutes3: 20,
-      followupMinutes1: 35, followupMinutes2: 70, dailyChatId: 'oc_fixture' } }));
+      followupMinutes1: 35, followupMinutes2: 70, dailyChatId: 'oc_fixture', ...collectorSettings } }));
   assert.equal(saved.fields.find(field => field.key === 'chatId').value, 'oc_fixture');
+  for (const [key, value] of Object.entries(collectorSettings)) {
+    assert.equal(saved.fields.find(field => field.key === key).value, value);
+  }
+  const loaded = (await jsonOf(app.team('setup', admin))).steps.find(step => step.id === 'notify');
+  assert.deepEqual(loaded.fields, saved.fields);
+  assert.deepEqual(app.settings.get('worker').collector, { mode: 'daily_once', dailyAt: '23:30', catchupMissedDay: false });
   assert.equal(app.settings.get('worker').notify.enabledAt, new Date(app.now()).toISOString());
   assert.equal(app.settings.get('worker').notify.deliveryEnabledAt, new Date(app.now()).toISOString());
   assert.deepEqual(app.settings.get('worker').notify.escalationMinutes, [3, 9, 20]);

@@ -300,6 +300,7 @@
       }
       .bb-icon-tile[data-tone="green"] { background: var(--bb-green-soft); color: var(--bb-green); }
       .bb-icon-tile[data-tone="orange"] { background: var(--bb-orange-soft); color: var(--bb-orange); }
+      .bb-icon-tile[data-tone="red"] { background: var(--bb-red-soft); color: var(--bb-red); }
       .bb-icon-tile[data-tone="purple"] { background: var(--bb-purple-soft); color: var(--bb-purple); }
       .bb-icon-tile[data-tone="gold"] { background: var(--bb-gold-soft); color: var(--bb-gold); }
       .bb-icon-tile[data-tone="muted"] { background: var(--bb-hover); color: var(--bb-muted); }

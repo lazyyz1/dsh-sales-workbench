@@ -1,6 +1,6 @@
 import { firstResponseTiming, trackedLead } from '../first-response.mjs';
 import { archiveNameConflicts, archiveScopeConflicts, checkArchiveAccount, confirmableArchiveAccount } from '../collector/account-check.mjs';
-import { collectorProtocolVersion, normalInterval, normalizeCollectorSettings, obsoleteCollector, urgentInterval } from '../collector/protocol.mjs';
+import { collectorDeviceProtocolVersion, collectorProtocolVersion, normalInterval, normalizeCollectorSettings, obsoleteCollector, urgentInterval } from '../collector/protocol.mjs';
 import { RequestError } from './request-error.mjs';
 import { wecomBindingStatus, wecomMismatchMessage } from '../people.mjs';
 import { requestPeer } from './trusted-web.mjs';
@@ -10,6 +10,15 @@ const json = (body, status = 200) => Response.json(body, { status, headers: { 'c
 export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, readSyncConfig, firstResponse, now }) {
   function collectorPolicyConfig() {
     return normalizeCollectorSettings(readSyncConfig());
+  }
+
+  function legacyReadRejection(tenant, version) {
+    if (devices.globalBreakerFor(tenant)?.tripped) {
+      return json({ code: 'CIRCUIT_OPEN', error: '公司已暂停企业微信采集' }, 409);
+    }
+    if (collectorPolicyConfig().mode === 'daily_once' && version !== String(collectorDeviceProtocolVersion)) {
+      return json(obsoleteCollector, 426);
+    }
   }
 
   function intervalFor(leads) {
@@ -64,7 +73,7 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
     if (body?.action === 'policy') {
       const cfg = collectorPolicyConfig();
       const interval = intervalFor(leads());
-      const supported = body.collectorProtocolVersion === collectorProtocolVersion;
+      const supported = body.collectorProtocolVersion === collectorDeviceProtocolVersion;
       devices.heartbeat(auth, interval, supported);
       const circuit = devices.circuitStatus(auth.row.tenant, auth.row);
       return json({
@@ -80,11 +89,11 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
       });
     }
     if (body?.action === 'report') {
-      if (body.collectorProtocolVersion !== collectorProtocolVersion) return json(obsoleteCollector, 426);
+      if (body.collectorProtocolVersion !== collectorDeviceProtocolVersion) return json(obsoleteCollector, 426);
       return devices.report(auth, body, intervalFor(leads()));
     }
     if (body?.action === 'verify') {
-      if (body.collectorProtocolVersion !== collectorProtocolVersion) return json(obsoleteCollector, 426);
+      if (body.collectorProtocolVersion !== collectorDeviceProtocolVersion) return json(obsoleteCollector, 426);
       if (mismatch) return json({ state: 'wrong-account', message: wecomMismatchMessage });
       const memberName = devices.memberName(auth.row) || auth.person.name;
       const ownLeads = leads();
@@ -111,25 +120,40 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
     return json({ error: '找不到此操作' }, 404);
   }
 
-  async function browserRoute(request, person, sessionKey, assertCurrent = () => {}) {
+  function browserState(person, isAdmin) {
+    const cfg = collectorPolicyConfig();
+    const globalBreaker = devices.globalBreakerFor(person.feishu_tenant);
+    return json({
+      devices: devices.list(person.id),
+      installation: devices.downloadStatus(),
+      collectorPolicy: { mode: cfg.mode, dailyAt: cfg.dailyAt, catchupMissedDay: cfg.catchupMissedDay },
+      canManageCircuit: Boolean(isAdmin),
+      ...(isAdmin && { trippedDevices: devices.trippedDevices(person.feishu_tenant) }),
+      ...(globalBreaker?.tripped && { globalCircuitBreaker: globalBreaker }),
+    });
+  }
+
+  async function browserRoute(request, person, sessionKey, assertCurrent = () => {}, isAdmin = false, bindingRequired) {
     const url = new URL(request.url);
     const id = url.searchParams.get('pair');
     if (request.method === 'GET') {
+      if (bindingRequired && (!isAdmin || id || url.searchParams.has('installer') || url.searchParams.get('download') === '1')) return bindingRequired();
       if (url.searchParams.has('installer')) return devices.downloadInstaller(url.searchParams.get('installer'), person, sessionKey);
       if (url.searchParams.get('download') === '1') return devices.download(person);
       if (id) return json(devices.pairing(id, person.id, false, sessionKey));
-      const cfg = collectorPolicyConfig();
-      const globalBreaker = devices.globalBreakerFor?.(person.feishu_tenant);
-      return json({
-        devices: devices.list(person.id),
-        installation: devices.downloadStatus(),
-        collectorPolicy: { mode: cfg.mode, dailyAt: cfg.dailyAt, catchupMissedDay: cfg.catchupMissedDay },
-        ...(globalBreaker?.tripped && { globalCircuitBreaker: globalBreaker }),
-      });
+      return browserState(person, isAdmin);
     }
     if (!request.headers.get('content-type')?.startsWith('application/json')) return json({ error: '提交格式有误' }, 415);
     const body = await request.json();
     assertCurrent();
+    if (body?.action === 'reset-circuit') {
+      if (!isAdmin) throw new RequestError(403, '请使用管理员账号解除采集熔断');
+      devices.resetCircuitBreaker(person.id, body.id, {
+        isAdmin, global: body.global === true, clearDevices: body.clearDevices === true,
+      });
+      return browserState(person, isAdmin);
+    }
+    if (bindingRequired) return bindingRequired();
     if (body?.action === 'download') return devices.download(person);
     if (body?.action === 'prepare-install') return json(devices.prepareInstaller(person, sessionKey), 201);
     if (body?.action === 'pair') return json(devices.pairing(body.id, person.id, true, sessionKey));
@@ -141,17 +165,6 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
       devices.approveAccount(person.id, body.id, body.challenge);
       return json({ devices: devices.list(person.id), installation: devices.downloadStatus() });
     }
-    if (body?.action === 'reset-circuit') {
-      devices.resetCircuitBreaker(person.id, body.id, { global: body.global === true });
-      const cfg = collectorPolicyConfig();
-      const globalBreaker = devices.globalBreakerFor?.(person.feishu_tenant);
-      return json({
-        devices: devices.list(person.id),
-        installation: devices.downloadStatus(),
-        collectorPolicy: { mode: cfg.mode, dailyAt: cfg.dailyAt, catchupMissedDay: cfg.catchupMissedDay },
-        ...(globalBreaker?.tripped && { globalCircuitBreaker: globalBreaker }),
-      });
-    }
     if (body?.action === 'revoke') {
       devices.revoke(person.id, body.id);
       return json({ devices: devices.list(person.id), installation: devices.downloadStatus() });
@@ -159,5 +172,5 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
     return json({ error: '找不到此操作' }, 404);
   }
 
-  return { browserRoute, deviceRoute };
+  return { browserRoute, deviceRoute, legacyReadRejection };
 }

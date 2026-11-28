@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createAutomaticCollection, createCollectionLock } from './automatic-collection.mjs';
 import { defaultCollectionHours } from './collection-hours.mjs';
 import { maxAccountSample } from './account-check.mjs';
-import { circuitBreakerThreshold, collectorProtocolVersion, collectorStatuses } from './protocol.mjs';
+import { circuitBreakerThreshold, collectorDeviceProtocolVersion, collectorStatuses } from './protocol.mjs';
 import { createCollectionSchedule } from './schedule.mjs';
 import { stageUpdate } from './update.mjs';
 import { httpsOrigin, writeJson } from './device-storage.mjs';
@@ -13,7 +13,11 @@ import { collectorReleaseKey } from './release-signature.mjs';
 
 const updatePeriod = 60 * 60000;
 const pairingPoll = 3000;
-const hardRejectCodes = new Set(['ARCHIVE_REJECTED', 'ARCHIVE_START_FAILED', 'ARCHIVE_STAGE_ERROR', 'COLLECTION_TIMEOUT', 'INCOMPATIBLE']);
+const hardFailureReason = error => {
+  if (error?.code === 'INCOMPATIBLE') return 'incompatible';
+  if (error?.code === 'ARCHIVE_REJECTED') return 'archive-rejected';
+  return '';
+};
 const classify = {
   'wecom-closed': 'wecom-closed', 'wecom-login': 'wecom-login', 'wrong-account': 'wrong-account',
   'account-confirmation': 'account-confirmation', 'account-identify': 'account-identify',
@@ -21,6 +25,7 @@ const classify = {
   'collector-unavailable': 'incompatible', 'collect-failed': 'collect-failed', 'source-unconfirmed': 'wrong-account',
   'team-session': 'upload-failed', 'upload-failed': 'upload-failed', 'device-revoked': 'revoked',
   'upgrade-required': 'upgrade-required', 'circuit-open': 'circuit-open',
+  'pending-repair': 'pending-repair',
 };
 
 export async function loadDevice(root, storage) {
@@ -57,6 +62,10 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
   const deviceJitter = Number.isFinite(jitterMs) ? jitterMs
     : (parseInt((device.installation || '0').replace(/[^0-9a-f]/gi, '').slice(0, 6) || '0', 16) % 120) * 1000;
   let stopped = false;
+  let serverCircuitOpen = false;
+  let circuitBreakerEnabled = true;
+  let policyRequest;
+  let circuitReport;
   let pairing = false;
   let browserOpened = false;
   let nextUpdate = now();
@@ -99,11 +108,13 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
     }
     throw Object.assign(new Error(problem?.error || '工作台没有接受请求'), { status: response.status, code: problem?.code });
   }
-  const post = async (action, body, timeout) => (await api('', { action, collectorProtocolVersion, ...body }, timeout)).json();
+  const post = async (action, body, timeout) =>
+    (await api('', { action, collectorProtocolVersion: collectorDeviceProtocolVersion, ...body }, timeout)).json();
 
   function unavailable(error) {
     if (device.revoked || error.status === 410) publish('revoked');
     else if (error.code === 'COLLECTOR_UPGRADE_REQUIRED') publish('upgrade-required');
+    else if (isCircuitOpen()) publish('circuit-open');
     else if (!error.status || error.status >= 500) publish('offline');
     else publish('upload-failed');
   }
@@ -151,7 +162,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
     if (state === 'ok') reviewRequired = Boolean(needsReview);
     publish(state);
     try {
-      await post('report', {
+      return await post('report', {
         state, uploaded, pendingClaim, reviewRequired, pendingRepair, evidenceCutoffAt,
         ...(circuitBreaker && { circuitBreaker }),
         ...(wecomVersion && { wecomVersion }),
@@ -162,10 +173,37 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
     }
   }
 
+  const isCircuitOpen = () => serverCircuitOpen || Boolean(device.circuitBreaker?.tripped);
+  const circuitError = detail => Object.assign(new Error(detail || '安全熔断已触发'), { collectionReason: 'circuit-open', code: 'CIRCUIT_OPEN' });
+  async function stopReading() {
+    try { await stopArchive(); }
+    catch (error) { log('采集组件未能退出', error.code || error.name); }
+  }
+
+  async function reportCircuit() {
+    const breaker = device.circuitBreaker;
+    if (!breaker?.tripped || breaker.reported === true) return;
+    if (!circuitReport) {
+      circuitReport = (async () => {
+        const receipt = await report('circuit-open', {
+          circuitBreaker: { ...breaker, resetSeq: breaker.resetSeq ?? device.deviceCircuitResetSeq ?? 0 },
+          wecomVersion: breaker.wecomVersion,
+        });
+        if (receipt?.ok && device.circuitBreaker === breaker) {
+          breaker.reported = true;
+          await storage.write(device);
+        }
+        return receipt;
+      })().finally(() => { circuitReport = undefined; });
+    }
+    return circuitReport;
+  }
+
   async function tripCircuit(reason, detail, wecomVersion = '') {
-    try { await stopArchive(); } catch {}
     const breaker = {
       tripped: true,
+      reported: false,
+      resetSeq: device.deviceCircuitResetSeq ?? 0,
       reason,
       detail: String(detail || '企业微信版本更新或本机采集接口拒绝').slice(0, 240),
       wecomVersion: String(wecomVersion || '').slice(0, 64),
@@ -174,19 +212,43 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
     };
     device.circuitBreaker = breaker;
     device.consecutiveCollectFailures = 0;
-    await storage.write(device).catch(() => {});
-    await report('circuit-open', { circuitBreaker: breaker, wecomVersion: breaker.wecomVersion });
+    publish('circuit-open');
+    await Promise.all([storage.write(device), stopReading()]);
+    await reportCircuit();
     return breaker;
   }
 
-  async function guardedCollect(sourceRoot) {
-    if (device.circuitBreaker?.tripped) {
-      throw Object.assign(new Error('安全熔断已触发'), { collectionReason: 'circuit-open', code: 'CIRCUIT_OPEN' });
-    }
+  async function checkArchiveVersion() {
+    if (isCircuitOpen()) throw circuitError();
     const currentVersion = String(await readWeComVersion().catch(() => '') || '').trim();
-    const versionChanged = Boolean(currentVersion && device.lastWeComVersion && currentVersion !== device.lastWeComVersion);
+    if (isCircuitOpen()) throw circuitError();
+    if (circuitBreakerEnabled && currentVersion && device.lastWeComVersion && currentVersion !== device.lastWeComVersion) {
+      const detail = `检测到企微版本由 ${device.lastWeComVersion} 变更为 ${currentVersion}`;
+      await tripCircuit('wecom-version-changed', detail, currentVersion);
+      throw circuitError(detail);
+    }
+    return currentVersion;
+  }
+
+  async function recordArchiveFailure(error, currentVersion) {
+    if (isCircuitOpen()) throw circuitError();
+    if (!circuitBreakerEnabled || error?.code === 'COLLECTOR_BUSY') throw error;
+    const reason = hardFailureReason(error);
+    device.consecutiveCollectFailures = (device.consecutiveCollectFailures || 0) + 1;
+    if (reason || device.consecutiveCollectFailures >= circuitBreakerThreshold) {
+      const detail = String(error?.message || error?.code || '本机采集连续失败');
+      await tripCircuit(reason || 'repeated-collect-failure', detail, currentVersion);
+      throw circuitError(detail);
+    }
+    await storage.write(device);
+    throw error;
+  }
+
+  async function guardedCollect(sourceRoot) {
+    const currentVersion = await checkArchiveVersion();
     try {
       const result = await collect(sourceRoot);
+      if (isCircuitOpen()) throw circuitError();
       if (currentVersion && currentVersion !== device.lastWeComVersion) {
         device.lastWeComVersion = currentVersion;
       }
@@ -194,22 +256,9 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
       await storage.write(device).catch(() => {});
       return result;
     } catch (error) {
-      const hardReject = hardRejectCodes.has(error?.code) ||
-        /不兼容|拒绝|refused|401|403|404|500|502|503|version|decrypt|key/i.test(String(error?.message || ''));
-      device.consecutiveCollectFailures = (device.consecutiveCollectFailures || 0) + 1;
-      await storage.write(device).catch(() => {});
-      if (versionChanged || hardReject || device.consecutiveCollectFailures >= circuitBreakerThreshold) {
-        const reason = versionChanged ? 'wecom-version-changed'
-          : hardReject ? 'archive-rejected' : 'repeated-collect-failure';
-        const detail = versionChanged
-          ? `检测到企微版本由 ${device.lastWeComVersion} 变更为 ${currentVersion} 且采集失败：${error?.message || error?.code || ''}`
-          : String(error?.message || error?.code || '本机采集连续失败');
-        await tripCircuit(reason, detail, currentVersion);
-        throw Object.assign(new Error(detail), { collectionReason: 'circuit-open', code: 'CIRCUIT_OPEN' });
-      }
-      throw error;
+      await recordArchiveFailure(error, currentVersion);
     } finally {
-      try { await stopArchive(); } catch {}
+      await stopReading();
     }
   }
 
@@ -232,7 +281,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
       isCurrent: () => Boolean(device.token && !device.revoked && !stopped),
       onboard: payload => post('onboard', { payload }),
       report: result => {
-        if (result.reason === 'circuit-open' || device.circuitBreaker?.tripped) return;
+        if (result.reason === 'circuit-open' || isCircuitOpen()) return;
         return report(result.outcome === 'success' ? 'ok' : classify[result.reason] || 'incompatible', {
           ...result, pendingRepair: result.outcome === 'success' || result.pendingRepair ? result.pendingRepair : undefined,
           wecomVersion: device.lastWeComVersion || undefined,
@@ -242,46 +291,73 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
     checkOffice: async () => !officeCheck || (await fetchImpl(origin + '/sales/team', {
       method: 'HEAD', redirect: 'error', signal: AbortSignal.timeout(4000),
     })).ok,
-    checkClient, checkCollector, discoverAccounts, collect: guardedCollect, now, log,
+    checkClient,
+    async checkCollector() {
+      const currentVersion = await checkArchiveVersion();
+      try { return await checkCollector(); }
+      catch (error) { return recordArchiveFailure(error, currentVersion); }
+    },
+    discoverAccounts, collect: guardedCollect, now, log,
   });
 
   let stageReady = false;
   let checkingUpdate = false;
-  async function policy() {
+  async function applyCircuitPolicy(result) {
+    circuitBreakerEnabled = result.circuitBreakerEnabled ?? circuitBreakerEnabled;
+    serverCircuitOpen = result.circuitOpen === true;
+    if (serverCircuitOpen) await stopReading();
+    const breaker = device.circuitBreaker;
+    const resetSeq = result.deviceCircuitResetSeq ?? result.circuitResetSeq;
+    const resetAt = result.deviceCircuitResetAt ?? result.circuitResetAt;
+    const baseline = breaker?.resetSeq ?? device.deviceCircuitResetSeq ?? device.circuitResetSeq;
+    const reset = breaker?.tripped && (Number.isSafeInteger(resetSeq) && Number.isSafeInteger(baseline)
+      ? resetSeq > baseline : !serverCircuitOpen && resetAt > breaker.trippedAt);
+    if (reset) {
+      if (breaker.reason === 'wecom-version-changed' && breaker.wecomVersion) device.lastWeComVersion = breaker.wecomVersion;
+      delete device.circuitBreaker;
+      device.consecutiveCollectFailures = 0;
+    }
+    if (reset || Number.isSafeInteger(resetSeq) && resetSeq !== device.deviceCircuitResetSeq) {
+      if (Number.isSafeInteger(resetSeq)) device.deviceCircuitResetSeq = resetSeq;
+      await storage.write(device);
+    }
+    if (isCircuitOpen()) publish('circuit-open', result.circuitReason);
+    else if (reset || status === 'circuit-open') publish('waiting-import');
+    else if (status === 'offline') publish(lastOnlineState);
+  }
+
+  async function fetchPolicy() {
     const result = await post('policy', {
       ...(device.lastWeComVersion && { wecomVersion: device.lastWeComVersion }),
       ...(device.circuitBreaker?.tripped && { circuitOpen: true }),
     }, 4000);
-    if (result?.circuitResetAt && device.circuitBreaker?.tripped && result.circuitResetAt > device.circuitBreaker.trippedAt) {
-      delete device.circuitBreaker;
-      device.consecutiveCollectFailures = 0;
-      await storage.write(device).catch(() => {});
-      publish('waiting-import');
-    } else if (result?.circuitOpen) {
-      publish('circuit-open', result.circuitReason || '公司管理员或系统已触发全局安全熔断，已暂停采集以防封号。');
-    } else if (status === 'offline') {
-      publish(lastOnlineState);
-    }
+    await applyCircuitPolicy(result);
+    const receipt = await reportCircuit();
+    if (typeof receipt?.circuitOpen === 'boolean') await applyCircuitPolicy(receipt);
     return device.revoked ? null : result;
+  }
+  function policy() {
+    policyRequest ??= fetchPolicy().finally(() => { policyRequest = undefined; });
+    return policyRequest;
   }
   const schedule = createCollectionSchedule({
     policy,
     jitterMs: deviceJitter,
-    isCircuitOpen: () => Boolean(device.circuitBreaker?.tripped),
+    isCircuitOpen,
     getState: () => device.scheduleState,
     setState: next => {
       device.scheduleState = next;
-      void storage.write(device).catch(() => {});
+      return storage.write(device);
     },
     async collect(policy, manual) {
-      if (policy.circuitOpen || device.circuitBreaker?.tripped) {
+      if (isCircuitOpen()) {
         publish('circuit-open', policy.circuitReason);
         return { outcome: 'circuit-open', reason: 'circuit-open' };
       }
       if (policy.backfill) {
         await report('busy');
         const outcome = await automatic.tick(manual ? 'manual' : 'automatic');
-        if (device.circuitBreaker?.tripped || outcome?.reason === 'circuit-open') {
+        if (isCircuitOpen() || outcome?.reason === 'circuit-open') {
           return { outcome: 'circuit-open', reason: 'circuit-open' };
         }
         return outcome;

@@ -344,22 +344,27 @@ test('DSH_BOSS_BOARD_DEV_OPEN grants local loopback dev access only and never by
     readSalesBoard: () => makeSalesPayload(),
   };
   const localDev = createBossBoardPluginService({ now: () => at, getHost: () => host, env: { DSH_BOSS_BOARD_DEV_OPEN: '1' } });
-  const ok = await localDev.handleWeb(new Request('http://127.0.0.1:3083/api/boss-board/v1/board'));
+  const request = (headers) => new Request('http://127.0.0.1:3083/api/boss-board/v1/board', { headers });
+  const socket = { remoteAddress: '127.0.0.1' };
+  const ok = await localDev.handleWeb(request(), socket);
   assert.equal(ok.status, 200);
-  const nonLoopback = await localDev.handleWeb(new Request('https://sales.example.com/api/boss-board/v1/board'));
-  assert.equal(nonLoopback.status, 401);
+  assert.equal((await localDev.handleWeb(request())).status, 401);
+  assert.equal((await localDev.handleWeb(request(), { remoteAddress: '192.0.2.1' })).status, 401);
+  assert.equal((await localDev.handleWeb(request({ 'x-forwarded-for': '127.0.0.1' }), socket)).status, 401);
+  assert.equal((await localDev.handleWeb(request({ 'x-sales-proxy-auth': '' }), socket)).status, 401);
+  assert.equal((await localDev.handleWeb(request(), { remoteAddress: '::1' })).status, 200);
 
   const cloudConfig = createBossBoardPluginService({
     now: () => at,
     getHost: () => host,
     env: { DSH_BOSS_BOARD_DEV_OPEN: '1', DSH_SALES_CORE_CONFIG: '/etc/dsh/service.json' },
   });
-  assert.equal((await cloudConfig.handleWeb(new Request('http://127.0.0.1:3083/api/boss-board/v1/board'))).status, 401);
+  assert.equal((await cloudConfig.handleWeb(request(), socket)).status, 401);
 
   const cloudFlag = createBossBoardPluginService({
     now: () => at,
     getHost: () => host,
     env: { DSH_BOSS_BOARD_DEV_OPEN: '1', DSH_SALES_CLOUD: '1' },
   });
-  assert.equal((await cloudFlag.handleWeb(new Request('http://localhost:3083/api/boss-board/v1/board'))).status, 401);
+  assert.equal((await cloudFlag.handleWeb(request(), socket)).status, 401);
 });
