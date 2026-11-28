@@ -2791,10 +2791,13 @@ const bundle = {
       const editBot = (key, value) => setForm(current => ({ ...current, bot: { ...(current?.bot || {}), [key]: value } }));
       const botStateText = {
         off: '未开启',
+        discovering: '正在获取飞书长连接地址…',
         connecting: '正在建立飞书长连接…',
+        connected: '在线（已连上飞书，可随时在群里 @机器人 下指令）',
         online: '在线（已连上飞书，可随时在群里 @机器人 下指令）',
         listening: '在线（等待飞书 HTTPS 回调）',
         backoff: '连接波动，自动退避重连中',
+        circuit_open: '连续异常熔断中，稍后自动探测恢复',
         open: '连续异常熔断中，稍后自动探测恢复',
         blocked_config: '配置待补全（请核对机器人 Open ID、播报群与应用权限）',
         suspended: '已暂停（沙箱或只读模式下不建立真实连接）',
