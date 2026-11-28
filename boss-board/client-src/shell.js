@@ -4,6 +4,7 @@
       if (!response.ok || !data) {
         const error = new Error(data?.error || '老板看板暂时无法读取');
         error.status = response.status;
+        error.payload = data;
         throw error;
       }
       return data;
@@ -16,6 +17,7 @@
       const [healthList, setHealthList] = useState([]);
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState('');
+      const [accessDenied, setAccessDenied] = useState(null);
       const [tick, setTick] = useState(0);
       const [healthOpen, setHealthOpen] = useState(false);
       const [viewTick, setViewTick] = useState(0);
@@ -32,6 +34,7 @@
           fetchBoardJson('/api/boss-board/v1/departments', controller.signal).catch(() => null),
         ]).then(([boardData, healthData]) => {
           if (controller.signal.aborted) return;
+          setAccessDenied(null);
           setBoard(boardData);
           if (healthData?.departments) setHealthList(healthData.departments);
           setSelectedTab(current => {
@@ -51,8 +54,22 @@
           if (failure.status === 401 || failure.status === 403) {
             setBoard(null);
             setHealthList([]);
+            setAccessDenied({
+              status: failure.status,
+              code: failure.payload?.code || (failure.status === 401 ? 'LOGIN_REQUIRED' : 'BOSS_BOARD_FORBIDDEN'),
+              error: failure.payload?.error || (failure.status === 401 ? '请先使用公司飞书账号登录' : '仅管理层可查看老板看板'),
+              hint: failure.payload?.hint || (failure.status === 401
+                ? '登录后系统将按你的工作台角色自动匹配可查看的看板内容。'
+                : '老板看板汇总全公司及各部门经营数据，目前仅向超级管理员及已授权主管开放。'),
+              fallbackHref: failure.payload?.fallbackHref || null,
+              fallbackHash: failure.payload?.fallbackHash || null,
+              fallbackLabel: failure.payload?.fallbackLabel || '前往销售工作台',
+              loginHref: failure.payload?.loginHref || '/sales/team',
+            });
+            if (failure.status === 401 && onSessionExpired) onSessionExpired();
+            return;
           }
-          if (failure.status === 401 && onSessionExpired) onSessionExpired();
+          setAccessDenied(null);
           setError(failure.message);
         });
         return () => controller.abort();
@@ -95,6 +112,35 @@
       }
 
       const tabDotTone = status => status === 'ok' ? 'green' : status === 'delayed' ? 'orange' : '';
+
+      if (accessDenied) {
+        const isLogin = accessDenied.status === 401;
+        return h('div', { className: 'bb-root' },
+          h('style', null, boardStyles),
+          h('div', { className: 'bb-shell' },
+            h('section', { className: 'bb-access-gate', role: 'alert' },
+              h('div', { className: 'bb-access-icon', 'data-tone': isLogin ? 'blue' : 'orange' },
+                h(Icon, { name: isLogin ? 'shield' : 'lock', size: 24 })),
+              h('h2', null, accessDenied.error),
+              h('p', { className: 'bb-access-desc' }, accessDenied.hint),
+              !isLogin && h('ul', { className: 'bb-access-tips' },
+                h('li', null, '销售同事可在销售工作台直接跟进与查看自己名下的客户'),
+                h('li', null, '如需开通管理层视角，请联系公司管理员在「成员管理」调整角色后点击下方重新检测')),
+              h('div', { className: 'bb-access-actions' },
+                isLogin
+                  ? h('a', { className: 'bb-btn bb-btn-primary', href: accessDenied.loginHref }, '去飞书登录')
+                  : (accessDenied.fallbackHref || accessDenied.fallbackHash) && h('button', {
+                    type: 'button',
+                    className: 'bb-btn bb-btn-primary',
+                    onClick: () => handleNavigate({ harnessHash: accessDenied.fallbackHash, webHref: accessDenied.fallbackHref }),
+                  }, accessDenied.fallbackLabel, h(Icon, { name: 'arrowUpRight', size: 14 })),
+                h('button', {
+                  type: 'button',
+                  className: 'bb-btn',
+                  disabled: loading,
+                  onClick: () => setTick(v => v + 1),
+                }, h(Icon, { name: 'refresh', size: 14, className: loading ? 'bb-spin' : '' }), loading ? '检测中…' : '重新检测权限')))));
+      }
 
       return h('div', { className: 'bb-root' },
         h('style', null, boardStyles),

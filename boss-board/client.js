@@ -677,6 +677,79 @@ const bundle = {
         overflow-x: auto;
       }
 
+      /* Access-denied / login-required centered empty state */
+      .bb-access-gate {
+        max-width: 480px;
+        width: 100%;
+        margin: 64px auto;
+        padding: 36px 32px;
+        border-radius: 18px;
+        background: var(--bb-surface);
+        border: 1px solid var(--bb-line);
+        box-shadow: var(--bb-shadow);
+        text-align: center;
+        display: grid;
+        justify-items: center;
+        gap: 12px;
+      }
+      .bb-access-icon {
+        width: 52px;
+        height: 52px;
+        border-radius: 14px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--bb-orange-soft);
+        color: var(--bb-orange);
+      }
+      .bb-access-icon[data-tone="blue"] {
+        background: var(--bb-brand-soft);
+        color: var(--bb-brand);
+      }
+      .bb-access-gate h2 {
+        margin: 4px 0 0;
+        font-size: 19px;
+        font-weight: 600;
+        color: var(--bb-ink);
+      }
+      .bb-access-desc {
+        margin: 0;
+        font-size: 13.5px;
+        line-height: 1.6;
+        color: var(--bb-muted);
+      }
+      .bb-access-tips {
+        width: 100%;
+        margin: 6px 0 2px;
+        padding: 12px 16px 12px 30px;
+        border-radius: 12px;
+        background: var(--bb-surface-2);
+        border: 1px solid var(--bb-line);
+        text-align: left;
+        font-size: 12.5px;
+        line-height: 1.65;
+        color: var(--bb-muted);
+        display: grid;
+        gap: 4px;
+      }
+      .bb-access-actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 10px;
+        margin-top: 8px;
+      }
+      .bb-btn-primary {
+        background: var(--bb-ink);
+        color: var(--bb-surface);
+        border-color: var(--bb-ink);
+        text-decoration: none;
+      }
+      .bb-btn-primary:hover {
+        background: color-mix(in srgb, var(--bb-ink) 86%, var(--bb-surface));
+        border-color: color-mix(in srgb, var(--bb-ink) 86%, var(--bb-surface));
+      }
+
       @media (max-width: 1040px) {
         .bb-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .bb-split-62, .bb-split-64 { grid-template-columns: 1fr; }
@@ -708,6 +781,7 @@ const bundle = {
       chevronRight: 'M9 6l6 6-6 6',
       x: 'M18 6 6 18M6 6l12 12',
       shield: 'M12 3.5l7.5 3v5.5c0 4.5-3.2 7.6-7.5 8.5-4.3-.9-7.5-4-7.5-8.5V6.5zM9 12l2 2 4-4',
+      lock: 'M6 11h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zm2 0V8a4 4 0 1 1 8 0v3',
       funnel: 'M3 5h18l-7 8v5l-4 2v-7L3 5z',
     };
 
@@ -1420,6 +1494,7 @@ const bundle = {
       if (!response.ok || !data) {
         const error = new Error(data?.error || '老板看板暂时无法读取');
         error.status = response.status;
+        error.payload = data;
         throw error;
       }
       return data;
@@ -1432,6 +1507,7 @@ const bundle = {
       const [healthList, setHealthList] = useState([]);
       const [loading, setLoading] = useState(true);
       const [error, setError] = useState('');
+      const [accessDenied, setAccessDenied] = useState(null);
       const [tick, setTick] = useState(0);
       const [healthOpen, setHealthOpen] = useState(false);
       const [viewTick, setViewTick] = useState(0);
@@ -1448,6 +1524,7 @@ const bundle = {
           fetchBoardJson('/api/boss-board/v1/departments', controller.signal).catch(() => null),
         ]).then(([boardData, healthData]) => {
           if (controller.signal.aborted) return;
+          setAccessDenied(null);
           setBoard(boardData);
           if (healthData?.departments) setHealthList(healthData.departments);
           setSelectedTab(current => {
@@ -1467,8 +1544,22 @@ const bundle = {
           if (failure.status === 401 || failure.status === 403) {
             setBoard(null);
             setHealthList([]);
+            setAccessDenied({
+              status: failure.status,
+              code: failure.payload?.code || (failure.status === 401 ? 'LOGIN_REQUIRED' : 'BOSS_BOARD_FORBIDDEN'),
+              error: failure.payload?.error || (failure.status === 401 ? '请先使用公司飞书账号登录' : '仅管理层可查看老板看板'),
+              hint: failure.payload?.hint || (failure.status === 401
+                ? '登录后系统将按你的工作台角色自动匹配可查看的看板内容。'
+                : '老板看板汇总全公司及各部门经营数据，目前仅向超级管理员及已授权主管开放。'),
+              fallbackHref: failure.payload?.fallbackHref || null,
+              fallbackHash: failure.payload?.fallbackHash || null,
+              fallbackLabel: failure.payload?.fallbackLabel || '前往销售工作台',
+              loginHref: failure.payload?.loginHref || '/sales/team',
+            });
+            if (failure.status === 401 && onSessionExpired) onSessionExpired();
+            return;
           }
-          if (failure.status === 401 && onSessionExpired) onSessionExpired();
+          setAccessDenied(null);
           setError(failure.message);
         });
         return () => controller.abort();
@@ -1511,6 +1602,35 @@ const bundle = {
       }
 
       const tabDotTone = status => status === 'ok' ? 'green' : status === 'delayed' ? 'orange' : '';
+
+      if (accessDenied) {
+        const isLogin = accessDenied.status === 401;
+        return h('div', { className: 'bb-root' },
+          h('style', null, boardStyles),
+          h('div', { className: 'bb-shell' },
+            h('section', { className: 'bb-access-gate', role: 'alert' },
+              h('div', { className: 'bb-access-icon', 'data-tone': isLogin ? 'blue' : 'orange' },
+                h(Icon, { name: isLogin ? 'shield' : 'lock', size: 24 })),
+              h('h2', null, accessDenied.error),
+              h('p', { className: 'bb-access-desc' }, accessDenied.hint),
+              !isLogin && h('ul', { className: 'bb-access-tips' },
+                h('li', null, '销售同事可在销售工作台直接跟进与查看自己名下的客户'),
+                h('li', null, '如需开通管理层视角，请联系公司管理员在「成员管理」调整角色后点击下方重新检测')),
+              h('div', { className: 'bb-access-actions' },
+                isLogin
+                  ? h('a', { className: 'bb-btn bb-btn-primary', href: accessDenied.loginHref }, '去飞书登录')
+                  : (accessDenied.fallbackHref || accessDenied.fallbackHash) && h('button', {
+                    type: 'button',
+                    className: 'bb-btn bb-btn-primary',
+                    onClick: () => handleNavigate({ harnessHash: accessDenied.fallbackHash, webHref: accessDenied.fallbackHref }),
+                  }, accessDenied.fallbackLabel, h(Icon, { name: 'arrowUpRight', size: 14 })),
+                h('button', {
+                  type: 'button',
+                  className: 'bb-btn',
+                  disabled: loading,
+                  onClick: () => setTick(v => v + 1),
+                }, h(Icon, { name: 'refresh', size: 14, className: loading ? 'bb-spin' : '' }), loading ? '检测中…' : '重新检测权限')))));
+      }
 
       return h('div', { className: 'bb-root' },
         h('style', null, boardStyles),

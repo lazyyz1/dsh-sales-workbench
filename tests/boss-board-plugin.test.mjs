@@ -208,11 +208,30 @@ test('standalone boss-board serves sales + HTTP HR, isolates sales failures, and
     }),
   });
 
-  // 1. Unauthorized sales_rep is rejected with 403 and triggers 0 provider calls
+  // 0. Unauthenticated request returns structured 401 login guidance
+  const anonRes = await service.handleApi(new Request('http://127.0.0.1:3083/api/boss-board/v1/board?range=today'), null);
+  assert.equal(anonRes.status, 401);
+  const anonBody = await anonRes.json();
+  assert.equal(anonBody.code, 'LOGIN_REQUIRED');
+  assert.equal(anonBody.loginHref, '/sales/team');
+
+  // 1. Unauthorized sales_rep is rejected with structured 403 + sales fallback and triggers 0 provider calls
   const repRes = await service.handleApi(new Request('http://127.0.0.1:3083/api/boss-board/v1/board?range=today'), salesRepActor);
   assert.equal(repRes.status, 403);
+  const repBody = await repRes.json();
+  assert.equal(repBody.code, 'BOSS_BOARD_FORBIDDEN');
+  assert.equal(repBody.fallbackHref, '/sales/team');
+  assert.equal(repBody.fallbackHash, '#sales-mine');
   assert.equal(salesCalls, 0);
   assert.equal(hrCalls, 0);
+
+  // 1b. Non-sales unauthorized actor gets 403 without a dead sales fallback link
+  const amOnlyActor = { realActorId: 'P-am', roles: ['am_rep'], permissions: ['am:access'], dataScope: 'SELF', tenantId: 'tenant-1' };
+  const amRes = await service.handleApi(new Request('http://127.0.0.1:3083/api/boss-board/v1/board?range=today'), amOnlyActor);
+  assert.equal(amRes.status, 403);
+  const amBody = await amRes.json();
+  assert.equal(amBody.code, 'BOSS_BOARD_FORBIDDEN');
+  assert.equal(amBody.fallbackHref, undefined);
 
   // 2. HR-only admin gets HR data; sales is forbidden with 0 calls to sales!
   const hrRes = await service.handleApi(new Request('http://127.0.0.1:3083/api/boss-board/v1/board?range=today'), hrOnlyActor);

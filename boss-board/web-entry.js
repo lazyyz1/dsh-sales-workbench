@@ -29,8 +29,20 @@ async function load() {
     if (version !== loadVersion) return;
     const denied = [bRes.status, hRes?.status];
     if (denied.includes(401) || denied.includes(403)) {
+      const payload = await bRes.json().catch(() => null);
+      const status = denied.includes(401) ? 401 : 403;
       Object.assign(state, { board: null, health: [], tab: '', error: '',
-        access: denied.includes(401) ? 401 : 403 });
+        access: {
+          status,
+          code: payload?.code || (status === 401 ? 'LOGIN_REQUIRED' : 'BOSS_BOARD_FORBIDDEN'),
+          error: payload?.error || (status === 401 ? '请先使用公司飞书账号登录' : '仅管理层可查看老板看板'),
+          hint: payload?.hint || (status === 401
+            ? '登录后系统将按你的工作台角色自动匹配可查看的看板内容。'
+            : '老板看板汇总全公司及各部门经营数据，目前仅向超级管理员及已授权主管开放。'),
+          fallbackHref: payload?.fallbackHref || null,
+          fallbackLabel: payload?.fallbackLabel || '前往销售工作台',
+          loginHref: payload?.loginHref || '/sales/team',
+        } });
       return;
     }
     const bData = await bRes.json().catch(() => null);
@@ -103,17 +115,48 @@ function renderAlertsSection(alerts, memberMap, title) {
   </section>`;
 }
 
+function renderAccessGate(access) {
+  const isLogin = access.status === 401;
+  const iconSvg = isLogin
+    ? '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l7.5 3v5.5c0 4.5-3.2 7.6-7.5 8.5-4.3-.9-7.5-4-7.5-8.5V6.5zM9 12l2 2 4-4"/></svg>'
+    : '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 11h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zm2 0V8a4 4 0 1 1 8 0v3"/></svg>';
+  const primary = isLogin
+    ? `<a class="bb-gate-btn bb-gate-btn-primary" href="${esc(access.loginHref || '/sales/team')}">去飞书登录</a>`
+    : access.fallbackHref
+      ? `<a class="bb-gate-btn bb-gate-btn-primary" href="${esc(access.fallbackHref)}">${esc(access.fallbackLabel || '前往销售工作台')} ↗</a>`
+      : '';
+  const tips = isLogin ? '' : `<ul class="bb-gate-tips">
+    <li>销售同事可在销售工作台直接跟进与查看自己名下的客户</li>
+    <li>如需开通管理层视角，请联系公司管理员在「成员管理」调整角色后点击下方重新检测</li>
+  </ul>`;
+  root.innerHTML = `<section class="bb-gate" role="alert">
+    <div class="bb-gate-icon" data-tone="${isLogin ? 'blue' : 'orange'}" aria-hidden="true">${iconSvg}</div>
+    <h2>${esc(access.error)}</h2>
+    <p>${esc(access.hint)}</p>
+    ${tips}
+    <div class="bb-gate-actions">
+      ${primary}
+      <button type="button" class="bb-gate-btn" data-recheck="1"${state.loading ? ' disabled' : ''}>${state.loading ? '检测中…' : '重新检测权限'}</button>
+    </div>
+  </section>`;
+  root.querySelector('[data-recheck]')?.addEventListener('click', () => { void load(); });
+}
+
+function updateTopbarSalesLink(show) {
+  const link = document.querySelector('#bb-sales-link');
+  if (link) link.style.display = show ? '' : 'none';
+}
+
 function render() {
-  if (state.access === 401) {
-    root.innerHTML = '<div class="bb-web-loading"><p>请先使用公司飞书账号登录工作台后再查看老板看板。</p><a href="/sales/team">去飞书扫码登录</a></div>';
-    return;
-  }
-  if (state.access === 403) {
-    root.innerHTML = '<div class="bb-web-loading"><p>当前账号没有老板看板权限。</p><a href="/sales/team">返回销售工作台</a></div>';
+  if (state.access) {
+    updateTopbarSalesLink(Boolean(state.access.fallbackHref));
+    renderAccessGate(state.access);
     return;
   }
   if (state.error && !state.board) {
-    root.innerHTML = `<div class="bb-web-loading"><p>${esc(state.error)}</p><a href="/boss-board">重试</a></div>`;
+    updateTopbarSalesLink(false);
+    root.innerHTML = `<div class="bb-web-loading"><p>${esc(state.error)}</p><button type="button" class="bb-gate-btn" data-recheck="1">重试</button></div>`;
+    root.querySelector('[data-recheck]')?.addEventListener('click', () => { void load(); });
     return;
   }
   const board = state.board;
@@ -122,6 +165,7 @@ function render() {
   const isOverview = state.tab === 'overview';
   const active = isOverview ? null : (depts.find(d => d.department === state.tab) || depts[0] || null);
   const canOpenSales = depts.some(d => d.department === 'sales');
+  updateTopbarSalesLink(canOpenSales);
   const memberMap = new Map((isOverview ? board.members : active?.members || []).map(m => [m.personId, m]));
 
   let bodyHtml = '';

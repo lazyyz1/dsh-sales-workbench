@@ -117,7 +117,14 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
   ]);
 
   async function handleApi(request, actor) {
-    if (!actor) return jsonResponse(401, { error: '请先登录工作台' });
+    if (!actor) {
+      return jsonResponse(401, {
+        code: 'LOGIN_REQUIRED',
+        error: '请先使用公司飞书账号登录',
+        hint: '登录后系统将按你的工作台角色自动匹配可查看的看板内容。',
+        loginHref: '/sales/team',
+      });
+    }
     return board(request, actor).catch(apiError);
   }
 

@@ -669,6 +669,79 @@
         overflow-x: auto;
       }
 
+      /* Access-denied / login-required centered empty state */
+      .bb-access-gate {
+        max-width: 480px;
+        width: 100%;
+        margin: 64px auto;
+        padding: 36px 32px;
+        border-radius: 18px;
+        background: var(--bb-surface);
+        border: 1px solid var(--bb-line);
+        box-shadow: var(--bb-shadow);
+        text-align: center;
+        display: grid;
+        justify-items: center;
+        gap: 12px;
+      }
+      .bb-access-icon {
+        width: 52px;
+        height: 52px;
+        border-radius: 14px;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        background: var(--bb-orange-soft);
+        color: var(--bb-orange);
+      }
+      .bb-access-icon[data-tone="blue"] {
+        background: var(--bb-brand-soft);
+        color: var(--bb-brand);
+      }
+      .bb-access-gate h2 {
+        margin: 4px 0 0;
+        font-size: 19px;
+        font-weight: 600;
+        color: var(--bb-ink);
+      }
+      .bb-access-desc {
+        margin: 0;
+        font-size: 13.5px;
+        line-height: 1.6;
+        color: var(--bb-muted);
+      }
+      .bb-access-tips {
+        width: 100%;
+        margin: 6px 0 2px;
+        padding: 12px 16px 12px 30px;
+        border-radius: 12px;
+        background: var(--bb-surface-2);
+        border: 1px solid var(--bb-line);
+        text-align: left;
+        font-size: 12.5px;
+        line-height: 1.65;
+        color: var(--bb-muted);
+        display: grid;
+        gap: 4px;
+      }
+      .bb-access-actions {
+        display: flex;
+        flex-wrap: wrap;
+        justify-content: center;
+        gap: 10px;
+        margin-top: 8px;
+      }
+      .bb-btn-primary {
+        background: var(--bb-ink);
+        color: var(--bb-surface);
+        border-color: var(--bb-ink);
+        text-decoration: none;
+      }
+      .bb-btn-primary:hover {
+        background: color-mix(in srgb, var(--bb-ink) 86%, var(--bb-surface));
+        border-color: color-mix(in srgb, var(--bb-ink) 86%, var(--bb-surface));
+      }
+
       @media (max-width: 1040px) {
         .bb-kpi-grid { grid-template-columns: repeat(2, minmax(0, 1fr)); }
         .bb-split-62, .bb-split-64 { grid-template-columns: 1fr; }

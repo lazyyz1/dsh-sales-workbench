@@ -180,7 +180,19 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
   }
 
   return async function handle(request, actor) {
-    if (!canActor(actor, 'boss:board')) return jsonReply(403, { error: '没有老板看板权限' });
+    if (!canActor(actor, 'boss:board')) {
+      const canSales = canActor(actor, 'customers:read');
+      return jsonReply(403, {
+        code: 'BOSS_BOARD_FORBIDDEN',
+        error: '仅管理层可查看老板看板',
+        hint: '老板看板汇总全公司及各部门经营数据，目前仅向超级管理员及已授权主管开放。如需开通，请联系公司管理员在「成员管理」调整角色。',
+        ...(canSales && {
+          fallbackHref: '/sales/team',
+          fallbackHash: '#sales-mine',
+          fallbackLabel: '前往销售工作台',
+        }),
+      });
+    }
     if (request.method !== 'GET') return jsonReply(405, { error: '看板只支持读取' });
     const url = new URL(request.url);
     const reg = typeof registry === 'function' ? registry() : registry;
