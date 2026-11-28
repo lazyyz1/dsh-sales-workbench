@@ -92,7 +92,7 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
   dateFor = businessDate) {
   const date = dateFor(at);
   const byId = new Map(people.map(person => [person.id, {
-    id: person.id, name: person.name, newCustomers: 0, chat: new Set(), manual: new Set(), calls: new Set(),
+    id: person.id, name: person.name, ...(person.status === 'disabled' && { status: 'disabled' }), newCustomers: 0, chat: new Set(), manual: new Set(), calls: new Set(),
     automatic: new Set(systemCustomers?.get(person.id)),
     followEvents: 0, phoneCalls: 0, recordingsImported: 0, due: 0, overdue: 0,
   }]));

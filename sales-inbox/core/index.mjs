@@ -352,6 +352,59 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       outcomeStatus: outcome?.state === 'won' ? deals.evidenceMatch(lead.id, outcome)?.status : undefined,
       rules: followRules(readProfile()), now: now() });
   }
+  // 老板关注雷达：跟钱和客户有关的事、没登录的人、企微权限（看板另外再加按人统计的提醒）
+  function bossRadar(scoped) {
+    const DAY = 86400000;
+    const at = now();
+    const days = ms => Math.max(1, Math.floor(ms / DAY));
+    const customers = [];
+    for (const row of deals.pending(scoped)) {
+      customers.push({ kind: 'deal', personId: row.ownerId, customerId: row.customerId, order: 0,
+        label: '可能成交了：' + row.customerName + (row.quote ? '，客户说「' + row.quote.slice(0, 24) + '」' : '') + '，' + (row.ownerName || '负责人') + ' 还没确认' });
+    }
+    for (const lead of load()) {
+      if (!scoped(lead.owner?.id) || lead.wecom?.removed) continue;
+      let facts = null;
+      let follow = null;
+      try { facts = chatWorkspace.customerFacts(lead); follow = followStatusOf(lead, facts); } catch { continue; }
+      if (!follow || follow.queueStatus === 'closed') continue;
+      const sync = followSync(lead.owner?.id);
+      const until = Number.isFinite(sync.until) ? Math.min(sync.until, at) : at;
+      const lastIn = Date.parse(facts.lastIncomingAt);
+      const lastOut = Date.parse(facts.lastOutgoingAt);
+      const owner = lead.owner?.name || '负责人';
+      const grade = gradeOf(lead);
+      if (Number.isFinite(lastIn) && (!Number.isFinite(lastOut) || lastIn > lastOut) && until - lastIn > DAY) {
+        customers.push({ kind: 'unanswered', personId: lead.owner?.id, customerId: lead.id, order: /^[SA]$/.test(grade) ? 1 : 3,
+          label: (/^[SA]$/.test(grade) ? grade + ' 级客户 ' : '') + lead.name + ' 发来的消息 ' + days(until - lastIn) + ' 天没人回（' + owner + '）' });
+        continue;
+      }
+      const last = Math.max(Number.isFinite(lastIn) ? lastIn : 0, Number.isFinite(lastOut) ? lastOut : 0);
+      if (/^[SA]$/.test(grade) && last && until - last > 2 * DAY) {
+        customers.push({ kind: 'cold', personId: lead.owner?.id, customerId: lead.id, order: 2,
+          label: grade + ' 级客户 ' + lead.name + ' 已经 ' + days(until - last) + ' 天没人跟（' + owner + '）' });
+      }
+    }
+    customers.sort((a, b) => a.order - b.order);
+    const members = accounts.members().filter(row => row.feishu_tenant === companyIdentity()?.tenantKey || row.status === 'pending-login');
+    const pendingLogin = members.filter(row => row.status === 'pending-login' && scoped(row.id)).map(row => row.name);
+    const names = new Map(accounts.members().map(row => [row.wecom_user_id, row.name]));
+    let denied = [];
+    // 企微账号编号换成名字：先看工作台人员，再看企微同步记下的显示名；认不出的合成「另外 N 个账号」
+    const wecomNames = storage.doc('wecom-member-names');
+    let unknown = 0;
+    try {
+      denied = noContactPermission(readWeComSyncState(), at).flatMap(row => {
+        const name = names.get(row.memberId) || wecomNames.get(row.memberId);
+        if (typeof name === 'string' && name) return [name];
+        if (!/^[0-9a-f]{16,}$/i.test(row.memberId)) return ['企微账号 ' + row.memberId];
+        unknown += 1;
+        return [];
+      });
+    } catch { denied = []; }
+    if (unknown) denied.push('另外 ' + unknown + ' 个企微账号');
+    return { customers: customers.slice(0, 40), pendingLogin, denied };
+  }
   // 每天 18:30 由 DeepSeek Harness 填写飞书「客户跟进总表」
   const aiTable = createAiTableFill({ folder, load: () => load(), analysis: customerAnalysis, readMessages, readRecordings,
     settings: feishuTargets.aiTable, feishu: () => feishuTransport.application(), hasModel, now, dateFor, logger,
@@ -454,7 +507,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     firstResponse, now });
   const salesBoardProvider = { schemaVersion: 1, permission: 'sales:board:read', read(query, _context, _signal, actor) {
     const at = Date.parse(query.asOf);
-    return salesBoardProjection({ daily, collection: () => collectionEmployees(true),
+    return salesBoardProjection({ daily, radar: bossRadar, collection: () => collectionEmployees(true),
       quality: quality.summaries, profile: readProfile(), reviewAllowed: can(actor, 'quality:review'),
       customerDetails: can(actor, 'customers:read'), at, dates: boardWindow(at, query.range, query.timezone).dates,
       scoped: id => canAccessOwner(actor, id, 'sales:board:read') && canAccessOwner(actor, id, 'boss:board') });

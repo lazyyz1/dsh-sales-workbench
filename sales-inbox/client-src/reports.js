@@ -177,8 +177,8 @@
               row.source === 'ai' ? 'AI 发现' : '手动登记'].filter(Boolean).join(' · '))),
             h('span', { className: 'sales-actions' }, h('strong', null, money(row.amount)),
               row.paid > 0 && h('small', null, '已收 ' + money(row.paid)),
-              row.canRevoke && quietButton('撤销', { disabled: Boolean(busy), onClick: () => {
-                const reason = window.prompt('为什么撤销这笔成交？（比如退款、登记错了）');
+              row.canRevoke && quietButton('撤销', { disabled: Boolean(busy), onClick: async () => {
+                const reason = await askText('为什么撤销这笔成交？（比如退款、登记错了）');
                 if (reason?.trim()) void act({ action: 'deal-revoke', dealId: row.id, reason });
               } })))))),
         error && caption(error, { role: 'alert' }));
@@ -236,8 +236,8 @@
           h('ul', null, ...confirmed.map(row => h('li', { key: row.id },
             h('span', null, row.date + ' · ¥' + row.amount + (row.product ? ' · ' + row.product : ''),
               row.paid > 0 && h('small', null, '已收 ¥' + row.paid)),
-            row.canRevoke && quietButton('撤销', { disabled: busy, onClick: () => {
-              const reason = window.prompt('为什么撤销这笔成交？（比如退款、登记错了）');
+            row.canRevoke && quietButton('撤销', { disabled: busy, onClick: async () => {
+              const reason = await askText('为什么撤销这笔成交？（比如退款、登记错了）');
               if (reason?.trim()) void save({ action: 'deal-revoke', dealId: row.id, reason });
             } }))))),
         canAdd && (form ? h('div', { className: 'sales-deal-form' },
@@ -330,8 +330,8 @@
       }
       const factActions = kind => ({
         onEdit: item => setEditor({ kind, item, override: Boolean(item.suggestion) }),
-        onRevoke: item => {
-          if (window.confirm('撤销后将更新该日期的日报，历史记录会保留。')) void editFact(kind, item, { operation: 'revoke' });
+        onRevoke: async item => {
+          if (await askConfirm('撤销后将更新该日期的日报，历史记录会保留。')) void editFact(kind, item, { operation: 'revoke' });
         },
       });
       if (showMaster) {
@@ -383,9 +383,9 @@
           title: batchReady ? undefined : '还有事没确认，先确认完',
         }), h('div', { className: 'sales-actions' },
           quietButton('锁定日报', { disabled: uploading || report.pendingReviews.length > 0,
-            onClick: () => { if (window.confirm('锁定后，系统不会再自动改这份日报。')) void uploadDaily('daily-finalize'); } }),
+            onClick: async () => { if (await askConfirm('锁定后，系统不会再自动改这份日报。')) void uploadDaily('daily-finalize'); } }),
           report.receipt && report.receipt.mode !== 'withdrawn' && quietButton('撤回日报', { disabled: uploading,
-            onClick: () => { if (window.confirm('将飞书原记录标记为已撤回。')) void uploadDaily('daily-withdraw'); } }))),
+            onClick: async () => { if (await askConfirm('将飞书原记录标记为已撤回。')) void uploadDaily('daily-withdraw'); } }))),
         h('div', { className: 'sales-toolbar sales-report-toolbar' },
           h('div', { className: 'sales-chips' },
             ...[[report.today, '今天 ' + report.today.slice(5).replace('-', '/')], [yesterday, '昨天' + (yesterdayUploaded ? ' · 已上传' : '')]]
@@ -508,10 +508,10 @@
             : caption('没有今天该跟或过期的客户。')));
     }
 
-    function teamAlerts({ leads, ledger, pendingClaims, report, onCustomer, onClaims, onSettings, onReports }) {
-      const people = ledger?.collectionEmployees || [];
+    function teamAlerts({ gone = new Set(), leads, ledger, pendingClaims, report, onCustomer, onClaims, onSettings, onReports }) {
+      const people = (ledger?.collectionEmployees || []).filter(row => !gone.has(row.ownerId || row.employeeId) && !gone.has(row.memberId));
       const actions = [];
-      for (const row of ledger?.noContactPermission || []) {
+      for (const row of (ledger?.noContactPermission || []).filter(row => !gone.has(row.memberId))) {
         const name = people.find(person => person.memberId === row.memberId)?.name || row.memberId;
         actions.push({ key: 'permission:' + row.memberId, tone: 'red',
           text: name + ' 的企微账号没有「客户联系」权限，新客户进不来', label: '查看处理办法', run: () => onSettings('wecom') });
@@ -535,8 +535,8 @@
           label: '看看同步情况', run: () => onSettings('connection') });
       }
       const unsubmitted = new Map();
-      for (const row of report.overdueDaily || []) unsubmitted.set(row.id, row.name + ' 的昨日日报还有 ' + row.needsConfirmation + ' 项待确认');
-      for (const row of report.activity || []) {
+      for (const row of (report.overdueDaily || []).filter(row => !gone.has(row.id))) unsubmitted.set(row.id, row.name + ' 的昨日日报还有 ' + row.needsConfirmation + ' 项待确认');
+      for (const row of (report.activity || []).filter(row => !gone.has(row.id))) {
         if (row.hasBusiness && !row.receipt && !unsubmitted.has(row.id)) unsubmitted.set(row.id, row.name + ' 的今日日报尚未上传');
       }
       for (const [id, text] of unsubmitted) actions.push({ key: 'report:' + id, tone: 'orange',
@@ -566,10 +566,13 @@
       if (!report) return h('section', { className: 'sales-daily' },
         caption(error || '正在读取团队数据…', { role: error ? 'alert' : 'status' }),
         error && button('重新读取', { onClick: () => setRevision(value => value + 1) }));
-      const employee = ledger?.collectionEmployees || [];
+      // 已离职的人：不进「今天每个人」，也不再提醒他的同步、日报
+      const gone = new Set([...directory.filter(row => row.status === 'disabled').flatMap(row => [row.id, row.wecomUserId].filter(Boolean)),
+        ...report.rows.filter(row => row.status === 'disabled').map(row => row.id)]);
+      const employee = (ledger?.collectionEmployees || []).filter(row => !gone.has(row.ownerId || row.employeeId) && !gone.has(row.memberId));
       const roster = new Map([
         ...employee.map(row => [row.ownerId || row.employeeId, { id: row.ownerId || row.employeeId, name: row.name }]),
-        ...report.rows.filter(row => row.id !== 'manager').map(row => [row.id, row]),
+        ...report.rows.filter(row => row.id !== 'manager' && !gone.has(row.id)).map(row => [row.id, row]),
         ...directory.filter(row => row.status !== 'disabled').map(row => [row.id, row]),
       ]);
       const responseRows = report.firstResponse || data.firstResponseToday || [];
@@ -577,7 +580,7 @@
       const average = replied ? Math.round(responseRows.reduce((sum, row) => sum + (row.averageMinutes || 0) * (row.replied || 0), 0) / replied * 10) / 10 : null;
       const overdue = responseRows.reduce((sum, row) => sum + (row.overdue || 0), 0);
       const activity = report.activity || [];
-      const alerts = teamAlerts({ leads: data.leads || [], ledger, report, pendingClaims: data.pendingClaims,
+      const alerts = teamAlerts({ gone, leads: data.leads || [], ledger, report, pendingClaims: data.pendingClaims,
         onCustomer, onClaims, onSettings, onReports });
       const activityById = new Map(activity.map(row => [row.id, row]));
       const summaryRows = new Map(report.rows.map(row => [row.id, row]));

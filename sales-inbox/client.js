@@ -959,6 +959,67 @@ const bundle = {
       timeZone, dateStyle: 'short', timeStyle: 'short',
     }).format(date).replace(' ', 'T');
 
+    // 页面里自己画的确认框 / 填写框。
+    // 工作台嵌在 DeepSeek Harness 和侧边栏里时，浏览器自带的 confirm / prompt 会被拦掉（直接当作「取消」），
+    // 所以「办理离职」「解绑」「退出登录」这类要确认的操作一律用这个。
+    function askDialog(message, { input = false, okLabel = '确定', placeholder = '' } = {}) {
+      return new Promise(resolve => {
+        const dialog = document.createElement('dialog');
+        dialog.setAttribute('aria-label', '请确认');
+        dialog.style.cssText = 'border:0;border-radius:16px;padding:20px 22px 16px;width:min(420px,calc(100vw - 40px));' +
+          'box-shadow:0 18px 48px rgba(15,17,21,.22);font:14px/1.6 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;' +
+          'color:#0f1115;background:#fff;';
+        const text = document.createElement('p');
+        text.textContent = message;
+        text.style.cssText = 'margin:0 0 14px;white-space:pre-line;';
+        dialog.append(text);
+        let field = null;
+        if (input) {
+          field = document.createElement('textarea');
+          field.rows = 3;
+          field.placeholder = placeholder;
+          field.style.cssText = 'width:100%;box-sizing:border-box;margin:0 0 14px;padding:8px 10px;border:1px solid rgba(15,17,21,.16);' +
+            'border-radius:10px;font:inherit;resize:vertical;';
+          dialog.append(field);
+        }
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;';
+        const make = (label, primary) => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = label;
+          button.style.cssText = 'height:32px;padding:0 14px;border-radius:9px;font:inherit;cursor:pointer;' + (primary
+            ? 'border:0;background:#0f1115;color:#fff;' : 'border:1px solid rgba(15,17,21,.16);background:#fff;color:#0f1115;');
+          return button;
+        };
+        const cancel = make('取消', false);
+        const ok = make(okLabel, true);
+        row.append(cancel, ok);
+        dialog.append(row);
+        let done = false;
+        const finish = value => {
+          if (done) return;
+          done = true;
+          dialog.close();
+          dialog.remove();
+          resolve(value);
+        };
+        cancel.addEventListener('click', () => finish(input ? null : false));
+        ok.addEventListener('click', () => {
+          if (!input) return finish(true);
+          const value = field.value.trim();
+          if (!value) { field.focus(); field.style.borderColor = '#c92a2a'; return; }
+          finish(value);
+        });
+        dialog.addEventListener('cancel', event => { event.preventDefault(); finish(input ? null : false); });
+        document.body.append(dialog);
+        dialog.showModal();
+        (field || ok).focus();
+      });
+    }
+    const askConfirm = (message, okLabel) => askDialog(message, { okLabel });
+    const askText = (message, placeholder) => askDialog(message, { input: true, placeholder });
+
     async function dailyRequest(actor, payload, signal, view, id, date) {
       const options = payload ? {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload), signal,
@@ -1376,8 +1437,8 @@ const bundle = {
               row.source === 'ai' ? 'AI 发现' : '手动登记'].filter(Boolean).join(' · '))),
             h('span', { className: 'sales-actions' }, h('strong', null, money(row.amount)),
               row.paid > 0 && h('small', null, '已收 ' + money(row.paid)),
-              row.canRevoke && quietButton('撤销', { disabled: Boolean(busy), onClick: () => {
-                const reason = window.prompt('为什么撤销这笔成交？（比如退款、登记错了）');
+              row.canRevoke && quietButton('撤销', { disabled: Boolean(busy), onClick: async () => {
+                const reason = await askText('为什么撤销这笔成交？（比如退款、登记错了）');
                 if (reason?.trim()) void act({ action: 'deal-revoke', dealId: row.id, reason });
               } })))))),
         error && caption(error, { role: 'alert' }));
@@ -1435,8 +1496,8 @@ const bundle = {
           h('ul', null, ...confirmed.map(row => h('li', { key: row.id },
             h('span', null, row.date + ' · ¥' + row.amount + (row.product ? ' · ' + row.product : ''),
               row.paid > 0 && h('small', null, '已收 ¥' + row.paid)),
-            row.canRevoke && quietButton('撤销', { disabled: busy, onClick: () => {
-              const reason = window.prompt('为什么撤销这笔成交？（比如退款、登记错了）');
+            row.canRevoke && quietButton('撤销', { disabled: busy, onClick: async () => {
+              const reason = await askText('为什么撤销这笔成交？（比如退款、登记错了）');
               if (reason?.trim()) void save({ action: 'deal-revoke', dealId: row.id, reason });
             } }))))),
         canAdd && (form ? h('div', { className: 'sales-deal-form' },
@@ -1529,8 +1590,8 @@ const bundle = {
       }
       const factActions = kind => ({
         onEdit: item => setEditor({ kind, item, override: Boolean(item.suggestion) }),
-        onRevoke: item => {
-          if (window.confirm('撤销后将更新该日期的日报，历史记录会保留。')) void editFact(kind, item, { operation: 'revoke' });
+        onRevoke: async item => {
+          if (await askConfirm('撤销后将更新该日期的日报，历史记录会保留。')) void editFact(kind, item, { operation: 'revoke' });
         },
       });
       if (showMaster) {
@@ -1582,9 +1643,9 @@ const bundle = {
           title: batchReady ? undefined : '还有事没确认，先确认完',
         }), h('div', { className: 'sales-actions' },
           quietButton('锁定日报', { disabled: uploading || report.pendingReviews.length > 0,
-            onClick: () => { if (window.confirm('锁定后，系统不会再自动改这份日报。')) void uploadDaily('daily-finalize'); } }),
+            onClick: async () => { if (await askConfirm('锁定后，系统不会再自动改这份日报。')) void uploadDaily('daily-finalize'); } }),
           report.receipt && report.receipt.mode !== 'withdrawn' && quietButton('撤回日报', { disabled: uploading,
-            onClick: () => { if (window.confirm('将飞书原记录标记为已撤回。')) void uploadDaily('daily-withdraw'); } }))),
+            onClick: async () => { if (await askConfirm('将飞书原记录标记为已撤回。')) void uploadDaily('daily-withdraw'); } }))),
         h('div', { className: 'sales-toolbar sales-report-toolbar' },
           h('div', { className: 'sales-chips' },
             ...[[report.today, '今天 ' + report.today.slice(5).replace('-', '/')], [yesterday, '昨天' + (yesterdayUploaded ? ' · 已上传' : '')]]
@@ -1707,10 +1768,10 @@ const bundle = {
             : caption('没有今天该跟或过期的客户。')));
     }
 
-    function teamAlerts({ leads, ledger, pendingClaims, report, onCustomer, onClaims, onSettings, onReports }) {
-      const people = ledger?.collectionEmployees || [];
+    function teamAlerts({ gone = new Set(), leads, ledger, pendingClaims, report, onCustomer, onClaims, onSettings, onReports }) {
+      const people = (ledger?.collectionEmployees || []).filter(row => !gone.has(row.ownerId || row.employeeId) && !gone.has(row.memberId));
       const actions = [];
-      for (const row of ledger?.noContactPermission || []) {
+      for (const row of (ledger?.noContactPermission || []).filter(row => !gone.has(row.memberId))) {
         const name = people.find(person => person.memberId === row.memberId)?.name || row.memberId;
         actions.push({ key: 'permission:' + row.memberId, tone: 'red',
           text: name + ' 的企微账号没有「客户联系」权限，新客户进不来', label: '查看处理办法', run: () => onSettings('wecom') });
@@ -1734,8 +1795,8 @@ const bundle = {
           label: '看看同步情况', run: () => onSettings('connection') });
       }
       const unsubmitted = new Map();
-      for (const row of report.overdueDaily || []) unsubmitted.set(row.id, row.name + ' 的昨日日报还有 ' + row.needsConfirmation + ' 项待确认');
-      for (const row of report.activity || []) {
+      for (const row of (report.overdueDaily || []).filter(row => !gone.has(row.id))) unsubmitted.set(row.id, row.name + ' 的昨日日报还有 ' + row.needsConfirmation + ' 项待确认');
+      for (const row of (report.activity || []).filter(row => !gone.has(row.id))) {
         if (row.hasBusiness && !row.receipt && !unsubmitted.has(row.id)) unsubmitted.set(row.id, row.name + ' 的今日日报尚未上传');
       }
       for (const [id, text] of unsubmitted) actions.push({ key: 'report:' + id, tone: 'orange',
@@ -1765,10 +1826,13 @@ const bundle = {
       if (!report) return h('section', { className: 'sales-daily' },
         caption(error || '正在读取团队数据…', { role: error ? 'alert' : 'status' }),
         error && button('重新读取', { onClick: () => setRevision(value => value + 1) }));
-      const employee = ledger?.collectionEmployees || [];
+      // 已离职的人：不进「今天每个人」，也不再提醒他的同步、日报
+      const gone = new Set([...directory.filter(row => row.status === 'disabled').flatMap(row => [row.id, row.wecomUserId].filter(Boolean)),
+        ...report.rows.filter(row => row.status === 'disabled').map(row => row.id)]);
+      const employee = (ledger?.collectionEmployees || []).filter(row => !gone.has(row.ownerId || row.employeeId) && !gone.has(row.memberId));
       const roster = new Map([
         ...employee.map(row => [row.ownerId || row.employeeId, { id: row.ownerId || row.employeeId, name: row.name }]),
-        ...report.rows.filter(row => row.id !== 'manager').map(row => [row.id, row]),
+        ...report.rows.filter(row => row.id !== 'manager' && !gone.has(row.id)).map(row => [row.id, row]),
         ...directory.filter(row => row.status !== 'disabled').map(row => [row.id, row]),
       ]);
       const responseRows = report.firstResponse || data.firstResponseToday || [];
@@ -1776,7 +1840,7 @@ const bundle = {
       const average = replied ? Math.round(responseRows.reduce((sum, row) => sum + (row.averageMinutes || 0) * (row.replied || 0), 0) / replied * 10) / 10 : null;
       const overdue = responseRows.reduce((sum, row) => sum + (row.overdue || 0), 0);
       const activity = report.activity || [];
-      const alerts = teamAlerts({ leads: data.leads || [], ledger, report, pendingClaims: data.pendingClaims,
+      const alerts = teamAlerts({ gone, leads: data.leads || [], ledger, report, pendingClaims: data.pendingClaims,
         onCustomer, onClaims, onSettings, onReports });
       const activityById = new Map(activity.map(row => [row.id, row]));
       const summaryRows = new Map(report.rows.map(row => [row.id, row]));
@@ -3115,9 +3179,9 @@ const bundle = {
           person.role === 'admin' ? h('p', { className: 'sales-role-line' }, h('b', null, '超级管理员'), ' · 所有设置只有这位能改') :
             person.feishuBound && rolesEditable ? h('label', { className: 'sales-role-line' }, '角色 ',
               h('select', { value: person.role === 'manager' ? 'manager' : 'sales', disabled: working,
-                onChange: event => {
+                onChange: async event => {
                   const next = event.target.value;
-                  if (window.confirm('把「' + person.name + '」改成' + (next === 'manager' ? '主管' : '销售') + '？改完需要重新登录。')) {
+                  if (await askConfirm('把「' + person.name + '」改成' + (next === 'manager' ? '主管' : '销售') + '？改完需要重新登录。')) {
                     void save({ id: person.id, action: 'role', role: next });
                   }
                 } },
@@ -3125,21 +3189,22 @@ const bundle = {
             h('p', { className: 'sales-role-line' }, person.role === 'manager' ? '主管' : '销售'),
           person.status === 'active' && h('div', { className: 'sales-actions' },
             person.wecomBindingStatus === 'pending-verify' && button('手动确认企微', { disabled: working,
-              onClick: () => window.confirm('已人工核对这位员工的企微账号？') && void save({ action: 'confirm-wecom', id: person.id }) }),
+              onClick: async () => await askConfirm('已人工核对这位员工的企微账号？') && void save({ action: 'confirm-wecom', id: person.id }) }),
             person.wecomBound && button('解绑企微', { disabled: working,
-              onClick: () => window.confirm('解绑将撤回原登录和设备权限，继续吗？') && void save({ action: 'unbind', id: person.id }) }),
+              onClick: async () => await askConfirm('解绑将撤回原登录和设备权限，继续吗？') && void save({ action: 'unbind', id: person.id }) }),
             h('details', { className: 'sales-set-tech' }, h('summary', null, person.wecomBound ? '换绑企微账号' : '手动绑定企微账号'),
-              h('form', { className: 'sales-actions', onSubmit: event => {
+              h('form', { className: 'sales-actions', onSubmit: async event => {
                 event.preventDefault();
-                if (window.confirm('确认用这个企微成员 ID 绑定？绑定后员工要重新登录和配对电脑。')) submit(event, { action: 'rebind', id: person.id });
+                const form = event.currentTarget;
+                if (await askConfirm('确认用这个企微成员 ID 绑定？绑定后员工要重新登录和配对电脑。')) submit({ preventDefault() {}, currentTarget: form }, { action: 'rebind', id: person.id });
               } },
               h('label', null, '企微成员 ID ', h('input', { name: 'userId', required: true, maxLength: 128 })),
               button(person.wecomBound ? '换绑' : '绑定', { type: 'submit', disabled: working })))),
           person.id !== currentPersonId && person.status !== 'disabled' && button('办理离职', { disabled: working,
-            onClick: () => window.confirm('停用「' + person.name + '」的登录和同步权限？客户资料会保留。') &&
+            onClick: async () => await askConfirm('停用「' + person.name + '」的登录和同步权限？客户资料会保留。') &&
               void save({ action: 'disable', id: person.id }) }),
           person.status === 'disabled' && person.feishuBound && button('恢复在职', { disabled: working,
-            onClick: () => window.confirm('恢复「' + person.name + '」的登录资格？员工需重新登录飞书并配对电脑。') &&
+            onClick: async () => await askConfirm('恢复「' + person.name + '」的登录资格？员工需重新登录飞书并配对电脑。') &&
               void save({ action: 'enable', id: person.id }) }),
           person.status === 'disabled' && person.customerCount > 0 && h('p', { className: 'sales-transfer-hint' },
             '「' + person.name + '」名下还有 ' + person.customerCount + ' 位客户。请在企微管理后台「客户联系 → 离职继承」把客户分给其他同事，',
@@ -3198,7 +3263,7 @@ const bundle = {
         event.preventDefault();
         const id = new FormData(event.currentTarget).get('ownerId');
         const selected = people?.find(person => person.id === id);
-        if (selected && !window.confirm('指定 ' + selected.name + ' 为老板后，该飞书账号可以查看全员客户和日报。')) return;
+        if (selected && !(await askConfirm('指定 ' + selected.name + ' 为老板后，该飞书账号可以查看全员客户和日报。'))) return;
         setBusy(true);
         setError('');
         try {
@@ -3928,7 +3993,7 @@ const bundle = {
                 id === 'connect' && pendingCount > 0 && h('small', { className: 'sales-set-badge' }, pendingCount)))] : [];
           }),
           onLogout && h('button', { type: 'button', className: 'sales-set-item sales-set-logout',
-            onClick: () => window.confirm('确定退出登录？退出后要重新用飞书扫码登录。') && onLogout() }, glyph('back', 16), h('span', null, '退出登录'))),
+            onClick: async () => await askConfirm('确定退出登录？退出后要重新用飞书扫码登录。') && onLogout() }, glyph('back', 16), h('span', null, '退出登录'))),
         h('main', { className: 'sales-set-main' },
           h('header', { className: 'sales-set-head' },
             h('span', { className: 'sales-set-close' }, h(CloseButton, { onClose })),
@@ -3958,9 +4023,9 @@ const bundle = {
       if (error) return caption(error, { role: 'alert' });
       if (!state) return caption('正在读取…');
       const labels = { communication: '有效沟通', appointment: '约了时间', diagnosis: '做完诊断', grade: '客户等级' };
-      const choose = mode => {
+      const choose = async mode => {
         if (mode === state.mode) return;
-        if (mode === 'auto' && !window.confirm('改成「AI 有把握的直接算」后，从今天起 AI 把握高的判断会直接记进日报，确定吗？')) return;
+        if (mode === 'auto' && !(await askConfirm('改成「AI 有把握的直接算」后，从今天起 AI 把握高的判断会直接记进日报，确定吗？'))) return;
         void save({ action: 'set-mode', mode });
       };
       const option = (mode, title, note) => h('button', { type: 'button', className: 'sales-set-choice', 'aria-pressed': state.mode === mode,
@@ -4447,11 +4512,11 @@ const bundle = {
         silent.length > 0 && h('div', { className: 'sales-claim-bulk' },
           h('div', null, h('strong', null, silent.length + ' 段聊天客户一句话都没回'), caption('大多是我们群发的打招呼消息，可以先一键忽略，以后客户回了会重新出现。')),
           button('一键忽略这 ' + silent.length + ' 段', { className: 'sales-button', disabled: Boolean(busy),
-            onClick: () => { if (window.confirm('忽略这 ' + silent.length + ' 段客户没回过话的聊天？')) void bulkIgnore(silent); } })),
+            onClick: async () => { if (await askConfirm('忽略这 ' + silent.length + ' 段客户没回过话的聊天？')) void bulkIgnore(silent); } })),
         canBulk && button('全部按推荐并入（' + mostLikely.length + '）', {
           className: 'sales-button sales-primary' + (inline ? ' sales-page-action' : ''),
           disabled: Boolean(busy),
-          onClick: () => { if (window.confirm('确认按推荐并入 ' + mostLikely.length + ' 条会话？')) void bulkAttach(mostLikely); } }),
+          onClick: async () => { if (await askConfirm('确认按推荐并入 ' + mostLikely.length + ' 条会话？')) void bulkAttach(mostLikely); } }),
         h('details', { className: 'sales-claims' },
           h('summary', null, '更多批量操作'),
           h('div', { className: 'sales-actions' },
@@ -4563,6 +4628,15 @@ const bundle = {
         .filter(Boolean).join(' · ') || '暂无记录';
     }
 
+    // 加好友的具体日期和时间：11/27（昨天）17:54
+    const addedAtLabel = at => {
+      const time = Date.parse(at);
+      if (!Number.isFinite(time)) return '';
+      const day = dateKey(at);
+      const yesterday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date(Date.now() - 86400000));
+      const tag = day === todayKey() ? '（今天）' : day === yesterday ? '（昨天）' : '';
+      return Number(day.slice(5, 7)) + '/' + Number(day.slice(8, 10)) + tag + ' ' + clock(at);
+    };
     const daysAgo = at => { const n = Date.parse(at); if (!Number.isFinite(n)) return ''; const d = Math.floor((Date.now() - n) / 86400000);
       return d <= 0 ? '今天' : d === 1 ? '昨天' : d + ' 天前'; };
     const monthDay = at => { const d = new Date(at); return Number.isFinite(d.getTime()) ? (d.getMonth() + 1) + '/' + d.getDate() : ''; };
@@ -5097,7 +5171,7 @@ const bundle = {
                 avatarTile(item.name),
                 h('span', { className: 'sales-item-main' },
                   h('span', { className: 'sales-item-title' }, h('span', null, item.name)),
-                  h('span', { className: 'sales-item-desc' }, [item.source, clock(item.firstResponse.enteredAt || item.enteredAt) +
+                  h('span', { className: 'sales-item-desc' }, [item.source, addedAtLabel(item.firstResponse.enteredAt || item.enteredAt) +
                     (item.firstResponse.cohort === 'handoff' ? ' 转交过来' : ' 加的好友'), manager && item.owner?.name].filter(Boolean).join(' · ')),
                   possible && h('span', { className: 'sales-actions' }, pill('好像回过了，确认一下', 'orange'))),
                 h('span', { className: 'sales-item-side' },
@@ -5112,7 +5186,7 @@ const bundle = {
             h('div', { className: 'sales-section-title' }, h('h3', null, '今天已经回复的')),
             replied.length ? h('div', null, ...replied.map(item => h('div', { key: item.id, className: 'sales-list-line' },
               h('button', { className: 'sales-back', type: 'button', onClick: () => { go('customers'); openCustomer(item.id); } }, item.name),
-              h('span', { className: 'sales-label' }, clock(item.firstResponse.enteredAt || item.enteredAt) +
+              h('span', { className: 'sales-label' }, addedAtLabel(item.firstResponse.enteredAt || item.enteredAt) +
                 (item.firstResponse.cohort === 'handoff' ? ' 转交过来' : ' 加的好友')),
               h('span', { className: item.firstResponse.minutes >= 15 ? 'sales-warning' : 'sales-positive' }, item.firstResponse.minutes + ' 分钟后回复'))))
               : caption('今天还没有回复记录。'),

@@ -37,7 +37,7 @@ function reviewDays(reviews, appointments, diagnoses, dateFor, today) {
 export function makePersonnelPreview(leads, people, { date, today, dateFor, reviewRecords, appointmentRecords, diagnosisRecords, readMessages, readRecordings,
   canReadLead = () => true, funnel = { histories: [], coverage: {} }, deals = [] }) {
   const entries = new Map(people.map(person => [person.id, {
-    id: person.id, name: person.name, wechatAdded: 0, communicationPending: 0, communicationConfirmed: 0,
+    id: person.id, name: person.name, ...(person.status === 'disabled' && { status: 'disabled' }), wechatAdded: 0, communicationPending: 0, communicationConfirmed: 0,
     appointmentPending: 0, appointmentConfirmed: 0,
     diagnosisPending: 0, diagnosisConfirmed: 0, reviewNeeded: 0, unknownAddedDates: false,
     newLeads: 0, sales: 0, payments: 0, saleAmount: 0, paymentAmount: 0, refunds: 0,

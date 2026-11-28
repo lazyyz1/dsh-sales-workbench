@@ -111,7 +111,7 @@ const funnel = [
 ];
 const minuteValue = value => Math.round(value / 6000) / 10;
 
-export function salesBoardProjection({ daily, collection, quality, profile, reviewAllowed, customerDetails, at, dates, scoped }) {
+export function salesBoardProjection({ daily, radar, collection, quality, profile, reviewAllowed, customerDetails, at, dates, scoped }) {
   const { reports, people, focus } = daily.aggregate(dates, scoped);
   const samples = reports.flatMap(row => row.firstResponseSamples).sort((a, b) => a - b);
   const n = samples.length;
@@ -123,10 +123,22 @@ export function salesBoardProjection({ daily, collection, quality, profile, revi
   const median = n ? minuteValue(n % 2 ? samples[mid] : (samples[mid - 1] + samples[mid]) / 2) : null;
   const collected = new Map(collection().filter(row => scoped(row.ownerId)).map(row => [row.ownerId, row]));
   const latest = reports.at(-1);
-  const synced = people.filter(person => Number.isFinite(collected.get(person.id)?.evidenceCutoffAt));
+  // 已离职的人不再出现在看板的人员、提醒和同步统计里
+  const current = people.filter(person => person.status !== 'disabled');
+  const synced = current.filter(person => Number.isFinite(collected.get(person.id)?.evidenceCutoffAt));
   const watermark = synced.length ? iso(Math.min(...synced.map(person => collected.get(person.id).evidenceCutoffAt))) : null;
+  // 老板关注雷达，按轻重分三类：客户（跟钱有关，红）→ 人（橙）→ 系统和数据（灰）
   const alerts = [];
-  const members = people.map(person => {
+  let extra = { customers: [], pendingLogin: [], denied: [] };
+  try { extra = radar ? radar(scoped) : extra; } catch { /* 算不出来就只显示按人的提醒 */ }
+  const clip = text => String(text).slice(0, 160);
+  const md = ms => { const d = new Date(ms); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
+  for (const row of extra.customers) {
+    alerts.push({ category: 'customer', severity: 'danger', personId: row.personId, label: clip(row.label),
+      drilldown: { target: 'sales.customer', ref: row.customerId } });
+  }
+  const brokenSync = [];
+  const members = current.map(person => {
     const source = collected.get(person.id);
     const window = reports.flatMap(row => row.activity.filter(item => item.id === person.id));
     const today = latest?.activity.find(row => row.id === person.id);
@@ -134,20 +146,37 @@ export function salesBoardProjection({ daily, collection, quality, profile, revi
     const online = source?.paired === false ? false :
       Number.isFinite(heartbeat) ? at - heartbeat <= Math.max(source.interval || 10, 1) * 2 * 60000 : null;
     const overdue = sum(row => row.firstResponse?.overdue, window);
-    if (overdue) alerts.push({ category: 'sla', personId: person.id, count: overdue, label: '首响超时' });
-    if (!source?.evidenceCutoffAt || source.freshness === 'stale' || source.pendingClaim || source.pendingRepair) {
-      alerts.push({ category: 'collection', personId: person.id, label: '聊天同步情况待确认' });
-    }
-    if (window.some(row => row.hasBusiness && (row.needsConfirmation || !row.receipt || row.syncState === 'updated'))) {
-      alerts.push({ category: 'daily', personId: person.id, label: today?.dailyStatus || '日报还没同步' });
-    }
+    if (overdue) alerts.push({ category: 'customer', severity: 'danger', personId: person.id, count: overdue,
+      label: clip(person.name + ' 有 ' + overdue + ' 位新客户首响超时'), drilldown: { target: 'sales.first-response' } });
+    const late = today?.overdue || 0;
+    if (late) alerts.push({ category: 'people', severity: 'warning', personId: person.id, count: late,
+      label: clip(person.name + ' 有 ' + late + ' 位客户过了约定的日子还没跟'), drilldown: { target: 'sales.team' } });
+    if (source && (source.freshness === 'stale' || source.pendingRepair)) {
+      brokenSync.push(person.name + (Number.isFinite(source.evidenceCutoffAt) ? '（停在 ' + md(source.evidenceCutoffAt) + '）' : ''));
+    } else if (!source && person.status === 'active') brokenSync.push(person.name + '（还没装同步助手）');
     return { personId: person.id, name: person.name, attendance: 'unknown', deviceOnline: online, lastSyncAt: iso(source?.lastSuccessAt),
       businessActivity: { followed: sum(row => row.followed, window), phoneCalls: sum(row => row.phoneCalls, window),
         newCustomers: sum(row => row.newCustomers, window) }, daily: today?.dailyStatus || '今天没业务' };
   });
+  // 昨天的日报没交（今天的到下班才交，白天不提醒）
+  try {
+    const yesterday = shiftBusinessDate(dateInTimezone(at, profile.timezone), -1);
+    const previous = daily.aggregate([yesterday], scoped).reports.at(-1);
+    for (const row of previous?.activity || []) {
+      const person = current.find(item => item.id === row.id);
+      if (person && row.hasBusiness && !row.receipt) alerts.push({ category: 'people', severity: 'warning', personId: person.id,
+        label: clip(person.name + ' 昨天的日报还没交'), drilldown: { target: 'sales.daily' } });
+    }
+  } catch { /* 昨天的日报算不出来就先不提醒 */ }
   const risks = reviewAllowed ? quality().filter(row => scoped(row.personId) && row.at <= new Date(at).toISOString() &&
     dates.includes(dateInTimezone(row.at, profile.timezone))) : [];
-  alerts.push(...risks.map(row => ({ ...row, category: 'quality', riskCategory: row.category, label: qualityCategories[row.category] })));
+  alerts.push(...risks.map(row => ({ ...row, category: 'quality', severity: 'warning', riskCategory: row.category, label: qualityCategories[row.category] })));
+  if (extra.denied.length) alerts.push({ category: 'system', severity: 'info',
+    label: clip('企微账号没开「客户联系」权限，他们的新客户进不来：' + extra.denied.join('、')), drilldown: { target: 'sales.device' } });
+  if (brokenSync.length) alerts.push({ category: 'system', severity: 'info',
+    label: clip(brokenSync.length + ' 人的聊天同步断了，他们的数据可能不准：' + brokenSync.join('、')), drilldown: { target: 'sales.team' } });
+  if (extra.pendingLogin.length) alerts.push({ category: 'system', severity: 'info',
+    label: clip(extra.pendingLogin.length + ' 人还没登录工作台：' + extra.pendingLogin.join('、')), drilldown: { target: 'sales.team' } });
   const definition = '按当时负责的销售来算，和日报一致';
   const factSources = { newLeads: 'lead', sales: 'sale', payments: 'payment' };
   const funnelMetric = (key, label, metricId = 'sales.funnel.' + key) => {
@@ -164,8 +193,8 @@ export function salesBoardProjection({ daily, collection, quality, profile, revi
     ...funnel.map(([key, label]) => funnelMetric(key, label)),
     metric('sales.focus', 'S/A 重点客户', focus.length, '位', focus.length, '按现在的等级算（包括还没确认的）'),
   ];
-  return { label: profile.departmentName, watermark, coverage: { observed: synced.length, expected: people.length,
-    sources: latest?.preview.coverage || {} }, status: people.length && (synced.length < people.length ||
-      [...collected.values()].some(row => row.freshness === 'stale')) ? 'delayed' : 'ok', metrics, alerts, members,
+  return { label: profile.departmentName, watermark, coverage: { observed: synced.length, expected: current.length,
+    sources: latest?.preview.coverage || {} }, status: current.length && (synced.length < current.length ||
+      current.some(person => collected.get(person.id)?.freshness === 'stale')) ? 'delayed' : 'ok', metrics, alerts, members,
     ...(customerDetails && { focus }) };
 }

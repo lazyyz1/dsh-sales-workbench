@@ -102,9 +102,9 @@
           person.role === 'admin' ? h('p', { className: 'sales-role-line' }, h('b', null, '超级管理员'), ' · 所有设置只有这位能改') :
             person.feishuBound && rolesEditable ? h('label', { className: 'sales-role-line' }, '角色 ',
               h('select', { value: person.role === 'manager' ? 'manager' : 'sales', disabled: working,
-                onChange: event => {
+                onChange: async event => {
                   const next = event.target.value;
-                  if (window.confirm('把「' + person.name + '」改成' + (next === 'manager' ? '主管' : '销售') + '？改完需要重新登录。')) {
+                  if (await askConfirm('把「' + person.name + '」改成' + (next === 'manager' ? '主管' : '销售') + '？改完需要重新登录。')) {
                     void save({ id: person.id, action: 'role', role: next });
                   }
                 } },
@@ -112,21 +112,22 @@
             h('p', { className: 'sales-role-line' }, person.role === 'manager' ? '主管' : '销售'),
           person.status === 'active' && h('div', { className: 'sales-actions' },
             person.wecomBindingStatus === 'pending-verify' && button('手动确认企微', { disabled: working,
-              onClick: () => window.confirm('已人工核对这位员工的企微账号？') && void save({ action: 'confirm-wecom', id: person.id }) }),
+              onClick: async () => await askConfirm('已人工核对这位员工的企微账号？') && void save({ action: 'confirm-wecom', id: person.id }) }),
             person.wecomBound && button('解绑企微', { disabled: working,
-              onClick: () => window.confirm('解绑将撤回原登录和设备权限，继续吗？') && void save({ action: 'unbind', id: person.id }) }),
+              onClick: async () => await askConfirm('解绑将撤回原登录和设备权限，继续吗？') && void save({ action: 'unbind', id: person.id }) }),
             h('details', { className: 'sales-set-tech' }, h('summary', null, person.wecomBound ? '换绑企微账号' : '手动绑定企微账号'),
-              h('form', { className: 'sales-actions', onSubmit: event => {
+              h('form', { className: 'sales-actions', onSubmit: async event => {
                 event.preventDefault();
-                if (window.confirm('确认用这个企微成员 ID 绑定？绑定后员工要重新登录和配对电脑。')) submit(event, { action: 'rebind', id: person.id });
+                const form = event.currentTarget;
+                if (await askConfirm('确认用这个企微成员 ID 绑定？绑定后员工要重新登录和配对电脑。')) submit({ preventDefault() {}, currentTarget: form }, { action: 'rebind', id: person.id });
               } },
               h('label', null, '企微成员 ID ', h('input', { name: 'userId', required: true, maxLength: 128 })),
               button(person.wecomBound ? '换绑' : '绑定', { type: 'submit', disabled: working })))),
           person.id !== currentPersonId && person.status !== 'disabled' && button('办理离职', { disabled: working,
-            onClick: () => window.confirm('停用「' + person.name + '」的登录和同步权限？客户资料会保留。') &&
+            onClick: async () => await askConfirm('停用「' + person.name + '」的登录和同步权限？客户资料会保留。') &&
               void save({ action: 'disable', id: person.id }) }),
           person.status === 'disabled' && person.feishuBound && button('恢复在职', { disabled: working,
-            onClick: () => window.confirm('恢复「' + person.name + '」的登录资格？员工需重新登录飞书并配对电脑。') &&
+            onClick: async () => await askConfirm('恢复「' + person.name + '」的登录资格？员工需重新登录飞书并配对电脑。') &&
               void save({ action: 'enable', id: person.id }) }),
           person.status === 'disabled' && person.customerCount > 0 && h('p', { className: 'sales-transfer-hint' },
             '「' + person.name + '」名下还有 ' + person.customerCount + ' 位客户。请在企微管理后台「客户联系 → 离职继承」把客户分给其他同事，',
@@ -185,7 +186,7 @@
         event.preventDefault();
         const id = new FormData(event.currentTarget).get('ownerId');
         const selected = people?.find(person => person.id === id);
-        if (selected && !window.confirm('指定 ' + selected.name + ' 为老板后，该飞书账号可以查看全员客户和日报。')) return;
+        if (selected && !(await askConfirm('指定 ' + selected.name + ' 为老板后，该飞书账号可以查看全员客户和日报。'))) return;
         setBusy(true);
         setError('');
         try {

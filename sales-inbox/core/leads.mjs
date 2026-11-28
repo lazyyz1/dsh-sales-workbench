@@ -44,7 +44,11 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       }
     }
     for (const member of accounts?.mappedMembers(wecomLoginConfig().corpId) || []) people.set(member.id, member);
-    return [...people.values()];
+    // 带上在职状态：已离职的人历史数据照算，但看板、提醒、团队页不再显示
+    return [...people.values()].map(person => {
+      const status = accounts?.directory?.get(person.id)?.status;
+      return status && person.status !== status ? { ...person, status } : person;
+    });
   }
 
   function projectLead(lead, events = []) {

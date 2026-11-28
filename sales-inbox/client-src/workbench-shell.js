@@ -688,7 +688,7 @@
                 id === 'connect' && pendingCount > 0 && h('small', { className: 'sales-set-badge' }, pendingCount)))] : [];
           }),
           onLogout && h('button', { type: 'button', className: 'sales-set-item sales-set-logout',
-            onClick: () => window.confirm('确定退出登录？退出后要重新用飞书扫码登录。') && onLogout() }, glyph('back', 16), h('span', null, '退出登录'))),
+            onClick: async () => await askConfirm('确定退出登录？退出后要重新用飞书扫码登录。') && onLogout() }, glyph('back', 16), h('span', null, '退出登录'))),
         h('main', { className: 'sales-set-main' },
           h('header', { className: 'sales-set-head' },
             h('span', { className: 'sales-set-close' }, h(CloseButton, { onClose })),
@@ -718,9 +718,9 @@
       if (error) return caption(error, { role: 'alert' });
       if (!state) return caption('正在读取…');
       const labels = { communication: '有效沟通', appointment: '约了时间', diagnosis: '做完诊断', grade: '客户等级' };
-      const choose = mode => {
+      const choose = async mode => {
         if (mode === state.mode) return;
-        if (mode === 'auto' && !window.confirm('改成「AI 有把握的直接算」后，从今天起 AI 把握高的判断会直接记进日报，确定吗？')) return;
+        if (mode === 'auto' && !(await askConfirm('改成「AI 有把握的直接算」后，从今天起 AI 把握高的判断会直接记进日报，确定吗？'))) return;
         void save({ action: 'set-mode', mode });
       };
       const option = (mode, title, note) => h('button', { type: 'button', className: 'sales-set-choice', 'aria-pressed': state.mode === mode,

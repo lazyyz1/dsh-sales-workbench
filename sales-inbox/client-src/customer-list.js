@@ -158,11 +158,11 @@
         silent.length > 0 && h('div', { className: 'sales-claim-bulk' },
           h('div', null, h('strong', null, silent.length + ' 段聊天客户一句话都没回'), caption('大多是我们群发的打招呼消息，可以先一键忽略，以后客户回了会重新出现。')),
           button('一键忽略这 ' + silent.length + ' 段', { className: 'sales-button', disabled: Boolean(busy),
-            onClick: () => { if (window.confirm('忽略这 ' + silent.length + ' 段客户没回过话的聊天？')) void bulkIgnore(silent); } })),
+            onClick: async () => { if (await askConfirm('忽略这 ' + silent.length + ' 段客户没回过话的聊天？')) void bulkIgnore(silent); } })),
         canBulk && button('全部按推荐并入（' + mostLikely.length + '）', {
           className: 'sales-button sales-primary' + (inline ? ' sales-page-action' : ''),
           disabled: Boolean(busy),
-          onClick: () => { if (window.confirm('确认按推荐并入 ' + mostLikely.length + ' 条会话？')) void bulkAttach(mostLikely); } }),
+          onClick: async () => { if (await askConfirm('确认按推荐并入 ' + mostLikely.length + ' 条会话？')) void bulkAttach(mostLikely); } }),
         h('details', { className: 'sales-claims' },
           h('summary', null, '更多批量操作'),
           h('div', { className: 'sales-actions' },
@@ -274,6 +274,15 @@
         .filter(Boolean).join(' · ') || '暂无记录';
     }
 
+    // 加好友的具体日期和时间：11/27（昨天）17:54
+    const addedAtLabel = at => {
+      const time = Date.parse(at);
+      if (!Number.isFinite(time)) return '';
+      const day = dateKey(at);
+      const yesterday = new Intl.DateTimeFormat('en-CA', { timeZone: 'Asia/Shanghai' }).format(new Date(Date.now() - 86400000));
+      const tag = day === todayKey() ? '（今天）' : day === yesterday ? '（昨天）' : '';
+      return Number(day.slice(5, 7)) + '/' + Number(day.slice(8, 10)) + tag + ' ' + clock(at);
+    };
     const daysAgo = at => { const n = Date.parse(at); if (!Number.isFinite(n)) return ''; const d = Math.floor((Date.now() - n) / 86400000);
       return d <= 0 ? '今天' : d === 1 ? '昨天' : d + ' 天前'; };
     const monthDay = at => { const d = new Date(at); return Number.isFinite(d.getTime()) ? (d.getMonth() + 1) + '/' + d.getDate() : ''; };
@@ -808,7 +817,7 @@
                 avatarTile(item.name),
                 h('span', { className: 'sales-item-main' },
                   h('span', { className: 'sales-item-title' }, h('span', null, item.name)),
-                  h('span', { className: 'sales-item-desc' }, [item.source, clock(item.firstResponse.enteredAt || item.enteredAt) +
+                  h('span', { className: 'sales-item-desc' }, [item.source, addedAtLabel(item.firstResponse.enteredAt || item.enteredAt) +
                     (item.firstResponse.cohort === 'handoff' ? ' 转交过来' : ' 加的好友'), manager && item.owner?.name].filter(Boolean).join(' · ')),
                   possible && h('span', { className: 'sales-actions' }, pill('好像回过了，确认一下', 'orange'))),
                 h('span', { className: 'sales-item-side' },
@@ -823,7 +832,7 @@
             h('div', { className: 'sales-section-title' }, h('h3', null, '今天已经回复的')),
             replied.length ? h('div', null, ...replied.map(item => h('div', { key: item.id, className: 'sales-list-line' },
               h('button', { className: 'sales-back', type: 'button', onClick: () => { go('customers'); openCustomer(item.id); } }, item.name),
-              h('span', { className: 'sales-label' }, clock(item.firstResponse.enteredAt || item.enteredAt) +
+              h('span', { className: 'sales-label' }, addedAtLabel(item.firstResponse.enteredAt || item.enteredAt) +
                 (item.firstResponse.cohort === 'handoff' ? ' 转交过来' : ' 加的好友')),
               h('span', { className: item.firstResponse.minutes >= 15 ? 'sales-warning' : 'sales-positive' }, item.firstResponse.minutes + ' 分钟后回复'))))
               : caption('今天还没有回复记录。'),

@@ -60,19 +60,20 @@
       const filteredFocus = focusRows.filter(r => focusGrade === 'all' || r.grade === focusGrade);
 
       const alerts = dept.alerts || [];
-      const alertOrder = { sla: 0, quality: 1, collection: 2, daily: 3 };
+      // 雷达分三类：客户（跟钱有关）→ 人 → 系统和数据
+      const alertGroup = cat => ({ customer: 'customer', sla: 'customer', people: 'people', daily: 'people', quality: 'people', system: 'system', collection: 'system' })[cat] || 'people';
+      const alertOrder = { customer: 0, people: 1, system: 2 };
       const sortedAlerts = useMemo(
-        () => [...alerts].sort((a, b) => (alertOrder[a.category] ?? 9) - (alertOrder[b.category] ?? 9)),
+        () => [...alerts].sort((a, b) => (alertOrder[alertGroup(a.category)] ?? 9) - (alertOrder[alertGroup(b.category)] ?? 9)),
         [alerts],
       );
       const alertCounts = useMemo(() => ({
         all: alerts.length,
-        sla: alerts.filter(a => a.category === 'sla').length,
-        daily: alerts.filter(a => a.category === 'daily').length,
-        collection: alerts.filter(a => a.category === 'collection').length,
-        quality: alerts.filter(a => a.category === 'quality').length,
+        customer: alerts.filter(a => alertGroup(a.category) === 'customer').length,
+        people: alerts.filter(a => alertGroup(a.category) === 'people').length,
+        system: alerts.filter(a => alertGroup(a.category) === 'system').length,
       }), [alerts]);
-      const shownAlerts = sortedAlerts.filter(a => alertFilter === 'all' || a.category === alertFilter);
+      const shownAlerts = sortedAlerts.filter(a => alertFilter === 'all' || alertGroup(a.category) === alertFilter);
 
       const issuePersonIds = useMemo(() => new Set(alerts.map(a => a.personId).filter(Boolean)), [alerts]);
       const filteredMembers = members.filter(m => {
@@ -149,10 +150,12 @@
         if (row.category === 'collection') return who + ' 的企微采集同步待确认';
         if (row.category === 'daily') return who + ' 日报：' + row.label;
         if (row.category === 'quality') return who + '：' + (qualityCopy[row.riskCategory] || row.label);
+        if (['customer', 'people', 'system'].includes(row.category)) return row.label;
         return who + '：' + row.label;
       }
 
-      const alertDotTone = cat => ({ sla: 'red', quality: 'purple', collection: 'orange', daily: 'blue' })[cat] || '';
+      const alertDotTone = cat => ({ customer: 'red', sla: 'red', people: 'orange', daily: 'orange', quality: 'purple', system: '', collection: '' })[cat] || '';
+      const alertAction = cat => ({ customer: '打开客户', sla: '打开客户', quality: '核对', system: '去处理' })[cat] || '查看';
 
       return h(Fragment, null,
         // Status strip & quick jump
@@ -217,10 +220,9 @@
             alerts.length > 0 && h('div', { className: 'bb-chips', role: 'group', 'aria-label': '按预警类型筛选' },
               ...[
                 ['all', '全部', alertCounts.all],
-                ['sla', '超时', alertCounts.sla],
-                ['daily', '日报', alertCounts.daily],
-                ['collection', '同步', alertCounts.collection],
-                ['quality', '质检', alertCounts.quality],
+                ['customer', '客户', alertCounts.customer],
+                ['people', '人', alertCounts.people],
+                ['system', '系统', alertCounts.system],
               ].filter(([k, , c]) => k === 'all' || c > 0).map(([key, label, c]) =>
                 h('button', {
                   key, type: 'button', className: 'bb-chip bb-num',
@@ -232,16 +234,16 @@
                 ...shownAlerts.map((row, idx) => h('li', { key: row.id || row.category + row.personId + idx, className: 'bb-list-row' },
                   h('span', { className: 'bb-dot', 'data-tone': alertDotTone(row.category) }),
                   h('div', { className: 'bb-list-main' },
-                    h('span', { className: 'bb-list-title' }, formatAlertText(row)),
+                    h('span', { className: 'bb-list-title bb-alert-text', title: formatAlertText(row) }, formatAlertText(row)),
                     row.at && h('span', { className: 'bb-list-sub bb-num' }, formatTime(row.at, timezone))),
                   row.drilldown && h('button', {
                     type: 'button',
                     className: 'bb-btn-link',
                     onClick: () => onNavigate?.(row.drilldown),
-                  }, row.category === 'quality' ? '核对' : '查看', h(Icon, { name: 'arrowUpRight', size: 13 })))))
+                  }, alertAction(row.category), h(Icon, { name: 'arrowUpRight', size: 13 })))))
               : h('div', { className: 'bb-empty-ok' },
                 h(Icon, { name: 'check', size: 16 }),
-                h('span', null, '销售链路运行平稳，当前无超时、同步异常或待核质检')))),
+                h('span', null, '今天没有要你操心的事')))),
 
         // Layer 3: Asymmetric 64% Sales Team Matrix + 36% S/A Focus Wall
         h('div', { className: 'bb-split-64' },

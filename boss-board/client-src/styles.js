@@ -751,4 +751,6 @@
         .bb-topbar { margin: -14px -14px 0; padding: 12px 14px 10px; }
         .bb-kpi-grid { grid-template-columns: 1fr; }
       }
+          /* 雷达提醒最多两行，完整内容放在鼠标悬停提示里 */
+      .bb-root .bb-list-title.bb-alert-text { white-space: normal; overflow: hidden; display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; line-height: 1.5; }
     `;

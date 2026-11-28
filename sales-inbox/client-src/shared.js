@@ -170,6 +170,67 @@
       timeZone, dateStyle: 'short', timeStyle: 'short',
     }).format(date).replace(' ', 'T');
 
+    // 页面里自己画的确认框 / 填写框。
+    // 工作台嵌在 DeepSeek Harness 和侧边栏里时，浏览器自带的 confirm / prompt 会被拦掉（直接当作「取消」），
+    // 所以「办理离职」「解绑」「退出登录」这类要确认的操作一律用这个。
+    function askDialog(message, { input = false, okLabel = '确定', placeholder = '' } = {}) {
+      return new Promise(resolve => {
+        const dialog = document.createElement('dialog');
+        dialog.setAttribute('aria-label', '请确认');
+        dialog.style.cssText = 'border:0;border-radius:16px;padding:20px 22px 16px;width:min(420px,calc(100vw - 40px));' +
+          'box-shadow:0 18px 48px rgba(15,17,21,.22);font:14px/1.6 system-ui,-apple-system,"PingFang SC","Microsoft YaHei",sans-serif;' +
+          'color:#0f1115;background:#fff;';
+        const text = document.createElement('p');
+        text.textContent = message;
+        text.style.cssText = 'margin:0 0 14px;white-space:pre-line;';
+        dialog.append(text);
+        let field = null;
+        if (input) {
+          field = document.createElement('textarea');
+          field.rows = 3;
+          field.placeholder = placeholder;
+          field.style.cssText = 'width:100%;box-sizing:border-box;margin:0 0 14px;padding:8px 10px;border:1px solid rgba(15,17,21,.16);' +
+            'border-radius:10px;font:inherit;resize:vertical;';
+          dialog.append(field);
+        }
+        const row = document.createElement('div');
+        row.style.cssText = 'display:flex;justify-content:flex-end;gap:8px;';
+        const make = (label, primary) => {
+          const button = document.createElement('button');
+          button.type = 'button';
+          button.textContent = label;
+          button.style.cssText = 'height:32px;padding:0 14px;border-radius:9px;font:inherit;cursor:pointer;' + (primary
+            ? 'border:0;background:#0f1115;color:#fff;' : 'border:1px solid rgba(15,17,21,.16);background:#fff;color:#0f1115;');
+          return button;
+        };
+        const cancel = make('取消', false);
+        const ok = make(okLabel, true);
+        row.append(cancel, ok);
+        dialog.append(row);
+        let done = false;
+        const finish = value => {
+          if (done) return;
+          done = true;
+          dialog.close();
+          dialog.remove();
+          resolve(value);
+        };
+        cancel.addEventListener('click', () => finish(input ? null : false));
+        ok.addEventListener('click', () => {
+          if (!input) return finish(true);
+          const value = field.value.trim();
+          if (!value) { field.focus(); field.style.borderColor = '#c92a2a'; return; }
+          finish(value);
+        });
+        dialog.addEventListener('cancel', event => { event.preventDefault(); finish(input ? null : false); });
+        document.body.append(dialog);
+        dialog.showModal();
+        (field || ok).focus();
+      });
+    }
+    const askConfirm = (message, okLabel) => askDialog(message, { okLabel });
+    const askText = (message, placeholder) => askDialog(message, { input: true, placeholder });
+
     async function dailyRequest(actor, payload, signal, view, id, date) {
       const options = payload ? {
         method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload), signal,
