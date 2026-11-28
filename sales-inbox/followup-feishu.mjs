@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { RequestError } from './core/request-error.mjs';
+import { isRetired } from './retired-tables.mjs';
 import { customerMasterFields } from './customer-master.mjs';
 import { createDocxLedger, createRichMinutesLedger, sections, splitFollowupField } from './followup-docx-ledger.mjs';
 import { createFollowupBitable, followupLinkField, syncFollowupBitable } from './followup-bitable.mjs';
@@ -179,7 +180,7 @@ export function validateFollowupTarget(value, original) {
   const progressField = String(value.progressField ?? '').trim();
   const keyField = original?.keyField || '';
   const hasOriginal = Boolean(atom(original?.base) && atom(original?.table) && keyField);
-  const bitableEnabled = value.bitableEnabled === false ? false : Boolean(hasOriginal && linkField);
+  const bitableEnabled = value.bitableEnabled === false || (original?.retired ?? isRetired(original?.table)) ? false : Boolean(hasOriginal && linkField);
 
   guard(atom(space), 400, '请配置客户跟进知识库空间 ID');
   guard(allowSalesSelfSelect || atom(rootNode), 400, '请配置客户跟进知识库根节点');
@@ -237,7 +238,8 @@ export function createFollowupFeishuTransport(api, { accessTokenFor } = {}) {
       const cleanParams = Object.fromEntries(Object.entries({ page_size: '50', ...params, ...(cursor && { page_token: cursor }) })
         .filter(([, value]) => value !== undefined && value !== null && value !== ''));
       const page = await data(path + '?' + new URLSearchParams(cleanParams));
-      guard(Array.isArray(page.items) || page.total === 0 && !page.has_more, 502, '飞书分页结果不完整');
+      // 飞书对空目录返回 { has_more: false, page_token: '' }，不带 items 字段，这是正常的空结果。
+      guard(Array.isArray(page.items) || page.items == null && !page.has_more, 502, '飞书分页结果不完整');
       result.push(...(page.items || []));
       cursor = page.has_more ? page.page_token : null;
       guard(!page.has_more || cursor && !seen.has(cursor), 502, '飞书分页游标无效');

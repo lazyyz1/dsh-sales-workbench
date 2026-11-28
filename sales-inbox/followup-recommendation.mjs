@@ -10,12 +10,12 @@ const defer = /暂缓|暂时不(?:买|采购|合作|推进|考虑)|暂不(?:合�
 const callerOnly = /(?:只|仅)(?:能|接受|用)?(?:用|通过)?电话/;
 const timeChoice = /周[一二三四五六日天]|工作日|周末|上午|下午|晚上|[0-9]{1,2}[点时]/;
 const topics = [
-  { pattern: /收费|费用|结算|报价|价格|多少钱|付款|预算/, label: '费用与结算',
-    action: '先核对适用方案的收费和结算口径，再用一条简短文字回应客户最关心的问题。' },
-  { pattern: /交付|设备|落地|怎么做|如何做|怎么用|培训|线上|引进|试用|实施/, label: '实施与交付',
-    action: '把客户问到的实施或交付方式讲清楚，再问一个能确定下一步的具体问题。' },
-  { pattern: /决策|拍板|负责人|老师|员工|团队|人数|合伙人/, label: '使用人或决策关系',
-    action: '简短确认实际使用人或参与决定的人，问清一个信息即可。' },
+  { pattern: /收费|费用|结算|报价|价格|多少钱|付款|预算/, label: '价格和收费',
+    action: '先确认好这个方案怎么收费，再用一两句话回答客户最关心的价格问题。' },
+  { pattern: /交付|设备|落地|怎么做|如何做|怎么用|培训|线上|引进|试用|实施/, label: '具体怎么落地',
+    action: '把客户问的"具体怎么做"讲清楚，最后问一句能推进下一步的话。' },
+  { pattern: /决策|拍板|负责人|老师|员工|团队|人数|合伙人/, label: '谁来用、谁拍板',
+    action: '顺口问清楚是谁来用、谁说了算，一次只问一件事。' },
 ];
 const compact = value => redactConversationText(value).replace(/\s+/g, ' ').trim().slice(0, 180);
 const addDays = (day, delta) => new Date(Date.parse(day + 'T00:00:00Z') + delta * dayMs).toISOString().slice(0, 10);
@@ -56,9 +56,9 @@ export function followupRecommendation({ lead, messages, picture, dateFor, now }
   const concern = rows.find(item => item.id === concernField?.evidenceId && item.direction === 'incoming');
   const recentQuestion = replies.findLast(item => /[？?]|请问|怎么|如何|多少|能否|想了解/.test(item.text));
   const question = recentQuestion && topics.find(item => item.pattern.test(recentQuestion.text));
-  const blocker = concern ? '客户顾虑待核对' : question ? '最近咨询 · ' + question.label : '客户暂未说明卡点';
+  const blocker = concern ? '客户有顾虑，还没打消' : question ? '客户问了「' + question.label + '」，还没答清' : '客户还没说卡在哪';
   const recommendation = (state, label, why, action, options = {}) => {
-    const basis = options.basis || [evidence(concern || recentQuestion, concern ? '客户顾虑' : '客户咨询'), evidence(finalSend, '最近未获回复的销售消息')];
+    const basis = options.basis || [evidence(concern || recentQuestion, concern ? '客户的顾虑' : '客户问的问题'), evidence(finalSend, '我们发了客户还没回的消息')];
     return { state, label, why, action, blocker: options.blocker || blocker, asOf: today,
       ...(options.time && { time: options.time }), evidence: basis.filter(Boolean), ...(days !== null && !options.ignoreSilence && { days, attempts }) };
   };
@@ -66,47 +66,49 @@ export function followupRecommendation({ lead, messages, picture, dateFor, now }
 
   const canProactiveOutreach = contact.canProactiveOutreach ?? contact.canFollow;
   if (contact.stopped || (latest && stop.test(latest.text))) {
-    return recommendation('pass', '建议 PASS · 停止主动联系', '客户明确限制主动联系，后续保留历史供核对。',
-      '暂停主动触达，仅在客户主动提出新的具体问题时核对允许的沟通范围。',
-      { blocker: '明确联系限制', basis: [evidence(replies.findLast(item => stop.test(item.text)), '客户原话')] });
+    return recommendation('pass', '别再主动联系了', '客户明确说过不要再联系。',
+      '不要再主动发消息。客户自己来问问题时，只回答他问的那件事。',
+      { blocker: '客户说了别再联系', basis: [evidence(replies.findLast(item => stop.test(item.text)), '客户原话')] });
   }
   if (lead.queueOverride === 'closed' || lead.stage === '已结束' || (active?.restriction === 'closed' && !remaining)) {
-    return recommendation('pass', '建议 PASS · 停止本轮投入', '当前客户或购买事项已结束。',
-      '保留沟通记录，客户重新明确提出需求时，再开新一轮评估。', { blocker: '当前事项已结束', basis: [] });
+    return recommendation('pass', '这单先放下', '这个客户或这单已经结束了。',
+      '聊天记录留着，等客户重新提需求时再跟。', { blocker: '这单已结束', basis: [] });
   }
   if (active?.restriction === 'won' && !remaining) {
-    return recommendation('delivery', '按成交事项跟进', '当前事项已有成交记录。',
-      '按已确认的交付安排处理，新的购买需求另行判断。', { blocker: '进入履约阶段', basis: [] });
+    return recommendation('delivery', '已成交，做好交付', '这单已经成交。',
+      '按约好的交付安排推进；客户有新需求另外再看。', { blocker: '进入交付阶段', basis: [] });
   }
   if ((latest && defer.test(latest.text)) || active?.restriction === 'paused') {
-    return recommendation('watch', '留意 · 客户暂缓', '客户表达先放一放或等条件合适再沟通。',
-      '先停止追问，留档等待客户主动更新。内部回看时核对是否出现新需求。',
-      { blocker: '客户暂缓推进', basis: [evidence(latest, '最近客户表态')], ...(latest && { time: reviewOn(latest.at, 14) }) });
+    return recommendation('watch', '客户说先放一放', '客户表示先缓缓，等合适了再聊。',
+      '先别追着问，等客户主动找你。到了回看日期再看看有没有新动静。',
+      { blocker: '客户想先缓缓', basis: [evidence(latest, '客户最近说的话')], ...(latest && { time: reviewOn(latest.at, 14) }) });
   }
   if (latest && decline.test(latest.text) && !remaining) {
-    return recommendation('pass', '建议 PASS · 本轮不再推进', '客户本轮明确表示不考虑或当前产品不适用。',
-      '把原因记进客户档案，停止为本轮投入。客户明确提出新需求时再核对。',
-      { blocker: '客户明确拒绝本轮事项', basis: [evidence(latest, '最近客户表态')] });
+    return recommendation('pass', '客户这次不考虑了', '客户明确说不考虑，或者这个产品不适合他。',
+      '把原因记下来，这一轮先不跟了。客户以后提出新需求再说。',
+      { blocker: '客户明确拒绝了', basis: [evidence(latest, '客户最近说的话')] });
   }
   const pendingQuestion = !finalSend && latest && received?.id === latest.id && /[？?]|请问|怎么|如何|多少|能否|想了解/.test(latest.text);
   if (canProactiveOutreach === false && pendingQuestion && contact.canReplyOrConfirmFirstResponse !== false) {
-    return recommendation('reply', '优先回复客户问题', '最新客户消息有待回答的问题。',
-      question?.action || '先答客户这一个问题。', { basis: [evidence(latest, '客户待答问题')] });
+    return recommendation('reply', '先回答客户的问题', '客户最新一条消息里有问题还没回答。',
+      question?.action || '先把客户这个问题答了。', { basis: [evidence(latest, '客户还没得到回答的问题')] });
   }
   if (canProactiveOutreach === false || active?.grade === 'C') {
-    return recommendation('watch', '留意 · 等待明确复联许可', '当前事项的跟进条件或复联许可待核对。',
-      '仅内部核对客户可能接受的渠道、时间和触达范围。', { blocker: '复联条件待核对' });
+    return recommendation('watch', '先别主动联系', active?.grade === 'C'
+      ? '这单意向偏低，客户也没说过可以再联系，现在去找容易招反感。'
+      : '客户没明确说过可以再联系，现在主动去找容易招反感。',
+    '先别发消息。想清楚客户可能接受什么方式、什么时间联系，等客户有动静再跟。', { blocker: '客户没说过可以再联系' });
   }
   if (active?.restriction === 'closed' || active?.restriction === 'won') {
-    return recommendation('watch', '先确认其他购买事项', '当前事项已结束，客户还有其他可单独核对的事项。',
-      '只核对客户明确咨询的其他事项。', { blocker: '当前与其他购买事项需区分', basis: [] });
+    return recommendation('watch', '看看客户的其他需求', '这单已经结束，但客户还问过别的东西。',
+      '只跟进客户自己问过的那些需求。', { blocker: '要和已结束的那单分开看', basis: [] });
   }
   const plan = (picture.actions || []).filter(item => item.state === 'pending' && !item.blocked &&
     ['appointment', 'plan'].includes(item.type) && stamp(item.at))
     .sort((a, b) => String(a.at).localeCompare(String(b.at)))[0];
   if (plan) {
-    return recommendation('planned', plan.type === 'appointment' ? '按已确认预约跟进' : '按已保存计划核对',
-      '客户档案已有下一步时间。', plan.text, { time: {
+    return recommendation('planned', plan.type === 'appointment' ? '按和客户约好的时间跟' : '按你定的计划跟',
+      '已经定好了下一步的时间。', plan.text, { time: {
         date: /^\d{4}-\d{2}-\d{2}$/.test(plan.at) ? plan.at : dateFor(plan.at),
         type: plan.type === 'appointment' ? 'appointment' : 'plan', at: plan.at,
       } });
@@ -118,40 +120,40 @@ export function followupRecommendation({ lead, messages, picture, dateFor, now }
       text && !/^(?:【测试】|\[测试\]|（测试）|测试[:：])/.test(text) ? [{ id: item.id, at, text }] : [];
   }).sort((a, b) => a.at.localeCompare(b.at)).at(-1);
   if (manual && (!events.length || manual.at >= events.at(-1).at)) {
-    return recommendation('watch', '按最近补录核对跟进', '最新沟通记录来自销售补录。',
-      '阅读补录中的沟通结果，再安排下一步。', { blocker: '企微消息之外有更新', ignoreSilence: true, basis: [evidence(manual, '销售补录')] });
+    return recommendation('watch', '看一下你补记的跟进', '最新的沟通是你手动补记的（企微里看不到）。',
+      '先看看补记里聊了什么结果，再定下一步。', { blocker: '企微外还有沟通', ignoreSilence: true, basis: [evidence(manual, '你补记的跟进')] });
   }
   if (received?.nonText && !finalSend) {
-    return recommendation('reply', '有非文本回复 · 先核对内容', '已收到客户的图片、语音或链接回复。',
-      '打开企微确认内容后再判断下一步。', { blocker: '回复内容待人工核对', basis: [evidence(received, '客户回复')] });
+    return recommendation('reply', '客户发了图片/语音，先去看', '客户回了图片、语音或链接，这里看不到内容。',
+      '打开企微看看客户发了什么，再决定怎么回。', { blocker: '需要人工看一下内容', basis: [evidence(received, '客户的回复')] });
   }
   if (!rows.length) {
-    return recommendation('unknown', '聊天资料不足', '当前没有可核对的文字沟通。',
-      '先同步企微聊天或补录实际沟通，再判断跟进优先级。', { blocker: '缺少可用来源', basis: [] });
+    return recommendation('unknown', '聊天记录还不够', '目前还没有能看的文字聊天。',
+      '先同步企微聊天，或补记一次沟通，再来看怎么跟。', { blocker: '没有聊天记录', basis: [] });
   }
   if (!finalSend) {
     if (latest && received?.id === latest.id && /[？?]|请问|怎么|如何|多少|能否|想了解/.test(latest.text)) {
-      return recommendation('reply', '优先回复客户问题', '最新客户消息提出了问题，后面还没有可核对的销售文字回复。',
-        question?.action || '先答客户这一个问题，再确认是否需要下一步。', { basis: [evidence(latest, '客户待答问题')] });
+      return recommendation('reply', '先回答客户的问题', '客户最新一条消息问了问题，我们还没回。',
+        question?.action || '先把这个问题答了，再看要不要推进下一步。', { basis: [evidence(latest, '客户还没得到回答的问题')] });
     }
-    return recommendation('watch', '留意 · 暂无明确待答问题', '聊天中暂时看不到待回答的问题或未获回复的具体销售追问。',
-      '有明确业务信息时再更新档案。', { basis: [evidence(latest, '最近客户表态')] });
+    return recommendation('watch', '暂时不用急着回', '客户没有在等我们回答的问题，我们也没有发了没回的消息。',
+      '等客户说出更具体的需求再更新。', { basis: [evidence(latest, '客户最近说的话')] });
   }
   const qualified = Boolean(picture.fields?.needs?.value || question || ['S', 'A', 'B'].includes(active?.grade));
   if (attempts >= 2 || !qualified && days >= 7) {
-    return recommendation('watch', '留意 · 降低主动跟进频率',
-      attempts >= 2 ? '销售在多个日期跟进后仍未收到客户回复。' : '本轮未获回复，尚缺明确购买需求。',
-      (question ? '先内部核对' + question.label + '。' : '') +
-      '停止重复催问。到期内部回看，只有出现新消息、明确需求或有用的新信息再决定是否联系。',
+    return recommendation('watch', '少发点，别催了',
+      attempts >= 2 ? '已经好几天发消息客户都没回。' : '客户这轮没回，也还没说清楚要买什么。',
+      (question ? '先把「' + question.label + '」的答案准备好。' : '') +
+      '别再反复催。到回看日期再看看，客户有新消息或说出明确需求再联系。',
       { time: reviewOn(finalSend.at, 14) });
   }
   if ((callerOnly.test(contactRule) || timeChoice.test(contactRule)) && contactRule) {
-    return recommendation('watch', '留意 · 先核对客户联系条件', '已有渠道或时段要求。',
-      '在档案核对允许的渠道和时段后，再决定是否激活。', { blocker: '联系条件需优先遵守' });
+    return recommendation('watch', '注意客户要求的联系方式', '客户对联系方式或时间有要求。',
+      '先看清楚客户能接受的方式和时间，再决定要不要联系。', { blocker: '要按客户要求的方式联系' });
   }
   const date = workDay(maxDay(today, addDays(sendDay, qualified ? 3 : 7)));
-  return recommendation('activate', date > today ? '等待回复 · 建议日期再核对' : '建议尝试激活一次',
-    qualified ? '已有具体业务线索，最近一次销售追问尚未获回复。' : '本轮未获回复，可以用一个简短问题核对是否仍感兴趣。',
-    (question?.action || '用一条简短的企微文字确认客户是否还需要这项信息。') +
-      ' 本次再无回复时转留意。', { time: { date, type: 'activation' } });
+  return recommendation('activate', date > today ? '先等客户回复' : '可以再问一次',
+    qualified ? '客户有具体需求，但我们上次问的还没回。' : '客户这轮没回，可以发一句简单的话问问还感不感兴趣。',
+    (question?.action || '发一条简短的企微消息，问问客户还需不需要。') +
+      ' 这次还不回就先放着。', { time: { date, type: 'activation' } });
 }

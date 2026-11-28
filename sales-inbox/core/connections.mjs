@@ -4,7 +4,7 @@ import { RequestError } from './request-error.mjs';
 
 export function createConnectionRoutes({ configView, load, checkFeishu, notices, intakeStatus, notifySettings, customerAnalysis,
   collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload,
-  fetchImpl, archiveHome, workerHome, workerPort, workerLogStatus, hostCollection = true }) {
+  fetchImpl, archiveHome, workerHome, workerPort, workerLogStatus, syncStatus, hostArchiveCollection = true }) {
   const routes = [
     ['/sales/api/config', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
@@ -16,7 +16,7 @@ export function createConnectionRoutes({ configView, load, checkFeishu, notices,
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
       try {
         const [status, feishu] = await Promise.all([
-          connectionStatus({ leads: load(), fetchImpl, archiveHome, workerHome, workerLogStatus, readSyncConfig, hostCollection }), checkFeishu(),
+          connectionStatus({ leads: load(), fetchImpl, archiveHome, workerHome, workerLogStatus, readSyncConfig, hostCollection: hostArchiveCollection, syncStatus }), checkFeishu(),
         ]);
         return reply(200, { ...status, feishu: { ...status.feishu, ...feishu },
           notifications: notices.status(), intake: intakeStatus(), analysisCalls: customerAnalysis.status(),
@@ -29,6 +29,8 @@ export function createConnectionRoutes({ configView, load, checkFeishu, notices,
 
   async function handleAction(body) {
     if (body.action === 'save-notify') return reply(200, notifySettings.save(body));
+    if (body.action === 'check-notify') return reply(200, await notifySettings.check(body));
+    if (body.action === 'test-notify') return reply(200, await notifySettings.testNotify());
     if (body.action === 'save-config') {
       const next = { ...readSyncConfig() };
       if (typeof body.corpId === 'string') next.corpId = body.corpId.trim();
@@ -57,7 +59,7 @@ export function createConnectionRoutes({ configView, load, checkFeishu, notices,
     }
     if (body.action === 'sync-now') {
       // 手动确认同步器在跑；插件启动时已自动拉起，这里是兜底
-      const status = ensureSyncDaemon();
+      const status = await ensureSyncDaemon();
       return reply(200, { ...payload(load()), syncStatus: status });
     }
   }

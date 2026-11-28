@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
 import { contextHash } from './customer-ai-context.mjs';
+import { renderJourneyFlowSvg, renderSummaryCardSvg } from './followup-graphics-svg.mjs';
 
 const exec = promisify(execFile);
 const scriptPath = fileURLToPath(new URL('./followup-graphics-win.ps1', import.meta.url));
@@ -133,13 +134,46 @@ export function buildFollowupGraphicSpecs(snapshot) {
   };
 }
 
+async function rasterizeSvg(svgDoc, outFile, dir, execute) {
+  if (!svgDoc) return null;
+  const svgPath = join(dir, outFile.replace(/\.png$/i, '.svg'));
+  const pngPath = join(dir, outFile);
+  writeFileSync(svgPath, svgDoc.svg, 'utf8');
+  const attempts = [
+    ['rsvg-convert', ['-f', 'png', '-w', String(svgDoc.width), '-h', String(svgDoc.height), '-o', pngPath, svgPath]],
+    ['resvg', [svgPath, pngPath]],
+  ];
+  let lastError;
+  for (const [cmd, args] of attempts) {
+    try {
+      await execute(cmd, args, { windowsHide: true, timeout: 15000, maxBuffer: 1024 * 1024 });
+      if (existsSync(pngPath)) {
+        return { buffer: readFileSync(pngPath), width: svgDoc.width, height: svgDoc.height, fileName: outFile };
+      }
+    } catch (error) {
+      lastError = error;
+      if (error?.code !== 'ENOENT') throw error;
+    }
+  }
+  const missing = new Error('SVG rasterizer unavailable');
+  missing.code = lastError?.code === 'ENOENT' ? 'ENOENT' : 'RENDER_FAILED';
+  throw missing;
+}
+
 export async function renderFollowupGraphics(snapshot, { execute = exec, platform = process.platform } = {}) {
   const specs = buildFollowupGraphicSpecs(snapshot);
-  if (platform !== 'win32' || !existsSync(scriptPath)) {
-    return { specs, summaryPng: null, journeyPng: null, degraded: true };
-  }
   const dir = mkdtempSync(join(tmpdir(), 'dsh-followup-gfx-'));
   try {
+    if (platform !== 'win32') {
+      const summaryDoc = specs.summaryCard ? renderSummaryCardSvg(specs.summaryCard) : null;
+      const journeyDoc = specs.journeyFlow ? renderJourneyFlowSvg(specs.journeyFlow) : null;
+      const summaryPng = await rasterizeSvg(summaryDoc, 'summary-card.png', dir, execute);
+      const journeyPng = await rasterizeSvg(journeyDoc, 'journey-flow.png', dir, execute);
+      return { specs, summaryPng, journeyPng, degraded: false };
+    }
+    if (!existsSync(scriptPath)) {
+      return { specs, summaryPng: null, journeyPng: null, degraded: true, reason: 'renderer-unavailable' };
+    }
     const inputPath = join(dir, 'spec.json');
     writeFileSync(inputPath, JSON.stringify({ summaryCard: specs.summaryCard, journeyFlow: specs.journeyFlow }), 'utf8');
     const shell = existsSync('C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe')
@@ -160,8 +194,9 @@ export async function renderFollowupGraphics(snapshot, { execute = exec, platfor
       journeyPng: readImg('journey-flow.png', meta.journeyFlow),
       degraded: false,
     };
-  } catch {
-    return { specs, summaryPng: null, journeyPng: null, degraded: true };
+  } catch (error) {
+    return { specs, summaryPng: null, journeyPng: null, degraded: true,
+      reason: error?.code === 'ENOENT' ? 'renderer-unavailable' : 'render-failed' };
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -67,7 +67,7 @@
             h('h3', null, '本地归档器'),
             row('服务', Boolean(archive?.online),
               archive?.online ? '运行中 · v' + (archive.version || '?') : '未运行',
-              archive?.online ? null : '点「采集」会自动拉起'),
+              archive?.online ? null : '点「同步」会自动打开'),
             row('归档数据', (archive?.messages ?? 0) > 0,
               (archive?.conversations ?? 0) + ' 个会话 · ' + (archive?.messages ?? 0) + ' 条消息',
               archive?.lastAt ? '最近 ' + when(archive.lastAt) : null)),
@@ -183,7 +183,7 @@
       return h('div', { className: 'sales-set' },
         h('div', null,
           h('h3', null, '连接状态'),
-          h('p', { className: 'hint' }, '四条链路是否通。改了配置先点「保存」，再点「一键连接」补齐环境并采集一次。')),
+          h('p', { className: 'hint' }, '看四项连接通不通。改了配置先点「保存」，再点「一键连接」，会自动补齐并同步一次。')),
 
         h('div', { className: 'sales-set-status' },
           row('企业微信', Boolean(wecom?.token) && Boolean(wecom?.permission), status === null
@@ -273,7 +273,7 @@
           setForm(prev => ({ ...prev, secret: '', secretMasked: result.config?.secretMasked || prev.secretMasked, hasSecret: true }));
           setNote({
             tone: 'ok',
-            text: '已保存' + (restarted?.running ? ' · 同步器已重启 PID ' + restarted.pid : '') + '，点「测试连接」确认能拿到令牌',
+            text: '已保存' + (restarted?.running ? ' · 同步器已重启 PID ' + restarted.pid : '') + '，点「检查连接」确认能拿到令牌',
           });
         } catch (error) {
           setNote({ tone: 'bad', text: error.message });
@@ -363,7 +363,7 @@
 
         h('div', { className: 'sales-set-actions' },
           h('button', { className: 'sales-set-btn primary', disabled: busy, onClick: save }, busy ? '处理中…' : '保存'),
-          h('button', { className: 'sales-set-btn', disabled: busy, onClick: test }, '测试连接')),
+          h('button', { className: 'sales-set-btn', disabled: busy, onClick: test }, '检查连接')),
 
         note && h('div', { className: 'sales-set-note ' + note.tone }, note.text),
 

@@ -3,8 +3,6 @@ import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 import { createFeishuApi } from '../feishu-api.mjs';
 import { createWeComContactApi, trustedIpFix, trustedIpMessage } from '../wecom-contact-api.mjs';
-import { firstResponseTiming } from '../first-response.mjs';
-import { validCollectionHours } from '../collector/collection-hours.mjs';
 import { validChatId } from '../feishu-notify.mjs';
 import { SandboxBlocked } from '../sandbox.mjs';
 import { feishuCallbackPath } from './feishu-oauth.mjs';
@@ -16,7 +14,7 @@ const definitions = {
   feishu: ['公司飞书', [['token', '能取到访问凭证'], ['tenant', '本公司租户'], ['callback', '登录回调可用']]],
   wecom: ['企业微信', [['token', '能取到访问凭证'], ['ip', '可信 IP'], ['members', '成员客户联系权限']]],
   tables: ['飞书表格', [['customers', '客户主表'], ['daily', '人员日报表'], ['first-response', '首响字段']]],
-  notify: ['飞书群与提醒', [['bot', '机器人在播报群'], ['send', '发消息权限']]],
+  notify: ['消息提醒', [['bot', '机器人在播报群'], ['send', '群状态与发言权限'], ['mentions', '自动识别群成员 @']]],
   model: ['AI 模型', [['call', '模型测试调用']]],
   staff: ['员工开通', [['installer', '安装引导页正在监听'], ['package', '安装包与证书可用']]],
 };
@@ -32,10 +30,10 @@ const label = (key, label, type, value, help, required = true, options = []) => 
 });
 const tokenText = value => /^[\w-]{1,128}$/.test(value || '');
 const text = value => typeof value === 'string' ? value.trim() : '';
-const supportedActions = ['save', 'check', 'provision-tables', 'list-groups', 'select-group', 'create-group'];
+const supportedActions = ['save', 'check', 'provision-tables', 'list-groups', 'select-group', 'create-group', 'test-notify'];
 
 export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig, staffInstaller, publicOrigin, readSyncState,
-  accounts, wecomLoginConfig, onWorkerChange, loginReady, model, modelKey, now, timeout = 19500 }) {
+  accounts, wecomLoginConfig, notifySettings, notificationApplication, targets, onWorkerChange, loginReady, model, modelKey, now, timeout = 19500 }) {
   const active = new Set();
   const versionKey = randomBytes(32);
   const history = storage.doc('setup-checks');
@@ -74,8 +72,6 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     const feishu = config.get('feishu') || {};
     const worker = config.get('worker') || {};
     const login = config.get('login') || {};
-    const notify = worker.notify || {};
-    const stage = firstResponseTiming(notify);
     const origin = originFor(request);
     const installer = id === 'staff' ? staffInstaller.status() : null;
     const callback = origin ? new URL(feishuCallbackPath, origin).href : '';
@@ -103,17 +99,28 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     } else if (id === 'tables') {
       actions.push({ id: 'provision-tables', label: '自动创建表格' });
     } else if (id === 'notify') {
-      const chatId = notify.feishu?.chatId;
+      const notify = notifySettings.view();
+      const { chatId, dailyChatId, stages, followupStages } = notify;
       const groups = (saved?.groups || []).map(row => ({ value: row.chatId, label: row.name }));
-      if (chatId && !groups.some(row => row.value === chatId)) groups.unshift({ value: chatId, label: '已选择 · ' + chatId });
+      for (const target of [chatId, dailyChatId]) {
+        if (target && !groups.some(row => row.value === target)) groups.unshift({ value: target, label: '已选飞书群' });
+      }
       fields = [
-        label('start', '开始时间', 'time', stage.hours.split('-')[0], '业务时间。'),
-        label('end', '结束时间', 'time', stage.hours.split('-')[1], '业务时间。'),
-        ...stage.stages.map((value, index) => label('minutes' + (index + 1), '第 ' + (index + 1) + ' 档分钟', 'number', value, '按工作时段累计。')),
-        label('chatId', '播报群', 'select', chatId, '从机器人已加入的飞书群中选择。', true, groups),
-        label('enabled', '开启提醒', 'toggle', notify.enabled === true, '开启后记录首响统计起点。', false),
+        label('channel', '提醒通道', 'select', notify.channel, '飞书超时提醒发送到配置的群。', false,
+          [{ value: 'feishu', label: '飞书群机器人' }, { value: 'wecom', label: '企微应用（可选）' }]),
+        label('start', '上班时间', 'time', notify.start, '从上班时间开始累计等待时长。'),
+        label('end', '下班时间', 'time', notify.end, '下班后暂停计时，到下一个工作时段继续。'),
+        ...stages.map((value, index) => label('minutes' + (index + 1), '首响第 ' + (index + 1) + ' 档（分钟）', 'number', value,
+          index === 2 ? '提醒负责人和在群内的主管。' : '提醒负责人。')),
+        ...followupStages.map((value, index) => label('followupMinutes' + (index + 1), '跟进未回复第 ' + (index + 1) + ' 档（分钟）', 'number', value, '提醒负责人。')),
+        label('chatId', '超时提醒播报群', 'select', chatId, '开启飞书超时播报时必选。', notify.enabled && notify.channel === 'feishu',
+          [{ value: '', label: '请选择群' }, ...groups]),
+        label('dailyChatId', '日报上传播报群', 'select', dailyChatId, '可以与超时提醒共用同一个群。', false,
+          [{ value: '', label: '不发送日报播报' }, ...groups]),
+        label('enabled', '开启超时提醒播报', 'toggle', notify.enabled, '重新开启后，只播报新的等待轮次。', false),
       ];
-      actions.push({ id: 'list-groups', label: '读取飞书群' }, { id: 'create-group', label: '创建销售首响播报群' });
+      actions.push({ id: 'list-groups', label: '读取飞书群' }, { id: 'create-group', label: '创建销售首响播报群' },
+        { id: 'test-notify', label: '发一条演练卡片到群', disabled: !chatId });
     } else if (id === 'model') {
       fields = [
         label('apiKey', 'API Key', 'secret', modelKey(), '留空继续使用当前模型密钥。'),
@@ -130,6 +137,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       ...(live[key] || saved?.checks?.[key] || check('todo', '请运行检测')) }));
     const status = aggregate(checks);
     return { id, title, status, summary: summaries[status], fields, copy, checks, actions, version: versionFor(id),
+      ...(id === 'notify' && saved?.notificationCheck && { notificationCheck: saved.notificationCheck }),
       ...(installer && { qr: installer.guide ? staffQr(installer.guide.url) : '' }) };
   }
 
@@ -189,25 +197,12 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       onWorkerChange();
       history.delete('staff');
     } else if (id === 'notify') {
-      const previous = worker.notify || {};
-      const current = firstResponseTiming(previous);
-      const [start, end] = current.hours.split('-');
-      const workHours = (values.start ?? start) + '-' + (values.end ?? end);
-      const stageMinutes = current.stages.map((value, index) => Number(values['minutes' + (index + 1)] ?? value));
-      const chatId = values.chatId ?? previous.feishu?.chatId ?? '';
-      const enabled = values.enabled ?? previous.enabled === true;
-      if (!validCollectionHours(workHours) || !stageMinutes.every((value, i) => Number.isInteger(value) &&
-        value >= 1 && value <= 120 && (!i || value > stageMinutes[i - 1])) || chatId && !validChatId(chatId) || enabled && !chatId) {
-        throw requestError(400, 'INVALID_NOTIFY', '请核对工作时段、三档递增分钟数与播报群');
-      }
-      config.setMany({ worker: { ...worker, notify: { ...previous, workHours, escalationMinutes: stageMinutes, enabled, channel: 'feishu',
-        enabledAt: Number.isFinite(Date.parse(previous.enabledAt)) ? previous.enabledAt : enabled ? new Date(now()).toISOString() : undefined,
-        ...(originFor(request)?.protocol === 'https:' && { workbenchUrl: new URL('/sales/team', originFor(request)).href }),
-        feishu: { ...previous.feishu, chatId } } } });
+      notifySettings.save(values, originFor(request));
     } else if (id === 'model') {
       config.setMany({ model: apply('model', ['apiKey', 'model']) });
     }
-    history.delete(id);
+    if (id === 'notify') history.set(id, { groups: history.get(id)?.groups });
+    else history.delete(id);
     return step(id, request);
   }
 
@@ -231,16 +226,17 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
         }, timeout);
       })]);
       history.set(id, { ...old, checks, ...(required.includes(id) && { scope: checkScope(id) }),
+        ...(id === 'notify' && { notificationCheck: result?.notificationCheck }),
         ...(result?.groups && { groups: result.groups }) });
       return result?.groups && result.list ? { groups: result.groups } : step(id, request);
     } catch (error) {
       if (['DUPLICATE_GROUP', 'INVALID_GROUP', 'CONFIG_CHANGED'].includes(error.code)) throw error;
       let message = '检测未通过，请核对应用配置与平台权限';
       if (Number.isFinite(error.code)) message = '平台未通过检测，错误码 ' + error.code;
-      if (error instanceof SandboxBlocked) message = '测试实例拦截了这项检测，请查看拦截记录';
+      if (error instanceof SandboxBlocked) message = '这项检测被拦下了';
       if (['MODEL_LIMIT', 'MODEL_PAUSED'].includes(error.code)) message = error.message;
       for (const [key] of definitions[id][1]) checks[key] ??= check('error', message);
-      history.set(id, { ...old, checks, ...(required.includes(id) && { scope: checkScope(id) }) });
+      history.set(id, { ...old, checks, ...(id === 'notify' && { notificationCheck: null }), ...(required.includes(id) && { scope: checkScope(id) }) });
       if (action === 'list-groups') {
         throw requestError(error instanceof SandboxBlocked ? 409 : 502, error instanceof SandboxBlocked ? 'SANDBOX_BLOCKED' : 'GROUP_LIST_FAILED', message);
       }
@@ -258,28 +254,10 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
   };
   const clientOptions = signal => ({ fetchImpl: scopedFetch(signal), sleep: ms => delay(ms, undefined, { signal }), now });
   const feishuApi = signal => createFeishuApi({ ...config.get('feishu'), ...clientOptions(signal), sandbox });
-  async function listGroups(api) {
-    const groups = new Map();
-    const cursors = new Set();
-    let next;
-    do {
-      const query = new URLSearchParams({ page_size: 100, ...(next && { page_token: next }) });
-      const { data } = await api.authorized('/im/v1/chats?' + query);
-      if (!Array.isArray(data?.items)) throw new Error('飞书群列表读取失败');
-      for (const row of data.items) if (validChatId(row.chat_id) && text(row.name)) groups.set(row.chat_id, { chatId: row.chat_id, name: row.name });
-      next = data.has_more ? data.page_token : null;
-      if (data.has_more && (!next || cursors.has(next))) throw new Error('飞书群列表分页异常');
-      cursors.add(next);
-    } while (next);
-    return [...groups.values()];
-  }
-
   function selectGroup(chatId, version) {
     requireVersion('notify', version);
     if (!validChatId(chatId)) throw requestError(400, 'INVALID_GROUP', '请选择有效的飞书群');
-    const worker = config.stored('worker') || {};
-    config.setMany({ worker: { ...worker, notify: { ...worker.notify,
-      feishu: { ...worker.notify?.feishu, chatId } } } });
+    notifySettings.save({ chatId });
     history.set('notify', { groups: history.get('notify')?.groups });
   }
 
@@ -356,44 +334,38 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
         if (!signal.aborted && ip && ip !== worker.egressIp) config.setMany({ worker: { ...config.stored('worker'), egressIp: ip } });
       }
     } else if (id === 'tables') {
-      const problems = await reconcileSetupTables({ api: feishuApi(signal), config, provision: action === 'provision-tables', signal });
+      const problems = await reconcileSetupTables({ api: feishuApi(signal), config, targets, provision: action === 'provision-tables', signal });
       definitions.tables[1].forEach(([key], i) => update(key, problems[i] ? 'warn' : 'ok', problems[i] || '字段齐全且类型正确'));
     } else if (id === 'notify') {
-      const credentials = worker.notify?.feishu;
-      const api = credentials?.appId || credentials?.appSecret
-        ? createFeishuApi({ ...credentials, ...clientOptions(signal), sandbox }) : feishuApi(signal);
-      let groups = await listGroups(api);
+      const listed = await notifySettings.groups();
+      let groups = listed.map(row => ({ chatId: row.id, name: row.name }));
       signal.throwIfAborted();
       if (action === 'list-groups') {
         const selected = worker.notify?.feishu?.chatId;
         update('bot', selected && groups.some(row => row.chatId === selected) ? 'ok' : 'todo', '已读取机器人可见的播报群');
-        update('send', 'todo', '选择播报群后点检测，发送一条测试消息');
+        update('send', 'todo', '保存播报群后可检测群状态和权限');
         return { groups, list: true };
       }
       if (action === 'create-group') {
         requireVersion('notify', version);
         const found = groups.filter(row => row.name === groupName);
         if (found.length > 1) throw requestError(409, 'DUPLICATE_GROUP', '存在多个同名播报群，请手动选择');
-        const id = found[0]?.chatId || (await api.authorized('/im/v1/chats', { method: 'POST',
+        const id = found[0]?.chatId || (await notificationApplication().authorized('/im/v1/chats', { method: 'POST',
           payload: { name: groupName, chat_mode: 'group', chat_type: 'private' } })).data?.chat_id;
         signal.throwIfAborted();
         selectGroup(id, version);
         if (!found.length) groups = [...groups, { chatId: id, name: groupName }];
         update('bot', 'ok', '已选定销售首响播报群');
-        update('send', 'todo', '点检测后会在群里发送一条测试消息');
+        update('send', 'todo', '点检测读取群状态和权限');
         return { groups };
       }
-      const selected = worker.notify?.feishu?.chatId;
-      if (!selected || !groups.some(row => row.chatId === selected)) {
-        update('bot', 'error', '机器人不在选中的播报群，或尚未选择群');
-        update('send', 'todo', '请先选择机器人可访问的群');
-        return { groups };
-      }
-      update('bot', 'ok', '机器人已在播报群');
-      const sent = await api.authorized('/im/v1/messages?receive_id_type=chat_id', { method: 'POST',
-        payload: { receive_id: selected, msg_type: 'text', content: JSON.stringify({ text: '销售工作台设置检测：播报群可以收到提醒。' }) } });
-      update('send', sent.data?.message_id ? 'ok' : 'error', sent.data?.message_id ? '测试消息已发送' : '未收到发送回执');
-      return { groups };
+      const result = await notifySettings.check({}, listed);
+      const checked = result.groups.length > 0;
+      const bot = checked && result.groups.every(row => row.botInGroup);
+      update('bot', bot ? 'ok' : 'error', bot ? '机器人已在选中的播报群' : '请先选择机器人可访问的群');
+      update('send', result.ok ? 'ok' : bot ? 'error' : 'todo', result.ok ? '群可用，群发言权限为所有成员' : result.summary);
+      if (bot) update('mentions', result.groups.every(row => row.mentions.every(match => match.inGroup)) ? 'ok' : 'warn', result.summary);
+      return { groups, notificationCheck: result };
     } else if (id === 'model') {
       const key = modelKey();
       if (!key) throw new Error('尚未配置模型密钥');
@@ -423,11 +395,15 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       const steps = Object.keys(definitions).map(id => step(id, request));
       return { overall: aggregate(steps), sandbox: sandbox.settings().enabled, steps };
     },
-    async handle(request, body) {
+    async handle(request, body, actorId) {
       const { action } = body || {};
       if (!supportedActions.includes(action)) throw requestError(400, 'INVALID_ACTION', '请选择有效的设置操作');
-      const id = action === 'provision-tables' ? 'tables' : ['list-groups', 'select-group', 'create-group'].includes(action) ? 'notify' : body.step;
+      const id = action === 'provision-tables' ? 'tables' : ['list-groups', 'select-group', 'create-group', 'test-notify'].includes(action) ? 'notify' : body.step;
       if (!Object.hasOwn(definitions, id)) throw requestError(400, 'INVALID_STEP', '找不到这个设置步骤');
+      if (action === 'test-notify') {
+        if (body.version !== undefined) requireVersion(id, body.version);
+        return notifySettings.testNotify(actorId);
+      }
       if (action === 'save' || action === 'select-group') {
         if (active.has(id)) throw requestError(409, 'CHECK_RUNNING', '该步骤正在检测，请稍后重试');
         requireVersion(id, body.version);

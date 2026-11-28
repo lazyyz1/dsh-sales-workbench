@@ -34,25 +34,59 @@ function showLogin() {
   releaseWorkbench = undefined;
   document.body.dataset.salesScreen = 'login';
   app.replaceChildren(loginTemplate.content.cloneNode(true));
-  void showSandboxLogin();
+  void offerFirstSetup();
 }
 
-// 只在本机测试实例出现：直接选一位已有飞书身份的人员登录，方便验收不同角色。
-async function showSandboxLogin() {
-  let people;
-  try {
-    const response = await fetch(endpoint + 'sandbox-login');
-    if (!response.ok) return;
-    people = (await response.json()).people;
-  } catch { return; }
+// 第一次部署：飞书登录还没配置时，登录页本身就能配置。
+// 只有在工作台主机上（带 Harness 令牌，能读 /api/sales/setup）才会出现；同事从别的电脑打开看不到。
+async function hostSetup(body) {
+  const response = await fetch('/api/sales/setup', body ? {
+    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+  } : {});
+  const result = await response.json().catch(() => ({}));
+  if (!response.ok) {
+    const error = new Error(result.error?.message || result.error || result.message || '保存失败，请重试');
+    error.status = response.status;
+    throw error;
+  }
+  return result;
+}
+
+async function offerFirstSetup(force = false) {
+  let setup;
+  try { setup = await hostSetup(); } catch { return; }
+  const step = (setup.steps || []).find(item => item.id === 'feishu');
+  if (!step || (!force && step.status === 'ok')) return;
   const card = app.querySelector('.sales-login');
-  if (!card || !Array.isArray(people) || !people.length) return;
-  const box = document.createElement('div');
-  box.className = 'sandbox-login';
-  box.innerHTML = '<p>测试实例 · 选一个身份直接登录</p>' + people.map(person =>
-    '<button type="button" data-action="sandbox-login" data-person="' + escape(person.id) + '">以「' + escape(person.name) + '」登录' +
-    (person.role === 'admin' ? '（管理员）' : '') + '</button>').join('');
-  card.append(box);
+  if (!card || card.querySelector('.first-setup')) return;
+  const form = document.createElement('form');
+  form.className = 'first-setup';
+  form.style.cssText = 'display:grid;gap:10px;margin-top:20px;padding-top:18px;border-top:1px solid rgba(15,17,21,.1);text-align:left;';
+  const field = 'display:grid;gap:4px;font-size:13px;color:#61666b;';
+  const input = 'height:36px;padding:0 10px;border:1px solid rgba(15,17,21,.16);border-radius:10px;font:inherit;color:#0f1115;';
+  form.innerHTML = '<strong style="font-size:15px;color:#0f1115">第一次使用：先连上公司飞书</strong>' +
+    '<p style="margin:0;font-size:13px;line-height:1.6;color:#61666b">这台电脑是工作台主机。填上公司飞书自建应用的 App ID 和 App Secret，' +
+    '保存后大家就能用飞书扫码登录。应用要开启网页登录和「获取用户身份」权限。</p>' +
+    '<label style="' + field + '">App ID<input name="appId" required autocomplete="off" placeholder="cli_ 开头" style="' + input + '"></label>' +
+    '<label style="' + field + '">App Secret<input name="appSecret" type="password" required autocomplete="new-password" style="' + input + '"></label>' +
+    '<div style="display:flex;gap:10px;align-items:center;flex-wrap:wrap">' +
+    '<button type="submit" style="height:36px;padding:0 16px;border:0;border-radius:10px;background:#0f1115;color:#fff;font:inherit;cursor:pointer">保存并检测</button>' +
+    '<a href="https://open.feishu.cn/app" target="_blank" rel="noreferrer" style="font-size:13px">打开飞书开发者后台</a></div>';
+  form.addEventListener('submit', event => {
+    event.preventDefault();
+    void run(async () => {
+      const values = Object.fromEntries(new FormData(form));
+      const saved = await hostSetup({ action: 'save', step: 'feishu', values, version: step.version });
+      const checked = await hostSetup({ action: 'check', step: 'feishu', version: saved.version ?? step.version });
+      const problems = (checked.checks || []).filter(item => item.status !== 'ok')
+        .map(item => item.label + (item.message ? '：' + item.message : '')).join('；');
+      if (checked.status === 'ok' || !problems) {
+        form.remove();
+        notify('已连上公司飞书，现在可以点「飞书扫码登录」了。');
+      } else notify('已保存，但还有问题：' + problems, true);
+    });
+  });
+  card.append(form);
 }
 
 async function openWorkbench(data) {
@@ -92,16 +126,17 @@ async function openWorkbench(data) {
 async function enterWorkbench(openConnectionGuide = false) {
   const params = new URLSearchParams(window.location.search);
   const desktop = params.get('desktop') === '1';
-  const setup = await request('wecom-status');
-  if (setup.bossBoard && (!setup.linked || setup.bindingStatus === 'mismatch') && params.get('bind') !== '1') {
-    await openWorkbench({ ...await request('customers?view=board'), boardOnly: true });
+  const data = await request('customers?view=bootstrap');
+  const setup = data.wecomSetup;
+  if (data.boardOnly && params.get('bind') !== '1') {
+    await openWorkbench(data);
     return;
   }
-  if (setup.salesAccess === false) {
-    await openWorkbench(await request('customers'));
+  if (data.salesAccess === false && !data.boardOnly) {
+    await openWorkbench(data);
     return;
   }
-  if (!setup.linked || setup.bindingStatus === 'mismatch') {
+  if (setup && (!setup.linked || setup.bindingStatus === 'mismatch')) {
     await showWeCom(setup);
     return;
   }
@@ -121,7 +156,6 @@ async function enterWorkbench(openConnectionGuide = false) {
       if (![404, 410].includes(error.status)) throw error;
     }
   }
-  const data = await request('customers');
   const desktopOnboarding = desktop && data.person.role === 'sales' && data.viewMode !== 'sales';
   if (desktopOnboarding) {
     let linked = false;
@@ -266,6 +300,7 @@ async function run(operation) {
   } catch (error) {
     if (error.status === 401) showLogin();
     notify(error.message, true);
+    if (error.status === 503 && /尚未配置飞书登录/.test(error.message)) void offerFirstSetup(true);
   } finally {
     busy = false;
     app.removeAttribute('aria-busy');
@@ -296,10 +331,6 @@ app.addEventListener('click', event => {
     }
   });
   if (action === 'enter-workbench') void run(enterWorkbench);
-  if (action === 'sandbox-login') void run(async () => {
-    await request('sandbox-login', { personId: event.target.closest('button').dataset.person });
-    await enterWorkbench();
-  });
   if (action === 'switch-feishu') void run(async () => { await request('logout', {}); showLogin(); });
 });
 window.addEventListener('sales-binding-required', () => void run(async () => showWeCom(await request('wecom-status'))));

@@ -19,8 +19,62 @@ function decode(raw, key) {
   return JSON.parse(Buffer.concat([cipher.update(encrypted.subarray(16)), cipher.final()]).toString('utf8'));
 }
 
-export function createFeishuCardCallback({ readConfig, appId, companyIdentity, directory, receiptFor, confirm, cardFor, now = Date.now }) {
-  return async request => {
+export function createFeishuCardCallback({ readConfig, appId, companyIdentity, directory, receiptFor, confirm, confirmFollowup, cardFor, processEvent, requireEventId = Boolean(processEvent), now = Date.now }) {
+  function executeAction(data, { skipToken = false } = {}) {
+    const { header, event, schema } = data || {};
+    const tenant = companyIdentity()?.tenantKey;
+    const cfg = readConfig().notify?.cardCallback;
+    if (!tenant || schema !== '2.0' || header?.app_id !== appId() ||
+        header?.tenant_key !== tenant || event?.operator?.tenant_key !== tenant ||
+        (!skipToken && !sameSecret(header?.token, cfg?.verificationToken))) throw new RequestError(403, '飞书回调身份有误');
+    if (header.event_type !== 'card.action.trigger') throw new RequestError(400, '飞书卡片事件有误');
+    const value = event.action?.value;
+    const messageId = event.context?.open_message_id;
+    const isFollowup = value?.action === 'followup-response';
+    if (!['first-response', 'followup-response'].includes(value?.action) || typeof value.customerId !== 'string' ||
+        !/^om_[A-Za-z0-9_-]+$/.test(messageId || '')) throw new RequestError(400, '飞书卡片操作有误');
+    const { open_id, union_id, user_id } = event.operator;
+    const eventId = header.event_id;
+    if ((requireEventId || eventId !== undefined) && (typeof eventId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(eventId))) {
+      throw new RequestError(400, '飞书卡片事件标识有误');
+    }
+    const process = () => {
+      const receipt = receiptFor(messageId);
+      const allowedTypes = isFollowup
+        ? ['followup-response-30', 'followup-response-60']
+        : ['assigned', 'first-response-5', 'first-response-15', 'first-response-30'];
+      if (receipt?.lead !== value.customerId || receipt?.card_app !== header.app_id ||
+          !allowedTypes.includes(receipt.type)) {
+        throw new RequestError(403, '飞书卡片与客户记录不匹配');
+      }
+      const person = directory?.resolvePerson({ feishuOpenId: open_id, feishuAppId: header.app_id, feishuTenant: tenant }) ||
+        directory?.resolvePerson({ feishuUnionId: union_id, feishuTenant: tenant }) ||
+        directory?.resolvePerson({ feishuUserId: user_id, feishuTenant: tenant });
+      const expectedOwner = receipt.owner_id || receipt.recipient;
+      if (person?.status !== 'active' || !person.wecom_user_id || person.id !== expectedOwner) {
+        throw new RequestError(403, '请使用当前负责人的飞书账号操作');
+      }
+      const response = isFollowup
+        ? (() => {
+          if (!confirmFollowup || !receipt.batch || !Number.isFinite(Date.parse(receipt.round_since))) {
+            throw new RequestError(409, '该跟进轮次暂不支持直接确认，请打开工作台处理');
+          }
+          return confirmFollowup(value.customerId, person.id, receipt.batch, { expectedSince: receipt.round_since });
+        })()
+        : confirm(value.customerId, person.id, { fastClick: true,
+          ...(receipt.type === 'assigned' ? { intakeOnly: true } : { batch: receipt.batch }) });
+      const card = cardFor?.(receipt, response);
+      return { toast: { type: 'success', content: isFollowup ? '已记录跟进回复' : '已记录首响' }, ...(card && { card: { type: 'raw', data: card } }) };
+    };
+    const actionHash = createHash('sha256').update(JSON.stringify([
+      value.action, value.customerId, messageId, open_id, union_id, user_id,
+    ])).digest('hex');
+    return processEvent ? processEvent({
+      tenant, appId: header.app_id, eventId: eventId ?? 'legacy:' + actionHash, actionHash, processedAt: new Date(now()).toISOString(),
+    }, process) : process();
+  }
+
+  const handler = async request => {
     if (request.method !== 'POST') throw new RequestError(405, '操作方式不支持');
     const cfg = readConfig().notify?.cardCallback;
     if (cfg?.enabled !== true) throw new RequestError(404, '找不到此操作');
@@ -42,30 +96,9 @@ export function createFeishuCardCallback({ readConfig, appId, companyIdentity, d
         typeof data.challenge === 'string' && data.challenge.length <= 1024) {
       return Response.json({ challenge: data.challenge });
     }
-    const { header, event, schema } = data || {};
-    const tenant = companyIdentity()?.tenantKey;
-    if (!verified || !tenant || schema !== '2.0' || header?.app_id !== appId() ||
-        header?.tenant_key !== tenant || event?.operator?.tenant_key !== tenant ||
-        !sameSecret(header?.token, cfg.verificationToken)) throw new RequestError(403, '飞书回调身份有误');
-    if (header.event_type !== 'card.action.trigger') throw new RequestError(400, '飞书卡片事件有误');
-    const value = event.action?.value;
-    const messageId = event.context?.open_message_id;
-    if (value?.action !== 'first-response' || typeof value.customerId !== 'string' ||
-        !/^om_[A-Za-z0-9_-]+$/.test(messageId || '')) throw new RequestError(400, '飞书卡片操作有误');
-    const receipt = receiptFor(messageId);
-    if (receipt?.lead !== value.customerId || receipt?.card_app !== header.app_id ||
-        !['assigned', 'first-response-5'].includes(receipt.type)) throw new RequestError(403, '飞书卡片与客户记录不匹配');
-    const { open_id, union_id, user_id } = event.operator;
-    const person = directory?.resolvePerson({ feishuOpenId: open_id, feishuAppId: header.app_id, feishuTenant: tenant }) ||
-      directory?.resolvePerson({ feishuUnionId: union_id, feishuTenant: tenant }) ||
-      directory?.resolvePerson({ feishuUserId: user_id, feishuTenant: tenant });
-    if (person?.status !== 'active' || !person.wecom_user_id || person.id !== receipt.recipient) {
-      throw new RequestError(403, '请使用当前负责人的飞书账号操作');
-    }
-    const response = confirm(value.customerId, person.id, { fastClick: true,
-      ...(receipt.type === 'assigned' ? { intakeOnly: true } : { batch: receipt.batch }) });
-    const card = cardFor?.(receipt, response);
-    return Response.json({ toast: { type: 'success', content: '已记录首响' },
-      ...(card && { card: { type: 'raw', data: card } }) });
+    if (!verified) throw new RequestError(403, '飞书回调身份有误');
+    return Response.json(executeAction(data));
   };
+  handler.handleWs = data => executeAction(data, { skipToken: true });
+  return handler;
 }

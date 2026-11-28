@@ -113,11 +113,14 @@ test('browser permissions separate operations and HR from customer data while mu
   const storage = initializeWorkbench(folder);
   const accounts = createSalesAccounts({ storage });
   const { directory } = accounts;
+  // Older databases can already have multi-role grants even though the UI only assigns sales or manager.
+  const seedAccess = (id, roles, teamIds) => storage.transaction(() => storage.read(db =>
+    db.prepare('INSERT OR REPLACE INTO people_access VALUES (?, ?, ?)').run(id, JSON.stringify(roles), JSON.stringify(teamIds))));
   const open = name => accounts.loginCompanyFeishu(identity(name), tenant, true);
   const seed = async (name, roles, teamIds, bind = true) => {
     const { person } = await open(name).json();
     if (bind) directory.bind(person.id, { corpId, userId: name });
-    directory.manage(person.id, 'fixture', 'access', { roles, teamIds });
+    seedAccess(person.id, roles, teamIds);
     const cookie = open(name).headers.get('set-cookie').split(';')[0];
     const customerId = weComCustomerId(corpId, 'external-' + name);
     if (bind) storage.insertCustomer({ id: customerId, name, owner: person, stage: '待首联', events: [],
@@ -165,12 +168,13 @@ test('browser permissions separate operations and HR from customer data while mu
   assert.equal((await team('people', hr, { id: west.id, action: 'access', roles: ['boss'], teamIds: [] })).status, 403);
   const boss = await seed('boss', ['boss'], [], false);
   assert.equal((await team('people', boss, { id: boss.id, action: 'disable' })).status, 409);
-  assert.equal((await team('people', boss, { id: boss.id, action: 'access', roles: ['sales_rep'], teamIds: [] })).status, 409);
+  assert.equal((await team('people', boss, { id: boss.id, action: 'role', role: 'sales' })).status, 409);
+  assert.equal((await team('people', boss, { id: west.id, action: 'access', roles: ['boss'], teamIds: [] })).status, 400);
   const { person: oldAdmin } = await open('old-admin').json();
   directory.bind(oldAdmin.id, { corpId, userId: 'old-admin' });
-  directory.manage(oldAdmin.id, 'fixture', 'role', 'admin');
+  storage.transaction(() => storage.read(db => db.prepare("UPDATE people SET role = 'admin' WHERE id = ?").run(oldAdmin.id)));
   assert.ok(accounts.collectionMembers(tenant.tenantKey, corpId).some(row => row.employeeId === oldAdmin.id));
-  directory.manage(oldAdmin.id, 'fixture', 'access', { roles: ['platform_admin'], teamIds: [] });
+  seedAccess(oldAdmin.id, ['platform_admin'], []);
   assert.equal(accounts.collectionMembers(tenant.tenantKey, corpId).some(row => row.employeeId === oldAdmin.id), false);
 });
 
@@ -310,7 +314,9 @@ test('scheduler holds its writer lease across separate processes and waits for i
   await exited;
   const server = await startWorkbenchServer({ dataDir: folder, config: { port: 0, cloud: true, prepareHost: true, syncDaemon: true,
     env: { DSH_SALES_CONFIG_KEY: 'd'.repeat(64) } }, logger: quiet });
-  assert.equal(server.health().wecomSync.status, 'disabled');
+  assert.equal(server.health().wecomSync.mode, 'core');
+  assert.equal(server.health().wecomSync.status, 'unconfigured');
+  assert.equal(server.health().scheduler.timers.includes('wecom-api-sync'), true);
   assert.equal(server.health().scheduler.timers.includes('wecom-sync'), false);
   await server.stop();
   acquireSchedulerLease(folder)();

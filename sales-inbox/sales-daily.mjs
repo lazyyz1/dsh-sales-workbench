@@ -15,11 +15,12 @@ import { SandboxBlocked } from './sandbox.mjs';
 import { CustomerAnalysisError } from './customer-analysis.mjs';
 import { FeishuApiError } from './feishu-api.mjs';
 import { WorkbenchStorageError } from './store/index.mjs';
+import { projectionValue, withReadProjectionSync } from './store/projection.mjs';
 import { customerLifecycle, manualQueueStates, queueLabels } from './customer-lifecycle.mjs';
 import { customerEvidence } from './customer-evidence.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
 import { outgoingMessageKind } from './collector/archive-messages.mjs';
-import { instantForDate, localBusinessInstant, shiftBusinessDate } from './business-clock.mjs';
+import { instantForDate, localBusinessInstant, shiftBusinessDate, validBusinessDate } from './business-clock.mjs';
 
 const dayFormat = new Intl.DateTimeFormat('en-CA', {
   timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit',
@@ -71,20 +72,27 @@ export function businessDate(value) {
   return Number.isFinite(at.getTime()) ? dayFormat.format(at) : '';
 }
 
-function validDate(value) {
-  if (!/^\d{4}-\d{2}-\d{2}$/.test(value)) return false;
-  return businessDate(value + 'T00:00:00+08:00') === value;
-}
+const validDate = validBusinessDate;
 
 export class DailyError extends Error {
   constructor(status, message) { super(message); this.status = status; }
+}
+
+function activityByDay(evidence, dateFor) {
+  return projectionValue([activityByDay, evidence, dateFor], () => ({
+    chats: Map.groupBy(evidence.chats.filter(row => ['human', 'unknown'].includes(outgoingMessageKind(row))), row => dateFor(row.at)),
+    manual: Map.groupBy(evidence.manual.filter(row => row.channel !== '电话' && (!row.channel || channels.has(row.channel))),
+      row => dateFor(row.occurredAt || row.at)),
+    calls: Map.groupBy(evidence.calls, row => dateFor(row.occurredAt)),
+    recordings: Map.groupBy(evidence.recordings, row => dateFor(row.uploadedAt)),
+  }));
 }
 
 export function makeDailyReport(leads, people, at = new Date().toISOString(), readMessages, systemCustomers, readRating, readRecordings,
   dateFor = businessDate) {
   const date = dateFor(at);
   const byId = new Map(people.map(person => [person.id, {
-    id: person.id, name: person.name, newCustomers: 0, chat: new Set(), manual: new Set(), calls: new Set(),
+    id: person.id, name: person.name, ...(person.status === 'disabled' && { status: 'disabled' }), newCustomers: 0, chat: new Set(), manual: new Set(), calls: new Set(),
     automatic: new Set(systemCustomers?.get(person.id)),
     followEvents: 0, phoneCalls: 0, recordingsImported: 0, due: 0, overdue: 0,
   }]));
@@ -102,9 +110,8 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
       initial.newCustomers += 1;
       initial.automatic.add(lead.id);
     }
-    const { chats, manual, calls, recordings } = customerEvidence(lead, readMessages, readRecordings);
-    for (const message of chats) {
-      if (!['human', 'unknown'].includes(outgoingMessageKind(message)) || dateFor(message.at) !== date) continue;
+    const { chats, manual, calls, recordings } = activityByDay(customerEvidence(lead, readMessages, readRecordings), dateFor);
+    for (const message of chats.get(date) || []) {
       const sender = byId.get(message.senderOwnerId ?? businessOwnerAt(lead, message.at));
       if (!sender) continue;
       sender.chat.add(lead.id);
@@ -114,9 +121,7 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
     }
     const linkedSource = new Map((lead.events || []).filter(event => event.type === 'follow' && !event.revokedAt && event.id)
       .map(event => [event.id, event]));
-    for (const event of manual) {
-      if (event.channel === '电话' || (event.channel && !channels.has(event.channel)) ||
-          dateFor(event.occurredAt || event.at) !== date) continue;
+    for (const event of manual.get(date) || []) {
       const original = linkedSource.get(event.sourceEventId);
       if (original?.channel === event.channel && original?.id && !original.sourceEventId) continue;
       const actor = byId.get(event.businessOwner ?? event.employeeId ?? idsByName.get(event.actor));
@@ -126,8 +131,7 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
       allManual.add(lead.id);
       allFollowed.add(lead.id);
     }
-    for (const call of calls) {
-      if (dateFor(call.occurredAt) !== date) continue;
+    for (const call of calls.get(date) || []) {
       const note = call.notes[0];
       const actor = byId.get(call.businessOwner ?? note?.employeeId ?? idsByName.get(note?.actor));
       if (!actor) continue;
@@ -140,11 +144,9 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
         allFollowed.add(lead.id);
       }
     }
-    for (const recording of recordings) {
-      if (dateFor(recording.uploadedAt) === date) {
-        const uploader = byId.get(recording.uploadedBy);
-        if (uploader) uploader.recordingsImported++;
-      }
+    for (const recording of recordings.get(date) || []) {
+      const uploader = byId.get(recording.uploadedBy);
+      if (uploader) uploader.recordingsImported++;
     }
     const { activePlan } = customerLifecycle(lead);
     if (!owner || !validDate(activePlan.nextAt) || activePlan.nextAt > date) continue;
@@ -183,10 +185,15 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   projectCustomer = (lead, actor) => salesCustomerCard(lead, null, actor),
   appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers, queueDossier = () => {},
   includeLead = () => true, leadBusy = () => false, readDailyConfig = () => ({}),
-  commitReviewChanges, uploadConfigured = Boolean(dailyUpload), now = Date.now, reportUploadError, firstResponse, ai, funnelLedger,
-  collectionFor, readProfile, dateFor = businessDate, uploadTargetVersion }) {
+  commitReviewChanges, uploadConfigured = Boolean(dailyUpload), now = Date.now, reportUploadError, firstResponse, ai, funnelLedger, deals,
+  collectionFor, readProfile, dateFor = businessDate, uploadTargetVersion, notifyDaily }) {
   const canUpload = () => typeof uploadConfigured === 'function' ? uploadConfigured() : uploadConfigured;
   const dateTime = (date, time) => instantForDate(date, time, readProfile?.().timezone);
+  const dealCustomer = lead => isMasterCustomer(lead) && includeLead(lead);
+  const canReadDeal = (actor, row, lead) => canReadOwner(actor, row.ownerId) || Boolean(lead && canReadOwner(actor, lead.owner?.id));
+  const canRevokeDeal = (actor, row, lead) => row.status === 'confirmed' && canReadDeal(actor, row, lead) &&
+    (canWriteOwner(actor, row.ownerId) || Boolean(lead && mayEditCustomer(lead, actor)));
+
   function masterLead(actor, id) {
     if (!customerMaster) throw new DailyError(404, '客户主表尚未连接');
     const lead = loadLeads().find(item => item.id === id);
@@ -210,7 +217,10 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     return { ...actor, realActorId: actorId(actor), onBehalfOf: body.onBehalfOf };
   }
 
-  function purchaseChange(lead, actor, body, at) {
+  const operatorName = (actor, people) => people.find(person => person.id === actor)?.name ||
+    (actor === 'manager' ? '老板' : '未知操作人');
+
+  function purchaseChange(lead, actor, people, body, at) {
     const purchase = gradeSuggestions?.rating?.(lead);
     const item = purchase?.items.find(row => row.id === body.purchaseId);
     if (!item) throw new DailyError(404, '没有找到此购买事项');
@@ -242,14 +252,14 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           matching ? 'adopt' : 'override', matching);
       }
     }
-    return { ...lead, events: [{ ...entry, purchaseId: item.id, product: item.name, actor, at, version: item.version,
+    return { ...lead, events: [{ ...entry, purchaseId: item.id, product: item.name, actor: operatorName(actor, people), actorId: actor, at, version: item.version,
       rulesVersion: purchase.rulesVersion || purchaseRulesVersion }, ...(lead.events || [])] };
   }
 
   function mutate(lead, body, actor, people, at) {
     const next = { ...lead, events: [...(lead.events || [])] };
     const names = new Map(people.map(p => [p.id, p]));
-    const by = names.get(actor)?.name || '老板';
+    const by = operatorName(actor, people);
     if (body.action === 'queue-status') {
       const choice = clean(body.queue);
       if (choice !== 'auto' && !manualQueueStates.has(choice)) throw new DailyError(400, '请选择有效的客资状态');
@@ -263,7 +273,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         const exitPlan = before.isClosed || after.isClosed;
         const archivedPlan = exitPlan && (before.rawPlan.nextStep || before.rawPlan.nextAt) ? before.rawPlan : null;
         if (exitPlan) { next.nextAt = ''; next.nextStep = ''; }
-        next.events.unshift({ type: 'queue-status', actor: by, at, fromQueue: before.queueStatus, toQueue: after.queueStatus,
+        next.events.unshift({ type: 'queue-status', actor: by, actorId: actor, at, fromQueue: before.queueStatus, toQueue: after.queueStatus,
           text: queueLabels[before.queueStatus] + ' → ' + queueLabels[after.queueStatus],
           ...(archivedPlan ? { archivedPlan } : {}) });
       }
@@ -339,7 +349,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         else delete next.cReason;
         const decisionText = oldGrade === grade ? '确认等级为 ' : '等级调整为 ';
         next.events.unshift({
-          type: 'grade', actor: by, confirmedBy: actor, at, fromGrade: oldGrade, toGrade: grade,
+          type: 'grade', actor: by, actorId: actor, confirmedBy: actor, at, fromGrade: oldGrade, toGrade: grade,
           decision: restoreAutomatic ? 'automatic-restored' : adoptedAt ? 'adopted' : 'manual', rulesVersion: intentRulesVersion,
           text: restoreAutomatic ? '恢复系统评级' : decisionText + (grade || '待分级') + (grade === 'C' ? ' · ' + cReason : '') + (gradeReason ? '（' + gradeReason + '）' : ''),
           ...(grade === 'C' ? { cReason } : {}),
@@ -395,6 +405,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       date, today, dateFor, readMessages: input.messages || readMessages, readRecordings: input.recordings || readRecordings,
       reviewRecords: input.reviews ?? communicationReviews?.load(), appointmentRecords: input.appointments ?? appointmentReviews?.load(),
       diagnosisRecords: input.diagnoses ?? diagnosisReviews?.load(), canReadLead, funnel: input.funnel ?? funnelLedger?.read(),
+      deals: input.deals ?? deals?.all().filter(row => ['confirmed', 'revoked'].includes(row.status)),
     });
   }
 
@@ -413,11 +424,12 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       const sync = dailyUpload?.status?.(people[index], date, { metrics, activity: scopedRow }) ||
         { receipt: dailyUpload?.receipt?.(scopedRow.id, date) ?? null };
       const hasBusiness = Boolean(scopedRow.followed || scopedRow.newCustomers || scopedRow.automaticallyCounted || needsConfirmation ||
-        metrics.factCount || metrics.wechatAdded || metrics.communicationConfirmed || metrics.appointmentConfirmed || metrics.diagnosisConfirmed ||
+        metrics.factCount || metrics.sales || metrics.payments || metrics.wechatAdded || metrics.communicationConfirmed ||
+        metrics.appointmentConfirmed || metrics.diagnosisConfirmed ||
         scopedRow.firstResponse?.overdue || scopedRow.firstResponse?.cohort?.handoff);
       return { ...scopedRow, ...sync, hasBusiness, needsConfirmation,
         dailyStatus: sync.receipt?.mode === 'withdrawn' ? '已撤回' : needsConfirmation ? '待确认 ' + needsConfirmation + ' 项' :
-          sync.syncState === 'updated' ? '待修订' : sync.receipt ? '已上传' : hasBusiness ? '待上传' : '未产生业务' };
+          sync.syncState === 'updated' ? '有改动，要重新上传' : sync.receipt ? '已上传' : hasBusiness ? '待上传' : '今天没业务' };
     });
     return { preview, activity, activityTotal: report.total, snapshots,
       firstResponse: responseRows, firstResponseSamples: response?.samples || [], pendingPlans: report.pending };
@@ -438,7 +450,8 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     };
     const input = { at, messages: cached(readMessages), recordings: cached(readRecordings), rating: cached(gradeSuggestions?.rating),
       reviews: communicationReviews?.load(), appointments: appointmentReviews?.load(), diagnoses: diagnosisReviews?.load(),
-      funnel: funnelLedger?.read(), responses: firstResponse?.snapshotBatches?.(leads, at) };
+      funnel: funnelLedger?.read(), deals: deals?.all().filter(row => ['confirmed', 'revoked'].includes(row.status)),
+      responses: firstResponse?.snapshotBatches?.(leads, at) };
     const reports = dates.map(date => reportFor(leads, people, date, today, lead => scoped(lead.owner?.id), input));
     const focus = leads.filter(lead => scoped(lead.owner?.id) && !customerLifecycle(lead).isClosed).flatMap(lead => {
       const rating = input.rating?.(lead);
@@ -451,8 +464,10 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   }
 
   function reviewRows(at, date = dateFor(at)) {
-    const leads = loadLeads().filter(includeLead);
-    return reportFor(leads, peopleFor(leads).filter(person => person.id !== 'manager'), date, dateFor(at)).activity;
+    return withReadProjectionSync(() => {
+      const leads = loadLeads().filter(includeLead);
+      return reportFor(leads, peopleFor(leads).filter(person => person.id !== 'manager'), date, dateFor(at)).activity;
+    });
   }
 
   function overdueRows(at) {
@@ -540,7 +555,9 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         throw new DailyError(409, '采集证据未覆盖统计截点，日报尚不能自动上传');
       }
     }
-    return dailyUpload.upload(person, date, () => frozen, { beforeWrite: validateSnapshot, mode });
+    const receipt = await dailyUpload.upload(person, date, () => frozen, { beforeWrite: validateSnapshot, mode });
+    const groupNotice = mode === 'withdrawn' ? undefined : await notifyDaily?.(person, date, receipt);
+    return { receipt, ...(groupNotice && { groupNotice }) };
   }
 
   let autoUploading = false;
@@ -557,13 +574,18 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     try {
       const days = settings ? Array.from({ length: settings.catchupDays + 1 }, (_, index) => shiftBusinessDate(today, index - settings.catchupDays))
         : [shiftBusinessDate(today, -1)];
-      for (const date of days) {
-        for (const person of reviewRows(at, date)) {
+      const planned = withReadProjectionSync(() => aggregate(days).reports.map((report, index) => [days[index], report.activity]));
+      for (const [date, rows] of planned) {
+        for (const person of rows) {
           if (stopped() || leadBusy()) return;
           try {
             if (person.syncState === 'needs-review' && dailyUpload.recover) {
               const recovered = await dailyUpload.recover(person, date);
-              if (recovered || person.operationPending && (!person.operationExistingRecord ||
+              if (recovered) {
+                await notifyDaily?.(person, date, recovered);
+                continue;
+              }
+              if (person.operationPending && (!person.operationExistingRecord ||
                   ['manual', 'withdrawn'].includes(person.operationMode))) continue;
             }
             const due = !settings || at >= (date === today ? dateTime(today, settings.cutoff) :
@@ -603,8 +625,39 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       const at = new Date(now()).toISOString();
       if (request.method === 'GET') {
         if (!['', 'customer-master', 'customer-dossier', 'customer-fill-preview', 'personnel-preview', 'grade-suggestion',
-          'purchase-repair-preview', 'funnel-facts'].includes(url.searchParams.get('view') || '')) {
+          'purchase-repair-preview', 'funnel-facts', 'deals', 'receipt'].includes(url.searchParams.get('view') || '')) {
           throw new DailyError(404, '找不到这个日报视图');
+        }
+        if (url.searchParams.get('view') === 'receipt') {
+          const today = dateFor(at);
+          const date = url.searchParams.get('date') ?? today;
+          if (!validDate(date) || date > today) throw new DailyError(400, '请选择今天或之前的统计日期');
+          const receipt = ownWrites ? dailyUpload?.receipt?.(owner, date) ?? null : null;
+          return Response.json({ date, receipt }, { headers: noCache });
+        }
+        // 成交：AI 发现的「可能成交」等确认，加上最近 30 天确认过的成交
+        if (url.searchParams.get('view') === 'deals') {
+          if (!deals) throw new DailyError(404, '成交记录还没开通');
+          const customers = new Map(loadLeads().filter(dealCustomer).map(lead => [lead.id, lead]));
+          const leadId = url.searchParams.get('id');
+          const projectDeal = row => ({ ...row, canRevoke: canRevokeDeal(actor, row, customers.get(row.customerId)) });
+          const canSee = row => canReadDeal(actor, row, customers.get(row.customerId));
+          if (leadId) {
+            const lead = customers.get(leadId);
+            if (!lead) throw new DailyError(404, '找不到这张客户卡');
+            const history = deals.forLead(leadId).filter(row => row.status === 'confirmed' && canSee(row))
+              .sort((a, b) => b.date.localeCompare(a.date)).map(projectDeal);
+            if (!canReadOwner(actor, lead.owner?.id) && !history.length) throw new DailyError(403, '无权访问当前客户的成交');
+            return Response.json({ deals: history }, { headers: noCache });
+          }
+          const pending = deals.pending(row => {
+            const lead = customers.get(row.customerId);
+            return lead?.owner?.id && canReadOwner(actor, lead.owner.id);
+          }).map(row => {
+            const lead = customers.get(row.customerId);
+            return { ...row, ownerId: lead.owner.id, ownerName: lead.owner.name, canConfirm: mayEditCustomer(lead, actor) };
+          });
+          return Response.json({ pending, recent: deals.recent(canSee).map(projectDeal) }, { headers: noCache });
         }
         if (url.searchParams.get('view') === 'purchase-repair-preview') {
           const lead = masterLead(actor, url.searchParams.get('id'));
@@ -661,7 +714,8 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
             });
           }
           const receipt = ownWrites ? activity.find(row => row.id === owner)?.receipt : null;
-          const pending = date === today ? makeDailyReport(scopedLeads, scopedPeople, at, readMessages, undefined, gradeSuggestions?.rating, readRecordings, dateFor).pending : [];
+          const scopedIds = new Set(scopedLeads.map(lead => lead.id));
+          const pending = date === today ? report.pendingPlans.filter(item => scopedIds.has(item.id)) : [];
           const manualTargets = scopedLeads.filter(lead => mayEditCustomer(lead, actor)).map(lead => ({ id: lead.id, name: lead.name }));
           const pendingReviews = ownWrites ? pendingReviewItems(preview).filter(item => !team || manualTargets.some(lead => lead.id === item.id)) : [];
           return Response.json({ ...preview, pending, activity, activityTotal, receipt, manualTargets, at, firstResponse: report.firstResponse,
@@ -691,9 +745,40 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       if (!request.headers.get('content-type')?.startsWith('application/json')) throw new DailyError(415, '提交格式有误');
       const raw = await request.text();
       if (raw.length > 8192) throw new DailyError(413, '提交内容过长');
-      const body = JSON.parse(raw);
+      const amountNotation = new WeakSet();
+      const body = JSON.parse(raw, function (key, value, context) {
+        if ((key === 'amount' || key === 'paid') && typeof value === 'number' && /e/i.test(context?.source)) {
+          amountNotation.add(this);
+        }
+        return value;
+      });
       assertActorCurrent(actor);
       if (!body || typeof body !== 'object' || Array.isArray(body)) throw new DailyError(400, '提交内容有误');
+      if (['deal-confirm', 'deal-dismiss', 'deal-add', 'deal-revoke'].includes(body.action)) {
+        if (!deals) throw new DailyError(404, '成交记录还没开通');
+        if (amountNotation.has(body) && ['deal-add', 'deal-confirm'].includes(body.action)) {
+          throw new DailyError(400, '成交金额和收款金额请用普通小数填写');
+        }
+        const result = transaction(() => {
+          const existing = body.action === 'deal-add' ? null : deals.get(String(body.dealId || ''));
+          if (body.action !== 'deal-add' && !existing) throw new DailyError(404, '找不到这笔成交，请刷新');
+          const id = body.action === 'deal-add' ? body.id : existing.customerId;
+          const lead = loadLeads().find(item => item.id === id && dealCustomer(item));
+          if (body.action === 'deal-revoke') {
+            if (!canRevokeDeal(actor, existing, lead)) throw new DailyError(403, '无权撤销这笔成交');
+            return deals.revoke(owner, existing.id, body.reason);
+          }
+          if (!lead) throw new DailyError(404, '找不到这张客户卡');
+          if (!canReadOwner(actor, lead.owner?.id) || !mayEditCustomer(lead, actor)) {
+            throw new DailyError(403, '请由负责这个客户的销售处理成交');
+          }
+          if (body.action === 'deal-add') return deals.add(owner, lead, body);
+          return body.action === 'deal-confirm' ? deals.confirm(owner, existing.id, body, lead) : deals.dismiss(owner, existing.id);
+        });
+        const latest = loadLeads().find(item => item.id === result.customerId && dealCustomer(item));
+        const lead = latest && canReadOwner(actor, latest.owner?.id) ? projectCustomer(latest, actor) : null;
+        return Response.json({ ok: true, deal: result, lead }, { headers: noCache });
+      }
       if (body.action === 'funnel-coverage' && funnelLedger) {
         funnelLedger.declareCoverage(actor, body.kind, body.start, dateFor(at));
         return Response.json({ ok: true }, { headers: noCache });
@@ -714,7 +799,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         if (!mayEditCustomer(lead, actor)) throw new DailyError(403, '请由负责销售处理此购买事项');
         const current = transaction(() => {
           if (!mayEditCustomer(masterLead(actor, lead.id), actor)) throw new DailyError(403, '客户归属已更新');
-          return updateLead(lead.id, latest => purchaseChange(latest, owner, body, at));
+          return updateLead(lead.id, latest => purchaseChange(latest, owner, peopleFor([latest]), body, at));
         });
         return Response.json(gradeSuggestions.rating(current), { headers: noCache });
       }
@@ -748,6 +833,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       }
       if (['daily-upload', 'daily-confirm-upload', 'daily-finalize', 'daily-withdraw'].includes(body.action)) {
         if (!dailyUpload || !ownWrites) throw new DailyError(403, '请由销售上传自己的日报');
+        if (!canUpload()) throw new DailyError(503, '日报上传尚未配置');
         const today = dateFor(at);
         const date = clean(body.date);
         if (!validDate(date) || date > today) throw new DailyError(400, '请选择今天或之前的统计日期');
@@ -764,8 +850,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           });
         }
         const mode = body.action === 'daily-finalize' ? 'manual' : body.action === 'daily-withdraw' ? 'withdrawn' : undefined;
-        const receipt = await uploadDaily(person, date, today, actor, { mode });
-        return Response.json({ receipt }, { headers: noCache });
+        return Response.json(await uploadDaily(person, date, today, actor, { mode }), { headers: noCache });
       }
       const leads = loadLeads();
       const reportLeads = leads.filter(includeLead);

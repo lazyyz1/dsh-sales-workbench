@@ -38,7 +38,8 @@ export function createScheduler(tasks, { clock = globalThis, logger = console } 
         if (!running || runningTasks.has(name)) return;
         runningTasks.add(name);
         const work = Promise.resolve().then(() => running && tick(() => !running))
-          .catch(error => logger.error('[sales-inbox]', errorLabel, error.code || error.message))
+          .catch(error => logger.error('[sales-inbox]', errorLabel, error.code || error.message,
+            ...(error.diagnostic ? [JSON.stringify(error.diagnostic)] : [])))
           .finally(() => {
             runningTasks.delete(name);
             inFlight.delete(work);

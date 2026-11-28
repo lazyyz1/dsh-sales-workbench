@@ -1,5 +1,4 @@
 import { createCustomerFollowup } from '../customer-followup.mjs';
-import { createFollowupTestPublication } from '../followup-test-publication.mjs';
 import { createFollowupPublisher, createFollowupFeishuTransport, parseWikiNodeToken, validateFollowupTarget, verifyWikiNodeInScope } from '../followup-feishu.mjs';
 import { communicationSourcesByDate } from '../communication-review.mjs';
 import { appointmentStatus } from '../appointment-review.mjs';
@@ -12,14 +11,18 @@ import { meterHarnessPublication } from '../followup-harness.mjs';
 export function createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, dossiers, gradeSuggestions,
   appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
   harness, canWrite, isSandbox, folder, now, companyIdentity, accessTokenFor, aiExecution, autoPublish, workbenchOrigin, dateFor = businessDate,
-  env = settings.env }) {
+  env = settings.env, targets }) {
   const ownerLocations = storage.doc('followup-owner-locations');
-  const original = () => ({
-    base: feishuConfig.base, table: originalCustomers() ? wecomReportTable() : env.DSH_SALES_FEISHU_MASTER_TABLE,
-    keyField: originalCustomers() ? '同步键' : '客户 ID', url: feishuConfig.url,
-  });
+  const followupConfig = () => targets ? targets.value('followup', settings.get('followup')) : settings.get('followup');
+  const original = () => {
+    const target = targets?.table(originalCustomers() ? 'wecom' : 'master');
+    const base = target?.base || feishuConfig.base;
+    const table = target?.table || (originalCustomers() ? wecomReportTable() : env.DSH_SALES_FEISHU_MASTER_TABLE);
+    return { base, table, url: target?.url || feishuConfig.url, keyField: originalCustomers() ? '同步键' : '客户 ID',
+      retired: targets && targets.retired(base, table).status === 'retired' };
+  };
   const readTarget = () => {
-    try { return validateFollowupTarget(settings.get('followup'), original()); }
+    try { return validateFollowupTarget(followupConfig(), original()); }
     catch { return null; }
   };
   const transport = () => {
@@ -83,17 +86,6 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
       ? { ready: true, bridge: true } : { ready: false, reason: '等待 Harness 任务桥连接' };
   } };
   let publisher;
-  const testPublication = createFollowupTestPublication({
-    storage, folder, harness: meterHarnessPublication(harness, aiExecution), now, env, feishuTransport,
-    readConfig: () => isSandbox() ? null : settings.get('followupTest'),
-    readOriginal: original, expectedRow: id => customerMaster.originalReceipt(id),
-    checkInput: id => followup.checkInput(id),
-    readSnapshot(id) {
-      const file = followup.source.files.get(id);
-      if (!file?.version || followup.checkInput(id)?.inputVersion !== file.inputVersion) return null;
-      return followup.source.versions.get(id + '|' + file.version);
-    },
-  });
   const followup = createCustomerFollowup({
     storage, getLead, readMessages, readRecordings, dossierFor: dossiers.view, ratingFor: gradeSuggestions.rating,
     credentialEpoch: accounts.credentialEpoch, ownerLocationFor,
@@ -111,7 +103,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
           source: item.source || '预约核验', evidence: (item.evidence || []).map(evidence => evidence.evidenceId).filter(Boolean) }];
       });
     },
-    readTarget, harness, testPublication, aiExecution, autoPublish, status: () => harness?.status() || proxyRunner.status(),
+    readTarget, harness, aiExecution, autoPublish, status: () => harness?.status() || proxyRunner.status(),
     publicationBlock: () => !canWrite() ? '只读验收，档案留在工作台' : !readTarget() ? '飞书档案位置待配置' :
       !transport() ? '飞书发布应用待配置' : '',
     publish: { run: (...args) => publisher.run(...args), tick: () => publisher.tick(),
@@ -253,7 +245,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
       const target = readTarget();
       const locations = people.map(person => ({ ...person, location: ownerLocationFor(person.id) }));
       return reply(200, {
-        config: settings.get('followup') || {},
+        config: followupConfig() || {},
         original: { configured: Boolean(original().base && original().table),
           table: original().table || null, keyField: original().keyField },
         people, locations,

@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { contextHash, contactPolicy, retainAnalysisHistory } from './customer-ai-context.mjs';
 import { workbenchFor } from './store/index.mjs';
+import { projectionValue } from './store/projection.mjs';
 import { allDossierFields, createCustomerDossiers, dossierContext, mergeDossierFacts } from './customer-dossier.mjs';
 import { dossierExtractionRequest, dossierInstructions, retainSupportedFacts } from './customer-dossier-extraction.mjs';
 import { gradeInstructions, gradeSignalLabels, intentRulesVersion, unifiedGradeRecord } from './sales-grading.mjs';
@@ -56,6 +57,58 @@ customerContext.dossier 是当前有效资料；state=cleared 表示已人工清
 没有相关话题的预约或诊断，状态写 none，证据可为空，其余字段保留。只输出 {dossier, gradeSignals, days, portrait, nextAction}。`;
 
 const rulesVersion = contextHash(['customer-analysis-v1', intentRulesVersion, analysisInstructions]);
+// 画像卡片：单独追加，不计入 rulesVersion，避免改提示词后全部旧画像被标成“待更新”。
+const portraitCardInstructions = `
+
+## 画像卡片 portrait.card
+portrait 里再加一个 card 对象，让销售一眼看懂这个客户。全部用大白话，只写聊天里有依据的，没有就写空字符串或空数组，不要编：
+- headline：一句话说清“这是谁、想干嘛”，不超过 24 字，例如“书法工作室老板，想给现有课加 AI”。
+- role：客户身份，只能是 机构老板、机构老师、家长、想创业、企业公司、个人学习、未知 之一。
+- subject：做的科目或业务，如“书法”“英语”“编程”“自习室”“AI 产品”。
+- students：学员规模原话，如“70 多个”；没说写空。
+- city：城市；没说写空。
+- source：从哪来的，如“看段总视频”“看直播”“朋友介绍”；没说写空。
+- want：来意，客户想要什么，一句话，如“想领儿童 AI 课资料”。
+- questions：客户主动问过的问题，最多 5 条，按时间先后，每条 {q, answered, ref}。q 用客户口吻改写成不超过 20 字的短问句；answered 为布尔值，表示销售后面是否已经正面答了；ref 是客户提问那条消息的编号。寒暄不算问题。
+- interests：客户感兴趣的产品或方向，最多 4 个短词，如“线下赋能营”“课程合作”“天工少年”“IP 开拍包”“入企定制”。
+- unknowns：想成交还最该问清、但聊天里还没问到的信息，最多 3 条短语。优先从这些里挑：做什么科目、在哪个城市、有多少学员、想自己学还是要现成课、方便什么时候通电话。不要写“预算”“决策人”“谁拍板”，除非客户已经在谈价格。已经知道的不要写。
+- outcome：客户现在的态度，只看客户自己说的话，格式 {state, quote, ref, until, product, amount}。state 只能是：
+  won = 客户明确说已经付款、已经转账、合同已签、已经下单（product 写买的产品，amount 写聊天里出现的金额数字，单位元，没提金额写 0）；只是问价、要付款方式、说打算买都不算；
+  closed = 客户明确说不需要、不考虑、已经买了别家、让我们别再联系；
+  later = 客户明确说以后再说、过段时间再聊、约了以后某天（until 写成 YYYY-MM-DD，推算不出写空字符串）；
+  open = 其他所有情况，包括没回复、还在考虑、客气话、问问题。拿不准一律写 open。
+  quote 是客户原话，不超过 30 字；ref 是那条客户消息的编号。客户后来又主动问问题或表示有兴趣，以最后的表态为准，写 open。`;
+const cardRoles = ['机构老板', '机构老师', '家长', '想创业', '企业公司', '个人学习', '未知'];
+function cleanCard(raw, evidence) {
+  if (!isObject(raw)) return null;
+  const str = (value, max) => isString(value) ? value.replace(/\s+/g, ' ').trim().slice(0, max) : '';
+  const list = (value, count, max) => Array.isArray(value) ? value.map(item => str(item, max)).filter(Boolean).slice(0, count) : [];
+  const byRef = new Map((evidence || []).map(item => [item.ref, item]));
+  const card = {
+    headline: str(raw.headline, 40), role: cardRoles.includes(raw.role) ? raw.role : '未知',
+    subject: str(raw.subject, 20), students: str(raw.students, 20), city: str(raw.city, 16),
+    source: str(raw.source, 30), want: str(raw.want, 60),
+    questions: (Array.isArray(raw.questions) ? raw.questions : []).flatMap(item => {
+      const q = str(item?.q, 40);
+      if (!q) return [];
+      const source = byRef.get(item.ref);
+      return [{ q, answered: item.answered === true, ...(source?.from !== '销售' && source?.evidenceId && { messageId: source.evidenceId }) }];
+    }).slice(0, 5),
+    interests: list(raw.interests, 4, 16), unknowns: list(raw.unknowns, 3, 24),
+  };
+  // 客户态度：closed / later 必须能对上一条客户自己说的话，原话也要对得上，否则一律按 open
+  const outcomeSource = byRef.get(raw.outcome?.ref);
+  const quote = str(raw.outcome?.quote, 40);
+  const squeeze = value => String(value || '').replace(/\s+/g, '');
+  if (['closed', 'later', 'won'].includes(raw.outcome?.state) && quote && outcomeSource?.from === '客户' && outcomeSource.source === '企微聊天' && outcomeSource.evidenceId &&
+    squeeze(outcomeSource.text).includes(squeeze(quote))) {
+    const until = /^\d{4}-\d{2}-\d{2}$/.test(raw.outcome.until || '') ? raw.outcome.until : '';
+    const amount = Number(raw.outcome.amount);
+    card.outcome = { state: raw.outcome.state, quote, at: outcomeSource.at || '', evidenceId: outcomeSource.evidenceId, ...(until && { until }),
+      ...(raw.outcome.state === 'won' && { product: str(raw.outcome.product, 30), ...(Number.isFinite(amount) && amount > 0 && { amount }) }) };
+  } else card.outcome = { state: 'open' };
+  return card.headline || card.want || card.questions.length ? card : null;
+}
 const purchaseAnalysisInstructions = analysisInstructions.replace('## 分级信号\n' + gradeInstructions + '\n\n', '')
   .replace(/^gradeSignals 沿用分级节的对象格式.*\n/m, '')
   .replace('同 gradeSignals.nextAction 和 portrait.nextAction', '同 portrait.nextAction')
@@ -219,6 +272,10 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     row.leadId === lead.id && row.kind === 'portrait' && row.unified && row.owner === lead.owner?.id);
 
   function input(lead, persist = false) {
+    return persist ? projectInput(lead, persist) : projectionValue([input, lead], () => projectInput(lead, false));
+  }
+
+  function projectInput(lead, persist) {
     const chats = readMessages(lead);
     const sources = communicationSourcesByDate(lead, dateFor, () => chats, readRecordings);
     const recordingVersions = [...sources.values()].flat().filter(item => item.recordingId)
@@ -249,6 +306,10 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
   }
 
   function rating(lead) {
+    return projectionValue([rating, lead], () => projectRating(lead));
+  }
+
+  function projectRating(lead) {
     if (!enablePurchases) return;
     const stored = read(gradeFile)[lead.id];
     const snapshot = stored?.purchases || purchaseFailures.has(lead.id) ? input(lead) : null;
@@ -256,7 +317,8 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
       profile: readProfile?.(),
       stale: Boolean(stored?.purchases && stored.signature !== snapshot?.signature),
       failed: Boolean(snapshot && purchaseFailures.get(lead.id) === snapshot.signature),
-      contactCorrection: snapshot?.customerContext.dossier.contact?.correction || dossiers.view(lead).contactCorrection,
+      contactCorrection: snapshot?.customerContext.dossier.contact?.correction ||
+        (dossiers.contactCorrection ? dossiers.contactCorrection(lead) : dossiers.view(lead).contactCorrection),
       evidence: allPurchaseEvidence(lead, snapshot?.chats || readMessages(lead)), needs: snapshot?.purchaseNeeds });
   }
 
@@ -387,7 +449,8 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     const level = purchase ? purchase.active?.effective?.grade || (!purchase.active?.effective?.cleared && purchase.active?.candidate.grade) :
       grade.grade === 'C' && grade.reason === '待了解' ? null : grade.grade;
     const intent = { S: '高', A: '高', B: '中', C: '低' }[level] || '未知';
-    const portrait = { ...profile, intent,
+    const card = cleanCard(result.portrait.card, window.evidence);
+    const portrait = { ...profile, intent, ...(card && { card }),
       confidence: window.messages.length < 6 ? 'low' : profile.confidence };
     const analysis = { id: randomUUID(), kind: 'portrait', leadId: lead.id, owner: lead.owner?.id, chatKey: null,
       ...meta, unified: true, nextAction, portrait, summary: profile.summary, approach: nextAction,
@@ -414,7 +477,8 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
       const qualityContext = qualityConfig && qualityInput(lead, qualityEvidence, qualityConfig,
         [...snapshot.sources.values()].every(rows => rows.every(row => !currentOwner(row) || included.has(row.evidenceId))) &&
           !qualityEvidence.some(row => row.recordingId && row.from === '未知'));
-      const instructions = (enablePurchases ? purchaseAnalysisInstructions : analysisInstructions) + (qualityContext ? '\n\n' + qualityInstructions : '');
+      const instructions = (enablePurchases ? purchaseAnalysisInstructions : analysisInstructions) + portraitCardInstructions +
+        (qualityContext ? '\n\n' + qualityInstructions : '');
       answer = await generate({ instructions, messages: window.messages,
         customerContext: { ...customerContext, ...(snapshot.profile && enablePurchases && {
           productCatalog: snapshot.profile.products.map(({ productId, name, aliases }) => ({ productId, name, aliases })),

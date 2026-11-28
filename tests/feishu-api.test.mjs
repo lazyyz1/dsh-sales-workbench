@@ -156,13 +156,8 @@ test('adapts paginated fields, projected filtered records and create/update cell
   assert.equal(searches, 2);
 });
 
-test('adapts wiki nodes, raw keyword excerpts and paginated document block anchors for reply knowledge', async t => {
-  const tokens = { DSH_SALES_FEISHU_PRODUCT_NODE: 'WikiFixture', DSH_SALES_FEISHU_PRINCIPLES_NODE: '' };
-  for (const [key, value] of Object.entries(tokens)) {
-    const previous = process.env[key];
-    process.env[key] = value;
-    t.after(() => { if (previous === undefined) delete process.env[key]; else process.env[key] = previous; });
-  }
+test('adapts wiki nodes, raw keyword excerpts and paginated document block anchors for reply knowledge', async () => {
+  const env = { DSH_SALES_FEISHU_PRODUCT_NODE: 'WikiFixture', DSH_SALES_FEISHU_WIKI_URL: 'https://open.feishu.cn/wiki/' };
   const { createFeishuReplyKnowledge } = await import('../sales-inbox/feishu-reply-knowledge.mjs');
   const nodes = [{ node_token: 'WikiFixture', obj_token: 'DocFixture', obj_type: 'docx', title: '产品资料', has_child: false }];
   const client = createFeishuApi({ ...credentials, fetchImpl: feishuFetch((url) => {
@@ -201,7 +196,7 @@ test('adapts wiki nodes, raw keyword excerpts and paginated document block ancho
   const adapted = await client.call([...docArgs, '--doc-format', 'xml', '--detail', 'with-ids']);
   assert.equal(adapted.document.revision_id, 7);
   assert.match(adapted.document.content, /<h2 id="HeadA">私董会价格<\/h2>[\s\S]+<p id="BlockA">.*A&amp;B/);
-  const readKnowledge = createFeishuReplyKnowledge(client.call);
+  const readKnowledge = createFeishuReplyKnowledge(client.call, env);
   const knowledge = await readKnowledge({ messages: [{ direction: 'incoming', text: '请问私董会价格是多少？' }], followups: [] });
   assert.equal(knowledge.status, 'matched');
   assert.equal(knowledge.candidates[0].section, '私董会价格');

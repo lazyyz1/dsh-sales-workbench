@@ -6,11 +6,22 @@ import { join } from 'node:path';
 import { createFeishuTransport } from '../feishu-api.mjs';
 import { replyKnowledgeFor } from '../feishu-reply-knowledge.mjs';
 import { RequestError } from './request-error.mjs';
+import { isRetired, retiredMessage } from '../retired-tables.mjs';
 
 const execFileAsync = promisify(execFile);
 
+export function resolveDailyTarget({ base, url = 'https://open.feishu.cn/base/', dailyBase, dailyUrl, dailyTable }) {
+  const targetBase = dailyBase || base;
+  const targetUrl = new URL(dailyUrl || url, url);
+  if (!dailyUrl && targetBase && (dailyBase && dailyBase !== base || targetUrl.pathname === '/base/')) {
+    targetUrl.pathname = '/base/' + encodeURIComponent(targetBase);
+  }
+  targetUrl.searchParams.set('table', dailyTable || '');
+  return { base: targetBase, table: dailyTable, url: targetUrl.href };
+}
+
 export function createFeishuServices({ env = process.env, fetchImpl = fetch, now = Date.now, sandbox, readProfile,
-  execute = execFileAsync } = {}) {
+  targets, allowCli = true, execute = execFileAsync } = {}) {
   const feishuConfig = {
     get base() { return env.DSH_SALES_FEISHU_BASE_TOKEN || ''; },
     get table() { return env.DSH_SALES_FEISHU_LEADS_TABLE || ''; },
@@ -34,7 +45,7 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
   async function callFeishuCommand(args, errorMessage) {
     sandbox?.cli(args);
     const cli = feishuCliScript();
-    if (!existsSync(cli)) throw Object.assign(new RequestError(503, '本机未找到飞书命令行工具。'), { definitelyNotSent: true });
+    if (!allowCli || !existsSync(cli)) throw Object.assign(new RequestError(503, '本机未找到飞书命令行工具。'), { definitelyNotSent: true });
     try {
       const { stdout } = await execute(process.execPath, [
         cli, ...args,
@@ -48,14 +59,16 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
   }
 
   const feishuTransport = createFeishuTransport({ cli: callFeishuCommand, env, fetchImpl, now, sandbox });
+  const knowledgeCache = new Map();
+  const knowledgeInFlight = new Map();
   const callFeishuCli = (args, errorMessage) => {
     if (args[1] === '+record-upsert') sandbox?.cli(args);
     return feishuTransport.call(args, errorMessage);
   };
 
-  async function sendFeishuGroupText({ chatId, text, idempotencyKey }) {
-    const errorMessage = '飞书新客群提醒发送结果未确认';
-    const app = feishuTransport.application();
+  async function sendFeishuGroupText({ chatId, text, idempotencyKey }, application = feishuTransport.application) {
+    const errorMessage = '飞书群消息发送结果未确认';
+    const app = application();
     if (app) {
       const uuid = typeof idempotencyKey === 'string' && idempotencyKey && (/^[A-Za-z0-9_-]{1,50}$/.test(idempotencyKey) ? idempotencyKey :
         createHash('sha256').update(idempotencyKey).digest('hex').slice(0, 48));
@@ -76,24 +89,55 @@ export function createFeishuServices({ env = process.env, fetchImpl = fetch, now
     return message.message_id;
   }
 
-  async function callFeishu(action, args, table = feishuConfig.table) {
-    if (!feishuConfig.base || !table) throw new RequestError(503, '请先配置飞书 Base 和对应数据表。');
-    return callFeishuCli(['base', action, '--base-token', feishuConfig.base, '--table-id', table, '--as', 'user', ...args],
+  async function callFeishu(action, args, table = feishuConfig.table, base) {
+    const explicit = targets && !targets.legacyEnabled();
+    const allowed = explicit ? ['leads', 'wecom', 'master', 'daily', 'focus'].map(name => targets.table(name))
+      .filter(row => row?.table === table && (!base || row.base === base)) : [];
+    const bases = new Set(allowed.map(row => row.base));
+    const destination = explicit ? bases.size === 1 && allowed[0].base : base || feishuConfig.base;
+    if (targets ? targets.retired(destination, table).status === 'retired' : isRetired(table)) {
+      throw new RequestError(410, retiredMessage);
+    }
+    if (!destination || !table) throw new RequestError(503, '请先配置飞书 Base 和对应数据表。', { code: 'unconfigured' });
+    return callFeishuCli(['base', action, '--base-token', destination, '--table-id', table, '--as', 'user', ...args],
       '飞书操作未确认，请检查本机飞书登录和表格权限，再重试。');
   }
 
-  async function loadSalesKnowledge() {
+  async function knowledgeRead(scope, revision, args, errorMessage, valid) {
+    sandbox?.cli(args);
+    if (!scope?.tenantId) return callFeishuCli(args, errorMessage);
+    const credentials = createHash('sha256').update(JSON.stringify([env.DSH_SALES_FEISHU_MODE,
+      env.DSH_SALES_FEISHU_APP_ID, env.DSH_SALES_FEISHU_APP_SECRET])).digest('hex');
+    const key = JSON.stringify([scope, revision, credentials, feishuCliScript(), args]);
+    const saved = knowledgeCache.get(key);
+    if (saved && saved.until > now()) return saved.value;
+    if (knowledgeInFlight.has(key)) return knowledgeInFlight.get(key);
+    const reading = callFeishuCli(args, errorMessage).then(value => {
+      if (valid(value)) {
+        knowledgeCache.delete(key);
+        knowledgeCache.set(key, { value, until: now() + 60000 });
+        if (knowledgeCache.size > 128) knowledgeCache.delete(knowledgeCache.keys().next().value);
+      }
+      return value;
+    }).finally(() => knowledgeInFlight.delete(key));
+    knowledgeInFlight.set(key, reading);
+    return reading;
+  }
+
+  async function loadSalesKnowledge(scope) {
     const profile = readProfile?.();
     const space = env.DSH_SALES_FEISHU_WIKI_SPACE || '';
-    const sampleToken = profile ? profile.products.find(product => product.knowledgeNode)?.knowledgeNode : replyKnowledgeFor(env)[0].token;
+    const legacy = !targets || targets.legacyEnabled();
+    const sampleToken = profile && legacy ? profile.products.find(product => product.knowledgeNode)?.knowledgeNode : replyKnowledgeFor(env)[0].token;
     if (!space || !sampleToken) throw new RequestError(503, '请先配置飞书知识库。');
-    const wikiLink = token => new URL('/wiki/' + token, profile?.knowledge.wikiUrl || feishuConfig.url).href;
+    const wikiBase = (legacy ? profile?.knowledge.wikiUrl : env.DSH_SALES_FEISHU_WIKI_URL) || feishuConfig.url;
+    const wikiLink = token => new URL('/wiki/' + token, wikiBase).href;
     const [directory, excerpt] = await Promise.allSettled([
-      callFeishuCli(['wiki', '+node-list', '--space-id', space, '--page-size', '50', '--as', 'user', '--format', 'json'],
-        '无法读取飞书销售知识库目录，请检查本机飞书授权。'),
-      callFeishuCli(['docs', '+fetch', '--doc', wikiLink(sampleToken), '--scope', 'keyword', '--keyword', '先说客户为什么需要',
+      knowledgeRead(scope, profile?.revision, ['wiki', '+node-list', '--space-id', space, '--page-size', '50', '--as', 'user', '--format', 'json'],
+        '无法读取飞书销售知识库目录，请检查本机飞书授权。', value => Array.isArray(value?.nodes)),
+      knowledgeRead(scope, profile?.revision, ['docs', '+fetch', '--doc', wikiLink(sampleToken), '--scope', 'keyword', '--keyword', '先说客户为什么需要',
         '--context-after', '1', '--doc-format', 'markdown', '--as', 'user'],
-      '无法读到产品介绍正文，请在飞书里打开原文。'),
+      '无法读到产品介绍正文，请在飞书里打开原文。', value => typeof value?.document?.content === 'string'),
     ]);
     if (directory.status === 'rejected') throw directory.reason;
     if (!Array.isArray(directory.value.nodes)) throw new RequestError(502, '飞书返回了无法读取的知识目录。');

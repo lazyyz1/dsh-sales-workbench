@@ -1,0 +1,29 @@
+[Unit]
+Description=DSH Sales Harness (loopback 3083, Core proxy)
+After=network-online.target dsh-sales-core.service
+Wants=network-online.target
+Requires=dsh-sales-core.service
+Conflicts=dsh-sales-harness-inproc.service
+
+[Service]
+Type=simple
+User=dsh-harness
+Group=dsh-harness
+WorkingDirectory=/opt/dsh-sales-workbench
+StateDirectory=dsh-sales-harness
+StateDirectoryMode=0700
+Environment=DSH_HOME=/var/lib/dsh-sales-harness/profile
+Environment=DSH_SALES_CORE_URL=http://127.0.0.1:3093
+EnvironmentFile=/etc/dsh-sales/harness.env
+ExecStart=/bin/bash /opt/dsh-sales-workbench/deploy/linux/launch-harness.sh proxy
+UMask=0077
+Restart=on-failure
+RestartSec=4
+TimeoutStopSec=160
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

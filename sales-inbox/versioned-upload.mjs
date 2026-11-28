@@ -22,7 +22,7 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
     const syncState = operation?.state === 'unknown' || (!operation && legacy?.pendingCreate) ? 'needs-review'
       : operation?.state === 'not-sent' ? 'retryable' : !receipt ? 'not-uploaded'
         : receipt.targetKey !== targetKey ? 'needs-review'
-          : receipt.version === uploadVersion(fields) ? 'synced' : 'updated';
+          : fields !== undefined && receipt.version === uploadVersion(fields) ? 'synced' : 'updated';
     return { receipt, syncState, operation, protections: saved.protections || {}, identityRecordId, saved, legacy };
   }
 
@@ -60,6 +60,7 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
     if (saved?.operation?.state !== 'unknown') return null;
     running.add(id);
     try {
+      await prepare();
       const remote = await lookup(key);
       const operation = saved.operation;
       if (remote && (!operation.recordId || remote.id === operation.recordId) && recoverMatches(remote, operation.fields)) {
@@ -91,7 +92,7 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
             lastReceipt = verified(key, remote.id, before.operation, expected);
             expected = data.get(id);
           });
-          if (lastReceipt.version === version) return lastReceipt;
+          if (lastReceipt.version === version && (!mode || lastReceipt.mode === mode)) return lastReceipt;
         } else if (!previousId || remote?.id !== previousId) {
           throw failure(409, '上次提交的结果待核对，目前不能确定远端是否完成。稍后会重新核对原行。', 'UPLOAD_UNVERIFIED', true);
         }
@@ -110,7 +111,8 @@ export function createVersionedUpload({ file, target, url, ErrorType, lookup, se
       const previousFields = lastReceipt?.confirmedFields || (before.operation?.state === 'confirmed' ? before.operation.fields : {});
       const plan = planWrite?.({ remote, fields, previousFields, protections: before.protections }) || { fields };
       const pending = plan.fields;
-      const noChange = remote && planWrite && !Object.keys(pending).length;
+      const noChange = remote && (planWrite ? !Object.keys(pending).length
+        : mode === 'manual' && lastReceipt?.version === version && lastReceipt.recordId === remote.id && matches(remote, fields));
       const payload = noChange ? {} : stamp ? stamp(pending) : pending;
       const operation = { id: randomUUID(), businessKey: key, target, recordId: remote?.id ?? null,
         version, fields: payload, date, state: 'unknown', submittedAt: new Date().toISOString(),

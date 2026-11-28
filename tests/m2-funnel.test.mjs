@@ -1,11 +1,11 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
+import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { createFunnelLedger } from '../sales-inbox/business-facts.mjs';
 import { actorContext } from '../sales-inbox/core/authorization.mjs';
-import { createFeishuServices } from '../sales-inbox/core/feishu.mjs';
+import { createCustomerDeals } from '../sales-inbox/customer-deals.mjs';
 import { createDailyUpload, dailyUploadFields, dailyFirstResponseFields } from '../sales-inbox/daily-upload.mjs';
 import { createCommunicationReviews } from '../sales-inbox/communication-review.mjs';
 import { businessDate, createSalesDaily, DailyError } from '../sales-inbox/sales-daily.mjs';
@@ -21,17 +21,6 @@ const current = { id: 'P-m2-test-current', name: '合成销售乙' };
 const boss = actorContext('P-m2-test-boss', 'admin');
 const formerActor = actorContext(former.id, 'sales');
 const currentActor = actorContext(current.id, 'sales');
-
-function isolatedFeishu() {
-  const resource = JSON.parse(readFileSync(process.env.M2_ISOLATED_FEISHU_FIXTURE, 'utf8'));
-  assert.match(resource.base.name, /^M2 isolated daily acceptance /);
-  assert.equal(resource.table.name, 'M2 synthetic acceptance');
-  const url = new URL(resource.base.url);
-  assert.ok(url.hostname.endsWith('.feishu.cn') && url.protocol === 'https:');
-  return { table: resource.table.id, url: new URL('?table=' + resource.table.id, url).href,
-    callFeishu: createFeishuServices({ env: { APPDATA: process.env.APPDATA, DSH_SALES_FEISHU_BASE_TOKEN: resource.base.base_token } }).callFeishu,
-  };
-}
 
 function fakeFeishu() {
   const schema = { ...dailyUploadFields, ...dailyFirstResponseFields };
@@ -66,15 +55,16 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
   const readMessages = item => item.messages;
   const reviews = createCommunicationReviews({ file: join(folder, 'communication-reviews.json'), readMessages, dateFor: businessDate });
   const ledger = createFunnelLedger({ storage, dateFor: businessDate, ErrorType: DailyError });
-  const target = process.env.M2_ISOLATED_FEISHU_FIXTURE ? isolatedFeishu() : fakeFeishu();
+  const target = fakeFeishu();
   const dailyUpload = createDailyUpload({ ...target, file: join(folder, 'personnel-feishu-sync.json'),
     dateFor: businessDate, firstResponseColumns: true });
   const now = () => Date.parse(time('16:00', following));
+  const deals = createCustomerDeals({ storage, now, dateFor: businessDate, ErrorType: DailyError });
   const firstResponse = createFirstResponse({ readConfig: () => ({ notify: { enabledAt: time('08:00') } }),
     readLocalEvidence: () => ({ unmatched: new Map(), byTarget: new Map([[JSON.stringify([former.id, id]),
       { matched: true, messages: lead.messages }]]) }), collectionEmployees: () => [], now });
   const daily = createSalesDaily({ loadLeads: () => [lead, another], includeLead: item => item !== another, readMessages,
-    peopleFor: () => [former, current], transaction: storage.transaction, communicationReviews: reviews, funnelLedger: ledger,
+    peopleFor: () => [former, current], transaction: storage.transaction, communicationReviews: reviews, funnelLedger: ledger, deals,
     firstResponse, dailyUpload, now, dossiers: { view() { assert.fail('cross-scope dossier read'); } }, customerMaster: {} });
   const call = (actor, body, view = 'personnel-preview&date=' + day) => daily(new Request('https://fixture.test/daily?view=' + view,
     body ? { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {}), actor);
@@ -97,6 +87,7 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
   assert.equal((await ok(formerActor, leadInput)).fact.revision, 1);
   assert.equal((await call(formerActor, record('lead', { type: 'wechat-add', id: 'bad-source' }, { occurredAt: time('09:00') }))).status, 400);
 
+  const confirmed = (await ok(formerActor, { action: 'deal-add', id, date: day, amount: '299.90', paid: '199.90' })).deal;
   lead.owner = current;
   lead.events.unshift({ type: 'handoff', at: time('13:15'), handoffAt: time('13:00'), fromOwner: former, toOwner: current });
   const raw = await call(formerActor, null, 'customer-dossier&id=' + id);
@@ -129,19 +120,18 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
     assert.equal((await ok(currentActor)).totals.communicationConfirmed, 0);
     assert.equal(personal.leadCohort.added, 1);
     const { receipt } = await ok(formerActor, { action: 'daily-upload', date: day });
-    assert.deepEqual({ ...receipt.confirmedFields, 统计日期: businessDate(receipt.confirmedFields.统计日期) }, {
-      同步键: day + '|' + former.id, 销售: former.name, 统计日期: day,
-      成功加微: reportRow.wechatAdded, 有效沟通: reportRow.communicationConfirmed, 预约: reportRow.appointmentConfirmed,
-      实际完成诊断: reportRow.diagnosisConfirmed, 新增线索: reportRow.newLeads, 成交: reportRow.sales, 付款: reportRow.payments,
-      退款: reportRow.refunds, 事实版本: reportRow.factVersion, 跟进记录: 0, 电话客户: 0, 统计状态: '已核', 待核及复核: 0,
-      来源说明: '新增线索缺来源（覆盖自 2026-11-24）；成交缺来源（覆盖自 未登记）；付款缺来源（覆盖自 未登记）',
-      已首响数: 1, 平均首响分钟: 4, 首响中位分钟: 4, 首响超时数: 0, 首响未知数: 0,
-      首响进线批次: 1, 首响接管批次: 0, 首响按时批次: 1, 首响未达标批次: 0,
+    assert.deepEqual({ ...receipt.confirmedFields, 日期: businessDate(receipt.confirmedFields.日期) }, {
+      同步键: day + '|' + former.id, 销售: former.name, 日期: day,
+      新加好友: reportRow.wechatAdded, 有效沟通: reportRow.communicationConfirmed, 约了时间: reportRow.appointmentConfirmed,
+      完成诊断: reportRow.diagnosisConfirmed, 成交单数: reportRow.sales, 成交金额: reportRow.saleAmount, 收款金额: reportRow.paymentAmount,
+      跟进客户: 1, 打电话: 0, 今天该跟: 0, 过期没跟: 0, 手上SA级客户: 0, 数据状态: '已确认',
+      已回复新客户: 1, 平均几分钟回复: 4, 超时没回: 0,
     });
     return { receipt, reportRow };
   }
   const first = await compare();
   assert.deepEqual([first.reportRow.newLeads, first.reportRow.sales, first.reportRow.payments], [1, 1, 1]);
+  assert.deepEqual([first.reportRow.saleAmount, first.reportRow.paymentAmount], [299.90, 199.90]);
   const lateContract = record('sale', { type: 'contract', id: 'synthetic-contract-revised' }, {
     ...purchase, eventId: sale.eventId, operation: 'revise', revision: 1, occurredAt: time('10:25'), reason: '迟到签署凭证校正成交时刻',
   });
@@ -165,6 +155,8 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
   }))).fact;
   assert.equal(revoked.businessOwner, former.id);
   assert.equal(revoked.changes.status.to, 'revoked');
+  assert.equal((await ok(formerActor)).activity[0].syncState, 'synced');
+  await ok(currentActor, { action: 'deal-revoke', dealId: confirmed.id, reason: '取消成交' });
   assert.equal((await ok(formerActor)).activity[0].syncState, 'updated');
   const revised = await compare();
   assert.equal(revised.receipt.recordId, first.receipt.recordId);
@@ -173,5 +165,4 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
   assert.equal(ledger.read().histories.find(history => history[0].eventId === payment.eventId).length, 2);
   const { events } = await ok(currentActor, null, 'funnel-facts&date=' + day + '&id=' + id);
   assert.deepEqual(events.find(history => history[0].eventId === sale.eventId).map(row => row.status), ['confirmed', 'confirmed', 'revoked']);
-  if (process.env.M2_ISOLATED_FEISHU_FIXTURE) t.diagnostic('Verified 26 fields on ' + revised.receipt.url);
 });

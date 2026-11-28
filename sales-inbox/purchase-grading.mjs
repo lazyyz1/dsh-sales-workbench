@@ -4,8 +4,8 @@ import { productMatches } from './business-profile.mjs';
 export const purchaseRulesVersion = 'purchase-intent-2026-11-25-v2';
 export const purchaseGrades = ['S', 'A', 'B', 'C'];
 export const requiredForS = {
-  fit: '需求与产品匹配', planAccepted: '认可具体方案', quoteAccepted: '认可当前有效报价',
-  funds: '费用安排可行', decision: '决策路径清楚', buy: '明确购买时间或动作',
+  fit: '需求和产品对得上', planAccepted: '认可了方案', quoteAccepted: '接受了报价',
+  funds: '钱的问题能解决', decision: '知道谁拍板', buy: '说了什么时候买',
 };
 const labels = {
   ...requiredForS, progress: '愿意实质推进', interest: '了解比较', plan: '方案版本', quote: '报价版本',
@@ -360,19 +360,19 @@ function evaluate(item, lead, today, globalStop, version, previous, profile) {
     closed || won ? null : lowNow ? 'C' : !missing.length && !paused ? 'S' :
     active.fit && decisive && !paused ? 'A' : active.fit ? 'B' : null;
   const status = grade ? 'ready' : 'undecided';
-  const reason = ({ S: signals ? 'S 级配置条件均有当前有效证据' : '六项条件均有当前有效证据',
-    A: '需求明确且有实质推进，仍有关键条件待确认',
-    B: '有具体业务问题，仍处于了解或比较', C: '有明确的低意向或远期采购证据' })[grade] ||
-    (won ? '事项已成交' : closed ? '事项已关闭' : '缺少可核验的具体需求或推进依据');
-  let nextAction = ({ S: '落实已认可方案剩余的购买安排。', A: '核对「' + missing.slice(0, 2).join('、') + '」，约定一个推进动作。',
-    B: '围绕客户最在意的一项问题，准备对应说明。', C: '先核对再次考虑的条件和复联许可。' })[grade] ||
-    '先核对购买事项及资料。';
+  const reason = ({ S: '成交条件基本都齐了',
+    A: '需求清楚，也在往前推，还差几件事没谈定',
+    B: '客户问了具体问题，还在了解、比较阶段', C: '客户说过暂时不急或意向不高' })[grade] ||
+    (won ? '这单已经成交' : closed ? '这单已经结束' : '聊得还太少，看不出客户具体要什么');
+  let nextAction = ({ S: '把剩下的签约、付款安排落实。', A: '把「' + missing.slice(0, 2).join('、') + '」谈清楚，约好下一步。',
+    B: '挑客户最关心的那个问题，准备好说明。', C: '先别催，等客户愿意再聊。' })[grade] ||
+    '多聊几句，问清楚客户想要什么。';
   if (restriction.status === 'stopped') nextAction = allowance ?
-    '仅于 ' + allowance.day + ' 通过' + allowance.channel + '处理此事项。' :
-    '停止主动联系。客户主动询问时仅回复当前问题，核对新的联系意愿。';
-  else if (restriction.status === 'paused' || restriction.status === 'closed') nextAction = '暂停该事项的主动跟进，保留依据和历史。';
-  else if (restriction.status === 'won') nextAction = '按已成交事项跟进履约。';
-  else if (restriction.channel) nextAction += ' 仅通过客户允许的渠道沟通。';
+    '只能在 ' + allowance.day + ' 用' + allowance.channel + '联系，聊这件事。' :
+    '别再主动联系。客户来问时只回答他问的。';
+  else if (restriction.status === 'paused' || restriction.status === 'closed') nextAction = '这单先不主动跟了，记录留着。';
+  else if (restriction.status === 'won') nextAction = '已成交，做好交付。';
+  else if (restriction.channel) nextAction += ' 只用客户同意的方式联系。';
   const blocking = closed || won || paused || (restriction.status === 'stopped' || grade === 'C') && !allowance;
   const decision = (lead.events || []).find(event => event.type === 'purchase-grade' && event.purchaseId === item.id);
   const historical = (lead.events || []).filter(event => event.type === 'purchase-grade' && event.purchaseId === item.id);
@@ -391,9 +391,9 @@ function evaluate(item, lead, today, globalStop, version, previous, profile) {
     ...(profile && { productId: productMatches(profile.products, item.name)[0]?.productId || null, quoteState }),
     quotation: quote ? { ...quote, usable: Boolean(verifiedQuote), ...(profile && { state: quoteState }) } : null,
     candidate: { grade, status, reason: lowNow ? reason + ' · ' + low.quote :
-      grade === 'B' && item.dossierFallback ? '客户已明确想做此事项，功能范围和实施方案还没谈清' : reason,
+      grade === 'B' && item.dossierFallback ? '客户明确想做这个，但具体做哪些、怎么做还没谈清' : reason,
       satisfied, missing: missing.slice(0, 2), evidence, nextAction,
-      quality: review ? '关键条件有变化' : grade === 'S' ? (signals ? '规则依据完整' : '六项依据完整') : grade ? '部分条件待核' : '证据不足' },
+      quality: review ? '情况有变化，需要重新看' : grade === 'S' ? '依据很充分' : grade ? '依据还不太够' : '依据不够' },
     effective: receipt, review, previousGrade: priorLevel, restriction, permittedOutreach: !blocking,
     payment: paid ? { status: 'paid', proof: paid } : active.buy && /付款|支付/.test(active.buy.quote) ?
       { status: 'planned', proof: active.buy } : { status: 'unknown', proof: null },
@@ -449,8 +449,12 @@ export function purchaseProjection(lead, stored, { today, stale = false, failed 
       (supports('stop', clause) || supports('pause', clause) || supports('close', clause))));
   const noCalls = (formalRestriction && noPhone.test(formalRestriction)) || evidence.some(item =>
     isCustomerRecord(item, item.text) && Date.parse(item.at) >= Date.parse(permission?.at) && noPhone.test(item.text));
-  const canProactiveOutreach = Boolean(active?.permittedOutreach && active.restriction.allowance && currentPermission &&
+  // 默认可以正常跟进；只有客户说过别联系/先放放/不考虑、或旧 D 类时才受限。
+  // 受限后若客户又明确给了「哪天、什么方式」可以联系，才按那个范围放行。
+  const halted = Boolean(globalStop || legacy?.grade === 'D' || (active ? !active.permittedOutreach || active.restriction.status === 'stopped' : false));
+  const allowed = Boolean(active?.permittedOutreach && active.restriction.allowance && currentPermission &&
     !newerRefusal && !(active.restriction.allowance.channel === '电话' && noCalls));
+  const canProactiveOutreach = halted ? allowed : true;
   return { items, active, legacy, globalStop, rulesVersion: profile?.grading.ruleVersion || purchaseRulesVersion, at: saved?.at || null,
     evidenceVersion: saved?.evidenceVersion || null,
     canReplyOrConfirmFirstResponse: true, canRecordInternalWork: true, canProactiveOutreach,
@@ -462,7 +466,10 @@ export function purchaseProjection(lead, stored, { today, stale = false, failed 
 
 export function purchasePlanApplies(lead, rating) {
   if (!rating) return lead.grade !== 'D' && !stop.test(lead.contactRestriction || '');
-  return Boolean(rating.canProactiveOutreach && outreachPlanMatches(lead, {
+  if (!rating.canProactiveOutreach) return false;
+  // 没有被限制过：销售自己定的计划照常生效；被限制后放行的，计划要对上客户允许的时间和方式。
+  if (!rating.active?.restriction?.allowance) return lead.grade !== 'D' && !stop.test(lead.contactRestriction || '');
+  return Boolean(outreachPlanMatches(lead, {
     ...rating.active?.restriction.allowance, purchaseId: rating.active?.id,
   }));
 }

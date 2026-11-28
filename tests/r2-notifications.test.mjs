@@ -21,7 +21,7 @@ const iso = epoch => new Date(epoch).toISOString();
 const tenantKey = 'tenant-test';
 const corpId = 'wwFixture';
 const appId = 'cli_test';
-const env = { DSH_SALES_FEISHU_APP_ID: appId, DSH_SALES_FEISHU_APP_SECRET: 'fake-app-secret' };
+const env = { DSH_SALES_FEISHU_APP_ID: appId, DSH_SALES_FEISHU_APP_SECRET: 'fake-app-secret', DSH_SALES_CONFIG_KEY: '21'.repeat(32) };
 const workbenchUrl = 'https://workbench.example';
 
 function folderFor(t, stop = () => {}) {
@@ -37,7 +37,8 @@ function platform() {
   const outgoing = [];
   const edits = [];
   let patchFailures = 0;
-  return { requests, outgoing, edits, failNextPatch: () => patchFailures++, async fetch(url, init) {
+  const members = ['alice', 'adminA', 'adminB', 'inactive'];
+  return { requests, outgoing, edits, members, failNextPatch: () => patchFailures++, async fetch(url, init) {
     const { pathname, origin, searchParams } = new URL(url);
     assert.equal(origin, 'https://open.feishu.cn');
     requests.push(pathname);
@@ -47,6 +48,10 @@ function platform() {
     assert.equal(init.headers.authorization, 'Bearer fake-tenant');
     if (pathname.endsWith('/im/v1/chats')) {
       return Response.json({ code: 0, data: { items: [{ chat_id: 'oc_first_response', name: '销售首响播报' }], has_more: false } });
+    }
+    if (pathname.endsWith('/im/v1/chats/oc_first_response')) return Response.json({ code: 0, data: { moderation_permission: 'all_members' } });
+    if (pathname.endsWith('/members')) {
+      return Response.json({ code: 0, data: { items: members.map(name => ({ name, member_id: 'ou_' + name })) } });
     }
     const body = JSON.parse(init.body);
     const card = JSON.parse(body.content);
@@ -97,8 +102,8 @@ async function setup(t) {
   const adminB = await login('adminB');
   const inactive = await login('inactive');
   accounts.setTeamOwner(adminA.id, appId, tenantKey);
-  accounts.manage(adminA.session(), adminB.id, 'role', 'admin');
-  accounts.manage(adminA.session(), inactive.id, 'role', 'admin');
+  accounts.manage(adminA.session(), adminB.id, 'role', 'manager');
+  accounts.manage(adminA.session(), inactive.id, 'role', 'manager');
   accounts.manage(adminA.session(), inactive.id, 'disable');
   core.start();
   const team = (user, path, body) => core.routes.get('/sales/team-api')(new Request(workbenchUrl + '/sales/team-api/' + path, {
@@ -134,7 +139,7 @@ async function setup(t) {
     setNow: at => { now = at; } };
 }
 
-test('default Feishu escalation defers off-hours, uses the selected group and both active admins, then patches every card', async t => {
+test('Feishu timeout tiers use one selected group, mention sales and active admins, and patch every original card', async t => {
   const test = await setup(t);
   let { alice, adminA } = test;
   const { team, tick, fresh, add, outgoing, edits } = test;
@@ -151,20 +156,24 @@ test('default Feishu escalation defers off-hours, uses the selected group and bo
   add('backfill', start - 8 * 3600000, { backfill: true, matched: true });
   await tick(start - 1);
   assert.equal(outgoing.length, 0);
-  for (const [minute, receivers] of [[0, ['ou_alice']], [4, []], [5, ['ou_alice']], [15, ['oc_first_response']],
-    [30, ['ou_adminA', 'ou_adminB']], [31, []]]) {
+  for (const [minute, receivers] of [[0, ['ou_alice']], [4, []], [5, ['oc_first_response']], [15, ['oc_first_response']],
+    [30, ['oc_first_response']], [31, []]]) {
     const previous = outgoing.length;
     await fresh(minute);
     await tick(start + minute * 60000);
     const delivered = outgoing.slice(previous);
     assert.deepEqual(delivered.map(row => row.to), receivers);
     if ([5, 15, 30].includes(minute)) for (const row of delivered) {
-      assert.match(row.card.header.title.content, new RegExp('首响.*' + minute + ' 分钟'));
+      assert.equal(row.type, 'chat_id');
+      assert.deepEqual([...row.card.elements.find(item => item.tag === 'markdown').content.matchAll(/<at id=(\w+)>/g)]
+        .map(match => match[1]).sort(), minute === 30 ? ['ou_adminA', 'ou_adminB', 'ou_alice'] : ['ou_alice']);
+      assert.match(row.card.header.title.content, new RegExp('新客.*' + minute + ' 分钟'));
+      assert.equal(row.card.header.template, ({ 5: 'blue', 15: 'orange', 30: 'red' })[minute]);
       assert.match(row.card.elements[0].text.content, new RegExp('已达 ' + minute + ' 个工作分钟'));
       assert.ok(!JSON.stringify(row.card).includes('undefined'));
     }
   }
-  assert.equal(new Set(outgoing.map(item => item.uuid)).size, 5);
+  assert.equal(new Set(outgoing.map(item => item.uuid)).size, 4);
   const group = outgoing.find(row => row.type === 'chat_id');
   assert.equal(group.card.elements.find(row => row.tag === 'markdown').content, '<at id=ou_alice></at>');
   const link = outgoing[0].card.elements.at(-1).actions[1].url;
@@ -175,22 +184,26 @@ test('default Feishu escalation defers off-hours, uses the selected group and bo
   const confirm = await team(alice, 'first-response', { customerId: overnight.id });
   assert.equal(confirm.status, 200, await confirm.clone().text());
   assert.equal((await confirm.json()).firstResponse.source, 'manual');
+  const disabled = await (await team(adminA, 'notify-settings', { enabled: false })).json();
+  assert.equal(disabled.enabledAt, enabledAt);
   test.failNextPatch();
   await tick(start + 31 * 60000);
-  assert.equal(edits.length, 4);
+  assert.equal(edits.length, 3);
   await tick(start + 32 * 60000);
   await tick(start + 35 * 60000);
   assert.deepEqual(edits.map(item => item.id).sort(), outgoing.map(item => item.id).sort());
-  assert.ok(edits.every(item => item.card.header.title.content === '已首响 · 用时 31 工作分钟'));
-  assert.equal(outgoing.length, 5);
+  assert.ok(edits.every(item => item.card.header.title.content === '新客已回复 · 用时 31 工作分钟'));
+  assert.ok(edits.every(item => item.card.header.template === 'green'));
+  assert.equal(outgoing.length, 4);
   const ledger = await (await team(adminA, 'notification-status')).json();
-  assert.equal(ledger.notifications.recent.filter(row => row.channel === 'feishu' && row.status === 'sent').length, 5);
+  assert.equal(ledger.notifications.recent.filter(row => row.channel === 'feishu' && row.status === 'sent').length, 4);
   assert.deepEqual(ledger.intake.uploads, { pending: 0, recent: [] });
   const confirmed = await (await team(alice, 'daily?view=personnel-preview')).json();
   assert.equal(confirmed.firstResponse[0].overdue, 1);
-  assert.equal((await (await team(adminA, 'notify-settings', { ...save, enabled: false })).json()).enabledAt, enabledAt);
-  assert.equal((await (await team(adminA, 'notify-settings', save)).json()).enabledAt, enabledAt);
-  assert.equal(createWorkbenchConfig(test.folder, { readOnly: true }).get('worker').notify.enabledAt, enabledAt);
+  const reenabled = await (await team(adminA, 'notify-settings', save)).json();
+  assert.equal(reenabled.enabledAt, enabledAt);
+  assert.equal(reenabled.deliveryEnabledAt, iso(start + 35 * 60000));
+  assert.equal(createWorkbenchConfig(test.folder, { readOnly: true, env }).get('worker').notify.enabledAt, enabledAt);
 });
 
 test('unknown possible reply gets only the first card and a reply before escalation cancels all later tiers', async t => {
@@ -222,6 +235,113 @@ test('unknown possible reply gets only the first card and a reply before escalat
   const read = new DatabaseSync(join(folder, 'wecom-notifications.sqlite'), { readOnly: true });
   try { assert.equal(read.prepare('SELECT count(*) count FROM first_response_timeouts').get().count, 0); }
   finally { read.close(); }
+});
+
+test('first response skips crossed tiers and pre-enable backlog, and unmatched customers get a safe unmentioned card', async t => {
+  const { folder, team, login, add, tick, fresh, members, outgoing, setNow } = await setup(t);
+  const settings = createWorkbenchConfig(folder, { env });
+  const config = settings.get('worker');
+  settings.setMany({ worker: { ...config, notify: { ...config.notify, enabledAt: iso(start - 3600000) } } });
+  setNow(start);
+  const saved = await team(await login('adminA'), 'notify-settings', { enabled: true, chatId: 'oc_first_response' });
+  assert.equal(saved.status, 200, await saved.clone().text());
+  const backlog = add('backlog', start - 60000, { matched: true });
+  const known = add('known', start, { matched: true });
+  add('unmatched-now', start);
+  members.splice(0, 1);
+  await fresh(35);
+  await tick(start + 35 * 60000);
+  const notices = outgoing.filter(row => row.type === 'chat_id');
+  assert.equal(notices.length, 2);
+  assert.ok(notices.every(row => row.card.header.title.content === '新客已超时 · 已等 30 分钟（已提醒主管）' && row.card.header.template === 'red'));
+  const unknown = notices.find(row => row.card.elements[0].text.content.startsWith('unmatched-now'));
+  assert.match(unknown.card.elements[0].text.content, /暂未同步到企微聊天.*请点工作台确认/);
+  assert.match(unknown.card.elements[0].text.content, /负责人：alice（暂未在群内识别到飞书账号/);
+  assert.doesNotMatch(JSON.stringify(unknown.card), /<at id=(ou_alice|all)>/);
+  assert.equal(outgoing.some(row => row.card.elements[0].text.content.startsWith('backlog')), false);
+  const ledger = new DatabaseSync(join(folder, 'wecom-notifications.sqlite'), { readOnly: true });
+  try {
+    assert.deepEqual(ledger.prepare('SELECT lead FROM first_response_timeouts ORDER BY lead').all().map(row => row.lead).sort(), [backlog.id, known.id].sort());
+  } finally { ledger.close(); }
+});
+
+test('follow-up group cards notify at 30 and 60 minutes, preserve mentions while uncertain and close after workbench or WeCom reply', async t => {
+  const { storage, team, adminA, login, add, tick, fresh, outgoing, edits, setNow } = await setup(t);
+  const enabled = await team(adminA, 'notify-settings', { enabled: true, chatId: 'oc_first_response' });
+  assert.equal(enabled.status, 200, await enabled.clone().text());
+  const lead = add('followup-tiers', start, { matched: true });
+  const alice = await login('alice');
+  const put = (id, time, direction) => {
+    const db = openLocalWeComDatabase(storage.filename);
+    try { db.prepare('INSERT INTO local_chat_messages (owner,lead,id,sent_at,direction,body) VALUES (?,?,?,?,?,?)')
+      .run(alice.id, lead.id, id, iso(start + time * 60000), direction, '测试私聊正文'); }
+    finally { db.close(); }
+  };
+  put('first-reply', 1, 'outgoing');
+  put('round-1', 2, 'incoming');
+  put('same-round', 4, 'incoming');
+  await fresh(32);
+  await tick(start + 32 * 60000);
+  await tick(start + 62 * 60000);
+  const cards = outgoing.filter(row => row.type === 'chat_id');
+  assert.deepEqual(cards.map(row => row.card.header.title.content), ['客户消息待回复 · 已等 30 分钟', '客户消息超时 · 已等 60 分钟（已提醒主管）']);
+  assert.deepEqual(cards.map(row => row.card.header.template), ['orange', 'red']);
+  assert.ok(cards.every(row => row.to === 'oc_first_response' && !JSON.stringify(row.card).includes('测试私聊正文')));
+  assert.match(edits.find(row => row.id === cards[0].id).card.elements.find(row => row.tag === 'markdown').content, /<at id=ou_alice>/);
+  const body = { customerId: lead.id, roundId: 'round-1' };
+  setNow(start + 63 * 60000);
+  assert.equal((await team(await login('adminA'), 'followup-response', body)).status, 404);
+  const confirmed = await team(await login('alice'), 'followup-response', body);
+  assert.equal(confirmed.status, 200, await confirmed.clone().text());
+  assert.equal((await confirmed.json()).followupResponse.source, 'manual');
+  put('round-2', 65, 'incoming');
+  await fresh(125);
+  await tick(start + 125 * 60000);
+  assert.ok(cards.every(card => edits.some(row => row.id === card.id && row.card.header.title.content === '客户消息已回复 · 用时 61 工作分钟' && row.card.header.template === 'green')));
+  const second = outgoing.filter(row => row.type === 'chat_id').at(-1);
+  assert.equal(second.card.header.title.content, '客户消息超时 · 已等 60 分钟（已提醒主管）');
+  assert.equal(second.card.header.template, 'red');
+  assert.equal(outgoing.filter(row => row.type === 'chat_id').length, 3);
+  put('actual-reply', 126, 'outgoing');
+  await tick(start + 127 * 60000);
+  assert.ok(edits.some(row => row.id === second.id && row.card.header.title.content === '客户消息已回复 · 用时 61 工作分钟' && row.card.header.template === 'green'));
+});
+
+test('historical internal actor IDs resolve by tenant without rewriting stored events', async t => {
+  const { storage, team, login, add } = await setup(t);
+  const lead = add('history', start);
+  const alice = await login('alice');
+  const events = [{ type: 'purchase-grade', actor: alice.id, at: iso(start) },
+    { type: 'purchase-fact', actor: 'P-unknown', at: iso(start) }, { type: 'queue-status', actor: '原始姓名', at: iso(start) }];
+  storage.updateCustomer(lead.id, row => ({ ...row, events }));
+  const response = await team(alice, 'customers');
+  assert.equal(response.status, 200, await response.clone().text());
+  const projected = (await response.json()).leads.find(row => row.id === lead.id).events;
+  assert.deepEqual(projected.map(row => row.actorName), ['alice', '未知操作人', undefined]);
+  assert.deepEqual(storage.getCustomer(lead.id).body.events, events);
+});
+
+test('notify-settings saves both groups and timings, checks membership read-only and sends exactly one explicit drill', async t => {
+  const { team, adminA, alice, outgoing, edits } = await setup(t);
+  const input = { chatId: 'oc_first_response', dailyChatId: 'oc_first_response', followupMinutes1: 45, followupMinutes2: 90 };
+  const saved = await team(adminA, 'notify-settings', input);
+  assert.equal(saved.status, 200, await saved.clone().text());
+  const view = await (await team(adminA, 'notify-settings', { minutes1: 4 })).json();
+  assert.deepEqual([view.chatId, view.dailyChatId, view.followupStages, view.stages], [input.chatId, input.dailyChatId, [45, 90], [4, 15, 30]]);
+  assert.equal((await team(adminA, 'notify-settings', { followupMinutes2: 40 })).status, 400);
+  const checked = await (await team(adminA, 'notify-settings', { action: 'check' })).json();
+  assert.equal(checked.ok, true);
+  assert.equal(checked.groups.length, 1);
+  assert.ok(checked.groups[0].mentions.some(row => row.personId === alice.id && row.matchedBy === 'open_id'));
+  assert.equal(outgoing.length, 0);
+  assert.equal((await team(alice, 'notify-settings', { action: 'test-notify' })).status, 403);
+  const drill = await (await team(adminA, 'notify-settings', { action: 'test-notify' })).json();
+  assert.equal(drill.mentioned, true);
+  assert.equal(outgoing.length, 1);
+  assert.equal(edits.length, 1);
+  assert.equal(drill.messageId, outgoing[0].id);
+  assert.equal(edits[0].id, drill.messageId);
+  assert.equal(edits[0].card.header.template, 'green');
 });
 
 test('due, overdue, daily-review, collection and handoff use Feishu by default and dry-run never fetches', async t => {
@@ -282,7 +402,7 @@ test('WeCom sends 5, 15 and 30 minute reminders with distinct titles when no pur
     assert.equal(payloads.length, [5, 15, 30].indexOf(minute) + 1);
     const payload = payloads.at(-1);
     assert.equal(payload.touser, recipient);
-    assert.match(payload.textcard.title, new RegExp('首响.*' + minute + ' 分钟'));
+    assert.match(payload.textcard.title, new RegExp('新客.*' + minute + ' 分钟'));
     assert.match(payload.textcard.description, new RegExp('已达 ' + minute + ' 个工作分钟'));
     assert.ok(!JSON.stringify(payload).includes('undefined'));
   }
@@ -347,7 +467,7 @@ test('enabled Feishu card callback records the reply against the actual sent car
   const path = '/sales/callback/feishu-card';
   assert.equal(core.signedCallback(path), undefined);
   assert.equal((await team(adminA, 'notify-settings', { enabled: true, channel: 'feishu', chatId: 'oc_first_response' })).status, 200);
-  const settings = createWorkbenchConfig(folder);
+  const settings = createWorkbenchConfig(folder, { env });
   const config = settings.get('worker');
   const cardCallback = { enabled: true, encryptKey: 'fixture-encryption', verificationToken: 'fixture-token' };
   settings.setMany({ worker: { ...config, notify: { ...config.notify, cardCallback } } });
@@ -382,7 +502,7 @@ test('enabled Feishu card callback records the reply against the actual sent car
     const { card, toast } = await result.json();
     assert.equal(toast.type, 'success');
     assert.equal(card.type, 'raw');
-    assert.match(card.data.header.title.content, /已首响/);
+    assert.match(card.data.header.title.content, /新客已回复/);
     assert.ok(card.data.elements.every(node => !node.actions?.some(action => action.value?.action === 'first-response')));
   }
   await fresh(31);

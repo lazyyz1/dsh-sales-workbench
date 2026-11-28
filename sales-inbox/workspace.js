@@ -66,7 +66,7 @@ const avatarTone = name => {
   return hash % 5;
 };
 const placeholderValue = value => !String(value ?? '').trim() ||
-  /^(?:待补充|未提及|未明确|待确认|待核对|待安排|待判断|待核|暂无|尚无.*|时间待核)$/.test(String(value).trim());
+  /^(?:待补充|未提及|未明确|待确认|待核对|待安排|待判断|待核|暂无|尚无.*|时间待核|还不清楚|还不知道|说法不一，还不清楚|还没定|还没说|没提到)$/.test(String(value).trim());
 const time = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23'});
 const day = new Intl.DateTimeFormat('zh-CN', {timeZone: 'Asia/Shanghai', year: 'numeric', month: 'long', day: 'numeric'});
 const chartDate = new Intl.DateTimeFormat('en-CA', {timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit', day: '2-digit'});
@@ -107,8 +107,8 @@ export function latestPortraitCustomerMessage(messages) {
 }
 
 export const workspaceTabs = manager => [
-  ['portrait', '画像'], ['followup', '跟进'], ['reply', '回复'], ['detail', '资料'],
-  ...(manager ? [['review', '复盘']] : []),
+  // 复盘已并入「跟进」页底部（只有老板账号能看到复盘区）。
+  ['portrait', '画像'], ['followup', manager ? '跟进·复盘' : '跟进'], ['reply', '回复'], ['detail', '资料'],
 ];
 
 const nativeMarkup = manager => '<p id="notice" class="notice" role="status" hidden></p>' +
@@ -142,7 +142,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     data: null,
     filter: 'all',
     query: '',
-    tab: initialTab || (embedded ? 'portrait' : 'reply'),
+    tab: (initialTab === 'review' ? 'followup' : initialTab) || (embedded ? 'portrait' : 'reply'),
     selectedMessage: initialMessage || '',
     selectedAnalysis: new Map(),
     drafts: draftCache,
@@ -261,13 +261,14 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
 
   async function load(leadId = state.leadId, { jump = false, actor = state.actor } = {}) {
     if (state.busy) return;
+    if (leadId !== state.leadId) state.replyError = '';
     const previousActor = state.actor;
     const previousMessage = state.selectedMessage;
     rememberDraft();
     state.actor = actor;
     state.busy = 'load';
     if (leadId !== state.leadId || actor !== previousActor) state.selectedMessage = '';
-    if (actor !== 'manager' && state.tab === 'review') state.tab = 'reply';
+    if (state.tab === 'review') state.tab = 'followup';
     notify('');
     paint();
     try {
@@ -352,6 +353,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     state.busy = command;
     if (command === 'reply' && fields.messageId) state.selectedMessage = fields.messageId;
     notify('');
+    if (command === 'reply') state.replyError = '';
     const dialogError = byId('dialog-error');
     const submit = dialog.querySelector('button[type="submit"]');
     if (dialogError) dialogError.textContent = '';
@@ -383,12 +385,13 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         }
       }
       if (!lifecycle.signal.aborted && dialog.open) dialog.close();
-      if (command === 'case-draft') { state.tab = 'review'; notify('案例草稿已保存，审核后可发布。'); }
+      if (command === 'case-draft') { state.tab = 'followup'; notify('案例草稿已保存，审核后可发布。'); }
       if (command === 'case-publish') notify('案例已发布，可用于后续回复建议。');
       if (command === 'case-withdraw') notify('案例已撤回。');
       if (command === 'bind') notify('聊天已关联到当前客户。');
     } catch (error) {
       if (dialog.open && dialogError) dialogError.textContent = error.message;
+      else if (command === 'reply') state.replyError = error.message;
       else notify(error.message, true);
     } finally {
       state.busy = '';
@@ -544,7 +547,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       const item = messages.get(id);
       return item ? `<button class="evidence-button" type="button" data-evidence="${escapeHtml(id)}">${escapeHtml(fmt(day, item.at) + ' ' + fmt(time, item.at))} · ${item.direction === 'outgoing' ? '销售' : '客户'}</button>` : '';
     }).filter(Boolean);
-    return buttons.length ? `<details class="workspace-fold"><summary>对话依据 <span>${buttons.length} 条</span></summary><div class="evidence-list">${buttons.join('')}</div></details>` : '';
+    return buttons.length ? `<details class="workspace-fold"><summary>依据的聊天原话 <span>${buttons.length} 条</span></summary><div class="evidence-list">${buttons.join('')}</div></details>` : '';
   }
 
   function caseReferences(items) {
@@ -559,10 +562,10 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const read = result.feishuDocumentsRead;
     const items = result.feishuReferences || [];
     const status = read < 2
-      ? (read ? '只读到 1 篇飞书资料。' : '飞书资料暂不可读。')
-      : items.length ? '' : result.feishuMatched ? '本次建议未引用飞书资料。' : '已核对两篇文档，本轮没有相关段落。';
-    return '<section class="reply-references" aria-label="飞书资料引用"><h4>' + icon('book') + '参考资料' +
-      (read ? '<small>已核对 ' + read + ' 篇</small>' : '') + '</h4>' +
+      ? (read ? '公司资料只读到 1 篇，可能不全。' : '这次没读到公司的飞书资料。')
+      : items.length ? '' : result.feishuMatched ? '这次回复没用到公司资料。' : '查了公司资料，没有和这个问题相关的内容。';
+    return '<section class="reply-references" aria-label="参考的公司资料"><h4>' + icon('book') + '参考的公司资料' +
+      (read ? '<small>查了 ' + read + ' 篇</small>' : '') + '</h4>' +
       (status ? '<p class="reference-note" data-tone="' + (read < 2 ? 'orange' : 'gray') + '">' + icon(read < 2 ? 'alert' : 'info', 13) + status + '</p>' : '') +
       '<div class="evidence-list">' + items.filter(item => URL.parse(item.url || '')?.protocol === 'https:').map(item => '<a class="evidence-button reference-link" href="' + escapeHtml(item.url) +
         '" target="_blank" rel="noreferrer" title="' + escapeHtml(item.excerpt) + '">' + icon('file', 12) +
@@ -588,49 +591,92 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const result = analysisFor(kind);
     const history = historySelector(lead[kind + 'History'] || [], result);
     const canGenerate = lead.messages.some(item => item.text) || (replyMode && lead.followups.length);
-    const generate = `<button type="button" class="button ${result ? 'secondary' : 'primary'}${state.busy === kind ? ' is-busy' : ''}" data-command="${kind}" ${!canGenerate || state.busy ? 'disabled' : ''}>${icon(state.busy === kind ? 'spinner' : result ? 'refresh' : 'sparkle')}${state.busy === kind ? '分析中…' : result ? '重新生成' : replyMode ? '生成回复' : '生成复盘'}</button>`;
-    const stale = result?.stale ? '<p class="stale-note">' + icon('alert', 13) + '依据有更新，请重新生成。</p>' : '';
+    const generate = `<button type="button" class="button ${result ? 'secondary' : 'primary'}${result && !replyMode ? ' compact' : ''}${state.busy === kind ? ' is-busy' : ''}" data-command="${kind}" ${!canGenerate || state.busy ? 'disabled' : ''}>${icon(state.busy === kind ? 'spinner' : result ? 'refresh' : 'sparkle')}${state.busy === kind ? (replyMode ? '正在写…' : '正在复盘…') : result ? (replyMode ? '重新生成' : '重新复盘') : replyMode ? '生成回复' : '复盘这段聊天'}</button>`;
+    const stale = result?.stale ? '<p class="stale-note">' + icon('alert', 13) + '后面又有新聊天了，可以重新生成。</p>' : '';
     if (replyMode) {
+      // ── 回复：回哪句 → 草稿 → 复制 / 换个说法 → 为什么这样写 → 其他收起 ──
       const target = result && state.busy !== 'reply'
-        ? lead.messages.find(item => item.id === replyTarget(result) && replyable(item))
+        ? lead.messages.find(item => item.id === replyTarget(result) && replyable(item)) || defaultReplyTarget(lead, state.selectedMessage)
         : defaultReplyTarget(lead, state.selectedMessage);
-      const quote = target ? `<div class="analysis-block reply-target"><header class="reply-target-head"><small>${icon('quote', 13)}回复这一句 · ${escapeHtml(fmt(chartDay, target.at) + ' ' + fmt(time, target.at))}</small>
-        <button type="button" class="evidence-locate" data-evidence="${escapeHtml(target.id)}" title="在聊天中定位这条消息">${icon('locate', 12)}定位</button></header>
-        <p>“${escapeHtml(target.text)}”</p></div>` : '';
-      const draft = result ? savedDraft(result) : '';
-      return quote + history + stale + (result ? `<div class="draft-area"><div class="draft-head"><label for="draft-text">${icon('sparkle')}回复草稿</label>
-        <small class="draft-saved">${icon('checkCircle', 12)}已自动保存</small></div><textarea id="draft-text" rows="6">${escapeHtml(draft)}</textarea>
-        <small class="draft-count" id="draft-count">${Array.from(String(draft ?? '').trim()).length} 字</small>
-        <div class="actions"><button type="button" class="button primary" data-command="copy">${icon('copy')}复制，去企微发送</button>${generate}</div>
-        </div><div class="analysis-block reply-why"><h3>${icon('bulb')}为什么这样写</h3><ul class="why-list">${[result.summary, result.approach].filter(Boolean).map(line => '<li>' + escapeHtml(line) + '</li>').join('')}</ul>
-        ${feishuReferences(result)}</div>` : `<div class="analysis-placeholder"><p>${canGenerate ? '根据聊天和跟进生成一段可编辑的回复。' : '关联聊天或记录跟进后即可生成。'}</p><div class="actions">${generate}</div></div>`)
-        + (assistantOnly ? '<p class="reply-hint">' + icon('info', 13) + '草稿改过的内容会自动保存。</p>' : '<p class="reply-hint">' + icon('info', 13) + '点中间任意一条客户消息，就会针对它生成回复。草稿改过的内容会自动保存。</p>')
-        + (result ? getEvidence(result) : '') + fold('参考案例', caseReferences(result?.references || lead.matchedCases || []))
-        + (state.actor !== 'manager' ? fold('案例库', renderCases()) : '');
+      const latest = lead.messages.findLast(replyable);
+      const restricted = lead.purchaseRating?.canProactiveOutreach === false;
+      const when = item => escapeHtml((fmt(chartDay, item.at) + ' ' + fmt(time, item.at)).trim());
+      const short = text => escapeHtml(Array.from(text).slice(0, 18).join('') + (Array.from(text).length > 18 ? '…' : ''));
+      const switchLatest = target && latest && latest.id !== target.id
+        ? '<button type="button" class="rp-switch" data-command="reply-latest"' + (state.busy ? ' disabled' : '') + '>' + icon('refresh', 12) +
+          '<span>客户后来又说了“' + short(latest.text) + '”，改回这句</span></button>' : '';
+      const quote = target ? '<section class="rp-quote" aria-label="要回复的客户消息"><header><span>' + icon('quote', 13) + '客户说 · ' + when(target) + '</span>' +
+        '<button type="button" class="evidence-locate" data-evidence="' + escapeHtml(target.id) + '" title="在聊天里找到这句">' + icon('locate', 12) + '定位</button></header>' +
+        '<p>' + escapeHtml(target.text) + '</p>' + switchLatest + '</section>' :
+        '<section class="rp-quote is-empty"><p>客户还没发过文字消息。可以根据跟进记录写一段开场。</p></section>';
+      const limit = restricted ? '<p class="rp-limit">' + icon('info', 12) + '<span>这个客户说过别主动联系，或者这单先放下了。这次只回他这句话，不约下次。</span></p>' : '';
+      const error = state.replyError ? '<p class="rp-error" role="alert">' + icon('alert', 13) + '<span>' + escapeHtml(state.replyError) + '</span></p>' : '';
+      const busy = state.busy === 'reply';
+      const styleNames = { short: '短一点', warm: '热情点', push: '往前推一步' };
+      const styleButton = (style, glyph) => '<button type="button" class="rp-style' + (result?.style === style ? ' is-on' : '') + '" data-command="reply-style" data-style="' + style + '"' +
+        (state.busy || (restricted && style === 'push') ? ' disabled' : '') + (restricted && style === 'push' ? ' title="客户说过别主动联系，不往前推"' : '') + '>' + icon(glyph, 12) + styleNames[style] + '</button>';
+      const styles = '<div class="rp-styles-label">换个说法</div><div class="rp-styles">' + styleButton('short', 'pencil') + styleButton('warm', 'sparkle') + styleButton('push', 'arrow') +
+        '<button type="button" class="rp-style" data-command="reply"' + (state.busy || !canGenerate ? ' disabled' : '') + '>' + icon('refresh', 12) + '重新写</button></div>';
+      const hint = assistantOnly ? '' : '<p class="reply-hint">' + icon('info', 13) + '点聊天里任意一条客户消息，就会针对那句写回复。</p>';
+      if (!result) {
+        return quote + limit + error + '<section class="rp-empty"><p>' + (canGenerate ? 'AI 会看前面的聊天、跟进记录和公司资料，帮你写一段能直接发的回复。' : '先关联企微聊天或记一条跟进，才能写回复。') + '</p>' +
+          '<button type="button" class="button primary rp-generate' + (busy ? ' is-busy' : '') + '" data-command="reply"' + (!canGenerate || state.busy ? ' disabled' : '') + '>' +
+          icon(busy ? 'spinner' : 'sparkle') + (busy ? '正在写…' : '帮我写回复') + '</button></section>' + hint +
+          fold('可参考的团队案例', caseReferences(lead.matchedCases || []));
+      }
+      const draft = savedDraft(result);
+      const why = [result.summary, result.approach].filter(Boolean).map(stripRefs);
+      const whyBody = why.map(line => '<p>' + escapeHtml(line) + '</p>').join('') + feishuReferences(result);
+      return quote + limit + error + (result.stale ? '<p class="stale-note">' + icon('alert', 13) + '后面又有新聊天了，可以点「重新写」。</p>' : '') +
+        '<section class="rp-draft' + (busy ? ' is-busy' : '') + '" aria-label="回复草稿"><header><label for="draft-text">' + icon('sparkle') + '回复草稿' +
+        (result.style ? '<span class="rp-tag">' + styleNames[result.style] + '</span>' : '') + '</label>' +
+        '<small class="draft-saved">' + (busy ? icon('spinner', 12) + '正在重写…' : icon('checkCircle', 12) + '改过会自动保存') + '</small></header>' +
+        '<textarea id="draft-text" rows="3"' + (busy ? ' disabled' : '') + '>' + escapeHtml(draft) + '</textarea>' +
+        '<small class="draft-count" id="draft-count">' + Array.from(String(draft ?? '').trim()).length + ' 字</small>' +
+        '<button type="button" class="button primary rp-copy" data-command="copy"' + (busy ? ' disabled' : '') + '>' + icon('copy') + '复制，去企微发</button>' +
+        styles + '</section>' +
+        (why.length ? '<details class="rp-why"><summary>' + icon('bulb', 13) + '<span><strong>为什么这样写：</strong>' + escapeHtml(why[0]) + '</span></summary><div class="fold-body">' + whyBody + '</div></details>' : '') +
+        foldGroup(fold('以前写过的版本', historySelector(lead.replyHistory || [], result)) + getEvidence(result) +
+        fold('可参考的团队案例', caseReferences(result.references?.length ? result.references : lead.matchedCases || [])) +
+        (state.actor !== 'manager' ? fold('案例库', renderCases()) : '')) + hint;
     }
-    if (!result) return `<div class="analysis-placeholder"><h3>${icon('review')}这段沟通的复盘</h3><p>${canGenerate ? '从对话里找出有效做法和改进建议。' : '关联聊天后即可分析。'}</p><div class="actions">${generate}</div></div>`;
+    if (!result) return `<div class="analysis-placeholder"><p>${canGenerate ? 'AI 把整段聊天看一遍，告诉你哪里做得好、哪里还能做得更好，再给一条示范回复。' : '先关联企微聊天，才能复盘。'}</p><div class="actions">${generate}</div></div>`;
     return history + stale + `<section class="analysis-block review-summary">
-      <header><h3>${icon('review')}这段沟通的复盘</h3><small>只有主管能看</small></header>
-      ${[['做得好', result.strength, 'green', 'checkCircle'], ['可以更好', result.gap, 'orange', 'alert'], ['建议', result.approach, 'blue', 'bulb']].map(([label, value, tone, glyph], index) =>
-        value ? '<div class="review-part" data-review-part="' + index + '" data-tone="' + tone + '"><small>' + icon(glyph, 12) + label + '</small><p>' + escapeHtml(value) + '</p></div>' : '').join('')}
-      <button class="button primary" type="button" data-command="case-form" ${state.busy ? 'disabled' : ''}>${icon('star')}存为案例草稿</button>
-      </section>` + fold('复盘详情', block('沟通局面', result.summary) + block('示范回复', result.draft) + getEvidence(result)
-        + `<div class="actions">${generate}</div>`);
+      ${[['做得好', result.strength, 'green', 'checkCircle'], ['可以更好', result.gap, 'orange', 'alert'], ['下次这样做', result.approach, 'blue', 'bulb']].map(([label, value, tone, glyph], index) =>
+        value ? '<div class="review-part" data-review-part="' + index + '" data-tone="' + tone + '"><small>' + icon(glyph, 12) + label + '</small><p>' + escapeHtml(stripRefs(value)) + '</p></div>' : '').join('')}
+      <div class="actions"><button class="button secondary compact" type="button" data-command="case-form" ${state.busy ? 'disabled' : ''}>${icon('star')}存成团队案例</button>${generate}</div>
+      </section>` + fold('展开看：当时的情况和示范回复', block('当时的情况', stripRefs(result.summary)) + block('示范回复', stripRefs(result.draft)) + getEvidence(result));
+  }
+
+  // 去掉模型写进正文的内部消息编号，如「（M11）」「(M6-M8)」「（M10、M11）」。
+  function stripRefs(text) {
+    return String(text ?? '').replace(/\s*[（(]\s*M\d+(?:\s*[-–、,，]\s*M?\d+)*\s*[）)]/g, '').replace(/\bM\d+\b/g, '').trim();
+  }
+
+  // 复盘区：放在「跟进」页底部，只有老板账号可见。
+  function renderReviewSection() {
+    if (state.actor !== 'manager' || !active()) return '';
+    return '<section class="followup-review-zone fu-card" aria-label="沟通复盘"><header class="block-head"><h3 class="fu-k">' + icon('review', 12) +
+      '沟通复盘</h3><small>只有老板能看</small></header>' + renderAdvice('review') + foldGroup(fold('团队案例库', renderCases())) + '</section>';
+  }
+
+  function foldGroup(content) {
+    return content ? '<div class="pv-folds">' + content + '</div>' : '';
   }
 
   function fold(label, content) {
     return content ? `<details class="workspace-fold"><summary>${label}</summary><div class="fold-body">${content}</div></details>` : '';
   }
 
-  const purchaseScopes = { stopped: '停止联系', closed: '不适配／已关闭', won: '已成交 · 履约中', paused: '暂停跟进', open: '按客户意愿跟进' };
-  const purchaseStates = { review: '待复核', failed: '分析失败', undecided: '待判断', choose: '请选择当前购买事项' };
-  const purchaseSource = { manual: '人工确认', adopted: '人工采用建议', system: '系统采用' };
+  const purchaseScopes = { stopped: '别再联系', closed: '不合适／已结束', won: '已成交，交付中', paused: '先放一放', open: '可以正常跟进' };
+  const purchaseStates = { review: '需要重新看', failed: 'AI 没分析出来', undecided: '资料太少，还判断不了', choose: '请先选这单是哪个产品' };
+  const purchaseSource = { manual: '人工定的', adopted: '采用了 AI 建议', system: '系统自动' };
   function renderPurchaseRating(rating) {
     if (!rating) return '';
-    const legacy = rating.legacy ? '<p>' + escapeHtml(rating.legacy.grade === 'D' ? '历史 D · 状态待核' :
-      rating.legacy.cleared ? '历史人工清空 · 适用事项待核' :
-        '历史 ' + (rating.legacy.grade || '评级') + ' · 适用事项待核') +
-      escapeHtml(rating.legacy.reason ? ' · ' + rating.legacy.reason : '') + '</p>' : '';
+    const legacy = rating.legacy ? '<p class="purchase-legacy">' + icon('clock', 12) + escapeHtml(rating.legacy.grade === 'D' ? '以前定过 D 类' :
+      rating.legacy.cleared ? '以前的等级被人工清空过' :
+        '以前定过 ' + (rating.legacy.grade || '') + ' 类（当时没对应到具体产品）') +
+      escapeHtml(rating.legacy.reason ? '：' + rating.legacy.reason : '') + '</p>' : '';
     const edit = true;
     const actionIcons = { select: 'target', adopt: 'check', manual: 'pencil', fact: 'note', restore: 'refresh' };
     const itemButton = (item, action, label, primary = false) => '<button type="button" class="button ' + (primary ? 'primary' : 'secondary compact') +
@@ -650,56 +696,54 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       (proof.question ? '<p>关联提问 · ' + escapeHtml(proof.question.text) + '</p>' : '') + '</li>').join('');
     const compactItems = ordered.map(item => {
       const candidate = item.candidate, current = item.effective;
-      const official = current?.cleared ? '已人工清空' : current?.grade ? current.grade + ' 类 · ' + purchaseSource[current.source] : '尚无生效等级';
-      const advice = candidate.status === 'ready' ? '建议 ' + candidate.grade + ' 类' +
-        (current?.grade === candidate.grade && !item.review ? '' : ' · 待采用') :
-        (purchaseStates[candidate.status] || '待判断') + (candidate.grade ? ' · 最近证据支持 ' + candidate.grade + ' 类' : '');
+      const official = current?.cleared ? '被人工清空了' : current?.grade ? current.grade + ' 类（' + purchaseSource[current.source] + '）' : '还没定';
+      const advice = candidate.status === 'ready' ? '建议定为 ' + candidate.grade + ' 类' +
+        (current?.grade === candidate.grade && !item.review ? '' : '，点「采用建议」生效') :
+        (purchaseStates[candidate.status] || '资料太少，还判断不了') + (candidate.grade ? '（倾向 ' + candidate.grade + ' 类）' : '');
       const isActive = rating.active?.id === item.id;
       const shownGrade = current?.cleared ? '' : current?.grade || '';
       const title = '<header class="purchase-head"><span class="grade-badge grade-badge-lg" data-grade="' + escapeHtml(shownGrade) + '" title="' +
-        escapeHtml(shownGrade ? '当前生效 ' + shownGrade + ' 类' : '尚无生效等级') + '">' + escapeHtml(shownGrade || '—') + '</span>' +
-        '<h4>' + escapeHtml(item.name) + '</h4>' + (isActive ? '<span class="soft-pill" data-tone="blue">当前事项</span>' : '') + '</header>';
-      const gate = purchaseScopes[item.restriction.status] + (item.restriction.channel ? ' · ' + item.restriction.channel.quote : '') +
-        (candidate.grade === 'C' ? ' · 复联许可 ' + item.restriction.recontact : '');
-      const quoteState = { unknown: '有效期待核', valid: '有效', expired: '已过期', withdrawn: '已撤回', accepted: '已接受' }[item.quoteState];
-      const expiry = item.quotation?.validUntil ? ' · 有效至 ' + item.quotation.validUntil : '';
-      const offer = item.quotation ? '<p>报价依据 · ' + escapeHtml(item.quotation.quote) +
-        ' · ' + escapeHtml((quoteState || (item.quotation.usable ? '有效' : '有效期待核')) + expiry) + '</p>' : '';
+        escapeHtml(shownGrade ? '目前定为 ' + shownGrade + ' 类' : '等级还没定') + '">' + escapeHtml(shownGrade || '—') + '</span>' +
+        '<h4>' + escapeHtml(item.name) + '</h4>' + (isActive ? '<span class="soft-pill" data-tone="blue">正在谈</span>' : '') + '</header>';
+      const gate = purchaseScopes[item.restriction.status] + (item.restriction.channel ? '：' + item.restriction.channel.quote : '');
+      const quoteState = { unknown: '还没确认有效期', valid: '有效', expired: '已过期', withdrawn: '已撤回', accepted: '客户已接受' }[item.quoteState];
+      const expiry = item.quotation?.validUntil ? '，有效到 ' + item.quotation.validUntil : '';
+      const offer = item.quotation ? '<p>报过的价：' + escapeHtml(item.quotation.quote) +
+        '（' + escapeHtml((quoteState || (item.quotation.usable ? '有效' : '还没确认有效期')) + expiry) + '）</p>' : '';
       const meta = '<div class="purchase-meta">' + metaChip(scopeTones[item.restriction.status] || 'gray',
         item.restriction.status === 'stopped' ? 'ban' : 'message', gate) +
         (item.quotation || quoteState ? metaChip(quoteTones[item.quoteState] || (item.quotation?.usable ? 'green' : 'orange'), 'receipt',
-          '报价 · ' + (quoteState || (item.quotation.usable ? '有效' : '有效期待核')) + expiry) : '') +
+          '报价' + (quoteState || (item.quotation.usable ? '有效' : '还没确认有效期')) + expiry) : '') +
         (item.payment.status !== 'unknown' ? metaChip(item.payment.status === 'paid' ? 'green' : 'blue', 'wallet',
-          '付款 · ' + (item.payment.status === 'paid' ? '已有收款核验' : '已表达付款安排')) : '') + '</div>';
-      const conditions = '<div class="purchase-conditions"><div class="condition-row"><small>已确认</small><div>' +
-        chips(candidate.satisfied.map(row => row.label), 'ok') + '</div></div><div class="condition-row"><small>关键缺项</small><div>' +
+          item.payment.status === 'paid' ? '已收到款' : '客户说了怎么付款') : '') + '</div>';
+      const conditions = '<div class="purchase-conditions"><div class="condition-row"><small>已经聊清楚</small><div>' +
+        chips(candidate.satisfied.map(row => row.label), 'ok') + '</div></div><div class="condition-row"><small>还没聊清楚</small><div>' +
         chips(candidate.missing, 'missing') + '</div></div></div>';
-      const details = offer + (item.plan ? '<p>方案依据 · ' + escapeHtml(item.plan.quote) + '</p>' : '') +
+      const details = offer + (item.plan ? '<p>给过的方案：' + escapeHtml(item.plan.quote) + '</p>' : '') +
         '<ul class="portrait-list">' + proofRows(item) + '</ul>';
       const actions = edit ? '<div class="actions purchase-actions">' +
         (candidate.status === 'ready' ? itemButton(item, 'adopt', '采用建议', true) : '') +
-        (!isActive ? itemButton(item, 'select', '设为当前事项') : '') +
-        itemButton(item, 'manual', '人工改判') + itemButton(item, 'fact', '修正事项资料') +
-        (item.locked ? itemButton(item, 'restore', '恢复自动评级') : '') + '</div>' : '';
-      const history = item.history.length ? fold('评级历史', item.history.map(row => '<p>' +
-        escapeHtml([fmt(chartDate, row.at), purchaseSource[row.mode] || ({ adopt: '人工采用建议', clear: '人工清空', restore: '恢复自动' })[row.mode],
+        (!isActive ? itemButton(item, 'select', '设为正在谈') : '') +
+        itemButton(item, 'manual', '手动定等级') + itemButton(item, 'fact', '改资料') +
+        (item.locked ? itemButton(item, 'restore', '交回 AI 自动定') : '') + '</div>' : '';
+      const history = item.history.length ? fold('等级变更记录', item.history.map(row => '<p>' +
+        escapeHtml([fmt(chartDate, row.at), purchaseSource[row.mode] || ({ adopt: '采用了 AI 建议', clear: '人工清空', restore: '交回自动' })[row.mode],
           row.grade, row.reason].filter(Boolean).join(' · ')) + '</p>').join('')) : '';
       const adviceState = candidate.status === 'ready' ? (current?.grade === candidate.grade && !item.review ? 'agreed' : 'pending') : candidate.status;
       return '<article class="purchase-item" data-grade="' + escapeHtml(shownGrade) + '"' + (isActive ? ' data-active="true"' : '') + '>' + title +
-        '<div class="purchase-status"><p class="purchase-effective"><strong>当前生效 · ' + escapeHtml(official) + '</strong></p>' +
-        '<p class="purchase-ai" data-state="' + escapeHtml(adviceState) + '">' + icon('sparkle', 12) + 'AI · ' + escapeHtml(advice) + '</p></div>' +
-        (item.review && item.previousGrade ? '<p class="stale-note">' + icon('alert', 13) + '上次评级 ' +
-          escapeHtml(item.previousGrade) + ' · 待复核</p>' : '') + '<p class="purchase-reason">' + escapeHtml(candidate.reason) +
-        '</p><small class="purchase-quality">证据质量 · ' + escapeHtml(candidate.quality) + '</small>' + conditions + meta +
-        '<p class="purchase-next">' + icon('arrow', 13) + '下一步 · ' + escapeHtml(candidate.nextAction) + '</p>' +
-        '<p class="purchase-budget">' + icon('wallet', 13) + '预算 · ' + escapeHtml(factValue(item.fields.budget)) + '</p>' +
-        actions + fold('查看条件和聊天依据', details) + history + '</article>';
+        '<div class="purchase-status"><p class="purchase-effective"><strong>目前等级：' + escapeHtml(official) + '</strong></p>' +
+        '<p class="purchase-ai" data-state="' + escapeHtml(adviceState) + '">' + icon('sparkle', 12) + 'AI：' + escapeHtml(advice) + '</p></div>' +
+        (item.review && item.previousGrade ? '<p class="stale-note">' + icon('alert', 13) + '之前是 ' +
+          escapeHtml(item.previousGrade) + ' 类，情况有变化，建议重新看一下</p>' : '') + '<p class="purchase-reason">' + escapeHtml(candidate.reason) +
+        '</p>' + conditions + meta +
+        '<p class="purchase-next">' + icon('arrow', 13) + '接下来：' + escapeHtml(candidate.nextAction) + '</p>' +
+        (placeholderValue(factValue(item.fields.budget)) ? '' : '<p class="purchase-budget">' + icon('wallet', 13) + '预算：' + escapeHtml(factValue(item.fields.budget)) + '</p>') +
+        actions + fold('看聊天原话', details) + history + '</article>';
     });
-    return '<section class="analysis-block purchase-rating" aria-label="购买事项评级"><header class="block-head"><h3>' + icon('target') + '购买事项评级</h3>' +
-      (rating.at ? '<small>评估于 ' + escapeHtml(fmt(chartDate, rating.at) + ' ' + fmt(time, rating.at) +
-        ' · ' + rating.rulesVersion) + '</small>' : '') + '</header>' +
-      (rating.globalStop ? '<p class="stale-note purchase-stop">' + icon('ban', 13) + '停止主动联系</p>' : '') + legacy +
-      (compactItems.join('') || '<p class="is-placeholder">' + escapeHtml(purchaseStates[rating.status] || '待判断') + ' · 产品方向待确认</p>') +
+    return '<section class="analysis-block purchase-rating" aria-label="这单能不能成"><header class="block-head"><h3>' + icon('target') + '这单能不能成</h3>' +
+      (rating.at ? '<small>' + escapeHtml(fmt(chartDate, rating.at) + ' ' + fmt(time, rating.at)) + ' 更新</small>' : '') + '</header>' +
+      (rating.globalStop ? '<p class="stale-note purchase-stop">' + icon('ban', 13) + '客户说过别再联系</p>' : '') + legacy +
+      (compactItems.join('') || '<p class="is-placeholder">' + escapeHtml(purchaseStates[rating.status] || '资料太少，还判断不了') + '，也还不知道客户想买哪个产品</p>') +
       '</section>';
   }
 
@@ -809,11 +853,11 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const historyState = lead.dossier?.history;
     const historyTone = { complete: 'green', failed: 'red', organizing: 'blue' }[historyState?.state] || 'orange';
     const historyLabel = historyState?.total ? '<p class="stale-note history-note" data-tone="' + historyTone + '">' + icon(historyTone === 'green' ? 'checkCircle' : historyTone === 'blue' ? 'spinner' : 'alert', 13) +
-      escapeHtml(({ pending: '历史资料待继续整理', organizing: '正在整理历史资料', complete: '历史资料整理完成',
-        failed: '历史资料部分失败，可在客户档案中重试', unavailable: '历史资料等待配置分析模型' })[historyState.state] +
-        ' · ' + historyState.done + ' / ' + historyState.total + ' 条') + '</p>' : '';
+      escapeHtml(({ pending: '以前的聊天还没整理完', organizing: '正在整理以前的聊天', complete: '以前的聊天都整理好了',
+        failed: '以前的聊天有一部分没整理成功，可以去客户档案重试', unavailable: '还没配置 AI 模型，以前的聊天没法整理' })[historyState.state] +
+        '（' + historyState.done + ' / ' + historyState.total + ' 条）') + '</p>' : '';
     if (!result?.portrait) return ratingCard + '<p class="analysis-placeholder">' + (canGenerate
-      ? '用聊天、跟进和电话转写生成画像。' : '请先同步聊天、记录跟进或导入电话录音。') + '</p>' + historyLabel + button + statistics;
+      ? 'AI 根据聊天、跟进记录和电话录音，总结这个客户是什么样的人、想要什么。' : '先同步企微聊天、补记跟进或导入电话录音，才能生成画像。') + '</p>' + historyLabel + button + statistics;
     const profile = result.portrait;
     const fields = lead.dossier?.fields || lead.customerContext?.dossier;
     const scoped = lead.purchaseRating?.items.length ? lead.purchaseRating.active?.fields || {} : fields;
@@ -833,8 +877,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       escapeHtml(latestText.slice(0, 150) + (latestText.length > 150 ? '…' : '')) +
       '”</p><button class="inline-evidence evidence-chip" type="button" data-evidence="' + escapeHtml(latestCustomer.id) + '">' + icon('clock', 11) +
       escapeHtml(fmt(chartDate, latestCustomer.at) + ' ' + fmt(time, latestCustomer.at)) + ' · 查看消息</button></div>' : '';
-    const listKinds = { 咨询重点: ['inquiry', 'locate'], 需求: ['needs', 'checkCircle'], 顾虑: ['concerns', 'alert'], 下一步: ['next', 'arrow'],
-      历史下一步建议: ['next', 'arrow'], 话术参考: ['talk', 'message'], 风险: ['risk', 'alert'] };
+    const listKinds = { 客户在问什么: ['inquiry', 'locate'], 客户想要什么: ['needs', 'checkCircle'], 客户担心什么: ['concerns', 'alert'], 下一步: ['next', 'arrow'],
+      之前建议的下一步: ['next', 'arrow'], 可以这样聊: ['talk', 'message'], 要注意的: ['risk', 'alert'] };
     const list = (label, items = []) => {
       const rows = items.filter(Boolean);
       const [kind, glyph] = listKinds[label] || ['other', 'circle'];
@@ -850,44 +894,93 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
               escapeHtml(item.excerpt) + '</p></details>' : '') + '</li>';
         }).join('') + '</ul></div>' : '';
     };
-    const status = result.legacy ? '<p class="stale-note">' + icon('alert', 13) + '旧版画像 · 待更新</p>' :
-      result.stale ? '<p class="stale-note">' + icon('alert', 13) + '画像待更新 · 有新资料尚未分析</p>' : '';
-    const factIcons = { 客户业务: 'building', 意向: 'flame', 紧迫度: 'zap', 预算: 'wallet', 决策人: 'decision' };
-    const signalLevel = value => {
-      const text = String(value ?? '').trim();
-      if (placeholderValue(text) || /未知|不明|未提及|待确认/.test(text)) return 0;
-      if (/低|弱|不急|观望|暂缓|冷/.test(text)) return 1;
-      if (/高|强|急|紧|马上|立即|尽快|热/.test(text)) return 3;
-      return 2;
-    };
-    const factCell = ([label, value]) => {
-      const shown = value || '待确认';
-      const scaled = label === '意向' || label === '紧迫度';
-      const level = scaled ? signalLevel(shown) : 0;
-      return '<div class="portrait-fact" data-kind="' + (factIcons[label] || 'circle') + '"' + (scaled ? ' data-level="' + level + '"' : '') +
-        '><dt>' + icon(factIcons[label] || 'circle', 13) + label + '</dt><dd' + (placeholderValue(shown) ? ' class="is-placeholder"' : '') + '>' +
-        escapeHtml(shown) + '</dd>' + (scaled ? '<span class="signal-scale" aria-hidden="true"><i></i><i></i><i></i></span>' : '') + '</div>';
-    };
+    const status = result.legacy ? '<p class="stale-note">' + icon('alert', 13) + '这是旧版画像，点下面「更新画像」重新生成</p>' :
+      result.stale ? '<p class="stale-note">' + icon('alert', 13) + '后面又有新聊天，画像可以更新了</p>' : '';
     const tags = Array.isArray(profile.tags) ? profile.tags : result.tags || [];
     const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(result.at)) / 60000));
     const updated = Number.isFinite(elapsed) ? elapsed < 60 ? elapsed + ' 分钟前' : briefDate(result.at) : '';
-    const covered = result.coverage ? '本轮分析 ' + result.coverage.count + ' 条 · ' + [result.coverage.firstAt, result.coverage.lastAt]
-      .map(value => fmt(chartDate, value)).filter(Boolean).join(' 至 ') : '历史分析';
-    return historySelector(history, result) + status + `<section class="analysis-block portrait-summary" aria-label="客户画像概况">
-      <small class="portrait-meta">${icon('sparkle', 12)}${escapeHtml(covered)}${updated ? ' · 更新于 ' + escapeHtml(updated) : ''}</small>
-      <p>${escapeHtml(result.summary)}</p><dl class="portrait-facts">${facts.map(factCell).join('')}</dl></section>`
-      + latestRemark + list('咨询重点', currentItems(fields?.inquiry, []))
-      + list('需求', currentItems(scoped?.needs, profile.needs)) + list('顾虑', currentItems(fields?.concerns, profile.objections))
-      + ratingCard
-      + (lead.purchaseRating ? '' : list(result.stale ? '历史下一步建议' : '下一步', [result.approach]))
-      + (tags.length ? '<div class="portrait-tags">' + tags.map(tag => '<span>' + icon('tag', 11) + escapeHtml(tag) + '</span>').join('') + '</div>' : '')
-      + button + historyLabel + getEvidence(result) + fold('更多画像内容', list('话术参考', result.talkingPoints) + list('风险', result.risks))
-      + statistics + (result.approach && !result.stale ? '<button class="button plain" type="button" data-tab="reply">查看回复建议 ›</button>' : '');
+    const covered = result.coverage ? '看了 ' + result.coverage.count + ' 条聊天' : '以前生成的画像';
+    // ── 新版画像：他是谁 → 热不热 → 来意 → 问过的问题 → 感兴趣的 → 还没问到 → 下一步 ──
+    const card = profile.card || null;
+    const ago = at => {
+      const minutes = Math.floor((Date.now() - Date.parse(at)) / 60000);
+      if (!Number.isFinite(minutes)) return '';
+      return minutes < 60 ? Math.max(1, minutes) + ' 分钟前' : minutes < 1440 ? Math.floor(minutes / 60) + ' 小时前' : Math.floor(minutes / 1440) + ' 天前';
+    };
+    const smallTalk = /^(?:你好|您好|好的?|嗯+|哦+|收到|谢谢|多谢|了解|可以|明白了?|行|没问题|ok|\[.{1,6}\])[\s，。！？、,.!?~～]*$/i;
+    const incoming = lead.messages.filter(item => item.direction === 'incoming' && portraitChatText(item) && !smallTalk.test(item.text.trim()));
+    const asked = incoming.filter(item => /[？?]|怎么|多少|如何|能不能|可以.{0,6}吗|有没有|是什么|什么样/.test(item.text)).length;
+    const lastReply = incoming.at(-1)?.at;
+    const replyDays = lastReply ? (Date.now() - Date.parse(lastReply)) / 86400000 : Infinity;
+    const heat = !incoming.length || replyDays > 7 ? 'cold' : replyDays <= 2 && (asked >= 2 || incoming.length >= 4) ? 'hot' : 'warm';
+    const heatLabel = { hot: '热', warm: '温', cold: '冷' }[heat];
+    const heatText = !incoming.length ? '客户还没说过有内容的话' :
+      [asked ? '主动问了 ' + asked + ' 个问题' : '说了 ' + incoming.length + ' 句', lastReply ? ago(lastReply) + '回过' : ''].filter(Boolean).join(' · ');
+    const pill = (text, tone = 'soft') => '<span class="pv-pill" data-tone="' + tone + '">' + escapeHtml(text) + '</span>';
+    const known = (card ? [card.subject, card.role !== '未知' && card.role, card.students && '学员 ' + card.students, card.city] :
+      [business && business !== '已人工清空' && business]).filter(Boolean);
+    const headline = card?.headline || result.summary;
+    const intro = [card?.source, card?.want].filter(Boolean).join('，');
+    const row = (label, content) => content ? '<div class="pv-row"><dt>' + label + '</dt><dd>' + content + '</dd></div>' : '';
+    const questions = card?.questions?.length ? '<ul class="pv-qs">' + card.questions.map(item => {
+      const message = item.messageId && lead.messages.find(entry => entry.id === item.messageId);
+      return '<li data-answered="' + Boolean(item.answered) + '"><i aria-hidden="true">' + (item.answered ? icon('check', 10) : '') + '</i>' +
+        '<span>' + escapeHtml(item.q) + (item.answered ? '' : '<em>还没答</em>') + '</span>' +
+        (message ? '<button class="pv-locate" type="button" data-evidence="' + escapeHtml(message.id) + '" title="看客户原话" aria-label="看客户原话">' + icon('locate', 11) + '</button>' : '') + '</li>';
+    }).join('') + '</ul>' : '';
+    const interests = card?.interests?.length ? '<div class="pv-pills">' + card.interests.map(item => pill(item)).join('') + '</div>' : '';
+    const unknowns = card?.unknowns?.length ? '<div class="pv-pills">' + card.unknowns.map(item => pill(item, 'ask')).join('') + '</div>' : '';
+    const plainNext = text => ({ '先确认当前要推进的购买事项。': '先问清楚客户最想要哪个产品。', '暂停主动联系，先核对客户许可。': '先别主动联系，等客户来找你。' })[text] || text;
+    const next = result.approach && !result.stale ? '<div class="pv-next"><span>' + icon('arrow', 12) + '下一步</span><p>' + escapeHtml(plainNext(result.approach)) + '</p></div>' : '';
+    // ── 评级（SABC）与热度：两个并排的小格子 ──
+    const rating = lead.purchaseRating;
+    const deal = rating?.active || (rating?.items?.length === 1 ? rating.items[0] : null);
+    const set = deal?.effective && !deal.effective.cleared ? deal.effective : null;
+    const oldGrade = rating?.legacy && !rating.legacy.cleared ? rating.legacy.grade : '';
+    const grade = set?.grade || oldGrade || '';
+    const suggested = deal?.candidate?.grade || '';
+    const gradeShown = grade || suggested;
+    const gradeFrom = set?.grade ? purchaseSource[set.source] || '已定' : oldGrade ? '以前定的' : suggested ? 'AI 建议，未采用' : '还没定';
+    const gradeWhy = ((!set?.grade && oldGrade ? rating.legacy.reason : '') || deal?.candidate?.reason || rating?.legacy?.reason || '聊得还太少，看不出客户具体要什么').split(' · ')[0];
+    const gradeHint = suggested && grade && suggested !== grade ? '（AI 现在建议 ' + suggested + ' 级）' : '';
+    const gradeTile = '<' + (ratingCard ? 'button type="button" data-command="open-rating" title="看评级依据，或手动改等级"' : 'div') +
+      ' class="pv-tile pv-grade" data-grade="' + escapeHtml(gradeShown) + '"' + (grade ? '' : ' data-pending="true"') + '>' +
+      '<span class="pv-k">评级' + (ratingCard ? '<i class="pv-more">看依据 ›</i>' : '') + '</span>' +
+      '<span class="pv-v"><b class="pv-letter">' + escapeHtml(gradeShown || '?') + '</b><span><strong>' + (gradeShown ? gradeShown + ' 级' : '还没定级') + '</strong><small>' + escapeHtml(gradeFrom) + '</small></span></span>' +
+      '<span class="pv-why">' + escapeHtml(gradeWhy + gradeHint) + '</span></' + (ratingCard ? 'button' : 'div') + '>';
+    const heatTile = '<div class="pv-tile pv-heat" data-heat="' + heat + '"><span class="pv-k">热度</span>' +
+      '<span class="pv-v"><b class="pv-dot" aria-hidden="true"></b><span><strong>' + heatLabel + '</strong><small>' + escapeHtml(lastReply ? ago(lastReply) + '回过' : '还没回过') + '</small></span></span>' +
+      '<span class="pv-why">' + escapeHtml(!incoming.length ? '客户还没说过有内容的话' : asked ? '主动问了 ' + asked + ' 个问题' : '说了 ' + incoming.length + ' 句') + '</span></div>';
+    const worryItems = (currentItems(fields?.concerns, profile.objections) || []).map(item => typeof item === 'string' ? item : item?.text).filter(Boolean).slice(0, 4);
+    const worries = worryItems.length ? '<ul class="pv-list">' + worryItems.map(item => '<li>' + escapeHtml(item) + '</li>').join('') + '</ul>' : '';
+    const legacyRemark = !card && latestCustomer ? '“' + escapeHtml(latestText.slice(0, 120) + (latestText.length > 120 ? '…' : '')) + '”' : '';
+    const legacyHint = !card ? '<p class="pv-hint">' + icon('info', 12) + '旧版画像。点下面「更新画像」，能看到客户问过的问题、来意这些新内容。</p>' : '';
+    const portraitCard = `<section class="pv" aria-label="客户画像">
+      <header class="pv-head"><h3>${escapeHtml(headline)}</h3>
+        ${card && card.headline && result.summary ? '<p>' + escapeHtml(result.summary) + '</p>' : ''}
+        ${known.length ? '<div class="pv-who">' + known.map(item => '<span>' + escapeHtml(item) + '</span>').join('') + '</div>' : ''}</header>
+      <div class="pv-tiles">${gradeTile}${heatTile}</div>
+      <dl class="pv-rows">${row('想要', intro && escapeHtml(intro))}${row('问过', questions)}${row('担心', worries)}${row('感兴趣', interests)}${row('下次问', unknowns)}${row('最近说', legacyRemark)}</dl>
+      ${next}${legacyHint}
+      <footer class="pv-meta">${icon('sparkle', 11)}${escapeHtml(covered)}${updated ? ' · ' + escapeHtml(updated) + '更新' : ''}</footer>
+    </section>`;
+    const toReply = result.approach && !result.stale ? '<button class="button primary pv-reply" type="button" data-tab="reply">' + icon('message', 13) + '去写回复</button>' : '';
+    return status + portraitCard
+      + '<div class="pv-actions">' + button + toReply + '</div>'
+      + (historyState?.state === 'complete' ? '' : historyLabel)
+      + '<div class="pv-folds">'
+      + (ratingCard ? '<details class="workspace-fold portrait-rating-fold"><summary>这单能不能成' +
+        (gradeShown ? '<span>' + escapeHtml(gradeShown) + ' 级</span>' : '') +
+        '</summary><div class="fold-body">' + ratingCard + '</div></details>' : '')
+      + fold('聊天话术和要注意的', list('可以这样聊', result.talkingPoints) + list('要注意的', result.risks))
+      + getEvidence(result) + statistics
+      + (history.length > 1 ? fold('以前的画像<span>' + history.length + ' 版</span>', historySelector(history, result)) : '')
+      + '</div>';
   }
 
   function factValue(item) {
     if (item?.state === 'cleared') return '已人工清空';
-    return item?.value || (item?.withdrawn ? '已撤回或未批准' : item?.candidates?.length ? '待核对' : '待补充');
+    return item?.value || (item?.withdrawn ? '客户收回了／没批下来' : item?.candidates?.length ? '说法不一，还不清楚' : '还不知道');
   }
 
   function renderDetail() {
@@ -899,42 +992,68 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const dossier = lead.dossier?.fields || context.dossier || {};
     const fields = lead.purchaseRating?.items.length ? { ...dossier, needs: lead.purchaseRating.active?.fields.needs,
       budget: lead.purchaseRating.active?.fields.budget } : dossier;
-    const firstText = first?.state === 'replied' ? '用时 ' + first.minutes + ' 分钟' : first?.state === 'waiting' ? '待首响' : '待核对';
+    const firstText = first?.state === 'replied' ? first.minutes + ' 分钟内回复' : first?.state === 'waiting' ? '还没回复客户' : '还不清楚';
     const firstTone = first?.state === 'replied' ? 'green' : first?.state === 'waiting' ? 'orange' : '';
-    const grade = lead.purchaseRating ? lead.purchaseRating.active?.effective?.grade : card?.effectiveGrade || card?.grade || context.grade;
-    const gradeName = lead.purchaseRating ? lead.purchaseRating.active?.name : '';
-    const gradeText = lead.purchaseRating ? [gradeName, grade || '待判断'].filter(Boolean).join(' · ') : grade;
-    const gradeCell = /^[SABC]$/.test(grade || '') ? '<span class="grade-badge" data-grade="' + escapeHtml(grade) + '">' + escapeHtml(grade) + ' 级</span>' +
-      (gradeName ? '<span class="settings-sub">' + escapeHtml(gradeName) + '</span>' : '') : '';
+    const rating = lead.purchaseRating;
+    const deal = rating?.active || (rating?.items?.length === 1 ? rating.items[0] : null);
+    const setGrade = deal?.effective && !deal.effective.cleared ? deal.effective.grade : '';
+    const oldGrade = rating?.legacy && !rating.legacy.cleared ? rating.legacy.grade : '';
+    const grade = rating ? setGrade || oldGrade || '' : card?.effectiveGrade || card?.grade || context.grade;
+    const gradeName = deal?.name || '';
+    const gradeText = grade ? grade + ' 级' : '';
+    const gradeCell = /^[SABCD]$/.test(grade || '') ? '<span class="dt-grade" data-grade="' + escapeHtml(grade) + '"><b>' + escapeHtml(grade) + '</b>' +
+      escapeHtml(grade + ' 级' + (setGrade ? '' : oldGrade ? ' · 以前定的' : '')) + '</span>' +
+      (gradeName ? '<small class="dt-sub">' + escapeHtml(gradeName) + '</small>' : '') : '';
     const nextText = [card?.nextStep ?? context.plan?.nextStep, card?.nextAt ?? context.plan?.nextAt].filter(Boolean).join(' · ');
     const nextDate = String(card?.nextAt ?? context.plan?.nextAt ?? '').slice(0, 10);
     const todayKey = chartDate.format(new Date());
     const contact = factValue(fields.contact);
+    // 正式资料没填时，用最新画像里 AI 从聊天看出来的内容补上，并标出来
+    const pc = (lead.portraitHistory || []).find(item => item.portrait?.card)?.portrait.card || {};
+    const guess = (value, fallback) => !placeholderValue(value || '还不知道') ? [value] : fallback ? [fallback, true] : [value];
+    const ai = text => escapeHtml(text) + '<span class="dt-ai" title="AI 从聊天里看出来的，还没人工确认">AI</span>';
+    const [orgValue, orgAi] = guess(factValue(fields.company), [pc.subject, pc.role !== '未知' && pc.role].filter(Boolean).join(' · '));
+    const [scaleValue, scaleAi] = guess(factValue(fields.scale), pc.students ? '学员 ' + pc.students : '');
+    const [needValue, needAi] = guess(factValue(fields.needs), pc.want || '');
+    // 负责人和移交记录：杨杨（11/20–11/24）→ 周佳玥（11/24 至今）
+    const owner = card?.owner?.name || lead.owner?.name || '';
+    const moves = card?.transfers || [];
+    const md = at => { const d = new Date(at); return Number.isFinite(d.getTime()) ? (d.getMonth() + 1) + '/' + d.getDate() : '?'; };
+    const ownerHtml = moves.length ? '<span class="dt-owner"><b>' + escapeHtml(owner) + '</b><small class="dt-sub">' +
+      escapeHtml([{ name: moves[0].from?.name, start: card?.enteredAt, end: moves[0].at }, ...moves.map((row, index) => ({ name: row.to?.name, start: row.at, end: moves[index + 1]?.at }))]
+        .map(span => (span.name || '?') + '（' + (span.start ? md(span.start) : '?') + '–' + (span.end ? md(span.end) : '至今') + '）').join(' → ')) +
+      ' · ' + escapeHtml(moves.at(-1).via) + '</small></span>' : '';
     const groups = [
-      ['跟进与评级', [
-        ['首响', firstText, 'zap', 'orange', firstTone ? '<span class="soft-pill" data-tone="' + firstTone + '">' + escapeHtml(firstText) + '</span>' : ''],
+      ['跟进与等级', [
+        ['负责人', owner, 'users', 'blue', ownerHtml],
+        ['首次回复', firstText, 'zap', 'orange', firstTone ? '<span class="soft-pill" data-tone="' + firstTone + '">' + escapeHtml(firstText) + '</span>' : ''],
         ['客户等级', gradeText, 'review', 's', gradeCell],
         ['下一步', nextText, 'calendar', 'blue', nextText && /^\d{4}-\d{2}-\d{2}$/.test(nextDate) && nextDate <= todayKey
           ? '<span class="settings-due" data-tone="red">' + escapeHtml(nextText) + '</span>' : ''],
       ]],
       ['企业与背景', [
-        ['公司／机构', factValue(fields.company), 'building', 'indigo'],
-        ['机构规模', factValue(fields.scale), 'users', 'teal'],
+        ['公司／机构', orgValue, 'building', 'indigo', orgAi ? ai(orgValue) : ''],
+        ['所在城市', pc.city || '', 'pin', 'blue', pc.city ? ai(pc.city) : ''],
+        ['机构规模', scaleValue, 'users', 'teal', scaleAi ? ai(scaleValue) : ''],
         ['年流水', factValue(fields.annualRevenue), 'trend', 'green'],
       ]],
       ['需求与偏好', [
-        ['核心需求', factValue(fields.needs), 'target', 'blue'],
+        ['核心需求', needValue, 'target', 'blue', needAi ? ai(needValue) : ''],
         ['预算', factValue(fields.budget), 'wallet', 'orange'],
         ['联系方式', contact, 'message', 'green', placeholderValue(contact) ? '' : '<span class="settings-contact">' + escapeHtml(contact) + '</span>'],
       ]],
     ];
-    return groups.map(([title, rows]) => '<section class="settings-group" aria-label="' + title + '"><h3 class="settings-group-title">' + title +
-      '</h3><dl class="assistant-settings">' + rows.map(([label, value, glyph, tone, html]) => {
-        const shown = value || '待补充';
-        return '<div><dt><span class="row-icon" data-tone="' + tone + '" aria-hidden="true">' + icon(glyph, 13) + '</span>' + label + '</dt><dd' +
-          (placeholderValue(shown) ? ' class="is-placeholder"' : '') + '>' + (html || escapeHtml(shown)) + '</dd></div>';
+    const glyphs = { 跟进与等级: 'review', 企业与背景: 'building', 需求与偏好: 'target' };
+    const missing = groups.flatMap(([, rows]) => rows).filter(([, value]) => placeholderValue(value || '还不知道')).length;
+    const total = groups.flatMap(([, rows]) => rows).length;
+    return '<p class="dt-summary">' + icon('info', 12) + (missing ? '已知 ' + (total - missing) + ' 项，还有 ' + missing + ' 项不知道，聊天时可以顺口问。' : '资料都齐了。') + '</p>' +
+      groups.map(([title, rows]) => '<section class="fu-card dt-card" aria-label="' + title + '"><h3 class="fu-k">' + icon(glyphs[title] || 'detail', 12) + title +
+      '</h3><dl class="dt-rows">' + rows.map(([label, value, , , html]) => {
+        const shown = value || '还不知道';
+        const unknown = placeholderValue(shown);
+        return '<div' + (unknown ? ' data-unknown="true"' : '') + '><dt>' + label + '</dt><dd>' + (html || escapeHtml(unknown ? '还不知道' : shown)) + '</dd></div>';
       }).join('') + '</dl></section>').join('')
-      + (onOpenDetail ? '<button type="button" class="button secondary portrait-update" data-command="detail">' + icon('detail') + '查看全部资料</button>' : '');
+      + (onOpenDetail ? '<button type="button" class="button secondary dt-open" data-command="detail">' + icon('detail', 13) + '查看全部资料</button>' : '');
   }
 
   function renderCases() {
@@ -959,13 +1078,13 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   const followupLocationUrl = chatEndpoint.endsWith('/chat') ? chatEndpoint.replace(/chat$/, 'followup-location') : '';
   const followTime = at => at ? /^(?:\d{4}-\d{2}-\d{2})$/.test(at) ? at :
     [fmt(chartDate, at), fmt(time, at)].filter(Boolean).join(' ') || '时间待核' : '时间待核';
-  const actionTypes = { appointment: '客户已约定', plan: '销售计划', internal: '内部安排' };
-  const actionStates = { pending: '待执行', completed: '已完成', cancelled: '已取消' };
-  const followStatus = { queued: '等待同步', creating: '新建文档待确认', 'writing-document': '正在更新正文',
-    'waiting-target': '未配置飞书或当前只读', partial: '正文已确认，表格待更新',
-    'needs-review': '发布需要核对', retry: '等待重试', synced: '上次版本已核对', superseded: '已有更新版本' };
+  const actionTypes = { appointment: '和客户约好的', plan: '我的计划', internal: '内部安排' };
+  const actionStates = { pending: '还没做', completed: '已完成', cancelled: '已取消' };
+  const followStatus = { queued: '排队等写入', creating: '正在新建文档', 'writing-document': '正在写入正文',
+    'waiting-target': '还没配置飞书知识库', partial: '文档已写好，主表链接还没回写',
+    'needs-review': '写入卡住了，需要人工看一下', retry: '稍后自动重试', synced: '上一版已写入', superseded: '有更新的版本要写' };
   const followIcons = { 'follow-organize': 'sparkle', 'follow-cancel': 'spinner', 'follow-add': 'plus', 'follow-full': 'file',
-    'follow-publish-test': 'upload', 'follow-retry': 'refresh', 'follow-refresh': 'refresh', 'follow-review': 'sparkle',
+    'follow-retry': 'refresh', 'follow-refresh': 'refresh', 'follow-review': 'sparkle',
     'follow-correct': 'pencil', 'follow-action': 'checkCircle', 'follow-plan': 'plus', 'follow-next': 'arrow',
     'keep-feishu': 'file', 'overwrite-ai': 'sparkle' };
   const followButton = (command, caption, attrs = '', tone = 'secondary') => '<button type="button" class="button ' + tone + '" data-command="' +
@@ -977,7 +1096,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const publication = ['retry-sync', 'keep-feishu', 'overwrite-ai'].includes(body?.action);
     try {
       response = await fetch(followupUrl + '?' + new URLSearchParams({ lead: state.leadId, ...query }), {
-        signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(body?.action === 'publish-test' ? 80000 : publication ? 55000 : 12000)]),
+        signal: AbortSignal.any([lifecycle.signal, AbortSignal.timeout(publication ? 55000 : 12000)]),
         ...(body && { method: 'POST', headers: { 'content-type': 'application/json' },
           body: JSON.stringify({ id: state.leadId, ...body }) }),
       });
@@ -1028,36 +1147,36 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         '</p><small>' + escapeHtml(followTime(item.at) + ' · ' + item.source) + '</small>' +
         (active()?.messages.some(message => message.id === item.originalId) ? '<button type="button" class="inline-evidence" data-evidence="' +
           escapeHtml(item.originalId) + '">查看原话</button>' : '')).join('');
-      const summary = note.correction ? note.correction.text || '已人工清空' : note.summary || note.results[0]?.text || records[0]?.text || '暂无已核实结果';
+      const summary = note.correction ? note.correction.text || '已人工清空' : note.summary || note.results[0]?.text || records[0]?.text || '这次没聊出具体结果';
       const [latestReview, ...olderReviews] = note.reviewHistory || [];
       const reviewLine = (tone, label, value) => '<div class="review-line" data-tone="' + tone + '"><strong>' + label + '</strong><p' +
         (placeholderValue(value) ? ' class="is-placeholder"' : '') + '>' + escapeHtml(value) + '</p></div>';
-      const reviewRows = review => reviewLine('green', '做得好', review.effective || '待核对') +
-        reviewLine('orange', '可改进', review.gap || '待核对') + (review.next ? reviewLine('blue', '下次建议', review.next) : '');
+      const reviewRows = review => (review.effective ? reviewLine('green', '做得好', review.effective) : '') +
+        (review.gap ? reviewLine('orange', '可以更好', review.gap) : '') + (review.next ? reviewLine('blue', '下次这样做', review.next) : '');
       const reviewSource = review => review.evidence.map(item => '<p>' + escapeHtml(followTime(item.at) + ' · ' + item.text) + '</p>' +
         (active()?.messages.some(message => message.id === item.originalId) ? '<button class="inline-evidence" type="button" data-evidence="' +
           escapeHtml(item.originalId) + '">查看原话</button>' : '')).join('');
-      const reviews = latestReview ? '<section class="followup-review" aria-label="本次复盘"><header><h4>' + icon('star', 12) + '本次复盘</h4><small' +
+      const reviews = latestReview ? '<section class="followup-review" aria-label="这次沟通的复盘"><header><h4>' + icon('star', 12) + '复盘</h4><small' +
         (latestReview.stale ? ' class="review-stale"' : '') + '>' +
-        escapeHtml('Harness · ' + followTime(latestReview.at) + (latestReview.stale ? ' · 原资料有更新，待复盘' : '')) +
-        '</small></header>' + reviewRows(latestReview) + fold('复盘依据', reviewSource(latestReview)) +
-        fold('复盘历史', olderReviews.map(item => '<small>' + escapeHtml(followTime(item.at)) + '</small>' + reviewRows(item)).join('')) + '</section>' : '';
+        escapeHtml(followTime(latestReview.at) + (latestReview.stale ? ' · 聊天有更新，可以重新复盘' : '')) +
+        '</small></header>' + reviewRows(latestReview) + fold('依据的原话', reviewSource(latestReview)) +
+        fold('以前的复盘', olderReviews.map(item => '<small>' + escapeHtml(followTime(item.at)) + '</small>' + reviewRows(item)).join('')) + '</section>' : '';
       const channel = channelKinds[note.channel] || 'other';
       return '<article class="memo-item" data-channel="' + channel + '"><span class="memo-node" aria-hidden="true"></span>' +
         '<header class="memo-head"><time>' + escapeHtml(followTime(note.at)) + '</time>' +
         (note.channel ? '<span class="channel-pill" data-channel="' + channel + '">' + icon(channelIcons[channel], 11) + escapeHtml(note.channel) + '</span>' : '') +
-        '<small>' + escapeHtml([note.origin, ...note.actors].filter(Boolean).join(' · ')) + '</small></header>' +
+        '<small>' + escapeHtml([String(note.origin || '').replace(/Harness\s*/i, 'AI '), ...note.actors].filter(Boolean).join(' · ')) + '</small></header>' +
         (note.title ? '<p class="memo-title"><strong>' + escapeHtml(note.title) + '</strong></p>' : '') +
         '<p class="memo-summary">' + escapeHtml(summary) + '</p>' +
         (note.recordedAt ? '<small class="memo-recorded">录入 ' + escapeHtml(followTime(note.recordedAt)) + '</small>' : '') +
-        fold('来源与修订', detail + (note.correction?.history || []).map(item =>
-          '<p>' + escapeHtml('旧修订 · ' + followTime(item.at) + ' · ' + (item.text || '已清空')) + '</p>').join('')) +
+        fold('看原话和修改记录', detail + (note.correction?.history || []).map(item =>
+          '<p>' + escapeHtml('以前改过 · ' + followTime(item.at) + ' · ' + (item.text || '已清空')) + '</p>').join('')) +
         reviews + '<div class="actions memo-actions">' +
         (canReview ? followButton('follow-review',
-          state.followup?.task?.state === 'failed' && state.followup.task.reviewGroup === note.group ? '重试复盘' :
-            latestReview ? '重新复盘' : '复盘本次沟通', 'data-group="' +
-          escapeHtml(note.group) + '"' + (state.busy ? ' disabled' : '')) : '') +
-        (canEdit ? followButton('follow-correct', '修正这条纪要', 'data-group="' + escapeHtml(note.group) + '"') : '') +
+          state.followup?.task?.state === 'failed' && state.followup.task.reviewGroup === note.group ? '复盘没成功，再试一次' :
+            latestReview ? '重新复盘' : '复盘这次沟通', 'data-group="' +
+          escapeHtml(note.group) + '"' + (state.busy ? ' disabled' : ''), 'secondary compact') : '') +
+        (canEdit ? followButton('follow-correct', '改这条记录', 'data-group="' + escapeHtml(note.group) + '"', 'plain') : '') +
         '</div></article>';
     }).join('');
   }
@@ -1069,8 +1188,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         '<div class="action-main"><span class="type-pill" data-type="' + escapeHtml(item.type) + '">' + escapeHtml(actionTypes[item.type] || '待核') +
         '</span><p>' + escapeHtml(item.text) + '</p></div><div class="action-foot"><small class="action-meta">' +
         '<span>' + icon('portrait', 11) + escapeHtml(item.owner.name) + '</span><span' + (item.at ? '' : ' class="is-placeholder"') + '>' + icon('calendar', 11) +
-        escapeHtml(item.at ? followTime(item.at) : '未定时间') + '</span><span class="state-pill" data-state="' + escapeHtml(stateKey) + '">' +
-        icon(stateIcons[stateKey] || 'circle', 11) + escapeHtml(item.blocked ? '联系受限' : actionStates[item.state]) + '</span></small>' +
+        escapeHtml(item.at ? followTime(item.at) : '还没定时间') + '</span><span class="state-pill" data-state="' + escapeHtml(stateKey) + '">' +
+        icon(stateIcons[stateKey] || 'circle', 11) + escapeHtml(item.blocked ? '客户限制了联系' : actionStates[item.state]) + '</span></small>' +
         (canEdit && item.source === '销售已保存计划' && item.state === 'pending' && item.id !== 'existing-plan' ?
           followButton('follow-action', '记录结果', 'data-action-id="' + escapeHtml(item.id) + '"', 'secondary compact') : '') + '</div></article>';
     }).join('');
@@ -1078,8 +1197,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   function followupRecommendationCard(advice) {
     if (!advice) return '';
     const when = advice.time;
-    const timing = when ? ({ activation: '建议激活日', review: '内部回看日', appointment: '已确认预约', plan: '已保存内部计划' })[when.type] : '';
-    const duration = advice.days == null ? '' : '最近一次销售跟进后已过 ' + advice.days + ' 天 · 未回复期间联系 ' + advice.attempts + ' 天';
+    const timing = when ? ({ activation: '建议哪天再问', review: '哪天回头看', appointment: '和客户约好的时间', plan: '你定的计划时间' })[when.type] : '';
+    const duration = advice.days == null ? '' : '我们上次发消息是 ' + advice.days + ' 天前，客户没回的这段时间里我们发了 ' + advice.attempts + ' 天';
     const basis = (advice.evidence || []).map(item => '<p>' + escapeHtml(item.label + ' · ' + followTime(item.at)) +
       '　「' + escapeHtml(item.text) + '」' + (active()?.messages.some(message => message.id === item.id) ?
         ' <button type="button" class="inline-evidence" data-evidence="' + escapeHtml(item.id) + '">查看原话</button>' : '') + '</p>').join('');
@@ -1087,14 +1206,15 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const glyph = { reply: 'flame', activate: 'zap', planned: 'calendar', delivery: 'checkCircle', pass: 'ban' }[advice.state] || 'flag';
     const row = (kind, glyphName, label, value) => '<div data-kind="' + kind + '"><dt>' + icon(glyphName, 12) + escapeHtml(label) + '</dt><dd' +
       (placeholderValue(value) ? ' class="is-placeholder"' : '') + '>' + escapeHtml(value) + '</dd></div>';
-    return '<section class="analysis-block followup-recommendation" aria-label="跟进优先级" data-recommendation="' +
-      escapeHtml(advice.state) + '" data-tone="' + tone + '"><header class="block-head"><h3>' + icon('flag', 13) + '跟进优先级</h3></header>' +
+    return '<section class="analysis-block followup-recommendation" aria-label="下一步怎么跟" data-recommendation="' +
+      escapeHtml(advice.state) + '" data-tone="' + tone + '"><header class="block-head"><h3>' + icon('flag', 13) + '下一步怎么跟</h3>' +
+      (duration ? '<small class="rec-timing" title="' + escapeHtml(duration) + '">' + icon('clock', 11) + '上次发消息 ' + escapeHtml(advice.days) +
+        ' 天前' + (advice.attempts ? ' · 客户没回' : '') + '</small>' : '') + '</header>' +
       '<strong class="rec-pill" data-tone="' + tone + '">' + icon(glyph, 13) + escapeHtml(advice.label) + '</strong>' +
-      (duration ? '<div class="rec-timing" title="' + escapeHtml(duration) + '"><span class="time-pill">' + icon('clock', 11) + '已过 ' + escapeHtml(advice.days) +
-        ' 天</span><span class="time-pill">' + icon('message', 11) + '联系 ' + escapeHtml(advice.attempts) + ' 天</span></div>' : '') +
-      '<p class="rec-why">' + escapeHtml(advice.why) + '</p><dl class="rec-rows">' + row('blocker', 'alert', '卡点', advice.blocker) +
-      row('action', 'bulb', '建议', advice.action) + (when ? row('time', 'calendar', timing, when.at ? followTime(when.at) : when.date) : '') +
-      '</dl>' + fold('判断依据', basis) + '</section>';
+      '<p class="rec-why">' + escapeHtml(advice.why) + '</p><dl class="rec-rows">' +
+      row('action', 'bulb', '建议这样做', advice.action) + row('blocker', 'alert', '卡在哪', advice.blocker) +
+      (when ? row('time', 'calendar', timing, when.at ? followTime(when.at) : when.date) : '') +
+      '</dl>' + fold('为什么这么判断', basis) + '</section>';
   }
 
   function followupConflict(conflict, canEdit) {
@@ -1105,12 +1225,12 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const attrs = 'data-revision="' + escapeHtml(conflict.revision) + '" data-version="' + escapeHtml(conflict.version) + '"' +
       (state.busy ? ' disabled' : '');
     return '<section class="analysis-block followup-conflict" aria-label="飞书 AI 概览差异"><header class="block-head"><h3>' + icon('compare', 13) +
-      '飞书 AI 概览差异</h3><small>核对版本 ' + escapeHtml(conflict.revision) + '</small></header>' +
-      '<p class="conflict-hint">' + icon('alert', 13) + '飞书里的概览被人工改过，与 AI 拟写版不一致，请选择保留哪一版。</p><div class="followup-diff">' +
-      '<section class="diff-feishu"><h4>' + icon('file', 12) + '飞书当前版</h4>' + (paragraphs(remote) || '<p class="is-placeholder">概览为空</p>') +
-      (removed.length ? '<details><summary>已移除区块</summary>' + paragraphs(removed) + '</details>' : '') + '</section>' +
-      '<section class="diff-ai"><h4>' + icon('sparkle', 12) + 'AI 拟写版</h4>' + paragraphs(conflict.ai) + '</section></div>' + (canEdit ? '<div class="actions">' +
-      followButton('keep-feishu', '保留飞书人工版', attrs) + followButton('overwrite-ai', '用 AI 最新版覆盖', attrs) + '</div>' : '') + '</section>';
+      '飞书文档有人改过</h3></header>' +
+      '<p class="conflict-hint">' + icon('alert', 13) + '有人在飞书里手动改了概览，和 AI 新写的不一样。选一个保留：</p><div class="followup-diff">' +
+      '<section class="diff-feishu"><h4>' + icon('file', 12) + '飞书里现在的（人改过）</h4>' + (paragraphs(remote) || '<p class="is-placeholder">概览是空的</p>') +
+      (removed.length ? '<details><summary>被删掉的内容</summary>' + paragraphs(removed) + '</details>' : '') + '</section>' +
+      '<section class="diff-ai"><h4>' + icon('sparkle', 12) + 'AI 新写的</h4>' + paragraphs(conflict.ai) + '</section></div>' + (canEdit ? '<div class="actions">' +
+      followButton('keep-feishu', '保留人改的', attrs) + followButton('overwrite-ai', '用 AI 新写的', attrs) + '</div>' : '') + '</section>';
   }
 
   function renderFollowup() {
@@ -1127,90 +1247,98 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const canOrganize = data.canOrganize ?? data.canEdit;
     const sync = data.sync;
     const feedback = state.followupFeedback;
-    const pilot = data.testPublication;
-    const label = feedback?.text || (task?.state === 'queued' ? data.runtime.ready ? '已排队，等候 Harness 开始' :
-      (data.runtime.reason || '正在等待 Harness 连接') : task?.state === 'running' ? task.review ? 'Harness 正在复盘' : 'Harness 正在整理' :
-      task?.state === 'failed' ? task.issue || '本次整理失败，请重试' : task?.state === 'cancelled' ? '本次整理已取消' :
-      task?.state === 'superseded' ? '资料有变化，请重新发起整理' :
-      blocked ? '客户身份待核对' : !data.coverage.total ? '暂无可整理的聊天或跟进' :
-      data.stale ? (data.version ? '有资料待整理，已保存的纪要仍可查看' : '待整理') :
-      task?.review && task.state === 'saved' ? '复盘已保存到跟进档案' :
-      task?.noProgress ? '本轮没有值得新增的进展' : '已整理并保存到工作台');
-    const syncLabel = sync?.synced ? '已同步' : sync?.issue || data.publicationBlock || followStatus[sync?.phase] || '待首次发布';
+    const label = feedback?.text || (task?.state === 'queued' ? data.runtime.ready ? '排队中，马上开始整理' :
+      (data.runtime.reason || '正在连接 AI，请稍等') : task?.state === 'running' ? task.review ? 'AI 正在复盘…' : 'AI 正在整理聊天…' :
+      task?.state === 'failed' ? task.issue || '这次没整理成功，再点一次试试' : task?.state === 'cancelled' ? '已取消整理' :
+      task?.state === 'superseded' ? '聊天有更新，请重新整理' :
+      blocked ? '这个客户的身份还没对上，先去统一身份' : !data.coverage.total ? '还没有聊天或跟进可以整理' :
+      data.stale ? (data.version ? '有新聊天还没整理（下面是上次整理的结果）' : '还没整理过，点「AI 整理聊天」') :
+      task?.review && task.state === 'saved' ? '复盘已保存' :
+      task?.noProgress ? '这次没有新进展' : '聊天已整理好');
+    const syncLabel = sync?.synced ? '已写入，与工作台一致' : sync?.issue || data.publicationBlock || followStatus[sync?.phase] ||
+      (data.version ? '待写入' : '整理后可写入');
     const syncTone = sync?.synced ? 'green' : sync?.issue || data.publicationBlock || sync?.conflict ? 'red' : 'orange';
     const chip = (label, glyph, value, tone, wide = false) => '<div class="sync-chip' + (wide ? ' is-wide' : '') + '" data-tone="' + tone + '"><span class="sync-chip-label">' + icon(glyph, 12) +
       label + '</span><strong>' + icon(tone === 'green' ? 'checkCircle' : tone === 'red' ? 'alert' : 'clock', 11) + escapeHtml(value) + '</strong></div>';
     const receipt = (label, value, waiting, glyph = 'file', issue = false) => {
       const verified = value?.version === data.version && value;
-      return chip(label, glyph, verified ? '已核对' : waiting, verified ? 'green' : issue ? 'red' : 'orange');
+      return chip(label, glyph, verified ? '已回写' : waiting, verified ? 'green' : issue ? 'red' : 'orange');
     };
     const statusTone = feedback?.error || task?.state === 'failed' ? 'red' : running || feedback?.pending ? 'blue' :
       blocked || data.stale || ['cancelled', 'superseded'].includes(task?.state) ? 'orange' : !data.coverage.total ? 'gray' : 'green';
-    const subtitle = data.coverage.total ? '已整理 ' + data.coverage.done + '/' + data.coverage.total + (data.selectionMode ? ' 段会话已核对' : ' 组沟通资料') +
-      (data.coverage.pending ? ' · 剩余 ' + data.coverage.pending + ' 组' : '') : '';
-    const completedAt = task?.finishedAt && task.state === 'saved' ? '保存于 ' + followTime(task.finishedAt) : '';
+    const subtitle = data.coverage.total ? (data.coverage.pending ? '还有 ' + data.coverage.pending + ' 段没整理' : '全部整理完') : '';
+    const completedAt = task?.finishedAt && task.state === 'saved' ? followTime(task.finishedAt) : '';
     const retrySelection = data.selectionMode && data.coverage.pending > 0;
-    const buttonLabel = feedback?.pending ? '正在提交…' : retrySelection ? '继续整理此会话' : '整理此会话';
-    const retrySync = data.canEdit && data.targetConfigured && sync && !sync.synced && !data.publicationBlock && !sync.conflict
-      ? followButton('follow-retry', '重试同步', state.busy ? 'disabled' : '', 'secondary compact') : '';
-    const documentUrl = pilot?.receipt?.url || sync?.url;
+    const buttonLabel = feedback?.pending ? '正在提交…' : retrySelection ? '继续整理' : 'AI 整理聊天';
+    const canPublish = data.canEdit && data.targetConfigured && sync && !sync.synced && !data.publicationBlock && !sync.conflict;
+    const publishButton = canPublish ? followButton('follow-retry', sync.document || sync.url ? '重新写入飞书' : '写入飞书知识库',
+      state.busy || running || blocked ? 'disabled' : '', 'secondary compact') : '';
+    const documentUrl = sync?.url;
     const allowedLink = url => /^https:\/\/(?:[a-z0-9-]+\.)?feishu\.cn\/(?:wiki|docx)\/[A-Za-z0-9_-]+$/i.test(url || '');
     const continuations = (sync?.document?.pages || []).filter(allowedLink);
-    const blockers = current?.blockers?.join('、') || '待核对';
-    const contactText = picture.contact.stopped ? '停止联系' : picture.contact.description || '按已确认渠道沟通';
+    const blockers = current?.blockers?.join('、') || '';
+    const contactText = picture.contact.stopped ? '别再联系' : picture.contact.description || '';
     const purchaseRows = picture.purchases.map(row => {
       const grade = row.gradeCleared ? '' : row.grade || '';
       return '<li><span class="grade-badge" data-grade="' + escapeHtml(grade) + '">' +
-        escapeHtml(row.gradeCleared ? '已清空' : grade ? grade + ' 类' : '待判断') + '</span><strong>' + escapeHtml(row.name) + '</strong><small>' +
-        escapeHtml([row.gradeCleared ? '已人工清空' : grade ? '生效 ' + grade + ' 类' : '',
-          row.gradeSource ? ({ manual: '人工', system: '系统', adopted: '人工采用' })[row.gradeSource] || '' : '',
-          row.review ? '待复核' : '', row.suggestion ? 'AI 建议 ' + row.suggestion + ' 类' : ''].filter(Boolean).join(' · ')) + '</small></li>';
+        escapeHtml(row.gradeCleared ? '已清空' : grade ? grade + ' 类' : '未定级') + '</span><strong>' + escapeHtml(row.name) + '</strong><small>' +
+        escapeHtml([row.review ? '需要重新看' : '', row.suggestion && row.suggestion !== grade ? 'AI 建议 ' + row.suggestion + ' 类' : ''].filter(Boolean).join(' · ')) + '</small></li>';
     }).join('');
-    return '<section aria-label="客户跟进档案"><div class="followup-commands"><div class="actions">' +
+    // 1. 顶部操作
+    const commands = '<div class="followup-commands fu-commands"><div class="fu-main">' +
       (canOrganize && !running ? followButton('follow-organize', buttonLabel, state.busy || blocked || !data.availableSources && !retrySelection ? 'disabled' : '', 'primary') : '') +
       ((data.canCancel ?? data.canEdit) && running ? followButton('follow-cancel', '取消整理', state.busy ? 'disabled' : '', 'secondary is-busy danger') : '') +
-      (data.canEdit ? followButton('follow-add', '补充跟进') : '') + '</div><div class="actions">' + followButton('follow-full', '完整档案', '', 'secondary compact') +
-      (pilot?.available ? followButton('follow-publish-test', '发布到飞书测试表',
-        state.busy || blocked || running || data.stale || !data.version ? 'disabled' : '', 'secondary compact') : '') +
-      (allowedLink(documentUrl) ? '<a class="button secondary compact" href="' + escapeHtml(documentUrl) + '" target="_blank" rel="noreferrer">' + icon('external', 13) + '打开飞书</a>' : '') +
-      '</div></div><div class="analysis-block followup-status" data-tone="' + statusTone + '"><header class="block-head"><h3>' + icon('layers', 13) + '整理状态</h3>' +
-      (subtitle ? '<small>' + escapeHtml(subtitle + (completedAt ? ' · ' + completedAt : '')) + '</small>' : '') + '</header>' +
-      '<div class="status-line"><span class="status-dot" data-tone="' + statusTone + '" aria-hidden="true"></span><p role="' +
-      (feedback?.error || task?.state === 'failed' ? 'alert" class="followup-error' : 'status') + '">' + escapeHtml(label) + '</p></div>' +
-      '<div class="sync-grid">' + chip('飞书', 'link', syncLabel, syncTone, true) +
-      receipt('图文纪要', sync?.document, sync?.conflict ? '概览待确认' : '待发布', 'file', Boolean(sync?.conflict)) +
-      (sync?.tableSkipped ? chip('主表链接', 'table', '未启用', 'gray') :
-        receipt('主表链接', sync?.table, sync?.tableIssue ? '待回写 · ' + sync.tableIssue : '待回写', 'table', Boolean(sync?.tableIssue))) +
-      (data.acl?.status === 'acl-review-needed' ? chip('转接权限', 'lock', '待核查', 'red') :
-        data.acl?.status === 'verified' ? chip('转接权限', 'lock', '已核对', 'green') : '') + '</div>' +
+      '</div><div class="fu-tools">' +
+      (data.canEdit ? followButton('follow-add', '补记跟进', '', 'plain') : '') + followButton('follow-full', '全部记录', '', 'plain') +
+      (allowedLink(documentUrl) ? '<a class="button plain" href="' + escapeHtml(documentUrl) + '" target="_blank" rel="noreferrer">' + icon('external', 13) + '飞书文档</a>' : '') +
+      '</div><div class="status-line" data-tone="' + statusTone + '"><span class="status-dot" data-tone="' + statusTone + '" aria-hidden="true"></span><p role="' +
+      (feedback?.error || task?.state === 'failed' ? 'alert" class="followup-error' : 'status') + '">' + escapeHtml(label) +
+      (completedAt && !running && !feedback ? '<small> · ' + escapeHtml(completedAt) + '</small>' : '') + '</p></div></div>';
+    // 2. 现在聊到哪了
+    const overview = '<div class="analysis-block followup-overview fu-card"><h3 class="fu-k">' + icon('detail', 12) + '现在聊到哪了</h3>' +
+      '<p' + ((data.minutes?.tldr || data.progress?.text) ? '' : ' class="is-placeholder"') + '>' +
+      escapeHtml(data.minutes?.tldr || data.progress?.text || '还没整理过，点上面「AI 整理聊天」') + '</p>' +
+      '<div class="overview-pills"><span class="soft-pill">' + icon('portrait', 11) + escapeHtml(picture.owner.name) + '</span><span class="soft-pill" data-tone="blue">' +
+      icon('flag', 11) + escapeHtml(({ 待首响: '还没回复客户', 待首联: '还没联系过', 跟进中: '正在跟进', 待二次激活: '客户不回了，要再激活', 已结束: '已结束' })[picture.stage] || picture.stage) + '</span>' + (contactText ? '<span class="soft-pill" data-tone="' + (picture.contact.stopped ? 'red' : 'orange') +
+      '">' + icon(picture.contact.stopped ? 'ban' : 'message', 11) + escapeHtml(contactText) + '</span>' : '') + '</div>' +
+      (purchaseRows ? '<ul class="purchase-mini">' + purchaseRows + '</ul>' : '') +
+      (!placeholderValue(blockers) ? '<p class="followup-blocker-line">' + icon('alert', 12) + '<strong>客户卡在：</strong>' + escapeHtml(blockers) + '</p>' : '') + '</div>';
+    // 3. 我们的安排
+    const plans = '<div class="analysis-block followup-actions fu-card"><header class="block-head"><h3 class="fu-k">' + icon('checkCircle', 12) + '已定的安排</h3>' +
+      (data.canEdit ? followButton('follow-plan', '加一条', '', 'secondary compact') : '') + '</header>' +
+      (followActions(picture, data.canEdit) || '<p class="is-placeholder">还没有安排。想好下一步做什么，可以点「加一条」记下来。</p>') + '</div>';
+    // 4. 沟通记录
+    const timeline = '<div class="fu-card fu-timeline"><header class="block-head"><h3 class="fu-k">' + icon('clock', 12) + '沟通记录</h3>' +
+      (data.notes.length ? '<small>' + data.notes.length + ' 条</small>' : '') + '</header>' +
+      (data.notes.length ? '<div class="memo-timeline">' + memoRows(data.notes.slice(0, 4), data.canEdit, canOrganize && !running && !blocked) + '</div>' +
+        (data.notes.length > 4 ? followButton('follow-full', '看全部 ' + data.notes.length + ' 条记录', '', 'plain') : '')
+        : '<p class="is-placeholder memo-empty">还没有记录。点「AI 整理聊天」自动生成，或「补记跟进」手动记一条。</p>') + '</div>';
+    // 5. 飞书归档（次要信息，放到最后）
+    const archive = '<div class="pv-folds fu-archive"><details class="workspace-fold followup-status" data-tone="' + syncTone + '"' +
+      (syncTone === 'red' || readError ? ' open' : '') + '><summary>飞书归档<span class="fu-sync" data-tone="' + syncTone + '">' +
+      escapeHtml(sync?.synced ? '已写入' : syncTone === 'red' ? '有问题' : '待写入') + '</span></summary><div class="fold-body">' +
+      (subtitle ? '<p class="followup-note">' + escapeHtml(subtitle) + '</p>' : '') +
+      '<div class="sync-grid">' + chip('知识库文档', 'file', syncLabel, syncTone, true) +
+      (sync?.tableSkipped || !sync?.document ? '' :
+        receipt('主表链接', sync?.table, sync?.tableIssue ? '没回写：' + sync.tableIssue : '还没回写', 'table', Boolean(sync?.tableIssue))) +
+      (data.acl?.status === 'acl-review-needed' ? chip('转交后的权限', 'lock', '需要检查', 'red') :
+        data.acl?.status === 'verified' ? chip('转交后的权限', 'lock', '正常', 'green') : '') + '</div>' +
+      (publishButton ? '<div class="actions">' + publishButton + '</div>' : '') +
       (followupLocationUrl && (data.ownerLocation || (data.allowSelfSelectLocation && data.canEdit)) ? '<div class="followup-location-bar">' +
         (data.ownerLocation
-          ? '<span class="followup-note">' + icon('folder', 12) + '归档目录：' + escapeHtml((data.ownerLocation.pathTitles || [data.ownerLocation.title]).join(' / ')) + '</span>' +
-            (data.allowSelfSelectLocation && data.canEdit ? followButton('follow-location', '更换目录', '', 'secondary compact') : '')
-          : '<span class="followup-error">' + icon('alert', 12) + '请先选择你在飞书知识库中的个人目录</span>' +
-            followButton('follow-location', '选择我的飞书目录', '', 'primary compact')) + '</div>' : '') +
-      (continuations.length ? '<details><summary>跟进纪要续篇</summary><ol>' + continuations.map((url, index) =>
+          ? '<span class="followup-note">' + icon('folder', 12) + '存在：' + escapeHtml((data.ownerLocation.pathTitles || [data.ownerLocation.title]).join(' / ')) + '</span>' +
+            (data.allowSelfSelectLocation && data.canEdit ? followButton('follow-location', '换位置', '', 'plain') : '')
+          : '<span class="followup-error">' + icon('alert', 12) + '先选一个你在飞书知识库里的文件夹</span>' +
+            followButton('follow-location', '选择文件夹', '', 'primary compact')) + '</div>' : '') +
+      (continuations.length ? '<details><summary>文档太长，后面还有续篇</summary><ol>' + continuations.map((url, index) =>
         '<li><a href="' + escapeHtml(url) + '" target="_blank" rel="noreferrer">续篇 ' + (index + 1) + '</a></li>').join('') + '</ol></details>' : '') +
-      (sync?.document?.overview === 'kept-feishu' ? '<p class="followup-note">' + icon('info', 12) + 'AI 概览已保留飞书人工版</p>' : '') +
-      (data.acl?.status === 'acl-review-needed' ? '<p class="followup-error" role="alert">转接权限待核查 · ' +
-        escapeHtml(data.acl.issues.join('；')) + '</p>' + followButton('follow-refresh', '刷新权限状态', '', 'secondary compact') : '') +
-      (pilot?.available ? '<small class="sync-grid-title">测试表回执</small><div class="sync-grid">' + receipt('测试文档', pilot.document, '待发布') +
-        receipt('测试 Bitable', pilot.table, pilot.tableIssue ? '待同步 · ' + pilot.tableIssue : '待同步', 'table', Boolean(pilot.tableIssue)) + '</div>' : '') +
-      (retrySync ? '<div class="actions">' + retrySync + '</div>' : '') + readError + '</div>' +
+      (sync?.document?.overview === 'kept-feishu' ? '<p class="followup-note">' + icon('info', 12) + '飞书里的概览有人手动改过，保留了人工版</p>' : '') +
+      (data.acl?.status === 'acl-review-needed' ? '<p class="followup-error" role="alert">客户转交后，飞书文档权限需要检查：' +
+        escapeHtml(data.acl.issues.join('；')) + '</p>' + followButton('follow-refresh', '重新检查', '', 'secondary compact') : '') +
+      readError + '</div></details></div>';
+    return '<section aria-label="客户跟进档案" class="fu">' + commands +
       followupConflict(sync?.conflict, data.canEdit && !data.stale && !data.publicationBlock) +
-      followupRecommendationCard(data.recommendation) + '<div class="analysis-block followup-overview"><h3>' + icon('detail', 13) + '当前概况</h3>' +
-      '<div class="overview-pills"><span class="soft-pill">' + icon('portrait', 11) + escapeHtml(picture.owner.name) + '</span><span class="soft-pill" data-tone="blue">' +
-      icon('flag', 11) + escapeHtml(picture.stage) + '</span><span class="soft-pill" data-tone="' + (picture.contact.stopped ? 'red' : picture.contact.description ? 'orange' : 'gray') +
-      '">' + icon(picture.contact.stopped ? 'ban' : 'message', 11) + escapeHtml(contactText) + '</span></div><p' + ((data.minutes?.tldr || data.progress?.text) ? '' : ' class="is-placeholder"') + '>' +
-      escapeHtml(data.minutes?.tldr || data.progress?.text || '尚无已整理的实际结果') + '</p>' +
-      (purchaseRows ? '<ul class="purchase-mini">' + purchaseRows + '</ul>' : '') + '</div>' +
-      '<div class="analysis-block followup-actions"><header class="block-head"><h3>' + icon('checkCircle', 13) + '下一步安排</h3>' +
-      (data.canEdit ? followButton('follow-plan', '新增安排', '', 'secondary compact') : '') + '</header>' +
-      (followActions(picture, data.canEdit) || '<p class="is-placeholder">暂无已保存安排</p>') + '</div>' +
-      '<div class="analysis-block followup-blockers"' + (placeholderValue(blockers) ? ' data-empty="true"' : '') + '><h3>' + icon('alert', 13) + '主要卡点</h3><p' +
-      (placeholderValue(blockers) ? ' class="is-placeholder"' : '') + '>' + escapeHtml(blockers) + '</p></div><h3 class="timeline-heading">' + icon('clock', 13) + '最近纪要</h3>' +
-      (data.notes.length ? '<div class="memo-timeline">' + memoRows(data.notes.slice(0, 4), data.canEdit, canOrganize && !running && !blocked) + '</div>'
-        : '<p class="is-placeholder memo-empty">尚无已整理纪要。可以补录或整理已有聊天。</p>') + '</section>';
+      overview + followupRecommendationCard(data.recommendation) + plans + timeline + archive + '</section>';
   }
 
   async function writeFollowup(body) {
@@ -1219,8 +1347,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     state.busy = 'followup';
     const organizing = ['organize', 'organize-conversation'].includes(body.action);
     state.followupFeedback = organizing ? { text: '正在提交整理请求…', pending: true } : body.action === 'review-followup' ?
-      { text: '正在提交复盘请求…', pending: true } : body.action === 'publish-test' ?
-      { text: 'Harness 正在核对并写入飞书测试表…', pending: true } : null;
+      { text: '正在提交复盘请求…', pending: true } : body.action === 'retry-sync' ?
+      { text: '正在写入飞书知识库…', pending: true } : null;
     ++followupRequest;
     clearTimeout(followupPoll);
     notify('');
@@ -1361,9 +1489,8 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       portrait: lead && (analysisFor('portrait')?.stale || analysisFor('portrait')?.legacy) ? 'orange' : '',
       followup: ['queued', 'running'].includes(followTask?.state) ? 'blue-pulse' :
         followTask?.state === 'failed' || state.followup?.sync?.conflict || state.followup?.acl?.status === 'acl-review-needed' || state.followupError ? 'red' :
-          state.followup?.stale ? 'orange' : '',
+          state.followup?.stale || (lead && state.actor === 'manager' && analysisFor('review')?.stale) ? 'orange' : '',
       reply: reply?.stale ? 'orange' : reply || state.selectedMessage ? 'blue' : '',
-      review: lead && analysisFor('review')?.stale ? 'orange' : '',
     };
     byId('assistant-tabs').querySelectorAll('[data-tab]').forEach(button => {
       const selected = button.dataset.tab === state.tab;
@@ -1377,11 +1504,9 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     });
     container.setAttribute('aria-labelledby', scopedId('tab-' + state.tab));
     if (state.tab === 'portrait') container.innerHTML = renderPortrait();
-    else if (state.tab === 'followup') container.innerHTML = renderFollowup();
+    else if (state.tab === 'followup') container.innerHTML = renderFollowup() + renderReviewSection();
     else if (state.tab === 'detail') container.innerHTML = renderDetail();
-    else if (state.tab === 'review' && state.actor === 'manager') {
-      container.innerHTML = renderAdvice('review') + '<h3 class="case-library-heading">案例库</h3>' + renderCases();
-    } else if (state.tab === 'cases' && !embedded) container.innerHTML = renderCases();
+    else if (state.tab === 'cases' && !embedded) container.innerHTML = renderCases();
     else container.innerHTML = renderAdvice('reply');
     if (prefix) {
       container.querySelectorAll('[id]').forEach(element => { element.id = scopedId(element.id); });
@@ -1403,7 +1528,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
   }
 
   function chooseTab(tab) {
-    if (tab === 'review' && state.actor !== 'manager') return;
+    if (tab === 'review') tab = 'followup';
     rememberDraft();
     state.tab = tab;
     paintAssistant();
@@ -1558,6 +1683,25 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         void action('reply', { messageId: target?.id });
         break;
       }
+      case 'reply-latest': {
+        const latest = active()?.messages.findLast(replyable);
+        if (!latest) break;
+        state.selectedMessage = latest.id;
+        const saved = active().replyHistory?.find(item => replyTarget(item) === latest.id && !item.stale);
+        if (saved) { state.selectedAnalysis.set(state.leadId + ':reply', saved.id); paintSelection(); paintAssistant(); }
+        else void action('reply', { messageId: latest.id });
+        break;
+      }
+      case 'reply-style': {
+        const target = defaultReplyTarget(active(), replyTarget(analysisFor('reply')), state.selectedMessage);
+        void action('reply', { messageId: target?.id, style: data.style });
+        break;
+      }
+      case 'open-rating': {
+        const fold = byId('analysis')?.querySelector('.portrait-rating-fold');
+        if (fold) { fold.open = true; fold.scrollIntoView({ block: 'start', behavior: 'smooth' }); }
+        break;
+      }
       case 'copy': void copyDraft(); break;
       case 'purchase': purchaseCommand(data); break;
       case 'follow-refresh': void readFollowup(); break;
@@ -1575,7 +1719,6 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       case 'follow-retry': void writeFollowup({ action: 'retry-sync' }); break;
       case 'keep-feishu':
       case 'overwrite-ai': void writeFollowup({ action: data.command, revision: Number(data.revision), version: data.version }); break;
-      case 'follow-publish-test': void writeFollowup({ action: 'publish-test', version: state.followup?.version }); break;
       case 'follow-full': void fullFollowup(); break;
       case 'follow-next': {
         const filter = dialog.querySelector('[data-form="follow-filter"]');

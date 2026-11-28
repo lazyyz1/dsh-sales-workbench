@@ -1,27 +1,29 @@
 import { createVersionedUpload } from './versioned-upload.mjs';
 
+// 人员日报（飞书「客户跟进档案（工作台）」知识库里的「人员日报」表）：一人一天一行，只留看得懂、有数据来源的列。
 export const dailyUploadFields = {
-  同步键: 'text', 统计日期: 'datetime', 销售: 'text', 跟进记录: 'number', 电话客户: 'number',
-  成功加微: 'number', 有效沟通: 'number', 预约: 'number', 实际完成诊断: 'number',
-  新增线索: 'number', 成交: 'number', 付款: 'number', 退款: 'number', 事实版本: 'text',
-  统计状态: 'text', 待核及复核: 'number', 来源说明: 'text',
+  同步键: 'text', 日期: 'datetime', 销售: 'text',
+  新加好友: 'number', 跟进客户: 'number', 打电话: 'number',
+  有效沟通: 'number', 约了时间: 'number', 完成诊断: 'number',
+  成交单数: 'number', 成交金额: 'number', 收款金额: 'number',
+  今天该跟: 'number', 过期没跟: 'number', 手上SA级客户: 'number',
+  数据状态: 'text',
 };
 export const dailyFirstResponseFields = {
-  已首响数: 'number', 平均首响分钟: 'number', 首响中位分钟: 'number', 首响超时数: 'number', 首响未知数: 'number',
-  首响进线批次: 'number', 首响接管批次: 'number', 首响按时批次: 'number', 首响未达标批次: 'number',
+  已回复新客户: 'number', 平均几分钟回复: 'number', 超时没回: 'number',
 };
 
 export class DailyUploadError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-export function createDailyUpload({ file, table, url, callFeishu, dateFor, aliasesFor = () => [], firstResponseColumns = false,
+export function createDailyUpload({ file, table, url, callFeishu, dateFor, aliasesFor = () => [], firstResponseColumns = true, extrasFor = () => ({}),
   preflight, fieldMapping = {}, atDate }) {
   const required = { ...dailyUploadFields, ...(firstResponseColumns && dailyFirstResponseFields) };
   const columns = Object.keys(required);
   const remoteName = name => fieldMapping[name] || name;
   const encode = fields => Object.fromEntries(Object.entries(fields).map(([key, value]) => [remoteName(key), value]));
-  const coreColumns = ['同步键', '统计日期', '销售'];
+  const coreColumns = ['同步键', '日期', '销售'];
   let activeColumns = columns;
   let schema;
   const keyFor = (id, date) => date + '|' + id;
@@ -81,33 +83,31 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
   function reportFields(person, date, { metrics, activity }, mode) {
     const pending = (metrics.communicationPending || 0) + (metrics.appointmentPending || 0) +
       (metrics.diagnosisPending || 0) + (metrics.reviewNeeded || 0);
-    const coverage = Object.entries({ lead: '新增线索', sale: '成交', payment: '付款' }).map(([kind, name]) => {
-      const value = metrics.coverage?.[kind];
-      return name + (value?.missing !== false ? '缺来源' : '可统计') + '（覆盖自 ' + (value?.start ?? '未登记') + '）';
-    });
+    let extras;
+    try { extras = extrasFor(person, date) || {}; }
+    catch (error) { throw new DailyUploadError(error.status === 502 ? 502 : 500, '读取日报补充数据失败，请稍后重试'); }
+    const response = activity.firstResponse || {};
     return {
-        同步键: keyFor(person.id, date), 销售: person.name, 统计日期: atDate ? atDate(date) : date + 'T00:00:00+08:00',
-        成功加微: metrics.wechatAdded, 有效沟通: metrics.communicationConfirmed,
-        预约: metrics.appointmentConfirmed, 实际完成诊断: metrics.diagnosisConfirmed,
-        新增线索: metrics.newLeads ?? 0, 成交: metrics.sales ?? 0, 付款: metrics.payments ?? 0, 退款: metrics.refunds ?? 0,
-        事实版本: metrics.factVersion ?? 'legacy',
-        跟进记录: activity.followEvents, 电话客户: activity.phoneCustomers,
-        统计状态: mode === 'withdrawn' ? '已撤回' : pending ? '待核' : metrics.unknownAddedDates ? '含未知添加日期' : '已核',
-        待核及复核: pending,
-        来源说明: [...(metrics.unknownAddedDates ? ['部分客户添加日期未知'] : []), ...coverage].join('；'),
-        ...(firstResponseColumns && {
-          已首响数: activity.firstResponse?.replied ?? 0, 平均首响分钟: activity.firstResponse?.averageMinutes ?? null,
-          首响中位分钟: activity.firstResponse?.medianMinutes ?? null, 首响超时数: activity.firstResponse?.overdue ?? 0,
-          首响未知数: activity.firstResponse?.unknown ?? 0,
-          首响进线批次: activity.firstResponse?.cohort?.intake ?? 0, 首响接管批次: activity.firstResponse?.cohort?.handoff ?? 0,
-          首响按时批次: activity.firstResponse?.cohort?.withinSla ?? 0, 首响未达标批次: activity.firstResponse?.cohort?.missed ?? 0,
-        }),
+      同步键: keyFor(person.id, date), 销售: person.name, 日期: atDate ? atDate(date) : date + 'T00:00:00+08:00',
+      新加好友: metrics.wechatAdded ?? 0, 跟进客户: activity.followed ?? activity.followEvents ?? 0, 打电话: activity.phoneCustomers ?? 0,
+      有效沟通: metrics.communicationConfirmed ?? 0, 约了时间: metrics.appointmentConfirmed ?? 0, 完成诊断: metrics.diagnosisConfirmed ?? 0,
+      成交单数: metrics.sales ?? 0, 成交金额: metrics.saleAmount ?? 0, 收款金额: metrics.paymentAmount ?? 0,
+      今天该跟: activity.due ?? 0, 过期没跟: activity.overdue ?? 0, 手上SA级客户: extras.pipeline ?? 0,
+      数据状态: mode === 'withdrawn' ? '已撤回' : pending ? '还有 ' + pending + ' 项待确认' : '已确认',
+      ...(firstResponseColumns && {
+        已回复新客户: response.replied ?? 0, 平均几分钟回复: response.averageMinutes ?? null, 超时没回: response.overdue ?? 0,
+      }),
     };
   }
 
   const filterActive = fields => Object.fromEntries(activeColumns.map(name => [name, fields[name]]));
-  const matches = (row, fields) => activeColumns.every(name => name === '统计日期'
-    ? dateFor(row.fields[name]) === dateFor(fields[name]) : row.fields[name] === fields[name]);
+  const matches = (row, fields) => activeColumns.every(name => {
+    if (name !== '日期') return row.fields[name] === fields[name];
+    const expected = fields[name], actual = row.fields[name];
+    const instant = value => typeof value === 'string' ? Date.parse(value) : typeof value === 'number' ? value : NaN;
+    return Number.isFinite(instant(expected)) && Number.isFinite(instant(actual)) &&
+      dateFor(actual) === dateFor(expected) && Boolean(dateFor(expected));
+  });
   const transfer = createVersionedUpload({ file, target: ['daily', table, url], url, ErrorType: DailyUploadError, lookup, prepare, preflight,
     send: (id, fields) => callFeishu('+record-upsert', [...(id ? ['--record-id', id] : []), '--json', JSON.stringify(encode(filterActive(fields)))], table),
     matches,
@@ -124,6 +124,7 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
         } });
     },
     recover: (person, date) => transfer.recover(keyFor(person.id, date)),
+    receipt: (personId, date) => transfer.state(keyFor(personId, date)).receipt,
     status(person, date, report) {
       const { receipt, syncState, operation } = transfer.state(keyFor(person.id, date), reportFields(person, date, report));
       return { receipt, syncState, ...(operation?.state === 'unknown' && { operationPending: true,

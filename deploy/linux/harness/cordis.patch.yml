@@ -1,0 +1,9 @@
+- id: dsh-audio
+  disabled: !!js "!process.env.DSH_SALES_ASR_API_KEY"
+  config:
+    backend: api
+    language: zh
+    apiBaseUrl: 'https://api.siliconflow.cn/v1'
+    apiModel: 'FunAudioLLM/SenseVoiceSmall'
+    timeoutMs: 180000
+    apiKey: !!js "process.env.DSH_SALES_ASR_API_KEY || ''"

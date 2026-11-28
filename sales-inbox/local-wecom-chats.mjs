@@ -1,7 +1,8 @@
-﻿import { existsSync } from 'node:fs';
+import { existsSync } from 'node:fs';
 import { createHash, randomUUID } from 'node:crypto';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
+import { projectionDatabase, projectionValue } from './store/projection.mjs';
 import { workbenchFor } from './store/index.mjs';
 import { immediate } from './store/schema.mjs';
 import { bindParticipant, boundChatLeads, ensureClaimTables, hasTable, isPendingChatId, moveLocalChatIdentity, pendingChatId,
@@ -177,10 +178,12 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   }
 
   function readExisting(callback, fallback) {
-    if (!existsSync(filename)) return fallback;
-    const db = new DatabaseSync(filename, { readOnly: true });
-    try { return callback(db); } finally { db.close(); }
+    return projectionDatabase(filename, callback, fallback);
   }
+
+  const readTable = (db, table) => projectionValue([hasTable, db, table], () => hasTable(db, table));
+  const columnsFor = (db, table) => projectionValue([tableColumns, db, table], () => tableColumns(db, table));
+  const statementFor = (db, sql) => projectionValue([statementFor, db, sql], () => db.prepare(sql));
 
   function currentSource(actor) {
     return readExisting(db => hasTable(db, 'employee_chat_active') ? db.prepare(`SELECT a.source, s.label
@@ -259,32 +262,34 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     } finally { db.close(); }
   }
 
-  function summary(lead, includeMessages = false, limit = 250, includeSender = false) {
+  function summary(lead, includeMessages = false, limit = 250, includeSender = false, through) {
     const owner = lead?.owner?.id;
-    if (!owner || !existsSync(filename)) return { count: 0, lastAt: '', messages: [] };
-    const db = new DatabaseSync(filename, { readOnly: true });
-    try {
-      if (!hasTable(db, 'local_chat_messages')) return { count: 0, lastAt: '', messages: [] };
+    const empty = { count: 0, lastAt: '', messages: [] };
+    if (!owner || through !== undefined && !Number.isFinite(Date.parse(through))) return empty;
+    return projectionValue([summary, lead.id, owner, includeMessages, limit, includeSender, through], () => readExisting(db => {
+      if (!readTable(db, 'local_chat_messages')) return empty;
       const canonical = isWeComCustomerId(lead.id) || (storage && isLocalWeComCustomerId(lead.id));
       const target = canonical ? 'lead = ?' : 'lead = ? AND owner = ?';
       const params = canonical ? [lead.id] : [lead.id, owner];
-      const { count, lastAt, firstOutgoingAt } = db.prepare(
-        "SELECT count(DISTINCT id) count, max(sent_at) lastAt, min(CASE WHEN direction = 'outgoing' THEN sent_at END) firstOutgoingAt FROM local_chat_messages WHERE " + target
-      ).get(...params);
-      const columns = includeMessages && count ? tableColumns(db, 'local_chat_messages') : null;
-      const messages = columns ? db.prepare(
+      const window = through === undefined ? target : target + ' AND julianday(sent_at) <= julianday(?)';
+      const windowParams = through === undefined ? params : [...params, through];
+      const { count, lastAt, firstOutgoingAt } = statementFor(db,
+        "SELECT count(DISTINCT id) count, max(sent_at) lastAt, min(CASE WHEN direction = 'outgoing' THEN sent_at END) firstOutgoingAt FROM local_chat_messages WHERE " + window
+      ).get(...windowParams);
+      const columns = includeMessages && count ? columnsFor(db, 'local_chat_messages') : null;
+      const messages = columns ? statementFor(db,
         `SELECT id, sent_at at, direction, body text, owner sender,
           ${columns.has('kind') ? 'kind' : "'text'"} kind, ${columns.has('raw_type') ? 'raw_type' : 'NULL'} raw_type FROM (
           SELECT *, row_number() OVER (PARTITION BY id ORDER BY owner = ? DESC, sent_at DESC, owner) AS position
-          FROM local_chat_messages WHERE ${target}
+          FROM local_chat_messages WHERE ${window}
         ) WHERE position = 1 ORDER BY sent_at DESC, id DESC LIMIT ?`
-      ).all(owner, ...params, limit).reverse().map(({ raw_type, kind, sender, ...row }) => ({ ...row, source: 'employee-local', type: kind,
+      ).all(owner, ...windowParams, limit).reverse().map(({ raw_type, kind, sender, ...row }) => ({ ...row, source: 'employee-local', type: kind,
         ...(includeSender && row.direction === 'outgoing' ? { senderOwnerId: sender } : {}),
         ...(kind === 'text' ? {} : { kind }), ...(raw_type == null ? {} : { raw_type }) })) : [];
-      const revisions = includeMessages && count && hasTable(db, 'local_chat_revisions')
-        ? db.prepare('SELECT DISTINCT id, fingerprint FROM local_chat_revisions WHERE ' + target).all(...params) : [];
+      const revisions = through === undefined && includeMessages && count && readTable(db, 'local_chat_revisions')
+        ? statementFor(db, 'SELECT DISTINCT id, fingerprint FROM local_chat_revisions WHERE ' + target).all(...params) : [];
       return { count, lastAt: lastAt || '', firstOutgoingAt, messages, revisions };
-    } finally { db.close(); }
+    }, empty));
   }
 
   function legacyLink(db, owner, source) {
@@ -292,9 +297,17 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       UNION SELECT lead FROM employee_chat_legacy_links WHERE owner = ? AND source = ?`).get(owner, source, owner, source);
   }
 
-  function firstResponseEvidence() {
+  function firstResponseEvidence(owners) {
+    return projectionValue([firstResponseEvidence, ...(owners || [])], () => readFirstResponseEvidence(owners));
+  }
+
+  function readFirstResponseEvidence(owners) {
     const byTarget = new Map();
     const unmatched = new Map();
+    if (owners?.length === 0) return { byTarget, unmatched };
+    const params = owners || [];
+    const inOwners = owners ? ' IN (' + owners.map(() => '?').join(', ') + ')' : '';
+    const where = owners ? ' WHERE owner' + inOwners : '';
     return readExisting(db => {
       const slot = (owner, lead) => {
         const key = JSON.stringify([owner, lead]);
@@ -302,19 +315,21 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
         return byTarget.get(key);
       };
       for (const table of ['local_chats', 'employee_chat_threads']) {
-        if (!hasTable(db, table)) continue;
-        for (const row of db.prepare(`SELECT DISTINCT owner, lead FROM ${table}`).all()) slot(row.owner, row.lead);
+        if (!readTable(db, table)) continue;
+        for (const row of db.prepare(`SELECT DISTINCT owner, lead FROM ${table}${where}`).all(...params)) slot(row.owner, row.lead);
       }
-      if (hasTable(db, 'local_chat_messages')) {
-        const columns = tableColumns(db, 'local_chat_messages');
+      if (readTable(db, 'local_chat_messages')) {
+        const columns = columnsFor(db, 'local_chat_messages');
         for (const { lead, owner, ...message } of db.prepare(`SELECT lead, owner, sent_at at, direction,
           ${columns.has('kind') ? 'kind' : "'text'"} kind, ${columns.has('raw_type') ? 'raw_type' : 'NULL'} raw_type
-          FROM local_chat_messages ORDER BY sent_at`).all()) slot(owner, lead).messages.push(message);
+          FROM local_chat_messages${where} ORDER BY sent_at`).all(...params)) slot(owner, lead).messages.push(message);
       }
       const claims = hasTable(db, 'employee_chat_claims') ? new Map(db.prepare(
-        "SELECT id, owner FROM employee_chat_claims WHERE status = 'pending'").all().map(row => [row.id, row.owner])) : new Map();
+        "SELECT id, owner FROM employee_chat_claims WHERE status = 'pending'" + (owners ? ' AND owner' + inOwners : '')
+      ).all(...params).map(row => [row.id, row.owner])) : new Map();
       const locals = hasTable(db, 'customers') ? db.prepare(
-        "SELECT id, owner_id owner FROM customers WHERE id GLOB 'local-wecom-*'").all() : [];
+        "SELECT id, owner_id owner FROM customers WHERE id GLOB 'local-wecom-*'" +
+          (owners ? ' AND owner_id' + inOwners : '')).all(...params) : [];
       for (const { id, owner } of [...Array.from(claims, ([id, owner]) => ({ id, owner })), ...locals]) {
         const messages = byTarget.get(JSON.stringify([owner, id]))?.messages;
         if (!messages?.length) continue;
@@ -611,10 +626,10 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   }
 
   function claimEvents(id) {
-    return readExisting(db => hasTable(db, 'employee_chat_claim_events') ?
+    return projectionValue([claimEvents, id], () => readExisting(db => readTable(db, 'employee_chat_claim_events') ?
       db.prepare('SELECT lead, body FROM employee_chat_claim_events' + (id === undefined ? '' : ' WHERE lead = ?') +
         ' ORDER BY rowid DESC').all(...(id === undefined ? [] : [id]))
-        .map(row => [row.lead, JSON.parse(row.body)]) : [], []);
+        .map(row => [row.lead, JSON.parse(row.body)]) : [], []));
   }
 
   function coverage(tenant) {
@@ -829,6 +844,53 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   }
 
   // 页内「待认领」标签上的数字：销售只算自己的，老板算全部。
+  // 待认领自动处理：本机企微的会话名常是「我方账号、客户名」，去掉我方账号后按名字找同一销售名下唯一的客户；
+  // 系统会话和同事之间的会话直接忽略。
+  const systemChat = /^(智能助理|企业邮箱|文件传输助手|微信团队|企业微信团队|微盘|日程|审批|打卡|汇报|公告)$/;
+  const plainName = value => typeof value === 'string' ? value.normalize('NFKC').toLowerCase().replace(/\s+/g, '') : '';
+  function autoResolveClaims(leadsFor, { colleagues = [] } = {}) {
+    if (storage?.readOnly || !existsSync(filename)) return { attached: 0, ignored: 0 };
+    const db = open();
+    try {
+      db.exec('BEGIN IMMEDIATE');
+      if (!hasTable(db, 'employee_chat_claims')) { db.exec('ROLLBACK'); return { attached: 0, ignored: 0 }; }
+      const pending = db.prepare("SELECT id, name, owner FROM employee_chat_claims WHERE status = 'pending'").all();
+      if (!pending.length) { db.exec('ROLLBACK'); return { attached: 0, ignored: 0 }; }
+      const leads = withDatabase(db, () => leadsFor('manager'));
+      const staff = new Set([...colleagues, ...leads.flatMap(lead => [lead.owner?.name, lead.wecom?.memberName])].map(plainName).filter(Boolean));
+      const bound = boundChatLeads(db);
+      const actor = { owner: 'manager', employee: 'auto-claim', name: '系统自动认领', tenant: '' };
+      let attached = 0, ignored = 0;
+      for (const claim of pending) {
+        const parts = String(claim.name || '').split('、').map(plainName).filter(part => part && !staff.has(part));
+        const ignore = systemChat.test(String(claim.name || '').trim()) || !parts.length;
+        if (ignore) {
+          if (applyClaim(db, actor, leads, '1 = 1', [], { id: claim.id, action: 'ignore', reason: '系统或同事会话，自动忽略' }).ok) ignored++;
+          continue;
+        }
+        const matches = leads.filter(lead => lead.owner?.id === claim.owner && isWeComCustomerId(lead.id) && !lead.wecom?.removed &&
+          !lead.wecom?.local && [lead.name, lead.wecom?.name, lead.wecom?.remark].some(value => parts.includes(plainName(value))));
+        if (matches.length !== 1 || bound.has(matches[0].id) || leadBusy(matches[0].id)) continue;
+        if (applyClaim(db, actor, leads, '1 = 1', [], { id: claim.id, action: 'attach', customerId: matches[0].id }).ok) {
+          bound.add(matches[0].id);
+          attached++;
+        }
+      }
+      db.exec('COMMIT');
+      if (!unified) flushIdentityFiles(db, folder);
+      return { attached, ignored };
+    } catch (error) {
+      try { db.exec('ROLLBACK'); } catch { /* 已经结束 */ }
+      throw error;
+    } finally { db.close(); }
+  }
+
+  // 每位销售最后一条同步进来的聊天时间，用来判断「几天没回」该算到哪天为止
+  function ownerLatest() {
+    return readExisting(db => hasTable(db, 'local_chat_messages') ? new Map(db.prepare(
+      'SELECT owner, max(sent_at) last FROM local_chat_messages GROUP BY owner').all().map(row => [row.owner, Date.parse(row.last)])) : new Map(), new Map());
+  }
+
   function pendingClaimCount(tenant, owner) {
     if (!tenant || !owner) return 0;
     if (owner.dataScope === 'TEAM') return readExisting(db => hasTable(db, 'employee_chat_claims') ?
@@ -853,11 +915,14 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
           ${tableColumns(db, 'employee_chat_claims').has('suggestions') ? 'c.suggestions' : "'[]'"} suggestions,
           coalesce(s.label, nullif(c.source, ''), '历史会话') source,
           (SELECT count(*) FROM local_chat_messages WHERE lead = c.id) messageCount,
-          (SELECT max(sent_at) FROM local_chat_messages WHERE lead = c.id) lastAt
+          (SELECT max(sent_at) FROM local_chat_messages WHERE lead = c.id) lastAt,
+          (SELECT count(*) FROM local_chat_messages WHERE lead = c.id AND direction = 'incoming') incomingCount,
+          (SELECT json_group_array(json_object('from', direction, 'text', substr(body, 1, 90), 'at', sent_at)) FROM
+            (SELECT direction, body, sent_at FROM local_chat_messages WHERE lead = c.id ORDER BY sent_at DESC LIMIT 3)) preview
         FROM employee_chat_claims c LEFT JOIN employee_chat_sources s ON s.tenant = c.tenant AND s.source = c.source
         WHERE ${scope} AND c.status = 'pending' ORDER BY lastAt DESC, c.id`).all(...params)
         .filter(row => !team || canReadOwner(actor, row.ownerId))
-        .map(({ suggestions, ...row }) => ({ ...row,
+        .map(({ suggestions, preview, ...row }) => ({ ...row, preview: JSON.parse(preview || '[]').reverse(),
           suggestions: JSON.parse(suggestions).filter(item => !visible || visible.has(item.leadId)) })) : [], []) });
     }
     if (request.method !== 'POST') return reply({ error: '操作方式不支持' }, 405);
@@ -903,7 +968,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     } finally { db.close(); }
   }
 
-  return { summary, firstResponseEvidence, receive, onboard, claims, pendingClaimCount, claimEvents, importedLeads, saveImportedLeads,
+  return { summary, firstResponseEvidence, receive, onboard, claims, pendingClaimCount, autoResolveClaims, ownerLatest, claimEvents, importedLeads, saveImportedLeads,
     queueDossier, dossierJobs, dossierJob, finishDossier, projectionPending, finishProjection, commitCustomerAnalysis };
 }
 import { actorId, assertActorCurrent, canAccessOwner, canReadOwner, hasAllScope } from './core/authorization.mjs';

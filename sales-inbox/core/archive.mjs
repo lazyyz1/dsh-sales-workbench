@@ -1,11 +1,12 @@
 import { syncChats, listArchive, readConversation, collectNow, archiveSummary, exportArchive } from '../chat-sync.mjs';
 import { storeLead } from '../store/index.mjs';
 import { reply } from './http.mjs';
+import { hostArchiveDisabled } from './runtime-capabilities.mjs';
 import { RequestError } from './request-error.mjs';
 
-export function createArchiveServices({ storage, localChatSources, localWeCom, archiveHome, fetchImpl, hostCollection = true }) {
+export function createArchiveServices({ storage, localChatSources, localWeCom, archiveHome, fetchImpl, hostArchiveCollection = true }) {
   async function collectLeadChanges(leads) {
-    if (!hostCollection) throw new RequestError(409, '云端实例使用员工采集助手');
+    if (!hostArchiveCollection) return hostArchiveDisabled;
     const drafts = structuredClone(leads);
     const result = await syncChats({ leads: drafts, archiveHome, fetchImpl, allowedSourceIds: localChatSources() });
     for (const [index, draft] of drafts.entries()) {
@@ -29,6 +30,7 @@ export function createArchiveServices({ storage, localChatSources, localWeCom, a
   const routes = [
     ['/sales/api/archive', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
+      if (!hostArchiveCollection) return reply(200, { ...hostArchiveDisabled, conversations: [], totalMessages: 0 });
       const url = new URL(request.url);
       const conversationId = url.searchParams.get('id');
       try {
@@ -40,7 +42,7 @@ export function createArchiveServices({ storage, localChatSources, localWeCom, a
     }],
     ['/sales/api/archive/summary', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
-      if (!hostCollection) return reply(200, { online: false, disabled: true });
+      if (!hostArchiveCollection) return reply(200, { online: false, ...hostArchiveDisabled });
       try {
         return reply(200, await archiveSummary({ archiveHome, fetchImpl }));
       } catch (error) {
@@ -49,8 +51,8 @@ export function createArchiveServices({ storage, localChatSources, localWeCom, a
     }],
   ];
   async function handleAction(body) {
-    if (!hostCollection && ['archive-collect', 'archive-export'].includes(body.action)) {
-      throw new RequestError(409, '云端实例使用员工采集助手');
+    if (!hostArchiveCollection && ['archive-collect', 'archive-export'].includes(body.action)) {
+      return reply(409, hostArchiveDisabled);
     }
     if (body.action === 'archive-collect') {
       // 归档页的「采集」：只跑采集，不合并客资

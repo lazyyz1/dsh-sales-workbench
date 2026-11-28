@@ -7,10 +7,12 @@ import { RequestError } from './core/request-error.mjs';
 import { reply } from './core/http.mjs';
 import { actorContext, can, canWriteOwner, withBrowserWrite } from './core/authorization.mjs';
 import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
+import { customerTransfers } from './customer-transfers.mjs';
 
 const cookieName = 'sales_workbench';
 const sessionSeconds = 8 * 60 * 60;
 const maxSessionSeconds = 7 * 24 * 60 * 60;
+const sessionTouchInterval = 5 * 60 * 1000;
 const activeSession = (session, at, limits) => session.until > at && (limits?.[session.key] ?? session.until) > at;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const noCache = { 'cache-control': 'no-store' };
@@ -24,9 +26,10 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const memberName = row => memberNames.get(JSON.stringify([row.id, row.wecom_corp_id, row.wecom_user_id]));
   const members = () => directory?.list() ?? [];
   const rolesFor = person => person ? directory.access(person.id).roles ?? [person.role] : [];
-  const list = ({ includeCustomers = true } = {}) => {
+  const list = ({ includeCustomers = true, tenantId } = {}) => {
     const counts = includeCustomers ? Map.groupBy(storage.listCustomers(), row => row.owner_id) : null;
-    return members().map(row => ({ ...publicPerson(row), role: row.role, ...directory.access(row.id), status: row.status,
+    return members().filter(row => tenantId === undefined || row.feishu_tenant === tenantId)
+      .map(row => ({ ...publicPerson(row), role: row.role, ...directory.access(row.id), status: row.status,
       feishuBound: Boolean(row.feishu_open_id), wecomBound: Boolean(row.wecom_user_id),
       wecomUserId: row.wecom_user_id, wecomName: memberName(row), wecomBindingStatus: wecomBindingStatus(row),
       ...(wecomBindingStatus(row) === 'mismatch' && { wecomMessage: wecomMismatchMessage }),
@@ -57,7 +60,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return cookieName + '=' + token + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + maxAge + (secure ? '; Secure' : '');
   }
 
-  function issueSession(id, identity, secure, sandbox = false) {
+  function issueSession(id, identity, secure) {
     return transaction(() => {
       const token = randomBytes(24).toString('base64url');
       const key = hash(token);
@@ -67,7 +70,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
       sessionLimits.set(id, { ...Object.fromEntries(existing.filter(item => limits?.[item.key])
         .map(item => [item.key, limits[item.key]])), [key]: at + maxSessionSeconds * 1000 });
       records.set(id, { sessions: [...existing, { key, identity, until: at + sessionSeconds * 1000,
-        method: 'feishu', ...(sandbox && { sandbox: true }) }] });
+        method: 'feishu' }] });
       return cookie(token, maxSessionSeconds, secure);
     });
   }
@@ -78,17 +81,27 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     if (!directory || !appId || !tenantKey || !/^[A-Za-z0-9_-]{32}$/.test(token || '')) return null;
     const key = hash(token);
     const at = now();
-    for (const [id, account] of records.entries()) {
-      const session = account.sessions?.find(item => item.key === key && item.until > at);
+    const ids = storage.read(db => db.prepare('SELECT person_id FROM sales_session_index WHERE session_key = ?').all(key));
+    for (const { person_id: id } of ids) {
+      const account = records.get(id);
+      const session = account?.sessions?.find(item => item.key === key && item.until > at);
       const identity = session?.identity;
       if (session?.method !== 'feishu' || identity?.appId !== appId || identity?.tenantKey !== tenantKey) continue;
       const person = directory.resolvePerson({ feishuOpenId: identity.openId, feishuAppId: appId, feishuTenant: tenantKey });
       if (person?.id !== id || person.status !== 'active') return null;
       const limits = sessionLimits.get(id);
       if (!activeSession(session, at, limits)) return null;
-      const until = Math.min(limits?.[key] ?? session.until, at + sessionSeconds * 1000);
-      if (until > session.until) records.update(id, row => ({ ...row, sessions: row.sessions.map(item =>
-        item.key === key ? { ...item, until } : item) }));
+      if (limits?.[key] > session.until && at + sessionSeconds * 1000 - session.until >= sessionTouchInterval) {
+        records.update(id, row => {
+          const current = row?.sessions?.find(item => item.key === key);
+          const currentLimits = sessionLimits.get(id);
+          if (!current || !activeSession(current, at, currentLimits) ||
+              at + sessionSeconds * 1000 - current.until < sessionTouchInterval) return;
+          const until = Math.min(currentLimits?.[key] ?? current.until, at + sessionSeconds * 1000);
+          if (until <= current.until) return;
+          return { ...row, sessions: row.sessions.map(item => item.key === key ? { ...item, until } : item) };
+        });
+      }
       return { person: publicPerson(person), key, method: session.method, identity, role: person.role,
         ...directory.access(id),
         ...(session.salesView === true && { salesView: true }),
@@ -96,35 +109,6 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
           corpId: person.wecom_corp_id, userId: person.wecom_user_id, name: memberName(person) || person.name,
           bindingStatus: wecomBindingStatus(person),
         } : null } };
-    }
-    return null;
-  }
-
-  // ── 仅测试实例：按人员已有的飞书身份直接登录（会话带 sandbox 标记，正式实例不开放这个入口） ──
-  function sandboxPeople() {
-    if (!directory) return [];
-    return storage.read(db => db.prepare(`SELECT p.id, p.name, p.role FROM people p WHERE p.status = 'active'
-      AND EXISTS (SELECT 1 FROM people_feishu f WHERE f.person_id = p.id) ORDER BY p.rowid`).all())
-      .map(row => ({ id: row.id, name: row.name, role: row.role }));
-  }
-
-  function sandboxLogin(id, secure) {
-    if (!directory || typeof id !== 'string') return null;
-    const person = directory.get(id);
-    const feishu = storage.read(db => db.prepare('SELECT app_id, tenant, open_id FROM people_feishu WHERE person_id = ? LIMIT 1').get(id));
-    if (person?.status !== 'active' || !feishu) return null;
-    const sessionCookie = issueSession(person.id, { appId: feishu.app_id, tenantKey: feishu.tenant, openId: feishu.open_id }, secure, true);
-    return Response.json({ person: publicPerson(person) }, { headers: { ...noCache, 'set-cookie': sessionCookie } });
-  }
-
-  function sandboxScope(rawCookie) {
-    const token = (rawCookie || '').split(';').map(value => value.trim())
-      .findLast(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
-    if (!/^[A-Za-z0-9_-]{32}$/.test(token || '')) return null;
-    const key = hash(token);
-    for (const [id, account] of records.entries()) {
-      const session = account.sessions?.find(item => item.key === key && item.until > now() && item.sandbox === true);
-      if (session && activeSession(session, now(), sessionLimits.get(id))) return { appId: session.identity.appId, tenantKey: session.identity.tenantKey };
     }
     return null;
   }
@@ -254,15 +238,15 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const loginWatermark = () => directory && storage.read(db =>
     db.prepare('SELECT coalesce(max(id), 0) AS epoch FROM people_events').get().epoch);
 
-  return { list, members, rolesFor, setTeamOwner, teamSession, loginCompanyFeishu, sandboxPeople, sandboxLogin, sandboxScope, linkWeCom, manage,
-    salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson),
+  return { list, members, rolesFor, setTeamOwner, teamSession, loginCompanyFeishu, linkWeCom, manage,
+    salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson), memberName,
     collectionMembers, logout, directory, requireAdmin, requirePermission, currentSession, credentialEpoch, loginWatermark, setSalesView };
 }
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
-  readOnlyResponse, transferCustomer, firstResponse, firstResponseToday, notifySettings, collectorRoutes, r4, sandboxLogin = false,
-  enableSalesView = false, followup, knowledge, recordings, bossBoard, timezone }) {
+  readOnlyResponse, transferCustomer, firstResponse, followupResponse, firstResponseToday, notifySettings, collectorRoutes, r4,
+  enableSalesView = false, followup, knowledge, recordings, bossBoard, timezone, collectionFor }) {
   const json = (value, status = 200) => reply(status, value);
   return async request => {
     const url = new URL(request.url);
@@ -278,17 +262,8 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       if (!request.headers.get('content-type')?.startsWith('application/json')) return json({ error: '登录格式有误' }, 415);
       return feishuLogin.web(request, endpoint, secure);
     }
-    if (endpoint === 'sandbox-login' && sandboxLogin) {
-      if (request.method === 'GET') return json({ people: accounts.sandboxPeople() });
-      if (request.method === 'POST') {
-        let body = {};
-        try { body = await request.json(); } catch { body = {}; }
-        return accounts.sandboxLogin(body?.personId, secure) || json({ error: '这位人员还没有飞书身份，换一位试试' }, 404);
-      }
-    }
-    const scope = sandboxLogin ? accounts.sandboxScope(request.headers.get('cookie')) : null;
-    const appId = scope?.appId ?? await feishuLogin?.teamAppId?.();
-    const signedIn = accounts.teamSession(request.headers.get('cookie'), appId, scope?.tenantKey ?? companyIdentity?.()?.tenantKey);
+    const appId = await feishuLogin?.teamAppId?.();
+    const signedIn = accounts.teamSession(request.headers.get('cookie'), appId, companyIdentity?.()?.tenantKey);
     if (endpoint === 'logout' && request.method === 'POST') return accounts.logout(signedIn, secure);
     if (!signedIn) return json({ error: '请用公司的飞书账号扫码登录',
       ...(r4 && isR4Endpoint(endpoint) && { code: 'LOGIN_REQUIRED' }) }, 401);
@@ -298,9 +273,27 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     const actor = actorContext(session.person.id, salesView ? 'sales' : session.roles ?? session.role,
       () => accounts.currentSession?.(signedIn), {
         teamIds: session.teamIds, teamsFor: id => accounts.directory?.access(id).teamIds ?? [],
+        tenantId: session.identity?.tenantKey,
       });
     if (bossBoard && ([bossBoardPath, bossSalesPath].includes(url.pathname) ||
         ['boss-board', 'boss-board-sales'].includes(endpoint))) return bossBoard(request, actor);
+    if (endpoint === 'hr-people-map') {
+      if (request.method !== 'GET') return json({ error: '操作方式不支持' }, 405);
+      const permission = can(actor, 'hr:people:read') ? 'hr:people:read' : can(actor, 'people:manage') ? 'people:manage' : null;
+      if (!permission) return json({ error: '无权查看人员映射' }, 403);
+      accounts.requirePermission(session, permission);
+      const tenant = actor.tenantId || companyIdentity?.()?.tenantKey;
+      if (!tenant) return json({ error: '公司租户尚未初始化' }, 503);
+      const people = (accounts.members?.() || [])
+        .filter(row => row.status === 'active' && row.feishu_tenant === tenant)
+        .map(row => ({
+          personId: row.id,
+          feishuUserId: row.feishu_user_id || null,
+          feishuUnionId: row.feishu_union_id || null,
+          status: row.status,
+        }));
+      return json({ tenantId: tenant, people });
+    }
     const setup = wecomLogin?.status(session);
     const assertCurrent = () => {
       actor.assertCurrent();
@@ -344,6 +337,10 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     if (!session.roles && accounts.directory && !setup?.linked &&
         ['people', 'notify-settings', 'followup-settings'].includes(endpoint)) return bindingRequired();
     if (endpoint === 'people') {
+      if (request.method === 'GET' && !can(actor, 'people:manage') && can(actor, 'hr:people:read') && actor.tenantId) {
+        accounts.requirePermission(session, 'hr:people:read');
+        return json({ people: accounts.list({ includeCustomers: false, tenantId: actor.tenantId }), rolesEditable: false });
+      }
       if (!can(actor, 'people:manage')) return json({ error: '请使用管理员账号操作' }, 403);
       accounts.requirePermission(session, 'people:manage');
       const includeCustomers = actor.dataScope === 'ALL';
@@ -362,20 +359,54 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       return json({ people: accounts.list({ includeCustomers }), rolesEditable: can(actor, 'roles:manage') });
     }
     if (endpoint === 'notify-settings' && notifySettings) {
-      if (!can(actor, 'settings:manage')) return json({ error: '请使用管理员账号操作' }, 403);
-      const authorize = () => accounts.requirePermission(session, 'settings:manage');
-      authorize();
+      const settingsPermission = can(actor, 'settings:manage') ? 'settings:manage' : 'bot:mute:global';
+      const canManage = can(actor, settingsPermission);
       if (request.method === 'GET') {
+        if (!canManage) return json({ error: '请使用管理员账号操作' }, 403);
+        accounts.requirePermission(session, settingsPermission);
         return json(url.searchParams.get('view') === 'groups' ? { groups: await notifySettings.groups() } : notifySettings.view());
       }
+      if (!canManage && !can(actor, 'bot:mute:scoped')) return json({ error: '请使用管理员账号操作' }, 403);
       const body = await request.json();
-      authorize();
-      return json(notifySettings.save(body));
+      if (body?.action === 'unmute') {
+        const permission = can(actor, 'bot:mute:global') ? 'bot:mute:global' : 'bot:mute:scoped';
+        accounts.requirePermission(session, permission);
+        return readOnlyResponse?.(request) || json(await business(() => notifySettings.handle(body, session.person.id)));
+      }
+      if (!canManage) return json({ error: '请使用管理员账号操作' }, 403);
+      accounts.requirePermission(session, settingsPermission);
+      if (Object.keys(body || {}).some(key => ['botMode', 'botAiMode', 'botOpenId', 'botAllowDm', 'botRequireGlobalConfirmation'].includes(key))) {
+        accounts.requirePermission(session, 'bot:mute:global');
+      }
+      return readOnlyResponse?.(request) || json(await notifySettings.handle(body, session.person.id));
     }
     if (endpoint === 'followup-settings' && followup) {
       if (!can(actor, 'settings:manage')) return json({ error: '请使用管理员账号操作' }, 403);
       accounts.requirePermission(session, 'settings:manage');
       return readOnlyResponse?.(request) || business(() => followup.configuration(request, actor));
+    }
+    if (endpoint === 'customers' && request.method === 'GET' && url.searchParams.get('view') === 'bootstrap') {
+      const hasBoard = can(actor, 'boss:board');
+      const manager = actor.dataScope !== 'SELF';
+      const boardOnly = hasBoard && Boolean(setup && (!setup.linked || setup.bindingStatus === 'mismatch'));
+      const salesAccess = can(actor, 'customers:read') && !boardOnly;
+      const usable = salesAccess && (!accounts.directory || setup?.linked && setup.bindingStatus !== 'mismatch' &&
+        (manager || setup.bindingStatus === 'verified'));
+      const uploadDaily = Boolean(usable && canWriteOwner(actor, session.person.id));
+      const collection = uploadDaily ? collectionFor?.(session.person.id, session.identity?.tenantKey) : null;
+      const settingsAdmin = can(actor, 'settings:manage');
+      const role = usable ? manager ? 'owner' : session.role : settingsAdmin ? 'admin' : session.role;
+      return json({ ...r4?.sessionInfo(role), bootstrap: true, boardOnly, wecomSetup: setup,
+        wecomBindingStatus: setup?.bindingStatus, wecomMessage: setup?.message,
+        person: { ...session.person, role, feishuBound: true, capabilities: { viewTeam: Boolean(usable && manager), uploadDaily } },
+        ...(canSwitchView && { viewMode: salesView ? 'sales' : 'admin' }),
+        ...(session.roles && { role: usable ? manager ? 'manager' : 'sales' : role }),
+        salesAccess, settingsAdmin, peopleAdmin: can(actor, 'people:manage'), bossBoard: hasBoard,
+        qualityReview: can(actor, 'quality:review'), businessTimezone: timezone?.(),
+        collection: collection ? { paired: collection.paired, lastHeartbeatAt: collection.lastHeartbeatAt,
+          lastSyncAt: collection.lastSuccessAt, outcome: collection.outcome } : null,
+        transcriptionAvailable, customerMaster: { configured: Boolean(usable &&
+          (typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured)) } });
     }
     const boardOnly = url.searchParams.get('view') === 'board' && can(actor, 'boss:board');
     if (endpoint === 'customers' && request.method === 'GET' && (boardOnly || session.roles && !can(actor, 'customers:read'))) {
@@ -420,7 +451,17 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     if (endpoint === 'knowledge' && knowledge) {
       if (request.method !== 'GET') return json({ error: '操作方式不支持' }, 405);
       if (!can(actor, 'knowledge:read')) return json({ error: '当前账号没有知识库权限' }, 403);
-      return business(knowledge);
+      return business(() => knowledge(businessActor));
+    }
+    if (endpoint === 'followup-response' && request.method === 'POST' && followupResponse) {
+      if (!canWriteOwner(actor, person.id)) return json({ error: '请由负责销售确认跟进回复' }, 403);
+      const rejected = readOnlyResponse?.(request);
+      if (rejected) return rejected;
+      const { customerId, roundId } = await request.json();
+      if (typeof customerId !== 'string' || typeof roundId !== 'string' || !roundId || roundId.length > 256) {
+        throw new RequestError(400, '请选择有效的客户与跟进轮次');
+      }
+      return business(() => json({ followupResponse: followupResponse.confirm(customerId, person.id, roundId) }));
     }
     if (endpoint === 'first-response' && request.method === 'POST' && firstResponse) {
       if (!canWriteOwner(actor, person.id)) return json({ error: '请由负责销售确认首响' }, 403);
@@ -434,6 +475,19 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
         : firstResponse.confirm(customerId, person.id, { repliedAt, evidence, realActorId: actor.realActorId }) }));
     }
     if (endpoint === 'customers' && request.method === 'GET') {
+      // 被老板移交走的客户：原来的销售还能看到转给了谁、以前聊到哪
+      const transferredAwayFrom = id => (ownedLeadsFor?.('manager') || []).flatMap(lead => {
+        if (!id || lead.owner?.id === id) return [];
+        const last = customerTransfers(lead).filter(row => row.from?.id === id).at(-1);
+        if (!last) return [];
+        let messages = [];
+        try {
+          messages = localWeCom?.summary?.({ ...lead, owner: last.from }, true, 6, false, last.at)?.messages || [];
+        } catch { messages = []; }
+        return [{ id: lead.id, name: lead.name, at: last.at, to: last.to?.name || '', via: last.via,
+          messages: messages.filter(row => Date.parse(row.at) <= Date.parse(last.at))
+            .map(row => ({ direction: row.direction, text: String(row.text || '').slice(0, 140), at: row.at })) }];
+      }).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
       const capabilities = { viewTeam: manager, uploadDaily: canWriteOwner(actor, person.id) };
       const responseReport = firstResponseToday?.(actor);
       return json({ ...r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role),
@@ -445,7 +499,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
         ...(can(actor, 'boss:board') && { bossBoard: true }),
         ...(can(actor, 'quality:review') && { qualityReview: true }),
         ...(session.roles && { role: manager ? 'manager' : 'sales', settingsAdmin: can(actor, 'settings:manage'), salesAccess: true }),
-        leads: leadsFor(actor), firstResponseToday: responseReport?.rows, firstResponseTodayTotals: responseReport?.total,
+        leads: leadsFor(actor), transferredAway: manager ? [] : transferredAwayFrom(person.id), firstResponseToday: responseReport?.rows, firstResponseTodayTotals: responseReport?.total,
         pendingClaims: localWeCom?.pendingClaimCount?.(session.identity?.tenantKey, actor) ?? 0,
         transcriptionAvailable, customerMaster: { configured: typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured } });
     }
@@ -460,7 +514,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     }
     if (recordings && ['recordings', 'recordings-upload', 'recording-media'].includes(endpoint)) {
       if (request.method === 'POST' && origin !== url.origin) return json({ error: '请在当前工作台内操作' }, 403);
-      return business(() => recordings.handle(request, businessActor, scope?.tenantKey ?? companyIdentity?.()?.tenantKey,
+      return business(() => recordings.handle(request, businessActor, companyIdentity?.()?.tenantKey,
         endpoint === 'recordings-upload' ? 'upload' : endpoint === 'recording-media' ? 'media' : 'details'));
     }
     if (endpoint === 'local-wecom' && request.method === 'POST' && localWeCom) {

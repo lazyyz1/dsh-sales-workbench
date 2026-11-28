@@ -120,9 +120,9 @@ export function legacyFact(entry, lead, date, kind) {
 export function readBusinessFact(entry, lead, date, kind, sources) {
   const history = entry?.businessEvents ?? [];
   const fact = history.at(-1) ?? legacyFact(entry, lead, date, kind);
-  const evidence = new Map((sources || []).map(item => [item.evidenceId, item.evidenceVersion]));
-  const changes = (fact?.evidence || []).filter(item => item.evidenceId && evidence.get(item.evidenceId) !== item.evidenceVersion);
-  const reason = changes.length ? '原引用的消息或人工记录已修订、撤销或不再关联。'
+  const evidence = fact?.evidence?.length ? new Map((sources || []).map(item => [item.evidenceId, item.evidenceVersion])) : null;
+  const changed = evidence && fact.evidence.some(item => item.evidenceId && evidence.get(item.evidenceId) !== item.evidenceVersion);
+  const reason = changed ? '原引用的消息或人工记录已修订、撤销或不再关联。'
     : fact?.legacy && !(fact.evidence || []).length ? '旧确认仍保留，原核对依据暂无法定位。' : '';
   const confirmation = fact?.confirmed ? fact : null;
   const revokedByOwner = fact?.confirmed === false && fact.by !== 'system';

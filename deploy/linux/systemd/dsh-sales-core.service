@@ -1,0 +1,28 @@
+[Unit]
+Description=DSH Sales Workbench Core (loopback 3093 and 3443)
+After=network-online.target
+Wants=network-online.target
+Conflicts=dsh-sales-harness-inproc.service
+
+[Service]
+Type=simple
+User=dsh-sales
+Group=dsh-sales
+WorkingDirectory=/opt/dsh-sales-workbench
+StateDirectory=dsh-sales
+StateDirectoryMode=0700
+Environment=DSH_SALES_LAB_DATA=/var/lib/dsh-sales/data
+Environment=DSH_SALES_CORE_CONFIG=/etc/dsh-sales/core.json
+EnvironmentFile=/etc/dsh-sales/core.env
+ExecStart=/bin/bash /opt/dsh-sales-workbench/deploy/linux/launch-core.sh
+UMask=0077
+Restart=on-failure
+RestartSec=4
+TimeoutStopSec=160
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target

@@ -41,11 +41,12 @@ export function trackedLead(lead, at, { enabledAt }, period = lead && ownershipP
 
 export function createFirstResponse({ readConfig, readLocalEvidence, readArchiveEvidence = () => [],
   collectionEmployees, getLead, updateLead, transaction, legacyLinks, timeoutsFor = () => [], now = Date.now }) {
-  function collect(leads, at, manualOnly = false) {
+  function collect(leads, at, manualOnly = false, scopeLocalEvidence = false) {
     const timing = firstResponseTiming(readConfig().notify);
     const periods = leads.map(lead => [lead, ownershipPeriods(lead)]);
     const enrolled = !manualOnly && periods.some(([lead, rows]) => rows.some(row => trackedLead(lead, at, timing, row)));
-    const evidence = enrolled ? readLocalEvidence() : { byTarget: new Map(), unmatched: new Map() };
+    const owners = scopeLocalEvidence ? [...new Set(periods.flatMap(([, rows]) => rows.map(row => row.owner?.id).filter(Boolean)))].sort() : undefined;
+    const evidence = enrolled ? readLocalEvidence(owners) : { byTarget: new Map(), unmatched: new Map() };
     const employees = new Map(enrolled ? collectionEmployees().map(row => [row.ownerId, row]) : []);
     const links = new Map(enrolled && legacyLinks ? legacyLinks.entries() : []);
     const byCustomer = Map.groupBy(links.values(), row => row.customerId);
@@ -81,26 +82,27 @@ export function createFirstResponse({ readConfig, readLocalEvidence, readArchive
           naturalMinutes: rounded(replied - entered), workingMinutes, confirmedByClick: Boolean(click), confirmedAt: click?.at ?? null,
           metSla: elapsed <= timing.stages.at(-1) * minute };
       }
-      if (messages.some(row => outgoingMessageKind(row) === 'unknown')) return { ...base, state: 'unknown', reason: 'unverified-message-type' };
       const employee = employees.get(ownerId);
       const cutoff = employee?.evidenceCutoffAt === undefined ? employee?.lastSuccessAt : employee.evidenceCutoffAt;
       const asOf = Math.min(end, at);
-      const elapsed = workingResponseClock(entered, asOf, timing.hours).elapsed;
+      const { elapsed, working } = workingResponseClock(entered, asOf, timing.hours);
+      const clock = { working, elapsedWorkingMinutes: rounded(elapsed) };
+      if (messages.some(row => outgoingMessageKind(row) === 'unknown')) return { ...base, ...clock, state: 'unknown', reason: 'unverified-message-type' };
       const fresh = cutoff >= Math.max(entered, asOf - urgentFreshness) && cutoff <= at;
       const matched = local?.matched || archive.length || linked.length;
-      if (matched && fresh) return { ...base, state: 'waiting', elapsedWorkingMinutes: rounded(elapsed),
+      if (matched && fresh) return { ...base, ...clock, state: 'waiting',
         metSla: elapsed >= timing.stages.at(-1) * minute ? false : null };
       const candidates = (evidence.unmatched.get(ownerId) || []).filter(row =>
         !links.has(row.id) && inPeriod(row.firstAt) && row.messages.some(message => humanOutgoing(message) && inPeriod(message.at)));
-      return { ...base, state: 'unknown', reason: candidates.length ? 'possible-reply' :
+      return { ...base, ...clock, state: 'unknown', reason: candidates.length ? 'possible-reply' :
         matched ? 'collection-not-fresh' : 'unmatched',
         ...(candidates.length && { claimIds: candidates.filter(row => row.claim).map(row => row.id) }),
         ...(legacyLinks && candidates.some(row => !row.claim) && { legacyIds: candidates.filter(row => !row.claim).map(row => row.id) }) };
     })]));
   }
 
-  function snapshot(leads, at = now()) {
-    return new Map([...collect(leads, at)].map(([id, rows]) => [id, rows.at(-1)]));
+  function snapshot(leads, at = now(), { scopeLocalEvidence = false } = {}) {
+    return new Map([...collect(leads, at, false, scopeLocalEvidence)].map(([id, rows]) => [id, rows.at(-1)]));
   }
 
   function ownedLead(id, personId) {

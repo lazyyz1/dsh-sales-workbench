@@ -14,6 +14,8 @@ import { buildClient } from '../scripts/build-client.mjs';
 import { routeFor } from '../sales-inbox/core/routes.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createWeComDaemon } from '../sales-inbox/core/wecom-daemon.mjs';
+import { apply as applyBossBoard } from '../boss-board/index.js';
+import { normalizeClientIp, readSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
 import { apply } from '../sales-inbox/index.js';
 import { startWorkbenchServer } from '../sales-inbox/server.mjs';
 import { createServiceLogger } from '../sales-inbox/service-log.mjs';
@@ -27,6 +29,7 @@ import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 
 const isolatedFetch = async url => { throw new Error('Unexpected external request: ' + new URL(url).origin); };
 const proxyToken = 'isolated_workbench_test_token_123456789';
+const fixtureConfigKey = 'a'.repeat(64);
 const due = Date.parse('2026-11-20T13:00:00.000Z');
 const owner = { id: 'employee-fixture', name: '销售样本' };
 const logger = { log: console.log, warn: console.warn, error: console.error };
@@ -57,6 +60,7 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
   const corpId = 'wwM5Fixture';
   let service;
   let hrMode = 'ok';
+  let hrCalls = 0;
   let salesperson;
   t.after(async () => { await service?.stop(); rmSync(folder, { recursive: true, force: true }); });
   const gateway = await configureGateway(folder);
@@ -66,6 +70,7 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
     compatPlatformVersion: platformVersion, storageScope: id, permissions, bossBoardProvider });
   const departments = [
     makeManifest('hr', { schemaVersion: 1, read(args, context) {
+      hrCalls++;
       assert.equal(args.schemaVersion, 1);
       assert.equal(args.timezone, 'Asia/Shanghai');
       assert.equal(args.personIds.includes(salesperson.id), true);
@@ -88,16 +93,21 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
       env: { DSH_SALES_CONFIG_KEY: 'a'.repeat(64) }, createFeishuLogin: () => ({ teamAppId: () => appId }) } });
   const storage = initializeWorkbench(folder);
   const accounts = createSalesAccounts({ storage, now: clock.now });
+  const fixtureRole = (id, role, team) => storage.transaction(() => storage.read(db =>
+    db.prepare('INSERT OR REPLACE INTO people_access VALUES (?, ?, ?)').run(id, JSON.stringify([role].flat()), JSON.stringify([team]))));
   const add = async (name, role) => {
-    const authorize = () => accounts.loginCompanyFeishu({ appId, tenantKey: tenant.tenantKey, openId: 'ou_m5_' + name, name }, tenant, true);
+    const identity = { appId, tenantKey: tenant.tenantKey, openId: 'ou_m5_' + name, name };
+    const authorize = () => accounts.loginCompanyFeishu(identity, tenant, true);
     const { person } = await authorize().json();
-    accounts.directory.manage(person.id, 'm5-fixture', 'access', { roles: [role], teamIds: ['sales'] });
+    fixtureRole(person.id, role, 'sales');
     const response = authorize();
     assert.match(response.headers.get('set-cookie'), /Path=\/;/);
     return { ...person, cookie: sessionCookie(response.headers.get('set-cookie')) };
   };
   const boss = await add('boss', 'boss');
   const hr = await add('hr', 'hr_admin');
+  const hrAndSales = await add('hr-and-sales', ['hr_admin', 'sales_rep']);
+  const salesAdmin = await add('legacy-admin', 'admin');
   const admin = await add('platform-admin', 'platform_admin');
   const second = await add('new-owner', 'sales_rep');
   salesperson = await add('seller', 'sales_rep');
@@ -137,11 +147,27 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
   assert.equal(sales.label, '增长与销售');
   const staff = sales.members.find(row => row.personId === salesperson.id);
   assert.equal(staff.attendance, 'present');
+  assert.equal(hrCalls, 1, 'sales-only v1 reuses attendance from the v1 root');
   assert.equal(staff.deviceOnline, null);
   assert.ok(sales.focus.some(row => row.id === id));
-  const hrSales = await get(bossSalesPath, hr);
-  assert.equal(hrSales.status, 200);
-  assert.doesNotMatch(hrSales.text, /涉密客资名|riskCategory|proof|\bquote\b/);
+  const fullPaths = [bossBoardPath, bossBoardPath + '/board', '/sales/team-api/boss-board'];
+  const salesPaths = [bossSalesPath, '/sales/team-api/boss-board-sales'];
+  for (const person of [hr, hrAndSales, boss, salesAdmin]) {
+    for (const path of [...fullPaths, ...salesPaths]) {
+      const response = await get(path, person);
+      assert.equal(response.status, 200, response.text);
+      const body = JSON.parse(response.text);
+      const department = fullPaths.includes(path) ? body.departments.find(row => row.department === 'sales') : body;
+      if (person === hr || person === hrAndSales) {
+        assert.equal(department.status, 'forbidden', path);
+        for (const key of ['metrics', 'focus', 'members', 'alerts', 'sections']) assert.deepEqual(department[key] ?? [], [], path);
+        assert.doesNotMatch(response.text, /涉密客资名|sales\.funnel|riskCategory|proof|\bquote\b/);
+      } else {
+        assert.ok(department.metrics.length, path);
+        assert.ok(department.focus.some(row => row.id === id), path);
+      }
+    }
+  }
   assert.equal((await get('/sales/team-api/chat?lead=' + id, hr)).status, 403);
   assert.equal((await get('/sales/team-api/behavior-quality', hr)).status, 403);
   const evidence = await request(gateway.origin, '/sales/team-api/behavior-quality', {
@@ -150,7 +176,7 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
   assert.equal(evidence.status, 403);
   storage.updateCustomer(id, customer => ({ ...customer, owner: { id: second.id, name: second.name },
     events: [{ type: 'handoff', fromOwner: transferred.owner, at: atFixture }] }));
-  accounts.directory.manage(salesperson.id, 'm5-fixture', 'access', { roles: ['am_rep'], teamIds: ['am'] });
+  fixtureRole(salesperson.id, 'am_rep', 'am');
   const moved = JSON.parse((await get(bossSalesPath, boss)).text);
   assert.ok(moved.focus.some(row => row.personId === second.id));
   assert.equal(moved.members.find(row => row.personId === salesperson.id).businessActivity.newCustomers, 1);
@@ -205,6 +231,17 @@ const routeRequest = (path, options) => new Request('http://localhost:4777' + pa
 const sessionCookie = header => header.split(';')[0];
 const jsonHeaders = origin => ({ origin, 'content-type': 'application/json' });
 
+async function assertHarnessTeamLink(origin) {
+  const query = new URLSearchParams({ setup: '1', customer: '客户 A&/?', quality: 'Q+1#detail', ignored: 'value' });
+  const path = '/sales/team?' + query;
+  const redirect = await request(origin, path, { headers: { 'sec-fetch-dest': 'document' } });
+  assert.equal(redirect.status, 302);
+  assert.equal(redirect.headers['cache-control'], 'no-store');
+  assert.equal(redirect.headers.location, '/?' + new URLSearchParams({ 'sales-entry': 'setup',
+    customer: query.get('customer'), quality: query.get('quality') }));
+  assert.equal((await request(origin, path, { headers: { 'sec-fetch-dest': 'iframe' } })).status, 200);
+}
+
 test('core dependency graph uses only built-ins and local workbench files and the plugin stays under 300 lines', () => {
   const directory = new URL('../sales-inbox/core/', import.meta.url);
   const files = new Set();
@@ -216,13 +253,15 @@ test('core dependency graph uses only built-ins and local workbench files and th
     for (const [, name] of imports) {
       if (name.startsWith('node:')) continue;
       assert.ok(name.startsWith('.'), file.href + ' imports ' + name);
-      scan(new URL(name, file));
+      const target = new URL(name, file);
+      assert.ok(target.href.startsWith(new URL('../sales-inbox/', import.meta.url).href), file.href + ' imports ' + name);
+      scan(target);
     }
     assert.doesNotMatch(source, /\brequire\s*\(\s*['"](?:@deepseek-ai\/|dsh[-/]|cordis)/);
   }
   for (const file of readdirSync(directory).filter(file => file.endsWith('.mjs'))) scan(new URL(file, directory));
   const plugin = readFileSync(new URL('../sales-inbox/index.js', import.meta.url), 'utf8');
-  assert.ok(plugin.trimEnd().split(/\r?\n/).length <= 300);
+  assert.ok(plugin.trimEnd().split(/\r?\n/).length < 300);
 });
 
 test('approved resident intake survives portrait acceptance while unrelated jobs stay paused', async () => {
@@ -234,7 +273,7 @@ test('approved resident intake survives portrait acceptance while unrelated jobs
   let service;
   try {
     writeFileSync(join(folder, 'portrait-acceptance.local'), 'acceptance');
-    const settings = createWorkbenchConfig(folder);
+    const settings = createWorkbenchConfig(folder, { env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey } });
     settings.setMany({
       'legacy-config-v1': true,
       worker: { corpId, secret: 'fixture-only-secret-test', newFriendFeishu: { enabled: true, chatId, enabledAt: since } },
@@ -242,13 +281,13 @@ test('approved resident intake survives portrait acceptance while unrelated jobs
       dossier: { table, rows: {} },
       residentWeComIntake: approval,
     });
-    service = await startWorkbenchServer({ dataDir: folder, clock, fetch: isolatedFetch, config: { port: 0, syncDaemon: false } });
+    service = await startWorkbenchServer({ dataDir: folder, clock, fetch: isolatedFetch, config: { port: 0, syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey } } });
     assert.deepEqual(service.health().scheduler.timers, ['wecom-new-friend', 'intake']);
     assert.equal(service.health().feishu.readOnly, true);
     await service.stop();
 
     settings.setMany({ residentWeComIntake: { ...approval, enabled: false } });
-    service = await startWorkbenchServer({ dataDir: folder, clock, fetch: isolatedFetch, config: { port: 0, syncDaemon: false } });
+    service = await startWorkbenchServer({ dataDir: folder, clock, fetch: isolatedFetch, config: { port: 0, syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey } } });
     assert.deepEqual(service.health().scheduler.timers, []);
   } finally {
     await service?.stop();
@@ -262,18 +301,21 @@ test('standalone health reports each subsystem, tracks all timers and releases t
   let service;
   try {
     service = await startWorkbenchServer({ dataDir: folder, clock, fetch: isolatedFetch,
-      config: { port: 0, env: { DEEPSEEK_API_KEY: 'fixture-model-key', DSH_SALES_FEISHU_APP_ID: 'cli_fixture',
+      config: { port: 0, env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey, DEEPSEEK_API_KEY: 'fixture-model-key', DSH_SALES_FEISHU_APP_ID: 'cli_fixture',
         DSH_SALES_FEISHU_APP_SECRET: 'fixture-secret' } } });
     const response = await fetch(service.origin + '/healthz');
     assert.equal(response.status, 200);
     const state = await response.json();
     assert.deepEqual(state, {
       storage: { status: 'ready' },
-      scheduler: { running: true, timers: ['audio-transcription', 'notifications', 'intake', 'daily-upload', 'customer-analysis', 'wecom-sync'], inFlight: 0 },
-      wecomSync: { status: 'unconfigured' }, feishu: { mode: 'app', login: 'unconfigured' }, model: { configured: true },
+      scheduler: { running: true, timers: ['ai-table-fill', 'ai-table-basics', 'deal-suggest', 'claims-auto',
+        'audio-transcription', 'notifications', 'intake', 'daily-upload', 'customer-analysis', 'wecom-sync'], inFlight: 0 },
+      wecomSync: { status: 'unconfigured' }, feishu: { mode: 'app', login: 'unconfigured' },
+      feishuBot: { mode: 'off', aiMode: 'rules', state: 'off', lastAckAt: null, failures: 0, nextReconnectAt: null, pendingReplies: 0 },
+      model: { configured: true },
     });
     assert.doesNotMatch(JSON.stringify(state), /fixture-model-key|fixture-secret/);
-    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [2000, 15000, 5000, 60000, 10000, 15000]);
+    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [60000, 120000, 300000, 120000, 2000, 15000, 5000, 60000, 10000, 15000]);
     for (const timer of clock.timers.values()) timer.task();
     await service.stop();
     await service.stop();
@@ -294,7 +336,8 @@ test('standalone command line starts from the requested JSON and logs the alloca
   let exited;
   try {
     const config = join(folder, 'config with spaces.json');
-    writeFileSync(config, JSON.stringify({ port: 0, syncDaemon: false, env: { DEEPSEEK_API_KEY: '' } }));
+    writeFileSync(config, JSON.stringify({ port: 0, syncDaemon: false,
+      env: { DEEPSEEK_API_KEY: '', DSH_SALES_CONFIG_KEY: fixtureConfigKey } }));
     const entry = fileURLToPath(new URL('../sales-inbox/server.mjs', import.meta.url));
     child = spawn(process.execPath, [entry, '--data-dir', folder, '--config', config], {
       stdio: 'ignore', windowsHide: true,
@@ -361,7 +404,7 @@ test('standalone gateway preserves TLS, allowed employee routes, origin policy, 
   let service;
   try {
     const gateway = await configureGateway(folder);
-    service = await startWorkbenchServer({ dataDir: folder, config: { port: 0, syncDaemon: false, env: {} },
+    service = await startWorkbenchServer({ dataDir: folder, config: { port: 0, syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey } },
       clock: clockFixture(), fetch: isolatedFetch });
     const page = await request(gateway.origin, '/sales/team', { headers: { 'sec-fetch-dest': 'document' } });
     assert.equal(page.status, 200);
@@ -400,7 +443,7 @@ test('standalone allows only authenticated loopback sync callbacks and retires f
     const secret = 'wecom-fixture-that-does-not-call-network';
     const signed = createHash('sha256').update('sales-wecom-import:' + secret).digest('hex');
     writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ corpId: 'wwFixture', secret }));
-    service = await startWorkbenchServer({ dataDir: folder, config: { port: 0, syncDaemon: false, env: {}, proxyToken }, fetch: isolatedFetch });
+    service = await startWorkbenchServer({ dataDir: folder, config: { port: 0, syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey }, proxyToken }, fetch: isolatedFetch });
     assert.equal((await request(service.origin, '/sales/api/lead')).status, 401);
     assert.equal((await request(service.origin, '/sales/api/lead', { localAddress: '127.0.0.2', headers: { 'x-sales-pilot': signed } })).status, 403);
     assert.equal((await request(service.origin, '/sales/api/lead', { headers: { 'x-sales-pilot': signed, origin: service.origin } })).status, 401);
@@ -421,13 +464,15 @@ test('standalone allows only authenticated loopback sync callbacks and retires f
   }
 });
 
-async function harness(t, env, tools) {
+async function harness(t, env, tools, { bossBoard = false } = {}) {
   const names = ['DSH_SALES_LAB_DATA', 'DSH_SALES_CORE_URL', 'DSH_SALES_CORE_PROXY_TOKEN',
-    'DSH_SALES_PREPARE_HOST', 'DSH_SALES_WORKER_HOME', 'DSH_SALES_ARCHIVE_HOME'];
+    'DSH_SALES_PREPARE_HOST', 'DSH_SALES_WORKER_HOME', 'DSH_SALES_ARCHIVE_HOME',
+    'DSH_SALES_CORE_CONFIG', 'DSH_SALES_CONFIG_KEY', 'DSH_BOSS_BOARD_CONFIG', 'DSH_BOSS_BOARD_DEPARTMENTS_JSON'];
   for (const name of names) {
     const previous = process.env[name];
-    if (env[name] === undefined) delete process.env[name];
-    else process.env[name] = env[name];
+    const value = name === 'DSH_SALES_CONFIG_KEY' ? fixtureConfigKey : env[name];
+    if (value === undefined) delete process.env[name];
+    else process.env[name] = value;
     t.after(() => { if (previous === undefined) delete process.env[name]; else process.env[name] = previous; });
   }
   const disposers = [];
@@ -445,12 +490,17 @@ async function harness(t, env, tools) {
       requestRejection: req => req.headers.cookie === 'harness_session=fixture' ? undefined : 401,
       fetch: { register: route => { registered.set(route.path, route.fetch); } },
     },
-    webServer: { protocol: 'http:', register: route => { web.set(route.path, route.handler); return () => web.delete(route.path); } },
+    webServer: { protocol: 'http:', register: route => {
+      assert.equal(web.has(route.path), false, 'duplicate web handler for ' + route.path);
+      web.set(route.path, route.handler);
+      return () => web.delete(route.path);
+    } },
   };
   apply(context);
+  if (bossBoard) applyBossBoard(context);
   const server = createServer((req, res) => {
-    const spec = routeFor(new URL(req.url, 'http://localhost').pathname);
-    const handle = web.get(spec?.path);
+    const pathname = new URL(req.url, 'http://localhost').pathname;
+    const handle = web.get(pathname) || web.get(routeFor(pathname)?.path);
     if (handle) return handle(req, res);
     res.writeHead(404);
     res.end();
@@ -464,11 +514,18 @@ test('plugin defaults to an in-process core and rejects caller-selected audio to
   const folder = tempRoot();
   const executed = [];
   try {
-    const { registered } = await harness(t, { DSH_SALES_LAB_DATA: folder, DSH_SALES_PREPARE_HOST: '0',
+    const { registered, origin } = await harness(t, { DSH_SALES_LAB_DATA: folder, DSH_SALES_PREPARE_HOST: '0',
       DSH_SALES_ARCHIVE_HOME: folder, DSH_SALES_WORKER_HOME: folder }, {
       get(name) { return name === 'audio_transcribe' ? {} : undefined; },
       async execute(call) { executed.push(call); return { isError: false, value: 'mock transcription' }; },
-    });
+    }, { bossBoard: true });
+    for (const path of [bossBoardPath, bossBoardPath + '/board', bossBoardPath + '/departments', bossSalesPath]) {
+      const result = await registered.get(path)(routeRequest(path));
+      assert.equal(result.status, 200);
+      assert.equal((await request(origin, path, { headers: { cookie: 'harness_session=fixture' } })).status, 200);
+      assert.doesNotMatch(JSON.stringify(await result.json()), /"(?:department|id)":"sales"[^}]*"status":"forbidden"/);
+    }
+    await assertHarnessTeamLink(origin);
     const leads = await registered.get('/api/sales/lead')(routeRequest('/api/sales/lead'));
     assert.equal((await leads.json()).transcriptionAvailable, true);
     assert.ok(readdirSync(folder).includes('workbench.sqlite'));
@@ -494,8 +551,9 @@ test('Harness proxy maps only admitted manager requests, preserves worker and se
     });
     const secret = 'fixture-worker-secret-no-network';
     writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ secret, corpId: 'wwFixture' }));
-    service = await startWorkbenchServer({ dataDir: folder, clock: clockFixture(), config: { port: 0, env: {}, proxyToken, syncDaemon: false } });
+    service = await startWorkbenchServer({ dataDir: folder, clock: clockFixture(), config: { port: 0, env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey }, proxyToken, syncDaemon: false } });
     const harnessPlugin = await harness(t, { DSH_SALES_CORE_URL: service.origin, DSH_SALES_CORE_PROXY_TOKEN: proxyToken });
+    await assertHarnessTeamLink(harnessPlugin.origin);
     const dailyPath = '/api/sales/daily';
     const daily = await harnessPlugin.registered.get(dailyPath)(routeRequest(dailyPath + '?actor=employeeA',
       { headers: { 'x-sales-actor': 'employeeA', authorization: 'Bearer not-the-proxy-token' } }));
@@ -622,7 +680,7 @@ test('Feishu OAuth rejects wrong and expired state and issues the same account s
     };
     let challenge;
     service = await startWorkbenchServer({ dataDir: folder, clock, fetch: fetchImpl,
-      config: { port: 0, syncDaemon: false, env: {}, proxyToken,
+      config: { port: 0, syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey }, proxyToken,
         feishuOAuth: { appId: app.id, appSecret: app.secret, redirectUrl: redirect } } });
     const plugin = await harness(t, { DSH_SALES_CORE_URL: service.origin, DSH_SALES_CORE_PROXY_TOKEN: proxyToken });
     const post = (route, cookie) => request(plugin.origin, '/sales/team-api/' + route, { body: {},
@@ -761,4 +819,107 @@ test('the daemon reuses its PID, restarts once and stops its owned worker', asyn
     await daemon.stop();
     rmSync(folder, { recursive: true, force: true });
   }
+});
+
+test('standalone gateway serves Boss Board with scoped team cookies while Harness proxy uses protected loopback endpoints', async t => {
+  const folder = tempRoot();
+  let service;
+  t.after(async () => { await service?.stop(); rmSync(folder, { recursive: true, force: true }); });
+  const gateway = await configureGateway(folder);
+  const tenant = { tenantKey: 'boss-gateway-fixture' };
+  const appId = 'cli_boss_gateway';
+  writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify(tenant));
+  service = await startWorkbenchServer({ dataDir: folder, fetch: isolatedFetch, clock: clockFixture(), config: {
+    port: 0, cloud: true, proxyToken, env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey },
+    createFeishuLogin: () => ({ teamAppId: () => appId }),
+  } });
+  const storage = initializeWorkbench(folder);
+  const accounts = createSalesAccounts({ storage, now: () => due });
+  async function cookie(role) {
+    const login = () => accounts.loginCompanyFeishu({ appId, tenantKey: tenant.tenantKey, openId: 'ou_' + role, name: role }, tenant, true);
+    const { person } = await login().json();
+    storage.transaction(() => storage.read(db => db.prepare('INSERT OR REPLACE INTO people_access VALUES (?, ?, ?)')
+      .run(person.id, JSON.stringify([role]), '["sales"]')));
+    return sessionCookie(login().headers.get('set-cookie'));
+  }
+  const paths = [bossBoardPath, bossBoardPath + '/board', bossBoardPath + '/departments', bossSalesPath];
+  assert.equal((await request(gateway.origin, '/boss-board')).status, 200);
+  assert.equal((await request(gateway.origin, '/boss-board-static/web-entry.js')).status, 200);
+  const bossCookie = await cookie('boss');
+  const sellerCookie = await cookie('sales_rep');
+  const hrCookie = await cookie('hr_admin');
+  for (const path of paths) {
+    assert.equal((await request(gateway.origin, path)).status, 401);
+    assert.equal((await request(gateway.origin, path, { headers: { cookie: sellerCookie } })).status, 403);
+    assert.equal((await request(gateway.origin, path, { headers: { cookie: bossCookie } })).status, 200);
+    assert.equal((await request(service.origin, path, { headers: { cookie: bossCookie } })).status,
+      [bossBoardPath, bossSalesPath].includes(path) ? 200 : 404);
+  }
+  for (const name of ['', '/board', '/departments', '/departments/sales']) {
+    const path = '/internal/boss-board/harness/v1' + name;
+    assert.equal((await request(service.origin, path)).status, 401);
+    assert.equal((await request(service.origin, path, { headers: { authorization: 'Bearer ' + proxyToken } })).status, 200);
+    assert.equal((await request(gateway.origin, path, { headers: { authorization: 'Bearer ' + proxyToken } })).status, 404);
+  }
+  const proxy = await harness(t, { DSH_SALES_CORE_URL: service.origin, DSH_SALES_CORE_PROXY_TOKEN: proxyToken },
+    undefined, { bossBoard: true });
+  assert.equal((await request(proxy.origin, paths[0], { headers: { authorization: 'Bearer ' + proxyToken } })).status, 401);
+  assert.equal((await request(proxy.origin, paths[0], { headers: { cookie: 'harness_session=fixture' } })).status, 200);
+  const addressed = await request(proxy.origin, bossSalesPath, { headers: { cookie: hrCookie } });
+  assert.equal(addressed.status, 200);
+  assert.equal(JSON.parse(addressed.text).status, 'forbidden');
+  for (const path of paths) {
+    assert.equal((await proxy.registered.get(path)(routeRequest(path + '?range=week'))).status, 200);
+  }
+  await service.stop();
+  assert.equal((await proxy.registered.get(paths[0])(routeRequest(paths[0]))).status, 503);
+});
+
+test('reverseProxy authenticates CIDR and canonical client IP before login and collector pairing rate limits', async t => {
+  const folder = tempRoot();
+  let service;
+  t.after(async () => { await service?.stop(); rmSync(folder, { recursive: true, force: true }); });
+  const reserved = createServer();
+  const port = await listener(reserved);
+  await close(reserved);
+  const upstream = 'http://127.0.0.1:' + port;
+  const origin = 'https://office.example';
+  const secret = 'reverse_proxy_fixture_secret_123456789';
+  const reverseProxy = { trustedCidrs: ['127.0.0.1/32'], clientIpHeader: 'X-Sales-Client-IP',
+    authHeader: 'X-Sales-Proxy-Auth', authSecret: secret };
+  const gateway = { origin, port, reverseProxy };
+  assert.equal(readSalesGateway({ ...gateway, reverseProxy: { ...reverseProxy, trustedCidrs: ['0.0.0.0/0'] } }), null);
+  assert.equal(readSalesGateway({ ...gateway, reverseProxy: { ...reverseProxy, trustedCidrs: ['not-ip/32'] } }), null);
+  assert.equal(normalizeClientIp('::ffff:192.0.2.9'), '192.0.2.9');
+  assert.equal(normalizeClientIp('::ffff:c000:209'), '192.0.2.9');
+  assert.equal(normalizeClientIp('192.0.2.9, 192.0.2.10'), null);
+  service = await startWorkbenchServer({ dataDir: folder, clock: clockFixture(), fetch: isolatedFetch,
+    config: { port: 0, cloud: true, gateway, env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey },
+      createFeishuLogin: () => ({ teamAppId: () => 'cli_fixture', web: () => new Response('{}', { headers: {
+        'content-type': 'application/json', 'set-cookie': 'sales_workbench=' + 'a'.repeat(32) + '; Path=/; HttpOnly; SameSite=Strict',
+      } }) }),
+    } });
+  const head = (ip, extra = {}) => ({ host: 'office.example', ...jsonHeaders(origin),
+    'x-sales-client-ip': ip, 'x-sales-proxy-auth': secret, ...extra });
+  const login = (ip, extra, localAddress) => request(upstream, '/sales/team-api/feishu-start', { body: {}, headers: head(ip, extra), localAddress });
+  assert.equal((await login('192.0.2.9', { 'x-sales-proxy-auth': 'wrong' })).status, 403);
+  assert.equal((await login('192.0.2.9, 192.0.2.8')).status, 403);
+  assert.equal((await login(['192.0.2.9', '192.0.2.8'])).status, 403);
+  assert.equal((await login('192.0.2.9', {}, '127.0.0.2')).status, 403);
+  const response = await login('192.0.2.9');
+  assert.equal(response.status, 200);
+  assert.match(response.headers['set-cookie'][0], /HttpOnly; SameSite=Strict; Secure/);
+  for (let i = 0; i < 11; i++) assert.notEqual((await login('::ffff:192.0.2.9')).status, 429);
+  assert.equal((await login('192.0.2.9', { 'x-forwarded-for': '192.0.2.8', 'cf-connecting-ip': '192.0.2.8' })).status, 429);
+  assert.notEqual((await login('192.0.2.8')).status, 429);
+  const pair = (ip, i) => request(upstream, '/sales/team-api/collector-device', {
+    body: { action: 'begin', nonce: String(i).padStart(43, 'a'), name: 'Fixture computer' }, headers: head(ip),
+  });
+  for (let i = 0; i < 16; i++) {
+    const result = await pair('192.0.2.9', i);
+    assert.equal(result.status, 200, result.text);
+  }
+  assert.equal((await pair('::ffff:192.0.2.9', 16)).status, 429);
+  assert.equal((await pair('192.0.2.8', 16)).status, 200);
+  assert.equal((await request(upstream, '/api/hr/test', { headers: head('192.0.2.8') })).status, 404);
 });

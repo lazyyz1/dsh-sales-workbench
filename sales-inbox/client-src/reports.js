@@ -44,7 +44,7 @@
       const syncLabel = customer?.queued?.issue || (customer?.queued ? '已排入自动同步' : null) ||
         { unconfigured: '飞书客户主表尚未配置', 'not-uploaded': '尚未上传',
         synced: receipt?.written === false ? '已核对，无需写入' : '已上传', updated: '有更新待上传',
-        'needs-review': '待核对上次同步', retryable: '上次未发送，可重试' }[customer?.syncState];
+        'needs-review': '上次同步情况待确认', retryable: '上次未发送，可重试' }[customer?.syncState];
       return h('section', { className: 'sales-daily', 'aria-label': '飞书客户主表' },
         h('div', { className: 'sales-sync-head' },
           h('h2', null, '飞书客户主表'),
@@ -66,7 +66,7 @@
         error && h('div', { className: 'sales-actions' }, caption(error, { role: 'alert' }),
           !customer && button('重新读取', { onClick: () => setRevision(value => value + 1) })),
         syncLabel && h('p', { role: 'status', className: 'sales-master-receipt' },
-          syncLabel + (receipt?.at ? ' · 上次核验 ' + when(receipt.at) : '') +
+          syncLabel + (receipt?.at ? ' · 上次检查 ' + when(receipt.at) : '') +
             (receipt?.protectedCount ? ' · 保留 ' + receipt.protectedCount + ' 项原值' : '')),
         fillPreview?.id === id && h('section', { className: 'sales-section', 'aria-label': '飞书填充差异' },
           h('h3', null, '飞书填充差异'),
@@ -103,6 +103,156 @@
             button('打开客户卡', { disabled: busy, onClick: () => onCustomer(customer.id) }))));
     }
 
+    // 成交：AI 从聊天里发现的「可能成交」等销售确认；下面列最近 30 天确认过的成交
+    function DealsPanel({ role, today, onCustomer, onChanged }) {
+      const [state, setState] = useState(null);
+      const [error, setError] = useState('');
+      const [busy, setBusy] = useState('');
+      const [edits, setEdits] = useState({});
+      const [revision, setRevision] = useState(0);
+      const currentRequest = useRef(null);
+      const refresh = () => setRevision(value => value + 1);
+      useEffect(() => {
+        const controller = new AbortController();
+        currentRequest.current = controller;
+        setState(null);
+        setEdits({});
+        setBusy('');
+        setError('');
+        void dailyRequest(role, null, controller.signal, 'deals').then(result => {
+          if (!controller.signal.aborted) setState({ role, ...result });
+        }, failure => {
+          if (!controller.signal.aborted) setError(failure.message);
+        });
+        return () => controller.abort();
+      }, [role, revision]);
+      async function act(body) {
+        const signal = currentRequest.current?.signal;
+        if (busy || signal?.aborted) return;
+        setBusy(body.dealId);
+        setError('');
+        try {
+          const result = await dailyRequest(role, body, signal);
+          if (signal?.aborted) return;
+          refresh();
+          await onChanged?.(result);
+        } catch (failure) {
+          if (!signal?.aborted) setError(failure.message);
+        } finally {
+          if (!signal?.aborted) setBusy('');
+        }
+      }
+      const scoped = state?.role === role ? state : null;
+      const pending = scoped?.pending || [];
+      const recent = scoped?.recent || [];
+      const edit = (id, key, value) => setEdits(current => ({ ...current, [id]: { ...current[id], [key]: value } }));
+      const money = value => '¥' + Number(value || 0).toLocaleString('zh-CN');
+      return h('section', { className: 'sales-deals', 'aria-label': '成交' },
+        h('div', { className: 'sales-actions' }, quietButton('刷新成交', { disabled: Boolean(busy), onClick: refresh })),
+        !scoped && !error && caption('正在读取成交…'),
+        scoped && !pending.length && !recent.length && caption('近期暂无成交'),
+        pending.length > 0 && h(Fragment, null,
+          h('h2', null, '可能成交了', h('small', null, 'AI 从聊天里看到的，确认后算进日报')),
+          ...pending.map(row => {
+            const draft = { amount: row.amount ?? '', paid: '', product: row.product || '', date: row.date, ...edits[row.id] };
+            return h('article', { key: row.id, className: 'sales-deal-card' },
+              h('div', { className: 'sales-deal-head' },
+                h('button', { type: 'button', className: 'sales-link-button', onClick: () => onCustomer?.(row.customerId) }, row.customerName),
+                h('small', null, [role === 'manager' && row.ownerName, row.date].filter(Boolean).join(' · '))),
+              row.quote && h('blockquote', null, '客户说：「' + row.quote + '」'),
+              row.canConfirm && h('div', { className: 'sales-deal-form' },
+                h('label', null, '产品', h('input', { value: draft.product, onChange: event => edit(row.id, 'product', event.target.value) })),
+                h('label', null, '成交金额', h('input', { inputMode: 'decimal', value: draft.amount, placeholder: '元', onChange: event => edit(row.id, 'amount', event.target.value) })),
+                h('label', null, '已收款', h('input', { inputMode: 'decimal', value: draft.paid, placeholder: '没收写 0', onChange: event => edit(row.id, 'paid', event.target.value) })),
+                h('label', null, '成交日期', h('input', { type: 'date', max: today, value: draft.date, onChange: event => edit(row.id, 'date', event.target.value) }))),
+              row.canConfirm && h('div', { className: 'sales-actions' },
+                button(busy === row.id ? '保存中…' : '确认成交', { className: 'sales-button sales-primary', disabled: Boolean(busy),
+                  onClick: () => void act({ action: 'deal-confirm', dealId: row.id, ...draft }) }),
+                quietButton('不是成交', { disabled: Boolean(busy), onClick: () => void act({ action: 'deal-dismiss', dealId: row.id }) })));
+          })),
+        recent.length > 0 && h('details', { className: 'sales-deal-recent', open: !pending.length },
+          h('summary', null, '最近 30 天成交 ' + recent.length + ' 单 · ' + money(recent.reduce((sum, row) => sum + Math.round((row.amount || 0) * 100), 0) / 100)),
+          h('ul', null, ...recent.map(row => h('li', { key: row.id },
+            h('span', null, h('b', null, row.customerName), h('small', null, [row.date, role === 'manager' && row.ownerName, row.product,
+              row.source === 'ai' ? 'AI 发现' : '手动登记'].filter(Boolean).join(' · '))),
+            h('span', { className: 'sales-actions' }, h('strong', null, money(row.amount)),
+              row.paid > 0 && h('small', null, '已收 ' + money(row.paid)),
+              row.canRevoke && quietButton('撤销', { disabled: Boolean(busy), onClick: async () => {
+                const reason = await askText('为什么撤销这笔成交？（比如退款、登记错了）');
+                if (reason?.trim()) void act({ action: 'deal-revoke', dealId: row.id, reason });
+              } })))))),
+        error && caption(error, { role: 'alert' }));
+    }
+
+    function DealRegister({ lead, role, today, canAdd, onSaved }) {
+      const [form, setForm] = useState(null);
+      const [busy, setBusy] = useState(false);
+      const inFlight = useRef(false);
+      const [note, setNote] = useState(null);
+      const [history, setHistory] = useState(null);
+      const [historyError, setHistoryError] = useState('');
+      const [revision, setRevision] = useState(0);
+      useEffect(() => {
+        const controller = new AbortController();
+        setHistoryError('');
+        void dailyRequest(role, null, controller.signal, 'deals', lead.id).then(result => {
+          if (!controller.signal.aborted) setHistory({ role, id: lead.id, deals: result.deals || [] });
+        }, failure => {
+          if (!controller.signal.aborted) setHistoryError(failure.message);
+        });
+        return () => controller.abort();
+      }, [lead.id, role, revision]);
+
+      async function save(body) {
+        if (inFlight.current) return;
+        inFlight.current = true;
+        setBusy(true);
+        setNote(null);
+        try {
+          const result = await dailyRequest(role, body);
+          const revoked = body.action === 'deal-revoke';
+          const date = result.deal?.date || body.date;
+          const text = revoked ? '已撤销 ' + date + ' 的成交，该日日报会更新'
+            : '已登记 ' + date + ' 成交，会算进该日日报';
+          if (revoked) setHistory(current => current && { ...current, deals: current.deals.filter(row => row.id !== body.dealId) });
+          else setForm(null);
+          setRevision(value => value + 1);
+          setNote({ text });
+          try { await onSaved?.(result); }
+          catch (failure) { setNote({ text: text + '。客户列表刷新失败：' + failure.message, error: true }); }
+        } catch (failure) { setNote({ text: failure.message, error: true }); }
+        finally { inFlight.current = false; setBusy(false); }
+      }
+      const confirmed = history?.role === role && history.id === lead.id ? history.deals : [];
+      const edit = key => event => setForm(current => ({ ...current, [key]: event.target.value }));
+      function open() {
+        const requestId = Array.from(crypto.getRandomValues(new Uint8Array(16)), byte => byte.toString(16).padStart(2, '0')).join('');
+        setNote(null);
+        setForm({ product: '', amount: '', paid: '', date: today, requestId });
+      }
+      return h('section', { className: 'sales-deal-register', 'aria-label': '成交' },
+        confirmed.length > 0 && h('div', { className: 'sales-deal-recent' },
+          h('h3', null, '已确认成交'),
+          h('ul', null, ...confirmed.map(row => h('li', { key: row.id },
+            h('span', null, row.date + ' · ¥' + row.amount + (row.product ? ' · ' + row.product : ''),
+              row.paid > 0 && h('small', null, '已收 ¥' + row.paid)),
+            row.canRevoke && quietButton('撤销', { disabled: busy, onClick: async () => {
+              const reason = await askText('为什么撤销这笔成交？（比如退款、登记错了）');
+              if (reason?.trim()) void save({ action: 'deal-revoke', dealId: row.id, reason });
+            } }))))),
+        canAdd && (form ? h('div', { className: 'sales-deal-form' },
+          h('label', null, '产品', h('input', { value: form.product, disabled: busy, onChange: edit('product'), placeholder: '比如：线下赋能营' })),
+          h('label', null, '成交金额', h('input', { inputMode: 'decimal', value: form.amount, disabled: busy, onChange: edit('amount'), placeholder: '元' })),
+          h('label', null, '已收款', h('input', { inputMode: 'decimal', value: form.paid, disabled: busy, onChange: edit('paid'), placeholder: '没收写 0' })),
+          h('label', null, '成交日期', h('input', { type: 'date', max: today, value: form.date, disabled: busy, onChange: edit('date') })),
+          h('div', { className: 'sales-actions' }, button(busy ? '保存中…' : '保存成交', { className: 'sales-button sales-primary', disabled: busy,
+            onClick: () => void save({ action: 'deal-add', id: lead.id, ...form }) }),
+            quietButton('取消', { disabled: busy, onClick: () => setForm(null) })))
+          : button('登记成交', { disabled: busy, onClick: open })),
+        historyError && caption('成交历史刷新失败：' + historyError, { role: 'alert' }),
+        note && caption(note.text, { role: note.error ? 'alert' : 'status' }));
+    }
+
     function DailyDashboard({ role, masterCustomers, masterConfigured, masterOpen, selectedId, onCustomer, canUploadDaily, onBack, timezone }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
@@ -135,7 +285,7 @@
       useEffect(() => {
         if (showMaster || role === 'manager') return;
         const request = new AbortController();
-        dailyRequest(role, null, request.signal, 'personnel-preview', null, yesterday)
+        dailyRequest(role, null, request.signal, 'receipt', null, yesterday)
           .then(result => setYesterdayUploaded(Boolean(result.receipt)), () => {});
         return () => request.abort();
       }, [role, showMaster, yesterday, revision]);
@@ -152,10 +302,12 @@
         try {
           const choices = report.pendingReviews.filter(item => batchChoices[item.kind + '|' + item.id])
             .map(({ kind, id }) => ({ kind, id, decision: 'none' }));
-          const { receipt } = await dailyRequest(role, { action, date,
+          const { receipt, groupNotice } = await dailyRequest(role, { action, date,
             version: report.batchVersion, decisions: choices });
-          setUploadFeedback({ text: receipt.mode === 'withdrawn' ? '飞书已读回撤回状态' :
-            receipt.mode === 'manual' ? '已人工定版' : receipt.created ? '已上传到飞书' : '飞书日报原行已更新' });
+          const text = receipt.mode === 'withdrawn' ? '飞书已读回撤回状态' :
+            receipt.mode === 'manual' ? '已锁定' : receipt.created ? '已上传到飞书' : '飞书日报原行已更新';
+          setUploadFeedback({ text: text + (groupNotice?.ok ? '，群播报已发送' :
+            groupNotice ? '，群播报失败：' + groupNotice.error : '') });
           setRevision(value => value + 1);
         } catch (error) {
           setUploadFeedback({ text: error.message, error: true });
@@ -178,8 +330,8 @@
       }
       const factActions = kind => ({
         onEdit: item => setEditor({ kind, item, override: Boolean(item.suggestion) }),
-        onRevoke: item => {
-          if (window.confirm('撤销后将更新该日期的日报，历史记录会保留。')) void editFact(kind, item, { operation: 'revoke' });
+        onRevoke: async item => {
+          if (await askConfirm('撤销后将更新该日期的日报，历史记录会保留。')) void editFact(kind, item, { operation: 'revoke' });
         },
       });
       if (showMaster) {
@@ -197,7 +349,7 @@
       const reviews = [['communication', report.reviews], ['appointment', report.appointments], ['diagnosis', report.diagnoses]]
         .flatMap(([kind, items]) => (items || []).map(item => ({ kind, item })));
       const pending = reviews.filter(({ item }) => item.needsConfirmation);
-      const automatic = reviews.filter(({ item }) => !item.needsConfirmation && (item.source === 'system' || item.sourceLabel === '系统判定'));
+      const automatic = reviews.filter(({ item }) => !item.needsConfirmation && (item.source === 'system' || item.sourceLabel === '系统判断'));
       const pendingByKey = new Map(report.pendingReviews.map(item => [item.kind + '|' + item.id, item]));
       const batchReady = report.pendingReviews.every(item => item.decision || batchChoices[item.kind + '|' + item.id]);
       const reviewCard = ({ kind, item }) => {
@@ -208,7 +360,7 @@
             ? checked => setBatchChoices(current => ({ ...current, [key]: checked })) : null,
           onUpdate: () => setRevision(value => value + 1) });
       };
-      const pendingNote = count => count ? count + ' 项待确认' : '已计入';
+      const pendingNote = count => count ? count + ' 项待确认' : '已算进去';
       const cells = (row, withBar) => report.metrics.map(({ id, status }) => {
         const reviewed = reviewedMetrics[id];
         const funnelValue = row[{ newLeads: 'newLeads', sale: 'sales', payment: 'payments' }[id]];
@@ -219,19 +371,21 @@
             ? h('span', { className: 'sales-conversation-count' }, h('strong', null, row[reviewed[0]]),
               row[reviewed[1]] > 0 && h('small', { className: 'sales-muted' }, row[reviewed[1]] + ' ' + reviewed[2]))
             : h('span', { className: 'sales-muted', 'aria-label': status },
-              funnelValue > 0 || status !== '缺来源' ? (funnelValue ?? '—') : '—');
+              funnelValue > 0 || status !== '缺来源' ? (funnelValue ?? '—') : '—',
+              id === 'sale' || id === 'payment' ? h('small', null, ' · ¥' + (row[id === 'sale' ? 'saleAmount' : 'paymentAmount'] || 0).toLocaleString('zh-CN')) : null);
         return h('td', { key: id }, value);
       });
       const showReceipts = role === 'manager' || teamMode;
       return h('section', { className: 'sales-daily', 'aria-label': role === 'manager' ? '团队日报' : '我的日报' },
-        canUploadDaily && h('div', { className: 'sales-daily-upload' }, button(uploading ? '正在上传…' : '确认并上传飞书', {
+        h(DealsPanel, { role, today, onCustomer, onChanged: () => setRevision(value => value + 1) }),
+        canUploadDaily && h('div', { className: 'sales-daily-upload' }, button(uploading ? '正在上传…' : '确认无误，上传到飞书', {
           className: 'sales-button sales-primary', disabled: uploading || !batchReady, onClick: () => void uploadDaily(),
-          title: batchReady ? undefined : '请先核对待确认事项',
+          title: batchReady ? undefined : '还有事没确认，先确认完',
         }), h('div', { className: 'sales-actions' },
-          quietButton('人工定版', { disabled: uploading || report.pendingReviews.length > 0,
-            onClick: () => { if (window.confirm('人工定版后，自动任务会跳过这份日报。')) void uploadDaily('daily-finalize'); } }),
+          quietButton('锁定日报', { disabled: uploading || report.pendingReviews.length > 0,
+            onClick: async () => { if (await askConfirm('锁定后，系统不会再自动改这份日报。')) void uploadDaily('daily-finalize'); } }),
           report.receipt && report.receipt.mode !== 'withdrawn' && quietButton('撤回日报', { disabled: uploading,
-            onClick: () => { if (window.confirm('将飞书原记录标记为已撤回。')) void uploadDaily('daily-withdraw'); } }))),
+            onClick: async () => { if (await askConfirm('将飞书原记录标记为已撤回。')) void uploadDaily('daily-withdraw'); } }))),
         h('div', { className: 'sales-toolbar sales-report-toolbar' },
           h('div', { className: 'sales-chips' },
             ...[[report.today, '今天 ' + report.today.slice(5).replace('-', '/')], [yesterday, '昨天' + (yesterdayUploaded ? ' · 已上传' : '')]]
@@ -242,10 +396,10 @@
               h('input', { type: 'date', 'aria-label': '选择日期', value: date, max: report.today, disabled: uploading,
                 onClick: event => { try { event.currentTarget.showPicker?.(); } catch { /* native date control remains available */ } },
                 onChange: event => { if (event.target.value) chooseDate(event.target.value); } }))),
-          h('div', { className: 'sales-actions' }, h('span', { className: 'sales-label' }, '跟进按聊天、补录和电话记录汇总'),
-            quietButton('刷新日报', { disabled: uploading, onClick: () => setRevision(value => value + 1) }))),
+          h('div', { className: 'sales-actions' }, h('span', { className: 'sales-label' }, '根据今天的聊天、补记和电话自动汇总'),
+            quietButton('刷新', { disabled: uploading, onClick: () => setRevision(value => value + 1) }))),
         h('div', { className: 'sales-stats', 'data-columns': 5 },
-          stat('新加微', report.totals.wechatAdded, '来自企微'),
+          stat('新加的好友', report.totals.wechatAdded, '企微里新加的'),
           stat('跟进客户', report.activityTotal?.followed ?? 0,
             '聊天 ' + (report.activityTotal?.chatFollowed ?? 0) + ' · 电话 ' + (report.activityTotal?.phoneCalls ?? 0) +
             ' 通 · 导入 ' + (report.activityTotal?.recordingsImported ?? 0) + ' 份'),
@@ -255,11 +409,11 @@
         uploadFeedback && caption(uploadFeedback.text, { role: uploadFeedback.error ? 'alert' : 'status' }),
         factError && caption(factError, { role: 'alert' }),
         h('div', { className: 'sales-section-title' }, h('h3', null, role === 'manager' ? '待确认' : '待你确认'),
-          h('span', null, '请核对原话和实际业务结果')),
-        pending.length ? h('div', { className: 'sales-review-list' }, ...pending.map(reviewCard)) : caption('暂无待确认事项。'),
+          h('span', null, 'AI 拿不准的，看一眼原话，点一下算不算')),
+        pending.length ? h('div', { className: 'sales-review-list' }, ...pending.map(reviewCard)) : caption('没有要确认的。'),
         h('details', { className: 'sales-disclosure' },
-          h('summary', null, '已自动计入 ' + automatic.length + ' 项 ', h('span', { className: 'sales-label' }, '· 点开查看和改判')),
-          automatic.length ? h('div', { className: 'sales-review-list' }, ...automatic.map(reviewCard)) : caption('暂无自动计入的事项。')),
+          h('summary', null, '系统已算进去 ' + automatic.length + ' 项 ', h('span', { className: 'sales-label' }, '· 点开可以查看、修改')),
+          automatic.length ? h('div', { className: 'sales-review-list' }, ...automatic.map(reviewCard)) : caption('系统还没算进去任何一项。')),
         editor && h('form', { key: editor.kind + ':' + editor.item.id, className: 'sales-form sales-card', ref: factEditor, onSubmit(event) {
           event.preventDefault();
           const fields = Object.fromEntries(new FormData(event.currentTarget));
@@ -291,10 +445,10 @@
             defaultValue: editor.item.confirmation?.reason || '' })),
           h('div', { className: 'sales-actions' }, button('保存事实', { type: 'submit', disabled: factBusy }),
             button('取消登记', { onClick: () => setEditor(null) }))),
-        report.manualTargets?.length > 0 && !editor && h('div', { className: 'sales-actions' }, quietButton('人工登记业务事实', {
+        report.manualTargets?.length > 0 && !editor && h('div', { className: 'sales-actions' }, quietButton('手动补一条（预约 / 诊断 / 成交）', {
           onClick: () => setEditor({ kind: 'communication', item: report.manualTargets[0] }),
         })),
-        h('details', { className: 'sales-disclosure' }, h('summary', null, '更多日报明细'),
+        h('details', { className: 'sales-disclosure' }, h('summary', null, '日报的其他内容'),
         h('div', { className: 'sales-daily' },
         report.availableDates.length > 0 && h('div', { className: 'sales-actions sales-personnel-dates', 'aria-label': '有记录的日期' },
           h('span', { className: 'sales-muted' }, '有记录的日期'),
@@ -316,9 +470,9 @@
               h('th', { scope: 'row' }, row.name), ...cells(row, true),
               h('td', null, activity?.followed ?? 0), h('td', null, activity?.chatFollowed ?? 0), h('td', null, activity?.manualFollowed ?? 0),
               h('td', null, activity?.followEvents ?? 0), h('td', null, activity?.phoneCustomers ?? 0),
-              showReceipts && h('td', null, activity?.dailyStatus || '未产生业务',
+              showReceipts && h('td', null, activity?.dailyStatus || '今天没业务',
                 activity?.syncState === 'updated' && caption('有更新待上传'),
-                httpsLink(receipt?.url) && h('a', { href: httpsLink(receipt.url), target: '_blank', rel: 'noreferrer' }, ' · 上次回执')));
+                httpsLink(receipt?.url) && h('a', { href: httpsLink(receipt.url), target: '_blank', rel: 'noreferrer' }, ' · 上次结果')));
           })),
           h('tfoot', null, h('tr', null, h('th', { scope: 'row' }, '合计'), ...cells(report.totals, false),
             ...['followed', 'chatFollowed', 'manualFollowed'].map(key => h('td', { key }, report.activityTotal?.[key] ?? 0)),
@@ -327,22 +481,22 @@
             showReceipts && h('td', null, activity.filter(item => item.receipt).length + ' / ' + report.rows.length))))),
         caption('表内按事实发生日和当时的负责人汇总，统计日期使用业务时间。'),
         report.leadCohort && h('section', { 'aria-label': '当日新增线索批次转化' }, h('h2', null, '当日新增线索批次转化'),
-          caption('截至 ' + report.today + ' 已核验：' +
+          caption('截至 ' + report.today + ' 已确认：' +
             [['size', '线索'], ['added', '加微'], ['communication', '有效沟通'], ['appointment', '预约'],
               ['diagnosis', '完成诊断'], ['sale', '成交'], ['payment', '付款']]
               .map(([key, label]) => label + ' ' + (report.leadCohort[key] ?? 0)).join(' · '))),
         report.firstResponse && h('section', { 'aria-label': '首响统计' }, h('h2', null, '首响统计'),
           h(FirstResponseReport, { rows: report.firstResponse })),
-        h('div', { className: 'sales-actions', role: 'group', 'aria-label': '日报事项筛选' },
-          ...[['all', '全部事项'], ['pending', role === 'manager' ? '待确认' : '待你确认'],
-            ...(role === 'manager' ? [['system', '系统判定']] : [])].map(([value, label]) =>
+        h('div', { className: 'sales-actions', role: 'group', 'aria-label': '筛选' },
+          ...[['all', '全部'], ['pending', role === 'manager' ? '待确认' : '待你确认'],
+            ...(role === 'manager' ? [['system', '系统判断']] : [])].map(([value, label]) =>
             button(label, { key: value, 'aria-pressed': reviewFilter === value, onClick: () => setReviewFilter(value) }))),
         h('div', { className: 'sales-review-list' }, ...reviews.filter(({ item }) => reviewFilter === 'all' ||
-          (reviewFilter === 'pending' ? item.needsConfirmation : item.source === 'system' || item.sourceLabel === '系统判定')).map(reviewCard)),
-        h('details', { className: 'sales-personnel-sources' }, h('summary', null, '查看统计口径和缺少的数据'),
+          (reviewFilter === 'pending' ? item.needsConfirmation : item.source === 'system' || item.sourceLabel === '系统判断')).map(reviewCard)),
+        h('details', { className: 'sales-personnel-sources' }, h('summary', null, '这些数是怎么算的'),
           h('dl', null, ...report.metrics.map(metric => h(Fragment, { key: metric.id },
             h('dt', null, h('strong', null, metric.label)), h('dd', { className: 'sales-muted' }, metric.detail))))))),
-        date === report.today && h(Fragment, null, h('h2', null, '到期与逾期待办'),
+        date === report.today && h(Fragment, null, h('h2', null, '今天该跟、已经过期的客户'),
           report.overdueDaily?.length > 0 && h('ul', { 'aria-label': '昨日日报待确认' },
             report.overdueDaily.map(row => h('li', { key: row.id }, row.name + '昨日日报待确认 ' + row.needsConfirmation + ' 项'))),
           report.pending.length ? h('div', { className: 'sales-daily-pending' }, ...report.pending.map(item =>
@@ -351,13 +505,13 @@
               h('span', { className: 'sales-daily-step' }, [item.purchase, item.nextStep].filter(Boolean).join(' · ')),
               h('span', { className: 'sales-muted' }, item.owner + ' · ' + item.nextAt),
               h('span', { className: 'sales-status', 'data-stage': item.overdue ? '逾期' : '今日到期' }, item.overdue ? '逾期' : '今日到期'))))
-            : caption('当前没有到期或逾期待办。')));
+            : caption('没有今天该跟或过期的客户。')));
     }
 
-    function teamAlerts({ leads, ledger, pendingClaims, report, onCustomer, onClaims, onSettings, onReports }) {
-      const people = ledger?.collectionEmployees || [];
+    function teamAlerts({ gone = new Set(), leads, ledger, pendingClaims, report, onCustomer, onClaims, onSettings, onReports }) {
+      const people = (ledger?.collectionEmployees || []).filter(row => !gone.has(row.ownerId || row.employeeId) && !gone.has(row.memberId));
       const actions = [];
-      for (const row of ledger?.noContactPermission || []) {
+      for (const row of (ledger?.noContactPermission || []).filter(row => !gone.has(row.memberId))) {
         const name = people.find(person => person.memberId === row.memberId)?.name || row.memberId;
         actions.push({ key: 'permission:' + row.memberId, tone: 'red',
           text: name + ' 的企微账号没有「客户联系」权限，新客户进不来', label: '查看处理办法', run: () => onSettings('wecom') });
@@ -375,14 +529,14 @@
       if (overdue > late.length) actions.push({ key: 'overdue', tone: 'orange',
         text: '另有 ' + (overdue - late.length) + ' 位客户首响超时', label: '查看首响', run: () => onReports('first') });
       if (pendingClaims > 0) actions.push({ key: 'claims', tone: 'blue',
-        text: pendingClaims + ' 个本机会话等确认属于哪位客户', label: '去认领', run: onClaims });
+        text: pendingClaims + ' 段企微聊天还不知道是哪个客户的', label: '去认领', run: onClaims });
       for (const person of people.filter(row => row.freshness === 'stale' || row.state === 'offline')) {
-        actions.push({ key: 'collection:' + person.employeeId, tone: 'orange', text: person.name + ' 的采集已超过工作时段的更新期限',
-          label: '查看采集状态', run: () => onSettings('connection') });
+        actions.push({ key: 'collection:' + person.employeeId, tone: 'orange', text: person.name + ' 的企微聊天很久没同步了',
+          label: '看看同步情况', run: () => onSettings('connection') });
       }
       const unsubmitted = new Map();
-      for (const row of report.overdueDaily || []) unsubmitted.set(row.id, row.name + ' 的昨日日报还有 ' + row.needsConfirmation + ' 项待确认');
-      for (const row of report.activity || []) {
+      for (const row of (report.overdueDaily || []).filter(row => !gone.has(row.id))) unsubmitted.set(row.id, row.name + ' 的昨日日报还有 ' + row.needsConfirmation + ' 项待确认');
+      for (const row of (report.activity || []).filter(row => !gone.has(row.id))) {
         if (row.hasBusiness && !row.receipt && !unsubmitted.has(row.id)) unsubmitted.set(row.id, row.name + ' 的今日日报尚未上传');
       }
       for (const [id, text] of unsubmitted) actions.push({ key: 'report:' + id, tone: 'orange',
@@ -408,14 +562,17 @@
         void read(salesApi('notification-status', null, request.signal), setLedger, setLedgerError);
         if (admin) void read(salesApi('people', null, request.signal), result => setDirectory(result.people || []));
         return () => request.abort();
-      }, [admin, revision, data]);
+      }, [admin, revision, data.person?.id]);
       if (!report) return h('section', { className: 'sales-daily' },
         caption(error || '正在读取团队数据…', { role: error ? 'alert' : 'status' }),
         error && button('重新读取', { onClick: () => setRevision(value => value + 1) }));
-      const employee = ledger?.collectionEmployees || [];
+      // 已离职的人：不进「今天每个人」，也不再提醒他的同步、日报
+      const gone = new Set([...directory.filter(row => row.status === 'disabled').flatMap(row => [row.id, row.wecomUserId].filter(Boolean)),
+        ...report.rows.filter(row => row.status === 'disabled').map(row => row.id)]);
+      const employee = (ledger?.collectionEmployees || []).filter(row => !gone.has(row.ownerId || row.employeeId) && !gone.has(row.memberId));
       const roster = new Map([
         ...employee.map(row => [row.ownerId || row.employeeId, { id: row.ownerId || row.employeeId, name: row.name }]),
-        ...report.rows.filter(row => row.id !== 'manager').map(row => [row.id, row]),
+        ...report.rows.filter(row => row.id !== 'manager' && !gone.has(row.id)).map(row => [row.id, row]),
         ...directory.filter(row => row.status !== 'disabled').map(row => [row.id, row]),
       ]);
       const responseRows = report.firstResponse || data.firstResponseToday || [];
@@ -423,15 +580,15 @@
       const average = replied ? Math.round(responseRows.reduce((sum, row) => sum + (row.averageMinutes || 0) * (row.replied || 0), 0) / replied * 10) / 10 : null;
       const overdue = responseRows.reduce((sum, row) => sum + (row.overdue || 0), 0);
       const activity = report.activity || [];
-      const alerts = teamAlerts({ leads: data.leads || [], ledger, report, pendingClaims: data.pendingClaims,
+      const alerts = teamAlerts({ gone, leads: data.leads || [], ledger, report, pendingClaims: data.pendingClaims,
         onCustomer, onClaims, onSettings, onReports });
       const activityById = new Map(activity.map(row => [row.id, row]));
       const summaryRows = new Map(report.rows.map(row => [row.id, row]));
-      const collectState = { fresh: '正常', waiting: '等待采集', stale: '断线', 'off-hours': '非工作时段' };
+      const collectState = { fresh: '正常', waiting: '等待同步', stale: '断线', 'off-hours': '非工作时段' };
       return h('section', { className: 'sales-daily sales-team-overview', 'aria-label': '团队' },
         h('div', { className: 'sales-stats', 'data-columns': 4 },
           stat('今天新客', report.totals.wechatAdded, roster.size + ' 人'),
-          stat('平均首响', average == null ? '—' : average + ' 分钟', '超时 ' + overdue + ' 位'),
+          stat('平均多久回复', average == null ? '—' : average + ' 分钟', overdue ? '超时没回 ' + overdue + ' 位' : '没有超时'),
           stat('跟进客户', report.activityTotal?.followed ?? 0, '聊天 ' + (report.activityTotal?.chatFollowed ?? 0) +
             ' · 电话 ' + (report.activityTotal?.phoneCalls ?? 0) + ' 通 · 导入 ' + (report.activityTotal?.recordingsImported ?? 0) + ' 份'),
           stat('日报', activity.filter(row => row.receipt && row.id !== 'manager').length + ' / ' + roster.size, '已上传 / 团队人数')),
@@ -440,10 +597,10 @@
         alerts.length ? h('ul', { className: 'sales-items' }, ...alerts.map(row =>
           h('li', { className: 'sales-team-alert', key: row.key },
             h('span', null, h('i', { className: 'sales-dot-state', 'data-tone': row.tone, 'aria-hidden': true }), row.text),
-            quietButton(row.label, { onClick: row.run })))) : caption(ledger ? '当前暂无待处理事项。' : '正在读取通知和采集状态…'),
+            quietButton(row.label, { onClick: row.run })))) : caption(ledger ? '没有要处理的事。' : '正在读取…'),
         h('div', { className: 'sales-section-title' }, h('h3', null, '今天每个人')),
         h('div', { className: 'sales-daily-table sales-team-table' }, h('table', { 'aria-label': '今天每个人' },
-          h('thead', null, h('tr', null, ...['人员', '新客', '平均首响', '超时', '跟进客户', '采集', '日报']
+          h('thead', null, h('tr', null, ...['人员', '新客', '平均多久回复', '超时没回', '跟进客户', '聊天同步', '日报']
             .map(label => h('th', { key: label, scope: 'col' }, label)))),
           h('tbody', null, ...[...roster.values()].map(person => {
             const source = employee.find(row => row.employeeId === person.id || row.ownerId === person.id);
@@ -460,10 +617,40 @@
               h('td', { className: first?.overdue > 0 ? 'sales-warning' : undefined }, first?.overdue ?? '—'),
               h('td', null, row?.followed ?? '—'),
               h('td', { className: source?.freshness === 'fresh' ? 'sales-positive' : source?.freshness === 'stale' ? 'sales-warning' : undefined },
-                source ? collectState[source.freshness] || '待核对' : '暂无采集状态'),
+                source ? collectState[source.freshness] || '待确认' : '还没同步过'),
               h('td', { className: synced ? 'sales-positive' : row?.needsConfirmation ? 'sales-warning' : undefined },
                 row?.syncState === 'updated' ? '有更新待上传' : row?.dailyStatus || '—'));
           })))),
+        (() => {
+          // 客户移交记录：企微后台移交的、工作台转交的，都在这里
+          const md = at => { const d = new Date(at); return Number.isFinite(d.getTime()) ? (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0') : ''; };
+          const moves = (data.leads || []).flatMap(lead => (lead.transfers || []).map(row => ({ ...row, lead })))
+            .sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+          const tally = new Map();
+          for (const row of moves) {
+            for (const [who, key] of [[row.from, 'out'], [row.to, 'in']]) {
+              const name = who?.name || '?';
+              const entry = tally.get(name) || { name, in: 0, out: 0 };
+              entry[key]++;
+              tally.set(name, entry);
+            }
+          }
+          return h(Fragment, null,
+            h('div', { className: 'sales-section-title' }, h('h3', null, '客户移交'),
+              h('span', { className: 'sales-label' }, moves.length ? '共 ' + moves.length + ' 次' : '')),
+            moves.length ? h(Fragment, null,
+              h('p', { className: 'sales-transfer-tally' }, ...[...tally.values()].map(entry =>
+                h('span', { key: entry.name }, h('b', null, entry.name), ' 转进 ' + entry.in + ' · 转出 ' + entry.out))),
+              h('div', { className: 'sales-daily-table sales-team-table sales-transfer-table' }, h('table', { 'aria-label': '客户移交' },
+                h('thead', null, h('tr', null, ...['时间', '客户', '从', '给', '怎么转的'].map(label => h('th', { key: label, scope: 'col' }, label)))),
+                h('tbody', null, ...moves.slice(0, 50).map(row => h('tr', { key: row.lead.id + row.at },
+                  h('td', null, md(row.at)),
+                  h('th', { scope: 'row' }, h('button', { type: 'button', className: 'sales-link-button', onClick: () => onCustomer?.(row.lead.id) }, row.lead.name)),
+                  h('td', null, row.from?.name || '?'), h('td', null, row.to?.name || '?'),
+                  h('td', null, row.via + (row.by ? ' · ' + row.by : '')))))))) :
+              caption('还没有客户移交过。在企微后台移交客户后，这里会自动出现。'),
+            caption('要移交客户，请在企微管理后台操作（客户联系 → 在职继承 / 离职继承），工作台会自动跟上。'));
+        })(),
         h('div', { className: 'sales-actions' },
           quietButton('团队日报明细', { onClick: () => onReports('daily') }),
           onMaster && quietButton('飞书客户主表', { onClick: onMaster }),

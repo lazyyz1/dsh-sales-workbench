@@ -1,5 +1,5 @@
 import { createHash, randomUUID } from 'node:crypto';
-import { existsSync, linkSync } from 'node:fs';
+import { existsSync, linkSync, unlinkSync } from 'node:fs';
 import { join } from 'node:path';
 import { assertActorCurrent, actorId, canAccessOwner, canReadOwner, canWriteOwner } from './platform/authorization.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
@@ -39,7 +39,7 @@ export function normalizeTranscript(value, duration, { strict = false } = {}) {
 }
 
 export function createRecordings({ storage, folder, getLead, tenantFor, canWrite = () => true, now = Date.now,
-  transcribe, cloud, bridge = false, onEvidence = () => {}, maxBytes }) {
+  transcribe, cloud, diarize, bridge = false, onEvidence = () => {}, maxBytes }) {
   let active, pending;
   const directory = tenant => join(folder, 'recordings', hash(tenant));
   const fileFor = row => join(directory(row.tenant), row.sha256);
@@ -165,7 +165,15 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
   }
 
   async function handle(request, actor, tenant, kind) {
-    if (kind === 'upload') return upload(request, actor, tenant);
+    if (kind === 'upload') {
+      try { return await upload(request, actor, tenant); }
+      catch (error) {
+        if (error instanceof RequestError && error.code === 'MEDIA_TOOLS_MISSING') {
+          return reply(503, { error: error.message, code: error.code });
+        }
+        throw error;
+      }
+    }
     const { searchParams: params } = new URL(request.url);
     const customerId = params.get('customerId'), id = params.get('recordingId');
     const lead = scope(customerId, actor, false, tenant);
@@ -223,14 +231,17 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     .get(task.recordingId, task.customerId, task.version, task.handle, now());
   function resolveTask(db, task) {
     if (!allowed(task, ['recordingId', 'customerId', 'version', 'handle']) || typeof task.recordingId !== 'string' ||
-        typeof task.customerId !== 'string' || !Number.isInteger(task.version) || typeof task.handle !== 'string' ||
-        !jobFor(db, task)) fail(403, '录音任务凭据失效');
+        typeof task.customerId !== 'string' || !Number.isInteger(task.version) || typeof task.handle !== 'string') {
+      fail(403, '录音任务凭据失效');
+    }
+    const job = jobFor(db, task);
+    if (!job) fail(403, '录音任务凭据失效');
     const row = read(db, task.recordingId, task.customerId);
     const lead = row && getLead(task.customerId);
     if (!lead?.owner?.id || row.tenant !== tenantFor(lead) || row.revokedAt || row.transcriptVersion + 1 !== task.version) {
       fail(403, '录音任务已失效');
     }
-    return row;
+    return { row, lead, expires: job.expires };
   }
   function claim() {
     if (storage.readOnly || !canWrite()) return null;
@@ -255,14 +266,14 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
   }
   function media(task, request) {
     if (!canWrite()) fail(403, '录音任务已暂停');
-    const row = storage.read(db => resolveTask(db, task));
+    const { row } = storage.read(db => resolveTask(db, task));
     if (!existsSync(fileFor(row))) fail(404, '录音文件暂不可用');
     return recordingMedia(fileFor(row), row, request, { internal: true });
   }
   function finish(task, result, issue) {
     if (!canWrite()) fail(403, '录音任务已暂停');
     storage.transaction(() => storage.read(db => {
-      const row = resolveTask(db, task);
+      const { row } = resolveTask(db, task);
       let transcript;
       try { if (!issue) transcript = normalizeTranscript(result, row.duration); }
       catch { issue = 'INVALID_TRANSCRIPT'; }
@@ -280,13 +291,49 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
       else save(db, { ...row, state: 'failed', issue: failure });
     }));
   }
+  async function labelTranscript(row, lead, transcript, signal, timeoutMs) {
+    const timeout = AbortSignal.timeout(timeoutMs);
+    const labelSignal = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    let onAbort;
+    try {
+      labelSignal.throwIfAborted();
+      const aborted = new Promise(resolve => {
+        onAbort = () => resolve(null);
+        labelSignal.addEventListener('abort', onAbort, { once: true });
+      });
+      const labeled = await Promise.race([aborted, diarize({ row, lead, transcript }, labelSignal)]);
+      if (labelSignal.aborted || !allowed(labeled, ['segments']) || !Array.isArray(labeled.segments) ||
+          !labeled.segments.every(segment => ['销售', '客户', '未知'].includes(segment?.speaker))) return transcript;
+      const normalized = normalizeTranscript(labeled, row.duration, { strict: true });
+      const length = segments => segments.reduce((sum, segment) => sum + segment.text.length, 0);
+      return length(normalized.segments) >= length(transcript.segments) * 0.6 ? normalized : transcript;
+    } catch {
+      return transcript;
+    } finally {
+      if (onAbort) labelSignal.removeEventListener('abort', onAbort);
+    }
+  }
+  async function finishTranscription(task, result, issue, signal) {
+    if (!diarize || issue) return finish(task, result, issue);
+    if (!canWrite()) fail(403, '录音任务已暂停');
+    const { row, lead, expires } = storage.read(db => resolveTask(db, task));
+    let transcript;
+    try { transcript = normalizeTranscript(result, row.duration); }
+    catch { return finish(task, result, 'INVALID_TRANSCRIPT'); }
+    // Leave time to commit the raw transcript before the lease expires.
+    const timeoutMs = Math.min(25000, Math.floor(expires - now() - 1000));
+    if (timeoutMs > 0 && transcript.segments.every(segment => segment.speaker === '未知')) {
+      transcript = await labelTranscript(row, lead, transcript, signal, timeoutMs);
+    }
+    return finish(task, transcript);
+  }
   const taskMedia = (task, signal) => media(task, new Request('http://localhost/internal/sales-asr', { signal }));
   async function fallback(task, issue, signal) {
-    const row = storage.read(db => resolveTask(db, task));
+    const { row } = storage.read(db => resolveTask(db, task));
     let result;
     try { result = await cloud(row, () => taskMedia(task, signal), signal); }
     catch { issue = 'TRANSCRIPTION_FAILED'; }
-    finish(task, result, result ? undefined : issue);
+    await finishTranscription(task, result, result ? undefined : issue, signal);
   }
   async function tick() {
     if (bridge || active?.signal.aborted || pending) return pending;
@@ -302,13 +349,48 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
       if (!active?.signal.aborted) {
         try {
           if (cloud && !signal.aborted && ['TOOL_UNAVAILABLE', 'TRANSCRIPTION_FAILED'].includes(issue)) await fallback(task, issue, signal);
-          else finish(task, result, issue);
+          else await finishTranscription(task, result, issue, signal);
         } catch (error) { if (error.status !== 403) throw error; }
       }
     })().finally(() => { pending = null; });
     return pending;
   }
-  return { handle, rowsFor, claim, media, finish, tick, fallback: cloud && fallback,
+  function cleanupRevokedMedia(retentionDays = 30) {
+    if (storage.readOnly || !canWrite() || !Number.isFinite(retentionDays) || retentionDays < 0) return { purgedFiles: 0, markedRows: 0 };
+    const cutoff = now() - retentionDays * 86400000;
+    let purgedFiles = 0;
+    let markedRows = 0;
+    storage.transaction(() => storage.read(db => {
+      const rows = db.prepare('SELECT body FROM phone_recordings').all().map(parse).filter(Boolean);
+      const retained = new Set();
+      for (const row of rows) {
+        const revokedAt = row.revokedAt ? Date.parse(row.revokedAt) : NaN;
+        if (!row.revokedAt || !Number.isFinite(revokedAt) || revokedAt > cutoff) {
+          retained.add(JSON.stringify([row.tenant, row.sha256]));
+        }
+      }
+      const unlinked = new Set();
+      for (const row of rows) {
+        if (!row.revokedAt || row.mediaPurgedAt) continue;
+        const revokedAt = Date.parse(row.revokedAt);
+        if (!Number.isFinite(revokedAt) || revokedAt > cutoff) continue;
+        const blobKey = JSON.stringify([row.tenant, row.sha256]);
+        if (!retained.has(blobKey) && !unlinked.has(blobKey)) {
+          const target = fileFor(row);
+          if (existsSync(target)) {
+            try { unlinkSync(target); purgedFiles++; } catch (error) { if (error.code !== 'ENOENT') throw error; }
+          }
+          unlinked.add(blobKey);
+        }
+        if (!retained.has(blobKey)) {
+          save(db, { ...row, mediaPurgedAt: stamp() });
+          markedRows++;
+        }
+      }
+    }));
+    return { purgedFiles, markedRows };
+  }
+  return { handle, rowsFor, claim, media, finish, finishTranscription, tick, cleanupRevokedMedia, fallback: cloud && fallback,
     resume() { active = new AbortController(); },
     async pause() { active?.abort(); await pending; } };
 }

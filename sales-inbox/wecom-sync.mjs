@@ -44,6 +44,7 @@ function stateLock(path) {
 }
 
 export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenchRequest = fetchImpl, workbenchOrigin, now = Date.now, sleep = wait, intakeSince,
+  listLeads, ingestNewCustomer, applyLifecycle, persistence, strictRemoval = false, recoverSinceOnBaseline = false,
   log = (...parts) => console.log(stamp(), ...parts), warn = (...parts) => console.warn(stamp(), 'WARN', ...parts) }) {
   const { corpId, secret } = config;
   const maxPerTick = Math.max(1, Math.floor(Number(config.maxPerTick) || 40));
@@ -62,11 +63,11 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
       save(activeState);
     } });
   const workbench = workbenchOrigin || 'http://127.0.0.1:' + (config.workbenchPort || 3083);
-  const worker = { 'x-sales-pilot': createHash('sha256').update('sales-wecom-import:' + secret).digest('hex') };
+  const worker = !listLeads && { 'x-sales-pilot': createHash('sha256').update('sales-wecom-import:' + secret).digest('hex') };
   const names = new Map();
 
   function load() {
-    const state = existsSync(statePath) ? { ...emptyState(), ...readJson(statePath) } : emptyState();
+    const state = { ...emptyState(), ...(persistence ? persistence.load() : existsSync(statePath) ? readJson(statePath) : null) };
     for (const key of ['seen', 'missing', 'pending', 'memberWarnings', 'memberContacts']) {
       state[key] = Object.assign(Object.create(null), state[key]);
     }
@@ -74,10 +75,16 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
   }
 
   function save(state) {
+    if (persistence) return persistence.save(state);
     const temp = statePath + '.tmp';
     writeFileSync(temp, JSON.stringify(state, null, 2) + '\n', 'utf8');
     renameSync(temp, statePath);
   }
+
+  const leadRows = listLeads || (async () => (await workbenchCall()).leads);
+  const importLead = ingestNewCustomer || workbenchCall;
+  const lifecycleLead = applyLifecycle || workbenchCall;
+  const lock = persistence ? () => () => {} : () => stateLock(statePath);
 
   async function workbenchCall(body) {
     const response = await workbenchRequest(workbench + '/sales/api/lead', { headers: worker, signal: AbortSignal.timeout(60000),
@@ -149,7 +156,8 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
       state.trustedIp = { status: 'ok', ip: '', corpId, at: now() };
       save(state);
     }
-    return { present, additions, complete: complete && (readable > 0 || members.length === 0) };
+    return { present, additions, complete: complete && (readable > 0 || members.length === 0),
+      removalComplete: complete && (!strictRemoval || readable === members.length) && (readable > 0 || members.length === 0) };
   }
 
   async function memberName(state, member, dryRun) {
@@ -177,7 +185,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
     if (!first) throw new Error('follow_user 缺少有效的 userid / createtime');
     const ownerName = await memberName(state, first.userid, dryRun);
     if (!dryRun) {
-      const result = await workbenchCall(contactImport(corpId, id, contact, first, ownerName, backfill));
+      const result = await importLead(contactImport(corpId, id, contact, first, ownerName, backfill));
       log(`已导入 ${contact.name} → ${ownerName}（${result.created ? '新建' : '更新'}）`);
     }
     return { at: new Date(now()).toISOString(), owner: first.userid, name: contact.name, ownerName,
@@ -191,8 +199,9 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
       seen.operation = { signature, id: randomUUID() };
       save(state);
     }
-    await workbenchCall({ action: 'wecom-lifecycle', corpId, externalId: id, kind, operationId: seen.operation.id, ...extra });
+    const result = await lifecycleLead({ action: 'wecom-lifecycle', corpId, externalId: id, kind, operationId: seen.operation.id, ...extra });
     delete seen.operation;
+    return result;
   }
 
   function reconcile(state, rows, present, complete) {
@@ -208,33 +217,51 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
       else if (candidates?.size === 1 && complete) seen.owner = [...candidates][0];
       // Existing uncounted missing entries are from the previous synchronizer.
       if (row.removed) state.missing[row.externalId] = { count: 2, removed: true };
+      else if (state.missing[row.externalId]?.removed) delete state.missing[row.externalId];
       else if (!complete && !candidates && !state.missing[row.externalId]?.removed) delete state.missing[row.externalId];
     }
   }
 
   async function tick({ rebuild = false } = {}) {
-    const unlock = stateLock(statePath);
+    const unlock = lock();
     try {
       const state = load();
       activeState = state;
-      const { leads } = await workbenchCall();
+      const leads = await leadRows();
       if (!Array.isArray(leads)) throw new Error('工作台没有返回客资列表');
-      const { present, additions, complete } = await scan(state, false);
+      const scanStartedAt = now();
+      const { present, additions, complete, removalComplete } = await scan(state, false);
       if (rebuild) {
         for (const id of Object.keys(state.seen)) if (state.seen[id].baseline) delete state.seen[id];
         state.baselineDone = false;
         delete state.backfillDone;
+        delete state.intakeSinceApplied;
       }
       reconcile(state, leads, present, complete);
       if (!state.baselineDone) {
         if (!complete) throw new Error('客户列表不完整，暂不建立基线');
-        baseline(state, present);
+        if (recoverSinceOnBaseline && intakeSince) {
+          for (const id of present.keys()) if (!Object.hasOwn(state.seen, id)) {
+            state.pending[id] = { at: new Date(now()).toISOString() };
+          }
+        } else baseline(state, present);
+        state.baselineDone = true;
         save(state);
         log(`已建立基线（${present.size} 位存量客户，未导入）。`);
-        return { scanned: present.size, added: 0, baseline: true };
+        if (!recoverSinceOnBaseline || !intakeSince) return { scanned: present.size, added: 0, baseline: true };
       }
       for (const id of additions) {
         if (!Object.hasOwn(state.seen, id)) state.pending[id] ??= { at: new Date(now()).toISOString() };
+      }
+      if (complete && intakeSince && intakeSince !== state.intakeSinceApplied) {
+        if (recoverSinceOnBaseline || Date.parse(intakeSince) < Date.parse(state.intakeSinceApplied)) {
+          for (const id of present.keys()) {
+            if (!state.seen[id]?.baseline) continue;
+            delete state.seen[id];
+            state.pending[id] ??= { at: new Date(now()).toISOString() };
+          }
+        }
+        state.intakeSinceApplied = intakeSince;
       }
       if (complete) {
         for (const id of Object.keys(state.pending)) if (!present.has(id)) delete state.pending[id];
@@ -278,7 +305,11 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
         save(state);
         return { scanned: present.size, added };
       }
-      for (const [id, owners] of [...rotated.filter(fresh), ...rotated.filter(row => !fresh(row))]) {
+      // 负责人对不上的（老板刚在企微移交过的）排在最前面，下一轮就能识别，不用等轮转
+      const moved = ([id, owners]) => { const row = Object.hasOwn(state.seen, id) && state.seen[id];
+        return Boolean(row && !row.baseline && row.owner && !owners.has(row.owner)); };
+      for (const [id, owners] of [...rotated.filter(fresh), ...rotated.filter(row => !fresh(row) && moved(row)),
+        ...rotated.filter(row => !fresh(row) && !moved(row))]) {
         if (processed >= maxPerTick) break;
         state.scanCursor = id;
         const seen = Object.hasOwn(state.seen, id) && state.seen[id];
@@ -331,7 +362,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
         if (seen.baseline || present.has(id)) continue;
         const missing = state.missing[id];
         if (missing?.removed) continue;
-        if (!complete || (seen.owner && denied(state, seen.owner))) {
+        if (!removalComplete || (seen.owner && denied(state, seen.owner))) {
           if (!seen.operation) delete state.missing[id];
           continue;
         }
@@ -340,8 +371,9 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
         if (count < 2 || processed >= maxPerTick) continue;
         processed++;
         try {
-          await lifecycle(state, id, 'removed');
-          state.missing[id].removed = true;
+          const result = await lifecycle(state, id, 'removed', { scanStartedAt });
+          if (result?.staleObservation) delete state.missing[id];
+          else state.missing[id].removed = true;
           save(state);
         } catch (error) { warn(`记录 ${id} 流失失败：${error.message}`); }
       }
@@ -353,12 +385,12 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
   }
 
   async function importExisting({ dryRun = false, stopped = () => false } = {}) {
-    const unlock = dryRun ? null : stateLock(statePath);
+    const unlock = dryRun ? null : lock();
     try {
       const state = load();
       if (!dryRun) activeState = state;
       if (!dryRun) {
-        const { leads } = await workbenchCall();
+        const leads = await leadRows();
         if (!Array.isArray(leads)) throw new Error('工作台没有返回客资列表');
         reconcile(state, leads, new Map(), true);
         save(state);

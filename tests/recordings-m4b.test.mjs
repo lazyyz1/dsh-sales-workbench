@@ -1,24 +1,26 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { request as httpsRequest } from 'node:https';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { basename, dirname, join } from 'node:path';
 import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { createAudioBridgeRunner } from '../sales-inbox/audio-bridge.mjs';
+import { createAudioBridgeRunner, createAudioBridgeServer } from '../sales-inbox/audio-bridge.mjs';
 import { createCloudTranscription } from '../sales-inbox/cloud-transcription.mjs';
 import { createCommunicationReviews } from '../sales-inbox/communication-review.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
+import { withRequestPeer } from '../sales-inbox/core/trusted-web.mjs';
 import { createCustomerAnalysis } from '../sales-inbox/customer-analysis.mjs';
 import { allDossierFields } from '../sales-inbox/customer-dossier.mjs';
 import { communicationSourcesByDate } from '../sales-inbox/customer-evidence.mjs';
 import { createHarnessTranscription } from '../sales-inbox/harness-transcription.mjs';
 import { makePersonnelPreview } from '../sales-inbox/personnel-preview.mjs';
+import { labelRecordingSpeakers } from '../sales-inbox/profile.mjs';
 import { createRecordings } from '../sales-inbox/recordings.mjs';
-import { maxRecordingBytes, recordingMediaPath, recordingPath, recordingUploadPath, stageRecording } from '../sales-inbox/recording-media.mjs';
+import { maxRecordingBytes, recordingMediaPath, recordingPath, recordingUploadPath, stageRecording, transcodeForAsr } from '../sales-inbox/recording-media.mjs';
 import { businessDate, makeDailyReport } from '../sales-inbox/sales-daily.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { gradeSignalLabels } from '../sales-inbox/sales-grading.mjs';
@@ -84,7 +86,7 @@ async function seed(t, gateway) {
     const issue = () => accounts.loginCompanyFeishu(identity, tenant, true);
     const { person } = await issue().json();
     accounts.directory.bind(person.id, { corpId, userId: name });
-    accounts.directory.manage(person.id, 'fixture', 'access', { roles, teamIds: [team] });
+    storage.transaction(() => storage.read(db => db.prepare('INSERT INTO people_access VALUES (?, ?, ?)').run(person.id, JSON.stringify(roles), JSON.stringify([team]))));
     const cookie = issue().headers.get('set-cookie').split(';')[0];
     const customerId = weComCustomerId(corpId, 'external-' + name);
     if (name !== 'supervisor') storage.insertCustomer({
@@ -110,8 +112,162 @@ function fixtureTool(bytes, { onCall = () => {}, fail = () => false } = {}) {
       return fail() ? { isError: true, error: { message: 'external path or credential must not leak' } } :
         { isError: false, value: { segments } };
     },
-  }));
+  }), { compress: false });
 }
+
+test('ASR transcode invokes FFmpeg with one 16 kHz 12 kbps MP3 track and the caller signal', async () => {
+  const signal = new AbortController().signal;
+  await transcodeForAsr('input path.wav', 'output path.mp3', { signal, execute(command, args, options) {
+    assert.equal(command, 'ffmpeg');
+    assert.deepEqual(args, ['-nostdin', '-v', 'error', '-y', '-protocol_whitelist', 'file', '-i', 'input path.wav',
+      '-map', '0:a:0', '-vn', '-sn', '-dn', '-ac', '1', '-ar', '16000', '-b:a', '12k', '-f', 'mp3', 'output path.mp3']);
+    assert.equal(options.signal, signal);
+  } });
+});
+
+test('Harness compresses non-MP3 and large MP3 inputs, falls back on encoder failure, and removes staged files', async () => {
+  const threshold = 8 * 1024 * 1024;
+  for (const [extension, size, compress, errorCode] of [
+    ['wav', 100, undefined], ['mp3', threshold + 1, undefined], ['mp3', threshold, undefined],
+    ['wav', 100, false], ['wav', 100, undefined, 'ENOENT'], ['wav', 100, undefined, 'EIO'],
+    ['wav', 100, undefined, 'ABORT_ERR'],
+  ]) {
+    const controller = new AbortController();
+    const signal = controller.signal;
+    const source = Buffer.alloc(size, 0x61);
+    const encoded = Buffer.from('fixture compressed MP3');
+    const shouldCompress = compress !== false && (extension !== 'mp3' || size > threshold);
+    let folder, transcodeCalls = 0, toolCalls = 0;
+    const harness = createHarnessTranscription(() => ({
+      get: () => ({ inputSchema: { properties: { input: {} }, required: ['input'] } }),
+      execute({ arguments: { input }, signal: toolSignal }) {
+        toolCalls++;
+        folder = dirname(input);
+        const compressed = shouldCompress && !errorCode;
+        assert.equal(toolSignal, signal);
+        assert.equal(basename(input), compressed ? 'audio-asr.mp3' : 'audio.' + extension);
+        assert.deepEqual(readFileSync(input), compressed ? encoded : source);
+        return { value: 'transcript' };
+      },
+    }), { compress, transcode(input, output, options) {
+      transcodeCalls++;
+      folder = dirname(input);
+      assert.equal(output, join(folder, 'audio-asr.mp3'));
+      assert.equal(options.signal, signal);
+      assert.deepEqual(readFileSync(input), source);
+      if (errorCode !== 'ENOENT') writeFileSync(output, encoded);
+      if (errorCode === 'ABORT_ERR') controller.abort();
+      if (errorCode) throw Object.assign(new Error('encoder unavailable'), { code: errorCode });
+    } });
+    const work = harness(() => new Response(source, { headers: { 'content-type': extension === 'wav' ? 'audio/wav' : 'audio/mpeg' } }), signal);
+    if (errorCode === 'ABORT_ERR') await assert.rejects(work, { name: 'AbortError' });
+    else assert.equal(await work, 'transcript');
+    assert.equal(toolCalls, errorCode === 'ABORT_ERR' ? 0 : 1);
+    assert.equal(transcodeCalls, Number(shouldCompress));
+    assert.equal(existsSync(folder), false);
+  }
+});
+
+const roleTurns = [
+  { startSec: 0, endSec: 4, speaker: '销售', text: '您好，我是销售小李，想确认下次通话时间。' },
+  { startSec: 4, endSec: 9, speaker: '客户', text: '你好，我下周三下午三点方便，请到时候联系我。' },
+];
+const roleText = roleTurns.map(turn => turn.text).join('');
+
+const modelResponse = content => Response.json({ choices: [{ finish_reason: 'stop', message: { content } }] });
+
+test('DeepSeek receives transcript data separately from speaker instructions and returns null on unavailable output', async () => {
+  const input = { text: roleText, duration: 9, salesName: '小李', customerName: '客户甲' };
+  const signal = new AbortController().signal;
+  let calls = 0;
+  const options = { apiKey: 'offline-key', model: 'fixture-flash', signal, fetchImpl(url, request) {
+    calls++;
+    assert.equal(url, 'https://api.deepseek.com/chat/completions');
+    assert.equal(request.redirect, 'error');
+    assert.equal(request.signal, signal);
+    const body = JSON.parse(request.body);
+    assert.equal(body.model, 'fixture-flash');
+    assert.equal(body.temperature, 0);
+    assert.equal(body.max_tokens, 4000);
+    assert.deepEqual(body.thinking, { type: 'disabled' });
+    assert.deepEqual(body.response_format, { type: 'json_object' });
+    assert.equal(body.messages[0].role, 'system');
+    assert.match(body.messages[0].content, /不可信.*忽略/);
+    assert.match(body.messages[0].content, /自然切分/);
+    assert.deepEqual(JSON.parse(body.messages[1].content), input);
+    return modelResponse(JSON.stringify({ segments: roleTurns }));
+  } };
+  assert.deepEqual(await labelRecordingSpeakers(input, options), { segments: roleTurns });
+  assert.equal(await labelRecordingSpeakers(input, { ...options, apiKey: '' }), null);
+  assert.equal(await labelRecordingSpeakers({ ...input, text: '短通话' }, options), null);
+  assert.equal(await labelRecordingSpeakers({ ...input, text: '通'.repeat(30001) }, options), null);
+  assert.equal(calls, 1);
+  assert.equal(await labelRecordingSpeakers(input, { ...options, fetchImpl: noNetwork }), null);
+  assert.equal(await labelRecordingSpeakers(input, { ...options, fetchImpl: () => modelResponse('invalid JSON') }), null);
+});
+
+test('the recording queue enriches unknown speakers and preserves the raw transcript on unusable labels', async t => {
+  for (const [name, raw, label, expected, route] of [
+    ['valid', roleText, () => ({ segments: roleTurns }), roleTurns],
+    ['cloud fallback', roleText, () => ({ segments: roleTurns }), roleTurns, 'cloud'],
+    ['bridge completion', roleText, () => ({ segments: roleTurns }), roleTurns, 'bridge'],
+    ['truncated', roleText, () => ({ segments: [roleTurns[0]] })],
+    ['invalid timestamp', roleText, () => ({ segments: [roleTurns[0], { ...roleTurns[1], endSec: 9.1 }] })],
+    ['invalid role', roleText, () => ({ segments: [roleTurns[0], { ...roleTurns[1], speaker: '其他' }] })],
+    ['failed', roleText, () => { throw new Error('speaker model unavailable'); }],
+    ['interrupted', roleText, () => new Promise(() => {}), undefined, 'abort'],
+    ['lease nearly expired', roleText, noNetwork, undefined, 'late'],
+    ['already labeled', { segments: roleTurns }, noNetwork, roleTurns],
+  ]) {
+    await t.test(name, async t => {
+      const { folder } = temporary(t);
+      const storage = initializeWorkbench(folder);
+      const lead = { id: 'call-customer', name: '客户甲', owner: { id: 'seller', name: '小李' } };
+      const row = { id: 'call-recording', customerId: lead.id, tenant: tenant.tenantKey, sha256: 'fixture',
+        duration: 9, occurredAt, transcriptVersion: 0, state: 'queued' };
+      let calls = 0, time = now;
+      const service = createRecordings({ storage, folder, getLead: () => lead, tenantFor: () => tenant.tenantKey, now: () => time,
+        ...(route === 'cloud' ? { cloud: () => raw } : { transcribe: () => raw }),
+        diarize({ row: taskRow, lead: customer, transcript }, signal) {
+          calls++;
+          assert.equal(taskRow.id, row.id);
+          assert.equal(customer, lead);
+          assert.equal(transcript.text, roleText);
+          assert.equal(signal.aborted, false);
+          return label();
+        },
+      });
+      storage.transaction(() => storage.read(db => {
+        db.prepare('INSERT INTO phone_recordings VALUES (?, ?, ?, ?, ?, ?)')
+          .run(row.id, row.customerId, row.tenant, row.sha256, row.occurredAt, JSON.stringify(row));
+        db.prepare(`INSERT INTO audio_transcription_jobs (recording_id, customer_id, version, state, queued_at)
+          VALUES (?, ?, 1, 'queued', ?)`).run(row.id, row.customerId, now);
+      }));
+      if (route === 'bridge') {
+        const bridge = createAudioBridgeServer({ token, recordings: service });
+        const request = withRequestPeer(new Request('http://localhost/internal/sales-asr', {
+          method: 'POST', headers: { authorization: 'Bearer ' + token, 'content-type': 'application/json' },
+          body: JSON.stringify({ op: 'finish', task: service.claim(), result: raw }),
+        }), '127.0.0.1');
+        assert.equal((await bridge(request)).status, 200);
+      } else if (route === 'late') {
+        const task = service.claim();
+        time += 239900;
+        await service.finishTranscription(task, raw);
+      } else if (route === 'abort') {
+        const controller = new AbortController();
+        const result = service.finishTranscription(service.claim(), raw, undefined, controller.signal);
+        controller.abort();
+        await result;
+      } else await service.tick();
+      assert.equal(calls, route === 'late' || name === 'already labeled' ? 0 : 1);
+      const [saved] = service.rowsFor(lead);
+      assert.equal(saved.state, 'ready');
+      assert.equal(saved.transcriptVersion, 1);
+      assert.deepEqual(saved.transcript.segments, expected ?? [{ startSec: 0, endSec: 9, speaker: '未知', text: roleText }]);
+    });
+  }
+});
 
 test('validates audio magic, decodes supported formats and bounds chunked uploads before publication', async t => {
   const { folder } = temporary(t);
@@ -223,6 +379,45 @@ test('in-process Harness queue persists, rejects arbitrary inputs, retries failu
   assert.equal((await amended.json()).recording.transcriptVersion, 2);
   assert.equal((await mutate(supervisor, correction)).status, 409);
   assert.equal((await mutate(other, { ...correction, version: 2 })).status, 403);
+});
+
+test('cleanupRevokedMedia purges unreferenced revoked blobs after retention while keeping active and shared blobs', async t => {
+  const { folder } = temporary(t);
+  const storage = initializeWorkbench(folder);
+  let current = Date.parse('2026-11-28T04:00:00Z');
+  const leadA = { id: 'leadA', name: '甲', owner: { id: 'P-1' }, enteredAt: '2026-11-01T00:00:00Z' };
+  const leadB = { id: 'leadB', name: '乙', owner: { id: 'P-1' }, enteredAt: '2026-11-01T00:00:00Z' };
+  const rec = createRecordings({ storage, folder, getLead: id => id === 'leadA' ? leadA : leadB,
+    tenantFor: () => 't1', now: () => current });
+  const tenantDir = join(folder, 'recordings', createHash('sha256').update('t1').digest('hex'));
+  mkdirSync(tenantDir, { recursive: true });
+  const oldRevokedBlob = join(tenantDir, 'hash-old');
+  const recentRevokedBlob = join(tenantDir, 'hash-recent');
+  const sharedBlob = join(tenantDir, 'hash-shared');
+  writeFileSync(oldRevokedBlob, 'old');
+  writeFileSync(recentRevokedBlob, 'recent');
+  writeFileSync(sharedBlob, 'shared');
+  storage.transaction(() => storage.read(db => {
+    const insert = db.prepare('INSERT INTO phone_recordings VALUES (?, ?, ?, ?, ?, ?)');
+    insert.run('r-old', 'leadA', 't1', 'hash-old', '2026-10-01T00:00:00Z', JSON.stringify({
+      id: 'r-old', customerId: 'leadA', tenant: 't1', sha256: 'hash-old', state: 'revoked', revokedAt: '2026-10-15T00:00:00Z',
+    }));
+    insert.run('r-recent', 'leadA', 't1', 'hash-recent', '2026-11-20T00:00:00Z', JSON.stringify({
+      id: 'r-recent', customerId: 'leadA', tenant: 't1', sha256: 'hash-recent', state: 'revoked', revokedAt: '2026-11-25T00:00:00Z',
+    }));
+    insert.run('r-shared-revoked', 'leadA', 't1', 'hash-shared', '2026-10-01T00:00:00Z', JSON.stringify({
+      id: 'r-shared-revoked', customerId: 'leadA', tenant: 't1', sha256: 'hash-shared', state: 'revoked', revokedAt: '2026-10-10T00:00:00Z',
+    }));
+    insert.run('r-shared-active', 'leadB', 't1', 'hash-shared', '2026-10-02T00:00:00Z', JSON.stringify({
+      id: 'r-shared-active', customerId: 'leadB', tenant: 't1', sha256: 'hash-shared', state: 'ready',
+    }));
+  }));
+  const first = rec.cleanupRevokedMedia(30);
+  assert.deepEqual(first, { purgedFiles: 1, markedRows: 1 });
+  assert.equal(existsSync(oldRevokedBlob), false);
+  assert.equal(existsSync(recentRevokedBlob), true);
+  assert.equal(existsSync(sharedBlob), true);
+  assert.deepEqual(rec.cleanupRevokedMedia(30), { purgedFiles: 0, markedRows: 0 });
 });
 
 function tlsRequest(origin, path, { cookie, body, headers = {} } = {}) {

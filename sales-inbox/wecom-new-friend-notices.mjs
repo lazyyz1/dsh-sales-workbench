@@ -42,7 +42,7 @@ export function createNewFriendNotices({ storage, readConfig, loadLeads, recordL
     const value = readConfig();
     const cutoff = Date.parse(value?.enabledAt);
     return value?.enabled === true && validChatId(value.chatId) && Number.isFinite(cutoff)
-      ? { chatId: value.chatId, chatName: plain(value.chatName), cutoff } : null;
+      ? { chatId: value.chatId, chatName: plain(value.chatName), cutoff, targetKey: value.targetKey } : null;
   }
 
   function eligible(lead, cutoff) {
@@ -92,7 +92,9 @@ export function createNewFriendNotices({ storage, readConfig, loadLeads, recordL
     running = true;
     try {
       for (const lead of [...loadLeads()].sort((a, b) => Date.parse(a.enteredAt) - Date.parse(b.enteredAt))) {
-        if (stopped() || config()?.chatId !== active.chatId) break;
+        const current = config();
+        if (stopped() || !current || current.chatId !== active.chatId ||
+            current.cutoff !== active.cutoff || current.targetKey !== active.targetKey) break;
         if (!eligible(lead, active.cutoff) || closed(records.get(lead.id)?.status)) continue;
         const url = recordLink(lead.id);
         if (url) await deliver(lead, active.chatId, url);

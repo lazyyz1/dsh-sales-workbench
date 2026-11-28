@@ -1,0 +1,12 @@
+[
+  "entry.js",
+  "styles.js",
+  "icons.js",
+  "registry-client.js",
+  "sales-view.js",
+  "fallback-view.js",
+  "overview-view.js",
+  "health-modal.js",
+  "shell.js",
+  "registration.js"
+]

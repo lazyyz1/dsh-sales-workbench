@@ -24,7 +24,7 @@ export function createAudioBridgeServer({ token, recordings, fallback }) {
         case 'finish':
           if (fallback && ['TOOL_UNAVAILABLE', 'TRANSCRIPTION_FAILED', 'TIMEOUT'].includes(body.issue)) {
             await fallback(body.task, body.issue, request.signal);
-          } else recordings.finish(body.task, body.result, body.issue);
+          } else await recordings.finishTranscription(body.task, body.result, body.issue, request.signal);
           return reply(200, { ok: true });
         default: return reply(400, { error: '不支持的任务操作' });
       }

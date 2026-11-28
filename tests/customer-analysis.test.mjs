@@ -126,6 +126,26 @@ function fixture(t, options = {}) {
     lead: () => current, folder };
 }
 
+test('portrait deal outcome requires a real inbound chat and stores the same stable evidence ID', async t => {
+  let phrase = '销售称已付款';
+  const env = fixture(t, { adjust(result, input) {
+    const evidence = input.messages.find(row => row.text === phrase);
+    assert.ok(evidence, 'fixture must include evidence in model input');
+    result.portrait.card = { headline: '客户购买进度待核对', outcome: { state: 'won', quote: phrase, ref: evidence.ref, amount: 199 } };
+  } });
+  env.update({ events: [{ id: 'manual-note', type: 'follow', actor: '销售甲', at: time('09:04'), text: '人工记录已付款' }] });
+  await env.ingest([...messages, chat('sales-said', '销售称已付款', '09:05', 'outgoing'), chat('customer-paid', '我已付款', '09:06')]);
+  for (const candidate of ['销售称已付款', '人工记录已付款', '我已付款']) {
+    phrase = candidate;
+    const result = await env.analysis.analyze(env.lead(), undefined, { force: true });
+    const outcome = result.portrait.card.outcome;
+    if (candidate === '我已付款') {
+      assert.deepEqual({ state: outcome.state, quote: outcome.quote, evidenceId: outcome.evidenceId },
+        { state: 'won', quote: candidate, evidenceId: idFor('customer-paid') });
+    } else assert.deepEqual(outcome, { state: 'open' });
+  }
+});
+
 test('R4 shadows all four judgments and records inferred or explicit verdicts against the shown recommendation', async t => {
   const env = fixture(t, { r4: true });
   await env.ingest();

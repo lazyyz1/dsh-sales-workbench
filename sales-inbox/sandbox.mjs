@@ -4,6 +4,7 @@ const feishuReads = [
   /^\/open-apis\/auth\/v3\/tenant_access_token\/internal$/,
   /^\/open-apis\/authen\/v2\/oauth\/token$/, /^\/oauth\/v1\/device_authorization$/,
   /^\/open-apis\/(?:bitable\/v1\/apps\/[\w-]+(?:\/tables(?:\/[\w-]+\/fields)?)?|wiki\/v2\/spaces\/(?:[\w-]+\/nodes|get_node)|docx\/v1\/documents\/[\w-]+(?:\/(?:raw_content|blocks))?|tenant\/v2\/tenant\/query|im\/v1\/chats(?:\/[\w-]+)?|contact\/v3\/users\/[\w-]+|authen\/v1\/user_info)$/,
+  /^\/open-apis\/im\/v1\/chats\/oc_[\w-]+\/(?:members|moderation)$/,
 ];
 const wecomReads = /^\/cgi-bin\/(?:gettoken|get_api_domain_ip|user\/(?:get|getuserinfo)|auth\/getuserinfo|externalcontact\/(?:get_follow_user_list|list|get))$/;
 const safeQuery = /^(?:access_token|corpsecret|secret|code|client_secret|device_code|code_verifier|app_secret|appSecret|agentSecret|apiKey|authorization)$/i;

@@ -23,19 +23,40 @@ $plugin = Join-Path $modules 'dsh-sales-inbox'
 if (!(Test-Path -LiteralPath $plugin)) {
     [void](New-Item -ItemType Junction -Path $plugin -Target $source)
 }
+$bossPlugin = Join-Path $modules 'dsh-boss-board'
+if (!(Test-Path -LiteralPath $bossPlugin)) {
+    [void](New-Item -ItemType Junction -Path $bossPlugin -Target (Join-Path $repo 'boss-board'))
+}
 $profilePackage = Join-Path $web 'package.json'
 if (!(Test-Path -LiteralPath $profilePackage)) {
     $manifest = @'
 {
   "name": "dsh-profile-web",
   "private": true,
-  "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app"] } }
+  "dsh": { "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-sales-inbox", "dsh-boss-board"] } }
 }
 '@
     $utf8 = [Text.UTF8Encoding]::new($false)
     [IO.File]::WriteAllText($profilePackage, $manifest, $utf8)
     [IO.File]::WriteAllText((Join-Path $web 'cordis.yml'), '[]', $utf8)
-    Copy-Item -LiteralPath (Join-Path $source 'cordis.patch.yml') -Destination (Join-Path $web 'cordis.patch.yml')
+    [IO.File]::WriteAllText((Join-Path $web 'cordis.patch.yml'), '[]', $utf8)
+}
+# 旧版启动过的 profile 只写了 dsh-base / dsh-web-app，拉新代码后要把工作台和老板看板补进插件列表，否则看不到老板看板
+$manifestJson = Get-Content -LiteralPath $profilePackage -Raw -Encoding UTF8 | ConvertFrom-Json
+if (-not $manifestJson.dsh) { $manifestJson | Add-Member -NotePropertyName dsh -NotePropertyValue ([pscustomobject]@{}) }
+if (-not $manifestJson.dsh.profile) { $manifestJson.dsh | Add-Member -NotePropertyName profile -NotePropertyValue ([pscustomobject]@{ bundles = @() }) }
+$bundles = @($manifestJson.dsh.profile.bundles)
+# 旧 profile 的 cordis.patch.yml 已经用 insert 装了 sales-inbox，就不再从插件列表重复装一次
+$patchFile = Join-Path $web 'cordis.patch.yml'
+$insertedInbox = (Test-Path -LiteralPath $patchFile) -and
+    ((Get-Content -LiteralPath $patchFile -Raw -Encoding UTF8) -match '(?m)^\s*-?\s*id:\s*sales-inbox\s*$')
+$wanted = @('dsh-boss-board')
+if (-not $insertedInbox) { $wanted += 'dsh-sales-inbox' }
+$missing = @($wanted | Where-Object { $bundles -notcontains $_ })
+if ($missing) {
+    $manifestJson.dsh.profile.bundles = @($bundles + $missing)
+    [IO.File]::WriteAllText($profilePackage, ($manifestJson | ConvertTo-Json -Depth 10), [Text.UTF8Encoding]::new($false))
+    Write-Host ('已补上插件：' + ($missing -join '、'))
 }
 
 $env:DSH_HOME = $profile

@@ -95,13 +95,14 @@ export function createStaffInstaller({ gatewayConfig, release, readRelease, down
   function packageFor(config) {
     const manifest = release();
     if (!materials || manifest?.staffInstaller !== 1) return null;
-    if (cached?.sha256 === manifest.sha256) return cached;
+    const stamp = manifest.verificationStamp ?? JSON.stringify([manifest.version, manifest.sha256, manifest.size, manifest.signature]);
+    if (cached?.stamp === stamp) return cached;
     const zip = appendZipEntries(readRelease(manifest), new Map([
       ['collector.json', Buffer.from(JSON.stringify({ origin: config.origin.origin, tls: materials.tls }))],
       ...(materials.root ? [['office-root.cer', materials.root.raw]] : []),
     ]));
     const bytes = windowsInstaller(zip, { verifyPayload: Boolean(manifest.signature) });
-    cached = { bytes, sha256: manifest.sha256, version: manifest.version, installerSha256: sha256(bytes) };
+    cached = { bytes, stamp, version: manifest.version, installerSha256: sha256(bytes) };
     return cached;
   }
   function status() {

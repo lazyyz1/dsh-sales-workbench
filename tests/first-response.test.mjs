@@ -8,6 +8,7 @@ import { systemArchiveTypes } from '../sales-inbox/collector/archive-messages.mj
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+import { createLocalWeComChats, openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
 
 const time = minutes => Date.parse('2026-11-24T09:30:00+08:00') + minutes * 60000;
 const iso = minutes => new Date(time(minutes)).toISOString();
@@ -15,6 +16,32 @@ const seller = { id: 'P-sales', name: '销售甲' };
 const wecom = { corpId: 'wwTest', externalId: 'external' };
 const customer = (id, enteredAt = iso(0), fields = {}) => ({ id, name: id, owner: seller, wecom, enteredAt, ...fields });
 const outgoing = (minutes, fields) => ({ direction: 'outgoing', at: iso(minutes), kind: 'text', ...fields });
+
+test('pre-send local evidence only loads the requested owners and keeps their linked and unmatched chats', t => {
+  const folder = mkdtempSync(join(tmpdir(), 'scoped-response-evidence-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const chats = createLocalWeComChats(folder);
+  const db = openLocalWeComDatabase(join(folder, 'employee-wecom-chats.sqlite'));
+  try {
+    const message = db.prepare('INSERT INTO local_chat_messages (owner, lead, id, sent_at, direction, body) VALUES (?, ?, ?, ?, ?, ?)');
+    for (const [owner, lead] of [[seller.id, 'linked'], [seller.id, 'pending'], ['other', 'unrelated']]) {
+      message.run(owner, lead, 'reply', iso(2), 'outgoing', 'fixture');
+    }
+    db.prepare('INSERT INTO employee_chat_claims (id, tenant, source, conversation, name, owner, owner_name) VALUES (?, ?, ?, ?, ?, ?, ?)')
+      .run('pending', 'tenant', 'source', 'chat', 'Pending', seller.id, seller.name);
+  } finally { db.close(); }
+  const scoped = chats.firstResponseEvidence([seller.id]);
+  assert.ok(scoped.byTarget.has(JSON.stringify([seller.id, 'linked'])));
+  assert.ok(!scoped.byTarget.has(JSON.stringify(['other', 'unrelated'])));
+  assert.deepEqual(scoped.unmatched.get(seller.id).map(row => row.id), ['pending']);
+  assert.equal(chats.firstResponseEvidence().byTarget.size, 3);
+  const response = createFirstResponse({ readConfig: () => ({ notify: { enabledAt: iso(0) } }), readLocalEvidence: chats.firstResponseEvidence,
+    legacyLinks: { entries: () => [['linked', { customerId: 'live', ownerId: seller.id, conversationId: 'linked' }]] },
+    collectionEmployees: () => [], now: () => time(8) });
+  const read = options => response.snapshot([customer('live')], time(8), options).get('live');
+  assert.equal(read({ scopeLocalEvidence: true }).repliedAt, iso(2));
+  assert.deepEqual(read({ scopeLocalEvidence: true }), read());
+});
 
 test('first response separates unmatched, stale, matched waiting, valid human replies and the historical cutoff', () => {
   const byTarget = new Map();
@@ -111,7 +138,7 @@ test('workbench reply link records one authenticated owner confirmation and dail
     notify: { enabled: false, enabledAt: iso(-1) } }));
   let accounts;
   const core = createWorkbenchCore({ dataDir: folder, clock: { now: () => time(10) }, fetch: () => assert.fail('unexpected fetch'),
-    config: { workerHome: folder, archiveHome: folder, env: {}, createFeishuLogin(args) {
+    config: { workerHome: folder, archiveHome: folder, env: { DSH_SALES_CONFIG_KEY: '21'.repeat(32) }, createFeishuLogin(args) {
       accounts = args.accounts;
       return { teamAppId: () => 'cli_test' };
     } } });

@@ -96,7 +96,7 @@ function matchParagraphs(blocks, messages, target, followups, products) {
     .map(({ item }, index) => ({ ...item, ref: 'K' + (index + 1) }));
 }
 
-export function createFeishuReplyKnowledge(readFeishu, env = process.env, profile, now = Date.now) {
+export function createFeishuReplyKnowledge(readFeishu, env = process.env, profile, now = Date.now, targets) {
   const cache = new Map();
   let latestVersion = '';
   const fetchSources = async ({ messages, target, followups }) => {
@@ -105,10 +105,13 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
       principles: env === process.env ? replyKnowledgeSources[1].token : env.DSH_SALES_FEISHU_PRINCIPLES_NODE,
       wikiUrl: env.DSH_SALES_FEISHU_WIKI_URL,
     } });
-    const wiki = current.knowledge.wikiUrl || 'https://open.feishu.cn/wiki/';
+    const strict = targets && !targets.legacyEnabled();
+    const targetScope = strict ? targets.knowledge() : null;
+    const wiki = (strict ? targetScope?.url : current.knowledge.wikiUrl) || 'https://open.feishu.cn/wiki/';
     const byDocument = new Map();
     for (const product of current.products) for (const [title, token] of [
-      ['产品卖点与产品介绍', product.knowledgeNode], ['销售原则', product.principlesNode],
+      ['产品卖点与产品介绍', strict ? targetScope?.product : product.knowledgeNode],
+      ['销售原则', strict ? targetScope?.principles : product.principlesNode],
     ]) {
       if (!token) continue;
       const key = title + ':' + token;
@@ -118,10 +121,11 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
     const configured = [...byDocument.values()];
     const ttl = current.knowledge.ttlSeconds * 1000;
     const docs = await Promise.allSettled(configured.map(async source => {
-      const key = wiki + source.token;
+      const url = wiki + source.token;
+      const key = JSON.stringify([targetScope?.tenantKey, env.DSH_SALES_FEISHU_APP_ID, url]);
       let entry = cache.get(key);
       if (!entry || entry.at + ttl <= now()) {
-        entry = { at: now(), promise: Promise.resolve().then(() => readFeishu(['docs', '+fetch', '--doc', key,
+        entry = { at: now(), promise: Promise.resolve().then(() => readFeishu(['docs', '+fetch', '--doc', url,
           '--doc-format', 'xml', '--detail', 'with-ids', '--as', 'user'], '飞书知识库资料暂不可读。')).then(data => {
           if (typeof data?.document?.content !== 'string') throw new Error('Missing document content');
           return { ...data.document, readAt: new Date(now()).toISOString() };

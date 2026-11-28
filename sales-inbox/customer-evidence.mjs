@@ -1,7 +1,9 @@
 import { factEvidence } from './business-facts.mjs';
 import { contextHash } from './customer-ai-context.mjs';
 import { redactConversationText } from './sales-grading.mjs';
+import { projectionValue } from './store/projection.mjs';
 
+const noRecordings = Object.freeze([]);
 const occurredAt = event => event.occurredAt || event.at;
 const minute = at => Math.floor(Date.parse(at) / 60000);
 const callKey = event => event.callId || event.id || contextHash([occurredAt(event), event.actor, event.text]);
@@ -15,8 +17,12 @@ const speakerRole = speaker => {
 /** Raw source adapters and a conservative cross-source projection for one customer. */
 export function customerEvidence(lead, readMessages, readRecordings) {
   const chats = readMessages?.(lead) ?? lead.profile?.chats ?? [];
+  const recordings = readRecordings?.(lead) ?? noRecordings;
+  return projectionValue([customerEvidence, lead, chats, recordings], () => projectEvidence(lead, chats, recordings));
+}
+
+function projectEvidence(lead, chats, recordings) {
   const manual = (lead.events || []).filter(isManual);
-  const recordings = readRecordings?.(lead) ?? [];
   const manualCalls = manual.filter(event => event.channel === '电话');
   const byManualId = new Map(manualCalls.filter(row => row.id).map(row => [row.id, row]));
   const originals = manualCalls.filter(row => !row.sourceEventId || !byManualId.has(row.sourceEventId));
@@ -56,6 +62,11 @@ export function customerEvidence(lead, readMessages, readRecordings) {
 }
 
 export function communicationSourcesByDate(lead, dateFor, readMessages, readRecordings) {
+  const evidence = customerEvidence(lead, readMessages, readRecordings);
+  return projectionValue([communicationSourcesByDate, dateFor, evidence], () => groupSourcesByDate(evidence, dateFor));
+}
+
+function groupSourcesByDate({ chats, manual, calls, recordingSources }, dateFor) {
   const days = new Map();
   function add(item) {
     const day = item.at && dateFor(item.at);
@@ -63,7 +74,6 @@ export function communicationSourcesByDate(lead, dateFor, readMessages, readReco
     if (!days.has(day)) days.set(day, []);
     days.get(day).push(item);
   }
-  const { chats, manual, calls, recordingSources } = customerEvidence(lead, readMessages, readRecordings);
   for (const [index, message] of chats.entries()) {
     if (!['我', '客户'].includes(message.from) || typeof message.text !== 'string' ||
         /通过了你的联系人验证请求|已添加你为联系人|已添加了.+现在可以开始聊天/.test(message.text)) continue;
