@@ -1,4 +1,5 @@
 """Reviewed Feishu roster synchronization with durable runs and field ownership."""
+from collections import Counter
 from dataclasses import asdict, replace
 from datetime import UTC, datetime, timedelta
 import json
@@ -30,6 +31,9 @@ REVIEWABLE_FIELDS = SOURCE_FIELDS | {'mobile'}
 PREVIEW_TTL = timedelta(minutes=15)
 EXPIRED_PREVIEW = '预览已超过 15 分钟，请重新读取最新数据'
 SUPERSEDED_PREVIEW = '已有更新的差异预览，请查看最新记录'
+OFFBOARDING_STATUSES = frozenset(('待离职', '离职'))
+EMPLOYMENT_FIELDS = frozenset(('status', 'last_day'))
+REFRESH_EMPLOYMENT_PREVIEW = '请重新读取飞书差异，在同一次同步中确认在职状态和最后工作日'
 
 
 class SyncSettings(BaseModel):
@@ -86,6 +90,7 @@ def apply_source_fields(db, employee, values, details):
 
 
 def public_run(run, actor):
+    run = {key: value for key, value in run.items() if key != 'employment_fields_checked'}
     if not actor.review_employee_imports:
         return {key: value for key, value in run.items() if key not in {'rows', 'source_key', 'review_count'}}
     if 'rows' not in run:
@@ -140,6 +145,9 @@ class RosterService:
         self.source_key = f'feishu:{config.tenant_key}:{config.app_id}' if config else 'unconfigured'
         with self.store.connection(write=True) as db:
             self.expire_runs(db)
+            db.execute("""UPDATE roster_runs SET status='superseded',message=? WHERE status='preview'
+                          AND json_extract(hr_decrypt(payload), '$.employment_fields_checked') IS NULL""",
+                       (REFRESH_EMPLOYMENT_PREVIEW,))
             db.execute("""UPDATE roster_runs SET status='superseded',message=? WHERE status='preview' AND id != (
                           SELECT id FROM roster_runs WHERE status='preview' ORDER BY finished_at DESC,id DESC LIMIT 1)""",
                        (SUPERSEDED_PREVIEW,))
@@ -279,6 +287,8 @@ class RosterService:
             if 'mobile' in values:
                 row['details'] = {**row.get('details', {}), 'mobile': values['mobile'].strip()}
             resolved = {**(asdict(existing) if existing else {'department': ''}), **row['values']}
+            if resolved.get('last_day') and resolved.get('status') not in OFFBOARDING_STATUSES:
+                raise HTTPException(422, '最后工作日须与待离职或离职状态一起填写')
             try:
                 NewEmployee.model_validate({**{key: value for key, value in resolved.items() if key in SOURCE_FIELDS},
                                             'details': row.get('details', {})})
@@ -347,6 +357,7 @@ class RosterService:
         links = {row['source_user_id']: dict(row) for row in db.execute('SELECT * FROM roster_links WHERE source_key=?', (self.source_key,))}
         all_links = {row['employee_id']: dict(row) for row in db.execute('SELECT * FROM roster_links')}
         rows, issues, seen_users, seen_numbers = [], [], set(), set()
+        warnings = Counter(snapshot.warnings)
         if not snapshot.entries:
             issues.append({'number': '', 'reason': '没有读取到员工，请核对授权范围；现有档案保持不变'})
         for entry in snapshot.entries.values():
@@ -369,9 +380,33 @@ class RosterService:
                 issues.append({'number': profile.number, 'reason': '已有档案身份不一致，请核对工号和姓名后再关联'})
                 continue
             incoming = incoming_fields(entry)
+            source_status = incoming.get('status')
+            has_source_last_day = 'last_day' in incoming
+            was_offboarding = existing is not None and existing.status in OFFBOARDING_STATUSES
+            is_offboarding = source_status in OFFBOARDING_STATUSES
+            if not source_status:
+                warnings['employee_status_unavailable'] += 1
+            if is_offboarding:
+                if not has_source_last_day:
+                    warnings['offboarding_last_day_unavailable'] += 1
+            elif has_source_last_day:
+                warnings['last_day_without_offboarding_status'] += 1
+                incoming.pop('last_day')
+                if was_offboarding:
+                    incoming.pop('status', None)
+            elif source_status and was_offboarding and existing.last_day:
+                if 'last_day' in entry.present_fields:
+                    incoming['last_day'] = ''
+                else:
+                    warnings['offboarding_last_day_unavailable'] += 1
+                    incoming.pop('status')
+
+            sync_employment_fields = is_offboarding or (was_offboarding and 'status' in incoming)
             conflicts = {}
             if existing:
                 for field, value in incoming.items():
+                    if sync_employment_fields and field in EMPLOYMENT_FIELDS:
+                        continue
                     local = employee_field(existing, field)
                     if local:
                         if same_field(field, local, value):
@@ -404,7 +439,8 @@ class RosterService:
                          'values': values, 'details': details, 'changes': changes, 'expected_link': link, 'conflicts': conflicts,
                          'review_fields': review_fields(db, self.source_key, uid, conflicts)})
         missing = [employees[link['employee_id']].number for uid, link in links.items() if uid not in seen_users]
-        return {'rows': rows, 'issues': issues, 'warnings': snapshot.warnings, 'missing': missing,
+        return {'rows': rows, 'issues': issues, 'warnings': dict(warnings), 'missing': missing,
+                'employment_fields_checked': True,
                 'review_count': sum(len(row['review_fields']) for row in rows),
                 'counts': {action: sum(row['action'] == action for row in rows) for action in ('create','link','update','unchanged')},
                 'source_key': self.source_key}
@@ -426,6 +462,8 @@ class RosterService:
             if run['status'] == 'applied':
                 return run
             self._require_pending_preview(run)
+            if not run.get('employment_fields_checked'):
+                raise StaleRecord(REFRESH_EMPLOYMENT_PREVIEW)
             if run['config_revision'] != settings['revision'] or run['source_key'] != self.source_key:
                 raise StaleRecord('同步预览或设置已失效，请重新读取')
             if run['issues']:
@@ -490,6 +528,7 @@ class RosterService:
         remote = next((entry for entry in snapshot.entries.values() if entry.source_user_id == review['source_user_id']), None)
         if remote is None:
             raise StaleRecord('本次飞书未返回这位员工，请检查同步范围后重试')
+        stale_message = '字段值已变化，审核列表已刷新，请核对最新差异'
         with self.store.connection(write=True) as db:
             current = current_review(db, identifier, self.source_key)
             if current['status'] != 'pending' or self.settings(db)['revision'] != settings['revision']:
@@ -503,18 +542,25 @@ class RosterService:
             field = review['field']
             local, feishu = employee_field(employee, field), incoming_fields(remote).get(field)
             values = json.loads(current['decoded'])
-            stale = local != values['local'] or feishu != values['feishu']
+            offboarding_review = field == 'last_day' or (field == 'status' and any(
+                status in OFFBOARDING_STATUSES for status in (local, feishu, values['local'], values['feishu'])
+            ))
+            stale = offboarding_review or local != values['local'] or feishu != values['feishu']
             patch = {} if field == 'mobile' or not feishu else {field: feishu}
             details = {field: feishu} if field == 'mobile' and feishu else {}
-            if feishu:
+            if feishu and not offboarding_review:
                 try:
                     NewEmployee.model_validate({**{key: value for key, value in asdict(employee).items() if key in SOURCE_FIELDS},
                                                 **patch, 'details': details})
                 except ValidationError as error:
                     raise StaleRecord('飞书最新字段格式无效，请在飞书人事修正后重新同步') from error
             if stale:
-                conflicts = {field: {'local': local, 'feishu': feishu}} if local and feishu and not same_field(field, local, feishu) else {}
+                conflicts = {field: {'local': local, 'feishu': feishu}} if (
+                    not offboarding_review and local and feishu and not same_field(field, local, feishu)
+                ) else {}
                 observe_conflicts(db, self.source_key, review['source_user_id'], employee.id, conflicts, field_only=field)
+                if offboarding_review:
+                    stale_message = REFRESH_EMPLOYMENT_PREVIEW
             else:
                 if decision == 'feishu':
                     apply_source_fields(db, employee, patch, details)
@@ -524,7 +570,7 @@ class RosterService:
                            (decision, int(decision == 'local'), now_text(), actor.name, identifier))
                 record_audit(db, actor, 'roster.field_review', employee.id, employee.name, {'field': field, 'decision': decision})
         if stale:
-            raise StaleRecord('字段值已变化，审核列表已刷新，请核对最新差异')
+            raise StaleRecord(stale_message)
         return {'saved': True}
 
     def register(self, app: FastAPI):

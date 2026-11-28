@@ -70,8 +70,10 @@ Pop-Location
 
 ## 验收
 
-在归档后端目录安装测试所需的 `httpx` 后，运行以下回归。覆盖考勤日历、晨报预览、审核中心、SQLite 迁移和签名快照。
+飞书花名册的离职状态与最后工作日由同一次同步确认写入。升级前生成且尚未确认的预览需要重新读取飞书差异。
+
+在归档后端目录安装测试所需的 `httpx` 后，运行以下回归。覆盖考勤日历、晨报预览、审核中心、飞书离职同步、SQLite 迁移和签名快照。
 
 ```powershell
-python -m unittest test_attendance test_attendance_week test_morning_report test_review_center test_local_employee test_boss_board
+python -m unittest test_attendance test_attendance_week test_morning_report test_review_center test_local_employee test_boss_board test_roster_sync
 ```

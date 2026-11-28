@@ -204,8 +204,14 @@ class FeishuDirectory:
                              "job": "job", "status": "status", "hire_date": "hire_date", "last_day": "last_day",
                              "manager": "manager", "employment_type": "employee_type", "work_location": "work_location", "email": "email"}
                 present = {key for key, source in field_map.items() if source in fields and fields[source] is not None}
-                if 'status' in present and fields['status'] not in STATUSES:
-                    raise RosterConflict("飞书返回了无法识别的人员状态，请核对源数据")
+                status = fields.get("status")
+                if "status" in present:
+                    if type(status) is not int or (status != 0 and status not in STATUSES):
+                        raise RosterConflict("飞书返回了无法识别的人员状态，请核对源数据")
+                    if status == 0:
+                        present.remove("status")
+                if not isinstance(fields.get("last_day"), str):
+                    present.discard("last_day")
                 if 'employment_type' in present and fields['employee_type'] not in EMPLOYMENT_TYPES:
                     present.discard('employment_type')
                     warnings['employment_type_unavailable'] += 1
@@ -217,7 +223,7 @@ class FeishuDirectory:
                     present.discard("department")
                 profile = RosterEntry(
                     name=name, number=number, department=department_names[department_id],
-                    job=_named(fields.get("job")), status=STATUSES.get(fields.get("status"), ""),
+                    job=_named(fields.get("job")), status=STATUSES[status] if "status" in present else "",
                     hire_date=_text(fields.get("hire_date")), last_day=_text(fields.get("last_day")),
                     manager=_named(fields.get("manager")),
                     employment_type=EMPLOYMENT_TYPES.get(fields.get("employee_type"), ""),
