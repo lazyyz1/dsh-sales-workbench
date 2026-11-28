@@ -139,10 +139,11 @@ function encode(input, fields, requiredFields) {
 
 export const encodeFrame = frame => encode(frame, frameFields, required);
 
-export function ackFrame(frame, elapsed, code = 200) {
+export function ackFrame(frame, elapsed, code = 200, data = undefined) {
   const headers = frame.headers.filter(({ key }) => key !== 'biz_rt');
+  const body = data === undefined ? { code } : { code, data: Buffer.from(JSON.stringify(data)).toString('base64') };
   return encodeFrame({ ...frame, headers: [...headers, { key: 'biz_rt', value: String(Math.max(0, Math.floor(elapsed))) }],
-    payload: Buffer.from(JSON.stringify({ code })) });
+    payload: Buffer.from(JSON.stringify(body)) });
 }
 
 export function createFragmentAssembler({ now = Date.now } = {}) {

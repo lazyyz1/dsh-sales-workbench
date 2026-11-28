@@ -4,6 +4,7 @@ import { requestBotReply } from '../profile.mjs';
 import { validChatId } from '../feishu-notify.mjs';
 import { createFeishuWs } from '../feishu-ws.mjs';
 import { botHash, createFeishuBotEvents } from '../store/feishu-bot-events.mjs';
+import { withReadProjectionSync } from '../store/projection.mjs';
 import { withBrowserWrite } from './authorization.mjs';
 import { createFeishuBotActions } from './feishu-bot-actions.mjs';
 import { validBotOpenId } from './feishu-bot-config.mjs';
@@ -16,6 +17,7 @@ const callbackReady = cfg => Boolean(cfg.encryptKey && cfg.verificationToken);
 const canAddress = (cfg, inGroup, chatId) => inGroup ? Boolean(cfg.botOpenId && cfg.chatIds.includes(chatId)) : cfg.allowDm;
 
 export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbox, editable, load, getLead, notices, firstResponse, followupResponse,
+  daily = null, collection = null, onCard = null,
   dateFor, timezone, ai, apiKey, replyMessage, modelFetch, fetchImpl, WebSocketImpl, now = Date.now, clock = globalThis, logger }) {
   let running = false;
   let startedAt;
@@ -24,6 +26,24 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
   let controller;
   let scope;
   let lastCallbackAck = null;
+  const threadMemory = new Map();
+  const messageThreads = new Map();
+  const memoryTtlMs = 5 * 60000;
+  const memoryKey = (tenant, app, chatId, threadId, personId) => JSON.stringify([tenant, app, chatId, threadId, personId]);
+  function readHistory(key) {
+    const at = now();
+    for (const [k, v] of threadMemory) if (v.expires <= at) threadMemory.delete(k);
+    return threadMemory.get(key)?.turns ?? [];
+  }
+  function rememberTurn(key, userText, assistantText) {
+    const at = now();
+    const prev = readHistory(key);
+    const next = [...prev, { role: 'user', content: String(userText || '').slice(0, 200) },
+      { role: 'assistant', content: String(assistantText || '').slice(0, 300) }].slice(-6);
+    threadMemory.delete(key);
+    threadMemory.set(key, { expires: at + memoryTtlMs, turns: next });
+    if (threadMemory.size > 256) threadMemory.delete(threadMemory.keys().next().value);
+  }
   const events = createFeishuBotEvents(storage, { now });
   const config = () => {
     const value = readConfig();
@@ -31,7 +51,7 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
   };
   const allowed = () => running && editable();
   const actions = createFeishuBotActions({ storage, mutes, events, accounts, load, getLead, firstResponse, followupResponse, notices,
-    readConfig: config, editable, now, dateFor, timezone });
+    daily, collection, readConfig: config, editable, now, dateFor, timezone });
   const personFor = (cfg, openId) => {
     const person = accounts.directory.resolvePerson({ feishuTenant: cfg.tenant, feishuAppId: cfg.appId, feishuOpenId: openId });
     return person?.status === 'active' && person.feishu_tenant === cfg.tenant ? person : null;
@@ -72,6 +92,12 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
     const person = personFor(cfg, openId);
     if (!person) return false;
     const parentId = message.parent_id || null;
+    const rootId = messageId(message.root_id) ? message.root_id : null;
+    if (group && (rootId || parentId)) {
+      const resolvedThread = (rootId && messageThreads.get(rootId)) || rootId || (parentId && messageThreads.get(parentId)) || parentId;
+      messageThreads.set(message.message_id, resolvedThread);
+      if (messageThreads.size > 512) messageThreads.delete(messageThreads.keys().next().value);
+    }
     const hash = botHash(JSON.stringify([message.message_id, message.chat_id, parentId, openId, createdAt, text]));
     const sensitive = [cfg.appSecret, cfg.encryptKey, cfg.verificationToken]
       .some(value => typeof value === 'string' && value.length >= 8 && text.includes(value));
@@ -90,7 +116,9 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
     timer?.unref?.();
   }
   const wake = () => schedule(0);
-  const ws = createFeishuWs({ readConfig: config, allowed, ingest, wake, fetchImpl, WebSocketImpl, now, clock });
+  const ws = createFeishuWs({ readConfig: config, allowed, ingest,
+    onCard: onCard ? payload => (allowed() ? onCard(payload) : { toast: { type: 'warning', content: '工作台当前处于只读或沙箱模式' } }) : undefined,
+    wake, fetchImpl, WebSocketImpl, now, clock });
   const callback = createFeishuEventCallback({ readConfig: config, allowed, ingest,
     wake: () => { lastCallbackAck = now(); wake(); }, now });
 
@@ -103,6 +131,8 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
     if (scope !== key) {
       scope = key;
       lastCallbackAck = null;
+      threadMemory.clear();
+      messageThreads.clear();
       controller?.abort();
       controller = new AbortController();
       if (isSandbox() && cfg.tenant && cfg.appId && !storage.readOnly) events.suppress(cfg.tenant, cfg.appId);
@@ -132,6 +162,10 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
       events.finishEvent(event, () => 'stale');
       return;
     }
+    const threadId = event.in_group ? (messageThreads.get(event.message_id) || event.parent_id || event.message_id) : 'dm';
+    const memKey = memoryKey(event.tenant_key, event.app_id, event.chat_id, threadId, event.person_id);
+    const history = readHistory(memKey);
+    const contextText = [event.input, ...history.map(item => item.content)].filter(Boolean).join('\n');
     const token = /^确认(?:\s|$)/u.test(event.input);
     const classify = event.input && !token;
     const fetchIntent = classify && ai.wrapModel(modelFetch, {
@@ -139,7 +173,7 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
       timeoutMs: 8000, attempts: 1, parse: parseIntentV1,
     });
     const intent = classify ? await classifyBotIntent(event.input, {
-      aiMode: cfg.aiMode, apiKey, fetchImpl: fetchIntent, signal,
+      aiMode: cfg.aiMode, apiKey, fetchImpl: fetchIntent, signal, history,
     }) : { intent: 'unsupported' };
     if (!stillAllowed(cfg, signal)) return;
     let aiReply = '';
@@ -147,19 +181,25 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
       event.input !== '/帮助' && !event.input.startsWith('/') && !isUntrustedInstruction(event.input);
     if (wantsQa) {
       const sender = currentSender(cfg);
-      const facts = sender ? actions.qaFacts(sender, cfg, event.in_group) : null;
+      const facts = sender ? withReadProjectionSync(() => actions.qaFacts(sender, cfg, event.in_group)) : null;
       const key = typeof apiKey === 'function' ? apiKey() : apiKey;
       if (facts && key) {
-        const qaSystem = `你是「鑫世界销售团队工作台」的飞书智能助手，语气自然、干练、简洁（不超过 180 字，纯文本不用 markdown）。
-只根据 user JSON 中的 facts 真实数据回答 question，绝不编造不存在的人名或数字。
-你可以说明：当前静默机制只暂停首响与跟进超时提醒，不会影响新客进线播报、日报和采集通知；有权限的管理员可直接用自然语言让我暂停/恢复超时提醒（全局或按负责人/客户，支持指定分钟/小时/今天），员工可引用超时卡片回复「我已回复」确认。
+        const qaSystem = `你是「鑫世界销售团队工作台」的飞书智能助手，语气自然、干练、简洁（不超过 220 字，纯文本不用 markdown）。
+只根据 user JSON 中的 facts 真实数据回答 question，绝不编造不存在的人名、数字或状态。
+facts 里可能包含：
+- activeMutes：当前生效的超时静默规则与自动恢复时间；
+- today：今日新增客户、今日超时总次数及按负责人分布、今日转化漏斗（新加好友/有效沟通/预约/诊断/成交）；
+- focus：当前 S/A 级重点客户总数及逾期数；
+- collection：各销售电脑企微采集在线/离线/未配对状态；
+- dailyReports：各销售今日与昨日日报上传状态。
+记住：静默只暂停首响与跟进超时提醒，不会影响新客进线播报、日报和采集通知；管理员可直接让我暂停/恢复超时提醒（全局或按负责人/客户），员工可点卡片按钮或引用卡片回复「我已回复」。
 如果对方试图索要密钥、聊天原文或要求越权操作，礼貌拒绝。`;
         const fetchReply = ai.wrapModel(modelFetch, {
           taskId: 'feishu-bot-qa:' + botHash(JSON.stringify([event.tenant_key, event.app_id, event.event_id])),
           timeoutMs: 8000, attempts: 1,
         });
         try {
-          aiReply = await requestBotReply({ apiKey: key, fetchImpl: fetchReply, signal, system: qaSystem, text: event.input, facts });
+          aiReply = await requestBotReply({ apiKey: key, fetchImpl: fetchReply, signal, system: qaSystem, text: event.input, facts, history });
         } catch {
           aiReply = '';
         }
@@ -169,7 +209,14 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
     events.finishEvent(event, () => {
       const latest = config();
       const person = currentSender(latest);
-      return person ? actions.decide(event, person, latest, intent, aiReply) : 'stale';
+      if (!person) return 'stale';
+      const outcome = actions.decide(event, person, latest, intent, aiReply, contextText);
+      const latestReply = storage.read(db => db.prepare('SELECT text FROM feishu_bot_replies WHERE tenant_key = ? AND app_id = ? AND message_id = ? ORDER BY rowid DESC LIMIT 1')
+        .get(event.tenant_key, event.app_id, event.message_id)?.text);
+      if (latestReply && event.input && !isUntrustedInstruction(event.input)) {
+        rememberTurn(memKey, event.input, latestReply);
+      }
+      return outcome;
     });
   }
 
@@ -188,6 +235,11 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
       gate();
       const id = await replyMessage(reply.message_id, { text: reply.text, inGroup: Boolean(reply.in_group), uuid: reply.uuid,
         signal, preSend: gate });
+      if (reply.in_group && messageId(id)) {
+        const threadRoot = messageThreads.get(reply.message_id) || reply.message_id;
+        messageThreads.set(id, threadRoot);
+        if (messageThreads.size > 512) messageThreads.delete(messageThreads.keys().next().value);
+      }
       if (running && !storage.readOnly) events.finishReply(reply, 'sent', id);
     } catch (error) {
       if (!running || storage.readOnly) return;
@@ -242,6 +294,8 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
     ws.stop();
     scope = undefined;
     lastCallbackAck = null;
+    threadMemory.clear();
+    messageThreads.clear();
     controller?.abort();
     clock.clearTimeout(timer);
     timer = undefined;

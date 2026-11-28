@@ -71,6 +71,7 @@ function settings(raw) {
     remindUnmatchedFirstResponse: notify.remindUnmatchedFirstResponse !== false,
     chatId: validChatId(notify.feishu?.chatId) ? notify.feishu.chatId : '',
     callback: notify.cardCallback?.enabled === true && Boolean(notify.cardCallback.encryptKey && notify.cardCallback.verificationToken),
+    wsCallback: notify.bot?.mode === 'ws',
     digestAt: timeOfDay(notify.dueDigestAt, '09:30'),
     reviewAt: timeOfDay(daily.reviewAt, '20:30'),
     autoUpload: daily.autoUpload, autoUploadAt: timeOfDay(daily.autoUploadAt, '10:00'),
@@ -245,7 +246,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
       response?.collectionUncertain && '企微采集待核，如已回复请点工作台确认。'].filter(Boolean).join('\n');
     return buildFeishuNoticeCard({ title: titleFor(row.type, cfg), body, base: cfg.workbenchUrl || gatewayOrigin(),
       leadId: timeout || ['assigned', 'handoff'].includes(row.type) ? row.lead : undefined, response, mentions,
-      followup, roundId: followup ? row.batch : undefined, callback: cfg.callback && row.type === 'assigned',
+      followup, roundId: followup ? row.batch : undefined, callback: (cfg.callback && row.type === 'assigned') || (cfg.wsCallback && (timeout || row.type === 'assigned')),
       allowReply: timeout || row.type === 'assigned', template: cardTemplates[row.type] || 'blue' });
   }
 

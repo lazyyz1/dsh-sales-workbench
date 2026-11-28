@@ -11,6 +11,11 @@ test('pbbp2 preserves 64-bit IDs, repeated headers and ACK correlation', () => {
   const ack = decodeFrame(ackFrame(frame, 12.9));
   assert.deepEqual(ack, { ...frame, headers: [frame.headers[0], { key: 'biz_rt', value: '12' }],
     payload: Buffer.from('{"code":200}') });
+  const cardAck = decodeFrame(ackFrame(frame, 5.2, 200, { toast: { type: 'success', content: '已记录首响' } }));
+  const parsedCardAck = JSON.parse(cardAck.payload.toString('utf8'));
+  assert.equal(parsedCardAck.code, 200);
+  assert.deepEqual(JSON.parse(Buffer.from(parsedCardAck.data, 'base64').toString('utf8')),
+    { toast: { type: 'success', content: '已记录首响' } });
   assert.throws(() => encodeFrame({ ...frame, seqId: 2n ** 64n }));
   assert.throws(() => encodeFrame({ ...frame, logId: 10 }));
   assert.throws(() => encodeFrame({ ...frame, payloadEncoding: '\ud800' }));

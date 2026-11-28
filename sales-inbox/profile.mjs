@@ -12,26 +12,32 @@ const API = 'https://api.deepseek.com/chat/completions';
 export const profileModel = (env = process.env) => env.SALES_PROFILE_MODEL || 'deepseek-flash';
 const MODEL = profileModel();
 
-export async function requestBotIntent({ apiKey, fetchImpl, signal, system, text, parse }) {
+export async function requestBotIntent({ apiKey, fetchImpl, signal, system, text, history = [], parse }) {
+  const userPayload = history.length ? { text, recentThread: history.slice(-6) } : { text };
   const response = await fetchImpl(API, {
     method: 'POST', redirect: 'error', signal,
     headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey },
     body: JSON.stringify({ model: MODEL, temperature: 0, max_tokens: 300, thinking: { type: 'disabled' },
       response_format: { type: 'json_object' }, messages: [
-        { role: 'system', content: system }, { role: 'user', content: JSON.stringify({ text }) },
+        { role: 'system', content: system }, { role: 'user', content: JSON.stringify(userPayload) },
       ] }),
   });
   if (!response.ok) throw new Error('Bot classification unavailable');
   return parse((await response.json())?.choices?.[0]?.message?.content);
 }
 
-export async function requestBotReply({ apiKey, fetchImpl, signal, system, text, facts }) {
+export async function requestBotReply({ apiKey, fetchImpl, signal, system, text, facts, history = [] }) {
+  const turns = history.slice(-6).map(item => ({
+    role: item.role === 'assistant' ? 'assistant' : 'user',
+    content: String(item.content || '').slice(0, 300),
+  }));
   const response = await fetchImpl(API, {
     method: 'POST', redirect: 'error', signal,
     headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey },
-    body: JSON.stringify({ model: MODEL, temperature: 0.3, max_tokens: 360, thinking: { type: 'disabled' },
+    body: JSON.stringify({ model: MODEL, temperature: 0.3, max_tokens: 420, thinking: { type: 'disabled' },
       messages: [
         { role: 'system', content: system },
+        ...turns,
         { role: 'user', content: JSON.stringify({ question: text, facts }) },
       ] }),
   });

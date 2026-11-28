@@ -57,8 +57,8 @@ export function buildFeishuNoticeCard({ title, body, base, leadId, response, men
   const urlButton = (text, url) => url ? [{ tag: 'button', text: plain(text), type: 'default', url }] : [];
   const actions = urlButton(leadId ? '打开客户卡' : '打开工作台', noticeLink(base, leadId));
   if (allowReply && !done) {
-    if (callback && !followup) actions.push({ tag: 'button', text: plain('我已回复'), type: 'primary',
-      value: { action: 'first-response', customerId: leadId } });
+    if (callback) actions.push({ tag: 'button', text: plain('我已回复'), type: 'primary',
+      value: followup ? { action: 'followup-response', customerId: leadId, ...(roundId && { roundId }) } : { action: 'first-response', customerId: leadId } });
     else actions.push(...urlButton('我已回复', noticeLink(base, leadId, followup ? 'followup' : 'confirm', roundId)));
   }
   if (possible) actions.push(...urlButton('确认是这位客户', noticeLink(base, leadId, 'match')));

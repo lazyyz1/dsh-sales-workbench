@@ -2802,9 +2802,9 @@ const bundle = {
         blocked_config: '配置待补全（请核对机器人 Open ID、播报群与应用权限）',
         suspended: '已暂停（沙箱或只读模式下不建立真实连接）',
       };
-      const muteScopeText = row => row.scope === 'global'
+      const muteScopeText = row => row.targetLabel || (row.scope === 'global'
         ? (row.layer === 'team' ? '团队全局静默' : '全公司超时提醒静默')
-        : (row.scope === 'owner' ? '指定负责人静默 · ' : '指定客户静默 · ') + row.targetKey;
+        : (row.scope === 'owner' ? '指定负责人静默 · ' : '指定客户静默 · ') + row.targetKey);
       const choices = groups || [];
       const field = (key, label, type) => h('label', { key }, label, h('input', { type, value: form[key] ?? '', disabled: busy,
         onChange: event => edit(key, event.target.value) }));

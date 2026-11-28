@@ -17,7 +17,7 @@ const help = '我可以帮你处理这些事：\n1. 暂停/恢复超时提醒（
 const normalize = value => typeof value === 'string' ? value.normalize('NFKC').trim().toLowerCase() : '';
 
 export function createFeishuBotActions({ storage, mutes, events, accounts, load, getLead, firstResponse, followupResponse, notices,
-  readConfig, editable, now, dateFor, timezone }) {
+  readConfig, editable, now, dateFor, timezone, daily = null, collection = null }) {
   const directory = accounts.directory;
   const teamsFor = id => id ? directory.access(id).teamIds ?? [] : [];
   const inTenant = (person, tenant) => person?.status === 'active' && person.feishu_tenant === tenant;
@@ -67,11 +67,17 @@ export function createFeishuBotActions({ storage, mutes, events, accounts, load,
         canAccessOwner(actor, lead.owner.id, summaryRead);
     });
   }
+  function labelForMuteRow(row) {
+    if (row.scope === 'global') return row.layer === 'team' ? '团队全局超时提醒' : '全公司超时提醒';
+    if (row.scope === 'owner') return '负责人 · ' + String(directory.get(row.target_key)?.name || row.target_key).slice(0, 60);
+    return '客户 · ' + String(getLead(row.target_key)?.name || row.target_key).slice(0, 60);
+  }
   function viewMutes(actor) {
     const tenant = readConfig().tenant;
     const rows = actor === undefined ? mutes.list(tenant) : effectiveRows(actor, tenant);
     const active = rows.map(row => ({
       layer: row.layer, scope: row.scope, targetKey: row.target_key, ownerFence: row.owner_fence || null,
+      targetLabel: labelForMuteRow(row),
       mutedAt: new Date(row.muted_at).toISOString(), mutedUntil: new Date(row.muted_until).toISOString(),
       mutedBy: row.muted_by, revision: row.revision,
     }));
@@ -113,10 +119,10 @@ export function createFeishuBotActions({ storage, mutes, events, accounts, load,
       ? `收到，${operator}已恢复${target.label}超时提醒。接下来的新轮次将按规则正常播报，不会补发静默期间的旧积压。`
       : `收到，${operator}已静默${scopeNote}，将于 ${clock(row.muted_until)} 自动恢复；恢复后仅提醒新轮次。${undo}。`);
   }
-  function timeoutAction(event, person, actor, cfg, intent) {
+  function timeoutAction(event, person, actor, cfg, intent, contextText = event.input) {
     if (!can(actor, intent.scope === 'global' ? globalMute : scopedMute)) return reply(event, intent.intent, 'denied', denied);
     if (intent.confidence < 0.75) return reply(event, intent.intent, 'clarify', clarify);
-    const target = targetFor(intent, actor, cfg, event.input);
+    const target = targetFor(intent, actor, cfg, contextText);
     if (!target) return reply(event, intent.intent, 'clarify', clarify);
     if (!muteAllowed(actor, target, target.ownerId)) return reply(event, intent.intent, 'denied', denied);
     if (intent.confidence >= 0.9 && (target.scope !== 'global' || !cfg.requireGlobalConfirmation)) {
@@ -171,12 +177,12 @@ export function createFeishuBotActions({ storage, mutes, events, accounts, load,
     }
     return reply(event, 'confirm_reply', 'applied', '已记录该轮次的回复确认。');
   }
-  function readAction(event, actor, cfg, intent) {
+  function readAction(event, actor, cfg, intent, contextText = event.input) {
     if (!can(actor, summaryRead)) return reply(event, intent.intent, 'denied', denied);
     if (intent.confidence < 0.75) return reply(event, intent.intent, 'clarify', '请说明要查看提醒状态还是今日汇总。');
     if (intent.intent === 'get_alert_status') {
       if (intent.scope === 'owner' || intent.scope === 'customer') {
-        const target = targetFor(intent, actor, cfg, event.input);
+        const target = targetFor(intent, actor, cfg, contextText);
         if (!target) return reply(event, intent.intent, 'clarify', clarify);
         if (!canAccessOwner(actor, target.ownerId, summaryRead)) return reply(event, intent.intent, 'denied', denied);
         const state = mutes.effective({ tenant: cfg.tenant, ownerId: target.ownerId,
@@ -198,6 +204,7 @@ export function createFeishuBotActions({ storage, mutes, events, accounts, load,
     const actor = actorFor(person, cfg.tenant);
     if (!actor || !can(actor, summaryRead)) return null;
     const date = dateFor(now());
+    const yesterday = shiftBusinessDate(date, -1);
     const leads = load().filter(lead => activeLead(lead, cfg.tenant) && canAccessOwner(actor, lead.owner.id, summaryRead));
     const ids = new Set(leads.map(lead => lead.id));
     const enteredLeads = leads.filter(lead => dateFor(lead.enteredAt) === date).length;
@@ -208,30 +215,76 @@ export function createFeishuBotActions({ storage, mutes, events, accounts, load,
       byOwner.set(name, (byOwner.get(name) || 0) + 1);
     }
     const visibleMutes = viewMutes(actor);
-    const labelFor = row => row.scope === 'global' ? (row.layer === 'team' ? '团队全局' : '全员全局')
-      : row.scope === 'owner' ? ('负责人 ' + String(directory.get(row.targetKey)?.name || row.targetKey).slice(0, 40))
-        : ('客户 ' + String(getLead(row.targetKey)?.name || row.targetKey).slice(0, 40));
+    const focusLeads = leads.filter(lead => /^[SA]$/.test(lead.grade || ''));
+    const overdueFocus = focusLeads.filter(lead => lead.nextFollowUpAt && String(lead.nextFollowUpAt).slice(0, 10) < date);
+    let collectionSummary = [];
+    try {
+      const rows = collection ? collection() : [];
+      collectionSummary = rows.filter(row => canAccessOwner(actor, row.ownerId, summaryRead)).slice(0, 20).map(row => ({
+        name: String(row.name || directory.get(row.ownerId)?.name || row.ownerId).slice(0, 40),
+        freshness: row.freshness || 'unknown',
+        paired: row.paired !== false,
+      }));
+    } catch { collectionSummary = []; }
+    let funnel = null;
+    let dailyStatus = [];
+    try {
+      if (daily?.aggregate) {
+        const agg = daily.aggregate([yesterday, date], id => canAccessOwner(actor, id, summaryRead));
+        const todayRep = agg.reports?.[1];
+        const yestRep = agg.reports?.[0];
+        if (todayRep?.metrics) {
+          const m = todayRep.metrics;
+          funnel = {
+            wechatAdded: m.wechatAdded ?? 0,
+            communicationConfirmed: m.communicationConfirmed ?? 0,
+            appointmentConfirmed: m.appointmentConfirmed ?? 0,
+            diagnosisConfirmed: m.diagnosisConfirmed ?? 0,
+            sales: m.sales ?? 0,
+          };
+        }
+        const statusText = row => row.receipt?.mode === 'withdrawn' ? '已撤回'
+          : row.syncState === 'synced' ? '已上传'
+            : row.needsConfirmation ? '待确认'
+              : row.hasBusiness ? '待上传' : '无业务';
+        const todayMap = new Map((todayRep?.activity || []).map(r => [r.id, statusText(r)]));
+        const yestMap = new Map((yestRep?.activity || []).map(r => [r.id, statusText(r)]));
+        const repIds = [...new Set([...todayMap.keys(), ...yestMap.keys()])].slice(0, 20);
+        dailyStatus = repIds.map(id => ({
+          name: String(directory.get(id)?.name || id).slice(0, 40),
+          today: todayMap.get(id) || '无业务',
+          yesterday: yestMap.get(id) || '无业务',
+        }));
+      }
+    } catch { funnel = null; dailyStatus = []; }
     return {
       date, inGroup: Boolean(inGroup),
       senderName: String(person.name || '').slice(0, 40),
       canGlobalMute: can(actor, globalMute),
       canScopedMute: can(actor, scopedMute),
       activeMutes: visibleMutes.active.slice(0, 10).map(row => ({
-        scope: labelFor(row), until: clock(Date.parse(row.mutedUntil)),
+        scope: row.targetLabel, until: clock(Date.parse(row.mutedUntil)),
       })),
       today: {
         enteredLeads,
         timeoutCount: timeoutRows.length,
         timeoutsByOwner: [...byOwner.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([name, count]) => ({ name, count })),
+        ...(funnel && { funnel }),
       },
+      focus: {
+        totalSA: focusLeads.length,
+        overdueSA: overdueFocus.length,
+      },
+      ...(collectionSummary.length && { collection: collectionSummary }),
+      ...(dailyStatus.length && { dailyReports: dailyStatus }),
     };
   }
-  function decide(event, person, cfg, intent, aiReply = '') {
+  function decide(event, person, cfg, intent, aiReply = '', contextText = event.input) {
     const actor = actorFor(person, cfg.tenant);
     if (/^确认(?:\s|$)/u.test(event.input)) return confirmToken(event, person, actor, cfg, /^确认\s+([a-f0-9]{24})$/u.exec(event.input)?.[1]);
     if (intent.intent === 'confirm_reply') return confirmCard(event, person, actor, cfg);
-    if (['mute_timeout', 'resume_timeout'].includes(intent.intent)) return timeoutAction(event, person, actor, cfg, intent);
-    if (['get_alert_status', 'get_today_summary'].includes(intent.intent)) return readAction(event, actor, cfg, intent);
+    if (['mute_timeout', 'resume_timeout'].includes(intent.intent)) return timeoutAction(event, person, actor, cfg, intent, contextText);
+    if (['get_alert_status', 'get_today_summary'].includes(intent.intent)) return readAction(event, actor, cfg, intent, contextText);
     if (intent.intent === 'unsupported') return reply(event, 'unsupported', 'ignored', '这条指令我无法执行哦。如果需要暂停/恢复超时提醒或查今日数据，直接告诉我即可。');
     if (aiReply && can(actor, summaryRead)) return reply(event, intent.intent, 'read', aiReply);
     return reply(event, intent.intent, 'read', intent.intent === 'clarify' ? clarify : help);

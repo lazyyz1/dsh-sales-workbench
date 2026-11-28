@@ -149,3 +149,32 @@ test('stopping aborts discovery and prevents a late discovery from opening a soc
   assert.equal(sockets.length, 0);
   assert.equal(clock.pending(), 0);
 });
+
+test('handles WS card action frames with base64 card response ACK and turns 4xx errors into warning toasts', async t => {
+  let nextMode = 'ok';
+  const received = [];
+  const { ws, sockets } = fixture(t, async () => discovered(), {
+    onCard(payload) {
+      received.push(payload);
+      if (nextMode === 'denied') throw Object.assign(new Error('请使用当前负责人的飞书账号操作'), { status: 403 });
+      return { toast: { type: 'success', content: '已记录首响' }, card: { type: 'raw', data: { header: { template: 'green' } } } };
+    },
+  });
+  ws.start();
+  await new Promise(setImmediate);
+  const socket = sockets[0];
+  socket.open();
+  socket.message(frame('card', { schema: '2.0', header: { event_type: 'card.action.trigger' } }));
+  assert.equal(received.length, 1);
+  const okAck = JSON.parse(decodeFrame(socket.sent.at(-1)).payload.toString('utf8'));
+  assert.equal(okAck.code, 200);
+  assert.deepEqual(JSON.parse(Buffer.from(okAck.data, 'base64').toString('utf8')),
+    { toast: { type: 'success', content: '已记录首响' }, card: { type: 'raw', data: { header: { template: 'green' } } } });
+  nextMode = 'denied';
+  socket.message(frame('card', { schema: '2.0', header: { event_type: 'card.action.trigger' } }));
+  const warnAck = JSON.parse(decodeFrame(socket.sent.at(-1)).payload.toString('utf8'));
+  assert.equal(warnAck.code, 200);
+  assert.deepEqual(JSON.parse(Buffer.from(warnAck.data, 'base64').toString('utf8')),
+    { toast: { type: 'warning', content: '请使用当前负责人的飞书账号操作' } });
+  assert.equal(ws.status().state, 'connected');
+});

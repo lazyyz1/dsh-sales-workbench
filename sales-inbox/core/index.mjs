@@ -378,7 +378,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, now, fetchImpl, deviceCollection: devices.evidence, sandbox,
     readRating: gradeSuggestions.rating, groupTarget: feishuTargets.group, mutes, bot: () => feishuBot,
   });
+  const cardCallback = createFeishuCardCallback({ readConfig: readSyncConfig, appId: feishu.appId,
+    companyIdentity, directory: accounts.directory, receiptFor: notices.cardReceipt, confirm: firstResponse.confirm,
+    confirmFollowup: followupResponse.confirm,
+    cardFor: notices.callbackCard, processEvent: createFeishuCardEvents(storage, logger), requireEventId: !hostArchiveCollection, now });
   feishuBot = createFeishuBot({ storage, mutes, accounts, load, getLead, firstResponse, followupResponse, notices,
+    daily, collection: () => collectionEmployees(true), onCard: payload => cardCallback.handleWs(payload),
     readConfig() {
       const { notify, corpId } = readSyncConfig();
       const chatIds = [feishuTargets.group('notifications', notify?.feishu?.chatId), feishuTargets.group('daily', notify?.feishu?.dailyChatId)];
@@ -389,9 +394,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     fetchImpl, WebSocketImpl: config.feishuWebSocket, now, logger,
     clock: typeof clock.setTimeout === 'function' && typeof clock.clearTimeout === 'function' ? clock : globalThis,
   });
-  const cardCallback = createFeishuCardCallback({ readConfig: readSyncConfig, appId: feishu.appId,
-    companyIdentity, directory: accounts.directory, receiptFor: notices.cardReceipt, confirm: firstResponse.confirm,
-    cardFor: notices.callbackCard, processEvent: createFeishuCardEvents(storage, logger), requireEventId: !hostArchiveCollection, now });
 
   const oauth = settings.get('oauth');
   const businessLoginApp = () => {

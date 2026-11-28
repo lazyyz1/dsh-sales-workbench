@@ -39,3 +39,41 @@ test('a signed card click stays available during mute and its dedupe is independ
   assert.deepEqual(await (await handle(request('retry'))).json(), first);
   assert.equal(confirmed, 1);
 });
+
+test('WS card callback skips HTTPS token check while still enforcing app, tenant, owner, followup and idempotency', async t => {
+  const storage = memoryStorage(t);
+  const { now } = fakeClock();
+  const tenant = 'tenant', appId = 'cli_bot';
+  const person = { id: 'person', status: 'active', wecom_user_id: 'verified_user' };
+  const other = { id: 'other', status: 'active', wecom_user_id: 'other_user' };
+  const calls = [];
+  const receipts = new Map([
+    ['om_first', { lead: 'customerA', card_app: appId, type: 'first-response-15', owner_id: person.id, batch: 'b1' }],
+    ['om_follow', { lead: 'customerA', card_app: appId, type: 'followup-response-30', owner_id: person.id, batch: 'r1', round_since: '2026-11-28T01:45:00Z' }],
+  ]);
+  const handle = createFeishuCardCallback({
+    readConfig: () => ({ notify: {} }), appId: () => appId, companyIdentity: () => ({ tenantKey: tenant }), now,
+    directory: { resolvePerson: ({ feishuOpenId }) => feishuOpenId === 'ou_owner' ? person : other },
+    processEvent: createFeishuCardEvents(storage),
+    receiptFor: id => receipts.get(id),
+    confirm: (...args) => { calls.push(['first', ...args]); return { state: 'replied' }; },
+    confirmFollowup: (...args) => { calls.push(['followup', ...args]); return { state: 'replied' }; },
+    cardFor: (_row, response) => ({ header: { template: response.state === 'replied' ? 'green' : 'red' } }),
+  });
+  const payload = (eventId, openId, action, msgId) => ({
+    schema: '2.0',
+    header: { event_id: eventId, app_id: appId, tenant_key: tenant, event_type: 'card.action.trigger' },
+    event: { operator: { tenant_key: tenant, open_id: openId }, action: { value: { action, customerId: 'customerA' } }, context: { open_message_id: msgId } },
+  });
+  assert.throws(() => handle.handleWs(payload('ev-deny', 'ou_other', 'first-response', 'om_first')), { status: 403 });
+  const r1 = handle.handleWs(payload('ev-1', 'ou_owner', 'first-response', 'om_first'));
+  assert.equal(r1.toast.type, 'success');
+  assert.equal(r1.card.data.header.template, 'green');
+  assert.deepEqual(handle.handleWs(payload('ev-1', 'ou_owner', 'first-response', 'om_first')), r1);
+  const r2 = handle.handleWs(payload('ev-2', 'ou_owner', 'followup-response', 'om_follow'));
+  assert.equal(r2.toast.content, '已记录跟进回复');
+  assert.equal(r2.card.data.header.template, 'green');
+  assert.equal(calls.length, 2);
+  assert.equal(calls[1][0], 'followup');
+  assert.equal(calls[1][3], 'r1');
+});

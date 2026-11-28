@@ -329,6 +329,7 @@ test('the real core owns WS lifecycle and shares HTTPS ingestion with the authen
   assert.match(replies[0], /林主管已静默全局/u);
   const view = await (await request()).json();
   assert.equal(view.mutes.active.length, 1);
+  assert.equal(view.mutes.active[0].targetLabel, '全公司超时提醒');
   assert.equal(view.mutes.active[0].mutedUntil, view.mutes.globalUntil);
   const resumed = await request({ action: 'unmute', layer: 'tenant', scope: 'global', targetKey: '*', revision: view.mutes.active[0].revision });
   assert.equal(resumed.status, 200);
@@ -336,4 +337,41 @@ test('the real core owns WS lifecycle and shares HTTPS ingestion with the authen
   await core.stop();
   assert.equal(core.health().feishuBot.state, 'off');
   assert.equal(clock.pending(), 0);
+});
+
+test('multi-turn thread memory resolves pronoun follow-ups and qaFacts exposes RBAC-scoped funnel, focus, collection and daily reports', async t => {
+  const f = fixture(t);
+  f.leads[0].grade = 'S';
+  f.leads[0].nextFollowUpAt = '2026-11-27T10:00:00Z';
+  f.leads[1].grade = 'A';
+  f.leads[1].nextFollowUpAt = '2026-11-29T10:00:00Z';
+  const modelCalls = [];
+  f.setModel(async (_url, init) => {
+    const body = JSON.parse(init.body);
+    modelCalls.push(body.messages);
+    const userPayload = JSON.parse(body.messages.at(-1).content);
+    if (userPayload.question) {
+      assert.equal(userPayload.facts.focus.totalSA, 2);
+      assert.equal(userPayload.facts.focus.overdueSA, 1);
+      return Response.json({ choices: [{ message: { content: '今天超时最多的是周销售（1次）和王销售（1次）。' } }] });
+    }
+    if (userPayload.text === '今天谁超时了') {
+      return Response.json({ choices: [{ message: { content: JSON.stringify({
+        intent: 'ask', scope: null, durationMinutes: null, ref: null, confidence: 0.92,
+      }) } }] });
+    }
+    assert.ok(Array.isArray(userPayload.recentThread) && userPayload.recentThread.length >= 2, 'follow-up turn should include recentThread');
+    assert.match(userPayload.recentThread[1].content, /周销售/u);
+    return Response.json({ choices: [{ message: { content: JSON.stringify({
+      intent: 'mute_timeout', scope: 'owner', durationMinutes: 120, ref: '周销售', confidence: 0.95,
+    }) } }] });
+  });
+  const first = await f.send('今天谁超时了');
+  assert.match(first.reply.text, /周销售/u);
+  const followup = await f.send('把她静音2小时', { parentId: first.reply.id });
+  assert.match(followup.reply.text, /已静默负责人 周销售超时提醒/u);
+  const view = f.bot.viewMutes();
+  assert.equal(view.active.length, 1);
+  assert.equal(view.active[0].targetLabel, '负责人 · 周销售');
+  assert.equal(modelCalls.length, 3);
 });

@@ -27,7 +27,7 @@ export async function discoverFeishuEndpoint({ appId, appSecret, fetchImpl = fet
   } catch { throw discoveryError(true); }
 }
 
-export function createFeishuWs({ readConfig, allowed, ingest, wake = () => {}, fetchImpl, WebSocketImpl = globalThis.WebSocket,
+export function createFeishuWs({ readConfig, allowed, ingest, onCard, wake = () => {}, fetchImpl, WebSocketImpl = globalThis.WebSocket,
   now = Date.now, clock = globalThis, jitter = Math.random }) {
   let running = false;
   let key;
@@ -163,13 +163,36 @@ export function createFeishuWs({ readConfig, allowed, ingest, wake = () => {}, f
           }
           return;
         }
-        if (type !== 'event') return;
+        if (type !== 'event' && type !== 'card') return;
         if (frame.payloadEncoding && !['identity', 'utf-8'].includes(frame.payloadEncoding)) throw discoveryError(true);
         const assembled = current.fragments.add(frame);
         if (!assembled) return;
         payload = JSON.parse(utf8.decode(assembled));
       } catch {
         fail(current, true);
+        return;
+      }
+      if (type === 'card') {
+        let cardReply;
+        let code = 200;
+        try {
+          cardReply = onCard ? onCard(payload) : { toast: { type: 'info', content: '当前未启用卡片回调处理' } };
+        } catch (error) {
+          if (error?.status && error.status < 500) {
+            cardReply = { toast: { type: 'warning', content: error.message || '当前无法处理此卡片操作' } };
+          } else {
+            code = 500;
+          }
+        }
+        try {
+          socket.send(ackFrame(frame, now() - start, code, code === 200 ? cardReply : undefined));
+          if (code === 200) {
+            lastAckAt = now();
+            failures = 0;
+          }
+        } catch {
+          fail(current, false);
+        }
         return;
       }
       let accepted = true;
