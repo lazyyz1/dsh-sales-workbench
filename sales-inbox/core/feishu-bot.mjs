@@ -3,7 +3,7 @@ import { classifyBotIntent, isUntrustedInstruction, parseIntentV1 } from '../fei
 import { requestBotReply } from '../profile.mjs';
 import { validChatId } from '../feishu-notify.mjs';
 import { createFeishuWs } from '../feishu-ws.mjs';
-import { botHash, createFeishuBotEvents } from '../store/feishu-bot-events.mjs';
+import { botHash, createFeishuBotEvents, replyUuid } from '../store/feishu-bot-events.mjs';
 import { withReadProjectionSync } from '../store/projection.mjs';
 import { withBrowserWrite } from './authorization.mjs';
 import { createFeishuBotActions } from './feishu-bot-actions.mjs';
@@ -17,7 +17,7 @@ const callbackReady = cfg => Boolean(cfg.encryptKey && cfg.verificationToken);
 const canAddress = (cfg, inGroup, chatId) => inGroup ? Boolean(cfg.botOpenId && cfg.chatIds.includes(chatId)) : cfg.allowDm;
 
 export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbox, editable, load, getLead, notices, firstResponse, followupResponse,
-  daily = null, collection = null, onCard = null,
+  daily = null, collection = null, onCard = null, loginUrl = null,
   dateFor, timezone, ai, apiKey, replyMessage, modelFetch, fetchImpl, WebSocketImpl, now = Date.now, clock = globalThis, logger }) {
   let running = false;
   let startedAt;
@@ -28,7 +28,10 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
   let lastCallbackAck = null;
   const threadMemory = new Map();
   const messageThreads = new Map();
+  const senderIds = new Map();
+  const onboardingHints = new Map();
   const memoryTtlMs = 5 * 60000;
+  const hintCooldownMs = 10 * 60000;
   const memoryKey = (tenant, app, chatId, threadId, personId) => JSON.stringify([tenant, app, chatId, threadId, personId]);
   function readHistory(key) {
     const at = now();
@@ -52,10 +55,31 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
   const allowed = () => running && editable();
   const actions = createFeishuBotActions({ storage, mutes, events, accounts, load, getLead, firstResponse, followupResponse, notices,
     daily, collection, readConfig: config, editable, now, dateFor, timezone });
-  const personFor = (cfg, openId) => {
-    const person = accounts.directory.resolvePerson({ feishuTenant: cfg.tenant, feishuAppId: cfg.appId, feishuOpenId: openId });
+  const personFor = (cfg, sender) => {
+    const ids = typeof sender === 'string' ? (senderIds.get(sender) || { open_id: sender }) : (sender || {});
+    const openId = ids.open_id;
+    const unionId = typeof ids.union_id === 'string' && /^on_[A-Za-z0-9_-]{1,125}$/.test(ids.union_id) ? ids.union_id : null;
+    const userId = typeof ids.user_id === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(ids.user_id) ? ids.user_id : null;
+    const person = (openId ? accounts.directory.resolvePerson({ feishuTenant: cfg.tenant, feishuAppId: cfg.appId, feishuOpenId: openId }) : null) ||
+      (unionId ? accounts.directory.resolvePerson({ feishuTenant: cfg.tenant, feishuUnionId: unionId }) : null) ||
+      (userId ? accounts.directory.resolvePerson({ feishuTenant: cfg.tenant, feishuUserId: userId }) : null);
     return person?.status === 'active' && person.feishu_tenant === cfg.tenant ? person : null;
   };
+  function maybeSendOnboardingHint(cfg, { messageId: msgId, chatId, openId, inGroup }) {
+    if (!replyMessage || !allowed() || isSandbox() || storage.readOnly) return;
+    const at = now();
+    for (const [k, exp] of onboardingHints) if (exp <= at) onboardingHints.delete(k);
+    const key = JSON.stringify([cfg.tenant, cfg.appId, chatId, openId]);
+    if (onboardingHints.has(key)) return;
+    onboardingHints.set(key, at + hintCooldownMs);
+    if (onboardingHints.size > 256) onboardingHints.delete(onboardingHints.keys().next().value);
+    const url = typeof loginUrl === 'function' ? loginUrl() : (typeof loginUrl === 'string' ? loginUrl : '');
+    const linkPart = url ? `（登录地址：${url}）` : '';
+    const text = `你好，我还无法识别你的销售工作台账号，暂时无法响应指令或查询数据。\n请先用飞书扫码登录一次销售工作台完成账号绑定${linkPart}，绑定成功后即可在群里或私聊直接 @我 使用。`;
+    const uuid = replyUuid(cfg.tenant, cfg.appId, msgId, 'onboarding');
+    const signal = controller?.signal;
+    void Promise.resolve().then(() => replyMessage(msgId, { text, inGroup: Boolean(inGroup), uuid, signal })).catch(() => {});
+  }
 
   function ingest(payload, source) {
     const cfg = config();
@@ -89,8 +113,18 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
     }
     text = text.trim();
     if (!text || text.length > 512) return false;
-    const person = personFor(cfg, openId);
-    if (!person) return false;
+    const person = personFor(cfg, sender.sender_id);
+    if (!person) {
+      const existing = accounts.directory.resolvePerson({ feishuTenant: cfg.tenant, feishuAppId: cfg.appId, feishuOpenId: openId });
+      if (sender.tenant_key === cfg.tenant && existing?.status !== 'disabled') {
+        maybeSendOnboardingHint(cfg, { messageId: message.message_id, chatId: message.chat_id, openId, inGroup: group });
+      }
+      return false;
+    }
+    if (sender.sender_id?.union_id || sender.sender_id?.user_id) {
+      senderIds.set(openId, { open_id: openId, union_id: sender.sender_id.union_id, user_id: sender.sender_id.user_id });
+      if (senderIds.size > 512) senderIds.delete(senderIds.keys().next().value);
+    }
     const parentId = message.parent_id || null;
     const rootId = messageId(message.root_id) ? message.root_id : null;
     if (group && (rootId || parentId)) {
@@ -133,6 +167,8 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
       lastCallbackAck = null;
       threadMemory.clear();
       messageThreads.clear();
+      senderIds.clear();
+      onboardingHints.clear();
       controller?.abort();
       controller = new AbortController();
       if (isSandbox() && cfg.tenant && cfg.appId && !storage.readOnly) events.suppress(cfg.tenant, cfg.appId);
@@ -296,6 +332,8 @@ facts 里可能包含：
     lastCallbackAck = null;
     threadMemory.clear();
     messageThreads.clear();
+    senderIds.clear();
+    onboardingHints.clear();
     controller?.abort();
     clock.clearTimeout(timer);
     timer = undefined;

@@ -97,7 +97,7 @@ function fixture(t) {
     return { accepted, event, reply: posts.findLast(post => post.path.includes('/' + event.event.message.message_id + '/')) };
   }
   const rows = table => storage.read(db => db.prepare('SELECT * FROM ' + table).all());
-  return { bot, cfg, mutes, people, leads, receipts, posts, confirmations, clock, now, make, send, rows,
+  return { bot, cfg, mutes, people, directory, storage, leads, receipts, posts, confirmations, clock, now, make, send, rows,
     setSandbox(value) { sandbox = value; bot.reconcile(); },
     setModel(value) { model = value; cfg.aiMode = 'deepseek'; }, setTokenHook(value) { tokenHook = value; },
     failNextReply() { failReply = true; } };
@@ -374,4 +374,31 @@ test('multi-turn thread memory resolves pronoun follow-ups and qaFacts exposes R
   assert.equal(view.active.length, 1);
   assert.equal(view.active[0].targetLabel, '负责人 · 周销售');
   assert.equal(modelCalls.length, 3);
+});
+
+test('resolves cross-app staff via union_id/user_id fallback and sends cooldown-gated onboarding hint to unregistered colleagues', async t => {
+  const f = fixture(t);
+  const cross = f.directory.login({ appId: 'cli_other', tenantKey: 'tenant', openId: 'ou_cross_old', unionId: 'on_cross_shared', name: '跨应用销售' });
+  f.storage.read(db => db.prepare('INSERT INTO people_access VALUES (?, ?, ?)').run(cross.id, '["sales_rep"]', '["east"]'));
+  const crossEvent = f.make('/状态', { openId: 'ou_cross_newapp' });
+  crossEvent.event.sender.sender_id.union_id = 'on_cross_shared';
+  assert.equal(f.bot.ingest(crossEvent, 'callback'), true);
+  await f.clock.advance(1000);
+  const crossReply = f.posts.findLast(p => p.path.includes('/' + crossEvent.event.message.message_id + '/'));
+  assert.match(crossReply.text, /0 条生效静默/u);
+
+  const unreg1 = f.make('今天谁超时了', { openId: 'ou_unregistered_colleague' });
+  assert.equal(f.bot.ingest(unreg1, 'callback'), false);
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  const hintPosts = f.posts.filter(p => p.path.includes('/' + unreg1.event.message.message_id + '/'));
+  assert.equal(hintPosts.length, 1);
+  assert.match(hintPosts[0].text, /飞书扫码登录一次销售工作台完成账号绑定/u);
+  assert.equal(f.rows('feishu_bot_events').length, 1);
+  // Cooldown prevents duplicate hints within 10 minutes
+  const unreg2 = f.make('再问一次', { openId: 'ou_unregistered_colleague' });
+  assert.equal(f.bot.ingest(unreg2, 'callback'), false);
+  await new Promise(setImmediate);
+  await new Promise(setImmediate);
+  assert.equal(f.posts.filter(p => p.path.includes('/' + unreg2.event.message.message_id + '/')).length, 0);
 });

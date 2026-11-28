@@ -382,8 +382,11 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     companyIdentity, directory: accounts.directory, receiptFor: notices.cardReceipt, confirm: firstResponse.confirm,
     confirmFollowup: followupResponse.confirm,
     cardFor: notices.callbackCard, processEvent: createFeishuCardEvents(storage, logger), requireEventId: !hostArchiveCollection, now });
+  const workbenchOrigin = () => gatewayConfig()?.origin.origin ||
+    publicHttpsOrigin(config.publicOrigin || settings.get('feishu')?.publicOrigin);
   feishuBot = createFeishuBot({ storage, mutes, accounts, load, getLead, firstResponse, followupResponse, notices,
     daily, collection: () => collectionEmployees(true), onCard: payload => cardCallback.handleWs(payload),
+    loginUrl: () => { const origin = workbenchOrigin(); return origin ? origin + '/sales' : ''; },
     readConfig() {
       const { notify, corpId } = readSyncConfig();
       const chatIds = [feishuTargets.group('notifications', notify?.feishu?.chatId), feishuTargets.group('daily', notify?.feishu?.dailyChatId)];
@@ -415,8 +418,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     }, loginReady: async () => Boolean(await feishuLogin.teamAppId()), model: () => profileModel(env), modelKey: apiKey,
     now, timeout: config.setupTimeoutMs });
   const r4 = createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, wecomLogin, storage, logger, profile, quality });
-  const workbenchOrigin = () => gatewayConfig()?.origin.origin ||
-    publicHttpsOrigin(config.publicOrigin || settings.get('feishu')?.publicOrigin);
   followup = createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, dossiers, gradeSuggestions,
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
     harness: config.followupHarness, canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
