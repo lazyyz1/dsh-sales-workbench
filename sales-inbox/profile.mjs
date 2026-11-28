@@ -16,13 +16,29 @@ export async function requestBotIntent({ apiKey, fetchImpl, signal, system, text
   const response = await fetchImpl(API, {
     method: 'POST', redirect: 'error', signal,
     headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey },
-    body: JSON.stringify({ model: 'deepseek-flash', temperature: 0, max_tokens: 300,
+    body: JSON.stringify({ model: MODEL, temperature: 0, max_tokens: 300, thinking: { type: 'disabled' },
       response_format: { type: 'json_object' }, messages: [
         { role: 'system', content: system }, { role: 'user', content: JSON.stringify({ text }) },
       ] }),
   });
   if (!response.ok) throw new Error('Bot classification unavailable');
   return parse((await response.json())?.choices?.[0]?.message?.content);
+}
+
+export async function requestBotReply({ apiKey, fetchImpl, signal, system, text, facts }) {
+  const response = await fetchImpl(API, {
+    method: 'POST', redirect: 'error', signal,
+    headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey },
+    body: JSON.stringify({ model: MODEL, temperature: 0.3, max_tokens: 360, thinking: { type: 'disabled' },
+      messages: [
+        { role: 'system', content: system },
+        { role: 'user', content: JSON.stringify({ question: text, facts }) },
+      ] }),
+  });
+  if (!response.ok) throw new Error('Bot reply unavailable');
+  const content = String((await response.json())?.choices?.[0]?.message?.content || '').trim();
+  if (!content || content.length > 1000) throw new Error('Bot reply invalid');
+  return content;
 }
 
 const SCHEMA_HINT = `{

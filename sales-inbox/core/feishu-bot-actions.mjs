@@ -11,9 +11,9 @@ import { RequestError } from './request-error.mjs';
 const globalMute = 'bot:mute:global';
 const scopedMute = 'bot:mute:scoped';
 const summaryRead = 'bot:summary:read';
-const clarify = '请明确是全局、哪位负责人或哪位客户，以及要静默多久。可发送 /帮助。';
+const clarify = '我没太确定你想调整哪项提醒，请明确要静默的对象或时长～你可以直接说「暂停超时提醒」「把杨杨的超时静音2小时」「恢复提醒」，或直接问我「今天谁有超时没回」。';
 const denied = '当前账号无权执行此操作。';
-const help = '可发送 /静默、/恢复、/状态、/今日汇总。静默默认 60 分钟。指定范围时可用 /静默 负责人 姓名 30分钟 或 /恢复 客户 客户名。回复通知卡片可发送「我已回复」。';
+const help = '我可以帮你处理这些事：\n1. 暂停/恢复超时提醒（如「测试中暂停超时播报」「暂停2小时」「把杨杨静音到今天结束」「恢复提醒」，不影响新客进线和日报）\n2. 查状态与今日数据（如「现在提醒开着吗」「今天谁有超时没回」「今日销售汇总」）\n3. 引用超时卡片回复「我已回复」直接确认首响/跟进。';
 const normalize = value => typeof value === 'string' ? value.normalize('NFKC').trim().toLowerCase() : '';
 
 export function createFeishuBotActions({ storage, mutes, events, accounts, load, getLead, firstResponse, followupResponse, notices,
@@ -44,7 +44,10 @@ export function createFeishuBotActions({ storage, mutes, events, accounts, load,
     if (!ref || !normalize(text).includes(ref)) return null;
     const people = intent.scope === 'owner';
     const candidates = people ? accounts.members().filter(row => inTenant(row, config.tenant)) : load().filter(row => activeLead(row, config.tenant));
-    const matches = candidates.filter(row => [row.id, row.name].some(value => normalize(value) === ref));
+    let matches = candidates.filter(row => [row.id, row.name].some(value => normalize(value) === ref));
+    if (!matches.length && [...ref].length >= 2) {
+      matches = candidates.filter(row => normalize(row.name).includes(ref));
+    }
     if (matches.length !== 1) return null;
     const match = matches[0];
     const layer = can(actor, globalMute) ? 'tenant' : 'team';
@@ -102,9 +105,13 @@ export function createFeishuBotActions({ storage, mutes, events, accounts, load,
     if (!row) return reply(event, action.intent, 'conflict', '静默状态已变化，请重新发起操作。');
     const operator = String(person.name || person.id).slice(0, 80);
     const undo = target.scope === 'global' ? '随时 @我 说「恢复提醒」即可取消' :
-      `随时 @我 发送「/恢复 ${target.scope === 'owner' ? '负责人' : '客户'} ${target.targetKey}」即可取消`;
-    return reply(event, action.intent, 'applied', resume ? `${operator}已恢复${target.label}超时提醒。恢复后的新轮次将按规则提醒。` :
-      `${operator}已静默${target.label}超时提醒，${clock(row.muted_until)}自动恢复。${undo}。`);
+      `随时 @我 说「恢复${target.label}的提醒」或发送「/恢复 ${target.scope === 'owner' ? '负责人' : '客户'} ${target.targetKey}」即可取消`;
+    const scopeNote = target.scope === 'global'
+      ? '全局首响与跟进超时提醒（新客进线、日报和采集通知照常播报）'
+      : `${target.label}超时提醒（其他同事及进线播报不受影响）`;
+    return reply(event, action.intent, 'applied', resume
+      ? `收到，${operator}已恢复${target.label}超时提醒。接下来的新轮次将按规则正常播报，不会补发静默期间的旧积压。`
+      : `收到，${operator}已静默${scopeNote}，将于 ${clock(row.muted_until)} 自动恢复；恢复后仅提醒新轮次。${undo}。`);
   }
   function timeoutAction(event, person, actor, cfg, intent) {
     if (!can(actor, intent.scope === 'global' ? globalMute : scopedMute)) return reply(event, intent.intent, 'denied', denied);
@@ -187,13 +194,46 @@ export function createFeishuBotActions({ storage, mutes, events, accounts, load,
     const timeouts = notices.timeouts(date).filter(row => ids.has(row.lead) && canAccessOwner(actor, row.owner, summaryRead)).length;
     return reply(event, intent.intent, 'read', `${date} 销售汇总（按你的可见范围）\n新增客户 ${entered} 位，首响超时 ${timeouts} 次。`);
   }
-  function decide(event, person, cfg, intent) {
+  function qaFacts(person, cfg, inGroup) {
+    const actor = actorFor(person, cfg.tenant);
+    if (!actor || !can(actor, summaryRead)) return null;
+    const date = dateFor(now());
+    const leads = load().filter(lead => activeLead(lead, cfg.tenant) && canAccessOwner(actor, lead.owner.id, summaryRead));
+    const ids = new Set(leads.map(lead => lead.id));
+    const enteredLeads = leads.filter(lead => dateFor(lead.enteredAt) === date).length;
+    const timeoutRows = notices.timeouts(date).filter(row => ids.has(row.lead) && canAccessOwner(actor, row.owner, summaryRead));
+    const byOwner = new Map();
+    for (const row of timeoutRows) {
+      const name = String(directory.get(row.owner)?.name || row.owner).slice(0, 40);
+      byOwner.set(name, (byOwner.get(name) || 0) + 1);
+    }
+    const visibleMutes = viewMutes(actor);
+    const labelFor = row => row.scope === 'global' ? (row.layer === 'team' ? '团队全局' : '全员全局')
+      : row.scope === 'owner' ? ('负责人 ' + String(directory.get(row.targetKey)?.name || row.targetKey).slice(0, 40))
+        : ('客户 ' + String(getLead(row.targetKey)?.name || row.targetKey).slice(0, 40));
+    return {
+      date, inGroup: Boolean(inGroup),
+      senderName: String(person.name || '').slice(0, 40),
+      canGlobalMute: can(actor, globalMute),
+      canScopedMute: can(actor, scopedMute),
+      activeMutes: visibleMutes.active.slice(0, 10).map(row => ({
+        scope: labelFor(row), until: clock(Date.parse(row.mutedUntil)),
+      })),
+      today: {
+        enteredLeads,
+        timeoutCount: timeoutRows.length,
+        timeoutsByOwner: [...byOwner.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10).map(([name, count]) => ({ name, count })),
+      },
+    };
+  }
+  function decide(event, person, cfg, intent, aiReply = '') {
     const actor = actorFor(person, cfg.tenant);
     if (/^确认(?:\s|$)/u.test(event.input)) return confirmToken(event, person, actor, cfg, /^确认\s+([a-f0-9]{24})$/u.exec(event.input)?.[1]);
     if (intent.intent === 'confirm_reply') return confirmCard(event, person, actor, cfg);
     if (['mute_timeout', 'resume_timeout'].includes(intent.intent)) return timeoutAction(event, person, actor, cfg, intent);
     if (['get_alert_status', 'get_today_summary'].includes(intent.intent)) return readAction(event, actor, cfg, intent);
-    if (intent.intent === 'unsupported') return reply(event, 'unsupported', 'ignored', '无法处理这条消息。发送 /帮助 可查看支持的命令。');
+    if (intent.intent === 'unsupported') return reply(event, 'unsupported', 'ignored', '这条指令我无法执行哦。如果需要暂停/恢复超时提醒或查今日数据，直接告诉我即可。');
+    if (aiReply && can(actor, summaryRead)) return reply(event, intent.intent, 'read', aiReply);
     return reply(event, intent.intent, 'read', intent.intent === 'clarify' ? clarify : help);
   }
   function unmute(body, actorId) {
@@ -231,5 +271,5 @@ export function createFeishuBotActions({ storage, mutes, events, accounts, load,
     });
     return { updated, mutes: viewMutes(actor) };
   }
-  return { decide, unmute, viewMutes };
+  return { decide, unmute, viewMutes, qaFacts };
 }

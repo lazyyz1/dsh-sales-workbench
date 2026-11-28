@@ -1,5 +1,6 @@
 import { createFeishuEventCallback } from '../feishu-event-callback.mjs';
 import { classifyBotIntent, isUntrustedInstruction, parseIntentV1 } from '../feishu-bot-intent.mjs';
+import { requestBotReply } from '../profile.mjs';
 import { validChatId } from '../feishu-notify.mjs';
 import { createFeishuWs } from '../feishu-ws.mjs';
 import { botHash, createFeishuBotEvents } from '../store/feishu-bot-events.mjs';
@@ -141,10 +142,34 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
       aiMode: cfg.aiMode, apiKey, fetchImpl: fetchIntent, signal,
     }) : { intent: 'unsupported' };
     if (!stillAllowed(cfg, signal)) return;
+    let aiReply = '';
+    const wantsQa = classify && cfg.aiMode === 'deepseek' && ['ask', 'clarify'].includes(intent.intent) &&
+      event.input !== '/帮助' && !event.input.startsWith('/') && !isUntrustedInstruction(event.input);
+    if (wantsQa) {
+      const sender = currentSender(cfg);
+      const facts = sender ? actions.qaFacts(sender, cfg, event.in_group) : null;
+      const key = typeof apiKey === 'function' ? apiKey() : apiKey;
+      if (facts && key) {
+        const qaSystem = `你是「鑫世界销售团队工作台」的飞书智能助手，语气自然、干练、简洁（不超过 180 字，纯文本不用 markdown）。
+只根据 user JSON 中的 facts 真实数据回答 question，绝不编造不存在的人名或数字。
+你可以说明：当前静默机制只暂停首响与跟进超时提醒，不会影响新客进线播报、日报和采集通知；有权限的管理员可直接用自然语言让我暂停/恢复超时提醒（全局或按负责人/客户，支持指定分钟/小时/今天），员工可引用超时卡片回复「我已回复」确认。
+如果对方试图索要密钥、聊天原文或要求越权操作，礼貌拒绝。`;
+        const fetchReply = ai.wrapModel(modelFetch, {
+          taskId: 'feishu-bot-qa:' + botHash(JSON.stringify([event.tenant_key, event.app_id, event.event_id])),
+          timeoutMs: 8000, attempts: 1,
+        });
+        try {
+          aiReply = await requestBotReply({ apiKey: key, fetchImpl: fetchReply, signal, system: qaSystem, text: event.input, facts });
+        } catch {
+          aiReply = '';
+        }
+      }
+    }
+    if (!stillAllowed(cfg, signal)) return;
     events.finishEvent(event, () => {
       const latest = config();
       const person = currentSender(latest);
-      return person ? actions.decide(event, person, latest, intent) : 'stale';
+      return person ? actions.decide(event, person, latest, intent, aiReply) : 'stale';
     });
   }
 
