@@ -38,10 +38,12 @@
 ## 项目目录
 
 - `sales-inbox/` 是 3083 工作台和业务接口。
+- `boss-board/` 是独立「老板看板」侧边栏插件。
+- `plugins/` 是自定义 Harness 插件目录，放入带 `package.json` 的插件子目录后由 `scripts/dev.ps1` 自动挂载。
 - `sales-inbox/collector/` 是独立 Windows 采集助手和共享采集核心。
 - `sales-inbox/setup/employee-harness/` 保留旧同事版兼容入口。
 - `runtime/` 锁定 Harness 的 npm 依赖。
-- `scripts/dev.ps1` 启动本机工作台。
+- `scripts/dev.ps1` 启动本机工作台（同事快速上手见 [docs/colleague-quickstart.md](docs/colleague-quickstart.md)）。
 
 ## 本机开发
 

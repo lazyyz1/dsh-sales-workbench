@@ -334,3 +334,32 @@ test('missing Boss Board bridge returns unconfigured even for authenticated Harn
   assert.equal((await noActor.handleWeb(request, { isHarnessManager: true })).status, 503);
   assert.equal((await noActor.handleWeb(request)).status, 401);
 });
+
+test('DSH_BOSS_BOARD_DEV_OPEN grants local loopback dev access only and never bypasses cloud or non-loopback auth', async () => {
+  const host = {
+    profile: () => ({ timezone: 'Asia/Shanghai' }),
+    people: () => people,
+    harnessBossActor: () => bossActor,
+    resolveTeamActor: () => null,
+    readSalesBoard: () => makeSalesPayload(),
+  };
+  const localDev = createBossBoardPluginService({ now: () => at, getHost: () => host, env: { DSH_BOSS_BOARD_DEV_OPEN: '1' } });
+  const ok = await localDev.handleWeb(new Request('http://127.0.0.1:3083/api/boss-board/v1/board'));
+  assert.equal(ok.status, 200);
+  const nonLoopback = await localDev.handleWeb(new Request('https://sales.example.com/api/boss-board/v1/board'));
+  assert.equal(nonLoopback.status, 401);
+
+  const cloudConfig = createBossBoardPluginService({
+    now: () => at,
+    getHost: () => host,
+    env: { DSH_BOSS_BOARD_DEV_OPEN: '1', DSH_SALES_CORE_CONFIG: '/etc/dsh/service.json' },
+  });
+  assert.equal((await cloudConfig.handleWeb(new Request('http://127.0.0.1:3083/api/boss-board/v1/board'))).status, 401);
+
+  const cloudFlag = createBossBoardPluginService({
+    now: () => at,
+    getHost: () => host,
+    env: { DSH_BOSS_BOARD_DEV_OPEN: '1', DSH_SALES_CLOUD: '1' },
+  });
+  assert.equal((await cloudFlag.handleWeb(new Request('http://localhost:3083/api/boss-board/v1/board'))).status, 401);
+});

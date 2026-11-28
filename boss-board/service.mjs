@@ -71,7 +71,7 @@ export function loadConfiguredHttpDepartments(env = process.env, logger = consol
   return list;
 }
 
-export function createBossBoardPluginService({ getHost = () => null, httpProviders = [], now = Date.now } = {}) {
+export function createBossBoardPluginService({ getHost = () => null, httpProviders = [], now = Date.now, env = process.env } = {}) {
   const registry = createBossBoardRegistry({
     providers: [
       {
@@ -149,8 +149,12 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
     if (bossBoardApiPaths.includes(url.pathname)) {
       const host = getHost();
       if (!host) return jsonResponse(503, { status: 'unconfigured', error: '老板看板服务尚未连接' });
+      const devOpen = env?.DSH_BOSS_BOARD_DEV_OPEN === '1' &&
+        ['127.0.0.1', 'localhost'].includes(url.hostname) &&
+        !env?.DSH_SALES_CORE_CONFIG &&
+        env?.DSH_SALES_CLOUD !== '1';
       let actor = null;
-      if (isHarnessManager) {
+      if (isHarnessManager || devOpen) {
         actor = host.harnessBossActor?.();
         if (!actor) return jsonResponse(503, { status: 'unconfigured', error: '老板看板身份服务尚未连接' });
       } else if (host?.resolveTeamActor) {
