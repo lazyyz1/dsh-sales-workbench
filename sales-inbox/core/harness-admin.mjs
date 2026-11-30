@@ -1,0 +1,24 @@
+import { reply } from './http.mjs';
+
+// Harness 0.2.1 里拿到管理链接的人都是 owner。人事等其他部门也用同一个 Harness，
+// 所以销售管理接口和老板看板还要求浏览器里有销售超级管理员的飞书登录。
+// 首次部署（还没有超级管理员或还没配飞书登录）时放行，否则配置飞书前就把自己锁在外面了。
+const openManagerPaths = new Set(['/api/sales/entry-mode', '/api/sales/workspace.css', '/api/sales/workspace.js']);
+
+export function createHarnessAdminGate({ accounts, companyIdentity, teamAppId }) {
+  return async function harnessAdminRejection(request, path = new URL(request.url).pathname) {
+    if (openManagerPaths.has(path) || !accounts?.directory) return null;
+    const tenant = companyIdentity()?.tenantKey;
+    const appId = await teamAppId();
+    const isAdmin = row => row?.status === 'active' && row.feishu_tenant === tenant && accounts.rolesFor(row).includes('admin');
+    if (!tenant || !appId || !accounts.members().some(isAdmin)) return null;
+    const session = accounts.teamSession(request?.headers.get('cookie'), appId, tenant);
+    if (session && !session.salesView && isAdmin(accounts.directory.get(session.person.id))) {
+      try {
+        accounts.currentSession(session);
+        return null;
+      } catch { /* 会话已失效，按未登录处理 */ }
+    }
+    return reply(403, { error: '请先在「销售」页用超级管理员的飞书账号扫码登录', code: 'SALES_ADMIN_REQUIRED' });
+  };
+}

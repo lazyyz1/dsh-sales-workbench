@@ -48,6 +48,7 @@ import { aiTableDefaults, createAiTableFill } from '../ai-table-fill.mjs';
 import { legacyRetiredTable } from '../retired-tables.mjs';
 import { createFeishuTargets } from './feishu-targets.mjs';
 import { reply } from './http.mjs';
+import { createHarnessAdminGate } from './harness-admin.mjs';
 import { routeSpecs } from './routes.mjs';
 import { createWorkbenchConfig, readLegacyConfig, readLegacyDeployment } from '../workbench-config.mjs';
 import { createSandbox } from '../sandbox.mjs';
@@ -798,7 +799,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       model: { configured: hasModel() },
     };
   }
+  const harnessAdminRejection = createHarnessAdminGate({ accounts, companyIdentity,
+    teamAppId: async () => feishuLogin?.teamAppId?.() });
   const bossBoardHost = {
+    harnessAdminRejection,
     departments: platform.bossBoardDepartmentProviders().map(provider => ({ ...provider,
       async read(query, _signal, actor) {
         const { status, watermark, coverage, metrics, members } = await platform.bossBoardData(provider.id, query, actor);
@@ -825,7 +829,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         });
     },
   };
-  return { routes, start, stop, quiesce, health, isWorker: request => hostArchiveCollection && wecomWorker(request),
+  return { routes, start, stop, quiesce, health, harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),
     signedCallback, capabilities, staffInstaller, followup, recordings, platform, bossBoardHost };
 }

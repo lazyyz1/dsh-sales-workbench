@@ -70,7 +70,8 @@ export function apply(ctx) {
     for (const spec of routeSpecs.filter(route => route.transport === 'connection')) {
       scope.effect(() => scope.connection.fetch.register({
         path: spec.path, methods: spec.methods, requestBody: 'buffered',
-        fetch: proxy ? request => proxy(spec, request, true) : core.routes.get(spec.path),
+        fetch: proxy ? request => proxy(spec, request, true)
+          : async request => await core.harnessAdminRejection(request, spec.path) || core.routes.get(spec.path)(request),
       }));
     }
   });
@@ -88,6 +89,8 @@ export function apply(ctx) {
             const rejection = bossConnection ? bossConnection.requestRejection(request) : 401;
             if (rejection) throw new RequestError(rejection, spec.access === 'host'
               ? '请从本机 Harness 打开销售工作台' : '请使用老板登录的 Harness 工作台');
+            const denied = core && spec.access !== 'host' && await core.harnessAdminRejection(webRequest, spec.path);
+            if (denied) return writeResponse(response, denied, request.method);
           }
           const result = await (proxy ? harnessTeamRedirect(webRequest) || proxy(spec, webRequest, manager) : core.routes.get(spec.path)(webRequest));
           await writeResponse(response, result, request.method);

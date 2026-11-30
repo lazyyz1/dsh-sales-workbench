@@ -155,7 +155,9 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
         !env?.DSH_SALES_CORE_CONFIG &&
         env?.DSH_SALES_CLOUD !== '1';
       let actor = null;
-      if (isHarnessManager || devOpen) {
+      // Harness 令牌不再直接等于老板身份：不是销售超级管理员登录时，按浏览器里的飞书身份和权限看
+      const manager = isHarnessManager && !(await host.harnessAdminRejection?.(request));
+      if (manager || devOpen) {
         actor = host.harnessBossActor?.();
         if (!actor) return jsonResponse(503, { status: 'unconfigured', error: '老板看板身份服务尚未连接' });
       } else if (host?.resolveTeamActor) {
