@@ -34,7 +34,9 @@ sudo systemctl enable --now dsh-sales-harness-inproc.service
 
 ### 人事工作台
 
-把完整构建包放入 `/opt/dsh-sales-workbench/plugins/dsh-hr-workbench/`，其中包含插件的 Node 入口、浏览器模块和文档依赖。Linux Harness 启动时自动装入插件。进程内模式可让老板看板直接读取本机人事提供方，应移除同名的旧 HTTP 人事提供方。
+把完整构建包放入 `/opt/dsh-sales-workbench/plugins/dsh-hr-workbench/`，其中包含插件的 Node 入口、浏览器模块和文档依赖。Linux Harness 启动时自动装入插件。进程内模式可让老板看板直接读取本机人事提供方：此时不要设置 `DSH_BOSS_BOARD_CONFIG`，数据目录里也不要放含 `hr` 部门的 `boss-board-departments.json`。两者同时存在时人事插件会让出看板，并在日志提示移除旧的 HR HTTP 快照配置。
+
+销售和人事共用同一个 Harness 和侧边栏。销售管理接口与老板看板除了 Harness 管理令牌，还要求浏览器里有销售超级管理员的飞书登录；新部署还没有超级管理员时放行，因此首次部署后应尽快在「销售」页扫码并设好超级管理员。所需环境变量见 [`core.env.example`](../deploy/linux/config/core.env.example) 的人事段。人事 AI 会话目录建议放在 `/var/lib/dsh-sales/hr-ai-workspace`（服务单元使用 `ProtectSystem=strict`，只有 `/var/lib/dsh-sales` 可写）。
 
 安装独立人事 SQLite v36 和原数据密钥。进程内模式使用 `/var/lib/dsh-sales/hr-data/` 及 `core.env`，代理模式使用 `/var/lib/dsh-sales-harness/hr-data/` 及 `harness.env`。数据目录权限为 `0700`，库和密钥文件权限为 `0600`，均由对应服务账号持有。配置 `HR_WORKBENCH_NODE_DB`、`HR_WORKBENCH_KEY_FILE`、`HR_LOGIN_FEISHU_APP_SECRET` 及 `HR_WORKBENCH_PUBLIC_ORIGIN=https://hr.example.com`。需要飞书云文档授权时，回调使用 `https://hr.example.com/hr-archive/api/hr-documents/authorize/callback`，并将同一地址填入 `HR_CLOUD_GRANT_REDIRECT_URI` 和飞书应用。
 
@@ -52,6 +54,7 @@ SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可�
 - `knowledge` 使用 `space`、`url`、`product`、`principles`。跟进发布使用 `followup` 的 `enabled`、`space`、`rootNode`、`parents`（人员 ID 到节点的映射），以及适用的 `linkField`、`progressField`。可按原档案配置开启 `allowSalesSelfSelect`。Linux 装好 `librsvg2-bin` 与 `fonts-noto-cjk` 后会通过 SVG→PNG 渲染出与 Windows 一致的全景档案与脉络配图（未装时自动降级为原生表格、文本和纪要块）。FFmpeg 和 ffprobe 用于校验新录音，已有录音支持 HTTP Range。
 - `groups` 使用 `notifications`、`daily`、`newFriend` 三个可选群聊 ID，分别对应原有通知开关。需要签名回调时，企微配置 `worker.intake.callback` 的 `enabled`、`token`、`encodingAESKey`。飞书配置 `worker.notify.cardCallback` 的 `enabled`、`encryptKey`、`verificationToken` 和同租户的播报应用。回调路径分别是 `/sales/callback/wecom` 与 `/sales/callback/feishu-card`。OAuth 使用单独的 `/sales/feishu-return`，其 HTTPS 源须与团队入口相同。
 - 新库可在私有数据目录准备 `wecom-sync.config.json`，首启会导入加密配置。已迁移库读取加密的 `worker` 段。企微普通凭据可在设置向导更新。修改回调或补收起点时，在停服窗口用当前密钥环境读取 `createWorkbenchConfig()` 的 `worker`，合并所需字段后用 `setMany({ worker: … })` 保存。避免输出凭据和回调原文。
+- 企业微信后台配置「可信域名」时，把下载的 `WW_verify_*.txt` 放进 `/etc/dsh-sales/wecom-verify/`（目录 `0755`，文件 `0644`，反代进程可读）。两套反代模板只放行根路径下这一种文件名，其余路径仍返回 404。「可信 IP」填服务器的固定出口 IP（`curl -s https://ifconfig.me`），先配可信域名再配可信 IP。
 - 员工继续在 Windows 上运行采集助手。云端支持 HTTPS 下载安装、配对和上传。把签名包与 `release.json` 放入数据目录的 `collector-release/`，并配置对应发布公钥。更换域名后让员工从新地址重新下载并配对。
 
 ## Nginx 或 Caddy
