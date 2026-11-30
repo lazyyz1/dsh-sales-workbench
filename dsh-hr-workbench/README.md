@@ -1,10 +1,10 @@
 # 人事工作台与老板看板人事页签
 
-本目录提供人事工作台的 Python 后端、12 个 React 插件，以及老板看板的人事页签和只读快照。人事 Web 使用端口 13091，归档后端使用 13184，独立快照使用 3494。
+本目录保留 Python 归档、React 源码和独立签名快照的旧版部署。新部署使用 [预构建人事插件](../plugins/dsh-hr-workbench/README.md)及 [Linux 部署步骤](../docs/linux-cloud-deploy.md#人事工作台)。旧版 Web 使用端口 13091，归档后端使用 13184，独立快照使用 3494。
 
 ## 合并说明
 
-请审阅 [`dsh-hr-workbench` 分支](https://github.com/lazyyz1/dsh-sales-workbench/tree/dsh-hr-workbench)与 [`main` 的差异](https://github.com/lazyyz1/dsh-sales-workbench/compare/main...dsh-hr-workbench)。分支交付集中在新增的 `dsh-hr-workbench/` 目录，合并和启用由仓库管理员安排。
+请审阅 [`dsh-hr-workbench` 分支与 `main` 的差异](https://github.com/lazyyz1/dsh-sales-workbench/compare/main...dsh-hr-workbench)。合并和启用由仓库管理员安排。
 
 - **人事工作台**提供首页待办、员工档案、考勤登记和周异常核对、文档中心、审核中心、备用金及晨报。站内晨报可独立预览，飞书群发送单独配置。
 - **老板看板人事页签**提供在职规模、出勤分布、部门出勤明细、关注提醒和人员节点。页签顶部的入口经 `GET /hr-workbench` 跳到「今日工作」，沿用当前会话权限。
