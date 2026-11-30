@@ -42,6 +42,8 @@ sudo systemctl enable --now dsh-sales-harness-inproc.service
 
 为人事域名选用 [Nginx 站点](../deploy/linux/nginx/hr.conf) 或 [Caddy 站点](../deploy/linux/caddy/hr.Caddyfile)。Nginx 在 `http` 中包含该文件并替换域名、证书和 VPN 网段。Caddy 在主 Caddyfile 顶层加入 `import /etc/caddy/hr.Caddyfile`，配置 `DSH_HR_DOMAIN` 和 `DSH_HR_ALLOWED_CIDR`。将站点部署在 VPN 可达的 HTTPS 入口，网关按连接来源限制访问。访问人事站点的 Harness 用户须有该实例的管理权限，从受控的启动链接建立 Harness 会话后访问 `/hr-workbench`，再使用人事飞书账号扫码。Harness 启动链接含管理令牌，应以私有渠道交付给授权管理员。销售站点继续使用其独立的域名与会话。
 
+不走 VPN、直接公网开放这个内部入口时：Nginx 把 `allow 192.0.2.0/24;` 改成 `allow all;`，Caddy 设置 `DSH_HR_ALLOWED_CIDR="0.0.0.0/0 ::/0"`。这时入口只靠 Harness 管理令牌保护，而拿到令牌的人可以在会话里让 AI 在服务器上执行命令：链接只私聊发给内部人员，不发群、不贴文档；有人离职或怀疑外传时重启 Harness 服务换新令牌。
+
 SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可降低上传体积，超时长录音需先拆分再上传。[SiliconFlow 转写接口](https://docs.siliconflow.cn/docs/api/audio-transcriptions-post)
 
 纯 Core 首次引导时，可先在新的私有数据目录放置 `sales-feishu-company.json`，内容为公司已验证的 `tenantKey`。受信管理员可用 Core 代理令牌以 `Authorization: Bearer …` 调用回环 `/api/sales/setup` 和 `/api/sales/sales-accounts`。需要图形界面时临时启用私有 Harness 代理完成初始化。
