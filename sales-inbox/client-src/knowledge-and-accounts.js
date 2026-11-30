@@ -46,6 +46,7 @@
     function PeoplePanel({ leads, currentPersonId, onClose, onChanged }) {
       const [people, setPeople] = useState([]);
       const [rolesEditable, setRolesEditable] = useState(false);
+      const [linesEditable, setLinesEditable] = useState(false);
       const [working, setWorking] = useState(true);
       const [message, setMessage] = useState('');
       async function request(body) {
@@ -57,6 +58,7 @@
         if (!response.ok) throw new Error(data.error);
         setPeople(data.people);
         setRolesEditable(data.rolesEditable === true);
+        setLinesEditable(data.linesEditable === true);
       }
       useEffect(() => {
         request().catch(error => setMessage(error.message)).finally(() => setWorking(false));
@@ -75,6 +77,7 @@
             rebind: '企微已重新绑定。该员工需重新登录飞书并配对电脑。',
             unbind: '企微已解绑，原来那台电脑不能再同步了。',
             'confirm-wecom': '企微已手动确认。',
+            'business-line': '业务线已保存，之后的新客提醒和日报会发到对应的群。',
           }[body.action]);
         } catch (error) {
           setMessage(error.message);
@@ -110,6 +113,11 @@
                 } },
               option('manager', '主管（看全员客户，设置只能看）'), option('sales', '销售（只看自己的客户）'))) :
             h('p', { className: 'sales-role-line' }, person.role === 'manager' ? '主管' : '销售'),
+          person.role !== 'admin' && (linesEditable ? h('label', { className: 'sales-role-line' }, '业务线 ',
+            h('select', { value: person.businessLine || '', disabled: working,
+              onChange: event => void save({ id: person.id, action: 'business-line', line: event.target.value }) },
+            option('', '未设置（发默认群）'), option('b', 'B 端'), option('c', 'C 端'))) :
+            person.businessLine && h('p', { className: 'sales-role-line' }, '业务线 ' + (person.businessLine === 'b' ? 'B 端' : 'C 端'))),
           person.status === 'active' && h('div', { className: 'sales-actions' },
             person.wecomBindingStatus === 'pending-verify' && button('手动确认企微', { disabled: working,
               onClick: async () => await askConfirm('已人工核对这位员工的企微账号？') && void save({ action: 'confirm-wecom', id: person.id }) }),

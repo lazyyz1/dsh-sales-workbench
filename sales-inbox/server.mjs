@@ -92,7 +92,8 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
       if (request.method !== 'GET') return reply(405, { error: '只允许读取' });
       const target = new URL(request.url);
       target.pathname = bossHarness.get(path);
-      return bossBoard.handleWeb(new Request(target), { isHarnessManager: true });
+      return bossBoard.handleWeb(new Request(target, { headers: { cookie: request.headers.get('cookie') || '' } }),
+        { isHarnessManager: true });
     }
     if (path === audioBridgePath) return trustedTeam ? reply(404, { error: '找不到此操作' }) : audioBridge(request);
     if (path === followupBridgePath) return trustedTeam ? reply(404, { error: '找不到此操作' }) : followupBridge(request);
@@ -107,6 +108,10 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     const authorized = spec.access === 'team' || isHarness(request) ||
       (spec.access === 'worker' && core.isWorker(request));
     if (!authorized) return reply(401, { error: '请使用老板登录的 Harness 工作台或本机企微同步器' });
+    if (!['team', 'host'].includes(spec.access) && !(spec.access === 'worker' && core.isWorker(request))) {
+      const denied = await core.harnessAdminRejection(request, spec.path);
+      if (denied) return denied;
+    }
     return core.routes.get(spec.path)(request);
   }
 

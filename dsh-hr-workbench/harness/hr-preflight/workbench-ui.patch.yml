@@ -1,0 +1,26 @@
+# React 版人事工作台样板：外壳声明槽位，首页作为功能插件填入。
+- insert:
+    - id: hr-ui-shell
+      name: ../packages/client/ui-hr-shell/lib/index.js
+    - id: hr-ui-home
+      name: ../packages/client/ui-hr-home/lib/index.js
+    - id: hr-ui-roster
+      name: ../packages/client/ui-hr-roster/lib/index.js
+    - id: hr-ui-attendance
+      name: ../packages/client/ui-hr-attendance/lib/index.js
+    - id: hr-ui-confirmations
+      name: ../packages/client/ui-hr-confirmations/lib/index.js
+    - id: hr-ui-tasks
+      name: ../packages/client/ui-hr-tasks/lib/index.js
+    - id: hr-ui-imports
+      name: ../packages/client/ui-hr-imports/lib/index.js
+    - id: hr-ui-templates
+      name: ../packages/client/ui-hr-templates/lib/index.js
+    - id: hr-ui-sync
+      name: ../packages/client/ui-hr-sync/lib/index.js
+    - id: hr-ui-activity
+      name: ../packages/client/ui-hr-activity/lib/index.js
+    - id: hr-ui-library
+      name: ../packages/client/ui-hr-library/lib/index.js
+    - id: hr-ui-operations
+      name: ../packages/client/ui-hr-operations/lib/index.js

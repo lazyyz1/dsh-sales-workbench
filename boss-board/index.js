@@ -37,7 +37,8 @@ function harnessProxy(request, { isHarnessManager = true } = {}, env = process.e
   const incoming = new URL(request.url);
   base.pathname = isHarnessManager ? '/internal/boss-board/harness' + incoming.pathname.slice('/api/boss-board'.length) : incoming.pathname;
   base.search = incoming.search;
-  const headers = isHarnessManager ? { authorization: 'Bearer ' + token } : { cookie: request.headers.get('cookie') || '' };
+  // 管理身份也带上 cookie：独立服务要核对浏览器里是不是销售超级管理员
+  const headers = { cookie: request.headers.get('cookie') || '', ...(isHarnessManager && { authorization: 'Bearer ' + token }) };
   return fetch(base, { method: request.method, headers, redirect: 'error',
     signal: AbortSignal.timeout(10000) }).catch(() => jsonResponse(503, { error: '独立老板看板服务暂不可用' }));
 }

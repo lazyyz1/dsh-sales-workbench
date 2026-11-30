@@ -61,7 +61,8 @@
 | **`runtime/`** | 锁定版 DeepSeek Harness 运行时依赖（`@deepseek-ai/dsh`）。 |
 | **`sales-inbox/`** | 私域销售工作台核心插件（含 `core/`、`platform/`、`store/`、`client-src/`、`collector/` Windows 采集助手）。 |
 | **`boss-board/`** | 独立「老板看板」侧边栏与独立网页插件（含前端部门视图注册器与多部门 HTTP 聚合器）。 |
-| **`plugins/`** | 自定义 Harness 插件目录，放入带 `package.json` 的插件子目录后由 `scripts/dev.ps1` 自动挂载（见 [plugins/README.md](plugins/README.md)）。 |
+| **`plugins/`** | 自定义 Harness 插件目录。Windows 和 Linux 的 Harness 启动脚本会自动挂载其中的插件包。 [插件目录](plugins/README.md) |
+| **`plugins/dsh-hr-workbench/`** | 人事工作台的可部署构建包，包含 Node 后端、浏览器模块和文档依赖。 [人事插件配置](plugins/dsh-hr-workbench/README.md) |
 | **`deploy/linux/`** | Linux 生产上云部署包（`systemd`、`preflight.sh`、`launch-core.sh`、`launch-harness.sh`、Nginx/Caddy、迁移脚本）。 |
 | **`scripts/`** | 本地启动（`dev.ps1`）、前端构建（`build-client.mjs` / `build-boss-board-client.mjs`）、采集器打包（`build-collector.mjs`）与数据迁移脚本。 |
 | **`docs/`** | [同事快速上手指南](docs/colleague-quickstart.md) · [多部门老板看板接入契约](docs/department-plugin-contract.md) · [Linux 上云部署手册](docs/linux-cloud-deploy.md) · [采集助手使用说明](docs/采集助手使用说明.md)。 |
@@ -120,6 +121,7 @@ node scripts/build-collector.mjs --version 1.3.0 --node $WindowsNodeExe --node-l
 ## 生产部署（Linux 上云与独立服务）
 
 - **Linux 生产上云（推荐）**：支持「独立 Core（`127.0.0.1:3093`）+ Harness 代理（`127.0.0.1:3083`）+ Nginx/Caddy TLS 443 反代」，完整安装、Windows→Linux 加密迁移、换钥与回滚步骤见 [docs/linux-cloud-deploy.md](docs/linux-cloud-deploy.md)。
+- **Linux 人事部署**使用独立人事库和 VPN 内的 HTTPS 入口。使用分支内的预构建包，按人事配置准备环境后重启 Harness。 [管理员部署步骤](docs/linux-cloud-deploy.md#人事工作台)
 - **Windows 独立服务与沙箱演练**：
   ```powershell
   # 启动隔离沙箱副本演练（不向真实飞书/企微写入）

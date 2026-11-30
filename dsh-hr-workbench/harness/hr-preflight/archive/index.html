@@ -1,0 +1,708 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>人事工作台</title>
+  <base href="/">
+  <link rel="stylesheet" href="assets/archive.css">
+</head>
+<body>
+  <div id="archive" v-cloak>
+    <header class="topbar">
+      <div class="brand"><span v-if="!embedded" class="brand-mark" aria-hidden="true">人</span>人事工作台</div>
+      <nav v-if="actor && !choosingAccount" class="workbench-nav" aria-label="工作台导航">
+        <a :href="homePath" :aria-current="view === 'home' ? 'page' : undefined">首页</a>
+        <a :href="rosterPath" :aria-current="['employee', 'roster', 'employee-imports'].includes(view) ? 'page' : undefined">员工档案</a>
+        <a :href="libraryPath" :aria-current="view === 'library' ? 'page' : undefined">资料库</a>
+        <a :href="templatesPath" :aria-current="view === 'templates' ? 'page' : undefined">模板库</a>
+        <a v-if="independent" :href="activityPath" :aria-current="view === 'activity' ? 'page' : undefined">操作记录</a>
+        <a v-if="authMode === 'feishu'" :href="syncPath" :aria-current="view === 'roster-sync' ? 'page' : undefined">飞书同步</a>
+        <a v-if="actor.manage_access" :href="accessPath" :aria-current="view === 'access' ? 'page' : undefined">访问管理</a>
+      </nav>
+      <div class="identity">
+        <span class="environment" :class="{ live: mode === 'feishu' }" v-if="mode || workbenchAvailable">
+          {{ authMode === 'feishu' ? '飞书账号' : mode === 'local' ? '本地试用' : mode === 'feishu' ? (directorySource === 'fixture' ? '飞书测试库' : '飞书档案库') : '本地模拟' }}
+        </span>
+        <template v-if="actor && authMode === 'feishu'">
+          <span class="identity-name">{{ actor.name }}</span>
+          <button class="text-button identity-button" type="button" :disabled="choosing" @click="logout">退出登录</button>
+        </template>
+        <button v-else-if="actor && !choosingAccount" class="text-button identity-button" type="button" :aria-label="`${actor.name}，切换模拟身份`" @click="choosingAccount = true">{{ actor.name }}</button>
+      </div>
+    </header>
+    <main class="layout">
+      <p v-if="authError" class="error page-message" role="alert">{{ authError }}</p>
+      <p v-if="actor && accountNotice" class="error page-message" role="alert">{{ accountNotice }}</p>
+      <p v-if="authLoading" class="card empty" role="status">正在连接工作台…</p>
+      <section v-else-if="workbenchAvailable && (!actor || choosingAccount)" class="card account-panel" aria-labelledby="account-heading">
+        <template v-if="authMode === 'feishu'">
+          <h1 id="account-heading">飞书账号登录</h1>
+          <p class="muted">请使用已获人事工作台授权的公司飞书账号。</p>
+          <p v-if="accountNotice" class="error" role="alert">{{ accountNotice }}</p>
+          <a class="primary archive-button-link account-login" :href="feishuLoginPath">使用飞书账号登录</a>
+        </template>
+        <template v-else>
+        <h1 id="account-heading">选择模拟身份</h1>
+        <p class="muted">两位模拟人事共享档案、待办和资料库。</p>
+        <div class="account-options">
+          <button v-for="person in accounts" :key="person.id" class="secondary account-option" type="button" :disabled="choosing" @click="chooseAccount(person.id)">
+            <span>{{ person.name }}</span><small>{{ person.maintain_templates ? '可维护模板' : '可使用模板' }}</small>
+          </button>
+        </div>
+        <button v-if="actor" class="text-button" type="button" :disabled="choosing" @click="choosingAccount = false; authError = ''">返回工作台</button>
+        </template>
+      </section>
+      <a v-else-if="authError" class="text-button" :href="homePath">重新加载工作台</a>
+      <template v-else>
+      <p v-if="pageError" class="error page-message" role="alert">{{ pageError }}</p>
+
+      <template v-if="view === 'roster-sync'">
+        <div class="page-heading"><h1>飞书同步</h1><button class="text-button" @click="loadSync" :disabled="syncBusy">刷新同步记录</button></div>
+        <p v-if="syncError" class="error section-message" role="alert">{{ syncError }}</p>
+        <p v-if="syncNotice" class="notice section-message" role="status">{{ syncNotice }}</p>
+        <template v-if="syncSettings && syncDraft">
+          <section class="card sync-panel">
+            <h2>连接与范围</h2>
+            <p>{{ syncSettings.configured ? '已配置真实飞书来源，连接状态以读取结果为准' : '尚未启用真实飞书来源，请管理员在服务器配置 HR_EHR_MODE=feishu' }}</p>
+            <p class="muted">租户标识：{{ syncSettings.company || '未配置' }} · 应用：{{ syncSettings.app_id || '未配置' }}</p>
+            <p class="muted">只读取获权的花名册基本字段。本地补充资料、附件、待办和历史证明会保留。</p>
+            <form v-if="actor.manage_access" class="sync-settings-form" @submit.prevent="saveSyncSettings">
+              <label>员工读取范围<select v-model="syncDraft.scope" :disabled="syncBusy"><option value="pilot">指定 1–2 位试点员工</option><option value="all">应用获权范围内的全部员工</option></select></label>
+              <div v-if="syncDraft.scope === 'pilot'" class="sync-pilot-grid">
+                <label>第一位员工 Open ID<input v-model.trim="syncDraft.firstId" placeholder="ou_…" required :disabled="syncBusy"></label>
+                <label>第一位员工工号<input v-model.trim="syncDraft.firstNumber" required :disabled="syncBusy"></label>
+                <label>第二位员工 Open ID（选填）<input v-model.trim="syncDraft.secondId" placeholder="ou_…" :disabled="syncBusy"></label>
+                <label>第二位员工工号（选填）<input v-model.trim="syncDraft.secondNumber" :disabled="syncBusy"></label>
+              </div>
+              <button v-if="syncDraft.scope === 'pilot'" class="text-button" type="button" :disabled="syncBusy" @click="useOwnIdentity">填入我的 Open ID</button>
+              <label v-else class="sync-checkbox"><input type="checkbox" v-model="syncDraft.confirm_all" :disabled="syncBusy">确认读取应用获权范围内的全部员工</label>
+              <label class="sync-checkbox"><input type="checkbox" v-model="syncDraft.schedule_enabled" :disabled="syncBusy">开启每日自动同步（需先完成当前范围的人工验收）</label>
+              <div class="sync-pilot-grid">
+                <label>每日同步时间（新加坡时间，整点）<input type="number" min="0" max="23" v-model="syncDraft.schedule_hour" :disabled="syncBusy"></label>
+                <label>单次自动变更人数上限<input type="number" min="1" max="10000" v-model="syncDraft.max_auto_changes" :disabled="syncBusy"></label>
+              </div>
+              <p class="muted">身份关联、工号变更、读取异常、人员缺失或超过人数上限时，转为待人工确认。先保存设置，再读取数据。</p>
+              <div class="row-actions"><button class="secondary" type="submit" :disabled="syncBusy">保存同步设置</button></div>
+            </form>
+            <div class="row-actions sync-actions" v-if="actor.review_employee_imports">
+              <span v-if="syncSettingsDirty" class="muted">请先保存设置</span>
+              <button class="secondary" :disabled="syncBusy || syncSettingsDirty || !syncSettings.configured" @click="prepareSync(true)">检查飞书连接</button>
+              <button class="primary" :disabled="syncBusy || syncSettingsDirty || !syncSettings.configured" @click="prepareSync(false)">{{ syncBusy ? '正在处理，请稍候…' : '读取差异预览' }}</button>
+            </div>
+          </section>
+          <section v-if="syncRun" class="card sync-panel" aria-labelledby="sync-preview-heading">
+            <h2 id="sync-preview-heading">{{ syncRun.kind === 'check' ? '连接检查结果' : '同步差异预览' }}</h2>
+            <p>{{ syncState(syncRun.status) }} · {{ timeText(syncRun.created_at) }}</p>
+            <p v-if="syncRun.message" class="error" role="alert">{{ syncRun.message }}</p>
+            <p v-if="syncRun.counts">新增 {{ syncRun.counts.create }} · 关联 {{ syncRun.counts.link }} · 更新 {{ syncRun.counts.update }} · 无变化 {{ syncRun.counts.unchanged }}</p>
+            <ul v-if="syncRun.issues?.length" class="error"><li v-for="(item, index) in syncRun.issues" :key="index">{{ item.number }}：{{ item.reason }}</li></ul>
+            <p v-if="Object.keys(syncRun.warnings ?? {}).length" class="notice">源数据存在缺失或不可读取字段，已有字段将保留；请核对读取范围和权限。</p>
+            <p v-if="syncRun.missing?.length" class="notice">本次未返回以下已关联员工，保留原档案：{{ syncRun.missing.join('、') }}</p>
+            <ul class="file-list sync-diff-list">
+              <li v-for="item in syncRun.rows ?? []" :key="item.source_user_id">
+                <p><strong>{{ item.name }} · {{ item.number }}</strong> <span class="status">{{ syncAction(item.action) }}</span></p>
+                <ul><li v-for="change in item.changes" :key="change.field">{{ change.label }}：{{ change.before || '空' }} → {{ change.after || '空' }}</li></ul>
+              </li>
+            </ul>
+            <template v-if="syncRun.status === 'preview' && actor.review_employee_imports">
+              <p class="muted">请核对人员关联和全部字段差异。确认后整批写入；预览超过 15 分钟或档案已修改时需重新读取。</p>
+              <div class="row-actions"><button class="primary" :disabled="syncBusy || !!syncRun.issues?.length" @click="confirmSync">确认同步到档案</button><button class="text-button" :disabled="syncBusy" @click="cancelSync">取消本次预览</button></div>
+            </template>
+          </section>
+          <section class="card sync-panel" aria-labelledby="sync-history-heading">
+            <h2 id="sync-history-heading">同步记录</h2>
+            <p v-if="!syncHistory.length" class="muted">暂无同步记录</p>
+            <ul v-else class="file-list"><li v-for="item in syncHistory" :key="item.id" class="document-row workbench-row">
+              <div class="filename"><strong>{{ item.kind === 'check' ? '连接检查' : item.kind === 'scheduled' ? '定时同步' : '人工同步' }} · {{ syncState(item.status) }}</strong><small>{{ timeText(item.created_at) }}</small><small>{{ item.message }}</small></div>
+              <button class="text-button" :disabled="syncBusy" @click="openSyncRun(item.id)">查看结果</button>
+            </li></ul>
+            <nav v-if="syncHistoryPages > 1" class="import-pagination" aria-label="同步记录分页">
+              <button class="secondary" type="button" :disabled="syncBusy || syncHistoryPage === 1" @click="changeSyncHistoryPage(syncHistoryPage - 1)">上一页</button>
+              <span class="muted" aria-live="polite">第 {{ syncHistoryPage }} 页，共 {{ syncHistoryPages }} 页</span>
+              <button class="secondary" type="button" :disabled="syncBusy || syncHistoryPage === syncHistoryPages" @click="changeSyncHistoryPage(syncHistoryPage + 1)">下一页</button>
+            </nav>
+          </section>
+        </template>
+      </template>
+      <template v-else-if="view === 'access'">
+        <div class="page-heading"><h1>访问管理</h1><button v-if="actor.manage_access" class="primary" @click="editAccess()" :disabled="accessSaving">配置业务角色</button></div>
+        <section class="card access-panel">
+          <p class="muted">登录资格由飞书应用的可用范围管理，此处用于配置工作台业务角色。</p>
+          <p v-if="accessDepartmentRoles === true" class="muted">飞书人事部门成员统一拥有全部人事业务权限。</p>
+          <p v-else-if="accessDepartmentRoles === false" class="muted" role="status">飞书人事部门成员资格待核验。</p>
+          <p v-if="accessError" class="error" role="alert">{{ accessError }} <button class="text-button" @click="loadAccess" :disabled="accessSaving">刷新权限列表</button></p>
+          <p v-if="accessNotice" class="notice" role="status">{{ accessNotice }}</p>
+          <p v-if="accessLoading" role="status">正在读取业务角色…</p>
+          <ul v-else class="file-list">
+            <li v-for="item in accessItems" :key="item.open_id" class="document-row workbench-row">
+              <div class="filename"><strong>{{ item.name }}</strong><small>{{ item.open_id }}</small><small>{{ item.department_hr ? '人事全权限' : accessRole(item.role) }}</small></div>
+              <button class="text-button" @click="editAccess(item)" :disabled="accessSaving" :aria-label="`编辑 ${item.name} 的权限`">编辑权限</button>
+            </li>
+          </ul>
+        </section>
+        <form v-if="accessDraft && actor.manage_access" class="card access-form" @submit.prevent="saveAccess">
+          <h2>{{ accessDraft.revision ? '修改业务角色' : '配置业务角色' }}</h2>
+          <label>账号名称<input v-model="accessDraft.name" required maxlength="100" :disabled="accessSaving"></label>
+          <label>飞书 Open ID<input v-model="accessDraft.open_id" required pattern="ou_[A-Za-z0-9_-]+" :disabled="accessSaving || accessDraft.revision > 0"></label>
+          <label>账号角色<select v-model="accessDraft.role" :disabled="accessSaving"><option value="staff">基础访问</option><option value="reviewer">内容审核</option><option value="admin">管理员</option></select></label>
+          <p v-if="accessDraft.department_hr" class="muted">此账号的人事全权限来自飞书部门，这里配置额外保留的角色。</p>
+          <p class="muted">保存后该账号的现有会话将失效。请核对 Open ID 和角色后确认。</p>
+          <div class="row-actions"><button class="primary" type="submit" :disabled="accessSaving">{{ accessSaving ? '正在保存…' : '确认保存权限' }}</button><button class="text-button" type="button" @click="accessDraft = null" :disabled="accessSaving">取消</button></div>
+        </form>
+      </template>
+      <template v-else-if="view === 'home'">
+        <div class="page-heading"><h1>首页</h1></div>
+        <p v-if="syncAttention" class="notice section-message" role="status">飞书同步{{ syncState(syncAttention.status) }}：{{ syncAttention.message || '请查看同步记录' }} <a :href="syncPath">处理同步事项</a></p>
+        <div class="overview-metrics">
+          <a class="card metric" :href="activePath"><span>在册人员</span><strong>{{ rosterLoaded ? onRollCount : '—' }}</strong><small>查看花名册</small></a>
+          <a class="card metric" href="#tasks" @click.prevent="showPendingTasks"><span>待处理事项</span><strong>{{ workbenchLoading || workbenchError ? '—' : pendingCount }}</strong><small>查看待办</small></a>
+        </div>
+
+        <section id="tasks" class="card" aria-labelledby="task-heading">
+          <div class="card-heading">
+            <h2 id="task-heading" ref="taskHeading" tabindex="-1">待办事项</h2>
+            <button class="primary" type="button" :disabled="workbenchLoading || !!workbenchError || rosterLoading" @click="beginTask()">新增待办</button>
+          </div>
+          <div v-if="workbenchError" class="error section-message" role="alert">{{ workbenchError }} <button class="text-button" type="button" @click="loadWorkbench">重试</button></div>
+          <p v-else-if="workbenchLoading" class="empty" role="status">正在读取待办…</p>
+          <template v-else>
+            <div class="workbench-filters">
+              <select v-model="taskFilter" aria-label="按待办状态筛选"><option value="pending">待处理</option><option value="done">已完成</option><option value="">全部状态</option></select>
+              <select v-model="taskOwner" aria-label="按负责人筛选"><option value="">全部负责人</option><option v-for="person in accounts" :key="person.id" :value="person.id">{{ person.name }}</option></select>
+            </div>
+            <p v-if="taskNotice" class="notice section-message" role="status">{{ taskNotice }}</p>
+            <p v-if="taskError" class="error section-message" role="alert">{{ taskError }}</p>
+            <p v-if="!visibleTasks.length" class="empty">没有符合条件的待办</p>
+            <ul v-else class="file-list task-list">
+              <li v-for="item in visibleTasks" :key="item.id" class="document-row workbench-row">
+                <div class="filename">
+                  <strong>{{ item.title }}</strong>
+                  <small><span>{{ ownerName(item.owner_id) }}</span> · <time :datetime="item.due_date">{{ item.due_date }}</time>
+                    <template v-if="taskEmployee(item)"> · <a :href="taskEmployeePath(item)">{{ taskEmployee(item).name }} {{ taskEmployee(item).number }}</a></template>
+                  </small>
+                  <small v-if="item.reminder_kind && !item.completed_at">自动提醒 · 由员工档案更新</small>
+                  <small v-if="item.completed_at">{{ item.reminder_kind ? '系统自动解除' : `${item.completed_by} 完成` }} · {{ timeText(item.completed_at) }}</small>
+                </div>
+                <div class="row-actions">
+                  <span class="status" :class="{ late: dueLabel(item) === '已逾期', pending: dueLabel(item) === '今日到期', active: item.completed_at }">{{ dueLabel(item) }}</span>
+                  <button v-if="independent && !item.completed_at && !item.reminder_kind" class="text-button" type="button" :disabled="!!completingTask" @click="beginTask(item)">修改待办</button>
+                  <button v-if="!item.completed_at && !item.reminder_kind" class="text-button" type="button" :disabled="!!completingTask" @click="finishTask(item)">{{ completingTask === item.id ? '正在完成…' : '标记完成' }}</button>
+                </div>
+              </li>
+            </ul>
+          </template>
+        </section>
+      </template>
+
+      <template v-else-if="view === 'library'">
+        <div class="page-heading">
+          <div><h1>资料库</h1><p class="muted">查找员工合同、个人材料和常用办公文件</p></div>
+          <div class="library-actions">
+            <button v-if="actor.maintain_templates" class="secondary" type="button" :disabled="!officeCategories.length || libraryLoading" @click="beginOfficeUpload">上传办公资料</button>
+            <button class="primary" type="button" :disabled="!employees.length" @click="beginUpload">上传员工资料</button>
+          </div>
+        </div>
+        <section class="card" aria-label="资料列表">
+          <div class="workbench-filters library-filters">
+            <input v-model="libraryQuery" aria-label="搜索资料" type="search" placeholder="搜索资料名称、员工姓名或工号">
+            <select v-model="libraryCategory" aria-label="按资料分类筛选"><option value="">全部分类</option><option v-for="name in libraryCategories" :key="name">{{ name }}</option></select>
+            <select v-model="libraryEmployee" aria-label="按资料所属员工筛选"><option value="">全部归属</option><option v-for="person in employees" :key="person.id" :value="person.id">{{ person.name }} · {{ person.number }}</option></select>
+          </div>
+          <p v-if="libraryNotice" class="notice section-message" role="status">{{ libraryNotice }}</p>
+          <p v-if="libraryIncomplete && !libraryError" class="notice warning section-message" role="status">飞书人事的部分附件暂不可读</p>
+          <div v-if="libraryError" class="error section-message" role="alert">{{ libraryError }} <button class="text-button" type="button" @click="loadLibrary">重试</button></div>
+          <p v-if="libraryLoading" class="empty" role="status">正在读取资料库…</p>
+          <p v-else-if="!visibleLibrary.length && !libraryError" class="empty">没有找到符合条件的资料</p>
+          <ul v-else-if="visibleLibrary.length" class="file-list library-list">
+            <li v-for="item in visibleLibrary" :key="`${item.source}:${item.id}`" class="document-row workbench-row">
+              <span class="file-icon" :class="{ 'source-icon': !item.employee_id }" aria-hidden="true">{{ item.kind }}</span>
+              <div class="filename">
+                <strong>{{ item.title }}</strong>
+                <small>{{ item.category }}<template v-if="item.source !== item.category"> · {{ item.source }}</template><template v-if="item.source_category && item.source_category !== item.category"> · {{ item.source_category }}</template></small>
+                <small v-if="item.employee_id || item.saved_by || item.size">
+                  <a v-if="item.employee_id" :href="employeePath(item.employee_id)">{{ item.employee_name }} · {{ item.employee_number }}</a>
+                  <template v-if="item.saved_by">{{ item.employee_id ? ' · ' : '' }}{{ item.saved_by }} · {{ timeText(item.saved_at) }}</template>
+                  <template v-if="item.size"> · {{ sizeText(item.size) }}</template>
+                </small>
+              </div>
+              <div class="row-actions">
+                <button v-if="item.previewable" class="text-button" type="button" @click="openDocument(item)">预览</button>
+                <a class="text-button" :href="downloadPath(item.file_url)">下载</a>
+                <button v-if="independent && item.can_manage" class="text-button" type="button" @click="beginDocumentManagement(item)">管理资料</button>
+              </div>
+            </li>
+          </ul>
+        </section>
+      </template>
+
+      <template v-else-if="view === 'templates'">
+        <div class="page-heading"><h1>模板库</h1></div>
+        <section class="card" aria-label="人事模板">
+          <div class="workbench-filters template-filters">
+            <input v-model="templateSearch" aria-label="搜索模板" type="search" placeholder="搜索模板名称">
+            <select v-model="templateCategory" aria-label="按模板分类筛选"><option value="">全部分类</option><option v-for="name in templateCategories" :key="name">{{ name }}</option></select>
+          </div>
+          <div v-if="workbenchError" class="error section-message" role="alert">{{ workbenchError }} <button class="text-button" type="button" @click="loadWorkbench">重试</button></div>
+          <p v-else-if="workbenchLoading" class="empty" role="status">正在读取模板…</p>
+          <template v-else>
+            <p v-if="templateNotice" class="notice section-message" role="status">{{ templateNotice }}</p>
+            <p v-if="!visibleTemplates.length" class="empty">没有找到符合条件的模板</p>
+            <ul v-else class="file-list template-list">
+              <li v-for="item in visibleTemplates" :key="item.id" class="document-row workbench-row">
+                <span class="file-icon source-icon" aria-hidden="true">{{ item.kind }}</span>
+                <div class="filename"><strong>{{ item.title }}</strong><small>{{ item.category }} · {{ item.usage }}</small><small>第 {{ item.version }} 版 · {{ item.updated_by }} · {{ timeText(item.updated_at) }}</small></div>
+                <div class="row-actions">
+                  <a class="text-button" :href="filePath(item.file_url)">下载</a>
+                  <button v-if="independent" class="text-button" type="button" @click="showTemplateHistory(item)">版本记录</button>
+                  <button v-if="actor.maintain_templates" class="text-button" type="button" @click="beginReplacement(item)">替换版本</button>
+                  <a v-if="independent && (item.id === 'employment' || item.id === 'departure')" class="text-button" :href="proofTemplatePath(item.id)">下载自动填充模板</a>
+                </div>
+              </li>
+            </ul>
+          </template>
+        </section>
+      </template>
+
+      <template v-else-if="view === 'activity'">
+        <div class="page-heading"><h1>操作记录</h1></div>
+        <section class="card" aria-label="操作记录列表">
+          <form class="workbench-filters activity-filters" @submit.prevent="loadActivity">
+            <input v-model="activitySearch" aria-label="搜索操作记录" placeholder="搜索资料、待办名称或操作人" type="search" maxlength="150">
+            <button class="secondary" type="submit" :disabled="activityLoading">搜索</button>
+          </form>
+          <p v-if="activityError" class="error section-message" role="alert">{{ activityError }}</p>
+          <p v-if="activityLoading" class="empty" role="status">正在读取操作记录…</p>
+          <p v-else-if="!activityItems.length && !activityError" class="empty">没有符合条件的操作记录</p>
+          <ul v-else-if="activityItems.length" class="file-list activity-list">
+            <li v-for="item in activityItems" :key="item.id" class="document-row activity-row">
+              <div class="filename">
+                <strong>{{ item.title }}</strong>
+                <dl v-if="Object.keys(item.details).length" class="activity-details">
+                  <div v-for="detail in activityDetails(item.details)" :key="detail.name"><dt>{{ detail.name }}</dt><dd>{{ detail.value }}</dd></div>
+                </dl>
+              </div>
+              <div class="activity-meta"><span class="status">{{ activityAction(item.action) }}</span><small>{{ item.actor_name }} · {{ timeText(item.at) }}</small></div>
+            </li>
+          </ul>
+        </section>
+      </template>
+
+      <template v-else-if="view === 'employee-imports'">
+        <a class="back-link" :href="rosterPath"><span aria-hidden="true">←</span> 返回员工档案</a>
+        <div class="page-heading"><h1>Excel 批量导入</h1></div>
+        <section class="card import-upload" aria-label="上传员工信息表">
+          <div class="import-header">
+            <h2>上传员工信息表</h2>
+            <div class="library-actions">
+              <a class="text-button" :href="excelTemplatePath">下载空白模板</a>
+              <a class="text-button" :href="excelSamplePath">下载全字段模拟样表</a>
+            </div>
+          </div>
+          <p class="muted">按工号匹配。空白字段保留已有值，新增员工需填写姓名。提交后生成审核单。</p>
+          <form class="import-upload-form" @submit.prevent="stageImport">
+            <input ref="importFileInput" aria-label="选择员工 Excel 文件" type="file" accept=".xlsx" :disabled="importSubmitting || importReviewing" @change="selectImportFile">
+            <button class="primary" type="submit" :disabled="!importFile || importSubmitting || importReviewing">{{ importSubmitting ? '正在读取…' : '生成审核单' }}</button>
+          </form>
+        </section>
+        <p v-if="importNotice" class="notice import-message" role="status">{{ importNotice }}</p>
+        <p v-if="importError" class="error import-message import-error" role="alert">{{ importError }}</p>
+
+        <div class="employee-import-layout">
+          <section class="card import-panel" aria-label="审核单列表">
+            <div class="card-heading"><h2>导入审核单</h2><button class="text-button" type="button" :disabled="importLoading || importReviewing" @click="loadImports(true)">刷新</button></div>
+            <p v-if="importLoading && !importBatches.length" class="empty" role="status">正在读取审核单…</p>
+            <p v-else-if="!importBatches.length" class="empty">暂无审核单</p>
+            <ul v-else class="file-list">
+              <li v-for="batch in importBatches" :key="batch.id">
+                <button class="import-batch" :class="{ 'import-batch-selected': batch.id === importBatch?.id }" type="button" :disabled="importReviewing" @click="loadImportBatch(batch)">
+                  <span class="filename"><strong>{{ batch.filename }}</strong><small>{{ batch.submitted_by }} · {{ timeText(batch.submitted_at) }}</small></span>
+                  <span class="status" :class="{ pending: batch.status === 'pending', active: batch.status === 'approved' }">{{ importStatus(batch.status) }}</span>
+                </button>
+              </li>
+            </ul>
+          </section>
+          <section v-if="importDetailLoading || importBatch" class="card import-panel" aria-label="审核单明细">
+            <p v-if="importDetailLoading" class="empty" role="status">正在读取审核明细…</p>
+            <template v-else-if="importBatch">
+              <div class="card-heading import-review-header">
+                <div class="filename"><h2>{{ importBatch.filename }}</h2><p class="muted">{{ importCounts(importBatch) }}</p></div>
+                <span class="status" :class="{ pending: importBatch.status === 'pending', active: importBatch.status === 'approved' }">{{ importStatus(importBatch.status) }}</span>
+              </div>
+              <ul class="file-list import-row-list">
+                <li v-for="row in importBatch.rows" :key="row.line" class="import-row">
+                  <div class="import-row-heading">
+                    <div class="filename"><strong>{{ row.name }}</strong><small>{{ row.number }} · Excel 第 {{ row.line }} 行</small><small v-if="row.restricted_changes">{{ row.restricted_changes }} 项受限字段由审核人核对</small></div>
+                    <span class="status" :class="{ active: row.action === 'create', pending: row.action === 'update' || row.action === 'invalid' }">{{ row.action === 'invalid' && importBatch.status === 'approved' ? '已跳过' : importAction(row.action) }}</span>
+                    <button v-if="row.changes.length" type="button" class="text-button" :aria-expanded="importLine === row.line" @click="importLine = importLine === row.line ? null : row.line">{{ importLine === row.line ? '收起明细' : '查看明细' }}</button>
+                  </div>
+                  <div v-for="issue in row.issues" :key="issue.field" class="import-decision">
+                    <p>{{ issue.label }} · {{ issue.reason }}</p>
+                    <form v-if="importCorrection?.line === row.line && importCorrection.field === issue.field" @submit.prevent="saveImportCorrection">
+                      <label>拟导入值<input v-model="importCorrection.value" maxlength="1000" :disabled="importReviewing"></label>
+                      <div class="actions">
+                        <button class="secondary" type="button" :disabled="importReviewing" @click="importCorrection = null">取消修改</button>
+                        <button class="primary" type="submit" :disabled="importReviewing">保存修正</button>
+                      </div>
+                    </form>
+                    <button v-else-if="importBatch.status === 'pending' && actor.review_employee_imports" class="text-button" type="button" :disabled="importReviewing || !!importCorrection" @click="importCorrection = { line: row.line, field: issue.field, value: issue.value }">修正错误</button>
+                  </div>
+                  <dl v-if="importLine === row.line" class="review-fields">
+                    <div v-for="change in row.changes" :key="change.label"><dt>{{ change.label }}</dt><dd>{{ change.before == null || change.before === '' ? '—' : change.before }} <span aria-hidden="true">→</span> {{ change.after }}</dd></div>
+                  </dl>
+                </li>
+              </ul>
+              <div v-if="importPageCount > 1" class="import-pagination">
+                <button class="secondary" type="button" :disabled="importPage === 1 || importReviewing || !!importCorrection" @click="loadImportBatch(importBatch, importPage - 1)">上一页</button>
+                <span class="muted">{{ importPage }} / {{ importPageCount }}</span>
+                <button class="secondary" type="button" :disabled="importPage === importPageCount || importReviewing || !!importCorrection" @click="loadImportBatch(importBatch, importPage + 1)">下一页</button>
+              </div>
+              <div class="import-decision">
+                <template v-if="importBatch.status === 'pending' && actor.review_employee_imports">
+                  <label for="import-review-note">审核意见 <small>选填</small></label>
+                  <input id="import-review-note" v-model.trim="importNote" maxlength="160" :disabled="importReviewing">
+                  <div class="actions"><button class="secondary" type="button" :disabled="importReviewing || !!importCorrection" @click="decideImport('rejected')">驳回</button><button class="primary" type="button" :disabled="importReviewing || !!importCorrection || importBatch.counts.invalid === importBatch.total" @click="decideImport('approved')">{{ importBatch.counts.invalid && importBatch.counts.invalid < importBatch.total ? '跳过错误行，仅通过有效行' : '审核通过' }}</button></div>
+                  <p v-if="importBatch.counts.invalid === importBatch.total" class="muted">请先修正至少一行，再审核通过。</p>
+                </template>
+                <p v-else-if="importBatch.status === 'pending'" class="muted">等待有审核权限的人事处理</p>
+                <template v-else>
+                  <p class="muted">{{ importBatch.reviewed_by }} · {{ timeText(importBatch.reviewed_at) }}</p>
+                  <p v-if="importBatch.review_note">{{ importBatch.review_note }}</p>
+                </template>
+              </div>
+            </template>
+          </section>
+        </div>
+      </template>
+
+      <template v-else-if="view === 'roster'">
+        <div class="page-heading">
+          <div><h1>员工花名册</h1><p class="muted" v-if="directorySource">{{ directorySource === 'feishu' ? '飞书与本地员工档案' : independent ? '本地员工档案' : directorySource === 'fixture' ? '模拟飞书人事数据' : '来自飞书人事' }} <span aria-hidden="true">·</span> {{ employees.length }} 位员工</p><p v-if="lastSyncedAt" class="muted">上次成功同步 {{ timeText(lastSyncedAt) }}</p></div>
+          <div class="library-actions" v-if="mode">
+            <a v-if="authMode === 'feishu'" class="primary archive-button-link" :href="syncPath">从飞书同步</a>
+            <button v-if="authMode !== 'feishu'" :class="independent ? 'secondary' : 'primary'" type="button" :disabled="syncing" @click="syncRoster">
+              {{ syncing ? '正在同步…' : independent ? '同步样例花名册' : directorySource === 'fixture' ? '同步测试花名册' : '同步飞书人事' }}
+            </button>
+            <a v-if="independent" class="secondary archive-button-link" :href="importsPath">Excel 批量导入</a>
+            <a v-if="independent" class="secondary archive-button-link" :href="excelExportPath">导出 Excel</a>
+            <button v-if="independent && authMode === 'feishu' && actor.export_sensitive" class="secondary" type="button" @click="beginSensitiveExport">导出含敏感字段</button>
+            <button v-if="independent && employeeOptions" class="primary" type="button" :disabled="syncing" @click="beginEmployeeForm()">新增员工</button>
+          </div>
+        </div>
+        <div v-if="syncNotice" class="notice page-message" :class="{ warning: syncIssues.length }" role="status">
+          <p>{{ syncNotice }}</p>
+          <ul v-if="syncIssues.length" class="sync-issues"><li v-for="issue in syncIssues" :key="issue">{{ issue }}</li></ul>
+        </div>
+        <section class="card roster" aria-label="员工花名册">
+          <div class="roster-filters">
+            <input v-model="search" aria-label="搜索员工" type="search" :placeholder="canViewMobile ? '搜索姓名、手机号、工号、部门、职务或工作邮箱' : '搜索姓名、工号、部门、职务或工作邮箱'">
+            <select v-model="departmentFilter" aria-label="按部门筛选">
+              <option value="">全部部门</option><option v-for="department in departments" :key="department">{{ department }}</option>
+            </select>
+            <select v-model="statusFilter" aria-label="按状态筛选">
+              <option value="">全部状态</option><option value="on-roll">在册人员</option><option v-for="status in statuses" :key="status">{{ status }}</option>
+            </select>
+          </div>
+          <p v-if="rosterLoading" class="empty" role="status">正在读取花名册…</p>
+          <p v-else-if="!filtered.length" class="empty">{{ employees.length ? '没有找到符合条件的员工' : '暂无员工档案，可先同步花名册' }}</p>
+          <div v-else class="roster-table">
+            <table>
+              <thead><tr>
+                <th scope="col">姓名</th>
+                <th v-for="[label, key] in rosterFields" :key="key" scope="col">{{ label }}</th>
+                <th scope="col">在职状态</th><th scope="col">入职日期</th>
+              </tr></thead>
+              <tbody><tr v-for="person in filtered" :key="person.id">
+                <td class="roster-name"><a class="person-link" :href="employeePath(person.id)" :aria-label="`${person.name} ${person.number} 查看档案`" @click.prevent="selectEmployee(person)">
+                  <span class="avatar" aria-hidden="true">{{ person.name.slice(0, 1) }}</span><span>{{ person.name }}</span>
+                </a></td>
+                <td v-for="[label, key] in rosterFields" :key="key" :class="`roster-${key}`" :data-label="label">{{ employeeFieldValue(person, key) || '—' }}</td>
+                <td class="roster-status"><span class="status" :class="{ active: person.status === '在职', pending: person.status.startsWith('待') }">{{ person.status || '待同步' }}</span></td>
+                <td class="hire-date" data-label="入职日期">{{ person.hire_date || '—' }}</td>
+              </tr></tbody>
+            </table>
+          </div>
+          <p v-if="employees.length && filtered.length !== employees.length" class="results muted">显示 {{ filtered.length }} / {{ employees.length }} 位员工</p>
+        </section>
+      </template>
+
+      <template v-else>
+        <a class="back-link" :href="rosterPath" @click.prevent="showRoster" aria-label="返回花名册"><span aria-hidden="true">←</span> 返回花名册</a>
+        <p v-if="employeeNotice" class="notice page-message" role="status">{{ employeeNotice }}</p>
+        <section class="card" aria-labelledby="profile-heading">
+          <div class="profile">
+            <span class="avatar profile-avatar" aria-hidden="true">{{ selected.name.slice(0, 1) }}</span>
+            <div class="profile-title"><h1 id="profile-heading">{{ selected.name }}</h1></div>
+            <div class="profile-actions">
+              <span class="status" :class="{ active: selected.status === '在职', pending: selected.status.startsWith('待') }">{{ selected.status || '待同步' }}</span>
+              <button v-if="independent && employeeOptions" class="secondary" type="button" @click="beginEmployeeForm(selected)">编辑档案</button>
+              <button v-if="independent && canIssueProof" class="primary" type="button" @click="beginProof(selected)">开具在职证明</button>
+              <button v-if="independent && selected.status === '离职'" class="primary" type="button" @click="beginProof(selected, 'departure-proof')">开具离职证明</button>
+            </div>
+          </div>
+          <div class="profile-details">
+            <h2>基本信息</h2>
+            <dl>
+              <div v-for="[label, key] in profileFields" :key="key"><dt>{{ label }}</dt><dd>{{ employeeFieldValue(selected, key) || '—' }}</dd></div>
+              <div v-if="selected.last_day && (selected.status === '离职' || selected.status === '待离职')"><dt>离职日期</dt><dd>{{ selected.last_day }}</dd></div>
+            </dl>
+          </div>
+        </section>
+
+        <div v-if="independent && employeeOptions" class="employee-detail-groups">
+          <details v-for="group in profileDetailGroups" :key="group.key" class="card employee-detail-group">
+            <summary>{{ group.label }}</summary>
+            <dl class="employee-detail-fields">
+              <div v-for="field in group.fields" :key="field.key"><dt>{{ field.label }}</dt><dd>{{ selected.details?.[field.key] ?? '—' }}</dd></div>
+            </dl>
+          </details>
+        </div>
+
+        <div class="documents">
+          <section class="card" aria-labelledby="ehr-heading">
+            <div class="card-heading"><div><h2 id="ehr-heading">{{ independent ? '档案原件' : '飞书人事附件' }}</h2><p class="muted" v-if="!ehrLoading && !ehrError">{{ ehrFiles.length }} {{ ehrIncomplete ? '份可查看' : '份原件' }}</p></div></div>
+            <p v-if="selected?.source === 'feishu'" class="muted">飞书员工信息最近同步：{{ selected.synced_at ? timeText(selected.synced_at) : '—' }}。此处保留本地归档原件；飞书附件请在源系统查看。</p>
+            <p v-if="ehrIncomplete && !ehrError && !ehrLoading" class="notice warning section-message" role="status">部分人事附件暂不可查看，请核对花名册同步结果及源端附件信息</p>
+            <p v-if="ehrError" class="error section-message" role="alert">{{ ehrError }}</p>
+            <p v-else-if="ehrLoading" class="empty" role="status">正在读取档案原件…</p>
+            <p v-else-if="!ehrFiles.length && !ehrIncomplete" class="empty">暂无档案原件</p>
+            <ul v-else-if="ehrFiles.length" class="file-list">
+              <li v-for="item in ehrFiles" :key="item.id" class="document-row">
+                <span class="file-icon source-icon" aria-hidden="true">{{ item.previewable && item.title.toLowerCase().endsWith('.pdf') ? 'PDF' : '附件' }}</span>
+                <div class="filename"><strong>{{ item.title }}</strong><small>{{ item.category }}<template v-if="item.size"> · {{ sizeText(item.size) }}</template></small></div>
+                <button v-if="item.previewable" class="text-button" type="button" @click="openDocument(item)">查看附件</button>
+                <a v-else class="text-button" :href="filePath(item.file_url)">下载附件</a>
+              </li>
+            </ul>
+          </section>
+          <section class="card" aria-labelledby="materials-heading">
+            <div class="card-heading">
+              <div><h2 id="materials-heading">补充材料</h2><p class="muted" v-if="!materialsLoading && !materialError">{{ materials.length }} 份已归档</p></div>
+              <button class="primary" type="button" @click="beginUpload">上传补充材料</button>
+            </div>
+            <p v-if="notice" class="notice section-message" role="status">{{ notice }}</p>
+            <p v-if="materialError" class="error section-message" role="alert">{{ materialError }}</p>
+            <p v-else-if="materialsLoading" class="empty" role="status">正在读取补充材料…</p>
+            <p v-else-if="!materials.length" class="empty">该员工还没有补充材料。</p>
+            <ul v-else class="file-list">
+              <li v-for="item in materials" :key="item.id" class="document-row">
+                <span class="file-icon" aria-hidden="true">{{ item.kind }}</span>
+                <div class="filename"><strong>{{ item.title }}</strong><small>{{ item.category }} · {{ timeText(item.saved_at) }} · {{ sizeText(item.size) }}<template v-if="item.saved_by"> · {{ item.saved_by }}</template></small></div>
+                <button v-if="item.previewable" class="text-button" type="button" @click="openDocument(item)">{{ item.kind === 'PDF' ? '查看 PDF' : '查看附件' }}</button>
+                <a v-else class="text-button" :href="filePath(item.file_url)">{{ item.source === '工作台生成' ? '下载 Word' : '下载附件' }}</a>
+              </li>
+            </ul>
+          </section>
+        </div>
+      </template>
+      </template>
+    </main>
+
+    <dialog ref="sensitiveExportDialog" aria-labelledby="sensitive-export-heading" @cancel="protectSensitiveExportDialog">
+      <form @submit.prevent="downloadSensitiveExport">
+        <h2 id="sensitive-export-heading">导出含敏感字段</h2>
+        <p class="target">文件包含员工敏感信息，工作台会记录导出人和时间。</p>
+        <label for="sensitive-export-purpose">用途 <small>选填</small></label>
+        <input id="sensitive-export-purpose" v-model.trim="exportPurpose" maxlength="160" :disabled="exportingSensitive">
+        <p v-if="sensitiveExportError" class="error" role="alert">{{ sensitiveExportError }}</p>
+        <div class="actions">
+          <button class="secondary" type="button" :disabled="exportingSensitive" @click="sensitiveExportDialog.close()">取消</button>
+          <button class="primary" type="submit" :disabled="exportingSensitive">{{ exportingSensitive ? '正在导出…' : '确认导出' }}</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog ref="proofDialog" class="employee-dialog" aria-labelledby="proof-heading" @cancel="protectProofDialog">
+      <form v-if="proofTarget" class="employee-form" @submit.prevent="requestProof">
+        <h2 id="proof-heading">开具{{ proofTitle }}</h2>
+        <div class="employee-form-scroll">
+          <p class="target">{{ proofTarget.name }} · {{ proofTarget.number }}</p>
+          <template v-if="proofPreview">
+            <div class="proof-paper" tabindex="-1" data-proof-preview aria-label="证明正文预览">
+              <p v-for="(paragraph, index) in proofPreview.paragraphs" :key="index" :class="{ 'proof-title': index === 0 }">{{ paragraph }}</p>
+            </div>
+            <p v-if="proofDocument" class="notice proof-notice" role="status">已生成并归档，可在补充材料中再次下载。</p>
+          </template>
+          <template v-else>
+            <label for="proof-company">出具单位</label>
+            <input id="proof-company" v-model.trim="proofCompany" type="text" maxlength="100" required :disabled="proofBusy">
+          </template>
+        </div>
+        <p v-if="proofError" class="error" role="alert">{{ proofError }}</p>
+        <div class="actions">
+          <button v-if="!proofPreview || proofDocument" class="secondary" type="button" :disabled="proofBusy" @click="proofDialog.close()">{{ proofDocument ? '关闭' : '取消' }}</button>
+          <button v-else class="secondary" type="button" :disabled="proofBusy" @click="backToProofForm">重新预览</button>
+          <a v-if="proofDocument" class="primary archive-button-link" :href="filePath(proofDocument.file_url)" data-proof-download>下载 Word</a>
+          <button v-else class="primary" type="submit" :disabled="proofBusy || !proofCompany">{{ proofBusy ? '正在处理…' : proofPreview ? '确认生成' : '预览证明' }}</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog ref="employeeDialog" class="employee-dialog" aria-labelledby="employee-form-heading" @cancel="protectEmployeeDialog">
+      <form v-if="employeeDraft && employeeOptions" class="employee-form" @submit.prevent="saveEmployee">
+        <h2 id="employee-form-heading">{{ employeeFormRecord ? '编辑员工档案' : '新增员工' }}</h2>
+        <div class="employee-form-scroll">
+          <p v-if="employeeFormRecord?.source === 'feishu'" class="notice">基本信息由飞书维护，请在飞书修改后同步；本页可编辑本地补充资料</p>
+          <p v-if="employeeFormRecord" class="target">{{ employeeFormRecord.name }} · {{ employeeFormRecord.number }}</p>
+          <div class="employee-form-fields">
+            <template v-if="!employeeFormRecord">
+              <div><label for="employee-name">姓名</label><input id="employee-name" v-model.trim="employeeDraft.name" required maxlength="100" :disabled="employeeSaving"></div>
+              <div><label for="employee-number">工号</label><input id="employee-number" v-model.trim="employeeDraft.number" required maxlength="40" :disabled="employeeSaving"></div>
+            </template>
+            <div><label for="employee-department">部门</label><input id="employee-department" v-model.trim="employeeDraft.department" maxlength="240" :disabled="employeeSaving || employeeFormRecord?.source === 'feishu'"></div>
+            <div><label for="employee-job">岗位</label><input id="employee-job" v-model.trim="employeeDraft.job" maxlength="240" :disabled="employeeSaving || employeeFormRecord?.source === 'feishu'"></div>
+            <div><label for="employee-status">在职状态</label><select id="employee-status" v-model="employeeDraft.status" :disabled="employeeSaving || employeeFormRecord?.source === 'feishu'"><option v-for="status in employeeOptions.statuses" :key="status">{{ status }}</option></select></div>
+            <div><label for="employee-type">用工类型 <small>选填</small></label><select id="employee-type" v-model="employeeDraft.employment_type" :disabled="employeeSaving || employeeFormRecord?.source === 'feishu'"><option value="">请选择</option><option v-for="type in employeeOptions.employment_types" :key="type">{{ type }}</option></select></div>
+            <div><label for="employee-hire">入职日期 <small>选填</small></label><input id="employee-hire" v-model="employeeDraft.hire_date" type="date" :disabled="employeeSaving || employeeFormRecord?.source === 'feishu'"></div>
+            <div v-if="employeeDraft.status === '待离职' || employeeDraft.status === '离职'"><label for="employee-departure">离职日期 <small>选填</small></label><input id="employee-departure" v-model="employeeDraft.last_day" type="date" :disabled="employeeSaving || employeeFormRecord?.source === 'feishu'"></div>
+            <div v-for="[key, label, type] in workFields" :key="key"><label :for="`employee-${key}`">{{ label }} <small>选填</small></label><input :id="`employee-${key}`" v-model.trim="employeeDraft[key]" :type="type" maxlength="240" :disabled="employeeSaving || employeeFormRecord?.source === 'feishu'"></div>
+          </div>
+          <div class="employee-form-groups">
+            <details v-for="group in employeeOptions.detail_groups" :key="group.key" class="employee-form-group">
+              <summary>{{ group.label }}</summary>
+              <div class="employee-form-fields">
+                <div v-for="field in group.fields" :key="field.key" :class="{ 'employee-wide-field': field.input === 'textarea' || field.key === 'contract_type' }">
+                  <label :for="`extra-employee-${field.key}`">{{ field.label }}</label>
+                  <select v-if="field.input === 'select'" :id="`extra-employee-${field.key}`" v-model="employeeDraft.details[field.key]" :disabled="employeeSaving">
+                    <option value="">请选择</option><option v-for="option in field.options" :key="option">{{ option }}</option>
+                  </select>
+                  <textarea v-else-if="field.input === 'textarea'" :id="`extra-employee-${field.key}`" v-model.trim="employeeDraft.details[field.key]" :maxlength="field.max_length" rows="3" :disabled="employeeSaving"></textarea>
+                  <input v-else :id="`extra-employee-${field.key}`" v-model="employeeDraft.details[field.key]" :type="field.input" :min="field.input === 'number' ? 0 : undefined" :maxlength="field.max_length" :disabled="employeeSaving || lockedDetailFields.includes(field.key)">
+                </div>
+              </div>
+            </details>
+          </div>
+        </div>
+        <p v-if="employeeFormError" class="error" role="alert">{{ employeeFormError }}</p>
+        <div class="actions">
+          <button type="button" class="secondary" :disabled="employeeSaving" @click="employeeDialog.close()">取消</button>
+          <button type="submit" class="primary" :disabled="employeeSaving">{{ employeeSaving ? '正在保存…' : '保存档案' }}</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog ref="documentDialog" aria-labelledby="document-heading" @cancel="protectDocumentDialog">
+      <form v-if="documentTarget" @submit.prevent="changeDocument">
+        <h2 id="document-heading">{{ documentVoiding ? '作废资料' : '管理资料' }}</h2>
+        <p class="target">{{ documentTarget.title }}</p>
+        <template v-if="documentVoiding">
+          <p class="muted">作废后，资料库和员工档案将停止显示及下载这份资料，操作记录会保留。</p>
+          <label for="document-reason">作废原因</label>
+          <textarea id="document-reason" v-model.trim="documentReason" maxlength="160" required :disabled="documentBusy" rows="3"></textarea>
+        </template>
+        <template v-else>
+          <label for="document-category">资料分类</label>
+          <select id="document-category" v-model="documentCategory" required :disabled="documentBusy"><option v-for="name in documentCategories" :key="name">{{ name }}</option></select>
+        </template>
+        <p v-if="documentError" class="error" role="alert">{{ documentError }}</p>
+        <div class="actions document-actions">
+          <button v-if="!documentVoiding" class="text-button danger-link" type="button" :disabled="documentBusy" @click="setDocumentVoiding(true)">作废资料</button>
+          <button v-if="documentVoiding" class="secondary" type="button" :disabled="documentBusy" @click="setDocumentVoiding(false)">返回</button>
+          <button v-else class="secondary" type="button" :disabled="documentBusy" @click="documentDialog.close()">取消</button>
+          <button v-if="documentVoiding" class="primary danger-button" type="submit" :disabled="documentBusy || !documentReason">{{ documentBusy ? '正在作废…' : '确认作废' }}</button>
+          <button v-else class="primary" type="submit" :disabled="documentBusy || documentCategory === documentTarget.category">{{ documentBusy ? '正在保存…' : '保存分类' }}</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog ref="officeDialog" aria-labelledby="office-heading" @cancel="protectOfficeDialog">
+      <form @submit.prevent="saveOfficeFile">
+        <h2 id="office-heading">上传办公资料</h2>
+        <label for="office-category">资料分类</label>
+        <select id="office-category" v-model="officeCategory" required :disabled="officeSaving"><option v-for="name in officeCategories" :key="name">{{ name }}</option></select>
+        <label for="office-file">办公文件 <small>PDF、Word、Excel、PNG、JPG，最大 10 MB</small></label>
+        <input id="office-file" type="file" accept=".pdf,.docx,.xlsx,.png,.jpg,.jpeg" required :disabled="officeSaving" @change="selectOfficeFile">
+        <p v-if="officeError" class="error" role="alert">{{ officeError }}</p>
+        <div class="actions">
+          <button class="secondary" type="button" :disabled="officeSaving" @click="officeDialog.close()">取消</button>
+          <button class="primary" type="submit" :disabled="officeSaving || !officeFile">{{ officeSaving ? '正在上传…' : '上传资料' }}</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog ref="taskDialog" aria-labelledby="new-task-heading" @cancel="protectTaskDialog">
+      <form v-if="taskDraft" @submit.prevent="saveTask">
+        <h2 id="new-task-heading">{{ taskDraft.revision !== undefined ? '修改待办' : '新增待办' }}</h2>
+        <label for="task-title">事项名称</label>
+        <input id="task-title" v-model.trim="taskDraft.title" type="text" maxlength="100" required :disabled="creatingTask">
+        <label for="task-employee">关联员工 <small>选填</small></label>
+        <select id="task-employee" v-model="taskDraft.employee_id" :disabled="creatingTask"><option value="">选择员工</option><option v-for="person in employees" :key="person.id" :value="person.id">{{ person.name }} · {{ person.number }}</option></select>
+        <label for="task-owner">负责人</label>
+        <select id="task-owner" v-model="taskDraft.owner_id" required :disabled="creatingTask"><option v-for="person in accounts" :key="person.id" :value="person.id" :disabled="!person.enabled">{{ person.name }}</option></select>
+        <label for="task-due">截止日</label>
+        <input id="task-due" v-model="taskDraft.due_date" type="date" required :disabled="creatingTask">
+        <p v-if="taskDraftError" class="error" role="alert">{{ taskDraftError }}</p>
+        <div class="actions">
+          <button class="secondary" type="button" :disabled="creatingTask" @click="taskDialog.close()">取消</button>
+          <button class="primary" type="submit" :disabled="creatingTask || !taskDraft.title">{{ creatingTask ? '正在保存…' : '保存待办' }}</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog ref="historyDialog" aria-labelledby="history-heading">
+      <template v-if="historyTarget">
+        <div class="section-heading preview-heading"><h2 id="history-heading">模板版本记录</h2><button type="button" class="secondary" @click="historyDialog.close()">关闭</button></div>
+        <p class="target">{{ historyTarget.title }}</p>
+        <p v-if="historyError" class="error" role="alert">{{ historyError }}</p>
+        <p v-else-if="historyLoading" class="empty" role="status">正在读取版本记录…</p>
+        <ul v-else class="file-list">
+          <li v-for="(item, index) in historyItems" :key="item.version" class="document-row history-row">
+            <div class="filename"><strong>第 {{ item.version }} 版<span v-if="index === 0" class="muted"> · 当前</span></strong><small>{{ item.updated_by }} · {{ timeText(item.updated_at) }}</small></div>
+            <a class="text-button" :href="filePath(item.file_url)">下载第 {{ item.version }} 版</a>
+          </li>
+        </ul>
+      </template>
+    </dialog>
+
+    <dialog ref="templateDialog" aria-labelledby="replace-heading" @cancel="protectTemplateDialog">
+      <form v-if="templateTarget" @submit.prevent="saveReplacement">
+        <h2 id="replace-heading">替换模板</h2>
+        <p class="target">{{ templateTarget.title }} · 第 {{ templateTarget.version }} 版</p>
+        <label for="template-file">新文件 <small>.{{ templateTarget.extension }}，最大 10 MB</small></label>
+        <input id="template-file" type="file" :accept="`.${templateTarget.extension}`" required :disabled="replacingTemplate" @change="selectTemplateFile">
+        <p v-if="templateError" class="error" role="alert">{{ templateError }}</p>
+        <div class="actions">
+          <button class="secondary" type="button" :disabled="replacingTemplate" @click="templateDialog.close()">取消</button>
+          <button class="primary" type="submit" :disabled="replacingTemplate || !templateFile">{{ replacingTemplate ? '正在替换…' : '确认替换' }}</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog ref="uploadDialog" aria-labelledby="upload-heading" @cancel="protectUpload">
+      <form @submit.prevent="save" v-if="uploadTarget || view === 'library'">
+        <h2 id="upload-heading">{{ view === 'library' ? '上传员工资料' : '上传补充材料' }}</h2>
+        <template v-if="view === 'library'">
+          <label for="archive-employee">归档员工</label>
+          <select id="archive-employee" required :value="uploadTarget?.id || ''" :disabled="saving" @change="chooseUploadEmployee">
+            <option value="">按工号选择员工</option><option v-for="person in employees" :key="person.id" :value="person.id">{{ person.name }} · {{ person.number }}</option>
+          </select>
+        </template>
+        <p v-else class="target"><span>归档到</span> <strong>{{ uploadTarget.name }} · {{ uploadTarget.number }}</strong> <span>{{ uploadTarget.department }}</span></p>
+        <label for="category">材料分类</label>
+        <select id="category" v-model="category" :disabled="saving">
+          <option v-for="name in categories" :key="name">{{ name }}</option>
+        </select>
+        <label for="pdf">{{ workbenchAvailable ? '资料文件' : 'PDF 文件' }} <small>{{ workbenchAvailable ? 'PDF、Word、Excel、PNG、JPG，最大 10 MB' : '最大 10 MB' }}</small></label>
+        <input id="pdf" type="file" :accept="workbenchAvailable ? '.pdf,.docx,.xlsx,.png,.jpg,.jpeg' : '.pdf,application/pdf'" required :disabled="saving" @change="selectFile">
+        <p class="error" v-if="uploadError" role="alert">{{ uploadError }}</p>
+        <div class="actions">
+          <button type="button" class="secondary" :disabled="saving" @click="uploadDialog.close()">取消</button>
+          <button type="submit" class="primary" :disabled="saving || !pdf || !uploadTarget">{{ saving ? '正在归档…' : '确认归档' }}</button>
+        </div>
+      </form>
+    </dialog>
+
+    <dialog ref="previewDialog" class="preview" aria-labelledby="preview-heading" @close="preview = null">
+      <template v-if="preview">
+        <div class="section-heading preview-heading">
+          <h2 id="preview-heading">{{ preview.title }}</h2>
+          <button type="button" class="secondary" @click="previewDialog.close()">关闭</button>
+        </div>
+        <iframe :src="preview.url" :title="preview.title"></iframe>
+        <a :href="preview.url" target="_blank" rel="noopener">在新窗口打开</a>
+      </template>
+    </dialog>
+  </div>
+  <script type="module" src="assets/archive.js"></script>
+</body>
+</html>

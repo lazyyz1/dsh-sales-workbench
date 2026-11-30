@@ -10,6 +10,7 @@ import { actorContext, can } from './authorization.mjs';
 import { projectionValue } from '../store/projection.mjs';
 import { botSettings, updateBotSettings } from './feishu-bot-config.mjs';
 import { dailyTimePattern, normalizeCollectorSettings } from '../collector/protocol.mjs';
+import { businessLineIds, lineChatIds } from '../business-lines.mjs';
 
 export function updateNotificationSettings(config, body, at) {
   const old = config.notify ?? {};
@@ -22,7 +23,9 @@ export function updateNotificationSettings(config, body, at) {
       body.catchupMissedDay !== undefined && typeof body.catchupMissedDay !== 'boolean' ||
       body.firstResponseAlerts !== undefined && typeof body.firstResponseAlerts !== 'boolean' ||
       body.followupResponseAlerts !== undefined && typeof body.followupResponseAlerts !== 'boolean' ||
-      [body.chatId, body.dailyChatId].some(id => id !== undefined && (typeof id !== 'string' || (id && !validChatId(id))))) {
+      [body.chatId, body.dailyChatId].some(id => id !== undefined && (typeof id !== 'string' || (id && !validChatId(id)))) ||
+      body.lineChatIds !== undefined && (!body.lineChatIds || typeof body.lineChatIds !== 'object' || Array.isArray(body.lineChatIds) ||
+        Object.entries(body.lineChatIds).some(([line, id]) => !businessLineIds.includes(line) || typeof id !== 'string' || (id && !validChatId(id))))) {
     throw invalid('请核对提醒开关、采集时间、通道和播报群');
   }
   const current = notificationFields(old, oldCollector);
@@ -54,13 +57,17 @@ export function updateNotificationSettings(config, body, at) {
     current.channel !== channel || current.chatId !== chatId)
     ? timestamp : old.deliveryEnabledAt || enabledAt;
   const bot = updateBotSettings(old, body, at);
+  // B/C 业务线群：第一次配上时记下时间，新客提醒只发这之后加的好友，避免把历史客户补发一遍
+  const lines = body.lineChatIds === undefined ? current.lineChatIds : { ...current.lineChatIds, ...body.lineChatIds };
+  const linesOn = Object.values(lines).some(Boolean);
+  const lineChatIdsAt = !linesOn ? undefined : Number.isFinite(Date.parse(old.feishu?.lineChatIdsAt)) ? old.feishu.lineChatIdsAt : timestamp;
   return {
     ...config,
     collector: { ...oldCollector, mode: collectorMode, dailyAt: dailyCollectAt, catchupMissedDay },
     notify: { ...old, enabled, channel, enabledAt, deliveryEnabledAt, workHours, escalationMinutes, followupStages,
       firstResponseAlerts, followupResponseAlerts,
       ...(bot && { bot }),
-      feishu: { ...old.feishu, chatId, dailyChatId } },
+      feishu: { ...old.feishu, chatId, dailyChatId, lineChatIds: lines, lineChatIdsAt } },
   };
 }
 
@@ -73,6 +80,7 @@ export function notificationFields(notify = {}, collector = {}) {
   const [followupMinutes1, followupMinutes2] = followupStages;
   return { enabled: notify.enabled === true, enabledAt: notify.enabledAt || '', deliveryEnabledAt: notify.deliveryEnabledAt || notify.enabledAt || '',
     channel: notify.channel === 'wecom' ? 'wecom' : 'feishu', chatId: notify.feishu?.chatId || '', dailyChatId: notify.feishu?.dailyChatId || '',
+    lineChatIds: lineChatIds(notify),
     collectorMode: normalized.mode, dailyCollectAt: normalized.dailyAt, catchupMissedDay: normalized.catchupMissedDay,
     firstResponseAlerts: normalized.firstResponseAlerts, followupResponseAlerts: normalized.followupResponseAlerts,
     hours, stages, followupStages, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2 };
@@ -196,11 +204,12 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     catch (error) { throw new RequestError(error.status || 502, error.message, { cause: error }); }
   }
   async function checkSettings(body = {}, listedGroups) {
-    const view = body.chatId !== undefined || body.dailyChatId !== undefined
-      ? notificationFields(updateNotificationSettings(readSyncConfig(), { enabled: false, chatId: body.chatId, dailyChatId: body.dailyChatId }, now()).notify)
+    const view = body.chatId !== undefined || body.dailyChatId !== undefined || body.lineChatIds !== undefined
+      ? notificationFields(updateNotificationSettings(readSyncConfig(),
+        { enabled: false, chatId: body.chatId, dailyChatId: body.dailyChatId, lineChatIds: body.lineChatIds }, now()).notify)
       : settingsView();
-    const selected = [...new Set([view.chatId, view.dailyChatId].filter(Boolean))];
-    if (!selected.length) return { ok: false, summary: '请先选择超时提醒播报群或日报上传播报群', groups: [] };
+    const selected = [...new Set([view.chatId, view.dailyChatId, ...Object.values(view.lineChatIds)].filter(Boolean))];
+    if (!selected.length) return { ok: false, summary: '请先选择播报群', groups: [] };
     const available = listedGroups ?? await groups();
     const tenant = companyIdentity()?.tenantKey;
     const { corpId } = readSyncConfig();

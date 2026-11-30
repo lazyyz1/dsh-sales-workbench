@@ -260,8 +260,10 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
     ...(body !== undefined && { body: JSON.stringify(body) }),
   });
   const team = (path, options) => browser('/sales/team-api/' + path, options);
+  // 设了超级管理员之后，Harness 浏览器里还要带着超级管理员的销售飞书登录
+  let hostCookie;
   const host = (path, body) => fetch(service.origin + '/api/sales/' + path, { method: body ? 'POST' : 'GET',
-    headers: { authorization: 'Bearer ' + proxyToken, 'content-type': 'application/json' },
+    headers: { authorization: 'Bearer ' + proxyToken, 'content-type': 'application/json', ...(hostCookie && { cookie: hostCookie }) },
     ...(body && { body: JSON.stringify(body) }) });
   const store = workbenchFor(folder);
   const directory = createPeople(store, clock.now);
@@ -433,6 +435,12 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
   assert.equal((await team('collector', { ...boss, body: { action: 'revoke', id: pairId } })).status, 404);
   assert.equal((await readJson(team('onboarding?device=' + pairId, boss))).steps.find(step => step.id === 'collector').device, undefined);
   await readJson(host('sales-accounts', { action: 'set-team-owner', id: boss.person.id }));
+  const ownerOnly = await host('session-info');
+  assert.equal(ownerOnly.status, 403);
+  assert.equal((await ownerOnly.json()).code, 'SALES_ADMIN_REQUIRED');
+  hostCookie = employee.cookie;
+  assert.equal((await host('session-info')).status, 403);
+  hostCookie = boss.cookie;
   for (const step of ['feishu', 'wecom']) {
     assert.equal((await readJson(host('setup', { action: 'check', step }))).status, 'ok');
     assert.equal((await readJson(host('session-info'))).setupComplete, false);

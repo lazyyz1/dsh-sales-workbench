@@ -2828,7 +2828,7 @@ const bundle = {
             setForm(current => current ? { ...current, mutes: result.mutes || { active: [], globalUntil: null } } : current);
             setNote({ text: result.updated > 0 ? '已提前恢复 ' + result.updated + ' 条超时提醒静默，仅对新轮次恢复播报' : '当前没有可恢复的静默规则', error: false });
           } else {
-            const { enabled, channel, chatId, dailyChatId, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2,
+            const { enabled, channel, chatId, dailyChatId, lineChatIds, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2,
               collectorMode, dailyCollectAt, catchupMissedDay, firstResponseAlerts, followupResponseAlerts } = form;
             const mode = collectorMode || 'daily_once';
             const collectAt = String(dailyCollectAt || '').trim();
@@ -2839,6 +2839,7 @@ const bundle = {
             const bot = form.bot || {};
             const fields = {
               enabled, channel, chatId, dailyChatId, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2,
+              ...(lineChatIds ? { lineChatIds: { b: lineChatIds.b || '', c: lineChatIds.c || '' } } : {}),
               collectorMode: mode,
               dailyCollectAt: collectAt || '18:30',
               catchupMissedDay: catchupMissedDay !== false,
@@ -2906,6 +2907,17 @@ const bundle = {
           h('option', { value: '' }, '不发送'),
           form.dailyChatId && !choices.some(row => row.id === form.dailyChatId) && h('option', { value: form.dailyChatId }, '当前配置的群'),
           ...choices.map(group => h('option', { key: group.id, value: group.id }, group.name)))),
+          form.lineChatIds && h('fieldset', { className: 'sales-form', style: { border: '1px solid var(--line)', borderRadius: '10px', padding: '12px 14px', marginTop: '8px' } },
+            h('legend', { style: { fontWeight: 600, padding: '0 6px' } }, 'B 端 / C 端分群'),
+            ...[['b', 'B 端群'], ['c', 'C 端群']].map(([line, title]) => {
+              const value = form.lineChatIds[line] || '';
+              return h('label', { key: line }, title, h('select', { value, disabled: busy,
+                onChange: event => edit('lineChatIds', { ...form.lineChatIds, [line]: event.target.value }) },
+              h('option', { value: '' }, '不单独分群'),
+              value && !choices.some(row => row.id === value) && h('option', { value }, '当前配置的群'),
+              ...choices.map(group => h('option', { key: group.id, value: group.id }, group.name))));
+            }),
+            caption('新客提醒和日报按销售所属业务线发到对应的群；业务线在「团队人员」里给每个销售设置。没设业务线的销售，日报仍发上面的日报群。')),
           h('div', { className: 'sales-actions' },
             button('读取飞书群', { onClick: () => void submit('groups'), disabled: busy || !form.feishuConfigured }),
             form.chatId !== form.dailyChatId && (form.chatId || form.dailyChatId) && button('两个播报共用一群', { disabled: busy,
@@ -3156,6 +3168,7 @@ const bundle = {
     function PeoplePanel({ leads, currentPersonId, onClose, onChanged }) {
       const [people, setPeople] = useState([]);
       const [rolesEditable, setRolesEditable] = useState(false);
+      const [linesEditable, setLinesEditable] = useState(false);
       const [working, setWorking] = useState(true);
       const [message, setMessage] = useState('');
       async function request(body) {
@@ -3167,6 +3180,7 @@ const bundle = {
         if (!response.ok) throw new Error(data.error);
         setPeople(data.people);
         setRolesEditable(data.rolesEditable === true);
+        setLinesEditable(data.linesEditable === true);
       }
       useEffect(() => {
         request().catch(error => setMessage(error.message)).finally(() => setWorking(false));
@@ -3185,6 +3199,7 @@ const bundle = {
             rebind: '企微已重新绑定。该员工需重新登录飞书并配对电脑。',
             unbind: '企微已解绑，原来那台电脑不能再同步了。',
             'confirm-wecom': '企微已手动确认。',
+            'business-line': '业务线已保存，之后的新客提醒和日报会发到对应的群。',
           }[body.action]);
         } catch (error) {
           setMessage(error.message);
@@ -3220,6 +3235,11 @@ const bundle = {
                 } },
               option('manager', '主管（看全员客户，设置只能看）'), option('sales', '销售（只看自己的客户）'))) :
             h('p', { className: 'sales-role-line' }, person.role === 'manager' ? '主管' : '销售'),
+          person.role !== 'admin' && (linesEditable ? h('label', { className: 'sales-role-line' }, '业务线 ',
+            h('select', { value: person.businessLine || '', disabled: working,
+              onChange: event => void save({ id: person.id, action: 'business-line', line: event.target.value }) },
+            option('', '未设置（发默认群）'), option('b', 'B 端'), option('c', 'C 端'))) :
+            person.businessLine && h('p', { className: 'sales-role-line' }, '业务线 ' + (person.businessLine === 'b' ? 'B 端' : 'C 端'))),
           person.status === 'active' && h('div', { className: 'sales-actions' },
             person.wecomBindingStatus === 'pending-verify' && button('手动确认企微', { disabled: working,
               onClick: async () => await askConfirm('已人工核对这位员工的企微账号？') && void save({ action: 'confirm-wecom', id: person.id }) }),

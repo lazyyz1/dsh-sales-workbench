@@ -18,10 +18,19 @@ audio_package="$here/harness/node_modules/dsh-audio-tools"
 [[ -r "$audio_package/package.json" && -r "$audio_package/cordis.patch.yml" ]] ||
   { printf '%s\n' 'Install Linux Harness dependencies with npm install --prefix deploy/linux/harness --ignore-scripts --no-package-lock' >&2; exit 1; }
 mkdir -p -- "$profile/node_modules"
-for file in package.json cordis.yml cordis.patch.yml; do
+matches_template() {
+  local file=$1
+  if [[ "$file" == cordis.yml ]]; then
+    # Harness writes its own comments above the empty root on first startup.
+    [[ "$(sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d; s/[[:space:]]*$//' "$profile/$file")" == '[]' ]]
+  else
+    cmp -s -- "$here/harness/$file" "$profile/$file"
+  fi
+}
+for file in cordis.yml cordis.patch.yml; do
   if [[ ! -e "$profile/$file" ]]; then
     install -m 0600 -- "$here/harness/$file" "$profile/$file"
-  elif ! cmp -s -- "$here/harness/$file" "$profile/$file"; then
+  elif ! matches_template "$file"; then
     printf 'Profile template differs: %s\n' "$profile/$file" >&2
     exit 1
   fi
@@ -34,4 +43,7 @@ for bundle in "$root/sales-inbox" "$root/boss-board" "$audio_package"; do
     { printf 'Unexpected plugin binding: %s\n' "$path" >&2; exit 1; }
 done
 
-exec "$node" "$root/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" --profile web --host 127.0.0.1 --port 3083 --no-open
+hr_authority=$("$node" "$here/prepare-profile.mjs" "$profile")
+web_args=()
+if [[ -n "$hr_authority" ]]; then web_args+=(--trusted-host "$hr_authority"); fi
+exec "$node" "$root/runtime/node_modules/@deepseek-ai/dsh/lib/bin.js" --profile web --host 127.0.0.1 --port 3083 --no-open "${web_args[@]}"

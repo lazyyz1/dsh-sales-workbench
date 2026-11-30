@@ -1,0 +1,18 @@
+- insert:
+    - id: hr-employee-archive
+      name: ./archive/cordis-host.mjs
+      config:
+        serviceOrigin: !!js 'process.env.HR_ARCHIVE_SERVICE_ORIGIN ?? "http://127.0.0.1:13082"'
+        rootFeishuSession: !!js 'process.env.HR_AI_WEB === "1" || process.env.HR_BOSS_BOARD_ACCESS === "1"'
+    - id: hr-feishu-auth
+      name: ./archive/feishu-auth-host.mjs
+      disabled: !!js '!process.env.HR_FEISHU_HOST_KEY_FILE?.trim()'
+      config:
+        serviceOrigin: !!js 'process.env.HR_ARCHIVE_SERVICE_ORIGIN ?? "http://127.0.0.1:13082"'
+        hostKeyFile: !!js 'process.env.HR_FEISHU_HOST_KEY_FILE?.trim()'
+        appId: !!js 'process.env.HR_FEISHU_APP_ID'
+        tenantKey: !!js 'process.env.HR_FEISHU_TENANT_KEY'
+        redirectUri: !!js 'process.env.HR_FEISHU_REDIRECT_URI'
+        tokenVersion: !!js 'process.env.HR_FEISHU_OAUTH_TOKEN_VERSION?.trim() ?? "v3"'
+        documentScopes: !!js 'process.env.HR_AI_KNOWLEDGE_SCOPES?.trim() ?? ""'
+        rootFeishuSession: !!js 'process.env.HR_AI_WEB === "1" || process.env.HR_BOSS_BOARD_ACCESS === "1"'

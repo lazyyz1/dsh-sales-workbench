@@ -1,0 +1,24 @@
+# Import only for the private HR domain. Set the VPN range before enabling it.
+{$DSH_HR_DOMAIN:hr.example.com} {
+	route {
+		header Strict-Transport-Security "max-age=31536000"
+		@internal path /api/hr /api/hr/* /internal /internal/* /healthz
+		respond @internal 404
+
+		@vpn remote_ip {$DSH_HR_ALLOWED_CIDR:192.0.2.0/24}
+		handle @vpn {
+			request_body {
+				max_size 11534336
+			}
+			reverse_proxy 127.0.0.1:3083 {
+				header_up -Forwarded
+				header_down Set-Cookie "^(dsh-auth-[^=;]+=.*)$" "$1; Secure"
+				transport http {
+					dial_timeout 5s
+					response_header_timeout 150s
+				}
+			}
+		}
+		respond 403
+	}
+}

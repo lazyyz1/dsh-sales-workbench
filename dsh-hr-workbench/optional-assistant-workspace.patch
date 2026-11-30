@@ -1,0 +1,83 @@
+diff --git a/packages/api/workspace-controller/src/index.ts b/packages/api/workspace-controller/src/index.ts
+index f275eb3d..f0e27969 100644
+--- a/packages/api/workspace-controller/src/index.ts
++++ b/packages/api/workspace-controller/src/index.ts
+@@ -154,21 +154,23 @@ export class WorkspaceController extends TypertRemoteService {
+   /**
+    * Hide one known Session from Workspace grouping surfaces.
+    * @param request - Session identity to archive.
+-   * @returns the complete resulting archive set.
++   * @returns the resulting archive set limited to Sessions the caller may archive.
+    */
+   @Remote('archiveSession')
+-  archiveSession(request: WorkspaceArchiveSessionRequest): Promise<WorkspaceArchiveValue> {
+-    return this.commands.archiveSession(request)
++  async archiveSession(request: WorkspaceArchiveSessionRequest): Promise<WorkspaceArchiveValue> {
++    const { archivedSessionIds } = await this.commands.archiveSession(request)
++    return { archivedSessionIds: this.authorizedSessions(archivedSessionIds) }
+   }
+ 
+   /**
+    * Restore one archived Session to Workspace grouping surfaces.
+    * @param request - Session identity to unarchive.
+-   * @returns the complete resulting archive set.
++   * @returns the resulting archive set limited to Sessions the caller may unarchive.
+    */
+   @Remote('unarchiveSession')
+-  unarchiveSession(request: WorkspaceUnarchiveSessionRequest): Promise<WorkspaceArchiveValue> {
+-    return this.commands.unarchiveSession(request)
++  async unarchiveSession(request: WorkspaceUnarchiveSessionRequest): Promise<WorkspaceArchiveValue> {
++    const { archivedSessionIds } = await this.commands.unarchiveSession(request)
++    return { archivedSessionIds: this.authorizedSessions(archivedSessionIds) }
+   }
+ 
+   /**
+@@ -206,8 +208,7 @@ export class WorkspaceController extends TypertRemoteService {
+   async *follow(signal: AbortSignal): AsyncIterable<WorkspaceFollowFrame> {
+     const access = this.ctx.remoteAccess
+     const visible = (workspaceId: WorkspaceId): boolean => access.allows({ kind: 'workspace', id: workspaceId })
+-    const sessions = (sessionIds: readonly SessionId[]): SessionId[] =>
+-      sessionIds.filter(sessionId => access.allows({ kind: 'session', id: sessionId }))
++    const sessions = (sessionIds: readonly SessionId[]): SessionId[] => this.authorizedSessions(sessionIds)
+     /** Workspaces this generation has delivered and not yet removed. */
+     const delivered = new Set<WorkspaceId>()
+     /** The admitted part of `value`; it becomes the delivered set. */
+@@ -258,6 +259,10 @@ export class WorkspaceController extends TypertRemoteService {
+       }
+     }
+   }
++
++  private authorizedSessions(sessionIds: readonly SessionId[]): SessionId[] {
++    return sessionIds.filter(id => this.ctx.remoteAccess.allows({ kind: 'session', id }))
++  }
+ }
+ 
+ /* v8 ignore next 3 -- closed-union backstop. */
+diff --git a/packages/workspace/workspace/src/index.ts b/packages/workspace/workspace/src/index.ts
+index 1210cae3..e10b041d 100644
+--- a/packages/workspace/workspace/src/index.ts
++++ b/packages/workspace/workspace/src/index.ts
+@@ -432,6 +432,23 @@ export class WorkspaceRegistry extends Service {
+     })
+   }
+ 
++  /**
++   * Remove an archived Session from a Workspace's durable membership. The archive
++   * marker continues to block activation and the Session log remains retained.
++   * @param workspaceId - Workspace currently accounting for the Session.
++   * @param sessionId - Session to remove.
++   * @returns whether removal committed, the Session was not archived, or membership was absent.
++   */
++  removeArchivedSession(workspaceId: WorkspaceId, sessionId: SessionId): Promise<'removed' | 'not-archived' | 'not-found'> {
++    return this.enqueueOperation(async () => {
++      const workspace = this.get(workspaceId)
++      if (workspace === undefined || !workspace.sessionIds.includes(sessionId)) return 'not-found'
++      if (!this.requireState().archivedSessionIds.includes(sessionId)) return 'not-archived'
++      await workspace.detachSession(sessionId)
++      return 'removed'
++    })
++  }
++
+   /**
+    * The registry-global pin set: sessions surfaced ahead of every unpinned
+    * session on grouping surfaces. Pinning never touches workspace accounting.

@@ -1,0 +1,8 @@
+.confirm:not(:disabled),
+.error {
+  color: var(--dsw-alias-state-error-primary);
+}
+
+.error {
+  margin: 0;
+}
