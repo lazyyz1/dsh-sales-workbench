@@ -72,6 +72,23 @@ test('Linux Harness configures the audio bundle for SiliconFlow with an environm
   assert.match(read('config/harness.env.example'), /^# DSH_SALES_ASR_API_KEY=$/m);
 });
 
+test('both public proxy templates serve only WeCom domain verification files from a static folder', () => {
+  const nginx = read('nginx/sales.conf');
+  const caddy = read('caddy/Caddyfile');
+  const nginxRule = /location ~ "(\^\/WW_verify_[^"]+)" \{\n\s+root \/etc\/dsh-sales\/wecom-verify;[\s\S]*?try_files \$uri =404;\n\s+\}/.exec(nginx);
+  const caddyRule = /@wecom_verify path_regexp (\S+)\n\s+handle @wecom_verify \{\n\s+root \* \/etc\/dsh-sales\/wecom-verify\n\s+file_server\n/.exec(caddy);
+  assert.ok(nginxRule && caddyRule);
+  for (const pattern of [nginxRule[1], caddyRule[1]]) {
+    const rule = new RegExp(pattern);
+    assert.ok(rule.test('/WW_verify_AbC123xyz.txt'));
+    for (const path of ['/WW_verify_../secret.txt', '/WW_verify_a.txt.bak', '/sales/WW_verify_a.txt', '/WW_verify_.txt']) {
+      assert.ok(!rule.test(path), path);
+    }
+  }
+  // 校验文件规则不能挡在团队页和老板看板转发前面，也不能带出别的 add_header
+  assert.ok(caddy.indexOf('@wecom_verify') < caddy.indexOf('handle {\n\t\t\trespond 404'));
+});
+
 test('both public proxy templates route the exact Boss Board v1 root and its subpaths', () => {
   const nginx = read('nginx/sales.conf');
   for (const location of ['location = /api/boss-board/v1', 'location ^~ /api/boss-board/v1/']) {

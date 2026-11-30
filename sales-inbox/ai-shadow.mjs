@@ -31,7 +31,7 @@ export function qualityGate(rows, rule) {
       Object.entries(distribution).every(([source, count]) => count >= rule.minPerSource[source]) };
 }
 
-export function createAiShadow({ storage, now, limit = 500, alert = async () => undefined, logger = console,
+export function createAiShadow({ storage, now, limit = null, alert = async () => undefined, logger = console,
   dateFor = businessDate, retries = 0 }) {
   const settings = storage.doc('ai-rollout');
   const calls = storage.doc('model-usage');
@@ -39,6 +39,8 @@ export function createAiShadow({ storage, now, limit = 500, alert = async () => 
   const initial = () => ({ mode: 'shadow', since: new Date(now()).toISOString(), autoEnableThreshold: 0.9, autoEnable: false, epoch: 1 });
   const usable = () => !storage.readOnly || storage.sqlite;
   const state = () => usable() ? settings.get('settings') || initial() : initial();
+  // 每天调用次数默认不限；只有明确配置了正数 modelQuota 才设上限
+  const capped = Number.isFinite(limit) && limit > 0;
   const quota = () => usable() ? calls.get('circuit') || {} : {};
   if (!storage.readOnly) settings.update('settings', current => current ?? initial());
 
@@ -59,7 +61,7 @@ export function createAiShadow({ storage, now, limit = 500, alert = async () => 
     const until = quota().pausedUntil;
     const paused = until > now();
     const { mode, since, autoEnableThreshold, autoEnable } = state();
-    return { mode, since, autoEnableThreshold, autoEnable, stats: stats(), daily: { limit, used: usable() ? calls.get(today()) || 0 : 0,
+    return { mode, since, autoEnableThreshold, autoEnable, stats: stats(), daily: { limit: capped ? limit : null, used: usable() ? calls.get(today()) || 0 : 0,
       paused, pausedUntil: paused ? new Date(until).toISOString() : null } };
   }
   function maybeEnable() {
@@ -112,7 +114,7 @@ export function createAiShadow({ storage, now, limit = 500, alert = async () => 
       if (receipts.get(id)) throw new RequestError(409, '模型任务已领取');
       if (quota().pausedUntil > now()) throw Object.assign(new RequestError(503, '模型暂时暂停，请稍后再试'), { code: 'MODEL_PAUSED' });
       const used = calls.get(date) || 0;
-      if (used >= limit) throw Object.assign(new RequestError(429, '已达到今日模型调用上限'), { code: 'MODEL_LIMIT' });
+      if (capped && used >= limit) throw Object.assign(new RequestError(429, '已达到今日模型调用上限'), { code: 'MODEL_LIMIT' });
       calls.set(date, used + 1);
       receipts.set(id, { provider, date, startedAt: now(), state: 'running' });
     });

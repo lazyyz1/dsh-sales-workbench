@@ -1,0 +1,6 @@
+# Linux 部署文件在仓库和检出时都必须是 LF：bash 和 systemd 不认 Windows 换行（\r）。
+deploy/linux/** text eol=lf
+*.sh text eol=lf
+*.service text eol=lf
+# Windows 迁移脚本保持 CRLF
+*.ps1 text eol=crlf

@@ -42,6 +42,14 @@ test('daily quota reserves concurrent attempts, persists across restarts and res
   assert.equal(ai.view().daily.used, 1);
 });
 
+test('without a configured quota the daily model calls are unlimited', async t => {
+  const app = fixture(t, null);
+  const ai = app.create();
+  const call = ai.wrapModel(async () => ok('OK'));
+  for (let i = 0; i < 600; i++) await call(endpoint);
+  assert.deepEqual(ai.view().daily, { limit: null, used: 600, paused: false, pausedUntil: null });
+});
+
 test('five consecutive bad model results pause for thirty minutes and alert once, including malformed JSON responses', async t => {
   const app = fixture(t);
   const ai = app.create();
