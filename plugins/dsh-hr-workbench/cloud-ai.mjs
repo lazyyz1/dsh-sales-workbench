@@ -40,7 +40,7 @@ export function createCloudAi(db, cloud, file, documentScopes, shutdown) {
     if (!identity.active() || !identity.actor.review_employee_imports) return fail(403, '当前人事账号无权在会话写回')
     if (appMode) return cloud.provider
     const delegated = await cloud.provider.delegated(db, identity, documentScopes)
-    if (!delegated) return fail(428, '当前销售登录对应的人事账号没有有效的飞书文档授权')
+    if (!delegated) return fail(428, '当前人事账号没有有效的飞书文档授权')
     const permission = '/open-apis/drive/v1/permissions/' + link.source_token + '/members/auth'
     for (const action of ['view', 'edit']) {
       if (!(await delegated.request('GET', permission, undefined, { type: 'bitable', action })).auth_result) {

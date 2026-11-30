@@ -20,6 +20,8 @@ import { readMultipart } from './files.mjs'
 import { loadDirectory } from './feishu-directory.mjs'
 import { createFeishuLogin } from './feishu-login.mjs'
 import { createHrQuery } from './hr-query.mjs'
+import { createCloudQuery } from './hr-cloud-query.mjs'
+import { searchDocumentTemplates } from './review-document.mjs'
 import { logoutHrSession, readIdentityPolicy, resolveIdentity } from './identity.mjs'
 import { createCashImport, createMaterialImport } from './imports.mjs'
 import { createMorning } from './morning.mjs'
@@ -217,6 +219,10 @@ async function handle(db, mapping, services, protocol, request, peer) {
       if (!peer && !admission?.peer) return fail(admission?.rejection ?? 401, '请先登录 Harness')
       return services.reviewTools.bind(identity, peer ?? admission.peer, request.headers.cookie ?? '', body)
     }
+    if (pathname === ai + '/review' && request.method === 'POST' && identifier(body.id) &&
+        db.prepare("SELECT 1 FROM hr_ai_reviews WHERE id=? AND kind='contract_template'").get(body.id)) {
+      return services.templateReview(identity, request.method, '/recognition/act', body)
+    }
     return services.reviews.route(identity, request.method, pathname.slice(ai.length), searchParams, body)
   }
   const wordDrafts = api + '/word-drafts'
@@ -321,7 +327,7 @@ export function apply(ctx, config) {
       const reminders = createReminders(db, config, mapping)
       const roster = createRoster(db, directory, mapping.tenantId, shutdown.signal, reminders)
       const morning = createMorning(db, config.morningConfig ?? join(dirname(config.database), 'morning-report.json'), weekdays, shutdown.signal)
-      const wordDrafts = createWordDrafts(db)
+      const wordDrafts = createWordDrafts(db, directory.sourceKey)
       const onboarding = createOnboarding(db, config, reminders, directory.sourceKey)
       if (config.cloudSyncFile && !isAbsolute(config.cloudSyncFile)) throw new Error('请提供云文档同步配置的绝对路径')
       const cloudSyncFile = config.cloudSyncFile ?? join(dirname(config.database), 'cloud-sync.json')
@@ -337,18 +343,28 @@ export function apply(ctx, config) {
       const cloudGrant = createCloudGrant(db, cloudTransport, config)
       const cloudLinks = createCloudLinks(db, cloud, cloudSyncFile, cloudGrant.enabled)
       const cloudAi = createCloudAi(db, cloud, cloudSyncFile, config.cloudDocumentScopes, shutdown.signal)
+      const recruitmentLink = config.recruitmentLink?.trim() || undefined
+      if (recruitmentLink !== undefined && !identifier(recruitmentLink)) throw new Error('请核对人事 AI 招聘表关联标识')
+      const cloudQuery = createCloudQuery(db, cloudTransport, config.cloudDocumentScopes, recruitmentLink, config.companyProfileUrl)
+      const ehrAttachments = createEhrAttachments(db, directory, config.ehrRemoteAttachments, shutdown.signal)
+      const templateReview = createTemplateReview(db)
       const reviews = createReviews(db, weekdays, config, { onboarding, wordDrafts, cloudAi })
       const reviewTools = createReviewTools(ctx, db, mapping, reviews, config.aiWorkspace, {
         onboarding: onboarding.configured, cloud: cloudAi.configured,
-        query: createHrQuery(db, weekdays, cloudTransport, config.cloudDocumentScopes),
+        query: createHrQuery(db, weekdays, cloudTransport, config.cloudDocumentScopes, {
+          source: directory.sourceKey, attachments: config.ehrRemoteAttachments ? ehrAttachments : undefined,
+          rosterCount: roster.queryCount, knowledge: cloudQuery.knowledge,
+        }),
+        tableQuery: cloudQuery.rows, recruitmentLink, searchTemplates: (identity, args) => searchDocumentTemplates(db, identity, args),
+        generateWord: wordDrafts.generate, templateReview: templateReview.startConversation,
       })
       const scanner = createScanner(config, shutdown.signal)
       services = { directory, roster, morning, weekdays, login, access, reminders, publicOrigin: publicOrigin?.origin, cash: createCash(db),
-        ehrAttachments: createEhrAttachments(db, directory, config.ehrRemoteAttachments, shutdown.signal),
+        ehrAttachments,
         employeeIntake: createEmployeeIntake(db, reminders, scanner), employeeImports: createEmployeeImports(db, reminders, directory),
         cashImport: createCashImport(db), materialImport: createMaterialImport(db), proofs: createProofs(db),
         reviews, reviewTools, wordDrafts, cloudLinks, cloudGrant, onboardingFeishu: createOnboardingFeishu(db, directory, shutdown.signal),
-        templateReview: createTemplateReview(db), scanner,
+        templateReview, scanner,
         getOfficeKit: () => ctx.get?.('officeKit'), getConnection: () => ctx.get?.('connection'), shutdown: shutdown.signal }
       disposers.push(ctx.webServer.register({ kind: 'exact', path: '/hr-workbench', auth: 'anonymous', handler }))
       disposers.push(ctx.webServer.register({ kind: 'exact', path: api + '/ai/bind', auth: 'required', handler }))
@@ -357,7 +373,7 @@ export function apply(ctx, config) {
       const tick = () => {
         if (shutdown.signal.aborted) return
         for (const [name, service] of [['reminders', reminders], ['roster', roster], ['morning-report', morning],
-          ['cloud-recovery', cloud], ['cloud-sync', cloudAi]]) {
+          ['cloud-recovery', cloud], ['cloud-sync', cloudAi], ['word-drafts', wordDrafts], ['template-review', templateReview]]) {
           if (scheduled.has(name)) continue
           scheduled.set(name, service.tick().catch(error => {
             console.error('[hr-workbench-native] 定时任务失败', name, error?.code ?? error?.name)

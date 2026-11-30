@@ -5,6 +5,7 @@ import { digest, fileLimit, fileResult, mime, uploadOf, validFile } from './file
 import { fail, identifier, int, jsonObject, ok, transaction, validDay } from './shared.mjs'
 import { readTemplate } from './templates.mjs'
 import { inspectWord, refillLegacyWord } from './word.mjs'
+import { renderDocumentDraft } from './review-document.mjs'
 
 const now = () => Math.floor(Date.now() / 1000)
 const prefix = '/hr-archive/api/workbench/word-drafts/'
@@ -64,7 +65,7 @@ function previewHtml(file, name, startArchive) {
 
 function checkInput(state, identity, edits) {
   if (!jsonObject(edits) || Object.keys(edits).length > 200) return null
-  const allowed = new Map((state.fields ?? []).filter(field => !field.sensitive || identity.actor.view_sensitive).map(field => [field.key, field]))
+  const allowed = new Map((state.fields ?? []).filter(field => !field.locked && (!field.sensitive || identity.actor.view_sensitive)).map(field => [field.key, field]))
   const values = { ...state.values }, required = new Set()
   let sensitive = false
   for (const [key, value] of Object.entries(edits)) {
@@ -83,7 +84,7 @@ function checkInput(state, identity, edits) {
   return { values, required, sensitive }
 }
 
-export function createWordDrafts(db) {
+export function createWordDrafts(db, source) {
   function freeze(identity, row, edits, uploaded) {
     let file, mode = 'draft', sensitive = Boolean(row.sensitive)
     if (uploaded) {
@@ -114,6 +115,51 @@ export function createWordDrafts(db) {
     return view(row, id)
   }
   return {
+    async tick() {
+      db.prepare('DELETE FROM hr_word_drafts WHERE expires_at<=?').run(now())
+    },
+    generate(identity, sessionId, turn, body, batch = false) {
+      const people = batch ? body.people : [body]
+      if (!Array.isArray(people) || !int(people.length, batch ? 2 : 1, batch ? 10 : 1) ||
+          people.some(person => !jsonObject(person))) return fail(422, '请核对 Word 草稿人员')
+      return transaction(db, () => {
+        const hash = digest(Buffer.from(JSON.stringify({ ...body, batch })))
+        const present = db.prepare('SELECT g.id,g.request_hash,g.item_index,g.employee_id,g.expires_at,g.sensitive,t.title FROM hr_word_drafts g ' +
+          'JOIN templates t ON t.id=g.template_id WHERE g.session_id=? AND g.turn=? AND g.actor_id=? ORDER BY g.item_index')
+          .all(sessionId, turn, identity.actor.id)
+        const output = row => ({ id: row.id, name: nameFor(row), href: prefix + row.id,
+          preview_href: prefix + row.id + '/preview', can_archive: Boolean(row.employee_id), expires_at: row.expires_at })
+        if (present.length) return present.length === people.length && present.every(row => row.request_hash === hash &&
+          row.expires_at > now() && (!row.sensitive || identity.actor.view_sensitive)) ?
+          ok({ documents: present.map(output) }) : fail(409, '本轮已有草稿，请在新一轮重新生成')
+        const plans = people.map(person => renderDocumentDraft(db, identity,
+          { ...person, template_id: body.template_id, include_images: body.include_images }, source))
+        const failed = plans.find(plan => plan.status)
+        if (failed) return failed
+        const employees = plans.map(plan => plan.draft.employee_id).filter(Boolean)
+        if (new Set(employees).size !== employees.length) return fail(422, '同一员工在一批中只能出现一次')
+        if (plans.reduce((size, plan) => size + plan.file.length, 0) > 40 * 1024 * 1024) return fail(413, '批量 Word 超过容量，请分批生成')
+        const expires = new Date()
+        const day = expires.getUTCDate()
+        expires.setUTCDate(1)
+        expires.setUTCMonth(expires.getUTCMonth() + 1)
+        const last = new Date(expires)
+        last.setUTCMonth(last.getUTCMonth() + 1, 0)
+        expires.setUTCDate(Math.min(day, last.getUTCDate()))
+        const expires_at = Math.floor(expires.getTime() / 1000)
+        const save = db.prepare('INSERT INTO hr_word_drafts(id,session_id,turn,item_index,request_hash,actor_id,template_id,template_version,' +
+          'contents,sha256,sensitive,expires_at,employee_id,edit_state) VALUES(?,?,?,?,?,?,?,?,hr_encrypt(?),?,?,?,?,hr_encrypt(?))')
+        const documents = plans.map(({ draft, file }, item_index) => {
+          const id = randomUUID().replaceAll('-', '')
+          const fields = draft.fields.map(({ key, label, format, sensitive, locked, value }) => ({ key, label, format, sensitive, locked: locked || Boolean(value) }))
+          const values = Object.fromEntries(draft.fields.map(field => [field.key, field.value]))
+          save.run(id, sessionId, turn, item_index, hash, identity.actor.id, draft.template_id, draft.template_version, file, digest(file),
+            Number(draft.sensitive), expires_at, draft.employee_id, JSON.stringify({ fields, values, include_images: draft.include_images }))
+          return output({ id, item_index, title: draft.title, employee_id: draft.employee_id, expires_at })
+        })
+        return ok({ documents })
+      }, true)
+    },
     prepare(identity, body, sessionId) {
       let id = body.draft_id
       if (id !== undefined && !identifier(id)) return fail(422, '请选择一份 Word 草稿')
@@ -161,7 +207,7 @@ export function createWordDrafts(db) {
         if (row.status) return row
         if (action === 'archive') {
           return ok({ name: nameFor(row), employee: row.employee, category: categoryFor(row), download_href: prefix + id,
-            fields: (loadEdit(db, id).fields ?? []).filter(field => !field.sensitive || identity.actor.view_sensitive)
+            fields: (loadEdit(db, id).fields ?? []).filter(field => !field.locked && (!field.sensitive || identity.actor.view_sensitive))
               .map(({ key, label, format, sensitive }) => ({ key, label, format, sensitive })) })
         }
         if (action === 'archive/start') return fail(404, '找不到此操作')

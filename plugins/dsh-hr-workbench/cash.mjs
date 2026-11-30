@@ -125,7 +125,8 @@ function recordCash(db, identity, account, values, id) {
   return ok(accountView(db, account))
 }
 
-function ledger(db, account, query) {
+/** Compute one accessible account's statement with its opening and running balances. */
+export function ledger(db, account, query, range) {
   const rows = cashRows(db, account.id)
   const month = query.get('month') ?? '', handler = query.get('handler') ?? '', category = query.get('category') ?? ''
   const status = query.get('status') ?? '', invoice = query.get('invoice_status') ?? '', show = query.get('show_voided') === 'true'
@@ -138,13 +139,14 @@ function ledger(db, account, query) {
   }
   let balance = account.opening_cents, carry = null
   for (const row of rows) {
-    if (carry === null && month && monthOf(row.occurred_on) >= month) carry = balance
+    if (carry === null && (month && monthOf(row.occurred_on) >= month || range && row.occurred_on >= range.start)) carry = balance
     if (!row.voided_at) balance += signed(row)
     row.running_balance_cents = balance
     row.status = row.kind === 'expense' ? row.reimbursed_by ? 'reimbursed' : 'pending' : ''
     if (row.kind === 'reimburse') [row.linked_count, row.linked_cents] = links.get(row.id) ?? [0, 0]
   }
-  const scoped = rows.filter(row => !month || monthOf(row.occurred_on) === month)
+  const scoped = rows.filter(row => (!month || monthOf(row.occurred_on) === month) &&
+    (!range || row.occurred_on >= range.start && row.occurred_on <= range.end))
   const active = scoped.filter(row => !row.voided_at)
   const visible = scoped.filter(row => (show || !row.voided_at) && (!category || row.category === category) &&
     (!handler || row.actor_name === handler) && (!status || row.status === status) && (!invoice || row.invoice_status === invoice))
@@ -159,10 +161,10 @@ function ledger(db, account, query) {
     }
   }
   const closed_through = closedThrough(db, account.id)
-  const opening_cents = month ? carry ?? balance : account.opening_cents
+  const opening_cents = month || range ? carry ?? balance : account.opening_cents
   return ok({ invoice_counts, items: visible.slice(-1000), total: visible.length, month,
     months: [...new Set([monthOf(today()), ...rows.filter(row => !row.voided_at).map(row => monthOf(row.occurred_on))])].sort().reverse(),
-    opening_cents, closing_cents: month ? opening_cents + income_cents - spent_cents : balance, income_cents, spent_cents,
+    opening_cents, closing_cents: month || range ? opening_cents + income_cents - spent_cents : balance, income_cents, spent_cents,
     by_category: [...byCategory].sort((a, b) => b[1] - a[1]).map(([category, cents]) => ({ category, cents })),
     handlers: [...new Set(rows.filter(row => !row.voided_at).map(row => row.actor_name))].sort(),
     categories: [...new Set([...cashCategories, ...rows.map(row => row.category)])],

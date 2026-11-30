@@ -19,6 +19,7 @@ const select = 'SELECT *,hr_decrypt(payload) AS decoded,CASE WHEN origin IS NOT 
   'CASE WHEN receipt IS NOT NULL THEN hr_decrypt(receipt) END AS decoded_receipt FROM hr_ai_reviews'
 
 function access(identity, kind) {
+  if (kind === 'contract_template') return identity.actor.maintain_templates && identity.actor.view_sensitive
   return kind === 'word_archive' || Boolean(identity.actor.review_employee_imports &&
     (kind !== 'attendance_week' || identity.actor.manage_attendance) && (kind !== 'onboarding' || identity.actor.view_sensitive))
 }
@@ -26,7 +27,8 @@ function access(identity, kind) {
 function status(row, identity, stamp) {
   if (row.status !== 'pending') return row.status
   if (row.expires_at <= stamp) return 'expired'
-  return row.login_hash === identity.loginHash && row.access_revision === liveAccess(identity) ? 'pending' : 'stale'
+  const revision = row.kind === 'contract_template' ? 'template-native:' + identity.actor.revision : liveAccess(identity)
+  return row.login_hash === identity.loginHash && row.access_revision === revision ? 'pending' : 'stale'
 }
 
 function recheckable(row, state, stamp, retention) {
@@ -388,6 +390,7 @@ export function createReviews(db, weekdays, config, { onboarding, wordDrafts, cl
     const items = [], old = []
     for (const row of rows) {
       if (!access(identity, row.kind)) continue
+      if (row.kind === 'contract_template' && !JSON.parse(row.decoded_origin ?? '{}').conversation_template) continue
       const state = status(row, identity, stamp)
       if (state === 'pending') items.push(queueItem(row, state, stamp, retention))
       else if (recheckable(row, state, stamp, retention)) old.push(queueItem(row, state, stamp, retention))

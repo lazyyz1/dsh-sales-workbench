@@ -1,7 +1,7 @@
 /** Feishu roster previews, employment changes and durable field reviews. */
 import { randomUUID } from 'node:crypto'
 import { openId, pilotValid } from './feishu-directory.mjs'
-import { audit, fail, identifier, int, jsonObject, officeTime, ok, today, transaction, validDay } from './shared.mjs'
+import { audit, fail, identifier, int, jsonObject, officeTime, ok, onRollStatuses, today, transaction, validDay } from './shared.mjs'
 
 const labels = { name: '姓名', number: '工号', department: '部门', job: '岗位', status: '在职状态', hire_date: '入职日期',
   last_day: '离职日期', manager: '直属上级', employment_type: '用工类型', work_location: '工作地点', email: '工作邮箱', mobile: '手机号码' }
@@ -416,6 +416,36 @@ export function createRoster(db, directory, tenantId, signal, reminders) {
   }
 
   return {
+    async queryCount(identity, live, caller) {
+      if (!identity.active()) return fail(401, '请重新登录')
+      if (!directory.configured) return fail(503, '飞书人事未配置')
+      const cfg = settings(db), scope = cfg.scope === 'pilot' ? '飞书同步试点范围' : '飞书应用获权的人员范围'
+      const origin = { read_at: timestamp(), scope, href: '/?panel=hr-workbench&roster=1' }
+      if (live) {
+        try {
+          const snapshot = await directory.read(cfg, caller ? AbortSignal.any([signal, caller]) : signal)
+          if (!identity.active() || settings(db).revision !== cfg.revision) return fail(409, '登录或飞书同步范围已变化')
+          const known = snapshot.entries.filter(entry => statuses.has(entry.values.status))
+          return ok({ count: known.length ? known.filter(entry => onRollStatuses.has(entry.values.status)).length : null,
+            covered_employees: known.length, complete: known.length === snapshot.entries.length && !Object.entries(snapshot.warnings)
+              .some(([name, count]) => count && ['employee_not_returned', 'missing_work_number', 'missing_name'].includes(name)),
+            source: { ...origin, name: '飞书人事实时花名册' } })
+        } catch (error) {
+          caller?.throwIfAborted()
+          signal.throwIfAborted()
+          if (!identity.active() || settings(db).revision !== cfg.revision) return fail(409, '登录或飞书同步范围已变化')
+        }
+      }
+      const rows = db.prepare("SELECT r.source_user_id,hr_decrypt(b.confirmed_value) AS status FROM roster_links r JOIN employees e " +
+        "ON e.id=r.employee_id LEFT JOIN roster_field_baselines b ON b.source_key=r.source_key AND b.source_user_id=r.source_user_id " +
+        "AND b.field='status' WHERE e.voided_at IS NULL AND r.source_key=?").all(source)
+        .filter(row => cfg.scope !== 'pilot' || Object.hasOwn(cfg.pilot_employees, row.source_user_id))
+      const known = rows.map(row => row.status === null ? null : JSON.parse(row.status)).filter(value => statuses.has(value))
+      return ok({ count: known.length ? known.filter(value => onRollStatuses.has(value)).length : null, complete: false,
+        covered_employees: known.length, linked_employees: rows.length,
+        ...(live && { fallback_reason: '飞书人事实时读取失败，本次使用已确认同步状态' }),
+        source: { ...origin, name: '工作台已同步档案', synced_at: db.prepare("SELECT value FROM workbench_settings WHERE key='last_synced_at'").get()?.value } })
+    },
     async tick() {
       if (!directory.configured || signal.aborted) return
       const current = new Date()

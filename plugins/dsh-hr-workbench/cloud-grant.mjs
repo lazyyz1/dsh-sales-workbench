@@ -8,7 +8,7 @@ const token = /^[A-Za-z0-9_-]{32,128}$/
 const codePattern = /^[A-Za-z0-9_.%+~-]{1,512}$/
 const permittedScopes = new Set(['offline_access', 'bitable:app', 'bitable:app:readonly', 'base:record:create',
   'base:record:update', 'base:record:delete', 'docs:permission.member:auth', 'drive:drive.metadata:readonly',
-  'docx:document:readonly', 'docs:document.content:read', 'wiki:wiki:readonly', 'search:docs:read'])
+  'docx:document:readonly', 'docs:document.content:read', 'wiki:wiki:readonly', 'search:docs:read', 'sheets:spreadsheet:readonly'])
 
 export function createCloudGrant(db, provider, config) {
   const { cloudGrantRedirect, cloudDocumentScopes } = config

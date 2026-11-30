@@ -17,6 +17,8 @@
         probationReminderDays: !!js 'process.env.HR_PROBATION_REMINDER_DAYS ? Number(process.env.HR_PROBATION_REMINDER_DAYS) : undefined'
         publicOrigin: !!js 'process.env.HR_WORKBENCH_PUBLIC_ORIGIN'
         aiWorkspace: !!js 'process.env.HR_AI_WORKSPACE'
+        recruitmentLink: !!js 'process.env.HR_AI_RECRUITMENT_LINK'
+        companyProfileUrl: !!js 'process.env.HR_AI_COMPANY_PROFILE_URL'
         cloudConfig: !!js 'process.env.HR_CLOUD_NODE_CONFIG'
         cloudUseHrLoginApp: !!js 'process.env.HR_CLOUD_USE_HR_LOGIN_APP === "1"'
         cloudSyncFile: !!js 'process.env.HR_CLOUD_SYNC_CONFIG'

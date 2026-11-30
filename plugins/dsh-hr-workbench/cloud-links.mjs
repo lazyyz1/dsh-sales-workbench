@@ -16,7 +16,8 @@ const parseConfig = file => {
   try { return JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) }
   catch (error) { if (error?.code === 'ENOENT') return {}; throw error }
 }
-function parse(url) {
+/** Validate a Feishu resource link before resolving it with a grant. */
+export function parseCloudLink(url) {
   if (typeof url !== 'string' || url.length > 2000) return null
   const value = URL.parse(url.trim())
   if (!value || value.protocol !== 'https:' || !host.test(value.host) || value.username || value.password) return null
@@ -30,6 +31,7 @@ function parse(url) {
   }
   return { url: value.origin + '/' + match[1] + '/' + match[2], kind: kinds[match[1]], token: match[2], ...query }
 }
+const parse = parseCloudLink
 
 function choice(id, label) {
   if (!identifier(id) || typeof label !== 'string' || !label.trim()) throw new CloudConflict('飞书返回的文档名称或标识无效')

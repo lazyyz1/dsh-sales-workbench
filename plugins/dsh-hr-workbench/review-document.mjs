@@ -1,16 +1,20 @@
 /** Build and commit an individually reviewed Word document. */
 import { randomUUID } from 'node:crypto'
 import { archiveFile, canReadDocument, employeeCategories } from './documents.mjs'
+import { detailFields, sensitiveFields } from './employee-fields.mjs'
 import { digest, fileLimit, fileResult, mime } from './files.mjs'
 import { audit, fail, identifier, jsonObject, ok, validDay } from './shared.mjs'
 import { readTemplate } from './templates.mjs'
-import { fillWord } from './word.mjs'
+import { fillWord, inspectWord, refillLegacyWord, withoutImages } from './word.mjs'
 
 const employmentFacts = { 姓名: 'name', 工号: 'number', 部门: 'department', 岗位: 'job', 入职日期: 'hire_date',
   最后工作日: 'last_day', 离职日期: 'last_day', 在职状态: 'status' }
 const sources = { 入职: '入职材料', 离职: '离职交接', 日常证明: '在职材料', 合同协议: '合同与协议' }
 const safeTitle = value => value.replace(/[<>:"/\\|?*\u0000-\u001f\u007f]/gu, '-').slice(0, 125)
 const formats = ['text', 'date', 'amount']
+const wordFacts = { ...Object.fromEntries([...detailFields.values()].map(field => [field.label, field.key])), ...employmentFacts,
+  '姓名（中文）': 'name', 签约主体: 'contract_company', 合同开始日期: 'contract_start', 合同到期日期: 'contract_end',
+  通讯地址: 'home_address', 报到时间: 'hire_date', 直属汇报人: 'manager', 试用期: 'probation_months' }
 
 function lookupEmployee(db, number) {
   return db.prepare('SELECT id,number,revision,profile FROM employees WHERE number=? COLLATE NOCASE AND voided_at IS NULL').get(number)
@@ -77,6 +81,103 @@ export function prepareDocument(db, identity, input) {
     fields, has_images: Boolean(spec.has_images), include_images: Boolean(spec.has_images), sensitive }
   try { rendered(template, draft) } catch (error) { return fail(422, '模板字段与已审核清单不一致，请重新审核模板') }
   return { draft, origin: { ...input } }
+}
+
+/** Find published Word templates usable by the current actor. */
+export function searchDocumentTemplates(db, identity, input) {
+  const keyword = input.keyword?.trim().toLowerCase() ?? ''
+  if (keyword.length > 100 || input.category?.length > 40) return fail(422, '请核对模板搜索条件')
+  const rows = db.prepare('SELECT t.id,t.title,t.usage,t.category,f.fields,v.version FROM templates t JOIN template_versions v ' +
+    'ON v.template_id=t.id LEFT JOIN template_field_sets f ON f.template_id=t.id AND f.version=v.version ' +
+    "WHERE t.extension='docx' AND v.version=(SELECT MAX(n.version) FROM template_versions n WHERE n.template_id=t.id) ORDER BY t.title,t.id").all()
+    .filter(row => (!input.category || input.category === row.category) && (!keyword || [row.title, row.usage].some(value => value?.toLowerCase().includes(keyword))) &&
+      canReadDocument(identity, /合同|协议/u.test(row.title) ? '合同与协议' : sources[row.category] ?? row.category,
+        Boolean(row.fields && JSON.parse(row.fields).some(field => field.sensitive))))
+  return ok({ items: rows.slice(0, 20).map(({ fields, ...row }) => row), total: rows.length,
+    href: '/?panel=hr-workbench&templates=1' })
+}
+
+/** Render an editable draft using the same published fields as a document review. */
+export function renderDocumentDraft(db, identity, input, source) {
+  let employeeNumber = input.employee_number
+  if (input.subject_name !== undefined && (typeof input.subject_name !== 'string' || input.subject_name.length > 120 ||
+      /[\u0000-\u001f]/u.test(input.subject_name))) return fail(422, '请核对文档姓名')
+  if ([input.employee_name, employeeNumber, input.feishu_id].filter(Boolean).length > 1) return fail(422, '请只填写一个员工标识')
+  if (input.feishu_id) {
+    employeeNumber = source && db.prepare('SELECT e.number FROM employees e JOIN roster_links l ON l.employee_id=e.id ' +
+      'WHERE l.source_key=? AND l.source_user_id=? AND e.voided_at IS NULL').get(source, input.feishu_id)?.number
+    if (!employeeNumber) return fail(404, '未找到飞书身份对应的员工档案')
+  }
+  if (input.employee_name) {
+    const rows = db.prepare("SELECT number FROM employees WHERE voided_at IS NULL AND json_extract(profile,'$.name')=? LIMIT 2")
+      .all(input.employee_name)
+    if (rows.length !== 1) return fail(rows.length ? 409 : 404, rows.length ? '同名，请使用员工工号' : '未找到对应员工档案')
+    employeeNumber = rows[0].number
+  }
+  if (!identifier(input.template_id)) return fail(422, '请选择已发布的 Word 模板')
+  const defaultTemplate = readTemplate(db, input.template_id, null, true)
+  if (!defaultTemplate || defaultTemplate.extension !== 'docx') return fail(404, '未找到已发布的 Word 模板')
+  const definition = db.prepare('SELECT fields FROM template_field_sets WHERE template_id=? AND version=?')
+    .get(defaultTemplate.id, defaultTemplate.version)
+  const provided = input.values ?? {}
+  if (!jsonObject(provided)) return fail(422, '请核对草稿字段')
+  if (definition && JSON.parse(definition.fields).some(field => field.sensitive && Object.hasOwn(provided, field.key))) {
+    return fail(422, '敏感字段请通过工作台核对')
+  }
+  if (!definition) return renderLegacyDraft(db, identity, defaultTemplate, { ...input, employee_number: employeeNumber, values: provided })
+  const prepared = prepareDocument(db, identity, { ...input, employee_number: employeeNumber })
+  if (prepared.status) return prepared
+  const { draft } = prepared
+  const template = current(db, draft)
+  if (!template) return fail(409, '模板或档案已变化，请重新生成')
+  try {
+    const renderedFile = rendered(template, draft).file
+    const file = input.include_images === false && draft.has_images ? withoutImages(renderedFile) : renderedFile
+    if (input.include_images === false) draft.include_images = false
+    return { draft, file }
+  } catch (error) {
+    return fail(422, '无法生成当前 Word 草稿')
+  }
+}
+
+function renderLegacyDraft(db, identity, template, input) {
+  const employee = input.employee_number ? lookupEmployee(db, input.employee_number.trim()) : null
+  if (input.employee_number && !employee) return fail(404, '未找到对应员工档案')
+  const category = /合同|协议/u.test(template.title) ? '合同与协议' : sources[template.category] ?? '在职材料'
+  if (!canReadDocument(identity, category, false)) return fail(403, '当前账号无权处理此类文档')
+  const profile = employee ? JSON.parse(employee.profile) : {}
+  const details = employee ? JSON.parse(db.prepare('SELECT hr_decrypt(details) AS details FROM employees WHERE id=?').get(employee.id).details) : {}
+  try {
+    const info = inspectWord(template.file)
+    if (info.paragraphs.some(row => /^\s*(?:姓名|乙方姓名|乙方|身份证号码|证件号|手机号码|个人邮箱|家庭住址|住址|银行卡号)\s*[：:]\s*[^_＿﹏\s{}]/u.test(row.text) ||
+      /(?<!\d)(?:1[3-9]\d{9}|\d{15,20}[Xx]?)(?!\d)|[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}/u.test(row.text))) {
+      return fail(422, '旧模板含已填写的个人信息，请先通过模板审核脱敏')
+    }
+    const labels = new Set([...Object.keys(wordFacts), ...info.candidates.map(candidate => candidate.field), '姓名'])
+    const fields = [...labels].map(key => {
+      const fact = wordFacts[key]
+      return { key, label: key, format: /日期/u.test(key) ? 'date' : /工资|薪资|金额/u.test(key) ? 'amount' : 'text',
+        sensitive: sensitiveFields.has(fact) || /证件|身份|手机|电话|邮箱|住址|银行|薪资|工资/u.test(key), locked: false }
+    })
+    const provided = sanitize(input.values, fields.filter(field => !field.sensitive))
+    if (!provided) return fail(422, '只可填写旧模板中的非敏感字段')
+    for (const field of fields) {
+      const fact = wordFacts[field.key]
+      const value = profile[fact] ?? details[fact]
+      field.value = field.sensitive && !identity.actor.view_sensitive ? '' :
+        String(value ?? provided[field.key] ?? (field.key === '姓名' ? input.subject_name ?? '' : ''))
+      field.locked = Boolean(value)
+    }
+    const keepImages = input.include_images !== false
+    const result = refillLegacyWord(Buffer.from(template.file), Object.fromEntries(fields.map(field => [field.key, field.value])), keepImages)
+    if (result.file.length > fileLimit) return fail(413, 'Word 草稿超过 10 MB')
+    const included = fields.filter(field => result.recognized.has(field.key) || info.candidates.some(candidate => candidate.field === field.key))
+    return { file: result.file, draft: { title: template.title, template_id: template.id, template_version: template.version,
+      employee_id: employee?.id ?? null, sensitive: category === '合同与协议' || included.some(field => field.sensitive && field.value),
+      fields: included, has_images: Boolean(info.image_count), include_images: keepImages } }
+  } catch (error) {
+    return fail(422, '无法识别旧 Word 模板，请先在模板页核对')
+  }
 }
 
 export function documentView(db, draft) {

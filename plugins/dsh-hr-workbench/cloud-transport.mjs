@@ -6,9 +6,10 @@ import { isAbsolute } from 'node:path'
 const api = 'https://open.feishu.cn'
 const maxResponse = 12 * 1024 * 1024
 export class FeishuRejected extends Error {
-  constructor(code) {
+  constructor(code, status) {
     super('飞书明确拒绝了该操作')
     this.feishuCode = String(code)
+    this.status = status
   }
 }
 
@@ -42,7 +43,7 @@ export function createCloudTransport(source, company, shutdown, request = fetch)
       }
     } finally { stream?.releaseLock() }
     const body = JSON.parse(Buffer.concat(frames, size).toString('utf8'))
-    if (Number.isInteger(body?.code) && body.code !== 0 && reply.status < 500) throw new FeishuRejected(body.code)
+    if (Number.isInteger(body?.code) && body.code !== 0 && reply.status < 500) throw new FeishuRejected(body.code, reply.status)
     if (!reply.ok || body?.code !== 0) throw new Error('飞书未返回可核对的结果')
     return body
   }

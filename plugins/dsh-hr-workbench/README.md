@@ -4,7 +4,7 @@
 
 ## 部署
 
-本目录已包含 Node 后端、12 个人事浏览器模块、老板看板人事视图、文档依赖和员工名册空白模板。部署端使用 Node.js 24.9 或更新的 24.x 版本，并按销售仓库锁文件执行 `npm ci --prefix runtime`。人事构建使用 Harness `0.2.2-rc.3` 的工作区。Linux 隔离联验使用销售仓库锁定的 `0.2.1-rc.2`，覆盖入口、扫码、数据访问和文档授权回调。
+本目录已包含 Node 后端、12 个人事浏览器模块、老板看板人事视图、文档依赖和员工名册空白模板。部署端使用 Node.js 24.9 或更新的 24.x 版本。启用完整人事 AI 浏览器流程时，使用已验收的 Harness `0.2.2-rc.3`。销售仓库锁定的 `0.2.1-rc.2` 已验证 Linux 网关和人事 AI 服务端工具调用，浏览器联验曾在登录后页面加载处超时。
 
 - Linux 配置服务环境和 VPN HTTPS 访问后，重启 Harness 即可自动挂载。Boss Board 需要读取当前人事数据时使用进程内模式，并移除配置中的同名 HTTP 人事快照提供方。 [Linux 管理员部署步骤](../../docs/linux-cloud-deploy.md#人事工作台)
 - Windows 初次验收使用独立 Harness profile、销售数据目录及人事 SQLite 一致性副本。配置下列路径后运行 `scripts/dev.ps1 -StrictAuth -ProfileDir <profile> -DataDir <sales-data>`。从启动链接进入 Harness 后打开 `/hr-workbench`。
@@ -26,7 +26,9 @@
 | `HR_MORNING_REPORT_CONFIG` | 原晨报机器人 JSON 的绝对路径。默认读取 SQLite 同目录的 `morning-report.json`。配置缺失时仍可在站内预览。 |
 | `HR_ATTENDANCE_WORKDAYS` | 保存排班之前的工作日，默认 `1-5`。 |
 | `HR_WORKBENCH_PUBLIC_ORIGIN` | HTTPS 反代下的浏览器来源，例如 `https://office.example`。 |
-| `HR_AI_WORKSPACE` | 专用人事会话目录的绝对路径。审核中心授权该目录中的会话后，可在同一 Harness 中使用人事审核工具。 |
+| `HR_AI_WORKSPACE` | 专用人事会话目录的绝对路径。打开该工作区会话时，插件自动校验人事身份。 |
+| `HR_AI_RECRUITMENT_LINK` | 原招聘表的关联 ID。配置后，会话中的「招聘表」「招聘邀约表」使用该关联。 |
+| `HR_AI_COMPANY_PROFILE_URL` | 原公司简介的飞书文档链接。使用提问人已经获得的读取权限。 |
 | `HR_CLOUD_NODE_CONFIG` | 专用云文档应用 JSON 路径。包含 `tenantId`、`appId` 和 `appSecret`。 |
 | `HR_CLOUD_USE_HR_LOGIN_APP` | 设为 `1` 时复用已获得云文档权限的人事登录应用及内存中的凭据。专用云文档配置优先。两项均未设置时，使用 `HR_EHR_NODE_CONFIG`。 |
 | `HR_CLOUD_SYNC_CONFIG` | 原 `cloud-sync.json` 的绝对路径。默认读取人事库同目录。保存已批准的会话写回范围、后台读取范围及机器人。 |
@@ -56,7 +58,11 @@
 
 飞书员工台账通过 `cloud-sync.json` 的 `ledger_intake` 配置目标关联 `link_id` 和 `fields`，其中 `fields` 将已关联的飞书字段 ID 映射到 `number` 及允许导入的普通补充字段。打开已关联台账的来源预览后可以生成审核单。每条记录必须使用唯一工号匹配现有档案，审核通过后才更新。
 
-设置 `HR_AI_WORKSPACE` 后，Harness 注册对应的人事 AI 工作区。已授权的会话可查员工、合同摘要、考勤、待办、备用金和关联文档。查飞书知识库时使用当前人事账号授权的搜索权限。
+设置 `HR_AI_WORKSPACE` 后，Harness 注册对应的人事 AI 工作区。会话可按权限查考勤逐日登记、异常或漏登、作废及在册档案、合同摘要与原件、指定员工待办、备用金月度及历史流水。花名册区分工作台在册、已确认同步状态和飞书实时人数。原件下载在工作台重新验证权限。
+
+飞书知识和表格调用使用当前账号的个人授权。已获权账号可检索或按链接读取文档，查询多维表格和电子表格，并精确按业务日期筛选多维表格。同名关联需要选定关联 ID 或原链接。部署方在 `HR_AI_KNOWLEDGE_SCOPES` 和文档回调中配置所需的已批准只读权限；权限范围变化后需重新授权。
+
+会话可按名称或用途搜索 Word 模板，为单人或一批人员生成可下载草稿，确认后归档。旧合同可从对话发起模板审核，上传 DOCX 或选择工作台已有原件；字段脱敏和预览经人工核对后才发布。
 
 资料库支持员工材料和办公资料的上传、查阅、分类、作废、恢复，以及以工号为目录的历史 ZIP 归档。模板保留版本、原件和批量下载。DOCX 与 XLSX 的打印预览通过 Harness Office Kit，PNG 和 JPEG 支持转换为打印用 PDF。在职和离职证明预览绑定当前人员与模板版本，确认后归档原件。
 
@@ -72,4 +78,4 @@
 
 ## 联验
 
-销售仓库可运行 `node --test tests/linux-cloud-readiness.test.mjs` 核对插件扫描和网关配置。隔离联验使用临时 v36 库及模拟飞书响应。正式启用前，使用公司账号验证授权角色，查看花名册差异与离职日期，登记考勤并比对看板，核对证明归档与台账回款，再用验收群验证晨报投递。启用人事 AI 时，使用部署选定的 Harness 运行时和模型配置单独验收会话及人工审核。
+销售仓库可运行 `node --test tests/linux-cloud-readiness.test.mjs` 核对插件扫描和网关配置。人事 AI 隔离联验使用临时 v36 库、模拟模型和飞书响应，覆盖默认招聘表的读取、模板发布和合同归档。正式启用前，使用公司账号核对授权角色、真实表格和人工审核。招聘表有多个日期列时，应在查询里明确使用的业务日期列。部署选定的实例负责续期已有个人授权。

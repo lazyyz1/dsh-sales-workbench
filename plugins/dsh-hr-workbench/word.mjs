@@ -1,5 +1,6 @@
 /** Fill ordinary DOCX placeholders while retaining the template's runs and layout. */
 import { DOMParser, XMLSerializer } from './vendor/xmldom/lib/index.js'
+import { posix } from 'node:path'
 import { archives, pack } from './files.mjs'
 
 const ns = 'http://schemas.openxmlformats.org/wordprocessingml/2006/main'
@@ -52,6 +53,49 @@ export function inspectWord(file) {
   }
   return { paragraphs: paragraphs.map(({ nodes, element, ...row }) => row), candidates,
     image_count: Object.keys(members).filter(name => name.startsWith('word/media/') && !name.endsWith('/')).length }
+}
+
+/** Remove inactive personal metadata and reject Word parts that can hide contract data. */
+export function cleanContractSource(file) {
+  const members = archives(file, 40 * 1024 * 1024)
+  if (!members['word/document.xml'] || !members['_rels/.rels'] || !members['[Content_Types].xml'] || Object.keys(members).length > 200) {
+    throw new Error('原合同的 Word 文档结构不完整')
+  }
+  const privatePart = /^(?:docProps\/|customXml\/|word\/(?:_rels\/)?(?:comments|people))/u
+  const layout = /^word\/(?:document|styles(?:WithEffects)?|settings|webSettings|fontTable|numbering|theme\/theme\d+|header\d+|footer\d+|footnotes|endnotes)\.xml$/u
+  const relations = /^word\/_rels\/(?:document|header\d+|footer\d+|footnotes|endnotes|numbering|settings)\.xml\.rels$/u
+  for (const [name, bytes] of Object.entries(members)) {
+    if (privatePart.test(name)) { delete members[name]; continue }
+    if (/^word\/(?:media\/|embeddings\/|activeX\/|vba)/i.test(name)) throw new Error('请移除原合同的图片、签章或嵌入对象后重试')
+    if (name !== '_rels/.rels' && name !== '[Content_Types].xml' && !layout.test(name) && !relations.test(name)) {
+      throw new Error('Word 含无法安全处理的附加部件，请另存为标准 DOCX')
+    }
+    const doc = parse(bytes)
+    if (/\.rels$/i.test(name)) {
+      for (const link of Array.from(doc.documentElement.childNodes)) {
+        if (link.nodeType !== 1) continue
+        const target = link.getAttribute('Target') ?? '', type = link.getAttribute('Type') ?? ''
+        if (link.getAttribute('TargetMode') === 'External') throw new Error('原合同包含外部链接，请移除后重试')
+        const base = name.startsWith('word/_rels/') ? 'word' : ''
+        const resolved = posix.normalize(target.startsWith('/') ? target : posix.join(base, target)).replace(/^\//, '')
+        if (/\/(?:metadata\/core-properties|extended-properties|custom-properties|customXml|comments[^/]*|person|people)$/iu.test(type) ||
+            privatePart.test(resolved)) link.parentNode.removeChild(link)
+      }
+    } else {
+      if (name === '[Content_Types].xml') for (const part of Array.from(doc.documentElement.childNodes)) {
+        if (part.nodeType === 1 && privatePart.test((part.getAttribute('PartName') ?? '').replace(/^\//, ''))) part.parentNode.removeChild(part)
+      }
+      for (const tag of ['altChunk', 'drawing', 'pict', 'object', 'txbxContent', 'ins', 'del', 'moveFrom', 'moveTo',
+        'fldSimple', 'fldChar', 'instrText', 'dataBinding', 'documentProtection', 'vanish']) {
+        if (doc.getElementsByTagNameNS(ns, tag).length) throw new Error('原合同包含隐藏内容、修订或嵌入对象，请清理后重试')
+      }
+      for (const tag of ['commentRangeStart', 'commentRangeEnd', 'commentReference']) {
+        for (const item of Array.from(doc.getElementsByTagNameNS(ns, tag))) item.parentNode.removeChild(item)
+      }
+    }
+    members[name] = Buffer.from(new XMLSerializer().serializeToString(doc), 'utf8')
+  }
+  return pack(members)
 }
 
 /** Read both labeled paragraphs and adjacent cells from a Word registration form. */
@@ -153,7 +197,7 @@ export function refillLegacyWord(file, values, includeImages) {
   const source = includeImages ? file : withoutImages(file)
   const members = archives(source, 40 * 1024 * 1024)
   const { paragraphs } = paragraphsOf(members)
-  const edits = new Map(), used = new Set()
+  const edits = new Map(), used = new Set(), recognized = new Set()
   const field = label => legacyAliases[label] ?? label
   const normalize = value => value.replace(/\s*[:：]\s*$/u, '').trim()
   const direct = new Map(paragraphs.map(p => [p.element, p]))
@@ -161,6 +205,7 @@ export function refillLegacyWord(file, values, includeImages) {
     ? raw.split('-').map(Number).reduce((out, v, i) => out + v + ['年', '月', '日'][i], '') : raw
   function add(p, start, end, key, replaceBlank) {
     const label = field(normalize(key))
+    recognized.add(label)
     const value = Object.hasOwn(values, label) ? values[label] : values[key]
     if (!value && replaceBlank) return
     if (value) used.add(label)
@@ -199,7 +244,7 @@ export function refillLegacyWord(file, values, includeImages) {
     }
     if (label && blankSlot.test(p.text) && !edits.has(p.id)) add(p, 0, p.text.length, label, true)
   }
-  return { file: rewriteWord(source, edits), used }
+  return { file: rewriteWord(source, edits), used, recognized }
 }
 
 export function fillWord(template, values, required = []) {

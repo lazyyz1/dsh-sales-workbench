@@ -51,8 +51,8 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
   }
   ctx.inject(['sessions', 'tools', 'sessionProjections'], scope => {
     scope.effect(async () => {
-      const [{ defineTool }, { HarnessError }, { z }] = await Promise.all([
-        importRuntime('@deepseek-ai/dsh-tools'), importRuntime('@deepseek-ai/dsh-error'), importRuntime('zod'),
+      const [{ defineTool, ToolArgsError }, { HarnessError }, { z }] = await Promise.all([
+        importRuntime('@deepseek-ai/dsh-tools'), importRuntime('@deepseek-ai/dsh-llm'), importRuntime('zod'),
       ])
       const refs = z.record(z.string(), z.string())
       const projection = await scope.sessionProjections.register({
@@ -100,29 +100,88 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
       }
       const availability = { when: ({ agent }) => Boolean(agent &&
         bindingIdentity(getBinding(agent.id, agent.session)) && fromWorkspace(agent.session)) }
-      if (features.query) registrations.push(scope.tools.register(defineTool({
-        name: 'hr_query',
-        description: '查询人事业务数据并返回来源入口。用于花名册、合同摘要、考勤、待办、备用金和飞书文档。',
-        parameters: {
-          kind: { type: 'string', required: true, enum: ['headcount', 'employee', 'contract', 'attendance', 'tasks', 'cash', 'documents', 'knowledge'] },
-          query: { type: 'string', description: '员工与合同用准确姓名或工号，考勤用部门、姓名或工号，备用金用账户名，文档与待办用搜索词。' },
-          start: { type: 'string', description: '考勤起始日，YYYY-MM-DD。区间最多 31 天。' },
-          end: { type: 'string', description: '考勤截止日，YYYY-MM-DD。省略时用今天。' },
-          status: { type: 'string', enum: ['issues', 'entries'], description: '考勤异常用 issues；指定账户的备用金流水用 entries。' },
-        },
+      const addDataTool = (tool, execute) => registrations.push(scope.tools.register(defineTool({
+        ...tool,
         output: {
           schema: { type: 'object', additionalProperties: false, properties: { data: { type: 'string', required: true } } },
           render: (_args, result) => [{ type: 'text', text: result.data }],
         },
-        presentCall: () => ({ card: 'generic', title: '查询人事工作台' }),
+        presentCall: () => ({ card: 'generic', title: '人事工作台' }),
         async execute(args, exec) {
           const identity = currentIdentity(exec)
-          const result = await features.query(identity, args, exec.signal)
+          const result = await execute(identity, args, exec)
           currentIdentity(exec)
+          if (result.status === 422) throw new ToolArgsError([result.body.detail])
           if (result.status !== 200) throw new HarnessError(result.body.detail, result.status === 403 ? 'HR_AI_ACCESS_DENIED' : 'HR_AI_QUERY_UNAVAILABLE')
           return { data: JSON.stringify(result.body) }
         },
       }), availability))
+      const page = { type: 'integer', description: '从 1 开始。结果有 next_page 时可继续。' }
+      const date = { type: 'string', description: '日期 YYYY-MM-DD、today 或 yesterday。' }
+      const person = {
+        employee_number: { type: 'string', description: '准确员工工号。' },
+        employee_name: { type: 'string', description: '准确姓名，同名请用工号。' },
+        feishu_id: { type: 'string', description: '已关联的飞书员工 Open ID。' },
+        subject_name: { type: 'string', description: '未建档人员姓名。' },
+        values: { type: 'object', additionalProperties: true, properties: {}, description: '用户明确提供的可填写字段。' },
+      }
+      const templateId = { type: 'string', required: true, description: '通过模板搜索获得的已发布模板 ID。' }
+      if (features.query) {
+        addDataTool({
+          name: 'hr_query',
+          description: '查询员工档案、合同原件索引、花名册、考勤、待办、备用金或飞书知识，并返回来源。',
+          parameters: {
+            kind: { type: 'string', required: true, enum: ['headcount', 'on_roll_list', 'synced_count', 'feishu_count', 'current_user',
+              'employee', 'archived_employee', 'contract', 'attendance', 'tasks', 'cash', 'documents', 'knowledge'] },
+            query: { type: 'string', description: '员工或合同填写准确姓名或工号，备用金填写账户名，文档与待办填写关键词。' },
+            employee: { type: 'string', description: '查考勤和待办时可填写准确姓名或工号。' },
+            feishu_id: { type: 'string', description: '员工、合同或待办可用已关联的飞书 Open ID。' },
+            department: { type: 'string', description: '限制考勤部门。' },
+            start: date, end: date, page,
+            scope: { type: 'string', enum: ['all', 'abnormal', 'missing'], description: '考勤明细范围，默认全部。' },
+            month: { type: 'string', description: '备用金流水月份 YYYY-MM、本月或上月。' },
+            status: { type: 'string', enum: ['issues', 'entries'], description: '考勤异常用 issues；指定账户的备用金流水用 entries。' },
+            mode: { type: 'string', enum: ['search', 'link', 'company', 'my_documents', 'my_assignments', 'tables', 'my_tables'],
+              description: '飞书知识查询方式。' },
+            url: { type: 'string', description: '用 link 读取的飞书原文链接。' },
+          },
+        }, (identity, args, exec) => features.query(identity, args, exec.signal))
+        addDataTool({ name: 'hr_query_attendance', description: '查询登记考勤或分页列出异常、漏登人员。',
+          parameters: { start_date: date, end_date: date, page,
+            scope: { type: 'string', enum: ['all', 'abnormal', 'missing'], description: '明细范围，默认全部。' },
+            employee: { type: 'string', description: '准确姓名或工号。' }, department: { type: 'string', description: '准确部门名称。' },
+          } }, (identity, args, exec) => features.query(identity, { ...args, kind: 'attendance', start: args.start_date, end: args.end_date }, exec.signal))
+        addDataTool({ name: 'hr_query_cash', description: '查询获权的备用金余额和历史流水。',
+          parameters: { view: { type: 'string', required: true, enum: ['accounts', 'ledger'] }, page,
+            account: { type: 'string', description: '流水账户准确名称，只有一个账户时可省略。' },
+            month: { type: 'string', description: 'YYYY-MM、本月或上月，省略时查所有月份。' },
+          } }, (identity, args, exec) => features.query(identity, { ...args, kind: 'cash', query: args.account,
+            status: args.view === 'ledger' ? 'entries' : undefined }, exec.signal))
+      }
+      if (features.tableQuery) addDataTool({ name: 'hr_query_feishu_table', description: '读取当前账号获权的飞书多维表格或电子表格记录。',
+        parameters: {
+          target: { type: 'string', ...(!features.recruitmentLink && { required: true }),
+            description: '工作台关联 ID、关联名称或带视图的飞书表格链接。' + (features.recruitmentLink ? '省略时使用已配置的招聘表。' : '') },
+          fields: { type: 'array', items: { type: 'string' }, description: '最多八个准确字段名称或标识。' },
+          keyword: { type: 'string', description: '可选关键词，招聘表按准确候选人姓名过滤。' },
+          date: { type: 'string', description: '按完整业务日期 YYYY-MM-DD 过滤多维表格。' },
+          date_field: { type: 'string', description: '有多个日期列时指定用于筛选的列。' },
+          record: { type: 'string', description: '多维表格的稳定记录 ID。' },
+          worksheet: { type: 'string', description: '仅电子表格需要工作表名称或标识。' }, page,
+        } }, (identity, args, exec) => features.tableQuery(identity, args, exec.signal))
+      if (features.searchTemplates) addDataTool({ name: 'hr_search_templates', description: '按名称或用途检索已发布的 Word 模板。',
+        parameters: { keyword: { type: 'string', description: '模板名称或用途关键词。' },
+          category: { type: 'string', description: '可选模板分类。' } } }, features.searchTemplates)
+      if (features.generateWord) {
+        const include_images = { type: 'boolean', description: '是否保留模板内已审核的图片。' }
+        addDataTool({ name: 'hr_generate_document', description: '用已发布的模板生成一份可下载的 Word 草稿，未填字段留空。',
+          parameters: { template_id: templateId, ...person, include_images } },
+        (identity, args, exec) => features.generateWord(identity, exec.agent.id, turns.get(exec.agent.id), args))
+        addDataTool({ name: 'hr_generate_documents', description: '用同一模板为两至十人生成可下载的 Word 草稿。',
+          parameters: { template_id: templateId, include_images, people: { type: 'array', required: true,
+            items: { type: 'object', additionalProperties: false, properties: person } } } },
+        (identity, args, exec) => features.generateWord(identity, exec.agent.id, turns.get(exec.agent.id), args, true))
+      }
       const add = (tool, kind) => {
         registrations.push(scope.tools.register(defineTool({
           ...tool,
@@ -137,7 +196,8 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
           async execute(args, exec) {
             const identity = currentIdentity(exec)
             const agent = exec.agent
-            const outcome = kind === 'cloud' ? await reviews.proposeCloud(identity, agent.id, turns.get(agent.id), args,
+            const outcome = kind === 'contract_template' ? features.templateReview(identity, agent.id, turns.get(agent.id)) :
+              kind === 'cloud' ? await reviews.proposeCloud(identity, agent.id, turns.get(agent.id), args,
               () => Boolean(getBinding(agent.id, agent.session) && !exec.signal.aborted)) :
               reviews.propose(identity, agent.id, turns.get(agent.id), kind, args)
             if (outcome.status !== 200) throw new HarnessError(outcome.body.detail,
@@ -172,6 +232,8 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
         } }, 'document')
       add({ name: 'hr_save_document', description: '为当前会话的既有 Word 草稿创建补录与归档审核卡。',
         parameters: { draft_id: { type: 'string', description: '当前会话的 Word 草稿 ID。有多份草稿时必填。' } } }, 'word_archive')
+      if (features.templateReview) add({ name: 'hr_preview_contract_template',
+        description: '打开旧合同转空白模板的审核卡，供有权人员选择原件、核对脱敏预览并发布。', parameters: {} }, 'contract_template')
       if (features.onboarding) add({ name: 'hr_preview_onboarding', description: '用获批入职合同模板创建人事审核卡。合同字段和材料由人事在卡片中核对与填写。',
         parameters: {
           by: { type: 'string', required: true, enum: ['number', 'feishu', 'name'], description: '新员工用工号，已有员工可用准确工号、飞书关联标识或完整姓名。' },
@@ -221,7 +283,8 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
         disposed()
         links.clear()
         turns.clear()
-        await projection.dispose()
+        if (typeof projection === 'function') await projection()
+        else await projection.dispose()
       }
     }, 'hr-workbench: model-facing review tools')
   })
