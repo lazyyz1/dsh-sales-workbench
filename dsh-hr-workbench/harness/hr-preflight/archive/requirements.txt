@@ -1,0 +1,6 @@
+fastapi==0.163.1
+uvicorn==0.54.0
+python-multipart==0.0.33
+lark-oapi==1.7.5
+cryptography==46.0.3
+Pillow==12.3.0

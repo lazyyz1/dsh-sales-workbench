@@ -1,0 +1,59 @@
+- insert:
+    - id: hr-workbench-native
+      name: dsh-hr-workbench
+      config:
+        database: !!js 'process.env.HR_WORKBENCH_NODE_DB'
+        identityFile: !!js 'process.env.HR_WORKBENCH_IDENTITY_MAP'
+        accessDepartments: !!js 'process.env.HR_FEISHU_ACCESS_DEPARTMENTS'
+        keyFile: !!js 'process.env.HR_WORKBENCH_KEY_FILE'
+        ehrConfig: !!js 'process.env.HR_EHR_NODE_CONFIG'
+        ehrUseHrLoginApp: !!js 'process.env.HR_EHR_USE_HR_LOGIN_APP === "1"'
+        ehrRemoteAttachments: !!js 'process.env.HR_EHR_REMOTE_ATTACHMENTS === "1"'
+        ehrTimeout: !!js 'process.env.HR_EHR_SYNC_TIMEOUT_SECONDS ? Number(process.env.HR_EHR_SYNC_TIMEOUT_SECONDS) : undefined'
+        ehrInterval: !!js 'process.env.HR_EHR_REQUEST_INTERVAL_SECONDS ? Number(process.env.HR_EHR_REQUEST_INTERVAL_SECONDS) : undefined'
+        morningConfig: !!js 'process.env.HR_MORNING_REPORT_CONFIG'
+        weekdays: !!js 'process.env.HR_ATTENDANCE_WORKDAYS'
+        contractReminderDays: !!js 'process.env.HR_CONTRACT_REMINDER_DAYS ? Number(process.env.HR_CONTRACT_REMINDER_DAYS) : undefined'
+        probationReminderDays: !!js 'process.env.HR_PROBATION_REMINDER_DAYS ? Number(process.env.HR_PROBATION_REMINDER_DAYS) : undefined'
+        publicOrigin: !!js 'process.env.HR_WORKBENCH_PUBLIC_ORIGIN'
+        aiWorkspace: !!js 'process.env.HR_AI_WORKSPACE'
+        recruitmentLink: !!js 'process.env.HR_AI_RECRUITMENT_LINK'
+        companyProfileUrl: !!js 'process.env.HR_AI_COMPANY_PROFILE_URL'
+        cloudConfig: !!js 'process.env.HR_CLOUD_NODE_CONFIG'
+        cloudUseHrLoginApp: !!js 'process.env.HR_CLOUD_USE_HR_LOGIN_APP === "1"'
+        cloudSyncFile: !!js 'process.env.HR_CLOUD_SYNC_CONFIG'
+        cloudDocumentScopes: !!js 'process.env.HR_AI_KNOWLEDGE_SCOPES'
+        cloudGrantRedirect: !!js 'process.env.HR_CLOUD_GRANT_REDIRECT_URI'
+        contractTemplateId: !!js 'process.env.HR_AI_CONTRACT_TEMPLATE_ID'
+        contractTemplateVersion: !!js 'process.env.HR_AI_CONTRACT_TEMPLATE_VERSION ? Number(process.env.HR_AI_CONTRACT_TEMPLATE_VERSION) : undefined'
+        contractCompany: !!js 'process.env.HR_AI_CONTRACT_COMPANY'
+        contractRequiredFiles: !!js 'process.env.HR_AI_CONTRACT_REQUIRED_FILES'
+        ocr: !!js 'process.env.HR_OCR_COMMAND'
+        pdfText: !!js 'process.env.HR_PDF_TEXT_COMMAND'
+        pdfRaster: !!js 'process.env.HR_PDF_RASTER_COMMAND'
+    - id: hr-native-ui-shell
+      name: ./client-modules/ui-hr-shell/lib/index.js
+    - id: hr-native-ui-home
+      name: ./client-modules/ui-hr-home/lib/index.js
+    - id: hr-native-ui-tasks
+      name: ./client-modules/ui-hr-tasks/lib/index.js
+    - id: hr-native-ui-roster
+      name: ./client-modules/ui-hr-roster/lib/index.js
+    - id: hr-native-ui-sync
+      name: ./client-modules/ui-hr-sync/lib/index.js
+    - id: hr-native-ui-attendance
+      name: ./client-modules/ui-hr-attendance/lib/index.js
+    - id: hr-native-ui-operations
+      name: ./client-modules/ui-hr-operations/lib/index.js
+    - id: hr-native-ui-activity
+      name: ./client-modules/ui-hr-activity/lib/index.js
+    - id: hr-native-ui-library
+      name: ./client-modules/ui-hr-library/lib/index.js
+    - id: hr-native-ui-templates
+      name: ./client-modules/ui-hr-templates/lib/index.js
+    - id: hr-native-ui-confirmations
+      name: ./client-modules/ui-hr-confirmations/lib/index.js
+    - id: hr-native-ui-imports
+      name: ./client-modules/ui-hr-imports/lib/index.js
+    - id: hr-native-boss-board-view
+      name: ./client-modules/boss-board-view/index.js

@@ -1,6 +1,6 @@
 # 自定义插件目录（Harness 底座扩展）
 
-把你基于 DeepSeek Harness 开发的插件（例如人事看板、基于 Harness 架构的 AI 功能插件等）直接放到这个目录的子文件夹里即可，**`scripts/dev.ps1` 启动时会自动挂载并加载**，不用手动改任何 profile 配置文件。
+把构建完成的 Harness 插件放到此目录。Windows 的 `scripts/dev.ps1` 和 Linux 的 `deploy/linux/launch-harness.sh` 会在启动时识别插件并自动写入 Web profile 的加载清单。移出插件目录后重启即可卸载。插件包应包含 `package.json`、其声明的 Cordis 补丁和运行所需文件。
 
 ## 目录结构示例
 
@@ -33,4 +33,4 @@ plugins/
 }
 ```
 
-> 提示：详细开发与启动说明见 [docs/colleague-quickstart.md](../docs/colleague-quickstart.md)。
+本地开发见 [Windows 启动说明](../docs/colleague-quickstart.md)，部署人事入口见 [Linux 部署说明](../docs/linux-cloud-deploy.md#人事工作台)。

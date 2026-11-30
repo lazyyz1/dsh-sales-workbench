@@ -1,0 +1,1 @@
+ALTER TABLE employees ADD COLUMN details TEXT NOT NULL DEFAULT '{}';

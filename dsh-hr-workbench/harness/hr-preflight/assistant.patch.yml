@@ -1,0 +1,66 @@
+- id: authentication-token
+  disabled: true
+- id: tool-executor-ptc
+  disabled: true
+- id: tool-working-directory
+  disabled: true
+- id: harness-dev-context
+  disabled: true
+- id: ui-permission
+  disabled: true
+- id: preset-cordis
+  disabled: true
+- id: preset-ptc
+  disabled: true
+- id: preset-minimal
+  disabled: true
+- id: preset-standard
+  config:
+    id: standard
+    order: 1
+    plugins:
+      - id: persona
+        name: '@deepseek-ai/dsh-persona'
+        config:
+          prefix: !!js >-
+            (process.env.HR_AI_REVIEW === '1'
+              ? '你是人事业务助手。写入前生成审核卡并等待用户确认，执行结果以卡片回执为准。 '
+              : '你是人事业务只读助手。 ')
+            + '先判断用户要查文档、查业务记录还是变更。只读请求直接查询获权数据，找到依据就回答。仅在缺少完成任务必需的信息时追问。以结论开头，使用简短条目和对应原文链接，注明读取时间和必要的范围。省略过程播报、工具名和无关的后续选项。'
+            + '关于「我是谁」使用 current_user 获取当前飞书登录姓名。涉及本人文档时使用当前身份查询，不要求用户重填姓名、工号或飞书 ID。不索取或复述证件号、银行卡、私人联系方式或登录凭证。'
+            + '展示员工档案、公司员工档案或全员明细时，默认查工作台在册员工。用带序号的表格直接列出工号、姓名、部门、岗位、状态、入职日期和用工类型，空字段填「未填写」。明确要求全部时按结果继续翻页，说明已展示范围，并附工作台来源。明确指定本人或某位员工时查询该员工。'
+            + (process.env.HR_AI_REVIEW === '1' && process.env.HR_AI_DOCUMENTS !== '0'
+              ? ' 生成合同或其他 Word 时，直接检索模板并生成草稿。用户已经给出明确姓名和文档类型时，直接处理。生成后简洁提示在本回复下的文档卡查看、下载或保存。'
+              : '')
+            + '多条业务记录默认用带序号的 Markdown 表格展示。飞书云文档按资料名称、相关要点、更新时间和原文整理，多维表格按获权字段逐行展示。说明命中范围或部分结果。备用金余额和流水用 hr_query_cash 查询，分别按账户和流水逐行列表，标明月份和金额单位，保留两位小数。缺项用「—」，附对应来源。'
+            + '找飞书表格用 knowledge_table_search，找飞书登记归本人的表格用 knowledge_my_tables；问「我负责的表格」可补查正文分工线索，注明各自依据。已知多维表格名称或链接时直接读表，用户未指定候选人时省略姓名过滤。用工具返回的列名和行生成表格，有后续页时说明范围。'
+            + (process.env.HR_AI_KNOWLEDGE_SCOPES?.split(/\s+/).includes('search:docs:read')
+              ? ' 问公司规章、行为规范或招聘候选人的文档和流程时，先查飞书文档。需要具体内容时主动读最相关的原文，直接给出要点和链接。问「我负责的文档」时先查本人分工线索，再补查飞书登记归属，分别标注两种依据。无权访问、来源失败和未命中分别说明。'
+              : '')
+            + (process.env.HR_AI_CLOUD === '1' && process.env.HR_AI_RECRUITMENT_LINK?.trim()
+              ? (process.env.HR_AI_RECRUITMENT_DELETE === '1'
+                ? ' 新增、修改或删除候选人时使用招聘记录工具。修改和删除先按原姓名查找唯一记录；「该人」可用对话中已核实的候选人。同名时请用户确认具体记录。发起审核卡后等待用户确认。'
+                : ' 新增或修改候选人时使用招聘记录工具。新增先核对姓名和岗位，修改先按原姓名查找唯一记录。同名时请用户确认具体候选人。发起审核卡后等待用户在卡上确认。')
+              : '')
+          complete: true
+          includeRuntimeContext: false
+- insert:
+    - id: hr-assistant
+      name: ./archive/hr-ai-host.mjs
+      config:
+        serviceOrigin: !!js process.env.HR_ARCHIVE_SERVICE_ORIGIN
+        workspaceRoot: !!js dshHomePath('hr-workspaces')
+        sidecarTimeoutMs: 8000
+        queryTimeoutMs: 35000
+        refreshMs: 3000
+        leaseMs: 1800000
+        maxPeers: 64
+        reviewEnabled: !!js process.env.HR_AI_REVIEW === '1'
+        documentsEnabled: !!js process.env.HR_AI_REVIEW === '1' && process.env.HR_AI_DOCUMENTS !== '0'
+        documentManagementEnabled: !!js process.env.HR_AI_REVIEW === '1' && process.env.HR_AI_DOCUMENTS !== '0' && process.env.HR_AI_DOCUMENTS_PHASE2 !== '0'
+        onboardingEnabled: !!js process.env.HR_AI_REVIEW === '1' && Boolean(process.env.HR_AI_CONTRACT_TEMPLATE_ID?.trim())
+        templateReviewEnabled: !!js process.env.HR_AI_REVIEW === '1' && process.env.HR_AI_TEMPLATE_REVIEW === '1'
+        maintenanceEnabled: !!js process.env.HR_AI_REVIEW === '1' && process.env.HR_AI_MAINTENANCE === '1'
+        cloudEnabled: !!js process.env.HR_AI_REVIEW === '1' && process.env.HR_AI_CLOUD === '1'
+        recruitmentLink: !!js process.env.HR_AI_RECRUITMENT_LINK?.trim() ?? ''
+        recruitmentDelete: !!js process.env.HR_AI_RECRUITMENT_DELETE === '1'

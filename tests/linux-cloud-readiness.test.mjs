@@ -1,5 +1,8 @@
 import assert from 'node:assert/strict';
-import { readFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import test from 'node:test';
 
 const read = path => readFileSync(new URL('../deploy/linux/' + path, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
@@ -19,6 +22,46 @@ test('Harness discovers each workbench bundle exactly once through the Linux pro
   const launch = read('launch-harness.sh');
   assert.match(launch, /^audio_package="\$here\/harness\/node_modules\/dsh-audio-tools"$/m);
   assert.match(launch, /for bundle in "\$root\/sales-inbox" "\$root\/boss-board" "\$audio_package"/);
+  assert.match(launch, /"\$here\/prepare-profile\.mjs" "\$profile"/);
+});
+
+test('Linux starts with an existing profile, mounts a dropped bundle, and removes its stale binding on restart', {
+  skip: process.platform !== 'linux',
+}, t => {
+  const root = mkdtempSync(join(tmpdir(), 'dsh-sales-profile-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const launch = join(root, 'deploy/linux');
+  const profile = join(root, 'home/profiles/web');
+  const manifest = join(profile, 'package.json');
+  const name = 'dsh-hr-workbench';
+  const plugin = join(root, 'plugins', name);
+  const link = join(profile, 'node_modules', name);
+  for (const folder of [join(launch, 'harness'), profile, plugin]) mkdirSync(folder, { recursive: true });
+  writeFileSync(join(launch, 'prepare-profile.mjs'), read('prepare-profile.mjs'));
+  writeFileSync(join(launch, 'harness/package.json'), read('harness/package.json'));
+  writeFileSync(manifest, read('harness/package.json'));
+  writeFileSync(join(plugin, 'package.json'), JSON.stringify({ name, dsh: { bundle: { patch: './cordis.patch.yml' } } }));
+  writeFileSync(join(plugin, 'cordis.patch.yml'), '[]\n');
+  const configure = origin => spawnSync(process.execPath, [join(launch, 'prepare-profile.mjs'), profile], {
+    env: { ...process.env, HR_WORKBENCH_PUBLIC_ORIGIN: origin },
+    encoding: 'utf8',
+  });
+  const origin = 'https://hr.example.com';
+  assert.notEqual(configure(origin + '/path').status, 0);
+  assert.equal(existsSync(link), false);
+  const mounted = configure(origin);
+  assert.equal(mounted.status, 0, mounted.stderr);
+  assert.equal(mounted.stdout.trim(), 'hr.example.com');
+  assert.equal(readlinkSync(link), plugin);
+  const bundles = () => JSON.parse(readFileSync(manifest, 'utf8')).dsh.profile.bundles;
+  assert.equal(bundles().filter(bundle => bundle === name).length, 1);
+  assert.equal(configure(origin).status, 0);
+  rmSync(plugin, { recursive: true });
+  const removed = configure(origin);
+  assert.equal(removed.status, 0, removed.stderr);
+  assert.equal(removed.stdout, '');
+  assert.throws(() => readlinkSync(link), { code: 'ENOENT' });
+  assert.deepEqual(bundles(), JSON.parse(read('harness/package.json')).dsh.profile.bundles);
 });
 
 test('Linux Harness configures the audio bundle for SiliconFlow with an environment-only API key', () => {
@@ -36,6 +79,23 @@ test('both public proxy templates route the exact Boss Board v1 root and its sub
   }
   const paths = read('caddy/Caddyfile').match(/^\s*@sales path ([^\n]+)/m)[1].split(/\s+/);
   for (const path of ['/api/boss-board/v1', '/api/boss-board/v1/*']) assert.ok(paths.includes(path));
+});
+
+test('the private HR gateways preserve the browser authority and keep legacy internal routes blocked', () => {
+  const nginx = read('nginx/hr.conf');
+  const caddy = read('caddy/hr.Caddyfile');
+  assert.match(nginx, /allow 192\.0\.2\.0\/24;\n    deny all;/);
+  assert.match(nginx, /proxy_set_header Host \$http_host;/);
+  assert.match(nginx, /proxy_set_header Upgrade \$http_upgrade;/);
+  assert.match(nginx, /proxy_pass http:\/\/127\.0\.0\.1:3083;/);
+  assert.match(caddy, /@vpn remote_ip \{\$DSH_HR_ALLOWED_CIDR:192\.0\.2\.0\/24\}/);
+  assert.match(caddy, /handle @vpn \{[\s\S]+reverse_proxy 127\.0\.0\.1:3083/);
+  for (const path of ['/api/hr', '/internal', '/healthz']) {
+    assert.ok(nginx.includes(`location = ${path} { return 404; }`));
+    assert.ok(caddy.match(/^\s*@internal path ([^\n]+)/m)[1].split(/\s+/).includes(path));
+  }
+  assert.doesNotMatch(read('nginx/sales.conf'), /3083|hr-workbench|hr-archive/);
+  assert.doesNotMatch(read('caddy/Caddyfile'), /3083|hr-workbench|hr-archive/);
 });
 
 test('the Core service runs preflight and startup through the same configured Node binary', () => {

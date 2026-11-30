@@ -1,0 +1,15 @@
+{
+  "name": "hr-boss-board-view",
+  "version": "0.1.0",
+  "description": "老板看板「人事」页签的专属前端：通过 window.__DSH_BOSS_BOARD__.registerDepartmentView('hr') 注册。",
+  "private": true,
+  "type": "module",
+  "exports": {
+    ".": "./index.js",
+    "./client": "./client.js",
+    "./package.json": "./package.json"
+  },
+  "dsh": {
+    "client": { "platform": "web", "inject": [] }
+  }
+}

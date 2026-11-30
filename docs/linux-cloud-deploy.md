@@ -32,6 +32,14 @@ sudo systemctl enable --now dsh-sales-harness-inproc.service
 
 升级现有 Harness 时，在停服窗口备份 `$DSH_HOME/profiles/web` 的 `package.json` 和 `cordis.patch.yml`，用新版模板更新这两个文件。需要启用 SiliconFlow 电话转写时，在 Harness 服务的私有环境文件设置 `DSH_SALES_ASR_API_KEY`。代理模式使用 `harness.env`，并在 Core 和 Harness 的环境文件配置相同的独立 `DSH_SALES_ASR_BRIDGE_TOKEN`。进程内模式使用 `core.env`。
 
+### 人事工作台
+
+把完整构建包放入 `/opt/dsh-sales-workbench/plugins/dsh-hr-workbench/`，其中包含插件的 Node 入口、浏览器模块和文档依赖。Linux Harness 启动时自动装入插件。进程内模式可让老板看板直接读取本机人事提供方，应移除同名的旧 HTTP 人事提供方。
+
+安装独立人事 SQLite v36 和原数据密钥。进程内模式使用 `/var/lib/dsh-sales/hr-data/` 及 `core.env`，代理模式使用 `/var/lib/dsh-sales-harness/hr-data/` 及 `harness.env`。数据目录权限为 `0700`，库和密钥文件权限为 `0600`，均由对应服务账号持有。配置 `HR_WORKBENCH_NODE_DB`、`HR_WORKBENCH_KEY_FILE`、`HR_LOGIN_FEISHU_APP_SECRET` 及 `HR_WORKBENCH_PUBLIC_ORIGIN=https://hr.example.com`。需要飞书云文档授权时，回调使用 `https://hr.example.com/hr-archive/api/hr-documents/authorize/callback`，并将同一地址填入 `HR_CLOUD_GRANT_REDIRECT_URI` 和飞书应用。
+
+为人事域名选用 [Nginx 站点](../deploy/linux/nginx/hr.conf) 或 [Caddy 站点](../deploy/linux/caddy/hr.Caddyfile)。Nginx 在 `http` 中包含该文件并替换域名、证书和 VPN 网段。Caddy 在主 Caddyfile 顶层加入 `import /etc/caddy/hr.Caddyfile`，配置 `DSH_HR_DOMAIN` 和 `DSH_HR_ALLOWED_CIDR`。将站点部署在 VPN 可达的 HTTPS 入口，网关按连接来源限制访问。访问人事站点的 Harness 用户须有该实例的管理权限，从受控的启动链接建立 Harness 会话后访问 `/hr-workbench`，再使用人事飞书账号扫码。Harness 启动链接含管理令牌，应以私有渠道交付给授权管理员。销售站点继续使用其独立的域名与会话。
+
 SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可降低上传体积，超时长录音需先拆分再上传。[SiliconFlow 转写接口](https://docs.siliconflow.cn/docs/api/audio-transcriptions-post)
 
 纯 Core 首次引导时，可先在新的私有数据目录放置 `sales-feishu-company.json`，内容为公司已验证的 `tenantKey`。受信管理员可用 Core 代理令牌以 `Authorization: Bearer …` 调用回环 `/api/sales/setup` 和 `/api/sales/sales-accounts`。需要图形界面时临时启用私有 Harness 代理完成初始化。
@@ -84,7 +92,7 @@ SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可�
 
 - 在维护窗口冻结业务附件与两库写入。运行 `node deploy/linux/migration/backup.mjs DATA_DIR NEW_BACKUP_DIR`。工具持有调度锁并用 SQLite 备份 API 生成快照。用 `verify.mjs` 复核完整性。按保留周期加密存储快照、独立密钥与附件，并定期演练恢复。
 - 回滚前停止目标入口及调度器，封存切换后的新增数据。回切前一发布目录时一并切回对应数据目录及密钥。回切 Windows 时从已验证的源快照与原密钥启动，再对账切换期间的新增数据。保持单边写入，检查进线、首响、客户列表、日报和老板看板。
-- HR 使用独立服务账号、端口、数据目录与签名密钥。Boss Board 通过 `boss-board-departments.json` 接入签名摘要，限制签发者、接收方、租户和角色。示例 HR 端点只走内网，销售反代的 `/api/hr/*` 固定返回 404。未来暴露 HR UI 时单设域名、授权与 Cookie 范围。 [部门 HTTP 合约](department-plugin-contract.md)
+- 仍使用独立 HR 服务时，由单独的账号、端口、数据目录与签名密钥提供人事摘要。Boss Board 通过 `boss-board-departments.json` 接入，限制签发者、接收方、租户和角色。销售反代的 `/api/hr/*` 固定返回 404。 [部门 HTTP 合约](department-plugin-contract.md)
 
 ## 现有 Windows 3083
 
