@@ -738,6 +738,6 @@
               h('small', null, 'AI 判断了 ' + (row.judged || 0) + ' 次，人工核对过 ' + (row.reviewed || 0) + ' 次')),
             h('span', { className: 'sales-set-rate' }, row.rate == null ? '还没人核对' : '和人一致 ' + Math.round(row.rate * 100) + '%'));
           })),
-          state.daily && h('p', { className: 'sales-set-hint' }, '今天 AI 用了 ' + state.daily.used + ' 次，每天最多 ' + state.daily.limit + ' 次' +
+          state.daily && h('p', { className: 'sales-set-hint' }, '今天 AI 用了 ' + state.daily.used + ' 次，' + (state.daily.limit ? '每天最多 ' + state.daily.limit + ' 次' : '不限次数') +
             (state.daily.paused ? '，已暂停，' + when(state.daily.pausedUntil) + ' 恢复' : '') + '。')));
     }
