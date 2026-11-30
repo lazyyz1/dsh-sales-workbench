@@ -83,7 +83,7 @@
             setForm(current => current ? { ...current, mutes: result.mutes || { active: [], globalUntil: null } } : current);
             setNote({ text: result.updated > 0 ? '已提前恢复 ' + result.updated + ' 条超时提醒静默，仅对新轮次恢复播报' : '当前没有可恢复的静默规则', error: false });
           } else {
-            const { enabled, channel, chatId, dailyChatId, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2,
+            const { enabled, channel, chatId, dailyChatId, lineChatIds, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2,
               collectorMode, dailyCollectAt, catchupMissedDay, firstResponseAlerts, followupResponseAlerts } = form;
             const mode = collectorMode || 'daily_once';
             const collectAt = String(dailyCollectAt || '').trim();
@@ -94,6 +94,7 @@
             const bot = form.bot || {};
             const fields = {
               enabled, channel, chatId, dailyChatId, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2,
+              ...(lineChatIds ? { lineChatIds: { b: lineChatIds.b || '', c: lineChatIds.c || '' } } : {}),
               collectorMode: mode,
               dailyCollectAt: collectAt || '18:30',
               catchupMissedDay: catchupMissedDay !== false,
@@ -161,6 +162,17 @@
           h('option', { value: '' }, '不发送'),
           form.dailyChatId && !choices.some(row => row.id === form.dailyChatId) && h('option', { value: form.dailyChatId }, '当前配置的群'),
           ...choices.map(group => h('option', { key: group.id, value: group.id }, group.name)))),
+          form.lineChatIds && h('fieldset', { className: 'sales-form', style: { border: '1px solid var(--line)', borderRadius: '10px', padding: '12px 14px', marginTop: '8px' } },
+            h('legend', { style: { fontWeight: 600, padding: '0 6px' } }, 'B 端 / C 端分群'),
+            ...[['b', 'B 端群'], ['c', 'C 端群']].map(([line, title]) => {
+              const value = form.lineChatIds[line] || '';
+              return h('label', { key: line }, title, h('select', { value, disabled: busy,
+                onChange: event => edit('lineChatIds', { ...form.lineChatIds, [line]: event.target.value }) },
+              h('option', { value: '' }, '不单独分群'),
+              value && !choices.some(row => row.id === value) && h('option', { value }, '当前配置的群'),
+              ...choices.map(group => h('option', { key: group.id, value: group.id }, group.name))));
+            }),
+            caption('新客提醒和日报按销售所属业务线发到对应的群；业务线在「团队人员」里给每个销售设置。没设业务线的销售，日报仍发上面的日报群。')),
           h('div', { className: 'sales-actions' },
             button('读取飞书群', { onClick: () => void submit('groups'), disabled: busy || !form.feishuConfigured }),
             form.chatId !== form.dailyChatId && (form.chatId || form.dailyChatId) && button('两个播报共用一群', { disabled: busy,

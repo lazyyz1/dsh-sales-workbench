@@ -21,6 +21,7 @@ import { createAccountServices, createAccountsRoute } from './accounts.mjs';
 import { createLeadServices, createLeadCallback } from './leads.mjs';
 import { createAnalysisProjections, createAnalysisServices, analyzeLeads } from './analysis.mjs';
 import { createDailyGroupNotice, createDailyService, createReportServices } from './reports.mjs';
+import { createBusinessLines } from '../business-lines.mjs';
 import { createNotificationServices } from './notifications.mjs';
 import { createNewFriendNotices, newFriendRecordLink } from '../wecom-new-friend-notices.mjs';
 import { createArchiveServices } from './archive.mjs';
@@ -427,7 +428,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     transaction: storage.transaction, now, collectionEmployees: () => collectionEmployees(true),
     readMessages: chatWorkspace.followupResponseEvidence,
   });
+  const businessLines = createBusinessLines({ storage, readSyncConfig });
   const notifyDaily = createDailyGroupNotice({ storage, readSyncConfig, logger, groupTarget: feishuTargets.group,
+    routeChat: businessLines.chatFor,
     sendFeishuGroupText: args => sendFeishuGroupText(args, feishu.application) });
   const daily = createDailyService({ deals, notifyDaily, load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer, readRecordings,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
@@ -521,7 +524,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         department: accounts.rolesFor(row).includes('sales_rep') ? 'sales' : null })) });
   const salesTeam = accounts && createSalesTeam({
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure, followup, knowledge, recordings,
-    readOnlyResponse, firstResponse, followupResponse, notifySettings, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
+    readOnlyResponse, firstResponse, followupResponse, notifySettings, businessLines, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
     leadsFor: id => leadServices.projectCustomers(ownedLeadsFor(id), id), ownedLeadsFor,
     firstResponseToday: actor => {
       const team = ownedLeadsFor('manager');
@@ -657,10 +660,14 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       if (!intakeEnabled() || sandbox.settings().enabled || !originalCustomers()) return null;
       const stored = readSyncConfig().newFriendFeishu;
       const chatId = feishuTargets.group('newFriend', stored?.chatId);
-      if (!chatId) return null;
+      const lines = businessLines.groups();
+      const routed = businessLines.routed();
+      if (!chatId && !routed) return null;
       const target = feishuTargets.table('wecom');
-      const targetKey = JSON.stringify([settings.get('company')?.tenantKey, target?.base || feishuConfig.base, wecomReportTable()]);
-      const reminder = { ...stored, chatId, targetKey };
+      const targetKey = JSON.stringify([settings.get('company')?.tenantKey, target?.base || feishuConfig.base, wecomReportTable(), lines]);
+      // 只配了 B/C 业务线群、没单独配新客群时，从业务线群配上那一刻起开始提醒
+      const reminder = { ...(stored?.enabled === true ? stored : { enabled: routed, enabledAt: businessLines.since() }),
+        chatId, targetKey, routed };
       const start = approvedIntake()?.since;
       return start && Date.parse(start) > Date.parse(reminder?.enabledAt) ? { ...reminder, enabledAt: start } : reminder;
     },
@@ -670,6 +677,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return retired.status === 'retired' ? retired.replacementUrl :
         newFriendRecordLink(customerMaster.originalReceipt(id), target?.url || feishuConfig.url, wecomReportTable());
     },
+    route: lead => businessLines.chatFor(lead.owner?.id),
     send(args) {
       if (!portraitAcceptance) return sendFeishuGroupText(args);
       if (args.chatId !== requireIntakeApproval().chatId) throw new RequestError(409, '提醒群与已确认的测试群不符');

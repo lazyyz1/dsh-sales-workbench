@@ -84,13 +84,15 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
   return { masterConfigured, dailyConfigured, customerMaster, intakeMaster, dailyUpload, checkFeishu };
 }
 
-export function createDailyGroupNotice({ storage, readSyncConfig, sendFeishuGroupText, groupTarget = (_, fallback) => fallback, logger = console }) {
+export function createDailyGroupNotice({ storage, readSyncConfig, sendFeishuGroupText, groupTarget = (_, fallback) => fallback,
+  routeChat = (_, fallback) => fallback, logger = console }) {
   const running = new Map();
   const count = value => Number.isFinite(value) ? value : 0;
   return async (person, date, receipt) => {
     try {
       if (receipt.mode === 'withdrawn') return;
-      const chatId = groupTarget('daily', readSyncConfig().notify?.feishu?.dailyChatId);
+      // 销售属于 B 端或 C 端时发到该业务线的群，否则发默认日报群
+      const chatId = routeChat(person.id, groupTarget('daily', readSyncConfig().notify?.feishu?.dailyChatId));
       if (typeof chatId !== 'string' || !validChatId(chatId)) return;
       const idempotencyKey = 'daily-upload-' + createHash('sha256')
         .update([chatId, person.id, date, receipt.version].join('|')).digest('hex').slice(0, 32);

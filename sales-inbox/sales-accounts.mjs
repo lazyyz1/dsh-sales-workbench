@@ -245,7 +245,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
-  readOnlyResponse, transferCustomer, firstResponse, followupResponse, firstResponseToday, notifySettings, collectorRoutes, r4,
+  readOnlyResponse, transferCustomer, firstResponse, followupResponse, firstResponseToday, notifySettings, businessLines, collectorRoutes, r4,
   enableSalesView = false, followup, knowledge, recordings, bossBoard, timezone, collectionFor }) {
   const json = (value, status = 200) => reply(status, value);
   return async request => {
@@ -344,19 +344,29 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       if (!can(actor, 'people:manage')) return json({ error: '请使用管理员账号操作' }, 403);
       accounts.requirePermission(session, 'people:manage');
       const includeCustomers = actor.dataScope === 'ALL';
-      if (request.method === 'GET') return json({ people: accounts.list({ includeCustomers }), rolesEditable: can(actor, 'roles:manage') });
+      // 业务线（B 端 / C 端）决定新客提醒和日报发到哪个群，只有超级管理员能改
+      const linesEditable = Boolean(businessLines) && can(actor, 'settings:manage');
+      const peopleView = () => ({ people: accounts.list({ includeCustomers })
+        .map(person => businessLines ? { ...person, businessLine: businessLines.lineOf(person.id) } : person),
+      rolesEditable: can(actor, 'roles:manage'), linesEditable });
+      if (request.method === 'GET') return json(peopleView());
       const rejected = readOnlyResponse?.(request);
       if (rejected) return rejected;
       const body = await request.json();
       if (body.action === 'transfer') {
         if (!includeCustomers) return json({ error: '无权转交客户' }, 403);
         transferCustomer(session, body);
+      } else if (body.action === 'business-line') {
+        if (!linesEditable) return json({ error: '只有超级管理员能设置业务线' }, 403);
+        accounts.requirePermission(session, 'settings:manage');
+        if (!accounts.list({ includeCustomers: false }).some(person => person.id === body.id)) return json({ error: '找不到这位人员' }, 404);
+        businessLines.setLine(body.id, body.line ?? '');
       } else {
         const value = body.action === 'rebind' ? await wecomLogin.verifyMember(body.userId) :
           body.action === 'access' ? { roles: body.roles, teamIds: body.teamIds } : body.role;
         accounts.manage(session, body.id, body.action, value);
       }
-      return json({ people: accounts.list({ includeCustomers }), rolesEditable: can(actor, 'roles:manage') });
+      return json(peopleView());
     }
     if (endpoint === 'notify-settings' && notifySettings) {
       const settingsPermission = can(actor, 'settings:manage') ? 'settings:manage' : 'bot:mute:global';

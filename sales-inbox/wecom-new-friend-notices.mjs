@@ -34,15 +34,17 @@ function formatNotice(lead, url) {
   ].join('\n');
 }
 
-export function createNewFriendNotices({ storage, readConfig, loadLeads, recordLink, send, now = Date.now, onError = () => {} }) {
+export function createNewFriendNotices({ storage, readConfig, loadLeads, recordLink, send, route = () => '', now = Date.now, onError = () => {} }) {
   const records = storage.doc(newFriendNoticeLedger);
   let running = false;
 
   function config() {
     const value = readConfig();
     const cutoff = Date.parse(value?.enabledAt);
-    return value?.enabled === true && validChatId(value.chatId) && Number.isFinite(cutoff)
-      ? { chatId: value.chatId, chatName: plain(value.chatName), cutoff, targetKey: value.targetKey } : null;
+    // routed：配了 B/C 业务线群时，没有默认群也照样发，按销售所属业务线选群
+    const routed = value?.routed === true;
+    return value?.enabled === true && (validChatId(value.chatId) || routed) && Number.isFinite(cutoff)
+      ? { chatId: validChatId(value.chatId) ? value.chatId : '', chatName: plain(value.chatName), cutoff, targetKey: value.targetKey } : null;
   }
 
   function eligible(lead, cutoff) {
@@ -96,8 +98,11 @@ export function createNewFriendNotices({ storage, readConfig, loadLeads, recordL
         if (stopped() || !current || current.chatId !== active.chatId ||
             current.cutoff !== active.cutoff || current.targetKey !== active.targetKey) break;
         if (!eligible(lead, active.cutoff) || closed(records.get(lead.id)?.status)) continue;
+        const lineChat = route(lead);
+        const chatId = validChatId(lineChat) ? lineChat : active.chatId;
+        if (!validChatId(chatId)) continue;
         const url = recordLink(lead.id);
-        if (url) await deliver(lead, active.chatId, url);
+        if (url) await deliver(lead, chatId, url);
       }
     } finally { running = false; }
   }
