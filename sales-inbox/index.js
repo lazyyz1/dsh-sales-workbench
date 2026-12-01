@@ -5,7 +5,7 @@ import { RequestError } from './core/request-error.mjs';
 import { routeFor, routeSpecs } from './core/routes.mjs';
 import { harnessTeamRedirect } from './core/team.mjs';
 import { withRequestPeer } from './core/trusted-web.mjs';
-import { localRequest, writeResponse } from './node-http.mjs';
+import { localRequest, trustedHarnessOrigins, writeResponse } from './node-http.mjs';
 import { createHarnessSalesFeishuLogin } from './sales-feishu-login.mjs';
 import { createHarnessTranscription } from './harness-transcription.mjs';
 import { createWorkbenchProxy } from './plugin-proxy.mjs';
@@ -76,12 +76,13 @@ export function apply(ctx) {
     }
   });
 
+  const publishedOrigins = trustedHarnessOrigins();
   ctx.effect(() => {
     const disposers = routeSpecs.filter(route => route.transport === 'web' && !bossApiPath(route.path)).map(spec => ctx.webServer.register({
       kind: spec.kind, path: spec.path,
       async handler(request, response) {
         try {
-          const webRequest = localRequest(request, protocol);
+          const webRequest = localRequest(request, protocol, publishedOrigins);
           const worker = spec.access === 'worker' && (core ? core.isWorker(webRequest)
             : webRequest.headers.has('x-sales-pilot') && !webRequest.headers.has('origin') && !webRequest.headers.has('sec-fetch-site'));
           const manager = spec.access !== 'team' && !worker;
