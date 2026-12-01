@@ -14,6 +14,7 @@ export const aiTableOutputColumns = Object.freeze([
   '还没回答的问题', '问过的问题', '客户担心什么', '下次顺口问', 'AI建议下一步', '销售定的下一步',
   '客户最近说的话', '聊天条数', '客户说了几句', '跟进档案', 'AI更新时间', '下次跟进日期',
   '客户最后回复', '几天没回', '我们最后发消息', '跟进状态', '状态理由', '成交日期', '成交金额',
+  '评级依据', '评级来源', '评级时间', '等级变化',
 ]);
 export const aiTableColumn = (fieldMap, name) => Object.hasOwn(fieldMap || {}, name) ? fieldMap[name].trim() : name;
 
@@ -29,7 +30,7 @@ const firstReplyText = response => !response ? '' : response.state === 'replied'
   response.state === 'waiting' ? '还没回复' : response.state === 'not-tracked' ? '不计时（下班后加的或老客户）' : '还没确认';
 
 export function createAiTableFill({ folder, load, analysis, readMessages, readRecordings = () => [], feishu, hasModel, now = Date.now, dateFor, timezoneClock, followupUrls = () => new Map(), firstResponses = () => new Map(), followStatusOf = () => null, deals = null,
-  logger = console, settings = () => aiTableDefaults }) {
+  logger = console, settings = () => aiTableDefaults, gradeView = null }) {
   const statePath = join(folder, 'ai-table-fill.json');
   const readState = () => { try { return existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {}; } catch { return {}; } };
   const writeState = value => writeFileSync(statePath, JSON.stringify(value, null, 2));
@@ -61,7 +62,10 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
     const asked = meaningful.filter(item => askLike.test(item.text)).length;
     const heat = !meaningful.length || days > 7 ? '冷' : days <= 2 && (asked >= 2 || meaningful.length >= 4) ? '热' : '温';
     const deal = rating?.active || (rating?.items?.length === 1 ? rating.items[0] : null);
-    const grade = (deal?.effective && !deal.effective.cleared && deal.effective.grade) ||
+    // 等级统一用「只看聊天记录」的 SABC（AI 优先、人工可改）；没接入时沿用旧逻辑
+    let view = null;
+    try { view = gradeView?.(lead) || null; } catch { view = null; }
+    const grade = view ? view.grade : (deal?.effective && !deal.effective.cleared && deal.effective.grade) ||
       (rating?.legacy && !rating.legacy.cleared && rating.legacy.grade) || lead.effectiveGrade || lead.grade || '';
     const questions = Array.isArray(card.questions) ? card.questions : [];
     const interestText = [...(card.interests || []), card.want || ''].join(' ');
@@ -70,7 +74,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
     const fields = {
       客户: clip(lead.name, 100) || lead.id,
       负责销售: clip(lead.owner?.name, 50),
-      等级: /^[SABC]$/.test(grade) ? grade : '还没定',
+      等级: /^[SABC]$/.test(grade) || ['待回复', '待评估'].includes(grade) ? grade : '还没定',
       热度: heat,
       一句话画像: clip(card.headline || result?.summary, 200),
       客户身份: roles.has(card.role) ? card.role : '还不清楚',
@@ -94,6 +98,12 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
       移交记录: transferText(lead),
       ...(docUrl && { 跟进档案: { link: docUrl, text: '打开跟进档案' } }),
       AI更新时间: stamp(result?.at) || now(),
+      ...(view && {
+        评级依据: clip(view.reason, 300),
+        评级来源: view.source === '人工' ? '人工调整' : view.source === '规则' ? '规则判定' : view.source ? 'AI 评定' : '',
+        ...(stamp(view.at) && { 评级时间: stamp(view.at) }),
+        等级变化: clip(view.change, 120),
+      }),
     };
     const nextAt = stamp(lead.nextAt);
     if (nextAt) fields.下次跟进日期 = nextAt;
@@ -146,10 +156,38 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
     return rows;
   }
 
+  function basicGrade(lead) {
+    if (!gradeView) return '还没定';
+    try { return gradeView(lead)?.grade || '待评估'; } catch { return '待评估'; }
+  }
+
+  // 只写表里真有的列：旧表少了新加的列也不会整批写失败
+  const columnCache = new Map();
+  async function tableColumns(app, config) {
+    const key = config.base + '/' + config.table;
+    const hit = columnCache.get(key);
+    if (hit && now() - hit.at < 10 * 60000) return hit.names;
+    const names = new Set();
+    let pageToken = '';
+    try {
+      do {
+        const query = new URLSearchParams({ page_size: '100', ...(pageToken && { page_token: pageToken }) });
+        const { data } = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/fields?${query}`) ?? {};
+        if (!Array.isArray(data?.items)) return null;
+        for (const field of data.items) if (typeof field?.field_name === 'string') names.add(field.field_name);
+        pageToken = data.has_more ? data.page_token : '';
+      } while (pageToken);
+    } catch { return null; }
+    columnCache.set(key, { at: now(), names });
+    return names;
+  }
+
   async function writeBatch(app, config, action, records) {
+    const columns = await tableColumns(app, config);
     const body = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/records/${action}`,
       { method: 'POST', payload: { records: records.map(record => ({ ...record,
-        fields: Object.fromEntries(Object.entries(record.fields).map(([name, value]) => [aiTableColumn(config.fieldMap, name), value])),
+        fields: Object.fromEntries(Object.entries(record.fields).map(([name, value]) => [aiTableColumn(config.fieldMap, name), value])
+          .filter(([name]) => !columns || columns.has(name))),
       })) } });
     const returned = body?.data?.records;
     if (!Array.isArray(returned) || returned.length !== records.length ||
@@ -278,7 +316,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
       for (let index = 0; index < missing.length && !cancelled(); index += 100) {
         const batch = missing.slice(index, index + 100);
         const records = batch.map(lead => ({ fields: Object.fromEntries(Object.entries({
-          客户: clip(lead.name, 100) || lead.id, 负责销售: clip(lead.owner?.name, 50), 等级: '还没定',
+          客户: clip(lead.name, 100) || lead.id, 负责销售: clip(lead.owner?.name, 50), 等级: basicGrade(lead),
           从哪来: clip(lead.source, 120), 客户编号: lead.id, 加好友时间: stamp(lead.enteredAt), 第一次回复: firstReplyText(responses.get(lead.id)),
           移交记录: transferText(lead),
         }).filter(([, value]) => value !== null && value !== '')) }));

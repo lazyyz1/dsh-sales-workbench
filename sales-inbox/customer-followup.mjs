@@ -250,9 +250,35 @@ function viewNotes(units, notes, corrections, perUnit = false) {
   }).reverse();
 }
 
+/** 客户回过话：至少有一条客户发来的、带文字的消息 */
+export function customerReplied(messages) {
+  return Array.isArray(messages) && messages.some(message => message?.direction === 'incoming' && String(clean(message.text) || '').trim());
+}
+
+const followupSmallTalk = /^(?:你好|您好|好的?|嗯+|哦+|收到|谢谢|多谢|了解|可以|明白了?|行|没问题|ok|\[.{1,6}\])[\s，。！？、,.!?~～]*$/i;
+const followupAskLike = /[？?]|怎么|多少|如何|能不能|可以.{0,6}吗|有没有|是什么|什么样/;
+
+/**
+ * 一户一档值不值得建：
+ * 1. 客户回过话；2. 不是一两句寒暄（至少 2 句有内容的话，或问过具体问题）；
+ * 3. DeepSeek 每日客户分析认为有价值（意向高/中，或等级 S/A/B）。还没分析的先等，意向低的不建。
+ */
+export function followupWorth({ messages, analysis, grade }) {
+  if (!customerReplied(messages)) return { ok: false, reason: '客户还没回过话' };
+  const said = messages.filter(message => message?.direction === 'incoming')
+    .map(message => String(clean(message.text) || '').trim()).filter(text => text && !followupSmallTalk.test(text));
+  if (!said.length) return { ok: false, reason: '客户只有寒暄，没有实际内容' };
+  if (said.length < 2 && !said.some(text => followupAskLike.test(text))) return { ok: false, reason: '客户说得太少' };
+  const intent = analysis?.portrait?.intent;
+  if (!intent) return { ok: false, reason: 'AI 还没分析这位客户', wait: true };
+  if (['S', 'A', 'B'].includes(grade) || ['高', '中'].includes(intent)) return { ok: true, reason: '' };
+  return { ok: false, reason: '意向较低' };
+}
+
 export function createCustomerFollowup({ storage, getLead, readMessages, readRecordings, dossierFor, ratingFor = () => null,
   appointmentsFor = () => [], readTarget = () => null, ownerLocationFor = () => null, harness, status = () => harness?.status(), publish,
-  publicationBlock = () => '', now = Date.now, dateFor, credentialEpoch, aiExecution, autoPublish = () => true }) {
+  publicationBlock = () => '', now = Date.now, dateFor, credentialEpoch, aiExecution, autoPublish = () => true,
+  listLeads = () => [], analysisFor = () => null, gradeFor = null, autoEnrollEvery = 5 * 60000, autoEnrollLimit = 10 }) {
   const files = storage.doc('customer-followup');
   const versions = storage.doc('customer-followup-versions');
   const tasks = storage.doc('customer-followup-tasks');
@@ -260,6 +286,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
   let running = false;
   let paused = false;
   let manualWork;
+  let lastEnrollScan = -Infinity;
   const manualQueue = new Set();
 
   const empty = () => ({ notes: {}, corrections: {}, actions: [], enrolled: false });
@@ -555,14 +582,44 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     manualQueue.delete(id);
     manualWork = withBrowserWrite(undefined, () => tick({ id })).catch(() => {});
   }
+  function gradeOf(lead) {
+    if (gradeFor) { try { return gradeFor(lead) || ''; } catch { return ''; } }
+    let rating = null;
+    try { rating = ratingFor(lead); } catch { rating = null; }
+    const deal = rating?.active || (rating?.items?.length === 1 ? rating.items[0] : null);
+    return (deal?.effective && !deal.effective.cleared && deal.effective.grade) ||
+      (rating?.legacy && !rating.legacy.cleared && rating.legacy.grade) || lead.effectiveGrade || lead.grade || '';
+  }
+  // 一户一档只给有价值的客户自动建：见 followupWorth；不够格的过几分钟再看，AI 分析更新后会自动补建
+  function enrollReplied(stopped) {
+    let enrolled = 0;
+    const leads = [...listLeads()].filter(lead => lead?.id && lead.owner?.id && !files.get(lead.id)?.enrolled)
+      .sort((a, b) => (Date.parse(b.enteredAt) || 0) - (Date.parse(a.enteredAt) || 0));
+    for (const lead of leads) {
+      if (stopped() || enrolled >= autoEnrollLimit) return;
+      let messages;
+      try { messages = readMessages(lead); } catch { continue; }
+      let analysis = null;
+      try { analysis = analysisFor(lead); } catch { analysis = null; }
+      if (!followupWorth({ messages, analysis, grade: gradeOf(lead) }).ok) continue;
+      try { if (requestTask(lead.id, lead.owner.id)) enrolled++; }
+      catch (error) { if (!(error instanceof RequestError)) throw error; }
+    }
+  }
   async function tick({ id, stopped = () => false, manualOnly = false } = {}) {
     if (paused || running || stopped() || storage.readOnly) return;
     running = true;
     try {
-      if (!id && !manualOnly && readTarget()?.auto === true) for (const [customerId, row] of files.entries()) {
-        const owner = row.enrolled && getLead(customerId)?.owner?.id;
-        if (owner && !stopped()) {
-          try { requestTask(customerId, owner); } catch (error) { if (!(error instanceof RequestError)) throw error; }
+      if (!id && !manualOnly && readTarget()?.auto === true) {
+        for (const [customerId, row] of files.entries()) {
+          const owner = row.enrolled && getLead(customerId)?.owner?.id;
+          if (owner && !stopped()) {
+            try { requestTask(customerId, owner); } catch (error) { if (!(error instanceof RequestError)) throw error; }
+          }
+        }
+        if (!stopped() && now() - lastEnrollScan >= autoEnrollEvery) {
+          lastEnrollScan = now();
+          enrollReplied(stopped);
         }
       }
       if (harness?.status()?.ready && !stopped()) {

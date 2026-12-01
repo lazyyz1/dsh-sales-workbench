@@ -1,0 +1,89 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { test } from 'node:test';
+import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
+import { createCustomerFollowup, customerReplied, followupWorth } from '../sales-inbox/customer-followup.mjs';
+import { businessDate } from '../sales-inbox/sales-daily.mjs';
+import { msg, owner, baseAt } from './fixtures/followup-data.mjs';
+
+const lead = (id, enteredAt) => ({ id, name: id, owner, events: [], stage: '已跟进', enteredAt });
+
+function service(t, { leads, chats, auto = true, limit = 10, intents = {} }) {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-followup-replied-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  let now = Date.parse(baseAt);
+  const followup = createCustomerFollowup({ storage: initializeWorkbench(dir), now: () => now, dateFor: businessDate,
+    getLead: id => leads.find(row => row.id === id) || null, listLeads: () => leads,
+    readMessages: row => chats[row.id] || [], dossierFor: () => ({ fields: {} }),
+    analysisFor: row => (row.id in intents ? { portrait: { intent: intents[row.id] } } : { portrait: { intent: '高' } }),
+    readTarget: () => (auto ? { auto: true } : null), autoEnrollLimit: limit });
+  return { followup, advance: ms => { now += ms; }, enrolled: () => leads.filter(row => followup.source.files.get(row.id)?.enrolled).map(row => row.id) };
+}
+
+test('a reply means the customer sent at least one message with text', () => {
+  assert.equal(customerReplied([msg('a', '你好，我们是机构')]), true);
+  assert.equal(customerReplied([msg('a', '先发您资料', 'outgoing')]), false);
+  assert.equal(customerReplied([msg('a', '   ')]), false);
+  assert.equal(customerReplied([]), false);
+  assert.equal(customerReplied(undefined), false);
+});
+
+test('customers who never replied get no followup file', async t => {
+  const leads = [lead('replied', '2026-11-25T10:00:00+08:00'), lead('greeted-only', '2026-11-25T11:00:00+08:00'), lead('silent', '2026-11-25T12:00:00+08:00')];
+  const env = service(t, { leads, chats: {
+    replied: [msg('r1', '你好，想了解一下课程合作'), msg('r3', '我们是做少儿编程的'), msg('r2', '好的，发您资料', 'outgoing')],
+    'greeted-only': [msg('g1', '您好，我是销售顾问', 'outgoing')],
+  } });
+  await env.followup.tick();
+  assert.deepEqual(env.enrolled(), ['replied']);
+});
+
+test('automatic enrollment is paced and switched off with the automatic setting', async t => {
+  const leads = ['a', 'b', 'c'].map((id, i) => lead(id, '2026-11-2' + (i + 1) + 'T10:00:00+08:00'));
+  const chats = Object.fromEntries(leads.map(row => [row.id, [msg(row.id + '-1', '想问一下价格多少？')]]));
+  const env = service(t, { leads, chats, limit: 2 });
+  await env.followup.tick();
+  assert.deepEqual(env.enrolled().sort(), ['b', 'c'], 'newest customers first, at most the limit per scan');
+  await env.followup.tick();
+  assert.equal(env.enrolled().length, 2, 'no new scan before the interval');
+  env.advance(5 * 60000);
+  await env.followup.tick();
+  assert.deepEqual(env.enrolled().sort(), ['a', 'b', 'c']);
+
+  const off = service(t, { leads, chats, auto: false });
+  await off.followup.tick();
+  assert.deepEqual(off.enrolled(), []);
+});
+
+test('a followup file needs real conversation and a valuable AI verdict, not just any reply', () => {
+  const talk = (...texts) => texts.map((text, i) => msg('m' + i, text));
+  const high = { portrait: { intent: '高' } };
+  assert.deepEqual(followupWorth({ messages: [msg('o', '您好', 'outgoing')], analysis: high }), { ok: false, reason: '客户还没回过话' });
+  assert.equal(followupWorth({ messages: talk('你好', '好的', '[微笑]'), analysis: high }).reason, '客户只有寒暄，没有实际内容');
+  assert.equal(followupWorth({ messages: talk('我是机构老师'), analysis: high }).reason, '客户说得太少');
+  assert.equal(followupWorth({ messages: talk('课程合作怎么收费？'), analysis: high }).ok, true, 'one concrete question is enough');
+  const real = talk('我们是做少儿编程的机构', '想了解课程合作');
+  assert.deepEqual(followupWorth({ messages: real, analysis: null }), { ok: false, reason: 'AI 还没分析这位客户', wait: true });
+  assert.equal(followupWorth({ messages: real, analysis: { portrait: { intent: '低' } } }).reason, '意向较低');
+  assert.equal(followupWorth({ messages: real, analysis: { portrait: { intent: '未知' } }, grade: 'C' }).ok, false);
+  assert.equal(followupWorth({ messages: real, analysis: { portrait: { intent: '中' } } }).ok, true);
+  assert.equal(followupWorth({ messages: real, analysis: { portrait: { intent: '低' } }, grade: 'B' }).ok, true, 'a S/A/B grade keeps the file');
+});
+
+test('low-intent and small-talk customers wait until the AI verdict improves', async t => {
+  const leads = [lead('keen', '2026-11-25T10:00:00+08:00'), lead('cold', '2026-11-25T11:00:00+08:00'), lead('chatty', '2026-11-25T12:00:00+08:00')];
+  const intents = { keen: '高', cold: '低', chatty: '高' };
+  const env = service(t, { leads, intents, chats: {
+    keen: [msg('k1', '想了解一下三天两夜线下营'), msg('k2', '大概多少钱？')],
+    cold: [msg('c1', '我们暂时不需要'), msg('c2', '以后再说吧')],
+    chatty: [msg('h1', '你好'), msg('h2', '收到')],
+  } });
+  await env.followup.tick();
+  assert.deepEqual(env.enrolled(), ['keen']);
+  intents.cold = '中';
+  env.advance(5 * 60000);
+  await env.followup.tick();
+  assert.deepEqual(env.enrolled().sort(), ['cold', 'keen']);
+});

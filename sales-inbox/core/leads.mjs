@@ -11,7 +11,7 @@ import { purchasePlanApplies } from '../purchase-grading.mjs';
 import { customerTransfers } from '../customer-transfers.mjs';
 import { projectionValue } from '../store/projection.mjs';
 
-export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig,
+export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig, chatGrading,
   chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
   callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, firstResponse, followupResponse, companyIdentity,
   uploadNewCustomer = id => customerMaster.upload(id),
@@ -114,7 +114,18 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     });
   }
 
+  // 客户等级统一用「只看聊天记录」的 SABC：AI 优先，人工改过的以人工为准
   function projectCustomer(lead, actor = 'manager', response) {
+    const card = projectCustomerBase(lead, actor, response);
+    if (!chatGrading || !card) return card;
+    let view = null;
+    try { view = chatGrading.view(lead); } catch { view = null; }
+    if (!view) return card;
+    const decided = ['S', 'A', 'B', 'C'].includes(view.grade);
+    return { ...card, effectiveGrade: decided ? view.grade : '', gradeOrigin: view.source === '人工' ? 'set' : decided ? 'chat' : '',
+      chatGrade: view };
+  }
+  function projectCustomerBase(lead, actor = 'manager', response) {
     const customer = salesCustomerCard(lead, lead ? chatWorkspace.customerFacts(lead) : undefined, actor);
     let headline = '';
     try { headline = customer ? portraitCard(lead)?.headline || '' : ''; } catch { headline = ''; }
