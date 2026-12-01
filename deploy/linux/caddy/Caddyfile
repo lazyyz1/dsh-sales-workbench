@@ -1,5 +1,7 @@
 {
 	servers {
+		# HTTP/3 runs over UDP, which stalls on some mainland links and leaves the Harness page blank.
+		protocols h1 h2
 		# Optional, only with a reviewed Cloudflare range file.
 		# import cloudflare.caddy
 		timeouts {
