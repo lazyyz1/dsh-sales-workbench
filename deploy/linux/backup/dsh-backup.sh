@@ -26,7 +26,7 @@ mkdir -- "$work"
 rsync -a --exclude='*-wal' --exclude='*-shm' --exclude='*-journal' --exclude='node_modules/' -- "$src/" "$work/data/"
 count=0
 while IFS= read -r -d '' file; do
-  [[ "$(head -c 15 -- "$file")" == 'SQLite format 3' ]] || continue
+  [[ "$(head -c 15 -- "$file" | tr -d '\0')" == 'SQLite format 3' ]] || continue
   target="$work/data/${file#"$src"/}"
   rm -f -- "$target"
   [[ "$target" != *"'"* && "$file" != -* ]] || fail "Unsupported path: ${file#"$src"/}"
