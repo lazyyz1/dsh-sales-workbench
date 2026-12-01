@@ -16,20 +16,32 @@ export function uploadStream(request) {
   });
 }
 
-export function localRequest(request, protocol = 'http:') {
+/** HTTPS origins the Harness is published under behind the local reverse proxy (e.g. https://office.example.com). */
+export function trustedHarnessOrigins(env = process.env) {
+  const origins = [];
+  for (const raw of [env.DSH_HARNESS_PUBLIC_ORIGIN, env.HR_WORKBENCH_PUBLIC_ORIGIN]) {
+    const url = raw ? URL.parse(raw) : null;
+    if (url?.protocol === 'https:' && url.href === url.origin + '/' && !origins.some(item => item.origin === url.origin)) origins.push(url);
+  }
+  return origins;
+}
+
+export function localRequest(request, protocol = 'http:', trustedOrigins = []) {
   const { headers, socket, method } = request;
   const host = headers.host;
   const site = headers['sec-fetch-site'];
-  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(socket.remoteAddress) ||
-      !['127.0.0.1:' + socket.localPort, 'localhost:' + socket.localPort].includes(host) ||
+  const local = ['127.0.0.1:' + socket.localPort, 'localhost:' + socket.localPort].includes(host);
+  const published = !local && trustedOrigins.find(url => url.host === host);
+  const origin = published ? published.origin : protocol + '//' + host;
+  if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(socket.remoteAddress) || (!local && !published) ||
       (site && !['same-origin', 'none'].includes(site) && method !== 'GET') ||
-      (headers.origin && headers.origin !== protocol + '//' + host)) {
+      (headers.origin && headers.origin !== origin)) {
     throw new RequestError(403, '仅可在本机工作台操作');
   }
   if (!request.url?.startsWith('/') || request.url.startsWith('//') || request.url.includes('\\')) {
     throw new RequestError(400, '地址格式有误');
   }
-  return withRequestPeer(new Request(protocol + '//' + host + request.url, {
+  return withRequestPeer(new Request(origin + request.url, {
     method, headers: sanitizedHeaders(headers),
     ...(!['GET', 'HEAD'].includes(method) ? { body: request.url.split('?')[0] === recordingUploadPath
       ? uploadStream(request) : Readable.toWeb(request), duplex: 'half' } : {}),
