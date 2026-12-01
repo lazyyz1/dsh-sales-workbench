@@ -24,7 +24,7 @@ matches_template() {
     # Harness writes its own comments above the empty root on first startup.
     [[ "$(sed '/^[[:space:]]*#/d; /^[[:space:]]*$/d; s/[[:space:]]*$//' "$profile/$file")" == '[]' ]]
   else
-    cmp -s -- "$here/harness/$file" "$profile/$file"
+    bash "$here/patch-template-check.sh" "$here/harness/$file" "$profile/$file"
   fi
 }
 for file in cordis.yml cordis.patch.yml; do
