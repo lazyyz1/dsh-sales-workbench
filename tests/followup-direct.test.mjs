@@ -1,0 +1,71 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createDirectFollowupRunner, directFollowupArgs, directFollowupInstructions } from '../sales-inbox/followup-direct.mjs';
+import { collectAfterCutoff } from '../sales-inbox/collector/protocol.mjs';
+import { RequestError } from '../sales-inbox/core/request-error.mjs';
+
+const context = { inputVersion: 'v1', units: [{ id: 'u1', sources: [{ ref: 'R1' }] }, { id: 'u2', sources: [{ ref: 'R2' }] }] };
+
+test('direct follow-up instructions ask for JSON and drop tool-calling steps', () => {
+  assert.match(directFollowupInstructions, /只输出一个 JSON 对象/);
+  assert.doesNotMatch(directFollowupInstructions, /先调用读取工具|调用保存并发布工具/);
+});
+
+test('model notes are reshaped to one entry per unit with clean quotes', () => {
+  const args = directFollowupArgs({
+    notes: [
+      { unit: 'u1', title: '客户问价格', customer: [{ ref: 'R1', text: '多少钱' }, { ref: 'R1' }, 'bad'], sales: [], results: [], blockers: [], keep: true },
+      { unit: 'other', customer: [{ ref: 'R9', text: 'x' }] },
+    ],
+    minutes: { tldr: '客户在问价格' },
+  }, context);
+  assert.equal(args.inputVersion, 'v1');
+  assert.deepEqual(args.notes.map(note => note.unit), ['u1', 'u2']);
+  assert.deepEqual(args.notes[0].customer, [{ ref: 'R1', text: '多少钱' }]);
+  assert.equal(args.notes[0].title, '客户问价格');
+  assert.deepEqual(args.notes[1], { unit: 'u2', customer: [], sales: [], results: [], blockers: [] });
+  assert.deepEqual(args.minutes, { tldr: '客户在问价格' });
+});
+
+test('conversation mode always says keep, retrospective mode keeps only the review', () => {
+  const conversation = directFollowupArgs({ notes: [{ unit: 'u1' }] }, { ...context, mode: 'conversation' });
+  assert.deepEqual(conversation.notes.map(note => note.keep), [false, false]);
+  const review = directFollowupArgs({ notes: [{ unit: 'u1', customer: [{ ref: 'R1', text: 'a' }],
+    retrospective: { effective: '回得快', gap: '没问预算', next: '问预算', evidence: [{ ref: 'R1', text: 'a' }] } }], minutes: { tldr: 'x' } },
+  { ...context, mode: 'retrospective' });
+  assert.deepEqual(review.notes[0].customer, []);
+  assert.equal(review.notes[0].retrospective.gap, '没问预算');
+  assert.equal(review.minutes, undefined);
+});
+
+test('runner reads context, saves the model notes and reports a save rejection as a failure', async () => {
+  const calls = [];
+  const service = {
+    context: async (task, args, trace) => { calls.push(['context', trace.tool]); return context; },
+    save: async (task, args) => { calls.push(['save', args.notes.length]); if (task.reject) throw new RequestError(409, '客户资料已变化'); return { state: 'saved' }; },
+    result: async () => { calls.push(['result']); return { state: 'saved' }; },
+  };
+  const runner = createDirectFollowupRunner({ hasModel: () => true, model: () => 'deepseek-chat',
+    generate: async input => { calls.push(['model', input.context.inputVersion]); return { result: { notes: [] }, model: 'deepseek-chat' }; } });
+  assert.equal(runner.status().ready, true);
+  const ok = await runner.run({ id: 't1' }, service);
+  assert.deepEqual(ok.failures, []);
+  assert.deepEqual(calls, [['context', 'context'], ['model', 'v1'], ['save', 2], ['result']]);
+  const rejected = await runner.run({ id: 't2', reject: true }, service);
+  assert.equal(rejected.failures[0].issue, '客户资料已变化');
+});
+
+test('runner is not ready without a model', async () => {
+  const runner = createDirectFollowupRunner({ hasModel: () => false, generate: async () => ({}) });
+  assert.equal(runner.status().ready, false);
+  await assert.rejects(runner.run({ id: 't' }, {}), { code: 'HARNESS_UNAVAILABLE' });
+});
+
+test('daily collection moves to just after the daily report cutoff', () => {
+  assert.equal(collectAfterCutoff('18:30', '19:00'), '19:05');
+  assert.equal(collectAfterCutoff('19:30', '19:00'), '19:30');
+  assert.equal(collectAfterCutoff('19:05', '19:00'), '19:05');
+  assert.equal(collectAfterCutoff('', '21:30'), '21:35');
+  assert.equal(collectAfterCutoff('18:30', '23:57'), '23:59');
+  assert.equal(collectAfterCutoff('18:30', undefined), '18:30');
+});

@@ -23,6 +23,17 @@ export const maxBatchBytes = 57000;
 export const maxBatchRows = 100;
 export const maxAccountSample = 24;
 
+// 每天定时采集必须在日报截点之后，否则当天的聊天证据盖不到截点，日报只能拖到第二天才传
+export const collectAfterCutoffMinutes = 5;
+export function collectAfterCutoff(dailyAt, cutoff, gap = collectAfterCutoffMinutes) {
+  const toMinutes = value => { const match = dailyTimePattern.exec(String(value || '').trim()); return match ? Number(match[1]) * 60 + Number(match[2]) : null; };
+  const at = toMinutes(dailyAt) ?? toMinutes(defaultDailyCollectAt);
+  const end = toMinutes(cutoff);
+  if (end === null || at >= end + gap) return String(dailyAt || defaultDailyCollectAt).trim();
+  const next = Math.min(end + gap, 23 * 60 + 59);
+  return String(Math.floor(next / 60)).padStart(2, '0') + ':' + String(next % 60).padStart(2, '0');
+}
+
 export function normalizeCollectorSettings(raw = {}) {
   const collector = raw?.collector && typeof raw.collector === 'object' ? raw.collector : {};
   const notify = raw?.notify && typeof raw.notify === 'object' ? raw.notify : {};
