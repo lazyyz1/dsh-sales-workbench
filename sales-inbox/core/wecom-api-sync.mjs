@@ -50,7 +50,7 @@ export function createWeComApiSync({ readConfig, listLeads, ingestNewCustomer, a
     await inFlight;
     return health();
   }
-  return { state: () => states.get(readConfig().corpId) || {}, start() { active = true; }, async stop() { active = false; await inFlight; },
+  return { state: () => { const id = readConfig().corpId; return typeof id === 'string' && id ? states.get(id) || {} : {}; }, start() { active = true; }, async stop() { active = false; await inFlight; },
     async restart() { await inFlight; due = 0; return health(); },
     ensure: () => poll(true), tick: () => poll(), health };
 }
