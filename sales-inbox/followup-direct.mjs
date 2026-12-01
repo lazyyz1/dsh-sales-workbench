@@ -3,6 +3,7 @@
 import { randomUUID } from 'node:crypto';
 import { RequestError } from './core/request-error.mjs';
 import { followupPromptLines, followupWriteArgs } from './followup-harness.mjs';
+import { followupQuoteFits } from './customer-followup.mjs';
 
 const toolOnly = /先调用读取工具。|用输入版本调用保存并发布工具/;
 export const directFollowupInstructions = [
@@ -13,9 +14,11 @@ export const directFollowupInstructions = [
     notes: followupWriteArgs.properties.notes, minutes: followupWriteArgs.properties.minutes }),
 ].join('\n');
 
-const quoteList = value => (Array.isArray(value) ? value : [])
-  .filter(item => item && typeof item.ref === 'string' && typeof item.text === 'string' && item.text.trim())
-  .map(item => ({ ref: item.ref.slice(0, 220), text: item.text.slice(0, 220) })).slice(0, 4);
+// 原话对不上来源或说话人的引用直接丢掉，免得一条错引用让整份档案保存失败
+const quoteList = (value, sources, kind) => (Array.isArray(value) ? value : [])
+  .filter(item => item && typeof item.ref === 'string' && typeof item.text === 'string' && item.text.trim() &&
+    followupQuoteFits(sources.get(item.ref), item.text.slice(0, 220), kind))
+  .map(item => ({ ref: item.ref, text: item.text.slice(0, 220) })).slice(0, 4);
 const shortString = (value, max = 220) => typeof value === 'string' ? value.slice(0, max) : undefined;
 
 /** 把模型结果整理成保存接口要的结构：每个单元一条，缺的补空纪要，多的丢掉 */
@@ -24,21 +27,24 @@ export function directFollowupArgs(result, context) {
     .map(note => [note.unit, note]));
   const notes = (context.units || []).map(unit => {
     const note = raw.get(unit.id) || {};
-    const entry = { unit: unit.id, customer: quoteList(note.customer), sales: quoteList(note.sales),
-      results: quoteList(note.results), blockers: quoteList(note.blockers) };
+    const sources = new Map((unit.sources || []).map(source => [source.ref, source]));
+    const entry = { unit: unit.id, ...Object.fromEntries(['customer', 'sales', 'results', 'blockers']
+      .map(kind => [kind, quoteList(note[kind], sources, kind)])) };
     for (const key of ['title', 'summary', 'suggestion']) {
       const text = shortString(note[key], key === 'title' ? 80 : 220);
       if (text) entry[key] = text;
     }
     if (Array.isArray(note.factsUpdated)) entry.factsUpdated = note.factsUpdated.filter(item => typeof item === 'string').map(item => item.slice(0, 120)).slice(0, 4);
     if (Array.isArray(note.purchaseIds)) entry.purchaseIds = note.purchaseIds.filter(item => typeof item === 'string').slice(0, 8);
-    if (context.mode === 'conversation') entry.keep = note.keep === true;
-    else if (typeof note.keep === 'boolean') entry.keep = note.keep;
+    // keep 只有销售选中的单元才收；会话整理必须给，且没有可核对原话时只能算没有新进展
+    if (context.mode === 'conversation') {
+      entry.keep = note.keep === true && ['customer', 'sales', 'results'].some(kind => entry[kind].length);
+    } else if (unit.selected && typeof note.keep === 'boolean') entry.keep = note.keep;
     if (context.mode === 'retrospective') {
       const review = note.retrospective || {};
       Object.assign(entry, { customer: [], sales: [], results: [], blockers: [], retrospective: {
         effective: shortString(review.effective) || '', gap: shortString(review.gap) || '', next: shortString(review.next) || '',
-        evidence: quoteList(review.evidence) } });
+        evidence: quoteList(review.evidence, sources, 'retrospective') } });
     }
     return entry;
   });

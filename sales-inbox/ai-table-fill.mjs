@@ -124,6 +124,23 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
     };
   }
 
+  // 记住每位客户在总表里的行，新客播报直接链到这一行
+  let recordIds = { key: '', rows: new Map() };
+  function remember(config, entries) {
+    const key = targetKey(config);
+    if (recordIds.key !== key) recordIds = { key, rows: new Map() };
+    for (const [id, recordId] of entries) recordIds.rows.set(id, recordId);
+  }
+  function recordUrl(id) {
+    const config = settings();
+    const recordId = config && recordIds.key === targetKey(config) && recordIds.rows.get(id);
+    if (!recordId) return '';
+    const url = new URL('https://feishu.cn/base/' + config.base);
+    url.searchParams.set('table', config.table);
+    url.searchParams.set('record', recordId);
+    return url.href;
+  }
+
   async function existingRows(app, config, stopped) {
     const { base, table } = config;
     const idField = aiTableColumn(config.fieldMap, '客户编号');
@@ -147,6 +164,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
         if (rows.has(id)) throw new Error('客户跟进总表有重复客户编号，请处理后重试');
         rows.set(id, item.record_id);
       }
+      remember(config, rows);
       pageToken = data.has_more ? data.page_token : '';
       if (data.has_more && (typeof pageToken !== 'string' || !pageToken.trim() || cursors.has(pageToken))) {
         throw new Error('客户跟进总表分页游标缺失或重复');
@@ -198,6 +216,9 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
     if (ids.size !== records.length || (action === 'batch_update' && records.some(item => !ids.has(item.record_id)))) {
       throw new Error('客户跟进总表写入批次返回的记录编号有误');
     }
+    if (action === 'batch_create') {
+      remember(config, records.map((record, index) => [record.fields.客户编号, returned[index].record_id]).filter(([id]) => id));
+    }
     return returned.length;
   }
 
@@ -226,7 +247,9 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
           // 尚无可用沟通内容，只更新基本信息。
           report.skipped++;
           const recordId = rows.get(lead.id);
+          // 没聊天的客户也刷新等级：没采到聊天显示「待评估」，不再停在导入时的「还没定」
           if (recordId) updates.push({ record_id: recordId, fields: { 客户: clip(lead.name, 100) || lead.id, 负责销售: clip(lead.owner?.name, 50),
+            ...(gradeView && { 等级: basicGrade(lead) }),
             第一次回复: firstReplyText(responses.get(lead.id)), 移交记录: transferText(lead), ...statusFields(lead) } });
           continue;
         }
@@ -339,7 +362,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
     await run({ reason: 'schedule', stopped });
   }
 
-  return { tick, basics, run, status: () => {
+  return { tick, basics, run, recordUrl, status: () => {
     const config = settings();
     if (!config) return { ...unconfigured, running: false };
     const { last, lastReportTarget, lastRunDate, lastTarget } = readState();

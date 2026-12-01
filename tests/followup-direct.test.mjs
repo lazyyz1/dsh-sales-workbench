@@ -4,7 +4,9 @@ import { createDirectFollowupRunner, directFollowupArgs, directFollowupInstructi
 import { collectAfterCutoff } from '../sales-inbox/collector/protocol.mjs';
 import { RequestError } from '../sales-inbox/core/request-error.mjs';
 
-const context = { inputVersion: 'v1', units: [{ id: 'u1', sources: [{ ref: 'R1' }] }, { id: 'u2', sources: [{ ref: 'R2' }] }] };
+const context = { inputVersion: 'v1', units: [
+  { id: 'u1', sources: [{ ref: 'R1', from: '客户', text: '这个课多少钱 a' }] },
+  { id: 'u2', sources: [{ ref: 'R2', from: '销售', text: '我们有周末班和晚班' }] }] };
 
 test('direct follow-up instructions ask for JSON and drop tool-calling steps', () => {
   assert.match(directFollowupInstructions, /只输出一个 JSON 对象/);
@@ -25,6 +27,31 @@ test('model notes are reshaped to one entry per unit with clean quotes', () => {
   assert.equal(args.notes[0].title, '客户问价格');
   assert.deepEqual(args.notes[1], { unit: 'u2', customer: [], sales: [], results: [], blockers: [] });
   assert.deepEqual(args.minutes, { tldr: '客户在问价格' });
+});
+
+test('keep only goes on selected units, matching the save check', () => {
+  const plain = directFollowupArgs({ notes: [{ unit: 'u1', keep: true }, { unit: 'u2', keep: false }] }, context);
+  assert.deepEqual(plain.notes.map(note => 'keep' in note), [false, false]);
+  const selected = { ...context, units: [{ ...context.units[0], selected: true }, context.units[1]] };
+  assert.deepEqual(directFollowupArgs({ notes: [{ unit: 'u1', keep: true }, { unit: 'u2', keep: true }] }, selected)
+    .notes.map(note => note.keep), [true, undefined]);
+});
+
+test('quotes that do not match the source text or speaker are dropped before saving', () => {
+  const args = directFollowupArgs({ notes: [
+    { unit: 'u1', customer: [{ ref: 'R1', text: '多少钱' }, { ref: 'R1', text: '客户没说过的话' }], results: [{ ref: 'R9', text: '多少钱' }] },
+    { unit: 'u2', customer: [{ ref: 'R2', text: '周末班' }], sales: [{ ref: 'R2', text: '周末班和晚班' }] },
+  ] }, context);
+  assert.deepEqual(args.notes[0].customer, [{ ref: 'R1', text: '多少钱' }]);
+  assert.deepEqual(args.notes[0].results, []);
+  assert.deepEqual(args.notes[1].customer, []);
+  assert.deepEqual(args.notes[1].sales, [{ ref: 'R2', text: '周末班和晚班' }]);
+});
+
+test('conversation keep without any checkable quote becomes no progress', () => {
+  const args = directFollowupArgs({ notes: [{ unit: 'u1', keep: true, customer: [{ ref: 'R1', text: '编的' }] },
+    { unit: 'u2', keep: true, sales: [{ ref: 'R2', text: '晚班' }] }] }, { ...context, mode: 'conversation' });
+  assert.deepEqual(args.notes.map(note => note.keep), [false, true]);
 });
 
 test('conversation mode always says keep, retrospective mode keeps only the review', () => {
@@ -68,4 +95,26 @@ test('daily collection moves to just after the daily report cutoff', () => {
   assert.equal(collectAfterCutoff('', '21:30'), '21:35');
   assert.equal(collectAfterCutoff('18:30', '23:57'), '23:59');
   assert.equal(collectAfterCutoff('18:30', undefined), '18:30');
+});
+
+test('direct runner output passes the real follow-up save check and publishes', async t => {
+  const { fixture, owner } = await import('./fixtures/followup-data.mjs');
+  const env = fixture(t);
+  const task = env.request(true);
+  const claimed = env.service.claim(task.id);
+  const runner = createDirectFollowupRunner({ hasModel: () => true, model: () => 'deepseek-chat',
+    generate: async ({ context: input }) => ({ model: 'deepseek-chat', result: {
+      notes: input.units.map(unit => {
+        const customer = unit.sources.find(source => source.from === '客户');
+        const seller = unit.sources.find(source => source.from === '销售');
+        return { unit: unit.id, title: '客户要销售工作台', summary: '客户说老师会漏跟进', keep: true,
+          customer: [customer && { ref: customer.ref, text: customer.text.slice(0, 8) }, { ref: customer?.ref, text: '客户没说过的话' }].filter(Boolean),
+          sales: seller ? [{ ref: seller.ref, text: seller.text }] : [], results: [], blockers: [] };
+      }),
+      minutes: { tldr: '客户想要销售工作台，下一步约时间看流程。' },
+    } }) });
+  const result = await runner.run(claimed, env.service.service);
+  assert.deepEqual(result.failures, []);
+  assert.equal(env.service.source.tasks.get(task.id).state, 'saved');
+  assert.ok(env.view(owner.id).version);
 });

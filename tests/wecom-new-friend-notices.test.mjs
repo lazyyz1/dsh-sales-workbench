@@ -107,3 +107,20 @@ test('the cloud reminder starts when the new-friend group is first seen and link
   assert.equal(sent.length, 1);
   assert.ok(sent[0].text.endsWith('查看客资　https://sales.example.test/sales/team?customer=' + encodeURIComponent(after.id)));
 });
+
+test('a cloud notice waits for the master table row and then links to it', async () => {
+  const cloud = newFriendReminder({ original: false, cloud: true, chatId, stored: undefined, routed: false,
+    linesSince: undefined, groupSince: () => iso(start) });
+  const after = lead('after', start + 60000);
+  let row = '';
+  const sent = [];
+  const notices = createNewFriendNotices({ storage: { doc: () => new Map(), transaction: fn => fn() },
+    readConfig: () => ({ ...cloud, chatId }), loadLeads: () => [after], now: () => start + 120000,
+    recordLink: () => row, async send(message) { sent.push(message); return 'om_cloud'; } });
+  await notices.tick();
+  assert.equal(sent.length, 0);
+  row = 'https://feishu.cn/base/newBase?table=tblNew&record=recAfter';
+  await notices.tick();
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].text.endsWith('查看客资　' + row));
+});
