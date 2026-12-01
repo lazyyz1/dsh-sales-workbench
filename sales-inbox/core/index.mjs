@@ -232,8 +232,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const apiKey = () => readApiKey(env, useHarnessModel);
   const hasModel = () => Boolean(apiKey());
   const modelOptions = () => ({ apiKey: apiKey(), fetchImpl, model: profileModel(env) });
-  // 客户 SABC 评级：只看聊天记录，不依赖知识库和产品列表
+  // 客户 SABC 评级：只看聊天记录，不依赖知识库和产品列表；云端未装采集助手的销售名下无聊天客户不判 C
   const chatGrading = createChatGrading({ storage, load: () => load(), readMessages, hasModel, now, logger,
+    hasChats: lead => hostArchiveCollection || Boolean(lead?.owner?.id &&
+      devices.list(lead.owner.id).some(device => Number.isFinite(device.firstSuccessAt) || Number.isFinite(device.lastCompletedAt))),
     generate: input => generateCustomerAnalysis(input, modelOptions()) });
   const fieldVersion = originalCustomers() ? dossierConfig.fieldsVersion || 'validated-original-columns-v1' : 'local-dossier-v1';
   const unifiedAnalysis = () => customerAnalysis;

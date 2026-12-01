@@ -80,7 +80,7 @@ export function manualChatGrade(lead, lastCustomerAt) {
 
 const shortDate = value => { const at = ms(value); if (!at) return ''; const d = new Date(at + 8 * 3600000); return (d.getUTCMonth() + 1) + '月' + d.getUTCDate() + '日'; };
 
-export function createChatGrading({ storage, load, readMessages, generate, hasModel = () => true, now = Date.now, logger = console,
+export function createChatGrading({ storage, load, readMessages, generate, hasModel = () => true, hasChats = () => true, now = Date.now, logger = console,
   scanEvery = 5 * 60000, perTick = 2 }) {
   const records = storage.doc('chat-grades');
   let lastScan = -Infinity;
@@ -95,6 +95,9 @@ export function createChatGrading({ storage, load, readMessages, generate, hasMo
     }
     if (!row) return { grade: '待评估', source: '', reason: '还没评估', at: null, change: '' };
     if (!row.customerCount) {
+      if (!hasChats(lead)) {
+        return { grade: '待评估', source: '', reason: '负责销售尚未采集聊天记录', at: null, change: changeText(row) };
+      }
       const entered = ms(lead.enteredAt) || ms(row.firstSeenAt) || now();
       return (now() - entered) / day >= chatGradeRules.pendingDays
         ? { grade: 'C', source: '规则', reason: '加好友后 ' + chatGradeRules.pendingDays + ' 天以上一直没回话', at: row.scannedAt, change: changeText(row) }
