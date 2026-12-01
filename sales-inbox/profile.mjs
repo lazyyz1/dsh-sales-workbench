@@ -341,6 +341,14 @@ export async function generateCustomerAnalysis({ instructions, messages, days, c
     { model: model || configuredModel, fetchImpl, temperature: 0, maxTokens: evidenceOnly ? 6000 : 12000, thinking: { type: 'disabled' } });
 }
 
+// 一户一档纪要：云端没有 Harness 时由工作台直接请求模型，只返回 JSON，保存仍走档案服务的校验
+export async function generateFollowupNotes({ instructions, context, signal },
+  { apiKey = readApiKey(), fetchImpl = fetch, model } = {}) {
+  if (!apiKey) throw Object.assign(new Error('未配置模型'), { code: 'NO_MODEL' });
+  return completeChatJson(apiKey, instructions, context, { fetchImpl, model, signal: signal || AbortSignal.timeout(90000),
+    temperature: 0.2, maxTokens: 6000, thinking: { type: 'disabled' } });
+}
+
 export async function generateCaseDraft({ review, portrait, nextAction },
   { apiKey = readApiKey(), fetchImpl = fetch, model } = {}) {
   if (!apiKey) throw Object.assign(new Error('未配置模型'), { code: 'NO_MODEL' });

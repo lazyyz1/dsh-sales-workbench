@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { generateCaseDraft, generateChatWorkspaceAnalysis, generateCustomerAnalysis, labelRecordingSpeakers, profileModel, readApiKey } from '../profile.mjs';
+import { generateCaseDraft, generateChatWorkspaceAnalysis, generateCustomerAnalysis, generateFollowupNotes, labelRecordingSpeakers, profileModel, readApiKey } from '../profile.mjs';
 import { noContactPermission, readWeComSyncState as readSyncState } from '../status.mjs';
 import { createChatWorkspace } from '../chat-workspace.mjs';
 import { createLocalWeComChats } from '../local-wecom-chats.mjs';
@@ -50,6 +50,8 @@ import { legacyRetiredTable } from '../retired-tables.mjs';
 import { createFeishuTargets } from './feishu-targets.mjs';
 import { reply } from './http.mjs';
 import { createHarnessAdminGate } from './harness-admin.mjs';
+import { createDirectFollowupRunner } from '../followup-direct.mjs';
+import { collectAfterCutoff, normalizeCollectorSettings } from '../collector/protocol.mjs';
 import { routeSpecs } from './routes.mjs';
 import { createWorkbenchConfig, readLegacyConfig, readLegacyDeployment } from '../workbench-config.mjs';
 import { createSandbox } from '../sandbox.mjs';
@@ -494,7 +496,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const r4 = createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, wecomLogin, storage, logger, profile, quality });
   followup = createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, dossiers, gradeSuggestions,
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
-    harness: config.followupHarness, canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
+    // 云端只有工作台、没有 Harness 也没接任务桥时，一户一档直接用工作台配置的模型来写
+    harness: config.followupHarness || (!config.followupBridge ? createDirectFollowupRunner({ hasModel, model: () => profileModel(env),
+      generate: input => generateFollowupNotes(input, modelOptions()) }) : undefined), canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
     isSandbox: () => sandbox.settings().enabled, folder, now, companyIdentity, accessTokenFor: feishuLogin.followupAccessToken,
     aiExecution: ai, autoPublish, workbenchOrigin, dateFor, env, targets: feishuTargets, listLeads: () => load(), gradeFor: lead => chatGrading.view(lead).grade,
     analysisFor: lead => unifiedAnalysis()?.latest(lead) || null });
@@ -729,6 +733,16 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ] : []),
     ...(platform.hasSubscribers ? [['platform-outbox', 2000, platform.drain, '平台事件投递失败']] : []),
     ...(!config.audioBridge && !portraitAcceptance ? [['audio-transcription', 2000, recordings.tick, '录音转写任务处理失败']] : []),
+    ...(!portraitAcceptance ? [['collector-after-cutoff', 60000, () => {
+      if (storage.readOnly || sandbox.settings().enabled) return;
+      const worker = readSyncConfig();
+      const collector = normalizeCollectorSettings(worker);
+      const dailyAt = collector.mode === 'daily_once' && collectAfterCutoff(collector.dailyAt, readProfile().daily?.cutoff);
+      if (dailyAt && dailyAt !== collector.dailyAt) {
+        writeSyncConfig({ ...worker, collector: { ...worker.collector, dailyAt } });
+        logger.log('[sales-inbox] 每日采集时间已调到日报截点之后 ' + dailyAt);
+      }
+    }, '每日采集时间对齐失败']] : []),
     ...(!portraitAcceptance ? [['chat-grading', 60000, stopped => chatGrading.tick(stopped), '客户评级任务暂时无法处理']] : []),
     ...(!portraitAcceptance ? [['notifications', 15000, async stopped => {
       const tenant = companyIdentity()?.tenantKey;
