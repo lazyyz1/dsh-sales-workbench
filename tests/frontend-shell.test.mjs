@@ -88,25 +88,35 @@ test('notification settings show both group fields, follow-up tiers and a separa
     '跟进未回复第 2 档（分钟）', '两个播报共用一群', '保存并检测', '发一条演练卡片到群']) assert.ok(text(tree).includes(label), label);
 });
 
-test('the setup wizard renders steps, masks secrets and shows fixes for failed checks', () => {
+test('the connection overview puts problems first, and a step masks secrets and shows fixes for failed checks', () => {
   const { SetupWizard } = loadTeamFactory(['SetupWizard']);
-  const tree = render({ tag: SetupWizard, props: { initial: { overall: 'warn', sandbox: false, steps: [
+  const initial = { overall: 'warn', steps: [
     { id: 'feishu', title: '公司飞书', status: 'ok', fields: [], checks: [] },
     { id: 'wecom', title: '企业微信', status: 'warn', summary: '有 1 位成员没有客户联系权限',
       fields: [{ key: 'secret', label: '客户联系 Secret', type: 'secret', value: { set: true } }],
       copy: [{ label: '本机出口 IP', value: '203.0.113.5' }],
       checks: [{ id: 'perm', label: '有 1 位成员没有客户联系权限', status: 'warn', fix: '把成员加进可使用成员' }] },
-  ] } }, children: [] });
-  const output = text(tree);
-  assert.match(output, /已完成 1 \/ 2 步/);
-  assert.match(output, /企业微信/);
+  ] };
+  const sections = [['connect', '连接', '公司', 'plug', '工作台用到的外部服务。']];
+  // 「连接」总览：有问题的排前面、写清楚问题，正常的缩成小卡片；菜单上显示要处理的项数
+  const overview = render({ tag: SetupWizard, props: { initial, sections, section: 'connect' }, children: [] });
+  const issues = findAll(overview, node => node.props.className === 'sales-set-issue');
+  assert.equal(issues.length, 1);
+  assert.match(text(issues[0]), /企业微信.*有 1 位成员没有客户联系权限/);
+  assert.equal(findAll(overview, node => node.props.className === 'sales-set-ok').length, 1);
+  assert.match(text(overview), /1 项要处理/);
+  const current = findAll(overview, node => node.tag === 'button' && node.props['aria-current'] === 'page');
+  assert.match(text(current[0]), /连接1/);
+  // 点进一项：密钥不回显，配置后台要用的 IP 照常显示，没通过的检测写明怎么处理
+  const step = render({ tag: SetupWizard, props: { initial, sections, section: 'wecom' }, children: [] });
+  const output = text(step);
+  assert.match(output, /‹ 连接/);
   assert.match(output, /203\.0\.113\.5/);
   assert.match(output, /怎么处理：把成员加进可使用成员/);
-  const secret = findAll(tree, node => node.tag === 'input' && node.props.type === 'password')[0];
+  assert.doesNotMatch(output, /上一步/);
+  const secret = findAll(step, node => node.tag === 'input' && node.props.type === 'password')[0];
   assert.equal(secret.props.value, '');
   assert.equal(secret.props.placeholder, '已填写，留空表示不修改');
-  const current = findAll(tree, node => node.tag === 'button' && node.props['aria-current'] === 'step');
-  assert.equal(text(current[0]), '企业微信');
 });
 
 test('onboarding shows the next step with its action and hides when everything is done', () => {
@@ -116,7 +126,7 @@ test('onboarding shows the next step with its action and hides when everything i
     { id: 'installer', status: 'todo', action: { type: 'navigate', format: 'cmd', filename: '安装销售工作台.cmd',
       label: '打开安装说明', url: 'http://192.0.2.1/install' } }, { id: 'ready', status: 'todo' },
   ] }, children: [] });
-  assert.match(text(pending), /安装采集助手/);
+  assert.match(text(pending), /下载并安装同步助手/);
   const [link] = findAll(pending, node => node.tag === 'a' && node.props.href === 'http://192.0.2.1/install');
   assert.equal(text(link), '打开安装说明');
   assert.equal(link.props.download, undefined);
@@ -124,10 +134,11 @@ test('onboarding shows the next step with its action and hides when everything i
   assert.equal(done, null);
 });
 
-test('the sandbox banner only appears on a sandbox instance', () => {
-  const { SandboxBanner } = loadTeamFactory(['SandboxBanner']);
-  assert.equal(render({ tag: SandboxBanner, props: { sandbox: false }, children: [] }), null);
-  assert.match(text(render({ tag: SandboxBanner, props: { sandbox: true }, children: [] })), /测试实例/);
+test('the production workbench carries no test-mode banner, log page or test login', () => {
+  // 正式项目：测试模式横幅、「测试模式记录」设置页和测试身份登录都已删除
+  const client = buildClient();
+  assert.doesNotMatch(client, /function SandboxBanner|function SandboxLog|sandbox-log|测试模式记录/);
+  assert.doesNotMatch(client, /window\.confirm\(|window\.prompt\(/);
 });
 
 const component = (tag, props) => render({ tag, props, children: [] });
@@ -149,7 +160,8 @@ test('customer rows prioritize the plan, identify the latest speaker and fall ba
 
 test('conversation tabs expose review to supervisors and link only attributable portrait evidence', () => {
   assert.deepEqual(workspaceTabs(false).map(([, label]) => label), ['画像', '跟进', '回复', '资料']);
-  assert.deepEqual(workspaceTabs(true).map(([, label]) => label), ['画像', '跟进', '回复', '资料', '复盘']);
+  // 复盘并进了「跟进」页，主管看到的标签叫「跟进·复盘」
+  assert.deepEqual(workspaceTabs(true).map(([, label]) => label), ['画像', '跟进·复盘', '回复', '资料']);
   const quoted = [{ id: 'a', text: '我们想要培训课程，只用文字沟通' }, { id: 'b', text: '团队的预算是三万元' }];
   assert.equal(portraitEvidence('客户只接受文字沟通', quoted)?.id, 'a');
   assert.equal(portraitEvidence('次日发送报价', quoted), undefined);
@@ -243,7 +255,7 @@ test('team issues cover permission, late first response, claims, stale collectio
     onReports: view => opened.push(view) });
   for (const alert of alerts) alert.run();
   assert.deepEqual(opened, ['wecom', 'wu', 'claims', 'connection', 'daily']);
-  for (const fragment of ['客户联系', '首响用了 18 分钟', '3 个本机会话', '采集已超过', '日报尚未上传']) {
+  for (const fragment of ['客户联系', '首响用了 18 分钟', '3 段企微聊天还不知道是哪个客户的', '很久没同步了', '日报尚未上传']) {
     assert.ok(alerts.some(row => row.text.includes(fragment)), fragment);
   }
 });
@@ -254,12 +266,17 @@ test('settings render a single flat navigation for each role', () => {
     ['feishu','公司飞书'], ['wecom','企业微信'], ['tables','飞书表格'], ['notify','飞书群与提醒'], ['model','AI 模型'], ['staff','员工开通'],
   ].map(([id, title]) => ({ id, title, status: 'ok' })) };
   const common = { initial, onLogout() {}, renderSection: () => '内容' };
-  const admin = component(SetupWizard, { ...common, sections: [['people', '人员'], ['knowledge', '飞书知识库'], ['ai', 'AI 判定'], ['sandbox', '测试实例记录']] });
-  const sales = component(SetupWizard, { ...common, admin: false, section: 'collector', sections: [['collector', '我的采集'], ['connection', '接入检查']] });
+  // 一套设置，分「我的 / 公司 / 团队」；公司那几项连接合成一个「连接」，全部正常时不显示要处理的项数
+  const admin = component(SetupWizard, { ...common, sections: [
+    ['device', '电脑与同步', '我的', 'desktop'], ['connect', '连接', '公司', 'plug'], ['business', '客户规则', '公司', 'sliders'],
+    ['people', '人员', '团队', 'users'], ['quality', '行为抽查', '团队', 'shield']] });
+  const sales = component(SetupWizard, { ...common, admin: false, section: 'device', sections: [
+    ['device', '电脑与同步', '我的', 'desktop'], ['my-followup-location', '我的飞书目录', '我的', 'folder']] });
   const navigation = tree => findAll(tree, node => node.tag === 'nav');
   assert.equal(navigation(admin).length, 1);
-  assert.match(text(navigation(admin)[0]), /公司飞书企业微信飞书表格提醒AI 模型员工开通人员飞书知识库AI 判定测试实例记录退出登录/);
-  assert.equal(text(navigation(sales)[0]), '销售设置我的采集接入检查退出登录');
+  assert.equal(text(navigation(admin)[0]), '设置我的电脑与同步公司连接客户规则团队人员行为抽查退出登录');
+  assert.equal(text(navigation(sales)[0]), '设置我的电脑与同步我的飞书目录退出登录');
+  assert.doesNotMatch(text(navigation(admin)[0]), /测试|上一步/);
 });
 
 test('the employee only sees personal onboarding when company checks are incomplete', () => {
@@ -275,7 +292,7 @@ test('the employee only sees personal onboarding when company checks are incompl
   const [download] = findAll(pendingPage, node => node.tag === 'a' && text(node) === '下载 Windows 安装包（ZIP）');
   assert.equal(download.props.href, '/sales/team-api/collector?download=1');
   assert.equal(download.props.download, undefined);
-  assert.match(text(pendingPage), /40\.0 MB.*解压整个 ZIP.*InstallData.*安装采集助手\.cmd/);
+  assert.match(text(pendingPage), /40\.0 MB.*解压整个 ZIP.*InstallData.*安装同步助手\.cmd/);
   assert.doesNotMatch(text(pendingPage), /App Secret|查看公司接入/);
   const complete = loadTeamFactory(['OnboardingSteps'], { onboarding: { steps: steps.map(step => ({ ...step, status: 'done' })) } });
   assert.equal(findAll(component(complete.SalesPanel, { initialData }), node => node.props.className === 'sales-page').length, 1);
@@ -291,8 +308,8 @@ test('the admin workbench stays open and everyday settings expose the company wi
   assert.doesNotMatch(text(workbench), /部分公司接入项待检查/);
   const normal = loadTeamFactory([], { href: 'http://localhost/sales/team?collector=1' });
   const settings = component(normal.SalesPanel, { initialData });
-  assert.match(text(settings), /人员离职.*设备管理/);
-  for (const label of ['公司飞书', 'AI 判定', '测试实例记录', '飞书知识库']) assert.ok(text(settings).includes(label), label);
+  for (const label of ['电脑与同步', '连接', '客户规则', 'AI 与跟进档案', '销售资料库', '人员']) assert.ok(text(settings).includes(label), label);
+  assert.doesNotMatch(text(settings), /测试实例记录/);
   const maintenance = loadTeamFactory([], { href: 'http://localhost/sales/team?setup=1' });
   assert.match(text(component(maintenance.SalesPanel, { initialData })), /公司飞书/);
 });
@@ -393,7 +410,7 @@ test('collector requests turn an empty endpoint error into readable feedback', a
   const { collectorRequest } = loadTeamFactory(['collectorRequest'], {
     fetch: async () => new Response(null, { status: 405 }),
   });
-  await assert.rejects(collectorRequest({ action: 'request-sync' }), /无法读取采集助手回执/);
+  await assert.rejects(collectorRequest({ action: 'request-sync' }), /无法读取同步助手回执/);
 });
 
 test('chat and settings can wait for the same identified device receipt', async () => {
@@ -412,7 +429,7 @@ test('chat and settings can wait for the same identified device receipt', async 
   });
   assert.equal(collectorChoices([{ id: 'old', state: 'offline' }, { id: 'computer', state: 'ok' }]).chosen.id, 'computer');
   assert.equal(collectorChoices([{ id: 'a', state: 'ok' }, { id: 'b', state: 'ok' }]).chosen, null);
-  assert.equal(await syncCollectorDevice('computer', new AbortController().signal, text => messages.push(text)), '已采集并同步 4 条新增消息。');
+  assert.equal(await syncCollectorDevice('computer', new AbortController().signal, text => messages.push(text)), '已同步 4 条新增消息。');
   assert.deepEqual(calls, [{ action: 'request-sync', id: 'computer' }, null, null]);
-  assert.match(messages.join(' '), /等待.*正在读取和同步/);
+  assert.match(messages.join(' '), /等这台电脑.*正在读取聊天/);
 });

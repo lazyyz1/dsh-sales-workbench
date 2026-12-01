@@ -305,11 +305,15 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   assert.deepEqual([writes[1].成交单数, writes[1].成交金额, writes[1].收款金额], [1, 200, 100]);
   assert.equal(service.reviewRows(now, historicalDate)[0].receipt.revision, 2);
   const write = async action => await service(post('https://fixture.test/daily', { action, date: historicalDate }), owner.id);
+  // 定版：内容没变就不重写飞书，只在本地锁住；之后数据再变，自动上传也不能覆盖人工定版
   assert.equal((await write('daily-finalize')).status, 200);
+  assert.equal(writes.length, 2);
+  assert.equal(service.reviewRows(now, historicalDate)[0].receipt.mode, 'manual');
   late = false;
   await service.tick();
-  assert.equal(writes.length, 3);
+  assert.equal(writes.length, 2);
   assert.equal((await write('daily-withdraw')).status, 200);
+  assert.equal(writes.length, 3);
   assert.equal(writes.at(-1).数据状态, '已撤回');
   assert.equal(service.reviewRows(now, historicalDate)[0].receipt.mode, 'withdrawn');
 });
