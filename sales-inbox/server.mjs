@@ -8,7 +8,7 @@ import { createWorkbenchCore } from './core/index.mjs';
 import { reply } from './core/http.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { routeFor } from './core/routes.mjs';
-import { localRequest, writeResponse } from './node-http.mjs';
+import { localRequest, trustedHarnessOrigins, writeResponse } from './node-http.mjs';
 import { createSalesGateway } from './sales-team-gateway.mjs';
 import { createServiceLogger } from './service-log.mjs';
 import { createFollowupBridgeServer, followupBridgePath } from './followup-bridge.mjs';
@@ -87,6 +87,20 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   async function dispatch(request, trustedTeam = false) {
     const path = new URL(request.url).pathname;
     if (trustedTeam ? bossWeb(path) : [bossBoardApiPath, bossBoardSalesApiPath].includes(path)) return bossBoard.handleWeb(request);
+    if (!trustedTeam && path === '/internal/office-session') {
+      if (!isHarness(request)) return reply(401, { error: '需要 Harness 服务身份' });
+      if (request.method !== 'GET') return reply(405, { error: '只允许读取' });
+      const resolved = await core.bossBoardHost.resolveTeamActor(request);
+      if (resolved instanceof Response) return resolved;
+      const roles = Array.isArray(resolved.roles) ? resolved.roles : [];
+      const isAdmin = roles.includes('super_admin') || roles.includes('admin');
+      return reply(200, {
+        personId: resolved.realActorId,
+        roles,
+        isAdmin,
+        tenantId: resolved.tenantId || null,
+      });
+    }
     if (!trustedTeam && bossHarness.has(path)) {
       if (!isHarness(request)) return reply(401, { error: '需要 Harness 服务身份' });
       if (request.method !== 'GET') return reply(405, { error: '只允许读取' });
@@ -115,9 +129,10 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     return core.routes.get(spec.path)(request);
   }
 
+  const trustedOrigins = trustedHarnessOrigins(options.env || process.env);
   const server = createServer({ headersTimeout: 8000, requestTimeout: 20000 }, async (req, res) => {
     try {
-      const request = localRequest(req);
+      const request = localRequest(req, 'http:', trustedOrigins);
       await writeResponse(res, await dispatch(request), req.method);
     } catch (error) {
       if (!(error instanceof RequestError)) logger.error('[sales-inbox] 独立入口请求失败', error.code || error.name);
