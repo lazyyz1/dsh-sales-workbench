@@ -278,7 +278,7 @@ export function followupWorth({ messages, analysis, grade }) {
 export function createCustomerFollowup({ storage, getLead, readMessages, readRecordings, dossierFor, ratingFor = () => null,
   appointmentsFor = () => [], readTarget = () => null, ownerLocationFor = () => null, harness, status = () => harness?.status(), publish,
   publicationBlock = () => '', now = Date.now, dateFor, credentialEpoch, aiExecution, autoPublish = () => true,
-  listLeads = () => [], analysisFor = () => null, autoEnrollEvery = 5 * 60000, autoEnrollLimit = 10 }) {
+  listLeads = () => [], analysisFor = () => null, gradeFor = null, autoEnrollEvery = 5 * 60000, autoEnrollLimit = 10 }) {
   const files = storage.doc('customer-followup');
   const versions = storage.doc('customer-followup-versions');
   const tasks = storage.doc('customer-followup-tasks');
@@ -583,6 +583,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     manualWork = withBrowserWrite(undefined, () => tick({ id })).catch(() => {});
   }
   function gradeOf(lead) {
+    if (gradeFor) { try { return gradeFor(lead) || ''; } catch { return ''; } }
     let rating = null;
     try { rating = ratingFor(lead); } catch { rating = null; }
     const deal = rating?.active || (rating?.items?.length === 1 ? rating.items[0] : null);

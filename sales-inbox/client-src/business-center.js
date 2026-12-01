@@ -69,16 +69,6 @@
           else delete fields[name];
           configure('feishu', group, fields);
         } });
-      const signalNames = { fit: '需求和产品对得上', planAccepted: '认可了方案', quoteAccepted: '接受了报价', funds: '钱的问题能解决',
-        decision: '知道谁拍板', buy: '说了什么时候买', progress: '在往前推进', interest: '问了具体问题', budget: '说过预算', low: '说过不急 / 意向低' };
-      const gradeHint = { S: '马上能成交', A: '很有希望', B: '在了解比较', C: '暂时不急' };
-      const signalPicker = (grade, values) => h('div', { className: 'sales-signal-row', key: grade },
-        h('div', { className: 'sales-signal-head' }, h('b', { 'data-grade': grade }, grade), h('span', null, grade + ' 级 · ' + (gradeHint[grade] || '')),
-          h('small', null, '要同时满足勾选的条件')),
-        h('div', { className: 'sales-signal-chips' }, ...Object.entries(signalNames).map(([key, label]) =>
-          h('label', { key, className: 'sales-signal-chip', 'data-on': values.includes(key) },
-            h('input', { type: 'checkbox', checked: values.includes(key), disabled: busy, onChange: event => configure('grading', 'signals',
-              { ...draft.grading.signals, [grade]: event.target.checked ? [...values, key] : values.filter(item => item !== key) }) }), label))));
       const stageNames = { initial: '刚加上时要问', evaluation: '了解需求时要问', proposal: '报价时要问' };
       return h('div', { className: 'sales-daily sales-business-center', key: saved.revision },
         caption('这里定的是全公司的规则：卖哪些产品、客户怎么分 S/A/B/C、销售必须问哪些问题。改完记得点最下面的「保存」。'),
@@ -108,9 +98,16 @@
             ...preview.aliases.map(row => caption('「' + row.alias + '」同时指向 ' + row.productIds.join('、'), { key: row.alias })),
             h('ul', { className: 'sales-items' }, ...preview.opportunities.map(row =>
               h('li', { key: row.leadId + row.opportunityId }, row.name + ' → ' + (row.productId || '对不上')))))),
-        group('客户怎么分 S / A / B / C',
-          caption('AI 看聊天时，满足下面勾选的条件，就建议定成这个等级。从 S 往下看，先满足哪级就是哪级。'),
-          ...Object.entries(draft.grading.signals).map(([grade, values]) => signalPicker(grade, values))),
+        group('客户怎么分 S / A / B / C（全公司统一标准，只看聊天记录）',
+          caption('这是固定标准，不用设置，也不看知识库。AI 每天按它给客户定级，并写出客户原话作依据；主管可以在客户上手动改，改了以人工为准，客户再说新的话时重新评。'),
+          ...[['S', '即将成交', '明确说要买、要报名、要付款；在谈具体价格、优惠、付款方式、合同或开课时间；已约好签约、付款或到场（满足任意一条）'],
+            ['A', '高意向', '说清了自己的具体需求或问题，并且主动问了方案、价格、课程内容、时间安排等细节'],
+            ['B', '有兴趣待培养', '有回应、有兴趣但需求还不明确；在比较观望；或说先放一放、过段时间再说'],
+            ['C', '低意向或无效', '只有寒暄、表情、好的收到；明确说不需要；同行、广告、找错人；加好友后 3 天以上一直没回']]
+            .map(([grade, name, rule]) => h('div', { className: 'sales-signal-row', key: grade },
+              h('div', { className: 'sales-signal-head' }, h('b', { 'data-grade': grade }, grade), h('span', null, grade + ' 级 · ' + name)),
+              caption(rule))),
+          caption('自动降级：S、A 客户超过 7 天没回话降一级；B 客户超过 14 天没回话降为 C。刚加好友还没回话的显示「待回复」。')),
         group('销售必须问的问题',
           caption('AI 抽查聊天时，会看销售有没有问到这些。用顿号隔开。'),
           ...Object.entries(draft.quality.discovery).map(([stage, values]) => list(stageNames[stage] || stage,
@@ -158,7 +155,6 @@
           group('其他',
             text('时区', draft.timezone, value => update('timezone', value)),
             number('飞书资料缓存多久（秒）', draft.knowledge.ttlSeconds, value => configure('knowledge', 'ttlSeconds', value), 0, 3600),
-            text('定级规则版本号', draft.grading.ruleVersion, value => configure('grading', 'ruleVersion', value)),
             text('抽查规则版本号', draft.quality.ruleVersion, value => configure('quality', 'ruleVersion', value)))),
         h('div', { className: 'sales-actions sales-config-save' },
           button(busy ? '正在保存…' : '保存', { className: 'sales-button sales-primary', disabled: busy, onClick: () => void submit('save') }),

@@ -19,6 +19,7 @@ import { RequestError } from './request-error.mjs';
 import { createWeComEnvironment } from './wecom-environment.mjs';
 import { createAccountServices, createAccountsRoute } from './accounts.mjs';
 import { createLeadServices, createLeadCallback } from './leads.mjs';
+import { createChatGrading } from '../chat-grading.mjs';
 import { createAnalysisProjections, createAnalysisServices, analyzeLeads } from './analysis.mjs';
 import { createDailyGroupNotice, createDailyService, createReportServices } from './reports.mjs';
 import { createBusinessLines } from '../business-lines.mjs';
@@ -231,6 +232,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const apiKey = () => readApiKey(env, useHarnessModel);
   const hasModel = () => Boolean(apiKey());
   const modelOptions = () => ({ apiKey: apiKey(), fetchImpl, model: profileModel(env) });
+  // 客户 SABC 评级：只看聊天记录，不依赖知识库和产品列表
+  const chatGrading = createChatGrading({ storage, load: () => load(), readMessages, hasModel, now, logger,
+    generate: input => generateCustomerAnalysis(input, modelOptions()) });
   const fieldVersion = originalCustomers() ? dossierConfig.fieldsVersion || 'validated-original-columns-v1' : 'local-dossier-v1';
   const unifiedAnalysis = () => customerAnalysis;
   const { dossiers, gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews } =
@@ -408,7 +412,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     return { customers: customers.slice(0, 40), pendingLogin, denied };
   }
   // 每天 18:30 由 DeepSeek Harness 填写飞书「客户跟进总表」
-  const aiTable = createAiTableFill({ folder, load: () => load(), analysis: customerAnalysis, readMessages, readRecordings,
+  const aiTable = createAiTableFill({ folder, load: () => load(), analysis: customerAnalysis, readMessages, readRecordings, gradeView: lead => chatGrading.view(lead),
     settings: feishuTargets.aiTable, feishu: () => feishuTransport.application(), hasModel, now, dateFor, logger,
     firstResponses: leads => firstResponse.snapshot(leads), followStatusOf, deals,
     followupUrls: () => new Map(storage.doc('customer-followup-bindings').entries().filter(([, value]) => value?.url).map(([key, value]) => [key.split('|')[0], value.url])),
@@ -490,7 +494,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
     harness: config.followupHarness, canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
     isSandbox: () => sandbox.settings().enabled, folder, now, companyIdentity, accessTokenFor: feishuLogin.followupAccessToken,
-    aiExecution: ai, autoPublish, workbenchOrigin, dateFor, env, targets: feishuTargets, listLeads: () => load(),
+    aiExecution: ai, autoPublish, workbenchOrigin, dateFor, env, targets: feishuTargets, listLeads: () => load(), gradeFor: lead => chatGrading.view(lead).grade,
     analysisFor: lead => unifiedAnalysis()?.latest(lead) || null });
   function ownedLeadsFor(actor) {
     const id = actorId(actor);
@@ -540,7 +544,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       noContactPermission: noContactPermission(readWeComSyncState(), now()),
       collectionEmployees: collectionEmployees(), feishu: await checkFeishu() }),
   });
-  const leadServices = createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig,
+  const leadServices = createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig, chatGrading,
     chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
     callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, companyIdentity, followupResponse,
     retired: table => feishuTargets.retired(feishuTargets.table('wecom')?.base || feishuConfig.base, table).status === 'retired',
@@ -723,6 +727,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ] : []),
     ...(platform.hasSubscribers ? [['platform-outbox', 2000, platform.drain, '平台事件投递失败']] : []),
     ...(!config.audioBridge && !portraitAcceptance ? [['audio-transcription', 2000, recordings.tick, '录音转写任务处理失败']] : []),
+    ...(!portraitAcceptance ? [['chat-grading', 60000, stopped => chatGrading.tick(stopped), '客户评级任务暂时无法处理']] : []),
     ...(!portraitAcceptance ? [['notifications', 15000, async stopped => {
       const tenant = companyIdentity()?.tenantKey;
       if (tenant && !stopped()) mutes.expire(tenant);
