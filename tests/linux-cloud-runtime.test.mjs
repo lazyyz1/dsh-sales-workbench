@@ -138,6 +138,14 @@ test('Linux core polls under the scheduler, releases SQLite before network, and 
   await core.stop();
 });
 
+test('WeCom sync state is empty before a corp is configured instead of failing the notification task', async t => {
+  const { createWeComApiSync } = await import('../sales-inbox/core/wecom-api-sync.mjs');
+  const dataDir = init(t);
+  const daemon = createWeComApiSync({ storage: initializeWorkbench(dataDir), now: Date.now, logger: quiet, enabled: () => false,
+    readConfig: () => ({}), listLeads: () => [], ingestNewCustomer: () => ({}), applyLifecycle: () => ({}), fetchImpl: () => assert.fail('remote call') });
+  assert.deepEqual(daemon.state(), {});
+});
+
 test('core intakeSince recovers qualifying contacts after a baseline and when the cutoff moves earlier', async t => {
   const { createWeComApiSync } = await import('../sales-inbox/core/wecom-api-sync.mjs');
   const dataDir = init(t);

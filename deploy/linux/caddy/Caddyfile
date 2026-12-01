@@ -38,7 +38,7 @@
 		}
 		@home path / /sales
 		handle @home {
-			redir /sales/team 302
+			redir * /sales/team 302
 		}
 		handle /sales/team-api/recordings-upload {
 			request_body {
