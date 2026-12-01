@@ -127,3 +127,23 @@ test('the customer table takes the chat grade, basis, source, time and change, a
   assert.match(fields.评级依据, /客户说「怎么付款」/);
   assert.equal('评级时间' in fields, false, 'a column the table lacks is skipped');
 });
+
+test('customers whose salesperson has not collected chats yet stay 待评估 instead of becoming C after 3 days', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'chat-grading-no-collector-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const oldLead = { id: 'C-uncollected', name: '未采集客户', owner: { id: 'P-uncollected' }, enteredAt: iso(base - 10 * day) };
+  const collectedLead = { id: 'C-collected', name: '已采集未回客户', owner: { id: 'P-collected' }, enteredAt: iso(base - 10 * day) };
+  const grading = createChatGrading({
+    storage: initializeWorkbench(dir),
+    load: () => [oldLead, collectedLead],
+    readMessages: () => [],
+    hasChats: lead => lead.owner?.id === 'P-collected',
+    now: () => base,
+    logger: {},
+    generate: async () => { throw new Error('should not call model without customer messages'); },
+  });
+  await grading.tick();
+  assert.equal(grading.view(oldLead).grade, '待评估');
+  assert.match(grading.view(oldLead).reason, /尚未采集/);
+  assert.equal(grading.view(collectedLead).grade, 'C');
+});
