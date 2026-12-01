@@ -95,6 +95,7 @@ SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可�
 
 ## 备份、回滚与 HR 隔离
 
+- 日常备份：数据盘挂在 `/var/lib/dsh-sales`、备份盘挂在 `/backup` 后，安装 `deploy/linux/systemd/dsh-sales-backup.service` 与 `.timer` 并执行 `systemctl enable --now dsh-sales-backup.timer`。每晚 03:30 在线快照全部 SQLite（含人事库），连同其他数据文件和 `/etc/dsh-sales` 写到 `/backup/dsh-sales/<时间>/`，保留 14 天，不用停服务。备份和原数据在同一台机器上，只防误删和库损坏，不防整机故障；需要异地副本时再加云硬盘快照或对象存储。
 - 在维护窗口冻结业务附件与两库写入。运行 `node deploy/linux/migration/backup.mjs DATA_DIR NEW_BACKUP_DIR`。工具持有调度锁并用 SQLite 备份 API 生成快照。用 `verify.mjs` 复核完整性。按保留周期加密存储快照、独立密钥与附件，并定期演练恢复。
 - 回滚前停止目标入口及调度器，封存切换后的新增数据。回切前一发布目录时一并切回对应数据目录及密钥。回切 Windows 时从已验证的源快照与原密钥启动，再对账切换期间的新增数据。保持单边写入，检查进线、首响、客户列表、日报和老板看板。
 - 仍使用独立 HR 服务时，由单独的账号、端口、数据目录与签名密钥提供人事摘要。Boss Board 通过 `boss-board-departments.json` 接入，限制签发者、接收方、租户和角色。销售反代的 `/api/hr/*` 固定返回 404。 [部门 HTTP 合约](department-plugin-contract.md)

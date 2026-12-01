@@ -1,0 +1,10 @@
+[Unit]
+Description=DSH Sales daily data backup
+RequiresMountsFor=/var/lib/dsh-sales /backup
+
+[Service]
+Type=oneshot
+ExecStart=/bin/bash /opt/dsh-sales-workbench/deploy/linux/backup/dsh-backup.sh
+UMask=0077
+Nice=10
+IOSchedulingClass=idle
