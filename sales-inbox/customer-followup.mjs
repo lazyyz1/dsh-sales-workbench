@@ -144,6 +144,13 @@ function quoteMatches(sourceText, quoteText) {
   return b.length >= 2 && a.includes(b);
 }
 
+/** 和保存时同一套核对：原话能在来源里找到，客户/销售分类对得上说话人 */
+export function followupQuoteFits(source, text, kind) {
+  const quote = clean(text);
+  return Boolean(source && quote && quoteMatches(source.text, quote) &&
+    (kind !== 'customer' || source.from === '客户') && (kind !== 'sales' || ['销售', '补录'].includes(source.from)));
+}
+
 function quoteValue(value, sources, kind) {
   guard(Array.isArray(value) && value.length <= 4, 400, '纪要的依据格式有误');
   return value.map(quote => {
