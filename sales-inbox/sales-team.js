@@ -156,15 +156,20 @@ async function enterWorkbench(openConnectionGuide = false) {
       if (![404, 410].includes(error.status)) throw error;
     }
   }
-  const desktopOnboarding = desktop && data.person.role === 'sales' && data.viewMode !== 'sales';
+  let desktopOnboarding = desktop && data.person.role === 'sales' && data.viewMode !== 'sales';
   if (desktopOnboarding) {
     let linked = false;
     try {
       const status = await fetch('/sales/desktop/wecom-onboarding', { signal: AbortSignal.timeout(8000) });
-      if (status.ok) linked = Boolean((await status.json()).active);
+      const body = await status.json().catch(() => ({}));
+      if (status.ok) linked = Boolean(body.active);
+      // 云端 Harness 不在员工电脑上，读不到本机企微：改走网页版的采集助手流程
+      else if (body.reason === 'host-archive-disabled') desktopOnboarding = false;
     } catch { linked = false; }
-    await openWorkbench({ ...data, desktopOnboarding, openConnectionGuide: !linked });
-    return;
+    if (desktopOnboarding) {
+      await openWorkbench({ ...data, desktopOnboarding, openConnectionGuide: !linked });
+      return;
+    }
   }
   await openWorkbench({ ...data, openConnectionGuide: openConnectionGuide && data.person.role !== 'owner' && data.viewMode !== 'sales' });
 }
