@@ -21,6 +21,9 @@ const defaultRules = {
   contact_limit_breach: { severity: 'high', phrases: ['不要再联系', '别再联系', '不要打电话', '别打电话', '只发文字'] },
 };
 
+/** SABC 是全公司统一规范：固定不变，不在设置里改（AI 按它自动定级，人工可在客户上调整） */
+export const fixedGrading = () => ({ ruleVersion: 'sabc-v5.1', signals: structuredClone(defaultSignals) });
+
 export function defaultBusinessProfile({ company, feishu, worker } = {}) {
   return {
     revision: 1, companyName: company?.companyName || company?.name || company?.tenantName || '鑫世界',
@@ -112,7 +115,7 @@ function validate(profile) {
 
 export function createBusinessProfile({ settings, storage, defaults, opportunities = () => [] }) {
   let saved = settings.get('business_profile');
-  const read = () => saved?.revision > 1 ? saved : defaults();
+  const read = () => ({ ...(saved?.revision > 1 ? saved : defaults()), grading: fixedGrading() });
   if (!storage.readOnly && !saved) {
     saved = defaults();
     settings.setMany({ business_profile: saved });
@@ -132,7 +135,7 @@ export function createBusinessProfile({ settings, storage, defaults, opportuniti
       if (Object.keys(body.profile).some(key => key === 'revision' || !Object.hasOwn(current, key))) {
         throw new RequestError(400, '业务配置包含无法识别的字段');
       }
-      const next = { ...(current.revision === 1 ? defaults() : current), ...body.profile, revision: current.revision + 1 };
+      const next = { ...(current.revision === 1 ? defaults() : current), ...body.profile, grading: fixedGrading(), revision: current.revision + 1 };
       validate(next);
       settings.setMany({ business_profile: next });
       return next;

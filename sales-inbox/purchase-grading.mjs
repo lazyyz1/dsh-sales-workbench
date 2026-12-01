@@ -415,6 +415,29 @@ function legacyFor(lead, stored) {
     contactRestriction: lead.contactRestriction || '' };
 }
 
+const gradeRank = { S: 4, A: 3, B: 2, C: 1 };
+const purchaseLevel = item => (item?.effective && !item.effective.cleared && item.effective.grade) || item?.candidate?.grade || '';
+/**
+ * 客户等级（只用于显示和表格，不改变「当前产品」和联系权限）：AI 优先、人工可改。
+ * 有人工指定或只有一个产品时用它；聊了好几个产品又没人指定时，取等级最高的产品。
+ */
+export function customerGradeOf(items, active, legacy, at) {
+  const top = active || [...items].filter(purchaseLevel)
+    .sort((a, b) => (gradeRank[purchaseLevel(b)] || 0) - (gradeRank[purchaseLevel(a)] || 0))[0];
+  const grade = purchaseLevel(top);
+  if (!top || !gradeRank[grade]) {
+    return legacy?.grade && gradeRank[legacy.grade] && !legacy.cleared ? { grade: legacy.grade, product: '', source: legacy.locked ? '人工' : 'AI',
+      reason: legacy.reason || '', at: legacy.at || null, picked: false } : null;
+  }
+  const decided = top.effective && !top.effective.cleared && top.effective.grade;
+  const source = decided && top.effective.source !== 'system' ? '人工' : 'AI';
+  const quotes = (top.candidate?.evidence || []).map(row => row?.quote).filter(Boolean).slice(0, 2);
+  return { grade, product: top.name || '', source, picked: !active && items.length > 1,
+    reason: [decided ? top.effective.reason || top.candidate?.reason : top.candidate?.reason, ...quotes.map(quote => '「' + quote + '」')]
+      .filter(Boolean).join('；'),
+    at: (decided && top.effective.at) || at || null };
+}
+
 export function purchaseProjection(lead, stored, { today, stale = false, failed = false, evidence = [], needs = [],
   contactCorrection, profile } = {}) {
   const legacy = legacyFor(lead, stored);
@@ -455,7 +478,7 @@ export function purchaseProjection(lead, stored, { today, stale = false, failed 
   const allowed = Boolean(active?.permittedOutreach && active.restriction.allowance && currentPermission &&
     !newerRefusal && !(active.restriction.allowance.channel === '电话' && noCalls));
   const canProactiveOutreach = halted ? allowed : true;
-  return { items, active, legacy, globalStop, rulesVersion: profile?.grading.ruleVersion || purchaseRulesVersion, at: saved?.at || null,
+  return { items, active, customerGrade: customerGradeOf(items, active, legacy, saved?.at), legacy, globalStop, rulesVersion: profile?.grading.ruleVersion || purchaseRulesVersion, at: saved?.at || null,
     evidenceVersion: saved?.evidenceVersion || null,
     canReplyOrConfirmFirstResponse: true, canRecordInternalWork: true, canProactiveOutreach,
     // Preserve the legacy projection for clients displaying a purchase's general contact status.

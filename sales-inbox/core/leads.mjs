@@ -155,7 +155,11 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
         // 新评级里没定的，就用以前定的等级，免得列表上看不到
         const set = active?.effective && !active.effective.cleared ? active.effective.grade || '' : '';
         const legacy = purchase.legacy && !purchase.legacy.cleared ? purchase.legacy.grade || '' : '';
-        return { effectiveGrade: set || legacy, gradeOrigin: set ? 'set' : legacy ? 'legacy' : '', suggestedGrade: active?.candidate?.grade || '' };
+        // 没人定过、也没有旧等级时，用 AI 按规范给出的客户等级（聊了多个产品取最高的）
+        const automatic = !set && !legacy ? purchase.customerGrade?.grade || '' : '';
+        return { effectiveGrade: set || legacy || automatic, gradeOrigin: set ? 'set' : legacy ? 'legacy' : automatic ? 'auto' : '',
+          suggestedGrade: active?.candidate?.grade || '',
+          ...(purchase.customerGrade && { customerGrade: purchase.customerGrade }) };
       })(), manualGrade: lead.grade || '',
         ...(purchasePlanApplies(lead, purchase) ? {} : { nextStep: '', nextAt: '' }) };
     }

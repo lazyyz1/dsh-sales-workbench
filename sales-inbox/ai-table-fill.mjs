@@ -14,6 +14,7 @@ export const aiTableOutputColumns = Object.freeze([
   '还没回答的问题', '问过的问题', '客户担心什么', '下次顺口问', 'AI建议下一步', '销售定的下一步',
   '客户最近说的话', '聊天条数', '客户说了几句', '跟进档案', 'AI更新时间', '下次跟进日期',
   '客户最后回复', '几天没回', '我们最后发消息', '跟进状态', '状态理由', '成交日期', '成交金额',
+  '评级依据', '评级来源', '评级时间',
 ]);
 export const aiTableColumn = (fieldMap, name) => Object.hasOwn(fieldMap || {}, name) ? fieldMap[name].trim() : name;
 
@@ -61,7 +62,9 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
     const asked = meaningful.filter(item => askLike.test(item.text)).length;
     const heat = !meaningful.length || days > 7 ? '冷' : days <= 2 && (asked >= 2 || meaningful.length >= 4) ? '热' : '温';
     const deal = rating?.active || (rating?.items?.length === 1 ? rating.items[0] : null);
-    const grade = (deal?.effective && !deal.effective.cleared && deal.effective.grade) ||
+    // AI 优先、人工可改：客户等级由规范自动给出，人工改过的以人工为准
+    const picked = rating?.customerGrade || null;
+    const grade = picked?.grade || (deal?.effective && !deal.effective.cleared && deal.effective.grade) ||
       (rating?.legacy && !rating.legacy.cleared && rating.legacy.grade) || lead.effectiveGrade || lead.grade || '';
     const questions = Array.isArray(card.questions) ? card.questions : [];
     const interestText = [...(card.interests || []), card.want || ''].join(' ');
@@ -94,6 +97,12 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
       移交记录: transferText(lead),
       ...(docUrl && { 跟进档案: { link: docUrl, text: '打开跟进档案' } }),
       AI更新时间: stamp(result?.at) || now(),
+      ...(picked && {
+        评级依据: clip((picked.product ? '［' + picked.product + '］' : '') + (picked.reason || '') +
+          (picked.picked ? '（聊了多个产品，按等级最高的算）' : ''), 300),
+        评级来源: picked.source === '人工' ? '人工调整' : 'AI 按规范评定',
+        评级时间: stamp(picked.at),
+      }),
     };
     const nextAt = stamp(lead.nextAt);
     if (nextAt) fields.下次跟进日期 = nextAt;
@@ -146,10 +155,33 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
     return rows;
   }
 
+  // 只写表里真有的列：旧表少了新加的列也不会整批写失败
+  const columnCache = new Map();
+  async function tableColumns(app, config) {
+    const key = config.base + '/' + config.table;
+    const hit = columnCache.get(key);
+    if (hit && now() - hit.at < 10 * 60000) return hit.names;
+    const names = new Set();
+    let pageToken = '';
+    try {
+      do {
+        const query = new URLSearchParams({ page_size: '100', ...(pageToken && { page_token: pageToken }) });
+        const { data } = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/fields?${query}`) ?? {};
+        if (!Array.isArray(data?.items)) return null;
+        for (const field of data.items) if (typeof field?.field_name === 'string') names.add(field.field_name);
+        pageToken = data.has_more ? data.page_token : '';
+      } while (pageToken);
+    } catch { return null; }
+    columnCache.set(key, { at: now(), names });
+    return names;
+  }
+
   async function writeBatch(app, config, action, records) {
+    const columns = await tableColumns(app, config);
     const body = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/records/${action}`,
       { method: 'POST', payload: { records: records.map(record => ({ ...record,
-        fields: Object.fromEntries(Object.entries(record.fields).map(([name, value]) => [aiTableColumn(config.fieldMap, name), value])),
+        fields: Object.fromEntries(Object.entries(record.fields).map(([name, value]) => [aiTableColumn(config.fieldMap, name), value])
+          .filter(([name]) => !columns || columns.has(name))),
       })) } });
     const returned = body?.data?.records;
     if (!Array.isArray(returned) || returned.length !== records.length ||
