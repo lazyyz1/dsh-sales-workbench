@@ -1,0 +1,31 @@
+[Unit]
+Description=DSH Multi-User Office Harness Gateway (Feishu Auth + Per-User Isolation, loopback 3083)
+After=network-online.target dsh-sales-core.service
+Wants=network-online.target
+Requires=dsh-sales-core.service
+Conflicts=dsh-sales-harness-inproc.service dsh-sales-harness.service
+
+[Service]
+Type=simple
+User=dsh-sales
+Group=dsh-sales
+WorkingDirectory=/opt/dsh-sales-workbench
+StateDirectory=dsh-sales
+StateDirectoryMode=0700
+Environment=DSH_SALES_CORE_URL=http://127.0.0.1:3093
+Environment=DSH_OFFICE_PORT=3083
+Environment=DSH_OFFICE_USERS_ROOT=/var/lib/dsh-sales/harness-users
+Environment=DSH_OFFICE_WORKSPACES_ROOT=/var/lib/dsh-sales/workspaces
+EnvironmentFile=/etc/dsh-sales/core.env
+ExecStart=/usr/bin/node /opt/dsh-sales-workbench/deploy/linux/office-gateway.mjs
+UMask=0077
+Restart=on-failure
+RestartSec=4
+TimeoutStopSec=60
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+
+[Install]
+WantedBy=multi-user.target
