@@ -278,18 +278,26 @@ export function createHarnessPool({
   const instances = new Map();
   const starting = new Map();
 
-  async function exchangeTokenForCookie(port, token) {
-    const res = await fetchImpl(`http://127.0.0.1:${port}/?token=${encodeURIComponent(token)}`, {
-      redirect: 'manual',
+  function exchangeTokenForCookie(port, token) {
+    return new Promise((resolveCookie, rejectCookie) => {
+      const req = http.request({
+        hostname: '127.0.0.1',
+        port,
+        method: 'GET',
+        path: `/?token=${encodeURIComponent(token)}`,
+        headers: publicHost ? { host: publicHost } : {},
+      }, res => {
+        res.resume();
+        const setCookies = res.headers['set-cookie'] || [];
+        for (const raw of Array.isArray(setCookies) ? setCookies : [setCookies]) {
+          const pair = String(raw).split(';')[0].trim();
+          if (/^dsh-auth-[^=]+=.+/.test(pair)) return resolveCookie(pair);
+        }
+        rejectCookie(new Error(`Harness on port ${port} did not return a dsh-auth cookie (HTTP ${res.statusCode})`));
+      });
+      req.on('error', rejectCookie);
+      req.end();
     });
-    const setCookies = typeof res.headers.getSetCookie === 'function'
-      ? res.headers.getSetCookie()
-      : (res.headers.get('set-cookie') ? [res.headers.get('set-cookie')] : []);
-    for (const raw of setCookies) {
-      const pair = String(raw).split(';')[0].trim();
-      if (/^dsh-auth-[^=]+=.+/.test(pair)) return pair;
-    }
-    throw new Error(`Harness on port ${port} did not return a dsh-auth cookie (HTTP ${res.status})`);
   }
 
   function stopInstance(personId, reason = 'stopped') {
