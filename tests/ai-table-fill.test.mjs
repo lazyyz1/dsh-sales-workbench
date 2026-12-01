@@ -29,7 +29,7 @@ test('AI output mapping is normalized and rejects collisions with any default ou
   assert.deepEqual(targets.aiTable().fieldMap, { 移交记录: '客户编号', 客户编号: '唯一 ID' });
 });
 
-function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals, messages, readRecordings, analysis, hasModel = () => false } = {}) {
+function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals, messages, readRecordings, analysis, hasModel = () => false, gradeView } = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'ai-table-fill-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const requests = [];
@@ -56,7 +56,7 @@ function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals,
   const service = createAiTableFill({ folder, load: () => leads, analysis: analysis ?? { latest: () => null }, feishu: () => app,
     readMessages: messages || (() => [{ direction: 'incoming', text: '课程多少钱？', at: new Date(at).toISOString() }]),
     readRecordings, hasModel, now: () => at, dateFor: () => '2026-11-27', timezoneClock: () => '18:30',
-    deals, logger: {}, settings: () => ({ base: 'mockBase', table: 'tblMock', at: '18:30' }) });
+    deals, gradeView, logger: {}, settings: () => ({ base: 'mockBase', table: 'tblMock', at: '18:30' }) });
   return { service, requests, rows, advance: minutes => { at += minutes * 60000; } };
 }
 
@@ -283,4 +283,21 @@ test('connection checks use the separate daily Base and the daily table gets its
   await transport.check(target);
   assert.deepEqual(paths.slice(1).sort(), ['/open-apis/bitable/v1/apps/daily/tables/tblDaily/fields',
     '/open-apis/bitable/v1/apps/master/tables/tblMaster/fields']);
+});
+
+test('the new-customer notice can link straight to the customer row in the master table', async t => {
+  const { service } = makeFixture(t, { leads: [fixtureLead(), { ...fixtureLead(), id: 'C-2' }], existing: ['C-2'] });
+  assert.equal(service.recordUrl('C-1'), '');
+  await service.basics();
+  assert.equal(service.recordUrl('C-1'), 'https://feishu.cn/base/mockBase?table=tblMock&record=rec_C-1');
+  assert.equal(service.recordUrl('C-2'), 'https://feishu.cn/base/mockBase?table=tblMock&record=rec_C-2');
+  assert.equal(service.recordUrl('C-9'), '');
+});
+
+test('customers without chats get their current grade instead of keeping the imported placeholder', async t => {
+  const { service, requests } = makeFixture(t, { existing: ['C-1'], messages: () => [],
+    gradeView: () => ({ grade: '待评估' }) });
+  await service.run();
+  const update = requests.find(row => row.path.endsWith('/batch_update'));
+  assert.equal(update.payload.records[0].fields.等级, '待评估');
 });

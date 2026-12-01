@@ -96,3 +96,25 @@ test('daily collection moves to just after the daily report cutoff', () => {
   assert.equal(collectAfterCutoff('18:30', '23:57'), '23:59');
   assert.equal(collectAfterCutoff('18:30', undefined), '18:30');
 });
+
+test('direct runner output passes the real follow-up save check and publishes', async t => {
+  const { fixture, owner } = await import('./fixtures/followup-data.mjs');
+  const env = fixture(t);
+  const task = env.request(true);
+  const claimed = env.service.claim(task.id);
+  const runner = createDirectFollowupRunner({ hasModel: () => true, model: () => 'deepseek-chat',
+    generate: async ({ context: input }) => ({ model: 'deepseek-chat', result: {
+      notes: input.units.map(unit => {
+        const customer = unit.sources.find(source => source.from === '客户');
+        const seller = unit.sources.find(source => source.from === '销售');
+        return { unit: unit.id, title: '客户要销售工作台', summary: '客户说老师会漏跟进', keep: true,
+          customer: [customer && { ref: customer.ref, text: customer.text.slice(0, 8) }, { ref: customer?.ref, text: '客户没说过的话' }].filter(Boolean),
+          sales: seller ? [{ ref: seller.ref, text: seller.text }] : [], results: [], blockers: [] };
+      }),
+      minutes: { tldr: '客户想要销售工作台，下一步约时间看流程。' },
+    } }) });
+  const result = await runner.run(claimed, env.service.service);
+  assert.deepEqual(result.failures, []);
+  assert.equal(env.service.source.tasks.get(task.id).state, 'saved');
+  assert.ok(env.view(owner.id).version);
+});

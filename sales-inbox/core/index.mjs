@@ -699,8 +699,17 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return start && Date.parse(start) > Date.parse(reminder?.enabledAt) ? { ...reminder, enabledAt: start } : reminder;
     },
     recordLink: id => {
-      // 云端没有原表记录可链：链到工作台里这位客户的卡片
-      if (!originalCustomers()) return noticeLink(workbenchOrigin(), id);
+      // 云端链到客户总表里这位客户的那一行；行还没建好就先催建行、等几分钟，实在建不出来再退回工作台卡片
+      if (!originalCustomers()) {
+        const row = aiTable.recordUrl(id);
+        if (row) return row;
+        const entered = Date.parse(getLead(id)?.enteredAt);
+        if (feishuTargets.aiTable() && !sandbox.settings().enabled && Number.isFinite(entered) && now() - entered < 10 * 60000) {
+          Promise.resolve(aiTable.basics()).catch(() => {});
+          return '';
+        }
+        return noticeLink(workbenchOrigin(), id);
+      }
       const target = feishuTargets.table('wecom');
       const retired = feishuTargets.retired(target?.base || feishuConfig.base, wecomReportTable());
       return retired.status === 'retired' ? retired.replacementUrl :
