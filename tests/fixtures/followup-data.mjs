@@ -148,7 +148,7 @@ export function fixture(t, options = {}) {
     storage, getLead: id => id === customer ? lead : null, readMessages: () => messages, readRecordings: options.readRecordings,
     dossierFor: () => ({ fields }), ratingFor: () => ({ activePurchaseId: 'item-a', active: scope[0], items: scope, canFollow: true }),
     appointmentsFor: () => appointments, readTarget: () => enabled ? target : null, now: () => now, dateFor: businessDate,
-    harness: options.harness,
+    harness: options.harness, gradeFor: options.gradeFor,
     publish: { run: (...args) => publisher.run(...args), tick: () => publisher.tick(), aclStatus: (...args) => publisher.aclStatus(...args),
       needsMigration: id => publisher.needsMigration(id) },
   };

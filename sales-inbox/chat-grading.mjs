@@ -6,6 +6,8 @@ import { redactConversationText } from './sales-grading.mjs';
 export const chatGradeRules = Object.freeze({ version: 'chat-sabc-v1', decayTopDays: 7, decayBDays: 14, pendingDays: 3 });
 export const chatGrades = ['S', 'A', 'B', 'C'];
 export const chatGradeStatuses = [...chatGrades, '待回复', '待评估'];
+/** 给人看的等级文字：S/A/B/C 加「级」，待回复、待评估原样 */
+export const customerGradeText = grade => chatGrades.includes(grade) ? grade + ' 级' : String(grade || '待评估');
 const day = 86400000;
 const lower = { S: 'A', A: 'B', B: 'C', C: 'C' };
 const smallTalk = /^(?:你好|您好|老师好|在吗|嗨|哈喽|hello|hi|好的?|好滴|嗯+|哦+|噢+|收到|谢谢|多谢|感谢|了解|知道了|可以|可以的|明白了?|行|ok|okay|没问题|\[.{1,8}\]|[\p{Extended_Pictographic}\uFE0F\s]+)[\s，。！？、,.!?~～\p{Extended_Pictographic}\uFE0F]*$/iu;

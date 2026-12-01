@@ -113,7 +113,8 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
   salesperson = await add('seller', 'sales_rep');
   const id = weComCustomerId(corpId, 'm5-fixture-customer');
   const transferred = { id, name: '涉密客资名', owner: { id: salesperson.id, name: salesperson.name },
-    grade: 'S', enteredAt: new Date(clock.now() - 120000).toISOString(), events: [],
+    grade: 'S', enteredAt: new Date(clock.now() - 120000).toISOString(),
+    events: [{ type: 'grade', decision: 'manual', toGrade: 'S', at: new Date(clock.now() - 60000).toISOString() }],
     wecom: { corpId, externalId: 'm5-fixture-customer' } };
   storage.insertCustomer(transferred);
   const get = (path, person) => request(gateway.origin, path, { headers: person ? { cookie: person.cookie } : {} });
@@ -175,7 +176,7 @@ test('M5 gateway serves versioned BossBoard with static HR provider, internal id
   });
   assert.equal(evidence.status, 403);
   storage.updateCustomer(id, customer => ({ ...customer, owner: { id: second.id, name: second.name },
-    events: [{ type: 'handoff', fromOwner: transferred.owner, at: atFixture }] }));
+    events: [{ type: 'handoff', fromOwner: transferred.owner, at: atFixture }, ...customer.events] }));
   fixtureRole(salesperson.id, 'am_rep', 'am');
   const moved = JSON.parse((await get(bossSalesPath, boss)).text);
   assert.ok(moved.focus.some(row => row.personId === second.id));

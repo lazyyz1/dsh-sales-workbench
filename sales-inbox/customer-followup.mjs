@@ -285,7 +285,8 @@ export function followupWorth({ messages, analysis, grade }) {
 export function createCustomerFollowup({ storage, getLead, readMessages, readRecordings, dossierFor, ratingFor = () => null,
   appointmentsFor = () => [], readTarget = () => null, ownerLocationFor = () => null, harness, status = () => harness?.status(), publish,
   publicationBlock = () => '', now = Date.now, dateFor, credentialEpoch, aiExecution, autoPublish = () => true,
-  listLeads = () => [], analysisFor = () => null, gradeFor = null, autoEnrollEvery = 5 * 60000, autoEnrollLimit = 10 }) {
+  listLeads = () => [], analysisFor = () => null, gradeFor = null, autoEnrollEvery = 5 * 60000, autoEnrollLimit = 10,
+  autoRetryAfter = 30 * 60000, autoRetryLimit = 3 }) {
   const files = storage.doc('customer-followup');
   const versions = storage.doc('customer-followup-versions');
   const tasks = storage.doc('customer-followup-tasks');
@@ -309,6 +310,8 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     const messages = readMessages(lead);
     const dossier = dossierFor(lead, messages);
     const picture = pictureOf(lead, dossier, ratingFor(lead), appointmentsFor(lead, messages), row.actions, dateFor);
+    // 档案里的等级和客户总表、日报用同一个聊天评级
+    if (gradeFor) picture.customerGrade = gradeOf(lead) || '待评估';
     const chronology = readTimeline(lead, messages, dateFor, readRecordings);
     const sources = new Map(chronology.units.flatMap(unit => unit.sources.map(source => [source.ref, source])));
     const chosen = Object.values(row.selectedUnits || {}).flatMap(unit => {
@@ -621,7 +624,15 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
         for (const [customerId, row] of files.entries()) {
           const owner = row.enrolled && getLead(customerId)?.owner?.id;
           if (owner && !stopped()) {
-            try { requestTask(customerId, owner); } catch (error) { if (!(error instanceof RequestError)) throw error; }
+            // 失败的整理隔 30 分钟自动重来一次，最多 3 次；之后等客户有新聊天或有人点「整理」
+            const latest = row.latestTask && tasks.get(row.latestTask);
+            const tries = latest?.autoRetries || 0;
+            const retry = latest?.state === 'failed' && tries < autoRetryLimit &&
+              now() - (Date.parse(latest.finishedAt) || 0) >= autoRetryAfter;
+            try {
+              const next = requestTask(customerId, owner, retry);
+              if (retry && next?.id === latest.id && next.state === 'queued') tasks.set(next.id, { ...next, autoRetries: tries + 1 });
+            } catch (error) { if (!(error instanceof RequestError)) throw error; }
           }
         }
         if (!stopped() && now() - lastEnrollScan >= autoEnrollEvery) {

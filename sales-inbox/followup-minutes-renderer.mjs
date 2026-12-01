@@ -1,4 +1,5 @@
 import { contextHash } from './customer-ai-context.mjs';
+import { customerGradeText } from './chat-grading.mjs';
 
 export const richSectionHeadings = ['总结', '跟进纪要', '待办', '相关链接', '人工备注'];
 
@@ -110,7 +111,8 @@ export function buildRichOverviewBlocks(snapshot, { includeSummaryImage = false,
   const b = new BlockBuilder('ov');
   const { picture, coverage, recommendation: advice, minutes } = snapshot;
   const active = picture.purchases.find(item => item.id === picture.activePurchaseId) || picture.purchases[0];
-  const grade = active?.gradeCleared ? '已清空' : active?.grade ? active.grade + ' 级' :
+  const grade = picture.customerGrade ? customerGradeText(picture.customerGrade) :
+    active?.gradeCleared ? '已清空' : active?.grade ? active.grade + ' 级' :
     picture.legacy?.grade ? picture.legacy.grade + ' 级（历史）' : '待判断';
   const contactText = picture.contact.stopped ? '停止联系' : picture.contact.description || (!picture.contact.canFollow ? '主动跟进受限' : '正常跟进');
 

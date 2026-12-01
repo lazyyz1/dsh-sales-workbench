@@ -128,8 +128,9 @@ export function createDailyGroupNotice({ storage, readSyncConfig, sendFeishuGrou
 export function createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer, readRecordings,
   gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
   localWeCom, leadBusy, readSyncConfig, uploadConfigured, firstResponse, ai, logger = console, now = Date.now,
-  portraitAcceptance = false, readProfile, collectionFor, dateFor = businessDate, uploadTargetVersion, deals, notifyDaily }) {
+  portraitAcceptance = false, readProfile, collectionFor, dateFor = businessDate, uploadTargetVersion, deals, notifyDaily, gradeOf }) {
   return createSalesDaily({
+    gradeOf,
     deals,
     now,
     loadLeads: load, updateLead, transaction: storage.transaction, peopleFor, includeLead: includeDailyLead,
