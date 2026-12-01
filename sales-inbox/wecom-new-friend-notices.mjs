@@ -22,6 +22,17 @@ export function newFriendRecordLink(receipt, baseUrl, table) {
   return record.href;
 }
 
+/**
+ * 新客群提醒的开关与起算时间。
+ * 本机「客户档案原表」模式沿用已保存的新客群设置；云端（显式 feishuTargets）没有原表，
+ * 配了新客群就开启，从第一次看到这个群起算，避免把历史客户补发一遍。
+ */
+export function newFriendReminder({ original, cloud, chatId, stored, routed, linesSince, groupSince }) {
+  if (original) return stored?.enabled === true ? stored : { enabled: routed, enabledAt: linesSince };
+  if (!cloud || (!validChatId(chatId) && !routed)) return null;
+  return { enabled: true, enabledAt: validChatId(chatId) ? groupSince(chatId) : linesSince };
+}
+
 function formatNotice(lead, url) {
   return [
     '<at user_id="all"></at>',

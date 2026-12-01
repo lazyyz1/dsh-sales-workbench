@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { createNewFriendNotices, newFriendRecordLink } from '../sales-inbox/wecom-new-friend-notices.mjs';
+import { createNewFriendNotices, newFriendRecordLink, newFriendReminder } from '../sales-inbox/wecom-new-friend-notices.mjs';
+import { noticeLink } from '../sales-inbox/feishu-notify.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 
 const start = Date.parse('2026-11-25T11:15:00+08:00');
@@ -77,4 +78,32 @@ test('lost receipts retry with the same idempotency key and stop when it is unsa
   await app.tick();
   assert.equal(sent.length, 2);
   assert.equal(ledger.get(fixture.id).status, 'needs-review');
+});
+
+test('the cloud reminder starts when the new-friend group is first seen and links to the workbench customer card', async () => {
+  const seen = new Map();
+  const groupSince = id => { if (!seen.has(id)) seen.set(id, iso(start)); return seen.get(id); };
+  const cloud = newFriendReminder({ original: false, cloud: true, chatId, stored: undefined, routed: false,
+    linesSince: undefined, groupSince });
+  assert.deepEqual(cloud, { enabled: true, enabledAt: iso(start) });
+  assert.equal(groupSince(chatId), iso(start));
+  assert.equal(newFriendReminder({ original: false, cloud: false, chatId, routed: false, groupSince }), null,
+    'local installs without the original table stay off');
+  assert.equal(newFriendReminder({ original: false, cloud: true, chatId: '', routed: false, groupSince }), null);
+  assert.deepEqual(newFriendReminder({ original: false, cloud: true, chatId: '', routed: true, linesSince: iso(start), groupSince }),
+    { enabled: true, enabledAt: iso(start) });
+  const stored = { enabled: true, enabledAt: iso(start - 1), chatId };
+  assert.equal(newFriendReminder({ original: true, cloud: true, chatId, stored, routed: false, groupSince }), stored,
+    'the original-table mode keeps the saved reminder');
+
+  const before = lead('before', start - 60000);
+  const after = lead('after', start + 60000);
+  const sent = [];
+  const notices = createNewFriendNotices({ storage: { doc: () => new Map(), transaction: fn => fn() },
+    readConfig: () => ({ ...cloud, chatId }), loadLeads: () => [before, after], now: () => start + 120000,
+    recordLink: id => noticeLink('https://sales.example.test', id),
+    async send(message) { sent.push(message); return 'om_cloud'; } });
+  await notices.tick();
+  assert.equal(sent.length, 1);
+  assert.ok(sent[0].text.endsWith('查看客资　https://sales.example.test/sales/team?customer=' + encodeURIComponent(after.id)));
 });

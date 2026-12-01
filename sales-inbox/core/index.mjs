@@ -23,7 +23,7 @@ import { createAnalysisProjections, createAnalysisServices, analyzeLeads } from 
 import { createDailyGroupNotice, createDailyService, createReportServices } from './reports.mjs';
 import { createBusinessLines } from '../business-lines.mjs';
 import { createNotificationServices } from './notifications.mjs';
-import { createNewFriendNotices, newFriendRecordLink } from '../wecom-new-friend-notices.mjs';
+import { createNewFriendNotices, newFriendRecordLink, newFriendReminder } from '../wecom-new-friend-notices.mjs';
 import { createArchiveServices } from './archive.mjs';
 import { createConnectionRoutes } from './connections.mjs';
 import { createIntake } from './intake.mjs';
@@ -33,7 +33,7 @@ import { createFirstResponse } from '../first-response.mjs';
 import { createFollowupResponse } from '../followup-response.mjs';
 import { createFeishuCardCallback, feishuCardPath } from '../feishu-card-callback.mjs';
 import { feishuEventBodyLimit, feishuEventPath } from '../feishu-event-callback.mjs';
-import { noticeCredentials } from '../feishu-notify.mjs';
+import { noticeCredentials, noticeLink } from '../feishu-notify.mjs';
 import { createNotificationMutes } from '../store/notification-mutes.mjs';
 import { createFeishuBot } from './feishu-bot.mjs';
 import { readBotConfig } from './feishu-bot-config.mjs';
@@ -656,9 +656,22 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         ...(error instanceof RequestError && error.code && { code: error.code }) });
     }
   }]));
+  const newFriendGroups = storage.doc('wecom-new-friend-groups');
+  const newFriendGroupSince = chatId => {
+    const saved = newFriendGroups.get(chatId)?.since;
+    if (Number.isFinite(Date.parse(saved)) || storage.readOnly) return saved;
+    return storage.transaction(() => {
+      const current = newFriendGroups.get(chatId)?.since;
+      if (Number.isFinite(Date.parse(current))) return current;
+      const since = new Date(now()).toISOString();
+      newFriendGroups.set(chatId, { since });
+      return since;
+    });
+  };
   const newFriends = createNewFriendNotices({ storage, now, loadLeads: () => load(),
     readConfig: () => {
-      if (!intakeEnabled() || sandbox.settings().enabled || !originalCustomers()) return null;
+      if (!intakeEnabled() || sandbox.settings().enabled) return null;
+      const original = originalCustomers();
       const stored = readSyncConfig().newFriendFeishu;
       const chatId = feishuTargets.group('newFriend', stored?.chatId);
       const lines = businessLines.groups();
@@ -666,13 +679,17 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       if (!chatId && !routed) return null;
       const target = feishuTargets.table('wecom');
       const targetKey = JSON.stringify([settings.get('company')?.tenantKey, target?.base || feishuConfig.base, wecomReportTable(), lines]);
-      // 只配了 B/C 业务线群、没单独配新客群时，从业务线群配上那一刻起开始提醒
-      const reminder = { ...(stored?.enabled === true ? stored : { enabled: routed, enabledAt: businessLines.since() }),
-        chatId, targetKey, routed };
+      // 只配了 B/C 业务线群、没单独配新客群时，从业务线群配上那一刻起开始提醒；云端没有原表时按新客群起算
+      const base = newFriendReminder({ original, cloud: !feishuTargets.legacyEnabled(), chatId, stored, routed,
+        linesSince: businessLines.since(), groupSince: newFriendGroupSince });
+      if (!base) return null;
+      const reminder = { ...base, chatId, targetKey, routed };
       const start = approvedIntake()?.since;
       return start && Date.parse(start) > Date.parse(reminder?.enabledAt) ? { ...reminder, enabledAt: start } : reminder;
     },
     recordLink: id => {
+      // 云端没有原表记录可链：链到工作台里这位客户的卡片
+      if (!originalCustomers()) return noticeLink(workbenchOrigin(), id);
       const target = feishuTargets.table('wecom');
       const retired = feishuTargets.retired(target?.base || feishuConfig.base, wecomReportTable());
       return retired.status === 'retired' ? retired.replacementUrl :
