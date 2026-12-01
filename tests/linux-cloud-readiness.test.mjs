@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, readlinkSync, rmSync,
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { fileURLToPath } from 'node:url';
 
 const read = path => readFileSync(new URL('../deploy/linux/' + path, import.meta.url), 'utf8').replaceAll('\r\n', '\n');
 
@@ -129,4 +130,25 @@ test('the HTTPS Nginx server sets HSTS on all responses with no location overrid
   assert.match(nginx, /server \{\s+listen 443 ssl;[^{}]*\n    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;/);
   assert.equal([...nginx.matchAll(/^\s*add_header\b/gm)].length, 1);
   assert.doesNotMatch(read('nginx/proxy-common.conf'), /\badd_header\b/);
+});
+
+test('Harness may append its own settings to the profile patch but not change the shipped entries', t => {
+  const bash = spawnSync('bash', ['--version']);
+  if (bash.error || bash.status !== 0) return t.skip('bash is not available');
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-patch-check-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const template = join(dir, 'template.yml');
+  const shipped = '- id: dsh-audio\n  config:\n    backend: api\n';
+  writeFileSync(template, shipped);
+  const check = content => {
+    const file = join(dir, 'profile.yml');
+    writeFileSync(file, content);
+    return spawnSync('bash', [fileURLToPath(new URL('../deploy/linux/patch-template-check.sh', import.meta.url)), template, file]).status;
+  };
+  assert.equal(check(shipped), 0);
+  assert.equal(check(shipped + '- id: ui-settings-general\n  config:\n    welcomeNoticeVersion: 2026-09-28.1\n'), 0);
+  assert.equal(check(shipped + '    language: en\n'), 1);
+  assert.equal(check(shipped.replace('api', 'local')), 1);
+  assert.equal(check('- id: other\n' + shipped), 1);
+  assert.equal(check(''), 1);
 });
