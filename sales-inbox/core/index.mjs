@@ -490,7 +490,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
     harness: config.followupHarness, canWrite: () => !portraitAcceptance && !sandbox.settings().enabled,
     isSandbox: () => sandbox.settings().enabled, folder, now, companyIdentity, accessTokenFor: feishuLogin.followupAccessToken,
-    aiExecution: ai, autoPublish, workbenchOrigin, dateFor, env, targets: feishuTargets });
+    aiExecution: ai, autoPublish, workbenchOrigin, dateFor, env, targets: feishuTargets, listLeads: () => load(),
+    analysisFor: lead => unifiedAnalysis()?.latest(lead) || null });
   function ownedLeadsFor(actor) {
     const id = actorId(actor);
     const self = typeof actor === 'string' ? id !== 'manager' : actor?.dataScope === 'SELF';
