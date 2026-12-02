@@ -16,6 +16,7 @@ import { spawn, execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { employeeStandardPresetPatch, preparePersonalWorkspace } from './personal-workspace.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
@@ -63,7 +64,7 @@ export function stripUpstreamAuthCookies(setCookieHeader) {
   return kept.length ? kept : undefined;
 }
 
-export function buildUserCordisPatch({ lobby = false, isAdmin = false, hasDeepSeekKey = false, defaultModel = 'deepseek-chat' } = {}) {
+export function buildUserCordisPatch({ lobby = false, isAdmin = false, hasDeepSeekKey = false, defaultModel = 'deepseek-flash' } = {}) {
   const lines = [
     '# Managed by dsh-office-gateway — regenerated per user role on startup.',
     '- id: dsh-audio',
@@ -84,6 +85,7 @@ export function buildUserCordisPatch({ lobby = false, isAdmin = false, hasDeepSe
   ];
 
   if (hasDeepSeekKey && !lobby) {
+    const model = defaultModel.trim();
     lines.push(
       '- id: llm-pi-ai',
       '  config:',
@@ -93,7 +95,7 @@ export function buildUserCordisPatch({ lobby = false, isAdmin = false, hasDeepSe
       '- id: agent-default-model',
       '  config:',
       '    provider: deepseek',
-      `    model: ${JSON.stringify(defaultModel)}`,
+      `    model: ${JSON.stringify(!model || model === 'deepseek-chat' ? 'deepseek-flash' : model)}`,
     );
   }
 
@@ -156,12 +158,30 @@ export function prepareUserProfile({
   const cordisFile = join(profile, 'cordis.yml');
   if (!existsSync(cordisFile)) writeFileSync(cordisFile, '[]\n', { mode: 0o600 });
 
-  const patchContent = buildUserCordisPatch({
+  const lobby = personId === 'lobby';
+  const runtimePackage = join(repoRoot, 'runtime/package.json');
+  let patchContent = buildUserCordisPatch({
     isAdmin,
-    lobby: personId === 'lobby',
+    lobby,
     hasDeepSeekKey: Boolean(env.DEEPSEEK_API_KEY && env.DEEPSEEK_API_KEY.trim()),
-    defaultModel: env.DSH_OFFICE_DEFAULT_MODEL || 'deepseek-chat',
+    defaultModel: env.DSH_OFFICE_DEFAULT_MODEL || undefined,
   });
+  if (!lobby) {
+    try {
+      preparePersonalWorkspace(profile, workspace, runtimePackage);
+      patchContent += '- id: ui-workspace\n  disabled: true\n- insert:\n' +
+        '    - id: office-personal-workspace\n      name: ./office-workspace/index.mjs\n';
+    } catch {
+      console.warn('[office-gateway] 个人工作区适配失败，本次启动使用 Harness 原生工作区界面。');
+    }
+    if (!isAdmin) {
+      try {
+        patchContent += employeeStandardPresetPatch(runtimePackage);
+      } catch {
+        console.warn('[office-gateway] 员工标准预设适配失败，本次启动保留 Harness 原生预设。');
+      }
+    }
+  }
   writeFileSync(join(profile, 'cordis.patch.yml'), patchContent, { mode: 0o600 });
 
   const bundles = [
