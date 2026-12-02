@@ -418,6 +418,14 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     firstResponses: leads => firstResponse.snapshot(leads), followStatusOf, deals,
     followupUrls: () => new Map(storage.doc('customer-followup-bindings').entries().filter(([, value]) => value?.url).map(([key, value]) => [key.split('|')[0], value.url])),
     timezoneClock: at => new Intl.DateTimeFormat('en-GB', { timeZone: profile.timezone(), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at) });
+  async function uploadNewCustomer(id) {
+    const reports = reportServices();
+    if (reports.masterConfigured || !feishuTargets.aiTable()) return reports.intakeMaster.upload(id);
+    if (aiTable.recordUrl(id)) return;
+    await aiTable.basics();
+    // 总表任务占锁或处于退避期时会提前返回，拿到客户行链接才能确认同步。
+    if (!aiTable.recordUrl(id)) throw new Error('客户跟进总表还没建好这位客户的行，稍后重试');
+  }
   const releasePublicKey = sourceEnv.DSH_SALES_COLLECTOR_RELEASE_PUBLIC_KEY;
   const devices = createCollectorDevices({ storage, directory: accounts.directory, tenant: () => companyIdentity()?.tenantKey,
     corpId: () => readSyncConfig().corpId, publicOrigin: () => gatewayConfig()?.origin?.origin,
@@ -568,8 +576,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     retired: table => feishuTargets.retired(feishuTargets.table('wecom')?.base || feishuConfig.base, table).status === 'retired',
     onIntake: () => portraitAcceptance ? undefined : notices.tick(), firstResponse, legacyWorker: legacyDaemon,
     publish: (...args) => platform.context('sales').publish(...args),
-    uploadNewCustomer: id => reportServices().intakeMaster.upload(id),
-    autoPublish,
+    uploadNewCustomer, autoPublish,
     portraitCard: lead => unifiedAnalysis()?.latest(lead)?.portrait?.card, followStatusOf,
     logger, now, sandbox, transcriptionAvailable: !portraitAcceptance && !sandbox.settings().enabled });
   const { payload, syncWeComLead, withLeadRefresh, importWeCom, changeWeComLifecycle } = leadServices;
