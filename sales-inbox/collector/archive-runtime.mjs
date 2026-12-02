@@ -16,7 +16,7 @@ export function archiveFailureCode(status, detail = '') {
   return 'ARCHIVE_REQUEST_FAILED';
 }
 
-async function startupFailure(archiveHome, message) {
+async function startupFailure(archiveHome, message, code = 'ARCHIVE_START_FAILED') {
   const today = new Date();
   const date = [today.getFullYear(), today.getMonth() + 1, today.getDate()].map(n => String(n).padStart(2, '0')).join('-');
   const events = [];
@@ -33,11 +33,23 @@ async function startupFailure(archiveHome, message) {
   finally { await file?.close().catch(() => {}); }
   const names = events.filter(Boolean).join('、');
   const detail = (message + '。' + (names ? '启动日志：' + names : '无启动日志')).slice(0, 240);
-  return Object.assign(new Error(detail), { code: 'ARCHIVE_START_FAILED', detail });
+  return Object.assign(new Error(detail), { code, detail });
 }
 
+function sanitizeOutput(text, max = 140) {
+  return String(text || '')
+    .replace(/\x1b\[[0-9;]*[a-zA-Z]/g, '')
+    .replace(/[\r\n\t]+/g, ' ')
+    .replace(/[\x00-\x1f\x7f]/g, '')
+    .replace(/Bearer\s+\S+/gi, 'Bearer ***')
+    .trim()
+    .slice(-max);
+}
+
+const loopbackBlockedCodes = new Set(['ETIMEDOUT', 'TimeoutError', 'AbortError', 'ECONNREFUSED', 'EACCES']);
+
 export function createArchiveRuntime({ archiveAddress, hideScript, isolated, archiveExecutable,
-  startupTimeoutMs = 90000, spawnArchive = spawn }) {
+  startupTimeoutMs = 90000, spawnArchive = spawn, fetchImpl = fetch }) {
   const ARCHIVE_BASE = 'http://' + archiveAddress;
   const address = new URL(ARCHIVE_BASE);
   const sleep = ms => wait(ms);
@@ -77,7 +89,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
       init.body = JSON.stringify(init.body);
       init.headers['Content-Type'] = 'application/json';
     }
-    const response = await fetch(ARCHIVE_BASE + path, init);
+    const response = await fetchImpl(ARCHIVE_BASE + path, init);
     if (!response.ok) {
       const detail = await response.text().catch(() => '');
       throw Object.assign(
@@ -88,14 +100,19 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
     return response.json();
   }
 
-  async function isServerUp(signal) {
+  async function probeServer(signal) {
     try {
       const timeout = AbortSignal.timeout(2000);
-      const response = await fetch(`${ARCHIVE_BASE}/api/v1/health`, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
-      return response.ok;
-    } catch {
-      return false;
+      const response = await fetchImpl(`${ARCHIVE_BASE}/api/v1/health`, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+      return { ok: response.ok, status: response.status, errorCode: response.ok ? '' : `HTTP ${response.status}` };
+    } catch (error) {
+      const code = error?.cause?.code || error?.code || error?.name || 'FETCH_FAILED';
+      return { ok: false, status: 0, errorCode: String(code) };
     }
+  }
+
+  async function isServerUp(signal) {
+    return (await probeServer(signal)).ok;
   }
 
   function portInUse() {
@@ -132,8 +149,16 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
       WEBVIEW2_USER_DATA_FOLDER: join(archiveHome, 'webview2'),
     } : process.env;
     let child;
+    let stderrTail = '';
     try {
-      child = spawnArchive(exe, [], { cwd: archiveHome, env, detached: !archiveExecutable, stdio: 'ignore', windowsHide: true });
+      child = spawnArchive(exe, [], { cwd: archiveHome, env, detached: !archiveExecutable, stdio: ['ignore', 'ignore', 'pipe'], windowsHide: true });
+      if (child.stderr && typeof child.stderr.on === 'function') {
+        child.stderr.on('data', chunk => {
+          stderrTail = (stderrTail + String(chunk)).slice(-1024);
+        });
+        child.stderr.on('error', () => {});
+        if (!archiveExecutable && typeof child.stderr.unref === 'function') child.stderr.unref();
+      }
       await new Promise((resolve, reject) => {
         child.once('spawn', resolve);
         child.once('error', reject);
@@ -146,7 +171,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
     if (archiveExecutable) owned = child;
     child.unref();
     hideArchiveWindow(child.pid);
-    return child;
+    return { child, readStderr: () => sanitizeOutput(stderrTail) };
   }
 
   function hideArchiveWindow(pid) {
@@ -174,15 +199,17 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
     for (let attempt = 1; ; attempt++) {
       if (archiveExecutable && await portInUse()) throw portOccupied();
       signal?.throwIfAborted();
-      const child = await launchArchive(archiveHome);
+      const { child, readStderr } = await launchArchive(archiveHome);
       const exit = new AbortController();
       const onExit = () => exit.abort();
       child.once('exit', onExit);
       if (child.exitCode !== null || child.signalCode !== null) onExit();
       const waiting = AbortSignal.any([exit.signal, deadline, ...(signal ? [signal] : [])]);
+      let lastProbe = { ok: false, status: 0, errorCode: '' };
       try {
         while (!waiting.aborted) {
-          if (await isServerUp(waiting)) {
+          lastProbe = await probeServer(waiting);
+          if (lastProbe.ok) {
             const ours = !archiveExecutable || await verifyListener(child);
             if (waiting.aborted) break;
             if (!ours) throw portOccupied();
@@ -197,10 +224,20 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
       }
       signal?.throwIfAborted();
       if (!exit.signal.aborted) {
-        throw await startupFailure(archiveHome, `采集组件已启动但 ${startupTimeoutMs / 1000} 秒内未就绪，可能被安全软件扫描或拦截`);
+        const listening = archiveExecutable ? await verifyListener(child).catch(() => false) : false;
+        const probeCode = lastProbe.errorCode || 'TIMEOUT';
+        if (listening && loopbackBlockedCodes.has(probeCode)) {
+          throw await startupFailure(archiveHome,
+            `采集组件已监听 ${archiveAddress}，但本机连接超时或被拦截（${probeCode}），请检查 McAfee / 杀毒软件 / 防火墙是否拦截本地回环连接`,
+            'ARCHIVE_LOOPBACK_BLOCKED');
+        }
+        throw await startupFailure(archiveHome,
+          `采集组件已启动但 ${startupTimeoutMs / 1000} 秒内未就绪（${probeCode}），可能被安全软件扫描或拦截`);
       }
       if (attempt === 2 || deadline.aborted) {
-        throw await startupFailure(archiveHome, `采集组件启动后立即退出（退出码 ${child.exitCode ?? child.signalCode}）`);
+        const tail = readStderr();
+        throw await startupFailure(archiveHome,
+          `采集组件启动后立即退出（退出码 ${child.exitCode ?? child.signalCode}${tail ? '，' + tail : ''}）`);
       }
     }
   }
@@ -293,7 +330,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
       try { child.kill(); } catch {}
     }
     for (let i = 0; i < 10; i += 1) {
-      if (exited() && !await portInUse()) {
+      if (exited() && (!await portInUse() || !await verifyListener(child).catch(() => false))) {
         owned = undefined;
         return;
       }

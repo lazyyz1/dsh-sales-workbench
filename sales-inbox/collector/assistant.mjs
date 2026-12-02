@@ -240,7 +240,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
 
   async function recordArchiveFailure(error, currentVersion) {
     if (isCircuitOpen()) throw circuitError();
-    if (['ARCHIVE_START_FAILED', 'ARCHIVE_PORT_IN_USE'].includes(error?.code)) {
+    if (['ARCHIVE_START_FAILED', 'ARCHIVE_PORT_IN_USE', 'ARCHIVE_LOOPBACK_BLOCKED'].includes(error?.code)) {
       throw Object.assign(error, { collectionReason: 'archive-start-failed' });
     }
     if (!circuitBreakerEnabled || error?.code === 'COLLECTOR_BUSY') throw error;

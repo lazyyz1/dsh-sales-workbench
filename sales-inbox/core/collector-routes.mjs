@@ -138,10 +138,10 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
     return json({ error: '找不到此操作' }, 404);
   }
 
-  function browserState(person, isAdmin) {
+  function browserPayload(person, isAdmin) {
     const cfg = collectorPolicyConfig();
     const globalBreaker = devices.globalBreakerFor(person.feishu_tenant);
-    return json({
+    return {
       devices: devices.list(person.id),
       installation: devices.downloadStatus(),
       collectorPolicy: { mode: cfg.mode, dailyAt: cfg.dailyAt, catchupMissedDay: cfg.catchupMissedDay },
@@ -149,7 +149,11 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
       ...(isAdmin && { trippedDevices: devices.trippedDevices(person.feishu_tenant),
         startupFailedDevices: devices.startupFailedDevices(person.feishu_tenant) }),
       ...(globalBreaker?.tripped && { globalCircuitBreaker: globalBreaker }),
-    });
+    };
+  }
+
+  function browserState(person, isAdmin) {
+    return json(browserPayload(person, isAdmin));
   }
 
   async function browserRoute(request, person, sessionKey, assertCurrent = () => {}, isAdmin = false, bindingRequired) {
@@ -167,19 +171,25 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
     assertCurrent();
     if (body?.action === 'reset-circuit') {
       if (!isAdmin) throw new RequestError(403, '请使用管理员账号解除采集熔断');
-      devices.resetCircuitBreaker(person.id, body.id, {
-        isAdmin, global: body.global === true, clearDevices: body.clearDevices === true,
+      const result = devices.resetCircuitBreaker(person.id, body.id, {
+        isAdmin, global: body.global === true, clearDevices: body.clearDevices === true, retry: body.retry === true,
       });
-      return browserState(person, isAdmin);
+      return json({
+        ...browserPayload(person, isAdmin),
+        ...(result.retryQueued !== undefined && { retryQueued: result.retryQueued }),
+        ...(result.retryNote && { retryNote: result.retryNote }),
+        ...(result.manualCollection && { manualCollection: result.manualCollection }),
+      });
+    }
+    if (body?.action === 'request-sync') {
+      if (bindingRequired && !isAdmin) return bindingRequired();
+      const manualCollection = devices.requestSync(person.id, body.id, { isAdmin });
+      return json({ ...browserPayload(person, isAdmin), manualCollection }, 202);
     }
     if (bindingRequired) return bindingRequired();
     if (body?.action === 'download') return devices.download(person);
     if (body?.action === 'prepare-install') return json(devices.prepareInstaller(person, sessionKey), 201);
     if (body?.action === 'pair') return json(devices.pairing(body.id, person.id, true, sessionKey));
-    if (body?.action === 'request-sync') {
-      const manualCollection = devices.requestSync(person.id, body.id);
-      return json({ manualCollection, devices: devices.list(person.id) }, 202);
-    }
     if (body?.action === 'confirm-account') {
       devices.approveAccount(person.id, body.id, body.challenge);
       return json({ devices: devices.list(person.id), installation: devices.downloadStatus() });

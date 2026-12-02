@@ -698,9 +698,84 @@ test('a live archive that misses the readiness deadline reports a timeout withou
     launches++;
     return spawn(exe, ['-e', 'setInterval(() => {}, 1000)'], options);
   }, 100);
-  await assert.rejects(runtime.collectNow({ archiveHome }), { code: 'ARCHIVE_START_FAILED',
-    detail: '采集组件已启动但 0.1 秒内未就绪，可能被安全软件扫描或拦截。无启动日志' });
+  await assert.rejects(runtime.collectNow({ archiveHome }), error => {
+    assert.equal(error.code, 'ARCHIVE_START_FAILED');
+    assert.match(error.detail, /^采集组件已启动但 0\.1 秒内未就绪（.+），可能被安全软件扫描或拦截。无启动日志$/);
+    return true;
+  });
   assert.equal(launches, 1);
+});
+
+test('a listening archive blocked on loopback reports ARCHIVE_LOOPBACK_BLOCKED and routes to archive-start-failed', { skip: process.platform !== 'win32' }, async t => {
+  const archiveHome = tempDir(t);
+  const probe = createServer().listen(0, '127.0.0.1');
+  await once(probe, 'listening');
+  const port = probe.address().port;
+  await new Promise(resolve => probe.close(resolve));
+  const runtime = createArchiveRuntime({
+    archiveAddress: '127.0.0.1:' + port,
+    archiveExecutable: process.execPath,
+    isolated: true,
+    startupTimeoutMs: 600,
+    spawnArchive: (exe, _args, options) => spawn(exe, ['-e', `require('node:net').createServer().listen(${port}, '127.0.0.1')`], options),
+    fetchImpl: async () => { throw Object.assign(new TypeError('fetch failed'), { cause: Object.assign(new Error('connect ETIMEDOUT'), { code: 'ETIMEDOUT' }) }); },
+  });
+  t.after(() => runtime.stop().catch(() => {}));
+  await assert.rejects(runtime.collectNow({ archiveHome }), error => {
+    assert.equal(error.code, 'ARCHIVE_LOOPBACK_BLOCKED');
+    assert.match(error.detail, /已监听 127\.0\.0\.1:\d+.*ETIMEDOUT.*McAfee.*防火墙/);
+    return true;
+  });
+});
+
+test('admin can one-click reset-and-retry a tripped device and remotely retry a colleague startup-failed device', async t => {
+  const app = appFixture(t);
+  const boss = app.login('boss-retry', '管理员', true);
+  const seller = app.login('seller-retry', '销售甲');
+  const other = app.login('other-retry', '销售乙');
+  const { id: deviceId, token } = await app.pair(seller, 'SALES-RETRY-PC');
+
+  const tripped = await app.request('collector-device', {
+    token,
+    body: {
+      action: 'report', collectorProtocolVersion, state: 'circuit-open', uploaded: 0, pendingClaim: 0,
+      wecomVersion: '5.0.13.8035',
+      circuitBreaker: { tripped: true, reason: 'wecom-version-changed', detail: '企微版本变动', wecomVersion: '5.0.13.8035', trippedAt: app.now() },
+    },
+  });
+  assert.equal(tripped.status, 200);
+
+  const resetRetry = await app.request('collector', { user: boss, body: { action: 'reset-circuit', id: deviceId, retry: true } });
+  assert.equal(resetRetry.status, 200);
+  const resetBody = await resetRetry.json();
+  assert.equal(resetBody.retryQueued, true);
+  assert.equal(resetBody.manualCollection?.status, 'queued');
+  assert.equal(resetBody.trippedDevices.length, 0);
+
+  const pol = await (await app.request('collector-device', { token, body: { action: 'policy', collectorProtocolVersion } })).json();
+  assert.equal(pol.circuitOpen, false);
+  assert.equal(pol.syncNow, true);
+
+  assert.equal((await app.request('collector-device', {
+    token,
+    body: { action: 'report', collectorProtocolVersion, state: 'busy', uploaded: 0, pendingClaim: 0 },
+  })).status, 200);
+  assert.equal((await app.request('collector-device', {
+    token,
+    body: {
+      action: 'report', collectorProtocolVersion, state: 'archive-start-failed', uploaded: 0, pendingClaim: 0,
+      detail: '采集组件已监听 127.0.0.1:58888，但本机连接超时（ETIMEDOUT）',
+    },
+  })).status, 200);
+
+  assert.equal((await app.request('collector', { user: other, body: { action: 'request-sync', id: deviceId } })).status, 404);
+  const adminRetry = await app.request('collector', { user: boss, body: { action: 'request-sync', id: deviceId } });
+  assert.equal(adminRetry.status, 202);
+  const adminRetryBody = await adminRetry.json();
+  assert.equal(adminRetryBody.manualCollection?.status, 'queued');
+  assert.equal(adminRetryBody.canManageCircuit, true);
+  assert.equal(adminRetryBody.startupFailedDevices.length, 1);
+  assert.equal(adminRetryBody.startupFailedDevices[0].manualCollection?.status, 'queued');
 });
 
 test('desktop refuses an unowned archive listener even if it answers health checks', async t => {

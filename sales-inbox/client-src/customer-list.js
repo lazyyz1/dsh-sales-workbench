@@ -95,7 +95,13 @@
           setStartupFailedDevices(result.startupFailedDevices || []);
           setSelected('');
           if (body?.action === 'revoke') setNotice('已解除配对。这台电脑停止同步。');
-          if (body?.action === 'reset-circuit') setNotice(body.global ? '已解除全公司全局熔断（单机异常设备需逐台排查后解除）。' : '已解除该设备安全熔断，下次定时采集或手动同步将恢复。');
+          if (body?.action === 'request-sync') setNotice('已下发重新采集指令，采集助手将在约 15 秒内开始执行。');
+          if (body?.action === 'reset-circuit') {
+            if (body.global) setNotice('已解除全公司全局熔断（单机异常设备需逐台排查后解除）。');
+            else if (body.retry && result.retryQueued) setNotice('已解除该设备安全熔断，并已下发重新采集指令（约 15 秒内开始执行）。');
+            else if (body.retry && result.retryNote) setNotice('已解除该设备安全熔断；' + result.retryNote);
+            else setNotice('已解除该设备安全熔断，下次定时采集或手动同步将恢复。');
+          }
         } catch (error) { setIssue(error.message); }
         finally { setBusy(false); }
       }
@@ -121,7 +127,9 @@
         device.circuitBreaker?.tripped && h('div', { className: 'sales-actions', role: 'alert' },
           caption('⚠️ 安全熔断：' + (device.circuitBreaker.wecomVersion ? '企微 ' + device.circuitBreaker.wecomVersion + ' · ' : '') + device.circuitBreaker.detail),
           canManageCircuit
-            ? button('排查后解除熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: device.id }) })
+            ? h('span', { className: 'sales-actions' },
+              button('解除并重新采集', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: device.id, retry: true }) }),
+              quietButton('仅解除熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: device.id }) }))
             : caption('请联系管理员排查企微版本兼容性后解除熔断。')),
         h('small', null, [device.lastCompletedAt ? '最近同步 ' + when(device.lastCompletedAt) +
           (Number.isSafeInteger(device.lastUploaded) ? '，新增 ' + device.lastUploaded + ' 条' : '') : '还没成功同步过',
@@ -136,7 +144,13 @@
           ? h('div', { className: 'sales-actions' }, caption('解除后这台电脑不再同步。'),
             button('确认解除', { disabled: busy, onClick: () => void run({ action: 'revoke', id: device.id }) }),
             quietButton('取消', { onClick: () => setSelected('') }))
-          : h('div', { className: 'sales-actions' }, quietButton('解除配对', { disabled: busy, onClick: () => setSelected(device.id) }))));
+          : h('div', { className: 'sales-actions' },
+            !device.circuitBreaker?.tripped && !globalCircuit?.tripped && !['offline', 'busy', 'pairing', 'upgrade-required'].includes(device.state) &&
+              button(['queued', 'running'].includes(device.manualCollection?.status) ? '重新采集中…' : '重新采集', {
+                disabled: busy || ['queued', 'running'].includes(device.manualCollection?.status),
+                onClick: () => void run({ action: 'request-sync', id: device.id }),
+              }),
+            quietButton('解除配对', { disabled: busy, onClick: () => setSelected(device.id) }))));
       return h('section', { className: 'sales-set-card', 'aria-label': '已配对的电脑' },
         h('div', { className: 'sales-set-card-head' }, h('h3', null, '已配对的电脑'),
           h('span', { className: 'sales-actions' },
@@ -156,10 +170,16 @@
           h('strong', null, '⚠️ 全公司待排查熔断设备（' + trippedDevices.length + ' 台）'),
           ...trippedDevices.map(item => h('div', { key: item.id, className: 'sales-actions' },
             caption((item.personName || '员工') + ' · ' + item.name + (item.wecomVersion ? ' · 企微 ' + item.wecomVersion : '') + ' · ' + (item.circuitBreaker?.detail || '采集异常')),
-            button('解除该设备熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: item.id }) })))),
+            button('解除并重新采集', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: item.id, retry: true }) }),
+            quietButton('仅解除熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: item.id }) })))),
         canManageCircuit && startupFailedDevices.length > 0 && h('div', { className: 'sales-card' },
-          h('strong', null, '采集组件未启动的设备'),
-          ...startupFailedDevices.map(item => h('p', { key: item.id }, [item.personName, item.name, item.guide].filter(Boolean).join(' · ')))),
+          h('strong', null, '采集组件未启动的设备（' + startupFailedDevices.length + ' 台）'),
+          ...startupFailedDevices.map(item => h('div', { key: item.id, className: 'sales-actions' },
+            caption([item.personName, item.name, item.guide].filter(Boolean).join(' · ')),
+            !item.offline && !globalCircuit?.tripped && button(['queued', 'running'].includes(item.manualCollection?.status) ? '重新采集中…' : '重新采集', {
+              disabled: busy || ['queued', 'running'].includes(item.manualCollection?.status),
+              onClick: () => void run({ action: 'request-sync', id: item.id }),
+            })))),
         installation && h('p', { className: 'sales-set-hint' }, installation.message || '下载后解压，双击「安装采集助手.cmd」，再在浏览器里确认这台电脑。配对码 15 分钟内有效。'),
         issue && caption(issue, { role: 'alert' }),
         notice && caption(notice, { role: 'status' }),
