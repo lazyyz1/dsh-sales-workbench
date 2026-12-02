@@ -247,7 +247,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       const job = Promise.resolve().then(() => operation(signaller.signal, update));
       const result = await Promise.race([job, new Promise(resolve => {
         timer = setTimeout(() => {
-          signaller.abort();
+          signaller.abort(id === 'model' ? new DOMException(timeoutText, 'TimeoutError') : undefined);
           for (const [key] of specsFor(id)) checks[key] ??= check('error', timeoutText);
           resolve(null);
         }, timeout);

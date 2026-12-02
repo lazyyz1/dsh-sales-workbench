@@ -321,7 +321,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     try { transcript = normalizeTranscript(result, row.duration); }
     catch { return finish(task, result, 'INVALID_TRANSCRIPT'); }
     // Leave time to commit the raw transcript before the lease expires.
-    const timeoutMs = Math.min(25000, Math.floor(expires - now() - 1000));
+    const timeoutMs = Math.min(45000, Math.floor(expires - now() - 1000));
     if (timeoutMs > 0 && transcript.segments.every(segment => segment.speaker === '未知')) {
       transcript = await labelTranscript(row, lead, transcript, signal, timeoutMs);
     }

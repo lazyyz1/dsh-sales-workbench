@@ -6,16 +6,46 @@ import { randomUUID } from 'node:crypto';
 import { setTimeout as delay } from 'node:timers/promises';
 
 const kinds = ['communication', 'appointment', 'diagnosis', 'grade'];
-const pauseMs = 30 * 60_000;
+const finishReasons = new Set(['stop', 'length', 'content_filter', 'tool_calls', 'function_call', 'insufficient_system_resource']);
+const formatFailures = new Set(['truncated', 'invalid_json', 'parse_rejected']);
+const timeoutCodes = new Set(['ETIMEDOUT', 'UND_ERR_CONNECT_TIMEOUT', 'UND_ERR_HEADERS_TIMEOUT', 'UND_ERR_BODY_TIMEOUT']);
 
-function withinSignal(promise, signal) {
-  if (!signal) return promise;
-  return new Promise((resolve, reject) => {
-    const abort = () => reject(signal.reason);
+function isTimeout(error) {
+  return error?.name === 'TimeoutError' || timeoutCodes.has(error?.code) || timeoutCodes.has(error?.cause?.code);
+}
+
+async function withinSignal(promise, signal) {
+  let abort;
+  const aborted = new Promise((_, reject) => {
+    abort = () => reject(signal.reason);
     if (signal.aborted) abort();
     else signal.addEventListener('abort', abort, { once: true });
-    Promise.resolve(promise).then(resolve, reject).finally(() => signal.removeEventListener('abort', abort));
   });
+  try {
+    const result = await Promise.race([promise, aborted]);
+    signal.throwIfAborted();
+    return result;
+  } finally {
+    signal.removeEventListener('abort', abort);
+  }
+}
+
+function outputFailure(choice, body, parse) {
+  if (choice?.finish_reason === 'length') return 'truncated';
+  const content = choice?.message?.content;
+  if (typeof content !== 'string' || !content.trim()) return 'empty';
+  if (parse) {
+    try {
+      return parse(content) ? undefined : 'parse_rejected';
+    } catch {
+      return 'parse_rejected';
+    }
+  }
+  try {
+    if (typeof body === 'string' && JSON.parse(body)?.response_format?.type === 'json_object') parseModelJson(content);
+  } catch {
+    return 'invalid_json';
+  }
 }
 
 export function qualityGate(rows, rule) {
@@ -32,7 +62,7 @@ export function qualityGate(rows, rule) {
 }
 
 export function createAiShadow({ storage, now, limit = null, alert = async () => undefined, logger = console,
-  dateFor = businessDate, retries = 0 }) {
+  dateFor = businessDate, retries = 0, defaultTimeoutMs = 90_000, pauseMs = 3 * 60_000 }) {
   const settings = storage.doc('ai-rollout');
   const calls = storage.doc('model-usage');
   const receipts = storage.doc('model-task-receipts');
@@ -82,6 +112,8 @@ export function createAiShadow({ storage, now, limit = null, alert = async () =>
           (body.threshold === undefined || Number.isFinite(body.threshold) && body.threshold >= 0 && body.threshold <= 1)) {
         settings.set('settings', { ...current, autoEnable: body.enabled, autoEnableThreshold: body.threshold ?? current.autoEnableThreshold });
         maybeEnable();
+      } else if (body?.action === 'resume-model') {
+        calls.set('circuit', { failures: 0 });
       } else {
         throw Object.assign(new RequestError(400, '请选择有效的 AI 模式或 0 至 1 之间的一致率'), { code: 'INVALID_AI_SETTINGS' });
       }
@@ -120,65 +152,84 @@ export function createAiShadow({ storage, now, limit = null, alert = async () =>
     });
     return id;
   }
-  function settle(id, { success, attempts = 1, usage, model, status, cancelled = false } = {}) {
+  function settle(id, { success, attempts = 1, usage, model, status, cancelled = false,
+    tripCircuit = true, failureKind, finishReason } = {}) {
     const trip = storage.transaction(() => {
       const receipt = receipts.get(id);
       if (receipt?.state !== 'running') return false;
       receipts.set(id, { ...receipt, state: success ? 'success' : cancelled ? 'cancelled' : 'failed', finishedAt: now(), attempts,
         ...(usage && { usage }), ...(typeof model === 'string' && { model: model.slice(0, 120) }),
-        ...(Number.isInteger(status) && { status }) });
+        ...(Number.isInteger(status) && { status }), ...(failureKind && { failureKind }),
+        ...(finishReasons.has(finishReason) && { finishReason }) });
       if (cancelled) return false;
       const current = quota();
       if (current.pausedUntil > now()) return false;
-      const failures = success ? 0 : (current.failures || 0) + 1;
+      // A completed upstream response with unusable output breaks a service-failure streak.
+      const failures = success || !tripCircuit ? 0 : (current.failures || 0) + 1;
       calls.set('circuit', failures >= 5 ? { failures: 0, pausedUntil: now() + pauseMs } : { failures });
       return failures >= 5;
     });
-    if (trip) void Promise.resolve().then(alert).catch(error => logger.warn('[sales-inbox] 模型暂停通知未送达', error.code || error.name));
+    if (trip) void Promise.resolve().then(() => alert({ pauseMs })).catch(error => logger.warn('[sales-inbox] 模型暂停通知未送达', error.code || error.name));
   }
 
   async function modelFetch(fetchImpl, resource, init, options) {
     const id = admit('deepseek', options.taskId);
     const receipt = { success: false, attempts: 0 };
     const maxRetries = options.attempts === undefined ? retries : options.attempts - 1;
-    const timeoutMs = options.timeoutMs ?? (retries ? 14000 : null);
+    const timeoutMs = options.timeoutMs ?? defaultTimeoutMs;
+    const callerSignal = init?.signal ?? (resource instanceof Request ? resource.signal : undefined);
     let signal;
     try {
       let response;
       for (let attempt = 0; attempt <= maxRetries; attempt++) {
+        callerSignal?.throwIfAborted();
+        const timeout = AbortSignal.timeout(timeoutMs);
+        signal = callerSignal ? AbortSignal.any([callerSignal, timeout]) : timeout;
         receipt.attempts++;
+        delete receipt.status;
+        let retryAfter = 0;
         try {
-          const timeout = timeoutMs ? AbortSignal.timeout(timeoutMs) : null;
-          signal = timeout && (init?.signal ? AbortSignal.any([init.signal, timeout]) : timeout);
-          if (options.timeoutMs !== undefined) signal?.throwIfAborted();
-          const request = fetchImpl(resource, signal ? { ...init, signal } : init);
-          response = await withinSignal(request, options.timeoutMs === undefined ? null : signal);
+          response = await withinSignal(fetchImpl(resource, { ...init, signal }), signal);
           receipt.status = response.status;
           if (response.status !== 429 && response.status < 500 || attempt === maxRetries) break;
-          await response.body?.cancel();
+          void response.body?.cancel().catch(() => undefined);
           const header = response.headers.get('retry-after');
-          const retryAfter = /^\d+$/.test(header || '') ? Number(header) * 1000 : (Date.parse(header) - now() || 0);
-          await delay(Math.min(2000, Math.max(retryAfter, 200 * 2 ** attempt)), undefined, { signal: init?.signal });
+          retryAfter = /^\d+$/.test(header || '') ? Number(header) * 1000 : (Date.parse(header) - now() || 0);
         } catch (error) {
-          if (attempt === maxRetries || init?.signal?.aborted || !['TimeoutError', 'TypeError', 'ECONNRESET', 'ETIMEDOUT'].includes(error.code || error.name)) throw error;
-          await delay(200 * 2 ** attempt, undefined, { signal: init?.signal });
+          if (attempt === maxRetries || callerSignal?.aborted ||
+              !(isTimeout(error) || error?.name === 'TypeError' || error?.code === 'ECONNRESET')) throw error;
         }
+        await delay(Math.min(2000, Math.max(retryAfter, 200 * 2 ** attempt)), undefined, { signal: callerSignal });
       }
-      if (!response?.ok) return response;
-      const payload = await withinSignal(response.clone().json(), options.timeoutMs === undefined ? null : signal).catch(() => null);
-      if (options.timeoutMs !== undefined) signal?.throwIfAborted();
-      const content = payload?.choices?.[0]?.message?.content;
+      if (!response?.ok) {
+        receipt.failureKind = 'http';
+        return response;
+      }
+      const body = await withinSignal(response.clone().text(), signal);
+      let payload;
+      try {
+        payload = body.trim() ? JSON.parse(body) : null;
+      } catch {
+        receipt.failureKind = 'invalid_json';
+        receipt.tripCircuit = false;
+        return response;
+      }
+      const choice = payload?.choices?.[0];
+      receipt.finishReason = choice?.finish_reason;
       receipt.model = payload?.model;
       receipt.usage = payload?.usage;
-      if (typeof content === 'string' && content.trim()) {
-        try {
-          const wantsJson = typeof init?.body === 'string' && JSON.parse(init.body)?.response_format?.type === 'json_object';
-          receipt.success = options.parse ? Boolean(options.parse(content)) : !wantsJson || Boolean(parseModelJson(content));
-        } catch { receipt.success = false; }
-      }
+      receipt.failureKind = outputFailure(choice, init?.body, options.parse);
+      receipt.success = !receipt.failureKind;
+      receipt.tripCircuit = !formatFailures.has(receipt.failureKind);
       return response;
+    } catch (error) {
+      const reason = callerSignal?.aborted ? callerSignal.reason : signal?.aborted ? signal.reason : error;
+      if (isTimeout(reason)) receipt.failureKind = 'timeout';
+      else if (callerSignal?.aborted) receipt.cancelled = true;
+      else receipt.failureKind = 'network';
+      throw reason;
     } finally {
-      settle(id, { ...receipt, cancelled: Boolean(options.taskId && init?.signal?.aborted) });
+      settle(id, receipt);
     }
   }
   function wrapModel(fetchImpl, options = {}) {

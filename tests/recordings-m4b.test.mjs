@@ -216,10 +216,12 @@ test('the recording queue enriches unknown speakers and preserves the raw transc
     ['invalid role', roleText, () => ({ segments: [roleTurns[0], { ...roleTurns[1], speaker: '其他' }] })],
     ['failed', roleText, () => { throw new Error('speaker model unavailable'); }],
     ['interrupted', roleText, () => new Promise(() => {}), undefined, 'abort'],
+    ['lease limits the speaker deadline', roleText, () => ({ segments: roleTurns }), roleTurns, 'bounded'],
     ['lease nearly expired', roleText, noNetwork, undefined, 'late'],
     ['already labeled', { segments: roleTurns }, noNetwork, roleTurns],
   ]) {
     await t.test(name, async t => {
+      const timeout = t.mock.method(AbortSignal, 'timeout');
       const { folder } = temporary(t);
       const storage = initializeWorkbench(folder);
       const lead = { id: 'call-customer', name: '客户甲', owner: { id: 'seller', name: '小李' } };
@@ -254,6 +256,10 @@ test('the recording queue enriches unknown speakers and preserves the raw transc
         const task = service.claim();
         time += 239900;
         await service.finishTranscription(task, raw);
+      } else if (route === 'bounded') {
+        const task = service.claim();
+        time += 220000;
+        await service.finishTranscription(task, raw);
       } else if (route === 'abort') {
         const controller = new AbortController();
         const result = service.finishTranscription(service.claim(), raw, undefined, controller.signal);
@@ -261,6 +267,8 @@ test('the recording queue enriches unknown speakers and preserves the raw transc
         await result;
       } else await service.tick();
       assert.equal(calls, route === 'late' || name === 'already labeled' ? 0 : 1);
+      const speakerTimeouts = timeout.mock.calls.map(call => call.arguments[0]).filter(ms => ms !== 180000);
+      assert.deepEqual(speakerTimeouts, calls ? [route === 'bounded' ? 19000 : 45000] : []);
       const [saved] = service.rowsFor(lead);
       assert.equal(saved.state, 'ready');
       assert.equal(saved.transcriptVersion, 1);

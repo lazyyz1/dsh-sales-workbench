@@ -161,7 +161,8 @@ test('M5 shares admission and pause between DeepSeek and Harness, validates bodi
   assert.equal((await call('https://api.deepseek.com/chat/completions', { body: '{bad json' })).status, 200);
   assert.equal(tries, 2);
   const receipts = storage.doc('model-task-receipts');
-  assert.equal(receipts.entries()[0][1].attempts, 2);
+  const retried = receipts.entries()[0][1];
+  assert.deepEqual([retried.attempts, retried.status, retried.state, retried.failureKind], [2, 200, 'failed', 'invalid_json']);
   const valid = ai.wrapModel(async () => success());
   await valid('https://api.deepseek.com/chat/completions', { body: '{"response_format":{"type":"json_object"}}' });
   const harness = meterHarnessPublication({ async runPublication() { throw new Error('fixture failure'); } }, ai);

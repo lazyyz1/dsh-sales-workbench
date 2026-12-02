@@ -14,7 +14,7 @@ import { allDossierFields, createCustomerDossiers } from '../sales-inbox/custome
 import { dossierInstructions } from '../sales-inbox/customer-dossier-extraction.mjs';
 import { createDiagnosisReviews, diagnosisInstructions } from '../sales-inbox/diagnosis-review.mjs';
 import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
-import { generateChatWorkspaceAnalysis, generateCustomerAnalysis } from '../sales-inbox/profile.mjs';
+import { analyzeLead, generateCaseDraft, generateChatWorkspaceAnalysis, generateCustomerAnalysis } from '../sales-inbox/profile.mjs';
 import { createAiShadow } from '../sales-inbox/ai-shadow.mjs';
 import { businessDate, createSalesDaily } from '../sales-inbox/sales-daily.mjs';
 import { createGradeSuggestions, gradeInstructions, gradeSignalLabels } from '../sales-inbox/sales-grading.mjs';
@@ -428,6 +428,28 @@ test('reply-only model generation retries a truncated draft once without reasoni
   assert.match(result.draft, /最想核对/);
 });
 
+test('lead, portrait and case generation disable thinking and reserve room for structured output', async t => {
+  const timeout = t.mock.method(AbortSignal, 'timeout');
+  const requests = [];
+  const portrait = { summary: '摘要', approach: '跟进方式', portrait: { summary: '画像' } };
+  const draft = { title: '脱敏案例', situation: '背景', actionText: '做法', lesson: '经验', tags: '跟进' };
+  const results = [[{ summary: '片段' }, 'length'], [{ summary: '完成画像' }, 'stop'], [portrait, 'stop'], [draft, 'stop']];
+  const opts = { apiKey: 'fixture', fetchImpl(_url, init) {
+    assert.equal(init.signal.aborted, false);
+    requests.push(JSON.parse(init.body));
+    const [result, finish_reason] = results.shift();
+    return Response.json({ choices: [{ finish_reason, message: { content: JSON.stringify(result) } }] });
+  } };
+  const lead = { name: '客户甲', profile: { chats: [{ at: '2026-11-24T01:00:00Z', text: '请介绍产品' }] } };
+  assert.equal((await analyzeLead(lead, opts)).ai.summary, '完成画像');
+  assert.deepEqual((await generateChatWorkspaceAnalysis({ kind: 'portrait', messages: [messages[2]],
+    followups: [], cases: [], knowledge: [] }, opts)).portrait, portrait.portrait);
+  assert.deepEqual(await generateCaseDraft({ review: {}, portrait }, opts), draft);
+  assert.deepEqual(requests.map(body => body.max_tokens), [1600, 1600, 2400, 2400]);
+  assert.ok(requests.every(body => body.thinking?.type === 'disabled'));
+  assert.deepEqual(timeout.mock.calls.map(call => call.arguments), [[60000], [60000]]);
+});
+
 test('purchase portraits accept omitted legacy grading and empty appointment details without approving events', async t => {
   let incompleteClaim = false;
   const env = fixture(t, { enablePurchases: true, adjust(result, input) {
@@ -595,20 +617,25 @@ test('unchanged chat history advances beyond two extraction batches across cache
   assert.equal(calls, before);
 });
 
-test('the injected model transport performs one request and returns usage even on a parse error', async () => {
+test('the injected model transport performs one request and returns usage even on a parse error', async t => {
+  const timeout = t.mock.method(AbortSignal, 'timeout');
   let requests = 0;
   const input = { instructions: '测试', messages: [], days: [], model: 'fixture' };
   const fetchImpl = (_url, init) => {
     requests++;
-    assert.equal(JSON.parse(init.body).model, 'fixture');
+    const body = JSON.parse(init.body);
+    assert.equal(body.model, 'fixture');
+    assert.equal(body.max_tokens, requests === 1 ? 12000 : 6000);
+    assert.deepEqual(body.thinking, { type: 'disabled' });
     return Response.json({ model: 'fixture-actual', usage: { total_tokens: 99 },
       choices: [{ message: { content: requests === 1 ? '{"valid":true}' : 'bad json' } }] });
   };
   const opts = { apiKey: 'fixture', fetchImpl };
   assert.deepEqual(await generateCustomerAnalysis(input, opts),
     { result: { valid: true }, model: 'fixture-actual', usage: { total_tokens: 99 } });
-  await assert.rejects(generateCustomerAnalysis(input, opts), { usage: { total_tokens: 99 } });
+  await assert.rejects(generateCustomerAnalysis({ ...input, evidenceOnly: true }, opts), { usage: { total_tokens: 99 } });
   assert.equal(requests, 2);
+  assert.deepEqual(timeout.mock.calls.map(call => call.arguments), [[90000], [90000]]);
 });
 
 test('high verified decisions create system facts while changed proof revises system records and flags human records', async t => {

@@ -67,12 +67,13 @@ test('single attempt timeouts and circuit trips preserve deterministic commands'
   };
   for (let attempt = 0; attempt < 5; attempt++) {
     const taskId = 'intent-' + attempt;
-    const fetchImpl = shadow.wrapModel(requests, { taskId, timeoutMs: 8000, attempts: 1, parse: parseIntentV1 });
+    const fetchImpl = shadow.wrapModel(requests, { taskId, timeoutMs: 12000, attempts: 1, parse: parseIntentV1 });
     assert.equal((await classifyBotIntent('问一下这些通知可否延后', { ...options, fetchImpl })).intent, 'clarify');
     assert.equal(shadow.taskReceipt(taskId).attempts, 1);
+    assert.equal(shadow.taskReceipt(taskId).failureKind, 'timeout');
   }
   assert.equal(shadow.view().daily.paused, true);
-  const fetchImpl = shadow.wrapModel(requests, { taskId: 'tripped', timeoutMs: 8000, attempts: 1 });
+  const fetchImpl = shadow.wrapModel(requests, { taskId: 'tripped', timeoutMs: 12000, attempts: 1 });
   assert.equal((await classifyBotIntent('是什么意思', { ...options, fetchImpl })).intent, 'clarify');
   assert.equal((await classifyBotIntent('暂停超时提醒', { ...options, fetchImpl })).intent, 'mute_timeout');
   assert.equal(calls, 5);
@@ -93,4 +94,5 @@ test('the task deadline settles an unresponsive model transport without a second
   assert.equal(signal.aborted, true);
   assert.equal(shadow.taskReceipt('unresponsive').state, 'failed');
   assert.equal(shadow.taskReceipt('unresponsive').attempts, 1);
+  assert.equal(shadow.taskReceipt('unresponsive').failureKind, 'timeout');
 });

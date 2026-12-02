@@ -713,10 +713,10 @@
       useEffect(() => { salesApi('ai-shadow').then(setState, failure => setError(failure.message)); }, []);
       async function save(body) {
         setBusy(true);
+        setError('');
         try { setState(await salesApi('ai-shadow', body)); } catch (failure) { setError(failure.message); } finally { setBusy(false); }
       }
-      if (error) return caption(error, { role: 'alert' });
-      if (!state) return caption('正在读取…');
+      if (!state) return error ? caption(error, { role: 'alert' }) : caption('正在读取…');
       const labels = { communication: '有效沟通', appointment: '约了时间', diagnosis: '做完诊断', grade: '客户等级' };
       const choose = async mode => {
         if (mode === state.mode) return;
@@ -726,6 +726,7 @@
       const option = (mode, title, note) => h('button', { type: 'button', className: 'sales-set-choice', 'aria-pressed': state.mode === mode,
         disabled: busy, onClick: () => choose(mode) }, h('strong', null, title), h('small', null, note));
       return h('div', { className: 'sales-set-stack' },
+        error && caption(error, { role: 'alert' }),
         h('section', { className: 'sales-set-card' }, h('h3', null, 'AI 的判断怎么算进日报'),
           h('div', { className: 'sales-set-choices' },
             option('shadow', '先给建议，销售确认后才算', '稳妥。AI 只给建议，销售点确认才记进日报。'),
@@ -739,5 +740,6 @@
             h('span', { className: 'sales-set-rate' }, row.rate == null ? '还没人核对' : '和人一致 ' + Math.round(row.rate * 100) + '%'));
           })),
           state.daily && h('p', { className: 'sales-set-hint' }, '今天 AI 用了 ' + state.daily.used + ' 次，' + (state.daily.limit ? '每天最多 ' + state.daily.limit + ' 次' : '不限次数') +
-            (state.daily.paused ? '，已暂停，' + when(state.daily.pausedUntil) + ' 恢复' : '') + '。')));
+            (state.daily.paused ? '，已暂停，' + when(state.daily.pausedUntil) + ' 恢复' : '') + '。',
+            state.daily.paused && quietButton('立即恢复', { disabled: busy, onClick: () => void save({ action: 'resume-model' }) }))));
     }

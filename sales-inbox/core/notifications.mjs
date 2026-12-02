@@ -257,12 +257,13 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
     if (body.action === undefined || ['save-notify', 'save'].includes(body.action)) return saveSettings(body);
     throw new RequestError(400, '请选择有效的通知设置操作');
   }
-  async function modelPaused() {
+  async function modelPaused({ pauseMs }) {
     const admins = accounts.members().filter(person => can(actorContext(person.id, accounts.rolesFor(person)), 'settings:manage') && person.status === 'active' &&
       person.feishu_tenant === companyIdentity()?.tenantKey);
     const results = await Promise.allSettled(admins.map(person => feishu.send({
       type: 'model-paused', lead: '', batch: String(now()), recipient: person.id,
-    }, { elements: [{ tag: 'markdown', content: 'AI 模型连续失败 5 次，已暂停 30 分钟。请检查模型密钥和服务状态。' }] })));
+    }, { elements: [{ tag: 'markdown', content: 'AI 模型连续失败 5 次，已暂停 ' + Math.ceil(pauseMs / 60_000) +
+      ' 分钟。请检查模型密钥和服务状态。管理员可在工作台「设置 → AI 与跟进档案」点击「立即恢复」。' }] })));
     if (!admins.length || results.some(row => row.status === 'rejected')) throw new Error('模型暂停提醒未能送达所有管理员');
   }
   return { collectionStatus, collectionEmployees, notices: { ...notices, modelPaused }, feishu,

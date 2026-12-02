@@ -23,7 +23,9 @@ export async function requestBotIntent({ apiKey, fetchImpl, signal, system, text
       ] }),
   });
   if (!response.ok) throw new Error('Bot classification unavailable');
-  return parse((await response.json())?.choices?.[0]?.message?.content);
+  const choice = (await response.json())?.choices?.[0];
+  if (choice?.finish_reason === 'length') throw new Error('Bot classification incomplete');
+  return parse(choice?.message?.content);
 }
 
 export async function requestBotReply({ apiKey, fetchImpl, signal, system, text, facts, history = [] }) {
@@ -42,8 +44,9 @@ export async function requestBotReply({ apiKey, fetchImpl, signal, system, text,
       ] }),
   });
   if (!response.ok) throw new Error('Bot reply unavailable');
-  const content = String((await response.json())?.choices?.[0]?.message?.content || '').trim();
-  if (!content || content.length > 1000) throw new Error('Bot reply invalid');
+  const choice = (await response.json())?.choices?.[0];
+  const content = String(choice?.message?.content || '').trim();
+  if (choice?.finish_reason === 'length' || !content || content.length > 1000) throw new Error('Bot reply invalid');
   return content;
 }
 
@@ -164,7 +167,7 @@ export function chatSignature(lead) {
 }
 
 /** 分析单个客户；返回 { ok, ai, skipped, reason } */
-export async function analyzeLead(lead, { apiKey, force = false, timeoutMs = 60000 } = {}) {
+export async function analyzeLead(lead, { apiKey, force = false, timeoutMs = 60000, fetchImpl = fetch } = {}) {
   const signature = chatSignature(lead);
   const cached = lead.profile?.ai;
   if (!force && cached && cached.basedOn === signature) {
@@ -177,19 +180,20 @@ export async function analyzeLead(lead, { apiKey, force = false, timeoutMs = 600
   if (!key) return { ok: false, reason: '没有找到 DEEPSEEK_API_KEY' };
 
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  const timer = setTimeout(() => controller.abort(new DOMException('Model request timed out', 'TimeoutError')), timeoutMs);
   try {
     // flash 偶尔会返回纯文本而不是 JSON，失败重试一次，第二次把要求再压一遍
     let lastError = null;
     for (let attempt = 0; attempt < 2; attempt += 1) {
       const nudge = attempt === 0 ? '' : '\n\n注意：只输出 JSON 对象本身，不要任何解释文字、不要代码块。';
-      const response = await fetch(API, {
+      const response = await fetchImpl(API, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json', Authorization: `Bearer ${key}` },
         body: JSON.stringify({
           model: MODEL,
           temperature: attempt === 0 ? 0.2 : 0,
-          max_tokens: 900,
+          max_tokens: 1600,
+          thinking: { type: 'disabled' },
           response_format: { type: 'json_object' },
           messages: [
             { role: 'system', content: SYSTEM },
@@ -203,9 +207,10 @@ export async function analyzeLead(lead, { apiKey, force = false, timeoutMs = 600
         throw new Error(`模型返回 ${response.status} ${detail.slice(0, 200)}`);
       }
       const result = await response.json();
-      const content = result?.choices?.[0]?.message?.content;
+      const choice = result?.choices?.[0];
       try {
-        const ai = normalizeProfile(parseModelJson(content));
+        if (choice?.finish_reason === 'length') throw new Error('模型输出未完成');
+        const ai = normalizeProfile(parseModelJson(choice?.message?.content));
         ai.basedOn = signature;
         ai.at = new Date().toISOString();
         // model 用服务端回显的那个（它才是真正被调用的模型），请求名另存
@@ -300,10 +305,7 @@ export async function generateChatWorkspaceAnalysis({ kind, messages, target, fo
     '输出 JSON 对象，字段 summary, approach, draft, strength, gap 为字符串，evidence 为消息 ref 字符串数组。' +
       (kind === 'portrait' ? '另外包含 portrait 对象。' : ''),
   ].join('\n');
-  // 复盘与回复一样关闭思考链：开启时思考会吃光 1400 token 上限，输出被截断（finish_reason=length），复盘一直报「分析暂未生成」。
-  const options = { fetchImpl, model: selectedModel,
-    ...(kind === 'reply' && { maxTokens: 2000, thinking: { type: 'disabled' } }),
-    ...(kind === 'review' && { maxTokens: 2400, thinking: { type: 'disabled' } }) };
+  const options = { fetchImpl, model: selectedModel, maxTokens: kind === 'reply' ? 2000 : 2400 };
   async function requestAnalysis(instructions, requestOptions) {
     const answer = await completeChatJson(apiKey, instructions, context, requestOptions);
     const result = answer.result;
@@ -339,7 +341,8 @@ export async function generateCustomerAnalysis({ instructions, messages, days, c
   { apiKey = readApiKey(), fetchImpl = fetch, model: configuredModel } = {}) {
   if (!apiKey) throw Object.assign(new Error('未配置模型'), { code: 'NO_MODEL' });
   return completeChatJson(apiKey, instructions, { conversation: messages, days, customerContext, longTermFacts },
-    { model: model || configuredModel, fetchImpl, temperature: 0, maxTokens: evidenceOnly ? 6000 : 12000, thinking: { type: 'disabled' } });
+    { model: model || configuredModel, fetchImpl, temperature: 0, maxTokens: evidenceOnly ? 6000 : 12000,
+      signal: AbortSignal.timeout(90000) });
 }
 
 // 一户一档纪要：云端没有 Harness 时由工作台直接请求模型，只返回 JSON，保存仍走档案服务的校验
@@ -379,8 +382,8 @@ export async function labelRecordingSpeakers({ text, segments, duration, salesNa
   }
 }
 
-async function completeChatJson(apiKey, system, context, { temperature = 0.2, thinking,
-  model = MODEL, maxTokens = 1400, fetchImpl = fetch, signal = AbortSignal.timeout(45000), redirect } = {}) {
+async function completeChatJson(apiKey, system, context, { temperature = 0.2, thinking = { type: 'disabled' },
+  model = MODEL, maxTokens = 2400, fetchImpl = fetch, signal = AbortSignal.timeout(60000), redirect } = {}) {
   const response = await fetchImpl(API, {
     method: 'POST',
     headers: { 'Content-Type': 'application/json', Authorization: 'Bearer ' + apiKey },

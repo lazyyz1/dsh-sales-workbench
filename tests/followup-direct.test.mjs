@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import { createDirectFollowupRunner, directFollowupArgs, directFollowupInstructions } from '../sales-inbox/followup-direct.mjs';
 import { collectAfterCutoff } from '../sales-inbox/collector/protocol.mjs';
 import { RequestError } from '../sales-inbox/core/request-error.mjs';
+import { generateFollowupNotes } from '../sales-inbox/profile.mjs';
 
 const context = { inputVersion: 'v1', units: [
   { id: 'u1', sources: [{ ref: 'R1', from: '客户', text: '这个课多少钱 a' }] },
@@ -100,12 +101,19 @@ test('daily collection moves to just after the daily report cutoff', () => {
 test('direct follow-up counts one model request and takes no second Harness quota slot', async t => {
   const { fixture, notesFor } = await import('./fixtures/followup-data.mjs');
   const { createAiShadow } = await import('../sales-inbox/ai-shadow.mjs');
+  const timeout = t.mock.method(AbortSignal, 'timeout');
   let ai;
-  const runner = createDirectFollowupRunner({ hasModel: () => true, generate: async ({ context }) => {
-    const response = await ai.wrapModel(async () => Response.json({ usage: { total_tokens: 5 } }))(
-      'https://api.deepseek.com/chat/completions', { method: 'POST', body: '{}' });
-    assert.equal(response.status, 200);
-    return { result: { notes: notesFor(context) } };
+  const runner = createDirectFollowupRunner({ hasModel: () => true, generate: input => {
+    const fetchImpl = ai.wrapModel(async (_url, init) => {
+      assert.equal(init.signal.aborted, false);
+      const body = JSON.parse(init.body);
+      assert.equal(body.max_tokens, 6000);
+      assert.deepEqual(body.thinking, { type: 'disabled' });
+      return Response.json({ usage: { total_tokens: 5 }, choices: [
+        { finish_reason: 'stop', message: { content: JSON.stringify({ notes: notesFor(input.context) }) } },
+      ] });
+    });
+    return generateFollowupNotes(input, { apiKey: 'fixture', fetchImpl });
   } });
   const env = fixture(t, { harness: runner, aiExecution: {
     admit: (...args) => ai.admit(...args), settle: (...args) => ai.settle(...args) } });
@@ -114,6 +122,7 @@ test('direct follow-up counts one model request and takes no second Harness quot
   await env.service.tick({ id: task.id });
   assert.equal(ai.view().daily.used, 1);
   assert.equal(env.service.source.tasks.get(task.id).state, 'saved');
+  assert.ok(timeout.mock.calls.some(call => call.arguments[0] === 90000));
 });
 
 test('direct runner output passes the real follow-up save check and publishes', async t => {

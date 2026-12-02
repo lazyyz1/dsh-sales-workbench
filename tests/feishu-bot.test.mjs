@@ -341,6 +341,7 @@ test('the real core owns WS lifecycle and shares HTTPS ingestion with the authen
 
 test('multi-turn thread memory resolves pronoun follow-ups and qaFacts exposes RBAC-scoped funnel, focus, collection and daily reports', async t => {
   const f = fixture(t);
+  const timeout = t.mock.method(AbortSignal, 'timeout');
   f.leads[0].grade = 'S';
   f.leads[0].nextFollowUpAt = '2026-11-27T10:00:00Z';
   f.leads[1].grade = 'A';
@@ -374,6 +375,7 @@ test('multi-turn thread memory resolves pronoun follow-ups and qaFacts exposes R
   assert.equal(view.active.length, 1);
   assert.equal(view.active[0].targetLabel, '负责人 · 周销售');
   assert.equal(modelCalls.length, 3);
+  assert.equal(timeout.mock.calls.filter(call => call.arguments[0] === 12000).length, modelCalls.length);
 });
 
 test('resolves cross-app staff via union_id/user_id fallback and sends cooldown-gated onboarding hint to unregistered colleagues', async t => {
