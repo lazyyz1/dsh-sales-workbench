@@ -27,6 +27,10 @@ test('buildUserCordisPatch disables shell/plugin-manager for employees and confi
   const emp = buildUserCordisPatch({ isAdmin: false, hasDeepSeekKey: true });
   assert.match(emp, /id: llm-pi-ai[\s\S]*apiKeyEnv: 'DEEPSEEK_API_KEY'/);
   assert.match(emp, /id: agent-default-model[\s\S]*provider: deepseek/);
+  assert.match(emp, /model: "deepseek-flash"/);
+  assert.doesNotMatch(emp, /- id: ui-workspace\b|office-personal-workspace/);
+  assert.match(buildUserCordisPatch({ hasDeepSeekKey: true, defaultModel: 'deepseek-chat' }), /model: "deepseek-flash"/);
+  assert.match(buildUserCordisPatch({ hasDeepSeekKey: true, defaultModel: 'deepseek-v4-pro' }), /model: "deepseek-v4-pro"/);
   for (const id of ['tool-bash', 'tool-pwsh', 'bash-sandbox', 'pwsh-sandbox', 'tool-jobs', 'plugin-manager', 'config-editor', 'deepseek-account']) {
     assert.match(emp, new RegExp(`- id: ${id}\\n  disabled: true`), `expected ${id} disabled for employee`);
   }
@@ -181,6 +185,7 @@ test('大厅实例禁用模型、命令和工具，并从子进程环境移除�
     assert.ok(patch.includes(`- id: ${id}\n  disabled: true\n`), id);
   }
   assert.doesNotMatch(patch, /providers?:|apiKeyEnv:/);
+  assert.doesNotMatch(patch, /office-personal-workspace/);
   const env = { DEEPSEEK_API_KEY: 'model', DSH_SALES_ASR_API_KEY: 'voice', OTHER_API_KEY: 'other', DSH_SALES_CORE_PROXY_TOKEN: 'proxy',
     DSH_OFFICE_COOKIE_SECRET: 'office', HR_LOGIN_FEISHU_APP_SECRET: 'feishu' };
   let childEnv;
