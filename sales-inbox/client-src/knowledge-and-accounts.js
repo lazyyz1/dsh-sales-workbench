@@ -142,95 +142,109 @@
             '工作台会自动改负责人，并在团队页「客户移交」里留下记录。'))));
     }
 
-    function SalesAccountsPanel({ onClose }) {
-      const [people, setPeople] = useState(null);
-      const [loginUrl, setLoginUrl] = useState('/sales/team');
-      const [teamFeishuReady, setTeamFeishuReady] = useState(false);
-      const [teamAppSaved, setTeamAppSaved] = useState(false);
-      const [error, setError] = useState('');
+
+    function OwnSalesAccount({ data }) {
+      const person = data.person;
+      const binding = data.wecomBindingStatus || data.wecomSetup?.bindingStatus;
+      return h('section', { className: 'sales-set-card' },
+        h('h3', null, person.name),
+        caption(person.feishuBound ? '公司飞书已登录' : '已登录销售工作台'),
+        caption(({ verified: '企业微信已确认', 'pending-verify': '企业微信待确认', mismatch: '企业微信账号不一致' })[binding] || '企业微信待绑定'),
+        h('a', { href: '/sales/team', target: '_blank', rel: 'noreferrer' }, '打开销售登录页'));
+    }
+
+    function TeamLoginSettings({ onCompanyLogin, request = (body, signal) => salesApi('team-login', body, signal) }) {
+      const [info, setInfo] = useState(null);
       const [busy, setBusy] = useState(false);
-      const endpoint = '/api/sales/sales-accounts';
-      async function refresh(signal) {
-        const response = await fetch(endpoint, { signal });
-        if (!response.ok) throw new Error('无法读取销售账号');
-        const result = await response.json();
-        if (signal?.aborted) return;
-        setPeople(result.people);
-        setLoginUrl(result.loginUrl || '/sales/team');
-        setTeamFeishuReady(result.teamFeishuReady === true);
-      }
+      const [error, setError] = useState('');
+      const [saved, setSaved] = useState(false);
       useEffect(() => {
         const controller = new AbortController();
-        const update = () => refresh(controller.signal).catch(error => {
-          if (!controller.signal.aborted) setError(error.message);
-        });
-        void update();
-        const timer = setInterval(update, 5000);
-        return () => { clearInterval(timer); controller.abort(); };
+        request(null, controller.signal).then(result => {
+          if (!controller.signal.aborted) setInfo(result);
+        }, failure => { if (!controller.signal.aborted) setError(failure.message); });
+        return () => controller.abort();
       }, []);
-      async function configureTeamApp(event) {
+      async function configure(event) {
         event.preventDefault();
         const form = event.currentTarget;
-        const values = new FormData(form);
+        const fields = new FormData(form);
         setBusy(true);
         setError('');
-        setTeamAppSaved(false);
+        setSaved(false);
         try {
-          const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ action: 'configure-feishu-team-app',
-              appId: values.get('appId'), appSecret: values.get('appSecret') }) });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error);
+          await request({ action: 'configure-feishu-team-app',
+            appId: fields.get('appId'), appSecret: fields.get('appSecret') });
           form.reset();
-          await refresh();
-          setTeamAppSaved(true);
-        } catch (error) {
-          setError(error.message);
-        } finally {
-          setBusy(false);
-        }
+          setSaved(true);
+          setInfo(await request());
+        } catch (failure) { setError(failure.message); }
+        finally { setBusy(false); }
       }
-      async function saveOwner(event) {
-        event.preventDefault();
-        const id = new FormData(event.currentTarget).get('ownerId');
-        const selected = people?.find(person => person.id === id);
-        if (selected && !(await askConfirm('指定 ' + selected.name + ' 为老板后，该飞书账号可以查看全员客户和日报。'))) return;
-        setBusy(true);
-        setError('');
-        try {
-          const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ action: 'set-team-owner', id }) });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error);
-          await refresh();
-        } catch (error) {
-          setError(error.message);
-        } finally {
-          setBusy(false);
-        }
-      }
-      return h('section', { className: 'sales-daily', 'aria-label': '销售账号' },
-        h('div', { className: 'sales-sync-head' }, h('h2', null, '销售账号'),
-          onClose && button('返回工作台', { onClick: onClose, disabled: busy })),
-        (loginUrl === '/sales/team' || httpsLink(loginUrl)) &&
-          h('a', { href: loginUrl, target: '_blank', rel: 'noreferrer' }, '打开销售登录页'),
-        error && caption(error, { role: 'alert' }),
-        h('details', null, h('summary', null, teamFeishuReady ? '团队飞书扫码 · 已配置' : '团队飞书扫码 · 待配置'),
-          caption('同事用公司飞书登录并完成企业微信扫码后，工作台显示名下客户。'),
+      return h('section', { className: 'sales-set-card' },
+        h('h3', null, '团队飞书扫码'),
+        info && caption(info.teamFeishuReady ? '已配置' : '待配置'),
+        info?.separateLogin ? h('form', { className: 'sales-form', onSubmit: configure, autoComplete: 'off' },
           h('a', { href: 'https://open.feishu.cn/app', target: '_blank', rel: 'noreferrer' }, '打开飞书开发者后台'),
-          h('form', { className: 'sales-actions', autoComplete: 'off', onSubmit: event => void configureTeamApp(event) },
-            h('label', null, 'App ID ', h('input', { name: 'appId', autoComplete: 'off', maxLength: 68, required: true })),
-            h('label', null, 'App Secret ', h('input', { name: 'appSecret', type: 'password', autoComplete: 'new-password', maxLength: 350, required: true })),
-            button('验证并保存', { type: 'submit', disabled: busy })),
-          teamAppSaved && caption('已保存团队应用，请让同事重新打开登录页扫码。', { role: 'status' })),
-        people && !people.some(person => person.role === 'admin') && h('form', { className: 'sales-actions', onSubmit: event => void saveOwner(event) },
-          h('label', null, '首位管理员 ', h('select', { name: 'ownerId', defaultValue: '' },
-            h('option', { value: '' }, '尚未指定'),
-            ...people.filter(person => person.feishuBound && person.wecomBound).map(person => h('option', { key: person.id, value: person.id }, person.name)))),
-          button('保存角色', { type: 'submit', disabled: busy || !teamFeishuReady })),
-        people && people.map(person => h('div', { className: 'sales-actions', key: person.id },
-          h('strong', null, person.name),
-          caption(person.feishuBound
-            ? ({ admin: '管理员', manager: '主管', sales: '销售' })[person.role] + ' · ' + (person.wecomBound ? '企微已绑定' : '待绑定企微')
-            : '等待首次公司飞书登录'))));
+          h('label', null, '应用 ID', h('input', { name: 'appId', required: true, maxLength: 68 })),
+          h('label', null, '应用密钥', h('input', { name: 'appSecret', type: 'password', autoComplete: 'new-password', required: true, maxLength: 350 })),
+          button('验证并保存', { type: 'submit', disabled: busy }))
+          : info && button('配置公司飞书登录', { onClick: onCompanyLogin }),
+        h('a', { href: httpsLink(info?.loginUrl) ? info.loginUrl : '/sales/team', target: '_blank', rel: 'noreferrer' }, '打开销售登录页'),
+        error && caption(error, { role: 'alert' }), saved && caption('团队登录应用已保存。', { role: 'status' }));
+    }
+
+    // 首位管理员只能通过已有的 Harness 主机管理接口指定，团队网关不提供此接口。
+    function HostAccountBootstrap({ initial, onClose }) {
+      const [people, setPeople] = useState(initial.accounts?.people || []);
+      const [feishu, setFeishu] = useState(initial.feishu);
+      const [section, setSection] = useState(initial.initialSection);
+      const [message, setMessage] = useState('');
+      const [busy, setBusy] = useState(false);
+      function select(id) {
+        setSection(id);
+        window.history.replaceState(null, '', '#sales-settings?section=' + id);
+      }
+      async function hostRequest(path, body, signal) {
+        const response = await fetch('/api/sales/' + path, body ? {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+        } : { signal });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || '无法读取销售设置');
+        return result;
+      }
+      const request = (body, signal) => hostRequest('sales-accounts?view=bootstrap', body, signal);
+      async function appoint(event) {
+        event.preventDefault();
+        const id = new FormData(event.currentTarget).get('id');
+        const person = people.find(row => row.id === id);
+        if (!person || !await askConfirm('指定' + person.name + '为首位管理员？该账号将可以管理团队。')) return;
+        setBusy(true);
+        try { await request({ action: 'set-team-owner', id }); onClose(); }
+        catch (failure) { setMessage(failure.message); setBusy(false); }
+      }
+      const sections = [
+        feishu && ['company-login', '公司飞书', '公司', 'message'],
+        initial.accounts?.people && ['accounts', '销售账号', '团队', 'users'],
+      ].filter(Boolean);
+      const renderSection = id => id === 'company-login' ? h(SetupStep, { step: feishu, onStep: next => setFeishu(next),
+        requestSetup: body => hostRequest('setup', body) }) : h('div', { className: 'sales-set-stack' },
+        h(TeamLoginSettings, { onCompanyLogin: () => select('feishu'), request }),
+        h('section', { className: 'sales-set-card' },
+          h('h3', null, '指定首位管理员'),
+          caption('请先让管理员用公司飞书登录销售工作台并绑定企业微信，再刷新账号名单。'),
+          h('form', { className: 'sales-form', onSubmit: appoint },
+            h('label', null, '销售账号', h('select', { name: 'id', defaultValue: '', required: true },
+              h('option', { value: '' }, '请选择'),
+              ...people.filter(row => row.feishuBound && row.wecomBound && row.status === 'active')
+                .map(row => h('option', { key: row.id, value: row.id }, row.name)))),
+            button('指定管理员', { type: 'submit', disabled: busy }),
+            quietButton('刷新账号名单', { disabled: busy, onClick: async () => {
+              try { setPeople((await request()).people); setMessage(''); } catch (failure) { setMessage(failure.message); }
+            } }))),
+        message && caption(message, { role: 'alert' }));
+      return h('div', { className: 'sales-native' }, h('style', null, styles),
+        h(Modal, { title: '设置', variant: 'settings', onClose }, h(SetupWizard, { admin: false,
+          section: section === 'feishu' ? 'company-login' : section, sections,
+          onSelect: id => select(id === 'company-login' ? 'feishu' : id), renderSection, onClose })));
     }

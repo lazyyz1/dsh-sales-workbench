@@ -490,7 +490,22 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       if (active) void daemon.restart().catch(error => logger.warn('[sales-inbox] 同步器重启失败', error.code || error.name));
     }, loginReady: async () => Boolean(await feishuLogin.teamAppId()), model: () => profileModel(env), modelKey: apiKey,
     now, timeout: config.setupTimeoutMs });
-  const r4 = createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, wecomLogin, storage, logger, profile, quality });
+  const separateLogin = Boolean(!oauth && config.createFeishuLogin && feishuLogin.configureTeamApp);
+  const teamLogin = {
+    async view() {
+      const origin = workbenchOrigin();
+      return { teamFeishuReady: Boolean(await feishuLogin.teamAppId() && companyIdentity()), separateLogin,
+        loginUrl: origin ? new URL('/sales/team', origin).href : '/sales/team' };
+    },
+    async configure(body) {
+      if (!separateLogin) throw new RequestError(409, '请在公司飞书设置中保存登录应用凭据');
+      try { await feishuLogin.configureTeamApp(body.appId, body.appSecret); }
+      catch (error) { throw new RequestError(400, error.message); }
+      return { ok: true };
+    },
+  };
+  const r4 = createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, wecomLogin, storage, logger, profile, quality,
+    connectionStatus: () => connections.status(), connect: ensureSyncDaemon, teamLogin });
   followup = createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, dossiers, gradeSuggestions,
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
     // 云端只有工作台、没有 Harness 也没接任务桥时，一户一档直接用工作台配置的模型来写
@@ -579,13 +594,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
 
   const archive = createArchiveServices({ storage, localChatSources, localWeCom, archiveHome, fetchImpl, hostArchiveCollection });
-  const connections = createConnectionRoutes({ configView, load, checkFeishu, notices, intakeStatus, notifySettings, customerAnalysis,
+  const connections = createConnectionRoutes({ configView, load, checkFeishu, notices, intakeStatus, newFriendStatus: () => newFriends.status(), notifySettings, customerAnalysis,
     collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload, fetchImpl, archiveHome, workerHome,
     hostArchiveCollection, syncStatus: legacyDaemon ? undefined : daemon.health, workerPort: config.workerPort, workerLogStatus: config.harnessEntry === false ? daemon.logStatus : undefined });
   const teamRoutes = createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, hostArchiveCollection, harnessEntry: config.harnessEntry,
     workbenchOrigin, callbackUrl: () => wecomLoginConfig().redirectUrl });
   const accountsRoute = createAccountsRoute({
-    accounts, gatewayConfig, feishuLogin, wecomLoginConfig, companyIdentity, readOnlyResponse, readSyncConfig, storage, settings,
+    accounts, teamLogin, feishuLogin, wecomLoginConfig, companyIdentity, readOnlyResponse, readSyncConfig, storage, settings,
   });
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
   const handlers = new Map([

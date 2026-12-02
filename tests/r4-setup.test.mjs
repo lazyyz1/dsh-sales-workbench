@@ -447,3 +447,38 @@ test('wizard timeout returns the affected step and aborts its upstream request',
   assert.ok(result.checks.every(item => item.status === 'error' && item.message === '检测超时，请重试'));
   assert.ok(aborted);
 });
+
+
+test('moved settings require a settings administrator and persist separate notification groups and WeCom polling settings', async t => {
+  const app = fixture(t);
+  const rep = app.login('rep');
+  const bootstrapRequest = () => app.core.routes.get('/api/sales/sales-accounts')(
+    new Request(origin + '/api/sales/sales-accounts?view=bootstrap'));
+  const bootstrap = await jsonOf(bootstrapRequest());
+  assert.equal(bootstrap.people.length, 1);
+  assert.equal(bootstrap.people[0].customerCount, undefined);
+  const admin = app.login('admin', { admin: true });
+  await jsonOf(bootstrapRequest(), 403);
+  for (const endpoint of ['connection-status', 'team-login']) {
+    await jsonOf(app.team(endpoint, null), 401);
+    await jsonOf(app.team(endpoint, rep), 403);
+    await jsonOf(app.team(endpoint, rep, { action: 'connect' }), 403);
+    await jsonOf(app.team(endpoint, admin, { action: 'unexpected' }), 400);
+  }
+  const login = await jsonOf(app.team('team-login', admin));
+  assert.equal(login.loginUrl, origin + '/sales/team');
+  assert.equal(login.teamFeishuReady, true);
+  assert.equal((await jsonOf(app.team('connection-status', admin, { action: 'connect' }))).running, false);
+  const view = await jsonOf(app.team('setup', admin));
+  const save = (step, values) => app.team('setup', admin, { action: 'save', step: step.id, version: step.version, values });
+  const notify = view.steps.find(step => step.id === 'notify');
+  const changed = await jsonOf(save(notify, { bChatId: 'oc_business', cChatId: 'oc_consumer' }));
+  const updated = await jsonOf(save(changed, { bChatId: '' }));
+  assert.equal(updated.fields.find(field => field.key === 'cChatId').value, 'oc_consumer');
+  assert.equal(updated.fields.find(field => field.key === 'bChatId').value, '');
+  const wecom = (await jsonOf(app.team('setup', admin))).steps.find(step => step.id === 'wecom');
+  await jsonOf(save(wecom, { intervalSec: 10 }), 400);
+  const configured = await jsonOf(save(wecom, { intervalSec: 90, egressIp: '192.0.2.10' }));
+  assert.equal(configured.fields.find(field => field.key === 'intervalSec').value, 90);
+  assert.equal(configured.fields.find(field => field.key === 'egressIp').value, '192.0.2.10');
+});

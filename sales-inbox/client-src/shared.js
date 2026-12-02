@@ -246,4 +246,16 @@
       return data;
     }
 
+    function salesSettingsHash(hash) {
+      const [path, query] = hash.split('?');
+      const legacy = { '#sales-wecom': 'status', '#sales-conn': 'status', '#sales-team-accounts': 'accounts' };
+      if (Object.hasOwn(legacy, path)) return '#sales-settings?section=' + legacy[path];
+      if (path !== '#sales-settings') return '';
+      const section = new URLSearchParams(query).get('section');
+      return section ? '#sales-settings?section=' + encodeURIComponent(section) : '#sales-settings';
+    }
+    function linkedSettingsSection() {
+      const hash = salesSettingsHash(window.location.hash);
+      return hash ? new URLSearchParams(hash.split('?')[1]).get('section') || '' : null;
+    }
     const reportHashes = ['#sales-daily', '#sales-feishu-master', '#sales-boss-board', '#sales-team', '#sales-reports', '#sales-settings'];

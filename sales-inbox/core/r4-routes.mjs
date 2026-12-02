@@ -5,13 +5,14 @@ import { collectorStatuses } from '../collector/protocol.mjs';
 import { assertActorCurrent, can, withBrowserWrite } from './authorization.mjs';
 
 const names = {
+  'connection-status': ['GET', 'POST'], 'team-login': ['GET', 'POST'],
   'session-info': ['GET'], setup: ['GET', 'POST'], 'ai-shadow': ['GET', 'POST'], onboarding: ['GET'],
   'business-profile': ['GET', 'POST'], 'behavior-quality': ['GET', 'POST'],
 };
 const errorReply = (status, error, code) => reply(status, { error, code });
 export const isR4Endpoint = name => Object.hasOwn(names, name);
 
-export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, wecomLogin, storage, logger, profile, quality }) {
+export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, wecomLogin, storage, logger, profile, quality, connectionStatus, connect, teamLogin }) {
   const sessionInfo = role => ({ sandbox: sandbox.settings().enabled, role, setupComplete: setup.complete() });
   function onboarding(session, request) {
     const person = session?.person || accounts.members().find(row => row.role === 'admin' && row.status === 'active');
@@ -82,11 +83,21 @@ export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, ac
       if (endpoint === 'session-info') return reply(200, sessionInfo(role));
       if (endpoint === 'onboarding') return reply(200, onboarding(session, request));
       const actor = session?.actor || 'manager';
+      if (request.method === 'GET' && endpoint === 'connection-status') return reply(200, await connectionStatus());
+      if (request.method === 'GET' && endpoint === 'team-login') return reply(200, await teamLogin.view());
       if (request.method === 'GET') return reply(200, endpoint === 'setup' ? setup.view(request) :
         endpoint === 'business-profile' ? profile.read() : endpoint === 'behavior-quality' ? quality.review(actor) : ai.view());
       if (storage.readOnly) return errorReply(503, storage.unavailable().message, 'STORAGE_READ_ONLY');
       const body = await readBody(request, endpoint === 'business-profile' ? 64000 : 8192);
       assertActorCurrent(session?.actor);
+      if (endpoint === 'connection-status') {
+        if (body?.action !== 'connect') return errorReply(400, '请选择有效的连接操作', 'INVALID_ACTION');
+        return reply(200, await withBrowserWrite(session?.actor, connect));
+      }
+      if (endpoint === 'team-login') {
+        if (body?.action !== 'configure-feishu-team-app') return errorReply(400, '请选择有效的账号操作', 'INVALID_ACTION');
+        return reply(200, await withBrowserWrite(session?.actor, () => teamLogin.configure(body)));
+      }
       const data = await withBrowserWrite(session?.actor,
         () => endpoint === 'setup' ? setup.handle(request, body, session?.person?.id) :
           endpoint === 'business-profile' ? profile.update(body) :

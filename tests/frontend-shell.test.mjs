@@ -44,11 +44,23 @@ function findAll(node, predicate, found = []) {
   return found;
 }
 
-test('the sidebar registers a single department entry named 销售', () => {
-  const client = buildClient();
-  assert.match(client, /label: \(\) => '销售'/);
-  assert.doesNotMatch(client, /label: \(\) => '企微归档'/);
-  assert.doesNotMatch(client, /label: \(\) => '我的客户'/);
+test('the sales plugin registers only its workbench panels and no native settings sections', () => {
+  let plugin;
+  const location = new URL('http://localhost/#sales-team-accounts');
+  const window = { location, addEventListener() {}, __ModuleLoader__: { load(bundle) { plugin = bundle.factory(() => ({})); } } };
+  const queued = [];
+  runInNewContext(buildClient(), { window, URLSearchParams, queueMicrotask: fn => queued.push(fn) });
+  const slots = [], registrations = [], panels = [];
+  plugin.apply({ slots: {
+    inject(name, callback) { slots.push(name); callback(); },
+    register(spec) { registrations.push(spec); return () => {}; },
+  }, inject(_, callback) { callback({ layout: { selectPanel: panel => panels.push(panel) } }); } });
+  queued.forEach(fn => fn());
+  assert.ok(!slots.includes('settings.section'));
+  assert.ok(!registrations.some(spec => spec.name === 'settings.section'));
+  assert.deepEqual(registrations.filter(spec => spec.name === 'sidebar.panellist').map(spec => spec.label()), ['销售']);
+  assert.equal(location.hash, '#sales-settings?section=accounts');
+  assert.equal(panels.at(-1), 'sales-mine');
 });
 
 test('customer state distinguishes first response, paused working time, collection and follow-up reply', () => {
@@ -74,23 +86,20 @@ test('customer state distinguishes first response, paused working time, collecti
 });
 
 test('notification settings show both group fields, follow-up tiers and a separate rehearsal action', () => {
-  const { NotificationSettings, SetupStep } = loadTeamFactory(['NotificationSettings', 'SetupStep']);
-  const initial = { channel: 'feishu', chatId: 'oc_fixture', dailyChatId: '', feishuConfigured: true,
-    linkConfigured: true, followupMinutes1: 30, followupMinutes2: 60 };
-  const settings = render({ tag: NotificationSettings, props: { initial }, children: [] });
+  const { SetupStep } = loadTeamFactory(['SetupStep']);
   const setup = render({ tag: SetupStep, children: [], props: { step: { id: 'notify', fields: [
     { key: 'chatId', label: '超时提醒播报群', type: 'select', value: 'oc_fixture' },
     { key: 'dailyChatId', label: '日报上传播报群', type: 'select', value: '' },
     { key: 'followupMinutes1', label: '跟进未回复第 1 档（分钟）', type: 'number', value: 30 },
     { key: 'followupMinutes2', label: '跟进未回复第 2 档（分钟）', type: 'number', value: 60 },
-  ], actions: [{ id: 'test-notify', label: '发一条演练卡片到群' }] } } });
-  for (const tree of [settings, setup]) for (const label of ['超时提醒播报群', '日报上传播报群', '跟进未回复第 1 档（分钟）',
-    '跟进未回复第 2 档（分钟）', '两个播报共用一群', '保存并检测', '发一条演练卡片到群']) assert.ok(text(tree).includes(label), label);
+  ], actions: [{ id: 'test-notify', label: '发送群通知验证卡' }] } } });
+  for (const label of ['超时提醒播报群', '日报上传播报群', '跟进未回复第 1 档（分钟）',
+    '跟进未回复第 2 档（分钟）', '两个播报共用一群', '保存并检测', '发送群通知验证卡']) assert.ok(text(setup).includes(label), label);
 });
 
 test('the setup wizard renders steps, masks secrets and shows fixes for failed checks', () => {
   const { SetupWizard } = loadTeamFactory(['SetupWizard']);
-  const tree = render({ tag: SetupWizard, props: { initial: { overall: 'warn', sandbox: false, steps: [
+  const tree = render({ tag: SetupWizard, props: { section: 'wecom', sections: [['connect', '连接', '公司']], initial: { overall: 'warn', sandbox: false, steps: [
     { id: 'feishu', title: '公司飞书', status: 'ok', fields: [], checks: [] },
     { id: 'wecom', title: '企业微信', status: 'warn', summary: '有 1 位成员没有客户联系权限',
       fields: [{ key: 'secret', label: '客户联系 Secret', type: 'secret', value: { set: true } }],
@@ -98,15 +107,15 @@ test('the setup wizard renders steps, masks secrets and shows fixes for failed c
       checks: [{ id: 'perm', label: '有 1 位成员没有客户联系权限', status: 'warn', fix: '把成员加进可使用成员' }] },
   ] } }, children: [] });
   const output = text(tree);
-  assert.match(output, /已完成 1 \/ 2 步/);
+  assert.match(output, /检测结果/);
   assert.match(output, /企业微信/);
   assert.match(output, /203\.0\.113\.5/);
   assert.match(output, /怎么处理：把成员加进可使用成员/);
   const secret = findAll(tree, node => node.tag === 'input' && node.props.type === 'password')[0];
   assert.equal(secret.props.value, '');
   assert.equal(secret.props.placeholder, '已填写，留空表示不修改');
-  const current = findAll(tree, node => node.tag === 'button' && node.props['aria-current'] === 'step');
-  assert.equal(text(current[0]), '企业微信');
+  const current = findAll(tree, node => node.tag === 'button' && node.props['aria-current'] === 'page');
+  assert.match(text(current[0]), /连接/);
 });
 
 test('onboarding shows the next step with its action and hides when everything is done', () => {
@@ -218,17 +227,13 @@ test('daily review shows confidence and evidence and submits adopted and overrid
   assert.equal(edited.id, item.id);
 });
 
-test('notification settings keep the daily broadcast group separate from first response', () => {
-  const { NotificationSettings } = loadTeamFactory(['NotificationSettings']);
-  const initial = { channel: 'feishu', enabled: false, hours: '09:00–18:30', stages: [5, 15],
-    chatId: 'oc_first', dailyChatId: 'oc_daily', feishuConfigured: true, linkConfigured: true };
-  const page = component(NotificationSettings, { team: true, initial });
-  const [channel, firstResponse, daily] = findAll(page, item => item.tag === 'select');
-  assert.equal(channel.props.value, 'feishu');
-  assert.equal(firstResponse.props.value, 'oc_first');
-  assert.equal(daily.props.value, 'oc_daily');
-  assert.match(text(daily), /不发送.*当前配置的群/);
-  assert.match(text(page), /日报上传播报群/);
+test('notification settings keep the first response, daily and business-line groups independent', () => {
+  const { SetupStep } = loadTeamFactory(['SetupStep']);
+  const fields = [['chatId', '超时提醒播报群'], ['dailyChatId', '日报上传播报群'], ['bChatId', 'B 端群'], ['cChatId', 'C 端群']]
+    .map(([key, label]) => ({ key, label, type: 'select', value: key, options: [{ value: key, label }] }));
+  const page = component(SetupStep, { step: { id: 'notify', fields } });
+  assert.deepEqual(findAll(page, item => item.tag === 'select').map(item => item.props.value), fields.map(field => field.key));
+  assert.match(text(page), /B 端 \/ C 端分群/);
 });
 
 test('team issues cover permission, late first response, claims, stale collection and missing report with working destinations', () => {
@@ -248,18 +253,37 @@ test('team issues cover permission, late first response, claims, stale collectio
   }
 });
 
-test('settings render a single flat navigation for each role', () => {
-  const { SetupWizard } = loadTeamFactory(['SetupWizard']);
-  const initial = { steps: [
-    ['feishu','公司飞书'], ['wecom','企业微信'], ['tables','飞书表格'], ['notify','飞书群与提醒'], ['model','AI 模型'], ['staff','员工开通'],
-  ].map(([id, title]) => ({ id, title, status: 'ok' })) };
-  const common = { initial, onLogout() {}, renderSection: () => '内容' };
-  const admin = component(SetupWizard, { ...common, sections: [['people', '人员'], ['knowledge', '飞书知识库'], ['ai', 'AI 判定'], ['sandbox', '测试实例记录']] });
-  const sales = component(SetupWizard, { ...common, admin: false, section: 'collector', sections: [['collector', '我的采集'], ['connection', '接入检查']] });
-  const navigation = tree => findAll(tree, node => node.tag === 'nav');
-  assert.equal(navigation(admin).length, 1);
-  assert.match(text(navigation(admin)[0]), /公司飞书企业微信飞书表格提醒AI 模型员工开通人员飞书知识库AI 判定测试实例记录退出登录/);
-  assert.equal(text(navigation(sales)[0]), '销售设置我的采集接入检查退出登录');
+test('sales settings group connections and notifications under company, team accounts under team and personal accounts under mine', () => {
+  function draw(hash, role, flags = {}) {
+    const { SalesPanel } = loadTeamFactory([], { href: 'http://localhost/sales/team' + hash,
+      onboarding: { steps: [], complete: true } });
+    return component(SalesPanel, { initialData: { role, person: { id: 'person', name: '陈晨', role, feishuBound: true },
+      wecomBindingStatus: 'verified', leads: [], ...flags } });
+  }
+  function navGroups(tree) {
+    const [nav] = findAll(tree, node => node.tag === 'nav');
+    const groups = {};
+    let current;
+    for (const child of nav.children) {
+      if (child?.props?.className === 'sales-set-group') current = groups[text(child)] = [];
+      if (child?.props?.className === 'sales-set-item') current.push(text(child));
+    }
+    return groups;
+  }
+  const status = draw('#sales-wecom', 'admin');
+  const groups = navGroups(status);
+  assert.ok(groups['公司'].includes('连接状态') && groups['公司'].includes('通知设置'));
+  assert.deepEqual(groups['团队'], ['销售账号']);
+  for (const label of ['企业微信', '归档器', '同步器', '飞书', '一键连接', '刷新状态']) assert.ok(text(status).includes(label), label);
+  assert.match(text(draw('#sales-team-accounts', 'admin')), /团队飞书扫码.*打开销售登录页.*人员管理/);
+  const own = draw('#sales-settings?section=accounts', 'sales');
+  assert.ok(navGroups(own)['我的'].includes('我的账号'));
+  assert.equal(navGroups(own)['团队'], undefined);
+  assert.match(text(own), /陈晨.*公司飞书已登录.*企业微信已确认/);
+  for (const route of ['#sales-wecom', '#sales-team-accounts', '#sales-settings?section=notify', '#sales-settings?section=wecom']) {
+    const page = draw(route, 'sales');
+    assert.doesNotMatch(text(page), /一键连接|团队飞书扫码|通知设置|人员管理|应用密钥/);
+  }
 });
 
 test('the employee only sees personal onboarding when company checks are incomplete', () => {
@@ -291,9 +315,9 @@ test('the admin workbench stays open and everyday settings expose the company wi
   assert.doesNotMatch(text(workbench), /部分公司接入项待检查/);
   const normal = loadTeamFactory([], { href: 'http://localhost/sales/team?collector=1' });
   const settings = component(normal.SalesPanel, { initialData });
-  assert.match(text(settings), /人员离职.*设备管理/);
-  for (const label of ['公司飞书', 'AI 判定', '测试实例记录', '飞书知识库']) assert.ok(text(settings).includes(label), label);
-  const maintenance = loadTeamFactory([], { href: 'http://localhost/sales/team?setup=1' });
+  assert.match(text(settings), /电脑与同步/);
+  for (const label of ['连接状态', '通知设置', '销售资料库', '销售账号']) assert.ok(text(settings).includes(label), label);
+  const maintenance = loadTeamFactory([], { href: 'http://localhost/sales/team#sales-settings?section=connect' });
   assert.match(text(component(maintenance.SalesPanel, { initialData })), /公司飞书/);
 });
 

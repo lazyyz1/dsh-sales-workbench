@@ -514,13 +514,13 @@
         control);
     }
 
-    function SetupStep({ step, onStep, onConnect }) {
+    function SetupStep({ step, onStep, onConnect, requestSetup = body => salesApi('setup', body) }) {
       const [draft, setDraft] = useState(null);
       const [busy, setBusy] = useState('');
       const [note, setNote] = useState(null);
       const [groups, setGroups] = useState(null);
       const [groupId, setGroupId] = useState('');
-      const fields = (step.fields || []).map(field => groups && ['chatId', 'dailyChatId'].includes(field.key) ? { ...field,
+      const fields = (step.fields || []).map(field => groups && ['chatId', 'dailyChatId', 'bChatId', 'cChatId'].includes(field.key) ? { ...field,
         options: [...field.options, ...groups.filter(group => !field.options.some(option => option.value === group.chatId))
           .map(group => ({ value: group.chatId, label: group.name }))] } : field);
       const baseline = initialValues(fields);
@@ -547,7 +547,7 @@
         setBusy(label);
         setNote(null);
         try {
-          const result = await salesApi('setup', body);
+          const result = await requestSetup(body);
           if (after) after(result); else onStep(result, body.action !== 'save');
           return result;
         } catch (error) {
@@ -567,8 +567,11 @@
       return h('div', { className: 'sales-setup-step', 'aria-busy': Boolean(busy) },
         note && h('p', { className: 'sales-feedback', 'data-error': note.error, role: note.error ? 'alert' : 'status' }, note.text),
         fields.length > 0 && h('form', { id: 'sales-setup-form', onSubmit: event => void saveAndCheck(event) },
-          ...fields.map(field => h(SetupField, { key: field.key, field, value: values[field.key], disabled: Boolean(busy),
-            onChange: value => edit(field.key, value) })),
+          ...fields.map(field => h(Fragment, { key: field.key },
+            field.key === 'bChatId' && h('h3', null, 'B 端 / C 端分群'),
+            h(SetupField, { field, value: values[field.key], disabled: Boolean(busy), onChange: value => edit(field.key, value) }),
+            field.key === 'dailyCollectAt' && values.dailyCollectAt !== '18:30' &&
+              quietButton('恢复默认 18:30', { disabled: Boolean(busy), onClick: () => edit(field.key, '18:30') }))),
           step.id === 'notify' && values.chatId !== values.dailyChatId && (values.chatId || values.dailyChatId) &&
             quietButton('两个播报共用一群', { disabled: Boolean(busy),
               onClick: () => edit(values.chatId ? 'dailyChatId' : 'chatId', values.chatId || values.dailyChatId) })),
@@ -585,7 +588,7 @@
               { key: action.id, disabled: Boolean(busy) || action.disabled || (action.id === 'test-notify' && Boolean(draft?.values.chatId !== undefined)),
                 onClick: () => void (action.id === 'create-group' ? run(action.label, { action: action.id, version }, mergeGroup) :
                   action.id === 'test-notify' ? run(action.label, { action: 'test-notify', version }, result => setNote({
-                    text: (result.patched ? '演练卡片已发送并变绿' : '演练卡片已发送，原卡更新失败') + ' · ' + result.mentionNote,
+                    text: (result.patched ? '群通知验证卡已发送并更新' : '群通知验证卡已发送，卡片更新失败') + ' · ' + result.mentionNote,
                     error: !result.patched })) : run(action.label, { action: action.id })) })),
             actions.some(action => action.id === 'list-groups') && button('选择播报群', { disabled: Boolean(busy),
               onClick: () => void run('读取群…', { action: 'list-groups' }, result => setGroups(result.groups || [])) }),
@@ -647,8 +650,6 @@
     function SetupWizard({ initial = null, admin = true, section = '', sections = [], onSelect, renderSection,
       onClose, onLogout, onSetupChanged, onConnect }) {
       const [setup, setSetup] = useState(initial);
-      const [active, setActive] = useState('');
-      const [editing, setEditing] = useState('');
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
       useEffect(() => {
@@ -662,20 +663,19 @@
         return () => controller.abort();
       }, [admin, revision]);
       const steps = admin ? setup?.steps || [] : [];
-      const pendingCount = steps.filter(step => step.status !== 'ok').length;
-      const fromLink = steps.some(step => step.id === section) ? section : '';
-      const selected = fromLink ? 'connect' : section || active || sections[0]?.[0];
-      const openStep = editing || fromLink;
-      const current = sections.find(([id]) => id === selected) || sections[0] || [];
-      const step = selected === 'connect' && openStep ? steps.find(item => item.id === openStep) : null;
-      const select = id => { setActive(id); setEditing(''); onSelect?.(id); };
+      const connections = steps.filter(item => item.id !== 'notify');
+      const pendingCount = connections.filter(step => step.status !== 'ok').length;
+      const connectionLink = section !== 'notify' && Object.hasOwn(setupLabels, section);
+      const current = sections.find(([id]) => id === (connectionLink ? 'connect' : section)) || sections[0] || [];
+      const selected = current[0];
+      const step = selected === 'notify' ? steps.find(item => item.id === 'notify') : selected === 'connect' ? connections.find(item => item.id === section) : null;
       function replace(next, checkCompletion = true) {
         if (next?.id) setSetup(previous => ({ ...previous, steps: previous.steps.map(item => item.id === next.id ? next : item) }));
         if (checkCompletion) void onSetupChanged?.();
       }
       const groups = ['我的', '公司', '团队'];
-      const heading = step ? setupLabels[step.id] || step.title : current[1] || '设置';
-      const blurb = step ? setupBlurbs[step.id] || '' : current[4] || '';
+      const heading = step && selected === 'connect' ? setupLabels[step.id] || step.title : current[1] || '设置';
+      const blurb = step && selected === 'connect' ? setupBlurbs[step.id] || '' : current[4] || '';
       return h('div', { className: 'sales-set' },
         h('nav', { className: 'sales-set-nav', 'aria-label': '设置' },
           h('h2', null, '设置'),
@@ -683,7 +683,7 @@
             const items = sections.filter(row => row[2] === group);
             return items.length ? [h('span', { key: 'g-' + group, className: 'sales-set-group' }, group),
               ...items.map(([id, label, , icon]) => h('button', { key: id, type: 'button', className: 'sales-set-item',
-                'aria-current': id === selected ? 'page' : undefined, onClick: () => select(id) },
+                'aria-current': id === selected ? 'page' : undefined, onClick: () => onSelect?.(id) },
                 glyph(icon || 'overview', 16), h('span', null, label),
                 id === 'connect' && pendingCount > 0 && h('small', { className: 'sales-set-badge' }, pendingCount)))] : [];
           }),
@@ -692,15 +692,15 @@
         h('main', { className: 'sales-set-main' },
           h('header', { className: 'sales-set-head' },
             h('span', { className: 'sales-set-close' }, h(CloseButton, { onClose })),
-            step && h('button', { type: 'button', className: 'sales-set-crumb', onClick: () => { setEditing(''); onSelect?.('connect'); } }, '‹ 连接'),
+            step && selected === 'connect' && h('button', { type: 'button', className: 'sales-set-crumb', onClick: () => onSelect?.('connect') }, '‹ 连接'),
             h('div', { className: 'sales-set-title' }, h('h1', null, heading),
               selected === 'connect' && !step && steps.length > 0 && h('span', { className: 'sales-pill', 'data-tone': pendingCount ? 'orange' : 'green' },
                 pendingCount ? pendingCount + ' 项要处理' : '全部正常'),
               step && h('span', { className: 'sales-pill', 'data-tone': toneOf(step.status) }, stateText[step.status] || '还没检测')),
             blurb && h('p', null, blurb)),
-          selected === 'connect'
+          selected === 'connect' || selected === 'notify'
             ? (step ? h(SetupStep, { key: step.id, step, onStep: replace, onConnect })
-              : steps.length ? h(ConnectOverview, { steps, onOpen: id => { setEditing(id); onSelect?.('connect'); } })
+              : selected === 'connect' && connections.length ? h(ConnectOverview, { steps: connections, onOpen: onSelect })
               : error ? h(Fragment, null, caption(error, { role: 'alert' }), button('重新读取', { onClick: () => setRevision(value => value + 1) }))
               : caption('正在读取连接状态…', { role: 'status' }))
             : renderSection?.(selected)));

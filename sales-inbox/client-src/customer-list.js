@@ -382,7 +382,13 @@
       { className: 'sales-pill sales-collection-pill' });
     }
 
-    function SalesPanel({ view, navigate, initialData, onLogout }) {
+    function SalesPanel(props) {
+      if (props.initialData?.hostBootstrap) return h(HostAccountBootstrap, { initial: props.initialData.hostBootstrap,
+        onClose: () => window.location.replace(window.location.pathname + window.location.search) });
+      return h(SalesWorkbench, props);
+    }
+
+    function SalesWorkbench({ view, navigate, initialData, onLogout }) {
       const link = teamMode ? new URLSearchParams(window.location.search) : new URLSearchParams();
       const linkedId = link.get('customer');
       const [data, setData] = useState(initialData || null);
@@ -398,24 +404,29 @@
       // 设置只有一套：「我的」每个人都能改；「公司」「团队」只有超级管理员能改，主管能看客户规则和 AI 设置但不能改
       // 每项：[id, 菜单名, 分组, 图标, 一句话说明]
       const readOnlyCompany = manager && !companySetup;
+      const peopleAdmin = data?.peopleAdmin ?? admin;
+      const teamAccounts = companySetup || peopleAdmin;
       const settingsSections = [
         salesAccess && ['device', '电脑与同步', '我的', 'desktop', '这台电脑把企业微信的聊天同步到工作台。同步断了，客户状态和画像都会不准。'],
         salesAccess && teamMode && ['my-followup-location', '我的飞书目录', '我的', 'folder', '你名下客户的跟进档案，存到飞书知识库的哪个目录。'],
-        !admin && data?.salesAccountsReady && ['accounts', '销售账号', '我的', 'user', '你的销售账号和登录方式。'],
+        salesAccess && !teamAccounts && ['accounts', '我的账号', '我的', 'user', '你的登录账号和企业微信绑定状态。'],
+        companySetup && ['status', '连接状态', '公司', 'plug', '查看企业微信、归档器、同步器和飞书的运行情况。'],
         companySetup && ['connect', '连接', '公司', 'plug', '工作台用到的外部服务。有问题的排在最前面，点一项进去处理。'],
         (companySetup || readOnlyCompany) && ['business', '客户规则', '公司', 'sliders', '产品、客户分级、客户状态和日报时间怎么算。'],
         (companySetup || readOnlyCompany) && ['ai', 'AI 与跟进档案', '公司', 'sparkle', 'AI 的判断要不要人工确认，客户跟进档案存到飞书哪里。'],
         salesAccess && (companySetup || !admin && data?.salesAccountsReady) && ['knowledge', '销售资料库', '公司', 'book', 'AI 写回复时参考的产品和话术资料。'],
-        (data?.peopleAdmin ?? admin) && ['people', '人员', '团队', 'users', '谁能用工作台，各是什么角色。'],
+        companySetup && ['notify', '通知设置', '公司', 'message', '设置通知通道、播报群和提醒时间。'],
+        teamAccounts && ['accounts', '销售账号', '团队', 'users', '查看团队登录方式和账号状态。'],
         data?.qualityReview && ['quality', '行为抽查', '团队', 'shield', 'AI 抽查销售回复里的问题，你确认后才算数。'],
       ].filter(Boolean);
       // 旧链接里的设置项名字，换成新的
-      const sectionAlias = { collector: 'device', connection: 'device', followup: 'ai' };
+      const sectionAlias = { collector: 'device', connection: 'device', followup: 'ai', people: 'accounts' };
       const initialTab = () => {
+        const linked = linkedSettingsSection();
+        if (linked !== null) return ['settings', linked];
         if (boardAccess && (qualityId || !salesAccess || window.location.hash === '#sales-boss-board')) return ['boss', ''];
         if (qualityId && data?.qualityReview) return ['settings', 'quality'];
         if (!salesAccess) return ['settings', ''];
-        if (window.location.hash === '#sales-settings') return ['settings', ''];
         if (window.location.hash === '#sales-team' && manager) return ['team', ''];
         if (window.location.hash === '#sales-reports') return ['daily', ''];
         if (link.get('collector') === '1') return ['settings', 'collector'];
@@ -463,10 +474,15 @@
         })[next] || '#sales-mine';
         if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
       };
+      const selectSection = section => {
+        setSettingsSection(section);
+        const hash = '#sales-settings' + (section ? '?section=' + encodeURIComponent(section) : '');
+        window.history.replaceState(null, '', hash);
+      };
       const showSettings = section => {
         if (tab !== 'settings') setSettingsReturn([tab, subView]);
-        setSettingsSection(section || '');
         go('settings');
+        selectSection(section || '');
       };
       function exitSelfOnboarding() {
         const target = new URL(window.location.href);
@@ -490,7 +506,7 @@
       };
       useEffect(() => {
         if (!boardAccess) return;
-        if (window.location.hash === '#sales-boss-board' || (!salesAccess && !qualityId)) {
+        if (window.location.hash === '#sales-boss-board' || (!salesAccess && !qualityId && linkedSettingsSection() === null)) {
           openStandaloneBoard();
         }
       }, [boardAccess, salesAccess, qualityId]);
@@ -500,7 +516,10 @@
           else if (window.location.hash === '#sales-daily') setRoute([manager ? 'team' : 'daily', '']);
           else if (window.location.hash === '#sales-reports') setRoute(['daily', '']);
           else if (window.location.hash === '#sales-team' && manager) setRoute(['team', '']);
-          else if (window.location.hash === '#sales-settings') setRoute(['settings', '']);
+          else if (linkedSettingsSection() !== null) {
+            setSettingsSection(linkedSettingsSection());
+            setRoute(['settings', '']);
+          }
           else if (window.location.hash === '#sales-boss-board' && boardAccess) {
             if (!openStandaloneBoard()) setRoute(['boss', '']);
           }
@@ -570,7 +589,7 @@
         } catch (failure) { setSetupError(failure.message); }
       }
       const needsCustomers = ['customers', 'first', 'team', 'claims'].includes(tab) || subView === 'master' ||
-        tab === 'settings' && settingsSection === 'people';
+        tab === 'settings' && ['accounts', 'people'].includes(settingsSection) && admin;
       useEffect(() => {
         if (!teamMode || !salesAccess || !needsCustomers || !data?.bootstrap || onboardingPending) return;
         let active = true;
@@ -726,7 +745,7 @@
 
       const closeSettings = () => {
         if (!salesAccess) {
-          setSettingsSection('');
+          selectSection('');
           if (boardAccess) go('boss');
           return;
         }
@@ -738,28 +757,31 @@
         const readOnly = content => companySetup ? content : h('fieldset', { className: 'sales-readonly', disabled: true },
           h('p', { className: 'sales-readonly-note' }, '这里只有超级管理员能改，你只能看。'), content);
         const renderSection = section => {
-          const back = () => setSettingsSection(admin ? '' : 'collector');
+          const back = () => selectSection(admin ? '' : 'device');
           return section === 'device' ? (initialData?.desktopOnboarding
             ? h(DesktopWeComOnboarding, { onClose: async () => { await chatSync(); go('customers'); } })
             : h('div', { className: 'sales-set-stack' },
               h(SalesSetupPanel, { data, busy, feedback, onRefresh: () => void chatSync() }),
               h(CollectorPanel, { onClose: closeSettings })))
-            : section === 'people' ? h(PeoplePanel, { leads, currentPersonId: data?.person?.id, onChanged: chatSync, onClose: back })
+            : section === 'status' ? h(StatusBlock)
             : section === 'my-followup-location' ? h(MyFollowupLocation, { personName: data?.person?.name })
             : section === 'business' ? readOnly(h(BusinessProfileSettings))
             : section === 'quality' ? h(QualityReviews, { initialId: qualityId, people: new Map(leads.flatMap(item => item.owner?.id ? [[item.owner.id, item.owner.name]] : [])) })
-            : section === 'accounts' ? h(SalesAccountsPanel, { onClose: back })
+            : section === 'accounts' ? h('div', { className: 'sales-set-stack' },
+              companySetup && h(TeamLoginSettings, { onCompanyLogin: () => selectSection('feishu') }),
+              peopleAdmin && h(PeoplePanel, { leads, currentPersonId: data?.person?.id, onChanged: chatSync, onClose: back }),
+              !teamAccounts && h(OwnSalesAccount, { data }))
             : section === 'knowledge' ? h(SalesKnowledgePanel, { onClose: back })
             : section === 'ai' ? h('div', { className: 'sales-set-stack' }, readOnly(h(AiShadowSettings)), companySetup && h(FollowupSettings))
             : h(CollectorPanel, { onClose: closeSettings });
         };
-        const sections = onboardingPending ? settingsSections.filter(([id]) => id === 'device') : settingsSections;
+        const sections = onboardingPending ? settingsSections.filter(([id]) => id === 'device' || id === 'accounts') : settingsSections;
         const section = sectionAlias[settingsSection] || settingsSection || '';
         return h('div', { className: 'sales-native' }, h('style', null, styles),
           h(Modal, { title: '设置', variant: 'settings', onClose: closeSettings },
             setupError && caption(setupError, { role: 'alert' }),
             h(SetupWizard, { initial: companySetup ? data?.setup : null, admin: companySetup, section, sections,
-              onSelect: setSettingsSection, renderSection,
+              onSelect: selectSection, renderSection,
               onConnect: salesAccess && teamMode && data?.person && admin ? () => go('onboarding') : undefined,
               onClose: closeSettings, onLogout: teamMode ? onLogout : null, onSetupChanged: checkSetupComplete })));
       }

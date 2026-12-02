@@ -45,6 +45,8 @@ const salesPaths = new Map([
   ['/sales/team-api/session-info', ['GET']],
   ['/sales/team-api/knowledge', ['GET']],
   ['/sales/wecom-return', ['GET']],
+  ['/sales/team-api/connection-status', ['GET', 'POST']],
+  ['/sales/team-api/team-login', ['GET', 'POST']],
   ['/sales/team-api/setup', ['GET', 'POST']],
   ['/sales/team-api/ai-shadow', ['GET', 'POST']],
   ['/sales/team-api/onboarding', ['GET']],

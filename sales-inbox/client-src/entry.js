@@ -15,5 +15,4 @@ const bundle = {
     const inbox = 'sales-inbox';
     const mine = 'sales-mine';
     const archive = 'sales-archive';
-    const conn = 'sales-conn';
     let preferredLeadId;

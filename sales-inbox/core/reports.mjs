@@ -29,7 +29,7 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
     const tableTargets = [wecomTarget || { base: feishuConfig.base, table: wecomReportTable },
       masterTarget || { base: masterBase, table: masterTable }, dailyTarget]
       .filter(row => row.base && row.table && !retired(row.base, row.table));
-    if (explicit && !tableTargets.length && !env.DSH_SALES_FEISHU_WIKI_SPACE && !docs.length) return { status: 'unconfigured' };
+    if (explicit && !tableTargets.length && !env.DSH_SALES_FEISHU_WIKI_SPACE && !docs.length) return { ...feishuTransport.status(), status: 'unconfigured' };
     return feishuTransport.check({
       tableTargets,
       wikiSpace: env.DSH_SALES_FEISHU_WIKI_SPACE,

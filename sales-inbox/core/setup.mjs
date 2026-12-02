@@ -92,6 +92,8 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       fields = [
         label('corpId', '企业 ID', 'text', worker.corpId, '企业微信管理后台的企业 ID。'),
         label('secret', '客户联系 Secret', 'secret', worker.secret, '用于读取客户及跟进成员。'),
+        label('egressIp', '出口 IP', 'text', worker.egressIp, '用于企业微信的企业可信 IP。', false),
+        label('intervalSec', '轮询间隔（秒）', 'number', worker.intervalSec ?? 60, '可设置为 30 到 3600 秒。'),
         label('agentId', '自建应用 AgentId', 'text', login.agentId, '用于员工企业微信扫码绑定。', false),
         label('agentSecret', '自建应用 Secret', 'secret', login.agentSecret, '留空会保留现有密钥。', false),
       ];
@@ -102,11 +104,11 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       const notify = notifySettings.view();
       const { chatId, dailyChatId, stages, followupStages } = notify;
       const groups = (saved?.groups || []).map(row => ({ value: row.chatId, label: row.name }));
-      for (const target of [chatId, dailyChatId]) {
+      for (const target of [chatId, dailyChatId, notify.lineChatIds?.b, notify.lineChatIds?.c]) {
         if (target && !groups.some(row => row.value === target)) groups.unshift({ value: target, label: '已选飞书群' });
       }
       fields = [
-        label('channel', '提醒通道', 'select', notify.channel, '飞书超时提醒发送到配置的群。', false,
+        label('channel', '通知通道', 'select', notify.channel, '飞书超时提醒发送到配置的群。', false,
           [{ value: 'feishu', label: '飞书群机器人' }, { value: 'wecom', label: '企微应用（可选）' }]),
         label('collectorMode', '采集模式', 'select', notify.collectorMode, '', false,
           [{ value: 'daily_once', label: '每日定时采集' }, { value: 'realtime', label: '实时采集' }]),
@@ -123,10 +125,14 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
           [{ value: '', label: '请选择群' }, ...groups]),
         label('dailyChatId', '日报上传播报群', 'select', dailyChatId, '可以与超时提醒共用同一个群。', false,
           [{ value: '', label: '不发送日报播报' }, ...groups]),
+        ...[['b', 'B 端群'], ['c', 'C 端群']].map(([line, name]) => label(line + 'ChatId', name, 'select', notify.lineChatIds?.[line],
+          '新客提醒和日报按销售所属业务线分群。', false, [{ value: '', label: '不单独分群' }, ...groups])),
         label('enabled', '开启超时提醒播报', 'toggle', notify.enabled, '重新开启后，只播报新的等待轮次。', false),
       ];
+      if (notify.enabledAt) copy.push({ label: '提醒启用时间', value: notify.enabledAt });
+      if (notify.deliveryEnabledAt) copy.push({ label: '播报生效时间', value: notify.deliveryEnabledAt });
       actions.push({ id: 'list-groups', label: '读取飞书群' }, { id: 'create-group', label: '创建销售首响播报群' },
-        { id: 'test-notify', label: '发一条演练卡片到群', disabled: !chatId });
+        { id: 'test-notify', label: '发送群通知验证卡', disabled: !chatId });
     } else if (id === 'model') {
       fields = [
         label('apiKey', 'API Key', 'secret', modelKey(), '留空继续使用当前模型密钥。'),
@@ -190,7 +196,12 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       config.setMany({ feishu, company, ...(feishu.useForLogin && { loginFeishu: null }) });
       for (const key of ['tables', 'notify', 'staff']) history.delete(key);
     } else if (id === 'wecom') {
-      const next = apply('worker', ['corpId', 'secret']);
+      const next = apply('worker', ['corpId', 'secret', 'egressIp']);
+      if (Object.hasOwn(values, 'intervalSec')) {
+        const seconds = Number(values.intervalSec);
+        if (!Number.isInteger(seconds) || seconds < 30 || seconds > 3600) throw requestError(400, 'INVALID_WECOM', '轮询间隔须为 30 到 3600 秒的整数');
+        next.intervalSec = seconds;
+      }
       const login = apply('login', ['agentId', 'agentSecret']);
       const origin = originFor(request);
       if (origin?.protocol === 'https:' && !origin.port && origin.hostname.includes('.')) {
@@ -203,7 +214,11 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       onWorkerChange();
       history.delete('staff');
     } else if (id === 'notify') {
-      notifySettings.save(values, originFor(request));
+      const { bChatId, cChatId, ...fields } = values;
+      if (bChatId !== undefined || cChatId !== undefined) {
+        fields.lineChatIds = { ...(bChatId !== undefined && { b: bChatId }), ...(cChatId !== undefined && { c: cChatId }) };
+      }
+      notifySettings.save(fields, originFor(request));
     } else if (id === 'model') {
       config.setMany({ model: apply('model', ['apiKey', 'model']) });
     }

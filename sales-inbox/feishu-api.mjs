@@ -507,14 +507,18 @@ export function createFeishuTransport({ env = process.env, cli, now = Date.now, 
           const checks = [...targets.values()].map(({ base, table }) => app.call([
             'base', '+field-list', '--base-token', base, '--table-id', table,
           ]));
+          const tableCount = checks.length;
           if (wikiSpace) checks.push(app.call(['wiki', '+node-list', '--space-id', wikiSpace, '--page-size', '1']));
           for (const url of docUrls) checks.push(app.call(['docs', '+fetch', '--doc', url]));
-          return Promise.allSettled(checks);
+          const knowledge = (await Promise.allSettled(checks)).slice(tableCount);
+          if (knowledge.some(item => item.status === 'rejected' && item.reason?.forbidden)) return 'denied';
+          if (knowledge.length && knowledge.every(item => item.status === 'fulfilled')) return 'readable';
+          return 'unverified';
         })();
         owner.checked = { target, until: now() + 60_000, promise };
       }
-      await owner.checked.promise;
-      return status();
+      const knowledgePermission = await owner.checked.promise || 'unverified';
+      return { ...status(), knowledgePermission };
     },
   };
 }
