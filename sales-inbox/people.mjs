@@ -265,8 +265,7 @@ export function createPeople(storage, now = Date.now) {
       const current = get(id);
       if (!current) throw new RequestError(404, '找不到该人员');
       const time = at();
-      // 权限只分三种：超级管理员只有一位，不能通过界面再指定第二位；其他人只能是主管或销售
-      if (action === 'role' && value === 'admin') throw new RequestError(409, '超级管理员只有一位，不能再设第二位');
+      // 权限只分三种：超级管理员（可以有多位，由现任超级管理员指定）、主管、销售；最后一位超级管理员不能被降级
       if (action === 'access') throw new RequestError(400, '角色只分超级管理员、主管、销售，请直接选主管或销售');
       if (action === 'role' && ['sales', 'manager', 'admin'].includes(value)) {
         if (value !== 'admin') revocation.protectAdmin(db, current);

@@ -101,16 +101,19 @@
           caption([person.status === 'disabled' ? '已停用' : person.status === 'pending-login' ? '未登录' :
             (wecomLabels[person.wecomBindingStatus] || wecomLabels.todo),
           Number.isInteger(person.customerCount) ? person.customerCount + ' 位客户' : null].filter(Boolean).join(' · ')),
-          // 权限只分三种：超级管理员（只有一位，所有设置只有他能改）、主管（看全员，设置只读）、销售（只看自己）
-          person.role === 'admin' ? h('p', { className: 'sales-role-line' }, h('b', null, '超级管理员'), ' · 所有设置只有这位能改') :
+          // 权限只分三种：超级管理员（可以有多位，能改所有设置）、主管（看全员，设置只读）、销售（只看自己）
+          person.role === 'admin' && (person.id === currentPersonId || !rolesEditable) ?
+            h('p', { className: 'sales-role-line' }, h('b', null, '超级管理员'), ' · 能改所有设置') :
             person.feishuBound && rolesEditable ? h('label', { className: 'sales-role-line' }, '角色 ',
-              h('select', { value: person.role === 'manager' ? 'manager' : 'sales', disabled: working,
+              h('select', { value: ['admin', 'manager'].includes(person.role) ? person.role : 'sales', disabled: working,
                 onChange: async event => {
                   const next = event.target.value;
-                  if (await askConfirm('把「' + person.name + '」改成' + (next === 'manager' ? '主管' : '销售') + '？改完需要重新登录。')) {
+                  const label = { admin: '超级管理员（能改所有设置）', manager: '主管', sales: '销售' }[next];
+                  if (await askConfirm('把「' + person.name + '」改成' + label + '？改完需要重新登录。')) {
                     void save({ id: person.id, action: 'role', role: next });
                   }
                 } },
+              option('admin', '超级管理员（所有设置都能改）'),
               option('manager', '主管（看全员客户，设置只能看）'), option('sales', '销售（只看自己的客户）'))) :
             h('p', { className: 'sales-role-line' }, person.role === 'manager' ? '主管' : '销售'),
           person.role !== 'admin' && (linesEditable ? h('label', { className: 'sales-role-line' }, '业务线 ',
