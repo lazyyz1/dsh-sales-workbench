@@ -38,7 +38,7 @@ export function createAnalysisProjections({ folder, readMessages, readRecordings
 export function createAnalysisServices({ folder, readMessages, readRecordings, chatWorkspace, getLead, localWeCom,
   fieldVersion, hasModel, profileModel, generateCustomerAnalysis,
   dossiers, originalCustomers, customerMaster, ai, now = Date.now, portraitAcceptance = false, enablePurchases = false,
-  readProfile, quality, dateFor = businessDate, autoPublish = () => true }) {
+  readProfile, quality, deferredIds, dateFor = businessDate, autoPublish = () => true }) {
   const customerAnalysis = createCustomerAnalysis({
     folder, now, readMessages, readRecordings, readContext: chatWorkspace.readAnalysisContext,
     refreshLead: id => getLead(id),
@@ -51,7 +51,7 @@ export function createAnalysisServices({ folder, readMessages, readRecordings, c
     localWeCom, loadLead: getLead, analysis: customerAnalysis, hasModel,
     retainEvidence: dossiers.retainEvidence,
     uploadCustomer: id => autoPublish() && originalCustomers() && isWeComCustomerId(id) ? customerMaster.upload(id) : undefined,
-    coverage: dossiers.coverage,
+    coverage: dossiers.coverage, deferredIds,
   });
   return { customerAnalysis, tick };
 }

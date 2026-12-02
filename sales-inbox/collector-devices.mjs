@@ -37,7 +37,7 @@ const equal = (left, right) => typeof left === 'string' && typeof right === 'str
 const reply = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
 
 export function createCollectorDevices({ storage, directory, tenant, corpId, publicOrigin, publicTls = () => undefined,
-  releaseDir, releasePublicKey, requireSigned = false, now = Date.now }) {
+  releaseDir, releasePublicKey, firstBackfill, requireSigned = false, now = Date.now }) {
   const releaseKey = releasePublicKey && collectorReleaseKey(releasePublicKey);
   const records = storage.doc('collector-devices');
   const anonymous = storage.doc('collector-anonymous-pairing');
@@ -209,7 +209,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       return { id, name: row.name, state: disconnected ? 'offline' : state, status, guide, color: tone,
         pairedAt: row.pairedAt, lastReportAt: row.lastReportAt, lastHeartbeatAt: heartbeatAt(row),
         lastSuccessAt: row.lastSuccessAt, evidenceCutoffAt: row.evidenceCutoffAt ?? null,
-        firstSuccessAt: row.firstSuccessAt ?? row.lastSuccessAt, lastCompletedAt: row.lastCompletedAt ?? row.lastSuccessAt,
+        firstSuccessAt: Object.hasOwn(row, 'firstSuccessAt') ? row.firstSuccessAt : row.lastSuccessAt, lastCompletedAt: row.lastCompletedAt ?? row.lastSuccessAt,
         lastUploaded: row.lastUploaded ?? (row.lastSuccessAt != null && row.state === 'ok' ? row.uploaded : undefined),
         uploaded: row.uploaded,
         wecomVersion: row.wecomVersion || '',
@@ -358,6 +358,11 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     const success = state === 'ok';
     return storage.transaction(() => {
       const { row: active, person } = auth.actor.assertCurrent();
+      if (success && (active.circuitBreaker?.tripped || globalBreakerFor(active.tenant)?.tripped)) {
+        return reply({ ok: true, ...circuitStatus(active.tenant, active), dailyReady: false });
+      }
+      const replay = firstBackfill?.replay(auth, body);
+      if (replay) return reply(replay);
       const binding = wecomBindingStatus(person);
       if (success && binding === 'mismatch') throw new RequestError(403, wecomMismatchMessage);
       if (success && (!active.verifiedState || active.verifiedUntil <= now() || !Number.isFinite(active.verifiedAt))) {
@@ -367,7 +372,8 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         throw new RequestError(409, '本轮采集尚未确认本机来源', { code: 'SOURCE_UNCONFIRMED' });
       }
       const cutoff = success && !pendingClaim && !pendingRepair && !reviewRequired && body.collectorProtocolVersion === collectorDeviceProtocolVersion
-        && evidenceCutoffAt > 0 && evidenceCutoffAt === active.verifiedArchiveCutoffAt ? evidenceCutoffAt : null;
+        && evidenceCutoffAt > 0 && (evidenceCutoffAt === active.verifiedArchiveCutoffAt ||
+          body.firstBackfill?.cutoff === evidenceCutoffAt && evidenceCutoffAt <= active.verifiedArchiveCutoffAt) ? evidenceCutoffAt : null;
       const at = now();
       const wecomVersion = typeof body.wecomVersion === 'string' && body.wecomVersion.trim()
         ? body.wecomVersion.trim().slice(0, 64) : undefined;
@@ -375,18 +381,22 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       if (state === 'circuit-open' && active.circuitResetSeq && reportedSeq !== active.circuitResetSeq) {
         return reply({ ok: true, ...circuitStatus(active.tenant, active) });
       }
+      const batchReceipt = firstBackfill?.report({ ...auth, row: active }, body);
+      const clean = success && !pendingClaim && !pendingRepair && !reviewRequired && batchReceipt?.collectionConfirmed !== false;
       const newTrip = state === 'circuit-open' && !active.circuitBreaker?.tripped;
       const existing = newTrip ? globalBreakerFor(active.tenant) : null;
       const globalResetSeq = existing?.circuitResetSeq || 0;
       const breaker = newTrip ? cleanCircuit(body.circuitBreaker, wecomVersion, at, globalResetSeq)
         : active.circuitBreaker?.tripped && active.circuitBreaker;
-      records.update(auth.id, row => ({ ...row, state: breaker ? 'circuit-open' : state, uploaded, pendingClaim, reviewRequired, pendingRepair: pendingRepair ?? row.pendingRepair,
+      records.update(auth.id, row => ({ ...row, state: breaker ? 'circuit-open' : state, uploaded,
+        pendingClaim: success ? pendingClaim : pendingClaim || row.pendingClaim || 0,
+        reviewRequired: success ? reviewRequired || Boolean(batchReceipt?.outstandingClaims) : reviewRequired || Boolean(row.reviewRequired), pendingRepair: pendingRepair ?? row.pendingRepair,
         interval, lastReportAt: at, lastHeartbeatAt: at,
         ...(wecomVersion && { wecomVersion }),
         ...(newTrip && { circuitBreaker: breaker }),
         manualCollection: recordManualCollection(row.manualCollection, breaker ? 'circuit-open' : state, at, uploaded, pendingClaim),
         ...(['wrong-account', 'account-identify'].includes(state) && { accountCandidate: undefined }),
-        firstSuccessAt: row.firstSuccessAt ?? row.lastSuccessAt ?? (success ? at : null),
+        firstSuccessAt: row.firstSuccessAt ?? (!Object.hasOwn(row, 'firstSuccessAt') && row.lastSuccessAt || null) ?? (clean ? at : null),
         lastCompletedAt: success ? at : row.lastCompletedAt ?? row.lastSuccessAt,
         lastUploaded: success ? uploaded : row.lastUploaded ?? (row.state === 'ok' ? row.uploaded : undefined),
         lastSuccessAt: success ? at : row.lastSuccessAt,
@@ -419,7 +429,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         }
       }
       if (success && binding === 'pending-verify') directory.setBindingStatus(person.id, person.id, 'verified', { deviceId: auth.id });
-      return reply({ ok: true, ...(state === 'circuit-open' && circuitStatus(active.tenant, records.get(auth.id))) });
+      return reply({ ok: true, ...batchReceipt, ...(state === 'circuit-open' && circuitStatus(active.tenant, records.get(auth.id))) });
     });
   }
 
@@ -536,7 +546,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         circuitOpen,
         ...(circuitOpen && { circuitDetail: (globalBreaker?.tripped ? globalBreaker.detail : localBreaker?.detail) || '' }),
         ...(row.wecomVersion && { wecomVersion: row.wecomVersion }),
-        uploaded: row.uploaded || 0, pendingClaim: row.pendingClaim || 0, pendingRepair: row.pendingRepair || 0 });
+        reviewRequired: Boolean(row.reviewRequired), uploaded: row.uploaded || 0, pendingClaim: row.pendingClaim || 0, pendingRepair: row.pendingRepair || 0 });
     }
     return latest;
   }

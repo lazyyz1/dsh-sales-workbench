@@ -11,7 +11,7 @@ import { meterHarnessPublication } from '../followup-harness.mjs';
 export function createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, dossiers, gradeSuggestions,
   appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
   harness, canWrite, isSandbox, folder, now, companyIdentity, accessTokenFor, aiExecution, autoPublish, workbenchOrigin, dateFor = businessDate,
-  env = settings.env, targets, listLeads, analysisFor, gradeFor }) {
+  env = settings.env, targets, listLeads, analysisFor, gradeFor, deferred }) {
   const ownerLocations = storage.doc('followup-owner-locations');
   const followupConfig = () => targets ? targets.value('followup', settings.get('followup')) : settings.get('followup');
   const original = () => {
@@ -87,7 +87,7 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
   } };
   let publisher;
   const followup = createCustomerFollowup({
-    storage, getLead, readMessages, readRecordings, dossierFor: dossiers.view, ratingFor: gradeSuggestions.rating, listLeads, analysisFor, gradeFor,
+    storage, getLead, readMessages, readRecordings, dossierFor: dossiers.view, ratingFor: gradeSuggestions.rating, listLeads, analysisFor, gradeFor, deferred,
     credentialEpoch: accounts.credentialEpoch, ownerLocationFor,
     appointmentsFor(lead, messages) {
       const saved = appointmentReviews.load();

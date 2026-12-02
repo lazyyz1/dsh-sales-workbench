@@ -97,6 +97,25 @@ test('daily collection moves to just after the daily report cutoff', () => {
   assert.equal(collectAfterCutoff('18:30', undefined), '18:30');
 });
 
+test('direct follow-up counts one model request and takes no second Harness quota slot', async t => {
+  const { fixture, notesFor } = await import('./fixtures/followup-data.mjs');
+  const { createAiShadow } = await import('../sales-inbox/ai-shadow.mjs');
+  let ai;
+  const runner = createDirectFollowupRunner({ hasModel: () => true, generate: async ({ context }) => {
+    const response = await ai.wrapModel(async () => Response.json({ usage: { total_tokens: 5 } }))(
+      'https://api.deepseek.com/chat/completions', { method: 'POST', body: '{}' });
+    assert.equal(response.status, 200);
+    return { result: { notes: notesFor(context) } };
+  } });
+  const env = fixture(t, { harness: runner, aiExecution: {
+    admit: (...args) => ai.admit(...args), settle: (...args) => ai.settle(...args) } });
+  ai = createAiShadow({ storage: env.storage, now: () => Date.UTC(2026, 10, 20), limit: 1 });
+  const task = env.request(true);
+  await env.service.tick({ id: task.id });
+  assert.equal(ai.view().daily.used, 1);
+  assert.equal(env.service.source.tasks.get(task.id).state, 'saved');
+});
+
 test('direct runner output passes the real follow-up save check and publishes', async t => {
   const { fixture, owner } = await import('./fixtures/followup-data.mjs');
   const env = fixture(t);

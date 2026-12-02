@@ -110,7 +110,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
   firstResponse, followupResponse, peopleFor, feishu, gatewayOrigin = () => '',
   includeDailyLead = () => true, knownMembers = () => [], collectionEmployees = () => [],
   dailyReviewRows, overdueDailyRows, recipients: directory, trustedIpChanges = () => [], collectorCircuitAlerts = () => [], fetchImpl = fetch, now = Date.now, sandbox, readRating,
-  timeoutMuteIssue = () => '' }) {
+  timeoutAllowed = () => true, timeoutMuteIssue = () => '' }) {
   // Keep outbox locks and delivery recovery independent of chat ingestion.
   const filename = join(folder, 'wecom-notifications.sqlite');
   const circuitAdmins = () => directory?.circuitAdmins?.() ?? directory?.admins?.() ?? [];
@@ -283,6 +283,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
   function planFirstResponse(db, cfg, lead, response, recipient, at) {
     if (!response || response.state === 'not-tracked' || lead.wecom?.removed || customerLifecycle(lead).isClosed) return;
     const entered = Date.parse(response.enteredAt || lead.enteredAt);
+    if (!timeoutAllowed(lead.owner?.id, entered)) return;
     const { working, elapsed } = workingResponseClock(entered, at, cfg.hours);
     if (!working) return;
     const owner = lead.owner?.id;
@@ -318,7 +319,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
 
   function planFollowupResponse(db, cfg, lead, response, at) {
     if (cfg.channel !== 'feishu' || !cfg.enabled || !cfg.chatId || response?.state !== 'waiting' ||
-        !(Date.parse(response.since) >= cfg.deliveryEnabledAt) || timeoutMuteIssue(lead, Date.parse(response.since), at)) return;
+        !(Date.parse(response.since) >= cfg.deliveryEnabledAt) || !timeoutAllowed(lead.owner?.id, Date.parse(response.since)) || timeoutMuteIssue(lead, Date.parse(response.since), at)) return;
     const clock = workingResponseClock(Date.parse(response.since), at, cfg.hours);
     const index = highestTier(cfg.followupStages, clock.elapsed);
     if (!clock.working || index < 0) return;

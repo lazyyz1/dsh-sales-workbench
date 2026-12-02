@@ -43,6 +43,7 @@ export function ensureClaimTables(db) {
   `);
   const columns = tableColumns(db, 'employee_chat_claims');
   if (!columns.has('participant_id')) db.exec("ALTER TABLE employee_chat_claims ADD COLUMN participant_id TEXT NOT NULL DEFAULT ''");
+  if (!columns.has('match_clues')) db.exec('ALTER TABLE employee_chat_claims ADD COLUMN match_clues TEXT');
   if (!columns.has('clues_only')) db.exec('ALTER TABLE employee_chat_claims ADD COLUMN clues_only INTEGER NOT NULL DEFAULT 0');
   if (!columns.has('suggestions')) db.exec("ALTER TABLE employee_chat_claims ADD COLUMN suggestions TEXT NOT NULL DEFAULT '[]'");
 }

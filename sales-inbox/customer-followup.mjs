@@ -285,7 +285,7 @@ export function followupWorth({ messages, analysis, grade }) {
 export function createCustomerFollowup({ storage, getLead, readMessages, readRecordings, dossierFor, ratingFor = () => null,
   appointmentsFor = () => [], readTarget = () => null, ownerLocationFor = () => null, harness, status = () => harness?.status(), publish,
   publicationBlock = () => '', now = Date.now, dateFor, credentialEpoch, aiExecution, autoPublish = () => true,
-  listLeads = () => [], analysisFor = () => null, gradeFor = null, autoEnrollEvery = 5 * 60000, autoEnrollLimit = 10,
+  listLeads = () => [], deferred = () => false, analysisFor = () => null, gradeFor = null, autoEnrollEvery = 5 * 60000, autoEnrollLimit = 10,
   autoRetryAfter = 30 * 60000, autoRetryLimit = 3 }) {
   const files = storage.doc('customer-followup');
   const versions = storage.doc('customer-followup-versions');
@@ -414,7 +414,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       return requestTask(id, actor, true, managerId, { manual: true });
     });
   }
-  function claim(id, { manualOnly = false } = {}) {
+  function claim(id, { manualOnly = false, metersModelRequests = false } = {}) {
     return storage.transaction(() => {
       const queue = id ? [tasks.get(id)] : tasks.entries().map(([, task]) => task);
       for (const task of queue) {
@@ -424,18 +424,20 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
           continue;
         }
         const lead = getLead(task.customerId);
+        if (lead && !task.manual && deferred(lead)) continue;
         const folder = lead && current(lead);
         if (!folder || folder.identityPending || lead.owner?.id !== task.owner || folder.inputVersion !== task.inputVersion) {
           tasks.set(task.id, { ...task, state: 'superseded', issue: '客户资料或负责人已更新' });
           continue;
         }
         const lease = { key: randomUUID(), until: now() + leaseMs };
-        if (aiExecution && task.state === 'running' && task.lease) aiExecution.settle(task.lease.key, { success: false });
-        try { aiExecution?.admit('harness', lease.key); }
+        if (aiExecution && !task.lease?.requestMetered && task.state === 'running' && task.lease) aiExecution.settle(task.lease.key, { success: false });
+        try { if (!metersModelRequests) aiExecution?.admit('harness', lease.key); }
         catch (error) {
           if (['MODEL_PAUSED', 'MODEL_LIMIT'].includes(error.code)) return null;
           throw error;
         }
+        if (metersModelRequests) lease.requestMetered = true;
         const active = { ...task, startedAt: stamp(), state: 'running', lease };
         tasks.set(active.id, active);
         return { id: active.id, lease: active.lease.key };
@@ -565,7 +567,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     storage.transaction(() => {
       const task = tasks.get(handle.id);
       if (task?.lease?.key !== handle.lease) return;
-      aiExecution?.settle(handle.lease, { success: task.state === 'saved', model: result?.model,
+      if (!task.lease.requestMetered) aiExecution?.settle(handle.lease, { success: task.state === 'saved', model: result?.model,
         usage: result?.usage });
       const harness = result || task.harness || null;
       if (task.state === 'saved') {
@@ -603,7 +605,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
   // 一户一档只给有价值的客户自动建：见 followupWorth；不够格的过几分钟再看，AI 分析更新后会自动补建
   function enrollReplied(stopped) {
     let enrolled = 0;
-    const leads = [...listLeads()].filter(lead => lead?.id && lead.owner?.id && !files.get(lead.id)?.enrolled)
+    const leads = [...listLeads()].filter(lead => lead?.id && lead.owner?.id && !files.get(lead.id)?.enrolled && !deferred(lead))
       .sort((a, b) => (Date.parse(b.enteredAt) || 0) - (Date.parse(a.enteredAt) || 0));
     for (const lead of leads) {
       if (stopped() || enrolled >= autoEnrollLimit) return;
@@ -623,7 +625,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       if (!id && !manualOnly && readTarget()?.auto === true) {
         for (const [customerId, row] of files.entries()) {
           const owner = row.enrolled && getLead(customerId)?.owner?.id;
-          if (owner && !stopped()) {
+          if (owner && !stopped() && !deferred(getLead(customerId))) {
             // 失败的整理隔 30 分钟自动重来一次，最多 3 次；之后等客户有新聊天或有人点「整理」
             const latest = row.latestTask && tasks.get(row.latestTask);
             const tries = latest?.autoRetries || 0;
@@ -641,7 +643,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
         }
       }
       if (harness?.status()?.ready && !stopped()) {
-        const task = claim(id, { manualOnly });
+        const task = claim(id, { manualOnly, metersModelRequests: harness.metersModelRequests === true });
         if (task) {
           try { finish(task, '', await harness.run(task, service, AbortSignal.timeout(105000))); }
           catch (error) { finish(task, ['TimeoutError', 'AbortError'].includes(error?.name) ?

@@ -91,7 +91,9 @@ function fixture(t, options = {}) {
       return { title: '实施沟通案例', situation: '客户咨询实施', actionText: '先核实', lesson: '核对细节', tags: '实施' };
     } });
   const readMessages = workspace.readMessages;
-  const analysis = createCustomerAnalysis({ folder, readMessages, readContext: workspace.readAnalysisContext,
+  const dossiers = createCustomerDossiers({ file: file('customer-dossiers'), readMessages, hasModel,
+    fieldVersion: 'fixture-fields', generate: options.historyModel });
+  const analysis = createCustomerAnalysis({ folder, ...(options.historyModel && { dossiers }), readMessages, readContext: workspace.readAnalysisContext,
     refreshLead: () => current, commitFiles: local.commitCustomerAnalysis, dateFor: businessDate, hasModel,
     now: () => now, autoGrade: true, model: () => requestedModel, fieldVersion: 'fixture-fields',
     enablePurchases: options.enablePurchases === true,
@@ -103,7 +105,6 @@ function fixture(t, options = {}) {
       await options.adjust?.(result, input);
       return { result, model: 'fixture-actual', usage: { total_tokens: 100 } };
     }, ai, autoAdopt: () => options.autoAdopt !== false });
-  const dossiers = createCustomerDossiers({ file: file('customer-dossiers'), readMessages, hasModel });
   const opts = { readMessages, dateFor: businessDate, unifiedAnalysis: () => analysis, ai };
   const grade = createGradeSuggestions({ ...opts, file: file('sales-grade-suggestions') });
   const communication = createCommunicationReviews({ ...opts, file: file('communication-reviews') });
@@ -118,7 +119,7 @@ function fixture(t, options = {}) {
     assert.equal((await local.receive(request({ leadId: lead.id, source: idFor('source'), messages: rows }),
       owner.id, () => [current])).status, 200);
   };
-  return { ai, analysis, grade, dossiers, communication, appointment, diagnosis, workspace, read, submissions, advice, caseCalls, ingest, tick,
+  return { local, ai, analysis, grade, dossiers, communication, appointment, diagnosis, workspace, read, submissions, advice, caseCalls, ingest, tick,
     chat: (action, actor = owner.id, fields) => workspace(request({ action, leadId: lead.id, ...fields }), actor),
     daily: (action, fields = {}) => daily(request({ action, date, id: lead.id, ...fields }), owner.id),
     dailyView: () => daily(request(null, '?view=personnel-preview&date=' + date), owner.id),
@@ -567,6 +568,31 @@ test('the queue retains regex dossier facts with no model and never starts a cal
   assert.equal(env.dossiers.view(lead).fields.company.value, '海蓝学校');
   assert.equal((await env.chat('portrait')).status, 503);
   assert.equal(env.submissions.length, 0);
+  assert.equal(env.local.dossierJob(lead.id).issue, 'waiting-model');
+  assert.ok(Number.isFinite(env.local.dossierJob(lead.id).due));
+});
+
+test('unchanged chat history advances beyond two extraction batches across cached portrait requests', async t => {
+  let calls = 0;
+  const env = fixture(t, { historyModel: async () => { calls++; return { result: { facts: [] } }; } });
+  const older = Array.from({ length: 260 }, (_, i) => ({ id: idFor('old-' + i), direction: 'incoming',
+    at: new Date(Date.parse(time('08:00')) + i * 1000).toISOString(), text: '客户咨询销售流程 ' + i }));
+  for (let i = 0; i < older.length; i += 40) await env.ingest(older.slice(i, i + 40));
+  await env.ingest();
+  let previous = 0;
+  for (let i = 0; i < 10; i++) {
+    const before = calls;
+    await env.analysis.analyze(lead, undefined, { historyBatches: 2 });
+    const history = env.dossiers.coverage(lead);
+    assert.ok(calls - before <= 2);
+    assert.ok(history.done > previous);
+    if (history.state === 'complete') { assert.ok(i >= 2); break; }
+    previous = history.done;
+  }
+  assert.equal(env.dossiers.coverage(lead).state, 'complete');
+  const before = calls;
+  await env.analysis.analyze(lead);
+  assert.equal(calls, before);
 });
 
 test('the injected model transport performs one request and returns usage even on a parse error', async () => {

@@ -1,15 +1,17 @@
 import { firstResponseTiming, trackedLead } from '../first-response.mjs';
 import { archiveNameConflicts, archiveScopeConflicts, checkArchiveAccount, confirmableArchiveAccount } from '../collector/account-check.mjs';
-import { collectorDeviceProtocolVersion, collectorProtocolVersion, normalInterval, normalizeCollectorSettings, obsoleteCollector, urgentInterval } from '../collector/protocol.mjs';
+import { collectAfterCutoff, collectorDeviceProtocolVersion, collectorProtocolVersion, normalInterval, normalizeCollectorSettings, obsoleteCollector, urgentInterval } from '../collector/protocol.mjs';
 import { RequestError } from './request-error.mjs';
 import { wecomBindingStatus, wecomMismatchMessage } from '../people.mjs';
 import { requestPeer } from './trusted-web.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 
-export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, readSyncConfig, firstResponse, now }) {
+export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWeCom, readSyncConfig, firstResponse, firstBackfill, dailyCutoff, now }) {
   function collectorPolicyConfig() {
-    return normalizeCollectorSettings(readSyncConfig());
+    const settings = normalizeCollectorSettings(readSyncConfig());
+    if (dailyCutoff && settings.mode === 'daily_once') settings.dailyAt = collectAfterCutoff(settings.dailyAt, dailyCutoff());
+    return settings;
   }
 
   function legacyReadRejection(tenant, version) {
@@ -46,15 +48,22 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
     const mismatch = wecomBindingStatus(auth.person) === 'mismatch';
     if (body?.action === 'onboard') {
       const { payload } = body;
-      if (payload?.collectorProtocolVersion !== collectorProtocolVersion) return json(obsoleteCollector, 426);
+      if (body.collectorProtocolVersion !== collectorDeviceProtocolVersion || payload?.collectorProtocolVersion !== collectorProtocolVersion) return json(obsoleteCollector, 426);
       if (mismatch) throw new RequestError(403, wecomMismatchMessage, { code: 'ACCOUNT_MISMATCH' });
       if (!auth.row.verifiedState || auth.row.verifiedUntil <= now() || payload?.source !== auth.row.verifiedSource ||
           !['identify', 'batch', 'observe', 'confirm'].includes(payload?.action)) {
         throw new RequestError(403, '请重新核对本机企业微信账号', { code: 'VERIFICATION_EXPIRED' });
       }
+      const policy = firstBackfill?.policy(auth);
+      if (['other-device', 'organising'].includes(policy?.firstState)) throw new RequestError(409, '请等待首次整理完成');
+      if (policy?.firstState === 'collecting' && payload.action === 'batch' &&
+          Array.isArray(payload.messages) && payload.messages.some(row => Date.parse(row?.at) > policy.firstCutoff)) {
+        throw new RequestError(409, '请将截点后的消息留到日常采集', { code: 'BATCH_CHANGED' });
+      }
       const response = await localWeCom.onboard(new Request(request.url, { method: 'POST',
         headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }), {
         ...auth.actor,
+        firstBatch: policy?.firstState === 'collecting' ? firstBackfill.get(auth.row.tenant, auth.person.id)?.id : undefined,
         assertCurrent() {
           const current = auth.actor.assertCurrent();
           if (wecomBindingStatus(current.person) === 'mismatch') {
@@ -62,6 +71,10 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
           }
           if (!current.row.verifiedState || current.row.verifiedUntil <= now() || current.row.verifiedSource !== payload.source) {
             throw new RequestError(403, '请重新核对本机企业微信账号', { code: 'VERIFICATION_EXPIRED' });
+          }
+          const latest = firstBackfill?.policy(current);
+          if (latest?.firstState !== policy?.firstState || latest?.firstGeneration !== policy?.firstGeneration) {
+            throw new RequestError(409, '首次整理批次已更新，请重新核对', { code: 'BACKFILL_CHANGED' });
           }
           return current;
         },
@@ -78,6 +91,7 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
       const circuit = devices.circuitStatus(auth.row.tenant, auth.row);
       return json({
         interval,
+        ...firstBackfill?.policy(auth),
         mode: cfg.mode,
         dailyAt: cfg.dailyAt,
         catchupMissedDay: cfg.catchupMissedDay,
@@ -114,8 +128,12 @@ export function createCollectorRoutes({ devices, ownedLeadsFor, localWeCom, read
         const state = devices.observeAccount(auth, body.source, profile);
         if (state !== 'ok') return json({ state });
       }
-      devices.authorizeSource(auth, body.source, observed?.fingerprint, body.archiveCutoffAt);
-      return json({ state: 'ok', externalIds: ownLeads.map(lead => lead.wecom?.externalId).filter(Boolean) });
+      const authorize = () => {
+        devices.authorizeSource(auth, body.source, observed?.fingerprint, body.archiveCutoffAt);
+        return firstBackfill?.start(auth, body.source, body.archiveCutoffAt, ownLeads);
+      };
+      const batch = storage ? storage.transaction(authorize) : authorize();
+      return json({ state: 'ok', ...(batch && { firstBackfill: batch }), externalIds: ownLeads.map(lead => lead.wecom?.externalId).filter(Boolean) });
     }
     return json({ error: '找不到此操作' }, 404);
   }

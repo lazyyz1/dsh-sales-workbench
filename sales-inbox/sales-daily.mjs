@@ -186,7 +186,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers, queueDossier = () => {},
   includeLead = () => true, leadBusy = () => false, readDailyConfig = () => ({}),
   commitReviewChanges, uploadConfigured = Boolean(dailyUpload), now = Date.now, reportUploadError, firstResponse, ai, funnelLedger, deals,
-  collectionFor, readProfile, dateFor = businessDate, uploadTargetVersion, notifyDaily, gradeOf }) {
+  collectionFor, readProfile, dateFor = businessDate, uploadTargetVersion, notifyDaily, dailyAllowed = () => true, gradeOf }) {
   const canUpload = () => typeof uploadConfigured === 'function' ? uploadConfigured() : uploadConfigured;
   const dateTime = (date, time) => instantForDate(date, time, readProfile?.().timezone);
   const dealCustomer = lead => isMasterCustomer(lead) && includeLead(lead);
@@ -429,7 +429,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         scopedRow.firstResponse?.overdue || scopedRow.firstResponse?.cohort?.handoff);
       const notice = sync.receipt && notifyDaily?.status?.(scopedRow.id, date, sync.receipt.version);
       return { ...scopedRow, ...sync, hasBusiness, needsConfirmation,
-        dailyStatus: sync.receipt?.mode === 'withdrawn' ? '已撤回' : needsConfirmation ? '待确认 ' + needsConfirmation + ' 项' :
+        dailyStatus: sync.receipt?.mode === 'withdrawn' ? '已撤回' : !sync.receipt && hasBusiness && !dailyAllowed(scopedRow.id, date) ? '历史日报待确认' : needsConfirmation ? '待确认 ' + needsConfirmation + ' 项' :
           sync.syncState === 'updated' ? '有改动，要重新上传' : notice === 'pending' ? '已上传，群播报待补发' :
           notice === 'failed' ? '已上传，群播报待核对' : sync.receipt ? '已上传' : hasBusiness ? '待上传' : '今天没业务' };
     });
@@ -469,7 +469,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   function reviewRows(at, date = dateFor(at)) {
     return withReadProjectionSync(() => {
       const leads = loadLeads().filter(includeLead);
-      return reportFor(leads, peopleFor(leads).filter(person => person.id !== 'manager'), date, dateFor(at)).activity;
+      return reportFor(leads, peopleFor(leads).filter(person => person.id !== 'manager' && dailyAllowed(person.id, date)), date, dateFor(at)).activity;
     });
   }
 
@@ -535,6 +535,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   }
 
   function writeCoverage(person, date, cutoff) {
+    if (!dailyAllowed(person.id, date)) return false;
     if (!collectionFor) return true;
     const row = collectionFor(person.id);
     return Boolean(row && row.paired !== false && !row.pendingClaim && !row.pendingRepair && !row.reviewRequired &&
@@ -582,6 +583,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       for (const [date, rows] of planned) {
         for (const person of rows) {
           if (stopped() || leadBusy()) return;
+          if (!dailyAllowed(person.id, date)) continue;
           try {
             if (person.syncState === 'needs-review' && dailyUpload.recover) {
               const recovered = await dailyUpload.recover(person, date);

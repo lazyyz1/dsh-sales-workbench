@@ -156,19 +156,21 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
     } finally { pairing = false; }
   }
 
-  async function report(state, { uploaded = 0, pendingClaim = 0, pendingRepair: repair, needsReview, evidenceCutoffAt, circuitBreaker, wecomVersion } = {}) {
+  async function report(state, { uploaded = 0, pendingClaim = 0, pendingRepair: repair, needsReview, evidenceCutoffAt, firstBackfill, circuitBreaker, wecomVersion } = {}) {
     if (device.revoked || stopped) return;
     pendingRepair = repair ?? pendingRepair;
-    if (state === 'ok') reviewRequired = Boolean(needsReview);
-    publish(state);
+    if (state === 'ok' || firstBackfill) reviewRequired = Boolean(needsReview);
+    if (state !== 'ok') publish(state);
     try {
-      return await post('report', {
-        state, uploaded, pendingClaim, reviewRequired, pendingRepair, evidenceCutoffAt,
+      const receipt = await post('report', {
+        state, uploaded, pendingClaim, reviewRequired, pendingRepair, evidenceCutoffAt, firstBackfill,
         ...(circuitBreaker && { circuitBreaker }),
         ...(wecomVersion && { wecomVersion }),
       });
+      if (state === 'ok' && receipt?.ok) publish(receipt.circuitOpen ? 'circuit-open' : state);
+      return receipt;
     } catch (error) {
-      if (state === 'ok' && ['VERIFICATION_EXPIRED', 'SOURCE_UNCONFIRMED'].includes(error.code)) throw error;
+      if (state === 'ok' || firstBackfill) { unavailable(error); throw error; }
       unavailable(error);
     }
   }
@@ -341,7 +343,16 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
     return policyRequest;
   }
   const schedule = createCollectionSchedule({
-    policy,
+    async policy() {
+      const settings = await policy();
+      // If the server committed a final before the connection broke, it may already be
+      // organising. Acknowledge that final locally even while scans are suspended.
+      if (settings?.firstState && !isCircuitOpen()) {
+        const replay = await automatic.replay();
+        if (replay?.reason === 'upload-failed') return null;
+      }
+      return settings;
+    },
     jitterMs: deviceJitter,
     isCircuitOpen,
     getState: () => device.scheduleState,
@@ -356,7 +367,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
       }
       if (policy.backfill) {
         await report('busy');
-        const outcome = await automatic.tick(manual ? 'manual' : 'automatic');
+        const outcome = await automatic.tick(manual ? 'manual' : 'automatic', policy);
         if (isCircuitOpen() || outcome?.reason === 'circuit-open') {
           return { outcome: 'circuit-open', reason: 'circuit-open' };
         }

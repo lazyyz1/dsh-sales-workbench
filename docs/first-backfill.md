@@ -1,0 +1,96 @@
+# 销售首次补齐批次交接
+
+分支 `claude/first-backfill`，基线 `9edb06a1dcbd1e9fb815b792a2c6b78050e15ef8`。变更限于销售工作台、助手、云端配置示例和对应测试。
+
+## 首次连接与切换
+
+1. 飞书登录、企微身份合并、设备配对后，由服务端在首次核验归档来源时冻结当前负责人名下的客户和归档截点。之后新进的客户继续走原有建行和新客提醒。归档截点后的消息留给日常采集。
+2. 助手逐会话核对准入并上传，服务端在消息事务内记录已接收 ID。把回执丢失的最终报告按相同编号重放，会拿到原回执。工作台按客户区分已采到聊天、待认领、本机无会话、无权读取、已转接给他人、无回复。无法定位到某个客户的待认领会话单独计数。整台电脑或整个归档无法读取时，保留采集失败状态。
+3. 有待认领、身份冲突、修复项或截点未覆盖时，批次留在 `collecting`。认领与唤醒配对电脑的请求在同一事务落库。在线助手在下一次策略轮询处理，通常约 15 秒。电脑离线时请求会保留。原归档可用时可以直接补传。
+4. 确认首轮归档后进入 `organising`。调度器每 5 秒最多启动一位客户的一个步骤，轮流处理到期客户与销售。顺序为聊天 SABC 评级、画像及历史资料抽取、客户跟进总表内容写入、一户一档发布。历史抽取每轮最多两个分片。总表按客户 ID 调用 `run({ onlyIds })`。建档资格沿用 `followupWorth`。服务端核验对应的飞书回执后才计入已更新或已建档。
+5. 采集完成与日常模式分开记录。无可分析内容、未达到建档条件等情况留下步骤理由。缺模型、发布失败、读取权限丢失等情况持续可见。全部客户处理完进入 `done`。超级管理员也可明确接受例外，进入 `accepted-with-exceptions`。审计保存操作人、时间及当时批次快照。
+6. 自动日报上传、回执恢复、群播报重试及超时投递均检查批次。历史日报供人工确认，已完成和已撤回的历史回执保留。切换日开始恢复原有日报规则，超时卡继续检查其对应轮次是否早于批次开始。既有新客播报的客户加入时间和建行回执规则继续生效。
+
+## 接口与持久化
+
+| 入口 | 作用 |
+| --- | --- |
+| `GET /sales/team-api/first-backfill` | 已核验销售读取自己的快照。服务端从登录会话取租户和人员 ID。 |
+| `GET /sales/team-api/first-backfill-team` | 超级管理员查看批次、逐客户步骤、例外和等待连接的成员。 |
+| `POST /sales/team-api/first-backfill-team` | 参数为 `person`、批次 `id`、`action`。操作为 `rescan` 或 `accept`。 |
+| `POST /sales/team-api/collector-device` | 沿用配对、策略、核验、准入、上传和上报入口。设备策略协议升级至 v4。会话准入仍校验租户、绑定、来源、负责人和消息所有权起点。 |
+
+工作台 SQLite 的 `documents` 新增命名空间 `first-backfill`、`first-backfill-receipts`、`first-backfill-audit`、`collector-claim-uploads`。批次包含冻结范围、扫描代次、逐客户步骤、重试原因和切换时间。`first_backfill_messages` 记录历史消息的批次与消息 ID，正文沿用 `local_chat_messages`。`employee_chat_claims.match_clues` 保留可供重算的识别线索。旧待认领记录只有姓名时保留人工认领。
+
+## 部署与旧用户
+
+服务端启动时按现有 SQLite 模式增量建表、加列。生产发布需配套 v4 采集助手和现有的签名更新流程。旧助手可以获取更新，服务端会提示升级。生产目标继续从租户配置取 `aiTable`、`daily`、`groups`、`knowledge` 和 `followup`。新云端业务配置默认日报截点为 19:00，采集策略至少晚 5 分钟。总表示例时间为 19:15。已有业务规则和显式飞书目标保留配置值。
+
+**李俊恒采用沿用既有完成状态的迁移策略。** 对同一租户和企微身份，有有效来源、既有成功同步记录、设备未撤销且无待认领、待修复或待核对标记的销售，迁移为 `done`，沿用首次成功时间。界面注明沿用升级前的首次同步。旧数据没有逐客户发布凭据，界面不回填评级或建档数字。仍有未解决标记的账号在来源核验后自动建立新批次。四位占位销售分别在完成自己的身份合并后建立批次，互不占用对方的分母。
+
+验证使用本地 SQLite、模拟归档、模型及飞书响应。未连接生产租户，未实采四位销售的电脑、调用付费模型或发布生产飞书记录，也未对李俊恒的生产设备记录做现场核验。“本机无会话”指该次已核验归档中未找到可归属的会话。199 客户用例验证分母与调度行为，实际耗时仍取决于历史消息量、模型配额、设备在线时间和飞书回执。
+
+## 测试变更
+
+- 手工构造的设备上报改为带批次编号、代次和最终回执。涉及日常重试及第二台电脑的原用例，先通过超级管理员接口完成例外切换，再执行原有撤权、断线、重复上传和历史恢复断言。
+- F1 端到端用例按“身份已核验、首次整理待完成”检查开通步骤，并验证同一销售的新浏览器能使用现有配对电脑。安装包缺失及跨账号设备隔离仍有断言。
+- 独立助手上传恢复用例的模拟服务端现在返回明确回执。独立服务健康检查新增首次整理定时器和 5 秒周期。
+- 分析队列用例保留无模型时确定性事实提取的断言，同时核验 `waiting-model` 和下次可重试时间。长历史用例使用真实分片逻辑与模拟模型。直连档案用例以额度 1 校验单次请求可以完成保存。
+- 新增真实助手与工作台路由联调用例、199 客户冻结范围和队列公平性、历史日报与群播报隔离、首响及跟进超时隔离、浏览器工作台渲染、管理员权限与本人作用域验证。
+
+## 最终回归
+
+使用 `D:/kk/node.exe --test --test-reporter=tap tests/*.test.mjs`。两次基线均为同一提交。暂存工作区比较完成后，逐文件校验哈希并恢复了全部 39 个源码、配置及测试文件。
+
+| 运行 | 总计 | 通过 | 失败 | 跳过 |
+| --- | ---: | ---: | ---: | ---: |
+| 开工前干净基线 | 623 | 587 | 33 | 3 |
+| `git stash` 干净基线 | 623 | 588 | 32 | 3 |
+| 最终工作区 | 632 | 597 | 32 | 3 |
+| 专项回归 | 14 | 14 | 0 | 0 |
+
+最终全量与 stash 基线的失败用例名称集合完全相同。首次基线额外失败的是 Windows PNG 渲染用例，它在 stash 基线和最终运行通过。全量套件仍有 32 项既有失败。`scripts/build-client.mjs --check`、生成客户端的 Node 语法检查及 `git diff --check` 均通过。
+
+## 文件索引
+
+| 文件与行号 | 变更 |
+| --- | --- |
+| [deploy/linux/config/core.json.example:29](../deploy/linux/config/core.json.example#L29) | 云端总表示例时间 |
+| [sales-inbox/first-backfill.mjs:33](../sales-inbox/first-backfill.mjs#L33) | 冻结范围、回执、认领唤醒、状态机与迁移 |
+| [sales-inbox/core/index.mjs:574](../sales-inbox/core/index.mjs#L574) | 串接现有评级、画像、总表和档案服务 |
+| [sales-inbox/core/collector-routes.mjs:51](../sales-inbox/core/collector-routes.mjs#L51) | 设备身份、归档上界及批次校验 |
+| [sales-inbox/collector-devices.mjs:350](../sales-inbox/collector-devices.mjs#L350) | 上报写入、首采时间和日报证据 |
+| [sales-inbox/collector/protocol.mjs:19](../sales-inbox/collector/protocol.mjs#L19) | 设备策略 v4 |
+| [sales-inbox/collector/automatic-collection.mjs:129](../sales-inbox/collector/automatic-collection.mjs#L129) | 最终回执重放、限定截点、已认领归档补传 |
+| [sales-inbox/collector/assistant.mjs:159](../sales-inbox/collector/assistant.mjs#L159) | 上报结果与本地状态 |
+| [sales-inbox/collector/schedule.mjs:74](../sales-inbox/collector/schedule.mjs#L74) | 受服务端批次控制的日常切换 |
+| [sales-inbox/local-wecom-chats.mjs:659](../sales-inbox/local-wecom-chats.mjs#L659) | 逐客户核对、消息确认、历史队列及自动认领 |
+| [sales-inbox/customer-identity-db.mjs:46](../sales-inbox/customer-identity-db.mjs#L46) | 认领识别线索的增量迁移 |
+| [sales-inbox/chat-grading.mjs:210](../sales-inbox/chat-grading.mjs#L210) | 复用日常评级规则进行单客评级 |
+| [sales-inbox/customer-analysis.mjs:517](../sales-inbox/customer-analysis.mjs#L517) | 画像缓存、历史抽取和模型等待状态 |
+| [sales-inbox/core/analysis.mjs:54](../sales-inbox/core/analysis.mjs#L54) | 日常分析队列给批次负责的客户让位 |
+| [sales-inbox/ai-table-fill.mjs:251](../sales-inbox/ai-table-fill.mjs#L251) | 批次定向内容更新与写前核验 |
+| [sales-inbox/customer-followup.mjs:417](../sales-inbox/customer-followup.mjs#L417) | 档案领取、运行方式计费及自动任务顺序 |
+| [sales-inbox/followup-direct.mjs:77](../sales-inbox/followup-direct.mjs#L77) | 直连模型按请求计费 |
+| [sales-inbox/core/followup.mjs:90](../sales-inbox/core/followup.mjs#L90) | 向档案服务传入批次调度条件 |
+| [sales-inbox/sales-daily.mjs:538](../sales-inbox/sales-daily.mjs#L538) | 历史预览与自动上传准入 |
+| [sales-inbox/core/reports.mjs:158](../sales-inbox/core/reports.mjs#L158) | 日报群播报及重试准入 |
+| [sales-inbox/core/notifications.mjs:137](../sales-inbox/core/notifications.mjs#L137) | 投递前检查销售和会话轮次 |
+| [sales-inbox/wecom-notify.mjs:286](../sales-inbox/wecom-notify.mjs#L286) | 首响、跟进超时轮次检查 |
+| [sales-inbox/business-profile.mjs:44](../sales-inbox/business-profile.mjs#L44) | 云端初始日报截点 |
+| [sales-inbox/core/r4-routes.mjs:86](../sales-inbox/core/r4-routes.mjs#L86) | 本人进度、管理员接口及配对设备视图 |
+| [sales-inbox/sales-team-gateway.mjs:53](../sales-inbox/sales-team-gateway.mjs#L53) | 团队网关路由和方法白名单 |
+| [sales-inbox/sales-accounts.mjs:417](../sales-inbox/sales-accounts.mjs#L417) | 本人工作台透出待核对标记 |
+| [sales-inbox/client-src/customer-list.js:13](../sales-inbox/client-src/customer-list.js#L13) | 进度卡、例外、设备选择及客户列表 |
+| [sales-inbox/client-src/workbench-shell.js:454](../sales-inbox/client-src/workbench-shell.js#L454) | 轮询开通和批次状态 |
+| [sales-inbox/client.js:4249](../sales-inbox/client.js#L4249) | 重新生成的销售客户端 |
+| [tests/first-backfill.test.mjs:33](../tests/first-backfill.test.mjs#L33) | 阶段顺序、重启、199 客户、日报和迁移 |
+| [tests/collector-r3.test.mjs:558](../tests/collector-r3.test.mjs#L558) | 首采、认领、断线重放及访问范围 |
+| [tests/collector-daily-circuit-breaker.test.mjs:524](../tests/collector-daily-circuit-breaker.test.mjs#L524) | 模拟上传恢复的确认回执 |
+| [tests/customer-analysis.test.mjs:575](../tests/customer-analysis.test.mjs#L575) | 长历史与缺模型队列 |
+| [tests/followup-direct.test.mjs:100](../tests/followup-direct.test.mjs#L100) | 真实额度计量与模拟模型 |
+| [tests/fixtures/followup-data.mjs:151](../tests/fixtures/followup-data.mjs#L151) | 向档案用例注入计量器 |
+| [tests/notification-mutes.test.mjs:270](../tests/notification-mutes.test.mjs#L270) | 历史超时卡与切换后的新轮次 |
+| [tests/frontend-shell.test.mjs:308](../tests/frontend-shell.test.mjs#L308) | 已核验销售在不同浏览器查看客户 |
+| [tests/f1-onboarding.test.mjs:419](../tests/f1-onboarding.test.mjs#L419) | 开通演练、身份和设备状态 |
+| [tests/standalone-workbench.test.mjs:313](../tests/standalone-workbench.test.mjs#L313) | 调度器健康及生命周期 |

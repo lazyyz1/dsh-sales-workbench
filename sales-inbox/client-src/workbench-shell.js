@@ -451,7 +451,7 @@
               }
               if (!installId && onboardingComplete(steps) && wasPending.current) setReview(true);
               if (steps.length && !onboardingComplete(steps)) wasPending.current = true;
-              setState({ steps, error: '', inlineComplete: result.installPhase === 'paired' && onboardingComplete(steps) });
+              setState({ steps, batch: result.batch, error: '', inlineComplete: result.installPhase === 'paired' && onboardingComplete(steps) });
             }
           } catch (failure) {
             if (!controller.signal.aborted) setState(current => ({ ...current,

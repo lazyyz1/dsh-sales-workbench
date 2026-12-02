@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,7 @@ import { request as httpRequest } from 'node:http';
 import test from 'node:test';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
+import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { matchConversation } from '../sales-inbox/conversation-matcher.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
@@ -94,10 +95,20 @@ function fixture(t, { ready = true, network = impossible, inlineInstaller = fals
     if (admin) assert.equal(accounts.setTeamOwner(session.person.id, ident.appId, tenantKey), true);
     return { cookie, person: session.person, userId: key };
   }
-  const device = (action, body, token) => request('collector-device', { token, body: {
-    action, collectorProtocolVersion: collectorDeviceProtocolVersion, ...body,
-    ...(body.payload && { payload: { collectorProtocolVersion, ...body.payload } }),
-  } });
+  const grants = new Map();
+  const device = async (action, body, token) => {
+    const response = await request('collector-device', { token, body: {
+      action, collectorProtocolVersion: collectorDeviceProtocolVersion, ...body,
+      ...(body.payload && { payload: { collectorProtocolVersion, ...body.payload } }),
+    } });
+    if (action === 'verify' && response.ok) {
+      const grant = (await response.clone().json()).firstBackfill;
+      if (grant) grants.set(token, grant);
+    }
+    return response;
+  };
+  const final = (token, fields = {}) => device('report', { state: 'ok', uploaded: 0, pendingClaim: 0,
+    firstBackfill: { ...grants.get(token), receiptId: randomUUID() }, ...fields }, token);
   const browser = (user, action, body) => request('collector', { user, body: action && { action, ...body } });
   async function download(user, destination) {
     const response = await browser(user, 'download');
@@ -126,8 +137,15 @@ function fixture(t, { ready = true, network = impossible, inlineInstaller = fals
       wecom: { corpId, externalId, name, ...fields } });
     return id;
   }
-  return { core, folder, config, statePath, storage, records, login, lead, request, device, browser, download, pair,
+  return { core, folder, config, statePath, storage, records, login, lead, request, device, final, browser, download, pair,
     advance(value) { at += value; }, now: () => at };
+}
+
+async function acceptBatch(app, admin, user) {
+  const { batch } = await (await app.request('first-backfill', { user })).json();
+  const response = await app.request('first-backfill-team', { user: admin, body: { action: 'accept', person: user.person.id, id: batch.id } });
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal((await response.json()).state, 'accepted-with-exceptions');
 }
 
 test('missing, empty, corrupted or mis-versioned releases never become download actions', async t => {
@@ -207,7 +225,7 @@ test('manual collection targets an owned device and waits for a new verified rec
   const source = digest('manual-collection-source');
   assert.equal((await app.device('verify', { source, observed: { userId: worker.userId } }, token)).status, 200);
   assert.equal((await app.device('onboard', { payload: { action: 'confirm', source } }, token)).status, 200);
-  assert.equal((await report('ok')).status, 200);
+  assert.equal((await app.final(token)).status, 200);
   const receipt = await poll();
   assert.equal(receipt.id, initial.id);
   assert.equal(receipt.status, 'done');
@@ -314,7 +332,9 @@ test('the single-file installer joins the original sales session and stays in th
   await agent.tick();
   const summary = await onboarding(employee, id);
   assert.equal(agent.status, 'ok');
-  assert.equal(summary.steps.at(-1).status, 'done');
+  assert.equal(summary.steps.at(-1).status, 'todo');
+  assert.equal(summary.batch.total, 2);
+  assert.equal(saved.scheduleState.initialSyncDone, false);
   assert.equal((await onboarding(otherSession, id)).installPhase, 'expired');
   assert.match(summary.steps[3].message, /同步完成|同步正常/);
   const next = await (await app.browser(employee, 'prepare-install')).json();
@@ -376,6 +396,9 @@ test('an actual assistant pairs against the workbench route, checks the archive 
   assert.equal(customers.leads.find(lead => lead.id === first).firstResponse.state, 'replied');
   const countTarget = () => app.storage.read(db => db.prepare('SELECT COUNT(*) n FROM local_chat_messages WHERE lead = ?').get(historyLead).n);
   assert.equal(countTarget(), 2);
+  // The remaining exercise covers everyday recovery after an explicitly audited switch.
+  const admin = app.login('recovery-admin', '管理员', '管理员', true);
+  await acceptBatch(app, admin, employee);
   // Model a prior checkpoint that indexed the archive but skipped this older message.
   const checkpointFile = join(archive.folder, 'checkpoint.json');
   const checkpoint = JSON.parse(readFileSync(checkpointFile, 'utf8'));
@@ -532,6 +555,79 @@ test('matching uses inclusive five-minute addition and thirty-minute greeting wi
   assert.equal(matchConversation({ firstOutgoingAt: iso(10), name: lead.name }, [lead, backup]).decision, 'suggest');
 });
 
+test('first backfill keeps name-only claims pending, uploads on claim and replays a lost final', async t => {
+  const app = fixture(t);
+  const admin = app.login('batch-admin', '主管理员', '主管理员', true);
+  const seller = app.login('batch-seller', '销售甲');
+  const other = app.login('batch-other', '销售乙');
+  const target = app.lead(seller, 'external-unrelated', '测试客户', -20000);
+  const { id, token } = await app.pair(seller);
+  const archive = syntheticArchive(t);
+  archive.message('historical', { at: iso(-10000) });
+  archive.message('reply', { direction: 'outgoing', from: fixtureOwn, at: iso(-9998) });
+  archive.message('next-day', { at: iso(24 * 60) });
+  archive.write(db => db.prepare('UPDATE participants SET metadata_json = ? WHERE participant_id = ?')
+    .run(JSON.stringify({ wecom_userid: seller.userId, corp_id: corpId }), fixtureOwn));
+  let nativeReads = 0, loseFinal = false, clientOpen = true;
+  const finals = [];
+  const device = { origin, token, installation: 'first-backfill-pc' };
+  const agent = createCollectorAssistant({ root: archive.folder, archiveHome: archive.archiveHome, device, version: '1.0.0',
+    storage: { write: async () => {} }, now: app.now, log() {}, checkClient: () => ({ running: clientOpen, loggedIn: clientOpen }),
+    checkCollector: () => 'idle', discoverAccounts: () => [{ id: fixtureSource, directory: 'fixture' }],
+    collect: () => archive.collected('scan-' + ++nativeReads, new Date(app.now()).toISOString()),
+    async fetchImpl(url, init) {
+      const message = JSON.parse(init.body);
+      const response = await app.core.routes.get('/sales/team-api')(new Request(url, init));
+      if (message.firstBackfill) {
+        finals.push(message.firstBackfill);
+        if (loseFinal) { loseFinal = false; throw new Error('连接中断'); }
+      }
+      return response;
+    } });
+  const progress = async (user = seller, query = '') => (await (await app.request('first-backfill' + query, { user })).json()).batch;
+  await agent.tick();
+  const pending = await progress();
+  assert.equal(pending.state, 'collecting');
+  assert.equal(pending.total, 1);
+  assert.equal(pending.rows[0].label, '待认领');
+  assert.equal(pending.pending, 1);
+  assert.equal(app.records.get(id).firstSuccessAt, null);
+  assert.equal(device.scheduleState.initialSyncDone, false);
+  const scoped = await (await app.request('customers?view=bootstrap', { user: seller })).json();
+  assert.equal(scoped.collection.reviewRequired, true);
+  assert.equal(await progress(other, '?person=' + seller.person.id), null);
+  const action = { action: 'accept', person: seller.person.id, id: pending.id };
+  assert.equal((await app.request('first-backfill-team', { user: seller, body: action })).status, 403);
+  const local = createLocalWeComChats(app.folder, { storage: app.storage, corpId: () => corpId });
+  assert.equal(local.autoResolveClaims(() => [app.storage.getCustomer(target).body]).attached, 0);
+  assert.equal(local.summary({ id: target, owner: seller.person }).count, 0);
+  app.lead(seller, 'late-customer', '新进客户');
+  const claim = pending.claims[0];
+  const claimed = await app.request('customer-claims', { user: seller, body: { action: 'attach', id: claim.id, customerId: target } });
+  assert.equal(claimed.status, 200, await claimed.clone().text());
+  assert.equal((await (await app.device('policy', {}, token)).json()).syncNow, true);
+  loseFinal = true;
+  clientOpen = false;
+  await agent.tick();
+  const organising = await progress();
+  assert.equal(organising.state, 'organising');
+  assert.equal(organising.total, 1);
+  assert.equal(organising.collected, 1);
+  assert.equal(local.summary({ id: target, owner: seller.person }).count, 2);
+  assert.equal(nativeReads, 1);
+  assert.equal(device.scheduleState.initialSyncDone, false);
+  const before = app.records.get(id).lastCompletedAt;
+  app.advance(1000);
+  await agent.tick();
+  assert.deepEqual(finals.at(-1), finals.at(-2));
+  assert.equal(app.records.get(id).lastCompletedAt, before);
+  assert.equal(app.storage.doc('first-backfill-receipts').entries().length, 2);
+  await acceptBatch(app, admin, seller);
+  assert.equal(app.storage.doc('first-backfill-audit').entries().at(-1)[1].by, admin.person.id);
+  await agent.tick();
+  assert.equal(device.scheduleState.initialSyncDone, true);
+});
+
 test('urgent polling switches within sixty seconds, prevents overlap and shares its exact freshness boundary with first response', async t => {
   let at = 0;
   let interval = normalInterval;
@@ -570,7 +666,7 @@ test('urgent polling switches within sixty seconds, prevents overlap and shares 
   const send = payload => app.device('onboard', { payload: { source, ...payload } }, token);
   await send({ action: 'confirm' });
   await send({ action: 'identify', conversation: digest('conversation'), externalId: 'new', addedAt: iso(0) });
-  assert.equal((await app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0, evidenceCutoffAt: app.now() }, token)).status, 200);
+  assert.equal((await app.final(token, { evidenceCutoffAt: app.now() })).status, 200);
   const state = async () => (await (await app.request('customers', { user })).json()).leads[0].firstResponse.state;
   app.advance(urgentFreshness);
   assert.equal(await state(), 'waiting');
@@ -602,6 +698,8 @@ test('a second verified device corroborates a bound customer; stale batches cann
     };
   }
   const one = await connect(first, 'one');
+  const admin = app.login('device-admin', '管理员', '管理员', true);
+  await acceptBatch(app, admin, user);
   const two = await connect(second, 'two');
   assert.equal((await (await one('a', '12345')).json()).customerId, target);
   assert.equal((await (await two('b', '98765')).json()).customerId, target);
@@ -619,7 +717,7 @@ test('an employee can verify the work account and sync from an empty workbench w
   const { id, token } = await app.pair(user);
   const source = digest('desktop');
   const observed = { name: '销售', organization: '公司', fingerprint: digest('local-account'), customers: [] };
-  const verify = async (profile, forToken = token) => (await app.device('verify', { source, observed: profile }, forToken)).json();
+  const verify = async (profile, forToken = token) => (await app.device('verify', { source, observed: profile, archiveCutoffAt: app.now() }, forToken)).json();
   const policy = async () => (await app.device('policy', {}, token)).json();
   assert.equal((await policy()).backfill, true);
   assert.equal((await verify({ name: '销售' })).state, 'account-identify');
@@ -635,7 +733,7 @@ test('an employee can verify the work account and sync from an empty workbench w
   assert.equal((await policy()).syncNow, true);
   assert.equal((await verify(observed)).state, 'ok');
   assert.equal((await app.device('onboard', { payload: { action: 'confirm', source } }, token)).status, 200);
-  assert.equal((await app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0 }, token)).status, 200);
+  assert.equal((await app.final(token, { evidenceCutoffAt: app.now() })).status, 200);
   assert.equal((await onboarding()).steps.at(-1).status, 'done');
   const another = app.login('other-seller', '销售');
   const otherDevice = await app.pair(another);
@@ -687,7 +785,7 @@ test('legacy policy keeps update access but denies collection, while exact user 
   assert.equal(legacy.status, 426);
   assert.equal((await legacy.json()).code, 'COLLECTOR_UPGRADE_REQUIRED');
   assert.equal((await register(collectorProtocolVersion)).status, 200);
-  await app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0 }, token);
+  assert.equal((await app.final(token)).status, 200);
   const [view] = (await (await app.browser(user)).json()).devices;
   assert.equal(view.id, id);
   assert.equal(view.state, 'ok');

@@ -514,14 +514,16 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     }
   }
 
-  async function analyze(lead, date, { force = false, historyBatches = 1 } = {}) {
+  async function analyze(lead, date, { force = false, historyBatches = 1, retryHistory = false } = {}) {
     if (!hasModel()) throw new CustomerAnalysisError(503, '未配置客户分析模型，可继续人工登记', false);
     while (true) {
       const current = refreshLead(lead.id);
       if (!current || current.owner?.id !== lead.owner?.id) throw new CustomerAnalysisError(409, '客户归属已变化，请刷新后重试', false);
       const snapshot = input(current, true);
       const prior = latest(current);
-      if (!force && prior?.signature === snapshot.signature && (!date || prior.analysisDays.includes(date))) return prior;
+      const cached = !force && prior?.signature === snapshot.signature && (!date || prior.analysisDays.includes(date));
+      // A cached portrait can still have unprocessed history outside the recent evidence window.
+      if (cached && (!organizeHistory || !dossiers.coverage?.(current)?.pending?.length)) return prior;
       const active = running.get(lead.id);
       if (active) {
         try {
@@ -552,7 +554,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
           const visible = new Set(window.evidence.map(item => item.evidenceId));
           const coveredByWindow = dossierExtractionRequest(snapshot.chats, fieldVersion, 0, -1).rows
             .filter(row => visible.has(row.id) && (!row.previousId || visible.has(row.previousId))).map(row => row.id);
-          await dossiers.organize(current, () => refreshLead(lead.id), { exclude: coveredByWindow, maxBatches: historyBatches });
+          await dossiers.organize(current, () => refreshLead(lead.id), { exclude: cached ? [] : coveredByWindow, maxBatches: historyBatches, retry: retryHistory });
         }
         const latestLead = refreshLead(lead.id);
         const refreshed = latestLead && input(latestLead, true);
@@ -560,6 +562,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
             contextHash([refreshed.chats, refreshed.recordingVersions]) !== contextHash([snapshot.chats, snapshot.recordingVersions])) {
           throw new CustomerAnalysisError(409, '客户记录已更新，请重新分析');
         }
+        if (cached && prior.signature === refreshed.signature) return prior;
         return run({ ...refreshed, sources: snapshot.sources }, window, prior);
       }).finally(() => running.delete(lead.id));
       running.set(lead.id, { signature: snapshot.signature, promise });
@@ -569,18 +572,22 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
   return { analyze, latest, signature: lead => input(lead).signature, status: ledger.status, rating };
 }
 
-export function createCustomerAnalysisQueue({ localWeCom, loadLead, analysis, hasModel, retainEvidence, uploadCustomer, organize, coverage }) {
+export function createCustomerAnalysisQueue({ localWeCom, loadLead, analysis, hasModel, retainEvidence, uploadCustomer, organize, coverage, deferredIds = () => [] }) {
   let busy = false;
   return async function tick(stopped = () => false) {
     if (busy || stopped()) return;
     busy = true;
     try {
-      for (const job of localWeCom.dossierJobs({ canonicalOnly: true, includeLocal: Boolean(organize || coverage) })) {
+      for (const job of localWeCom.dossierJobs({ canonicalOnly: true, includeLocal: Boolean(organize || coverage), exclude: deferredIds() })) {
         if (stopped()) break;
         try {
           const lead = loadLead(job.lead);
           let progress;
-          if (lead && hasModel()) {
+          if (lead && !hasModel()) {
+            retainEvidence(lead);
+            throw Object.assign(new CustomerAnalysisError(503, '等待配置客户分析模型'), { code: 'waiting-model' });
+          }
+          if (lead) {
             progress = await organize?.(lead, { maxBatches: 2 });
             try { await analysis.analyze(lead, undefined, { historyBatches: 2 }); }
             catch (error) {
@@ -592,7 +599,8 @@ export function createCustomerAnalysisQueue({ localWeCom, loadLead, analysis, ha
             if (hasModel() && coverage) progress = coverage(lead);
             if (progress && progress.state !== 'complete') {
               const exhausted = progress.attempts >= 3;
-              throw new CustomerAnalysisError(503, exhausted ? '历史资料部分失败，请在客户档案中重试。' : '历史资料仍在分批整理。', !exhausted);
+              throw Object.assign(new CustomerAnalysisError(503, exhausted ? '历史资料部分失败，请在客户档案中重试。' : '历史资料仍在分批整理。', !exhausted),
+                { code: progress.state === 'pending' ? 'history-progress' : 'history-retry' });
             }
             retainEvidence(lead);
             if (localWeCom.projectionPending?.(lead.id)) localWeCom.finishProjection(job);

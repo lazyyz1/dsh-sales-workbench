@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { execFileSync, spawnSync } from 'node:child_process';
-import { randomBytes, X509Certificate } from 'node:crypto';
+import { randomBytes, randomUUID, X509Certificate } from 'node:crypto';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs';
 import { createServer as createHttp, get as httpGet } from 'node:http';
 import { createServer as createHttps } from 'node:https';
@@ -418,16 +418,16 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
 
   const ready = await readJson(team('onboarding?device=' + pairId, employee));
   assert.deepEqual(ready.steps.map(row => [row.id, row.status, row.action]),
-    [['feishu', 'done', null], ['wecom', 'verified', null], ['installer', 'done', null], ['collector', 'done', null], ['ready', 'done', null]]);
+    [['feishu', 'done', null], ['wecom', 'verified', null], ['installer', 'done', null], ['collector', ready.batch.state === 'organising' ? 'done' : 'todo', null], ['ready', 'todo', null]]);
   clock.advance(600001);
   const offline = await readJson(team('onboarding?device=' + pairId, employee));
-  assert.equal(offline.steps.at(-1).status, 'done');
+  assert.equal(offline.steps.at(-1).status, 'todo');
   assert.equal(offline.steps.find(step => step.id === 'collector').device.state, 'offline');
   const anotherBrowser = await readJson(team('onboarding', employee));
-  assert.equal(anotherBrowser.steps.find(step => step.id === 'installer').status, 'todo');
-  assert.match(anotherBrowser.steps.find(step => step.id === 'installer').message, /已有 1 台其他电脑/);
+  assert.equal(anotherBrowser.steps.find(step => step.id === 'installer').status, 'done');
+  assert.equal(anotherBrowser.batch.id, ready.batch.id);
   assert.equal(anotherBrowser.steps.at(-1).status, 'todo');
-  t.diagnostic('08 当前设备完成后离线不会重新开通；新浏览器未确认本机，继续显示安装步骤');
+  t.diagnostic('08 离线保留首次整理进度；新浏览器沿用本人已配对电脑');
 
   const boss = await logIn('boss');
   await readJson(team('wecom-select', { ...boss, body: { userId: 'boss' } }));
@@ -580,7 +580,8 @@ test('F1 selection cache, unique claims, mismatch upload freeze, correction and 
   assert.equal((await readJson(app.team('wecom-status', renewed))).bindingStatus, 'pending-verify');
   assert.equal((await app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0 }, newToken)).status, 409);
   await readJson(app.device('onboard', { payload: { action: 'confirm', source, collectorProtocolVersion: 2 } }, newToken));
-  await readJson(app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0 }, newToken));
+  await readJson(app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0,
+    firstBackfill: { ...accepted.firstBackfill, receiptId: randomUUID() } }, newToken));
   assert.equal((await readJson(app.team('wecom-status', renewed))).bindingStatus, 'verified');
   assert.equal((await app.select(renewed, 'later')).status, 409);
 

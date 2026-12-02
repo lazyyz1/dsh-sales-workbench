@@ -83,9 +83,9 @@ function purgeIgnored(db, id) {
   }
   db.prepare(`UPDATE employee_chat_threads SET last_name = '' WHERE last_name <> '' AND lead ${target}`).run(...params);
   db.prepare(`UPDATE employee_chat_claims SET name = '', owner_name = '', external_id = '', target = NULL,
-    reason = NULL, legacy = NULL, suggestions = '[]', clues_only = 1 WHERE id ${target}
+    reason = NULL, legacy = NULL, match_clues = NULL, suggestions = '[]', clues_only = 1 WHERE id ${target}
     AND (name <> '' OR owner_name <> '' OR external_id <> '' OR target IS NOT NULL OR reason IS NOT NULL
-      OR legacy IS NOT NULL OR suggestions <> '[]' OR clues_only <> 1)`).run(...params);
+      OR legacy IS NOT NULL OR match_clues IS NOT NULL OR suggestions <> '[]' OR clues_only <> 1)`).run(...params);
 }
 
 export function openLocalWeComDatabase(filename) {
@@ -139,6 +139,10 @@ export function openLocalWeComDatabase(filename) {
       participant TEXT NOT NULL, legacy_source TEXT NOT NULL,
       PRIMARY KEY (tenant, source, conversation)
     );
+    CREATE TABLE IF NOT EXISTS first_backfill_messages (
+      batch TEXT NOT NULL, owner TEXT NOT NULL, lead TEXT NOT NULL, conversation TEXT NOT NULL, id TEXT NOT NULL,
+      PRIMARY KEY (batch, owner, lead, id, conversation)
+    );
     CREATE TABLE IF NOT EXISTS customer_dossier_jobs (
       lead TEXT PRIMARY KEY, generation INTEGER NOT NULL, due INTEGER,
       attempts INTEGER NOT NULL, issue TEXT NOT NULL
@@ -162,7 +166,7 @@ export function openLocalWeComDatabase(filename) {
 }
 
 export function createLocalWeComChats(folder, { trackDossier = false, corpId = () => '', leadBusy = () => false,
-  now = Date.now, storage, coveragePeople = () => [] } = {}) {
+  now = Date.now, storage, onClaimChanged, coveragePeople = () => [] } = {}) {
   const unified = storage && !storage.readOnly ? storage : null;
   const filename = storage?.sqlite ? storage.filename : unified?.filename || join(folder, 'employee-wecom-chats.sqlite');
   const readFile = (name, fallback) => storage ? storage.readFile(name, fallback) : readIdentityJson(join(folder, name), fallback);
@@ -213,12 +217,13 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     try { immediate(db, () => markDossier(db, lead)); } finally { db.close(); }
   }
 
-  function dossierJobs({ canonicalOnly = false, includeLocal = false } = {}) {
+  function dossierJobs({ canonicalOnly = false, includeLocal = false, exclude = [] } = {}) {
     const canonical = "(length(lead) = 30 AND lead GLOB 'WECOM-*' AND substr(lead, 7) NOT GLOB '*[^a-f0-9]*')";
     const subject = canonicalOnly ? (includeLocal ? '(' + canonical + " OR lead GLOB 'local-wecom-*')" : canonical)
       : "lead NOT GLOB 'claim-*'";
     return readExisting(db => hasTable(db, 'customer_dossier_jobs')
-      ? db.prepare(`SELECT * FROM customer_dossier_jobs WHERE due <= ? AND ${subject} ORDER BY due LIMIT 4`).all(now()) : [], []);
+      ? db.prepare(`SELECT * FROM customer_dossier_jobs WHERE due <= ? AND ${subject}
+        AND lead NOT IN (SELECT value FROM json_each(?)) ORDER BY due LIMIT 4`).all(now(), JSON.stringify(exclude)) : [], []);
   }
 
   function dossierJob(lead) {
@@ -244,9 +249,10 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       if (!error) db.prepare('DELETE FROM customer_dossier_jobs WHERE lead = ? AND generation = ?').run(job.lead, job.generation);
       else {
         const blocked = error.retryable === false || (error.status === 409 && error.retryable !== true);
-        const due = blocked ? null : now() + Math.min(3600000, 60000 * (2 ** Math.min(job.attempts, 6)));
+        const delay = error.code === 'history-progress' ? 10000 : error.code === 'waiting-model' ? 60000 : null;
+        const due = blocked ? null : now() + (delay ?? Math.min(3600000, 60000 * (2 ** Math.min(job.attempts, 6))));
         db.prepare('UPDATE customer_dossier_jobs SET due = ?, issue = ?, attempts = attempts + 1 WHERE lead = ? AND generation = ?')
-          .run(due, clean(error.message, 240), job.lead, job.generation);
+          .run(due, error.code === 'waiting-model' ? 'waiting-model' : clean(error.message, 240), job.lead, job.generation);
       }
     }); } finally { db.close(); }
   }
@@ -488,8 +494,25 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
         const payload = hash(payloadFields);
         const saved = db.prepare('SELECT payload, receipt FROM employee_chat_batches WHERE tenant = ? AND source = ? AND batch = ?')
           .get(actor.tenant, body.source, body.batch);
-        if (saved) return saved.payload === payload ? reply(JSON.parse(saved.receipt))
-          : problem(409, 'BATCH_CHANGED', '此批次内容已变化，请重新读取');
+        if (saved) {
+          if (saved.payload !== payload) return problem(409, 'BATCH_CHANGED', '此批次内容已变化，请重新读取');
+          const receipt = JSON.parse(saved.receipt);
+          // A V3 upload may have committed just before the assistant upgraded. Adopt only
+          // its existing admitted rows, preserving the original receipt and message counts.
+          if (actor.firstBatch && receipt.firstBackfill !== actor.firstBatch) {
+            const remember = db.prepare(`INSERT OR IGNORE INTO first_backfill_messages
+              SELECT ?, owner, lead, ?, id FROM local_chat_messages WHERE owner = ? AND lead = ? AND id = ?`);
+            const rejected = new Set(receipt.rejectedMessages.map(row => row.index));
+            for (const [index, row] of body.messages.entries()) {
+              if (!rejected.has(index) && Date.parse(row.at) >= admission.start_at) {
+                remember.run(actor.firstBatch, body.conversation, actor.owner, lead.id, row.id);
+              }
+            }
+            receipt.firstBackfill = actor.firstBatch;
+            db.exec('COMMIT');
+          }
+          return reply(receipt);
+        }
         const rejectedMessages = [];
         const rows = parseRows(body.messages, rejectedMessages);
         if (!rows) return problem(400, 'INVALID_BATCH', '客户或消息格式有误');
@@ -497,9 +520,16 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
         const legacyBinding = lead.id.startsWith('local-wecom-');
         const receipt = {
           ...(legacyBinding ? { legacyBinding: true } : { customerId: lead.id }),
+          ...(actor.firstBatch && { firstBackfill: actor.firstBatch }),
           newCustomers: 0, updatedCustomers: 0, rejectedMessages, beforeOwnership: rows.length - accepted.length,
           ...upsertMessages(db, actor.owner, lead.id, accepted, body.source, body.conversation),
         };
+        // Record acknowledged IDs in the same transaction as the canonical messages.
+        // This also attributes deduplicated messages previously received from another device.
+        if (actor.firstBatch) {
+          const remember = db.prepare('INSERT OR IGNORE INTO first_backfill_messages VALUES (?, ?, ?, ?, ?)');
+          for (const row of accepted) remember.run(actor.firstBatch, actor.owner, lead.id, body.conversation, row.id);
+        }
         if (!legacyBinding && (receipt.newMessages || receipt.revisedMessages)) markDossier(db, lead.id);
         db.prepare('INSERT INTO employee_chat_batches (tenant, source, batch, payload, receipt, conversation) VALUES (?, ?, ?, ?, ?, ?)')
           .run(actor.tenant, body.source, body.batch, payload, JSON.stringify(receipt), body.conversation);
@@ -576,10 +606,10 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
         if (lead) return reply({ observed: true });
         const id = claim?.id || pendingChatId(actor.tenant, body.source, body.conversation);
         db.prepare(`INSERT INTO employee_chat_claims
-          (id, tenant, source, conversation, name, owner, owner_name, external_id, participant_id, suggestions, clues_only)
-          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1)
-          ON CONFLICT (id) DO UPDATE SET suggestions = excluded.suggestions`).run(id, ...scope, name || '企微客户',
-          actor.owner, actor.name || actor.owner, externalId, participant, JSON.stringify(matched?.suggestions || []));
+          (id, tenant, source, conversation, name, owner, owner_name, external_id, participant_id, suggestions, clues_only, match_clues)
+          VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, ?)
+          ON CONFLICT (id) DO UPDATE SET suggestions = excluded.suggestions, match_clues = excluded.match_clues`).run(id, ...scope, name || '企微客户',
+          actor.owner, actor.name || actor.owner, externalId, participant, JSON.stringify(matched?.suggestions || []), JSON.stringify(clues));
         db.prepare(`INSERT OR IGNORE INTO employee_chat_threads VALUES (?, ?, ?, ?, ?, ?)`)
           .run(...scope, actor.owner, id, name || '企微客户');
         db.exec('COMMIT');
@@ -623,6 +653,26 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     target.transaction(() => {
       for (const [name, body] of changes) target.writeFile(name, body);
     });
+  }
+
+  // Count only committed messages from this person's admitted archive through the frozen cutoff.
+  function backfillEvidence(batch) {
+    return readExisting(db => {
+      const counts = db.prepare(`SELECT lead, count(*) AS count, sum(direction = 'incoming') AS incoming
+        FROM local_chat_messages m WHERE owner = ? AND sent_at <= ? AND (chat_source = ? OR EXISTS (
+          SELECT 1 FROM first_backfill_messages h WHERE h.batch = ? AND h.owner = m.owner AND h.lead = m.lead AND h.id = m.id
+        )) GROUP BY lead`)
+        .all(batch.person, new Date(batch.cutoff).toISOString(), batch.source, batch.id);
+      const claims = db.prepare(`SELECT id, name, suggestions FROM employee_chat_claims
+        WHERE tenant = ? AND owner = ? AND source = ? AND status = 'pending'`).all(batch.tenant, batch.person, batch.source)
+        .map(row => ({ id: row.id, name: row.name, candidates: JSON.parse(row.suggestions).map(item => item.leadId) }));
+      const acknowledged = new Set(db.prepare(`SELECT DISTINCT b.conversation FROM employee_chat_batches b
+        JOIN employee_chat_claims c USING (tenant, source, conversation)
+        WHERE b.tenant = ? AND b.source = ? AND c.owner = ? AND c.target = json_extract(b.receipt, '$.customerId')
+          AND json_array_length(json_extract(b.receipt, '$.rejectedMessages')) = 0`).all(batch.tenant, batch.source, batch.person)
+        .map(row => row.conversation));
+      return { messages: new Map(counts.map(row => [row.lead, row])), claims, acknowledged };
+    }, { messages: new Map(), claims: [] });
   }
 
   function claimEvents(id) {
@@ -756,6 +806,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     db.prepare(`UPDATE employee_chat_claims SET status = ?, target = ?, acted_by = ?, acted_at = ?, reason = ?
       WHERE id = ?`).run(state, target?.id ?? null, actor.employee || actor.owner, actedAt, reason, claim.id);
     if (state === 'ignored') purgeIgnored(db, claim.id);
+    withDatabase(db, () => onClaimChanged?.(claim.tenant, claim.owner, claim.source, claim.conversation, Boolean(target?.owner.id === claim.owner && claim.clues_only)));
     return reply({ ok: true, customerId: target?.id ?? null });
   }
 
@@ -844,17 +895,18 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   }
 
   // 页内「待认领」标签上的数字：销售只算自己的，老板算全部。
-  // 待认领自动处理：本机企微的会话名常是「我方账号、客户名」，去掉我方账号后按名字找同一销售名下唯一的客户；
+  // 自动认领复用首次识别的证据和阈值；旧记录只有名称时保留人工核对。
   // 系统会话和同事之间的会话直接忽略。
   const systemChat = /^(智能助理|企业邮箱|文件传输助手|微信团队|企业微信团队|微盘|日程|审批|打卡|汇报|公告)$/;
   const plainName = value => typeof value === 'string' ? value.normalize('NFKC').toLowerCase().replace(/\s+/g, '') : '';
-  function autoResolveClaims(leadsFor, { colleagues = [] } = {}) {
+  function autoResolveClaims(leadsFor, { colleagues = [], tenant } = {}) {
     if (storage?.readOnly || !existsSync(filename)) return { attached: 0, ignored: 0 };
     const db = open();
     try {
       db.exec('BEGIN IMMEDIATE');
       if (!hasTable(db, 'employee_chat_claims')) { db.exec('ROLLBACK'); return { attached: 0, ignored: 0 }; }
-      const pending = db.prepare("SELECT id, name, owner FROM employee_chat_claims WHERE status = 'pending'").all();
+      const pending = db.prepare("SELECT id, name, owner, match_clues, acted_by, legacy FROM employee_chat_claims WHERE status = 'pending' AND (? IS NULL OR tenant = ?)")
+        .all(tenant ?? null, tenant ?? null);
       if (!pending.length) { db.exec('ROLLBACK'); return { attached: 0, ignored: 0 }; }
       const leads = withDatabase(db, () => leadsFor('manager'));
       const staff = new Set([...colleagues, ...leads.flatMap(lead => [lead.owner?.name, lead.wecom?.memberName])].map(plainName).filter(Boolean));
@@ -862,17 +914,18 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       const actor = { owner: 'manager', employee: 'auto-claim', name: '系统自动认领', tenant: '' };
       let attached = 0, ignored = 0;
       for (const claim of pending) {
+        if (claim.acted_by || claim.legacy) continue;
         const parts = String(claim.name || '').split('、').map(plainName).filter(part => part && !staff.has(part));
         const ignore = systemChat.test(String(claim.name || '').trim()) || !parts.length;
         if (ignore) {
           if (applyClaim(db, actor, leads, '1 = 1', [], { id: claim.id, action: 'ignore', reason: '系统或同事会话，自动忽略' }).ok) ignored++;
           continue;
         }
-        const matches = leads.filter(lead => lead.owner?.id === claim.owner && isWeComCustomerId(lead.id) && !lead.wecom?.removed &&
-          !lead.wecom?.local && [lead.name, lead.wecom?.name, lead.wecom?.remark].some(value => parts.includes(plainName(value))));
-        if (matches.length !== 1 || bound.has(matches[0].id) || leadBusy(matches[0].id)) continue;
-        if (applyClaim(db, actor, leads, '1 = 1', [], { id: claim.id, action: 'attach', customerId: matches[0].id }).ok) {
-          bound.add(matches[0].id);
+        const match = matchConversation(JSON.parse(claim.match_clues || 'null') || { name: claim.name },
+          leads.filter(lead => isWeComCustomerId(lead.id) && (!corpId() || lead.wecom?.corpId === corpId())), { ownerId: claim.owner });
+        if (match.decision !== 'bind' || bound.has(match.leadId) || leadBusy(match.leadId)) continue;
+        if (applyClaim(db, actor, leads, '1 = 1', [], { id: claim.id, action: 'attach', customerId: match.leadId }).ok) {
+          bound.add(match.leadId);
           attached++;
         }
       }
@@ -968,7 +1021,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     } finally { db.close(); }
   }
 
-  return { summary, firstResponseEvidence, receive, onboard, claims, pendingClaimCount, autoResolveClaims, ownerLatest, claimEvents, importedLeads, saveImportedLeads,
+  return { summary, backfillEvidence, firstResponseEvidence, receive, onboard, claims, pendingClaimCount, autoResolveClaims, ownerLatest, claimEvents, importedLeads, saveImportedLeads,
     queueDossier, dossierJobs, dossierJob, finishDossier, projectionPending, finishProjection, commitCustomerAnalysis };
 }
 import { actorId, assertActorCurrent, canAccessOwner, canReadOwner, hasAllScope } from './core/authorization.mjs';

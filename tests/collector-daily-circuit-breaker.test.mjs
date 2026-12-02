@@ -521,7 +521,7 @@ test('desktop resumes archived uploads while WeCom is closed and retries rejecte
   const now = () => Date.parse('2026-11-28T18:30:00+08:00');
   const session = {
     isCurrent: () => true,
-    async report() {},
+    async report() { return { ok: true }; },
     async onboard(body) {
       if (body.action === 'identify') return { eligible: true, admission: 'fixture-admission', startAt: 0 };
       if (body.action !== 'batch') return { ok: true };

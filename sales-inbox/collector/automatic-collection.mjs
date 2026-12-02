@@ -72,12 +72,12 @@ function selectChanges(rows, loadMessage, hashId, checkpoint, recover, cutoff) {
   return { messages: rowsToSend, cursor, versions, repair, times: rows };
 }
 
-function readDelta(filename, source, installation, externalIds, checkpoint, reset, cutoff, only) {
+function readDelta(filename, source, installation, externalIds, checkpoint, reset, cutoff, only, through = Infinity) {
   const db = new DatabaseSync(filename, { readOnly: true });
   try {
     db.exec('BEGIN');
     return archiveSource(db, source, installation, externalIds, (key, rows, loadMessage, hashId) =>
-      selectChanges(rows, loadMessage, hashId, checkpoint.chats[key], reset, cutoff), only);
+      selectChanges(through === Infinity ? rows : rows.filter(row => !(Date.parse(row.at) > through)), loadMessage, hashId, checkpoint.chats[key], reset, cutoff), only);
   } finally { db.close(); }
 }
 
@@ -97,6 +97,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
   const archiveFile = join(archiveHome, 'serverData', 'archive.db');
   const onboardingFile = join(archiveHome, 'onboarding-state.json');
   let ticking = false;
+  let finalPending;
 
   function readState() {
     try {
@@ -114,6 +115,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     const temp = stateFile + '.tmp';
     writeFileSync(temp, JSON.stringify(state), { encoding: 'utf8', mode: 0o600 });
     renameSync(temp, stateFile);
+    finalPending = Boolean(state.pendingFinal);
   }
 
   function logOnce(state, reason) {
@@ -122,6 +124,27 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     state.logged[reason] = now();
     save(state);
     log('[sales-inbox] 自动采集：' + collectionIssues[reason]);
+  }
+
+  async function replayFinal(session, state) {
+    // Replay a final after transport loss before touching the archive again.
+    if (desktop && state.pendingFinal) {
+      try {
+        const saved = state.pendingFinal;
+        const receipt = await session.report(saved.report);
+        if (!receipt?.ok) throw new Error('等待工作台回执');
+        state.sources[saved.scope].historyComplete = receipt.collectionConfirmed === true;
+        delete state.pendingFinal;
+        save(state);
+        return { ...saved.report, replayed: true, dailyReady: receipt.dailyReady };
+      } catch (error) {
+        if (!['VERIFICATION_EXPIRED', 'SOURCE_UNCONFIRMED', 'BACKFILL_CHANGED'].includes(error.code)) {
+          return { ...failed('upload-failed'), replayed: true };
+        }
+        delete state.pendingFinal;
+        save(state);
+      }
+    }
   }
 
   async function collectRound(session, state, counts) {
@@ -152,6 +175,8 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
       onboarding = { installation: desktop.installation };
       account = { person: { id: desktop.installation } };
     }
+    const replayed = await replayFinal(session, state);
+    if (replayed) return replayed;
     const employee = account.person.id;
     let completed;
     const sourceKey = id => digest([onboarding.installation, id]);
@@ -167,6 +192,18 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
       if (id && (pending || changed.some(row => row.source === id))) {
         choice = { id };
         break;
+      }
+    }
+    // A claim only needs the already-produced archive. Check both its identity and
+    // its source-scoped checkpoint before bypassing a new native collection.
+    if (!choice && desktop && counts.replaySource) {
+      const saved = state.sources[digest([employee, counts.replaySource])];
+      if (saved?.sourceId && sourceKey(saved.sourceId) === counts.replaySource && saved.identity &&
+          saved.identity === archiveIdentity(archiveFile)) {
+        completed ??= collectedBatches(archiveHome);
+        if (completed.some(row => row.source === saved.sourceId && row.id === saved.batch?.id && row.at === saved.batch.at)) {
+          choice = { id: saved.sourceId, archiveOnly: true };
+        }
       }
     }
     if (!choice) {
@@ -190,7 +227,11 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     const previousAttempt = checkpoint.collection;
     const pendingUploads = Object.values(checkpoint.chats).some(hasUploadAttempt);
     let changed = previousAttempt ? batchesAfter(completed, previousAttempt.before) : [];
+    if (!changed.length && counts.replaySource === activeSource && checkpoint.identity === archiveIdentity(archiveFile)) {
+      changed = completed.filter(row => row.source === choice.id && sameBatch(row, checkpoint.batch));
+    }
     if (!changed.length && !pendingUploads) {
+      if (choice.archiveOnly) return skipped('source-unconfirmed');
       checkpoint.collection = { before: completed };
       save(state);
       await collect(choice.directory);
@@ -211,8 +252,11 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     const externalIds = new Set((account.leads || []).map(lead => lead.wecom?.externalId).filter(Boolean));
     // Installed assistants backfill the full readable history once.
     const cutoff = desktop ? -Infinity : now() - recoveryWindow;
-    const source = identity ? readDelta(archiveFile, choice.id, onboarding.installation, externalIds, checkpoint,
-      recovery || Boolean(desktop && !checkpoint.historyComplete), cutoff) : checkpoint.sourceProof;
+    const candidateCutoff = Date.parse(batch?.at);
+    let through = counts.firstCutoff || (counts.firstState === 'new' && candidateCutoff) || Infinity;
+    const reset = recovery || Boolean(desktop && !checkpoint.historyComplete && counts.replaySource !== activeSource);
+    const fromArchive = () => readDelta(archiveFile, choice.id, onboarding.installation, externalIds, checkpoint, reset, cutoff, undefined, through);
+    let source = identity ? fromArchive() : checkpoint.sourceProof;
     if (!source) return failed('upload-failed');
     if (desktop && identity) {
       const { conversations, ...proof } = source;
@@ -223,7 +267,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
       }
       checkpoint.sourceProof = { ...proof, conversations: [...samples.values()] };
     }
-    const candidateCutoff = Date.parse(batch?.at);
+    let verifiedRound = false;
     async function confirmSource() {
       if (desktop) {
         const proof = await desktop.verify(session, source, candidateCutoff);
@@ -235,6 +279,10 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
           }
           throw Object.assign(new Error(proof.state), { collectionReason: proof.state });
         }
+        if (verifiedRound && (counts.firstBackfill?.id !== proof.firstBackfill?.id ||
+            counts.firstBackfill?.generation !== proof.firstBackfill?.generation)) throw Object.assign(new Error('批次已更新'), { code: 'BACKFILL_CHANGED' });
+        verifiedRound = true;
+        counts.firstBackfill = proof.firstBackfill;
         for (const external of proof.externalIds || []) externalIds.add(external);
       }
       await session.onboard({ action: 'confirm', collectorProtocolVersion, source: activeSource, label: source.label });
@@ -250,6 +298,10 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     if (desktop) {
       await confirmSource();
       counts.renew = confirmSource;
+      if (identity && counts.firstBackfill && through !== counts.firstBackfill.cutoff) {
+        through = counts.firstBackfill.cutoff;
+        source = fromArchive();
+      }
     }
 
     const accepted = new Set(user?.accepted?.[activeSource] || []);
@@ -267,6 +319,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     for (const chat of conversations.values()) {
       if (!session.isCurrent()) return skipped(desktop ? 'device-revoked' : 'team-session');
       const { conversation } = chat;
+      if (counts.firstBackfill && !chat.firstAt && Date.parse(chat.addedAt) > through) continue;
       handled.add(conversation);
       const old = checkpoint.chats[conversation] || {};
       const fields = conversationFields(source, chat);
@@ -297,7 +350,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
           continue;
         }
         const selected = needsReplay ? readDelta(archiveFile, choice.id, onboarding.installation, externalIds,
-          checkpoint, true, floor, conversation).conversations[0] || chat : chat;
+          checkpoint, true, floor, conversation, through).conversations[0] || chat : chat;
         const messages = (selected.messages || []).filter(message => Date.parse(message.at) >= floor);
         const confirmed = selected.cursor && Date.parse(selected.cursor.sent_at) >= floor ? selected.cursor : null;
         const pending = new Set([...(needsReplay ? [] : (old.repair || []).filter(id => Object.hasOwn(selected.versions, id))),
@@ -319,6 +372,13 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
           if (!session.isCurrent()) return skipped(desktop ? 'device-revoked' : 'team-session');
           const payload = attempt.batches[attempt.next];
           const receipt = await submit({ ...payload, collectorProtocolVersion, admission: admission.admission });
+          if (counts.firstBackfill) {
+            const acknowledged = receipt.newMessages + receipt.existingMessages + receipt.revisedMessages;
+            if (receipt.firstBackfill !== counts.firstBackfill.id || !Number.isSafeInteger(acknowledged) ||
+                acknowledged + receipt.beforeOwnership + receipt.rejectedMessages.length !== payload.messages.length) {
+              throw new Error('消息批次尚未完整确认');
+            }
+          }
           for (const { index } of receipt.rejectedMessages || []) {
             const id = payload.messages[index].id;
             attempt.repair.push(id);
@@ -372,28 +432,28 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
       if (!handled.has(key) && chat.attempt?.batches) uploadFailed = true;
       counts.repair += chat.repair?.length || chat.attempt?.repair?.length || 0;
     }
-    if (uploadFailed) return failed('upload-failed');
+    if (uploadFailed || desktop && counts.firstBackfill && !identity && !counts.repair) return failed('upload-failed');
     checkpoint.identity = identity;
     checkpoint.batch = batch;
     if (!needsReview && !counts.repair && Number.isFinite(candidateCutoff) && candidateCutoff <= now()) {
-      checkpoint.evidenceCutoffAt = Math.max(checkpoint.evidenceCutoffAt || 0, candidateCutoff);
+      checkpoint.evidenceCutoffAt = Math.max(checkpoint.evidenceCutoffAt || 0, Math.min(through, candidateCutoff));
     }
     delete checkpoint.collection;
-    if (desktop && identity) checkpoint.historyComplete = true;
+    counts.scope = scope;
     save(state);
-    if (desktop && counts.repair) return failed('pending-repair');
+    if (desktop && counts.repair) return { ...failed('pending-repair'), needsReview };
     return { outcome: 'success', reason: '', ...(needsReview && { needsReview: true }),
       ...(!needsReview && !counts.repair && Number.isFinite(candidateCutoff) && candidateCutoff <= now() &&
-        { evidenceCutoffAt: candidateCutoff }) };
+        { evidenceCutoffAt: Math.min(through, candidateCutoff) }) };
   }
 
-  async function tick(mode = 'automatic') {
+  async function tick(mode = 'automatic', policy = {}) {
     if (ticking || !config.enabled || (!desktop && !collectionWindow(now(), config.workHours).working)) return;
     ticking = true;
     try {
       const state = readState();
       const session = sessionFor();
-      const counts = { uploaded: 0, pending: new Set(), repair: 0 };
+      const counts = { replaySource: policy.replaySource, firstState: policy.firstState, firstCutoff: policy.firstCutoff, uploaded: 0, pending: new Set(), repair: 0 };
       let result;
       try {
         result = lock.active ? skipped('manual-busy') : await lock.run(mode, () => collectRound(session, state, counts));
@@ -406,20 +466,44 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
       }
       if (Object.hasOwn(collectionIssues, result.reason)) logOnce(state, result.reason);
       const report = { ...result, uploaded: counts.uploaded, pendingClaim: counts.pending.size, pendingRepair: counts.repair, workHours: config.workHours };
+      if (result.replayed) return result;
+      if (counts.firstBackfill && counts.scope) {
+        report.firstBackfill = { ...counts.firstBackfill, receiptId: randomUUID() };
+        state.pendingFinal = { report, scope: counts.scope };
+        save(state);
+      }
+      if (desktop && !session?.isCurrent()) return skipped('device-revoked');
       if (session?.isCurrent()) {
         try {
-          try { await session.report(report); }
+          let receipt;
+          try { receipt = await session.report(report); }
           catch (error) {
             if (!counts.renew || !['VERIFICATION_EXPIRED', 'SOURCE_UNCONFIRMED'].includes(error.code)) throw error;
             await counts.renew();
-            await session.report(report);
+            receipt = await session.report(report);
           }
+          if (desktop && (report.firstBackfill || result.outcome === 'success')) {
+            if (!receipt?.ok) throw new Error('等待工作台回执');
+            const confirmed = report.firstBackfill ? receipt.collectionConfirmed === true : !result.needsReview && !counts.repair;
+            if (counts.scope) state.sources[counts.scope].historyComplete = confirmed;
+            report.dailyReady = receipt.dailyReady ?? confirmed;
+            delete state.pendingFinal;
+            save(state);
+          }
+        } catch {
+          logOnce(state, 'report-failed');
+          if (desktop) return { ...report, ...failed('upload-failed') };
         }
-        catch { logOnce(state, 'report-failed'); }
       }
       return report;
     } finally { ticking = false; }
   }
 
-  return { tick };
+  function replay() {
+    if (finalPending === false) return;
+    const state = readState();
+    finalPending = Boolean(state.pendingFinal);
+    return replayFinal(sessionFor(), state);
+  }
+  return { tick, replay };
 }

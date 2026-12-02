@@ -30,7 +30,7 @@ const firstReplyText = response => !response ? '' : response.state === 'replied'
   response.state === 'waiting' ? '还没回复' : response.state === 'not-tracked' ? '不计时（下班后加的或老客户）' : '还没确认';
 
 export function createAiTableFill({ folder, load, analysis, readMessages, readRecordings = () => [], feishu, hasModel, now = Date.now, dateFor, timezoneClock, followupUrls = () => new Map(), firstResponses = () => new Map(), followStatusOf = () => null, deals = null,
-  logger = console, settings = () => aiTableDefaults, gradeView = null }) {
+  logger = console, deferred = () => false, settings = () => aiTableDefaults, gradeView = null }) {
   const statePath = join(folder, 'ai-table-fill.json');
   const readState = () => { try { return existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {}; } catch { return {}; } };
   const writeState = value => writeFileSync(statePath, JSON.stringify(value, null, 2));
@@ -207,11 +207,12 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
     return names;
   }
 
-  async function writeBatch(app, config, action, records) {
+  async function writeBatch(app, config, action, records, stopped) {
     const columns = await tableColumns(app, config);
     if (action === 'batch_create' && columns && !columns.has(aiTableColumn(config.fieldMap, '客户编号'))) {
       throw new Error('客户跟进总表缺少客户编号列');
     }
+    if (stopped()) return 0;
     const body = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/records/${action}`,
       { method: 'POST', payload: { records: records.map(record => ({ ...record,
         fields: Object.fromEntries(Object.entries(record.fields).map(([name, value]) => [aiTableColumn(config.fieldMap, name), value])
@@ -247,7 +248,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
       const cancelled = guard(app, config, stopped);
       const started = now();
       const report = { reason, startedAt: new Date(started).toISOString(), analyzed: 0, written: 0, skipped: 0, failed: [] };
-      const leads = load().filter(lead => !onlyIds || onlyIds.includes(lead.id));
+      const leads = load().filter(lead => onlyIds ? onlyIds.includes(lead.id) : !deferred(lead));
       const prepared = [];
       const docs = followupUrls();
       let responses = new Map();
@@ -270,7 +271,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
         // 旧画像没有「客户态度」判断的，客户说过话就补跑一次，用来识别「明确不要 / 以后再说」
         const needsCard = !result?.portrait?.card || (!result.portrait.card.outcome && messages.some(item => item.direction !== 'outgoing'));
         const stale = result && analysis.signature(lead) !== result.signature;
-        if (hasModel() && (!result || stale || needsCard)) {
+        if (reason !== 'first-backfill' && hasModel() && (!result || stale || needsCard)) {
           try {
             result = await analysis.analyze(lead, undefined, { force: needsCard && !stale });
             report.analyzed++;
@@ -293,7 +294,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
           else if (!updateOnly) creates.push({ fields: omitNulls(fields) });
         }
         for (let index = 0; index < creates.length && !cancelled(); index += 100) {
-          report.written += await writeBatch(app, config, 'batch_create', creates.slice(index, index + 100));
+          report.written += await writeBatch(app, config, 'batch_create', creates.slice(index, index + 100), cancelled);
         }
       });
       for (let index = 0; index < updates.length && !cancelled(); index += 100) {
@@ -305,7 +306,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
             const lead = current.get(record.id);
             if (lead) Object.assign(record.fields, { 负责销售: clip(lead.owner?.name, 50), 移交记录: transferText(lead) });
           }
-          report.written += await writeBatch(app, config, 'batch_update', batch.map(({ record_id, fields }) => ({ record_id, fields })));
+          report.written += await writeBatch(app, config, 'batch_update', batch.map(({ record_id, fields }) => ({ record_id, fields })), cancelled);
         });
       }
       report.finishedAt = new Date(now()).toISOString();
@@ -357,7 +358,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
         fields: { 负责销售: clip(lead.owner?.name, 50), 移交记录: transferText(lead) } }));
       for (let index = 0; index < ownerUpdates.length && !cancelled(); index += 100) {
         const batch = ownerUpdates.slice(index, index + 100);
-        await writeBatch(app, config, 'batch_update', batch);
+        await writeBatch(app, config, 'batch_update', batch, cancelled);
         logger.info?.('[sales-inbox] 客户跟进总表更新移交', batch.length);
       }
       const missing = leads.filter(lead => !rows.has(lead.id));
@@ -370,7 +371,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
           从哪来: clip(lead.source, 120), 客户编号: lead.id, 加好友时间: stamp(lead.enteredAt), 第一次回复: firstReplyText(responses.get(lead.id)),
           移交记录: transferText(lead),
         }).filter(([, value]) => value !== null && value !== '')) }));
-        await writeBatch(app, config, 'batch_create', records);
+        await writeBatch(app, config, 'batch_create', records, cancelled);
         logger.info?.('[sales-inbox] 客户跟进总表新建基本行', records.length);
       }
       if (!cancelled()) ownerMarks = onlyId ? new Map([...(ownerMarks || []), ...marks]) : marks;

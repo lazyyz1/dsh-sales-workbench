@@ -414,7 +414,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
         salesAccess, settingsAdmin, peopleAdmin: can(actor, 'people:manage'), bossBoard: hasBoard,
         qualityReview: can(actor, 'quality:review'), businessTimezone: timezone?.(),
         collection: collection ? { paired: collection.paired, lastHeartbeatAt: collection.lastHeartbeatAt,
-          lastSyncAt: collection.lastSuccessAt, outcome: collection.outcome } : null,
+          lastSyncAt: collection.lastSuccessAt, outcome: collection.outcome, reviewRequired: collection.reviewRequired } : null,
         transcriptionAvailable, customerMaster: { aiTableOnly: usable && aiTableOnly(), configured: Boolean(usable &&
           (typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured)) } });
     }
