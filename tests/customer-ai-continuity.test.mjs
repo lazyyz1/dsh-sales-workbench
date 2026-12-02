@@ -56,13 +56,13 @@ test('knowledge retrieval follows the current product even when the question has
   const knowledge = createFeishuReplyKnowledge(async args=>({document:{revision_id:12,
     content:args.join(' ').includes('fixture-principles')
       ? '<h2>规则</h2><p id="p">报价前核对客户当前产品和业务目标，把明确证据写进说明。</p>'
-      : '<h2>私董会价格</h2><p id="a">私董会价格与费用按这一期交付方案和权限的确认范围计算。</p><h2>经营实操课价格</h2><p id="b">经营实操课价格和费用以本期报名材料中的标准执行。</p>',
+      : '<h2>招生获客坊价格</h2><p id="a">招生获客坊价格与费用按这一期交付方案和权限的确认范围计算。</p><h2>校区经营坊价格</h2><p id="b">校区经营坊价格和费用以本期报名材料中的标准执行。</p>',
   }}));
-  const first=[row('a','我来介绍私董会','outgoing'),row('b','多少钱')];
+  const first=[row('a','我来介绍招生获客坊','outgoing'),row('b','多少钱')];
   const answer=await knowledge({messages:first,followups:[]});
   assert.ok(answer.candidates.some(item=>item.url.endsWith('#a')));
   assert.ok(answer.principles.length);
-  const switched=await knowledge({messages:[...first,row('c','我们接着讲经营实操课','outgoing'),row('d','多少钱')],followups:[]});
+  const switched=await knowledge({messages:[...first,row('c','我们接着讲校区经营坊','outgoing'),row('d','多少钱')],followups:[]});
   assert.ok(switched.candidates.some(item=>item.url.endsWith('#b')));
   assert.ok(!switched.candidates.some(item=>item.url.endsWith('#a')));
 });

@@ -97,6 +97,24 @@ function renderDocumentBlocks(blocks) {
     const id = block?.block_id;
     if (!tokenValue(id) || visited.has(id)) return;
     visited.add(id);
+    if (block.table) {
+      const columns = block.table.property?.column_size;
+      const cells = block.table.cells?.length ? block.table.cells : block.children || [];
+      if (!Number.isInteger(columns) || columns < 1 || cells.length % columns) throw invalidResponse();
+      fragments.push('<table id="' + id + '">');
+      for (let i = 0; i < cells.length; i++) {
+        const tag = i < columns ? 'th' : 'td';
+        if (i % columns === 0) fragments.push('<tr>');
+        const cell = byId.get(cells[i]);
+        if (!cell || !tokenValue(cell.block_id)) throw invalidResponse();
+        fragments.push('<' + tag + ' id="' + cell.block_id + '">');
+        visit(cell);
+        fragments.push('</' + tag + '>');
+        if ((i + 1) % columns === 0) fragments.push('</tr>');
+      }
+      fragments.push('</table>');
+      return;
+    }
     const style = Object.keys(blockTags).find(key => Array.isArray(block[key]?.elements));
     if (style) {
       const content = block[style].elements.map(part => part.text_run?.content ?? part.equation?.content ?? '').join('');
@@ -509,7 +527,7 @@ export function createFeishuTransport({ env = process.env, cli, now = Date.now, 
           ]));
           const tableCount = checks.length;
           if (wikiSpace) checks.push(app.call(['wiki', '+node-list', '--space-id', wikiSpace, '--page-size', '1']));
-          for (const url of docUrls) checks.push(app.call(['docs', '+fetch', '--doc', url]));
+          for (const url of docUrls) checks.push(app.call(['docs', '+fetch', '--doc', url, '--doc-format', 'xml', '--detail', 'with-ids']));
           const knowledge = (await Promise.allSettled(checks)).slice(tableCount);
           if (knowledge.some(item => item.status === 'rejected' && item.reason?.forbidden)) return 'denied';
           if (knowledge.length && knowledge.every(item => item.status === 'fulfilled')) return 'readable';

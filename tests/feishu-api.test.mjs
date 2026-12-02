@@ -181,10 +181,10 @@ test('adapts wiki nodes, raw keyword excerpts and paginated document block ancho
     assert.equal(url.searchParams.get('document_revision_id'), '7');
     if (!url.searchParams.get('page_token')) return fake({ items: [
       { block_id: 'DocFixture', block_type: 1, children: ['HeadA', 'BlockA'], page: { elements: [] } },
-      { block_id: 'HeadA', block_type: 4, parent_id: 'DocFixture', heading2: { elements: [{ text_run: { content: '私董会价格' } }] } },
+      { block_id: 'HeadA', block_type: 4, parent_id: 'DocFixture', heading2: { elements: [{ text_run: { content: '招生获客坊价格' } }] } },
     ], has_more: true, page_token: 'docPageTwo' });
     return fake({ items: [{ block_id: 'BlockA', block_type: 2, parent_id: 'DocFixture', text: { elements: [
-      { text_run: { content: '私董会费用需要根据参与人数与交付安排进行核实，包含 A&B 对比。' } },
+      { text_run: { content: '招生获客坊费用需要根据参与人数与交付安排进行核实，包含 A&B 对比。' } },
     ] } }], has_more: false });
   }) });
   assert.deepEqual(await client.call(nodeList), { nodes, has_more: true, page_token: 'pageWiki' });
@@ -195,13 +195,39 @@ test('adapts wiki nodes, raw keyword excerpts and paginated document block ancho
   });
   const adapted = await client.call([...docArgs, '--doc-format', 'xml', '--detail', 'with-ids']);
   assert.equal(adapted.document.revision_id, 7);
-  assert.match(adapted.document.content, /<h2 id="HeadA">私董会价格<\/h2>[\s\S]+<p id="BlockA">.*A&amp;B/);
+  assert.match(adapted.document.content, /<h2 id="HeadA">招生获客坊价格<\/h2>[\s\S]+<p id="BlockA">.*A&amp;B/);
   const readKnowledge = createFeishuReplyKnowledge(client.call, env);
-  const knowledge = await readKnowledge({ messages: [{ direction: 'incoming', text: '请问私董会价格是多少？' }], followups: [] });
+  const knowledge = await readKnowledge({ messages: [{ direction: 'incoming', text: '请问招生获客坊价格是多少？' }], followups: [] });
   assert.equal(knowledge.status, 'matched');
-  assert.equal(knowledge.candidates[0].section, '私董会价格');
+  assert.equal(knowledge.candidates[0].section, '招生获客坊价格');
   assert.match(knowledge.candidates[0].url, /WikiFixture#BlockA$/);
   assert.match(knowledge.candidates[0].excerpt, /A&B/);
+});
+
+test('云端应用跨页读取表格块，用单元格 ID 引用一整行知识', async () => {
+  const { createFeishuReplyKnowledge } = await import('../sales-inbox/feishu-reply-knowledge.mjs');
+  const values = ['产品', '团报价', 'AI 校区经营坊', '2 人同报每人 7300 元'];
+  const cells = values.map((_, i) => 'Cell' + i);
+  const client = createFeishuApi({ ...credentials, fetchImpl: feishuFetch(url => {
+    if (url.pathname === tokenPath) return authorized();
+    if (url.pathname.endsWith('/get_node')) return fake({ node: { obj_token: 'Doc', obj_type: 'docx' } });
+    if (url.pathname.endsWith('/documents/Doc')) return fake({ document: { revision_id: 12 } });
+    assert.ok(url.pathname.endsWith('/documents/Doc/blocks'));
+    if (!url.searchParams.has('page_token')) return fake({ items: [
+      { block_id: 'Doc', children: ['Heading', 'Table'] },
+      { block_id: 'Heading', parent_id: 'Doc', heading2: { elements: [{ text_run: { content: '价格与团报' } }] } },
+      { block_id: 'Table', parent_id: 'Doc', children: cells, table: { property: { column_size: 2, row_size: 2 }, cells } },
+    ], has_more: true, page_token: 'cells' });
+    return fake({ items: cells.flatMap((id, i) => [
+      { block_id: id, parent_id: 'Table', table_cell: {}, children: ['Text' + i] },
+      { block_id: 'Text' + i, parent_id: id, text: { elements: [{ text_run: { content: values[i] } }] } },
+    ]), has_more: false });
+  }) });
+  const read = createFeishuReplyKnowledge(client.call, { DSH_SALES_FEISHU_PRODUCT_NODE: 'Node' });
+  const { candidates } = await read({ messages: [{ direction: 'incoming', text: '经营坊两个人报什么价' }] });
+  assert.equal(candidates.length, 1);
+  assert.equal(candidates[0].excerpt, '产品：AI 校区经营坊；团报价：2 人同报每人 7300 元');
+  assert.match(candidates[0].url, /Node#Cell2$/);
 });
 
 test('selects CLI without credentials or with explicit cli, and routes app credentials to the application adapter', async () => {

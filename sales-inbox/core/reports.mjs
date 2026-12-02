@@ -24,8 +24,10 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
   function checkFeishu() {
     if (storage.readOnly) return feishuTransport.status();
     const wiki = (!explicit && business?.knowledge.wikiUrl) || env.DSH_SALES_FEISHU_WIKI_URL || 'https://open.feishu.cn/wiki/';
-    const docs = !explicit && business ? [...new Set(business.products.flatMap(row => [row.knowledgeNode, row.principlesNode]).filter(Boolean))]
-      : replyKnowledgeFor(env).map(source => source.token).filter(Boolean);
+    const tokens = !explicit && business
+      ? [...business.products.flatMap(row => [row.knowledgeNode, row.principlesNode]), env.DSH_SALES_FEISHU_INDUSTRY_NODE]
+      : replyKnowledgeFor(env).map(source => source.token);
+    const docs = [...new Set(tokens.filter(Boolean))];
     const tableTargets = [explicit && targets.aiTable(), wecomTarget || { base: feishuConfig.base, table: wecomReportTable },
       masterTarget || { base: masterBase, table: masterTable }, dailyTarget]
       .filter(row => row?.base && row.table && !retired(row.base, row.table));

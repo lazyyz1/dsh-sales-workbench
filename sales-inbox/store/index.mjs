@@ -49,7 +49,7 @@ function needsPeopleMigration(folder, sqlite) {
   return false;
 }
 
-function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavailable = false } = {}) {
+export function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavailable = false } = {}) {
   const filename = join(folder, databaseName);
   let activeDb;
   let sharedDb;

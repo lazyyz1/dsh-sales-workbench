@@ -7,10 +7,16 @@ export const qualityCategories = {
   missing_discovery: '有关键问题没问', contact_limit_breach: '违反联系限制',
 };
 export const automationKeys = ['autoAdoptInternal', 'autoPublishFeishuDossier', 'autoUploadDaily', 'autoQualityAlert'];
-const defaultProducts = [
+export const retiredProducts = [
   { productId: 'private-board', name: '私董会', aliases: ['私董'] },
   { productId: 'enterprise-custom', name: '入企定制', aliases: ['入企'] },
   { productId: 'operations-course', name: '经营实操课', aliases: ['经营实操'] },
+];
+const defaultProducts = [
+  { productId: 'zs-huoke', name: 'AI 招生获客坊', aliases: ['招生获客坊', '招生坊', '获客坊'] },
+  { productId: 'xq-jingying', name: 'AI 校区经营坊', aliases: ['校区经营坊', '经营坊'] },
+  { productId: 'shaoer-xiangmu', name: 'AI 少儿项目坊', aliases: ['少儿项目坊', '少儿坊', '天工少年'] },
+  { productId: 'xq-zengzhang', name: 'AI 校区增长营', aliases: ['校区增长营', '增长营', '综合营'] },
 ];
 const defaultSignals = { S: ['fit', 'planAccepted', 'quoteAccepted', 'funds', 'decision', 'buy'],
   A: ['fit', 'progress'], B: ['fit'], C: ['low'] };
@@ -76,7 +82,7 @@ const time = value => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/
 const token = value => string(value) && /^[\w-]*$/.test(value);
 const signalKeys = new Set([...Object.values(defaultSignals).flat(), 'interest', 'budget']);
 const dailyColumns = Object.keys({ ...dailyUploadFields, ...dailyFirstResponseFields });
-function validate(profile) {
+export function validateBusinessProfile(profile) {
   const { companyName, departmentName, timezone, products, knowledge, grading, quality, feishu, automation, daily } = profile ?? {};
   const valid = nonempty(companyName) && nonempty(departmentName) && nonempty(timezone) &&
     list(products, row => object(row) && token(row.productId) && row.productId && nonempty(row.name) && list(row.aliases) &&
@@ -133,7 +139,7 @@ export function createBusinessProfile({ settings, storage, defaults, opportuniti
         throw new RequestError(400, '业务配置包含无法识别的字段');
       }
       const next = { ...(current.revision === 1 ? defaults() : current), ...body.profile, revision: current.revision + 1 };
-      validate(next);
+      validateBusinessProfile(next);
       settings.setMany({ business_profile: next });
       return next;
     });

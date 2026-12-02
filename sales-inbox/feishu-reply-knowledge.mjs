@@ -1,9 +1,10 @@
 import { contextHash } from './customer-ai-context.mjs';
-import { defaultBusinessProfile } from './business-profile.mjs';
+import { defaultBusinessProfile, retiredProducts } from './business-profile.mjs';
 
 export const replyKnowledgeFor = (env = process.env) => [
   { title: '产品卖点与产品介绍', token: env.DSH_SALES_FEISHU_PRODUCT_NODE || '' },
   { title: '销售原则', token: env.DSH_SALES_FEISHU_PRINCIPLES_NODE || '' },
+  { title: '行业速查', token: env.DSH_SALES_FEISHU_INDUSTRY_NODE || '' },
 ];
 
 export const replyKnowledgeSources = replyKnowledgeFor();
@@ -23,101 +24,151 @@ function xmlText(xml) {
     .replace(/\s+/g, ' ').trim();
 }
 
-function paragraphs(source, doc, wiki) {
+const blockId = attrs => attrs.match(/(?:^|\s)id="([A-Za-z0-9_-]+)"/)?.[1];
+
+export function paragraphs(source, doc, wiki) {
   const result = [];
   const sections = [];
   const version = String(doc.revision_id ?? contextHash(doc.content));
-  for (const block of doc.content.matchAll(/<(h[1-6]|p|li|blockquote)\b([^>]*)>([\s\S]*?)<\/\1>/g)) {
-    const [, tag, attrs, content] = block;
+  function append(id, text, firstCell) {
+    if (!id && firstCell === undefined) return;
+    result.push({
+      title: source.title, section: sections.filter(Boolean).join(' / ') || '正文',
+      url: wiki + source.token + (id ? '#' + id : ''), excerpt: text.slice(0, firstCell !== undefined ? 700 : 520),
+      revision: doc.revision_id, version, readAt: doc.readAt, products: source.products,
+      ...(firstCell !== undefined && { firstCell }),
+    });
+  }
+  for (const [, tag, attrs, content] of doc.content.matchAll(/<(table|h[1-6]|p|li|blockquote)\b([^>]*)>([\s\S]*?)<\/\1>/g)) {
+    if (tag === 'table') {
+      let headers;
+      for (const [, rowAttrs, row] of content.matchAll(/<tr\b([^>]*)>([\s\S]*?)<\/tr>/g)) {
+        const cells = [...row.matchAll(/<t([hd])\b[^>]*>([\s\S]*?)<\/t\1>/g)].map(cell => xmlText(cell[2]));
+        if (!headers) { headers = cells; continue; }
+        if (!cells.some(Boolean)) continue;
+        const text = cells.map((value, i) => (headers[i] || '第' + (i + 1) + '列') + '：' + value).join('；');
+        append(blockId(rowAttrs) || blockId(row) || blockId(attrs), text, cells[0]);
+      }
+      continue;
+    }
     const body = xmlText(content);
     if (!body) continue;
     if (tag.startsWith('h')) {
       const level = Number(tag.slice(1));
       sections.splice(level - 1);
       sections[level - 1] = body;
-      continue;
-    }
-    const id = attrs.match(/\bid="([A-Za-z0-9_-]+)"/)?.[1];
-    if (!id || body.length < 18) continue;
-    result.push({
-      title: source.title,
-      section: sections.filter(Boolean).join(' / ') || '正文',
-      url: wiki + source.token + '#' + id,
-      excerpt: body.slice(0, 520),
-      revision: doc.revision_id,
-      version,
-      readAt: doc.readAt,
-      products: source.products,
-    });
+    } else if (body.length >= 18) append(blockId(attrs), body);
   }
-  if (!result.length) throw new Error('No readable paragraphs');
+  if (!result.length) throw new Error('没有可读取的知识段落');
   return result;
 }
 
-function matchParagraphs(blocks, messages, target, followups, products) {
-  const includes = (text, product) => [product.name, ...product.aliases].some(name => text.includes(normalize(name)));
-  const productNames = products;
-  const incoming = messages.filter(item => item.direction === 'incoming' && clean(item.text));
-  const focus = normalize((target?.direction === 'incoming' ? target.text : incoming.at(-1)?.text) ||
-    (messages.length ? '' : followups[0]?.text));
-  if (!focus) return [];
-  const askingPrice = /价格|多少\s*钱|费用|收费|报价/.test(focus);
-  const askingProductDetails = askingPrice || /权益|课程|交付/.test(focus);
-  const anchor = target || incoming.at(-1);
-  const earlier = messages.slice(0, anchor ? messages.indexOf(anchor) : messages.length).slice(-8).reverse();
-  const names = productNames.filter(product => includes(focus, product));
-  if (!names.length && (askingProductDetails || /这个|怎么|如何/.test(focus))) {
-    const latest = earlier.find(item => productNames.some(product => includes(normalize(item.text), product)));
-    if (latest) names.push(...productNames.filter(product => includes(normalize(latest.text), product)));
+function matchIndustry(blocks, sources) {
+  const rows = blocks.filter(block => block.title === '行业速查' && block.firstCell).map(block => ({
+    block, aliases: normalize(block.firstCell).split(/[:、]/).map(alias => alias.trim())
+      .filter(alias => alias.length >= 2 && !genericTerms.has(alias)),
+  }));
+  // 先看最新客户原话，再看档案。多行命中同一句时采用最长的具体品类词。
+  for (const source of sources.map(normalize).filter(Boolean)) {
+    let best, longest = 0;
+    for (const { block, aliases } of rows) {
+      for (const alias of aliases) {
+        if (alias.length > longest && source.includes(alias)) {
+          best = block;
+          longest = alias.length;
+        }
+      }
+    }
+    if (best) return { ...best, usage: '待核实的行业假设，仅用“先问这句”探需' };
   }
-  if (askingProductDetails && names.length !== 1) return [];
+}
+
+function matchParagraphs(blocks, messages, target, followups, products, portrait, dossier) {
+  const includes = (text, product) => [product.name, ...product.aliases].some(name => text.includes(normalize(name)));
+  const anchor = target?.direction === 'incoming' ? target : messages.findLast(item => item.direction === 'incoming' && clean(item.text));
+  const focus = normalize(anchor?.text || (messages.length ? '' : followups[0]?.text));
+  if (!focus) return [];
+  const earlier = messages.slice(0, anchor ? messages.indexOf(anchor) : messages.length).slice(-8).reverse();
+  const askingPrice = /价格|多少\s*钱|费用|收费|报价|什么价|团报价?|几个人.{0,5}价/.test(focus);
+  const askingProductDetails = askingPrice || /权益|课程|交付/.test(focus);
+  const names = products.filter(product => includes(focus, product));
+  const retired = retiredProducts.filter(old => !products.some(product => product.productId === old.productId));
+  const mentionsRetired = text => retired.some(product => includes(text, product));
+  if (!names.length && !mentionsRetired(focus) && (askingProductDetails || /这个|怎么|如何/.test(focus))) {
+    const latest = earlier.find(item => mentionsRetired(normalize(item.text)) || products.some(product => includes(normalize(item.text), product)));
+    if (latest) names.push(...products.filter(product => includes(normalize(latest.text), product)));
+  }
+  if (askingPrice && (names.length !== 1 || mentionsRetired(focus))) return [];
   const terms = new Set([...segmenter.segment(focus)].filter(item =>
     item.isWordLike && item.segment.length >= 2 && !genericTerms.has(item.segment) &&
     /[\p{L}]/u.test(item.segment)).map(item => item.segment));
-  if (askingPrice && names.length) {
-    for (const synonym of ['价格', '费用', '收费', '报价']) terms.add(synonym);
-  }
+  if (askingPrice) for (const synonym of ['价格', '费用', '收费', '报价']) terms.add(synonym);
+  const askingEnrollmentResult = /招.{0,5}(?:多少|几).{0,3}(?:学生|学员|人)|(?:保证|保底|承诺).{0,5}招生/.test(focus);
+  const policyTerms = focus.match(/退款|折扣|返现|独家|授权|补课|回本|驻校|代运营/g) || [];
   const score = block => {
     const heading = normalize(block.section);
     const text = heading + ' ' + normalize(block.excerpt);
-    const dedicated = names.length === 1 && block.products.length === 1 && block.products.includes(names[0].productId);
-    if (names.length && !dedicated && !names.some(product => includes(heading, product)) &&
-        (!names.some(product => includes(text, product)) || productNames.some(product => !names.includes(product) && includes(heading, product)))) return 0;
     const matches = [...terms].filter(term => text.includes(term));
-    const product = dedicated ? 1 : names.filter(product => includes(text, product)).length;
-    if (!product && matches.length < 2 && !matches.some(term => term.length >= 4)) return 0;
+    const relevance = matches.reduce((sum, term) => sum + (heading.includes(term) ? 2 : 1) + (term.length >= 4 ? 2 : 0), 0);
+    if (block.title === '销售原则') {
+      if (askingEnrollmentResult && (/招.{0,6}多少学生/.test(heading) || /不能承诺招生|保证招生/.test(block.excerpt))) return 24 + relevance;
+      if (policyTerms.some(term => text.includes(term))) return relevance + (policyTerms.some(term => heading.includes(term)) ? 12 : 6);
+      return !askingPrice && (matches.length >= 2 || matches.some(term => term.length >= 4)) ? relevance : 0;
+    }
+    if (askingProductDetails && names.length !== 1) return 0;
+    const dedicated = names.length === 1 && block.products.length === 1 && block.products.includes(names[0].productId);
     const namedSection = names.some(product => includes(heading, product));
-    const priceSection = askingPrice && namedSection && /报价|价格|费用|收费/.test(heading);
-    return product * 7 + (namedSection ? 3 : 0) + (priceSection ? 5 : 0) +
-      matches.reduce((sum, term) => sum + (heading.includes(term) ? 2 : 1) + (term.length >= 4 ? 2 : 0), 0);
+    // 合并价目行会把“招生获客坊”简写为“招生获客”，只在行首产品栏识别这种写法。
+    const firstCell = normalize(block.firstCell);
+    const productRow = names.some(product => includes(firstCell, product) || product.aliases.some(alias =>
+      alias.length >= 5 && alias.endsWith('坊') && firstCell.includes(normalize(alias.slice(0, -1)))));
+    const named = dedicated || namedSection || productRow || names.some(product => includes(text, product));
+    if (names.length && (!named || products.some(product => !names.includes(product) && includes(heading, product)))) return 0;
+    if (!named && matches.length < 2 && !matches.some(term => term.length >= 4)) return 0;
+    const priceSection = askingPrice && /报价|价格|费用|收费/.test(heading);
+    return (named ? 7 : 0) + (namedSection ? 3 : 0) + (priceSection ? 5 : 0) +
+      (askingPrice && productRow && /元/.test(block.excerpt) ? 10 : 0) + relevance;
   };
-  return blocks.map(item => ({ item, score: score(item) })).filter(item => item.score > 0)
-    .sort((a, b) => b.score - a.score).slice(0, 3)
-    .map(({ item }, index) => ({ ...item, ref: 'K' + (index + 1) }));
+  const primary = blocks.filter(item => item.title !== '行业速查').map(item => ({ item, score: score(item) }))
+    .filter(item => item.score > 0).sort((a, b) => b.score - a.score).map(row => row.item);
+  const industry = matchIndustry(blocks, [anchor?.direction === 'incoming' ? focus : '',
+    ...earlier.filter(row => row.direction === 'incoming').map(row => row.text),
+    dossier?.business?.value, portrait?.card?.subject, portrait?.card?.role, dossier?.role?.value]);
+  const selected = industry ? [...primary.slice(0, 2), industry] : primary.slice(0, 3);
+  return selected.map(({ firstCell, ...item }, index) => ({ ...item, ref: 'K' + (index + 1) }));
 }
 
 export function createFeishuReplyKnowledge(readFeishu, env = process.env, profile, now = Date.now, targets) {
   const cache = new Map();
   let latestVersion = '';
-  const fetchSources = async ({ messages, target, followups }) => {
+  const fetchSources = async ({ messages, target, followups = [], portrait, dossier }) => {
+    const legacySources = env === process.env ? replyKnowledgeSources : replyKnowledgeFor(env);
     const current = profile?.() || defaultBusinessProfile({ feishu: {
-      product: env === process.env ? replyKnowledgeSources[0].token : env.DSH_SALES_FEISHU_PRODUCT_NODE,
-      principles: env === process.env ? replyKnowledgeSources[1].token : env.DSH_SALES_FEISHU_PRINCIPLES_NODE,
+      product: legacySources[0].token,
+      principles: legacySources[1].token,
       wikiUrl: env.DSH_SALES_FEISHU_WIKI_URL,
     } });
     const strict = targets && !targets.legacyEnabled();
     const targetScope = strict ? targets.knowledge() : null;
     const wiki = (strict ? targetScope?.url : current.knowledge.wikiUrl) || 'https://open.feishu.cn/wiki/';
     const byDocument = new Map();
-    for (const product of current.products) for (const [title, token] of [
-      ['产品卖点与产品介绍', strict ? targetScope?.product : product.knowledgeNode],
-      ['销售原则', strict ? targetScope?.principles : product.principlesNode],
-    ]) {
-      if (!token) continue;
+    function add(title, token, productIds) {
+      if (!token) return;
       const key = title + ':' + token;
       if (!byDocument.has(key)) byDocument.set(key, { title, token, products: [] });
-      byDocument.get(key).products.push(product.productId);
+      byDocument.get(key).products.push(...productIds);
     }
+    if (strict) {
+      const ids = current.products.map(product => product.productId);
+      add('产品卖点与产品介绍', targetScope?.product, ids);
+      add('销售原则', targetScope?.principles, ids);
+    } else {
+      for (const product of current.products) {
+        add('产品卖点与产品介绍', product.knowledgeNode, [product.productId]);
+        add('销售原则', product.principlesNode, [product.productId]);
+      }
+    }
+    add('行业速查', strict ? targetScope?.industry : legacySources[2].token, []);
     const configured = [...byDocument.values()];
     const ttl = current.knowledge.ttlSeconds * 1000;
     const docs = await Promise.allSettled(configured.map(async source => {
@@ -141,10 +192,10 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
     }));
     const read = docs.filter(result => result.status === 'fulfilled');
     const blocks = read.flatMap(doc => doc.value);
-    const candidates = matchParagraphs(blocks.filter(item => item.title !== '销售原则'), messages, target, followups, current.products);
+    const candidates = matchParagraphs(blocks, messages, target, followups, current.products, portrait, dossier);
     latestVersion = contextHash([current.products, configured.map((source, index) => [source.title, docs[index].status,
       docs[index].value?.map(item => [item.url, item.version])])]);
-    return { readCount: read.length,candidates,principles: blocks.filter(item => item.title === '销售原则').slice(0,12),
+    return { readCount: read.length, candidates, principles: blocks.filter(item => item.title === '销售原则').slice(0, 12),
       version: latestVersion, status: !configured.length ? 'unconfigured' : !read.length ? 'failed'
         : candidates.length ? 'matched' : 'no-match' };
   };

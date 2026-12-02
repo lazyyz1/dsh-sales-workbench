@@ -1,0 +1,115 @@
+import assert from 'node:assert/strict';
+import { readFileSync, mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { execFileSync } from 'node:child_process';
+import { fileURLToPath } from 'node:url';
+import test from 'node:test';
+import { defaultBusinessProfile, retiredProducts } from '../sales-inbox/business-profile.mjs';
+import { createFeishuTargets } from '../sales-inbox/core/feishu-targets.mjs';
+import { createFeishuReplyKnowledge, paragraphs } from '../sales-inbox/feishu-reply-knowledge.mjs';
+import { createWorkbenchConfig } from '../sales-inbox/workbench-config.mjs';
+
+const fixture = name => readFileSync(new URL('./fixtures/' + name, import.meta.url), 'utf8');
+const product = fixture('feishu-product-prices.xml');
+const industry = fixture('feishu-industry.xml');
+const principles = fixture('feishu-principles.xml');
+const wiki = 'https://open.feishu.cn/wiki/';
+const tokens = { product: 'product', industry: 'industry', principles: 'principles', url: wiki };
+const target = (knowledge = tokens, tenant = 'tenant') => createFeishuTargets({
+  readConfig: () => ({ tenantKey: tenant, knowledge }), tenantKey: () => 'tenant', legacy: false,
+});
+const incoming = text => ({ direction: 'incoming', text });
+const docs = { product, industry, principles };
+const read = createFeishuReplyKnowledge(async args => {
+  const token = args[args.indexOf('--doc') + 1].slice(wiki.length);
+  return { document: { content: docs[token], revision_id: 1 } };
+}, {}, undefined, Date.now, target());
+
+test('飞书原始表格逐行引用表头、完整标题路径和最近的块锚点', () => {
+  const blocks = paragraphs({ title: '产品卖点与产品介绍', token: 'product', products: [] },
+    { content: '<h1>培训</h1>' + product, revision_id: 4 }, wiki);
+  assert.equal(blocks.length, 2);
+  assert.equal(blocks[0].section, '培训 / 价格与团报（拟试行）');
+  assert.equal(blocks[0].excerpt, '产品：三个专项坊（招生获客 / 校区经营 / 少儿项目）；1 人：7800 元；2 人同报（每人）：7300 元；3 人及以上同报（每人）：6800 元');
+  assert.equal(blocks[0].url, wiki + 'product#doxcnBh3b2szpRHovNFmkEzIAfh');
+  const content = '<table id="table"><tr><td>对象</td></tr><tr id="row"><td id="cell">甲</td></tr><tr><td>乙</td></tr></table>';
+  assert.deepEqual(paragraphs({ token: 'doc' }, { content }, wiki).map(row => row.url), [wiki + 'doc#row', wiki + 'doc#table']);
+});
+
+test('单人和延续上文的团报价选中对应产品价目行，多个产品须先澄清', async () => {
+  for (const messages of [[incoming('招生获客坊多少钱')], [incoming('想了解校区经营坊'), incoming('两个人报什么价')]]) {
+    const { candidates, readCount } = await read({ messages });
+    assert.equal(readCount, 3);
+    assert.equal(candidates[0].ref, 'K1');
+    assert.match(candidates[0].excerpt, /1 人：7800 元；2 人同报（每人）：7300 元/);
+    assert.ok(candidates.every(ref => !ref.excerpt.includes('14800') && !ref.section.includes('上完能多招多少学生')));
+  }
+  assert.deepEqual((await read({ messages: [incoming('聊聊经营坊'), incoming('私董会多少钱')] })).candidates, []);
+  assert.match((await read({ messages: [incoming('增长营多少钱')] })).candidates[0].excerpt, /14800 元/);
+  assert.deepEqual((await read({ messages: [incoming('经营坊和增长营多少钱')] })).candidates, []);
+});
+
+test('行业从客户消息、已存业务或有效画像取词，最新客户表述优先，至多引用一行', async () => {
+  for (const input of [
+    { messages: [incoming('我们做晚托的，想了解AI')], portrait: { card: { subject: '晚辅' } } },
+    { messages: [incoming('我们是做晚托的'), incoming('想了解 AI')] },
+    { messages: [incoming('想了解 AI')], portrait: { card: { subject: '课后托管' } } },
+    { messages: [incoming('想了解 AI')], dossier: { business: { value: '主营午托' } } },
+    { messages: [incoming('我们晚托和晚辅都做')] },
+  ]) {
+    const { candidates } = await read(input);
+    const refs = candidates.filter(item => item.title === '行业速查');
+    assert.ok(candidates.length <= 3);
+    assert.equal(refs.length, 1);
+    assert.match(refs[0].excerpt, /品类（客户可能这么叫）：托管/);
+    assert.match(refs[0].excerpt, /先问这句：主要服务哪个年龄段/);
+    assert.match(refs[0].usage, /待核实/);
+  }
+  const { candidates } = await read({ messages: [{ direction: 'outgoing', text: '举个晚托的例子' }, incoming('想了解AI')] });
+  assert.ok(!candidates.some(item => item.title === '行业速查'));
+});
+
+test('保证招生的问题引用销售原则红线', async () => {
+  const { candidates } = await read({ messages: [incoming('能保证招多少学生吗')] });
+  assert.equal(candidates[0].title, '销售原则');
+  assert.match(candidates[0].excerpt, /没法跟您打包票/);
+  assert.ok(candidates.some(ref => ref.excerpt.includes('不能做（遇到就转负责人）：保证招生')));
+  assert.match((await read({ messages: [incoming('能给折扣吗')] })).candidates[0].excerpt, /自己给折扣/);
+});
+
+test('显式行业节点限当前租户且独立可选', () => {
+  assert.equal(target().env.DSH_SALES_FEISHU_INDUSTRY_NODE, 'industry');
+  for (const config of [target({ ...tokens, industry: '../wrong' }), target({ ...tokens, industry: undefined }), target(tokens, 'other')]) {
+    assert.equal(config.env.DSH_SALES_FEISHU_INDUSTRY_NODE, undefined);
+  }
+});
+
+test('加密业务配置迁移预演、首次保存与重复执行，保留自定义数据和已存第 1 版', t => {
+  const folder = mkdtempSync(join(tmpdir(), 'sales-product-migration-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const env = { ...process.env, DSH_SALES_CONFIG_KEY: 'e'.repeat(64) };
+  const config = createWorkbenchConfig(folder, { env });
+  t.after(() => config.clear());
+  const before = defaultBusinessProfile();
+  const custom = { productId: 'custom', name: '客户自定义', aliases: [], knowledgeNode: 'private', principlesNode: 'customRules' };
+  before.products = [...retiredProducts.map(row => ({ ...row, knowledgeNode: 'prod', principlesNode: 'rules' })), custom];
+  before.daily.cutoff = '18:15';
+  before.departmentName = '销售二部';
+  config.setMany({ business_profile: before });
+  const file = fileURLToPath(new URL('../scripts/migrate-products-2026-12.mjs', import.meta.url));
+  const run = (...flags) => JSON.parse(execFileSync(process.execPath, [file, '--data-dir', folder, ...flags], { env, encoding: 'utf8' }));
+  const preview = run('--dry-run');
+  assert.deepEqual(preview.before.products, before.products);
+  assert.deepEqual(config.get('business_profile'), before);
+  const apply = run();
+  assert.deepEqual(apply.after, preview.after);
+  assert.equal(apply.after.revision, 2);
+  assert.deepEqual(apply.after.products, [custom, ...defaultBusinessProfile({ feishu: { product: 'prod', principles: 'rules' } }).products]);
+  const after = { ...before, ...apply.after };
+  assert.deepEqual(config.get('business_profile'), after);
+  const again = run();
+  assert.equal(again.changed, false);
+  assert.deepEqual(again.before, again.after);
+  assert.deepEqual(config.get('business_profile'), after);
+});

@@ -379,7 +379,8 @@ export function createChatWorkspace({
     const notes = followups.filter(item => kind === 'review' || !target || Date.parse(item.at) <= Date.parse(target.at)).slice(0, 6);
     const cases = findCases(data.cases, relevant, notes);
     const feishu = loadFeishuReplyKnowledge
-      ? await loadFeishuReplyKnowledge({ messages: relevant, target, followups: notes })
+      ? await loadFeishuReplyKnowledge({ messages: relevant, target, followups: notes,
+        portrait: current.analysis?.portrait, dossier: current.customerContext.dossier })
       : null;
     let result;
     try {
@@ -419,7 +420,7 @@ export function createChatWorkspace({
           answerPolicy.blocks(result.draft || '', true) || answerPolicy.blocks(result.approach || ''))) {
         throw new WorkspaceError(422, restrictedReply ? 'AI 写的回复里约了下次联系，但这个客户说过别主动联系。点「重新生成」再试一次。' : 'AI 写的回复和客户要求的联系方式冲突了（比如客户说过别打电话）。点「重新生成」再试一次。');
       }
-      if (kind === 'reply' && !feishuReferences.length && /(?:售价|报价|收费|价格|费用).{0,6}\d+\s*(?:元|万)/.test(result.draft || '')) {
+      if (kind === 'reply' && !feishuReferences.some(ref => ref.title === '产品卖点与产品介绍') && /(?:售价|报价|收费|价格|费用).{0,6}\d+\s*(?:元|万)/.test(result.draft || '')) {
         throw new WorkspaceError(422, 'AI 写了一个资料里查不到的价格，没敢给你。点「重新生成」，或先问清客户具体要什么。');
       }
       latest.analyses.unshift({
