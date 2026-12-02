@@ -130,7 +130,7 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
       }
       const authorize = () => {
         devices.authorizeSource(auth, body.source, observed?.fingerprint, body.archiveCutoffAt);
-        return firstBackfill?.start(auth, body.source, body.archiveCutoffAt, ownLeads);
+        return firstBackfill?.start(auth, body.source, ownLeads);
       };
       const batch = storage ? storage.transaction(authorize) : authorize();
       return json({ state: 'ok', ...(batch && { firstBackfill: batch }), externalIds: ownLeads.map(lead => lead.wecom?.externalId).filter(Boolean) });

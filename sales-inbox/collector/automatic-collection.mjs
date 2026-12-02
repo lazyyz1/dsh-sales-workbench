@@ -55,8 +55,9 @@ function selectChanges(rows, loadMessage, hashId, checkpoint, recover, cutoff) {
   for (const { id: stableId, at, version } of rows) {
     const id = hashId(stableId || version);
     const time = Date.parse(at);
+    if (time < cutoff) continue;
     if (!stableId || !Number.isFinite(time)) { repair.push(id); continue; }
-    if (time < cutoff || (!fallback && !previouslyRejected.has(id) && checkpoint.versions[id] === version)) {
+    if (!fallback && !previouslyRejected.has(id) && checkpoint.versions[id] === version) {
       versions[id] = version;
       continue;
     }
@@ -89,7 +90,7 @@ const batchesAfter = (completed, baseline) => {
   return completed.filter(row => before.get(row.id) !== row.at);
 };
 const completedChat = (admission, startAt, attempt) => ({
-  admission, startAt, cursor: attempt.cursor, watermark: attempt.watermark, versions: attempt.versions, repair: [...new Set(attempt.repair)],
+  admission, startAt, historyThrough: attempt.historyThrough, cursor: attempt.cursor, watermark: attempt.watermark, versions: attempt.versions, repair: [...new Set(attempt.repair)],
 });
 
 export function createAutomaticCollection({ archiveHome, stateFile, config = defaults, lock, sessionFor, checkOffice,
@@ -182,6 +183,14 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     const sourceKey = id => digest([onboarding.installation, id]);
     // Recover older checkpoints by matching the archive batch's source to the scoped key.
     for (const [key, saved] of Object.entries(state.sources)) {
+      // An administrator can accept exceptions while a historical upload is offline.
+      // Leave the archive intact and retire only attempts from the closed historical range.
+      if (counts.dailyFloor != null && saved.sourceId && digest([employee, sourceKey(saved.sourceId)]) === key) {
+        if (saved.collection?.historical) delete saved.collection;
+        for (const chat of Object.values(saved.chats)) {
+          if (chat.attempt?.historyThrough < counts.dailyFloor) delete chat.attempt;
+        }
+      }
       const pending = Object.values(saved.chats).some(hasUploadAttempt);
       if (!saved.collection && !pending) continue;
       completed ??= collectedBatches(archiveHome);
@@ -232,7 +241,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     }
     if (!changed.length && !pendingUploads) {
       if (choice.archiveOnly) return skipped('source-unconfirmed');
-      checkpoint.collection = { before: completed };
+      checkpoint.collection = { before: completed, historical: ['new', 'collecting'].includes(counts.firstState) };
       save(state);
       await collect(choice.directory);
       completed = collectedBatches(archiveHome);
@@ -251,7 +260,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
       !completed.some(row => row.source === choice.id && sameBatch(row, checkpoint.batch))));
     const externalIds = new Set((account.leads || []).map(lead => lead.wecom?.externalId).filter(Boolean));
     // Installed assistants backfill the full readable history once.
-    const cutoff = desktop ? -Infinity : now() - recoveryWindow;
+    const cutoff = desktop ? counts.dailyFloor ?? -Infinity : now() - recoveryWindow;
     const candidateCutoff = Date.parse(batch?.at);
     let through = counts.firstCutoff || (counts.firstState === 'new' && candidateCutoff) || Infinity;
     const reset = recovery || Boolean(desktop && !checkpoint.historyComplete && counts.replaySource !== activeSource);
@@ -320,9 +329,11 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
       if (!session.isCurrent()) return skipped(desktop ? 'device-revoked' : 'team-session');
       const { conversation } = chat;
       if (counts.firstBackfill && !chat.firstAt && Date.parse(chat.addedAt) > through) continue;
+      if (counts.dailyFloor != null && Date.parse(chat.lastAt) < counts.dailyFloor && !hasUploadAttempt(checkpoint.chats[conversation] || {})) continue;
       handled.add(conversation);
       const old = checkpoint.chats[conversation] || {};
       const fields = conversationFields(source, chat);
+      if (Date.parse(fields.addedAt) > through) delete fields.addedAt;
       const kind = chat.kind === 'external' || externalIds.has(chat.participantId) ? 'external' :
         accepted.has(conversation) ? 'confirmed-external' : 'unclassified';
       if (externalIds.has(chat.participantId)) fields.externalId = chat.participantId;
@@ -359,7 +370,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
         const prefix = { action: 'batch', ...fields, kind, admission: admission.admission };
         const batchId = randomUUID();
         const attempt = retry || {
-          batches: messageBatches(prefix, messages, ordinal => digest([batchId, ordinal])),
+          batches: messageBatches(prefix, messages, ordinal => digest([batchId, ordinal])), historyThrough: counts.firstBackfill?.cutoff,
           next: 0, cursor: confirmed, versions: selected.versions, repair: [...pending], watermark: sameAdmission ? old.watermark : null,
         };
         if (retry && selected.versions && Object.keys(selected.versions).some(id => selected.versions[id] !== attempt.versions[id])) {
@@ -430,7 +441,9 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     }
     for (const [key, chat] of Object.entries(checkpoint.chats)) {
       if (!handled.has(key) && chat.attempt?.batches) uploadFailed = true;
-      counts.repair += chat.repair?.length || chat.attempt?.repair?.length || 0;
+      if (!(chat.historyThrough < counts.dailyFloor && !handled.has(key))) {
+        counts.repair += chat.repair?.length || chat.attempt?.repair?.length || 0;
+      }
     }
     if (uploadFailed || desktop && counts.firstBackfill && !identity && !counts.repair) return failed('upload-failed');
     checkpoint.identity = identity;
@@ -453,7 +466,8 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     try {
       const state = readState();
       const session = sessionFor();
-      const counts = { replaySource: policy.replaySource, firstState: policy.firstState, firstCutoff: policy.firstCutoff, uploaded: 0, pending: new Set(), repair: 0 };
+      const counts = { dailyFloor: mode === 'automatic' && !policy.replaySource && Number.isSafeInteger(policy.dailyAfter) ? policy.dailyAfter + 1 : undefined,
+        replaySource: policy.replaySource, firstState: policy.firstState, firstCutoff: policy.firstCutoff, uploaded: 0, pending: new Set(), repair: 0 };
       let result;
       try {
         result = lock.active ? skipped('manual-busy') : await lock.run(mode, () => collectRound(session, state, counts));

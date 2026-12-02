@@ -238,7 +238,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
     return returned.length;
   }
 
-  async function run({ reason = 'schedule', stopped = () => false, onlyIds } = {}) {
+  async function run({ reason = 'schedule', stopped = () => false, onlyIds, through } = {}) {
     while (running) await running.catch(() => {});
     running = Promise.resolve().then(async () => {
       const config = settings();
@@ -252,7 +252,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
       const prepared = [];
       const docs = followupUrls();
       let responses = new Map();
-      try { responses = firstResponses(leads); } catch { /* 首响算不出来就先空着 */ }
+      try { responses = firstResponses(leads, through); } catch { /* 首响算不出来就先空着 */ }
       for (const lead of leads) {
         if (cancelled()) break;
         let messages = [];
@@ -323,7 +323,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
   // 客户被移交后，不等 18:30，马上把总表里的「负责销售」「移交记录」改过来
   let ownerMarks = null;
   const ownerMark = lead => (lead.owner?.id || '') + '|' + transferText(lead);
-  function basics(stopped = () => false, onlyId) {
+  function basics(stopped = () => false, onlyId, through) {
     if (stopped()) return;
     return withRows(async () => {
       const config = settings();
@@ -363,7 +363,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
       }
       const missing = leads.filter(lead => !rows.has(lead.id));
       let responses = new Map();
-      try { responses = firstResponses(missing); } catch { /* 首响算不出来就先空着 */ }
+      try { responses = firstResponses(missing, through); } catch { /* 首响算不出来就先空着 */ }
       for (let index = 0; index < missing.length && !cancelled(); index += 100) {
         const batch = missing.slice(index, index + 100);
         const records = batch.map(lead => ({ fields: Object.fromEntries(Object.entries({

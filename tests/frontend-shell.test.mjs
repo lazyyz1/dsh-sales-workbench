@@ -307,7 +307,7 @@ test('the employee only sees personal onboarding when company checks are incompl
 
 test('a verified seller on another browser sees their customer list and the first-backfill card', () => {
   const initialData = { role: 'sales', wecomBindingStatus: 'verified', person: { id: 'seller', name: '销售', role: 'sales' }, leads: [] };
-  const batch = { state: 'collecting', total: 199, collected: 16, pending: 3, graded: 0, published: 0 };
+  const batch = { state: 'collecting', cutoffDate: '2026-12-01', total: 199, collected: 16, pending: 3, graded: 0, published: 0 };
   const steps = [{ id: 'wecom', status: 'verified' }, { id: 'installer', status: 'todo' }, { id: 'ready', status: 'todo' }];
   const { SalesPanel } = loadTeamFactory([], { onboarding: { steps, batch } });
   const page = component(SalesPanel, { initialData });
@@ -315,6 +315,7 @@ test('a verified seller on another browser sees their customer list and the firs
   assert.match(text(page), /首次整理进度：已采 16\/199 · 待认领 3 · 已评级 0 · 已建档 0/);
   assert.match(text(page), /认领会话/);
   assert.match(text(page), /请保持企微登录/);
+  assert.match(text(page), /历史截至 12月1日/);
 });
 
 test('the admin workbench stays open and everyday settings expose the company wizard', () => {

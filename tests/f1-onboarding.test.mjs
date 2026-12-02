@@ -325,7 +325,7 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
   } finally { await close(wrongTls); }
 
   const archive = syntheticArchive(t);
-  archive.message('message-1', { from: fixturePeer });
+  archive.message('message-1', { from: fixturePeer, at: new Date(Date.parse(fixtureAt) - 86400000).toISOString() });
   archive.message('message-2', { from: fixtureOwn, direction: 'outgoing' });
   archive.message('message-3', { from: '12345678901234567', conversation: 'unknown' });
   jsonFile(join(archive.folder, 'collector.json'), installed.config);

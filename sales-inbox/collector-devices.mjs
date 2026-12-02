@@ -371,9 +371,6 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       if (success && !active.sourceConfirmed) {
         throw new RequestError(409, '本轮采集尚未确认本机来源', { code: 'SOURCE_UNCONFIRMED' });
       }
-      const cutoff = success && !pendingClaim && !pendingRepair && !reviewRequired && body.collectorProtocolVersion === collectorDeviceProtocolVersion
-        && evidenceCutoffAt > 0 && (evidenceCutoffAt === active.verifiedArchiveCutoffAt ||
-          body.firstBackfill?.cutoff === evidenceCutoffAt && evidenceCutoffAt <= active.verifiedArchiveCutoffAt) ? evidenceCutoffAt : null;
       const at = now();
       const wecomVersion = typeof body.wecomVersion === 'string' && body.wecomVersion.trim()
         ? body.wecomVersion.trim().slice(0, 64) : undefined;
@@ -383,6 +380,12 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       }
       const batchReceipt = firstBackfill?.report({ ...auth, row: active }, body);
       const clean = success && !pendingClaim && !pendingRepair && !reviewRequired && batchReceipt?.collectionConfirmed !== false;
+      // A first scan can prove yesterday's cutoff even when the archive was verified today.
+      // Only an ordinary daily receipt can advance coverage beyond the frozen history.
+      const coverageMatches = body.firstBackfill
+        ? batchReceipt?.collectionConfirmed && evidenceCutoffAt === body.firstBackfill.cutoff && evidenceCutoffAt <= active.verifiedArchiveCutoffAt
+        : evidenceCutoffAt === active.verifiedArchiveCutoffAt;
+      const cutoff = clean && coverageMatches && evidenceCutoffAt > 0 && body.collectorProtocolVersion === collectorDeviceProtocolVersion ? evidenceCutoffAt : null;
       const newTrip = state === 'circuit-open' && !active.circuitBreaker?.tripped;
       const existing = newTrip ? globalBreakerFor(active.tenant) : null;
       const globalResetSeq = existing?.circuitResetSeq || 0;

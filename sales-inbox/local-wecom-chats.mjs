@@ -664,7 +664,10 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
         )) GROUP BY lead`)
         .all(batch.person, new Date(batch.cutoff).toISOString(), batch.source, batch.id);
       const claims = db.prepare(`SELECT id, name, suggestions FROM employee_chat_claims
-        WHERE tenant = ? AND owner = ? AND source = ? AND status = 'pending'`).all(batch.tenant, batch.person, batch.source)
+        WHERE tenant = ? AND owner = ? AND source = ? AND status = 'pending'
+          AND NOT (coalesce(julianday(json_extract(match_clues, '$.firstAt')), julianday(json_extract(match_clues, '$.addedAt')), 0) > julianday(?)
+            AND coalesce(julianday(json_extract(match_clues, '$.addedAt')), 1e20) > julianday(?))`)
+        .all(batch.tenant, batch.person, batch.source, new Date(batch.cutoff).toISOString(), new Date(batch.cutoff).toISOString())
         .map(row => ({ id: row.id, name: row.name, candidates: JSON.parse(row.suggestions).map(item => item.leadId) }));
       const acknowledged = new Set(db.prepare(`SELECT DISTINCT b.conversation FROM employee_chat_batches b
         JOIN employee_chat_claims c USING (tenant, source, conversation)

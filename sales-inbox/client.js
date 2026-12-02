@@ -3525,7 +3525,7 @@ const bundle = {
             setError('');
             try {
               await onPrepareInstall();
-              setNotice('已发起下载。在浏览器打开「安装同步助手.cmd」后，本页会自动继续。');
+              setNotice('已发起下载。在浏览器打开「安装采集助手.cmd」后，本页会自动继续。');
             } catch (failure) { setError(failure.message); }
             finally { setBusy(false); }
           },
@@ -3578,7 +3578,7 @@ const bundle = {
             h('h3', null, file.filename),
             file.version && caption('版本 ' + file.version + (Number.isFinite(file.size) ? ' · ' + (file.size / 1048576).toFixed(1) + ' MB（发布包）' : '')),
             format === 'zip' ? h('ol', null, h('li', null, '解压整个 ZIP，保留 InstallData 文件夹。'),
-              h('li', null, '双击解压目录内的「安装同步助手.cmd」。'),
+              h('li', null, '双击解压目录内的「安装采集助手.cmd」。'),
               h('li', null, '浏览器打开后，点「确认这台电脑」。配对码在下载后 15 分钟内有效。'))
               : file.alternate ? h(Fragment, null,
                 caption('打开浏览器下载的安装文件，按 Windows 提示操作。装好后回到这里确认电脑。'),
@@ -4248,10 +4248,11 @@ const bundle = {
 
     const batchStateLabels = { collecting: '采集中', organising: '整理中', done: '已完成', 'accepted-with-exceptions': '已接受例外' };
     function BackfillCard({ batch, onClaims, onDevices }) {
+      const [, month, day] = (batch.cutoffDate || '').split('-');
       return h('article', { className: 'sales-set-device' },
         h('strong', null, batch.legacy ? '首次同步已完成' : '首次整理进度：已采 ' + batch.collected + '/' + batch.total + ' · 待认领 ' + batch.pending +
           ' · 已评级 ' + batch.graded + ' · 已建档 ' + batch.published),
-        h('p', null, [batchStateLabels[batch.state], batch.reason, batch.state === 'collecting' && '请保持企微登录'].filter(Boolean).join(' · ')),
+        h('p', null, [batchStateLabels[batch.state], day && '历史截至 ' + Number(month) + '月' + Number(day) + '日', batch.reason, batch.state === 'collecting' && '请保持企微登录'].filter(Boolean).join(' · ')),
         onClaims && batch.pending > 0 && quietButton('认领会话', { onClick: onClaims }),
         onDevices && quietButton('查看配对电脑', { onClick: onDevices }));
     }
@@ -4391,7 +4392,7 @@ const bundle = {
           ...trippedDevices.map(item => h('div', { key: item.id, className: 'sales-actions' },
             caption((item.personName || '员工') + ' · ' + item.name + (item.wecomVersion ? ' · 企微 ' + item.wecomVersion : '') + ' · ' + (item.circuitBreaker?.detail || '采集异常')),
             button('解除该设备熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: item.id }) })))),
-        installation && h('p', { className: 'sales-set-hint' }, installation.message || '下载后解压，双击「安装同步助手.cmd」，再在浏览器里确认这台电脑。配对码 15 分钟内有效。'),
+        installation && h('p', { className: 'sales-set-hint' }, installation.message || '下载后解压，双击「安装采集助手.cmd」，再在浏览器里确认这台电脑。配对码 15 分钟内有效。'),
         issue && caption(issue, { role: 'alert' }),
         notice && caption(notice, { role: 'status' }),
         !inUse.length && !busy && caption('还没有配对的电脑。'),

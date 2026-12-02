@@ -2,11 +2,13 @@ import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { join } from 'node:path';
+import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { createFirstBackfill } from '../sales-inbox/first-backfill.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { businessDate, createSalesDaily } from '../sales-inbox/sales-daily.mjs';
+import { createCollectionSchedule } from '../sales-inbox/collector/schedule.mjs';
+import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
 import { defaultBusinessProfile } from '../sales-inbox/business-profile.mjs';
 import { createDailyGroupNotice } from '../sales-inbox/core/reports.mjs';
 
@@ -24,11 +26,60 @@ function fixture(t, processStep = async () => ({ status: 'done' })) {
   const open = () => createFirstBackfill({ storage, now, getLead: id => id === lead.id ? lead : null, processStep,
     reconcile: () => ({ messages: new Map([[lead.id, { count: 3, incoming: 1 }]]), claims: [] }) });
   const service = open();
-  const token = service.start(auth, 'archive', at, [lead]);
-  const final = { state: 'ok', firstBackfill: { ...token, receiptId: randomUUID() }, evidenceCutoffAt: at, pendingClaim: 0, pendingRepair: 0 };
+  const token = service.start(auth, 'archive', [lead]);
+  const final = { state: 'ok', firstBackfill: { ...token, receiptId: randomUUID() }, evidenceCutoffAt: token.cutoff, pendingClaim: 0, pendingRepair: 0 };
   const current = () => service.get(tenant, person.id);
   return { service, storage, open, token, final, auth, lead, current, now, advance: ms => { at += ms; } };
 }
+
+test('cutoff is the last millisecond of the previous profile business day and overrides are frozen and validated', t => {
+  const f = fixture(t);
+  const now = () => Date.parse('2026-12-02T10:00:00+08:00');
+  const create = (config, zone = 'Asia/Shanghai') => createFirstBackfill({ storage: f.storage, now, timezone: () => zone, config });
+  const start = (svc, id) => svc.start({ ...f.auth, person: { id } }, 'archive', []);
+  const defaultBatch = start(create(), 'default');
+  assert.equal(defaultBatch.cutoff, Date.parse('2026-12-01T23:59:59.999+08:00'));
+  assert.equal(start(create({ cutoffDate: '2026-11-30' }), 'default').cutoff, defaultBatch.cutoff);
+  assert.equal(start(create({ cutoffDate: '2026-11-30' }), 'override').cutoff, Date.parse('2026-11-30T23:59:59.999+08:00'));
+  assert.equal(start(create(undefined, 'America/New_York'), 'ny').cutoff, Date.parse('2026-11-30T23:59:59.999-05:00'));
+  for (const value of ['2026-02-30', '26-12-01', null, 42]) assert.throws(() => create({ cutoffDate: value }), /cutoffDate/);
+  for (const cutoffDate of ['2026-12-02', '2026-12-03']) assert.throws(() => start(create({ cutoffDate }), 'bad'), { code: 'INVALID_BACKFILL_CUTOFF' });
+  assert.ok(!create().get(tenant, 'bad'));
+});
+
+test('historical analysis context and table facts exclude live messages already present in the workspace', t => {
+  const f = fixture(t);
+  const workspace = createChatWorkspace({ folder: dirname(f.storage.filename), loadLeads: () => [] });
+  const lead = { ...f.lead, profile: { chats: [
+    { at: new Date(f.token.cutoff).toISOString(), text: '预算一万元', from: '客户' },
+    { at: new Date(f.token.cutoff + 1).toISOString(), text: '预算九万元', from: '客户' },
+  ] } };
+  assert.equal(workspace.customerFacts(lead, undefined, f.token.cutoff).incomingCount, 1);
+  assert.equal(workspace.readMessages(lead, undefined, true, f.token.cutoff).length, 1);
+  const historical = workspace.readAnalysisContext(lead, false, f.token.cutoff);
+  assert.ok(!JSON.stringify(historical).includes('九万元'));
+  assert.ok(JSON.stringify(workspace.readAnalysisContext(lead, false)).includes('九万元'));
+  assert.equal(workspace.readMessages(lead).length, 2);
+});
+
+test('a historical receipt after 19:05 still leaves the current daily run due', async () => {
+  const now = () => Date.parse('2026-12-02T19:06:00+08:00');
+  let phase = 'new', state, runs = 0;
+  const schedule = createCollectionSchedule({ now, getState: () => state, setState: value => { state = value; },
+    policy: () => ({ firstState: phase, mode: 'daily_once', dailyAt: '19:05', lastHistoryDay: '2026-12-01' }),
+    collect() {
+      runs++;
+      if (phase === 'done') return { outcome: 'success' };
+      phase = 'done';
+      return { outcome: 'success', dailyReady: true, firstBackfill: { cutoffDate: '2026-12-01' } };
+    } });
+  await schedule.run();
+  assert.equal(state.lastCompletedDay, '2026-12-01');
+  await schedule.run();
+  assert.equal(state.lastCompletedDay, '2026-12-02');
+  await schedule.run();
+  assert.equal(runs, 2);
+});
 
 test('a restart resumes the next customer step, and publication confirmation gates daily mode', async t => {
   const calls = [];
@@ -39,7 +90,7 @@ test('a restart resumes the next customer step, and publication confirmation gat
     if (stage === 'followup' && !published) return { status: 'retry', reason: '等待发布回执' };
     return { status: 'done' };
   });
-  assert.throws(() => f.service.start({ ...f.auth, id: 'another' }, 'archive', f.now(), []), { status: 409 });
+  assert.throws(() => f.service.start({ ...f.auth, id: 'another' }, 'archive', []), { status: 409 });
   assert.equal(f.service.report(f.auth, f.final).dailyReady, false);
   assert.throws(() => f.service.replay(f.auth, { ...f.final, reviewRequired: true }), { status: 409 });
   await f.service.tick();
@@ -72,7 +123,7 @@ test('a frozen roster of 199 is reconciled per customer and a waiting customer y
       seen.push([stage, lead.id]);
       return lead.id === '0' ? { status: 'waiting-model', reason: '等待模型' } : { status: 'done' };
     } });
-  const grant = service.start(auth, 'archive', f.now(), leads);
+  const grant = service.start(auth, 'archive', leads);
   leads[2].owner = { id: 'successor' };
   leads[3] = undefined;
   leads.push({ id: '199', owner: auth.person });
@@ -93,14 +144,17 @@ test('historic activity stays available for confirmation without automatic write
   profile.automation.autoUploadDaily = true;
   profile.daily.cutoff = '19:00';
   const writes = [], notifications = [];
+  let covered = f.token.cutoff;
   const allowed = (id, date) => f.service.dailyAllowed(tenant, id, date, businessDate, false);
+  assert.equal(allowed(person.id, day), false);
+  assert.equal(allowed(person.id, businessDate(f.now())), true);
   const notify = createDailyGroupNotice({ storage: f.storage, now: f.now, dailyAllowed: allowed,
     readSyncConfig: () => ({ notify: { feishu: { dailyChatId: 'oc_group' } } }), sendFeishuGroupText: args => notifications.push(args) });
   const today = businessDate(f.now());
   const currentLead = { ...f.lead, id: 'today', enteredAt: new Date(f.now() - 3600000).toISOString() };
   const daily = createSalesDaily({ now: f.now, loadLeads: () => [f.lead, currentLead], peopleFor: () => [person],
     readMessages: () => [], readRecordings: () => [], readProfile: () => profile, readDailyConfig: () => ({}),
-    dailyAllowed: allowed, collectionFor: () => ({ paired: true, evidenceCutoffAt: f.now() }), notifyDaily: notify,
+    dailyAllowed: allowed, collectionFor: () => ({ paired: true, evidenceCutoffAt: covered }), notifyDaily: notify,
     dailyUpload: { status: (_, date) => date === day ? { syncState: 'needs-review' } : {}, receipt: () => null,
       recover: (_, date) => { writes.push(['recover', date]); return null; },
       upload: (_, date, snapshot, options) => {
@@ -116,11 +170,15 @@ test('historic activity stays available for confirmation without automatic write
   assert.deepEqual(writes, []);
   f.service.manage(tenant, person.id, f.token.id, 'accept', 'admin');
   await daily.tick();
+  assert.deepEqual(writes, []);
+  covered = f.now(); // The scheduled daily scan has now acknowledged today's evidence.
+  await daily.tick();
   assert.deepEqual(writes, [['upload', today]]);
   await notify(person, day, { version: 'old', confirmedFields: {} });
   assert.equal(notifications.length, 1);
   assert.ok(notifications[0].text.includes(today));
-  assert.equal(f.service.timeoutAllowed(tenant, person.id, f.current().startedAt - 1, false), false);
+  assert.equal(f.service.timeoutAllowed(tenant, person.id, f.token.cutoff, false), false);
+  assert.equal(f.service.timeoutAllowed(tenant, person.id, f.token.cutoff + 1, false), true);
   assert.equal(f.service.timeoutAllowed(tenant, person.id, f.current().startedAt, false), true);
 });
 

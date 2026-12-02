@@ -226,16 +226,21 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const dossierConfig = settings.get('dossier');
   const originalCustomers = () => Boolean(wecomReportTable() && dossierConfig?.table === wecomReportTable());
   const autoGradeEnabled = originalCustomers() && dossierConfig.autoGrade === true;
-  const firstBackfill = createFirstBackfill({ storage, now, getLead, reconcile: batch => localWeCom.backfillEvidence(batch),
+  const firstBackfill = createFirstBackfill({ storage, now, getLead, timezone: profile.timezone, config: config.firstBackfill, reconcile: batch => localWeCom.backfillEvidence(batch),
     processStep: organiseCustomer, canOrganise: batch => {
       const person = accounts.directory?.get(batch.person);
       return batch.tenant === companyIdentity()?.tenantKey && person?.status === 'active' &&
         person.feishu_tenant === batch.tenant && person.wecom_corp_id === batch.corpId && person.wecom_user_id === batch.userId;
     } });
   const batchFor = id => id && firstBackfill.get(companyIdentity()?.tenantKey, id);
-  const activeBatchRow = lead => {
+  const activeBatchFor = lead => {
     const batch = batchFor(lead.owner?.id);
-    return firstBackfill.active(batch) && batch.rows.find(row => row.id === lead.id);
+    return firstBackfill.active(batch) ? batch : null;
+  };
+  const activeBatchRow = lead => activeBatchFor(lead)?.rows.find(row => row.id === lead.id);
+  const historyThrough = lead => {
+    const batch = activeBatchFor(lead);
+    return batch?.rows.some(row => row.id === lead.id) ? batch.cutoff : undefined;
   };
   const deferred = lead => Boolean(activeBatchRow(lead));
   function dailyAllowed(person, date) {
@@ -247,23 +252,37 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     coveragePeople: () => accounts.members().filter(row => row.feishu_tenant === companyIdentity()?.tenantKey ||
       (row.wecom_corp_id && row.wecom_corp_id === readSyncConfig().corpId)),
   });
+  // Organisation and bridge workers share the same frozen evidence even if another source already supplied today's chats.
+  const analysisMessages = lead => chatWorkspace.readMessages(lead, undefined, true, historyThrough(lead));
   const readMessages = lead => chatWorkspace.readMessages(lead);
   const readRecordings = lead => projectionValue([readRecordings, lead], () => recordings.rowsFor(lead));
+  const analysisRecordings = lead => {
+    const through = historyThrough(lead);
+    const rows = readRecordings(lead);
+    return through == null ? rows : rows.filter(row => Date.parse(row.occurredAt) <= through);
+  };
+  const analysisLead = id => {
+    const lead = getLead(id);
+    const through = lead && historyThrough(lead);
+    // Keep ownership and permissions current; bound dated communication notes alongside chats.
+    return through == null ? lead : { ...lead, events: (lead.events || []).filter(event =>
+      event.type !== 'follow' || Date.parse(event.occurredAt || event.at) <= through) };
+  };
   const apiKey = () => readApiKey(env, useHarnessModel);
   const hasModel = () => Boolean(apiKey());
   const modelOptions = () => ({ apiKey: apiKey(), fetchImpl, model: profileModel(env) });
   // 客户 SABC 评级：只看聊天记录，不依赖知识库和产品列表；云端未装采集助手的销售名下无聊天客户不判 C
-  const chatGrading = createChatGrading({ storage, load: () => load().filter(lead => !deferred(lead)), readMessages, hasModel, now, logger,
+  const chatGrading = createChatGrading({ storage, load: () => load().filter(lead => !deferred(lead)), readMessages: analysisMessages, hasModel, now, logger,
     hasChats: lead => {
       const row = batchFor(lead.owner?.id)?.rows.find(row => row.id === lead.id);
-      if (row && !['collected', 'silent'].includes(row.classification)) return readMessages(lead).length > 0;
+      if (row && !['collected', 'silent'].includes(row.classification)) return analysisMessages(lead).length > 0;
       return hostArchiveCollection || Boolean(lead.owner?.id && devices.list(lead.owner.id).some(device => Number.isFinite(device.firstSuccessAt)));
     },
     generate: input => generateCustomerAnalysis(input, modelOptions()) });
   const fieldVersion = originalCustomers() ? dossierConfig.fieldsVersion || 'validated-original-columns-v1' : 'local-dossier-v1';
   const unifiedAnalysis = () => customerAnalysis;
   const { dossiers, gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews } =
-    createAnalysisProjections({ folder, readMessages, readRecordings, hasModel, unifiedAnalysis, ai, fieldVersion, portraitAcceptance, enablePurchases, dateFor,
+    createAnalysisProjections({ folder, readMessages: analysisMessages, readRecordings: analysisRecordings, hasModel, unifiedAnalysis, ai, fieldVersion, portraitAcceptance, enablePurchases, dateFor,
       generateDossier: input => generateCustomerAnalysis(input, modelOptions()),
       readContext: (lead, persist) => chatWorkspace.readCustomerContext(lead, persist) });
   const desktopOnboarding = hostArchiveCollection ? createWindowsOnboarding(archiveHome) : hostUnavailable;
@@ -358,7 +377,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     onSendError: error => logger.warn('[sales-inbox] 行为质检预警待重试', error.code || error.name),
     workbenchUrl: () => workbenchOrigin() || readSyncConfig().notify?.workbenchUrl });
   const { customerAnalysis, tick: analysisTick } = createAnalysisServices({
-    folder, readMessages, readRecordings, chatWorkspace, getLead, localWeCom, fieldVersion, hasModel, profileModel: () => profileModel(env), generateCustomerAnalysis: input => generateCustomerAnalysis(input, modelOptions()),
+    folder, readMessages: analysisMessages, readRecordings: analysisRecordings, chatWorkspace, historyThrough, getLead: analysisLead, localWeCom, fieldVersion, hasModel, profileModel: () => profileModel(env), generateCustomerAnalysis: input => generateCustomerAnalysis(input, modelOptions()),
     dossiers, originalCustomers, customerMaster, now, ai, deferredIds: firstBackfill.deferredIds, portraitAcceptance, enablePurchases, readProfile, quality, dateFor, autoPublish,
   });
   // 成交记录：AI 发现「可能成交」、销售确认或直接登记；算进日报、客户状态、飞书总表
@@ -447,9 +466,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     return { customers: customers.slice(0, 40), pendingLogin, denied };
   }
   // 每天按目标配置的时间由 DeepSeek Harness 填写飞书「客户跟进总表」
-  const aiTable = createAiTableFill({ folder, deferred, load: () => load(), analysis: customerAnalysis, readMessages, readRecordings, gradeView: lead => chatGrading.view(lead),
+  const aiTable = createAiTableFill({ folder, deferred, load: () => load(), analysis: customerAnalysis, readMessages: analysisMessages, readRecordings: analysisRecordings, gradeView: lead => chatGrading.view(lead),
     settings: feishuTargets.aiTable, feishu: () => feishuTransport.application(), hasModel, now, dateFor, logger,
-    firstResponses: leads => firstResponse.snapshot(leads), followStatusOf, deals,
+    firstResponses: (leads, through) => firstResponse.snapshot(leads, through),
+    followStatusOf: lead => followStatusOf(lead, chatWorkspace.customerFacts(lead, undefined, historyThrough(lead))), deals,
     followupUrls: () => new Map(storage.doc('customer-followup-bindings').entries().filter(([, value]) => value?.url).map(([key, value]) => [key.split('|')[0], value.url])),
     timezoneClock: at => new Intl.DateTimeFormat('en-GB', { timeZone: profile.timezone(), hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(at) });
   function aiCustomerView(master, lead, url = aiTable.recordUrl(lead.id)) {
@@ -558,7 +578,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     teamMembers: () => accounts.members().filter(person => person.status !== 'disabled' &&
       (person.feishu_tenant === companyIdentity()?.tenantKey || person.status === 'pending-login' && person.wecom_corp_id === readSyncConfig().corpId)),
     connectionStatus: () => connections.status(), connect: ensureSyncDaemon, teamLogin });
-  followup = createFollowupServices({ storage, settings, accounts, getLead, readMessages, readRecordings, dossiers, gradeSuggestions,
+  followup = createFollowupServices({ storage, settings, accounts, getLead: analysisLead, readMessages: analysisMessages, readRecordings: analysisRecordings, dossiers, gradeSuggestions,
     appointmentReviews, feishuTransport, feishuConfig, originalCustomers, wecomReportTable, customerMaster,
     // 云端只有工作台、没有 Harness 也没接任务桥时，一户一档直接用工作台配置的模型来写
     harness: config.followupHarness || (!config.followupBridge ? createDirectFollowupRunner({ hasModel, model: () => profileModel(env),
@@ -577,14 +597,15 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     if (stage === 'grade') return chatGrading.backfill(lead);
     if (stage === 'table') {
       if (stopped()) return wait('等待重新核对归属');
-      await aiTable.basics(stopped, lead.id);
-      const receipt = await aiTable.run({ onlyIds: [lead.id], reason: 'first-backfill', stopped });
+      const through = historyThrough(lead);
+      await aiTable.basics(stopped, lead.id, through);
+      const receipt = await aiTable.run({ onlyIds: [lead.id], reason: 'first-backfill', through, stopped });
       return receipt.written === 1 && !receipt.stopped && !receipt.failed?.length ? done : wait('等待客户跟进总表写入回执');
     }
-    const messages = readMessages(lead);
+    const messages = analysisMessages(lead);
     if (stage === 'portrait') {
       if (!messages.some(message => message.kind !== 'placeholder' && message.text?.trim()) &&
-          !readRecordings(lead).some(item => item.state === 'ready' && !item.revokedAt)) return { status: 'skipped', reason: '暂无可分析的沟通内容' };
+          !analysisRecordings(lead).some(item => item.state === 'ready' && !item.revokedAt)) return { status: 'skipped', reason: '暂无可分析的沟通内容' };
       if (!hasModel()) return { status: 'waiting-model', reason: '等待配置客户分析模型' };
       const portrait = await customerAnalysis.analyze(lead, undefined, { historyBatches: 2, retryHistory: row.retryHistory });
       const history = dossiers.coverage(lead);

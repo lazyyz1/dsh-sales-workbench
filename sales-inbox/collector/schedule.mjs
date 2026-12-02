@@ -78,7 +78,8 @@ export function createCollectionSchedule({
       await writeState({ initialSyncDone: false, lastCompletedDay: '', retryAfter: 0 });
     }
     if (!readState().initialSyncDone && ['done', 'accepted-with-exceptions'].includes(settings.firstState)) {
-      await writeState({ initialSyncDone: true, lastCompletedDay: shiftDayKey(businessDayKey(settings.switchedAt || requestedAt), -1), retryAfter: 0 });
+      await writeState({ initialSyncDone: true, lastCompletedDay: settings.lastHistoryDay ?? shiftDayKey(businessDayKey(settings.switchedAt || requestedAt), -1),
+        pendingUploadRetry: false, pendingTargetDay: '', uploadRetries: 0, retryAfter: 0 });
     }
     if (settings.mode === 'daily_once') {
       const dailyAt = dailyTimePattern.test(settings.dailyAt || '') ? settings.dailyAt : defaultDailyCollectAt;
@@ -143,11 +144,13 @@ export function createCollectionSchedule({
           await writeState({
             initialSyncDone: true,
             lastKnownDay: today,
-            ...(targetDay > (state.lastCompletedDay || '') && { lastCompletedDay: targetDay }),
+            // The historical receipt covers its own day even if it arrives after today's scheduled time.
+            ...(firstPending && result.firstBackfill?.cutoffDate ? { lastCompletedDay: result.firstBackfill.cutoffDate } :
+              targetDay > (state.lastCompletedDay || '') && { lastCompletedDay: targetDay }),
             ...resetRetries,
             retryAfter: 0,
           });
-          nextDue = nextRegularDue;
+          nextDue = firstPending && result.firstBackfill?.cutoffDate ? now() : nextRegularDue;
         } else if (result?.outcome === 'failed' && result?.reason === 'upload-failed') {
           const retries = (state.uploadRetries || 0) + 1;
           await retry(retries < MAX_UPLOAD_RETRIES ? now() + uploadRetryDelayMs : nextRegularDue, retries < MAX_UPLOAD_RETRIES ? {

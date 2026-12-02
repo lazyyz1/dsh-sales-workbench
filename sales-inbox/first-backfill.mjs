@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { businessTimezone, dateInTimezone, instantForDate, shiftBusinessDate, validBusinessDate } from './business-clock.mjs';
 import { collectorStatuses } from './collector/protocol.mjs';
 import { RequestError } from './core/request-error.mjs';
 
@@ -10,7 +11,12 @@ const conflict = message => new RequestError(409, message, { code: 'BACKFILL_CHA
 
 // One frozen roster per verified company identity. All transitions, including the receipt
 // and the device report, use the workbench transaction. Never store message bodies here.
-export function createFirstBackfill({ storage, now, reconcile, getLead, processStep, canOrganise = () => true }) {
+export function createFirstBackfill({ storage, now, reconcile, getLead, processStep, canOrganise = () => true,
+  timezone = () => businessTimezone, config }) {
+  if (config !== undefined && (!config || typeof config !== 'object' || Array.isArray(config) ||
+      Object.hasOwn(config, 'cutoffDate') && !validBusinessDate(config.cutoffDate))) {
+    throw new Error('firstBackfill.cutoffDate 必须是有效日期，格式为 YYYY-MM-DD');
+  }
   const batches = storage.doc('first-backfill');
   const receipts = storage.doc('first-backfill-receipts');
   const audit = storage.doc('first-backfill-audit');
@@ -29,8 +35,9 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
   const active = batch => Boolean(batch && !finished(batch.state));
   const owns = (batch, auth, source) => batch.device === auth.id && batch.source === source;
   const sameAccount = (batch, row) => batch.corpId === row.corpId && batch.userId === row.userId;
-  const token = batch => ({ id: batch.id, generation: batch.generation, cutoff: batch.cutoff });
-  function start(auth, source, cutoff, leads) {
+  const token = batch => ({ id: batch.id, generation: batch.generation, cutoff: batch.cutoff,
+    ...(batch.cutoffDate && { cutoffDate: batch.cutoffDate }) });
+  function start(auth, source, leads) {
     return storage.transaction(() => {
       let batch = get(auth.row.tenant, auth.person.id);
       if (batch && !sameAccount(batch, auth.row)) {
@@ -38,10 +45,15 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
         batch = null;
       }
       if (!batch) {
-        // A verification without an archive timestamp proves identity only. A later full scan must cover this instant.
-        if (!Number.isSafeInteger(cutoff) || cutoff <= 0 || cutoff > now()) cutoff = now();
+        // The verified archive time proves coverage. The business calendar defines the requested history.
+        const startedAt = now();
+        const zone = timezone();
+        const today = dateInTimezone(startedAt, zone);
+        const cutoffDate = config?.cutoffDate ?? shiftBusinessDate(today, -1);
+        if (cutoffDate >= today) throw new RequestError(400, '首次整理截止日期必须早于接入当天', { code: 'INVALID_BACKFILL_CUTOFF' });
+        const cutoff = instantForDate(shiftBusinessDate(cutoffDate, 1), '00:00', zone) - 1;
         batch = { id: randomUUID(), tenant: auth.row.tenant, person: auth.person.id, name: auth.person.name,
-          device: auth.id, source, corpId: auth.row.corpId, userId: auth.row.userId, startedAt: now(), cutoff, generation: 1, state: 'collecting',
+          device: auth.id, source, corpId: auth.row.corpId, userId: auth.row.userId, startedAt, cutoff, cutoffDate, generation: 1, state: 'collecting',
           rows: leads.filter(lead => !lead.wecom?.removed && lead.owner?.id === auth.person.id)
             .map(lead => ({ id: lead.id, name: lead.name, steps: {} })), claims: [], reason: '等待采集助手回传' };
         save(batch);
@@ -150,7 +162,8 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
       ...(batch.state === 'collecting' && { firstCutoff: batch.cutoff }),
       ...(batch.scanRequested && !blocked && { syncNow: true, replaySource: batch.claimUploads?.length ? batch.source : undefined }),
       ...(claims && claims.due <= now() && { syncNow: true, replaySource: source }),
-      ...(batch.switchedAt && { switchedAt: batch.switchedAt }) };
+      ...(batch.switchedAt && { switchedAt: batch.switchedAt }),
+      ...(finished(batch.state) && batch.cutoffDate && { dailyAfter: batch.cutoff, lastHistoryDay: batch.cutoffDate }) };
   }
   function view(batch, details = true) {
     if (!batch) return null;
@@ -161,7 +174,8 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
       collected: rows.filter(row => ['collected', 'silent'].includes(row.classification)).length, pending: batch.claims.length,
       graded: rows.filter(row => row.steps.grade?.status === 'done').length,
       published: rows.filter(row => row.steps.followup?.status === 'done').length,
-      ...(details && { exceptions, claims: batch.claims, rows }), switchedAt: batch.switchedAt };
+      ...(details && { exceptions, claims: batch.claims, rows }), switchedAt: batch.switchedAt,
+      ...(!batch.legacy && { cutoffDate: batch.cutoffDate ?? dateInTimezone(batch.cutoff, timezone()) }) };
   }
   function manage(tenant, person, batchId, action, by) {
     return storage.transaction(() => {
@@ -232,11 +246,13 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
   }
   function dailyAllowed(tenant, person, date, dateFor, unmanaged) {
     const batch = get(tenant, person);
-    return batch ? finished(batch.state) && canOrganise(batch) && date >= dateFor(batch.switchedAt) : unmanaged;
+    if (!batch) return unmanaged;
+    if (batch.cutoffDate) return date > batch.cutoffDate && canOrganise(batch);
+    return finished(batch.state) && canOrganise(batch) && date >= dateFor(batch.switchedAt);
   }
   function timeoutAllowed(tenant, person, since, unmanaged) {
     const batch = get(tenant, person);
-    return batch ? finished(batch.state) && canOrganise(batch) && since >= batch.startedAt : unmanaged;
+    return batch ? finished(batch.state) && canOrganise(batch) && (batch.cutoffDate ? since > batch.cutoff : since >= batch.startedAt) : unmanaged;
   }
   return { get, start, report, replay, dailyAllowed, timeoutAllowed, claimChanged, policy, view, manage, tick, migrate, active,
     deferredIds: () => batches.entries().flatMap(([, batch]) => active(batch) ? batch.rows.map(row => row.id) : []),
