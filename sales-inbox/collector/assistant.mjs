@@ -4,7 +4,7 @@ import { join } from 'node:path';
 import { createAutomaticCollection, createCollectionLock } from './automatic-collection.mjs';
 import { defaultCollectionHours } from './collection-hours.mjs';
 import { maxAccountSample } from './account-check.mjs';
-import { circuitBreakerThreshold, collectorDeviceProtocolVersion, collectorStatuses } from './protocol.mjs';
+import { circuitBreakerThreshold, collectorDeviceProtocolVersion, collectorGuide, collectorStatuses } from './protocol.mjs';
 import { createCollectionSchedule } from './schedule.mjs';
 import { stageUpdate } from './update.mjs';
 import { httpsOrigin, writeJson } from './device-storage.mjs';
@@ -25,7 +25,7 @@ const classify = {
   'collector-unavailable': 'incompatible', 'collect-failed': 'collect-failed', 'source-unconfirmed': 'wrong-account',
   'team-session': 'upload-failed', 'upload-failed': 'upload-failed', 'device-revoked': 'revoked',
   'upgrade-required': 'upgrade-required', 'circuit-open': 'circuit-open',
-  'pending-repair': 'pending-repair',
+  'pending-repair': 'pending-repair', 'archive-start-failed': 'archive-start-failed',
 };
 
 export async function loadDevice(root, storage) {
@@ -71,20 +71,25 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
   let nextUpdate = now();
   let lastPairing = -Infinity;
   let lastOnlineState = device.circuitBreaker?.tripped ? 'circuit-open' : 'waiting-import';
+  let lastOnlineDetail;
   let pendingRepair = 0;
   let reviewRequired = false;
   let status = device.revoked ? 'revoked' : device.circuitBreaker?.tripped ? 'circuit-open' : device.token ? 'waiting-import' : 'pairing';
   const statusFile = join(root, 'status.json');
   function publish(state, detail) {
     status = state;
-    if (!['offline', 'revoked'].includes(state)) lastOnlineState = state;
+    if (!['offline', 'revoked'].includes(state)) {
+      lastOnlineState = state;
+      lastOnlineDetail = detail;
+    }
     const display = state === 'ok' ? pendingRepair ? 'pending-repair' : reviewRequired ? 'review-required' : state : state;
     const [label, defaultGuide, color] = collectorStatuses[display];
-    const guide = detail || (state === 'circuit-open' && device.circuitBreaker?.detail
+    const guide = state === 'archive-start-failed' ? collectorGuide(state, detail) : detail || (state === 'circuit-open' && device.circuitBreaker?.detail
       ? `${defaultGuide}（${device.circuitBreaker.wecomVersion ? '企微 ' + device.circuitBreaker.wecomVersion + '：' : ''}${device.circuitBreaker.detail}）`
       : defaultGuide);
     const pairingId = state !== 'revoked' && (device.pairingId || device.token?.split('.')[0]);
     writeJson(statusFile, { state, label, guide, color, origin, at: now(), pendingRepair, reviewRequired,
+      ...(state === 'archive-start-failed' && detail && { detail }),
       ...(device.circuitBreaker?.tripped && { circuitBreaker: device.circuitBreaker }),
       ...(pairingId ? { pairingId } : {}) });
   }
@@ -156,14 +161,15 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
     } finally { pairing = false; }
   }
 
-  async function report(state, { uploaded = 0, pendingClaim = 0, pendingRepair: repair, needsReview, evidenceCutoffAt, firstBackfill, circuitBreaker, wecomVersion } = {}) {
+  async function report(state, { uploaded = 0, pendingClaim = 0, pendingRepair: repair, needsReview, evidenceCutoffAt, firstBackfill, circuitBreaker, wecomVersion, detail } = {}) {
     if (device.revoked || stopped) return;
     pendingRepair = repair ?? pendingRepair;
     if (state === 'ok' || firstBackfill) reviewRequired = Boolean(needsReview);
-    if (state !== 'ok') publish(state);
+    if (state !== 'ok') publish(state, detail);
     try {
       const receipt = await post('report', {
         state, uploaded, pendingClaim, reviewRequired, pendingRepair, evidenceCutoffAt, firstBackfill,
+        ...(state === 'archive-start-failed' && detail && { detail }),
         ...(circuitBreaker && { circuitBreaker }),
         ...(wecomVersion && { wecomVersion }),
       });
@@ -234,6 +240,9 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
 
   async function recordArchiveFailure(error, currentVersion) {
     if (isCircuitOpen()) throw circuitError();
+    if (['ARCHIVE_START_FAILED', 'ARCHIVE_PORT_IN_USE'].includes(error?.code)) {
+      throw Object.assign(error, { collectionReason: 'archive-start-failed' });
+    }
     if (!circuitBreakerEnabled || error?.code === 'COLLECTOR_BUSY') throw error;
     const reason = hardFailureReason(error);
     device.consecutiveCollectFailures = (device.consecutiveCollectFailures || 0) + 1;
@@ -325,7 +334,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
     }
     if (isCircuitOpen()) publish('circuit-open', result.circuitReason);
     else if (reset || status === 'circuit-open') publish('waiting-import');
-    else if (status === 'offline') publish(lastOnlineState);
+    else if (status === 'offline') publish(lastOnlineState, lastOnlineDetail);
   }
 
   async function fetchPolicy() {

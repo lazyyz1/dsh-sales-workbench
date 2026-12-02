@@ -146,7 +146,8 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
       installation: devices.downloadStatus(),
       collectorPolicy: { mode: cfg.mode, dailyAt: cfg.dailyAt, catchupMissedDay: cfg.catchupMissedDay },
       canManageCircuit: Boolean(isAdmin),
-      ...(isAdmin && { trippedDevices: devices.trippedDevices(person.feishu_tenant) }),
+      ...(isAdmin && { trippedDevices: devices.trippedDevices(person.feishu_tenant),
+        startupFailedDevices: devices.startupFailedDevices(person.feishu_tenant) }),
       ...(globalBreaker?.tripped && { globalCircuitBreaker: globalBreaker }),
     });
   }

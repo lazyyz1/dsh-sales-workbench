@@ -72,7 +72,6 @@ const assistant = createCollectorAssistant({
   readWeComVersion,
   stopArchive: () => archive.stop(),
   async checkCollector() {
-    if (!existsSync(archiveExecutable)) return 'unavailable';
     const current = await archive.collectorAvailability(archiveHome);
     return current === 'offline' ? 'idle' : current;
   },
