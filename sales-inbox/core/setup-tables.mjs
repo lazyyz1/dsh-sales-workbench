@@ -2,6 +2,7 @@ import { dossierTableFields, customerMasterFields } from '../customer-master.mjs
 import { isRetired } from '../retired-tables.mjs';
 import { dailyFirstResponseFields, dailyUploadFields } from '../daily-upload.mjs';
 import { dialogueDossierFields } from '../customer-dossier-extraction.mjs';
+import { aiTableColumn } from '../ai-table-fill.mjs';
 import { resolveDailyTarget } from './feishu.mjs';
 
 const typeCodes = { text: 1, number: 2, select: 3, datetime: 5 };
@@ -54,8 +55,7 @@ export async function reconcileSetupTables({ api, config, targets, provision, si
   }
   const path = token(base) ? '/bitable/v1/apps/' + encodeURIComponent(base) + '/tables' : null;
   const originalTable = config.get('dossier')?.table;
-  const masterTarget = targets?.table('master') || targets?.table('wecom');
-  const master = explicit ? masterTarget?.table : feishu.masterTable || feishu.wecomTable || originalTable;
+  const master = feishu.masterTable || feishu.wecomTable || originalTable;
   const original = Boolean(master && originalTable === master);
   const masterFields = original ? fieldsByName([...dossierTableFields, ...responseFields,
     ...Object.entries(dialogueDossierFields).filter(([id]) => config.get('dossier')?.dialogueColumns?.includes(id))
@@ -91,18 +91,39 @@ export async function reconcileSetupTables({ api, config, targets, provision, si
     return [wrong.length ? '字段类型需调整：' + wrong.join('、') : '',
       !provision && missing.length ? '缺少字段：' + missing.map(field => field.name).join('、') : ''].filter(Boolean).join('。');
   }
-  const masterBase = explicit ? masterTarget?.base : base;
+  if (explicit) {
+    const ai = targets.aiTable();
+    const daily = targets.table('daily');
+    const fieldsPath = target => '/bitable/v1/apps/' + target.base + '/tables/' + target.table + '/fields';
+    async function checkTarget(target, fields) {
+      if (!target || retired(target.base, target.table)) return '还没有连接数据表';
+      const path = fieldsPath(target);
+      return check(path, fields, await pages(path));
+    }
+    const checks = await Promise.allSettled([
+      checkTarget(ai, [{ name: aiTableColumn(ai?.fieldMap, '客户编号'), type: 'text' }]),
+      checkTarget(daily, columns),
+      ai && request('/drive/v1/permissions/' + ai.base + '/members/auth?type=bitable&action=edit'),
+    ]);
+    signal.throwIfAborted();
+    return checks.map((result, index) => {
+      if (result.status === 'rejected') return '无法核验' + ['客户跟进总表字段', '人员日报表字段', '总表编辑权限'][index] + '，请核对目标与应用权限';
+      if (index === 2) return result.value?.auth_result === true ? '' : '请核对应用在客户跟进总表的编辑权限';
+      return result.value;
+    });
+  }
+  const masterBase = base;
   const masterPath = !retired(masterBase, master) && await table(master, '客户主表', fieldsByName([...masterFields, ...responseFields]),
     id => ({ masterTable: id, wecomTable: id }), masterBase ? '/bitable/v1/apps/' + encodeURIComponent(masterBase) + '/tables' : null);
   if (!explicit && provision && master && (!feishu.masterTable || !feishu.wecomTable)) {
     save({ ...(!feishu.masterTable && { masterTable: master }), ...(!feishu.wecomTable && { wecomTable: master }) });
   }
   // 人员日报表放在「客户跟进档案（工作台）」知识库里自己的多维表格，单独检查
-  const daily = explicit ? targets.table('daily') || {} : resolveDailyTarget({ ...feishu, base });
+  const daily = resolveDailyTarget({ ...feishu, base });
   const dailyPath = !retired(daily.base, daily.table) && token(daily.base) && await table(daily.table, '人员日报', columns, id => ({ dailyTable: id }),
     '/bitable/v1/apps/' + encodeURIComponent(daily.base) + '/tables');
   feishu = config.get('feishu') || {};
-  const wecom = explicit ? targets.table('wecom') : { base, table: feishu.wecomTable };
+  const wecom = { base, table: feishu.wecomTable };
   const responseRetired = retired(wecom?.base, wecom?.table);
   const responsePath = responseRetired ? null : token(wecom?.base) && token(wecom?.table)
     ? '/bitable/v1/apps/' + encodeURIComponent(wecom.base) + '/tables/' + encodeURIComponent(wecom.table) + '/fields' : masterPath;

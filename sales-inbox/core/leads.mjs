@@ -14,7 +14,7 @@ import { projectionValue } from '../store/projection.mjs';
 export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig, chatGrading,
   chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
   callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, firstResponse, followupResponse, companyIdentity,
-  uploadNewCustomer = id => customerMaster.upload(id),
+  aiTableOnly = () => false, ensureAiRow, uploadNewCustomer = id => customerMaster.upload(id),
   autoPublish = () => true, portraitCard = () => null, followStatusOf = null,
   logger = console, now = Date.now, transcriptionAvailable, sandbox, publish, legacyWorker = true, retired = isRetired }) {
   const includeDailyLead = isMasterCustomer;
@@ -200,7 +200,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       dailyAgents: peopleFor(leads.filter(includeDailyLead)), gradeSuggestionReady: Boolean(gradeSuggestions),
       firstResponseToday: firstResponse.stats(leads, peopleFor(leads), businessDate(now())),
       salesAccountsReady: true, transcriptionAvailable,
-      customerMaster: { configured: masterConfigured() },
+      customerMaster: { configured: masterConfigured(), aiTableOnly: aiTableOnly() },
       masterCustomers: leads.filter(isMasterCustomer).map(item => ({
         id: item.id, name: item.name, owner: item.owner?.name,
         lastChatAt: item.profile?.lastChatAt,
@@ -218,6 +218,21 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
   };
 
   async function syncWeComLead(lead) {
+    if (aiTableOnly()) {
+      let updates;
+      try {
+        await ensureAiRow(lead.id);
+        updates = { feishuSync: '已同步', feishuStage: lead.stage, feishuCreateUncertain: false };
+      } catch (error) {
+        // 跟进已经保存，沿用进线队列补建总表行。
+        if (!intakeUploads.get(lead.id)) intakeUploads.set(lead.id, {
+          attempts: 1, issue: error.message || '总表建行待重试', next: now() + 60000,
+        });
+        updates = { feishuSync: '同步中' };
+      }
+      storeLead(storage, lead.id, current => ({ ...current, ...updates }));
+      return Object.assign(lead, updates);
+    }
     // 旧客户表已停用：基本信息由「客户跟进总表」的新客户建行任务负责
     if (retired(wecomReportTable())) return lead;
     if (originalCustomers()) {
@@ -304,7 +319,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
         const attempts = job.attempts + 1;
         const issue = (error.message || '飞书同步待重试').slice(0, 250);
         storage.transaction(() => {
-          updateLead(id, current => ({ ...current, feishuSync: issue }));
+          updateLead(id, current => ({ ...current, feishuSync: aiTableOnly() ? '同步中' : issue }));
           intakeUploads.set(id, { attempts, issue, next: now() + Math.min(3600000, 60000 * 2 ** Math.min(6, attempts - 1)) });
         });
       }

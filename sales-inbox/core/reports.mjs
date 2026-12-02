@@ -26,9 +26,9 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
     const wiki = (!explicit && business?.knowledge.wikiUrl) || env.DSH_SALES_FEISHU_WIKI_URL || 'https://open.feishu.cn/wiki/';
     const docs = !explicit && business ? [...new Set(business.products.flatMap(row => [row.knowledgeNode, row.principlesNode]).filter(Boolean))]
       : replyKnowledgeFor(env).map(source => source.token).filter(Boolean);
-    const tableTargets = [wecomTarget || { base: feishuConfig.base, table: wecomReportTable },
+    const tableTargets = [explicit && targets.aiTable(), wecomTarget || { base: feishuConfig.base, table: wecomReportTable },
       masterTarget || { base: masterBase, table: masterTable }, dailyTarget]
-      .filter(row => row.base && row.table && !retired(row.base, row.table));
+      .filter(row => row?.base && row.table && !retired(row.base, row.table));
     if (explicit && !tableTargets.length && !env.DSH_SALES_FEISHU_WIKI_SPACE && !docs.length) return { ...feishuTransport.status(), status: 'unconfigured' };
     return feishuTransport.check({
       tableTargets,
@@ -85,44 +85,87 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
 }
 
 export function createDailyGroupNotice({ storage, readSyncConfig, sendFeishuGroupText, groupTarget = (_, fallback) => fallback,
-  routeChat = (_, fallback) => fallback, logger = console }) {
+  routeChat = (_, fallback) => fallback, now = Date.now, logger = console }) {
+  const ledger = storage.doc('daily-group-notices');
   const running = new Map();
   const count = value => Number.isFinite(value) ? value : 0;
-  return async (person, date, receipt) => {
-    try {
-      if (receipt.mode === 'withdrawn') return;
-      // 销售属于 B 端或 C 端时发到该业务线的群，否则发默认日报群
-      const chatId = routeChat(person.id, groupTarget('daily', readSyncConfig().notify?.feishu?.dailyChatId));
-      if (typeof chatId !== 'string' || !validChatId(chatId)) return;
-      const idempotencyKey = 'daily-upload-' + createHash('sha256')
-        .update([chatId, person.id, date, receipt.version].join('|')).digest('hex').slice(0, 32);
-      const sent = storage.doc('daily-group-notices');
-      if (sent.get(idempotencyKey)) return { ok: true };
-      if (running.has(idempotencyKey)) return await running.get(idempotencyKey);
-      const work = Promise.resolve().then(async () => {
-        const fields = receipt.confirmedFields;
-        const average = fields.平均几分钟回复;
-        const text = [
-          date + ' · ' + person.name + '的日报已上传',
-          '新加好友 ' + count(fields.新加好友) + ' 人，跟进客户 ' + count(fields.跟进客户) + ' 人。',
-          '有效沟通 ' + count(fields.有效沟通) + ' 人，约了时间 ' + count(fields.约了时间) + ' 人，完成诊断 ' + count(fields.完成诊断) + ' 人。',
-          '成交 ' + count(fields.成交单数) + ' 单，成交金额 ¥' + count(fields.成交金额) + '，已收 ¥' + count(fields.收款金额) + '。',
-          '已回复新客户 ' + count(fields.已回复新客户) + ' 人，平均回复 ' + (Number.isFinite(average) ? average + ' 分钟' : '暂无数据') +
-            '，超时没回 ' + count(fields.超时没回) + ' 人。',
-          '飞书人员日报表 ' + receipt.target,
-        ].join('\n');
-        await sendFeishuGroupText({ chatId, text, idempotencyKey });
-        sent.set(idempotencyKey, { version: receipt.version });
-        return { ok: true };
-      }).finally(() => running.delete(idempotencyKey));
-      running.set(idempotencyKey, work);
-      return await work;
-    } catch (error) {
-      const message = error?.message || '飞书群播报失败';
-      logger.warn?.('[sales-inbox] 日报已上传，飞书群播报失败', person.id, date, message);
-      return { ok: false, error: message };
+  const versionKey = (id, date, version) => JSON.stringify([id, date, version]);
+  const groupFor = id => routeChat(id, groupTarget('daily', readSyncConfig().notify?.feishu?.dailyChatId));
+
+  async function deliver(key, job) {
+    if (running.has(key)) return running.get(key);
+    job = ledger.get(key) || job; // 扫描期间，手动上传可能已完成同一条播报。
+    if (job.status === 'superseded') return;
+    if (job.status === 'sent') return { ok: true };
+    if (job.status === 'failed' || job.retryAt > now()) return { ok: false, error: job.error || '群播报待补发' };
+    // 飞书消息 UUID 的去重窗口为一小时。结果不明确时保留五分钟余量。
+    if (groupFor(job.personId) !== job.chatId || job.uncertainSince != null && now() - job.uncertainSince >= 55 * 60000) {
+      const error = '播报群已变化或发送回执待核对，请核对群消息';
+      ledger.set(key, { ...job, status: 'failed', error });
+      return { ok: false, error };
+    }
+    const work = Promise.resolve().then(async () => {
+      const attempt = { ...job, attempts: job.attempts + 1, uncertainSince: job.uncertainSince ?? now() };
+      ledger.set(key, attempt); // 进程中断后沿用原消息 UUID。
+      try {
+        await sendFeishuGroupText({ chatId: job.chatId, text: job.text, idempotencyKey: job.idempotencyKey });
+      } catch (error) {
+        const message = error?.message || '飞书群播报失败';
+        ledger.set(key, { ...attempt, error: message, retryAt: now() + Math.min(30, 2 ** Math.min(5, job.attempts)) * 60000,
+          uncertainSince: error?.definitelyNotSent ? job.uncertainSince : attempt.uncertainSince });
+        if (!job.attempts) logger.warn?.('[sales-inbox] 日报已上传，群播报待补发', job.personId, job.date, message);
+        return { ok: false, error: message };
+      }
+      storage.transaction(() => {
+        ledger.set(job.idempotencyKey, { version: job.version });
+        ledger.set(key, { status: 'sent', version: job.version });
+      });
+      return { ok: true };
+    }).finally(() => running.delete(key));
+    running.set(key, work);
+    return work;
+  }
+
+  async function notify(person, date, receipt) {
+    if (receipt.mode === 'withdrawn') return;
+    const chatId = groupFor(person.id);
+    if (!validChatId(chatId)) return;
+    const key = versionKey(person.id, date, receipt.version);
+    const existing = ledger.get(key);
+    if (existing) return deliver(key, existing);
+    const idempotencyKey = 'daily-upload-' + createHash('sha256')
+      .update([chatId, person.id, date, receipt.version].join('|')).digest('hex').slice(0, 32);
+    if (ledger.get(idempotencyKey)) {
+      ledger.set(key, { status: 'sent', version: receipt.version });
+      return { ok: true };
+    }
+    const fields = receipt.confirmedFields;
+    const average = fields.平均几分钟回复;
+    const text = [
+      date + ' · ' + person.name + '的日报已上传',
+      '新加好友 ' + count(fields.新加好友) + ' 人，跟进客户 ' + count(fields.跟进客户) + ' 人。',
+      '有效沟通 ' + count(fields.有效沟通) + ' 人，约了时间 ' + count(fields.约了时间) + ' 人，完成诊断 ' + count(fields.完成诊断) + ' 人。',
+      '成交 ' + count(fields.成交单数) + ' 单，成交金额 ¥' + count(fields.成交金额) + '，已收 ¥' + count(fields.收款金额) + '。',
+      '已回复新客户 ' + count(fields.已回复新客户) + ' 人，平均回复 ' + (Number.isFinite(average) ? average + ' 分钟' : '暂无数据') +
+        '，超时没回 ' + count(fields.超时没回) + ' 人。',
+      '飞书人员日报表 ' + receipt.target,
+    ].join('\n');
+    return deliver(key, { status: 'pending', attempts: 0, date, personId: person.id, target: receipt.target, version: receipt.version, chatId, idempotencyKey, text });
+  }
+  notify.retry = async (stopped, latestReceipt) => {
+    for (const [key, job] of ledger.entries()) {
+      if (stopped()) break;
+      if (job.status !== 'pending' || job.retryAt > now()) continue;
+      const current = latestReceipt(job.personId, job.date);
+      if (current?.version !== job.version || current.mode === 'withdrawn' || current.target !== job.target) {
+        ledger.set(key, { status: 'superseded', version: job.version });
+        continue;
+      }
+      await deliver(key, job);
     }
   };
+  notify.status = (id, date, version) => ledger.get(versionKey(id, date, version))?.status;
+  return notify;
 }
 
 export function createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer, readRecordings,

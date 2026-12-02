@@ -37,13 +37,17 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
   const active = new Set();
   const versionKey = randomBytes(32);
   const history = storage.doc('setup-checks');
+  const explicitTables = () => targets && !targets.legacyEnabled();
+  const specsFor = id => id === 'tables' && explicitTables()
+    ? [['customers', '客户跟进总表'], ['daily', '人员日报表'], ['writable', '总表编辑权限']]
+    : definitions[id][1];
   const required = ['feishu', 'wecom', 'tables'];
   function checkScope(id) {
     const { appId, appSecret, base, masterTable, wecomTable, dailyTable } = config.get('feishu') || {};
     const { corpId, secret } = config.get('worker') || {};
     const { agentId, agentSecret } = config.get('login') || {};
     const identity = id === 'feishu' ? [appId, appSecret, config.get('company')?.tenantKey, config.get('oauth'), config.get('loginFeishu')] :
-      id === 'wecom' ? [corpId, secret, agentId, agentSecret] : [appId, appSecret, base, masterTable, wecomTable, dailyTable, config.get('dossier')];
+      id === 'wecom' ? [corpId, secret, agentId, agentSecret] : [appId, appSecret, base, masterTable, wecomTable, dailyTable, config.get('dossier'), config.get('feishuTargets'), config.get('company')?.tenantKey];
     return createHash('sha256').update(JSON.stringify(identity)).digest('hex');
   }
   function savedFor(id) {
@@ -68,7 +72,8 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     return ['127.0.0.1', 'localhost', '[::1]'].includes(local.hostname) ? new URL(local.origin) : null;
   };
   function step(id, request) {
-    const [title, specs] = definitions[id];
+    const [title] = definitions[id];
+    const specs = specsFor(id);
     const feishu = config.get('feishu') || {};
     const worker = config.get('worker') || {};
     const login = config.get('login') || {};
@@ -99,7 +104,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       ];
       copy.push({ label: '当前出口 IP', value: trustedIp()?.ip || worker.egressIp || '' }, { label: '企微回调地址', value: wecomCallback });
     } else if (id === 'tables') {
-      actions.push({ id: 'provision-tables', label: '自动创建表格' });
+      actions.push({ id: 'provision-tables', label: explicitTables() ? '补齐表格字段' : '自动创建表格' });
     } else if (id === 'notify') {
       const notify = notifySettings.view();
       const { chatId, dailyChatId, stages, followupStages } = notify;
@@ -155,7 +160,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
 
   function versionFor(id) {
     const sections = { feishu: ['feishu', 'company', 'loginFeishu'], wecom: ['worker', 'login'],
-      notify: ['worker', 'feishu'], model: ['model'], tables: ['feishu', 'dossier'], staff: ['feishu', 'worker', 'login'] };
+      notify: ['worker', 'feishu'], model: ['model'], tables: ['feishu', 'dossier', 'feishuTargets', 'company'], staff: ['feishu', 'worker', 'login'] };
     return createHmac('sha256', versionKey).update(JSON.stringify(sections[id].map(section => config.get(section)))).digest('hex');
   }
 
@@ -237,16 +242,17 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       if (!signaller.signal.aborted) checks[key] = check(status, message, fix);
     };
     const old = history.get(id);
+    const tableScope = id === 'tables' && explicitTables() ? checkScope(id) : null;
     try {
       const job = Promise.resolve().then(() => operation(signaller.signal, update));
       const result = await Promise.race([job, new Promise(resolve => {
         timer = setTimeout(() => {
           signaller.abort();
-          for (const [key] of definitions[id][1]) checks[key] ??= check('error', timeoutText);
+          for (const [key] of specsFor(id)) checks[key] ??= check('error', timeoutText);
           resolve(null);
         }, timeout);
       })]);
-      history.set(id, { ...old, checks, ...(required.includes(id) && { scope: checkScope(id) }),
+      history.set(id, { ...old, checks, ...(required.includes(id) && { scope: tableScope || checkScope(id) }),
         ...(id === 'notify' && { notificationCheck: result?.notificationCheck }),
         ...(result?.groups && { groups: result.groups }) });
       return result?.groups && result.list ? { groups: result.groups } : step(id, request);
@@ -256,8 +262,8 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       if (Number.isFinite(error.code)) message = '平台未通过检测，错误码 ' + error.code;
       if (error instanceof SandboxBlocked) message = '这项检测被拦下了';
       if (['MODEL_LIMIT', 'MODEL_PAUSED'].includes(error.code)) message = error.message;
-      for (const [key] of definitions[id][1]) checks[key] ??= check('error', message);
-      history.set(id, { ...old, checks, ...(id === 'notify' && { notificationCheck: null }), ...(required.includes(id) && { scope: checkScope(id) }) });
+      for (const [key] of specsFor(id)) checks[key] ??= check('error', message);
+      history.set(id, { ...old, checks, ...(id === 'notify' && { notificationCheck: null }), ...(required.includes(id) && { scope: tableScope || checkScope(id) }) });
       if (action === 'list-groups') {
         throw requestError(error instanceof SandboxBlocked ? 409 : 502, error instanceof SandboxBlocked ? 'SANDBOX_BLOCKED' : 'GROUP_LIST_FAILED', message);
       }
@@ -356,7 +362,8 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       }
     } else if (id === 'tables') {
       const problems = await reconcileSetupTables({ api: feishuApi(signal), config, targets, provision: action === 'provision-tables', signal });
-      definitions.tables[1].forEach(([key], i) => update(key, problems[i] ? 'warn' : 'ok', problems[i] || '字段齐全且类型正确'));
+      specsFor('tables').forEach(([key], i) => update(key, problems[i] ? 'warn' : 'ok',
+        problems[i] || (key === 'writable' ? '应用具有多维表格编辑权限' : '字段齐全且类型正确')));
     } else if (id === 'notify') {
       const listed = await notifySettings.groups();
       let groups = listed.map(row => ({ chatId: row.id, name: row.name }));
@@ -407,7 +414,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
   const complete = () => !storage.readOnly && trustedIp()?.status !== 'blocked' &&
     required.every(id => {
       const saved = savedFor(id);
-      return definitions[id][1].every(([key]) => saved?.checks?.[key]?.status === 'ok');
+      return specsFor(id).every(([key]) => saved?.checks?.[key]?.status === 'ok');
     }) &&
     staffInstaller.status().delivery.state === 'ready';
   return {

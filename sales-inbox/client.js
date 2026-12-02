@@ -1270,7 +1270,7 @@ const bundle = {
             : caption('暂无实质跟进记录。')));
     }
 
-    function CustomerMaster({ role, customers, initialId, onBack, onCustomer, configured }) {
+    function CustomerMaster({ role, customers, initialId, onBack, onCustomer, configured, masterName }) {
       const [id, setId] = useState(() => customers.find(item => item.id === initialId)?.id ??
         [...customers].sort((a, b) => (Date.parse(b.chatFacts?.lastAt || b.lastChatAt) || 0) -
           (Date.parse(a.chatFacts?.lastAt || a.lastChatAt) || 0))[0]?.id ?? '');
@@ -1307,7 +1307,12 @@ const bundle = {
       async function seeChanges() {
         setBusy(true);
         setError('');
-        try { setFillPreview(await dailyRequest(role, null, undefined, 'customer-fill-preview', id)); }
+        try {
+          if (customer?.tableName && !customer.url && selected?.capabilities?.edit) {
+            setData(await dailyRequest(role, { action: 'master-upload', id }));
+          }
+          setFillPreview(await dailyRequest(role, null, undefined, 'customer-fill-preview', id));
+        }
         catch (error) { setError(error.message); }
         finally { setBusy(false); }
       }
@@ -1316,9 +1321,9 @@ const bundle = {
         { unconfigured: '飞书客户主表尚未配置', 'not-uploaded': '尚未上传',
         synced: receipt?.written === false ? '已核对，无需写入' : '已上传', updated: '有更新待上传',
         'needs-review': '上次同步情况待确认', retryable: '上次未发送，可重试' }[customer?.syncState];
-      return h('section', { className: 'sales-daily', 'aria-label': '飞书客户主表' },
+      return h('section', { className: 'sales-daily', 'aria-label': masterName },
         h('div', { className: 'sales-sync-head' },
-          h('h2', null, '飞书客户主表'),
+          h('h2', null, masterName),
           button(role === 'manager' ? '返回团队日报' : '返回我的日报', { disabled: busy, onClick: onBack })),
         !configured && caption('飞书客户主表尚未配置，可以先查看本地客户资料。'),
         customers.length ? h('div', { className: 'sales-actions sales-master-actions' },
@@ -1331,16 +1336,17 @@ const bundle = {
               ' · ' + (item.owner.name || item.owner) : ''))))),
           configured && selected?.capabilities?.edit && button(busy ? '正在上传…' : '手动上传飞书', { disabled: busy || !customer,
             className: 'sales-button sales-primary', onClick: () => void upload() }),
-          configured && button('预览自动填充', { disabled: busy || !customer, onClick: () => void seeChanges() }),
+          configured && button(customer?.tableName ? '查看总表记录' : '预览自动填充', { disabled: busy || !customer, onClick: () => void seeChanges() }),
           httpsLink(customer?.url) && h('a', { href: (receipt?.target === customer.url && httpsLink(receipt.url)) || httpsLink(customer.url),
-            target: '_blank', rel: 'noreferrer' }, '打开飞书客户主表')) : caption('暂无客户'),
+            target: '_blank', rel: 'noreferrer' }, '打开' + masterName)) : caption('暂无客户'),
         error && h('div', { className: 'sales-actions' }, caption(error, { role: 'alert' }),
           !customer && button('重新读取', { onClick: () => setRevision(value => value + 1) })),
         syncLabel && h('p', { role: 'status', className: 'sales-master-receipt' },
           syncLabel + (receipt?.at ? ' · 上次检查 ' + when(receipt.at) : '') +
             (receipt?.protectedCount ? ' · 保留 ' + receipt.protectedCount + ' 项原值' : '')),
         fillPreview?.id === id && h('section', { className: 'sales-section', 'aria-label': '飞书填充差异' },
-          h('h3', null, '飞书填充差异'),
+          h('h3', null, customer?.tableName ? '总表记录' : '飞书填充差异'),
+          httpsLink(fillPreview.url) ? h('a', { href: httpsLink(fillPreview.url), target: '_blank', rel: 'noreferrer' }, '打开客户所在行') :
           !fillPreview.linked ? caption('还没找到这位客户对应的飞书原行。') : h(Fragment, null,
             fillPreview.changes.length ? h('dl', { className: 'sales-facts sales-master-facts' },
               ...fillPreview.changes.map(item => fact(item.field, (item.before ?? '空白') + ' → ' + (item.value ?? '清空'))))
@@ -1524,7 +1530,7 @@ const bundle = {
         note && caption(note.text, { role: note.error ? 'alert' : 'status' }));
     }
 
-    function DailyDashboard({ role, masterCustomers, masterConfigured, masterOpen, selectedId, onCustomer, canUploadDaily, onBack, timezone }) {
+    function DailyDashboard({ role, masterCustomers, masterConfigured, masterName, masterOpen, selectedId, onCustomer, canUploadDaily, onBack, timezone }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
@@ -1606,7 +1612,7 @@ const bundle = {
         },
       });
       if (showMaster) {
-        return h(CustomerMaster, { role, customers: masterCustomers, initialId: selectedId, onCustomer, configured: masterConfigured,
+        return h(CustomerMaster, { role, customers: masterCustomers, initialId: selectedId, onCustomer, configured: masterConfigured, masterName,
           onBack: onBack || (() => { window.location.hash = '#sales-daily'; }) });
       }
       if (!report) return h('section', { className: 'sales-daily' }, caption(error || '正在读取人员日报…', { role: error ? 'alert' : 'status' }),
@@ -1815,7 +1821,7 @@ const bundle = {
       return actions;
     }
 
-    function TeamDashboard({ data, admin, onCustomer, onClaims, onSettings, onReports, onMaster }) {
+    function TeamDashboard({ data, admin, masterName, onCustomer, onClaims, onSettings, onReports, onMaster }) {
       const [report, setReport] = useState(null);
       const [ledger, setLedger] = useState(null);
       const [directory, setDirectory] = useState([]);
@@ -1924,7 +1930,7 @@ const bundle = {
         })(),
         h('div', { className: 'sales-actions' },
           quietButton('团队日报明细', { onClick: () => onReports('daily') }),
-          onMaster && quietButton('飞书客户主表', { onClick: onMaster }),
+          onMaster && quietButton(masterName, { onClick: onMaster }),
           quietButton('刷新团队', { onClick: () => setRevision(value => value + 1) })));
     }
 
@@ -2774,7 +2780,7 @@ const bundle = {
           (newFriendGroup.awaitingReceipt ? ' · 待确认 ' + newFriendGroup.awaitingReceipt + ' 条' : ''), { role: 'status' }),
         analysisCalls && caption('今日统一分析 ' + analysisCalls.calls + ' 次 · 失败 ' + analysisCalls.failures +
           ' 次 · 平均耗时 ' + analysisCalls.averageMs + ' 毫秒'),
-        intake && h('details', null, h('summary', null, '新客户 · 飞书主表 ' + intake.uploads.pending +
+        intake && h('details', null, h('summary', null, '新客户 · ' + (feishu?.aiTableOnly ? '客户跟进总表 ' : '飞书主表 ') + intake.uploads.pending +
           ' · 企微回调 ' + intake.callbacks.pending),
           h('ul', null, ...[...intake.uploads.recent, ...intake.callbacks.recent].map((job, index) =>
             h('li', { key: job.customerId || job.type + ':' + index },
@@ -4937,6 +4943,7 @@ const bundle = {
       }
 
       const masterCustomers = data?.customerMaster ? leads : data?.masterCustomers;
+      const masterName = data?.customerMaster?.aiTableOnly ? '客户跟进总表' : '飞书客户主表';
       const masterConfigured = data?.customerMaster?.configured ?? Boolean(data?.masterCustomers);
       const canViewDaily = manager || data?.dailyAgents?.some(person => person.id === role);
       const claimsCount = data?.pendingClaims ?? null;
@@ -5127,7 +5134,7 @@ const bundle = {
           return h(BossBoard, { onCustomer: id => { go('customers'); openCustomer(id); }, qualityId, onQuality: setQualityId });
         }
         if (tab === 'team' && !subView) {
-          return manager && h(TeamDashboard, { data, admin,
+          return manager && h(TeamDashboard, { data, admin, masterName,
             onCustomer: id => { go('customers'); openCustomer(id); },
             onClaims: () => go('claims'), onSettings: section => showSettings(section === 'wecom' && !companySetup ? 'connection' : section),
             onReports: view => go(view), onMaster: masterCustomers ? () => go('team', 'master') : null });
@@ -5135,8 +5142,8 @@ const bundle = {
         if (tab === 'daily' || tab === 'team') {
           return h(Fragment, null,
             masterCustomers && !manager && subView !== 'master' && h('div', { className: 'sales-report-master' },
-              quietButton('飞书客户主表', { onClick: () => go(tab, 'master') })),
-            canViewDaily ? h(DailyDashboard, { role, masterCustomers, masterConfigured, masterOpen: subView === 'master', selectedId: lead?.id,
+              quietButton(masterName, { onClick: () => go(tab, 'master') })),
+            canViewDaily ? h(DailyDashboard, { role, masterCustomers, masterConfigured, masterName, masterOpen: subView === 'master', selectedId: lead?.id,
               canUploadDaily: data?.person?.capabilities?.uploadDaily, timezone: data?.businessTimezone, onBack: () => go(tab),
               onCustomer(id) { go('customers'); setDetailPanel('overview'); setDetailId(id); } })
               : caption('当前身份没有人员日报。'));

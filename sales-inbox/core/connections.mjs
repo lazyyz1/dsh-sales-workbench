@@ -2,12 +2,12 @@ import { connectionStatus, probeWecom } from '../status.mjs';
 import { reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 
-export function createConnectionRoutes({ configView, load, checkFeishu, notices, intakeStatus, newFriendStatus, notifySettings, customerAnalysis,
+export function createConnectionRoutes({ configView, load, aiTableStatus, checkFeishu, notices, intakeStatus, newFriendStatus, notifySettings, customerAnalysis,
   collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload,
   fetchImpl, archiveHome, workerHome, workerPort, workerLogStatus, syncStatus, hostArchiveCollection = true }) {
   async function status() {
     const [services, feishu] = await Promise.all([
-      connectionStatus({ leads: load(), fetchImpl, archiveHome, workerHome, workerLogStatus, readSyncConfig, hostCollection: hostArchiveCollection, syncStatus }), checkFeishu(),
+      connectionStatus({ leads: load(), aiTable: aiTableStatus?.(), fetchImpl, archiveHome, workerHome, workerLogStatus, readSyncConfig, hostCollection: hostArchiveCollection, syncStatus }), checkFeishu(),
     ]);
     return { ...services, feishu: { ...services.feishu, ...feishu },
       notifications: notices.status(), intake: intakeStatus(), analysisCalls: customerAnalysis.status(),

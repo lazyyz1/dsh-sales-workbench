@@ -3,6 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { dailyFirstResponseFields, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createWorkbenchConfig, masterKeyFile } from '../sales-inbox/workbench-config.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
@@ -284,6 +285,39 @@ test('persisted master key encrypts configuration and can be reopened under the 
   assert.ok(!readFileSync(join(folder, masterKeyFile)).includes(Buffer.from(secret)));
   assert.equal(keyStore.get('model').apiKey, secret);
   assert.equal(createWorkbenchConfig(folder, { env: {}, readOnly: true }).get('model').apiKey, secret);
+});
+
+test('explicit table checks use the mapped customer ID, edit permission and independent daily target; changing targets invalidates results', async t => {
+  const targets = { tenantKey, aiTable: { enabled: true, at: '19:15', base: 'customerBase', table: 'customers',
+    fieldMap: { 客户编号: '工作台编号' } }, daily: { base: 'dailyBase', table: 'daily' } };
+  let writable = false, idColumn = '';
+  const app = fixture(t, { env: { DSH_SALES_FEISHU_APP_ID: appId, DSH_SALES_FEISHU_APP_SECRET: secret }, network: async resource => {
+    const url = new URL(resource);
+    if (url.pathname.endsWith('/tenant_access_token/internal')) return Response.json({ code: 0, tenant_access_token: 'token', expire: 7200 });
+    if (url.pathname.endsWith('/customerBase/tables/customers/fields')) return ok({ items: [{ field_name: idColumn, type: 1 }] });
+    if (url.pathname.endsWith('/dailyBase/tables/daily/fields')) {
+      const types = { text: 1, number: 2, datetime: 5 };
+      return ok({ items: Object.entries({ ...dailyUploadFields, ...dailyFirstResponseFields })
+        .map(([field_name, type]) => ({ field_name, type: types[type] })) });
+    }
+    assert.ok(url.pathname.endsWith('/permissions/customerBase/members/auth'), url.href);
+    assert.equal(url.searchParams.get('action'), 'edit');
+    return ok({ auth_result: writable });
+  } });
+  app.settings.setMany({ feishuTargets: targets });
+  const admin = app.login('admin', { admin: true });
+  const check = () => jsonOf(app.team('setup', admin, { step: 'tables', action: 'check' }));
+  const missing = await check();
+  assert.deepEqual(missing.checks.map(row => [row.id, row.status]), [['customers', 'warn'], ['daily', 'ok'], ['writable', 'warn']]);
+  assert.match(missing.checks[0].message, /工作台编号/);
+  writable = true;
+  idColumn = '工作台编号';
+  const ready = await check();
+  assert.equal(ready.status, 'ok');
+  app.settings.setMany({ feishuTargets: { ...targets, daily: { base: 'dailyBase', table: 'other' } } });
+  const changed = (await jsonOf(app.team('setup', admin))).steps.find(step => step.id === 'tables');
+  assert.equal(changed.status, 'todo');
+  assert.notEqual(changed.version, ready.version);
 });
 
 test('checks success and failure for all wizard steps, provisions tables and corrects missing fields', async t => {

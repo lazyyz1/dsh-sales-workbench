@@ -18,7 +18,7 @@
           (newFriendGroup.awaitingReceipt ? ' · 待确认 ' + newFriendGroup.awaitingReceipt + ' 条' : ''), { role: 'status' }),
         analysisCalls && caption('今日统一分析 ' + analysisCalls.calls + ' 次 · 失败 ' + analysisCalls.failures +
           ' 次 · 平均耗时 ' + analysisCalls.averageMs + ' 毫秒'),
-        intake && h('details', null, h('summary', null, '新客户 · 飞书主表 ' + intake.uploads.pending +
+        intake && h('details', null, h('summary', null, '新客户 · ' + (feishu?.aiTableOnly ? '客户跟进总表 ' : '飞书主表 ') + intake.uploads.pending +
           ' · 企微回调 ' + intake.callbacks.pending),
           h('ul', null, ...[...intake.uploads.recent, ...intake.callbacks.recent].map((job, index) =>
             h('li', { key: job.customerId || job.type + ':' + index },

@@ -81,23 +81,69 @@ test('grading runs on chats only: pending, silent, small talk, AI with quotes, h
   assert.deepEqual([grading.view(leads[3]).grade, grading.view(leads[3]).source], ['B', '人工']);
 });
 
-test('a model failure is not retried until the chat changes', async t => {
-  const dir = mkdtempSync(join(tmpdir(), 'chat-grading-fail-'));
+function retryFixture(t, generate) {
+  const dir = mkdtempSync(join(tmpdir(), 'chat-grading-retry-'));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  let now = base, calls = 0;
   const lead = { id: 'x', enteredAt: iso(base), events: [] };
-  const chats = [say('1', '你们课程怎么收费？', base), say('2', '我们有 50 个学员', base + 1)];
-  const grading = createChatGrading({ storage: initializeWorkbench(dir), load: () => [lead], readMessages: () => chats, now: () => now, logger: {},
-    async generate() { calls++; return { result: { grade: 'A', evidence: [] } }; } });
-  await grading.tick();
-  now += 6 * 60000;
-  await grading.tick();
-  assert.equal(calls, 1);
-  assert.equal(grading.view(lead).grade, '待评估');
-  chats.push(say('3', '下周可以约时间聊方案', base + 2));
-  now += 6 * 60000;
-  await grading.tick();
-  assert.equal(calls, 2);
+  const chats = [say('1', '你们课程怎么收费？', base)];
+  let clock = base, calls = 0;
+  const grading = createChatGrading({ storage: initializeWorkbench(dir), load: () => [lead], readMessages: () => chats,
+    now: () => clock, scanEvery: 0, logger: {}, generate: () => generate(++calls) });
+  return { grading, lead, chats, calls: () => calls, tick(ms = 0) { clock += ms; return grading.tick(); } };
+}
+
+test('quota and network failures back off to six hours then grade the same chat', async t => {
+  const f = retryFixture(t, n => {
+    if (n <= 5) throw Error(n === 1 ? 'quota' : 'network');
+    return { result: { grade: 'A', evidence: [{ ref: 'M1' }] } };
+  });
+  await f.tick();
+  for (const [index, delay] of [10, 30, 120, 360, 360].entries()) {
+    assert.equal(f.grading.records.get('x').attempts, index + 1);
+    await f.tick(delay * 60000 - 1);
+    assert.equal(f.calls(), index + 1);
+    await f.tick(1);
+  }
+  assert.equal(f.grading.view(f.lead).grade, 'A');
+  assert.equal(f.grading.records.get('x').retryAt, null);
+});
+
+test('invalid output retries three times at 24h intervals and shows a reason until the chat changes', async t => {
+  const f = retryFixture(t, () => ({ result: { grade: 'A', evidence: [] } }));
+  await f.tick();
+  for (let i = 1; i <= 3; i++) {
+    await f.tick(day - 1);
+    assert.equal(f.calls(), i);
+    await f.tick(1);
+  }
+  await f.tick(7 * day);
+  assert.equal(f.calls(), 4);
+  assert.match(f.grading.view(f.lead).reason, /未返回有效评级/);
+  f.chats.push(say('2', '下周可以约时间聊方案', base + 1));
+  await f.tick();
+  assert.equal(f.calls(), 5);
+  assert.equal(f.grading.records.get('x').invalidAttempts, 1);
+});
+
+test('an old failed signature without a terminal reason becomes eligible after upgrade', async t => {
+  const f = retryFixture(t, () => ({ result: { grade: 'B', evidence: [{ ref: 'M1' }] } }));
+  f.grading.scan();
+  const old = f.grading.records.get('x');
+  f.grading.records.set('x', { signature: old.signature, failedSignature: old.signature, customerCount: 1 });
+  await f.tick();
+  assert.equal(f.grading.view(f.lead).grade, 'B');
+});
+
+test('NO_MODEL leaves attempts untouched and the next scan can grade', async t => {
+  const f = retryFixture(t, n => {
+    if (n === 1) throw Object.assign(Error(), { code: 'NO_MODEL' });
+    return { result: { grade: 'B', evidence: [{ ref: 'M1' }] } };
+  });
+  await f.tick();
+  assert.equal(f.grading.records.get('x').attempts, 0);
+  assert.equal(f.grading.records.get('x').retryAt, null);
+  await f.tick();
+  assert.equal(f.grading.view(f.lead).grade, 'B');
 });
 
 test('the customer table takes the chat grade, basis, source, time and change, and skips missing columns', async t => {

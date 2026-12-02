@@ -125,6 +125,15 @@ test('the Core service runs preflight and startup through the same configured No
   assert.match(launch, /^node=\$\{DSH_NODE:-\/usr\/bin\/node\}\nbash "\$here\/preflight.sh" core\nexec "\$node" "\$root\/sales-inbox\/server.mjs" --data-dir "\$DSH_SALES_LAB_DATA" --config "\$DSH_SALES_CORE_CONFIG"$/m);
 });
 
+test('enabling the office gateway links its start, stop and restart to Core', () => {
+  const gateway = read('systemd/dsh-office-gateway.service');
+  for (const directive of ['After', 'Requires', 'PartOf', 'WantedBy']) {
+    assert.ok(gateway.split('\n').some(line => line.startsWith(directive + '=') &&
+      line.slice(directive.length + 1).trim().split(/\s+/).includes('dsh-sales-core.service')), directive);
+  }
+  assert.match(gateway, /^Restart=on-failure$/m);
+});
+
 test('the HTTPS Nginx server sets HSTS on all responses with no location override', () => {
   const nginx = read('nginx/sales.conf');
   assert.match(nginx, /server \{\s+listen 443 ssl;[^{}]*\n    add_header Strict-Transport-Security "max-age=31536000; includeSubDomains" always;/);

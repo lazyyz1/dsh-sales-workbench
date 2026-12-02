@@ -4,6 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { connectionStatus } from '../sales-inbox/status.mjs';
 import { createAiTableFill } from '../sales-inbox/ai-table-fill.mjs';
 import { createFeishuApi, createFeishuTransport } from '../sales-inbox/feishu-api.mjs';
 import { createScheduler } from '../sales-inbox/core/scheduler.mjs';
@@ -96,7 +97,7 @@ test('pagination only projects customer IDs, and only an update sends null deal 
         { data: { items: [{ record_id: 'rec_C-1', fields: { 客户编号: [{ text: 'C-1' }] } }], has_more: true, page_token: 'nextPage' } };
     } });
   assert.equal((await service.run()).written, 2);
-  assert.equal(requests.filter(row => row.path.includes('page_token=nextPage')).length, 2);
+  assert.equal(requests.filter(row => row.path.includes('page_token=nextPage')).length, 1);
   assert.equal(rows.get('C-1').fields.成交金额, null);
   assert.equal(rows.get('C-1').fields.成交日期, null);
   assert.equal(Object.hasOwn(rows.get('C-2').fields, '成交金额'), false);
@@ -122,7 +123,7 @@ test('an invalid or ambiguous index stops all writes and leaves the daily run in
   }
 });
 
-test('basics holds the same lock as a full run and no concurrent path creates the same lead', async t => {
+test('concurrent basics and full fill serialize index and creation for the same lead', async t => {
   const entered = deferred();
   const read = deferred();
   let held = false;
@@ -137,12 +138,39 @@ test('basics holds the same lock as a full run and no concurrent path creates th
   await entered.promise;
   const run = service.run();
   assert.equal(service.status().running, true);
-  await service.basics();
+  const another = service.basics();
   assert.equal(requests.length, 1);
   read.resolve();
-  await Promise.all([basics, run]);
+  await Promise.all([basics, run, another]);
   assert.equal(requests.filter(row => row.path.endsWith('/batch_create')).length, 1);
   assert.equal(requests.filter(row => row.path.endsWith('/batch_update')).length, 1);
+});
+
+test('a confirmed create remains linked while the next search still returns an empty index', async t => {
+  const { service, requests } = makeFixture(t, { handle: path => matchesSearch(path)
+    ? { data: { items: [], has_more: false } } : undefined });
+  await service.run();
+  await service.basics();
+  assert.equal(requests.filter(row => row.path.endsWith('/batch_create')).length, 1);
+  assert.match(service.recordUrl('C-1'), /record=rec_C-1$/);
+});
+
+test('basics creates a new arrival while the full fill is waiting for analysis', async t => {
+  const entered = deferred(), resume = deferred();
+  const leads = [fixtureLead()];
+  const { service, requests } = makeFixture(t, { leads, hasModel: () => true, analysis: {
+    latest: () => null, async analyze() { entered.resolve(); await resume.promise; return {}; },
+  } });
+  const full = service.run();
+  await entered.promise;
+  leads.push({ ...fixtureLead(), id: 'C-2' });
+  await service.basics();
+  assert.match(service.recordUrl('C-2'), /record=rec_C-2$/);
+  assert.equal(service.status().running, true);
+  resume.resolve();
+  await full;
+  assert.equal(requests.filter(row => row.path.endsWith('/batch_create')).length, 1);
+  assert.match(service.recordUrl('C-1'), /record=rec_C-1$/);
 });
 
 test('basics backs off after failed reads, resets after success, and retries a failed transfer update', async t => {
@@ -266,6 +294,13 @@ test('setup checks an independent daily Base even when the primary Base is absen
   provision: false, signal: new AbortController().signal });
   assert.deepEqual(paths, ['/bitable/v1/apps/daily/tables/tblDaily/fields?page_size=100']);
   assert.deepEqual(result, ['还没有连接数据表', '', '还没有连接数据表']);
+});
+
+test('aiTable connection counts only failed writes and uses the last confirmed batch timestamp', async () => {
+  const leads = ['同步中', '已同步', '权限不足'].map(feishuSync => ({ wecom: {}, feishuSync, events: [{ at: '2026-12-02' }] }));
+  const status = aiTable => connectionStatus({ leads, aiTable, hostCollection: false, readSyncConfig: () => ({}) });
+  assert.deepEqual((await status({})).feishu, { leads: 3, synced: 1, failed: 1, lastWrite: null });
+  assert.equal((await status({ lastWrite: '2026-11-30' })).feishu.lastWrite, '2026-11-30');
 });
 
 test('connection checks use the separate daily Base and the daily table gets its own linked URL', async () => {

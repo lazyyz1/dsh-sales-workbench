@@ -24,7 +24,7 @@ const blankReport = { metrics: {}, activity: {} };
 
 function memoryStorage() {
   const docs = new Map();
-  return { doc(name) {
+  return { transaction: fn => fn(), doc(name) {
     if (!docs.has(name)) docs.set(name, new Map());
     const data = docs.get(name);
     return { get: key => data.get(key), set: (key, value) => data.set(key, value), entries: () => [...data] };
@@ -274,7 +274,8 @@ test('group notice runs after readback, survives send failure, dedupes versions 
   const sent = [], warnings = [];
   let fail = true;
   let chatId = 'oc_daily_fixture';
-  const config = { storage, readSyncConfig: () => ({ notify: { feishu: { dailyChatId: chatId } } }),
+  let clock = now();
+  const config = { storage, now: () => clock, readSyncConfig: () => ({ notify: { feishu: { dailyChatId: chatId } } }),
     logger: { warn: (...args) => warnings.push(args) }, async sendFeishuGroupText(args) {
       assert.match(remote.requests.at(-1).path, /\/records\/search\?/);
       sent.push(args);
@@ -289,12 +290,20 @@ test('group notice runs after readback, survives send failure, dedupes versions 
   assert.equal(first.receipt.recordId, 'rec1');
   assert.equal(warnings.length, 1);
   fail = false;
+  const resumed = salesFixture({ storage, dailyUpload: service, notifyDaily: createDailyGroupNotice(config) });
+  await resumed.daily.tick();
+  assert.equal(sent.length, 1);
+  clock += 60000;
+  await resumed.daily.tick();
+  await resumed.daily.tick();
+  assert.equal(sent.length, 2);
   const retried = await upload();
   assert.deepEqual(retried.groupNotice, { ok: true });
   assert.equal(retried.receipt.version, first.receipt.version);
   assert.equal(sent[0].idempotencyKey, sent[1].idempotencyKey);
   const key = createHash('sha256').update(chatId + '|' + oldOwner.id + '|' + day + '|' + first.receipt.version).digest('hex').slice(0, 32);
   assert.equal(sent[1].idempotencyKey, 'daily-upload-' + key);
+  assert.equal(storage.doc('daily-group-notices').get(sent[1].idempotencyKey).version, first.receipt.version);
   for (const text of [day, '甲', '新加好友', '跟进客户', '有效沟通', '约了时间', '完成诊断', '成交 1 单', '¥10.3', '¥1.5',
     '已回复新客户', '平均回复', '超时没回', 'https://fixture.test/base/daily?table=tblDaily']) assert.ok(sent[1].text.includes(text));
   await Promise.all([upload(), createDailyGroupNotice(config)(oldOwner, day, first.receipt)]);
@@ -307,4 +316,20 @@ test('group notice runs after readback, survives send failure, dedupes versions 
   chatId = '';
   assert.equal((await upload()).groupNotice, undefined);
   assert.equal(sent.length, 3);
+});
+
+test('unconfirmed daily group delivery past the UUID window stays visible and is never posted again', async () => {
+  const storage = memoryStorage();
+  let at = now(), calls = 0;
+  const config = { storage, now: () => at, logger: {}, readSyncConfig: () => ({ notify: { feishu: { dailyChatId: 'oc_daily' } } }),
+    async sendFeishuGroupText() { calls++; throw Error('回执超时'); } };
+  const receipt = { version: 'v1', target: 'daily', confirmedFields: {} };
+  const notice = createDailyGroupNotice(config);
+  await notice(oldOwner, day, receipt);
+  assert.equal(notice.status(oldOwner.id, day, receipt.version), 'pending');
+  at += 60 * 60000;
+  await notice.retry(() => false, () => receipt);
+  assert.equal(notice.status(oldOwner.id, day, receipt.version), 'failed');
+  await notice(oldOwner, day, receipt);
+  assert.equal(calls, 1);
 });
