@@ -476,7 +476,9 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
           DEVICE_REVOKED: 'device-revoked', COLLECTOR_UPGRADE_REQUIRED: 'upgrade-required', ACCOUNT_MISMATCH: 'wrong-account',
           SOURCE_CONFLICT: 'source-unconfirmed', COLLECTION_TIMEOUT: 'collector-busy', COLLECTOR_BUSY: 'collector-busy',
         }[error.code];
-        result = reason ? skipped(reason) : failed('collect-failed');
+        if (reason === 'archive-start-failed') {
+          result = { ...failed(reason), detail: String(error.detail || error.message || '').slice(0, 240) };
+        } else result = reason ? skipped(reason) : failed('collect-failed');
       }
       if (Object.hasOwn(collectionIssues, result.reason)) logOnce(state, result.reason);
       const report = { ...result, uploaded: counts.uploaded, pendingClaim: counts.pending.size, pendingRepair: counts.repair, workHours: config.workHours };

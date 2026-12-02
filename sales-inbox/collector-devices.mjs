@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { RequestError } from './core/request-error.mjs';
 import {
   collectorDeviceProtocolVersion,
+  collectorGuide,
   collectorStatuses,
   globalCircuitTripDevices,
   isNewerVersion,
@@ -199,13 +200,21 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     });
   }
 
+  function startupFailedDevices(tenantKey) {
+    return records.entries().filter(([, row]) => row.tenant === tenantKey && current(row) &&
+      row.state === 'archive-start-failed' && !row.circuitBreaker?.tripped)
+      .map(([id, row]) => ({ id, name: row.name, personName: directory.get(row.personId)?.name,
+        guide: collectorGuide(row.state, row.lastFailure?.detail) }));
+  }
+
   function list(personId) {
     return records.entries().filter(([, row]) => row.personId === personId && (row.signingKey || row.pairedAt != null)).map(([id, row]) => {
       const state = current(row) ? row.circuitBreaker?.tripped ? 'circuit-open' : row.state || 'pairing' : 'revoked';
       const display = state === 'ok' ? row.pendingRepair ? 'pending-repair' : row.reviewRequired ? 'review-required' : state : state;
-      const [label, help, color] = collectorStatuses[display];
       const disconnected = state !== 'revoked' && state !== 'circuit-open' && deviceOffline(row);
-      const [status, guide, tone] = disconnected ? collectorStatuses.offline : [label, help, color];
+      const visible = disconnected ? 'offline' : display;
+      const [status, , tone] = collectorStatuses[visible];
+      const guide = collectorGuide(visible, row.lastFailure?.detail);
       return { id, name: row.name, state: disconnected ? 'offline' : state, status, guide, color: tone,
         pairedAt: row.pairedAt, lastReportAt: row.lastReportAt, lastHeartbeatAt: heartbeatAt(row),
         lastSuccessAt: row.lastSuccessAt, evidenceCutoffAt: row.evidenceCutoffAt ?? null,
@@ -352,7 +361,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     const { state, uploaded, pendingClaim, pendingRepair, evidenceCutoffAt, reviewRequired = false } = body || {};
     if (!Object.hasOwn(collectorStatuses, state) || !count(uploaded) || !count(pendingClaim) ||
         (pendingRepair != null && !count(pendingRepair)) || (evidenceCutoffAt != null && !count(evidenceCutoffAt)) ||
-        typeof reviewRequired !== 'boolean') {
+        typeof reviewRequired !== 'boolean' || (state === 'archive-start-failed' && body.detail !== undefined && typeof body.detail !== 'string')) {
       throw new RequestError(400, '采集状态有误');
     }
     const success = state === 'ok';
@@ -395,6 +404,8 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         pendingClaim: success ? pendingClaim : pendingClaim || row.pendingClaim || 0,
         reviewRequired: success ? reviewRequired || Boolean(batchReceipt?.outstandingClaims) : reviewRequired || Boolean(row.reviewRequired), pendingRepair: pendingRepair ?? row.pendingRepair,
         interval, lastReportAt: at, lastHeartbeatAt: at,
+        ...(state === 'archive-start-failed' && { lastFailure: { state, detail: (body.detail || '').slice(0, 240), at } }),
+        ...(success && { lastFailure: undefined }),
         ...(wecomVersion && { wecomVersion }),
         ...(newTrip && { circuitBreaker: breaker }),
         manualCollection: recordManualCollection(row.manualCollection, breaker ? 'circuit-open' : state, at, uploaded, pendingClaim),
@@ -658,7 +669,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   }
   return { issue, begin, pairing, claim, authenticate, revoke, list, authorizeSource, confirmSource, rejectSource, heartbeat, report, evidence, download, update,
     observeAccount, approveAccount, accountSyncRequested, requestSync, manualSyncRequested,
-    circuitStatus, resetCircuitBreaker, circuitAlerts, globalBreakerFor, trippedDevices,
+    circuitStatus, resetCircuitBreaker, circuitAlerts, globalBreakerFor, trippedDevices, startupFailedDevices,
     release, readRelease, downloadStatus, prepareInstaller, downloadInstaller, installProgress,
     memberName: row => names.get(nameKey(row)),
   };

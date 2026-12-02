@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
+import { spawn } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { once } from 'node:events';
+import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -10,7 +11,7 @@ import test from 'node:test';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createCollectionSchedule, scheduledTimestamp } from '../sales-inbox/collector/schedule.mjs';
 import { createCollectorAssistant } from '../sales-inbox/collector/assistant.mjs';
-import { collectorDeviceProtocolVersion as collectorProtocolVersion, normalInterval, normalizeCollectorSettings } from '../sales-inbox/collector/protocol.mjs';
+import { collectorDeviceProtocolVersion as collectorProtocolVersion, collectorProtocolVersion as payloadVersion, normalInterval, normalizeCollectorSettings } from '../sales-inbox/collector/protocol.mjs';
 import { archiveFailureCode, createArchiveRuntime } from '../sales-inbox/collector/archive-runtime.mjs';
 import { createAutomaticCollection, createCollectionLock } from '../sales-inbox/collector/automatic-collection.mjs';
 import { collectionFreshness } from '../sales-inbox/employee-collection-status.mjs';
@@ -293,6 +294,84 @@ test('local circuit breaker stops archive immediately, trips on WeCom version up
   assert.equal(device.lastWeComVersion, wecomVersion);
 });
 
+test('startup failures reach disk, server and admin without counting toward the circuit; incompatible still trips immediately', async t => {
+  const app = appFixture(t);
+  const seller = app.login('seller-start', '销售');
+  const admin = app.login('admin-start', '管理员', true);
+  const { id, token } = await app.pair(seller, 'NEW-PC');
+  const archive = syntheticArchive(t);
+  const records = app.storage.doc('collector-devices');
+  const device = { origin, token, installation: 'fixture-start', consecutiveCollectFailures: 0 };
+  let code;
+  const diagnostic = '采集组件启动后立即退出（退出码 17）。启动日志：server_prepare_started';
+  const reports = [];
+  const agent = createCollectorAssistant({
+    root: archive.folder, archiveHome: archive.archiveHome, device, version: '1.3.3',
+    storage: { write: async () => {} }, now: app.now, jitterMs: 0, log: () => {},
+    checkClient: async () => ({ running: true, loggedIn: true }),
+    checkCollector: async () => 'idle',
+    discoverAccounts: () => [{ id: fixtureSource, directory: 'fixture' }],
+    async collect() { throw Object.assign(new Error(diagnostic), { code }); },
+    fetchImpl(url, init) {
+      const body = JSON.parse(init.body);
+      if (body.action === 'report') reports.push(body);
+      return app.core.routes.get('/sales/team-api')(new Request(url, init));
+    },
+  });
+  for (code of ['ARCHIVE_START_FAILED', 'ARCHIVE_START_FAILED', 'ARCHIVE_PORT_IN_USE']) {
+    await agent.tick(true);
+    assert.equal(device.consecutiveCollectFailures, 0);
+    assert.equal(device.circuitBreaker, undefined);
+    assert.equal(agent.status, 'archive-start-failed');
+    const status = JSON.parse(readFileSync(join(archive.folder, 'status.json'), 'utf8'));
+    assert.equal(status.label, '采集组件未启动');
+    assert.equal(status.detail, diagnostic);
+    assert.ok(status.guide.includes(diagnostic));
+    assert.equal(reports.at(-1).state, 'archive-start-failed');
+    assert.equal(reports.at(-1).detail, diagnostic);
+    assert.deepEqual(records.get(id).lastFailure, { state: 'archive-start-failed', detail: diagnostic, at: app.now() });
+  }
+  const view = async user => (await app.request('collector', { user })).json();
+  const employee = await view(seller);
+  assert.equal(employee.devices[0].state, 'archive-start-failed');
+  assert.ok(employee.devices[0].guide.includes(diagnostic));
+  assert.equal(employee.startupFailedDevices, undefined);
+  const manager = await view(admin);
+  assert.equal(manager.startupFailedDevices[0].id, id);
+  assert.ok(manager.startupFailedDevices[0].guide.includes(diagnostic));
+  assert.deepEqual(manager.trippedDevices, []);
+
+  code = 'INCOMPATIBLE';
+  await agent.tick(true);
+  assert.equal(agent.status, 'circuit-open');
+  assert.equal(device.circuitBreaker.reason, 'incompatible');
+  assert.equal(records.get(id).circuitBreaker.reason, 'incompatible');
+});
+
+test('startup detail is optional, bounded on intake and cleared by a verified ok report', async t => {
+  const app = appFixture(t);
+  const seller = app.login('seller-diagnostic', '销售');
+  const { id, token } = await app.pair(seller, 'PC');
+  const post = (action, body) => app.request('collector-device', { token, body: { action, collectorProtocolVersion, ...body } });
+  const report = fields => post('report', { state: 'archive-start-failed', uploaded: 0, pendingClaim: 0, ...fields });
+  const row = () => app.storage.doc('collector-devices').get(id);
+  assert.equal((await report({})).status, 200);
+  assert.equal(row().lastFailure.detail, '');
+  assert.equal((await report({ detail: 5 })).status, 400);
+  assert.equal((await report({ detail: '测'.repeat(300) })).status, 200);
+  assert.equal(row().lastFailure.detail, '测'.repeat(240));
+  assert.equal((await report({ state: 'ok' })).status, 403);
+  assert.ok(row().lastFailure);
+  const source = sha('pc');
+  const verified = await post('verify', { source, observed: { userId: seller.userId }, archiveCutoffAt: app.now() });
+  assert.equal(verified.status, 200);
+  const { firstBackfill } = await verified.json();
+  assert.equal((await post('onboard', { payload: { action: 'confirm', collectorProtocolVersion: payloadVersion, source } })).status, 200);
+  assert.equal((await report({ state: 'ok', firstBackfill: { ...firstBackfill, receiptId: randomUUID() }, evidenceCutoffAt: firstBackfill.cutoff })).status, 200);
+  assert.equal(row().state, 'ok');
+  assert.equal(row().lastFailure, undefined);
+});
+
 test('two tripped devices trigger global company circuit breaker, Feishu alert, and Boss Board danger alert', async t => {
   const app = appFixture(t, Date.parse('2026-11-28T18:35:00+08:00'));
   const boss = app.login('boss-cb', '老板', true);
@@ -392,7 +471,7 @@ test('ordinary failures and duplicate reports cannot escalate a circuit or clear
   const devices = app.storage.doc('collector-devices');
   const report = (device, state, breaker) => app.request('collector-device', { token: device.token,
     body: { action: 'report', collectorProtocolVersion, state, uploaded: 0, pendingClaim: 0, circuitBreaker: breaker } });
-  await report(ordinary, 'circuit-open', { reason: 'repeated-collect-failure', trippedAt: app.now() + 86400000 });
+  await report(ordinary, 'circuit-open', { reason: 'repeated-collect-failure', detail: 'WeComArchive 启动后 30 秒仍未监听 127.0.0.1:62481', trippedAt: app.now() + 86400000 });
   await report(rejected, 'circuit-open', { reason: 'archive-rejected', trippedAt: 1, resetSeq: 0 });
   const first = devices.get(rejected.id).circuitBreaker.trippedAt;
   assert.equal(first, app.now());
@@ -412,6 +491,9 @@ test('ordinary failures and duplicate reports cannot escalate a circuit or clear
   await app.request('collector', { user: admin, body: { action: 'reset-circuit', id: rejected.id } });
   assert.equal((await report(rejected, 'circuit-open', { reason: 'archive-rejected', resetSeq: 0 })).status, 200);
   assert.equal(devices.get(rejected.id).circuitBreaker, undefined);
+  assert.equal(devices.get(ordinary.id).circuitBreaker.tripped, true);
+  assert.equal((await app.request('collector', { user: admin, body: { action: 'reset-circuit', id: ordinary.id } })).status, 200);
+  assert.equal(devices.get(ordinary.id).circuitBreaker, undefined);
 });
 
 test('disabled local breaker lets an updated WeCom read proceed, while a server circuit stops an in-flight read', async t => {
@@ -558,6 +640,69 @@ test('desktop resumes archived uploads while WeCom is closed and retries rejecte
   assert.equal(batches[2].messages[0].id, batches[0].messages[0].id);
 });
 
+async function startupFixture(t, spawnArchive, startupTimeoutMs = 5000) {
+  const listener = createServer().listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  const archiveAddress = '127.0.0.1:' + listener.address().port;
+  await new Promise(resolve => listener.close(resolve));
+  const runtime = createArchiveRuntime({ archiveAddress, archiveExecutable: process.execPath, isolated: true, spawnArchive, startupTimeoutMs });
+  // Windows keeps the child's working directory open until the process exits.
+  t.after(() => runtime.stop());
+  return { runtime, archiveHome: tempDir(t) };
+}
+
+test('early archive exit retries only once and reports the final exit code and only three event names', async t => {
+  let launches = 0;
+  const { runtime, archiveHome } = await startupFixture(t, (exe, args, options) =>
+    spawn(exe, ['-e', 'process.exit(' + (++launches + 15) + ')'], options));
+  const logs = join(archiveHome, 'serverData', 'logs', 'server');
+  mkdirSync(logs, { recursive: true });
+  const day = new Date();
+  const date = [day.getFullYear(), day.getMonth() + 1, day.getDate()].map(n => String(n).padStart(2, '0')).join('-');
+  writeFileSync(join(logs, date + '.log'), ['old_event', 'server_prepare_started', 'server_config_ready', 'server_ready']
+    .map(event => '12:34\t' + event + '\tpath=private').join('\r\n') + '\r\n');
+  await assert.rejects(runtime.ensureServer(archiveHome), { code: 'ARCHIVE_START_FAILED',
+    detail: '采集组件启动后立即退出（退出码 17）。启动日志：server_prepare_started、server_config_ready、server_ready' });
+  assert.equal(launches, 2);
+});
+
+test('archive spawn denial reports the system code without retrying or exposing the raw message', async t => {
+  let launches = 0;
+  const { runtime, archiveHome } = await startupFixture(t, () => {
+    launches++;
+    const child = new EventEmitter();
+    queueMicrotask(() => child.emit('error', Object.assign(new Error('private path'), { code: 'EACCES' })));
+    return child;
+  });
+  await assert.rejects(runtime.ensureServer(archiveHome), { code: 'ARCHIVE_START_FAILED',
+    detail: 'Windows 或安全软件阻止了采集组件启动（EACCES）。无启动日志' });
+  assert.equal(launches, 1);
+});
+
+test('the retry can recover when its own process becomes healthy', async t => {
+  let launches = 0;
+  const { runtime, archiveHome } = await startupFixture(t, (exe, args, options) => {
+    const port = Number(options.env.WECOM_ARCHIVE_SERVER_LISTEN.split(':')[1]);
+    const script = ++launches === 1 ? 'process.exit(17)'
+      : `require('node:http').createServer((req, res) => res.end('{}')).listen(${port}, '127.0.0.1')`;
+    return spawn(exe, ['-e', script], options);
+  }, 10000);
+  assert.deepEqual(await runtime.ensureServer(archiveHome), { started: true });
+  assert.equal(launches, 2);
+  assert.deepEqual(await runtime.ensureServer(archiveHome), { started: false });
+});
+
+test('a live archive that misses the readiness deadline reports a timeout without relaunching', async t => {
+  let launches = 0;
+  const { runtime, archiveHome } = await startupFixture(t, (exe, args, options) => {
+    launches++;
+    return spawn(exe, ['-e', 'setInterval(() => {}, 1000)'], options);
+  }, 100);
+  await assert.rejects(runtime.collectNow({ archiveHome }), { code: 'ARCHIVE_START_FAILED',
+    detail: '采集组件已启动但 0.1 秒内未就绪，可能被安全软件扫描或拦截。无启动日志' });
+  assert.equal(launches, 1);
+});
+
 test('desktop refuses an unowned archive listener even if it answers health checks', async t => {
   const paths = [];
   const listener = createServer((req, res) => { paths.push(req.url); res.end('{}'); }).listen(0, '127.0.0.1');
@@ -567,7 +712,7 @@ test('desktop refuses an unowned archive listener even if it answers health chec
     archiveAddress: '127.0.0.1:' + listener.address().port, archiveExecutable: 'fixture-archive.exe', isolated: true,
   });
   await assert.rejects(runtime.collectNow({ archiveHome: tempDir(t) }), { code: 'ARCHIVE_PORT_IN_USE' });
-  assert.equal(await runtime.collectorAvailability(tempDir(t)), 'unavailable');
+  await assert.rejects(runtime.collectorAvailability(tempDir(t)), { code: 'ARCHIVE_PORT_IN_USE' });
   assert.deepEqual(paths, ['/api/v1/health', '/api/v1/health']);
   assert.equal(listener.listening, true);
 });

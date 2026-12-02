@@ -2,6 +2,7 @@ import { execFile, spawn } from 'node:child_process';
 import { setTimeout as wait } from 'node:timers/promises';
 import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
+import { open } from 'node:fs/promises';
 import { createConnection } from 'node:net';
 import { join } from 'node:path';
 
@@ -15,7 +16,28 @@ export function archiveFailureCode(status, detail = '') {
   return 'ARCHIVE_REQUEST_FAILED';
 }
 
-export function createArchiveRuntime({ archiveAddress, hideScript, isolated, archiveExecutable }) {
+async function startupFailure(archiveHome, message) {
+  const today = new Date();
+  const date = [today.getFullYear(), today.getMonth() + 1, today.getDate()].map(n => String(n).padStart(2, '0')).join('-');
+  const events = [];
+  let file;
+  try {
+    file = await open(join(archiveHome, 'serverData', 'logs', 'server', date + '.log'));
+    for await (const line of file.readLines()) {
+      if (!line.trim()) continue;
+      const event = line.split('\t', 2)[1];
+      events.push(/^[a-zA-Z][a-zA-Z0-9_-]*$/.test(event || '') ? event.slice(0, 60) : '');
+      if (events.length > 3) events.shift();
+    }
+  } catch { /* A blocked or newly installed component may have no readable log. */ }
+  finally { await file?.close().catch(() => {}); }
+  const names = events.filter(Boolean).join('、');
+  const detail = (message + '。' + (names ? '启动日志：' + names : '无启动日志')).slice(0, 240);
+  return Object.assign(new Error(detail), { code: 'ARCHIVE_START_FAILED', detail });
+}
+
+export function createArchiveRuntime({ archiveAddress, hideScript, isolated, archiveExecutable,
+  startupTimeoutMs = 90000, spawnArchive = spawn }) {
   const ARCHIVE_BASE = 'http://' + archiveAddress;
   const address = new URL(ARCHIVE_BASE);
   const sleep = ms => wait(ms);
@@ -66,9 +88,10 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
     return response.json();
   }
 
-  async function isServerUp() {
+  async function isServerUp(signal) {
     try {
-      const response = await fetch(`${ARCHIVE_BASE}/api/v1/health`, { signal: AbortSignal.timeout(2000) });
+      const timeout = AbortSignal.timeout(2000);
+      const response = await fetch(`${ARCHIVE_BASE}/api/v1/health`, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       return response.ok;
     } catch {
       return false;
@@ -101,7 +124,6 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
   // windowsHide 只压得住控制台，Tauri 的窗口得再调一次 ShowWindow(SW_HIDE) 收掉
   async function launchArchive(archiveHome) {
     const exe = archiveExecutable || join(archiveHome, 'WeComArchive.exe');
-    if (!existsSync(exe)) throw new Error('找不到 WeComArchive.exe');
     const env = isolated ? {
       ...process.env,
       WECOM_ARCHIVE_SERVER_LISTEN: archiveAddress,
@@ -109,20 +131,28 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
       WECOM_ARCHIVE_SERVER_ALLOW_REMOTE: 'false',
       WEBVIEW2_USER_DATA_FOLDER: join(archiveHome, 'webview2'),
     } : process.env;
-    const child = spawn(exe, [], { cwd: archiveHome, env, detached: !archiveExecutable, stdio: 'ignore', windowsHide: true });
-    await new Promise((resolve, reject) => {
-      child.once('spawn', resolve);
-      child.once('error', reject);
-    });
+    let child;
+    try {
+      child = spawnArchive(exe, [], { cwd: archiveHome, env, detached: !archiveExecutable, stdio: 'ignore', windowsHide: true });
+      await new Promise((resolve, reject) => {
+        child.once('spawn', resolve);
+        child.once('error', reject);
+      });
+    } catch (error) {
+      const code = /^[A-Z][A-Z0-9_]*$/.test(error.code || '') ? error.code : 'UNKNOWN';
+      throw await startupFailure(archiveHome, code === 'ENOENT' ? '找不到采集组件或启动目录（ENOENT）'
+        : `Windows 或安全软件阻止了采集组件启动（${code}）`);
+    }
     if (archiveExecutable) owned = child;
     child.unref();
     hideArchiveWindow(child.pid);
+    return child;
   }
 
   function hideArchiveWindow(pid) {
     // 内联 -Command 里的 Add-Type 会被引号转义打坏，改成跑独立脚本文件
     const scriptPath = hideScript;
-    if (!existsSync(scriptPath)) return;
+    if (!scriptPath || !existsSync(scriptPath)) return;
     try {
       const helper = spawn(
         'powershell.exe',
@@ -135,22 +165,44 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
   }
 
   async function ensureServer(archiveHome, signal) {
-    if (await isServerUp()) {
+    signal?.throwIfAborted();
+    if (await isServerUp(signal)) {
       if (archiveExecutable && !await verifyListener(owned)) throw portOccupied();
       return { started: false };
     }
-    if (archiveExecutable && await portInUse()) throw portOccupied();
-    signal?.throwIfAborted();
-    await launchArchive(archiveHome);
-    for (let i = 0; i < 30; i += 1) {
-      await wait(1000, undefined, { signal });
-      if (owned && (owned.exitCode !== null || owned.signalCode !== null)) break;
-      if (await isServerUp()) {
-        if (archiveExecutable && !await verifyListener(owned)) throw portOccupied();
-        return { started: true };
+    const deadline = AbortSignal.timeout(startupTimeoutMs);
+    for (let attempt = 1; ; attempt++) {
+      if (archiveExecutable && await portInUse()) throw portOccupied();
+      signal?.throwIfAborted();
+      const child = await launchArchive(archiveHome);
+      const exit = new AbortController();
+      const onExit = () => exit.abort();
+      child.once('exit', onExit);
+      if (child.exitCode !== null || child.signalCode !== null) onExit();
+      const waiting = AbortSignal.any([exit.signal, deadline, ...(signal ? [signal] : [])]);
+      try {
+        while (!waiting.aborted) {
+          if (await isServerUp(waiting)) {
+            const ours = !archiveExecutable || await verifyListener(child);
+            if (waiting.aborted) break;
+            if (!ours) throw portOccupied();
+            return { started: true };
+          }
+          await wait(1000, undefined, { signal: waiting });
+        }
+      } catch (error) {
+        if (!waiting.aborted) throw error;
+      } finally {
+        child.removeListener('exit', onExit);
+      }
+      signal?.throwIfAborted();
+      if (!exit.signal.aborted) {
+        throw await startupFailure(archiveHome, `采集组件已启动但 ${startupTimeoutMs / 1000} 秒内未就绪，可能被安全软件扫描或拦截`);
+      }
+      if (attempt === 2 || deadline.aborted) {
+        throw await startupFailure(archiveHome, `采集组件启动后立即退出（退出码 ${child.exitCode ?? child.signalCode}）`);
       }
     }
-    throw Object.assign(new Error('WeComArchive 启动后 30 秒仍未监听 ' + archiveAddress), { code: 'ARCHIVE_START_FAILED' });
   }
 
   async function runCollection(token, timeoutMs, sourceRoot, { call = callApi, signal = AbortSignal.timeout(timeoutMs), cancelled } = {}) {
@@ -177,7 +229,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
 
   async function collectorAvailability(archiveHome) {
     if (!await isServerUp()) return 'offline';
-    if (archiveExecutable && !await verifyListener(owned)) return 'unavailable';
+    if (archiveExecutable && !await verifyListener(owned)) throw portOccupied();
     try {
       const progress = await readCollectionProgress(archiveHome);
       return progress.running === true ? 'busy' : progress.running === false ? 'idle' : 'unavailable';

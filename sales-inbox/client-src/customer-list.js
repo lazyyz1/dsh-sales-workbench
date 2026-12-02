@@ -74,6 +74,7 @@
       const [globalCircuit, setGlobalCircuit] = useState(null);
       const [canManageCircuit, setCanManageCircuit] = useState(false);
       const [trippedDevices, setTrippedDevices] = useState([]);
+      const [startupFailedDevices, setStartupFailedDevices] = useState([]);
       const [busy, setBusy] = useState(false);
       const [issue, setIssue] = useState('');
       const [notice, setNotice] = useState('');
@@ -91,6 +92,7 @@
           setGlobalCircuit(result.globalCircuitBreaker || null);
           setCanManageCircuit(Boolean(result.canManageCircuit));
           setTrippedDevices(Array.isArray(result.trippedDevices) ? result.trippedDevices : []);
+          setStartupFailedDevices(result.startupFailedDevices || []);
           setSelected('');
           if (body?.action === 'revoke') setNotice('已解除配对。这台电脑停止同步。');
           if (body?.action === 'reset-circuit') setNotice(body.global ? '已解除全公司全局熔断（单机异常设备需逐台排查后解除）。' : '已解除该设备安全熔断，下次定时采集或手动同步将恢复。');
@@ -155,6 +157,9 @@
           ...trippedDevices.map(item => h('div', { key: item.id, className: 'sales-actions' },
             caption((item.personName || '员工') + ' · ' + item.name + (item.wecomVersion ? ' · 企微 ' + item.wecomVersion : '') + ' · ' + (item.circuitBreaker?.detail || '采集异常')),
             button('解除该设备熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: item.id }) })))),
+        canManageCircuit && startupFailedDevices.length > 0 && h('div', { className: 'sales-card' },
+          h('strong', null, '采集组件未启动的设备'),
+          ...startupFailedDevices.map(item => h('p', { key: item.id }, [item.personName, item.name, item.guide].filter(Boolean).join(' · ')))),
         installation && h('p', { className: 'sales-set-hint' }, installation.message || '下载后解压，双击「安装采集助手.cmd」，再在浏览器里确认这台电脑。配对码 15 分钟内有效。'),
         issue && caption(issue, { role: 'alert' }),
         notice && caption(notice, { role: 'status' }),

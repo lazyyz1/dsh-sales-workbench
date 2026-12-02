@@ -69,12 +69,18 @@ export const collectorStatuses = Object.freeze({
   pairing: ['等待配对', '在打开的浏览器页面登录工作台，确认电脑属于你。', 'yellow'],
   busy: ['正在采集', '企业微信记录正在读取，采完后会自动退出采集组件。', 'yellow'],
   'collect-failed': ['读取失败', '确认企业微信已登录后，可稍后重试或联系管理员排查。', 'red'],
+  'archive-start-failed': ['采集组件未启动', '可能被杀毒软件或 Windows 安全中心拦截，请把采集助手加入信任后等待下次自动采集', 'yellow'],
   'upload-failed': ['上传待重试', '本机记录已抓取完成，网络恢复后会自动断点续传，不会重复读取企微。', 'yellow'],
   'waiting-import': ['等待定时采集', '助手在线，到达每日定时时间后会自动采集一次。', 'green'],
   'upgrade-required': ['采集助手需要升级', '请在工作台下载新版采集助手。', 'yellow'],
   'review-required': ['部分会话待核对', '请核对工作台的待认领会话或联系管理员。', 'yellow'],
   'pending-repair': ['部分消息待补', '其他可同步消息会继续入库。请联系管理员核对本机归档。', 'yellow'],
 });
+
+export function collectorGuide(state, detail) {
+  const guide = collectorStatuses[state][1];
+  return state === 'archive-start-failed' && detail ? guide + '（' + detail + '）' : guide;
+}
 
 export function isNewerVersion(next, current) {
   if (!versionPattern.test(next) || !versionPattern.test(current)) return false;
