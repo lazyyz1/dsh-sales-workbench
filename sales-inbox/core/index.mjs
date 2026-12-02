@@ -329,12 +329,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   // 成交记录：AI 发现「可能成交」、销售确认或直接登记；算进日报、客户状态、飞书总表
   const deals = createCustomerDeals({ storage, now, dateFor, ErrorType: DailyError });
+  // 等级统一用聊天评级（chat-sabc-v1，AI 优先、人工可改）：日报「手上SA级客户」、催跟提醒、一户一档都看这一个
   const gradeOf = lead => {
-    let rating = null;
-    try { rating = gradeSuggestions?.rating?.(lead) || null; } catch { rating = null; }
-    const set = rating?.active?.effective && !rating.active.effective.cleared ? rating.active.effective.grade : '';
-    const legacy = rating?.legacy && !rating.legacy.cleared ? rating.legacy.grade : '';
-    return set || legacy || lead.grade || '';
+    try { return chatGrading.view(lead)?.grade || ''; } catch { return ''; }
   };
   const dailyExtras = person => projectionValue([dailyExtras, person.id], () => ({
     pipeline: load().filter(lead => lead.owner?.id === person.id && !lead.wecom?.removed && /^[SA]$/.test(gradeOf(lead)) &&
@@ -446,7 +443,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     localWeCom, leadBusy: id => leadServices.busy(id), readSyncConfig, uploadConfigured: () => reportServices().dailyConfigured,
     now, logger, firstResponse, ai,
     portraitAcceptance, readProfile, dateFor, uploadTargetVersion: () => reportServices().key,
-    collectionFor: id => collectionEmployees(true).find(row => row.ownerId === id) });
+    collectionFor: id => collectionEmployees(true).find(row => row.ownerId === id), gradeOf });
   const mutes = createNotificationMutes(storage, { now });
   const { collectionStatus, collectionEmployees, notices, feishu, notifySettings } = createNotificationServices({
     folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, getLead, firstResponse, followupResponse, peopleFor,

@@ -1,4 +1,5 @@
 import { contextHash } from './customer-ai-context.mjs';
+import { customerGradeText } from './chat-grading.mjs';
 import { RequestError } from './core/request-error.mjs';
 
 const requireDoc = (condition, error) => { if (!condition) throw new RequestError(409, error); };
@@ -28,7 +29,8 @@ function findBlock(xml, text, tag) {
 
 function overviewOf(snapshot, progress, marker, rowUrl) {
   const active = snapshot.picture.purchases.find(item => item.id === snapshot.picture.activePurchaseId);
-  const grade = active?.gradeCleared ? '已人工清空' : active?.grade ? active.grade + ' 级' :
+  const grade = snapshot.picture.customerGrade ? customerGradeText(snapshot.picture.customerGrade) :
+    active?.gradeCleared ? '已人工清空' : active?.grade ? active.grade + ' 级' :
     snapshot.picture.legacy?.grade ? '待判断（历史 ' + snapshot.picture.legacy.grade + ' 级）' : '待判断';
   const state = active?.restriction === 'won' ? '已成交' :
     active?.restriction === 'closed' || snapshot.picture.stage === '已结束' ? '已结束' : snapshot.picture.stage;
