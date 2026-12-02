@@ -88,7 +88,7 @@ export function notificationFields(notify = {}, collector = {}) {
 
 export function createNotificationServices({ folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, getLead, firstResponse, followupResponse, peopleFor,
   includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now, deviceCollection = () => new Map(),
-  collectorCircuitAlerts = () => [], sandbox, readRating, groupTarget = (_, fallback) => fallback, mutes, bot = () => undefined }) {
+  timeoutAllowed = () => true, collectorCircuitAlerts = () => [], sandbox, readRating, groupTarget = (_, fallback) => fallback, mutes, bot = () => undefined }) {
   const collectionStatus = createEmployeeCollectionStatus(folder, { now });
   function collectionEmployees(includeAdmins = false) {
     return projectionValue([collectionEmployees, includeAdmins], () => readCollectionEmployees(includeAdmins));
@@ -130,10 +130,11 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
       const wsCallback = notify.bot?.mode === 'ws' && bot()?.status?.()?.state === 'connected';
       return { ...config, notify: { ...notify, wsCallback } };
     },
-    peopleFor, includeDailyLead, collectionEmployees, readRating,
+    peopleFor, includeDailyLead, collectionEmployees, readRating, timeoutAllowed,
     timeoutMuteIssue(lead, roundStart, at) {
       const tenant = companyIdentity()?.tenantKey;
       const ownerId = lead.owner?.id;
+      if (!timeoutAllowed(ownerId, roundStart)) return '首次整理历史会话，免发超时提醒';
       if (!mutes || !tenant || (lead.tenantKey && lead.tenantKey !== tenant)) return '';
       const teamIds = ownerId ? accounts.directory?.access(ownerId).teamIds ?? [] : [];
       return mutes.issue({ tenant, customerId: lead.id, ownerId, teamIds }, roundStart, at);

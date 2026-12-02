@@ -21,7 +21,7 @@ const defaultRules = {
   contact_limit_breach: { severity: 'high', phrases: ['不要再联系', '别再联系', '不要打电话', '别打电话', '只发文字'] },
 };
 
-export function defaultBusinessProfile({ company, feishu, worker } = {}) {
+export function defaultBusinessProfile({ company, feishu, worker, dailyCutoff = '21:30' } = {}) {
   return {
     revision: 1, companyName: company?.companyName || company?.name || company?.tenantName || '鑫世界',
     departmentName: '私域销售部', timezone: businessTimezone,
@@ -41,7 +41,7 @@ export function defaultBusinessProfile({ company, feishu, worker } = {}) {
       .map(key => [key, feishu?.[key] || ''])), dailyFields: {}, masterFields: {} },
     automation: { autoAdoptInternal: worker?.daily?.autoAdopt !== false, autoPublishFeishuDossier: true,
       autoUploadDaily: worker?.daily?.autoUpload === true, autoQualityAlert: false },
-    daily: { cutoff: '21:30', uploadAt: worker?.daily?.autoUploadAt || '10:00', catchupDays: 7 },
+    daily: { cutoff: dailyCutoff, uploadAt: worker?.daily?.autoUploadAt || '10:00', catchupDays: 7 },
   };
 }
 

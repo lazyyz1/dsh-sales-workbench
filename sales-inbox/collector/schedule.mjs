@@ -71,6 +71,16 @@ export function createCollectionSchedule({
       return;
     }
 
+    // The server owns the first-to-daily transition, including after a lost final or an admin decision.
+    if (['organising', 'other-device'].includes(settings.firstState) || settings.awaitingClaims && !manual && !settings.syncNow) { nextDue = requestedAt + normalInterval; return; }
+    const firstPending = ['new', 'collecting'].includes(settings.firstState);
+    if (firstPending && readState().initialSyncDone) {
+      await writeState({ initialSyncDone: false, lastCompletedDay: '', retryAfter: 0 });
+    }
+    if (!readState().initialSyncDone && ['done', 'accepted-with-exceptions'].includes(settings.firstState)) {
+      await writeState({ initialSyncDone: true, lastCompletedDay: settings.lastHistoryDay ?? shiftDayKey(businessDayKey(settings.switchedAt || requestedAt), -1),
+        pendingUploadRetry: false, pendingTargetDay: '', uploadRetries: 0, retryAfter: 0 });
+    }
     if (settings.mode === 'daily_once') {
       const dailyAt = dailyTimePattern.test(settings.dailyAt || '') ? settings.dailyAt : defaultDailyCollectAt;
       const catchup = settings.catchupMissedDay !== false;
@@ -84,7 +94,7 @@ export function createCollectionSchedule({
       const state = readState();
       const nextRegularDue = requestedAt < todayDue && state.lastCompletedDay < today ? todayDue : tomorrowDue;
       const requested = manual || settings.syncNow;
-      if (!manual && state.retryAfter > requestedAt) {
+      if (!requested && state.retryAfter > requestedAt) {
         nextDue = state.retryAfter;
         return;
       }
@@ -93,8 +103,8 @@ export function createCollectionSchedule({
       let initialRun = false;
       if (state.pendingUploadRetry && state.uploadRetries < MAX_UPLOAD_RETRIES) {
         targetDay = state.pendingTargetDay ?? (requestedAt >= todayDue ? today : yesterday);
-      } else if (requested || (!state.initialSyncDone && !state.lastCompletedDay)) {
-        initialRun = !state.initialSyncDone && !state.lastCompletedDay;
+      } else if (firstPending || requested || (!state.initialSyncDone && !state.lastCompletedDay)) {
+        initialRun = firstPending || !state.initialSyncDone && !state.lastCompletedDay;
         if (requestedAt >= todayDue) targetDay = today;
       } else if (requestedAt >= todayDue && requestedAt <= todayDue + DAILY_WINDOW && state.lastCompletedDay < today) {
         targetDay = today;
@@ -128,15 +138,19 @@ export function createCollectionSchedule({
         if (result?.outcome === 'circuit-open' || isCircuitOpen()) {
           await writeState({ ...resetRetries, retryAfter: 0 });
           nextDue = Infinity;
-        } else if (result?.outcome === 'success') {
+        } else if (result?.outcome === 'success' && (result.dailyReady === false || firstPending && result.dailyReady !== true)) {
+          await retry(now() + dailyRetryDelayMs, { ...resetRetries, initialSyncDone: false });
+        } else if (result?.outcome === 'success' && !result.needsReview && !result.pendingClaim && !result.pendingRepair) {
           await writeState({
             initialSyncDone: true,
             lastKnownDay: today,
-            ...(targetDay > (state.lastCompletedDay || '') && { lastCompletedDay: targetDay }),
+            // The historical receipt covers its own day even if it arrives after today's scheduled time.
+            ...(firstPending && result.firstBackfill?.cutoffDate ? { lastCompletedDay: result.firstBackfill.cutoffDate } :
+              targetDay > (state.lastCompletedDay || '') && { lastCompletedDay: targetDay }),
             ...resetRetries,
             retryAfter: 0,
           });
-          nextDue = nextRegularDue;
+          nextDue = firstPending && result.firstBackfill?.cutoffDate ? now() : nextRegularDue;
         } else if (result?.outcome === 'failed' && result?.reason === 'upload-failed') {
           const retries = (state.uploadRetries || 0) + 1;
           await retry(retries < MAX_UPLOAD_RETRIES ? now() + uploadRetryDelayMs : nextRegularDue, retries < MAX_UPLOAD_RETRIES ? {

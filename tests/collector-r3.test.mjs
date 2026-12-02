@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { randomBytes, createHash } from 'node:crypto';
+import { randomBytes, randomUUID, createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -9,6 +9,8 @@ import { request as httpRequest } from 'node:http';
 import test from 'node:test';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
+import { createAiTableFill } from '../sales-inbox/ai-table-fill.mjs';
+import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { matchConversation } from '../sales-inbox/conversation-matcher.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
@@ -51,10 +53,10 @@ function unzip(zip, destination, path = join(destination, 'download.zip')) {
   assert.equal(extraction.status, 0, extraction.stderr);
 }
 
-function fixture(t, { ready = true, network = impossible, inlineInstaller = false, collector } = {}) {
+function fixture(t, { ready = true, network = impossible, inlineInstaller = false, collector, notifyEnabledAt = iso(-2) } = {}) {
   const folder = temporary(t);
   let at = start;
-  const config = { corpId, secret: 'synthetic-secret-with-enough-characters', ...(collector && { collector }), notify: { enabled: false, enabledAt: iso(-2) } };
+  const config = { corpId, secret: 'synthetic-secret-with-enough-characters', ...(collector && { collector }), notify: { enabled: false, enabledAt: notifyEnabledAt } };
   const statePath = join(folder, 'wecom-sync.state.json');
   writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify({ tenantKey }));
   writeFileSync(join(folder, 'sales-team-access.json'), JSON.stringify({ origin, port: 3443 }));
@@ -94,10 +96,20 @@ function fixture(t, { ready = true, network = impossible, inlineInstaller = fals
     if (admin) assert.equal(accounts.setTeamOwner(session.person.id, ident.appId, tenantKey), true);
     return { cookie, person: session.person, userId: key };
   }
-  const device = (action, body, token) => request('collector-device', { token, body: {
-    action, collectorProtocolVersion: collectorDeviceProtocolVersion, ...body,
-    ...(body.payload && { payload: { collectorProtocolVersion, ...body.payload } }),
-  } });
+  const grants = new Map();
+  const device = async (action, body, token) => {
+    const response = await request('collector-device', { token, body: {
+      action, collectorProtocolVersion: collectorDeviceProtocolVersion, ...body,
+      ...(body.payload && { payload: { collectorProtocolVersion, ...body.payload } }),
+    } });
+    if (action === 'verify' && response.ok) {
+      const grant = (await response.clone().json()).firstBackfill;
+      if (grant) grants.set(token, grant);
+    }
+    return response;
+  };
+  const final = (token, fields = {}) => device('report', { state: 'ok', uploaded: 0, pendingClaim: 0,
+    firstBackfill: { ...grants.get(token), receiptId: randomUUID() }, ...fields }, token);
   const browser = (user, action, body) => request('collector', { user, body: action && { action, ...body } });
   async function download(user, destination) {
     const response = await browser(user, 'download');
@@ -126,8 +138,15 @@ function fixture(t, { ready = true, network = impossible, inlineInstaller = fals
       wecom: { corpId, externalId, name, ...fields } });
     return id;
   }
-  return { core, folder, config, statePath, storage, records, login, lead, request, device, browser, download, pair,
+  return { core, folder, config, statePath, storage, records, login, lead, request, device, final, browser, download, pair,
     advance(value) { at += value; }, now: () => at };
+}
+
+async function acceptBatch(app, admin, user) {
+  const { batch } = await (await app.request('first-backfill', { user })).json();
+  const response = await app.request('first-backfill-team', { user: admin, body: { action: 'accept', person: user.person.id, id: batch.id } });
+  assert.equal(response.status, 200, await response.clone().text());
+  assert.equal((await response.json()).state, 'accepted-with-exceptions');
 }
 
 test('missing, empty, corrupted or mis-versioned releases never become download actions', async t => {
@@ -207,7 +226,7 @@ test('manual collection targets an owned device and waits for a new verified rec
   const source = digest('manual-collection-source');
   assert.equal((await app.device('verify', { source, observed: { userId: worker.userId } }, token)).status, 200);
   assert.equal((await app.device('onboard', { payload: { action: 'confirm', source } }, token)).status, 200);
-  assert.equal((await report('ok')).status, 200);
+  assert.equal((await app.final(token)).status, 200);
   const receipt = await poll();
   assert.equal(receipt.id, initial.id);
   assert.equal(receipt.status, 'done');
@@ -314,7 +333,9 @@ test('the single-file installer joins the original sales session and stays in th
   await agent.tick();
   const summary = await onboarding(employee, id);
   assert.equal(agent.status, 'ok');
-  assert.equal(summary.steps.at(-1).status, 'done');
+  assert.equal(summary.steps.at(-1).status, 'todo');
+  assert.equal(summary.batch.total, 2);
+  assert.equal(saved.scheduleState.initialSyncDone, false);
   assert.equal((await onboarding(otherSession, id)).installPhase, 'expired');
   assert.match(summary.steps[3].message, /同步完成|同步正常/);
   const next = await (await app.browser(employee, 'prepare-install')).json();
@@ -323,17 +344,17 @@ test('the single-file installer joins the original sales session and stays in th
 });
 
 test('an actual assistant pairs against the workbench route, checks the archive account and stops on revocation', async t => {
-  const app = fixture(t);
+  const app = fixture(t, { notifyEnabledAt: iso(-1442) });
   const employee = app.login('owner', '飞书名字', '测试销售');
-  const first = app.lead(employee, 'one', '测试客户', -1);
+  const first = app.lead(employee, 'one', '测试客户', -1441);
   const historicalPeer = '12345678901234567';
   const historyLead = app.lead(employee, historicalPeer, '陌生会话', -20 * 24 * 60 - 1);
   const archive = syntheticArchive(t);
   const historical = iso(-20 * 24 * 60);
   archive.message('old-history', { conversation: 'unknown', from: historicalPeer, at: historical });
-  archive.message('a');
-  archive.message('b', { direction: 'outgoing', from: fixtureOwn, at: iso(1) });
-  archive.message('c', { conversation: 'unknown', from: '12345678901234567' });
+  archive.message('a', { at: iso(-1440) });
+  archive.message('b', { direction: 'outgoing', from: fixtureOwn, at: iso(-1439) });
+  archive.message('c', { conversation: 'unknown', from: '12345678901234567', at: iso(-1440) });
   const config = await app.download(employee);
   writeFileSync(join(archive.folder, 'collector.json'), JSON.stringify(config));
   let saved;
@@ -376,6 +397,9 @@ test('an actual assistant pairs against the workbench route, checks the archive 
   assert.equal(customers.leads.find(lead => lead.id === first).firstResponse.state, 'replied');
   const countTarget = () => app.storage.read(db => db.prepare('SELECT COUNT(*) n FROM local_chat_messages WHERE lead = ?').get(historyLead).n);
   assert.equal(countTarget(), 2);
+  // The remaining exercise covers everyday recovery after an explicitly audited switch.
+  const admin = app.login('recovery-admin', '管理员', '管理员', true);
+  await acceptBatch(app, admin, employee);
   // Model a prior checkpoint that indexed the archive but skipped this older message.
   const checkpointFile = join(archive.folder, 'checkpoint.json');
   const checkpoint = JSON.parse(readFileSync(checkpointFile, 'utf8'));
@@ -532,6 +556,130 @@ test('matching uses inclusive five-minute addition and thirty-minute greeting wi
   assert.equal(matchConversation({ firstOutgoingAt: iso(10), name: lead.name }, [lead, backup]).decision, 'suggest');
 });
 
+test('first backfill keeps name-only claims pending, replays a lost final and defers connection-day chats to 19:05', async t => {
+  const app = fixture(t, { collector: { mode: 'daily_once', dailyAt: '19:05' } });
+  const connectAt = Date.parse('2026-12-02T10:00:00+08:00');
+  app.advance(connectAt - app.now());
+  const cutoff = Date.parse('2026-12-01T23:59:59.999+08:00');
+  const admin = app.login('batch-admin', '主管理员', '主管理员', true);
+  const seller = app.login('batch-seller', '销售甲');
+  const other = app.login('batch-other', '销售乙');
+  const target = app.lead(seller, 'external-unrelated', '测试客户', -20000);
+  const { id, token } = await app.pair(seller);
+  const archive = syntheticArchive(t);
+  archive.message('historical', { at: new Date(cutoff - 1000).toISOString() });
+  archive.message('reply', { direction: 'outgoing', from: fixtureOwn, at: new Date(cutoff).toISOString() });
+  archive.message('midnight', { at: new Date(cutoff + 1).toISOString() });
+  archive.message('morning', { direction: 'outgoing', from: fixtureOwn, at: '2026-12-02T09:00:00+08:00' });
+  const peer = '12345678901234567';
+  const todayOnly = app.lead(seller, peer, '陌生会话');
+  archive.message('new-thread', { conversation: 'unknown', from: peer, at: '2026-12-02T09:30:00+08:00' });
+  archive.write(db => db.prepare('UPDATE participants SET metadata_json = ? WHERE participant_id = ?')
+    .run(JSON.stringify({ wecom_userid: seller.userId, corp_id: corpId }), fixtureOwn));
+  let nativeReads = 0, loseFinal = false, clientOpen = true;
+  const finals = [];
+  const device = { origin, token, installation: 'first-backfill-pc' };
+  const agent = createCollectorAssistant({ root: archive.folder, archiveHome: archive.archiveHome, device, version: '1.0.0',
+    jitterMs: 0, storage: { write: async () => {} }, now: app.now, log() {}, checkClient: () => ({ running: clientOpen, loggedIn: clientOpen }),
+    checkCollector: () => 'idle', discoverAccounts: () => [{ id: fixtureSource, directory: 'fixture' }],
+    collect: () => archive.collected('scan-' + ++nativeReads, new Date(app.now()).toISOString()),
+    async fetchImpl(url, init) {
+      const message = JSON.parse(init.body);
+      const response = await app.core.routes.get('/sales/team-api')(new Request(url, init));
+      if (message.firstBackfill) {
+        finals.push(message.firstBackfill);
+        if (loseFinal) { loseFinal = false; throw new Error('连接中断'); }
+      }
+      return response;
+    } });
+  const progress = async (user = seller, query = '') => (await (await app.request('first-backfill' + query, { user })).json()).batch;
+  await agent.tick();
+  const pending = await progress();
+  assert.equal(pending.state, 'collecting');
+  assert.equal(pending.total, 2);
+  assert.equal(pending.cutoffDate, '2026-12-01');
+  assert.equal(pending.rows.find(row => row.id === todayOnly).label, '本机无会话');
+  assert.equal(pending.rows[0].label, '待认领');
+  assert.equal(pending.pending, 1);
+  assert.equal(app.records.get(id).firstSuccessAt, null);
+  assert.equal(device.scheduleState.initialSyncDone, false);
+  const scoped = await (await app.request('customers?view=bootstrap', { user: seller })).json();
+  assert.equal(scoped.collection.reviewRequired, true);
+  assert.equal(await progress(other, '?person=' + seller.person.id), null);
+  const action = { action: 'accept', person: seller.person.id, id: pending.id };
+  assert.equal((await app.request('first-backfill-team', { user: seller, body: action })).status, 403);
+  const local = createLocalWeComChats(app.folder, { storage: app.storage, corpId: () => corpId });
+  assert.equal(local.autoResolveClaims(() => [app.storage.getCustomer(target).body]).attached, 0);
+  assert.equal(local.summary({ id: target, owner: seller.person }).count, 0);
+  app.lead(seller, 'late-customer', '新进客户');
+  const claim = pending.claims[0];
+  const claimed = await app.request('customer-claims', { user: seller, body: { action: 'attach', id: claim.id, customerId: target } });
+  assert.equal(claimed.status, 200, await claimed.clone().text());
+  assert.equal((await (await app.device('policy', {}, token)).json()).syncNow, true);
+  loseFinal = true;
+  clientOpen = false;
+  await agent.tick();
+  const organising = await progress();
+  assert.equal(organising.state, 'organising');
+  assert.equal(organising.total, 2);
+  assert.equal(organising.collected, 1);
+  assert.equal(local.summary({ id: target, owner: seller.person }).count, 2);
+  assert.equal(nativeReads, 1);
+  assert.equal(device.scheduleState.initialSyncDone, false);
+  const before = app.records.get(id).lastCompletedAt;
+  app.advance(1000);
+  await agent.tick();
+  assert.deepEqual(finals.at(-1), finals.at(-2));
+  assert.equal(app.records.get(id).lastCompletedAt, before);
+  assert.equal(app.storage.doc('first-backfill-receipts').entries().length, 2);
+  await acceptBatch(app, admin, seller);
+  assert.equal(app.storage.doc('first-backfill-audit').entries().at(-1)[1].by, admin.person.id);
+  await agent.tick();
+  assert.equal(device.scheduleState.initialSyncDone, true);
+  assert.equal(app.records.get(id).evidenceCutoffAt, cutoff);
+  clientOpen = true;
+  const daily = async user => {
+    const response = await app.request('daily?view=personnel-preview&date=2026-12-02', { user });
+    assert.equal(response.status, 200, await response.clone().text());
+    return (await response.json()).activity.find(row => row.id === seller.person.id);
+  };
+  assert.equal((await daily(seller)).chatFollowed, 0);
+  app.advance(Date.parse('2026-12-02T19:04:59.999+08:00') - app.now());
+  await agent.tick();
+  assert.equal(nativeReads, 1);
+  app.advance(1);
+  await agent.tick();
+  assert.equal(nativeReads, 2);
+  assert.equal(app.records.get(id).lastUploaded, 3);
+  assert.equal(local.summary({ id: target, owner: seller.person }).count, 4);
+  assert.equal(local.summary({ id: todayOnly, owner: seller.person }).count, 1);
+  const eveningSession = app.login('batch-seller', '销售甲');
+  assert.equal((await daily(eveningSession)).chatFollowed, 1);
+  assert.equal((await progress(eveningSession)).collected, 1);
+  await agent.tick();
+  assert.equal(nativeReads, 2);
+
+  // Exercise the normal table timer against the chats acknowledged by the real collector route.
+  const writes = [];
+  const feishu = { async authorized(path, options) {
+    if (path.includes('/records/search?')) return { data: { items: [], has_more: false } };
+    if (path.includes('/fields?')) return { data: { items: ['客户编号', '聊天条数'].map(field_name => ({ field_name })), has_more: false } };
+    assert.match(path, /batch_create$/);
+    writes.push(...options.payload.records);
+    return { data: { records: options.payload.records.map((_, i) => ({ record_id: 'rec' + i })) } };
+  } };
+  const table = createAiTableFill({ folder: app.folder, load: () => [target, todayOnly].map(id => app.storage.getCustomer(id).body),
+    readMessages: lead => local.summary(lead, true, -1).messages, analysis: { latest: () => null }, hasModel: () => false,
+    settings: () => ({ base: 'base', table: 'table', at: '19:15' }), feishu: () => feishu, now: app.now, logger: {},
+    timezoneClock: at => new Date(at + 8 * 3600000).toISOString().slice(11, 16), dateFor: () => '2026-12-02' });
+  await table.tick();
+  assert.equal(writes.length, 0);
+  app.advance(10 * 60000);
+  await table.tick();
+  await table.tick();
+  assert.deepEqual(writes.map(row => row.fields.聊天条数), [4, 1]);
+});
+
 test('urgent polling switches within sixty seconds, prevents overlap and shares its exact freshness boundary with first response', async t => {
   let at = 0;
   let interval = normalInterval;
@@ -566,12 +714,17 @@ test('urgent polling switches within sixty seconds, prevents overlap and shares 
   const policy = async () => (await (await app.device('policy', {}, token)).json()).interval;
   assert.equal(await policy(), urgentInterval);
   const source = digest('source');
-  assert.equal((await app.device('verify', { source, observed: { userId: user.userId }, archiveCutoffAt: app.now() }, token)).status, 200);
+  const proof = await (await app.device('verify', { source, observed: { userId: user.userId }, archiveCutoffAt: app.now() }, token)).json();
+  assert.equal(proof.state, 'ok');
   const send = payload => app.device('onboard', { payload: { source, ...payload } }, token);
   await send({ action: 'confirm' });
   await send({ action: 'identify', conversation: digest('conversation'), externalId: 'new', addedAt: iso(0) });
-  assert.equal((await app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0, evidenceCutoffAt: app.now() }, token)).status, 200);
+  assert.equal((await app.final(token, { evidenceCutoffAt: proof.firstBackfill.cutoff })).status, 200);
   const state = async () => (await (await app.request('customers', { user })).json()).leads[0].firstResponse.state;
+  assert.equal(await state(), 'unknown'); // Yesterday’s evidence cannot establish today's waiting state.
+  const admin = app.login('poll-admin', '管理员', '管理员', true);
+  await acceptBatch(app, admin, user);
+  assert.equal((await app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0, evidenceCutoffAt: app.now() }, token)).status, 200);
   app.advance(urgentFreshness);
   assert.equal(await state(), 'waiting');
   app.advance(1);
@@ -602,6 +755,8 @@ test('a second verified device corroborates a bound customer; stale batches cann
     };
   }
   const one = await connect(first, 'one');
+  const admin = app.login('device-admin', '管理员', '管理员', true);
+  await acceptBatch(app, admin, user);
   const two = await connect(second, 'two');
   assert.equal((await (await one('a', '12345')).json()).customerId, target);
   assert.equal((await (await two('b', '98765')).json()).customerId, target);
@@ -619,7 +774,7 @@ test('an employee can verify the work account and sync from an empty workbench w
   const { id, token } = await app.pair(user);
   const source = digest('desktop');
   const observed = { name: '销售', organization: '公司', fingerprint: digest('local-account'), customers: [] };
-  const verify = async (profile, forToken = token) => (await app.device('verify', { source, observed: profile }, forToken)).json();
+  const verify = async (profile, forToken = token) => (await app.device('verify', { source, observed: profile, archiveCutoffAt: app.now() }, forToken)).json();
   const policy = async () => (await app.device('policy', {}, token)).json();
   assert.equal((await policy()).backfill, true);
   assert.equal((await verify({ name: '销售' })).state, 'account-identify');
@@ -633,9 +788,10 @@ test('an employee can verify the work account and sync from an empty workbench w
   assert.equal((await app.device('onboard', { payload: { action: 'confirm', source } }, token)).status, 403);
   assert.equal((await app.browser(user, action, details)).status, 200);
   assert.equal((await policy()).syncNow, true);
-  assert.equal((await verify(observed)).state, 'ok');
+  const proof = await verify(observed);
+  assert.equal(proof.state, 'ok');
   assert.equal((await app.device('onboard', { payload: { action: 'confirm', source } }, token)).status, 200);
-  assert.equal((await app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0 }, token)).status, 200);
+  assert.equal((await app.final(token, { evidenceCutoffAt: proof.firstBackfill.cutoff })).status, 200);
   assert.equal((await onboarding()).steps.at(-1).status, 'done');
   const another = app.login('other-seller', '销售');
   const otherDevice = await app.pair(another);
@@ -687,7 +843,7 @@ test('legacy policy keeps update access but denies collection, while exact user 
   assert.equal(legacy.status, 426);
   assert.equal((await legacy.json()).code, 'COLLECTOR_UPGRADE_REQUIRED');
   assert.equal((await register(collectorProtocolVersion)).status, 200);
-  await app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0 }, token);
+  assert.equal((await app.final(token)).status, 200);
   const [view] = (await (await app.browser(user)).json()).devices;
   assert.equal(view.id, id);
   assert.equal(view.state, 'ok');
@@ -701,8 +857,8 @@ test('auto-renews verification during backfill and keeps heartbeat, completion a
   const customer = app.lead(user, fixturePeer, '测试客户');
   const { id, token } = await app.pair(user);
   const archive = syntheticArchive(t);
-  archive.message('message-one');
-  archive.message('seller-reply', { direction: 'outgoing', from: fixtureOwn });
+  archive.message('message-one', { at: iso(-1440) });
+  archive.message('seller-reply', { direction: 'outgoing', from: fixtureOwn, at: iso(-1439) });
   archive.write(db => db.prepare('UPDATE participants SET metadata_json = ? WHERE participant_id = ?')
     .run(JSON.stringify({ wecom_userid: user.userId, corp_id: corpId }), fixtureOwn));
   const device = { origin, token, installation: 'recovery-installation' };
@@ -737,7 +893,8 @@ test('auto-renews verification during backfill and keeps heartbeat, completion a
   const view = async () => (await (await app.browser(user)).json()).devices[0];
   const completed = await view();
   assert.equal(completed.lastSuccessAt, app.now());
-  assert.equal(completed.evidenceCutoffAt, start);
+  const priorDayEnd = Date.parse('2026-11-23T23:59:59.999+08:00');
+  assert.equal(completed.evidenceCutoffAt, priorDayEnd);
   app.advance(4 * 60000);
   await agent.heartbeat();
   const alive = await view();
@@ -746,7 +903,7 @@ test('auto-renews verification during backfill and keeps heartbeat, completion a
   assert.equal(alive.state, 'ok');
   await app.device('report', { state: 'wecom-closed', uploaded: 0, pendingClaim: 0 }, token);
   assert.equal((await view()).lastSuccessAt, completed.lastSuccessAt);
-  assert.equal((await view()).evidenceCutoffAt, start);
+  assert.equal((await view()).evidenceCutoffAt, priorDayEnd);
   await app.browser(user, 'revoke', { id });
   await agent.heartbeat();
   assert.equal(agent.status, 'revoked');
@@ -759,7 +916,7 @@ test('a new employee with no outgoing archive stays online, sends no conversatio
   app.lead(user, fixturePeer, '测试客户');
   const { token } = await app.pair(user);
   const archive = syntheticArchive(t);
-  archive.message('first-incoming');
+  archive.message('first-incoming', { at: iso(-1440) });
   const messages = [];
   let runs = 0;
   const agent = createCollectorAssistant({ root: archive.folder, archiveHome: archive.archiveHome,

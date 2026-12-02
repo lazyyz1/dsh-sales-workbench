@@ -74,5 +74,5 @@ export function createDirectFollowupRunner({ generate, hasModel, model = () => '
     if (!failures.length) await service.result(task, {}, trace('result'));
     return { sessionId, provider: 'deepseek', model: answer?.model || model(), usage: answer?.usage, failures };
   }
-  return { status, run };
+  return { status, run, metersModelRequests: true };
 }

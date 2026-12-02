@@ -134,27 +134,30 @@ export function createChatGrading({ storage, load, readMessages, generate, hasMo
     });
   }
 
+  function inspect(lead) {
+    const messages = readMessages(lead);
+    const said = customerMessages(messages);
+    const lastCustomerAt = said.map(message => message.at).filter(ms).sort((a, b) => ms(b) - ms(a))[0] || null;
+    const signature = chatSignature(messages);
+    const old = records.get(lead.id);
+    const meta = { customerCount: said.length, lastCustomerAt, signature, scannedAt: new Date(now()).toISOString(),
+      firstSeenAt: old?.firstSeenAt || new Date(now()).toISOString() };
+    if (!old || old.signature !== signature || old.customerCount !== said.length) save(lead, { ...(old?.signature !== signature && clearRetry), ...meta });
+    if (!said.length || old?.gradedSignature === signature || (old?.failedSignature === signature && old.failureReason) ||
+        (old?.retrySignature === signature && old.retryAt > now())) return;
+    if (onlySmallTalk(messages)) {
+      const at = new Date(now()).toISOString();
+      save(lead, { grade: 'C', source: '规则', reason: '客户只有寒暄、表情或「好的、收到」，没有实际内容', evidence: [], gradedAt: at, gradedSignature: signature });
+      return;
+    }
+    return { id: lead.id, last: ms(lastCustomerAt) || 0 };
+  }
+
   function scan() {
     const pending = [];
     for (const lead of load()) {
       if (!lead?.id) continue;
-      let messages;
-      try { messages = readMessages(lead); } catch { continue; }
-      const said = customerMessages(messages);
-      const lastCustomerAt = said.map(message => message.at).filter(ms).sort((a, b) => ms(b) - ms(a))[0] || null;
-      const signature = chatSignature(messages);
-      const old = records.get(lead.id);
-      const meta = { customerCount: said.length, lastCustomerAt, signature, scannedAt: new Date(now()).toISOString(),
-        firstSeenAt: old?.firstSeenAt || new Date(now()).toISOString() };
-      if (!old || old.signature !== signature || old.customerCount !== said.length) save(lead, { ...(old?.signature !== signature && clearRetry), ...meta });
-      if (!said.length || old?.gradedSignature === signature || (old?.failedSignature === signature && old.failureReason) ||
-          (old?.retrySignature === signature && old.retryAt > now())) continue;
-      if (onlySmallTalk(messages)) {
-        const at = new Date(now()).toISOString();
-        save(lead, { grade: 'C', source: '规则', reason: '客户只有寒暄、表情或「好的、收到」，没有实际内容', evidence: [], gradedAt: at, gradedSignature: signature });
-        continue;
-      }
-      pending.push({ id: lead.id, last: ms(lastCustomerAt) || 0 });
+      try { const item = inspect(lead); if (item) pending.push(item); } catch { /* 下轮重新读取 */ }
     }
     queue = pending.sort((a, b) => b.last - a.last).map(item => item.id);
   }
@@ -204,5 +207,15 @@ export function createChatGrading({ storage, load, readMessages, generate, hasMo
     } finally { running = false; }
   }
 
-  return { view, tick, scan, gradeOne, records };
+  async function backfill(lead) {
+    const pending = inspect(lead);
+    if (pending && hasModel()) await gradeOne(lead);
+    const record = records.get(lead.id);
+    const grade = view(lead);
+    if (record.customerCount && grade.source !== '人工' && record.signature !== record.gradedSignature && !record.failureReason) {
+      return { status: hasModel() ? 'retry' : 'waiting-model', reason: hasModel() ? '等待有效的客户评级' : '等待配置模型' };
+    }
+    return /^[SABC]$/.test(grade.grade) ? { status: 'done' } : { status: 'skipped', reason: grade.reason };
+  }
+  return { view, tick, scan, gradeOne, records, backfill };
 }

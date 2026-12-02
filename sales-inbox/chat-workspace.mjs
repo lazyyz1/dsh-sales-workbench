@@ -154,17 +154,18 @@ export function createChatWorkspace({
     return data.bindings.filter(item => item.leadId === lead.id && sourceAllowed(JSON.parse(item.chatKey)[0]));
   }
 
-  function combinedMessages(lead, bindings, limit) {
-    return projectionValue([combinedMessages, lead, ...bindings, limit], () => mergeMessages(lead, bindings, limit));
+  function combinedMessages(lead, bindings, limit, through) {
+    return projectionValue([combinedMessages, lead, ...bindings, limit, through], () => mergeMessages(lead, bindings, limit, through));
   }
 
-  function mergeMessages(lead, bindings, limit) {
+  function mergeMessages(lead, bindings, limit, through) {
     const messages = bindings.flatMap(binding => archiveSnapshot(archivePath, binding.chatKey, false, -1).messages);
     const local = localWeCom?.summary(lead, true, -1, true);
     const byId = new Map(messages.map(message => [createHash('sha256').update(message.id).digest('hex'), message]));
     for (const message of local?.messages ?? []) byId.set(message.id, message);
     if (Array.isArray(lead.profile?.chats) && lead.profile.chats.length) mergeLegacyMessages(lead.profile.chats, byId, messages, local?.revisions);
-    const ordered = [...byId.values()].sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
+    const rows = [...byId.values()];
+    const ordered = (through == null ? rows : rows.filter(row => Date.parse(row.at) <= through)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     return limit < 0 ? ordered : ordered.slice(-limit);
   }
 
@@ -193,8 +194,8 @@ export function createChatWorkspace({
     }
   }
 
-  function readMessages(lead, data = state(), forContext = true) {
-    return projectionValue([readMessages, lead, data, forContext], () => combinedMessages(lead, bindingsFor(lead, data), -1).map(message => ({
+  function readMessages(lead, data = state(), forContext = true, through) {
+    return projectionValue([readMessages, lead, data, forContext, through], () => combinedMessages(lead, bindingsFor(lead, data), -1, through).map(message => ({
       ...(forContext ? withSpeaker(message) : message), from: message.direction === 'outgoing' ? '我' : '客户',
     })));
   }
@@ -215,8 +216,8 @@ export function createChatWorkspace({
     return [...messages.values()];
   }
 
-  function customerFacts(lead, data = state()) {
-    return projectionValue([customerFacts, lead, data], () => summarizeMessages(readMessages(lead, data, false)));
+  function customerFacts(lead, data = state(), through) {
+    return projectionValue([customerFacts, lead, data, through], () => summarizeMessages(readMessages(lead, data, false, through)));
   }
 
   function summarizeMessages(messages) {
@@ -230,10 +231,10 @@ export function createChatWorkspace({
     };
   }
 
-  function context(lead, data, persist = false, includeDossier = true) {
+  function context(lead, data, persist = false, includeDossier = true, through) {
     const bindings = bindingsFor(lead, data);
     const binding = bindings[0];
-    const allMessages = combinedMessages(lead, bindings, -1);
+    const allMessages = combinedMessages(lead, bindings, -1, through);
     const messages = allMessages.slice(-250);
     const customerContext = formalContext(lead);
     const dossier = includeDossier && dossierFor?.(lead, allMessages);
@@ -266,8 +267,8 @@ export function createChatWorkspace({
     return { ...customerContext, longTermFacts };
   }
 
-  function readAnalysisContext(lead, persist) {
-    const { customerContext, longTermFacts } = context(lead, state(), persist, false);
+  function readAnalysisContext(lead, persist, through) {
+    const { customerContext, longTermFacts } = context(lead, state(), persist, false, through);
     return { ...customerContext, longTermFacts };
   }
 

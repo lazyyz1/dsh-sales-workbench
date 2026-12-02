@@ -50,6 +50,8 @@ const salesPaths = new Map([
   ['/sales/team-api/setup', ['GET', 'POST']],
   ['/sales/team-api/ai-shadow', ['GET', 'POST']],
   ['/sales/team-api/onboarding', ['GET']],
+  ['/sales/team-api/first-backfill', ['GET']],
+  ['/sales/team-api/first-backfill-team', ['GET', 'POST']],
   ['/sales/team-api/daily', ['GET', 'POST']],
   ['/sales/team-api/chat', ['GET', 'POST']],
   [recordingPath, ['GET', 'POST']],

@@ -333,7 +333,7 @@
             setError('');
             try {
               await onPrepareInstall();
-              setNotice('已发起下载。在浏览器打开「安装同步助手.cmd」后，本页会自动继续。');
+              setNotice('已发起下载。在浏览器打开「安装采集助手.cmd」后，本页会自动继续。');
             } catch (failure) { setError(failure.message); }
             finally { setBusy(false); }
           },
@@ -386,7 +386,7 @@
             h('h3', null, file.filename),
             file.version && caption('版本 ' + file.version + (Number.isFinite(file.size) ? ' · ' + (file.size / 1048576).toFixed(1) + ' MB（发布包）' : '')),
             format === 'zip' ? h('ol', null, h('li', null, '解压整个 ZIP，保留 InstallData 文件夹。'),
-              h('li', null, '双击解压目录内的「安装同步助手.cmd」。'),
+              h('li', null, '双击解压目录内的「安装采集助手.cmd」。'),
               h('li', null, '浏览器打开后，点「确认这台电脑」。配对码在下载后 15 分钟内有效。'))
               : file.alternate ? h(Fragment, null,
                 caption('打开浏览器下载的安装文件，按 Windows 提示操作。装好后回到这里确认电脑。'),
@@ -451,7 +451,7 @@
               }
               if (!installId && onboardingComplete(steps) && wasPending.current) setReview(true);
               if (steps.length && !onboardingComplete(steps)) wasPending.current = true;
-              setState({ steps, error: '', inlineComplete: result.installPhase === 'paired' && onboardingComplete(steps) });
+              setState({ steps, batch: result.batch, error: '', inlineComplete: result.installPhase === 'paired' && onboardingComplete(steps) });
             }
           } catch (failure) {
             if (!controller.signal.aborted) setState(current => ({ ...current,

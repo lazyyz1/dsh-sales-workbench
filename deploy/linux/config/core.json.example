@@ -26,7 +26,7 @@
       "tenantKey": "REPLACE_WITH_TENANT",
       "base": "REPLACE_WITH_BASE",
       "table": "REPLACE_WITH_AI_TABLE",
-      "at": "18:30",
+      "at": "19:15",
       "fieldMap": {}
     },
     "retiredTables": []

@@ -6,6 +6,7 @@ import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { updateNotificationSettings } from '../sales-inbox/core/notifications.mjs';
 import { createFeishuNotify } from '../sales-inbox/feishu-notify.mjs';
+import { createFirstBackfill } from '../sales-inbox/first-backfill.mjs';
 import { createFirstResponse } from '../sales-inbox/first-response.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { createNotificationMutes, TIMEOUT_MUTED, TIMEOUT_PRE_RESUME } from '../sales-inbox/store/notification-mutes.mjs';
@@ -264,6 +265,30 @@ test('assigned and daily cards still send and a sent timeout card still patches 
     ['first-response-5', 'sent'], ['assigned', 'sent'], ['daily-review', 'sent'],
   ]);
   assert.ok(f.edits.some(edit => edit.path.endsWith('/' + id) && edit.card.header.template === 'green'));
+});
+
+test('first collection suppresses historical first-response and follow-up cards, then admits a new round', async t => {
+  const f = deliveryFixture(t);
+  f.config.collector = { mode: 'realtime' };
+  Object.assign(f.config.notify, { firstResponseAlerts: true, followupResponseAlerts: true });
+  const owner = { id: 'p1', name: '销售' };
+  const service = createFirstBackfill({ storage: memoryStorage(t), now: () => at('10:00') });
+  const token = service.start({ id: 'pc', row: { tenant }, person: owner }, 'archive', []);
+  const allowed = (id, since) => service.timeoutAllowed(tenant, id, since, false);
+  const notices = f.create({ timeoutAllowed: allowed, timeoutMuteIssue: (lead, since) => allowed(lead.owner.id, since) ? '' : '历史会话' });
+  const lead = f.add('old-round', '09:30');
+  lead.enteredAt = '2026-11-27T09:30:00+08:00';
+  f.followups.set(lead.id, { state: 'waiting', roundId: 'historical', since: '2026-11-27T09:40:00+08:00' });
+  await notices.tick();
+  assert.deepEqual(f.posts, []);
+  service.manage(tenant, owner.id, token.id, 'accept', 'admin');
+  await notices.tick();
+  assert.deepEqual(f.posts, []);
+  f.add('current-round', '09:58');
+  f.move('10:08');
+  await notices.tick();
+  assert.ok(f.rows().some(row => row.type === 'first-response-5' && row.status === 'sent'));
+  assert.ok(f.rows().every(row => row.lead !== lead.id));
 });
 
 test('settings save validates bot configuration without taking mute rows or changing deliveryEnabledAt', () => {

@@ -16,8 +16,8 @@ export const versionPattern = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
 export const packageHashPattern = /^[a-f0-9]{64}$/;
 // M1b is the cutoff. Older assistants retain pairing, heartbeat and update access.
 export const collectorProtocolVersion = 2;
-// Device policy v3 understands daily scheduling and sequenced circuit resets.
-export const collectorDeviceProtocolVersion = 3;
+// V4 waits for a durable server receipt before leaving first collection.
+export const collectorDeviceProtocolVersion = 4;
 export const obsoleteCollector = { code: 'COLLECTOR_UPGRADE_REQUIRED', error: '请升级采集助手后再同步聊天' };
 export const maxBatchBytes = 57000;
 export const maxBatchRows = 100;

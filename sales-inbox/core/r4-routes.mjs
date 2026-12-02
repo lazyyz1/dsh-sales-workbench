@@ -6,13 +6,13 @@ import { assertActorCurrent, can, withBrowserWrite } from './authorization.mjs';
 
 const names = {
   'connection-status': ['GET', 'POST'], 'team-login': ['GET', 'POST'],
-  'session-info': ['GET'], setup: ['GET', 'POST'], 'ai-shadow': ['GET', 'POST'], onboarding: ['GET'],
+  'first-backfill': ['GET'], 'first-backfill-team': ['GET', 'POST'], 'session-info': ['GET'], setup: ['GET', 'POST'], 'ai-shadow': ['GET', 'POST'], onboarding: ['GET'],
   'business-profile': ['GET', 'POST'], 'behavior-quality': ['GET', 'POST'],
 };
 const errorReply = (status, error, code) => reply(status, { error, code });
 export const isR4Endpoint = name => Object.hasOwn(names, name);
 
-export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, accounts, wecomLogin, storage, logger, profile, quality, connectionStatus, connect, teamLogin }) {
+export function createR4Routes({ teamMembers = () => [], setup, sandbox, ai, devices, firstBackfill, staffInstaller, accounts, wecomLogin, storage, logger, profile, quality, connectionStatus, connect, teamLogin }) {
   const sessionInfo = role => ({ sandbox: sandbox.settings().enabled, role, setupComplete: setup.complete() });
   function onboarding(session, request) {
     const person = session?.person || accounts.members().find(row => row.role === 'admin' && row.status === 'active');
@@ -24,7 +24,8 @@ export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, ac
     const inline = installId && session ? devices.installProgress(installId, person.id, session.key) : null;
     const id = inline ? (inline.phase === 'expired' ? null : installId) : pairId || query.get('device');
     const ownDevices = person ? devices.list(person.id).filter(row => row.state !== 'revoked') : [];
-    const current = ownDevices.find(row => row.id === id);
+    const batch = person && firstBackfill?.get(session?.actor?.tenantId || person.feishu_tenant, person.id);
+    const current = ownDevices.find(row => row.id === id) || (!id && !inline && ownDevices.find(row => row.id === batch?.device));
     let pairing;
     if (!current && !inline && pairId && session) {
       try { pairing = devices.pairing(pairId, person.id, false, session.key); }
@@ -32,7 +33,8 @@ export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, ac
     }
     if (inline?.phase === 'confirm') pairing = inline;
     const installed = Boolean(current || pairing);
-    const collected = status === 'verified' && Number.isFinite(current?.firstSuccessAt);
+    const collected = status === 'verified' && (batch ? !firstBackfill.active(batch) : Number.isFinite(current?.firstSuccessAt));
+    const archiveReady = collected || status === 'verified' && batch?.state === 'organising';
     const installation = staffInstaller.status().delivery;
     const canDownload = session && ['verified', 'pending-verify'].includes(status);
     const downloadAction = canDownload && installation.state === 'ready' ? installerAction(installation, inline) : null;
@@ -43,23 +45,24 @@ export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, ac
     const bindAction = { type: 'choose-wecom', url: pairAction?.url || '/sales/team' };
     const confirmation = current?.accountConfirmation;
     const accountAction = confirmation && { type: 'confirm-account', method: 'POST', url: '/sales/team-api/collector',
-      label: '确认我的企微账号', body: { action: 'confirm-account', id, challenge: confirmation.challenge } };
+      label: '确认我的企微账号', body: { action: 'confirm-account', id: current.id, challenge: confirmation.challenge } };
     const otherComputers = ownDevices.filter(device => device.id !== id).length;
     const { message, error } = collectorProgress({ status, current, pairing, expired: Boolean(id && !installed) });
     const installMessage = inline?.phase === 'waiting' ? '打开浏览器下载的安装文件，安装后这里会自动继续。' :
       inline?.phase === 'expired' ? '这次安装请求已失效，请重新下载。' : null;
-    return { ...(inline && { installPhase: inline.phase }), steps: [
+    return { ...(batch && { batch: firstBackfill.view(batch, false) }), ...(inline && { installPhase: inline.phase }), steps: [
       { id: 'feishu', status: person ? 'done' : 'todo', message: '', action: person ? null : { type: 'login', url: '/sales/team' } },
       { id: 'wecom', status, message: binding.message || (status === 'todo' ? '请绑定你的企业微信账号' :
         status === 'mismatch' ? wecomMismatchMessage : status === 'pending-verify' ? '已绑定，等待本机核验' : ''),
         action: status === 'todo' || status === 'mismatch' ? bindAction : null },
       { id: 'installer', status: installed ? 'done' : installation.state === 'ready' ? 'todo' : 'error',
         availability: installation.state,
-        message: installed ? '已检测到这台电脑的采集助手' :
+        message: installed ? ['已连接配对电脑' + (current?.name ? '「' + current.name + '」' : ''),
+          installation.state !== 'ready' && installation.message].filter(Boolean).join('。') :
           [installMessage || (id && message), installation.message || (!installMessage && '请在这台电脑下载安装采集助手。'),
             otherComputers ? '你的账号已有 ' + otherComputers + ' 台其他电脑已连接。' : ''].filter(Boolean).join(' '),
         action: installed ? null : downloadAction },
-      { id: 'collector', status: collected ? 'done' : error ? 'error' : 'todo', message,
+      { id: 'collector', status: archiveReady ? 'done' : error ? 'error' : 'todo', message,
         action: collected ? null : status === 'mismatch' ? bindAction : pairAction || accountAction || null,
         ...(current && { device: { name: current.name, lastReportAt: current.lastReportAt,
           lastSuccessAt: current.lastCompletedAt, state: current.state } }) },
@@ -72,7 +75,7 @@ export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, ac
     // 主管可以看「业务规则」「AI 怎么判断」，但只有超级管理员能改
     const readOnlyView = request.method === 'GET' && ['business-profile', 'ai-shadow'].includes(endpoint) && can(session?.actor, 'customers:read') &&
       session?.actor?.dataScope === 'ALL';
-    if (!trustedHarness && !readOnlyView && !['session-info', 'onboarding', 'behavior-quality'].includes(endpoint)) {
+    if (!trustedHarness && !readOnlyView && !['session-info', 'onboarding', 'first-backfill', 'behavior-quality'].includes(endpoint)) {
       if (!can(session.actor, 'settings:manage')) return errorReply(403, '请使用管理员账号操作', 'ADMIN_ONLY');
       if (session.wecomSetup?.bindingStatus === 'mismatch') {
         return errorReply(403, session.wecomSetup.message, 'WECOM_VERIFICATION_REQUIRED');
@@ -80,6 +83,28 @@ export function createR4Routes({ setup, sandbox, ai, devices, staffInstaller, ac
     }
     const role = trustedHarness ? 'manager' : session.role === 'owner' ? 'admin' : session.role;
     try {
+      if (endpoint.startsWith('first-backfill')) {
+        if (!session?.person || !can(session.actor, 'customers:read')) return errorReply(403, '请使用销售工作台账号', 'SALES_LOGIN_REQUIRED');
+        const person = session.person;
+        const tenant = session.actor.tenantId || accounts.directory.get(person.id)?.feishu_tenant;
+        if (endpoint === 'first-backfill') {
+          if (session.wecomSetup?.bindingStatus !== 'verified') return errorReply(403, '请先核对企微身份', 'WECOM_VERIFICATION_REQUIRED');
+          return reply(200, { batch: firstBackfill.view(firstBackfill.get(tenant, person.id)) });
+        }
+        if (!accounts.rolesFor(accounts.directory.get(person.id)).includes('admin') || !can(session.actor, 'settings:manage')) return errorReply(403, '仅超级管理员可操作', 'ADMIN_ONLY');
+        if (request.method === 'GET') {
+          const batches = firstBackfill.list(tenant);
+          const started = new Set(batches.map(batch => batch.person));
+          const waiting = teamMembers().filter(member => !started.has(member.id)).map(member => ({
+            person: member.id, name: member.name, reason: member.status === 'pending-login' ? '等待首次登录' : '等待配对电脑核对企微',
+          }));
+          return reply(200, { batches, waiting });
+        }
+        if (storage.readOnly) return errorReply(503, '工作台当前只读', 'STORAGE_READ_ONLY');
+        const body = await readBody(request, 8192);
+        assertActorCurrent(session.actor);
+        return reply(200, await withBrowserWrite(session.actor, () => firstBackfill.manage(tenant, body.person, body.id, body.action, person.id)));
+      }
       if (endpoint === 'session-info') return reply(200, sessionInfo(role));
       if (endpoint === 'onboarding') return reply(200, onboarding(session, request));
       const actor = session?.actor || 'manager';

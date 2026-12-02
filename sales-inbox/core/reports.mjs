@@ -84,7 +84,7 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
   return { masterConfigured, dailyConfigured, customerMaster, intakeMaster, dailyUpload, checkFeishu };
 }
 
-export function createDailyGroupNotice({ storage, readSyncConfig, sendFeishuGroupText, groupTarget = (_, fallback) => fallback,
+export function createDailyGroupNotice({ storage, dailyAllowed = () => true, readSyncConfig, sendFeishuGroupText, groupTarget = (_, fallback) => fallback,
   routeChat = (_, fallback) => fallback, now = Date.now, logger = console }) {
   const ledger = storage.doc('daily-group-notices');
   const running = new Map();
@@ -127,7 +127,7 @@ export function createDailyGroupNotice({ storage, readSyncConfig, sendFeishuGrou
   }
 
   async function notify(person, date, receipt) {
-    if (receipt.mode === 'withdrawn') return;
+    if (receipt.mode === 'withdrawn' || !dailyAllowed(person.id, date)) return;
     const chatId = groupFor(person.id);
     if (!validChatId(chatId)) return;
     const key = versionKey(person.id, date, receipt.version);
@@ -155,7 +155,7 @@ export function createDailyGroupNotice({ storage, readSyncConfig, sendFeishuGrou
   notify.retry = async (stopped, latestReceipt) => {
     for (const [key, job] of ledger.entries()) {
       if (stopped()) break;
-      if (job.status !== 'pending' || job.retryAt > now()) continue;
+      if (job.status !== 'pending' || job.retryAt > now() || !dailyAllowed(job.personId, job.date)) continue;
       const current = latestReceipt(job.personId, job.date);
       if (current?.version !== job.version || current.mode === 'withdrawn' || current.target !== job.target) {
         ledger.set(key, { status: 'superseded', version: job.version });
@@ -171,7 +171,7 @@ export function createDailyGroupNotice({ storage, readSyncConfig, sendFeishuGrou
 export function createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer, readRecordings,
   gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
   localWeCom, leadBusy, readSyncConfig, uploadConfigured, firstResponse, ai, logger = console, now = Date.now,
-  portraitAcceptance = false, readProfile, collectionFor, dateFor = businessDate, uploadTargetVersion, deals, notifyDaily, gradeOf }) {
+  portraitAcceptance = false, readProfile, collectionFor, dateFor = businessDate, uploadTargetVersion, deals, notifyDaily, dailyAllowed, gradeOf }) {
   return createSalesDaily({
     gradeOf,
     deals,
@@ -185,7 +185,7 @@ export function createDailyService({ load, updateLead, storage, peopleFor, inclu
     leadBusy,
     readDailyConfig: () => readSyncConfig().daily, commitReviewChanges: localWeCom.commitCustomerAnalysis,
     readProfile, collectionFor, dateFor, uploadTargetVersion,
-    uploadConfigured, ai, notifyDaily,
+    uploadConfigured, ai, notifyDaily, dailyAllowed,
     reportUploadError: (error, id, date) => logger.error('[sales-inbox] 日报自动上传待重试', id, date, error.code || error.message,
       ...(error.diagnostic ? [JSON.stringify(error.diagnostic)] : [])),
   });
