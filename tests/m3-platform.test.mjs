@@ -375,3 +375,30 @@ test('WAL backup restores encrypted config with exported key, re-seal and enviro
   if (process.platform !== 'win32') assert.equal(statSync(join(target, masterKeyFile)).mode & 0o777, 0o600);
   assert.throws(() => resealWorkbenchKey(target, { input: exported }), { code: 'EEXIST' });
 });
+
+test('workbench proxy deadline covers response headers only, so slow large downloads are not cut mid-body', async () => {
+  const token = 't'.repeat(40);
+  let signal;
+  const chunks = [Buffer.alloc(1024, 1), Buffer.alloc(1024, 2)];
+  const fetchImpl = async (_target, init) => {
+    signal = init.signal;
+    let sent = 0;
+    return new Response(new ReadableStream({
+      async pull(controller) {
+        await new Promise(resolve => setTimeout(resolve, 40));
+        if (sent < chunks.length) controller.enqueue(chunks[sent++]); else controller.close();
+      },
+    }), { headers: { 'content-type': 'application/octet-stream' } });
+  };
+  const proxy = createWorkbenchProxy('http://127.0.0.1:3093/', token, fetchImpl, { responseTimeout: 20 });
+  const spec = { path: '/sales/team-api/collector', methods: ['GET'] };
+  const result = await proxy(spec, new Request('https://harness.test/sales/team-api/collector?installer=x'));
+  const body = Buffer.from(await result.arrayBuffer());
+  assert.equal(body.length, 2048);
+  assert.equal(signal.aborted, false);
+
+  const slowHeaders = createWorkbenchProxy('http://127.0.0.1:3093/', token, (_target, init) => new Promise((_resolve, reject) => {
+    init.signal.addEventListener('abort', () => reject(init.signal.reason));
+  }), { responseTimeout: 20 });
+  assert.equal((await slowHeaders(spec, new Request('https://harness.test/sales/team-api/collector'))).status, 503);
+});
