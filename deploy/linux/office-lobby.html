@@ -1,0 +1,136 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width,initial-scale=1">
+  <title>公司工作台 · 飞书登录</title>
+  <style>
+    :root { color-scheme: light; font: 15px/1.6 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; color: #202532; background: #fafbfc; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; grid-template-columns: 224px minmax(0,1fr); }
+    aside { background: #20232c; color: #f8f9fc; padding: 28px 16px; }
+    .brand { margin: 0 12px 30px; font-size: 18px; font-weight: 650; }
+    nav { display: grid; gap: 5px; }
+    button { cursor: pointer; font: inherit; }
+    nav button { display: flex; align-items: center; gap: 12px; text-align: left; background: transparent; color: #d0d3dc; border: 0; border-radius: 7px; padding: 11px 14px; }
+    nav button:hover, nav [aria-pressed="true"] { background: #353a47; color: white; }
+    .lock { width: 16px; height: 16px; flex: none; }
+    button:focus-visible, a:focus-visible { outline: 3px solid #719bff; outline-offset: 2px; }
+    main { display: grid; align-content: center; justify-items: center; padding: 36px 18px; }
+    section { width: min(100%, 420px); }
+    h1 { margin: 0 0 20px; font-size: clamp(23px, 3vw, 30px); line-height: 1.4; }
+    .roles { display: flex; gap: 8px; }
+    .roles button, #scan button { padding: 9px 18px; border: 1px solid #cfd4dd; border-radius: 8px; background: white; color: #363c49; }
+    .roles button { flex: 1; }
+    .roles button:hover, .roles [aria-pressed="true"] { border-color: #4364c5; color: #29499d; background: #edf2ff; }
+    #scan { display: grid; min-height: 300px; margin-top: 20px; padding: 24px 12px; gap: 12px; place-content: center; justify-items: center; text-align: center; border: 1px solid #dde1e8; border-radius: 14px; background: white; }
+    #scan img { width: 224px; max-width: 100%; height: auto; }
+    #scan p { margin: 0; color: #546071; }
+    #scan .error { color: #9b3030; }
+    a { color: #3055ae; }
+    @media (max-width: 640px) {
+      body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
+      aside { padding: 14px 10px 10px; }
+      .brand { margin: 0 6px 8px; font-size: 16px; }
+      nav { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 2px; }
+      nav button { justify-content: center; gap: 5px; padding: 10px 2px; font-size: 13px; }
+      main { align-content: start; }
+    }
+  </style>
+</head>
+<body data-next="__OFFICE_NEXT__">
+  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
+    <symbol id="lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7">
+      <rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>
+    </g></symbol>
+  </svg>
+  <aside>
+    <div class="brand">公司工作台</div>
+    <nav aria-label="待解锁的工作台">
+      <button data-role="sales" aria-pressed="false"><svg class="lock" aria-hidden="true"><use href="#lock"/></svg>销售工作台</button>
+      <button data-role="hr" aria-pressed="false"><svg class="lock" aria-hidden="true"><use href="#lock"/></svg>人事工作台</button>
+      <button data-role="boss" aria-pressed="false"><svg class="lock" aria-hidden="true"><use href="#lock"/></svg>老板看板</button>
+    </nav>
+  </aside>
+  <main><section>
+    <h1>选择你的岗位，扫码解锁</h1>
+    <div class="roles" role="group" aria-label="选择岗位">
+      <button data-role="sales" aria-pressed="false">销售</button>
+      <button data-role="hr" aria-pressed="false">人事</button>
+      <button data-role="boss" aria-pressed="false">老板</button>
+    </div>
+    <div id="scan" aria-live="polite"><p>选择岗位后，请使用飞书扫码登录。</p></div>
+  </section></main>
+  <script>
+    const next = decodeURIComponent(document.body.dataset.next);
+    const scan = document.getElementById('scan');
+    const choices = document.querySelectorAll('[data-role]');
+    let active, timer;
+
+    function message(text) {
+      const p = document.createElement('p');
+      p.textContent = text;
+      return p;
+    }
+
+    function select(role) {
+      clearTimeout(timer);
+      active?.abort();
+      active = new AbortController();
+      const { signal } = active;
+      const hr = role === 'hr';
+      const prefix = hr ? '/hr-archive/api/workbench/auth/feishu/' : '/sales/team-api/feishu-';
+      for (const button of choices) button.setAttribute('aria-pressed', String(button.dataset.role === role));
+      scan.replaceChildren(message('正在获取飞书二维码…'));
+
+      async function request(action) {
+        try {
+          const response = await fetch(prefix + action, {
+            method: 'POST', credentials: 'same-origin', signal,
+            headers: { 'content-type': 'application/json' }, body: '{}',
+          });
+          const data = await response.json();
+          if (signal.aborted) return;
+          if (!response.ok) throw new Error(data.detail || data.error || '飞书登录暂时不可用');
+          if (hr ? data.phase === 'signed-in' : data.person) {
+            scan.replaceChildren(message('登录成功，正在进入个人工作台…'));
+            window.location.replace(next);
+            return;
+          }
+          if (data.qr || data.url) {
+            const elements = [];
+            if (data.qr) {
+              const image = document.createElement('img');
+              image.alt = '飞书登录二维码';
+              image.src = data.qr;
+              elements.push(image, message('请使用飞书扫一扫，并在手机上确认登录。'));
+            }
+            if (data.url && new URL(data.url).protocol === 'https:') {
+              const link = document.createElement('a');
+              link.href = data.url;
+              link.target = '_blank';
+              link.rel = 'noreferrer';
+              link.textContent = '打开飞书授权页';
+              elements.push(link);
+            }
+            scan.replaceChildren(...elements);
+          } else if (action === 'start') {
+            throw new Error('暂时无法获取飞书二维码');
+          }
+          timer = setTimeout(() => request('poll'), (data.interval || 5) * 1000);
+        } catch (error) {
+          if (signal.aborted) return;
+          const detail = message(/[\u4e00-\u9fff]/.test(error.message) ? error.message : '飞书登录暂时不可用，请重试');
+          detail.className = 'error';
+          const retry = document.createElement('button');
+          retry.textContent = '重新获取二维码';
+          retry.onclick = () => select(role);
+          scan.replaceChildren(detail, retry);
+        }
+      }
+      request('start');
+    }
+    for (const button of choices) button.onclick = () => select(button.dataset.role);
+  </script>
+</body>
+</html>

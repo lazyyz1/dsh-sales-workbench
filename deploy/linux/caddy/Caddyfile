@@ -28,6 +28,10 @@
 
 {$DSH_SALES_DOMAIN} {
 	route {
+		@office_entry expression `{http.request.uri} in ["/", "/sales", "/sales/team"]`
+		handle @office_entry {
+			redir * https://{$DSH_OFFICE_DOMAIN}/ 302
+		}
 		@hr path /api/hr /api/hr/*
 		handle @hr {
 			respond 404
