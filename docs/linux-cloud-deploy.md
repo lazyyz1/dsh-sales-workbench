@@ -64,7 +64,7 @@ SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可�
 选用一套反代。公网只转发团队资源、老板看板与已启用的签名回调。先装 TLS 证书，使公开域名与 `gateway.origin` 完全一致。反代覆盖 `X-Sales-Client-IP` 与 `X-Sales-Proxy-Auth`。Core 验证回环 CIDR、密钥和单值客户端 IP，再对登录及配对限流。员工会话 Cookie 保留 `Secure; HttpOnly; SameSite=Strict`。
 
 - **Nginx** 使用 `sales.conf` 站点和 `/etc/nginx/dsh-sales/proxy-common.conf`。用 root 编辑 `0600` 的 `proxy-secret.conf`，内容为 `set $dsh_sales_proxy_auth "实际反代密钥";`。执行 `nginx -t` 后重载。
-- **Caddy** 使用 2.10 或更高版本。Ubuntu 24.04 自带源里是 2.6，不认识 `{client_ip}`，网关会拒绝所有请求（「反向代理身份或客户端地址无效」）；按 Caddy 官方文档添加 `dl.cloudsmith.io/public/caddy/stable` 软件源后再安装。给 Caddy 服务单独配置 `DSH_SALES_DOMAIN` 和 `DSH_SALES_REVERSE_PROXY_SECRET`。加载同一环境后执行 `caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile`，通过后重载。录音路径限制 50 MiB、上传超时 150 秒、平台回调体限制 64 KiB。 [Caddy 请求体限制](https://caddyserver.com/docs/caddyfile/directives/request_body)
+- **Caddy** 使用 2.10 或更高版本。Ubuntu 24.04 自带源里是 2.6，不认识 `{client_ip}`，网关会拒绝所有请求（「反向代理身份或客户端地址无效」）；按 Caddy 官方文档添加 `dl.cloudsmith.io/public/caddy/stable` 软件源后再安装。给 Caddy 服务单独配置 `DSH_SALES_DOMAIN`、`DSH_OFFICE_DOMAIN`（如 `office.ipcontenthub.com`）和 `DSH_SALES_REVERSE_PROXY_SECRET`。销售域名的 `/`、`/sales`、`/sales/team` 在没有查询字符串时跳转到办公入口。加载同一环境后执行 `caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile`，通过后重载。录音路径限制 50 MiB、上传超时 150 秒、平台回调体限制 64 KiB。 [Caddy 请求体限制](https://caddyserver.com/docs/caddyfile/directives/request_body)
 - 使用 **Cloudflare** 时，把示例文档 CIDR 换成 Cloudflare 的完整当前网段，限制源站流量来自这些网段，并检查直连来源无法伪造客户端 IP。Caddy 将真实 IP 配置导入全局 `servers` 块。 [Caddy 受信代理配置](https://caddyserver.com/docs/caddyfile/options#trusted_proxies)
 - 公网 `/sales/team` 和 `/boss-board` 应可打开。`/api/boss-board/v1/board` 应按未登录、普通销售、老板账号分别返回 401、403、200。用员工测试号验证录音 Range、采集助手下载与配对。公网 `/api/hr/*`、`/internal/*`、`/healthz` 应为 404，公网 3083/3093/3443 应无法直连。
 

@@ -1,8 +1,8 @@
 /**
  * Feishu-authenticated multi-user gateway for cloud DeepSeek Harness (`office.ipcontenthub.com`).
  *
- * - Authenticates every request/WebSocket against `dsh-sales-core` (`/internal/office-session`)
- *   using the company Feishu login cookie (`sales_workbench`).
+ * - Resolves sales sessions through Core and HR identities through signed office cookies.
+ *   Only the HR Feishu authentication routes are available on the shared login instance.
  * - Provisions and manages isolated per-employee Harness instances (`proxy` mode -> Core),
  *   each with its own `DSH_HOME`, workspace directory, unified `DEEPSEEK_API_KEY`, and
  *   role-scoped `cordis.patch.yml` (disabling shell/terminal/plugin-manager for non-admins).
@@ -11,8 +11,9 @@
  */
 import http from 'node:http';
 import net from 'node:net';
+import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
 import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
@@ -26,8 +27,22 @@ const FEISHU_AUTH_PATHS = new Set([
   '/sales/team-api/logout',
 ]);
 
+const HR_AUTH = '/hr-archive/api/workbench/auth/feishu';
+const HR_AUTH_ROUTES = new Set([
+  `GET ${HR_AUTH}/login`,
+  ...['start', 'poll', 'logout', 'activity'].map(action => `POST ${HR_AUTH}/${action}`),
+]);
+const HR_COOKIE_AGE = 12 * 60 * 60;
+const officeCookie = (value, age) => `office_hr=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
+const lobbyTemplate = readFileSync(join(HERE, 'office-lobby.html'), 'utf8');
+
+function hrPersonId(id) {
+  // Reject lossy normalization so two HR accounts can never share a workspace.
+  return typeof id === 'string' && id && SAFE_PERSON_ID.test('hr-' + id) ? 'hr-' + id : null;
+}
+
 export function sanitizeNextPath(raw) {
-  if (typeof raw !== 'string' || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\')) return '/';
+  if (typeof raw !== 'string' || !raw.startsWith('/') || raw.startsWith('//') || raw.includes('\\') || /[\x00-\x1f\x7f]/.test(raw)) return '/';
   if (raw.startsWith('/office-login')) return '/';
   return raw;
 }
@@ -36,7 +51,7 @@ export function mergeAuthCookie(rawCookie, internalAuthCookie) {
   const parts = String(rawCookie || '')
     .split(';')
     .map(part => part.trim())
-    .filter(part => part && !/^dsh-auth-[^=]+=/.test(part));
+    .filter(part => part && !/^(?:office_hr|dsh-auth-[^=]+)=/.test(part));
   if (internalAuthCookie) parts.push(internalAuthCookie);
   return parts.join('; ');
 }
@@ -44,11 +59,11 @@ export function mergeAuthCookie(rawCookie, internalAuthCookie) {
 export function stripUpstreamAuthCookies(setCookieHeader) {
   if (!setCookieHeader) return undefined;
   const list = Array.isArray(setCookieHeader) ? setCookieHeader : [setCookieHeader];
-  const kept = list.filter(item => !/^dsh-auth-[^=]+=/.test(String(item).trim()));
+  const kept = list.filter(item => !/^(?:office_hr|dsh-auth-[^=]+)=/.test(String(item).trim()));
   return kept.length ? kept : undefined;
 }
 
-export function buildUserCordisPatch({ isAdmin = false, hasDeepSeekKey = false, defaultModel = 'deepseek-chat' } = {}) {
+export function buildUserCordisPatch({ lobby = false, isAdmin = false, hasDeepSeekKey = false, defaultModel = 'deepseek-chat' } = {}) {
   const lines = [
     '# Managed by dsh-office-gateway — regenerated per user role on startup.',
     '- id: dsh-audio',
@@ -68,7 +83,7 @@ export function buildUserCordisPatch({ isAdmin = false, hasDeepSeekKey = false, 
     '    workspaceRoot: !!js process.cwd()',
   ];
 
-  if (hasDeepSeekKey) {
+  if (hasDeepSeekKey && !lobby) {
     lines.push(
       '- id: llm-pi-ai',
       '  config:',
@@ -82,8 +97,8 @@ export function buildUserCordisPatch({ isAdmin = false, hasDeepSeekKey = false, 
     );
   }
 
-  if (!isAdmin) {
-    const disabledForEmployees = [
+  if (!isAdmin || lobby) {
+    const disabledPlugins = [
       'tool-bash',
       'tool-pwsh',
       'bash-sandbox',
@@ -92,9 +107,19 @@ export function buildUserCordisPatch({ isAdmin = false, hasDeepSeekKey = false, 
       'tool-plugin-manager',
       'plugin-manager',
       'config-editor',
-      ...(hasDeepSeekKey ? ['deepseek-account'] : []),
+      ...(hasDeepSeekKey || lobby ? ['deepseek-account'] : []),
+      ...(lobby ? [
+        'sales-inbox', 'boss-board',
+        'llm', 'llm-pi-ai', 'llm-deepseek', 'llm-deepseek-account', 'llm-deepseek-api-key',
+        'agent', 'agent-default-model', 'agent-loop', 'agent-instructions', 'agent-preset',
+        'agent-preset-registry', 'agent-tool-presentation', 'subagent', 'tool-subagent',
+        'tool-subagent-control', 'subagent-fork-in-process', 'subagent-spawn-in-process',
+        'experimental-agent-team', 'experimental-tool-agent-team', 'experimental-agent-team-profile',
+        'commands', 'native-command', 'ui-commands', 'ui-chat', 'ui-agent-preset', 'ui-subagent',
+        'ui-settings-agent-loop', 'ui-settings-subagent', 'experimental-ui-agent-team',
+      ] : []),
     ];
-    for (const id of disabledForEmployees) {
+    for (const id of disabledPlugins) {
       lines.push(`- id: ${id}`, '  disabled: true');
     }
   }
@@ -133,6 +158,7 @@ export function prepareUserProfile({
 
   const patchContent = buildUserCordisPatch({
     isAdmin,
+    lobby: personId === 'lobby',
     hasDeepSeekKey: Boolean(env.DEEPSEEK_API_KEY && env.DEEPSEEK_API_KEY.trim()),
     defaultModel: env.DSH_OFFICE_DEFAULT_MODEL || 'deepseek-chat',
   });
@@ -159,103 +185,7 @@ export function prepareUserProfile({
 }
 
 export function renderLoginPage(nextPath = '/') {
-  const safeNext = sanitizeNextPath(nextPath);
-  return `<!doctype html>
-<html lang="zh-CN">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>飞书登录 · DeepSeek Harness</title>
-  <style>
-    :root { color-scheme: light; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Microsoft YaHei", sans-serif; }
-    body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center; background: #f5f7fb; color: #1f2329; }
-    .card { width: 380px; max-width: calc(100vw - 32px); background: #fff; border-radius: 16px; box-shadow: 0 12px 36px rgba(15,23,42,.08); padding: 32px 28px; text-align: center; }
-    .badge { display: inline-block; font-size: 12px; font-weight: 600; letter-spacing: .06em; color: #3370ff; background: #eef4ff; padding: 4px 10px; border-radius: 999px; margin-bottom: 14px; }
-    h1 { margin: 0 0 8px; font-size: 22px; }
-    p { margin: 0 0 20px; font-size: 14px; color: #646a73; line-height: 1.6; }
-    #scan { min-height: 270px; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 10px; }
-    #scan img { border-radius: 12px; border: 1px solid #e5e6eb; }
-    a.link { color: #3370ff; font-size: 13px; text-decoration: none; }
-    a.link:hover { text-decoration: underline; }
-    button { border: 0; border-radius: 10px; padding: 10px 18px; font-size: 14px; font-weight: 500; background: #3370ff; color: #fff; cursor: pointer; }
-    button:hover { background: #245bdb; }
-    .err { color: #d93025; font-size: 13px; }
-  </style>
-</head>
-<body>
-  <main class="card">
-    <div class="badge">DEEPSEEK HARNESS · 飞书</div>
-    <h1>公司飞书扫码登录</h1>
-    <p>登录后直接进入你的专属工作台，无需输入令牌或 DeepSeek 账号。</p>
-    <div id="scan"><p>正在生成飞书登录二维码…</p></div>
-  </main>
-  <script>
-    const NEXT = ${JSON.stringify(safeNext)};
-    const scan = document.getElementById('scan');
-    let timer = null;
-    async function post(path) {
-      const res = await fetch(path, {
-        method: 'POST',
-        headers: { 'content-type': 'application/json' },
-        body: '{}',
-        credentials: 'same-origin',
-      });
-      const data = await res.json().catch(() => ({}));
-      if (!res.ok) throw new Error(data.error || ('请求失败 (' + res.status + ')'));
-      return data;
-    }
-    function showError(msg) {
-      scan.innerHTML = '';
-      const p = document.createElement('p');
-      p.className = 'err';
-      p.textContent = msg;
-      const btn = document.createElement('button');
-      btn.textContent = '重新获取二维码';
-      btn.onclick = start;
-      scan.append(p, btn);
-    }
-    async function handle(result) {
-      clearTimeout(timer);
-      if (result.person) {
-        scan.innerHTML = '<p>登录成功，正在为你准备专属工作台…</p>';
-        window.location.replace(NEXT);
-        return;
-      }
-      if (result.qr) {
-        scan.innerHTML = '';
-        const img = document.createElement('img');
-        img.width = 236; img.height = 236; img.alt = '飞书登录二维码'; img.src = result.qr;
-        const tip = document.createElement('p');
-        tip.textContent = '用手机飞书扫一扫并确认登录';
-        scan.append(img, tip);
-        if (result.url) {
-          const a = document.createElement('a');
-          a.className = 'link'; a.href = result.url; a.target = '_blank'; a.rel = 'noreferrer';
-          a.textContent = '或在浏览器中打开飞书授权页';
-          scan.append(a);
-        }
-      } else if (result.url) {
-        scan.innerHTML = '';
-        const a = document.createElement('a');
-        a.className = 'link'; a.href = result.url; a.target = '_blank'; a.rel = 'noreferrer';
-        a.textContent = '打开飞书授权页';
-        scan.append(a);
-      }
-      timer = setTimeout(async () => {
-        try { await handle(await post('/sales/team-api/feishu-poll')); }
-        catch (err) { showError(err.message || '登录状态查询失败'); }
-      }, (result.interval || 5) * 1000);
-    }
-    async function start() {
-      clearTimeout(timer);
-      scan.innerHTML = '<p>正在生成飞书登录二维码…</p>';
-      try { await handle(await post('/sales/team-api/feishu-start')); }
-      catch (err) { showError(err.message || '无法发起飞书登录'); }
-    }
-    start();
-  </script>
-</body>
-</html>`;
+  return lobbyTemplate.replace('__OFFICE_NEXT__', () => encodeURIComponent(sanitizeNextPath(nextPath)));
 }
 
 export function createHarnessPool({
@@ -322,8 +252,16 @@ export function createHarnessPool({
 
   async function startInstance({ personId, isAdmin }) {
     evictIfNeeded();
+    const instanceEnv = { ...env };
+    delete instanceEnv.DSH_OFFICE_COOKIE_SECRET;
+    if (personId === 'lobby') {
+      delete instanceEnv.DSH_SALES_CORE_PROXY_TOKEN;
+      for (const key of Object.keys(instanceEnv)) {
+        if (/_API_KEY$/i.test(key)) delete instanceEnv[key];
+      }
+    }
     const { dshHome, workspace } = prepareProfileImpl({
-      personId, isAdmin, usersRoot, workspacesRoot, repoRoot, nodePath, env,
+      personId, isAdmin, usersRoot, workspacesRoot, repoRoot, nodePath, env: instanceEnv,
     });
     const binPath = join(repoRoot, 'runtime/node_modules/@deepseek-ai/dsh/lib/bin.js');
     const args = [
@@ -334,7 +272,7 @@ export function createHarnessPool({
       ...(publicHost ? ['--trusted-host', publicHost] : []),
     ];
     const childEnv = {
-      ...env,
+      ...instanceEnv,
       DSH_HOME: dshHome,
       DSH_SALES_CORE_URL: coreUrl,
       DSH_SALES_PREPARE_HOST: '0',
@@ -430,12 +368,16 @@ export function createHarnessPool({
 export function createOfficeGateway({
   coreUrl,
   coreProxyToken,
+  cookieSecret = process.env.DSH_OFFICE_COOKIE_SECRET,
   publicHost,
   pool,
   fetchImpl = fetch,
   logger = console,
 }) {
   const coreParsed = new URL(coreUrl);
+  if (!cookieSecret && !coreProxyToken) throw new Error('请配置办公入口的签名密钥');
+  const key = cookieSecret || hkdfSync('sha256', coreProxyToken, 'dsh-office', 'office_hr:v1', 32);
+  const sign = payload => createHmac('sha256', key).update(payload).digest('base64url');
 
   async function verifySession(rawCookie) {
     if (!rawCookie || !rawCookie.includes('sales_workbench=')) return null;
@@ -449,14 +391,49 @@ export function createOfficeGateway({
       });
       if (!res.ok) return null;
       const data = await res.json();
-      return data?.personId ? data : null;
+      // Core generates P- employee IDs. Reserve the shared and HR namespaces.
+      return typeof data?.personId === 'string' && SAFE_PERSON_ID.test(data.personId) &&
+        data.personId !== 'lobby' && !data.personId.startsWith('hr-') ? data : null;
     } catch (err) {
       logger.warn('[office-gateway] session check failed:', err.message);
       return null;
     }
   }
 
-  function proxyHttp(req, res, { host, port, cookieHeader, forwardHost, stripAuth = true }) {
+  async function resolveSession(rawCookie) {
+    const sales = await verifySession(rawCookie);
+    if (sales) return sales;
+    const cookies = String(rawCookie || '').split(';').map(c => c.trim()).filter(c => c.startsWith('office_hr='));
+    if (cookies.length !== 1) return null;
+    const match = /^office_hr=([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/.exec(cookies[0]);
+    if (!match || !timingSafeEqual(Buffer.from(sign(match[1])), Buffer.from(match[2]))) return null;
+    try {
+      const { id, exp } = JSON.parse(Buffer.from(match[1], 'base64url').toString('utf8'));
+      const personId = hrPersonId(id);
+      return personId && Number.isSafeInteger(exp) && exp > Date.now() / 1000 ? { personId, isAdmin: false } : null;
+    } catch {
+      return null;
+    }
+  }
+
+  async function confirmHrLogin(instance, headers, host) {
+    const sessionCookie = headers['set-cookie']?.find(c => /^hr_harness_session=[^;]+(?:;|$)/.test(c));
+    if (!sessionCookie) return;
+    const verified = await fetchImpl(`http://127.0.0.1:${instance.port}/hr-archive/api/workbench/session`, {
+      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(8000),
+      headers: { host, cookie: mergeAuthCookie(sessionCookie.split(';')[0], instance.authCookie) },
+    });
+    if (!verified.ok) throw new Error('人事会话核验失败');
+    const { actor } = await verified.json();
+    const id = actor?.id ?? actor?.open_id;
+    if (!hrPersonId(id)) throw new Error('人事账号无效');
+    const payload = Buffer.from(JSON.stringify({
+      id, exp: Math.floor(Date.now() / 1000) + HR_COOKIE_AGE,
+    })).toString('base64url');
+    headers['set-cookie'].push(officeCookie(`${payload}.${sign(payload)}`, HR_COOKIE_AGE));
+  }
+
+  function proxyHttp(req, res, { host, port, cookieHeader, forwardHost, stripAuth = true, confirmLogin }) {
     const headers = { ...req.headers };
     if (forwardHost) headers.host = forwardHost;
     if (cookieHeader !== undefined) {
@@ -472,12 +449,23 @@ export function createOfficeGateway({
       method: req.method,
       path: req.url,
       headers,
-    }, upRes => {
+    }, async upRes => {
       const outHeaders = { ...upRes.headers };
       if (stripAuth && outHeaders['set-cookie']) {
         const cleaned = stripUpstreamAuthCookies(outHeaders['set-cookie']);
         if (cleaned) outHeaders['set-cookie'] = cleaned;
         else delete outHeaders['set-cookie'];
+      }
+      if (confirmLogin && upRes.statusCode === 200) {
+        try {
+          await confirmHrLogin(confirmLogin, outHeaders, forwardHost);
+        } catch {
+          upRes.resume();
+          res.writeHead(502, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
+            'set-cookie': outHeaders['set-cookie'] || [] });
+          res.end(JSON.stringify({ error: '无法确认人事账号，请重新扫码' }));
+          return;
+        }
       }
       res.writeHead(upRes.statusCode || 502, outHeaders);
       upRes.pipe(res);
@@ -500,16 +488,16 @@ export function createOfficeGateway({
       const parsed = new URL(req.url || '/', `https://${publicHost || req.headers.host || 'localhost'}`);
       const pathname = parsed.pathname;
 
-      if (pathname === '/office-healthz' && req.method === 'GET') {
-        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(JSON.stringify({ ok: true, ...pool.stats() }));
+      if (pathname === '/office-logout' && req.method === 'GET') {
+        res.writeHead(302, { location: '/office-login', 'set-cookie': officeCookie('', 0), 'cache-control': 'no-store' });
+        res.end();
         return;
       }
 
       if (pathname === '/office-login' && req.method === 'GET') {
-        const session = await verifySession(req.headers.cookie);
+        const session = await resolveSession(req.headers.cookie);
         if (session) {
-          res.writeHead(302, { location: sanitizeNextPath(parsed.searchParams.get('next')) });
+          res.writeHead(302, { location: sanitizeNextPath(parsed.searchParams.get('next')), 'cache-control': 'no-store' });
           res.end();
           return;
         }
@@ -529,8 +517,19 @@ export function createOfficeGateway({
         return;
       }
 
-      const session = await verifySession(req.headers.cookie);
+      const session = await resolveSession(req.headers.cookie);
       if (!session) {
+        if (HR_AUTH_ROUTES.has(`${req.method} ${req.url.split('?')[0]}`)) {
+          const lobby = await pool.ensure({ personId: 'lobby', isAdmin: false });
+          const hrCookies = String(req.headers.cookie || '').split(';').map(c => c.trim())
+            .filter(c => /^(hr_feishu_scan|hr_harness_session)=/.test(c)).join('; ');
+          proxyHttp(req, res, {
+            host: '127.0.0.1', port: lobby.port, forwardHost: publicHost || req.headers.host,
+            cookieHeader: mergeAuthCookie(hrCookies, lobby.authCookie),
+            confirmLogin: pathname === HR_AUTH + '/poll' ? lobby : undefined,
+          });
+          return;
+        }
         const wantsHtml = req.method === 'GET' && String(req.headers.accept || '').includes('text/html');
         if (wantsHtml) {
           const next = sanitizeNextPath(req.url || '/');
@@ -543,6 +542,11 @@ export function createOfficeGateway({
         return;
       }
 
+      if (pathname === '/office-healthz' && req.method === 'GET') {
+        res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+        res.end(JSON.stringify({ ok: true, ...pool.stats() }));
+        return;
+      }
       const instance = await pool.ensure({ personId: session.personId, isAdmin: Boolean(session.isAdmin) });
       const mergedCookie = mergeAuthCookie(req.headers.cookie, instance.authCookie);
       proxyHttp(req, res, {
@@ -563,7 +567,7 @@ export function createOfficeGateway({
 
   server.on('upgrade', async (req, socket, head) => {
     try {
-      const session = await verifySession(req.headers.cookie);
+      const session = await resolveSession(req.headers.cookie);
       if (!session) {
         socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
         socket.destroy();
