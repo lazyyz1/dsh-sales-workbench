@@ -168,6 +168,19 @@ test('company signup, business gate, QR validation, pending merge, collision, ad
   assert.equal((await team('people', boss.cookie, { id: successor.person.id, action: 'unbind' })).status, 200);
   assert.equal((await team('customers', successor.cookie)).status, 401);
   assert.equal((await team('customers', (await login(accounts, 'successor')).cookie)).status, 409);
+
+  // 超级管理员可以有多位：现任超管能指定第二位，但最后一位超管不能被降级
+  const deputy = await login(accounts, 'deputy');
+  assert.equal((await scan(deputy, 'fixture-deputy')).status, 200);
+  assert.equal((await team('people', deputy.cookie, { id: deputy.person.id, action: 'role', role: 'admin' })).status, 403);
+  assert.equal((await team('people', boss.cookie, { id: deputy.person.id, action: 'role', role: 'admin' })).status, 200);
+  assert.equal(accounts.directory.get(deputy.person.id).role, 'admin');
+  const deputyAdmin = await login(accounts, 'deputy');
+  assert.equal((await team('people', deputyAdmin.cookie, { id: boss.person.id, action: 'role', role: 'manager' })).status, 200);
+  assert.equal(accounts.directory.get(boss.person.id).role, 'manager');
+  const lastAdmin = await team('people', deputyAdmin.cookie, { id: deputy.person.id, action: 'role', role: 'manager' });
+  assert.equal(lastAdmin.status, 409);
+  assert.equal(accounts.directory.get(deputy.person.id).role, 'admin');
   assert.ok(calls.includes('user/get'));
 });
 
