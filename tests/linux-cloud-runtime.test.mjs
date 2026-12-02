@@ -57,6 +57,36 @@ test('cloud gates host archive, signed callbacks and collector release independe
   assert.equal(runtimeCapabilities({ platform: 'win32' }).wecomApiSync, 'legacy-worker');
 });
 
+test('云端连接检查使用显式的三个知识节点，行业文档无权读取时显示拒绝', async t => {
+  const dataDir = init(t);
+  const nodes = [];
+  const core = createWorkbenchCore({ dataDir, logger: quiet, config: {
+    cloud: true, platform: 'linux', env: { DSH_SALES_CONFIG_KEY: 'b'.repeat(64),
+      DSH_SALES_FEISHU_APP_ID: 'cli_fixture', DSH_SALES_FEISHU_APP_SECRET: 'fixture' },
+    feishuTargets: { tenantKey, knowledge: { product: 'product', principles: 'principles', industry: 'industry' } },
+  }, async fetch(path) {
+    const url = new URL(path);
+    if (url.pathname.endsWith('/tenant_access_token/internal')) return Response.json({ code: 0, tenant_access_token: 'fixture', expire: 7200 });
+    if (url.pathname.endsWith('/get_node')) {
+      const token = url.searchParams.get('token');
+      nodes.push(token);
+      if (token === 'industry') return Response.json({ code: 99991679 }, { status: 403 });
+      return Response.json({ code: 0, data: { node: { obj_token: token, obj_type: 'docx' } } });
+    }
+    if (url.pathname.endsWith('/blocks')) return Response.json({ code: 0, data: {
+      items: [{ block_id: 'para', text: { elements: [{ text_run: { content: '销售知识正文' } }] } }], has_more: false,
+    } });
+    if (url.pathname.includes('/docx/v1/documents/')) return Response.json({ code: 0, data: { document: { revision_id: 1 } } });
+    throw new Error('测试未配置此服务');
+  } });
+  t.after(() => core.stop());
+  const route = '/sales/api/status';
+  const res = await core.routes.get(route)(request(route));
+  assert.equal(res.status, 200);
+  assert.equal((await res.json()).feishu.knowledgePermission, 'denied');
+  assert.deepEqual(nodes.sort(), ['industry', 'principles', 'product']);
+});
+
 test('Linux core polls under the scheduler, releases SQLite before network, and never opens the host archive or launches a worker', async t => {
   noChildren(t);
   const dataDir = init(t, { corpId, secret, intervalSec: 30, callGapMs: 0 });

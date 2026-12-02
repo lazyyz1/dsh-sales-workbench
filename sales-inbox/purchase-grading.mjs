@@ -1,5 +1,5 @@
 import { contextHash } from './customer-ai-context.mjs';
-import { productMatches } from './business-profile.mjs';
+import { productMatches, retiredProducts } from './business-profile.mjs';
 
 export const purchaseRulesVersion = 'purchase-intent-2026-11-25-v2';
 export const purchaseGrades = ['S', 'A', 'B', 'C'];
@@ -133,7 +133,8 @@ export function collectPurchaseEvidence(raw, evidence, stored = [], all = eviden
   const drafts = Array.isArray(raw) ? (products ? [...raw].sort((a, b) =>
     Date.parse(source.get(a?.ref)?.[0]?.at) - Date.parse(source.get(b?.ref)?.[0]?.at)) : raw) : [];
   const draftIds = new Map();
-  const productFor = name => products && productMatches(products, name)[0]?.productId;
+  // 历史别名仍能定位原购买事项；现行目录由业务配置提供。
+  const productFor = name => products && (productMatches(products, name)[0] ?? productMatches(retiredProducts, name)[0])?.productId;
   for (const item of drafts) {
     const name = plainName(item?.name);
     const root = source.get(item?.ref)?.[0];
@@ -224,7 +225,7 @@ export function collectPurchaseEvidence(raw, evidence, stored = [], all = eviden
   for (const item of items.values()) {
     const otherNames = [...items.values()].filter(other => other.id !== item.id && !sameText(item.name, other.name) &&
       (!products || !productFor(item.name) || productFor(item.name) !== productFor(other.name))).map(other => other.name);
-    const product = products && productMatches(products, item.name)[0];
+    const product = products && (productMatches(products, item.name)[0] ?? productMatches(retiredProducts, item.name)[0]);
     const names = product ? [product.name, ...product.aliases] : [item.name];
     for (const message of all) {
       if (!inOpportunity(item, message)) continue;
@@ -388,7 +389,8 @@ function evaluate(item, lead, today, globalStop, version, previous, profile) {
     .map(row => [(row.evidence?.id || 'formal') + ':' + row.quote, row])).values()];
   return {
     id: item.id, name: item.name, plan,
-    ...(profile && { productId: productMatches(profile.products, item.name)[0]?.productId || null, quoteState }),
+    ...(profile && { productId: item.productId || productMatches(profile.products, item.name)[0]?.productId ||
+      productMatches(retiredProducts, item.name)[0]?.productId || null, quoteState }),
     quotation: quote ? { ...quote, usable: Boolean(verifiedQuote), ...(profile && { state: quoteState }) } : null,
     candidate: { grade, status, reason: lowNow ? reason + ' · ' + low.quote :
       grade === 'B' && item.dossierFallback ? '客户明确想做这个，但具体做哪些、怎么做还没谈清' : reason,

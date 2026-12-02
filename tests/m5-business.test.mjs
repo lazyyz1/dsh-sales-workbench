@@ -17,6 +17,7 @@ import { actorContext } from '../sales-inbox/platform/authorization.mjs';
 import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { businessDate, createSalesDaily } from '../sales-inbox/sales-daily.mjs';
 import { salesBoardProjection } from '../sales-inbox/platform/boss-board.mjs';
+import { buildFollowupGraphicSpecs } from '../sales-inbox/followup-graphics.mjs';
 import { completePurchaseMessages, initialPurchaseMessages, responsesFor, workbenchProduct } from './fixtures/purchase-acceptance.mjs';
 
 const day = '2026-11-25';
@@ -38,7 +39,7 @@ test('M5 encrypted business defaults, collision preview and four independent per
   const defaults = () => defaultBusinessProfile({ company: { name: '鑫世界' },
     feishu: { product: 'prod', principles: 'rules', dailyTable: 'tblDaily' }, worker: { daily: { autoUpload: true } } });
   const profile = createBusinessProfile({ settings, storage, defaults, opportunities: () =>
-    [{ leadId: 'c1', opportunityId: 'order-a', name: '私董' }, { leadId: 'c1', opportunityId: 'order-b', name: '私董会' }] });
+    [{ leadId: 'c1', opportunityId: 'order-a', name: '获客坊' }, { leadId: 'c1', opportunityId: 'order-b', name: '招生获客坊' }] });
   const initial = profile.read();
   assert.equal(initial.timezone, 'Asia/Shanghai');
   assert.equal(dateInTimezone('2026-11-25T16:00:00Z', initial.timezone), '2026-11-26');
@@ -49,7 +50,7 @@ test('M5 encrypted business defaults, collision preview and four independent per
   const backup = storage.read(db => db.prepare('SELECT payload FROM workbench_config WHERE section = ?').get('business_profile')).payload;
   assert.equal(backup.includes('Asia/Shanghai'), false);
   const products = structuredClone(initial.products);
-  products[1].aliases.push('私董');
+  products[1].aliases.push('获客坊');
   const preview = profile.update({ action: 'preview-products', products });
   assert.equal(preview.aliases.length, 1);
   assert.equal(preview.opportunities[0].collision.length, 2);
@@ -111,12 +112,16 @@ test('M5 standardizes product ids without merging separate purchase opportunitie
   const renewal = salesText('M3', '我需要再次购买私董会解决经营管理问题', 1500, '客户');
   const evidence = [root, alias, renewal];
   const historical = collectPurchaseEvidence([draft('私董会', root)], [root]);
+  historical[0].productId = 'private-board';
   const items = collectPurchaseEvidence([draft('私董', alias), draft('私董会', renewal)], evidence, historical, evidence, profile.products);
   assert.equal(items.length, 2);
   assert.equal(items[0].id, historical[0].id);
   assert.notEqual(items[0].id, items[1].id);
   const projection = purchaseProjection(lead, { purchases: { items } }, { today: day, profile, evidence });
   assert.deepEqual(projection.items.map(row => row.productId), ['private-board', 'private-board']);
+  assert.ok(!profile.products.some(row => row.productId === 'private-board'));
+  const picture = { purchases: projection.items, activePurchaseId: historical[0].id };
+  assert.match(JSON.stringify(buildFollowupGraphicSpecs({ name: lead.name, picture })), /私董会/);
 });
 
 test('M5 evaluates unknown, valid, expired, withdrawn and accepted quotes at read time with manual locks', () => {

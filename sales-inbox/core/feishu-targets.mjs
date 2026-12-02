@@ -56,6 +56,7 @@ export function createFeishuTargets({ readConfig, tenantKey, legacy = true, lega
     if (!row) return null;
     return { tenantKey: tenantKey(), url: httpsUrl(row.url), space: token(row.space) ? row.space : undefined,
       product: token(row.product) ? row.product : undefined,
+      industry: token(row.industry) ? row.industry : undefined,
       principles: token(row.principles) ? row.principles : undefined };
   }
   function value(name, fallback) {
@@ -74,6 +75,7 @@ export function createFeishuTargets({ readConfig, tenantKey, legacy = true, lega
     DSH_SALES_FEISHU_WIKI_SPACE: () => knowledge()?.space,
     DSH_SALES_FEISHU_WIKI_URL: () => knowledge()?.url,
     DSH_SALES_FEISHU_PRODUCT_NODE: () => knowledge()?.product,
+    DSH_SALES_FEISHU_INDUSTRY_NODE: () => knowledge()?.industry,
     DSH_SALES_FEISHU_PRINCIPLES_NODE: () => knowledge()?.principles,
   };
   const env = new Proxy(legacyEnv, { get(target, name) {
