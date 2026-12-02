@@ -12,6 +12,39 @@ const validLease = value => typeof value === 'string' && /^[a-f0-9]{8}-[a-f0-9]{
 const toolsRequire = () => createRequire(process.argv[1])
 const importRuntime = name => import(pathToFileURL(toolsRequire().resolve(name)).href)
 
+function scopeToolVisibility(scope, names, availability) {
+  const masks = new Map()
+  const update = agent => {
+    const shouldMask = !availability.when({ agent })
+    if (masks.has(agent) === shouldMask) return false
+    if (shouldMask) {
+      // 新版若已执行 when，或会话已有更严格的限制，就没有需要隐藏的工具。
+      if (!agent.ctx.tools.schemas(agent).some(tool => names.includes(tool.name))) return false
+      masks.set(agent, agent.ctx.tools.restrict({ deny: names }))
+    } else {
+      masks.get(agent)()
+      masks.delete(agent)
+    }
+    return true
+  }
+  const created = scope.on('agent/created', ({ agent }) => { update(agent) })
+  const assemble = scope.on('system-prompt/assemble', (_assembly, context, next) => {
+    const agent = context.agent
+    // 0.2.1 的 register 忽略 when。绑定可能在同一会话内变化；只在掩码
+    // 切换时重新组装，让原生工具列表和 run_code 的 SDK 说明同时更新。
+    if (agent && update(agent)) return scope.systemPrompt.assemble(context)
+    return next()
+  }, { prepend: true })
+  const disposed = scope.on('agent/disposed', ({ agent }) => { masks.delete(agent) })
+  return () => {
+    created()
+    assemble()
+    disposed()
+    for (const release of masks.values()) release()
+    masks.clear()
+  }
+}
+
 export function createReviewTools(ctx, db, mapping, reviews, path, features = {}) {
   let ready = false
   let sessions
@@ -49,7 +82,7 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
     return identity.status === 200 && identity.identityId === binding.owner &&
       identity.actor.review_employee_imports && identity.active() ? identity : null
   }
-  ctx.inject(['sessions', 'tools', 'sessionProjections'], scope => {
+  ctx.inject(['sessions', 'tools', 'sessionProjections', 'systemPrompt'], scope => {
     scope.effect(async () => {
       const [{ defineTool, ToolArgsError }, { HarnessError }, { z }] = await Promise.all([
         importRuntime('@deepseek-ai/dsh-tools'), importRuntime('@deepseek-ai/dsh-llm'), importRuntime('zod'),
@@ -84,7 +117,7 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
         turns.delete(agent.id)
         links.delete(agent.id)
       })
-      const registrations = []
+      const registrations = new Map()
       const currentIdentity = exec => {
         exec.signal.throwIfAborted()
         const agent = exec.agent
@@ -100,7 +133,8 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
       }
       const availability = { when: ({ agent }) => Boolean(agent &&
         bindingIdentity(getBinding(agent.id, agent.session)) && fromWorkspace(agent.session)) }
-      const addDataTool = (tool, execute) => registrations.push(scope.tools.register(defineTool({
+      const register = tool => registrations.set(tool.name, scope.tools.register(defineTool(tool), availability))
+      const addDataTool = (tool, execute) => register({
         ...tool,
         output: {
           schema: { type: 'object', additionalProperties: false, properties: { data: { type: 'string', required: true } } },
@@ -115,7 +149,7 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
           if (result.status !== 200) throw new HarnessError(result.body.detail, result.status === 403 ? 'HR_AI_ACCESS_DENIED' : 'HR_AI_QUERY_UNAVAILABLE')
           return { data: JSON.stringify(result.body) }
         },
-      }), availability))
+      })
       const page = { type: 'integer', description: '从 1 开始。结果有 next_page 时可继续。' }
       const date = { type: 'string', description: '日期 YYYY-MM-DD、today 或 yesterday。' }
       const person = {
@@ -183,7 +217,7 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
         (identity, args, exec) => features.generateWord(identity, exec.agent.id, turns.get(exec.agent.id), args, true))
       }
       const add = (tool, kind) => {
-        registrations.push(scope.tools.register(defineTool({
+        register({
           ...tool,
           output: {
             schema: { type: 'object', additionalProperties: false, properties: {
@@ -204,7 +238,7 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
               outcome.status === 409 ? 'HR_AI_REVIEW_CONFLICT' : outcome.status === 403 ? 'HR_AI_ACCESS_DENIED' : 'HR_AI_PROPOSAL_INVALID')
             return outcome.body
           },
-        }), availability))
+        })
       }
       add({ name: 'hr_preview_change', description: '按准确名称生成待办完成审核卡。用户在工作台核对后确认。',
         parameters: { task_titles: { type: 'array', required: true, description: '一至十条未完成的手工待办的准确名称。', items: { type: 'string' } } } }, 'tasks')
@@ -265,6 +299,7 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
           late: { type: 'boolean' },
           early_leave: { type: 'boolean' },
         } }, 'maintenance')
+      const releaseMasks = scopeToolVisibility(scope, [...registrations.keys()], availability)
       sessions = scope.sessions
       ready = true
       const expire = setInterval(() => {
@@ -278,7 +313,8 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
         ready = false
         sessions = undefined
         clearInterval(expire)
-        for (const dispose of registrations) dispose()
+        releaseMasks()
+        for (const dispose of registrations.values()) dispose()
         listener()
         disposed()
         links.clear()
