@@ -8,7 +8,7 @@
         const searchQuery = new URLSearchParams(window.location.search);
         const customer = hashQuery.get('customer') || searchQuery.get('customer') || '';
         const quality = hashQuery.get('quality') || searchQuery.get('quality') || '';
-        const hash = baseHash === '#sales-workspace' || reportHashes.includes(baseHash) ? baseHash : '';
+        const hash = salesSettingsHash(raw) || (baseHash === '#sales-workspace' || reportHashes.includes(baseHash) ? baseHash : '');
         return { hash, customer, quality };
       };
       const [nav, setNav] = useState(parseRoute);
@@ -56,7 +56,11 @@
           if (baseHash === '#sales-workspace') navigate(mine);
           if (reportHashes.includes(baseHash) && baseHash !== '#sales-boss-board') navigate(mine);
           if (baseHash === '#sales-archive') navigate(archive);
-          if (baseHash === '#sales-conn') navigate(conn);
+          const settings = salesSettingsHash(rawHash);
+          if (settings && settings !== rawHash) {
+            window.location.hash = settings;
+            navigate(mine);
+          }
           if (!baseHash && new URLSearchParams(window.location.search).has('sales-entry')) navigate(mine);
         };
 
@@ -64,27 +68,18 @@
           const unregister = [ctx.slots.register({ name: 'main', key: mine },
             () => h(TeamSalesPanel, {}))];
           unregister.push(ctx.slots.register({ name: 'main', key: archive }, () => h(ArchivePanel, {})));
-          unregister.push(ctx.slots.register({ name: 'main', key: conn }, () => h(ConnPanel, {})));
           ready = true;
           queueMicrotask(activateLink);
           return () => { ready = false; unregister.forEach(dispose => dispose()); };
         });
         ctx.slots.inject('sidebar.panellist', () => {
           // 每个部门插件只占侧栏一个入口（销售 / 人事 / …），部门内的页面用页内标签切换，方便以后合并。
-          // 企微归档仍可从 #sales-archive 打开；接入检查等管理功能放在页内「设置」和 Harness 设置弹窗里。
+          // 企微归档仍可从 #sales-archive 打开；接入检查等管理功能放在页内「设置」里。
           const removeMine = ctx.slots.register({
             name: 'sidebar.panellist', id: mine, order: 0, label: () => '销售',
           }, salesIcon);
           return () => { removeMine(); };
         });
-        // 设置页：DSH 设置里的「企微 / WeCom」分组
-        ctx.slots.inject('settings.section', () => ctx.slots.register(
-          { name: 'settings.section', id: 'sales-wecom', order: 61, label: () => '企微 / WeCom' }, WeComSettings));
-        ctx.slots.inject('settings.section', () => ctx.slots.register(
-          { name: 'settings.section', id: 'sales-team-accounts', order: 62, label: () => '销售账号' }, SalesAccountsPanel));
-        // 悬浮状态卡已并入设置页（「企微 / WeCom」里的连接状态块），主页不再常驻显示
-        // ctx.slots.inject('shell.overlay', () => ctx.slots.register(
-        //   { name: 'shell.overlay', id: 'sales-overlay', order: 20 }, SalesOverlay));
         ctx.inject(['layout'], scope => {
           layout = scope.layout;
           queueMicrotask(activateLink);

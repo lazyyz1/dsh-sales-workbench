@@ -2,9 +2,17 @@ import { connectionStatus, probeWecom } from '../status.mjs';
 import { reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 
-export function createConnectionRoutes({ configView, load, checkFeishu, notices, intakeStatus, notifySettings, customerAnalysis,
+export function createConnectionRoutes({ configView, load, checkFeishu, notices, intakeStatus, newFriendStatus, notifySettings, customerAnalysis,
   collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload,
   fetchImpl, archiveHome, workerHome, workerPort, workerLogStatus, syncStatus, hostArchiveCollection = true }) {
+  async function status() {
+    const [services, feishu] = await Promise.all([
+      connectionStatus({ leads: load(), fetchImpl, archiveHome, workerHome, workerLogStatus, readSyncConfig, hostCollection: hostArchiveCollection, syncStatus }), checkFeishu(),
+    ]);
+    return { ...services, feishu: { ...services.feishu, ...feishu },
+      notifications: notices.status(), intake: intakeStatus(), analysisCalls: customerAnalysis.status(),
+      collectionEmployees: collectionEmployees(), newFriendGroup: newFriendStatus() };
+  }
   const routes = [
     ['/sales/api/config', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
@@ -15,12 +23,7 @@ export function createConnectionRoutes({ configView, load, checkFeishu, notices,
     ['/sales/api/status', async (request) => {
       if (request.method !== 'GET') throw new RequestError(405, '只允许读取');
       try {
-        const [status, feishu] = await Promise.all([
-          connectionStatus({ leads: load(), fetchImpl, archiveHome, workerHome, workerLogStatus, readSyncConfig, hostCollection: hostArchiveCollection, syncStatus }), checkFeishu(),
-        ]);
-        return reply(200, { ...status, feishu: { ...status.feishu, ...feishu },
-          notifications: notices.status(), intake: intakeStatus(), analysisCalls: customerAnalysis.status(),
-          collectionEmployees: collectionEmployees() });
+        return reply(200, await status());
       } catch (error) {
         return reply(error.status ?? 500, { error: error.message || '读不到连接状态' });
       }
@@ -63,5 +66,5 @@ export function createConnectionRoutes({ configView, load, checkFeishu, notices,
       return reply(200, { ...payload(load()), syncStatus: status });
     }
   }
-  return { routes, handleAction };
+  return { routes, handleAction, status };
 }

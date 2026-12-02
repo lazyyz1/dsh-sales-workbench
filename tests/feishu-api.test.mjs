@@ -235,6 +235,7 @@ test('connection checks expose token acquisition and resource permission hints a
   const status = await client.check(target);
   assert.equal(status.mode, 'app');
   assert.equal(status.token.ok, true);
+  assert.equal(status.knowledgePermission, 'denied');
   assert.equal(status.permissionHints.length, 2);
   assert.ok(status.permissionHints.some(hint => hint.includes('多维表格协作者')));
   assert.ok(status.permissionHints.some(hint => hint.includes('知识库成员')));
@@ -243,7 +244,9 @@ test('connection checks expose token acquisition and resource permission hints a
   assert.equal(calls, 3);
   allow = true;
   now += 60_001;
-  assert.deepEqual((await client.check(target)).permissionHints, []);
+  const recovered = await client.check(target);
+  assert.equal(recovered.knowledgePermission, 'readable');
+  assert.deepEqual(recovered.permissionHints, []);
   assert.equal(calls, 5);
 });
 

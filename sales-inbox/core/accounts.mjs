@@ -42,7 +42,7 @@ export function createAccountServices({ folder, storage, readSyncConfig, setting
   return { accounts, wecomLogin, wecomLoginConfig, companyIdentity, localChatSources, gatewayConfig };
 }
 
-export function createAccountsRoute({ accounts, gatewayConfig, feishuLogin, wecomLoginConfig, companyIdentity,
+export function createAccountsRoute({ accounts, teamLogin, feishuLogin, wecomLoginConfig, companyIdentity,
   readOnlyResponse, readSyncConfig, storage, settings }) {
   return {
       path: '/api/sales/sales-accounts',
@@ -50,14 +50,20 @@ export function createAccountsRoute({ accounts, gatewayConfig, feishuLogin, weco
       requestBody: 'buffered',
       async fetch(request) {
         const headers = { 'cache-control': 'no-store' };
+        const bootstrap = new URL(request.url).searchParams.get('view') === 'bootstrap';
+        if (bootstrap &&
+            accounts.members().some(person => accounts.rolesFor(person).some(role => ['admin', 'boss'].includes(role)))) {
+          return Response.json({ error: '团队管理员已设置' }, { status: 403, headers });
+        }
         if (request.method === 'GET') {
-          const publicOrigin = gatewayConfig()?.origin;
-          const teamAppId = await feishuLogin.teamAppId();
+          const login = await teamLogin.view();
+          if (bootstrap) return Response.json({ ...login,
+            people: accounts.list({ includeCustomers: false, tenantId: companyIdentity()?.tenantKey ?? '' })
+              .map(({ id, name, status, wecomBound, feishuBound }) => ({ id, name, status, wecomBound, feishuBound })) }, { headers });
           const { enabled, required, redirectUrl, agentId } = wecomLoginConfig();
-          return Response.json({ people: accounts.list(), teamFeishuReady: Boolean(teamAppId && companyIdentity()),
+          return Response.json({ people: accounts.list(), ...login,
             upgradeMessage: storage.peopleUnavailable ? storage.unavailable().message : undefined,
             wecomSetup: { enabled, required, redirectUrl, agentId: agentId || 1000003 },
-            loginUrl: publicOrigin ? new URL('/sales/team', publicOrigin).href : '/sales/team',
           }, { headers });
         }
         try {

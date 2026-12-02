@@ -15,7 +15,6 @@ const bundle = {
     const inbox = 'sales-inbox';
     const mine = 'sales-mine';
     const archive = 'sales-archive';
-    const conn = 'sales-conn';
     let preferredLeadId;
 
     // 与 DeepSeek Harness 原生页面一致：白底、960 内容列、20px 标题、黑色主按钮、12px 圆角、无边框列表行。
@@ -1035,6 +1034,18 @@ const bundle = {
       return data;
     }
 
+    function salesSettingsHash(hash) {
+      const [path, query] = hash.split('?');
+      const legacy = { '#sales-wecom': 'status', '#sales-conn': 'status', '#sales-team-accounts': 'accounts' };
+      if (Object.hasOwn(legacy, path)) return '#sales-settings?section=' + legacy[path];
+      if (path !== '#sales-settings') return '';
+      const section = new URLSearchParams(query).get('section');
+      return section ? '#sales-settings?section=' + encodeURIComponent(section) : '#sales-settings';
+    }
+    function linkedSettingsSection() {
+      const hash = salesSettingsHash(window.location.hash);
+      return hash ? new URLSearchParams(hash.split('?')[1]).get('section') || '' : null;
+    }
     const reportHashes = ['#sales-daily', '#sales-feishu-master', '#sales-boss-board', '#sales-team', '#sales-reports', '#sales-settings'];
 
     const conversationLabels = { effective: '聊到了具体业务', insufficient: '提了一句，不确定算不算', none: '没聊业务' };
@@ -2751,6 +2762,7 @@ const bundle = {
         caption('飞书模式 · ' + (feishu.mode === 'app' ? '应用直连（app）' : '命令行（cli）')),
         feishu.mode === 'app' && caption('应用令牌 · ' + (detail ? (detail.ok ? '最近获取成功 ' : '最近获取失败 ') +
           when(detail.at) + (detail.message ? ' · ' + detail.message : '') : '尚未获取'), { role: detail?.ok === false ? 'alert' : 'status' }),
+        caption('知识库权限 · ' + (({ readable: '可读取', denied: '无读取权限' })[feishu.knowledgePermission] || '尚未验证')),
         feishu.permissionHints?.map(hint => caption(hint, { key: hint, role: 'alert' })));
     }
 
@@ -2788,204 +2800,6 @@ const bundle = {
                 pending: '待发送', sent: '已发送', failed: '失败', 'dry-run': '没发（通知没开）', skipped: '已跳过',
               })[entry.status] + (entry.reason ? ' · ' + entry.reason : '') +
               (entry.card_issue ? ' · 卡片更新 ' + entry.card_issue : '')))) : h('p', null, '暂无通知记录')));
-    }
-
-    function NotificationSettings({ team, initial }) {
-      const [form, setForm] = useState(initial || null);
-      const [savedChatId, setSavedChatId] = useState(initial?.chatId || '');
-      const [groups, setGroups] = useState(null);
-      const [busy, setBusy] = useState(false);
-      const [note, setNote] = useState(null);
-      const endpoint = team ? teamApi + 'notify-settings' : '/sales/api/config';
-      async function call(path, body, signal) {
-        const response = await fetch(path, body ? { method: 'POST', headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body) } : { signal });
-        checkSession(response);
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || '通知设置暂不可用');
-        return result;
-      }
-      useEffect(() => {
-        if (!team) return;
-        const controller = new AbortController();
-        void call(endpoint, null, controller.signal).then(result => { setForm(result); setSavedChatId(result.chatId); }, error => {
-          if (!controller.signal.aborted) setNote({ text: error.message, error: true });
-        });
-        return () => controller.abort();
-      }, [endpoint, team]);
-      async function submit(kind, extra) {
-        setBusy(true);
-        setNote(null);
-        try {
-          if (kind === 'groups') setGroups((await call(endpoint + '?view=' + (team ? 'groups' : 'notify-groups'))).groups);
-          else if (kind === 'test-notify') {
-            const result = await call(team ? endpoint : '/sales/api/lead', { action: 'test-notify' });
-            setNote({ text: (result.patched ? '演练卡片已发送并变绿' : '演练卡片已发送，原卡更新失败') + ' · ' + result.mentionNote,
-              error: !result.patched });
-          } else if (kind === 'unmute') {
-            const payload = extra || { all: true };
-            const result = await call(team ? endpoint : '/sales/api/lead', { action: 'unmute', ...payload });
-            setForm(current => current ? { ...current, mutes: result.mutes || { active: [], globalUntil: null } } : current);
-            setNote({ text: result.updated > 0 ? '已提前恢复 ' + result.updated + ' 条超时提醒静默，仅对新轮次恢复播报' : '当前没有可恢复的静默规则', error: false });
-          } else {
-            const { enabled, channel, chatId, dailyChatId, lineChatIds, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2,
-              collectorMode, dailyCollectAt, catchupMissedDay, firstResponseAlerts, followupResponseAlerts } = form;
-            const mode = collectorMode || 'daily_once';
-            const collectAt = String(dailyCollectAt || '').trim();
-            if (mode === 'daily_once' && !/^([01]\d|2[0-3]):([0-5]\d)$/.test(collectAt)) {
-              setNote({ text: '请填写有效的每日抓取时间（例如 18:30）。', error: true });
-              return;
-            }
-            const bot = form.bot || {};
-            const fields = {
-              enabled, channel, chatId, dailyChatId, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2,
-              ...(lineChatIds ? { lineChatIds: { b: lineChatIds.b || '', c: lineChatIds.c || '' } } : {}),
-              collectorMode: mode,
-              dailyCollectAt: collectAt || '18:30',
-              catchupMissedDay: catchupMissedDay !== false,
-              firstResponseAlerts: Boolean(firstResponseAlerts),
-              followupResponseAlerts: Boolean(followupResponseAlerts),
-              ...(team && form.bot ? {
-                botMode: bot.mode || 'off',
-                botAiMode: bot.aiMode || 'rules',
-                botOpenId: (bot.botOpenId || '').trim(),
-                botAllowDm: Boolean(bot.allowDm),
-                botRequireGlobalConfirmation: Boolean(bot.requireGlobalConfirmation),
-              } : {}),
-            };
-            const saved = await call(team ? endpoint : '/sales/api/lead',
-              { action: 'save-notify', ...fields });
-            setForm(saved);
-            setSavedChatId(saved.chatId);
-            if (saved.enabled || saved.chatId) {
-              const result = await call(team ? endpoint : '/sales/api/lead', { action: team ? 'check' : 'check-notify' });
-              setNote({ text: '设置已保存 · 飞书检测：' + result.summary, error: !result.ok });
-            } else {
-              setNote({ text: '采集与通知设置已保存。', error: false });
-            }
-          }
-        } catch (error) {
-          setNote({ text: error.message, error: true });
-        } finally { setBusy(false); }
-      }
-      const edit = (key, value) => setForm(current => ({ ...current, [key]: value }));
-      const editBot = (key, value) => setForm(current => ({ ...current, bot: { ...(current?.bot || {}), [key]: value } }));
-      const botStateText = {
-        off: '未开启',
-        discovering: '正在获取飞书长连接地址…',
-        connecting: '正在建立飞书长连接…',
-        connected: '在线（已连上飞书，可随时在群里 @机器人 下指令）',
-        online: '在线（已连上飞书，可随时在群里 @机器人 下指令）',
-        listening: '在线（等待飞书 HTTPS 回调）',
-        backoff: '连接波动，自动退避重连中',
-        circuit_open: '连续异常熔断中，稍后自动探测恢复',
-        open: '连续异常熔断中，稍后自动探测恢复',
-        blocked_config: '配置待补全（请核对机器人 Open ID、播报群与应用权限）',
-        suspended: '已暂停（沙箱或只读模式下不建立真实连接）',
-      };
-      const muteScopeText = row => row.targetLabel || (row.scope === 'global'
-        ? (row.layer === 'team' ? '团队全局静默' : '全公司超时提醒静默')
-        : (row.scope === 'owner' ? '指定负责人静默 · ' : '指定客户静默 · ') + row.targetKey);
-      const choices = groups || [];
-      const field = (key, label, type) => h('label', { key }, label, h('input', { type, value: form[key] ?? '', disabled: busy,
-        onChange: event => edit(key, event.target.value) }));
-      return h('section', { className: 'sales-section', 'aria-label': '通知设置' },
-        h('h3', null, '通知设置'),
-        form && h('div', { className: 'sales-form' },
-          h('label', null, '通知通道', h('select', { value: form.channel, disabled: busy,
-            onChange: event => edit('channel', event.target.value) },
-          h('option', { value: 'feishu' }, '飞书'), h('option', { value: 'wecom' }, '企微（可选）'))),
-          form.channel === 'feishu' && h(Fragment, null,
-            h('label', null, '超时提醒播报群', h('select', { value: form.chatId, disabled: busy,
-              onChange: event => edit('chatId', event.target.value) },
-            h('option', { value: '' }, '请选择群'),
-            form.chatId && !choices.some(row => row.id === form.chatId) && h('option', { value: form.chatId }, '当前配置的群'),
-            ...choices.map(group => h('option', { key: group.id, value: group.id }, group.name)))),
-            !form.linkConfigured && caption('请配置销售工作台链接。')),
-          h('label', null, '日报上传播报群', h('select', { value: form.dailyChatId || '', disabled: busy,
-            onChange: event => edit('dailyChatId', event.target.value) },
-          h('option', { value: '' }, '不发送'),
-          form.dailyChatId && !choices.some(row => row.id === form.dailyChatId) && h('option', { value: form.dailyChatId }, '当前配置的群'),
-          ...choices.map(group => h('option', { key: group.id, value: group.id }, group.name)))),
-          form.lineChatIds && h('fieldset', { className: 'sales-form', style: { border: '1px solid var(--line)', borderRadius: '10px', padding: '12px 14px', marginTop: '8px' } },
-            h('legend', { style: { fontWeight: 600, padding: '0 6px' } }, 'B 端 / C 端分群'),
-            ...[['b', 'B 端群'], ['c', 'C 端群']].map(([line, title]) => {
-              const value = form.lineChatIds[line] || '';
-              return h('label', { key: line }, title, h('select', { value, disabled: busy,
-                onChange: event => edit('lineChatIds', { ...form.lineChatIds, [line]: event.target.value }) },
-              h('option', { value: '' }, '不单独分群'),
-              value && !choices.some(row => row.id === value) && h('option', { value }, '当前配置的群'),
-              ...choices.map(group => h('option', { key: group.id, value: group.id }, group.name))));
-            }),
-            caption('新客提醒和日报按销售所属业务线发到对应的群；业务线在「团队人员」里给每个销售设置。没设业务线的销售，日报仍发上面的日报群。')),
-          h('div', { className: 'sales-actions' },
-            button('读取飞书群', { onClick: () => void submit('groups'), disabled: busy || !form.feishuConfigured }),
-            form.chatId !== form.dailyChatId && (form.chatId || form.dailyChatId) && button('两个播报共用一群', { disabled: busy,
-              onClick: () => edit(form.chatId ? 'dailyChatId' : 'chatId', form.chatId || form.dailyChatId) })),
-          !form.feishuConfigured && caption('请配置飞书通知应用。'),
-          groups?.length === 0 && caption('应用尚未加入可选群。'),
-          h('fieldset', { className: 'sales-form', style: { border: '1px solid var(--line)', borderRadius: '10px', padding: '12px 14px', marginTop: '8px' } },
-            h('legend', { style: { fontWeight: 600, padding: '0 6px' } }, '企微聊天低频定时采集（防封号）'),
-            h('label', null, '采集策略', h('select', { value: form.collectorMode || 'daily_once', disabled: busy,
-              onChange: event => edit('collectorMode', event.target.value) },
-            h('option', { value: 'daily_once' }, '每天定时抓 1 次 · 抓完即退（推荐，防封号）'),
-            h('option', { value: 'realtime' }, '高频实时轮询（旧模式）'))),
-            (form.collectorMode || 'daily_once') === 'daily_once' && h(Fragment, null,
-              h('div', { className: 'sales-actions' },
-                field('dailyCollectAt', '每日定时抓取时间', 'time'),
-                quietButton('恢复默认 18:30', { disabled: busy, onClick: () => edit('dailyCollectAt', '18:30') })),
-              h('label', null, h('input', { type: 'checkbox', checked: form.catchupMissedDay !== false, disabled: busy,
-                onChange: event => edit('catchupMissedDay', event.target.checked) }), '当天关机错过时，次日开机自动补采 1 次')),
-            caption('遇到企微版本升级或本机采集拒绝会自动触发安全熔断，并在飞书和老板看板标红告警。')),
-          h('label', null, h('input', { type: 'checkbox', checked: form.enabled, disabled: busy,
-            onChange: event => edit('enabled', event.target.checked) }), '开启飞书群提醒播报（日报 / 安全熔断 / 通知）'),
-          h('label', null, h('input', { type: 'checkbox', checked: Boolean(form.firstResponseAlerts), disabled: busy,
-            onChange: event => setForm(current => ({ ...current, firstResponseAlerts: event.target.checked, followupResponseAlerts: event.target.checked })) }),
-            '开启实时首响与跟进超时播报（每日抓 1 次模式下建议关闭，避免白天误报）'),
-          field('start', '上班时间', 'time'), field('end', '下班时间', 'time'),
-          Boolean(form.firstResponseAlerts) && h(Fragment, null,
-            ...[1, 2, 3].map(index => field('minutes' + index, '首响第 ' + index + ' 档（分钟）', 'number')),
-            ...[1, 2].map(index => field('followupMinutes' + index, '跟进未回复第 ' + index + ' 档（分钟）', 'number'))),
-          form.enabledAt && caption('提醒启用时间 ' + when(form.enabledAt)),
-          form.deliveryEnabledAt && caption('播报生效时间 ' + when(form.deliveryEnabledAt)),
-          team && form.bot && h('fieldset', { className: 'sales-form', style: { border: '1px solid var(--line)', borderRadius: '10px', padding: '12px 14px', marginTop: '8px' } },
-            h('legend', { style: { fontWeight: 600, padding: '0 6px' } }, '飞书机器人 AI 对话控制（群内 @机器人）'),
-            caption('连接状态：' + (botStateText[form.bot.status?.state] || form.bot.status?.state || '未开启') +
-              (form.bot.status?.pendingReplies ? ' · 待发回执 ' + form.bot.status.pendingReplies + ' 条' : '')),
-            h('label', null, '接收方式', h('select', { value: form.bot.mode || 'off', disabled: busy,
-              onChange: event => editBot('mode', event.target.value) },
-            h('option', { value: 'off' }, '关闭'),
-            h('option', { value: 'ws' }, '飞书长连接（推荐 · 本机与云端通用）'),
-            h('option', { value: 'callback' }, 'HTTPS 事件回调（云端反代）'))),
-            h('label', null, '自然语言理解', h('select', { value: form.bot.aiMode || 'rules', disabled: busy,
-              onChange: event => editBot('aiMode', event.target.value) },
-            h('option', { value: 'deepseek' }, 'DeepSeek AI 理解 + 快路径（推荐）'),
-            h('option', { value: 'rules' }, '仅固定指令与快路径（0 模型额度）'),
-            h('option', { value: 'off' }, '关闭语义解析'))),
-            h('label', null, '机器人 Open ID', h('input', { type: 'text', placeholder: '例如 ou_xxxxxxxx（用于识别群里 @机器人）',
-              value: form.bot.botOpenId || '', disabled: busy, onChange: event => editBot('botOpenId', event.target.value) })),
-            h('label', null, h('input', { type: 'checkbox', checked: Boolean(form.bot.allowDm), disabled: busy,
-              onChange: event => editBot('allowDm', event.target.checked) }), '允许员工私聊机器人查数或确认回复'),
-            h('label', null, h('input', { type: 'checkbox', checked: Boolean(form.bot.requireGlobalConfirmation), disabled: busy,
-              onChange: event => editBot('requireGlobalConfirmation', event.target.checked) }), '全局静默需要二次回复确认码（严格模式）'),
-            caption('启用前请在飞书开放平台开通 im:message.group_at_msg:readonly 权限，并在「事件与回调」启用长连接订阅 im.message.receive_v1。')),
-          team && form.mutes && h('div', { style: { border: '1px solid var(--line)', borderRadius: '10px', padding: '12px 14px', marginTop: '8px', display: 'grid', gap: '8px' } },
-            h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', gap: '8px' } },
-              h('strong', null, '当前超时提醒静默状态（' + (form.mutes.active?.length || 0) + ' 条生效）'),
-              form.mutes.active?.length > 0 && button('一键全部恢复', { disabled: busy, onClick: () => void submit('unmute', { all: true }) })),
-            form.mutes.active?.length > 0
-              ? h('ul', { className: 'sales-items', style: { margin: 0 } }, ...form.mutes.active.map(row =>
-                h('li', { key: [row.layer, row.scope, row.targetKey].join(':'), className: 'sales-list-line' },
-                  h('span', null, muteScopeText(row) + ' · 自动恢复于 ' + when(row.mutedUntil)),
-                  quietButton('恢复', { disabled: busy, onClick: () => void submit('unmute', {
-                    layer: row.layer, scope: row.scope, targetKey: row.targetKey, revision: row.revision,
-                  }) }))))
-              : caption('当前无静默规则，超时提醒按上方工作时段正常播报。')),
-          h('div', { className: 'sales-actions' },
-            button('保存并检测', { onClick: () => void submit('save'), disabled: busy }),
-            button('发一条演练卡片到群', { onClick: () => void submit('test-notify'),
-              disabled: busy || !form.chatId || form.chatId !== savedChatId || !form.feishuConfigured }))),
-        note && caption(note.text, { role: note.error ? 'alert' : 'status' }));
     }
 
     function collectorChoices(devices, choice = '') {
@@ -3078,7 +2892,7 @@ const bundle = {
     }
 
     // 「电脑与同步」上半部分：登录状态、打开企微、检查公司连接、手动同步一次。
-    // 调试数据（调用次数、耗时）、查聊天入库这些开发工具已经去掉；通知设置只在「连接 → 消息提醒」里改。
+    // 调试数据（调用次数、耗时）、查聊天入库这些开发工具已经去掉；通知设置只在「公司 → 通知设置」里改。
     function SalesSetupPanel({ data, busy, feedback, onRefresh }) {
       const [connectionMessage, setConnectionMessage] = useState('');
       const [archiveMessage, setArchiveMessage] = useState('');
@@ -3264,97 +3078,111 @@ const bundle = {
             '工作台会自动改负责人，并在团队页「客户移交」里留下记录。'))));
     }
 
-    function SalesAccountsPanel({ onClose }) {
-      const [people, setPeople] = useState(null);
-      const [loginUrl, setLoginUrl] = useState('/sales/team');
-      const [teamFeishuReady, setTeamFeishuReady] = useState(false);
-      const [teamAppSaved, setTeamAppSaved] = useState(false);
-      const [error, setError] = useState('');
+
+    function OwnSalesAccount({ data }) {
+      const person = data.person;
+      const binding = data.wecomBindingStatus || data.wecomSetup?.bindingStatus;
+      return h('section', { className: 'sales-set-card' },
+        h('h3', null, person.name),
+        caption(person.feishuBound ? '公司飞书已登录' : '已登录销售工作台'),
+        caption(({ verified: '企业微信已确认', 'pending-verify': '企业微信待确认', mismatch: '企业微信账号不一致' })[binding] || '企业微信待绑定'),
+        h('a', { href: '/sales/team', target: '_blank', rel: 'noreferrer' }, '打开销售登录页'));
+    }
+
+    function TeamLoginSettings({ onCompanyLogin, request = (body, signal) => salesApi('team-login', body, signal) }) {
+      const [info, setInfo] = useState(null);
       const [busy, setBusy] = useState(false);
-      const endpoint = '/api/sales/sales-accounts';
-      async function refresh(signal) {
-        const response = await fetch(endpoint, { signal });
-        if (!response.ok) throw new Error('无法读取销售账号');
-        const result = await response.json();
-        if (signal?.aborted) return;
-        setPeople(result.people);
-        setLoginUrl(result.loginUrl || '/sales/team');
-        setTeamFeishuReady(result.teamFeishuReady === true);
-      }
+      const [error, setError] = useState('');
+      const [saved, setSaved] = useState(false);
       useEffect(() => {
         const controller = new AbortController();
-        const update = () => refresh(controller.signal).catch(error => {
-          if (!controller.signal.aborted) setError(error.message);
-        });
-        void update();
-        const timer = setInterval(update, 5000);
-        return () => { clearInterval(timer); controller.abort(); };
+        request(null, controller.signal).then(result => {
+          if (!controller.signal.aborted) setInfo(result);
+        }, failure => { if (!controller.signal.aborted) setError(failure.message); });
+        return () => controller.abort();
       }, []);
-      async function configureTeamApp(event) {
+      async function configure(event) {
         event.preventDefault();
         const form = event.currentTarget;
-        const values = new FormData(form);
+        const fields = new FormData(form);
         setBusy(true);
         setError('');
-        setTeamAppSaved(false);
+        setSaved(false);
         try {
-          const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ action: 'configure-feishu-team-app',
-              appId: values.get('appId'), appSecret: values.get('appSecret') }) });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error);
+          await request({ action: 'configure-feishu-team-app',
+            appId: fields.get('appId'), appSecret: fields.get('appSecret') });
           form.reset();
-          await refresh();
-          setTeamAppSaved(true);
-        } catch (error) {
-          setError(error.message);
-        } finally {
-          setBusy(false);
-        }
+          setSaved(true);
+          setInfo(await request());
+        } catch (failure) { setError(failure.message); }
+        finally { setBusy(false); }
       }
-      async function saveOwner(event) {
-        event.preventDefault();
-        const id = new FormData(event.currentTarget).get('ownerId');
-        const selected = people?.find(person => person.id === id);
-        if (selected && !(await askConfirm('指定 ' + selected.name + ' 为老板后，该飞书账号可以查看全员客户和日报。'))) return;
-        setBusy(true);
-        setError('');
-        try {
-          const response = await fetch(endpoint, { method: 'POST', headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ action: 'set-team-owner', id }) });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error);
-          await refresh();
-        } catch (error) {
-          setError(error.message);
-        } finally {
-          setBusy(false);
-        }
-      }
-      return h('section', { className: 'sales-daily', 'aria-label': '销售账号' },
-        h('div', { className: 'sales-sync-head' }, h('h2', null, '销售账号'),
-          onClose && button('返回工作台', { onClick: onClose, disabled: busy })),
-        (loginUrl === '/sales/team' || httpsLink(loginUrl)) &&
-          h('a', { href: loginUrl, target: '_blank', rel: 'noreferrer' }, '打开销售登录页'),
-        error && caption(error, { role: 'alert' }),
-        h('details', null, h('summary', null, teamFeishuReady ? '团队飞书扫码 · 已配置' : '团队飞书扫码 · 待配置'),
-          caption('同事用公司飞书登录并完成企业微信扫码后，工作台显示名下客户。'),
+      return h('section', { className: 'sales-set-card' },
+        h('h3', null, '团队飞书扫码'),
+        info && caption(info.teamFeishuReady ? '已配置' : '待配置'),
+        info?.separateLogin ? h('form', { className: 'sales-form', onSubmit: configure, autoComplete: 'off' },
           h('a', { href: 'https://open.feishu.cn/app', target: '_blank', rel: 'noreferrer' }, '打开飞书开发者后台'),
-          h('form', { className: 'sales-actions', autoComplete: 'off', onSubmit: event => void configureTeamApp(event) },
-            h('label', null, 'App ID ', h('input', { name: 'appId', autoComplete: 'off', maxLength: 68, required: true })),
-            h('label', null, 'App Secret ', h('input', { name: 'appSecret', type: 'password', autoComplete: 'new-password', maxLength: 350, required: true })),
-            button('验证并保存', { type: 'submit', disabled: busy })),
-          teamAppSaved && caption('已保存团队应用，请让同事重新打开登录页扫码。', { role: 'status' })),
-        people && !people.some(person => person.role === 'admin') && h('form', { className: 'sales-actions', onSubmit: event => void saveOwner(event) },
-          h('label', null, '首位管理员 ', h('select', { name: 'ownerId', defaultValue: '' },
-            h('option', { value: '' }, '尚未指定'),
-            ...people.filter(person => person.feishuBound && person.wecomBound).map(person => h('option', { key: person.id, value: person.id }, person.name)))),
-          button('保存角色', { type: 'submit', disabled: busy || !teamFeishuReady })),
-        people && people.map(person => h('div', { className: 'sales-actions', key: person.id },
-          h('strong', null, person.name),
-          caption(person.feishuBound
-            ? ({ admin: '管理员', manager: '主管', sales: '销售' })[person.role] + ' · ' + (person.wecomBound ? '企微已绑定' : '待绑定企微')
-            : '等待首次公司飞书登录'))));
+          h('label', null, '应用 ID', h('input', { name: 'appId', required: true, maxLength: 68 })),
+          h('label', null, '应用密钥', h('input', { name: 'appSecret', type: 'password', autoComplete: 'new-password', required: true, maxLength: 350 })),
+          button('验证并保存', { type: 'submit', disabled: busy }))
+          : info && button('配置公司飞书登录', { onClick: onCompanyLogin }),
+        h('a', { href: httpsLink(info?.loginUrl) ? info.loginUrl : '/sales/team', target: '_blank', rel: 'noreferrer' }, '打开销售登录页'),
+        error && caption(error, { role: 'alert' }), saved && caption('团队登录应用已保存。', { role: 'status' }));
+    }
+
+    // 首位管理员只能通过已有的 Harness 主机管理接口指定，团队网关不提供此接口。
+    function HostAccountBootstrap({ initial, onClose }) {
+      const [people, setPeople] = useState(initial.accounts?.people || []);
+      const [feishu, setFeishu] = useState(initial.feishu);
+      const [section, setSection] = useState(initial.initialSection);
+      const [message, setMessage] = useState('');
+      const [busy, setBusy] = useState(false);
+      function select(id) {
+        setSection(id);
+        window.history.replaceState(null, '', '#sales-settings?section=' + id);
+      }
+      async function hostRequest(path, body, signal) {
+        const response = await fetch('/api/sales/' + path, body ? {
+          method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body),
+        } : { signal });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || '无法读取销售设置');
+        return result;
+      }
+      const request = (body, signal) => hostRequest('sales-accounts?view=bootstrap', body, signal);
+      async function appoint(event) {
+        event.preventDefault();
+        const id = new FormData(event.currentTarget).get('id');
+        const person = people.find(row => row.id === id);
+        if (!person || !await askConfirm('指定' + person.name + '为首位管理员？该账号将可以管理团队。')) return;
+        setBusy(true);
+        try { await request({ action: 'set-team-owner', id }); onClose(); }
+        catch (failure) { setMessage(failure.message); setBusy(false); }
+      }
+      const sections = [
+        feishu && ['company-login', '公司飞书', '公司', 'message'],
+        initial.accounts?.people && ['accounts', '销售账号', '团队', 'users'],
+      ].filter(Boolean);
+      const renderSection = id => id === 'company-login' ? h(SetupStep, { step: feishu, onStep: next => setFeishu(next),
+        requestSetup: body => hostRequest('setup', body) }) : h('div', { className: 'sales-set-stack' },
+        h(TeamLoginSettings, { onCompanyLogin: () => select('feishu'), request }),
+        h('section', { className: 'sales-set-card' },
+          h('h3', null, '指定首位管理员'),
+          caption('请先让管理员用公司飞书登录销售工作台并绑定企业微信，再刷新账号名单。'),
+          h('form', { className: 'sales-form', onSubmit: appoint },
+            h('label', null, '销售账号', h('select', { name: 'id', defaultValue: '', required: true },
+              h('option', { value: '' }, '请选择'),
+              ...people.filter(row => row.feishuBound && row.wecomBound && row.status === 'active')
+                .map(row => h('option', { key: row.id, value: row.id }, row.name)))),
+            button('指定管理员', { type: 'submit', disabled: busy }),
+            quietButton('刷新账号名单', { disabled: busy, onClick: async () => {
+              try { setPeople((await request()).people); setMessage(''); } catch (failure) { setMessage(failure.message); }
+            } }))),
+        message && caption(message, { role: 'alert' }));
+      return h('div', { className: 'sales-native' }, h('style', null, styles),
+        h(Modal, { title: '设置', variant: 'settings', onClose }, h(SetupWizard, { admin: false,
+          section: section === 'feishu' ? 'company-login' : section, sections,
+          onSelect: id => select(id === 'company-login' ? 'feishu' : id), renderSection, onClose })));
     }
 
     // ── 工作台外壳：弹窗、员工引导、设置向导（接口见 r4-api-contract.md） ──
@@ -3872,13 +3700,13 @@ const bundle = {
         control);
     }
 
-    function SetupStep({ step, onStep, onConnect }) {
+    function SetupStep({ step, onStep, onConnect, requestSetup = body => salesApi('setup', body) }) {
       const [draft, setDraft] = useState(null);
       const [busy, setBusy] = useState('');
       const [note, setNote] = useState(null);
       const [groups, setGroups] = useState(null);
       const [groupId, setGroupId] = useState('');
-      const fields = (step.fields || []).map(field => groups && ['chatId', 'dailyChatId'].includes(field.key) ? { ...field,
+      const fields = (step.fields || []).map(field => groups && ['chatId', 'dailyChatId', 'bChatId', 'cChatId'].includes(field.key) ? { ...field,
         options: [...field.options, ...groups.filter(group => !field.options.some(option => option.value === group.chatId))
           .map(group => ({ value: group.chatId, label: group.name }))] } : field);
       const baseline = initialValues(fields);
@@ -3905,7 +3733,7 @@ const bundle = {
         setBusy(label);
         setNote(null);
         try {
-          const result = await salesApi('setup', body);
+          const result = await requestSetup(body);
           if (after) after(result); else onStep(result, body.action !== 'save');
           return result;
         } catch (error) {
@@ -3925,8 +3753,11 @@ const bundle = {
       return h('div', { className: 'sales-setup-step', 'aria-busy': Boolean(busy) },
         note && h('p', { className: 'sales-feedback', 'data-error': note.error, role: note.error ? 'alert' : 'status' }, note.text),
         fields.length > 0 && h('form', { id: 'sales-setup-form', onSubmit: event => void saveAndCheck(event) },
-          ...fields.map(field => h(SetupField, { key: field.key, field, value: values[field.key], disabled: Boolean(busy),
-            onChange: value => edit(field.key, value) })),
+          ...fields.map(field => h(Fragment, { key: field.key },
+            field.key === 'bChatId' && h('h3', null, 'B 端 / C 端分群'),
+            h(SetupField, { field, value: values[field.key], disabled: Boolean(busy), onChange: value => edit(field.key, value) }),
+            field.key === 'dailyCollectAt' && values.dailyCollectAt !== '18:30' &&
+              quietButton('恢复默认 18:30', { disabled: Boolean(busy), onClick: () => edit(field.key, '18:30') }))),
           step.id === 'notify' && values.chatId !== values.dailyChatId && (values.chatId || values.dailyChatId) &&
             quietButton('两个播报共用一群', { disabled: Boolean(busy),
               onClick: () => edit(values.chatId ? 'dailyChatId' : 'chatId', values.chatId || values.dailyChatId) })),
@@ -3943,7 +3774,7 @@ const bundle = {
               { key: action.id, disabled: Boolean(busy) || action.disabled || (action.id === 'test-notify' && Boolean(draft?.values.chatId !== undefined)),
                 onClick: () => void (action.id === 'create-group' ? run(action.label, { action: action.id, version }, mergeGroup) :
                   action.id === 'test-notify' ? run(action.label, { action: 'test-notify', version }, result => setNote({
-                    text: (result.patched ? '演练卡片已发送并变绿' : '演练卡片已发送，原卡更新失败') + ' · ' + result.mentionNote,
+                    text: (result.patched ? '群通知验证卡已发送并更新' : '群通知验证卡已发送，卡片更新失败') + ' · ' + result.mentionNote,
                     error: !result.patched })) : run(action.label, { action: action.id })) })),
             actions.some(action => action.id === 'list-groups') && button('选择播报群', { disabled: Boolean(busy),
               onClick: () => void run('读取群…', { action: 'list-groups' }, result => setGroups(result.groups || [])) }),
@@ -4005,8 +3836,6 @@ const bundle = {
     function SetupWizard({ initial = null, admin = true, section = '', sections = [], onSelect, renderSection,
       onClose, onLogout, onSetupChanged, onConnect }) {
       const [setup, setSetup] = useState(initial);
-      const [active, setActive] = useState('');
-      const [editing, setEditing] = useState('');
       const [error, setError] = useState('');
       const [revision, setRevision] = useState(0);
       useEffect(() => {
@@ -4020,20 +3849,19 @@ const bundle = {
         return () => controller.abort();
       }, [admin, revision]);
       const steps = admin ? setup?.steps || [] : [];
-      const pendingCount = steps.filter(step => step.status !== 'ok').length;
-      const fromLink = steps.some(step => step.id === section) ? section : '';
-      const selected = fromLink ? 'connect' : section || active || sections[0]?.[0];
-      const openStep = editing || fromLink;
-      const current = sections.find(([id]) => id === selected) || sections[0] || [];
-      const step = selected === 'connect' && openStep ? steps.find(item => item.id === openStep) : null;
-      const select = id => { setActive(id); setEditing(''); onSelect?.(id); };
+      const connections = steps.filter(item => item.id !== 'notify');
+      const pendingCount = connections.filter(step => step.status !== 'ok').length;
+      const connectionLink = section !== 'notify' && Object.hasOwn(setupLabels, section);
+      const current = sections.find(([id]) => id === (connectionLink ? 'connect' : section)) || sections[0] || [];
+      const selected = current[0];
+      const step = selected === 'notify' ? steps.find(item => item.id === 'notify') : selected === 'connect' ? connections.find(item => item.id === section) : null;
       function replace(next, checkCompletion = true) {
         if (next?.id) setSetup(previous => ({ ...previous, steps: previous.steps.map(item => item.id === next.id ? next : item) }));
         if (checkCompletion) void onSetupChanged?.();
       }
       const groups = ['我的', '公司', '团队'];
-      const heading = step ? setupLabels[step.id] || step.title : current[1] || '设置';
-      const blurb = step ? setupBlurbs[step.id] || '' : current[4] || '';
+      const heading = step && selected === 'connect' ? setupLabels[step.id] || step.title : current[1] || '设置';
+      const blurb = step && selected === 'connect' ? setupBlurbs[step.id] || '' : current[4] || '';
       return h('div', { className: 'sales-set' },
         h('nav', { className: 'sales-set-nav', 'aria-label': '设置' },
           h('h2', null, '设置'),
@@ -4041,7 +3869,7 @@ const bundle = {
             const items = sections.filter(row => row[2] === group);
             return items.length ? [h('span', { key: 'g-' + group, className: 'sales-set-group' }, group),
               ...items.map(([id, label, , icon]) => h('button', { key: id, type: 'button', className: 'sales-set-item',
-                'aria-current': id === selected ? 'page' : undefined, onClick: () => select(id) },
+                'aria-current': id === selected ? 'page' : undefined, onClick: () => onSelect?.(id) },
                 glyph(icon || 'overview', 16), h('span', null, label),
                 id === 'connect' && pendingCount > 0 && h('small', { className: 'sales-set-badge' }, pendingCount)))] : [];
           }),
@@ -4050,15 +3878,15 @@ const bundle = {
         h('main', { className: 'sales-set-main' },
           h('header', { className: 'sales-set-head' },
             h('span', { className: 'sales-set-close' }, h(CloseButton, { onClose })),
-            step && h('button', { type: 'button', className: 'sales-set-crumb', onClick: () => { setEditing(''); onSelect?.('connect'); } }, '‹ 连接'),
+            step && selected === 'connect' && h('button', { type: 'button', className: 'sales-set-crumb', onClick: () => onSelect?.('connect') }, '‹ 连接'),
             h('div', { className: 'sales-set-title' }, h('h1', null, heading),
               selected === 'connect' && !step && steps.length > 0 && h('span', { className: 'sales-pill', 'data-tone': pendingCount ? 'orange' : 'green' },
                 pendingCount ? pendingCount + ' 项要处理' : '全部正常'),
               step && h('span', { className: 'sales-pill', 'data-tone': toneOf(step.status) }, stateText[step.status] || '还没检测')),
             blurb && h('p', null, blurb)),
-          selected === 'connect'
+          selected === 'connect' || selected === 'notify'
             ? (step ? h(SetupStep, { key: step.id, step, onStep: replace, onConnect })
-              : steps.length ? h(ConnectOverview, { steps, onOpen: id => { setEditing(id); onSelect?.('connect'); } })
+              : selected === 'connect' && connections.length ? h(ConnectOverview, { steps: connections, onOpen: onSelect })
               : error ? h(Fragment, null, caption(error, { role: 'alert' }), button('重新读取', { onClick: () => setRevision(value => value + 1) }))
               : caption('正在读取连接状态…', { role: 'status' }))
             : renderSection?.(selected)));
@@ -4785,7 +4613,13 @@ const bundle = {
       { className: 'sales-pill sales-collection-pill' });
     }
 
-    function SalesPanel({ view, navigate, initialData, onLogout }) {
+    function SalesPanel(props) {
+      if (props.initialData?.hostBootstrap) return h(HostAccountBootstrap, { initial: props.initialData.hostBootstrap,
+        onClose: () => window.location.replace(window.location.pathname + window.location.search) });
+      return h(SalesWorkbench, props);
+    }
+
+    function SalesWorkbench({ view, navigate, initialData, onLogout }) {
       const link = teamMode ? new URLSearchParams(window.location.search) : new URLSearchParams();
       const linkedId = link.get('customer');
       const [data, setData] = useState(initialData || null);
@@ -4801,24 +4635,29 @@ const bundle = {
       // 设置只有一套：「我的」每个人都能改；「公司」「团队」只有超级管理员能改，主管能看客户规则和 AI 设置但不能改
       // 每项：[id, 菜单名, 分组, 图标, 一句话说明]
       const readOnlyCompany = manager && !companySetup;
+      const peopleAdmin = data?.peopleAdmin ?? admin;
+      const teamAccounts = companySetup || peopleAdmin;
       const settingsSections = [
         salesAccess && ['device', '电脑与同步', '我的', 'desktop', '这台电脑把企业微信的聊天同步到工作台。同步断了，客户状态和画像都会不准。'],
         salesAccess && teamMode && ['my-followup-location', '我的飞书目录', '我的', 'folder', '你名下客户的跟进档案，存到飞书知识库的哪个目录。'],
-        !admin && data?.salesAccountsReady && ['accounts', '销售账号', '我的', 'user', '你的销售账号和登录方式。'],
+        salesAccess && !teamAccounts && ['accounts', '我的账号', '我的', 'user', '你的登录账号和企业微信绑定状态。'],
+        companySetup && ['status', '连接状态', '公司', 'plug', '查看企业微信、归档器、同步器和飞书的运行情况。'],
         companySetup && ['connect', '连接', '公司', 'plug', '工作台用到的外部服务。有问题的排在最前面，点一项进去处理。'],
         (companySetup || readOnlyCompany) && ['business', '客户规则', '公司', 'sliders', '产品、客户分级、客户状态和日报时间怎么算。'],
         (companySetup || readOnlyCompany) && ['ai', 'AI 与跟进档案', '公司', 'sparkle', 'AI 的判断要不要人工确认，客户跟进档案存到飞书哪里。'],
         salesAccess && (companySetup || !admin && data?.salesAccountsReady) && ['knowledge', '销售资料库', '公司', 'book', 'AI 写回复时参考的产品和话术资料。'],
-        (data?.peopleAdmin ?? admin) && ['people', '人员', '团队', 'users', '谁能用工作台，各是什么角色。'],
+        companySetup && ['notify', '通知设置', '公司', 'message', '设置通知通道、播报群和提醒时间。'],
+        teamAccounts && ['accounts', '销售账号', '团队', 'users', '查看团队登录方式和账号状态。'],
         data?.qualityReview && ['quality', '行为抽查', '团队', 'shield', 'AI 抽查销售回复里的问题，你确认后才算数。'],
       ].filter(Boolean);
       // 旧链接里的设置项名字，换成新的
-      const sectionAlias = { collector: 'device', connection: 'device', followup: 'ai' };
+      const sectionAlias = { collector: 'device', connection: 'device', followup: 'ai', people: 'accounts' };
       const initialTab = () => {
+        const linked = linkedSettingsSection();
+        if (linked !== null) return ['settings', linked];
         if (boardAccess && (qualityId || !salesAccess || window.location.hash === '#sales-boss-board')) return ['boss', ''];
         if (qualityId && data?.qualityReview) return ['settings', 'quality'];
         if (!salesAccess) return ['settings', ''];
-        if (window.location.hash === '#sales-settings') return ['settings', ''];
         if (window.location.hash === '#sales-team' && manager) return ['team', ''];
         if (window.location.hash === '#sales-reports') return ['daily', ''];
         if (link.get('collector') === '1') return ['settings', 'collector'];
@@ -4866,10 +4705,15 @@ const bundle = {
         })[next] || '#sales-mine';
         if (window.location.hash !== hash) window.history.replaceState(null, '', hash);
       };
+      const selectSection = section => {
+        setSettingsSection(section);
+        const hash = '#sales-settings' + (section ? '?section=' + encodeURIComponent(section) : '');
+        window.history.replaceState(null, '', hash);
+      };
       const showSettings = section => {
         if (tab !== 'settings') setSettingsReturn([tab, subView]);
-        setSettingsSection(section || '');
         go('settings');
+        selectSection(section || '');
       };
       function exitSelfOnboarding() {
         const target = new URL(window.location.href);
@@ -4893,7 +4737,7 @@ const bundle = {
       };
       useEffect(() => {
         if (!boardAccess) return;
-        if (window.location.hash === '#sales-boss-board' || (!salesAccess && !qualityId)) {
+        if (window.location.hash === '#sales-boss-board' || (!salesAccess && !qualityId && linkedSettingsSection() === null)) {
           openStandaloneBoard();
         }
       }, [boardAccess, salesAccess, qualityId]);
@@ -4903,7 +4747,10 @@ const bundle = {
           else if (window.location.hash === '#sales-daily') setRoute([manager ? 'team' : 'daily', '']);
           else if (window.location.hash === '#sales-reports') setRoute(['daily', '']);
           else if (window.location.hash === '#sales-team' && manager) setRoute(['team', '']);
-          else if (window.location.hash === '#sales-settings') setRoute(['settings', '']);
+          else if (linkedSettingsSection() !== null) {
+            setSettingsSection(linkedSettingsSection());
+            setRoute(['settings', '']);
+          }
           else if (window.location.hash === '#sales-boss-board' && boardAccess) {
             if (!openStandaloneBoard()) setRoute(['boss', '']);
           }
@@ -4973,7 +4820,7 @@ const bundle = {
         } catch (failure) { setSetupError(failure.message); }
       }
       const needsCustomers = ['customers', 'first', 'team', 'claims'].includes(tab) || subView === 'master' ||
-        tab === 'settings' && settingsSection === 'people';
+        tab === 'settings' && ['accounts', 'people'].includes(settingsSection) && admin;
       useEffect(() => {
         if (!teamMode || !salesAccess || !needsCustomers || !data?.bootstrap || onboardingPending) return;
         let active = true;
@@ -5129,7 +4976,7 @@ const bundle = {
 
       const closeSettings = () => {
         if (!salesAccess) {
-          setSettingsSection('');
+          selectSection('');
           if (boardAccess) go('boss');
           return;
         }
@@ -5141,28 +4988,31 @@ const bundle = {
         const readOnly = content => companySetup ? content : h('fieldset', { className: 'sales-readonly', disabled: true },
           h('p', { className: 'sales-readonly-note' }, '这里只有超级管理员能改，你只能看。'), content);
         const renderSection = section => {
-          const back = () => setSettingsSection(admin ? '' : 'collector');
+          const back = () => selectSection(admin ? '' : 'device');
           return section === 'device' ? (initialData?.desktopOnboarding
             ? h(DesktopWeComOnboarding, { onClose: async () => { await chatSync(); go('customers'); } })
             : h('div', { className: 'sales-set-stack' },
               h(SalesSetupPanel, { data, busy, feedback, onRefresh: () => void chatSync() }),
               h(CollectorPanel, { onClose: closeSettings })))
-            : section === 'people' ? h(PeoplePanel, { leads, currentPersonId: data?.person?.id, onChanged: chatSync, onClose: back })
+            : section === 'status' ? h(StatusBlock)
             : section === 'my-followup-location' ? h(MyFollowupLocation, { personName: data?.person?.name })
             : section === 'business' ? readOnly(h(BusinessProfileSettings))
             : section === 'quality' ? h(QualityReviews, { initialId: qualityId, people: new Map(leads.flatMap(item => item.owner?.id ? [[item.owner.id, item.owner.name]] : [])) })
-            : section === 'accounts' ? h(SalesAccountsPanel, { onClose: back })
+            : section === 'accounts' ? h('div', { className: 'sales-set-stack' },
+              companySetup && h(TeamLoginSettings, { onCompanyLogin: () => selectSection('feishu') }),
+              peopleAdmin && h(PeoplePanel, { leads, currentPersonId: data?.person?.id, onChanged: chatSync, onClose: back }),
+              !teamAccounts && h(OwnSalesAccount, { data }))
             : section === 'knowledge' ? h(SalesKnowledgePanel, { onClose: back })
             : section === 'ai' ? h('div', { className: 'sales-set-stack' }, readOnly(h(AiShadowSettings)), companySetup && h(FollowupSettings))
             : h(CollectorPanel, { onClose: closeSettings });
         };
-        const sections = onboardingPending ? settingsSections.filter(([id]) => id === 'device') : settingsSections;
+        const sections = onboardingPending ? settingsSections.filter(([id]) => id === 'device' || id === 'accounts') : settingsSections;
         const section = sectionAlias[settingsSection] || settingsSection || '';
         return h('div', { className: 'sales-native' }, h('style', null, styles),
           h(Modal, { title: '设置', variant: 'settings', onClose: closeSettings },
             setupError && caption(setupError, { role: 'alert' }),
             h(SetupWizard, { initial: companySetup ? data?.setup : null, admin: companySetup, section, sections,
-              onSelect: setSettingsSection, renderSection,
+              onSelect: selectSection, renderSection,
               onConnect: salesAccess && teamMode && data?.person && admin ? () => go('onboarding') : undefined,
               onClose: closeSettings, onLogout: teamMode ? onLogout : null, onSetupChanged: checkSetupComplete })));
       }
@@ -5499,379 +5349,75 @@ const bundle = {
     }
 
     // 连接状态：一眼看出企微 / 归档器 / 同步器 / 飞书四条链路是否正常
-    function ConnPanel() {
-      const [state, setState] = useState(null);
-      const [busy, setBusy] = useState(false);
-      const [note, setNote] = useState(null);
-
-      const load = async () => {
-        setBusy(true);
-        try {
-          const response = await fetch('/sales/api/status');
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || '读不到连接状态');
-          setState(result);
-          setNote(null);
-        } catch (error) {
-          setNote({ error: true, text: error.message });
-        } finally {
-          setBusy(false);
-        }
-      };
-
-      useEffect(() => { void load(); }, []);
-
-      const dot = ok => h('span', {
-        className: 'sales-dot',
-        'data-ok': ok ? 'true' : 'false',
-        'aria-label': ok ? '正常' : '异常',
-      });
-
-      const row = (label, ok, main, sub) => h('div', { className: 'sales-conn-row' },
-        dot(ok),
-        h('div', { className: 'sales-conn-main' },
-          h('strong', null, label),
-          h('span', { className: 'sales-muted' }, main)),
-        sub ? h('span', { className: 'sales-muted sales-conn-sub' }, sub) : null);
-
-      const wecom = state?.wecom;
-      const archive = state?.archive;
-      const sync = state?.sync;
-      const feishu = state?.feishu;
-
-      return h('div', { className: 'sales-native' },
-        h('style', null, styles),
-        h('header', { className: 'sales-head' },
-          h('div', null,
-            h('div', { className: 'sales-label' }, '销售工作台 · 连接'),
-            h('h1', null, '连接状态'),
-            h('p', { className: 'sales-muted sales-statusbar' }, state
-              ? '最近检查 ' + when(state.checkedAt)
-              : '正在检查…'),
-            note && h('p', { className: 'sales-muted sales-feedback sales-statusbar', 'data-error': note.error ? 'true' : 'false' }, note.text)),
-          h('div', { className: 'sales-actions' },
-            h('button', {
-              className: 'sales-button sales-primary',
-              disabled: busy,
-              onClick: () => { void load(); },
-            }, busy ? '检查中…' : '重新检查'))),
-        h('div', { className: 'sales-conn' },
-          h('section', { className: 'sales-conn-card' },
-            h('h3', null, '企业微信'),
-            row('接口令牌', Boolean(wecom?.token), wecom?.token ? '有效' : (wecom?.message || '未取得'),
-              wecom?.corpId ? 'CorpID ' + wecom.corpId : null),
-            row('客户联系权限', Boolean(wecom?.permission),
-              wecom?.permission ? '已开通 · ' + (wecom.members ?? 0) + ' 名成员' : (wecom?.message || '未开通'),
-              wecom?.code ? 'errcode ' + wecom.code : null),
-            row('可信 IP', Boolean(wecom?.permission), wecom?.ip || '—', '企微看到的出口地址')),
-          h('section', { className: 'sales-conn-card' },
-            h('h3', null, '本地归档器'),
-            row('服务', Boolean(archive?.online),
-              archive?.online ? '运行中 · v' + (archive.version || '?') : '未运行',
-              archive?.online ? null : '点「同步」会自动打开'),
-            row('归档数据', (archive?.messages ?? 0) > 0,
-              (archive?.conversations ?? 0) + ' 个会话 · ' + (archive?.messages ?? 0) + ' 条消息',
-              archive?.lastAt ? '最近 ' + when(archive.lastAt) : null)),
-          h('section', { className: 'sales-conn-card' },
-            h('h3', null, '客户同步器'),
-            row('进程', Boolean(sync?.running),
-              sync?.running ? '运行中 · PID ' + sync.pid : '未运行',
-              sync?.running ? '每 120 秒扫一次' : '插件重启会自动拉起'),
-            row('基线', Boolean(sync?.baselineDone),
-              sync?.baselineDone ? '已建立 · 存量 ' + (sync.seen ?? 0) + ' 位' : '未建立',
-              (sync?.pending ?? 0) > 0 ? '待重试 ' + sync.pending + ' 位' : null),
-            row('最近扫描', Boolean(sync?.lastScan), sync?.lastScan || '还没有扫描记录', null)),
-          h('section', { className: 'sales-conn-card' },
-            h('h3', null, '飞书'),
-            h(FeishuConnectionDetails, { feishu }),
-            row('客户记录', (feishu?.failed ?? 0) === 0,
-              (feishu?.synced ?? 0) + ' 同步 / ' + (feishu?.leads ?? 0) + ' 企微客资',
-              (feishu?.failed ?? 0) > 0 ? feishu.failed + ' 条异常' : null),
-            row('最近写入', Boolean(feishu?.lastWrite), feishu?.lastWrite ? when(feishu.lastWrite) : '还没有写入', null))),
-      );
-    }
-
-    // 设置页：把 CorpID / Secret 从 JSON 文件里解放出来
-    const setStyles = `
-      .sales-set { max-width: 720px; display: grid; gap: 18px; }
-      .sales-set h3 { margin: 0 0 4px; font-size: 14px; font-weight: 600; }
-      .sales-set p.hint { margin: 0; color: var(--dsw-alias-label-tertiary, #76768a); font-size: 12px; }
-      .sales-set-field { display: grid; gap: 4px; }
-      .sales-set-field label { font-size: 12px; color: var(--dsw-alias-label-secondary, #4a4a55); }
-      .sales-set-input {
-        width: 100%; box-sizing: border-box; padding: 7px 9px; font-size: 13px;
-        border: 1px solid var(--dsw-alias-line-secondary, rgba(0,0,0,.15)); border-radius: 6px;
-        background: var(--dsw-alias-bg-base, #fff); color: inherit; font-family: inherit;
-      }
-      .sales-set-input:disabled { opacity: .6; }
-      .sales-set-actions { display: flex; gap: 8px; }
-      .sales-set-btn {
-        padding: 6px 14px; border-radius: 6px; font-size: 13px; cursor: pointer;
-        border: 1px solid var(--dsw-alias-line-secondary, rgba(0,0,0,.15));
-        background: transparent; color: inherit;
-      }
-      .sales-set-btn.primary {
-        border-color: transparent; background: var(--dsw-alias-brand-primary, #3b82f6); color: #fff;
-      }
-      .sales-set-btn:disabled { opacity: .5; cursor: default; }
-      .sales-set-note { font-size: 12px; padding: 8px 10px; border-radius: 6px; }
-      .sales-set-note.ok { background: rgba(63,185,80,.12); color: var(--dsw-alias-state-success-primary, #1a7f37); }
-      .sales-set-note.bad { background: rgba(255,120,117,.12); color: var(--dsw-alias-state-danger-primary, #cf222e); }
-      .sales-set-note.info { background: var(--dsw-alias-bg-secondary, rgba(0,0,0,.04)); color: var(--dsw-alias-label-secondary, #4a4a55); }
-      .sales-set-status { border: 1px solid var(--dsw-alias-line-secondary, rgba(0,0,0,.12)); border-radius: 8px; padding: 10px 12px; display: grid; gap: 4px; }
-      .sales-set-row { display: flex; align-items: baseline; gap: 7px; font-size: 12px; }
-      .sales-set-k { color: var(--dsw-alias-label-tertiary, #76768a); width: 66px; flex: none; }
-      .sales-set-v { flex: 1; overflow-wrap: anywhere; }
-      .sales-set-dot { width: 8px; height: 8px; border-radius: 50%; flex: none; }
-      .sales-set-steps { display: grid; gap: 3px; margin-top: 6px; }
-      .sales-set-step { display: flex; align-items: baseline; gap: 6px; font-size: 12px; overflow-wrap: anywhere; }
-    `;
-
-    /** 设置页里的连接状态块：四行状态 + 一键连接。 */
     function StatusBlock() {
       const [status, setStatus] = useState(null);
-      const [steps, setSteps] = useState([]);
-      const [busy, setBusy] = useState(false);
-      const [error, setError] = useState(null);
-
-      const load = async () => {
-        try {
-          const response = await fetch('/sales/api/status', { headers: { accept: 'application/json' } });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || '读不到连接状态');
-          setStatus(result);
-          setError(null);
-        } catch (caught) {
-          setError(caught.message);
-        }
-      };
-
-      useEffect(() => { void load(); }, []);
-
-      const repair = async () => {
-        setBusy(true);
-        setSteps([]);
-        setError(null);
-        try {
-          const response = await fetch('/sales/api/lead', {
-            method: 'POST',
-            headers: { 'content-type': 'application/json' },
-            body: JSON.stringify({ action: 'repair' }),
-          });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || '连接失败');
-          setSteps(result.repair?.steps || []);
-          await load();
-        } catch (caught) {
-          setError(caught.message);
-        } finally {
-          setBusy(false);
-        }
-      };
-
-      const wecom = status?.wecom;
-      const archive = status?.archive;
-      const sync = status?.sync;
-      const feishuStat = status?.feishu;
-      const green = 'var(--dsw-alias-state-success-primary, #3fb950)';
-      const red = 'var(--dsw-alias-state-danger-primary, #ff7875)';
-
-      const row = (key, ok, text) => h('div', { className: 'sales-set-row', key },
-        h('span', { className: 'sales-set-dot', style: { background: ok ? green : red } }),
-        h('span', { className: 'sales-set-k' }, key),
-        h('span', { className: 'sales-set-v' }, text));
-
-      return h('div', { className: 'sales-set' },
-        h('div', null,
-          h('h3', null, '连接状态'),
-          h('p', { className: 'hint' }, '看四项连接通不通。改了配置先点「保存」，再点「一键连接」，会自动补齐并同步一次。')),
-
-        h('div', { className: 'sales-set-status' },
-          row('企业微信', Boolean(wecom?.token) && Boolean(wecom?.permission), status === null
-            ? '检查中…'
-            : (wecom?.token && wecom?.permission)
-              ? '令牌有效 · ' + (wecom.members ?? 0) + ' 名成员'
-              : (wecom?.message || '未连通')),
-          row('归档器', Boolean(archive?.online), status === null
-            ? '检查中…'
-            : archive?.online
-              ? (archive.conversations ?? 0) + ' 个会话 · ' + (archive.messages ?? 0) + ' 条'
-              : '未运行'),
-          row('同步器', Boolean(sync?.running), status === null
-            ? '检查中…'
-            : sync?.running
-              ? 'PID ' + sync.pid + ' · 存量 ' + (sync.seen ?? 0) + ' 位'
-              : '未运行'),
-          row('飞书', (feishuStat?.failed ?? 0) === 0 && (feishuStat?.leads ?? 0) > 0,
-            (feishuStat?.synced ?? 0) + ' 同步 / ' + (feishuStat?.leads ?? 0) + ' 客资')),
-
-        status?.notifications && h('div', { className: 'sales-set-status' },
-          h(NotificationLedger, { notifications: status.notifications, denied: sync?.noContactPermission,
-            employees: status.collectionEmployees, analysisCalls: status.analysisCalls, feishu: feishuStat, intake: status.intake })),
-
-        steps.length > 0 && h('div', { className: 'sales-set-steps' },
-          steps.map(step => h('div', { className: 'sales-set-step', key: step.key },
-            h('span', { className: 'sales-set-dot', style: { background: step.ok ? green : red } }),
-            h('span', null, step.text)))),
-
-        error && h('div', { className: 'sales-set-note bad' }, error),
-
-        h('div', { className: 'sales-set-actions' },
-          h('button', { className: 'sales-set-btn primary', disabled: busy, onClick: repair }, busy ? '连接中…' : '一键连接'),
-          h('button', { className: 'sales-set-btn', disabled: busy, onClick: load }, '刷新状态')));
-    }
-
-    function WeComSettings() {
-      const [form, setForm] = useState(null);
-      const [busy, setBusy] = useState(false);
-      const [note, setNote] = useState(null);
-
-      const loadConfig = async () => {
-        try {
-          const response = await fetch('/sales/api/config', { headers: { accept: 'application/json' } });
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || '读不到配置');
-          setForm({
-            corpId: result.corpId || '',
-            secret: '',
-            secretMasked: result.secretMasked || '',
-            hasSecret: Boolean(result.hasSecret),
-            intervalSec: result.intervalSec ?? 60,
-            egressIp: result.egressIp || '',
-            path: result.path || '',
-            notify: result.notify,
-          });
-        } catch (error) {
-          setNote({ tone: 'bad', text: error.message });
-        }
-      };
-
-      useEffect(() => { void loadConfig(); }, []);
-
-      const post = async body => {
-        const response = await fetch('/sales/api/lead', {
-          method: 'POST',
-          headers: { 'content-type': 'application/json' },
-          body: JSON.stringify(body),
-        });
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || '操作失败');
-        return result;
-      };
-
-      const save = async () => {
-        setBusy(true);
-        setNote(null);
-        try {
-          const result = await post({
-            action: 'save-config',
-            corpId: form.corpId,
-            secret: form.secret,
-            intervalSec: Number(form.intervalSec) || 60,
-            egressIp: form.egressIp,
-          });
-          const restarted = result.restarted;
-          setForm(prev => ({ ...prev, secret: '', secretMasked: result.config?.secretMasked || prev.secretMasked, hasSecret: true }));
-          setNote({
-            tone: 'ok',
-            text: '已保存' + (restarted?.running ? ' · 同步器已重启 PID ' + restarted.pid : '') + '，点「检查连接」确认能拿到令牌',
-          });
-        } catch (error) {
-          setNote({ tone: 'bad', text: error.message });
-        } finally {
-          setBusy(false);
-        }
-      };
-
-      const test = async () => {
-        setBusy(true);
-        setNote(null);
-        try {
-          const result = await post({ action: 'test-config', corpId: form.corpId, secret: form.secret });
-          const probe = result.probe || {};
-          if (probe.ok) {
-            setNote({ tone: 'ok', text: '连接正常 · 已开通客户联系权限 · ' + (probe.members ?? 0) + ' 名成员' });
-          } else if (probe.stage === 'permission') {
-            setNote({ tone: 'bad', text: '令牌有效，但客户联系权限未开通（errcode ' + (probe.code ?? '?') + '）· 需要主管理员授权' });
-          } else if (probe.stage === 'token') {
-            setNote({ tone: 'bad', text: '令牌拿不到：' + (probe.message || '未知错误') });
-          } else {
-            setNote({ tone: 'bad', text: probe.message || '配置不完整' });
-          }
-        } catch (error) {
-          setNote({ tone: 'bad', text: error.message });
-        } finally {
-          setBusy(false);
-        }
-      };
-
-      if (form === null) {
-        return h('div', { className: 'sales-set' },
-          h('style', null, setStyles),
-          h('p', { className: 'hint' }, note?.text || '正在读取配置…'));
+      const [busy, setBusy] = useState('');
+      const [error, setError] = useState('');
+      const [message, setMessage] = useState('');
+      async function load(signal) {
+        const next = await salesApi('connection-status', null, signal);
+        if (!signal?.aborted) setStatus(next);
       }
-
-      return h('div', { className: 'sales-set' },
-        h('style', null, setStyles),
-        h(StatusBlock),
-        form.notify && h(NotificationSettings, { initial: form.notify }),
-        h('div', null,
-          h('h3', null, '企微接入'),
-          h('p', { className: 'hint' },
-            '填企业的 CorpID 与自建应用 Secret。保存后同步器会自动重启，用 Secret 换 access_token 去拉外部联系人。')),
-
-        h('div', { className: 'sales-set-field' },
-          h('label', null, '企业 ID（CorpID）'),
-          h('input', {
-            className: 'sales-set-input',
-            value: form.corpId,
-            placeholder: 'ww********',
-            spellCheck: false,
-            onChange: event => { const value = event.target.value; setForm(prev => ({ ...prev, corpId: value })); },
-          })),
-
-        h('div', { className: 'sales-set-field' },
-          h('label', null, '自建应用 Secret'),
-          h('input', {
-            className: 'sales-set-input',
-            type: 'password',
-            value: form.secret,
-            placeholder: form.hasSecret ? '已保存 ' + form.secretMasked + '（留空表示不修改）' : '粘贴应用的 Secret',
-            spellCheck: false,
-            onChange: event => { const value = event.target.value; setForm(prev => ({ ...prev, secret: value })); },
-          })),
-
-        h('div', { className: 'sales-set-field' },
-          h('label', null, '出口 IP（可选，用于企微「企业可信 IP」）'),
-          h('input', {
-            className: 'sales-set-input',
-            value: form.egressIp,
-            placeholder: '例如 218.18.130.55',
-            spellCheck: false,
-            onChange: event => { const value = event.target.value; setForm(prev => ({ ...prev, egressIp: value })); },
-          })),
-
-        h('div', { className: 'sales-set-field' },
-          h('label', null, '轮询间隔（秒）'),
-          h('input', {
-            className: 'sales-set-input',
-            type: 'number',
-            min: 30,
-            max: 3600,
-            value: form.intervalSec,
-            onChange: event => { const value = event.target.value; setForm(prev => ({ ...prev, intervalSec: value })); },
-          })),
-
-        h('div', { className: 'sales-set-actions' },
-          h('button', { className: 'sales-set-btn primary', disabled: busy, onClick: save }, busy ? '处理中…' : '保存'),
-          h('button', { className: 'sales-set-btn', disabled: busy, onClick: test }, '检查连接')),
-
-        note && h('div', { className: 'sales-set-note ' + note.tone }, note.text),
-
-        h('p', { className: 'hint' }, '配置文件：' + form.path));
+      useEffect(() => {
+        const controller = new AbortController();
+        load(controller.signal).catch(failure => {
+          if (!controller.signal.aborted) setError(failure.message);
+        });
+        return () => controller.abort();
+      }, []);
+      async function refresh(connect) {
+        setBusy(connect ? 'connect' : 'refresh');
+        setError('');
+        setMessage('');
+        try {
+          if (connect) {
+            if (status?.archive && !status.archive.disabled && window.parent !== window &&
+                new URLSearchParams(window.location.search).get('desktop') === '1') {
+              // 本机归档修复沿用 Harness 主机管理接口，不通过团队网关转发。
+              const response = await fetch('/sales/api/lead', { method: 'POST', headers: { 'content-type': 'application/json' },
+                body: JSON.stringify({ action: 'repair' }) });
+              const result = await response.json();
+              if (!response.ok) throw new Error(result.error || '本机连接失败');
+              setMessage((result.repair?.steps || []).map(step => step.text).join(' · '));
+            } else {
+              const sync = await salesApi('connection-status', { action: 'connect' });
+              setMessage(sync.errorCode ? '同步未完成，请检查企业微信的连接状态。' : sync.running
+                ? '客户同步器已连接。' : sync.reason || '同步器尚未启动，请检查企业微信配置。');
+            }
+          }
+          await load();
+        } catch (failure) { setError(failure.message); }
+        finally { setBusy(''); }
+      }
+      const { wecom, archive, sync, feishu } = status || {};
+      const row = (label, value) => h('div', { className: 'sales-set-row' }, h('strong', null, label), h('span', null, value));
+      return h('div', { className: 'sales-set-stack' },
+        h('section', { className: 'sales-set-card', 'aria-label': '服务状态' },
+          row('企业微信', !wecom ? '等待读取' : wecom.token && wecom.permission
+            ? '令牌有效 · 已开通客户联系权限 · ' + wecom.members + ' 名成员' : wecom.message || '未连通'),
+          row('归档器', !archive ? '等待读取' : archive.disabled ? '由员工电脑同步' : archive.online
+            ? archive.conversations + ' 个会话 · ' + archive.messages + ' 条消息' : '未运行'),
+          row('同步器', !sync ? '等待读取' : sync.running ? (sync.pid ? '运行中 · PID ' + sync.pid : '运行中') +
+            (sync.lastPoll ? ' · 最近同步 ' + when(sync.lastPoll) : Number.isInteger(sync.seen) ? ' · 存量 ' + sync.seen + ' 位' : '') : '未运行'),
+          row('飞书', !feishu ? '等待读取' : feishu.synced + ' 已同步 / ' + feishu.leads + ' 位客户' +
+            (feishu.failed ? ' · ' + feishu.failed + ' 条异常' : '')),
+          status && h('details', null, h('summary', null, '连接明细'),
+            wecom?.corpId && row('企业 ID', wecom.corpId),
+            wecom?.ip && row('出口 IP', wecom.ip),
+            archive?.version && row('归档器版本', archive.version),
+            archive?.lastAt && row('最近归档', when(archive.lastAt)),
+            sync?.baselineDone !== undefined && row('同步基线', sync.baselineDone ? '已建立' : '未建立'),
+            Number.isInteger(sync?.pending) && row('待重试客户', sync.pending + ' 位'),
+            (sync?.lastScan || sync?.lastPoll) && row('最近扫描', sync.lastScan || when(sync.lastPoll)),
+            feishu?.lastWrite && row('最近写入飞书', when(feishu.lastWrite))),
+          h('div', { className: 'sales-actions' },
+            button(busy === 'connect' ? '连接中…' : '一键连接', { disabled: Boolean(busy) || !status, onClick: () => void refresh(true) }),
+            quietButton(busy === 'refresh' ? '刷新中…' : '刷新状态', { disabled: Boolean(busy), onClick: () => void refresh(false) })),
+          error && caption(error, { role: 'alert' }), message && caption(message, { role: 'status' })),
+        status && h('section', { className: 'sales-set-card', 'aria-label': '同步明细' },
+          h(NotificationLedger, { notifications: status.notifications, newFriendGroup: status.newFriendGroup,
+            denied: sync?.noContactPermission, employees: status.collectionEmployees, analysisCalls: status.analysisCalls, feishu, intake: status.intake })));
     }
-
-    // 悬浮状态卡：常驻在界面上，一眼看出四条链路通不通，点开才看细节
     const OVL_POS = 'dsh-sales-inbox.pos.v2';
     const OVL_OPEN = 'dsh-sales-inbox.open';
     const OVL_W = 296;
@@ -6102,7 +5648,7 @@ const bundle = {
         const searchQuery = new URLSearchParams(window.location.search);
         const customer = hashQuery.get('customer') || searchQuery.get('customer') || '';
         const quality = hashQuery.get('quality') || searchQuery.get('quality') || '';
-        const hash = baseHash === '#sales-workspace' || reportHashes.includes(baseHash) ? baseHash : '';
+        const hash = salesSettingsHash(raw) || (baseHash === '#sales-workspace' || reportHashes.includes(baseHash) ? baseHash : '');
         return { hash, customer, quality };
       };
       const [nav, setNav] = useState(parseRoute);
@@ -6150,7 +5696,11 @@ const bundle = {
           if (baseHash === '#sales-workspace') navigate(mine);
           if (reportHashes.includes(baseHash) && baseHash !== '#sales-boss-board') navigate(mine);
           if (baseHash === '#sales-archive') navigate(archive);
-          if (baseHash === '#sales-conn') navigate(conn);
+          const settings = salesSettingsHash(rawHash);
+          if (settings && settings !== rawHash) {
+            window.location.hash = settings;
+            navigate(mine);
+          }
           if (!baseHash && new URLSearchParams(window.location.search).has('sales-entry')) navigate(mine);
         };
 
@@ -6158,27 +5708,18 @@ const bundle = {
           const unregister = [ctx.slots.register({ name: 'main', key: mine },
             () => h(TeamSalesPanel, {}))];
           unregister.push(ctx.slots.register({ name: 'main', key: archive }, () => h(ArchivePanel, {})));
-          unregister.push(ctx.slots.register({ name: 'main', key: conn }, () => h(ConnPanel, {})));
           ready = true;
           queueMicrotask(activateLink);
           return () => { ready = false; unregister.forEach(dispose => dispose()); };
         });
         ctx.slots.inject('sidebar.panellist', () => {
           // 每个部门插件只占侧栏一个入口（销售 / 人事 / …），部门内的页面用页内标签切换，方便以后合并。
-          // 企微归档仍可从 #sales-archive 打开；接入检查等管理功能放在页内「设置」和 Harness 设置弹窗里。
+          // 企微归档仍可从 #sales-archive 打开；接入检查等管理功能放在页内「设置」里。
           const removeMine = ctx.slots.register({
             name: 'sidebar.panellist', id: mine, order: 0, label: () => '销售',
           }, salesIcon);
           return () => { removeMine(); };
         });
-        // 设置页：DSH 设置里的「企微 / WeCom」分组
-        ctx.slots.inject('settings.section', () => ctx.slots.register(
-          { name: 'settings.section', id: 'sales-wecom', order: 61, label: () => '企微 / WeCom' }, WeComSettings));
-        ctx.slots.inject('settings.section', () => ctx.slots.register(
-          { name: 'settings.section', id: 'sales-team-accounts', order: 62, label: () => '销售账号' }, SalesAccountsPanel));
-        // 悬浮状态卡已并入设置页（「企微 / WeCom」里的连接状态块），主页不再常驻显示
-        // ctx.slots.inject('shell.overlay', () => ctx.slots.register(
-        //   { name: 'shell.overlay', id: 'sales-overlay', order: 20 }, SalesOverlay));
         ctx.inject(['layout'], scope => {
           layout = scope.layout;
           queueMicrotask(activateLink);
