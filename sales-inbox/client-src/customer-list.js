@@ -706,6 +706,7 @@
       }
 
       const masterCustomers = data?.customerMaster ? leads : data?.masterCustomers;
+      const masterName = data?.customerMaster?.aiTableOnly ? '客户跟进总表' : '飞书客户主表';
       const masterConfigured = data?.customerMaster?.configured ?? Boolean(data?.masterCustomers);
       const canViewDaily = manager || data?.dailyAgents?.some(person => person.id === role);
       const claimsCount = data?.pendingClaims ?? null;
@@ -896,7 +897,7 @@
           return h(BossBoard, { onCustomer: id => { go('customers'); openCustomer(id); }, qualityId, onQuality: setQualityId });
         }
         if (tab === 'team' && !subView) {
-          return manager && h(TeamDashboard, { data, admin,
+          return manager && h(TeamDashboard, { data, admin, masterName,
             onCustomer: id => { go('customers'); openCustomer(id); },
             onClaims: () => go('claims'), onSettings: section => showSettings(section === 'wecom' && !companySetup ? 'connection' : section),
             onReports: view => go(view), onMaster: masterCustomers ? () => go('team', 'master') : null });
@@ -904,8 +905,8 @@
         if (tab === 'daily' || tab === 'team') {
           return h(Fragment, null,
             masterCustomers && !manager && subView !== 'master' && h('div', { className: 'sales-report-master' },
-              quietButton('飞书客户主表', { onClick: () => go(tab, 'master') })),
-            canViewDaily ? h(DailyDashboard, { role, masterCustomers, masterConfigured, masterOpen: subView === 'master', selectedId: lead?.id,
+              quietButton(masterName, { onClick: () => go(tab, 'master') })),
+            canViewDaily ? h(DailyDashboard, { role, masterCustomers, masterConfigured, masterName, masterOpen: subView === 'master', selectedId: lead?.id,
               canUploadDaily: data?.person?.capabilities?.uploadDaily, timezone: data?.businessTimezone, onBack: () => go(tab),
               onCustomer(id) { go('customers'); setDetailPanel('overview'); setDetailId(id); } })
               : caption('当前身份没有人员日报。'));

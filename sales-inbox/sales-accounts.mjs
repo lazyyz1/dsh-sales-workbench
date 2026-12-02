@@ -244,7 +244,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 }
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
-  wecomLogin, masterConfigured = false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
+  wecomLogin, masterConfigured = false, aiTableOnly = () => false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
   readOnlyResponse, transferCustomer, firstResponse, followupResponse, firstResponseToday, notifySettings, businessLines, collectorRoutes, r4,
   enableSalesView = false, followup, knowledge, recordings, bossBoard, timezone, collectionFor }) {
   const json = (value, status = 200) => reply(status, value);
@@ -415,7 +415,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
         qualityReview: can(actor, 'quality:review'), businessTimezone: timezone?.(),
         collection: collection ? { paired: collection.paired, lastHeartbeatAt: collection.lastHeartbeatAt,
           lastSyncAt: collection.lastSuccessAt, outcome: collection.outcome } : null,
-        transcriptionAvailable, customerMaster: { configured: Boolean(usable &&
+        transcriptionAvailable, customerMaster: { aiTableOnly: usable && aiTableOnly(), configured: Boolean(usable &&
           (typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured)) } });
     }
     const boardOnly = url.searchParams.get('view') === 'board' && can(actor, 'boss:board');
@@ -516,7 +516,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
         ...(session.roles && { role: manager ? 'manager' : 'sales', settingsAdmin: can(actor, 'settings:manage'), salesAccess: true }),
         leads: leadsFor(actor), transferredAway: manager ? [] : transferredAwayFrom(person.id), firstResponseToday: responseReport?.rows, firstResponseTodayTotals: responseReport?.total,
         pendingClaims: localWeCom?.pendingClaimCount?.(session.identity?.tenantKey, actor) ?? 0,
-        transcriptionAvailable, customerMaster: { configured: typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured } });
+        transcriptionAvailable, customerMaster: { aiTableOnly: aiTableOnly(), configured: typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured } });
     }
     if (endpoint === 'daily') return business(() => daily(request, businessActor));
     if (endpoint === 'chat') return business(() => chatWorkspace(request, businessActor));

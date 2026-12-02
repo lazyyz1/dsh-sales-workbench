@@ -139,7 +139,7 @@ function probeSync(workerHome, workerLogStatus) {
   };
 }
 
-export async function connectionStatus({ leads = [], archiveHome, workerHome = HERE, fetchImpl = fetch, workerLogStatus,
+export async function connectionStatus({ leads = [], aiTable, archiveHome, workerHome = HERE, fetchImpl = fetch, workerLogStatus,
   readSyncConfig, syncStatus, hostCollection = true } = {}) {
   const wecom = await probeWecom(undefined, { fetchImpl, workerHome, readSyncConfig });
   const archive = hostCollection ? await archiveSummary({ archiveHome, fetchImpl }).catch(() => ({ online: false })) :
@@ -147,8 +147,8 @@ export async function connectionStatus({ leads = [], archiveHome, workerHome = H
   const sync = syncStatus?.() ?? (hostCollection ? probeSync(workerHome, workerLogStatus) : { running: false, disabled: true });
   const wecomLeads = leads.filter(item => item.wecom);
   const feishuOk = wecomLeads.filter(item => item.feishuSync === '已同步').length;
-  const feishuFail = wecomLeads.filter(item => item.feishuSync && item.feishuSync !== '已同步').length;
-  const lastWrite = wecomLeads
+  const feishuFail = wecomLeads.filter(item => item.feishuSync && item.feishuSync !== '已同步' && (!aiTable || item.feishuSync !== '同步中')).length;
+  const lastWrite = aiTable ? aiTable.lastWrite || null : wecomLeads
     .flatMap(item => [
       item.feishuSyncedAt,
       item.feishuStageAt,

@@ -3,6 +3,7 @@ Description=DSH Multi-User Office Harness Gateway (Feishu Auth + Per-User Isolat
 After=network-online.target dsh-sales-core.service
 Wants=network-online.target
 Requires=dsh-sales-core.service
+PartOf=dsh-sales-core.service
 Conflicts=dsh-sales-harness-inproc.service dsh-sales-harness.service
 
 [Service]
@@ -28,4 +29,4 @@ ProtectSystem=strict
 ProtectHome=true
 
 [Install]
-WantedBy=multi-user.target
+WantedBy=multi-user.target dsh-sales-core.service

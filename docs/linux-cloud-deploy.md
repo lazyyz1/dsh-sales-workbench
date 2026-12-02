@@ -30,6 +30,16 @@ sudo systemctl enable --now dsh-sales-harness-inproc.service
 
 切换模式时先用 `systemctl disable --now` 停用上一模式的单元，再启用下一模式，避免重启后争抢端口或数据目录。`journalctl -u <unit> -n 100` 可查看预检与启动日志。独立模式用 `curl --fail http://127.0.0.1:3093/healthz` 查看存储、调度和企微轮询状态。进程内模式检查 Harness 私有入口和公网团队页。
 
+使用多用户办公网关的服务器在发布目录执行以下命令。重新启用网关会建立 Core 启动时拉起网关的依赖链接；网关按 `After` 在 Core 之后启动，`PartOf` 传递 Core 的停止和重启，网关自身异常退出仍由 `Restart=on-failure` 恢复。其他 Harness 模式保持各自的启用配置。
+
+```bash
+sudo install -m 0644 deploy/linux/systemd/{dsh-sales-core,dsh-office-gateway}.service /etc/systemd/system/
+sudo systemctl daemon-reload
+sudo systemctl reenable dsh-office-gateway.service
+sudo systemctl restart dsh-sales-core.service
+sudo systemctl is-active dsh-sales-core.service dsh-office-gateway.service
+```
+
 升级现有 Harness 时，在停服窗口备份 `$DSH_HOME/profiles/web` 的 `package.json` 和 `cordis.patch.yml`，用新版模板更新这两个文件。需要启用 SiliconFlow 电话转写时，在 Harness 服务的私有环境文件设置 `DSH_SALES_ASR_API_KEY`。代理模式使用 `harness.env`，并在 Core 和 Harness 的环境文件配置相同的独立 `DSH_SALES_ASR_BRIDGE_TOKEN`。进程内模式使用 `core.env`。
 
 ### 人事工作台

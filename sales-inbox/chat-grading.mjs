@@ -9,6 +9,8 @@ export const chatGradeStatuses = [...chatGrades, '待回复', '待评估'];
 /** 给人看的等级文字：S/A/B/C 加「级」，待回复、待评估原样 */
 export const customerGradeText = grade => chatGrades.includes(grade) ? grade + ' 级' : String(grade || '待评估');
 const day = 86400000;
+const retryMinutes = [10, 30, 120, 360];
+const clearRetry = { retrySignature: null, retryAt: null, attempts: 0, invalidAttempts: 0, failedSignature: null, failureReason: null };
 const lower = { S: 'A', A: 'B', B: 'C', C: 'C' };
 const smallTalk = /^(?:你好|您好|老师好|在吗|嗨|哈喽|hello|hi|好的?|好滴|嗯+|哦+|噢+|收到|谢谢|多谢|感谢|了解|知道了|可以|可以的|明白了?|行|ok|okay|没问题|\[.{1,8}\]|[\p{Extended_Pictographic}\uFE0F\s]+)[\s，。！？、,.!?~～\p{Extended_Pictographic}\uFE0F]*$/iu;
 const automatic = /我已经添加了你|现在可以开始聊天|通过了你的联系人验证|已添加你为联系人|好友申请|系统通知/;
@@ -105,6 +107,9 @@ export function createChatGrading({ storage, load, readMessages, generate, hasMo
         ? { grade: 'C', source: '规则', reason: '加好友后 ' + chatGradeRules.pendingDays + ' 天以上一直没回话', at: row.scannedAt, change: changeText(row) }
         : { grade: '待回复', source: '规则', reason: '刚加好友，客户还没回话', at: row.scannedAt, change: '' };
     }
+    if (row.failureReason && row.failedSignature === row.signature) {
+      return { grade: '待评估', source: '', reason: row.failureReason, at: null, change: changeText(row) };
+    }
     if (!row.grade) return { grade: '待评估', source: '', reason: 'AI 还在评估', at: null, change: changeText(row) };
     const decay = applyChatDecay(row.grade, row.lastCustomerAt, now());
     const quotes = (row.evidence || []).map(item => '客户说「' + item.quote + '」' + (shortDate(item.at) ? '（' + shortDate(item.at) + '）' : ''));
@@ -141,8 +146,9 @@ export function createChatGrading({ storage, load, readMessages, generate, hasMo
       const old = records.get(lead.id);
       const meta = { customerCount: said.length, lastCustomerAt, signature, scannedAt: new Date(now()).toISOString(),
         firstSeenAt: old?.firstSeenAt || new Date(now()).toISOString() };
-      if (!old || old.signature !== signature || old.customerCount !== said.length) save(lead, meta);
-      if (!said.length || old?.gradedSignature === signature || old?.failedSignature === signature) continue;
+      if (!old || old.signature !== signature || old.customerCount !== said.length) save(lead, { ...(old?.signature !== signature && clearRetry), ...meta });
+      if (!said.length || old?.gradedSignature === signature || (old?.failedSignature === signature && old.failureReason) ||
+          (old?.retrySignature === signature && old.retryAt > now())) continue;
       if (onlySmallTalk(messages)) {
         const at = new Date(now()).toISOString();
         save(lead, { grade: 'C', source: '规则', reason: '客户只有寒暄、表情或「好的、收到」，没有实际内容', evidence: [], gradedAt: at, gradedSignature: signature });
@@ -157,16 +163,29 @@ export function createChatGrading({ storage, load, readMessages, generate, hasMo
     const messages = readMessages(lead);
     const signature = chatSignature(messages);
     const conversation = gradeConversation(messages);
+    const old = records.get(lead.id);
+    const retry = old?.retrySignature === signature ? old : clearRetry;
+    const attempts = retry.attempts + 1;
     let response;
     try { response = await generate({ instructions: chatGradeInstructions, messages: conversation }); }
     catch (error) {
-      if (error?.code !== 'NO_MODEL') save(lead, { failedSignature: signature });
+      if (error?.code !== 'NO_MODEL') {
+        const delay = retryMinutes[Math.min(attempts - retry.invalidAttempts - 1, retryMinutes.length - 1)];
+        save(lead, { ...clearRetry, retrySignature: signature, attempts, invalidAttempts: retry.invalidAttempts, retryAt: now() + delay * 60000 });
+      }
       throw error;
     }
     const result = validateChatGrade(response?.result, conversation);
-    if (!result) { save(lead, { failedSignature: signature }); return null; }
+    if (!result) {
+      const invalidAttempts = retry.invalidAttempts + 1;
+      // 首次无效后每天重试一次，三次重试耗尽才终止该版本。
+      const exhausted = invalidAttempts > 3;
+      save(lead, { retrySignature: signature, attempts, invalidAttempts, retryAt: exhausted ? null : now() + day,
+        failedSignature: exhausted ? signature : null, failureReason: exhausted ? '模型多次未返回有效评级，等待新的聊天记录' : null });
+      return null;
+    }
     return save(lead, { ...result, source: 'AI', gradedAt: new Date(now()).toISOString(), gradedSignature: signature,
-      model: response?.model || '', rulesVersion: chatGradeRules.version, failedSignature: null });
+      model: response?.model || '', rulesVersion: chatGradeRules.version, ...clearRetry });
   }
 
   async function tick(stopped = () => false) {

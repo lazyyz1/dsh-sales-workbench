@@ -45,7 +45,7 @@ test('cloud intake retries until the new table row exists, then sends its link t
   const recordsPath = '/open-apis/bitable/v1/apps/newBase/tables/tblFollowup';
   const rows = [];
   const messages = [];
-  let searches = 0;
+  let searches = 0, rejectCreate = false;
   async function fakeFetch(url, init) {
     const { hostname, pathname } = new URL(url);
     if (hostname === 'qyapi.weixin.qq.com') {
@@ -66,7 +66,8 @@ test('cloud intake retries until the new table row exists, then sends its link t
       items: ['客户编号', '客户'].map(field_name => ({ field_name })) } });
     if (pathname === recordsPath + '/records/batch_create') {
       assert.equal(init.method, 'POST');
-      const records = JSON.parse(init.body).records.map(({ fields }) => ({ record_id: 'recNewCustomer', fields }));
+      if (rejectCreate) return Response.json({ code: 1254302, msg: 'permission denied' });
+      const records = JSON.parse(init.body).records.map(({ fields }) => ({ record_id: rows.length ? 'recSecond' : 'recNewCustomer', fields }));
       rows.push(...records);
       return Response.json({ code: 0, data: { records } });
     }
@@ -121,4 +122,31 @@ test('cloud intake retries until the new table row exists, then sends its link t
   assert.equal(JSON.parse(messages[0].content).text.split('\n').at(-1),
     '查看客资　https://feishu.cn/base/newBase?table=tblFollowup&record=recNewCustomer');
   assert.equal(storage.doc('wecom-new-friend-notices').get(id).status, 'sent');
+
+  const owner = storage.getCustomer(id).body.owner;
+  const secondId = weComCustomerId(corpId, 'second');
+  storage.insertCustomer({ id: secondId, wecom: { corpId, externalId: 'second' }, name: '第二位客户', owner, events: [] });
+  const call = async (path, body) => {
+    const response = await core.routes.get(path.split('?')[0])(new Request('http://localhost' + path,
+      body ? { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(body) } : {}));
+    assert.equal(response.status, 200, await response.clone().text());
+    return response.json();
+  };
+  rejectCreate = true;
+  const pending = await call('/api/sales/wecom-follow', { action: 'sync', id: secondId, actor: owner.id });
+  assert.equal(pending.lead.feishuSync, '同步中');
+  assert.ok(uploads.get(secondId).next > now);
+  rejectCreate = false;
+  const detail = await call('/api/sales/daily', { action: 'master-upload', id: secondId });
+  assert.equal(detail.configured, true);
+  assert.equal(detail.receipt.url, 'https://feishu.cn/base/newBase?table=tblFollowup&record=recSecond');
+  const preview = await call('/api/sales/daily?view=customer-fill-preview&id=' + secondId);
+  assert.equal(preview.url, detail.receipt.url);
+  const followed = await call('/api/sales/wecom-follow', { action: 'sync', id: secondId, actor: owner.id });
+  assert.equal(followed.lead.feishuSync, '已同步');
+  now += 60000;
+  await tick('intake');
+  assert.equal(uploads.get(secondId), undefined);
+  assert.equal(rows.length, 2);
+  assert.equal(messages.length, 1);
 });

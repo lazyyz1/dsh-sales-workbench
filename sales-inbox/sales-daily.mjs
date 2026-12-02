@@ -427,9 +427,11 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         metrics.factCount || metrics.sales || metrics.payments || metrics.wechatAdded || metrics.communicationConfirmed ||
         metrics.appointmentConfirmed || metrics.diagnosisConfirmed ||
         scopedRow.firstResponse?.overdue || scopedRow.firstResponse?.cohort?.handoff);
+      const notice = sync.receipt && notifyDaily?.status?.(scopedRow.id, date, sync.receipt.version);
       return { ...scopedRow, ...sync, hasBusiness, needsConfirmation,
         dailyStatus: sync.receipt?.mode === 'withdrawn' ? '已撤回' : needsConfirmation ? '待确认 ' + needsConfirmation + ' 项' :
-          sync.syncState === 'updated' ? '有改动，要重新上传' : sync.receipt ? '已上传' : hasBusiness ? '待上传' : '今天没业务' };
+          sync.syncState === 'updated' ? '有改动，要重新上传' : notice === 'pending' ? '已上传，群播报待补发' :
+          notice === 'failed' ? '已上传，群播报待核对' : sync.receipt ? '已上传' : hasBusiness ? '待上传' : '今天没业务' };
     });
     return { preview, activity, activityTotal: report.total, snapshots,
       firstResponse: responseRows, firstResponseSamples: response?.samples || [], pendingPlans: report.pending };
@@ -570,9 +572,10 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     const today = dateFor(at);
     if (autoUploading || stopped() || !canUpload() || !dailyUpload || leadBusy()) return;
     const automatic = profile ? profile.automation.autoUploadDaily : config.autoUpload;
-    if (!profile && (!automatic || !afterTime(at, config.autoUploadAt))) return;
     autoUploading = true;
     try {
+      await notifyDaily?.retry?.(stopped, dailyUpload.receipt);
+      if (!profile && (!automatic || !afterTime(at, config.autoUploadAt))) return;
       const days = settings ? Array.from({ length: settings.catchupDays + 1 }, (_, index) => shiftBusinessDate(today, index - settings.catchupDays))
         : [shiftBusinessDate(today, -1)];
       const planned = withReadProjectionSync(() => aggregate(days).reports.map((report, index) => [days[index], report.activity]));
