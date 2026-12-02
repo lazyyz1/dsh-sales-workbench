@@ -2,7 +2,7 @@ import { gzipSync } from 'node:zlib';
 import { acceptsGzip, reply } from './core/http.mjs';
 import { recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
 
-export function createWorkbenchProxy(address, token, fetchImpl = fetch) {
+export function createWorkbenchProxy(address, token, fetchImpl = fetch, { responseTimeout = 95000, uploadTimeout = 145000 } = {}) {
   const base = new URL(address);
   const port = Number(base.port);
   if (base.protocol !== 'http:' || !['127.0.0.1', 'localhost'].includes(base.hostname) ||
@@ -42,13 +42,21 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch) {
     if (spec.access === 'worker' && request.headers.has('x-sales-pilot')) {
       headers.set('x-sales-pilot', request.headers.get('x-sales-pilot'));
     }
+    // The deadline covers sending the request and waiting for response headers only. Large downloads
+    // (collector installer ~52 MB) stream for minutes on slow links and must not be cut mid-body.
+    const controller = new AbortController();
+    const timer = setTimeout(() => controller.abort(new DOMException('上游响应超时', 'TimeoutError')),
+      upload ? uploadTimeout : responseTimeout);
     try {
       const method = request?.method || spec.methods[0];
-      const result = await fetchImpl(target, {
-        method, headers, redirect: 'manual',
-        ...(request?.body ? { body: request.body, duplex: 'half' } : {}),
-        signal: AbortSignal.timeout(upload ? 145000 : 95000),
-      });
+      let result;
+      try {
+        result = await fetchImpl(target, {
+          method, headers, redirect: 'manual',
+          ...(request?.body ? { body: request.body, duplex: 'half' } : {}),
+          signal: controller.signal,
+        });
+      } finally { clearTimeout(timer); }
       if (!staticPath || result.status !== 200 || !acceptsGzip(request?.headers.get('accept-encoding') || '')) return result;
       const responseHeaders = new Headers(result.headers);
       responseHeaders.delete('content-length');
