@@ -106,7 +106,7 @@ function findCases(cases, messages, followups) {
 
 export function createChatWorkspace({
   folder, archivePath, localChatSources, localWeCom, loadLeads, generate = generateChatWorkspaceAnalysis, loadFeishuReplyKnowledge, findMember,
-  dossierFor, gradeOf, unifiedAnalysis, queueAnalysis, generateCaseDraft, getLead = id => loadLeads().find(lead => lead.id === id),
+  dossierFor, gradeOf, gradeView, unifiedAnalysis, queueAnalysis, generateCaseDraft, getLead = id => loadLeads().find(lead => lead.id === id),
 }) {
   mkdirSync(folder, { recursive: true });
   const storage = () => workbenchFor(folder);
@@ -345,6 +345,7 @@ export function createChatWorkspace({
         ...selected, note: lead.note, draftScope: contextHash([employee, lead.id]), bindingId: detail.binding?.chatKey ?? null,
         messages: detail.messages, customerContext: detail.customerContext, longTermFacts: detail.longTermFacts,
         dossier: detail.dossier,
+        ...(gradeView && { chatGrade: gradeView(lead) }),
         purchaseRating: unifiedAnalysis?.().rating?.(lead),
         followups: detail.followups, portraitHistory: portraits, replyHistory: history('reply'),
         reviewHistory: can(actor, 'chat:review') ? history('review') : [],

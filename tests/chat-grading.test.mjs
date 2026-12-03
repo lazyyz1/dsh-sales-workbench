@@ -32,8 +32,8 @@ test('silence lowers the grade by fixed days', () => {
   assert.deepEqual(applyChatDecay('S', iso(base - 8 * day), base).grade, 'A');
   assert.deepEqual(applyChatDecay('A', iso(base - 8 * day), base).grade, 'B');
   assert.deepEqual(applyChatDecay('A', iso(base - 7 * day), base).grade, 'A');
-  assert.deepEqual(applyChatDecay('B', iso(base - 15 * day), base).grade, 'C');
-  assert.deepEqual(applyChatDecay('B', iso(base - 10 * day), base).grade, 'B');
+  assert.deepEqual(applyChatDecay('B', iso(base - 8 * day), base).grade, 'C');
+  assert.deepEqual(applyChatDecay('B', iso(base - 7 * day), base).grade, 'B');
   assert.match(applyChatDecay('S', iso(base - 9 * day), base).decayed, /9 天没回，降一级/);
 });
 

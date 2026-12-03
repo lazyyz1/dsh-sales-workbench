@@ -4,7 +4,7 @@ import { createHash } from 'node:crypto';
 import { redactConversationText } from './sales-grading.mjs';
 import { transcriptSources } from './customer-evidence.mjs';
 
-export const chatGradeRules = Object.freeze({ version: 'chat-sabc-v1', decayTopDays: 7, decayBDays: 14, pendingDays: 3 });
+export const chatGradeRules = Object.freeze({ version: 'chat-sabc-v1', decayTopDays: 7, decayBDays: 7, pendingDays: 3 });
 export const chatGrades = ['S', 'A', 'B', 'C'];
 export const chatGradeStatuses = [...chatGrades, '待回复', '待评估'];
 /** 给人看的等级文字：S/A/B/C 加「级」，待回复、待评估原样 */
@@ -68,7 +68,7 @@ export function validateChatGrade(raw, conversation) {
   return { grade, reason: reason || (grade === 'C' ? '客户还没有表现出明确意向' : ''), evidence };
 }
 
-/** 程序算的降级：S/A 超过 7 天没回降一级；B 超过 14 天没回降为 C */
+/** 程序算的降级：S/A/B 超过 7 天没回均降一级 */
 export function applyChatDecay(grade, lastCustomerAt, now, rules = chatGradeRules) {
   const last = ms(lastCustomerAt);
   if (!last || !chatGrades.includes(grade)) return { grade, decayed: '' };

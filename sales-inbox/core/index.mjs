@@ -388,7 +388,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     },
     findMember: id => accounts?.mappedMembers(wecomLoginConfig().corpId).find(person => person.id === id),
     loadFeishuReplyKnowledge: createFeishuReplyKnowledge(callFeishuCli, env, readProfile, now, feishuTargets),
-    dossierFor: dossiers.view, gradeOf: lead => chatGrading.view(lead).grade, unifiedAnalysis, queueAnalysis: portraitAcceptance ? undefined : localWeCom.queueDossier,
+    dossierFor: dossiers.view, gradeOf: lead => chatGrading.view(lead).grade, gradeView: lead => chatGrading.view(lead), unifiedAnalysis, queueAnalysis: portraitAcceptance ? undefined : localWeCom.queueDossier,
     generateCaseDraft: input => generateCaseDraft(input, modelOptions()),
     generate: input => generateChatWorkspaceAnalysis(input, modelOptions()),
   });

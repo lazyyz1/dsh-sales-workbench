@@ -932,21 +932,30 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const unknowns = card?.unknowns?.length ? '<div class="pv-pills">' + card.unknowns.map(item => pill(item, 'ask')).join('') + '</div>' : '';
     const plainNext = text => ({ '先确认当前要推进的购买事项。': '先问清楚客户最想要哪个产品。', '暂停主动联系，先核对客户许可。': '先别主动联系，等客户来找你。' })[text] || text;
     const next = result.approach && !result.stale ? '<div class="pv-next"><span>' + icon('arrow', 12) + '下一步</span><p>' + escapeHtml(plainNext(result.approach)) + '</p></div>' : '';
-    // ── 评级（SABC）与热度：两个并排的小格子 ──
+    // ── 评级（SABC）与热度：两个并排的小格子（优先统一客户级 chatGrade，避免与列表/头部冲突）──
+    const customerCard = lead.id === leadId ? customer?.() : null;
+    const unified = lead.chatGrade || customerCard?.chatGrade || null;
     const rating = lead.purchaseRating;
     const deal = rating?.active || (rating?.items?.length === 1 ? rating.items[0] : null);
     const set = deal?.effective && !deal.effective.cleared ? deal.effective : null;
     const oldGrade = rating?.legacy && !rating.legacy.cleared ? rating.legacy.grade : '';
-    const grade = set?.grade || oldGrade || '';
-    const suggested = deal?.candidate?.grade || '';
+    const unifiedLetter = /^[SABC]$/.test(unified?.grade || '') ? unified.grade : '';
+    const grade = unified ? unifiedLetter : (set?.grade || oldGrade || '');
+    const suggested = unified ? '' : (deal?.candidate?.grade || '');
     const gradeShown = grade || suggested;
-    const gradeFrom = set?.grade ? purchaseSource[set.source] || '已定' : oldGrade ? '以前定的' : suggested ? 'AI 建议，未采用' : '还没定';
-    const gradeWhy = ((!set?.grade && oldGrade ? rating.legacy.reason : '') || deal?.candidate?.reason || rating?.legacy?.reason || '聊得还太少，看不出客户具体要什么').split(' · ')[0];
+    const unifiedSourceMap = { AI: 'AI 评定', 规则: '规则判定', 人工: '人工调整' };
+    const gradeFrom = unified
+      ? (unified.source ? (unifiedSourceMap[unified.source] || unified.source) : (unifiedLetter ? '已定' : '未定级'))
+      : (set?.grade ? purchaseSource[set.source] || '已定' : oldGrade ? '以前定的' : suggested ? 'AI 建议，未采用' : '还没定');
+    const gradeTitle = gradeShown ? gradeShown + ' 级' : (unified?.grade && unified.grade !== '' ? unified.grade : '还没定级');
+    const gradeWhy = unified
+      ? (unified.reason || '聊得还太少，看不出客户具体要什么')
+      : ((!set?.grade && oldGrade ? rating.legacy.reason : '') || deal?.candidate?.reason || rating?.legacy?.reason || '聊得还太少，看不出客户具体要什么').split(' · ')[0];
     const gradeHint = suggested && grade && suggested !== grade ? '（AI 现在建议 ' + suggested + ' 级）' : '';
     const gradeTile = '<' + (ratingCard ? 'button type="button" data-command="open-rating" title="看评级依据，或手动改等级"' : 'div') +
       ' class="pv-tile pv-grade" data-grade="' + escapeHtml(gradeShown) + '"' + (grade ? '' : ' data-pending="true"') + '>' +
       '<span class="pv-k">评级' + (ratingCard ? '<i class="pv-more">看依据 ›</i>' : '') + '</span>' +
-      '<span class="pv-v"><b class="pv-letter">' + escapeHtml(gradeShown || '?') + '</b><span><strong>' + (gradeShown ? gradeShown + ' 级' : '还没定级') + '</strong><small>' + escapeHtml(gradeFrom) + '</small></span></span>' +
+      '<span class="pv-v"><b class="pv-letter">' + escapeHtml(gradeShown || '?') + '</b><span><strong>' + escapeHtml(gradeTitle) + '</strong><small>' + escapeHtml(gradeFrom) + '</small></span></span>' +
       '<span class="pv-why">' + escapeHtml(gradeWhy + gradeHint) + '</span></' + (ratingCard ? 'button' : 'div') + '>';
     const heatTile = '<div class="pv-tile pv-heat" data-heat="' + heat + '"><span class="pv-k">热度</span>' +
       '<span class="pv-v"><b class="pv-dot" aria-hidden="true"></b><span><strong>' + heatLabel + '</strong><small>' + escapeHtml(lastReply ? ago(lastReply) + '回过' : '还没回过') + '</small></span></span>' +
@@ -994,15 +1003,17 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       budget: lead.purchaseRating.active?.fields.budget } : dossier;
     const firstText = first?.state === 'replied' ? first.minutes + ' 分钟内回复' : first?.state === 'waiting' ? '还没回复客户' : '还不清楚';
     const firstTone = first?.state === 'replied' ? 'green' : first?.state === 'waiting' ? 'orange' : '';
+    const unified = lead.chatGrade || card?.chatGrade || null;
+    const unifiedGrade = /^[SABC]$/.test(unified?.grade || '') ? unified.grade : '';
     const rating = lead.purchaseRating;
     const deal = rating?.active || (rating?.items?.length === 1 ? rating.items[0] : null);
     const setGrade = deal?.effective && !deal.effective.cleared ? deal.effective.grade : '';
     const oldGrade = rating?.legacy && !rating.legacy.cleared ? rating.legacy.grade : '';
-    const grade = rating ? setGrade || oldGrade || '' : card?.effectiveGrade || card?.grade || context.grade;
-    const gradeName = deal?.name || '';
+    const grade = unified ? unifiedGrade : (rating ? setGrade || oldGrade || '' : card?.effectiveGrade || card?.grade || context.grade);
+    const gradeName = unified ? (unified.source ? ({ AI: 'AI 评定', 规则: '规则判定', 人工: '人工调整' }[unified.source] || unified.source) : '') : (deal?.name || '');
     const gradeText = grade ? grade + ' 级' : '';
     const gradeCell = /^[SABCD]$/.test(grade || '') ? '<span class="dt-grade" data-grade="' + escapeHtml(grade) + '"><b>' + escapeHtml(grade) + '</b>' +
-      escapeHtml(grade + ' 级' + (setGrade ? '' : oldGrade ? ' · 以前定的' : '')) + '</span>' +
+      escapeHtml(grade + ' 级' + (!unified && !setGrade && oldGrade ? ' · 以前定的' : '')) + '</span>' +
       (gradeName ? '<small class="dt-sub">' + escapeHtml(gradeName) + '</small>' : '') : '';
     const nextText = [card?.nextStep ?? context.plan?.nextStep, card?.nextAt ?? context.plan?.nextAt].filter(Boolean).join(' · ');
     const nextDate = String(card?.nextAt ?? context.plan?.nextAt ?? '').slice(0, 10);

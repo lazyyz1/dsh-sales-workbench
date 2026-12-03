@@ -4062,7 +4062,7 @@ const bundle = {
             .map(([grade, name, rule]) => h('div', { className: 'sales-signal-row', key: grade },
               h('div', { className: 'sales-signal-head' }, h('b', { 'data-grade': grade }, grade), h('span', null, grade + ' 级 · ' + name)),
               caption(rule))),
-          caption('自动降级：S、A 客户超过 7 天没回话降一级；B 客户超过 14 天没回话降为 C。刚加好友还没回话的显示「待回复」。')),
+          caption('自动降级：S、A、B 客户超过 7 天没回话均自动降一级（S→A、A→B、B→C）。刚加好友还没回话的显示「待回复」。')),
         group('销售必须问的问题',
           caption('AI 抽查聊天时，会看销售有没有问到这些。用顿号隔开。'),
           ...Object.entries(draft.quality.discovery).map(([stage, values]) => list(stageNames[stage] || stage,
