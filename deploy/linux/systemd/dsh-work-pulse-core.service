@@ -1,0 +1,26 @@
+[Unit]
+Description=Work Pulse Core (127.0.0.1:3494)
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dsh-work-pulse
+Group=dsh-work-pulse
+WorkingDirectory=/opt/dsh-sales-workbench
+StateDirectory=dsh-work-pulse
+StateDirectoryMode=0700
+Environment=WORK_PULSE_DATA_DIR=/var/lib/dsh-work-pulse
+Environment=WORK_PULSE_PORT=3494
+EnvironmentFile=-/etc/dsh-work-pulse/core.env
+ExecStart=/usr/bin/node /opt/dsh-sales-workbench/integrations/work-pulse/adapter.mjs
+Restart=on-failure
+RestartSec=4
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target

@@ -3,7 +3,7 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 const browserWrite = new AsyncLocalStorage();
 const staff = ['knowledge:read', 'customers:read'];
 const supervisor = ['chat:review', 'claims:manage', 'facts:confirm-for-owner', 'followup:organize-for-owner', 'quality:review'];
-const boardReaders = ['sales:board:read', 'hr:board:read', 'am:board:read', 'production:board:read'];
+const boardReaders = ['sales:board:read', 'hr:board:read', 'am:board:read', 'production:board:read', 'work-pulse:board:read'];
 const botSelf = ['bot:summary:read', 'bot:reply:confirm-own'];
 const botAdmin = [...botSelf, 'bot:mute:global', 'bot:mute:scoped'];
 

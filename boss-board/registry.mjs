@@ -33,16 +33,22 @@ export function canAccessOwner(actor, ownerId, permission) {
 
 export function createBossBoardRegistry({ providers = [], now = Date.now } = {}) {
   const byId = new Map();
+  const pulseProviders = new Map();
+  const effective = id => byId.get(id) || pulseProviders.get(id);
   const localCache = new Map();
   const localHealth = new Map();
 
   function register(provider) {
     if (!provider?.id) throw new Error('Boss Board provider requires id');
     if (provider.id === 'hr') localCache.clear();
-    byId.set(provider.id, provider);
+    const pulse = provider.source === 'work-pulse' || provider.id === 'work-pulse';
+    if (pulse && !['work-pulse', 'am', 'production'].includes(provider.id)) throw new Error('Invalid Work Pulse department');
+    const providers = pulse ? pulseProviders : byId;
+    providers.set(provider.id, provider);
+    localHealth.delete(provider.id);
     return () => {
-      if (byId.get(provider.id) !== provider) return;
-      byId.delete(provider.id);
+      if (providers.get(provider.id) !== provider) return;
+      providers.delete(provider.id);
       localHealth.delete(provider.id);
       if (provider.id === 'hr') localCache.clear();
     };
@@ -52,12 +58,13 @@ export function createBossBoardRegistry({ providers = [], now = Date.now } = {})
 
   function departmentMeta(id) {
     const preset = presetMap.get(id);
-    const provider = byId.get(id);
+    const provider = effective(id);
     return {
       id,
       label: provider?.name || preset?.label || id,
       order: provider?.order ?? preset?.order ?? 100,
-      permission: id === 'sales' ? preset.permission : provider?.permission || preset?.permission || (id + ':board:read'),
+      permission: id === 'work-pulse' || provider?.source === 'work-pulse' ? 'work-pulse:board:read'
+        : id === 'sales' ? preset.permission : provider?.permission || preset?.permission || (id + ':board:read'),
       description: preset?.description || '',
       configured: Boolean(provider && provider.enabled !== false),
       disabled: Boolean(provider && provider.enabled === false),
@@ -65,7 +72,7 @@ export function createBossBoardRegistry({ providers = [], now = Date.now } = {})
   }
 
   function listDepartmentIds() {
-    const ids = new Set([...presetDepartments.map(item => item.id), ...byId.keys()]);
+    const ids = new Set([...presetDepartments.map(item => item.id), ...byId.keys(), ...pulseProviders.keys()]);
     return [...ids].sort((a, b) => departmentMeta(a).order - departmentMeta(b).order);
   }
 
@@ -73,7 +80,7 @@ export function createBossBoardRegistry({ providers = [], now = Date.now } = {})
     actor?.assertCurrent?.();
     const meta = departmentMeta(id);
     if (!canActor(actor, 'boss:board') || !canActor(actor, meta.permission)) return null;
-    const provider = byId.get(id);
+    const provider = effective(id);
     if (!provider) return { meta, provider: null };
     if (provider.enabled === false) return { meta, provider, disabled: true };
     const deptScope = actor === 'manager' ? 'ALL' : actor.scopeOf?.(meta.permission) ?? actor.dataScope;
@@ -113,7 +120,7 @@ export function createBossBoardRegistry({ providers = [], now = Date.now } = {})
     const ids = new Set(query.personIds);
     const members = (Array.isArray(value.members) ? value.members : [])
       .filter(row => ids.delete(row?.personId) && attendanceStates.includes(row.attendance))
-      .map(({ personId, attendance }) => ({ personId, attendance }));
+      .map(({ personId, attendance, attributes }) => ({ personId, attendance, ...(attributes && { attributes }) }));
     localCache.delete(partition);
     localCache.set(partition, { asOf, watermark, at: now(), value: { status: value.status, members } });
     if (localCache.size > 128) localCache.delete(localCache.keys().next().value);
@@ -170,7 +177,7 @@ export function createBossBoardRegistry({ providers = [], now = Date.now } = {})
       if (!allowed) {
         return { id, label: meta.label, order: meta.order, status: 'forbidden', latencyMs: null, watermark: null, cacheAgeMs: null };
       }
-      const provider = byId.get(id);
+      const provider = effective(id);
       if (!provider) {
         return { id, label: meta.label, order: meta.order, description: meta.description, status: 'unconfigured', latencyMs: null, watermark: null, cacheAgeMs: null };
       }

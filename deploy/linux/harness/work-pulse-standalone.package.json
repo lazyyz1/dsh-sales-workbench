@@ -1,0 +1,7 @@
+{
+  "name": "dsh-profile-work-pulse-linux",
+  "private": true,
+  "dsh": {
+    "profile": { "bundles": ["@deepseek-ai/dsh-base", "@deepseek-ai/dsh-web-app", "dsh-work-pulse"] }
+  }
+}

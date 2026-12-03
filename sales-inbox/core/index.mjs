@@ -62,7 +62,7 @@ import { staffQrData } from './staff-qr.mjs';
 import { createStaffInstaller } from '../setup/staff-installer.mjs';
 import { createR4Routes } from './r4-routes.mjs';
 import { createFollowupServices } from './followup.mjs';
-import { actorContext, actorId, can, canAccessOwner, canReadOwner, withBrowserWrite } from './authorization.mjs';
+import { actorContext, actorId, can, canAccessOwner, canReadOwner, canWriteOwner, withBrowserWrite } from './authorization.mjs';
 import { createRecordings } from '../recordings.mjs';
 import { createCloudTranscription } from '../cloud-transcription.mjs';
 import { createPlatformRegistry } from '../platform/registry.mjs';
@@ -76,6 +76,9 @@ import { createBehaviorQuality } from '../behavior-quality.mjs';
 import { communicationSourcesByDate } from '../customer-evidence.mjs';
 import { followRules, followStatus } from '../follow-status.mjs';
 import { createCustomerDeals } from '../customer-deals.mjs';
+import { createSalesWorkPulseBridge } from '../work-pulse-bridge/index.mjs';
+import { salesFacts } from '../work-pulse-bridge/facts.mjs';
+import { createPulseDevices } from '../work-pulse-bridge/devices.mjs';
 import { DailyError } from '../sales-daily.mjs';
 import { boardWindow, bossBoardPath, bossSalesPath, createBossBoard, salesBoardProjection } from '../platform/boss-board.mjs';
 
@@ -323,6 +326,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       dailyTarget, env.DSH_SALES_FEISHU_DAILY_BASE, env.DSH_SALES_FEISHU_DAILY_URL, firstResponseColumns, business.feishu.dailyFields,
       business.feishu.masterFields, business.timezone]);
     if (reports?.key !== key) reports = { key, ...createReportServices({
+      attachmentTenant: companyIdentity()?.tenantKey,
       gradeView: portraitAcceptance ? undefined : chatGrading.view, folder, originalCustomers: originalCustomers(), wecomReportTable: wecomReportTable(), feishuConfig,
       feishuTransport, storage, dossierConfig, localWeCom, dossiers, autoGradeEnabled, gradeSuggestions, callFeishu, getLead, readMessages, env, firstResponseColumns, sandbox, unifiedAnalysis, intakeOverrides,
       business, dateFor, dailyTarget, masterTarget, wecomTarget, targets: feishuTargets, dailyExtras, atDate: business.timezone === 'Asia/Shanghai' ? undefined : date => instantForDate(date, '00:00', business.timezone),
@@ -538,7 +542,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     portraitAcceptance, readProfile, dateFor, uploadTargetVersion: () => reportServices().key,
     collectionFor: id => collectionEmployees(true).find(row => row.ownerId === id), gradeOf });
   const mutes = createNotificationMutes(storage, { now });
+  const pulseDevices = config.workPulseBridge && createPulseDevices({ storage, now });
   const { collectionStatus, collectionEmployees, notices, feishu, notifySettings } = createNotificationServices({ gradeOf,
+    workPulseDevices: pulseDevices?.devices,
     folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, getLead, firstResponse, followupResponse, peopleFor,
     timeoutAllowed: (id, since) => firstBackfill.timeoutAllowed(companyIdentity()?.tenantKey, id, since, hostArchiveCollection),
     includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, now, fetchImpl, deviceCollection: devices.evidence,
@@ -895,6 +901,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   let lastRetentionCleanupAt = 0;
   const scheduledFollowup = config.followupHarness || config.followupBridge || !portraitAcceptance && followup.configured();
   const scheduler = createScheduler([
+    ...(config.workPulseBridge && !portraitAcceptance ? [['work-pulse-attachments', 60000, async stopped => {
+      if (reportServices().dailyConfigured && !sandbox.settings().enabled) await dailyUpload.retryAttachments(stopped);
+    }, '工作详报补充字段待重试']] : []),
     ...(!portraitAcceptance ? [
       ['ai-table-fill', 60000, stopped => !sandbox.settings().enabled && aiTable.tick(stopped), '客户跟进总表自动填写失败'],
       ['ai-table-basics', 120000, stopped => !sandbox.settings().enabled && aiTable.basics(stopped), '客户跟进总表新客户建行失败'],
@@ -1025,7 +1034,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       async read(query, _signal, actor) {
         const { status, watermark, coverage, metrics, members } = await platform.bossBoardData(provider.id, query, actor);
         return { status, watermark, coverage, metrics,
-          members: Array.isArray(members) ? members.map(row => ({ personId: row?.personId, attendance: row?.attendance })) : [] };
+          members: Array.isArray(members) ? members.map(row => ({ personId: row?.personId, attendance: row?.attendance,
+            ...(row?.attributes && { attributes: row.attributes }) })) : [] };
       } })),
     readSalesBoard(query, actor) {
       return withReadProjection(() => salesBoardProvider.read(query, null, null, actor));
@@ -1047,7 +1057,35 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         });
     },
   };
-  return { routes, start, stop, quiesce, health, harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
+  const tenantId = () => companyIdentity()?.tenantKey;
+  function pulsePerson(id) {
+    const person = typeof id === 'string' && accounts.directory?.get(id);
+    return person?.status === 'active' && person.feishu_tenant === tenantId() ? person : null;
+  }
+  const workPulseBridge = config.workPulseBridge && createSalesWorkPulseBridge({ storage, tenantId, personFor: pulsePerson, now,
+    canWritePlan: id => { const p = pulsePerson(id); return p && canWriteOwner(actorContext(id, accounts.rolesFor(p)), id); },
+    assertWritable() {
+      if (storage.readOnly || portraitAcceptance || sandbox.settings().enabled) throw new RequestError(409, '工作台为只读模式');
+    },
+    facts() {
+      const people = new Set(accounts.members().filter(p => p.feishu_tenant === tenantId()).map(p => p.id));
+      const recordings = storage.read(db => db.prepare(`SELECT recording_id AS id, customer_id AS customerId, occurred_at AS occurredAt,
+        json_extract(body,'$.state') AS state, json_extract(body,'$.businessOwner') AS businessOwner,
+        json_extract(body,'$.transcriptVersion') AS transcriptVersion, json_extract(body,'$.revokedAt') AS revokedAt
+        FROM phone_recordings WHERE tenant=?`).all(tenantId()));
+      return salesFacts({ leads: storage.listCustomers().map(row => row.body).filter(lead => !lead.tenantKey || lead.tenantKey === tenantId()),
+        deals: deals.all(), recordings, dateFor })
+        .filter(e => people.has(e.personId));
+    },
+    plansFor: id => load(id).filter(lead => !lead.tenantKey || lead.tenantKey === tenantId()).flatMap(lead => followup.workPulsePlans(lead)),
+    applyPlan: followup.applyWorkPulsePlanUpdate, checkPlanOwner: followup.workPulsePlanOwner,
+    readDevices: pulseDevices?.devices, saveDevices: pulseDevices?.save,
+    attachDaily(person, date, fields, options) {
+      if (!reportServices().dailyConfigured || !dailyAllowed(person.id, date)) throw new RequestError(409, '此人员日报暂不可写');
+      return dailyUpload.attachExtensions(person, date, fields, options);
+    },
+  });
+  return { routes, start, stop, quiesce, health, workPulseBridge, harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),
     signedCallback, capabilities, staffInstaller, followup, recordings, platform, bossBoardHost };
 }
