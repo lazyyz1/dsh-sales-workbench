@@ -23,6 +23,13 @@ $menu = [Windows.Forms.ContextMenuStrip]::new()
 $open = $menu.Items.Add('打开工作台')
 $collect = $menu.Items.Add('立即采集')
 $view = $menu.Items.Add('查看状态')
+$pulseMenu = Join-Path $PSScriptRoot 'pulse-menu.ps1'
+$refreshPulse = $null
+if (Test-Path -LiteralPath $pulseMenu) {
+    . $pulseMenu
+    $refreshPulse = Add-PulseMenu $menu (Join-Path $root 'work-pulse')
+    & $refreshPulse
+}
 $exit = $menu.Items.Add('退出')
 $tray.ContextMenuStrip = $menu
 $open.add_Click({
@@ -44,6 +51,7 @@ $lastCircuitAlertAt = $null
 $timer = [Windows.Forms.Timer]::new()
 $timer.Interval = 1000
 $timer.add_Tick({
+    if ($refreshPulse) { & $refreshPulse }
     if (!(Test-Path -LiteralPath $statusFile)) { return }
     $next = Read-CollectorStatus $statusFile
     if (!$next -or $next.label -isnot [string] -or $next.label.Length -gt 50) { return }
