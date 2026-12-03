@@ -18,6 +18,7 @@ import { withRequestPeer } from './core/trusted-web.mjs';
 import { createBossBoardPluginService, loadConfiguredHttpDepartments } from '../boss-board/service.mjs';
 import { bossBoardApiPaths, bossBoardApiPath, bossBoardSalesApiPath } from '../boss-board/board.mjs';
 import { acquireSchedulerLease } from './core/scheduler.mjs';
+import { bridgePrefix } from './work-pulse-bridge/index.mjs';
 
 export { readServiceConfig } from './service-config.mjs';
 
@@ -65,6 +66,11 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   const env = options.env || process.env;
   const bridgeToken = env.DSH_SALES_FOLLOWUP_BRIDGE_TOKEN;
   const audioToken = env.DSH_SALES_ASR_BRIDGE_TOKEN;
+  const pulseToken = env.WORK_PULSE_SALES_BRIDGE_TOKEN || env.DSH_SALES_WORK_PULSE_BRIDGE_TOKEN;
+  if (pulseToken && [proxyToken, audioToken, bridgeToken, env.WORK_PULSE_PROXY_TOKEN].includes(pulseToken)) {
+    throw new Error('Work Pulse bridge requires a dedicated token');
+  }
+  const isPulse = authorizer(pulseToken);
   const directTranscribe = !audioToken && env.DSH_SALES_ASR_API_KEY
     ? createSiliconFlowTranscription({
       apiKey: env.DSH_SALES_ASR_API_KEY,
@@ -81,7 +87,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     core = createWorkbenchCore({
       dataDir, clock, fetch: fetchImpl, logger,
       config: { ...options, harnessEntry: false, schedulerLeaseHeld: true, transcribe: directTranscribe,
-        followupBridge: Boolean(bridgeToken), audioBridge: Boolean(audioToken),
+        followupBridge: Boolean(bridgeToken), audioBridge: Boolean(audioToken), workPulseBridge: Boolean(pulseToken),
         prepareHost: options.prepareHost === true, workerHome: options.workerHome || dataDir, workerPort: () => actualPort },
     });
     bossBoard = createBossBoardPluginService({ getHost: () => core.bossBoardHost,
@@ -95,6 +101,14 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
 
   async function dispatch(request, trustedTeam = false) {
     const path = new URL(request.url).pathname;
+    if (path.startsWith(bridgePrefix)) {
+      if (!core.workPulseBridge || trustedTeam || !['127.0.0.1', 'localhost'].includes(new URL(request.url).hostname) ||
+          ['cookie', 'origin', 'sec-fetch-site', 'sec-fetch-dest', 'x-sales-proxy-auth'].some(name => request.headers.has(name))) {
+        return reply(404, { error: '找不到此操作' });
+      }
+      return isPulse(request) ? core.workPulseBridge(request) : reply(401, { error: '需要 Work Pulse 服务身份' });
+    }
+    if (pulseToken && isPulse(request)) return reply(403, { error: '此凭据仅可用于内部服务桥' });
     if (trustedTeam ? bossWeb(path) : [bossBoardApiPath, bossBoardSalesApiPath].includes(path)) return bossBoard.handleWeb(request);
     if (!trustedTeam && path === '/internal/office-session') {
       if (!isHarness(request)) return reply(401, { error: '需要 Harness 服务身份' });

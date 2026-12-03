@@ -19,6 +19,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { employeeStandardPresetPatch, preparePersonalWorkspace } from './personal-workspace.mjs';
 import { profileIsCurrent } from './prepare-profile.mjs';
+import { createWorkPulseRoutes, publicPath } from './work-pulse-routes.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
@@ -293,6 +294,8 @@ export function createHarnessPool({
     evictIfNeeded();
     const instanceEnv = { ...env };
     delete instanceEnv.DSH_OFFICE_COOKIE_SECRET;
+    for (const key of ['WORK_PULSE_PROXY_TOKEN', 'WORK_PULSE_SALES_BRIDGE_TOKEN', 'DSH_SALES_WORK_PULSE_BRIDGE_TOKEN',
+      'WORK_PULSE_INTERNAL_TOKEN', 'DSH_BOSS_BOARD_WORK_PULSE_PRIVATE_KEY']) delete instanceEnv[key];
     if (personId === 'lobby') {
       delete instanceEnv.DSH_SALES_CORE_PROXY_TOKEN;
       for (const key of Object.keys(instanceEnv)) {
@@ -410,15 +413,18 @@ export function createHarnessPool({
 export function createOfficeGateway({
   coreUrl,
   coreProxyToken,
+  workPulseCoreUrl,
+  workPulseProxyToken,
   cookieSecret = process.env.DSH_OFFICE_COOKIE_SECRET,
   publicHost,
   pool,
   fetchImpl = fetch,
   logger = console,
 }) {
-  const coreParsed = new URL(coreUrl);
-  if (!cookieSecret && !coreProxyToken) throw new Error('请配置办公入口的签名密钥');
-  const key = cookieSecret || hkdfSync('sha256', coreProxyToken, 'dsh-office', 'office_hr:v1', 32);
+  const coreParsed = coreUrl && new URL(coreUrl);
+  if (!coreParsed && !workPulseCoreUrl) throw new Error('请配置办公入口的核心服务');
+  if (coreParsed && !cookieSecret && !coreProxyToken) throw new Error('请配置办公入口的签名密钥');
+  const key = cookieSecret || (coreProxyToken && hkdfSync('sha256', coreProxyToken, 'dsh-office', 'office_hr:v1', 32));
   const sign = payload => createHmac('sha256', key).update(payload).digest('base64url');
 
   const sessionChecks = new Map();
@@ -539,8 +545,19 @@ export function createOfficeGateway({
     req.pipe(upstream);
   }
 
+  const pulseRoute = createWorkPulseRoutes({ workPulseCoreUrl, workPulseProxyToken, coreUrl, publicHost, resolveSession, fetchImpl });
   const server = http.createServer(async (req, res) => {
     try {
+      const path = publicPath(req.url);
+      if (path === null) { res.writeHead(404); res.end(); return; }
+      if (await pulseRoute(req, res, path)) return;
+      if (!coreParsed) {
+        if (['/', '/office-login'].includes(path) && req.method === 'GET') {
+          res.writeHead(302, { location: '/work-pulse/auth/start', 'cache-control': 'no-store' });
+        } else res.writeHead(404);
+        res.end();
+        return;
+      }
       const parsed = new URL(req.url || '/', `https://${publicHost || req.headers.host || 'localhost'}`);
       const pathname = parsed.pathname;
 
@@ -623,6 +640,8 @@ export function createOfficeGateway({
 
   server.on('upgrade', async (req, socket, head) => {
     try {
+      const path = publicPath(req.url);
+      if (!coreParsed || path === null || /^\/work-pulse\/(?:api|auth)(?:\/|$)/.test(path)) return socket.destroy();
       const session = await resolveSession(req.headers.cookie);
       if (!session) {
         socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
@@ -667,9 +686,11 @@ export function createOfficeGateway({
 async function main() {
   const port = Number(process.env.DSH_OFFICE_PORT || 3083);
   const host = process.env.DSH_OFFICE_HOST || '127.0.0.1';
-  const coreUrl = process.env.DSH_SALES_CORE_URL || 'http://127.0.0.1:3093';
+  const workPulseCoreUrl = process.env.WORK_PULSE_CORE_URL;
+  const workPulseProxyToken = process.env.WORK_PULSE_PROXY_TOKEN;
+  const coreUrl = process.env.DSH_SALES_CORE_URL || (!workPulseCoreUrl && 'http://127.0.0.1:3093');
   const coreProxyToken = process.env.DSH_SALES_CORE_PROXY_TOKEN || '';
-  if (!coreProxyToken) throw new Error('DSH_SALES_CORE_PROXY_TOKEN is required');
+  if (coreUrl && !coreProxyToken) throw new Error('DSH_SALES_CORE_PROXY_TOKEN is required');
   const publicOrigin = process.env.DSH_OFFICE_PUBLIC_ORIGIN || process.env.HR_WORKBENCH_PUBLIC_ORIGIN || '';
   const publicHost = publicOrigin ? new URL(publicOrigin).host : (process.env.DSH_OFFICE_PUBLIC_HOST || '');
   const usersRoot = process.env.DSH_OFFICE_USERS_ROOT || '/var/lib/dsh-sales/harness-users';
@@ -677,10 +698,12 @@ async function main() {
   const idleMinutes = Number(process.env.DSH_OFFICE_IDLE_MINUTES || defaultIdleMinutes);
   const maxInstances = Number(process.env.DSH_OFFICE_MAX_INSTANCES || 12);
 
-  mkdirSync(usersRoot, { recursive: true, mode: 0o700 });
-  mkdirSync(workspacesRoot, { recursive: true, mode: 0o700 });
+  if (coreUrl) {
+    mkdirSync(usersRoot, { recursive: true, mode: 0o700 });
+    mkdirSync(workspacesRoot, { recursive: true, mode: 0o700 });
+  }
 
-  const pool = createHarnessPool({
+  const pool = coreUrl && createHarnessPool({
     usersRoot,
     workspacesRoot,
     coreUrl,
@@ -692,16 +715,18 @@ async function main() {
   const server = createOfficeGateway({
     coreUrl,
     coreProxyToken,
+    workPulseCoreUrl,
+    workPulseProxyToken,
     publicHost,
     pool,
   });
 
   const stop = () => {
     server.close(() => {
-      pool.shutdown();
+      pool?.shutdown?.();
       process.exit(0);
     });
-    setTimeout(() => { pool.shutdown(); process.exit(0); }, 5000).unref();
+    setTimeout(() => { pool?.shutdown?.(); process.exit(0); }, 5000).unref();
   };
   process.on('SIGTERM', stop);
   process.on('SIGINT', stop);

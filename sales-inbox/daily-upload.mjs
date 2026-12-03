@@ -1,4 +1,6 @@
 import { createVersionedUpload } from './versioned-upload.mjs';
+import { attachWorkPulseFields } from './work-pulse-bridge/daily-attachments.mjs';
+export { attachWorkPulseFields };
 
 // 人员日报（飞书「客户跟进档案（工作台）」知识库里的「人员日报」表）：一人一天一行，只留看得懂、有数据来源的列。
 export const dailyUploadFields = {
@@ -18,7 +20,7 @@ export class DailyUploadError extends Error {
 }
 
 export function createDailyUpload({ file, table, url, callFeishu, dateFor, aliasesFor = () => [], firstResponseColumns = true, extrasFor = () => ({}),
-  preflight, fieldMapping = {}, atDate }) {
+  preflight, fieldMapping = {}, atDate, attachmentTenant = '' }) {
   const required = { ...dailyUploadFields, ...(firstResponseColumns && dailyFirstResponseFields) };
   const columns = Object.keys(required);
   const remoteName = name => fieldMapping[name] || name;
@@ -113,7 +115,7 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
     matches,
     recoverMatches: (row, fields) => matches({ ...row, fields: { ...row.fields, 同步键: fields.同步键 } }, fields),
   });
-  return {
+  const base = {
     upload(person, date, readReport, { beforeWrite, mode } = {}) {
       return transfer.upload(keyFor(person.id, date), reportFields(person, date, readReport(), mode), { date, beforeWrite, mode,
         beforeSubmit(receipt, remote, operation) {
@@ -131,4 +133,6 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
         operationExistingRecord: Boolean(operation.recordId), operationMode: operation.mode || null }) };
     },
   };
+  return attachWorkPulseFields(base, { file, table, url, attachmentTenant, preflight, fieldTypes, prepare,
+    lookup, keyFor, aliasesFor, state: transfer.state, callFeishu, syncColumn: remoteName('同步键') });
 }

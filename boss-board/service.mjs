@@ -63,7 +63,10 @@ export function loadConfiguredHttpDepartments(env = process.env, logger = consol
     try {
       const privateKey = item.privateKey || (item.privateKeyEnv ? env[item.privateKeyEnv] : undefined);
       if (!privateKey) continue;
-      list.push(createHttpDepartmentProvider({ ...item, privateKey }, { logger }));
+      const pulse = item.source === 'work-pulse' || item.id === 'work-pulse';
+      if (pulse && !['work-pulse', 'am', 'production'].includes(item.id)) throw new Error('Invalid Work Pulse department');
+      const provider = createHttpDepartmentProvider({ ...item, privateKey, ...(pulse && { revision: '1.1' }) }, { logger });
+      list.push(pulse ? { ...provider, source: 'work-pulse' } : provider);
     } catch (error) {
       logger.warn?.('[boss-board] 跳过无效部门配置:', item?.id, error.message);
     }
@@ -91,7 +94,7 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
     ],
     now,
   });
-  const configured = new Set(httpProviders.map(provider => provider.id));
+  const configured = new Set(httpProviders.filter(provider => provider.source !== 'work-pulse').map(provider => provider.id));
   let hostProviders = [];
   let currentHost;
   function getRegistry() {
