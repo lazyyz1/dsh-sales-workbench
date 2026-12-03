@@ -1,3 +1,4 @@
+import { customerGradeText } from './chat-grading.mjs';
 import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { RequestError } from './core/request-error.mjs';
@@ -76,6 +77,7 @@ export function renderFollowupOverview(snapshot) {
   return [
     '客户跟进档案｜' + snapshot.name,
     '负责人 ' + snapshot.owner.name, '当前进展 ' + (snapshot.progress?.text || snapshot.picture.stage),
+    ...(picture.customerGrade ? ['客户等级 ' + customerGradeText(picture.customerGrade)] : []),
     '当前事项 ' + (active?.name || (picture.purchases.length > 1 ? '多事项，见下文' : '待判断')),
     '联系状态 ' + (picture.contact.stopped ? '停止联系' : picture.contact.description || (!picture.contact.canFollow ? '主动跟进受限' : '按已确认渠道沟通')),
     '销售最近联系 ' + time(snapshot.lastSales), '客户最近回复 ' + time(snapshot.lastReply),

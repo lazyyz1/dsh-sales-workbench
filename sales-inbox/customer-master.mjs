@@ -91,7 +91,7 @@ function contentFields(current, original, dialogue = {}, autoGradeBasis = false)
     '评级建议': current.suggestion, '下一步': current.nextStep || null,
     '计划日期': day ? day + 'T00:00:00+08:00' : null,
   };
-  if (current.purchase && (!current.purchase.active?.effective || current.purchase.legacy?.grade === 'D')) delete fields['正式评级'];
+  if (current.purchase && (!current.unifiedGrade && !current.purchase.active?.effective || current.purchase.legacy?.grade === 'D')) delete fields['正式评级'];
   if (!original) return fields;
   const known = Object.fromEntries(Object.entries(fields).filter(([,value]) => value !== null && value !== ''));
   const dossier = Object.fromEntries(Object.entries({ ...dossierFields, ...dialogue }).flatMap(([key, label]) => {
@@ -136,7 +136,7 @@ function formalPreview(current) {
 }
 
 export function createCustomerMaster({ file, table, url, callFeishu, loadLead, loadPortrait, loadSuggestion, dateFor, readMessages,
-  dossierFor, dossierJob, projectionPending, loadAutomaticGrade, loadPurchaseRating, originalRows = {}, original = false, dialogueColumns = [],
+  dossierFor, dossierJob, projectionPending, gradeView, loadAutomaticGrade, loadPurchaseRating, originalRows = {}, original = false, dialogueColumns = [],
   autoGradeBasis = false, configured = Boolean(table && url), preflight, fieldMapping = {},
   weComName = lead => lead.wecom?.memberName || null, retired = isRetired }) {
   const dialogue = Object.fromEntries(Object.entries(dialogueDossierFields).filter(([key]) => original && dialogueColumns.includes(key)));
@@ -176,7 +176,7 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
     },
   });
 
-  function currentFor(lead) {
+  function project(lead) {
     const messages = readMessages?.(lead) ?? lead.profile?.chats ?? [];
     const purchase = loadPurchaseRating?.(lead);
     const active = purchase?.active;
@@ -213,6 +213,16 @@ export function createCustomerMaster({ file, table, url, callFeishu, loadLead, l
       nextStep: purchasePlanApplies(lead, purchase) ? current.nextStep : '',
       nextAt: purchasePlanApplies(lead, purchase) ? current.nextAt : null,
     };
+  }
+
+  function currentFor(lead) {
+    const current = project(lead);
+    if (!gradeView || lead.grade === 'D' || current.purchase?.legacy?.grade === 'D') return current;
+    const view = gradeView(lead);
+    // The formal select column supports only S/A/B/C. A pending grade clears a previously written grade.
+    return { ...current, unifiedGrade: true, grade: grades.includes(view.grade) ? view.grade : null,
+      gradeSource: view.source, gradeBasis: view.reason, gradeCleared: !grades.includes(view.grade),
+      suggestion: current.purchase ? current.suggestion : null };
   }
 
   function view(lead) {

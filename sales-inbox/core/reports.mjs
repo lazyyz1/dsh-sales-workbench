@@ -9,7 +9,7 @@ import { createFunnelLedger } from '../business-facts.mjs';
 import { replyKnowledgeFor } from '../feishu-reply-knowledge.mjs';
 import { createAppBaseCaller } from '../feishu-app-base.mjs';
 
-export function createReportServices({ folder, originalCustomers, wecomReportTable, feishuConfig,
+export function createReportServices({ gradeView, folder, originalCustomers, wecomReportTable, feishuConfig,
   feishuTransport, storage, dossierConfig, localWeCom, dossiers, autoGradeEnabled, gradeSuggestions,
   callFeishu, getLead, readMessages, env = process.env, firstResponseColumns, sandbox, unifiedAnalysis, intakeOverrides,
   business, dateFor = businessDate, atDate, dailyExtras, dailyTarget, masterTarget, wecomTarget, targets }) {
@@ -47,7 +47,7 @@ export function createReportServices({ folder, originalCustomers, wecomReportTab
     fieldMapping: business?.feishu.masterFields,
     dossierFor: dossiers.view, dossierJob: localWeCom.dossierJob, projectionPending: localWeCom.projectionPending,
     autoGradeBasis: autoGradeEnabled, preflight,
-    loadAutomaticGrade: gradeSuggestions.automatic,
+    gradeView, loadAutomaticGrade: gradeSuggestions.automatic,
     loadPurchaseRating: gradeSuggestions.rating,
     callFeishu: (action, args, table) => callFeishu(action, args, table, masterBase), dateFor, loadLead: id => getLead(id),
     // 先用导入时记下的企微显示名；老客户没有时，按负责人绑定的企微成员查升级时补录的显示名

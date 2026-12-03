@@ -9,10 +9,55 @@ const stages = ['grade', 'portrait', 'table', 'followup'];
 const classified = { collected: '已采到聊天', claim: '待认领', absent: '本机无会话', denied: '无权读取', transferred: '已转接给他人', silent: '无回复' };
 const conflict = message => new RequestError(409, message, { code: 'BACKFILL_CHANGED' });
 
+const exceptionClasses = ['absent', 'claim', 'transferred', 'denied'];
+const rowReasons = row => [...(exceptionClasses.includes(row.classification) ? [classified[row.classification]] : []),
+  ...Object.values(row.steps || {}).map(step => step.reason).filter(Boolean)];
+function hasExceptions(batch) {
+  return Boolean(batch.claims?.length || batch.collectionIssue || batch.lastScanAt && batch.reason || batch.rows.some(row => rowReasons(row).length));
+}
+const reportText = value => String(value || '').replace(/(?:\+?\d[\d ()-]{5,}\d)/g, '〔号码已隐藏〕')
+  .trim().slice(0, 160);
+
+export function buildFirstImportReport(batch, { now = Date.now, gradeFor = () => null, deviceName } = {}) {
+  const totals = { total: batch.rows.length, collected: 0, silent: 0, absent: 0, claim: 0, transferred: 0, denied: 0 };
+  const grades = { S: 0, A: 0, B: 0, C: 0, 待回复: 0, 待评估: 0 };
+  const pipeline = { graded: 0, portraitDone: 0, tableWritten: 0, followupSynced: 0, followupSkipped: 0, exceptionsCount: 0 };
+  const keyCustomers = [], exceptions = [];
+  if (batch.collectionIssue || batch.lastScanAt && batch.reason) {
+    exceptions.push({ id: batch.device, name: reportText(deviceName || batch.device), classification: 'collection',
+      reason: reportText(batch.collectionIssue || batch.reason) });
+    pipeline.exceptionsCount++;
+  }
+  for (const row of batch.rows) {
+    if (Object.hasOwn(classified, row.classification)) totals[row.classification]++;
+    const value = gradeFor(row);
+    const grade = Object.hasOwn(grades, value?.grade) ? value.grade : '待评估';
+    grades[grade]++;
+    const name = reportText(row.name);
+    if (grade === 'S' || grade === 'A') keyCustomers.push({ id: row.id, name, grade, source: value.source,
+      reason: reportText(value.basis ?? value.reason?.split('；')[0]).replace(/[「“"][^」”"\n]*[」”"]/g, ''), lastCustomerAt: value.lastCustomerAt || null });
+    const steps = row.steps || {};
+    for (const [step, count] of [['grade', 'graded'], ['portrait', 'portraitDone'], ['table', 'tableWritten'], ['followup', 'followupSynced']]) {
+      if (steps[step]?.status === 'done') pipeline[count]++;
+    }
+    if (steps.followup?.status === 'skipped') pipeline.followupSkipped++;
+    const reason = [...new Set(rowReasons(row))].join('；');
+    if (reason) {
+      pipeline.exceptionsCount++;
+      if (exceptions.length < 50) exceptions.push({ id: row.id, name, classification: row.classification || '', reason: reportText(reason) });
+    }
+  }
+  keyCustomers.sort((a, b) => (a.grade === 'S' ? 0 : 1) - (b.grade === 'S' ? 0 : 1) || a.id.localeCompare(b.id));
+  return { generatedAt: new Date(now()).toISOString(), cutoffDate: batch.cutoffDate || '', person: batch.person,
+    personName: reportText(batch.name), deviceId: batch.device, deviceName: reportText(deviceName || batch.device), totals, grades, pipeline,
+    keyCustomers: keyCustomers.slice(0, 50), exceptions };
+}
+
 // One frozen roster per verified company identity. All transitions, including the receipt
 // and the device report, use the workbench transaction. Never store message bodies here.
 export function createFirstBackfill({ storage, now, reconcile, getLead, processStep, canOrganise = () => true,
-  timezone = () => businessTimezone, config }) {
+  timezone = () => businessTimezone, config, buildReport = batch => buildFirstImportReport(batch, { now }),
+  onReadyForReview, onNoticeError = () => {}, deviceRecord }) {
   if (config !== undefined && (!config || typeof config !== 'object' || Array.isArray(config) ||
       Object.hasOwn(config, 'cutoffDate') && !validBusinessDate(config.cutoffDate))) {
     throw new Error('firstBackfill.cutoffDate 必须是有效日期，格式为 YYYY-MM-DD');
@@ -37,6 +82,53 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
   const sameAccount = (batch, row) => batch.corpId === row.corpId && batch.userId === row.userId;
   const token = batch => ({ id: batch.id, generation: batch.generation, cutoff: batch.cutoff,
     ...(batch.cutoffDate && { cutoffDate: batch.cutoffDate }) });
+  function newBatch({ tenant, person, name, device, source, corpId, userId, leads, cutoffDate, requested = false }) {
+    const startedAt = now();
+    const zone = timezone();
+    const today = dateInTimezone(startedAt, zone);
+    if (cutoffDate === undefined) cutoffDate = config?.cutoffDate ?? shiftBusinessDate(today, -1);
+    if (!validBusinessDate(cutoffDate) || cutoffDate >= today) throw new RequestError(400, '首次整理截止日期必须为接入当天之前的有效日期', { code: 'INVALID_BACKFILL_CUTOFF' });
+    return { id: randomUUID(), tenant, person, name, device, source, corpId, userId, startedAt, cutoffDate,
+      cutoff: instantForDate(shiftBusinessDate(cutoffDate, 1), '00:00', zone) - 1,
+      generation: 1, state: 'collecting', scanRequested: requested, boundAt: startedAt,
+      rows: leads.filter(lead => !lead.wecom?.removed && lead.owner?.id === person &&
+        (!lead.tenantKey || lead.tenantKey === tenant) && (!lead.wecom?.corpId || lead.wecom.corpId === corpId))
+        .map(lead => ({ id: lead.id, name: lead.name, steps: {} })), claims: [], reason: '等待采集助手回传' };
+  }
+  function rebind(batch, device, source, by) {
+    audit.set(randomUUID(), { action: 'rebind', at: now(), by, snapshot: batch });
+    batch.device = device;
+    batch.source = source;
+    batch.boundAt = now();
+    batch.claims = [];
+    batch.claimUploads = [];
+    rescan(batch, by);
+  }
+  function launch({ tenant, person, name, device, source, corpId, userId, leads, cutoffDate, by, force = false }) {
+    return storage.transaction(() => {
+      const prior = get(tenant, person);
+      if (active(prior) && !force) {
+        if (!sameAccount(prior, { corpId, userId })) throw conflict('员工企微账号已变化，请重新发起首次导入');
+        if (cutoffDate !== undefined && cutoffDate !== prior.cutoffDate) throw conflict('当前批次截止日期已冻结');
+        if (device !== prior.device) rebind(prior, device, source, by);
+        else if (prior.state === 'collecting' && !prior.scanRequested) rescan(prior, by);
+        return view(prior);
+      }
+      if (prior && !prior.legacy && !force) throw conflict('首次导入已结束，请确认重新发起');
+      if (prior) audit.set(randomUUID(), { action: 'restart', at: now(), by, snapshot: prior });
+      const batch = newBatch({ tenant, person, name, device, source, corpId, userId, leads, cutoffDate, requested: true });
+      save(batch);
+      audit.set(randomUUID(), { action: 'start', batch: batch.id, device, by, at: now() });
+      return view(batch);
+    });
+  }
+  function mayReplaceDevice(batch, auth) {
+    if (auth.id === batch.device) return false;
+    const previous = deviceRecord?.(batch.device);
+    if (deviceRecord && (!previous || previous.revokedAt != null)) return true;
+    return auth.row.pairedAt > Math.max(batch.boundAt || batch.startedAt || 0, previous?.pairedAt || 0);
+  }
+  // Called only after the collector verified this source and the current corporate account.
   function start(auth, source, leads) {
     return storage.transaction(() => {
       let batch = get(auth.row.tenant, auth.person.id);
@@ -45,23 +137,37 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
         batch = null;
       }
       if (!batch) {
-        // The verified archive time proves coverage. The business calendar defines the requested history.
-        const startedAt = now();
-        const zone = timezone();
-        const today = dateInTimezone(startedAt, zone);
-        const cutoffDate = config?.cutoffDate ?? shiftBusinessDate(today, -1);
-        if (cutoffDate >= today) throw new RequestError(400, '首次整理截止日期必须早于接入当天', { code: 'INVALID_BACKFILL_CUTOFF' });
-        const cutoff = instantForDate(shiftBusinessDate(cutoffDate, 1), '00:00', zone) - 1;
-        batch = { id: randomUUID(), tenant: auth.row.tenant, person: auth.person.id, name: auth.person.name,
-          device: auth.id, source, corpId: auth.row.corpId, userId: auth.row.userId, startedAt, cutoff, cutoffDate, generation: 1, state: 'collecting',
-          rows: leads.filter(lead => !lead.wecom?.removed && lead.owner?.id === auth.person.id)
-            .map(lead => ({ id: lead.id, name: lead.name, steps: {} })), claims: [], reason: '等待采集助手回传' };
+        batch = newBatch({ tenant: auth.row.tenant, person: auth.person.id, name: auth.person.name,
+          device: auth.id, source, corpId: auth.row.corpId, userId: auth.row.userId, leads });
         save(batch);
       }
       if (!active(batch)) return null;
-      if (!owns(batch, auth, source)) throw conflict('请在开始首次整理的配对电脑上继续采集');
+      if (!batch.source && batch.device === auth.id) { batch.source = source; save(batch); }
+      if (!owns(batch, auth, source)) {
+        if (auth.id !== batch.device && !mayReplaceDevice(batch, auth)) throw conflict('请使用当前已核验的配对电脑');
+        rebind(batch, auth.id, source, auth.person.id);
+      }
+      if (batch.state !== 'collecting') throw conflict('首次采集已确认，等待管理员验收');
       return token(batch);
     });
+  }
+  function reportSnapshot(batch) {
+    return buildReport({ ...batch, cutoffDate: batch.cutoffDate ?? dateInTimezone(batch.cutoff, timezone()) });
+  }
+  function ready(batch) {
+    batch.state = 'ready-for-review';
+    batch.report = reportSnapshot(batch);
+    batch.scanRequested = false;
+    if (onReadyForReview) {
+      const { tenant, person, id, generation } = batch;
+      // Re-read after the outer transaction commits (collector receipts can be nested).
+      queueMicrotask(async () => {
+        try {
+          const saved = get(tenant, person);
+          if (saved?.id === id && saved.generation === generation && saved.state === 'ready-for-review') await onReadyForReview(saved);
+        } catch (error) { onNoticeError(error); }
+      });
+    }
   }
   // A persisted successful receipt can be replayed even after the verification lease expires.
   const receiptKey = (auth, final) => JSON.stringify([auth.row.tenant, auth.person.id, auth.id, final?.id, final?.generation, final?.receiptId]);
@@ -71,13 +177,19 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
     const final = body.firstBackfill;
     const saved = final?.receiptId && receipts.get(receiptKey(auth, final));
     if (!saved) return null;
+    const current = get(auth.row.tenant, auth.person.id);
+    if (!current || current.id !== final.id || current.generation !== final.generation || current.device !== auth.id) {
+      throw conflict('首次整理批次已更新，请重新扫描');
+    }
     if (saved.signature !== finalSignature(body)) throw conflict('最终回执内容已变化，请重新核对');
-    return saved.receipt;
+    return active(current) ? { ...saved.receipt, dailyReady: false } : saved.receipt;
   }
   function report(auth, body) {
     const batch = get(auth.row.tenant, auth.person.id);
     if (!batch && body.state === 'ok') throw conflict('请先核对首次整理的归档来源');
+    if (batch && !sameAccount(batch, auth.row)) throw conflict('企微账号已变化，请重新核验');
     if (!active(batch)) {
+      if (body.firstBackfill) throw conflict('首次整理批次已结束，请按日常策略继续');
       const source = auth.row.verifiedSource;
       const id = claimKey(auth.row.tenant, auth.person.id, source);
       const work = body.state === 'ok' && claimWork.get(id);
@@ -92,7 +204,7 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
     }
     if (body.state !== 'ok' && body.state !== 'pending-repair') {
       if (batch.state === 'collecting' && batch.device === auth.id && body.state !== 'busy' && collectorStatuses[body.state]) {
-        batch.reason = collectorStatuses[body.state][1];
+        batch.reason = batch.collectionIssue = collectorStatuses[body.state][1];
         save(batch);
       }
       return { dailyReady: false };
@@ -113,6 +225,7 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
       return { ...row, classification };
     });
     const coversCutoff = body.evidenceCutoffAt === batch.cutoff && auth.row.verifiedArchiveCutoffAt >= batch.cutoff;
+    delete batch.collectionIssue;
     batch.reason = '';
     if (batch.claims.length || body.pendingClaim) batch.reason = '请认领待核对的会话';
     else if (body.reviewRequired) batch.reason = '会话身份存在冲突，请核对';
@@ -122,8 +235,8 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
     batch.scanRequested = false;
     batch.lastScanAt = now();
     if (!batch.reason) {
-      batch.state = batch.rows.length ? 'organising' : 'done';
-      if (!batch.rows.length) batch.switchedAt = now();
+      if (batch.rows.length) batch.state = 'organising';
+      else ready(batch);
     }
     const receipt = { firstBackfill: token(batch), collectionConfirmed: batch.state !== 'collecting', dailyReady: finished(batch.state) };
     save(batch);
@@ -131,6 +244,9 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
     return receipt;
   }
   function rescan(batch, by, retryHistory = false) {
+    delete batch.report;
+    delete batch.collectionIssue;
+    delete batch.lastScanAt;
     batch.generation++;
     batch.state = 'collecting';
     batch.scanRequested = true;
@@ -154,10 +270,11 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
   function policy(auth) {
     const batch = get(auth.row.tenant, auth.person.id);
     if (!batch || !sameAccount(batch, auth.row)) return { firstState: 'new' };
+    if (active(batch) && mayReplaceDevice(batch, auth)) return { firstState: 'collecting', firstCutoff: batch.cutoff, syncNow: true };
     const blocked = active(batch) && batch.device !== auth.id;
     const source = auth.row.verifiedSource;
     const claims = !active(batch) && claimWork.get(claimKey(batch.tenant, batch.person, source));
-    return { firstState: blocked ? 'other-device' : batch.state, firstGeneration: batch.generation,
+    return { firstState: blocked ? 'other-device' : batch.state, firstId: batch.id, firstGeneration: batch.generation,
       awaitingClaims: batch.state === 'collecting' && batch.claims.length > 0,
       ...(batch.state === 'collecting' && { firstCutoff: batch.cutoff }),
       ...(batch.scanRequested && !blocked && { syncNow: true, replaySource: batch.claimUploads?.length ? batch.source : undefined }),
@@ -168,67 +285,82 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
   function view(batch, details = true) {
     if (!batch) return null;
     const rows = batch.rows.map(row => ({ ...row, label: classified[row.classification] || '等待采集' }));
-    const exceptions = rows.filter(row => ['denied', 'claim', 'transferred', 'absent'].includes(row.classification) ||
-      Object.values(row.steps).some(step => step.reason));
-    return { id: batch.id, legacy: batch.legacy === true, person: batch.person, name: batch.name, state: batch.state, reason: batch.reason, total: rows.length,
+    const exceptions = rows.filter(row => rowReasons(row).length);
+    return { id: batch.id, generation: batch.generation, device: batch.device, canAccept: active(batch) && hasExceptions(batch), dailyReady: finished(batch.state),
+      ...(details && batch.report && { report: batch.report }), approvedAt: batch.approvedAt, approvedBy: batch.approvedBy, legacy: batch.legacy === true, person: batch.person, name: batch.name, state: batch.state, reason: batch.reason, total: rows.length,
       collected: rows.filter(row => ['collected', 'silent'].includes(row.classification)).length, pending: batch.claims.length,
       graded: rows.filter(row => row.steps.grade?.status === 'done').length,
       published: rows.filter(row => row.steps.followup?.status === 'done').length,
       ...(details && { exceptions, claims: batch.claims, rows }), switchedAt: batch.switchedAt,
       ...(!batch.legacy && { cutoffDate: batch.cutoffDate ?? dateInTimezone(batch.cutoff, timezone()) }) };
   }
-  function manage(tenant, person, batchId, action, by) {
+  function manage(tenant, person, batchId, action, by, generation) {
     return storage.transaction(() => {
       const batch = get(tenant, person);
-      if (!batch || batch.id !== batchId || !active(batch)) throw conflict('当前批次已变化，请刷新');
+      if (!batch || batch.id !== batchId || generation !== undefined && generation !== batch.generation || !active(batch)) throw conflict('当前批次已变化，请刷新');
+      if (['approve', 'accept'].includes(action) && !canOrganise(batch)) throw conflict('员工身份已变化，请重新核对');
       if (action === 'rescan') rescan(batch, by, true);
-      else if (action === 'accept') {
+      else if (action === 'approve' || action === 'accept') {
+        if (action === 'approve' && batch.state !== 'ready-for-review') throw conflict('请等待首次导入完成后验收');
+        if (action === 'accept' && !hasExceptions(batch)) throw conflict('当前没有可接受的例外，请等待整理完成后验收');
         audit.set(randomUUID(), { action, by, at: now(), snapshot: batch });
         for (const conversation of batch.claimUploads || []) scheduleClaim(batch.tenant, batch.person, batch.source, conversation, true);
         batch.scanRequested = false;
-        batch.state = 'accepted-with-exceptions';
-        batch.switchedAt = now();
+        batch.report ||= reportSnapshot(batch);
+        batch.state = action === 'approve' ? 'done' : 'accepted-with-exceptions';
+        batch.approvedBy = by;
+        batch.approvedAt = batch.switchedAt = now();
         save(batch);
       } else throw new RequestError(400, '请选择有效操作');
       return view(batch);
     });
   }
+  async function processNext(stopped) {
+    const work = batches.entries().map(([, batch]) => batch).filter(batch => batch.state === 'organising' && canOrganise(batch))
+      .sort((a, b) => (a.workAt || 0) - (b.workAt || 0));
+    for (const batch of work) {
+      const row = batch.rows.filter(row => !row.complete && !(row.retryAt > now()))
+        .sort((a, b) => (a.workAt || 0) - (b.workAt || 0))[0];
+      if (!row) continue;
+      const stage = stages.find(name => !['done', 'skipped'].includes(row.steps[name]?.status));
+      const current = () => {
+        const saved = get(batch.tenant, batch.person);
+        return !stopped() && saved?.state === 'organising' && saved.id === batch.id && saved.generation === batch.generation && canOrganise(saved);
+      };
+      const lead = getLead(row.id);
+      let result;
+      try {
+        if (!lead || lead.owner?.id !== batch.person || lead.wecom?.removed || ['denied', 'transferred'].includes(row.classification)) {
+          row.classification = lead && lead.owner?.id !== batch.person ? 'transferred' : 'denied';
+          result = { status: row.classification === 'transferred' ? 'skipped' : 'blocked', reason: classified[row.classification] };
+        } else result = await processStep(stage, lead, row, () => !current() || getLead(row.id)?.owner?.id !== batch.person);
+      } catch (error) { result = { status: 'retry', reason: String(error.message || '稍后重试').slice(0, 200) }; }
+      storage.transaction(() => {
+        if (!current()) return;
+        const latest = getLead(row.id);
+        if (!latest || latest.wecom?.removed || latest.owner?.id !== batch.person) {
+          row.classification = latest && latest.owner?.id !== batch.person ? 'transferred' : 'denied';
+          result = { status: row.classification === 'transferred' ? 'skipped' : 'blocked', reason: classified[row.classification] };
+        }
+        if (stage === 'portrait' && result.status !== 'waiting-model') row.retryHistory = false;
+        row.steps[stage] = { ...result, at: now() };
+        row.workAt = batch.workAt = now();
+        row.retryAt = ['done', 'skipped'].includes(result.status) ? 0 : now() + (result.retryMs || 60000);
+        row.complete = stages.every(name => ['done', 'skipped'].includes(row.steps[name]?.status));
+        if (batch.rows.every(row => row.complete)) ready(batch);
+        save(batch);
+      });
+      return true;
+    }
+    return false;
+  }
   let running = false;
-  async function tick(stopped = () => false) {
+  async function tick(stopped = () => false, limit = 1) {
     if (running || stopped() || storage.readOnly) return;
     running = true;
     try {
-      // At most one customer stage per tick, round-robin across owners and due customers.
-      const work = batches.entries().map(([, batch]) => batch).filter(batch => batch.state === 'organising' && canOrganise(batch))
-        .sort((a, b) => (a.workAt || 0) - (b.workAt || 0));
-      for (const batch of work) {
-        const row = batch.rows.filter(row => !row.complete && !(row.retryAt > now()))
-          .sort((a, b) => (a.workAt || 0) - (b.workAt || 0))[0];
-        if (!row) continue;
-        const stage = stages.find(name => !['done', 'skipped'].includes(row.steps[name]?.status));
-        const current = () => {
-          const saved = get(batch.tenant, batch.person);
-          return !stopped() && saved?.state === 'organising' && saved.generation === batch.generation && canOrganise(saved);
-        };
-        const lead = getLead(row.id);
-        let result;
-        try {
-          if (!lead || lead.owner?.id !== batch.person || lead.wecom?.removed || ['denied', 'transferred'].includes(row.classification)) {
-            row.classification = lead && lead.owner?.id !== batch.person ? 'transferred' : 'denied';
-            result = { status: row.classification === 'transferred' ? 'skipped' : 'blocked', reason: classified[row.classification] };
-          } else result = await processStep(stage, lead, row, () => !current() || getLead(row.id)?.owner?.id !== batch.person);
-        } catch (error) { result = { status: 'retry', reason: String(error.message || '稍后重试').slice(0, 200) }; }
-        storage.transaction(() => {
-          if (!current()) return;
-          if (stage === 'portrait' && result.status !== 'waiting-model') row.retryHistory = false;
-          row.steps[stage] = { ...result, at: now() };
-          row.workAt = batch.workAt = now();
-          row.retryAt = ['done', 'skipped'].includes(result.status) ? 0 : now() + (result.retryMs || 60000);
-          row.complete = stages.every(name => ['done', 'skipped'].includes(row.steps[name]?.status));
-          if (batch.rows.every(row => row.complete)) { batch.state = 'done'; batch.switchedAt = now(); }
-          save(batch);
-        });
-        return;
+      for (let count = 0; count < limit && !stopped(); count++) {
+        if (!await processNext(stopped)) break;
       }
     } finally { running = false; }
   }
@@ -247,14 +379,14 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
   function dailyAllowed(tenant, person, date, dateFor, unmanaged) {
     const batch = get(tenant, person);
     if (!batch) return unmanaged;
-    if (batch.cutoffDate) return date > batch.cutoffDate && canOrganise(batch);
+    if (batch.cutoffDate) return finished(batch.state) && date > batch.cutoffDate && canOrganise(batch);
     return finished(batch.state) && canOrganise(batch) && date >= dateFor(batch.switchedAt);
   }
   function timeoutAllowed(tenant, person, since, unmanaged) {
     const batch = get(tenant, person);
     return batch ? finished(batch.state) && canOrganise(batch) && (batch.cutoffDate ? since > batch.cutoff : since >= batch.startedAt) : unmanaged;
   }
-  return { get, start, report, replay, dailyAllowed, timeoutAllowed, claimChanged, policy, view, manage, tick, migrate, active,
+  return { get, launch, start, report, replay, dailyAllowed, timeoutAllowed, claimChanged, policy, view, manage, tick, migrate, active,
     deferredIds: () => batches.entries().flatMap(([, batch]) => active(batch) ? batch.rows.map(row => row.id) : []),
     list: tenant => batches.entries().map(([, batch]) => batch).filter(batch => batch.tenant === tenant).map(batch => view(batch)) };
 }

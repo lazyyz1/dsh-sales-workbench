@@ -4,7 +4,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { createFirstBackfill } from '../sales-inbox/first-backfill.mjs';
+import { buildFirstImportReport, createFirstBackfill } from '../sales-inbox/first-backfill.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { businessDate, createSalesDaily } from '../sales-inbox/sales-daily.mjs';
 import { createCollectionSchedule } from '../sales-inbox/collector/schedule.mjs';
@@ -107,6 +107,13 @@ test('a restart resumes the next customer step, and publication confirmation gat
   published = true; f.advance(60000);
   await f.open().tick();
   assert.deepEqual(calls, ['grade', 'portrait', 'portrait', 'table', 'followup', 'followup']);
+  assert.equal(f.current().state, 'ready-for-review');
+  assert.equal(f.current().report.pipeline.followupSynced, 1);
+  assert.equal(f.current().switchedAt, undefined);
+  assert.equal(f.service.timeoutAllowed(tenant, person.id, f.now(), true), false);
+  assert.equal(f.service.dailyAllowed(tenant, person.id, businessDate(f.now()), businessDate, true), false);
+  f.service.manage(tenant, person.id, f.token.id, 'approve', 'admin', f.token.generation);
+  assert.equal(f.current().approvedBy, 'admin');
   assert.equal(f.current().state, 'done');
   assert.equal(f.current().switchedAt, f.now());
   assert.equal(f.service.view(f.current()).published, 1);
@@ -147,7 +154,7 @@ test('historic activity stays available for confirmation without automatic write
   let covered = f.token.cutoff;
   const allowed = (id, date) => f.service.dailyAllowed(tenant, id, date, businessDate, false);
   assert.equal(allowed(person.id, day), false);
-  assert.equal(allowed(person.id, businessDate(f.now())), true);
+  assert.equal(allowed(person.id, businessDate(f.now())), false);
   const notify = createDailyGroupNotice({ storage: f.storage, now: f.now, dailyAllowed: allowed,
     readSyncConfig: () => ({ notify: { feishu: { dailyChatId: 'oc_group' } } }), sendFeishuGroupText: args => notifications.push(args) });
   const today = businessDate(f.now());
@@ -168,7 +175,9 @@ test('historic activity stays available for confirmation without automatic write
   f.service.report(f.auth, f.final);
   await daily.tick();
   assert.deepEqual(writes, []);
-  f.service.manage(tenant, person.id, f.token.id, 'accept', 'admin');
+  for (let step = 0; step < 4; step++) await f.service.tick();
+  assert.equal(f.current().state, 'ready-for-review');
+  f.service.manage(tenant, person.id, f.token.id, 'approve', 'admin');
   await daily.tick();
   assert.deepEqual(writes, []);
   covered = f.now(); // The scheduled daily scan has now acknowledged today's evidence.
@@ -194,4 +203,94 @@ test('an existing clean first sync is grandfathered once, unresolved device repo
   f.open().migrate(devices);
   assert.deepEqual(f.service.get(tenant, 'earlier'), old);
   assert.ok(!f.service.get(tenant, 'review'));
+});
+
+test('cloud launch freezes the roster, verified re-pair fences the old PC, review/rescan/approval survive restart', async t => {
+  const f = fixture(t);
+  const person = { id: 'cloud', name: '销售甲' };
+  const auth = { ...f.auth, person, row: { ...f.auth.row, corpId: 'c', userId: 'u', pairedAt: f.now() } };
+  let notices = 0;
+  const open = () => createFirstBackfill({ storage: f.storage, now: f.now,
+    reconcile: () => ({ claims: [], messages: new Map() }),
+    onReadyForReview() { notices++; throw Error('offline'); } });
+  const svc = open();
+  const args = { tenant, person: person.id, name: person.name, device: auth.id, corpId: 'c', userId: 'u',
+    leads: [{ id: 'removed', owner: person, wecom: { removed: true } }], by: 'admin' };
+  const batch = svc.launch(args);
+  assert.equal(batch.total, 0);
+  assert.equal(svc.policy(auth).syncNow, true);
+  assert.throws(() => svc.manage(tenant, person.id, batch.id, 'approve', 'admin'), { status: 409 });
+  const token = svc.start(auth, 'archive', []);
+  f.advance(1000);
+  const replacement = { ...auth, id: 'laptop', row: { ...auth.row, pairedAt: f.now() } };
+  const next = svc.start(replacement, 'archive', []);
+  assert.ok(next.generation > token.generation);
+  const final = grant => ({ ...f.final, firstBackfill: { ...grant, receiptId: randomUUID() } });
+  assert.throws(() => svc.report(auth, final(token)), { status: 409 });
+  assert.equal(svc.policy(auth).firstState, 'other-device');
+  const receipt = final(next);
+  assert.equal(svc.report(replacement, receipt).dailyReady, false);
+  assert.equal(svc.replay(replacement, receipt).dailyReady, false);
+  await Promise.resolve();
+  assert.equal(notices, 1);
+  const reviewed = open().get(tenant, person.id);
+  assert.equal(reviewed.state, 'ready-for-review');
+  assert.equal(reviewed.report.deviceId, 'laptop');
+  assert.equal(reviewed.report.totals.total, 0);
+  svc.manage(tenant, person.id, batch.id, 'rescan', 'admin', next.generation);
+  const rescanned = svc.start(replacement, 'archive', []);
+  svc.report(replacement, final(rescanned));
+  assert.throws(() => svc.manage(tenant, person.id, batch.id, 'approve', 'admin', next.generation), { status: 409 });
+  svc.manage(tenant, person.id, batch.id, 'approve', 'admin', rescanned.generation);
+  assert.equal(svc.dailyAllowed(tenant, person.id, businessDate(f.now()), businessDate, false), true);
+  assert.throws(() => svc.launch(args), { status: 409 });
+  const restarted = svc.launch({ ...args, force: true, leads: [{ id: 'new', owner: person }] });
+  assert.notEqual(restarted.id, batch.id);
+  assert.equal(restarted.total, 1);
+  assert.ok(f.storage.doc('first-backfill-audit').entries().some(([, e]) => e.action === 'restart' && e.snapshot.report));
+  svc.migrate([['old', { tenant, personId: 'legacy', verifiedSource: 'old', lastSuccessAt: f.now() }]]);
+  assert.equal(svc.launch({ ...args, person: 'legacy' }).state, 'collecting');
+});
+
+test('review blocks even manual and realtime collector runs until approval', async () => {
+  for (const mode of ['realtime', 'daily_once']) {
+    let state = 'ready-for-review', count = 0;
+    const scheduler = createCollectionSchedule({ policy: () => ({ firstState: state, mode, syncNow: true }),
+      collect() { count++; return { outcome: 'success' }; } });
+    await scheduler.run(true);
+    assert.equal(count, 0);
+    state = 'done';
+    await scheduler.run(true);
+    assert.equal(count, 1);
+  }
+});
+
+test('report counts use every frozen row, with capped, ranked and redacted detail', () => {
+  const rows = Array.from({ length: 58 }, (_, i) => ({ id: 'c' + i, name: '客户13812345678',
+    classification: i % 2 ? 'collected' : 'silent', steps: { grade: { status: 'done' }, portrait: { status: 'done' },
+      table: { status: 'done' }, followup: { status: 'skipped', reason: '未配置当前负责销售的客户跟进目录' } } }));
+  const report = buildFirstImportReport({ rows, person: 'p', name: '员工', device: 'd', cutoffDate: '2026-12-01' }, {
+    deviceName: '配对电脑', gradeFor: row => ({ grade: row.id === 'c57' ? 'S' : 'A', reason: '已确认；客户说「机密原话」', source: 'AI' }),
+  });
+  assert.deepEqual([report.totals.total, report.totals.collected, report.totals.silent], [58, 29, 29]);
+  assert.deepEqual([report.grades.S, report.grades.A], [1, 57]);
+  assert.deepEqual(report.pipeline, { graded: 58, portraitDone: 58, tableWritten: 58, followupSynced: 0, followupSkipped: 58, exceptionsCount: 58 });
+  assert.equal(report.keyCustomers[0].grade, 'S');
+  assert.equal(report.exceptions[0].reason, '未配置当前负责销售的客户跟进目录');
+  assert.equal(report.exceptions.length, 50);
+  assert.equal(report.keyCustomers.length, 50);
+  assert.doesNotMatch(JSON.stringify(report), /13812345678|机密原话/);
+});
+
+test('an already paired backup can take over a revoked PC, while the frozen corporate identity still gates reports', t => {
+  const f = fixture(t);
+  const svc = createFirstBackfill({ storage: f.storage, now: f.now, deviceRecord: () => ({ revokedAt: f.now() }),
+    reconcile: () => ({ claims: [], messages: new Map() }), getLead: () => f.lead });
+  const backup = { ...f.auth, id: 'backup', row: { ...f.auth.row, pairedAt: f.now() - 10000 } };
+  const token = svc.start(backup, 'archive', []);
+  assert.equal(svc.get(tenant, person.id).device, 'backup');
+  assert.equal(token.generation, f.token.generation + 1);
+  assert.throws(() => svc.report({ ...backup, row: { ...backup.row, corpId: 'other-company' } }, {
+    ...f.final, firstBackfill: { ...token, receiptId: randomUUID() },
+  }), { status: 409 });
 });

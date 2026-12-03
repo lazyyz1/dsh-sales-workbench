@@ -339,6 +339,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
 
   async function fetchPolicy() {
     const result = await post('policy', {
+      supportsFirstImportReview: true,
       ...(device.lastWeComVersion && { wecomVersion: device.lastWeComVersion }),
       ...(device.circuitBreaker?.tripped && { circuitOpen: true }),
     }, 4000);

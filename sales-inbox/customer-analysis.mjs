@@ -1,3 +1,4 @@
+import { chatGradeCriteria } from './chat-grading.mjs';
 import { randomUUID } from 'node:crypto';
 import { existsSync } from 'node:fs';
 import { join } from 'node:path';
@@ -261,7 +262,7 @@ function createAnalysisLedger(folder, dateFor, now) {
 export function createCustomerAnalysis({ folder, readMessages, readRecordings, readContext, refreshLead, commitFiles, dateFor,
   generate, model, hasModel = () => true, fieldVersion, autoGrade = false, now = Date.now, autoAdopt = () => true, ai,
   dossiers = createCustomerDossiers({ file: join(folder, dossierFile), readMessages, fieldVersion }), organizeHistory = true,
-  enablePurchases = false, readProfile, quality }) {
+  enablePurchases = false, readProfile, quality, chatGrading }) {
   const running = new Map();
   const purchaseFailures = new Map();
   const ledger = createAnalysisLedger(folder, dateFor, now);
@@ -289,8 +290,10 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     const purchaseFacts = enablePurchases ? purchaseInput(lead, read(gradeFile)[lead.id]) : undefined;
     const kinds = { budget: 'budget', need: 'needs', decision: 'decision' };
     const memory = longTermFacts.filter(item => !kinds[item.kind] || !Object.hasOwn(facts, kinds[item.kind]));
+    // The generated grade is an output. Including it in the cache key would immediately invalidate this analysis.
+    const contextVersion = chatGrading ? { ...customerContext, grade: lead.grade || '待分级' } : customerContext;
     const external = [lead.id, lead.owner?.id, chats, (lead.events || []).filter(item => item.type === 'follow'),
-      customerContext, longTermFacts.map(({ capturedAt, ...item }) => item), rulesVersion, fieldVersion, requestedModel, autoGrade, organizeHistory,
+      contextVersion, longTermFacts.map(({ capturedAt, ...item }) => item), rulesVersion, fieldVersion, requestedModel, autoGrade, organizeHistory,
       ...(enablePurchases ? [purchaseRulesVersion, purchaseEdits] : []),
       ...(profile ? [profile.products, profile.grading, profile.quality, profile.timezone] : []),
       ...(recordingVersions.length ? [recordingVersions] : [])];
@@ -448,7 +451,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     const old = workspace();
     const level = purchase ? purchase.active?.effective?.grade || (!purchase.active?.effective?.cleared && purchase.active?.candidate.grade) :
       grade.grade === 'C' && grade.reason === '待了解' ? null : grade.grade;
-    const intent = { S: '高', A: '高', B: '中', C: '低' }[level] || '未知';
+    const intent = { S: '高', A: '高', B: '中', C: '低' }[chatGrading ? chatGrading.view(lead).grade : level] || '未知';
     const card = cleanCard(result.portrait.card, window.evidence);
     const portrait = { ...profile, intent, ...(card && { card }),
       confidence: window.messages.length < 6 ? 'low' : profile.confidence };
@@ -470,6 +473,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     let answer;
     let outcome = 'failed';
     try {
+      const grading = chatGrading?.analysisInput(lead);
       const qualityConfig = snapshot.profile?.quality;
       const currentOwner = item => (item.businessOwner || businessOwnerAt(lead, item.at)) === lead.owner?.id;
       const qualityEvidence = qualityConfig ? window.evidence.filter(currentOwner) : [];
@@ -478,7 +482,8 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
         [...snapshot.sources.values()].every(rows => rows.every(row => !currentOwner(row) || included.has(row.evidenceId))) &&
           !qualityEvidence.some(row => row.recordingId && row.from === '未知'));
       const instructions = (enablePurchases ? purchaseAnalysisInstructions : analysisInstructions) + portraitCardInstructions +
-        (qualityContext ? '\n\n' + qualityInstructions : '');
+        (qualityContext ? '\n\n' + qualityInstructions : '') +
+        (grading?.requested ? '\n\n在原 JSON 顶层额外返回 chatGrade: {grade,reason,evidence:[{ref,quote}]}。仅依据本次 conversation 中的 M/R 发言。旧等级、购买事项、人工笔记不能作为客户分级证据。\n' + chatGradeCriteria : '');
       answer = await generate({ instructions, messages: window.messages,
         customerContext: { ...customerContext, ...(snapshot.profile && enablePurchases && {
           productCatalog: snapshot.profile.products.map(({ productId, name, aliases }) => ({ productId, name, aliases })),
@@ -496,6 +501,14 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
         const current = refreshLead(lead.id);
         if (!current || input(current).signature !== signature) {
           throw new CustomerAnalysisError(409, '客户记录已更新，请重新分析');
+        }
+        if (grading) {
+          const supplied = new Map(window.messages.map(row => [row.ref, row]));
+          const conversation = grading.conversation.filter(row => {
+            const seen = supplied.get(row.ref);
+            return seen?.from === row.from && seen.text === row.text && seen.at === row.at;
+          });
+          chatGrading.adoptExternal(current, answer.result?.chatGrade, conversation, grading, answer.model);
         }
         if (risks) quality?.record(current, risks);
         return write(result, { ...snapshot, lead: current }, window, latest(current) || prior, answer);
@@ -569,7 +582,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
       return promise;
     }
   }
-  return { analyze, latest, signature: lead => input(lead).signature, status: ledger.status, rating };
+  return { analyze, latest, isRunning: id => running.has(id), signature: lead => input(lead).signature, status: ledger.status, rating };
 }
 
 export function createCustomerAnalysisQueue({ localWeCom, loadLead, analysis, hasModel, retainEvidence, uploadCustomer, organize, coverage, deferredIds = () => [] }) {

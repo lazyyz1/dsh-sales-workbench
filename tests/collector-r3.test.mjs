@@ -7,6 +7,7 @@ import { join, resolve } from 'node:path';
 import { once } from 'node:events';
 import { request as httpRequest } from 'node:http';
 import test from 'node:test';
+import { run as firstImport } from '../scripts/first-import-orchestrator.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createSalesGateway } from '../sales-inbox/sales-team-gateway.mjs';
 import { createAiTableFill } from '../sales-inbox/ai-table-fill.mjs';
@@ -53,8 +54,12 @@ function unzip(zip, destination, path = join(destination, 'download.zip')) {
   assert.equal(extraction.status, 0, extraction.stderr);
 }
 
-function fixture(t, { ready = true, network = impossible, inlineInstaller = false, collector, notifyEnabledAt = iso(-2) } = {}) {
-  const folder = temporary(t);
+function fixture(t, { ready = true, network = impossible, schedulerClock, inlineInstaller = false, collector, notifyEnabledAt = iso(-2) } = {}) {
+  const folder = mkdtempSync(join(tmpdir(), 'collector-test-'));
+  let core;
+  t.after(async () => {
+    try { await core?.stop(); } finally { rmSync(folder, { recursive: true, force: true }); }
+  });
   let at = start;
   const config = { corpId, secret: 'synthetic-secret-with-enough-characters', ...(collector && { collector }), notify: { enabled: false, enabledAt: notifyEnabledAt } };
   const statePath = join(folder, 'wecom-sync.state.json');
@@ -69,14 +74,13 @@ function fixture(t, { ready = true, network = impossible, inlineInstaller = fals
   writeFileSync(join(releaseDir, 'release.json'), JSON.stringify({ version: '1.0.0', sha256: sha(zip),
     ...(inlineInstaller && { inlineInstaller: 1 }) }));
   let accounts;
-  const core = createWorkbenchCore({ dataDir: folder, fetch: network, clock: { now: () => at },
-    config: { workerHome: folder, archiveHome: folder, prepareHost: false, syncDaemon: false, env: {},
+  core = createWorkbenchCore({ dataDir: folder, fetch: network, clock: { ...schedulerClock, now: () => at },
+    config: { workerHome: folder, archiveHome: folder, prepareHost: false, syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: randomBytes(32).toString('hex') },
       createFeishuLogin(args) {
         accounts = args.accounts;
         return { teamAppId: () => 'cli_fixture' };
       } },
   });
-  t.after(() => core.stop());
   const storage = workbenchFor(folder);
   const records = storage.doc('collector-devices');
   const route = core.routes.get('/sales/team-api');
@@ -399,6 +403,9 @@ test('an actual assistant pairs against the workbench route, checks the archive 
   assert.equal(countTarget(), 2);
   // The remaining exercise covers everyday recovery after an explicitly audited switch.
   const admin = app.login('recovery-admin', '管理员', '管理员', true);
+  const batch = (await (await app.request('first-backfill', { user: employee })).json()).batch;
+  assert.equal((await app.request('first-backfill-team', { user: admin, body: { action: 'rescan', person: employee.person.id, id: batch.id } })).status, 200);
+  assert.equal((await app.device('report', { state: 'upload-failed', uploaded: 0, pendingClaim: 0 }, saved.token)).status, 200);
   await acceptBatch(app, admin, employee);
   // Model a prior checkpoint that indexed the archive but skipped this older message.
   const checkpointFile = join(archive.folder, 'checkpoint.json');
@@ -756,6 +763,7 @@ test('a second verified device corroborates a bound customer; stale batches cann
   }
   const one = await connect(first, 'one');
   const admin = app.login('device-admin', '管理员', '管理员', true);
+  await app.device('report', { state: 'upload-failed', uploaded: 0, pendingClaim: 0 }, first.token);
   await acceptBatch(app, admin, user);
   const two = await connect(second, 'two');
   assert.equal((await (await one('a', '12345')).json()).customerId, target);
@@ -792,6 +800,9 @@ test('an employee can verify the work account and sync from an empty workbench w
   assert.equal(proof.state, 'ok');
   assert.equal((await app.device('onboard', { payload: { action: 'confirm', source } }, token)).status, 200);
   assert.equal((await app.final(token, { evidenceCutoffAt: proof.firstBackfill.cutoff })).status, 200);
+  assert.match((await onboarding()).steps.at(-1).message, /待管理员验收/);
+  const approved = await app.request('first-backfill-team', { user: admin, body: { action: 'approve', person: user.person.id, id: proof.firstBackfill.id } });
+  assert.equal(approved.status, 200);
   assert.equal((await onboarding()).steps.at(-1).status, 'done');
   const another = app.login('other-seller', '销售');
   const otherDevice = await app.pair(another);
@@ -1073,4 +1084,101 @@ test('Windows verifies and expands the next release without selecting it before 
   assert.equal(verified.status, 0, verified.stderr);
   assert.equal(existsSync(join(root, 'versions', '1.0.1', 'app', 'main.mjs')), true);
   assert.equal(readFileSync(join(root, 'current.txt'), 'utf8'), '1.0.0');
+});
+
+test('operator CLI and team API use the paired PC, enforce admin scope, and require review before daily mode', async t => {
+  const app = fixture(t);
+  const admin = app.login('operator', '管理员', '管理员', true);
+  const user = app.login('cloud-seller', '已安装销售');
+  const other = app.login('unpaired', '其他员工');
+  const { id, token } = await app.pair(user);
+  const team = (actor, body) => app.request('first-backfill-team', { user: actor, body });
+  const cli = async (...args) => {
+    const output = [];
+    await firstImport([...args, '--origin', origin], { env: { DSH_SALES_ADMIN_COOKIE: admin.cookie }, print: line => output.push(line),
+      fetchImpl: (url, options) => app.core.routes.get('/sales/team-api')(new Request(url, options)) });
+    return output.join('\n');
+  };
+  const before = await (await team(admin)).json();
+  assert.equal(before.waiting.find(r => r.person === user.person.id).installed, true);
+  assert.equal(before.installedDevices[0].id, id);
+  assert.doesNotMatch(JSON.stringify(before), /signingKey|verifiedSource|nonce/);
+  assert.match(await cli('status'), /已安装销售/);
+  for (const action of ['start', 'restart', 'approve', 'rescan', 'accept']) {
+    assert.equal((await team(user, { action, person: user.person.id })).status, 403);
+  }
+  assert.equal((await team(admin, { action: 'start', person: other.person.id, device: id })).status, 404);
+  assert.match(await cli('start', '--person', '已安装销售', '--device', id), /collecting/);
+  assert.equal((await (await app.device('policy', {}, token)).json()).syncNow, true);
+  await assert.rejects(cli('approve', '--person', user.person.id), /409/);
+  const source = digest('cloud-start');
+  const verify = async () => (await (await app.device('verify', { source, observed: { userId: user.userId }, archiveCutoffAt: app.now() }, token)).json()).firstBackfill;
+  async function collect() {
+    const proof = await verify();
+    assert.equal((await app.device('onboard', { payload: { action: 'confirm', source } }, token)).status, 200);
+    const result = await (await app.final(token, { evidenceCutoffAt: proof.cutoff })).json();
+    assert.equal(result.collectionConfirmed, true);
+    assert.equal(result.dailyReady, false);
+  }
+  await collect();
+  assert.equal((await (await app.device('policy', {}, token)).json()).firstState, 'organising');
+  assert.equal((await (await app.device('policy', { supportsFirstImportReview: true }, token)).json()).firstState, 'ready-for-review');
+  const report = JSON.parse(await cli('report', '--person', user.person.id, '--json'));
+  assert.equal(report.deviceId, id);
+  assert.equal(report.totals.total, 0);
+  assert.match(await cli('report', '--person', user.person.id), /首次导入完成报告/);
+  assert.match(await cli('rescan', '--person', user.person.id), /collecting/);
+  await collect();
+  assert.match(await cli('approve', '--person', user.person.id), /done/);
+  assert.equal((await (await app.device('policy', {}, token)).json()).firstState, 'done');
+  const customer = app.lead(user, 'unified-grade', '有历史评级的客户');
+  app.storage.updateCustomer(customer, current => ({ ...current, grade: 'C', events: [
+    { type: 'grade', decision: 'manual', toGrade: 'A', at: iso(0) },
+    { type: 'purchase-grade', mode: 'manual', grade: 'B', at: iso(1) }] }));
+  const projected = (await (await app.request('customers', { user })).json()).leads.find(lead => lead.id === customer);
+  assert.equal(projected.effectiveGrade, 'A');
+  assert.equal(projected.chatGrade.grade, 'A');
+  app.advance(normalFreshness + 1);
+  assert.equal((await (await team(admin)).json()).installedDevices[0].online, false);
+  assert.match(await cli('start', '--all-installed', '--cutoff', report.cutoffDate), /collecting/);
+  assert.equal((await (await app.device('policy', {}, token)).json()).syncNow, true);
+  assert.ok(app.storage.doc('first-backfill-audit').entries().some(([, row]) => row.snapshot?.approvedBy === admin.person.id));
+  for (const args of [['start', '--person', 'x', '--all-installed'], ['status', '--device', id], ['start', '--person', 'x', '--cutoff', '2026-02-30']]) {
+    await assert.rejects(cli(...args));
+  }
+});
+
+test('the core resumes persisted stage receipts and puts the exact missing Feishu location in the review report', async t => {
+  const intervals = new Set();
+  const app = fixture(t, { schedulerClock: {
+    setInterval(work, ms) { const job = { work, ms }; intervals.add(job); return job; },
+    clearInterval(job) { intervals.delete(job); }, setTimeout, clearTimeout,
+  } });
+  const admin = app.login('review-admin', '管理员', '管理员', true);
+  const seller = app.login('review-seller', '销售');
+  const customer = app.lead(seller, 'historical', '历史客户');
+  app.storage.updateCustomer(customer, lead => ({ ...lead, events: [
+    { type: 'grade', decision: 'manual', toGrade: 'A', gradeReason: '主管确认需求', at: iso(0) }] }));
+  const pc = await app.pair(seller, '已安装电脑');
+  const response = await app.request('first-backfill-team', { user: admin, body: { action: 'start', person: seller.person.id } });
+  assert.equal(response.status, 200);
+  const batches = app.storage.doc('first-backfill');
+  const [[key, batch]] = batches.entries();
+  // Resume the shape written by a previous worker after the table receipt, before follow-up publication.
+  const done = { status: 'done', at: app.now() };
+  batches.set(key, { ...batch, state: 'organising', reason: '', scanRequested: false, lastScanAt: app.now(),
+    rows: [{ ...batch.rows[0], classification: 'collected', steps: { grade: done, portrait: done, table: done } }] });
+  await app.core.start();
+  for (const job of intervals) if (job.ms === 5000) job.work();
+  await new Promise(setImmediate);
+  const result = batches.get(key);
+  assert.equal(result.state, 'ready-for-review');
+  const reason = '飞书档案位置待配置';
+  assert.equal(result.rows[0].steps.followup.status, 'skipped');
+  assert.equal(result.report.exceptions[0].reason, reason);
+  assert.deepEqual(result.report.pipeline, { graded: 1, portraitDone: 1, tableWritten: 1, followupSynced: 0, followupSkipped: 1, exceptionsCount: 1 });
+  assert.deepEqual(result.report.keyCustomers.map(c => [c.id, c.grade, c.source]), [[customer, 'A', '人工']]);
+  assert.equal(result.report.deviceId, pc.id);
+  assert.equal(result.report.deviceName, '已安装电脑');
+  assert.equal(result.switchedAt, undefined);
 });

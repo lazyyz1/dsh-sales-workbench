@@ -1,3 +1,4 @@
+import { customerGradeText } from './chat-grading.mjs';
 import { execFile } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -34,7 +35,7 @@ function badgeStyle(grade, stage, stopped) {
 export function buildFollowupGraphicSpecs(snapshot) {
   const { picture, recommendation: advice, minutes } = snapshot;
   const active = picture.purchases.find(item => item.id === picture.activePurchaseId) || picture.purchases[0];
-  const grade = active?.gradeCleared ? '已清空' : active?.grade ? active.grade + ' 级' :
+  const grade = picture.customerGrade ? customerGradeText(picture.customerGrade) : active?.gradeCleared ? '已清空' : active?.grade ? active.grade + ' 级' :
     picture.legacy?.grade ? picture.legacy.grade + ' 级(历史)' : '待评级';
   const stage = active?.restriction === 'won' ? '已成交' :
     active?.restriction === 'closed' ? '已结束' : picture.stage || '跟进中';
@@ -82,7 +83,7 @@ export function buildFollowupGraphicSpecs(snapshot) {
   const summaryCard = {
     headline: short(card?.headline || ('客户全景档案：' + snapshot.name), 38),
     badge: short(grade + ' · ' + stage, 18),
-    ...badgeStyle(active?.grade, stage, picture.contact?.stopped),
+    ...badgeStyle(picture.customerGrade || active?.grade, stage, picture.contact?.stopped),
     overviewLines,
     topSectionLabel: '客户画像与当前推进态势',
     topCards: [

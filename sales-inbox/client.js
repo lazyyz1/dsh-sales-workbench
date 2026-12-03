@@ -4251,7 +4251,7 @@ const bundle = {
       return result;
     }
 
-    const batchStateLabels = { collecting: '采集中', organising: '整理中', done: '已完成', 'accepted-with-exceptions': '已接受例外' };
+    const batchStateLabels = { collecting: '采集中', organising: '整理中', 'ready-for-review': '待验收', done: '已完成', 'accepted-with-exceptions': '已接受例外' };
     function BackfillCard({ batch, onClaims, onDevices }) {
       const [, month, day] = (batch.cutoffDate || '').split('-');
       return h('article', { className: 'sales-set-device' },
@@ -4268,6 +4268,21 @@ const bundle = {
       return h('p', { key: row.id }, row.name + ' · ' + row.label,
         ...Object.entries(row.steps).map(([stage, step]) => h('small', { key: stage },
           ' · ' + labels[stage] + '：' + (step.reason || status[step.status]))));
+    }
+    function FirstImportReport({ report }) {
+      const { totals, pipeline } = report;
+      return h('section', { className: 'sales-set-device' }, h('h4', null, '首次导入完成报告'),
+        caption('历史截至 ' + report.cutoffDate + ' · ' + report.deviceName),
+        h('p', null, '共 ' + totals.total + ' 位客户 · 有回复 ' + totals.collected + ' · 无回复 ' + totals.silent +
+          ' · 本机无会话 ' + totals.absent + ' · 待认领 ' + totals.claim + ' · 已转接 ' + totals.transferred + ' · 无权读取 ' + totals.denied),
+        h('div', { className: 'sales-actions' }, ...Object.entries(report.grades).map(([grade, count]) =>
+          h('span', { key: grade }, pill(grade + ' ' + count, grade === 'S' || grade === 'A' ? 'blue' : 'gray')))),
+        h('p', null, '已评级 ' + pipeline.graded + ' · 画像完成 ' + pipeline.portraitDone + ' · 飞书总表已写 ' + pipeline.tableWritten +
+          ' · 一户一档已同步 ' + pipeline.followupSynced + '、跳过 ' + pipeline.followupSkipped),
+        h('details', null, h('summary', null, 'S/A 重点客户（' + report.keyCustomers.length + '）'),
+          ...report.keyCustomers.map(row => h('p', { key: row.id }, [row.grade + ' 级', row.name, row.source, row.reason].filter(Boolean).join(' · ')))),
+        h('details', null, h('summary', null, '异常明细（' + pipeline.exceptionsCount + '）'),
+          ...report.exceptions.map(row => h('p', { key: row.id }, row.name + ' · ' + row.reason))));
     }
     function TeamBackfill() {
       const [rows, setRows] = useState([]);
@@ -4288,25 +4303,33 @@ const bundle = {
       async function act(batch, action) {
         setBusy(true);
         try {
-          await salesApi('first-backfill-team', { action, id: batch.id, person: batch.person });
+          await salesApi('first-backfill-team', { action, id: batch.id, generation: batch.generation, person: batch.person });
           setAccepting(''); setIssue(''); await refresh();
         } catch (error) { setIssue(error.message); }
         finally { setBusy(false); }
       }
       return h('section', { className: 'sales-set-stack' }, h('h3', null, '团队首次整理'),
         !rows.length && !waiting.length && caption('暂无首次整理批次'),
-        ...waiting.map(row => h('p', { key: row.person }, row.name + ' · ' + row.reason)), issue && caption(issue, { role: 'alert' }),
+        ...waiting.map(row => h('p', { key: row.person }, row.name + ' · ' + row.reason,
+          row.installed && button('发起首次导入', { disabled: busy, onClick: () => void act(row, 'start') }))), issue && caption(issue, { role: 'alert' }),
         ...rows.map(batch => h('article', { key: batch.id }, h('h4', null, batch.name),
-          h(BackfillCard, { batch }), h('details', null, h('summary', null, '查看例外'),
+          h(BackfillCard, { batch }),
+          batch.report && h(FirstImportReport, { report: batch.report }),
+          batch.installed && (batch.legacy || ['done', 'accepted-with-exceptions'].includes(batch.state)) &&
+            quietButton('重新发起首次导入', { disabled: busy, onClick: () => {
+              if (window.confirm('重新冻结当前客户名单并进入首次采集？日常更新将在本次验收后恢复。')) void act(batch, 'restart');
+            } }),
+          h('details', null, h('summary', null, '查看例外'),
             ...batch.claims.map(claim => h('p', { key: claim.id }, claim.name + ' · 待认领')),
             ...batch.exceptions.map(batchCustomer)),
           h('details', null, h('summary', null, '全部客户整理明细'), ...batch.rows.map(batchCustomer)),
-          ['collecting', 'organising'].includes(batch.state) && h('div', { className: 'sales-actions' },
+          ['collecting', 'organising', 'ready-for-review'].includes(batch.state) && h('div', { className: 'sales-actions' },
+            batch.state === 'ready-for-review' && button('确认验收并切入日常', { disabled: busy, onClick: () => void act(batch, 'approve') }),
             quietButton('重新扫描', { disabled: busy, onClick: () => void act(batch, 'rescan') }),
-            accepting === batch.id ? h(Fragment, null, caption('接受后将保留当前例外记录并启用日常采集。'),
+            batch.canAccept && (accepting === batch.id ? h(Fragment, null, caption('接受后将保留当前例外记录并启用日常采集。'),
               button('确认接受例外', { disabled: busy, onClick: () => void act(batch, 'accept') }),
               quietButton('取消', { onClick: () => setAccepting('') })) :
-              button('接受例外并转入日常', { disabled: busy, onClick: () => setAccepting(batch.id) })))));
+              button('接受例外并转入日常', { disabled: busy, onClick: () => setAccepting(batch.id) }))))));
     }
 
     function CollectorPanel({ onClose, personId }) {

@@ -19,7 +19,7 @@ const global = { tenant: 'tenant', scope: 'global', layer: 'tenant', targetKey: 
 const timezone = () => 'Asia/Shanghai';
 const dateFor = Object.assign(dateInTimezone, { instant: instantForDate });
 
-function fixture(t) {
+function fixture(t, gradeOf) {
   const clock = fakeClock();
   const now = clock.now;
   const storage = memoryStorage(t);
@@ -74,7 +74,7 @@ function fixture(t) {
   const notices = { uniqueCardReceipt: id => receipts.get(id),
     timeouts: () => [{ lead: 'customerA', owner: people.rep.id }, { lead: 'customerB', owner: people.other.id }] };
   const ai = createAiShadow({ storage, now });
-  const bot = createFeishuBot({ storage, mutes, accounts: { directory, members: directory.list, rolesFor: person => directory.access(person.id).roles },
+  const bot = createFeishuBot({ gradeOf, storage, mutes, accounts: { directory, members: directory.list, rolesFor: person => directory.access(person.id).roles },
     load: () => leads, getLead: id => leads.find(lead => lead.id === id), readConfig: () => cfg, now, clock, timezone, dateFor,
     isSandbox: () => sandbox, editable: () => !sandbox, notices, ai, apiKey: () => 'mock-model-key',
     modelFetch: (...args) => model(...args), fetchImpl: () => { throw new Error('Unexpected WS discovery'); },
@@ -340,11 +340,11 @@ test('the real core owns WS lifecycle and shares HTTPS ingestion with the authen
 });
 
 test('multi-turn thread memory resolves pronoun follow-ups and qaFacts exposes RBAC-scoped funnel, focus, collection and daily reports', async t => {
-  const f = fixture(t);
+  const f = fixture(t, lead => lead.id === 'customerA' ? 'S' : 'A');
   const timeout = t.mock.method(AbortSignal, 'timeout');
-  f.leads[0].grade = 'S';
+  f.leads[0].grade = 'C';
   f.leads[0].nextFollowUpAt = '2026-11-27T10:00:00Z';
-  f.leads[1].grade = 'A';
+  f.leads[1].grade = '';
   f.leads[1].nextFollowUpAt = '2026-11-29T10:00:00Z';
   const modelCalls = [];
   f.setModel(async (_url, init) => {

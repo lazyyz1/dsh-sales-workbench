@@ -16,7 +16,7 @@ const configured = cfg => Boolean(cfg.tenant && cfg.appId && cfg.appSecret &&
 const callbackReady = cfg => Boolean(cfg.encryptKey && cfg.verificationToken);
 const canAddress = (cfg, inGroup, chatId) => inGroup ? Boolean(cfg.botOpenId && cfg.chatIds.includes(chatId)) : cfg.allowDm;
 
-export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbox, editable, load, getLead, notices, firstResponse, followupResponse,
+export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbox, editable, load, gradeOf, getLead, notices, firstResponse, followupResponse,
   daily = null, collection = null, onCard = null, loginUrl = null,
   dateFor, timezone, ai, apiKey, replyMessage, modelFetch, fetchImpl, WebSocketImpl, now = Date.now, clock = globalThis, logger }) {
   let running = false;
@@ -53,7 +53,7 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
     return Number.isFinite(value.enabledAt) ? value : { ...value, enabledAt: startedAt };
   };
   const allowed = () => running && editable();
-  const actions = createFeishuBotActions({ storage, mutes, events, accounts, load, getLead, firstResponse, followupResponse, notices,
+  const actions = createFeishuBotActions({ storage, mutes, events, accounts, load, gradeOf, getLead, firstResponse, followupResponse, notices,
     daily, collection, readConfig: config, editable, now, dateFor, timezone });
   const personFor = (cfg, sender) => {
     const ids = typeof sender === 'string' ? (senderIds.get(sender) || { open_id: sender }) : (sender || {});

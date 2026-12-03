@@ -106,7 +106,7 @@ function findCases(cases, messages, followups) {
 
 export function createChatWorkspace({
   folder, archivePath, localChatSources, localWeCom, loadLeads, generate = generateChatWorkspaceAnalysis, loadFeishuReplyKnowledge, findMember,
-  dossierFor, unifiedAnalysis, queueAnalysis, generateCaseDraft, getLead = id => loadLeads().find(lead => lead.id === id),
+  dossierFor, gradeOf, unifiedAnalysis, queueAnalysis, generateCaseDraft, getLead = id => loadLeads().find(lead => lead.id === id),
 }) {
   mkdirSync(folder, { recursive: true });
   const storage = () => workbenchFor(folder);
@@ -236,7 +236,7 @@ export function createChatWorkspace({
     const binding = bindings[0];
     const allMessages = combinedMessages(lead, bindings, -1, through);
     const messages = allMessages.slice(-250);
-    const customerContext = formalContext(lead);
+    const customerContext = formalContext(lead, gradeOf);
     const dossier = includeDossier && dossierFor?.(lead, allMessages);
     if (dossier) customerContext.dossier = dossierContext(dossier);
     const manualFacts = (lead.events || []).filter(item => item.type === 'follow' && !item.revokedAt && item.actor !== '企微归档')

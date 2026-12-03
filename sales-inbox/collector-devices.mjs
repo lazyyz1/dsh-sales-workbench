@@ -208,6 +208,15 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         offline: deviceOffline(row), manualCollection: manualCollectionView(row.manualCollection) }));
   }
 
+  // Only active credentials matching the live directory binding may receive a cloud request.
+  function installed(tenantKey) {
+    return records.entries().filter(([, row]) => row.tenant === tenantKey && row.signingKey && current(row))
+      .map(([id, row]) => ({ id, person: row.personId, name: row.name, source: row.verifiedSource || null, corpId: row.corpId, userId: row.userId,
+        online: !deviceOffline(row), state: row.circuitBreaker?.tripped ? 'circuit-open' : row.state || 'pairing',
+        wecomState: wecomBindingStatus(directory.get(row.personId)), pairedAt: row.pairedAt, heartbeat: heartbeatAt(row) }))
+      .sort((a, b) => Number(b.online) - Number(a.online) || b.heartbeat - a.heartbeat || a.id.localeCompare(b.id));
+  }
+
   function list(personId) {
     return records.entries().filter(([, row]) => row.personId === personId && (row.signingKey || row.pairedAt != null)).map(([id, row]) => {
       const state = current(row) ? row.circuitBreaker?.tripped ? 'circuit-open' : row.state || 'pairing' : 'revoked';
@@ -692,7 +701,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     } : null });
   }
   return { issue, begin, pairing, claim, authenticate, revoke, list, authorizeSource, confirmSource, rejectSource, heartbeat, report, evidence, download, update,
-    observeAccount, approveAccount, accountSyncRequested, requestSync, manualSyncRequested,
+    observeAccount, approveAccount, accountSyncRequested, installed, requestSync, manualSyncRequested,
     circuitStatus, resetCircuitBreaker, circuitAlerts, globalBreakerFor, trippedDevices, startupFailedDevices,
     release, readRelease, downloadStatus, prepareInstaller, downloadInstaller, installProgress,
     memberName: row => names.get(nameKey(row)),

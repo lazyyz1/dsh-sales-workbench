@@ -86,7 +86,7 @@ export function notificationFields(notify = {}, collector = {}) {
     hours, stages, followupStages, start, end, minutes1, minutes2, minutes3, followupMinutes1, followupMinutes2 };
 }
 
-export function createNotificationServices({ folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, getLead, firstResponse, followupResponse, peopleFor,
+export function createNotificationServices({ gradeOf, folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, getLead, firstResponse, followupResponse, peopleFor,
   includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now, deviceCollection = () => new Map(),
   timeoutAllowed = () => true, collectorCircuitAlerts = () => [], sandbox, readRating, groupTarget = (_, fallback) => fallback, mutes, bot = () => undefined }) {
   const collectionStatus = createEmployeeCollectionStatus(folder, { now });
@@ -123,7 +123,7 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
   const feishu = createFeishuNotify({ readConfig: notificationConfig, env, now, fetchImpl, directory: accounts.directory,
     wecomName: accounts.memberName, companyIdentity, sandbox });
   const notices = createNotifications({
-    folder, fetchImpl, now, loadLeads: load, getLead, firstResponse, followupResponse, feishu, gatewayOrigin, sandbox,
+    folder, fetchImpl, now, loadLeads: load, getLead, firstResponse, followupResponse, gradeOf, feishu, gatewayOrigin, sandbox,
     readConfig() {
       const config = notificationConfig();
       const notify = config.notify ?? {};
@@ -266,6 +266,19 @@ export function createNotificationServices({ folder, companyIdentity, readSyncCo
       ' 分钟。请检查模型密钥和服务状态。管理员可在工作台「设置 → AI 与跟进档案」点击「立即恢复」。' }] })));
     if (!admins.length || results.some(row => row.status === 'rejected')) throw new Error('模型暂停提醒未能送达所有管理员');
   }
-  return { collectionStatus, collectionEmployees, notices: { ...notices, modelPaused }, feishu,
+  async function firstBackfillReady(batch) {
+    const { totals, grades, pipeline } = batch.report;
+    const admins = accounts.members().filter(p => p.status === 'active' && p.feishu_tenant === batch.tenant &&
+      accounts.rolesFor(p).includes('admin') && can(actorContext(p.id, accounts.rolesFor(p)), 'settings:manage'));
+    const content = ['**首次导入完成报告**', batch.report.personName + ' · 历史截至 ' + batch.report.cutoffDate,
+      '客户 ' + totals.total + ' 位，其中 S 级 ' + grades.S + ' 位、A 级 ' + grades.A + ' 位。',
+      '总表已写 ' + pipeline.tableWritten + ' 位，一户一档已同步 ' + pipeline.followupSynced + ' 位，例外 ' + pipeline.exceptionsCount + ' 位。',
+      '请前往工作台「团队首次整理」查看报告，确认验收并切入日常。'].join('\n');
+    const sent = await Promise.allSettled(admins.map(p => feishu.send({
+      type: 'first-import-ready', lead: '', batch: batch.id + ':' + batch.generation, recipient: p.id,
+    }, { elements: [{ tag: 'markdown', content }] })));
+    if (sent.some(result => result.status === 'rejected')) throw new Error('首次导入通知未能送达所有管理员');
+  }
+  return { collectionStatus, collectionEmployees, notices: { ...notices, modelPaused, firstBackfillReady }, feishu,
     notifySettings: { view: settingsView, save: saveSettings, groups, check: checkSettings, testNotify, handle: handleSettings } };
 }

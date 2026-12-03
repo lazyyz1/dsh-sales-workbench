@@ -337,6 +337,13 @@ export async function generateGradeSignals({ instructions, messages, customerCon
   });
 }
 
+export async function generateStandaloneChatGrade({ instructions, messages }, { apiKey = readApiKey(), fetchImpl = fetch, model } = {}) {
+  if (!apiKey) throw Object.assign(new Error('未配置模型'), { code: 'NO_MODEL' });
+  return completeChatJson(apiKey, instructions, { conversation: messages }, {
+    model, fetchImpl, temperature: 0, maxTokens: 1000, thinking: { type: 'disabled' }, signal: AbortSignal.timeout(45000),
+  });
+}
+
 export async function generateCustomerAnalysis({ instructions, messages, days, customerContext, longTermFacts, model, evidenceOnly },
   { apiKey = readApiKey(), fetchImpl = fetch, model: configuredModel } = {}) {
   if (!apiKey) throw Object.assign(new Error('未配置模型'), { code: 'NO_MODEL' });

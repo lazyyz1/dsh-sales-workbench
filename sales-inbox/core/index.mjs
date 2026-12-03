@@ -1,7 +1,7 @@
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { generateCaseDraft, generateChatWorkspaceAnalysis, generateCustomerAnalysis, generateFollowupNotes, labelRecordingSpeakers, profileModel, readApiKey } from '../profile.mjs';
+import { generateCaseDraft, generateStandaloneChatGrade, generateChatWorkspaceAnalysis, generateCustomerAnalysis, generateFollowupNotes, labelRecordingSpeakers, profileModel, readApiKey } from '../profile.mjs';
 import { noContactPermission, readWeComSyncState as readSyncState } from '../status.mjs';
 import { createChatWorkspace } from '../chat-workspace.mjs';
 import { createLocalWeComChats } from '../local-wecom-chats.mjs';
@@ -79,7 +79,7 @@ import { createCustomerDeals } from '../customer-deals.mjs';
 import { DailyError } from '../sales-daily.mjs';
 import { boardWindow, bossBoardPath, bossSalesPath, createBossBoard, salesBoardProjection } from '../platform/boss-board.mjs';
 
-import { createFirstBackfill } from '../first-backfill.mjs';
+import { buildFirstImportReport, createFirstBackfill } from '../first-backfill.mjs';
 import { followupWorth } from '../customer-followup.mjs';
 
 const HERE = fileURLToPath(new URL('../', import.meta.url));
@@ -227,6 +227,14 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const originalCustomers = () => Boolean(wecomReportTable() && dossierConfig?.table === wecomReportTable());
   const autoGradeEnabled = originalCustomers() && dossierConfig.autoGrade === true;
   const firstBackfill = createFirstBackfill({ storage, now, getLead, timezone: profile.timezone, config: config.firstBackfill, reconcile: batch => localWeCom.backfillEvidence(batch),
+    deviceRecord: id => storage.doc('collector-devices').get(id),
+    buildReport: batch => buildFirstImportReport(batch, { now, deviceName: devices.list(batch.person).find(d => d.id === batch.device)?.name,
+      gradeFor: row => {
+        const lead = getLead(row.id);
+        return lead && !lead.wecom?.removed && lead.owner?.id === batch.person ? chatGrading.view(lead) : null;
+      } }),
+    onReadyForReview: batch => notices.firstBackfillReady(batch),
+    onNoticeError: error => logger.warn('[sales-inbox] 首次整理验收通知未送达', error.code || error.name),
     processStep: organiseCustomer, canOrganise: batch => {
       const person = accounts.directory?.get(batch.person);
       return batch.tenant === companyIdentity()?.tenantKey && person?.status === 'active' &&
@@ -272,13 +280,26 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const hasModel = () => Boolean(apiKey());
   const modelOptions = () => ({ apiKey: apiKey(), fetchImpl, model: profileModel(env) });
   // 客户 SABC 评级：只看聊天记录，不依赖知识库和产品列表；云端未装采集助手的销售名下无聊天客户不判 C
-  const chatGrading = createChatGrading({ storage, load: () => load().filter(lead => !deferred(lead)), readMessages: analysisMessages, hasModel, now, logger,
-    hasChats: lead => {
-      const row = batchFor(lead.owner?.id)?.rows.find(row => row.id === lead.id);
-      if (row && !['collected', 'silent'].includes(row.classification)) return analysisMessages(lead).length > 0;
-      return hostArchiveCollection || Boolean(lead.owner?.id && devices.list(lead.owner.id).some(device => Number.isFinite(device.firstSuccessAt)));
+  const chatGrading = createChatGrading({ storage, load: () => load().filter(lead => !deferred(lead)), getLead,
+    readMessages: analysisMessages, readRecordings: analysisRecordings, hasModel, now, logger,
+    classificationOf: lead => batchFor(lead.owner?.id)?.rows.find(row => row.id === lead.id)?.classification,
+    hasChats: lead => hostArchiveCollection || Boolean(batchFor(lead.owner?.id)?.lastScanAt ||
+      devices.list(lead.owner?.id).some(device => device.state !== 'revoked' && Number.isFinite(device.firstSuccessAt))),
+    collectedThrough: lead => {
+      const batch = batchFor(lead.owner?.id);
+      return batch?.rows.some(row => row.id === lead.id && row.classification === 'collected') ? batch.cutoff : undefined;
     },
-    generate: input => generateCustomerAnalysis(input, modelOptions()) });
+    syncUntil: (id, lead) => {
+      const through = historyThrough(lead);
+      const sync = followSync(id);
+      const until = sync.gradeUntil;
+      return through == null ? until : Math.min(through, until ?? Infinity);
+    },
+    deferStandalone: lead => {
+      const job = localWeCom.dossierJob(lead.id);
+      return customerAnalysis.isRunning(lead.id) || Boolean(job && !job.issue && /^(WECOM-|local-wecom-)/.test(lead.id));
+    },
+    generate: input => generateStandaloneChatGrade(input, modelOptions()) });
   const fieldVersion = originalCustomers() ? dossierConfig.fieldsVersion || 'validated-original-columns-v1' : 'local-dossier-v1';
   const unifiedAnalysis = () => customerAnalysis;
   const { dossiers, gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews } =
@@ -302,7 +323,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       dailyTarget, env.DSH_SALES_FEISHU_DAILY_BASE, env.DSH_SALES_FEISHU_DAILY_URL, firstResponseColumns, business.feishu.dailyFields,
       business.feishu.masterFields, business.timezone]);
     if (reports?.key !== key) reports = { key, ...createReportServices({
-      folder, originalCustomers: originalCustomers(), wecomReportTable: wecomReportTable(), feishuConfig,
+      gradeView: portraitAcceptance ? undefined : chatGrading.view, folder, originalCustomers: originalCustomers(), wecomReportTable: wecomReportTable(), feishuConfig,
       feishuTransport, storage, dossierConfig, localWeCom, dossiers, autoGradeEnabled, gradeSuggestions, callFeishu, getLead, readMessages, env, firstResponseColumns, sandbox, unifiedAnalysis, intakeOverrides,
       business, dateFor, dailyTarget, masterTarget, wecomTarget, targets: feishuTargets, dailyExtras, atDate: business.timezone === 'Asia/Shanghai' ? undefined : date => instantForDate(date, '00:00', business.timezone),
     }) };
@@ -367,7 +388,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     },
     findMember: id => accounts?.mappedMembers(wecomLoginConfig().corpId).find(person => person.id === id),
     loadFeishuReplyKnowledge: createFeishuReplyKnowledge(callFeishuCli, env, readProfile, now, feishuTargets),
-    dossierFor: dossiers.view, unifiedAnalysis, queueAnalysis: portraitAcceptance ? undefined : localWeCom.queueDossier,
+    dossierFor: dossiers.view, gradeOf: lead => chatGrading.view(lead).grade, unifiedAnalysis, queueAnalysis: portraitAcceptance ? undefined : localWeCom.queueDossier,
     generateCaseDraft: input => generateCaseDraft(input, modelOptions()),
     generate: input => generateChatWorkspaceAnalysis(input, modelOptions()),
   });
@@ -378,14 +399,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     workbenchUrl: () => workbenchOrigin() || readSyncConfig().notify?.workbenchUrl });
   const { customerAnalysis, tick: analysisTick } = createAnalysisServices({
     folder, readMessages: analysisMessages, readRecordings: analysisRecordings, chatWorkspace, historyThrough, getLead: analysisLead, localWeCom, fieldVersion, hasModel, profileModel: () => profileModel(env), generateCustomerAnalysis: input => generateCustomerAnalysis(input, modelOptions()),
-    dossiers, originalCustomers, customerMaster, now, ai, deferredIds: firstBackfill.deferredIds, portraitAcceptance, enablePurchases, readProfile, quality, dateFor, autoPublish,
+    dossiers, originalCustomers, customerMaster, now, ai, chatGrading: portraitAcceptance ? undefined : chatGrading, deferredIds: firstBackfill.deferredIds, portraitAcceptance, enablePurchases, readProfile, quality, dateFor, autoPublish,
   });
   // 成交记录：AI 发现「可能成交」、销售确认或直接登记；算进日报、客户状态、飞书总表
   const deals = createCustomerDeals({ storage, now, dateFor, ErrorType: DailyError });
   // 等级统一用聊天评级（chat-sabc-v1，AI 优先、人工可改）：日报「手上SA级客户」、催跟提醒、一户一档都看这一个
-  const gradeOf = lead => {
-    try { return chatGrading.view(lead)?.grade || ''; } catch { return ''; }
-  };
+  const gradeOf = lead => chatGrading.view(lead).grade;
   const dailyExtras = person => projectionValue([dailyExtras, person.id], () => ({
     pipeline: load().filter(lead => lead.owner?.id === person.id && !lead.wecom?.removed && /^[SA]$/.test(gradeOf(lead)) &&
       followStatusOf(lead).queueStatus !== 'closed').length,
@@ -398,12 +417,17 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       try { rows = collectionEmployees(true); } catch { rows = []; }
       let latest = new Map();
       try { latest = localWeCom.ownerLatest(); } catch { latest = new Map(); }
-      followSyncCache = { at: Date.now(), latest, fresh: new Map(rows.map(row => [row.ownerId, row.freshness])) };
+      followSyncCache = { at: Date.now(), latest, fresh: new Map(rows.map(row => [row.ownerId, row])) };
     }
-    const state = followSyncCache.fresh.get(ownerId);
+    const collector = followSyncCache.fresh.get(ownerId);
+    const state = collector?.freshness;
     const fresh = state === 'fresh' || state === 'off-hours';
     const last = followSyncCache.latest.get(ownerId);
-    return { fresh, ever: Boolean(state) || Number.isFinite(last), until: fresh ? undefined : last };
+    // A heartbeat or an off-hours window cannot prove a silent day. Use the verified
+    // archive horizon when available, including for owners with only phone evidence.
+    let gradeUntil = collector?.evidenceCutoffAt;
+    if (!Number.isFinite(gradeUntil) && state !== 'fresh') gradeUntil = last ?? (collector && (collector.lastSuccessAt ?? 0));
+    return { fresh, ever: Boolean(state) || Number.isFinite(last), until: fresh ? undefined : last, gradeUntil };
   }
   function followStatusOf(lead, facts) {
     let outcome = null;
@@ -514,7 +538,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     portraitAcceptance, readProfile, dateFor, uploadTargetVersion: () => reportServices().key,
     collectionFor: id => collectionEmployees(true).find(row => row.ownerId === id), gradeOf });
   const mutes = createNotificationMutes(storage, { now });
-  const { collectionStatus, collectionEmployees, notices, feishu, notifySettings } = createNotificationServices({
+  const { collectionStatus, collectionEmployees, notices, feishu, notifySettings } = createNotificationServices({ gradeOf,
     folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, getLead, firstResponse, followupResponse, peopleFor,
     timeoutAllowed: (id, since) => firstBackfill.timeoutAllowed(companyIdentity()?.tenantKey, id, since, hostArchiveCollection),
     includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, now, fetchImpl, deviceCollection: devices.evidence,
@@ -527,7 +551,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     cardFor: notices.callbackCard, processEvent: createFeishuCardEvents(storage, logger), requireEventId: !hostArchiveCollection, now });
   const workbenchOrigin = () => gatewayConfig()?.origin.origin ||
     publicHttpsOrigin(config.publicOrigin || settings.get('feishu')?.publicOrigin);
-  feishuBot = createFeishuBot({ storage, mutes, accounts, load, getLead, firstResponse, followupResponse, notices,
+  feishuBot = createFeishuBot({ gradeOf, storage, mutes, accounts, load, getLead, firstResponse, followupResponse, notices,
     daily, collection: () => collectionEmployees(true), onCard: payload => cardCallback.handleWs(payload),
     loginUrl: () => { const origin = workbenchOrigin(); return origin ? origin + '/sales' : ''; },
     readConfig() {
@@ -574,7 +598,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return { ok: true };
     },
   };
-  const r4 = createR4Routes({ setup, sandbox, ai, devices, firstBackfill, staffInstaller, accounts, wecomLogin, storage, logger, profile, quality,
+  const r4 = createR4Routes({ leadsFor: id => load(id), setup, sandbox, ai, devices, firstBackfill, staffInstaller, accounts, wecomLogin, storage, logger, profile, quality,
     teamMembers: () => accounts.members().filter(person => person.status !== 'disabled' &&
       (person.feishu_tenant === companyIdentity()?.tenantKey || person.status === 'pending-login' && person.wecom_corp_id === readSyncConfig().corpId)),
     connectionStatus: () => connections.status(), connect: ensureSyncDaemon, teamLogin });
@@ -594,7 +618,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   async function organiseCustomer(stage, lead, row, stopped) {
     const done = { status: 'done' };
     const wait = reason => ({ status: 'retry', reason });
-    if (stage === 'grade') return chatGrading.backfill(lead);
+    if (stage === 'grade') return chatGrading.backfill(lead, async () => {
+      if (!row.steps.grade) {
+        try { await customerAnalysis.analyze(lead, undefined, { historyBatches: 2, retryHistory: row.retryHistory }); }
+        catch (error) { if (error.status !== 422) throw error; }
+      }
+      if (stopped()) throw new Error('等待重新核对归属');
+    });
     if (stage === 'table') {
       if (stopped()) return wait('等待重新核对归属');
       const through = historyThrough(lead);
@@ -607,7 +637,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       if (!messages.some(message => message.kind !== 'placeholder' && message.text?.trim()) &&
           !analysisRecordings(lead).some(item => item.state === 'ready' && !item.revokedAt)) return { status: 'skipped', reason: '暂无可分析的沟通内容' };
       if (!hasModel()) return { status: 'waiting-model', reason: '等待配置客户分析模型' };
-      const portrait = await customerAnalysis.analyze(lead, undefined, { historyBatches: 2, retryHistory: row.retryHistory });
+      let portrait;
+      try { portrait = await customerAnalysis.analyze(lead, undefined, { historyBatches: 2, retryHistory: row.retryHistory }); }
+      catch (error) {
+        if (error.status === 422) return { status: 'skipped', reason: '暂无可分析的沟通内容' };
+        throw error;
+      }
       const history = dossiers.coverage(lead);
       if (history.attempts >= 3 && history.state !== 'complete') {
         return { status: 'blocked', reason: '历史资料连续整理失败，请重新扫描后重试', retryMs: 3600000 };
@@ -616,12 +651,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       const saved = customerAnalysis.latest(lead);
       return saved?.portrait && saved.signature === portrait?.signature ? done : wait('等待有效客户画像');
     }
-    const worth = followupWorth({ messages, analysis: customerAnalysis.latest(lead), grade: gradeOf(lead) });
-    if (!worth.ok) return worth.wait ? wait(worth.reason) : { status: 'skipped', reason: worth.reason };
     const previous = followup.view(lead.id, lead.owner.id);
     if (previous.sync?.synced) return done;
-    if (previous.publicationBlock) return wait(previous.publicationBlock);
-    if (!autoPublish()) return wait('等待启用飞书档案自动发布');
+    if (previous.publicationBlock) return { status: 'skipped', reason: previous.publicationBlock };
+    if (!autoPublish()) return { status: 'skipped', reason: '尚未启用飞书档案自动发布' };
+    if (row.steps.portrait?.status === 'skipped') return { status: 'skipped', reason: row.steps.portrait.reason };
+    const worth = followupWorth({ messages, recordings: analysisRecordings(lead), analysis: customerAnalysis.latest(lead), grade: gradeOf(lead) });
+    if (!worth.ok) return worth.wait ? wait(worth.reason) : { status: 'skipped', reason: worth.reason };
     const task = followup.requestTask(lead.id, lead.owner.id, previous.task?.state === 'failed');
     if (task && !stopped()) await followup.tick({ id: task.id, stopped });
     const result = followup.view(lead.id, lead.owner.id);
@@ -879,7 +915,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         logger.log('[sales-inbox] 每日采集时间已调到日报截点之后 ' + dailyAt);
       }
     }, '每日采集时间对齐失败']] : []),
-    ...(!portraitAcceptance ? [['first-backfill', 5000, stopped => !sandbox.settings().enabled && firstBackfill.tick(stopped), '首次整理待重试'],
+    ...(!portraitAcceptance ? [['first-backfill', 5000, stopped => !sandbox.settings().enabled && firstBackfill.tick(stopped, 6), '首次整理待重试'],
       ['chat-grading', 60000, stopped => chatGrading.tick(stopped), '客户评级任务暂时无法处理']] : []),
     ...(!portraitAcceptance ? [['notifications', 15000, async stopped => {
       const tenant = companyIdentity()?.tenantKey;

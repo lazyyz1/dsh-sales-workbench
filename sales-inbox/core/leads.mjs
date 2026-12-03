@@ -118,11 +118,9 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
   function projectCustomer(lead, actor = 'manager', response) {
     const card = projectCustomerBase(lead, actor, response);
     if (!chatGrading || !card) return card;
-    let view = null;
-    try { view = chatGrading.view(lead); } catch { view = null; }
-    if (!view) return card;
+    const view = chatGrading.view(lead);
     const decided = ['S', 'A', 'B', 'C'].includes(view.grade);
-    return { ...card, effectiveGrade: decided ? view.grade : '', gradeOrigin: view.source === '人工' ? 'set' : decided ? 'chat' : '',
+    return { ...card, effectiveGrade: view.grade, gradeOrigin: view.source === '人工' ? 'set' : decided ? 'chat' : '',
       chatGrade: view };
   }
   function projectCustomerBase(lead, actor = 'manager', response) {

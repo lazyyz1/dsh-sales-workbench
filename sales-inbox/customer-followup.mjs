@@ -7,7 +7,7 @@ import { redactConversationText } from './sales-grading.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { readBody, reply } from './core/http.mjs';
 import { followupRecommendation } from './followup-recommendation.mjs';
-import { customerEvidence } from './customer-evidence.mjs';
+import { transcriptSources, customerEvidence } from './customer-evidence.mjs';
 import { projectionValue } from './store/projection.mjs';
 
 const rule = 'followup-v1';
@@ -270,7 +270,9 @@ const followupAskLike = /[？?]|怎么|多少|如何|能不能|可以.{0,6}吗|�
  * 1. 客户回过话；2. 不是一两句寒暄（至少 2 句有内容的话，或问过具体问题）；
  * 3. DeepSeek 每日客户分析认为有价值（意向高/中，或等级 S/A/B）。还没分析的先等，意向低的不建。
  */
-export function followupWorth({ messages, analysis, grade }) {
+export function followupWorth({ messages, recordings, analysis, grade }) {
+  const phone = transcriptSources(recordings).filter(row => row.from !== '销售');
+  if (phone.length && ['S', 'A', 'B'].includes(grade)) return { ok: true, reason: '' };
   if (!customerReplied(messages)) return { ok: false, reason: '客户还没回过话' };
   const said = messages.filter(message => message?.direction === 'incoming')
     .map(message => String(clean(message.text) || '').trim()).filter(text => text && !followupSmallTalk.test(text));
@@ -278,7 +280,7 @@ export function followupWorth({ messages, analysis, grade }) {
   if (said.length < 2 && !said.some(text => followupAskLike.test(text))) return { ok: false, reason: '客户说得太少' };
   const intent = analysis?.portrait?.intent;
   if (!intent) return { ok: false, reason: 'AI 还没分析这位客户', wait: true };
-  if (['S', 'A', 'B'].includes(grade) || ['高', '中'].includes(intent)) return { ok: true, reason: '' };
+  if (['S', 'A', 'B'].includes(grade) || !grade && ['高', '中'].includes(intent)) return { ok: true, reason: '' };
   return { ok: false, reason: '意向较低' };
 }
 
@@ -613,7 +615,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       try { messages = readMessages(lead); } catch { continue; }
       let analysis = null;
       try { analysis = analysisFor(lead); } catch { analysis = null; }
-      if (!followupWorth({ messages, analysis, grade: gradeOf(lead) }).ok) continue;
+      if (!followupWorth({ messages, recordings: readRecordings?.(lead), analysis, grade: gradeOf(lead) }).ok) continue;
       try { if (requestTask(lead.id, lead.owner.id)) enrolled++; }
       catch (error) { if (!(error instanceof RequestError)) throw error; }
     }
@@ -693,7 +695,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       lastSales: input.timeline.lastSales, lastReply: input.timeline.lastReply,
       version: row.version || null, stale, recordingRevisions, identityPending: input.identityPending, runtime,
       task: task ? { id: task.id, state: task.state, ...(task.noProgress && { noProgress: true }), ...(task.reviewGroup && { review: true, reviewGroup: task.reviewGroup }), issue: task.issue || null, startedAt: task.startedAt || null,
-        finishedAt: task.finishedAt || null } : null, publicationBlock: publicationBlock(),
+        finishedAt: task.finishedAt || null } : null, publicationBlock: publicationBlock(lead.owner?.id),
       sync: stableReceipt ? { ...stableReceipt, ...(migration && { issue: '已保存的飞书档案待迁移到三区结构' }),
         synced: Boolean(!stale && !migration && stableReceipt.synced && stableReceipt.version === row.version &&
           (!target || !receipt.targetId || target.id === receipt.targetId)) } : null,

@@ -104,8 +104,9 @@ export function createFollowupServices({ storage, settings, accounts, getLead, r
       });
     },
     readTarget, harness, aiExecution, autoPublish, status: () => harness?.status() || proxyRunner.status(),
-    publicationBlock: () => !canWrite() ? '只读验收，档案留在工作台' : !readTarget() ? '飞书档案位置待配置' :
-      !transport() ? '飞书发布应用待配置' : '',
+    publicationBlock: ownerId => !canWrite() ? '只读验收，档案留在工作台' : !readTarget() ? '飞书档案位置待配置' :
+      !transport() ? '飞书发布应用待配置' : !ownerLocationFor(ownerId)?.nodeToken ?
+        (readTarget().allowSalesSelfSelect ? '请先在「我的飞书档案位置」选择你在知识库中的个人目录' : '未配置当前负责销售的客户跟进目录') : '',
     publish: { run: (...args) => publisher.run(...args), tick: () => publisher.tick(),
       aclStatus: (...args) => publisher.aclStatus(...args), needsMigration: id => publisher.needsMigration(id) }, now, dateFor,
   });

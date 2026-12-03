@@ -35,10 +35,11 @@ function optionsConflict(choices, times) {
   return choices.some(value => !times.has(value) && [...times].some(time => group(time) === group(value)));
 }
 
-export function formalContext(lead) {
+export function formalContext(lead, gradeOf) {
   const { stage, activePlan } = customerLifecycle(lead);
-  return { stage, grade: lead.grade || '待分级', note: trim(lead.note, 500),
-    contactRestriction: trim(lead.contactRestriction, 240),
+  const restriction = trim(lead.contactRestriction, 240);
+  return { stage, grade: gradeOf ? gradeOf(lead) : lead.grade || '待分级', note: trim(lead.note, 500),
+    contactRestriction: gradeOf && lead.grade === 'D' ? [restriction, '历史 D 级，停止主动联系'].filter(Boolean).join('。') : restriction,
     plan: { ...activePlan, source: '销售已保存的内部计划' } };
 }
 

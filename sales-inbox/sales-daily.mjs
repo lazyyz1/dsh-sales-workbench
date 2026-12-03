@@ -89,7 +89,7 @@ function activityByDay(evidence, dateFor) {
 }
 
 export function makeDailyReport(leads, people, at = new Date().toISOString(), readMessages, systemCustomers, readRating, readRecordings,
-  dateFor = businessDate) {
+  dateFor = businessDate, gradeOf) {
   const date = dateFor(at);
   const byId = new Map(people.map(person => [person.id, {
     id: person.id, name: person.name, ...(person.status === 'disabled' && { status: 'disabled' }), newCustomers: 0, chat: new Set(), manual: new Set(), calls: new Set(),
@@ -155,7 +155,7 @@ export function makeDailyReport(leads, people, at = new Date().toISOString(), re
     const overdue = activePlan.nextAt < date;
     owner[overdue ? 'overdue' : 'due'] += 1;
     pending.push({
-      id: lead.id, name: lead.name, owner: owner.name, grade: rating ? rating.active?.effective?.grade || '' : lead.grade || '',
+      id: lead.id, name: lead.name, owner: owner.name, grade: gradeOf ? gradeOf(lead) : rating ? rating.active?.effective?.grade || '' : lead.grade || '',
       ...(rating?.active && { purchase: rating.active.name }), nextStep: activePlan.nextStep || '待补充下一步',
       nextAt: activePlan.nextAt, overdue,
     });
@@ -412,7 +412,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   function reportFor(leads, people, date, today, canReadLead, input = {}) {
     const { systemCustomers, ...preview } = personnel(leads, people, date, today, canReadLead, input);
     const report = makeDailyReport(leads, people, new Date(dateTime(date, '12:00')).toISOString(), input.messages || readMessages,
-      systemCustomers, input.rating || gradeSuggestions?.rating, input.recordings || readRecordings, dateFor);
+      systemCustomers, input.rating || gradeSuggestions?.rating, input.recordings || readRecordings, dateFor, gradeOf);
     const response = firstResponse?.report?.(leads, people, date, input.at ?? now(), dateFor, input.responses);
     const responseRows = response?.rows ?? firstResponse?.stats(leads, people, date);
     const snapshots = report.rows.map((row, index) => ({
@@ -735,7 +735,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           const lead = checkLead(leads.find(item => item.id === url.searchParams.get('id')), actor);
           return Response.json(gradeSuggestions.inspect(lead), { headers: noCache });
         }
-        const report = makeDailyReport(leads, people, at, readMessages, undefined, gradeSuggestions?.rating, readRecordings, dateFor);
+        const report = makeDailyReport(leads, people, at, readMessages, undefined, gradeSuggestions?.rating, readRecordings, dateFor, gradeOf);
         report.firstResponse = firstResponse?.stats(leads, scopedPeople, report.date);
         if (!all) {
           const ids = new Set(scopedPeople.map(person => person.id));

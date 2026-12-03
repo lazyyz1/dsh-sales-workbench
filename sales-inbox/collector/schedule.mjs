@@ -72,7 +72,7 @@ export function createCollectionSchedule({
     }
 
     // The server owns the first-to-daily transition, including after a lost final or an admin decision.
-    if (['organising', 'other-device'].includes(settings.firstState) || settings.awaitingClaims && !manual && !settings.syncNow) { nextDue = requestedAt + normalInterval; return; }
+    if (['organising', 'ready-for-review', 'other-device'].includes(settings.firstState) || settings.awaitingClaims && !manual && !settings.syncNow) { nextDue = requestedAt + normalInterval; return; }
     const firstPending = ['new', 'collecting'].includes(settings.firstState);
     if (firstPending && readState().initialSyncDone) {
       await writeState({ initialSyncDone: false, lastCompletedDay: '', retryAfter: 0 });

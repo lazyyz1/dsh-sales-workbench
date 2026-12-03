@@ -49,16 +49,24 @@ function projectEvidence(lead, chats, recordings) {
     if (!linked.has(row)) calls.push({ callId: callKey(row), occurredAt: occurredAt(row), businessOwner: row.businessOwner,
       recordings: [], notes: manualCalls.filter(item => item === row || row.id && item.sourceEventId === row.id) });
   }
-  const recordingSources = calls.flatMap(call => call.recordings.flatMap(recording =>
-    (recording.transcript?.segments || []).map((part, index) => ({
+  const recordingSources = transcriptSources(recordings);
+  return { chats, manual, calls, recordings, recordingSources };
+}
+
+export function transcriptSources(recordings = []) {
+  return recordings.filter(row => row.state === 'ready' && !row.revokedAt).flatMap(recording => {
+    const segments = recording.transcript?.segments;
+    const lines = Array.isArray(segments) && segments.some(part => part?.text?.trim()) ? segments :
+      recording.transcript?.text?.trim() ? [{ text: recording.transcript.text }] : [];
+    return lines.flatMap((part, index) => part?.text?.trim() ? [{
       evidenceId: 'recording:' + recording.id + ':' + index,
       evidenceVersion: contextHash([recording.transcriptVersion, part]),
-      recordingId: recording.id, callId: call.callId, transcriptVersion: recording.transcriptVersion,
+      recordingId: recording.id, callId: recording.callId, transcriptVersion: recording.transcriptVersion,
       at: recording.occurredAt, startSec: part.startSec, endSec: part.endSec, speaker: part.speaker,
       from: speakerRole(part.speaker), source: '电话转写', text: redactConversationText(part.text),
       recorder: recording.uploadedBy, recordedAt: recording.uploadedAt, businessOwner: recording.businessOwner,
-    }))));
-  return { chats, manual, calls, recordings, recordingSources };
+    }] : []);
+  });
 }
 
 export function communicationSourcesByDate(lead, dateFor, readMessages, readRecordings) {

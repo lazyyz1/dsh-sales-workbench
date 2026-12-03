@@ -55,7 +55,10 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
         throw new RequestError(403, '请重新核对本机企业微信账号', { code: 'VERIFICATION_EXPIRED' });
       }
       const policy = firstBackfill?.policy(auth);
-      if (['other-device', 'organising'].includes(policy?.firstState)) throw new RequestError(409, '请等待首次整理完成');
+      if (['other-device', 'organising', 'ready-for-review'].includes(policy?.firstState)) throw new RequestError(409, '请等待首次整理完成');
+      if (policy?.firstState === 'collecting' && firstBackfill.get(auth.row.tenant, auth.person.id)?.device !== auth.id) {
+        throw new RequestError(409, '请重新核验配对电脑');
+      }
       if (policy?.firstState === 'collecting' && payload.action === 'batch' &&
           Array.isArray(payload.messages) && payload.messages.some(row => Date.parse(row?.at) > policy.firstCutoff)) {
         throw new RequestError(409, '请将截点后的消息留到日常采集', { code: 'BATCH_CHANGED' });
@@ -73,7 +76,8 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
             throw new RequestError(403, '请重新核对本机企业微信账号', { code: 'VERIFICATION_EXPIRED' });
           }
           const latest = firstBackfill?.policy(current);
-          if (latest?.firstState !== policy?.firstState || latest?.firstGeneration !== policy?.firstGeneration) {
+          if (latest?.firstState !== policy?.firstState || latest?.firstGeneration !== policy?.firstGeneration ||
+              latest?.firstId !== policy?.firstId) {
             throw new RequestError(409, '首次整理批次已更新，请重新核对', { code: 'BACKFILL_CHANGED' });
           }
           return current;
@@ -89,9 +93,13 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
       const supported = body.collectorProtocolVersion === collectorDeviceProtocolVersion;
       devices.heartbeat(auth, interval, supported);
       const circuit = devices.circuitStatus(auth.row.tenant, auth.row);
+      const first = firstBackfill?.policy(auth);
       return json({
         interval,
-        ...firstBackfill?.policy(auth),
+        ...first,
+        // Deployed v4 schedulers only know the organising hold. Keep those PCs idle throughout review.
+        ...(first?.firstState === 'ready-for-review' && body.supportsFirstImportReview !== true &&
+          { firstState: 'organising', batchState: 'ready-for-review' }),
         mode: cfg.mode,
         dailyAt: cfg.dailyAt,
         catchupMissedDay: cfg.catchupMissedDay,

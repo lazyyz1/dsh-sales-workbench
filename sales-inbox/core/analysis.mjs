@@ -38,11 +38,11 @@ export function createAnalysisProjections({ folder, readMessages, readRecordings
 export function createAnalysisServices({ folder, readMessages, readRecordings, chatWorkspace, historyThrough, getLead, localWeCom,
   fieldVersion, hasModel, profileModel, generateCustomerAnalysis,
   dossiers, originalCustomers, customerMaster, ai, now = Date.now, portraitAcceptance = false, enablePurchases = false,
-  readProfile, quality, deferredIds, dateFor = businessDate, autoPublish = () => true }) {
+  readProfile, quality, chatGrading, deferredIds, dateFor = businessDate, autoPublish = () => true }) {
   const customerAnalysis = createCustomerAnalysis({
     folder, now, readMessages, readRecordings, readContext: (lead, persist) => chatWorkspace.readAnalysisContext(lead, persist, historyThrough?.(lead)),
     refreshLead: id => getLead(id),
-    commitFiles: localWeCom.commitCustomerAnalysis, dateFor, fieldVersion, readProfile, quality,
+    commitFiles: localWeCom.commitCustomerAnalysis, dateFor, fieldVersion, readProfile, quality, chatGrading,
     hasModel, model: profileModel, generate: generateCustomerAnalysis, autoGrade: !portraitAcceptance,
     autoAdopt: () => !portraitAcceptance && (!readProfile || readProfile().automation.autoAdoptInternal),
     ai, dossiers, organizeHistory: !portraitAcceptance, enablePurchases,

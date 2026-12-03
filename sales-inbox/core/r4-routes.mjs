@@ -12,7 +12,7 @@ const names = {
 const errorReply = (status, error, code) => reply(status, { error, code });
 export const isR4Endpoint = name => Object.hasOwn(names, name);
 
-export function createR4Routes({ teamMembers = () => [], setup, sandbox, ai, devices, firstBackfill, staffInstaller, accounts, wecomLogin, storage, logger, profile, quality, connectionStatus, connect, teamLogin }) {
+export function createR4Routes({ teamMembers = () => [], leadsFor = () => [], setup, sandbox, ai, devices, firstBackfill, staffInstaller, accounts, wecomLogin, storage, logger, profile, quality, connectionStatus, connect, teamLogin }) {
   const sessionInfo = role => ({ sandbox: sandbox.settings().enabled, role, setupComplete: setup.complete() });
   function onboarding(session, request) {
     const person = session?.person || accounts.members().find(row => row.role === 'admin' && row.status === 'active');
@@ -34,7 +34,7 @@ export function createR4Routes({ teamMembers = () => [], setup, sandbox, ai, dev
     if (inline?.phase === 'confirm') pairing = inline;
     const installed = Boolean(current || pairing);
     const collected = status === 'verified' && (batch ? !firstBackfill.active(batch) : Number.isFinite(current?.firstSuccessAt));
-    const archiveReady = collected || status === 'verified' && batch?.state === 'organising';
+    const archiveReady = collected || status === 'verified' && ['organising', 'ready-for-review'].includes(batch?.state);
     const installation = staffInstaller.status().delivery;
     const canDownload = session && ['verified', 'pending-verify'].includes(status);
     const downloadAction = canDownload && installation.state === 'ready' ? installerAction(installation, inline) : null;
@@ -66,7 +66,7 @@ export function createR4Routes({ teamMembers = () => [], setup, sandbox, ai, dev
         action: collected ? null : status === 'mismatch' ? bindAction : pairAction || accountAction || null,
         ...(current && { device: { name: current.name, lastReportAt: current.lastReportAt,
           lastSuccessAt: current.lastCompletedAt, state: current.state } }) },
-      { id: 'ready', status: collected ? 'done' : 'todo', message: '', action: null },
+      { id: 'ready', status: collected ? 'done' : 'todo', message: batch?.state === 'ready-for-review' ? '首次整理已完成，待管理员验收' : '', action: null },
     ] };
   }
   async function handle(endpoint, request, session) {
@@ -93,17 +93,44 @@ export function createR4Routes({ teamMembers = () => [], setup, sandbox, ai, dev
         }
         if (!accounts.rolesFor(accounts.directory.get(person.id)).includes('admin') || !can(session.actor, 'settings:manage')) return errorReply(403, '仅超级管理员可操作', 'ADMIN_ONLY');
         if (request.method === 'GET') {
-          const batches = firstBackfill.list(tenant);
+          const installed = devices.installed(tenant);
+          const installedDevices = installed.map(({ id, name, person, online, state, wecomState }) => ({ id, name, person, online, state, wecomState }));
+          const batches = firstBackfill.list(tenant).map(batch => {
+            const target = installedDevices.find(d => d.id === batch.device && d.person === batch.person);
+            return { ...batch, deviceName: target?.name || batch.report?.deviceName || '', deviceState: target?.state || 'revoked',
+              deviceOnline: target?.online || false, installed: installedDevices.some(d => d.person === batch.person) };
+          });
           const started = new Set(batches.map(batch => batch.person));
-          const waiting = teamMembers().filter(member => !started.has(member.id)).map(member => ({
-            person: member.id, name: member.name, reason: member.status === 'pending-login' ? '等待首次登录' : '等待配对电脑核对企微',
-          }));
-          return reply(200, { batches, waiting });
+          const waiting = teamMembers().filter(member => !started.has(member.id)).map(member => {
+            const device = installedDevices.find(d => d.person === member.id);
+            return { person: member.id, name: member.name, installed: Boolean(device), device: device?.id, deviceName: device?.name,
+              deviceOnline: device?.online || false, reason: device ? '电脑已配对' : member.status === 'pending-login' ? '等待首次登录' : '等待配对电脑核对企微' };
+          });
+          return reply(200, { batches, waiting, installedDevices });
         }
         if (storage.readOnly) return errorReply(503, '工作台当前只读', 'STORAGE_READ_ONLY');
         const body = await readBody(request, 8192);
         assertActorCurrent(session.actor);
-        return reply(200, await withBrowserWrite(session.actor, () => firstBackfill.manage(tenant, body.person, body.id, body.action, person.id)));
+        if (!body || typeof body.person !== 'string') throw new RequestError(400, '请选择员工');
+        return reply(200, withBrowserWrite(session.actor, () => storage.transaction(() => {
+          if (body.action !== 'start' && body.action !== 'restart') {
+            return firstBackfill.manage(tenant, body.person, body.id, body.action, person.id, body.generation);
+          }
+          const member = accounts.directory.get(body.person);
+          const prior = firstBackfill.get(tenant, body.person);
+          if (body.id && (prior?.id !== body.id || body.generation !== undefined && prior.generation !== body.generation)) {
+            throw new RequestError(409, '当前批次已变化，请刷新');
+          }
+          const choices = devices.installed(tenant).filter(d => d.person === body.person);
+          const target = body.device !== undefined ? choices.find(d => d.id === body.device) :
+            choices.find(d => d.id === prior?.device && d.online) || choices[0];
+          if (!target || !member) throw new RequestError(404, '找不到该员工的已配对电脑');
+          const batch = firstBackfill.launch({ tenant, person: member.id, name: member.name, device: target.id,
+            source: target.source, corpId: target.corpId, userId: target.userId, cutoffDate: body.cutoffDate,
+            leads: leadsFor(member.id), by: person.id, force: body.action === 'restart' || Boolean(prior && !firstBackfill.active(prior)) });
+          if (target.online && batch.state === 'collecting') devices.requestSync?.(person.id, target.id, { isAdmin: true });
+          return batch;
+        })));
       }
       if (endpoint === 'session-info') return reply(200, sessionInfo(role));
       if (endpoint === 'onboarding') return reply(200, onboarding(session, request));

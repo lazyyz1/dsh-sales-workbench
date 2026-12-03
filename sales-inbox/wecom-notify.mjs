@@ -109,7 +109,7 @@ function deliveryError(message, retryable = false, unknown = false) {
 export function createNotifications({ folder, readConfig, loadLeads, getLead = id => loadLeads().find(lead => lead.id === id),
   firstResponse, followupResponse, peopleFor, feishu, gatewayOrigin = () => '',
   includeDailyLead = () => true, knownMembers = () => [], collectionEmployees = () => [],
-  dailyReviewRows, overdueDailyRows, recipients: directory, trustedIpChanges = () => [], collectorCircuitAlerts = () => [], fetchImpl = fetch, now = Date.now, sandbox, readRating,
+  dailyReviewRows, overdueDailyRows, recipients: directory, trustedIpChanges = () => [], collectorCircuitAlerts = () => [], fetchImpl = fetch, now = Date.now, sandbox, readRating, gradeOf,
   timeoutAllowed = () => true, timeoutMuteIssue = () => '' }) {
   // Keep outbox locks and delivery recovery independent of chat ingestion.
   const filename = join(folder, 'wecom-notifications.sqlite');
@@ -407,7 +407,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
     }
     if (at < businessDayStart(at) + cfg.digestAt) return;
     const dailyLeads = leads.filter(includeDailyLead);
-    const report = makeDailyReport(dailyLeads, peopleFor(dailyLeads), new Date(at).toISOString(), undefined, undefined, readRating);
+    const report = makeDailyReport(dailyLeads, peopleFor(dailyLeads), new Date(at).toISOString(), undefined, undefined, readRating, undefined, undefined, gradeOf);
     const leadById = new Map(dailyLeads.map(lead => [lead.id, lead]));
     const groups = Map.groupBy(report.pending, row => leadById.get(row.id)?.owner?.id);
     for (const [owner, rows] of groups) {
@@ -670,7 +670,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
         if (!reason && readRating && ['due', 'overdue'].includes(row.type)) {
           const current = loadLeads().filter(includeDailyLead);
           const scoped = row.type === 'due' ? current.filter(item => 'owner:' + item.owner?.id === row.lead) : current;
-          const pending = makeDailyReport(scoped, peopleFor(scoped), new Date(time).toISOString(), undefined, undefined, readRating).pending;
+          const pending = makeDailyReport(scoped, peopleFor(scoped), new Date(time).toISOString(), undefined, undefined, readRating, undefined, undefined, gradeOf).pending;
           const reminders = row.type === 'overdue' ? pending.filter(item => item.overdue) : pending;
           if (row.batch !== businessDate(time) || !reminders.length) reason = '跟进计划已到期或受限';
           else row.body = dueNotice(reminders);

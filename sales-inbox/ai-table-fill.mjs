@@ -67,7 +67,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
     const deal = rating?.active || (rating?.items?.length === 1 ? rating.items[0] : null);
     // 等级统一用「只看聊天记录」的 SABC（AI 优先、人工可改）；没接入时沿用旧逻辑
     let view = null;
-    try { view = gradeView?.(lead) || null; } catch { view = null; }
+    try { view = gradeView?.(lead) || null; } catch { view = { grade: '待评估' }; }
     const grade = view ? view.grade : (deal?.effective && !deal.effective.cleared && deal.effective.grade) ||
       (rating?.legacy && !rating.legacy.cleared && rating.legacy.grade) || lead.effectiveGrade || lead.grade || '';
     const questions = Array.isArray(card.questions) ? card.questions : [];
@@ -258,7 +258,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
         let messages = [];
         try { messages = readMessages(lead).filter(item => item.kind !== 'placeholder'); } catch { messages = []; }
         if (!messages.some(item => item.text?.trim()) &&
-            !readRecordings(lead).some(recording => !recording.revokedAt && recording.state === 'ready' && recording.transcript?.text?.trim())) {
+            !readRecordings(lead).some(recording => !recording.revokedAt && recording.state === 'ready' && (recording.transcript?.text?.trim() || recording.transcript?.segments?.some(part => part.text?.trim())))) {
           // 尚无可用沟通内容，只更新基本信息。
           report.skipped++;
           // 没聊天的客户也刷新等级：没采到聊天显示「待评估」，不再停在导入时的「还没定」

@@ -16,7 +16,7 @@ const denied = '当前账号无权执行此操作。';
 const help = '我可以帮你处理这些事：\n1. 暂停/恢复超时提醒（如「测试中暂停超时播报」「暂停2小时」「把杨杨静音到今天结束」「恢复提醒」，不影响新客进线和日报）\n2. 查状态与今日数据（如「现在提醒开着吗」「今天谁有超时没回」「今日销售汇总」）\n3. 引用超时卡片回复「我已回复」直接确认首响/跟进。';
 const normalize = value => typeof value === 'string' ? value.normalize('NFKC').trim().toLowerCase() : '';
 
-export function createFeishuBotActions({ storage, mutes, events, accounts, load, getLead, firstResponse, followupResponse, notices,
+export function createFeishuBotActions({ storage, mutes, events, accounts, load, gradeOf, getLead, firstResponse, followupResponse, notices,
   readConfig, editable, now, dateFor, timezone, daily = null, collection = null }) {
   const directory = accounts.directory;
   const teamsFor = id => id ? directory.access(id).teamIds ?? [] : [];
@@ -215,7 +215,7 @@ export function createFeishuBotActions({ storage, mutes, events, accounts, load,
       byOwner.set(name, (byOwner.get(name) || 0) + 1);
     }
     const visibleMutes = viewMutes(actor);
-    const focusLeads = leads.filter(lead => /^[SA]$/.test(lead.grade || ''));
+    const focusLeads = leads.filter(lead => /^[SA]$/.test(gradeOf ? gradeOf(lead) : lead.grade || ''));
     const overdueFocus = focusLeads.filter(lead => lead.nextFollowUpAt && String(lead.nextFollowUpAt).slice(0, 10) < date);
     let collectionSummary = [];
     try {

@@ -263,7 +263,8 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     const cutoff = desktop ? counts.dailyFloor ?? -Infinity : now() - recoveryWindow;
     const candidateCutoff = Date.parse(batch?.at);
     let through = counts.firstCutoff || (counts.firstState === 'new' && candidateCutoff) || Infinity;
-    const reset = recovery || Boolean(desktop && !checkpoint.historyComplete && counts.replaySource !== activeSource);
+    const historicalScan = ['new', 'collecting'].includes(counts.firstState);
+    const reset = recovery || Boolean(desktop && (historicalScan || !checkpoint.historyComplete) && counts.replaySource !== activeSource);
     const fromArchive = () => readDelta(archiveFile, choice.id, onboarding.installation, externalIds, checkpoint, reset, cutoff, undefined, through);
     let source = identity ? fromArchive() : checkpoint.sourceProof;
     if (!source) return failed('upload-failed');
@@ -351,7 +352,8 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
           continue;
         }
         const sameAdmission = old.admission === admission.admission;
-        const retry = sameAdmission && old.attempt?.batches ? old.attempt : null;
+        const retry = sameAdmission && old.attempt?.batches && old.attempt.historyThrough === counts.firstBackfill?.cutoff &&
+          (!counts.firstBackfill || old.attempt.firstBatch === counts.firstBackfill.id) ? old.attempt : null;
         const floor = Math.max(cutoff, admission.startAt || 0);
         const needsReplay = !retry && (!sameAdmission || old.needsReplay);
         if (!retry && chat.storedOnly) {
@@ -370,7 +372,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
         const prefix = { action: 'batch', ...fields, kind, admission: admission.admission };
         const batchId = randomUUID();
         const attempt = retry || {
-          batches: messageBatches(prefix, messages, ordinal => digest([batchId, ordinal])), historyThrough: counts.firstBackfill?.cutoff,
+          batches: messageBatches(prefix, messages, ordinal => digest([batchId, ordinal])), historyThrough: counts.firstBackfill?.cutoff, firstBatch: counts.firstBackfill?.id,
           next: 0, cursor: confirmed, versions: selected.versions, repair: [...pending], watermark: sameAdmission ? old.watermark : null,
         };
         if (retry && selected.versions && Object.keys(selected.versions).some(id => selected.versions[id] !== attempt.versions[id])) {

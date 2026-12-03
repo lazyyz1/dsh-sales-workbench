@@ -1,3 +1,4 @@
+import { createChatGrading } from '../sales-inbox/chat-grading.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
@@ -82,6 +83,7 @@ function fixture(t, options = {}) {
   const read = name => workbenchFor(folder).readFile(name + '.json');
   const hasModel = () => options.hasModel !== false;
   const workspace = createChatWorkspace({ folder, archivePath: file('missing'), loadLeads: () => [current], localWeCom: local,
+    gradeOf: options.shareGrade ? item => chatGrading.view(item).grade : undefined,
     unifiedAnalysis: () => analysis, async generate(input) {
       advice.push(input);
       return { summary: '独立草稿', approach: '先核实', draft: options.draft || '请问想先核对哪一项？',
@@ -91,9 +93,12 @@ function fixture(t, options = {}) {
       return { title: '实施沟通案例', situation: '客户咨询实施', actionText: '先核实', lesson: '核对细节', tags: '实施' };
     } });
   const readMessages = workspace.readMessages;
+  const fallback = [];
+  const chatGrading = options.shareGrade && createChatGrading({ storage, readMessages, now: () => now, scanEvery: 0,
+    load: () => [current], generate(input) { fallback.push(input); return { result: { grade: 'B', evidence: [{ ref: 'M2' }] } }; } });
   const dossiers = createCustomerDossiers({ file: file('customer-dossiers'), readMessages, hasModel,
     fieldVersion: 'fixture-fields', generate: options.historyModel });
-  const analysis = createCustomerAnalysis({ folder, ...(options.historyModel && { dossiers }), readMessages, readContext: workspace.readAnalysisContext,
+  const analysis = createCustomerAnalysis({ folder, chatGrading, ...(options.historyModel && { dossiers }), readMessages, readContext: workspace.readAnalysisContext,
     refreshLead: () => current, commitFiles: local.commitCustomerAnalysis, dateFor: businessDate, hasModel,
     now: () => now, autoGrade: true, model: () => requestedModel, fieldVersion: 'fixture-fields',
     enablePurchases: options.enablePurchases === true,
@@ -119,7 +124,7 @@ function fixture(t, options = {}) {
     assert.equal((await local.receive(request({ leadId: lead.id, source: idFor('source'), messages: rows }),
       owner.id, () => [current])).status, 200);
   };
-  return { local, ai, analysis, grade, dossiers, communication, appointment, diagnosis, workspace, read, submissions, advice, caseCalls, ingest, tick,
+  return { chatGrading, fallback, local, ai, analysis, grade, dossiers, communication, appointment, diagnosis, workspace, read, submissions, advice, caseCalls, ingest, tick,
     chat: (action, actor = owner.id, fields) => workspace(request({ action, leadId: lead.id, ...fields }), actor),
     daily: (action, fields = {}) => daily(request({ action, date, id: lead.id, ...fields }), owner.id),
     dailyView: () => daily(request(null, '?view=personnel-preview&date=' + date), owner.id),
@@ -758,4 +763,33 @@ test('revoking the only manual source reopens the review window to clear its for
   assert.equal(rows[0].communicationConfirmed, 0);
   assert.equal(reviews[0].factHistory.at(-1).confirmed, false);
   assert.equal(env.submissions.length, 2);
+});
+
+test('one combined model response feeds the portrait, reply context and standalone grade queue', async t => {
+  const env = fixture(t, { shareGrade: true, adjust(result) {
+    result.chatGrade = { grade: 'S', reason: '客户确认实施', evidence: [{ ref: 'M3', quote: '先谈具体实施方案' }] };
+  } });
+  await env.ingest();
+  env.chatGrading.scan(); // queued before the first-import grade stage
+  await env.chatGrading.backfill(env.lead(), () => env.analysis.analyze(env.lead()));
+  assert.equal(env.chatGrading.view(env.lead()).grade, 'S');
+  assert.equal(env.workspace.readCustomerContext(env.lead()).grade, 'S');
+  assert.equal(env.analysis.signature(env.lead()), env.analysis.latest(env.lead()).signature);
+  await env.analysis.analyze(env.lead());
+  await env.chatGrading.tick();
+  assert.equal((await env.chatGrading.backfill(env.lead())).status, 'done');
+  assert.equal(env.submissions.length, 1);
+  assert.equal(env.fallback.length, 0);
+});
+
+test('combined grade with a seller ref is rejected and standalone fallback still completes', async t => {
+  const env = fixture(t, { shareGrade: true, adjust(result) {
+    result.chatGrade = { grade: 'S', evidence: [{ ref: 'M1' }] };
+  } });
+  await env.ingest();
+  await env.analysis.analyze(env.lead());
+  assert.equal(env.chatGrading.view(env.lead()).grade, '待评估');
+  await env.chatGrading.tick();
+  assert.equal(env.chatGrading.view(env.lead()).grade, 'B');
+  assert.equal(env.fallback.length, 1);
 });

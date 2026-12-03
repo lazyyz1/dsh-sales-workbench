@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
-import { applyChatDecay, chatGradeInstructions, createChatGrading, gradeConversation, manualChatGrade, validateChatGrade } from '../sales-inbox/chat-grading.mjs';
+import { applyChatDecay, chatGradeInstructions, createChatGrading, gradeConversation, manualChatGrade, onlySmallTalk, validateChatGrade } from '../sales-inbox/chat-grading.mjs';
 
 const day = 86400000;
 const base = Date.parse('2026-12-10T12:00:00+08:00');
@@ -41,7 +41,7 @@ test('a manual grade wins until the customer says something new', () => {
   const lead = { events: [{ type: 'grade', decision: 'manual', toGrade: 'B', gradeReason: '主管核实还在比较', at: iso(base) }] };
   assert.deepEqual(manualChatGrade(lead, iso(base - day)), { grade: 'B', reason: '主管核实还在比较', at: iso(base) });
   assert.equal(manualChatGrade(lead, iso(base + day)), null);
-  assert.equal(manualChatGrade({ events: [{ type: 'purchase-grade', mode: 'manual', grade: 'S', at: iso(base) }] }, null).grade, 'S');
+  assert.equal(manualChatGrade({ events: [{ type: 'purchase-grade', mode: 'manual', grade: 'S', at: iso(base) }] }, null), null);
 });
 
 test('grading runs on chats only: pending, silent, small talk, AI with quotes, history, decay and manual override', async t => {
@@ -54,7 +54,7 @@ test('grading runs on chats only: pending, silent, small talk, AI with quotes, h
     { id: 'hello', enteredAt: iso(base - day), events: [] },
     { id: 'real', enteredAt: iso(base - 2 * day), events: [] },
   ];
-  const chats = { new: [say('n1', '您好，我是顾问', base - day, 'outgoing')], silent: [], hello: [say('h1', '你好', base - day), say('h2', '好的👍', base - day + 1)],
+  const chats = { new: [say('n1', '您好，我是顾问', base - day, 'outgoing')], silent: [say('s1', '您好', base - 4 * day, 'outgoing')], hello: [say('h1', '你好', base - day), say('h2', '收到👍', base - day + 1)],
     real: [say('r1', '我们是做少儿编程的机构，招生跟不上', base - day), say('r2', '你们方案大概多少钱？', base - day + 60000)] };
   const calls = [];
   let answer = { grade: 'A', reason: '说了具体需求并问了价格', evidence: [{ ref: 'M2', quote: '方案大概多少钱' }] };
@@ -184,6 +184,7 @@ test('customers whose salesperson has not collected chats yet stay 待评估 ins
     load: () => [oldLead, collectedLead],
     readMessages: () => [],
     hasChats: lead => lead.owner?.id === 'P-collected',
+    classificationOf: () => 'silent',
     now: () => base,
     logger: {},
     generate: async () => { throw new Error('should not call model without customer messages'); },
@@ -192,4 +193,129 @@ test('customers whose salesperson has not collected chats yet stay 待评估 ins
   assert.equal(grading.view(oldLead).grade, '待评估');
   assert.match(grading.view(oldLead).reason, /尚未采集/);
   assert.equal(grading.view(collectedLead).grade, 'C');
+});
+
+test('agreement is substantive, and only a later substantive reply or ready call releases a manual grade', async t => {
+  for (const word of ['可以', '可以的', '好的', '好滴', '行', '没问题', 'ok', 'okay', '明白了', '明白', '知道了', '了解']) {
+    assert.equal(onlySmallTalk([say('m', word, base)]), false, word);
+  }
+  const f = retryFixture(t, () => ({ result: { grade: 'B', evidence: [{ ref: 'M1' }] } }));
+  const manual = { type: 'grade', decision: 'manual', toGrade: 'S', at: iso(base + 1) };
+  f.lead.events = [manual];
+  f.chats.push(say('hello', '你好👍', base + 2));
+  await f.tick();
+  assert.equal(f.grading.view(f.lead).grade, 'S');
+  assert.equal(f.calls(), 0);
+  for (const decision of ['clear', 'restore']) {
+    const latest = { type: 'grade', decision, at: iso(base + 3) };
+    assert.equal(manualChatGrade({ events: [manual, latest] }), null);
+  }
+  f.chats.push(say('agreement', '可以的', base + 4));
+  await f.tick();
+  assert.equal(f.grading.view(f.lead).grade, 'B');
+  assert.equal(f.calls(), 1);
+});
+
+test('phone-only evidence is redacted, signature-bound, revocable and capped by verified sync time', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'chat-phone-'));
+  const storage = initializeWorkbench(dir);
+  t.after(() => { storage.close(); rmSync(dir, { recursive: true, force: true }); });
+  const lead = { id: 'p', owner: { id: 'sales' }, events: [{ type: 'grade', decision: 'manual', at: iso(base - 1), toGrade: 'B' }] };
+  const phone = { id: 'r', occurredAt: iso(base), state: 'ready', transcript: { text: '电话13812345678，可以付款' } };
+  let until = base + day, n = 0;
+  const grading = createChatGrading({ storage, load: () => [lead], now: () => base + 20 * day, readMessages: () => [],
+    readRecordings: () => [phone], syncUntil: () => until, scanEvery: 0, generate({ messages }) {
+      n++;
+      assert.deepEqual(messages.map(m => m.ref), [n === 1 ? 'R1' : 'R2']);
+      assert.doesNotMatch(JSON.stringify(messages), /13812345678|销售自述/);
+      return { result: { grade: 'S', reason: '客户确认付款', evidence: [{ ref: messages[0].ref }] } };
+    } });
+  await grading.tick();
+  assert.equal(grading.view(lead).grade, 'S');
+  const signature = grading.records.get('p').signature;
+  phone.transcript.segments = [{ speaker: '销售', text: '销售自述' }, { speaker: '客户', text: '可以付款' }];
+  await grading.tick();
+  assert.notEqual(grading.records.get('p').signature, signature);
+  assert.equal(n, 2);
+  until = base + 9 * day;
+  assert.equal(grading.view(lead).grade, 'A');
+  phone.revokedAt = iso(base + day);
+  await grading.tick();
+  assert.equal(grading.view(lead).source, '人工');
+  lead.events = [];
+  assert.equal(grading.view(lead).grade, '待评估');
+});
+
+test('a verified employee with no evidence for this legacy lead never ages into C', async t => {
+  const storage = initializeWorkbench(mkdtempSyncForTest(t));
+  const lead = { id: 'legacy', enteredAt: iso(base - 30 * day) };
+  let classification = '', until = base - 29 * day;
+  const grading = createChatGrading({ storage, now: () => base, load: () => [lead], hasChats: () => true,
+    classificationOf: () => classification, syncUntil: () => until, readMessages: () => [] });
+  grading.scan();
+  for (classification of ['', 'absent', 'claim', 'denied']) assert.equal(grading.view(lead).grade, '待评估');
+  classification = 'silent';
+  assert.equal(grading.view(lead).grade, '待回复');
+  until = base;
+  assert.equal(grading.view(lead).grade, 'C');
+  storage.close();
+});
+
+function mkdtempSyncForTest(t) {
+  const dir = mkdtempSync(join(tmpdir(), 'chat-grade-guard-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  return dir;
+}
+
+test('in-flight success and failure cannot overwrite changed chats or a reassigned lead', async t => {
+  for (const change of ['message', 'owner', 'failed']) {
+    let release;
+    const f = retryFixture(t, () => new Promise(resolve => { release = resolve; }));
+    f.lead.owner = { id: 'before' };
+    const work = f.tick();
+    if (change === 'owner') f.lead.owner.id = 'after';
+    else f.chats.push(say('2', '我们要重新讨论', base + 1));
+    release({ result: change === 'failed' ? {} : { grade: 'S', evidence: [{ ref: 'M1' }] } });
+    await work;
+    const record = f.grading.records.get(f.lead.id);
+    assert.equal(record.grade, undefined);
+    assert.equal(record.attempts, 0);
+  }
+});
+
+test('two standalone callers share an in-flight grade and the request uses the dedicated model budget', async t => {
+  const { generateStandaloneChatGrade } = await import('../sales-inbox/profile.mjs');
+  let calls = 0, release;
+  const storage = initializeWorkbench(mkdtempSyncForTest(t));
+  const lead = { id: 'c', events: [] };
+  const grading = createChatGrading({ storage, load: () => [lead], readMessages: () => [say('m', '怎么付款', base)], now: () => base,
+    generate: input => generateStandaloneChatGrade(input, { apiKey: 'fixture', model: 'fixture', async fetchImpl(_url, init) {
+      const body = JSON.parse(init.body);
+      assert.equal(body.max_tokens, 1000);
+      assert.equal(body.thinking.type, 'disabled');
+      assert.ok(init.signal instanceof AbortSignal);
+      calls++;
+      await new Promise(resolve => { release = resolve; });
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ grade: 'S', evidence: [{ ref: 'M1' }] }) } }] });
+    } }) });
+  const first = grading.tick();
+  const second = grading.backfill(lead);
+  assert.equal(calls, 1);
+  release();
+  await Promise.all([first, second]);
+  assert.equal(grading.view(lead).grade, 'S');
+  storage.close();
+});
+
+test('a newly ready call invalidates a cached silence decision before the next scan', t => {
+  const storage = initializeWorkbench(mkdtempSyncForTest(t));
+  const lead = { id: 'silent', enteredAt: iso(base - 10 * day) };
+  const calls = [];
+  const grading = createChatGrading({ storage, now: () => base, load: () => [lead], readMessages: () => [],
+    classificationOf: () => 'silent', readRecordings: () => calls });
+  grading.scan();
+  assert.equal(grading.view(lead).grade, 'C');
+  calls.push({ id: 'new', occurredAt: iso(base), state: 'ready', transcript: { text: '想安排付款' } });
+  assert.equal(grading.view(lead).grade, '待评估');
+  storage.close();
 });
