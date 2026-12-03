@@ -220,6 +220,15 @@ export function createChatWorkspace({
     return projectionValue([customerFacts, lead, data, through], () => summarizeMessages(readMessages(lead, data, false, through)));
   }
 
+  function customerFactsCompact(lead, data = state()) {
+    if (!localWeCom?.latestSummary || lead.profile?.chats?.length || bindingsFor(lead, data).length) {
+      const facts = customerFacts(lead, data);
+      return { ...facts, version: '', recent: facts.recent.slice(-1) };
+    }
+    const { latest, ...stats } = localWeCom.latestSummary(lead);
+    return { ...stats, version: '', recent: latest ? [{ ...latest, from: latest.direction === 'outgoing' ? '我' : '客户' }] : [] };
+  }
+
   function summarizeMessages(messages) {
     const outgoing = messages.filter(message => message.direction === 'outgoing');
     return {
@@ -596,6 +605,6 @@ export function createChatWorkspace({
       return Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } });
     }
   };
-  return Object.assign(handle, { readMessages, firstResponseEvidence, followupResponseEvidence, customerFacts, readCustomerContext, readAnalysisContext });
+  return Object.assign(handle, { readMessages, firstResponseEvidence, followupResponseEvidence, customerFacts, customerFactsCompact, readCustomerContext, readAnalysisContext });
 }
 

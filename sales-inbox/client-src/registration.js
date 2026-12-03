@@ -12,7 +12,7 @@
         return { hash, customer, quality };
       };
       const [nav, setNav] = useState(parseRoute);
-      const [mode, setMode] = useState('');
+      const [mode, setMode] = useState('team');
       useEffect(() => {
         const controller = new AbortController();
         const update = () => setNav(parseRoute());

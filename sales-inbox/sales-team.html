@@ -117,10 +117,14 @@
       .sales-login { padding: 32px 24px; border-radius: 16px; }
     }
   </style>
+  <link rel="modulepreload" href="/sales/team-static/sales-team-renderer.js">
+  <link rel="modulepreload" href="/sales/team-static/workbench.js">
   <script type="module" src="/sales/team-static/sales-team.js"></script>
 </head>
 <body data-sales-screen="loading">
-  <main><div id="feedback" role="status" hidden></div><div id="app"></div></main>
+  <main><div id="feedback" role="status" hidden></div><div id="app">
+    <p class="sales-boot-loading" role="status" style="margin:32px auto;text-align:center;color:var(--dsw-alias-label-secondary,#61666b);font-size:13px">正在加载销售工作台…</p>
+  </div></main>
   <template id="sales-login-template">
     <section class="sales-login" aria-labelledby="sales-login-title">
       <!-- Login visual reference and brand artwork from dsh-feishu-oauth.

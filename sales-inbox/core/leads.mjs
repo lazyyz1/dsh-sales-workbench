@@ -6,6 +6,7 @@ import { businessDate, salesCustomerCard } from '../sales-daily.mjs';
 import { applyWeComLifecycle, isLocalWeComCustomerId, isWeComCustomerId, prepareWeComImport, weComCustomerId } from '../wecom-leads.mjs';
 import { readBody, reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
+import { canReadOwner } from './authorization.mjs';
 import { isRetired } from '../retired-tables.mjs';
 import { purchasePlanApplies } from '../purchase-grading.mjs';
 import { customerTransfers } from '../customer-transfers.mjs';
@@ -116,29 +117,50 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
 
   // 客户等级统一用「只看聊天记录」的 SABC：AI 优先，人工改过的以人工为准
   function projectCustomer(lead, actor = 'manager', response) {
-    const card = projectCustomerBase(lead, actor, response);
+    if (!lead) return lead;
+    const responses = response == null ? undefined : new Map([[lead.id, response]]);
+    return projectCustomers([lead], actor, undefined, responses)[0];
+  }
+
+  function projectCustomerById(lead, actor) {
+    if (!isMasterCustomer(lead) || !canReadOwner(actor, lead.owner?.id)) return null;
+    const named = withOwnerName(lead);
+    const response = firstResponse.snapshot([named], undefined, { scopeLocalEvidence: true }).get(named.id);
+    return projectCustomer(named, actor, response);
+  }
+
+  function applyChatGrade(lead, card) {
     if (!chatGrading || !card) return card;
     const view = chatGrading.view(lead);
     const decided = ['S', 'A', 'B', 'C'].includes(view.grade);
     return { ...card, effectiveGrade: view.grade, gradeOrigin: view.source === '人工' ? 'set' : decided ? 'chat' : '',
       chatGrade: view };
   }
-  function projectCustomerBase(lead, actor = 'manager', response) {
-    const customer = salesCustomerCard(lead, lead ? chatWorkspace.customerFacts(lead) : undefined, actor);
+  function projectCustomerBase(lead, actor, response, compact, statuses) {
+    let facts;
+    if (compact && chatWorkspace.customerFactsCompact) facts = chatWorkspace.customerFactsCompact(lead);
+    else {
+      facts = chatWorkspace.customerFacts(lead);
+      if (compact && facts) facts = { ...facts, version: '', recent: facts.recent?.slice(-1) || [] };
+    }
+    const customer = salesCustomerCard(lead, facts, actor);
     let headline = '';
     try { headline = customer ? portraitCard(lead)?.headline || '' : ''; } catch { headline = ''; }
-    const card = customer && { ...customer, firstResponse: response ?? firstResponse.snapshot([lead]).get(lead.id), ...(headline && { headline }),
+    const card = customer && { ...customer, firstResponse: response, ...(headline && { headline }),
       transfers: customerTransfers(lead) };
     if (!card) return card;
+    if (compact) {
+      card._compact = true;
+      card.events = [];
+      if (card.profile?.chats) card.profile = { ...card.profile, chats: [] };
+    }
     // 跟进状态由工作台自动判断（聊天时间 + DeepSeek 看客户态度），销售不用自己整理
     let follow = null;
     try { follow = followStatusOf?.(lead, card.chatFacts) || null; } catch { follow = null; }
     if (follow) Object.assign(card, { queueStatus: follow.queueStatus, statusReason: follow.reason, autoStatus: true,
       ...(follow.uncertain && { statusUncertain: follow.uncertain }), ...(follow.ai && { statusByAi: true }),
       ...(follow.suggestedNextAt && !card.nextAt && { nextAt: follow.suggestedNextAt, nextStep: card.nextStep || '客户约的时间到了，再联系一下' }) });
-    const followup = followupResponse?.snapshot([lead], undefined, new Map([[lead.id, card.firstResponse]]),
-      new Map([[lead.id, follow?.queueStatus]])).get(lead.id);
-    if (followup) card.followupResponse = followup;
+    statuses.set(lead.id, follow?.queueStatus);
     let identity;
     if (card.events?.some(event => /^P-/.test(event.actor || ''))) {
       identity = { tenant: companyIdentity?.()?.tenantKey, corp: readSyncConfig().corpId };
@@ -183,9 +205,15 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
         confidence: (suggestion || automatic).confidence || 'low',
       } } : {}) };
   }
-  function projectCustomers(leads, actor) {
-    const responses = firstResponse.snapshot(leads);
-    return leads.map(lead => projectCustomer(lead, actor, responses.get(lead.id)));
+  function projectCustomers(leads, actor = 'manager', { compact = false } = {}, responses = firstResponse.snapshot(leads)) {
+    const statuses = new Map();
+    const cards = leads.map(lead => applyChatGrade(lead, projectCustomerBase(lead, actor, responses.get(lead.id), compact, statuses)));
+    const followups = followupResponse?.snapshot(leads, undefined, responses, statuses);
+    for (const card of cards) {
+      const followup = followups?.get(card.id);
+      if (followup) card.followupResponse = followup;
+    }
+    return cards;
   }
   function payload(leads, lead = null) {
     const owners = new Map();
@@ -454,7 +482,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       ownerId: lead.wecomOwnerId ?? lead.owner?.id, removed: Boolean(lead.wecom.removed),
       matchingClues: Boolean(lead.wecom.name) && Array.isArray(lead.wecom.remark_mobiles) }));
 
-  return { load, getLead, withOwnerName, wecomRows, updateLead, peopleFor, projectCustomer, projectCustomers, payload, syncWeComLead, withLeadRefresh, transferCustomer,
+  return { load, getLead, withOwnerName, wecomRows, updateLead, peopleFor, projectCustomer, projectCustomerById, projectCustomers, payload, syncWeComLead, withLeadRefresh, transferCustomer,
     wecomWorker, importWeCom, changeWeComLifecycle, ingestNewCustomer, applyLifecycle, retryIntake, intakeStatus,
     busy: id => refreshingLeadData || (id ? wecomBusy.has(id) : wecomBusy.size > 0),
     routes };

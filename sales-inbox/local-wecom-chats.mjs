@@ -104,6 +104,7 @@ export function openLocalWeComDatabase(filename) {
     );
     CREATE INDEX IF NOT EXISTS local_chat_timeline ON local_chat_messages (owner, lead, sent_at);
     CREATE INDEX IF NOT EXISTS local_chat_customer ON local_chat_messages (lead, sent_at);
+    CREATE INDEX IF NOT EXISTS local_chat_customer_message ON local_chat_messages (lead, id);
     CREATE TABLE IF NOT EXISTS local_chat_revisions (
       owner TEXT NOT NULL, lead TEXT NOT NULL, id TEXT NOT NULL, fingerprint TEXT NOT NULL,
       PRIMARY KEY (owner, lead, id, fingerprint)
@@ -295,6 +296,42 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       const revisions = through === undefined && includeMessages && count && readTable(db, 'local_chat_revisions')
         ? statementFor(db, 'SELECT DISTINCT id, fingerprint FROM local_chat_revisions WHERE ' + target).all(...params) : [];
       return { count, lastAt: lastAt || '', firstOutgoingAt, messages, revisions };
+    }, empty));
+  }
+
+  function latestSummary(lead) {
+    const empty = { count: 0, incomingCount: 0, outgoingCount: 0, lastAt: '', firstOutgoingAt: '',
+      lastOutgoingAt: '', lastIncomingAt: '', latest: null };
+    const owner = lead?.owner?.id;
+    if (!owner) return empty;
+    return projectionValue([latestSummary, lead.id, owner], () => readExisting(db => {
+      if (!readTable(db, 'local_chat_messages')) return empty;
+      // Match summary's choice for a message mirrored across owners after a transfer.
+      // Most rows belong to the current owner and bypass the indexed mirror lookup.
+      const canonical = isWeComCustomerId(lead.id) || (storage && isLocalWeComCustomerId(lead.id));
+      const target = canonical ? `m.lead = ? AND (m.owner = ? OR m.owner = (
+        SELECT p.owner FROM local_chat_messages p WHERE p.lead = m.lead AND p.id = m.id
+        ORDER BY p.owner = ? DESC, p.sent_at DESC, p.owner LIMIT 1))` : 'm.lead = ? AND m.owner = ?';
+      const params = canonical ? [lead.id, owner, owner] : [lead.id, owner];
+      const rows = ' FROM local_chat_messages m WHERE ' + target;
+      const columns = columnsFor(db, 'local_chat_messages');
+      // Both reads use the same SQLite snapshot, including during collector writes.
+      const result = statementFor(db, `WITH stats AS (SELECT count(DISTINCT id) count,
+        count(CASE WHEN direction = 'incoming' THEN 1 END) incomingCount,
+        count(CASE WHEN direction = 'outgoing' THEN 1 END) outgoingCount,
+        max(sent_at) lastAt, min(CASE WHEN direction = 'outgoing' THEN sent_at END) firstOutgoingAt,
+        max(CASE WHEN direction = 'outgoing' THEN sent_at END) lastOutgoingAt,
+        max(CASE WHEN direction = 'incoming' THEN sent_at END) lastIncomingAt ${rows}),
+        latest AS (SELECT id, sent_at at, direction, body text, owner sender,
+          ${columns.has('kind') ? 'kind' : "'text'"} kind, ${columns.has('raw_type') ? 'raw_type' : 'NULL'} raw_type
+          ${rows} ORDER BY sent_at DESC, id DESC LIMIT 1)
+        SELECT stats.*, latest.* FROM stats CROSS JOIN latest`).get(...params, ...params);
+      if (!result) return empty;
+      const { id, at, direction, text, sender, kind, raw_type, ...stats } = result;
+      return { ...stats, firstOutgoingAt: stats.firstOutgoingAt || '', lastOutgoingAt: stats.lastOutgoingAt || '',
+        lastIncomingAt: stats.lastIncomingAt || '', latest: { id, at, direction, text, source: 'employee-local', type: kind,
+          ...(direction === 'outgoing' && { senderOwnerId: sender }), ...(kind !== 'text' && { kind }),
+          ...(raw_type != null && { raw_type }) } };
     }, empty));
   }
 
@@ -1024,7 +1061,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     } finally { db.close(); }
   }
 
-  return { summary, backfillEvidence, firstResponseEvidence, receive, onboard, claims, pendingClaimCount, autoResolveClaims, ownerLatest, claimEvents, importedLeads, saveImportedLeads,
+  return { summary, latestSummary, backfillEvidence, firstResponseEvidence, receive, onboard, claims, pendingClaimCount, autoResolveClaims, ownerLatest, claimEvents, importedLeads, saveImportedLeads,
     queueDossier, dossierJobs, dossierJob, finishDossier, projectionPending, finishProjection, commitCustomerAnalysis };
 }
 import { actorId, assertActorCurrent, canAccessOwner, canReadOwner, hasAllScope } from './core/authorization.mjs';

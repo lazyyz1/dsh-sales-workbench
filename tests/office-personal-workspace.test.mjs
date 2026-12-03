@@ -22,7 +22,7 @@ test('个人实例按进程工作目录登记「我的工作」，复用旧工�
   assert.deepEqual(workspace.sessionIds, ['old-session']);
 });
 
-function upgradeFixture(t) {
+async function upgradeFixture(t) {
   const root = mkdtempSync(join(tmpdir(), 'office-upgrade-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));
   const packages = join(root, 'runtime/node_modules/@deepseek-ai');
@@ -43,12 +43,12 @@ function upgradeFixture(t) {
     { insert: [{ id: 'preset-standard', config: { plugins: [{ id: 'tool-bash' }, { id: 'tool-fs' }] } }] },
   ]));
   const warnings = t.mock.method(console, 'warn', () => {});
-  function prepare() {
-    const { profile } = prepareUserProfile({ personId: 'P-employee', isAdmin: false, repoRoot: root,
+  async function prepare() {
+    const { profile } = await prepareUserProfile({ personId: 'P-employee', isAdmin: false, repoRoot: root,
       usersRoot: join(root, 'homes'), workspacesRoot: join(root, 'workspaces'), env: {} });
     return readFileSync(join(profile, 'cordis.patch.yml'), 'utf8');
   }
-  const original = prepare();
+  const original = await prepare();
   assert.match(original, /- id: ui-workspace\n  disabled: true/);
   assert.match(original, /id: office-personal-workspace/);
   assert.match(original, /- id: preset-standard/);
@@ -56,20 +56,20 @@ function upgradeFixture(t) {
   return { client, preset, prepare, warnings };
 }
 
-test('工作区包升级不兼容时，重写旧 profile，保留原生界面和员工预设适配', t => {
-  const { client, prepare, warnings } = upgradeFixture(t);
+test('工作区包升级不兼容时，重写旧 profile，保留原生界面和员工预设适配', async t => {
+  const { client, prepare, warnings } = await upgradeFixture(t);
   writeFileSync(client, '// 新版导航实现');
-  const patch = prepare();
+  const patch = await prepare();
   assert.doesNotMatch(patch, /- id: ui-workspace\b|office-personal-workspace|office-workspace\/index/);
   assert.match(patch, /- id: preset-standard/);
   assert.equal(warnings.mock.callCount(), 1);
   assert.match(warnings.mock.calls[0].arguments[0], /个人工作区适配失败/);
 });
 
-test('员工标准预设缺失时，仍写入个人工作区配置并禁用 shell 工具', t => {
-  const { preset, prepare, warnings } = upgradeFixture(t);
+test('员工标准预设缺失时，仍写入个人工作区配置并禁用 shell 工具', async t => {
+  const { preset, prepare, warnings } = await upgradeFixture(t);
   unlinkSync(preset);
-  const patch = prepare();
+  const patch = await prepare();
   assert.doesNotMatch(patch, /- id: preset-standard/);
   assert.match(patch, /- id: ui-workspace\n  disabled: true/);
   assert.match(patch, /id: office-personal-workspace/);
@@ -117,7 +117,7 @@ test('个人 profile 的首个会话和通用新会话都选个人目录，显�
   symlinkSync(resolve(runtime), join(repoRoot, 'runtime'), 'junction');
   const options = { personId: 'P-employee', isAdmin: false, usersRoot: join(root, 'homes'),
     workspacesRoot: join(root, 'workspaces'), repoRoot, env: { DEEPSEEK_API_KEY: 'offline-fixture' } };
-  const { workspace, profile } = prepareUserProfile(options);
+  const { workspace, profile } = await prepareUserProfile(options);
   const path = realpathSync.native(workspace);
   // 同名的其他目录以及更新、更靠前、当前打开的人事会话都不应改变默认值。
   const items = [

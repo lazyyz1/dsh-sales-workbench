@@ -5,7 +5,7 @@ import { auditPerson, createPeople, wecomBindingStatus, wecomMismatchMessage } f
 import { isR4Endpoint } from './core/r4-routes.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { reply } from './core/http.mjs';
-import { actorContext, can, canWriteOwner, withBrowserWrite } from './core/authorization.mjs';
+import { actorContext, can, canReadOwner, canWriteOwner, withBrowserWrite } from './core/authorization.mjs';
 import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
 import { customerTransfers } from './customer-transfers.mjs';
 
@@ -243,7 +243,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     collectionMembers, logout, directory, requireAdmin, requirePermission, currentSession, credentialEpoch, loginWatermark, setSalesView };
 }
 
-export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
+export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, customerById, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, aiTableOnly = () => false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
   readOnlyResponse, transferCustomer, firstResponse, followupResponse, firstResponseToday, notifySettings, businessLines, collectorRoutes, r4,
   enableSalesView = false, followup, knowledge, recordings, bossBoard, timezone, collectionFor }) {
@@ -251,6 +251,8 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
   return async request => {
     const url = new URL(request.url);
     const endpoint = url.pathname.split('/').at(-1);
+    const detailRequest = endpoint === 'customers' && request.method === 'GET' && url.searchParams.has('id');
+    const missingCustomer = () => json({ error: '在当前账号下找不到这张客户卡' }, 404);
     const host = request.headers.get('host') || url.host;
     const origin = request.headers.get('origin');
     if (host !== url.host || (origin && origin !== url.origin) || request.headers.get('sec-fetch-site') === 'cross-site') {
@@ -396,7 +398,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       accounts.requirePermission(session, 'settings:manage');
       return readOnlyResponse?.(request) || business(() => followup.configuration(request, actor));
     }
-    if (endpoint === 'customers' && request.method === 'GET' && url.searchParams.get('view') === 'bootstrap') {
+    if (endpoint === 'customers' && request.method === 'GET' && !detailRequest && url.searchParams.get('view') === 'bootstrap') {
       const hasBoard = can(actor, 'boss:board');
       const manager = actor.dataScope !== 'SELF';
       const wecomMismatch = setup?.bindingStatus === 'mismatch';
@@ -422,8 +424,9 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
         transcriptionAvailable, customerMaster: { aiTableOnly: usable && aiTableOnly(), configured: Boolean(usable &&
           (typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured)) } });
     }
-    const boardOnly = url.searchParams.get('view') === 'board' && can(actor, 'boss:board');
+    const boardOnly = !detailRequest && url.searchParams.get('view') === 'board' && can(actor, 'boss:board');
     if (endpoint === 'customers' && request.method === 'GET' && (boardOnly || session.roles && !can(actor, 'customers:read'))) {
+      if (detailRequest) return missingCustomer();
       const role = can(actor, 'settings:manage') ? 'admin' : session.role;
       return json({ ...r4?.sessionInfo(role), person: { ...session.person, role, feishuBound: true,
         capabilities: { viewTeam: false, uploadDaily: false } }, peopleAdmin: can(actor, 'people:manage'),
@@ -452,8 +455,9 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       if (endpoint === 'wecom-select') return wecomLogin.select(session, (await request.json())?.userId);
     }
     const manager = actor.dataScope !== 'SELF';
-    if (accounts.directory && !setup?.linked && !manager) return bindingRequired();
+    if (accounts.directory && !setup?.linked && !manager) return detailRequest ? missingCustomer() : bindingRequired();
     if (setup?.linked && (setup.bindingStatus === 'mismatch' || (!manager && setup.bindingStatus !== 'verified'))) {
+      if (detailRequest) return missingCustomer();
       const state = { wecomBindingStatus: setup.bindingStatus, wecomMessage: setup.message };
       if (endpoint === 'customers' && request.method === 'GET') return json({
         ...r4?.sessionInfo(session.role), person: { ...session.person, role: session.role, feishuBound: true,
@@ -494,6 +498,11 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
         : firstResponse.confirm(customerId, person.id, { repliedAt, evidence, realActorId: actor.realActorId }) }));
     }
     if (endpoint === 'customers' && request.method === 'GET') {
+      if (detailRequest) {
+        const id = url.searchParams.get('id');
+        const lead = customerById ? customerById(id, actor) : leadsFor(actor).find(item => item.id === id);
+        return lead && canReadOwner(actor, lead.owner?.id) ? json({ lead }) : missingCustomer();
+      }
       // 被老板移交走的客户：原来的销售还能看到转给了谁、以前聊到哪
       const transferredAwayFrom = id => (ownedLeadsFor?.('manager') || []).flatMap(lead => {
         if (!id || lead.owner?.id === id) return [];
@@ -518,7 +527,8 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
         ...(can(actor, 'boss:board') && { bossBoard: true }),
         ...(can(actor, 'quality:review') && { qualityReview: true }),
         ...(session.roles && { role: manager ? 'manager' : 'sales', settingsAdmin: can(actor, 'settings:manage'), salesAccess: true }),
-        leads: leadsFor(actor), transferredAway: manager ? [] : transferredAwayFrom(person.id), firstResponseToday: responseReport?.rows, firstResponseTodayTotals: responseReport?.total,
+        leads: url.searchParams.get('view') === 'list' ? leadsFor(actor, { compact: true }) : leadsFor(actor),
+        transferredAway: manager ? [] : transferredAwayFrom(person.id), firstResponseToday: responseReport?.rows, firstResponseTodayTotals: responseReport?.total,
         pendingClaims: localWeCom?.pendingClaimCount?.(session.identity?.tenantKey, actor) ?? 0,
         transcriptionAvailable, customerMaster: { aiTableOnly: aiTableOnly(), configured: typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured } });
     }

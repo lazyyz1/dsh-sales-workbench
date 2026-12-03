@@ -119,7 +119,8 @@
         headers: { 'content-type': 'application/json' },
         body: JSON.stringify(payload),
       } : { signal };
-      const response = await fetch(teamMode ? teamApi + 'customers' : payload ? '/sales/api/lead' : '/api/sales/lead', request);
+      const endpoint = teamMode ? teamApi + (payload ? 'customers' : 'customers?view=list') : payload ? '/sales/api/lead' : '/api/sales/lead';
+      const response = await fetch(endpoint, request);
       checkSession(response);
       const result = await response.json();
       if (!response.ok) throw new Error(result.error || '操作暂时不可用');

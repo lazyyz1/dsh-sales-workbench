@@ -11,15 +11,19 @@
  */
 import http from 'node:http';
 import net from 'node:net';
-import { createHmac, hkdfSync, timingSafeEqual } from 'node:crypto';
-import { spawn, execFileSync } from 'node:child_process';
-import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createHash, createHmac, hkdfSync, randomUUID, timingSafeEqual } from 'node:crypto';
+import { spawn, execFile } from 'node:child_process';
+import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { promisify } from 'node:util';
 import { employeeStandardPresetPatch, preparePersonalWorkspace } from './personal-workspace.mjs';
+import { profileIsCurrent } from './prepare-profile.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
+const execFileAsync = promisify(execFile);
+const defaultIdleMinutes = 4 * 60;
 
 const SAFE_PERSON_ID = /^[A-Za-z0-9_-]{3,80}$/;
 const FEISHU_AUTH_PATHS = new Set([
@@ -137,7 +141,12 @@ function ensureSymlink(target, linkPath) {
   renameSync(staged, linkPath);
 }
 
-export function prepareUserProfile({
+function fileStamp(path) {
+  const stat = statSync(path, { throwIfNoEntry: false });
+  return stat ? [stat.size, stat.mtimeMs, stat.ctimeMs] : null;
+}
+
+export async function prepareUserProfile({
   personId,
   isAdmin,
   usersRoot,
@@ -194,11 +203,21 @@ export function prepareUserProfile({
   }
 
   const prepareScript = join(repoRoot, 'deploy/linux/prepare-profile.mjs');
-  if (existsSync(prepareScript)) {
-    execFileSync(nodePath, [prepareScript, profile], {
-      env: { ...env, DSH_HOME: dshHome },
-      stdio: ['ignore', 'pipe', 'pipe'],
-    });
+  const prepareScriptStat = fileStamp(prepareScript);
+  if (prepareScriptStat) {
+    const linuxDir = dirname(prepareScript);
+    const harnessPkgStat = fileStamp(join(linuxDir, 'harness/package.json'));
+    const stamp = JSON.stringify({ isAdmin: Boolean(isAdmin), repoRoot: resolve(repoRoot),
+      patchHash: createHash('sha256').update(patchContent).digest('hex'), prepareScriptStat, harnessPkgStat });
+    const stampFile = join(profile, '.profile-stamp');
+    const current = existsSync(join(profile, 'package.json')) && existsSync(stampFile) &&
+      readFileSync(stampFile, 'utf8') === stamp && (!harnessPkgStat || profileIsCurrent(profile, linuxDir, env));
+    if (!current) {
+      await execFileAsync(nodePath, [prepareScript, profile], { env: { ...env, DSH_HOME: dshHome } });
+      const staged = stampFile + '.' + randomUUID();
+      writeFileSync(staged, stamp, { mode: 0o600, flag: 'wx' });
+      renameSync(staged, stampFile);
+    }
   }
 
   return { dshHome, profile, workspace };
@@ -216,7 +235,7 @@ export function createHarnessPool({
   repoRoot = REPO_ROOT,
   nodePath = process.execPath,
   env = process.env,
-  idleTimeoutMs = 45 * 60 * 1000,
+  idleTimeoutMs = defaultIdleMinutes * 60 * 1000,
   maxInstances = 12,
   startupTimeoutMs = 90 * 1000,
   spawnImpl = spawn,
@@ -280,7 +299,7 @@ export function createHarnessPool({
         if (/_API_KEY$/i.test(key)) delete instanceEnv[key];
       }
     }
-    const { dshHome, workspace } = prepareProfileImpl({
+    const { dshHome, workspace } = await prepareProfileImpl({
       personId, isAdmin, usersRoot, workspacesRoot, repoRoot, nodePath, env: instanceEnv,
     });
     const binPath = join(repoRoot, 'runtime/node_modules/@deepseek-ai/dsh/lib/bin.js');
@@ -352,7 +371,10 @@ export function createHarnessPool({
       return existing;
     }
     if (existing) stopInstance(personId, existing.isAdmin !== isAdmin ? 'role-changed' : 'exited');
-    if (starting.has(personId)) return starting.get(personId);
+    if (starting.has(personId)) {
+      const pending = await starting.get(personId);
+      return pending.isAdmin === isAdmin ? pending : ensure({ personId, isAdmin });
+    }
     const promise = startInstance({ personId, isAdmin }).finally(() => starting.delete(personId));
     starting.set(personId, promise);
     return promise;
@@ -399,8 +421,16 @@ export function createOfficeGateway({
   const key = cookieSecret || hkdfSync('sha256', coreProxyToken, 'dsh-office', 'office_hr:v1', 32);
   const sign = payload => createHmac('sha256', key).update(payload).digest('base64url');
 
-  async function verifySession(rawCookie) {
+  const sessionChecks = new Map();
+  function verifySession(rawCookie) {
     if (!rawCookie || !rawCookie.includes('sales_workbench=')) return null;
+    if (!sessionChecks.has(rawCookie)) {
+      sessionChecks.set(rawCookie, checkCoreSession(rawCookie).finally(() => sessionChecks.delete(rawCookie)));
+    }
+    return sessionChecks.get(rawCookie);
+  }
+
+  async function checkCoreSession(rawCookie) {
     try {
       const res = await fetchImpl(`${coreUrl.replace(/\/$/, '')}/internal/office-session`, {
         method: 'GET',
@@ -471,6 +501,12 @@ export function createOfficeGateway({
       headers,
     }, async upRes => {
       const outHeaders = { ...upRes.headers };
+      const pathname = new URL(req.url, 'http://localhost').pathname;
+      if (req.method === 'GET' && upRes.statusCode === 200 && !outHeaders['set-cookie'] &&
+          /^\/assets\/.+-[A-Za-z0-9_-]{6,}\.(?:js|css|woff2?|svg|png)$/.test(pathname) &&
+          !/html|json/i.test(outHeaders['content-type'] || '')) {
+        outHeaders['cache-control'] = 'public, max-age=31536000, immutable';
+      }
       if (stripAuth && outHeaders['set-cookie']) {
         const cleaned = stripUpstreamAuthCookies(outHeaders['set-cookie']);
         if (cleaned) outHeaders['set-cookie'] = cleaned;
@@ -638,7 +674,7 @@ async function main() {
   const publicHost = publicOrigin ? new URL(publicOrigin).host : (process.env.DSH_OFFICE_PUBLIC_HOST || '');
   const usersRoot = process.env.DSH_OFFICE_USERS_ROOT || '/var/lib/dsh-sales/harness-users';
   const workspacesRoot = process.env.DSH_OFFICE_WORKSPACES_ROOT || '/var/lib/dsh-sales/workspaces';
-  const idleMinutes = Number(process.env.DSH_OFFICE_IDLE_MINUTES || 45);
+  const idleMinutes = Number(process.env.DSH_OFFICE_IDLE_MINUTES || defaultIdleMinutes);
   const maxInstances = Number(process.env.DSH_OFFICE_MAX_INSTANCES || 12);
 
   mkdirSync(usersRoot, { recursive: true, mode: 0o700 });

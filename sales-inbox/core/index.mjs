@@ -704,7 +704,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const salesTeam = accounts && createSalesTeam({
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure, followup, knowledge, recordings,
     readOnlyResponse, firstResponse, followupResponse, notifySettings, businessLines, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
-    leadsFor: id => leadServices.projectCustomers(ownedLeadsFor(id), id), ownedLeadsFor,
+    leadsFor: (actor, options) => leadServices.projectCustomers(ownedLeadsFor(actor), actor, options), ownedLeadsFor,
+    customerById: (id, actor) => leadServices.projectCustomerById(leadServices.getLead(id, { direct: true }), actor),
     firstResponseToday: actor => {
       const team = ownedLeadsFor('manager');
       return firstResponse.report(team, peopleFor(team).filter(person => canReadOwner(actor, person.id)), dateFor(now()), now(), dateFor);

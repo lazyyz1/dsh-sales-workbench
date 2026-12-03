@@ -592,8 +592,9 @@
       const recent = recentChatsFor(item);
       const lastIn = [...recent].reverse().find(chat => chat.direction === 'incoming' && chat.text?.trim());
       const facts = item.chatFacts || {};
+      const lastIncomingAt = facts.lastIncomingAt || lastIn?.at;
       const desc = item.headline || (lastIn ? '客户：' + lastIn.text.trim() : item.nextStep?.trim() || item.source || '还没聊过');
-      const meta = [item.statusReason && (item.statusUncertain ? item.statusReason + '（同步不全）' : item.statusReason), manager && item.owner?.name, purchase?.name, !item.statusReason && (lastIn?.at ? '客户' + daysAgo(lastIn.at) + '回过' : facts.count ? '客户还没回过' : ''),
+      const meta = [item.statusReason && (item.statusUncertain ? item.statusReason + '（同步不全）' : item.statusReason), manager && item.owner?.name, purchase?.name, !item.statusReason && (lastIncomingAt ? '客户' + daysAgo(lastIncomingAt) + '回过' : facts.count ? '客户还没回过' : ''),
         facts.count ? '聊了 ' + facts.count + ' 条' : '', item.gradeOrigin === 'legacy' && grade ? '等级是以前定的' : '',
         purchase?.review && '等级要重新看'].filter(Boolean).join(' · ');
       return h('li', null, h('button', { type: 'button', className: 'sales-item sales-customer-row', 'data-hot': state.hot || undefined, onClick: () => onOpen(item.id) },
@@ -722,6 +723,7 @@
       const [openId, setOpenId] = useState(linkedId && initialData?.chatWorkspaceReady && !openResponseDetail ? linkedId : '');
       const [detailId, setDetailId] = useState(linkedId && (!initialData?.chatWorkspaceReady || openResponseDetail) ? linkedId : '');
       const [detailPanel, setDetailPanel] = useState('overview');
+      const [detailAttempt, setDetailAttempt] = useState(0);
       const [focusedMessage, setFocusedMessage] = useState('');
       const [search, setSearch] = useState('');
       const [queueFilter, setQueueFilter] = useState(() => {
@@ -827,10 +829,48 @@
       const waiting = visible.filter(pendingResponse);
       const lead = leads.find(item => item.id === (detailId || openId));
       const conversation = leads.find(item => item.id === openId);
+      async function readFullCustomer(id, signal) {
+        const { lead: full } = await salesApi('customers?id=' + encodeURIComponent(id), null, signal);
+        if (full?.id !== id) throw new Error('客户详情暂时不可用');
+        return full;
+      }
+      const compactDetail = teamMode && detailId && lead?._compact ? lead : null;
+      useEffect(() => {
+        if (!compactDetail) return;
+        const controller = new AbortController();
+        readFullCustomer(compactDetail.id, controller.signal).then(full => {
+          if (controller.signal.aborted) return;
+          // A refresh or a successful edit may have replaced this exact list row while loading.
+          setData(current => ({ ...current, leads: current.leads.map(item => item === compactDetail ? full : item) }));
+        }).catch(error => {
+          if (controller.signal.aborted) return;
+          if (error.status === 404) {
+            setData(current => ({ ...current, leads: current.leads.filter(item => item !== compactDetail) }));
+            setDetailId('');
+          }
+          setFeedback({ text: error.message, error: true, failedDetail: compactDetail });
+        });
+        return () => controller.abort();
+      }, [compactDetail, detailAttempt]);
 
-      async function refresh() {
+      async function refresh(expectedLead = lead) {
         const result = await getLead();
-        setData(current => ({ ...current, ...result, bootstrap: false }));
+        // Refresh an open detail in place so a saved form keeps its current tab.
+        const row = teamMode && detailId && lead && !lead._compact && result.leads?.find(item => item.id === detailId);
+        let full;
+        if (row?._compact) {
+          try { full = await readFullCustomer(detailId); }
+          catch { /* Publish the fresh list; the detail loader handles removal or retry. */ }
+        }
+        setData(current => {
+          const next = { ...current, ...result, bootstrap: false };
+          if (!full) return next;
+          const latest = current.leads.find(item => item.id === detailId);
+          if (!latest) return { ...next, leads: next.leads.filter(item => item !== row) };
+          const saved = latest !== expectedLead && !latest._compact && latest.owner?.id === full.owner?.id &&
+            latest.capabilities?.edit === full.capabilities?.edit;
+          return { ...next, leads: next.leads.map(item => item === row ? (saved ? latest : full) : item) };
+        });
       }
       async function confirmFollowup(lead) {
         setBusy(true);
@@ -995,11 +1035,15 @@
 
       const closeDetail = () => { setDetailId(''); setFeedback(null); setLinkedFollowupRound(null); };
       const detailModal = lead && detailId && h(Modal, { title: '客户详情', onClose: closeDetail },
-        h(CustomerDetail, { key: lead.id, lead, agents, role, busy, onSubmit: submit,
+        compactDetail ? feedback?.failedDetail === compactDetail
+          ? h('div', null, caption(feedback.text, { role: 'alert' }),
+            quietButton('重试', { onClick: () => { setFeedback(null); setDetailAttempt(value => value + 1); } }))
+          : caption('正在加载客户详情…', { role: 'status' })
+        : h(CustomerDetail, { key: lead.id, lead, agents, role, busy, onSubmit: submit,
           onDealSaved: async result => {
             if (result.lead) setData(current => ({ ...current,
               leads: current.leads.map(item => item.id === result.lead.id ? result.lead : item) }));
-            await refresh();
+            await refresh(result.lead || lead);
           },
           onClose: closeDetail, initialPanel: detailPanel, feedback, phoneUnavailable: data?.transcriptionAvailable === false,
           onOpenChat: data?.chatWorkspaceReady ? message => { closeDetail(); openCustomer(lead.id, typeof message === 'string' ? message : ''); } : null,
@@ -1102,7 +1146,7 @@
               }))),
             h('section', { className: 'sales-convo-main' },
               h(NativeChatWorkspace, { key: lead.id + ':' + role, leadId: lead.id, role,
-                customer: lead, cachedAt: lead.chatFacts?.version ?? lead.profile?.chatsUpdatedAt, initialTab: 'portrait', initialMessage: focusedMessage,
+                customer: lead, cachedAt: lead._compact ? lead.chatFacts : lead.chatFacts?.version ?? lead.profile?.chatsUpdatedAt, initialTab: 'portrait', initialMessage: focusedMessage,
                 canSyncWeCom: teamMode && Boolean(data?.person?.id && lead.owner?.id === data.person.id),
                 onOpenDetail: () => { setDetailPanel('overview'); setDetailId(lead.id); },
                 onOpenPhone: () => { setDetailPanel('phone'); setDetailId(lead.id); },

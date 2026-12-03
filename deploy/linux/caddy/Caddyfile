@@ -28,6 +28,7 @@
 
 {$DSH_SALES_DOMAIN} {
 	route {
+		encode zstd gzip
 		@office_entry expression `{http.request.uri} in ["/", "/sales", "/sales/team"]`
 		handle @office_entry {
 			redir * https://{$DSH_OFFICE_DOMAIN}/ 302

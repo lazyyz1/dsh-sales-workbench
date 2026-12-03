@@ -210,13 +210,20 @@ export function createChatGrading({ storage, load, getLead = id => load().find(r
       scannedAt: new Date(now()).toISOString(), model: model || '', rulesVersion: chatGradeRules.version, ...clearRetry }, meta);
   }
 
-  function scan() {
+  function* scanBatches() {
     const pending = [];
+    let scanned = 0;
     for (const lead of load()) {
-      if (!lead?.id) continue;
-      try { const item = inspect(lead); if (item) pending.push(item); } catch { /* 下轮重新读取 */ }
+      if (lead?.id) {
+        try { const item = inspect(lead); if (item) pending.push(item); } catch { /* 下轮重新读取 */ }
+      }
+      if (++scanned % 10 === 0) yield;
     }
     queue = pending.sort((a, b) => b.last - a.last).map(item => item.id);
+  }
+
+  function scan() {
+    for (const _ of scanBatches()) { /* Complete an explicitly requested synchronous scan. */ }
   }
 
   function gradeOne(lead) {
@@ -258,7 +265,13 @@ export function createChatGrading({ storage, load, getLead = id => load().find(r
     if (running || stopped() || storage.readOnly) return;
     running = true;
     try {
-      if (now() - lastScan >= scanEvery) { lastScan = now(); scan(); }
+      if (now() - lastScan >= scanEvery) {
+        lastScan = now();
+        for (const _ of scanBatches()) {
+          await new Promise(resolve => setImmediate(resolve));
+          if (stopped()) return;
+        }
+      }
       if (!hasModel()) return;
       for (let done = 0; done < perTick && queue.length && !stopped(); done++) {
         const lead = load().find(row => row.id === queue[0]);

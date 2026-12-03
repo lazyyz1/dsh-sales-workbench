@@ -175,7 +175,8 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
   // 昨天的日报没交（今天的到下班才交，白天不提醒）
   try {
     const yesterday = shiftBusinessDate(todayKey, -1);
-    const previous = daily.aggregate([yesterday], scoped).reports.at(-1);
+    const yesterdayIdx = dates.indexOf(yesterday);
+    const previous = yesterdayIdx >= 0 ? reports[yesterdayIdx] : daily.aggregate([yesterday], scoped).reports.at(-1);
     for (const row of previous?.activity || []) {
       const person = current.find(item => item.id === row.id);
       if (person && row.hasBusiness && !row.receipt) alerts.push({ id: 'radar:daily:' + person.id + ':' + yesterday,

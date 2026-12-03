@@ -11,6 +11,7 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch, { respon
   }
   if (!/^[A-Za-z0-9_-]{32,256}$/.test(token || '')) throw new Error('请配置与独立服务一致的 DSH_SALES_CORE_PROXY_TOKEN');
   base.hostname = '127.0.0.1';
+  const gzipCache = new Map();
 
   return async (spec, request, manager = false) => {
     const incoming = new URL(request?.url || spec.path, base);
@@ -61,7 +62,20 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch, { respon
       const responseHeaders = new Headers(result.headers);
       responseHeaders.delete('content-length');
       responseHeaders.set('content-encoding', 'gzip');
-      return new Response(method === 'HEAD' ? null : gzipSync(Buffer.from(await result.arrayBuffer())), { headers: responseHeaders });
+      if (method === 'HEAD') return new Response(null, { headers: responseHeaders });
+      const etag = responseHeaders.get('etag');
+      const key = etag && incoming.pathname + '|' + etag;
+      let bytes = gzipCache.get(key);
+      if (bytes) {
+        await result.body?.cancel();
+      } else {
+        bytes = gzipSync(Buffer.from(await result.arrayBuffer()));
+        if (key) {
+          gzipCache.set(key, bytes);
+          if (gzipCache.size > 24) gzipCache.delete(gzipCache.keys().next().value);
+        }
+      }
+      return new Response(bytes, { headers: responseHeaders });
     } catch {
       return reply(503, { error: '无法连接独立销售工作台服务，请检查服务是否正在运行' });
     }
