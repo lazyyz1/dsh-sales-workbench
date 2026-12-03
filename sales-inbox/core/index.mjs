@@ -443,7 +443,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     const days = ms => Math.max(1, Math.floor(ms / DAY));
     const customers = [];
     for (const row of deals.pending(scoped)) {
-      customers.push({ kind: 'deal', personId: row.ownerId, customerId: row.customerId, order: 0,
+      customers.push({ kind: 'deal', personId: row.ownerId, customerId: row.customerId, watermark: row.evidenceId || row.at || '', order: 0,
         label: '可能成交了：' + row.customerName + (row.quote ? '，客户说「' + row.quote.slice(0, 24) + '」' : '') + '，' + (row.ownerName || '负责人') + ' 还没确认' });
     }
     for (const lead of load()) {
@@ -459,13 +459,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       const owner = lead.owner?.name || '负责人';
       const grade = gradeOf(lead);
       if (Number.isFinite(lastIn) && (!Number.isFinite(lastOut) || lastIn > lastOut) && until - lastIn > DAY) {
-        customers.push({ kind: 'unanswered', personId: lead.owner?.id, customerId: lead.id, order: /^[SA]$/.test(grade) ? 1 : 3,
+        customers.push({ kind: 'unanswered', personId: lead.owner?.id, customerId: lead.id, watermark: facts.lastIncomingAt || '', order: /^[SA]$/.test(grade) ? 1 : 3,
           label: (/^[SA]$/.test(grade) ? grade + ' 级客户 ' : '') + lead.name + ' 发来的消息 ' + days(until - lastIn) + ' 天没人回（' + owner + '）' });
         continue;
       }
       const last = Math.max(Number.isFinite(lastIn) ? lastIn : 0, Number.isFinite(lastOut) ? lastOut : 0);
       if (/^[SA]$/.test(grade) && last && until - last > 2 * DAY) {
-        customers.push({ kind: 'cold', personId: lead.owner?.id, customerId: lead.id, order: 2,
+        customers.push({ kind: 'cold', personId: lead.owner?.id, customerId: lead.id, watermark: new Date(last).toISOString(), order: 2,
           label: grade + ' 级客户 ' + lead.name + ' 已经 ' + days(until - last) + ' 天没人跟（' + owner + '）' });
       }
     }
@@ -687,6 +687,11 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     const at = Date.parse(query.asOf);
     return salesBoardProjection({ daily, radar: bossRadar, collection: () => collectionEmployees(true),
       circuitAlerts: () => devices.circuitAlerts(companyIdentity()?.tenantKey),
+      handledRadar: () => storage.doc('boss-radar-handled').get(companyIdentity()?.tenantKey || 'default') || {},
+      needsCollector: id => {
+        const member = accounts.directory?.get(id);
+        return !member || Boolean(member.wecom_user_id) || accounts.rolesFor(member).includes('sales_rep');
+      },
       syncConfig: readSyncConfig(),
       quality: quality.summaries, profile: readProfile(), reviewAllowed: can(actor, 'quality:review'),
       customerDetails: can(actor, 'customers:read'), at, dates: boardWindow(at, query.range, query.timezone).dates,
@@ -756,7 +761,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
   const handlers = new Map([
     ['/api/sales/knowledge', () => knowledge()],
-    ...['session-info', 'setup', 'ai-shadow', 'onboarding', 'business-profile', 'behavior-quality'].map(name =>
+    ...['session-info', 'setup', 'ai-shadow', 'onboarding', 'business-profile', 'behavior-quality', 'boss-radar'].map(name =>
       ['/api/sales/' + name, request => r4.handle(name, request)]),
     ['/api/sales/boss-board', request => bossBoard(request, actorContext('manager', 'manager', null,
       { tenantId: companyIdentity()?.tenantKey }))],

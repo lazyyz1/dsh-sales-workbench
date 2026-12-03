@@ -487,6 +487,26 @@ const bundle = {
         transition: border-color 140ms ease, background 140ms ease;
       }
       .bb-list-row:hover { border-color: var(--bb-line-strong); }
+      .bb-list-row.is-handled { opacity: 0.62; }
+      .bb-list-row.is-handled .bb-list-title { text-decoration: line-through; color: var(--bb-ink-muted); }
+      .bb-check-btn {
+        flex: none;
+        width: 20px;
+        height: 20px;
+        padding: 0;
+        border-radius: 6px;
+        border: 1.5px solid var(--bb-line-strong, #cbd5e1);
+        background: var(--bb-surface, #fff);
+        color: transparent;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: all 140ms ease;
+      }
+      .bb-check-btn:hover { border-color: #16a34a; background: #f0fdf4; color: #16a34a; }
+      .bb-check-btn[aria-checked="true"] { border-color: #16a34a; background: #16a34a; color: #fff; }
+      .bb-check-btn:disabled { opacity: 0.5; cursor: default; }
       .bb-list-main {
         flex: 1;
         min-width: 0;
@@ -956,6 +976,8 @@ const bundle = {
       const [focusGrade, setFocusGrade] = useState('all');
       const [memberQuery, setMemberQuery] = useState('');
       const [onlyIssues, setOnlyIssues] = useState(false);
+      const [handledOverrides, setHandledOverrides] = useState({});
+      const [radarBusy, setRadarBusy] = useState(false);
 
       const metricsById = useMemo(
         () => new Map((dept.metrics || []).map(row => [row.metricId, row])),
@@ -989,12 +1011,59 @@ const bundle = {
 
       const filteredFocus = focusRows.filter(r => focusGrade === 'all' || r.grade === focusGrade);
 
-      const alerts = dept.alerts || [];
+      const rawAlerts = dept.alerts || [];
+      const alertKeyOf = (row, idx) => row.id || (row.category + ':' + (row.personId || '') + ':' + (row.label || idx));
+      const isAlertHandled = (row, idx) => {
+        const key = alertKeyOf(row, idx);
+        return Object.hasOwn(handledOverrides, key) ? handledOverrides[key] : Boolean(row.handled);
+      };
+      async function postRadarHandled(payload) {
+        setRadarBusy(true);
+        const init = {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', accept: 'application/json' },
+          body: JSON.stringify(payload),
+        };
+        try {
+          const response = await fetch('/sales/team-api/boss-radar', init);
+          if (!response.ok && !standaloneMode && [401, 404].includes(response.status)) {
+            await fetch('/api/sales/boss-radar', init);
+          }
+        } catch { /* 保持本地已勾选状态 */ }
+        finally { setRadarBusy(false); }
+      }
+      function toggleAlertHandled(row, idx) {
+        const key = alertKeyOf(row, idx);
+        const next = !isAlertHandled(row, idx);
+        setHandledOverrides(prev => ({ ...prev, [key]: next }));
+        void postRadarHandled(next ? { action: 'mark', id: key, label: formatAlertText(row) } : { action: 'unmark', id: key });
+      }
+      function markShownHandled() {
+        const targets = shownAlerts.filter((row, idx) => !isAlertHandled(row, idx));
+        if (!targets.length) return;
+        const patch = {};
+        const items = [];
+        for (const row of targets) {
+          const key = alertKeyOf(row, 0);
+          patch[key] = true;
+          items.push({ id: key, label: formatAlertText(row) });
+        }
+        setHandledOverrides(prev => ({ ...prev, ...patch }));
+        void postRadarHandled({ action: 'mark-many', items });
+      }
       // 雷达分三类：客户（跟钱有关）→ 人 → 系统和数据
       const alertGroup = cat => ({ customer: 'customer', sla: 'customer', people: 'people', daily: 'people', quality: 'people', system: 'system', collection: 'system' })[cat] || 'people';
       const alertOrder = { customer: 0, people: 1, system: 2 };
       const alertRank = row => (row.alertKind === 'circuit-open' || (row.category === 'system' && row.severity === 'danger'))
         ? -1 : (alertOrder[alertGroup(row.category)] ?? 9);
+      const alerts = useMemo(
+        () => rawAlerts.filter((row, idx) => !isAlertHandled(row, idx)),
+        [rawAlerts, handledOverrides],
+      );
+      const handledAlerts = useMemo(
+        () => rawAlerts.filter((row, idx) => isAlertHandled(row, idx)),
+        [rawAlerts, handledOverrides],
+      );
       const sortedAlerts = useMemo(
         () => [...alerts].sort((a, b) => alertRank(a) - alertRank(b)),
         [alerts],
@@ -1004,8 +1073,11 @@ const bundle = {
         customer: alerts.filter(a => alertGroup(a.category) === 'customer').length,
         people: alerts.filter(a => alertGroup(a.category) === 'people').length,
         system: alerts.filter(a => alertGroup(a.category) === 'system').length,
-      }), [alerts]);
-      const shownAlerts = sortedAlerts.filter(a => alertFilter === 'all' || alertGroup(a.category) === alertFilter);
+        handled: handledAlerts.length,
+      }), [alerts, handledAlerts]);
+      const shownAlerts = alertFilter === 'handled'
+        ? handledAlerts
+        : sortedAlerts.filter(a => alertFilter === 'all' || alertGroup(a.category) === alertFilter);
 
       const issuePersonIds = useMemo(() => new Set(alerts.map(a => a.personId).filter(Boolean)), [alerts]);
       const filteredMembers = members.filter(m => {
@@ -1165,33 +1237,58 @@ const bundle = {
                   h(Icon, { name: alerts.length ? 'alert' : 'check', size: 15 })),
                 h('h2', null, '老板关注雷达')),
               alerts.length > 0 && h('span', { className: 'bb-pill bb-num', 'data-tone': 'orange' }, alerts.length + ' 项')),
-            alerts.length > 0 && h('div', { className: 'bb-chips', role: 'group', 'aria-label': '按预警类型筛选' },
+            (alerts.length > 0 || handledAlerts.length > 0) && h('div', { className: 'bb-chips', role: 'group', 'aria-label': '按预警类型筛选' },
               ...[
                 ['all', '全部', alertCounts.all],
                 ['customer', '客户', alertCounts.customer],
                 ['people', '人', alertCounts.people],
                 ['system', '系统', alertCounts.system],
+                ['handled', '已处理', alertCounts.handled],
               ].filter(([k, , c]) => k === 'all' || c > 0).map(([key, label, c]) =>
                 h('button', {
                   key, type: 'button', className: 'bb-chip bb-num',
                   'aria-pressed': alertFilter === key,
                   onClick: () => setAlertFilter(key),
-                }, label + ' ' + c))),
+                }, label + ' ' + c)),
+              alertFilter !== 'handled' && shownAlerts.length > 1 && h('button', {
+                type: 'button', className: 'bb-chip', disabled: radarBusy,
+                title: '把当前列表里的提醒全部打勾标为已处理',
+                onClick: markShownHandled,
+              }, '全标已处理')),
             shownAlerts.length > 0
               ? h('ul', { className: 'bb-list' },
-                ...shownAlerts.map((row, idx) => h('li', { key: row.id || row.category + row.personId + idx, className: 'bb-list-row' },
-                  h('span', { className: 'bb-dot', 'data-tone': alertDotTone(row) }),
-                  h('div', { className: 'bb-list-main' },
-                    h('span', { className: 'bb-list-title bb-alert-text', title: formatAlertText(row) }, formatAlertText(row)),
-                    row.at && h('span', { className: 'bb-list-sub bb-num' }, formatTime(row.at, timezone))),
-                  row.drilldown && h('button', {
-                    type: 'button',
-                    className: 'bb-btn-link',
-                    onClick: () => onNavigate?.(row.drilldown),
-                  }, alertAction(row.category), h(Icon, { name: 'arrowUpRight', size: 13 })))))
+                ...shownAlerts.map((row, idx) => {
+                  const done = isAlertHandled(row, idx);
+                  return h('li', { key: alertKeyOf(row, idx), className: 'bb-list-row' + (done ? ' is-handled' : '') },
+                    h('button', {
+                      type: 'button',
+                      role: 'checkbox',
+                      'aria-checked': String(done),
+                      'aria-label': done ? '恢复这条提醒' : '标记为已处理',
+                      title: done ? '点一下恢复到待处理' : '打勾标记为已处理',
+                      className: 'bb-check-btn',
+                      disabled: radarBusy,
+                      onClick: () => toggleAlertHandled(row, idx),
+                    }, h(Icon, { name: 'check', size: 12 })),
+                    h('span', { className: 'bb-dot', 'data-tone': done ? 'green' : alertDotTone(row) }),
+                    h('div', { className: 'bb-list-main' },
+                      h('span', { className: 'bb-list-title bb-alert-text', title: formatAlertText(row) }, formatAlertText(row)),
+                      row.at && h('span', { className: 'bb-list-sub bb-num' }, formatTime(row.at, timezone))),
+                    !done && row.drilldown && h('button', {
+                      type: 'button',
+                      className: 'bb-btn-link',
+                      onClick: () => onNavigate?.(row.drilldown),
+                    }, alertAction(row.category), h(Icon, { name: 'arrowUpRight', size: 13 })),
+                    done && h('button', {
+                      type: 'button',
+                      className: 'bb-btn-link',
+                      disabled: radarBusy,
+                      onClick: () => toggleAlertHandled(row, idx),
+                    }, '恢复'));
+                }))
               : h('div', { className: 'bb-empty-ok' },
                 h(Icon, { name: 'check', size: 16 }),
-                h('span', null, '今天没有要你操心的事')))),
+                h('span', null, alertFilter === 'handled' ? '暂无已处理项' : '今天没有要你操心的事')))),
 
         // Layer 3: Asymmetric 64% Sales Team Matrix + 36% S/A Focus Wall
         h('div', { className: 'bb-split-64' },
@@ -1373,7 +1470,8 @@ const bundle = {
       const departments = (board?.departments || []).filter(d => d.status !== 'forbidden');
       const activeDepts = departments.filter(d => d.status !== 'unconfigured');
       const upcomingDepts = departments.filter(d => d.status === 'unconfigured');
-      const allAlerts = (board?.alerts || []).slice(0, 8);
+      const activeAlerts = (board?.alerts || []).filter(a => !a.handled);
+      const allAlerts = activeAlerts.slice(0, 8);
       const members = board?.members || [];
       const hasAttendance = members.some(m => m.attendance && m.attendance !== 'unknown');
 
@@ -1385,7 +1483,7 @@ const bundle = {
               h('div', { className: 'bb-card-title' },
                 h('span', { className: 'bb-icon-tile', 'data-tone': 'orange' }, h(Icon, { name: 'alert', size: 15 })),
                 h('h2', null, '跨部门重点关注'),
-                h('span', { className: 'bb-pill bb-num', 'data-tone': 'orange' }, (board?.alerts?.length || 0) + ' 项'))),
+                h('span', { className: 'bb-pill bb-num', 'data-tone': 'orange' }, activeAlerts.length + ' 项'))),
             h('ul', { className: 'bb-list' }, ...allAlerts.map((a, idx) => {
               const deptObj = departments.find(d => d.department === a.department);
               const who = members.find(m => m.personId === a.personId)?.name;
@@ -1422,7 +1520,7 @@ const bundle = {
                   h('strong', { className: 'bb-num' }, m.value === null ? '—' : m.value + (m.unit ? ' ' + m.unit : '')),
                   m.note && h('small', null, m.note)))),
               h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', color: 'var(--bb-subtle)' } },
-                h('span', { className: 'bb-num' }, (dept.members?.length || 0) + ' 位成员 · ' + (dept.alerts?.length || 0) + ' 项提醒'),
+                h('span', { className: 'bb-num' }, (dept.members?.length || 0) + ' 位成员 · ' + (dept.alerts || []).filter(a => !a.handled).length + ' 项提醒'),
                 dept.watermark && h('span', { className: 'bb-num' }, '截至 ' + formatClock(dept.watermark, timezone))));
           }),
 

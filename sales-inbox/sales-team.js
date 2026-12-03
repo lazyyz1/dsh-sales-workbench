@@ -113,8 +113,8 @@ async function enterWorkbench(openConnectionGuide = false) {
     await openWorkbench(data);
     return;
   }
-  if (setup && (!setup.linked || setup.bindingStatus === 'mismatch')) {
-    await showWeCom(setup);
+  if (setup && (params.get('bind') === '1' || (!setup.linked && !data.wecomOptional) || setup.bindingStatus === 'mismatch')) {
+    await showWeCom({ ...setup, wecomOptional: Boolean(data.wecomOptional) });
     return;
   }
   const pairingId = params.get('collectorPair');
@@ -182,11 +182,15 @@ async function showWeCom(setup) {
   } else if (!canChoose) {
     next = '<p>请联系管理员配置企微客户联系。</p>';
   }
+  const optionalHint = setup.wecomOptional && !setup.linked && setup.bindingStatus !== 'mismatch'
+    ? '<p class="login-subtitle">老板 / 管理层无需绑定企业微信采集，可直接查看老板看板和销售工作台；如需采集本人企微聊天再绑定即可。</p>' +
+      '<button class="primary" data-action="enter-workbench">暂不绑定，直接进入工作台</button>'
+    : '';
   app.innerHTML = '<section class="sales-login wecom-login" aria-labelledby="wecom-login-title">' +
     '<h1 id="wecom-login-title">绑定企业微信</h1><p class="login-subtitle">' +
     (setup.hasFeishu ? '公司飞书已登录 · ' : '当前工作台账号 · ') + escape(setup.feishuName) + '</p>' +
     details + (setup.message ? '<p role="status">' + escape(setup.message) + '</p>' : '') +
-    next + '<div id="wecom-qr" role="status"></div>' +
+    optionalHint + next + '<div id="wecom-qr" role="status"></div>' +
     (canChoose ? '<div id="wecom-members" aria-live="polite">正在读取企微成员…</div>' : '') +
     '<button class="wecom-back" data-action="switch-feishu">退出</button>' +
     '</section>';
@@ -312,7 +316,14 @@ app.addEventListener('click', event => {
       await enterWorkbench();
     }
   });
-  if (action === 'enter-workbench') void run(enterWorkbench);
+  if (action === 'enter-workbench') void run(async () => {
+    const url = new URL(window.location.href);
+    if (url.searchParams.has('bind')) {
+      url.searchParams.delete('bind');
+      window.history.replaceState(null, '', url.pathname + url.search + url.hash);
+    }
+    await enterWorkbench();
+  });
   if (action === 'switch-feishu') void run(async () => { await request('logout', {}); showLogin(); });
 });
 window.addEventListener('sales-binding-required', () => void run(async () => showWeCom(await request('wecom-status'))));

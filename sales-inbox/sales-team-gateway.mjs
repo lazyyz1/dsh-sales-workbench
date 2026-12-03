@@ -24,6 +24,7 @@ const salesPaths = new Map([
   ['/sales/team-api/boss-board', ['GET']],
   ['/sales/team-api/boss-board-sales', ['GET']],
   ['/sales/team-api/behavior-quality', ['GET', 'POST']],
+  ['/sales/team-api/boss-radar', ['GET', 'POST']],
   ['/sales/team-api/business-profile', ['GET', 'POST']],
   ['/sales/team', ['GET', 'HEAD']],
   ['/sales/team-static/sales-team.js', ['GET', 'HEAD']],

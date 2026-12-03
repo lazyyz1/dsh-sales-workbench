@@ -7,7 +7,7 @@ import { assertActorCurrent, can, withBrowserWrite } from './authorization.mjs';
 const names = {
   'connection-status': ['GET', 'POST'], 'team-login': ['GET', 'POST'],
   'first-backfill': ['GET'], 'first-backfill-team': ['GET', 'POST'], 'session-info': ['GET'], setup: ['GET', 'POST'], 'ai-shadow': ['GET', 'POST'], onboarding: ['GET'],
-  'business-profile': ['GET', 'POST'], 'behavior-quality': ['GET', 'POST'],
+  'business-profile': ['GET', 'POST'], 'behavior-quality': ['GET', 'POST'], 'boss-radar': ['GET', 'POST'],
 };
 const errorReply = (status, error, code) => reply(status, { error, code });
 export const isR4Endpoint = name => Object.hasOwn(names, name);
@@ -68,7 +68,8 @@ export function createR4Routes({ teamMembers = () => [], leadsFor = () => [], se
     const { message, error } = collectorProgress({ status, current, pairing, expired: Boolean(id && !installed) });
     const installMessage = inline?.phase === 'waiting' ? '打开浏览器下载的安装文件，安装后这里会自动继续。' :
       inline?.phase === 'expired' ? '这次安装请求已失效，请重新下载。' : null;
-    return { canEnterWorkbench: Boolean(bound), ...(batch && { batch: firstBackfill.view(batch, false) }), ...(inline && { installPhase: inline.phase }), steps: [
+    const bossOrManager = Boolean(person && (can(session?.actor, 'boss:board') || (session?.actor && session.actor.dataScope !== 'SELF')));
+    return { canEnterWorkbench: Boolean(bound || bossOrManager), ...(batch && { batch: firstBackfill.view(batch, false) }), ...(inline && { installPhase: inline.phase }), steps: [
       { id: 'feishu', status: person ? 'done' : 'todo', message: '', action: person ? null : { type: 'login', url: '/sales/team' } },
       { id: 'wecom', status, message: binding.message || (status === 'todo' ? '请绑定你的企业微信账号' :
         status === 'mismatch' ? wecomMismatchMessage : status === 'pending-verify' ? '已绑定，等待本机核验' : ''),
@@ -94,7 +95,7 @@ export function createR4Routes({ teamMembers = () => [], leadsFor = () => [], se
     // 主管可以看「业务规则」「AI 怎么判断」，但只有超级管理员能改
     const readOnlyView = request.method === 'GET' && ['business-profile', 'ai-shadow'].includes(endpoint) && can(session?.actor, 'customers:read') &&
       session?.actor?.dataScope === 'ALL';
-    if (!trustedHarness && !readOnlyView && !['session-info', 'onboarding', 'first-backfill', 'behavior-quality'].includes(endpoint)) {
+    if (!trustedHarness && !readOnlyView && !['session-info', 'onboarding', 'first-backfill', 'behavior-quality', 'boss-radar'].includes(endpoint)) {
       if (!can(session.actor, 'settings:manage')) return errorReply(403, '请使用管理员账号操作', 'ADMIN_ONLY');
       if (session.wecomSetup?.bindingStatus === 'mismatch') {
         return errorReply(403, session.wecomSetup.message, 'WECOM_VERIFICATION_REQUIRED');
@@ -102,6 +103,44 @@ export function createR4Routes({ teamMembers = () => [], leadsFor = () => [], se
     }
     const role = trustedHarness ? 'manager' : session.role === 'owner' ? 'admin' : session.role;
     try {
+      if (endpoint === 'boss-radar') {
+        if (!trustedHarness && !can(session?.actor, 'boss:board')) return errorReply(403, '需要老板看板权限', 'BOSS_BOARD_REQUIRED');
+        const tenant = session?.actor?.tenantId || (session?.person && accounts.directory.get(session.person.id)?.feishu_tenant) ||
+          accounts.members().find(row => row.feishu_tenant)?.feishu_tenant || 'default';
+        const doc = storage.doc('boss-radar-handled');
+        const readMap = () => (storage.readOnly && !storage.sqlite ? {} : doc.get(tenant) || {});
+        if (request.method === 'GET') return reply(200, { handled: readMap() });
+        if (storage.readOnly) return errorReply(503, storage.unavailable().message, 'STORAGE_READ_ONLY');
+        const body = await readBody(request, 65536);
+        assertActorCurrent(session?.actor);
+        const actorName = session?.person?.name || '管理员';
+        const next = await withBrowserWrite(session?.actor, () => storage.transaction(() => {
+          const current = { ...readMap() };
+          const stamp = new Date().toISOString();
+          const validId = value => typeof value === 'string' && value.trim().length > 0 && value.length <= 240;
+          if (body?.action === 'mark') {
+            if (!validId(body.id)) throw new RequestError(400, '缺少有效的预警编号');
+            current[body.id] = { at: stamp, by: actorName, label: String(body.label || '').slice(0, 160) };
+          } else if (body?.action === 'mark-many') {
+            if (!Array.isArray(body.items) || !body.items.length || body.items.length > 200) throw new RequestError(400, '请选择有效的预警项');
+            for (const item of body.items) {
+              if (validId(item?.id)) current[item.id] = { at: stamp, by: actorName, label: String(item.label || '').slice(0, 160) };
+            }
+          } else if (body?.action === 'unmark') {
+            if (!validId(body.id)) throw new RequestError(400, '缺少有效的预警编号');
+            delete current[body.id];
+          } else if (body?.action === 'clear-all') {
+            for (const key of Object.keys(current)) delete current[key];
+          } else {
+            throw new RequestError(400, '请选择有效的雷达处理操作');
+          }
+          const trimmed = Object.fromEntries(Object.entries(current)
+            .sort(([, a], [, b]) => String(b?.at || '').localeCompare(String(a?.at || ''))).slice(0, 500));
+          doc.set(tenant, trimmed);
+          return trimmed;
+        }));
+        return reply(200, { ok: true, count: Object.keys(next).length, handled: next });
+      }
       if (endpoint.startsWith('first-backfill')) {
         if (!session?.person || !can(session.actor, 'customers:read')) return errorReply(403, '请使用销售工作台账号', 'SALES_LOGIN_REQUIRED');
         const person = session.person;

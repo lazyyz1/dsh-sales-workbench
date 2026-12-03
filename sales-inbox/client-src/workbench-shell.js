@@ -369,10 +369,15 @@
       const format = current?.id === 'installer' && current.action?.format;
       const file = format && current.action;
       const device = steps.find(step => step.id === 'collector')?.device;
+      const wecomDone = stepDone(steps.find(step => step.id === 'wecom') || {});
       return h('main', { className: 'sales-onboarding', 'aria-label': '员工首次登录' },
         h('div', { className: 'sales-onboarding-inner' },
           h('header', null, h('h1', null, complete ? '开通完成' : '欢迎' + (name ? '，' + name : '')),
-            caption(complete ? '这台电脑已完成首次同步。' : canEnterWorkbench ? (device ? '电脑已配对，可以先使用工作台。' : '已绑定企微，可以先使用工作台，稍后在设置里配对电脑。') : '还差 ' + remaining + ' 步就能开始使用。')),
+            caption(complete ? '这台电脑已完成首次同步。'
+              : canEnterWorkbench ? (device ? '电脑已配对，可以先使用工作台。'
+                : wecomDone ? '已绑定企微，可以先使用工作台，稍后在设置里配对电脑。'
+                  : '老板 / 管理员无需绑定企业微信采集，可直接进入工作台查看老板看板与销售数据；如需采集本人企微聊天再按下方步骤操作即可。')
+                : '还差 ' + remaining + ' 步就能开始使用。')),
           h('ol', { className: 'sales-items sales-onboarding-steps' },
             ...steps.map((step, index) => {
               const [title, description] = onboardingLabels[step.id] || [step.id, ''];
@@ -404,7 +409,7 @@
           complete ? button('进入销售工作台', { ...primary, onClick: onEnter })
             : h('div', { className: 'sales-actions' }, quietButton('刷新开通状态', { onClick: onRetry }),
               onConnection && quietButton('设备管理', { onClick: onConnection }),
-              canEnterWorkbench ? button(device ? '先进入工作台（后台继续自动采集）' : '先进入工作台', { ...primary, onClick: onEnter })
+              canEnterWorkbench ? button(device ? '先进入工作台（后台继续自动采集）' : wecomDone ? '先进入工作台' : '跳过采集，直接进入工作台', { ...primary, onClick: onEnter })
                 : onBack && quietButton('返回工作台', { onClick: onBack }), quietButton('退出登录', { onClick: onClose }))));
     }
 

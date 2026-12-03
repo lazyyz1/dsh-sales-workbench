@@ -1,3 +1,4 @@
+import { createHash } from 'node:crypto';
 import { assertActorCurrent, can, canAccessOwner } from './authorization.mjs';
 import { dateInTimezone, shiftBusinessDate } from '../business-clock.mjs';
 import { reply } from '../core/http.mjs';
@@ -112,9 +113,12 @@ const funnel = [
 ];
 const minuteValue = value => Math.round(value / 6000) / 10;
 
-export function salesBoardProjection({ daily, radar, collection, circuitAlerts, syncConfig, quality, profile, reviewAllowed, customerDetails, at, dates, scoped }) {
+export function salesBoardProjection({ daily, radar, collection, circuitAlerts, handledRadar, needsCollector, syncConfig, quality, profile, reviewAllowed, customerDetails, at, dates, scoped }) {
   const collectorCfg = normalizeCollectorSettings(syncConfig);
   const { reports, people, focus } = daily.aggregate(dates, scoped);
+  const todayKey = dateInTimezone(at, profile.timezone);
+  const keyHash = text => createHash('sha256').update(String(text || '')).digest('hex').slice(0, 12);
+  const handledMap = (typeof handledRadar === 'function' ? handledRadar() : handledRadar) || {};
   const samples = reports.flatMap(row => row.firstResponseSamples).sort((a, b) => a - b);
   const n = samples.length;
   const sum = (get, rows = reports) => rows.reduce((total, row) => total + (get(row) || 0), 0);
@@ -136,7 +140,8 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
   const clip = text => String(text).slice(0, 160);
   const md = ms => { const d = new Date(ms); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
   for (const row of extra.customers) {
-    alerts.push({ category: 'customer', severity: 'danger', personId: row.personId, label: clip(row.label),
+    alerts.push({ id: 'radar:customer:' + (row.kind || 'item') + ':' + row.customerId + ':' + (row.watermark || todayKey),
+      category: 'customer', severity: 'danger', personId: row.personId, label: clip(row.label),
       drilldown: { target: 'sales.customer', ref: row.customerId } });
   }
   const brokenSync = [];
@@ -148,16 +153,20 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
     const online = source?.paired === false ? false :
       Number.isFinite(heartbeat) ? at - heartbeat <= Math.max(source.interval || 10, 1) * 2 * 60000 : null;
     const overdue = sum(row => row.firstResponse?.overdue, window);
-    if (overdue && collectorCfg.firstResponseAlerts) alerts.push({ category: 'customer', severity: 'danger', personId: person.id, count: overdue,
+    if (overdue && collectorCfg.firstResponseAlerts) alerts.push({ id: 'radar:sla:' + person.id + ':' + todayKey + ':' + overdue,
+      category: 'customer', severity: 'danger', personId: person.id, count: overdue,
       label: clip(person.name + ' 有 ' + overdue + ' 位新客户首响超时'), drilldown: { target: 'sales.first-response' } });
     const late = today?.overdue || 0;
-    if (late) alerts.push({ category: 'people', severity: 'warning', personId: person.id, count: late,
+    if (late) alerts.push({ id: 'radar:late:' + person.id + ':' + todayKey + ':' + late,
+      category: 'people', severity: 'warning', personId: person.id, count: late,
       label: clip(person.name + ' 有 ' + late + ' 位客户过了约定的日子还没跟'), drilldown: { target: 'sales.team' } });
     if (source?.circuitOpen) {
       brokenSync.push(person.name + '（已触发安全熔断）');
     } else if (source && (source.freshness === 'stale' || source.pendingRepair)) {
       brokenSync.push(person.name + (Number.isFinite(source.evidenceCutoffAt) ? '（停在 ' + md(source.evidenceCutoffAt) + '）' : ''));
-    } else if (!source && person.status === 'active') brokenSync.push(person.name + '（还没装同步助手）');
+    } else if (!source && person.status === 'active' && (!needsCollector || needsCollector(person.id))) {
+      brokenSync.push(person.name + '（还没装同步助手）');
+    }
     return { personId: person.id, name: person.name, attendance: 'unknown', deviceOnline: online, lastSyncAt: iso(source?.lastSuccessAt),
       circuitOpen: Boolean(source?.circuitOpen), freshness: source?.freshness || null,
       businessActivity: { followed: sum(row => row.followed, window), phoneCalls: sum(row => row.phoneCalls, window),
@@ -165,11 +174,12 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
   });
   // 昨天的日报没交（今天的到下班才交，白天不提醒）
   try {
-    const yesterday = shiftBusinessDate(dateInTimezone(at, profile.timezone), -1);
+    const yesterday = shiftBusinessDate(todayKey, -1);
     const previous = daily.aggregate([yesterday], scoped).reports.at(-1);
     for (const row of previous?.activity || []) {
       const person = current.find(item => item.id === row.id);
-      if (person && row.hasBusiness && !row.receipt) alerts.push({ category: 'people', severity: 'warning', personId: person.id,
+      if (person && row.hasBusiness && !row.receipt) alerts.push({ id: 'radar:daily:' + person.id + ':' + yesterday,
+        category: 'people', severity: 'warning', personId: person.id,
         label: clip(person.name + ' 昨天的日报还没交'), drilldown: { target: 'sales.daily' } });
     }
   } catch { /* 昨天的日报算不出来就先不提醒 */ }
@@ -185,12 +195,19 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
     alerts.push({ id: item.id, alertKind: 'circuit-open', at: iso(item.trippedAt), category: 'system', severity: 'danger', personId: item.personId,
       label: clip(label), drilldown: { target: 'sales.device' } });
   }
-  if (extra.denied.length) alerts.push({ category: 'system', severity: 'info',
+  if (extra.denied.length) alerts.push({ id: 'radar:system:denied:' + keyHash([...extra.denied].sort().join('|')),
+    category: 'system', severity: 'info',
     label: clip('企微账号没开「客户联系」权限，他们的新客户进不来：' + extra.denied.join('、')), drilldown: { target: 'sales.device' } });
-  if (brokenSync.length) alerts.push({ category: 'system', severity: 'info',
+  if (brokenSync.length) alerts.push({ id: 'radar:system:sync:' + keyHash([...brokenSync].sort().join('|')),
+    category: 'system', severity: 'info',
     label: clip(brokenSync.length + ' 人的聊天同步断了，他们的数据可能不准：' + brokenSync.join('、')), drilldown: { target: 'sales.team' } });
-  if (extra.pendingLogin.length) alerts.push({ category: 'system', severity: 'info',
+  if (extra.pendingLogin.length) alerts.push({ id: 'radar:system:login:' + keyHash([...extra.pendingLogin].sort().join('|')),
+    category: 'system', severity: 'info',
     label: clip(extra.pendingLogin.length + ' 人还没登录工作台：' + extra.pendingLogin.join('、')), drilldown: { target: 'sales.team' } });
+  const decoratedAlerts = alerts.map(row => {
+    const entry = row.id && handledMap[row.id];
+    return entry ? { ...row, handled: true, handledAt: entry.at } : row;
+  });
   const definition = '按当时负责的销售来算，和日报一致';
   const factSources = { newLeads: 'lead', sales: 'sale', payments: 'payment' };
   const funnelMetric = (key, label, metricId = 'sales.funnel.' + key) => {
@@ -210,6 +227,6 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
   const delayed = activeCircuit.some(item => item.scope === 'global') || members.some(member => member.circuitOpen || member.freshness === 'stale') ||
     synced.length < current.length;
   return { label: profile.departmentName, watermark, coverage: { observed: synced.length, expected: current.length,
-    sources: latest?.preview.coverage || {} }, status: delayed ? 'delayed' : 'ok', metrics, alerts, members,
+    sources: latest?.preview.coverage || {} }, status: delayed ? 'delayed' : 'ok', metrics, alerts: decoratedAlerts, members,
     ...(customerDetails && { focus }) };
 }

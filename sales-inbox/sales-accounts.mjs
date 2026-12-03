@@ -173,7 +173,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     const actor = currentSession(session);
     const admin = directory.get(actor);
     const roles = directory.access(actor).roles;
-    if (!can(actorContext(actor, roles ?? admin.role), permission) || (!roles && wecomBindingStatus(admin) !== 'verified')) {
+    if (!can(actorContext(actor, roles ?? admin.role), permission) || (!roles && !['todo', 'verified'].includes(wecomBindingStatus(admin)))) {
       throw new RequestError(403, '请使用管理员账号操作');
     }
     return actor;
@@ -310,7 +310,8 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     };
     if (endpoint === 'wecom-status' && request.method === 'GET' && setup) {
       return json({ ...setup, ...(session.roles && { salesAccess: can(actor, 'customers:read') }),
-        ...(can(actor, 'boss:board') && { bossBoard: true }) });
+        ...(can(actor, 'boss:board') && { bossBoard: true }),
+        wecomOptional: actor.dataScope !== 'SELF' });
     }
     if (endpoint === 'view-mode') {
       if (!enableSalesView) return json({ error: '销售视角未开放' }, 404);
@@ -334,7 +335,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       ...(endpoint === 'customers' && r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role)),
       error: '请先绑定企业微信', code: 'WECOM_BINDING_REQUIRED',
     }, 409);
-    if (!session.roles && accounts.directory && !setup?.linked &&
+    if (!session.roles && accounts.directory && !setup?.linked && actor.dataScope === 'SELF' &&
         ['people', 'notify-settings', 'followup-settings'].includes(endpoint)) return bindingRequired();
     if (endpoint === 'people') {
       if (request.method === 'GET' && !can(actor, 'people:manage') && can(actor, 'hr:people:read') && actor.tenantId) {
@@ -398,15 +399,18 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     if (endpoint === 'customers' && request.method === 'GET' && url.searchParams.get('view') === 'bootstrap') {
       const hasBoard = can(actor, 'boss:board');
       const manager = actor.dataScope !== 'SELF';
-      const boardOnly = hasBoard && Boolean(setup && (!setup.linked || setup.bindingStatus === 'mismatch'));
+      const wecomMismatch = setup?.bindingStatus === 'mismatch';
+      const wecomOptional = Boolean(manager && !wecomMismatch);
+      const wecomRequired = Boolean(accounts.directory && setup && ((!setup.linked && !manager) || wecomMismatch));
+      const boardOnly = hasBoard && (!can(actor, 'customers:read') || wecomRequired);
       const salesAccess = can(actor, 'customers:read') && !boardOnly;
-      const usable = salesAccess && (!accounts.directory || setup?.linked && setup.bindingStatus !== 'mismatch' &&
-        (manager || setup.bindingStatus === 'verified'));
+      const usable = salesAccess && (!accounts.directory || wecomOptional ||
+        (setup?.linked && !wecomMismatch && setup.bindingStatus === 'verified'));
       const uploadDaily = Boolean(usable && canWriteOwner(actor, session.person.id));
       const collection = uploadDaily ? collectionFor?.(session.person.id, session.identity?.tenantKey) : null;
       const settingsAdmin = can(actor, 'settings:manage');
       const role = usable ? manager ? 'owner' : session.role : settingsAdmin ? 'admin' : session.role;
-      return json({ ...r4?.sessionInfo(role), bootstrap: true, boardOnly, wecomSetup: setup,
+      return json({ ...r4?.sessionInfo(role), bootstrap: true, boardOnly, wecomOptional, wecomSetup: setup,
         wecomBindingStatus: setup?.bindingStatus, wecomMessage: setup?.message,
         person: { ...session.person, role, feishuBound: true, capabilities: { viewTeam: Boolean(usable && manager), uploadDaily } },
         ...(canSwitchView && { viewMode: salesView ? 'sales' : 'admin' }),
@@ -447,8 +451,8 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       if (endpoint === 'wecom-confirm') return wecomLogin.confirm(session);
       if (endpoint === 'wecom-select') return wecomLogin.select(session, (await request.json())?.userId);
     }
-    if (accounts.directory && !setup?.linked) return bindingRequired();
     const manager = actor.dataScope !== 'SELF';
+    if (accounts.directory && !setup?.linked && !manager) return bindingRequired();
     if (setup?.linked && (setup.bindingStatus === 'mismatch' || (!manager && setup.bindingStatus !== 'verified'))) {
       const state = { wecomBindingStatus: setup.bindingStatus, wecomMessage: setup.message };
       if (endpoint === 'customers' && request.method === 'GET') return json({

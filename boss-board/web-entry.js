@@ -101,14 +101,18 @@ function renderMembersTable(members) {
 }
 
 function renderAlertsSection(alerts, memberMap, title) {
-  if (!alerts?.length) return '';
+  const active = (alerts || []).filter(a => !a.handled && !state.handled?.[a.id]);
+  if (!active.length) return '';
   return `<section style="background:#fff;border:1px solid rgba(15,17,21,.09);border-radius:16px;padding:18px 20px;display:grid;gap:8px">
-    <h2 style="margin:0;font-size:15px">${esc(title)}（${alerts.length}）</h2>
-    ${alerts.slice(0, 12).map(a => {
+    <h2 style="margin:0;font-size:15px">${esc(title)}（${active.length}）</h2>
+    ${active.slice(0, 12).map(a => {
       const href = a.drilldown?.webHref;
       const text = renderAlertText(a, memberMap);
       return `<div style="display:flex;justify-content:space-between;align-items:center;gap:10px;padding:8px 10px;border-radius:10px;background:#f8f9fb;font-size:13px">
-        <span>${esc(text)}</span>
+        <span style="display:flex;align-items:center;gap:8px">
+          ${a.id ? `<button type="button" data-handle-alert="${esc(a.id)}" data-handle-label="${esc(text)}" title="标记为已处理" style="width:20px;height:20px;border-radius:6px;border:1.5px solid rgba(15,17,21,.22);background:#fff;cursor:pointer;display:inline-flex;align-items:center;justify-content:center;padding:0;flex:none">✓</button>` : ''}
+          <span>${esc(text)}</span>
+        </span>
         ${href ? `<a href="${esc(href)}" style="color:#2f66e0;text-decoration:none;white-space:nowrap">查看 ↗</a>` : ''}
       </div>`;
     }).join('')}
@@ -251,6 +255,17 @@ function render() {
   root.querySelectorAll('[data-tab]').forEach(btn => btn.addEventListener('click', () => {
     state.tab = btn.dataset.tab;
     render();
+  }));
+  root.querySelectorAll('[data-handle-alert]').forEach(btn => btn.addEventListener('click', () => {
+    const id = btn.dataset.handleAlert;
+    if (!id) return;
+    state.handled = { ...(state.handled || {}), [id]: true };
+    render();
+    void fetch('/sales/team-api/boss-radar', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json', accept: 'application/json' },
+      body: JSON.stringify({ action: 'mark', id, label: btn.dataset.handleLabel || '' }),
+    }).catch(() => {});
   }));
 }
 

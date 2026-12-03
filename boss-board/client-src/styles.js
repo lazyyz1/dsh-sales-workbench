@@ -479,6 +479,26 @@
         transition: border-color 140ms ease, background 140ms ease;
       }
       .bb-list-row:hover { border-color: var(--bb-line-strong); }
+      .bb-list-row.is-handled { opacity: 0.62; }
+      .bb-list-row.is-handled .bb-list-title { text-decoration: line-through; color: var(--bb-ink-muted); }
+      .bb-check-btn {
+        flex: none;
+        width: 20px;
+        height: 20px;
+        padding: 0;
+        border-radius: 6px;
+        border: 1.5px solid var(--bb-line-strong, #cbd5e1);
+        background: var(--bb-surface, #fff);
+        color: transparent;
+        display: inline-flex;
+        align-items: center;
+        justify-content: center;
+        cursor: pointer;
+        transition: all 140ms ease;
+      }
+      .bb-check-btn:hover { border-color: #16a34a; background: #f0fdf4; color: #16a34a; }
+      .bb-check-btn[aria-checked="true"] { border-color: #16a34a; background: #16a34a; color: #fff; }
+      .bb-check-btn:disabled { opacity: 0.5; cursor: default; }
       .bb-list-main {
         flex: 1;
         min-width: 0;

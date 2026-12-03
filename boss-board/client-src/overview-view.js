@@ -2,7 +2,8 @@
       const departments = (board?.departments || []).filter(d => d.status !== 'forbidden');
       const activeDepts = departments.filter(d => d.status !== 'unconfigured');
       const upcomingDepts = departments.filter(d => d.status === 'unconfigured');
-      const allAlerts = (board?.alerts || []).slice(0, 8);
+      const activeAlerts = (board?.alerts || []).filter(a => !a.handled);
+      const allAlerts = activeAlerts.slice(0, 8);
       const members = board?.members || [];
       const hasAttendance = members.some(m => m.attendance && m.attendance !== 'unknown');
 
@@ -14,7 +15,7 @@
               h('div', { className: 'bb-card-title' },
                 h('span', { className: 'bb-icon-tile', 'data-tone': 'orange' }, h(Icon, { name: 'alert', size: 15 })),
                 h('h2', null, '跨部门重点关注'),
-                h('span', { className: 'bb-pill bb-num', 'data-tone': 'orange' }, (board?.alerts?.length || 0) + ' 项'))),
+                h('span', { className: 'bb-pill bb-num', 'data-tone': 'orange' }, activeAlerts.length + ' 项'))),
             h('ul', { className: 'bb-list' }, ...allAlerts.map((a, idx) => {
               const deptObj = departments.find(d => d.department === a.department);
               const who = members.find(m => m.personId === a.personId)?.name;
@@ -51,7 +52,7 @@
                   h('strong', { className: 'bb-num' }, m.value === null ? '—' : m.value + (m.unit ? ' ' + m.unit : '')),
                   m.note && h('small', null, m.note)))),
               h('div', { style: { display: 'flex', justifyContent: 'space-between', alignItems: 'center', fontSize: '12px', color: 'var(--bb-subtle)' } },
-                h('span', { className: 'bb-num' }, (dept.members?.length || 0) + ' 位成员 · ' + (dept.alerts?.length || 0) + ' 项提醒'),
+                h('span', { className: 'bb-num' }, (dept.members?.length || 0) + ' 位成员 · ' + (dept.alerts || []).filter(a => !a.handled).length + ' 项提醒'),
                 dept.watermark && h('span', { className: 'bb-num' }, '截至 ' + formatClock(dept.watermark, timezone))));
           }),
 

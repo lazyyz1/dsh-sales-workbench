@@ -11,6 +11,7 @@ export const routeSpecs = [
   manager('ai-shadow', 'GET', 'POST'),
   manager('business-profile', 'GET', 'POST'),
   manager('behavior-quality', 'GET', 'POST'),
+  manager('boss-radar', 'GET', 'POST'),
   manager('boss-board', 'GET'),
   manager('onboarding', 'GET'),
   manager('daily', 'GET', 'POST'),
