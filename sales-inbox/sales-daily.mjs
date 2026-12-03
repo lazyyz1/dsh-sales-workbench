@@ -542,11 +542,11 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       row.evidenceCutoffAt >= dateTime(date, cutoff));
   }
 
-  async function uploadDaily(person, date, today, actor, { mode, cutoff } = {}) {
+  async function uploadDaily(person, date, today, actor, { mode, cutoff, allowPending = false, notify = true } = {}) {
     const frozen = uploadSnapshot(person, date, today);
     const targetVersion = uploadTargetVersion?.();
     const businessRevision = readProfile?.().revision;
-    if (mode !== 'withdrawn' && pendingCount(frozen.metrics)) throw new DailyError(409, '还有待确认事项，请核对后再上传');
+    if (mode !== 'withdrawn' && !allowPending && pendingCount(frozen.metrics)) throw new DailyError(409, '还有待确认事项，请核对后再上传');
     function validateSnapshot() {
       assertActorCurrent(actor);
       const roster = peopleFor(loadLeads().filter(includeLead));
@@ -560,8 +560,178 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       }
     }
     const receipt = await dailyUpload.upload(person, date, () => frozen, { beforeWrite: validateSnapshot, mode });
-    const groupNotice = mode === 'withdrawn' ? undefined : await notifyDaily?.(person, date, receipt);
+    const groupNotice = mode === 'withdrawn' || !notify ? undefined : await notifyDaily?.(person, date, receipt);
     return { receipt, ...(groupNotice && { groupNotice }) };
+  }
+
+  function backfillScope(today, { from, to, personIds } = {}) {
+    const leads = loadLeads().filter(includeLead);
+    const filterSet = Array.isArray(personIds) && personIds.length ? new Set(personIds.map(String)) : null;
+    const people = peopleFor(leads).filter(person => person.id !== 'manager' && (!filterSet || filterSet.has(person.id)));
+    const active = new Set();
+    const addDate = value => {
+      if (!value) return;
+      const day = validDate(value) ? value : dateFor(value);
+      if (day && validDate(day) && day <= today) active.add(day);
+    };
+    const preview = personnel(leads, people, today, today, () => true);
+    for (const day of preview.dates || []) addDate(day);
+    for (const lead of leads) {
+      addDate(lead.enteredAt);
+      addDate(lead.createdAt);
+      addDate(lead.wecom?.addedAt);
+      for (const event of lead.events || []) addDate(event.occurredAt || event.at);
+    }
+    const allDates = [...active].sort();
+    const earliestDate = allDates[0] || today;
+    const resolvedFrom = from && from !== 'auto' ? from : earliestDate;
+    const resolvedTo = to && to !== 'auto' ? to : today;
+    if (!validDate(resolvedFrom) || !validDate(resolvedTo) || resolvedFrom > resolvedTo || resolvedTo > today) {
+      throw new DailyError(400, '请选择有效的历史补传日期范围');
+    }
+    const dates = allDates.filter(day => day >= resolvedFrom && day <= resolvedTo);
+    return { leads, people, earliestDate, from: resolvedFrom, to: resolvedTo, dates };
+  }
+
+  function backfillPreview(today, options = {}) {
+    return withReadProjectionSync(() => {
+      const { people, earliestDate, from, to, dates } = backfillScope(today, options);
+      const includePending = options.includePending !== false;
+      const personIds = new Set(people.map(person => person.id));
+      const { reports } = aggregate(dates, id => personIds.has(id));
+      let totalRows = 0;
+      let toUpload = 0;
+      let alreadySynced = 0;
+      let skippedLocked = 0;
+      let skippedPending = 0;
+      const byPerson = new Map();
+      const activeDates = [];
+      for (let index = 0; index < dates.length; index++) {
+        const date = dates[index];
+        let dateHasRows = false;
+        for (const row of reports[index]?.activity || []) {
+          if (!row.hasBusiness && !row.receipt) continue;
+          dateHasRows = true;
+          totalRows++;
+          const stat = byPerson.get(row.id) || { id: row.id, name: row.name, total: 0, toUpload: 0, synced: 0 };
+          stat.total++;
+          if (['manual', 'withdrawn'].includes(row.receipt?.mode)) {
+            skippedLocked++;
+          } else if (row.receipt && row.syncState === 'synced') {
+            alreadySynced++;
+            stat.synced++;
+          } else if (!includePending && row.needsConfirmation > 0) {
+            skippedPending++;
+          } else {
+            toUpload++;
+            stat.toUpload++;
+          }
+          byPerson.set(row.id, stat);
+        }
+        if (dateHasRows) activeDates.push(date);
+      }
+      return {
+        configured: Boolean(dailyUpload && canUpload()),
+        earliestDate,
+        from,
+        to,
+        activeDates,
+        totalDays: activeDates.length,
+        totalRows,
+        toUpload,
+        alreadySynced,
+        skippedLocked,
+        skippedPending,
+        people: [...byPerson.values()].sort((a, b) => b.toUpload - a.toUpload || b.total - a.total),
+      };
+    });
+  }
+
+  async function runDailyBackfill(today, actor, { from, to, cursorDate, personIds, includePending = true, notify = false, maxUploads = 15, pacingMs = 120 } = {}) {
+    if (!dailyUpload || !canUpload()) throw new DailyError(503, '飞书日报上传尚未配置');
+    if (leadBusy()) throw new DailyError(409, '客户资料正在更新，请稍后再补传');
+    const limit = Math.max(1, Math.min(50, Number.isFinite(Number(maxUploads)) ? Math.floor(Number(maxUploads)) : 15));
+    const pace = Math.max(0, Math.min(1000, Number.isFinite(Number(pacingMs)) ? Math.floor(Number(pacingMs)) : 120));
+    const scope = withReadProjectionSync(() => backfillScope(today, { from, to, personIds }));
+    const personSet = new Set(scope.people.map(person => person.id));
+    const startCursor = cursorDate && validDate(cursorDate) ? cursorDate : scope.from;
+    const pendingDates = scope.dates.filter(day => day >= startCursor && day <= scope.to);
+    let uploaded = 0;
+    let skippedSynced = 0;
+    let skippedLocked = 0;
+    let skippedPending = 0;
+    let failed = 0;
+    const processedDates = [];
+    const details = [];
+    const errors = [];
+    let nextDate = null;
+    let stoppedEarly = false;
+
+    for (let i = 0; i < pendingDates.length; i++) {
+      const date = pendingDates[i];
+      const report = withReadProjectionSync(() => aggregate([date], id => personSet.has(id)).reports[0]);
+      const rows = (report?.activity || []).filter(row => row.hasBusiness || row.receipt);
+      for (const row of rows) {
+        if (['manual', 'withdrawn'].includes(row.receipt?.mode)) {
+          skippedLocked++;
+          continue;
+        }
+        if (row.receipt && row.syncState === 'synced') {
+          skippedSynced++;
+          continue;
+        }
+        if (!includePending && row.needsConfirmation > 0) {
+          skippedPending++;
+          continue;
+        }
+        if (uploaded + failed >= limit) {
+          nextDate = date;
+          stoppedEarly = true;
+          break;
+        }
+        try {
+          if (row.syncState === 'needs-review' && dailyUpload.recover) {
+            const recovered = await dailyUpload.recover({ id: row.id, name: row.name }, date);
+            if (recovered) {
+              skippedSynced++;
+              details.push({ date, personId: row.id, personName: row.name, status: 'recovered' });
+              continue;
+            }
+          }
+          await uploadDaily({ id: row.id, name: row.name }, date, today, actor,
+            { mode: 'backfill', allowPending: includePending, notify });
+          uploaded++;
+          details.push({ date, personId: row.id, personName: row.name, status: 'uploaded', pending: row.needsConfirmation || 0 });
+          if (pace > 0 && uploaded + failed < limit) await new Promise(resolve => setTimeout(resolve, pace));
+        } catch (error) {
+          if (error instanceof SandboxBlocked) throw error;
+          failed++;
+          const message = error?.message || '补传失败';
+          errors.push({ date, personId: row.id, personName: row.name, error: message });
+          details.push({ date, personId: row.id, personName: row.name, status: 'failed', error: message });
+        }
+      }
+      if (stoppedEarly) break;
+      processedDates.push(date);
+    }
+
+    return {
+      ok: true,
+      earliestDate: scope.earliestDate,
+      from: scope.from,
+      to: scope.to,
+      done: !stoppedEarly,
+      nextDate,
+      processedDates,
+      remainingDates: stoppedEarly ? pendingDates.slice(pendingDates.indexOf(nextDate)).length : 0,
+      uploaded,
+      skippedSynced,
+      skippedLocked,
+      skippedPending,
+      failed,
+      details,
+      errors,
+    };
   }
 
   let autoUploading = false;
@@ -631,8 +801,16 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       const at = new Date(now()).toISOString();
       if (request.method === 'GET') {
         if (!['', 'customer-master', 'customer-dossier', 'customer-fill-preview', 'personnel-preview', 'grade-suggestion',
-          'purchase-repair-preview', 'funnel-facts', 'deals', 'receipt'].includes(url.searchParams.get('view') || '')) {
+          'purchase-repair-preview', 'funnel-facts', 'deals', 'receipt', 'backfill-preview'].includes(url.searchParams.get('view') || '')) {
           throw new DailyError(404, '找不到这个日报视图');
+        }
+        if (url.searchParams.get('view') === 'backfill-preview') {
+          if (!all) throw new DailyError(403, '仅管理员或老板可补传全员历史日报');
+          const today = dateFor(at);
+          const from = clean(url.searchParams.get('from') || '');
+          const to = clean(url.searchParams.get('to') || '');
+          const includePending = url.searchParams.get('includePending') !== '0';
+          return Response.json(backfillPreview(today, { from, to, includePending }), { headers: noCache });
         }
         if (url.searchParams.get('view') === 'receipt') {
           const today = dateFor(at);
@@ -836,6 +1014,20 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         if (!mayEditCustomer(lead, actor)) throw new DailyError(403, '请由负责销售上传客户');
         if (leadBusy(lead.id)) throw new DailyError(409, '客户资料正在更新，请稍后上传');
         return Response.json(await customerMaster.upload(lead.id), { headers: noCache });
+      }
+      if (body.action === 'daily-backfill') {
+        if (!all) throw new DailyError(403, '仅管理员或老板可补传全员历史日报');
+        const today = dateFor(at);
+        return Response.json(await runDailyBackfill(today, actor, {
+          from: clean(body.from || ''),
+          to: clean(body.to || ''),
+          cursorDate: clean(body.cursorDate || ''),
+          personIds: Array.isArray(body.personIds) ? body.personIds : undefined,
+          includePending: body.includePending !== false,
+          notify: body.notify === true,
+          maxUploads: body.maxUploads,
+          pacingMs: body.pacingMs,
+        }), { headers: noCache });
       }
       if (['daily-upload', 'daily-confirm-upload', 'daily-finalize', 'daily-withdraw'].includes(body.action)) {
         if (!dailyUpload || !ownWrites) throw new DailyError(403, '请由销售上传自己的日报');

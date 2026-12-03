@@ -1530,6 +1530,122 @@ const bundle = {
         note && caption(note.text, { role: note.error ? 'alert' : 'status' }));
     }
 
+    function DailyBackfillCard({ onDone }) {
+      const [preview, setPreview] = useState(null);
+      const [from, setFrom] = useState('');
+      const [to, setTo] = useState('');
+      const [loading, setLoading] = useState(false);
+      const [running, setRunning] = useState(false);
+      const [progress, setProgress] = useState('');
+      const [result, setResult] = useState(null);
+      const [error, setError] = useState('');
+      const cancelRef = useRef(false);
+
+      async function loadPreview(nextFrom = from, nextTo = to) {
+        setLoading(true);
+        setError('');
+        try {
+          const query = new URLSearchParams({ view: 'backfill-preview' });
+          if (!teamMode) query.set('actor', 'manager');
+          if (nextFrom) query.set('from', nextFrom);
+          if (nextTo) query.set('to', nextTo);
+          const response = await fetch((teamMode ? teamApi + 'daily' : '/api/sales/daily') + '?' + query);
+          checkSession(response);
+          const data = await response.json();
+          if (!response.ok) throw new Error(data.error || '无法计算历史日报范围');
+          setPreview(data);
+          if (!nextFrom) setFrom(data.from || '');
+          if (!nextTo) setTo(data.to || '');
+        } catch (err) {
+          setError(err.message);
+        } finally {
+          setLoading(false);
+        }
+      }
+
+      useEffect(() => { void loadPreview('', ''); }, []);
+
+      async function startBackfill() {
+        if (running) return;
+        cancelRef.current = false;
+        setRunning(true);
+        setError('');
+        setResult(null);
+        let cursor = from || preview?.from || '';
+        let uploaded = 0;
+        let skippedSynced = 0;
+        let skippedLocked = 0;
+        let failed = 0;
+        const errors = [];
+        try {
+          while (!cancelRef.current) {
+            setProgress('正在按天补传到飞书（从 ' + (cursor || '最早客资日期') + ' 起，已补 ' + uploaded + ' 条）…');
+            const batch = await dailyRequest('manager', {
+              action: 'daily-backfill',
+              from: from || 'auto',
+              to: to || 'auto',
+              cursorDate: cursor || undefined,
+              includePending: true,
+              notify: false,
+              maxUploads: 15,
+            });
+            uploaded += batch.uploaded || 0;
+            skippedSynced += batch.skippedSynced || 0;
+            skippedLocked += batch.skippedLocked || 0;
+            failed += batch.failed || 0;
+            if (Array.isArray(batch.errors)) errors.push(...batch.errors);
+            if (batch.done || !batch.nextDate || (batch.nextDate === cursor && !batch.uploaded)) break;
+            cursor = batch.nextDate;
+          }
+          setResult({ uploaded, skippedSynced, skippedLocked, failed, cancelled: cancelRef.current, errors: errors.slice(0, 8) });
+          setProgress('');
+          await loadPreview(from, to);
+          onDone?.();
+        } catch (err) {
+          setError(err.message);
+          setProgress('');
+        } finally {
+          setRunning(false);
+        }
+      }
+
+      return h('section', { className: 'sales-soft-card', 'aria-label': '补传历史日报到飞书' },
+        h('div', { className: 'sales-section-title' },
+          h('h3', null, '不依赖销售 · 按天补传历史日报到飞书'),
+          preview?.earliestDate && h('span', { className: 'sales-label' }, '最早客资记录：' + preview.earliestDate)),
+        caption('按云端已同步的客资与聊天数据按天汇总并幂等写入飞书「人员日报」表（不会重复写行、不会覆盖已锁定日报、不刷屏发群通知；待确认项会自动标注状态）。'),
+        h('div', { className: 'sales-actions' },
+          h('label', null, '起始日期 ', h('input', {
+            type: 'date', value: from, max: to || preview?.to || undefined, disabled: running || loading,
+            onChange: event => { setFrom(event.target.value); void loadPreview(event.target.value, to); },
+          })),
+          h('label', null, '截止日期 ', h('input', {
+            type: 'date', value: to, min: from || undefined, max: preview?.to || undefined, disabled: running || loading,
+            onChange: event => { setTo(event.target.value); void loadPreview(from, event.target.value); },
+          })),
+          quietButton(loading ? '计算中…' : '重新计算范围', { disabled: running || loading, onClick: () => void loadPreview(from, to) })),
+        preview && !preview.configured && caption('尚未配置飞书「人员日报」表，请先在「设置 → 飞书表格」完成配置。', { role: 'alert' }),
+        preview && preview.configured && caption(
+          '覆盖 ' + preview.totalDays + ' 个有业务日期（' + preview.from + ' 至 ' + preview.to + '），共 ' + preview.totalRows +
+          ' 条：待补传 ' + preview.toUpload + ' 条 · 已同步 ' + preview.alreadySynced + ' 条' +
+          (preview.skippedLocked ? ' · 已锁定跳过 ' + preview.skippedLocked + ' 条' : '')),
+        progress && caption(progress, { role: 'status' }),
+        result && caption(
+          (result.cancelled ? '已停止补传：' : '补传完成：') + '成功补传 ' + result.uploaded + ' 条，已同步跳过 ' + result.skippedSynced +
+          ' 条' + (result.skippedLocked ? '，已锁定跳过 ' + result.skippedLocked + ' 条' : '') +
+          (result.failed ? '，失败 ' + result.failed + ' 条' : '') + '。',
+          { role: result.failed ? 'alert' : 'status' }),
+        result?.errors?.length > 0 && caption('部分失败：' + result.errors.map(item => item.date + ' ' + item.personName + '（' + item.error + '）').join('；'), { role: 'alert' }),
+        error && caption(error, { role: 'alert' }),
+        h('div', { className: 'sales-actions' },
+          button(running ? '正在按天补传…' : '一键按天补传到飞书' + (preview?.toUpload ? '（' + preview.toUpload + ' 条）' : ''), {
+            className: 'sales-button sales-primary',
+            disabled: running || loading || !preview?.configured || !preview?.toUpload,
+            onClick: () => void startBackfill(),
+          }),
+          running && quietButton('停止', { onClick: () => { cancelRef.current = true; } })));
+    }
+
     function DailyDashboard({ role, masterCustomers, masterConfigured, masterName, masterOpen, selectedId, onCustomer, canUploadDaily, onBack, timezone }) {
       const [report, setReport] = useState(null);
       const [error, setError] = useState('');
@@ -1654,6 +1770,7 @@ const bundle = {
       });
       const showReceipts = role === 'manager' || teamMode;
       return h('section', { className: 'sales-daily', 'aria-label': role === 'manager' ? '团队日报' : '我的日报' },
+        role === 'manager' && h(DailyBackfillCard, { onDone: () => setRevision(value => value + 1) }),
         h(DealsPanel, { role, today, onCustomer, onChanged: () => setRevision(value => value + 1) }),
         canUploadDaily && h('div', { className: 'sales-daily-upload' }, button(uploading ? '正在上传…' : '确认无误，上传到飞书', {
           className: 'sales-button sales-primary', disabled: uploading || !batchReady, onClick: () => void uploadDaily(),
@@ -1828,6 +1945,7 @@ const bundle = {
       const [error, setError] = useState('');
       const [ledgerError, setLedgerError] = useState('');
       const [revision, setRevision] = useState(0);
+      const [showBackfill, setShowBackfill] = useState(false);
       useEffect(() => {
         const request = new AbortController();
         const read = (promise, set, failure) => promise.then(result => {
@@ -1928,7 +2046,9 @@ const bundle = {
               caption('还没有客户移交过。在企微后台移交客户后，这里会自动出现。'),
             caption('要移交客户，请在企微管理后台操作（客户联系 → 在职继承 / 离职继承），工作台会自动跟上。'));
         })(),
+        showBackfill && h(DailyBackfillCard, { onDone: () => setRevision(value => value + 1) }),
         h('div', { className: 'sales-actions' },
+          quietButton(showBackfill ? '收起历史日报补传' : '补传历史日报到飞书', { onClick: () => setShowBackfill(v => !v) }),
           quietButton('团队日报明细', { onClick: () => onReports('daily') }),
           onMaster && quietButton(masterName, { onClick: onMaster }),
           quietButton('刷新团队', { onClick: () => setRevision(value => value + 1) })));

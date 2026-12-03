@@ -117,7 +117,7 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
     upload(person, date, readReport, { beforeWrite, mode } = {}) {
       return transfer.upload(keyFor(person.id, date), reportFields(person, date, readReport(), mode), { date, beforeWrite, mode,
         beforeSubmit(receipt, remote, operation) {
-          if (mode === 'automatic' && [receipt?.mode, operation?.mode].some(mode => ['withdrawn', 'manual'].includes(mode))) {
+          if (['automatic', 'backfill'].includes(mode) && [receipt?.mode, operation?.mode].some(mode => ['withdrawn', 'manual'].includes(mode))) {
             throw new DailyUploadError(409, '人工定版或撤回已锁定日报');
           }
           if (mode === 'withdrawn' && !remote) throw new DailyUploadError(409, '这一天还没有可撤回的飞书日报');
