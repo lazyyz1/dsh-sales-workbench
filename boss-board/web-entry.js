@@ -79,6 +79,13 @@ function renderAlertText(row, memberMap) {
 function renderMembersTable(members) {
   if (!members?.length) return '';
   const hasAttendance = members.some(m => m.attendance && m.attendance !== 'unknown');
+  const hasPulse = members.some(m => m.attributes?.['wp.active_seconds'] != null || m.attributes?.['wp.headline']);
+  const pulseLink = m => {
+    const ref = m.attributes?.['wp.report_ref'];
+    if (typeof ref !== 'string' || !/^[\w-]{1,128}$/.test(ref)) return '';
+    const href = '/work-pulse?report=' + encodeURIComponent(ref) + '&personId=' + encodeURIComponent(m.personId);
+    return ' <a href="' + esc(href) + '" target="_blank" rel="noopener noreferrer">详报 ↗</a>';
+  };
   return `<section style="background:#fff;border:1px solid rgba(15,17,21,.09);border-radius:16px;padding:18px 20px;display:grid;gap:10px;overflow-x:auto">
     <h2 style="margin:0;font-size:15px">团队工作态（${members.length} 人）</h2>
     <table style="width:100%;border-collapse:collapse;font-size:13px">
@@ -87,6 +94,7 @@ function renderMembersTable(members) {
         ${hasAttendance ? '<th style="padding:8px 6px">今日考勤</th>' : ''}
         <th style="padding:8px 6px">采集在线</th>
         <th style="padding:8px 6px">业务动态</th>
+        ${hasPulse ? '<th style="padding:8px 6px">专注时长</th><th style="padding:8px 6px">工作摘要</th>' : ''}
         <th style="padding:8px 6px">日报</th>
       </tr></thead>
       <tbody>${members.map(m => `<tr style="border-bottom:1px solid rgba(15,17,21,.06)">
@@ -94,7 +102,9 @@ function renderMembersTable(members) {
         ${hasAttendance ? `<td style="padding:8px 6px">${esc(attendanceLabel[m.attendance] || '未知')}</td>` : ''}
         <td style="padding:8px 6px">${m.deviceOnline === true ? '在线' : m.deviceOnline === false ? '离线' : '未装助手'}</td>
         <td style="padding:8px 6px;font-variant-numeric:tabular-nums">${m.businessActivity ? `跟进 ${esc(m.businessActivity.followed ?? 0)} · 电话 ${esc(m.businessActivity.phoneCalls ?? 0)} · 新客 ${esc(m.businessActivity.newCustomers ?? 0)}` : '—'}</td>
-        <td style="padding:8px 6px">${esc(m.daily || '—')}</td>
+        ${hasPulse ? `<td style="padding:8px 6px;font-variant-numeric:tabular-nums">${Number.isFinite(m.attributes?.['wp.active_seconds']) ? (m.attributes['wp.active_seconds'] / 3600).toFixed(1) + 'h' : '—'}</td>
+        <td style="padding:8px 6px;max-width:32ch;overflow:hidden;white-space:nowrap;text-overflow:ellipsis" title="${esc(m.attributes?.['wp.headline'])}">${esc(m.attributes?.['wp.headline'] || '—')}</td>` : ''}
+        <td style="padding:8px 6px">${esc(m.daily || '—')}${pulseLink(m)}</td>
       </tr>`).join('')}</tbody>
     </table>
   </section>`;

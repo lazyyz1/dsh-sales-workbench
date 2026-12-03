@@ -86,6 +86,7 @@
         const map = new Map(fromBoard.map(d => [d.department, d]));
         // Merge any custom registered department views so new plugin UIs appear immediately
         for (const custom of viewRegistry.listDepartmentViews()) {
+          if (custom.requiresSnapshot && !map.has(custom.id)) continue;
           if (!map.has(custom.id)) {
             map.set(custom.id, { department: custom.id, label: custom.label || custom.id, status: 'ok', metrics: [], members: [], alerts: [] });
           }
@@ -218,7 +219,7 @@
                 onSelectDepartment: id => setSelectedTab(id),
                 onNavigate: handleNavigate,
               })
-              : customDescriptor
+              : customDescriptor && !(customDescriptor.requiresSnapshot && ['unconfigured', 'disabled'].includes(activeDept?.status))
                 ? h(DepartmentErrorBoundary, {
                   resetKey: selectedTab + ':' + range + ':' + tick,
                   label: activeDept?.label || selectedTab,

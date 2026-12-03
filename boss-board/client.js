@@ -1466,6 +1466,12 @@ const bundle = {
               }))))));
     }
 
+    function memberReportLink(row) {
+      const ref = row.attributes?.['wp.report_ref'];
+      if (typeof ref !== 'string' || !/^[\w-]{1,128}$/.test(ref)) return null;
+      return '/work-pulse?report=' + encodeURIComponent(ref) + '&personId=' + encodeURIComponent(row.personId);
+    }
+
     function CompanyOverviewView({ board, healthList, timezone, onSelectDepartment, onNavigate }) {
       const departments = (board?.departments || []).filter(d => d.status !== 'forbidden');
       const activeDepts = departments.filter(d => d.status !== 'unconfigured');
@@ -1474,6 +1480,7 @@ const bundle = {
       const allAlerts = activeAlerts.slice(0, 8);
       const members = board?.members || [];
       const hasAttendance = members.some(m => m.attendance && m.attendance !== 'unknown');
+      const hasPulse = members.some(m => m.attributes?.['wp.active_seconds'] != null || m.attributes?.['wp.headline']);
 
       return h(Fragment, null,
         // Cross-department attention strip
@@ -1555,10 +1562,14 @@ const bundle = {
                 hasAttendance && h('th', null, '今日考勤'),
                 h('th', null, '采集在线'),
                 h('th', null, '业务动态'),
+                hasPulse && h('th', null, '专注时长'),
+                hasPulse && h('th', null, '工作摘要'),
                 h('th', null, '日报'))),
               h('tbody', null, ...members.map(row => {
                 const att = attendanceMeta[row.attendance] || attendanceMeta.unknown;
                 const syncDot = row.deviceOnline === true ? 'green' : row.deviceOnline === false ? 'red' : '';
+                const seconds = row.attributes?.['wp.active_seconds'];
+                const link = memberReportLink(row);
                 return h('tr', { key: row.personId },
                   h('td', null, h('span', { className: 'bb-person-cell' },
                     h('span', { className: 'bb-avatar', 'data-tone': String(avatarTone(row.name)) }, [...(row.name || '员')][0]),
@@ -1570,7 +1581,10 @@ const bundle = {
                   h('td', { className: 'bb-num' }, row.businessActivity
                     ? '跟进 ' + (row.businessActivity.followed ?? 0) + ' · 电话 ' + (row.businessActivity.phoneCalls ?? 0)
                     : '—'),
-                  h('td', null, h('span', { className: 'bb-pill', 'data-tone': dailyTone(row.daily) }, row.daily || '—')));
+                  hasPulse && h('td', { className: 'bb-num' }, Number.isFinite(seconds) ? (seconds / 3600).toFixed(1) + 'h' : '—'),
+                  hasPulse && h('td', { title: row.attributes?.['wp.headline'], style: { maxWidth: '32ch', overflow: 'hidden', textOverflow: 'ellipsis' } }, row.attributes?.['wp.headline'] || '—'),
+                  h('td', null, h('span', { className: 'bb-pill', 'data-tone': dailyTone(row.daily) }, row.daily || '—'),
+                    link && h('a', { href: link, target: '_blank', rel: 'noopener noreferrer', style: { marginLeft: 6 } }, '详报 ↗')));
               }))))));
     }
 
@@ -1699,6 +1713,7 @@ const bundle = {
         const map = new Map(fromBoard.map(d => [d.department, d]));
         // Merge any custom registered department views so new plugin UIs appear immediately
         for (const custom of viewRegistry.listDepartmentViews()) {
+          if (custom.requiresSnapshot && !map.has(custom.id)) continue;
           if (!map.has(custom.id)) {
             map.set(custom.id, { department: custom.id, label: custom.label || custom.id, status: 'ok', metrics: [], members: [], alerts: [] });
           }
@@ -1831,7 +1846,7 @@ const bundle = {
                 onSelectDepartment: id => setSelectedTab(id),
                 onNavigate: handleNavigate,
               })
-              : customDescriptor
+              : customDescriptor && !(customDescriptor.requiresSnapshot && ['unconfigured', 'disabled'].includes(activeDept?.status))
                 ? h(DepartmentErrorBoundary, {
                   resetKey: selectedTab + ':' + range + ':' + tick,
                   label: activeDept?.label || selectedTab,
