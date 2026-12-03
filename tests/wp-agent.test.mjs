@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { once } from 'node:events';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import test from 'node:test';
 import { setImmediate as turn } from 'node:timers/promises';
 import { fixtureAgentBatch } from '../plugins/dsh-work-pulse/contracts/fixtures.mjs';
@@ -379,7 +380,8 @@ test('pulse-only package verifies and starts unlinked without any Sales runtime 
   if (process.platform === 'win32' && process.versions.node.startsWith('24.')) {
     const license = join(root,'fixture-license.txt'), out = join(root,'build');
     writeFileSync(license,'Test fixture license');
-    const build = spawnSync(process.execPath, ['scripts/build-collector.mjs','--version','1.2.3','--mode','pulse-only',
+    const buildScript = fileURLToPath(new URL('../scripts/build-collector.mjs', import.meta.url));
+    const build = spawnSync(process.execPath, [buildScript,'--version','1.2.3','--mode','pulse-only',
       '--out',out,'--node-license',license], { stdio: 'inherit', windowsHide: true, timeout: 60000 });
     assert.equal(build.status, 0, build.error?.message);
     file = join(out,'collector-1.2.3.zip');

@@ -143,7 +143,9 @@ export function createAgentApi({ store, now, config, visionClient }) {
   }
   function policy(d) {
     const requested = JSON.parse(d.requested_policy_json);
-    const limits = { ...DEFAULT_PRIVACY_BLACKLIST, ...config.devicePolicy };
+    const profileRow = one('SELECT privacy_json FROM wp_profiles WHERE tenant_id=? AND person_id=?', d.tenant_id, d.person_id);
+    const profilePrivacy = profileRow?.privacy_json ? JSON.parse(profileRow.privacy_json) : {};
+    const limits = { ...DEFAULT_PRIVACY_BLACKLIST, ...config.devicePolicy, ...profilePrivacy };
     const date = localTime(now(), departmentFor(store, d.tenant_id, d.person_id).timezone).date;
     const used =
       one(
@@ -173,8 +175,20 @@ export function createAgentApi({ store, now, config, visionClient }) {
     if (!d) fail(404, 'DEVICE_NOT_FOUND');
     const next = JSON.parse(d.requested_policy_json);
     for (const key of Object.keys(input)) {
-      if (!['paused', 'l2Enabled'].includes(key) || typeof input[key] !== 'boolean') fail(400, 'INVALID_POLICY');
-      next[key] = input[key];
+      if (['paused', 'l2Enabled'].includes(key)) {
+        if (typeof input[key] !== 'boolean') fail(400, 'INVALID_POLICY');
+        next[key] = input[key];
+      } else if (key === 'enabledDisplayIds') {
+        if (!Array.isArray(input[key]) || input[key].length > 16 || input[key].some(v => typeof v !== 'string' || !v || v.length > 64)) {
+          fail(400, 'INVALID_POLICY');
+        }
+        next.enabledDisplayIds = input[key];
+      } else if (key === 'displays') {
+        if (!Array.isArray(input[key]) || input[key].length > 16) fail(400, 'INVALID_POLICY');
+        next.enabledDisplayIds = input[key].filter(item => item && item.enabled !== false && typeof item.id === 'string').map(item => item.id);
+      } else {
+        fail(400, 'INVALID_POLICY');
+      }
     }
     run(
       'UPDATE wp_devices SET requested_policy_json=?,policy_version=policy_version+1,updated_at=? WHERE tenant_id=? AND device_id=?',

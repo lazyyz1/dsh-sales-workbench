@@ -45,6 +45,8 @@ const taskView = (r) => ({
   project: r.project,
   dueAt: r.due_at,
   subtasks: JSON.parse(r.subtasks_json),
+  source: r.source,
+  externalRef: r.external_ref,
   version: r.version,
   completedAt: r.completed_at,
 });

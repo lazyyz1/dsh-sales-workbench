@@ -214,6 +214,25 @@ function handler(core) {
         auth.revoke(token);
         return send(200, { ok: true }, { 'Set-Cookie': cookie('wp_session', '', 0, '/work-pulse') });
       }
+      if ((get || method === 'PUT') && name === '/privacy') {
+        const row = store.one('SELECT privacy_json FROM wp_profiles WHERE tenant_id=? AND person_id=?', t, actor.personId);
+        const current = row?.privacy_json ? JSON.parse(row.privacy_json) : {};
+        if (get) return send(200, { privacy: { ...current } });
+        const cleanList = list => Array.isArray(list) ? list.filter(v => typeof v === 'string' && v.trim()).map(v => v.trim().slice(0, 80)).slice(0, 100) : [];
+        const nextPrivacy = {
+          ...current,
+          ...(body.apps !== undefined && { apps: cleanList(body.apps) }),
+          ...(body.titlePatterns !== undefined && { titlePatterns: cleanList(body.titlePatterns) }),
+          ...(body.l2Enabled !== undefined && { l2Enabled: Boolean(body.l2Enabled) }),
+        };
+        store.transaction(() => {
+          store.run('UPDATE wp_profiles SET privacy_json=?,updated_at=? WHERE tenant_id=? AND person_id=?',
+            JSON.stringify(nextPrivacy), iso(now()), t, actor.personId);
+          store.run('UPDATE wp_devices SET policy_version=policy_version+1,updated_at=? WHERE tenant_id=? AND person_id=? AND revoked_at IS NULL',
+            iso(now()), t, actor.personId);
+        });
+        return send(200, { privacy: nextPrivacy });
+      }
       if (get && name === '/departments') {
         if (actor.role === 'employee') fail(403, 'TEAM_ACCESS_REQUIRED');
         const items = store
@@ -223,6 +242,41 @@ function handler(core) {
           )
           .filter((d) => actor.role !== 'manager' || actor.managedDepartments.includes(d.department_id));
         return send(200, { departments: items });
+      }
+      if ((get || method === 'PUT') && (route = name.match(/^\/departments\/([\w-]+)\/target$/))) {
+        if (!actor.permissions.includes('work-pulse:admin')) fail(403, 'ADMIN_REQUIRED');
+        const deptId = route[1];
+        const row = store.one('SELECT * FROM wp_department_targets WHERE tenant_id=? AND department_id=?', t, deptId);
+        const toView = r => r ? {
+          departmentId: r.department_id, departmentName: r.department_name, timezone: r.timezone, dailyCutoff: r.daily_cutoff,
+          wikiSpaceId: r.wiki_space_id, wikiParentNode: r.wiki_parent_node, bitableAppToken: r.bitable_app_token,
+          bitableTableId: r.bitable_table_id, bitableUrl: r.bitable_url, configVersion: r.config_version,
+        } : {
+          departmentId: deptId, departmentName: deptId, timezone: 'Asia/Shanghai', dailyCutoff: '21:30',
+          wikiSpaceId: '', wikiParentNode: '', bitableAppToken: '', bitableTableId: '', bitableUrl: '', configVersion: 1,
+        };
+        if (get) return send(200, { target: toView(row) });
+        const str = v => typeof v === 'string' ? v.trim().slice(0, 160) : '';
+        const wikiSpaceId = body.wikiSpaceId !== undefined ? str(body.wikiSpaceId) : (row?.wiki_space_id ?? '');
+        const wikiParentNode = body.wikiParentNode !== undefined ? str(body.wikiParentNode) : (row?.wiki_parent_node ?? '');
+        const bitableAppToken = body.bitableAppToken !== undefined ? str(body.bitableAppToken) : (row?.bitable_app_token ?? '');
+        const bitableTableId = body.bitableTableId !== undefined ? str(body.bitableTableId) : (row?.bitable_table_id ?? '');
+        const at = iso(now());
+        if (row) {
+          store.run(
+            `UPDATE wp_department_targets SET wiki_space_id=?,wiki_parent_node=?,bitable_app_token=?,bitable_table_id=?,config_version=config_version+1,updated_at=?
+             WHERE tenant_id=? AND department_id=?`,
+            wikiSpaceId, wikiParentNode, bitableAppToken, bitableTableId, at, t, deptId,
+          );
+        } else {
+          store.run(
+            `INSERT INTO wp_department_targets(tenant_id,department_id,department_name,wiki_space_id,wiki_parent_node,bitable_app_token,bitable_table_id,updated_at)
+             VALUES(?,?,?,?,?,?,?,?)`,
+            t, deptId, deptId, wikiSpaceId, wikiParentNode, bitableAppToken, bitableTableId, at,
+          );
+        }
+        const saved = store.one('SELECT * FROM wp_department_targets WHERE tenant_id=? AND department_id=?', t, deptId);
+        return send(200, { target: toView(saved) });
       }
       if (post && (route = name.match(/^\/departments\/([\w-]+)\/provision$/))) {
         if (!actor.permissions.includes('work-pulse:admin')) fail(403, 'ADMIN_REQUIRED');
@@ -246,6 +300,25 @@ function handler(core) {
             .map((id) => auth.person(t, id))
             .filter(Boolean),
         });
+      if (post && name === '/team/backfills') {
+        const targetDate = body.date ?? today;
+        const targetIds = auth.visiblePersonIds(actor, body.departmentId, true);
+        const results = [];
+        for (const pid of targetIds) {
+          try {
+            const job = await reports.submit(t, pid, { date: targetDate, reportType: 'daily' }, `backfill:${t}:${pid}:${targetDate}`, true);
+            const reportId = job.result?.reportId ?? job.reportId;
+            let published = null;
+            if (reportId) {
+              try { published = await archive.publish(t, pid, reportId); } catch (err) { published = { error: err.code || err.message }; }
+            }
+            results.push({ personId: pid, date: targetDate, status: job.status, reportId: reportId || null, published });
+          } catch (err) {
+            results.push({ personId: pid, date: targetDate, status: 'failed', error: err.code || err.message });
+          }
+        }
+        return send(200, { ok: true, date: targetDate, count: results.length, results });
+      }
       if (get && name === '/overview') return send(200, await analytics.getOverview(t, p, date));
       if (get && ['/heatmap', '/team/heatmap'].includes(name))
         return send(
@@ -258,7 +331,7 @@ function handler(core) {
             team ? 'team' : 'personal',
           ),
         );
-      if (get && name === '/app-activity') return send(200, analytics.getAppActivity(t, p, from, to));
+      if (get && ['/app-activity', '/apps'].includes(name)) return send(200, analytics.getAppActivity(t, p, from, to));
       if (post && (route = name.match(/^\/pairings\/([\w-]+)\/approve$/)))
         return send(200, agent.approve(actor, route[1], body.shortCode));
       if (get && name === '/devices')
