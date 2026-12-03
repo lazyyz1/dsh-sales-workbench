@@ -49,10 +49,14 @@ $versions = [IO.Path]::GetFullPath((Join-Path $root 'versions'))
 [void][IO.Directory]::CreateDirectory($versions)
 if ((Get-Item -LiteralPath $versions -Force).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unsafe versions directory.' }
 $payload = @('node.exe','node-LICENSE.txt','app','archive','tools','version.txt')
+if (Test-Path -LiteralPath (Join-Path $source 'package-manifest.json')) { $payload += 'package-manifest.json' }
 foreach ($file in $payload) { Assert-CollectorTree (Join-Path $source $file) }
 $hashes = @{}
 foreach ($file in @('node.exe','archive\WeComArchive.exe','app\main.mjs','app\archive-runtime.mjs','tools\hide-archive.ps1')) {
     $hashes[$file] = Get-CollectorSha256 (Join-Path $source $file)
+}
+if ($payload -contains 'package-manifest.json') {
+    $hashes['package-manifest.json'] = Get-CollectorSha256 (Join-Path $source 'package-manifest.json')
 }
 
 $mutex = [Threading.Mutex]::new($false, ((Get-CollectorMutex $root) + '-install'))
@@ -114,6 +118,10 @@ try {
     if (!(Test-Path -LiteralPath $uninstall -PathType Leaf)) { $uninstall = Join-Path $source '卸载采集助手.cmd' }
     if (Test-Path -LiteralPath $uninstall -PathType Leaf) { Copy-Item -LiteralPath $uninstall -Destination $root -Force }
     Copy-Item -LiteralPath $config -Destination (Join-Path $root 'collector.json') -Force
+    $pulseConfig = Join-Path $source 'work-pulse.json'
+    if (Test-Path -LiteralPath $pulseConfig -PathType Leaf) {
+        Copy-Item -LiteralPath $pulseConfig -Destination (Join-Path $root 'work-pulse.json') -Force
+    }
     if ($office) {
         $shortcut = Get-CollectorDesktopShortcut
         if ($shortcut) {

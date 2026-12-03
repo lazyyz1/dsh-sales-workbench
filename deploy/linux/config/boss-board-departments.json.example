@@ -11,5 +11,38 @@
     "privateKeyEnv": "DSH_BOSS_BOARD_HR_PRIVATE_KEY",
     "permission": "hr:board:read",
     "timeoutMs": 800
+  },
+  {
+    "id": "work-pulse",
+    "name": "工作脉搏",
+    "source": "work-pulse",
+    "url": "http://127.0.0.1:3494/internal/boss-board/v1/departments/work-pulse/snapshot",
+    "allowLoopbackHttp": true,
+    "issuer": "dsh-boss-board",
+    "audience": "dsh-work-pulse",
+    "kid": "board-wp-1",
+    "privateKeyEnv": "DSH_BOSS_BOARD_WORK_PULSE_PRIVATE_KEY"
+  },
+  {
+    "id": "am",
+    "name": "客户经理",
+    "source": "work-pulse",
+    "url": "http://127.0.0.1:3494/internal/boss-board/v1/departments/am/snapshot",
+    "allowLoopbackHttp": true,
+    "issuer": "dsh-boss-board",
+    "audience": "dsh-work-pulse",
+    "kid": "board-wp-1",
+    "privateKeyEnv": "DSH_BOSS_BOARD_WORK_PULSE_PRIVATE_KEY"
+  },
+  {
+    "id": "production",
+    "name": "拍剪",
+    "source": "work-pulse",
+    "url": "http://127.0.0.1:3494/internal/boss-board/v1/departments/production/snapshot",
+    "allowLoopbackHttp": true,
+    "issuer": "dsh-boss-board",
+    "audience": "dsh-work-pulse",
+    "kid": "board-wp-1",
+    "privateKeyEnv": "DSH_BOSS_BOARD_WORK_PULSE_PRIVATE_KEY"
   }
 ]

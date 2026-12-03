@@ -12,6 +12,19 @@ const scalar = value => typeof value === 'string' ? value.slice(0, 120) : '';
 const iso = value => value != null && Number.isFinite(+new Date(value)) ? new Date(value).toISOString() : null;
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : 0;
 
+function mergeMember(previous, next) {
+  return { ...previous, ...next, ...((previous?.attributes || next.attributes) && {
+    attributes: { ...previous?.attributes, ...next.attributes },
+  }) };
+}
+
+function scalarAttributes(input, actor, personId) {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) return {};
+  return Object.fromEntries(Object.entries(input).filter(([key, value]) => metricIdPattern.test(key) &&
+    (!key.startsWith('wp.') || canAccessOwner(actor, personId, 'work-pulse:board:read')) &&
+    (value === null || typeof value === 'boolean' || Number.isFinite(value) || typeof value === 'string' && value.length <= 120)).slice(0, 24));
+}
+
 export function dateInTimezone(at, timezone = 'Asia/Shanghai') {
   try {
     return new Intl.DateTimeFormat('en-CA', {
@@ -109,7 +122,7 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
     members: [],
   });
 
-  function externalBoard(id, label, query, result, roster) {
+  function externalBoard(id, label, query, result, roster, actor) {
     const status = boardStatuses.includes(result?.status) ? result.status : 'delayed';
     const board = base(id, label, query, status);
     if (status !== 'ok' && status !== 'delayed') return board;
@@ -128,7 +141,7 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
         deviceOnline: null,
         lastSyncAt: null,
         businessActivity: null,
-        ...(item.attributes && { attributes: item.attributes }),
+        ...(item.attributes && { attributes: scalarAttributes(item.attributes, actor, person.personId) }),
       }];
     });
     board.watermark = iso(result.watermark);
@@ -170,13 +183,14 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
     return board;
   }
 
-  function overlayAttendance(salesBoard, hrBoard) {
+  function overlayAttendance(salesBoard, hrBoard, actor) {
     if (!salesBoard || !Array.isArray(salesBoard.members)) return;
-    const attendance = new Map((hrBoard?.members || []).map(row => [row.personId, row.attendance]));
-    salesBoard.members = salesBoard.members.map(row => ({
-      ...row,
-      attendance: attendance.get(row.personId) || 'unknown',
-    }));
+    const hr = new Map((hrBoard?.members || []).map(row => [row.personId, row]));
+    salesBoard.members = salesBoard.members.map(row => {
+      const person = hr.get(row.personId);
+      return mergeMember(person?.attributes && { attributes: scalarAttributes(person.attributes, actor, row.personId) },
+        { ...row, ...(row.attributes && { attributes: scalarAttributes(row.attributes, actor, row.personId) }), attendance: person?.attendance || 'unknown' });
+    });
   }
 
   return async function handle(request, actor) {
@@ -242,7 +256,7 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
           }
           return enrichSalesBoard(base(id, meta.label, query, result?.status || 'ok'), result);
         }
-        return externalBoard(id, meta.label, query, result, roster);
+        return externalBoard(id, meta.label, query, result, roster, actor);
       } catch (error) {
         if (error?.status === 401 || error?.status === 403) throw error;
         return base(id, meta.label, query, 'delayed');
@@ -254,7 +268,7 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
       const salesBoard = await loadDepartment('sales');
       actor?.assertCurrent?.();
       const cachedHr = reg.cachedAttendance(snapshot, actor);
-      overlayAttendance(salesBoard, cachedHr);
+      overlayAttendance(salesBoard, cachedHr, actor);
       return jsonReply(200, salesBoard);
     }
 
@@ -263,15 +277,15 @@ export function createStandaloneBossBoard({ registry, profile, now = Date.now, p
     actor?.assertCurrent?.();
     const salesBoard = results.find(row => row.department === 'sales');
     const hrBoard = results.find(row => row.department === 'hr');
-    if (salesBoard) overlayAttendance(salesBoard, hrBoard);
+    if (salesBoard) overlayAttendance(salesBoard, hrBoard, actor);
 
     const members = new Map();
     for (const board of results.filter(row => row.department !== 'sales').reverse()) {
-      for (const row of board.members) members.set(row.personId, row);
+      for (const row of board.members) members.set(row.personId, mergeMember(members.get(row.personId), row));
     }
     if (salesBoard) {
       for (const row of salesBoard.members) {
-        members.set(row.personId, { ...members.get(row.personId), ...row });
+        members.set(row.personId, mergeMember(members.get(row.personId), row));
       }
     }
 

@@ -32,7 +32,7 @@ export function collectionFreshness(row, at, fallbackHours = defaultCollectionHo
     : row.lastSuccessAt >= window.start ? 'fresh' : 'waiting' };
 }
 
-export function createEmployeeCollectionStatus(folder, { now = Date.now } = {}) {
+export function createEmployeeCollectionStatus(folder, { now = Date.now, workPulseDevices } = {}) {
   const filename = join(folder, 'employee-collection.sqlite');
 
   async function receive(request, actor) {
@@ -106,7 +106,9 @@ export function createEmployeeCollectionStatus(folder, { now = Date.now } = {}) 
       } finally { db.close(); }
     }
     const at = now();
-    return [...rows.values()].map(row => collectionFreshness({ tenant, ...row }, at, hours));
+    const pulse = workPulseDevices && Map.groupBy(workPulseDevices(tenant), row => row.personId);
+    return [...rows.values()].map(row => collectionFreshness({ tenant, ...row,
+      ...(pulse && { workPulse: { devices: pulse.get(row.ownerId) || [] } }) }, at, hours));
   }
   return { receive, list };
 }

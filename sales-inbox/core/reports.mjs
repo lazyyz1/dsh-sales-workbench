@@ -12,7 +12,7 @@ import { createAppBaseCaller } from '../feishu-app-base.mjs';
 export function createReportServices({ gradeView, folder, originalCustomers, wecomReportTable, feishuConfig,
   feishuTransport, storage, dossierConfig, localWeCom, dossiers, autoGradeEnabled, gradeSuggestions,
   callFeishu, getLead, readMessages, env = process.env, firstResponseColumns, sandbox, unifiedAnalysis, intakeOverrides,
-  business, dateFor = businessDate, atDate, dailyExtras, dailyTarget, masterTarget, wecomTarget, targets }) {
+  business, dateFor = businessDate, atDate, dailyExtras, dailyTarget, masterTarget, wecomTarget, targets, attachmentTenant }) {
   const preflight = (destination, key, fields) => sandbox?.check('feishu', false, '写表格',
     { destination, key, fields });
   const masterTable = originalCustomers ? wecomReportTable : env.DSH_SALES_FEISHU_MASTER_TABLE || '';
@@ -78,7 +78,7 @@ export function createReportServices({ gradeView, folder, originalCustomers, wec
     file: join(folder, 'personnel-feishu-sync.json'), table: dailyTarget.table, url: dailyTarget.url,
     callFeishu: explicit ? (action, args, table) => callFeishu(action, args, table, dailyTarget.base) : env.DSH_SALES_FEISHU_DAILY_BASE
       ? createAppBaseCaller({ app: () => feishuTransport.application(), base: () => dailyTarget.base }) : callFeishu,
-    dateFor, firstResponseColumns, preflight, extrasFor: dailyExtras,
+    dateFor, firstResponseColumns, preflight, extrasFor: dailyExtras, attachmentTenant,
     fieldMapping: business?.feishu.dailyFields, atDate,
     aliasesFor: id => storage.readOnly ? [] : storage.read(db => db.prepare(
       'SELECT legacy_id FROM people_aliases WHERE person_id = ? ORDER BY legacy_id').all(id).map(row => row.legacy_id)),

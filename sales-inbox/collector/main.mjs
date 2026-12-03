@@ -6,20 +6,27 @@ import { createServer } from 'node:net';
 import { dirname, join } from 'node:path';
 import { setTimeout as wait } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
-import { createCollectorAssistant, loadDevice } from './assistant.mjs';
 import { createDeviceStorage, writeJson } from './device-storage.mjs';
-import { createArchiveRuntime } from './archive-runtime.mjs';
-import { checkAutomaticClient, discoverWindowsAccounts, readWeComVersion } from './windows-wecom.mjs';
 import { policyPoll, versionPattern } from './protocol.mjs';
 import { collectorReleaseKey, verifyRelease } from './release-signature.mjs';
 
 const home = dirname(fileURLToPath(import.meta.url));
 const versionHome = dirname(home);
 const version = readFileSync(join(versionHome, 'version.txt'), 'utf8').trim();
+const manifestFile = join(versionHome, 'package-manifest.json');
+const mode = existsSync(manifestFile) ? JSON.parse(readFileSync(manifestFile, 'utf8')).mode : 'sales+pulse';
+if (!['pulse-only','sales+pulse'].includes(mode)) throw new Error('Unknown collector mode');
+const pulseModule = './plugins/dsh-work-pulse/agent/runner.mjs';
 if (process.argv.includes('--verify-package')) {
-  if (!versionPattern.test(version) || !existsSync(join(versionHome, 'archive', 'WeComArchive.exe'))) {
+  if (!versionPattern.test(version) || (mode === 'sales+pulse' && !existsSync(join(versionHome, 'archive', 'WeComArchive.exe')))) {
     throw new Error('采集助手安装包不完整');
   }
+  if (existsSync(manifestFile)) {
+    await import(pulseModule);
+    await import('./sales-inbox/collector/device-storage.mjs');
+    if (!existsSync(join(home, 'plugins/dsh-work-pulse/agent/windows-worker.ps1'))) throw new Error('Missing Windows sampler');
+  }
+  if (mode === 'sales+pulse') await import('./assistant.mjs');
   process.exit(0);
 }
 if (process.argv[2] === '--verify-release') {
@@ -38,9 +45,44 @@ if (process.platform !== 'win32' || !root || !process.env.SystemRoot || !version
   throw new Error('请在 Windows 双击安装采集助手');
 }
 const powershell = join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+const pulseRoot = mode === 'pulse-only' ? root : join(root, 'work-pulse');
+const pulseConfig = join(root, 'work-pulse.json');
+const runOnce = process.argv.includes('--run-once');
+let pulseOptions, pulse, pulseStartup;
+try {
+  if (existsSync(pulseConfig)) pulseOptions = JSON.parse(readFileSync(pulseConfig, 'utf8').replace(/^\uFEFF/, ''));
+  else if (process.env.WORK_PULSE_ORIGIN) pulseOptions = { origin: process.env.WORK_PULSE_ORIGIN };
+} catch (error) {
+  if (mode === 'pulse-only') throw error;
+  console.warn('Invalid Work Pulse configuration');
+}
+async function standalone() {
+  const { runStandalone } = await import(pulseModule);
+  await runStandalone({ root: pulseRoot, config: pulseOptions, agentVersion: version, once: runOnce,
+    exitFile: join(root, 'request-exit'), onStarted: () => writeJson(join(root,'started.json'), { version, pid: process.pid }) });
+}
+if (mode === 'pulse-only') {
+  if (!pulseOptions?.origin) throw new Error('Set WORK_PULSE_ORIGIN or provide work-pulse.json with a Core origin');
+  await standalone();
+  process.exit(0);
+}
+const { createCollectorAssistant, loadDevice } = await import('./assistant.mjs');
+const { createArchiveRuntime } = await import('./archive-runtime.mjs');
+const { checkAutomaticClient, discoverWindowsAccounts, readWeComVersion } = await import('./windows-wecom.mjs');
 const storage = createDeviceStorage(root, powershell);
-const device = await loadDevice(root, storage);
+const device = await loadDevice(root, storage).catch(error => {
+  if (!pulseOptions?.origin) throw error;
+  console.warn('Sales device is unavailable');
+});
+if (!device && pulseOptions?.origin) { await standalone(); process.exit(0); }
 if (!device) throw new Error('请在工作台下载安装包并确认配对');
+if (pulseOptions?.origin) {
+  try {
+    const { createWorkPulseAgent } = await import(pulseModule);
+    pulse = createWorkPulseAgent({ root: pulseRoot, origin: pulseOptions.origin, config: pulseOptions, agentVersion: version });
+    pulseStartup = pulse.start().catch(() => console.warn('Work Pulse is unavailable'));
+  } catch { console.warn('Work Pulse is unavailable'); }
+}
 device.name = hostname().slice(0, 100);
 const archiveHome = join(root, 'archive-data');
 mkdirSync(archiveHome, { recursive: true });
@@ -85,7 +127,6 @@ const assistant = createCollectorAssistant({
   },
 });
 
-const runOnce = process.argv.includes('--run-once');
 writeJson(join(root, 'started.json'), { version, pid: process.pid });
 const manualFile = join(root, 'request-collect');
 const exitFile = join(root, 'request-exit');
@@ -118,6 +159,8 @@ try {
   }
 } finally {
   assistant.stop();
+  await pulseStartup;
+  await pulse?.stop().catch(() => {});
   await collecting;
   await heartbeat;
   await archive.stop();

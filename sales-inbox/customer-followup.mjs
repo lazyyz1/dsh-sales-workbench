@@ -2,6 +2,7 @@ import { actorId, assertActorCurrent, can, canAccessOwner, canReadOwner, canWrit
 import { randomUUID } from 'node:crypto';
 import { contextHash } from './customer-ai-context.mjs';
 import { customerLifecycle } from './customer-lifecycle.mjs';
+import { validBusinessDate } from './business-clock.mjs';
 import { outreachPlanMatches, purchasePlanApplies } from './purchase-grading.mjs';
 import { redactConversationText } from './sales-grading.mjs';
 import { RequestError } from './core/request-error.mjs';
@@ -27,6 +28,19 @@ const eligibleSuggestion = (picture, ids) => picture.stage !== '已结束' && pi
 const permittedPlan = (item, contact, dateFor) => !contact.outreachPermission ? contact.canProactiveOutreach !== false : outreachPlanMatches({
   nextStep: item.text, nextAt: dateFor(item.at), nextPurchaseId: item.purchaseId, nextOutreachChannel: item.channel,
 }, contact.outreachPermission);
+
+export function workPulsePlanRef(customerId, actionId) {
+  return 'sales-plan:' + Buffer.from(JSON.stringify([customerId, actionId])).toString('base64url');
+}
+
+function unpackPlanRef(ref) {
+  try {
+    const [customer, action] = JSON.parse(Buffer.from(ref.slice(11), 'base64url').toString());
+    if (typeof customer === 'string' && typeof action === 'string' && customer && action &&
+        ref === workPulsePlanRef(customer, action)) return [customer, action];
+  } catch {}
+  throw new RequestError(400, '跟进计划编号无效');
+}
 
 function pictureOf(lead, dossier, rating, appointments, actions, dateFor) {
   const useActive = rating?.active;
@@ -301,6 +315,78 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
 
   const empty = () => ({ notes: {}, corrections: {}, actions: [], enrolled: false });
   const currentFile = id => files.get(id) || empty();
+  function workPulsePlans(lead) {
+    const owner = lead.owner?.id;
+    const plan = customerLifecycle(lead).activePlan;
+    const saved = currentFile(lead.id).actions.filter(action => ['internal', 'plan'].includes(action.type));
+    const version = contextHash([owner, plan, lead.workPulsePlanId, lead.workPulseRevision]);
+    const pulse = lead.workPulsePlan?.version === version ? lead.workPulsePlan : {};
+    const actions = plan.nextStep ? [{ id: lead.workPulsePlanId || 'existing-plan', state: 'pending', text: plan.nextStep, at: plan.nextAt,
+      version, ...pulse }, ...saved] : saved;
+    return actions.map(action => ({
+      externalRef: workPulsePlanRef(lead.id, action.id), personId: owner, title: clean(action.text),
+      dueAt: action.at || null, status: action.state === 'pending' && action.inProgress ? 'doing'
+        : { pending: 'todo', completed: 'done', cancelled: 'cancelled' }[action.state],
+      version: action.version || 1, ...(action.lastCommandId && { lastCommandId: action.lastCommandId }),
+    }));
+  }
+  function workPulsePlanOwner(command, authorizeOwner) {
+    const { externalRef, actorGrant } = command;
+    const [id, actionId] = unpackPlanRef(externalRef);
+    guard(typeof actorGrant?.personId === 'string', 403, '需要跟进计划授权');
+    const lead = getLead(id);
+    guard(lead?.owner?.id && lead.owner.id === actorGrant.personId, 409, '客户负责人已经变化');
+    guard(command.personId == null || command.personId === lead.owner.id, 409, '计划负责人已经变化');
+    guard(!lead.tenantKey || lead.tenantKey === actorGrant.tenantId, 403, '客户租户不符');
+    authorizeOwner(actorGrant, lead.owner.id);
+    return { lead, id, actionId };
+  }
+  function applyWorkPulsePlanUpdate(command, authorizeOwner) {
+    const { externalRef, expectedVersion, commandId, proof } = command;
+    return storage.transaction(() => {
+      const { lead, id, actionId } = workPulsePlanOwner(command, authorizeOwner);
+      const plan = workPulsePlans(lead).find(row => row.externalRef === externalRef);
+      guard(plan && String(expectedVersion) === String(plan.version), 409, '跟进计划版本已经变化');
+      guard(['doing', 'todo'].includes(plan.status), 409, '行动状态已经变化');
+      const status = command.status ?? plan.status;
+      guard(['todo', 'doing', 'done', 'cancelled'].includes(status), 400, '行动状态无效');
+      const title = command.title === undefined ? plan.title : typeof command.title === 'string' && clean(command.title);
+      const dueAt = command.dueAt === undefined ? plan.dueAt : command.dueAt;
+      guard(title && (dueAt == null || validBusinessDate(dueAt) || typeof dueAt === 'string' && iso(dueAt)), 400, '行动或时间格式有误');
+      const evidence = clean(proof || '');
+      guard(status !== 'done' || evidence, 400, '请填写完成依据');
+      const row = currentFile(id);
+      const finished = ['done', 'cancelled'].includes(status);
+      const patch = { state: finished ? (status === 'done' ? 'completed' : 'cancelled') : 'pending',
+        text: title, at: dueAt, precision: validBusinessDate(dueAt) ? 'date' : 'minute', proof: evidence, inProgress: status === 'doing',
+        changedAt: stamp(), changedBy: lead.owner.id, lastCommandId: commandId };
+      const native = actionId === (lead.workPulsePlanId || 'existing-plan');
+      const action = row.actions.find(item => item.id === actionId);
+      if (!finished && action?.type !== 'internal') {
+        guard(!customerLifecycle(lead).isClosed && purchasePlanApplies({ ...lead, nextStep: title,
+          nextAt: dueAt && (validBusinessDate(dueAt) ? dueAt : dateFor(dueAt)),
+          nextPurchaseId: action?.purchaseId ?? lead.nextPurchaseId, nextOutreachChannel: action?.channel ?? lead.nextOutreachChannel,
+        }, ratingFor(lead)), 409, '此客户当前不允许这项跟进');
+      }
+      let version;
+      if (native && !finished) {
+        const nextAt = dueAt && (validBusinessDate(dueAt) ? dueAt : dateFor(dueAt)) || '';
+        version = contextHash([lead.owner.id, { nextAt, nextStep: title }, lead.workPulsePlanId, commandId]);
+        storage.updateCustomer(id, current => ({ ...current, nextStep: title, nextAt, workPulseRevision: commandId,
+          workPulsePlan: { version, inProgress: patch.inProgress, lastCommandId: commandId } }));
+      } else if (native) {
+        // Preserve the completed action in the dossier when clearing the native next step.
+        storage.updateCustomer(id, current => ({ ...current, nextStep: '', nextAt: '', workPulsePlanId: 'existing-plan-' + randomUUID() }));
+        version = contextHash([plan.version, status, commandId]);
+        row.actions.push({ id: actionId, type: 'plan', owner: currentName(lead.owner), source: 'Work Pulse', version, ...patch });
+      } else {
+        version = plan.version + 1;
+        row.actions = row.actions.map(action => action.id === actionId ? { ...action, version, ...patch } : action);
+      }
+      files.set(id, row);
+      return { ok: true, externalRef, version, status, commandId };
+    });
+  }
   const stamp = () => new Date(now()).toISOString();
   function scope(id, actor) {
     const lead = typeof id === 'string' && getLead(id);
@@ -730,7 +816,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
         guard(entry && entry.state === 'pending' && ['completed', 'cancelled'].includes(body.state), 409, '行动状态已经变化');
         const proof = clean(body.proof, 240);
         guard(body.state !== 'completed' || proof, 400, '请填写完成依据');
-        row.actions = row.actions.map(item => item.id === entry.id ? { ...item, state: body.state, proof,
+        row.actions = row.actions.map(item => item.id === entry.id ? { ...item, state: body.state, proof, version: (item.version || 1) + 1, lastCommandId: undefined,
           changedAt: stamp(), changedBy: actor } : item);
       }
       files.set(id, row);
@@ -805,7 +891,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     edit(lead.id, actor, body);
     return reply(200, currentView());
   }
-  return { handle, tick, claim, service, finish, view, requestTask,
+  return { handle, tick, claim, service, finish, view, requestTask, workPulsePlans, workPulsePlanOwner, applyWorkPulsePlanUpdate,
     pause() { paused = true; return manualWork; }, resume() { paused = false; drainManualQueue(); },
     checkInput(id) {
     const lead = getLead(id);

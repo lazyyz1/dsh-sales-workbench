@@ -1,0 +1,13 @@
+# Import into the office domain's route block before its catch-all.
+@pulse_internal path /internal /internal/*
+respond @pulse_internal 404
+@work_pulse path /work-pulse /work-pulse/*
+handle @work_pulse {
+    reverse_proxy 127.0.0.1:3083 {
+        header_up -Forwarded
+        header_up -X-Forwarded-*
+        header_up -X-Work-Pulse-Proxy-Token
+        header_up -X-Work-Pulse-Person-Id
+        header_up -X-Work-Pulse-Tenant-Id
+    }
+}

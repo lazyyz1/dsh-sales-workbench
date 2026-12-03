@@ -1,0 +1,25 @@
+[Unit]
+Description=Standalone Work Pulse office gateway
+After=network-online.target dsh-work-pulse-core.service
+Requires=dsh-work-pulse-core.service
+Conflicts=dsh-office-gateway.service dsh-sales-harness.service dsh-sales-harness-inproc.service
+
+[Service]
+Type=simple
+User=dsh-work-pulse
+Group=dsh-work-pulse
+WorkingDirectory=/opt/dsh-sales-workbench
+Environment=WORK_PULSE_CORE_URL=http://127.0.0.1:3494
+Environment=DSH_OFFICE_HOST=127.0.0.1
+Environment=DSH_OFFICE_PORT=3083
+EnvironmentFile=-/etc/dsh-work-pulse/gateway.env
+ExecStart=/usr/bin/node /opt/dsh-sales-workbench/deploy/linux/office-gateway.mjs
+Restart=on-failure
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectHome=true
+ProtectSystem=strict
+
+[Install]
+WantedBy=multi-user.target
