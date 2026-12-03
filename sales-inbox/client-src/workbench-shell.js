@@ -267,7 +267,7 @@
     const onboardingLabels = {
       feishu: ['飞书登录', '确认你是公司的人'],
       wecom: ['绑定企业微信', '用自己的企微扫一下'],
-      installer: ['下载并安装同步助手', '在这台电脑安装同步助手'],
+      installer: ['下载并安装采集助手', '在这台电脑安装采集助手'],
       collector: ['连接电脑并验证同步', '确认本机后验证一次同步'],
       ready: ['开通完成', '完成首次同步后进入工作台'],
     };
@@ -312,7 +312,10 @@
       return h('a', { className, href: url, onClick: onRequest }, label);
     }
 
-    function OnboardingSteps({ steps: supplied, initial, name, onClose, onRetry, onConnection, onEnter, onBack, onPrepareInstall, stateError }) {
+    const retryNotice = result => result.retryQueued === false ? result.retryNote || '熔断已解除，请查看设备状态。'
+      : '已下发重新采集指令，采集助手会在约 15 秒内自动重试';
+
+    function OnboardingSteps({ steps: supplied, initial, name, onClose, onRetry, onConnection, onEnter, onBack, onPrepareInstall, canEnterWorkbench, stateError }) {
       const steps = supplied || initial;
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
@@ -354,7 +357,8 @@
           setError('');
           setNotice('');
           try {
-            await salesApi(endpoint.pathname.slice(teamApi.length) + endpoint.search, action.body || {});
+            const result = await salesApi(endpoint.pathname.slice(teamApi.length) + endpoint.search, action.body || {});
+            if (type === 'retry-sync' || type === 'reset-circuit') setNotice(retryNotice(result));
             await onRetry?.();
           } catch (failure) { setError(failure.message); }
           finally { setBusy(false); }
@@ -368,7 +372,7 @@
       return h('main', { className: 'sales-onboarding', 'aria-label': '员工首次登录' },
         h('div', { className: 'sales-onboarding-inner' },
           h('header', null, h('h1', null, complete ? '开通完成' : '欢迎' + (name ? '，' + name : '')),
-            caption(complete ? '这台电脑已完成首次同步。' : '还差 ' + remaining + ' 步就能开始使用。')),
+            caption(complete ? '这台电脑已完成首次同步。' : canEnterWorkbench ? (device ? '电脑已配对，可以先使用工作台。' : '已绑定企微，可以先使用工作台，稍后在设置里配对电脑。') : '还差 ' + remaining + ' 步就能开始使用。')),
           h('ol', { className: 'sales-items sales-onboarding-steps' },
             ...steps.map((step, index) => {
               const [title, description] = onboardingLabels[step.id] || [step.id, ''];
@@ -396,11 +400,12 @@
           device && caption(device.name + (device.lastSuccessAt ? ' · 最近成功同步 ' + when(device.lastSuccessAt)
             : device.lastReportAt ? ' · 最近连接 ' + when(device.lastReportAt) : '')),
           (error || stateError) && caption(error || stateError, { role: 'alert' }),
-          notice && current?.id === 'installer' && caption(notice, { role: 'status' }),
+          notice && caption(notice, { role: 'status' }),
           complete ? button('进入销售工作台', { ...primary, onClick: onEnter })
             : h('div', { className: 'sales-actions' }, quietButton('刷新开通状态', { onClick: onRetry }),
               onConnection && quietButton('设备管理', { onClick: onConnection }),
-              onBack && quietButton('返回工作台', { onClick: onBack }), quietButton('退出登录', { onClick: onClose }))));
+              canEnterWorkbench ? button(device ? '先进入工作台（后台继续自动采集）' : '先进入工作台', { ...primary, onClick: onEnter })
+                : onBack && quietButton('返回工作台', { onClick: onBack }), quietButton('退出登录', { onClick: onClose }))));
     }
 
     function useOnboarding(enabled, personId) {
@@ -421,6 +426,11 @@
         setInstallId(result.id);
         const link = document.createElement('a');
         link.href = url;
+        link.download = '';
+        if (window.self !== window.top) {
+          link.target = '_blank';
+          link.rel = 'noopener';
+        }
         document.body.appendChild(link);
         link.click();
         link.remove();
@@ -451,7 +461,8 @@
               }
               if (!installId && onboardingComplete(steps) && wasPending.current) setReview(true);
               if (steps.length && !onboardingComplete(steps)) wasPending.current = true;
-              setState({ steps, batch: result.batch, error: '', inlineComplete: result.installPhase === 'paired' && onboardingComplete(steps) });
+              setState({ steps, batch: result.batch, canEnterWorkbench: result.canEnterWorkbench === true,
+                error: '', inlineComplete: result.installPhase === 'paired' && onboardingComplete(steps) });
             }
           } catch (failure) {
             if (!controller.signal.aborted) setState(current => ({ ...current,

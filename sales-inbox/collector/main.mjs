@@ -50,6 +50,7 @@ await once(port, 'listening');
 const archiveAddress = '127.0.0.1:' + port.address().port;
 await new Promise((resolve, reject) => port.close(error => error ? reject(error) : resolve()));
 const archive = createArchiveRuntime({ archiveAddress, archiveExecutable, isolated: true,
+  cleanupScript: join(versionHome, 'tools', 'release-orphan.ps1'),
   hideScript: join(versionHome, 'tools', 'hide-archive.ps1') });
 const preferences = join(root, 'preferences.json');
 const settings = existsSync(preferences) ? JSON.parse(readFileSync(preferences, 'utf8')) : {};
@@ -97,8 +98,8 @@ try {
   } else {
     while (!existsSync(exitFile)) {
       const manual = existsSync(manualFile);
-      if (manual) rmSync(manualFile, { force: true });
       if (!collecting && (Date.now() >= Math.min(nextPolicy, assistant.nextDue) || manual)) {
+        if (manual) rmSync(manualFile, { force: true });
         nextPolicy = Date.now() + (assistant.status === 'pairing' ? 3000 : policyPoll);
         collecting = assistant.tick(manual).catch(error => {
           console.warn('本轮采集未完成', error.code || error.name);

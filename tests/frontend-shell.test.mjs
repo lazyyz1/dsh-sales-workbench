@@ -5,17 +5,17 @@ import { buildClient } from '../scripts/build-client.mjs';
 import { latestPortraitCustomerMessage, portraitEvidence, workspaceTabs } from '../sales-inbox/workspace.js';
 
 // 用最小的假 React 渲染组件树，只检查结构和文案，不依赖浏览器。
-function loadTeamFactory(exportsList, { href = 'http://localhost/', onboarding, fetch } = {}) {
+function loadTeamFactory(exportsList, { href = 'http://localhost/', onboarding, fetch, document, embedded = false, onState = () => {} } = {}) {
   let factory;
   const client = buildClient().replace('    if (teamMode) return { SalesPanel };',
     '    if (teamMode) return { SalesPanel, ' + exportsList.join(', ') + ' };');
-  runInNewContext(client, { URL, URLSearchParams, AbortSignal, fetch, window: { location: new URL(href), setTimeout: callback => queueMicrotask(callback),
+  runInNewContext(client, { URL, URLSearchParams, AbortSignal, fetch, document, window: { ...(embedded && { top: {} }), location: new URL(href), setTimeout: callback => queueMicrotask(callback),
     [Symbol.for('dsh-sales-inbox.team-view')]: value => { factory = value; } } });
   const react = {
     Fragment: 'fragment',
     useState(value) {
       const initial = typeof value === 'function' ? value() : value;
-      return [initial && Object.hasOwn(initial, 'steps') && initial.steps === null && onboarding ? onboarding : initial, () => {}];
+      return [initial && Object.hasOwn(initial, 'steps') && initial.steps === null && onboarding ? onboarding : initial, onState];
     },
     useEffect() {},
     useRef() { return { current: null }; },
@@ -424,6 +424,52 @@ test('the opening guide offers one Windows installer and a same-page confirmatio
       type: 'pair', method: 'POST', url: '/sales/team-api/collector', body: { action: 'pair', id: 'device' }, label: '确认这台电脑' } }] });
   assert.equal(findAll(confirm, node => node.tag === 'button' && text(node) === '确认这台电脑').length, 1);
   assert.equal(findAll(confirm, node => node.tag === 'a').length, 0);
+});
+
+test('onboarding and the customer banner queue the selected retry without blocking entry', async () => {
+  const requests = [], updates = [];
+  const action = { type: 'retry-sync', method: 'POST', url: '/sales/team-api/collector', label: '立即重新采集',
+    body: { action: 'request-sync', id: 'this-pc', force: true } };
+  const steps = [{ id: 'wecom', status: 'pending-verify' }, { id: 'installer', status: 'done' },
+    { id: 'collector', status: 'error', action, message: '回环连接超时（ETIMEDOUT）' }, { id: 'ready', status: 'todo' }];
+  const { OnboardingSteps, SalesPanel } = loadTeamFactory(['OnboardingSteps'], {
+    onboarding: { steps, canEnterWorkbench: true }, onState: value => updates.push(value),
+    fetch: async (url, opts) => { requests.push([url, JSON.parse(opts.body)]); return Response.json({}); },
+  });
+  let entered = false;
+  const card = component(OnboardingSteps, { steps, canEnterWorkbench: true, onEnter: () => { entered = true; } });
+  const controls = (node, label) => findAll(node, item => item.tag === 'button' && text(item) === label);
+  controls(card, '先进入工作台（后台继续自动采集）')[0].props.onClick();
+  assert.equal(entered, true);
+  const page = component(SalesPanel, { initialData: { role: 'sales', wecomBindingStatus: 'verified',
+    person: { id: 'seller', role: 'sales' }, leads: [] } });
+  assert.equal(controls(page, '查看开通进度').length, 1);
+  for (const node of [card, page]) {
+    assert.match(text(node), /ETIMEDOUT/);
+    await controls(node, '立即重新采集')[0].props.onClick();
+  }
+  assert.deepEqual(requests, [[action.url, action.body], [action.url, action.body]]);
+  assert.equal(updates.filter(value => typeof value === 'string' && value.includes('约 15 秒')).length, 2);
+});
+
+test('prepareInstall clicks a download link with an isolated target only inside the harness frame', async () => {
+  const id = '11111111-1111-4111-8111-111111111111';
+  const url = '/sales/team-api/collector?installer=' + id;
+  for (const embedded of [true, false]) {
+    let clicked, removed = false;
+    const { useOnboarding } = loadTeamFactory(['useOnboarding'], { embedded,
+      fetch: async () => Response.json({ id, url }), document: {
+        createElement() { return { click() { clicked = { ...this }; }, remove() { removed = true; } }; },
+        body: { appendChild() {} },
+      },
+    });
+    await useOnboarding(true, 'seller').prepareInstall();
+    assert.equal(clicked.href, url);
+    assert.equal(clicked.download, '');
+    assert.equal(clicked.target, embedded ? '_blank' : undefined);
+    assert.equal(clicked.rel, embedded ? 'noopener' : undefined);
+    assert.ok(removed);
+  }
 });
 
 test('collector requests turn an empty endpoint error into readable feedback', async () => {

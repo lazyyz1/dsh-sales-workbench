@@ -6,6 +6,7 @@ import { EventEmitter, once } from 'node:events';
 import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
@@ -188,6 +189,45 @@ test('first install records its business day and a restarted assistant can catch
   await start().run();
   assert.equal(runs, 2);
   assert.equal(state.lastCompletedDay, '2026-11-28');
+});
+
+test('initial failures back off across restarts, including exceptions, and manual or cloud retries restart the sequence', async () => {
+  let at = Date.parse('2026-11-28T10:00:00+08:00');
+  let state = { initialSyncDone: false, retryAfter: at + 1_800_000 }; // old version
+  let cloud = false;
+  let runs = 0;
+  let result = { outcome: 'skipped', reason: 'wecom-closed' };
+  const start = () => createCollectionSchedule({
+    now: () => at, getState: () => state, setState: next => { state = next; },
+    policy: async () => ({ firstState: 'new', mode: 'daily_once', syncNow: cloud }),
+    collect: async () => { runs++; if (result instanceof Error) throw result; return result; },
+  });
+  for (const delay of [20, 45, 90, 180, 300, 600, 600]) {
+    const before = runs;
+    const helper = start();
+    await helper.run();
+    assert.equal(runs, before + 1);
+    assert.equal(helper.nextDue, at + delay * 1000);
+    at = helper.nextDue - 1;
+    await start().run();
+    assert.equal(runs, before + 1);
+    at++;
+    result = { outcome: 'failed', reason: 'archive-start-failed' };
+  }
+  at -= 1000;
+  result = new Error('checkpoint unavailable');
+  await assert.rejects(start().run(true), /checkpoint/);
+  assert.equal(state.retryAfter, at + 20_000);
+  assert.equal(state.initialRetryCount, 1);
+  cloud = true;
+  result = { outcome: 'failed', reason: 'upload-failed' };
+  await start().run();
+  assert.equal(state.initialRetryCount, 1);
+  result = { outcome: 'success', dailyReady: true };
+  await start().run();
+  assert.equal(state.initialSyncDone, true);
+  assert.equal(state.initialRetryCount, 0);
+  assert.equal(state.retryAfter, 0);
 });
 
 test('23:30 runs inside its cross-midnight window and a persisted cooldown survives a restart', async () => {
@@ -790,4 +830,265 @@ test('desktop refuses an unowned archive listener even if it answers health chec
   await assert.rejects(runtime.collectorAvailability(tempDir(t)), { code: 'ARCHIVE_PORT_IN_USE' });
   assert.deepEqual(paths, ['/api/v1/health', '/api/v1/health']);
   assert.equal(listener.listening, true);
+});
+
+test('three consecutive blocked probes on the owned Windows listener fail before the long startup deadline', { skip: process.platform !== 'win32' }, async t => {
+  const home = tempDir(t);
+  const child = Object.assign(new EventEmitter(), { pid: 12345, exitCode: null, signalCode: null, unref() {} });
+  let checks = 0;
+  let probes = 0;
+  const port = createServer().listen(0, '127.0.0.1');
+  await once(port, 'listening');
+  const archiveAddress = '127.0.0.1:' + port.address().port;
+  await new Promise(resolve => port.close(resolve));
+  const runtime = createArchiveRuntime({
+    archiveAddress, archiveExecutable: 'WeComArchive.exe', isolated: true, startupTimeoutMs: 90_000,
+    spawnArchive() { queueMicrotask(() => child.emit('spawn')); return child; },
+    async fetchImpl() {
+      probes++;
+      if (probes === 4) throw new DOMException('timed out', 'TimeoutError');
+      const code = probes === 3 ? 'ETIMEDOUT' : probes % 2 ? 'EPERM' : 'UND_ERR_CONNECT_TIMEOUT';
+      throw Object.assign(new Error('unavailable'), { cause: { code } });
+    },
+    async execFileImpl(file) {
+      assert.equal(file, join(process.env.SystemRoot, 'System32', 'netstat.exe'));
+      // First failed probe belongs to a different PID. It must not count.
+      return { stdout: 'TCP ' + archiveAddress + ' 0.0.0.0:0 LISTENING ' + (++checks === 1 ? 888 : child.pid) };
+    },
+  });
+  await assert.rejects(runtime.ensureServer(home, AbortSignal.timeout(11_000)), { code: 'ARCHIVE_LOOPBACK_BLOCKED' });
+  assert.equal(checks, 4);
+  assert.equal(probes, 5);
+});
+
+test('a responding unowned HTTP error never triggers orphan cleanup', async t => {
+  const listener = createServer((_request, response) => { response.writeHead(403); response.end(); }).listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  t.after(() => new Promise(resolve => listener.close(resolve)));
+  const runtime = createArchiveRuntime({ archiveAddress: '127.0.0.1:' + listener.address().port,
+    isolated: true, archiveExecutable: join(tempDir(t), 'WeComArchive.exe'), cleanupScript: 'release-orphan.ps1',
+    execFileImpl: () => assert.fail('responding listener must be left alone'), spawnArchive: () => assert.fail('port is occupied') });
+  await assert.rejects(runtime.ensureServer(tempDir(t)), { code: 'ARCHIVE_PORT_IN_USE' });
+  assert.equal(listener.listening, true);
+});
+
+test('a port conflict invokes scoped orphan cleanup once and launches only after the port is released', { skip: process.platform !== 'win32' }, async t => {
+  const home = tempDir(t);
+  const exe = join(home, 'WeComArchive.exe');
+  const script = join(home, 'release-orphan.ps1');
+  for (const released of [true, false]) {
+    const server = createServer().listen(0, '127.0.0.1');
+    await once(server, 'listening');
+    const port = server.address().port;
+    const archiveAddress = '127.0.0.1:' + port;
+    const close = () => new Promise(resolve => server.close(resolve));
+    t.after(() => server.listening && close());
+    let cleanups = 0;
+    let launched = false;
+    const runtime = createArchiveRuntime({
+      archiveAddress, archiveExecutable: exe, isolated: true, cleanupScript: script,
+      async fetchImpl() {
+        if (launched) return Response.json({});
+        throw new DOMException('health timeout', 'TimeoutError');
+      },
+      async execFileImpl(file, args) {
+        if (file === join(process.env.SystemRoot, 'System32', 'netstat.exe')) return { stdout: 'TCP ' + archiveAddress + ' 0.0.0.0:0 LISTENING 12345' };
+        assert.equal(file, join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'));
+        assert.deepEqual(args.slice(-6), ['-File', script, '-ArchivePath', exe, '-Port', String(port)]);
+        cleanups++;
+        if (released) await close();
+        return { stdout: 'released' }; // Independently verify port availability even after a positive helper response.
+      },
+      spawnArchive() {
+        launched = true;
+        const child = Object.assign(new EventEmitter(), { pid: 12345, exitCode: null, signalCode: null, unref() {} });
+        queueMicrotask(() => child.emit('spawn'));
+        return child;
+      },
+    });
+    if (released) assert.deepEqual(await runtime.ensureServer(home), { started: true });
+    else await assert.rejects(runtime.ensureServer(home), { code: 'ARCHIVE_PORT_IN_USE' });
+    assert.equal(cleanups, 1);
+    assert.equal(launched, released);
+  }
+});
+
+test('Windows orphan helper requires the exact image, current SID, dead parent and a silent listener before termination', { skip: process.platform !== 'win32' }, async t => {
+  const requests = [];
+  const listener = createServer((req, res) => {
+    requests.push(req.url);
+    if (requests.length === 1) { res.writeHead(503); res.end(); }
+    else if (requests.length === 2) req.socket.end();
+  }).listen(0, '127.0.0.1');
+  await once(listener, 'listening');
+  t.after(() => new Promise(resolve => listener.close(resolve)));
+  // The helper runs normally against a real HTTP socket. Its process handle and OS inventory
+  // are fixtures, so exercising Kill cannot terminate any Windows process.
+  const script = `
+    $ErrorActionPreference = 'Stop'
+    $expected = [IO.Path]::GetFullPath((Join-Path $env:TEMP 'fixture-archive\\WeComArchive.exe'))
+    $portNumber = [int]$env:ORPHAN_TEST_PORT
+    function Get-NetTCPConnection { [pscustomobject]@{ OwningProcess=321; LocalAddress='127.0.0.1'; LocalPort=$portNumber } }
+    function Get-Process { $handle }
+    function Get-CimInstance {
+      param($ClassName, $Filter)
+      if ($Filter -eq 'ProcessId = 321') { return [pscustomobject]@{ ParentProcessId=123; CreationDate=[datetime]'2026-01-05' } }
+      if ($case -eq 'liveParent') { return [pscustomobject]@{ CreationDate=[datetime]'2026-01-01' } }
+    }
+    function Invoke-CimMethod {
+      $sid = if ($case -eq 'foreignOwner') { 'foreign' } else { [Security.Principal.WindowsIdentity]::GetCurrent().User.Value }
+      [pscustomobject]@{ ReturnValue=0; Sid=$sid }
+    }
+    foreach ($case in @('wrongPath','foreignOwner','liveParent','responding','closed','hung')) {
+      $path = if ($case -eq 'wrongPath') { Join-Path $env:TEMP 'another\\WeComArchive.exe' } else { $expected }
+      $handle = [pscustomobject]@{ Path=$path; Handle=1; HasExited=$false; Killed=$false }
+      $handle | Add-Member ScriptMethod Kill { $this.Killed=$true }
+      $handle | Add-Member ScriptMethod WaitForExit { return $true }
+      $handle | Add-Member ScriptMethod Dispose {}
+      $target = if ($case -eq 'hung') { @{ OrphanProcessId=321 } } else { @{ Port=$portNumber } }
+      $released = & $env:ORPHAN_TEST_SCRIPT -ArchivePath $expected @target
+      if ($handle.Killed -ne ($case -in @('closed','hung')) -or ($released -eq 'released') -ne $handle.Killed) { throw "Unexpected cleanup: $case (terminated=$($handle.Killed), output=$released)" }
+    }`;
+  const child = spawn(join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-Command', script],
+    { stdio: 'inherit', windowsHide: true, env: { ...process.env, ORPHAN_TEST_PORT: String(listener.address().port),
+      ORPHAN_TEST_SCRIPT: fileURLToPath(new URL('../sales-inbox/collector/windows/release-orphan.ps1', import.meta.url)) } });
+  assert.equal((await once(child, 'exit'))[0], 0, 'Health requests: ' + JSON.stringify(requests));
+  assert.deepEqual(requests, ['/api/v1/health', '/api/v1/health', '/api/v1/health']);
+});
+
+test('busy retries are idempotent while fresh, replaceable after two minutes or by owner force, and fenced from old reports', async t => {
+  const app = appFixture(t);
+  const user = app.login('busy-seller', '销售');
+  const other = app.login('busy-other', '同事');
+  const { id, token } = await app.pair(user, 'r');
+  const device = (action, fields = {}) => app.request('collector-device', { token, body: { action, collectorProtocolVersion, ...fields } });
+  const report = (state, manualRunId) => device('report', { state, manualRunId, uploaded: 0, pendingClaim: 0 });
+  const queue = (force = false, actor = user) => app.request('collector', { user: actor, body: { action: 'request-sync', id, force } });
+  const row = () => app.storage.doc('collector-devices').get(id);
+  const first = (await (await queue()).json()).manualCollection.id;
+  await report('busy', first);
+  app.advance(119_999);
+  assert.equal((await (await queue()).json()).manualCollection.id, first);
+  assert.equal((await queue(true, other)).status, 404);
+  app.advance(1);
+  const stale = (await (await queue()).json()).manualCollection.id;
+  assert.notEqual(stale, first);
+  assert.equal(row().state, 'waiting-import');
+  assert.equal((await (await device('policy')).json()).manualRunId, stale);
+  await report('busy', stale);
+  const forced = (await (await queue(true)).json()).manualCollection.id;
+  assert.notEqual(forced, stale);
+  await report('busy', stale);
+  assert.equal(row().state, 'waiting-import');
+  await report('wecom-closed', stale);
+  assert.equal(row().manualCollection.startedAt, undefined);
+  const policy = await (await device('policy')).json();
+  assert.equal(policy.manualRunId, forced);
+  assert.equal(policy.syncNow, true);
+  await report('busy', forced);
+  await report('wecom-closed', forced);
+  assert.equal(row().manualCollection.outcome, 'wecom-closed');
+});
+
+test('confirmed re-pair revokes only failed credentials of the same person, tenant and computer', async t => {
+  const app = appFixture(t);
+  const seller = app.login('again', '销售');
+  const other = app.login('again-other', '同事');
+  const failed = await app.pair(seller, 'r');
+  const differentComputer = await app.pair(seller, 'laptop');
+  const differentPerson = await app.pair(other, 'r');
+  const records = app.storage.doc('collector-devices');
+  const original = records.get(failed.id);
+  const succeeded = randomUUID(), partial = randomUUID(), differentTenant = randomUUID();
+  records.set(succeeded, { ...original, firstSuccessAt: app.now() });
+  records.set(partial, { ...original, lastSuccessAt: app.now() });
+  records.set(differentTenant, { ...original, tenant: 'another-company' });
+  const replacement = await app.pair(seller, 'r');
+  const policy = token => app.request('collector-device', { token, body: { action: 'policy', collectorProtocolVersion } });
+  assert.equal((await policy(failed.token)).status, 401);
+  for (const item of [replacement, differentComputer, differentPerson]) assert.equal((await policy(item.token)).status, 200);
+  for (const id of [succeeded, partial, differentTenant]) assert.ok(records.get(id).signingKey);
+  assert.equal(records.get(failed.id).revokedAt, app.now());
+});
+
+test('idle startup recovers a crashed running request and an unexpected checkpoint error closes the new busy report', async t => {
+  const app = appFixture(t);
+  const user = app.login('restart', '销售');
+  const { id, token } = await app.pair(user, 'r');
+  const queue = await app.request('collector', { user, body: { action: 'request-sync', id } });
+  const run = (await queue.json()).manualCollection;
+  await app.request('collector-device', { token, body: { action: 'report', collectorProtocolVersion,
+    state: 'busy', uploaded: 0, pendingClaim: 0 } });
+  const root = tempDir(t);
+  const row = () => app.storage.doc('collector-devices').get(id);
+  const device = { origin, token, installation: 'restart' };
+  const helper = createCollectorAssistant({
+    root, archiveHome: root, device, storage: { write: async () => {} }, version: '1.0.0', now: app.now, jitterMs: 0,
+    checkClient: async () => ({ running: false }), discoverAccounts: () => [], log: () => {},
+    fetchImpl: (url, init) => app.core.routes.get('/sales/team-api')(new Request(url, init)),
+  });
+  await helper.heartbeat();
+  assert.equal(row().state, 'waiting-import');
+  assert.equal(row().manualCollection.id, run.id);
+  assert.equal(row().manualCollection.startedAt, undefined);
+  mkdirSync(join(root, 'checkpoint.json.tmp')); // Interrupted checkpoint write outside the normal result handler.
+  await assert.rejects(helper.tick());
+  assert.equal(row().state, 'archive-start-failed');
+  assert.match(row().lastFailure.detail, /本轮采集意外中断/);
+  assert.ok(!row().lastFailure.detail.includes(root));
+  assert.equal(row().manualCollection.outcome, 'archive-start-failed');
+  assert.equal(device.scheduleState.retryAfter, app.now() + 20_000);
+});
+
+test('onboarding exposes the exact issue, eligible retry and workbench access while preserving local and company circuit gates', async t => {
+  const app = appFixture(t);
+  const seller = app.login('onboarding-seller', '销售');
+  const admin = app.login('onboarding-admin', '管理员', true);
+  const { id, token } = await app.pair(seller, 'r');
+  const device = (action, fields = {}) => app.request('collector-device', { token, body: { action, collectorProtocolVersion, ...fields } });
+  const report = (state, fields = {}) => device('report', { state, uploaded: 0, pendingClaim: 0, ...fields });
+  const load = async (user = seller) => {
+    const data = await (await app.request('onboarding', { user })).json();
+    assert.equal(data.canEnterWorkbench, true);
+    return data.steps.find(step => step.id === 'collector');
+  };
+  const detail = '本机回环连接超时（ETIMEDOUT）';
+  await report('archive-start-failed', { detail });
+  const stage = await load();
+  assert.deepEqual(stage.action, { type: 'retry-sync', method: 'POST', url: '/sales/team-api/collector',
+    body: { action: 'request-sync', id, force: true }, label: '立即重新采集' });
+  assert.ok(stage.message.includes(detail));
+  assert.equal(stage.device.lastFailure.detail, detail);
+  for (const state of ['wecom-closed', 'wecom-login', 'waiting-import', 'incompatible']) {
+    await report(state);
+    assert.equal((await load()).action.type, 'retry-sync');
+  }
+  await report('busy');
+  assert.equal((await load()).action, null);
+  app.advance(120_000);
+  assert.equal((await load()).action.type, 'retry-sync');
+  assert.equal((await load()).device.canForceRetry, true);
+  const adminView = await (await app.request('collector', { user: admin })).json();
+  assert.deepEqual(adminView.staleBusyDevices.map(row => row.id), [id]);
+  assert.equal((await (await app.request('collector', { user: seller })).json()).staleBusyDevices, undefined);
+  await report('circuit-open', { circuitBreaker: { reason: 'archive-rejected', detail: '接口拒绝访问' } });
+  assert.equal((await load()).action, null);
+  const nonce = randomBytes(32).toString('base64url');
+  const pairing = await app.request('collector-device', { body: { action: 'begin', nonce, name: 'r' } });
+  const pending = await pairing.json();
+  assert.equal((await app.request('collector', { user: seller, body: { action: 'pair', id: pending.id } })).status, 409);
+  assert.equal((await (await device('policy')).json()).circuitOpen, true);
+  assert.equal((await app.request('collector', { user: seller, body: stage.action.body })).status, 409);
+  const bossPC = await app.pair(admin, 'boss-pc');
+  await app.request('collector-device', { token: bossPC.token, body: { action: 'report', collectorProtocolVersion,
+    state: 'circuit-open', uploaded: 0, pendingClaim: 0, circuitBreaker: { reason: 'repeated-collect-failure' } } });
+  assert.deepEqual((await load(admin)).action.body, { action: 'reset-circuit', id: bossPC.id, retry: true });
+  app.storage.doc('collector-circuit-breaker').set(tenantKey, { tripped: true, detail: '全公司暂停采集' });
+  const paused = await load(admin);
+  assert.equal(paused.message, '全公司暂停采集');
+  const reset = await (await app.request('collector', { user: admin, body: paused.action.body })).json();
+  assert.equal(reset.retryQueued, false);
+  assert.ok(reset.globalCircuitBreaker.tripped);
+  assert.equal((await load(admin)).action, null);
 });

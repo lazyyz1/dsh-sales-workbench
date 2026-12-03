@@ -4,7 +4,7 @@ import { promisify } from 'node:util';
 import { existsSync } from 'node:fs';
 import { open } from 'node:fs/promises';
 import { createConnection } from 'node:net';
-import { join } from 'node:path';
+import { basename, isAbsolute, join } from 'node:path';
 
 const execFileAsync = promisify(execFile);
 const rejectedStatus = new Set([401, 403]);
@@ -46,10 +46,10 @@ function sanitizeOutput(text, max = 140) {
     .slice(-max);
 }
 
-const loopbackBlockedCodes = new Set(['ETIMEDOUT', 'TimeoutError', 'AbortError', 'ECONNREFUSED', 'EACCES']);
+const loopbackBlockedCodes = new Set(['ETIMEDOUT', 'TimeoutError', 'AbortError', 'UND_ERR_CONNECT_TIMEOUT', 'ECONNREFUSED', 'EACCES', 'EPERM']);
 
-export function createArchiveRuntime({ archiveAddress, hideScript, isolated, archiveExecutable,
-  startupTimeoutMs = 90000, spawnArchive = spawn, fetchImpl = fetch }) {
+export function createArchiveRuntime({ archiveAddress, hideScript, cleanupScript, isolated, archiveExecutable,
+  startupTimeoutMs = 90000, spawnArchive = spawn, fetchImpl = fetch, execFileImpl = execFileAsync }) {
   const ARCHIVE_BASE = 'http://' + archiveAddress;
   const address = new URL(ARCHIVE_BASE);
   const sleep = ms => wait(ms);
@@ -103,10 +103,10 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
   async function probeServer(signal) {
     try {
       const timeout = AbortSignal.timeout(2000);
-      const response = await fetchImpl(`${ARCHIVE_BASE}/api/v1/health`, { signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
+      const response = await fetchImpl(`${ARCHIVE_BASE}/api/v1/health`, { redirect: 'manual', signal: signal ? AbortSignal.any([signal, timeout]) : timeout });
       return { ok: response.ok, status: response.status, errorCode: response.ok ? '' : `HTTP ${response.status}` };
     } catch (error) {
-      const code = error?.cause?.code || error?.code || error?.name || 'FETCH_FAILED';
+      const code = error?.cause?.code || (typeof error?.code === 'string' && error.code) || error?.name || 'FETCH_FAILED';
       return { ok: false, status: 0, errorCode: String(code) };
     }
   }
@@ -128,7 +128,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
   async function verifyListener(child) {
     if (!child || child.exitCode !== null || child.signalCode !== null) return false;
     if (process.platform !== 'win32') return true;
-    const { stdout } = await execFileAsync('netstat.exe', ['-ano', '-p', 'TCP'], { timeout: 3000, windowsHide: true });
+    const { stdout } = await execFileImpl(join(process.env.SystemRoot, 'System32', 'netstat.exe'), ['-ano', '-p', 'TCP'], { timeout: 3000, windowsHide: true });
     return stdout.split(/\r?\n/).some(line => {
       const [protocol, local, remote, , pid] = line.trim().split(/\s+/);
       return protocol === 'TCP' && local === archiveAddress && remote === '0.0.0.0:0' && Number(pid) === child.pid;
@@ -136,6 +136,20 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
   }
 
   const portOccupied = () => Object.assign(new Error('归档端口已被其他进程占用'), { code: 'ARCHIVE_PORT_IN_USE' });
+  const loopbackBlocked = (home, code) => startupFailure(home,
+    `采集组件已监听 ${archiveAddress}，但本机连接超时或被拦截（${code}），请联系管理员检查 McAfee / 杀毒软件 / 防火墙的本地回环策略`,
+    'ARCHIVE_LOOPBACK_BLOCKED');
+
+  async function releaseOrphan(signal) {
+    if (process.platform !== 'win32' || !isolated || address.hostname !== '127.0.0.1' ||
+        !cleanupScript || !isAbsolute(archiveExecutable) || basename(archiveExecutable).toLowerCase() !== 'wecomarchive.exe') return false;
+    try {
+      const { stdout } = await execFileImpl(join(process.env.SystemRoot, 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe'),
+        ['-NoProfile', '-NonInteractive', '-File', cleanupScript, '-ArchivePath', archiveExecutable, '-Port', address.port],
+        { timeout: 10_000, windowsHide: true, signal });
+      return stdout.trim() === 'released';
+    } catch { return false; }
+  }
 
   // 员工插件使用单独的回环地址和数据目录，避免连到电脑上原来运行的采集器。
   // windowsHide 只压得住控制台，Tauri 的窗口得再调一次 ShowWindow(SW_HIDE) 收掉
@@ -191,21 +205,28 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
 
   async function ensureServer(archiveHome, signal) {
     signal?.throwIfAborted();
-    if (await isServerUp(signal)) {
+    const initialProbe = await probeServer(signal);
+    if (initialProbe.ok) {
       if (archiveExecutable && !await verifyListener(owned)) throw portOccupied();
       return { started: false };
     }
     const deadline = AbortSignal.timeout(startupTimeoutMs);
     for (let attempt = 1; ; attempt++) {
-      if (archiveExecutable && await portInUse()) throw portOccupied();
+      const existing = attempt === 1 && owned && await verifyListener(owned).catch(() => false) ? owned : null;
+      if (archiveExecutable && !existing && await portInUse()) {
+        // Any HTTP response, including an auth error, is evidence of a live server.
+        if (attempt !== 1 || initialProbe.status || (await probeServer(signal)).status ||
+            !await releaseOrphan(signal) || await portInUse()) throw portOccupied();
+      }
       signal?.throwIfAborted();
-      const { child, readStderr } = await launchArchive(archiveHome);
+      const { child, readStderr } = existing ? { child: existing, readStderr: () => '' } : await launchArchive(archiveHome);
       const exit = new AbortController();
       const onExit = () => exit.abort();
       child.once('exit', onExit);
       if (child.exitCode !== null || child.signalCode !== null) onExit();
       const waiting = AbortSignal.any([exit.signal, deadline, ...(signal ? [signal] : [])]);
       let lastProbe = { ok: false, status: 0, errorCode: '' };
+      let blockedProbes = 0;
       try {
         while (!waiting.aborted) {
           lastProbe = await probeServer(waiting);
@@ -213,8 +234,12 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
             const ours = !archiveExecutable || await verifyListener(child);
             if (waiting.aborted) break;
             if (!ours) throw portOccupied();
-            return { started: true };
+            return { started: !existing };
           }
+          if (!waiting.aborted && process.platform === 'win32' && archiveExecutable && loopbackBlockedCodes.has(lastProbe.errorCode) &&
+              await verifyListener(child).catch(() => false)) {
+            if (++blockedProbes >= 3) throw await loopbackBlocked(archiveHome, lastProbe.errorCode);
+          } else blockedProbes = 0;
           await wait(1000, undefined, { signal: waiting });
         }
       } catch (error) {
@@ -227,9 +252,7 @@ export function createArchiveRuntime({ archiveAddress, hideScript, isolated, arc
         const listening = archiveExecutable ? await verifyListener(child).catch(() => false) : false;
         const probeCode = lastProbe.errorCode || 'TIMEOUT';
         if (listening && loopbackBlockedCodes.has(probeCode)) {
-          throw await startupFailure(archiveHome,
-            `采集组件已监听 ${archiveAddress}，但本机连接超时或被拦截（${probeCode}），请检查 McAfee / 杀毒软件 / 防火墙是否拦截本地回环连接`,
-            'ARCHIVE_LOOPBACK_BLOCKED');
+          throw await loopbackBlocked(archiveHome, probeCode);
         }
         throw await startupFailure(archiveHome,
           `采集组件已启动但 ${startupTimeoutMs / 1000} 秒内未就绪（${probeCode}），可能被安全软件扫描或拦截`);

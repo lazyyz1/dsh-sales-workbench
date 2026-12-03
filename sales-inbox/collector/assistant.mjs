@@ -65,6 +65,9 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
   let serverCircuitOpen = false;
   let circuitBreakerEnabled = true;
   let policyRequest;
+  let recoverIdle = true;
+  let collecting = false;
+  let manualRunId;
   let circuitReport;
   let pairing = false;
   let browserOpened = false;
@@ -145,7 +148,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
         delete device.nonce;
         delete device.pairingId;
         await storage.write(device);
-        publish('busy');
+        publish('waiting-import');
       } else publish('pairing');
     } catch (error) {
       if (error.status === 410) {
@@ -161,7 +164,8 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
     } finally { pairing = false; }
   }
 
-  async function report(state, { uploaded = 0, pendingClaim = 0, pendingRepair: repair, needsReview, evidenceCutoffAt, firstBackfill, circuitBreaker, wecomVersion, detail } = {}) {
+  async function report(state, { uploaded = 0, pendingClaim = 0, pendingRepair: repair, needsReview, evidenceCutoffAt,
+    firstBackfill, circuitBreaker, wecomVersion, detail, manualRunId: runId = manualRunId } = {}) {
     if (device.revoked || stopped) return;
     pendingRepair = repair ?? pendingRepair;
     if (state === 'ok' || firstBackfill) reviewRequired = Boolean(needsReview);
@@ -169,6 +173,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
     try {
       const receipt = await post('report', {
         state, uploaded, pendingClaim, reviewRequired, pendingRepair, evidenceCutoffAt, firstBackfill,
+        ...(runId !== undefined && { manualRunId: runId }),
         ...(state === 'archive-start-failed' && detail && { detail }),
         ...(circuitBreaker && { circuitBreaker }),
         ...(wecomVersion && { wecomVersion }),
@@ -176,6 +181,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
       if (state === 'ok' && receipt?.ok) publish(receipt.circuitOpen ? 'circuit-open' : state);
       return receipt;
     } catch (error) {
+      if (collecting && state !== 'busy') recoverIdle = true;
       if (state === 'ok' || firstBackfill) { unavailable(error); throw error; }
       unavailable(error);
     }
@@ -338,11 +344,14 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
   }
 
   async function fetchPolicy() {
+    const recovering = recoverIdle && !collecting && !isCircuitOpen();
     const result = await post('policy', {
       supportsFirstImportReview: true,
+      ...(recovering && { recoverIdle: true }),
       ...(device.lastWeComVersion && { wecomVersion: device.lastWeComVersion }),
       ...(device.circuitBreaker?.tripped && { circuitOpen: true }),
     }, 4000);
+    if (recovering) recoverIdle = false;
     await applyCircuitPolicy(result);
     const receipt = await reportCircuit();
     if (typeof receipt?.circuitOpen === 'boolean') await applyCircuitPolicy(receipt);
@@ -376,12 +385,28 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
         return { outcome: 'circuit-open', reason: 'circuit-open' };
       }
       if (policy.backfill) {
-        await report('busy');
-        const outcome = await automatic.tick(manual ? 'manual' : 'automatic', policy);
-        if (isCircuitOpen() || outcome?.reason === 'circuit-open') {
-          return { outcome: 'circuit-open', reason: 'circuit-open' };
+        collecting = true;
+        manualRunId = policy.manualRunId ?? null;
+        try {
+          await report('busy');
+          const outcome = await automatic.tick(manual ? 'manual' : 'automatic', policy);
+          if (isCircuitOpen() || outcome?.reason === 'circuit-open') {
+            return { outcome: 'circuit-open', reason: 'circuit-open' };
+          }
+          if (outcome?.reason === 'upload-failed' && lastOnlineState === 'busy') await report('upload-failed');
+          return outcome;
+        } catch (error) {
+          if (!isCircuitOpen() && !device.revoked && lastOnlineState === 'busy') {
+            recoverIdle = true;
+            const code = /^[A-Z][A-Z0-9_]{0,48}$/.test(error?.code) ? '（' + error.code + '）' : '';
+            const receipt = await report('archive-start-failed', { detail: '本轮采集意外中断' + code + '，采集助手将自动重试。' });
+            if (receipt?.ok) recoverIdle = false;
+          }
+          throw error;
+        } finally {
+          collecting = false;
+          manualRunId = undefined;
         }
-        return outcome;
       } else {
         await report(policy.code === 'COLLECTOR_UPGRADE_REQUIRED' ? 'upgrade-required' : 'waiting-import');
         return { outcome: 'skipped', reason: 'waiting-import' };

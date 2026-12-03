@@ -91,9 +91,9 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
       const cfg = collectorPolicyConfig();
       const interval = intervalFor(leads());
       const supported = body.collectorProtocolVersion === collectorDeviceProtocolVersion;
-      devices.heartbeat(auth, interval, supported);
-      const circuit = devices.circuitStatus(auth.row.tenant, auth.row);
-      const first = firstBackfill?.policy(auth);
+      const row = devices.heartbeat(auth, interval, supported, body.recoverIdle === true);
+      const circuit = devices.circuitStatus(row.tenant, row);
+      const first = firstBackfill?.policy({ ...auth, row });
       return json({
         interval,
         ...first,
@@ -107,7 +107,8 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
         backfill: supported && !circuit.circuitOpen,
         ...circuit,
         ...(!supported && obsoleteCollector),
-        ...(supported && !circuit.circuitOpen && (devices.accountSyncRequested(auth.row) || devices.manualSyncRequested(auth.row)) && { syncNow: true }),
+        ...(supported && !circuit.circuitOpen && (devices.accountSyncRequested(row) || devices.manualSyncRequested(row)) && { syncNow: true }),
+        ...(supported && !circuit.circuitOpen && devices.manualSyncRequested(row) && { manualRunId: row.manualCollection.id }),
       });
     }
     if (body?.action === 'report') {
@@ -149,13 +150,15 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
   function browserPayload(person, isAdmin) {
     const cfg = collectorPolicyConfig();
     const globalBreaker = devices.globalBreakerFor(person.feishu_tenant);
+    const issues = isAdmin && devices.devicesNeedingRetry(person.feishu_tenant);
     return {
       devices: devices.list(person.id),
       installation: devices.downloadStatus(),
       collectorPolicy: { mode: cfg.mode, dailyAt: cfg.dailyAt, catchupMissedDay: cfg.catchupMissedDay },
       canManageCircuit: Boolean(isAdmin),
       ...(isAdmin && { trippedDevices: devices.trippedDevices(person.feishu_tenant),
-        startupFailedDevices: devices.startupFailedDevices(person.feishu_tenant) }),
+        startupFailedDevices: issues.filter(item => item.state === 'archive-start-failed'),
+        staleBusyDevices: issues.filter(item => item.state === 'busy') }),
       ...(globalBreaker?.tripped && { globalCircuitBreaker: globalBreaker }),
     };
   }
@@ -191,7 +194,7 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
     }
     if (body?.action === 'request-sync') {
       if (bindingRequired && !isAdmin) return bindingRequired();
-      const manualCollection = devices.requestSync(person.id, body.id, { isAdmin });
+      const manualCollection = devices.requestSync(person.id, body.id, { isAdmin, force: body.force === true });
       return json({ ...browserPayload(person, isAdmin), manualCollection }, 202);
     }
     if (bindingRequired) return bindingRequired();

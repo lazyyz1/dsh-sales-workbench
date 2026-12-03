@@ -232,7 +232,8 @@ test('R4 registers authenticated session, setup, sandbox-log, shadow and onboard
     'INVALID_AI_SETTINGS');
   assert.deepEqual(await jsonOf(app.team('sandbox-log', admin)), { enabled: true, allowReads: false, allowModel: true, entries: [], next: null });
   const onboarding = await jsonOf(app.team('onboarding', unbound));
-  keys(onboarding, 'steps');
+  keys(onboarding, 'steps canEnterWorkbench');
+  assert.equal(onboarding.canEnterWorkbench, false);
   assert.deepEqual(onboarding.steps.map(({ id, status }) => [id, status]),
     [['feishu', 'done'], ['wecom', 'todo'], ['installer', 'error'], ['collector', 'todo'], ['ready', 'todo']]);
   assert.equal(onboarding.steps[2].action, null);

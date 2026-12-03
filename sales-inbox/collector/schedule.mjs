@@ -13,6 +13,7 @@ const TZ_OFFSET = 8 * 60 * MINUTE;
 const DAILY_WINDOW = 270 * MINUTE;
 const MORNING_CATCHUP_MINUTES = 8 * 60;
 const MAX_UPLOAD_RETRIES = 6;
+const initialRetryDelays = [20_000, 45_000, 90_000, 180_000, 300_000, 600_000];
 
 export function businessDayKey(at) {
   return new Date(at + TZ_OFFSET).toISOString().slice(0, 10);
@@ -40,8 +41,7 @@ export function createCollectionSchedule({
   setState,
   isCircuitOpen = () => false,
 }) {
-  let checking = false;
-  let collecting = false;
+  let running = false;
   let lastStarted = -Infinity;
   let nextDue = Infinity;
   let memoryState = { initialSyncDone: false, lastCompletedDay: '', pendingUploadRetry: false, uploadRetries: 0 };
@@ -53,17 +53,22 @@ export function createCollectionSchedule({
   };
 
   async function run(manual = false) {
-    if (checking || collecting) return;
+    if (running) return;
+    running = true;
+    try { await check(manual); }
+    finally { running = false; }
+  }
+
+  async function check(manual) {
     const requestedAt = now();
     nextDue = Infinity;
-    checking = true;
     let settings;
     try {
       settings = await policy();
     } catch (error) {
       unavailable(error);
       return;
-    } finally { checking = false; }
+    }
     if (!settings) return;
 
     if (settings.circuitOpen || isCircuitOpen()) {
@@ -75,11 +80,11 @@ export function createCollectionSchedule({
     if (['organising', 'ready-for-review', 'other-device'].includes(settings.firstState) || settings.awaitingClaims && !manual && !settings.syncNow) { nextDue = requestedAt + normalInterval; return; }
     const firstPending = ['new', 'collecting'].includes(settings.firstState);
     if (firstPending && readState().initialSyncDone) {
-      await writeState({ initialSyncDone: false, lastCompletedDay: '', retryAfter: 0 });
+      await writeState({ initialSyncDone: false, lastCompletedDay: '', retryAfter: 0, initialRetryCount: 0 });
     }
     if (!readState().initialSyncDone && ['done', 'accepted-with-exceptions'].includes(settings.firstState)) {
       await writeState({ initialSyncDone: true, lastCompletedDay: settings.lastHistoryDay ?? shiftDayKey(businessDayKey(settings.switchedAt || requestedAt), -1),
-        pendingUploadRetry: false, pendingTargetDay: '', uploadRetries: 0, retryAfter: 0 });
+        pendingUploadRetry: false, pendingTargetDay: '', uploadRetries: 0, retryAfter: 0, initialRetryCount: 0 });
     }
     if (settings.mode === 'daily_once') {
       const dailyAt = dailyTimePattern.test(settings.dailyAt || '') ? settings.dailyAt : defaultDailyCollectAt;
@@ -94,17 +99,17 @@ export function createCollectionSchedule({
       const state = readState();
       const nextRegularDue = requestedAt < todayDue && state.lastCompletedDay < today ? todayDue : tomorrowDue;
       const requested = manual || settings.syncNow;
-      if (!requested && state.retryAfter > requestedAt) {
+      const initialRun = firstPending || !state.initialSyncDone;
+      // Older helpers persisted the daily cooldown on first-run failures without a retry counter.
+      if (!requested && state.retryAfter > requestedAt && (!initialRun || state.initialRetryCount != null)) {
         nextDue = state.retryAfter;
         return;
       }
 
       let targetDay = '';
-      let initialRun = false;
       if (state.pendingUploadRetry && state.uploadRetries < MAX_UPLOAD_RETRIES) {
         targetDay = state.pendingTargetDay ?? (requestedAt >= todayDue ? today : yesterday);
-      } else if (firstPending || requested || (!state.initialSyncDone && !state.lastCompletedDay)) {
-        initialRun = firstPending || !state.initialSyncDone && !state.lastCompletedDay;
+      } else if (initialRun || requested) {
         if (requestedAt >= todayDue) targetDay = today;
       } else if (requestedAt >= todayDue && requestedAt <= todayDue + DAILY_WINDOW && state.lastCompletedDay < today) {
         targetDay = today;
@@ -121,50 +126,55 @@ export function createCollectionSchedule({
         return;
       }
 
-      collecting = true;
       lastStarted = requestedAt;
       const retry = (at, patch = {}) => {
         nextDue = at;
         return writeState({ retryAfter: at, ...patch });
       };
-      const resetRetries = { pendingUploadRetry: false, pendingTargetDay: '', uploadRetries: 0 };
-      try {
-        let result;
-        try { result = await collect(settings, manual); }
-        catch (error) {
-          await retry(initialRun ? now() + dailyRetryDelayMs : nextRegularDue);
-          throw error;
-        }
-        if (result?.outcome === 'circuit-open' || isCircuitOpen()) {
-          await writeState({ ...resetRetries, retryAfter: 0 });
-          nextDue = Infinity;
-        } else if (result?.outcome === 'success' && (result.dailyReady === false || firstPending && result.dailyReady !== true)) {
-          await retry(now() + dailyRetryDelayMs, { ...resetRetries, initialSyncDone: false });
-        } else if (result?.outcome === 'success' && !result.needsReview && !result.pendingClaim && !result.pendingRepair) {
-          await writeState({
-            initialSyncDone: true,
-            lastKnownDay: today,
-            // The historical receipt covers its own day even if it arrives after today's scheduled time.
-            ...(firstPending && result.firstBackfill?.cutoffDate ? { lastCompletedDay: result.firstBackfill.cutoffDate } :
-              targetDay > (state.lastCompletedDay || '') && { lastCompletedDay: targetDay }),
-            ...resetRetries,
-            retryAfter: 0,
-          });
-          nextDue = firstPending && result.firstBackfill?.cutoffDate ? now() : nextRegularDue;
-        } else if (result?.outcome === 'failed' && result?.reason === 'upload-failed') {
-          const retries = (state.uploadRetries || 0) + 1;
-          await retry(retries < MAX_UPLOAD_RETRIES ? now() + uploadRetryDelayMs : nextRegularDue, retries < MAX_UPLOAD_RETRIES ? {
-            pendingUploadRetry: true, pendingTargetDay: targetDay, uploadRetries: retries,
-          } : resetRetries);
-        } else if (result?.outcome === 'skipped' && ['wecom-closed', 'wecom-login', 'office-offline'].includes(result?.reason)) {
-          const retryAt = now() + dailyRetryDelayMs;
-          const cutoff = scheduledTimestamp(targetDay || today, dailyAt, jitterMs) + DAILY_WINDOW;
-          await retry(initialRun || state.pendingUploadRetry || targetDay === yesterday && requestedAt >= morningStart || retryAt <= cutoff
-            ? retryAt : nextRegularDue);
-        } else {
-          await retry(initialRun ? now() + dailyRetryDelayMs : nextRegularDue, resetRetries);
-        }
-      } finally { collecting = false; }
+      const resetRetries = { pendingUploadRetry: false, pendingTargetDay: '', uploadRetries: 0, initialRetryCount: 0 };
+      const retryInitial = () => {
+        const count = !requested && Number.isSafeInteger(state.initialRetryCount) ? Math.max(0, state.initialRetryCount) : 0;
+        const index = Math.min(count, initialRetryDelays.length - 1);
+        return retry(now() + initialRetryDelays[index], { ...resetRetries, initialRetryCount: index + 1 });
+      };
+      let result;
+      try { result = await collect(settings, manual); }
+      catch (error) {
+        if (initialRun) await retryInitial();
+        else await retry(nextRegularDue);
+        throw error;
+      }
+      if (result?.outcome === 'circuit-open' || isCircuitOpen()) {
+        await writeState({ ...resetRetries, retryAfter: 0 });
+        nextDue = Infinity;
+      } else if (result?.outcome === 'success' && (result.dailyReady === false || firstPending && result.dailyReady !== true)) {
+        await retry(now() + dailyRetryDelayMs, { ...resetRetries, initialSyncDone: false });
+      } else if (result?.outcome === 'success' && !result.needsReview && !result.pendingClaim && !result.pendingRepair) {
+        await writeState({
+          initialSyncDone: true,
+          lastKnownDay: today,
+          // The historical receipt covers its own day even if it arrives after today's scheduled time.
+          ...(firstPending && result.firstBackfill?.cutoffDate ? { lastCompletedDay: result.firstBackfill.cutoffDate } :
+            targetDay > (state.lastCompletedDay || '') && { lastCompletedDay: targetDay }),
+          ...resetRetries,
+          retryAfter: 0,
+        });
+        nextDue = firstPending && result.firstBackfill?.cutoffDate ? now() : nextRegularDue;
+      } else if (initialRun && result?.outcome !== 'success') {
+        await retryInitial();
+      } else if (result?.outcome === 'failed' && result?.reason === 'upload-failed') {
+        const retries = (state.uploadRetries || 0) + 1;
+        await retry(retries < MAX_UPLOAD_RETRIES ? now() + uploadRetryDelayMs : nextRegularDue, retries < MAX_UPLOAD_RETRIES ? {
+          pendingUploadRetry: true, pendingTargetDay: targetDay, uploadRetries: retries,
+        } : resetRetries);
+      } else if (result?.outcome === 'skipped' && ['wecom-closed', 'wecom-login', 'office-offline'].includes(result?.reason)) {
+        const retryAt = now() + dailyRetryDelayMs;
+        const cutoff = scheduledTimestamp(targetDay || today, dailyAt, jitterMs) + DAILY_WINDOW;
+        await retry(state.pendingUploadRetry || targetDay === yesterday && requestedAt >= morningStart || retryAt <= cutoff
+          ? retryAt : nextRegularDue);
+      } else {
+        await retry(initialRun ? now() + dailyRetryDelayMs : nextRegularDue, resetRetries);
+      }
       return;
     }
 
@@ -173,11 +183,9 @@ export function createCollectionSchedule({
       nextDue = lastStarted + interval;
       return;
     }
-    collecting = true;
     lastStarted = requestedAt;
     nextDue = lastStarted + interval;
-    try { await collect(settings, manual); }
-    finally { collecting = false; }
+    await collect(settings, manual);
   }
   return { run, get nextDue() { return nextDue; } };
 }

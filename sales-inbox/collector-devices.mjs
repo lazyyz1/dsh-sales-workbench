@@ -27,6 +27,7 @@ import { projectionValue } from './store/projection.mjs';
 const pairingLifetime = 15 * 60000;
 const manualCollectionLifetime = 3 * 60000;
 const manualCollectionRunLifetime = 15 * 60000;
+const staleBusyMs = 2 * 60_000;
 const keyPattern = /^[A-Za-z0-9_-]{43}$/;
 const idPattern = /^[a-f0-9-]{36}$/;
 const sourcePattern = /^[a-f0-9]{64}$/;
@@ -146,7 +147,13 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
           throw new RequestError(409, '请先选定你的企业微信账号');
         }
         const time = now();
-        records.set(id, { ...row, anonymous: false, ...identityFor(person), code: null, signingKey: random(), pairedAt: time,
+        for (const [otherId, other] of records.entries()) {
+          if (otherId === id || !other.signingKey || other.revokedAt != null || other.personId !== person.id ||
+              other.tenant !== person.feishu_tenant || other.name !== row.name) continue;
+          if (other.circuitBreaker?.tripped) throw new RequestError(409, '这台电脑已触发安全熔断，请先联系管理员排查并解除熔断。');
+          if (other.firstSuccessAt == null && other.lastSuccessAt == null) records.set(otherId, revokeDevice(other, time));
+        }
+        records.set(id, { ...row, anonymous: false, ...identityFor(person), code: null, signingKey: random(), pairedAt: time, state: 'waiting-import',
           ...(row.installSession && { expiresAt: time + pairingLifetime }) });
         if (row.anonymous) anonymous.delete(id);
       }
@@ -200,10 +207,10 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     });
   }
 
-  function startupFailedDevices(tenantKey) {
+  function devicesNeedingRetry(tenantKey) {
     return records.entries().filter(([, row]) => row.tenant === tenantKey && current(row) &&
-      row.state === 'archive-start-failed' && !row.circuitBreaker?.tripped)
-      .map(([id, row]) => ({ id, name: row.name, personName: directory.get(row.personId)?.name,
+      (row.state === 'archive-start-failed' || busyIsStale(row)) && !row.circuitBreaker?.tripped)
+      .map(([id, row]) => ({ id, name: row.name, state: row.state, personName: directory.get(row.personId)?.name,
         guide: collectorGuide(row.state, row.lastFailure?.detail),
         offline: deviceOffline(row), manualCollection: manualCollectionView(row.manualCollection) }));
   }
@@ -224,7 +231,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       const disconnected = state !== 'revoked' && state !== 'circuit-open' && deviceOffline(row);
       const visible = disconnected ? 'offline' : display;
       const [status, , tone] = collectorStatuses[visible];
-      const guide = collectorGuide(visible, row.lastFailure?.detail);
+      const guide = visible === 'offline' ? '请在电脑右下角或开始菜单打开「销售采集助手」，或重新运行安装包。' : collectorGuide(visible, row.lastFailure?.detail);
       return { id, name: row.name, state: disconnected ? 'offline' : state, status, guide, color: tone,
         pairedAt: row.pairedAt, lastReportAt: row.lastReportAt, lastHeartbeatAt: heartbeatAt(row),
         lastSuccessAt: row.lastSuccessAt, evidenceCutoffAt: row.evidenceCutoffAt ?? null,
@@ -232,6 +239,8 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         lastUploaded: row.lastUploaded ?? (row.lastSuccessAt != null && row.state === 'ok' ? row.uploaded : undefined),
         uploaded: row.uploaded,
         wecomVersion: row.wecomVersion || '',
+        canForceRetry: state === 'busy' && !disconnected && !globalBreakerFor(row.tenant)?.tripped && busyIsStale(row),
+        ...(row.lastFailure && { lastFailure: row.lastFailure, lastFailureDetail: row.lastFailure.detail }),
         ...(row.circuitBreaker?.tripped && { circuitBreaker: row.circuitBreaker }),
         pendingClaim: row.pendingClaim, pendingRepair: row.pendingRepair, reviewRequired: row.reviewRequired,
         manualCollection: manualCollectionView(row.manualCollection),
@@ -245,18 +254,22 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   const heartbeatAt = row => row.lastHeartbeatAt ?? row.lastReportAt ?? row.pairedAt;
   const deviceOffline = row => now() - heartbeatAt(row) >
     (row.interval === urgentInterval ? urgentFreshness : normalFreshness);
-  const manualPending = run => Boolean(run && !run.finishedAt && run.expiresAt > now());
-  const manualSyncRequested = row => manualPending(row.manualCollection) && !row.manualCollection.startedAt;
+  const manualPending = run => Boolean(run && run.finishedAt == null && run.expiresAt > now());
+  const manualSyncRequested = row => manualPending(row.manualCollection) && row.manualCollection.startedAt == null;
+  const busyIsStale = row => {
+    const startedAt = row.manualCollection?.finishedAt == null ? row.manualCollection?.startedAt : null;
+    return row.state === 'busy' && now() - (startedAt ?? row.lastReportAt ?? 0) >= staleBusyMs;
+  };
 
   function manualCollectionView(run) {
     if (!run) return undefined;
-    if (!run.finishedAt && !manualPending(run)) return { id: run.id, status: 'failed', message: '采集助手暂未回传结果，请稍后重试。' };
-    if (!run.finishedAt) return { id: run.id, status: run.startedAt ? 'running' : 'queued' };
+    if (run.finishedAt == null && !manualPending(run)) return { id: run.id, status: 'failed', message: '采集助手暂未回传结果，请稍后重试。' };
+    if (run.finishedAt == null) return { id: run.id, status: run.startedAt != null ? 'running' : 'queued' };
     if (run.outcome !== 'ok') return { id: run.id, status: 'failed', message: run.errorDetail || collectorStatuses[run.outcome][1] };
     return { id: run.id, status: 'done', uploaded: run.uploaded, pendingClaim: run.pendingClaim, at: run.finishedAt };
   }
 
-  function requestSync(personId, id, { isAdmin = false } = {}) {
+  function requestSync(personId, id, { isAdmin = false, force = false } = {}) {
     return storage.transaction(() => {
       const row = idPattern.test(id || '') && records.get(id);
       const key = tenant();
@@ -270,17 +283,19 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         throw new RequestError(409, '安全熔断已触发，已暂停采集以防封号。请排查企业微信兼容性并先解除熔断。');
       }
       if (deviceOffline(row)) throw new RequestError(409, '这台电脑的采集助手离线，请打开后重试。');
-      if (manualPending(row.manualCollection)) return manualCollectionView(row.manualCollection);
+      const replace = force === true || busyIsStale(row);
+      if (!replace && manualPending(row.manualCollection)) return manualCollectionView(row.manualCollection);
+      if (!replace && row.state === 'busy') throw new RequestError(409, '这台电脑正在采集，请等待本轮完成或使用强制重新采集。');
       const run = { id: randomUUID(), expiresAt: now() + manualCollectionLifetime };
-      records.set(id, { ...row, manualCollection: run });
+      records.set(id, { ...row, ...(row.state === 'busy' && { state: 'waiting-import' }), manualCollection: run });
       return manualCollectionView(run);
     });
   }
 
   function recordManualCollection(run, state, at, uploaded, pendingClaim, errorDetail) {
     if (!manualPending(run)) return run;
-    if (state === 'busy') return run.startedAt ? run : { ...run, startedAt: at, expiresAt: at + manualCollectionRunLifetime };
-    if (run.startedAt) return { ...run, outcome: state, finishedAt: at, uploaded, pendingClaim, ...(errorDetail && { errorDetail }) };
+    if (state === 'busy') return run.startedAt != null ? run : { ...run, startedAt: at, expiresAt: at + manualCollectionRunLifetime };
+    if (run.startedAt != null) return { ...run, outcome: state, finishedAt: at, uploaded, pendingClaim, ...(errorDetail && { errorDetail }) };
     return run;
   }
 
@@ -362,12 +377,16 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     });
   }
 
-  function heartbeat(auth, interval, supported) {
-    storage.transaction(() => {
-      auth.actor.assertCurrent();
+  function heartbeat(auth, interval, supported, recoverIdle = false) {
+    return storage.transaction(() => {
+      const { row: active } = auth.actor.assertCurrent();
+      const interrupted = supported && recoverIdle && active.state === 'busy' && !circuitStatus(active.tenant, active).circuitOpen;
       records.update(auth.id, row => ({ ...row, interval, lastHeartbeatAt: now(),
         ...(row.circuitBreaker?.tripped ? { state: 'circuit-open' } : !supported ? { state: 'upgrade-required' }
-          : ['offline', 'upgrade-required'].includes(row.state) ? { state: 'waiting-import' } : {}) }));
+          : interrupted || !row.state || ['pairing', 'offline', 'upgrade-required'].includes(row.state) ? { state: 'waiting-import' } : {}),
+        ...(interrupted && manualPending(row.manualCollection) && row.manualCollection.startedAt != null &&
+          { manualCollection: { id: row.manualCollection.id, expiresAt: now() + manualCollectionLifetime } }) }));
+      return records.get(auth.id);
     });
   }
 
@@ -382,6 +401,8 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     const success = state === 'ok';
     return storage.transaction(() => {
       const { row: active, person } = auth.actor.assertCurrent();
+      if (state === 'busy' && manualPending(active.manualCollection) && Object.hasOwn(body, 'manualRunId') &&
+          body.manualRunId !== active.manualCollection.id) return reply({ ok: true });
       if (success && (active.circuitBreaker?.tripped || globalBreakerFor(active.tenant)?.tripped)) {
         return reply({ ok: true, ...circuitStatus(active.tenant, active), dailyReady: false });
       }
@@ -423,8 +444,9 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         ...(success && { lastFailure: undefined }),
         ...(wecomVersion && { wecomVersion }),
         ...(newTrip && { circuitBreaker: breaker }),
-        manualCollection: recordManualCollection(row.manualCollection, breaker ? 'circuit-open' : state, at, uploaded, pendingClaim,
-          state === 'archive-start-failed' ? (body.detail || '').slice(0, 240) : undefined),
+        manualCollection: Object.hasOwn(body, 'manualRunId') && body.manualRunId !== row.manualCollection?.id
+          ? row.manualCollection : recordManualCollection(row.manualCollection, breaker ? 'circuit-open' : state, at, uploaded, pendingClaim,
+            state === 'archive-start-failed' ? (body.detail || '').slice(0, 240) : undefined),
         ...(['wrong-account', 'account-identify'].includes(state) && { accountCandidate: undefined }),
         firstSuccessAt: row.firstSuccessAt ?? (!Object.hasOwn(row, 'firstSuccessAt') && row.lastSuccessAt || null) ?? (clean ? at : null),
         lastCompletedAt: success ? at : row.lastCompletedAt ?? row.lastSuccessAt,
@@ -514,7 +536,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         else if (!row.signingKey || !current(row)) retryNote = '这台电脑已解除配对，无法重新采集。';
         else if (deviceOffline(row)) retryNote = '这台电脑当前离线，采集助手上线后即可重新采集。';
         else {
-          const run = manualPending(row.manualCollection)
+          const run = manualSyncRequested(row)
             ? row.manualCollection
             : { id: randomUUID(), expiresAt: at + manualCollectionLifetime };
           manualCollection = manualCollectionView(run);
@@ -702,7 +724,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   }
   return { issue, begin, pairing, claim, authenticate, revoke, list, authorizeSource, confirmSource, rejectSource, heartbeat, report, evidence, download, update,
     observeAccount, approveAccount, accountSyncRequested, installed, requestSync, manualSyncRequested,
-    circuitStatus, resetCircuitBreaker, circuitAlerts, globalBreakerFor, trippedDevices, startupFailedDevices,
+    circuitStatus, resetCircuitBreaker, circuitAlerts, globalBreakerFor, trippedDevices, devicesNeedingRetry,
     release, readRelease, downloadStatus, prepareInstaller, downloadInstaller, installProgress,
     memberName: row => names.get(nameKey(row)),
   };

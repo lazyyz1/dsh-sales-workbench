@@ -13,15 +13,9 @@ function Stop-OrphanedCollectorArchive {
     $processes = @(Get-CollectorProcesses $root)
     if ($processes | Where-Object Name -eq 'node.exe') { return }
     foreach ($orphan in ($processes | Where-Object Name -eq 'WeComArchive.exe')) {
-        $process = Get-Process -Id $orphan.ProcessId -ErrorAction SilentlyContinue
-        if (!$process -or $process.Path -ne $orphan.ExecutablePath) { continue }
         try {
-            [void]$process.Handle
-            if (!$process.HasExited -and !($process.CloseMainWindow() -and $process.WaitForExit(1500))) {
-                $process.Kill()
-                if (!$process.WaitForExit(3000)) { throw 'An orphaned archive process is still running.' }
-            }
-        } finally { $process.Dispose() }
+            $null = & (Join-Path $PSScriptRoot 'release-orphan.ps1') -ArchivePath $orphan.ExecutablePath -OrphanProcessId $orphan.ProcessId
+        } catch { Write-Warning 'Could not verify the orphaned archive process.' }
     }
 }
 

@@ -132,7 +132,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
     if (desktop && state.pendingFinal) {
       try {
         const saved = state.pendingFinal;
-        const receipt = await session.report(saved.report);
+        const receipt = await session.report({ ...saved.report, manualRunId: saved.report.manualRunId ?? null });
         if (!receipt?.ok) throw new Error('等待工作台回执');
         state.sources[saved.scope].historyComplete = receipt.collectionConfirmed === true;
         delete state.pendingFinal;
@@ -486,6 +486,7 @@ export function createAutomaticCollection({ archiveHome, stateFile, config = def
       const report = { ...result, uploaded: counts.uploaded, pendingClaim: counts.pending.size, pendingRepair: counts.repair, workHours: config.workHours };
       if (result.replayed) return result;
       if (counts.firstBackfill && counts.scope) {
+        if (desktop) report.manualRunId = policy.manualRunId ?? null;
         report.firstBackfill = { ...counts.firstBackfill, receiptId: randomUUID() };
         state.pendingFinal = { report, scope: counts.scope };
         save(state);

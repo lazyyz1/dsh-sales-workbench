@@ -24,8 +24,11 @@ export function createR4Routes({ teamMembers = () => [], leadsFor = () => [], se
     const inline = installId && session ? devices.installProgress(installId, person.id, session.key) : null;
     const id = inline ? (inline.phase === 'expired' ? null : installId) : pairId || query.get('device');
     const ownDevices = person ? devices.list(person.id).filter(row => row.state !== 'revoked') : [];
-    const batch = person && firstBackfill?.get(session?.actor?.tenantId || person.feishu_tenant, person.id);
-    const current = ownDevices.find(row => row.id === id) || (!id && !inline && ownDevices.find(row => row.id === batch?.device));
+    const tenant = session?.actor?.tenantId || person?.feishu_tenant;
+    const batch = person && firstBackfill?.get(tenant, person.id);
+    const current = ownDevices.find(row => row.id === id) || (!id && !inline &&
+      (ownDevices.find(row => row.id === batch?.device) ||
+       ownDevices.filter(row => Number.isFinite(row.pairedAt)).sort((a, b) => b.pairedAt - a.pairedAt)[0]));
     let pairing;
     if (!current && !inline && pairId && session) {
       try { pairing = devices.pairing(pairId, person.id, false, session.key); }
@@ -46,11 +49,26 @@ export function createR4Routes({ teamMembers = () => [], leadsFor = () => [], se
     const confirmation = current?.accountConfirmation;
     const accountAction = confirmation && { type: 'confirm-account', method: 'POST', url: '/sales/team-api/collector',
       label: '确认我的企微账号', body: { action: 'confirm-account', id: current.id, challenge: confirmation.challenge } };
+    const bound = Boolean(person && status !== 'todo' && status !== 'mismatch');
+    const globalCircuit = person && devices.globalBreakerFor(tenant);
+    let retryAction = null;
+    if (session && bound && current && !archiveReady) {
+      if (current.circuitBreaker?.tripped) {
+        if (can(session.actor, 'people:manage') || can(session.actor, 'settings:manage')) {
+          retryAction = { type: 'reset-circuit', method: 'POST', url: '/sales/team-api/collector',
+            body: { action: 'reset-circuit', id: current.id, retry: true }, label: '解除熔断并重新采集' };
+        }
+      } else if (!globalCircuit?.tripped && !['offline', 'pairing', 'upgrade-required'].includes(current.state) &&
+          (current.state !== 'busy' || current.canForceRetry)) {
+        retryAction = { type: 'retry-sync', method: 'POST', url: '/sales/team-api/collector',
+          body: { action: 'request-sync', id: current.id, force: true }, label: '立即重新采集' };
+      }
+    }
     const otherComputers = ownDevices.filter(device => device.id !== id).length;
     const { message, error } = collectorProgress({ status, current, pairing, expired: Boolean(id && !installed) });
     const installMessage = inline?.phase === 'waiting' ? '打开浏览器下载的安装文件，安装后这里会自动继续。' :
       inline?.phase === 'expired' ? '这次安装请求已失效，请重新下载。' : null;
-    return { ...(batch && { batch: firstBackfill.view(batch, false) }), ...(inline && { installPhase: inline.phase }), steps: [
+    return { canEnterWorkbench: Boolean(bound), ...(batch && { batch: firstBackfill.view(batch, false) }), ...(inline && { installPhase: inline.phase }), steps: [
       { id: 'feishu', status: person ? 'done' : 'todo', message: '', action: person ? null : { type: 'login', url: '/sales/team' } },
       { id: 'wecom', status, message: binding.message || (status === 'todo' ? '请绑定你的企业微信账号' :
         status === 'mismatch' ? wecomMismatchMessage : status === 'pending-verify' ? '已绑定，等待本机核验' : ''),
@@ -62,9 +80,10 @@ export function createR4Routes({ teamMembers = () => [], leadsFor = () => [], se
           [installMessage || (id && message), installation.message || (!installMessage && '请在这台电脑下载安装采集助手。'),
             otherComputers ? '你的账号已有 ' + otherComputers + ' 台其他电脑已连接。' : ''].filter(Boolean).join(' '),
         action: installed ? null : downloadAction },
-      { id: 'collector', status: archiveReady ? 'done' : error ? 'error' : 'todo', message,
-        action: collected ? null : status === 'mismatch' ? bindAction : pairAction || accountAction || null,
+      { id: 'collector', status: archiveReady ? 'done' : error ? 'error' : 'todo', message: globalCircuit?.tripped ? globalCircuit.detail : message,
+        action: archiveReady ? null : status === 'mismatch' ? bindAction : pairAction || accountAction || retryAction,
         ...(current && { device: { name: current.name, lastReportAt: current.lastReportAt,
+          ...(current.lastFailure && { lastFailure: current.lastFailure }), canForceRetry: current.canForceRetry,
           lastSuccessAt: current.lastCompletedAt, state: current.state } }) },
       { id: 'ready', status: collected ? 'done' : 'todo', message: batch?.state === 'ready-for-review' ? '首次整理已完成，待管理员验收' : '', action: null },
     ] };
@@ -106,7 +125,39 @@ export function createR4Routes({ teamMembers = () => [], leadsFor = () => [], se
             return { person: member.id, name: member.name, installed: Boolean(device), device: device?.id, deviceName: device?.name,
               deviceOnline: device?.online || false, reason: device ? '电脑已配对' : member.status === 'pending-login' ? '等待首次登录' : '等待配对电脑核对企微' };
           });
-          return reply(200, { batches, waiting, installedDevices });
+          const leadCounts = new Map();
+          for (const lead of leadsFor()) {
+            if (lead && !lead.wecom?.removed && lead.owner?.id) {
+              leadCounts.set(lead.owner.id, (leadCounts.get(lead.owner.id) || 0) + 1);
+            }
+          }
+          const batchByPerson = new Map(batches.map(batch => [batch.person, batch]));
+          const employees = teamMembers().map(member => {
+            const allDevices = devices.list(member.id);
+            const activeDevices = allDevices.filter(row => row.state !== 'revoked').map(row => ({
+              id: row.id, name: row.name, state: row.state, status: row.status, guide: row.guide, color: row.color,
+              online: row.state !== 'offline', pairedAt: row.pairedAt, lastReportAt: row.lastReportAt,
+              lastHeartbeatAt: row.lastHeartbeatAt, lastCompletedAt: row.lastCompletedAt,
+              wecomVersion: row.wecomVersion || '', canForceRetry: Boolean(row.canForceRetry),
+              ...(row.lastFailure && { lastFailure: row.lastFailure, lastFailureDetail: row.lastFailureDetail }),
+              ...(row.circuitBreaker && { circuitBreaker: row.circuitBreaker }),
+              pendingClaim: row.pendingClaim || 0, pendingRepair: row.pendingRepair || 0,
+              reviewRequired: Boolean(row.reviewRequired), accountConfirmation: Boolean(row.accountConfirmation),
+            }));
+            return {
+              person: member.id,
+              name: member.name,
+              accountStatus: member.status || 'active',
+              wecomBindingStatus: wecomBindingStatus(member),
+              wecomUserId: member.wecom_user_id || '',
+              customerCount: leadCounts.get(member.id) || 0,
+              devices: activeDevices,
+              revokedDeviceCount: allDevices.length - activeDevices.length,
+              batch: batchByPerson.get(member.id) || null,
+            };
+          });
+          return reply(200, { batches, waiting, installedDevices, employees,
+            globalCircuitBreaker: devices.globalBreakerFor(tenant) });
         }
         if (storage.readOnly) return errorReply(503, '工作台当前只读', 'STORAGE_READ_ONLY');
         const body = await readBody(request, 8192);
@@ -187,9 +238,12 @@ function collectorProgress({ status, current, pairing, expired }) {
     ? { message: '本机配对已失效。请从采集助手重新打开工作台，或重新下载安装。', error: true }
     : { message: '等待这台电脑启动采集助手。' };
   if (current.state === 'pairing') return { message: '已确认这台电脑。请打开企业微信并登录你的工作账号。' };
+  if (current.circuitBreaker?.tripped) return { message: current.circuitBreaker.detail || current.guide, error: true };
   if (current.state === 'ok') {
     const messages = current.uploaded ? '同步完成，新增 ' + current.uploaded + ' 条消息' : '同步正常，本次无新增消息';
     return { message: messages + (current.pendingClaim ? '，' + current.pendingClaim + ' 段会话待认领。' : '。') };
   }
-  return { message: current.guide, error: collectorStatuses[current.state][2] === 'red' };
+  const detail = current.lastFailure?.detail;
+  const message = detail && !current.guide.includes(detail) ? current.guide + ' 上次采集失败：' + detail : current.guide;
+  return { message, error: collectorStatuses[current.state][2] === 'red' };
 }
