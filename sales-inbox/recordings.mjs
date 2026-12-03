@@ -74,9 +74,8 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     const lead = id && getLead(id);
     if (!lead) fail(404, '找不到该客户');
     const owner = lead.owner?.id;
-    if (!tenant || tenant !== tenantFor(lead) || !owner || !canReadOwner(actor, owner) ||
-        action && (action === 'upload' ? !canWriteOwner(actor, owner) :
-          !canWriteOwner(actor, owner) && !canAccessOwner(actor, owner, 'followup:organize-for-owner'))) {
+    const canManageOwner = canWriteOwner(actor, owner) || canAccessOwner(actor, owner, 'followup:organize-for-owner');
+    if (!tenant || tenant !== tenantFor(lead) || !owner || !canReadOwner(actor, owner) || (action && !canManageOwner)) {
       fail(403, '无权操作该客户的电话录音');
     }
     if (action && (!canWrite() || storage.readOnly)) fail(503, '当前工作台处于录音只读模式');
@@ -119,7 +118,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     const participants = (metadata.participants || '').split(/[,，]/).map(value => value.trim()).filter(Boolean);
     const calendarDay = time?.slice(0, 10);
     if ([...params.keys()].some(key => !keys.includes(key) || params.getAll(key).length !== 1) ||
-        !validBusinessTime(time) || !/(?:Z|[+-]\d{2}:\d{2})$/.test(time) || Date.parse(time) > now() ||
+        !validBusinessTime(time) || !/(?:Z|[+-]\d{2}:\d{2})$/.test(time) || Date.parse(time) > now() + 120000 ||
         !new Date(calendarDay + 'T00:00:00Z').toISOString().startsWith(calendarDay) ||
         note.length > 500 || explicitCall !== null && !callIdFormat.test(explicitCall) ||
         participants.length > 12 || participants.some(value => value.length > 80)) fail(400, '请填写有效的实际通话时间和录音信息');
@@ -185,9 +184,11 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
       })),
       manualCalls: (lead.events || []).filter(event => event.id && event.type === 'follow' && event.channel === '电话' && !event.revokedAt)
         .map(event => ({ id: event.id, occurredAt: event.occurredAt || event.at, text: event.text || '' })),
-      canUpload: canWrite() && !storage.readOnly && canWriteOwner(actor, lead.owner.id),
+      canUpload: canWrite() && !storage.readOnly && (canWriteOwner(actor, lead.owner.id) ||
+        canAccessOwner(actor, lead.owner.id, 'followup:organize-for-owner')),
       canEdit: canWrite() && !storage.readOnly && (canWriteOwner(actor, lead.owner.id) ||
         canAccessOwner(actor, lead.owner.id, 'followup:organize-for-owner')),
+      asrConfigured: Boolean(transcribe || cloud || bridge),
     });
     const row = !storage.readOnly && storage.read(db => read(db, id || '', customerId));
     if (!row || row.tenant !== tenant) fail(404, '找不到该录音');
@@ -278,7 +279,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
       try { if (!issue) transcript = normalizeTranscript(result, row.duration); }
       catch { issue = 'INVALID_TRANSCRIPT'; }
       const failures = {
-        TOOL_UNAVAILABLE: 'Harness 未注册录音转写工具',
+        TOOL_UNAVAILABLE: '云端尚未配置语音转写密钥（DSH_SALES_ASR_API_KEY），配置后可点重试',
         TRANSCRIPTION_FAILED: '转写工具未完成处理，可重试',
         INVALID_TRANSCRIPT: '转写结果缺少有效文本或时间戳，可重试',
         MEDIA_UNAVAILABLE: '转写任务无法读取原录音，可重试',

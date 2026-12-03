@@ -2090,7 +2090,7 @@ const bundle = {
 
     const recordingStates = { queued: '排队中', running: '转写中', ready: '已转写', failed: '转写失败', revoked: '已撤销' };
 
-    function CustomerRecordings({ leadId }) {
+    function CustomerRecordings({ leadId, timezone }) {
       const [data, setData] = useState(null);
       const [detail, setDetail] = useState(null);
       const [editing, setEditing] = useState('');
@@ -2149,8 +2149,9 @@ const bundle = {
             })) },
           });
           checkSession(response);
-          const result = await response.json();
-          if (!response.ok) throw new Error(result.error || '录音上传失败');
+          const result = await response.json().catch(() => null);
+          if (!response.ok) throw new Error(result?.error || (response.status === 413 ? '录音文件超过服务器限制（最大 50 MiB）' : '录音上传失败（HTTP ' + response.status + '）'));
+          if (!result) throw new Error('录音上传返回异常，请刷新重试');
           form.reset();
           setFeedback({ text: result.duplicate ? '这份录音已导入' : '录音已上传，等待转写' });
           await changed(signal);
@@ -2178,9 +2179,10 @@ const bundle = {
       };
       return h('section', { className: 'sales-soft-card sales-recordings', 'aria-label': '电话录音' },
         h('h3', { className: 'sales-card-title' }, h('span', { className: 'sales-row-icon', 'data-tone': 'indigo', 'aria-hidden': true }, glyph('mic', 13)), '电话录音'),
+        data?.asrConfigured === false && caption('提示：云端尚未配置硅基流动语音转写密钥（DSH_SALES_ASR_API_KEY），录音可先上传保存，配置后点「重新转写」即可自动转文字。'),
         data?.canUpload && h('form', { className: 'sales-form', onSubmit: upload },
           h('label', null, '录音文件', h('input', { name: 'file', type: 'file', accept: '.mp3,.wav,.m4a,.ogg,.aac,.amr', required: true })),
-          h('label', null, '实际通话时间（UTC+8）', h('input', { name: 'occurredAt', type: 'datetime-local', required: true })),
+          h('label', null, '实际通话时间（UTC+8）', h('input', { name: 'occurredAt', type: 'datetime-local', defaultValue: businessTimeInput(timezone), required: true })),
           data.manualCalls.length > 0 && h('label', null, '关联已有电话补录', h('select', { name: 'callId' },
             h('option', { value: '' }, '按通话时间核对'),
             ...data.manualCalls.map(row => h('option', { key: row.id, value: row.id },
@@ -2242,6 +2244,7 @@ const bundle = {
     function CustomerDetail({ lead, agents, dailyAgents, role, busy, onSubmit, onRevokeBackfill, gradingReady,
       readOnly, onMasterUpload, masterReceipt, firstResponsePanel, onConfirmFollowup, initialPanel = 'overview', onClose, feedback, onOpenChat, phoneUnavailable, timezone, onDealSaved }) {
       const [panel, setPanel] = useState(initialPanel);
+      useEffect(() => setPanel(initialPanel), [initialPanel, lead?.id]);
       const [editor, setEditor] = useState('');
       const [replyGeneration, setReplyGeneration] = useState(false);
       const [confirmBackfill, setConfirmBackfill] = useState('');
@@ -2290,7 +2293,8 @@ const bundle = {
       const showNote = note && !/^企微新增(?:测试)?客户，等待接待人记录首联。?$/.test(note);
       const setPlan = () => setEditor('suggestion');
       const openReply = generate => { setReplyGeneration(generate); setPanel('reply'); };
-      const nav = [['overview', '概览'], ['chat', '聊天记录'], ['reply', '回复草稿'], ['follow', '跟进记录']];
+      const nav = [['overview', '概览'], ['chat', '聊天记录'], ['reply', '回复草稿'], ['follow', '跟进记录'],
+        ...(teamMode && lead.owner ? [['phone', '电话录音']] : [])];
       const setting = (label, hint, content, action, icon = '', tone = '') => h('div', { className: 'sales-setting-row', key: label },
         h('div', { className: 'sales-setting-label' }, icon && h('span', { className: 'sales-row-icon', 'data-tone': tone, 'aria-hidden': true }, glyph(icon, 13)),
           h('span', { className: 'sales-setting-copy' }, label, hint && h('small', null, hint))),
@@ -2351,8 +2355,8 @@ const bundle = {
       return h('div', { className: 'sales-split sales-detail-split' },
         h('nav', { className: 'sales-split-nav', 'aria-label': '客户详情分区' },
           h('h2', null, '客户详情'),
-          ...nav.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': (panel === id || panel === 'phone' && id === 'follow') ? 'step' : undefined,
-            onClick: () => id === 'reply' ? openReply(false) : setPanel(id) }, glyph(id), label,
+          ...nav.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': panel === id ? 'step' : undefined,
+            onClick: () => id === 'reply' ? openReply(false) : setPanel(id) }, glyph(id === 'phone' ? 'mic' : id), label,
           id === 'chat' && h('small', null, lead.chatFacts?.count ?? recentChats.length)))),
         h('div', { className: 'sales-split-main sales-detail-main' },
           h('header', { className: 'sales-customer-header' },
@@ -2435,7 +2439,7 @@ const bundle = {
             assistantOnly: true, customer: lead, generateOnOpen: replyGeneration, onEvidence: onOpenChat })
             : caption('请在团队工作台查看回复草稿。')),
           (panel === 'follow' || panel === 'phone') && h(Fragment, null,
-            panel === 'phone' && teamMode && h(CustomerRecordings, { leadId: lead.id, key: lead.id }),
+            panel === 'phone' && teamMode && h(CustomerRecordings, { leadId: lead.id, timezone, key: lead.id }),
             followForm(panel === 'phone'),
             teamMode && panel === 'follow' && h(NativeChatWorkspace, { leadId: lead.id, role, initialTab: 'followup', assistantOnly: true, customer: lead }),
             h('details', { className: 'sales-disclosure' }, h('summary', null, '原始跟进与分级记录'), history),

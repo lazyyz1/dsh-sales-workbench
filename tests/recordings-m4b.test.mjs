@@ -10,6 +10,7 @@ import { test } from 'node:test';
 import { fileURLToPath } from 'node:url';
 import { createAudioBridgeRunner, createAudioBridgeServer } from '../sales-inbox/audio-bridge.mjs';
 import { createCloudTranscription } from '../sales-inbox/cloud-transcription.mjs';
+import { createSiliconFlowTranscription } from '../sales-inbox/siliconflow-asr.mjs';
 import { createCommunicationReviews } from '../sales-inbox/communication-review.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { withRequestPeer } from '../sales-inbox/core/trusted-web.mjs';
@@ -651,4 +652,73 @@ test('versioned audio evidence drives portrait, grade, personnel review and Feis
   assert.match(doc(), /老板人工补充/);
   await assert.rejects(recordingService.handle(new Request('http://localhost' + recordingMediaPath + '?' + rowParams(env.lead.id, recording.id)),
     env.lead.owner.id, tenant.tenantKey, 'media'), { status: 410 });
+});
+
+test('direct SiliconFlow ASR compresses audio, calls audio/transcriptions with Bearer key, and cleans up temp dir', async () => {
+  const seen = [];
+  const transcribe = createSiliconFlowTranscription({
+    apiKey: 'sf-test-key',
+    baseUrl: 'https://api.siliconflow.cn/v1',
+    model: 'FunAudioLLM/SenseVoiceSmall',
+    async transcode(src, dst) {
+      seen.push({ src, dst });
+      writeFileSync(dst, Buffer.from('ID3-fake-mp3'));
+    },
+    async fetchImpl(url, init) {
+      assert.equal(url, 'https://api.siliconflow.cn/v1/audio/transcriptions');
+      assert.equal(init.method, 'POST');
+      assert.equal(init.redirect, 'error');
+      assert.equal(init.headers.authorization, 'Bearer sf-test-key');
+      assert.equal(init.body.get('model'), 'FunAudioLLM/SenseVoiceSmall');
+      const file = init.body.get('file');
+      assert.equal(file.name, 'recording.mp3');
+      assert.equal(await file.text(), 'ID3-fake-mp3');
+      return Response.json({ text: '客户想了解课程安排' });
+    },
+  });
+  const result = await transcribe(async () => new Response(wav(1), {
+    status: 200,
+    headers: { 'content-type': 'audio/wav', 'content-disposition': 'inline; filename="recording.wav"' },
+  }), new AbortController().signal);
+  assert.deepEqual(result, { text: '客户想了解课程安排' });
+  assert.equal(seen.length, 1);
+  assert.equal(existsSync(dirname(seen[0].dst)), false);
+});
+
+test('scoped supervisor can upload recordings, cover art attached_pic is allowed, and minor clock skew is tolerated', async t => {
+  const { folder, cleanups, people: { seller, supervisor } } = await seed(t);
+  const core = createWorkbenchCore({ dataDir: folder, clock, logger,
+    config: { harnessEntry: true, secure: false, prepareHost: false, transcribe: async () => ({ text: 'ok' }) } });
+  cleanups.push(() => core.stop());
+  const endpoint = (path, cookie, body, headers = {}) => core.routes.get('/sales/team-api')(withRequestPeer(new Request('http://localhost' + path, {
+    method: body ? 'POST' : 'GET',
+    headers: { ...(cookie && { cookie }), ...(body && { origin: 'http://localhost' }), ...headers },
+    ...(body && { body, duplex: 'half' }),
+  }), '127.0.0.1'));
+
+  const list = await (await endpoint(recordingPath + '?' + rowParams(seller.customerId), supervisor.cookie)).json();
+  assert.equal(list.canUpload, true);
+  assert.equal(list.asrConfigured, true);
+  const skewed = new Date(now + 45000).toISOString();
+  const uploaded = await endpoint(recordingUploadPath + '?' + formatParams(seller.customerId, 'wav', skewed),
+    supervisor.cookie, wav(2), { 'content-type': 'application/octet-stream' });
+  assert.equal(uploaded.status, 202, await uploaded.clone().text());
+
+  const mp3Header = Buffer.concat([Buffer.from('ID3\x03\x00\x00\x00\x00\x00\x00\x00\x00'), Buffer.alloc(64)]);
+  const staged = await stageRecording(new Request('http://localhost' + recordingUploadPath, {
+    method: 'POST', headers: { 'content-type': 'audio/mpeg' }, body: mp3Header, duplex: 'half',
+  }), join(folder, 'stage-pic'), 'mp3', maxRecordingBytes, {
+    async execute(cmd) {
+      if (cmd === 'ffprobe') return { stdout: JSON.stringify({ streams: [
+        { codec_type: 'audio', codec_name: 'mp3' },
+        { codec_type: 'video', codec_name: 'mjpeg', disposition: { attached_pic: 1 } },
+      ] }) };
+      return { stdout: 'out_time_us=12000000\n' };
+    },
+  });
+  try {
+    assert.equal(staged.duration, 12);
+  } finally {
+    await staged.cleanup();
+  }
 });

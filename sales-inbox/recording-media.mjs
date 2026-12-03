@@ -49,11 +49,11 @@ async function decodeDuration(file, extension, signal, execute) {
   const input = ['-protocol_whitelist', 'file', '-f', demuxer,
     ...(demuxer === 'mov' ? ['-enable_drefs', '0', '-use_absolute_path', '0'] : []), '-i', file];
   try {
-    const { stdout } = await execute('ffprobe', ['-v', 'error', ...input, '-show_entries', 'stream=codec_type,codec_name',
+    const { stdout } = await execute('ffprobe', ['-v', 'error', ...input, '-show_entries', 'stream=codec_type,codec_name:stream_disposition=attached_pic',
       '-of', 'json'], { signal, timeout: 15000, windowsHide: true, maxBuffer: 16384 });
     const streams = JSON.parse(stdout).streams;
     const audio = streams.filter(stream => stream.codec_type === 'audio');
-    if (audio.length !== 1 || streams.some(stream => stream.codec_type === 'video') ||
+    if (audio.length !== 1 || streams.some(stream => stream.codec_type === 'video' && stream.disposition?.attached_pic !== 1) ||
         codecs && !codecs.includes(audio[0].codec_name)) throw new Error('format');
     const decoded = await execute('ffmpeg', ['-nostdin', '-v', 'error', '-xerror', ...input, '-map', '0:a:0',
       '-vn', '-sn', '-dn', '-t', String(maxSeconds + 1), '-stats_period', '5', '-progress', 'pipe:1', '-f', 'null', '-'],

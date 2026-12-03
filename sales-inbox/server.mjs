@@ -13,6 +13,7 @@ import { createSalesGateway } from './sales-team-gateway.mjs';
 import { createServiceLogger } from './service-log.mjs';
 import { createFollowupBridgeServer, followupBridgePath } from './followup-bridge.mjs';
 import { audioBridgePath, createAudioBridgeServer } from './audio-bridge.mjs';
+import { createSiliconFlowTranscription } from './siliconflow-asr.mjs';
 import { withRequestPeer } from './core/trusted-web.mjs';
 import { createBossBoardPluginService, loadConfiguredHttpDepartments } from '../boss-board/service.mjs';
 import { bossBoardApiPaths, bossBoardApiPath, bossBoardSalesApiPath } from '../boss-board/board.mjs';
@@ -61,8 +62,16 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     throw new Error('独立服务端口须为 1024 至 65535 且避开 Harness 端口 3083，或以 0 自动分配');
   }
   const isHarness = authorizer(proxyToken);
-  const bridgeToken = (options.env || process.env).DSH_SALES_FOLLOWUP_BRIDGE_TOKEN;
-  const audioToken = (options.env || process.env).DSH_SALES_ASR_BRIDGE_TOKEN;
+  const env = options.env || process.env;
+  const bridgeToken = env.DSH_SALES_FOLLOWUP_BRIDGE_TOKEN;
+  const audioToken = env.DSH_SALES_ASR_BRIDGE_TOKEN;
+  const directTranscribe = !audioToken && env.DSH_SALES_ASR_API_KEY
+    ? createSiliconFlowTranscription({
+      apiKey: env.DSH_SALES_ASR_API_KEY,
+      baseUrl: env.DSH_SALES_ASR_BASE_URL,
+      model: env.DSH_SALES_ASR_MODEL,
+      fetchImpl: fetchImpl || fetch,
+    }) : undefined;
   if (audioToken && (audioToken === bridgeToken || audioToken === proxyToken)) throw new Error('录音任务桥必须使用独立密钥');
   let actualPort;
   const release = acquireSchedulerLease(dataDir);
@@ -71,7 +80,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   try {
     core = createWorkbenchCore({
       dataDir, clock, fetch: fetchImpl, logger,
-      config: { ...options, harnessEntry: false, schedulerLeaseHeld: true, transcribe: undefined,
+      config: { ...options, harnessEntry: false, schedulerLeaseHeld: true, transcribe: directTranscribe,
         followupBridge: Boolean(bridgeToken), audioBridge: Boolean(audioToken),
         prepareHost: options.prepareHost === true, workerHome: options.workerHome || dataDir, workerPort: () => actualPort },
     });
@@ -130,7 +139,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   }
 
   const trustedOrigins = trustedHarnessOrigins(options.env || process.env);
-  const server = createServer({ headersTimeout: 8000, requestTimeout: 20000 }, async (req, res) => {
+  const server = createServer({ headersTimeout: 8000, requestTimeout: 155000 }, async (req, res) => {
     try {
       const request = localRequest(req, 'http:', trustedOrigins);
       await writeResponse(res, await dispatch(request), req.method);
