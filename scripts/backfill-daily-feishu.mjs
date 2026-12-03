@@ -1,10 +1,13 @@
 #!/usr/bin/env node
+import { resolve } from 'node:path';
 import { parseArgs } from 'node:util';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
+import { readServiceConfig } from '../sales-inbox/workbench-config.mjs';
 
 const { values } = parseArgs({
   options: {
-    'data-dir': { type: 'string', default: process.env.DSH_SALES_DATA_DIR || '' },
+    'data-dir': { type: 'string', default: process.env.DSH_SALES_DATA_DIR || process.env.DSH_SALES_LAB_DATA || '' },
+    config: { type: 'string', default: process.env.DSH_SALES_CORE_CONFIG || '' },
     from: { type: 'string', default: 'auto' },
     to: { type: 'string', default: 'auto' },
     'dry-run': { type: 'boolean', default: false },
@@ -15,14 +18,22 @@ const { values } = parseArgs({
 
 const dataDir = values['data-dir'];
 if (!dataDir) {
-  console.error('Usage: node scripts/backfill-daily-feishu.mjs --data-dir <path> [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--dry-run]');
+  console.error('Usage: node scripts/backfill-daily-feishu.mjs --data-dir <path> [--config <core.json>] [--from YYYY-MM-DD] [--to YYYY-MM-DD] [--dry-run]');
   process.exit(1);
 }
 
+const fileConfig = values.config ? readServiceConfig(resolve(values.config)) : {};
+const { port: _port, proxyToken: _proxyToken, ...serviceOptions } = fileConfig;
 const silentLogger = { log() {}, warn() {}, error() {} };
 const core = createWorkbenchCore({
-  dataDir,
-  config: { workerHome: dataDir, prepareHost: false, syncDaemon: false, harnessEntry: false },
+  dataDir: resolve(dataDir),
+  config: {
+    ...serviceOptions,
+    workerHome: serviceOptions.workerHome || resolve(dataDir),
+    prepareHost: false,
+    syncDaemon: false,
+    harnessEntry: false,
+  },
   logger: silentLogger,
 });
 
@@ -58,7 +69,14 @@ try {
     people: preview.people.map(p => ({ name: p.name, total: p.total, toUpload: p.toUpload, synced: p.synced })),
   }));
   if (!preview.configured) {
-    console.error('FEISHU_DAILY_NOT_CONFIGURED');
+    const setupRes = await core.routes.get('/api/sales/setup')(new Request('http://127.0.0.1:3093/api/sales/setup'));
+    const setupData = await setupRes.json().catch(() => ({}));
+    const feishuStep = (setupData.steps || []).find(s => s.id === 'tables' || s.id === 'feishu');
+    console.error('FEISHU_DAILY_NOT_CONFIGURED', JSON.stringify({
+      hasConfigPath: Boolean(values.config),
+      steps: (setupData.steps || []).map(s => ({ id: s.id, status: s.status, detail: s.detail || s.message || '' })),
+      feishuStep: feishuStep ? { id: feishuStep.id, status: feishuStep.status } : null,
+    }));
     process.exitCode = 2;
   } else if (values['dry-run'] || preview.toUpload === 0) {
     console.log(JSON.stringify({ stage: 'done', dryRun: Boolean(values['dry-run']), uploaded: 0, alreadySynced: preview.alreadySynced }));
