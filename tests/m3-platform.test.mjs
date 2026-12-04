@@ -238,10 +238,10 @@ test('sessions slide until the absolute deadline and revocation takes effect bef
   assert.equal(read(idle), null);
   const active = login('active').headers.get('set-cookie');
   const session = read(active);
-  accounts.directory.offboard(session.person.id, 'fixture-admin');
+  accounts.directory.offboard(session.person.id, null, 'offboarding-revoke', { source: 'feishu-event' });
   assert.throws(() => accounts.currentSession(session), { status: 401 });
   assert.equal(read(active), null);
-  accounts.directory.manage(session.person.id, 'fixture-admin', 'enable');
+  accounts.directory.restoreEmployment(session.person.id, 'feishu-event');
   assert.equal(read(active), null);
   assert.ok(read(login('active').headers.get('set-cookie')));
 });

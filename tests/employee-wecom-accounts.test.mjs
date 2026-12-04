@@ -41,7 +41,9 @@ test('启动迁移保留员工键，冻结离职账号和占位引用，多次�
   assert.equal(directory.get('P-unclaimed').status, 'placeholder');
   assert.deepEqual(directory.list().map(row => row.id), ['P-employee', 'P-former']);
   assert.equal(directory.wecomAccounts('P-employee')[0].method, 'migrated');
-  assert.equal(directory.wecomAccounts('P-former', { includeUnbound: true })[0].reason, '员工离职');
+  assert.equal(directory.get('P-former').status, 'active');
+  assert.equal(directory.get('P-former').salesStatus, 'removed');
+  assert.equal(directory.wecomAccounts('P-former', { includeUnbound: true })[0].reason, '销售岗位停用');
   assert.equal(directory.bindingOwner(corp, 'former'), undefined);
   assert.equal(directory.resolvePerson({ feishuTenant: 'tenant', feishuUserId: 'employee'}).id, 'P-employee');
   assert.equal(directory.login(identity('employee', 'second')).id, 'P-employee');

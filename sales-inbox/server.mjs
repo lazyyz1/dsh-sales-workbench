@@ -5,6 +5,7 @@ import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readServiceConfig } from './service-config.mjs';
 import { createWorkbenchCore } from './core/index.mjs';
+import { createHrRoles } from '../integrations/hr-workbench/roles.mjs';
 import { reply } from './core/http.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { routeFor } from './core/routes.mjs';
@@ -86,7 +87,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   try {
     core = createWorkbenchCore({
       dataDir, clock, fetch: fetchImpl, logger,
-      config: { ...options, harnessEntry: false, schedulerLeaseHeld: true, transcribe: directTranscribe,
+      config: { ...options, createHrRoles, harnessEntry: false, schedulerLeaseHeld: true, transcribe: directTranscribe,
         followupBridge: Boolean(bridgeToken), audioBridge: Boolean(audioToken), workPulseBridge: Boolean(pulseToken),
         prepareHost: options.prepareHost === true, workerHome: options.workerHome || dataDir, workerPort: () => actualPort },
     });

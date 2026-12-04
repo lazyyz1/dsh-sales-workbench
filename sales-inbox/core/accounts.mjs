@@ -4,10 +4,10 @@ import { createSalesAccounts } from '../sales-accounts.mjs';
 import { createWeComLogin, readWeComLoginConfig } from '../sales-wecom-login.mjs';
 import { readSalesGateway } from '../sales-team-gateway.mjs';
 
-export function createAccountServices({ folder, storage, readSyncConfig, settings, disableGateway, office, fetchImpl = fetch, now = Date.now }) {
+export function createAccountServices({ folder, storage, readSyncConfig, settings, disableGateway, office, publish, fetchImpl = fetch, now = Date.now }) {
   const accounts = createSalesAccounts({
     file: join(folder, 'sales-accounts.json'),
-    storage, now, office,
+    storage, now, office, publish,
   });
   function wecomLoginConfig() {
     const login = settings ? settings.get('login') : storage.readFile('sales-wecom-login.json', null);

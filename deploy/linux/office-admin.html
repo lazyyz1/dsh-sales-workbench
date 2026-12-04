@@ -47,7 +47,7 @@
     .btn.primary { background: var(--blue); border-color: var(--blue); color: #fff; }
     .btn:not(.primary):not([disabled]):hover { background: var(--hover); }
     .btn[disabled] { opacity: .55; cursor: default; }
-    select { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-height: 36px; background: #fff; max-width: 100%; font-size: 14px; }
+    select, input[type=time] { border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px; min-height: 36px; background: #fff; max-width: 100%; font-size: 14px; }
     .settings { display: flex; gap: 14px; align-items: center; flex-wrap: wrap; background: #fafbfc; border: 1px solid var(--line); border-radius: 12px; padding: 14px 16px; margin-bottom: 14px; }
     .settings p { margin: 0; flex: 1 1 320px; color: var(--mute); font-size: 14px; }
     .settings b { color: var(--ink); }
@@ -96,13 +96,15 @@
   {
     const view = document.getElementById('view');
     const noticeBox = document.getElementById('notice');
-    const state = { tab: 'offboarding', employees: [], unclaimed: [], offboarding: { settings: {}, items: [] }, query: '', showIgnored: false };
+    const state = { tab: 'offboarding', employees: [], unboundHrAccounts: [], canAssignHr: false, unclaimed: [], offboarding: { settings: {}, items: [] }, query: '', showIgnored: false };
     const stateLabels = {
       detected: ['已检测到离职', 'a'], disabled: ['已停用', 'a'], transferred: ['客户已交接', 'g'],
       'wecom-waiting': ['等待企微处理', 'a'], 'wecom-done': ['全部完成', 'g'], 'wecom-failed': ['企微交接失败', 'r'],
     };
     const sourceLabels = { 'feishu-event': '飞书离职事件', 'feishu-reconcile': '飞书每晚对账', 'wecom-event': '企微删除成员', manual: '管理员操作' };
     const roleLabels = { admin: '超级管理员', manager: '主管', sales: '销售' };
+    const hrRoleLabels = { admin: '人事管理员', reviewer: '审核员', staff: '人事员工' };
+    const pluginNames = { sales: '销售', hr: '人事', boss: '老板看板', 'work-pulse': '工作脉搏', company: '公司管理' };
 
     const el = (tag, props = {}, ...kids) => {
       const node = document.createElement(tag);
@@ -146,7 +148,7 @@
       try { await api(path, body); notice(done); await load(); }
       catch (error) { notice(error.message, false); }
     }
-    const activeStaff = () => state.employees.filter(row => row.status === 'active');
+    const activeStaff = () => state.employees.filter(row => row.status === 'active' && row.roles?.sales);
     const staffSelect = (current, exclude) => el('select', { 'aria-label': '选择员工' },
       el('option', { value: '' }, '选择员工…'),
       activeStaff().filter(row => row.id !== exclude).map(row => el('option', { value: row.id, selected: row.id === current },
@@ -164,7 +166,14 @@
         }, label)));
       const head = el('div', { class: 'settings' },
         el('p', {}, el('b', {}, '企微客户转移：'), '员工在企微后台被删除后，把他的企微客户通过“离职继承”转给接手人。我们系统里的停用、解绑、撤销采集电脑、客户交接始终自动完成。'), seg);
-      if (!items.length) return [head, el('div', { class: 'panel' }, el('div', { class: 'empty' }, '目前没有离职交接记录。员工在飞书离职后会自动出现在这里。'))];
+      const time = el('input', { type: 'time', 'aria-label': '飞书每日对账时间', value: settings.reconcileAt || '02:30' });
+      const status = { failed: '最近一次未完成，系统将重试', running: '正在对账', interrupted: '最近一次中断' }[state.offboarding.reconcileStatus];
+      const schedule = el('div', { class: 'settings' },
+        el('p', {}, el('b', {}, '飞书员工对账'), el('br', {}), '上次成功对账：' + (when(state.offboarding.lastReconciledAt) || '暂无记录'),
+          status ? ' · ' + status + ' ' + when(state.offboarding.lastAttemptAt) : ''),
+        el('label', {}, '每日（' + (settings.timezone || 'Asia/Shanghai') + '） ', time),
+        el('button', { class: 'btn', onclick: () => act('/office-api/admin/settings', { reconcileAt: time.value }, '对账时间已更新。') }, '保存时间'));
+      if (!items.length) return [head, schedule, el('div', { class: 'panel' }, el('div', { class: 'empty' }, '目前没有离职交接记录。员工在飞书离职后会自动出现在这里。'))];
       const rows = items.map(item => {
         const [label, tone] = stateLabels[item.state] || [item.state || '处理中', 'n'];
         const total = item.customers?.total || 0;
@@ -194,7 +203,7 @@
             ['wecom-failed', 'detected', 'disabled'].includes(item.state)
               ? el('button', { class: 'btn', onclick: () => act('/office-api/admin/offboarding/retry', { employeeId: item.employeeId }, '已重新执行。') }, '重试') : null)));
       });
-      return [head, el('div', { class: 'panel scroll' }, el('table', { class: 'stack' },
+      return [head, schedule, el('div', { class: 'panel scroll' }, el('table', { class: 'stack' },
         el('thead', {}, el('tr', {}, ['员工', '进度', '客户交接', '企微客户', '接手人', '操作'].map(text => el('th', {}, text)))),
         el('tbody', {}, rows)))];
     }
@@ -227,6 +236,32 @@
         }))))];
     }
 
+    function editHrRole(row) {
+      const role = el('select', { 'aria-label': '人事角色' },
+        el('option', { value: '' }, '无权限'), Object.entries(hrRoleLabels).map(([value, name]) =>
+          el('option', { value, selected: row.roles?.hr === value }, name)));
+      const legacy = !row.roles?.hr && state.unboundHrAccounts.length ? el('select', { 'aria-label': '关联原人事账号' },
+        el('option', { value: '' }, '按员工姓名关联或新建'),
+        state.unboundHrAccounts.map(a => el('option', { value: a.actorId }, a.name + ' · ' + a.actorId))) : null;
+      const save = el('button', { class: 'btn primary', onclick: async () => {
+        save.disabled = true;
+        try {
+          await api('/office-api/admin/roles', { employeeId: row.id, plugin: 'hr', role: role.value || null,
+            ...(legacy?.value && { actorId: legacy.value }) });
+          dialog.close();
+          notice('已更新' + row.name + '的人事权限。');
+          await load();
+        } catch (error) { errorText.textContent = error.message; save.disabled = false; }
+      } }, '保存');
+      const errorText = el('p', { role: 'alert' });
+      const dialog = el('dialog', {}, el('h2', {}, '设置人事角色'), el('p', {}, row.name + ' · ' + row.id),
+        el('label', {}, '角色 ', role), legacy ? el('p', {}, el('label', {}, '原人事账号 ', legacy)) : null,
+        errorText, el('div', { class: 'ops' }, el('button', { class: 'btn', onclick: () => dialog.close() }, '取消'), save));
+      dialog.addEventListener('close', () => dialog.remove());
+      document.body.append(dialog);
+      dialog.showModal();
+    }
+
     function employeesView() {
       const q = state.query.trim();
       const rows = state.employees.filter(row => !q || [row.name, row.department, ...(row.wecomAccounts || []).map(a => a.name + ' ' + a.userId)].join(' ').includes(q));
@@ -234,12 +269,16 @@
         oninput: event => { state.query = event.target.value; render(true); } }), el('span', { class: 'muted' }, rows.length + ' 人'));
       const statusPill = status => status === 'active' ? el('span', { class: 'pill g' }, '在职') : status === 'disabled' ? el('span', { class: 'pill n' }, '已离职') : el('span', { class: 'pill a' }, status || '未知');
       return [search, el('div', { class: 'panel scroll' }, rows.length ? el('table', { class: 'stack' },
-        el('thead', {}, el('tr', {}, ['员工', '状态', '岗位', '企微账号', '采集电脑'].map(text => el('th', {}, text)))),
+        el('thead', {}, el('tr', {}, ['员工', '公司状态', '岗位状态', '企微账号', '采集电脑'].map(text => el('th', {}, text)))),
         el('tbody', {}, rows.map(row => el('tr', {},
           el('td', { 'data-l': '员工' }, el('b', {}, row.name), el('div', { class: 'muted' }, row.department || '')),
-          el('td', { 'data-l': '状态' }, statusPill(row.status)),
-          el('td', { 'data-l': '岗位' }, el('div', { class: 'chips' }, Object.entries(row.roles || {}).map(([plugin, role]) =>
-            el('span', { class: 'chip' }, ({ sales: '销售', hr: '人事', boss: '老板' }[plugin] || plugin) + (roleLabels[role] ? '·' + roleLabels[role] : ''))))),
+          el('td', { 'data-l': '公司状态' }, statusPill(row.status)),
+          el('td', { 'data-l': '岗位状态' }, el('div', { class: 'chips' }, Object.entries(row.roles || {}).map(([plugin, role]) =>
+            el('span', { class: 'chip' }, plugin === 'hr' ? hrRoleLabels[role] :
+              (pluginNames[plugin] || plugin) + (plugin === 'sales' ? '·' + (roleLabels[role] || role) : ''))),
+            row.pluginStates?.sales?.status === 'removed' ? el('span', { class: 'chip' }, '已移出销售') : null,
+            !Object.keys(row.roles || {}).length && row.pluginStates?.sales?.status !== 'removed' ? el('span', { class: 'muted' }, '无有效岗位') : null,
+            state.canAssignHr && row.status === 'active' ? el('button', { class: 'btn', onclick: () => editHrRole(row) }, '设置人事角色') : null)),
           el('td', { 'data-l': '企微账号' }, el('div', { class: 'chips' }, (row.wecomAccounts || []).filter(a => a.status !== 'unbound').length
             ? (row.wecomAccounts || []).filter(a => a.status !== 'unbound').map(a => el('span', { class: 'chip' + (a.primary ? ' p' : ''), title: a.userId }, (a.name || a.userId) + (a.primary ? ' · 主' : '')))
             : el('span', { class: 'muted' }, row.roles?.sales ? '未绑定' : '—'))),
@@ -259,10 +298,16 @@
     async function load() {
       const [me, employees, unclaimed, offboarding] = await Promise.allSettled([api('/office-api/me'), api('/office-api/admin/employees'),
         api('/office-api/admin/unclaimed?includeIgnored=1'), api('/office-api/admin/offboarding')]);
-      if (me.status === 'fulfilled') document.getElementById('me').textContent = me.value.employee?.name || '';
-      if (employees.status === 'fulfilled') state.employees = employees.value.employees || [];
+      if (me.status === 'fulfilled') {
+        document.getElementById('me').textContent = me.value.employee?.name || '';
+        state.canAssignHr = me.value.roles?.company === 'admin';
+      }
+      if (employees.status === 'fulfilled') {
+        state.employees = employees.value.employees || [];
+        state.unboundHrAccounts = employees.value.unboundHrAccounts || [];
+      }
       if (unclaimed.status === 'fulfilled') state.unclaimed = unclaimed.value.accounts || [];
-      if (offboarding.status === 'fulfilled') state.offboarding = { settings: offboarding.value.settings || {}, items: offboarding.value.items || [] };
+      if (offboarding.status === 'fulfilled') state.offboarding = offboarding.value;
       const failed = [employees, unclaimed, offboarding].find(result => result.status === 'rejected');
       if (failed) notice(failed.reason.message, false);
       render();

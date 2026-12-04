@@ -1,4 +1,4 @@
-import { dateInTimezone, instantForDate } from '../business-clock.mjs';
+import { dateInTimezone, instantForDate, validClockTime } from '../business-clock.mjs';
 import { auditPerson } from '../people.mjs';
 import { createFeishuApi } from '../feishu-api.mjs';
 import { createWeComContactApi } from '../wecom-contact-api.mjs';
@@ -81,13 +81,14 @@ async function pages(api, path, body, key) {
   return rows;
 }
 
-export function createOffboarding({ storage, accounts, rolesFor, settings, initialMode, departments = {}, platforms, tenant, appId,
+export function createOffboarding({ storage, accounts, rolesFor, settings, initialMode, initialReconcileAt = '02:30', departments = {}, platforms, tenant, appId,
   now = Date.now, timezone = () => 'Asia/Shanghai', publish, logger = console }) {
   const jobs = storage.doc('office-offboarding');
   const metadata = storage.doc('office-directory-state');
   const busy = new Set();
   const directory = accounts.directory;
   const policy = () => (settings.get('offboarding')?.wecomInherit ?? initialMode) === 'auto' ? 'auto' : 'confirm';
+  const reconcileAt = () => settings.get('offboarding')?.reconcileAt ?? initialReconcileAt;
   const audit = (id, actor, type, detail) => storage.read(db => auditPerson(db, id, actor, type, iso(now()), detail));
   const actor = id => id ? { id, name: directory.get(id)?.name || '管理员' } : system;
   const jobFor = id => {
@@ -169,7 +170,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     });
   }
 
-  function detect(person, source, { leaderId, leaderKnown = false, deletedAccount, eventId, eventAt, observedEpoch } = {}) {
+  function detect(person, source, { leaderId, leaderKnown = false, eventId, eventAt, observedEpoch } = {}) {
     if (!person || person.feishu_tenant !== tenant()) return false;
     let key;
     storage.transaction(() => {
@@ -182,10 +183,21 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       if (!job) {
         if (directory.get(person.id)?.status !== 'active') return;
         const links = directory.wecomAccounts(person.id);
-        const groups = links.filter(a => a.bindingStatus === 'verified').map(a => ({ corpId: a.corpId, userId: a.userId,
-          boundAt: a.boundAt, deleted: false, scanned: false, contacts: [] }));
+        // 先移出销售或先收到企微删除时，仍能找到本任期最后一次确属本人的绑定。
+        const historical = storage.read(db => db.prepare(`SELECT a.corp_id AS corpId, a.user_id AS userId, a.bound_at AS boundAt,
+          a.unbind_reason AS reason FROM employee_wecom_accounts a
+          WHERE a.employee_id=? AND a.binding_status='verified' AND a.status='unbound'
+          AND a.unbind_reason IN ('销售岗位停用','企微通讯录删除成员') AND a.unbound_at>=?
+          AND NOT EXISTS (SELECT 1 FROM employee_wecom_accounts b WHERE b.corp_id=a.corp_id AND b.user_id=a.user_id AND b.id>a.id)`)
+          .all(person.id, term?.at || ''));
+        const groups = [...links.filter(a => a.bindingStatus === 'verified'), ...historical].map(a => {
+          const receipt = metadata.get('deleted-account:' + JSON.stringify([a.corpId, a.userId]));
+          return { corpId: a.corpId, userId: a.userId, boundAt: a.boundAt,
+            deleted: a.reason === '企微通讯录删除成员' || Boolean(receipt?.owner === person.id && receipt.boundAt === a.boundAt),
+            scanned: false, contacts: [] };
+        });
         const customers = storage.listCustomers({ ownerId: person.id });
-        const salesAssets = links.length || customers.length || storage.doc('collector-devices').entries().some(([, d]) => d.personId === person.id);
+        const salesAssets = groups.length || links.length || customers.length || storage.doc('collector-devices').entries().some(([, d]) => d.personId === person.id);
         const plan = employeeOffboardActions(rolesFor(person), Boolean(salesAssets));
         for (const { body: lead } of customers) {
           const wx = lead.wecom;
@@ -204,13 +216,6 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
           accounts: links.map(({ corpId, userId, bindingStatus }) => ({ corpId, userId, bindingStatus })) });
         changeState(job, 'disabled');
       }
-      if (deletedAccount) {
-        const group = job.groups.find(g => g.corpId === deletedAccount.corpId && g.userId === deletedAccount.userId);
-        if (group && !group.deleted) {
-          group.deleted = true;
-          audit(person.id, null, 'offboarding-wecom-deleted', deletedAccount);
-        }
-      }
       jobs.set(key, job);
     });
     if (key && jobs.get(key)?.state === 'disabled') transfer(key);
@@ -227,6 +232,9 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     if (!person) return false;
     const leaderId = lookup(obj?.leader_user_id, 'open_id')?.id || lookup(obj?.leader_user_id)?.id;
     if (header.event_type === 'contact.user.updated_v3' && obj.status?.is_resigned !== true) {
+      // 旧的在职变更可能延迟送达，只接受晚于已确认离职的明确复职状态。
+      if (person.status === 'disabled' && obj.status?.is_resigned === false &&
+          Number(header.create_time) > Date.parse(person.updated_at)) directory.restoreEmployment(person.id, 'feishu-event');
       const term = employment(person.id);
       if (obj.leader_user_id !== undefined && (!term || Number(header.create_time) > Date.parse(term.at))) {
         metadata.set('leader:' + person.id, { id: leaderId || null, epoch: term?.id ?? 0 });
@@ -241,20 +249,30 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     return result;
   }
   function wecomDeleted({ corpId, memberId, occurred, id: eventId }) {
-    const key = 'wecom-delete:' + eventId;
-    if (metadata.get(key)) return;
-    const owner = directory.bindingOwner(corpId, memberId);
-    const account = owner && directory.wecomAccounts(owner.id).find(a => a.corpId === corpId && a.userId === memberId && a.bindingStatus === 'verified');
-    // 事件按秒计时，已重新分配的账号不能因旧回调停用新员工。
-    if (account && Math.floor(Date.parse(account.boundAt) / 1000) > occurred) {
-      metadata.set(key, { skippedAt: now() });
-      return;
-    }
-    const old = currentJobs().filter(j => currentTerm(j) && j.groups.some(g => g.corpId === corpId && g.userId === memberId && !g.deleted))
-      .sort((a, b) => b.detected - a.detected)[0];
-    const person = account ? owner : old && directory.get(old.id);
-    if (person) detect(person, 'wecom-event', { eventId, eventAt: occurred * 1000, deletedAccount: { corpId, userId: memberId } });
-    metadata.set(key, { handledAt: now() });
+    storage.transaction(() => {
+      const key = 'wecom-delete:' + eventId;
+      if (metadata.get(key)) return;
+      const row = storage.read(db => db.prepare(`SELECT employee_id, bound_at, status FROM employee_wecom_accounts
+        WHERE corp_id=? AND user_id=? ORDER BY id DESC LIMIT 1`).get(corpId, memberId));
+      if (row && directory.get(row.employee_id)?.feishu_tenant === tenant() && Math.floor(Date.parse(row.bound_at) / 1000) <= occurred) {
+        if (row.status === 'active') directory.removeDirectoryAccount(row.employee_id, corpId, memberId, eventId);
+        metadata.set('deleted-account:' + JSON.stringify([corpId, memberId]), { owner: row.employee_id, boundAt: row.bound_at });
+        const job = jobs.get(termKey(row.employee_id, employment(row.employee_id)?.id));
+        if (job) markDeleted(job, corpId, memberId, row.bound_at);
+      }
+      metadata.set(key, { handledAt: now() });
+    });
+  }
+
+  function markDeleted(job, corpId, userId, boundAt) {
+    update(jobKey(job), current => {
+      if (!currentTerm(current)) return;
+      const group = current.groups.find(g => g.corpId === corpId && g.userId === userId && g.boundAt === boundAt);
+      if (group && !group.deleted) {
+        group.deleted = true;
+        audit(job.id, null, 'offboarding-wecom-deleted', { corpId, userId, boundAt });
+      }
+    });
   }
 
   function update(id, work) {
@@ -483,8 +501,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       if (stopped()) return;
       try { await platforms.wecom(group.corpId).get('/user/get', { userid: group.userId }); }
       catch (error) {
-        if (error.code === 60111) detect(directory.get(job.id), 'wecom-reconcile',
-          { observedEpoch: job.epoch ?? 0, deletedAccount: { corpId: group.corpId, userId: group.userId } });
+        if (error.code === 60111) markDeleted(job, group.corpId, group.userId, group.boundAt);
         else firstError ||= error;
       }
     }
@@ -492,12 +509,19 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
   }
   async function tick(stopped = () => false) {
     if (!tenant() || stopped()) return;
+    directory.retrySalesHandoffs(tenant());
     const day = dateInTimezone(now(), timezone()), key = 'reconciled:' + tenant();
     const last = metadata.get(key) || {};
-    if (appId() && last.day !== day && now() >= (last.retryAt || 0) && now() >= instantForDate(day, '02:30', timezone())) {
-      try { await reconcile(stopped); if (!stopped()) metadata.set(key, { day }); }
+    if (appId() && last.day !== day && now() >= (last.retryAt || 0) && now() >= instantForDate(day, reconcileAt(), timezone())) {
+      const attempt = { ...last, lastAttemptAt: iso(now()), status: 'running' };
+      metadata.set(key, attempt);
+      try {
+        await reconcile(stopped);
+        if (!stopped()) metadata.set(key, { day, lastAttemptAt: attempt.lastAttemptAt, lastReconciledAt: iso(now()), status: 'ok' });
+        else metadata.set(key, { ...attempt, status: 'interrupted' });
+      }
       catch (error) {
-        metadata.set(key, { retryAt: now() + 900000, issue: message(error) });
+        metadata.set(key, { ...attempt, retryAt: now() + 900000, status: 'failed', issue: message(error) });
         logger.warn('[sales-inbox] 离职对账待重试', message(error));
       }
     }
@@ -544,13 +568,23 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
     return ok();
   }
   function setSettings(value, actorId) {
-    if (!['confirm', 'auto'].includes(value)) throw new RequestError(400, '企微离职继承模式有误');
+    const changes = typeof value === 'string' ? { wecomInherit: value } : value;
+    if (!changes || !Object.keys(changes).length || Object.keys(changes).some(k => !['wecomInherit', 'reconcileAt'].includes(k))) {
+      throw new RequestError(400, '请选择有效的离职设置');
+    }
+    if ('wecomInherit' in changes && !['confirm', 'auto'].includes(changes.wecomInherit)) throw new RequestError(400, '企微离职继承模式有误');
+    if ('reconcileAt' in changes && !validClockTime(changes.reconcileAt)) throw new RequestError(400, '对账时间须为 24 小时制时刻 HH:mm');
     storage.transaction(() => {
-      settings.setMany({ offboarding: { ...settings.get('offboarding'), wecomInherit: value } });
-      audit(actorId, actorId, 'offboarding-settings', { wecomInherit: value });
+      settings.setMany({ offboarding: { ...settings.get('offboarding'), ...changes } });
+      audit(actorId, actorId, 'offboarding-settings', changes);
     });
     return ok();
   }
   return { feishuEvent, wecomDeleted, reconcile, refreshProfile, tick, changeSuccessor, confirm, retry, setSettings,
-    list: () => ({ settings: { wecomInherit: policy() }, items: currentJobs().filter(currentTerm).map(summary) }) };
+    list() {
+      const last = metadata.get('reconciled:' + tenant()) || {};
+      return { settings: { wecomInherit: policy(), reconcileAt: reconcileAt(), timezone: timezone() },
+        lastReconciledAt: last.lastReconciledAt || null, lastAttemptAt: last.lastAttemptAt || null,
+        reconcileStatus: last.status || 'unknown', items: currentJobs().filter(currentTerm).map(summary) };
+    } };
 }

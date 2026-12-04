@@ -162,8 +162,7 @@ export function writeTask(db, suffix, body, identity) {
   const match = /^\/([a-zA-Z0-9_-]{1,64})\/(edit|reopen|complete|delete)$/.exec(suffix)
   if (suffix !== '' && suffix !== '/complete' && !match) return failure(404, '找不到此操作')
   const operation = () => {
-    if (!db.prepare('SELECT 1 FROM access_accounts WHERE actor_id=? AND open_id=? AND enabled=1')
-      .get(identity.actor.id, identity.actor.open_id)) return failure(403, '当前账号没有人事访问权限')
+    if (!identity.active()) return failure(403, '当前账号没有人事访问权限')
     return match ? changeTask(db, match[1], match[2], body, identity)
       : suffix === '/complete' ? completeTasks(db, body.task_ids, identity) : createTask(db, body, identity)
   }

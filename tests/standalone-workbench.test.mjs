@@ -767,7 +767,7 @@ test('Feishu OAuth rejects wrong and expired state and issues the same account s
     profile.tenant_key = company.tenantKey;
     const preDeparture = await begin();
     assert.equal((await cb(preDeparture.state)).status, 200);
-    accounts.directory.offboard(person.id, null, 'wecom-directory', { type: 'delete_user' });
+    accounts.directory.offboard(person.id, null, 'offboarding-revoke', { source: 'feishu-event' });
     assert.equal((await request(gateway.origin, '/sales/team-api/session-info', { headers: { cookie } })).status, 401);
     const departed = await begin();
     assert.equal((await cb(departed.state)).status, 200);
@@ -775,7 +775,7 @@ test('Feishu OAuth rejects wrong and expired state and issues the same account s
     assert.equal(refused.status, 403);
     assert.ok(refused.headers['set-cookie'].every(value => !value.startsWith('sales_workbench=')));
     assert.equal(initializeWorkbench(folder).readFile('sales-accounts.json', {})[person.id], undefined);
-    accounts.directory.manage(person.id, 'fixture-admin', 'enable');
+    accounts.directory.restoreEmployment(person.id, 'feishu-event');
     assert.equal((await post('feishu-poll', preDeparture.cookie)).status, 403);
     const fresh = await begin();
     assert.equal((await cb(fresh.state)).status, 200);

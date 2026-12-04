@@ -131,7 +131,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner }
   function add(id, { corpId, userId, name }, { actorId = id, admin = false, bindingStatus = 'verified' } = {}) {
     return write(db => {
       const employee = get(id);
-      if (employee?.status !== 'active') throw new RequestError(409, '人员已停用或不在名单');
+      if (employee?.status !== 'active' || employee.sales_removed) throw new RequestError(409, '人员已停用或已移出销售岗位');
       if (!validId(corpId) || !validId(userId)) throw new RequestError(400, '企微账号标识无效');
       const linked = bindingOwner(corpId, userId);
       const history = db.prepare('SELECT 1 FROM employee_wecom_accounts WHERE corp_id = ? AND user_id = ? LIMIT 1').get(corpId, userId);
@@ -219,6 +219,16 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner }
     replaceReleasedPrimary(db, id, account);
   }
 
+  function removeDirectoryAccount(id, corpId, userId, eventId) {
+    return write(db => {
+      const account = wecomAccounts(id).find(row => row.corpId === corpId && row.userId === userId);
+      if (!account) return;
+      release(db, id, account, '企微通讯录删除成员');
+      replaceReleasedPrimary(db, id, account);
+      audit(db, id, null, 'wecom-directory-unbind', timestamp(), { corpId, userId, eventId });
+    });
+  }
+
   function unbindWecom(id, userId, corpId) {
     return write(db => {
       const account = choose(id, userId, corpId);
@@ -261,7 +271,7 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner }
   }
 
   return {
-    wecomAccounts, bindingOwner, forWeCom, leadOwner, add, releaseAll, releasePrimary, releaseUnverified, finishClaim,
+    wecomAccounts, bindingOwner, forWeCom, leadOwner, add, releaseAll, releasePrimary, releaseUnverified, removeDirectoryAccount, finishClaim,
     primaryWecom, unbindWecom, unclaimed, assignUnclaimed,
     ignoreUnclaimed: (corp, user, actor) => setIgnored(corp, user, actor, true),
     restoreUnclaimed: (corp, user, actor) => setIgnored(corp, user, actor, false),

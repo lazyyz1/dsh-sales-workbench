@@ -9,6 +9,7 @@ import { actorContext, can, canReadOwner, canWriteOwner, withBrowserWrite } from
 import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
 import { customerTransfers } from './customer-transfers.mjs';
 import { configuredOfficeRoles, pluginRolesFor } from './plugins-registry.mjs';
+import { salesRosterStatus } from './sales-role.mjs';
 
 const cookieName = 'sales_workbench';
 const sessionSeconds = 8 * 60 * 60;
@@ -19,8 +20,8 @@ const hash = value => createHash('sha256').update(value).digest('hex');
 const noCache = { 'cache-control': 'no-store' };
 const publicPerson = ({ id, name }) => ({ id, name });
 
-export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)), now = Date.now, office = false }) {
-  const directory = storage.readOnly ? null : createPeople(storage, now);
+export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)), now = Date.now, office = false, publish }) {
+  const directory = storage.readOnly ? null : createPeople(storage, now, office, publish);
   const records = storage.doc('sales-accounts');
   const sessionLimits = storage.doc('sales-session-limits');
   const memberNames = storage.doc('collector-member-names');
@@ -37,12 +38,12 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return { ...access, roles };
   }
   const rolesFor = person => person ? accessFor(person).roles ?? [person.role] : [];
-  const officeRolesFor = (person, config = office) => pluginRolesFor(person,
-    person && (directory.access(person.id).roles ?? [person.role]), config);
+  const officeRolesFor = (person, config = office, hrRole) => pluginRolesFor(person,
+    person && (directory.access(person.id).roles ?? [person.role]), config, hrRole);
   const list = ({ includeCustomers = true, includeDismissed = false, tenantId } = {}) => {
     const counts = includeCustomers ? Map.groupBy(storage.listCustomers(), row => row.owner_id) : null;
     return members({ includeDismissed }).filter(row => tenantId === undefined || row.feishu_tenant === tenantId)
-      .map(row => ({ ...publicPerson(row), role: row.role, ...directory.access(row.id), status: row.status,
+      .map(row => ({ ...publicPerson(row), role: row.role, ...directory.access(row.id), status: salesRosterStatus(row),
       feishuBound: Boolean(row.feishu_open_id), wecomBound: Boolean(row.wecom_user_id),
       wecomUserId: row.wecom_user_id, wecomName: memberName(row), wecomBindingStatus: wecomBindingStatus(row),
       ...(wecomBindingStatus(row) === 'mismatch' && { wecomMessage: wecomMismatchMessage }),
@@ -73,7 +74,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return cookieName + '=' + token + '; Path=/; HttpOnly; SameSite=Strict; Max-Age=' + maxAge + (secure ? '; Secure' : '');
   }
 
-  function issueSession(id, identity, secure) {
+  function issueSession(id, identity, secure, issuedAtEpoch) {
     return transaction(() => {
       const token = randomBytes(24).toString('base64url');
       const key = hash(token);
@@ -82,7 +83,10 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
       const existing = (records.get(id)?.sessions ?? []).filter(item => activeSession(item, at, limits)).slice(-7);
       sessionLimits.set(id, { ...Object.fromEntries(existing.filter(item => limits?.[item.key])
         .map(item => [item.key, limits[item.key]])), [key]: at + maxSessionSeconds * 1000 });
-      records.set(id, { sessions: [...existing, { key, identity, until: at + sessionSeconds * 1000,
+      const revokedDuringLogin = issuedAtEpoch != null && storage.read(db => db.prepare(
+        "SELECT 1 FROM people_events WHERE person_id=? AND type='sales-disable' AND id>? LIMIT 1").get(id, issuedAtEpoch));
+      const salesEpoch = revokedDuringLogin ? -1 : directory.get(id).sales_epoch;
+      records.set(id, { sessions: [...existing, { key, identity, ...(salesEpoch && { salesEpoch }), until: at + sessionSeconds * 1000,
         method: 'feishu' }] });
       return cookie(token, maxSessionSeconds, secure);
     });
@@ -116,8 +120,12 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
           return { ...row, sessions: row.sessions.map(item => item.key === key ? { ...item, until } : item) };
         });
       }
+      const salesRevoked = Boolean(person.sales_removed || (session.salesEpoch ?? 0) !== person.sales_epoch);
+      const pluginRoles = office && officeRolesFor(person);
+      if (pluginRoles && salesRevoked) delete pluginRoles.sales;
       return { person: publicPerson(person), key, method: session.method, identity, role: person.role,
-        ...accessFor(person), ...(office && { pluginRoles: officeRolesFor(person),
+        salesEpoch: session.salesEpoch ?? 0, salesRevoked,
+        ...accessFor(person), ...(office && { pluginRoles,
           configuredBoardRole: configuredOfficeRoles(person, office).boss }),
         ...(session.salesView === true && { salesView: true }),
         account: { ...account, wecom: person.wecom_user_id ? {
@@ -128,10 +136,10 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return null;
   }
 
-  function loginCompanyFeishu(identity, company, secure, issuedAtEpoch, authorize) {
+  function loginCompanyFeishu(identity, company, secure, issuedAtEpoch, authorize, prepare) {
     if (!directory || !company?.tenantKey || identity.tenantKey !== company.tenantKey ||
         !identity.openId || !identity.appId) return null;
-    return transaction(() => {
+    const identify = () => {
       const providerId = company.feishuProviders?.[identity.appId] ?? company.providerId;
       if ((authorize || office) && !/^[A-Za-z0-9_.@-]{1,128}$/.test(identity.userId || '')) {
         const linked = directory.resolvePerson({ feishuOpenId: identity.openId, feishuAppId: identity.appId, feishuTenant: identity.tenantKey });
@@ -141,14 +149,24 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
       const person = directory.login({ ...identity, providerId, name: String(identity.name || '').trim().slice(0, 100) || '飞书用户' },
         company.legacyIdentity, { unassigned: office || Boolean(authorize) });
       if (!person || (issuedAtEpoch != null && credentialEpoch(person.id) > issuedAtEpoch)) return null;
+      return person;
+    };
+    const finish = () => transaction(() => {
+      const person = identify();
+      if (!person || person instanceof Response) return person;
       const denied = authorize?.(person);
       if (denied) return denied;
       const { appId, tenantKey, openId, userId } = identity;
-      const sessionCookie = issueSession(person.id, { appId, tenantKey, openId, userId }, secure);
+      const sessionCookie = issueSession(person.id, { appId, tenantKey, openId, userId }, secure, issuedAtEpoch);
       return Response.json({ person: publicPerson(person) }, {
         headers: { ...noCache, 'set-cookie': sessionCookie },
       });
     });
+    if (!prepare) return finish();
+    // 通讯录查询在 SQLite 事务外进行。签发会话前再核对同一员工的当前任职和岗位。
+    const person = transaction(identify);
+    if (!person || person instanceof Response) return person;
+    return Promise.resolve(prepare(person, identity)).then(rejection => rejection || finish());
   }
 
   function currentSession(session) {
@@ -166,7 +184,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 
   function linkWeCom(session, identity, bindingStatus = 'verified') {
     return transaction(() => {
-      const id = currentSession(session);
+      const id = currentSalesSession(session);
       const current = directory.get(id);
       const binding = wecomBindingStatus(current);
       if (bindingStatus === 'pending-verify' && !['todo', 'mismatch'].includes(binding)) {
@@ -185,8 +203,17 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return requirePermission(session, 'roles:manage');
   }
 
+  function currentSalesSession(session) {
+    const id = currentSession(session);
+    const person = directory.get(id);
+    if (person.sales_removed || (session.salesEpoch ?? 0) !== person.sales_epoch) {
+      throw new RequestError(403, '销售岗位授权已撤销，请联系管理员或重新登录', { code: 'SALES_ACCESS_REVOKED' });
+    }
+    return id;
+  }
+
   function requirePermission(session, permission) {
-    const actor = currentSession(session);
+    const actor = permission === 'hr:people:read' ? currentSession(session) : currentSalesSession(session);
     const admin = directory.get(actor);
     const roles = accessFor(admin).roles;
     if (!can(actorContext(actor, roles ?? admin.role), permission) || (!roles && !['todo', 'verified'].includes(wecomBindingStatus(admin)))) {
@@ -236,7 +263,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   }
 
   function collectionMembers(tenant, corpId) {
-    return members().filter(person => person.status === 'active' && person.feishu_tenant === tenant).flatMap(person => {
+    return members().filter(person => person.status === 'active' && !person.sales_removed && person.feishu_tenant === tenant).flatMap(person => {
       const roles = rolesFor(person);
       if (!roles.some(role => ['sales_rep', 'admin', 'sales', 'manager'].includes(role))) return [];
       const verified = directory.wecomAccounts(person.id).filter(account => account.corpId === corpId && account.bindingStatus === 'verified');
@@ -258,7 +285,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 
   return { list, members, rolesFor, officeRolesFor, setTeamOwner, teamSession, loginCompanyFeishu, linkWeCom, manage,
     salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson), memberName,
-    collectionMembers, logout, directory, requireAdmin, requirePermission, currentSession, credentialEpoch, loginWatermark, setSalesView };
+    collectionMembers, logout, directory, requireAdmin, requirePermission, currentSession, currentSalesSession, credentialEpoch, loginWatermark, setSalesView };
 }
 
 export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, customerById, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
@@ -319,6 +346,7 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
         }));
       return json({ tenantId: tenant, people });
     }
+    if (signedIn.salesRevoked) return json({ error: '销售岗位授权已撤销，请联系管理员或重新登录', code: 'SALES_ACCESS_REVOKED' }, 403);
     const setup = wecomLogin?.status(session);
     if (session.pluginRoles && !session.pluginRoles.sales) {
       // 旧入口仍允许公司管理员与老板执行其既有的后台操作，客资读取始终受销售岗位控制。
@@ -332,7 +360,8 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       return json({ error: '请先扫码绑定企业微信', code: 'WECOM_BINDING_REQUIRED' }, 409);
     }
     const assertCurrent = () => {
-      actor.assertCurrent();
+      if (accounts.currentSalesSession) accounts.currentSalesSession(signedIn);
+      else actor.assertCurrent();
       if (accounts.directory && wecomBindingStatus(accounts.directory.get(actor.realActorId)) !== setup?.bindingStatus) {
         throw new RequestError(403, '企微绑定状态已更新，请重新打开工作台');
       }

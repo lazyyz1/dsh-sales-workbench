@@ -205,17 +205,17 @@ test('大厅实例禁用模型、命令和工具，并从子进程环境移除�
     assert.deepEqual(Object.keys(childEnv).filter(k => /_API_KEY$/.test(k)), []);
     assert.equal(childEnv.DSH_OFFICE_COOKIE_SECRET, undefined);
     assert.equal(childEnv.DSH_SALES_CORE_PROXY_TOKEN, undefined);
-    assert.equal(childEnv.HR_LOGIN_FEISHU_APP_SECRET, 'feishu');
+    assert.equal(childEnv.HR_LOGIN_FEISHU_APP_SECRET, undefined);
     assert.equal(env.DEEPSEEK_API_KEY, 'model');
   } finally { pool.shutdown(); }
 });
 
-test('公司接口直接透传，管理页面查实时岗位，人事第三步只补充当前员工会话', async t => {
+test('公司接口直接透传，管理页和独立人事实例按员工岗位放行，离职后关闭长连接', async t => {
   const auth = '/hr-archive/api/workbench/auth/feishu';
   const token = 'x'.repeat(43);
   const hrCookie = 'hr_harness_session=' + token;
   const sessions = new Map([
-    ['employee', { personId: 'P-hr', tenantId: 'tenant1', feishuUserId: 'user1', pluginRoles: { hr: 'staff' } }],
+    ['employee', { personId: 'P-hr', employee: { name: '测试员工' }, tenantId: 'tenant1', feishuUserId: 'user1', pluginRoles: { hr: 'staff' } }],
     ['sales', { personId: 'P-sales', pluginRoles: { sales: 'sales' } }],
     ['admin', { personId: 'P-admin', pluginRoles: { company: 'admin' } }],
   ]);
@@ -230,14 +230,13 @@ test('公司接口直接透传，管理页面查实时岗位，人事第三步�
     }
     if (req.url.startsWith('/office-api/')) {
       if (req.url === '/office-api/me' && session) {
-        return res.end(JSON.stringify({ employee: { id: session.personId }, roles: session.pluginRoles, pendingSteps: ['hr-scan'] }));
+        return res.end(JSON.stringify({ employee: { id: session.personId }, roles: session.pluginRoles, pendingSteps: [] }));
       }
       if (req.url === '/office-api/login/poll') res.setHeader('set-cookie', 'sales_workbench=employee; Path=/; HttpOnly');
       if (req.url === '/office-api/admin/employees' && !session?.pluginRoles.company) res.statusCode = 403;
       if (req.url === '/office-api/me' && !session) res.statusCode = 401;
       if (req.url === '/office-api/logout') res.setHeader('set-cookie', 'sales_workbench=; Path=/; Max-Age=0');
     }
-    if (req.url === auth + '/poll') res.setHeader('set-cookie', [hrCookie + '; Path=/hr-archive/api; HttpOnly', 'dsh-auth-lobby=hidden']);
     if (req.url === '/office-api/plugins') return res.end(JSON.stringify({ plugins: publicPlugins() }));
     res.end('{}');
   });
@@ -276,20 +275,17 @@ test('公司接口直接透传，管理页面查实时岗位，人事第三步�
   assert.equal((await post(auth + '/start', sales)).status, 403);
   assert.equal((await get('/sales/team', employee)).status, 403);
   assert.equal((await get('/boss-board', employee)).status, 403);
-  assert.equal((await get('/hr-archive/api/workbench/data', employee)).status, 403);
   assert.deepEqual(calls, []);
-  assert.equal((await post(auth + '/start', employee)).status, 200);
-  const confirmed = await post(auth + '/poll', employee);
-  assert.equal(confirmed.status, 200);
-  assert.ok(confirmed.headers.getSetCookie().some(c => c.startsWith('hr_harness_session=')));
-  assert.ok(confirmed.headers.getSetCookie().every(c => !c.startsWith('dsh-auth-')));
-  const cookies = confirmed.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
-  assert.equal((await get('/hr-workbench', employee + '; ' + cookies)).status, 200);
-  assert.equal((await get('/hr-archive/api/workbench/data', employee + '; ' + cookies)).status, 200);
-  assert.deepEqual((await (await get('/office-api/me', employee + '; ' + cookies)).json()).pendingSteps, []);
-  assert.deepEqual(calls.at(-1), { personId: 'hr-P-hr', isAdmin: false, plugins: ['hr'], feishuIdentity: { tenant: 'tenant1', user: 'user1' } });
-  assert.equal((await get('/hr-archive/api/workbench/data', employee + '; ' + cookies.replace(token, 'wrong'))).status, 403);
-  assert.equal((await get('/hr-archive/api/workbench/data', cookies)).status, 401);
+  const entered = await get('/hr-workbench', employee);
+  assert.equal(entered.status, 200);
+  const cookies = entered.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
+  assert.equal(cookies, 'office_workspace=hr');
+  assert.equal((await get('/hr-archive/api/workbench/data', employee)).status, 200);
+  assert.ok(received.at(-1)[2]['x-office-hr-identity']);
+  assert.deepEqual((await (await get('/office-api/me', employee)).json()).pendingSteps, []);
+  assert.equal(calls.at(-1).personId, 'hr-P-hr');
+  assert.equal(calls.at(-1).feishuIdentity.user, 'user1');
+  assert.equal((await get('/hr-archive/api/workbench/data', hrCookie + '; ' + cookies)).status, 401);
   const socket = await new Promise((resolve, reject) => {
     const request = http.get(base + '/socket', { headers: { connection: 'Upgrade', upgrade: 'websocket', cookie: employee + '; ' + cookies } });
     request.once('error', reject);
@@ -313,11 +309,14 @@ test('岗位卡按既有角色或显式人员授权，空岗位、停用和即�
   assert.equal(pluginRolesFor(person, ['boss']).sales, 'manager');
   assert.ok(!isOfficeAdmin(pluginRolesFor(person, ['boss'])));
   assert.deepEqual(pluginRolesFor(person, [], { employeeRoles: { 'P-one': { boss: 'boss' } } }), { boss: 'boss' });
-  const roles = pluginRolesFor(person, ['hr_admin'], { feishuRoles: { tenant: { u1: { hr: 'reviewer', company: 'admin' } } } });
+  const config = { feishuRoles: { tenant: { u1: { hr: 'admin', company: 'admin' } } } };
+  assert.equal(pluginRolesFor(person, ['hr_admin'], config).hr, undefined);
+  const roles = pluginRolesFor(person, ['hr_admin'], config, 'reviewer');
+  assert.equal(roles.hr, 'reviewer');
   assert.deepEqual(allowedPlugins(roles).map(p => p.id), ['hr', 'boss', 'work-pulse', 'company']);
   assert.ok(isOfficeAdmin(roles));
   assert.deepEqual(allowedPlugins(pluginRolesFor(person, ['platform_admin'])).map(p => p.entry), ['/office-admin']);
-  assert.equal(pluginRolesFor(person, ['admin']).company, 'admin');
+  assert.equal(pluginRolesFor(person, ['admin']).company, 'sales_admin');
   assert.equal(pluginRolesFor(person, ['hr_admin']).company, undefined);
   assert.deepEqual(pluginRolesFor({ ...person, status: 'disabled' }, ['admin']), {});
   assert.ok(officePlugins.every(p => p.entry !== undefined && Array.isArray(p.offboard) && Array.isArray(p.roles)));

@@ -9,7 +9,7 @@ const api = 'https://open.feishu.cn/open-apis'
 const cookie = 'hr_feishu_scan'
 const path = '/hr-archive/api/workbench/auth/feishu'
 const flowLimit = 64
-const scope = 'auth:user.id:read'
+const scope = 'contact:user.employee_id:readonly'
 const invalidProvider = () => fail(502, '飞书未确认本次登录，请重试')
 const expired = () => fail(410, '飞书二维码已过期')
 

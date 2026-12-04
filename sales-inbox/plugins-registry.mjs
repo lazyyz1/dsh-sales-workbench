@@ -9,7 +9,7 @@ export const officePlugins = [
     steps: ['wecom'], roles: ['admin', 'manager', 'sales'],
     offboard: [session, devices, accounts, customers, inheritance] },
   { id: 'hr', name: '人事', description: '维护员工档案、考勤和人事任务', entry: '/hr-workbench', status: 'ready',
-    access: { admin: ['hr_admin'] }, steps: ['hr-scan'], roles: ['admin', 'reviewer', 'staff'], offboard: [session] },
+    roleSource: 'access_accounts', access: {}, steps: [], roles: ['admin', 'reviewer', 'staff'], offboard: [session] },
   { id: 'boss', name: '老板看板', description: '按权限查看各部门经营数据', entry: '/boss-board', status: 'ready',
     access: { boss: ['boss', 'super_admin', 'admin', 'owner', 'manager'], hr: ['hr_admin'] },
     steps: [], roles: ['boss', 'hr'], offboard: [session] },
@@ -18,7 +18,7 @@ export const officePlugins = [
       employee: ['sales_rep', 'sales', 'am_rep', 'production_rep', 'hr_admin'] },
     steps: [], roles: ['admin', 'boss', 'manager', 'employee'], offboard: [session] },
   { id: 'company', name: '公司管理', description: '管理员工、企微工作账号和离职交接', entry: '/office-admin', status: 'ready',
-    access: { admin: ['platform_admin', 'super_admin', 'admin'] }, steps: [], roles: ['admin'], offboard: [session] },
+    access: { admin: ['platform_admin', 'super_admin'] }, steps: [], roles: ['admin', 'sales_admin'], offboard: [session] },
   { id: 'finance', name: '财务', description: '财务工作台筹备中', entry: '', status: 'soon',
     access: {}, steps: [], roles: [], offboard: [] },
 ];
@@ -40,18 +40,24 @@ export function configuredOfficeRoles(person, officeConfig) {
   return { ...own(byTenant, person.feishu_user_id), ...own(own(officeConfig, 'employeeRoles'), person.id) };
 }
 
-export function pluginRolesFor(person, assignedRoles, officeConfig = {}) {
+export function pluginRolesFor(person, assignedRoles, officeConfig = {}, hrRole) {
   if (!person || person.status !== 'active' || person.placeholder || person.roster_dismissed) return {};
   const assigned = assignedRoles ?? [person.role];
   const configured = configuredOfficeRoles(person, officeConfig);
   const roles = {};
   for (const plugin of officePlugins) {
     if (plugin.status !== 'ready') continue;
+    if (plugin.roleSource === 'access_accounts') {
+      if (plugin.roles.includes(hrRole)) roles[plugin.id] = hrRole;
+      continue;
+    }
+    if (plugin.id === 'sales' && person.sales_removed) continue;
     const mapped = Object.entries(plugin.access).find(([, sources]) => sources.some(role => assigned.includes(role)))?.[0];
     const role = Object.hasOwn(configured, plugin.id) ? configured[plugin.id] : mapped;
     if (plugin.roles.includes(role)) roles[plugin.id] = role;
   }
-  if (roles.sales === 'admin') roles.company = 'admin';
+  // 销售超级管理员可以进管理页处理销售业务；授予人事权限需要独立的公司管理员授权。
+  if (roles.sales === 'admin' && !roles.company) roles.company = 'sales_admin';
   return roles;
 }
 

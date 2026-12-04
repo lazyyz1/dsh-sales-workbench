@@ -20,7 +20,7 @@ export function createFeishuBotActions({ storage, mutes, events, accounts, load,
   readConfig, editable, now, dateFor, timezone, daily = null, collection = null }) {
   const directory = accounts.directory;
   const teamsFor = id => id ? directory.access(id).teamIds ?? [] : [];
-  const inTenant = (person, tenant) => person?.status === 'active' && person.feishu_tenant === tenant;
+  const inTenant = (person, tenant) => person?.status === 'active' && !person.sales_removed && person.feishu_tenant === tenant;
   function actorFor(person, tenant) {
     return inTenant(person, tenant) ? actorContext(person.id, accounts.rolesFor(person), null, {
       tenantId: tenant, teamIds: teamsFor(person.id), teamsFor,

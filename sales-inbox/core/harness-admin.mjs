@@ -10,13 +10,13 @@ export function createHarnessAdminGate({ accounts, companyIdentity, teamAppId, o
     if (openManagerPaths.has(path) || !accounts?.directory) return null;
     const tenant = companyIdentity()?.tenantKey;
     const appId = await teamAppId();
-    const isAdmin = row => row?.status === 'active' && row.feishu_tenant === tenant && accounts.rolesFor(row).includes('admin');
+    const isAdmin = row => row?.status === 'active' && !row.sales_removed && row.feishu_tenant === tenant && accounts.rolesFor(row).includes('admin');
     if (!tenant || !appId) return null;
     // 公司启用员工身份后，最后一位管理员离职也不能重新打开首次部署入口。
     const initialized = accounts.members().some(row => office ? row.feishu_tenant === tenant && row.feishu_open_id : isAdmin(row));
     if (!initialized) return null;
     const session = accounts.teamSession(request?.headers.get('cookie'), appId, tenant);
-    if (session && !session.salesView && isAdmin(accounts.directory.get(session.person.id))) {
+    if (session && !session.salesRevoked && !session.salesView && isAdmin(accounts.directory.get(session.person.id))) {
       try {
         accounts.currentSession(session);
         return null;

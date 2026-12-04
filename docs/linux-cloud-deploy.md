@@ -46,13 +46,12 @@ sudo systemctl is-active dsh-sales-core.service dsh-office-gateway.service
 
 把完整构建包放入 `/opt/dsh-sales-workbench/plugins/dsh-hr-workbench/`，其中包含插件的 Node 入口、浏览器模块和文档依赖。Linux Harness 启动时自动装入插件。进程内模式可让老板看板直接读取本机人事提供方：此时不要设置 `DSH_BOSS_BOARD_CONFIG`，数据目录里也不要放含 `hr` 部门的 `boss-board-departments.json`。两者同时存在时人事插件会让出看板，并在日志提示移除旧的 HR HTTP 快照配置。
 
-销售和人事共用同一个 Harness 和侧边栏。销售管理接口与老板看板除了 Harness 管理令牌，还要求浏览器里有销售超级管理员的飞书登录；新部署还没有超级管理员时放行，因此首次部署后应尽快在「销售」页扫码并设好超级管理员。所需环境变量见 [`core.env.example`](../deploy/linux/config/core.env.example) 的人事段。人事 AI 会话目录建议放在 `/var/lib/dsh-sales/hr-ai-workspace`（服务单元使用 `ProtectSystem=strict`，只有 `/var/lib/dsh-sales` 可写）。
+办公网关在同一入口提供岗位选择。员工用公司工作台飞书应用扫码后，可直接进入获准的人事岗位。网关为人事启动独立的 `hr-P-…` 实例，按请求签发短期身份声明。人事 AI 会话目录可放在 `/var/lib/dsh-sales/hr-ai-workspace`。[服务环境示例](../deploy/linux/config/core.env.example)
 
-安装独立人事 SQLite v36 和原数据密钥。进程内模式使用 `/var/lib/dsh-sales/hr-data/` 及 `core.env`，代理模式使用 `/var/lib/dsh-sales-harness/hr-data/` 及 `harness.env`。数据目录权限为 `0700`，库和密钥文件权限为 `0600`，均由对应服务账号持有。配置 `HR_WORKBENCH_NODE_DB`、`HR_WORKBENCH_KEY_FILE`、`HR_LOGIN_FEISHU_APP_SECRET` 及 `HR_WORKBENCH_PUBLIC_ORIGIN=https://hr.example.com`。需要飞书云文档授权时，回调使用 `https://hr.example.com/hr-archive/api/hr-documents/authorize/callback`，并将同一地址填入 `HR_CLOUD_GRANT_REDIRECT_URI` 和飞书应用。
+将人事 SQLite v36 和原数据密钥保存在 `/var/lib/dsh-sales/hr-data/`，由服务账号持有；目录权限为 0700，文件权限为 0600。在办公网关和核心服务的环境中配置相同的 `HR_WORKBENCH_NODE_DB`，并为人事实例配置 `HR_WORKBENCH_KEY_FILE`、`HR_WORKBENCH_PUBLIC_ORIGIN=https://<办公域>`。需要飞书云文档授权时，在云文档应用登记 `https://<办公域>/hr-archive/api/hr-documents/authorize/callback`，并填入 `HR_CLOUD_GRANT_REDIRECT_URI`。
 
-为人事域名选用 [Nginx 站点](../deploy/linux/nginx/hr.conf) 或 [Caddy 站点](../deploy/linux/caddy/hr.Caddyfile)。Nginx 在 `http` 中包含该文件并替换域名、证书和 VPN 网段。Caddy 在主 Caddyfile 顶层加入 `import /etc/caddy/hr.Caddyfile`，配置 `DSH_HR_DOMAIN` 和 `DSH_HR_ALLOWED_CIDR`。将站点部署在 VPN 可达的 HTTPS 入口，网关按连接来源限制访问。访问人事站点的 Harness 用户须有该实例的管理权限，从受控的启动链接建立 Harness 会话后访问 `/hr-workbench`，再使用人事飞书账号扫码。Harness 启动链接含管理令牌，应以私有渠道交付给授权管理员。销售站点继续使用其独立的域名与会话。
+将办公 HTTPS 入口转发到办公网关，在 `/office-login` 选择人事后进入 `/hr-workbench`。已有 VPN 或办公 IP 白名单可继续在反向代理层限制访问。员工账号绑定、角色配置及离职对账见[公司身份交接说明](office-feishu-identity.md)。
 
-不走 VPN、直接公网开放这个内部入口时：Nginx 把 `allow 192.0.2.0/24;` 改成 `allow all;`，Caddy 设置 `DSH_HR_ALLOWED_CIDR="0.0.0.0/0 ::/0"`。这时入口只靠 Harness 管理令牌保护，而拿到令牌的人可以在会话里让 AI 在服务器上执行命令：链接只私聊发给内部人员，不发群、不贴文档；有人离职或怀疑外传时重启 Harness 服务换新令牌。
 
 SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可降低上传体积，超时长录音需先拆分再上传。[SiliconFlow 转写接口](https://docs.siliconflow.cn/docs/api/audio-transcriptions-post)
 

@@ -1,13 +1,13 @@
 # 人事工作台 Harness 插件
 
-人事插件随 Harness Web 加载。首页、待办、花名册与离职同步、考勤、晨报、看板、资料库、模板、证明、备用金、飞书云文档和审核中心使用同一个 Node 进程。人事使用自己的飞书应用扫码登录，并按现有 SQLite v36 账号授权。看板由销售老板看板授权后直接调用人事提供方。
+人事插件在公司办公网关分配的员工实例中运行。员工使用公司工作台应用登录，人事插件核验网关签名、飞书租户、员工 user_id 和人事权限。首页、待办、考勤、资料、审核等模块共用该身份。老板看板按岗位授权读取本机人事快照。
 
 ## 部署
 
 本目录已包含 Node 后端、12 个人事浏览器模块、老板看板人事视图、文档依赖和员工名册空白模板。部署端使用 Node.js 24.9 或更新的 24.x 版本。启用完整人事 AI 浏览器流程时，使用已验收的 Harness `0.2.2-rc.3`。销售仓库锁定的 `0.2.1-rc.2` 已验证 Linux 网关和人事 AI 服务端工具调用，浏览器联验曾在登录后页面加载处超时。
 
 - Linux 配置服务环境和 VPN HTTPS 访问后，重启 Harness 即可自动挂载。Boss Board 需要读取当前人事数据时使用进程内模式，并移除配置中的同名 HTTP 人事快照提供方。 [Linux 管理员部署步骤](../../docs/linux-cloud-deploy.md#人事工作台)
-- Windows 初次验收使用独立 Harness profile、销售数据目录及人事 SQLite 一致性副本。配置下列路径后运行 `scripts/dev.ps1 -StrictAuth -ProfileDir <profile> -DataDir <sales-data>`。从启动链接进入 Harness 后打开 `/hr-workbench`。
+- Windows 开发可运行 `node --test tests/hr-office-sso.test.mjs`。测试在临时 SQLite v36 中加载实际插件，使用回环网关核验员工会话和敏感写入。
 
 统一 profile 加载本插件提供的人事入口。原 `archive.patch.yml`、Python 归档服务和签名快照服务属于原部署路径。正式切换时应先停止对同一个人事库写入的原服务和晨报调度，保存数据库及原密钥的一致性副本。销售与人事的 SQLite 各自独立。
 
@@ -17,11 +17,7 @@
 | --- | --- |
 | `HR_WORKBENCH_NODE_DB` | 人事 SQLite v36 的绝对路径。 |
 | `HR_WORKBENCH_KEY_FILE` | 原库的 Fernet 主密钥文件绝对路径。用于兼容现有考勤备注、花名册预览及晨报历史。 |
-| `HR_LOGIN_FEISHU_APP_SECRET` | 原人事登录应用的 App Secret。由部署凭据存储注入服务进程。App ID 和租户读取原库的 `auth_binding`。 |
-| `HR_WORKBENCH_IDENTITY_MAP` | 可选的人事角色 JSON 路径。使用显式飞书所有者授权的原库须保留该文件。 |
-| `HR_FEISHU_ACCESS_DEPARTMENTS` | 可选 JSON 对象，键为飞书部门 Open ID，值为显示名称。允许权限管理员从获批部门选择账号。 |
 | `HR_EHR_NODE_CONFIG` | 飞书人事读取配置 JSON 的绝对路径。配置 `tenantId`、`appId`、`appSecret`，使用同一公司的、获准读取飞书人事与部门信息的应用。生产文件应由服务账号独占读取。 |
-| `HR_EHR_USE_HR_LOGIN_APP` | 设为 `1` 时可复用已获 EHR 权限的人事飞书应用。独立 EHR 配置优先。 |
 | `HR_EHR_REMOTE_ATTACHMENTS` | 设为 `1` 后，有敏感资料权限的人事可查看已关联员工的飞书原件。读取仍受花名册设置中的人员范围约束。 |
 | `HR_MORNING_REPORT_CONFIG` | 原晨报机器人 JSON 的绝对路径。默认读取 SQLite 同目录的 `morning-report.json`。配置缺失时仍可在站内预览。 |
 | `HR_ATTENDANCE_WORKDAYS` | 保存排班之前的工作日，默认 `1-5`。 |
@@ -30,7 +26,6 @@
 | `HR_AI_RECRUITMENT_LINK` | 原招聘表的关联 ID。配置后，会话中的「招聘表」「招聘邀约表」使用该关联。 |
 | `HR_AI_COMPANY_PROFILE_URL` | 原公司简介的飞书文档链接。使用提问人已经获得的读取权限。 |
 | `HR_CLOUD_NODE_CONFIG` | 专用云文档应用 JSON 路径。包含 `tenantId`、`appId` 和 `appSecret`。 |
-| `HR_CLOUD_USE_HR_LOGIN_APP` | 设为 `1` 时复用已获得云文档权限的人事登录应用及内存中的凭据。专用云文档配置优先。两项均未设置时，使用 `HR_EHR_NODE_CONFIG`。 |
 | `HR_CLOUD_SYNC_CONFIG` | 原 `cloud-sync.json` 的绝对路径。默认读取人事库同目录。保存已批准的会话写回范围、后台读取范围及机器人。 |
 | `HR_AI_KNOWLEDGE_SCOPES` | 复用原授权的明确文档权限。用户授权续期使用现有加密记录。 |
 | `HR_CLOUD_GRANT_REDIRECT_URI` | 可选的飞书文档权限回跳地址，使用同一个工作台站点下的 `/hr-archive/api/hr-documents/authorize/callback`。需在飞书应用登记。 |
@@ -40,13 +35,13 @@
 | `HR_PDF_TEXT_COMMAND` | 可选的 Poppler `pdftotext` 绝对路径。默认使用插件内的 PDF 文本读取。扫描件和照片仍需 OCR。 |
 | `HR_PDF_RASTER_COMMAND` | 可选的 Poppler `pdftoppm` 绝对路径，与 Tesseract 配合识别扫描 PDF。 |
 
-人事角色文件可包含 `tenantId`、`accessOwners` 和 `hrBusinessActors`。原库使用飞书所有者管理角色时，`accessOwners` 列出管理者对应的 `access_accounts.actor_id`。原来通过部门获得业务权限的账号可核对后列入 `hrBusinessActors`。人事账号的禁用及角色版本在业务请求时校验。
+公司管理页维护人事角色。员工绑定保存在 HR SQLite 中，保留原 `access_accounts.actor_id` 与业务记录的关联。
 
-人事和销售各自扫码并建立会话。人事扫码确认后，服务核对公司租户及原库中启用的飞书账号。用户升级后需从人事页面重新扫码。从未获分配的人事账号需先由管理员开通。花名册服务使用应用权限读取飞书人事数据，保留原 SQLite 中以租户和应用标识的关联。若更换飞书应用，先审查已有人员关联。读取范围遗漏的人员保留现有档案，请在具体员工记录确认离职状态和最后工作日。定时同步只在已人工验证的范围上运行。
+人事首页、业务读写和审核工具共用公司的员工会话。人事实例保存网关验签公钥，敏感请求还向核心复验公司会话并检查人事权限版本。花名册及云文档属于独立的数据连接，可使用获准读取相应资源的同租户应用。切换数据应用前，应核对该应用的文档、人员关联和可见范围。
 
 经办账号在操作记录中只看到自己提交的事项和基础信息；授权人事可查阅详细审计。员工历史页遵循相同的范围。
 
-权限管理员可用人事登录应用下的 Open ID 开通账号、调整角色或停用账号。保存权限变更时，受影响账号的会话立即失效。通讯录搜索仅供选人，新增账号须由管理员确认。权限管理保留至少一个启用的管理员。人事库、原密钥、配置和备份由运行服务的账户独占访问。
+公司管理员在公司管理页的员工列表中核对待绑定的原人事账号、分配或调整人事角色。人事库、原密钥、配置和备份由运行服务的账户独占访问。
 
 晨报沿用已保存的暂停、发送日和时间设置，发送历史继续负责去重。首次验收可将机器人配置的 `enabled` 设为 `false` 并预览。要验证真实投递，请使用专用验收群机器人，核对群内收到的内容及工作台回执。
 

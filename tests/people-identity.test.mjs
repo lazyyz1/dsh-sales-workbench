@@ -148,23 +148,24 @@ test('company signup, business gate, QR validation, pending merge, collision, ad
   assert.equal(accounts.directory.resolvePerson({ wecomUserId: 'fixture-new' }).id, sales.person.id);
   const renewed = await login(accounts, 'seller');
   assert.equal((await team('people', boss.cookie, { id: sales.person.id, action: 'disable' })).status, 200);
-  assert.equal((await team('customers', renewed.cookie)).status, 401);
-  assert.equal(accounts.loginCompanyFeishu(identity('seller'), company), null);
+  assert.equal((await team('customers', renewed.cookie)).status, 403);
+  assert.equal(accounts.loginCompanyFeishu(identity('seller'), company).status, 200);
   const disabled = (await (await team('people', boss.cookie)).json()).people.find(row => row.id === sales.person.id);
-  assert.equal(disabled.customerCount, 1);
+  assert.equal(disabled.customerCount, 0);
   assert.equal(disabled.status, 'disabled');
   const successor = await login(accounts, 'successor');
   assert.equal((await scan(successor, 'fixture-successor')).status, 200);
   assert.equal((await team('people', boss.cookie, { id: successor.person.id, action: 'transfer', customerId: external })).status, 200);
   const [card] = (await (await team('customers', successor.cookie)).json()).leads;
   assert.equal(card.owner.id, successor.person.id);
-  assert.equal(card.events[0].fromOwner.id, sales.person.id);
+  assert.equal(card.events[0].fromOwner.id, boss.person.id);
+  assert.ok(card.events.some(e => e.fromOwner?.id === sales.person.id && e.reason === '销售岗位移除交接'));
   assert.equal(card.events[0].employeeId, boss.person.id);
 
   const store = initializeWorkbench(folder);
   const audit = store.read(db => db.prepare('SELECT type, actor_id FROM people_events WHERE person_id = ? ORDER BY id')
     .all(sales.person.id));
-  assert.deepEqual(audit.map(row => row.type), ['open', 'bind', 'wecom-claim', 'role', 'bind', 'rebind', 'disable']);
+  assert.deepEqual(audit.map(row => row.type), ['open', 'bind', 'wecom-claim', 'role', 'bind', 'rebind', 'sales-disable', 'sales-role-handoff']);
   assert.ok(audit.slice(-3).every(row => row.actor_id === boss.person.id));
   assert.equal((await team('people', boss.cookie, { id: successor.person.id, action: 'unbind' })).status, 200);
   assert.equal((await team('customers', successor.cookie)).status, 401);
@@ -262,7 +263,7 @@ test('管理员可移出、恢复未登录人员，并将已移出或离职人�
   assert.equal((await act({ action: 'transfer-all', fromId: seller.person.id, id: successor.person.id })).status, 200);
   for (const { body } of store.listCustomers()) {
     assert.equal(body.owner.id, successor.person.id);
-    assert.deepEqual(body.events.map(e => e.fromOwner.id), [seller.person.id, source.id]);
+    assert.deepEqual(body.events.map(e => e.fromOwner.id), [boss.person.id, seller.person.id, source.id]);
   }
 });
 

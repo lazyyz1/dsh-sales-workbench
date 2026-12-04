@@ -6,7 +6,7 @@ import { staffQrPng } from './staff-qr.mjs';
 
 const methods = new Map([
   ...['plugins', 'me', 'wecom/finish', 'admin/employees', 'admin/unclaimed', 'admin/offboarding'].map(path => [path, 'GET']),
-  ...['login/start', 'login/poll', 'logout', 'wecom/start', 'wecom/primary', 'wecom/unbind',
+  ...['login/start', 'login/poll', 'enter', 'logout', 'wecom/start', 'wecom/primary', 'wecom/unbind', 'admin/roles',
     'admin/unclaimed/assign', 'admin/unclaimed/ignore', 'admin/unclaimed/restore', 'admin/settings',
     'admin/offboarding/successor', 'admin/offboarding/wecom-confirm', 'admin/offboarding/retry'].map(path => [path, 'POST']),
 ]);
@@ -21,11 +21,14 @@ const ok = () => reply(200, { ok: true });
 const denied = plugin => '你没有' + plugin.name + '岗位权限，请联系管理员';
 
 export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity,
-  offboarding, storage, officeConfig = {}, now = Date.now, logger = console }) {
+  offboarding, hrRoles, storage, officeConfig = {}, now = Date.now, logger = console }) {
   const flows = new Map();
   const directory = accounts.directory;
   const tenant = () => companyIdentity()?.tenantKey;
-  const rolesFor = person => accounts.officeRolesFor(person, officeConfig);
+  function rolesFor(person) {
+    const hrRole = person?.status === 'active' && person.feishu_tenant === tenant() ? hrRoles?.role(person) : null;
+    return accounts.officeRolesFor(person, officeConfig, hrRole);
+  }
   const localPerson = id => {
     const person = typeof id === 'string' && directory?.get(id);
     return person && person.feishu_tenant === tenant() ? person : null;
@@ -40,7 +43,7 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
   function context(session) {
     const person = localPerson(session?.person.id);
     if (!person || person.status !== 'active') throw new RequestError(401, '请先用公司飞书登录');
-    const roles = rolesFor(person);
+    const roles = rolesFor(session.salesRevoked ? { ...person, sales_removed: 1 } : person);
     const plugins = allowedPlugins(roles);
     const pendingSteps = officePlugins.filter(plugin => plugins.some(row => row.id === plugin.id))
       .flatMap(plugin => outstanding(plugin, person));
@@ -87,7 +90,19 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
     try {
       const poll = new Request(request.url, { headers: { cookie: 'sales_feishu_flow=' + flow.proof } });
       const result = await feishuLogin.web(poll, 'feishu-poll', secure,
-        person => rolesFor(person)[flow.plugin.id] ? null : errorReply(403, denied(flow.plugin), 'PLUGIN_DENIED'));
+        person => rolesFor(person)[flow.plugin.id] ? null : errorReply(403, denied(flow.plugin), 'PLUGIN_DENIED'),
+        async (person, identity) => {
+          await offboarding?.refreshProfile(person);
+          const current = localPerson(person.id);
+          if (current?.status !== 'active') return errorReply(403, '该员工已离职，请联系管理员', 'EMPLOYEE_DISABLED');
+          if (hrRoles && identity.name) {
+            try { await hrRoles.migrate(current, identity.name); }
+            catch (error) {
+              if (flow.plugin.id === 'hr') return errorReply(error.status || 503, '暂时无法核实人事权限，请联系公司管理员', 'HR_VERIFICATION_UNAVAILABLE');
+              logger.warn?.('[公司工作台] 人事身份未能核实', error.code || error.name);
+            }
+          }
+        });
       const data = await result.json();
       if (result.ok && data.phase) return reply(200, { state: 'waiting' });
       flows.delete(body.flow);
@@ -96,12 +111,10 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
         const cookie = result.headers.getSetCookie().find(value => value.startsWith('sales_workbench='));
         const session = cookie && await resolveSession(cookie);
         if (!session) return errorReply(401, '登录会话已失效，请重新扫码');
-        let person = localPerson(session.person.id);
-        await offboarding?.refreshProfile(person);
-        person = localPerson(session.person.id);
+        const person = localPerson(session.person.id);
         if (!person || person.status !== 'active') return reply(200, { state: 'denied', error: '该员工已停用，请联系管理员', code: 'EMPLOYEE_DISABLED' });
         accounts.currentSession(session);
-        if (!rolesFor(person)[flow.plugin.id]) {
+        if (!context(session).roles[flow.plugin.id]) {
           accounts.logout(session, secure);
           response = reply(200, { state: 'denied', error: denied(flow.plugin), code: 'PLUGIN_DENIED' });
         } else {
@@ -145,6 +158,14 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
       const data = context(session);
       if (path === 'me') return reply(200, data);
       const actor = accounts.currentSession(session);
+      if (path === 'enter') {
+        const plugin = officePlugins.find(row => row.id === body.plugin && row.status === 'ready');
+        if (!plugin) return errorReply(400, '请选择已开放的岗位');
+        if (plugin.id === 'hr' && !data.roles.hr) await hrRoles?.migrate(localPerson(actor));
+        const current = context(await resolveSession(request.headers.get('cookie')));
+        if (!current.roles[plugin.id]) return errorReply(403, denied(plugin), 'PLUGIN_DENIED');
+        return reply(200, { employee: current.employee, next: { step: plugin.steps.find(step => current.pendingSteps.includes(step)) || null, entry: plugin.entry } });
+      }
       if (path.startsWith('wecom/')) {
         if (!data.roles.sales) return errorReply(403, '你没有销售岗位权限，请联系管理员');
         if (path === 'wecom/start') {
@@ -156,14 +177,33 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
         return ok();
       }
       if (!isOfficeAdmin(data.roles)) return errorReply(403, '此操作需要公司管理员或销售超级管理员权限');
+      if (path === 'admin/roles') {
+        if (data.roles.company !== 'admin') return errorReply(403, '分配人事权限需要公司管理员身份');
+        if (body.plugin !== 'hr' || ![null, 'admin', 'reviewer', 'staff'].includes(body.role) ||
+            (body.actorId !== undefined && (typeof body.actorId !== 'string' || !body.actorId.trim()))) return errorReply(400, '请选择有效的人事角色和账号');
+        const person = localPerson(body.employeeId);
+        if (!person) return errorReply(404, '找不到本公司的员工');
+        if (person.status !== 'active') return errorReply(409, '只能给公司在职员工分配人事权限');
+        if (!hrRoles) return errorReply(503, '尚未配置人事权限数据库');
+        return reply(200, hrRoles.assign(person, { role: body.role, actorId: body.actorId }, localPerson(actor)));
+      }
       if (path === 'admin/employees') {
         const counts = new Map();
         for (const [, row] of storage.doc('collector-devices').entries()) {
           if (row.tenant === tenant() && row.revokedAt == null && row.signingKey) counts.set(row.personId, (counts.get(row.personId) || 0) + 1);
         }
-        return reply(200, { employees: accounts.members().filter(person => person.feishu_tenant === tenant())
-          .map(person => ({ ...profile(person), status: person.status, roles: rolesFor(person),
-            wecomAccounts: directory.wecomAccounts(person.id, { includeUnbound: true }).map(showAccount), devices: counts.get(person.id) || 0 })) });
+        const employees = accounts.members().filter(person => person.feishu_tenant === tenant()).map(person => {
+          const roles = rolesFor(person);
+          const pluginStates = {};
+          for (const plugin of officePlugins.filter(row => row.status === 'ready')) {
+            const role = roles[plugin.id] || null;
+            const status = person.status === 'disabled' ? 'disabled' : plugin.id === 'sales' && person.sales_removed ? 'removed' : role ? 'active' : 'unassigned';
+            pluginStates[plugin.id] = { status, role };
+          }
+          return { ...profile(person), status: person.status, roles, pluginStates,
+            wecomAccounts: directory.wecomAccounts(person.id, { includeUnbound: true }).map(showAccount), devices: counts.get(person.id) || 0 };
+        });
+        return reply(200, { employees, unboundHrAccounts: data.roles.company === 'admin' ? hrRoles?.unboundActors() || [] : [] });
       }
       if (path.startsWith('admin/unclaimed')) {
         const corp = wecomLoginConfig().corpId;
@@ -181,7 +221,7 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
         return ok();
       }
       if (path === 'admin/offboarding') return reply(200, offboarding.list());
-      if (path === 'admin/settings') return reply(200, await offboarding.setSettings(body.wecomInherit, actor));
+      if (path === 'admin/settings') return reply(200, await offboarding.setSettings(body, actor));
       if (!localPerson(body.employeeId)) return errorReply(404, '找不到本公司的员工');
       if (path.endsWith('/successor')) {
         if (!rolesFor(localPerson(body.successorId)).sales) return errorReply(400, '请选择本公司在职销售员工');

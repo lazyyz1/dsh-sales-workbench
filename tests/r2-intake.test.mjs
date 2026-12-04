@@ -155,7 +155,7 @@ test('callback and worker converge on one customer and immediately try the maste
   assert.equal(directory.unclaimed(corpId).some(a => a.userId === 'directory-user'), true);
 });
 
-test('signed WeCom directory deletion revokes the linked person and all credentials exactly once', async t => {
+test('企微删除成员仅撤该号与其设备，员工的公司会话保留且事件幂等', async t => {
   const folder = mkdtempSync(join(tmpdir(), 'r2-intake-offboard-'));
   t.after(() => import('node:fs/promises').then(fs => fs.rm(folder, { recursive: true, force: true })));
   const storage = initializeWorkbench(folder);
@@ -184,16 +184,18 @@ test('signed WeCom directory deletion revokes the linked person and all credenti
   const route = intake.route('/sales/callback/wecom');
   assert.equal((await route.fetch(event('delete_user', stamp, 'leaving'))).status, 200);
   await intake.tick(() => false);
-  assert.equal(accounts.directory.get(personId).status, 'disabled');
-  assert.equal(session(), null);
-  assert.equal(signin(), null);
+  assert.equal(accounts.directory.get(personId).status, 'active');
+  assert.equal(accounts.directory.wecomAccounts(personId).length, 0);
+  assert.equal(session().person.id, personId);
+  assert.ok(signin()?.ok);
+  assert.deepEqual(offboarding.list().items, []);
   assert.throws(() => devices.authenticate(bearer), { status: 401 });
   assert.throws(() => devices.begin({ code: unused, nonce: proof, name: 'Worker' }), { status: 410 });
   assert.equal((await route.fetch(event('delete_user', stamp, 'leaving'))).status, 200);
   await intake.tick(() => false);
   assert.equal(intake.status().pending, 0);
-  const rows = storage.read(db => db.prepare("SELECT * FROM people_events WHERE type = 'offboarding-revoke'").all());
-  assert.deepEqual(rows.map(row => [row.person_id, JSON.parse(row.detail).credentialsRevoked]), [[personId, true]]);
+  const rows = storage.read(db => db.prepare("SELECT * FROM people_events WHERE type = 'wecom-directory-unbind'").all());
+  assert.deepEqual(rows.map(row => [row.person_id, JSON.parse(row.detail).userId]), [[personId, 'leaving']]);
 });
 
 test('已忽略的企微账号在重复同步后仍隐藏，恢复后保留待认领客户', async t => {

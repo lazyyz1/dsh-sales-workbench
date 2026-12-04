@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import { RequestError } from './core/request-error.mjs';
 import { weComOwnerId } from './sales-wecom-login.mjs';
 import { roleBindings } from './platform/authorization.mjs';
+import { createSalesRoleService, migrateSalesStatus } from './sales-role.mjs';
 import { ensureFeishuKeys, feishuKeys, feishuOpenTable, feishuProvider, lookupFeishu, writeFeishuKey } from './platform/identity.mjs';
 
 export const newPersonId = () => 'P-' + randomUUID();
@@ -47,6 +48,7 @@ export function ensurePeopleSchema(db) {
     teams TEXT NOT NULL CHECK (json_valid(teams))
   )`);
   ensureEmployeeAccounts(db);
+  migrateSalesStatus(db);
 }
 
 export const wecomMismatchMessage = '你选的企微账号和电脑上登录的不一致';
@@ -84,7 +86,7 @@ export function insertPerson(db, { id = newPersonId(), name, status = 'active', 
   return id;
 }
 
-export function createPeople(storage, now = Date.now) {
+export function createPeople(storage, now = Date.now, office, publish) {
   const revocation = createRevocationService(storage, now, auditPerson);
   const at = () => new Date(now()).toISOString();
   // 名单状态与任职状态独立。移出期间收到的企微离职事件，在恢复名单时仍然有效。
@@ -94,7 +96,8 @@ export function createPeople(storage, now = Date.now) {
     if (!row) return row;
     const wecomAccounts = groupedAccounts ? (groupedAccounts.get(row.id) || []).map(publicAccount) : accounts.wecomAccounts(row.id);
     const primary = wecomAccounts[0];
-    return { ...row, status: row.placeholder ? 'placeholder' : row.roster_dismissed ? 'dismissed' : row.status, wecomAccounts,
+    return { ...row, status: row.placeholder ? 'placeholder' : row.roster_dismissed ? 'dismissed' : row.status,
+      salesStatus: row.sales_removed ? 'removed' : 'active', wecomAccounts,
       wecom_corp_id: primary?.corpId ?? null, wecom_user_id: primary?.userId ?? null,
       wecom_binding_status: primary?.bindingStatus ?? null };
   }
@@ -109,6 +112,7 @@ export function createPeople(storage, now = Date.now) {
     const row = db.prepare('SELECT roles, teams FROM people_access WHERE person_id = ?').get(id);
     return row ? { roles: JSON.parse(row.roles), teamIds: JSON.parse(row.teams) } : { roles: null, teamIds: [] };
   });
+  const salesRole = createSalesRoleService({ storage, now, accounts, directory: { get, list, access }, office, audit: auditPerson, publish });
   const resolvePerson = ({ feishuOpenId, feishuUnionId, feishuUserId, feishuAppId, feishuTenant, providerId, wecomUserId, wecomCorpId, legacyOwnerId }) =>
     rosterPerson(storage.read(db => {
       if (feishuTenant && feishuUserId) return db.prepare(`SELECT p.* FROM people p JOIN people_feishu_user f ON f.person_id=p.id
@@ -216,13 +220,16 @@ export function createPeople(storage, now = Date.now) {
     }));
   }
 
-  function offboard(id, actorId, type = 'disable', detail = {}) {
+  function offboard(id, actorId, type, detail = {}) {
     return storage.transaction(() => {
       const person = get(id);
       if (!person) throw new RequestError(404, '找不到该人员');
+      if (type !== 'offboarding-revoke' || !['feishu-event', 'feishu-reconcile'].includes(detail.source)) {
+        throw new RequestError(403, '公司离职需经飞书通讯录确认');
+      }
       revocation.revoke(person, actorId, type, detail, (db, time) => {
         accounts.releaseAll(db, id, '员工离职');
-        db.prepare("UPDATE people SET status = 'disabled', updated_at = ? WHERE id = ?").run(time, id);
+        db.prepare("UPDATE people SET status = 'disabled', company_departure_source=?, updated_at = ? WHERE id = ?").run(detail.source, time, id);
       });
     });
   }
@@ -233,7 +240,10 @@ export function createPeople(storage, now = Date.now) {
       if (!current) throw new RequestError(404, '找不到该人员');
       const time = at();
       if (current.status === 'dismissed' && action !== 'restore') throw new RequestError(409, '请先恢复该人员的销售名单资格');
-      if (action === 'disable') return offboard(id, actorId);
+      if (action === 'disable') {
+        if (current.status === 'disabled') return;
+        return salesRole.remove(db, current, actorId, time);
+      }
       if (action === 'dismiss' || action === 'restore') {
         const dismiss = action === 'dismiss';
         if (dismiss && (current.feishu_open_id || current.status !== 'pending-login')) {
@@ -272,10 +282,11 @@ export function createPeople(storage, now = Date.now) {
             .run(id, JSON.stringify([...new Set(roles)]), JSON.stringify([...new Set(teamIds)]));
         });
       } else if (action === 'enable') {
-        if (current.status !== 'disabled' || !current.feishu_open_id) throw new RequestError(409, '仅可恢复已开通飞书身份的停用人员');
-        revocation.revoke(current, actorId, 'enable', {}, () => {
-          db.prepare("UPDATE people SET status = 'active', updated_at = ? WHERE id = ?").run(time, id);
-        });
+        if (current.status === 'disabled') throw new RequestError(409, '飞书已确认员工离职，不能通过销售岗位恢复公司身份');
+        if (!current.sales_removed || !current.feishu_open_id) throw new RequestError(409, '仅可恢复已移出销售岗位的员工');
+        db.prepare('UPDATE people SET sales_removed=0, sales_epoch=sales_epoch+1, updated_at=? WHERE id=?').run(time, id);
+        storage.doc('sales-role-handoffs').delete(id);
+        auditPerson(db, id, actorId, 'sales-enable', time);
       } else if (action === 'unbind') {
         revocation.revoke(current, actorId, 'unbind', { corpId: current.wecom_corp_id, userId: current.wecom_user_id }, () => {
           accounts.releasePrimary(db, id, '管理员解绑');
@@ -284,8 +295,17 @@ export function createPeople(storage, now = Date.now) {
     }));
   }
   const { wecomAccounts, bindingOwner, forWeCom, leadOwner, primaryWecom, unbindWecom, unclaimed, assignUnclaimed,
-    ignoreUnclaimed, restoreUnclaimed } = accounts;
+    ignoreUnclaimed, restoreUnclaimed, removeDirectoryAccount } = accounts;
+  function restoreEmployment(id, source) {
+    if (!['feishu-event','feishu-reconcile'].includes(source)) throw new RequestError(403, '公司复职需经飞书确认');
+    return storage.transaction(() => storage.read(db => {
+      const person = get(id);
+      if (person?.status !== 'disabled' || !person.company_departure_source) return;
+      db.prepare("UPDATE people SET status='active', company_departure_source=NULL, updated_at=? WHERE id=?").run(at(), id);
+      auditPerson(db, id, null, 'enable', at(), { source });
+    }));
+  }
   return { get, list, access, resolvePerson, bindingOwner, feishuOpenIdFor, feishuUnionIdFor, leadOwner,
-    forWeCom, login, bind, manage, offboard, setBindingStatus, releaseUnverifiedBinding, wecomAccounts,
+    forWeCom, login, bind, manage, offboard, restoreEmployment, retrySalesHandoffs: salesRole.retry, removeDirectoryAccount, setBindingStatus, releaseUnverifiedBinding, wecomAccounts,
     primaryWecom, unbindWecom, unclaimed, assignUnclaimed, ignoreUnclaimed, restoreUnclaimed };
 }

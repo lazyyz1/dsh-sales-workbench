@@ -1,5 +1,6 @@
 import { createHash, randomBytes } from 'node:crypto';
 import { reply } from './http.mjs';
+import { companyLoginScope } from '../sales-feishu-login.mjs';
 
 export const feishuCallbackPath = '/sales/feishu-return';
 const authorize = 'https://accounts.feishu.cn/open-apis/authen/v1/authorize';
@@ -64,7 +65,7 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp,
     const { id: appId } = credentials();
     login.search = new URLSearchParams({
       client_id: appId, response_type: 'code', redirect_uri: redirect.href,
-      scope: 'auth:user.id:read' + (settings.followupAccessProbe === true ? ' ' + followupScope : ''),
+      scope: companyLoginScope + (settings.followupAccessProbe === true ? ' ' + followupScope : ''),
       state, code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
     });
     const flow = { state, verifier, appId, url: login.href, until: now() + lifetime * 1000,
@@ -93,14 +94,14 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp,
     followupAccessToken(id) {
       const saved = followupTokens.get(id);
       if (saved?.until > now() && saved.tenant === companyIdentity()?.tenantKey && saved.appId === credentials().id) {
-        try { if (accounts.currentSession(saved.session) === id) return saved.token; }
+        try { if ((accounts.currentSalesSession ?? accounts.currentSession)(saved.session) === id) return saved.token; }
         catch { /* Revoked sessions cannot supply an access probe. */ }
       }
       followupTokens.delete(id);
     },
     async teamAppId() { return credentials().id; },
     async configureTeamApp() { throw new Error('请在独立服务配置文件中修改飞书网页授权应用'); },
-    async web(request, endpoint, secure, authorize) {
+    async web(request, endpoint, secure, authorize, prepare) {
       sweep();
       const key = (request.headers.get('cookie') || '').split(';').map(value => value.trim())
         .find(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
@@ -109,7 +110,7 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp,
       if (!flow) return json({ error: '飞书授权已过期，请重新登录' }, 410);
       if (!flow.identity && !flow.error) return pending(flow);
       discard(key);
-      const session = flow.identity && accounts.loginCompanyFeishu(flow.identity, companyIdentity(), secure, flow.issuedAtEpoch, authorize);
+      const session = flow.identity && await accounts.loginCompanyFeishu(flow.identity, companyIdentity(), secure, flow.issuedAtEpoch, authorize, prepare);
       if (session?.ok && flow.followupCredential) {
         const { appId, tenantKey } = flow.identity;
         const signedIn = accounts.teamSession(session.headers.get('set-cookie'), appId, tenantKey);

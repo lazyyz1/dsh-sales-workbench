@@ -2,6 +2,7 @@ import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { validateFeishuOAuth } from './core/feishu-oauth.mjs';
 import { readSalesGateway } from './sales-team-gateway.mjs';
+import { validClockTime } from './business-clock.mjs';
 
 export function readServiceConfig(file, processEnv = process.env) {
   let config;
@@ -10,6 +11,9 @@ export function readServiceConfig(file, processEnv = process.env) {
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('独立服务配置须为 JSON 对象');
   if (config.offboarding?.wecomInherit !== undefined && !['confirm', 'auto'].includes(config.offboarding.wecomInherit)) {
     throw new Error('offboarding.wecomInherit 须为 confirm 或 auto');
+  }
+  if (config.offboarding?.reconcileAt !== undefined && !validClockTime(config.offboarding.reconcileAt)) {
+    throw new Error('offboarding.reconcileAt 须为 24 小时制时刻 HH:mm');
   }
   for (const key of ['archiveHome', 'workerHome']) {
     if (config[key]) config[key] = resolve(dirname(file), config[key]);

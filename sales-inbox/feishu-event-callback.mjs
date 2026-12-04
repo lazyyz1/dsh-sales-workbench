@@ -2,6 +2,8 @@ import { createDecipheriv, createHash, timingSafeEqual } from 'node:crypto';
 import { RequestError } from './core/request-error.mjs';
 
 export const feishuEventPath = '/sales/callback/feishu-event';
+export const isEmployeeDirectoryEvent = payload => payload?.schema === '2.0' &&
+  ['contact.user.deleted_v3', 'contact.user.updated_v3'].includes(payload.header?.event_type);
 export const feishuEventBodyLimit = 64 * 1024;
 const utf8 = new TextDecoder('utf-8', { fatal: true });
 const forbidden = () => new RequestError(403, '飞书事件回调身份有误');

@@ -13,7 +13,7 @@ export function createRevocationService(storage, now, audit) {
   function protectAdmin(db, person, replacement = []) {
     if (person.status !== 'active') return;
     const rows = db.prepare(`SELECT p.*, a.roles, EXISTS(SELECT 1 FROM employee_wecom_accounts w WHERE w.employee_id=p.id AND w.status='active' AND w.binding_status='verified') AS verified FROM people p LEFT JOIN people_access a ON a.person_id = p.id
-      WHERE p.status = 'active'`).all();
+      WHERE p.status = 'active' AND p.sales_removed=0`).all();
     const privileges = row => row?.roles ? JSON.parse(row.roles).filter(role => ['boss', 'platform_admin'].includes(role)) :
       row?.role === 'admin' ? ['boss', 'platform_admin'] : [];
     const current = rows.find(row => row.id === person.id);

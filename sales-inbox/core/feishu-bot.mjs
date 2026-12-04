@@ -1,4 +1,4 @@
-import { createFeishuEventCallback } from '../feishu-event-callback.mjs';
+import { createFeishuEventCallback, isEmployeeDirectoryEvent } from '../feishu-event-callback.mjs';
 import { classifyBotIntent, isUntrustedInstruction, parseIntentV1 } from '../feishu-bot-intent.mjs';
 import { requestBotReply } from '../profile.mjs';
 import { validChatId } from '../feishu-notify.mjs';
@@ -63,7 +63,7 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
     const person = (openId ? accounts.directory.resolvePerson({ feishuTenant: cfg.tenant, feishuAppId: cfg.appId, feishuOpenId: openId }) : null) ||
       (unionId ? accounts.directory.resolvePerson({ feishuTenant: cfg.tenant, feishuUnionId: unionId }) : null) ||
       (userId ? accounts.directory.resolvePerson({ feishuTenant: cfg.tenant, feishuUserId: userId }) : null);
-    return person?.status === 'active' && person.feishu_tenant === cfg.tenant ? person : null;
+    return person?.status === 'active' && !person.sales_removed && person.feishu_tenant === cfg.tenant ? person : null;
   };
   function maybeSendOnboardingHint(cfg, { messageId: msgId, chatId, openId, inGroup }) {
     if (!replyMessage || !allowed() || isSandbox() || storage.readOnly) return;
@@ -83,9 +83,12 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
 
   function ingest(payload, source) {
     const cfg = config();
-    if (allowed() && cfg.mode === source && payload?.header?.app_id === cfg.appId &&
-      payload.header.tenant_key === cfg.tenant && onDirectory?.(payload)) return true;
-    if (!allowed() || cfg.mode !== source || !configured(cfg)) return false;
+    if (!allowed() || cfg.mode !== source) return false;
+    // 已认证长连接与签名 HTTP 共用同一个离职处理器，通讯录事件不进入机器人消息队列。
+    if (isEmployeeDirectoryEvent(payload)) {
+      return payload.header.app_id === cfg.appId && payload.header.tenant_key === cfg.tenant && Boolean(onDirectory?.(payload));
+    }
+    if (!configured(cfg)) return false;
     const { header, event, schema } = payload ?? {};
     if (schema !== '2.0' || header?.event_type !== 'im.message.receive_v1' || header.app_id !== cfg.appId ||
         header.tenant_key !== cfg.tenant || !validId(header.event_id)) return false;
@@ -118,7 +121,7 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
     const person = personFor(cfg, sender.sender_id);
     if (!person) {
       const existing = accounts.directory.resolvePerson({ feishuTenant: cfg.tenant, feishuAppId: cfg.appId, feishuOpenId: openId });
-      if (sender.tenant_key === cfg.tenant && existing?.status !== 'disabled') {
+      if (sender.tenant_key === cfg.tenant && existing?.status !== 'disabled' && !existing?.sales_removed) {
         maybeSendOnboardingHint(cfg, { messageId: message.message_id, chatId: message.chat_id, openId, inGroup: group });
       }
       return false;

@@ -10,7 +10,8 @@ import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { pluginRolesFor } from '../sales-inbox/plugins-registry.mjs';
 import { applyWeComLifecycle, weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { RequestError } from '../sales-inbox/core/request-error.mjs';
-import { signedEventRequest } from './fixtures/feishu-bot-offline.mjs';
+import { discovered, fakeClock, fakeSockets, signedEventRequest } from './fixtures/feishu-bot-offline.mjs';
+import { encodeFrame, decodeFrame } from '../sales-inbox/feishu-ws-frame.mjs';
 
 const tenant = 'office-tenant', app = 'cli_office', corp = 'wwExample';
 const date = Date.parse('2026-12-04T02:29:00+08:00');
@@ -37,6 +38,48 @@ test('统一应用通讯录回调独立验签，机器人关闭时仍可撤权',
   assert.equal(accounts.directory.get(p.id).status, 'active');
   assert.equal((await callback.fetch(request(encryptKey))).status, 200);
   assert.equal(accounts.directory.get(p.id).status, 'disabled');
+});
+
+test('同一公司应用的长连接接收离职与在职变更，与 HTTP 共用去重和鉴权', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'office-directory-ws-'));
+  const appId = 'cli_identity01', encryptKey = 'test-event-key', verificationToken = 'verify';
+  const clock = { ...fakeClock(date), setInterval: () => 0, clearInterval() {} };
+  const { sockets, WebSocketImpl } = fakeSockets();
+  writeFileSync(join(folder, 'sales-feishu-company.json'), JSON.stringify({ tenantKey: tenant }));
+  writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ notify: { bot: { mode: 'ws', allowDm: true } } }));
+  const env = { DSH_SALES_CONFIG_KEY: 'c1'.repeat(32), DSH_SALES_FEISHU_APP_ID: appId, DSH_SALES_FEISHU_APP_SECRET: 'test-app-secret' };
+  const core = createWorkbenchCore({ dataDir: folder, clock, config: { cloud: true, syncDaemon: false, prepareHost: false,
+    workerHome: folder, env, feishuWebSocket: WebSocketImpl,
+    feishuOAuth: { appId, appSecret: 'test-app-secret', callback: { encryptKey, verificationToken }, redirectUrl: 'https://office.test/sales/feishu-return' } },
+    fetch: async url => { assert.equal(new URL(url).pathname, '/callback/ws/endpoint'); return discovered(); } });
+  t.after(async () => { await core.stop(); rmSync(folder, { recursive: true, force: true }); });
+  const storage = initializeWorkbench(folder);
+  const { directory } = createSalesAccounts({ storage, now: clock.now });
+  const employee = directory.login({ tenantKey: tenant, appId, openId: 'ou_wsa', userId: 'wsa', name: '员工甲' });
+  const second = directory.login({ tenantKey: tenant, appId, openId: 'ou_wsb', userId: 'wsb', name: '员工乙' });
+  await core.start();
+  await new Promise(setImmediate);
+  assert.equal(sockets.length, 1);
+  sockets[0].open();
+  const envelope = (type, obj, overrides) => ({ schema: '2.0', header: { event_type: 'contact.user.' + type + '_v3',
+    app_id: appId, tenant_key: tenant, event_id: type + '-' + obj.user_id, token: verificationToken, ...overrides }, event: { object: obj } });
+  const send = event => {
+    sockets[0].message(encodeFrame({ seqId: 1n, logId: 1n, service: 42, method: 1,
+      headers: [{ key: 'type', value: 'event' }], payload: Buffer.from(JSON.stringify(event)) }));
+    assert.equal(JSON.parse(Buffer.from(decodeFrame(sockets[0].sent.at(-1)).payload)).code, 200);
+  };
+  send(envelope('deleted', { user_id: 'wsa' }, { app_id: 'cli_wrong' }));
+  send(envelope('deleted', { user_id: 'wsa' }, { tenant_key: '别的租户' }));
+  send(envelope('updated', { user_id: 'wsa', status: { is_resigned: false } }));
+  assert.equal(directory.get(employee.id).status, 'active');
+  const event = envelope('updated', { user_id: 'wsa', status: { is_resigned: true } });
+  send(event);
+  send(event);
+  send(envelope('deleted', { user_id: 'wsb' }));
+  assert.equal(directory.get(employee.id).status, 'disabled');
+  assert.equal(directory.get(second.id).status, 'disabled');
+  assert.equal((await core.signedCallback(directoryEventPath).fetch(signedEventRequest(Buffer.from(JSON.stringify(event)), { at: date, encryptKey }))).status, 200);
+  assert.equal(storage.read(db => db.prepare("SELECT count(*) n FROM people_events WHERE person_id=? AND type='offboarding-detected'").get(employee.id)).n, 1);
 });
 
 function fixture(t) {
@@ -152,7 +195,10 @@ test('企微离职继承首发需确认；跨页扫描与逐客结果、重试�
   const transfers = () => f.requests.filter(r => r.path.endsWith('/transfer_customer'));
   f.remove(s, 'wx-seller');
   f.remove(s, 'wx-seller');
+  assert.equal(f.directory.get(f.seller.id).status, 'active');
+  assert.deepEqual(s.list().items, []);
   f.deleted.add('seller');
+  await s.reconcile();
   await s.tick();
   assert.equal(s.list().items[0].successor.id, f.admin.id);
   assert.equal(transfers().length, 0);
@@ -201,6 +247,35 @@ test('02:30 对账识别飞书离职和删除、排除权限错误，auto 仅在
   assert.equal(f.requests.filter(r => r.path.includes('/contact/v3/users/')).length, contacts);
 });
 
+test('管理员修改每日对账时刻，重启保留配置，失败重试保留上次成功时间', async t => {
+  const f = fixture(t);
+  const original = f.service();
+  assert.equal(original.list().settings.reconcileAt, '02:30');
+  original.setSettings({ wecomInherit: 'auto', reconcileAt: '03:00' }, f.admin.id);
+  assert.throws(() => original.setSettings({ reconcileAt: '24:01' }, f.admin.id), { status: 400 });
+  const s = f.service();
+  await s.tick();
+  assert.equal(s.list().lastReconciledAt, null);
+  f.advance(30 * 60000);
+  await s.tick();
+  assert.equal(f.requests.length, 0);
+  f.advance(60000);
+  await s.tick();
+  const first = new Date(f.now()).toISOString();
+  assert.equal(s.list().lastReconciledAt, first);
+  f.hidden.add('seller');
+  f.advance(86400000);
+  await s.tick();
+  assert.equal(s.list().reconcileStatus, 'failed');
+  assert.equal(s.list().lastReconciledAt, first);
+  assert.equal(s.list().lastAttemptAt, new Date(f.now()).toISOString());
+  f.hidden.clear();
+  f.advance(900000);
+  await s.tick();
+  assert.equal(s.list().lastReconciledAt, new Date(f.now()).toISOString());
+  assert.equal(s.list().settings.wecomInherit, 'auto');
+});
+
 test('已登记的企微继承回执晚于二次交接时，保留当前业务接手人', async t => {
   const f = fixture(t), s = f.service();
   s.feishuEvent(f.event('deleted', { user_id: 'seller', leader_user_id: 'ou_manager' }));
@@ -218,6 +293,25 @@ test('已登记的企微继承回执晚于二次交接时，保留当前业务�
   assert.equal(observed.wecom.memberId, 'wx-manager');
   assert.equal(observed.wecom.pendingInheritance, undefined);
   assert.deepEqual(observed.events.map(e => e.type), ['wecom-inherited', 'handoff', 'handoff']);
+});
+
+test('销售岗位移除后仍对账飞书员工，收到飞书离职证据才停用全公司并启动企微继承', async t => {
+  const f = fixture(t), s = f.service();
+  f.directory.manage(f.seller.id, f.admin.id, 'disable');
+  assert.equal(f.directory.get(f.seller.id).status, 'active');
+  assert.equal(f.storage.getCustomer('客户乙').owner_id, f.admin.id);
+  f.remove(s, 'wx-seller');
+  assert.deepEqual(s.list().items, []);
+  assert.equal(f.requests.length, 0);
+  f.resigned.add('seller');
+  await s.reconcile();
+  assert.equal(f.directory.get(f.seller.id).company_departure_source, 'feishu-reconcile');
+  assert.equal(f.directory.get(f.seller.id).status, 'disabled');
+  assert.equal(f.storage.getCustomer('客户乙').body.events.length, 1);
+  const batch = f.storage.doc('office-offboarding').get(f.seller.id);
+  assert.equal(batch.groups.find(account => account.userId === 'wx-seller').deleted, true);
+  assert.equal(batch.groups.find(account => account.userId === 'wx-seller2').deleted, false);
+  assert.equal(f.requests.some(r => r.path.endsWith('/transfer_customer')), false);
 });
 
 test('轮换登录应用后若属于其他租户，缺少用户不能触发离职', async t => {
@@ -280,6 +374,8 @@ test('已确认离职后即使无法读取上级，仍给在职销售超级管�
   const f = fixture(t), s = f.service();
   f.hidden.add('seller');
   f.remove(s, 'wx-seller');
+  assert.equal(f.directory.get(f.seller.id).status, 'active');
+  s.feishuEvent(f.event('deleted', { user_id: 'seller' }));
   assert.equal(f.directory.get(f.seller.id).status, 'disabled');
   await s.tick();
   assert.equal(s.list().items[0].successor.id, f.admin.id);
@@ -317,7 +413,9 @@ test('同一员工复职后再次离职启用独立批次，旧任期只轮询�
   assert.equal(pulses.length, 1);
   assert.equal(f.requests.filter(r => r.path.endsWith('/transfer_customer')).length, 1);
   f.advance(10000);
-  f.directory.manage(f.seller.id, f.admin.id, 'enable');
+  assert.throws(() => f.directory.manage(f.seller.id, f.admin.id, 'enable'), { status: 409 });
+  s.feishuEvent(f.event('updated', { user_id: 'seller', status: { is_resigned: false } },
+    { event_id: 'rehired', create_time: String(f.now()) }));
   f.directory.bind(f.seller.id, { corpId: corp, userId: 'wx-returned' });
   f.storage.insertCustomer({ id: '复职后新客户', name: '新客户', owner: { id: f.seller.id, name: 'seller' }, events: [] });
   s.feishuEvent(first);
@@ -359,7 +457,8 @@ test('复职复用原企微账号时按离职时间筛选待分配客户，同�
   f.remove(s, 'wx-seller');
   await s.tick();
   f.advance(10000);
-  f.directory.manage(f.seller.id, f.admin.id, 'enable');
+  s.feishuEvent(f.event('updated', { user_id: 'seller', status: { is_resigned: false } },
+    { event_id: 'rehired', create_time: String(f.now()) }));
   f.directory.bind(f.seller.id, { corpId: corp, userId: 'wx-seller' });
   f.storage.updateCustomer(externalLead, current => ({ ...current, owner: { id: f.seller.id, name: 'seller' } }));
   f.advance(10000);

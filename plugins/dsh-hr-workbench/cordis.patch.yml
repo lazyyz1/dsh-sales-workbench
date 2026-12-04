@@ -3,11 +3,8 @@
       name: dsh-hr-workbench
       config:
         database: !!js 'process.env.HR_WORKBENCH_NODE_DB'
-        identityFile: !!js 'process.env.HR_WORKBENCH_IDENTITY_MAP'
-        accessDepartments: !!js 'process.env.HR_FEISHU_ACCESS_DEPARTMENTS'
         keyFile: !!js 'process.env.HR_WORKBENCH_KEY_FILE'
         ehrConfig: !!js 'process.env.HR_EHR_NODE_CONFIG'
-        ehrUseHrLoginApp: !!js 'process.env.HR_EHR_USE_HR_LOGIN_APP === "1"'
         ehrRemoteAttachments: !!js 'process.env.HR_EHR_REMOTE_ATTACHMENTS === "1"'
         ehrTimeout: !!js 'process.env.HR_EHR_SYNC_TIMEOUT_SECONDS ? Number(process.env.HR_EHR_SYNC_TIMEOUT_SECONDS) : undefined'
         ehrInterval: !!js 'process.env.HR_EHR_REQUEST_INTERVAL_SECONDS ? Number(process.env.HR_EHR_REQUEST_INTERVAL_SECONDS) : undefined'
@@ -20,7 +17,6 @@
         recruitmentLink: !!js 'process.env.HR_AI_RECRUITMENT_LINK'
         companyProfileUrl: !!js 'process.env.HR_AI_COMPANY_PROFILE_URL'
         cloudConfig: !!js 'process.env.HR_CLOUD_NODE_CONFIG'
-        cloudUseHrLoginApp: !!js 'process.env.HR_CLOUD_USE_HR_LOGIN_APP === "1"'
         cloudSyncFile: !!js 'process.env.HR_CLOUD_SYNC_CONFIG'
         cloudDocumentScopes: !!js 'process.env.HR_AI_KNOWLEDGE_SCOPES'
         cloudGrantRedirect: !!js 'process.env.HR_CLOUD_GRANT_REDIRECT_URI'

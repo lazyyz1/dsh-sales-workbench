@@ -3,7 +3,6 @@ import { realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { isAbsolute, relative } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { resolveIdentity } from './identity.mjs'
 import { hrSessionId } from './reviews.mjs'
 import { audit, fail, ok, saveSetting, setting, transaction } from './shared.mjs'
 
@@ -45,7 +44,7 @@ function scopeToolVisibility(scope, names, availability) {
   }
 }
 
-export function createReviewTools(ctx, db, mapping, reviews, path, features = {}) {
+export function createReviewTools(ctx, db, reviews, path, features = {}) {
   let ready = false
   let sessions
   let workspaceReady
@@ -78,7 +77,7 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
   }
   const bindingIdentity = binding => {
     if (!binding) return null
-    const identity = resolveIdentity(binding.cookie, db, mapping)
+    const identity = binding.identity
     return identity.status === 200 && identity.identityId === binding.owner &&
       identity.actor.review_employee_imports && identity.active() ? identity : null
   }
@@ -107,9 +106,10 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
       })
       const listener = scope.on('agent/pre-step', async ({ agent, turn, messages }, next) => {
         const binding = getBinding(agent.id, agent.session)
+        const identity = bindingIdentity(binding)
         const fromOwner = messages.length ? messages.every(({ source }) => !source?.principal &&
           (source?.kind === 'user' || source?.kind === 'retry')) : turns.get(agent.id) === turn
-        if (fromOwner && bindingIdentity(binding)) turns.set(agent.id, turn)
+        if (fromOwner && identity && await identity.revalidate()) turns.set(agent.id, turn)
         else turns.delete(agent.id)
         return next()
       })
@@ -118,7 +118,7 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
         links.delete(agent.id)
       })
       const registrations = new Map()
-      const currentIdentity = exec => {
+      const currentIdentity = async exec => {
         exec.signal.throwIfAborted()
         const agent = exec.agent
         const binding = agent && getBinding(agent.id, agent.session)
@@ -126,7 +126,7 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
           throw new HarnessError('请在人事 AI 工作区打开当前会话，完成自动身份校验', 'HR_AI_SESSION_UNBOUND')
         }
         const identity = bindingIdentity(binding)
-        if (!identity) {
+        if (!identity || !await identity.revalidate()) {
           throw new HarnessError('人事登录或会话授权已失效', 'HR_AI_ACCESS_CHANGED')
         }
         return identity
@@ -142,9 +142,9 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
         },
         presentCall: () => ({ card: 'generic', title: '人事工作台' }),
         async execute(args, exec) {
-          const identity = currentIdentity(exec)
+          const identity = await currentIdentity(exec)
           const result = await execute(identity, args, exec)
-          currentIdentity(exec)
+          await currentIdentity(exec)
           if (result.status === 422) throw new ToolArgsError([result.body.detail])
           if (result.status !== 200) throw new HarnessError(result.body.detail, result.status === 403 ? 'HR_AI_ACCESS_DENIED' : 'HR_AI_QUERY_UNAVAILABLE')
           return { data: JSON.stringify(result.body) }
@@ -228,7 +228,7 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
           },
           presentCall: () => ({ card: 'generic', title: '准备人事审核' }),
           async execute(args, exec) {
-            const identity = currentIdentity(exec)
+            const identity = await currentIdentity(exec)
             const agent = exec.agent
             const outcome = kind === 'contract_template' ? features.templateReview(identity, agent.id, turns.get(agent.id)) :
               kind === 'cloud' ? await reviews.proposeCloud(identity, agent.id, turns.get(agent.id), args,
@@ -328,7 +328,7 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
   return {
     get ready() { return ready },
     workspaceIdentity: () => workspaceReady,
-    bind(identity, peer, cookie, input) {
+    bind(identity, peer, input) {
       if (!ready) return fail(503, '人事 AI 工具尚未就绪')
       if (peer?.principal?.kind !== 'owner' || peer.signal?.aborted || !identity.actor.review_employee_imports || !identity.active()) {
         return fail(403, '当前浏览器的人事账号没有使用人事 AI 的权限')
@@ -360,7 +360,7 @@ export function createReviewTools(ctx, db, mapping, reviews, path, features = {}
       }, true)
       if (outcome) return outcome
       const expiresAt = Date.now() + bindingTtl
-      links.set(sessionId, { session, expiresAt, cookie, peer, owner: identity.identityId, loginHash: identity.loginHash, leaseId: input.lease_id })
+      links.set(sessionId, { session, expiresAt, identity, peer, owner: identity.identityId, loginHash: identity.loginHash, leaseId: input.lease_id })
       return ok({ expires_at: Math.floor(expiresAt / 1000) })
     },
   }

@@ -174,32 +174,46 @@
       location.replace(next !== '/' ? next : (entry || '/'));
     }
 
-    async function pickRole() {
+    async function pickRole(me) {
       stop();
       show('公司工作台', subtitle('正在加载岗位…'));
       let plugins = fallbackPlugins;
       try { plugins = (await api('/office-api/plugins')).plugins || fallbackPlugins; } catch {}
       let selected = plugins.find(plugin => plugin.id === chosen?.id && plugin.status === 'ready');
-      const start = el('button', { type: 'button', class: 'primary', disabled: !selected, onclick: () => { chosen = selected; feishu(selected); } },
-        '飞书扫码登录', arrow());
+      const feedback = el('p', { class: 'error', role: 'alert', hidden: true });
+      const start = el('button', { type: 'button', class: 'primary', disabled: !selected, onclick: async () => {
+        chosen = selected;
+        if (!me) return feishu(selected);
+        start.disabled = true;
+        try {
+          const { employee, next: target } = await api('/office-api/enter', { plugin: selected.id });
+          if (target.step === 'wecom') return wecom(employee, target.entry);
+          enter(target.entry);
+        } catch (error) {
+          if (error.status === 401) return feishu(selected);
+          feedback.textContent = error.message; feedback.hidden = false; start.disabled = false;
+        }
+      } }, me ? '进入工作台' : '飞书扫码登录', arrow());
       const options = plugins.map(plugin => el('button', {
         type: 'button', class: 'option', 'aria-pressed': String(plugin === selected), disabled: plugin.status !== 'ready',
         onclick: event => {
           selected = plugin;
           for (const node of options) node.setAttribute('aria-pressed', String(node === event.currentTarget));
           start.disabled = false;
+          feedback.hidden = true;
         },
       }, el('span', { class: 'mark', 'aria-hidden': 'true' }), el('span', { class: 'text' },
         el('b', {}, plugin.name), el('small', {}, plugin.status === 'ready' ? (plugin.description || '') : '即将上线'))));
-      show('公司工作台', subtitle('选择你的岗位，用公司的飞书账号登录。'),
-        el('div', { class: 'options', role: 'group', 'aria-label': '选择岗位' }, options), start);
+      show('公司工作台', subtitle(me ? me.employee.name + '，请选择要进入的岗位。' : '选择你的岗位，用公司的飞书账号登录。'),
+        el('div', { class: 'options', role: 'group', 'aria-label': '选择岗位' }, options), feedback, start,
+        me ? el('button', { type: 'button', class: 'text-button', onclick: logout }, '退出登录') : null);
     }
 
     function feishu(plugin) {
       const signal = stop();
       const scan = el('div', { class: 'scan' }, el('div', { class: 'placeholder' }, '正在获取飞书二维码…'));
       show(plugin.name + '工作台', subtitle('请使用飞书扫一扫，并在手机上确认登录。'), scan,
-        el('button', { type: 'button', class: 'secondary', onclick: pickRole }, '换一个岗位'));
+        el('button', { type: 'button', class: 'secondary', onclick: () => pickRole() }, '换一个岗位'));
       let flow;
       const fail = message => scan.replaceChildren(el('p', { class: 'error' }, message),
         el('button', { type: 'button', class: 'primary', onclick: () => feishu(plugin) }, '重新获取二维码'));
@@ -220,7 +234,6 @@
               if (result.state !== 'ok') return fail(chinese(result.error, '登录没有完成，请重试'));
               const step = result.next?.step;
               if (step === 'wecom') return wecom(result.employee, result.next.entry);
-              if (step === 'hr-scan') return hrScan(result.employee, result.next.entry);
               enter(result.next?.entry);
             } catch (error) { if (!signal.aborted) fail(error.message); }
           };
@@ -263,23 +276,6 @@
       } catch (error) { wecom({ name: who }, null, { error: true, text: error.message }); }
     }
 
-    function hrScan(employee, entry) {
-      // 人事插件仍使用自己的扫码会话时，作为第 3 步再确认一次。
-      const signal = stop();
-      const scan = el('div', { class: 'scan' }, el('div', { class: 'placeholder' }, '正在获取二维码…'));
-      show('确认人事身份', subtitle((employee?.name ? employee.name + '，' : '') + '人事工作台需要用飞书再确认一次。'), scan);
-      const prefix = '/hr-archive/api/workbench/auth/feishu/';
-      const call = async action => {
-        try {
-          const data = await api(prefix + action, {}, signal);
-          if (data.phase === 'signed-in') return enter(entry || '/');
-          if (data.qr) scan.replaceChildren(el('img', { src: data.qr, alt: '人事飞书二维码' }));
-          timer = setTimeout(() => call('poll'), (data.interval || 5) * 1000);
-        } catch (error) { if (!signal.aborted) scan.replaceChildren(el('p', { class: 'error' }, error.message)); }
-      };
-      call('start');
-    }
-
     function ask(heading, text) {
       return new Promise(resolve => {
         const dialog = el('dialog', {}, el('h2', {}, heading), el('p', {}, text), el('div', { class: 'row' },
@@ -300,11 +296,11 @@
         const ok = params.get('result') === 'ok';
         const reason = params.get('reason');
         history.replaceState(null, '', location.pathname);
-        return wecom(null, null, { error: !ok, text: ok ? '绑定成功。' : chinese(reason, '企业微信绑定没有完成，请重试。') });
+        return wecom(null, null, params.has('result') ? { error: !ok, text: ok ? '绑定成功。' : chinese(reason, '企业微信绑定没有完成，请重试。') } : null);
       }
       try {
         const me = await api('/office-api/me');
-        if (me.pendingSteps?.includes('wecom')) return wecom(me.employee);
+        return pickRole(me);
       } catch {}
       pickRole();
     }
