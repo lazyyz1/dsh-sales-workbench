@@ -65,6 +65,22 @@ test('the sales plugin registers only its workbench panels and no native setting
   assert.equal(panels.at(-1), 'sales-mine');
 });
 
+test('销售入口把客户、配对、通知动作和页签传给工作台 iframe', () => {
+  const { TeamSalesPanel } = loadTeamFactory(['TeamSalesPanel'], {
+    href: 'https://office.example/?sales-entry=setup&customer=a&quality=q&collectorPair=p&collector=1&connect=1' +
+      '&bind=1&device=d&firstResponse=followup&followupRound=r#sales-reports?customer=b',
+  });
+  const frame = TeamSalesPanel();
+  assert.equal(frame.tag, 'iframe');
+  const target = new URL(frame.props.src, 'https://office.example');
+  assert.equal(target.pathname, '/sales/team');
+  assert.equal(target.hash, '#sales-reports');
+  assert.deepEqual(Object.fromEntries(target.searchParams), {
+    desktop: '1', setup: '1', customer: 'b', quality: 'q', collectorPair: 'p', collector: '1',
+    connect: '1', bind: '1', device: 'd', firstResponse: 'followup', followupRound: 'r',
+  });
+});
+
 test('customer state distinguishes first response, paused working time, collection and follow-up reply', () => {
   const { customerState: inSandbox, firstResponseStatus, eventLabel, resolveAgentName } = loadTeamFactory([
     'customerState', 'firstResponseStatus', 'eventLabel', 'resolveAgentName']);

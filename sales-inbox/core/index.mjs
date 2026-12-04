@@ -1160,7 +1160,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const hrRoles = config.createHrRoles?.({ database: sourceEnv.HR_WORKBENCH_NODE_DB, getApp: officeApp, tenant: tenantId,
     currentPerson: id => accounts.directory?.get(id), fetchImpl, now, logger });
   const office = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
-    hrRoles, offboarding, officeConfig: config.office, now, logger });
+    hrRoles, offboarding, officeConfig: config.office,
+    workPulseAvailable: Boolean(sourceEnv.WORK_PULSE_CORE_URL && sourceEnv.WORK_PULSE_PROXY_TOKEN), now, logger });
   return { routes, start, stop, quiesce, health, office, workPulseBridge, harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),
     signedCallback, capabilities, staffInstaller, followup, recordings, platform, bossBoardHost };
