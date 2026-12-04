@@ -223,7 +223,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const load = ownerId => leadServices.load(ownerId);
   const getLead = id => leadServices.getLead(id);
   const updateLead = (id, mutate) => leadServices.updateLead(id, mutate);
-  const peopleFor = leads => leadServices.peopleFor(leads);
+  const peopleFor = (leads, options) => leadServices.peopleFor(leads, options);
   const projectCustomer = (lead, actor) => leadServices.projectCustomer(lead, actor);
 
   const dossierConfig = settings.get('dossier');
@@ -254,8 +254,14 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     return batch?.rows.some(row => row.id === lead.id) ? batch.cutoff : undefined;
   };
   const deferred = lead => Boolean(activeBatchRow(lead));
+  function dailyCollection(person) {
+    const tenant = companyIdentity()?.tenantKey;
+    return projectionValue([dailyCollection, tenant], () => devices.evidence(tenant)).get(person);
+  }
   function dailyAllowed(person, date) {
-    return firstBackfill.dailyAllowed(companyIdentity()?.tenantKey, person, date, dateFor, hostArchiveCollection);
+    if (['disabled', 'dismissed'].includes(accounts.directory?.get(person)?.status)) return false;
+    return firstBackfill.dailyAllowed(companyIdentity()?.tenantKey, person, date, dateFor,
+      hostArchiveCollection, () => dailyCollection(person)?.paired === true);
   }
   const localWeCom = createLocalWeComChats(folder, {
     storage, now, onClaimChanged: firstBackfill.claimChanged, trackDossier: true, corpId: () => readSyncConfig().corpId,
@@ -363,6 +369,16 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const dailyUpload = new Proxy({}, { get: (_, key) => reportServices().dailyUpload[key] });
   const { accounts, wecomLogin, wecomLoginConfig, companyIdentity, localChatSources, gatewayConfig } =
     createAccountServices({ folder, storage, readSyncConfig, settings, disableGateway: sourceEnv.DSH_SALES_SANDBOX_LOCAL === '1', fetchImpl, now });
+  const dismissedMembers = () => accounts.members({ includeDismissed: true }).filter(person => person.status === 'dismissed');
+  const notificationLeads = () => {
+    const excluded = new Set(dismissedMembers().map(person => person.id));
+    return load().filter(lead => !excluded.has(lead.owner?.id));
+  };
+  function contactPermissionWarnings(at) {
+    const corpId = readSyncConfig().corpId;
+    const excluded = new Set(dismissedMembers().filter(person => person.wecom_corp_id === corpId).map(person => person.wecom_user_id));
+    return noContactPermission(readWeComSyncState(), at).filter(row => !excluded.has(row.memberId));
+  }
   const speakerModelFetch = ai.wrapModel(sandbox.guard(rawFetch), { attempts: 1, timeoutMs: 45000 });
   const recordings = createRecordings({ storage, folder, getLead, now,
     tenantFor: lead => lead.tenantKey ?? companyIdentity()?.tenantKey,
@@ -482,7 +498,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     const wecomNames = storage.doc('wecom-member-names');
     let unknown = 0;
     try {
-      denied = noContactPermission(readWeComSyncState(), at).flatMap(row => {
+      denied = contactPermissionWarnings(at).flatMap(row => {
         const name = names.get(row.memberId) || wecomNames.get(row.memberId);
         if (typeof name === 'string' && name) return [name];
         if (!/^[0-9a-f]{16,}$/i.test(row.memberId)) return ['企微账号 ' + row.memberId];
@@ -540,12 +556,16 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     localWeCom, leadBusy: id => leadServices.busy(id), readSyncConfig, uploadConfigured: () => reportServices().dailyConfigured,
     now, logger, firstResponse, ai,
     portraitAcceptance, readProfile, dateFor, uploadTargetVersion: () => reportServices().key,
-    collectionFor: id => collectionEmployees(true).find(row => row.ownerId === id), gradeOf });
+    collectionFor: dailyCollection, gradeOf });
   const mutes = createNotificationMutes(storage, { now });
   const pulseDevices = config.workPulseBridge && createPulseDevices({ storage, now });
   const { collectionStatus, collectionEmployees, notices, feishu, notifySettings } = createNotificationServices({ gradeOf,
     workPulseDevices: pulseDevices?.devices,
-    folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, getLead, firstResponse, followupResponse, peopleFor,
+    folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load: notificationLeads,
+    getLead: id => {
+      const lead = getLead(id);
+      return lead && accounts.directory?.get(lead.owner?.id)?.status !== 'dismissed' ? lead : undefined;
+    }, firstResponse, followupResponse, peopleFor,
     timeoutAllowed: (id, since) => firstBackfill.timeoutAllowed(companyIdentity()?.tenantKey, id, since, hostArchiveCollection),
     includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, now, fetchImpl, deviceCollection: devices.evidence,
     collectorCircuitAlerts: () => devices.circuitAlerts(companyIdentity()?.tenantKey), sandbox,
@@ -691,6 +711,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     firstResponse, now });
   const salesBoardProvider = { schemaVersion: 1, permission: 'sales:board:read', read(query, _context, _signal, actor) {
     const at = Date.parse(query.asOf);
+    const excluded = new Set(dismissedMembers().map(person => person.id));
     return salesBoardProjection({ daily, radar: bossRadar, collection: () => collectionEmployees(true),
       circuitAlerts: () => devices.circuitAlerts(companyIdentity()?.tenantKey),
       handledRadar: () => storage.doc('boss-radar-handled').get(companyIdentity()?.tenantKey || 'default') || {},
@@ -701,7 +722,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       syncConfig: readSyncConfig(),
       quality: quality.summaries, profile: readProfile(), reviewAllowed: can(actor, 'quality:review'),
       customerDetails: can(actor, 'customers:read'), at, dates: boardWindow(at, query.range, query.timezone).dates,
-      scoped: id => canAccessOwner(actor, id, 'sales:board:read') && canAccessOwner(actor, id, 'boss:board') });
+      scoped: id => !excluded.has(id) && canAccessOwner(actor, id, 'sales:board:read') && canAccessOwner(actor, id, 'boss:board') });
   } };
   const bossBoard = createBossBoard({ registry: () => platform, profile: readProfile, now,
     people: () => accounts.members().filter(row => row.status === 'active' && row.feishu_tenant === companyIdentity()?.tenantKey)
@@ -721,7 +742,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     enableSalesView: false, bossBoard, timezone: profile.timezone,
     notificationStatus: async () => ({ notifications: notices.status(), newFriendGroup: newFriends.status(),
       intake: intakeStatus(), analysisCalls: customerAnalysis.status(),
-      noContactPermission: noContactPermission(readWeComSyncState(), now()),
+      noContactPermission: contactPermissionWarnings(now()),
       collectionEmployees: collectionEmployees(), feishu: await checkFeishu() }),
   });
   const leadServices = createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig, chatGrading,
@@ -854,7 +875,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return since;
     });
   };
-  const newFriends = createNewFriendNotices({ storage, now, loadLeads: () => load(),
+  const newFriends = createNewFriendNotices({ storage, now, loadLeads: notificationLeads,
+    ownerEligible: lead => [lead.owner?.id, lead.wecomOwnerId].filter(Boolean)
+      .every(id => accounts.directory?.get(id)?.status !== 'dismissed'),
     readConfig: () => {
       if (!intakeEnabled() || sandbox.settings().enabled) return null;
       const original = originalCustomers();

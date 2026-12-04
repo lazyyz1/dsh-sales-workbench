@@ -255,6 +255,7 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   const profile = defaultBusinessProfile();
   profile.automation.autoUploadDaily = true;
   const historicalDate = '2026-11-22';
+  let clock = Date.parse(historicalDate + 'T21:30:00+08:00');
   const customer = { ...lead, enteredAt: historicalDate + 'T09:00:00+08:00' };
   const documents = new Map();
   const writes = [];
@@ -264,8 +265,8 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   let lost = true;
   const mapping = { 同步键: '统计同步键' };
   const fields = Object.keys(dailyUploadFields).map(name => mapping[name] || name);
-  const create = () => createSalesDaily({ now: () => now, loadLeads: () => [customer], peopleFor: () => [owner],
-    readProfile: () => profile, collectionFor: () => cutoff && { paired: true, evidenceCutoffAt: cutoff }, allowLegacyUpload: false,
+  const create = () => createSalesDaily({ now: () => clock, loadLeads: () => [customer], peopleFor: () => [owner],
+    readProfile: () => profile, collectionFor: () => ({ paired: true, evidenceCutoffAt: cutoff }), allowLegacyUpload: false,
     reportUploadError: error => errors.push(error),
     readMessages: () => [], readRecordings: () => [], readDailyConfig: () => ({}),
     deals: { all: () => late ? [{ id: 'deal-fixture', customerId: customer.id, ownerId: owner.id, date: historicalDate,
@@ -297,6 +298,7 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   assert.equal(writes.length, 1);
   assert.equal(writes[0].统计同步键, historicalDate + '|' + owner.id);
   assert.equal(service.reviewRows(now, historicalDate)[0].operationPending, true);
+  clock = now;
   service = create();
   profile.automation.autoUploadDaily = false;
   cutoff = null;

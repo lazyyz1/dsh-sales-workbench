@@ -188,3 +188,44 @@ test('signed WeCom directory deletion revokes the linked person and all credenti
   const rows = storage.read(db => db.prepare("SELECT * FROM people_events WHERE type = 'wecom-directory'").all());
   assert.deepEqual(rows.map(row => [row.person_id, JSON.parse(row.detail).credentialsRevoked]), [[personId, true]]);
 });
+
+test('已移出的企微成员重复同步后仍隐藏，恢复保留原人员和客户', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'r2-roster-'));
+  t.after(() => import('node:fs/promises').then(fs => fs.rm(folder, { recursive: true, force: true })));
+  const storage = initializeWorkbench(folder);
+  const now = () => cutoff;
+  const accounts = createSalesAccounts({ storage, now });
+  const directory = accounts.directory;
+  const intake = createIntake({ storage, now, directory,
+    readSyncConfig: () => ({ corpId, secret, intake: { callback } }),
+    fetchImpl: () => assert.fail('通讯录回调不需要访问外部服务') });
+  async function sync(type, offset = 0) {
+    const response = await intake.route('/sales/callback/wecom').fetch(event(type, stamp + offset, 'roster-user'));
+    assert.equal(response.status, 200);
+    await intake.tick(() => false);
+    assert.equal(intake.status().pending, 0);
+  }
+  await sync('create_user');
+  const original = directory.bindingOwner(corpId, 'roster-user');
+  storage.insertCustomer({ id: leadId, name, owner: { id: original.id, name: original.name } });
+  directory.manage(original.id, 'P-admin', 'dismiss');
+  await sync('update_user', 1);
+  await sync('create_user', 2);
+  const reopened = createSalesAccounts({ storage, now });
+  assert.deepEqual(reopened.members(), []);
+  assert.deepEqual(reopened.mappedMembers(), []);
+  assert.deepEqual(reopened.list({ includeDismissed: true }).map(row => [row.id, row.status, row.customerCount]),
+    [[original.id, 'dismissed', 1]]);
+  assert.equal(directory.forWeCom(corpId, 'roster-user', '改名').id, original.id);
+  assert.equal(storage.getCustomer(leadId).owner_id, original.id);
+  assert.throws(() => directory.manage(original.id, 'P-admin', 'unbind'), { status: 409 });
+  directory.manage(original.id, 'P-admin', 'restore');
+  assert.deepEqual(accounts.list().map(row => [row.id, row.status]), [[original.id, 'pending-login']]);
+  const events = storage.read(db => db.prepare(`SELECT type, actor_id FROM people_events WHERE person_id = ?
+    AND type IN ('discover', 'dismiss', 'restore') ORDER BY id`).all(original.id));
+  assert.deepEqual(events.map(row => [row.type, row.actor_id]), [['discover', null], ['dismiss', 'P-admin'], ['restore', 'P-admin']]);
+  directory.manage(original.id, 'P-admin', 'dismiss');
+  await sync('delete_user', 3);
+  directory.manage(original.id, 'P-admin', 'restore');
+  assert.equal(directory.get(original.id).status, 'disabled');
+});

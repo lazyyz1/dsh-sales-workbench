@@ -83,8 +83,6 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
   }
 
   function reportFields(person, date, { metrics, activity }, mode) {
-    const pending = (metrics.communicationPending || 0) + (metrics.appointmentPending || 0) +
-      (metrics.diagnosisPending || 0) + (metrics.reviewNeeded || 0);
     let extras;
     try { extras = extrasFor(person, date) || {}; }
     catch (error) { throw new DailyUploadError(error.status === 502 ? 502 : 500, '读取日报补充数据失败，请稍后重试'); }
@@ -95,7 +93,7 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
       有效沟通: metrics.communicationConfirmed ?? 0, 约了时间: metrics.appointmentConfirmed ?? 0, 完成诊断: metrics.diagnosisConfirmed ?? 0,
       成交单数: metrics.sales ?? 0, 成交金额: metrics.saleAmount ?? 0, 收款金额: metrics.paymentAmount ?? 0,
       今天该跟: activity.due ?? 0, 过期没跟: activity.overdue ?? 0, 手上SA级客户: extras.pipeline ?? 0,
-      数据状态: mode === 'withdrawn' ? '已撤回' : pending ? '还有 ' + pending + ' 项待确认' : '已确认',
+      数据状态: mode === 'withdrawn' ? '已撤回' : metrics.aiRecognized ? 'AI 识别 ' + metrics.aiRecognized + ' 项，可修改' : '已确认',
       ...(firstResponseColumns && {
         已回复新客户: response.replied ?? 0, 平均几分钟回复: response.averageMinutes ?? null, 超时没回: response.overdue ?? 0,
       }),

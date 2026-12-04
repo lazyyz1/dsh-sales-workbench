@@ -32,7 +32,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     try { return await refresh(); } finally { refreshingLeadData = false; }
   }
 
-  function peopleFor(leads) {
+  function peopleFor(leads, { includeDisabled = false } = {}) {
     const people = new Map(leads.filter(lead => lead.owner).map(lead => [lead.owner.id, lead.owner]));
     for (const lead of leads) {
       for (const event of lead.events || []) {
@@ -45,11 +45,11 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       }
     }
     for (const member of accounts?.mappedMembers(wecomLoginConfig().corpId) || []) people.set(member.id, member);
-    // 带上在职状态：已离职的人历史数据照算，但看板、提醒、团队页不再显示
+    // 客户和交接记录可能引用已离开名单的人，以人员目录的最新状态为准。
     return [...people.values()].map(person => {
       const status = accounts?.directory?.get(person.id)?.status;
       return status && person.status !== status ? { ...person, status } : person;
-    });
+    }).filter(person => person.status !== 'dismissed' && (includeDisabled || person.status !== 'disabled'));
   }
 
   function projectLead(lead, events = []) {
@@ -89,29 +89,44 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     return storage.updateCustomer(id, current => mutate(projectLead(current))).body;
   }
 
-  function transferCustomer(session, { customerId, id }) {
+  function handoff(session, lead, person) {
+    const owner = { id: person.id, name: person.name };
+    const at = new Date(now()).toISOString();
+    const eventId = 'handoff-' + crypto.randomUUID();
+    const updated = updateLead(lead.id, current => ({ ...current, owner,
+      initialOwnerId: current.initialOwnerId ?? current.owner.id,
+      ...(current.wecom?.externalId && !current.wecom.local ? {
+        wecomOwnerId: current.wecomOwnerId ?? current.owner.id,
+      } : {}),
+      events: [{ id: eventId, type: 'handoff', at, actor: session.person.name,
+        employeeId: session.person.id, fromOwner: current.owner, toOwner: owner,
+        text: '客户转交至 ' + owner.name }, ...(current.events || [])],
+    }));
+    publish?.('sales.customer-transferred', eventId,
+      { customerId: lead.id, fromOwner: lead.owner.id, toOwner: person.id, realActorId: session.person.id, at });
+    return updated;
+  }
+
+  function transferCustomer(session, { action, customerId, id, fromId }) {
     return storage.transaction(() => {
       accounts.requireAdmin(session);
+      if (typeof id !== 'string') throw new RequestError(400, '请选择接手人员');
       const person = accounts.directory.get(id);
       if (person?.status !== 'active' || !person.wecom_user_id) throw new RequestError(409, '请选择已绑定企微的在职人员');
+      if (action === 'transfer-all') {
+        if (typeof fromId !== 'string' || !['disabled', 'dismissed'].includes(accounts.directory.get(fromId)?.status)) {
+          throw new RequestError(409, '仅可批量转交已离职或已移出人员的客户');
+        }
+        if (!accounts.rolesFor(person).some(role => ['sales', 'sales_rep'].includes(role))) {
+          throw new RequestError(409, '请选择在职销售接手客户');
+        }
+        const customers = storage.listCustomers({ ownerId: fromId });
+        for (const row of customers) handoff(session, row.body, person);
+        return customers.length;
+      }
       const lead = getLead(customerId);
       if (!lead?.owner?.id) throw new RequestError(404, '找不到此客户');
-      if (lead.owner.id === id) return lead;
-      const owner = { id, name: person.name };
-      const at = new Date(now()).toISOString();
-      const eventId = 'handoff-' + crypto.randomUUID();
-      const updated = updateLead(customerId, current => ({ ...current, owner,
-        initialOwnerId: current.initialOwnerId ?? current.owner.id,
-        ...(current.wecom?.externalId && !current.wecom.local ? {
-          wecomOwnerId: current.wecomOwnerId ?? current.owner.id,
-        } : {}),
-        events: [{ id: eventId, type: 'handoff', at, actor: session.person.name,
-          employeeId: session.person.id, fromOwner: current.owner, toOwner: owner,
-          text: '客户转交至 ' + owner.name }, ...(current.events || [])],
-      }));
-      publish?.('sales.customer-transferred', eventId,
-        { customerId, fromOwner: lead.owner.id, toOwner: id, realActorId: session.person.id, at });
-      return updated;
+      return lead.owner.id === id ? lead : handoff(session, lead, person);
     });
   }
 
@@ -220,7 +235,8 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     for (const item of leads) {
       if (item.owner) owners.set(item.owner.id, item.owner);
     }
-    return { lead: projectCustomer(lead), leads: projectCustomers(leads), agents: [...owners.values()], chatWorkspaceReady: true,
+    const agents = [...owners.values()].filter(person => accounts?.directory?.get(person.id)?.status !== 'dismissed');
+    return { lead: projectCustomer(lead), leads: projectCustomers(leads), agents, chatWorkspaceReady: true,
       upgradeMessage: storage.peopleUnavailable ? storage.unavailable().message : undefined,
       localIdentityPending: leads.filter(item => isLocalWeComCustomerId(item.id)).length,
       dailyAgents: peopleFor(leads.filter(includeDailyLead)), gradeSuggestionReady: Boolean(gradeSuggestions),
@@ -451,8 +467,8 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
             const lead = storeLead(storage, body.id, current => {
               if ((!current?.wecom && !isLocalWeComCustomerId(body.id)) || !current?.owner ||
                   current.owner.id !== body.actor) throw new RequestError(403, '请切换为企微接待人。');
-              if (accounts.directory?.get(current.owner.id)?.status === 'disabled') {
-                throw new RequestError(403, '该客户负责人已停用，请先转交客户。');
+              if (['disabled', 'dismissed'].includes(accounts.directory?.get(current.owner.id)?.status)) {
+                throw new RequestError(403, '该客户负责人已不在销售名单，请先转交客户。');
               }
               if (body.action === 'sync') return undefined;
               const at = new Date(now()).toISOString();

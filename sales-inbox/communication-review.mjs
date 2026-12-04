@@ -1,5 +1,4 @@
-import { reviewProjection } from './ai-review.mjs';
-import { createHash } from 'node:crypto';
+import { reviewProjection, versionedSuggestion } from './ai-review.mjs';
 import { businessFile } from './store/index.mjs';
 import { communicationSourcesByDate } from './customer-evidence.mjs';
 export { communicationSourcesByDate } from './customer-evidence.mjs';
@@ -18,8 +17,6 @@ const validResults = new Set(['effective', 'insufficient', 'none']);
 const text = (value, max) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 
 const recordKey = (lead, date) => date + '|' + lead.id;
-const evidenceVersion = (lead, sources) => createHash('sha256').update('communication-v1')
-  .update(JSON.stringify([lead.owner?.id, sources])).digest('hex');
 
 export class CommunicationReviewError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -27,8 +24,7 @@ export class CommunicationReviewError extends Error {
 
 export function communicationStatus(lead, date, sources, records) {
   const entry = records?.[recordKey(lead, date)];
-  const version = evidenceVersion(lead, sources);
-  const suggestion = entry?.suggestion?.version === version ? entry.suggestion : null;
+  const { version, suggestion } = versionedSuggestion('communication', lead, sources, entry?.suggestion);
   const facts = readBusinessFact(entry, lead, date, 'communication', sources);
   return { version, ...facts, ...reviewProjection(facts, suggestion) };
 }

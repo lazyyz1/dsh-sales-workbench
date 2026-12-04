@@ -283,9 +283,9 @@
       const old = ordered.filter(device => device.state === 'revoked');
       const card = device => h('article', { key: device.id, className: 'sales-set-device' },
         h('div', { className: 'sales-set-device-head' }, glyph('desktop', 18), h('strong', null, device.name),
-          pill(device.state === 'revoked' ? '已解除配对' : device.status, device.state === 'revoked' ? '' : device.color === 'yellow' ? 'orange' : device.color),
-          device.id === current && device.state !== 'revoked' && pill('就是这台', 'blue')),
-        device.id !== current && device.state !== 'revoked' && quietButton('选择这台电脑', { onClick: () => {
+          pill(device.status, device.color === 'yellow' ? 'orange' : device.color),
+          device.id === current && pill('就是这台', 'blue')),
+        device.id !== current && quietButton('选择这台电脑', { onClick: () => {
           try {
             window.localStorage.setItem('sales.collector-device', device.id);
             if (personId) window.sessionStorage.removeItem('sales.collector-install.' + personId);
@@ -295,7 +295,7 @@
           url.searchParams.set('device', device.id);
           window.location.assign(url.href);
         } }),
-        device.state !== 'revoked' && device.guide && h('p', null, device.guide),
+        device.guide && h('p', null, device.guide),
         device.circuitBreaker?.tripped && h('div', { className: 'sales-actions', role: 'alert' },
           caption('⚠️ 安全熔断：' + (device.circuitBreaker.wecomVersion ? '企微 ' + device.circuitBreaker.wecomVersion + ' · ' : '') + device.circuitBreaker.detail),
           canManageCircuit
@@ -312,7 +312,7 @@
           button('确认我的企微账号', { disabled: busy, onClick: () => void run({
             action: 'confirm-account', id: device.id, challenge: device.accountConfirmation.challenge,
           }) })),
-        device.state !== 'revoked' && (selected === device.id
+        selected === device.id
           ? h('div', { className: 'sales-actions' }, caption('解除后这台电脑不再同步。'),
             button('确认解除', { disabled: busy, onClick: () => void run({ action: 'revoke', id: device.id }) }),
             quietButton('取消', { onClick: () => setSelected('') }))
@@ -322,7 +322,7 @@
                 disabled: busy || device.state === 'offline',
                 onClick: () => void run({ action: 'request-sync', id: device.id, ...(device.state === 'busy' && { force: true }) }),
               }),
-            quietButton('解除配对', { disabled: busy, onClick: () => setSelected(device.id) }))));
+            quietButton('解除配对', { disabled: busy, onClick: () => setSelected(device.id) })));
       return h('section', { className: 'sales-set-card', 'aria-label': '已配对的电脑' },
         h('div', { className: 'sales-set-card-head' }, h('h3', null, '已配对的电脑'),
           h('span', { className: 'sales-actions' },
@@ -358,7 +358,8 @@
         notice && caption(notice, { role: 'status' }),
         !inUse.length && !busy && caption('还没有配对的电脑。'),
         ...inUse.map(card),
-        old.length > 0 && h('details', { className: 'sales-set-tech' }, h('summary', null, '以前配对过的电脑（' + old.length + '）'), ...old.map(card)));
+        old.length > 0 && h('details', { className: 'sales-set-tech' }, h('summary', null, '历史设备 ' + old.length + ' 台'),
+          h('ul', null, ...old.map(device => h('li', { key: device.id }, device.name + ' · 已解除配对')))));
     }
 
     function CustomerClaims({ leads, manager, target, onChanged, inline = false }) {
@@ -1090,7 +1091,7 @@
             : section === 'accounts' ? h('div', { className: 'sales-set-stack' },
               companySetup && h(TeamBackfill),
               companySetup && h(TeamLoginSettings, { onCompanyLogin: () => selectSection('feishu') }),
-              peopleAdmin && h(PeoplePanel, { leads, currentPersonId: data?.person?.id, onChanged: chatSync, onClose: back }),
+              peopleAdmin && h(PeoplePanel, { currentPersonId: data?.person?.id, onChanged: chatSync, onClose: back }),
               !teamAccounts && h(OwnSalesAccount, { data }))
             : section === 'knowledge' ? h(SalesKnowledgePanel, { onClose: back })
             : section === 'ai' ? h('div', { className: 'sales-set-stack' }, readOnly(h(AiShadowSettings)), companySetup && h(FollowupSettings))

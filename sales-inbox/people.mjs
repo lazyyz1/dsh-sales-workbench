@@ -39,6 +39,8 @@ export function ensurePeopleSchema(db) {
   if (!columns.has('wecom_binding_status')) db.exec(`ALTER TABLE people ADD COLUMN wecom_binding_status TEXT
     CHECK (wecom_binding_status IN ('pending-verify', 'verified', 'mismatch'))`);
   ensureFeishuKeys(db, peopleTable);
+  if (!columns.has('roster_dismissed')) db.exec(`ALTER TABLE people ADD COLUMN roster_dismissed
+    INTEGER NOT NULL DEFAULT 0 CHECK (roster_dismissed IN (0, 1))`);
   db.exec(`CREATE TABLE IF NOT EXISTS people_access (
     person_id TEXT PRIMARY KEY REFERENCES people(id), roles TEXT NOT NULL CHECK (json_valid(roles)),
     teams TEXT NOT NULL CHECK (json_valid(teams))
@@ -83,14 +85,17 @@ export function insertPerson(db, { id = newPersonId(), name, status = 'active', 
 export function createPeople(storage, now = Date.now) {
   const revocation = createRevocationService(storage, now, auditPerson);
   const at = () => new Date(now()).toISOString();
-  const get = id => storage.read(db => db.prepare('SELECT * FROM people WHERE id = ?').get(id));
-  const list = () => storage.read(db => db.prepare('SELECT * FROM people ORDER BY rowid').all());
+  // 名单状态与任职状态独立。移出期间收到的企微离职事件，在恢复名单时仍然有效。
+  const rosterPerson = row => row?.roster_dismissed ? { ...row, status: 'dismissed' } : row;
+  const get = id => rosterPerson(storage.read(db => db.prepare('SELECT * FROM people WHERE id = ?').get(id)));
+  const list = ({ includeDismissed = false } = {}) => storage.read(db => db.prepare(
+    'SELECT * FROM people WHERE roster_dismissed = 0 OR ? ORDER BY rowid').all(Number(includeDismissed)).map(rosterPerson));
   const access = id => storage.read(db => {
     const row = db.prepare('SELECT roles, teams FROM people_access WHERE person_id = ?').get(id);
     return row ? { roles: JSON.parse(row.roles), teamIds: JSON.parse(row.teams) } : { roles: null, teamIds: [] };
   });
   const resolvePerson = ({ feishuOpenId, feishuUnionId, feishuUserId, feishuAppId, feishuTenant, providerId, wecomUserId, wecomCorpId, legacyOwnerId }) =>
-    storage.read(db => {
+    rosterPerson(storage.read(db => {
       if (feishuOpenId) {
         const rows = db.prepare(`SELECT p.* FROM people p JOIN people_feishu f ON f.person_id = p.id
           WHERE f.open_id = ? AND (? IS NULL OR f.app_id = ?) AND (? IS NULL OR f.tenant = ?)`)
@@ -108,7 +113,7 @@ export function createPeople(storage, now = Date.now) {
       }
       if (legacyOwnerId) return db.prepare(`SELECT p.* FROM people p LEFT JOIN people_aliases a ON a.person_id = p.id
         WHERE p.id = ? OR a.legacy_id = ? LIMIT 1`).get(legacyOwnerId, legacyOwnerId);
-    });
+    }));
 
   function feishuOpenIdFor(id, app, tenant) {
     return storage.read(db => db.prepare('SELECT open_id FROM people_feishu WHERE person_id = ? AND app_id = ? AND tenant = ?')
@@ -260,11 +265,22 @@ export function createPeople(storage, now = Date.now) {
   }
 
   function manage(id, actorId, action, value) {
-    if (action === 'disable') return offboard(id, actorId);
     return storage.transaction(() => storage.read(db => {
       const current = get(id);
       if (!current) throw new RequestError(404, '找不到该人员');
       const time = at();
+      if (current.status === 'dismissed' && action !== 'restore') throw new RequestError(409, '请先恢复该人员的销售名单资格');
+      if (action === 'disable') return offboard(id, actorId);
+      if (action === 'dismiss' || action === 'restore') {
+        const dismiss = action === 'dismiss';
+        if (dismiss && (current.feishu_open_id || current.status !== 'pending-login')) {
+          throw new RequestError(409, '仅可移出从未登录的待开通人员');
+        }
+        if (!dismiss && current.status !== 'dismissed') throw new RequestError(409, '仅可恢复已移出的人员');
+        db.prepare('UPDATE people SET roster_dismissed = ?, updated_at = ? WHERE id = ?').run(Number(dismiss), time, id);
+        auditPerson(db, id, actorId, action, time, { corpId: current.wecom_corp_id, userId: current.wecom_user_id });
+        return;
+      }
       // 权限只分三种：超级管理员（可以有多位，由现任超级管理员指定）、主管、销售；最后一位超级管理员不能被降级
       if (action === 'access') throw new RequestError(400, '角色只分超级管理员、主管、销售，请直接选主管或销售');
       if (action === 'role' && ['sales', 'manager', 'admin'].includes(value)) {

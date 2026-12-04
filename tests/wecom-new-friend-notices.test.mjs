@@ -25,13 +25,14 @@ test('only new friends with a confirmed row in the original table notify the con
   const prior = lead('already-sent');
   const local = { ...lead('local'), wecom: { ...lead('local').wecom, local: true } };
   const backfill = { ...lead('backfill'), events: [{ type: 'import', at: iso(start) }] };
-  const leads = [current, incomplete, old, oldImportedLate, excluded, prior, local, backfill];
+  const dismissed = lead('dismissed');
+  const leads = [current, incomplete, old, oldImportedLate, excluded, prior, local, backfill, dismissed];
   const ledger = new Map([[excluded.id, { status: 'existing' }], [prior.id, { status: 'sent', sentAt: start - 100 }]]);
   const sent = [];
   let hasRow = false;
   const app = createNewFriendNotices({ storage: { doc: () => ledger, transaction: fn => fn() },
     readConfig: () => ({ enabled: true, enabledAt: iso(start), chatName: '测试群', chatId }),
-    loadLeads: () => leads, now: () => start,
+    loadLeads: () => leads, ownerEligible: row => row.id !== dismissed.id, now: () => start,
     recordLink: id => hasRow && id !== incomplete.id ? recordUrl : '',
     async send(message) { sent.push(message); return 'om_confirmed'; } });
   await app.tick();

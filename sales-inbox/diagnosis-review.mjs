@@ -1,5 +1,4 @@
-import { reviewProjection } from './ai-review.mjs';
-import { createHash } from 'node:crypto';
+import { reviewProjection, versionedSuggestion } from './ai-review.mjs';
 import { communicationSourcesByDate, createReviewData } from './communication-review.mjs';
 import { factActor, manualTime, readBusinessFact, saveBusinessFact } from './business-facts.mjs';
 
@@ -34,8 +33,7 @@ export function diagnosisStatus(lead, date, sources, saved) {
   const candidate = sources.some(item => diagnosisCue.test(item.text));
   if (!candidate && !facts.confirmation && !facts.legacyIncomplete && !facts.factHistory.length &&
       !entry?.suggestion?.unified) return null;
-  const version = createHash('sha256').update('diagnosis-v1').update(JSON.stringify([lead.owner?.id, sources])).digest('hex');
-  const suggestion = entry?.suggestion?.version === version ? entry.suggestion : null;
+  const { version, suggestion } = versionedSuggestion('diagnosis', lead, sources, entry?.suggestion);
   return { version, candidate, sourceCount: candidate ? sources.length : 0, ...facts, ...reviewProjection(facts, suggestion) };
 }
 

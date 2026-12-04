@@ -376,9 +376,9 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
       }
     });
   }
-  function dailyAllowed(tenant, person, date, dateFor, unmanaged) {
+  function dailyAllowed(tenant, person, date, dateFor, unmanaged, hasPairedDevice = () => false) {
     const batch = get(tenant, person);
-    if (!batch) return unmanaged;
+    if (!batch) return unmanaged || !hasPairedDevice();
     if (batch.cutoffDate) return finished(batch.state) && date > batch.cutoffDate && canOrganise(batch);
     return finished(batch.state) && canOrganise(batch) && date >= dateFor(batch.switchedAt);
   }

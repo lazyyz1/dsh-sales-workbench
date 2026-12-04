@@ -22,7 +22,7 @@ function reviewDays(reviews, appointments, diagnoses, dateFor, today) {
     const days = new Map();
     for (const records of [reviews, appointments, diagnoses]) {
       for (const [key, value] of Object.entries(records || {})) {
-        if (!value?.confirmation && !value?.businessEvents?.length) continue;
+        if (!value?.confirmation && !value?.businessEvents?.length && !value?.suggestion) continue;
         const day = key.slice(0, 10);
         const id = key.slice(11);
         if (key[10] !== '|' || dateFor(day + 'T12:00:00+08:00') !== day || day > today) continue;
@@ -34,12 +34,30 @@ function reviewDays(reviews, appointments, diagnoses, dateFor, today) {
   });
 }
 
+const positiveReview = { communication: 'effective', appointment: 'ready', diagnosis: 'completed' };
+
+// 日报直接采用与当前证据版本一致的正向结论。人工改判、撤销和旧人工记录优先。
+function reportFact(kind, state, lead) {
+  if (!state) return null;
+  const { confirmation, revokedByOwner, legacyIncomplete, suggestion } = state;
+  const confirmed = confirmation && (kind === 'communication' ? confirmation.decision === 'effective' : confirmation.decision !== 'none');
+  if (revokedByOwner || legacyIncomplete || (confirmation && confirmation.by !== 'system') || !suggestion) {
+    return confirmed ? confirmation : null;
+  }
+  if (suggestion.status !== positiveReview[kind] || !suggestion.evidence?.length) return null;
+  if (confirmed) return confirmation;
+  const occurredAt = kind === 'appointment' ? suggestion.acceptedAt :
+    kind === 'diagnosis' ? suggestion.evidence[0].at : suggestion.evidence.at(-1).at;
+  return { by: 'system', businessOwner: businessOwnerAt(lead, occurredAt), occurredAt };
+}
+
 export function makePersonnelPreview(leads, people, { date, today, dateFor, reviewRecords, appointmentRecords, diagnosisRecords, readMessages, readRecordings,
   canReadLead = () => true, funnel = { histories: [], coverage: {} }, deals = [] }) {
   const entries = new Map(people.map(person => [person.id, {
     id: person.id, name: person.name, ...(person.status === 'disabled' && { status: 'disabled' }), wechatAdded: 0, communicationPending: 0, communicationConfirmed: 0,
     appointmentPending: 0, appointmentConfirmed: 0,
     diagnosisPending: 0, diagnosisConfirmed: 0, reviewNeeded: 0, unknownAddedDates: false,
+    communicationAiRecognized: 0, appointmentAiRecognized: 0, diagnosisAiRecognized: 0, aiRecognized: 0,
     newLeads: 0, sales: 0, payments: 0, saleAmount: 0, paymentAmount: 0, refunds: 0,
   }]));
   const versions = new Map(people.map(person => [person.id, []]));
@@ -47,11 +65,6 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
   const ownerOf = fact => fact?.businessOwner ?? (fact?.by === 'system' ? null : fact?.by);
   const trackVersion = fact => {
     if (fact?.eventId) versions.get(ownerOf(fact))?.push([fact.eventId, fact.revision]);
-    if (fact?.confirmed && fact.by === 'system' && entries.has(fact.businessOwner)) {
-      const customers = systemCustomers.get(fact.businessOwner) || new Set();
-      customers.add(fact.customerId);
-      systemCustomers.set(fact.businessOwner, customers);
-    }
   };
   const coverage = Object.fromEntries(Object.keys(funnelKinds).map(kind => {
     const start = funnel.coverage[kind]?.start ?? null;
@@ -135,81 +148,66 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
     }
     const dayKey = date + '|' + lead.id;
     const storedForLead = [reviewRecords, appointmentRecords, diagnosisRecords].map(records => records?.[dayKey]);
-    const historical = storedForLead.some(record => {
+    const belongsToRoster = record => {
       const last = record?.businessEvents?.at(-1) ?? record?.confirmation;
-      return entries.has(last?.businessOwner ?? last?.by);
-    });
-    if (!mayRead && !historical && !cohortRow) continue;
+      if (entries.has(last?.businessOwner ?? last?.by)) return true;
+      return record?.suggestion?.evidence?.some(source => entries.has(businessOwnerAt(lead, source.at)));
+    };
+    for (const day of storedDays.get(lead.id) || []) {
+      if (mayRead || [reviewRecords, appointmentRecords, diagnosisRecords].some(records =>
+        belongsToRoster(records?.[day + '|' + lead.id]))) allDates.add(day);
+    }
+    if (!mayRead && !storedForLead.some(belongsToRoster) && !cohortRow) continue;
     const evidence = communicationSourcesByDate(lead, dateFor, readMessages, readRecordings);
     if (mayRead) for (const day of evidence.keys()) if (day <= today) allDates.add(day);
-    for (const day of storedDays.get(lead.id) || []) {
-      if (mayRead || [reviewRecords, appointmentRecords, diagnosisRecords].some(records => {
-        const record = records?.[day + '|' + lead.id];
-        const last = record?.businessEvents?.at(-1) ?? record?.confirmation;
-        return entries.has(last?.businessOwner ?? last?.by);
-      })) allDates.add(day);
-    }
     const sources = evidence.get(date) || [];
-    const status = communicationStatus(lead, date, sources, reviewRecords);
-    const credited = confirmation => entries.get(ownerOf(confirmation));
-    const trackReview = state => {
-      if (!state.stale && !state.legacyIncomplete) return;
-      const owner = ownerOf(state.confirmation);
-      const target = owner ? entries.get(owner) : mayRead ? entry : null;
-      if (target) target.reviewNeeded++;
+    const statusFor = (kind, day) => {
+      if (kind === 'appointment') return appointmentStatus(lead, day, evidence, appointmentRecords);
+      const daySources = evidence.get(day) || [];
+      return kind === 'communication' ? communicationStatus(lead, day, daySources, reviewRecords)
+        : diagnosisStatus(lead, day, daySources, diagnosisRecords);
     };
-    const communicationEntry = credited(status.confirmation);
-    trackVersion(status.factHistory.at(-1));
-    const communicationPending = reviewRecords && !status.confirmation && !status.revokedByOwner &&
-      !status.legacyIncomplete && Boolean(sources.length);
-    if (mayRead && communicationPending) entry.communicationPending += 1;
-    if (communicationEntry && status.confirmation?.decision === 'effective') communicationEntry.communicationConfirmed += 1;
-    trackReview(status);
-    if (mayRead && reviewRecords && (sources.length || status.factHistory.length || status.legacyIncomplete)) reviews.push({
-      id: lead.id, name: lead.name, owner: lead.owner, sourceCount: sources.length, ...status,
-      needsConfirmation: communicationPending || status.stale || status.legacyIncomplete,
-    });
-    if (appointmentRecords) {
-      const appointment = appointmentStatus(lead, date, evidence, appointmentRecords);
-      if (appointment) {
-        const target = credited(appointment.confirmation);
-        trackVersion(appointment.factHistory.at(-1));
-        const draft = appointment.suggestion;
-        const pending = !appointment.confirmation && !appointment.revokedByOwner && !appointment.legacyIncomplete &&
-          Boolean(appointment.sourceCount && (draft?.status !== 'none' || (draft.unified && draft.confidence !== 'high')));
-        if (target && appointment.confirmation && appointment.confirmation.decision !== 'none') target.appointmentConfirmed += 1;
-        if (mayRead && pending) entry.appointmentPending += 1;
-        trackReview(appointment);
-        if (mayRead && (appointment.suggestion || appointment.sourceCount || appointment.factHistory.length || appointment.legacyIncomplete)) {
-          appointments.push({ id: lead.id, name: lead.name, owner: lead.owner, ...appointment,
-            needsConfirmation: pending || appointment.stale || appointment.legacyIncomplete });
+    for (const [kind, records, cards] of [
+      ['communication', reviewRecords, reviews], ['appointment', appointmentRecords, appointments], ['diagnosis', diagnosisRecords, diagnoses],
+    ]) {
+      if (!records) continue;
+      const state = statusFor(kind, date);
+      if (!state) continue;
+      trackVersion(state.factHistory.at(-1));
+      const fact = reportFact(kind, state, lead);
+      const target = entries.get(ownerOf(fact));
+      const aiRecognized = fact?.by === 'system';
+      if (target) {
+        target[kind + 'Confirmed']++;
+        if (aiRecognized) {
+          target[kind + 'AiRecognized']++;
+          target.aiRecognized++;
+          const customers = systemCustomers.get(target.id) || new Set();
+          customers.add(lead.id);
+          systemCustomers.set(target.id, customers);
         }
       }
-    }
-    if (diagnosisRecords) {
-      const diagnosis = diagnosisStatus(lead, date, sources, diagnosisRecords);
-      if (diagnosis) {
-        const target = credited(diagnosis.confirmation);
-        trackVersion(diagnosis.factHistory.at(-1));
-        const draft = diagnosis.suggestion;
-        const pending = !diagnosis.confirmation && !diagnosis.revokedByOwner && !diagnosis.legacyIncomplete &&
-          Boolean(diagnosis.sourceCount && (!['scheduled', 'none'].includes(draft?.status) ||
-            (draft.unified && draft.confidence !== 'high')));
-        if (target && diagnosis.confirmation && diagnosis.confirmation.decision !== 'none') target.diagnosisConfirmed += 1;
-        if (mayRead && pending) entry.diagnosisPending += 1;
-        trackReview(diagnosis);
-        if (mayRead && (diagnosis.suggestion || diagnosis.candidate || diagnosis.factHistory.length || diagnosis.legacyIncomplete)) {
-          diagnoses.push({ id: lead.id, name: lead.name, owner: lead.owner, ...diagnosis,
-            needsConfirmation: pending || diagnosis.stale || diagnosis.legacyIncomplete });
-        }
+      const sourceCount = state.sourceCount ?? sources.length;
+      const uncertain = !state.confirmation && !state.revokedByOwner && !state.legacyIncomplete &&
+        !aiRecognized && sourceCount > 0 && !['none', 'scheduled'].includes(state.suggestion?.status);
+      if (mayRead && uncertain) entry[kind + 'Pending']++;
+      if (state.stale || state.legacyIncomplete) {
+        const owner = ownerOf(state.confirmation);
+        const reviewOwner = owner ? entries.get(owner) : mayRead ? entry : null;
+        if (reviewOwner) reviewOwner.reviewNeeded++;
+      }
+      if (mayRead && (state.suggestion || sourceCount || state.factHistory.length || state.legacyIncomplete)) {
+        cards.push({ id: lead.id, name: lead.name, owner: lead.owner, ...state, sourceCount, aiRecognized,
+          ...(aiRecognized && !state.confirmation && { sourceLabel: 'AI 识别' }),
+          needsConfirmation: uncertain || state.stale || state.legacyIncomplete });
       }
     }
     if (cohortRow) {
       for (const [kind, records] of Object.entries({ communication: reviewRecords, appointment: appointmentRecords, diagnosis: diagnosisRecords })) {
         cohortRow[kind] = [...(storedDays.get(lead.id) || [])].some(day => {
           const record = records?.[day + '|' + lead.id];
-          const fact = record?.businessEvents?.at(-1) ?? record?.confirmation;
-          return fact && fact.confirmed !== false && fact.decision !== 'none' &&
+          const fact = record && reportFact(kind, statusFor(kind, day), lead);
+          return fact &&
             Date.parse(fact.occurredAt ?? fact.acceptedAt) >= Date.parse(cohortRow.fact.occurredAt);
         });
       }
@@ -217,7 +215,8 @@ export function makePersonnelPreview(leads, people, { date, today, dateFor, revi
   }
   const rows = [...entries.values()];
   const sumKeys = ['wechatAdded', 'communicationPending', 'communicationConfirmed', 'appointmentPending', 'appointmentConfirmed',
-    'diagnosisPending', 'diagnosisConfirmed', 'newLeads', 'sales', 'payments', 'refunds'];
+    'diagnosisPending', 'diagnosisConfirmed', 'communicationAiRecognized', 'appointmentAiRecognized', 'diagnosisAiRecognized',
+    'aiRecognized', 'newLeads', 'sales', 'payments', 'refunds'];
   const totals = Object.fromEntries(sumKeys.map(key => [key, rows.reduce((sum, row) => sum + row[key], 0)]));
   const dealTotals = summarizeConfirmedDeals(dealsToday);
   totals.saleAmount = dealTotals.amount;

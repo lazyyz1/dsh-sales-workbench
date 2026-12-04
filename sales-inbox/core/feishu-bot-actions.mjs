@@ -243,10 +243,8 @@ export function createFeishuBotActions({ storage, mutes, events, accounts, load,
             sales: m.sales ?? 0,
           };
         }
-        const statusText = row => row.receipt?.mode === 'withdrawn' ? '已撤回'
-          : row.syncState === 'synced' ? '已上传'
-            : row.needsConfirmation ? '待确认'
-              : row.hasBusiness ? '待上传' : '无业务';
+        const statusText = row => row.dailyStatus || (row.receipt?.mode === 'withdrawn' ? '已撤回'
+          : row.syncState === 'synced' ? '已上传' : row.hasBusiness ? '待上传' : '无业务');
         const todayMap = new Map((todayRep?.activity || []).map(r => [r.id, statusText(r)]));
         const yestMap = new Map((yestRep?.activity || []).map(r => [r.id, statusText(r)]));
         const repIds = [...new Set([...todayMap.keys(), ...yestMap.keys()])].slice(0, 20);

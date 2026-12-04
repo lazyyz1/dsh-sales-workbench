@@ -24,11 +24,11 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const sessionLimits = storage.doc('sales-session-limits');
   const memberNames = storage.doc('collector-member-names');
   const memberName = row => memberNames.get(JSON.stringify([row.id, row.wecom_corp_id, row.wecom_user_id]));
-  const members = () => directory?.list() ?? [];
+  const members = options => directory?.list(options) ?? [];
   const rolesFor = person => person ? directory.access(person.id).roles ?? [person.role] : [];
-  const list = ({ includeCustomers = true, tenantId } = {}) => {
+  const list = ({ includeCustomers = true, includeDismissed = false, tenantId } = {}) => {
     const counts = includeCustomers ? Map.groupBy(storage.listCustomers(), row => row.owner_id) : null;
-    return members().filter(row => tenantId === undefined || row.feishu_tenant === tenantId)
+    return members({ includeDismissed }).filter(row => tenantId === undefined || row.feishu_tenant === tenantId)
       .map(row => ({ ...publicPerson(row), role: row.role, ...directory.access(row.id), status: row.status,
       feishuBound: Boolean(row.feishu_open_id), wecomBound: Boolean(row.wecom_user_id),
       wecomUserId: row.wecom_user_id, wecomName: memberName(row), wecomBindingStatus: wecomBindingStatus(row),
@@ -189,7 +189,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 
   function manage(session, id, action, value) {
     return transaction(() => {
-      const actor = requirePermission(session, ['access', 'role'].includes(action) ? 'roles:manage' : 'people:manage');
+      const actor = requirePermission(session, ['access', 'role', 'dismiss', 'restore'].includes(action) ? 'roles:manage' : 'people:manage');
       const target = directory.get(id);
       const elevated = rolesFor(target).some(role =>
         ['boss', 'platform_admin', 'hr_admin', 'admin'].includes(role));
@@ -349,14 +349,14 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
       const includeCustomers = actor.dataScope === 'ALL';
       // 业务线（B 端 / C 端）决定新客提醒和日报发到哪个群，只有超级管理员能改
       const linesEditable = Boolean(businessLines) && can(actor, 'settings:manage');
-      const peopleView = () => ({ people: accounts.list({ includeCustomers })
+      const peopleView = () => ({ people: accounts.list({ includeCustomers, includeDismissed: can(actor, 'roles:manage') })
         .map(person => businessLines ? { ...person, businessLine: businessLines.lineOf(person.id) } : person),
       rolesEditable: can(actor, 'roles:manage'), linesEditable });
       if (request.method === 'GET') return json(peopleView());
       const rejected = readOnlyResponse?.(request);
       if (rejected) return rejected;
       const body = await request.json();
-      if (body.action === 'transfer') {
+      if (body.action === 'transfer' || body.action === 'transfer-all') {
         if (!includeCustomers) return json({ error: '无权转交客户' }, 403);
         transferCustomer(session, body);
       } else if (body.action === 'business-line') {

@@ -9,6 +9,7 @@ import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { migrateJsonToSqlite } from '../sales-inbox/store/migrate.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
+import { ensurePeopleSchema, insertPerson } from '../sales-inbox/people.mjs';
 import { openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
 import { weComOwnerId } from '../sales-inbox/sales-wecom-login.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
@@ -52,10 +53,10 @@ function identity(openId, name = openId, tenantKey = company.tenantKey) {
   return { appId, openId, name, tenantKey };
 }
 
-function fixtureCore(folder, { fetch = async () => assert.fail('Unexpected network'), clock, syncDaemon = false } = {}) {
+function fixtureCore(folder, { fetch = async () => assert.fail('Unexpected network'), clock, syncDaemon = false, env = {} } = {}) {
   let accounts;
   const core = createWorkbenchCore({ dataDir: folder, fetch, clock,
-    config: { env: {}, prepareHost: false, syncDaemon, workerHome: folder, archiveHome: folder,
+    config: { env, prepareHost: false, syncDaemon, workerHome: folder, archiveHome: folder,
       createFeishuLogin(args) {
         accounts = args.accounts;
         return { teamAppId: () => appId };
@@ -182,6 +183,85 @@ test('company signup, business gate, QR validation, pending merge, collision, ad
   assert.equal(lastAdmin.status, 409);
   assert.equal(accounts.directory.get(deputy.person.id).role, 'admin');
   assert.ok(calls.includes('user/get'));
+});
+
+test('旧人员表启动后保留原主键、任职状态和企微绑定，并可重复初始化', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  ensurePeopleSchema(db);
+  db.exec('ALTER TABLE people DROP COLUMN roster_dismissed');
+  const id = insertPerson(db, { name: '待登录销售', role: 'sales', status: 'pending-login', corpId, userId: 'before' }, at);
+  ensurePeopleSchema(db);
+  assert.deepEqual({ ...db.prepare('SELECT id, status, wecom_user_id, roster_dismissed FROM people').get() },
+    { id, status: 'pending-login', wecom_user_id: 'before', roster_dismissed: 0 });
+  db.prepare('UPDATE people SET roster_dismissed = 1 WHERE id = ?').run(id);
+  ensurePeopleSchema(db);
+  assert.equal(db.prepare('SELECT roster_dismissed FROM people WHERE id = ?').get(id).roster_dismissed, 1);
+});
+
+test('管理员可移出、恢复未登录人员，并将已移出或离职人员的全部客户原子转交', async t => {
+  const folder = temp(t);
+  configure(folder);
+  const { accounts, team, route } = fixtureCore(folder, { env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32) } });
+  const store = initializeWorkbench(folder);
+  const boss = await login(accounts, '老板');
+  accounts.linkWeCom(boss.session(), { corpId, userId: 'boss' });
+  assert.equal(accounts.setTeamOwner(boss.person.id, appId, company.tenantKey), true);
+  const seller = await login(accounts, '销售');
+  accounts.linkWeCom(seller.session(), { corpId, userId: 'seller' });
+  const source = accounts.directory.forWeCom(corpId, 'source', '原负责人');
+  const act = body => team('people', boss.cookie, body);
+  assert.equal((await team('people', seller.cookie, { id: source.id, action: 'dismiss' })).status, 403);
+  assert.equal((await act({ id: seller.person.id, action: 'dismiss' })).status, 409);
+  const customers = [external, local, 'historical-archived'];
+  for (const id of customers) {
+    store.insertCustomer({ id, name: '移交客户', owner: { id: source.id, name: source.name },
+      ...(id === external && { wecom: { externalId: 'external' } }), events: [] });
+  }
+  const transfer = { action: 'transfer-all', fromId: source.id, id: seller.person.id };
+  assert.equal((await act(transfer)).status, 409);
+  const removed = await act({ id: source.id, action: 'dismiss' });
+  assert.equal(removed.status, 200);
+  const row = (await removed.json()).people.find(person => person.id === source.id);
+  assert.deepEqual([row.status, row.customerCount], ['dismissed', customers.length]);
+  const host = await route('/api/sales/lead', request('/api/sales/lead'));
+  assert.equal(host.status, 200);
+  assert.ok(!(await host.json()).agents.some(person => person.id === source.id));
+  assert.equal((await route('/api/sales/wecom-follow', request('/api/sales/wecom-follow', null,
+    { action: 'sync', id: external, actor: source.id }))).status, 403);
+  assert.equal((await team('people', seller.cookie, { id: source.id, action: 'restore' })).status, 403);
+  assert.equal((await act({ id: source.id, action: 'restore' })).status, 200);
+  assert.equal(accounts.directory.get(source.id).status, 'pending-login');
+  assert.equal((await act({ id: source.id, action: 'dismiss' })).status, 200);
+  assert.equal((await act({ ...transfer, id: boss.person.id })).status, 409);
+  assert.equal((await team('people', seller.cookie, transfer)).status, 403);
+  const published = () => store.read(db => db.prepare("SELECT payload FROM platform_outbox WHERE topic = 'sales.customer-transferred'")
+    .all().map(row => JSON.parse(row.payload)));
+  store.transaction(() => store.read(db => db.exec(`CREATE TRIGGER interrupt_handoff BEFORE UPDATE ON customers
+    WHEN OLD.id = '${local}' BEGIN SELECT RAISE(ABORT, '中断移交'); END`)));
+  assert.equal((await act(transfer)).ok, false);
+  assert.deepEqual(store.listCustomers().map(row => row.owner_id), customers.map(() => source.id));
+  assert.deepEqual(published(), []);
+  store.transaction(() => store.read(db => db.exec('DROP TRIGGER interrupt_handoff')));
+  assert.equal((await act(transfer)).status, 200);
+  assert.equal((await act(transfer)).status, 200);
+  for (const { body } of store.listCustomers()) {
+    assert.equal(body.owner.id, seller.person.id);
+    assert.equal(body.initialOwnerId, source.id);
+    assert.deepEqual(body.events.map(e => [e.type, e.fromOwner.id, e.toOwner.id, e.employeeId]),
+      [['handoff', source.id, seller.person.id, boss.person.id]]);
+  }
+  assert.equal(store.getCustomer(external).body.wecomOwnerId, source.id);
+  assert.deepEqual(published().map(e => [e.customerId, e.fromOwner, e.toOwner, e.realActorId]).sort(),
+    customers.map(id => [id, source.id, seller.person.id, boss.person.id]).sort());
+  assert.equal((await act({ id: seller.person.id, action: 'disable' })).status, 200);
+  const successor = await login(accounts, '接手销售');
+  accounts.linkWeCom(successor.session(), { corpId, userId: 'successor' });
+  assert.equal((await act({ action: 'transfer-all', fromId: seller.person.id, id: successor.person.id })).status, 200);
+  for (const { body } of store.listCustomers()) {
+    assert.equal(body.owner.id, successor.person.id);
+    assert.deepEqual(body.events.map(e => e.fromOwner.id), [seller.person.id, source.id]);
+  }
 });
 
 function legacyFixture(folder) {

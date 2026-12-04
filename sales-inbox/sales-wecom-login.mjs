@@ -157,10 +157,11 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
 
   async function members(session) {
     const profiles = await selectionProfiles(session);
-    return reply({ members: profiles.map(({ corpId, userId, name }) => {
+    return reply({ members: profiles.flatMap(({ corpId, userId, name }) => {
       const bound = accounts.directory?.bindingOwner(corpId, userId);
-      return { userId, name, selectable: !bound || bound.id === session.person.id ||
-        bound.status === 'pending-login' && !bound.feishu_open_id };
+      if (bound?.status === 'dismissed') return [];
+      return [{ userId, name, selectable: !bound || bound.id === session.person.id ||
+        bound.status === 'pending-login' && !bound.feishu_open_id }];
     }) });
   }
 

@@ -153,6 +153,8 @@ test('historic activity stays available for confirmation without automatic write
   const writes = [], notifications = [];
   let covered = f.token.cutoff;
   const allowed = (id, date) => f.service.dailyAllowed(tenant, id, date, businessDate, false);
+  assert.equal(f.service.dailyAllowed(tenant, '纯企微销售', day, businessDate, false, () => false), true);
+  assert.equal(f.service.dailyAllowed(tenant, '已配对销售', day, businessDate, false, () => true), false);
   assert.equal(allowed(person.id, day), false);
   assert.equal(allowed(person.id, businessDate(f.now())), false);
   const notify = createDailyGroupNotice({ storage: f.storage, now: f.now, dailyAllowed: allowed,
