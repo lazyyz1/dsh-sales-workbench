@@ -47,6 +47,20 @@ test('cutoff is the last millisecond of the previous profile business day and ov
   assert.ok(!create().get(tenant, 'bad'));
 });
 
+test('同一员工的两台企微设备分别保留首次整理批次和客户范围', t => {
+  const f = fixture(t);
+  const employee = { id: 'P-two', name: '双账号员工' };
+  const customers = ['a', 'b'].map(userId => ({ id: 'customer-' + userId, owner: employee, wecom: { corpId: 'corp', memberId: userId } }));
+  const device = userId => ({ id: 'device-' + userId, person: employee, row: { tenant, corpId: 'corp', userId } });
+  const first = f.service.start(device('a'), 'source-a', customers);
+  const second = f.service.start(device('b'), 'source-b', customers);
+  assert.notEqual(first.id, second.id);
+  assert.equal(f.service.policy(device('a')).firstId, first.id);
+  assert.equal(f.service.policy(device('b')).firstId, second.id);
+  assert.deepEqual(f.service.forPerson(tenant, employee.id).map(batch => batch.rows.map(row => row.id)), [['customer-a'], ['customer-b']]);
+  assert.equal(f.open().start(device('a'), 'source-a', customers).id, first.id);
+});
+
 test('historical analysis context and table facts exclude live messages already present in the workspace', t => {
   const f = fixture(t);
   const workspace = createChatWorkspace({ folder: dirname(f.storage.filename), loadLeads: () => [] });

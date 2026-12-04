@@ -64,9 +64,10 @@ export function applyWeComLifecycle(lead, body, at, RequestError, resolveOwner) 
     throw new RequestError(404, '找不到该企微客户。');
   }
   if (kind === 'matching-clues') {
-    const ownerId = resolveOwner ? resolveOwner(corpId, memberId, lead.owner?.name).id : weComOwnerId(corpId, memberId);
-    if ((lead.wecomOwnerId ?? lead.owner?.id) !== ownerId) {
-      throw new RequestError(409, '客户负责人已变化，请重新获取匹配资料。');
+    const handingOff = lead.wecom.memberId === memberId && lead.events?.some(e => e.reason === '员工离职自动交接');
+    if (!handingOff) {
+      const ownerId = resolveOwner ? resolveOwner(corpId, memberId, lead.owner?.name).id : weComOwnerId(corpId, memberId);
+      if ((lead.wecomOwnerId ?? lead.owner?.id) !== ownerId) throw new RequestError(409, '客户负责人已变化，请重新获取匹配资料。');
     }
     const wecom = { ...lead.wecom, memberId, ...matchingClues(body) };
     return JSON.stringify(wecom) === JSON.stringify(lead.wecom) ? lead : { ...lead, wecom };
@@ -82,6 +83,13 @@ export function applyWeComLifecycle(lead, body, at, RequestError, resolveOwner) 
   if (kind === 'owner-changed') {
     const owner = resolveOwner ? resolveOwner(corpId, memberId, ownerName.trim()) :
       { id: weComOwnerId(corpId, memberId), name: ownerName.trim() };
+    const receipt = lead.wecom.pendingInheritance;
+    if (receipt && receipt.from === lead.wecom.memberId && receipt.to === memberId) {
+      // 企微回调可能晚于销售管理员的第二次交接，只确认平台侧的接替结果。
+      const { pendingInheritance, ...source } = lead.wecom;
+      return { ...lead, wecomOwnerId: owner.id, wecom: { ...source, memberId, memberName: ownerName.trim(), ...matchingClues(body) },
+        events: [{ ...event, type: 'wecom-inherited', text: '企微已确认离职客户接替', memberId }, ...events] };
+    }
     if ((lead.wecomOwnerId ?? lead.owner?.id) === owner.id) {
       const wecom = { ...lead.wecom, memberId, memberName: ownerName.trim(), ...matchingClues(body) };
       return JSON.stringify(wecom) === JSON.stringify(lead.wecom) ? lead : { ...lead, wecom };

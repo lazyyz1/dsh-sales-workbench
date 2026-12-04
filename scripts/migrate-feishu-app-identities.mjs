@@ -98,7 +98,7 @@ async function loadDirectory({ dataDir, appId, appSecret, mappings = new Map(), 
 const group = (items, field) => Map.groupBy(items.filter(item => item[field]), item => item[field]);
 
 function plan(db, { tenantKey, appId, users, mappings, providerId }) {
-  const people = db.prepare('SELECT * FROM people ORDER BY id').all();
+  const people = db.prepare('SELECT * FROM people ORDER BY id').all().filter(person => !person.placeholder);
   const enabled = people.filter(person => person.status !== 'disabled');
   for (const id of mappings.keys()) {
     requireMigration(enabled.some(person => person.id === id), '--map 须指定存在且未停用的 person ID。');

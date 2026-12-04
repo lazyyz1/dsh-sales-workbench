@@ -4,6 +4,10 @@ import { ensureDepartments, fail, hash, iso, secret } from './db.mjs';
 
 export function createAuth({ store, now, config, feishuApi, salesBridge }) {
   const { one, all, run, transaction } = store;
+  const latestOffboarding = (tenant, id) => one(`SELECT employment_epoch, may_restore FROM wp_offboarding
+    WHERE tenant_id=? AND person_id=? ORDER BY employment_epoch DESC LIMIT 1`, tenant, id);
+  const localProfile = (tenant, id) => one('SELECT status,employment_epoch FROM wp_profiles WHERE tenant_id=? AND person_id=?', tenant, id);
+  const validEpoch = epoch => Number.isSafeInteger(epoch) && epoch >= 0;
   const tenantAllowed = (id) =>
     typeof id === 'string' &&
     !!id &&
@@ -21,12 +25,18 @@ export function createAuth({ store, now, config, feishuApi, salesBridge }) {
     )
       fail(400, 'INVALID_PROFILE');
     return transaction(() => {
+      const current = localProfile(p.tenantId, p.personId);
+      const epoch = p.employmentEpoch ?? current?.employment_epoch ?? 0;
+      if (!validEpoch(epoch) || epoch < (current?.employment_epoch ?? 0) ||
+          epoch <= (latestOffboarding(p.tenantId, p.personId)?.employment_epoch ?? -1)) fail(409, 'OFFBOARDED_EMPLOYEE');
+      if (current && epoch > current.employment_epoch) revokeCredentials(p.tenantId, p.personId);
       const at = iso(now());
       ensureDepartments(store, p.tenantId, at);
       run(
-        `INSERT INTO wp_profiles(tenant_id,person_id,display_name,department_id,status,created_at,updated_at)
-        VALUES(?,?,?,?,?,?,?) ON CONFLICT(tenant_id,person_id) DO UPDATE SET display_name=excluded.display_name,
-        department_id=excluded.department_id,status=excluded.status,updated_at=excluded.updated_at,authz_version=authz_version+1`,
+        `INSERT INTO wp_profiles(tenant_id,person_id,display_name,department_id,status,created_at,updated_at,employment_epoch)
+        VALUES(?,?,?,?,?,?,?,?) ON CONFLICT(tenant_id,person_id) DO UPDATE SET display_name=excluded.display_name,
+        department_id=excluded.department_id,status=excluded.status,updated_at=excluded.updated_at,
+        employment_epoch=excluded.employment_epoch,authz_version=authz_version+1`,
         p.tenantId,
         p.personId,
         p.displayName,
@@ -34,6 +44,7 @@ export function createAuth({ store, now, config, feishuApi, salesBridge }) {
         p.status ?? 'active',
         at,
         at,
+        epoch,
       );
       run(
         'UPDATE wp_memberships SET effective_to=? WHERE tenant_id=? AND person_id=? AND effective_to IS NULL',
@@ -127,6 +138,32 @@ export function createAuth({ store, now, config, feishuApi, salesBridge }) {
     );
     return { token, expiresAt };
   }
+  function revokeCredentials(tenant, id) {
+    const at = now(), time = iso(at);
+    const sessions = run('UPDATE wp_sessions SET revoked_at=? WHERE tenant_id=? AND person_id=? AND revoked_at IS NULL', at, tenant, id).changes;
+    const devices = run('UPDATE wp_devices SET revoked_at=?,updated_at=? WHERE tenant_id=? AND person_id=? AND revoked_at IS NULL', time, time, tenant, id).changes;
+    const pairings = run('DELETE FROM wp_pairings WHERE tenant_id=? AND person_id=? AND claimed_at IS NULL', tenant, id).changes;
+    return { sessions, devices, pairings };
+  }
+  function offboard(tenant, id, epoch = 0, detectedAt = now()) {
+    if (!tenantAllowed(tenant) || typeof id !== 'string' || !/^P-[\w-]{1,78}$/.test(id) ||
+        !validEpoch(epoch) || !validEpoch(detectedAt)) fail(400, 'INVALID_EMPLOYEE');
+    return transaction(() => {
+      const previous = one('SELECT receipt FROM wp_offboarding WHERE tenant_id=? AND person_id=? AND employment_epoch=?', tenant, id, epoch);
+      if (previous) return JSON.parse(previous.receipt);
+      const profile = localProfile(tenant, id), last = latestOffboarding(tenant, id);
+      // 只撤销当前任期。已经复职时，迟到的旧通知不能动新设备和新会话。
+      const stale = epoch < Math.max(profile?.employment_epoch ?? 0, last?.employment_epoch ?? -1);
+      const mayRestore = !stale && (profile?.status === 'active' || Boolean(last?.may_restore && last.employment_epoch === profile?.employment_epoch));
+      const receipt = stale ? { disabled: false, sessions: 0, devices: 0, pairings: 0 } :
+        { disabled: Boolean(profile), ...revokeCredentials(tenant, id) };
+      if (!stale) run("UPDATE wp_profiles SET status='disabled',employment_epoch=?,authz_version=authz_version+1,updated_at=? WHERE tenant_id=? AND person_id=?",
+        epoch, iso(now()), tenant, id);
+      run('INSERT INTO wp_offboarding(tenant_id,person_id,employment_epoch,detected_at,may_restore,receipt) VALUES(?,?,?,?,?,?)',
+        tenant, id, epoch, detectedAt, Number(mayRestore), JSON.stringify(receipt));
+      return receipt;
+    });
+  }
   function resolveBrowserSession(token) {
     if (!token) fail(401, 'SESSION_REQUIRED');
     const digest = hash(token);
@@ -183,6 +220,22 @@ export function createAuth({ store, now, config, feishuApi, salesBridge }) {
         verified.subject ?? '',
       )?.person_id;
     if (!id) fail(401, 'INVALID_UPSTREAM_SESSION');
+    const epoch = verified.employmentEpoch ?? 0;
+    if (!validEpoch(epoch)) fail(401, 'INVALID_UPSTREAM_SESSION');
+    const last = latestOffboarding(verified.tenantId, id);
+    const profile = localProfile(verified.tenantId, id);
+    if (epoch <= (last?.employment_epoch ?? -1) || epoch < (profile?.employment_epoch ?? 0)) fail(403, 'OFFBOARDED_EMPLOYEE');
+    if (profile && epoch > profile.employment_epoch) {
+      transaction(() => {
+        revokeCredentials(verified.tenantId, id);
+        const status = last?.may_restore && last.employment_epoch === profile.employment_epoch ? 'active' : profile.status;
+        run('UPDATE wp_profiles SET status=?,employment_epoch=?,authz_version=authz_version+1,updated_at=? WHERE tenant_id=? AND person_id=?',
+          status, epoch, iso(now()), verified.tenantId, id);
+      });
+    } else if (!profile && last) {
+      const configured = config.profiles?.find(row => row.tenantId === verified.tenantId && row.personId === id);
+      if (configured) provision({ ...configured, employmentEpoch: epoch });
+    }
     return issue(verified.tenantId, id);
   }
   const oauth = config.oauth ?? {};
@@ -271,6 +324,7 @@ export function createAuth({ store, now, config, feishuApi, salesBridge }) {
     person,
     issue,
     exchange,
+    offboard,
     resolveBrowserSession,
     authorizeTargetPerson,
     visiblePersonIds,

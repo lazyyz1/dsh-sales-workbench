@@ -1,17 +1,7 @@
-/**
- * Feishu-authenticated multi-user gateway for cloud DeepSeek Harness (`office.ipcontenthub.com`).
- *
- * - Resolves sales sessions through Core and HR identities through signed office cookies.
- *   Only the HR Feishu authentication routes are available on the shared login instance.
- * - Provisions and manages isolated per-employee Harness instances (`proxy` mode -> Core),
- *   each with its own `DSH_HOME`, workspace directory, unified `DEEPSEEK_API_KEY`, and
- *   role-scoped `cordis.patch.yml` (disabling shell/terminal/plugin-manager for non-admins).
- * - Automatically exchanges each child instance's one-time `?token=` for its internal
- *   `dsh-auth-*` cookie and injects it upstream without exposing it to the browser.
- */
+/** 公司统一入口按员工身份和岗位权限路由到隔离的 Harness 实例。 */
 import http from 'node:http';
 import net from 'node:net';
-import { createHash, createHmac, hkdfSync, randomUUID, timingSafeEqual } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { spawn, execFile } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, readlinkSync, renameSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
@@ -19,6 +9,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { employeeStandardPresetPatch, preparePersonalWorkspace } from './personal-workspace.mjs';
 import { profileIsCurrent } from './prepare-profile.mjs';
+import { isOfficeAdmin, officePlugins } from '../../sales-inbox/plugins-registry.mjs';
+import { createHrSigner, hrIdentityHeader } from '../../plugins/dsh-hr-workbench/office-proof.mjs';
 import { createWorkPulseRoutes, publicPath } from './work-pulse-routes.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -34,17 +26,28 @@ const FEISHU_AUTH_PATHS = new Set([
 ]);
 
 const HR_AUTH = '/hr-archive/api/workbench/auth/feishu';
-const HR_AUTH_ROUTES = new Set([
-  `GET ${HR_AUTH}/login`,
-  ...['start', 'poll', 'logout', 'activity'].map(action => `POST ${HR_AUTH}/${action}`),
-]);
-const HR_COOKIE_AGE = 12 * 60 * 60;
-const officeCookie = (value, age) => `office_hr=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
+const HR_DOCUMENT_CALLBACK = '/hr-archive/api/hr-documents/authorize/callback';
+const HR_COOKIE_AGE = 8 * 60 * 60;
+const officeCookie = (name, value, age) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
 const lobbyTemplate = readFileSync(join(HERE, 'office-lobby.html'), 'utf8');
+const pluginNames = Object.fromEntries(officePlugins.map(({ id, name }) => [id, name]));
 
-function hrPersonId(id) {
-  // Reject lossy normalization so two HR accounts can never share a workspace.
-  return typeof id === 'string' && id && SAFE_PERSON_ID.test('hr-' + id) ? 'hr-' + id : null;
+function cookieValue(header, name) {
+  const matches = String(header || '').split(';').map(part => part.trim()).filter(part => part.startsWith(name + '='));
+  return matches.length === 1 ? matches[0].slice(name.length + 1) : '';
+}
+
+function pluginForPath(path, params) {
+  if (/^\/(?:hr-workbench|hr-archive)(?:\/|$)/.test(path) || path === '/' && params.get('panel')?.startsWith('hr-')) return 'hr';
+  if (/^\/(?:boss-board(?:-static)?|api\/boss-board|sales\/team-api\/boss-board(?:-sales)?)(?:\/|$)/.test(path)) return 'boss';
+  if (/^\/(?:sales|api\/sales)(?:\/|$)/.test(path) || path === '/' && params.has('sales-entry')) return 'sales';
+  if (/^\/work-pulse(?:\/|$)/.test(path)) return 'work-pulse';
+  return null;
+}
+
+function errorReply(res, status, code, error) {
+  res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
+  res.end(JSON.stringify({ error, code }));
 }
 
 export function sanitizeNextPath(raw) {
@@ -57,7 +60,7 @@ export function mergeAuthCookie(rawCookie, internalAuthCookie) {
   const parts = String(rawCookie || '')
     .split(';')
     .map(part => part.trim())
-    .filter(part => part && !/^(?:office_hr|dsh-auth-[^=]+)=/.test(part));
+    .filter(part => part && !/^(?:office_hr|office_workspace|dsh-auth-[^=]+)=/.test(part));
   if (internalAuthCookie) parts.push(internalAuthCookie);
   return parts.join('; ');
 }
@@ -65,11 +68,11 @@ export function mergeAuthCookie(rawCookie, internalAuthCookie) {
 export function stripUpstreamAuthCookies(setCookieHeader) {
   if (!setCookieHeader) return undefined;
   const list = Array.isArray(setCookieHeader) ? setCookieHeader : [setCookieHeader];
-  const kept = list.filter(item => !/^(?:office_hr|dsh-auth-[^=]+)=/.test(String(item).trim()));
+  const kept = list.filter(item => !/^(?:office_hr|office_workspace|dsh-auth-[^=]+)=/.test(String(item).trim()));
   return kept.length ? kept : undefined;
 }
 
-export function buildUserCordisPatch({ lobby = false, isAdmin = false, hasDeepSeekKey = false, defaultModel = 'deepseek-flash' } = {}) {
+export function buildUserCordisPatch({ lobby = false, isAdmin = false, hasDeepSeekKey = false, defaultModel = 'deepseek-flash', plugins } = {}) {
   const lines = [
     '# Managed by dsh-office-gateway — regenerated per user role on startup.',
     '- id: dsh-audio',
@@ -131,6 +134,14 @@ export function buildUserCordisPatch({ lobby = false, isAdmin = false, hasDeepSe
     }
   }
 
+  if (plugins) {
+    const disabled = ['work-pulse'];
+    if (!plugins.includes('sales')) disabled.push('sales-inbox');
+    if (!plugins.includes('boss')) disabled.push('boss-board');
+    if (!plugins.includes('hr') && !plugins.includes('boss')) disabled.push('hr-workbench-native');
+    for (const id of disabled) lines.push(`- id: ${id}`, '  disabled: true');
+  }
+
   return lines.join('\n') + '\n';
 }
 
@@ -150,6 +161,7 @@ function fileStamp(path) {
 export async function prepareUserProfile({
   personId,
   isAdmin,
+  plugins,
   usersRoot,
   workspacesRoot,
   repoRoot = REPO_ROOT,
@@ -173,6 +185,7 @@ export async function prepareUserProfile({
   let patchContent = buildUserCordisPatch({
     isAdmin,
     lobby,
+    plugins,
     hasDeepSeekKey: Boolean(env.DEEPSEEK_API_KEY && env.DEEPSEEK_API_KEY.trim()),
     defaultModel: env.DSH_OFFICE_DEFAULT_MODEL || undefined,
   });
@@ -290,9 +303,32 @@ export function createHarnessPool({
     }
   }
 
-  async function startInstance({ personId, isAdmin }) {
+  async function startInstance({ personId, isAdmin, plugins, feishuIdentity, boardTenant }, identityKey) {
     evictIfNeeded();
     const instanceEnv = { ...env };
+    delete instanceEnv.DSH_OFFICE_HR_USER;
+    delete instanceEnv.DSH_OFFICE_HR_TENANT;
+    delete instanceEnv.DSH_OFFICE_HR_BOARD_ONLY;
+    delete instanceEnv.DSH_OFFICE_HR_PUBLIC_KEY;
+    delete instanceEnv.DSH_OFFICE_HR_EMPLOYEE;
+    delete instanceEnv.HR_LOGIN_FEISHU_APP_SECRET;
+    if (feishuIdentity) {
+      instanceEnv.DSH_OFFICE_HR_TENANT = feishuIdentity.tenant;
+      instanceEnv.DSH_OFFICE_HR_USER = feishuIdentity.user;
+      instanceEnv.DSH_OFFICE_HR_EMPLOYEE = feishuIdentity.employeeId;
+      instanceEnv.DSH_OFFICE_HR_PUBLIC_KEY = feishuIdentity.publicKey;
+    }
+    if (plugins && !plugins.includes('hr')) {
+      const board = plugins.includes('boss');
+      if (board) {
+        instanceEnv.DSH_OFFICE_HR_BOARD_ONLY = '1';
+        if (boardTenant) instanceEnv.DSH_OFFICE_HR_TENANT = boardTenant;
+      }
+      const boardConfig = ['HR_WORKBENCH_NODE_DB', 'HR_WORKBENCH_IDENTITY_MAP', 'HR_ATTENDANCE_WORKDAYS'];
+      for (const key of Object.keys(instanceEnv)) {
+        if (key.startsWith('HR_') && !(board && boardConfig.includes(key))) delete instanceEnv[key];
+      }
+    }
     delete instanceEnv.DSH_OFFICE_COOKIE_SECRET;
     for (const key of ['WORK_PULSE_PROXY_TOKEN', 'WORK_PULSE_SALES_BRIDGE_TOKEN', 'DSH_SALES_WORK_PULSE_BRIDGE_TOKEN',
       'WORK_PULSE_INTERNAL_TOKEN', 'DSH_BOSS_BOARD_WORK_PULSE_PRIVATE_KEY']) delete instanceEnv[key];
@@ -303,7 +339,7 @@ export function createHarnessPool({
       }
     }
     const { dshHome, workspace } = await prepareProfileImpl({
-      personId, isAdmin, usersRoot, workspacesRoot, repoRoot, nodePath, env: instanceEnv,
+      personId, isAdmin, plugins, usersRoot, workspacesRoot, repoRoot, nodePath, env: instanceEnv,
     });
     const binPath = join(repoRoot, 'runtime/node_modules/@deepseek-ai/dsh/lib/bin.js');
     const args = [
@@ -358,7 +394,7 @@ export function createHarnessPool({
     });
 
     const authCookie = await exchangeTokenForCookie(port, token);
-    const entry = { personId, isAdmin, port, authCookie, child, lastUsedAt: now(), startedAt: now() };
+    const entry = { personId, isAdmin, identityKey, port, authCookie, child, lastUsedAt: now(), startedAt: now() };
     instances.set(personId, entry);
     child.once('exit', () => {
       if (instances.get(personId) === entry) instances.delete(personId);
@@ -367,18 +403,20 @@ export function createHarnessPool({
     return entry;
   }
 
-  async function ensure({ personId, isAdmin }) {
+  async function ensure(identity) {
+    const { personId, isAdmin, plugins, feishuIdentity, boardTenant } = identity;
+    const identityKey = JSON.stringify([isAdmin, plugins, feishuIdentity, boardTenant]);
     const existing = instances.get(personId);
-    if (existing && existing.isAdmin === isAdmin && existing.child.exitCode === null) {
+    if (existing && existing.identityKey === identityKey && existing.child.exitCode === null) {
       existing.lastUsedAt = now();
       return existing;
     }
-    if (existing) stopInstance(personId, existing.isAdmin !== isAdmin ? 'role-changed' : 'exited');
+    if (existing) stopInstance(personId, '岗位权限已变更');
     if (starting.has(personId)) {
       const pending = await starting.get(personId);
-      return pending.isAdmin === isAdmin ? pending : ensure({ personId, isAdmin });
+      return pending.identityKey === identityKey ? pending : ensure(identity);
     }
-    const promise = startInstance({ personId, isAdmin }).finally(() => starting.delete(personId));
+    const promise = startInstance(identity, identityKey).finally(() => starting.delete(personId));
     starting.set(personId, promise);
     return promise;
   }
@@ -415,21 +453,26 @@ export function createOfficeGateway({
   coreProxyToken,
   workPulseCoreUrl,
   workPulseProxyToken,
-  cookieSecret = process.env.DSH_OFFICE_COOKIE_SECRET,
   publicHost,
   pool,
+  officePublicOrigin,
   fetchImpl = fetch,
   logger = console,
+  sessionCheckIntervalMs = 3000,
 }) {
   const coreParsed = coreUrl && new URL(coreUrl);
+  const officeOrigin = officePublicOrigin && new URL(officePublicOrigin);
+  if (officeOrigin && (officeOrigin.protocol !== 'https:' || officeOrigin.href !== officeOrigin.origin + '/')) {
+    throw new Error('请填写不含路径的公司工作台 HTTPS 地址');
+  }
   if (!coreParsed && !workPulseCoreUrl) throw new Error('请配置办公入口的核心服务');
-  if (coreParsed && !cookieSecret && !coreProxyToken) throw new Error('请配置办公入口的签名密钥');
-  const key = cookieSecret || (coreProxyToken && hkdfSync('sha256', coreProxyToken, 'dsh-office', 'office_hr:v1', 32));
-  const sign = payload => createHmac('sha256', key).update(payload).digest('base64url');
+  if (coreParsed && !coreProxyToken) throw new Error('请配置办公入口的核心服务身份');
+  const hrSigner = createHrSigner();
 
   const sessionChecks = new Map();
   function verifySession(rawCookie) {
-    if (!rawCookie || !rawCookie.includes('sales_workbench=')) return null;
+    const employeeToken = cookieValue(rawCookie, 'sales_workbench');
+    if (!employeeToken) return null;
     if (!sessionChecks.has(rawCookie)) {
       sessionChecks.set(rawCookie, checkCoreSession(rawCookie).finally(() => sessionChecks.delete(rawCookie)));
     }
@@ -439,7 +482,7 @@ export function createOfficeGateway({
   async function checkCoreSession(rawCookie) {
     try {
       const res = await fetchImpl(`${coreUrl.replace(/\/$/, '')}/internal/office-session`, {
-        method: 'GET',
+        method: 'GET', redirect: 'error', signal: AbortSignal.timeout(5000),
         headers: {
           authorization: `Bearer ${coreProxyToken}`,
           cookie: rawCookie,
@@ -447,50 +490,32 @@ export function createOfficeGateway({
       });
       if (!res.ok) return null;
       const data = await res.json();
-      // Core generates P- employee IDs. Reserve the shared and HR namespaces.
+      // 实例名由核心签发，禁止与大厅和人事命名空间重叠。
       return typeof data?.personId === 'string' && SAFE_PERSON_ID.test(data.personId) &&
-        data.personId !== 'lobby' && !data.personId.startsWith('hr-') ? data : null;
+        data.personId.startsWith('P-') && data.pluginRoles && typeof data.pluginRoles === 'object' ? data : null;
     } catch (err) {
       logger.warn('[office-gateway] session check failed:', err.message);
       return null;
     }
   }
 
-  async function resolveSession(rawCookie) {
-    const sales = await verifySession(rawCookie);
-    if (sales) return sales;
-    const cookies = String(rawCookie || '').split(';').map(c => c.trim()).filter(c => c.startsWith('office_hr='));
-    if (cookies.length !== 1) return null;
-    const match = /^office_hr=([A-Za-z0-9_-]+)\.([A-Za-z0-9_-]{43})$/.exec(cookies[0]);
-    if (!match || !timingSafeEqual(Buffer.from(sign(match[1])), Buffer.from(match[2]))) return null;
-    try {
-      const { id, exp } = JSON.parse(Buffer.from(match[1], 'base64url').toString('utf8'));
-      const personId = hrPersonId(id);
-      return personId && Number.isSafeInteger(exp) && exp > Date.now() / 1000 ? { personId, isAdmin: false } : null;
-    } catch {
-      return null;
+  const resolveSession = verifySession;
+
+  function profile(session, hr = false) {
+    if (hr) {
+      if (!session.pluginRoles?.hr || !session.feishuUserId || !session.tenantId || !session.employee?.name) return null;
+      return { personId: 'hr-' + session.personId, isAdmin: false, plugins: ['hr'],
+        feishuIdentity: { tenant: session.tenantId, user: session.feishuUserId, employeeId: session.personId, publicKey: hrSigner.publicKey } };
     }
+    const plugins = ['sales', 'boss'].filter(id => session.pluginRoles?.[id] && (id !== 'sales' || !session.pendingSteps?.includes('wecom')));
+    return plugins.length ? { personId: session.personId, isAdmin: isOfficeAdmin(session.pluginRoles), plugins,
+      ...(plugins.includes('boss') && session.tenantId && { boardTenant: session.tenantId }) } : null;
   }
 
-  async function confirmHrLogin(instance, headers, host) {
-    const sessionCookie = headers['set-cookie']?.find(c => /^hr_harness_session=[^;]+(?:;|$)/.test(c));
-    if (!sessionCookie) return;
-    const verified = await fetchImpl(`http://127.0.0.1:${instance.port}/hr-archive/api/workbench/session`, {
-      method: 'GET', redirect: 'error', signal: AbortSignal.timeout(8000),
-      headers: { host, cookie: mergeAuthCookie(sessionCookie.split(';')[0], instance.authCookie) },
-    });
-    if (!verified.ok) throw new Error('人事会话核验失败');
-    const { actor } = await verified.json();
-    const id = actor?.id ?? actor?.open_id;
-    if (!hrPersonId(id)) throw new Error('人事账号无效');
-    const payload = Buffer.from(JSON.stringify({
-      id, exp: Math.floor(Date.now() / 1000) + HR_COOKIE_AGE,
-    })).toString('base64url');
-    headers['set-cookie'].push(officeCookie(`${payload}.${sign(payload)}`, HR_COOKIE_AGE));
-  }
-
-  function proxyHttp(req, res, { host, port, cookieHeader, forwardHost, stripAuth = true, confirmLogin }) {
+  function proxyHttp(req, res, { host, port, cookieHeader, forwardHost, stripAuth = true, responseCookies, hrSession }) {
     const headers = { ...req.headers };
+    delete headers[hrIdentityHeader];
+    if (hrSession) headers[hrIdentityHeader] = hrSigner.issue(hrSession, req.headers.cookie, req.method, req.url);
     if (forwardHost) headers.host = forwardHost;
     if (cookieHeader !== undefined) {
       if (cookieHeader) headers.cookie = cookieHeader;
@@ -518,17 +543,8 @@ export function createOfficeGateway({
         if (cleaned) outHeaders['set-cookie'] = cleaned;
         else delete outHeaders['set-cookie'];
       }
-      if (confirmLogin && upRes.statusCode === 200) {
-        try {
-          await confirmHrLogin(confirmLogin, outHeaders, forwardHost);
-        } catch {
-          upRes.resume();
-          res.writeHead(502, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store',
-            'set-cookie': outHeaders['set-cookie'] || [] });
-          res.end(JSON.stringify({ error: '无法确认人事账号，请重新扫码' }));
-          return;
-        }
-      }
+      const cookies = [...(outHeaders['set-cookie'] || []), ...(responseCookies || [])];
+      if (cookies.length) outHeaders['set-cookie'] = cookies;
       res.writeHead(upRes.statusCode || 502, outHeaders);
       upRes.pipe(res);
     });
@@ -537,7 +553,7 @@ export function createOfficeGateway({
       logger.warn('[office-gateway] proxy error:', err.message);
       if (!res.headersSent) {
         res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: '后端工作台暂时不可用，请刷新重试' }));
+        res.end(JSON.stringify({ error: '后端工作台暂时不可用，请刷新重试', code: 'UPSTREAM_UNAVAILABLE' }));
       } else {
         res.destroy();
       }
@@ -550,90 +566,131 @@ export function createOfficeGateway({
     try {
       const path = publicPath(req.url);
       if (path === null) { res.writeHead(404); res.end(); return; }
-      if (await pulseRoute(req, res, path)) return;
-      if (!coreParsed) {
-        if (['/', '/office-login'].includes(path) && req.method === 'GET') {
-          res.writeHead(302, { location: '/work-pulse/auth/start', 'cache-control': 'no-store' });
-        } else res.writeHead(404);
-        res.end();
-        return;
+      if (!coreParsed && !path.startsWith('/work-pulse/api/agent/')) {
+        // 独立设备入口不能凭旧的工作脉搏浏览器会话继续访问公司数据。
+        if (req.method === 'GET' && (['/', '/office-login', '/work-pulse', '/work-pulse/'].includes(path) ||
+            path.startsWith('/work-pulse/auth/')) && officeOrigin && officeOrigin.host !== req.headers.host) {
+          res.writeHead(302, { location: new URL('/work-pulse', officeOrigin).href, 'cache-control': 'no-store' });
+          return res.end();
+        }
+        return errorReply(res, path.startsWith('/work-pulse/api/') ? 401 : 503, 'OFFICE_LOGIN_REQUIRED',
+          '请通过公司工作台进入工作脉搏');
       }
+      if (await pulseRoute(req, res, path)) return;
       const parsed = new URL(req.url || '/', `https://${publicHost || req.headers.host || 'localhost'}`);
       const pathname = parsed.pathname;
 
-      if (pathname === '/office-logout' && req.method === 'GET') {
-        res.writeHead(302, { location: '/office-login', 'set-cookie': officeCookie('', 0), 'cache-control': 'no-store' });
-        res.end();
-        return;
+      const cookies = req.headers.cookie || '';
+      const host = publicHost || req.headers.host;
+      if (['/office-admin', '/office-login', '/office-logout'].includes(pathname) && req.method !== 'GET') {
+        return errorReply(res, 405, 'METHOD_NOT_ALLOWED', '此入口仅支持读取');
       }
-
-      if (pathname === '/office-login' && req.method === 'GET') {
-        const session = await resolveSession(req.headers.cookie);
-        if (session) {
-          res.writeHead(302, { location: sanitizeNextPath(parsed.searchParams.get('next')), 'cache-control': 'no-store' });
-          res.end();
-          return;
-        }
+      if (pathname === HR_DOCUMENT_CALLBACK && req.method === 'GET' && req.headers['sec-fetch-site'] === 'cross-site') {
+        // 首次从飞书返回时浏览器不会携带 Strict 会话。在本站重新导航后再由原插件校验 state 和 PKCE。
+        const nonce = randomUUID();
+        res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store',
+          'referrer-policy': 'no-referrer', 'content-security-policy': `default-src 'none'; script-src 'nonce-${nonce}'; frame-ancestors 'none'; base-uri 'none'` });
+        return res.end(`<!doctype html><meta charset="utf-8"><title>飞书文档授权</title><p>正在核对人事身份…</p><script nonce="${nonce}">location.replace(location.href)</script>`);
+      }
+      const coreTarget = { host: coreParsed.hostname, port: Number(coreParsed.port) || 3093, forwardHost: host };
+      const exclusiveCookies = [
+        officeCookie('office_hr', '', 0), officeCookie('office_workspace', '', 0),
+        'hr_harness_session=; Path=/hr-archive/api; HttpOnly; Secure; SameSite=Strict; Max-Age=0',
+        `hr_feishu_scan=; Path=${HR_AUTH}; HttpOnly; Secure; SameSite=Strict; Max-Age=0`,
+      ];
+      const lobby = () => {
         res.writeHead(200, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
         res.end(renderLoginPage(parsed.searchParams.get('next') || '/'));
-        return;
-      }
-
-      // Pass Feishu QR login endpoints directly to Core so users can sign in before a Harness instance exists.
-      if (FEISHU_AUTH_PATHS.has(pathname) && req.method === 'POST') {
-        proxyHttp(req, res, {
-          host: coreParsed.hostname,
-          port: Number(coreParsed.port) || 3093,
-          forwardHost: publicHost || req.headers.host,
-          stripAuth: false,
+      };
+      if (pathname === '/office-login' && req.method === 'GET') return lobby();
+      if (pathname === '/office-logout' && req.method === 'GET') {
+        const loggedOut = await fetchImpl(new URL('/office-api/logout', coreUrl), {
+          method: 'POST', headers: { cookie: cookies, 'content-type': 'application/json' },
+          body: '{}', redirect: 'error', signal: AbortSignal.timeout(5000),
         });
+        if (!loggedOut.ok && loggedOut.status !== 401) return errorReply(res, 502, 'LOGOUT_FAILED', '暂时无法退出工作台');
+        res.writeHead(302, { location: '/office-login', 'set-cookie': [...loggedOut.headers.getSetCookie(), ...exclusiveCookies],
+          'cache-control': 'no-store' });
+        return res.end();
+      }
+      // 人事插件内原有的退出按钮也撤销本次公司会话。
+      if (pathname === HR_AUTH + '/logout' && req.method === 'POST') {
+        if (req.headers.origin !== 'https://' + host || req.headers['sec-fetch-site'] === 'cross-site') {
+          return errorReply(res, 403, 'INVALID_ORIGIN', '请从公司工作台发起操作');
+        }
+        const result = await fetchImpl(new URL('/office-api/logout', coreUrl), {
+          method: 'POST', headers: { cookie: cookies, 'content-type': 'application/json' }, body: '{}',
+          redirect: 'error', signal: AbortSignal.timeout(5000),
+        });
+        if (!result.ok) return errorReply(res, 502, 'LOGOUT_FAILED', '暂时无法退出工作台');
+        res.writeHead(204, { 'set-cookie': [...result.headers.getSetCookie(), ...exclusiveCookies], 'cache-control': 'no-store' });
+        return res.end();
+      }
+
+      if (pathname.startsWith('/office-api/') || FEISHU_AUTH_PATHS.has(pathname) && req.method === 'POST' ||
+          pathname === '/sales/wecom-return' && req.method === 'GET') {
+        if (req.method === 'POST' && (req.headers['sec-fetch-site'] === 'cross-site' ||
+            req.headers.origin && req.headers.origin !== 'https://' + host)) {
+          return errorReply(res, 403, 'INVALID_ORIGIN', '请从公司工作台发起操作');
+        }
+        // 办公接口只接收浏览器会话，核心对每个管理操作重新鉴权。
+        for (const key of Object.keys(req.headers)) {
+          if (key === 'authorization' || key.startsWith('x-sales-') || key.startsWith('x-forwarded-')) delete req.headers[key];
+        }
+        proxyHttp(req, res, { ...coreTarget, cookieHeader: mergeAuthCookie(cookies),
+          responseCookies: ['/office-api/logout', '/sales/team-api/logout'].includes(pathname) ? exclusiveCookies : undefined });
         return;
       }
 
-      const session = await resolveSession(req.headers.cookie);
+      const session = await resolveSession(cookies);
       if (!session) {
-        if (HR_AUTH_ROUTES.has(`${req.method} ${req.url.split('?')[0]}`)) {
-          const lobby = await pool.ensure({ personId: 'lobby', isAdmin: false });
-          const hrCookies = String(req.headers.cookie || '').split(';').map(c => c.trim())
-            .filter(c => /^(hr_feishu_scan|hr_harness_session)=/.test(c)).join('; ');
-          proxyHttp(req, res, {
-            host: '127.0.0.1', port: lobby.port, forwardHost: publicHost || req.headers.host,
-            cookieHeader: mergeAuthCookie(hrCookies, lobby.authCookie),
-            confirmLogin: pathname === HR_AUTH + '/poll' ? lobby : undefined,
-          });
-          return;
+        if (pathname === '/' && req.method === 'GET') return lobby();
+        if (req.method === 'GET' && (pathname === '/office-admin' || String(req.headers.accept || '').includes('text/html'))) {
+          res.writeHead(302, { location: '/office-login?next=' + encodeURIComponent(sanitizeNextPath(req.url)), 'cache-control': 'no-store' });
+          return res.end();
         }
-        const wantsHtml = req.method === 'GET' && String(req.headers.accept || '').includes('text/html');
-        if (wantsHtml) {
-          const next = sanitizeNextPath(req.url || '/');
-          res.writeHead(302, { location: `/office-login?next=${encodeURIComponent(next)}`, 'cache-control': 'no-store' });
-          res.end();
-        } else {
-          res.writeHead(401, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-          res.end(JSON.stringify({ error: '请用公司的飞书账号扫码登录', code: 'LOGIN_REQUIRED' }));
-        }
-        return;
+        return errorReply(res, 401, 'LOGIN_REQUIRED', '请用公司的飞书账号扫码登录');
       }
-
+      if (pathname === '/office-admin' && req.method === 'GET') {
+        const admin = isOfficeAdmin(session.pluginRoles);
+        const page = admin ? readFileSync(join(HERE, 'office-admin.html')) :
+          '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>无权访问</title><p>你没有公司管理权限，请联系管理员。</p></html>';
+        res.writeHead(admin ? 200 : 403, { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' });
+        return res.end(page);
+      }
       if (pathname === '/office-healthz' && req.method === 'GET') {
         res.writeHead(200, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-        res.end(JSON.stringify({ ok: true, ...pool.stats() }));
-        return;
+        return res.end(JSON.stringify({ ok: true, ...pool.stats() }));
       }
-      const instance = await pool.ensure({ personId: session.personId, isAdmin: Boolean(session.isAdmin) });
-      const mergedCookie = mergeAuthCookie(req.headers.cookie, instance.authCookie);
+      const plugin = pluginForPath(pathname, parsed.searchParams);
+      if (plugin && !session.pluginRoles[plugin]) return errorReply(res, 403, 'PLUGIN_DENIED', `你没有${pluginNames[plugin]}岗位权限，请联系管理员`);
+      if (plugin === 'work-pulse') return errorReply(res, 503, 'PLUGIN_UNAVAILABLE', '工作脉搏核心服务尚未配置');
+      if (plugin === 'sales' && session.pendingSteps?.includes('wecom')) {
+        if (/^\/sales\/team-api\/(?:wecom-(?:start|confirm|status|members|select|connection)|setup|session-info)$/.test(pathname)) {
+          return proxyHttp(req, res, { ...coreTarget, cookieHeader: mergeAuthCookie(cookies) });
+        }
+        if (req.method === 'GET' && pathname === '/sales/team') {
+          res.writeHead(302, { location: '/office-login?step=wecom&next=' + encodeURIComponent(req.url), 'cache-control': 'no-store' });
+          return res.end();
+        }
+        return errorReply(res, 403, 'WECOM_REQUIRED', '请先绑定企业微信工作账号');
+      }
+      const hr = plugin === 'hr' || !plugin && cookieValue(cookies, 'office_workspace') === 'hr' && session.pluginRoles.hr;
+      const identity = profile(session, hr);
+      if (!identity) return errorReply(res, 403, 'PLUGIN_DENIED', '当前账号没有此工作台的权限');
+      const instance = await pool.ensure(identity);
+      const switchTo = plugin === 'sales' || plugin === 'boss' ? plugin : hr ? 'hr' : null;
       proxyHttp(req, res, {
-        host: '127.0.0.1',
-        port: instance.port,
-        cookieHeader: mergedCookie,
-        forwardHost: publicHost || req.headers.host,
-        stripAuth: true,
+        host: '127.0.0.1', port: instance.port, forwardHost: host,
+        cookieHeader: mergeAuthCookie(cookies, instance.authCookie),
+        hrSession: hr && (pathname === '/hr-workbench' || pathname.startsWith('/hr-archive/api/')) ? session : undefined,
+        responseCookies: switchTo && (pathname === '/' || officePlugins.some(p => p.entry === pathname)) ? [officeCookie('office_workspace', switchTo, HR_COOKIE_AGE)] : undefined,
       });
     } catch (err) {
       logger.error('[office-gateway] request error:', err);
       if (!res.headersSent) {
         res.writeHead(502, { 'content-type': 'application/json; charset=utf-8' });
-        res.end(JSON.stringify({ error: '工作台启动中或暂时不可用，请稍后刷新' }));
+        res.end(JSON.stringify({ error: '工作台启动中或暂时不可用，请稍后刷新', code: 'UPSTREAM_UNAVAILABLE' }));
       }
     }
   });
@@ -641,14 +698,22 @@ export function createOfficeGateway({
   server.on('upgrade', async (req, socket, head) => {
     try {
       const path = publicPath(req.url);
-      if (!coreParsed || path === null || /^\/work-pulse\/(?:api|auth)(?:\/|$)/.test(path)) return socket.destroy();
-      const session = await resolveSession(req.headers.cookie);
-      if (!session) {
-        socket.write('HTTP/1.1 401 Unauthorized\r\nConnection: close\r\n\r\n');
-        socket.destroy();
+      if (!coreParsed || path === null || /^\/(?:work-pulse|office-api|office-admin|office-login)(?:\/|$)/.test(path)) return socket.destroy();
+      const cookies = req.headers.cookie;
+      const requestProfile = session => {
+        if (!session) return null;
+        const plugin = pluginForPath(path, new URL(req.url, 'https://localhost').searchParams);
+        if (plugin && (!session.pluginRoles[plugin] || plugin === 'sales' && session.pendingSteps?.includes('wecom'))) return null;
+        const hr = plugin === 'hr' || !plugin && cookieValue(cookies, 'office_workspace') === 'hr';
+        return profile(session, hr);
+      };
+      const session = await resolveSession(cookies);
+      const identity = requestProfile(session);
+      if (!identity) {
+        socket.end(`HTTP/1.1 ${session ? '403 Forbidden' : '401 Unauthorized'}\r\nConnection: close\r\n\r\n`);
         return;
       }
-      const instance = await pool.ensure({ personId: session.personId, isAdmin: Boolean(session.isAdmin) });
+      const instance = await pool.ensure(identity);
       const mergedCookie = mergeAuthCookie(req.headers.cookie, instance.authCookie);
 
       const upstream = net.connect(instance.port, '127.0.0.1', () => {
@@ -657,6 +722,7 @@ export function createOfficeGateway({
         for (let i = 0; i < req.rawHeaders.length; i += 2) {
           const name = req.rawHeaders[i];
           const val = req.rawHeaders[i + 1];
+          if (name.toLowerCase() === hrIdentityHeader) continue;
           if (name.toLowerCase() === 'cookie') {
             headerLines.push(`Cookie: ${mergedCookie}`);
             cookieWritten = true;
@@ -673,6 +739,19 @@ export function createOfficeGateway({
         socket.pipe(upstream);
       });
 
+      // 长连接在离职、退出或改岗后也须断开，即使浏览器没有发起新的 HTTP 请求。
+      let checking = false;
+      const recheck = setInterval(async () => {
+        if (checking) return;
+        checking = true;
+        try {
+          if (JSON.stringify(requestProfile(await resolveSession(cookies))) !== JSON.stringify(identity)) socket.destroy();
+        } catch { socket.destroy(); }
+        finally { checking = false; }
+      }, sessionCheckIntervalMs);
+      recheck.unref();
+      socket.once('close', () => { clearInterval(recheck); upstream.destroy(); });
+      upstream.once('close', () => socket.destroy());
       upstream.on('error', () => socket.destroy());
       socket.on('error', () => upstream.destroy());
     } catch {
@@ -718,6 +797,7 @@ async function main() {
     workPulseCoreUrl,
     workPulseProxyToken,
     publicHost,
+    officePublicOrigin: publicOrigin || undefined,
     pool,
   });
 

@@ -157,7 +157,7 @@ test('agent, OAuth and authenticated APIs reach Core directly with separate head
     const body = Buffer.concat(chunks).toString();
     seen.push({ url: req.url, headers: req.headers, body });
     if (req.url === '/internal/work-pulse/v1/session-exchange') {
-      assert.deepEqual(verify(JSON.parse(body), req.headers), { tenantId, personId: rep.id });
+      assert.deepEqual(verify(JSON.parse(body), req.headers), { tenantId, personId: rep.id, employmentEpoch: 7 });
       res.end(JSON.stringify({ token: 'exchanged', expiresAt: Date.now() + 60000 }));
     } else {
       res.setHeader('set-cookie', ['wp_session=native; HttpOnly', 'office_hr=wrong']);
@@ -169,7 +169,7 @@ test('agent, OAuth and authenticated APIs reach Core directly with separate head
     coreProxyToken: 'gateway', publicHost: 'office.example', fetchImpl: async (url, options) => {
       if (!String(url).startsWith('http://sales.invalid')) return fetch(url, options);
       checks++;
-      return Response.json({ personId: rep.id, tenantId });
+      return Response.json({ personId: rep.id, tenantId, employmentEpoch: 7, pluginRoles: { 'work-pulse': 'employee' } });
     }, pool: { ensure() { ensures++; throw Error('unexpected Harness startup'); } } });
   const origin = await listen(gateway);
   try {
@@ -190,8 +190,9 @@ test('agent, OAuth and authenticated APIs reach Core directly with separate head
       assert.equal((await request(origin, path, 'POST', { cookie: 'sales_workbench=browser' })).status, 404);
     }
     const oauth = await request(origin, '/work-pulse/auth/callback?code=ok&state=bound', 'GET', { cookie: 'wp_oauth=state; sales_workbench=browser' });
-    assert.equal(seen.at(-1).headers.cookie, 'wp_oauth=state');
-    assert.deepEqual(oauth.headers['set-cookie'], ['wp_session=native; HttpOnly']);
+    assert.equal(oauth.status, 302);
+    assert.equal(oauth.headers.location, '/office-login?next=%2Fwork-pulse');
+    assert.equal((await request(origin, '/work-pulse/api/v1/me', 'GET', { cookie: 'wp_session=native' })).status, 401);
     assert.equal(checks, 0);
     assert.equal(ensures, 0);
     assert.equal((await request(origin, '/work-pulse/api/v1/me', 'GET', { 'x-work-pulse-person-id': 'spoof' })).status, 401);
@@ -199,13 +200,16 @@ test('agent, OAuth and authenticated APIs reach Core directly with separate head
     assert.equal(seen.at(-1).headers.authorization, 'Bearer exchanged');
     assert.equal(checks, 1);
     assert.equal(ensures, 0);
-    const standalone = createOfficeGateway({ workPulseCoreUrl });
+    const standalone = createOfficeGateway({ workPulseCoreUrl, officePublicOrigin: 'https://office.example' });
     const standaloneOrigin = await listen(standalone);
     try {
-      assert.equal((await request(standaloneOrigin, '/work-pulse/auth/start')).status, 200);
-      await request(standaloneOrigin, '/work-pulse/api/v1/me', 'GET', { cookie: 'sales_workbench=unused; wp_session=native' });
-      assert.equal(seen.at(-1).headers.cookie, 'wp_session=native');
-      assert.equal(seen.at(-1).headers.authorization, undefined);
+      const handoff = await request(standaloneOrigin, '/work-pulse/auth/start');
+      assert.equal(handoff.status, 302);
+      assert.equal(handoff.headers.location, 'https://office.example/work-pulse');
+      const before = seen.length;
+      assert.equal((await request(standaloneOrigin, '/work-pulse/api/v1/me', 'GET', {
+        cookie: 'sales_workbench=unused; wp_session=native' })).status, 401);
+      assert.equal(seen.length, before);
     } finally { await close(standalone); }
   } finally { await close(gateway); await close(upstream); }
 });

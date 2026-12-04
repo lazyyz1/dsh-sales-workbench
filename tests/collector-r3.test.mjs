@@ -825,10 +825,13 @@ test('offboarding revokes a sales login and device while preserving the customer
   assert.equal(managed.status, 200);
   const person = (await managed.json()).people.find(row => row.id === user.person.id);
   assert.equal(person.status, 'disabled');
-  assert.equal(person.customerCount, 1);
-  assert.equal((await app.request('customers', { user })).status, 401);
+  assert.equal(person.customerCount, 0);
+  assert.equal((await app.request('customers', { user })).status, 403);
   assert.equal((await app.device('policy', {}, token)).status, 401);
-  assert.equal(app.storage.getCustomer(customer).owner_id, user.person.id);
+  const handed = app.storage.getCustomer(customer);
+  assert.equal(handed.owner_id, admin.person.id);
+  assert.equal(handed.body.events[0].fromOwner.id, user.person.id);
+  assert.equal(handed.body.events[0].reason, '销售岗位移除交接');
 });
 
 test('legacy policy keeps update access but denies collection, while exact user ID can verify without outgoing history', async t => {

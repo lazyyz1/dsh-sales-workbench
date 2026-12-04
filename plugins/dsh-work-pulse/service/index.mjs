@@ -47,7 +47,8 @@ export function createWorkPulseCore({
     };
     ctx.auth = createAuth(ctx);
     for (const p of config.profiles ?? []) {
-      if (!store.one('SELECT 1 FROM wp_profiles WHERE tenant_id=? AND person_id=?', p.tenantId, p.personId))
+      if (!store.one('SELECT 1 FROM wp_profiles WHERE tenant_id=? AND person_id=? UNION ALL SELECT 1 FROM wp_offboarding WHERE tenant_id=? AND person_id=?',
+          p.tenantId, p.personId, p.tenantId, p.personId))
         ctx.auth.provision(p);
     }
     ctx.agent = createAgentApi(ctx);
@@ -181,6 +182,7 @@ function handler(core) {
         const identity = await config.verifyInternalRequest?.({ method, path, headers: req.headers, bytes });
         if (!identity?.tenantId || !identity.permissions?.includes(name)) fail(401, 'UNTRUSTED_INTERNAL_REQUEST');
         if (body.tenantId !== undefined && body.tenantId !== identity.tenantId) fail(403, 'OUT_OF_SCOPE');
+        if (name === 'offboard') return send(200, auth.offboard(identity.tenantId, body.personId, body.employmentEpoch, body.detectedAt));
         if (name === 'bot-notes') {
           if (!auth.person(identity.tenantId, body.personId)) fail(403, 'OUT_OF_SCOPE');
           return send(200, tt.botNote(identity.tenantId, body.personId, body));

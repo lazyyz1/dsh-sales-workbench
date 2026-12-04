@@ -54,10 +54,15 @@ export function createReportServices({ gradeView, folder, originalCustomers, wec
     weComName(lead) {
       if (lead.wecom?.memberName) return lead.wecom.memberName;
       if (storage.readOnly) return null;
-      const memberId = lead.wecom?.memberId ||
-        storage.read(db => db.prepare('SELECT wecom_user_id FROM people WHERE id = ?').get(lead.owner?.id)?.wecom_user_id);
-      const name = memberId && storage.doc('wecom-member-names').get(memberId);
-      return typeof name === 'string' && name ? name : null;
+      const corpId = lead.wecom?.corpId;
+      const memberId = lead.wecom?.memberId;
+      const account = storage.read(db => memberId && corpId
+        ? db.prepare("SELECT name, user_id FROM employee_wecom_accounts WHERE corp_id=? AND user_id=? ORDER BY (status='active') DESC,id DESC LIMIT 1")
+          .get(corpId, memberId)
+        : db.prepare("SELECT name, user_id FROM employee_wecom_accounts WHERE employee_id=? AND status='active' AND is_primary=1")
+          .get(lead.wecomOwnerId ?? lead.owner?.id ?? ''));
+      const recorded = (memberId || account?.user_id) && storage.doc('wecom-member-names').get(memberId || account.user_id);
+      return typeof recorded === 'string' && recorded ? recorded : account?.name || null;
     },
     readMessages,
     loadSuggestion(lead) { return gradeSuggestions?.inspect(lead).suggestion; },

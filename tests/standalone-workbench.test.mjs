@@ -309,14 +309,14 @@ test('standalone health reports each subsystem, tracks all timers and releases t
     const state = await response.json();
     assert.deepEqual(state, {
       storage: { status: 'ready' },
-      scheduler: { running: true, timers: ['ai-table-fill', 'ai-table-basics', 'deal-suggest', 'claims-auto',
+      scheduler: { running: true, timers: ['office-offboarding', 'ai-table-fill', 'ai-table-basics', 'deal-suggest', 'claims-auto',
         'audio-transcription', 'collector-after-cutoff', 'first-backfill', 'chat-grading', 'notifications', 'intake', 'daily-upload', 'customer-analysis', 'wecom-sync'], inFlight: 0 },
       wecomSync: { status: 'unconfigured' }, feishu: { mode: 'app', login: 'unconfigured' },
       feishuBot: { mode: 'off', aiMode: 'rules', state: 'off', lastAckAt: null, failures: 0, nextReconnectAt: null, pendingReplies: 0 },
       model: { configured: true },
     });
     assert.doesNotMatch(JSON.stringify(state), /fixture-model-key|fixture-secret/);
-    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [60000, 120000, 300000, 120000, 2000, 60000, 5000, 60000, 15000, 5000, 60000, 10000, 15000]);
+    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [60000, 60000, 120000, 300000, 120000, 2000, 60000, 5000, 60000, 15000, 5000, 60000, 10000, 15000]);
     for (const timer of clock.timers.values()) timer.task();
     await service.stop();
     await service.stop();
@@ -767,7 +767,7 @@ test('Feishu OAuth rejects wrong and expired state and issues the same account s
     profile.tenant_key = company.tenantKey;
     const preDeparture = await begin();
     assert.equal((await cb(preDeparture.state)).status, 200);
-    accounts.directory.offboard(person.id, null, 'wecom-directory', { type: 'delete_user' });
+    accounts.directory.offboard(person.id, null, 'offboarding-revoke', { source: 'feishu-event' });
     assert.equal((await request(gateway.origin, '/sales/team-api/session-info', { headers: { cookie } })).status, 401);
     const departed = await begin();
     assert.equal((await cb(departed.state)).status, 200);
@@ -775,7 +775,7 @@ test('Feishu OAuth rejects wrong and expired state and issues the same account s
     assert.equal(refused.status, 403);
     assert.ok(refused.headers['set-cookie'].every(value => !value.startsWith('sales_workbench=')));
     assert.equal(initializeWorkbench(folder).readFile('sales-accounts.json', {})[person.id], undefined);
-    accounts.directory.manage(person.id, 'fixture-admin', 'enable');
+    accounts.directory.restoreEmployment(person.id, 'feishu-event');
     assert.equal((await post('feishu-poll', preDeparture.cookie)).status, 403);
     const fresh = await begin();
     assert.equal((await cb(fresh.state)).status, 200);
@@ -859,18 +859,21 @@ test('standalone gateway serves Boss Board with scoped team cookies while Harnes
   for (const name of ['', '/board', '/departments', '/departments/sales']) {
     const path = '/internal/boss-board/harness/v1' + name;
     assert.equal((await request(service.origin, path)).status, 401);
-    assert.equal((await request(service.origin, path, { headers: { authorization: 'Bearer ' + proxyToken } })).status, 200);
+    assert.equal((await request(service.origin, path, { headers: { authorization: 'Bearer ' + proxyToken } })).status, 401);
+    assert.equal((await request(service.origin, path, { headers: { authorization: 'Bearer ' + proxyToken, cookie: bossCookie } })).status, 200);
     assert.equal((await request(gateway.origin, path, { headers: { authorization: 'Bearer ' + proxyToken } })).status, 404);
   }
   const proxy = await harness(t, { DSH_SALES_CORE_URL: service.origin, DSH_SALES_CORE_PROXY_TOKEN: proxyToken },
     undefined, { bossBoard: true });
   assert.equal((await request(proxy.origin, paths[0], { headers: { authorization: 'Bearer ' + proxyToken } })).status, 401);
-  assert.equal((await request(proxy.origin, paths[0], { headers: { cookie: 'harness_session=fixture' } })).status, 200);
+  assert.equal((await request(proxy.origin, paths[0], { headers: { cookie: 'harness_session=fixture' } })).status, 401);
+  assert.equal((await request(proxy.origin, paths[0], { headers: { cookie: 'harness_session=fixture; ' + bossCookie } })).status, 200);
   const addressed = await request(proxy.origin, bossSalesPath, { headers: { cookie: hrCookie } });
   assert.equal(addressed.status, 200);
   assert.equal(JSON.parse(addressed.text).status, 'forbidden');
   for (const path of paths) {
-    assert.equal((await proxy.registered.get(path)(routeRequest(path + '?range=week'))).status, 200);
+    assert.equal((await proxy.registered.get(path)(routeRequest(path + '?range=week'))).status, 401);
+    assert.equal((await proxy.registered.get(path)(routeRequest(path + '?range=week', { headers: { cookie: bossCookie } }))).status, 200);
   }
   await service.stop();
   assert.equal((await proxy.registered.get(paths[0])(routeRequest(paths[0]))).status, 503);

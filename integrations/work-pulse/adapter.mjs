@@ -44,15 +44,30 @@ export function createSalesBridge({ salesCoreUrl, token, fetchImpl = fetch }) {
   };
 }
 
-export function verifyGatewayIdentity(token) {
+function verifyBearer(token) {
   if (!/^[A-Za-z0-9_-]{32,256}$/.test(token || '')) throw new Error('Invalid Work Pulse gateway token');
   const expected = Buffer.from('Bearer ' + token);
-  return (body, headers) => {
+  return headers => {
     const actual = Buffer.from(headers.authorization || '');
-    if (actual.length !== expected.length || !timingSafeEqual(actual, expected) ||
-        typeof body.tenantId !== 'string' || typeof body.personId !== 'string') return null;
-    return { tenantId: body.tenantId, personId: body.personId };
+    return actual.length === expected.length && timingSafeEqual(actual, expected);
   };
+}
+
+export function verifyGatewayIdentity(token) {
+  const valid = verifyBearer(token);
+  return (body, headers) => {
+    if (!valid(headers) || typeof body.tenantId !== 'string' || typeof body.personId !== 'string') return null;
+    if (body.employmentEpoch !== undefined && !(Number.isSafeInteger(body.employmentEpoch) && body.employmentEpoch >= 0)) return null;
+    return { tenantId: body.tenantId, personId: body.personId,
+      ...(body.employmentEpoch !== undefined && { employmentEpoch: body.employmentEpoch }) };
+  };
+}
+
+export function verifyOfficeOffboarding(token, tenantId) {
+  const valid = verifyBearer(token);
+  return ({ method, path, headers }) => method === 'POST' && path === '/internal/work-pulse/v1/offboard' &&
+    !headers.cookie && !headers.origin && !headers['sec-fetch-site'] && valid(headers) ?
+    { tenantId, permissions: ['offboard'] } : null;
 }
 
 export async function startIntegratedCore({ env = process.env, logger = console, startServer } = {}) {
@@ -62,6 +77,7 @@ export async function startIntegratedCore({ env = process.env, logger = console,
   if (token && token === env.WORK_PULSE_PROXY_TOKEN) throw new Error('Work Pulse and Sales require distinct credentials');
   const salesBridge = token && createSalesBridge({ token, salesCoreUrl: env.DSH_SALES_CORE_URL || 'http://127.0.0.1:3093' });
   if (salesBridge && !config.tenantId) throw new Error('Binding a Sales bridge requires a tenantId');
+  if (salesBridge) config.verifyInternalRequest = verifyOfficeOffboarding(token, config.tenantId);
   startServer ??= (await import('../../plugins/dsh-work-pulse/service/index.mjs')).startWorkPulseServer;
   const server = await startServer({ host: '127.0.0.1', port: Number(env.WORK_PULSE_PORT || 3494),
     dataDir: env.WORK_PULSE_DATA_DIR || '/var/lib/dsh-work-pulse', config, salesBridge, logger });

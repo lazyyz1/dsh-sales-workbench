@@ -18,11 +18,12 @@ import { employeeMutation, readEmployees } from './employees.mjs'
 import { createEhrAttachments } from './ehr-attachments.mjs'
 import { readMultipart } from './files.mjs'
 import { loadDirectory } from './feishu-directory.mjs'
-import { createFeishuLogin } from './feishu-login.mjs'
+import { createHrVerifier } from './office-proof.mjs'
+import { ensureHrOfficeSchema } from './office-accounts.mjs'
 import { createHrQuery } from './hr-query.mjs'
 import { createCloudQuery } from './hr-cloud-query.mjs'
 import { searchDocumentTemplates } from './review-document.mjs'
-import { logoutHrSession, readIdentityPolicy, resolveIdentity } from './identity.mjs'
+import { readIdentityPolicy, resolveOfficeIdentity, readOfficeSession } from './identity.mjs'
 import { createCashImport, createMaterialImport } from './imports.mjs'
 import { createMorning } from './morning.mjs'
 import { createOnboarding } from './onboarding.mjs'
@@ -99,8 +100,7 @@ function publicActor({ id, name, manage_access, manage_sync, review_employee_imp
 async function sessionResponse(db, identity, services) {
   const workspaceId = await services.reviewTools.workspaceIdentity()
   const workspace = workspaceId ? { hr_ai_workspace_id: workspaceId } : {}
-  if (identity.status !== 200 || !identity.active()) return { body: { available: true, auth_mode: 'feishu', feishu_login_provider: 'hr',
-    feishu_login_configured: services.login.configured, accounts: [], actor: null, ...workspace } }
+  if (!identity.active()) return fail(403, '当前员工的人事权限已变更')
   const accounts = db.prepare('SELECT actor_id AS id, name FROM access_accounts WHERE enabled=1 ORDER BY actor_id').all()
   return { body: { available: true, auth_mode: 'feishu', accounts, actor: publicActor(identity.actor, Boolean(workspaceId)), access_check_seconds: 30, ...workspace } }
 }
@@ -136,27 +136,22 @@ function employeeHistory(db, identity, employee) {
   })
 }
 
-async function handle(db, mapping, services, protocol, request, peer) {
+export async function handleHrRequest(db, mapping, services, protocol, request, peer) {
   const url = new URL(request.url, 'http://localhost')
   const { pathname, searchParams } = url
+  const identity = resolveOfficeIdentity(db, mapping, services.verify(request), readOfficeSession(request,
+    process.env.DSH_SALES_CORE_URL, process.env.DSH_SALES_CORE_PROXY_TOKEN))
+  if (identity.status !== 200) return fail(identity.status, identity.detail)
   if (request.method === 'GET' && pathname === '/hr-workbench') return redirect('/?panel=hr-workbench')
   if (request.method === 'GET' && pathname === `${api}/auth/feishu/login`) return redirect('/hr-workbench')
   if (request.method === 'GET' && pathname === root + '/hr-documents/authorize/callback' && services.cloudGrant.enabled) {
     return services.cloudGrant.page(searchParams)
   }
   if (request.method === 'POST' && !allowsWrite(request, protocol, services.publicOrigin)) return fail(403, '请从工作台页面发起操作')
-  if (request.method === 'POST') {
-    const secure = protocol === 'https:' || Boolean(services.publicOrigin)
-    const cookie = request.headers.cookie ?? ''
-    if (pathname === `${api}/auth/feishu/start`) return services.login.route('start', cookie, secure)
-    if (pathname === `${api}/auth/feishu/poll`) return services.login.route('poll', cookie, secure)
-    if (pathname === `${api}/auth/feishu/logout`) return {
-      status: 204, headers: { 'Set-Cookie': logoutHrSession(db, mapping, cookie, secure) },
-    }
+  if ([`${api}/auth/feishu/start`, `${api}/auth/feishu/poll`, `${api}/auth/feishu/logout`].includes(pathname)) {
+    return fail(410, '请使用公司工作台的统一登录和退出入口')
   }
-  const identity = resolveIdentity(request.headers.cookie ?? '', db, mapping)
   if (request.method === 'GET' && pathname === session) return sessionResponse(db, identity, services)
-  if (identity.status !== 200) return { status: identity.status, body: { detail: identity.detail } }
   if (request.method === 'GET' && pathname === `${api}/data`) return { body: readWorkbench(db) }
   if (request.method === 'GET' && pathname === api + '/audit') return auditHistory(db, identity, searchParams)
   if (request.method === 'GET' && pathname === root + '/employees') {
@@ -173,9 +168,8 @@ async function handle(db, mapping, services, protocol, request, peer) {
   const path = pathname.slice(root.length)
   const accessPath = api + '/access', employees = root + '/employees'
   if (isPath(accessPath)) {
-    const body = request.method === 'POST' ? await readJson(request) : {}
-    if (!body) return fail(422, '请提交有效的角色信息')
-    return services.access(identity, request.method, pathname.slice(accessPath.length), searchParams, body)
+    if (request.method !== 'GET' || pathname !== accessPath) return fail(403, '请在公司管理页分配员工的人事岗位')
+    return services.access(identity, 'GET', '', searchParams, {})
   }
   if (isPath(employees)) {
     const suffix = pathname.slice(employees.length)
@@ -185,7 +179,7 @@ async function handle(db, mapping, services, protocol, request, peer) {
     if (intake || workbook || mutation) {
       const body = request.method === 'POST' ? intake || suffix === '/imports' ? await readMultipart(request) : await readJson(request) : {}
       if (!body) return fail(422, '请核对提交的档案或文件')
-      if (!identity.active()) return fail(401, '请重新登录')
+      if (!await identity.revalidate()) return fail(401, '公司工作台会话或人事权限已失效')
       if (intake && request.method === 'POST') return services.employeeIntake(identity, intake[1], body)
       if (workbook) return services.employeeImports(identity, request.method, suffix, searchParams, body)
       return employeeMutation(db, identity, services.reminders, request.method, suffix, body)
@@ -195,14 +189,14 @@ async function handle(db, mapping, services, protocol, request, peer) {
   if (isPath(rosterImport)) {
     const body = request.method === 'POST' ? path.endsWith('/file') ? await readMultipart(request, 512 * 1024) : await readJson(request) : {}
     if (!body) return fail(422, '请核对飞书导入材料')
-    if (!identity.active()) return fail(401, '请重新登录')
+    if (!await identity.revalidate()) return fail(401, '公司工作台会话或人事权限已失效')
     return services.onboardingFeishu(identity, request.method, pathname.slice(rosterImport.length), body)
   }
   const cloudPrefix = root + '/hr-documents'
   if (isPath(cloudPrefix)) {
     const body = request.method === 'POST' ? await readJson(request) : {}
     if (!body) return fail(422, '请提交有效的云文档操作')
-    if (!identity.active()) return fail(401, '请重新登录')
+    if (!await identity.revalidate()) return fail(401, '公司工作台会话或人事权限已失效')
     if (services.cloudGrant.enabled && pathname === cloudPrefix + '/authorize' && request.method === 'GET') return services.cloudGrant.start(identity)
     if (services.cloudGrant.enabled && pathname === cloudPrefix + '/authorize/finish' && request.method === 'POST') return services.cloudGrant.finish(identity, body)
     return services.cloudLinks(identity, request.method, pathname.slice(cloudPrefix.length), searchParams, body)
@@ -212,12 +206,12 @@ async function handle(db, mapping, services, protocol, request, peer) {
     const body = request.method === 'POST' ? await readJson(request, pathname === ai + '/review' && identity.actor.view_sensitive
       ? 14 * 1024 * 1024 : undefined) : {}
     if (!body) return fail(422, '请提交有效的审核信息')
-    if (!identity.active()) return fail(401, '请重新登录')
+    if (!await identity.revalidate()) return fail(401, '公司工作台会话或人事权限已失效')
     if (pathname === ai + '/bind' && request.method === 'POST') {
       // Published 0.2.2-rc.3 admits HTTP peers through the connection service.
       const admission = peer === undefined ? services.getConnection()?.admit?.(request) : null
       if (!peer && !admission?.peer) return fail(admission?.rejection ?? 401, '请先登录 Harness')
-      return services.reviewTools.bind(identity, peer ?? admission.peer, request.headers.cookie ?? '', body)
+      return services.reviewTools.bind(identity, peer ?? admission.peer, body)
     }
     if (pathname === ai + '/review' && request.method === 'POST' && identifier(body.id) &&
         db.prepare("SELECT 1 FROM hr_ai_reviews WHERE id=? AND kind='contract_template'").get(body.id)) {
@@ -230,7 +224,7 @@ async function handle(db, mapping, services, protocol, request, peer) {
     const start = path.endsWith('/archive/start')
     const body = request.method === 'POST' && !start ? await readMultipart(request) : {}
     if (!body) return fail(422, '请核对补录资料')
-    if (!identity.active()) return fail(401, '请重新登录')
+    if (!await identity.revalidate()) return fail(401, '公司工作台会话或人事权限已失效')
     const result = await services.wordDrafts.route(identity, request.method, pathname.slice(wordDrafts.length), searchParams, body, services.reviews.startWord)
     return start && result.status === 200 && request.headers.accept?.includes('text/html') ? redirect('/?panel=hr-workbench&confirmations=1') : result
   }
@@ -244,7 +238,7 @@ async function handle(db, mapping, services, protocol, request, peer) {
       isPath(templates) && (pathname === templates || path.endsWith('/replace')))
     const body = request.method === 'POST' ? multipart ? await readMultipart(request) : await readJson(request) : {}
     if (!body) return fail(422, multipart ? '请选择格式正确且不超过 10 MB 的上传文件' : '提交内容必须为有效的 JSON 对象')
-    if (!identity.active()) return fail(401, '请重新登录')
+    if (!await identity.revalidate()) return fail(401, '公司工作台会话或人事权限已失效')
     if (request.method === 'POST' && path === '/workbench/cash/scan') return services.scanner.read(identity, body, 'invoice')
     if (importRoute && request.method === 'POST') return (importRoute[1] === 'cash/import' ? services.cashImport : services.materialImport)(identity, importRoute[2], body)
     if (isPath(cash)) return services.cash(identity, request.method, pathname.slice(cash.length), searchParams, body)
@@ -261,7 +255,7 @@ async function handle(db, mapping, services, protocol, request, peer) {
   if (isPath(roster) || isPath(attendance) || isPath(morning) || isPath(tasks) || pathname === api + '/materials/gaps') {
     const body = request.method === 'POST' ? await readJson(request) : {}
     if (!body) return fail(422, '提交内容必须为有效的 JSON 对象')
-    if (!identity.active()) return fail(401, '请重新登录')
+    if (!await identity.revalidate()) return fail(401, '公司工作台会话或人事权限已失效')
     if (isPath(roster)) return services.roster.route(identity, request.method, pathname.slice(roster.length), searchParams, body)
     if (isPath(attendance)) return attendanceRoute(db, services.weekdays, identity, request.method, pathname.slice(attendance.length), searchParams, body)
     if (isPath(morning) || pathname === api + '/materials/gaps') {
@@ -282,6 +276,15 @@ export function apply(ctx, config) {
     if (typeof config?.database !== 'string' || !isAbsolute(config.database)) throw new Error('请提供现有人事 SQLite 的绝对路径')
     const weekdays = parseWeekdays(config.weekdays ?? '1-5')
     if (!weekdays) throw new Error('请核对考勤默认工作日设置')
+    // 老板实例只装载部门快照，保留原看板的租户和范围检查。
+    if (process.env.DSH_OFFICE_HR_BOARD_ONLY === '1') {
+      const boardDb = new DatabaseSync(config.database, { readOnly: true })
+      try {
+        const policy = readIdentityPolicy(boardDb, config.identityFile, process.env.DSH_OFFICE_HR_TENANT)
+        const unmount = mountBoard(createBoardProvider(boardDb, weekdays, policy.tenantId))
+        return () => { unmount(); boardDb.close() }
+      } catch (error) { boardDb.close(); throw error }
+    }
     const publicOrigin = config.publicOrigin && URL.parse(config.publicOrigin)
     if (config.publicOrigin && (!publicOrigin || publicOrigin.protocol !== 'https:' || publicOrigin.href !== publicOrigin.origin + '/')) {
       throw new Error('请填写不含路径的工作台 HTTPS 来源')
@@ -291,16 +294,21 @@ export function apply(ctx, config) {
     }
     const db = new DatabaseSync(config.database, { open: false, timeout: 5_000 })
     const existing = new DatabaseSync(config.database, { readOnly: true })
+    const tenant = process.env.DSH_OFFICE_HR_TENANT
+    const userId = process.env.DSH_OFFICE_HR_USER
+    const employeeId = process.env.DSH_OFFICE_HR_EMPLOYEE
+    const publicKey = process.env.DSH_OFFICE_HR_PUBLIC_KEY
     let mapping
+    let verify
     try {
+      if (!tenant || !userId || !employeeId || !publicKey) throw new Error('请通过公司网关启动人事实例以验证员工身份')
+      verify = createHrVerifier({ tenant, userId, employeeId, publicKey })
       if (existing.prepare('PRAGMA user_version').get().user_version !== 36) throw new Error('当前人事插件需要版本为 36 的工作台数据库')
-      mapping = readIdentityPolicy(existing, config.identityFile)
+      mapping = readIdentityPolicy(existing, config.identityFile, tenant)
     } finally {
       existing.close()
     }
-    const hrLoginSecret = process.env[config.loginSecretEnvironment ?? 'HR_LOGIN_FEISHU_APP_SECRET']
-    const hrApp = hrLoginSecret ? { tenantId: mapping.tenantId, appId: mapping.appId, appSecret: hrLoginSecret } : null
-    const directory = loadDirectory(config, mapping.tenantId, fetch, hrApp)
+    const directory = loadDirectory({ ...config, ehrUseHrLoginApp: false }, mapping.tenantId)
     db.open()
     const shutdown = new AbortController()
     const protocol = ctx.webServer.protocol || 'http:'
@@ -310,7 +318,7 @@ export function apply(ctx, config) {
     let timer
     const scheduled = new Map()
     const handler = (request, response, peer) => {
-      const job = handle(db, mapping, services, protocol, request, peer).then(result => {
+      const job = handleHrRequest(db, mapping, services, protocol, request, peer).then(result => {
         if (!response.destroyed) reply(response, result)
       }).catch(error => {
         if (response.destroyed) return
@@ -323,7 +331,7 @@ export function apply(ctx, config) {
     const disposers = []
     try {
       installCipher(db, config.keyFile)
-      const login = createFeishuLogin(db, mapping, hrLoginSecret, shutdown.signal)
+      ensureHrOfficeSchema(db)
       const reminders = createReminders(db, config, mapping)
       const roster = createRoster(db, directory, mapping.tenantId, shutdown.signal, reminders)
       const morning = createMorning(db, config.morningConfig ?? join(dirname(config.database), 'morning-report.json'), weekdays, shutdown.signal)
@@ -331,14 +339,9 @@ export function apply(ctx, config) {
       const onboarding = createOnboarding(db, config, reminders, directory.sourceKey)
       if (config.cloudSyncFile && !isAbsolute(config.cloudSyncFile)) throw new Error('请提供云文档同步配置的绝对路径')
       const cloudSyncFile = config.cloudSyncFile ?? join(dirname(config.database), 'cloud-sync.json')
-      const cloudSource = config.cloudConfig ?? (config.cloudUseHrLoginApp
-        ? { appId: mapping.appId, tenantId: mapping.tenantId, appSecret: hrLoginSecret }
-        : config.ehrConfig)
+      const cloudSource = config.cloudConfig ?? config.ehrConfig
       const cloudTransport = createCloudTransport(cloudSource, mapping.tenantId, shutdown.signal)
-      const accessDirectory = config.accessDepartments && hrLoginSecret ? createCloudTransport({
-        appId: mapping.appId, tenantId: mapping.tenantId, appSecret: hrLoginSecret,
-      }, mapping.tenantId, shutdown.signal) : null
-      const access = createAccessManagement(db, mapping, accessDirectory, config.accessDepartments)
+      const access = createAccessManagement(db, mapping, null)
       const cloud = createCloudService(db, cloudTransport, { cloudSyncFile }, shutdown.signal)
       const cloudGrant = createCloudGrant(db, cloudTransport, config)
       const cloudLinks = createCloudLinks(db, cloud, cloudSyncFile, cloudGrant.enabled)
@@ -349,7 +352,7 @@ export function apply(ctx, config) {
       const ehrAttachments = createEhrAttachments(db, directory, config.ehrRemoteAttachments, shutdown.signal)
       const templateReview = createTemplateReview(db)
       const reviews = createReviews(db, weekdays, config, { onboarding, wordDrafts, cloudAi })
-      const reviewTools = createReviewTools(ctx, db, mapping, reviews, config.aiWorkspace, {
+      const reviewTools = createReviewTools(ctx, db, reviews, config.aiWorkspace, {
         onboarding: onboarding.configured, cloud: cloudAi.configured,
         query: createHrQuery(db, weekdays, cloudTransport, config.cloudDocumentScopes, {
           source: directory.sourceKey, attachments: config.ehrRemoteAttachments ? ehrAttachments : undefined,
@@ -359,7 +362,7 @@ export function apply(ctx, config) {
         generateWord: wordDrafts.generate, templateReview: templateReview.startConversation,
       })
       const scanner = createScanner(config, shutdown.signal)
-      services = { directory, roster, morning, weekdays, login, access, reminders, publicOrigin: publicOrigin?.origin, cash: createCash(db),
+      services = { directory, roster, morning, weekdays, verify, access, reminders, publicOrigin: publicOrigin?.origin, cash: createCash(db),
         ehrAttachments,
         employeeIntake: createEmployeeIntake(db, reminders, scanner), employeeImports: createEmployeeImports(db, reminders, directory),
         cashImport: createCashImport(db), materialImport: createMaterialImport(db), proofs: createProofs(db),

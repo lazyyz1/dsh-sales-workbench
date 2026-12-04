@@ -110,7 +110,7 @@ export function createNotificationServices({ gradeOf, folder, companyIdentity, r
   }
   const gatewayOrigin = () => gatewayConfig()?.origin?.origin || '';
   const isBoss = person => accounts.rolesFor(person).some(role => ['boss', 'admin'].includes(role));
-  const canReceiveCustomer = person => person && !['disabled', 'dismissed'].includes(person.status) &&
+  const canReceiveCustomer = person => person?.status === 'active' && !person.sales_removed &&
     can(actorContext(person.id, accounts.rolesFor(person)), 'customers:read');
   const notificationConfig = () => {
     const config = readSyncConfig();
@@ -145,18 +145,18 @@ export function createNotificationServices({ gradeOf, folder, companyIdentity, r
     recipients: {
       circuitAdmins() {
         return accounts.members().filter(person => {
-          if (person.status !== 'active' || person.feishu_tenant !== companyIdentity()?.tenantKey) return false;
+          if (person.status !== 'active' || person.sales_removed || person.feishu_tenant !== companyIdentity()?.tenantKey) return false;
           const actor = actorContext(person.id, accounts.rolesFor(person));
           return can(actor, 'people:manage') || can(actor, 'settings:manage');
         }).map(person => person.id);
       },
       admins() {
-        return accounts.members().filter(person => isBoss(person) && person.status === 'active' &&
+        return accounts.members().filter(person => isBoss(person) && person.status === 'active' && !person.sales_removed &&
           person.feishu_tenant === companyIdentity()?.tenantKey &&
           !['pending-verify', 'mismatch'].includes(wecomBindingStatus(person))).map(person => person.id);
       },
       groupAdmins() {
-        return accounts.members().filter(person => person.status === 'active' && person.feishu_tenant === companyIdentity()?.tenantKey &&
+        return accounts.members().filter(person => person.status === 'active' && !person.sales_removed && person.feishu_tenant === companyIdentity()?.tenantKey &&
           accounts.rolesFor(person).some(role => ['boss', 'admin', 'owner', 'manager', 'sales_manager'].includes(role))).map(person => person.id);
       },
       byWeCom(corpId, userId) {
@@ -165,11 +165,11 @@ export function createNotificationServices({ gradeOf, folder, companyIdentity, r
       },
       forLead(lead, corpId) {
         const person = accounts.directory?.get(lead?.owner?.id ?? '');
-        return canReceiveCustomer(person) && person.wecom_corp_id === corpId ? person.id : '';
+        return canReceiveCustomer(person) && person.wecomAccounts.some(account => account.corpId === corpId) ? person.id : '';
       },
       toWeCom(id, corpId) {
         const person = accounts.directory?.get(id);
-        return canReceiveCustomer(person) && person.wecom_corp_id === corpId ? person.wecom_user_id : '';
+        return canReceiveCustomer(person) ? person.wecomAccounts.find(account => account.corpId === corpId && account.bindingStatus === 'verified')?.userId || '' : '';
       },
       canReceiveCustomer: id => canReceiveCustomer(accounts.directory?.get(id)),
       canReceiveTeam: id => {
@@ -180,7 +180,7 @@ export function createNotificationServices({ gradeOf, folder, companyIdentity, r
     knownMembers(corpId) {
       const state = readWeComSyncState();
       return [...(state.members || []), ...Object.values(state.seen || {}).map(row => row.owner),
-        ...accounts.members().filter(person => person.wecom_corp_id === corpId).map(person => person.wecom_user_id)];
+        ...accounts.members().flatMap(person => person.wecomAccounts.filter(account => account.corpId === corpId).map(account => account.userId))];
     },
   });
   function settingsView() {
@@ -258,7 +258,7 @@ export function createNotificationServices({ gradeOf, folder, companyIdentity, r
     throw new RequestError(400, '请选择有效的通知设置操作');
   }
   async function modelPaused({ pauseMs }) {
-    const admins = accounts.members().filter(person => can(actorContext(person.id, accounts.rolesFor(person)), 'settings:manage') && person.status === 'active' &&
+    const admins = accounts.members().filter(person => can(actorContext(person.id, accounts.rolesFor(person)), 'settings:manage') && person.status === 'active' && !person.sales_removed &&
       person.feishu_tenant === companyIdentity()?.tenantKey);
     const results = await Promise.allSettled(admins.map(person => feishu.send({
       type: 'model-paused', lead: '', batch: String(now()), recipient: person.id,
@@ -268,7 +268,7 @@ export function createNotificationServices({ gradeOf, folder, companyIdentity, r
   }
   async function firstBackfillReady(batch) {
     const { totals, grades, pipeline } = batch.report;
-    const admins = accounts.members().filter(p => p.status === 'active' && p.feishu_tenant === batch.tenant &&
+    const admins = accounts.members().filter(p => p.status === 'active' && !p.sales_removed && p.feishu_tenant === batch.tenant &&
       accounts.rolesFor(p).includes('admin') && can(actorContext(p.id, accounts.rolesFor(p)), 'settings:manage'));
     const content = ['**首次导入完成报告**', batch.report.personName + ' · 历史截至 ' + batch.report.cutoffDate,
       '客户 ' + totals.total + ' 位，其中 S 级 ' + grades.S + ' 位、A 级 ' + grades.A + ' 位。',

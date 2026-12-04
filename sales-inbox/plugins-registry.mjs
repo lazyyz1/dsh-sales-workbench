@@ -1,0 +1,69 @@
+export const offboardingActions = Object.freeze({ session: 'revoke-session', devices: 'revoke-devices',
+  accounts: 'unbind-wecom', customers: 'transfer-customers', inheritance: 'wecom-inherit' });
+const { session, devices, accounts, customers, inheritance } = offboardingActions;
+
+// 岗位卡同时定义登录入口、额外步骤和旧角色到岗位角色的映射。
+export const officePlugins = [
+  { id: 'sales', name: '销售', description: '跟进客户、查看会话和销售日报', entry: '/sales/team', status: 'ready',
+    access: { admin: ['admin', 'super_admin'], manager: ['manager', 'owner', 'sales_manager', 'boss'], sales: ['sales', 'sales_rep'] },
+    steps: ['wecom'], roles: ['admin', 'manager', 'sales'],
+    offboard: [session, devices, accounts, customers, inheritance] },
+  { id: 'hr', name: '人事', description: '维护员工档案、考勤和人事任务', entry: '/hr-workbench', status: 'ready',
+    roleSource: 'access_accounts', access: {}, steps: [], roles: ['admin', 'reviewer', 'staff'], offboard: [session] },
+  { id: 'boss', name: '老板看板', description: '按权限查看各部门经营数据', entry: '/boss-board', status: 'ready',
+    access: { boss: ['boss', 'super_admin', 'admin', 'owner', 'manager'], hr: ['hr_admin'] },
+    steps: [], roles: ['boss', 'hr'], offboard: [session] },
+  { id: 'work-pulse', name: '工作脉搏', description: '查看工作记录和部门进展', entry: '/work-pulse', status: 'ready',
+    access: { admin: ['admin', 'super_admin'], boss: ['boss', 'owner'], manager: ['manager', 'sales_manager'],
+      employee: ['sales_rep', 'sales', 'am_rep', 'production_rep', 'hr_admin'] },
+    steps: [], roles: ['admin', 'boss', 'manager', 'employee'], offboard: [session] },
+  { id: 'company', name: '公司管理', description: '管理员工、企微工作账号和离职交接', entry: '/office-admin', status: 'ready',
+    access: { admin: ['platform_admin', 'super_admin'] }, steps: [], roles: ['admin', 'sales_admin'], offboard: [session] },
+  { id: 'finance', name: '财务', description: '财务工作台筹备中', entry: '', status: 'soon',
+    access: {}, steps: [], roles: [], offboard: [] },
+];
+
+export function employeeOffboardActions(roles, hasSalesAssets) {
+  // 先调岗再离职的员工，也要处理调岗前留下的客户、设备或账号。
+  const cards = officePlugins.filter(plugin => plugin.roles.includes(roles[plugin.id]) || (plugin.id === 'sales' && hasSalesAssets));
+  return [...new Set([session, ...cards.flatMap(plugin => plugin.offboard)])];
+}
+
+export function publicPlugins() {
+  return officePlugins.map(({ id, name, description, status, steps }) => ({ id, name, description, status, steps }));
+}
+
+export function configuredOfficeRoles(person, officeConfig) {
+  if (!person || !officeConfig) return {};
+  const own = (object, key) => object && typeof key === 'string' && Object.hasOwn(object, key) ? object[key] : undefined;
+  const byTenant = own(own(officeConfig, 'feishuRoles'), person.feishu_tenant);
+  return { ...own(byTenant, person.feishu_user_id), ...own(own(officeConfig, 'employeeRoles'), person.id) };
+}
+
+export function pluginRolesFor(person, assignedRoles, officeConfig = {}, hrRole) {
+  if (!person || person.status !== 'active' || person.placeholder || person.roster_dismissed) return {};
+  const assigned = assignedRoles ?? [person.role];
+  const configured = configuredOfficeRoles(person, officeConfig);
+  const roles = {};
+  for (const plugin of officePlugins) {
+    if (plugin.status !== 'ready') continue;
+    if (plugin.roleSource === 'access_accounts') {
+      if (plugin.roles.includes(hrRole)) roles[plugin.id] = hrRole;
+      continue;
+    }
+    if (plugin.id === 'sales' && person.sales_removed) continue;
+    const mapped = Object.entries(plugin.access).find(([, sources]) => sources.some(role => assigned.includes(role)))?.[0];
+    const role = Object.hasOwn(configured, plugin.id) ? configured[plugin.id] : mapped;
+    if (plugin.roles.includes(role)) roles[plugin.id] = role;
+  }
+  // 销售超级管理员可以进管理页处理销售业务；授予人事权限需要独立的公司管理员授权。
+  if (roles.sales === 'admin' && !roles.company) roles.company = 'sales_admin';
+  return roles;
+}
+
+export function allowedPlugins(roles) {
+  return officePlugins.filter(plugin => plugin.status === 'ready' && plugin.roles.includes(roles?.[plugin.id]))
+    .map(({ id, name, entry, status }) => ({ id, name, entry, status }));
+}
+
+export const isOfficeAdmin = roles => roles?.sales === 'admin' || roles?.company === 'admin';

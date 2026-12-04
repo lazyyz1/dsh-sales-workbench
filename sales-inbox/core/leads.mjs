@@ -1,4 +1,5 @@
 import { createHash, timingSafeEqual } from 'node:crypto';
+import { salesRosterStatus } from '../sales-role.mjs';
 import { storeLead, WorkbenchStorageError } from '../store/index.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
 import { manualGradeLocked } from '../sales-grading.mjs';
@@ -11,6 +12,7 @@ import { isRetired } from '../retired-tables.mjs';
 import { purchasePlanApplies } from '../purchase-grading.mjs';
 import { customerTransfers } from '../customer-transfers.mjs';
 import { projectionValue } from '../store/projection.mjs';
+import { handoffCustomer, transferCustomerBatch } from './customer-handoff.mjs';
 
 export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig, chatGrading,
   chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
@@ -21,7 +23,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
   const includeDailyLead = isMasterCustomer;
   const supported = id => isWeComCustomerId(id) || isLocalWeComCustomerId(id);
   const resolveOwner = (corpId, memberId, name) => {
-    const person = accounts.directory.forWeCom(corpId, memberId, name || '企微成员');
+    const person = accounts.directory.leadOwner(corpId, memberId, name || '企微成员');
     return { id: person.id, name: person.name };
   };
   let refreshingLeadData = false;
@@ -47,9 +49,10 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     for (const member of accounts?.mappedMembers(wecomLoginConfig().corpId) || []) people.set(member.id, member);
     // 客户和交接记录可能引用已离开名单的人，以人员目录的最新状态为准。
     return [...people.values()].map(person => {
-      const status = accounts?.directory?.get(person.id)?.status;
+      const member = accounts?.directory?.get(person.id);
+      const status = salesRosterStatus(member);
       return status && person.status !== status ? { ...person, status } : person;
-    }).filter(person => person.status !== 'dismissed' && (includeDisabled || person.status !== 'disabled'));
+    }).filter(person => !person.id.startsWith('unclaimed-') && !['dismissed','placeholder'].includes(person.status) && (includeDisabled || person.status !== 'disabled'));
   }
 
   function projectLead(lead, events = []) {
@@ -89,24 +92,6 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     return storage.updateCustomer(id, current => mutate(projectLead(current))).body;
   }
 
-  function handoff(session, lead, person) {
-    const owner = { id: person.id, name: person.name };
-    const at = new Date(now()).toISOString();
-    const eventId = 'handoff-' + crypto.randomUUID();
-    const updated = updateLead(lead.id, current => ({ ...current, owner,
-      initialOwnerId: current.initialOwnerId ?? current.owner.id,
-      ...(current.wecom?.externalId && !current.wecom.local ? {
-        wecomOwnerId: current.wecomOwnerId ?? current.owner.id,
-      } : {}),
-      events: [{ id: eventId, type: 'handoff', at, actor: session.person.name,
-        employeeId: session.person.id, fromOwner: current.owner, toOwner: owner,
-        text: '客户转交至 ' + owner.name }, ...(current.events || [])],
-    }));
-    publish?.('sales.customer-transferred', eventId,
-      { customerId: lead.id, fromOwner: lead.owner.id, toOwner: person.id, realActorId: session.person.id, at });
-    return updated;
-  }
-
   function transferCustomer(session, { action, customerId, id, fromId }) {
     return storage.transaction(() => {
       accounts.requireAdmin(session);
@@ -114,19 +99,28 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       const person = accounts.directory.get(id);
       if (person?.status !== 'active' || !person.wecom_user_id) throw new RequestError(409, '请选择已绑定企微的在职人员');
       if (action === 'transfer-all') {
-        if (typeof fromId !== 'string' || !['disabled', 'dismissed'].includes(accounts.directory.get(fromId)?.status)) {
+        const previous = typeof fromId === 'string' && accounts.directory.get(fromId);
+        if (!previous || (!previous.sales_removed && !['disabled', 'dismissed'].includes(previous.status))) {
           throw new RequestError(409, '仅可批量转交已离职或已移出人员的客户');
         }
         if (!accounts.rolesFor(person).some(role => ['sales', 'sales_rep'].includes(role))) {
           throw new RequestError(409, '请选择在职销售接手客户');
         }
         const customers = storage.listCustomers({ ownerId: fromId });
-        for (const row of customers) handoff(session, row.body, person);
-        return customers.length;
+        // 允许管理员改派刚自动接手的原批客户，跳过已经单独移交或另行接管的客户。
+        const batch = previous.sales_removed && storage.doc('sales-role-last-handoff').get(fromId);
+        if (batch && batch.epoch === previous.sales_epoch && batch.successorId !== id) {
+          for (const key of batch.customerIds) {
+            const row = storage.getCustomer(key);
+            const last = row?.body.events?.find(e => e.type === 'handoff');
+            if (row?.owner_id === batch.successorId && last?.reason === '销售岗位移除交接' && last.fromOwner?.id === fromId) customers.push(row);
+          }
+        }
+        return transferCustomerBatch({ storage, rows: customers, person, actor: session.person, now, publish, project: projectLead });
       }
       const lead = getLead(customerId);
       if (!lead?.owner?.id) throw new RequestError(404, '找不到此客户');
-      return lead.owner.id === id ? lead : handoff(session, lead, person);
+      return lead.owner.id === id ? lead : handoffCustomer({ storage, lead, person, actor: session.person, now, publish, project: projectLead });
     });
   }
 
@@ -235,7 +229,8 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     for (const item of leads) {
       if (item.owner) owners.set(item.owner.id, item.owner);
     }
-    const agents = [...owners.values()].filter(person => accounts?.directory?.get(person.id)?.status !== 'dismissed');
+    const agents = [...owners.values()].filter(person => !person.id?.startsWith('unclaimed-') &&
+      !['disabled', 'dismissed', 'placeholder'].includes(salesRosterStatus(accounts?.directory?.get(person.id))));
     return { lead: projectCustomer(lead), leads: projectCustomers(leads), agents, chatWorkspaceReady: true,
       upgradeMessage: storage.peopleUnavailable ? storage.unavailable().message : undefined,
       localIdentityPending: leads.filter(item => isLocalWeComCustomerId(item.id)).length,
@@ -467,7 +462,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
             const lead = storeLead(storage, body.id, current => {
               if ((!current?.wecom && !isLocalWeComCustomerId(body.id)) || !current?.owner ||
                   current.owner.id !== body.actor) throw new RequestError(403, '请切换为企微接待人。');
-              if (['disabled', 'dismissed'].includes(accounts.directory?.get(current.owner.id)?.status)) {
+              if (current.owner.id.startsWith('unclaimed-') || ['disabled','dismissed','placeholder'].includes(salesRosterStatus(accounts.directory?.get(current.owner.id)))) {
                 throw new RequestError(403, '该客户负责人已不在销售名单，请先转交客户。');
               }
               if (body.action === 'sync') return undefined;
@@ -494,7 +489,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
 
   const wecomRows = () => load().filter(lead => lead.wecom?.externalId && !lead.wecom.local)
     .map(lead => ({ corpId: lead.wecom.corpId, externalId: lead.wecom.externalId,
-      memberId: accounts.directory?.get(lead.wecomOwnerId ?? lead.owner?.id)?.wecom_user_id ?? lead.wecom.memberId,
+      memberId: lead.wecom.memberId ?? accounts.directory?.get(lead.wecomOwnerId ?? lead.owner?.id)?.wecomAccounts[0]?.userId,
       ownerId: lead.wecomOwnerId ?? lead.owner?.id, removed: Boolean(lead.wecom.removed),
       matchingClues: Boolean(lead.wecom.name) && Array.isArray(lead.wecom.remark_mobiles) }));
 
@@ -504,7 +499,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     routes };
 }
 
-export function createLeadCallback({ load, payload, wecomWorker, importWeCom, changeWeComLifecycle, wecomRows,
+export function createLeadCallback({ load, payload, wecomWorker, importWeCom, changeWeComLifecycle, wecomRows, discoverMembers,
   withLeadRefresh, collectLeadChanges, syncWeComLead, analyzeLeads, readMessages, hasModel, customerAnalysis,
   repairEnvironment, connections, archive, logger, now, portraitAcceptance = false, intakeAllowed = () => true }) {
   return async request => {
@@ -519,6 +514,13 @@ export function createLeadCallback({ load, payload, wecomWorker, importWeCom, ch
     }
     const body = await readBody(request);
     if (!body || typeof body !== 'object') throw new RequestError(400, '提交内容格式有误');
+    if (body.action === 'wecom-directory') {
+      if (!worker) throw new RequestError(403, '请通过公司企微同步器更新通讯录');
+      if (!intakeAllowed()) throw new RequestError(409, '常驻进线待管理员确认');
+      if (!Array.isArray(body.members) || body.members.length > 100) throw new RequestError(400, '企微成员列表无效');
+      discoverMembers(body.corpId, body.members);
+      return reply(200, { ok: true });
+    }
     const leads = load();
     const at = new Date(now()).toISOString();
     if (body.action === 'wecom-import') {

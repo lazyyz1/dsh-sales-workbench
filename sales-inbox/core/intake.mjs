@@ -3,7 +3,7 @@ import { contactImport, createWeComContactApi, matchingClues } from '../wecom-co
 import { validWeComId, weComCustomerId } from '../wecom-leads.mjs';
 import { auditPerson } from '../people.mjs';
 
-export function createIntake({ storage, readSyncConfig, leads, directory, fetchImpl, now }) {
+export function createIntake({ storage, readSyncConfig, leads, directory, offboarding, fetchImpl, now }) {
   const queue = storage.doc('wecom-callback-events');
   let busy = false;
   let client;
@@ -11,23 +11,26 @@ export function createIntake({ storage, readSyncConfig, leads, directory, fetchI
     storage.transaction(() => {
       if (!queue.get(event.id)) queue.set(event.id, { event, next: now(), attempts: 0 });
     });
+    if (event.type === 'delete_user' && !queue.get(event.id)?.doneAt) {
+      offboarding.wecomDeleted(event);
+      queue.set(event.id, { event, doneAt: now() });
+    }
   } });
 
   async function process(event, api) {
     const { id, corpId, type, externalId, memberId } = event;
     const at = new Date(event.occurred * 1000).toISOString();
     if (!externalId) {
+      if (type === 'delete_user') {
+        offboarding.wecomDeleted(event);
+        queue.set(id, { event, doneAt: now() });
+        return;
+      }
       storage.transaction(() => storage.read(db => {
-        const person = type === 'delete_user' ? directory.bindingOwner(corpId, memberId)
-          : directory.forWeCom(corpId, memberId, event.name || memberId);
+        const person = directory.forWeCom(corpId, memberId, event.name || memberId);
         const detail = { type, memberId, eventId: id, occurredAt: at,
           ...(validWeComId(event.newMemberId) ? { newMemberId: event.newMemberId } : {}) };
-        if (person && type === 'delete_user') {
-          directory.offboard(person.id, null, 'wecom-directory', detail);
-        } else if (person) {
-          if (type === 'update_user' && event.name && person.status === 'pending-login') {
-          db.prepare('UPDATE people SET name = ?, updated_at = ? WHERE id = ?').run(event.name.slice(0, 200), at, person.id);
-          }
+        if (person?.id?.startsWith('P-')) {
           auditPerson(db, person.id, null, 'wecom-directory', at, detail);
         }
         queue.set(id, { event, doneAt: now() });

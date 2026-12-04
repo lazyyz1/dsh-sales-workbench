@@ -508,7 +508,8 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
 
       const tenantCorp = authorized?.row.corpId || corpId();
       const inCorp = lead => !tenantCorp || (!isWeComCustomerId(lead.id) && lead.wecom?.corpId == null) || lead.wecom?.corpId === tenantCorp;
-      const leads = withDatabase(db, () => leadsFor(actor.owner).filter(lead => lead.owner?.id === actor.owner && inCorp(lead)));
+      const leads = withDatabase(db, () => leadsFor(actor.owner).filter(lead => lead.owner?.id === actor.owner && inCorp(lead) &&
+        (!authorized?.row?.userId || !lead.wecom?.memberId || authorized.row.userId === lead.wecom.memberId)));
       const targetProblem = id => {
         const target = withDatabase(db, () => leadsFor('manager').find(lead => lead.id === id && inCorp(lead)));
         return target?.owner?.id && target.owner.id !== actor.owner

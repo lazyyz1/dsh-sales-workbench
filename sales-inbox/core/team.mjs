@@ -111,6 +111,8 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
       return reply(403, { error: '企微回调地址或来源无效' });
     }
     const check = !url.search;
+    const office = !check && await wecomLogin.officeCallback?.(url);
+    if (office) return office;
     const accepted = !check && await wecomLogin.complete(url);
     const headers = {
       'Content-Type': 'text/html; charset=utf-8', 'Cache-Control': 'no-store', 'Referrer-Policy': 'no-referrer',

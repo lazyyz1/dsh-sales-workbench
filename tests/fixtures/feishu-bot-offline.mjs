@@ -37,6 +37,10 @@ export function memoryStorage(t) {
     sqlite: true, readOnly: false,
     doc(namespace) {
       return {
+        entries() {
+          return db.prepare('SELECT key, body FROM documents WHERE namespace = ? ORDER BY rowid').all(namespace)
+            .map(row => [row.key, JSON.parse(row.body)]);
+        },
         get(key) { const row = db.prepare('SELECT body FROM documents WHERE namespace = ? AND key = ?').get(namespace, key); return row && JSON.parse(row.body); },
         set(key, value) {
           db.prepare(`INSERT INTO documents VALUES (?, ?, ?, 1, '') ON CONFLICT DO UPDATE SET body = excluded.body`)

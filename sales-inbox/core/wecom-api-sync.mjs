@@ -1,6 +1,6 @@
 import { createWeComSync } from '../wecom-sync.mjs';
 
-export function createWeComApiSync({ readConfig, listLeads, ingestNewCustomer, applyLifecycle, storage,
+export function createWeComApiSync({ readConfig, discoverMembers, listLeads, ingestNewCustomer, applyLifecycle, storage,
   fetchImpl, logger, now, enabled }) {
   const states = storage.doc('wecom-api-sync');
   let current, inFlight, lastPoll, errorCode, due = 0;
@@ -29,6 +29,7 @@ export function createWeComApiSync({ readConfig, listLeads, ingestNewCustomer, a
       const intakeSince = Number.isFinite(Date.parse(config.intakeSince)) ? config.intakeSince : undefined;
       current = { key, sync: createWeComSync({
         config, fetchImpl, now, intakeSince, strictRemoval: true, recoverSinceOnBaseline: true, listLeads,
+        discoverMembers: discoverMembers && ((corpId, members) => { ensureCurrent(); discoverMembers(corpId, members); }),
         ingestNewCustomer(body) { ensureCurrent(); return ingestNewCustomer(body, new Date(now()).toISOString()); },
         applyLifecycle(body) { ensureCurrent(); return applyLifecycle(body, new Date(now()).toISOString()); },
         persistence: {

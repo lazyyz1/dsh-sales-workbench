@@ -68,25 +68,36 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   const installCode = id => id + '.' + createHmac('sha256', installKey).update(id).digest('base64url');
   const installerUrl = id => '/sales/team-api/collector?installer=' + encodeURIComponent(id);
   const nameKey = row => JSON.stringify([row.personId, row.corpId, row.userId]);
-  const identityFor = person => ({ personId: person.id, tenant: person.feishu_tenant,
-    corpId: person.wecom_corp_id, userId: person.wecom_user_id });
+  function identityFor(person, userId) {
+    if (!person) throw new RequestError(409, '请先使用员工身份登录');
+    const accounts = person.wecomAccounts ?? [{ corpId: person.wecom_corp_id, userId: person.wecom_user_id,
+      primary: true, bindingStatus: wecomBindingStatus(person) }];
+    const selected = accounts.find(account => (!corpId() || account.corpId === corpId()) &&
+      (userId == null ? account.primary : account.userId === userId));
+    if (!selected?.userId) throw new RequestError(409, userId == null ? '请先绑定企业微信' : '请选择自己名下有效的企业微信账号');
+    if (selected.bindingStatus === 'mismatch') throw new RequestError(409, wecomMismatchMessage);
+    return { personId: person.id, tenant: person.feishu_tenant, corpId: selected.corpId, userId: selected.userId };
+  }
   function current(row) {
     if (!row || row.revokedAt != null) return false;
     const person = directory?.get(row.personId);
+    const ownsAccount = person?.wecomAccounts ? person.wecomAccounts.some(account => account.corpId === row.corpId && account.userId === row.userId)
+      : person?.wecom_corp_id === row.corpId && person?.wecom_user_id === row.userId;
     return Boolean(row.tenant === tenant() && person?.status === 'active' && person.feishu_tenant === row.tenant &&
-      (!corpId() || row.corpId === corpId()) && person.wecom_corp_id === row.corpId && person.wecom_user_id === row.userId);
+      (!corpId() || row.corpId === corpId()) && ownsAccount);
   }
 
-  function issue(person, installSession) {
+  function issue(person, installSession, userId) {
     return storage.transaction(() => {
+      const selection = identityFor(person, userId);
       for (const [id, row] of records.entries()) {
         if (row.pairedAt == null && !row.signingKey && (row.expiresAt <= now() ||
-          installSession && row.installSession === installSession && row.personId === person.id)) records.delete(id);
+          installSession && row.installSession === installSession && row.personId === person.id &&
+            row.corpId === selection.corpId && row.userId === selection.userId)) records.delete(id);
       }
       const id = randomUUID();
       const code = installSession ? installCode(id) : id + '.' + random();
-      const row = { personId: person.id, tenant: person.feishu_tenant, corpId: person.wecom_corp_id,
-        userId: person.wecom_user_id, expiresAt: now() + pairingLifetime, code: hash(code),
+      const row = { ...selection, expiresAt: now() + pairingLifetime, code: hash(code),
         ...(installSession && { installSession }) };
       if (!row.corpId || !row.userId || !current(row)) throw new RequestError(409, '请先绑定企业微信');
       records.set(id, row);
@@ -131,7 +142,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     });
   }
 
-  function pairing(id, personId, confirm = false, sessionKey) {
+  function pairing(id, personId, confirm = false, sessionKey, userId) {
     const operation = () => {
       const existing = idPattern.test(id || '') && records.get(id);
       if (existing?.signingKey) {
@@ -143,17 +154,20 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         row.installSession && row.installSession !== sessionKey) throw new RequestError(404, '找不到这台待配对的电脑');
       if (confirm && !row.signingKey) {
         const person = directory.get(personId);
-        if (!person?.wecom_user_id || wecomBindingStatus(person) === 'mismatch' || !current(identityFor(person))) {
+        if (row.userId && userId != null && row.userId !== userId) throw new RequestError(409, '配对码属于另一个企微账号');
+        const selected = identityFor(person, row.userId || userId);
+        if (!current(selected)) {
           throw new RequestError(409, '请先选定你的企业微信账号');
         }
         const time = now();
         for (const [otherId, other] of records.entries()) {
           if (otherId === id || !other.signingKey || other.revokedAt != null || other.personId !== person.id ||
-              other.tenant !== person.feishu_tenant || other.name !== row.name) continue;
+              other.tenant !== person.feishu_tenant || other.name !== row.name ||
+              other.corpId !== selected.corpId || other.userId !== selected.userId) continue;
           if (other.circuitBreaker?.tripped) throw new RequestError(409, '这台电脑已触发安全熔断，请先联系管理员排查并解除熔断。');
           if (other.firstSuccessAt == null && other.lastSuccessAt == null) records.set(otherId, revokeDevice(other, time));
         }
-        records.set(id, { ...row, anonymous: false, ...identityFor(person), code: null, signingKey: random(), pairedAt: time, state: 'waiting-import',
+        records.set(id, { ...row, ...selected, anonymous: false, code: null, signingKey: random(), pairedAt: time, state: 'waiting-import',
           ...(row.installSession && { expiresAt: time + pairingLifetime }) });
         if (row.anonymous) anonymous.delete(id);
       }
@@ -182,6 +196,10 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
 
   const revoked = () => new RequestError(401, '令牌被吊销', { code: 'DEVICE_REVOKED' });
   const invalidToken = () => new RequestError(401, '设备凭据无效', { code: 'INVALID_DEVICE_TOKEN' });
+  function bindingFor(person, row) {
+    return person?.wecomAccounts ? person.wecomAccounts.find(account => account.corpId === row.corpId && account.userId === row.userId)?.bindingStatus
+      : wecomBindingStatus(person);
+  }
   function authenticate(header) {
     const parts = /^Bearer ([a-f0-9-]{36})\.([A-Za-z0-9_-]{43})\.([A-Za-z0-9_-]{43})$/.exec(header || '');
     if (!parts) throw invalidToken();
@@ -190,7 +208,10 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     if (row?.revokedAt != null) throw revoked();
     if (!row?.signingKey || !equal(row.nonce, hash(nonce)) || !equal(signature(id, row, nonce), check)) throw invalidToken();
     if (!current(row)) throw revoked();
-    const person = directory.get(row.personId);
+    const employee = directory.get(row.personId);
+    const account = employee.wecomAccounts?.find(account => account.corpId === row.corpId && account.userId === row.userId);
+    const person = account ? { ...employee, wecom_corp_id: account.corpId, wecom_user_id: account.userId,
+      wecom_binding_status: account.bindingStatus } : employee;
     return { id, person, row, actor: { tenant: row.tenant, employee: row.personId, owner: row.personId,
       name: person.name, deviceId: id, assertCurrent() {
         const active = authenticate(header);
@@ -220,7 +241,7 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     return records.entries().filter(([, row]) => row.tenant === tenantKey && row.signingKey && current(row))
       .map(([id, row]) => ({ id, person: row.personId, name: row.name, source: row.verifiedSource || null, corpId: row.corpId, userId: row.userId,
         online: !deviceOffline(row), state: row.circuitBreaker?.tripped ? 'circuit-open' : row.state || 'pairing',
-        wecomState: wecomBindingStatus(directory.get(row.personId)), pairedAt: row.pairedAt, heartbeat: heartbeatAt(row) }))
+        wecomState: bindingFor(directory.get(row.personId), row), pairedAt: row.pairedAt, heartbeat: heartbeatAt(row) }))
       .sort((a, b) => Number(b.online) - Number(a.online) || b.heartbeat - a.heartbeat || a.id.localeCompare(b.id));
   }
 
@@ -367,10 +388,12 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   function rejectSource(auth, interval, lockBinding) {
     return storage.transaction(() => {
       const result = report(auth, { state: 'wrong-account', uploaded: 0, pendingClaim: 0 }, interval);
-      if (lockBinding && wecomBindingStatus(directory.get(auth.person.id)) === 'pending-verify') {
+      if (lockBinding && bindingFor(directory.get(auth.person.id), auth.row) === 'pending-verify') {
         directory.setBindingStatus(auth.person.id, auth.person.id, 'mismatch', { deviceId: auth.id });
         for (const [id, row] of records.entries()) {
-          if (row.personId === auth.person.id) records.set(id, { ...row, verifiedState: false, evidenceCutoffAt: null });
+          if (row.personId === auth.person.id && row.corpId === auth.row.corpId && row.userId === auth.row.userId) {
+            records.set(id, { ...row, verifiedState: false, evidenceCutoffAt: null, lastSuccessAt: null });
+          }
         }
       }
       return result;
@@ -406,10 +429,10 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       if (success && (active.circuitBreaker?.tripped || globalBreakerFor(active.tenant)?.tripped)) {
         return reply({ ok: true, ...circuitStatus(active.tenant, active), dailyReady: false });
       }
+      const binding = bindingFor(person, active);
+      if (success && binding === 'mismatch') throw new RequestError(403, wecomMismatchMessage);
       const replay = firstBackfill?.replay(auth, body);
       if (replay) return reply(replay);
-      const binding = wecomBindingStatus(person);
-      if (success && binding === 'mismatch') throw new RequestError(403, wecomMismatchMessage);
       if (success && (!active.verifiedState || active.verifiedUntil <= now() || !Number.isFinite(active.verifiedAt))) {
         throw new RequestError(403, '请重新核对本机企业微信账号', { code: 'VERIFICATION_EXPIRED' });
       }
@@ -590,17 +613,19 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     return list;
   }
 
-  function evidence(tenantKey) {
+  function evidence(tenantKey, account) {
     const latest = new Map();
-    const tripped = new Map(trippedDevices(tenantKey).map(row => [row.personId, row.circuitBreaker]));
+    const inScope = row => !account || (row.corpId === account.corpId && row.userId === account.userId);
+    const tripped = new Map(trippedDevices(tenantKey).filter(device => inScope(records.get(device.id))).map(row => [row.personId, row.circuitBreaker]));
     const globalBreaker = globalBreakerFor(tenantKey);
     for (const [, row] of records.entries()) {
-      if (row.tenant !== tenantKey || !row.signingKey && row.pairedAt == null) continue;
+      if (row.tenant !== tenantKey || !inScope(row) || !row.signingKey && row.pairedAt == null) continue;
       const authorized = current(row);
-      const lastSuccessAt = authorized ? row.lastSuccessAt || 0 : 0;
+      const verified = authorized && bindingFor(directory.get(row.personId), row) === 'verified';
+      const lastSuccessAt = verified ? row.lastSuccessAt || 0 : 0;
       const lastReportAt = row.lastReportAt ?? row.pairedAt;
       const lastHeartbeatAt = heartbeatAt(row);
-      const evidenceCutoffAt = authorized ? row.evidenceCutoffAt ?? null : null;
+      const evidenceCutoffAt = verified ? row.evidenceCutoffAt ?? null : null;
       const previous = latest.get(row.personId);
       if (previous && (previous.paired && !authorized ||
         previous.paired === authorized && ((previous.evidenceCutoffAt || 0) > (evidenceCutoffAt || 0) ||
@@ -677,23 +702,22 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     throw new RequestError(503, invalidPackage.message);
   }
 
-  function download(person) {
+  function download(person, userId) {
     const availability = downloadStatus();
     if (availability.state !== 'ready') throw new RequestError(503, availability.message);
     const origin = publicOrigin();
     const row = release();
     if (!row) throw new RequestError(503, invalidPackage.message);
     const zip = readRelease(row);
-    const config = { origin, pairingCode: issue(person), tls: row.staffInstaller === 1 || releaseKey ? publicTls() : undefined,
+    const config = { origin, pairingCode: issue(person, undefined, userId), tls: row.staffInstaller === 1 || releaseKey ? publicTls() : undefined,
       ...(releaseKey && { releasePublicKey }) };
     return zipResponse(addCollectorConfig(zip, config), true);
   }
-  function prepareInstaller(person, sessionKey) {
+  function prepareInstaller(person, sessionKey, userId) {
     const availability = downloadStatus();
     if (!availability.inlineInstaller) throw new RequestError(503, availability.message || '单文件安装器尚未发布，请下载 ZIP 安装包。');
     if (!sessionKey) throw new RequestError(401, '请重新登录销售工作台');
-    if (wecomBindingStatus(person) === 'mismatch') throw new RequestError(409, wecomMismatchMessage);
-    const id = issue(person, sessionKey).split('.')[0];
+    const id = issue(person, sessionKey, userId).split('.')[0];
     return { id, url: installerUrl(id) };
   }
 

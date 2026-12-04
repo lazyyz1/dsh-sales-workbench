@@ -56,7 +56,7 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
       }
       const policy = firstBackfill?.policy(auth);
       if (['other-device', 'organising', 'ready-for-review'].includes(policy?.firstState)) throw new RequestError(409, '请等待首次整理完成');
-      if (policy?.firstState === 'collecting' && firstBackfill.get(auth.row.tenant, auth.person.id)?.device !== auth.id) {
+      if (policy?.firstState === 'collecting' && firstBackfill.get(auth.row.tenant, auth.person.id, auth.row)?.device !== auth.id) {
         throw new RequestError(409, '请重新核验配对电脑');
       }
       if (policy?.firstState === 'collecting' && payload.action === 'batch' &&
@@ -66,7 +66,7 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
       const response = await localWeCom.onboard(new Request(request.url, { method: 'POST',
         headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }), {
         ...auth.actor,
-        firstBatch: policy?.firstState === 'collecting' ? firstBackfill.get(auth.row.tenant, auth.person.id)?.id : undefined,
+        firstBatch: policy?.firstState === 'collecting' ? firstBackfill.get(auth.row.tenant, auth.person.id, auth.row)?.id : undefined,
         assertCurrent() {
           const current = auth.actor.assertCurrent();
           if (wecomBindingStatus(current.person) === 'mismatch') {
@@ -86,7 +86,8 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
       if (response.ok && payload.action === 'confirm') devices.confirmSource(auth);
       return response;
     }
-    const leads = () => ownedLeadsFor(auth.person.id).filter(lead => lead.wecom?.corpId === auth.row.corpId);
+    const leads = () => ownedLeadsFor(auth.person.id).filter(lead => lead.wecom?.corpId === auth.row.corpId &&
+      (!lead.wecom.memberId || lead.wecom.memberId === auth.row.userId));
     if (body?.action === 'policy') {
       const cfg = collectorPolicyConfig();
       const interval = intervalFor(leads());
@@ -173,7 +174,7 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
     if (request.method === 'GET') {
       if (bindingRequired && (!isAdmin || id || url.searchParams.has('installer') || url.searchParams.get('download') === '1')) return bindingRequired();
       if (url.searchParams.has('installer')) return devices.downloadInstaller(url.searchParams.get('installer'), person, sessionKey);
-      if (url.searchParams.get('download') === '1') return devices.download(person);
+      if (url.searchParams.get('download') === '1') return devices.download(person, url.searchParams.get('userId'));
       if (id) return json(devices.pairing(id, person.id, false, sessionKey));
       return browserState(person, isAdmin);
     }
@@ -198,9 +199,9 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
       return json({ ...browserPayload(person, isAdmin), manualCollection }, 202);
     }
     if (bindingRequired) return bindingRequired();
-    if (body?.action === 'download') return devices.download(person);
-    if (body?.action === 'prepare-install') return json(devices.prepareInstaller(person, sessionKey), 201);
-    if (body?.action === 'pair') return json(devices.pairing(body.id, person.id, true, sessionKey));
+    if (body?.action === 'download') return devices.download(person, body.userId);
+    if (body?.action === 'prepare-install') return json(devices.prepareInstaller(person, sessionKey, body.userId), 201);
+    if (body?.action === 'pair') return json(devices.pairing(body.id, person.id, true, sessionKey, body.userId));
     if (body?.action === 'confirm-account') {
       devices.approveAccount(person.id, body.id, body.challenge);
       return json({ devices: devices.list(person.id), installation: devices.downloadStatus() });

@@ -52,7 +52,9 @@ function rewrite(folder, links) {
     if (db.prepare('SELECT 1 FROM workbench_migrations WHERE name = ?').get(peopleMigration)) {
       return { alreadyApplied: true, before: aliases, after: db.prepare('SELECT count(*) n FROM people').get().n,
         pending: db.prepare("SELECT count(*) n FROM people WHERE status = 'pending-login'").get().n,
-        unverifiedWeCom: db.prepare('SELECT count(*) n FROM people WHERE wecom_user_id IS NULL').get().n };
+        unverifiedWeCom: db.prepare(`SELECT count(*) AS n FROM people p
+          WHERE NOT EXISTS (SELECT 1 FROM employee_wecom_accounts w WHERE w.employee_id=p.id)
+            AND NOT EXISTS (SELECT 1 FROM unclaimed_wecom_accounts u WHERE u.owner_key=p.id)`).get().n };
     }
     return immediate(db, () => {
       const at = stamp();

@@ -183,7 +183,7 @@ export function readSalesGateway(file) {
 }
 
 export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, upstream = 'http://127.0.0.1:3083',
-  fetchImpl = fetch, allowFeishuCallback = false, signedCallback = () => undefined, now = Date.now }) {
+  fetchImpl = fetch, allowFeishuCallback = false, signedCallback = () => undefined, officeOrigins = [], now = Date.now }) {
   const loginAllowed = rateLimit(now, { limit: 12, capacity: 2048, duration: 60000 });
   const gzipAssets = new Map();
   const options = { requestTimeout: 150000, headersTimeout: 8000, keepAliveTimeout: 5000 };
@@ -296,6 +296,14 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         redirect: 'manual', signal: AbortSignal.timeout(upload ? 150000 : 90000),
       }, { peer: ip, publicUrl: url });
       if (upload && !req.complete) req.resume();
+      if (isWecomReturn && result.status === 303) {
+        const target = URL.parse(result.headers.get('location') || '');
+        if (target && [config.origin.origin, ...officeOrigins].includes(target.origin) &&
+            !target.username && !target.password && ['/office-api/wecom/finish', '/office-login'].includes(target.pathname)) {
+          res.writeHead(303, { ...responseHeaders, location: target.href });
+          return res.end();
+        }
+      }
       if (result.status >= 300 && result.status < 400 && !(staticPath && result.status === 304)) {
         return reply(res, 502, '销售工作台暂不可用');
       }

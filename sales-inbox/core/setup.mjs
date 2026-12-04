@@ -330,8 +330,8 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
             if (signal.aborted) throw error;
           }
         }
-        const known = new Map(accounts.members().filter(row => row.wecom_corp_id === worker.corpId && row.status !== 'disabled')
-          .map(row => [row.wecom_user_id, row.wecom_name || row.name]));
+        const known = new Map(accounts.members().filter(row => row.status === 'active').flatMap(row =>
+          row.wecomAccounts.filter(account => account.corpId === worker.corpId).map(account => [account.userId, account.name || row.name])));
         const state = readSyncState();
         for (const userId of state.members || []) if (!known.has(userId)) known.set(userId, state.memberNames?.[userId] || userId);
         const authorized = new Set(result.follow_user);

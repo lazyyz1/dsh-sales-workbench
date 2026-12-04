@@ -31,6 +31,7 @@ function fixture(t, { maxPerTick = 1 } = {}) {
   const records = new Map();
   const calls = [];
   const posts = [];
+  const directoryObservations = [];
   const warnings = [];
   const logs = [];
   const sleeps = [];
@@ -48,6 +49,11 @@ function fixture(t, { maxPerTick = 1 } = {}) {
         assert.equal(opts.headers['x-sales-pilot'], createHash('sha256').update('sales-wecom-import:' + secret).digest('hex'));
         if (!opts.method) return Response.json({ leads: [...records.values()].map(lead => ({ ...lead.wecom, ownerId: lead.owner.id })) });
         const body = JSON.parse(opts.body);
+        if (body.action === 'wecom-directory') {
+          assert.equal(body.corpId, corpId);
+          directoryObservations.push(body.members);
+          return Response.json({ ok: true });
+        }
         posts.push(body);
         const existing = records.get(body.externalId);
         try {
@@ -79,7 +85,7 @@ function fixture(t, { maxPerTick = 1 } = {}) {
       return Response.json({ errcode: 0, name: '员工 ' + user });
     },
   };
-  return { folder, configPath, statePath, state, lists, details, records, calls, posts, warnings, logs, sleeps,
+  return { folder, configPath, statePath, state, lists, details, records, calls, posts, directoryObservations, warnings, logs, sleeps,
     create: () => createWeComSync({ config, statePath, ...overrides }),
     cli: (args, extra = {}) => runWeComSync(['--config', configPath, '--state', statePath, ...args], { ...overrides, ...extra }),
     clock: value => { now = Date.parse(value); }, loseReply: predicate => { replyLost = predicate; } };
@@ -98,6 +104,7 @@ test('resident intake imports new customers in time order and skips pre-resume a
   env.details.set('earlier', [follow('a', timestamp('08:40'))]);
   env.details.set('before-window', [follow('a', timestamp('07:55'))]);
   await env.cli(['--once', '--intake-since', since]);
+  assert.deepEqual(env.directoryObservations, [[{ userId: 'a', name: '员工 a' }, { userId: 'b', name: '员工 b' }]]);
   assert.deepEqual(env.posts.map(row => [row.action, row.externalId]), [['wecom-import','earlier'],['wecom-import','later']]);
   assert.equal(env.state().seen['before-window'].baseline, true);
   await env.cli(['--once', '--intake-since', since]);

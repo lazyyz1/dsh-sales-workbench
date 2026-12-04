@@ -17,6 +17,7 @@ import { verifyDpapi } from '../sales-inbox/core/wecom-environment.mjs';
 import { createSalesAccounts, createSalesTeam } from '../sales-inbox/sales-accounts.mjs';
 import { createCollectorDevices } from '../sales-inbox/collector-devices.mjs';
 import { createCollectorRoutes } from '../sales-inbox/core/collector-routes.mjs';
+import { collectorDeviceProtocolVersion, collectorProtocolVersion } from '../sales-inbox/collector/protocol.mjs';
 import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { createSalesDaily } from '../sales-inbox/sales-daily.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
@@ -338,35 +339,37 @@ test('revocation rolls back on audit failure, rejects in-flight device and brows
   const browserWrite = team(openTeam('daily', seller.cookie, {}));
   const deviceWrite = team(new Request(publicOrigin + '/sales/team-api/collector-device', { method: 'POST',
     headers: { authorization: device.header, 'content-type': 'application/json' },
-    body: JSON.stringify({ action: 'onboard', payload: { action: 'confirm', source, collectorProtocolVersion: 2 } }),
+    body: JSON.stringify({ action: 'onboard', collectorProtocolVersion: collectorDeviceProtocolVersion,
+      payload: { action: 'confirm', source, collectorProtocolVersion } }),
   }));
   await Promise.all([browserStarted.promise, deviceReached.promise]);
   storage.transaction(() => storage.read(db => db.exec(
-    "CREATE TRIGGER m1a_audit_failure BEFORE INSERT ON people_events WHEN NEW.type = 'disable' BEGIN SELECT RAISE(ABORT, 'audit failure'); END")));
+    "CREATE TRIGGER m1a_audit_failure BEFORE INSERT ON people_events WHEN NEW.type = 'sales-disable' BEGIN SELECT RAISE(ABORT, 'audit failure'); END")));
   assert.throws(() => accounts.manage(session(admin.cookie), seller.id, 'disable'), /audit failure/);
   assert.equal(directory.get(seller.id).status, 'active');
   assert.equal(session(secondCookie).person.id, seller.id);
   assert.equal(devices.authenticate(device.header).id, device.id);
   storage.transaction(() => storage.read(db => db.exec('DROP TRIGGER m1a_audit_failure')));
   accounts.manage(session(admin.cookie), seller.id, 'disable');
-  assert.equal(directory.get(seller.id).status, 'disabled');
-  assert.equal(session(seller.cookie), null);
-  assert.equal(session(secondCookie), null);
-  assert.equal(signin('sales'), null);
+  assert.equal(directory.get(seller.id).status, 'active');
+  assert.equal(directory.get(seller.id).salesStatus, 'removed');
+  assert.equal(session(seller.cookie).salesRevoked, true);
+  assert.equal(session(secondCookie).salesRevoked, true);
+  assert.equal(signin('sales').status, 200);
   assert.equal(storage.doc('collector-devices').get(device.id).signingKey, undefined);
   assert.ok(storage.doc('collector-devices').get(pending.id).revokedAt != null);
   assert.throws(() => accounts.manage(session(admin.cookie), admin.id, 'disable'), { status: 409 });
   accounts.manage(session(admin.cookie), seller.id, 'enable');
   bodyGate.resolve();
-  await assert.rejects(browserWrite, { status: 401 });
+  await assert.rejects(browserWrite, { status: 403 });
   await assert.rejects(deviceWrite, { status: 401 });
   assert.equal(actualWrite.get('should-not-exist'), undefined);
-  assert.equal(session(seller.cookie), null);
+  assert.equal(session(seller.cookie).salesRevoked, true);
   assert.throws(() => devices.begin({ code, nonce: nonce(), name: 'Retry' }), { status: 410 });
   assert.throws(() => devices.claim({ id: device.id, nonce: device.proof }), { status: 410 });
   assert.throws(() => devices.authenticate(device.header), { status: 401 });
-  assert.equal(devices.authenticate(pair(login('sales')).header).person.id, seller.id);
-  const audit = storage.read(db => db.prepare("SELECT actor_id, type, detail FROM people_events WHERE type IN ('disable', 'enable')").all());
-  assert.deepEqual(audit.map(row => [row.actor_id, row.type, JSON.parse(row.detail).credentialsRevoked]),
-    [[admin.id, 'disable', true], [admin.id, 'enable', true]]);
+  assert.equal(devices.authenticate(pair(login('sales', 'member')).header).person.id, seller.id);
+  const audit = storage.read(db => db.prepare("SELECT actor_id, type, detail FROM people_events WHERE type IN ('sales-disable','sales-enable')").all());
+  assert.deepEqual(audit.map(row => [row.actor_id, row.type]), [[admin.id, 'sales-disable'], [admin.id, 'sales-enable']]);
+  assert.equal(JSON.parse(audit[0].detail).salesCredentialsRevoked, true);
 });

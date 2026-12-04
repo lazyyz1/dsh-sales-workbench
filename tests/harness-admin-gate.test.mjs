@@ -6,7 +6,7 @@ import { RequestError } from '../sales-inbox/core/request-error.mjs';
 const tenant = 'tenant-fixture';
 const appId = 'cli_fixture';
 
-function fixture({ people, sessions = {}, expired = new Set(), app = appId, company = { tenantKey: tenant } } = {}) {
+function fixture({ people, sessions = {}, expired = new Set(), app = appId, company = { tenantKey: tenant }, office = false } = {}) {
   const byId = new Map(people.map(row => [row.id, row]));
   const accounts = {
     directory: { get: id => byId.get(id) },
@@ -22,7 +22,7 @@ function fixture({ people, sessions = {}, expired = new Set(), app = appId, comp
       return session.person.id;
     },
   };
-  return createHarnessAdminGate({ accounts, companyIdentity: () => company, teamAppId: async () => app });
+  return createHarnessAdminGate({ accounts, companyIdentity: () => company, teamAppId: async () => app, office });
 }
 
 const request = (path, cookie) => new Request('http://127.0.0.1:3083' + path, cookie ? { headers: { cookie } } : {});
@@ -53,6 +53,12 @@ test('once a super admin exists, the Harness token alone cannot read or change s
   // 超级管理员切到「销售视角」时不算管理员身份
   assert.equal((await gate(request('/api/sales/lead', 'sales_workbench=viewToken'))).status, 403);
   assert.equal((await gate(request('/api/sales/lead', 'sales_workbench=forged'))).status, 403);
+});
+
+test('公司最后一位超级管理员离职后，个人实例不会恢复首次部署的管理权限', async () => {
+  const gate = fixture({ office: true, people: [{ ...admin, feishu_open_id: 'ou_former', status: 'disabled' }, hr], sessions });
+  assert.equal((await gate(request('/api/sales/lead', 'sales_workbench=salesToken'))).status, 403);
+  assert.equal((await gate(request('/api/sales/lead'))).status, 403);
 });
 
 test('the super admin signed in with Feishu keeps full access and static assets stay open', async () => {
