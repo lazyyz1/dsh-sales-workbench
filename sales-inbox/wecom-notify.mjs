@@ -22,7 +22,7 @@ const labels = { assigned: '新客分配', 'first-response': '首响超时', due
   'first-response-5': '新客待回复 · 已等 5 分钟', 'first-response-15': '新客催回复 · 已等 15 分钟',
   'first-response-30': '新客已超时 · 已等 30 分钟（已提醒主管）', 'daily-overdue': '昨日日报逾期汇总',
   'followup-response-30': '客户消息待回复 · 已等 30 分钟', 'followup-response-60': '客户消息超时 · 已等 60 分钟（已提醒主管）',
-  handoff: '客户转交', 'collection-stale': '本机企微采集超时', 'daily-review': '日报待提交',
+  handoff: '客户转交', 'collection-stale': '本机企微采集超时', 'daily-review': '今日日报',
   'trusted-ip-changed': '企业微信可信 IP 需要更新',
   'collector-circuit-open': '⚠️ 企微采集安全熔断已触发' };
 const cardTemplates = {
@@ -341,8 +341,8 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
         const account = employeeRecipient(mapped, cfg, known) ||
           leadRecipient({ owner: { id: row.id } }, cfg, known);
         if (account) ids.add(account);
-        const body = '今天 ' + row.automaticallyCounted + ' 位客户已自动统计，' +
-          (row.needsConfirmation ? row.needsConfirmation + ' 项待你确认。' : '可以直接提交。');
+        const body = '今天 ' + row.automaticallyCounted + ' 位客户已自动统计。' +
+          (row.aiRecognized ? 'AI 识别 ' + row.aiRecognized + ' 项，可修改。' : '');
         enqueue(db, cfg, 'daily-review', key, date, ids.size === 1 ? [...ids][0] : '', body, at);
       }
     }
@@ -428,8 +428,8 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
   }
 
   function dailyOverdueNotice(rows) {
-    return ['昨日日报还有 ' + rows.length + ' 位销售待确认。', ...rows.slice(0, 12)
-      .map(row => String(row.name).slice(0, 24) + '昨日日报待确认 ' + row.needsConfirmation + ' 项')].join('\n');
+    return ['还有 ' + rows.length + ' 位销售的昨日日报待上传。', ...rows.slice(0, 12)
+      .map(row => String(row.name).slice(0, 24) + ' · ' + (row.dailyStatus || '待上传'))].join('\n');
   }
 
   async function updateCards(db, cfg, leads, responses, followups, stopped) {
@@ -664,7 +664,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
         if (!reason && row.type === 'daily-overdue') {
           const rows = row.batch === businessDate(time - day) && cfg.autoUpload && managers(cfg).includes(row.recipient)
             ? overdueDailyRows?.(time) || [] : [];
-          if (!rows.length) reason = '昨日日报已无待确认事项';
+          if (!rows.length) reason = '昨日日报已无待上传记录';
           else row.body = dailyOverdueNotice(rows);
         }
         if (!reason && readRating && ['due', 'overdue'].includes(row.type)) {

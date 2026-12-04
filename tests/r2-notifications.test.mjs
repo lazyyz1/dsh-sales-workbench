@@ -361,8 +361,8 @@ test('due, overdue, daily-review, collection and handoff use Feishu by default a
     fetchImpl: () => assert.fail('optional WeCom transport was called'), peopleFor: () => [seller, admin],
     recipients: { admins: () => [admin.id] },
     collectionEmployees: () => [{ tenant: tenantKey, employeeId: seller.id, ownerId: seller.id, freshness: 'stale' }],
-    dailyReviewRows: () => [{ id: seller.id, hasBusiness: true, automaticallyCounted: 1, needsConfirmation: 1 }],
-    overdueDailyRows: () => [{ name: seller.name, needsConfirmation: 1 }] });
+    dailyReviewRows: () => [{ id: seller.id, hasBusiness: true, automaticallyCounted: 1, aiRecognized: 1 }],
+    overdueDailyRows: () => [{ name: seller.name, dailyStatus: '待上传' }] });
   await create().tick();
   assert.deepEqual(fake.requests, []);
   assert.ok(create().status().recent.every(row => row.status === 'dry-run' && row.channel === 'feishu'));
@@ -371,7 +371,7 @@ test('due, overdue, daily-review, collection and handoff use Feishu by default a
   await create().tick();
   await create().tick();
   assert.deepEqual(fake.outgoing.map(row => row.card.header.title.content).sort(),
-    ['今日到期汇总', '逾期汇总', '昨日日报逾期汇总', '日报待提交', '本机企微采集超时', '客户转交'].sort());
+    ['今日到期汇总', '逾期汇总', '昨日日报逾期汇总', '今日日报', '本机企微采集超时', '客户转交'].sort());
   assert.ok(create().status().recent.every(row => row.status === 'sent' && row.channel === 'feishu'));
 });
 
@@ -409,7 +409,7 @@ test('WeCom sends 5, 15 and 30 minute reminders with distinct titles when no pur
 });
 
 test('yesterday daily digest is revalidated independently of rated customer plans', async t => {
-  for (const remaining of [[], [{ name: '乙', needsConfirmation: 2 }]]) {
+  for (const remaining of [[], [{ name: '乙', dailyStatus: '有改动，要重新上传' }]]) {
     const folder = folderFor(t);
     const sent = [];
     let queries = 0;
@@ -417,7 +417,7 @@ test('yesterday daily digest is revalidated independently of rated customer plan
       readConfig: () => ({ corpId: 'wwFixture', secret: 'fixture',
         notify: { enabled: true, channel: 'wecom', agentId: 7, managerUserIds: ['boss'] }, daily: { autoUpload: true } }),
       readRating: () => assert.fail('no customers in this digest'),
-      overdueDailyRows: () => queries++ === 0 ? [{ name: '甲', needsConfirmation: 3 }] : remaining,
+      overdueDailyRows: () => queries++ === 0 ? [{ name: '甲', dailyStatus: '待上传' }] : remaining,
       async fetchImpl(url, options) {
         if (url.pathname.endsWith('/gettoken')) return Response.json({ errcode: 0, access_token: 'fixture' });
         sent.push(JSON.parse(options.body).text.content);
@@ -430,7 +430,7 @@ test('yesterday daily digest is revalidated independently of rated customer plan
     assert.equal(digest.status, remaining.length ? 'sent' : 'skipped');
     assert.equal(sent.length, Boolean(remaining.length) ? 1 : 0);
     if (remaining.length) {
-      assert.match(sent[0], /昨日日报逾期汇总.*\n.*\n乙昨日日报待确认 2 项/);
+      assert.match(sent[0], /昨日日报逾期汇总.*\n.*\n乙 · 有改动，要重新上传/);
       assert.doesNotMatch(sent[0], /甲/);
     }
   }

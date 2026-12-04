@@ -157,6 +157,7 @@ test('group mentions prefer an app-scoped open ID, safely fall back by unique ex
   const people = new Map([
     ['bound', { ...person, name: '同名销售' }],
     ['pending', { name: '新销售', status: 'pending-login', wecom_corp_id: 'wwFixture' }],
+    ['dismissed', { name: '新销售', status: 'dismissed', wecom_corp_id: 'wwFixture' }],
     ['outside-group', { ...person, name: '企微销售' }],
     ['unbound', { ...person, feishu_app_id: 'other-app', name: '另一应用销售', wecom_name: '企微销售' }],
     ['ambiguous', { ...person, name: '同名销售' }],
@@ -193,6 +194,7 @@ test('group mentions prefer an app-scoped open ID, safely fall back by unique ex
   const matches = await notify.resolveGroupMentions('oc_fixture', [...people.keys()]);
   assert.deepEqual(matches.get('bound'), { openId: 'ou_bound', inGroup: true, matchedBy: 'open_id' });
   assert.deepEqual(matches.get('pending'), { openId: 'ou_pending', inGroup: true, matchedBy: 'name' });
+  assert.equal(matches.get('dismissed').reason, 'person-unavailable');
   assert.deepEqual(matches.get('outside-group'), { openId: null, inGroup: false, reason: 'not-in-group' });
   assert.deepEqual(matches.get('unbound'), { openId: 'ou_wecom', inGroup: true, matchedBy: 'name' });
   assert.equal(matches.get('ambiguous').reason, 'ambiguous-name');

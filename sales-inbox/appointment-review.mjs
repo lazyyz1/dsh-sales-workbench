@@ -1,5 +1,4 @@
-import { reviewProjection } from './ai-review.mjs';
-import { createHash } from 'node:crypto';
+import { reviewProjection, versionedSuggestion } from './ai-review.mjs';
 import { communicationSourcesByDate, createReviewData } from './communication-review.mjs';
 import { factActor, manualTime, readBusinessFact, saveBusinessFact } from './business-facts.mjs';
 import { localBusinessInstant } from './business-clock.mjs';
@@ -48,8 +47,7 @@ export function appointmentStatus(lead, date, days, records) {
   if (!saved && !sources.length) return null;
   const facts = readBusinessFact(saved, lead, date, 'appointment', saved ? [...days.values()].flat() : []);
   if (!sources.length && !facts.confirmation && !facts.legacyIncomplete && !facts.factHistory.length && !saved?.suggestion?.unified) return null;
-  const version = createHash('sha256').update('appointment-v1').update(JSON.stringify([lead.owner?.id, sources])).digest('hex');
-  const suggestion = saved?.suggestion?.version === version ? saved.suggestion : null;
+  const { version, suggestion } = versionedSuggestion('appointment', lead, sources, saved?.suggestion);
   return { version, sourceCount: sources.filter(item => item.targetDay).length, ...facts, ...reviewProjection(facts, suggestion) };
 }
 

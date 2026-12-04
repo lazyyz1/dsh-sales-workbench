@@ -5,8 +5,9 @@ import { buildClient } from '../scripts/build-client.mjs';
 import { latestPortraitCustomerMessage, portraitEvidence, workspaceTabs } from '../sales-inbox/workspace.js';
 
 // 用最小的假 React 渲染组件树，只检查结构和文案，不依赖浏览器。
-function loadTeamFactory(exportsList, { href = 'http://localhost/', onboarding, fetch, document, embedded = false, onState = () => {} } = {}) {
+function loadTeamFactory(exportsList, { href = 'http://localhost/', onboarding, fetch, document, embedded = false, onState = () => {}, stateValues = [] } = {}) {
   let factory;
+  let stateIndex = 0;
   const client = buildClient().replace('    if (teamMode) return { SalesPanel };',
     '    if (teamMode) return { SalesPanel, ' + exportsList.join(', ') + ' };');
   runInNewContext(client, { URL, URLSearchParams, AbortSignal, fetch, document, window: { ...(embedded && { top: {} }), location: new URL(href), setTimeout: callback => queueMicrotask(callback),
@@ -14,6 +15,7 @@ function loadTeamFactory(exportsList, { href = 'http://localhost/', onboarding, 
   const react = {
     Fragment: 'fragment',
     useState(value) {
+      if (stateIndex < stateValues.length) return [stateValues[stateIndex++], onState];
       const initial = typeof value === 'function' ? value() : value;
       return [initial && Object.hasOwn(initial, 'steps') && initial.steps === null && onboarding ? onboarding : initial, onState];
     },
@@ -234,6 +236,115 @@ test('notification settings keep the first response, daily and business-line gro
   const page = component(SetupStep, { step: { id: 'notify', fields } });
   assert.deepEqual(findAll(page, item => item.tag === 'select').map(item => item.props.value), fields.map(field => field.key));
   assert.match(text(page), /B 端 \/ C 端分群/);
+});
+
+test('人员管理按状态折叠人员，仅管理员可移出、恢复并选择在职销售批量接手', () => {
+  const people = [
+    { id: 'member', name: '待开通成员', status: 'pending-login', role: 'sales', wecomBound: true },
+    { id: 'seller', name: '在职销售', status: 'active', roles: ['sales_rep'], feishuBound: true, wecomBound: true },
+    { id: 'boss', name: '管理员', status: 'active', role: 'admin', feishuBound: true, wecomBound: true },
+    { id: 'old', name: '离职员工', status: 'disabled', feishuBound: true, customerCount: 2 },
+    { id: 'out', name: '移出成员', status: 'dismissed', customerCount: 1 },
+  ];
+  for (const editable of [true, false]) {
+    const { PeoplePanel } = loadTeamFactory(['PeoplePanel'], { stateValues: [people, editable, false, false] });
+    const page = component(PeoplePanel, { currentPersonId: 'boss' });
+    const groups = findAll(page, node => node.tag === 'details');
+    const removed = groups.find(node => text(node.children[0]) === '已移出（1 人）');
+    const departed = groups.find(node => text(node.children[0]) === '已离职（1 人）');
+    assert.ok(removed && !removed.props.open && text(removed).includes('移出成员'));
+    assert.ok(departed && !departed.props.open && text(departed).includes('离职员工'));
+    assert.deepEqual(page.children.filter(node => node?.tag === 'article').map(node => text(node.children[0])),
+      ['待开通成员', '在职销售', '管理员']);
+    const action = (tree, label) => findAll(tree, node => node.tag === 'button' && text(node) === label).length;
+    assert.equal(action(page, '移出销售名单'), Number(editable));
+    assert.equal(action(removed, '恢复'), Number(editable));
+    for (const group of [removed, departed]) {
+      assert.equal(action(group, '批量转移客户'), Number(editable));
+      assert.deepEqual(findAll(group, node => node.tag === 'option' && node.props.value).map(node => node.props.value),
+        editable ? ['seller'] : []);
+    }
+  }
+});
+
+test('日报显示计入的 AI 项并允许直接上传，未处理的候选不会锁住上传与锁定按钮', async () => {
+  const requests = [];
+  const date = '2026-12-03';
+  const report = { today: date, rows: [], availableDates: [], metrics: [], pending: [],
+    totals: { wechatAdded: 0, communicationConfirmed: 2, communicationAiRecognized: 1 },
+    reviews: [{ id: 'one', name: '客户甲', aiRecognized: true, canConfirm: true,
+      suggestion: { status: 'effective', reason: '客户询问方案' } }],
+    pendingReviews: [{ kind: 'appointment', id: 'two', decision: null }],
+  };
+  const { DailyDashboard } = loadTeamFactory(['DailyDashboard'], { stateValues: [report, '', 0, date],
+    fetch: async (_url, options) => {
+      requests.push(JSON.parse(options.body));
+      return Response.json({ receipt: { created: true } });
+    } });
+  const page = component(DailyDashboard, { role: 'sales', timezone: 'Asia/Shanghai', canUploadDaily: true });
+  assert.match(text(page), /有效沟通2AI 识别 1 项，可修改/);
+  assert.doesNotMatch(text(page), /待你确认|确认完|项待确认/);
+  const button = label => findAll(page, node => node.tag === 'button' && text(node) === label)[0];
+  assert.equal(button('上传日报到飞书').props.disabled, false);
+  assert.equal(button('锁定日报').props.disabled, false);
+  button('上传日报到飞书').props.onClick();
+  assert.deepEqual(requests, [{ action: 'daily-upload', date }]);
+});
+
+test('采集设备仅在用电脑提供操作，撤销设备折叠为只读历史', () => {
+  const devices = [{ id: 'new', name: '在用电脑', state: 'ok', pairedAt: 1000 },
+    ...Array.from({ length: 4 }, (_, index) => ({ id: 'old' + index, name: '旧设备' + index, state: 'revoked',
+      circuitBreaker: { tripped: true } }))];
+  const { CollectorPanel } = loadTeamFactory(['CollectorPanel'], { stateValues: [devices] });
+  const page = component(CollectorPanel, { personId: 'sales' });
+  const history = findAll(page, node => node.tag === 'details' && text(node.children[0]) === '历史设备 4 台')[0];
+  assert.ok(history && !history.props.open);
+  assert.equal(findAll(history, node => node.tag === 'li').length, 4);
+  assert.equal(findAll(history, node => node.tag === 'button').length, 0);
+  const active = findAll(page, node => node.tag === 'article');
+  assert.equal(active.length, 1);
+  assert.match(text(active[0]), /在用电脑/);
+});
+
+test('销售可从已修改筛选重新登记没有当前 AI 建议的已撤销记录', () => {
+  const date = '2026-12-03';
+  const revised = { id: 'one', name: '客户甲', source: 'manual', canConfirm: true, revokedByOwner: true,
+    factHistory: [{ eventId: 'history', revision: 2, confirmed: false, reason: '原说明' }] };
+  const report = { today: date, rows: [], availableDates: [], metrics: [], pending: [], totals: {},
+    reviews: [revised, { id: 'two', name: '客户乙', source: 'pending' }] };
+  const changes = [];
+  const { DailyDashboard } = loadTeamFactory(['DailyDashboard'], { onState: next => changes.push(next),
+    stateValues: [report, '', 0, date, false, null, null, false, '', 'manual'] });
+  const page = component(DailyDashboard, { role: 'sales', timezone: 'Asia/Shanghai' });
+  assert.equal(findAll(page, node => node.tag === 'button' && text(node) === '已修改')[0].props['aria-pressed'], true);
+  assert.match(text(page), /客户甲.*人工已撤销，未计入日报/);
+  assert.doesNotMatch(text(page), /客户乙/);
+  findAll(page, node => node.tag === 'button' && text(node) === '重新登记')[0].props.onClick();
+  const editor = changes.at(-1);
+  assert.equal(editor.item.id, revised.id);
+  assert.equal(editor.item.factHistory.at(-1).revision, 2);
+  assert.equal(editor.existing, true);
+});
+
+test('主管看板按在册人员展示首响和采集提醒，保留历史客户移交和新发现账号的权限提醒', () => {
+  const report = { today: '2026-12-03', rows: [{ id: 'current', name: '在册员工' }], totals: {},
+    activity: [{ id: 'current', receipt: { mode: 'manual' }, syncState: 'updated', dailyStatus: '已手动锁定' }],
+    firstResponse: [{ id: 'former', overdue: 3 }], overdueDaily: [{ id: 'former', name: '已移出', dailyStatus: '待上传' }] };
+  const ledger = { noContactPermission: [{ memberId: '新发现账号' }],
+    collectionEmployees: [{ ownerId: 'former', employeeId: 'former', name: '旧采集人员', freshness: 'stale' }] };
+  const { TeamDashboard } = loadTeamFactory(['TeamDashboard'], { stateValues: [report, ledger, []] });
+  const page = component(TeamDashboard, { data: { leads: [
+    { id: 'one', owner: { id: 'former', name: '已移出' }, name: '旧客户', firstResponse: { overdue: true } },
+    { id: 'two', owner: { id: 'current', name: '在册员工' }, name: '已交接客户',
+      transfers: [{ at: '2026-12-03T00:00:00Z', from: { name: '已移出' }, to: { name: '在册员工' }, via: '工作台' }] },
+  ] } });
+  assert.match(text(page), /新发现账号.*客户联系/);
+  assert.doesNotMatch(text(page), /旧采集人员|旧客户|已移出 的昨日日报|超时没回 3/);
+  const names = findAll(page, node => node.tag === 'table' && node.props['aria-label'] === '今天每个人')[0];
+  assert.match(text(names), /在册员工.*已手动锁定/);
+  assert.doesNotMatch(text(names), /已移出|有更新待上传/);
+  const transfers = findAll(page, node => node.tag === 'table' && node.props['aria-label'] === '客户移交')[0];
+  assert.match(text(transfers), /已交接客户已移出在册员工/);
 });
 
 test('team issues cover permission, late first response, claims, stale collection and missing report with working destinations', () => {

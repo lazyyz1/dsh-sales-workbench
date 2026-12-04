@@ -74,8 +74,22 @@ function makeFixture(t) {
     assert.equal(res.status, expectedStatus, JSON.stringify(data));
     return data;
   };
-  return { core, folder, login, team, jsonOf };
+  return { core, folder, login, team, jsonOf, accounts };
 }
+
+test('移出企微成员后，老板看板的人员和未登录提醒同步消失，恢复后重新显示', async t => {
+  const app = makeFixture(t);
+  const admin = app.login('admin_roster', { role: 'admin' });
+  const seller = app.accounts.directory.forWeCom(corpId, 'api_seller', '仅企微销售');
+  const board = () => app.jsonOf(app.team('boss-board-sales?range=today', admin));
+  const visible = data => [data.members.some(row => row.personId === seller.id),
+    data.alerts.some(row => row.label.includes(seller.name))];
+  assert.deepEqual(visible(await board()), [true, true]);
+  await app.jsonOf(app.team('people', admin, { action: 'dismiss', id: seller.id }));
+  assert.deepEqual(visible(await board()), [false, false]);
+  await app.jsonOf(app.team('people', admin, { action: 'restore', id: seller.id }));
+  assert.deepEqual(visible(await board()), [true, true]);
+});
 
 test('unbound boss and admin bypass WeCom binding to use Boss Board and Sales Plugin directly while sales_rep still requires WeCom', async t => {
   const app = makeFixture(t);

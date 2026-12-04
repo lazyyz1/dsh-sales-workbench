@@ -174,6 +174,7 @@ export function createDailyService({ load, updateLead, storage, peopleFor, inclu
   gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
   localWeCom, leadBusy, readSyncConfig, uploadConfigured, firstResponse, ai, logger = console, now = Date.now,
   portraitAcceptance = false, readProfile, collectionFor, dateFor = businessDate, uploadTargetVersion, deals, notifyDaily, dailyAllowed, gradeOf }) {
+  const logBook = storage.doc('daily-scheduler-log');
   return createSalesDaily({
     gradeOf,
     deals,
@@ -188,6 +189,18 @@ export function createDailyService({ load, updateLead, storage, peopleFor, inclu
     readDailyConfig: () => readSyncConfig().daily, commitReviewChanges: localWeCom.commitCustomerAnalysis,
     readProfile, collectionFor, dateFor, uploadTargetVersion,
     uploadConfigured, ai, notifyDaily, dailyAllowed,
+    corrections: storage.doc('daily-report-corrections'),
+    reportDailyInfo(today, id, date, reason) {
+      const key = JSON.stringify([date, reason]);
+      const fresh = storage.readOnly || storage.transaction(() => {
+        const day = logBook.get(id);
+        const keys = day?.date === today ? day.keys : [];
+        if (keys.includes(key)) return false;
+        logBook.set(id, { date: today, keys: [...keys, key] });
+        return true;
+      });
+      if (fresh) (logger.info || logger.log)?.call(logger, '[sales-inbox] 日报调度', id, date, reason);
+    },
     reportUploadError: (error, id, date) => logger.error('[sales-inbox] 日报自动上传待重试', id, date, error.code || error.message,
       ...(error.diagnostic ? [JSON.stringify(error.diagnostic)] : [])),
   });

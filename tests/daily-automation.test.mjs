@@ -47,7 +47,7 @@ test('daily chat gives each actual sender credit across a handoff and deduplicat
   assert.equal(result.total.followed, 1);
 });
 
-function fixture(t, includeLead = () => true, readProfile) {
+function fixture(t, includeLead = () => true, readProfile, dailyOptions = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'sales-daily-automation-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const corpId = 'wwFixture';
@@ -117,7 +117,7 @@ function fixture(t, includeLead = () => true, readProfile) {
     });
     return createSalesDaily({ ...reviews, loadLeads: () => leads, peopleFor: () => people, readMessages, dailyUpload, includeLead,
       readDailyConfig: () => config.daily, readProfile, now: () => now, commitReviewChanges: store.commitCustomerAnalysis,
-      reportUploadError: error => uploadErrors.push(error) });
+      reportUploadError: error => uploadErrors.push(error), ...dailyOptions });
   };
   const use = create();
   const notify = () => createNotifications({ folder, readConfig: () => config, loadLeads: () => leads, peopleFor: () => people,
@@ -146,7 +146,6 @@ test('confirm and upload validates every decision, commits the batch, and reuses
   const request = { action: 'daily-confirm-upload', date, version: pending.batchVersion };
   assert.equal((await env.call('manager', request)).status, 403);
   assert.equal((await env.call(actor, { ...request, version: 'wrong' })).status, 409);
-  assert.equal((await env.call(actor, request)).status, 409);
   assert.equal((await env.call(actor, { ...request, decisions: [{ kind: 'communication', id: env.b.id, decision: 'none' }] })).status, 400);
   assert.equal((await view()).pendingReviews.length, 3);
   assert.equal(env.writes.length, 0);
@@ -163,7 +162,7 @@ test('confirm and upload validates every decision, commits the batch, and reuses
   assert.equal(env.writes.length, 1);
   assert.equal(env.modelCalls(), 3);
   const client = readFileSync(new URL('../sales-inbox/client.js', import.meta.url), 'utf8');
-  for (const label of ['确认无误，上传到飞书', '日报状态', '待你确认', '系统判断']) assert.ok(client.includes(label));
+  for (const label of ['上传日报到飞书', '日报状态', 'AI 识别', '项，可修改']) assert.ok(client.includes(label));
 });
 
 test('a stale batch cannot overwrite an intervening manual confirmation or upload', async t => {
@@ -195,6 +194,29 @@ test('batch confirmation re-reads only the included leads inside the transaction
   for (const review of Object.values(env.reviews)) assert.equal(review.load()[date + '|' + excluded.id].businessEvents, undefined);
 });
 
+test('旧客户端批量上传在证据变化后仍保留已有的人工否决', async t => {
+  const env = fixture(t);
+  env.setCommunicationStatus('effective');
+  await env.reviews.communicationReviews.suggest(env.a, date);
+  const view = async () => (await env.call(sales.id)).json();
+  let record = (await view()).reviews[0];
+  const denied = await env.call(sales.id, { action: 'communication-confirm', date, id: env.a.id,
+    decision: 'none', version: record.version });
+  assert.equal(denied.status, 200);
+  env.a.messages[1].text += ' 请介绍收费方式。';
+  await env.reviews.communicationReviews.suggest(env.a, date);
+  const updated = await view();
+  assert.equal(updated.reviews[0].stale, true);
+  assert.equal(updated.reviews[0].suggestion.status, 'effective');
+  assert.ok(!updated.pendingReviews.some(item => item.kind === 'communication'));
+  const response = await env.call(sales.id, { action: 'daily-confirm-upload', date, version: updated.batchVersion });
+  assert.equal(response.status, 200, await response.clone().text());
+  record = (await view()).reviews[0];
+  assert.equal(record.confirmation.decision, 'none');
+  assert.equal(record.factHistory.length, 1);
+  assert.equal(env.writes[0].有效沟通, 0);
+});
+
 function clearFirstCustomer(env) {
   makeManual(env, 'communicationReviews', { decision: 'none' });
   makeManual(env, 'appointmentReviews', { decision: 'none' });
@@ -205,7 +227,60 @@ function makeManual(env, service, fields) {
   env.reviews[service].confirm(env.a, date, sales.id, { ...fields, manual: true, occurredAt: time('08:03'), reason: '已核对实际结果' });
 }
 
-test('auto-upload selects only completed unsubmitted yesterday reports after cutoff and projects overdue status', async t => {
+test('纯企微人员的 AI 正项自动上传并播报，人工否决后在补传窗口之外重传同一行', async t => {
+  const profile = { timezone: 'Asia/Shanghai', revision: 1, automation: { autoUploadDaily: true },
+    daily: { catchupDays: 1, cutoff: '19:00', uploadAt: '10:00' } };
+  const notices = [];
+  const corrections = new Map();
+  const env = fixture(t, undefined, () => profile, { collectionFor: () => undefined, corrections,
+    notifyDaily: (_, day, receipt) => notices.push([day, receipt.confirmedFields]) });
+  env.leads.pop();
+  env.setCommunicationStatus('effective');
+  for (const review of Object.values(env.reviews)) await review.suggest(env.a, date);
+  const dayFields = fields => [fields.有效沟通, fields.约了时间, fields.完成诊断, fields.数据状态];
+  await env.use.tick();
+  const initial = await (await env.call(sales.id)).json();
+  assert.equal(initial.activity[0].aiRecognized, 3);
+  assert.deepEqual(env.writes.map(dayFields), [[1, 1, 1, 'AI 识别 3 项，可修改']]);
+  assert.deepEqual(notices.map(([, fields]) => dayFields(fields)), env.writes.map(dayFields));
+  assert.equal((await env.call(sales.id, { action: 'daily-upload', date })).status, 200);
+
+  env.clock('2026-12-02T12:00:00+08:00');
+  const update = await env.call(sales.id, { action: 'communication-confirm', id: env.a.id, date,
+    decision: 'none', version: initial.reviews[0].version });
+  assert.equal(update.status, 200, await update.clone().text());
+  assert.equal((await (await env.call(sales.id)).json()).activity[0].syncState, 'updated');
+  const reopened = env.create();
+  await reopened.tick();
+  await reopened.tick();
+  assert.deepEqual(env.writes.map(dayFields), [[1, 1, 1, 'AI 识别 3 项，可修改'], [0, 1, 1, 'AI 识别 2 项，可修改']]);
+  assert.equal(notices.at(-1)[1].有效沟通, 0);
+  assert.equal(env.remote.size, 1);
+  assert.equal(corrections.size, 0);
+});
+
+test('已配对人员等到次日配置的上传时间，以已有数据补传且跳过日志按业务日去重', async t => {
+  const logs = [];
+  const profile = { timezone: 'Asia/Shanghai', revision: 1, automation: { autoUploadDaily: true },
+    daily: { catchupDays: 2, cutoff: '19:00', uploadAt: '11:15' } };
+  const env = fixture(t, undefined, () => profile, { reportDailyInfo: (...log) => logs.push(log),
+    collectionFor: () => ({ paired: true, evidenceCutoffAt: Date.parse(time('18:59')) }) });
+  env.leads.pop();
+  for (const clock of [time('18:59'), time('19:00'), '2026-11-24T11:14:59+08:00']) {
+    env.clock(clock);
+    await env.use.tick();
+    await env.use.tick();
+    assert.equal(env.writes.length, 0);
+  }
+  env.clock('2026-11-24T11:15:00+08:00');
+  await env.use.tick();
+  await env.use.tick();
+  assert.deepEqual(env.writes.map(row => row.同步键), [date + '|' + sales.id]);
+  assert.deepEqual(logs.filter(([, id, reportDate]) => id === sales.id && reportDate === date).map(row => row[3]),
+    ['未到截点', '采集未覆盖', '未到补传时间', '采集未覆盖，按已有数据上传', '日报已同步']);
+});
+
+test('到上传时间自动提交有业务的日报，原待核对事项不阻塞，已上传人员不进入逾期汇总', async t => {
   const env = fixture(t);
   assert.deepEqual(dailySettings({ reviewAt: '99:00' }), { autoAdopt: true, reviewAt: '20:30', autoUpload: false, autoUploadAt: '10:00' });
   clearFirstCustomer(env);
@@ -220,12 +295,12 @@ test('auto-upload selects only completed unsubmitted yesterday reports after cut
   env.clock(today + 'T10:00:00+08:00');
   await Promise.all([env.use.tick(), env.use.tick()]);
   await env.create().tick();
-  assert.deepEqual(env.writes.map(row => row.同步键), [date + '|' + sales.id]);
+  assert.deepEqual(env.writes.map(row => row.同步键), [date + '|' + sales.id, date + '|' + other.id]);
   const results = await (await env.call('manager')).json();
   assert.deepEqual(results.activity.map(row => [row.id, row.dailyStatus]),
-    [[sales.id, '已上传'], [other.id, '待确认 2 项'], ['idle', '今天没业务']]);
+    [[sales.id, '已上传'], [other.id, '已上传'], ['idle', '今天没业务']]);
   const current = await (await env.call('manager', null, today)).json();
-  assert.deepEqual(current.overdueDaily, [{ id: other.id, name: other.name, needsConfirmation: 2 }]);
+  assert.deepEqual(current.overdueDaily, []);
   const employee = await (await env.call(sales.id, null, today)).json();
   assert.deepEqual(employee.overdueDaily, []);
   assert.equal(env.modelCalls(), 0);
@@ -241,17 +316,18 @@ test('automatic upload rechecks evidence immediately before writing after a remo
     env.leads.push({ ...env.a, id: 'just-arrived', messages: [{ id: 'arrival', at: time('08:00'), from: '客户', text: '我有具体需求' }] });
   });
   await env.use.tick();
-  assert.deepEqual(env.writes, []);
+  assert.deepEqual(env.writes.map(row => row.销售), [other.name]);
   assert.equal(env.uploadErrors.length, 1);
   assert.match(env.uploadErrors[0].message, /日报证据有更新/);
   await env.create().tick();
-  assert.equal(env.writes.length, 0);
+  assert.deepEqual(env.writes.map(row => row.销售), [other.name, sales.name]);
 });
 
 test('manual finalization locks a recovered automatic daily row without rewriting matching fields', async t => {
   const profile = { timezone: 'Asia/Shanghai', revision: 1, automation: { autoUploadDaily: true },
     daily: { catchupDays: 1, cutoff: '23:00', uploadAt: '10:00' } };
   const env = fixture(t, undefined, () => profile);
+  env.leads.pop();
   clearFirstCustomer(env);
   env.clock('2026-11-24T10:00:00+08:00');
   env.loseWriteResponse();
@@ -321,8 +397,8 @@ test('daily-review sends once per employee per business day with the matching wo
   await service.tick();
   await env.notify().tick();
   assert.deepEqual(env.sent.map(item => [item.touser, item.text.content]), [
-    [sales.id, '日报待提交\n今天 1 位客户已自动统计，可以直接提交。'],
-    [other.id, '日报待提交\n今天 1 位客户已自动统计，2 项待你确认。'],
+    [sales.id, '今日日报\n今天 1 位客户已自动统计。'],
+    [other.id, '今日日报\n今天 1 位客户已自动统计。'],
   ]);
   assert.equal(service.status().recent.filter(row => row.type === 'daily-review' && row.status === 'sent').length, 2);
   env.config.daily.autoUpload = true;
@@ -331,8 +407,9 @@ test('daily-review sends once per employee per business day with the matching wo
   await env.notify().tick();
   assert.equal(env.sent.length, 3);
   assert.equal(env.sent[2].touser, 'boss');
-  assert.match(env.sent[2].text.content, /销售乙昨日日报待确认 2 项/);
-  assert.doesNotMatch(env.sent[2].text.content, /销售甲|空闲销售/);
+  assert.match(env.sent[2].text.content, /销售乙 · 待上传/);
+  assert.match(env.sent[2].text.content, /销售甲 · 待上传/);
+  assert.doesNotMatch(env.sent[2].text.content, /空闲销售/);
 });
 
 test('configured reminder and auto-upload times use the same business-day clock', async t => {
@@ -350,6 +427,5 @@ test('configured reminder and auto-upload times use the same business-day clock'
   assert.equal(env.writes.length, 0);
   env.clock('2026-11-24T11:00:00+08:00');
   await env.use.tick();
-  assert.equal(env.writes.length, 1);
-  assert.equal(env.writes[0].同步键, date + '|' + sales.id);
+  assert.deepEqual(env.writes.map(row => row.同步键), [date + '|' + sales.id, date + '|' + other.id]);
 });

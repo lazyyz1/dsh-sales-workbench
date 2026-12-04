@@ -2,7 +2,7 @@
     const conversationLabels = { effective: '聊到了具体业务', insufficient: '提了一句，不确定算不算', none: '没聊业务' };
     const confidenceLabel = confidence => ({ high: '比较确定', medium: '不太确定', low: '拿不准' })[confidence] || '';
 
-    function BusinessFactNote({ item, onEdit, onRevoke }) {
+    function BusinessFactNote({ item, onEdit, onRevoke, locked }) {
       const fact = item.confirmation;
       if (!fact && !item.legacyIncomplete && !item.factHistory?.length) return null;
       return h('div', { className: 'sales-actions' },
@@ -14,8 +14,9 @@
               row.confirmed ? row.reason : row.revokeReason]
               .filter(Boolean).join(' · ')),
             row.evidence?.length > 0 && evidenceList(row.evidence, '当时依据')))),
-        item.canConfirm && fact && button(item.sourceLabel === '系统判断' ? '改一下' : '修订记录', { onClick: () => onEdit(item) }),
-        item.canConfirm && fact && button('撤销确认', { onClick: () => onRevoke(item) }));
+        item.canConfirm && (fact || item.revokedByOwner) && button(item.revokedByOwner ? '重新登记' :
+          item.source === 'system' ? '改一下' : '修订记录', { disabled: locked, onClick: () => onEdit(item) }),
+        item.canConfirm && fact && button('撤销确认', { disabled: locked, onClick: () => onRevoke(item) }));
     }
 
     const reviewKinds = {
@@ -31,14 +32,14 @@
       return suggestion ? (suggestion.status === (decision === 'none' ? 'none' : reviewKinds[kind].positive) ? 'adopt' : 'override') : undefined;
     }
 
-    function DailyReviewCard({ kind, item, date, role, onUpdate, onEdit, onRevoke, batchChoice, onBatchChoice, locked }) {
+    function DailyReviewCard({ kind, item, date, role, onUpdate, onEdit, onRevoke, locked }) {
       const [busy, setBusy] = useState(false);
       const [error, setError] = useState('');
       const [reason, setReason] = useState(item.confirmation?.reason || '');
       const spec = reviewKinds[kind];
       const draft = item.suggestion;
       const confirmed = item.confirmation;
-      const confirmable = item.canConfirm && (!confirmed || item.stale) && (item.needsConfirmation || draft?.status === spec.positive);
+      const confirmable = item.canConfirm && (!confirmed || item.stale) && Boolean(draft);
       const positive = draft?.status === spec.positive;
       const appointmentTime = kind === 'appointment' && draft?.scheduledAt;
       const evidence = draft?.evidence || [];
@@ -50,7 +51,7 @@
         try {
           await dailyRequest(role, { action: kind + '-' + operation, id: item.id, date, version: item.version,
             decision, reason, ...(operation === 'confirm' && { aiVerdict: reviewVerdict(kind, draft, decision),
-              onBehalfOf: item.onBehalfOf, eventId: confirmed?.eventId, revision: item.factHistory?.at(-1)?.revision }) });
+              onBehalfOf: item.onBehalfOf, eventId: item.factHistory?.at(-1)?.eventId || confirmed?.eventId, revision: item.factHistory?.at(-1)?.revision }) });
           onUpdate();
         } catch (failure) { setError(failure.message); }
         finally { setBusy(false); }
@@ -63,7 +64,7 @@
           h('div', { className: 'sales-actions' }, h('strong', null, item.name), h('small', { className: 'sales-label' }, spec.label),
             role === 'manager' && item.owner?.name && h('small', { className: 'sales-label' },
               item.onBehalfOf ? '代办 · ' + item.owner.name : item.owner.name)),
-          draft ? pill('AI 觉得：' + (appointmentTime ? '已约 ' + appointmentTime.slice(5).replace('T', ' ').replace('-', '/') : spec.statuses[draft.status] || '待确认')
+          draft ? pill('AI 判断 · ' + (appointmentTime ? '已约 ' + appointmentTime.slice(5).replace('T', ' ').replace('-', '/') : spec.statuses[draft.status] || '未识别')
             + (confidence ? ' · ' + confidence : ''), 'blue')
             : item.sourceLabel && pill(item.sourceLabel)),
         error && caption(error, { role: 'alert' }),
@@ -74,6 +75,8 @@
           draft.completedOn && caption('实际完成日期 · ' + draft.completedOn))
           : h('div', { className: 'sales-actions' }, caption('当天有 ' + item.sourceCount + ' 条记录'),
             quietButton(busy ? '核对中…' : spec.suggest, { disabled, onClick: () => void run('suggest') })),
+        item.source === 'manual' && caption(item.revokedByOwner ? '人工已撤销，未计入日报。'
+          : confirmed?.decision === 'none' ? '人工认定未达成，未计入日报。' : '人工已确认，已计入日报。'),
         confirmed && caption([item.sourceLabel, confirmed.byName, confirmed.at && when(confirmed.at), confirmed.reason,
           confirmed.scheduledAt && '预约 ' + confirmed.scheduledAt.replace('T', ' ')].filter(Boolean).join(' · ')),
         draft && confirmable && h(Fragment, null,
@@ -91,17 +94,15 @@
         kind === 'appointment' && draft && confirmable && draft.status !== 'none' &&
           h('details', null, h('summary', null, '直接记为没约成'),
             quietButton(spec.no, { disabled, onClick: () => void run('confirm', 'none') })),
-        draft && !confirmed && !item.canConfirm && caption('负责的销售确认后，才算进日报。'),
+        item.aiRecognized && caption('已计入日报，可由负责销售修改。'),
         evidence.length > 0 && h('details', null, h('summary', null, '看聊天原话'), evidenceList(evidence, spec.label + '的原话')),
-        onBatchChoice && h('label', { className: 'sales-actions' }, h('input', { type: 'checkbox', checked: Boolean(batchChoice), disabled,
-          onChange: event => onBatchChoice(event.target.checked) }), '上传日报时，按「' + spec.none + '」算'),
-        h(BusinessFactNote, { item, onEdit, onRevoke }));
+        h(BusinessFactNote, { item, onEdit, onRevoke, locked: disabled }));
     }
 
     const reviewedMetrics = {
-      conversation: ['communicationConfirmed', 'communicationPending', '位待确认'],
-      booking: ['appointmentConfirmed', 'appointmentPending', '位待确认'],
-      diagnosis: ['diagnosisConfirmed', 'diagnosisPending', '位待确认'],
+      conversation: ['communicationConfirmed', 'communicationAiRecognized'],
+      booking: ['appointmentConfirmed', 'appointmentAiRecognized'],
+      diagnosis: ['diagnosisConfirmed', 'diagnosisAiRecognized'],
     };
 
     function DossierFields({ dossier }) {

@@ -698,15 +698,20 @@ test('an owner can overturn and revoke system decisions and analysis cannot rest
   assert.equal(env.submissions.length, 2);
 });
 
-test('uncertain and invalid decisions remain pending and disabling auto-adoption returns to manual confirmation', async t => {
+test('日报直接计入 AI 正项，未达成的预约不计，人工修改覆盖 AI', async t => {
   const off = fixture(t, { autoAdopt: false });
   await off.ingest();
   await off.analysis.analyze(lead);
   const pending = await (await off.dailyView()).json();
   assert.ok([pending.reviews[0], pending.appointments[0], pending.diagnoses[0]]
-    .every(item => item.sourceLabel === '待确认' && item.needsConfirmation && !item.confirmation));
-  assert.equal((await off.daily('diagnosis-confirm', { version: pending.diagnoses[0].version })).status, 200);
-  assert.equal((await (await off.dailyView()).json()).diagnoses[0].sourceLabel, '人工确认');
+    .every(item => item.aiRecognized && item.sourceLabel === 'AI 识别' && !item.needsConfirmation && !item.confirmation));
+  const counts = totals => [totals.communicationConfirmed, totals.appointmentConfirmed, totals.diagnosisConfirmed, totals.aiRecognized];
+  assert.deepEqual(counts(pending.totals), [1, 1, 1, 3]);
+  assert.deepEqual(counts(pending.rows[0]), counts(pending.totals));
+  assert.equal((await off.daily('diagnosis-confirm', { decision: 'none', version: pending.diagnoses[0].version })).status, 200);
+  const corrected = await (await off.dailyView()).json();
+  assert.equal(corrected.diagnoses[0].sourceLabel, '人工确认');
+  assert.deepEqual(counts(corrected.totals), [1, 1, 0, 2]);
   assert.equal(off.submissions.length, 1);
 
   const mixed = fixture(t, { adjust(result) {
@@ -722,7 +727,9 @@ test('uncertain and invalid decisions remain pending and disabling auto-adoption
   assert.equal(result.rows[0].communicationConfirmed, 0);
   assert.equal(result.appointments[0].suggestion.status, 'pending');
   assert.ok(result.appointments[0].needsConfirmation);
-  assert.ok(result.diagnoses[0].needsConfirmation);
+  assert.equal(result.diagnoses[0].needsConfirmation, false);
+  assert.equal(result.diagnoses[0].aiRecognized, true);
+  assert.deepEqual(counts(result.totals), [0, 0, 1, 1]);
   assert.equal(mixed.submissions.length, 1);
 });
 

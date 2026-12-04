@@ -43,7 +43,11 @@
               : caption('正文预览暂不可读，可从目录打开飞书原文。'))));
     }
 
-    function PeoplePanel({ leads, currentPersonId, onClose, onChanged }) {
+    function outsideSalesRoster(person) {
+      return person.status === 'dismissed' || person.status === 'disabled';
+    }
+
+    function PeoplePanel({ currentPersonId, onClose, onChanged }) {
       const [people, setPeople] = useState([]);
       const [rolesEditable, setRolesEditable] = useState(false);
       const [linesEditable, setLinesEditable] = useState(false);
@@ -68,11 +72,13 @@
         setMessage('');
         try {
           await request(body);
-          if (body.action === 'transfer') await onChanged();
+          if (['transfer-all', 'dismiss', 'restore'].includes(body.action)) await onChanged();
           setMessage({
             disable: '已停用，他不能再登录和同步了。',
             enable: '已恢复。该员工需重新登录飞书并配对电脑。',
-            transfer: '客户已转交。飞书档案权限核查结果可在客户跟进档案查看。',
+            dismiss: '已移出销售名单。名下客户已保留，可在「已移出」中批量转交。',
+            restore: '已恢复到销售名单。',
+            'transfer-all': '客户已转交。移交记录可在团队页查看。',
             access: '角色和团队已保存。该员工需重新登录飞书并配对电脑。',
             rebind: '企微已重新绑定。该员工需重新登录飞书并配对电脑。',
             unbind: '企微已解绑，原来那台电脑不能再同步了。',
@@ -86,19 +92,44 @@
         }
       }
       const option = (value, title) => h('option', { key: value, value }, title);
-      const roles = { boss: '老板', platform_admin: '平台运维', hr_admin: '人事管理员',
-        sales_manager: '销售主管', sales_rep: '销售', am_rep: '客户经理', production_rep: '拍剪' };
+      const recipients = people.filter(person => person.status === 'active' && person.wecomBound &&
+        (person.roles || [person.role]).some(role => ['sales', 'sales_rep'].includes(role)));
       const wecomLabels = { todo: '待绑定企业微信', verified: '企微已确认', 'pending-verify': '企微待确认', mismatch: '企微账号不一致' };
       const submit = (event, data) => {
         event.preventDefault();
         void save({ ...Object.fromEntries(new FormData(event.currentTarget)), ...data });
       };
+      const archivedGroup = (status, label) => {
+        const members = people.filter(person => person.status === status);
+        return members.length > 0 && h('details', { className: 'sales-disclosure' },
+          h('summary', null, label + '（' + members.length + ' 人）'),
+          ...members.map(person => h('article', { className: 'sales-section', key: person.id },
+            h('h3', null, person.name),
+            Number.isInteger(person.customerCount) && caption('名下客户 ' + person.customerCount + ' 位'),
+            status === 'dismissed' && rolesEditable && button('恢复', { disabled: working,
+              onClick: async () => await askConfirm('将「' + person.name + '」恢复到销售名单？') &&
+                void save({ action: 'restore', id: person.id }) }),
+            status === 'disabled' && person.feishuBound && button('恢复在职', { disabled: working,
+              onClick: async () => await askConfirm('恢复「' + person.name + '」的登录资格？员工需重新登录飞书并配对电脑。') &&
+                void save({ action: 'enable', id: person.id }) }),
+            rolesEditable && person.customerCount > 0 && (recipients.length
+              ? h('form', { className: 'sales-actions', onSubmit: async event => {
+                event.preventDefault();
+                const recipient = recipients.find(row => row.id === event.currentTarget.elements.recipient.value);
+                if (recipient && await askConfirm('将「' + person.name + '」名下全部客户转给「' + recipient.name + '」？')) {
+                  void save({ action: 'transfer-all', fromId: person.id, id: recipient.id });
+                }
+              } }, h('label', null, '接手销售 ', h('select', { name: 'recipient', defaultValue: '', required: true, disabled: working },
+                option('', '选择在职销售'), ...recipients.map(row => option(row.id, row.name)))),
+              button('批量转移客户', { type: 'submit', disabled: working }))
+              : caption('尚无已绑定企微的在职销售可以接手。')))));
+      };
       return h('section', { className: 'sales-daily', 'aria-busy': working },
         h('div', { className: 'sales-person' }, h('h2', null, '人员管理'), button('关闭', { onClick: onClose })),
         message && h('p', { role: 'status' }, message),
-        ...people.map(person => h('article', { className: 'sales-section', key: person.id },
+        ...people.filter(person => !outsideSalesRoster(person)).map(person => h('article', { className: 'sales-section', key: person.id },
           h('h3', null, person.name),
-          caption([person.status === 'disabled' ? '已停用' : person.status === 'pending-login' ? '未登录' :
+          caption([person.status === 'pending-login' ? '未登录' :
             (wecomLabels[person.wecomBindingStatus] || wecomLabels.todo),
           Number.isInteger(person.customerCount) ? person.customerCount + ' 位客户' : null].filter(Boolean).join(' · ')),
           // 权限只分三种：超级管理员（可以有多位，能改所有设置）、主管（看全员，设置只读）、销售（只看自己）
@@ -134,15 +165,14 @@
               } },
               h('label', null, '企微成员 ID ', h('input', { name: 'userId', required: true, maxLength: 128 })),
               button(person.wecomBound ? '换绑' : '绑定', { type: 'submit', disabled: working })))),
-          person.id !== currentPersonId && person.status !== 'disabled' && button('办理离职', { disabled: working,
+          person.id !== currentPersonId && person.status === 'pending-login' && !person.feishuBound && rolesEditable && button('移出销售名单', { disabled: working,
+            onClick: async () => await askConfirm('将「' + person.name + '」移出销售名单？通讯录同步会保留此设置。名下客户仍会保留，管理员可另行转交。') &&
+              void save({ action: 'dismiss', id: person.id }) }),
+          person.id !== currentPersonId && button('办理离职', { disabled: working,
             onClick: async () => await askConfirm('停用「' + person.name + '」的登录和同步权限？客户资料会保留。') &&
-              void save({ action: 'disable', id: person.id }) }),
-          person.status === 'disabled' && person.feishuBound && button('恢复在职', { disabled: working,
-            onClick: async () => await askConfirm('恢复「' + person.name + '」的登录资格？员工需重新登录飞书并配对电脑。') &&
-              void save({ action: 'enable', id: person.id }) }),
-          person.status === 'disabled' && person.customerCount > 0 && h('p', { className: 'sales-transfer-hint' },
-            '「' + person.name + '」名下还有 ' + person.customerCount + ' 位客户。请在企微管理后台「客户联系 → 离职继承」把客户分给其他同事，',
-            '工作台会自动改负责人，并在团队页「客户移交」里留下记录。'))));
+              void save({ action: 'disable', id: person.id }) }))),
+        archivedGroup('dismissed', '已移出'),
+        archivedGroup('disabled', '已离职'));
     }
 
 

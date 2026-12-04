@@ -110,7 +110,7 @@ export function createNotificationServices({ gradeOf, folder, companyIdentity, r
   }
   const gatewayOrigin = () => gatewayConfig()?.origin?.origin || '';
   const isBoss = person => accounts.rolesFor(person).some(role => ['boss', 'admin'].includes(role));
-  const canReceiveCustomer = person => person && person.status !== 'disabled' &&
+  const canReceiveCustomer = person => person && !['disabled', 'dismissed'].includes(person.status) &&
     can(actorContext(person.id, accounts.rolesFor(person)), 'customers:read');
   const notificationConfig = () => {
     const config = readSyncConfig();
@@ -165,11 +165,11 @@ export function createNotificationServices({ gradeOf, folder, companyIdentity, r
       },
       forLead(lead, corpId) {
         const person = accounts.directory?.get(lead?.owner?.id ?? '');
-        return canReceiveCustomer(person) && person.wecom_corp_id === corpId && person.status !== 'disabled' ? person.id : '';
+        return canReceiveCustomer(person) && person.wecom_corp_id === corpId ? person.id : '';
       },
       toWeCom(id, corpId) {
         const person = accounts.directory?.get(id);
-        return canReceiveCustomer(person) && person.wecom_corp_id === corpId && person.status !== 'disabled' ? person.wecom_user_id : '';
+        return canReceiveCustomer(person) && person.wecom_corp_id === corpId ? person.wecom_user_id : '';
       },
       canReceiveCustomer: id => canReceiveCustomer(accounts.directory?.get(id)),
       canReceiveTeam: id => {

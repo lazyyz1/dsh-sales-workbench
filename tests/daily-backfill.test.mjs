@@ -7,7 +7,7 @@ import { createDailyUpload, dailyFirstResponseFields, dailyUploadFields } from '
 import { createSalesDaily } from '../sales-inbox/sales-daily.mjs';
 import { actorContext } from '../sales-inbox/platform/authorization.mjs';
 
-function makeDailyHarness(t) {
+function makeDailyHarness(t, options = {}, beforeLookup) {
   const folder = mkdtempSync(join(tmpdir(), 'daily-backfill-'));
   t.after(() => rmSync(folder, { force: true, recursive: true }));
 
@@ -20,6 +20,7 @@ function makeDailyHarness(t) {
   const callFeishu = async (action, args) => {
     if (action === '+field-list') return { fields: fieldSchema };
     if (action === '+record-list') {
+      beforeLookup?.();
       const filterIdx = args.indexOf('--filter-json');
       const filter = JSON.parse(args[filterIdx + 1]);
       const key = filter.conditions[0][2];
@@ -91,7 +92,7 @@ function makeDailyHarness(t) {
     readMessages: lead => messagesByLead.get(lead.id) || [],
     dailyUpload,
     notifyDaily: async () => { notifyCalls++; return { status: 'sent' }; },
-    now: () => nowMs,
+    now: () => nowMs, ...options,
     canUpload: () => true,
   });
 
@@ -101,8 +102,54 @@ function makeDailyHarness(t) {
     ...(body !== undefined && { body: JSON.stringify(body) }),
   }), actor);
 
-  return { daily, call, feishuRows, getNotifyCalls: () => notifyCalls, people };
+  return { daily, call, feishuRows, getNotifyCalls: () => notifyCalls, people, leads };
 }
+
+test('补传的预览与执行遵守当天截点，离职人员只补有业务的历史日期，移出人员不参与', async t => {
+  let clock = Date.parse('2026-12-03T18:59:59+08:00');
+  const profile = { timezone: 'Asia/Shanghai', revision: 1, automation: { autoUploadDaily: true },
+    daily: { catchupDays: 7, cutoff: '19:00', uploadAt: '10:00' } };
+  const h = makeDailyHarness(t, { now: () => clock, readProfile: () => profile });
+  const boss = actorContext('P-boss', ['boss']);
+  h.people[1].status = 'disabled';
+  const dismissed = { id: 'P-dismissed', name: '已移出', status: 'dismissed' };
+  h.people.push(dismissed);
+  for (const owner of h.people) h.leads.push({ id: '今天-' + owner.id, name: '客户', owner, enteredAt: '2026-12-03T09:00:00+08:00', events: [] });
+  h.leads.push({ id: '旧业务', name: '客户', owner: dismissed, enteredAt: '2026-11-28T09:00:00+08:00', events: [] });
+  const preview = async () => (await h.call('GET', '?view=backfill-preview&to=2026-12-03', undefined, boss)).json();
+  const run = async () => (await h.call('POST', '', { action: 'daily-backfill', to: '2026-12-03', pacingMs: 0, notify: true }, boss)).json();
+  assert.equal((await preview()).to, '2026-12-02');
+  assert.deepEqual((await run()).processedDates, ['2026-11-28', '2026-11-30', '2026-12-01']);
+  assert.equal(h.getNotifyCalls(), 2);
+  assert.deepEqual([...h.feishuRows.values()].map(row => row.同步键).sort(),
+    ['2026-11-28|P-rep1', '2026-11-30|P-rep1', '2026-12-01|P-rep2']);
+  const current = await (await h.call('GET', '?view=personnel-preview', undefined, boss)).json();
+  assert.deepEqual(current.activity.map(person => person.id), ['P-rep1']);
+  assert.deepEqual(h.daily.aggregate(['2026-12-01']).people.map(person => person.id), ['P-rep1']);
+  clock += 1000;
+  assert.equal((await preview()).to, '2026-12-03');
+  assert.equal((await run()).uploaded, 1);
+  await h.daily.tick();
+  assert.deepEqual([...h.feishuRows.values()].filter(row => row.同步键.startsWith('2026-12-03')).map(row => row.同步键), ['2026-12-03|P-rep1']);
+  assert.equal(h.getNotifyCalls(), 3);
+});
+
+test('历史补传命令可直接导入，无需配置或启动服务', async () => {
+  await import('../scripts/backfill-daily-feishu.mjs');
+});
+
+test('补传写入前复核当天截点，配置推迟后不写入已排定的日报', async t => {
+  const at = Date.parse('2026-12-03T19:15:00+08:00');
+  const profile = { timezone: 'Asia/Shanghai', revision: 1, daily: { cutoff: '19:00' }, automation: {} };
+  const h = makeDailyHarness(t, { now: () => at, readProfile: () => profile }, () => { profile.daily.cutoff = '20:00'; });
+  h.leads.push({ id: '新增', name: '客户', owner: h.people[0], enteredAt: '2026-12-03T09:00:00+08:00' });
+  const res = await h.call('POST', '', { action: 'daily-backfill', from: '2026-12-03', to: '2026-12-03' },
+    actorContext('P-boss', ['boss']));
+  const result = await res.json();
+  assert.equal(result.failed, 1);
+  assert.match(result.errors[0].error, /未到当前日报截点/);
+  assert.equal(h.feishuRows.size, 0);
+});
 
 test('admin daily backfill auto-detects earliest lead date, uploads day-by-day including pending items, skips locked & synced rows, and denies sales_rep', async t => {
   const h = makeDailyHarness(t);
@@ -122,7 +169,7 @@ test('admin daily backfill auto-detects earliest lead date, uploads day-by-day i
   assert.equal(preview.configured, true);
   assert.equal(preview.earliestDate, '2026-11-28');
   assert.equal(preview.from, '2026-11-28');
-  assert.equal(preview.to, '2026-12-03');
+  assert.equal(preview.to, '2026-12-02');
   assert.deepEqual(preview.activeDates, ['2026-11-28', '2026-11-30', '2026-12-01']);
   assert.equal(preview.toUpload, 3);
   assert.equal(preview.alreadySynced, 0);

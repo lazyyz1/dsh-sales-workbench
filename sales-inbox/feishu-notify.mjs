@@ -159,7 +159,7 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now = Date.now,
       const person = directory?.get(id);
       const unavailable = reason => [id, { openId: null, inGroup: false, reason }];
       if (!members) return unavailable('members-unavailable');
-      if (!person || person.status === 'disabled' || (person.feishu_tenant && person.feishu_tenant !== tenant) ||
+      if (!person || ['disabled', 'dismissed'].includes(person.status) || (person.feishu_tenant && person.feishu_tenant !== tenant) ||
           (!person.feishu_tenant && (!corpId || person.wecom_corp_id !== corpId))) return unavailable('person-unavailable');
       const bound = appId && tenant && person.feishu_tenant === tenant &&
         (directory.feishuOpenIdFor?.(id, appId, tenant) || (person.feishu_app_id === appId ? person.feishu_open_id : ''));
