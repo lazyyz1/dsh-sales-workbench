@@ -99,6 +99,17 @@ test('both public proxy templates route the exact Boss Board v1 root and its sub
   for (const path of ['/api/boss-board/v1', '/api/boss-board/v1/*']) assert.ok(paths.includes(path));
 });
 
+test('Caddy redirects exact browser GET entries with their query and preserves machine routing', () => {
+  const caddy = read('caddy/Caddyfile');
+  const entries = /@office_pages \{\s+method GET\s+path ([^\n]+)\s+\}/.exec(caddy)?.[1].trim().split(/\s+/);
+  assert.deepEqual(entries, ['/sales', '/sales/team', '/boss-board', '/office-login']);
+  assert.match(caddy, /@office_home \{\s+method GET\s+path \/\s+\}/);
+  assert.match(caddy, /handle @office_pages \{\s+redir \* https:\/\/\{\$DSH_OFFICE_DOMAIN\}\{uri\} 302/);
+  assert.match(caddy, /handle \/sales\/team-api\/recordings-upload \{\s+request_body \{\s+max_size 52428800\s+\}\s+import sales_gateway/);
+  assert.match(caddy, /handle \/sales\/callback\/\* \{\s+request_body \{\s+max_size 65536\s+\}\s+import sales_gateway/);
+  assert.match(caddy, /@sales path \/sales\/\*[^\n]*\n\s+handle @sales \{[\s\S]*?import sales_gateway/);
+});
+
 test('the private HR gateways preserve the browser authority and keep legacy internal routes blocked', () => {
   const nginx = read('nginx/hr.conf');
   const caddy = read('caddy/hr.Caddyfile');

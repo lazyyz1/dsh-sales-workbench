@@ -94,9 +94,9 @@ test('profile preparation is asynchronous and its stamp skips only a current, va
   const script = join(linux, 'prepare-profile.mjs');
   writeFileSync(script, readFileSync(new URL('../deploy/linux/prepare-profile.mjs', import.meta.url), 'utf8') +
     "\nawait new Promise(resolve => setTimeout(resolve, 40));\nwriteFileSync(join(process.argv[2], 'ran'), 'x', { flag: 'a' });\n");
-  const opts = { personId: 'lobby', isAdmin: false, usersRoot: join(root, 'users'), workspacesRoot: join(root, 'work'),
+  const opts = { personId: 'P-employee', isAdmin: false, usersRoot: join(root, 'users'), workspacesRoot: join(root, 'work'),
     repoRoot: root, env: process.env };
-  const profile = join(opts.usersRoot, 'lobby/profiles/web');
+  const profile = join(opts.usersRoot, 'P-employee/profiles/web');
   const runs = join(profile, 'ran');
   const first = prepareUserProfile(opts);
   assert.equal(existsSync(runs), false);
@@ -120,7 +120,7 @@ test('profile preparation is asynchronous and its stamp skips only a current, va
 
 test('a persisted profile stamp survives a gateway restart and still rejects manifest edits', async t => {
   const root = temporary(t);
-  const opts = { personId: 'lobby', isAdmin: false, repoRoot: root, usersRoot: join(root, 'users'),
+  const opts = { personId: 'P-employee', isAdmin: false, repoRoot: root, usersRoot: join(root, 'users'),
     workspacesRoot: join(root, 'work'), env: {}, nodePath: join(root, 'must-not-run') };
   const { profile } = await prepareUserProfile(opts);
   const linux = join(root, 'deploy/linux');

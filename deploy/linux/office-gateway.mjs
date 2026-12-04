@@ -8,6 +8,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { promisify } from 'node:util';
 import { employeeStandardPresetPatch, preparePersonalWorkspace } from './personal-workspace.mjs';
+import { prepareOfficePanels } from './office-panels.mjs';
 import { profileIsCurrent } from './prepare-profile.mjs';
 import { isOfficeAdmin, officePlugins } from '../../sales-inbox/plugins-registry.mjs';
 import { salesWorkbenchPath } from '../../sales-inbox/core/team.mjs';
@@ -20,14 +21,15 @@ const execFileAsync = promisify(execFile);
 const defaultIdleMinutes = 4 * 60;
 
 const SAFE_PERSON_ID = /^[A-Za-z0-9_-]{3,80}$/;
-const FEISHU_AUTH_PATHS = new Set([
+const RETIRED_SALES_LOGIN = new Set([
   '/sales/team-api/feishu-start',
   '/sales/team-api/feishu-poll',
-  '/sales/team-api/logout',
 ]);
+const SALES_LOGOUT = '/sales/team-api/logout';
 
 const HR_AUTH = '/hr-archive/api/workbench/auth/feishu';
 const HR_DOCUMENT_CALLBACK = '/hr-archive/api/hr-documents/authorize/callback';
+const RETIRED_HR_LOGIN = new Set(['start', 'poll', 'activity'].map(action => HR_AUTH + '/' + action));
 const HR_COOKIE_AGE = 8 * 60 * 60;
 const officeCookie = (name, value, age) => `${name}=${value}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${age}`;
 const lobbyTemplate = readFileSync(join(HERE, 'office-lobby.html'), 'utf8');
@@ -39,16 +41,19 @@ function cookieValue(header, name) {
 }
 
 function pluginForPath(path, params) {
-  if (/^\/(?:hr-workbench|hr-archive)(?:\/|$)/.test(path) || path === '/' && params.get('panel')?.startsWith('hr-')) return 'hr';
+  const panel = path === '/' ? params.get('panel') : null;
+  if (/^\/(?:hr-workbench|hr-archive)(?:\/|$)/.test(path) || panel?.startsWith('hr-')) return 'hr';
   if (/^\/(?:boss-board(?:-static)?|api\/boss-board|sales\/team-api\/boss-board(?:-sales)?)(?:\/|$)/.test(path)) return 'boss';
-  if (/^\/(?:sales|api\/sales)(?:\/|$)/.test(path) || path === '/' && params.has('sales-entry')) return 'sales';
+  if (/^\/(?:sales|api\/sales)(?:\/|$)/.test(path) || path === '/' && (params.has('sales-entry') ||
+      ['sales-mine', 'sales-archive'].includes(panel))) return 'sales';
+  if (panel === 'boss-board') return 'boss';
   if (/^\/work-pulse(?:\/|$)/.test(path)) return 'work-pulse';
   return null;
 }
 
-function errorReply(res, status, code, error) {
+function errorReply(res, status, code, error, details) {
   res.writeHead(status, { 'content-type': 'application/json; charset=utf-8', 'cache-control': 'no-store' });
-  res.end(JSON.stringify({ error, code }));
+  res.end(JSON.stringify({ error, code, ...details }));
 }
 
 function redirect(res, location) {
@@ -78,7 +83,10 @@ export function sanitizeNextPath(raw) {
   const target = new URL(raw, 'https://localhost');
   const plugin = workbenchForNext(target);
   if (!plugin) return '/';
-  if (plugin === 'sales') return salesWorkbenchPath(target.searchParams) + target.hash;
+  if (plugin === 'sales') {
+    const hash = target.pathname === '/' && target.searchParams.get('panel') === 'sales-archive' ? '#sales-archive' : target.hash;
+    return salesWorkbenchPath(target.searchParams) + hash;
+  }
   return target.pathname + target.search + target.hash;
 }
 
@@ -104,7 +112,7 @@ export function stripUpstreamAuthCookies(setCookieHeader) {
   return kept.length ? kept : undefined;
 }
 
-export function buildUserCordisPatch({ lobby = false, isAdmin = false, hasDeepSeekKey = false, defaultModel = 'deepseek-flash', plugins } = {}) {
+export function buildUserCordisPatch({ isAdmin = false, hasDeepSeekKey = false, defaultModel = 'deepseek-flash', plugins } = {}) {
   const lines = [
     '# Managed by dsh-office-gateway — regenerated per user role on startup.',
     '- id: dsh-audio',
@@ -124,7 +132,7 @@ export function buildUserCordisPatch({ lobby = false, isAdmin = false, hasDeepSe
     '    workspaceRoot: !!js process.cwd()',
   ];
 
-  if (hasDeepSeekKey && !lobby) {
+  if (hasDeepSeekKey) {
     const model = defaultModel.trim();
     lines.push(
       '- id: llm-pi-ai',
@@ -139,7 +147,7 @@ export function buildUserCordisPatch({ lobby = false, isAdmin = false, hasDeepSe
     );
   }
 
-  if (!isAdmin || lobby) {
+  if (!isAdmin) {
     const disabledPlugins = [
       'tool-bash',
       'tool-pwsh',
@@ -149,17 +157,7 @@ export function buildUserCordisPatch({ lobby = false, isAdmin = false, hasDeepSe
       'tool-plugin-manager',
       'plugin-manager',
       'config-editor',
-      ...(hasDeepSeekKey || lobby ? ['deepseek-account'] : []),
-      ...(lobby ? [
-        'sales-inbox', 'boss-board',
-        'llm', 'llm-pi-ai', 'llm-deepseek', 'llm-deepseek-account', 'llm-deepseek-api-key',
-        'agent', 'agent-default-model', 'agent-loop', 'agent-instructions', 'agent-preset',
-        'agent-preset-registry', 'agent-tool-presentation', 'subagent', 'tool-subagent',
-        'tool-subagent-control', 'subagent-fork-in-process', 'subagent-spawn-in-process',
-        'experimental-agent-team', 'experimental-tool-agent-team', 'experimental-agent-team-profile',
-        'commands', 'native-command', 'ui-commands', 'ui-chat', 'ui-agent-preset', 'ui-subagent',
-        'ui-settings-agent-loop', 'ui-settings-subagent', 'experimental-ui-agent-team',
-      ] : []),
+      ...(hasDeepSeekKey ? ['deepseek-account'] : []),
     ];
     for (const id of disabledPlugins) {
       lines.push(`- id: ${id}`, '  disabled: true');
@@ -167,10 +165,16 @@ export function buildUserCordisPatch({ lobby = false, isAdmin = false, hasDeepSe
   }
 
   if (plugins) {
-    const disabled = ['work-pulse'];
+    const disabled = ['work-pulse', 'ui-plugin-manager', 'ui-schedule'];
     if (!plugins.includes('sales')) disabled.push('sales-inbox');
     if (!plugins.includes('boss')) disabled.push('boss-board');
     if (!plugins.includes('hr') && !plugins.includes('boss')) disabled.push('hr-workbench-native');
+    if (!plugins.includes('hr')) disabled.push(
+      'hr-native-ui-shell', 'hr-native-ui-home', 'hr-native-ui-tasks', 'hr-native-ui-roster',
+      'hr-native-ui-sync', 'hr-native-ui-attendance', 'hr-native-ui-operations', 'hr-native-ui-activity',
+      'hr-native-ui-library', 'hr-native-ui-templates', 'hr-native-ui-confirmations', 'hr-native-ui-imports',
+    );
+    if (!plugins.includes('boss')) disabled.push('hr-native-boss-board-view');
     for (const id of disabled) lines.push(`- id: ${id}`, '  disabled: true');
   }
 
@@ -194,6 +198,7 @@ export async function prepareUserProfile({
   personId,
   isAdmin,
   plugins,
+  restrictedWorkspace,
   usersRoot,
   workspacesRoot,
   repoRoot = REPO_ROOT,
@@ -212,29 +217,30 @@ export async function prepareUserProfile({
   const cordisFile = join(profile, 'cordis.yml');
   if (!existsSync(cordisFile)) writeFileSync(cordisFile, '[]\n', { mode: 0o600 });
 
-  const lobby = personId === 'lobby';
   const runtimePackage = join(repoRoot, 'runtime/package.json');
   let patchContent = buildUserCordisPatch({
     isAdmin,
-    lobby,
     plugins,
     hasDeepSeekKey: Boolean(env.DEEPSEEK_API_KEY && env.DEEPSEEK_API_KEY.trim()),
     defaultModel: env.DSH_OFFICE_DEFAULT_MODEL || undefined,
   });
-  if (!lobby) {
+  if (plugins) {
+    prepareOfficePanels(profile, personId, plugins);
+    patchContent += '- insert:\n    - id: office-panels\n      name: ./office-panels/index.mjs\n' +
+      (restrictedWorkspace ? `      config: ${JSON.stringify({ restrictedWorkspace })}\n` : '');
+  }
+  try {
+    preparePersonalWorkspace(profile, workspace, runtimePackage);
+    patchContent += '- id: ui-workspace\n  disabled: true\n- insert:\n' +
+      '    - id: office-personal-workspace\n      name: ./office-workspace/index.mjs\n';
+  } catch {
+    console.warn('[office-gateway] 个人工作区适配失败，本次启动使用 Harness 原生工作区界面。');
+  }
+  if (!isAdmin) {
     try {
-      preparePersonalWorkspace(profile, workspace, runtimePackage);
-      patchContent += '- id: ui-workspace\n  disabled: true\n- insert:\n' +
-        '    - id: office-personal-workspace\n      name: ./office-workspace/index.mjs\n';
+      patchContent += employeeStandardPresetPatch(runtimePackage);
     } catch {
-      console.warn('[office-gateway] 个人工作区适配失败，本次启动使用 Harness 原生工作区界面。');
-    }
-    if (!isAdmin) {
-      try {
-        patchContent += employeeStandardPresetPatch(runtimePackage);
-      } catch {
-        console.warn('[office-gateway] 员工标准预设适配失败，本次启动保留 Harness 原生预设。');
-      }
+      console.warn('[office-gateway] 员工标准预设适配失败，本次启动保留 Harness 原生预设。');
     }
   }
   writeFileSync(join(profile, 'cordis.patch.yml'), patchContent, { mode: 0o600 });
@@ -370,14 +376,9 @@ export function createHarnessPool({
     delete instanceEnv.DSH_OFFICE_COOKIE_SECRET;
     for (const key of ['WORK_PULSE_PROXY_TOKEN', 'WORK_PULSE_SALES_BRIDGE_TOKEN', 'DSH_SALES_WORK_PULSE_BRIDGE_TOKEN',
       'WORK_PULSE_INTERNAL_TOKEN', 'DSH_BOSS_BOARD_WORK_PULSE_PRIVATE_KEY']) delete instanceEnv[key];
-    if (personId === 'lobby') {
-      delete instanceEnv.DSH_SALES_CORE_PROXY_TOKEN;
-      for (const key of Object.keys(instanceEnv)) {
-        if (/_API_KEY$/i.test(key)) delete instanceEnv[key];
-      }
-    }
     const { dshHome, workspace } = await prepareProfileImpl({
       personId, isAdmin, plugins, usersRoot, workspacesRoot, repoRoot, nodePath, env: instanceEnv,
+      restrictedWorkspace: plugins && !plugins.includes('hr') ? env.HR_AI_WORKSPACE : undefined,
     });
     const binPath = join(repoRoot, 'runtime/node_modules/@deepseek-ai/dsh/lib/bin.js');
     const args = [
@@ -526,7 +527,7 @@ export function createOfficeGateway({
       });
       if (!res.ok) return null;
       const data = await res.json();
-      // 实例名由核心签发，禁止与大厅和人事命名空间重叠。
+      // 实例名由核心签发，禁止与人事实例命名空间重叠。
       return typeof data?.personId === 'string' && SAFE_PERSON_ID.test(data.personId) &&
         data.personId.startsWith('P-') && data.pluginRoles && typeof data.pluginRoles === 'object' ? data : null;
     } catch (err) {
@@ -546,6 +547,12 @@ export function createOfficeGateway({
     const plugins = ['sales', 'boss'].filter(id => session.pluginRoles?.[id] && (id !== 'sales' || !session.pendingSteps?.includes('wecom')));
     return plugins.length ? { personId: session.personId, isAdmin: isOfficeAdmin(session.pluginRoles), plugins,
       ...(plugins.includes('boss') && session.tenantId && { boardTenant: session.tenantId }) } : null;
+  }
+
+  function profileForPath(session, plugin, cookies) {
+    if (plugin === 'hr') return profile(session, true);
+    if (!plugin && cookieValue(cookies, 'office_workspace') === 'hr' && session.pluginRoles.hr) return profile(session, true);
+    return profile(session) || (!plugin ? profile(session, true) : null);
   }
 
   function proxyHttp(req, res, { host, port, cookieHeader, forwardHost, stripAuth = true, responseCookies, hrSession }) {
@@ -639,6 +646,12 @@ export function createOfficeGateway({
         res.end(renderLoginPage(parsed.searchParams.get('next') || '/'));
       };
       if (pathname === '/office-login' && req.method === 'GET') return lobby();
+      if (pathname === HR_AUTH + '/login' && req.method === 'GET') {
+        return redirect(res, '/office-login?next=' + encodeURIComponent('/?panel=hr-workbench'));
+      }
+      if (req.method === 'POST' && (RETIRED_SALES_LOGIN.has(pathname) || RETIRED_HR_LOGIN.has(pathname))) {
+        return errorReply(res, 410, 'LOGIN_RETIRED', '请从公司工作台登录', { loginHref: '/office-login' });
+      }
       if (pathname === '/office-logout' && req.method === 'GET') {
         const loggedOut = await fetchImpl(new URL('/office-api/logout', coreUrl), {
           method: 'POST', headers: { cookie: cookies, 'content-type': 'application/json' },
@@ -663,7 +676,7 @@ export function createOfficeGateway({
         return res.end();
       }
 
-      if (pathname.startsWith('/office-api/') || FEISHU_AUTH_PATHS.has(pathname) && req.method === 'POST' ||
+      if (pathname.startsWith('/office-api/') || pathname === SALES_LOGOUT && req.method === 'POST' ||
           pathname === '/sales/wecom-return' && req.method === 'GET') {
         if (req.method === 'POST' && (req.headers['sec-fetch-site'] === 'cross-site' ||
             req.headers.origin && req.headers.origin !== 'https://' + host)) {
@@ -684,11 +697,12 @@ export function createOfficeGateway({
       const salesLanding = plugin === 'sales' && (legacySalesPage || pathname === '/' && req.method === 'GET');
       const session = await resolveSession(cookies);
       if (!session) {
-        if (pathname === '/' && req.method === 'GET' && !plugin) return lobby();
+        if (pathname === '/' && req.method === 'GET' && !plugin) return redirect(res, '/office-login');
         if (req.method === 'GET' && (pathname === '/office-admin' || pathname === '/' && plugin || document)) {
           return redirect(res, '/office-login?next=' + encodeURIComponent(sanitizeNextPath(req.url)));
         }
-        return errorReply(res, 401, 'LOGIN_REQUIRED', '请用公司的飞书账号扫码登录');
+        return errorReply(res, 401, 'LOGIN_REQUIRED', '请用公司的飞书账号扫码登录',
+          plugin === 'boss' ? { loginHref: '/office-login?next=%2Fboss-board' } : undefined);
       }
       if (pathname === '/office-admin' && req.method === 'GET') {
         const admin = isOfficeAdmin(session.pluginRoles);
@@ -713,9 +727,14 @@ export function createOfficeGateway({
         return errorReply(res, 403, 'WECOM_REQUIRED', '请先绑定企业微信工作账号');
       }
       if (legacySalesPage) return redirect(res, salesWorkbenchPath(parsed.searchParams));
-      const hr = plugin === 'hr' || !plugin && cookieValue(cookies, 'office_workspace') === 'hr' && session.pluginRoles.hr;
-      const identity = profile(session, hr);
+      const identity = profileForPath(session, plugin, cookies);
+      if (!identity && !plugin && pathname === '/' && req.method === 'GET') {
+        if (isOfficeAdmin(session.pluginRoles)) return redirect(res, '/office-admin');
+        if (workPulseCoreUrl && workPulseProxyToken && session.pluginRoles['work-pulse']) return redirect(res, '/work-pulse');
+        if (session.pluginRoles.sales && session.pendingSteps?.includes('wecom')) return redirect(res, '/office-login?step=wecom');
+      }
       if (!identity) return errorReply(res, 403, 'PLUGIN_DENIED', '当前账号没有此工作台的权限');
+      const hr = identity.plugins.includes('hr');
       const instance = await pool.ensure(identity);
       const switchTo = plugin === 'sales' || plugin === 'boss' ? plugin : hr ? 'hr' : null;
       proxyHttp(req, res, {
@@ -743,8 +762,7 @@ export function createOfficeGateway({
         if (!session) return null;
         const plugin = pluginForPath(path, new URL(req.url, 'https://localhost').searchParams);
         if (plugin && (!session.pluginRoles[plugin] || plugin === 'sales' && session.pendingSteps?.includes('wecom'))) return null;
-        const hr = plugin === 'hr' || !plugin && cookieValue(cookies, 'office_workspace') === 'hr';
-        return profile(session, hr);
+        return profileForPath(session, plugin, cookies);
       };
       const session = await resolveSession(cookies);
       const identity = requestProfile(session);

@@ -143,14 +143,10 @@ export async function handleHrRequest(db, mapping, services, protocol, request, 
     process.env.DSH_SALES_CORE_URL, process.env.DSH_SALES_CORE_PROXY_TOKEN))
   if (identity.status !== 200) return fail(identity.status, identity.detail)
   if (request.method === 'GET' && pathname === '/hr-workbench') return redirect('/?panel=hr-workbench')
-  if (request.method === 'GET' && pathname === `${api}/auth/feishu/login`) return redirect('/hr-workbench')
   if (request.method === 'GET' && pathname === root + '/hr-documents/authorize/callback' && services.cloudGrant.enabled) {
     return services.cloudGrant.page(searchParams)
   }
   if (request.method === 'POST' && !allowsWrite(request, protocol, services.publicOrigin)) return fail(403, '请从工作台页面发起操作')
-  if ([`${api}/auth/feishu/start`, `${api}/auth/feishu/poll`, `${api}/auth/feishu/logout`].includes(pathname)) {
-    return fail(410, '请使用公司工作台的统一登录和退出入口')
-  }
   if (request.method === 'GET' && pathname === session) return sessionResponse(db, identity, services)
   if (request.method === 'GET' && pathname === `${api}/data`) return { body: readWorkbench(db) }
   if (request.method === 'GET' && pathname === api + '/audit') return auditHistory(db, identity, searchParams)
@@ -163,7 +159,6 @@ export async function handleHrRequest(db, mapping, services, protocol, request, 
   }
   const employee = /^\/hr-archive\/api\/employees\/([A-Za-z0-9_-]+)\/history$/.exec(pathname)
   if (request.method === 'GET' && employee) return employeeHistory(db, identity, employee[1])
-  if (request.method === 'POST' && pathname === `${api}/auth/feishu/activity`) return { status: 204 }
   const isPath = prefix => pathname === prefix || pathname.startsWith(prefix + '/')
   const path = pathname.slice(root.length)
   const accessPath = api + '/access', employees = root + '/employees'

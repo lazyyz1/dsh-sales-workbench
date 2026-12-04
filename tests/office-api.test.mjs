@@ -276,6 +276,6 @@ test('办公网关连真实本机核心完成扫码、岗位复验和退出，�
   const settings = await send('/office-api/admin/settings', { wecomInherit: 'auto' }, token);
   assert.equal(settings.status, 200);
   assert.equal((await send('/office-api/admin/offboarding', null, token)).json().settings.wecomInherit, 'auto');
-  assert.equal((await send('/office-api/logout', {}, token)).status, 200);
+  assert.equal((await send('/hr-archive/api/workbench/auth/feishu/logout', {}, token)).status, 204);
   assert.equal((await send('/office-api/me', null, token)).status, 401);
 });

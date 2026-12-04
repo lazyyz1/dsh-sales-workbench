@@ -213,7 +213,7 @@ test('standalone boss-board serves sales + HTTP HR, isolates sales failures, and
   assert.equal(anonRes.status, 401);
   const anonBody = await anonRes.json();
   assert.equal(anonBody.code, 'LOGIN_REQUIRED');
-  assert.equal(anonBody.loginHref, '/sales/team');
+  assert.equal(anonBody.loginHref, '/office-login?next=%2Fboss-board');
 
   // 1. Unauthorized sales_rep is rejected with structured 403 + sales fallback and triggers 0 provider calls
   const repRes = await service.handleApi(new Request('http://127.0.0.1:3083/api/boss-board/v1/board?range=today'), salesRepActor);

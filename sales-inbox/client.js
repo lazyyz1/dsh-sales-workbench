@@ -6174,6 +6174,8 @@ const bundle = {
         const navigate = panel => layout?.selectPanel(panel);
         const activateLink = () => {
           if (!ready || !layout) return;
+          const params = new URLSearchParams(window.location.search);
+          if (!params.has('sales-entry') && params.has('panel') && !['sales-mine', 'sales-archive'].includes(params.get('panel'))) return;
           const rawHash = window.location.hash || '';
           const queryIndex = rawHash.indexOf('?');
           const baseHash = queryIndex === -1 ? rawHash : rawHash.slice(0, queryIndex);
@@ -6193,7 +6195,7 @@ const bundle = {
           }
           if (baseHash === '#sales-mine' || baseHash === '#sales-workspace' ||
               reportHashes.includes(baseHash) && baseHash !== '#sales-boss-board' ||
-              new URLSearchParams(window.location.search).has('sales-entry')) navigate(mine);
+              params.has('sales-entry')) navigate(mine);
         };
 
         ctx.slots.inject('main', () => {
