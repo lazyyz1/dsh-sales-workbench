@@ -1,5 +1,6 @@
 {
   "cloud": true,
+  "salesEnabled": true,
   "port": 3093,
   "prepareHost": false,
   "gateway": {
@@ -21,6 +22,28 @@
   },
   "feishuTargets": {
     "tenantKey": "REPLACE_WITH_TENANT",
+    "workJournal": {
+      "enabled": false,
+      "tenantKey": "REPLACE_WITH_TENANT",
+      "dailyTable": { "base": "REPLACE_WITH_BASE", "table": "tbl_REPLACE", "url": "https://example.feishu.cn/base/REPLACE_WITH_BASE" },
+      "archive": {
+        "spaceId": "REPLACE_WITH_SPACE",
+        "parentNodeToken": "REPLACE_WITH_ARCHIVE_PARENT",
+        "origin": "https://example.feishu.cn",
+        "employeeParents": {}
+      }
+    },
+    "workJournalVerification": {
+      "enabled": false,
+      "purpose": "work-journal-verification",
+      "tenantKey": "REPLACE_WITH_TENANT",
+      "dailyTable": { "base": "REPLACE_WITH_TEST_BASE", "table": "tbl_TEST_REPLACE" },
+      "archive": {
+        "spaceId": "REPLACE_WITH_TEST_SPACE",
+        "parentNodeToken": "REPLACE_WITH_TEST_PARENT",
+        "origin": "https://example.feishu.cn"
+      }
+    },
     "aiTable": {
       "enabled": false,
       "tenantKey": "REPLACE_WITH_TENANT",

@@ -117,7 +117,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   };
   mkdirSync(folder, { recursive: true });
   const storage = initializeWorkbench(folder, { requirePeople: true, log: (...args) => logger.error(...args) });
-  const deployment = Object.fromEntries([['gateway', config.gateway], ['oauth', config.feishuOAuth], ['feishuTargets', config.feishuTargets]]
+  const deployment = Object.fromEntries([['gateway', config.gateway], ['oauth', config.feishuOAuth], ['feishuTargets', config.feishuTargets], ['company', config.company]]
     .filter(([, value]) => value !== undefined));
   let feishuBot;
   const settings = createWorkbenchConfig(folder, { env: sourceEnv, legacy, readOnly: storage.readOnly, storage, deployment,
@@ -782,12 +782,17 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     accounts.directory?.get(row.personId)?.wecomAccounts.some(account => account.userId === row.userId && account.corpId === row.corpId)), id => accounts.directory?.get(id)?.name);
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
   const officeApp = () => getApp() || (oauth && { id: oauth.appId, secret: oauth.appSecret });
+  const journal = config.createWorkJournal?.({ storage, accounts, feishuLogin, companyIdentity, officeConfig: config.office,
+    readTargets: () => settings.get('feishuTargets'), feishuApp: officeApp, fetchImpl, modelKey: apiKey,
+    clock: { now, date: dateFor, at: dateFor.instant, timezone: profile.timezone, cutoff: () => readProfile().daily.cutoff },
+    canPublish: botEditable, logger });
   const offboarding = createOffboarding({ storage, accounts, settings, initialMode: config.offboarding?.wecomInherit,
     initialReconcileAt: config.offboarding?.reconcileAt,
     departments: config.office?.departments,
     now, timezone: profile.timezone, logger,
     tenant: () => companyIdentity()?.tenantKey, appId: () => officeApp()?.id,
     rolesFor: person => accounts.officeRolesFor(person, config.office),
+    onEmploymentRevoked: journal?.revoke,
     platforms: offboardingPlatforms({ getApp: officeApp, readSyncConfig, fetchImpl, now, env: sourceEnv }),
     publish: (...args) => platform.context('sales').publish(...args) });
   const directoryCallback = createFeishuEventCallback({ now, allowed: botEditable, ingest: payload => {
@@ -970,6 +975,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   let lastRetentionCleanupAt = 0;
   const scheduledFollowup = config.followupHarness || config.followupBridge || !portraitAcceptance && followup.configured();
   const scheduler = createScheduler([
+    ...(journal?.tasks ?? []),
     ...(!portraitAcceptance ? [['office-offboarding', 60000, stopped => botEditable() && offboarding.tick(stopped), '员工离职任务待重试']] : []),
     ...(config.workPulseBridge && !portraitAcceptance ? [['work-pulse-attachments', 60000, async stopped => {
       if (reportServices().dailyConfigured && !sandbox.settings().enabled) await dailyUpload.retryAttachments(stopped);
@@ -1094,6 +1100,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         ...(portraitAcceptance && { readOnly: true }) },
       feishuBot: feishuBot.status(),
       model: { configured: hasModel() },
+      ...(journal && { workJournal: journal.health() }),
     };
   }
   const harnessAdminRejection = createHarnessAdminGate({ accounts, companyIdentity, office: Boolean(officeConfig),
@@ -1161,8 +1168,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     currentPerson: id => accounts.directory?.get(id), fetchImpl, now, logger });
   const office = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
     hrRoles, offboarding, officeConfig: config.office,
-    workPulseAvailable: Boolean(sourceEnv.WORK_PULSE_CORE_URL && sourceEnv.WORK_PULSE_PROXY_TOKEN), now, logger });
-  return { routes, start, stop, quiesce, health, office, workPulseBridge, harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
+    workPulseAvailable: Boolean(sourceEnv.WORK_PULSE_CORE_URL && sourceEnv.WORK_PULSE_PROXY_TOKEN), workJournalAvailable: Boolean(journal), now, logger });
+  return { routes, start, stop, quiesce, health, office, journal, workPulseBridge, harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),
     signedCallback, capabilities, staffInstaller, followup, recordings, platform, bossBoardHost };
 }

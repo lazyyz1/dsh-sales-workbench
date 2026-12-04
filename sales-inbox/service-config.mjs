@@ -3,6 +3,7 @@ import { dirname, resolve } from 'node:path';
 import { validateFeishuOAuth } from './core/feishu-oauth.mjs';
 import { readSalesGateway } from './sales-team-gateway.mjs';
 import { validClockTime } from './business-clock.mjs';
+import { readWorkJournalTarget } from '../company/shared/work-journal-target.mjs';
 
 export function readServiceConfig(file, processEnv = process.env) {
   let config;
@@ -18,7 +19,7 @@ export function readServiceConfig(file, processEnv = process.env) {
   for (const key of ['archiveHome', 'workerHome']) {
     if (config[key]) config[key] = resolve(dirname(file), config[key]);
   }
-  for (const key of ['syncDaemon', 'prepareHost', 'cloud']) {
+  for (const key of ['syncDaemon', 'prepareHost', 'cloud', 'salesEnabled']) {
     if (config[key] !== undefined && typeof config[key] !== 'boolean') throw new Error(key + ' 须为布尔值');
   }
   const env = config.env || {};
@@ -46,5 +47,6 @@ export function readServiceConfig(file, processEnv = process.env) {
     const redirect = validateFeishuOAuth(oauth);
     if (config.gateway && redirect.origin !== config.gateway.origin) throw new Error('飞书授权回调与团队入口必须使用同一源');
   }
+  readWorkJournalTarget(config.feishuTargets, config.company?.tenantKey);
   return config;
 }
