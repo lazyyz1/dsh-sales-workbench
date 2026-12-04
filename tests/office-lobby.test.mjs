@@ -1,0 +1,121 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { setImmediate } from 'node:timers/promises';
+import { runInNewContext } from 'node:vm';
+import { renderLoginPage } from '../deploy/linux/office-gateway.mjs';
+
+const origin = 'https://office.example';
+const employee = { id: 'P-test', name: '测试员工' };
+const sales = { id: 'sales', name: '销售', status: 'ready', entry: '/?sales-entry=workbench' };
+const boss = { id: 'boss', name: '老板看板', status: 'ready', entry: '/boss-board' };
+const pulse = { id: 'work-pulse', name: '工作脉搏', status: 'soon' };
+
+function element(tag) {
+  return {
+    tag, attributes: {}, children: [], events: {}, textContent: '',
+    append(child) { this.children.push(child); },
+    replaceChildren(...children) { this.children = children; },
+    setAttribute(name, value) { this.attributes[name] = value; },
+    addEventListener(name, listener) { this.events[name] = listener; },
+  };
+}
+
+function allText(node) {
+  return typeof node === 'string' ? node : node.textContent + node.children.map(allText).join('');
+}
+
+function elements(node) {
+  return typeof node === 'string' ? [] : [node, ...node.children.flatMap(elements)];
+}
+
+async function openPage(path, reply, storage = new Map()) {
+  const url = new URL(path, origin);
+  const html = renderLoginPage(url.searchParams.get('next') || '/');
+  const attributes = /data-next="([^"]*)" data-next-plugin="([^"]*)"/.exec(html);
+  const view = element('view');
+  const title = element('title');
+  const location = new URL(url);
+  const navigations = [];
+  const timers = [];
+  location.replace = target => navigations.push(new URL(target, origin).href);
+  location.assign = location.replace;
+  runInNewContext(/<script>([\s\S]+)<\/script>/.exec(html)[1], {
+    location, URL, URLSearchParams, AbortController,
+    history: { replaceState() {} },
+    sessionStorage: {
+      getItem: key => storage.get(key) ?? null,
+      setItem: (key, value) => storage.set(key, value),
+      removeItem: key => storage.delete(key),
+    },
+    document: {
+      body: { dataset: { next: attributes[1], nextPlugin: attributes[2] } },
+      getElementById: id => id === 'view' ? view : title,
+      createElement: element, createElementNS: (_, tag) => element(tag),
+    },
+    fetch: (endpoint, init) => endpoint === '/office-api/plugins' ? Response.json({ plugins: [sales, boss, pulse] })
+      : reply(endpoint, init.body && JSON.parse(init.body)),
+    setTimeout: callback => timers.push(callback), clearTimeout() {},
+  });
+  await setImmediate();
+  function button(name) { return elements(view).find(node => node.tag === 'button' && allText(node) === name); }
+  return {
+    navigations, button,
+    async click(name) {
+      const node = button(name);
+      assert.ok(node, name);
+      await node.events.click({ currentTarget: node });
+      await setImmediate();
+    },
+    async poll() { await timers.shift()(); await setImmediate(); },
+  };
+}
+
+test('匿名深链接扫码后进入销售工作台，并保留浏览器继承的书签片段', async () => {
+  const landing = '/office-login?next=' + encodeURIComponent('/sales/team?firstResponse=confirm&customer=c') + '#sales-reports';
+  const page = await openPage(landing, (endpoint, data) => {
+    if (endpoint === '/office-api/me') return Response.json({}, { status: 401 });
+    if (endpoint === '/office-api/login/start') {
+      assert.deepEqual(data, { plugin: 'sales' });
+      return Response.json({ flow: 'test', interval: 1 });
+    }
+    assert.equal(endpoint, '/office-api/login/poll');
+    assert.deepEqual(data, { flow: 'test' });
+    return Response.json({ state: 'ok', employee, next: { entry: sales.entry } });
+  });
+  assert.ok(Object.hasOwn(page.button('工作脉搏即将上线').attributes, 'disabled'));
+  await page.click('飞书扫码登录');
+  await page.poll();
+  assert.equal(page.navigations[0], origin + '/?sales-entry=workbench&customer=c&firstResponse=confirm#sales-reports');
+});
+
+test('已登录员工改选老板时，销售深链接不会覆盖岗位入口', async () => {
+  const page = await openPage('/office-login?next=%2Fsales%2Fteam', (endpoint, data) => {
+    if (endpoint === '/office-api/me') return Response.json({ employee, plugins: [sales, boss] });
+    assert.equal(endpoint, '/office-api/enter');
+    assert.deepEqual(data, { plugin: 'boss' });
+    return Response.json({ next: { entry: boss.entry } });
+  });
+  await page.click('老板看板');
+  await page.click('进入工作台');
+  assert.deepEqual(page.navigations, [origin + '/boss-board']);
+});
+
+test('企微回跳还原同一员工的配对深链接，绑定通过后消费 bind', async () => {
+  const storage = new Map();
+  const target = '/sales/team?collectorPair=p&bind=1#sales-settings';
+  const start = await openPage('/office-login?step=wecom&next=' + encodeURIComponent(target), endpoint => {
+    if (endpoint === '/office-api/me') return Response.json({ employee, plugins: [sales], pendingSteps: ['wecom'] });
+    assert.equal(endpoint, '/office-api/wecom/start');
+    return Response.json({ url: 'https://wecom.example/test' });
+  }, storage);
+  assert.equal(start.button('进入销售工作台'), undefined);
+  await start.click('企业微信扫码绑定');
+  assert.deepEqual(start.navigations, ['https://wecom.example/test']);
+  const returned = await openPage('/office-login?step=wecom&result=ok', endpoint => {
+    assert.equal(endpoint, '/office-api/me');
+    return Response.json({ employee, plugins: [sales], pendingSteps: [] });
+  }, storage);
+  await returned.click('进入销售工作台');
+  assert.deepEqual(returned.navigations, [origin + '/?sales-entry=workbench&collectorPair=p#sales-settings']);
+  assert.equal(storage.size, 0);
+});

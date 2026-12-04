@@ -106,7 +106,7 @@
     }
   </style>
 </head>
-<body data-next="__OFFICE_NEXT__">
+<body data-next="__OFFICE_NEXT__" data-next-plugin="__OFFICE_NEXT_PLUGIN__">
   <main>
     <section class="login" aria-labelledby="login-title">
       <!-- 品牌图形与署名同 sales-inbox/sales-team.html：Harness 鲸鱼图形取自 DeepSeek Harness（MIT，dsh-feishu-oauth contributors）；
@@ -127,8 +127,11 @@
     const view = document.getElementById('view');
     const title = document.getElementById('login-title');
     const params = new URLSearchParams(location.search);
-    const rawNext = decodeURIComponent(document.body.dataset.next || '%2F');
-    const next = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/';
+    const nextPlugin = document.body.dataset.nextPlugin;
+    const requested = nextPlugin ? localTarget(decodeURIComponent(document.body.dataset.next)) : null;
+    // HTTP 重定向不会收到片段，浏览器会把原书签的片段带到大厅。
+    if (requested && !requested.hash) requested.hash = location.hash;
+    const wecomReturnKey = 'office-wecom-return';
     const fallbackPlugins = [
       { id: 'sales', name: '销售', description: '客户、日报、AI 回复', status: 'ready', steps: ['wecom'] },
       { id: 'hr', name: '人事', description: '招聘、员工档案', status: 'ready', steps: [] },
@@ -169,9 +172,38 @@
     }
     function stop() { clearTimeout(timer); aborter?.abort(); aborter = new AbortController(); return aborter.signal; }
     function show(heading, ...kids) { title.textContent = heading; view.replaceChildren(...kids.filter(Boolean)); }
-    function enter(entry) {
+    function localTarget(value) {
+      if (typeof value !== 'string' || !value.startsWith('/') || value.startsWith('//') ||
+          value.includes('\\') || /[\x00-\x1f\x7f]/.test(value)) return null;
+      const target = new URL(value, location.origin);
+      return target.origin === location.origin ? target : null;
+    }
+
+    function clearWecomReturn() {
+      try { sessionStorage.removeItem(wecomReturnKey); } catch {}
+    }
+
+    function savedWecomTarget(employeeId) {
+      try {
+        const saved = JSON.parse(sessionStorage.getItem(wecomReturnKey));
+        if (saved?.employeeId !== employeeId) return null;
+        const target = localTarget(saved.target);
+        return target?.pathname === '/' && ['workbench', 'setup'].includes(target.searchParams.get('sales-entry')) &&
+          !target.searchParams.has('panel') ? target : null;
+      } catch { return null; }
+    }
+
+    function enter(target) {
+      if (!target) return pickRole();
+      clearWecomReturn();
       show('登录成功', subtitle('正在进入工作台…'));
-      location.replace(next !== '/' ? next : (entry || '/'));
+      location.replace(target.href);
+    }
+
+    function enterRole(plugin, next) {
+      const target = plugin === nextPlugin && requested || localTarget(next?.entry);
+      if (plugin === 'sales' && (next?.step === 'wecom' || target?.searchParams.get('bind') === '1')) return wecom(target);
+      enter(target);
     }
 
     async function pickRole(me) {
@@ -179,16 +211,17 @@
       show('公司工作台', subtitle('正在加载岗位…'));
       let plugins = fallbackPlugins;
       try { plugins = (await api('/office-api/plugins')).plugins || fallbackPlugins; } catch {}
-      let selected = plugins.find(plugin => plugin.id === chosen?.id && plugin.status === 'ready');
+      let selected = plugins.find(plugin => plugin.id === (chosen?.id || nextPlugin) && plugin.status === 'ready' &&
+        (chosen || !me || me.plugins?.some(row => row.id === plugin.id)));
       const feedback = el('p', { class: 'error', role: 'alert', hidden: true });
       const start = el('button', { type: 'button', class: 'primary', disabled: !selected, onclick: async () => {
         chosen = selected;
+        clearWecomReturn();
         if (!me) return feishu(selected);
         start.disabled = true;
         try {
-          const { employee, next: target } = await api('/office-api/enter', { plugin: selected.id });
-          if (target.step === 'wecom') return wecom(employee, target.entry);
-          enter(target.entry);
+          const { next } = await api('/office-api/enter', { plugin: selected.id });
+          enterRole(selected.id, next);
         } catch (error) {
           if (error.status === 401) return feishu(selected);
           feedback.textContent = error.message; feedback.hidden = false; start.disabled = false;
@@ -232,9 +265,7 @@
               if (result.state === 'expired') return fail('二维码已过期');
               if (result.state === 'denied') return fail(chinese(result.error, '你没有这个岗位的权限，请联系管理员'));
               if (result.state !== 'ok') return fail(chinese(result.error, '登录没有完成，请重试'));
-              const step = result.next?.step;
-              if (step === 'wecom') return wecom(result.employee, result.next.entry);
-              enter(result.next?.entry);
+              enterRole(plugin.id, result.next);
             } catch (error) { if (!signal.aborted) fail(error.message); }
           };
           timer = setTimeout(poll, (started.interval || 3) * 1000);
@@ -242,38 +273,61 @@
       })();
     }
 
-    async function wecom(employee, entry, notice) {
+    async function wecom(destination, notice) {
       stop();
       let me;
-      try { me = await api('/office-api/me'); } catch (error) { if (error.status === 401) return pickRole(); }
-      const who = employee?.name || me?.employee?.name || '';
-      const accounts = (me?.wecomAccounts || []).filter(row => row.status !== 'unbound');
-      const target = entry || me?.plugins?.find(row => row.id === 'sales')?.entry || '/sales/team';
+      try { me = await api('/office-api/me'); } catch (error) {
+        if (error.status === 401) {
+          clearWecomReturn();
+          return pickRole();
+        }
+        return show('绑定企业微信', subtitle(error.message),
+          el('button', { type: 'button', class: 'primary', onclick: () => wecom(destination, notice) }, '重试'));
+      }
+      const sales = me.plugins?.find(row => row.id === 'sales');
+      if (!sales) return pickRole(me);
+      const target = destination || (nextPlugin === 'sales' && requested) || savedWecomTarget(me.employee.id) || localTarget(sales.entry);
+      const who = me.employee.name;
+      const accounts = (me.wecomAccounts || []).filter(row => row.status !== 'unbound');
+      const canEnter = target && !me.pendingSteps?.includes('wecom');
       const list = accounts.length ? el('div', { class: 'accounts' }, accounts.map(row => el('div', { class: 'account' },
         el('span', { class: 'text' }, el('b', {}, row.name || row.userId), el('small', {}, row.userId)),
-        row.primary ? el('span', { class: 'primary-tag' }, '主账号') : el('span', { class: 'ops' },
-          el('button', { type: 'button', class: 'text-button', onclick: () => change('primary', row, who) }, '设为主账号'),
-          accounts.length > 1 ? el('button', { type: 'button', class: 'text-button', onclick: () => change('unbind', row, who) }, '解绑') : null))))
+          row.primary ? el('span', { class: 'primary-tag' }, '主账号') : el('span', { class: 'ops' },
+          el('button', { type: 'button', class: 'text-button', onclick: () => change('primary', row, target) }, '设为主账号'),
+          accounts.length > 1 ? el('button', { type: 'button', class: 'text-button', onclick: () => change('unbind', row, target) }, '解绑') : null))))
         : el('div', { class: 'empty' }, '还没有绑定企业微信。至少绑定 1 个，客户才会归到你名下。');
       show('绑定企业微信', subtitle((who ? who + '，' : '') + '用你工作用的企业微信扫码。有多个企微号就逐个绑定，日报按你本人汇总。'),
         notice ? el('p', { class: 'notice' + (notice.error ? ' error' : '') }, notice.text) : null,
         list,
-        el('button', { type: 'button', class: accounts.length ? 'secondary' : 'primary', style: accounts.length ? 'margin-top:0' : null, onclick: startWecom },
+        el('button', { type: 'button', class: accounts.length ? 'secondary' : 'primary', style: accounts.length ? 'margin-top:0' : null,
+          onclick: event => startWecom(event, target, me.employee.id) },
           accounts.length ? '再绑定一个企微号' : '企业微信扫码绑定'),
-        accounts.length ? el('button', { type: 'button', class: 'primary', style: 'margin-top:8px', onclick: () => enter(target) }, '进入销售工作台', arrow()) : null,
+        canEnter ? el('button', { type: 'button', class: 'primary', style: 'margin-top:8px', onclick: () => {
+          target.searchParams.delete('bind');
+          enter(target);
+        } }, '进入销售工作台', arrow()) : null,
         el('div', { class: 'foot' }, el('button', { type: 'button', class: 'text-button', onclick: logout }, '不是我，退出登录')));
     }
-    async function startWecom(event) {
+    async function startWecom(event, target, employeeId) {
       event.currentTarget.disabled = true;
-      try { location.assign((await api('/office-api/wecom/start', {})).url); }
-      catch (error) { wecom(null, null, { error: true, text: error.message }); }
+      try {
+        const { url } = await api('/office-api/wecom/start', {});
+        if (target) {
+          try {
+            sessionStorage.setItem(wecomReturnKey, JSON.stringify({
+              employeeId, target: target.pathname + target.search + target.hash,
+            }));
+          } catch {}
+        }
+        location.assign(url);
+      } catch (error) { wecom(target, { error: true, text: error.message }); }
     }
-    async function change(action, row, who) {
+    async function change(action, row, target) {
       if (action === 'unbind' && !await ask('解绑「' + (row.name || row.userId) + '」？', '解绑后这个企微号的新客户不再归到你名下。')) return;
       try {
         await api('/office-api/wecom/' + action, { userId: row.userId });
-        wecom({ name: who }, null, { text: action === 'unbind' ? '已解绑。' : '已设为主账号。' });
-      } catch (error) { wecom({ name: who }, null, { error: true, text: error.message }); }
+        wecom(target, { text: action === 'unbind' ? '已解绑。' : '已设为主账号。' });
+      } catch (error) { wecom(target, { error: true, text: error.message }); }
     }
 
     function ask(heading, text) {
@@ -287,6 +341,7 @@
       });
     }
     async function logout() {
+      clearWecomReturn();
       try { await api('/office-api/logout', {}); } catch {}
       location.replace('/office-login');
     }
@@ -295,8 +350,8 @@
       if (params.get('step') === 'wecom') {
         const ok = params.get('result') === 'ok';
         const reason = params.get('reason');
-        history.replaceState(null, '', location.pathname);
-        return wecom(null, null, params.has('result') ? { error: !ok, text: ok ? '绑定成功。' : chinese(reason, '企业微信绑定没有完成，请重试。') } : null);
+        if (params.has('result')) history.replaceState(null, '', '/office-login?step=wecom');
+        return wecom(null, params.has('result') ? { error: !ok, text: ok ? '绑定成功。' : chinese(reason, '企业微信绑定没有完成，请重试。') } : null);
       }
       try {
         const me = await api('/office-api/me');

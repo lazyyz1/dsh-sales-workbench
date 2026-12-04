@@ -13,14 +13,19 @@ const recordingRoutes = new Map([
 
 import { hostArchiveDisabled } from './runtime-capabilities.mjs';
 
+export function salesWorkbenchPath(searchParams) {
+  const setup = searchParams.get('setup') === '1' || searchParams.get('sales-entry') === 'setup';
+  const params = new URLSearchParams({ 'sales-entry': setup ? 'setup' : 'workbench' });
+  for (const key of ['customer', 'quality', 'collectorPair', 'collector', 'connect', 'bind', 'device', 'firstResponse', 'followupRound']) {
+    if (searchParams.has(key)) params.set(key, searchParams.get(key));
+  }
+  return '/?' + params;
+}
+
 export function harnessTeamRedirect(request) {
   const { pathname, searchParams } = new URL(request.url);
   if (request.method !== 'GET' || pathname !== '/sales/team' || request.headers.get('sec-fetch-dest') !== 'document') return;
-  const params = new URLSearchParams({ 'sales-entry': searchParams.get('setup') === '1' ? 'setup' : 'workbench' });
-  for (const key of ['customer', 'quality']) {
-    if (searchParams.has(key)) params.set(key, searchParams.get(key));
-  }
-  return new Response(null, { status: 302, headers: { Location: '/?' + params, 'Cache-Control': 'no-store' } });
+  return new Response(null, { status: 302, headers: { Location: salesWorkbenchPath(searchParams), 'Cache-Control': 'no-store' } });
 }
 
 export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, hostArchiveCollection = true, harnessEntry, workbenchOrigin, callbackUrl }) {

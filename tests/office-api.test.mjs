@@ -36,7 +36,7 @@ function hrDatabase(folder) {
   return database;
 }
 
-function fixture(t, oauth = true) {
+function fixture(t, oauth = true, workPulseAvailable) {
   const folder = mkdtempSync(join(tmpdir(), 'office-api-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   let at = Date.now();
@@ -77,8 +77,9 @@ function fixture(t, oauth = true) {
   const hrRoles = createHrRoles({ database, tenant: () => tenantKey, getApp: () => ({ id: appId, secret: settings.appSecret }),
     currentPerson: id => accounts.directory.get(id), fetchImpl: mockFeishu, now });
   const api = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig: wxConfig,
-    companyIdentity, storage, hrRoles, now, officeConfig: { feishuRoles: { [tenantKey]: {
-      seller: { sales: 'sales' }, admin: { sales: 'admin', company: 'admin' }, salesChief: { sales: 'admin' },
+    companyIdentity, storage, hrRoles, now, workPulseAvailable, officeConfig: { feishuRoles: { [tenantKey]: {
+      seller: { sales: 'sales', ...(workPulseAvailable !== undefined && { 'work-pulse': 'employee' }) },
+      admin: { sales: 'admin', company: 'admin' }, salesChief: { sales: 'admin' },
     } } } });
   const request = (path, body, cookies) => api.handle(new Request(office + '/office-api/' + path, {
     method: body === undefined ? 'GET' : 'POST', headers: { origin: office, cookie: cookies || '', 'content-type': 'application/json' },
@@ -116,7 +117,7 @@ for (const oauth of [true, false]) test((oauth ? '网页授权' : '设备码') +
   assert.equal(denied.session, undefined);
   assert.deepEqual(f.accounts.rolesFor(f.person('unknown')), []);
   const hr = await f.signIn('hr', 'hr');
-  assert.deepEqual(hr.data.next, { step: null, entry: '/hr-workbench' });
+  assert.deepEqual(hr.data.next, { step: null, entry: '/?panel=hr-workbench' });
   assert.equal((await (await f.request('me', undefined, hr.session)).json()).roles.hr, 'reviewer');
   assert.equal((await f.request('wecom/start', {}, hr.session)).status, 403);
   const signed = await f.signIn('seller', 'sales');
@@ -151,7 +152,7 @@ test('公司管理员可给明确的员工分配原人事账号，角色撤销�
   f.accounts.directory.manage(employeeId, admin.data.employee.id, 'disable');
   const entered = await f.request('enter', { plugin: 'hr' }, seller.session);
   assert.equal(entered.status, 200);
-  assert.deepEqual((await entered.json()).next, { step: null, entry: '/hr-workbench' });
+  assert.deepEqual((await entered.json()).next, { step: null, entry: '/?panel=hr-workbench' });
   assert.equal((await f.request('enter', { plugin: 'sales' }, seller.session)).status, 403);
   const { employees } = await (await f.request('admin/employees', undefined, admin.session)).json();
   const employee = employees.find(row => row.id === employeeId);
@@ -169,6 +170,19 @@ test('公司管理员可给明确的员工分配原人事账号，角色撤销�
   assert.equal((await f.request('me', undefined, seller.session)).status, 401);
   assert.equal((await f.request('enter', { plugin: 'hr' }, seller.session)).status, 401);
   assert.equal((await f.signIn('seller', 'hr')).data.state, 'denied');
+});
+
+for (const available of [false, true]) test(`工作脉搏${available ? '已配置' : '未配置'}时岗位可用性独立于角色`, async t => {
+  const f = fixture(t, true, available);
+  const cards = (await (await f.request('plugins')).json()).plugins;
+  assert.equal(cards.find(card => card.id === 'work-pulse').status, available ? 'ready' : 'soon');
+  const { data, session } = await f.signIn('seller', 'sales');
+  assert.deepEqual(data.next, { step: 'wecom', entry: '/?sales-entry=workbench' });
+  const me = await (await f.request('me', undefined, session)).json();
+  assert.equal(me.roles['work-pulse'], 'employee');
+  assert.equal(me.plugins.some(plugin => plugin.id === 'work-pulse'), available);
+  assert.equal((await f.request('enter', { plugin: 'work-pulse' }, session)).status, available ? 200 : 400);
+  assert.equal((await f.request('login/start', { plugin: 'work-pulse' })).status, available ? 200 : 400);
 });
 
 test('跨域企微回跳只允许发起扫码的浏览器完成，多个账号可切主号和解绑', async t => {
@@ -256,7 +270,7 @@ test('办公网关连真实本机核心完成扫码、岗位复验和退出，�
   const target = poll.json().employee.id;
   assert.deepEqual((await send('/office-api/admin/roles', { employeeId: target, plugin: 'hr', role: 'reviewer', actorId: 'hr-old-account' }, token)).json(),
     { employeeId: target, plugin: 'hr', role: 'reviewer', actorId: 'hr-old-account' });
-  assert.deepEqual((await send('/office-api/enter', { plugin: 'hr' }, token)).json().next, { step: null, entry: '/hr-workbench' });
+  assert.deepEqual((await send('/office-api/enter', { plugin: 'hr' }, token)).json().next, { step: null, entry: '/?panel=hr-workbench' });
   const signedEmployee = await fetch(service.origin + '/internal/office-session', { headers: { cookie: token, authorization: 'Bearer ' + proxyToken } });
   assert.equal((await signedEmployee.json()).pluginRoles.hr, 'reviewer');
   const settings = await send('/office-api/admin/settings', { wecomInherit: 'auto' }, token);

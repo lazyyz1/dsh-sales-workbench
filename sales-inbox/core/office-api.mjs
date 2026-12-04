@@ -21,10 +21,12 @@ const ok = () => reply(200, { ok: true });
 const denied = plugin => '你没有' + plugin.name + '岗位权限，请联系管理员';
 
 export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity,
-  offboarding, hrRoles, storage, officeConfig = {}, now = Date.now, logger = console }) {
+  offboarding, hrRoles, storage, officeConfig = {}, workPulseAvailable = false, now = Date.now, logger = console }) {
   const flows = new Map();
   const directory = accounts.directory;
   const tenant = () => companyIdentity()?.tenantKey;
+  const pluginAvailable = plugin => plugin.id !== 'work-pulse' || workPulseAvailable;
+  const entryPlugin = id => officePlugins.find(plugin => plugin.id === id && plugin.status === 'ready' && pluginAvailable(plugin));
   function rolesFor(person) {
     const hrRole = person?.status === 'active' && person.feishu_tenant === tenant() ? hrRoles?.role(person) : null;
     return accounts.officeRolesFor(person, officeConfig, hrRole);
@@ -44,7 +46,7 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
     const person = localPerson(session?.person.id);
     if (!person || person.status !== 'active') throw new RequestError(401, '请先用公司飞书登录');
     const roles = rolesFor(session.salesRevoked ? { ...person, sales_removed: 1 } : person);
-    const plugins = allowedPlugins(roles);
+    const plugins = allowedPlugins(roles).filter(pluginAvailable);
     const pendingSteps = officePlugins.filter(plugin => plugins.some(row => row.id === plugin.id))
       .flatMap(plugin => outstanding(plugin, person));
     return { employee: profile(person), roles, plugins, pendingSteps,
@@ -66,7 +68,7 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
     const secure = new URL(request.url).protocol === 'https:';
     for (const [id, flow] of flows) if (flow.until <= now()) flows.delete(id);
     if (path === 'login/start') {
-      const plugin = officePlugins.find(row => row.id === body.plugin && row.status === 'ready');
+      const plugin = entryPlugin(body.plugin);
       if (!plugin) return errorReply(400, '请选择已开放的岗位');
       if (flows.size >= 128) return errorReply(429, '扫码请求较多，请稍后再试');
       const started = await feishuLogin.web(new Request(request.url), 'feishu-start', secure);
@@ -137,7 +139,8 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
       const path = url.pathname.slice('/office-api/'.length);
       if (!methods.has(path)) return errorReply(404, '找不到此操作');
       if (methods.get(path) !== request.method) return errorReply(405, '操作方式不支持');
-      if (path === 'plugins') return reply(200, { plugins: publicPlugins() });
+      if (path === 'plugins') return reply(200, { plugins: publicPlugins().map(plugin =>
+        pluginAvailable(plugin) ? plugin : { ...plugin, status: 'soon' }) });
       if (storage.readOnly || !directory) return errorReply(503, '员工数据库暂不可用');
       let body = {};
       if (request.method === 'POST') {
@@ -159,7 +162,7 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
       if (path === 'me') return reply(200, data);
       const actor = accounts.currentSession(session);
       if (path === 'enter') {
-        const plugin = officePlugins.find(row => row.id === body.plugin && row.status === 'ready');
+        const plugin = entryPlugin(body.plugin);
         if (!plugin) return errorReply(400, '请选择已开放的岗位');
         if (plugin.id === 'hr' && !data.roles.hr) await hrRoles?.migrate(localPerson(actor));
         const current = context(await resolveSession(request.headers.get('cookie')));

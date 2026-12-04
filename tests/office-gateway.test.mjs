@@ -5,6 +5,7 @@ import { publicPlugins, allowedPlugins, isOfficeAdmin, officePlugins, pluginRole
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
 import test from 'node:test';
+import { localRequest, trustedHarnessOrigins } from '../sales-inbox/node-http.mjs';
 import {
   buildUserCordisPatch,
   createHarnessPool,
@@ -56,16 +57,81 @@ test('cookie helpers strip forged/leaked dsh-auth cookies and preserve sales_wor
 });
 
 test('sanitizeNextPath prevents open redirects', () => {
-  assert.equal(sanitizeNextPath('/sales/team'), '/sales/team');
+  assert.equal(sanitizeNextPath('/sales/team'), '/?sales-entry=workbench');
   assert.equal(sanitizeNextPath('//evil.com'), '/');
   assert.equal(sanitizeNextPath('https://evil.com'), '/');
   assert.equal(sanitizeNextPath('/office-login?x=1'), '/');
+  assert.equal(sanitizeNextPath('/office-logout'), '/');
+  assert.equal(sanitizeNextPath('/%2e%2e/sales/team'), '/');
+  assert.equal(sanitizeNextPath('/sales/team?customer=A&next=%2F%2Fevil.com#sales-reports'),
+    '/?sales-entry=workbench&customer=A#sales-reports');
+});
+
+test('人事来源是唯一办公来源时，销售子进程仍接受办公域的 iframe 和首个业务请求', async t => {
+  const origin = 'https://office.example';
+  const env = { HR_WORKBENCH_PUBLIC_ORIGIN: origin };
+  let childEnv;
+  const harness = http.createServer((req, res) => {
+    if (req.url === '/?token=fixture') {
+      res.setHeader('set-cookie', 'dsh-auth-fixture=internal; HttpOnly');
+      return res.end();
+    }
+    try {
+      const request = localRequest(req, 'http:', trustedHarnessOrigins(childEnv));
+      const path = new URL(request.url).pathname;
+      assert.equal(request.headers.get('cookie'), 'sales_workbench=fixture; dsh-auth-fixture=internal');
+      if (path === '/sales/team') {
+        assert.equal(request.headers.get('sec-fetch-dest'), 'iframe');
+        res.setHeader('content-type', 'text/html');
+        return res.end('<h1>销售工作台</h1>');
+      }
+      assert.equal(request.url, origin + '/sales/team-api/customers?view=bootstrap');
+      return res.end(JSON.stringify({ person: { role: 'sales' }, customers: [] }));
+    } catch (error) {
+      res.writeHead(error.status || 500);
+      return res.end(error.message);
+    }
+  });
+  const port = await listen(harness);
+  t.after(() => close(harness));
+  const pool = createHarnessPool({
+    coreUrl: 'http://127.0.0.1:3093', env, logger: { log() {} },
+    prepareProfileImpl: () => ({ dshHome: 'test', workspace: 'test' }),
+    spawnImpl(_node, _args, options) {
+      childEnv = options.env;
+      const child = new EventEmitter();
+      child.exitCode = null;
+      child.stdout = new EventEmitter();
+      child.kill = () => child.emit('exit', 0);
+      process.nextTick(() => child.stdout.emit('data', `http://127.0.0.1:${port}/?token=fixture`));
+      return child;
+    },
+  });
+  t.after(() => pool.shutdown());
+  const gateway = createOfficeGateway({
+    coreUrl: 'http://127.0.0.1:3093', coreProxyToken: 'proxy', publicHost: new URL(origin).host,
+    pool, fetchImpl: async () => Response.json({ personId: 'P-sales', pluginRoles: { sales: 'sales' } }),
+  });
+  const base = 'http://127.0.0.1:' + await listen(gateway);
+  t.after(() => close(gateway));
+  const cookie = 'sales_workbench=fixture';
+  const page = await fetch(base + '/sales/team', { headers: { cookie, 'sec-fetch-dest': 'iframe' } });
+  assert.equal(page.status, 200);
+  assert.match(await page.text(), /<h1>销售工作台/);
+  assert.equal(childEnv.HR_WORKBENCH_PUBLIC_ORIGIN, undefined);
+  assert.equal(childEnv.DSH_OFFICE_PUBLIC_ORIGIN, origin);
+  assert.equal(env.DSH_OFFICE_PUBLIC_ORIGIN, undefined);
+  const bootstrap = await fetch(base + '/sales/team-api/customers?view=bootstrap', { headers: { cookie, 'sec-fetch-dest': 'empty' } });
+  assert.equal(bootstrap.status, 200);
+  assert.equal((await bootstrap.json()).person.role, 'sales');
 });
 
 test('createOfficeGateway enforces Feishu login, routes users to isolated instances, and hides internal auth', async () => {
   const sessions = new Map([
     ['tok-alice', { personId: 'P-alice', pluginRoles: { sales: 'sales' }, roles: ['sales_rep'], isAdmin: false }],
     ['tok-boss', { personId: 'P-boss', pluginRoles: { sales: 'admin', boss: 'boss' }, roles: ['super_admin'], isAdmin: true }],
+    ['tok-pending', { personId: 'P-pending', pluginRoles: { sales: 'sales' }, pendingSteps: ['wecom'] }],
+    ['tok-hr', { personId: 'P-hr', pluginRoles: { hr: 'staff' } }],
   ]);
 
   const coreServer = http.createServer((req, res) => {
@@ -141,6 +207,31 @@ test('createOfficeGateway enforces Feishu login, routes users to isolated instan
     const loginPage = await fetch(`http://127.0.0.1:${gwPort}/office-login`);
     assert.equal(loginPage.status, 200);
     assert.equal(await loginPage.text(), await unauthHtml.text());
+
+    const open = (path, { cookie, destination = 'document' } = {}) => fetch(`http://127.0.0.1:${gwPort}` + path, {
+      redirect: 'manual', headers: { accept: 'text/html', 'sec-fetch-dest': destination, ...(cookie && { cookie: 'sales_workbench=' + cookie }) },
+    });
+    const old = '/sales/team?setup=1&customer=c&quality=q&collectorPair=p&collector=1&connect=1&device=d&firstResponse=followup&followupRound=r';
+    const canonical = '/?sales-entry=setup&customer=c&quality=q&collectorPair=p&collector=1&connect=1&device=d&firstResponse=followup&followupRound=r';
+    const loginTarget = '/office-login?next=' + encodeURIComponent(canonical);
+    for (const path of [old, canonical]) {
+      const response = await open(path);
+      assert.equal(response.status, 302);
+      assert.equal(response.headers.get('location'), loginTarget);
+    }
+    const hrLink = '/?panel=hr-workbench&attendance=week';
+    assert.equal((await open(hrLink)).headers.get('location'), '/office-login?next=' + encodeURIComponent(hrLink));
+    assert.equal((await open(old, { cookie: 'tok-alice' })).headers.get('location'), canonical);
+    assert.equal((await open(old, { cookie: 'tok-hr' })).status, 403);
+    assert.equal((await open('/sales/team', { destination: 'iframe' })).status, 401);
+    assert.equal((await open('/sales/team', { cookie: 'tok-pending', destination: 'iframe' })).status, 403);
+    for (const path of [old, canonical]) {
+      assert.equal((await open(path, { cookie: 'tok-pending' })).headers.get('location'),
+        '/office-login?step=wecom&next=' + encodeURIComponent(canonical));
+    }
+    const bind = '/?sales-entry=workbench&bind=1';
+    assert.equal((await open('/sales/team?bind=1', { cookie: 'tok-alice' })).headers.get('location'),
+      '/office-login?step=wecom&next=' + encodeURIComponent(bind));
 
     const feishuStart = await fetch(`http://127.0.0.1:${gwPort}/sales/team-api/feishu-start`, {
       method: 'POST',
@@ -269,7 +360,7 @@ test('公司接口直接透传，管理页和独立人事实例按员工岗位�
   assert.match(management.headers.get('content-type'), /text\/html/);
   const next = '/sales/team?customer=a';
   const lobby = await (await get('/office-login?next=' + encodeURIComponent(next), employee)).text();
-  assert.ok(lobby.includes(encodeURIComponent(next)));
+  assert.ok(lobby.includes(encodeURIComponent('/?sales-entry=workbench&customer=a')));
   assert.ok(!lobby.includes('__OFFICE_NEXT__'));
   assert.equal((await post(auth + '/start')).status, 401);
   assert.equal((await post(auth + '/start', sales)).status, 403);
