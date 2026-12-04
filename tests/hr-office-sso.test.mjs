@@ -11,6 +11,14 @@ import { apply } from '../plugins/dsh-hr-workbench/index.js'
 import { ensureHrOfficeSchema } from '../plugins/dsh-hr-workbench/office-accounts.mjs'
 import { createHrSigner, createHrVerifier, hrIdentityHeader } from '../plugins/dsh-hr-workbench/office-proof.mjs'
 
+test('部署的人事客户端只使用公司登录和注销入口', () => {
+  const bundle = readFileSync(new URL('../plugins/dsh-hr-workbench/client-modules/ui-hr-shell/lib/client.js', import.meta.url), 'utf8')
+  assert.match(bundle, /new URL\("\/office-login",document\.baseURI\)/)
+  assert.match(bundle, /fetch\("\/office-api\/logout",\{method:"POST",credentials:"same-origin"/)
+  assert.match(bundle, /location\.replace\("\/office-login"\)/)
+  assert.doesNotMatch(bundle, /api\/workbench\/auth\/feishu|HrFeishuSignIn/)
+})
+
 const employee = { personId: 'P-hr', employee: { name: '崔测试' }, tenantId: 'tenant-test', feishuUserId: 'u-test', pluginRoles: { hr: 'admin' } }
 const cookie = 'sales_workbench=' + randomBytes(24).toString('base64url')
 const sessionPath = '/hr-archive/api/workbench/session'

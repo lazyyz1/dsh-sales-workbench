@@ -125,7 +125,7 @@ export function createBossBoardPluginService({ getHost = () => null, httpProvide
         code: 'LOGIN_REQUIRED',
         error: '请先使用公司飞书账号登录',
         hint: '登录后系统将按你的工作台角色自动匹配可查看的看板内容。',
-        loginHref: '/sales/team',
+        loginHref: '/office-login?next=%2Fboss-board',
       });
     }
     return board(request, actor).catch(apiError);

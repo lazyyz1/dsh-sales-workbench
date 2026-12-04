@@ -1,6 +1,4 @@
 import assert from 'node:assert/strict';
-import { DatabaseSync } from 'node:sqlite';
-import { createFeishuLogin } from '../plugins/dsh-hr-workbench/feishu-login.mjs';
 import { publicPlugins, allowedPlugins, isOfficeAdmin, officePlugins, pluginRolesFor } from '../sales-inbox/plugins-registry.mjs';
 import { EventEmitter } from 'node:events';
 import http from 'node:http';
@@ -65,6 +63,7 @@ test('sanitizeNextPath prevents open redirects', () => {
   assert.equal(sanitizeNextPath('/%2e%2e/sales/team'), '/');
   assert.equal(sanitizeNextPath('/sales/team?customer=A&next=%2F%2Fevil.com#sales-reports'),
     '/?sales-entry=workbench&customer=A#sales-reports');
+  assert.equal(sanitizeNextPath('/?panel=sales-archive'), '/?sales-entry=workbench#sales-archive');
 });
 
 test('人事来源是唯一办公来源时，销售子进程仍接受办公域的 iframe 和首个业务请求', async t => {
@@ -148,9 +147,10 @@ test('createOfficeGateway enforces Feishu login, routes users to isolated instan
       res.end(JSON.stringify(user));
       return;
     }
-    if (req.url === '/sales/team-api/feishu-start' && req.method === 'POST') {
-      res.writeHead(200, { 'content-type': 'application/json' });
-      res.end(JSON.stringify({ qr: 'data:image/png;base64,AAA', interval: 3 }));
+    if (req.url === '/sales/team-api/logout' && req.method === 'POST') {
+      sessions.delete('tok-alice');
+      res.writeHead(200, { 'content-type': 'application/json', 'set-cookie': 'sales_workbench=; Path=/; Max-Age=0' });
+      res.end('{}');
       return;
     }
     res.writeHead(404);
@@ -158,6 +158,11 @@ test('createOfficeGateway enforces Feishu login, routes users to isolated instan
   });
 
   const makeMockHarness = label => http.createServer((req, res) => {
+    if (req.url.startsWith('/sales/team-api/recording-media?')) {
+      assert.equal(req.headers.range, 'bytes=0-2');
+      res.writeHead(206, { 'content-range': 'bytes 0-2/9', 'content-type': 'audio/mp4' });
+      return res.end('abc');
+    }
     res.writeHead(200, {
       'content-type': 'application/json',
       'set-cookie': [`dsh-auth-${label}=internal-secret; HttpOnly`, 'other=ok; Path=/'],
@@ -191,22 +196,22 @@ test('createOfficeGateway enforces Feishu login, routes users to isolated instan
   const gwPort = await listen(gateway);
 
   try {
-    // 匿名根路径直接展示大厅。
+    // 匿名根路径只保留登录页面跳转。
     const unauthHtml = await fetch(`http://127.0.0.1:${gwPort}/`, {
       headers: { accept: 'text/html' },
       redirect: 'manual',
     });
-    assert.equal(unauthHtml.status, 200);
-    assert.match(unauthHtml.headers.get('content-type'), /text\/html/);
+    assert.equal(unauthHtml.status, 302);
+    assert.equal(unauthHtml.headers.get('location'), '/office-login');
 
     // 2. Unauthenticated API call gets 401 JSON
     const unauthApi = await fetch(`http://127.0.0.1:${gwPort}/api/sessions`);
     assert.equal(unauthApi.status, 401);
 
-    // 3. Login page renders cleanly and feishu-start passes through to Core
+    // 3. Login page renders cleanly and only the old scan endpoints are retired.
     const loginPage = await fetch(`http://127.0.0.1:${gwPort}/office-login`);
     assert.equal(loginPage.status, 200);
-    assert.equal(await loginPage.text(), await unauthHtml.text());
+    assert.match(loginPage.headers.get('content-type'), /text\/html/);
 
     const open = (path, { cookie, destination = 'document' } = {}) => fetch(`http://127.0.0.1:${gwPort}` + path, {
       redirect: 'manual', headers: { accept: 'text/html', 'sec-fetch-dest': destination, ...(cookie && { cookie: 'sales_workbench=' + cookie }) },
@@ -233,13 +238,14 @@ test('createOfficeGateway enforces Feishu login, routes users to isolated instan
     assert.equal((await open('/sales/team?bind=1', { cookie: 'tok-alice' })).headers.get('location'),
       '/office-login?step=wecom&next=' + encodeURIComponent(bind));
 
-    const feishuStart = await fetch(`http://127.0.0.1:${gwPort}/sales/team-api/feishu-start`, {
-      method: 'POST',
-      headers: { 'content-type': 'application/json' },
-      body: '{}',
-    });
-    assert.equal(feishuStart.status, 200);
-    assert.equal((await feishuStart.json()).interval, 3);
+    for (const endpoint of ['feishu-start', 'feishu-poll']) {
+      const retired = await fetch(`http://127.0.0.1:${gwPort}/sales/team-api/${endpoint}`, { method: 'POST' });
+      assert.equal(retired.status, 410);
+      assert.deepEqual(await retired.json(), { code: 'LOGIN_RETIRED', error: '请从公司工作台登录', loginHref: '/office-login' });
+    }
+    const oldBoss = await fetch(`http://127.0.0.1:${gwPort}/api/boss-board/v1/board`);
+    assert.equal(oldBoss.status, 401);
+    assert.equal((await oldBoss.json()).loginHref, '/office-login?next=%2Fboss-board');
 
     // 4. Alice and Boss route to distinct isolated Harness instances with forged dsh-auth stripped
     const aliceRes = await fetch(`http://127.0.0.1:${gwPort}/whoami`, {
@@ -265,25 +271,35 @@ test('createOfficeGateway enforces Feishu login, routes users to isolated instan
       { personId: 'P-alice', isAdmin: false },
       { personId: 'P-boss', isAdmin: true },
     ]);
+    const media = await fetch(`http://127.0.0.1:${gwPort}/sales/team-api/recording-media?recording=sample`, {
+      headers: { cookie: 'sales_workbench=tok-alice', range: 'bytes=0-2' },
+    });
+    assert.equal(media.status, 206);
+    assert.equal(media.headers.get('content-range'), 'bytes 0-2/9');
+    assert.equal(await media.text(), 'abc');
+    const logout = await fetch(`http://127.0.0.1:${gwPort}/sales/team-api/logout`, {
+      method: 'POST', headers: { cookie: 'sales_workbench=tok-alice' },
+    });
+    assert.equal(logout.status, 200);
+    assert.ok(logout.headers.getSetCookie().some(value => value.startsWith('sales_workbench=;')));
+    assert.equal((await open('/sales/team-api/customers', { cookie: 'tok-alice', destination: 'empty' })).status, 401);
   } finally {
     await Promise.all([close(gateway), close(coreServer), close(aliceHarness), close(bossHarness)]);
   }
 });
 
-test('大厅实例禁用模型、命令和工具，并从子进程环境移除接口密钥', async () => {
-  const patch = buildUserCordisPatch({ lobby: true, isAdmin: true, hasDeepSeekKey: true });
-  for (const id of ['llm-pi-ai', 'deepseek-account', 'agent-default-model', 'agent-loop', 'ui-chat',
-    'tool-bash', 'tool-pwsh', 'tool-jobs', 'tool-plugin-manager', 'plugin-manager', 'config-editor', 'commands']) {
-    assert.ok(patch.includes(`- id: ${id}\n  disabled: true\n`), id);
-  }
-  assert.doesNotMatch(patch, /providers?:|apiKeyEnv:/);
-  assert.doesNotMatch(patch, /office-personal-workspace/);
+test('employee child keeps core proxy credentials and excludes gateway-only credentials', async () => {
   const env = { DEEPSEEK_API_KEY: 'model', DSH_SALES_ASR_API_KEY: 'voice', OTHER_API_KEY: 'other', DSH_SALES_CORE_PROXY_TOKEN: 'proxy',
-    DSH_OFFICE_COOKIE_SECRET: 'office', HR_LOGIN_FEISHU_APP_SECRET: 'feishu' };
+    DSH_OFFICE_COOKIE_SECRET: 'office', HR_LOGIN_FEISHU_APP_SECRET: 'feishu', HR_AI_WORKSPACE: '/var/lib/dsh-sales/hr-ai',
+    WORK_PULSE_PROXY_TOKEN: 'pulse' };
   let childEnv;
+  let restrictedWorkspace;
   const pool = createHarnessPool({
     coreUrl: 'http://localhost', env, logger: { log() {} },
-    prepareProfileImpl: () => ({ dshHome: 'lobby', workspace: 'lobby' }),
+    prepareProfileImpl(options) {
+      restrictedWorkspace = options.restrictedWorkspace;
+      return { dshHome: 'employee', workspace: 'employee' };
+    },
     spawnImpl(_node, _args, options) {
       childEnv = options.env;
       const child = new EventEmitter();
@@ -292,11 +308,13 @@ test('大厅实例禁用模型、命令和工具，并从子进程环境移除�
     },
   });
   try {
-    await assert.rejects(pool.ensure({ personId: 'lobby', isAdmin: false }), /exited before ready/);
-    assert.deepEqual(Object.keys(childEnv).filter(k => /_API_KEY$/.test(k)), []);
+    await assert.rejects(pool.ensure({ personId: 'P-sales', isAdmin: false, plugins: ['sales'] }), /exited before ready/);
+    assert.equal(childEnv.WORK_PULSE_PROXY_TOKEN, undefined);
     assert.equal(childEnv.DSH_OFFICE_COOKIE_SECRET, undefined);
-    assert.equal(childEnv.DSH_SALES_CORE_PROXY_TOKEN, undefined);
+    assert.equal(childEnv.DSH_SALES_CORE_PROXY_TOKEN, 'proxy');
     assert.equal(childEnv.HR_LOGIN_FEISHU_APP_SECRET, undefined);
+    assert.equal(childEnv.HR_AI_WORKSPACE, undefined);
+    assert.equal(restrictedWorkspace, env.HR_AI_WORKSPACE);
     assert.equal(env.DEEPSEEK_API_KEY, 'model');
   } finally { pool.shutdown(); }
 });
@@ -343,12 +361,21 @@ test('公司接口直接透传，管理页和独立人事实例按员工岗位�
   const base = 'http://127.0.0.1:' + await listen(gateway);
   t.after(() => Promise.all([close(upstream), close(gateway)]));
   const get = (path, cookie = '') => fetch(base + path, { headers: { cookie }, redirect: 'manual' });
-  const post = (path, cookie = '') => fetch(base + path, { method: 'POST', headers: { cookie } });
+  const post = (path, cookie = '', origin = 'https://office.example.org') => fetch(base + path, { method: 'POST', headers: { cookie, origin } });
   const employee = 'sales_workbench=employee', sales = 'sales_workbench=sales', admin = 'sales_workbench=admin';
   assert.equal((await (await get('/office-api/plugins')).json()).plugins.some(p => p.id === 'hr'), true);
   assert.equal((await get('/office-api/me')).status, 401);
   const poll = await post('/office-api/login/poll');
   assert.match(poll.headers.getSetCookie()[0], /^sales_workbench=/);
+  for (const path of ['/sales/wecom-return?state=fixture', '/office-api/wecom/finish?ticket=fixture']) {
+    assert.equal((await get(path)).status, 200);
+    assert.equal(received.at(-1)[1], path);
+  }
+  const documents = await fetch(base + '/hr-archive/api/hr-documents/authorize/callback?state=fixture', {
+    headers: { 'sec-fetch-site': 'cross-site' },
+  });
+  assert.equal(documents.status, 200);
+  assert.match(await documents.text(), /location\.replace\(location\.href\)/);
   assert.equal((await get('/office-api/admin/employees', sales)).status, 403);
   assert.equal((await get('/office-api/admin/employees', admin)).status, 200);
   assert.equal((await post('/office-api/wecom/start', sales)).status, 200);
@@ -362,11 +389,22 @@ test('公司接口直接透传，管理页和独立人事实例按员工岗位�
   const lobby = await (await get('/office-login?next=' + encodeURIComponent(next), employee)).text();
   assert.ok(lobby.includes(encodeURIComponent('/?sales-entry=workbench&customer=a')));
   assert.ok(!lobby.includes('__OFFICE_NEXT__'));
-  assert.equal((await post(auth + '/start')).status, 401);
-  assert.equal((await post(auth + '/start', sales)).status, 403);
+  assert.equal((await get(auth + '/login')).headers.get('location'), '/office-login?next=%2F%3Fpanel%3Dhr-workbench');
+  for (const action of ['start', 'poll', 'activity']) assert.equal((await post(auth + '/' + action, employee)).status, 410);
+  assert.equal((await post(auth + '/logout', employee, 'https://other.example')).status, 403);
+  const oldHrLogout = await post(auth + '/logout', employee);
+  assert.equal(oldHrLogout.status, 204);
+  assert.ok(oldHrLogout.headers.getSetCookie().some(value => value.startsWith('sales_workbench=;')));
   assert.equal((await get('/sales/team', employee)).status, 403);
   assert.equal((await get('/boss-board', employee)).status, 403);
+  assert.equal((await get('/?panel=boss-board', sales)).status, 403);
+  assert.equal((await get('/?panel=hr-workbench', sales + '; office_workspace=hr')).status, 403);
   assert.deepEqual(calls, []);
+  assert.equal((await get('/', sales + '; office_workspace=hr')).status, 200);
+  assert.deepEqual(calls.at(-1).plugins, ['sales']);
+  assert.equal((await get('/', employee)).status, 200);
+  assert.deepEqual(calls.at(-1).plugins, ['hr']);
+  assert.equal((await get('/', admin)).headers.get('location'), '/office-admin');
   const entered = await get('/hr-workbench', employee);
   assert.equal(entered.status, 200);
   const cookies = entered.headers.getSetCookie().map(c => c.split(';')[0]).join('; ');
@@ -412,41 +450,4 @@ test('岗位卡按既有角色或显式人员授权，空岗位、停用和即�
   assert.deepEqual(pluginRolesFor({ ...person, status: 'disabled' }, ['admin']), {});
   assert.ok(officePlugins.every(p => p.entry !== undefined && Array.isArray(p.offboard) && Array.isArray(p.roles)));
   assert.ok(!allowedPlugins({ finance: 'admin' }).length);
-});
-
-test('人事插件核对扫码双方的飞书租户和 user_id 后才签发本地会话', async t => {
-  const db = new DatabaseSync(':memory:');
-  t.after(() => db.close());
-  db.exec(`CREATE TABLE access_accounts(actor_id, name, open_id, enabled);
-    INSERT INTO access_accounts VALUES ('hr-a','人事甲','ou_hr_a',1);
-    CREATE TABLE auth_sessions(token_hash, open_id, expires_at);
-    CREATE TABLE audit(action, entity_id, title, actor_id, actor_name, at, details);`);
-  const previous = [process.env.DSH_OFFICE_HR_TENANT, process.env.DSH_OFFICE_HR_USER];
-  t.after(() => {
-    for (const [index, key] of ['DSH_OFFICE_HR_TENANT', 'DSH_OFFICE_HR_USER'].entries()) {
-      if (previous[index] === undefined) delete process.env[key];
-      else process.env[key] = previous[index];
-    }
-  });
-  process.env.DSH_OFFICE_HR_TENANT = 'tenant1';
-  process.env.DSH_OFFICE_HR_USER = 'u1';
-  let profile, now = Date.now();
-  t.mock.method(Date, 'now', () => now);
-  t.mock.method(globalThis, 'fetch', async url => {
-    if (url.endsWith('/device_authorization')) return Response.json({ verification_uri_complete: 'https://accounts.feishu.cn/auth',
-      device_code: 'device', expires_in: 300, interval: 5 });
-    if (url.endsWith('/oauth/token')) return Response.json({ access_token: 'access' });
-    return Response.json({ code: 0, data: profile });
-  });
-  const login = createFeishuLogin(db, { tenantId: 'tenant1', appId: 'cli_hr' }, 'mock-secret-12345', new AbortController().signal);
-  for (const [tenant, user, status] of [['tenant1', 'other', 403], ['other', 'u1', 403], ['tenant1', 'u1', 200]]) {
-    profile = { tenant_key: tenant, user_id: user, open_id: 'ou_hr_a' };
-    const scan = await login.route('start', '', true);
-    const cookie = scan.headers['Set-Cookie'].split(';')[0];
-    now += 5500;
-    const result = await login.route('poll', cookie, true);
-    assert.equal(result.status || 200, status);
-    assert.equal(result.headers['Set-Cookie'].some(value => value.startsWith('hr_harness_session=')), status === 200);
-  }
-  assert.equal(db.prepare('SELECT count(*) n FROM auth_sessions').get().n, 1);
 });

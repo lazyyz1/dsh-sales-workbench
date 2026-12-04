@@ -1894,6 +1894,8 @@ const bundle = {
         let ready = false;
         const activate = () => {
           if (!ready || !layout) return;
+          const params = new URLSearchParams(window.location.search);
+          if (params.has('sales-entry') || (params.has('panel') && params.get('panel') !== panelId)) return;
           const hVal = window.location.hash || '';
           if (hVal === '#boss-board' || hVal === '#sales-boss-board' || hVal.startsWith('#boss-board?')) {
             layout.selectPanel(panelId);

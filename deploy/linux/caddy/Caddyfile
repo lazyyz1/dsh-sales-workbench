@@ -29,9 +29,19 @@
 {$DSH_SALES_DOMAIN} {
 	route {
 		encode zstd gzip
-		@office_entry expression `{http.request.uri} in ["/", "/sales", "/sales/team"]`
-		handle @office_entry {
-			redir * https://{$DSH_OFFICE_DOMAIN}/ 302
+		@office_home {
+			method GET
+			path /
+		}
+		handle @office_home {
+			redir * https://{$DSH_OFFICE_DOMAIN}/office-login 302
+		}
+		@office_pages {
+			method GET
+			path /sales /sales/team /boss-board /office-login
+		}
+		handle @office_pages {
+			redir * https://{$DSH_OFFICE_DOMAIN}{uri} 302
 		}
 		@hr path /api/hr /api/hr/*
 		handle @hr {
@@ -42,10 +52,6 @@
 		handle @wecom_verify {
 			root * /etc/dsh-sales/wecom-verify
 			file_server
-		}
-		@home path / /sales
-		handle @home {
-			redir * /sales/team 302
 		}
 		handle /sales/team-api/recordings-upload {
 			request_body {

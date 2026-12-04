@@ -41,7 +41,7 @@ async function load() {
             : '老板看板汇总全公司及各部门经营数据，目前仅向超级管理员及已授权主管开放。'),
           fallbackHref: payload?.fallbackHref || null,
           fallbackLabel: payload?.fallbackLabel || '前往销售工作台',
-          loginHref: payload?.loginHref || '/sales/team',
+          loginHref: payload?.loginHref || '/office-login?next=%2Fboss-board',
         } });
       return;
     }
@@ -135,7 +135,7 @@ function renderAccessGate(access) {
     ? '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 3.5l7.5 3v5.5c0 4.5-3.2 7.6-7.5 8.5-4.3-.9-7.5-4-7.5-8.5V6.5zM9 12l2 2 4-4"/></svg>'
     : '<svg width="24" height="24" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 11h12a2 2 0 0 1 2 2v6a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2v-6a2 2 0 0 1 2-2zm2 0V8a4 4 0 1 1 8 0v3"/></svg>';
   const primary = isLogin
-    ? `<a class="bb-gate-btn bb-gate-btn-primary" href="${esc(access.loginHref || '/sales/team')}">去飞书登录</a>`
+    ? `<a class="bb-gate-btn bb-gate-btn-primary" href="${esc(access.loginHref || '/office-login?next=%2Fboss-board')}">去飞书登录</a>`
     : access.fallbackHref
       ? `<a class="bb-gate-btn bb-gate-btn-primary" href="${esc(access.fallbackHref)}">${esc(access.fallbackLabel || '前往销售工作台')} ↗</a>`
       : '';
