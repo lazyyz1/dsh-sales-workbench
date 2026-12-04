@@ -47,6 +47,7 @@ function pluginForPath(path, params) {
   if (/^\/(?:sales|api\/sales)(?:\/|$)/.test(path) || path === '/' && (params.has('sales-entry') ||
       ['sales-mine', 'sales-archive'].includes(panel))) return 'sales';
   if (panel === 'boss-board') return 'boss';
+  if (panel === 'work-journal') return 'work-journal';
   if (/^\/work-pulse(?:\/|$)/.test(path)) return 'work-pulse';
   return null;
 }
@@ -167,6 +168,7 @@ export function buildUserCordisPatch({ isAdmin = false, hasDeepSeekKey = false, 
   if (plugins) {
     const disabled = ['work-pulse', 'ui-plugin-manager', 'ui-schedule'];
     if (!plugins.includes('sales')) disabled.push('sales-inbox');
+    if (!plugins.includes('work-journal')) disabled.push('work-journal');
     if (!plugins.includes('boss')) disabled.push('boss-board');
     if (!plugins.includes('hr') && !plugins.includes('boss')) disabled.push('hr-workbench-native');
     if (!plugins.includes('hr')) disabled.push(
@@ -541,17 +543,17 @@ export function createOfficeGateway({
   function profile(session, hr = false) {
     if (hr) {
       if (!session.pluginRoles?.hr || !session.feishuUserId || !session.tenantId || !session.employee?.name) return null;
-      return { personId: 'hr-' + session.personId, isAdmin: false, plugins: ['hr'],
+      return { personId: 'hr-' + session.personId, isAdmin: false, plugins: session.pluginRoles['work-journal'] ? ['hr', 'work-journal'] : ['hr'],
         feishuIdentity: { tenant: session.tenantId, user: session.feishuUserId, employeeId: session.personId, publicKey: hrSigner.publicKey } };
     }
-    const plugins = ['sales', 'boss'].filter(id => session.pluginRoles?.[id] && (id !== 'sales' || !session.pendingSteps?.includes('wecom')));
+    const plugins = ['sales', 'boss', 'work-journal'].filter(id => session.pluginRoles?.[id] && (id !== 'sales' || !session.pendingSteps?.includes('wecom')));
     return plugins.length ? { personId: session.personId, isAdmin: isOfficeAdmin(session.pluginRoles), plugins,
       ...(plugins.includes('boss') && session.tenantId && { boardTenant: session.tenantId }) } : null;
   }
 
   function profileForPath(session, plugin, cookies) {
     if (plugin === 'hr') return profile(session, true);
-    if (!plugin && cookieValue(cookies, 'office_workspace') === 'hr' && session.pluginRoles.hr) return profile(session, true);
+    if ((!plugin || plugin === 'work-journal') && cookieValue(cookies, 'office_workspace') === 'hr' && session.pluginRoles.hr) return profile(session, true);
     return profile(session) || (!plugin ? profile(session, true) : null);
   }
 
@@ -677,7 +679,8 @@ export function createOfficeGateway({
       }
 
       if (pathname.startsWith('/office-api/') || pathname === SALES_LOGOUT && req.method === 'POST' ||
-          pathname === '/sales/wecom-return' && req.method === 'GET') {
+          ['/sales/wecom-return', '/sales/feishu-return'].includes(pathname) && req.method === 'GET' ||
+          pathname === '/sales/callback/feishu-directory' && req.method === 'POST') {
         if (req.method === 'POST' && (req.headers['sec-fetch-site'] === 'cross-site' ||
             req.headers.origin && req.headers.origin !== 'https://' + host)) {
           return errorReply(res, 403, 'INVALID_ORIGIN', '请从公司工作台发起操作');

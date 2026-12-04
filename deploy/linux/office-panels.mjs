@@ -2,7 +2,8 @@ import { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from
 import { isAbsolute, join, resolve } from 'node:path';
 
 const source = readFileSync(new URL('./office-panel-client.js', import.meta.url), 'utf8');
-const panelIds = { sales: ['sales-mine', 'sales-archive'], boss: ['boss-board'], hr: ['hr-workbench'] };
+const panelIds = { sales: ['sales-mine', 'sales-archive'], boss: ['boss-board'], hr: ['hr-workbench'],
+  'work-journal': ['work-journal'] };
 
 export function prepareOfficePanels(profile, personId, plugins) {
   const folder = join(profile, 'office-panels');
