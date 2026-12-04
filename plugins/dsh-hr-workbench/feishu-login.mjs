@@ -97,6 +97,11 @@ export function createFeishuLogin(db, policy, secret, shutdown) {
       const profile = await request(api + '/authen/v1/user_info', undefined, 'Bearer ' + flow.token)
       if (flow.until <= Date.now() || shutdown.aborted) return finish(key, secure, expired())
       if (profile?.code !== 0 || !profile.data) return finish(key, secure, invalidProvider())
+      // 人事隔离实例只接受与公司会话同一租户、同一员工的扫码结果。
+      const tenant = process.env.DSH_OFFICE_HR_TENANT, user = process.env.DSH_OFFICE_HR_USER
+      if ((tenant || user) && (!tenant || !user || profile.data.tenant_key !== tenant || profile.data.user_id !== user)) {
+        return finish(key, secure, fail(403, '请使用登录公司工作台的同一个飞书账号扫码', { code: 'HR_EMPLOYEE_MISMATCH' }))
+      }
       const login = issueHrSession(db, policy, profile.data, headers, secure)
       if (!login) return finish(key, secure, fail(403, '该飞书账号没有人事工作台权限', { code: 'HR_ACCOUNT_DENIED' }))
       return finish(key, secure, { body: { phase: 'signed-in' } }, login)

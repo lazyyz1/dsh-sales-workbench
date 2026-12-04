@@ -99,9 +99,9 @@ test('company signup, business gate, QR validation, pending merge, collision, ad
   const imported = await route('/sales/api/lead', request('/sales/api/lead', null,
     { action: 'wecom-import', corpId, externalId: 'external', name: '客户', memberId: 'fixture-user', ownerName: '企微销售', enteredAt: at }, worker));
   assert.equal(imported.status, 200);
-  const placeholder = accounts.directory.resolvePerson({ wecomUserId: 'fixture-user', wecomCorpId: corpId });
-  assert.equal(placeholder.status, 'pending-login');
-  assert.equal((await imported.json()).lead.owner.id, placeholder.id);
+  assert.equal(accounts.directory.resolvePerson({ wecomUserId: 'fixture-user', wecomCorpId: corpId }), undefined);
+  assert.match((await imported.json()).lead.owner.id, /^unclaimed-/);
+  assert.equal(accounts.directory.unclaimed(corpId)[0].customerCount, 1);
   assert.equal(accounts.loginCompanyFeishu(identity('outside', '测试', 'other-tenant'), company), null);
   const sales = await login(accounts, 'seller');
   assert.match(sales.person.id, /^P-/);
@@ -124,33 +124,33 @@ test('company signup, business gate, QR validation, pending merge, collision, ad
     return team('wecom-confirm', user.cookie, {});
   }
   assert.equal((await scan(sales, 'fixture-user')).status, 200);
-  assert.equal(sales.session().person.id, placeholder.id);
-  assert.equal(accounts.directory.resolvePerson({ legacyOwnerId: sales.person.id }).id, placeholder.id);
-  assert.equal(accounts.directory.get(sales.person.id), undefined);
-  assert.deepEqual((await (await team('customers', sales.cookie)).json()).leads.map(lead => lead.owner.id), [placeholder.id]);
+  assert.equal(sales.session().person.id, sales.person.id);
+  assert.equal(accounts.directory.resolvePerson({ legacyOwnerId: sales.person.id }).id, sales.person.id);
+  assert.equal(accounts.directory.get(sales.person.id).id, sales.person.id);
+  assert.deepEqual((await (await team('customers', sales.cookie)).json()).leads.map(lead => lead.owner.id), [sales.person.id]);
   const collision = await login(accounts, 'other');
   const rejected = await scan(collision, 'fixture-user');
   assert.equal(rejected.status, 409);
   assert.match((await rejected.json()).error, /seller/);
-  assert.equal(accounts.directory.resolvePerson({ wecomUserId: 'fixture-user' }).id, placeholder.id);
+  assert.equal(accounts.directory.resolvePerson({ wecomUserId: 'fixture-user' }).id, sales.person.id);
   assert.equal((await team('logout', collision.cookie, {})).status, 200);
   assert.equal(collision.session(), null);
 
   const boss = await login(accounts, 'boss');
   assert.equal((await scan(boss, 'fixture-boss')).status, 200);
   assert.equal(accounts.setTeamOwner(boss.person.id, appId, company.tenantKey), true);
-  assert.equal(accounts.setTeamOwner(placeholder.id, appId, company.tenantKey), false);
-  assert.equal((await team('people', sales.cookie, { id: placeholder.id, action: 'role', role: 'admin' })).status, 403);
-  assert.equal((await team('people', boss.cookie, { id: placeholder.id, action: 'role', role: 'manager' })).status, 200);
+  assert.equal(accounts.setTeamOwner(sales.person.id, appId, company.tenantKey), false);
+  assert.equal((await team('people', sales.cookie, { id: sales.person.id, action: 'role', role: 'admin' })).status, 403);
+  assert.equal((await team('people', boss.cookie, { id: sales.person.id, action: 'role', role: 'manager' })).status, 200);
   assert.equal(sales.session().role, 'manager');
-  assert.equal((await team('people', boss.cookie, { id: placeholder.id, action: 'rebind', userId: 'fixture-new' })).status, 200);
+  assert.equal((await team('people', boss.cookie, { id: sales.person.id, action: 'rebind', userId: 'fixture-new' })).status, 200);
   assert.equal(sales.session(), null);
-  assert.equal(accounts.directory.resolvePerson({ wecomUserId: 'fixture-new' }).id, placeholder.id);
+  assert.equal(accounts.directory.resolvePerson({ wecomUserId: 'fixture-new' }).id, sales.person.id);
   const renewed = await login(accounts, 'seller');
-  assert.equal((await team('people', boss.cookie, { id: placeholder.id, action: 'disable' })).status, 200);
+  assert.equal((await team('people', boss.cookie, { id: sales.person.id, action: 'disable' })).status, 200);
   assert.equal((await team('customers', renewed.cookie)).status, 401);
   assert.equal(accounts.loginCompanyFeishu(identity('seller'), company), null);
-  const disabled = (await (await team('people', boss.cookie)).json()).people.find(row => row.id === placeholder.id);
+  const disabled = (await (await team('people', boss.cookie)).json()).people.find(row => row.id === sales.person.id);
   assert.equal(disabled.customerCount, 1);
   assert.equal(disabled.status, 'disabled');
   const successor = await login(accounts, 'successor');
@@ -158,13 +158,13 @@ test('company signup, business gate, QR validation, pending merge, collision, ad
   assert.equal((await team('people', boss.cookie, { id: successor.person.id, action: 'transfer', customerId: external })).status, 200);
   const [card] = (await (await team('customers', successor.cookie)).json()).leads;
   assert.equal(card.owner.id, successor.person.id);
-  assert.equal(card.events[0].fromOwner.id, placeholder.id);
+  assert.equal(card.events[0].fromOwner.id, sales.person.id);
   assert.equal(card.events[0].employeeId, boss.person.id);
 
   const store = initializeWorkbench(folder);
   const audit = store.read(db => db.prepare('SELECT type, actor_id FROM people_events WHERE person_id = ? ORDER BY id')
-    .all(placeholder.id));
-  assert.deepEqual(audit.map(row => row.type), ['discover', 'bind', 'role', 'rebind', 'disable']);
+    .all(sales.person.id));
+  assert.deepEqual(audit.map(row => row.type), ['open', 'bind', 'wecom-claim', 'role', 'bind', 'rebind', 'disable']);
   assert.ok(audit.slice(-3).every(row => row.actor_id === boss.person.id));
   assert.equal((await team('people', boss.cookie, { id: successor.person.id, action: 'unbind' })).status, 200);
   assert.equal((await team('customers', successor.cookie)).status, 401);
@@ -192,8 +192,8 @@ test('旧人员表启动后保留原主键、任职状态和企微绑定，并�
   db.exec('ALTER TABLE people DROP COLUMN roster_dismissed');
   const id = insertPerson(db, { name: '待登录销售', role: 'sales', status: 'pending-login', corpId, userId: 'before' }, at);
   ensurePeopleSchema(db);
-  assert.deepEqual({ ...db.prepare('SELECT id, status, wecom_user_id, roster_dismissed FROM people').get() },
-    { id, status: 'pending-login', wecom_user_id: 'before', roster_dismissed: 0 });
+  assert.deepEqual({ ...db.prepare('SELECT id, status, placeholder, roster_dismissed FROM people').get() },
+    { id, status: 'pending-login', placeholder: 1, roster_dismissed: 0 });
   db.prepare('UPDATE people SET roster_dismissed = 1 WHERE id = ?').run(id);
   ensurePeopleSchema(db);
   assert.equal(db.prepare('SELECT roster_dismissed FROM people WHERE id = ?').get(id).roster_dismissed, 1);
@@ -209,7 +209,9 @@ test('管理员可移出、恢复未登录人员，并将已移出或离职人�
   assert.equal(accounts.setTeamOwner(boss.person.id, appId, company.tenantKey), true);
   const seller = await login(accounts, '销售');
   accounts.linkWeCom(seller.session(), { corpId, userId: 'seller' });
-  const source = accounts.directory.forWeCom(corpId, 'source', '原负责人');
+  // 旧管理接口仍兼容保存过的待登录名单行。
+  const sourceId = store.transaction(() => store.read(db => insertPerson(db, {name:'原负责人', status:'pending-login'}, at)));
+  const source = accounts.directory.get(sourceId);
   const act = body => team('people', boss.cookie, body);
   assert.equal((await team('people', seller.cookie, { id: source.id, action: 'dismiss' })).status, 403);
   assert.equal((await act({ id: seller.person.id, action: 'dismiss' })).status, 409);
@@ -348,7 +350,8 @@ test('people migration covers customer, chat, facts, grades, receipts, sources, 
   const p = accounts.directory.resolvePerson({ legacyOwnerId: oldWeCom });
   assert.equal(accounts.directory.resolvePerson({ legacyOwnerId: oldFeishu }).id, p.id);
   assert.equal(accounts.directory.resolvePerson({ feishuOpenId: 'boss' }).role, 'admin');
-  assert.equal(accounts.directory.resolvePerson({ wecomUserId: 'fixture-pending' }).status, 'pending-login');
+  assert.equal(accounts.directory.resolvePerson({ wecomUserId: 'fixture-pending' }), undefined);
+  assert.equal(accounts.directory.resolvePerson({ legacyOwnerId: oldPending }).status, 'placeholder');
   const storage = initializeWorkbench(folder);
   const lead = storage.getCustomer(external).body;
   assert.equal(lead.owner.id, p.id);
@@ -385,8 +388,8 @@ test('people migration covers customer, chat, facts, grades, receipts, sources, 
   assert.equal(cards.localIdentityPending, 1);
   assert.equal(cards.leads.find(row => row.id === local).chatFacts.count, 1);
   const daily = await (await route('/api/sales/daily', request('/api/sales/daily'))).json();
-  assert.equal(daily.rows.length, 3);
-  assert.equal(new Set(daily.rows.map(row => row.id)).size, 3);
+  assert.equal(daily.rows.length, 2);
+  assert.equal(new Set(daily.rows.map(row => row.id)).size, 2);
   const sales = await login(accounts, 'seller');
   const legacyPlanGrade = await team('daily', sales.cookie, { action: 'plan', id: local, grade: 'B', nextStep: '继续跟进', nextAt: '2026-12-31' });
   assert.equal(legacyPlanGrade.status, 409);
@@ -441,12 +444,13 @@ test('verified binding uses the migrated alias when the historical record had no
   assert.equal(accounts.directory.resolvePerson({ wecomUserId: 'fixture-user' }).id, seller.person.id);
   const pending = accounts.directory.resolvePerson({ legacyOwnerId: oldPending });
   const firstLogin = await login(accounts, 'first-login');
-  accounts.linkWeCom(firstLogin.session(), { corpId, userId: 'fixture-pending', name: '企微人员' });
-  assert.equal(firstLogin.session().person.id, pending.id);
-  assert.equal(accounts.directory.get(pending.id).status, 'active');
-  assert.throws(() => initializeWorkbench(folder).transaction(() => initializeWorkbench(folder).read(db =>
-    db.prepare('UPDATE people SET wecom_corp_id = ?, wecom_user_id = ? WHERE id = ?')
-      .run(corpId, 'fixture-user', pending.id))), /UNIQUE/);
+  assert.throws(() => accounts.linkWeCom(firstLogin.session(), { corpId, userId: 'fixture-pending', name: '企微人员' }), /管理员认领/);
+  accounts.directory.forWeCom(corpId, 'fixture-pending', '企微人员');
+  accounts.directory.assignUnclaimed(corpId, 'fixture-pending', firstLogin.person.id, seller.person.id);
+  assert.equal(firstLogin.session().person.id, firstLogin.person.id);
+  assert.equal(accounts.directory.get(pending.id).status, 'placeholder');
+  assert.equal(initializeWorkbench(folder).getCustomer(weComCustomerId(corpId,'second')).owner_id, firstLogin.person.id);
+  assert.throws(() => accounts.directory.bind(firstLogin.person.id, {corpId,userId:'fixture-user'}), {status:409});
 });
 
 test('customer identity migration runs after people and JSON consolidation, with a backup and repeatable apply', t => {

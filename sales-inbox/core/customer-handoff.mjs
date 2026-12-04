@@ -1,0 +1,30 @@
+import { randomUUID } from 'node:crypto';
+
+export function handoffCustomer({ storage, lead, person, actor, reason, now = Date.now, publish, claimOwnerKey, project = value => value }) {
+  const at = new Date(now()).toISOString();
+  const eventId = 'handoff-' + randomUUID();
+  const owner = { id: person.id, name: person.name };
+  const updated = storage.updateCustomer(lead.id, raw => {
+    const current = project(raw);
+    const previousAccountOwner = current.wecomOwnerId ?? current.owner?.id;
+    return { ...current, owner,
+      initialOwnerId: current.initialOwnerId ?? current.owner?.id,
+      ...(current.wecom?.externalId && !current.wecom.local ? {
+        wecomOwnerId: claimOwnerKey && claimOwnerKey === previousAccountOwner ? person.id : previousAccountOwner,
+      } : {}),
+      events: [{ id: eventId, type: 'handoff', at, actor: actor.name, employeeId: actor.id,
+        fromOwner: current.owner, toOwner: owner, text: '客户转交至 ' + owner.name,
+        ...(reason && { reason }) }, ...(current.events || [])],
+    };
+  }).body;
+  publish?.('sales.customer-transferred', eventId,
+    { customerId: lead.id, fromOwner: lead.owner?.id, toOwner: person.id, realActorId: actor.id, at });
+  return updated;
+}
+
+export function transferCustomerBatch({ storage, rows, person, actor, reason, now, publish, claimOwnerKey, project }) {
+  return storage.transaction(() => {
+    for (const { body } of rows) handoffCustomer({ storage, lead: body, person, actor, reason, now, publish, claimOwnerKey, project });
+    return rows.length;
+  });
+}

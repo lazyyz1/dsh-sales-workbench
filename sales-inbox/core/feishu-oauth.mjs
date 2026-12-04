@@ -100,7 +100,7 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp,
     },
     async teamAppId() { return credentials().id; },
     async configureTeamApp() { throw new Error('请在独立服务配置文件中修改飞书网页授权应用'); },
-    async web(request, endpoint, secure) {
+    async web(request, endpoint, secure, authorize) {
       sweep();
       const key = (request.headers.get('cookie') || '').split(';').map(value => value.trim())
         .find(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
@@ -109,8 +109,8 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp,
       if (!flow) return json({ error: '飞书授权已过期，请重新登录' }, 410);
       if (!flow.identity && !flow.error) return pending(flow);
       discard(key);
-      const session = flow.identity && accounts.loginCompanyFeishu(flow.identity, companyIdentity(), secure, flow.issuedAtEpoch);
-      if (session && flow.followupCredential) {
+      const session = flow.identity && accounts.loginCompanyFeishu(flow.identity, companyIdentity(), secure, flow.issuedAtEpoch, authorize);
+      if (session?.ok && flow.followupCredential) {
         const { appId, tenantKey } = flow.identity;
         const signedIn = accounts.teamSession(session.headers.get('set-cookie'), appId, tenantKey);
         if (signedIn) followupTokens.set(signedIn.person.id, { ...flow.followupCredential, appId, tenant: tenantKey, session: signedIn });

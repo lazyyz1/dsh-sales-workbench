@@ -9,7 +9,7 @@ import { fileURLToPath, pathToFileURL } from 'node:url';
 import { createFeishuServices } from '../sales-inbox/core/feishu.mjs';
 import { createFeishuTransport } from '../sales-inbox/feishu-api.mjs';
 import { createFollowupTestPublication } from '../sales-inbox/followup-test-publication.mjs';
-import { attachFeishu, createPeople, insertPerson } from '../sales-inbox/people.mjs';
+import { ensurePeopleSchema, attachFeishu, createPeople, insertPerson } from '../sales-inbox/people.mjs';
 import { createHarnessSalesFeishuLogin } from '../sales-inbox/sales-feishu-login.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { connect } from '../sales-inbox/store/schema.mjs';
@@ -198,6 +198,8 @@ test('identity migration plans read-only, backs up the DB, keeps old identities 
   assert.equal(eventCount(), 6);
   assert.equal(readdirSync(backups).length, 1);
 
+  // 测试夹具模拟旧版人员列，启动升级后从账号表读取。
+  db.write(ensurePeopleSchema);
   const person = db.directory.login(newIdentity('name', { unionId: 'on_yang', userId: 'feishu-yang', name: '杨杨' }));
   assert.equal(person.id, 'P-name');
   assert.equal(person.wecom_user_id, 'wecom-name');

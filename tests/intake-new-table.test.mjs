@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
+import { createPeople } from '../sales-inbox/people.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 
 const corpId = 'wwCloudFixture';
@@ -115,6 +116,14 @@ test('cloud intake retries until the new table row exists, then sends its link t
   assert.deepEqual(rows, [{ record_id: 'recNewCustomer', fields: { 客户编号: id, 客户: '新客户' } }]);
   assert.equal(storage.getCustomer(id).body.feishuSync, '已同步');
   assert.equal(uploads.entries().length, 0);
+  // 原表已有这条客资。账号未认领时没有可通知的销售，认领后才发送一次。
+  await tick('wecom-new-friend');
+  assert.equal(messages.length, 0);
+  const directory = createPeople(storage, clock.now);
+  const employee = directory.login({ tenantKey, appId: 'cli_fixture', openId: 'ou_seller', userId: 'fs-seller', name: '销售' });
+  assert.equal(directory.unclaimed(corpId)[0].customerCount, 1);
+  directory.assignUnclaimed(corpId, 'seller', employee.id, employee.id);
+  assert.equal(storage.getCustomer(id).body.owner.id, employee.id);
   await tick('wecom-new-friend');
   await tick('wecom-new-friend');
   assert.equal(messages.length, 1);

@@ -113,17 +113,9 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     if (!trustedTeam && path === '/internal/office-session') {
       if (!isHarness(request)) return reply(401, { error: '需要 Harness 服务身份' });
       if (request.method !== 'GET') return reply(405, { error: '只允许读取' });
-      const resolved = await core.bossBoardHost.resolveTeamActor(request);
-      if (resolved instanceof Response) return resolved;
-      const roles = Array.isArray(resolved.roles) ? resolved.roles : [];
-      const isAdmin = roles.includes('super_admin') || roles.includes('admin');
-      return reply(200, {
-        personId: resolved.realActorId,
-        roles,
-        isAdmin,
-        tenantId: resolved.tenantId || null,
-      });
+      return core.office.internalSession(request);
     }
+    if (!trustedTeam && path.startsWith('/office-api/')) return core.office.handle(request);
     if (!trustedTeam && bossHarness.has(path)) {
       if (!isHarness(request)) return reply(401, { error: '需要 Harness 服务身份' });
       if (request.method !== 'GET') return reply(405, { error: '只允许读取' });
@@ -160,7 +152,9 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     } catch (error) {
       if (!(error instanceof RequestError)) logger.error('[sales-inbox] 独立入口请求失败', error.code || error.name);
       if (!res.headersSent && !res.destroyed) {
-        await writeResponse(res, reply(error.status ?? 500, { error: error instanceof RequestError ? error.message : '工作台暂不可用' }), req.method);
+        const officeRequest = req.url?.startsWith('/office-api/');
+        await writeResponse(res, reply(error.status ?? 500, { error: error instanceof RequestError ? error.message : '工作台暂不可用',
+          ...(officeRequest && { code: error.code || (error.status === 403 ? 'ACCESS_DENIED' : 'OFFICE_REQUEST_FAILED') }) }), req.method);
       }
     }
   });
@@ -172,7 +166,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     if (access) {
       gateway = createSalesGateway({
         readConfig: core.gatewayConfig, listener: access, allowFeishuCallback: core.allowFeishuCallback,
-        signedCallback: core.signedCallback,
+        signedCallback: core.signedCallback, officeOrigins: trustedOrigins.map(url => url.origin),
         upstream: access.origin.origin,
         fetchImpl: (_url, init, { peer, publicUrl }) =>
           dispatch(withRequestPeer(new Request(publicUrl, init), peer), true),

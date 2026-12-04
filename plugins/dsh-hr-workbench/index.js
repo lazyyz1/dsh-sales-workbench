@@ -282,6 +282,15 @@ export function apply(ctx, config) {
     if (typeof config?.database !== 'string' || !isAbsolute(config.database)) throw new Error('请提供现有人事 SQLite 的绝对路径')
     const weekdays = parseWeekdays(config.weekdays ?? '1-5')
     if (!weekdays) throw new Error('请核对考勤默认工作日设置')
+    // 老板实例只装载部门快照，保留原看板的租户和范围检查。
+    if (process.env.DSH_OFFICE_HR_BOARD_ONLY === '1') {
+      const boardDb = new DatabaseSync(config.database, { readOnly: true })
+      try {
+        const policy = readIdentityPolicy(boardDb, config.identityFile)
+        const unmount = mountBoard(createBoardProvider(boardDb, weekdays, policy.tenantId))
+        return () => { unmount(); boardDb.close() }
+      } catch (error) { boardDb.close(); throw error }
+    }
     const publicOrigin = config.publicOrigin && URL.parse(config.publicOrigin)
     if (config.publicOrigin && (!publicOrigin || publicOrigin.protocol !== 'https:' || publicOrigin.href !== publicOrigin.origin + '/')) {
       throw new Error('请填写不含路径的工作台 HTTPS 来源')

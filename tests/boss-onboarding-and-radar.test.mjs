@@ -77,18 +77,21 @@ function makeFixture(t) {
   return { core, folder, login, team, jsonOf, accounts };
 }
 
-test('移出企微成员后，老板看板的人员和未登录提醒同步消失，恢复后重新显示', async t => {
+test('未认领企微账号始终不进入老板看板的人员和未登录提醒', async t => {
   const app = makeFixture(t);
   const admin = app.login('admin_roster', { role: 'admin' });
-  const seller = app.accounts.directory.forWeCom(corpId, 'api_seller', '仅企微销售');
-  const board = () => app.jsonOf(app.team('boss-board-sales?range=today', admin));
-  const visible = data => [data.members.some(row => row.personId === seller.id),
-    data.alerts.some(row => row.label.includes(seller.name))];
-  assert.deepEqual(visible(await board()), [true, true]);
-  await app.jsonOf(app.team('people', admin, { action: 'dismiss', id: seller.id }));
-  assert.deepEqual(visible(await board()), [false, false]);
-  await app.jsonOf(app.team('people', admin, { action: 'restore', id: seller.id }));
-  assert.deepEqual(visible(await board()), [true, true]);
+  const directory = app.accounts.directory;
+  const account = directory.leadOwner(corpId, 'api_seller', '仅企微销售');
+  const visible = async () => {
+    const board = await app.jsonOf(app.team('boss-board-sales?range=today', admin));
+    return [board.members.some(row => row.personId === account.id), board.alerts.some(row => row.label.includes(account.name))];
+  };
+  assert.deepEqual(await visible(), [false,false]);
+  directory.ignoreUnclaimed(corpId,'api_seller', admin.id);
+  assert.equal(directory.unclaimed(corpId).length, 0);
+  directory.restoreUnclaimed(corpId,'api_seller', admin.id);
+  assert.equal(directory.unclaimed(corpId).length, 1);
+  assert.deepEqual(await visible(), [false,false]);
 });
 
 test('unbound boss and admin bypass WeCom binding to use Boss Board and Sales Plugin directly while sales_rep still requires WeCom', async t => {

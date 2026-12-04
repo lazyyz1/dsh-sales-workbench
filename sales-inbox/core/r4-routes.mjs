@@ -207,13 +207,14 @@ export function createR4Routes({ teamMembers = () => [], leadsFor = () => [], se
             return firstBackfill.manage(tenant, body.person, body.id, body.action, person.id, body.generation);
           }
           const member = accounts.directory.get(body.person);
-          const prior = firstBackfill.get(tenant, body.person);
+          const prior = body.id ? firstBackfill.forPerson(tenant, body.person).find(row => row.id === body.id) : firstBackfill.get(tenant, body.person);
           if (body.id && (prior?.id !== body.id || body.generation !== undefined && prior.generation !== body.generation)) {
             throw new RequestError(409, '当前批次已变化，请刷新');
           }
           const choices = devices.installed(tenant).filter(d => d.person === body.person);
           const target = body.device !== undefined ? choices.find(d => d.id === body.device) :
             choices.find(d => d.id === prior?.device && d.online) || choices[0];
+          if (body.id && prior && target && (prior.corpId !== target.corpId || prior.userId !== target.userId)) throw new RequestError(409, '所选电脑与当前批次的企微账号不同');
           if (!target || !member) throw new RequestError(404, '找不到该员工的已配对电脑');
           const batch = firstBackfill.launch({ tenant, person: member.id, name: member.name, device: target.id,
             source: target.source, corpId: target.corpId, userId: target.userId, cutoffDate: body.cutoffDate,

@@ -267,9 +267,8 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
     ...(body && { body: JSON.stringify(body) }) });
   const store = workbenchFor(folder);
   const directory = createPeople(store, clock.now);
-  const placeholder = directory.forWeCom(corpId, 'staff', '测试销售');
-  const first = seedCustomer(store, placeholder.id, fixturePeer, '测试客户');
-  seedCustomer(store, placeholder.id, 'fixture-second', '陌生会话');
+  directory.forWeCom(corpId, 'staff', '测试销售');
+  assert.equal(directory.list().length, 0);
   const companySettings = await readJson(host('setup'));
   await readJson(host('setup', { action: 'save', step: 'feishu', version: companySettings.steps.find(row => row.id === 'feishu').version,
     values: { appId, appSecret: secret } }));
@@ -365,7 +364,8 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
     return { cookie, person: logged.person };
   }
   const employee = await logIn('employee');
-  assert.notEqual(employee.person.id, placeholder.id);
+  const first = seedCustomer(store, employee.person.id, fixturePeer, '测试客户');
+  seedCustomer(store, employee.person.id, 'fixture-second', '陌生会话');
   assert.equal((await readJson(team('customers', employee), 409)).code, 'WECOM_BINDING_REQUIRED');
   const before = await readJson(team('onboarding?collectorPair=' + pairId, employee));
   assert.equal(before.steps.find(step => step.id === 'installer').status, 'done');
@@ -379,7 +379,7 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
   assert.equal(members.find(row => row.userId === 'staff').selectable, true);
   await readJson(team('wecom-select', { ...employee, body: { userId: 'staff' } }));
   const pending = await readJson(team('customers', employee));
-  assert.equal(pending.person.id, placeholder.id);
+  assert.equal(pending.person.id, employee.person.id);
   assert.equal(pending.wecomBindingStatus, 'pending-verify');
   assert.equal(pending.leads.length, 0);
   assert.equal((await readJson(team('chat', employee), 403)).code, 'WECOM_VERIFICATION_REQUIRED');
@@ -391,7 +391,7 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
   assert.equal(personalZip.status, 200);
   assert.equal(personalZip.headers.get('content-type'), 'application/zip');
   assert.equal(Buffer.from(await personalZip.arrayBuffer()).readUInt32LE(0), 0x04034b50);
-  t.diagnostic('05 GET wecom-members / POST wecom-select → 200，合并到占位人员；GET customers → 200 pending-verify');
+  t.diagnostic('05 GET wecom-members / POST wecom-select → 200，沿用飞书员工 ID；GET customers → 200 pending-verify');
 
   assert.equal((await readJson(team('collector?pair=' + pairId, employee))).confirmed, false);
   assert.equal((await readJson(team('collector', { ...employee, body: { action: 'pair', id: pairId } }))).confirmed, true);
@@ -512,7 +512,7 @@ test('F1 selection cache, unique claims, mismatch upload freeze, correction and 
   const boss = app.login('boss', 'boss', true);
   const staff = app.login('employee');
   const other = app.login('other');
-  const placeholder = app.accounts.directory.forWeCom(corpId, 'wrong', 'Other');
+  const placeholder = app.accounts.directory.leadOwner(corpId, 'wrong', 'Other');
   const oldCustomer = seedCustomer(app.storage, placeholder.id, 'other-customer', '他人客户');
   assert.equal((await app.team('wecom-members')).status, 401);
   const views = await Promise.all([readJson(app.team('wecom-members', staff)), readJson(app.team('wecom-members', other))]);
@@ -533,7 +533,7 @@ test('F1 selection cache, unique claims, mismatch upload freeze, correction and 
   assert.equal(withScan.enabled, true);
   assert.equal(withScan.selectionEnabled, true);
   assert.match((await readJson(app.team('wecom-start', { ...other, body: {} }))).url, /^https:\/\/open\.work\.weixin\.qq\.com\//);
-  assert.equal((await readJson(app.team('customers', staff))).person.id, placeholder.id);
+  assert.equal((await readJson(app.team('customers', staff))).person.id, staff.id);
 
   const proof = nonce();
   const { id } = await readJson(app.device('begin', { nonce: proof, name: 'Fixture PC' }));
@@ -553,21 +553,21 @@ test('F1 selection cache, unique claims, mismatch upload freeze, correction and 
   assert.equal(mismatch.steps[3].status, 'error');
   assert.equal(mismatch.steps[3].action.type, 'choose-wecom');
   const rosterView = await readJson(app.team('people', boss));
-  const blocked = rosterView.people.find(row => row.id === placeholder.id);
+  const blocked = rosterView.people.find(row => row.id === staff.id);
   assert.equal(blocked.wecomBindingStatus, 'mismatch');
   assert.equal(blocked.wecomMessage, wecomMismatchMessage);
   assert.equal((await app.device('onboard', { payload: { action: 'confirm', source, collectorProtocolVersion: 2 } }, token)).status, 403);
   assert.equal((await app.device('report', { state: 'ok', uploaded: 1, pendingClaim: 0 }, token)).status, 403);
   assert.equal((await app.team('local-wecom', { ...staff, body: {} })).status, 403);
 
-  const correct = app.accounts.directory.forWeCom(corpId, 'staff', '测试销售');
-  seedCustomer(app.storage, correct.id, 'staff-a', '测试客户');
-  seedCustomer(app.storage, correct.id, 'staff-b', '陌生会话');
+  app.accounts.directory.forWeCom(corpId, 'staff', '测试销售');
+  seedCustomer(app.storage, staff.id, 'staff-a', '测试客户');
+  seedCustomer(app.storage, staff.id, 'staff-b', '陌生会话');
   await readJson(app.select(staff, 'staff'));
   assert.equal((await app.team('customers', staff)).status, 401);
   const renewed = app.login('employee');
-  assert.equal((await readJson(app.team('customers', renewed))).person.id, correct.id);
-  assert.equal(app.accounts.directory.get(placeholder.id).status, 'pending-login');
+  assert.equal((await readJson(app.team('customers', renewed))).person.id, staff.id);
+  assert.equal(app.accounts.directory.get(placeholder.id), undefined);
   assert.equal(app.storage.getCustomer(oldCustomer).owner_id, placeholder.id);
   assert.equal((await app.device('onboard', { payload: { action: 'confirm', source, collectorProtocolVersion: 2 } }, token)).status, 401);
   assert.equal((await app.device('claim', { id, nonce: proof })).status, 410);
@@ -599,8 +599,8 @@ test('F1 selection cache, unique claims, mismatch upload freeze, correction and 
   assert.equal((await readJson(manage('rebind', { userId: 'wrong' }))).people.find(row => row.id === other.id).wecomUserId, 'wrong');
   assert.equal((await readJson(manage('unbind'))).people.find(row => row.id === other.id).wecomBindingStatus, 'todo');
   const audit = app.storage.read(db => db.prepare('SELECT person_id, actor_id, type, detail FROM people_events').all());
-  assert.ok(audit.some(row => row.type === 'wecom-mismatch' && row.person_id === placeholder.id));
-  assert.ok(audit.some(row => row.type === 'wecom-reselect' && row.person_id === placeholder.id));
+  assert.ok(audit.some(row => row.type === 'wecom-mismatch' && row.person_id === staff.id));
+  assert.ok(audit.some(row => row.type === 'wecom-reselect' && row.person_id === staff.id));
   assert.ok(audit.some(row => row.type === 'wecom-verified' && row.actor_id === boss.id && JSON.parse(row.detail).manual));
   assert.ok(audit.some(row => row.type === 'rebind' && row.actor_id === boss.id));
   assert.ok(audit.some(row => row.type === 'unbind' && row.actor_id === boss.id));

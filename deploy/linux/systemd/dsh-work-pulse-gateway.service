@@ -12,6 +12,7 @@ WorkingDirectory=/opt/dsh-sales-workbench
 Environment=WORK_PULSE_CORE_URL=http://127.0.0.1:3494
 Environment=DSH_OFFICE_HOST=127.0.0.1
 Environment=DSH_OFFICE_PORT=3083
+# 独立域只接收设备请求。在 gateway.env 填写 DSH_OFFICE_PUBLIC_ORIGIN，浏览器将跳到公司统一入口。
 EnvironmentFile=-/etc/dsh-work-pulse/gateway.env
 ExecStart=/usr/bin/node /opt/dsh-sales-workbench/deploy/linux/office-gateway.mjs
 Restart=on-failure

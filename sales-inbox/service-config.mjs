@@ -8,6 +8,9 @@ export function readServiceConfig(file, processEnv = process.env) {
   try { config = JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')); }
   catch (error) { throw new Error('无法读取独立服务 JSON 配置', { cause: error }); }
   if (!config || typeof config !== 'object' || Array.isArray(config)) throw new Error('独立服务配置须为 JSON 对象');
+  if (config.offboarding?.wecomInherit !== undefined && !['confirm', 'auto'].includes(config.offboarding.wecomInherit)) {
+    throw new Error('offboarding.wecomInherit 须为 confirm 或 auto');
+  }
   for (const key of ['archiveHome', 'workerHome']) {
     if (config[key]) config[key] = resolve(dirname(file), config[key]);
   }

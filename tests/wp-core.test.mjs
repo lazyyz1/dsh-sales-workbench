@@ -6,6 +6,8 @@ import { join } from 'node:path';
 import { spawnSync } from 'node:child_process';
 import { generateKeyPairSync, randomUUID, sign, createHmac, createHash } from 'node:crypto';
 import { createWorkPulseCore, startWorkPulseServer } from '../plugins/dsh-work-pulse/service/index.mjs';
+import { createWorkPulseRevoker } from '../sales-inbox/work-pulse-bridge/revoke.mjs';
+import { verifyGatewayIdentity, verifyOfficeOffboarding } from '../integrations/work-pulse/adapter.mjs';
 import { agentSignatureInput, MAX_JPEG_BYTES } from '../plugins/dsh-work-pulse/service/agent-api.mjs';
 import { sliceHours } from '../plugins/dsh-work-pulse/service/analytics.mjs';
 import { signDepartmentSnapshotToken } from '../boss-board/contract.mjs';
@@ -101,7 +103,7 @@ async function setup(t, options = {}) {
     },
   };
 }
-async function device(s, user = editor) {
+async function device(s, user = editor, sessionToken) {
   const { publicKey, privateKey } = generateKeyPairSync('ed25519');
   const pairing = await s.call('POST', agentPath + '/begin', {
     body: { deviceName: 'Station', publicKey: publicKey.export({ type: 'spki', format: 'pem' }) },
@@ -110,6 +112,7 @@ async function device(s, user = editor) {
   assert.equal(pairing.expiresAt - s.now(), 900000);
   await s.call('POST', browser + '/pairings/' + pairing.pairingId + '/approve', {
     user,
+    ...(sessionToken && { headers: { Authorization: 'Bearer ' + sessionToken } }),
     body: { shortCode: pairing.shortCode },
   });
   const claim = {
@@ -145,6 +148,52 @@ async function device(s, user = editor) {
   }
   return { deviceId, deviceToken, send, claim };
 }
+test('统一离职回调只接受指定租户的服务身份，并幂等撤销工作脉搏会话、设备与配对', async t => {
+  const bridgeToken = 'a'.repeat(48), gatewayToken = 'b'.repeat(48);
+  const s = await setup(t, { config: { verifyInternalRequest: verifyOfficeOffboarding(bridgeToken, tenant),
+    verifyGatewaySession: verifyGatewayIdentity(gatewayToken) } });
+  const first = await device(s), second = await device(s);
+  const foreignSession = s.token(foreign);
+  const { publicKey } = generateKeyPairSync('ed25519');
+  const pairing = await s.call('POST', agentPath + '/begin', { body: { deviceName: '待绑定',
+    publicKey: publicKey.export({ type: 'spki', format: 'pem' }) } });
+  await s.call('POST', browser + '/pairings/' + pairing.pairingId + '/approve', { user: editor, body: { shortCode: pairing.shortCode } });
+  const body = { tenantId: tenant, personId: editor.personId, detectedAt: s.now(), employmentEpoch: 0 };
+  const endpoint = '/internal/work-pulse/v1/offboard';
+  await s.call('POST', endpoint, { body, headers: { authorization: 'Bearer wrong' } }, 401);
+  await s.call('POST', endpoint, { body, headers: { authorization: 'Bearer ' + bridgeToken, cookie: 'wp_session=browser' } }, 401);
+  await s.call('POST', endpoint, { body: { ...body, tenantId: foreign.tenantId }, headers: { authorization: 'Bearer ' + bridgeToken } }, 403);
+  assert.equal(createWorkPulseRevoker({}), undefined);
+  const revoke = createWorkPulseRevoker({ WORK_PULSE_CORE_URL: s.url, WORK_PULSE_SALES_BRIDGE_TOKEN: bridgeToken });
+  const result = await revoke(body);
+  assert.deepEqual(result, { disabled: true, sessions: 1, devices: 2, pairings: 1 });
+  assert.deepEqual(await revoke(body), result);
+  await first.send('heartbeat', {}, 401);
+  await second.send('heartbeat', {}, 401);
+  await s.call('GET', browser + '/me', { user: editor }, 401);
+  assert.equal(s.core.auth.resolveBrowserSession(foreignSession).personId, foreign.personId);
+  assert.throws(() => s.core.auth.provision(editor), reason('OFFBOARDED_EMPLOYEE'));
+
+  const exchange = (personId, employmentEpoch, status = 200) => s.call('POST', '/internal/work-pulse/v1/session-exchange', {
+    body: { tenantId: tenant, personId, employmentEpoch }, headers: { authorization: 'Bearer ' + gatewayToken } }, status);
+  const rehired = await exchange(editor.personId, 8);
+  await device(s, editor, rehired.token);
+  assert.deepEqual(await revoke(body), result);
+  const ignored = await revoke({ ...body, employmentEpoch: 4 });
+  assert.deepEqual(ignored, { disabled: false, sessions: 0, devices: 0, pairings: 0 });
+  assert.equal(s.core.auth.resolveBrowserSession(rehired.token).personId, editor.personId);
+  await exchange(editor.personId, 4, 403);
+  const secondExit = { ...body, employmentEpoch: 8, detectedAt: s.now() + 60000 };
+  const secondResult = await revoke(secondExit);
+  assert.deepEqual(secondResult, { disabled: true, sessions: 1, devices: 1, pairings: 0 });
+  assert.deepEqual(await revoke(secondExit), secondResult);
+  assert.deepEqual(await revoke(body), result);
+  await exchange(editor.personId, 8, 403);
+  s.core.auth.provision({ ...sales, status: 'disabled' });
+  await revoke({ ...body, personId: sales.personId });
+  await exchange(sales.personId, 12, 403);
+});
+
 function remote() {
   const docs = new Map(),
     nodes = [],

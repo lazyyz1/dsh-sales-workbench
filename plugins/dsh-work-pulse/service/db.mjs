@@ -82,8 +82,19 @@ export function openDatabase(dataDir) {
         PRIMARY KEY(tenant_id,person_id,business_date));
       CREATE TABLE IF NOT EXISTS wp_custom_templates (
         tenant_id TEXT, person_id TEXT, id TEXT, name TEXT NOT NULL, sections_json TEXT NOT NULL,
-        PRIMARY KEY(tenant_id,person_id,id));
-      COMMIT`);
+        PRIMARY KEY(tenant_id,person_id,id));`);
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('wp_profiles') WHERE name='employment_epoch'").get()) {
+      db.exec('ALTER TABLE wp_profiles ADD COLUMN employment_epoch INTEGER NOT NULL DEFAULT 0');
+    }
+    const old = db.prepare("SELECT 1 FROM pragma_table_info('wp_offboarding') WHERE name='disabled_at'").get();
+    if (old) db.exec('ALTER TABLE wp_offboarding RENAME TO wp_offboarding_initial');
+    db.exec(`CREATE TABLE IF NOT EXISTS wp_offboarding (
+      tenant_id TEXT NOT NULL, person_id TEXT NOT NULL, employment_epoch INTEGER NOT NULL,
+      detected_at INTEGER NOT NULL, may_restore INTEGER NOT NULL, receipt TEXT NOT NULL,
+      PRIMARY KEY(tenant_id,person_id,employment_epoch))`);
+    if (old) db.exec(`INSERT INTO wp_offboarding SELECT tenant_id,person_id,0,unixepoch(disabled_at)*1000,0,receipt
+      FROM wp_offboarding_initial; DROP TABLE wp_offboarding_initial`);
+    db.exec('COMMIT');
     let held = true;
     return {
       db,

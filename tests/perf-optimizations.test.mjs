@@ -46,7 +46,7 @@ test('office caches only successful fingerprinted asset GETs without cookies', a
     res.end('asset');
   }));
   const gateway = createOfficeGateway({ coreUrl: 'http://localhost', coreProxyToken: 'test',
-    pool: { ensure: () => ({ port }) }, fetchImpl: () => Response.json({ personId: 'P-rep' }) });
+    pool: { ensure: () => ({ port }) }, fetchImpl: () => Response.json({ personId: 'P-rep', pluginRoles: { sales: 'sales' } }) });
   const origin = 'http://127.0.0.1:' + await listen(t, gateway);
   const asset = '/assets/index-CN7NIWNw.js';
   for (const [path, method, immutable] of [
@@ -67,7 +67,8 @@ test('office coalesces eight concurrent checks for an exact cookie and rechecks 
     async fetchImpl(_url, { headers }) {
       calls++;
       await allArrived.promise;
-      return revoked || headers.cookie !== auth.cookie ? new Response(null, { status: 401 }) : Response.json({ personId: 'P-rep' });
+      return revoked || headers.cookie !== auth.cookie ? new Response(null, { status: 401 }) :
+        Response.json({ personId: 'P-rep', pluginRoles: { sales: 'admin' } });
     } });
   gateway.on('request', () => { if (++received === 9) allArrived.resolve(); });
   const url = 'http://127.0.0.1:' + await listen(t, gateway) + '/office-healthz';
@@ -218,7 +219,7 @@ test('team customer list and single detail retain full projection semantics and 
       createFeishuLogin(args) { accounts = args.accounts; return { teamAppId: () => appId }; } } });
   const storage = workbenchFor(folder);
   function person(name) {
-    const identity = { appId, tenantKey: tenant.tenantKey, openId: 'ou_' + name, name };
+    const identity = { appId, tenantKey: tenant.tenantKey, openId: 'ou_' + name, userId: name, name };
     const cookie = accounts.loginCompanyFeishu(identity, tenant, true).headers.get('set-cookie').split(';')[0];
     const session = accounts.teamSession(cookie, appId, tenant.tenantKey);
     accounts.directory.bind(session.person.id, { corpId, userId: name });

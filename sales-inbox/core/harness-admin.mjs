@@ -5,13 +5,16 @@ import { reply } from './http.mjs';
 // 首次部署（还没有超级管理员或还没配飞书登录）时放行，否则配置飞书前就把自己锁在外面了。
 const openManagerPaths = new Set(['/api/sales/entry-mode', '/api/sales/workspace.css', '/api/sales/workspace.js']);
 
-export function createHarnessAdminGate({ accounts, companyIdentity, teamAppId }) {
+export function createHarnessAdminGate({ accounts, companyIdentity, teamAppId, office = false }) {
   return async function harnessAdminRejection(request, path = new URL(request.url).pathname) {
     if (openManagerPaths.has(path) || !accounts?.directory) return null;
     const tenant = companyIdentity()?.tenantKey;
     const appId = await teamAppId();
     const isAdmin = row => row?.status === 'active' && row.feishu_tenant === tenant && accounts.rolesFor(row).includes('admin');
-    if (!tenant || !appId || !accounts.members().some(isAdmin)) return null;
+    if (!tenant || !appId) return null;
+    // 公司启用员工身份后，最后一位管理员离职也不能重新打开首次部署入口。
+    const initialized = accounts.members().some(row => office ? row.feishu_tenant === tenant && row.feishu_open_id : isAdmin(row));
+    if (!initialized) return null;
     const session = accounts.teamSession(request?.headers.get('cookie'), appId, tenant);
     if (session && !session.salesView && isAdmin(accounts.directory.get(session.person.id))) {
       try {

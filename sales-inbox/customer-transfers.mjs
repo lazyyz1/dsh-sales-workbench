@@ -5,7 +5,8 @@ const person = value => value?.id || value?.name ? { id: value.id || '', name: v
 export function customerTransfers(lead) {
   return (lead?.events || []).filter(event => event?.type === 'handoff' && (event.fromOwner || event.toOwner))
     .map(event => ({ id: event.id || '', at: event.handoffAt || event.at || '', from: person(event.fromOwner), to: person(event.toOwner),
-      via: event.actor === '企业微信' ? '企微移交' : '工作台转交', by: event.actor === '企业微信' ? '' : event.actor || '' }))
+      via: event.actor === '企业微信' ? '企微移交' : '工作台转交', by: event.actor === '企业微信' ? '' : event.actor || '',
+      ...(event.reason && { reason: event.reason }) }))
     .filter(row => Number.isFinite(Date.parse(row.at)))
     .sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
 }
@@ -18,5 +19,5 @@ const day = at => {
 // 飞书总表里的一行字：「11/24 杨杨 → 周佳玥（企微移交）」
 export function transferText(lead) {
   return customerTransfers(lead).map(row => day(row.at) + ' ' + (row.from?.name || '?') + ' → ' + (row.to?.name || '?') +
-    (row.via === '工作台转交' ? '（工作台转交）' : '')).join('\n');
+    (row.reason ? '（' + row.reason + '）' : row.via === '工作台转交' ? '（工作台转交）' : '')).join('\n');
 }

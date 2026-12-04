@@ -17,7 +17,7 @@ const callbackReady = cfg => Boolean(cfg.encryptKey && cfg.verificationToken);
 const canAddress = (cfg, inGroup, chatId) => inGroup ? Boolean(cfg.botOpenId && cfg.chatIds.includes(chatId)) : cfg.allowDm;
 
 export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbox, editable, load, gradeOf, getLead, notices, firstResponse, followupResponse,
-  daily = null, collection = null, onCard = null, loginUrl = null,
+  daily = null, collection = null, onCard = null, onDirectory = null, loginUrl = null,
   dateFor, timezone, ai, apiKey, replyMessage, modelFetch, fetchImpl, WebSocketImpl, now = Date.now, clock = globalThis, logger }) {
   let running = false;
   let startedAt;
@@ -83,6 +83,8 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
 
   function ingest(payload, source) {
     const cfg = config();
+    if (allowed() && cfg.mode === source && payload?.header?.app_id === cfg.appId &&
+      payload.header.tenant_key === cfg.tenant && onDirectory?.(payload)) return true;
     if (!allowed() || cfg.mode !== source || !configured(cfg)) return false;
     const { header, event, schema } = payload ?? {};
     if (schema !== '2.0' || header?.event_type !== 'im.message.receive_v1' || header.app_id !== cfg.appId ||

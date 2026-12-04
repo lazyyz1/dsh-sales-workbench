@@ -44,7 +44,7 @@ function stateLock(path) {
 }
 
 export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenchRequest = fetchImpl, workbenchOrigin, now = Date.now, sleep = wait, intakeSince,
-  listLeads, ingestNewCustomer, applyLifecycle, persistence, strictRemoval = false, recoverSinceOnBaseline = false,
+  listLeads, ingestNewCustomer, applyLifecycle, discoverMembers, relayDirectory = false, persistence, strictRemoval = false, recoverSinceOnBaseline = false,
   log = (...parts) => console.log(stamp(), ...parts), warn = (...parts) => console.warn(stamp(), 'WARN', ...parts) }) {
   const { corpId, secret } = config;
   const maxPerTick = Math.max(1, Math.floor(Number(config.maxPerTick) || 40));
@@ -65,6 +65,7 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
   const workbench = workbenchOrigin || 'http://127.0.0.1:' + (config.workbenchPort || 3083);
   const worker = !listLeads && { 'x-sales-pilot': createHash('sha256').update('sales-wecom-import:' + secret).digest('hex') };
   const names = new Map();
+  const retryMemberNames = new Map();
 
   function load() {
     const state = { ...emptyState(), ...(persistence ? persistence.load() : existsSync(statePath) ? readJson(statePath) : null) };
@@ -127,6 +128,31 @@ export function createWeComSync({ config, statePath, fetchImpl = fetch, workbenc
     if (!Array.isArray(follow.follow_user)) throw new Error('企微未返回客户联系成员列表');
     const members = [...new Set(follow.follow_user.filter(value => typeof value === 'string' && value))];
     state.members = members;
+    if (!dryRun && (discoverMembers || relayDirectory)) {
+      const profiles = [];
+      let budget = 20;
+      for (const userId of members) {
+        let name;
+        if (budget && !names.has(userId) && !(retryMemberNames.get(userId) > now())) {
+          budget--;
+          try {
+            name = await lookupName(userId);
+            names.set(userId, name);
+            retryMemberNames.delete(userId);
+          } catch {
+            // 无权读取显示名时仍登记账号，通讯录变更也可补上名字。
+            retryMemberNames.set(userId, now() + 3600000);
+          }
+        }
+        profiles.push({ userId, name });
+      }
+      if (discoverMembers) await discoverMembers(corpId, profiles);
+      else if (relayDirectory) {
+        for (let start = 0; start < profiles.length; start += 100) {
+          await workbenchCall({ action: 'wecom-directory', corpId, members: profiles.slice(start, start + 100) });
+        }
+      }
+    }
     const present = new Map();
     const additions = new Set();
     let complete = true;
@@ -483,7 +509,7 @@ export async function runWeComSync(argv = process.argv.slice(2), overrides = {})
   if (config.secret.length < 20) throw new Error('Secret 太短，请填写自建应用的 Secret。');
   const intakeSince = flag('intake-since') ? opt('intake-since') : undefined;
   if (flag('intake-since') && !Number.isFinite(Date.parse(intakeSince))) throw new Error('进线恢复起点无效。');
-  const sync = createWeComSync({ config, statePath, ...overrides, fetchImpl, intakeSince });
+  const sync = createWeComSync({ config, statePath, relayDirectory: true, ...overrides, fetchImpl, intakeSince });
   if (flag('dry-run') && !flag('import-existing')) throw new Error('--dry-run 需与 --import-existing 一起使用。');
   if (flag('import-existing') && flag('rebuild')) throw new Error('请分开执行 --import-existing 与 --rebuild。');
   if (flag('import-existing')) return sync.importExisting({ dryRun: flag('dry-run'), stopped: overrides.stopped });

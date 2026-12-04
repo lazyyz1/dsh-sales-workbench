@@ -305,10 +305,11 @@ test('the real core owns WS lifecycle and shares HTTPS ingestion with the authen
   assert.equal(core.health().feishuBot.state, 'suspended');
   delete env.DSH_SALES_SANDBOX;
   const company = { tenantKey: 'tenant' };
-  const login = accounts.loginCompanyFeishu({ ...company, appId: 'cli_bot', openId: 'ou_boss', name: '林主管' }, company);
+  const login = accounts.loginCompanyFeishu({ ...company, appId: 'cli_bot', openId: 'ou_boss', userId: 'boss', name: '林主管' }, company);
   const { person } = await login.json();
+  accounts.directory.bind(person.id, { corpId: 'wwFixture', userId: 'boss' });
   const db = workbenchFor(folder);
-  db.transaction(() => db.read(sql => sql.prepare('INSERT INTO people_access VALUES (?, ?, ?)').run(person.id, '["boss"]', '[]')));
+  db.transaction(() => db.read(sql => sql.prepare('INSERT OR REPLACE INTO people_access VALUES (?, ?, ?)').run(person.id, '["boss"]', '[]')));
   const request = body => core.routes.get('/sales/team-api')(new Request('https://local.invalid/sales/team-api/notify-settings', {
     headers: { cookie: login.headers.get('set-cookie').split(';')[0], 'content-type': 'application/json' },
     ...(body && { method: 'POST', body: JSON.stringify(body) }),

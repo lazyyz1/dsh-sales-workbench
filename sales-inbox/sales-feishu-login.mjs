@@ -119,7 +119,7 @@ export function createSalesFeishuLogin({ accounts, getApp, companyIdentity, rend
     return stateResponse(flow, key, secure);
   }
 
-  async function poll(token, flow, secure) {
+  async function poll(token, flow, secure, authorize) {
     if (!flow) return json({ error: '扫码已超时，请重新获取二维码' }, 410);
     if (flow.busy || flow.nextPoll > now()) return json({ phase: 'scan', interval: flow.interval });
     flow.busy = true;
@@ -156,7 +156,7 @@ export function createSalesFeishuLogin({ accounts, getApp, companyIdentity, rend
         appId: app.id, openId: profile.data.open_id, tenantKey: profile.data.tenant_key,
         unionId: profile.data.union_id, userId: profile.data.user_id, name: profile.data.name,
       };
-      const loggedIn = accounts.loginCompanyFeishu(identity, company, secure, flow.issuedAtEpoch);
+      const loggedIn = accounts.loginCompanyFeishu(identity, company, secure, flow.issuedAtEpoch, authorize);
       return finish(token, loggedIn || json({ error: '请在飞书切换到本公司的组织身份，再重新扫码' }, 403), secure);
     } catch {
       return json({ phase: 'scan', interval: flow.interval });
@@ -168,14 +168,14 @@ export function createSalesFeishuLogin({ accounts, getApp, companyIdentity, rend
   return {
     async checkApp(app) { await requestDeviceCode(app); },
     reset() { flows.clear(); },
-    async web(req, endpoint, secure) {
+    async web(req, endpoint, secure, authorize) {
       expirySweep();
       const entry = (req.headers.get('cookie') || '').split(';').map(v => v.trim())
         .find(v => v.startsWith(cookieName + '='));
       const key = entry?.slice(cookieName.length + 1);
       const active = flows.get(key);
       try {
-        return endpoint === 'feishu-start' ? await start(key, active, secure) : await poll(key, active, secure);
+        return endpoint === 'feishu-start' ? await start(key, active, secure) : await poll(key, active, secure, authorize);
       } catch {
         return json({ error: '暂时无法连接飞书扫码服务，请稍后重试' }, 502);
       }

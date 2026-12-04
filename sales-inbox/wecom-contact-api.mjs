@@ -31,12 +31,14 @@ export function createWeComContactApi({ corpId, secret, callGapMs = 120 }, { fet
   const gap = Math.max(0, Number(callGapMs));
   let token;
   let called = false;
-  async function api(path, query) {
+  async function api(path, query, payload, beforeSend) {
     if (called && gap) await sleep(gap);
     called = true;
     const url = new URL(API + path);
     url.search = new URLSearchParams(query);
-    const response = await fetchImpl(url, { signal: AbortSignal.timeout(15000), redirect: 'error' });
+    beforeSend?.();
+    const response = await fetchImpl(url, { signal: AbortSignal.timeout(15000), redirect: 'error',
+      ...(payload !== undefined && { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify(payload) }) });
     if (!response.ok) throw new Error(`企微 HTTP ${response.status}（${path}）`);
     const data = await response.json();
     if (data.errcode !== 0) {
@@ -58,12 +60,12 @@ export function createWeComContactApi({ corpId, secret, callGapMs = 120 }, { fet
     return token.value;
   }
 
-  async function get(path, query = {}) {
-    try { return await api(path, { ...query, access_token: await accessToken() }); }
+  async function get(path, query = {}, payload, beforeSend) {
+    try { return await api(path, { ...query, access_token: await accessToken() }, payload, beforeSend); }
     catch (error) {
       if (!tokenErrors.has(error.code)) throw error;
       token = undefined;
-      return api(path, { ...query, access_token: await accessToken() });
+      return api(path, { ...query, access_token: await accessToken() }, payload, beforeSend);
     }
   }
 
@@ -92,5 +94,5 @@ export function createWeComContactApi({ corpId, secret, callGapMs = 120 }, { fet
     return String(data.name || '').trim() || userid;
   }
 
-  return { get, detail, memberName, accessToken };
+  return { get, post: (path, payload, beforeSend) => get(path, {}, payload, beforeSend), detail, memberName, accessToken };
 }

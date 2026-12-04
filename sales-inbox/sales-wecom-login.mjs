@@ -33,7 +33,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
   let memberCache;
 
   function sweep() {
-    for (const [id, flow] of flows) if (flow.expiresAt <= now()) flows.delete(id);
+    for (const [id, flow] of flows) if (flow.expiresAt + (flow.officeOrigin ? stateLife : 0) <= now()) flows.delete(id);
   }
 
   async function api(path, params) {
@@ -92,13 +92,19 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
       if (follow.errcode !== 0 || !Array.isArray(follow.follow_user)) {
         return reply({ error: '暂时读不到企微客户联系的授权成员。' }, 502);
       }
-      const memberId = follow.follow_user.includes(session.account.wecom?.userId) ? session.account.wecom.userId : '';
-      if (!memberId) return reply({ connected: true, memberReady: false });
-      const list = await api('externalcontact/list', { access_token: token, userid: memberId });
-      if (list.errcode !== 0 || !Array.isArray(list.external_userid)) {
-        return reply({ error: '企微已连通，暂时读不到当前销售名下的客户。' }, 502);
+      const linked = accounts.directory?.wecomAccounts(session.person.id) || [session.account.wecom].filter(Boolean);
+      const members = linked.filter(row => row.corpId === cfg.corpId && row.bindingStatus === 'verified' &&
+        follow.follow_user.includes(row.userId));
+      if (!members.length) return reply({ connected: true, memberReady: false });
+      const contacts = new Set();
+      for (const member of members) {
+        const list = await api('externalcontact/list', { access_token: token, userid: member.userId });
+        if (list.errcode !== 0 || !Array.isArray(list.external_userid)) {
+          return reply({ error: '企微已连通，暂时读不到当前销售名下的客户。' }, 502);
+        }
+        for (const id of list.external_userid) contacts.add(id);
       }
-      return reply({ connected: true, memberReady: true, contactCount: new Set(list.external_userid).size });
+      return reply({ connected: true, memberReady: true, contactCount: contacts.size });
     } catch {
       return reply({ error: '暂时连不上公司企微客户接口，请稍后再试。' }, 502);
     }
@@ -174,24 +180,77 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     return reply({ ok: true, bindingStatus: 'pending-verify' });
   }
 
-  function begin(session) {
+  function begin(session, officeOrigin) {
     sweep();
     const cfg = getConfig();
     if (session.method !== 'feishu') return reply({ error: '请先使用公司飞书扫码登录' }, 401);
     if (!cfg.enabled) return reply({ error: '企业微信应用还未配置网页登录回调域' }, 503);
-    if (session.account.wecom?.corpId === cfg.corpId && status(session).bindingStatus !== 'mismatch') return reply(status(session));
+    if (!officeOrigin && session.account.wecom?.corpId === cfg.corpId && status(session).bindingStatus !== 'mismatch') return reply(status(session));
     for (const [id, flow] of flows) if (flow.sessionKey === session.key) flows.delete(id);
     if (flows.size >= 128) return reply({ error: '企微扫码请求较多，请稍后试' }, 429);
     const state = randomBytes(24).toString('hex');
     const expiresAt = now() + stateLife;
+    const browserKey = officeOrigin && randomBytes(24).toString('base64url');
     flows.set(state, { sessionKey: session.key, corpId: cfg.corpId, agentId: cfg.agentId,
+      ...(officeOrigin && { officeOrigin, session, browserKey }),
       redirectUrl: cfg.redirectUrl, expiresAt });
     const url = new URL('https://open.work.weixin.qq.com/wwopen/sso/qrConnect');
     url.search = new URLSearchParams({
       appid: cfg.corpId, agentid: String(cfg.agentId), redirect_uri: cfg.redirectUrl,
       state, lang: 'zh',
     }).toString();
-    return reply({ url: url.href, expiresAt });
+    const response = reply(officeOrigin ? { url: url.href } : { url: url.href, expiresAt });
+    if (officeOrigin) response.headers.set('set-cookie', finishCookie(browserKey, stateLife / 1000, officeOrigin));
+    return response;
+  }
+
+  // 企微回调域可能与办公域不同。回到发起扫码的浏览器后再核验一次，避免扫错链接即绑定。
+  const finishCookie = (value, seconds, origin) => 'office_wecom_browser=' + value +
+    '; Path=/office-api/wecom/finish; HttpOnly; SameSite=Lax; Max-Age=' + seconds + (origin.startsWith('https:') ? '; Secure' : '');
+  const officeResult = (origin, reason) => {
+    const target = new URL('/office-login', origin);
+    target.search = new URLSearchParams({ step: 'wecom', result: reason ? 'error' : 'ok', ...(reason && { reason }) });
+    return new Response(null, { status: 303, headers: { location: target.href, 'cache-control': 'no-store',
+      'referrer-policy': 'no-referrer' } });
+  };
+
+  async function officeCallback(callback) {
+    sweep();
+    const state = callback.searchParams.get('state');
+    const flow = flows.get(state);
+    if (!flow?.officeOrigin) return null;
+    if (flow.used || flow.expiresAt <= now() || !await complete(callback)) {
+      return officeResult(flow.officeOrigin, flow.error || '企微扫码已失效，请重新扫码');
+    }
+    flow.ticket = randomBytes(24).toString('base64url');
+    const finish = new URL('/office-api/wecom/finish', flow.officeOrigin);
+    finish.searchParams.set('ticket', flow.ticket);
+    return new Response(null, { status: 303, headers: { location: finish.href, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+  }
+
+  async function officeFinish(request, sessionAllowed, resolveSession) {
+    sweep();
+    const url = new URL(request.url);
+    const ticket = url.searchParams.get('ticket');
+    const proof = (request.headers.get('cookie') || '').split(';').map(s => s.trim()).find(s => s.startsWith('office_wecom_browser='))?.split('=')[1];
+    const entry = ticket && [...flows].find(([, row]) => row.ticket === ticket);
+    const flow = entry?.[1];
+    if (!flow || flow.officeOrigin !== url.origin || flow.browserKey !== proof || flow.expiresAt <= now()) {
+      return officeResult(url.origin, '请在发起扫码的浏览器重新绑定');
+    }
+    flows.delete(entry[0]);
+    let error;
+    try {
+      const cookies = request.headers.get('cookie') || '';
+      if (/(?:^|;\s*)sales_workbench=/.test(cookies) && (await resolveSession(cookies))?.key !== flow.sessionKey) {
+        throw new RequestError(403, '登录员工已变更，请重新发起绑定');
+      }
+      if (!sessionAllowed(flow.session.person.id)) throw new RequestError(403, '你没有销售岗位权限，请联系管理员');
+      accounts.linkWeCom(flow.session, flow.profile);
+    } catch (cause) { error = cause instanceof RequestError ? cause.message : '绑定未完成，请联系管理员核对账号'; }
+    const response = officeResult(url.origin, error);
+    response.headers.set('set-cookie', finishCookie('', 0, url.origin));
+    return response;
   }
 
   async function complete(callback) {
@@ -225,7 +284,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
   function confirm(session) {
     sweep();
     if (session.method !== 'feishu') return reply({ error: '请先使用公司飞书扫码登录' }, 401);
-    const [id, flow] = Array.from(flows.entries()).find(([, item]) => item.sessionKey === session.key) || [];
+    const [id, flow] = Array.from(flows.entries()).find(([, item]) => !item.officeOrigin && item.sessionKey === session.key) || [];
     const cfg = getConfig();
     if (!flow?.profile || !cfg.enabled || flow.corpId !== cfg.corpId ||
         flow.agentId !== cfg.agentId || flow.redirectUrl !== cfg.redirectUrl) {
@@ -236,5 +295,6 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     return reply({ ok: true });
   }
 
-  return { status, checkConnection, begin, complete, confirm, verifyMember, members, select };
+  return { status, checkConnection, begin, complete, confirm, verifyMember, members, select, officeCallback, officeFinish,
+    clearOfficeCookie: origin => finishCookie('', 0, origin) };
 }

@@ -3,134 +3,313 @@
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width,initial-scale=1">
-  <title>公司工作台 · 飞书登录</title>
+  <title>公司工作台 · DeepSeek Harness</title>
   <style>
-    :root { color-scheme: light; font: 15px/1.6 "Microsoft YaHei", "PingFang SC", system-ui, sans-serif; color: #202532; background: #fafbfc; }
+    /* 视觉沿用销售工作台登录页（sales-inbox/sales-team.html）：Harness 中性色板、白卡片、黑色主按钮。 */
     * { box-sizing: border-box; }
-    body { margin: 0; min-height: 100vh; min-height: 100dvh; display: grid; grid-template-columns: 224px minmax(0,1fr); }
-    aside { background: #20232c; color: #f8f9fc; padding: 28px 16px; }
-    .brand { margin: 0 12px 30px; font-size: 18px; font-weight: 650; }
-    nav { display: grid; gap: 5px; }
-    button { cursor: pointer; font: inherit; }
-    nav button { display: flex; align-items: center; gap: 12px; text-align: left; background: transparent; color: #d0d3dc; border: 0; border-radius: 7px; padding: 11px 14px; }
-    nav button:hover, nav [aria-pressed="true"] { background: #353a47; color: white; }
-    .lock { width: 16px; height: 16px; flex: none; }
-    button:focus-visible, a:focus-visible { outline: 3px solid #719bff; outline-offset: 2px; }
-    main { display: grid; align-content: center; justify-items: center; padding: 36px 18px; }
-    section { width: min(100%, 420px); }
-    h1 { margin: 0 0 20px; font-size: clamp(23px, 3vw, 30px); line-height: 1.4; }
-    .roles { display: flex; gap: 8px; }
-    .roles button, #scan button { padding: 9px 18px; border: 1px solid #cfd4dd; border-radius: 8px; background: white; color: #363c49; }
-    .roles button { flex: 1; }
-    .roles button:hover, .roles [aria-pressed="true"] { border-color: #4364c5; color: #29499d; background: #edf2ff; }
-    #scan { display: grid; min-height: 300px; margin-top: 20px; padding: 24px 12px; gap: 12px; place-content: center; justify-items: center; text-align: center; border: 1px solid #dde1e8; border-radius: 14px; background: white; }
-    #scan img { width: 224px; max-width: 100%; height: auto; }
-    #scan p { margin: 0; color: #546071; }
-    #scan .error { color: #9b3030; }
-    a { color: #3055ae; }
-    @media (max-width: 640px) {
-      body { grid-template-columns: 1fr; grid-template-rows: auto 1fr; }
-      aside { padding: 14px 10px 10px; }
-      .brand { margin: 0 6px 8px; font-size: 16px; }
-      nav { grid-template-columns: repeat(3,minmax(0,1fr)); gap: 2px; }
-      nav button { justify-content: center; gap: 5px; padding: 10px 2px; font-size: 13px; }
-      main { align-content: start; }
+    :root {
+      --dsw-alias-bg-base: #f5f6f7;
+      --dsw-alias-bg-layer-1: #fff;
+      --dsw-alias-label-primary: #0f1115;
+      --dsw-alias-label-secondary: #61666b;
+      --dsw-alias-border-l2: #e1e5ee;
+      --dsw-alias-interactive-bg-hover: #2631480f;
+      --dsw-alias-state-business-primary: #3370ff;
+      --wecom: #07c160;
+    }
+    [hidden] { display: none !important; }
+    body {
+      margin: 0;
+      display: grid;
+      min-height: 100svh;
+      place-items: center;
+      padding: 32px 20px;
+      color: var(--dsw-alias-label-primary);
+      background: var(--dsw-alias-bg-base);
+      font: 14px/1.5 -apple-system, BlinkMacSystemFont, "Segoe UI", "PingFang SC", "Hiragino Sans GB", "Microsoft YaHei", sans-serif;
+    }
+    :is(input, button) { font: inherit; }
+    button { cursor: pointer; }
+    main { width: min(100%, 440px); }
+    .login {
+      padding: 40px;
+      border: 1px solid var(--dsw-alias-border-l2);
+      border-radius: 20px;
+      background: var(--dsw-alias-bg-layer-1);
+      box-shadow: 0 8px 32px rgb(15 17 21 / 4%);
+    }
+    .brands { display: flex; align-items: center; justify-content: center; gap: 24px; margin-bottom: 32px; }
+    .brand { display: flex; flex-direction: column; align-items: center; gap: 9px; min-width: 88px; }
+    .brand svg { display: block; width: 48px; height: 48px; }
+    .brand-name { font-size: 13px; font-weight: 600; }
+    .harness { font-size: 11px; letter-spacing: .14em; }
+    .feishu-mark { color: var(--dsw-alias-state-business-primary); }
+    .wecom-mark { color: var(--wecom); }
+    .brand-cross { color: var(--dsw-alias-label-secondary); font-size: 22px; font-weight: 300; padding-bottom: 28px; }
+    h1 { margin: 0; font-size: 22px; font-weight: 500; line-height: 1.3; text-align: center; }
+    .subtitle { margin: 12px 0 28px; color: var(--dsw-alias-label-secondary); text-align: center; }
+    .options { display: grid; gap: 8px; margin-bottom: 20px; }
+    .option {
+      display: flex; align-items: center; gap: 12px; width: 100%; padding: 12px 14px; text-align: left;
+      border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; background: transparent; color: inherit;
+    }
+    .option:not(:disabled):hover { background: var(--dsw-alias-interactive-bg-hover); }
+    .option[aria-pressed="true"] { border-color: var(--dsw-alias-label-primary); box-shadow: inset 0 0 0 1px var(--dsw-alias-label-primary); }
+    .option:disabled { cursor: default; opacity: .5; }
+    .option .text { flex: 1; min-width: 0; }
+    .option b { display: block; font-weight: 500; }
+    .option small { display: block; color: var(--dsw-alias-label-secondary); font-size: 13px; }
+    .option .mark { width: 16px; height: 16px; flex: none; border-radius: 50%; border: 1px solid var(--dsw-alias-border-l2); }
+    .option[aria-pressed="true"] .mark { border: 5px solid var(--dsw-alias-label-primary); }
+    .primary {
+      display: flex; width: 100%; min-height: 40px; justify-content: center; align-items: center; gap: 10px;
+      padding: 8px 16px; border: 0; border-radius: 12px; background: var(--dsw-alias-label-primary);
+      color: #fff; font-size: 14px; font-weight: 500;
+    }
+    .primary:not(:disabled):hover { opacity: .86; }
+    .primary:disabled { opacity: .4; cursor: default; }
+    .primary svg { width: 18px; height: 18px; flex: none; }
+    .secondary {
+      display: flex; width: 100%; min-height: 40px; justify-content: center; align-items: center;
+      margin-top: 8px; padding: 8px 16px; border: 1px solid rgba(0, 0, 0, .12); border-radius: 12px;
+      background: #fff; color: inherit; font-size: 14px;
+    }
+    .secondary:hover { background: var(--dsw-alias-interactive-bg-hover); }
+    :is(button, a):focus-visible { outline: 2px solid var(--dsw-alias-state-business-primary); outline-offset: 3px; }
+    .scan { margin-top: 4px; color: var(--dsw-alias-label-secondary); text-align: center; }
+    .scan img { display: block; width: min(100%, 248px); height: auto; margin: 0 auto 12px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; }
+    .scan .placeholder { width: min(100%, 248px); aspect-ratio: 1; margin: 0 auto 12px; display: grid; place-items: center; border: 1px solid var(--dsw-alias-border-l2); border-radius: 8px; }
+    .scan a { color: #245ad5; font-size: 13px; }
+    .scan p { margin: 0 0 8px; }
+    .error { color: #a82020; }
+    .notice { margin: -12px 0 16px; text-align: center; color: var(--dsw-alias-label-secondary); }
+    .notice.error { color: #a82020; }
+    .accounts { display: grid; gap: 8px; margin-bottom: 20px; }
+    .account { display: flex; align-items: center; gap: 10px; padding: 10px 14px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 12px; }
+    .account .text { flex: 1; min-width: 0; }
+    .account b { display: block; font-weight: 500; overflow-wrap: anywhere; }
+    .account small { display: block; color: var(--dsw-alias-label-secondary); font-size: 12px; overflow-wrap: anywhere; }
+    .account .primary-tag { color: var(--wecom); font-size: 12px; white-space: nowrap; }
+    .account .ops { display: flex; gap: 4px; }
+    .text-button { border: 0; padding: 4px 6px; background: transparent; color: var(--dsw-alias-label-secondary); font-size: 13px; border-radius: 6px; white-space: nowrap; }
+    .text-button:hover { background: var(--dsw-alias-interactive-bg-hover); color: var(--dsw-alias-label-primary); }
+    .empty { margin-bottom: 20px; padding: 14px; border: 1px dashed var(--dsw-alias-border-l2); border-radius: 12px; color: var(--dsw-alias-label-secondary); text-align: center; }
+    .foot { margin-top: 24px; padding-top: 16px; border-top: 1px solid var(--dsw-alias-border-l2); display: flex; justify-content: center; }
+    dialog { width: min(360px, calc(100% - 32px)); padding: 24px; border: 1px solid var(--dsw-alias-border-l2); border-radius: 16px; box-shadow: 0 8px 32px rgb(15 17 21 / 8%); }
+    dialog h2 { margin: 0 0 8px; font-size: 16px; font-weight: 500; }
+    dialog p { margin: 0 0 16px; color: var(--dsw-alias-label-secondary); }
+    dialog .row { display: flex; gap: 8px; }
+    dialog .row > * { margin: 0; }
+    @media (max-width: 420px) {
+      body { padding: 24px 16px; }
+      .login { padding: 32px 24px; border-radius: 16px; }
     }
   </style>
 </head>
 <body data-next="__OFFICE_NEXT__">
-  <svg width="0" height="0" style="position:absolute" aria-hidden="true">
-    <symbol id="lock" viewBox="0 0 24 24"><g fill="none" stroke="currentColor" stroke-width="1.7">
-      <rect x="5" y="10" width="14" height="11" rx="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3m-4 4v3"/>
-    </g></symbol>
-  </svg>
-  <aside>
-    <div class="brand">公司工作台</div>
-    <nav aria-label="待解锁的工作台">
-      <button data-role="sales" aria-pressed="false"><svg class="lock" aria-hidden="true"><use href="#lock"/></svg>销售工作台</button>
-      <button data-role="hr" aria-pressed="false"><svg class="lock" aria-hidden="true"><use href="#lock"/></svg>人事工作台</button>
-      <button data-role="boss" aria-pressed="false"><svg class="lock" aria-hidden="true"><use href="#lock"/></svg>老板看板</button>
-    </nav>
-  </aside>
-  <main><section>
-    <h1>选择你的岗位，扫码解锁</h1>
-    <div class="roles" role="group" aria-label="选择岗位">
-      <button data-role="sales" aria-pressed="false">销售</button>
-      <button data-role="hr" aria-pressed="false">人事</button>
-      <button data-role="boss" aria-pressed="false">老板</button>
-    </div>
-    <div id="scan" aria-live="polite"><p>选择岗位后，请使用飞书扫码登录。</p></div>
-  </section></main>
+  <main>
+    <section class="login" aria-labelledby="login-title">
+      <!-- 品牌图形与署名同 sales-inbox/sales-team.html：Harness 鲸鱼图形取自 DeepSeek Harness（MIT，dsh-feishu-oauth contributors）；
+           飞书图形为 ByteDance IconPark NewLark（Copyright 2019-present Bytedance Inc.，Apache-2.0，http://www.apache.org/licenses/LICENSE-2.0）。 -->
+      <div class="brands"><div class="brand" role="img" aria-label="DeepSeek Harness"><svg viewBox="0 0 24 24" fill="currentColor" aria-hidden="true" focusable="false"><path d="M23.0584 4.95203C22.8129 4.83203 22.7074 5.06103 22.5639 5.17704C22.5149 5.21454 22.4734 5.26354 22.4319 5.30854C22.0734 5.69155 21.6543 5.94306 21.1073 5.91306C20.3073 5.86806 19.6243 6.11957 19.0203 6.73158C18.8918 5.97706 18.4652 5.52655 17.8162 5.23754C17.4767 5.08753 17.1332 4.93703 16.8952 4.61052C16.7292 4.37801 16.6837 4.11901 16.6007 3.8635C16.5477 3.70949 16.4952 3.55199 16.3177 3.52549C16.1252 3.49549 16.0497 3.65699 15.9742 3.792C15.6722 4.34401 15.5552 4.95203 15.5667 5.56805C15.5932 6.95359 16.1782 8.05712 17.3407 8.84215C17.4727 8.93215 17.5067 9.02215 17.4652 9.15366C17.3857 9.42416 17.2917 9.68667 17.2087 9.95718C17.1557 10.1297 17.0767 10.1677 16.8917 10.0922C16.2537 9.82568 15.7027 9.43117 15.2156 8.95465C14.3891 8.15513 13.6416 7.2726 12.7096 6.58158C12.4906 6.42007 12.2716 6.27007 12.045 6.12707C11.094 5.20354 12.1696 4.44502 12.4186 4.35501C12.6791 4.26101 12.5091 3.938 11.6675 3.942C10.826 3.9455 10.056 4.22751 9.07446 4.60302C8.93096 4.65952 8.77995 4.70052 8.62545 4.73452C7.73492 4.56552 6.80989 4.52802 5.84386 4.63702C4.02481 4.83953 2.57177 5.69955 1.50373 7.1676C0.220694 8.93215 -0.0813148 10.9372 0.288196 13.0283C0.676708 15.2323 1.80174 17.0569 3.53029 18.4834C5.32285 19.9625 7.38741 20.6875 9.74298 20.5485C11.1735 20.466 12.7661 20.2745 14.5626 18.7539C15.0156 18.9795 15.4912 19.0695 16.2797 19.137C16.8872 19.1935 17.4722 19.107 17.9252 19.013C18.6347 18.8629 18.5857 18.2059 18.3292 18.0854C16.2497 17.1169 16.7062 17.5109 16.2912 17.1919C17.3477 15.9419 18.9618 13.7198 19.4598 10.6942C19.5088 10.3602 19.5713 9.88968 19.5638 9.61917C19.5598 9.45417 19.5978 9.39016 19.7863 9.37116C20.3073 9.31116 20.8128 9.16866 21.2773 8.91315C22.6249 8.17713 23.1684 6.96809 23.2964 5.51905C23.3154 5.29754 23.2924 5.06853 23.0584 4.95203ZM11.3165 17.9954C9.30097 16.4109 8.32344 15.8894 7.91992 15.9119C7.54241 15.9344 7.61042 16.3664 7.69342 16.6479C7.78042 16.9259 7.89342 17.1174 8.05193 17.3614C8.16143 17.5229 8.23694 17.7629 7.94243 17.9434C7.29341 18.3449 6.16487 17.8084 6.11187 17.7819C4.79833 17.0084 3.7003 15.9874 2.92628 14.5908C2.17875 13.2468 1.74474 11.8047 1.67324 10.2657C1.65424 9.89418 1.76374 9.76267 2.13375 9.69517C2.62077 9.60517 3.12278 9.58617 3.6093 9.65767C5.66636 9.95818 7.41741 10.8777 8.88545 12.3348C9.72348 13.1643 10.3575 14.1558 11.0105 15.1243C11.705 16.1529 12.4521 17.1329 13.4036 17.9364C13.7396 18.2179 14.0076 18.4319 14.2641 18.5899C13.4906 18.6764 12.1996 18.6949 11.3165 17.9964V17.9954ZM12.2826 11.7817C12.2826 11.6167 12.4146 11.4852 12.5806 11.4852C12.6181 11.4852 12.6521 11.4927 12.6826 11.5037C12.7241 11.5187 12.7621 11.5412 12.7921 11.5752C12.8451 11.6277 12.8751 11.7027 12.8751 11.7817C12.8751 11.9467 12.7431 12.0782 12.5771 12.0782C12.4111 12.0782 12.2826 11.9467 12.2826 11.7817ZM15.2831 13.3208C15.0906 13.3998 14.8981 13.4673 14.7131 13.4748C14.4261 13.4898 14.1131 13.3733 13.9431 13.2308C13.6791 13.0093 13.4901 12.8853 13.4111 12.4988C13.3771 12.3338 13.3961 12.0782 13.4261 11.9317C13.4941 11.6162 13.4186 11.4137 13.1961 11.2297C13.0151 11.0797 12.7846 11.0382 12.5316 11.0382C12.4371 11.0382 12.3506 10.9967 12.2861 10.9632C12.1806 10.9107 12.0936 10.7792 12.1766 10.6177C12.2031 10.5652 12.3316 10.4377 12.3616 10.4152C12.7051 10.2197 13.1011 10.2837 13.4676 10.4302C13.8071 10.5692 14.0641 10.8242 14.4336 11.1847C14.8111 11.6202 14.8791 11.7402 15.0941 12.0672C15.2641 12.3228 15.4186 12.5853 15.5247 12.8858C15.5887 13.0733 15.5057 13.2268 15.2831 13.3208Z"/></svg><span class="brand-name harness" aria-hidden="true">HARNESS</span></div>
+<span class="brand-cross" aria-hidden="true">×</span>
+<div class="brand"><svg class="feishu-mark" viewBox="0 0 48 48" fill="none" aria-hidden="true" focusable="false">
+<path d="M17 29C21 29 25 26.9339 28 23.4065C36 14 41.4242 16.8166 44 17.9998C38.5 20.9998 40.5 29.6233 33 35.9998C28.382 39.9259 23.4945 41.014 19 41C12.5231 40.9799 6.86226 37.7637 4 35.4063V16.9998" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+<path d="M5.64808 15.8669C5.02231 14.9567 3.77715 14.7261 2.86694 15.3519C1.95673 15.9777 1.72615 17.2228 2.35192 18.1331L5.64808 15.8669ZM36.0021 35.7309C36.958 35.1774 37.2843 33.9539 36.7309 32.9979C36.1774 32.042 34.9539 31.7157 33.9979 32.2691L36.0021 35.7309ZM2.35192 18.1331C5.2435 22.339 10.7992 28.144 16.8865 32.2239C19.9345 34.2667 23.217 35.946 26.449 36.7324C29.6946 37.522 33.0451 37.4428 36.0021 35.7309L33.9979 32.2691C32.2049 33.3072 29.9929 33.478 27.3947 32.8458C24.783 32.2103 21.9405 30.7958 19.1135 28.9011C13.4508 25.106 8.2565 19.661 5.64808 15.8669L2.35192 18.1331Z" fill="currentColor"/>
+<path d="M33.5947 17C32.84 14.7027 30.8551 9.94054 27.5947 7H11.5947C15.2174 10.6757 23.0002 16 27.0002 24" stroke="currentColor" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg><span class="brand-name">飞书</span></div></div>
+      <h1 id="login-title">公司工作台</h1>
+      <div id="view" aria-live="polite"></div>
+    </section>
+  </main>
   <script>
-    const next = decodeURIComponent(document.body.dataset.next);
-    const scan = document.getElementById('scan');
-    const choices = document.querySelectorAll('[data-role]');
-    let active, timer;
+  {
+    const view = document.getElementById('view');
+    const title = document.getElementById('login-title');
+    const params = new URLSearchParams(location.search);
+    const rawNext = decodeURIComponent(document.body.dataset.next || '%2F');
+    const next = rawNext.startsWith('/') && !rawNext.startsWith('//') ? rawNext : '/';
+    const fallbackPlugins = [
+      { id: 'sales', name: '销售', description: '客户、日报、AI 回复', status: 'ready', steps: ['wecom'] },
+      { id: 'hr', name: '人事', description: '招聘、员工档案', status: 'ready', steps: [] },
+      { id: 'boss', name: '老板', description: '全员看板、日报汇总', status: 'ready', steps: [] },
+    ];
+    const arrow = () => {
+      const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+      svg.setAttribute('viewBox', '0 0 24 24'); svg.setAttribute('fill', 'none'); svg.setAttribute('stroke', 'currentColor');
+      svg.setAttribute('stroke-width', '1.75'); svg.setAttribute('stroke-linecap', 'round'); svg.setAttribute('stroke-linejoin', 'round');
+      svg.setAttribute('aria-hidden', 'true');
+      svg.innerHTML = '<path d="M5 12h14m-6-6 6 6-6 6"/>';
+      return svg;
+    };
+    let timer, aborter, chosen;
 
-    function message(text) {
-      const p = document.createElement('p');
-      p.textContent = text;
-      return p;
-    }
-
-    function select(role) {
-      clearTimeout(timer);
-      active?.abort();
-      active = new AbortController();
-      const { signal } = active;
-      const hr = role === 'hr';
-      const prefix = hr ? '/hr-archive/api/workbench/auth/feishu/' : '/sales/team-api/feishu-';
-      for (const button of choices) button.setAttribute('aria-pressed', String(button.dataset.role === role));
-      scan.replaceChildren(message('正在获取飞书二维码…'));
-
-      async function request(action) {
-        try {
-          const response = await fetch(prefix + action, {
-            method: 'POST', credentials: 'same-origin', signal,
-            headers: { 'content-type': 'application/json' }, body: '{}',
-          });
-          const data = await response.json();
-          if (signal.aborted) return;
-          if (!response.ok) throw new Error(data.detail || data.error || '飞书登录暂时不可用');
-          if (hr ? data.phase === 'signed-in' : data.person) {
-            scan.replaceChildren(message('登录成功，正在进入个人工作台…'));
-            window.location.replace(next);
-            return;
-          }
-          if (data.qr || data.url) {
-            const elements = [];
-            if (data.qr) {
-              const image = document.createElement('img');
-              image.alt = '飞书登录二维码';
-              image.src = data.qr;
-              elements.push(image, message('请使用飞书扫一扫，并在手机上确认登录。'));
-            }
-            if (data.url && new URL(data.url).protocol === 'https:') {
-              const link = document.createElement('a');
-              link.href = data.url;
-              link.target = '_blank';
-              link.rel = 'noreferrer';
-              link.textContent = '打开飞书授权页';
-              elements.push(link);
-            }
-            scan.replaceChildren(...elements);
-          } else if (action === 'start') {
-            throw new Error('暂时无法获取飞书二维码');
-          }
-          timer = setTimeout(() => request('poll'), (data.interval || 5) * 1000);
-        } catch (error) {
-          if (signal.aborted) return;
-          const detail = message(/[\u4e00-\u9fff]/.test(error.message) ? error.message : '飞书登录暂时不可用，请重试');
-          detail.className = 'error';
-          const retry = document.createElement('button');
-          retry.textContent = '重新获取二维码';
-          retry.onclick = () => select(role);
-          scan.replaceChildren(detail, retry);
-        }
+    const el = (tag, props = {}, ...kids) => {
+      const node = document.createElement(tag);
+      for (const [key, value] of Object.entries(props)) {
+        if (key === 'class') node.className = value;
+        else if (key.startsWith('on')) node.addEventListener(key.slice(2), value);
+        else if (value !== false && value != null) node.setAttribute(key, value === true ? '' : value);
       }
-      request('start');
+      for (const kid of kids.flat()) if (kid != null && kid !== false) node.append(kid);
+      return node;
+    };
+    const chinese = (text, fallback) => /[一-鿿]/.test(text || '') ? text : fallback;
+    const subtitle = text => el('p', { class: 'subtitle' }, text);
+
+    async function api(path, body, signal) {
+      const response = await fetch(path, {
+        method: body === undefined ? 'GET' : 'POST', credentials: 'same-origin', signal,
+        headers: body === undefined ? {} : { 'content-type': 'application/json' },
+        body: body === undefined ? undefined : JSON.stringify(body),
+      });
+      const data = await response.json().catch(() => ({}));
+      if (!response.ok) throw Object.assign(new Error(chinese(data.error, '服务暂时不可用，请稍后重试')), { status: response.status, data });
+      return data;
     }
-    for (const button of choices) button.onclick = () => select(button.dataset.role);
+    function stop() { clearTimeout(timer); aborter?.abort(); aborter = new AbortController(); return aborter.signal; }
+    function show(heading, ...kids) { title.textContent = heading; view.replaceChildren(...kids.filter(Boolean)); }
+    function enter(entry) {
+      show('登录成功', subtitle('正在进入工作台…'));
+      location.replace(next !== '/' ? next : (entry || '/'));
+    }
+
+    async function pickRole() {
+      stop();
+      show('公司工作台', subtitle('正在加载岗位…'));
+      let plugins = fallbackPlugins;
+      try { plugins = (await api('/office-api/plugins')).plugins || fallbackPlugins; } catch {}
+      let selected = plugins.find(plugin => plugin.id === chosen?.id && plugin.status === 'ready');
+      const start = el('button', { type: 'button', class: 'primary', disabled: !selected, onclick: () => { chosen = selected; feishu(selected); } },
+        '飞书扫码登录', arrow());
+      const options = plugins.map(plugin => el('button', {
+        type: 'button', class: 'option', 'aria-pressed': String(plugin === selected), disabled: plugin.status !== 'ready',
+        onclick: event => {
+          selected = plugin;
+          for (const node of options) node.setAttribute('aria-pressed', String(node === event.currentTarget));
+          start.disabled = false;
+        },
+      }, el('span', { class: 'mark', 'aria-hidden': 'true' }), el('span', { class: 'text' },
+        el('b', {}, plugin.name), el('small', {}, plugin.status === 'ready' ? (plugin.description || '') : '即将上线'))));
+      show('公司工作台', subtitle('选择你的岗位，用公司的飞书账号登录。'),
+        el('div', { class: 'options', role: 'group', 'aria-label': '选择岗位' }, options), start);
+    }
+
+    function feishu(plugin) {
+      const signal = stop();
+      const scan = el('div', { class: 'scan' }, el('div', { class: 'placeholder' }, '正在获取飞书二维码…'));
+      show(plugin.name + '工作台', subtitle('请使用飞书扫一扫，并在手机上确认登录。'), scan,
+        el('button', { type: 'button', class: 'secondary', onclick: pickRole }, '换一个岗位'));
+      let flow;
+      const fail = message => scan.replaceChildren(el('p', { class: 'error' }, message),
+        el('button', { type: 'button', class: 'primary', onclick: () => feishu(plugin) }, '重新获取二维码'));
+      (async () => {
+        try {
+          const started = await api('/office-api/login/start', { plugin: plugin.id }, signal);
+          flow = started.flow;
+          const parts = [];
+          if (started.qr) parts.push(el('img', { src: started.qr, alt: '飞书登录二维码' }));
+          if (started.url && /^https:/.test(started.url)) parts.push(el('a', { href: started.url, target: '_blank', rel: 'noreferrer' }, '打开飞书授权页'));
+          scan.replaceChildren(...parts);
+          const poll = async () => {
+            try {
+              const result = await api('/office-api/login/poll', { flow }, signal);
+              if (result.state === 'waiting') { timer = setTimeout(poll, (started.interval || 3) * 1000); return; }
+              if (result.state === 'expired') return fail('二维码已过期');
+              if (result.state === 'denied') return fail(chinese(result.error, '你没有这个岗位的权限，请联系管理员'));
+              if (result.state !== 'ok') return fail(chinese(result.error, '登录没有完成，请重试'));
+              const step = result.next?.step;
+              if (step === 'wecom') return wecom(result.employee, result.next.entry);
+              if (step === 'hr-scan') return hrScan(result.employee, result.next.entry);
+              enter(result.next?.entry);
+            } catch (error) { if (!signal.aborted) fail(error.message); }
+          };
+          timer = setTimeout(poll, (started.interval || 3) * 1000);
+        } catch (error) { if (!signal.aborted) fail(error.message); }
+      })();
+    }
+
+    async function wecom(employee, entry, notice) {
+      stop();
+      let me;
+      try { me = await api('/office-api/me'); } catch (error) { if (error.status === 401) return pickRole(); }
+      const who = employee?.name || me?.employee?.name || '';
+      const accounts = (me?.wecomAccounts || []).filter(row => row.status !== 'unbound');
+      const target = entry || me?.plugins?.find(row => row.id === 'sales')?.entry || '/sales/team';
+      const list = accounts.length ? el('div', { class: 'accounts' }, accounts.map(row => el('div', { class: 'account' },
+        el('span', { class: 'text' }, el('b', {}, row.name || row.userId), el('small', {}, row.userId)),
+        row.primary ? el('span', { class: 'primary-tag' }, '主账号') : el('span', { class: 'ops' },
+          el('button', { type: 'button', class: 'text-button', onclick: () => change('primary', row, who) }, '设为主账号'),
+          accounts.length > 1 ? el('button', { type: 'button', class: 'text-button', onclick: () => change('unbind', row, who) }, '解绑') : null))))
+        : el('div', { class: 'empty' }, '还没有绑定企业微信。至少绑定 1 个，客户才会归到你名下。');
+      show('绑定企业微信', subtitle((who ? who + '，' : '') + '用你工作用的企业微信扫码。有多个企微号就逐个绑定，日报按你本人汇总。'),
+        notice ? el('p', { class: 'notice' + (notice.error ? ' error' : '') }, notice.text) : null,
+        list,
+        el('button', { type: 'button', class: accounts.length ? 'secondary' : 'primary', style: accounts.length ? 'margin-top:0' : null, onclick: startWecom },
+          accounts.length ? '再绑定一个企微号' : '企业微信扫码绑定'),
+        accounts.length ? el('button', { type: 'button', class: 'primary', style: 'margin-top:8px', onclick: () => enter(target) }, '进入销售工作台', arrow()) : null,
+        el('div', { class: 'foot' }, el('button', { type: 'button', class: 'text-button', onclick: logout }, '不是我，退出登录')));
+    }
+    async function startWecom(event) {
+      event.currentTarget.disabled = true;
+      try { location.assign((await api('/office-api/wecom/start', {})).url); }
+      catch (error) { wecom(null, null, { error: true, text: error.message }); }
+    }
+    async function change(action, row, who) {
+      if (action === 'unbind' && !await ask('解绑「' + (row.name || row.userId) + '」？', '解绑后这个企微号的新客户不再归到你名下。')) return;
+      try {
+        await api('/office-api/wecom/' + action, { userId: row.userId });
+        wecom({ name: who }, null, { text: action === 'unbind' ? '已解绑。' : '已设为主账号。' });
+      } catch (error) { wecom({ name: who }, null, { error: true, text: error.message }); }
+    }
+
+    function hrScan(employee, entry) {
+      // 人事插件仍使用自己的扫码会话时，作为第 3 步再确认一次。
+      const signal = stop();
+      const scan = el('div', { class: 'scan' }, el('div', { class: 'placeholder' }, '正在获取二维码…'));
+      show('确认人事身份', subtitle((employee?.name ? employee.name + '，' : '') + '人事工作台需要用飞书再确认一次。'), scan);
+      const prefix = '/hr-archive/api/workbench/auth/feishu/';
+      const call = async action => {
+        try {
+          const data = await api(prefix + action, {}, signal);
+          if (data.phase === 'signed-in') return enter(entry || '/');
+          if (data.qr) scan.replaceChildren(el('img', { src: data.qr, alt: '人事飞书二维码' }));
+          timer = setTimeout(() => call('poll'), (data.interval || 5) * 1000);
+        } catch (error) { if (!signal.aborted) scan.replaceChildren(el('p', { class: 'error' }, error.message)); }
+      };
+      call('start');
+    }
+
+    function ask(heading, text) {
+      return new Promise(resolve => {
+        const dialog = el('dialog', {}, el('h2', {}, heading), el('p', {}, text), el('div', { class: 'row' },
+          el('button', { type: 'button', class: 'secondary', onclick: () => { dialog.close(); resolve(false); } }, '取消'),
+          el('button', { type: 'button', class: 'primary', onclick: () => { dialog.close(); resolve(true); } }, '确定')));
+        dialog.addEventListener('close', () => dialog.remove());
+        document.body.append(dialog);
+        dialog.showModal();
+      });
+    }
+    async function logout() {
+      try { await api('/office-api/logout', {}); } catch {}
+      location.replace('/office-login');
+    }
+
+    async function boot() {
+      if (params.get('step') === 'wecom') {
+        const ok = params.get('result') === 'ok';
+        const reason = params.get('reason');
+        history.replaceState(null, '', location.pathname);
+        return wecom(null, null, { error: !ok, text: ok ? '绑定成功。' : chinese(reason, '企业微信绑定没有完成，请重试。') });
+      }
+      try {
+        const me = await api('/office-api/me');
+        if (me.pendingSteps?.includes('wecom')) return wecom(me.employee);
+      } catch {}
+      pickRole();
+    }
+    boot();
+  }
   </script>
 </body>
 </html>

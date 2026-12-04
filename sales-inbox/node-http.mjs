@@ -19,7 +19,9 @@ export function uploadStream(request) {
 /** HTTPS origins the Harness is published under behind the local reverse proxy (e.g. https://office.example.com). */
 export function trustedHarnessOrigins(env = process.env) {
   const origins = [];
-  for (const raw of [env.DSH_HARNESS_PUBLIC_ORIGIN, env.HR_WORKBENCH_PUBLIC_ORIGIN]) {
+  for (const raw of [env.DSH_HARNESS_PUBLIC_ORIGIN, env.HR_WORKBENCH_PUBLIC_ORIGIN,
+    env.DSH_OFFICE_PUBLIC_ORIGIN, env.DSH_OFFICE_PUBLIC_HOST && 'https://' + env.DSH_OFFICE_PUBLIC_HOST,
+    env.DSH_OFFICE_DOMAIN && 'https://' + env.DSH_OFFICE_DOMAIN]) {
     const url = raw ? URL.parse(raw) : null;
     if (url?.protocol === 'https:' && url.href === url.origin + '/' && !origins.some(item => item.origin === url.origin)) origins.push(url);
   }
