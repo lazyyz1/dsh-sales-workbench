@@ -150,7 +150,7 @@ export function openIntakeDatabase(file = 'intake-master.sqlite') {
           (SELECT follow_userid FROM intake_events e WHERE e.corp_id=s.corp_id AND e.external_userid=s.external_id
             AND type='owner_changed' AND state_changed=1 ORDER BY seq DESC LIMIT 1),
           (SELECT follow_userid FROM intake_ledger l WHERE l.corp_id=s.corp_id AND l.external_userid=s.external_id
-            AND entered_at IS NOT NULL ORDER BY last_observed_at DESC,entered_at,follow_userid LIMIT 1),'')
+            AND entered_at IS NOT NULL ORDER BY (friend_status='active') DESC,entered_at ASC,follow_userid ASC LIMIT 1),'')
           WHERE last_published_owner='';
         UPDATE intake_customer_state SET primary_owner='' WHERE primary_owner IS NULL;
         CREATE INDEX IF NOT EXISTS publish_serial ON publish_receipts(corp_id,target_key,external_userid,status,next_attempt_at)`);

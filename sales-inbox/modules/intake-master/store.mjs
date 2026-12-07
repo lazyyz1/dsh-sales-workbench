@@ -70,11 +70,16 @@ function noticeReceipt(row) {
   return sentAtIso ? { ...receipt, sentAt: Date.parse(sentAtIso) } : receipt;
 }
 
+function noticeIdempotencyKey(chat, customerId, relationEpoch = 1) {
+  const epoch = Number(relationEpoch) || 1;
+  return newFriendNoticeKey(chat, epoch > 1 ? `${customerId}#epoch=${epoch}` : customerId);
+}
+
 export function readNoticeReceipt(db, corpId, externalId, chatId) {
   // Pre-routing databases have no awaiting_enrichment column.
   const routed = db.prepare("SELECT 1 FROM pragma_table_info('publish_receipts') WHERE name='awaiting_enrichment'").get();
   return noticeReceipt(db.prepare(noticeReceipts + ` AND corp_id=? AND external_userid=? AND target_key=?
-    ${routed ? 'AND awaiting_enrichment=0' : ''} ORDER BY (status='sent') DESC,(status='needs-review') DESC,rowid DESC LIMIT 1`).get(corpId, externalId, chatId));
+    ${routed ? 'AND awaiting_enrichment=0' : ''} ORDER BY coalesce(json_extract(payload_json,'$.relationEpoch'),1) DESC,rowid DESC LIMIT 1`).get(corpId, externalId, chatId));
 }
 
 export function createIntakeStore(db, { now = Date.now } = {}) {
@@ -143,7 +148,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
       sql(`INSERT INTO publish_receipts(op_key,kind,corp_id,customer_id,external_userid,target_key,
         idempotency_uuid,next_attempt_at,status,payload_json,updated_at,awaiting_enrichment,ledger_version) VALUES (?,?,?,?,?,?,?,?,'pending',?,?,?,?)
         ON CONFLICT(op_key) DO NOTHING`).run(key, kind, corpId, customerId, externalId, target,
-        kind === 'group_notice' ? newFriendNoticeKey(target, customerId) : null, now(), JSON.stringify(payload), iso(now()),
+        kind === 'group_notice' ? noticeIdempotencyKey(target, customerId, relationEpoch) : null, now(), JSON.stringify(payload), iso(now()),
         Number(waiting), customerState(corpId, externalId)?.ledger_version ?? 0);
     }
     if (!noticeOnly && base && table) {
@@ -203,10 +208,16 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     }
     if (!eventKey?.trim()) throw new TypeError('Invalid intake event key');
     const activeAdd = added && prev?.friend_status === 'active';
-    if ((activeAdd && occurredAt >= prev.last_observed_at) || type === 'profile_edit') {
+    const fillsMissingProfile = activeAdd && Boolean(
+      (input.customerName && !prev.customer_name) ||
+      (input.stateCode && !prev.state_code) ||
+      (input.followNameSnapshot && (!prev.follow_name_snapshot || prev.follow_name_snapshot === followUserId)) ||
+      (input.deptName && !prev.dept_name),
+    );
+    if ((activeAdd && (occurredAt >= prev.last_observed_at || fillsMissingProfile)) || type === 'profile_edit') {
       let current = prev;
       sql('INSERT INTO intake_deliveries VALUES (?)').run(eventKey);
-      if (prev?.friend_status === 'active' && occurredAt >= prev.last_observed_at) {
+      if (prev?.friend_status === 'active' && (occurredAt >= prev.last_observed_at || fillsMissingProfile)) {
         sql(`UPDATE intake_ledger SET customer_name=coalesce(?,customer_name),state_code=coalesce(?,state_code),
           follow_name_snapshot=coalesce(?,follow_name_snapshot),dept_name=coalesce(?,dept_name),
           needs_enrichment=max(needs_enrichment,?),profile_version=profile_version+1,updated_at=?
@@ -219,7 +230,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
         publishProfileChange(corp, prev, current, occurredAt);
       }
       // A signed callback can confirm the exact add already discovered by polling.
-      const confirmsPoll = activeAdd && occurredAt === prev.entered_at &&
+      const confirmsPoll = activeAdd && (occurredAt === prev.entered_at || fillsMissingProfile) &&
         sql(`SELECT 1 FROM intake_events WHERE corp_id=? AND external_userid=? AND follow_userid=? AND relation_epoch=?
           AND type IN ('added','re_added') AND event_key LIKE 'poll:%' AND state_changed=1`)
           .get(corpId, externalId, followUserId, prev.relation_epoch);
@@ -243,7 +254,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     const deletedAt = loss ? occurredAt : added ? null : prev?.deleted_at ?? null;
     const name = input.customerName ?? prev?.customer_name ?? null;
     const followName = input.followNameSnapshot ?? prev?.follow_name_snapshot ?? followUserId;
-    const dept = input.deptName ?? prev?.dept_name ?? null;
+    const dept = input.deptName ?? (reactivated ? null : prev?.dept_name ?? null);
     let entered = input.enteredAt != null ? iso(input.enteredAt) :
       reactivated ? occurredAt : prev?.entered_at ?? (added ? occurredAt : null);
     if (reactivated && prev.deleted_at && entered <= prev.deleted_at) entered = occurredAt;
@@ -278,7 +289,8 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
 
   function cancelWaitingNotice(r) {
     sql(`UPDATE publish_receipts SET status='cancelled',awaiting_enrichment=0,last_error='relation_ended_before_enrichment',
-      updated_at=? WHERE kind='group_notice' AND status='pending' AND awaiting_enrichment=1 AND corp_id=? AND external_userid=?
+      updated_at=? WHERE kind='group_notice' AND status IN ('pending','sending') AND first_attempt_at IS NULL
+      AND awaiting_enrichment=1 AND corp_id=? AND external_userid=?
       AND json_extract(payload_json,'$.followUserId')=? AND json_extract(payload_json,'$.relationEpoch')=?`)
       .run(iso(now()), r.corp_id, r.external_userid, r.follow_userid, r.relation_epoch);
   }
@@ -349,7 +361,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     }
     sql(`UPDATE publish_receipts SET target_key=?,idempotency_uuid=?,payload_json=?,awaiting_enrichment=0,status='pending',
       next_attempt_at=?,lease_generation=lease_generation+1 WHERE op_key=?`).run(chat,
-      newFriendNoticeKey(chat, profile.customerId), JSON.stringify({ ...JSON.parse(notice.payload_json), ...profile, ...facts, chatId: chat }), now(), notice.op_key);
+      noticeIdempotencyKey(chat, profile.customerId, profile.relationEpoch), JSON.stringify({ ...JSON.parse(notice.payload_json), ...profile, ...facts, chatId: chat }), now(), notice.op_key);
   }
 
   function failedEnrichment(row) {
@@ -363,7 +375,10 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
       const notice = sql(`SELECT payload_json FROM publish_receipts WHERE corp_id=? AND external_userid=?
         AND awaiting_enrichment=1 AND json_extract(payload_json,'$.followUserId')=?
         AND json_extract(payload_json,'$.relationEpoch')=?`).get(row.corp_id,row.external_userid,row.follow_userid,row.relation_epoch);
-      if (notice) resolveNotice(getCorp(row.corp_id), JSON.parse(notice.payload_json), { routingDegraded: true });
+      if (notice) {
+        const degraded = { ...JSON.parse(notice.payload_json), deptName: null };
+        resolveNotice(getCorp(row.corp_id), degraded, { routingDegraded: true });
+      }
     });
   }
 

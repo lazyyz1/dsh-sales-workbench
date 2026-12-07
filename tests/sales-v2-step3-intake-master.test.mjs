@@ -223,7 +223,7 @@ test('add, signed customer deletion and re-add update one row and advance the re
   assert.equal(f.records[0].fields.流失时间, null);
   assert.equal(f.s.store.getRelation(corp.corp_id, 'contact', 'seller').deleted_by, null);
   assert.match(f.notices[1].text, /老客重加/);
-  assert.equal(f.notices[0].uuid, f.notices[1].uuid);
+  assert.notEqual(f.notices[0].uuid, f.notices[1].uuid);
 });
 
 test('a second active follower keeps the customer card open, transfer and staff deletion stay distinct', async t => {
