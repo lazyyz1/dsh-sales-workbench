@@ -79,7 +79,7 @@ export function createIntakePublisher({ store, createFeishuClient, hasLegacyNoti
       const at = now();
       if (at >= row.next_attempt_at) throw new Error('发布租约已失效');
       if (write && firstAttempt != null && at - firstAttempt >= HARD_CONSTRAINTS.feishuIdempotencyWindowMs) {
-        store.markNeedsReview(key, generation);
+        // markRetry closes the expired window and reconciles the ledger in one transaction.
         throw new Error('飞书幂等窗口已到期');
       }
       if (write && !started) {

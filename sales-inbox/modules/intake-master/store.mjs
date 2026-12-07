@@ -2,6 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { HARD_CONSTRAINTS, INTAKE_EVENT_TYPES, WECOM_DELETE_TRANSFER_SOURCE, isWeComCustomerId,
   relationKey, validWeComId, validateIntakeEvent, weComCustomerId } from '../shared/contracts.mjs';
 import { immediate, prefixHash } from './schema.mjs';
+import { newFriendNoticeKey } from '../../wecom-new-friend-notices.mjs';
 
 const windowMs = HARD_CONSTRAINTS.feishuIdempotencyWindowMs;
 const iso = ms => new Date(ms).toISOString();
@@ -55,6 +56,25 @@ function chatFor(corp, member, dept) {
     if (key && map && Object.hasOwn(map, key) && typeof map[key] === 'string' && map[key]) return map[key];
   }
   return corp.feishu_chat_id;
+}
+
+const noticeReceipts = `SELECT corp_id AS corpId,external_userid AS externalId,target_key AS chatId,
+  idempotency_uuid AS idempotencyKey,first_attempt_at AS firstAttemptAt,attempts,status,
+  feishu_msg_id AS messageId,json_extract(payload_json,'$.text') AS text,
+  next_attempt_at AS nextAttemptAt, CASE WHEN status='sent' THEN updated_at END AS sentAtIso FROM publish_receipts
+  WHERE kind='group_notice' AND status IN ('pending','sending','sent','needs-review')`;
+
+function noticeReceipt(row) {
+  if (!row) return null;
+  const { sentAtIso, ...receipt } = row;
+  return sentAtIso ? { ...receipt, sentAt: Date.parse(sentAtIso) } : receipt;
+}
+
+export function readNoticeReceipt(db, corpId, externalId, chatId) {
+  // Pre-routing databases have no awaiting_enrichment column.
+  const routed = db.prepare("SELECT 1 FROM pragma_table_info('publish_receipts') WHERE name='awaiting_enrichment'").get();
+  return noticeReceipt(db.prepare(noticeReceipts + ` AND corp_id=? AND external_userid=? AND target_key=?
+    ${routed ? 'AND awaiting_enrichment=0' : ''} ORDER BY (status='sent') DESC,(status='needs-review') DESC,rowid DESC LIMIT 1`).get(corpId, externalId, chatId));
 }
 
 export function createIntakeStore(db, { now = Date.now } = {}) {
@@ -123,7 +143,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
       sql(`INSERT INTO publish_receipts(op_key,kind,corp_id,customer_id,external_userid,target_key,
         idempotency_uuid,next_attempt_at,status,payload_json,updated_at,awaiting_enrichment,ledger_version) VALUES (?,?,?,?,?,?,?,?,'pending',?,?,?,?)
         ON CONFLICT(op_key) DO NOTHING`).run(key, kind, corpId, customerId, externalId, target,
-        kind === 'group_notice' ? randomUUID() : null, now(), JSON.stringify(payload), iso(now()),
+        kind === 'group_notice' ? newFriendNoticeKey(target, customerId) : null, now(), JSON.stringify(payload), iso(now()),
         Number(waiting), customerState(corpId, externalId)?.ledger_version ?? 0);
     }
     if (!noticeOnly && base && table) {
@@ -136,7 +156,8 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     }
     if (added && !restoredObservation && Date.parse(event.enteredAt || event.occurredAt) >= Date.parse(corp.cutoff_at)) {
       const imported = sql(`SELECT op_key,payload_json FROM publish_receipts WHERE corp_id=? AND external_userid=? AND kind='group_notice'
-        AND idempotency_uuid LIKE '3083-%' AND coalesce(json_extract(payload_json,'$.followUserId'),?)=?
+        AND (json_extract(payload_json,'$.handoff')=1 OR json_extract(payload_json,'$.text') IS NOT NULL)
+        AND coalesce(json_extract(payload_json,'$.followUserId'),?)=?
         AND coalesce(json_extract(payload_json,'$.relationEpoch'),1)=? LIMIT 1`).get(corpId, externalId, followUserId, followUserId, relationEpoch);
       if (imported) {
         const legacy = JSON.parse(imported.payload_json);
@@ -175,6 +196,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
       if (prev?.friend_status === 'active') {
         sql(`UPDATE intake_ledger SET friend_status='unknown_missing',last_observed_at=?,updated_at=?
         WHERE corp_id=? AND external_userid=? AND follow_userid=?`).run(occurredAt, stamp, corpId, externalId, followUserId);
+        cancelWaitingNotice(prev);
         reconcileCustomerOwnerAndVersion(corp, externalId, randomUUID(), stamp);
       }
       return { event: null, otherActiveFollowers };
@@ -182,19 +204,19 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     if (!eventKey?.trim()) throw new TypeError('Invalid intake event key');
     const activeAdd = added && prev?.friend_status === 'active';
     if ((activeAdd && occurredAt >= prev.last_observed_at) || type === 'profile_edit') {
+      let current = prev;
       sql('INSERT INTO intake_deliveries VALUES (?)').run(eventKey);
       if (prev?.friend_status === 'active' && occurredAt >= prev.last_observed_at) {
         sql(`UPDATE intake_ledger SET customer_name=coalesce(?,customer_name),state_code=coalesce(?,state_code),
           follow_name_snapshot=coalesce(?,follow_name_snapshot),dept_name=coalesce(?,dept_name),
           needs_enrichment=max(needs_enrichment,?),profile_version=profile_version+1,updated_at=?
-          WHERE corp_id=? AND external_userid=? AND follow_userid=?`).run((added ? prev.customer_name ?? input.customerName : input.customerName) ?? null,
-          (added ? prev.state_code ?? input.stateCode : input.stateCode) ?? null,
-          (prev.follow_name_snapshot === followUserId ? input.followNameSnapshot : prev.follow_name_snapshot) ?? null,
-          prev.dept_name ?? input.deptName ?? null,
+          WHERE corp_id=? AND external_userid=? AND follow_userid=?`).run((added ? prev.customer_name || input.customerName : input.customerName) ?? null,
+          (added ? prev.state_code || input.stateCode : input.stateCode) ?? null,
+          (prev.follow_name_snapshot === followUserId || !prev.follow_name_snapshot ? input.followNameSnapshot : prev.follow_name_snapshot) ?? null,
+          (prev.dept_name || input.deptName) ?? null,
           Number(Boolean(input.needsEnrichment)), stamp, corpId, externalId, followUserId);
-      }
-      if (type === 'profile_edit' && prev?.friend_status === 'active') {
-        publishProfileChange(corp, prev, getRelation(corpId, externalId, followUserId), occurredAt);
+        current = getRelation(corpId, externalId, followUserId);
+        publishProfileChange(corp, prev, current, occurredAt);
       }
       // A signed callback can confirm the exact add already discovered by polling.
       const confirmsPoll = activeAdd && occurredAt === prev.entered_at &&
@@ -202,7 +224,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
           AND type IN ('added','re_added') AND event_key LIKE 'poll:%' AND state_changed=1`)
           .get(corpId, externalId, followUserId, prev.relation_epoch);
       if (activeAdd && !confirmsPoll) {
-        const event = appendEvent({ ...relationSnapshot(prev), eventKey, type, source, occurredAt, stateChanged: false });
+        const event = appendEvent({ ...relationSnapshot(current), eventKey, type, source, occurredAt, stateChanged: false });
         return { duplicated: false, event, otherActiveFollowers };
       }
       return { duplicated: true, event: null, otherActiveFollowers };
@@ -235,6 +257,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
       sql(`UPDATE intake_ledger SET last_observed_at=? WHERE corp_id=? AND external_userid=? AND follow_userid=?`)
         .run(occurredAt, corpId, externalId, followUserId);
     } else if (stateChanged) {
+      if (loss && prev) cancelWaitingNotice(prev);
       sql(`INSERT INTO intake_ledger(corp_id,external_userid,follow_userid,customer_id,relation_epoch,customer_name,
         follow_name_snapshot,dept_name,add_way,state_code,entered_at,friend_status,deleted_by,deleted_at,last_observed_at,updated_at,needs_enrichment)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(corp_id,external_userid,follow_userid) DO UPDATE SET
@@ -253,6 +276,13 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     return { duplicated: false, event: created, otherActiveFollowers };
   }
 
+  function cancelWaitingNotice(r) {
+    sql(`UPDATE publish_receipts SET status='cancelled',awaiting_enrichment=0,last_error='relation_ended_before_enrichment',
+      updated_at=? WHERE kind='group_notice' AND status='pending' AND awaiting_enrichment=1 AND corp_id=? AND external_userid=?
+      AND json_extract(payload_json,'$.followUserId')=? AND json_extract(payload_json,'$.relationEpoch')=?`)
+      .run(iso(now()), r.corp_id, r.external_userid, r.follow_userid, r.relation_epoch);
+  }
+
   function relationSnapshot(r) {
     return { corpId: r.corp_id, customerId: r.customer_id, externalId: r.external_userid, followUserId: r.follow_userid,
       relationEpoch: r.relation_epoch, customerName: r.customer_name, followNameSnapshot: r.follow_name_snapshot,
@@ -261,11 +291,13 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
 
   function reconcileCustomerOwnerAndVersion(corp, externalId, cause, occurredAt) {
     const corpId = corp.corp_id;
-    const previous = customerState(corpId, externalId)?.primary_owner;
-    const owner = selectPrimaryOwner(db, corpId, externalId) ?? null;
-    sql(`INSERT INTO intake_customer_state VALUES (?,?,?,1,?) ON CONFLICT(corp_id,external_id)
-      DO UPDATE SET primary_owner=excluded.primary_owner,ledger_version=ledger_version+1,updated_at=excluded.updated_at`)
-      .run(corpId, externalId, owner, iso(now()));
+    const state = customerState(corpId, externalId);
+    const previous = state?.primary_owner || state?.last_published_owner || '';
+    const owner = selectPrimaryOwner(db, corpId, externalId) ?? '';
+    sql(`INSERT INTO intake_customer_state(corp_id,external_id,primary_owner,last_published_owner,ledger_version,updated_at)
+      VALUES (?,?,?,?,1,?) ON CONFLICT(corp_id,external_id) DO UPDATE SET primary_owner=excluded.primary_owner,
+      last_published_owner=excluded.last_published_owner,ledger_version=ledger_version+1,updated_at=excluded.updated_at`)
+      .run(corpId, externalId, owner, owner || previous, iso(now()));
     if (!previous || !owner || owner === previous) return;
     const event = appendEvent({ ...relationSnapshot(getRelation(corpId, externalId, owner)), type: 'owner_changed',
       eventKey: 'owner:' + cause, prevFollowUserId: previous, occurredAt, stateChanged: true });
@@ -286,11 +318,11 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     return immediate(db, () => {
       const { corp_id: corpId, external_userid: externalId, follow_userid: user } = previous;
       const updated = sql(`UPDATE intake_ledger SET needs_enrichment=0,enrichment_failures=0,profile_version=profile_version+1,customer_name=coalesce(?,customer_name),
-        follow_name_snapshot=?,dept_name=coalesce(?,dept_name),state_code=coalesce(state_code,?),remark=?,
+        follow_name_snapshot=?,dept_name=CASE WHEN ? THEN ? ELSE dept_name END,state_code=coalesce(state_code,?),remark=?,
         add_way=coalesce(?,add_way),entered_at=coalesce(?,entered_at),updated_at=?
         WHERE corp_id=? AND external_userid=? AND follow_userid=? AND friend_status='active' AND needs_enrichment=1
         AND relation_epoch=? AND profile_version=?`).run(details.customerName ?? null, details.followNameSnapshot,
-        details.deptName ?? null, details.stateCode ?? null, details.remark ?? null, details.addWay ?? null,
+        Number(details.employeeLookupSucceeded === true), details.deptName ?? '', details.stateCode ?? null, details.remark ?? null, details.addWay ?? null,
         details.enteredAt ?? null, iso(now()), corpId, externalId, user, previous.relation_epoch, previous.profile_version);
       if (!updated.changes) return;
       const corp = getCorp(corpId);
@@ -309,15 +341,15 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     const notice = sql(`SELECT * FROM publish_receipts WHERE corp_id=? AND customer_id=? AND kind='group_notice'
       AND json_extract(payload_json,'$.eventKey')=?`).get(profile.corpId, profile.customerId, profile.eventKey);
     if (!notice) return enqueuePublishes(corp, profile, facts, false, true);
-    if (notice.first_attempt_at !== null || notice.status === 'sent') return;
+    if (notice.first_attempt_at !== null || !['pending','sending'].includes(notice.status)) return;
     const chat = chatFor(corp, profile.followUserId, profile.deptName);
     if (!chat || Date.parse(profile.enteredAt) < Date.parse(corp.cutoff_at)) {
       sql('DELETE FROM publish_receipts WHERE op_key=?').run(notice.op_key);
       return;
     }
-    sql(`UPDATE publish_receipts SET target_key=?,payload_json=?,awaiting_enrichment=0,status='pending',
+    sql(`UPDATE publish_receipts SET target_key=?,idempotency_uuid=?,payload_json=?,awaiting_enrichment=0,status='pending',
       next_attempt_at=?,lease_generation=lease_generation+1 WHERE op_key=?`).run(chat,
-      JSON.stringify({ ...JSON.parse(notice.payload_json), ...profile, ...facts, chatId: chat }), now(), notice.op_key);
+      newFriendNoticeKey(chat, profile.customerId), JSON.stringify({ ...JSON.parse(notice.payload_json), ...profile, ...facts, chatId: chat }), now(), notice.op_key);
   }
 
   function failedEnrichment(row) {
@@ -370,17 +402,24 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     });
   }
 
-  function listEventsSince(cursor = 0, limit = 200, { checkpointSeq = 0 } = {}) {
+  function listEventsSince(cursor = 0, limit = 200, { checkpointSeq = 0, includeProfileUpdates = false } = {}) {
     if (!Number.isSafeInteger(cursor) || cursor < 0 || !Number.isSafeInteger(limit) || limit < 1 ||
         !Number.isSafeInteger(checkpointSeq) || checkpointSeq < 0) {
       throw new TypeError('Invalid event cursor or limit');
     }
     return immediate(db, () => {
-      const events = sql('SELECT ' + eventColumns + ' FROM intake_events WHERE seq>? ORDER BY seq LIMIT ?').all(cursor, limit);
+      const filter = includeProfileUpdates === true ? '' :
+        " AND type IN ('added','re_added','deleted_by_customer','deleted_by_staff','transfer_deleted','owner_changed','transfer_fail')";
+      const events = sql('SELECT ' + eventColumns + ' FROM intake_events WHERE seq>?' + filter + ' ORDER BY seq LIMIT ?').all(cursor, limit);
+      const head = watermark();
+      // A v1 reader stops only at watermark and cannot advance over a metadata-only tail.
+      const visibleHead = filter ? sql('SELECT coalesce(max(seq),0) AS n FROM intake_events WHERE 1=1' + filter).get().n : head;
+      const nextCursor = events.at(-1)?.seq ?? cursor;
       const checkpoint = sql('SELECT event_key,prefix_hash FROM intake_events WHERE seq=?').get(checkpointSeq);
       const checkpointEventKey = checkpoint?.event_key ?? null;
       const checkpointPrefixHash = checkpoint?.prefix_hash ?? null;
-      return { instanceEpoch: getInstanceEpoch(), checkpointSeq, checkpointEventKey, checkpointPrefixHash, events: events.map(streamEvent), nextCursor: events.at(-1)?.seq ?? cursor, watermark: watermark() };
+      return { instanceEpoch: getInstanceEpoch(), checkpointSeq, checkpointEventKey, checkpointPrefixHash, events: events.map(streamEvent),
+        nextCursor, nextCursorSeq: nextCursor >= visibleHead ? head : nextCursor, watermark: visibleHead };
     });
   }
 
@@ -409,7 +448,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     return sql('UPDATE publish_receipts SET first_attempt_at=coalesce(first_attempt_at,?),attempts=attempts+1' +
       leaseFilter + ' AND next_attempt_at>?').run(at, key, generation, at).changes > 0;
   }
-  function markNeedsReview(key, generation, reason = '飞书幂等窗口已到期') {
+  function setNeedsReview(key, generation, reason = '飞书幂等窗口已到期') {
     return sql("UPDATE publish_receipts SET status='needs-review',last_error=?,updated_at=?" + leaseFilter)
       .run(reason, iso(now()), key, generation).changes > 0;
   }
@@ -417,39 +456,60 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     return sql("UPDATE publish_receipts SET status='pending',last_error=?,next_attempt_at=?,updated_at=?" + leaseFilter)
       .run(String(reason).slice(0, 500), now() + delayMs, iso(now()), key, generation).changes > 0;
   }
-  function markRetry(key, generation, reason) {
-    const row = sql('SELECT attempts,first_attempt_at FROM publish_receipts' + leaseFilter).get(key, generation);
-    if (!row) return false;
-    const remaining = row.first_attempt_at === null ? Infinity : row.first_attempt_at + windowMs - now();
-    if (remaining <= 0) return markNeedsReview(key, generation);
-    return deferReceipt(key, generation, reason, Math.min(remaining, backoff(Math.max(row.attempts, 1))));
+  function reconcileCard(row) {
+    const state = customerState(row.corp_id, row.external_userid);
+    if (!state || state.ledger_version <= row.ledger_version) return;
+    const queued = sql(`SELECT op_key,status,attempts FROM publish_receipts WHERE corp_id=? AND external_userid=? AND target_key=?
+      AND kind='bitable_update' AND status IN ('pending','sending') AND ledger_version=?
+      ORDER BY (status='pending') DESC LIMIT 1`).get(row.corp_id, row.external_userid, row.target_key, state.ledger_version);
+    if (queued) {
+      // A newer PUT might already have landed, with its response still in flight.
+      if (queued.status === 'sending' && queued.attempts > 0) {
+        sql(`UPDATE publish_receipts SET status='pending',lease_generation=lease_generation+1,
+          next_attempt_at=?,updated_at=? WHERE op_key=?`).run(now(), iso(now()), queued.op_key);
+      }
+      return;
+    }
+    const current = state.primary_owner ? getRelation(row.corp_id, row.external_userid, state.primary_owner) :
+      sql(`SELECT * FROM intake_ledger WHERE corp_id=? AND external_userid=?
+        ORDER BY (friend_status<>'unknown_missing') DESC,last_observed_at DESC,follow_userid LIMIT 1`).get(row.corp_id, row.external_userid);
+    if (!current) return;
+    const [base, table] = JSON.parse(row.target_key);
+    const target = { ...getCorp(row.corp_id), feishu_base: base, feishu_table: table };
+    // An unconfirmed absence retains the last confirmed card status.
+    const confirmed = current.friend_status === 'unknown_missing' ? sql(`SELECT payload_json FROM publish_receipts
+      WHERE corp_id=? AND customer_id=? AND target_key=? AND kind IN ('bitable_update','bitable_create')
+      ORDER BY ledger_version DESC,rowid DESC LIMIT 1`).get(row.corp_id, row.customer_id, row.target_key) : null;
+    const lastCard = confirmed && JSON.parse(confirmed.payload_json);
+    enqueuePublishes(target, { ...relationSnapshot(current), eventKey: 'correct:' + randomUUID(), type: 'profile_updated',
+      occurredAt: lastCard?.occurredAt ?? current.deleted_at ?? current.last_observed_at },
+      { profileUpdate: true, addWay: current.add_way, friendStatus: lastCard?.friendStatus ?? current.friend_status });
   }
-  function markPublished(key, generation, { recordId = null, messageId = null }) {
+
+  function finishAttempt(key, generation, writeback) {
     return immediate(db, () => {
       const row = sql('SELECT * FROM publish_receipts WHERE op_key=?').get(key);
       if (!row) return false;
-      const saved = sql("UPDATE publish_receipts SET status='sent',feishu_record_id=?,feishu_msg_id=?,last_error=NULL,updated_at=?" +
-        leaseFilter).run(recordId, messageId, iso(now()), key, generation).changes > 0;
-      // Even a fenced-out completion may already have overwritten the remote row.
-      const state = customerState(row.corp_id, row.external_userid);
-      if (row.kind !== 'group_notice' && state?.ledger_version > row.ledger_version) {
-        const pending = sql(`SELECT 1 FROM publish_receipts WHERE corp_id=? AND external_userid=? AND target_key=?
-          AND kind='bitable_update' AND status='pending' AND ledger_version=?`)
-          .get(row.corp_id, row.external_userid, row.target_key, state.ledger_version);
-        if (!pending) {
-          const current = state.primary_owner ? getRelation(row.corp_id, row.external_userid, state.primary_owner) :
-            sql(`SELECT * FROM intake_ledger WHERE corp_id=? AND external_userid=? AND friend_status<>'unknown_missing'
-              ORDER BY last_observed_at DESC,follow_userid LIMIT 1`).get(row.corp_id, row.external_userid);
-          if (current) {
-            const [base, table] = JSON.parse(row.target_key);
-            const target = { ...getCorp(row.corp_id), feishu_base: base, feishu_table: table };
-            enqueuePublishes(target, { ...relationSnapshot(current), eventKey: 'correct:' + randomUUID(),
-              type: 'profile_updated', occurredAt: current.deleted_at || current.last_observed_at },
-              { profileUpdate: true, addWay: current.add_way, friendStatus: current.friend_status });
-          }
-        }
-      }
+      const saved = writeback(row);
+      // A timeout or a fenced-out writeback can follow a successful remote PUT.
+      if (row.kind === 'bitable_create' || (row.kind === 'bitable_update' &&
+          (row.attempts > 0 || row.lease_generation !== generation || row.next_attempt_at <= now()))) reconcileCard(row);
       return saved;
+    });
+  }
+
+  function markPublished(key, generation, { recordId = null, messageId = null }) {
+    return finishAttempt(key, generation, () => sql("UPDATE publish_receipts SET status='sent',feishu_record_id=?,feishu_msg_id=?,last_error=NULL,updated_at=?" +
+      leaseFilter).run(recordId, messageId, iso(now()), key, generation).changes > 0);
+  }
+  function markNeedsReview(key, generation, reason) {
+    return finishAttempt(key, generation, () => setNeedsReview(key, generation, reason));
+  }
+  function markRetry(key, generation, reason) {
+    return finishAttempt(key, generation, row => {
+      const remaining = row.first_attempt_at === null ? Infinity : row.first_attempt_at + windowMs - now();
+      if (remaining <= 0) return setNeedsReview(key, generation);
+      return deferReceipt(key, generation, reason, Math.min(remaining, backoff(Math.max(row.attempts, 1))));
     });
   }
 
@@ -460,15 +520,13 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
       DO UPDATE SET owner=excluded.owner,updated_at=excluded.updated_at WHERE ?=0`).run(corpId, targetKey, owner, now(), Number(ifAbsent));
   }
 
-  function handoffNoticeReceipt({ corpId, externalId, chatId, idempotencyKey, firstAttemptAt, attempts, text, payload = {} }) {
+  function handoffNoticeReceipt({ corpId, externalId, chatId, idempotencyKey, firstAttemptAt, attempts, text, status = 'sending', messageId, payload = {} }) {
     checkIds(corpId, externalId);
     if (!chatId || !idempotencyKey || !Number.isSafeInteger(firstAttemptAt) || firstAttemptAt < 0 ||
-        !Number.isSafeInteger(attempts) || attempts < 1 || typeof text !== 'string' || !text) throw new TypeError('Invalid legacy notice');
+        !Number.isSafeInteger(attempts) || attempts < 1 || !['sending','sent','needs-review'].includes(status) ||
+        (status === 'sending' && (typeof text !== 'string' || !text))) throw new TypeError('Invalid legacy notice');
     return immediate(db, () => {
       const customerId = weComCustomerId(corpId, externalId);
-      const existing = sql(`SELECT * FROM publish_receipts WHERE corp_id=? AND external_userid=?
-        AND kind='group_notice' AND idempotency_uuid=?`).get(corpId, externalId, idempotencyKey);
-      if (existing) return existing.op_key;
       const candidates = sql(`SELECT * FROM publish_receipts WHERE corp_id=? AND external_userid=? AND kind='group_notice'
         AND (? IS NULL OR json_extract(payload_json,'$.followUserId')=?)
         AND (? IS NULL OR json_extract(payload_json,'$.relationEpoch')=?)`).all(corpId, externalId,
@@ -477,16 +535,19 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
       const matches = matchingChat.length ? matchingChat : candidates;
       if (matches.length > 1) throw new Error('Ambiguous legacy notice handoff');
       const original = matches[0];
-      if (original && (original.first_attempt_at !== null || original.status === 'sent')) throw new Error('M1 notice already attempted');
+      if (original && (original.first_attempt_at !== null || original.status === 'sent')) {
+        if (original.idempotency_uuid === idempotencyKey) return original.op_key;
+        throw new Error('M1 notice already attempted');
+      }
       const key = original?.op_key ?? operationKey([corpId, customerId, 'legacy_notice', idempotencyKey]);
-      const body = { ...(original && JSON.parse(original.payload_json)), ...payload, customerId, corpId, externalId, chatId, text };
+      const body = { ...(original && JSON.parse(original.payload_json)), ...payload, customerId, corpId, externalId, chatId, text, handoff: true };
       sql(`INSERT INTO publish_receipts(op_key,kind,corp_id,customer_id,external_userid,target_key,idempotency_uuid,
-        first_attempt_at,attempts,payload_json,status,next_attempt_at,updated_at) VALUES (?,'group_notice',?,?,?,?,?,?,?,?,'pending',?,?)
+        first_attempt_at,attempts,payload_json,status,next_attempt_at,updated_at,feishu_msg_id) VALUES (?,'group_notice',?,?,?,?,?,?,?,?,?,?,?,?)
         ON CONFLICT(op_key) DO UPDATE SET target_key=excluded.target_key,idempotency_uuid=excluded.idempotency_uuid,
         first_attempt_at=excluded.first_attempt_at,attempts=excluded.attempts,payload_json=excluded.payload_json,
-        status='pending',awaiting_enrichment=0,next_attempt_at=excluded.next_attempt_at,lease_generation=lease_generation+1,
+        status=excluded.status,feishu_msg_id=excluded.feishu_msg_id,awaiting_enrichment=0,next_attempt_at=excluded.next_attempt_at,lease_generation=lease_generation+1,
         updated_at=excluded.updated_at`).run(key,corpId,customerId,externalId,chatId,idempotencyKey,firstAttemptAt,attempts,
-          JSON.stringify(body),now(),iso(now()));
+          JSON.stringify(body),status === 'sending' ? 'pending' : status,now(),iso(now()),messageId ?? null);
       return key;
     });
   }
@@ -510,6 +571,8 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
   }
 
   return {
+    hasNoticeReceiptFor: (corpId, externalId, chatId) => readNoticeReceipt(db, corpId, externalId, chatId),
+    exportNoticeReceipts: () => sql(noticeReceipts + ' AND awaiting_enrichment=0 ORDER BY rowid').all().map(noticeReceipt),
     setPublisherOwner, isM1UniquePublisher: (id, target) => hasPublisherAuthority(db, id, target), handoffNoticeReceipt, upsertCorp, getCorp, listCorps, getDefaultCorp: () => sql("SELECT * FROM wecom_corps WHERE status='active' ORDER BY rowid LIMIT 1").get(),
     getInstanceEpoch, getRelation, watermark, finishScan, listEventsSince, listEventsAfter: listEventsSince, claimDuePublishes,
     claimNextReceipt: at => claimDuePublishes(1, at)[0], markAttemptStarted, markPublished, markNeedsReview, deferReceipt, markRetry,

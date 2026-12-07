@@ -63,7 +63,8 @@ export function createIntakeMasterHttpServer({ service, internalToken, internalS
         const cursor = numberParam(url.searchParams, url.searchParams.has('after_seq') ? 'after_seq' : 'cursor', 0, 0, Number.MAX_SAFE_INTEGER);
         const limit = numberParam(url.searchParams, 'limit', 100, 1, 1000);
         const checkpointSeq = numberParam(url.searchParams, 'checkpoint_seq', cursor, 0, Number.MAX_SAFE_INTEGER);
-        response = Response.json(service.store.listEventsAfter(cursor, limit, { checkpointSeq }));
+        response = Response.json(service.store.listEventsAfter(cursor, limit, { checkpointSeq,
+          includeProfileUpdates: url.searchParams.get('include_profile_updates') === '1' }));
       } else if (url.pathname === '/health' && req.method === 'GET') {
         response = Response.json(service.health());
       } else if (url.pathname === wecomEventPath || url.pathname.startsWith(wecomEventPath + '/')) {

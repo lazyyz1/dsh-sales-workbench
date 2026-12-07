@@ -1,7 +1,10 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { parseEnv } from 'node:util';
+import { fileURLToPath } from 'node:url';
 import { Worker } from 'node:worker_threads';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -391,30 +394,33 @@ test('preflight executes the staging and production port checks in proxy and cor
   const module = new URL('data:text/javascript,' + encodeURIComponent(script));
   const folder = mkdtempSync(join(tmpdir(), 'sales-preflight-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
-  const file = join(folder, 'core.json');
-  const staging = Object.fromEntries(read('config/staging.env.example').trim().split(/\r?\n/).map(line => line.split('=')));
-  const prod = { DSH_SALES_CORE_URL: 'http://127.0.0.1:3093', DSH_SALES_GATEWAY_UPSTREAM: '127.0.0.1:3443' };
-  function run(mode, env, port, gatewayPort) {
-    const config = JSON.parse(read('config/core.json.example'));
-    config.port = port;
-    config.gateway.port = gatewayPort;
-    delete config.feishuOAuth;
-    writeFileSync(file, JSON.stringify(config));
-    const worker = new Worker(module, { argv: ['-', mode, file, folder], env: { ...env,
-      DSH_SALES_CORE_PROXY_TOKEN: 'p'.repeat(32), DSH_SALES_REVERSE_PROXY_SECRET: 's'.repeat(32) } });
+  const staging = parseEnv(read('config/staging.env.example'));
+  const sample = name => fileURLToPath(new URL('../deploy/linux/config/' + name + '.example', import.meta.url));
+  assert.equal(staging.DSH_SALES_CORE_CONFIG, '/etc/dsh-sales/staging.core.json');
+  const stagingFile = sample('staging.core.json'), productionFile = sample('core.json');
+  assert.equal(JSON.parse(readFileSync(stagingFile)).proxyToken, staging.DSH_SALES_CORE_PROXY_TOKEN);
+  const prod = { DSH_SALES_CORE_URL: 'http://127.0.0.1:3093', DSH_SALES_GATEWAY_UPSTREAM: '127.0.0.1:3443',
+    DSH_SALES_CORE_PROXY_TOKEN: 'p'.repeat(32), DSH_SALES_REVERSE_PROXY_SECRET: 's'.repeat(32), DSH_SALES_OAUTH_APP_SECRET: 'test-only-secret' };
+  function run(mode, env, file) {
+    const worker = new Worker(module, { argv: ['-', mode, file, folder], env });
     return once(worker, 'exit').then(([code]) => assert.equal(code, 0));
   }
   for (const mode of ['proxy', 'core']) {
-    await run(mode, staging, 13093, 13443);
-    await run(mode, prod, 3093, 3443);
+    await run(mode, staging, stagingFile);
+    await run(mode, prod, productionFile);
+    if (process.platform === 'linux') {
+      execFileSync('bash', [fileURLToPath(new URL('../deploy/linux/preflight.sh', import.meta.url)), mode], {
+        env: { ...process.env, ...staging, DSH_NODE: process.execPath, DSH_SALES_CORE_CONFIG: stagingFile, DSH_SALES_LAB_DATA: folder },
+      });
+    }
     for (const key of ['DSH_SALES_CORE_URL', 'DSH_SALES_GATEWAY_UPSTREAM'])
-      await assert.rejects(run(mode, { ...staging, [key]: prod[key] }, 13093, 13443), /Invalid/);
+      await assert.rejects(run(mode, { ...staging, [key]: prod[key] }, stagingFile), /Invalid/);
     for (const value of ['3093', '3443', '1023', '65536', '13443'])
-      await assert.rejects(run(mode, { ...staging, DSH_SALES_CORE_PORT: value }, 13093, 13443), /port/);
-    await assert.rejects(run(mode, { ...prod, DSH_SALES_GATEWAY_PORT: '13443' }, 3093, 3443), /production port/);
+      await assert.rejects(run(mode, { ...staging, DSH_SALES_CORE_PORT: value }, stagingFile), /port/);
+    await assert.rejects(run(mode, { ...prod, DSH_SALES_GATEWAY_PORT: '13443' }, productionFile), /production port/);
   }
-  await assert.rejects(run('core', staging, 3093, 13443), /configuration/);
-  await assert.rejects(run('core', prod, 3093, 13443), /configuration/);
+  await assert.rejects(run('core', { ...prod, ...staging }, productionFile), /configuration/);
+  await assert.rejects(run('core', prod, stagingFile), /configuration/);
 });
 
 test('Caddy preserves streaming, separates screenshot limits and sends WeCom callbacks to M1', () => {

@@ -13,6 +13,7 @@ import { createNewFriendNotices } from '../sales-inbox/wecom-new-friend-notices.
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { immediate, openIntakeDatabase } from '../sales-inbox/modules/intake-master/schema.mjs';
+import { createIntakeEventConsumer } from '../sales-inbox/modules/intake-master/consumer.mjs';
 import { createIntakeMasterService } from '../sales-inbox/modules/intake-master/service.mjs';
 import { createIntakeMasterHttpServer, createStandaloneIntakeService } from '../sales-inbox/modules/intake-master/server.mjs';
 
@@ -84,6 +85,8 @@ function fixture(t, options = {}) {
     if (path.includes('/records/') && init.method === 'PUT') {
       const record = records.find(r => path.endsWith('/' + r.record_id));
       Object.assign(record.fields, body.fields);
+      await controls.afterUpdate?.(body.fields);
+      if (controls.loseUpdateReceipt?.(body.fields)) throw new Error('lost update receipt');
       return ok({ record });
     }
     if (path.endsWith('/im/v1/messages')) {
@@ -220,7 +223,7 @@ test('add, signed customer deletion and re-add update one row and advance the re
   assert.equal(f.records[0].fields.流失时间, null);
   assert.equal(f.s.store.getRelation(corp.corp_id, 'contact', 'seller').deleted_by, null);
   assert.match(f.notices[1].text, /老客重加/);
-  assert.notEqual(f.notices[0].uuid, f.notices[1].uuid);
+  assert.equal(f.notices[0].uuid, f.notices[1].uuid);
 });
 
 test('a second active follower keeps the customer card open, transfer and staff deletion stay distinct', async t => {
@@ -558,7 +561,7 @@ test('signed add ACK persists immediately, enrichment coalesces and a signed edi
   f.api.get = async path => path.endsWith('follow_user_list') ? { follow_user: ['seller'] } : { external_userid: ['contact'] };
   await f.s.pollCorp(corp.corp_id);
   assert.equal(relation().remark, '已改备注');
-  assert.deepEqual(f.s.store.listEventsAfter().events.map(e => [e.type, e.customerName]),
+  assert.deepEqual(f.s.store.listEventsAfter(0, 200, { includeProfileUpdates: true }).events.map(e => [e.type, e.customerName]),
     [['added', null], ['profile_updated', '初始'], ['profile_updated', '已改']]);
   await f.drain();
   assert.equal(f.records[0].fields.客户, '已改');
@@ -736,7 +739,7 @@ test('department notice stays unclaimed until enrichment commits its destination
   const pending = notice();
   assert.deepEqual([f.notices.length, pending.awaiting_enrichment, pending.lease_generation, pending.first_attempt_at], [0, 1, 0, null]);
   await f.enrich();
-  assert.equal(notice().idempotency_uuid, pending.idempotency_uuid);
+  assert.equal(notice().idempotency_uuid, '3083-' + createHash('sha256').update('oc_department|' + pending.customer_id).digest('hex').slice(0, 32));
   assert.equal(notice().awaiting_enrichment, 0);
   await f.drain();
   assert.deepEqual(f.notices.map(r => r.receive_id), ['oc_department']);
@@ -777,7 +780,7 @@ test('failed list scan still enriches and missing follow user remains pending', 
   f.api.detail = detail;
   await assert.rejects(f.s.pollCorp(corp.corp_id), /list unavailable/);
   assert.equal(relation().needs_enrichment, 0);
-  const e = f.s.store.listEventsAfter().events.at(-1);
+  const e = f.s.store.listEventsAfter(0, 200, { includeProfileUpdates: true }).events.at(-1);
   assert.deepEqual([e.type, e.customerName, e.memberName, e.department, e.state, e.stateChanged],
     ['profile_updated', '林女士', '小陈', '销售一部', 'detail-state', false]);
   assert.ok(validateIntakeEvent(e));
@@ -859,8 +862,8 @@ test('expired but unreclaimed lease cannot start a business write', async t => {
   assert.equal(f.s.store.markAttemptStarted(f.rows()[0].op_key, f.rows()[0].lease_generation, f.now()), false);
 });
 
-for (const expired of [false, true]) {
-  test('delayed loss and concurrent re-add converge to active, expired lease=' + expired, async t => {
+for (const [expired, lostAck] of [[false, false], [true, false], [true, true]]) {
+  test('delayed loss and concurrent re-add converge to active, expired lease=' + expired + ', lost ACK=' + lostAck, async t => {
     const f = fixture(t);
     f.record('friend');
     await f.drain();
@@ -879,15 +882,65 @@ for (const expired of [false, true]) {
       f.record('again');
       await second.publisher.drain();
       assert.equal(f.calls.filter(c => c.method === 'PUT').length === 1, !expired);
+      if (lostAck) {
+        assert.ok(f.rows().filter(r => r.kind === 'bitable_update').every(r => r.status === 'sent'));
+        f.controls.loseUpdateReceipt = fields => fields.好友状态 === '客户单删';
+      }
       resume.resolve();
       await stalled;
       if (expired) assert.equal(f.records[0].fields.好友状态, '客户单删');
+      if (lostAck) {
+        const corrections = f.rows().filter(r => r.kind === 'bitable_update' && r.status === 'pending');
+        assert.equal(corrections.length, 1);
+        assert.equal(corrections[0].ledger_version, f.db.prepare('SELECT ledger_version FROM intake_customer_state').get().ledger_version);
+      }
       await second.publisher.drain();
       assert.deepEqual(f.records.map(r => [r.fields.好友状态, r.fields.流失时间]), [['正常', null]]);
       assert.ok(f.rows().filter(r => r.kind === 'bitable_update').every(r => r.status === 'sent' && r.ledger_version > 0));
     } finally { resume.resolve(); await stalled; await second.close(); }
   });
 }
+
+test('a newer PUT waiting for its ACK is requeued once if an older write lands behind it', async t => {
+  const f = fixture(t);
+  f.record('friend');
+  await f.drain();
+  f.advance(1000);
+  f.record('loss', 'deleted_by_customer');
+  const oldWrite = Promise.withResolvers(), releaseOld = Promise.withResolvers();
+  const freshWrite = Promise.withResolvers(), releaseFresh = Promise.withResolvers();
+  f.controls.beforeResponse = async (path, init) => {
+    if (init.method === 'PUT' && JSON.parse(init.body).fields.好友状态 === '客户单删') {
+      oldWrite.resolve();
+      await releaseOld.promise;
+    }
+  };
+  f.controls.loseUpdateReceipt = fields => fields.好友状态 === '客户单删';
+  const old = f.s.publisher.runOnce(), second = f.make();
+  let fresh;
+  try {
+    await Promise.race([oldWrite.promise, old.then(() => assert.fail('missing loss PUT'))]);
+    f.advance(60_001);
+    f.record('return');
+    // The second worker first reclaims the old receipt, then sends the latest version.
+    const latest = f.rows().filter(r => r.kind === 'bitable_update').at(-1);
+    f.controls.afterUpdate = async fields => {
+      if (fields.好友状态 === '正常' && f.rows().find(r => r.op_key === latest.op_key).status === 'sending') {
+        freshWrite.resolve();
+        await releaseFresh.promise;
+      }
+    };
+    fresh = second.publisher.drain();
+    await Promise.race([freshWrite.promise, fresh.then(() => assert.fail('missing latest PUT'))]);
+    releaseOld.resolve();
+    await old;
+    assert.equal(f.records[0].fields.好友状态, '客户单删');
+    assert.deepEqual(f.rows().filter(r => r.kind === 'bitable_update' && r.status === 'pending').map(r => r.op_key), [latest.op_key]);
+    releaseFresh.resolve();
+    await fresh;
+    assert.equal(f.records[0].fields.好友状态, '正常');
+  } finally { releaseOld.resolve(); releaseFresh.resolve(); await Promise.all([old, fresh]); await second.close(); }
+});
 
 test('standalone CLI and environment seed shared authority with per-target overrides', async t => {
   for (const options of [{ args: ['--owned-corps', corp.corp_id] }, { args: [], env: { DSH_SALES_INTAKE_OWNED_CORPS: corp.corp_id } }]) {
@@ -948,6 +1001,194 @@ test('legacy retry hands its text, UUID and original deadline to M1 across a liv
     assert.equal(f.notices.length, 1);
   } finally { host.close(); }
 });
+
+test('a verified empty employee department reroutes a re-add from North to the default group', async t => {
+  const f = fixture(t);
+  let department = [10];
+  f.api.get = async path => path === '/user/get' ? { name: '员工', department } : { department: { name: 'North' } };
+  f.s.store.upsertCorp({ corpId: corp.corp_id, businessLineRoutesJson: { deptName: { North: 'oc_north' } } });
+  await f.send('add_external_contact');
+  await f.enrich();
+  await f.drain();
+  department = '';
+  f.advance(1000);
+  await f.send('del_follow_user');
+  f.advance(1000);
+  await f.send('add_external_contact');
+  await f.enrich();
+  await f.drain();
+  assert.equal(f.s.store.getRelation(corp.corp_id, 'contact', 'seller').dept_name, '');
+  assert.deepEqual(f.notices.map(n => n.receive_id), ['oc_north', 'oc_default']);
+});
+
+test('two absences preserve A across migration until B takes over the existing row', async t => {
+  const f = fixture(t);
+  f.record('first-owner', 'added', { followUserId: 'A' });
+  await f.drain();
+  assert.deepEqual(f.records.map(r => r.fields.负责销售), ['A']);
+  f.api.get = async () => ({ follow_user: [] });
+  await f.s.pollCorp(corp.corp_id);
+  await f.s.pollCorp(corp.corp_id);
+  const state = () => f.db.prepare('SELECT primary_owner,last_published_owner FROM intake_customer_state').get();
+  assert.deepEqual({ ...state() }, { primary_owner: '', last_published_owner: 'A' });
+  f.db.exec('ALTER TABLE intake_customer_state DROP COLUMN last_published_owner');
+  await f.restart();
+  assert.equal(state().last_published_owner, 'A');
+  f.record('next-owner', 'added', { followUserId: 'B' });
+  const changes = f.s.store.listEventsAfter().events.filter(e => e.type === 'owner_changed');
+  assert.deepEqual(changes.map(e => [e.previousOwnerUserid, e.ownerUserid]), [['A','B']]);
+  assert.deepEqual({ ...state() }, { primary_owner: 'B', last_published_owner: 'B' });
+  await f.drain();
+  assert.deepEqual(f.records.map(r => [r.record_id, r.fields.负责销售]), [['rec1','B']]);
+});
+
+test('receipt CHECK migration preserves attempted identities and closes previously stranded notices', async t => {
+  const f = fixture(t);
+  f.s.store.upsertCorp({ corpId: corp.corp_id, businessLineRoutesJson: { deptName: { North: 'oc_north' } } });
+  await f.send('add_external_contact');
+  f.record('older-in-flight', 'added', { externalId: 'other' });
+  const oldSchema = f.db.prepare("SELECT sql FROM sqlite_schema WHERE name='publish_receipts'").get().sql.replace("'cancelled',", '');
+  f.db.exec(`ALTER TABLE publish_receipts RENAME TO test_saved_receipts;
+    ${oldSchema};
+    INSERT INTO publish_receipts SELECT * FROM test_saved_receipts;
+    DROP TABLE test_saved_receipts;
+    UPDATE intake_ledger SET friend_status='deleted_by_customer' WHERE external_userid='contact';
+    UPDATE publish_receipts SET status='sending',attempts=1,first_attempt_at=${start},idempotency_uuid='pre-upgrade-key'
+      WHERE kind='group_notice' AND external_userid='other';`);
+  assert.throws(() => f.db.exec("UPDATE publish_receipts SET status='cancelled'"), /CHECK/);
+  const keys = f.rows().map(r => r.op_key);
+  await f.restart();
+  await f.restart();
+  assert.deepEqual(f.rows().map(r => r.op_key), keys);
+  const notices = f.rows().filter(r => r.kind === 'group_notice');
+  assert.deepEqual(notices.map(r => [r.status,r.awaiting_enrichment,r.last_error]),
+    [['cancelled',0,'relation_ended_before_enrichment'],['sending',0,null]]);
+  assert.deepEqual([notices[1].idempotency_uuid, notices[1].first_attempt_at, notices[1].attempts], ['pre-upgrade-key',start,1]);
+});
+
+test('ending a relationship cancels only the notice waiting on that addition', async t => {
+  const f = fixture(t);
+  f.s.store.upsertCorp({ corpId: corp.corp_id, businessLineRoutesJson: { deptName: { North: 'oc_north' } } });
+  await f.send('add_external_contact');
+  await f.send('add_external_contact', { user: 'colleague' });
+  f.advance(1000);
+  await f.send('del_follow_user');
+  await f.drain();
+  const notices = f.rows().filter(r => r.kind === 'group_notice');
+  assert.deepEqual(notices.map(r => [r.status, r.awaiting_enrichment, r.last_error, r.attempts]),
+    [['cancelled',0,'relation_ended_before_enrichment',0], ['pending',1,null,0]]);
+  assert.deepEqual(f.notices, []);
+});
+
+test('signed add fills a polled name and v1 and v2 HTTP readers advance across it', async t => {
+  const f = fixture(t);
+  f.api.get = async path => path.endsWith('follow_user_list') ? { follow_user: ['seller'] }
+    : path.endsWith('/list') ? { external_userid: ['contact'] } : { name: '销售员' };
+  f.api.detail = async () => ({ follows: [{ userid: 'seller', createtime: start / 1000 }] });
+  await f.s.pollCorp(corp.corp_id);
+  await f.send('add_external_contact', { extra: '<Name>王总</Name>' });
+  await f.send('add_external_contact', { extra: '<Name>王总</Name>' });
+  const server = createIntakeMasterHttpServer({ service: f.s, internalToken: 'local-secret', allowNoForwarder: true });
+  const { port } = await server.start();
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const fetchPage = async (seq, v2 = false) => {
+    const url = new URL('/internal/intake/events', 'http://127.0.0.1:' + port);
+    url.search = new URLSearchParams({ after_seq: seq, limit: 1, ...(v2 && { include_profile_updates: 1 }) });
+    return (await fetch(url, { headers: { 'x-intake-token': 'local-secret' } })).json();
+  };
+  const tail = await fetchPage(1);
+  assert.deepEqual([tail.events, tail.watermark, tail.nextCursorSeq], [[],1,2]);
+  f.advance(1000);
+  await f.send('del_follow_user');
+  const legacyTypes = ['added','re_added','deleted_by_customer','deleted_by_staff','transfer_deleted','owner_changed','transfer_fail'];
+  let cursor = 0;
+  const v1 = [];
+  for (;;) {
+    const page = await fetchPage(cursor);
+    if (page.events.length) {
+      const [event] = page.events;
+      assert.ok(event.seq > cursor && legacyTypes.includes(event.type));
+      cursor = event.seq;
+      v1.push(event.type);
+    }
+    if (cursor === page.watermark) break;
+    assert.ok(page.events.length);
+  }
+  assert.deepEqual(v1, ['added','deleted_by_customer']);
+  const v2 = [];
+  const reader = createIntakeEventConsumer({ db: f.db, applyEvent: e => v2.push(e),
+    fetchEvents: ({ afterSeq, includeProfileUpdates }) => fetchPage(afterSeq, includeProfileUpdates) });
+  await reader.syncOnce();
+  assert.deepEqual(v2.map(e => [e.type,e.customerName,e.stateChanged]),
+    [['added',null,true], ['profile_updated','王总',false], ['deleted_by_customer','王总',true]]);
+  const checkpoint = await fetchPage(2);
+  assert.deepEqual([checkpoint.checkpointEventKey, checkpoint.checkpointPrefixHash], [v2[1].eventKey, v2[1].prefixHash]);
+});
+
+test('handoff preserves a pre-existing non-default notice key through publication and export', async t => {
+  const f = fixture(t);
+  const { event } = f.record('import');
+  const legacy = { corpId: event.corpId, externalId: event.externalId, chatId: 'oc_default',
+    idempotencyKey: 'original-legacy-key', firstAttemptAt: start - 60_000, attempts: 3, text: '原通知', payload: event };
+  const opKey = f.s.store.handoffNoticeReceipt(legacy);
+  assert.equal(f.s.store.handoffNoticeReceipt(legacy), opKey);
+  await f.drain();
+  assert.deepEqual(f.notices.map(n => [n.uuid,n.text]), [[legacy.idempotencyKey,legacy.text]]);
+  const [exported] = f.s.store.exportNoticeReceipts();
+  assert.deepEqual([exported.status,exported.idempotencyKey,exported.firstAttemptAt,exported.attempts],
+    ['sent',legacy.idempotencyKey,legacy.firstAttemptAt,4]);
+});
+
+for (const outcome of ['sent','sending','pending','needs-review']) {
+  test('legacy host takes over M1 notice with original identity and window: ' + outcome, async t => {
+    const f = fixture(t);
+    const { customerId } = f.record('m1-first').event;
+    const chatId = corp.feishu_chat_id;
+    const expected = '3083-' + createHash('sha256').update(chatId + '|' + customerId).digest('hex').slice(0,32);
+    const at = new Date(start).toISOString();
+    const lead = { id: customerId, wecom: { corpId: corp.corp_id, externalId: 'contact' }, owner: { name: '销售' },
+      enteredAt: at, feishuSync: '已同步', events: [{ type: 'import', at, wecomNotice: { type: 'assigned' } }] };
+    const ledger = new Map(), sends = [];
+    const old = createNewFriendNotices({ storage: { doc: () => ledger, transaction: fn => fn() }, now: f.now,
+      readConfig: () => ({ enabled: true, enabledAt: at, chatId }), loadLeads: () => [lead],
+      recordLink: () => 'https://example.test/rec1',
+      readExternalNoticeReceipt: (l, chat) => f.s.store.hasNoticeReceiptFor(l.wecom.corpId, l.wecom.externalId, chat),
+      send(args) { sends.push(args); throw new Error('lost retry response'); } });
+    const arrived = Promise.withResolvers(), resume = Promise.withResolvers();
+    f.controls.beforeResponse = async path => {
+      if (outcome === 'sending' && path.endsWith('/messages')) { arrived.resolve(); await resume.promise; }
+    };
+    f.controls.unknownNotice = ['pending','needs-review'].includes(outcome);
+    const draining = f.drain();
+    if (outcome === 'sending') {
+      try {
+        await Promise.race([arrived.promise, draining.then(() => assert.fail('no send in flight'))]);
+        await old.tick();
+        assert.equal(sends.length, 0);
+      } finally { resume.resolve(); }
+    }
+    await draining;
+    if (outcome === 'needs-review') { f.advance(55 * 60_000); await f.drain(); }
+    const [exported] = f.s.store.exportNoticeReceipts();
+    assert.deepEqual([exported.idempotencyKey,exported.firstAttemptAt,exported.attempts], [expected,start,1]);
+    assert.equal(f.notices[0].uuid, expected);
+    if (outcome === 'pending') f.advance(54 * 60_000);
+    await old.tick();
+    if (outcome === 'pending') {
+      assert.deepEqual(sends.map(s => s.idempotencyKey), [expected]);
+      assert.equal(ledger.get(customerId).attempts, 2);
+      f.advance(60_000);
+      await old.tick();
+      assert.equal(ledger.get(customerId).status, 'needs-review');
+      assert.equal(sends.length, 1);
+    } else {
+      await old.tick();
+      assert.equal(f.notices.length + sends.length, 1);
+      assert.equal(ledger.get(customerId).status, outcome === 'needs-review' ? outcome : 'sent');
+    }
+    assert.equal(ledger.get(customerId).firstAttemptAt, start);
+  });
+}
 
 test('legacy basics rechecks live ownership after awaiting the remote table index', async t => {
   const f = fixture(t);

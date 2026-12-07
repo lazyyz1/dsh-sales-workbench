@@ -1,0 +1,18 @@
+{
+  "cloud": true,
+  "salesEnabled": true,
+  "port": 13093,
+  "prepareHost": false,
+  "proxyToken": "replace-with-32-to-256-char-staging-token",
+  "gateway": {
+    "origin": "https://staging-sales.example.com",
+    "port": 13443,
+    "lan": false,
+    "reverseProxy": {
+      "trustedCidrs": ["127.0.0.1/32"],
+      "clientIpHeader": "X-Sales-Client-IP",
+      "authHeader": "X-Sales-Proxy-Auth",
+      "authSecretEnv": "DSH_SALES_REVERSE_PROXY_SECRET"
+    }
+  }
+}

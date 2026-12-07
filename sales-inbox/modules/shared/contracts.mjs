@@ -117,12 +117,13 @@ const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
 const intakeFields = ['seq', 'eventKey', 'corpId', 'externalId', 'followUserId', 'relationEpoch', 'type', 'occurredAt'];
 
 // Predicate for an appended M1 event. The raw WeCom Source is carried as source.
-export function validateIntakeEvent(event) {
+export function validateIntakeEvent(event, { allowUnknownMetadata = false } = {}) {
   if (!event || typeof event !== 'object' || Array.isArray(event) || !intakeFields.every(key => Object.hasOwn(event, key))) return false;
   const { seq, eventKey, corpId, externalId, followUserId, relationEpoch, type, occurredAt, source } = event;
   return positiveInteger(seq) && typeof eventKey === 'string' && eventKey.trim().length > 0 &&
     [corpId, externalId, followUserId].every(validWeComId) && positiveInteger(relationEpoch) &&
-    INTAKE_EVENT_TYPES.includes(type) && Number.isFinite(timestampMs(occurredAt)) &&
+    (INTAKE_EVENT_TYPES.includes(type) || (allowUnknownMetadata && event.stateChanged === false &&
+      typeof type === 'string' && type.trim().length > 0)) && Number.isFinite(timestampMs(occurredAt)) &&
     (type === 'transfer_deleted') === (source === WECOM_DELETE_TRANSFER_SOURCE);
 }
 

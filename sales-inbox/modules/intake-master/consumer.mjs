@@ -1,6 +1,6 @@
 import { types } from 'node:util';
-import { validateIntakeEvent, weComCustomerId } from '../shared/contracts.mjs';
-import { immediate } from './schema.mjs';
+import { INTAKE_EVENT_TYPES, validateIntakeEvent, weComCustomerId } from '../shared/contracts.mjs';
+import { immediate, prefixHash } from './schema.mjs';
 
 export function ensureConsumerSchema(db) {
   db.exec(`
@@ -77,13 +77,15 @@ export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, l
     requireSync(applyEvent);
     for (;;) {
       const { instance_epoch, last_seq, last_event_key, last_prefix_hash } = state();
-      const { instanceEpoch, watermark, checkpointEventKey, checkpointPrefixHash, events } = await fetchEvents({ afterSeq: last_seq, checkpointSeq: last_seq, limit });
+      const { instanceEpoch, watermark, checkpointEventKey, checkpointPrefixHash, events } = await fetchEvents({
+        afterSeq: last_seq, checkpointSeq: last_seq, limit, includeProfileUpdates: true,
+      });
       if (typeof instanceEpoch !== 'string' || !instanceEpoch.trim() ||
           !Number.isSafeInteger(watermark) || watermark < 0 || !Array.isArray(events)) {
         throw new Error('Invalid intake event page');
       }
       if (instanceEpoch !== instance_epoch || watermark < last_seq ||
-          (last_seq > 0 && last_prefix_hash && checkpointPrefixHash !== last_prefix_hash) ||
+          (last_seq > 0 && (!last_prefix_hash || (checkpointPrefixHash && checkpointPrefixHash !== last_prefix_hash))) ||
           (last_seq > 0 && last_event_key && checkpointEventKey !== undefined && checkpointEventKey !== last_event_key)) {
         const reset = immediate(db, () => {
           if (!matches(instance_epoch, last_seq, last_event_key, last_prefix_hash)) return false;
@@ -95,26 +97,29 @@ export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, l
       }
       let cursor = last_seq, cursorKey = last_event_key, cursorHash = last_prefix_hash;
       for (const raw of events) {
-        if (!validateIntakeEvent(raw) || raw.seq <= cursor || raw.seq > watermark) throw new Error('Invalid intake event or sequence');
+        if (!validateIntakeEvent(raw, { allowUnknownMetadata: true }) || raw.seq <= cursor || raw.seq > watermark) throw new Error('Invalid intake event or sequence');
         const { seq, eventKey, corpId, externalId } = raw;
         const customerId = weComCustomerId(corpId, externalId);
         if (Object.hasOwn(raw, 'customerId') && raw.customerId !== customerId) throw new Error('Invalid intake event customerId');
         const event = { ...raw, customerId };
+        const nextHash = raw.prefixHash || prefixHash(cursorHash, seq, eventKey);
         const advanced = immediate(db, () => {
           if (!matches(instanceEpoch, cursor, cursorKey, cursorHash)) return false;
           const at = stamp();
           if (!seen.get(eventKey)) {
-            const result = applyEvent(event, db);
-            if (typeof result?.then === 'function') throw new TypeError('applyEvent returned a Promise');
+            if (INTAKE_EVENT_TYPES.includes(event.type)) {
+              const result = applyEvent(event, db);
+              if (typeof result?.then === 'function') throw new TypeError('applyEvent returned a Promise');
+            }
             record.run(eventKey, seq, corpId, customerId, at);
           }
-          update.run(instanceEpoch, seq, eventKey, raw.prefixHash ?? '', at, sourceKey);
+          update.run(instanceEpoch, seq, eventKey, nextHash, at, sourceKey);
           return true;
         });
         if (!advanced) break;
         cursor = seq;
         cursorKey = eventKey;
-        cursorHash = raw.prefixHash ?? '';
+        cursorHash = nextHash;
       }
       if (!matches(instanceEpoch, cursor, cursorKey, cursorHash)) continue;
       if (cursor === watermark) return state();

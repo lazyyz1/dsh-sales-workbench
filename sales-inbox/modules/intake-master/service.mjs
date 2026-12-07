@@ -45,11 +45,7 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
       if (result) legacy = JSON.parse(result.body);
     } finally { host.close(); }
     if (!Number.isSafeInteger(legacy?.firstAttemptAt) || Date.parse(payload.enteredAt) > legacy.firstAttemptAt) return false;
-    if (legacy.status === 'sent') {
-      return store.markPublished(row.op_key, row.leaseGeneration, { messageId: legacy.messageId });
-    }
-    if (legacy.status === 'needs-review') return store.markNeedsReview(row.op_key, row.leaseGeneration, '旧宿主群通知需要核对');
-    if (legacy.status !== 'sending') return false;
+    if (!['sent','needs-review','sending'].includes(legacy.status)) return false;
     const key = store.handoffNoticeReceipt({ ...legacy, corpId: row.corp_id, externalId: row.external_userid, payload });
     return key === row.op_key;
   }
@@ -81,20 +77,21 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
     return limited;
   }
 
-  async function memberInfo(api, corpId, userId) {
+  async function memberInfo(api, corpId, userId, refresh) {
     const key = corpId + ':' + userId;
     const cached = members.get(key);
-    if (cached && cached.until > now()) return cached.profile;
+    if (!refresh && cached && cached.until > now()) return cached.profile;
     const user = await api.get('/user/get', { userid: userId });
     if (!user?.name?.trim()) throw new Error('未取得跟进成员资料');
     const followNameSnapshot = user.name.trim();
     const department = user.main_department || user.department?.[0];
-    let deptName;
+    let deptName = '';
     if (department) {
       deptName = (await api.get('/department/get', { id: department })).department?.name;
-      if (!deptName) throw new Error('未取得跟进成员部门');
+      if (typeof deptName !== 'string') throw new Error('未取得跟进成员部门');
     }
-    const profile = { followNameSnapshot, deptName, departmentKnown: Boolean(deptName) || Array.isArray(user.department) };
+    const employeeLookupSucceeded = Boolean(department) || Array.isArray(user.department) || user.department === '';
+    const profile = { followNameSnapshot, deptName: employeeLookupSucceeded ? deptName : undefined, employeeLookupSucceeded };
     for (const [id, entry] of members) if (entry.until <= now()) members.delete(id);
     if (!members.has(key) && members.size >= 500) members.delete(members.keys().next().value);
     members.set(key, { until: now() + 30 * 60_000, profile });
@@ -105,7 +102,7 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
     ? hasDepartmentRouting(corp.corp_id) : hasDepartmentRouting) ||
     Object.keys(JSON.parse(corp.business_line_routes_json || '{}')?.deptName || {}).length);
 
-  async function addedDetails(api, corp, externalId, userId, allowPendingProfile = false) {
+  async function addedDetails(api, corp, externalId, userId, allowPendingProfile = false, refreshMember = false) {
     const detail = await api.detail(externalId);
     const follow = detail?.follows?.find(f => f.userid === userId);
     if (!follow) throw new Error('外部联系人详情缺少匹配跟进成员');
@@ -114,8 +111,8 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
     if (!enteredAt) throw new Error('轮询未取得该跟进关系的添加时间');
     let profile;
     try {
-      profile = await memberInfo(api, corp.corp_id, userId);
-      if (usesDepartmentRouting(corp) && !profile.departmentKnown) {
+      profile = await memberInfo(api, corp.corp_id, userId, refreshMember);
+      if (usesDepartmentRouting(corp) && !profile.employeeLookupSucceeded) {
         members.delete(corp.corp_id + ':' + userId);
         throw new Error('未确认跟进成员部门');
       }
@@ -178,7 +175,7 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
         seen.add(key);
         const prev = store.getRelation(corpId, externalId, user);
         if (prev?.friend_status === 'active') continue;
-        const details = await addedDetails(api, corp, externalId, user, true);
+        const details = await addedDetails(api, corp, externalId, user, true, Boolean(prev));
         if (prev?.deleted_at && details.enteredAt <= prev.deleted_at) continue;
         additions.push({ ...details, eventKey: 'poll:' + key + ':' + (prev?.relation_epoch ?? 0) + ':' + details.enteredAt,
           type: 'added', corpId, externalId, followUserId: user, occurredAt: prev ? now() : details.enteredAt });
@@ -196,7 +193,7 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
     let failure;
     for (const row of rows) {
       try {
-        const details = await addedDetails(api, corp, row.external_userid, row.follow_userid);
+        const details = await addedDetails(api, corp, row.external_userid, row.follow_userid, false, row.relation_epoch > 1);
         store.applyEnrichment(row, details);
       } catch (error) { store.failedEnrichment(row); failure = error; }
     }

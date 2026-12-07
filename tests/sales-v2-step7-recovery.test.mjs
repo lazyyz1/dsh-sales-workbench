@@ -85,11 +85,11 @@ function cards(db, store, afterInsert) {
   db.exec('CREATE TABLE IF NOT EXISTS customers(id TEXT PRIMARY KEY)');
   const fetched = [], applied = [];
   const consumer = createIntakeEventConsumer({ db, now,
-    async fetchEvents({ afterSeq: cursor, checkpointSeq }) {
+    async fetchEvents({ afterSeq: cursor, checkpointSeq, includeProfileUpdates }) {
       assert.equal(db.isTransaction, false);
       fetched.push(cursor);
       assert.equal(checkpointSeq, cursor);
-      return store.listEventsAfter(cursor, 2, { checkpointSeq });
+      return store.listEventsAfter(cursor, 2, { checkpointSeq, includeProfileUpdates });
     },
     applyEvent(event, options) {
       assert.equal(db.isTransaction, true);
@@ -328,7 +328,8 @@ test('old consumer schema replays its saved receipts once to establish a verifie
   assert.deepEqual(restart.fetched, [2]);
 });
 
-test('same epoch raw rollback from a,b,c to a,x,c,d replays the replaced prefix', async t => {
+for (const prefixMode of ['provided', 'computed', 'historically empty']) {
+test('same epoch raw rollback from a,b,c to a,x,c,d replays the replaced prefix: ' + prefixMode, async t => {
   const { root, open } = workspace(t);
   const main = open('main.sqlite');
   let source = open('master.sqlite', openIntakeDatabase);
@@ -340,7 +341,16 @@ test('same epoch raw rollback from a,b,c to a,x,c,d replays the replaced prefix'
   source = open('master.sqlite', openIntakeDatabase);
   store = master(source);
   add(store, 'b', 'c');
-  const before = await cards(main, store).syncOnce();
+  const original = store;
+  const legacy = { listEventsAfter(...args) {
+    const page = original.listEventsAfter(...args);
+    delete page.checkpointPrefixHash;
+    for (const event of page.events) delete event.prefixHash;
+    return page;
+  } };
+  const before = await cards(main, prefixMode === 'provided' ? store : legacy).syncOnce();
+  assert.equal(before.last_prefix_hash, store.listEventsAfter().events.at(-1).prefixHash);
+  if (prefixMode === 'historically empty') main.exec("UPDATE intake_consumer_state SET last_prefix_hash=''");
   source.close();
   copyFileSync(snapshot, live);
   store = master(open('master.sqlite', openIntakeDatabase));
@@ -354,4 +364,26 @@ test('same epoch raw rollback from a,b,c to a,x,c,d replays the replaced prefix'
   assert.deepEqual(consumer.fetched, [3, 0, 2]);
   assert.deepEqual(consumer.applied, ['x', 'd']);
   assert.equal(consumer.state().last_prefix_hash, page.events[0].prefixHash);
+});
+}
+
+test('unknown metadata advances the cursor and unknown state transitions still fail closed', async t => {
+  const { open } = workspace(t);
+  const store = master(open('master.sqlite', openIntakeDatabase));
+  add(store, 'one', 'metadata', 'three', 'unknown-transition');
+  const applied = [];
+  const consumer = createIntakeEventConsumer({ db: open('main.sqlite'), now, applyEvent: e => applied.push(e.eventKey),
+    fetchEvents({ afterSeq, limit, ...options }) {
+      assert.equal(options.includeProfileUpdates, true);
+      const page = store.listEventsAfter(afterSeq, limit, options);
+      for (const e of page.events) if ([2,4].includes(e.seq)) {
+        e.type = 'future_event';
+        e.stateChanged = e.seq === 4;
+      }
+      return page;
+    } });
+  await assert.rejects(consumer.syncOnce(), /Invalid intake event/);
+  assert.deepEqual(applied, ['one','three']);
+  assert.equal(consumer.state().last_seq, 3);
+  assert.equal(consumer.state().last_prefix_hash, store.listEventsAfter().events[2].prefixHash);
 });

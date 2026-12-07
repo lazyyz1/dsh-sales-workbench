@@ -1,5 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
-import { hasPublisherAuthority } from '../modules/intake-master/store.mjs';
+import { hasPublisherAuthority, readNoticeReceipt } from '../modules/intake-master/store.mjs';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -302,8 +302,17 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     return firstBackfill.dailyAllowed(companyIdentity()?.tenantKey, person, date, dateFor,
       hostArchiveCollection, () => dailyCollection(person)?.paired === true);
   }
-  const isManagedByIntakeMaster = createLegacyPublisherGuard(readSyncConfig, config.intakeMaster,
-    sourceEnv.INTAKE_DB_FILE || join(folder, 'intake-master.sqlite'));
+  const intakeFile = sourceEnv.INTAKE_DB_FILE || join(folder, 'intake-master.sqlite');
+  const isManagedByIntakeMaster = createLegacyPublisherGuard(readSyncConfig, config.intakeMaster, intakeFile);
+  const readExternalNoticeReceipt = config.readIntakeNoticeReceipt ?? ((lead, chatId) => {
+    const file = (readSyncConfig().intakeMaster ?? config.intakeMaster)?.dbFile ?? intakeFile;
+    if (!lead.wecom?.corpId || !existsSync(file)) return null;
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='publish_receipts'").get()) return null;
+      return readNoticeReceipt(db, lead.wecom.corpId, lead.wecom.externalId, chatId);
+    } finally { db.close(); }
+  });
   const isCollectorEnabled = () => readSyncConfig().collector?.enabled !== false;
   const localWeCom = createLocalWeComChats(folder, { isCollectorEnabled,
     storage, now, onClaimChanged: firstBackfill.claimChanged, trackDossier: true, corpId: () => readSyncConfig().corpId,
@@ -995,7 +1004,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return since;
     });
   };
-  const newFriends = createNewFriendNotices({ isManagedByIntakeMaster, storage, now, loadLeads: notificationLeads,
+  const newFriends = createNewFriendNotices({ isManagedByIntakeMaster, readExternalNoticeReceipt, storage, now, loadLeads: notificationLeads,
     ownerEligible: lead => [lead.owner?.id, lead.wecomOwnerId].filter(Boolean)
       .every(id => !['disabled', 'dismissed', 'placeholder'].includes(accounts.directory?.get(id)?.status)),
     readConfig: () => {
