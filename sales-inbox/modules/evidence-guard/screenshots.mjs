@@ -3,8 +3,9 @@ import { mkdir, readdir, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/
 import { join } from 'node:path';
 import { MIMEType } from 'node:util';
 import { RequestError } from '../../core/request-error.mjs';
+import { dateInTimezone, instantForDate, validBusinessDate, validClockTime } from '../../business-clock.mjs';
 import { immediate } from '../../store/schema.mjs';
-import { DEFAULT_LIMITS, MOBILE_ERROR_CODES, validWeComId, weComCustomerId } from '../shared/contracts.mjs';
+import { DEFAULT_LIMITS, MOBILE_ERROR_CODES, normalizeBindingId, validWeComId, weComCustomerId } from '../shared/contracts.mjs';
 import { checkEvidenceScope } from './evidence.mjs';
 
 const minute = 60_000;
@@ -79,15 +80,25 @@ export async function parseMultipartImages(request, limits = DEFAULT_LIMITS) {
   if (!matches(0, start)) throw invalid();
   let at = start.length;
   const files = [];
+  let partCount = 0;
   while (!closing(at)) {
+    if (++partCount > 32) throw invalid();
     if (!matches(at, crlf)) throw invalid();
     const headerEnd = body.indexOf('\r\n\r\n', at + 2);
-    if (headerEnd < 0) throw invalid();
+    if (headerEnd < 0 || headerEnd - at - 2 > 8192) throw invalid();
     const headers = body.toString('latin1', at + 2, headerEnd);
-    const disposition = /^content-disposition:[ \t]*(form-data\b[^\r\n]*)/im.exec(headers);
-    if (!disposition) throw invalid();
+    const fields = new Map();
+    for (const line of headers.split('\r\n')) {
+      const match = /^([!#$%&'*+.^_`|~0-9A-Za-z-]+):[ \t]*([^\r\n]*)$/.exec(line);
+      if (!match) throw invalid();
+      const name = match[1].toLowerCase();
+      if (fields.has(name) && ['content-disposition', 'content-type'].includes(name)) throw invalid();
+      fields.set(name, match[2]);
+    }
+    const disposition = fields.get('content-disposition');
+    if (!/^form-data(?:\s*;|$)/i.test(disposition ?? '')) throw invalid();
     let filename;
-    try { filename = new MIMEType('multipart/' + disposition[1]).params.get('filename'); }
+    try { filename = new MIMEType('multipart/' + disposition).params.get('filename'); }
     catch { throw invalid(); }
     const dataStart = headerEnd + 4;
     let end = body.indexOf(delimiter, dataStart);
@@ -106,36 +117,62 @@ export async function parseMultipartImages(request, limits = DEFAULT_LIMITS) {
   return files;
 }
 
-function checkActor(personId, bindingId) {
-  if (typeof personId !== 'string' || !personId.trim() || typeof bindingId !== 'string') {
-    throw new RequestError(400, '无效的销售身份或绑定');
+function checkActor(identity) {
+  const { personId, tenantId = identity.tenantKey } = identity;
+  const bindingId = normalizeBindingId(identity.bindingId);
+  if (typeof personId !== 'string' || !personId.trim() || !bindingId ||
+      (identity.tenantKey !== undefined && identity.tenantKey !== tenantId)) {
+    throw new RequestError(403, '无效的销售身份或绑定', { code: MOBILE_ERROR_CODES.FORBIDDEN_SCOPE });
   }
+  return { ...identity, tenantId, bindingId };
 }
 
 function createRateCheck(rateLimits) {
-  const { perMinute, perDay } = rateLimits == null || rateLimits === 0
+  const { perMinute: minutes, perDay: days } = rateLimits == null || rateLimits === 0
     ? { perMinute: 0, perDay: 0 } : { ...defaultRates, ...rateLimits };
+  const perMinute = rateLimits?.maxRequestsPerMinute ?? minutes;
+  const perDay = rateLimits?.maxImagesPerDay ?? days;
   for (const limit of [perMinute, perDay]) {
     if (limit != null && (!Number.isSafeInteger(limit) || limit < 0)) throw new TypeError('无效的截图频控配置');
   }
   const history = new Map();
   const windowMs = perDay ? day : minute;
   let nextSweep = 0;
-  return (personId, at) => {
+  return (personId, at, count) => {
     if (!perMinute && !perDay) return;
     if (at >= nextSweep) {
       for (const [person, times] of history) {
-        if (times.at(-1) <= at - windowMs) history.delete(person);
+        if (times.at(-1).at <= at - windowMs) history.delete(person);
       }
       nextSweep = at + minute;
     }
-    const times = (history.get(personId) ?? []).filter(time => time > at - windowMs);
-    if ((perDay && times.length >= perDay) || (perMinute && times.filter(time => time > at - minute).length >= perMinute)) {
+    const times = (history.get(personId) ?? []).filter(time => time.at > at - windowMs);
+    const dailyImages = times.reduce((sum, item) => sum + item.count, 0);
+    const minuteRequests = times.filter(item => item.at > at - minute).length;
+    if ((perDay && dailyImages + count > perDay) || (perMinute && minuteRequests >= perMinute)) {
       throw new RequestError(429, '销售截图识别请求过于频繁');
     }
-    times.push(at);
+    times.push({ at, count });
     history.set(personId, times);
   };
+}
+
+function approxTimestamp(value, at) {
+  if (typeof value === 'number') return Number.isFinite(+new Date(value)) ? value : at;
+  if (typeof value !== 'string') return at;
+  const text = value.trim();
+  const iso = /^(\d{4}-\d\d-\d\d)T(\d\d:\d\d)(?::([0-5]\d)(?:\.\d+)?)?(Z|[+-]\d\d:\d\d)$/i.exec(text);
+  if (iso && validBusinessDate(iso[1]) && validClockTime(iso[2])) {
+    const parsed = Date.parse(text);
+    return Number.isFinite(parsed) ? parsed : at;
+  }
+  const local = /^(?:(?:(\d{4})-)?(\d\d-\d\d)[ T])?(\d\d:\d\d)(?::([0-5]\d))?$/.exec(text);
+  if (!local || !validClockTime(local[3])) return at;
+  const today = dateInTimezone(at);
+  const date = local[2] ? (local[1] ?? today.slice(0, 4)) + '-' + local[2] : today;
+  if (!validBusinessDate(date)) return at;
+  const parsed = instantForDate(date, local[3]) + Number(local[4] ?? 0) * 1000;
+  return !local[2] && parsed > at ? parsed - day : parsed;
 }
 
 function messageRows(messages, context, mediaRefs, at) {
@@ -143,7 +180,7 @@ function messageRows(messages, context, mediaRefs, at) {
   return messages.map((message, index) => {
     const content = message?.content ?? message?.text;
     const direction = message?.direction ?? 'unknown';
-    const occurred = new Date(message?.occurredAt ?? at);
+    const occurred = new Date(message?.occurredAt ?? approxTimestamp(message?.approxTime, at));
     if (typeof content !== 'string' || !content.trim() || !Number.isFinite(occurred.getTime()) ||
         !['incoming', 'outgoing', 'unknown'].includes(direction) ||
         (message.confidence != null && !Number.isFinite(message.confidence)) ||
@@ -189,9 +226,29 @@ async function ignoreMissing(operation) {
   try { return await operation(); } catch (error) { if (error.code !== 'ENOENT') throw error; }
 }
 
-export function createScreenshotService({ db, evidenceStore, parseWithVlm, storageDir, limits = DEFAULT_LIMITS,
+export function createScreenshotService({ db, evidenceStore, parseWithVlm, assertCanWrite, storageDir, limits = DEFAULT_LIMITS,
   rateLimits = defaultRates, onCommitted, now = Date.now }) {
   limits = { ...DEFAULT_LIMITS, ...limits };
+  const forbidden = () => new RequestError(403, '无权写入该客户截图', { code: 'FORBIDDEN' });
+  if (typeof assertCanWrite !== 'function') throw forbidden();
+  function authorize(actor, { tenantKey, corpId, customerId }, action) {
+    try {
+      const result = assertCanWrite(db, actor, { tenantId: tenantKey, corpId, customerId, action });
+      if (typeof result?.then === 'function') {
+        Promise.resolve(result).catch(() => {});
+        throw forbidden();
+      }
+      if (result === false) throw forbidden();
+    } catch {
+      throw forbidden();
+    }
+  }
+  function commitRows(rows, { batchId, tenantKey, corpId, customerId }, at) {
+    const result = evidenceStore.appendMessages(rows);
+    db.prepare('INSERT INTO confirmed_screenshot_batches(batch_id,tenant_id,corp_id,customer_id,evidence_ids_json,committed_at) VALUES(?,?,?,?,?,?)')
+      .run(batchId, tenantKey, corpId, customerId, JSON.stringify(result.evidenceIds), at);
+    return result;
+  }
   const checkRate = createRateCheck(rateLimits);
   function notify(context, result, messages) {
     if (!onCommitted) return;
@@ -204,8 +261,9 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, stora
     return { status: 'committed', batchId, insertedCount: inserted, dedupedCount: deduped };
   }
 
-  async function upload({ personId, bindingId = '', tenantKey, corpId, customer, files }) {
-    checkActor(personId, bindingId);
+  async function upload({ customer, files, ...identity }) {
+    const actor = checkActor(identity);
+    const { personId, tenantId: tenantKey, corpId, bindingId } = actor;
     const externalUserid = customer?.externalUserid ?? customer?.externalId ?? customer?.wecom?.externalId;
     const derivedId = validWeComId(externalUserid) ? weComCustomerId(corpId, externalUserid) : null;
     const customerId = customer?.id ?? customer?.customerId ?? derivedId;
@@ -223,7 +281,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, stora
       throw tooLarge('截图请求超过总大小限制');
     }
     const at = now();
-    checkRate(personId, at);
+    checkRate(personId, at, images.length);
     const batchId = randomUUID();
     const context = { tenantKey, corpId, customerId, batchId };
     const mediaRefs = await saveImages(storageDir, batchId, images, at);
@@ -237,25 +295,34 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, stora
       const rows = messageRows(messages, { ...context, externalUserid: externalUserid ?? null }, mediaRefs, at);
       if (mismatchReason) {
         const createdAt = now();
-        immediate(db, () => db.prepare(`INSERT INTO pending_screenshot_batches (batch_id, person_id,
-          binding_id, tenant_key, corp_id, customer_id, partner_title, customer_name, mismatch_reason,
-          payload_json, media_refs_json, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-          .run(batchId, personId, bindingId, tenantKey, corpId, customerId, partnerTitle, name,
-            mismatchReason, JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + 10 * minute));
+        immediate(db, () => {
+          authorize(actor, context, 'screenshot_stage');
+          db.prepare(`INSERT INTO pending_screenshot_batches (batch_id, person_id,
+            binding_id, tenant_key, corp_id, customer_id, partner_title, customer_name, mismatch_reason,
+            payload_json, media_refs_json, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+            .run(batchId, personId, bindingId, tenantKey, corpId, customerId, partnerTitle, name,
+              mismatchReason, JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + 10 * minute);
+        });
         return { status: 'pending_confirmation', mismatchWarning: true, code: MOBILE_ERROR_CODES.SCREENSHOT_MISMATCH,
           pendingBatchId: batchId, partnerTitle, customerName: name, mismatchReason, messages: rows };
       }
-      const result = immediate(db, () => evidenceStore.appendMessages(rows));
+      const result = immediate(db, () => {
+        authorize(actor, context, 'screenshot_commit');
+        return commitRows(rows, context, now());
+      });
       notify(context, result, rows);
-      return { ...committed(batchId, result), mismatchWarning: false, messages: rows };
+      return { ...committed(batchId, result), mismatchWarning: false,
+        messages: rows.map((row, index) => ({ ...row, id: result.evidenceIds[index] })) };
     } catch (error) {
       if (mediaRefs.length) await removeImages(storageDir, 'screenshot-' + batchId, mediaRefs);
       throw error;
     }
   }
 
-  async function confirm({ personId, bindingId = '', tenantKey, corpId, customerId, pendingBatchId }) {
-    checkActor(personId, bindingId);
+  async function confirm({ customerId, pendingBatchId, ...identity }) {
+    const actor = checkActor(identity);
+    const { personId, tenantId: tenantKey, corpId, bindingId } = actor;
+    const context = { tenantKey, corpId, customerId, batchId: pendingBatchId };
     checkEvidenceScope(tenantKey, corpId, customerId);
     if (typeof pendingBatchId !== 'string') throw new RequestError(400, '缺少待确认批次');
     const { result, rows } = immediate(db, () => {
@@ -265,12 +332,15 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, stora
           batch.corp_id !== corpId || batch.customer_id !== customerId) {
         throw new RequestError(403, '无权确认该批次', { code: MOBILE_ERROR_CODES.FORBIDDEN_SCOPE });
       }
+      authorize(actor, context, 'screenshot_confirm');
       if (batch.confirmed_at != null) throw new RequestError(409, '批次已经确认', { code: MOBILE_ERROR_CODES.ALREADY_RESOLVED });
       const at = now();
       if (batch.expires_at <= at) throw new RequestError(404, '待确认批次已过期');
       const rows = JSON.parse(batch.payload_json);
-      const result = evidenceStore.appendMessages(rows);
-      db.prepare('UPDATE pending_screenshot_batches SET confirmed_at=? WHERE batch_id=?').run(at, pendingBatchId);
+      const result = commitRows(rows, context, at);
+      const receipt = { batchId: pendingBatchId, evidenceIds: result.evidenceIds, confirmedAt: at };
+      db.prepare('UPDATE pending_screenshot_batches SET confirmed_at=?, payload_json=? WHERE batch_id=?')
+        .run(at, JSON.stringify(receipt), pendingBatchId);
       return { result, rows };
     });
     notify({ tenantKey, corpId, customerId, batchId: pendingBatchId }, result, rows);

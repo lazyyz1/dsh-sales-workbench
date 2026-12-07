@@ -113,7 +113,8 @@ const funnel = [
 ];
 const minuteValue = value => Math.round(value / 6000) / 10;
 
-export function salesBoardProjection({ daily, radar, collection, circuitAlerts, handledRadar, needsCollector, syncConfig, quality, profile, reviewAllowed, customerDetails, at, dates, scoped, v2Signals = null }) {
+export function salesBoardProjection({ daily, radar, collection, circuitAlerts, handledRadar, needsCollector, syncConfig, quality, profile, reviewAllowed, customerDetails, at, dates, scoped, v2Signals = null,
+  allowedPersonIds = v2Signals?.allowedPersonIds, allowedAccounts = v2Signals?.allowedAccounts }) {
   const collectorCfg = normalizeCollectorSettings(syncConfig);
   const { reports, people, focus } = daily.aggregate(dates, scoped);
   const todayKey = dateInTimezone(at, profile.timezone);
@@ -229,16 +230,29 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
     synced.length < current.length;
   let v2Summary;
   if (v2Signals) {
-    // Scalar totals and the WeCom health summary are for the caller's selected people and period.
-    const { newCustomers, deletedByCustomer, p0Urgent, p1Overdue, saPipeline } = v2Signals;
+    const persons = allowedPersonIds == null ? null : new Set(allowedPersonIds);
+    const accounts = allowedAccounts == null ? null : new Set([...allowedAccounts].map(pair =>
+      typeof pair === 'string' ? pair : pair.corpId + '\0' + pair.userid));
+    const restricted = persons !== null || accounts !== null;
+    function inScope(row) {
+      const person = row.personId ?? row.ownerId;
+      if (persons && !persons.has(person)) return false;
+      if (person && !scoped(person)) return false;
+      return !accounts || accounts.has(row.corpId + '\0' + row.userid);
+    }
+    // Global scalar totals cannot be apportioned after a scope is applied.
+    const breakdown = restricted ? (v2Signals.byPerson ?? []).filter(inScope) : [];
+    const total = key => restricted ? breakdown.reduce((sum, row) => sum + count(row[key]), 0) : count(v2Signals[key]);
     const redlines = reviewAllowed ? (v2Signals.redlineAlerts ?? []).filter(row =>
-      row.status === 'open' && scoped(row.ownerId)) : [];
+      row.status === 'open' && scoped(row.ownerId) && inScope(row)) : [];
     const health = v2Signals.accountHealth;
-    const added = count(newCustomers);
-    const deleted = count(deletedByCustomer);
+    const healthAlerts = (health?.alerts ?? []).filter(row =>
+      (row.status === 'warning' || row.status === 'danger') && inScope(row));
+    const added = total('newCustomers');
+    const deleted = total('deletedByCustomer');
     v2Summary = { newCustomers: added, deletedByCustomer: deleted, singleDeleteRate: added ? deleted / added : null,
-      p0Urgent: count(p0Urgent), p1Overdue: count(p1Overdue), saPipeline: count(saPipeline),
-      redlineOpen: redlines.length, riskyAccounts: count(health?.riskyAccounts) };
+      p0Urgent: total('p0Urgent'), p1Overdue: total('p1Overdue'), saPipeline: total('saPipeline'),
+      redlineOpen: redlines.length, riskyAccounts: restricted ? healthAlerts.length : count(health?.riskyAccounts) };
     const rows = [
       ['v2_new_customers', '新增客户', added, '位'],
       ['v2_deleted_by_customer', '客户单删数', deleted, '位'],
@@ -259,7 +273,7 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
     signalAlert('redline', 'quality', 'danger', redlines.filter(row => row.level === 'P0').length, 'P0 红线待处置');
     for (const severity of ['warning', 'danger']) {
       signalAlert('account-' + severity, 'system', severity,
-        (health?.alerts ?? []).filter(row => row.status === severity).length, '企微账号健康度告警');
+        healthAlerts.filter(row => row.status === severity).length, '企微账号健康度告警');
     }
     signalAlert('overdue', 'people', 'warning', v2Summary.p1Overdue, '客户跟进已逾期');
   }

@@ -1,3 +1,5 @@
+import { randomUUID } from 'node:crypto';
+import { createAlertDelivery, ensureAlertDelivery } from './alert-delivery.mjs';
 import { dateInTimezone } from '../../business-clock.mjs';
 import { immediate } from '../../store/schema.mjs';
 import { DEFAULT_LIMITS, INTAKE_EVENT_TYPES, validWeComId, WECOM_DELETE_TRANSFER_SOURCE } from '../shared/contracts.mjs';
@@ -20,15 +22,28 @@ export function ensureAccountHealthSchema(db) {
   CREATE TABLE IF NOT EXISTS account_health_window (
     corp_id TEXT NOT NULL, userid TEXT NOT NULL, at_ms INTEGER NOT NULL,
     added INTEGER NOT NULL, deleted INTEGER NOT NULL, PRIMARY KEY(corp_id, userid, at_ms)
-  ) WITHOUT ROWID;`);
+  ) WITHOUT ROWID;
+  CREATE TABLE IF NOT EXISTS account_health_deletions (
+    corp_id TEXT NOT NULL, userid TEXT NOT NULL, external_id TEXT NOT NULL, at_ms INTEGER NOT NULL,
+    PRIMARY KEY(corp_id,userid,external_id)
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS account_deletion_time ON account_health_deletions(corp_id,userid,at_ms);
+  CREATE TABLE IF NOT EXISTS account_health_alerts (id TEXT PRIMARY KEY, payload_json TEXT NOT NULL);`);
+  ensureAlertDelivery(db, 'account_health_alerts');
 }
 
 export function createAccountHealthMonitor(db, { thresholds = {}, now = Date.now, onAlert } = {}) {
   ensureAccountHealthSchema(db);
   const limits = { ...DEFAULT_LIMITS, ...thresholds };
+  const readAlert = db.prepare('SELECT payload_json FROM account_health_alerts WHERE id=?');
+  const delivery = createAlertDelivery(db, 'account_health_alerts', {
+    now, onAlert, loadAlert: id => JSON.parse(readAlert.get(id).payload_json),
+  });
   const get = db.prepare('SELECT ' + columns + ' FROM account_health WHERE corp_id=? AND userid=?');
-  const rolling = db.prepare(`SELECT COALESCE(sum(added),0) AS added, COALESCE(sum(deleted),0) AS deleted
+  const rolling = db.prepare(`SELECT COALESCE(sum(added),0) AS added
     FROM account_health_window WHERE corp_id=? AND userid=? AND at_ms>? AND at_ms<=?`);
+  const distinctDeletes = db.prepare(`SELECT count(*) AS n FROM account_health_deletions
+    WHERE corp_id=? AND userid=? AND at_ms>? AND at_ms<=?`);
   function period(row, at) {
     const iso = new Date(at).toISOString();
     const hour = iso.slice(0, 13);
@@ -62,12 +77,12 @@ export function createAccountHealthMonitor(db, { thresholds = {}, now = Date.now
       reason('staff_bulk_delete', 'danger', row.dailyDeletedByStaff, limits.singleDeleteMinCount);
     return row;
   }
-  function update({ corpId, userid, registeredAt, type, source, occurredAt = now() }) {
+  function update({ corpId, userid, registeredAt, type, source, externalId, occurredAt = now() }) {
     if (!validWeComId(corpId) || !validWeComId(userid)) throw new TypeError('无效的企微账号');
     const eventTime = new Date(occurredAt);
     const iso = eventTime.toISOString();
     const registered = registeredAt == null ? null : new Date(registeredAt).toISOString();
-    let upgraded = false;
+    let alertId;
     const snapshot = immediate(db, () => {
       db.prepare(`INSERT INTO account_health(corp_id,userid,registered_at,updated_at) VALUES(?,?,?,?)
         ON CONFLICT(corp_id,userid) DO UPDATE SET registered_at=coalesce(excluded.registered_at,registered_at)`)
@@ -78,6 +93,7 @@ export function createAccountHealthMonitor(db, { thresholds = {}, now = Date.now
       period(row, at);
       row.updatedAt = new Date(at).toISOString();
       const totals = rolling.get(corpId, userid, at - day, at);
+      totals.deleted = distinctDeletes.get(corpId, userid, at - day, at).n;
       const before = evaluate(row, at, totals).status;
       const transfer = source === WECOM_DELETE_TRANSFER_SOURCE || type === 'transfer_deleted';
       const added = Number(!transfer && (type === 'added' || type === 're_added'));
@@ -89,47 +105,61 @@ export function createAccountHealthMonitor(db, { thresholds = {}, now = Date.now
         row.dailyDeletedByStaff += Number(!transfer && type === 'deleted_by_staff');
       }
       db.prepare('DELETE FROM account_health_window WHERE corp_id=? AND userid=? AND at_ms<=?').run(corpId, userid, at - day);
+      db.prepare('DELETE FROM account_health_deletions WHERE corp_id=? AND userid=? AND at_ms<=?').run(corpId, userid, at - day);
+      if (deleted && validWeComId(externalId) && +eventTime > at - day) {
+        db.prepare(`INSERT INTO account_health_deletions VALUES(?,?,?,?) ON CONFLICT(corp_id,userid,external_id)
+          DO UPDATE SET at_ms=max(at_ms,excluded.at_ms)`).run(corpId, userid, externalId, +eventTime);
+        totals.deleted = distinctDeletes.get(corpId, userid, at - day, at).n;
+      }
       if ((added || deleted) && +eventTime > at - day) {
         db.prepare(`INSERT INTO account_health_window VALUES(?,?,?,?,?) ON CONFLICT(corp_id,userid,at_ms)
           DO UPDATE SET added=added+excluded.added, deleted=deleted+excluded.deleted`).run(corpId, userid, +eventTime, added, deleted);
         totals.added += added;
-        totals.deleted += deleted;
       }
       evaluate(row, at, totals);
-      upgraded = !transfer && rank[row.status] > rank[before];
+      if (!transfer && rank[row.status] > rank[before]) {
+        alertId = randomUUID();
+        db.prepare('INSERT INTO account_health_alerts(id,payload_json) VALUES(?,?)').run(alertId, JSON.stringify(row));
+      }
       db.prepare(`UPDATE account_health SET hourly_added=?, daily_added=?, daily_deleted_by_customer=?,
         daily_deleted_by_staff=?, last_hour_key=?, last_day_key=?, status=?, alert_reasons_json=?, updated_at=?
         WHERE corp_id=? AND userid=?`).run(row.hourlyAdded, row.dailyAdded, row.dailyDeletedByCustomer,
         row.dailyDeletedByStaff, row.lastHourKey, row.lastDayKey, row.status, JSON.stringify(row.alertReasons), row.updatedAt, corpId, userid);
       return row;
     });
-    if (upgraded) onAlert?.(snapshot);
+    if (alertId) delivery.deliver(alertId);
     return snapshot;
+  }
+  function summarize({ corpIds, allowedUserIds, allowedAccounts } = {}) {
+    const pairs = allowedAccounts == null ? null : JSON.stringify([...allowedAccounts].map(pair =>
+      typeof pair === 'string' ? pair.split('\0') : [pair.corpId, pair.userid]));
+    const corps = corpIds == null ? null : JSON.stringify([...corpIds]);
+    const users = allowedUserIds == null ? null : JSON.stringify([...allowedUserIds]);
+    // Read counters and rolling totals from one SQLite snapshot, even during concurrent intake.
+    const items = db.prepare(`WITH accounts AS (
+      SELECT ${columns}, max(?, round(unixepoch(updated_at,'subsec') * 1000)) AS at
+      FROM account_health WHERE (? IS NULL OR corp_id IN (SELECT value FROM json_each(?)))
+      AND (? IS NULL OR userid IN (SELECT value FROM json_each(?)))
+      AND (? IS NULL OR (corp_id,userid) IN (SELECT value->>0,value->>1 FROM json_each(?))))
+      SELECT a.*, coalesce(sum(w.added),0) AS added, (SELECT count(*) FROM account_health_deletions d
+        WHERE d.corp_id=a.corpId AND d.userid=a.userid AND d.at_ms>a.at-? AND d.at_ms<=a.at) AS deleted
+      FROM accounts a LEFT JOIN account_health_window w ON w.corp_id=a.corpId AND w.userid=a.userid
+      AND w.at_ms>a.at-? AND w.at_ms<=a.at GROUP BY a.corpId,a.userid ORDER BY a.corpId,a.userid`)
+      .all(now(), corps, corps, users, users, pairs, pairs, day, day).map(({ at, added, deleted, ...row }) => {
+        period(row, at);
+        return evaluate(row, at, { added, deleted });
+      });
+    const alerts = items.filter(row => row.status !== 'healthy');
+    return { totalAccounts: items.length, warmingAccounts: items.filter(row => row.isWarming).length,
+      unknownAgeAccounts: items.filter(row => row.ageUnknown).length, riskyAccounts: alerts.length, alerts, items };
   }
   return {
     registerAccount: ({ corpId, userid, registeredAt = null }) => update({ corpId, userid, registeredAt }),
-    recordEvent({ corpId, userid, type, source, occurredAt }) {
-      if (!INTAKE_EVENT_TYPES.includes(type)) throw new TypeError('无效的账号事件');
-      return update({ corpId, userid, type, source, occurredAt });
+    recordEvent(event) {
+      if (!INTAKE_EVENT_TYPES.includes(event.type)) throw new TypeError('无效的账号事件');
+      if (event.stateChanged === false && ['deleted_by_customer', 'deleted_by_staff', 'transfer_deleted'].includes(event.type)) return;
+      return update(event);
     },
-    summarize({ corpIds, allowedUserIds } = {}) {
-      const corps = corpIds == null ? null : JSON.stringify([...corpIds]);
-      const users = allowedUserIds == null ? null : JSON.stringify([...allowedUserIds]);
-      // Read counters and rolling totals from one SQLite snapshot, even during concurrent intake.
-      const items = db.prepare(`WITH accounts AS (
-        SELECT ${columns}, max(?, round(unixepoch(updated_at,'subsec') * 1000)) AS at
-        FROM account_health WHERE (? IS NULL OR corp_id IN (SELECT value FROM json_each(?)))
-        AND (? IS NULL OR userid IN (SELECT value FROM json_each(?))))
-        SELECT a.*, coalesce(sum(w.added),0) AS added, coalesce(sum(w.deleted),0) AS deleted
-        FROM accounts a LEFT JOIN account_health_window w ON w.corp_id=a.corpId AND w.userid=a.userid
-        AND w.at_ms>a.at-? AND w.at_ms<=a.at GROUP BY a.corpId,a.userid ORDER BY a.corpId,a.userid`)
-        .all(now(), corps, corps, users, users, day).map(({ at, added, deleted, ...row }) => {
-          period(row, at);
-          return evaluate(row, at, { added, deleted });
-        });
-      const alerts = items.filter(row => row.status !== 'healthy');
-      return { totalAccounts: items.length, warmingAccounts: items.filter(row => row.isWarming).length,
-        unknownAgeAccounts: items.filter(row => row.ageUnknown).length, riskyAccounts: alerts.length, alerts, items };
-    },
+    summarize, summarizeHealth: summarize, retryPendingAlerts: delivery.retryPendingAlerts,
   };
 }

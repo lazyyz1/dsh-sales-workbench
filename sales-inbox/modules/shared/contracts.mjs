@@ -4,6 +4,11 @@ import { validWeComId } from '../../wecom-leads.mjs';
 
 export { weComCustomerId, isWeComCustomerId, validWeComId } from '../../wecom-leads.mjs';
 
+export function normalizeBindingId(value) {
+  if (typeof value === 'string') return value.trim();
+  return Number.isSafeInteger(value) && value > 0 ? String(value) : '';
+}
+
 export function relationKey(corpId, externalId, followUserId) {
   const parts = [corpId, externalId, followUserId];
   if (!parts.every(validWeComId)) throw new TypeError('Invalid WeCom relation identifier');

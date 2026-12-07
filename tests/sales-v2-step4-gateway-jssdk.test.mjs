@@ -1,7 +1,14 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { apply as registerSales } from '../sales-inbox/index.js';
+import { apply as registerBossBoard } from '../boss-board/index.js';
+import { createWorkbenchProxy } from '../sales-inbox/plugin-proxy.mjs';
+import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
+import { startWorkbenchServer } from '../sales-inbox/server.mjs';
 import { createServer, request } from 'node:http';
 import test from 'node:test';
 import { routeFor, routeSpecs } from '../sales-inbox/core/routes.mjs';
@@ -37,10 +44,10 @@ async function gateway(t, fetchImpl, upstream = origin.origin) {
 }
 
 test('routeFor resolves mobile prefixes and preserves all registered legacy routes', () => {
-  for (const [path, prefix] of [['/sales/m', '/sales/m'], ['/sales/m/sidebar', '/sales/m'],
+  for (const [path, prefix] of [['/sales/m', '/sales/m'], ['/sales/m/workbench', '/sales/m'], [api + '/session', api],
     [api + '/wecom/jssdk-sign', api], [screenshot, api]]) {
     const spec = routeFor(path);
-    assert.equal(spec?.mountPath ?? spec?.path, prefix);
+    assert.equal(spec?.path, prefix);
     assert.ok(routeSpecs.some(registered => registered.path === spec.path), 'Core must have a dispatch target');
     assert.equal(spec.transport, 'web');
     assert.equal(spec.access, 'team');
@@ -90,8 +97,8 @@ test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scop
   await check(api + '/customers', 'POST', 404);
   for (const path of [api + '/customers', bossSalesPath]) {
     for (const invalid of ['Bearer dsh_m_short', 'bearer dsh_m_' + 'a'.repeat(32), bearer + '=']) {
-      await check(path, 'GET', 200, invalid);
-      assert.equal(calls.at(-1).headers.get('authorization'), null);
+      await check(path, 'GET', path === bossSalesPath ? 401 : 200, invalid);
+      if (path !== bossSalesPath) assert.equal(calls.at(-1).headers.get('authorization'), null);
     }
   }
   for (const path of ['/sales/team', '/sales/team-api/customers', '/sales/team-api/collector-device']) {
@@ -247,7 +254,7 @@ const getCorpConfig = id => [corpId, 'wwOther'].includes(id) && { corpId: id, ag
 test('WeCom OAuth issues 60s grants only for the corresponding binding state', async () => {
   const calls = [], issued = [];
   let binding;
-  const oauth = createWeComMobileOAuth({ getCorpConfig, now: () => 10000,
+  const oauth = createWeComMobileOAuth({ getCorpConfig, publicOrigin: origin.origin, now: () => 10000,
     async fetchImpl(url, init) {
       calls.push(url.pathname);
       assert.equal(url.origin, 'https://qyapi.weixin.qq.com');
@@ -273,22 +280,28 @@ test('WeCom OAuth issues 60s grants only for the corresponding binding state', a
     response_type: 'code', scope: 'snsapi_base', state: params.state });
   assert.equal(authorize.hash, '#wechat_redirect');
   for (const override of [{ corpId: 'invalid@' }, { corpId: 'wwMissing' }, { redirectUri: 'https://user@company.test/path' },
-    { redirectUri: 'http://company.test/path' }, { state: '' }]) assert.throws(() => oauth.buildAuthorizeUrl({ ...params, ...override }));
-  assert.throws(() => createWeComMobileOAuth({ getCorpConfig: () => ({ agentId: 'abc', secret: 's' }) }).buildAuthorizeUrl(params));
+    { redirectUri: 'https://evil.test/sales/m-api/auth/wecom/callback' }, { redirectUri: origin.origin + '/wrong' }, { redirectUri: 'http://company.test/path' }, { state: '' }]) assert.throws(() => oauth.buildAuthorizeUrl({ ...params, ...override }));
+  assert.throws(() => createWeComMobileOAuth({ publicOrigin: origin.origin, getCorpConfig: () => ({ agentId: 'abc', secret: 's' }) }).buildAuthorizeUrl(params));
 
-  const input = { corpId, code: 'wxcode', next: '/sales/m/sidebar?customer=1#details' };
+  assert.equal(oauth.buildAuthorizeUrl({ corpId, state: params.state }), authorize.href);
+  const flow = { flowId: 'consumed-flow', corpId, state: params.state, next: '/sales/m/sidebar?customer=1#details' };
+  const input = { corpId, code: 'wxcode', state: params.state, flow, next: flow.next };
+  for (const change of [{ flow: undefined }, { flow: { ...flow, flowId: ' ' } }, { flow: { ...flow, corpId: '' } },
+    { state: 'wrong' }, { corpId: 'wwOther' }, { flow: { ...flow, state: 'other' } }]) {
+    await assert.rejects(oauth.handleCallback({ ...input, ...change }));
+  }
   const claims = { corpId, wecomUserId: 'member', next: input.next, ttlMs: 60000 };
   for (const next of ['https://evil.test', '//evil.test', '/sales/m/../team', '/sales/mobile', '/sales/m-api',
-    '/sales/m/..%2f..%2fadmin', '/\\evil.test/sales/m']) await assert.rejects(oauth.handleCallback({ ...input, next }));
+    '/sales/m/..%2f..%2fadmin', '/\\evil.test/sales/m']) await assert.rejects(oauth.handleCallback({ ...input, next, flow: { ...flow, next } }));
   assert.equal(calls.length, 0);
   binding = { employee_id: 'salesperson', id: 1, status: 'active', binding_status: 'verified' };
   assert.deepEqual(await oauth.handleCallback(input), { matched: true, code: 'exchange', personId: 'salesperson',
-    bindingId: 1, redirectTo: '/sales/m/sidebar?customer=1&code=exchange#details' });
-  assert.deepEqual(issued.pop(), { ...claims, personId: 'salesperson', bindingId: 1 });
+    bindingId: '1', redirectTo: '/sales/m/sidebar?customer=1&code=exchange#details' });
+  assert.deepEqual(issued.pop(), { ...claims, personId: 'salesperson', bindingId: '1' });
   for (binding of [null, { status: 'active', binding_status: 'pending-verify' }, { status: 'active', binding_status: 'mismatch' },
     { status: 'unbound', binding_status: 'verified' }]) {
     assert.deepEqual(await oauth.handleCallback(input), { matched: false, bindTicket: 'ticket+1', redirectTo: '/sales/m/bind-feishu?ticket=ticket%2B1' });
-    assert.deepEqual(issued.pop(), claims);
+    assert.deepEqual(issued.pop(), { ...claims, flowId: flow.flowId });
   }
   assert.equal(calls.filter(p => p.endsWith('/gettoken')).length, 1);
   assert.equal(calls.filter(p => p.endsWith('/getuserinfo')).length, 5);
@@ -296,9 +309,13 @@ test('WeCom OAuth issues 60s grants only for the corresponding binding state', a
 
 test('WeCom signs the exact URL with separate, coalesced and refreshable per-app tickets', async () => {
   let clock = 1700000000000;
-  const calls = [], session = { kind: 'sales_wecom', corpId, personId: 'P-1' };
+  const calls = [], session = { kind: 'sales_wecom', corpId, personId: 'P-1', bindingId: 7, sessionEpoch: 0 };
   const url = origin.origin + '/sales/m/sidebar?a=%2f&b=2';
-  const signer = createWeComJsSdkSigner({ getCorpConfig, allowedOrigins: [origin.origin], now: () => clock,
+  let bound = false;
+  const signer = createWeComJsSdkSigner({ getCorpConfig, verifyActor(actor, app) {
+    assert.equal(actor.bindingId, '7');
+    return bound && app.agentId === agentId && actor.corpId === app.corpId;
+  }, allowedOrigins: [origin.origin], now: () => clock,
     randomNonce: () => 'fixednonce', async fetchImpl(url) {
       assert.equal(url.origin, 'https://qyapi.weixin.qq.com');
       const path = url.pathname;
@@ -313,11 +330,19 @@ test('WeCom signs the exact URL with separate, coalesced and refreshable per-app
   for (const override of [{ session: null }, { session: {} }, { session: { ...session, kind: 'invalid' } },
     { session: { ...session, expiresAt: clock } }, { session: { ...session, revokedAt: clock } },
     { corpId: 'wwOther' }, { corpId: 'wwMissing', session: { ...session, corpId: 'wwMissing' } }]) await assert.rejects(sign(override));
+  for (const invalid of [{ kind: 'boss_feishu' }, { sessionKind: 'boss_feishu' }, { sessionKind: 'sales_wecom', kind: 'boss_feishu' }, { bindingId: ' ' },
+    { sessionEpoch: undefined }, { sessionEpoch: -1 }, { corpId: '' }]) {
+    await assert.rejects(sign({ session: { ...session, ...invalid } }), { status: 403 });
+  }
+  await assert.rejects(sign(), { status: 403 });
+  bound = true;
   for (const target of ['http://sales.example.test/sales/m', 'https://evil.test/sales/m', url + '#', url + '#hash',
     origin.origin + '/sales/m-api', origin.origin + '/sales/team', 'https://u@sales.example.test/sales/m']) {
     await assert.rejects(sign({ url: target }));
   }
   assert.deepEqual(calls, []);
+  session.sessionKind = session.kind;
+  delete session.kind;
   const signatures = await Promise.all(Array.from({ length: 8 }, () => sign()));
   const hash = ticket => createHash('sha1').update('jsapi_ticket=' + ticket + '&noncestr=fixednonce&timestamp=1700000000&url=' + url).digest('hex');
   for (const signed of signatures) assert.deepEqual(signed, { corpId, agentId, timestamp: 1700000000,
@@ -335,10 +360,114 @@ test('WeCom signs the exact URL with separate, coalesced and refreshable per-app
 
 test('Caddy preserves streaming, separates screenshot limits and sends WeCom callbacks to M1', () => {
   const caddy = readFileSync(new URL('../deploy/linux/caddy/Caddyfile', import.meta.url), 'utf8');
+  const staging = readFileSync(new URL('../deploy/linux/config/staging.env.example', import.meta.url), 'utf8');
+  assert.match(staging, /^DSH_SALES_GATEWAY_UPSTREAM=127\.0\.0\.1:13443$/m);
+  assert.match(staging, /^DSH_SALES_INTAKE_UPSTREAM=127\.0\.0\.1:18091$/m);
+  assert.match(staging, /^DSH_SALES_INTAKE_PORT=18091$/m);
+  assert.ok(caddy.includes('import sales_proxy {$DSH_SALES_GATEWAY_UPSTREAM:127.0.0.1:3443}'));
   assert.match(caddy, /@compressible not path \/sales\/m-api\/sidebar\/coach\s+encode @compressible zstd gzip/);
   assert.doesNotMatch(caddy, /flush_interval\s+-1/);
   assert.match(caddy, /handle \/sales\/m-api\/customers\/\*\/screenshots \{\s+request_body \{\s+max_size 31457280\s+\}\s+import sales_gateway/);
   assert.ok(caddy.indexOf('/screenshots {') < caddy.indexOf('@sales path'));
   assert.match(caddy, /@wecom_callback path \/sales\/callback\/wecom \/sales\/callback\/wecom\/\*\s+handle @wecom_callback \{\s+request_body \{\s+max_size 65536\s+\}\s+import sales_proxy \{\$DSH_SALES_INTAKE_UPSTREAM:127\.0\.0\.1:3443\}/);
   assert.ok(caddy.indexOf('handle @wecom_callback') < caddy.indexOf('handle /sales/callback/*'));
+});
+
+test('gateway and standalone host give explicit board credentials priority over a live boss cookie', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'sales-gateway-'));
+  const tenantKey = 'fixture-tenant', appId = 'cli_test';
+  let accounts;
+  const host = await startWorkbenchServer({ dataDir: folder, config: { port: 0, syncDaemon: false, prepareHost: false,
+    company: { tenantKey }, env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32) },
+    createFeishuLogin(args) { accounts = args.accounts; return { teamAppId: () => appId }; } } });
+  const storage = initializeWorkbench(folder);
+  t.after(async () => { await host.stop(); storage.close(); rmSync(folder, { recursive: true, force: true }); });
+  const identity = { tenantKey, appId, openId: 'ou_boss', name: '老板' };
+  const login = () => accounts.loginCompanyFeishu(identity, { tenantKey }, true);
+  const { person } = await login().json();
+  storage.transaction(() => storage.read(db => db.prepare('INSERT OR REPLACE INTO people_access VALUES (?,?,?)')
+    .run(person.id, '["boss"]', '["sales"]')));
+  const cookie = login().headers.get('set-cookie').split(';')[0];
+  const calls = [];
+  const send = await gateway(t, (url, init) => { calls.push(init.headers); return fetch(url, init); }, host.origin);
+  const read = async headers => {
+    const res = await send(bossSalesPath, { headers: { cookie, ...headers } });
+    const body = Buffer.concat(await Array.fromAsync(res));
+    return { status: res.statusCode, json: JSON.parse(body.toString()) };
+  };
+  assert.equal((await read({})).status, 200);
+  const invalid = { code: 'INVALID_BEARER', error: '移动端登录凭证无效' };
+  for (const authorization of ['Bearer broken', 'Basic anything', '']) {
+    assert.deepEqual(await read({ authorization }), { status: 401, json: invalid });
+    const direct = await fetch(host.origin + bossSalesPath, { headers: { cookie, authorization } });
+    assert.equal(direct.status, 401);
+    assert.deepEqual(await direct.json(), invalid);
+  }
+  assert.equal(calls.length, 1);
+  assert.equal((await read({ authorization: bearer })).status, 401);
+  assert.equal(calls.at(-1).get('authorization'), bearer);
+  assert.equal(calls.at(-1).get('cookie'), null);
+  for (const path of ['/sales/m/workbench', api + '/session']) {
+    assert.equal((await fetch(host.origin + path)).status, 501);
+  }
+});
+
+test('plugin proxy scopes bearer forwarding and uses the upload deadline for screenshots', async t => {
+  const timer = t.mock.method(globalThis, 'setTimeout');
+  const forwarded = [];
+  const proxy = createWorkbenchProxy('http://localhost:3443', 'a'.repeat(32), (_url, init) => {
+    forwarded.push(init.headers);
+    return new Response();
+  }, { responseTimeout: 1200, uploadTimeout: 5700 });
+  const call = (path, authorization) => proxy(routeFor(path), new Request(origin.origin + path, {
+    headers: { authorization, cookie: 'sales_workbench=fixture' },
+  }));
+  for (const path of [api + '/session', bossSalesPath, '/sales/team']) {
+    assert.equal((await call(path, bearer)).status, 200);
+    assert.equal(forwarded.at(-1).get('authorization'), path === '/sales/team' ? null : bearer);
+    if (path === bossSalesPath) assert.equal(forwarded.at(-1).get('cookie'), null);
+  }
+  const denied = await call(bossSalesPath, 'Basic bad');
+  assert.equal(denied.status, 401);
+  assert.equal((await denied.json()).code, 'INVALID_BEARER');
+  assert.equal(forwarded.length, 3);
+  await call(screenshot, bearer);
+  assert.equal(timer.mock.calls.at(-1).arguments[1], 5700);
+  await call(screenshot + '/confirm', bearer);
+  assert.equal(timer.mock.calls.at(-1).arguments[1], 1200);
+});
+
+test('Harness web registration proxies the two mobile prefixes to injected standalone handlers', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'sales-mobile-routes-'));
+  const token = 'p'.repeat(32);
+  const host = await startWorkbenchServer({ dataDir: dir, config: { port: 0, prepareHost: false, syncDaemon: false,
+    env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32) }, proxyToken: token,
+    mobileSpaHandler: req => new Response(new URL(req.url).pathname),
+    mobileApiHandler: req => Response.json({ bearer: req.headers.get('authorization') }),
+  } });
+  t.after(async () => { await host.stop(); rmSync(dir, { recursive: true, force: true }); });
+  for (const [key, value] of Object.entries({ DSH_SALES_CORE_URL: host.origin, DSH_SALES_CORE_PROXY_TOKEN: token })) {
+    const old = process.env[key];
+    process.env[key] = value;
+    t.after(() => { if (old === undefined) delete process.env[key]; else process.env[key] = old; });
+  }
+  const registered = new Map(), cleanup = [];
+  const ctx = { inject() {}, effect(fn) { cleanup.push(fn()); }, webServer: { register(spec) {
+    registered.set(spec.path, spec);
+    return () => registered.delete(spec.path);
+  } } };
+  t.after(() => { for (const fn of cleanup.reverse()) fn?.(); });
+  registerSales(ctx);
+  registerBossBoard(ctx);
+  const server = createServer((req, res) => registered.get(routeFor(new URL(req.url, origin).pathname).path).handler(req, res));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  const base = 'http://127.0.0.1:' + server.address().port;
+  for (const path of ['/sales/m', api]) assert.equal(registered.get(path).kind, 'prefix');
+  assert.equal(await (await fetch(base + '/sales/m/workbench')).text(), '/sales/m/workbench');
+  assert.deepEqual(await (await fetch(base + api + '/session', { headers: { authorization: bearer } })).json(), { bearer });
+  const denied = await fetch(base + bossSalesPath, { headers: { authorization: 'Basic bad', cookie: 'sales_workbench=fixture' } });
+  assert.equal(denied.status, 401);
+  assert.equal((await denied.json()).code, 'INVALID_BEARER');
 });

@@ -33,12 +33,40 @@ export function ensureEvidenceSchema(db) {
     WHERE source='screenshot_vlm' AND revoked_at IS NULL;
   CREATE INDEX IF NOT EXISTS idx_ev_archive ON evidence_messages(tenant_key, corp_id, customer_id)
     WHERE source='wecom_archive' AND revoked_at IS NULL;
+  CREATE TABLE IF NOT EXISTS confirmed_screenshot_batches (
+    batch_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, corp_id TEXT NOT NULL, customer_id TEXT NOT NULL,
+    evidence_ids_json TEXT NOT NULL, committed_at INTEGER NOT NULL
+  );
   CREATE TABLE IF NOT EXISTS pending_screenshot_batches (
     batch_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, binding_id TEXT, tenant_key TEXT NOT NULL,
     corp_id TEXT NOT NULL, customer_id TEXT NOT NULL, partner_title TEXT, customer_name TEXT,
     mismatch_reason TEXT NOT NULL, payload_json TEXT NOT NULL, media_refs_json TEXT NOT NULL,
     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, confirmed_at INTEGER
   );`);
+  const migrate = () => {
+    if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='evidence_native_state'").get()) return;
+    db.exec(`CREATE TABLE IF NOT EXISTS evidence_native_state (
+      tenant_id TEXT NOT NULL, corp_id TEXT NOT NULL, source TEXT NOT NULL, native_id TEXT NOT NULL,
+      max_version INTEGER NOT NULL DEFAULT 0, revoked_at INTEGER, updated_at INTEGER NOT NULL,
+      PRIMARY KEY (tenant_id,corp_id,source,native_id)
+    );
+    INSERT INTO evidence_native_state
+      SELECT tenant_key,corp_id,source,native_id,version,
+        CASE WHEN revoked_at IS NOT NULL THEN coalesce(round(unixepoch(revoked_at,'subsec')*1000),0) END,
+        round(unixepoch('now','subsec')*1000)
+      FROM (SELECT *, row_number() OVER (PARTITION BY tenant_key,corp_id,source,native_id
+        ORDER BY version DESC,id DESC) AS revision FROM evidence_messages WHERE native_id IS NOT NULL)
+      WHERE revision=1`);
+  };
+  if (db.isTransaction) migrate();
+  else immediate(db, migrate);
+}
+
+function evidenceTenant({ tenantId, tenantKey }) {
+  if (tenantId !== undefined && tenantKey !== undefined && tenantId !== tenantKey) {
+    throw new RequestError(403, '证据租户不一致', { code: MOBILE_ERROR_CODES.FORBIDDEN_SCOPE });
+  }
+  return tenantId ?? tenantKey;
 }
 
 export function checkEvidenceScope(tenantKey, corpId, customerId) {
@@ -66,20 +94,26 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
   const sql = statement => db.prepare(statement);
   const native = sql(`SELECT tenant_key, customer_id, version FROM evidence_messages
     WHERE corp_id=? AND source=? AND native_id=? ORDER BY version DESC LIMIT 1`);
+  const nativeState = sql('SELECT max_version, revoked_at FROM evidence_native_state WHERE tenant_id=? AND corp_id=? AND source=? AND native_id=?');
+  const saveState = sql(`INSERT INTO evidence_native_state (tenant_id,corp_id,source,native_id,max_version,revoked_at,updated_at)
+    VALUES(?,?,?,?,?,?,?) ON CONFLICT(tenant_id,corp_id,source,native_id) DO UPDATE SET
+    max_version=max(max_version,excluded.max_version), revoked_at=coalesce(revoked_at,excluded.revoked_at), updated_at=excluded.updated_at`);
   const revokeNative = sql(`UPDATE evidence_messages SET revoked_at=?
     WHERE tenant_key=? AND corp_id=? AND source=? AND native_id=? AND revoked_at IS NULL`);
-  const overlap = sql(`SELECT 1 FROM evidence_messages WHERE ${active} AND source='screenshot_vlm'
+  const overlap = sql(`SELECT id FROM evidence_messages WHERE ${active} AND source='screenshot_vlm'
     AND direction=? AND text_fingerprint=? AND observed_at BETWEEN ? AND ? LIMIT 1`);
   const insert = sql(`INSERT INTO evidence_messages (id, tenant_key, corp_id, customer_id, external_userid,
     owner_userid, direction, msg_type, content, media_ref, source, native_id, batch_id, version,
     confidence, occurred_at, observed_at, text_fingerprint) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`);
 
   function write(rows) {
-    const ids = [];
+    const ids = [], evidenceIds = [];
+    let revoked = false;
     const at = timestamp(now());
     const windowStart = timestamp(Date.parse(at) - overlapWindowMs);
     for (const row of rows) {
-      const { tenantKey, corpId, customerId, source, direction = 'unknown', content,
+      const tenantKey = evidenceTenant(row);
+      const { corpId, customerId, source, direction = 'unknown', content,
         version = 1, nativeId = null, batchId = null, externalUserid = null } = row;
       checkEvidenceScope(tenantKey, corpId, customerId);
       if (!EVIDENCE_SOURCES.includes(source) || typeof content !== 'string' ||
@@ -87,18 +121,27 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
           (externalUserid !== null && (!validWeComId(externalUserid) || weComCustomerId(corpId, externalUserid) !== customerId))) {
         throw new RequestError(400, '无效的证据消息');
       }
+      const state = nativeId && nativeState.get(tenantKey, corpId, source, nativeId);
+      if (state?.revoked_at != null) {
+        revoked = true;
+        continue;
+      }
       const previous = nativeId && native.get(corpId, source, nativeId);
       if (previous && (previous.tenant_key !== tenantKey || previous.customer_id !== customerId)) {
         throw new RequestError(403, '原生证据归属不一致', { code: MOBILE_ERROR_CODES.FORBIDDEN_SCOPE });
       }
-      if (previous && previous.version >= version) continue;
+      if (Math.max(state?.max_version ?? 0, previous?.version ?? 0) >= version) continue;
       const observedAt = timestamp(row.observedAt ?? at);
       let fingerprint = null;
       if (source === 'screenshot_vlm' && hasText(content)) {
         const normalized = content.normalize('NFKC').replace(/\s+/gu, '').toLowerCase();
         fingerprint = createHash('sha256').update(normalized).digest('hex');
         // A pending batch may be confirmed after a more recently observed overlapping batch.
-        if (!previous && overlap.get(tenantKey, corpId, customerId, direction, fingerprint, windowStart, at)) continue;
+        const existing = !previous && overlap.get(tenantKey, corpId, customerId, direction, fingerprint, windowStart, at);
+        if (existing) {
+          evidenceIds.push(existing.id);
+          continue;
+        }
       }
       if (previous) revokeNative.run(at, tenantKey, corpId, source, nativeId);
       const id = row.id ?? randomUUID();
@@ -106,9 +149,11 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
       insert.run(id, tenantKey, corpId, customerId, externalUserid, row.ownerUserid ?? null,
         direction, row.msgType ?? 'text', content, row.mediaRef ?? null, source, nativeId, batchId, version,
         row.confidence ?? null, timestamp(row.occurredAt ?? observedAt), observedAt, fingerprint);
+      if (nativeId) saveState.run(tenantKey, corpId, source, nativeId, version, null, Date.parse(at));
       ids.push(id);
+      evidenceIds.push(id);
     }
-    return { inserted: ids.length, deduped: rows.length - ids.length, ids };
+    return { inserted: ids.length, deduped: rows.length - ids.length, ids, evidenceIds, revoked };
   }
 
   const selectActive = `SELECT ${columns} FROM evidence_messages WHERE ${active}`;
@@ -116,7 +161,9 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
   const nextPage = sql(selectActive + ' AND (occurred_at, id) < (?, ?)' + ordering + ' LIMIT ?');
   const archive = sql(`SELECT 1 FROM evidence_messages WHERE ${active} AND source='wecom_archive' LIMIT 1`);
 
-  function listForCustomer({ tenantKey, corpId, customerId, cursor, limit = DEFAULT_LIMITS.evidencePageSize }) {
+  function listForCustomer(options) {
+    const tenantKey = evidenceTenant(options);
+    const { corpId, customerId, cursor, limit = DEFAULT_LIMITS.evidencePageSize } = options;
     checkEvidenceScope(tenantKey, corpId, customerId);
     const size = Math.max(1, Math.min(DEFAULT_LIMITS.evidenceMaxPageSize, Math.trunc(limit) || 1));
     const key = [tenantKey, corpId, customerId];
@@ -144,26 +191,62 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
     if (!hasText(tenantKey) || !validWeComId(corpId) || !hasText(key)) throw new RequestError(400, '无效的证据撤销范围');
   }
 
+  function appendMessages(rows) {
+    return db.isTransaction ? write(rows) : immediate(db, () => write(rows));
+  }
+  function insertMessage(row) {
+    const result = appendMessages([row]);
+    return { inserted: Boolean(result.inserted), ...(result.revoked && { revoked: true }) };
+  }
+  function getActiveEvidenceById(options, externalDb = db) {
+    const tenantKey = evidenceTenant(options);
+    const { corpId, customerId, id, version } = options;
+    checkEvidenceScope(tenantKey, corpId, customerId);
+    const query = selectActive + ' AND id=?' + (version == null ? '' : ' AND version=?');
+    return externalDb.prepare(query).get(tenantKey, corpId, customerId, id, ...(version == null ? [] : [version])) ?? null;
+  }
   return {
+    getActiveEvidenceById, insertMessage, upsertNativeMessage: insertMessage,
     // Confirmation already holds BEGIN IMMEDIATE and owns rollback for both writes.
-    appendMessages: rows => db.isTransaction ? write(rows) : immediate(db, () => write(rows)),
-    revokeByNativeId({ tenantKey, corpId, source, nativeId }) {
+    appendMessages,
+    revokeByNativeId(options) {
+      const tenantKey = evidenceTenant(options);
+      const { corpId, source, nativeId, at = now() } = options;
       checkRevocation(tenantKey, corpId, nativeId);
       if (!EVIDENCE_SOURCES.includes(source)) throw new RequestError(400, '无效的证据来源');
-      return revokeNative.run(timestamp(now()), tenantKey, corpId, source, nativeId).changes;
+      const revoke = () => {
+        const iso = timestamp(at);
+        const changes = revokeNative.run(iso, tenantKey, corpId, source, nativeId).changes;
+        saveState.run(tenantKey, corpId, source, nativeId, 0, Date.parse(iso), Date.parse(iso));
+        return changes;
+      };
+      return db.isTransaction ? revoke() : immediate(db, revoke);
     },
-    revokeByBatchId({ tenantKey, corpId, batchId }) {
+    revokeByBatchId(options) {
+      const tenantKey = evidenceTenant(options);
+      const { corpId, batchId } = options;
       checkRevocation(tenantKey, corpId, batchId);
       return sql(`UPDATE evidence_messages SET revoked_at=?
         WHERE tenant_key=? AND corp_id=? AND batch_id=? AND revoked_at IS NULL`)
         .run(timestamp(now()), tenantKey, corpId, batchId).changes;
     },
     listForCustomer,
-    getConfirmedBatch({ tenantKey, corpId, customerId, batchId }) {
+    getConfirmedBatch(options) {
+      const tenantKey = evidenceTenant(options);
+      const { corpId, customerId, batchId } = options;
       checkEvidenceScope(tenantKey, corpId, customerId);
       if (!hasText(batchId)) throw new RequestError(400, '无效的证据批次');
-      const messages = sql(selectActive + ' AND batch_id=? ORDER BY occurred_at, id')
-        .all(tenantKey, corpId, customerId, batchId);
+      const batch = sql('SELECT tenant_id,corp_id,customer_id,evidence_ids_json FROM confirmed_screenshot_batches WHERE batch_id=?').get(batchId);
+      let messages;
+      if (batch) {
+        if (batch.tenant_id !== tenantKey || batch.corp_id !== corpId || batch.customer_id !== customerId) return null;
+        messages = sql(`SELECT ${columns} FROM (SELECT key AS position,value AS evidence_id FROM json_each(?)) AS refs
+          JOIN evidence_messages AS e ON e.id=refs.evidence_id
+          WHERE ${active} ORDER BY refs.position`)
+          .all(batch.evidence_ids_json, tenantKey, corpId, customerId);
+      } else {
+        messages = sql(selectActive + ' AND batch_id=? ORDER BY occurred_at, id').all(tenantKey, corpId, customerId, batchId);
+      }
       return messages.length ? messages : null;
     },
   };

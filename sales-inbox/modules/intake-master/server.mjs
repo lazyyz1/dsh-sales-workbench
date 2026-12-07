@@ -95,7 +95,7 @@ if (import.meta.main) {
   const service = createIntakeMasterService({ dataDir: process.env.INTAKE_DATA_DIR, dbFile: process.env.INTAKE_DB_FILE });
   const server = createIntakeMasterHttpServer({ service, internalToken: process.env.INTAKE_INTERNAL_TOKEN,
     takeoverMode: process.argv.includes('--takeover') || undefined,
-    host: process.env.INTAKE_HOST || '127.0.0.1', port: Number(process.env.INTAKE_PORT || 8091) });
+    host: process.env.INTAKE_HOST || '127.0.0.1', port: Number(process.env.DSH_SALES_INTAKE_PORT || process.env.INTAKE_PORT || 8091) });
   const address = await server.start();
   console.log('客资服务已监听', address.address, address.port);
   const shutdown = () => server.close(() => { void service.close(); });

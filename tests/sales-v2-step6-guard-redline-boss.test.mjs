@@ -32,7 +32,7 @@ function database(t) {
   return db;
 }
 
-test('account age gates, hourly and daily limits, escalation and owner/corp filters', t => {
+test('account age gates, hourly and daily limits, escalation and owner/corp filters', async t => {
   const db = database(t);
   const clock = fakeClock(at);
   const alerts = [];
@@ -60,6 +60,7 @@ test('account age gates, hourly and daily limits, escalation and owner/corp filt
   assert.equal(daily.alertReasons[0].code, 'mature_daily_limit');
   assert.equal(monitor.registerAccount({ corpId, userid: 'unknown' }).ageUnknown, true);
   assert.equal(add('unknown', 81).status, 'healthy');
+  await monitor.retryPendingAlerts();
   assert.deepEqual(alerts, [['warm', 'warning'], ['mature', 'warning'], ['mature', 'danger']]);
   assert.equal(monitor.summarize().warmingAccounts, 1);
   assert.equal(monitor.summarize().unknownAgeAccounts, 1);
@@ -71,11 +72,12 @@ test('account age gates, hourly and daily limits, escalation and owner/corp filt
   assert.equal(custom.recordEvent({ corpId, userid: 'custom', type: 'added' }).status, 'warning');
 });
 
-test('single-delete ratio spans business midnight, expires at 24h, and ignores transfer deletes', t => {
+test('single-delete ratio spans business midnight, expires at 24h, and ignores transfer deletes', async t => {
   const clock = fakeClock(Date.parse('2026-12-07T23:58:00+08:00'));
   const alerts = [];
   const monitor = createAccountHealthMonitor(database(t), { now: clock.now, onAlert: row => alerts.push(row.status) });
-  const event = (type, source) => monitor.recordEvent({ corpId, userid: 'seller', type, source });
+  let seq = 0;
+  const event = (type, source) => monitor.recordEvent({ corpId, userid: 'seller', externalId: 'external' + ++seq, type, source });
   for (let i = 0; i < 40; i++) event('added');
   for (let i = 0; i < 5; i++) event('deleted_by_customer');
   assert.equal(event('deleted_by_customer').status, 'healthy'); // Exactly 15%.
@@ -91,6 +93,7 @@ test('single-delete ratio spans business midnight, expires at 24h, and ignores t
   assert.equal(spike.dailyDeletedByCustomer, 1);
   assert.equal(spike.singleDeleteRate, 7 / 40);
   assert.equal(spike.alertReasons[0].code, 'single_delete_spike');
+  await monitor.retryPendingAlerts();
   assert.deepEqual(alerts, ['danger']);
   clock.jump(day);
   assert.equal(monitor.summarize().riskyAccounts, 0);
@@ -121,7 +124,7 @@ test('L1 matches outbound risk phrases and preserves only a masked excerpt', () 
   assert.equal(scanTextRedlines('宣传上不能说包过，但我保证包过').hits.length, 1);
 });
 
-test('redlines use scoped current evidence, versioned commands, and post-commit notifications', t => {
+test('redlines use scoped current evidence, versioned commands, and post-commit notifications', async t => {
   const db = database(t);
   const evidenceStore = createEvidenceStore(db);
   const notified = [];
@@ -137,13 +140,14 @@ test('redlines use scoped current evidence, versioned commands, and post-commit 
   assert.deepEqual(scan({ ...evidence, revokedAt: 'yesterday' }), []);
   const [first, second] = scan(evidence);
   assert.deepEqual(scan(evidence), []);
+  await service.retryPendingAlerts();
   assert.deepEqual(notified, [first.id, second.id]);
   service.attachCardMessage(first.id, 'om_correct');
   const options = { actor: manager, tenantKey, alertId: first.id, expectedVersion: 1, expectedEvidenceVersion: 1, action: 'confirm' };
   const resolve = changes => service.resolveAlert({ ...options, ...changes });
   const rep = actorContext('seller', 'sales_rep');
-  const outsider = actorContext('outsider', 'sales_manager', null, { teamIds: ['west'], teamsFor: () => ['east'] });
-  for (const actor of [rep, outsider, { ...manager, tenantId: 'elsewhere' }]) {
+  const outsider = actorContext('outsider', 'sales_manager', null, { tenantId: tenantKey, teamIds: ['west'], teamsFor: () => ['east'] });
+  for (const actor of [rep, outsider, { ...manager, tenantId: undefined }, { ...manager, tenantId: 'elsewhere' }]) {
     assert.throws(() => resolve({ actor }), { status: 403, code: 'FORBIDDEN_SCOPE' });
   }
   assert.equal(service.listAlerts({ tenantKey, actor: outsider }).length, 0);
@@ -163,8 +167,11 @@ test('redlines use scoped current evidence, versioned commands, and post-commit 
 test('signed redline clicks share the resolve transaction and bind every command field to the receipt', async t => {
   const storage = memoryStorage(t);
   const db = storage.read(db => db);
-  const service = createRedlineService(db);
-  const [row] = service.scanAndCreate({ ...scope, evidence: { id: 'e1', content: '包过', direction: 'outgoing' } });
+  const evidenceStore = createEvidenceStore(db);
+  const service = createRedlineService(db, { evidenceStore });
+  const evidence = { ...scope, id: 'e1', content: '包过', direction: 'outgoing', source: 'wecom_archive' };
+  evidenceStore.insertMessage(evidence);
+  const [row] = service.scanAndCreate({ ...scope, evidence });
   service.attachCardMessage(row.id, 'om_alert');
   const commands = [];
   const encryptKey = 'fixture-key';
@@ -222,6 +229,15 @@ test('v2 sales signals append exactly eight metrics and safe alerts to the legac
     ['quality', 'danger', 1], ['system', 'warning', 1], ['system', 'danger', 1], ['people', 'warning', 4],
   ]);
   assert.ok(!JSON.stringify(board).includes(sensitive));
+  const noPeople = salesBoardProjection({ ...args, v2Signals, allowedPersonIds: new Set() });
+  assert.ok(Object.values(noPeople.v2Summary).every(value => value === 0 || value === null));
+  assert.ok(!noPeople.alerts.some(alert => alert.id?.startsWith('v2:')));
+  const rows = ['wwOther', corpId].map(corpId => ({ personId: 'seller', corpId, userid: 'same', newCustomers: 3, status: 'danger' }));
+  const narrowed = salesBoardProjection({ ...args, allowedPersonIds: new Set(['seller']), allowedAccounts: [{ corpId, userid: 'same' }],
+    v2Signals: { ...v2Signals, byPerson: rows, accountHealth: { riskyAccounts: 99, alerts: rows } } });
+  assert.equal(narrowed.v2Summary.riskyAccounts, 1);
+  assert.equal(narrowed.v2Summary.newCustomers, 3);
+  assert.equal(narrowed.alerts.find(row => row.id?.startsWith('v2:account-danger')).count, 1);
   const empty = salesBoardProjection({ ...args, v2Signals: { deletedByCustomer: 5 } });
   assert.equal(empty.metrics.find(row => row.metricId === 'v2_single_delete_rate').value, null);
   assert.equal(empty.v2Summary.singleDeleteRate, null);
@@ -334,4 +350,91 @@ test('core offboarding scheduler resumes inheritance with the registered corp se
   const unknown = jobs.get(employees.get('wwUnregistered'));
   assert.equal(unknown.state, 'wecom-failed');
   assert.match(unknown.issue, /未配置该企业/);
+});
+
+test('only distinct changed customer deletions contribute to the rolling spike, with exact authorized account pairs', t => {
+  const db = database(t);
+  const monitor = createAccountHealthMonitor(db, { now: () => at });
+  const event = { corpId, userid: 'same', type: 'deleted_by_customer', externalId: 'one' };
+  monitor.recordEvent({ ...event, type: 'added' });
+  for (let i = 0; i < 8; i++) {
+    monitor.recordEvent({ ...event, type: 're_added' });
+    assert.equal(monitor.recordEvent(event).status, 'healthy');
+    monitor.recordEvent({ ...event, stateChanged: false, externalId: 'ignored' + i });
+  }
+  const summary = monitor.summarize();
+  assert.equal(summary.items[0].dailyDeletedByCustomer, 8);
+  assert.equal(summary.items[0].singleDeleteRate, 1 / 9);
+  monitor.recordEvent({ ...event, corpId: 'wwOther', type: 'added' });
+  for (let i = 0; i < 5; i++) monitor.recordEvent({ ...event, corpId: 'wwOther', externalId: 'other' + i });
+  assert.equal(monitor.summarize({ allowedAccounts: new Set(['wwOther\0same']) }).riskyAccounts, 1);
+  const mine = monitor.summarizeHealth({ allowedAccounts: [{ corpId, userid: 'same' }] });
+  assert.equal(mine.totalAccounts, 1);
+  assert.equal(mine.riskyAccounts, 0);
+  assert.equal(monitor.summarize({ allowedAccounts: [] }).totalAccounts, 0);
+});
+
+test('alert delivery persists async and sync failures and retries on a new service without unhandled rejections', async t => {
+  const db = database(t);
+  const errors = [];
+  const unhandled = error => errors.push(error);
+  process.on('unhandledRejection', unhandled);
+  t.after(() => process.off('unhandledRejection', unhandled));
+  const evidenceStore = createEvidenceStore(db);
+  const opts = { evidenceStore, now: () => at, onAlert: async () => { throw new Error('offline'); } };
+  const health = createAccountHealthMonitor(db, { ...opts, thresholds: { newAccountDailyLimit: 1 } });
+  health.registerAccount({ corpId, userid: 'u', registeredAt: at });
+  health.recordEvent({ corpId, userid: 'u', type: 'added' });
+  const redline = createRedlineService(db, opts);
+  const evidence = { ...scope, id: 'out', version: 1, content: '这是我的收款码', direction: 'outgoing', source: 'wecom_archive' };
+  evidenceStore.insertMessage(evidence);
+  const [alert] = redline.scanAndCreate({ ...scope, evidence });
+  const read = table => db.prepare('SELECT delivery_status,delivery_error,delivered_at FROM ' + table).get();
+  const cases = [[createAccountHealthMonitor, 'account_health_alerts'], [createRedlineService, 'redline_alerts']];
+  for (const [, table] of cases) assert.equal(read(table).delivery_status, 'pending');
+  await new Promise(setImmediate);
+  for (const [create, table] of cases) {
+    assert.equal(read(table).delivery_status, 'failed');
+    assert.equal(read(table).delivery_error, 'offline');
+    const failed = create(db, { ...opts, onAlert() { throw new Error('sync failure'); } });
+    await failed.retryPendingAlerts();
+    assert.equal(read(table).delivery_error, 'sync failure');
+    let calls = 0;
+    const restarted = create(db, { ...opts, onAlert(row) {
+      assert.equal(db.isTransaction, false);
+      assert.equal(table === 'redline_alerts' ? row.id : row.userid, table === 'redline_alerts' ? alert.id : 'u');
+      calls++;
+    } });
+    await Promise.all([restarted.retryPendingAlerts(), restarted.retryPendingAlerts()]);
+    assert.equal(calls, 1);
+    assert.deepEqual({ ...read(table) }, { delivery_status: 'sent', delivery_error: null, delivered_at: at });
+  }
+  assert.deepEqual(errors, []);
+});
+
+test('redline review requires a scoped primary-key lookup on the resolving connection', t => {
+  const db = database(t), store = createEvidenceStore(db);
+  for (const options of [undefined, { evidenceStore: { listForCustomer() {} } }]) {
+    assert.throws(() => createRedlineService(db, options), /evidence store/);
+  }
+  const evidence = { ...scope, id: 'lookup', content: '保证通过', version: 1, direction: 'outgoing', source: 'wecom_archive' };
+  store.insertMessage(evidence);
+  let reads = 0;
+  const service = createRedlineService(db, { evidenceStore: { getActiveEvidenceById(input, connection) {
+    reads++;
+    assert.equal(connection, db);
+    assert.equal(db.isTransaction, true);
+    assert.deepEqual(input, { tenantId: tenantKey, corpId, customerId: scope.customerId, id: evidence.id, version: 1 });
+    return store.getActiveEvidenceById(input, connection);
+  } } });
+  const [row] = service.scanAndCreate({ ...scope, evidence });
+  const resolved = service.resolveAlert({ actor: manager, tenantKey, alertId: row.id, expectedVersion: 1, expectedEvidenceVersion: 1, action: 'dismiss' });
+  assert.equal(resolved.status, 'dismissed');
+  assert.equal(reads, 2);
+  for (const text of ['禁止向客户承诺包过', '切勿向学员保证通过', '严禁销售向客户承诺包过']) {
+    assert.deepEqual(scanTextRedlines(text).hits, []);
+  }
+  for (const text of ['这是我的收款码', '扫我微信收款', '个人支付宝收款']) {
+    assert.deepEqual(scanTextRedlines(text).hits.map(hit => hit.category), ['private_payment']);
+  }
 });

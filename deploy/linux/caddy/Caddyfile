@@ -27,7 +27,7 @@
 }
 
 (sales_gateway) {
-	import sales_proxy 127.0.0.1:3443
+	import sales_proxy {$DSH_SALES_GATEWAY_UPSTREAM:127.0.0.1:3443}
 }
 
 {$DSH_SALES_DOMAIN} {

@@ -1,3 +1,5 @@
+import { MOBILE_API_PREFIX, MOBILE_BEARER_PATTERN } from './modules/shared/contracts.mjs';
+import { bossSalesPath } from './platform/boss-board.mjs';
 import { gzipSync } from 'node:zlib';
 import { acceptsGzip, reply } from './core/http.mjs';
 import { recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
@@ -29,7 +31,18 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch, { respon
       const value = request?.headers.get(name);
       if (value) headers.set(name, value);
     }
+    const salesBoard = incoming.pathname === bossSalesPath;
+    const authorization = request?.headers.get('authorization');
+    if (!manager && authorization != null && (salesBoard || incoming.pathname.startsWith(MOBILE_API_PREFIX + '/'))) {
+      if (MOBILE_BEARER_PATTERN.test(authorization)) {
+        headers.set('authorization', authorization);
+        if (salesBoard) headers.delete('cookie');
+      } else if (salesBoard) {
+        return reply(401, { code: 'INVALID_BEARER', error: '移动端登录凭证无效' });
+      }
+    }
     const upload = incoming.pathname === recordingUploadPath;
+    const screenshot = /^\/sales\/m-api\/customers\/[^/]+\/screenshots$/.test(incoming.pathname);
     if (upload) for (const name of ['content-encoding', 'x-sales-recording-metadata']) {
       if (request.headers.has(name)) headers.set(name, request.headers.get(name));
     }
@@ -47,7 +60,7 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch, { respon
     // (collector installer ~52 MB) stream for minutes on slow links and must not be cut mid-body.
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new DOMException('上游响应超时', 'TimeoutError')),
-      upload ? uploadTimeout : responseTimeout);
+      upload || screenshot ? uploadTimeout : responseTimeout);
     try {
       const method = request?.method || spec.methods[0];
       let result;

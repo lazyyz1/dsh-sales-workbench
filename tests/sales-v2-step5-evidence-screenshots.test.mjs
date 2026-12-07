@@ -33,7 +33,7 @@ function fixture(t, options = {}) {
   const clock = { at: epoch };
   const now = () => clock.at;
   const evidenceStore = createEvidenceStore(db, { now });
-  const service = createScreenshotService({ db, now, evidenceStore, parseWithVlm: () => parsed('张三', '你好'), ...options });
+  const service = createScreenshotService({ db, now, evidenceStore, assertCanWrite: () => true, parseWithVlm: () => parsed('张三', '你好'), ...options });
   return { db, now, clock, store: evidenceStore, service };
 }
 
@@ -168,7 +168,13 @@ test('overlapping screenshots dedupe by normalized text, direction and customer 
   assert.equal(next.mismatchWarning, false);
   assert.equal(next.insertedCount, 1);
   assert.equal(next.dedupedCount, 2);
-  assert.deepEqual(store.getConfirmedBatch({ ...scope, batchId: next.batchId }).map(r => r.content), ['周二联系']);
+  assert.deepEqual(store.getConfirmedBatch({ ...scope, batchId: next.batchId }).map(r => r.content), ['预算 ３ 万', '下周见', '周二联系']);
+  batches.push(parsed('张三', '预算3万', '周二联系'));
+  const duplicate = await service.upload(upload);
+  assert.equal(duplicate.insertedCount, 0);
+  const ids = batchId => store.getConfirmedBatch({ ...scope, batchId }).map(r => r.id);
+  assert.deepEqual(duplicate.messages.map(row => row.id), ids(duplicate.batchId));
+  assert.deepEqual(ids(duplicate.batchId), [ids(next.batchId)[0], ids(next.batchId)[2]]);
   const row = { ...scope, direction: 'incoming', content: '下周见', source: 'screenshot_vlm' };
   const result = store.appendMessages([{ ...row, tenantKey: 'other' }, { ...row, customerId: otherId }, { ...row, direction: 'outgoing' }]);
   assert.equal(result.inserted, 3);
@@ -213,6 +219,9 @@ test('mismatch, missing title and same-name ambiguity stage evidence and require
   const results = await Promise.allSettled([service.confirm(input), service.confirm(input)]);
   assert.deepEqual(results[0].value, { status: 'committed', insertedCount: 1, dedupedCount: 0, batchId });
   assert.ok(isError(409, codes.ALREADY_RESOLVED)(results[1].reason));
+  const receipt = db.prepare('SELECT payload_json FROM pending_screenshot_batches WHERE batch_id=?').get(batchId);
+  assert.deepEqual(JSON.parse(receipt.payload_json), { batchId, evidenceIds: store.getConfirmedBatch({ ...scope, batchId }).map(row => row.id),
+    confirmedAt: epoch });
   for (const change of others.slice(2)) assert.equal(store.getConfirmedBatch({ ...scope, batchId, ...change }), null);
   await tick();
   assert.equal(events.length, 1);
@@ -325,4 +334,127 @@ test('pending expiry, original retention and post-commit callback are independen
   assert.deepEqual(await readFile(join(storageDir, saved.messages[0].mediaRef)), png);
   assert.equal(await readFile(unrelated, 'utf8'), 'keep');
   assert.equal((await service.cleanupExpired({ retentionDays: 0 })).removedFiles, 1);
+});
+
+test('write authorization sees the normalized binding and current owner inside each transaction', async t => {
+  let title = '张三', authorized = false, calls = 0;
+  const actions = [];
+  const { db, service, store } = fixture(t, {
+    parseWithVlm() { calls++; return parsed(title, '消息'); },
+    assertCanWrite(connection, identity, subject) {
+      assert.equal(connection, db);
+      assert.equal(connection.isTransaction, true);
+      assert.equal(identity.bindingId, '17');
+      assert.deepEqual(subject, { tenantId: scope.tenantKey, corpId: scope.corpId, customerId: scope.customerId, action: subject.action });
+      actions.push(subject.action);
+      return authorized;
+    },
+  });
+  assert.throws(() => createScreenshotService({ db, evidenceStore: store }), isError(403));
+  await assert.rejects(service.upload({ ...upload, bindingId: ' ' }), isError(403));
+  await assert.rejects(service.upload({ ...upload, tenantId: 'other' }), isError(403));
+  assert.equal(calls, 0);
+  const input = { ...upload, bindingId: 17 };
+  await assert.rejects(service.upload(input), isError(403));
+  title = '同名';
+  await assert.rejects(service.upload(input), isError(403));
+  assert.equal(db.prepare('SELECT count(*) AS n FROM pending_screenshot_batches').get().n, 0);
+  authorized = true;
+  const pending = await service.upload(input);
+  authorized = false;
+  await assert.rejects(service.confirm({ ...actor, bindingId: ' 17 ', pendingBatchId: pending.pendingBatchId }), isError(403));
+  assert.equal(db.prepare('SELECT confirmed_at FROM pending_screenshot_batches').get().confirmed_at, null);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM confirmed_screenshot_batches').get().n, 0);
+  assert.equal(store.listForCustomer(scope).latestActive, null);
+  assert.deepEqual(actions, ['screenshot_commit', 'screenshot_stage', 'screenshot_stage', 'screenshot_confirm']);
+});
+
+test('unbind or transfer while VLM is outstanding rolls back both matched and staged uploads', async t => {
+  for (const title of ['张三', '未知']) {
+    const started = Promise.withResolvers(), resume = Promise.withResolvers();
+    const { db, service } = fixture(t, { async parseWithVlm() {
+      started.resolve();
+      await resume.promise;
+      return parsed(title, '原始消息');
+    }, assertCanWrite(connection) {
+      if (!connection.prepare('SELECT 1 FROM ownership').get()) throw new Error('ownership changed');
+    } });
+    db.exec('CREATE TABLE ownership(id); INSERT INTO ownership VALUES(1)');
+    const uploading = service.upload(upload);
+    await started.promise;
+    db.exec('DELETE FROM ownership');
+    resume.resolve();
+    await assert.rejects(uploading, isError(403));
+    for (const table of ['evidence_messages', 'pending_screenshot_batches', 'confirmed_screenshot_batches']) {
+      assert.equal(db.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);
+    }
+  }
+});
+
+test('native tombstones survive reopening, higher revisions and legacy revocation migration', t => {
+  const { db, store } = fixture(t);
+  const row = { ...scope, source: 'wecom_archive', nativeId: 'message', content: 'body' };
+  assert.throws(() => store.insertMessage({ ...row, tenantId: 'wrong' }), isError(403));
+  store.revokeByNativeId({ tenantId: scope.tenantKey, corpId: scope.corpId, source: row.source, nativeId: row.nativeId, at: epoch });
+  assert.deepEqual(createEvidenceStore(db).insertMessage(row), { inserted: false, revoked: true });
+  const later = { ...row, nativeId: 'later' };
+  store.insertMessage(later);
+  store.upsertNativeMessage({ ...later, version: 2 });
+  assert.equal(store.revokeByNativeId(later), 1);
+  db.exec('DROP TABLE evidence_native_state');
+  const upgraded = createEvidenceStore(db);
+  assert.deepEqual(upgraded.upsertNativeMessage({ ...later, version: 3 }), { inserted: false, revoked: true });
+  assert.equal(upgraded.listForCustomer(scope).latestActive, null);
+  assert.equal(db.prepare('SELECT max_version FROM evidence_native_state WHERE native_id=?').get('later').max_version, 2);
+});
+
+test('screenshot timestamps use the business day, validate dates and fall back only for unknown times', async t => {
+  const observed = '2026-11-01T02:15:00+08:00';
+  const samples = [
+    ['2026-10-31T14:30:15Z', '2026-10-31T14:30:15Z'], ['2026-10-30 12:01:07', '2026-10-30T12:01:07+08:00'],
+    ['2026-10-30 12:01', '2026-10-30T12:01:00+08:00'], ['10-31 23:59', '2026-10-31T23:59:00+08:00'],
+    ['01:15', '2026-11-01T01:15:00+08:00'], ['22:45', '2026-10-31T22:45:00+08:00'],
+    [123456789, 123456789], ['2026-02-31 01:00', observed], ['未知', observed], ['25:00', observed],
+  ];
+  const { service, clock, store } = fixture(t, { parseWithVlm: () => ({ chatPartnerTitle: '张三',
+    messages: samples.map(([approxTime], i) => ({ content: 'msg' + i, approxTime })) }) });
+  clock.at = Date.parse(observed);
+  const { batchId } = await service.upload(upload);
+  assert.deepEqual(store.getConfirmedBatch({ ...scope, batchId }).map(row => row.occurredAt),
+    samples.map(([, expected]) => new Date(expected).toISOString()));
+});
+
+test('daily quota charges every image before VLM and minute quota charges each request', async t => {
+  let calls = 0;
+  const { service } = fixture(t, { rateLimits: { maxRequestsPerMinute: 2, maxImagesPerDay: 2 },
+    parseWithVlm() { calls++; return parsed('张三', '消息'); } });
+  await service.upload({ ...upload, files: [png, png] });
+  await assert.rejects(service.upload(upload), isError(429));
+  assert.equal(calls, 1);
+  const minute = fixture(t, { rateLimits: { maxRequestsPerMinute: 2, maxImagesPerDay: 20 } }).service;
+  await minute.upload({ ...upload, files: [png, png] });
+  await minute.upload(upload);
+  await assert.rejects(minute.upload(upload), isError(429));
+});
+
+test('multipart rejects malformed, duplicate and oversized headers and excessive non-file parts', async () => {
+  const original = multipart([png]).toString('latin1');
+  for (const header of ['broken', ': empty', 'Content-Disposition: form-data', 'content-TYPE: image/png', 'X-Pad: ' + 'x'.repeat(8192)]) {
+    const body = original.replace('Content-Type: image/jpeg', header + '\r\nContent-Type: image/jpeg');
+    await assert.rejects(parseMultipartImages(request(Buffer.from(body, 'latin1'))), isError(400));
+  }
+  const note = original.slice(0, original.indexOf('--' + boundary, boundary.length + 2));
+  await assert.rejects(parseMultipartImages(request(Buffer.from(note.repeat(31) + original, 'latin1'))), isError(400));
+});
+
+test('legacy batches retain scoped lookup and async write guards fail closed', async t => {
+  const { db, store } = fixture(t);
+  const row = { ...scope, id: 'legacy', batchId: 'before-migration', source: 'screenshot_vlm', content: '历史记录' };
+  store.appendMessages([row]);
+  assert.deepEqual(store.getConfirmedBatch(row).map(message => message.id), ['legacy']);
+  assert.equal(store.getConfirmedBatch({ ...row, customerId: otherId }), null);
+  const service = createScreenshotService({ db, evidenceStore: store, parseWithVlm: () => parsed('张三', '待入库'),
+    async assertCanWrite() { throw new Error('async guard'); } });
+  await assert.rejects(service.upload(upload), isError(403));
+  assert.equal(db.prepare('SELECT count(*) AS n FROM evidence_messages').get().n, 1);
 });

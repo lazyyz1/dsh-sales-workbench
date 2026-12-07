@@ -1,4 +1,4 @@
-import { DEFAULT_LIMITS, MOBILE_BASE_PATH, validWeComId } from '../shared/contracts.mjs';
+import { DEFAULT_LIMITS, MOBILE_BASE_PATH, normalizeBindingId, validWeComId } from '../shared/contracts.mjs';
 
 const mobilePath = path => path === MOBILE_BASE_PATH || path.startsWith(MOBILE_BASE_PATH + '/');
 
@@ -75,24 +75,31 @@ export function createWeComCredentials({ getCorpConfig, fetchImpl, now }) {
 }
 
 export function createWeComMobileOAuth({ getCorpConfig, fetchImpl = fetch, lookupBinding, issueBindTicket,
-  issueExchangeCode, now = Date.now }) {
+  issueExchangeCode, publicOrigin, callbackPath = '/sales/m-api/auth/wecom/callback', now = Date.now }) {
+  const origin = URL.parse(publicOrigin);
+  if (!origin || origin.protocol !== 'https:' || origin.origin !== publicOrigin ||
+      !/^\/(?!\/)[A-Za-z0-9/_-]+$/.test(callbackPath)) throw new TypeError('Invalid WeCom callback configuration');
+  const callbackUrl = origin.origin + callbackPath;
   const { app, api } = createWeComCredentials({ getCorpConfig, fetchImpl, now });
 
   function buildAuthorizeUrl({ corpId, redirectUri, state }) {
     const { agentId } = app(corpId);
-    const redirect = typeof redirectUri === 'string' && URL.parse(redirectUri);
-    if (!redirect || redirect.protocol !== 'https:' || !/^https:\/\//i.test(redirectUri) ||
-        /[\\#\s\x00-\x1f\x7f]/.test(redirectUri) || redirect.username || redirect.password ||
+    if ((redirectUri !== undefined && redirectUri !== callbackUrl) ||
         typeof state !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(state)) throw new TypeError('Invalid WeCom authorization request');
     const url = new URL('https://open.weixin.qq.com/connect/oauth2/authorize');
-    url.search = new URLSearchParams({ appid: corpId, agentid: agentId, redirect_uri: redirect.href,
+    url.search = new URLSearchParams({ appid: corpId, agentid: agentId, redirect_uri: callbackUrl,
       response_type: 'code', scope: 'snsapi_base', state });
     url.hash = 'wechat_redirect';
     return url.href;
   }
 
-  async function handleCallback({ corpId, code, next = MOBILE_BASE_PATH }) {
-    const target = mobileNext(next);
+  async function handleCallback({ corpId, code, state, flow, next }) {
+    if (typeof flow?.flowId !== 'string' || !flow.flowId.trim() || !validWeComId(flow.corpId) ||
+        corpId !== flow.corpId || typeof state !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(state) ||
+        state !== flow.state || (next !== undefined && next !== flow.next)) {
+      throw new TypeError('Invalid WeCom OAuth flow');
+    }
+    const target = mobileNext(flow.next);
     if (typeof code !== 'string' || !code.trim() || code.length > 1024) throw new TypeError('Invalid WeCom OAuth code');
     const identity = await api('auth/getuserinfo', { access_token: await app(corpId).accessToken(), code });
     const wecomUserId = identity.userid ?? identity.UserId;
@@ -101,14 +108,14 @@ export function createWeComMobileOAuth({ getCorpConfig, fetchImpl = fetch, looku
     const claims = { corpId, wecomUserId, next: target.pathname + target.search + target.hash };
     if (binding?.status === 'active' && binding.binding_status === 'verified') {
       const personId = binding.personId ?? binding.employee_id;
-      const bindingId = binding.bindingId ?? binding.id;
+      const bindingId = normalizeBindingId(binding.bindingId ?? binding.id);
       if (!personId || !bindingId) throw new Error('Incomplete verified binding');
       const exchangeCode = await issueExchangeCode({ ...claims, personId, bindingId, ttlMs: DEFAULT_LIMITS.exchangeCodeTtlMs });
       if (typeof exchangeCode !== 'string' || !exchangeCode) throw new Error('Missing exchange code');
       target.searchParams.set('code', exchangeCode);
       return { matched: true, code: exchangeCode, personId, bindingId, redirectTo: target.pathname + target.search + target.hash };
     }
-    const bindTicket = await issueBindTicket({ ...claims, ttlMs: DEFAULT_LIMITS.bindTicketTtlMs });
+    const bindTicket = await issueBindTicket({ ...claims, flowId: flow.flowId, ttlMs: DEFAULT_LIMITS.bindTicketTtlMs });
     if (typeof bindTicket !== 'string' || !bindTicket) throw new Error('Missing bind ticket');
     return { matched: false, bindTicket, redirectTo: MOBILE_BASE_PATH + '/bind-feishu?ticket=' + encodeURIComponent(bindTicket) };
   }

@@ -213,9 +213,9 @@ function clientIp(req, config) {
   return peer;
 }
 
-const reply = (response, status, error) => {
+const reply = (response, status, error, code) => {
   response.writeHead(status, { ...responseHeaders, 'content-type': 'application/json; charset=utf-8' });
-  response.end(JSON.stringify({ error }));
+  response.end(JSON.stringify({ error, ...(code && { code }) }));
 };
 
 export function readSalesGateway(file) {
@@ -329,11 +329,15 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
           oauthProvider && /^sales_mobile_oauth=[A-Za-z0-9_-]{1,256}$/.test(value));
       const authorization = req.headers.authorization;
       const mobileBearer = MOBILE_BEARER_PATTERN.test(authorization);
+      const salesBoard = url.pathname === bossSalesPath;
+      if (salesBoard && authorization !== undefined && !mobileBearer) {
+        return reply(res, 401, '移动端登录凭证无效', 'INVALID_BEARER');
+      }
       const deviceAuth = url.pathname === '/sales/team-api/collector-device' && !mobileBearer;
       if (authorization && (deviceAuth || mobileBearer && (mobileRoute || url.pathname === bossSalesPath))) {
         requestHeaders.set('authorization', authorization);
       }
-      if (sessions.length) requestHeaders.set('cookie', sessions.join('; '));
+      if (sessions.length && !(salesBoard && mobileBearer)) requestHeaders.set('cookie', sessions.join('; '));
       const upload = url.pathname === recordingUploadPath;
       const screenshot = mobileRoute?.path === screenshotRoute;
       const coach = url.pathname === coachPath;

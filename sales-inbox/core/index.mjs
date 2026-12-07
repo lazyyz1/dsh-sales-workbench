@@ -746,7 +746,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     const at = Date.parse(query.asOf);
     const excluded = new Set(dismissedMembers().map(person => person.id));
     const allowed = Array.isArray(query.personIds) ? new Set(query.personIds) : null;
-    return salesBoardProjection({ daily, radar: scoped => bossRadar(scoped, allowed !== null), collection: () => collectionEmployees(true),
+    return salesBoardProjection({ daily, allowedPersonIds: allowed, radar: scoped => bossRadar(scoped, allowed !== null), collection: () => collectionEmployees(true),
       circuitAlerts: () => devices.circuitAlerts(companyIdentity()?.tenantKey),
       handledRadar: () => storage.doc('boss-radar-handled').get(companyIdentity()?.tenantKey || 'default') || {},
       needsCollector: id => {
@@ -928,6 +928,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       intakeAllowed: () => !residentSetting() || intakeEnabled() })],
     ['/sales/team', teamRoutes.handleSalesTeam],
     ['/sales/team-api', teamRoutes.handleSalesTeam],
+    ['/sales/m', config.mobileSpaHandler ?? (() => new Response('<!doctype html><meta charset="utf-8"><title>销售工作台</title>移动工作台尚未启用', {
+      status: 501, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
+    }))],
+    ['/sales/m-api', config.mobileApiHandler ?? (() => reply(501, { code: 'NOT_IMPLEMENTED', error: '移动业务接口尚未启用' }))],
     ['/sales/team-static', teamRoutes.handleSalesTeam],
     ['/sales/wecom-return', teamRoutes.receiveWecomLogin],
     [feishuCallbackPath, feishuLogin.callback || (() => reply(404, { error: '找不到此操作' }))],
@@ -1170,10 +1174,11 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     harnessBossActor: () => actorContext('manager', 'manager', null, { tenantId: companyIdentity()?.tenantKey }),
     async resolveTeamActor(request) {
       const authorization = request.headers.get('authorization');
-      if (new URL(request.url).pathname === bossSalesPath && /^Bearer\b/i.test(authorization || '')) {
+      if (new URL(request.url).pathname === bossSalesPath && authorization !== null) {
+        if (!MOBILE_BEARER_PATTERN.test(authorization)) return reply(401, { code: 'INVALID_BEARER', error: '移动端登录凭证无效' });
         const unauthorized = () => reply(401, { error: '移动会话无效或已过期', code: 'UNAUTHORIZED' });
         const tenantKey = companyIdentity()?.tenantKey;
-        if (!tenantKey || !MOBILE_BEARER_PATTERN.test(authorization) || !config.resolveMobileActor) return unauthorized();
+        if (!tenantKey || !config.resolveMobileActor) return unauthorized();
         try {
           const actor = await config.resolveMobileActor(request, { tenantKey });
           if (!actor?.realActorId || actor.tenantId !== tenantKey) return unauthorized();
