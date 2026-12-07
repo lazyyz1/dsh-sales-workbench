@@ -32,6 +32,7 @@ const shortReply = /^(?:好(?:的|啊|呀)?|同意|可以(?:的)?|没问题|行|
 const strongPositive = /认可|同意|接受|确认|没问题|就按|按这个|可以(?:执行|签|付|购买)|通过/;
 const rejects = /不(?:再)?(?:认可|同意|接受|考虑|购买|采购)|拒绝|否决|撤回|取消|没批|未批|暂停/;
 const stop = /(?:以后|从今以后)?(?:不要|别|请勿|停止|拒绝)(?:再|主动|给我|与我)?(?:联系|触达)(?:我)?/;
+export const contactStopPattern = stop;
 const noPhone = /(?:不|不要|别|拒绝|不方便).{0,5}(?:打电话|电话联系|电话|语音)|只(?:用|接受|能)(?:用)?(?:微信|文字)/;
 const purchaseWords = /签约|签合同|报名|下单|购买|采购|付款|支付|打款|订购/;
 const trim = (value, max = 180) => typeof value === 'string' ? value.trim().slice(0, max) : '';

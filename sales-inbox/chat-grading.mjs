@@ -146,7 +146,8 @@ export function createChatGrading({ storage, load, getLead = id => load().find(r
     if (!row.grade || row.gradedSignature !== row.signature) return { grade: '待评估', source: '', reason: 'AI 还在评估', at: null, change: changeText(row) };
     const decay = applyChatDecay(row.grade, row.lastCustomerAt, effectiveNow(lead));
     const quotes = (row.evidence || []).map(item => (item.ref?.startsWith('R') ? '电话转写「' : '客户说「') + item.quote + '」' + (shortDate(item.at) ? '（' + shortDate(item.at) + '）' : ''));
-    return { grade: decay.grade, basis: [row.reason, decay.decayed].filter(Boolean).join('，'), lastCustomerAt: row.lastCustomerAt, source: row.source || 'AI', at: row.gradedAt,
+    // aiGrade：降级前的 AI 原始等级，crmV2 存原始值、读的时候再按同一规则降级，避免重复降级
+    return { grade: decay.grade, aiGrade: row.grade, basis: [row.reason, decay.decayed].filter(Boolean).join('，'), lastCustomerAt: row.lastCustomerAt, source: row.source || 'AI', at: row.gradedAt,
       reason: [row.reason, ...quotes, decay.decayed].filter(Boolean).join('；').slice(0, 300), change: changeText(row) };
   }
 
