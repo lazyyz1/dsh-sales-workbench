@@ -26,6 +26,7 @@ export const collectorProtocolVersion = 2;
 // V4 waits for a durable server receipt before leaving first collection.
 export const collectorDeviceProtocolVersion = 4;
 export const obsoleteCollector = { code: 'COLLECTOR_UPGRADE_REQUIRED', error: '请升级采集助手后再同步聊天' };
+export const disabledCollector = Object.freeze({ code: 'COLLECTOR_DISABLED', error: '公司已停用桌面采集' });
 export const maxBatchBytes = 57000;
 export const maxBatchRows = 100;
 export const maxAccountSample = 24;
@@ -56,6 +57,7 @@ export function normalizeCollectorSettings(raw = {}) {
     ? [...new Set(collector.approvedWeComVersions.map(normalizeWeComVersion).filter(Boolean))].slice(0, maxApprovedWeComVersions)
     : [];
   return {
+    enabled: collector.enabled !== false,
     mode,
     dailyAt,
     catchupMissedDay,
