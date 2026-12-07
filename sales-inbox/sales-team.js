@@ -21,6 +21,9 @@ async function request(path, body) {
   } : {});
   const result = await response.json();
   if (!response.ok) {
+    if (response.status === 410 && result?.code === 'LOGIN_RETIRED' && typeof result?.loginHref === 'string' && result.loginHref.startsWith('/')) {
+      (window.top || window).location.assign(result.loginHref);
+    }
     const error = new Error(result.error || '操作暂不可用');
     error.status = response.status;
     throw error;

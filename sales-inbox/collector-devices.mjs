@@ -299,9 +299,10 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
 
   function devicesNeedingRetry(tenantKey) {
     return records.entries().filter(([, row]) => row.tenant === tenantKey && current(row) &&
-      (row.state === 'archive-start-failed' || busyIsStale(row)) && !row.circuitBreaker?.tripped)
+      (row.state === 'archive-start-failed' || row.state === 'wrong-account' || row.state === 'account-confirmation' || row.state === 'account-identify' || busyIsStale(row)) && !row.circuitBreaker?.tripped)
       .map(([id, row]) => ({ id, name: row.name, state: row.state, personName: directory.get(row.personId)?.name,
-        guide: collectorGuide(row.state, row.lastFailure?.detail),
+        guide: row.lastFailure?.detail || collectorGuide(row.state, row.lastFailure?.detail),
+        lastFailureDetail: row.lastFailure?.detail || '',
         offline: deviceOffline(row), manualCollection: manualCollectionView(row.manualCollection) }));
   }
 
@@ -393,17 +394,123 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     row.approvedAccount.fingerprint === candidate.fingerprint && row.approvedAccount.name === candidate.name &&
     row.approvedAccount.organization === candidate.organization);
 
-  function canUseAccount(row, fingerprint) {
-    return !records.entries().some(([, other]) => other.personId !== row.personId && other.tenant === row.tenant &&
+  function conflictOwnerName(row, fingerprint) {
+    if (!fingerprint) return '';
+    const match = records.entries().find(([, other]) => other.personId !== row.personId && other.tenant === row.tenant &&
       other.corpId === row.corpId && (other.accountFingerprint === fingerprint ||
         other.approvedAccount?.fingerprint === fingerprint) && current(other));
+    if (!match) return '';
+    const [, other] = match;
+    return directory.get(other.personId)?.name || other.personId;
+  }
+
+  function canUseAccount(row, fingerprint) {
+    return !conflictOwnerName(row, fingerprint);
+  }
+
+  function acceptAdminTrustedAccount(auth, source, observed) {
+    if (!sourcePattern.test(source || '')) throw new RequestError(400, '本机来源有误');
+    return storage.transaction(() => {
+      const { row } = auth.actor.assertCurrent();
+      const at = now();
+      const validFingerprint = sourcePattern.test(observed?.fingerprint || '');
+      const fingerprint = validFingerprint ? observed.fingerprint : '';
+      const alreadyTrusted = Boolean(row.approvedAccount?.adminApproved === true &&
+        row.approvedAccount.source === source &&
+        (!row.approvedAccount.fingerprint || !fingerprint || row.approvedAccount.fingerprint === fingerprint));
+      const pendingTrust = Boolean(row.adminAccountTrust?.until > at);
+      if (!alreadyTrusted && !pendingTrust) return { ok: false };
+      if (fingerprint) {
+        const owner = conflictOwnerName(row, fingerprint);
+        if (owner) return { ok: false, conflictOwner: owner };
+      }
+      if (pendingTrust || (alreadyTrusted && fingerprint && !row.approvedAccount.fingerprint)) {
+        records.set(auth.id, {
+          ...row,
+          adminAccountTrust: undefined,
+          accountCandidate: undefined,
+          lastFailure: undefined,
+          approvedAccount: {
+            source,
+            fingerprint,
+            name: String(observed?.name || '').trim().slice(0, 100),
+            organization: String(observed?.organization || '').trim().slice(0, 120),
+            adminApproved: true,
+          },
+        });
+      }
+      return { ok: true };
+    });
+  }
+
+  function trustDeviceAccount(adminPersonId, id, { isAdmin = false, retry = true } = {}) {
+    if (!isAdmin) throw new RequestError(403, '请使用管理员账号确认本机企微账号');
+    return storage.transaction(() => {
+      const key = tenant();
+      const admin = directory.get(adminPersonId);
+      if (!key || admin?.status !== 'active' || admin.feishu_tenant !== key) {
+        throw new RequestError(403, '无法管理此公司的采集设备');
+      }
+      const row = idPattern.test(id || '') && records.get(id);
+      if (!row?.signingKey || row.tenant !== key || !current(row)) {
+        throw new RequestError(404, '找不到这台已配对电脑。');
+      }
+      const globalBreaker = globalBreakerFor(row.tenant);
+      if (row.circuitBreaker?.tripped || globalBreaker?.tripped) {
+        throw new RequestError(409, '安全熔断已触发，请先解除熔断后再确认本机账号。');
+      }
+      const owner = directory.get(row.personId);
+      if (bindingFor(owner, row) !== 'verified') {
+        directory.setBindingStatus(row.personId, adminPersonId, 'verified', { manual: true, deviceId: id });
+      }
+      const at = now();
+      let manualCollection = row.manualCollection;
+      let retryQueued = false;
+      let retryNote = '';
+      if (retry) {
+        if (deviceOffline(row)) {
+          retryNote = '这台电脑当前离线，采集助手上线后将自动核验并重新采集。';
+        } else {
+          const run = manualSyncRequested(row)
+            ? row.manualCollection
+            : { id: randomUUID(), expiresAt: at + manualCollectionLifetime };
+          manualCollection = run;
+          retryQueued = true;
+        }
+      }
+      records.set(id, {
+        ...row,
+        state: ['wrong-account', 'account-identify', 'account-confirmation', 'busy'].includes(row.state) ? 'waiting-import' : row.state,
+        verifiedState: false,
+        accountCandidate: undefined,
+        approvedAccount: undefined,
+        lastFailure: undefined,
+        adminAccountTrust: { by: adminPersonId, at, until: at + 15 * 60_000 },
+        manualCollection,
+      });
+      return {
+        ok: true,
+        id,
+        retryQueued,
+        ...(retryNote && { retryNote }),
+        ...(retryQueued && { manualCollection: manualCollectionView(manualCollection) }),
+      };
+    });
   }
 
   function observeAccount(auth, source, profile) {
     if (!sourcePattern.test(source || '')) throw new RequestError(400, '本机来源有误');
     return storage.transaction(() => {
       const { row } = auth.actor.assertCurrent();
-      if (!canUseAccount(row, profile.fingerprint)) return 'wrong-account';
+      const conflictOwner = conflictOwnerName(row, profile.fingerprint);
+      if (conflictOwner) {
+        records.set(auth.id, {
+          ...row,
+          verifiedState: false,
+          lastFailure: { state: 'wrong-account', source: 'verify', detail: `此本机企微账号指纹已关联其他在职员工（${conflictOwner}）`, at: now() },
+        });
+        return 'wrong-account';
+      }
       const candidate = { ...profile, source };
       if (approved(row, candidate)) return 'ok';
       const previous = row.accountCandidate;
@@ -454,9 +561,15 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     });
   }
 
-  function rejectSource(auth, interval, lockBinding) {
+  function rejectSource(auth, interval, lockBinding, detail = '') {
     return storage.transaction(() => {
       const result = report(auth, { state: 'wrong-account', uploaded: 0, pendingClaim: 0 }, interval);
+      if (detail) {
+        records.update(auth.id, row => ({
+          ...row,
+          lastFailure: { state: 'wrong-account', source: 'verify', detail: String(detail).slice(0, 240), at: now() },
+        }));
+      }
       if (lockBinding && bindingFor(directory.get(auth.person.id), auth.row) === 'pending-verify') {
         directory.setBindingStatus(auth.person.id, auth.person.id, 'mismatch', { deviceId: auth.id });
         for (const [id, row] of records.entries()) {
@@ -572,6 +685,14 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         reviewRequired: success ? reviewRequired || Boolean(batchReceipt?.outstandingClaims) : reviewRequired || Boolean(row.reviewRequired), pendingRepair: pendingRepair ?? row.pendingRepair,
         interval, lastReportAt: at, lastHeartbeatAt: at,
         ...(state === 'archive-start-failed' && { lastFailure: { state, detail: (body.detail || '').slice(0, 240), at } }),
+        ...(state === 'wrong-account' && !(row.lastFailure?.source === 'verify' && at - (row.lastFailure.at || 0) <= 60_000) && {
+          lastFailure: {
+            state,
+            source: 'local',
+            detail: '本机采集未产出匹配的企微批次（未进入云端账号核验）。可能电脑存在多个企微数据目录，或新版企微本地聊天库未被归档组件读取到。',
+            at,
+          },
+        }),
         ...(success && { lastFailure: undefined }),
         ...(wecomVersion && { wecomVersion }),
         ...(newTrip && { circuitBreaker: breaker }),
@@ -877,10 +998,10 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     } : null });
   }
   return { issue, begin, pairing, claim, authenticate, revoke, list, authorizeSource, confirmSource, rejectSource, heartbeat, report, evidence, download, update,
-    observeAccount, approveAccount, accountSyncRequested, installed, requestSync, manualSyncRequested,
+    observeAccount, approveAccount, acceptAdminTrustedAccount, trustDeviceAccount, accountSyncRequested, installed, requestSync, manualSyncRequested,
     circuitStatus, resetCircuitBreaker, approveWeComVersion, approvedWeComVersions: approvedVersionsFor,
     circuitAlerts, globalBreakerFor, trippedDevices, devicesNeedingRetry,
     release, readRelease, downloadStatus, prepareInstaller, downloadInstaller, installProgress,
-    memberName: row => names.get(nameKey(row)),
+    memberName: row => directory?.get(row.personId)?.wecomAccounts?.find(account => account.corpId === row.corpId && account.userId === row.userId)?.name || names.get(nameKey(row)),
   };
 }

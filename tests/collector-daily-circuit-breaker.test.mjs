@@ -1233,3 +1233,67 @@ test('admin can explicitly approve a WeCom version to clear tripped devices and 
   assert.equal(pol.syncNow, true);
   assert.ok(pol.approvedWeComVersions.includes('5.0.16.6016'));
 });
+
+test('admin can trust a device account to clear mismatch/nickname conflicts and diagnostics separate verify vs local failures', async t => {
+  const app = appFixture(t, Date.parse('2026-12-07T18:30:00+08:00'));
+  const admin = app.login('admin-trust', '管理员', true);
+  const wang = app.login('wang-trust', '王硕');
+  const other = app.login('other-trust', '李四');
+  const dWang = await app.pair(wang, 'r');
+  const dOther = await app.pair(other, 'PC-OTHER');
+  const postDevice = (token, body) => app.request('collector-device', { token, body: { collectorProtocolVersion, ...body } });
+  const sourceWang = sha('wang-source');
+  const fpWang = sha('wang-fp');
+  const fpOther = sha('other-fp');
+
+  // 1) Local WeCom display name differs from Feishu name -> verify rejects AND records exact diagnostic!
+  const rej = await (await postDevice(dWang.token, {
+    action: 'verify', source: sourceWang,
+    observed: { name: '王硕-鑫世界', organization: '鑫世界', fingerprint: fpWang, corpId, deviceSource: sourceWang, customers: [] },
+    archiveCutoffAt: app.now(),
+  })).json();
+  assert.equal(rej.state, 'wrong-account');
+  const adminList = await (await app.request('collector', { user: admin })).json();
+  assert.equal(adminList.accountIssueDevices.length, 1);
+  assert.match(adminList.accountIssueDevices[0].lastFailureDetail, /本机企微显示名「王硕-鑫世界」与工作台绑定名「王硕」不一致/);
+
+  // 2) Non-admin cannot trust device; admin trusts -> queues retry & next verify succeeds and persists approvedAccount!
+  assert.equal((await app.request('collector', { user: wang, body: { action: 'trust-device-account', id: dWang.id } })).status, 403);
+  const trustRes = await app.request('collector', { user: admin, body: { action: 'trust-device-account', id: dWang.id, retry: true } });
+  assert.equal(trustRes.status, 200);
+  const trustBody = await trustRes.json();
+  assert.equal(trustBody.retryQueued, true);
+
+  const okVerify = await (await postDevice(dWang.token, {
+    action: 'verify', source: sourceWang,
+    observed: { name: '王硕-鑫世界', organization: '鑫世界', fingerprint: fpWang, corpId, deviceSource: sourceWang, customers: [] },
+    archiveCutoffAt: app.now(),
+  })).json();
+  assert.equal(okVerify.state, 'ok');
+
+  // Subsequent verify (even after adminAccountTrust is consumed) keeps passing automatically via persisted adminApproved!
+  const okVerifyAgain = await (await postDevice(dWang.token, {
+    action: 'verify', source: sourceWang,
+    observed: { name: '王硕-鑫世界', organization: '鑫世界', fingerprint: fpWang, corpId, deviceSource: sourceWang, customers: [] },
+    archiveCutoffAt: app.now(),
+  })).json();
+  assert.equal(okVerifyAgain.state, 'ok');
+
+  // 3) Cross-employee fingerprint conflict is STILL rejected even with admin trust!
+  assert.equal((await app.request('collector', { user: admin, body: { action: 'trust-device-account', id: dOther.id, retry: false } })).status, 200);
+  const conflictVerify = await (await postDevice(dOther.token, {
+    action: 'verify', source: sha('other-source'),
+    observed: { name: '李四', organization: '鑫世界', fingerprint: fpWang, corpId, deviceSource: sha('other-source'), customers: [] },
+    archiveCutoffAt: app.now(),
+  })).json();
+  assert.equal(conflictVerify.state, 'wrong-account');
+  assert.match(app.storage.doc('collector-devices').get(dOther.id).lastFailure.detail, /已关联其他在职员工（王硕）/);
+
+  // 4) Local wrong-account report without prior verify rejection records local source-unconfirmed diagnostic!
+  app.advance(120_000);
+  assert.equal((await postDevice(dOther.token, {
+    action: 'report', state: 'wrong-account', uploaded: 0, pendingClaim: 0,
+  })).status, 200);
+  assert.equal(app.storage.doc('collector-devices').get(dOther.id).lastFailure.source, 'local');
+  assert.match(app.storage.doc('collector-devices').get(dOther.id).lastFailure.detail, /未产出匹配的企微批次/);
+});

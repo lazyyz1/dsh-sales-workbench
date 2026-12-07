@@ -118,25 +118,46 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
     }
     if (body?.action === 'verify') {
       if (body.collectorProtocolVersion !== collectorDeviceProtocolVersion) return json(obsoleteCollector, 426);
-      if (mismatch) return json({ state: 'wrong-account', message: wecomMismatchMessage });
-      const memberName = devices.memberName(auth.row) || auth.person.name;
       const ownLeads = leads();
+      if (mismatch) {
+        devices.rejectSource(auth, intervalFor(ownLeads), false, '企微绑定状态为不匹配（mismatch），请管理员在工作台点「确认是本人账号并重新采集」重置绑定。');
+        return json({ state: 'wrong-account', message: wecomMismatchMessage });
+      }
+      const memberName = devices.memberName(auth.row) || auth.person.name;
       const binding = wecomBindingStatus(auth.actor.assertCurrent().person);
-      if (binding === 'mismatch') return json({ state: 'wrong-account', message: wecomMismatchMessage });
+      if (binding === 'mismatch') {
+        devices.rejectSource(auth, intervalFor(ownLeads), false, '企微绑定状态为不匹配（mismatch），请管理员在工作台点「确认是本人账号并重新采集」重置绑定。');
+        return json({ state: 'wrong-account', message: wecomMismatchMessage });
+      }
       const observed = body.observed;
       const expected = { userId: auth.row.userId, name: memberName,
         tenant: auth.row.tenant, corpId: auth.row.corpId, deviceSource: body.source };
       const scopeConflict = archiveScopeConflicts(observed, expected);
-      const explicitConflict = scopeConflict || archiveNameConflicts(observed, expected);
-      if (explicitConflict) {
-        devices.rejectSource(auth, intervalFor(ownLeads), !scopeConflict && Boolean(observed?.userId));
+      if (scopeConflict) {
+        devices.rejectSource(auth, intervalFor(ownLeads), false, '本机企微企业 ID 或来源标识与工作台绑定不一致。');
         return json({ state: 'wrong-account', message: wecomMismatchMessage });
       }
-      if (!checkArchiveAccount(observed, expected, ownLeads)) {
-        const profile = confirmableArchiveAccount(observed, expected);
-        if (!profile) return json({ state: 'account-identify' });
-        const state = devices.observeAccount(auth, body.source, profile);
-        if (state !== 'ok') return json({ state });
+      if (observed?.userId && observed.userId !== expected.userId) {
+        devices.rejectSource(auth, intervalFor(ownLeads), true, `本机企微账号（${observed.userId}）与工作台绑定账号（${expected.userId}）不一致。`);
+        return json({ state: 'wrong-account', message: wecomMismatchMessage });
+      }
+      const trusted = devices.acceptAdminTrustedAccount(auth, body.source, observed);
+      if (trusted.conflictOwner) {
+        devices.rejectSource(auth, intervalFor(ownLeads), false, `此本机企微账号指纹已关联其他在职员工（${trusted.conflictOwner}）。`);
+        return json({ state: 'wrong-account', message: wecomMismatchMessage });
+      }
+      if (!trusted.ok) {
+        if (archiveNameConflicts(observed, expected)) {
+          devices.rejectSource(auth, intervalFor(ownLeads), false,
+            `本机企微显示名「${observed.name}」与工作台绑定名「${memberName}」不一致（若是企微别名/昵称，管理员可点「确认是本人账号并重新采集」直接放行）。`);
+          return json({ state: 'wrong-account', message: wecomMismatchMessage });
+        }
+        if (!checkArchiveAccount(observed, expected, ownLeads)) {
+          const profile = confirmableArchiveAccount(observed, expected);
+          if (!profile) return json({ state: 'account-identify' });
+          const state = devices.observeAccount(auth, body.source, profile);
+          if (state !== 'ok') return json({ state });
+        }
       }
       const authorize = () => {
         devices.authorizeSource(auth, body.source, observed?.fingerprint, body.archiveCutoffAt);
@@ -161,6 +182,7 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
         approvedWeComVersions: devices.approvedWeComVersions(person.feishu_tenant),
         trippedDevices: devices.trippedDevices(person.feishu_tenant),
         startupFailedDevices: issues.filter(item => item.state === 'archive-start-failed'),
+        accountIssueDevices: issues.filter(item => ['wrong-account', 'account-confirmation', 'account-identify'].includes(item.state)),
         staleBusyDevices: issues.filter(item => item.state === 'busy') }),
       ...(globalBreaker?.tripped && { globalCircuitBreaker: globalBreaker }),
     };
@@ -183,6 +205,16 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
     if (!request.headers.get('content-type')?.startsWith('application/json')) return json({ error: '提交格式有误' }, 415);
     const body = await request.json();
     assertCurrent();
+    if (body?.action === 'trust-device-account') {
+      if (!isAdmin) throw new RequestError(403, '请使用管理员账号确认本机企微账号');
+      const result = devices.trustDeviceAccount(person.id, body.id, { isAdmin, retry: body.retry !== false });
+      return json({
+        ...browserPayload(person, isAdmin),
+        retryQueued: result.retryQueued,
+        ...(result.retryNote && { retryNote: result.retryNote }),
+        ...(result.manualCollection && { manualCollection: result.manualCollection }),
+      });
+    }
     if (body?.action === 'approve-wecom-version') {
       if (!isAdmin) throw new RequestError(403, '请使用管理员账号放行企业微信版本');
       const result = devices.approveWeComVersion(person.id, body.version, {

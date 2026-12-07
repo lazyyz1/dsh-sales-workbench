@@ -4545,7 +4545,7 @@ const bundle = {
       const wecomLabels = { verified: ['企微已核验', 'green'], 'pending-verify': ['待本机核验', 'orange'],
         todo: ['未绑企微', 'gray'], mismatch: ['企微不匹配', 'red'] };
       const problemRank = row => {
-        if (row.devices.some(d => d.circuitBreaker?.tripped || d.state === 'archive-start-failed' || d.state === 'incompatible' || d.canForceRetry)) return 0;
+        if (row.devices.some(d => d.circuitBreaker?.tripped || d.state === 'archive-start-failed' || d.state === 'incompatible' || d.state === 'wrong-account' || d.canForceRetry)) return 0;
         if (row.batch?.state === 'ready-for-review') return 1;
         if (row.wecomBindingStatus === 'mismatch' || row.devices.some(d => d.state === 'wecom-closed' || d.state === 'wecom-login' || d.state === 'offline' || d.accountConfirmation)) return 2;
         if (!row.devices.length) return 3;
@@ -4612,6 +4612,11 @@ const bundle = {
                       () => collectorRequest({ action: 'approve-wecom-version', version: device.circuitBreaker.wecomVersion || device.wecomVersion, retry: true }),
                       result => '已将企微 ' + result.approvedVersion + ' 加入公司已验证白名单，全公司升级到此版本将自动静默放行' +
                         (result.clearedCount ? '（已自动解除 ' + result.clearedCount + ' 台设备）' : '') + '。') }),
+                  !device.circuitBreaker?.tripped && !globalCircuit?.tripped &&
+                    (['wrong-account', 'account-confirmation', 'account-identify'].includes(device.state) || row.wecomBindingStatus === 'mismatch') &&
+                    button('确认是本人账号并重新采集', { disabled: busy, onClick: () => void runAction(
+                      () => collectorRequest({ action: 'trust-device-account', id: device.id, retry: true }),
+                      result => result.retryQueued ? '已重置账号核验并向「' + device.name + '」下发重新采集，约 15 秒内执行。' : (result.retryNote || '已确认本机账号归属。')) }),
                   !device.circuitBreaker?.tripped && !globalCircuit?.tripped && device.online && !['pairing', 'upgrade-required'].includes(device.state) &&
                     quietButton(device.state === 'busy' ? '强制重新采集' : '重新采集', { disabled: busy, onClick: () => void runAction(
                       () => collectorRequest({ action: 'request-sync', id: device.id, force: device.state === 'busy' || device.canForceRetry }),
@@ -4649,6 +4654,7 @@ const bundle = {
       const [canManageCircuit, setCanManageCircuit] = useState(false);
       const [approvedVersions, setApprovedVersions] = useState([]);
       const [trippedDevices, setTrippedDevices] = useState([]);
+      const [accountIssueDevices, setAccountIssueDevices] = useState([]);
       const [devicesNeedingRetry, setDevicesNeedingRetry] = useState([]);
       const [busy, setBusy] = useState(false);
       const [issue, setIssue] = useState('');
@@ -4668,10 +4674,15 @@ const bundle = {
           setCanManageCircuit(Boolean(result.canManageCircuit));
           setApprovedVersions(Array.isArray(result.approvedWeComVersions) ? result.approvedWeComVersions : []);
           setTrippedDevices(Array.isArray(result.trippedDevices) ? result.trippedDevices : []);
+          setAccountIssueDevices(Array.isArray(result.accountIssueDevices) ? result.accountIssueDevices : []);
           setDevicesNeedingRetry([...(result.startupFailedDevices || []), ...(result.staleBusyDevices || [])]);
           setSelected('');
           if (body?.action === 'revoke') setNotice('已解除配对。这台电脑停止同步。');
           if (body?.action === 'request-sync') setNotice('已下发重新采集指令，采集助手将在约 15 秒内开始执行。');
+          if (body?.action === 'trust-device-account') {
+            if (result.retryQueued) setNotice('已重置账号核验并信任该电脑当前企微账号，已下发重新采集指令（约 15 秒内执行）。');
+            else setNotice(result.retryNote || '已重置账号核验并信任该电脑当前企微账号。');
+          }
           if (body?.action === 'approve-wecom-version') {
             setNotice('已将企微 ' + (result.approvedVersion || body.version) + ' 加入公司已验证白名单，全公司升级到此版本将自动静默放行' +
               (result.clearedCount ? '（已自动解除 ' + result.clearedCount + ' 台设备' +
@@ -4705,6 +4716,8 @@ const bundle = {
           window.location.assign(url.href);
         } }),
         device.guide && h('p', null, device.guide),
+        device.lastFailureDetail && !device.circuitBreaker?.tripped && device.state !== 'archive-start-failed' &&
+          caption('诊断：' + device.lastFailureDetail, { role: 'alert' }),
         device.circuitBreaker?.tripped && h('div', { className: 'sales-actions', role: 'alert' },
           caption('⚠️ 安全熔断：' + (device.circuitBreaker.wecomVersion ? '企微 ' + device.circuitBreaker.wecomVersion + ' · ' : '') + device.circuitBreaker.detail),
           canManageCircuit
@@ -4759,6 +4772,15 @@ const bundle = {
             item.circuitBreaker?.reason === 'wecom-version-changed' && (item.circuitBreaker.wecomVersion || item.wecomVersion) &&
               quietButton('放行此版本（全公司）', { disabled: busy, onClick: () => void run({ action: 'approve-wecom-version', version: item.circuitBreaker.wecomVersion || item.wecomVersion, retry: true }) }),
             quietButton('仅解除熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: item.id }) })))),
+        canManageCircuit && accountIssueDevices.length > 0 && h('div', { className: 'sales-card', role: 'alert' },
+          h('strong', null, '账号核验异常的设备（' + accountIssueDevices.length + ' 台）'),
+          ...accountIssueDevices.map(item => h('div', { key: item.id, className: 'sales-actions' },
+            caption([item.personName, item.name, item.lastFailureDetail || item.guide,
+              item.offline && '当前离线，确认后电脑上线将自动重采。'].filter(Boolean).join(' · ')),
+            !globalCircuit?.tripped && button('确认是本人账号并重新采集', {
+              disabled: busy,
+              onClick: () => void run({ action: 'trust-device-account', id: item.id, retry: true }),
+            })))),
         canManageCircuit && devicesNeedingRetry.length > 0 && h('div', { className: 'sales-card' },
           h('strong', null, '采集待排查的设备（' + devicesNeedingRetry.length + ' 台）'),
           ...devicesNeedingRetry.map(item => h('div', { key: item.id, className: 'sales-actions' },
