@@ -1,0 +1,80 @@
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { createServer } from 'node:http';
+import { isIP } from 'node:net';
+import { RequestError } from '../../core/request-error.mjs';
+import { wecomEventPath } from '../../wecom-callback.mjs';
+import { validWeComId } from '../shared/contracts.mjs';
+import { createIntakeMasterService } from './service.mjs';
+
+const digest = value => createHash('sha256').update(value).digest();
+function loopback(address = '') {
+  const ip = address.replace(/^::ffff:/, '');
+  return ip === '::1' || (isIP(ip) === 4 && ip.startsWith('127.'));
+}
+
+function numberParam(query, key, fallback, min, max) {
+  const raw = query.get(key);
+  if (raw === null) return fallback;
+  const n = Number(raw);
+  if (!/^\d+$/.test(raw) || !Number.isSafeInteger(n) || n < min || n > max) throw new RequestError(400, '游标或分页大小无效');
+  return n;
+}
+
+async function callbackBody(req) {
+  let length = 0;
+  const chunks = [];
+  for await (const chunk of req) {
+    length += chunk.length;
+    if (length > 1024 * 1024) throw new RequestError(413, '回调内容过大');
+    chunks.push(chunk);
+  }
+  return Buffer.concat(chunks);
+}
+
+export function createIntakeMasterHttpServer({ service, internalToken, host = '127.0.0.1', port = 0 }) {
+  const expected = typeof internalToken === 'string' && internalToken.length ? digest(internalToken) : null;
+  const server = createServer(async (req, res) => {
+    try {
+      const url = new URL(req.url, 'http://localhost');
+      let response;
+      if (url.pathname === '/internal/intake/events' && req.method === 'GET') {
+        const token = req.headers['x-intake-token'];
+        if (!loopback(req.socket.remoteAddress) || !expected || typeof token !== 'string' ||
+          !timingSafeEqual(expected, digest(token))) throw new RequestError(403, '禁止访问');
+        const cursor = numberParam(url.searchParams, 'cursor', 0, 0, Number.MAX_SAFE_INTEGER);
+        const limit = numberParam(url.searchParams, 'limit', 100, 1, 1000);
+        response = Response.json(service.store.listEventsSince(cursor, limit));
+      } else if (url.pathname === '/health' && req.method === 'GET') {
+        response = Response.json(service.health());
+      } else if (url.pathname === wecomEventPath || url.pathname.startsWith(wecomEventPath + '/')) {
+        const id = url.pathname === wecomEventPath ? undefined : url.pathname.slice(wecomEventPath.length + 1);
+        if (id !== undefined && !validWeComId(id)) throw new RequestError(404, '主体路径无效');
+        if (!['GET', 'POST'].includes(req.method)) throw new RequestError(405, '不支持的操作方式');
+        response = await service.handleWeComCallback(new Request(url, { method: req.method,
+          ...(req.method === 'POST' && { body: await callbackBody(req) }) }), id);
+      } else throw new RequestError(404, '找不到此操作');
+      res.writeHead(response.status, { 'cache-control': 'no-store', 'content-type': response.headers.get('content-type') });
+      res.end(await response.text());
+    } catch (error) {
+      res.writeHead(error instanceof RequestError ? error.status : 500, { 'content-type': 'application/json; charset=utf-8' });
+      res.end(JSON.stringify({ error: error instanceof RequestError ? error.message : '客资服务处理失败' }));
+    }
+  });
+  server.once('listening', () => service.start());
+  server.start = () => new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, host, () => { server.off('error', reject); resolve(server.address()); });
+  });
+  return server;
+}
+
+if (import.meta.main) {
+  const service = createIntakeMasterService({ dataDir: process.env.INTAKE_DATA_DIR, dbFile: process.env.INTAKE_DB_FILE });
+  const server = createIntakeMasterHttpServer({ service, internalToken: process.env.INTAKE_INTERNAL_TOKEN,
+    host: process.env.INTAKE_HOST || '127.0.0.1', port: Number(process.env.INTAKE_PORT || 8091) });
+  const address = await server.start();
+  console.log('客资服务已监听', address.address, address.port);
+  const shutdown = () => server.close(() => { void service.close(); });
+  process.once('SIGINT', shutdown);
+  process.once('SIGTERM', shutdown);
+}

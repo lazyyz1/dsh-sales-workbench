@@ -1,0 +1,443 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createCipheriv, createHash } from 'node:crypto';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { HARD_CONSTRAINTS, validateIntakeEvent } from '../sales-inbox/modules/shared/contracts.mjs';
+import { immediate, openIntakeDatabase } from '../sales-inbox/modules/intake-master/schema.mjs';
+import { createIntakeMasterService } from '../sales-inbox/modules/intake-master/service.mjs';
+import { createIntakeMasterHttpServer } from '../sales-inbox/modules/intake-master/server.mjs';
+
+const start = Date.parse('2026-11-01T00:00:00Z');
+const key = Buffer.alloc(32, 7);
+const corp = { corp_id: 'wxFirst', callback_token_enc: 'testToken', aes_key_enc: key.toString('base64').slice(0, -1),
+  feishu_app_id: 'app', feishu_app_secret_enc: 'secret', feishu_base: 'base', feishu_table: 'tbl',
+  feishu_chat_id: 'oc_default', cutoff_at: new Date(start).toISOString() };
+
+function signed(message, at, { recipient = corp.corp_id, token = corp.callback_token_enc, get = false } = {}) {
+  const xml = Buffer.from(message);
+  const prefix = Buffer.alloc(20);
+  prefix.writeUInt32BE(xml.length, 16);
+  const plain = Buffer.concat([prefix, xml, Buffer.from(recipient)]);
+  const padding = 32 - plain.length % 32;
+  const cipher = createCipheriv('aes-256-cbc', key, key.subarray(0, 16)).setAutoPadding(false);
+  const encrypted = Buffer.concat([cipher.update(plain), cipher.update(Buffer.alloc(padding, padding)), cipher.final()]).toString('base64');
+  const timestamp = String(Math.floor(at / 1000));
+  const nonce = '123';
+  const signature = createHash('sha1').update([token, timestamp, nonce, encrypted].sort().join('')).digest('hex');
+  const query = new URLSearchParams({ timestamp, nonce, msg_signature: signature });
+  if (get) query.set('echostr', encrypted);
+  return { query, options: get ? {} : { method: 'POST', body: '<xml><Encrypt>' + encrypted + '</Encrypt></xml>' } };
+}
+
+function callback(type, at, options = {}) {
+  const { user = 'seller', external = 'contact', to = options.recipient || corp.corp_id, extra = '' } = options;
+  const event = type === 'delete_user' ? 'change_contact' : 'change_external_contact';
+  return signed(`<xml><ToUserName>${to}</ToUserName><Event>${event}</Event><ChangeType>${type}</ChangeType>
+    <CreateTime>${Math.floor(at / 1000)}</CreateTime><UserID>${user}</UserID><ExternalUserID>${external}</ExternalUserID>${extra}</xml>`, at, options);
+}
+
+function fixture(t, options = {}) {
+  const dir = mkdtempSync(join(tmpdir(), 'intake-master-test-'));
+  const dbFile = join(dir, 'intake-master.sqlite');
+  let at = start;
+  const now = () => at;
+  const calls = [], notices = [], records = [], columns = ['客户'];
+  const controls = { unique: true, unknownCreate: false, unknownNotice: false };
+  const ok = data => Response.json({ code: 0, data });
+  async function fetchImpl(input, init) {
+    const url = new URL(input);
+    const path = url.pathname;
+    const body = init.body && JSON.parse(init.body);
+    calls.push({ path, method: init.method, body, query: url.searchParams });
+    if (path.endsWith('/tenant_access_token/internal')) return Response.json({ code: 0, tenant_access_token: 'token', expire: 7200 });
+    if (path.endsWith('/fields') && init.method === 'GET') {
+      return ok({ has_more: false, items: columns.map(field_name => ({ field_name })) });
+    }
+    if (path.endsWith('/fields') && init.method === 'POST') {
+      assert.ok(!columns.includes(body.field_name));
+      columns.push(body.field_name);
+      return ok({ field: body });
+    }
+    if (path.endsWith('/records/search')) {
+      const cond = body.filter.conditions[0];
+      assert.equal(cond.field_name, '客户编号');
+      assert.equal(cond.operator, 'is');
+      return ok({ has_more: false, items: records.filter(r => r.fields.客户编号 === cond.value[0]) });
+    }
+    if (path.endsWith('/records') && init.method === 'POST') {
+      assert.match(url.searchParams.get('client_token'), /^[\da-f-]{36}$/);
+      const record = { fields: body.fields, record_id: 'rec' + (records.length + 1) };
+      records.push(record);
+      if (controls.unknownCreate) throw new Error('lost response');
+      return ok({ record });
+    }
+    if (path.includes('/records/') && init.method === 'PUT') {
+      const record = records.find(r => path.endsWith('/' + r.record_id));
+      Object.assign(record.fields, body.fields);
+      return ok({ record });
+    }
+    if (path.endsWith('/im/v1/messages')) {
+      notices.push({ ...body, text: JSON.parse(body.content).text });
+      if (controls.unknownNotice) throw new Error('lost message receipt');
+      return ok({ message_id: 'om_' + notices.length });
+    }
+    throw new Error('Unexpected offline API ' + path);
+  }
+  const wecomCalls = [];
+  const api = {
+    async get(path, query) {
+      wecomCalls.push({ path, query });
+      if (path === '/user/get') return { name: '小陈', main_department: 10 };
+      if (path === '/department/get') return { department: { name: '销售一部' } };
+      throw new Error('Unexpected WeCom API ' + path);
+    },
+    async detail() { return { name: '林女士', follows: [{ userid: 'seller', createtime: at / 1000, add_way: 1, state: 'detail-state' }] }; },
+  };
+  const make = () => createIntakeMasterService({ dbFile, fetchImpl, now, logger: {}, decryptSecret: v => v,
+    createWeComApi: () => api, isUniquePublisher: () => controls.unique, ...options });
+  let service = make();
+  service.store.upsertCorp(corp);
+  const db = openIntakeDatabase(dbFile);
+  t.after(async () => {
+    await service.close();
+    db.close();
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const f = { get s() { return service; }, db, now, advance: ms => { at += ms; }, api, calls, controls, wecomCalls,
+    records, notices, columns, async restart() { await service.close(); service = make(); },
+    async send(type, fields) {
+      const { query, options } = callback(type, at, fields);
+      const ack = await service.handleWeComCallback(new Request('http://localhost/?' + query, options));
+      assert.equal(await ack.text(), 'success');
+    },
+    record(eventKey, type = 'added', extra = {}) {
+      return service.store.recordRelationEvent({ eventKey, corpId: corp.corp_id, externalId: 'contact', followUserId: 'seller',
+        type, occurredAt: at, ...extra });
+    },
+    rows: () => db.prepare('SELECT * FROM publish_receipts ORDER BY rowid').all(),
+    drain: () => service.publisher.drain(),
+  };
+  return f;
+}
+
+test('independent schema, atomic sync writes, append-only stream and replay', t => {
+  const f = fixture(t);
+  assert.equal(f.db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
+  assert.equal(f.db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
+  assert.equal(f.db.prepare('PRAGMA busy_timeout').get().timeout, 5000);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").get().n, 7);
+  assert.throws(() => immediate(f.db, async () => {}), /synchronous/);
+  assert.throws(() => immediate(f.db, () => {
+    f.db.exec("INSERT INTO master_meta VALUES ('rollback','1')");
+    return Promise.resolve();
+  }), /Promise/);
+  assert.equal(f.db.prepare("SELECT * FROM master_meta WHERE key='rollback'").get(), undefined);
+  assert.throws(() => f.record('bad-id', 'added', { followUserId: 'a:b' }));
+  assert.throws(() => f.record(' ', 'added'), /Invalid intake event/);
+  assert.equal(f.db.prepare('SELECT count(*) n FROM intake_ledger').get().n, 0);
+  const first = f.record('e1');
+  assert.deepEqual(f.record('e1'), { duplicated: true, event: first.event });
+  assert.equal(f.rows().length, 2);
+  assert.throws(() => f.db.exec("UPDATE intake_events SET type='re_added'"), /append-only/);
+  assert.throws(() => f.db.exec('DELETE FROM intake_events'), /append-only/);
+});
+
+test('unbound WeCom account creates standard columns and routes new friend with state and record link', async t => {
+  const f = fixture(t);
+  f.s.store.upsertCorp({ corpId: corp.corp_id, businessLineRoutesJson: {
+    followUserId: { seller: 'oc_seller' }, deptName: { 销售一部: 'oc_dept' },
+  } });
+  await f.send('add_external_contact', { extra: '<State>channel42</State>' });
+  await f.drain();
+  assert.deepEqual(new Set(f.columns), new Set(['客户编号', '客户', '负责销售', '从哪来', '渠道来源', '加好友时间', '好友状态', '流失时间']));
+  assert.equal(f.records[0].fields.渠道来源, 'channel42');
+  assert.equal(f.notices[0].receive_id, 'oc_seller');
+  const notice = f.notices[0].text;
+  for (const text of ['新客', '08:00:00', '小陈（销售一部）', '林女士', '扫描二维码', 'channel42', 'table=tbl&record=rec1']) {
+    assert.ok(notice.includes(text), notice);
+  }
+  assert.equal(f.notices[0].uuid, f.rows()[1].idempotency_uuid);
+  f.s.store.addIgnoredMember(corp.corp_id, 'boss', '老板');
+  await f.send('add_external_contact', { user: 'boss', external: 'bossCustomer' });
+  assert.equal(f.s.store.getRelation(corp.corp_id, 'bossCustomer', 'boss').friend_status, 'active');
+  await f.drain();
+  assert.equal(f.rows().length, 2);
+  f.advance(1000);
+  await f.send('add_external_contact', { external: 'otherContact' });
+  assert.equal(f.wecomCalls.filter(r => r.path === '/user/get' && r.query.userid === 'seller').length, 1);
+  assert.equal(f.s.store.getRelation(corp.corp_id, 'otherContact', 'seller').state_code, 'detail-state');
+  f.advance(30 * 60_000);
+  await f.send('add_external_contact', { external: 'anotherContact' });
+  assert.equal(f.wecomCalls.filter(r => r.path === '/user/get' && r.query.userid === 'seller').length, 2);
+  await f.send('add_external_contact', { external: 'deptContact', user: 'sellerB' });
+  assert.equal(f.rows().at(-1).target_key, 'oc_dept');
+});
+
+test('baseline uses entered time, and detail or directory failures preserve signed add', async t => {
+  const f = fixture(t);
+  f.record('historical', 'added', { enteredAt: start - 1000 });
+  assert.deepEqual(f.rows().map(r => r.kind), ['bitable_create']);
+  f.api.get = f.api.detail = async () => { throw new Error('not visible'); };
+  await f.send('add_external_contact', { external: 'fallback' });
+  const row = f.s.store.getRelation(corp.corp_id, 'fallback', 'seller');
+  assert.equal(row.follow_name_snapshot, 'seller');
+  assert.equal(row.friend_status, 'active');
+});
+
+test('add, signed customer deletion and re-add update one row and advance the relationship epoch', async t => {
+  const f = fixture(t);
+  await f.send('add_external_contact');
+  await f.drain();
+  f.advance(17_000);
+  await f.send('del_follow_user');
+  await f.drain();
+  assert.equal(f.records[0].fields.好友状态, '客户单删');
+  assert.equal(f.records[0].fields.流失时间, start + 17_000);
+  f.advance(1000);
+  await f.send('add_external_contact');
+  await f.drain();
+  const { events } = f.s.store.listEventsSince();
+  assert.deepEqual(events.map(e => [e.seq, e.type, e.relationEpoch]), [[1, 'added', 1], [2, 'deleted_by_customer', 1], [3, 're_added', 2]]);
+  assert.ok(events.every(validateIntakeEvent));
+  assert.equal(f.records.length, 1);
+  assert.equal(f.records[0].fields.好友状态, '正常');
+  assert.equal(f.records[0].fields.流失时间, null);
+  assert.equal(f.s.store.getRelation(corp.corp_id, 'contact', 'seller').deleted_by, null);
+  assert.match(f.notices[1].text, /老客重加/);
+  assert.notEqual(f.notices[0].uuid, f.notices[1].uuid);
+});
+
+test('a second active follower keeps the customer card open, transfer and staff deletion stay distinct', async t => {
+  const f = fixture(t);
+  f.record('a');
+  const second = f.record('b', 'added', { followUserId: 'B' });
+  assert.equal(second.otherActiveFollowers, 1);
+  assert.equal(JSON.parse(f.rows().at(-1).payload_json).otherActiveFollowers, 1);
+  await f.drain();
+  const deletion = f.record('del', 'deleted_by_customer');
+  assert.equal(deletion.otherActiveFollowers, 1);
+  assert.equal(f.rows().some(row => row.kind === 'bitable_update'), false);
+  assert.equal(f.records[0].fields.好友状态, '正常');
+  f.advance(3000);
+  await f.send('del_external_contact', { user: 'B', extra: '<Source><![CDATA[DELETE_BY_TRANSFER]]></Source>' });
+  await f.drain();
+  assert.equal(f.s.store.getRelation(corp.corp_id, 'contact', 'B').deleted_by, 'transfer');
+  assert.equal(f.records[0].fields.好友状态, '已转接');
+  assert.equal(f.s.store.listEventsSince().events.at(-1).type, 'transfer_deleted');
+  await f.send('transfer_fail', { user: 'B' });
+  assert.equal(f.s.store.getRelation(corp.corp_id, 'contact', 'B').friend_status, 'transferred');
+  await f.send('del_external_contact', { external: 'other' });
+  assert.equal(f.s.store.getRelation(corp.corp_id, 'other', 'seller').deleted_by, 'staff');
+});
+
+test('unknown create reconciles against remote after restart, link waits 10 seconds and survives restart', async t => {
+  const f = fixture(t);
+  f.record('a');
+  f.controls.unknownCreate = true;
+  await f.drain();
+  const [create, notice] = f.rows();
+  assert.equal(create.status, 'pending');
+  assert.equal(create.next_attempt_at, start + 15_000);
+  assert.equal(notice.next_attempt_at, start + 10_000);
+  assert.equal(f.notices.length, 0);
+  const epoch = f.s.health().instanceEpoch;
+  await f.restart();
+  f.advance(15_000);
+  await f.drain(); // notice is due first, row receipt is still absent
+  assert.equal(f.rows()[0].feishu_record_id, 'rec1');
+  await f.restart();
+  assert.equal(f.s.store.getCustomerRecordId(corp.corp_id, create.customer_id, create.target_key), 'rec1');
+  assert.equal(f.s.health().instanceEpoch, epoch);
+  f.advance(10_000);
+  await f.drain();
+  assert.equal(f.notices[0].uuid, notice.idempotency_uuid);
+  assert.equal(f.calls.filter(c => c.path.endsWith('/records/search')).length, 2);
+  assert.equal(f.records.length, 1);
+  assert.ok(f.rows().every(row => row.status === 'sent'));
+});
+
+test('unknown group receipt retries with the same UUID and stops at the 55 minute deadline even after a crash', async t => {
+  const f = fixture(t);
+  f.record('a');
+  f.controls.unknownNotice = true;
+  await f.drain();
+  f.advance(15_000);
+  await f.drain();
+  assert.equal(f.notices.length, 2);
+  assert.equal(f.notices[0].uuid, f.notices[1].uuid);
+  f.advance(30_000);
+  assert.equal(f.s.store.claimDuePublishes(1)[0].status, 'sending');
+  await f.restart();
+  f.advance(HARD_CONSTRAINTS.feishuIdempotencyWindowMs - 45_000);
+  await f.drain();
+  assert.equal(f.rows()[1].status, 'needs-review');
+  assert.equal(f.s.health().needsReview, 1);
+  assert.equal(f.notices.length, 2);
+});
+
+test('an unresolved notice does not block another target and direct retries respect the deadline', async t => {
+  const f = fixture(t);
+  f.s.store.upsertCorp({ ...corp, corp_id: 'wxNoTable', feishu_table: null });
+  f.record('waiting', 'added', { corpId: 'wxNoTable' });
+  f.record('ready');
+  await f.drain();
+  const waiting = f.rows()[0];
+  assert.equal(waiting.next_attempt_at, start + 10_000);
+  assert.equal(f.notices.length, 1);
+  f.advance(10_000);
+  assert.equal(f.s.store.claimDuePublishes(1)[0].op_key, waiting.op_key);
+  f.advance(HARD_CONSTRAINTS.feishuIdempotencyWindowMs);
+  f.s.store.markPublishRetry(waiting.op_key, 'unknown');
+  assert.equal(f.rows()[0].status, 'needs-review');
+  assert.equal(f.s.store.claimDuePublishes(1).length, 0);
+});
+
+test('status updates recover the record ID remotely and old retries cannot close a reopened card', async t => {
+  const f = fixture(t);
+  const lost = f.record('lost', 'deleted_by_customer');
+  await f.drain();
+  assert.equal(f.rows()[0].status, 'pending');
+  f.records.push({ record_id: 'recExisting', fields: { 客户编号: lost.event.customerId } });
+  f.advance(15_000);
+  await f.drain();
+  assert.equal(f.records[0].fields.好友状态, '客户单删');
+  assert.equal(f.rows()[0].feishu_record_id, 'recExisting');
+  f.record('staff', 'deleted_by_staff');
+  const [delayed] = f.s.store.claimDuePublishes(1);
+  f.s.store.markPublishRetry(delayed.op_key, '暂时无法更新');
+  f.advance(1000);
+  f.record('returned');
+  await f.drain();
+  f.advance(15_000);
+  await f.drain();
+  assert.equal(f.records.length, 1);
+  assert.equal(f.records[0].fields.好友状态, '正常');
+  assert.equal(f.records[0].fields.流失时间, null);
+});
+
+test('publisher authority is checked before the first call and again between individual API requests', async t => {
+  const f = fixture(t);
+  f.record('a');
+  f.controls.unique = false;
+  await f.drain();
+  assert.equal(f.calls.length, 0);
+  assert.equal(f.rows()[0].status, 'pending');
+  let allowed = true;
+  const checked = [];
+  const g = fixture(t, { isUniquePublisher: (corpId, target, kind) => {
+    checked.push([corpId, target, kind]);
+    return allowed;
+  }, fetchImpl: async input => {
+    assert.ok(allowed);
+    allowed = false;
+    assert.match(String(input), /tenant_access_token/);
+    return Response.json({ code: 0, tenant_access_token: 'token', expire: 7200 });
+  } });
+  g.record('b');
+  await g.drain();
+  assert.ok(checked.length >= 3);
+  assert.ok(checked.every(([c, target, kind]) => c === corp.corp_id && target === g.rows()[0].target_key && kind === 'bitable_create'));
+  assert.equal(g.rows()[0].status, 'pending');
+});
+
+test('directory callback ACK persists exactly one host event, retries across restart', async t => {
+  const delivered = [];
+  const f = fixture(t, { forwardDirectoryEvent: async e => {
+    delivered.push(e);
+    if (delivered.length === 1) throw new Error('host offline');
+  } });
+  await f.send('delete_user');
+  await f.send('delete_user');
+  assert.equal(f.s.health().pendingDirectory, 1);
+  assert.equal(delivered.length, 0);
+  await f.s.drainDirectoryQueue();
+  await f.restart();
+  f.advance(14_999);
+  await f.s.drainDirectoryQueue();
+  assert.equal(delivered.length, 1);
+  f.advance(1);
+  await Promise.all([f.s.drainDirectoryQueue(), f.s.drainDirectoryQueue()]);
+  assert.equal(delivered.length, 2);
+  assert.deepEqual(delivered[0], delivered[1]);
+  assert.equal(delivered[1].memberId, 'seller');
+  assert.equal(delivered[1].occurred, start / 1000);
+  assert.equal(f.s.health().pendingDirectory, 0);
+  assert.equal(f.s.health().eventCount, 0);
+});
+
+test('only complete scans count absences, observed relations reset counts and second miss survives restart', async t => {
+  const f = fixture(t);
+  let present = true, fail = false;
+  f.api.get = async (path, q) => {
+    if (path.endsWith('/get_follow_user_list')) return { follow_user: ['seller', 'B'] };
+    if (path.endsWith('/list')) {
+      if (q.userid === 'B' && fail) throw new Error('partial scan');
+      return { external_userid: present && q.userid === 'seller' ? ['contact'] : [] };
+    }
+    return { name: '销售' };
+  };
+  const poll = () => f.s.pollCorp(corp.corp_id);
+  const status = () => f.s.store.getRelation(corp.corp_id, 'contact', 'seller').friend_status;
+  await poll();
+  assert.equal(f.s.health().eventCount, 1);
+  present = false;
+  fail = true;
+  await assert.rejects(poll(), /partial/);
+  fail = false;
+  await poll();
+  assert.equal(status(), 'active');
+  present = true;
+  await poll();
+  present = false;
+  await poll();
+  assert.equal(status(), 'active');
+  await f.restart();
+  await poll();
+  assert.equal(status(), 'unknown_missing');
+  assert.equal(f.s.health().eventCount, 1);
+  assert.equal(f.rows().some(row => row.kind === 'bitable_update'), false);
+  present = true;
+  await poll();
+  assert.equal(status(), 'active');
+  assert.equal(f.s.health().eventCount, 1);
+  assert.equal(f.rows().filter(row => row.kind === 'group_notice').length, 1);
+});
+
+test('HTTP loopback token, ascending feed, default and named signed routes, health', async t => {
+  const f = fixture(t);
+  const second = 'wxSecond';
+  f.s.store.upsertCorp({ ...corp, corp_id: second, callback_token_enc: 'secondToken' });
+  const server = createIntakeMasterHttpServer({ service: f.s, internalToken: 'local-secret' });
+  const { port } = await server.start();
+  const origin = 'http://127.0.0.1:' + port;
+  const route = origin + '/sales/callback/wecom';
+  const call = (path, packet) => fetch(path + '?' + packet.query, packet.options);
+  try {
+    const secondCfg = { recipient: second, token: 'secondToken' };
+    assert.equal(await (await call(route, signed('first-echo', start, { get: true }))).text(), 'first-echo');
+    assert.equal(await (await call(route + '/' + second, signed('second-echo', start, { ...secondCfg, get: true }))).text(), 'second-echo');
+    assert.equal((await call(route, callback('add_external_contact', start, secondCfg))).status, 403);
+    assert.equal((await call(route + '/' + second, callback('add_external_contact', start, { ...secondCfg, to: corp.corp_id }))).status, 403);
+    assert.equal((await call(route + '/' + second, callback('add_external_contact', start, secondCfg))).status, 200);
+    assert.equal((await call(route, callback('add_external_contact', start))).status, 200);
+    const feed = origin + '/internal/intake/events';
+    assert.equal((await fetch(feed)).status, 403);
+    assert.equal((await fetch(feed, { headers: { 'x-intake-token': 'wrong' } })).status, 403);
+    const auth = { headers: { 'x-intake-token': 'local-secret' } };
+    const page = await (await fetch(feed + '?limit=1', auth)).json();
+    const next = await (await fetch(feed + '?cursor=' + page.nextCursor, auth)).json();
+    assert.deepEqual([page.nextCursor, next.nextCursor, next.watermark], [1, 2, 2]);
+    assert.equal(page.events[0].corpId, second);
+    assert.equal(next.events[0].corpId, corp.corp_id);
+    assert.notEqual(page.events[0].customerId, next.events[0].customerId);
+    for (const e of [...page.events, ...next.events]) assert.match(e.customerId, /^WECOM-[0-9a-f]{24}$/);
+    assert.equal((await fetch(feed + '?cursor=-1', auth)).status, 400);
+    const health = await (await fetch(origin + '/health')).json();
+    assert.equal(health.instanceEpoch, page.instanceEpoch);
+    assert.equal(health.eventCount, 2);
+    assert.equal(health.corps.length, 2);
+    assert.ok(!JSON.stringify(health).includes('secondToken'));
+  } finally { await new Promise(resolve => server.close(resolve)); }
+});
