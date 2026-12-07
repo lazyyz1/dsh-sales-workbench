@@ -7,6 +7,10 @@ import { ensurePeopleSchema } from '../people.mjs';
 export const databaseName = 'workbench.sqlite';
 export const legacyChatDatabaseName = 'employee-wecom-chats.sqlite';
 
+const crmFollowDate = "COALESCE(json_extract(body, '$.crmV2.nextFollowAt'), json_extract(body, '$.crmV2.wakeAt'))";
+export const crmFollowDueSql = `SELECT id, version, body FROM customers
+  WHERE owner_id IN (SELECT value FROM json_each(?)) AND ${crmFollowDate} < ?`;
+
 export function connect(file, readOnly = false) {
   const db = new DatabaseSync(file, { readOnly });
   db.exec('PRAGMA busy_timeout = 5000; PRAGMA foreign_keys = ON');
@@ -75,6 +79,17 @@ export function ensureSessionIndex(db) {
         WHERE doc.namespace = 'sales-accounts' AND session.type = 'object';
     `);
     db.prepare('INSERT INTO workbench_migrations VALUES (?, ?)').run('sales-session-index-v1', new Date().toISOString());
+  });
+}
+
+export function ensureCrmFollowIndex(db) {
+  const name = 'crm-v2-follow-index-v1';
+  const completed = db.prepare('SELECT 1 FROM workbench_migrations WHERE name = ?');
+  if (completed.get(name)) return;
+  immediate(db, () => {
+    if (completed.get(name)) return;
+    db.exec(`CREATE INDEX IF NOT EXISTS customers_crm_follow ON customers (owner_id, ${crmFollowDate})`);
+    db.prepare('INSERT INTO workbench_migrations VALUES (?, ?)').run(name, new Date().toISOString());
   });
 }
 

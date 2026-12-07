@@ -2,7 +2,9 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { entriesFor, files, isSingle, readLegacyJson, singletonKey } from './layout.mjs';
 import { hasCompletedMigration, migrateJsonToSqlite } from './migrate.mjs';
-import { connect, databaseName, ensureSchema, ensureSessionIndex, immediate, insertCustomer, putDocument } from './schema.mjs';
+import { connect, crmFollowDueSql, databaseName, ensureCrmFollowIndex, ensureSchema, ensureSessionIndex,
+  immediate, insertCustomer, putDocument } from './schema.mjs';
+import { crmBusinessDate, shiftBusinessDate, validBusinessDate } from '../business-clock.mjs';
 import { projectionDatabase, projectionValue } from './projection.mjs';
 import { peopleMigration } from '../people.mjs';
 import { rekeyPeopleRows } from '../people-references.mjs';
@@ -115,6 +117,18 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
     return migrationError && !sqlite ? listCustomers().find(row => row.id === id)
       : read(db => decode(db.prepare('SELECT * FROM customers WHERE id = ?').get(id)));
   }
+  function crmFollowDue({ ownerIds, through }) {
+    if (!Array.isArray(ownerIds)) throw new TypeError('ownerIds must be an array');
+    if (!ownerIds.length) return [];
+    if (!validBusinessDate(through)) throw new TypeError('through must be YYYY-MM-DD');
+    if (migrationError && !sqlite) throw unavailable();
+    // ISO 偏移可能让字面日期比上海早或晚一天。用索引圈定候选，再核对业务日。
+    const upper = through >= '9999-12-30' ? '9999-12-32' : shiftBusinessDate(through, 2);
+    return read(db => db.prepare(crmFollowDueSql).all(JSON.stringify(ownerIds), upper).map(decode).filter(({ body }) => {
+      const due = crmBusinessDate(body.crmV2.nextFollowAt ?? body.crmV2.wakeAt);
+      return due !== null && due <= through;
+    }));
+  }
   function addCustomer(body) {
     return transaction(() => {
       if (getCustomer(body.id)) throw new WorkbenchStorageError(409, '客户已存在，请刷新后重试');
@@ -214,7 +228,7 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
   return { filename, sqlite, peopleUnavailable, readOnly: Boolean(migrationError), migrationError, unavailable, runOn, read, transaction, doc,
     open() { if (sqlite) sharedDb ??= connect(filename, Boolean(migrationError)); },
     close() { sharedDb?.close(); sharedDb = undefined; },
-    getCustomer, listCustomers, insertCustomer: addCustomer, updateCustomer, readFile, writeFile,
+    getCustomer, listCustomers, crmFollowDue, insertCustomer: addCustomer, updateCustomer, readFile, writeFile,
     setCustomerWriteHook(hook) { customerWriteHook = typeof hook === 'function' ? hook : null; } };
 }
 
@@ -236,6 +250,7 @@ export function initializeWorkbench(folder, { log = console.error, requirePeople
       try {
         immediate(db, () => ensureSchema(db));
         ensureSessionIndex(db);
+        ensureCrmFollowIndex(db);
       } finally { db.close(); }
       sqlite = true;
     }

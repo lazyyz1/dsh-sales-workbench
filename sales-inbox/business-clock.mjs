@@ -24,6 +24,16 @@ export function dateInTimezone(value, timezone = businessTimezone) {
   return [parts.year, parts.month, parts.day].join('-');
 }
 
+// 纯日期和无偏移的业务时间沿用字面日期，带偏移的时间按上海时区换日。
+export function crmBusinessDate(value) {
+  if (typeof value !== 'string') return null;
+  const date = value.slice(0, 10);
+  if (!validBusinessDate(date)) return null;
+  if (value === date) return date;
+  if (!/^T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i.test(value.slice(10))) return null;
+  return dateInTimezone(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : value + '+08:00');
+}
+
 export function instantForDate(date, time = '00:00', timezone = businessTimezone) {
   const target = Date.parse(date + 'T' + time + ':00Z');
   let instant = target;

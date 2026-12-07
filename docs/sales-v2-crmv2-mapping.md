@@ -147,7 +147,30 @@ node scripts/migrate-crm-v2.mjs --data-dir <数据目录> --apply --force       
 - `dismiss` 只清除建议，保存最近一次 `suggestionDismissed = { type, signature, at, actorId }`。原阶段、计划和旧时间线保留。
 - 两种决定均在同一条命令审计中记录 `decision`、`signature`、操作人和字段前后值。版本冲突返回 409，非法决定返回 400。
 
-## 九、下一步
+## 九、手机端待办分组和跟进日索引
+
+`sales-inbox/modules/crm-v2/view.mjs` 导出 `actionBucket(crmV2, facts, { now })`。调用方传入同一时刻的毫秒时间戳、Date 或带时区的 ISO 时间，以及 `customerFacts()` 的结果。分组按下表自上而下取首个匹配项。
+
+| 顺序 | 条件 | bucket | reason | dueDate |
+|---|---|---|---|---|
+| 1 | 成交或流失，包括结案后客户再次来信 | P3_CLOSED | terminal_closed | null |
+| 2 | 休眠，唤醒日在未来 / 过去 / 今天或缺失 | P3_CLOSED / P1_OVERDUE / P1_DUE | sleeping_waiting / sleeping_overdue / sleeping_due | 唤醒日，缺失为 null |
+| 3 | 活跃且阶段为 new、没有首次外发；或客户来信晚于最后外发（含只有来信） | P0_URGENT | never_contacted / awaiting_reply | null |
+| 4 | 跟进日早于今天 | P1_OVERDUE | follow_overdue | 跟进日 |
+| 5 | 跟进日等于今天 | P1_DUE | follow_due | 跟进日 |
+| 6 | 其余活跃客户 | P2_WAITING | waiting | 未来跟进日或 null |
+
+- 业务日按 Asia/Shanghai 划分。日期字段支持 `YYYY-MM-DD` 和 ISO 时间，卡片的日期字段及 `dueDate` 统一返回业务日。
+- 联系受限客户仍按表分组。分组结果附带 `contactRestricted: true`，手机端据此禁用“排计划”，客户主动来信仍可触发待回复。
+- `facts` 缺失或 `count === 0` 时，`evidenceCoverage` 为 `none`，第 3 步仅按新客未首联判断。有聊天数据时为 `chat`，收发时间相同不触发待回复。
+- `crmCardView(lead, facts, { now })` 只返回 `id / name / ownerId / stage / terminalType / terminalReason / wakeAt / nextFollowAt / nextStep / grade / tags / contactRestricted / aiPendingSuggestion / actionBucket`。其中 `grade` 为 `sabcGradeView` 的展示对象，`actionBucket` 为完整分组结果。两种投影对未迁移客户均返回 `null`。
+- `bucketOrder` 的顺序是 P0_URGENT、P1_OVERDUE、P1_DUE、P2_WAITING、P3_CLOSED。`bucketCounts(items)` 可统计卡片或分组结果，忽略空投影，始终返回这五个键的数量。
+
+`initializeWorkbench` 在新库和已有 SQLite 库中登记 `crm-v2-follow-index-v1`。索引 `customers_crm_follow` 的第一列为 `owner_id`，第二列为 `COALESCE(json_extract(body, '$.crmV2.nextFollowAt'), json_extract(body, '$.crmV2.wakeAt'))`。查询复用该表达式，优先取跟进日，缺失时取唤醒日。
+
+`sales-inbox/store/index.mjs` 的 `storage.crmFollowDue({ ownerIds, through })` 接受已授权的负责人 ID 数组和含当天的截止业务日，返回 `{ id, version, body }[]`，空数组负责人返回 `[]`。为兼容 ISO 偏移，先用索引查到字面日期比截止日多一天的候选，再按上海业务日过滤。无日期的卡片不出现在此查询中，包括按规则应列为 P1_DUE 的无唤醒日休眠卡。此接口仅查询有日期的到期客户，完整待办分组使用卡片投影。
+
+## 十、下一步
 
 1. **AI 建议写入与采纳 / 忽略命令（本地实现已完成）**，见第八节。
 2. **读侧统一**：`core/leads.mjs:167/219`、`core/index.mjs` 的 `gradeOf / followStatusOf`、日报和雷达改为从 `crmV2` 读（评级显示用 `sabcGradeView`）。这一步会改变旧 PC 的显示，要和同事对齐后再做。
