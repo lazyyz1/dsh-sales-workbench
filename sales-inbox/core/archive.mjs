@@ -10,7 +10,12 @@ export function createArchiveServices({ storage, localChatSources, localWeCom, a
     if (!isCollectorEnabled()) return { disabled: true, status: 409, ...collectorDisabled };
     if (!hostArchiveCollection) return hostArchiveDisabled;
     const drafts = structuredClone(leads);
-    const result = await syncChats({ leads: drafts, archiveHome, fetchImpl, allowedSourceIds: localChatSources() });
+    let result;
+    try { result = await syncChats({ leads: drafts, archiveHome, fetchImpl, allowedSourceIds: localChatSources(), isCollectorEnabled }); }
+    catch (error) {
+      if (error.code === collectorDisabled.code) return { disabled: true, status: 409, ...collectorDisabled };
+      throw error;
+    }
     if (!isCollectorEnabled()) return { disabled: true, status: 409, ...collectorDisabled };
     for (const [index, draft] of drafts.entries()) {
       const previous = leads[index];
@@ -60,7 +65,12 @@ export function createArchiveServices({ storage, localChatSources, localWeCom, a
     }
     if (body.action === 'archive-collect') {
       // 归档页的「采集」：只跑采集，不合并客资
-      const collect = await collectNow({ archiveHome, fetchImpl });
+      let collect;
+      try { collect = await collectNow({ archiveHome, fetchImpl, isCollectorEnabled }); }
+      catch (error) {
+        if (error.code === collectorDisabled.code) return reply(409, collectorDisabled);
+        throw error;
+      }
       let archive = null;
       try { archive = listArchive(archiveHome); } catch { archive = null; }
       let summary = null;

@@ -214,6 +214,51 @@ test('disabled legacy cookie reads, imports, collection reports and archive acti
   assert.deepEqual(await (await enabled.onboard(new Request(deviceUrl), actor)).json(), { source: null });
 });
 
+test('manual archive collection and chat sync stop during service readiness before any collection POST', async () => {
+  for (const action of ['archive-collect', 'sync']) {
+    let enabled = true;
+    const requests = [];
+    const archive = createArchiveServices({ isCollectorEnabled: () => enabled, localChatSources: () => [],
+      async fetchImpl(url, init) {
+        requests.push([url, init.method ?? 'GET']);
+        enabled = false;
+        return Response.json({});
+      } });
+    if (action === 'sync') {
+      const res = await archive.collectLeadChanges([]);
+      assert.deepEqual([res.status, res.code], [409, 'COLLECTOR_DISABLED']);
+    } else {
+      const res = await archive.handleAction({ action });
+      assert.deepEqual([res.status, (await res.json()).code], [409, 'COLLECTOR_DISABLED']);
+    }
+    assert.deepEqual(requests, [['http://127.0.0.1:9812/api/v1/health', 'GET']]);
+  }
+});
+
+test('unupgraded v4 persists the circuit receipt once and disabled business reports stay rejected', async () => {
+  const routes = fixture({ enabled: false }, { heartbeat: () => row });
+  let reported = false, reports = 0;
+  const body = { state: 'circuit-open', circuitBreaker: { tripped: true, reported: false, resetSeq: 0 },
+    uploaded: 0, pendingClaim: 0, pendingRepair: 0, reviewRequired: false };
+  for (let heartbeat = 0; heartbeat < 2; heartbeat++) {
+    const policy = await (await routes.deviceRoute(post('policy'))).json();
+    if (policy.circuitOpen && !reported) {
+      reports++;
+      const res = await routes.deviceRoute(post('report', body));
+      assert.equal(res.status, 200);
+      const receipt = await res.json();
+      assert.deepEqual(receipt, { ok: true, enabled: false, circuitOpen: true, circuitAcknowledged: true, disabled: true });
+      reported = receipt.ok;
+    }
+  }
+  assert.equal(reports, 1);
+  for (const invalid of [{ state: 'ok' }, { state: 'busy' }, { state: 'idle' }, { state: 'archive-start-failed' },
+    { uploaded: 1 }, { firstBackfill: {} }, { messages: [] }, { payload: {} }, { circuitBreaker: { tripped: false } },
+    { circuitBreaker: { tripped: true, messages: [] } }]) {
+    await expectDisabled(await routes.deviceRoute(post('report', { ...body, ...invalid })));
+  }
+});
+
 test('real tripped assistant heartbeats acknowledge a disabled v4 policy without sending reports', async t => {
   const root = mkdtempSync(join(tmpdir(), 'collector-heartbeat-'));
   t.after(() => rmSync(root, { recursive: true, force: true }));

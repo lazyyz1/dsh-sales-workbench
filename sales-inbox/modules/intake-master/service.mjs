@@ -1,11 +1,12 @@
-import { mkdirSync } from 'node:fs';
+import { DatabaseSync } from 'node:sqlite';
+import { existsSync, mkdirSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { RequestError } from '../../core/request-error.mjs';
 import { createFeishuApi } from '../../feishu-api.mjs';
 import { createWeComCallback, decryptWeComCallback } from '../../wecom-callback.mjs';
 import { createWeComContactApi } from '../../wecom-contact-api.mjs';
 import { relationKey, validWeComId, WECOM_DELETE_TRANSFER_SOURCE } from '../shared/contracts.mjs';
-import { openIntakeDatabase } from './schema.mjs';
+import { immediate, openIntakeDatabase } from './schema.mjs';
 import { createIntakeStore } from './store.mjs';
 import { createIntakePublisher, isFeishuWrite } from './publisher.mjs';
 
@@ -17,7 +18,8 @@ function environmentSecret(reference) {
 }
 
 export function createIntakeMasterService({ dataDir = 'data', dbFile = join(dataDir, 'intake-master.sqlite'),
-  fetchImpl = fetch, createWeComApi, createFeishuClient, forwardDirectoryEvent, isUniquePublisher,
+  workbenchDbFile = dbFile === ':memory:' ? null : join(dirname(dbFile), 'workbench.sqlite'),
+  fetchImpl = fetch, createWeComApi, createFeishuClient, forwardDirectoryEvent, isUniquePublisher, hasDepartmentRouting = false,
   requestIntervalMs = 100, decryptSecret = environmentSecret, now = Date.now, logger = console } = {}) {
   if (dbFile !== ':memory:') mkdirSync(dirname(dbFile), { recursive: true });
   const db = openIntakeDatabase(dbFile);
@@ -32,7 +34,28 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
     });
     return { authorized: client.authorized, guardsTransport: true };
   }
-  const publisher = createIntakePublisher({ store, now, logger, isUniquePublisher,
+  function adoptLegacyNotice(row, payload) {
+    const host = new DatabaseSync(workbenchDbFile);
+    let legacy;
+    try {
+      host.exec('PRAGMA busy_timeout=5000');
+      // Serialize this read with the old host's guarded claim, including an uncommitted first attempt.
+      const result = immediate(host, () => host.prepare(
+        "SELECT body FROM documents WHERE namespace='wecom-new-friend-notices' AND key=?").get(row.customer_id));
+      if (result) legacy = JSON.parse(result.body);
+    } finally { host.close(); }
+    if (!Number.isSafeInteger(legacy?.firstAttemptAt) || Date.parse(payload.enteredAt) > legacy.firstAttemptAt) return false;
+    if (legacy.status === 'sent') {
+      return store.markPublished(row.op_key, row.leaseGeneration, { messageId: legacy.messageId });
+    }
+    if (legacy.status === 'needs-review') return store.markNeedsReview(row.op_key, row.leaseGeneration, '旧宿主群通知需要核对');
+    if (legacy.status !== 'sending') return false;
+    const key = store.handoffNoticeReceipt({ ...legacy, corpId: row.corp_id, externalId: row.external_userid, payload });
+    return key === row.op_key;
+  }
+  const publisher = createIntakePublisher({ store, now, logger,
+    hasLegacyNotices: () => Boolean(workbenchDbFile && existsSync(workbenchDbFile)), adoptLegacyNotice,
+    isUniquePublisher: isUniquePublisher ?? store.isM1UniquePublisher,
     createFeishuClient: createFeishuClient ?? feishuFor });
   const members = new Map();
   const clients = new Map();
@@ -62,31 +85,44 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
     const key = corpId + ':' + userId;
     const cached = members.get(key);
     if (cached && cached.until > now()) return cached.profile;
-    let followNameSnapshot = userId;
+    const user = await api.get('/user/get', { userid: userId });
+    if (!user?.name?.trim()) throw new Error('未取得跟进成员资料');
+    const followNameSnapshot = user.name.trim();
+    const department = user.main_department || user.department?.[0];
     let deptName;
-    try {
-      const user = await api.get('/user/get', { userid: userId });
-      followNameSnapshot = user.name?.trim() || userId;
-      const department = user.main_department || user.department?.[0];
-      if (department) deptName = (await api.get('/department/get', { id: department })).department?.name;
-    } catch (error) {
-      // A contact-only application can lack permanent directory or department permissions.
-      if (![48002, 301002, 60011].includes(error.code)) throw error;
+    if (department) {
+      deptName = (await api.get('/department/get', { id: department })).department?.name;
+      if (!deptName) throw new Error('未取得跟进成员部门');
     }
-    const profile = { followNameSnapshot, deptName };
+    const profile = { followNameSnapshot, deptName, departmentKnown: Boolean(deptName) || Array.isArray(user.department) };
     for (const [id, entry] of members) if (entry.until <= now()) members.delete(id);
     if (!members.has(key) && members.size >= 500) members.delete(members.keys().next().value);
     members.set(key, { until: now() + 30 * 60_000, profile });
     return profile;
   }
 
-  async function addedDetails(api, corpId, externalId, userId, requireTime) {
+  const usesDepartmentRouting = corp => Boolean((typeof hasDepartmentRouting === 'function'
+    ? hasDepartmentRouting(corp.corp_id) : hasDepartmentRouting) ||
+    Object.keys(JSON.parse(corp.business_line_routes_json || '{}')?.deptName || {}).length);
+
+  async function addedDetails(api, corp, externalId, userId, allowPendingProfile = false) {
     const detail = await api.detail(externalId);
-    const profile = await memberInfo(api, corpId, userId);
     const follow = detail?.follows?.find(f => f.userid === userId);
-    const seconds = Number(follow?.createtime);
+    if (!follow) throw new Error('外部联系人详情缺少匹配跟进成员');
+    const seconds = Number(follow.createtime);
     const enteredAt = Number.isSafeInteger(seconds) && seconds > 0 ? new Date(seconds * 1000).toISOString() : undefined;
-    if (requireTime && !enteredAt) throw new Error('轮询未取得该跟进关系的添加时间');
+    if (!enteredAt) throw new Error('轮询未取得该跟进关系的添加时间');
+    let profile;
+    try {
+      profile = await memberInfo(api, corp.corp_id, userId);
+      if (usesDepartmentRouting(corp) && !profile.departmentKnown) {
+        members.delete(corp.corp_id + ':' + userId);
+        throw new Error('未确认跟进成员部门');
+      }
+    } catch (error) {
+      if (!allowPendingProfile) throw error;
+      profile = { needsEnrichment: true, hasDepartmentRouting: usesDepartmentRouting(corp) };
+    }
     return { ...profile, remark: follow?.remark, customerName: detail?.name, enteredAt, addWay: follow?.add_way, stateCode: follow?.state || detail?.state };
   }
 
@@ -118,7 +154,7 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
       del_external_contact: source === WECOM_DELETE_TRANSFER_SOURCE ? 'transfer_deleted' : 'deleted_by_staff' }[event.type];
     if (!type) return ack;
     store.recordRelationEvent({ eventKey: id, corpId, externalId, followUserId: memberId, type, source,
-      needsEnrichment: type === 'added' || type === 'profile_edit', customerName: event.name,
+      hasDepartmentRouting: usesDepartmentRouting(corp), needsEnrichment: type === 'added' || type === 'profile_edit', customerName: event.name,
       stateCode: event.state, occurredAt: occurred * 1000 });
     return ack;
   }
@@ -142,7 +178,7 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
         seen.add(key);
         const prev = store.getRelation(corpId, externalId, user);
         if (prev?.friend_status === 'active') continue;
-        const details = await addedDetails(api, corpId, externalId, user, true);
+        const details = await addedDetails(api, corp, externalId, user, true);
         if (prev?.deleted_at && details.enteredAt <= prev.deleted_at) continue;
         additions.push({ ...details, eventKey: 'poll:' + key + ':' + (prev?.relation_epoch ?? 0) + ':' + details.enteredAt,
           type: 'added', corpId, externalId, followUserId: user, occurredAt: prev ? now() : details.enteredAt });
@@ -160,9 +196,9 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
     let failure;
     for (const row of rows) {
       try {
-        const details = await addedDetails(api, corpId, row.external_userid, row.follow_userid, false);
+        const details = await addedDetails(api, corp, row.external_userid, row.follow_userid);
         store.applyEnrichment(row, details);
-      } catch (error) { failure = error; }
+      } catch (error) { store.failedEnrichment(row); failure = error; }
     }
     if (failure) throw failure;
   }
@@ -175,8 +211,13 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
     }
     if (failures.get(id)?.nextPollAllowedAt > now()) return Promise.resolve({ deferred: true });
     const promise = (async () => {
-      const result = scanFirst && await scan(id);
-      await enrich(id);
+      let result, scanError;
+      try { if (scanFirst) result = await scan(id); } catch (error) { scanError = error; }
+      try { await enrich(id); } catch (error) {
+        if (scanError) throw new AggregateError([scanError, error], scanError.message + ' / ' + error.message);
+        throw error;
+      }
+      if (scanError) throw scanError;
       failures.delete(id);
       return result;
     })().catch(error => {
@@ -199,7 +240,7 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
           const result = await forwardDirectoryEvent({ ...JSON.parse(row.payload_json), id: row.event_id, type: row.event_type,
             eventId: row.event_id, eventType: row.event_type, userid: row.member_id, occurredAt: row.occurred,
             corpId: row.corp_id, memberId: row.member_id, occurred: row.occurred });
-          if (result === false || result?.ok === false) throw new Error('宿主未确认离职事件');
+          if (result?.ok !== true || result.eventId !== row.event_id) throw new Error('宿主未确认离职事件');
           store.markDirectoryEvent(row.event_id, { ok: true });
         } catch (error) {
           store.markDirectoryEvent(row.event_id, { ok: false, error: error.message });

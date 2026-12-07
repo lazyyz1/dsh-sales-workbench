@@ -95,7 +95,7 @@ export const API_CONTRACTS = Object.freeze([
 ]);
 
 export const INTAKE_EVENT_TYPES = Object.freeze([
-  'added', 're_added', 'deleted_by_customer', 'deleted_by_staff', 'transfer_deleted', 'owner_changed', 'transfer_fail',
+  'added', 're_added', 'deleted_by_customer', 'deleted_by_staff', 'transfer_deleted', 'owner_changed', 'transfer_fail', 'profile_updated',
 ]);
 export const WECOM_DELETE_TRANSFER_SOURCE = 'DELETE_BY_TRANSFER';
 export const FRIEND_STATUSES = Object.freeze(['active', 'deleted_by_customer', 'deleted_by_staff', 'transferred', 'unknown_missing']);

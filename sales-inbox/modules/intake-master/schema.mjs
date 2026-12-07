@@ -1,7 +1,11 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { types } from 'node:util';
 import { FRIEND_STATUSES, PUBLISH_STATUSES } from '../shared/contracts.mjs';
+
+export function prefixHash(previous, seq, eventKey) {
+  return createHash('sha256').update((previous || 'GENESIS') + '|' + seq + '|' + eventKey).digest('hex');
+}
 
 export function immediate(db, fn) {
   if (types.isAsyncFunction(fn)) throw new TypeError('SQLite transaction must be synchronous');
@@ -62,6 +66,14 @@ export function openIntakeDatabase(file = 'intake-master.sqlite') {
         );
         CREATE INDEX IF NOT EXISTS publish_due ON publish_receipts(status,next_attempt_at);
         CREATE INDEX IF NOT EXISTS publish_customer ON publish_receipts(corp_id,customer_id,kind);
+        CREATE TABLE IF NOT EXISTS intake_customer_state (
+          corp_id TEXT NOT NULL, external_id TEXT NOT NULL, primary_owner TEXT, ledger_version INTEGER NOT NULL,
+          updated_at TEXT NOT NULL, PRIMARY KEY(corp_id,external_id)
+        );
+        CREATE TABLE IF NOT EXISTS publisher_authority (
+          corp_id TEXT NOT NULL, target_key TEXT NOT NULL, owner TEXT NOT NULL, updated_at INTEGER NOT NULL,
+          PRIMARY KEY(corp_id,target_key)
+        );
         CREATE TABLE IF NOT EXISTS host_forward_queue (
           event_id TEXT PRIMARY KEY, corp_id TEXT NOT NULL, event_type TEXT NOT NULL, member_id TEXT NOT NULL,
           occurred INTEGER NOT NULL, payload_json TEXT NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
@@ -74,15 +86,42 @@ export function openIntakeDatabase(file = 'intake-master.sqlite') {
         CREATE TABLE IF NOT EXISTS master_meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
       `);
       for (const [table, columns] of Object.entries({
-        intake_ledger: { needs_enrichment: 'INTEGER NOT NULL DEFAULT 0', remark: 'TEXT', profile_version: 'INTEGER NOT NULL DEFAULT 0' },
-        intake_events: { state_changed: 'INTEGER NOT NULL DEFAULT 1' },
-        publish_receipts: { lease_generation: 'INTEGER NOT NULL DEFAULT 0', claimed_at: 'INTEGER' },
+        intake_ledger: { enrichment_failures: 'INTEGER NOT NULL DEFAULT 0', needs_enrichment: 'INTEGER NOT NULL DEFAULT 0', remark: 'TEXT', profile_version: 'INTEGER NOT NULL DEFAULT 0' },
+        intake_events: { prefix_hash: "TEXT NOT NULL DEFAULT ''", state_changed: 'INTEGER NOT NULL DEFAULT 1' },
+        publish_receipts: { awaiting_enrichment: 'INTEGER NOT NULL DEFAULT 0', ledger_version: 'INTEGER NOT NULL DEFAULT 0', lease_generation: 'INTEGER NOT NULL DEFAULT 0', claimed_at: 'INTEGER' },
       })) {
         const names = new Set(db.prepare('PRAGMA table_info(' + table + ')').all().map(row => row.name));
         for (const [name, definition] of Object.entries(columns)) {
-          if (!names.has(name)) db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + name + ' ' + definition);
+          if (names.has(name)) continue;
+          db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + name + ' ' + definition);
+          if (name === 'awaiting_enrichment') {
+            db.exec(`UPDATE publish_receipts AS r SET awaiting_enrichment=1 WHERE kind='group_notice'
+              AND first_attempt_at IS NULL AND status IN ('pending','sending') AND EXISTS (
+                SELECT 1 FROM intake_ledger l JOIN wecom_corps c USING(corp_id)
+                WHERE l.corp_id=r.corp_id AND l.external_userid=r.external_userid AND l.needs_enrichment=1
+                AND l.follow_userid=json_extract(r.payload_json,'$.followUserId')
+                AND l.relation_epoch=json_extract(r.payload_json,'$.relationEpoch')
+                AND EXISTS (SELECT 1 FROM json_each(c.business_line_routes_json,'$.deptName')))`);
+          }
         }
       }
+      if (db.prepare("SELECT 1 FROM intake_events WHERE prefix_hash='' LIMIT 1").get()) {
+        db.exec('DROP TRIGGER events_no_update');
+        const save = db.prepare('UPDATE intake_events SET prefix_hash=? WHERE seq=?');
+        let previous = '';
+        for (const row of db.prepare('SELECT seq,event_key FROM intake_events ORDER BY seq').iterate()) {
+          previous = prefixHash(previous, row.seq, row.event_key);
+          save.run(previous, row.seq);
+        }
+        db.exec(`CREATE TRIGGER events_no_update BEFORE UPDATE ON intake_events
+          BEGIN SELECT RAISE(ABORT,'intake_events is append-only'); END`);
+      }
+      db.exec(`INSERT OR IGNORE INTO intake_customer_state
+        SELECT corp_id,external_userid,(SELECT follow_userid FROM intake_ledger a
+          WHERE a.corp_id=l.corp_id AND a.external_userid=l.external_userid AND a.friend_status='active'
+          ORDER BY entered_at,follow_userid LIMIT 1),0,max(updated_at)
+        FROM intake_ledger l GROUP BY corp_id,external_userid;
+        CREATE INDEX IF NOT EXISTS publish_serial ON publish_receipts(corp_id,target_key,external_userid,status,next_attempt_at)`);
       db.exec('CREATE TABLE IF NOT EXISTS intake_deliveries(event_key TEXT PRIMARY KEY)');
       const init = db.prepare('INSERT OR IGNORE INTO master_meta(key,value) VALUES (?,?)');
       init.run('instance_epoch', randomUUID());

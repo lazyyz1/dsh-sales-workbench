@@ -66,8 +66,9 @@ export function createNewFriendNotices({ storage, readConfig, loadLeads, recordL
       lead.feishuSync === '已同步' && Date.parse(lead.enteredAt) >= cutoff && Date.parse(imported?.at) >= cutoff;
   }
 
-  function claim(lead, chatId, url) {
+  function claim(lead, chatId, url, active) {
     return storage.transaction(() => {
+      if (isManagedByIntakeMaster(lead, { ...active, chatId })) return null;
       const previous = records.get(lead.id);
       if (closed(previous?.status)) return null;
       const at = now();
@@ -85,8 +86,8 @@ export function createNewFriendNotices({ storage, readConfig, loadLeads, recordL
     });
   }
 
-  async function deliver(lead, chatId, url) {
-    const attempt = claim(lead, chatId, url);
+  async function deliver(lead, chatId, url, active) {
+    const attempt = claim(lead, chatId, url, active);
     if (!attempt) return;
     try {
       const messageId = await send({ chatId, text: attempt.text, idempotencyKey: attempt.idempotencyKey });
@@ -109,12 +110,12 @@ export function createNewFriendNotices({ storage, readConfig, loadLeads, recordL
         const current = config();
         if (stopped() || !current || current.chatId !== active.chatId ||
             current.cutoff !== active.cutoff || current.targetKey !== active.targetKey) break;
-        if (isManagedByIntakeMaster(lead, active) || !eligible(lead, active.cutoff) || closed(records.get(lead.id)?.status) || !ownerEligible(lead)) continue;
+        if (!eligible(lead, active.cutoff) || closed(records.get(lead.id)?.status) || !ownerEligible(lead)) continue;
         const lineChat = route(lead);
         const chatId = validChatId(lineChat) ? lineChat : active.chatId;
-        if (!validChatId(chatId)) continue;
+        if (!validChatId(chatId) || isManagedByIntakeMaster(lead, { ...active, chatId })) continue;
         const url = recordLink(lead.id);
-        if (url) await deliver(lead, chatId, url);
+        if (url) await deliver(lead, chatId, url, active);
       }
     } finally { running = false; }
   }

@@ -7,6 +7,19 @@ import { requestPeer } from './trusted-web.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
 
+// v4 includes its idle counters alongside the breaker. Accept only its control envelope.
+const circuitReportFields = new Set(['action', 'state', 'collectorProtocolVersion', 'uploaded', 'pendingClaim',
+  'reviewRequired', 'pendingRepair', 'manualRunId', 'wecomVersion', 'circuitBreaker']);
+const breakerFields = new Set(['tripped', 'reported', 'resetSeq', 'reason', 'detail', 'wecomVersion', 'previousVersion', 'trippedAt']);
+function isCircuitAcknowledgement(body) {
+  const breaker = body.circuitBreaker;
+  return body.action === 'report' && body.state === 'circuit-open' && breaker?.tripped === true &&
+    (body.uploaded ?? 0) === 0 && (body.pendingClaim ?? 0) === 0 &&
+    Object.entries(body).every(([key, value]) => circuitReportFields.has(key) &&
+      (key === 'circuitBreaker' || value === null || typeof value !== 'object')) &&
+    Object.entries(breaker).every(([key, value]) => breakerFields.has(key) && typeof value !== 'object');
+}
+
 export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWeCom, readSyncConfig, firstResponse, firstBackfill, dailyCutoff, now }) {
   function collectorPolicyConfig() {
     const settings = normalizeCollectorSettings(readSyncConfig());
@@ -47,7 +60,12 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
     if (body?.action === 'begin') return json(devices.begin(body, requestPeer(request)));
     if (body?.action === 'claim') return json(devices.claim(body));
     const auth = devices.authenticate(request.headers.get('authorization'));
-    if (['onboard', 'verify', 'report'].includes(body?.action) && !collectorPolicyConfig().enabled) return json(disabledCollector, 409);
+    if (['onboard', 'verify', 'report'].includes(body?.action) && !collectorPolicyConfig().enabled) {
+      if (isCircuitAcknowledgement(body)) {
+        return json({ ok: true, enabled: false, circuitOpen: true, circuitAcknowledged: true, disabled: true });
+      }
+      return json(disabledCollector, 409);
+    }
     const mismatch = wecomBindingStatus(auth.person) === 'mismatch';
     if (body?.action === 'onboard') {
       const { payload } = body;

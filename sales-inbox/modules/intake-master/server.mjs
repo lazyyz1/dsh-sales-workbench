@@ -91,8 +91,20 @@ export function createIntakeMasterHttpServer({ service, internalToken, internalS
   return server;
 }
 
+export function createStandaloneIntakeService({ args = process.argv.slice(2), env = process.env, ...options } = {}) {
+  const flag = args.findIndex(arg => arg === '--owned-corps' || arg.startsWith('--owned-corps='));
+  const list = flag < 0 ? env.DSH_SALES_INTAKE_OWNED_CORPS :
+    args[flag] === '--owned-corps' ? args[flag + 1] : args[flag].slice('--owned-corps='.length);
+  if (flag >= 0 && !list) throw new TypeError('Missing --owned-corps value');
+  const ids = list?.split(',').map(id => id.trim()).filter(Boolean) ?? [];
+  if (!ids.every(validWeComId)) throw new TypeError('Invalid --owned-corps value');
+  const service = createIntakeMasterService({ dataDir: env.INTAKE_DATA_DIR, dbFile: env.INTAKE_DB_FILE, ...options });
+  for (const id of ids) service.store.setPublisherOwner(id, '*', 'm1', { ifAbsent: true });
+  return service;
+}
+
 if (import.meta.main) {
-  const service = createIntakeMasterService({ dataDir: process.env.INTAKE_DATA_DIR, dbFile: process.env.INTAKE_DB_FILE });
+  const service = createStandaloneIntakeService();
   const server = createIntakeMasterHttpServer({ service, internalToken: process.env.INTAKE_INTERNAL_TOKEN,
     takeoverMode: process.argv.includes('--takeover') || undefined,
     host: process.env.INTAKE_HOST || '127.0.0.1', port: Number(process.env.DSH_SALES_INTAKE_PORT || process.env.INTAKE_PORT || 8091) });

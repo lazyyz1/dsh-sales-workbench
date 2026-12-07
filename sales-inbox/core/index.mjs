@@ -1,3 +1,5 @@
+import { DatabaseSync } from 'node:sqlite';
+import { hasPublisherAuthority } from '../modules/intake-master/store.mjs';
 import { existsSync, mkdirSync } from 'node:fs';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -98,6 +100,22 @@ const projectionReads = new Set([
   ...['boss-board', 'boss-board-sales', 'chat', 'customers', 'daily', 'followup', 'knowledge', 'setup', 'session-info']
     .map(endpoint => '/sales/team-api/' + endpoint),
 ]);
+
+export function createLegacyPublisherGuard(readSyncConfig, initial, defaultFile) {
+  return (lead, target) => {
+    const corpId = lead.wecom?.corpId;
+    if (!corpId) return false;
+    const current = readSyncConfig().intakeMaster ?? initial;
+    if (current?.ownedCorpIds?.includes(corpId)) return true;
+    const file = current?.dbFile ?? defaultFile;
+    if (!file || !existsSync(file)) return false;
+    const db = new DatabaseSync(file, { readOnly: true });
+    try {
+      if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='publisher_authority'").get()) return false;
+      return hasPublisherAuthority(db, corpId, target.chatId ?? JSON.stringify([target.base, target.table]));
+    } finally { db.close(); }
+  };
+}
 
 export function createWorkbenchCore({ dataDir: folder, config = {}, clock = globalThis, fetch: rawFetch = globalThis.fetch, logger = console } = {}) {
   if (!folder) throw new Error('DSH_SALES_LAB_DATA is required for the sales workbench');
@@ -283,8 +301,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     return firstBackfill.dailyAllowed(companyIdentity()?.tenantKey, person, date, dateFor,
       hostArchiveCollection, () => dailyCollection(person)?.paired === true);
   }
-  const ownedCorps = new Set(config.intakeMaster?.ownedCorpIds ?? []);
-  const isManagedByIntakeMaster = lead => ownedCorps.has(lead.wecom?.corpId);
+  const isManagedByIntakeMaster = createLegacyPublisherGuard(readSyncConfig, config.intakeMaster,
+    sourceEnv.INTAKE_DB_FILE || join(folder, 'intake-master.sqlite'));
   const isCollectorEnabled = () => readSyncConfig().collector?.enabled !== false;
   const localWeCom = createLocalWeComChats(folder, { isCollectorEnabled,
     storage, now, onClaimChanged: firstBackfill.claimChanged, trackDossier: true, corpId: () => readSyncConfig().corpId,

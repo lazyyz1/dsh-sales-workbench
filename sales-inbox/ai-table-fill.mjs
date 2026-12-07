@@ -213,8 +213,14 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
       throw new Error('客户跟进总表缺少客户编号列');
     }
     if (stopped()) return 0;
+    const current = new Map(load().map(lead => [lead.id, lead]));
+    records = records.filter(record => {
+      const lead = current.get(record.id ?? record.fields.客户编号);
+      return lead && !isManagedByIntakeMaster(lead, config);
+    });
+    if (!records.length) return 0;
     const body = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/records/${action}`,
-      { method: 'POST', payload: { records: records.map(record => ({ ...record,
+      { method: 'POST', payload: { records: records.map(record => ({ ...(record.record_id && { record_id: record.record_id }),
         fields: Object.fromEntries(Object.entries(record.fields).map(([name, value]) => [aiTableColumn(config.fieldMap, name), value])
           .filter(([name]) => !columns || columns.has(name))),
       })) } });
@@ -307,7 +313,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
             const lead = current.get(record.id);
             if (lead) Object.assign(record.fields, { 负责销售: clip(lead.owner?.name, 50), 移交记录: transferText(lead) });
           }
-          report.written += await writeBatch(app, config, 'batch_update', batch.map(({ record_id, fields }) => ({ record_id, fields })), cancelled);
+          report.written += await writeBatch(app, config, 'batch_update', batch, cancelled);
         });
       }
       report.finishedAt = new Date(now()).toISOString();
@@ -356,7 +362,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
         throw error;
       }
       if (cancelled()) return;
-      const ownerUpdates = moved.filter(lead => rows.has(lead.id)).map(lead => ({ record_id: rows.get(lead.id),
+      const ownerUpdates = moved.filter(lead => rows.has(lead.id)).map(lead => ({ id: lead.id, record_id: rows.get(lead.id),
         fields: { 负责销售: clip(lead.owner?.name, 50), 移交记录: transferText(lead) } }));
       for (let index = 0; index < ownerUpdates.length && !cancelled(); index += 100) {
         const batch = ownerUpdates.slice(index, index + 100);

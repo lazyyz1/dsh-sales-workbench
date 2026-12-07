@@ -360,9 +360,11 @@ test('only distinct changed customer deletions contribute to the rolling spike, 
   for (let i = 0; i < 8; i++) {
     monitor.recordEvent({ ...event, type: 're_added' });
     assert.equal(monitor.recordEvent(event).status, 'healthy');
+    monitor.recordEvent({ ...event, type: 'added', stateChanged: false });
     monitor.recordEvent({ ...event, stateChanged: false, externalId: 'ignored' + i });
   }
   const summary = monitor.summarize();
+  assert.equal(summary.items[0].dailyAdded, 9);
   assert.equal(summary.items[0].dailyDeletedByCustomer, 8);
   assert.equal(summary.items[0].singleDeleteRate, 1 / 9);
   monitor.recordEvent({ ...event, corpId: 'wwOther', type: 'added' });

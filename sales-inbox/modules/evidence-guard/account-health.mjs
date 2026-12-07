@@ -157,7 +157,7 @@ export function createAccountHealthMonitor(db, { thresholds = {}, now = Date.now
     registerAccount: ({ corpId, userid, registeredAt = null }) => update({ corpId, userid, registeredAt }),
     recordEvent(event) {
       if (!INTAKE_EVENT_TYPES.includes(event.type)) throw new TypeError('无效的账号事件');
-      if (event.stateChanged === false && ['deleted_by_customer', 'deleted_by_staff', 'transfer_deleted'].includes(event.type)) return;
+      if (event.stateChanged === false) return;
       return update(event);
     },
     summarize, summarizeHealth: summarize, retryPendingAlerts: delivery.retryPendingAlerts,

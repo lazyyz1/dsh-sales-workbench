@@ -106,7 +106,7 @@ test('published vocabulary, limits and nested contract records are immutable', (
   assert.deepEqual(contracts.MOBILE_ERROR_CODES, Object.fromEntries(errors.map(code => [code, code])));
   assert.equal(contracts.CRM_V2_SCHEMA_VERSION, 2);
   const vocabulary = {
-    INTAKE_EVENT_TYPES: ['added', 're_added', 'deleted_by_customer', 'deleted_by_staff', 'transfer_deleted', 'owner_changed', 'transfer_fail'],
+    INTAKE_EVENT_TYPES: ['added', 're_added', 'deleted_by_customer', 'deleted_by_staff', 'transfer_deleted', 'owner_changed', 'transfer_fail', 'profile_updated'],
     FRIEND_STATUSES: ['active', 'deleted_by_customer', 'deleted_by_staff', 'transferred', 'unknown_missing'],
     PUBLISH_STATUSES: ['pending', 'sent', 'needs-review'],
     CRM_STAGES: ['new', 'contacting', 'proposal', 'appointed', 'won', 'sleeping', 'lost'],

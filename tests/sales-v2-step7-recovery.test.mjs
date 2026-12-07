@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
@@ -241,14 +241,21 @@ test('standard three-database backup and restore rotates the staged epoch and pr
   const manifest = await backupWorkbench(root, snapshot);
   assert.deepEqual(Object.keys(manifest.databases).sort(), [...databaseFiles, ...optionalDatabaseFiles].sort());
   assert.deepEqual(await verifyBackup(snapshot), manifest);
+  const sourceBytes = readFileSync(join(snapshot, 'manifest.json'));
   const epochs = new Set([store.getInstanceEpoch()]);
   for (const dest of ['restore1', 'restore2']) {
-    assert.deepEqual(await restoreWorkbench(snapshot, join(root, dest)), manifest);
+    const destination = join(root, dest);
+    const restoredManifest = await restoreWorkbench(snapshot, destination);
+    assert.deepEqual(await verifyBackup(destination), restoredManifest);
+    assert.equal(restoredManifest.createdAt, manifest.createdAt);
+    for (const file of databaseFiles) assert.deepEqual(restoredManifest.databases[file], manifest.databases[file]);
+    assert.notEqual(restoredManifest.databases['intake-master.sqlite'].sha256, manifest.databases['intake-master.sqlite'].sha256);
     const restored = master(open(join(dest, 'intake-master.sqlite'), openIntakeDatabase));
     assert.deepEqual(restored.listEventsAfter().events, store.listEventsAfter().events);
     epochs.add(restored.getInstanceEpoch());
   }
   assert.equal(epochs.size, 3);
+  assert.deepEqual(readFileSync(join(snapshot, 'manifest.json')), sourceBytes);
   assert.deepEqual(await verifyBackup(snapshot), manifest);
 });
 
@@ -319,4 +326,32 @@ test('old consumer schema replays its saved receipts once to establish a verifie
   const restart = cards(db, store);
   await restart.syncOnce();
   assert.deepEqual(restart.fetched, [2]);
+});
+
+test('same epoch raw rollback from a,b,c to a,x,c,d replays the replaced prefix', async t => {
+  const { root, open } = workspace(t);
+  const main = open('main.sqlite');
+  let source = open('master.sqlite', openIntakeDatabase);
+  let store = master(source);
+  add(store, 'a');
+  const live = join(root, 'master.sqlite'), snapshot = join(root, 'raw.sqlite');
+  source.close();
+  copyFileSync(live, snapshot);
+  source = open('master.sqlite', openIntakeDatabase);
+  store = master(source);
+  add(store, 'b', 'c');
+  const before = await cards(main, store).syncOnce();
+  source.close();
+  copyFileSync(snapshot, live);
+  store = master(open('master.sqlite', openIntakeDatabase));
+  add(store, 'x', 'c', 'd');
+  const page = store.listEventsAfter(3, 2, { checkpointSeq: 3 });
+  assert.equal(page.instanceEpoch, before.instance_epoch);
+  assert.equal(page.checkpointEventKey, before.last_event_key);
+  assert.notEqual(page.checkpointPrefixHash, before.last_prefix_hash);
+  const consumer = cards(main, store);
+  await consumer.syncOnce();
+  assert.deepEqual(consumer.fetched, [3, 0, 2]);
+  assert.deepEqual(consumer.applied, ['x', 'd']);
+  assert.equal(consumer.state().last_prefix_hash, page.events[0].prefixHash);
 });

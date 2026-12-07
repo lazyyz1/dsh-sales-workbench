@@ -1,9 +1,9 @@
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, renameSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, renameSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { basename, dirname, join, resolve } from 'node:path';
 import { discardBackup } from './backup.mjs';
-import { readBackupManifest, invoked, manifestName, regularFile, verifyBackup } from './verify.mjs';
+import { inspectDatabase, readBackupManifest, invoked, manifestName, regularFile, verifyBackup } from './verify.mjs';
 
 export async function restoreWorkbench(source, destination) {
   const dest = resolve(destination);
@@ -28,10 +28,13 @@ export async function restoreWorkbench(source, destination) {
     if (Object.hasOwn(manifest.databases, 'intake-master.sqlite')) {
       const db = new DatabaseSync(join(stage, 'intake-master.sqlite'));
       try {
-        if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='master_meta'").get()) {
-          db.prepare("INSERT OR REPLACE INTO master_meta(key,value) VALUES ('instance_epoch',?)").run(randomUUID());
-        }
+        db.exec('CREATE TABLE IF NOT EXISTS master_meta(key TEXT PRIMARY KEY, value TEXT NOT NULL)');
+        db.prepare("INSERT OR REPLACE INTO master_meta(key,value) VALUES ('instance_epoch',?)").run(randomUUID());
+        db.exec('PRAGMA journal_mode=DELETE');
       } finally { db.close(); }
+      manifest.databases['intake-master.sqlite'] = await inspectDatabase(join(stage, 'intake-master.sqlite'));
+      writeFileSync(join(stage, manifestName), JSON.stringify(manifest, null, 2) + '\n', { flush: true });
+      await verifyBackup(stage);
     }
     checkDestination();
     renameSync(stage, dest);

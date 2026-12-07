@@ -7,7 +7,8 @@ const ways = { 0: '未知来源', 1: '扫描二维码', 2: '搜索手机号', 3:
   5: '手机通讯录', 6: '微信联系人', 8: '第三方应用', 9: '搜索邮箱', 10: '视频号添加' };
 export function isFeishuWrite(path, method = 'GET') {
   const endpoint = path.split('?')[0];
-  return method !== 'GET' && !endpoint.endsWith('/records/search') && !endpoint.endsWith('/tenant_access_token/internal');
+  return (method === 'POST' && /\/(records(?:\/batch_(?:create|update))?|im\/v1\/messages)$/.test(endpoint)) ||
+    (method === 'PUT' && /\/records\/[^/]+$/.test(endpoint));
 }
 
 const way = n => ways[n] ?? '企微添加方式 ' + n;
@@ -61,7 +62,7 @@ function notice(p, id) {
     ...(p.stateCode ? ['渠道活码 state　' + plain(p.stateCode)] : []), '查看客资　' + url.href].join('\n');
 }
 
-export function createIntakePublisher({ store, createFeishuClient, isUniquePublisher = () => false, now = Date.now, logger = console }) {
+export function createIntakePublisher({ store, createFeishuClient, hasLegacyNotices, adoptLegacyNotice, isUniquePublisher = () => false, now = Date.now, logger = console }) {
   const verified = new Set();
   let draining;
   async function deliver(row) {
@@ -76,7 +77,8 @@ export function createIntakePublisher({ store, createFeishuClient, isUniquePubli
       }
       if (!store.ownsLease(key, generation)) throw new Error('发布租约已失效');
       const at = now();
-      if (firstAttempt != null && at - firstAttempt >= HARD_CONSTRAINTS.feishuIdempotencyWindowMs) {
+      if (at >= row.next_attempt_at) throw new Error('发布租约已失效');
+      if (write && firstAttempt != null && at - firstAttempt >= HARD_CONSTRAINTS.feishuIdempotencyWindowMs) {
         store.markNeedsReview(key, generation);
         throw new Error('飞书幂等窗口已到期');
       }
@@ -87,8 +89,12 @@ export function createIntakePublisher({ store, createFeishuClient, isUniquePubli
       }
     }
     try {
-      let id = store.getCustomerRecordId(row.corp_id, row.customer_id, p.tableKey);
-      if (row.kind !== 'bitable_create' && !id) {
+      if (row.kind === 'group_notice' && row.first_attempt_at === null && hasLegacyNotices?.()) {
+        await beforeRequest();
+        if (adoptLegacyNotice(row, p)) return;
+      }
+      let id = p.tableKey ? store.getCustomerRecordId(row.corp_id, row.customer_id, p.tableKey) : null;
+      if (row.kind !== 'bitable_create' && !id && !(row.kind === 'group_notice' && p.text)) {
         store.deferReceipt(key, generation, '等待表格行回执');
         return;
       }
@@ -101,7 +107,7 @@ export function createIntakePublisher({ store, createFeishuClient, isUniquePubli
       };
       if (row.kind === 'group_notice') {
         const { data } = await feishu('/im/v1/messages?receive_id_type=chat_id', { method: 'POST', payload: {
-          receive_id: row.target_key, msg_type: 'text', uuid: row.idempotency_uuid, content: JSON.stringify({ text: notice(p, id) }),
+          receive_id: row.target_key, msg_type: 'text', uuid: row.idempotency_uuid, content: JSON.stringify({ text: p.text ?? notice(p, id) }),
         } });
         if (!/^om_[A-Za-z0-9_-]+$/.test(data?.message_id ?? '')) throw new Error('飞书未确认群消息');
         store.markPublished(key, generation, { recordId: id, messageId: data.message_id });

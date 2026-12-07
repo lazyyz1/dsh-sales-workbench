@@ -6,6 +6,7 @@ import { createServer } from 'node:http';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { HARD_CONSTRAINTS, validateIntakeEvent } from '../sales-inbox/modules/shared/contracts.mjs';
+import { createLegacyPublisherGuard } from '../sales-inbox/core/index.mjs';
 import { startWorkbenchServer } from '../sales-inbox/server.mjs';
 import { createAiTableFill } from '../sales-inbox/ai-table-fill.mjs';
 import { createNewFriendNotices } from '../sales-inbox/wecom-new-friend-notices.mjs';
@@ -13,7 +14,7 @@ import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { immediate, openIntakeDatabase } from '../sales-inbox/modules/intake-master/schema.mjs';
 import { createIntakeMasterService } from '../sales-inbox/modules/intake-master/service.mjs';
-import { createIntakeMasterHttpServer } from '../sales-inbox/modules/intake-master/server.mjs';
+import { createIntakeMasterHttpServer, createStandaloneIntakeService } from '../sales-inbox/modules/intake-master/server.mjs';
 
 const start = Date.parse('2026-11-01T00:00:00Z');
 const key = Buffer.alloc(32, 7);
@@ -57,6 +58,7 @@ function fixture(t, options = {}) {
     const path = url.pathname;
     const body = init.body && JSON.parse(init.body);
     calls.push({ path, method: init.method, body, query: url.searchParams });
+    await controls.beforeResponse?.(path, init);
     if (path.endsWith('/tenant_access_token/internal')) return Response.json({ code: 0, tenant_access_token: 'token', expire: 7200 });
     if (path.endsWith('/fields') && init.method === 'GET') {
       return ok({ has_more: false, items: columns.map(field_name => ({ field_name })) });
@@ -99,9 +101,9 @@ function fixture(t, options = {}) {
       if (path === '/department/get') return { department: { name: '销售一部' } };
       throw new Error('Unexpected WeCom API ' + path);
     },
-    async detail() { return { name: '林女士', follows: [{ userid: 'seller', createtime: at / 1000, add_way: 1, state: 'detail-state' }] }; },
+    async detail(externalId) { return { name: '林女士', follows: [{ userid: ({ bossCustomer: 'boss', deptContact: 'sellerB' })[externalId] ?? 'seller', createtime: at / 1000, add_way: 1, state: 'detail-state' }] }; },
   };
-  const make = () => createIntakeMasterService({ dbFile, fetchImpl, now, requestIntervalMs: 0, logger: {}, decryptSecret: v => v,
+  const make = () => (options.serviceFactory ?? createIntakeMasterService)({ dbFile, fetchImpl, now, requestIntervalMs: 0, logger: {}, decryptSecret: v => v,
     createWeComApi: () => api, isUniquePublisher: () => controls.unique, ...options });
   let service = make();
   service.store.upsertCorp(corp);
@@ -111,7 +113,7 @@ function fixture(t, options = {}) {
     db.close();
     rmSync(dir, { recursive: true, force: true });
   });
-  const f = { dir, enrich: () => service.enrichPending(corp.corp_id), get s() { return service; }, db, now, advance: ms => { at += ms; }, api, calls, controls, wecomCalls,
+  const f = { dir, make, enrich: () => service.enrichPending(corp.corp_id), get s() { return service; }, db, now, advance: ms => { at += ms; }, api, calls, controls, wecomCalls,
     records, notices, columns, async restart() { await service.close(); service = make(); },
     async send(type, fields) {
       const { query, options } = callback(type, at, fields);
@@ -133,7 +135,7 @@ test('independent schema, atomic sync writes, append-only stream and replay', t 
   assert.equal(f.db.prepare('PRAGMA journal_mode').get().journal_mode, 'wal');
   assert.equal(f.db.prepare('PRAGMA foreign_keys').get().foreign_keys, 1);
   assert.equal(f.db.prepare('PRAGMA busy_timeout').get().timeout, 5000);
-  assert.equal(f.db.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").get().n, 8);
+  assert.equal(f.db.prepare("SELECT count(*) n FROM sqlite_schema WHERE type='table' AND name NOT LIKE 'sqlite_%'").get().n, 10);
   assert.throws(() => immediate(f.db, async () => {}), /synchronous/);
   assert.throws(() => immediate(f.db, () => {
     f.db.exec("INSERT INTO master_meta VALUES ('rollback','1')");
@@ -367,6 +369,7 @@ test('directory callback ACK persists exactly one host event, retries across res
   const f = fixture(t, { forwardDirectoryEvent: async e => {
     delivered.push(e);
     if (delivered.length === 1) throw new Error('host offline');
+    return { ok: true, eventId: e.eventId };
   } });
   await f.send('delete_user');
   await f.send('delete_user');
@@ -455,6 +458,8 @@ test('HTTP loopback token, ascending feed, default and named signed routes, heal
     const checked = await (await fetch(feed + '?after_seq=2&checkpoint_seq=1', auth)).json();
     assert.deepEqual([checked.checkpointSeq, checked.checkpointEventKey, checked.events.length], [1, page.events[0].eventKey, 0]);
     assert.equal(next.checkpointEventKey, page.events[0].eventKey);
+    assert.equal(checked.checkpointPrefixHash, page.events[0].prefixHash);
+    assert.match(checked.checkpointPrefixHash, /^[0-9a-f]{64}$/);
     assert.equal((await fetch(feed + '?checkpoint_seq=-1', auth)).status, 400);
     assert.equal(page.events[0].corpId, second);
     assert.equal(next.events[0].corpId, corp.corp_id);
@@ -553,7 +558,8 @@ test('signed add ACK persists immediately, enrichment coalesces and a signed edi
   f.api.get = async path => path.endsWith('follow_user_list') ? { follow_user: ['seller'] } : { external_userid: ['contact'] };
   await f.s.pollCorp(corp.corp_id);
   assert.equal(relation().remark, '已改备注');
-  assert.equal(f.s.store.watermark(), 1);
+  assert.deepEqual(f.s.store.listEventsAfter().events.map(e => [e.type, e.customerName]),
+    [['added', null], ['profile_updated', '初始'], ['profile_updated', '已改']]);
   await f.drain();
   assert.equal(f.records[0].fields.客户, '已改');
   assert.equal(f.notices.length, 1);
@@ -695,7 +701,12 @@ test('an edit that corrects entry time reselects the primary owner, breaking tie
 test('existing M1 ledger, stream and pending receipts survive repeated schema upgrades', async t => {
   const f = fixture(t);
   f.record('legacy');
-  f.db.exec(`ALTER TABLE publish_receipts DROP COLUMN lease_generation;
+  f.db.exec(`DROP TABLE intake_customer_state;
+    DROP TABLE publisher_authority;
+    ALTER TABLE intake_events DROP COLUMN prefix_hash;
+    ALTER TABLE publish_receipts DROP COLUMN awaiting_enrichment;
+    ALTER TABLE publish_receipts DROP COLUMN ledger_version;
+    ALTER TABLE publish_receipts DROP COLUMN lease_generation;
     ALTER TABLE publish_receipts DROP COLUMN claimed_at;
     ALTER TABLE intake_ledger DROP COLUMN needs_enrichment;
     ALTER TABLE intake_ledger DROP COLUMN profile_version;
@@ -705,10 +716,257 @@ test('existing M1 ledger, stream and pending receipts survive repeated schema up
   await f.restart();
   await f.restart();
   assert.equal(f.s.store.listEventsAfter().events[0].stateChanged, true);
+  assert.equal(f.s.store.listEventsAfter().events[0].prefixHash, createHash('sha256').update('GENESIS|1|legacy').digest('hex'));
+  assert.equal(f.db.prepare('SELECT primary_owner FROM intake_customer_state').get().primary_owner, 'seller');
+  assert.throws(() => f.db.exec("UPDATE intake_events SET prefix_hash=''"), /append-only/);
   assert.equal(f.s.store.getRelation(corp.corp_id, 'contact', 'seller').needs_enrichment, 0);
   const leases = f.db.prepare('SELECT lease_generation,claimed_at FROM publish_receipts ORDER BY rowid').all();
   assert.deepEqual(leases.map(row => [row.lease_generation, row.claimed_at]), [[0, null], [0, null]]);
   await f.drain();
   assert.equal(f.records.length, 1);
   assert.equal(f.notices.length, 1);
+});
+
+test('department notice stays unclaimed until enrichment commits its destination', async t => {
+  const f = fixture(t);
+  f.s.store.upsertCorp({ corpId: corp.corp_id, businessLineRoutesJson: { deptName: { 销售一部: 'oc_department' } } });
+  await f.send('add_external_contact');
+  await f.drain();
+  const notice = () => f.rows().find(r => r.kind === 'group_notice');
+  const pending = notice();
+  assert.deepEqual([f.notices.length, pending.awaiting_enrichment, pending.lease_generation, pending.first_attempt_at], [0, 1, 0, null]);
+  await f.enrich();
+  assert.equal(notice().idempotency_uuid, pending.idempotency_uuid);
+  assert.equal(notice().awaiting_enrichment, 0);
+  await f.drain();
+  assert.deepEqual(f.notices.map(r => r.receive_id), ['oc_department']);
+});
+
+test('five failed directory lookups explicitly degrade routing while profile retries continue', async t => {
+  const f = fixture(t);
+  f.s.store.upsertCorp({ corpId: corp.corp_id, businessLineRoutesJson: { deptName: { sales: 'oc_sales' } } });
+  await f.send('add_external_contact');
+  f.api.get = async () => { throw Object.assign(new Error('directory denied'), { code: 48002 }); };
+  for (let retry = 0; retry < 5; retry++) {
+    await assert.rejects(f.enrich(), /directory denied/);
+    await f.drain();
+    assert.equal(f.notices.length, retry === 4 ? 1 : 0);
+    f.advance(1000 * 2 ** retry);
+  }
+  assert.equal(f.notices[0].receive_id, 'oc_default');
+  assert.equal(JSON.parse(f.rows().find(r => r.kind === 'group_notice').payload_json).routingDegraded, true);
+  assert.equal(f.s.store.getRelation(corp.corp_id, 'contact', 'seller').needs_enrichment, 1);
+});
+
+test('failed list scan still enriches and missing follow user remains pending', async t => {
+  const f = fixture(t);
+  await f.send('add_external_contact');
+  const get = f.api.get;
+  f.api.get = (path, q) => {
+    if (path.endsWith('follow_user_list')) throw new Error('list unavailable');
+    return get(path, q);
+  };
+  const detail = f.api.detail;
+  f.api.detail = async () => ({ name: 'wrong', follows: [{ userid: 'another' }] });
+  await assert.rejects(f.s.pollCorp(corp.corp_id), /list unavailable/);
+  const relation = () => f.s.store.getRelation(corp.corp_id, 'contact', 'seller');
+  assert.equal(relation().needs_enrichment, 1);
+  assert.equal(relation().customer_name, null);
+  assert.equal((await f.enrich()).deferred, true);
+  f.advance(1000);
+  f.api.detail = detail;
+  await assert.rejects(f.s.pollCorp(corp.corp_id), /list unavailable/);
+  assert.equal(relation().needs_enrichment, 0);
+  const e = f.s.store.listEventsAfter().events.at(-1);
+  assert.deepEqual([e.type, e.customerName, e.memberName, e.department, e.state, e.stateChanged],
+    ['profile_updated', '林女士', '小陈', '销售一部', 'detail-state', false]);
+  assert.ok(validateIntakeEvent(e));
+});
+
+test('two complete absences switch persisted primary owner and update the existing remote row', async t => {
+  const f = fixture(t);
+  f.record('A', 'added', { followUserId: 'A' });
+  f.advance(1000);
+  f.record('B', 'added', { followUserId: 'B' });
+  await f.drain();
+  f.api.get = async path => path.endsWith('follow_user_list') ? { follow_user: ['B'] } : { external_userid: ['contact'] };
+  const owner = () => f.db.prepare('SELECT primary_owner FROM intake_customer_state').get().primary_owner;
+  await f.s.pollCorp(corp.corp_id);
+  assert.equal(owner(), 'A');
+  await f.restart();
+  await f.s.pollCorp(corp.corp_id);
+  assert.equal(owner(), 'B');
+  const events = f.s.store.listEventsAfter().events.filter(e => e.type === 'owner_changed');
+  assert.deepEqual(events.map(e => [e.previousOwnerUserid, e.ownerUserid, e.stateChanged]), [['A', 'B', true]]);
+  assert.ok(f.rows().some(r => r.kind === 'bitable_update' && JSON.parse(r.payload_json).eventKey === events[0].eventKey));
+  await f.drain();
+  assert.deepEqual(f.records.map(r => r.fields.负责销售), ['B']);
+});
+
+test('late add and repeated same-direction deletions remain audit-only', t => {
+  const f = fixture(t);
+  f.record('first');
+  f.advance(2000);
+  f.record('loss', 'deleted_by_customer');
+  const before = f.rows().length;
+  assert.equal(f.record('late', 'added', { occurredAt: start + 1 }).event.stateChanged, false);
+  f.advance(1000);
+  assert.equal(f.record('loss-again', 'deleted_by_customer').event.stateChanged, false);
+  assert.equal(f.rows().length, before);
+  assert.equal(f.s.store.getRelation(corp.corp_id, 'contact', 'seller').deleted_at, new Date(start + 2000).toISOString());
+});
+
+test('custom directory forwarder must acknowledge the exact event before dequeue', async t => {
+  const f = fixture(t, { forwardDirectoryEvent: async () => ({ ok: true, eventId: 'wrong-id' }) });
+  await f.send('delete_user');
+  await f.s.drainHostForwardQueue();
+  assert.equal(f.s.health().pendingDirectory, 1);
+  f.advance(15_000);
+  f.s.setForwarder(async () => undefined);
+  await f.s.drainHostForwardQueue();
+  assert.equal(f.s.health().pendingDirectory, 1);
+  f.advance(30_000);
+  f.s.setForwarder(async ({ eventId }) => ({ ok: true, eventId }));
+  await f.s.drainHostForwardQueue();
+  assert.equal(f.s.health().pendingDirectory, 0);
+});
+
+test('column creation failures consume no business window and recover after 55 minutes', async t => {
+  const f = fixture(t);
+  f.record('metadata');
+  f.controls.beforeResponse = (path, init) => {
+    if (path.endsWith('/fields') && init.method === 'POST') throw new Error('metadata unavailable');
+  };
+  await f.drain();
+  f.advance(HARD_CONSTRAINTS.feishuIdempotencyWindowMs + 1);
+  await f.drain();
+  assert.equal(f.calls.filter(c => c.path.endsWith('/records')).length, 0);
+  assert.deepEqual(f.rows().map(r => [r.status, r.first_attempt_at, r.attempts]), [['pending', null, 0], ['pending', null, 0]]);
+  delete f.controls.beforeResponse;
+  f.advance(15_000);
+  await f.drain();
+  assert.equal(f.records.length, 1);
+  assert.equal(f.rows()[0].first_attempt_at, f.now());
+});
+
+test('expired but unreclaimed lease cannot start a business write', async t => {
+  const f = fixture(t);
+  f.record('expire');
+  f.controls.beforeResponse = path => { if (path.endsWith('/records/search')) f.advance(60_000); };
+  await f.s.publisher.runOnce();
+  assert.equal(f.calls.filter(c => c.path.endsWith('/records')).length, 0);
+  assert.equal(f.rows()[0].first_attempt_at, null);
+  assert.equal(f.s.store.markAttemptStarted(f.rows()[0].op_key, f.rows()[0].lease_generation, f.now()), false);
+});
+
+for (const expired of [false, true]) {
+  test('delayed loss and concurrent re-add converge to active, expired lease=' + expired, async t => {
+    const f = fixture(t);
+    f.record('friend');
+    await f.drain();
+    const second = f.make();
+    const entered = Promise.withResolvers(), resume = Promise.withResolvers();
+    let delay = true;
+    f.controls.beforeResponse = async (path, init) => {
+      if (delay && init.method === 'PUT') { delay = false; entered.resolve(); await resume.promise; }
+    };
+    f.advance(1000);
+    f.record('lost', 'deleted_by_customer');
+    const stalled = f.s.publisher.runOnce();
+    try {
+      await Promise.race([entered.promise, stalled.then(() => assert.fail('no update in flight'))]);
+      f.advance(expired ? 60_001 : 1000);
+      f.record('again');
+      await second.publisher.drain();
+      assert.equal(f.calls.filter(c => c.method === 'PUT').length === 1, !expired);
+      resume.resolve();
+      await stalled;
+      if (expired) assert.equal(f.records[0].fields.好友状态, '客户单删');
+      await second.publisher.drain();
+      assert.deepEqual(f.records.map(r => [r.fields.好友状态, r.fields.流失时间]), [['正常', null]]);
+      assert.ok(f.rows().filter(r => r.kind === 'bitable_update').every(r => r.status === 'sent' && r.ledger_version > 0));
+    } finally { resume.resolve(); await stalled; await second.close(); }
+  });
+}
+
+test('standalone CLI and environment seed shared authority with per-target overrides', async t => {
+  for (const options of [{ args: ['--owned-corps', corp.corp_id] }, { args: [], env: { DSH_SALES_INTAKE_OWNED_CORPS: corp.corp_id } }]) {
+    const f = fixture(t, { ...options, serviceFactory: createStandaloneIntakeService, isUniquePublisher: undefined });
+    f.record('authorized');
+    const table = f.rows()[0].target_key;
+    f.s.store.setPublisherOwner(corp.corp_id, table, 'legacy');
+    assert.equal(f.s.store.isM1UniquePublisher(corp.corp_id, table), false);
+    assert.equal(f.s.store.isM1UniquePublisher('other', table), false);
+    assert.equal(f.s.store.isM1UniquePublisher(corp.corp_id, 'oc_default'), true);
+    await f.drain();
+    assert.equal(f.calls.length, 0);
+    f.s.store.setPublisherOwner(corp.corp_id, table, 'm1');
+    f.advance(10_000);
+    await f.drain();
+    assert.equal(f.records.length, 1);
+    assert.equal(f.notices.length, 1);
+    f.s.store.setPublisherOwner(corp.corp_id, '*', 'legacy');
+    await f.restart();
+    assert.equal(f.s.store.isM1UniquePublisher(corp.corp_id, 'oc_default'), false);
+  }
+});
+
+test('legacy retry hands its text, UUID and original deadline to M1 across a live cutover', async t => {
+  const f = fixture(t, { isUniquePublisher: undefined });
+  const cfg = { intakeMaster: { ownedCorpIds: [] } };
+  const guard = createLegacyPublisherGuard(() => cfg, {}, join(f.dir, 'intake-master.sqlite'));
+  const customer = f.record('intake').event;
+  const at = new Date(f.now()).toISOString();
+  const lead = { id: customer.customerId, wecom: { corpId: corp.corp_id, externalId: 'contact' },
+    enteredAt: at, owner: { name: '销售' }, feishuSync: '已同步', events: [{ type: 'import', at, wecomNotice: { type: 'assigned' } }] };
+  const host = initializeWorkbench(f.dir);
+  const attempts = [];
+  const old = createNewFriendNotices({ storage: host, now: f.now, isManagedByIntakeMaster: guard,
+    loadLeads: () => [lead], readConfig: () => ({ enabled: true, enabledAt: at, chatId: 'oc_default' }),
+    recordLink: () => 'https://example.test/record', send(args) { attempts.push(args); throw new Error('lost acknowledgement'); } });
+  try {
+    await old.tick();
+    assert.match(attempts[0].idempotencyKey, /^3083-/);
+    cfg.intakeMaster.ownedCorpIds = [corp.corp_id];
+    f.advance(60_000);
+    await old.tick();
+    assert.equal(attempts.length, 1);
+    cfg.intakeMaster.ownedCorpIds = [];
+    f.s.store.setPublisherOwner(corp.corp_id, '*', 'm1');
+    await old.tick();
+    assert.equal(attempts.length, 1);
+    f.controls.unknownNotice = true;
+    await f.drain();
+    const receipt = () => f.rows().find(r => r.kind === 'group_notice');
+    assert.equal(receipt().first_attempt_at, start);
+    assert.equal(receipt().attempts, 2);
+    assert.deepEqual(f.notices.map(r => [r.uuid, r.text]), [[attempts[0].idempotencyKey, attempts[0].text]]);
+    await f.restart();
+    f.advance(HARD_CONSTRAINTS.feishuIdempotencyWindowMs - 60_000);
+    await f.drain();
+    assert.equal(receipt().status, 'needs-review');
+    assert.equal(f.notices.length, 1);
+  } finally { host.close(); }
+});
+
+test('legacy basics rechecks live ownership after awaiting the remote table index', async t => {
+  const f = fixture(t);
+  const live = { intakeMaster: { ownedCorpIds: [] } };
+  const guard = createLegacyPublisherGuard(() => live, {});
+  const events = [];
+  const lead = { id: 'legacy', wecom: { corpId: corp.corp_id }, owner: { name: '销售' } };
+  const remote = { async authorized(path) {
+    events.push(path);
+    if (path.includes('/records/search')) {
+      live.intakeMaster.ownedCorpIds = [corp.corp_id];
+      return { data: { has_more: false, items: [] } };
+    }
+    return { data: { has_more: false, items: [{ field_name: '客户编号' }] } };
+  } };
+  const table = createAiTableFill({ folder: f.dir, load: () => [lead], feishu: () => remote,
+    isManagedByIntakeMaster: guard, settings: () => ({ base: 'base', table: 'tbl' }), now: f.now, logger: {} });
+  await table.basics();
+  assert.ok(events.some(path => path.includes('/records/search')));
+  assert.ok(events.every(path => !path.includes('/records/batch_')));
+  assert.equal((await table.run({ reason: 'manual' })).skipped, 1);
 });

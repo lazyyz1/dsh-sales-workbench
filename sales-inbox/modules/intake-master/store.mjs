@@ -1,7 +1,7 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { HARD_CONSTRAINTS, INTAKE_EVENT_TYPES, WECOM_DELETE_TRANSFER_SOURCE, isWeComCustomerId,
   relationKey, validWeComId, validateIntakeEvent, weComCustomerId } from '../shared/contracts.mjs';
-import { immediate } from './schema.mjs';
+import { immediate, prefixHash } from './schema.mjs';
 
 const windowMs = HARD_CONSTRAINTS.feishuIdempotencyWindowMs;
 const iso = ms => new Date(ms).toISOString();
@@ -13,13 +13,20 @@ export function selectPrimaryOwner(db, corpId, externalId) {
     AND friend_status='active' ORDER BY entered_at,follow_userid LIMIT 1`).get(corpId, externalId)?.follow_userid;
 }
 
+export function hasPublisherAuthority(db, corpId, targetKey) {
+  return db.prepare(`SELECT owner FROM publisher_authority WHERE corp_id=? AND target_key IN (?, '*')
+    ORDER BY (target_key=?) DESC LIMIT 1`).get(corpId, targetKey, targetKey)?.owner === 'm1';
+}
+
 function streamEvent(row) {
-  return { ...row, stateChanged: Boolean(row.stateChanged), ...(row.type === 'owner_changed' && {
+  return { ...row, ...(row.type === 'profile_updated' && {
+    memberName: row.followNameSnapshot, department: row.deptName, state: row.stateCode,
+  }), stateChanged: Boolean(row.stateChanged), ...(row.type === 'owner_changed' && {
     previousOwnerUserid: row.prevFollowUserId, ownerUserid: row.followUserId,
   }) };
 }
 
-const eventColumns = `seq,event_key AS eventKey,corp_id AS corpId,customer_id AS customerId,
+const eventColumns = `seq,prefix_hash AS prefixHash,event_key AS eventKey,corp_id AS corpId,customer_id AS customerId,
   external_userid AS externalId,follow_userid AS followUserId,prev_follow_userid AS prevFollowUserId,
   relation_epoch AS relationEpoch,customer_name AS customerName,follow_name_snapshot AS followNameSnapshot,
   state_changed AS stateChanged,dept_name AS deptName,entered_at AS enteredAt,type,source,state_code AS stateCode,occurred_at AS occurredAt,created_at AS createdAt`;
@@ -63,6 +70,23 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
   const activeOthers = (corpId, customerId, follower) => sql(`SELECT count(*) AS n FROM intake_ledger WHERE
     corp_id=? AND customer_id=? AND follow_userid<>? AND friend_status='active'`).get(corpId, customerId, follower).n;
 
+  const customerState = (corpId, externalId) => sql('SELECT * FROM intake_customer_state WHERE corp_id=? AND external_id=?').get(corpId, externalId);
+
+  function appendEvent(e) {
+    const prev = sql('SELECT seq,prefix_hash FROM intake_events ORDER BY seq DESC LIMIT 1').get();
+    const seq = (prev?.seq ?? 0) + 1;
+    const row = sql(`INSERT INTO intake_events(seq,prefix_hash,event_key,corp_id,customer_id,external_userid,
+      follow_userid,prev_follow_userid,relation_epoch,customer_name,follow_name_snapshot,dept_name,entered_at,
+      type,source,state_code,occurred_at,created_at,state_changed) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      RETURNING ${eventColumns}`).get(seq, prefixHash(prev?.prefix_hash, seq, e.eventKey), e.eventKey, e.corpId,
+        e.customerId, e.externalId, e.followUserId, e.prevFollowUserId ?? null, e.relationEpoch,
+        e.customerName ?? null, e.followNameSnapshot ?? null, e.deptName ?? null, e.enteredAt ?? null,
+        e.type, e.source ?? null, e.stateCode ?? null, e.occurredAt, iso(now()), Number(e.stateChanged));
+    const event = streamEvent(row);
+    if (!validateIntakeEvent(event)) throw new TypeError('Invalid intake event');
+    return event;
+  }
+
   function upsertCorp(corp) {
     const id = corp.corp_id ?? corp.corpId;
     checkIds(id);
@@ -94,12 +118,13 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     const tableKey = JSON.stringify([base, table]);
     const payload = { ...event, ...facts, base, table, tableKey };
     const added = type === 'added' || type === 're_added';
-    function queue(kind, target, identity) {
+    function queue(kind, target, identity, waiting = false) {
       const key = operationKey([corpId, customerId, kind, target, ...identity]);
       sql(`INSERT INTO publish_receipts(op_key,kind,corp_id,customer_id,external_userid,target_key,
-        idempotency_uuid,next_attempt_at,status,payload_json,updated_at) VALUES (?,?,?,?,?,?,?,?,'pending',?,?)
+        idempotency_uuid,next_attempt_at,status,payload_json,updated_at,awaiting_enrichment,ledger_version) VALUES (?,?,?,?,?,?,?,?,'pending',?,?,?,?)
         ON CONFLICT(op_key) DO NOTHING`).run(key, kind, corpId, customerId, externalId, target,
-        kind === 'group_notice' ? randomUUID() : null, now(), JSON.stringify(payload), iso(now()));
+        kind === 'group_notice' ? randomUUID() : null, now(), JSON.stringify(payload), iso(now()),
+        Number(waiting), customerState(corpId, externalId)?.ledger_version ?? 0);
     }
     if (!noticeOnly && base && table) {
       if (added && !restoredObservation) queue('bitable_create', tableKey, []);
@@ -110,8 +135,21 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
       }
     }
     if (added && !restoredObservation && Date.parse(event.enteredAt || event.occurredAt) >= Date.parse(corp.cutoff_at)) {
+      const imported = sql(`SELECT op_key,payload_json FROM publish_receipts WHERE corp_id=? AND external_userid=? AND kind='group_notice'
+        AND idempotency_uuid LIKE '3083-%' AND coalesce(json_extract(payload_json,'$.followUserId'),?)=?
+        AND coalesce(json_extract(payload_json,'$.relationEpoch'),1)=? LIMIT 1`).get(corpId, externalId, followUserId, followUserId, relationEpoch);
+      if (imported) {
+        const legacy = JSON.parse(imported.payload_json);
+        if (!legacy.followUserId) {
+          sql('UPDATE publish_receipts SET payload_json=? WHERE op_key=?')
+            .run(JSON.stringify({ ...payload, ...legacy, followUserId, relationEpoch }), imported.op_key);
+        }
+        return;
+      }
       const chat = chatFor(corp, followUserId, deptName);
-      if (typeof chat === 'string' && chat) queue('group_notice', chat, [followUserId, relationEpoch]);
+      const waiting = facts.needsEnrichment && (facts.hasDepartmentRouting ||
+        Object.keys(JSON.parse(corp.business_line_routes_json || '{}')?.deptName || {}).length > 0);
+      if (chat || waiting) queue('group_notice', chat || '', [followUserId, relationEpoch], Boolean(waiting));
     }
   }
 
@@ -127,7 +165,6 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     if (!corp) throw new TypeError('Unknown WeCom enterprise');
     const customerId = weComCustomerId(corpId, externalId);
     const prev = getRelation(corpId, externalId, followUserId);
-    const prevOwner = selectPrimaryOwner(db, corpId, externalId);
     const stamp = iso(now());
     if (input.occurredAt == null) throw new TypeError('Missing occurrence time');
     const occurredAt = iso(input.occurredAt);
@@ -135,15 +172,18 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     const added = type === 'added' || type === 're_added';
     const otherActiveFollowers = activeOthers(corpId, customerId, followUserId);
     if (type === 'unknown_missing') {
-      if (prev?.friend_status === 'active') sql(`UPDATE intake_ledger SET friend_status='unknown_missing',updated_at=?
-        WHERE corp_id=? AND external_userid=? AND follow_userid=?`).run(stamp, corpId, externalId, followUserId);
-      recordOwnerChange(corp, externalId, prevOwner, randomUUID(), stamp);
+      if (prev?.friend_status === 'active') {
+        sql(`UPDATE intake_ledger SET friend_status='unknown_missing',last_observed_at=?,updated_at=?
+        WHERE corp_id=? AND external_userid=? AND follow_userid=?`).run(occurredAt, stamp, corpId, externalId, followUserId);
+        reconcileCustomerOwnerAndVersion(corp, externalId, randomUUID(), stamp);
+      }
       return { event: null, otherActiveFollowers };
     }
     if (!eventKey?.trim()) throw new TypeError('Invalid intake event key');
-    if ((added && prev?.friend_status === 'active') || type === 'profile_edit') {
+    const activeAdd = added && prev?.friend_status === 'active';
+    if ((activeAdd && occurredAt >= prev.last_observed_at) || type === 'profile_edit') {
       sql('INSERT INTO intake_deliveries VALUES (?)').run(eventKey);
-      if (prev?.friend_status === 'active' && occurredAt >= prev.entered_at) {
+      if (prev?.friend_status === 'active' && occurredAt >= prev.last_observed_at) {
         sql(`UPDATE intake_ledger SET customer_name=coalesce(?,customer_name),state_code=coalesce(?,state_code),
           follow_name_snapshot=coalesce(?,follow_name_snapshot),dept_name=coalesce(?,dept_name),
           needs_enrichment=max(needs_enrichment,?),profile_version=profile_version+1,updated_at=?
@@ -153,9 +193,21 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
           prev.dept_name ?? input.deptName ?? null,
           Number(Boolean(input.needsEnrichment)), stamp, corpId, externalId, followUserId);
       }
+      if (type === 'profile_edit' && prev?.friend_status === 'active') {
+        publishProfileChange(corp, prev, getRelation(corpId, externalId, followUserId), occurredAt);
+      }
+      // A signed callback can confirm the exact add already discovered by polling.
+      const confirmsPoll = activeAdd && occurredAt === prev.entered_at &&
+        sql(`SELECT 1 FROM intake_events WHERE corp_id=? AND external_userid=? AND follow_userid=? AND relation_epoch=?
+          AND type IN ('added','re_added') AND event_key LIKE 'poll:%' AND state_changed=1`)
+          .get(corpId, externalId, followUserId, prev.relation_epoch);
+      if (activeAdd && !confirmsPoll) {
+        const event = appendEvent({ ...relationSnapshot(prev), eventKey, type, source, occurredAt, stateChanged: false });
+        return { duplicated: false, event, otherActiveFollowers };
+      }
       return { duplicated: true, event: null, otherActiveFollowers };
     }
-    if (!INTAKE_EVENT_TYPES.includes(type) || (type === 'transfer_deleted') !== (source === WECOM_DELETE_TRANSFER_SOURCE)) {
+    if (type === 'profile_updated' || type === 'owner_changed' || !INTAKE_EVENT_TYPES.includes(type) || (type === 'transfer_deleted') !== (source === WECOM_DELETE_TRANSFER_SOURCE)) {
       throw new TypeError('Invalid intake event type or source');
     }
     const stale = prev && (occurredAt < prev.last_observed_at ||
@@ -175,13 +227,14 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     if (reactivated && prev.deleted_at && entered <= prev.deleted_at) entered = occurredAt;
     const state = input.stateCode ?? (reactivated ? null : prev?.state_code ?? null);
     const addWay = input.addWay ?? (reactivated ? 0 : prev?.add_way ?? 0);
-    const created = streamEvent(sql(`INSERT INTO intake_events(event_key,corp_id,customer_id,external_userid,follow_userid,
-      prev_follow_userid,relation_epoch,customer_name,follow_name_snapshot,dept_name,entered_at,type,source,
-      state_code,occurred_at,created_at,state_changed) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) RETURNING ${eventColumns}`)
-      .get(eventKey, corpId, customerId, externalId, followUserId, prevFollowUserId, epoch, name, followName,
-        dept, entered, type, source, state, occurredAt, stamp, Number(!stale)));
-    if (!validateIntakeEvent(created)) throw new TypeError('Invalid intake event');
-    if (!stale) {
+    const stateChanged = !stale && (prev?.friend_status !== status || prev?.relation_epoch !== epoch) && type !== 'transfer_fail';
+    const created = appendEvent({ eventKey, corpId, customerId, externalId, followUserId, prevFollowUserId,
+      relationEpoch: epoch, customerName: name, followNameSnapshot: followName, deptName: dept, enteredAt: entered,
+      type, source, stateCode: state, occurredAt, stateChanged });
+    if (!stale && loss && !stateChanged) {
+      sql(`UPDATE intake_ledger SET last_observed_at=? WHERE corp_id=? AND external_userid=? AND follow_userid=?`)
+        .run(occurredAt, corpId, externalId, followUserId);
+    } else if (stateChanged) {
       sql(`INSERT INTO intake_ledger(corp_id,external_userid,follow_userid,customer_id,relation_epoch,customer_name,
         follow_name_snapshot,dept_name,add_way,state_code,entered_at,friend_status,deleted_by,deleted_at,last_observed_at,updated_at,needs_enrichment)
         VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?) ON CONFLICT(corp_id,external_userid,follow_userid) DO UPDATE SET
@@ -189,34 +242,50 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
         dept_name=excluded.dept_name,add_way=excluded.add_way,state_code=excluded.state_code,entered_at=excluded.entered_at,
         friend_status=excluded.friend_status,deleted_by=excluded.deleted_by,deleted_at=excluded.deleted_at,
         last_observed_at=excluded.last_observed_at,updated_at=excluded.updated_at,needs_enrichment=excluded.needs_enrichment,
-        profile_version=profile_version+1`).run(corpId, externalId, followUserId,
+        profile_version=profile_version+1,enrichment_failures=0`).run(corpId, externalId, followUserId,
         customerId, epoch, name, followName, dept, addWay, state, entered, status, deletedBy, deletedAt, occurredAt, stamp,
         Number(Boolean(input.needsEnrichment)));
       sql("UPDATE master_meta SET value=json_remove(value,?) WHERE key='poll_missing_counts'").run('$."' + key + '"');
-      enqueuePublishes(corp, created, { addWay, friendStatus: status, otherActiveFollowers });
-      recordOwnerChange(corp, externalId, prevOwner, eventKey, occurredAt);
+      reconcileCustomerOwnerAndVersion(corp, externalId, eventKey, occurredAt);
+      enqueuePublishes(corp, created, { addWay, friendStatus: status, otherActiveFollowers,
+        needsEnrichment: Boolean(input.needsEnrichment), hasDepartmentRouting: Boolean(input.hasDepartmentRouting) });
     }
     return { duplicated: false, event: created, otherActiveFollowers };
   }
 
-  function recordOwnerChange(corp, externalId, previous, cause, occurredAt) {
+  function relationSnapshot(r) {
+    return { corpId: r.corp_id, customerId: r.customer_id, externalId: r.external_userid, followUserId: r.follow_userid,
+      relationEpoch: r.relation_epoch, customerName: r.customer_name, followNameSnapshot: r.follow_name_snapshot,
+      deptName: r.dept_name, enteredAt: r.entered_at, stateCode: r.state_code };
+  }
+
+  function reconcileCustomerOwnerAndVersion(corp, externalId, cause, occurredAt) {
     const corpId = corp.corp_id;
-    const owner = selectPrimaryOwner(db, corpId, externalId);
+    const previous = customerState(corpId, externalId)?.primary_owner;
+    const owner = selectPrimaryOwner(db, corpId, externalId) ?? null;
+    sql(`INSERT INTO intake_customer_state VALUES (?,?,?,1,?) ON CONFLICT(corp_id,external_id)
+      DO UPDATE SET primary_owner=excluded.primary_owner,ledger_version=ledger_version+1,updated_at=excluded.updated_at`)
+      .run(corpId, externalId, owner, iso(now()));
     if (!previous || !owner || owner === previous) return;
-    const row = sql(`INSERT INTO intake_events(event_key,corp_id,customer_id,external_userid,follow_userid,
-      prev_follow_userid,relation_epoch,customer_name,follow_name_snapshot,dept_name,entered_at,type,
-      state_code,occurred_at,created_at) SELECT ?,corp_id,customer_id,external_userid,follow_userid,?,
-      relation_epoch,customer_name,follow_name_snapshot,dept_name,entered_at,'owner_changed',state_code,?,?
-      FROM intake_ledger WHERE corp_id=? AND external_userid=? AND follow_userid=? RETURNING ${eventColumns}`)
-      .get('owner:' + cause, previous, occurredAt, iso(now()), corpId, externalId, owner);
-    enqueuePublishes(corp, streamEvent(row), { friendStatus: 'active' });
+    const event = appendEvent({ ...relationSnapshot(getRelation(corpId, externalId, owner)), type: 'owner_changed',
+      eventKey: 'owner:' + cause, prevFollowUserId: previous, occurredAt, stateChanged: true });
+    enqueuePublishes(corp, event, { friendStatus: 'active' });
+  }
+
+  function publishProfileChange(corp, previous, current, occurredAt) {
+    const improved = ['customer_name', 'follow_name_snapshot', 'dept_name', 'state_code', 'entered_at', 'add_way']
+      .some(key => previous[key] !== current[key]);
+    if (!improved) return;
+    const event = appendEvent({ ...relationSnapshot(current), type: 'profile_updated', eventKey: 'profile:' + randomUUID(),
+      occurredAt, stateChanged: false });
+    reconcileCustomerOwnerAndVersion(corp, current.external_userid, event.eventKey, occurredAt);
+    enqueuePublishes(corp, event, { friendStatus: current.friend_status, addWay: current.add_way, profileUpdate: true });
   }
 
   function applyEnrichment(previous, details) {
     return immediate(db, () => {
       const { corp_id: corpId, external_userid: externalId, follow_userid: user } = previous;
-      const owner = selectPrimaryOwner(db, corpId, externalId);
-      const updated = sql(`UPDATE intake_ledger SET needs_enrichment=0,customer_name=coalesce(?,customer_name),
+      const updated = sql(`UPDATE intake_ledger SET needs_enrichment=0,enrichment_failures=0,profile_version=profile_version+1,customer_name=coalesce(?,customer_name),
         follow_name_snapshot=?,dept_name=coalesce(?,dept_name),state_code=coalesce(state_code,?),remark=?,
         add_way=coalesce(?,add_way),entered_at=coalesce(?,entered_at),updated_at=?
         WHERE corp_id=? AND external_userid=? AND follow_userid=? AND friend_status='active' AND needs_enrichment=1
@@ -227,30 +296,42 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
       const corp = getCorp(corpId);
       const r = getRelation(corpId, externalId, user);
       const original = sql(`SELECT ${eventColumns} FROM intake_events WHERE corp_id=? AND external_userid=?
-        AND follow_userid=? AND type IN ('added','re_added') ORDER BY seq DESC LIMIT 1`).get(corpId, externalId, user);
+        AND follow_userid=? AND state_changed=1 AND type IN ('added','re_added') ORDER BY seq DESC LIMIT 1`).get(corpId, externalId, user);
       if (!original) return;
-      const profile = { ...streamEvent(original), customerName: r.customer_name, followNameSnapshot: r.follow_name_snapshot,
-        deptName: r.dept_name, enteredAt: r.entered_at, stateCode: r.state_code };
+      const profile = { ...streamEvent(original), ...relationSnapshot(r) };
       const facts = { friendStatus: 'active', addWay: r.add_way };
-      // Re-route an unattempted notice when the department or actual entry time becomes known.
-      const notice = sql(`SELECT op_key,status,first_attempt_at,target_key FROM publish_receipts WHERE corp_id=?
-        AND customer_id=? AND kind='group_notice' AND json_extract(payload_json,'$.eventKey')=?`)
-        .get(corpId, r.customer_id, original.eventKey);
-      if (!notice || (notice.status === 'pending' && notice.first_attempt_at === null)) {
-        const chat = chatFor(corp, user, r.dept_name);
-        if (notice && (notice.target_key !== chat || Date.parse(r.entered_at) < Date.parse(corp.cutoff_at))) {
-          sql('DELETE FROM publish_receipts WHERE op_key=?').run(notice.op_key);
-        } else if (notice) {
-          sql(`UPDATE publish_receipts SET payload_json=json_patch(payload_json,?) WHERE op_key=?`)
-            .run(JSON.stringify({ ...profile, ...facts }), notice.op_key);
-        }
-        enqueuePublishes(corp, profile, facts, false, true);
-      }
-      if (corp.feishu_base && corp.feishu_table) {
-        enqueuePublishes(corp, { ...profile, type: 'profile_edit', eventKey: 'profile:' + randomUUID() },
-          { ...facts, profileUpdate: true });
-      }
-      recordOwnerChange(corp, externalId, owner, 'profile:' + randomUUID(), iso(now()));
+      publishProfileChange(corp, previous, r, iso(now()));
+      resolveNotice(corp, profile, facts);
+    });
+  }
+
+  function resolveNotice(corp, profile, facts) {
+    const notice = sql(`SELECT * FROM publish_receipts WHERE corp_id=? AND customer_id=? AND kind='group_notice'
+      AND json_extract(payload_json,'$.eventKey')=?`).get(profile.corpId, profile.customerId, profile.eventKey);
+    if (!notice) return enqueuePublishes(corp, profile, facts, false, true);
+    if (notice.first_attempt_at !== null || notice.status === 'sent') return;
+    const chat = chatFor(corp, profile.followUserId, profile.deptName);
+    if (!chat || Date.parse(profile.enteredAt) < Date.parse(corp.cutoff_at)) {
+      sql('DELETE FROM publish_receipts WHERE op_key=?').run(notice.op_key);
+      return;
+    }
+    sql(`UPDATE publish_receipts SET target_key=?,payload_json=?,awaiting_enrichment=0,status='pending',
+      next_attempt_at=?,lease_generation=lease_generation+1 WHERE op_key=?`).run(chat,
+      JSON.stringify({ ...JSON.parse(notice.payload_json), ...profile, ...facts, chatId: chat }), now(), notice.op_key);
+  }
+
+  function failedEnrichment(row) {
+    return immediate(db, () => {
+      const updated = sql(`UPDATE intake_ledger SET enrichment_failures=enrichment_failures+1
+        WHERE corp_id=? AND external_userid=? AND follow_userid=? AND relation_epoch=? AND profile_version=?
+        AND needs_enrichment=1 RETURNING enrichment_failures`).get(row.corp_id,row.external_userid,row.follow_userid,
+          row.relation_epoch,row.profile_version);
+      // After five failed lookups release just the notice. The ledger keeps retrying missing details.
+      if (updated?.enrichment_failures !== 5) return;
+      const notice = sql(`SELECT payload_json FROM publish_receipts WHERE corp_id=? AND external_userid=?
+        AND awaiting_enrichment=1 AND json_extract(payload_json,'$.followUserId')=?
+        AND json_extract(payload_json,'$.relationEpoch')=?`).get(row.corp_id,row.external_userid,row.follow_userid,row.relation_epoch);
+      if (notice) resolveNotice(getCorp(row.corp_id), JSON.parse(notice.payload_json), { routingDegraded: true });
     });
   }
 
@@ -264,13 +345,12 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
         if (changed.has(relationKey(...ids))) continue;
         const prev = getRelation(...ids);
         if (prev?.friend_status === 'unknown_missing' && prev.entered_at === input.enteredAt) {
-          const prevOwner = selectPrimaryOwner(db, corpId, input.externalId);
           // The same WeCom creation timestamp confirms continuity, not a second add.
           sql(`UPDATE intake_ledger SET friend_status='active',last_observed_at=?,updated_at=?
             WHERE corp_id=? AND external_userid=? AND follow_userid=?`).run(iso(now()), iso(now()), ...ids);
-          recordOwnerChange(getCorp(corpId), input.externalId, prevOwner, randomUUID(), iso(now()));
+          reconcileCustomerOwnerAndVersion(getCorp(corpId), input.externalId, randomUUID(), iso(now()));
           const original = sql(`SELECT ${eventColumns} FROM intake_events WHERE corp_id=? AND external_userid=?
-            AND follow_userid=? AND type IN ('added','re_added') ORDER BY seq DESC LIMIT 1`).get(...ids);
+            AND follow_userid=? AND state_changed=1 AND type IN ('added','re_added') ORDER BY seq DESC LIMIT 1`).get(...ids);
           if (original) enqueuePublishes(getCorp(corpId), original, { friendStatus: 'active',
             addWay: prev.add_way, otherActiveFollowers: activeOthers(corpId, prev.customer_id, input.followUserId) }, true);
         } else record(input);
@@ -297,26 +377,37 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     }
     return immediate(db, () => {
       const events = sql('SELECT ' + eventColumns + ' FROM intake_events WHERE seq>? ORDER BY seq LIMIT ?').all(cursor, limit);
-      const checkpointEventKey = checkpointSeq > 0
-        ? sql('SELECT event_key FROM intake_events WHERE seq=?').get(checkpointSeq)?.event_key ?? null : null;
-      return { instanceEpoch: getInstanceEpoch(), checkpointSeq, checkpointEventKey, events: events.map(streamEvent), nextCursor: events.at(-1)?.seq ?? cursor, watermark: watermark() };
+      const checkpoint = sql('SELECT event_key,prefix_hash FROM intake_events WHERE seq=?').get(checkpointSeq);
+      const checkpointEventKey = checkpoint?.event_key ?? null;
+      const checkpointPrefixHash = checkpoint?.prefix_hash ?? null;
+      return { instanceEpoch: getInstanceEpoch(), checkpointSeq, checkpointEventKey, checkpointPrefixHash, events: events.map(streamEvent), nextCursor: events.at(-1)?.seq ?? cursor, watermark: watermark() };
     });
   }
 
   function claimDuePublishes(limit = 50, at = now()) {
     return immediate(db, () => {
-      const rows = sql(`SELECT op_key FROM publish_receipts WHERE status IN ('pending','sending') AND next_attempt_at<=?
-        ORDER BY next_attempt_at,rowid LIMIT ?`).all(at, limit);
+      const next = sql(`SELECT r.op_key FROM publish_receipts r WHERE r.awaiting_enrichment=0
+        AND r.status IN ('pending','sending') AND r.next_attempt_at<=?
+        AND NOT EXISTS (SELECT 1 FROM publish_receipts active WHERE active.corp_id=r.corp_id
+          AND active.target_key=r.target_key AND active.external_userid=r.external_userid AND active.op_key<>r.op_key
+          AND active.status='sending' AND active.next_attempt_at>?)
+        ORDER BY r.next_attempt_at,r.rowid LIMIT 1`);
       const claim = sql(`UPDATE publish_receipts SET status='sending',lease_generation=lease_generation+1,
         claimed_at=?,next_attempt_at=?,updated_at=? WHERE op_key=? RETURNING *,lease_generation AS leaseGeneration`);
-      return rows.map(r => claim.get(at, at + 60_000, iso(at), r.op_key));
+      const rows = [];
+      while (rows.length < limit) {
+        const row = next.get(at, at);
+        if (!row) break;
+        rows.push(claim.get(at, at + 60_000, iso(at), row.op_key));
+      }
+      return rows;
     });
   }
 
   const leaseFilter = " WHERE op_key=? AND lease_generation=? AND status='sending'";
   function markAttemptStarted(key, generation, at = now()) {
     return sql('UPDATE publish_receipts SET first_attempt_at=coalesce(first_attempt_at,?),attempts=attempts+1' +
-      leaseFilter).run(at, key, generation).changes > 0;
+      leaseFilter + ' AND next_attempt_at>?').run(at, key, generation, at).changes > 0;
   }
   function markNeedsReview(key, generation, reason = '飞书幂等窗口已到期') {
     return sql("UPDATE publish_receipts SET status='needs-review',last_error=?,updated_at=?" + leaseFilter)
@@ -334,8 +425,70 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     return deferReceipt(key, generation, reason, Math.min(remaining, backoff(Math.max(row.attempts, 1))));
   }
   function markPublished(key, generation, { recordId = null, messageId = null }) {
-    return sql("UPDATE publish_receipts SET status='sent',feishu_record_id=?,feishu_msg_id=?,last_error=NULL,updated_at=?" +
-      leaseFilter).run(recordId, messageId, iso(now()), key, generation).changes > 0;
+    return immediate(db, () => {
+      const row = sql('SELECT * FROM publish_receipts WHERE op_key=?').get(key);
+      if (!row) return false;
+      const saved = sql("UPDATE publish_receipts SET status='sent',feishu_record_id=?,feishu_msg_id=?,last_error=NULL,updated_at=?" +
+        leaseFilter).run(recordId, messageId, iso(now()), key, generation).changes > 0;
+      // Even a fenced-out completion may already have overwritten the remote row.
+      const state = customerState(row.corp_id, row.external_userid);
+      if (row.kind !== 'group_notice' && state?.ledger_version > row.ledger_version) {
+        const pending = sql(`SELECT 1 FROM publish_receipts WHERE corp_id=? AND external_userid=? AND target_key=?
+          AND kind='bitable_update' AND status='pending' AND ledger_version=?`)
+          .get(row.corp_id, row.external_userid, row.target_key, state.ledger_version);
+        if (!pending) {
+          const current = state.primary_owner ? getRelation(row.corp_id, row.external_userid, state.primary_owner) :
+            sql(`SELECT * FROM intake_ledger WHERE corp_id=? AND external_userid=? AND friend_status<>'unknown_missing'
+              ORDER BY last_observed_at DESC,follow_userid LIMIT 1`).get(row.corp_id, row.external_userid);
+          if (current) {
+            const [base, table] = JSON.parse(row.target_key);
+            const target = { ...getCorp(row.corp_id), feishu_base: base, feishu_table: table };
+            enqueuePublishes(target, { ...relationSnapshot(current), eventKey: 'correct:' + randomUUID(),
+              type: 'profile_updated', occurredAt: current.deleted_at || current.last_observed_at },
+              { profileUpdate: true, addWay: current.add_way, friendStatus: current.friend_status });
+          }
+        }
+      }
+      return saved;
+    });
+  }
+
+  function setPublisherOwner(corpId, targetKey, owner, { ifAbsent = false } = {}) {
+    checkIds(corpId);
+    if (!targetKey || typeof targetKey !== 'string' || !owner || typeof owner !== 'string') throw new TypeError('Invalid publisher authority');
+    sql(`INSERT INTO publisher_authority VALUES (?,?,?,?) ON CONFLICT(corp_id,target_key)
+      DO UPDATE SET owner=excluded.owner,updated_at=excluded.updated_at WHERE ?=0`).run(corpId, targetKey, owner, now(), Number(ifAbsent));
+  }
+
+  function handoffNoticeReceipt({ corpId, externalId, chatId, idempotencyKey, firstAttemptAt, attempts, text, payload = {} }) {
+    checkIds(corpId, externalId);
+    if (!chatId || !idempotencyKey || !Number.isSafeInteger(firstAttemptAt) || firstAttemptAt < 0 ||
+        !Number.isSafeInteger(attempts) || attempts < 1 || typeof text !== 'string' || !text) throw new TypeError('Invalid legacy notice');
+    return immediate(db, () => {
+      const customerId = weComCustomerId(corpId, externalId);
+      const existing = sql(`SELECT * FROM publish_receipts WHERE corp_id=? AND external_userid=?
+        AND kind='group_notice' AND idempotency_uuid=?`).get(corpId, externalId, idempotencyKey);
+      if (existing) return existing.op_key;
+      const candidates = sql(`SELECT * FROM publish_receipts WHERE corp_id=? AND external_userid=? AND kind='group_notice'
+        AND (? IS NULL OR json_extract(payload_json,'$.followUserId')=?)
+        AND (? IS NULL OR json_extract(payload_json,'$.relationEpoch')=?)`).all(corpId, externalId,
+          payload.followUserId ?? null, payload.followUserId ?? null, payload.relationEpoch ?? null, payload.relationEpoch ?? null);
+      const matchingChat = candidates.filter(row => row.target_key === chatId);
+      const matches = matchingChat.length ? matchingChat : candidates;
+      if (matches.length > 1) throw new Error('Ambiguous legacy notice handoff');
+      const original = matches[0];
+      if (original && (original.first_attempt_at !== null || original.status === 'sent')) throw new Error('M1 notice already attempted');
+      const key = original?.op_key ?? operationKey([corpId, customerId, 'legacy_notice', idempotencyKey]);
+      const body = { ...(original && JSON.parse(original.payload_json)), ...payload, customerId, corpId, externalId, chatId, text };
+      sql(`INSERT INTO publish_receipts(op_key,kind,corp_id,customer_id,external_userid,target_key,idempotency_uuid,
+        first_attempt_at,attempts,payload_json,status,next_attempt_at,updated_at) VALUES (?,'group_notice',?,?,?,?,?,?,?,?,'pending',?,?)
+        ON CONFLICT(op_key) DO UPDATE SET target_key=excluded.target_key,idempotency_uuid=excluded.idempotency_uuid,
+        first_attempt_at=excluded.first_attempt_at,attempts=excluded.attempts,payload_json=excluded.payload_json,
+        status='pending',awaiting_enrichment=0,next_attempt_at=excluded.next_attempt_at,lease_generation=lease_generation+1,
+        updated_at=excluded.updated_at`).run(key,corpId,customerId,externalId,chatId,idempotencyKey,firstAttemptAt,attempts,
+          JSON.stringify(body),now(),iso(now()));
+      return key;
+    });
   }
 
   function enqueueDirectoryEvent({ eventId, corpId, eventType, memberId, occurred, payload }) {
@@ -357,13 +510,13 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
   }
 
   return {
-    upsertCorp, getCorp, listCorps, getDefaultCorp: () => sql("SELECT * FROM wecom_corps WHERE status='active' ORDER BY rowid LIMIT 1").get(),
+    setPublisherOwner, isM1UniquePublisher: (id, target) => hasPublisherAuthority(db, id, target), handoffNoticeReceipt, upsertCorp, getCorp, listCorps, getDefaultCorp: () => sql("SELECT * FROM wecom_corps WHERE status='active' ORDER BY rowid LIMIT 1").get(),
     getInstanceEpoch, getRelation, watermark, finishScan, listEventsSince, listEventsAfter: listEventsSince, claimDuePublishes,
     claimNextReceipt: at => claimDuePublishes(1, at)[0], markAttemptStarted, markPublished, markNeedsReview, deferReceipt, markRetry,
     ownsLease: (key, generation) => Boolean(sql('SELECT 1 FROM publish_receipts' + leaseFilter).get(key, generation)),
     pendingEnrichment: corpId => sql(`SELECT * FROM intake_ledger WHERE corp_id=? AND friend_status='active'
       AND needs_enrichment=1 ORDER BY updated_at,external_userid,follow_userid LIMIT 200`).all(corpId),
-    applyEnrichment,
+    applyEnrichment, failedEnrichment,
     primaryRelation(corpId, externalId) {
       const owner = selectPrimaryOwner(db, corpId, externalId);
       return owner && getRelation(corpId, externalId, owner);
