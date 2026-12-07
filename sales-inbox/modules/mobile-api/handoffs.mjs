@@ -1,0 +1,77 @@
+import { randomUUID } from 'node:crypto';
+import { reply } from '../../core/http.mjs';
+import { RequestError } from '../../core/request-error.mjs';
+import { assertActorCurrent, canReadOwner } from '../../platform/authorization.mjs';
+import { sabcGradeView } from '../crm-v2/legacy-mapping.mjs';
+import { authorizeWrite, boundedText, fields, inScope, invalid, jsonBody, missing, timeline, versionConflict, wrongMethod } from './shared.mjs';
+
+export const handoffBodyLimit = 32 * 1024;
+
+function packet(row) {
+  return { id: row.id, customerId: row.customer_id, version: row.version, idempotencyKey: row.idempotency_key,
+    body: JSON.parse(row.body), createdBy: row.created_by, createdAt: row.created_at };
+}
+
+export function createHandoffs({ storage, deals, checkPromises = () => [], now }) {
+  // 权限和草稿须读取同一快照，避免转交负责人时读到另一方的新版本。
+  function snapshot(read) {
+    return storage.read(db => storage.runOn(db, () => {
+      if (db.isTransaction) return read();
+      db.exec('BEGIN');
+      try { return read(); } finally { db.exec('ROLLBACK'); }
+    }));
+  }
+
+  function precondition(id, identity, customerVersion, key) {
+    const row = storage.getCustomer(id);
+    authorizeWrite(row?.body, identity);
+    if (row.body.crmV2?.terminalType !== 'won') throw new RequestError(409, '客户尚未成交', { code: 'NOT_WON' });
+    if (row.version !== customerVersion) return { response: versionConflict(row.version) };
+    const saved = storage.read(db => db.prepare('SELECT * FROM handoff_packets WHERE customer_id=? AND idempotency_key=?').get(id, key));
+    return saved ? { response: reply(200, packet(saved)) } : { lead: row.body };
+  }
+
+  return async function handoffs(request, id, identity) {
+    if (request.method === 'GET') {
+      return snapshot(() => {
+        assertActorCurrent(identity.actor);
+        if (!inScope(storage.getCustomer(id)?.body, identity, canReadOwner)) throw missing();
+        const rows = storage.read(db => db.prepare('SELECT * FROM handoff_packets WHERE customer_id=? ORDER BY version DESC').all(id));
+        return reply(200, { items: rows.map(packet) });
+      });
+    }
+    if (request.method !== 'POST') throw wrongMethod();
+    const input = await jsonBody(request, handoffBodyLimit);
+    fields(input, ['customerVersion', 'idempotencyKey', 'promises', 'notes']);
+    const { customerVersion, idempotencyKey } = input;
+    if (!Number.isSafeInteger(customerVersion) || customerVersion < 0 || typeof idempotencyKey !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,64}$/.test(idempotencyKey) || !Array.isArray(input.promises) || input.promises.length > 20) throw invalid();
+    const promises = input.promises.map(value => boundedText(value, 200));
+    const notes = boundedText(input.notes === undefined ? '' : input.notes, 2000, true);
+    const first = snapshot(() => precondition(id, identity, customerVersion, idempotencyKey));
+    if (first.response) return first.response;
+    const createdBy = identity.actor.realActorId;
+    const hits = await checkPromises([...promises], { customerId: id, customerVersion, ownerId: first.lead.owner?.id,
+      corpId: identity.session.corpId, actorId: createdBy });
+    if (!Array.isArray(hits) || hits.some(hit => !hit || !Number.isInteger(hit.index) || hit.index < 0 ||
+        hit.index >= promises.length || typeof hit.rule !== 'string' || typeof hit.level !== 'string')) {
+      throw new Error('红线核对结果格式有误');
+    }
+    // 钩子可能异步执行，落库前须在同一写事务中复核权限、版本和幂等键。
+    return storage.transaction(() => {
+      const { lead, response } = precondition(id, identity, customerVersion, idempotencyKey);
+      if (response) return response;
+      const confirmed = deals.forLead(id).filter(row => row.status === 'confirmed');
+      const at = now();
+      const body = { customerVersion, customerName: lead.name ?? '', owner: { id: lead.owner?.id ?? null, name: lead.owner?.name ?? '' },
+        deals: confirmed.map(({ id, product, amount }) => ({ id, product: product ?? '', amount: amount ?? null })),
+        dealMissing: confirmed.length === 0, tags: lead.crmV2.tags ?? [], grade: sabcGradeView(lead.crmV2, at),
+        promises, notes, timeline: timeline(lead, 10), redlineHits: hits.map(({ index, rule, level }) => ({ index, rule, level })) };
+      const row = storage.read(db => db.prepare(`INSERT INTO handoff_packets
+        (id, customer_id, version, idempotency_key, body, created_by, created_at)
+        SELECT ?, ?, COALESCE(MAX(version), 0) + 1, ?, ?, ?, ? FROM handoff_packets WHERE customer_id=?
+        RETURNING *`).get(randomUUID(), id, idempotencyKey, JSON.stringify(body), createdBy, new Date(at).toISOString(), id));
+      return reply(201, packet(row));
+    });
+  };
+}

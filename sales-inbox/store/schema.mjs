@@ -36,6 +36,15 @@ export function ensureSchema(db) {
   ensureFeishuCardEvents(db);
   ensureFeishuBotEvents(db);
   ensureNotificationMutes(db);
+  const migration = 'handoff-packets-v1';
+  if (!db.prepare('SELECT 1 FROM workbench_migrations WHERE name=?').get(migration)) {
+    db.exec(`CREATE TABLE handoff_packets (
+      id TEXT PRIMARY KEY, customer_id TEXT NOT NULL, version INTEGER NOT NULL, idempotency_key TEXT NOT NULL,
+      body TEXT NOT NULL CHECK(json_valid(body)), created_by TEXT NOT NULL, created_at TEXT NOT NULL,
+      UNIQUE(customer_id, version), UNIQUE(customer_id, idempotency_key)
+    )`);
+    db.prepare('INSERT INTO workbench_migrations VALUES (?, ?)').run(migration, new Date().toISOString());
+  }
 }
 
 export function immediate(db, write) {

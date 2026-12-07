@@ -389,7 +389,7 @@ export async function labelRecordingSpeakers({ text, segments, duration, salesNa
   }
 }
 
-async function completeChatJson(apiKey, system, context, { temperature = 0.2, thinking = { type: 'disabled' },
+export async function completeChatJson(apiKey, system, context, { temperature = 0.2, thinking = { type: 'disabled' },
   model = MODEL, maxTokens = 2400, fetchImpl = fetch, signal = AbortSignal.timeout(60000), redirect } = {}) {
   const response = await fetchImpl(API, {
     method: 'POST',

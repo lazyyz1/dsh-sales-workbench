@@ -1,33 +1,20 @@
 import { createHash, createHmac, randomBytes, timingSafeEqual } from 'node:crypto';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
-import { isMasterCustomer } from '../../customer-master.mjs';
-import { assertActorCurrent, canReadOwner, canWriteOwner } from '../../platform/authorization.mjs';
-import { redactConversationText } from '../../sales-grading.mjs';
+import { canReadOwner } from '../../platform/authorization.mjs';
 import { withReadProjectionSync } from '../../store/projection.mjs';
 import { validWeComId, weComCustomerId } from '../../wecom-leads.mjs';
-import { createCrmCommand, CrmCommandError } from '../crm-v2/command.mjs';
+import { createCrmCommand } from '../crm-v2/command.mjs';
 import { crmStages, sabcGrades, sabcGradeView } from '../crm-v2/legacy-mapping.mjs';
 import { bucketCounts, bucketOrder, crmCardView } from '../crm-v2/view.mjs';
+import { authorizeWrite, inScope, invalid, jsonBody, missing, object, parameters, salesRoute, timeline, versionConflict, wrongMethod } from './shared.mjs';
+import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
 
 const root = '/sales/m-api/customers';
-const bodyLimit = 16 * 1024;
-export const mobileCustomersRouteSpec = { path: root, kind: 'prefix', transport: 'web', access: 'team', bodyLimit };
+export const mobileCustomersRouteSpec = { path: root, kind: 'prefix', transport: 'web', access: 'team', bodyLimit: handoffBodyLimit };
 
-const invalid = () => new RequestError(400, '请求参数有误', { code: 'INVALID_ARGUMENT' });
 const badCursor = () => new RequestError(400, '分页已失效，请刷新列表', { code: 'CURSOR_INVALID' });
-const missing = () => new RequestError(404, '找不到该客户', { code: 'CUSTOMER_NOT_FOUND' });
 const normalize = value => String(value ?? '').replace(/\s+/gu, '').toLowerCase();
-const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
-
-function parameters(params, allowed) {
-  const result = Object.create(null);
-  for (const [key, value] of params) {
-    if (!allowed.includes(key) || Object.hasOwn(result, key)) throw invalid();
-    result[key] = value;
-  }
-  return result;
-}
 
 function listQuery(params) {
   const { bucket = '', stage = '', grade = '', q = '', limit = '20', asOf, cursor } =
@@ -70,33 +57,8 @@ function compareKeys(a, b) {
     compare(b[2] ?? -Infinity, a[2] ?? -Infinity) || compare(a[3], b[3]);
 }
 
-function inScope(lead, { actor, session }, permission) {
-  return isMasterCustomer(lead) && lead.wecom?.corpId === session.corpId && permission(actor, lead.owner?.id);
-}
-
-async function jsonBody(request) {
-  if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') throw invalid();
-  const chunks = [];
-  let size = 0;
-  for await (const chunk of request.body ?? []) {
-    size += chunk.byteLength;
-    if (size > bodyLimit) throw new RequestError(413, '提交内容太长', { code: 'BODY_TOO_LARGE' });
-    chunks.push(chunk);
-  }
-  let body;
-  try { body = JSON.parse(new TextDecoder('utf-8', { fatal: true }).decode(Buffer.concat(chunks))); }
-  catch { throw invalid(); }
-  if (!object(body)) throw invalid();
-  return body;
-}
-
-function timeline(lead) {
-  return (lead.events ?? []).filter(event => event && !event.revokedAt && Number.isFinite(Date.parse(event.at)))
-    .sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, 20)
-    .map(({ type, at, text, actor }) => ({ type, at, text: redactConversationText(text), actor: typeof actor === 'string' ? actor : '' }));
-}
-
-export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, now = Date.now }) {
+export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, deals, checkPromises, now = Date.now }) {
+  const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
   const command = createCrmCommand({ storage, now });
   const card = lead => crmCardView(lead, customerFactsCompact(lead), { now: now() });
@@ -143,10 +105,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
 
   function write(id, identity, body, suggestion) {
     const { actor, person } = identity;
-    function authorize(lead) {
-      assertActorCurrent(actor);
-      if (!inScope(lead, identity, canWriteOwner)) throw missing();
-    }
+    const authorize = lead => authorizeWrite(lead, identity);
     const result = storage.transaction(() => {
       const row = storage.getCustomer(id);
       // 存储层先判版本，必须先验权才能向调用方暴露当前版本。
@@ -167,36 +126,30 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       }
       return storage.getCustomer(id);
     });
-    if (result.conflict !== undefined) return reply(409, { error: '客户已被更新，请刷新', code: 'VERSION_CONFLICT', version: result.conflict });
+    if (result.conflict !== undefined) return versionConflict(result.conflict);
     return reply(200, { version: result.version, customer: card(result.body) });
   }
 
-  return async function handle(request) {
-    try {
-      const identity = mobileAuth(request);
-      if (identity.session.sessionKind !== 'sales_wecom') {
-        throw new RequestError(403, '当前登录方式没有客户权限', { code: 'MOBILE_SCOPE_FORBIDDEN' });
-      }
-      const { pathname, searchParams } = new URL(request.url);
-      if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
-      const suffix = pathname.slice(root.length);
-      const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/suggestion)?)?$/.exec(suffix);
-      if (suffix && !route) throw missing();
-      const mutation = route?.[2];
-      if (request.method !== (mutation ? 'POST' : 'GET')) throw new RequestError(405, '操作方式不支持', { code: 'METHOD_NOT_ALLOWED' });
-      if (!suffix) return withReadProjectionSync(() => list(searchParams, identity));
-      if (suffix === '/by-external') {
-        const { corpId, externalId } = parameters(searchParams, ['corpId', 'externalId']);
-        if (!validWeComId(corpId) || !validWeComId(externalId)) throw invalid();
-        if (corpId !== identity.session.corpId) throw missing();
-        return detail(weComCustomerId(corpId, externalId), identity, externalId);
-      }
+  return salesRoute(mobileAuth, async (request, identity, { pathname, searchParams }) => {
+    if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
+    const suffix = pathname.slice(root.length);
+    const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/suggestion)?|\/handoffs)?$/.exec(suffix);
+    if (suffix && !route) throw missing();
+    const mutation = route?.[2];
+    if (mutation === '/handoffs') {
       parameters(searchParams, []);
-      if (mutation) return write(route[1], identity, await jsonBody(request), mutation === '/crm/suggestion');
-      return detail(route[1], identity);
-    } catch (error) {
-      if (!(error instanceof RequestError || error instanceof CrmCommandError)) throw error;
-      return reply(error.status, { error: error.message, ...(error.code && { code: error.code }) });
+      return handoffs(request, route[1], identity);
     }
-  };
+    if (request.method !== (mutation ? 'POST' : 'GET')) throw wrongMethod();
+    if (!suffix) return withReadProjectionSync(() => list(searchParams, identity));
+    if (suffix === '/by-external') {
+      const { corpId, externalId } = parameters(searchParams, ['corpId', 'externalId']);
+      if (!validWeComId(corpId) || !validWeComId(externalId)) throw invalid();
+      if (corpId !== identity.session.corpId) throw missing();
+      return detail(weComCustomerId(corpId, externalId), identity, externalId);
+    }
+    parameters(searchParams, []);
+    if (mutation) return write(route[1], identity, await jsonBody(request), mutation === '/crm/suggestion');
+    return detail(route[1], identity);
+  });
 }

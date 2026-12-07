@@ -46,6 +46,8 @@ import { readBotConfig } from './feishu-bot-config.mjs';
 import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
 import { createMobileAuthRoutes } from '../modules/auth/mobile-auth-routes.mjs';
 import { createMobileCustomersRoutes, mobileCustomersRouteSpec } from '../modules/mobile-api/customers-routes.mjs';
+import { createMobileAiBudget } from '../modules/mobile-api/ai-budget.mjs';
+import { createMomentsRoute, momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
 import { createTeamRoutes } from './team.mjs';
 import { runtimeCapabilities, hostArchiveDisabled } from './runtime-capabilities.mjs';
 import { createWeComApiSync } from './wecom-api-sync.mjs';
@@ -424,6 +426,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     },
     onEvidence: (row, db) => localWeCom.queueDossier(row.customerId, db),
   });
+  const loadFeishuReplyKnowledge = createFeishuReplyKnowledge(callFeishuCli, env, readProfile, now, feishuTargets);
   const chatWorkspace = createChatWorkspace({
     folder,
     archivePath: hostArchiveCollection ? join(archiveHome, 'serverData', 'archive.db') : undefined,
@@ -435,7 +438,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return lead && leadServices.withOwnerName(lead);
     },
     findMember: id => accounts?.mappedMembers(wecomLoginConfig().corpId).find(person => person.id === id),
-    loadFeishuReplyKnowledge: createFeishuReplyKnowledge(callFeishuCli, env, readProfile, now, feishuTargets),
+    loadFeishuReplyKnowledge,
     dossierFor: dossiers.view, gradeOf: lead => chatGrading.view(lead).grade, gradeView: lead => chatGrading.view(lead), unifiedAnalysis, queueAnalysis: portraitAcceptance ? undefined : localWeCom.queueDossier,
     generateCaseDraft: input => generateCaseDraft(input, modelOptions()),
     generate: input => generateChatWorkspaceAnalysis(input, modelOptions()),
@@ -859,10 +862,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     accounts, teamLogin, feishuLogin, wecomLoginConfig, companyIdentity, readOnlyResponse, readSyncConfig, storage, settings,
   });
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
+  const mobileAiBudget = createMobileAiBudget({ storage, mobileAi: config.mobileAi, now });
   const handlers = new Map([
     ...mobileLogin.handlers,
     [mobileCustomersRouteSpec.path, createMobileCustomersRoutes({ storage, mobileAuth: mobileLogin.mobileAuth,
-      customerFactsCompact: chatWorkspace.customerFactsCompact, now })],
+      customerFactsCompact: chatWorkspace.customerFactsCompact, deals, checkPromises: config.checkPromises, now })],
+    [momentsRouteSpec.path, createMomentsRoute({ mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget,
+      loadKnowledge: loadFeishuReplyKnowledge, readProfile, modelOptions })],
     ['/api/sales/knowledge', () => knowledge()],
     ...['session-info', 'setup', 'ai-shadow', 'onboarding', 'business-profile', 'behavior-quality', 'boss-radar'].map(name =>
       ['/api/sales/' + name, request => r4.handle(name, request)]),

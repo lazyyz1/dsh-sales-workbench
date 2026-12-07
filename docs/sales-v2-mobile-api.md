@@ -1,6 +1,6 @@
-# 手机端客户接口（M4）
+# 手机端客户与草稿接口（M4 / M5）
 
-开发 A 的网关应将下表路径和 `Authorization: Bearer <token>` 转发给销售核心，并保留查询串、请求方法、JSON 类型、响应状态码和 `Cache-Control: no-store`。客户接口使用任务 03/04 签发的 `sales_wecom` 会话，企业身份取自已核验的绑定。五个接口均返回 JSON。
+开发 A 的网关应将本文路径和 `Authorization: Bearer <token>` 转发给销售核心，并保留查询串、请求方法、JSON 类型、响应状态码和 `Cache-Control: no-store`。所有接口均返回 JSON，只接受任务 03/04 签发的 `sales_wecom` 会话，企业身份取自已核验的绑定。
 
 | 方法与路径 | 查询参数或 JSON 请求体 | 200 返回 | 主要错误 |
 |---|---|---|---|
@@ -46,3 +46,72 @@
 | 409 | `NO_SUGGESTION / SUGGESTION_CHANGED` | 刷新详情，获取当前建议 |
 | 409 | 仅命令错误说明 | 例如已结案客户安排跟进，展示命令返回的 `error` |
 | 413 | `BODY_TOO_LARGE` | 缩小请求体 |
+
+## M5 成交交接草稿
+
+| 方法与路径 | 请求 | 成功响应 |
+|---|---|---|
+| `POST /sales/m-api/customers/:id/handoffs` | JSON 对象 `{customerVersion, idempotencyKey, promises, notes?}`，上限 32 KiB | 首次保存 201，重试命中 200，均直接返回同一个结构 `Packet` |
+| `GET /sales/m-api/customers/:id/handoffs` | 无查询参数 | 200 `{items: Packet[]}`，版本倒序，无历史时为空数组 |
+
+- `customerVersion` 为客户详情返回的非负整数，`idempotencyKey` 为 1–64 个 ASCII 字母、数字、下划线或短横线。`promises` 必填，可为空数组，最多 20 条，每条非空且不超过 200 个 Unicode 码点。`notes` 选填，最多 2000 个码点，省略存空字符串。
+- 提交时按当前客户负责人核对写权限和企微主体。客户必须处于 `crmV2.terminalType = won`，且客户版本与请求一致。在这些前提内，同一客户重复使用同一键总是返回首次保存的内容；修改草稿需换新键。草稿版本从 1 递增，客户卡版本保持原值。
+- `Packet` 含 `id, customerId, version, idempotencyKey, createdBy, createdAt, body`。`version` 是该客户的草稿版本，`createdBy` 是提交员工 ID，`createdAt` 是 UTC ISO 时间。`body` 用确定性模板保存提交时的快照：
+  - `customerVersion, customerName, owner: {id, name}, tags, grade: {grade, decayed}`。标签与评级沿用 CRM 卡片展示口径。
+  - `deals: [{id, product, amount}]` 包含该客户所有已确认成交，金额单位为元。无记录时返回 `deals: [], dealMissing: true`，有记录时为 `false`。
+  - `promises, notes, timeline, redlineHits`。时间线沿用客户详情的 `{type, at, text, actor}` 与脱敏规则，只取最近 10 条有效且未撤销的事件。
+- 开发 A 可在核心装配时注入 `config.checkPromises(promises, context)`。上下文含 `customerId, customerVersion, ownerId, corpId, actorId`。返回或异步返回 `[{index, rule, level}]`，`index` 为从 0 开始的承诺序号，`rule / level` 为字符串。默认返回空数组；命中结果随该版本保存。
+- GET 按当前客户读权限和企微主体授权，客户阶段变化后仍可查历史。这是为二期 AM 接收预留的读取口，本期调用仍需销售企微会话。
+
+## M5 朋友圈文案草稿
+
+`POST /sales/m-api/moments/draft` 接受 JSON 对象 `{scene, styles?, productId?, extra?}`，上限 16 KiB。三个 M5 接口均不接受查询参数，POST 仅接受表中约定的 JSON 字段。
+
+| 字段 | 约束 |
+|---|---|
+| `scene` | 必填，`new_product` 新品介绍、`customer_case` 客户案例、`promotion` 优惠活动、`daily_share` 日常分享、`holiday` 节日问候 |
+| `styles` | 最多 3 个风格字符串，每个非空、最多 40 个码点。省略或空数组由模型选择 |
+| `productId` | 选填，最多 128 个码点。查到产品时使用业务档案中的产品名检索，否则使用传入值 |
+| `extra` | 选填，最多 500 个码点，与产品、场景一起参与知识匹配 |
+
+200 响应示例：
+
+```json
+{
+  "drafts": [
+    {"style":"自然","text":"新版教材附有配套练习，可以边学边练。","refs":["K1"]},
+    {"style":"简洁","text":"新教材和配套练习，备课时可以一起用。","refs":["K1"]}
+  ],
+  "knowledge":[{"ref":"K1","title":"产品卖点与产品介绍","url":"https://example.test/wiki/product#exercise"}],
+  "knowledgeStatus":"matched"
+}
+```
+
+- 每次返回 2–3 条草稿。每条正文非空、最多 800 个码点，风格和正文均检查手机号、带标记的微信号等联系方式。每条草稿的 `refs` 只填实际使用的知识编号，未使用知识时可返回空数组。知识摘要只返回出处。接口只返回草稿，不写朋友圈正文日志，也不触发企微发表。
+- `knowledgeStatus` 沿用飞书检索结果：`matched` 命中，`no-match` 已读取但无匹配，`unconfigured` 未配置知识源，`failed` 读取失败。后三种均可生成通用文案，`knowledge` 与每条文案的 `refs` 为空数组。
+- 独立服务 JSON 配置项 `mobileAi.enabled` 默认为 `false`，`mobileAi.dailyLimit` 默认为 `30`，接受非负整数，设为 0 表示无人可调用。启用后使用工作台已有模型、密钥和请求通道。
+- 同一工作台按员工 ID、上海业务日共用 SQLite 计数，跨日重新计数。取得名额即计一次，超时或输出无效也计数。扣减事务同时删除早于当前上海业务日减 7 天的计数，保留边界日。
+
+### 任务 07 流式调用
+
+`createMobileAiBudget({storage, mobileAi, now})` 返回 `budget`。调用 `budget.run(actor, call, {timeoutMs})` 时，预算模块先检查开关和会话，再提交扣减事务，最后调用 `call(signal)`。因此调用方可以在 `call` 内发送首段输出，此时名额已经扣减。
+
+- 朋友圈沿用默认 30 秒，总时限包含知识检索和模型生成。任务 07 使用 `budget.run(actor, async signal => …, {timeoutMs: 60_000})`，总时限覆盖整个流式调用。
+- `call` 负责写出流、将 `AbortSignal` 传给上游并在取消时停止输出。异步回调须等待整个流结束后再返回，`run` 将回调的返回值交给调用方。超时时 `run` 中止信号并抛出 `AI_TIMEOUT`，已发出首段时由调用方按流协议结束响应。
+
+### M5 错误处理
+
+沿用 `{error, code}` 与 `Cache-Control: no-store`，包括重试和错误响应。
+
+| HTTP 状态 | 错误码 | 调用方处理 |
+|---|---|---|
+| 400 / 413 | `INVALID_ARGUMENT / BODY_TOO_LARGE` | 核对必填字段、类型、字符数和请求字节数 |
+| 401 / 403 | 手机会话错误码；老板会话为 `MOBILE_SCOPE_FORBIDDEN` | 使用有效的企微销售会话 |
+| 404 / 405 | `CUSTOMER_NOT_FOUND / METHOD_NOT_ALLOWED` | 客户不存在、越权或跨主体时统一 404；检查请求方法 |
+| 409 | `NOT_WON / VERSION_CONFLICT` | 仅已成交客户可生成交接；版本冲突另返回顶层 `version`，先刷新客户详情 |
+| 429 | `AI_QUOTA_EXCEEDED` | 该员工当日手机 AI 名额已用完 |
+| 502 | `AI_OUTPUT_INVALID / AI_UPSTREAM_ERROR` | 文案结构、长度、联系方式或引用校验失败；或模型服务调用失败 |
+| 503 | `AI_DISABLED` | 手机 AI 未开启 |
+| 504 | `AI_TIMEOUT` | 已达到单次调用时限，本次无草稿 |
+
+已有模型通道的全局限额或暂停也可能返回 `429 MODEL_LIMIT`、`503 MODEL_PAUSED`。这两种状态独立于手机端的人均日配额。
