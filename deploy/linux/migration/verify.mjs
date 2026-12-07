@@ -5,6 +5,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
 export const databaseFiles = Object.freeze(['workbench.sqlite', 'wecom-notifications.sqlite']);
+export const optionalDatabaseFiles = Object.freeze(['intake-master.sqlite']);
 export const manifestName = 'manifest.json';
 export const sqlIdentifier = value => '"' + value.replaceAll('"', '""') + '"';
 
@@ -39,10 +40,12 @@ export async function verifyBackup(folder) {
   regularFile(path);
   const manifest = JSON.parse(readFileSync(path, 'utf8'));
   if (manifest?.format !== 1 || typeof manifest.createdAt !== 'string' ||
-      !Number.isFinite(Date.parse(manifest.createdAt)) || Object.keys(manifest.databases || {}).length !== databaseFiles.length) {
+      !Number.isFinite(Date.parse(manifest.createdAt)) || !manifest.databases ||
+      databaseFiles.some(file => !Object.hasOwn(manifest.databases, file)) ||
+      Object.keys(manifest.databases).some(file => !databaseFiles.includes(file) && !optionalDatabaseFiles.includes(file))) {
     throw new Error('Invalid backup manifest');
   }
-  for (const filename of databaseFiles) {
+  for (const filename of Object.keys(manifest.databases)) {
     const saved = manifest.databases[filename];
     if (!saved || !/^[a-f0-9]{64}$/.test(saved.sha256 || '')) throw new Error('Missing backup entry: ' + filename);
     const current = await inspectDatabase(join(folder, filename));
