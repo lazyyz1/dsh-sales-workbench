@@ -42,6 +42,7 @@ import { noticeCredentials, noticeLink } from '../feishu-notify.mjs';
 import { createNotificationMutes } from '../store/notification-mutes.mjs';
 import { createFeishuBot } from './feishu-bot.mjs';
 import { readBotConfig } from './feishu-bot-config.mjs';
+import { startAlertDeliveryLoop } from '../modules/evidence-guard/alert-delivery.mjs';
 
 import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
 import { createTeamRoutes } from './team.mjs';
@@ -1115,6 +1116,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   let release;
   let startup;
   let stopping;
+  let alertDelivery;
   function start() {
     if (active || storage.readOnly) return startup;
     if (stopping) return stopping.then(start);
@@ -1136,6 +1138,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     recordings.resume();
     daemon.start();
     scheduler.start();
+    if (config.alertDeliveryServices?.length) alertDelivery = startAlertDeliveryLoop({
+      services: config.alertDeliveryServices, intervalMs: config.alertDeliveryIntervalMs, clock, now,
+      onError: error => logger.error('[sales-inbox] 告警重试失败', error),
+    });
     active = true;
     feishuBot.start();
     startup = platform.start();
@@ -1143,7 +1149,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   function quiesce() {
     active = false;
-    return Promise.all([feishuBot.stop(), scheduler.stop(), followup.pause(), recordings.pause()]);
+    return Promise.all([alertDelivery?.stop(), feishuBot.stop(), scheduler.stop(), followup.pause(), recordings.pause()]);
   }
   function stop() {
     return stopping ??= (async () => {
@@ -1160,9 +1166,15 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     })().finally(() => { stopping = undefined; });
   }
   function health() {
+    const schedule = scheduler.health();
+    if (alertDelivery) {
+      const delivery = alertDelivery.health();
+      if (delivery.running) schedule.timers.push('alert-delivery');
+      schedule.inFlight += delivery.inFlight;
+    }
     return {
       storage: { status: storage.readOnly ? 'read-only' : 'ready' },
-      scheduler: scheduler.health(),
+      scheduler: schedule,
       wecomSync: daemon.health(),
       feishu: { mode: feishuTransport.status().mode, login: oauth ? 'oauth' : config.createFeishuLogin || getApp() ? 'scan' : 'unconfigured',
         ...(portraitAcceptance && { readOnly: true }) },

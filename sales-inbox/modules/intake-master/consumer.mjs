@@ -34,10 +34,21 @@ const localCardOnly = Object.freeze({ writeBitable: false, sendGroupNotice: fals
 
 // applyEvent must write synchronously
 // on this db connection and leave both Feishu publications to the authoritative publisher.
-export function createIntakeEventConsumer({ db, sourceKey = 'default', fetchEvents, applyEvent, limit = 200, now = Date.now }) {
+function requireSync(applyEvent) {
   if (typeof applyEvent !== 'function' || types.isAsyncFunction(applyEvent)) {
     throw new TypeError('applyEvent must be synchronous');
   }
+}
+
+export function createIntakeEventConsumer(options) {
+  requireSync(options.applyEvent);
+  const consumer = createIntakeConsumer(options);
+  return { ...consumer, syncOnce: () => consumer.pollOnce({
+    applyEvent: (event, db) => options.applyEvent(event, localCardOnly, db),
+  }) };
+}
+
+export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, limit = 200, now = Date.now }) {
   immediate(db, () => ensureConsumerSchema(db));
   const stamp = () => new Date(now()).toISOString();
   db.prepare(`INSERT INTO intake_consumer_state(source_key,instance_epoch,updated_at) VALUES (?,'',?)
@@ -62,7 +73,8 @@ export function createIntakeEventConsumer({ db, sourceKey = 'default', fetchEven
     return current.instance_epoch === epoch && current.last_seq === seq && current.last_event_key === key && current.last_prefix_hash === hash;
   }
 
-  async function syncOnce() {
+  async function pollOnce({ applyEvent }) {
+    requireSync(applyEvent);
     for (;;) {
       const { instance_epoch, last_seq, last_event_key, last_prefix_hash } = state();
       const { instanceEpoch, watermark, checkpointEventKey, checkpointPrefixHash, events } = await fetchEvents({ afterSeq: last_seq, checkpointSeq: last_seq, limit });
@@ -92,7 +104,7 @@ export function createIntakeEventConsumer({ db, sourceKey = 'default', fetchEven
           if (!matches(instanceEpoch, cursor, cursorKey, cursorHash)) return false;
           const at = stamp();
           if (!seen.get(eventKey)) {
-            const result = applyEvent(event, localCardOnly);
+            const result = applyEvent(event, db);
             if (typeof result?.then === 'function') throw new TypeError('applyEvent returned a Promise');
             record.run(eventKey, seq, corpId, customerId, at);
           }
@@ -110,5 +122,5 @@ export function createIntakeEventConsumer({ db, sourceKey = 'default', fetchEven
     }
   }
 
-  return { syncOnce, state, resetCursor };
+  return { pollOnce, state, resetCursor };
 }

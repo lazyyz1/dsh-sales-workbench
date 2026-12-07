@@ -1,7 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdtempSync, rmSync, readFileSync } from 'node:fs';
+import { mkdtempSync, rmSync, readFileSync, writeFileSync } from 'node:fs';
+import { Worker } from 'node:worker_threads';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { apply as registerSales } from '../sales-inbox/index.js';
@@ -253,8 +254,16 @@ const getCorpConfig = id => [corpId, 'wwOther'].includes(id) && { corpId: id, ag
 
 test('WeCom OAuth issues 60s grants only for the corresponding binding state', async () => {
   const calls = [], issued = [];
+  const flows = new Map();
+  function consumeFlow({ state, flowCookie }) {
+    const record = flows.get(flowCookie);
+    if (!record || state !== record.state) return null;
+    flows.delete(flowCookie);
+    return record.flow;
+  }
   let binding;
-  const oauth = createWeComMobileOAuth({ getCorpConfig, publicOrigin: origin.origin, now: () => 10000,
+  assert.throws(() => createWeComMobileOAuth({}), { name: 'TypeError', message: 'consumeFlow is required' });
+  const oauth = createWeComMobileOAuth({ getCorpConfig, publicOrigin: origin.origin, consumeFlow, now: () => 10000,
     async fetchImpl(url, init) {
       calls.push(url.pathname);
       assert.equal(url.origin, 'https://qyapi.weixin.qq.com');
@@ -281,25 +290,36 @@ test('WeCom OAuth issues 60s grants only for the corresponding binding state', a
   assert.equal(authorize.hash, '#wechat_redirect');
   for (const override of [{ corpId: 'invalid@' }, { corpId: 'wwMissing' }, { redirectUri: 'https://user@company.test/path' },
     { redirectUri: 'https://evil.test/sales/m-api/auth/wecom/callback' }, { redirectUri: origin.origin + '/wrong' }, { redirectUri: 'http://company.test/path' }, { state: '' }]) assert.throws(() => oauth.buildAuthorizeUrl({ ...params, ...override }));
-  assert.throws(() => createWeComMobileOAuth({ publicOrigin: origin.origin, getCorpConfig: () => ({ agentId: 'abc', secret: 's' }) }).buildAuthorizeUrl(params));
+  assert.throws(() => createWeComMobileOAuth({ consumeFlow, publicOrigin: origin.origin, getCorpConfig: () => ({ agentId: 'abc', secret: 's' }) }).buildAuthorizeUrl(params));
 
   assert.equal(oauth.buildAuthorizeUrl({ corpId, state: params.state }), authorize.href);
   const flow = { flowId: 'consumed-flow', corpId, state: params.state, next: '/sales/m/sidebar?customer=1#details' };
-  const input = { corpId, code: 'wxcode', state: params.state, flow, next: flow.next };
-  for (const change of [{ flow: undefined }, { flow: { ...flow, flowId: ' ' } }, { flow: { ...flow, corpId: '' } },
-    { state: 'wrong' }, { corpId: 'wwOther' }, { flow: { ...flow, state: 'other' } }]) {
-    await assert.rejects(oauth.handleCallback({ ...input, ...change }));
+  const input = { code: 'wxcode', state: params.state, flowCookie: 'browser-cookie' };
+  const save = record => flows.set(input.flowCookie, { state: input.state, flow: record });
+  await assert.rejects(oauth.handleCallback({ ...input, flow }));
+  for (const change of [{ flowId: ' ' }, { corpId: '' }, { state: 'other' }]) {
+    save({ ...flow, ...change });
+    await assert.rejects(oauth.handleCallback(input));
   }
-  const claims = { corpId, wecomUserId: 'member', next: input.next, ttlMs: 60000 };
+  save(flow);
+  for (const change of [{ state: 'wrong' }, { flowCookie: 'wrong' }, { corpId: 'wwOther' }])
+    await assert.rejects(oauth.handleCallback({ ...input, ...change }));
+  const claims = { corpId, wecomUserId: 'member', next: flow.next, ttlMs: 60000 };
   for (const next of ['https://evil.test', '//evil.test', '/sales/m/../team', '/sales/mobile', '/sales/m-api',
-    '/sales/m/..%2f..%2fadmin', '/\\evil.test/sales/m']) await assert.rejects(oauth.handleCallback({ ...input, next, flow: { ...flow, next } }));
+    '/sales/m/..%2f..%2fadmin', '/\\evil.test/sales/m']) {
+    save({ ...flow, next });
+    await assert.rejects(oauth.handleCallback(input));
+  }
   assert.equal(calls.length, 0);
   binding = { employee_id: 'salesperson', id: 1, status: 'active', binding_status: 'verified' };
+  save(flow);
   assert.deepEqual(await oauth.handleCallback(input), { matched: true, code: 'exchange', personId: 'salesperson',
     bindingId: '1', redirectTo: '/sales/m/sidebar?customer=1&code=exchange#details' });
   assert.deepEqual(issued.pop(), { ...claims, personId: 'salesperson', bindingId: '1' });
+  await assert.rejects(oauth.handleCallback({ ...input, flow }), /Invalid WeCom OAuth flow/);
   for (binding of [null, { status: 'active', binding_status: 'pending-verify' }, { status: 'active', binding_status: 'mismatch' },
     { status: 'unbound', binding_status: 'verified' }]) {
+    save(flow);
     assert.deepEqual(await oauth.handleCallback(input), { matched: false, bindTicket: 'ticket+1', redirectTo: '/sales/m/bind-feishu?ticket=ticket%2B1' });
     assert.deepEqual(issued.pop(), { ...claims, flowId: flow.flowId });
   }
@@ -312,9 +332,11 @@ test('WeCom signs the exact URL with separate, coalesced and refreshable per-app
   const calls = [], session = { kind: 'sales_wecom', corpId, personId: 'P-1', bindingId: 7, sessionEpoch: 0 };
   const url = origin.origin + '/sales/m/sidebar?a=%2f&b=2';
   let bound = false;
-  const signer = createWeComJsSdkSigner({ getCorpConfig, verifyActor(actor, app) {
-    assert.equal(actor.bindingId, '7');
-    return bound && app.agentId === agentId && actor.corpId === app.corpId;
+  let changes;
+  assert.throws(() => createWeComJsSdkSigner({}), { name: 'TypeError', message: 'verifyActor is required' });
+  const signer = createWeComJsSdkSigner({ getCorpConfig, verifyActor(actor) {
+    if (changes instanceof Error) throw changes;
+    return bound && { ...actor, agentId, ...changes };
   }, allowedOrigins: [origin.origin], now: () => clock,
     randomNonce: () => 'fixednonce', async fetchImpl(url) {
       assert.equal(url.origin, 'https://qyapi.weixin.qq.com');
@@ -336,6 +358,10 @@ test('WeCom signs the exact URL with separate, coalesced and refreshable per-app
   }
   await assert.rejects(sign(), { status: 403 });
   bound = true;
+  for (changes of [new Error('binding revoked'), { sessionEpoch: 1 }, { sessionEpoch: undefined }, { bindingId: 'other' }, { kind: 'boss_feishu' },
+    { corpId: 'wwOther' }, { agentId: '' }, { agentId: '1000004' }, { revokedAt: clock }, { expiresAt: clock }])
+    await assert.rejects(sign(), { status: 403 });
+  changes = undefined;
   for (const target of ['http://sales.example.test/sales/m', 'https://evil.test/sales/m', url + '#', url + '#hash',
     origin.origin + '/sales/m-api', origin.origin + '/sales/team', 'https://u@sales.example.test/sales/m']) {
     await assert.rejects(sign({ url: target }));
@@ -356,6 +382,39 @@ test('WeCom signs the exact URL with separate, coalesced and refreshable per-app
   clock++;
   await Promise.all([sign(), sign()]);
   assert.equal(calls.length, 9);
+});
+
+test('preflight executes the staging and production port checks in proxy and core modes', async t => {
+  const read = path => readFileSync(new URL('../deploy/linux/' + path, import.meta.url), 'utf8');
+  const script = read('preflight.sh').match(/<<'JS'\r?\n([\s\S]+?)\r?\nJS\r?\n/)[1]
+    .replace(/from '(\.\/sales-inbox\/[^']+)'/g, (_, path) => 'from ' + JSON.stringify(new URL('../' + path, import.meta.url).href));
+  const module = new URL('data:text/javascript,' + encodeURIComponent(script));
+  const folder = mkdtempSync(join(tmpdir(), 'sales-preflight-'));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const file = join(folder, 'core.json');
+  const staging = Object.fromEntries(read('config/staging.env.example').trim().split(/\r?\n/).map(line => line.split('=')));
+  const prod = { DSH_SALES_CORE_URL: 'http://127.0.0.1:3093', DSH_SALES_GATEWAY_UPSTREAM: '127.0.0.1:3443' };
+  function run(mode, env, port, gatewayPort) {
+    const config = JSON.parse(read('config/core.json.example'));
+    config.port = port;
+    config.gateway.port = gatewayPort;
+    delete config.feishuOAuth;
+    writeFileSync(file, JSON.stringify(config));
+    const worker = new Worker(module, { argv: ['-', mode, file, folder], env: { ...env,
+      DSH_SALES_CORE_PROXY_TOKEN: 'p'.repeat(32), DSH_SALES_REVERSE_PROXY_SECRET: 's'.repeat(32) } });
+    return once(worker, 'exit').then(([code]) => assert.equal(code, 0));
+  }
+  for (const mode of ['proxy', 'core']) {
+    await run(mode, staging, 13093, 13443);
+    await run(mode, prod, 3093, 3443);
+    for (const key of ['DSH_SALES_CORE_URL', 'DSH_SALES_GATEWAY_UPSTREAM'])
+      await assert.rejects(run(mode, { ...staging, [key]: prod[key] }, 13093, 13443), /Invalid/);
+    for (const value of ['3093', '3443', '1023', '65536', '13443'])
+      await assert.rejects(run(mode, { ...staging, DSH_SALES_CORE_PORT: value }, 13093, 13443), /port/);
+    await assert.rejects(run(mode, { ...prod, DSH_SALES_GATEWAY_PORT: '13443' }, 3093, 3443), /production port/);
+  }
+  await assert.rejects(run('core', staging, 3093, 13443), /configuration/);
+  await assert.rejects(run('core', prod, 3093, 13443), /configuration/);
 });
 
 test('Caddy preserves streaming, separates screenshot limits and sends WeCom callbacks to M1', () => {

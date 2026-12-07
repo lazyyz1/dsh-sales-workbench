@@ -74,8 +74,9 @@ export function createWeComCredentials({ getCorpConfig, fetchImpl, now }) {
   return { app, api };
 }
 
-export function createWeComMobileOAuth({ getCorpConfig, fetchImpl = fetch, lookupBinding, issueBindTicket,
-  issueExchangeCode, publicOrigin, callbackPath = '/sales/m-api/auth/wecom/callback', now = Date.now }) {
+export function createWeComMobileOAuth({ getCorpConfig, fetchImpl = fetch, lookupBinding, issueBindTicket, consumeFlow,
+  issueExchangeCode, publicOrigin, callbackPath = '/sales/m-api/auth/wecom/callback', now = Date.now } = {}) {
+  if (typeof consumeFlow !== 'function') throw new TypeError('consumeFlow is required');
   const origin = URL.parse(publicOrigin);
   if (!origin || origin.protocol !== 'https:' || origin.origin !== publicOrigin ||
       !/^\/(?!\/)[A-Za-z0-9/_-]+$/.test(callbackPath)) throw new TypeError('Invalid WeCom callback configuration');
@@ -93,9 +94,13 @@ export function createWeComMobileOAuth({ getCorpConfig, fetchImpl = fetch, looku
     return url.href;
   }
 
-  async function handleCallback({ corpId, code, state, flow, next }) {
+  async function handleCallback({ corpId: requestedCorp, code, state, flowCookie, next }) {
+    if (typeof flowCookie !== 'string' || !flowCookie.trim() || typeof state !== 'string' ||
+        !/^[A-Za-z0-9_-]{1,128}$/.test(state)) throw new TypeError('Invalid WeCom OAuth flow');
+    const flow = await consumeFlow({ state, flowCookie });
+    const corpId = flow?.corpId;
     if (typeof flow?.flowId !== 'string' || !flow.flowId.trim() || !validWeComId(flow.corpId) ||
-        corpId !== flow.corpId || typeof state !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(state) ||
+        (requestedCorp !== undefined && requestedCorp !== corpId) ||
         state !== flow.state || (next !== undefined && next !== flow.next)) {
       throw new TypeError('Invalid WeCom OAuth flow');
     }
@@ -121,3 +126,5 @@ export function createWeComMobileOAuth({ getCorpConfig, fetchImpl = fetch, looku
   }
   return { buildAuthorizeUrl, handleCallback };
 }
+
+export { createWeComMobileOAuth as createWeComOAuthService };

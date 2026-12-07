@@ -424,6 +424,55 @@ test('screenshot timestamps use the business day, validate dates and fall back o
     samples.map(([, expected]) => new Date(expected).toISOString()));
 });
 
+test('empty extractions cannot create staged or confirmed receipts', async t => {
+  let result;
+  const { service, db } = fixture(t, { parseWithVlm: () => result });
+  for (result of [{ messages: [] }, parsed(customer.name), parsed('another', '  ')]) {
+    await assert.rejects(service.upload(upload), { status: 422, code: 'EMPTY_EXTRACTION', message: '截图中未识别到有效聊天消息' });
+  }
+  for (const table of ['confirmed_screenshot_batches', 'pending_screenshot_batches', 'evidence_messages'])
+    assert.equal(db.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);
+  result = parsed(customer.name, '', '有效消息');
+  assert.equal((await service.upload(upload)).insertedCount, 1);
+});
+
+test('daily image quota survives closing and reopening the database', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'sales-rate-'));
+  let db, calls = 0;
+  const open = () => {
+    db = new DatabaseSync(join(dir, 'evidence.sqlite'));
+    return createScreenshotService({ db, evidenceStore: createEvidenceStore(db), assertCanWrite: () => true,
+      rateLimits: { perDay: 1 }, parseWithVlm() { calls++; return parsed(customer.name, '消息'); } });
+  };
+  try {
+    assert.equal((await open().upload(upload)).status, 'committed');
+    db.close();
+    await assert.rejects(open().upload(upload), { status: 429, code: 'RATE_LIMITED' });
+    assert.equal(calls, 1);
+    assert.equal(db.prepare('SELECT count(*) AS n FROM screenshot_rate_usage').get().n, 2);
+  } finally { db?.close(); await rm(dir, { recursive: true, force: true }); }
+});
+
+test('revoking either fully overlapping batch preserves evidence until the final reference is revoked', async t => {
+  for (const ownerFirst of [false, true]) {
+    const { db, store, service } = fixture(t);
+    db.exec('DROP INDEX idx_active_screenshot_batches; ALTER TABLE confirmed_screenshot_batches DROP COLUMN revoked_at');
+    ensureEvidenceSchema(db);
+    const a = await service.upload(upload), b = await service.upload(upload);
+    assert.equal(b.dedupedCount, 1);
+    const [first, last] = (ownerFirst ? [a,b] : [b,a]).map(({ batchId }) => ({ ...scope, batchId }));
+    const initial = store.getConfirmedBatch(last);
+    assert.equal(initial.length, 1);
+    assert.equal(store.revokeBatch({ ...first, customerId: otherId }), 0);
+    store.revokeBatch(first);
+    assert.equal(store.getConfirmedBatch(first), null);
+    assert.deepEqual(store.getConfirmedBatch(last), initial);
+    assert.equal(store.revokeBatch(last), 1);
+    assert.equal(store.getConfirmedBatch(last), null);
+    assert.equal(store.listForCustomer(scope).latestActive, null);
+  }
+});
+
 test('daily quota charges every image before VLM and minute quota charges each request', async t => {
   let calls = 0;
   const { service } = fixture(t, { rateLimits: { maxRequestsPerMinute: 2, maxImagesPerDay: 2 },

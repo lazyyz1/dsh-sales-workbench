@@ -127,7 +127,7 @@ function checkActor(identity) {
   return { ...identity, tenantId, bindingId };
 }
 
-function createRateCheck(rateLimits) {
+function createRateCheck(db, rateLimits) {
   const { perMinute: minutes, perDay: days } = rateLimits == null || rateLimits === 0
     ? { perMinute: 0, perDay: 0 } : { ...defaultRates, ...rateLimits };
   const perMinute = rateLimits?.maxRequestsPerMinute ?? minutes;
@@ -135,25 +135,26 @@ function createRateCheck(rateLimits) {
   for (const limit of [perMinute, perDay]) {
     if (limit != null && (!Number.isSafeInteger(limit) || limit < 0)) throw new TypeError('无效的截图频控配置');
   }
-  const history = new Map();
-  const windowMs = perDay ? day : minute;
-  let nextSweep = 0;
+  db.exec(`CREATE TABLE IF NOT EXISTS screenshot_rate_usage (
+    id INTEGER PRIMARY KEY AUTOINCREMENT, actor_key TEXT NOT NULL, bucket_kind TEXT NOT NULL,
+    window_at INTEGER NOT NULL, count INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS idx_sru_actor_kind_at ON screenshot_rate_usage(actor_key,bucket_kind,window_at);
+  CREATE INDEX IF NOT EXISTS idx_sru_window ON screenshot_rate_usage(window_at);`);
+  const prune = db.prepare('DELETE FROM screenshot_rate_usage WHERE window_at < ?');
+  const usage = db.prepare(`SELECT coalesce(sum(count),0) AS used FROM screenshot_rate_usage
+    WHERE actor_key=? AND bucket_kind=? AND window_at>?`);
+  const charge = db.prepare('INSERT INTO screenshot_rate_usage(actor_key,bucket_kind,window_at,count) VALUES(?,?,?,?)');
   return (personId, at, count) => {
-    if (!perMinute && !perDay) return;
-    if (at >= nextSweep) {
-      for (const [person, times] of history) {
-        if (times.at(-1).at <= at - windowMs) history.delete(person);
+    immediate(db, () => {
+      prune.run(at - day);
+      if ((perMinute && usage.get(personId, 'minute', at - minute).used >= perMinute) ||
+          (perDay && usage.get(personId, 'day', at - day).used + count > perDay)) {
+        throw new RequestError(429, '销售截图识别请求过于频繁', { code: 'RATE_LIMITED' });
       }
-      nextSweep = at + minute;
-    }
-    const times = (history.get(personId) ?? []).filter(time => time.at > at - windowMs);
-    const dailyImages = times.reduce((sum, item) => sum + item.count, 0);
-    const minuteRequests = times.filter(item => item.at > at - minute).length;
-    if ((perDay && dailyImages + count > perDay) || (perMinute && minuteRequests >= perMinute)) {
-      throw new RequestError(429, '销售截图识别请求过于频繁');
-    }
-    times.push({ at, count });
-    history.set(personId, times);
+      charge.run(personId, 'minute', at, 1);
+      charge.run(personId, 'day', at, count);
+    });
   };
 }
 
@@ -175,13 +176,21 @@ function approxTimestamp(value, at) {
   return !local[2] && parsed > at ? parsed - day : parsed;
 }
 
+function requireMessages(rows) {
+  if (!rows.length) throw new RequestError(422, '截图中未识别到有效聊天消息', { code: 'EMPTY_EXTRACTION' });
+  return rows;
+}
+
 function messageRows(messages, context, mediaRefs, at) {
   if (!Array.isArray(messages)) throw new RequestError(422, '无效的识别消息列表');
-  return messages.map((message, index) => {
+  return requireMessages(messages.filter(message => {
+    const content = message?.content ?? message?.text;
+    return content != null && (typeof content !== 'string' || content.trim());
+  })).map((message, index) => {
     const content = message?.content ?? message?.text;
     const direction = message?.direction ?? 'unknown';
     const occurred = new Date(message?.occurredAt ?? approxTimestamp(message?.approxTime, at));
-    if (typeof content !== 'string' || !content.trim() || !Number.isFinite(occurred.getTime()) ||
+    if (typeof content !== 'string' || !Number.isFinite(occurred.getTime()) ||
         !['incoming', 'outgoing', 'unknown'].includes(direction) ||
         (message.confidence != null && !Number.isFinite(message.confidence)) ||
         (message.msgType != null && typeof message.msgType !== 'string')) {
@@ -244,12 +253,12 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     }
   }
   function commitRows(rows, { batchId, tenantKey, corpId, customerId }, at) {
-    const result = evidenceStore.appendMessages(rows);
+    const result = evidenceStore.appendMessages(requireMessages(rows));
     db.prepare('INSERT INTO confirmed_screenshot_batches(batch_id,tenant_id,corp_id,customer_id,evidence_ids_json,committed_at) VALUES(?,?,?,?,?,?)')
       .run(batchId, tenantKey, corpId, customerId, JSON.stringify(result.evidenceIds), at);
     return result;
   }
-  const checkRate = createRateCheck(rateLimits);
+  const checkRate = createRateCheck(db, rateLimits);
   function notify(context, result, messages) {
     if (!onCommitted) return;
     const inserted = new Set(result.ids);

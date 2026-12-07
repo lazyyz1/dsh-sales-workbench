@@ -5,6 +5,7 @@ import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createAccountHealthMonitor } from '../sales-inbox/modules/evidence-guard/account-health.mjs';
+import { createIntakeConsumer } from '../sales-inbox/modules/intake-master/consumer.mjs';
 import { createRedlineService, scanTextRedlines } from '../sales-inbox/modules/evidence-guard/redline.mjs';
 import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { weComCustomerId, WECOM_DELETE_TRANSFER_SOURCE } from '../sales-inbox/modules/shared/contracts.mjs';
@@ -202,7 +203,7 @@ test('signed redline clicks share the resolve transaction and bind every command
   assert.equal(service.listAlerts({ tenantKey, actor: manager, status: 'remediated' })[0].version, 2);
 });
 
-test('v2 sales signals append exactly eight metrics and safe alerts to the legacy board', () => {
+test('v2 sales signals append exactly eight metrics and safe alerts to the legacy board', t => {
   const args = { daily: { aggregate: () => ({ reports: [{ firstResponseSamples: [], activity: [],
     preview: { totals: { wechatAdded: 7 }, coverage: {} } }], people: [], focus: [{ id: 'focus' }] }) },
     collection: () => [], quality: () => [], scoped: id => id === 'seller', at, dates: ['2026-12-07'],
@@ -217,7 +218,7 @@ test('v2 sales signals append exactly eight metrics and safe alerts to the legac
   const v2Signals = { newCustomers: 10, deletedByCustomer: 2, p0Urgent: 3, p1Overdue: 4, saPipeline: 5,
     redlineAlerts: ['seller', 'outside'].map(ownerId => ({ ownerId, level: 'P0', status: 'open', quoteRedacted: sensitive })),
     accountHealth: { riskyAccounts: 2, alerts: ['warning', 'danger'].map(status => ({ status, label: sensitive })) } };
-  const board = salesBoardProjection({ ...args, v2Signals });
+  const board = salesBoardProjection({ ...args, v2Signals: { ...v2Signals, scopedToActor: true } });
   const { v2Summary, ...rest } = board;
   assert.deepEqual({ ...rest, alerts: board.alerts.slice(0, old.alerts.length), metrics: board.metrics.slice(0, old.metrics.length) }, old);
   assert.deepEqual(Object.fromEntries(board.metrics.slice(old.metrics.length).map(row => [row.metricId, row.value])), {
@@ -241,6 +242,31 @@ test('v2 sales signals append exactly eight metrics and safe alerts to the legac
   const empty = salesBoardProjection({ ...args, v2Signals: { deletedByCustomer: 5 } });
   assert.equal(empty.metrics.find(row => row.metricId === 'v2_single_delete_rate').value, null);
   assert.equal(empty.v2Summary.singleDeleteRate, null);
+  const limits = { allowedPersonIds: ['seller'], allowedAccounts: [{ corpId, userid: 'same' }] };
+  const monitor = createAccountHealthMonitor(database(t), { now: () => at, thresholds: { newAccountDailyLimit: 1 } });
+  for (const [corp, personId] of [[corpId, 'seller'], ['wwOther', 'outside']]) {
+    monitor.registerAccount({ corpId: corp, userid: 'same', registeredAt: at, personId });
+    monitor.recordEvent({ corpId: corp, userid: 'same', type: 'added' });
+  }
+  const health = monitor.summarizeHealth(limits);
+  assert.equal(health.alerts[0].personId, 'seller');
+  assert.equal(monitor.summarizeHealth({ ...limits, allowedPersonIds: ['outside'] }).totalAccounts, 0);
+  assert.equal(monitor.summarizeHealth({ ...limits, allowedPersonIds: ['replacement'],
+    personIdByAccount: new Map([[corpId + '\0same', 'replacement']]) }).alerts[0].personId, 'replacement');
+  const signals = { ...v2Signals, accountHealth: health };
+  assert.equal(salesBoardProjection({ ...args, ...limits, v2Signals: signals }).v2Summary.riskyAccounts, 1);
+  for (const restriction of [{}, limits]) {
+    const summary = salesBoardProjection({ ...args, ...restriction, v2Signals: {
+      ...signals, redlineAlerts: [], accountHealth: { riskyAccounts: 99 },
+    } }).v2Summary;
+    assert.ok(Object.values(summary).every(value => value === 0 || value === null));
+    for (const key of ['perPerson', 'records']) {
+      const filtered = salesBoardProjection({ ...args, ...restriction, v2Signals: { ...signals,
+        [key]: ['seller', 'outside'].map(personId => ({ personId, corpId, userid: 'same', newCustomers: 3 })),
+      } }).v2Summary;
+      assert.equal(filtered.newCustomers, 3);
+    }
+  }
 });
 
 test('sales host authenticates mobile only on its sales path; provider intersects actor and requested people', async t => {
@@ -376,6 +402,98 @@ test('only distinct changed customer deletions contribute to the rolling spike, 
   assert.equal(monitor.summarize({ allowedAccounts: [] }).totalAccounts, 0);
 });
 
+test('intake commits health counters, pending alerts and cursor together before dispatch', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'health-consumer-'));
+  const file = join(folder, 'intake.sqlite');
+  const db = new DatabaseSync(file), writer = new DatabaseSync(file);
+  t.after(() => { db.close(); writer.close(); rmSync(folder, { recursive: true, force: true }); });
+  const delivered = [];
+  const monitor = createAccountHealthMonitor(db, { now: () => at, thresholds: { singleDeleteMinCount: 2 },
+    onAlert: row => delivered.push(row.status) });
+  const events = ['added', 'added', 'added', 'deleted_by_customer', 'deleted_by_customer'].map((type, index) => ({
+    seq: index + 1, eventKey: 'event-' + index, corpId, followUserId: 'sales1', externalId: index % 2 ? 'one' : 'two',
+    relationEpoch: 1, occurredAt: new Date(at - Number(index === 2) * hour).toISOString(), type, stateChanged: index !== 2,
+  }));
+  const consumer = createIntakeConsumer({ db: writer, now: () => at,
+    fetchEvents: ({ afterSeq }) => ({ instanceEpoch: 'm1', watermark: events.length, events: events.slice(afterSeq) }) });
+  let abort = true;
+  function applyEvent(event, connection) {
+    assert.equal(connection, writer);
+    assert.ok(connection.isTransaction);
+    const result = monitor.recordEvent(event, { db: connection });
+    if (!event.stateChanged) assert.deepEqual(result, { ignored: true, reason: 'no_state_change' });
+    if (event.seq === 5) {
+      assert.equal(result.pendingAlerts.length, 1);
+      if (abort) throw new Error('rollback intake');
+    }
+    return result;
+  }
+  await assert.rejects(consumer.pollOnce({ applyEvent }), /rollback intake/);
+  assert.equal(consumer.state().last_seq, 4);
+  assert.equal(db.prepare('SELECT count(*) AS n FROM account_health_alerts').get().n, 0);
+  abort = false;
+  assert.equal((await consumer.pollOnce({ applyEvent })).last_seq, 5);
+  assert.equal(monitor.summarize().items[0].dailyAdded, 2);
+  assert.equal(monitor.summarize().items[0].dailyDeletedByCustomer, 2);
+  assert.deepEqual(delivered, []);
+  assert.equal(db.prepare('SELECT delivery_status FROM account_health_alerts').get().delivery_status, 'pending');
+  await monitor.retryPendingAlerts();
+  assert.deepEqual(delivered, ['danger']);
+});
+
+test('legacy resolved redlines, card receipts and historical health alerts survive upgrade without resending', async t => {
+  const db = database(t), evidenceStore = createEvidenceStore(db);
+  db.exec(`CREATE TABLE redline_alerts (
+    id TEXT PRIMARY KEY,tenant_key TEXT,corp_id TEXT,customer_id TEXT,owner_id TEXT,level TEXT,category TEXT,
+    evidence_id TEXT,evidence_version INTEGER,quote_redacted TEXT,reason TEXT,status TEXT,version INTEGER,
+    resolved_by TEXT,resolved_action TEXT,resolved_note TEXT,resolved_at TEXT,card_message_id TEXT,created_at TEXT);
+    INSERT INTO redline_alerts(id,status,card_message_id) VALUES
+      ('dismissed','dismissed','om_old'),('resolved','confirmed',NULL),('sent','open','om_sent'),('pending','open',NULL);
+    CREATE TABLE account_health_alerts(id TEXT PRIMARY KEY,payload_json TEXT NOT NULL);
+    INSERT INTO account_health_alerts VALUES('historical','{}')`);
+  const emitted = [];
+  for (let i = 0; i < 2; i++) {
+    const opts = { evidenceStore, onAlert: row => { emitted.push(row.id); return 'om_pending'; } };
+    await createRedlineService(db, opts).retryPendingAlerts();
+    await createAccountHealthMonitor(db, opts).retryPendingAlerts();
+  }
+  assert.deepEqual(emitted, ['pending']);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM redline_alerts WHERE delivery_status='sent'").get().n, 4);
+  db.exec("UPDATE redline_alerts SET delivery_status='failed',delivery_message_id=NULL WHERE id='resolved'");
+  await createRedlineService(db, { evidenceStore, onAlert: row => emitted.push(row.id) }).retryPendingAlerts();
+  assert.deepEqual(emitted, ['pending']);
+});
+
+test('core starts alert recovery immediately, retries on its clock and drains delivery on stop', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'alert-loop-'));
+  const timers = new Map(), calls = [];
+  const clock = { now: () => at, setInterval(fn, ms) { timers.set(fn, ms); return fn; }, clearInterval: fn => timers.delete(fn) };
+  let finish;
+  const service = { retryPendingAlerts(time) {
+    calls.push(time);
+    if (calls.length === 2) return new Promise(resolve => { finish = resolve; });
+  } };
+  const core = createWorkbenchCore({ dataDir: folder, clock, config: { syncDaemon: false, prepareHost: false,
+    env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32) }, alertDeliveryServices: [service], alertDeliveryIntervalMs: 12345 } });
+  t.after(async () => { finish?.(); await core.stop(); rmSync(folder, { recursive: true, force: true }); });
+  await core.start();
+  assert.deepEqual(calls, [at]);
+  assert.ok(core.health().scheduler.timers.includes('alert-delivery'));
+  await new Promise(setImmediate);
+  const tick = [...timers].find(([, ms]) => ms === 12345)[0];
+  tick();
+  tick();
+  let stopped = false;
+  const stopping = core.stop().then(() => { stopped = true; });
+  await new Promise(setImmediate);
+  assert.equal(stopped, false);
+  assert.equal(timers.has(tick), false);
+  finish();
+  await stopping;
+  tick();
+  assert.deepEqual(calls, [at, at]);
+});
+
 test('alert delivery persists async and sync failures and retries on a new service without unhandled rejections', async t => {
   const db = database(t);
   const errors = [];
@@ -383,7 +501,8 @@ test('alert delivery persists async and sync failures and retries on a new servi
   process.on('unhandledRejection', unhandled);
   t.after(() => process.off('unhandledRejection', unhandled));
   const evidenceStore = createEvidenceStore(db);
-  const opts = { evidenceStore, now: () => at, onAlert: async () => { throw new Error('offline'); } };
+  let clockAt = at;
+  const opts = { evidenceStore, now: () => clockAt, onAlert: async () => { throw new Error('offline'); } };
   const health = createAccountHealthMonitor(db, { ...opts, thresholds: { newAccountDailyLimit: 1 } });
   health.registerAccount({ corpId, userid: 'u', registeredAt: at });
   health.recordEvent({ corpId, userid: 'u', type: 'added' });
@@ -391,25 +510,39 @@ test('alert delivery persists async and sync failures and retries on a new servi
   const evidence = { ...scope, id: 'out', version: 1, content: '这是我的收款码', direction: 'outgoing', source: 'wecom_archive' };
   evidenceStore.insertMessage(evidence);
   const [alert] = redline.scanAndCreate({ ...scope, evidence });
-  const read = table => db.prepare('SELECT delivery_status,delivery_error,delivered_at FROM ' + table).get();
+  const read = table => db.prepare('SELECT delivery_status,delivery_error,delivered_at,delivery_message_id,delivery_attempts,next_retry_at FROM ' + table).get();
   const cases = [[createAccountHealthMonitor, 'account_health_alerts'], [createRedlineService, 'redline_alerts']];
   for (const [, table] of cases) assert.equal(read(table).delivery_status, 'pending');
   await new Promise(setImmediate);
   for (const [create, table] of cases) {
+    clockAt = at;
     assert.equal(read(table).delivery_status, 'failed');
     assert.equal(read(table).delivery_error, 'offline');
     const failed = create(db, { ...opts, onAlert() { throw new Error('sync failure'); } });
+    clockAt += 29999;
+    await failed.retryPendingAlerts();
+    assert.equal(read(table).delivery_attempts, 1);
+    assert.equal(read(table).next_retry_at, at + 30000);
+    clockAt++;
     await failed.retryPendingAlerts();
     assert.equal(read(table).delivery_error, 'sync failure');
+    assert.equal(read(table).next_retry_at, at + 90000);
     let calls = 0;
     const restarted = create(db, { ...opts, onAlert(row) {
       assert.equal(db.isTransaction, false);
       assert.equal(table === 'redline_alerts' ? row.id : row.userid, table === 'redline_alerts' ? alert.id : 'u');
       calls++;
+      return table === 'redline_alerts' ? { messageId: 'om_new_123' } : 'om_new_123';
     } });
+    clockAt = at + 89999;
+    await restarted.retryPendingAlerts();
+    assert.equal(calls, 0);
+    clockAt++;
     await Promise.all([restarted.retryPendingAlerts(), restarted.retryPendingAlerts()]);
     assert.equal(calls, 1);
-    assert.deepEqual({ ...read(table) }, { delivery_status: 'sent', delivery_error: null, delivered_at: at });
+    assert.deepEqual({ ...read(table) }, { delivery_status: 'sent', delivery_error: null, delivered_at: clockAt,
+      delivery_message_id: 'om_new_123', delivery_attempts: 2, next_retry_at: 0 });
+    if (table === 'redline_alerts') assert.equal(db.prepare('SELECT card_message_id FROM redline_alerts').get().card_message_id, 'om_new_123');
   }
   assert.deepEqual(errors, []);
 });

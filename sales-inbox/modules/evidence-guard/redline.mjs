@@ -46,7 +46,8 @@ const fields = `id, tenant_key AS tenantKey, corp_id AS corpId, customer_id AS c
   level, category, evidence_id AS evidenceId, evidence_version AS evidenceVersion, quote_redacted AS quoteRedacted,
   reason, status, version, resolved_by AS resolvedBy, resolved_action AS resolvedAction, resolved_note AS resolvedNote,
   resolved_at AS resolvedAt, card_message_id AS cardMessageId, created_at AS createdAt,
-  delivery_status AS deliveryStatus, delivery_error AS deliveryError, delivered_at AS deliveredAt`;
+  delivery_status AS deliveryStatus, delivery_error AS deliveryError, delivered_at AS deliveredAt,
+  delivery_message_id AS deliveryMessageId, delivery_attempts AS deliveryAttempts, next_retry_at AS nextRetryAt`;
 const present = value => typeof value === 'string' && value.trim().length > 0;
 const revoked = row => row.revokedAt != null || row.revoked_at != null || row.revoked || row.status === 'revoked';
 const stale = () => new RequestError(409, '证据已撤销或版本已变化', { code: 'EVIDENCE_REVOKED' });
@@ -95,7 +96,9 @@ export function createRedlineService(db, { evidenceStore, canResolve = canAccess
     },
     attachCardMessage(alertId, messageId) {
       if (!present(messageId)) throw new RequestError(400, '缺少卡片标识');
-      return db.prepare('UPDATE redline_alerts SET card_message_id=? WHERE id=?').run(messageId, alertId).changes;
+      return db.prepare(`UPDATE redline_alerts SET card_message_id=?,delivery_message_id=?,delivery_status='sent',
+        delivered_at=coalesce(delivered_at,?),delivery_error=NULL,next_retry_at=0,delivery_token=NULL,delivery_lease_until=NULL
+        WHERE id=?`).run(messageId, messageId, now(), alertId).changes;
     },
     listAlerts({ actor, tenantKey, status = 'open', limit = 50 }) {
       requireReviewer(actor, tenantKey);

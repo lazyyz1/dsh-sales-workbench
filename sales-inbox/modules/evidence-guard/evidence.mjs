@@ -35,7 +35,7 @@ export function ensureEvidenceSchema(db) {
     WHERE source='wecom_archive' AND revoked_at IS NULL;
   CREATE TABLE IF NOT EXISTS confirmed_screenshot_batches (
     batch_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, corp_id TEXT NOT NULL, customer_id TEXT NOT NULL,
-    evidence_ids_json TEXT NOT NULL, committed_at INTEGER NOT NULL
+    evidence_ids_json TEXT NOT NULL, committed_at INTEGER NOT NULL, revoked_at INTEGER
   );
   CREATE TABLE IF NOT EXISTS pending_screenshot_batches (
     batch_id TEXT PRIMARY KEY, person_id TEXT NOT NULL, binding_id TEXT, tenant_key TEXT NOT NULL,
@@ -44,6 +44,10 @@ export function ensureEvidenceSchema(db) {
     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, confirmed_at INTEGER
   );`);
   const migrate = () => {
+    if (!db.prepare("SELECT 1 FROM pragma_table_info('confirmed_screenshot_batches') WHERE name='revoked_at'").get())
+      db.exec('ALTER TABLE confirmed_screenshot_batches ADD COLUMN revoked_at INTEGER');
+    db.exec(`CREATE INDEX IF NOT EXISTS idx_active_screenshot_batches ON confirmed_screenshot_batches(tenant_id,corp_id,customer_id)
+      WHERE revoked_at IS NULL`);
     if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='evidence_native_state'").get()) return;
     db.exec(`CREATE TABLE IF NOT EXISTS evidence_native_state (
       tenant_id TEXT NOT NULL, corp_id TEXT NOT NULL, source TEXT NOT NULL, native_id TEXT NOT NULL,
@@ -205,6 +209,33 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
     const query = selectActive + ' AND id=?' + (version == null ? '' : ' AND version=?');
     return externalDb.prepare(query).get(tenantKey, corpId, customerId, id, ...(version == null ? [] : [version])) ?? null;
   }
+  function revokeByBatchId(options) {
+    const tenantKey = evidenceTenant(options);
+    const { corpId, customerId = null, batchId, at = now() } = options;
+    checkRevocation(tenantKey, corpId, batchId);
+    if (customerId !== null) checkEvidenceScope(tenantKey, corpId, customerId);
+    const iso = timestamp(at);
+    const revoke = () => {
+      // Give pre-receipt batches a tombstone too, even when later batches share their evidence.
+      sql(`INSERT INTO confirmed_screenshot_batches(batch_id,tenant_id,corp_id,customer_id,evidence_ids_json,committed_at)
+        SELECT batch_id,tenant_key,corp_id,customer_id,json_group_array(id),min(round(unixepoch(observed_at,'subsec')*1000))
+        FROM evidence_messages WHERE tenant_key=? AND corp_id=? AND batch_id=? AND (? IS NULL OR customer_id=?)
+        GROUP BY batch_id,tenant_key,corp_id,customer_id ON CONFLICT(batch_id) DO NOTHING`)
+        .run(tenantKey, corpId, batchId, customerId, customerId);
+      const batch = sql(`UPDATE confirmed_screenshot_batches SET revoked_at=coalesce(revoked_at,?)
+        WHERE tenant_id=? AND corp_id=? AND batch_id=? AND (? IS NULL OR customer_id=?)
+        RETURNING customer_id,evidence_ids_json`).get(Date.parse(iso), tenantKey, corpId, batchId, customerId, customerId);
+      if (!batch) return 0;
+      return sql(`UPDATE evidence_messages AS e SET revoked_at=? WHERE ${active}
+        AND id IN (SELECT value FROM json_each(?))
+        AND EXISTS (SELECT 1 FROM confirmed_screenshot_batches owner WHERE owner.batch_id=e.batch_id AND owner.revoked_at IS NOT NULL)
+        AND NOT EXISTS (SELECT 1 FROM confirmed_screenshot_batches b,json_each(b.evidence_ids_json) ref
+          WHERE b.tenant_id=e.tenant_key AND b.corp_id=e.corp_id AND b.customer_id=e.customer_id
+          AND b.revoked_at IS NULL AND ref.value=e.id)`)
+        .run(iso, tenantKey, corpId, batch.customer_id, batch.evidence_ids_json).changes;
+    };
+    return db.isTransaction ? revoke() : immediate(db, revoke);
+  }
   return {
     getActiveEvidenceById, insertMessage, upsertNativeMessage: insertMessage,
     // Confirmation already holds BEGIN IMMEDIATE and owns rollback for both writes.
@@ -222,13 +253,10 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
       };
       return db.isTransaction ? revoke() : immediate(db, revoke);
     },
-    revokeByBatchId(options) {
-      const tenantKey = evidenceTenant(options);
-      const { corpId, batchId } = options;
-      checkRevocation(tenantKey, corpId, batchId);
-      return sql(`UPDATE evidence_messages SET revoked_at=?
-        WHERE tenant_key=? AND corp_id=? AND batch_id=? AND revoked_at IS NULL`)
-        .run(timestamp(now()), tenantKey, corpId, batchId).changes;
+    revokeByBatchId,
+    revokeBatch(options) {
+      checkEvidenceScope(evidenceTenant(options), options.corpId, options.customerId);
+      return revokeByBatchId(options);
     },
     listForCustomer,
     getConfirmedBatch(options) {
@@ -236,17 +264,13 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
       const { corpId, customerId, batchId } = options;
       checkEvidenceScope(tenantKey, corpId, customerId);
       if (!hasText(batchId)) throw new RequestError(400, '无效的证据批次');
-      const batch = sql('SELECT tenant_id,corp_id,customer_id,evidence_ids_json FROM confirmed_screenshot_batches WHERE batch_id=?').get(batchId);
-      let messages;
-      if (batch) {
-        if (batch.tenant_id !== tenantKey || batch.corp_id !== corpId || batch.customer_id !== customerId) return null;
-        messages = sql(`SELECT ${columns} FROM (SELECT key AS position,value AS evidence_id FROM json_each(?)) AS refs
-          JOIN evidence_messages AS e ON e.id=refs.evidence_id
-          WHERE ${active} ORDER BY refs.position`)
-          .all(batch.evidence_ids_json, tenantKey, corpId, customerId);
-      } else {
-        messages = sql(selectActive + ' AND batch_id=? ORDER BY occurred_at, id').all(tenantKey, corpId, customerId, batchId);
-      }
+      const messages = sql(`WITH batch AS (SELECT * FROM confirmed_screenshot_batches WHERE batch_id=?),
+        refs AS (SELECT j.value AS evidence_id,j.key AS position FROM batch,json_each(batch.evidence_ids_json) j
+          WHERE batch.tenant_id=? AND batch.corp_id=? AND batch.customer_id=? AND batch.revoked_at IS NULL
+          UNION ALL SELECT id,NULL FROM evidence_messages WHERE batch_id=? AND NOT EXISTS (SELECT 1 FROM batch))
+        SELECT ${columns} FROM refs JOIN evidence_messages ON id=evidence_id
+        WHERE ${active} ORDER BY position,occurred_at,id`)
+        .all(batchId, tenantKey, corpId, customerId, batchId, tenantKey, corpId, customerId);
       return messages.length ? messages : null;
     },
   };

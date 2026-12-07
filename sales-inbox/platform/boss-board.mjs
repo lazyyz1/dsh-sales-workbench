@@ -233,26 +233,30 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
     const persons = allowedPersonIds == null ? null : new Set(allowedPersonIds);
     const accounts = allowedAccounts == null ? null : new Set([...allowedAccounts].map(pair =>
       typeof pair === 'string' ? pair : pair.corpId + '\0' + pair.userid));
-    const restricted = persons !== null || accounts !== null;
+    const scopedTotals = v2Signals.scopedToActor === true && persons?.size !== 0 && accounts?.size !== 0;
     function inScope(row) {
       const person = row.personId ?? row.ownerId;
       if (persons && !persons.has(person)) return false;
+      if (!person && !scopedTotals) return false;
       if (person && !scoped(person)) return false;
       return !accounts || accounts.has(row.corpId + '\0' + row.userid);
     }
     // Global scalar totals cannot be apportioned after a scope is applied.
-    const breakdown = restricted ? (v2Signals.byPerson ?? []).filter(inScope) : [];
-    const total = key => restricted ? breakdown.reduce((sum, row) => sum + count(row[key]), 0) : count(v2Signals[key]);
+    const breakdown = (v2Signals.perPerson ?? v2Signals.byPerson ?? v2Signals.records)?.filter(inScope);
+    const total = (key, scalar = v2Signals[key]) => breakdown
+      ? breakdown.reduce((sum, row) => sum + count(row[key]), 0) : scopedTotals ? count(scalar) : 0;
     const redlines = reviewAllowed ? (v2Signals.redlineAlerts ?? []).filter(row =>
-      row.status === 'open' && scoped(row.ownerId) && inScope(row)) : [];
+      row.status === 'open' && scoped(row.ownerId ?? row.personId) && inScope(row)) : [];
     const health = v2Signals.accountHealth;
-    const healthAlerts = (health?.alerts ?? []).filter(row =>
-      (row.status === 'warning' || row.status === 'danger') && inScope(row));
+    const riskAccounts = health?.riskAccounts ?? v2Signals.riskAccounts;
+    const healthAlerts = (riskAccounts ?? health?.alerts ?? []).filter(row =>
+      (riskAccounts || row.status === 'warning' || row.status === 'danger') && inScope(row));
     const added = total('newCustomers');
     const deleted = total('deletedByCustomer');
     v2Summary = { newCustomers: added, deletedByCustomer: deleted, singleDeleteRate: added ? deleted / added : null,
       p0Urgent: total('p0Urgent'), p1Overdue: total('p1Overdue'), saPipeline: total('saPipeline'),
-      redlineOpen: redlines.length, riskyAccounts: restricted ? healthAlerts.length : count(health?.riskyAccounts) };
+      redlineOpen: !reviewAllowed ? 0 : v2Signals.redlineAlerts ? redlines.length : total('redlineOpen'),
+      riskyAccounts: riskAccounts || health?.alerts ? healthAlerts.length : total('riskyAccounts', health?.riskyAccounts) };
     const rows = [
       ['v2_new_customers', '新增客户', added, '位'],
       ['v2_deleted_by_customer', '客户单删数', deleted, '位'],
