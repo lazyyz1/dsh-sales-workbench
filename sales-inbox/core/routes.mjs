@@ -1,5 +1,6 @@
 import { bossBoardPath, bossSalesPath } from '../platform/boss-board.mjs';
 import { mobileAuthRouteSpecs } from '../modules/auth/mobile-auth-routes.mjs';
+import { mobileCustomersRouteSpec } from '../modules/mobile-api/customers-routes.mjs';
 
 const manager = (path, ...methods) => ({ path: '/api/sales/' + path, methods, transport: 'connection', access: 'manager' });
 const local = (path, access, options = {}) => ({ path: '/sales' + path, transport: 'web', access, kind: 'exact', ...options });
@@ -32,6 +33,7 @@ export const routeSpecs = [
   local('/api/lead', 'worker'),
   local('/team', 'team'),
   ...mobileAuthRouteSpecs,
+  mobileCustomersRouteSpec,
   local('/team-api', 'team', { kind: 'prefix', bodyLimit: 64000 }),
   local('/team-static', 'team', { kind: 'prefix' }),
   ...[bossBoardPath, bossSalesPath].map(path => ({ path, methods: ['GET'], transport: 'web', access: 'team', kind: 'exact' })),

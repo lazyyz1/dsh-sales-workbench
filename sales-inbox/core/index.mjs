@@ -45,6 +45,7 @@ import { readBotConfig } from './feishu-bot-config.mjs';
 
 import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
 import { createMobileAuthRoutes } from '../modules/auth/mobile-auth-routes.mjs';
+import { createMobileCustomersRoutes, mobileCustomersRouteSpec } from '../modules/mobile-api/customers-routes.mjs';
 import { createTeamRoutes } from './team.mjs';
 import { runtimeCapabilities, hostArchiveDisabled } from './runtime-capabilities.mjs';
 import { createWeComApiSync } from './wecom-api-sync.mjs';
@@ -860,6 +861,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
   const handlers = new Map([
     ...mobileLogin.handlers,
+    [mobileCustomersRouteSpec.path, createMobileCustomersRoutes({ storage, mobileAuth: mobileLogin.mobileAuth,
+      customerFactsCompact: chatWorkspace.customerFactsCompact, now })],
     ['/api/sales/knowledge', () => knowledge()],
     ...['session-info', 'setup', 'ai-shadow', 'onboarding', 'business-profile', 'behavior-quality', 'boss-radar'].map(name =>
       ['/api/sales/' + name, request => r4.handle(name, request)]),

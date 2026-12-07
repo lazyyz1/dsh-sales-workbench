@@ -1,0 +1,272 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
+import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
+import { routeFor } from '../sales-inbox/core/routes.mjs';
+import { createMobileAuthRoutes } from '../sales-inbox/modules/auth/mobile-auth-routes.mjs';
+import { createMobileSessions } from '../sales-inbox/modules/auth/mobile-sessions.mjs';
+import { legacyToCrmV2 } from '../sales-inbox/modules/crm-v2/legacy-mapping.mjs';
+import { createMobileCustomersRoutes } from '../sales-inbox/modules/mobile-api/customers-routes.mjs';
+import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
+import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+
+const root = '/sales/m-api/customers';
+const origin = 'https://mobile.example';
+const corpId = 'wwFixture';
+const today = '2026-12-08';
+
+function fixture(t) {
+  const folder = mkdtempSync(join(tmpdir(), 'mobile-customers-'));
+  const storage = initializeWorkbench(folder);
+  t.after(() => { storage.close(); rmSync(folder, { recursive: true, force: true }); });
+  let clock = Date.parse('2026-12-08T15:59:59Z');
+  const now = () => clock;
+  const office = { employeeRoles: {} };
+  const accounts = createSalesAccounts({ storage, now, office });
+  const sessions = createMobileSessions({ storage, accounts, now });
+  function employee(userId, role, team) {
+    const person = accounts.directory.login({ appId: 'app', tenantKey: 'tenant', userId, name: userId, openId: 'ou_' + userId });
+    accounts.directory.bind(person.id, { userId, corpId });
+    storage.transaction(() => storage.read(db => db.prepare('INSERT INTO people_access VALUES (?,?,?)')
+      .run(person.id, JSON.stringify([role]), JSON.stringify([team]))));
+    return { id: person.id, userId };
+  }
+  const seller = employee('seller', 'sales_rep', 'east');
+  const manager = employee('manager', 'sales_manager', 'east');
+  const other = employee('other', 'sales_rep', 'west');
+  office.employeeRoles[manager.id] = { boss: 'boss' };
+  const token = person => sessions.issue(person.id, { sessionKind: 'sales_wecom', corpId, userId: person.userId }).token;
+  const sellerToken = token(seller);
+  const boss = sessions.issue(manager.id, { sessionKind: 'boss_feishu' }).token;
+  const chat = createChatWorkspace({ folder });
+  const { mobileAuth } = createMobileAuthRoutes({ storage, accounts, now });
+  const calls = [];
+  const newHandler = () => createMobileCustomersRoutes({ storage, mobileAuth, now, customerFactsCompact(lead) {
+    calls.push(lead.id);
+    return chat.customerFactsCompact(lead);
+  } });
+  let handle = newHandler();
+  function add(id, crm = {}, extra = {}) {
+    const lead = { id, name: id, owner: { id: seller.id, name: '销售' }, events: [], stage: '已跟进',
+      wecom: { corpId, externalId: 'wm' + id }, ...extra };
+    if (crm !== null) lead.crmV2 = { ...legacyToCrmV2({ lead, today }).crmV2, ...crm };
+    return storage.insertCustomer(lead);
+  }
+  async function http(suffix = '', { auth = sellerToken, body, raw, type = 'application/json',
+    method = body === undefined && raw === undefined ? 'GET' : 'POST', status = 200 } = {}) {
+    const request = new Request(origin + root + suffix, { method,
+      headers: { authorization: 'Bearer ' + auth, 'content-type': type }, body: raw ?? JSON.stringify(body),
+      ...(raw instanceof ReadableStream && { duplex: 'half' }) });
+    assert.equal(routeFor(new URL(request.url).pathname)?.path, root);
+    const response = await handle(request);
+    const data = await response.json();
+    assert.equal(response.headers.get('cache-control'), 'no-store');
+    assert.equal(response.status, status, JSON.stringify(data));
+    return data;
+  }
+  return { folder, storage, seller, manager, other, sellerToken, boss, sessions, token, calls, add, http, now,
+    advance: ms => { clock += ms; }, restartRoutes: () => { handle = newHandler(); } };
+}
+
+test('正式客户、归属范围、企微主体、迁移及会话类型通过同一入口校验', async t => {
+  const f = fixture(t);
+  f.add('mine');
+  f.add('manager', {}, { owner: f.manager });
+  f.add('outside', {}, { owner: f.other });
+  f.add('foreign', {}, { wecom: { corpId: 'else' } });
+  f.add('no-corp', {}, { wecom: {} });
+  f.add('legacy', null);
+  f.add('TEST-demo');
+  f.add('pilot', {}, { feishuPilot: true });
+  assert.deepEqual((await f.http()).items.map(c => c.id), ['mine']);
+  const manager = f.token(f.manager);
+  assert.deepEqual((await f.http('', { auth: manager })).items.map(c => c.id), ['manager', 'mine']);
+  const notFound = await f.http('/absent', { status: 404 });
+  for (const id of ['outside', 'foreign', 'no-corp', 'legacy', 'TEST-demo', 'pilot']) {
+    assert.deepEqual(await f.http('/' + id, { status: 404 }), notFound);
+  }
+  for (const [path, method] of [['', 'GET'], ['/mine', 'GET'], ['/by-external', 'GET'],
+    ['/mine/crm', 'POST'], ['/mine/crm/suggestion', 'POST']]) {
+    assert.equal((await f.http(path, { auth: f.boss, method, status: 403 })).code, 'MOBILE_SCOPE_FORBIDDEN');
+  }
+  f.sessions.revoke(f.sellerToken);
+  assert.equal((await f.http('/mine', { status: 401 })).code, 'MOBILE_SESSION_INVALID');
+});
+
+const chatAt = at => ({ profile: { chats: [{ at, from: '客户', text: '你好' }] } });
+test('五组计数、日期/来信/id 排序、跨上海午夜逐页与持久签名', async t => {
+  const f = fixture(t);
+  const ordered = ['urgent-a', 'urgent-b', 'urgent-old', 'over-early', 'over-late', 'due', 'waiting-date', 'waiting-null', 'closed'];
+  f.add('closed', { stage: 'lost', terminalType: 'lost' });
+  f.add('waiting-null');
+  f.add('waiting-date', { nextFollowAt: '2026-12-10' });
+  f.add('due', { nextFollowAt: today });
+  f.add('over-late', { nextFollowAt: '2026-12-07' });
+  f.add('over-early', { nextFollowAt: '2026-12-01' });
+  f.add('urgent-old', {}, chatAt('2026-12-01T01:00:00Z'));
+  f.add('urgent-b', {}, chatAt('2026-12-05T01:00:00Z'));
+  f.add('urgent-a', {}, chatAt('2026-12-05T01:00:00Z'));
+  const all = await f.http('?limit=50');
+  assert.deepEqual(all.items.map(c => c.id), ordered);
+  assert.deepEqual(f.calls.toSorted(), ordered.toSorted());
+  const tab = await f.http('?bucket=P1_DUE');
+  assert.deepEqual(tab.counts, { P0_URGENT: 3, P1_OVERDUE: 2, P1_DUE: 1, P2_WAITING: 2, P3_CLOSED: 1 });
+  assert.deepEqual(tab.items.map(c => c.id), ['due']);
+  const first = await f.http('?limit=2');
+  f.advance(2000);
+  f.restartRoutes();
+  const ids = first.items.map(c => c.id);
+  let cursor = first.nextCursor;
+  while (cursor) {
+    const page = await f.http('?' + new URLSearchParams({ limit: '2', cursor, asOf: first.asOf }));
+    assert.equal(page.asOf, first.asOf);
+    assert.deepEqual(page.counts, first.counts);
+    ids.push(...page.items.map(c => c.id));
+    cursor = page.nextCursor;
+  }
+  assert.deepEqual(ids, ordered);
+  assert.equal((await f.http()).counts.P1_DUE, 0);
+});
+
+test('游标拒绝篡改、换查询、换员工和过期；搜索/显示等级/阶段先于计数', async t => {
+  const f = fixture(t);
+  for (const id of ['a', 'b', 'c']) f.add(id, { sabcGrade: 'S', gradeSource: 'ai', gradeLastCustomerAt: '2026-11-01T00:00:00Z' },
+    { name: id === 'a' ? 'A B' : id, wecom: { corpId, remark: id === 'b' ? 'AB老师' : '' } });
+  f.add('d', { stage: 'proposal', sabcGrade: 'A' }, { name: 'Ab' });
+  const query = '?q=A%20b&grade=A&stage=contacting&limit=1';
+  const { nextCursor, counts, items } = await f.http(query);
+  assert.deepEqual(items.map(c => c.id), ['a']);
+  assert.equal(counts.P2_WAITING, 2);
+  assert.equal((await f.http(query + '&cursor=' + nextCursor)).items[0].id, 'b');
+  const bad = async (path, auth) => assert.equal((await f.http(path, { status: 400, auth })).code, 'CURSOR_INVALID');
+  await bad(query + '&cursor=' + (nextCursor[0] === 'A' ? 'B' : 'A') + nextCursor.slice(1));
+  await bad(query + '&cursor=' + nextCursor.slice(0, -1) + (nextCursor.endsWith('B') ? 'A' : 'B'));
+  for (const different of [query.replace('A%20b', 'Ac'), query.replace('grade=A', 'grade=S'),
+    query.replace('contacting', 'new'), query + '&bucket=P2_WAITING', query.replace('limit=1', 'limit=2'),
+    query + '&asOf=2026-12-01T00:00:00.000Z']) await bad(different + '&cursor=' + nextCursor);
+  await bad(query + '&cursor=' + nextCursor, f.token(f.manager));
+  f.advance(86_400_001);
+  await bad(query + '&cursor=' + nextCursor, f.token(f.seller));
+});
+
+test('默认 20，最多 50，非法参数拒绝', async t => {
+  const f = fixture(t);
+  f.storage.transaction(() => { for (let i = 0; i < 56; i++) f.add('lead-' + i); });
+  assert.equal((await f.http()).items.length, 20);
+  assert.equal((await f.http('?limit=999')).items.length, 50);
+  for (const query of ['bucket=P4', 'grade=D', 'stage=unknown', 'limit=-1', 'limit=1.5', 'limit=0', 'grade=A&grade=B',
+    'q=' + '客'.repeat(41), 'asOf=tomorrow', 'unknown=value']) {
+    assert.equal((await f.http('?' + query, { status: 400 })).code, 'INVALID_ARGUMENT');
+  }
+});
+
+test('按企微定位与按 ID 详情一致；时间线最近 20 条，屏蔽原始字段', async t => {
+  const f = fixture(t);
+  const externalId = 'wmSide', id = weComCustomerId(corpId, externalId);
+  const events = Array.from({ length: 23 }, (_, i) => ({ type: 'follow', at: new Date(f.now() - i * 1000).toISOString(),
+    actor: '甲', text: '手机 13912345678', privateNote: 'private-marker' })).reverse();
+  const row = f.add(id, { audit: ['private-marker'] }, { source: '企业微信', enteredAt: events[0].at,
+    wecom: { corpId, externalId, remark_mobiles: ['13912345678'] }, phone: '13912345678', events });
+  const detail = await f.http('/' + id);
+  assert.deepEqual(await f.http('/by-external?' + new URLSearchParams({ corpId, externalId })), detail);
+  assert.deepEqual(detail.customer.wecom, { corpId, externalId });
+  assert.equal(detail.version, row.version);
+  assert.equal(detail.evidenceCoverage, 'none');
+  assert.equal(detail.customer.source, '企业微信');
+  assert.equal(detail.customer.enteredAt, events[0].at);
+  assert.deepEqual(detail.customer.events.map(e => e.at), events.toReversed().slice(0, 20).map(e => e.at));
+  assert.deepEqual(Object.keys(detail.customer.events[0]).sort(), ['actor', 'at', 'text', 'type']);
+  assert.doesNotMatch(JSON.stringify(detail), /audit|private-marker|13912345678|remark_mobiles/);
+  const missing = await f.http('/absent', { status: 404 });
+  for (const query of ['corpId=other&externalId=wmSide', 'corpId=' + corpId + '&externalId=missing']) {
+    assert.deepEqual(await f.http('/by-external?' + query, { status: 404 }), missing);
+  }
+  assert.equal((await f.http('/by-external?corpId=x', { status: 400 })).code, 'INVALID_ARGUMENT');
+});
+
+test('状态写入、旧字段同步、乐观锁与范围先于版本检查', async t => {
+  const f = fixture(t);
+  const row = f.add('mine', { tags: [{ kind: 'channel', value: '企微' }] });
+  const write = (version, patch, status = 200) => f.http('/mine/crm', { body: { version, patch }, status });
+  const first = await write(row.version, { stage: 'proposal', nextFollowAt: '2026-12-10', nextStep: '发报价' });
+  assert.equal(first.version, row.version + 1);
+  assert.equal(first.customer.stage, 'proposal');
+  const old = f.storage.getCustomer('mine').body;
+  assert.deepEqual([old.queueOverride, old.nextAt, old.nextStep], ['following', '2026-12-10', '发报价']);
+  const conflict = await write(row.version, { nextStep: '覆盖' }, 409);
+  assert.equal(conflict.code, 'VERSION_CONFLICT');
+  assert.equal(conflict.version, first.version);
+  const kept = await write(first.version, { stage: 'appointed' });
+  assert.deepEqual([kept.customer.nextFollowAt, kept.customer.nextStep], ['2026-12-10', '发报价']);
+  const cleared = await write(kept.version, { nextFollowAt: null, nextStep: null, tags: null });
+  assert.deepEqual([cleared.customer.nextFollowAt, cleared.customer.nextStep, cleared.customer.tags], [null, '', []]);
+  assert.equal(f.storage.getCustomer('mine').body.nextAt, '');
+  for (const patch of [{ stage: 'won' }, { stage: 'won', dealId: ' ' }]) {
+    assert.equal((await write(cleared.version, patch, 409)).code, 'DEAL_REQUIRED');
+  }
+  const restricted = f.add('restricted', { contactRestricted: true });
+  assert.equal((await f.http('/restricted/crm', { body: { version: restricted.version, patch: { nextFollowAt: today } }, status: 409 })).code, 'CONTACT_RESTRICTED');
+  const legacy = f.add('legacy', null);
+  assert.equal((await f.http('/legacy/crm', { body: { version: legacy.version, patch: {} }, status: 409 })).code, 'CRM_NOT_MIGRATED');
+  f.add('outside', {}, { owner: f.other });
+  f.add('foreign', {}, { wecom: { corpId: 'foreign' } });
+  const missing = await f.http('/absent', { status: 404 });
+  for (const id of ['outside', 'foreign', 'absent']) for (const version of [row.version, 999]) {
+    assert.deepEqual(await f.http('/' + id + '/crm', { body: { version, patch: {} }, status: 404 }), missing);
+  }
+});
+
+test('建议签名、忽略和采纳复用 CRM 命令', async t => {
+  const f = fixture(t);
+  for (const decision of ['accept', 'dismiss']) {
+    const suggestion = { type: 'sleeping', signature: 'signed-' + decision, wakeAt: '2026-12-15' };
+    const row = f.add(decision, { aiPendingSuggestion: suggestion });
+    const path = '/' + decision + '/crm/suggestion';
+    const body = { version: row.version, decision, signature: suggestion.signature };
+    assert.equal((await f.http(path, { body: { ...body, signature: 'stale' }, status: 409 })).code, 'SUGGESTION_CHANGED');
+    const changed = await f.http(path, { body });
+    assert.equal(changed.version, row.version + 1);
+    assert.equal(changed.customer.aiPendingSuggestion, null);
+    assert.equal(changed.customer.stage, decision === 'accept' ? 'sleeping' : 'contacting');
+    assert.equal(changed.customer.wakeAt, decision === 'accept' ? suggestion.wakeAt : null);
+    assert.equal((await f.http(path, { body: { ...body, version: changed.version }, status: 409 })).code, 'NO_SUGGESTION');
+    assert.equal((await f.http(path, { body, status: 409 })).version, changed.version);
+  }
+});
+
+test('JSON 类型、编码和 16 KiB 字节边界；读请求体期间撤销 token', async t => {
+  const f = fixture(t);
+  const { version } = f.add('mine');
+  const path = '/mine/crm';
+  const raw = JSON.stringify({ version, patch: { nextStep: '回访' } });
+  for (const input of [{ raw, type: 'text/plain' }, { raw: '' }, { raw: '[' }, { raw: '[]' },
+    { raw: Uint8Array.of(0xff) }]) await f.http(path, { ...input, status: 400 });
+  const padded = raw + ' '.repeat(16 * 1024 - Buffer.byteLength(raw));
+  assert.equal((await f.http(path, { raw: padded })).version, version + 1);
+  assert.equal((await f.http(path, { raw: padded + ' ', status: 413 })).code, 'BODY_TOO_LARGE');
+  let controller;
+  const stream = new ReadableStream({ start(input) { controller = input; } });
+  const pending = f.http(path, { raw: stream, status: 401 });
+  f.sessions.revoke(f.sellerToken);
+  controller.enqueue(Buffer.from(JSON.stringify({ version: version + 1, patch: { stage: 'proposal' } })));
+  controller.close();
+  assert.equal((await pending).code, 'MOBILE_SESSION_INVALID');
+  assert.equal(f.storage.getCustomer('mine').version, version + 1);
+});
+
+test('真实 core 分发手机认证与客户详情', async t => {
+  const f = fixture(t);
+  f.add('mine');
+  const core = createWorkbenchCore({ dataDir: f.folder, clock: { now: f.now },
+    config: { workerHome: f.folder, platform: 'linux', syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: '54'.repeat(32) } },
+    fetch: () => { throw Error('禁止联网'); } });
+  try {
+    const response = await core.routes.get(root)(new Request(origin + root + '/mine', { headers: { authorization: 'Bearer ' + f.sellerToken } }));
+    assert.equal(response.status, 200);
+    assert.equal((await response.json()).customer.id, 'mine');
+  } finally { await core.stop(); }
+});
