@@ -12,7 +12,8 @@
     "mode": "daily_once",
     "dailyAt": "18:30",
     "catchupMissedDay": true,
-    "circuitBreakerEnabled": true
+    "circuitBreakerEnabled": true,
+    "approvedWeComVersions": []
   },
   "notify": {
     "enabled": false,

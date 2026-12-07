@@ -557,6 +557,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const devices = createCollectorDevices({ storage, firstBackfill, directory: accounts.directory, tenant: () => companyIdentity()?.tenantKey,
     corpId: () => readSyncConfig().corpId, publicOrigin: () => gatewayConfig()?.origin?.origin,
     publicTls: () => staffInstaller.tls() ?? (releasePublicKey && !gatewayConfig()?.peers ? { mode: 'public' } : undefined),
+    approvedWeComVersions: () => normalizeCollectorSettings(readSyncConfig()).approvedWeComVersions,
     releaseDir: join(folder, 'collector-release'), releasePublicKey,
     requireSigned: capabilities.collector.requireSignedRelease, now });
   const staffInstaller = createStaffInstaller({ gatewayConfig, release: devices.release, readRelease: devices.readRelease,

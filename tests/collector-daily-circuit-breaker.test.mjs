@@ -429,7 +429,7 @@ test('two tripped devices trigger global company circuit breaker, Feishu alert, 
       body: {
         action: 'report', collectorProtocolVersion, state: 'circuit-open', uploaded: 0, pendingClaim: 0,
         wecomVersion: '4.1.33.0001',
-        circuitBreaker: { tripped: true, reason: 'wecom-version-changed', detail: '企微更新至 4.1.33.0001 导致采集失败', wecomVersion: '4.1.33.0001', trippedAt: app.now() },
+        circuitBreaker: { tripped: true, reason: 'incompatible', detail: '企微更新至 4.1.33.0001 导致采集失败', wecomVersion: '4.1.33.0001', trippedAt: app.now() },
       },
     });
     assert.equal(res.status, 200);
@@ -1091,4 +1091,145 @@ test('onboarding exposes the exact issue, eligible retry and workbench access wh
   assert.equal(reset.retryQueued, false);
   assert.ok(reset.globalCircuitBreaker.tripped);
   assert.equal((await load(admin)).action, null);
+});
+
+test('pure WeCom version updates do not trigger global breaker; verified version auto-approves and auto-heals legacy 1.3.6 collectors', async t => {
+  const app = appFixture(t, Date.parse('2026-12-07T18:30:00+08:00'));
+  const admin = app.login('admin-ver', '管理员', true);
+  const s1 = app.login('sales-v1', '王硕');
+  const s2 = app.login('sales-v2', '销售二');
+  const s3 = app.login('sales-v3', '销售三');
+  const d1 = await app.pair(s1, 'PC-WANG');
+  const d2 = await app.pair(s2, 'PC-TWO');
+  const d3 = await app.pair(s3, 'PC-THREE');
+  const devices = app.storage.doc('collector-devices');
+  const postDevice = (token, body) => app.request('collector-device', { token, body: { collectorProtocolVersion, ...body } });
+
+  // 1) Two devices report pure wecom-version-changed (5.0.13.8035 -> 5.0.16.6016):
+  //    both trip locally for canary review, but global company breaker MUST NOT trip!
+  for (const d of [d1, d2]) {
+    const res = await postDevice(d.token, {
+      action: 'report', state: 'circuit-open', uploaded: 0, pendingClaim: 0,
+      wecomVersion: '5.0.16.6016',
+      circuitBreaker: {
+        tripped: true, reason: 'wecom-version-changed', resetSeq: 0,
+        detail: '检测到企微版本由 5.0.13.8035 变更为 5.0.16.6016',
+        wecomVersion: '5.0.16.6016', previousVersion: '5.0.13.8035', trippedAt: app.now(),
+      },
+    });
+    assert.equal(res.status, 200);
+  }
+  const pol3Before = await (await postDevice(d3.token, { action: 'policy' })).json();
+  assert.equal(pol3Before.circuitOpen, false, 'pure version change must not globally freeze healthy colleagues');
+  assert.equal(app.storage.doc('collector-circuit-breaker').get(tenantKey)?.tripped, undefined);
+
+  // 2) Admin resets d1 (canary) and d1 completes a verified ok report on 5.0.16.6016:
+  //    server automatically approves 5.0.16.6016 AND clears d2's same-version trip!
+  assert.equal((await app.request('collector', { user: admin, body: { action: 'reset-circuit', id: d1.id, retry: true } })).status, 200);
+  const src1 = sha('pc-wang');
+  const verified1 = await postDevice(d1.token, { action: 'verify', source: src1, observed: { userId: s1.userId }, archiveCutoffAt: app.now() });
+  assert.equal(verified1.status, 200);
+  const { firstBackfill } = await verified1.json();
+  assert.equal((await postDevice(d1.token, { action: 'onboard', payload: { action: 'confirm', collectorProtocolVersion: payloadVersion, source: src1 } })).status, 200);
+  const okRes = await postDevice(d1.token, {
+    action: 'report', state: 'ok', uploaded: 3, pendingClaim: 0,
+    wecomVersion: '5.0.16.6016', firstBackfill: { ...firstBackfill, receiptId: randomUUID() }, evidenceCutoffAt: firstBackfill.cutoff,
+  });
+  assert.equal(okRes.status, 200);
+
+  const adminView = await (await app.request('collector', { user: admin })).json();
+  assert.ok(adminView.approvedWeComVersions.includes('5.0.16.6016'));
+  assert.deepEqual(adminView.trippedDevices, [], 'd2 tripped for the same version must be auto-cleared');
+  assert.equal(devices.get(d2.id).circuitBreaker, undefined);
+  assert.ok(devices.get(d2.id).circuitResetSeq > 0);
+
+  // 3) Legacy 1.3.6 collector (d3) without local allowlist awareness reports wecom-version-changed for 5.0.16.6016:
+  //    server silently auto-heals it (no circuit stored, resetSeq bumped, manual run preserved if active)!
+  const autoHealRes = await (await postDevice(d3.token, {
+    action: 'report', state: 'circuit-open', uploaded: 0, pendingClaim: 0,
+    wecomVersion: '5.0.16.6016',
+    circuitBreaker: {
+      tripped: true, reason: 'wecom-version-changed', resetSeq: 0,
+      detail: '检测到企微版本由 5.0.13.8035 变更为 5.0.16.6016',
+      wecomVersion: '5.0.16.6016', previousVersion: '5.0.13.8035', trippedAt: app.now(),
+    },
+  })).json();
+  assert.equal(autoHealRes.ok, true);
+  assert.equal(autoHealRes.circuitOpen, false);
+  assert.equal(autoHealRes.autoHealedVersion, '5.0.16.6016');
+  assert.ok(autoHealRes.deviceCircuitResetSeq > 0);
+  assert.equal(devices.get(d3.id).circuitBreaker, undefined);
+  assert.equal(devices.get(d3.id).state, 'waiting-import');
+  assert.equal(devices.get(d3.id).wecomVersion, '5.0.16.6016');
+
+  // 4) Modern assistant receiving approvedWeComVersions in policy updates locally without tripping at all!
+  const archive = syntheticArchive(t);
+  archive.message('m1');
+  archive.message('m2', { direction: 'outgoing', from: fixtureOwn, at: '2026-12-07T18:01:00+08:00' });
+  let collectCalls = 0;
+  const deviceState = { origin, token: d3.token, installation: 'inst-v3', lastWeComVersion: '5.0.13.8035', scheduleState: { initialSyncDone: true, lastCompletedDay: '2026-12-06' } };
+  const agent = createCollectorAssistant({
+    root: archive.folder, archiveHome: archive.archiveHome, device: deviceState, version: '1.3.7',
+    storage: { write: async () => {} }, now: app.now, jitterMs: 0, log: () => {},
+    checkClient: async () => ({ running: true, loggedIn: true }),
+    checkCollector: async () => 'idle',
+    discoverAccounts: () => [{ id: fixtureSource, directory: 'fixture' }],
+    readWeComVersion: async () => '5.0.16.6016',
+    async collect() {
+      collectCalls++;
+      archive.collected('batch-' + collectCalls, new Date(app.now()).toISOString());
+    },
+    fetchImpl: (url, init) => app.core.routes.get('/sales/team-api')(new Request(url, init)),
+  });
+  await agent.tick(true);
+  assert.equal(collectCalls, 1);
+  assert.equal(deviceState.lastWeComVersion, '5.0.16.6016');
+  assert.equal(deviceState.circuitBreaker, undefined);
+
+  // 5) Real incompatibility on an approved version still trips AND revokes that version from allowlist!
+  const incompatibleRes = await postDevice(d3.token, {
+    action: 'report', state: 'circuit-open', uploaded: 0, pendingClaim: 0,
+    wecomVersion: '5.0.16.6016',
+    circuitBreaker: { tripped: true, reason: 'incompatible', resetSeq: devices.get(d3.id).circuitResetSeq, detail: '数据库解密失败', wecomVersion: '5.0.16.6016', trippedAt: app.now() },
+  });
+  assert.equal(incompatibleRes.status, 200);
+  assert.equal(devices.get(d3.id).circuitBreaker?.tripped, true);
+  assert.equal(devices.get(d3.id).circuitBreaker?.reason, 'incompatible');
+  const afterRevoke = await (await app.request('collector', { user: admin })).json();
+  assert.ok(!afterRevoke.approvedWeComVersions.includes('5.0.16.6016'));
+});
+
+test('admin can explicitly approve a WeCom version to clear tripped devices and queue retries', async t => {
+  const app = appFixture(t, Date.parse('2026-12-07T18:30:00+08:00'));
+  const admin = app.login('admin-app', '管理员', true);
+  const seller = app.login('seller-app', '销售');
+  const d1 = await app.pair(seller, 'PC-APP');
+
+  await app.request('collector-device', {
+    token: d1.token,
+    body: {
+      action: 'report', collectorProtocolVersion, state: 'circuit-open', uploaded: 0, pendingClaim: 0,
+      wecomVersion: '5.0.16.6016',
+      circuitBreaker: { tripped: true, reason: 'wecom-version-changed', detail: '版本更新', wecomVersion: '5.0.16.6016', trippedAt: app.now() },
+    },
+  });
+
+  // Non-admin rejected; invalid version format rejected
+  assert.equal((await app.request('collector', { user: seller, body: { action: 'approve-wecom-version', version: '5.0.16.6016' } })).status, 403);
+  assert.equal((await app.request('collector', { user: admin, body: { action: 'approve-wecom-version', version: 'not-a-version' } })).status, 400);
+
+  // Admin approves 5.0.16.6016 -> clears d1 and queues retry
+  const approveRes = await app.request('collector', { user: admin, body: { action: 'approve-wecom-version', version: '5.0.16.6016', retry: true } });
+  assert.equal(approveRes.status, 200);
+  const body = await approveRes.json();
+  assert.equal(body.approvedVersion, '5.0.16.6016');
+  assert.equal(body.clearedCount, 1);
+  assert.equal(body.retryQueuedCount, 1);
+  assert.ok(body.approvedWeComVersions.includes('5.0.16.6016'));
+  assert.deepEqual(body.trippedDevices, []);
+
+  const pol = await (await app.request('collector-device', { token: d1.token, body: { action: 'policy', collectorProtocolVersion } })).json();
+  assert.equal(pol.circuitOpen, false);
+  assert.equal(pol.syncNow, true);
+  assert.ok(pol.approvedWeComVersions.includes('5.0.16.6016'));
 });

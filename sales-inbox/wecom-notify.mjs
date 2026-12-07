@@ -367,7 +367,10 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
       const target = alert.scope === 'global' ? 'global' : (alert.deviceId || alert.personId || 'device');
       const who = alert.scope === 'global' ? '全公司采集助手（全局熔断）' : `${alert.personName || '员工'}（${alert.deviceName || '电脑'}）`;
       const ver = alert.wecomVersion ? `\n当前企业微信版本：${alert.wecomVersion}` : '';
-      const body = `${who} 已触发安全熔断并自动停止企微聊天采集，以防封号。${ver}\n原因：${alert.detail || '企微版本更新或采集接口拒绝'}\n请排查兼容性后在工作台「我的采集」手动解除熔断。`;
+      const actionHint = alert.reason === 'wecom-version-changed'
+        ? '请在工作台「我的采集」先对此电脑点「解除并重新采集」验证，验证通过后全公司将自动静默放行该版本（也可直接点「放行此版本（全公司）」）。'
+        : '请排查兼容性后在工作台「我的采集」手动解除熔断。';
+      const body = `${who} 已触发安全熔断并自动停止企微聊天采集，以防封号。${ver}\n原因：${alert.detail || '企微版本更新或采集接口拒绝'}\n${actionHint}`;
       for (const admin of circuitAdmins()) enqueue(db, { ...cfg, channel: 'feishu' }, 'collector-circuit-open', target, String(alert.id), admin, body, at);
       if (cfg.chatId) {
         enqueue(db, { ...cfg, channel: 'feishu' }, 'collector-circuit-open', target, String(alert.id), cfg.chatId, body, at);

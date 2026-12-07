@@ -13,7 +13,14 @@ export const urgentFreshness = 3 * urgentInterval;
 export const normalFreshness = 2 * normalInterval;
 export const maxPackageBytes = 256 * 1024 * 1024;
 export const versionPattern = /^\d{1,6}\.\d{1,6}\.\d{1,6}$/;
+export const wecomVersionPattern = /^\d+(?:\.\d+){1,5}$/;
+export const maxApprovedWeComVersions = 50;
 export const packageHashPattern = /^[a-f0-9]{64}$/;
+
+export function normalizeWeComVersion(value) {
+  const text = typeof value === 'string' ? value.trim() : '';
+  return text && text.length <= 64 && wecomVersionPattern.test(text) ? text : '';
+}
 // M1b is the cutoff. Older assistants retain pairing, heartbeat and update access.
 export const collectorProtocolVersion = 2;
 // V4 waits for a durable server receipt before leaving first collection.
@@ -45,6 +52,9 @@ export function normalizeCollectorSettings(raw = {}) {
     ? notify.firstResponseAlerts === true : mode === 'realtime';
   const followupResponseAlerts = notify.followupResponseAlerts !== undefined
     ? notify.followupResponseAlerts === true : mode === 'realtime';
+  const approvedWeComVersions = Array.isArray(collector.approvedWeComVersions)
+    ? [...new Set(collector.approvedWeComVersions.map(normalizeWeComVersion).filter(Boolean))].slice(0, maxApprovedWeComVersions)
+    : [];
   return {
     mode,
     dailyAt,
@@ -52,6 +62,7 @@ export function normalizeCollectorSettings(raw = {}) {
     firstResponseAlerts,
     followupResponseAlerts,
     circuitBreakerEnabled: collector.circuitBreakerEnabled !== false,
+    approvedWeComVersions,
   };
 }
 

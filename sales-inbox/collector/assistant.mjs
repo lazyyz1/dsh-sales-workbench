@@ -64,6 +64,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
   let stopped = false;
   let serverCircuitOpen = false;
   let circuitBreakerEnabled = true;
+  let approvedWeComVersions = new Set();
   let policyRequest;
   let recoverIdle = true;
   let collecting = false;
@@ -237,6 +238,11 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
     const currentVersion = String(await readWeComVersion().catch(() => '') || '').trim();
     if (isCircuitOpen()) throw circuitError();
     if (circuitBreakerEnabled && currentVersion && device.lastWeComVersion && currentVersion !== device.lastWeComVersion) {
+      if (approvedWeComVersions.has(currentVersion)) {
+        device.lastWeComVersion = currentVersion;
+        await storage.write(device).catch(() => {});
+        return currentVersion;
+      }
       const detail = `检测到企微版本由 ${device.lastWeComVersion} 变更为 ${currentVersion}`;
       await tripCircuit('wecom-version-changed', detail, currentVersion);
       throw circuitError(detail);
@@ -321,6 +327,9 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
   let checkingUpdate = false;
   async function applyCircuitPolicy(result) {
     circuitBreakerEnabled = result.circuitBreakerEnabled ?? circuitBreakerEnabled;
+    if (Array.isArray(result.approvedWeComVersions)) {
+      approvedWeComVersions = new Set(result.approvedWeComVersions.filter(v => typeof v === 'string' && v.trim()));
+    }
     serverCircuitOpen = result.circuitOpen === true;
     if (serverCircuitOpen) await stopReading();
     const breaker = device.circuitBreaker;

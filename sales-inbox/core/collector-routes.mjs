@@ -157,7 +157,9 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
       installation: devices.downloadStatus(),
       collectorPolicy: { mode: cfg.mode, dailyAt: cfg.dailyAt, catchupMissedDay: cfg.catchupMissedDay },
       canManageCircuit: Boolean(isAdmin),
-      ...(isAdmin && { trippedDevices: devices.trippedDevices(person.feishu_tenant),
+      ...(isAdmin && {
+        approvedWeComVersions: devices.approvedWeComVersions(person.feishu_tenant),
+        trippedDevices: devices.trippedDevices(person.feishu_tenant),
         startupFailedDevices: issues.filter(item => item.state === 'archive-start-failed'),
         staleBusyDevices: issues.filter(item => item.state === 'busy') }),
       ...(globalBreaker?.tripped && { globalCircuitBreaker: globalBreaker }),
@@ -181,6 +183,18 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
     if (!request.headers.get('content-type')?.startsWith('application/json')) return json({ error: '提交格式有误' }, 415);
     const body = await request.json();
     assertCurrent();
+    if (body?.action === 'approve-wecom-version') {
+      if (!isAdmin) throw new RequestError(403, '请使用管理员账号放行企业微信版本');
+      const result = devices.approveWeComVersion(person.id, body.version, {
+        isAdmin, retry: body.retry !== false,
+      });
+      return json({
+        ...browserPayload(person, isAdmin),
+        approvedVersion: result.version,
+        clearedCount: result.clearedDeviceIds.length,
+        retryQueuedCount: result.retryQueuedCount,
+      });
+    }
     if (body?.action === 'reset-circuit') {
       if (!isAdmin) throw new RequestError(403, '请使用管理员账号解除采集熔断');
       const result = devices.resetCircuitBreaker(person.id, body.id, {

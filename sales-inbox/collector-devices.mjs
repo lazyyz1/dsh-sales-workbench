@@ -8,9 +8,11 @@ import {
   collectorStatuses,
   globalCircuitTripDevices,
   isNewerVersion,
+  maxApprovedWeComVersions,
   maxPackageBytes,
   normalFreshness,
   normalInterval,
+  normalizeWeComVersion,
   packageHashPattern,
   urgentFreshness,
   urgentInterval,
@@ -31,7 +33,8 @@ const staleBusyMs = 2 * 60_000;
 const keyPattern = /^[A-Za-z0-9_-]{43}$/;
 const idPattern = /^[a-f0-9-]{36}$/;
 const sourcePattern = /^[a-f0-9]{64}$/;
-const highConfidenceTrips = new Set(['wecom-version-changed', 'archive-rejected', 'incompatible']);
+// Pure WeCom version changes stay single-device canary checks; only real incompatibility/rejection escalates globally.
+const highConfidenceTrips = new Set(['archive-rejected', 'incompatible']);
 const random = () => randomBytes(32).toString('base64url');
 const hash = value => createHash('sha256').update(value).digest('hex');
 const equal = (left, right) => typeof left === 'string' && typeof right === 'string' &&
@@ -39,12 +42,78 @@ const equal = (left, right) => typeof left === 'string' && typeof right === 'str
 const reply = (value, status = 200) => Response.json(value, { status, headers: { 'cache-control': 'no-store' } });
 
 export function createCollectorDevices({ storage, directory, tenant, corpId, publicOrigin, publicTls = () => undefined,
-  releaseDir, releasePublicKey, firstBackfill, requireSigned = false, now = Date.now }) {
+  releaseDir, releasePublicKey, firstBackfill, approvedWeComVersions: configuredApprovedVersions = () => [],
+  requireSigned = false, now = Date.now }) {
   const releaseKey = releasePublicKey && collectorReleaseKey(releasePublicKey);
   const records = storage.doc('collector-devices');
   const anonymous = storage.doc('collector-anonymous-pairing');
   const circuitStore = storage.doc('collector-circuit-breaker');
   const globalBreakerFor = tenantKey => tenantKey ? (circuitStore.get(tenantKey) || null) : null;
+  const approvedVersionsFor = tenantKey => {
+    const configured = Array.isArray(configuredApprovedVersions?.()) ? configuredApprovedVersions() : [];
+    const stored = tenantKey ? (globalBreakerFor(tenantKey)?.approvedWeComVersions || []) : [];
+    return [...new Set([...configured, ...stored].map(normalizeWeComVersion).filter(Boolean))].slice(-maxApprovedWeComVersions);
+  };
+  const isApprovedWeComVersion = (tenantKey, version) => {
+    const normalized = normalizeWeComVersion(version);
+    return Boolean(normalized && approvedVersionsFor(tenantKey).includes(normalized));
+  };
+  function approveWeComVersionInternal(tenantKey, rawVersion, at, { approvedBy, clearTripped = true, retryOnline = false } = {}) {
+    const version = normalizeWeComVersion(rawVersion);
+    if (!tenantKey || !version) return { approved: false, version: '', clearedDeviceIds: [], retryQueuedCount: 0 };
+    const existing = globalBreakerFor(tenantKey);
+    const prevList = Array.isArray(existing?.approvedWeComVersions)
+      ? existing.approvedWeComVersions.map(normalizeWeComVersion).filter(Boolean)
+      : [];
+    const nextList = [...prevList.filter(item => item !== version), version].slice(-maxApprovedWeComVersions);
+    let seq = existing?.resetSerial || 0;
+    const clearedDeviceIds = [];
+    let retryQueuedCount = 0;
+    if (clearTripped) {
+      for (const [deviceId, row] of records.entries()) {
+        if (row.tenant !== tenantKey || !current(row)) continue;
+        if (!row.circuitBreaker?.tripped || row.circuitBreaker.reason !== 'wecom-version-changed') continue;
+        const trippedVersion = normalizeWeComVersion(row.circuitBreaker.wecomVersion || row.wecomVersion);
+        if (trippedVersion !== version) continue;
+        seq = Math.max(seq, row.circuitResetSeq || 0) + 1;
+        let manualCollection = row.manualCollection;
+        if (retryOnline && !existing?.tripped && row.signingKey && !deviceOffline(row)) {
+          manualCollection = manualSyncRequested(row)
+            ? row.manualCollection
+            : { id: randomUUID(), expiresAt: at + manualCollectionLifetime };
+          retryQueuedCount++;
+        }
+        records.set(deviceId, {
+          ...row,
+          circuitBreaker: undefined,
+          circuitResetAt: at,
+          ...(approvedBy && { circuitResetBy: approvedBy }),
+          circuitResetSeq: seq,
+          wecomVersion: version,
+          state: row.state === 'circuit-open' ? 'waiting-import' : row.state,
+          manualCollection,
+        });
+        clearedDeviceIds.push(deviceId);
+      }
+    }
+    const listChanged = prevList.length !== nextList.length || prevList.some((item, idx) => item !== nextList[idx]);
+    if (listChanged || clearedDeviceIds.length > 0) {
+      circuitStore.set(tenantKey, {
+        ...existing,
+        approvedWeComVersions: nextList,
+        ...(clearedDeviceIds.length > 0 && { resetSerial: seq }),
+      });
+    }
+    return { approved: true, version, approvedWeComVersions: approvedVersionsFor(tenantKey), clearedDeviceIds, retryQueuedCount };
+  }
+  function revokeApprovedWeComVersion(tenantKey, rawVersion) {
+    const version = normalizeWeComVersion(rawVersion);
+    if (!tenantKey || !version) return;
+    const existing = globalBreakerFor(tenantKey);
+    const prevList = Array.isArray(existing?.approvedWeComVersions) ? existing.approvedWeComVersions : [];
+    if (!prevList.includes(version)) return;
+    circuitStore.set(tenantKey, { ...existing, approvedWeComVersions: prevList.filter(item => item !== version) });
+  }
   const cleanCircuit = (raw, wecomVersion, at, globalResetSeq) => ({
     id: randomUUID(),
     tripped: true,
@@ -403,12 +472,26 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   function heartbeat(auth, interval, supported, recoverIdle = false) {
     return storage.transaction(() => {
       const { row: active } = auth.actor.assertCurrent();
+      const at = now();
+      const trippedVersion = active.circuitBreaker?.tripped && active.circuitBreaker.reason === 'wecom-version-changed'
+        ? normalizeWeComVersion(active.circuitBreaker.wecomVersion || active.wecomVersion)
+        : '';
+      const autoHealTripped = Boolean(trippedVersion && !globalBreakerFor(active.tenant)?.tripped &&
+        isApprovedWeComVersion(active.tenant, trippedVersion));
+      let nextSeq;
+      if (autoHealTripped) {
+        const existing = globalBreakerFor(active.tenant);
+        nextSeq = Math.max(existing?.resetSerial || 0, active.circuitResetSeq || 0) + 1;
+        circuitStore.set(active.tenant, { ...existing, resetSerial: nextSeq });
+      }
       const interrupted = supported && recoverIdle && active.state === 'busy' && !circuitStatus(active.tenant, active).circuitOpen;
-      records.update(auth.id, row => ({ ...row, interval, lastHeartbeatAt: now(),
-        ...(row.circuitBreaker?.tripped ? { state: 'circuit-open' } : !supported ? { state: 'upgrade-required' }
+      records.update(auth.id, row => ({ ...row, interval, lastHeartbeatAt: at,
+        ...(autoHealTripped
+          ? { circuitBreaker: undefined, circuitResetAt: at, circuitResetSeq: nextSeq, wecomVersion: trippedVersion, state: 'waiting-import' }
+          : row.circuitBreaker?.tripped ? { state: 'circuit-open' } : !supported ? { state: 'upgrade-required' }
           : interrupted || !row.state || ['pairing', 'offline', 'upgrade-required'].includes(row.state) ? { state: 'waiting-import' } : {}),
         ...(interrupted && manualPending(row.manualCollection) && row.manualCollection.startedAt != null &&
-          { manualCollection: { id: row.manualCollection.id, expiresAt: now() + manualCollectionLifetime } }) }));
+          { manualCollection: { id: row.manualCollection.id, expiresAt: at + manualCollectionLifetime } }) }));
       return records.get(auth.id);
     });
   }
@@ -446,6 +529,31 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
       if (state === 'circuit-open' && active.circuitResetSeq && reportedSeq !== active.circuitResetSeq) {
         return reply({ ok: true, ...circuitStatus(active.tenant, active) });
       }
+      const reportedVersion = normalizeWeComVersion(body.circuitBreaker?.wecomVersion || wecomVersion);
+      const autoHealApprovedVersion = state === 'circuit-open' &&
+        body.circuitBreaker?.reason === 'wecom-version-changed' &&
+        (!active.circuitBreaker?.tripped || active.circuitBreaker.reason === 'wecom-version-changed') &&
+        !globalBreakerFor(active.tenant)?.tripped &&
+        Boolean(reportedVersion && isApprovedWeComVersion(active.tenant, reportedVersion));
+      if (autoHealApprovedVersion) {
+        const existing = globalBreakerFor(active.tenant);
+        const seq = Math.max(existing?.resetSerial || 0, active.circuitResetSeq || 0, Number.isSafeInteger(reportedSeq) ? reportedSeq : 0) + 1;
+        circuitStore.set(active.tenant, { ...existing, resetSerial: seq });
+        records.update(auth.id, row => ({
+          ...row,
+          state: 'waiting-import',
+          wecomVersion: reportedVersion,
+          circuitBreaker: undefined,
+          circuitResetAt: at,
+          circuitResetSeq: seq,
+          interval,
+          lastReportAt: at,
+          lastHeartbeatAt: at,
+          ...(manualPending(row.manualCollection) && row.manualCollection.startedAt != null &&
+            { manualCollection: { id: row.manualCollection.id, expiresAt: at + manualCollectionLifetime } }),
+        }));
+        return reply({ ok: true, autoHealedVersion: reportedVersion, ...circuitStatus(active.tenant, records.get(auth.id)) });
+      }
       const batchReceipt = firstBackfill?.report({ ...auth, row: active }, body);
       const clean = success && !pendingClaim && !pendingRepair && !reviewRequired && batchReceipt?.collectionConfirmed !== false;
       // A first scan can prove yesterday's cutoff even when the archive was verified today.
@@ -480,6 +588,9 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
         evidenceSource: row.verifiedSource,
         verifiedState: ['wecom-closed', 'wecom-login', 'wrong-account', 'account-identify', 'account-confirmation'].includes(state)
           ? false : row.verifiedState }));
+      if (newTrip && breaker.reason === 'incompatible' && breaker.wecomVersion && active.tenant) {
+        revokeApprovedWeComVersion(active.tenant, breaker.wecomVersion);
+      }
       if (newTrip && highConfidenceTrips.has(breaker.reason) && active.tenant) {
         const recentTripped = records.entries().filter(([, row]) =>
           row.tenant === active.tenant && current(row) && row.circuitBreaker?.tripped &&
@@ -503,6 +614,9 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
           }
         }
       }
+      if (success && wecomVersion && active.tenant && !active.circuitBreaker?.tripped && !globalBreakerFor(active.tenant)?.tripped) {
+        approveWeComVersionInternal(active.tenant, wecomVersion, at, { clearTripped: true, retryOnline: false });
+      }
       if (success && binding === 'pending-verify') directory.setBindingStatus(person.id, person.id, 'verified', { deviceId: auth.id });
       return reply({ ok: true, ...batchReceipt, ...(state === 'circuit-open' && circuitStatus(active.tenant, records.get(auth.id))) });
     });
@@ -515,15 +629,31 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
     const circuitOpen = localTripped || globalTripped;
     const circuitReason = globalTripped ? globalBreaker.detail : localTripped ? deviceRow.circuitBreaker.detail : '';
     const resetAt = Math.max(Number(deviceRow?.circuitResetAt || 0), Number(globalBreaker?.resetAt || 0));
+    const approvedWeComVersions = approvedVersionsFor(tenantKey);
     return {
       circuitOpen,
       ...(circuitReason && { circuitReason }),
+      approvedWeComVersions,
       circuitResetSeq: Math.max(deviceRow?.circuitResetSeq || 0, globalBreaker?.circuitResetSeq || 0),
       deviceCircuitResetSeq: deviceRow?.circuitResetSeq || 0,
       deviceCircuitResetAt: deviceRow?.circuitResetAt || 0,
       ...(resetAt > 0 && { circuitResetAt: resetAt }),
       ...(globalTripped && { globalCircuitBreaker: globalBreaker }),
     };
+  }
+
+  function approveWeComVersion(personId, version, { isAdmin = false, retry = true } = {}) {
+    if (!isAdmin) throw new RequestError(403, '请使用管理员账号放行企业微信版本');
+    const normalized = normalizeWeComVersion(version);
+    if (!normalized) throw new RequestError(400, '企业微信版本号格式有误。');
+    return storage.transaction(() => {
+      const key = tenant();
+      const person = directory.get(personId);
+      if (!key || person?.status !== 'active' || person.feishu_tenant !== key) {
+        throw new RequestError(403, '无法管理此公司的企业微信版本白名单');
+      }
+      return approveWeComVersionInternal(key, normalized, now(), { approvedBy: personId, clearTripped: true, retryOnline: retry });
+    });
   }
 
   function resetCircuitBreaker(personId, id, { isAdmin = false, global = false, clearDevices = false, retry = false } = {}) {
@@ -748,7 +878,8 @@ export function createCollectorDevices({ storage, directory, tenant, corpId, pub
   }
   return { issue, begin, pairing, claim, authenticate, revoke, list, authorizeSource, confirmSource, rejectSource, heartbeat, report, evidence, download, update,
     observeAccount, approveAccount, accountSyncRequested, installed, requestSync, manualSyncRequested,
-    circuitStatus, resetCircuitBreaker, circuitAlerts, globalBreakerFor, trippedDevices, devicesNeedingRetry,
+    circuitStatus, resetCircuitBreaker, approveWeComVersion, approvedWeComVersions: approvedVersionsFor,
+    circuitAlerts, globalBreakerFor, trippedDevices, devicesNeedingRetry,
     release, readRelease, downloadStatus, prepareInstaller, downloadInstaller, installProgress,
     memberName: row => names.get(nameKey(row)),
   };

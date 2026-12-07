@@ -4606,6 +4606,12 @@ const bundle = {
                   device.circuitBreaker?.tripped && button('解除熔断并重新采集', { disabled: busy, onClick: () => void runAction(
                     () => collectorRequest({ action: 'reset-circuit', id: device.id, retry: true }),
                     result => result.retryQueued ? '已解除熔断并向「' + device.name + '」下发重新采集。' : '已解除熔断。') }),
+                  device.circuitBreaker?.tripped && device.circuitBreaker.reason === 'wecom-version-changed' &&
+                    (device.circuitBreaker.wecomVersion || device.wecomVersion) &&
+                    quietButton('放行此版本（全公司）', { disabled: busy, onClick: () => void runAction(
+                      () => collectorRequest({ action: 'approve-wecom-version', version: device.circuitBreaker.wecomVersion || device.wecomVersion, retry: true }),
+                      result => '已将企微 ' + result.approvedVersion + ' 加入公司已验证白名单，全公司升级到此版本将自动静默放行' +
+                        (result.clearedCount ? '（已自动解除 ' + result.clearedCount + ' 台设备）' : '') + '。') }),
                   !device.circuitBreaker?.tripped && !globalCircuit?.tripped && device.online && !['pairing', 'upgrade-required'].includes(device.state) &&
                     quietButton(device.state === 'busy' ? '强制重新采集' : '重新采集', { disabled: busy, onClick: () => void runAction(
                       () => collectorRequest({ action: 'request-sync', id: device.id, force: device.state === 'busy' || device.canForceRetry }),
@@ -4641,6 +4647,7 @@ const bundle = {
       const [collectorPolicy, setCollectorPolicy] = useState(null);
       const [globalCircuit, setGlobalCircuit] = useState(null);
       const [canManageCircuit, setCanManageCircuit] = useState(false);
+      const [approvedVersions, setApprovedVersions] = useState([]);
       const [trippedDevices, setTrippedDevices] = useState([]);
       const [devicesNeedingRetry, setDevicesNeedingRetry] = useState([]);
       const [busy, setBusy] = useState(false);
@@ -4659,11 +4666,17 @@ const bundle = {
           if (result.collectorPolicy) setCollectorPolicy(result.collectorPolicy);
           setGlobalCircuit(result.globalCircuitBreaker || null);
           setCanManageCircuit(Boolean(result.canManageCircuit));
+          setApprovedVersions(Array.isArray(result.approvedWeComVersions) ? result.approvedWeComVersions : []);
           setTrippedDevices(Array.isArray(result.trippedDevices) ? result.trippedDevices : []);
           setDevicesNeedingRetry([...(result.startupFailedDevices || []), ...(result.staleBusyDevices || [])]);
           setSelected('');
           if (body?.action === 'revoke') setNotice('已解除配对。这台电脑停止同步。');
           if (body?.action === 'request-sync') setNotice('已下发重新采集指令，采集助手将在约 15 秒内开始执行。');
+          if (body?.action === 'approve-wecom-version') {
+            setNotice('已将企微 ' + (result.approvedVersion || body.version) + ' 加入公司已验证白名单，全公司升级到此版本将自动静默放行' +
+              (result.clearedCount ? '（已自动解除 ' + result.clearedCount + ' 台设备' +
+                (result.retryQueuedCount ? '，已下发 ' + result.retryQueuedCount + ' 台重新采集' : '') + '）' : '') + '。');
+          }
           if (body?.action === 'reset-circuit') {
             if (body.global) setNotice('已解除全公司全局熔断（单机异常设备需逐台排查后解除）。');
             else if (body.retry && result.retryQueued) setNotice('已解除该设备安全熔断，并已下发重新采集指令（约 15 秒内开始执行）。');
@@ -4697,6 +4710,8 @@ const bundle = {
           canManageCircuit
             ? h('span', { className: 'sales-actions' },
               button('解除并重新采集', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: device.id, retry: true }) }),
+              device.circuitBreaker.reason === 'wecom-version-changed' && (device.circuitBreaker.wecomVersion || device.wecomVersion) &&
+                quietButton('放行此版本（全公司）', { disabled: busy, onClick: () => void run({ action: 'approve-wecom-version', version: device.circuitBreaker.wecomVersion || device.wecomVersion, retry: true }) }),
               quietButton('仅解除熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: device.id }) }))
             : caption('请联系管理员排查企微版本兼容性后解除熔断。')),
         h('small', null, [device.lastCompletedAt ? '最近同步 ' + when(device.lastCompletedAt) +
@@ -4734,11 +4749,15 @@ const bundle = {
           canManageCircuit
             ? button('排查后解除全局熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', global: true }) })
             : caption('全公司定时采集已暂停，请联系管理员排查兼容性后解除。')),
+        canManageCircuit && approvedVersions.length > 0 && h('p', { className: 'sales-set-hint' },
+          '已验证兼容的企微版本：' + approvedVersions.join('、') + '（员工电脑升级到这些版本会自动静默放行，不触发熔断）。'),
         canManageCircuit && trippedDevices.length > 0 && h('div', { className: 'sales-card', role: 'alert' },
           h('strong', null, '⚠️ 全公司待排查熔断设备（' + trippedDevices.length + ' 台）'),
           ...trippedDevices.map(item => h('div', { key: item.id, className: 'sales-actions' },
             caption((item.personName || '员工') + ' · ' + item.name + (item.wecomVersion ? ' · 企微 ' + item.wecomVersion : '') + ' · ' + (item.circuitBreaker?.detail || '采集异常')),
             button('解除并重新采集', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: item.id, retry: true }) }),
+            item.circuitBreaker?.reason === 'wecom-version-changed' && (item.circuitBreaker.wecomVersion || item.wecomVersion) &&
+              quietButton('放行此版本（全公司）', { disabled: busy, onClick: () => void run({ action: 'approve-wecom-version', version: item.circuitBreaker.wecomVersion || item.wecomVersion, retry: true }) }),
             quietButton('仅解除熔断', { disabled: busy, onClick: () => void run({ action: 'reset-circuit', id: item.id }) })))),
         canManageCircuit && devicesNeedingRetry.length > 0 && h('div', { className: 'sales-card' },
           h('strong', null, '采集待排查的设备（' + devicesNeedingRetry.length + ' 台）'),
