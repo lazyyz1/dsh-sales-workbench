@@ -3,6 +3,13 @@ import { bossBoardPath, bossSalesPath } from '../platform/boss-board.mjs';
 const manager = (path, ...methods) => ({ path: '/api/sales/' + path, methods, transport: 'connection', access: 'manager' });
 const local = (path, access, options = {}) => ({ path: '/sales' + path, transport: 'web', access, kind: 'exact', ...options });
 
+// The standalone and in-process dispatchers use spec.path as the handler-map key.
+// Until Core installs mobile handlers, use the team handler's normal 404 for these mounts.
+const teamApi = local('/team-api', 'team', { kind: 'prefix', bodyLimit: 64000, mounts: [
+  local('/m', 'team', { kind: 'prefix' }),
+  local('/m-api', 'team', { kind: 'prefix', bodyLimit: 65536 }),
+] });
+
 export const routeSpecs = [
   manager('knowledge', 'GET'),
   manager('entry-mode', 'GET'),
@@ -30,7 +37,7 @@ export const routeSpecs = [
   local('/api/status', 'manager'),
   local('/api/lead', 'worker'),
   local('/team', 'team'),
-  local('/team-api', 'team', { kind: 'prefix', bodyLimit: 64000 }),
+  teamApi,
   local('/team-static', 'team', { kind: 'prefix' }),
   ...[bossBoardPath, bossSalesPath].map(path => ({ path, methods: ['GET'], transport: 'web', access: 'team', kind: 'exact' })),
   local('/wecom-return', 'team'),
@@ -40,5 +47,10 @@ export const routeSpecs = [
 ];
 
 export function routeFor(path) {
-  return routeSpecs.find(route => path === route.path || route.kind === 'prefix' && path.startsWith(route.path + '/'));
+  const matches = route => path === route.path || route.kind === 'prefix' && path.startsWith(route.path + '/');
+  for (const route of routeSpecs) {
+    if (matches(route)) return route;
+    const mount = route.mounts?.find(matches);
+    if (mount) return { ...mount, mountPath: mount.path, path: route.path };
+  }
 }

@@ -10,8 +10,8 @@
 	}
 }
 
-(sales_gateway) {
-	reverse_proxy 127.0.0.1:3443 {
+(sales_proxy) {
+	reverse_proxy {args[0]} {
 		header_up -Forwarded
 		header_up -X-Forwarded-*
 		header_up -CF-*
@@ -26,9 +26,14 @@
 	}
 }
 
+(sales_gateway) {
+	import sales_proxy 127.0.0.1:3443
+}
+
 {$DSH_SALES_DOMAIN} {
 	route {
-		encode zstd gzip
+		@compressible not path /sales/m-api/sidebar/coach
+		encode @compressible zstd gzip
 		@office_home {
 			method GET
 			path /
@@ -58,6 +63,19 @@
 				max_size 52428800
 			}
 			import sales_gateway
+		}
+		handle /sales/m-api/customers/*/screenshots {
+			request_body {
+				max_size 31457280
+			}
+			import sales_gateway
+		}
+		@wecom_callback path /sales/callback/wecom /sales/callback/wecom/*
+		handle @wecom_callback {
+			request_body {
+				max_size 65536
+			}
+			import sales_proxy {$DSH_SALES_INTAKE_UPSTREAM:127.0.0.1:3443}
 		}
 		handle /sales/callback/* {
 			request_body {
