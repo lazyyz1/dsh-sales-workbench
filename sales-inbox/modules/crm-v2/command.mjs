@@ -1,0 +1,147 @@
+// 统一业务命令：手机端（和以后改造过的旧入口）改阶段、结案、计划、评级都走这里。
+// 一次 updateCustomer(..., { expectedVersion }) 内同时写 crmV2、旧兼容字段、旧时间线事件和审计；
+// 版本冲突 409。网络调用（VLM、飞书发布、SSE 通知）一律放在命令之外。
+import { dateInTimezone } from '../../business-clock.mjs';
+import { customerLifecycle, queueLabels } from '../../customer-lifecycle.mjs';
+import { activeStages, crmStages, legacyFieldsFor, legacyGradeEvent, lostReasons } from './legacy-mapping.mjs';
+import { appendAudit } from './sync.mjs';
+
+export class CrmCommandError extends Error {
+  constructor(status, message, code) {
+    super(message);
+    this.status = status;
+    if (code) this.code = code;
+  }
+}
+
+const validDay = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value));
+const patchKeys = new Set(['stage', 'terminalReason', 'wakeAt', 'nextFollowAt', 'nextStep', 'sabcGrade', 'gradeReason', 'tags', 'dealId']);
+const manualLostReasons = Object.keys(lostReasons).filter(key => !['legacy_closed', 'pc_closed'].includes(key));
+const fail = (status, message, code) => { throw new CrmCommandError(status, message, code); };
+
+function changed(before, after) {
+  const changes = {};
+  for (const key of new Set([...Object.keys(before), ...Object.keys(after)])) {
+    if (key === 'audit') continue;
+    if (JSON.stringify(before[key]) !== JSON.stringify(after[key])) changes[key] = [before[key] ?? null, after[key] ?? null];
+  }
+  return changes;
+}
+
+function cleanTags(tags) {
+  if (!Array.isArray(tags) || tags.length > 30) fail(400, '标签格式有误');
+  return tags.map(tag => {
+    const kind = String(tag?.kind || '').trim(), value = String(tag?.value || '').trim();
+    if (!/^[a-z_]{1,20}$/.test(kind) || !value || value.length > 60) fail(400, '标签格式有误');
+    return { kind, value };
+  });
+}
+
+/**
+ * 按补丁计算新的 crmV2（纯函数）。补丁里缺省的字段不改；可清空的字段传 null 清空。
+ * stage 决定 terminalType：won / sleeping / lost 为终态，其余为活跃阶段。
+ */
+export function nextCrmState(crm, patch, { today }) {
+  if (!patch || typeof patch !== 'object' || Array.isArray(patch)) fail(400, '提交内容有误');
+  for (const key of Object.keys(patch)) if (!patchKeys.has(key)) fail(400, '不支持修改的字段：' + key);
+  const next = { ...crm };
+  const has = key => Object.hasOwn(patch, key);
+
+  if (has('stage')) {
+    if (!crmStages.includes(patch.stage)) fail(400, '阶段无效');
+    const terminal = activeStages.includes(patch.stage) ? null : patch.stage;
+    if (patch.stage !== crm.stage) {
+      Object.assign(next, { stage: patch.stage, terminalType: terminal, terminalReason: '', terminalAt: null, aiPendingSuggestion: null });
+      if (!terminal) next.wakeAt = null;
+    }
+  }
+  if (has('terminalReason')) next.terminalReason = patch.terminalReason === null ? '' : String(patch.terminalReason).trim().slice(0, 120);
+  if (has('wakeAt')) next.wakeAt = patch.wakeAt;
+  if (has('nextFollowAt')) next.nextFollowAt = patch.nextFollowAt;
+  if (has('nextStep')) next.nextStep = patch.nextStep === null ? '' : String(patch.nextStep).trim().slice(0, 200);
+  if (has('tags')) next.tags = cleanTags(patch.tags);
+  if (has('sabcGrade')) {
+    if (!['S', 'A', 'B', 'C'].includes(patch.sabcGrade)) fail(400, '请选择 S、A、B 或 C');
+    Object.assign(next, { sabcGrade: patch.sabcGrade, gradeSource: 'manual', gradeLastCustomerAt: null });
+  }
+
+  // 组合约束
+  if (next.terminalType === 'lost') {
+    if (!next.terminalReason || (next.stage !== crm.stage && !manualLostReasons.includes(next.terminalReason))) {
+      fail(400, '请选择结束原因：' + manualLostReasons.map(key => lostReasons[key]).join(' / '));
+    }
+  }
+  if (next.terminalType === 'won' && next.stage !== crm.stage && typeof patch.dealId !== 'string') {
+    fail(409, '成交请先登记成交记录', 'DEAL_REQUIRED');
+  }
+  if (next.terminalType === 'sleeping') {
+    if (!validDay(next.wakeAt) || next.wakeAt <= today) fail(400, '休眠必须设置今天以后的唤醒日期');
+  } else if (next.wakeAt !== null && next.wakeAt !== undefined) {
+    fail(400, '只有休眠客户可以设置唤醒日期');
+  }
+  if (next.terminalType) {
+    if (has('nextFollowAt') && patch.nextFollowAt || has('nextStep') && patch.nextStep) fail(409, '客户已结案，重新激活后才能安排跟进');
+    Object.assign(next, { nextFollowAt: null, nextStep: next.terminalType === 'sleeping' ? next.nextStep : '' });
+  } else if (next.nextFollowAt !== null && next.nextFollowAt !== undefined && !validDay(next.nextFollowAt)) {
+    fail(400, '下次跟进日期有误');
+  }
+  if (next.contactRestricted && (next.nextFollowAt || (!next.terminalType && next.nextStep && next.nextStep !== crm.nextStep))) {
+    fail(409, '客户限制联系，请先核对联系许可', 'CONTACT_RESTRICTED');
+  }
+  if (next.terminalType && next.stage !== crm.stage) next.terminalAt = undefined; // 由命令填入当前时间
+  next.nextFollowAt ??= null;
+  next.wakeAt ??= null;
+  return next;
+}
+
+/**
+ * @param {object} deps
+ * @param {object} deps.storage 工作台存储（getCustomer / updateCustomer）
+ * @param {() => number} [deps.now]
+ */
+export function createCrmCommand({ storage, now = Date.now }) {
+  /**
+   * @param {object} input
+   * @param {string} input.id 客户主键（WECOM-…）
+   * @param {number} input.expectedVersion customers.version，必填
+   * @param {object} input.patch 见 nextCrmState
+   * @param {{ id: string, name: string }} input.actor 操作人（P-ID）
+   * @param {(lead: object) => void} [input.authorize] 事务内复核权限（canWriteOwner 等），不通过时抛错
+   */
+  function apply({ id, expectedVersion, patch, actor, authorize }) {
+    if (typeof id !== 'string' || !id) fail(400, '缺少客户');
+    if (!Number.isSafeInteger(expectedVersion)) fail(400, '缺少客户版本，请刷新后重试');
+    if (!actor?.id) fail(401, '请先登录');
+    const time = now();
+    const at = new Date(time).toISOString();
+    const today = dateInTimezone(time);
+    const row = storage.updateCustomer(id, lead => {
+      authorize?.(lead);
+      if (!lead.crmV2) fail(409, '客户数据还没升级，请稍后再试', 'CRM_NOT_MIGRATED');
+      const crm = lead.crmV2;
+      const next = nextCrmState(crm, patch, { today });
+      if (next.terminalAt === undefined) next.terminalAt = at;
+      const changes = changed(crm, next);
+      if (!Object.keys(changes).length) return lead;
+
+      const legacy = legacyFieldsFor(next, lead);
+      const updated = { ...lead, ...legacy, events: [...(lead.events || [])] };
+      for (const [key, value] of Object.entries(legacy)) if (value === undefined) delete updated[key];
+      // 旧 PC 时间线继续显示队列变化，和日报 queue-status 的事件格式一致
+      const before = customerLifecycle(lead), after = customerLifecycle(updated);
+      if (before.queueStatus !== after.queueStatus) {
+        updated.events.unshift({ type: 'queue-status', actor: actor.name || '', actorId: actor.id, at, fromQueue: before.queueStatus,
+          toQueue: after.queueStatus, text: queueLabels[before.queueStatus] + ' → ' + queueLabels[after.queueStatus], source: 'crm-v2' });
+      }
+      if (changes.sabcGrade || changes.gradeSource) {
+        updated.events.unshift(legacyGradeEvent({ fromGrade: crm.sabcGrade === 'pending' ? '' : crm.sabcGrade, toGrade: next.sabcGrade,
+          reason: patch.gradeReason, actor: actor.name, actorId: actor.id, at }));
+      }
+      updated.crmV2 = { ...next, audit: appendAudit(next, { at, source: 'command', actorId: actor.id,
+        ...(typeof patch.dealId === 'string' && { dealId: patch.dealId }), changes }) };
+      return updated;
+    }, { expectedVersion });
+    return { id: row.id, version: row.version, crmV2: row.body.crmV2 };
+  }
+  return { apply };
+}

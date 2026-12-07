@@ -7,6 +7,7 @@ import { createChatWorkspace } from '../chat-workspace.mjs';
 import { createLocalWeComChats } from '../local-wecom-chats.mjs';
 import { createFeishuCardEvents } from '../store/feishu-card-events.mjs';
 import { initializeWorkbench, WorkbenchStorageError } from '../store/index.mjs';
+import { createCrmV2WriteHook } from '../modules/crm-v2/sync.mjs';
 import { projectionValue, withReadProjection, withReadProjectionSync } from '../store/projection.mjs';
 import { cleanupLegacyArchive } from '../real-data-archive-cleanup.mjs';
 import { createWindowsOnboarding } from '../setup/employee-harness/bridge.mjs';
@@ -117,6 +118,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   };
   mkdirSync(folder, { recursive: true });
   const storage = initializeWorkbench(folder, { requirePeople: true, log: (...args) => logger.error(...args) });
+  // 旧入口写客户卡时同步 crmV2（迁移完成前只对已有 crmV2 的客户生效）
+  if (!storage.readOnly) storage.setCustomerWriteHook(createCrmV2WriteHook({ storage, now, log: (...args) => logger.error(...args) }));
   const deployment = Object.fromEntries([['gateway', config.gateway], ['oauth', config.feishuOAuth], ['feishuTargets', config.feishuTargets], ['company', config.company]]
     .filter(([, value]) => value !== undefined));
   let feishuBot;

@@ -1,3 +1,4 @@
+import { applyDealState } from './modules/crm-v2/sync.mjs';
 import { actorId, assertActorCurrent, can, canReadOwner, canWriteOwner, hasAllScope } from './core/authorization.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -257,6 +258,16 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     }
     return { ...lead, events: [{ ...entry, purchaseId: item.id, product: item.name, actor: operatorName(actor, people), actorId: actor, at, version: item.version,
       rulesVersion: purchase.rulesVersion || purchaseRulesVersion }, ...(lead.events || [])] };
+  }
+
+  // 成交确认 / 登记 / 撤销后，同一事务内按最新已确认成交更新客户卡的 crmV2
+  function syncDealCrm(result) {
+    const id = result?.customerId;
+    const target = id && loadLeads().find(item => item.id === id);
+    if (target?.crmV2 && applyDealState(target, deals.latestConfirmed(id), { now: now() })) {
+      updateLead(id, current => applyDealState(current, deals.latestConfirmed(id), { now: now() }) ?? current);
+    }
+    return result;
   }
 
   function mutate(lead, body, actor, people, at) {
@@ -1023,7 +1034,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
         if (amountNotation.has(body) && ['deal-add', 'deal-confirm'].includes(body.action)) {
           throw new DailyError(400, '成交金额和收款金额请用普通小数填写');
         }
-        const result = transaction(() => {
+        const result = transaction(() => syncDealCrm((() => {
           const existing = body.action === 'deal-add' ? null : deals.get(String(body.dealId || ''));
           if (body.action !== 'deal-add' && !existing) throw new DailyError(404, '找不到这笔成交，请刷新');
           const id = body.action === 'deal-add' ? body.id : existing.customerId;
@@ -1038,7 +1049,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           }
           if (body.action === 'deal-add') return deals.add(owner, lead, body);
           return body.action === 'deal-confirm' ? deals.confirm(owner, existing.id, body, lead) : deals.dismiss(owner, existing.id);
-        });
+        })()));
         const latest = loadLeads().find(item => item.id === result.customerId && dealCustomer(item));
         const lead = latest && canReadOwner(actor, latest.owner?.id) ? projectCustomer(latest, actor) : null;
         return Response.json({ ok: true, deal: result, lead }, { headers: noCache });

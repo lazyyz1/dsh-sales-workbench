@@ -16,6 +16,7 @@ export const lostReasons = Object.freeze({
   budget: '预算不符',
   irrelevant: '同行或广告',
   legacy_closed: '旧系统已结束（原因未记录）',
+  pc_closed: '在旧版工作台手动结束（未选原因）',
 });
 
 const day = /^\d{4}-\d{2}-\d{2}$/;

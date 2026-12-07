@@ -74,6 +74,40 @@
 
 这些属于 2 代评级和日报，不在 B 线范围，未修改。
 
-## 六、下一步（T4 接入点）
+## 六、统一业务命令与旧入口同步（T4，已在本地实现）
 
-接入统一命令时要改的写入点：`sales-daily.mjs` 的 `queue-status / plan / deal-*`，`core/leads.mjs:435`，`core/archive.mjs:20`，`wecom-leads.mjs:105/117`，`customer-followup.mjs:375`。读的地方：`core/leads.mjs:167/219`、`core/index.mjs:449` 的 `gradeOf`、`followStatusOf`。其中 `wecom-leads.mjs` 的归属等 A 确认。
+**两条写入路径，共用同一份映射：**
+
+| 路径 | 实现 | 说明 |
+|---|---|---|
+| 新命令（手机端） | `modules/crm-v2/command.mjs` `createCrmCommand().apply()` | 一次 `updateCustomer(..., { expectedVersion })` 内写 `crmV2` + 旧兼容字段 + 旧时间线 `queue-status` / `grade` 事件 + 审计；版本冲突 409。权限由调用方传 `authorize(lead)` 在事务内复核 |
+| 旧入口（旧 PC、日报、企微、采集、Work Pulse） | `modules/crm-v2/sync.mjs` + 存储层 `storage.setCustomerWriteHook()` | 所有客户卡写入都经过 `updateCustomer / insertCustomer`，钩子按旧字段的变化同步 `crmV2`，各入口代码不用改；`wecom-leads.mjs` 不需要动 |
+| 成交 | `sales-daily.mjs` 成交确认 / 登记 / 撤销 | 成交记录在独立文档，同一事务内按最新已确认成交调用 `applyDealState()` |
+
+**旧字段变化 → crmV2：**
+
+| 旧变化 | crmV2 |
+|---|---|
+| 客户删好友 / 恢复 | `lost / customer_deleted`（已成交的不动）/ 重开 |
+| `queueOverride` 变成 `closed` | `lost / pc_closed`（新原因：旧版工作台手动结束，未选原因） |
+| 从结束恢复（`following / reactivate / auto`） | 重开为 `contacting` 或 `new` |
+| `reactivate` 且无日期 | `nextFollowAt = 今天` |
+| `stage` 变成 `已跟进` | `new → contacting` |
+| `nextAt / nextStep` 变化 | 活跃客户同步计划；休眠客户改日期 = 改唤醒日，清空日期 = 唤醒 |
+| `grade` 改为 `D` / `S-A-B-C`；新的人工 `grade` 事件 | 人工等级；`D` 另加限制联系、清空计划 |
+| `contactRestriction` 文本变化 | 命中停联句式即限制；原先由文本限制的、改后不再命中即解除 |
+
+**命令的校验：** 补丁只允许 `stage / terminalReason / wakeAt / nextFollowAt / nextStep / sabcGrade / gradeReason / tags / dealId`；缺省不改，`null` 清空。结束必须选原因（明确拒绝 / 预算不符 / 同行或广告 / 客户删好友）；成交必须带已登记的 `dealId`，否则 409 `DEAL_REQUIRED`；休眠必须带今天以后的唤醒日；结案后不能排计划；限制联系的客户不能排计划（409 `CONTACT_RESTRICTED`）；未迁移的客户 409 `CRM_NOT_MIGRATED`。
+
+**安全措施：**
+- 迁移（`workbench_migrations` 里的 `crm-v2-v1`）完成前，钩子只处理已有 `crmV2` 的客户，新建客户也不初始化。
+- 钩子出错时不阻断旧写入，只给 `crmV2` 打 `needsResync` 标记，留给迁移或巡检补算。
+- 审计写在 `crmV2.audit`（最多 50 条），不往旧 `events` 里加新类型，旧时间线渲染不受影响。
+
+**测试：** `tests/crm-v2-command.test.mjs` 17 条加映射 21 条，共 38 条全部通过。完整套件改动前后都是 32 个失败，失败列表完全相同，都是基线原有的。
+
+## 七、下一步
+
+1. **迁移脚本（T3 收尾）**：按 `legacyToCrmV2` 给存量客户补上 `crmV2`（带上聊天评级、成交、画像 outcome、购买事项），写迁移报告，并登记 `crm-v2-v1`。在这一步完成之前，钩子不会生效。
+2. **AI 建议写入**：分析结果提交时，按证据版本把 outcome 幂等写进 `crmV2.aiPendingSuggestion`，并提供"采纳 / 忽略"命令。
+3. **读侧统一**：`core/leads.mjs:167/219`、`core/index.mjs` 的 `gradeOf / followStatusOf`、日报和雷达改为从 `crmV2` 读（评级显示用 `sabcGradeView`）。这部分会改变旧 PC 的显示，要和同事对齐后再做。

@@ -53,6 +53,8 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
   const filename = join(folder, databaseName);
   let activeDb;
   let sharedDb;
+  // 客户卡写入钩子（crmV2 同步）：由核心装配时注册；未注册时行为与原来完全一致
+  let customerWriteHook = null;
   const readKey = {};
   const project = (keys, read) => activeDb ? read() : projectionValue([readKey, ...keys], read);
   const unavailable = () => new WorkbenchStorageError(503, peopleUnavailable ? peopleUpgradeMessage :
@@ -116,7 +118,9 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
   function addCustomer(body) {
     return transaction(() => {
       if (getCustomer(body.id)) throw new WorkbenchStorageError(409, '客户已存在，请刷新后重试');
-      insertCustomer(activeDb, body);
+      const stored = customerWriteHook ? customerWriteHook(null, body) : body;
+      if (!stored || stored.id !== body.id) throw new TypeError('客户写入钩子必须返回同一客户');
+      insertCustomer(activeDb, stored);
       return getCustomer(body.id);
     });
   }
@@ -127,8 +131,12 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
         throw new WorkbenchStorageError(current || expectedVersion !== undefined ? 409 : 404,
           current || expectedVersion !== undefined ? '客户资料已更新，请刷新后重试' : '找不到该客户');
       }
-      const next = mutate(current.body);
+      let next = mutate(current.body);
       if (!next || next.id !== id || typeof next.then === 'function') throw new TypeError('客户更新必须同步返回同一客户');
+      if (customerWriteHook) {
+        next = customerWriteHook(current.body, next);
+        if (!next || next.id !== id) throw new TypeError('客户写入钩子必须返回同一客户');
+      }
       activeDb.prepare('UPDATE customers SET body = ?, owner_id = ?, version = version + 1, updated_at = ? WHERE id = ?')
         .run(JSON.stringify(next), next.owner?.id ?? null, new Date().toISOString(), id);
       return getCustomer(id);
@@ -206,7 +214,8 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
   return { filename, sqlite, peopleUnavailable, readOnly: Boolean(migrationError), migrationError, unavailable, runOn, read, transaction, doc,
     open() { if (sqlite) sharedDb ??= connect(filename, Boolean(migrationError)); },
     close() { sharedDb?.close(); sharedDb = undefined; },
-    getCustomer, listCustomers, insertCustomer: addCustomer, updateCustomer, readFile, writeFile };
+    getCustomer, listCustomers, insertCustomer: addCustomer, updateCustomer, readFile, writeFile,
+    setCustomerWriteHook(hook) { customerWriteHook = typeof hook === 'function' ? hook : null; } };
 }
 
 export function initializeWorkbench(folder, { log = console.error, requirePeople = false } = {}) {
