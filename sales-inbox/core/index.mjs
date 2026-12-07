@@ -443,12 +443,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     send: (row, card) => feishu.send(row, card), nameFor: id => accounts.directory?.get(id)?.name,
     onSendError: error => logger.warn('[sales-inbox] 行为质检预警待重试', error.code || error.name),
     workbenchUrl: () => workbenchOrigin() || readSyncConfig().notify?.workbenchUrl });
+  // 成交记录：AI 发现「可能成交」、销售确认或直接登记；算进日报、客户状态、飞书总表
+  const deals = createCustomerDeals({ storage, now, dateFor, ErrorType: DailyError });
   const { customerAnalysis, tick: analysisTick } = createAnalysisServices({
+    storage, deals, logger,
     folder, readMessages: analysisMessages, readRecordings: analysisRecordings, chatWorkspace, historyThrough, getLead: analysisLead, localWeCom, fieldVersion, hasModel, profileModel: () => profileModel(env), generateCustomerAnalysis: input => generateCustomerAnalysis(input, modelOptions()),
     dossiers, originalCustomers, customerMaster, now, ai, chatGrading: portraitAcceptance ? undefined : chatGrading, deferredIds: firstBackfill.deferredIds, portraitAcceptance, enablePurchases, readProfile, quality, dateFor, autoPublish,
   });
-  // 成交记录：AI 发现「可能成交」、销售确认或直接登记；算进日报、客户状态、飞书总表
-  const deals = createCustomerDeals({ storage, now, dateFor, ErrorType: DailyError });
   // crmV2 存量迁移：只由脚本或管理员显式触发，核心启动时不自动跑
   const crmV2Migration = createCrmV2Migration({ storage, now, contextFor: id => {
     const lead = getLead(id);

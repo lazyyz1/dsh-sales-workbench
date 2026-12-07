@@ -4,14 +4,12 @@
 import { dateInTimezone } from '../../business-clock.mjs';
 import { contactStopPattern } from '../../purchase-grading.mjs';
 import { legacyToCrmV2 } from './legacy-mapping.mjs';
+import { appendAudit } from './audit.mjs';
 
-export const auditLimit = 50;
+export { appendAudit, auditLimit } from './audit.mjs';
+
 const validDay = value => typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) && Number.isFinite(Date.parse(value)) ? value : null;
 const gradeLetters = ['S', 'A', 'B', 'C'];
-
-export function appendAudit(crmV2, entry) {
-  return [entry, ...(Array.isArray(crmV2.audit) ? crmV2.audit : [])].slice(0, auditLimit);
-}
 
 function diff(before, after) {
   const changes = {};

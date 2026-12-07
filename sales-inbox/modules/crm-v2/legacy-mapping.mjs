@@ -4,6 +4,7 @@
 import { customerLifecycle } from '../../customer-lifecycle.mjs';
 import { contactStopPattern } from '../../purchase-grading.mjs';
 import { applyChatDecay } from '../../chat-grading.mjs';
+import { aiSuggestion } from './suggestion.mjs';
 
 export const crmV2Schema = 1;
 export const activeStages = Object.freeze(['new', 'contacting', 'proposal', 'appointed']);
@@ -28,25 +29,6 @@ const gradeSources = { 人工: 'manual', 规则: 'rule' };
 function dealReason(deal) {
   const amount = Number(deal.amount);
   return '已成交' + (Number.isFinite(amount) && amount > 0 ? ' ¥' + amount : '') + (deal.product ? '（' + text(deal.product, 30) + '）' : '');
-}
-
-// 客户在 outcome 那句话之后又开口了，旧逻辑就不再采信；这里沿用同一判断
-function stillCurrent(outcome, lastIncomingAt) {
-  const said = ms(outcome?.at);
-  const lastIn = ms(lastIncomingAt);
-  return !(said !== null && lastIn !== null && lastIn > said + 1000);
-}
-
-function aiSuggestion(outcome, outcomeStatus, lastIncomingAt) {
-  if (!outcome || !stillCurrent(outcome, lastIncomingAt)) return null;
-  const source = { quote: text(outcome.quote, 200), evidenceId: outcome.evidenceId || null, at: outcome.at || null };
-  if (outcome.state === 'closed') return { type: 'lost', reason: 'refused', ...source };
-  if (outcome.state === 'later') return { type: 'sleeping', wakeAt: validDay(outcome.until), ...source };
-  if (outcome.state === 'won' && !['confirmed', 'dismissed', 'revoked'].includes(outcomeStatus)) {
-    const amount = Number(outcome.amount);
-    return { type: 'won', product: text(outcome.product, 30) || null, amount: Number.isFinite(amount) && amount > 0 ? amount : null, ...source };
-  }
-  return null;
 }
 
 function gradeOf(lead, chatGrade, notes) {

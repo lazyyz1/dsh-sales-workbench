@@ -127,7 +127,27 @@ node scripts/migrate-crm-v2.mjs --data-dir <数据目录> --apply --force       
 - **登记后的效果**：写入钩子开始生效，新建客户自动带上 `crmV2`，旧入口的修改同步到 `crmV2`。
 - **测试**：`tests/crm-v2-migrate.test.mjs` 8 条，含真实命令行跑一遍试运行、正式迁移和重复运行。完整套件 880 条，失败与基线一致（32 个，都是原有的）。
 
-## 八、下一步
+## 八、画像分析后的 AI 待确认建议
 
-1. **AI 建议写入**：分析结果提交时，按证据版本把 outcome 幂等写进 `crmV2.aiPendingSuggestion`，并提供"采纳 / 忽略"命令。
+统一画像引用客户原话后，`suggestion.mjs` 按同一套规则生成迁移建议和分析建议。客户在原话一秒之后再次来信，原结论即作废。分析建议另存 `analysisId`、证据 `signature` 和画像提交时间 `createdAt`，原有 `at` 仍指客户说这句话的时间。
+
+| 画像 outcome | 待确认建议 | 销售采纳后的变化 |
+|---|---|---|
+| `closed` | `lost`，原因 `refused` | 结束跟进，清空旧计划，旧队列显示「已结束」 |
+| `later` | `sleeping`，附可识别的唤醒日期 | 销售可覆盖日期，日期须晚于今天。旧队列显示「跟进中」，下次跟进日为唤醒日 |
+| `won` | `won`，附产品和金额。已匹配确认、驳回或撤销的成交时跳过 | 先走成交登记，采纳命令须带 `dealId`，缺少时返回 409 `DEAL_REQUIRED` |
+
+**写入时机。** `customer-analysis.mjs` 在外层存储事务成功提交本次统一画像后调用 `onPortraitCommitted`。缓存命中、仅提交评级等分项结果和提交失败都不会触发。在 `core/analysis.mjs` 中，`storeLead` 开启独立事务，重读客户卡并核对该客户和负责人最新画像的 ID，再用最新来信和成交匹配结果计算建议。只有需要更新时才调用 `updateCustomer`。写卡异常记日志，已经提交的画像仍可使用。
+
+**生成和撤回。** AI 只写 `aiPendingSuggestion` 及其审计。未迁移和已成交、已流失的卡跳过，休眠卡只接收流失或成交建议。类型和签名均相同的待确认建议或忽略记录跳过，保留版本号。新分析返回空建议时，调用方仍将本次 `signature` 传给 `mergeSuggestion`，只有签名变化才清掉原建议。新增、替换、清除各保留一条 `source: 'ai'` 审计，记录建议的前后值。
+
+**销售处理。** `createCrmCommand().resolveSuggestion` 与 `apply` 共用客户版本检查、事务内授权和写入。没有建议返回 409 `NO_SUGGESTION`，签名缺失或不符返回 409 `SUGGESTION_CHANGED`。迁移生成的历史建议沿用原结构，下次提交符合条件的统一画像后才有可用于处理的签名。
+
+- `accept` 按上表调用阶段校验并清除建议，旧队列、旧计划和时间线随同更新。
+- `dismiss` 只清除建议，保存最近一次 `suggestionDismissed = { type, signature, at, actorId }`。原阶段、计划和旧时间线保留。
+- 两种决定均在同一条命令审计中记录 `decision`、`signature`、操作人和字段前后值。版本冲突返回 409，非法决定返回 400。
+
+## 九、下一步
+
+1. **AI 建议写入与采纳 / 忽略命令（本地实现已完成）**，见第八节。
 2. **读侧统一**：`core/leads.mjs:167/219`、`core/index.mjs` 的 `gradeOf / followStatusOf`、日报和雷达改为从 `crmV2` 读（评级显示用 `sabcGradeView`）。这一步会改变旧 PC 的显示，要和同事对齐后再做。

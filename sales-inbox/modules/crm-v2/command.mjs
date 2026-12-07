@@ -94,21 +94,30 @@ export function nextCrmState(crm, patch, { today }) {
   return next;
 }
 
+function applyLegacyFields(lead, next, changes, patch, actor, at) {
+  const legacy = legacyFieldsFor(next, lead);
+  const updated = { ...lead, ...legacy, events: [...(lead.events || [])] };
+  for (const [key, value] of Object.entries(legacy)) if (value === undefined) delete updated[key];
+  // 旧 PC 时间线继续显示队列变化，和日报 queue-status 的事件格式一致
+  const before = customerLifecycle(lead), after = customerLifecycle(updated);
+  if (before.queueStatus !== after.queueStatus) {
+    updated.events.unshift({ type: 'queue-status', actor: actor.name || '', actorId: actor.id, at, fromQueue: before.queueStatus,
+      toQueue: after.queueStatus, text: queueLabels[before.queueStatus] + ' → ' + queueLabels[after.queueStatus], source: 'crm-v2' });
+  }
+  if (changes.sabcGrade || changes.gradeSource) {
+    updated.events.unshift(legacyGradeEvent({ fromGrade: lead.crmV2.sabcGrade === 'pending' ? '' : lead.crmV2.sabcGrade, toGrade: next.sabcGrade,
+      reason: patch.gradeReason, actor: actor.name, actorId: actor.id, at }));
+  }
+  return updated;
+}
+
 /**
  * @param {object} deps
  * @param {object} deps.storage 工作台存储（getCustomer / updateCustomer）
  * @param {() => number} [deps.now]
  */
 export function createCrmCommand({ storage, now = Date.now }) {
-  /**
-   * @param {object} input
-   * @param {string} input.id 客户主键（WECOM-…）
-   * @param {number} input.expectedVersion customers.version，必填
-   * @param {object} input.patch 见 nextCrmState
-   * @param {{ id: string, name: string }} input.actor 操作人（P-ID）
-   * @param {(lead: object) => void} [input.authorize] 事务内复核权限（canWriteOwner 等），不通过时抛错
-   */
-  function apply({ id, expectedVersion, patch, actor, authorize }) {
+  function write({ id, expectedVersion, actor, authorize }, prepare) {
     if (typeof id !== 'string' || !id) fail(400, '缺少客户');
     if (!Number.isSafeInteger(expectedVersion)) fail(400, '缺少客户版本，请刷新后重试');
     if (!actor?.id) fail(401, '请先登录');
@@ -119,29 +128,49 @@ export function createCrmCommand({ storage, now = Date.now }) {
       authorize?.(lead);
       if (!lead.crmV2) fail(409, '客户数据还没升级，请稍后再试', 'CRM_NOT_MIGRATED');
       const crm = lead.crmV2;
-      const next = nextCrmState(crm, patch, { today });
-      if (next.terminalAt === undefined) next.terminalAt = at;
+      const { next, patch, decision, signature } = prepare(crm, { today, at });
+      if (patch && next.terminalAt === undefined) next.terminalAt = at;
       const changes = changed(crm, next);
       if (!Object.keys(changes).length) return lead;
 
-      const legacy = legacyFieldsFor(next, lead);
-      const updated = { ...lead, ...legacy, events: [...(lead.events || [])] };
-      for (const [key, value] of Object.entries(legacy)) if (value === undefined) delete updated[key];
-      // 旧 PC 时间线继续显示队列变化，和日报 queue-status 的事件格式一致
-      const before = customerLifecycle(lead), after = customerLifecycle(updated);
-      if (before.queueStatus !== after.queueStatus) {
-        updated.events.unshift({ type: 'queue-status', actor: actor.name || '', actorId: actor.id, at, fromQueue: before.queueStatus,
-          toQueue: after.queueStatus, text: queueLabels[before.queueStatus] + ' → ' + queueLabels[after.queueStatus], source: 'crm-v2' });
-      }
-      if (changes.sabcGrade || changes.gradeSource) {
-        updated.events.unshift(legacyGradeEvent({ fromGrade: crm.sabcGrade === 'pending' ? '' : crm.sabcGrade, toGrade: next.sabcGrade,
-          reason: patch.gradeReason, actor: actor.name, actorId: actor.id, at }));
-      }
+      // 忽略只处理建议；保留旧队列的人工覆盖和原计划。
+      const updated = patch ? applyLegacyFields(lead, next, changes, patch, actor, at) : { ...lead };
       updated.crmV2 = { ...next, audit: appendAudit(next, { at, source: 'command', actorId: actor.id,
-        ...(typeof patch.dealId === 'string' && { dealId: patch.dealId }), changes }) };
+        ...(typeof patch?.dealId === 'string' && { dealId: patch.dealId }), ...(decision && { decision, signature }), changes }) };
       return updated;
     }, { expectedVersion });
     return { id: row.id, version: row.version, crmV2: row.body.crmV2 };
   }
-  return { apply };
+
+  function apply(input) {
+    const { patch } = input;
+    return write(input, (crm, context) => ({ next: nextCrmState(crm, patch, context), patch }));
+  }
+
+  function resolveSuggestion(input) {
+    const { decision, signature, wakeAt, dealId, actor } = input;
+    return write(input, (crm, context) => {
+      if (!['accept', 'dismiss'].includes(decision)) fail(400, '请选择采纳或忽略');
+      const suggestion = crm.aiPendingSuggestion;
+      if (!suggestion) fail(409, '没有待确认的建议', 'NO_SUGGESTION');
+      if (!signature || suggestion.signature !== signature) fail(409, '建议已变化，请刷新后重试', 'SUGGESTION_CHANGED');
+      const { type } = suggestion;
+      if (decision === 'dismiss') {
+        const suggestionDismissed = { type, signature, at: context.at, actorId: actor.id };
+        return { next: { ...crm, aiPendingSuggestion: null, suggestionDismissed }, decision, signature };
+      }
+      let patch;
+      if (type === 'lost') patch = { stage: type, terminalReason: suggestion.reason };
+      else if (type === 'sleeping') patch = { stage: type, wakeAt: wakeAt ?? suggestion.wakeAt };
+      else if (type === 'won') {
+        if (typeof dealId !== 'string' || !dealId.trim()) fail(409, '成交请先登记成交记录', 'DEAL_REQUIRED');
+        patch = { stage: type, dealId };
+      } else fail(400, '无法采纳此类建议');
+      if (crm.terminalType === 'sleeping' && type !== 'sleeping') patch.wakeAt = null;
+      const next = nextCrmState(crm, patch, context);
+      next.aiPendingSuggestion = null;
+      return { next, patch, decision, signature };
+    });
+  }
+  return { apply, resolveSuggestion };
 }

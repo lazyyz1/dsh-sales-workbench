@@ -8,6 +8,8 @@ import { createAppointmentReviews } from '../appointment-review.mjs';
 import { createDiagnosisReviews } from '../diagnosis-review.mjs';
 import { businessDate } from '../sales-daily.mjs';
 import { isWeComCustomerId } from '../wecom-leads.mjs';
+import { storeLead } from '../store/index.mjs';
+import { mergeSuggestion, suggestionFromAnalysis } from '../modules/crm-v2/suggestion.mjs';
 
 export function createAnalysisProjections({ folder, readMessages, readRecordings, hasModel, unifiedAnalysis, readContext, ai, fieldVersion, generateDossier,
   portraitAcceptance = false, enablePurchases = false, dateFor = businessDate }) {
@@ -35,7 +37,7 @@ export function createAnalysisProjections({ folder, readMessages, readRecordings
   return { dossiers, gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews };
 }
 
-export function createAnalysisServices({ folder, readMessages, readRecordings, chatWorkspace, historyThrough, getLead, localWeCom,
+export function createAnalysisServices({ folder, storage, deals, logger = console, readMessages, readRecordings, chatWorkspace, historyThrough, getLead, localWeCom,
   fieldVersion, hasModel, profileModel, generateCustomerAnalysis,
   dossiers, originalCustomers, customerMaster, ai, now = Date.now, portraitAcceptance = false, enablePurchases = false,
   readProfile, quality, chatGrading, deferredIds, dateFor = businessDate, autoPublish = () => true }) {
@@ -43,6 +45,24 @@ export function createAnalysisServices({ folder, readMessages, readRecordings, c
     folder, now, readMessages, readRecordings, readContext: (lead, persist) => chatWorkspace.readAnalysisContext(lead, persist, historyThrough?.(lead)),
     refreshLead: id => getLead(id),
     commitFiles: localWeCom.commitCustomerAnalysis, dateFor, fieldVersion, readProfile, quality, chatGrading,
+    onPortraitCommitted(analysis) {
+      if (analysis.kind !== 'portrait' || !analysis.unified) return;
+      try {
+        storeLead(storage, analysis.leadId, lead => {
+          // 其他进程可能已提交新画像或换了负责人；只处理当前客户的最新画像。
+          if (!lead?.crmV2 || ['won', 'lost'].includes(lead.crmV2.terminalType) || customerAnalysis.latest(lead)?.id !== analysis.id) return;
+          const { at, signature } = analysis;
+          const outcome = analysis.portrait.card?.outcome;
+          const suggestion = suggestionFromAnalysis({ outcome, at, signature, analysisId: analysis.id,
+            outcomeStatus: outcome?.state === 'won' ? deals.evidenceMatch(lead.id, outcome)?.status : undefined,
+            lastIncomingAt: chatWorkspace.customerFacts(lead).lastIncomingAt });
+          const crmV2 = mergeSuggestion(lead.crmV2, suggestion, { at, signature });
+          if (crmV2) return { ...lead, crmV2 };
+        });
+      } catch (error) {
+        logger.warn('[sales-inbox] 画像已保存，crmV2 建议写入失败', analysis.leadId, error.message);
+      }
+    },
     hasModel, model: profileModel, generate: generateCustomerAnalysis, autoGrade: !portraitAcceptance,
     autoAdopt: () => !portraitAcceptance && (!readProfile || readProfile().automation.autoAdoptInternal),
     ai, dossiers, organizeHistory: !portraitAcceptance, enablePurchases,

@@ -259,7 +259,7 @@ function createAnalysisLedger(folder, dateFor, now) {
   };
 }
 
-export function createCustomerAnalysis({ folder, readMessages, readRecordings, readContext, refreshLead, commitFiles, dateFor,
+export function createCustomerAnalysis({ folder, readMessages, readRecordings, readContext, refreshLead, commitFiles, onPortraitCommitted, dateFor,
   generate, model, hasModel = () => true, fieldVersion, autoGrade = false, now = Date.now, autoAdopt = () => true, ai,
   dossiers = createCustomerDossiers({ file: join(folder, dossierFile), readMessages, fieldVersion }), organizeHistory = true,
   enablePurchases = false, readProfile, quality, chatGrading }) {
@@ -426,7 +426,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     if (!result.portrait || businessProfile && prior && result.portrait.evidence.length &&
       !window.evidence.some(item => item.from !== '销售' && result.portrait.evidence.includes(item.ref))) {
       commitFiles(changes);
-      return { ...prior, ...meta, analysisDays, partial: true };
+      return { analysis: { ...prior, ...meta, analysisDays, partial: true }, portraitCommitted: false };
     }
     const nextAction = grade.nextAction || result.nextAction.trim().slice(0, 120);
     const portraitText = text => containsMoney(text) ?
@@ -463,7 +463,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
     };
     changes.set(workspaceFile, { ...old, analyses: retainAnalysisHistory([analysis, ...old.analyses]) });
     commitFiles(changes);
-    return analysis;
+    return { analysis, portraitCommitted: true };
   }
 
   async function run(snapshot, window, prior) {
@@ -497,7 +497,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
       const risks = qualityContext && validateQuality(answer.result?.quality, qualityEvidence, qualityContext, qualityConfig);
       if (snapshot.profile && !result.dossier && !result.portrait && !result.validGrade &&
           !result.days.some(day => Object.keys(day).length > 1) && !risks?.length) throw invalidAnalysis('没有可核验的结果');
-      const analysis = storage().transaction(() => {
+      const { analysis, portraitCommitted } = storage().transaction(() => {
         const current = refreshLead(lead.id);
         if (!current || input(current).signature !== signature) {
           throw new CustomerAnalysisError(409, '客户记录已更新，请重新分析');
@@ -515,6 +515,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
       });
       outcome = 'success';
       purchaseFailures.delete(lead.id);
+      if (portraitCommitted) onPortraitCommitted?.(analysis);
       return analysis;
     } catch (error) {
       answer ||= error;
