@@ -83,7 +83,7 @@ function matchIndustry(blocks, sources) {
   }
 }
 
-function matchParagraphs(blocks, messages, target, followups, products, portrait, dossier) {
+function matchParagraphs(blocks, messages, target, followups, products, portrait, dossier, limit = 3) {
   const includes = (text, product) => [product.name, ...product.aliases].some(name => text.includes(normalize(name)));
   const anchor = target?.direction === 'incoming' ? target : messages.findLast(item => item.direction === 'incoming' && clean(item.text));
   const focus = normalize(anchor?.text || (messages.length ? '' : followups[0]?.text));
@@ -134,14 +134,14 @@ function matchParagraphs(blocks, messages, target, followups, products, portrait
   const industry = matchIndustry(blocks, [anchor?.direction === 'incoming' ? focus : '',
     ...earlier.filter(row => row.direction === 'incoming').map(row => row.text),
     dossier?.business?.value, portrait?.card?.subject, portrait?.card?.role, dossier?.role?.value]);
-  const selected = industry ? [...primary.slice(0, 2), industry] : primary.slice(0, 3);
+  const selected = industry ? [...primary.slice(0, limit - 1), industry] : primary.slice(0, limit);
   return selected.map(({ firstCell, ...item }, index) => ({ ...item, ref: 'K' + (index + 1) }));
 }
 
 export function createFeishuReplyKnowledge(readFeishu, env = process.env, profile, now = Date.now, targets) {
   const cache = new Map();
   let latestVersion = '';
-  const fetchSources = async ({ messages, target, followups = [], portrait, dossier }) => {
+  const fetchSources = async ({ messages, target, followups = [], portrait, dossier }, { limit = 3, requireAll = false } = {}) => {
     const legacySources = env === process.env ? replyKnowledgeSources : replyKnowledgeFor(env);
     const current = profile?.() || defaultBusinessProfile({ feishu: {
       product: legacySources[0].token,
@@ -191,8 +191,9 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
       }
     }));
     const read = docs.filter(result => result.status === 'fulfilled');
+    if (requireAll && read.length < docs.length) return { candidates: [], status: 'failed' };
     const blocks = read.flatMap(doc => doc.value);
-    const candidates = matchParagraphs(blocks, messages, target, followups, current.products, portrait, dossier);
+    const candidates = matchParagraphs(blocks, messages, target, followups, current.products, portrait, dossier, limit);
     latestVersion = contextHash([current.products, configured.map((source, index) => [source.title, docs[index].status,
       docs[index].value?.map(item => [item.url, item.version])])]);
     return { readCount: read.length, candidates, principles: blocks.filter(item => item.title === '销售原则').slice(0, 12),
@@ -200,4 +201,14 @@ export function createFeishuReplyKnowledge(readFeishu, env = process.env, profil
         : candidates.length ? 'matched' : 'no-match' };
   };
   return Object.assign(fetchSources, { version: () => latestVersion });
+}
+
+export async function sidebarKnowledge(fetchSources, { messages, pastedText, question }) {
+  const text = [...messages.slice(-30).map(item => item.text), pastedText, question].filter(Boolean).join('\n');
+  try {
+    const { candidates, status } = await fetchSources({ messages: [{ direction: 'incoming', text }] }, { limit: 5, requireAll: true });
+    return { knowledgeStatus: status, knowledge: candidates.map(({ ref, title, url, excerpt }) => ({ ref, title, url, text: excerpt })) };
+  } catch {
+    return { knowledgeStatus: 'failed', knowledge: [] };
+  }
 }

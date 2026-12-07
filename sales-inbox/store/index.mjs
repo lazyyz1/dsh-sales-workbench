@@ -166,10 +166,11 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
         throw new WorkbenchStorageError(current || expectedVersion !== undefined ? 409 : 404,
           current || expectedVersion !== undefined ? '客户资料已更新，请刷新后重试' : '找不到该客户');
       }
+      const previous = { ownerId: current.owner_id, removed: Boolean(current.body.wecom?.removed) };
       let next = mutate(current.body);
       if (!next || next.id !== id || typeof next.then === 'function') throw new TypeError('客户更新必须同步返回同一客户');
       if (customerWriteHook) {
-        next = customerWriteHook(current.body, next);
+        next = customerWriteHook(current.body, next, previous);
         if (!next || next.id !== id) throw new TypeError('客户写入钩子必须返回同一客户');
       }
       activeDb.prepare('UPDATE customers SET body = ?, owner_id = ?, version = version + 1, updated_at = ? WHERE id = ?')

@@ -14,8 +14,7 @@ export function createMobileAiBudget({ storage, mobileAi = {}, now = Date.now, t
   }
   const usage = storage.doc(usageNamespace);
 
-  async function run(actor, call, { timeoutMs = defaultTimeoutMs } = {}) {
-    if (!enabled) throw new RequestError(503, '手机端 AI 未启用', { code: 'AI_DISABLED' });
+  function reserve(actor) {
     storage.transaction(() => {
       assertActorCurrent(actor);
       const date = dateInTimezone(now());
@@ -26,6 +25,11 @@ export function createMobileAiBudget({ storage, mobileAi = {}, now = Date.now, t
       storage.read(db => db.prepare(`DELETE FROM documents
         WHERE namespace = ? AND json_extract(key, '$[1]') < ?`).run(usageNamespace, shiftBusinessDate(date, -7)));
     });
+  }
+
+  async function run(actor, call, { timeoutMs = defaultTimeoutMs, prepare } = {}) {
+    if (!enabled) throw new RequestError(503, '手机端 AI 未启用', { code: 'AI_DISABLED' });
+    if (!prepare) reserve(actor);
     const controller = new AbortController();
     let timer;
     const deadline = new Promise((_, reject) => {
@@ -36,7 +40,14 @@ export function createMobileAiBudget({ storage, mobileAi = {}, now = Date.now, t
       }, timeoutMs);
     });
     try {
-      const result = await Promise.race([deadline, call(controller.signal)]);
+      async function prepareAndCall() {
+        // 异步校验截图也计入总时限，未确认批次不占用模型名额。
+        const prepared = await prepare(controller.signal);
+        controller.signal.throwIfAborted();
+        reserve(actor);
+        return call(controller.signal, prepared);
+      }
+      const result = await Promise.race([deadline, prepare ? prepareAndCall() : call(controller.signal)]);
       assertActorCurrent(actor);
       return result;
     } catch (error) {

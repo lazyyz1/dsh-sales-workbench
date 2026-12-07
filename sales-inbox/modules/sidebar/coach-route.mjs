@@ -1,0 +1,145 @@
+import { RequestError } from '../../core/request-error.mjs';
+import { canReadOwner } from '../../platform/authorization.mjs';
+import { validWeComId, weComCustomerId } from '../../wecom-leads.mjs';
+import { sidebarKnowledge } from '../../feishu-reply-knowledge.mjs';
+import { activeStreamsFor } from '../auth/active-streams.mjs';
+import { crmCardView } from '../crm-v2/view.mjs';
+import { boundedText, fields, inScope, invalid, jsonBody, missing, parameters, salesRoute, wrongMethod } from '../mobile-api/shared.mjs';
+
+export const coachRouteSpec = { path: '/sales/m-api/sidebar/coach', kind: 'exact', transport: 'web', access: 'team', bodyLimit: 64 * 1024 };
+const disconnected = () => new RequestError(499, '客户端已断开', { code: 'CLIENT_DISCONNECTED' });
+const accessLost = () => new RequestError(403, '客户访问权限已变化', { code: 'CUSTOMER_ACCESS_REVOKED' });
+const encoder = new TextEncoder();
+
+function parseInput(body, session) {
+  fields(body, ['customerId', 'corpId', 'externalId', 'pastedText', 'question', 'batchIds']);
+  const { customerId, corpId, externalId, pastedText = '', question = '', batchIds = [] } = body;
+  if (corpId !== undefined && !validWeComId(corpId) || externalId !== undefined && !validWeComId(externalId)) throw invalid();
+  if (corpId !== undefined && corpId !== session.corpId) throw missing();
+  if (customerId !== undefined && (typeof customerId !== 'string' || !/^[A-Za-z0-9_.-]{1,128}$/.test(customerId))) throw invalid();
+  if (!customerId && !(corpId && externalId) || externalId && !corpId || !Array.isArray(batchIds) ||
+      batchIds.some(id => typeof id !== 'string' || !id.trim())) throw invalid();
+  return { customerId: customerId ?? weComCustomerId(corpId, externalId), externalId, batchIds,
+    pastedText: boundedText(pastedText, 6000, true), question: boundedText(question, 300, true) };
+}
+
+// 即使注入的读取器没有取消接口，也要及时结束等待、释放会话和计时器。
+async function whileActive(signal, work) {
+  signal.throwIfAborted();
+  const stopped = Promise.withResolvers();
+  const abort = () => stopped.reject(signal.reason);
+  signal.addEventListener('abort', abort, { once: true });
+  try {
+    const result = await Promise.race([stopped.promise, Promise.resolve().then(() => {
+      signal.throwIfAborted();
+      return work();
+    })]);
+    signal.throwIfAborted();
+    return result;
+  } finally { signal.removeEventListener('abort', abort); }
+}
+
+export function createCoachRoute({ storage, mobileAuth, budget, chatWorkspace, loadKnowledge, generate,
+  confirmedBatch = () => null, now = Date.now, streams = activeStreamsFor(storage, now), timeoutMs = 60_000, log = () => {} }) {
+  return salesRoute(mobileAuth, async (request, identity, url) => {
+    if (request.method !== 'POST') throw wrongMethod();
+    parameters(url.searchParams, []);
+    const { customerId, externalId, pastedText, question, batchIds } = parseInput(await jsonBody(request, coachRouteSpec.bodyLimit), identity.session);
+    const currentLead = (streaming = false) => {
+      const current = mobileAuth(request);
+      const lead = storage.getCustomer(customerId)?.body;
+      if (!inScope(lead, current, canReadOwner) || !lead.crmV2 || lead.wecom.removed || (externalId && lead.wecom.externalId !== externalId)) {
+        throw streaming ? accessLost() : missing();
+      }
+      return lead;
+    };
+    currentLead();
+    if (request.signal.aborted) throw disconnected();
+    const started = now();
+    const registration = streams.register({ ...identity.session, personId: identity.person.id, customerId });
+    const local = new AbortController();
+    const lifetime = AbortSignal.any([request.signal, registration.signal, local.signal]);
+    const response = Promise.withResolvers();
+    let output, heartbeat, cancelled = false, charCount = [...pastedText, ...question].length;
+    function event(name, data) {
+      output.enqueue(encoder.encode('event: ' + name + '\ndata: ' + JSON.stringify(data) + '\n\n'));
+    }
+    function open(meta) {
+      const body = new ReadableStream({
+        start(controller) { output = controller; },
+        cancel() { cancelled = true; local.abort(disconnected()); },
+      });
+      event('meta', meta);
+      heartbeat = setInterval(() => output.enqueue(encoder.encode(': heartbeat\n\n')), 15_000);
+      response.resolve(new Response(body, { headers: {
+        'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store', 'x-accel-buffering': 'no',
+      } }));
+    }
+    async function prepare(deadline) {
+      const signal = AbortSignal.any([deadline, lifetime]);
+      const screenshots = [];
+      for (const batchId of batchIds) {
+        const batch = await whileActive(signal, () => confirmedBatch({ personId: identity.person.id, customerId, batchId }));
+        if (typeof batch?.text !== 'string') throw new RequestError(409, '截图批次尚未确认', { code: 'BATCH_NOT_CONFIRMED' });
+        screenshots.push(batch.text);
+        charCount += [...batch.text].length;
+      }
+      signal.throwIfAborted();
+      currentLead();
+      return screenshots;
+    }
+    async function run(deadline, screenshots) {
+      const signal = AbortSignal.any([deadline, lifetime]);
+      const lead = currentLead();
+      const customer = crmCardView(lead, chatWorkspace.customerFactsCompact(lead), { now: now() });
+      const messages = chatWorkspace.readMessages(lead).slice(-30).map(({ at, direction, text }) => ({ at, direction, text }));
+      const { knowledge, knowledgeStatus } = await whileActive(signal,
+        () => sidebarKnowledge(loadKnowledge, { messages, pastedText, question }));
+      currentLead();
+      const meta = { customerId, knowledge: knowledge.map(({ ref, title, url }) => ({ ref, title, url })),
+        evidenceCoverage: customer.actionBucket.evidenceCoverage, knowledgeStatus };
+      function send(name, data) {
+        signal.throwIfAborted();
+        try { currentLead(true); }
+        catch (error) {
+          local.abort(error);
+          throw error;
+        }
+        event(name, data);
+      }
+      return whileActive(signal, () => generate({ customer, messages, pastedText, screenshots, question, knowledge },
+        signal, send, () => open(meta)));
+    }
+    async function serve() {
+      let code = 'OK';
+      try {
+        const items = await budget.run(identity.actor, run, { timeoutMs, prepare });
+        lifetime.throwIfAborted();
+        currentLead(true);
+        event('drafts', { items });
+        event('done', {});
+      } catch (cause) {
+        let error = cause;
+        if (request.signal.aborted || cancelled) error = disconnected();
+        else if (registration.signal.aborted) {
+          const reason = registration.signal.reason;
+          error = new RequestError(403, '会话或客户访问权限已变化', {
+            code: typeof reason === 'string' && /^(?:MOBILE_[A-Z_]+|CUSTOMER_ACCESS_REVOKED)$/.test(reason) ? reason : 'MOBILE_ACCESS_REVOKED',
+          });
+        }
+        if (!(error instanceof RequestError)) error = new RequestError(502, '模型服务暂不可用', { code: 'AI_UPSTREAM_ERROR' });
+        code = error.code;
+        local.abort(error);
+        if (!output) response.reject(error);
+        else if (!cancelled) event('error', { code, message: error.message });
+      } finally {
+        clearInterval(heartbeat);
+        registration.release();
+        if (output && !cancelled) output.close();
+        try { log({ customerId, charCount, elapsedMs: now() - started, code }); } catch { /* 日志故障不影响关流。 */ }
+      }
+    }
+    void serve();
+    return response.promise;
+  });
+}

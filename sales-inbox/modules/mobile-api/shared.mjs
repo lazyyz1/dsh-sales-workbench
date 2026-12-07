@@ -54,6 +54,13 @@ export function boundedText(value, max, allowEmpty = false) {
   return value.trim();
 }
 
+export function containsContact(value) {
+  const text = value.normalize('NFKC').replace(/[\u200b-\u200d\ufeff]/g, '');
+  const phone = /1[3-9](?:[\s()-]*\d){9}|0\d{2,3}[- )]*\d{7,8}|\+\d{1,3}(?:[\s()-]*\d){7,14}|(?:电话|座机|QQ)\s*[:号]?\s*\d{5,}/i;
+  const wechat = /(?:wxid_|(?:微信|微讯|[v微]信|wechat|vx|wx|加\s*[微V]|V(?=\s*[:号]))\s*(?:号(?:码)?|id)?\s*(?:是|为)?\s*[:=_-]?\s*)[a-z0-9][a-z0-9_-]{4,}/i;
+  return phone.test(text) || wechat.test(text) || /[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:https?:\/\/|www\.)\S+/i.test(text);
+}
+
 export async function jsonBody(request, limit = bodyLimit) {
   if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') throw invalid();
   const chunks = [];

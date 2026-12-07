@@ -1,0 +1,350 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import test from 'node:test';
+import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
+import { routeFor } from '../sales-inbox/core/routes.mjs';
+import { createFeishuReplyKnowledge, sidebarKnowledge } from '../sales-inbox/feishu-reply-knowledge.mjs';
+import { activeStreamsFor } from '../sales-inbox/modules/auth/active-streams.mjs';
+import { createMobileAuthRoutes } from '../sales-inbox/modules/auth/mobile-auth-routes.mjs';
+import { createMobileSessions } from '../sales-inbox/modules/auth/mobile-sessions.mjs';
+import { createMobileAiBudget } from '../sales-inbox/modules/mobile-api/ai-budget.mjs';
+import { createCrmV2WriteHook } from '../sales-inbox/modules/crm-v2/sync.mjs';
+import { createCoachModel } from '../sales-inbox/modules/sidebar/coach-model.mjs';
+import { coachRouteSpec, createCoachRoute } from '../sales-inbox/modules/sidebar/coach-route.mjs';
+import { withCustomerStreamAbort } from '../sales-inbox/modules/sidebar/customer-streams.mjs';
+import { createWorkbenchProxy } from '../sales-inbox/plugin-proxy.mjs';
+import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
+import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+
+const corpId = 'wwCoach', externalId = 'external', customerId = weComCustomerId(corpId, externalId);
+const knowledge = { ref: 'K1', title: '销售原则', url: 'https://example.test/wiki#p', excerpt: '了解教材与练习需求' };
+const diagnosis = '{"section":"diagnosis"}\n{"delta":"客户在选教材。"}\n';
+const approach = '{"section":"approach"}\n{"delta":"先询问科目。"}\n';
+const drafts = [{ text: '您准备教什么科目？', refs: ['K1'] }, { text: '需要哪类练习？', refs: [] }];
+const frame = text => 'data: ' + JSON.stringify({ choices: [{ delta: { content: text } }] }) + '\r\n\r\n';
+const done = 'data: [DONE]\r\n\r\n';
+const encoder = new TextEncoder();
+const decodeEvent = block => {
+  const [name, data] = block.trimEnd().split('\n');
+  return { name: name.slice(7), data: JSON.parse(data.slice(6)) };
+};
+const events = async r => (await r.text()).trimEnd().split('\n\n').map(decodeEvent);
+
+function fixture(t, options = {}) {
+  const folder = mkdtempSync(join(tmpdir(), 'sidebar-coach-'));
+  const storage = initializeWorkbench(folder);
+  t.after(() => { storage.close(); rmSync(folder, { recursive: true, force: true }); });
+  const office = { employeeRoles: {} };
+  const accounts = createSalesAccounts({ storage, office });
+  const sessions = createMobileSessions({ storage, accounts });
+  const { id } = accounts.directory.login({ tenantKey: 't', appId: 'app', userId: 'seller', openId: 'ou_s', name: '销售' });
+  accounts.directory.bind(id, { corpId, userId: 'seller' });
+  storage.transaction(() => storage.read(db => db.prepare('INSERT INTO people_access VALUES (?,?,?)')
+    .run(id, '["sales_rep"]', '["east"]')));
+  const { token } = sessions.issue(id, { sessionKind: 'sales_wecom', corpId, userId: 'seller' });
+  const { mobileAuth } = createMobileAuthRoutes({ storage, accounts });
+  const registry = activeStreamsFor(storage);
+  const messages = Array.from({ length: 35 }, (_, i) => ({ direction: 'incoming', text: '消息' + i }));
+  storage.setCustomerWriteHook(withCustomerStreamAbort(storage, createCrmV2WriteHook({ storage })));
+  const lead = { id: customerId, owner: { id }, name: '客户', wecom: { corpId, externalId }, crmV2: { stage: 'new' } };
+  storage.insertCustomer(lead);
+  let active = 0;
+  const upstream = {}, logs = [];
+  const fetchImpl = async (_, init) => {
+    assert.equal(storage.read(db => db.isTransaction), false);
+    const body = JSON.parse(init.body);
+    assert.equal(body.stream, true);
+    upstream.context = JSON.parse(body.messages[1].content);
+    upstream.signal = init.signal;
+    return new Response(new ReadableStream({
+      start(controller) { upstream.controller = controller; },
+      cancel() { upstream.cancelled = true; },
+    }));
+  };
+  const budget = createMobileAiBudget({ storage, mobileAi: { enabled: true, ...options.mobileAi } });
+  const route = createCoachRoute({ storage, mobileAuth, budget, streams: {
+    register(filter) {
+      const handle = registry.register(filter);
+      active++;
+      return { signal: handle.signal, release() { active--; handle.release(); } };
+    },
+  }, chatWorkspace: { customerFactsCompact: () => ({ count: 35 }), readMessages: () => messages },
+  loadKnowledge: () => ({ status: 'matched', candidates: [knowledge] }), log: entry => logs.push(entry),
+  generate: createCoachModel({ fetchImpl, modelOptions: () => ({ apiKey: 'fixture', model: 'fixture' }),
+    ai: { admit() {}, settle() {} }, sandbox: { check() {} } }), ...options });
+  function request(body = { customerId }, signal, bearer = token) {
+    return new Request('http://localhost' + coachRouteSpec.path, { method: 'POST', signal,
+      headers: { 'content-type': 'application/json', authorization: 'Bearer ' + bearer }, body: JSON.stringify(body) });
+  }
+  function send(raw) { upstream.controller.enqueue(encoder.encode(raw)); }
+  return { id, folder, storage, lead, sessions, accounts, office, token, upstream, logs, budget, active: () => active,
+    request, post: (...args) => route(request(...args)), send, fetchImpl,
+    finish(items = drafts) { send(frame(approach + JSON.stringify({ drafts: items })) + done); } };
+}
+
+test('逐段交付、跨 UTF-8 和模型帧边界、限最近 30 条、只返回知识出处', async t => {
+  let f;
+  f = fixture(t, { confirmedBatch: async args => {
+    assert.deepEqual(args, { personId: f.id, customerId, batchId: 's1' });
+    return { text: '截图私密原文' };
+  } });
+  const r = await f.post({ corpId, externalId, batchIds: ['s1'], pastedText: '粘贴私密原文', question: '问哪科？' });
+  assert.equal(r.status, 200);
+  for (const [key, value] of Object.entries({ 'content-type': 'text/event-stream; charset=utf-8',
+    'cache-control': 'no-store', 'x-accel-buffering': 'no' })) assert.equal(r.headers.get(key), value);
+  const reader = r.body.getReader();
+  const next = async () => decodeEvent(new TextDecoder().decode((await reader.read()).value));
+  assert.deepEqual(await next(), { name: 'meta', data: { customerId, evidenceCoverage: 'chat', knowledgeStatus: 'matched',
+    knowledge: [{ ref: 'K1', title: knowledge.title, url: knowledge.url }] } });
+  assert.equal(f.upstream.context.messages.length, 30);
+  assert.equal(f.upstream.context.messages[0].text, '消息5');
+  assert.deepEqual(f.upstream.context.screenshots, ['截图私密原文']);
+  assert.equal(f.upstream.context.knowledge[0].text, knowledge.excerpt);
+  const bytes = encoder.encode(frame(diagnosis.slice(0, 8)) + frame(diagnosis.slice(8)));
+  for (const byte of bytes) f.upstream.controller.enqueue(Uint8Array.of(byte));
+  assert.deepEqual(await next(), { name: 'section', data: { name: 'diagnosis' } });
+  assert.deepEqual(await next(), { name: 'delta', data: { text: '客户在选教材。' } });
+  f.send(frame('{"delta":"需要确认。"}\n'));
+  assert.equal((await next()).data.text, '需要确认。');
+  f.finish();
+  assert.deepEqual(await next(), { name: 'section', data: { name: 'approach' } });
+  assert.equal((await next()).name, 'delta');
+  assert.deepEqual(await next(), { name: 'drafts', data: { items: drafts.map((d, i) => ({ ...d, id: 'D' + (i + 1) })) } });
+  assert.deepEqual(await next(), { name: 'done', data: {} });
+  assert.equal((await reader.read()).done, true);
+  assert.equal(f.active(), 0);
+  assert.deepEqual(Object.keys(f.logs[0]).sort(), ['charCount','code','customerId','elapsedMs']);
+  assert.equal(f.storage.read(db => db.prepare("SELECT count(*) n FROM documents WHERE body LIKE '%私密原文%' OR body LIKE '%您准备教什么科目%'").get().n), 0);
+});
+
+test('Harness 代理透传 Bearer、心跳与客户端取消', async t => {
+  t.mock.timers.enable({ apis: ['setInterval'] });
+  const f = fixture(t);
+  const client = new AbortController();
+  const proxy = createWorkbenchProxy('http://127.0.0.1:4041', 'p'.repeat(32), async (_, init) => {
+    assert.equal(init.headers.get('authorization'), 'Bearer ' + f.token);
+    return f.post({ customerId }, init.signal);
+  });
+  const r = await proxy(coachRouteSpec, f.request({ customerId }, client.signal));
+  const reader = r.body.getReader();
+  assert.equal(decodeEvent(new TextDecoder().decode((await reader.read()).value)).name, 'meta');
+  t.mock.timers.tick(15_000);
+  assert.equal(new TextDecoder().decode((await reader.read()).value), ': heartbeat\n\n');
+  client.abort();
+  assert.equal(decodeEvent(new TextDecoder().decode((await reader.read()).value)).data.code, 'CLIENT_DISCONNECTED');
+  assert.equal((await reader.read()).done, true);
+  assert.ok(f.upstream.signal.aborted);
+  assert.equal(f.active(), 0);
+});
+
+test('Harness 代理按手机 API 路径和凭据格式转发授权，手机请求可取消', async () => {
+  const customers = '/sales/m-api/customers';
+  const proxyToken = 'p'.repeat(32);
+  const token = 'Az_-' + 'B'.repeat(39);
+  const valid = 'bEaReR dsh_m_' + token;
+  let upstream;
+  const proxy = createWorkbenchProxy('http://127.0.0.1:4041', proxyToken, async (_, init) => {
+    upstream = init;
+    return new Response(null, { status: 204 });
+  });
+  for (const { path = customers, manager = false, authorization = valid, expected = null, mobile = true } of [
+    { expected: valid },
+    { manager: true, expected: 'Bearer ' + proxyToken },
+    { path: '/sales/team-api/customers', mobile: false },
+    { authorization: 'Bearer DSH_M_' + token },
+    { authorization: 'Bearer dsh_m_' + token.slice(1) },
+    { authorization: 'Bearer dsh_m_' + token.slice(1) + '.' },
+    { authorization: 'Bearer  dsh_m_' + token },
+  ]) {
+    const client = new AbortController();
+    const request = new Request('https://example.test' + path, { headers: { authorization }, signal: client.signal });
+    const result = await proxy(routeFor(path), request, manager);
+    assert.equal(result.status, 204);
+    assert.equal(upstream.headers.get('authorization'), expected);
+    client.abort();
+    assert.equal(upstream.signal.aborted, mobile);
+  }
+});
+
+test('知识匹配使用三类文本、保留段落链接和 K1–K5，旧检索仍取三条', async () => {
+  const content = ['退款', '折扣', '授权', '退款', '折扣', '授权'].map((word, i) =>
+    '<p id="p' + i + '">' + word + '由双方根据实际购买的教材和适用条件进行确认。</p>').join('');
+  const load = createFeishuReplyKnowledge(async () => ({ document: { content } }), { DSH_SALES_FEISHU_PRINCIPLES_NODE: 'policy' });
+  const input = { messages: [{ direction: 'incoming', text: '退款' }], pastedText: '折扣', question: '授权' };
+  const found = await sidebarKnowledge(load, input);
+  assert.equal(found.knowledgeStatus, 'matched');
+  assert.deepEqual(found.knowledge.map(k => k.ref), ['K1','K2','K3','K4','K5']);
+  for (const k of found.knowledge) assert.match(k.url, /policy#p\d$/);
+  for (const term of ['退款','折扣','授权']) assert.ok(found.knowledge.some(k => k.text.includes(term)));
+  assert.equal((await load({ messages: [{ direction: 'incoming', text: '退款折扣授权' }] })).candidates.length, 3);
+  assert.deepEqual(await sidebarKnowledge(async () => { throw Error(); }, input), { knowledge: [], knowledgeStatus: 'failed' });
+});
+
+test('授权和参数错误在 SSE 前以 JSON 返回；未确认批次不扣配额', async t => {
+  const f = fixture(t, { mobileAi: { dailyLimit: 1 } });
+  f.storage.insertCustomer({ ...f.lead, id: 'theirs', owner: { id: 'other' } });
+  f.storage.insertCustomer({ ...f.lead, id: 'foreign', wecom: { corpId: 'wwOther' } });
+  f.office.employeeRoles[f.id] = { boss: 'boss' };
+  const boss = f.sessions.issue(f.id, { sessionKind: 'boss_feishu' }).token;
+  for (const [body, status, code, token] of [
+    [{ customerId: 'theirs' }, 404, 'CUSTOMER_NOT_FOUND'], [{ customerId: 'foreign' }, 404, 'CUSTOMER_NOT_FOUND'],
+    [{ customerId, corpId: 'wwOther' }, 404, 'CUSTOMER_NOT_FOUND'], [{ corpId, externalId: 'absent' }, 404, 'CUSTOMER_NOT_FOUND'],
+    [{ customerId, pastedText: '😀'.repeat(6001) }, 400, 'INVALID_ARGUMENT'],
+    [{ customerId, question: '字'.repeat(301) }, 400, 'INVALID_ARGUMENT'],
+    [{ customerId, batchIds: [123] }, 400, 'INVALID_ARGUMENT'], [{ customerId, batchIds: ['absent'] }, 409, 'BATCH_NOT_CONFIRMED'],
+    [{ customerId, pastedText: '字'.repeat(22_000) }, 413, 'BODY_TOO_LARGE'],
+    [{ customerId }, 403, 'MOBILE_SCOPE_FORBIDDEN', boss],
+  ]) {
+    const r = await f.post(body, undefined, token);
+    assert.equal(r.status, status);
+    assert.equal((await r.json()).code, code);
+    assert.equal(r.headers.get('cache-control'), 'no-store');
+    assert.equal(f.active(), 0);
+  }
+  const ok = await f.post({ customerId, pastedText: '😀'.repeat(6000), question: '问'.repeat(300) });
+  f.send(frame(diagnosis)); f.finish();
+  assert.equal((await events(ok)).at(-1).name, 'done');
+  const over = await f.post();
+  assert.equal(over.status, 429);
+  assert.equal((await over.json()).code, 'AI_QUOTA_EXCEEDED');
+});
+
+test('真实 core 装配路由、默认关闭 503', async t => {
+  const f = fixture(t);
+  assert.equal(routeFor(coachRouteSpec.path).bodyLimit, 65536);
+  const core = createWorkbenchCore({ dataDir: f.folder, fetch: f.fetchImpl, config: {
+    workerHome: f.folder, platform: 'linux', syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: '54'.repeat(32) },
+  } });
+  try {
+    const r = await core.routes.get(coachRouteSpec.path)(f.request());
+    assert.equal(r.status, 503);
+    assert.equal((await r.json()).code, 'AI_DISABLED');
+  } finally { await core.stop(); }
+});
+
+test('真实 core 流式调用使用已装配聊天和假模型，并与朋友圈共用名额', async t => {
+  const f = fixture(t);
+  const core = createWorkbenchCore({ dataDir: f.folder, fetch: f.fetchImpl, config: {
+    workerHome: f.folder, platform: 'linux', syncDaemon: false, mobileAi: { enabled: true, dailyLimit: 1 },
+    env: { DSH_SALES_CONFIG_KEY: '54'.repeat(32), DEEPSEEK_API_KEY: 'fixture' },
+    confirmedBatch: () => ({ text: '截图资料' }),
+  } });
+  try {
+    const r = await core.routes.get(coachRouteSpec.path)(f.request({ customerId, batchIds: ['one'] }));
+    assert.equal(r.status, 200);
+    assert.deepEqual(f.upstream.context.screenshots, ['截图资料']);
+    assert.deepEqual(f.upstream.context.messages, []);
+    f.send(frame(diagnosis)); f.finish(drafts.map(d => ({ ...d, refs: [] })));
+    const output = await events(r);
+    assert.equal(output[0].data.evidenceCoverage, 'none');
+    assert.equal(output.at(-1).name, 'done');
+    const path = '/sales/m-api/moments/draft';
+    const over = await core.routes.get(path)(new Request('https://example.test' + path, {
+      method: 'POST', headers: f.request().headers, body: JSON.stringify({ scene: 'daily_share' }),
+    }));
+    assert.equal(over.status, 429);
+    assert.equal((await over.json()).code, 'AI_QUOTA_EXCEEDED');
+  } finally { await core.stop(); }
+});
+
+test('校验已确认批次期间断开，尚未开始 SSE 和上游请求', async t => {
+  const entered = Promise.withResolvers(), batch = Promise.withResolvers();
+  const f = fixture(t, { confirmedBatch() { entered.resolve(); return batch.promise; } });
+  const client = new AbortController();
+  const pending = f.post({ customerId, batchIds: ['slow'] }, client.signal);
+  await entered.promise;
+  client.abort();
+  const r = await pending;
+  assert.equal(r.status, 499);
+  assert.equal((await r.json()).code, 'CLIENT_DISCONNECTED');
+  assert.equal(f.active(), 0);
+  batch.resolve({ text: '迟到的内容' });
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.upstream.signal, undefined);
+  assert.deepEqual(f.storage.doc('mobile-ai-daily-usage').entries(), []);
+});
+
+test('草稿条数、长度、联系方式、引用和截断都在 drafts 事件前校验', async t => {
+  const f = fixture(t);
+  for (const items of [[drafts[0]], Array(4).fill(drafts[0]), ...[
+    { text: '😀'.repeat(501) }, { text: '欢迎拨打 １３８-１２３４-５６７８' }, { text: '加微信：sales_123' },
+    { text: '发邮件到 a@b.test' }, { text: 'www.example.test' }, { refs: ['K2'] },
+  ].map(change => [{ ...drafts[0], ...change }, drafts[1]])]) {
+    const r = await f.post();
+    f.send(frame(diagnosis)); f.finish(items);
+    const output = await events(r);
+    assert.equal(output.at(-1).data.code, 'AI_OUTPUT_INVALID');
+    assert.ok(!output.some(e => e.name === 'drafts' || e.name === 'done'));
+    assert.equal(f.active(), 0);
+  }
+  const r = await f.post();
+  f.send(frame(diagnosis + approach + '[bad]\n') + done);
+  assert.equal((await events(r)).at(-1).data.code, 'AI_OUTPUT_INVALID');
+  const truncated = await f.post();
+  f.send(frame(diagnosis)); f.upstream.controller.close();
+  assert.equal((await events(truncated)).at(-1).data.code, 'AI_OUTPUT_INVALID');
+  const valid = await f.post();
+  f.send(frame(diagnosis)); f.finish([...drafts, { text: '😀'.repeat(500), refs: [] }]);
+  assert.equal((await events(valid)).find(e => e.name === 'drafts').data.items.length, 3);
+});
+
+for (const [action, code] of Object.entries({
+  '断开': 'CLIENT_DISCONNECTED', '超时': 'AI_TIMEOUT', '登出': 'MOBILE_LOGOUT', '解绑': 'MOBILE_BINDING_REVOKED',
+  '转交': 'CUSTOMER_ACCESS_REVOKED', '企微删除': 'CUSTOMER_ACCESS_REVOKED',
+  '移出销售': 'MOBILE_SALES_REVOKED',
+})) {
+  test('流中' + action + '立即中止模型并释放注册', async t => {
+    const f = fixture(t, action === '超时' ? { timeoutMs: 200 } : {});
+    const client = new AbortController();
+    const r = await f.post({ customerId }, client.signal);
+    const reader = r.body.getReader();
+    f.send(frame(diagnosis));
+    for (const name of ['meta','section','delta']) {
+      assert.equal(decodeEvent(new TextDecoder().decode((await reader.read()).value)).name, name);
+    }
+    assert.equal(f.active(), 1);
+    if (action === '断开') client.abort();
+    if (action === '登出') f.sessions.revoke(f.token);
+    if (action === '解绑') {
+      f.accounts.directory.bind(f.id, { corpId, userId: 'seller2' });
+      f.accounts.directory.unbindWecom(f.id, 'seller', corpId);
+    }
+    if (action === '转交') f.storage.updateCustomer(customerId, lead => { lead.owner.id = 'other'; return lead; }, { expectedVersion: 1 });
+    if (action === '企微删除') {
+      const updated = f.storage.updateCustomer(customerId, lead => ({ ...lead, wecom: { ...lead.wecom, removed: true } }), { expectedVersion: 1 });
+      assert.equal(updated.body.crmV2.terminalReason, 'customer_deleted');
+    }
+    if (action === '移出销售') {
+      // 模拟另一进程直接提交变更，没有本进程的主动断流通知。
+      f.storage.transaction(() => f.storage.read(db => db.prepare('UPDATE people SET sales_removed=1 WHERE id=?').run(f.id)));
+      assert.equal(f.upstream.signal.aborted, false);
+      f.send(frame('{"delta":"绝不能显示"}\n'));
+    }
+    const error = decodeEvent(new TextDecoder().decode((await reader.read()).value));
+    assert.equal(error.name, 'error');
+    assert.equal(error.data.code, code);
+    assert.equal((await reader.read()).done, true);
+    assert.equal(f.upstream.signal.aborted, true);
+    assert.equal(f.active(), 0);
+  });
+}
+
+test('转交回滚不断流，取消响应体也能释放上游', async t => {
+  const f = fixture(t);
+  const r = await f.post();
+  assert.throws(() => f.storage.transaction(() => {
+    f.storage.updateCustomer(customerId, lead => ({ ...lead, owner: { id: 'other' } }), { expectedVersion: 1 });
+    assert.equal(f.upstream.signal.aborted, false);
+    throw Error('rollback');
+  }), /rollback/);
+  f.send(frame(diagnosis)); f.finish();
+  assert.equal((await events(r)).at(-1).name, 'done');
+  const second = await f.post();
+  await second.body.cancel();
+  await new Promise(resolve => setImmediate(resolve));
+  assert.equal(f.upstream.signal.aborted, true);
+  assert.equal(f.active(), 0);
+});

@@ -2,6 +2,8 @@ import { gzipSync } from 'node:zlib';
 import { acceptsGzip, reply } from './core/http.mjs';
 import { recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
 
+const mobileAuthorization = /^[Bb][Ee][Aa][Rr][Ee][Rr] dsh_m_[A-Za-z0-9_-]{43}$/;
+
 export function createWorkbenchProxy(address, token, fetchImpl = fetch, { responseTimeout = 95000, uploadTimeout = 145000 } = {}) {
   const base = new URL(address);
   const port = Number(base.port);
@@ -39,7 +41,12 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch, { respon
       if (origin !== incoming.origin) return reply(403, { error: '请在当前工作台内操作' });
       headers.set('origin', base.origin);
     }
+    const mobile = incoming.pathname.startsWith('/sales/m-api/');
     if (manager) headers.set('authorization', 'Bearer ' + token);
+    else if (mobile) {
+      const authorization = request?.headers.get('authorization');
+      if (mobileAuthorization.test(authorization ?? '')) headers.set('authorization', authorization);
+    }
     if (spec.access === 'worker' && request.headers.has('x-sales-pilot')) {
       headers.set('x-sales-pilot', request.headers.get('x-sales-pilot'));
     }
@@ -55,7 +62,7 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch, { respon
         result = await fetchImpl(target, {
           method, headers, redirect: 'manual',
           ...(request?.body ? { body: request.body, duplex: 'half' } : {}),
-          signal: controller.signal,
+          signal: mobile && request ? AbortSignal.any([controller.signal, request.signal]) : controller.signal,
         });
       } finally { clearTimeout(timer); }
       if (!staticPath || result.status !== 200 || !acceptsGzip(request?.headers.get('accept-encoding') || '')) return result;

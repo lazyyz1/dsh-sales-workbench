@@ -48,6 +48,9 @@ import { createMobileAuthRoutes } from '../modules/auth/mobile-auth-routes.mjs';
 import { createMobileCustomersRoutes, mobileCustomersRouteSpec } from '../modules/mobile-api/customers-routes.mjs';
 import { createMobileAiBudget } from '../modules/mobile-api/ai-budget.mjs';
 import { createMomentsRoute, momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
+import { coachRouteSpec, createCoachRoute } from '../modules/sidebar/coach-route.mjs';
+import { createCoachModel } from '../modules/sidebar/coach-model.mjs';
+import { withCustomerStreamAbort } from '../modules/sidebar/customer-streams.mjs';
 import { createTeamRoutes } from './team.mjs';
 import { runtimeCapabilities, hostArchiveDisabled } from './runtime-capabilities.mjs';
 import { createWeComApiSync } from './wecom-api-sync.mjs';
@@ -124,7 +127,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   mkdirSync(folder, { recursive: true });
   const storage = initializeWorkbench(folder, { requirePeople: true, log: (...args) => logger.error(...args) });
   // 旧入口写客户卡时同步 crmV2（迁移完成前只对已有 crmV2 的客户生效）
-  if (!storage.readOnly) storage.setCustomerWriteHook(createCrmV2WriteHook({ storage, now, log: (...args) => logger.error(...args) }));
+  if (!storage.readOnly) storage.setCustomerWriteHook(withCustomerStreamAbort(storage,
+    createCrmV2WriteHook({ storage, now, log: (...args) => logger.error(...args) })));
   const deployment = Object.fromEntries([['gateway', config.gateway], ['oauth', config.feishuOAuth], ['feishuTargets', config.feishuTargets], ['company', config.company]]
     .filter(([, value]) => value !== undefined));
   let feishuBot;
@@ -865,6 +869,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const mobileAiBudget = createMobileAiBudget({ storage, mobileAi: config.mobileAi, now });
   const handlers = new Map([
     ...mobileLogin.handlers,
+    [coachRouteSpec.path, createCoachRoute({ storage, mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, chatWorkspace,
+      loadKnowledge: loadFeishuReplyKnowledge, confirmedBatch: config.confirmedBatch, now, log: row => logger.info?.(row),
+      generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) })],
     [mobileCustomersRouteSpec.path, createMobileCustomersRoutes({ storage, mobileAuth: mobileLogin.mobileAuth,
       customerFactsCompact: chatWorkspace.customerFactsCompact, deals, checkPromises: config.checkPromises, now })],
     [momentsRouteSpec.path, createMomentsRoute({ mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget,

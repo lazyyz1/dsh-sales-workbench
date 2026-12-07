@@ -2,7 +2,7 @@ import { reply } from '../../core/http.mjs';
 import { assertActorCurrent } from '../../platform/authorization.mjs';
 import { completeChatJson } from '../../profile.mjs';
 import { invalidOutput } from './ai-budget.mjs';
-import { bodyLimit, boundedText, fields, invalid, jsonBody, object, parameters, salesRoute, wrongMethod } from './shared.mjs';
+import { bodyLimit, boundedText, containsContact, fields, invalid, jsonBody, object, parameters, salesRoute, wrongMethod } from './shared.mjs';
 
 export const momentsRouteSpec = { path: '/sales/m-api/moments/draft', kind: 'exact', transport: 'web', access: 'team', bodyLimit };
 const scenes = { new_product: '新品介绍', customer_case: '客户案例', promotion: '优惠活动', daily_share: '日常分享', holiday: '节日问候' };
@@ -18,13 +18,6 @@ function parseInput(body) {
   if (typeof scene !== 'string' || !Object.hasOwn(scenes, scene) || !Array.isArray(styles) || styles.length > 3) throw invalid();
   return { scene, styles: styles.map(style => boundedText(style, 40)),
     productId: boundedText(productId, 128, true), extra: boundedText(extra, 500, true) };
-}
-
-function containsContact(value) {
-  const text = value.normalize('NFKC').replace(/[\u200b-\u200d\ufeff]/g, '');
-  const phone = /1[3-9](?:[\s()-]*\d){9}|0\d{2,3}[- )]*\d{7,8}|\+\d{1,3}(?:[\s()-]*\d){7,14}|(?:电话|座机|QQ)\s*[:号]?\s*\d{5,}/i;
-  const wechat = /(?:wxid_|(?:微信|微讯|[v微]信|wechat|vx|wx|加\s*[微V]|V(?=\s*[:号]))\s*(?:号(?:码)?|id)?\s*(?:是|为)?\s*[:=_-]?\s*)[a-z0-9][a-z0-9_-]{4,}/i;
-  return phone.test(text) || wechat.test(text) || /[\w.+-]+@[\w.-]+\.[a-z]{2,}|(?:https?:\/\/|www\.)\S+/i.test(text);
 }
 
 function parseDrafts(result, styles, knowledge) {

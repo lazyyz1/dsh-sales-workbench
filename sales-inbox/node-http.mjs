@@ -44,7 +44,7 @@ export function localRequest(request, protocol = 'http:', trustedOrigins = []) {
     throw new RequestError(400, '地址格式有误');
   }
   return withRequestPeer(new Request(origin + request.url, {
-    method, headers: sanitizedHeaders(headers),
+    method, headers: sanitizedHeaders(headers), signal: request.signal,
     ...(!['GET', 'HEAD'].includes(method) ? { body: request.url.split('?')[0] === recordingUploadPath
       ? uploadStream(request) : Readable.toWeb(request), duplex: 'half' } : {}),
   }), socket.remoteAddress);
