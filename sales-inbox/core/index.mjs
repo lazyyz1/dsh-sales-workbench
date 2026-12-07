@@ -83,6 +83,8 @@ import { salesFacts } from '../work-pulse-bridge/facts.mjs';
 import { createPulseDevices } from '../work-pulse-bridge/devices.mjs';
 import { DailyError } from '../sales-daily.mjs';
 import { boardWindow, bossBoardPath, bossSalesPath, createBossBoard, salesBoardProjection } from '../platform/boss-board.mjs';
+import { MOBILE_BEARER_PATTERN } from '../modules/shared/contracts.mjs';
+import { createWeComContactApi } from '../wecom-contact-api.mjs';
 
 import { buildFirstImportReport, createFirstBackfill } from '../first-backfill.mjs';
 import { followupWorth } from '../customer-followup.mjs';
@@ -479,7 +481,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       rules: followRules(readProfile()), now: now() });
   }
   // 老板关注雷达：跟钱和客户有关的事、没登录的人、企微权限（看板另外再加按人统计的提醒）
-  function bossRadar(scoped) {
+  function bossRadar(scoped, restrictWarnings = false) {
     const DAY = 86400000;
     const at = now();
     const days = ms => Math.max(1, Math.floor(ms / DAY));
@@ -514,13 +516,15 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     customers.sort((a, b) => a.order - b.order);
     const members = accounts.members().filter(row => row.feishu_tenant === companyIdentity()?.tenantKey || row.status === 'pending-login');
     const pendingLogin = members.filter(row => row.status === 'pending-login' && scoped(row.id)).map(row => row.name);
-    const names = new Map(accounts.members().flatMap(row => row.wecomAccounts.filter(account => account.corpId === readSyncConfig().corpId).map(account => [account.userId, account.name || row.name])));
+    const names = new Map(accounts.members().filter(row => !restrictWarnings || scoped(row.id))
+      .flatMap(row => row.wecomAccounts.filter(account => account.corpId === readSyncConfig().corpId).map(account => [account.userId, account.name || row.name])));
     let denied = [];
     // 企微账号编号换成名字：先看工作台人员，再看企微同步记下的显示名；认不出的合成「另外 N 个账号」
     const wecomNames = storage.doc('wecom-member-names');
     let unknown = 0;
     try {
       denied = contactPermissionWarnings(at).flatMap(row => {
+        if (restrictWarnings && !names.has(row.memberId)) return [];
         const name = names.get(row.memberId) || wecomNames.get(row.memberId);
         if (typeof name === 'string' && name) return [name];
         if (!/^[0-9a-f]{16,}$/i.test(row.memberId)) return ['企微账号 ' + row.memberId];
@@ -736,7 +740,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const salesBoardProvider = { schemaVersion: 1, permission: 'sales:board:read', read(query, _context, _signal, actor) {
     const at = Date.parse(query.asOf);
     const excluded = new Set(dismissedMembers().map(person => person.id));
-    return salesBoardProjection({ daily, radar: bossRadar, collection: () => collectionEmployees(true),
+    const allowed = Array.isArray(query.personIds) ? new Set(query.personIds) : null;
+    return salesBoardProjection({ daily, radar: scoped => bossRadar(scoped, allowed !== null), collection: () => collectionEmployees(true),
       circuitAlerts: () => devices.circuitAlerts(companyIdentity()?.tenantKey),
       handledRadar: () => storage.doc('boss-radar-handled').get(companyIdentity()?.tenantKey || 'default') || {},
       needsCollector: id => {
@@ -746,7 +751,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       syncConfig: readSyncConfig(),
       quality: quality.summaries, profile: readProfile(), reviewAllowed: can(actor, 'quality:review'),
       customerDetails: can(actor, 'customers:read'), at, dates: boardWindow(at, query.range, query.timezone).dates,
-      scoped: id => !id?.startsWith('unclaimed-') && !excluded.has(id) && canAccessOwner(actor, id, 'sales:board:read') && canAccessOwner(actor, id, 'boss:board') });
+      scoped: id => (!allowed || allowed.has(id)) && !id?.startsWith('unclaimed-') && !excluded.has(id) &&
+        canAccessOwner(actor, id, 'sales:board:read') && canAccessOwner(actor, id, 'boss:board') });
   } };
   const bossBoard = createBossBoard({ registry: () => platform, profile: readProfile, now,
     people: () => accounts.members().filter(row => row.status === 'active' && row.feishu_tenant === companyIdentity()?.tenantKey)
@@ -787,6 +793,26 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     readTargets: () => settings.get('feishuTargets'), feishuApp: officeApp, fetchImpl, modelKey: apiKey,
     clock: { now, date: dateFor, at: dateFor.instant, timezone: profile.timezone, cutoff: () => readProfile().daily.cutoff },
     canPublish: botEditable, logger });
+  const platforms = offboardingPlatforms({ getApp: officeApp, readSyncConfig, fetchImpl, now, env: sourceEnv });
+  if (config.resolveWeComCorpCredentials) {
+    const defaultWeCom = platforms.wecom;
+    const clients = new Map();
+    platforms.wecom = corpId => {
+      const credentials = config.resolveWeComCorpCredentials(corpId);
+      if (!credentials) {
+        clients.delete(corpId);
+        return defaultWeCom(corpId);
+      }
+      if (!corpId || (credentials.corpId !== undefined && credentials.corpId !== corpId) ||
+          typeof credentials.secret !== 'string' || !credentials.secret.trim()) throw new Error('未配置该企业的客户联系凭证');
+      let client = clients.get(corpId);
+      if (client?.secret !== credentials.secret) {
+        client = { secret: credentials.secret, api: createWeComContactApi({ ...credentials, corpId }, { fetchImpl, now }) };
+        clients.set(corpId, client);
+      }
+      return client.api;
+    };
+  }
   const offboarding = createOffboarding({ storage, accounts, settings, initialMode: config.offboarding?.wecomInherit,
     initialReconcileAt: config.offboarding?.reconcileAt,
     departments: config.office?.departments,
@@ -794,7 +820,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     tenant: () => companyIdentity()?.tenantKey, appId: () => officeApp()?.id,
     rolesFor: person => accounts.officeRolesFor(person, config.office),
     onEmploymentRevoked: journal?.revoke,
-    platforms: offboardingPlatforms({ getApp: officeApp, readSyncConfig, fetchImpl, now, env: sourceEnv }),
+    platforms,
     publish: (...args) => platform.context('sales').publish(...args) });
   const directoryCallback = createFeishuEventCallback({ now, allowed: botEditable, ingest: payload => {
     if (isEmployeeDirectoryEvent(payload)) offboarding.feishuEvent(payload);
@@ -1124,6 +1150,24 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       .map(row => ({ personId: row.id, name: row.name, department: accounts.rolesFor(row).includes('sales_rep') ? 'sales' : null })),
     harnessBossActor: () => actorContext('manager', 'manager', null, { tenantId: companyIdentity()?.tenantKey }),
     async resolveTeamActor(request) {
+      const authorization = request.headers.get('authorization');
+      if (new URL(request.url).pathname === bossSalesPath && /^Bearer\b/i.test(authorization || '')) {
+        const unauthorized = () => reply(401, { error: '移动会话无效或已过期', code: 'UNAUTHORIZED' });
+        const tenantKey = companyIdentity()?.tenantKey;
+        if (!tenantKey || !MOBILE_BEARER_PATTERN.test(authorization) || !config.resolveMobileActor) return unauthorized();
+        try {
+          const actor = await config.resolveMobileActor(request, { tenantKey });
+          if (!actor?.realActorId || actor.tenantId !== tenantKey) return unauthorized();
+          await actor.assertCurrent?.();
+          if (!can(actor, 'boss:board') || !can(actor, 'sales:board:read')) {
+            return reply(403, { error: '没有销售看板权限', code: 'FORBIDDEN_SCOPE' });
+          }
+          return actor;
+        } catch (error) {
+          if (error.status === 401 || error.status === 403) return reply(error.status, { error: '移动会话验证失败', code: error.code });
+          throw error;
+        }
+      }
       const appId = await feishuLogin?.teamAppId?.();
       const signedIn = accounts.teamSession(request.headers.get('cookie'), appId, companyIdentity?.()?.tenantKey);
       if (!signedIn) return reply(401, { error: '请用公司的飞书账号扫码登录' });

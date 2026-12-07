@@ -1,0 +1,337 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { DatabaseSync } from 'node:sqlite';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createAccountHealthMonitor } from '../sales-inbox/modules/evidence-guard/account-health.mjs';
+import { createRedlineService, scanTextRedlines } from '../sales-inbox/modules/evidence-guard/redline.mjs';
+import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
+import { weComCustomerId, WECOM_DELETE_TRANSFER_SOURCE } from '../sales-inbox/modules/shared/contracts.mjs';
+import { actorContext } from '../sales-inbox/platform/authorization.mjs';
+import { bossSalesPath, salesBoardProjection } from '../sales-inbox/platform/boss-board.mjs';
+import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
+import { createFeishuCardCallback } from '../sales-inbox/feishu-card-callback.mjs';
+import { createFeishuCardEvents } from '../sales-inbox/store/feishu-card-events.mjs';
+import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
+import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
+import { fakeClock, memoryStorage, signedEventRequest } from './fixtures/feishu-bot-offline.mjs';
+
+const tenantKey = 'tenant-step6';
+const corpId = 'wwStep6';
+const hour = 3600000;
+const day = 24 * hour;
+const at = Date.parse('2026-12-07T02:00:00+08:00');
+const scope = { tenantKey, corpId, customerId: weComCustomerId(corpId, 'ext1'), ownerId: 'seller' };
+const manager = actorContext('supervisor', 'sales_manager', null, {
+  tenantId: tenantKey, teamIds: ['east'], teamsFor: id => id === 'seller' ? ['east'] : ['west'],
+});
+function database(t) {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  return db;
+}
+
+test('account age gates, hourly and daily limits, escalation and owner/corp filters', t => {
+  const db = database(t);
+  const clock = fakeClock(at);
+  const alerts = [];
+  const monitor = createAccountHealthMonitor(db, { now: clock.now, onAlert: snapshot => {
+    assert.equal(db.isTransaction, false);
+    alerts.push([snapshot.userid, snapshot.status]);
+  } });
+  function add(userid, count) {
+    let row;
+    for (let i = 0; i < count; i++) row = monitor.recordEvent({ corpId, userid, type: i % 2 ? 'added' : 're_added' });
+    return row;
+  }
+  const warm = { corpId, userid: 'warm', registeredAt: at - 29 * day };
+  assert.equal(monitor.registerAccount(warm).isWarming, true);
+  assert.equal(add('warm', 19).status, 'healthy');
+  assert.equal(add('warm', 1).alertReasons[0].code, 'warming_daily_limit');
+  monitor.registerAccount({ corpId, userid: 'mature', registeredAt: at - 30 * day });
+  assert.equal(add('mature', 19).status, 'healthy');
+  assert.equal(add('mature', 1).alertReasons[0].code, 'mature_hourly_limit');
+  assert.equal(add('mature', 59).status, 'warning');
+  clock.jump(hour);
+  const daily = add('mature', 1);
+  assert.equal(daily.hourlyAdded, 1);
+  assert.equal(daily.dailyAdded, 80);
+  assert.equal(daily.alertReasons[0].code, 'mature_daily_limit');
+  assert.equal(monitor.registerAccount({ corpId, userid: 'unknown' }).ageUnknown, true);
+  assert.equal(add('unknown', 81).status, 'healthy');
+  assert.deepEqual(alerts, [['warm', 'warning'], ['mature', 'warning'], ['mature', 'danger']]);
+  assert.equal(monitor.summarize().warmingAccounts, 1);
+  assert.equal(monitor.summarize().unknownAgeAccounts, 1);
+  assert.equal(monitor.summarize({ corpIds: [corpId], allowedUserIds: ['mature'] }).riskyAccounts, 1);
+  assert.equal(monitor.summarize({ corpIds: [], allowedUserIds: ['warm'] }).totalAccounts, 0);
+  assert.equal(monitor.summarize({ allowedUserIds: [] }).alerts.length, 0);
+  const custom = createAccountHealthMonitor(db, { now: clock.now, thresholds: { newAccountDailyLimit: 1 } });
+  custom.registerAccount({ ...warm, userid: 'custom' });
+  assert.equal(custom.recordEvent({ corpId, userid: 'custom', type: 'added' }).status, 'warning');
+});
+
+test('single-delete ratio spans business midnight, expires at 24h, and ignores transfer deletes', t => {
+  const clock = fakeClock(Date.parse('2026-12-07T23:58:00+08:00'));
+  const alerts = [];
+  const monitor = createAccountHealthMonitor(database(t), { now: clock.now, onAlert: row => alerts.push(row.status) });
+  const event = (type, source) => monitor.recordEvent({ corpId, userid: 'seller', type, source });
+  for (let i = 0; i < 40; i++) event('added');
+  for (let i = 0; i < 5; i++) event('deleted_by_customer');
+  assert.equal(event('deleted_by_customer').status, 'healthy'); // Exactly 15%.
+  clock.jump(3 * 60000);
+  for (let i = 0; i < 6; i++) {
+    assert.equal(event('transfer_deleted').dailyDeletedByStaff, 0);
+    assert.equal(event('deleted_by_staff', WECOM_DELETE_TRANSFER_SOURCE).dailyDeletedByStaff, 0);
+  }
+  assert.deepEqual(alerts, []);
+  const spike = event('deleted_by_customer');
+  assert.equal(spike.dailyAdded, 0);
+  assert.equal(spike.hourlyAdded, 0);
+  assert.equal(spike.dailyDeletedByCustomer, 1);
+  assert.equal(spike.singleDeleteRate, 7 / 40);
+  assert.equal(spike.alertReasons[0].code, 'single_delete_spike');
+  assert.deepEqual(alerts, ['danger']);
+  clock.jump(day);
+  assert.equal(monitor.summarize().riskyAccounts, 0);
+  const fresh = event('added');
+  assert.equal(fresh.dailyDeletedByCustomer, 0);
+  assert.equal(fresh.dailyAdded, 1);
+  for (let i = 0; i < 4; i++) assert.equal(event('deleted_by_customer').status, 'healthy');
+  assert.equal(event('deleted_by_customer').status, 'danger');
+  for (let i = 0; i < 4; i++) event('deleted_by_staff');
+  assert.ok(event('deleted_by_staff').alertReasons.some(reason => reason.code === 'staff_bulk_delete'));
+});
+
+test('L1 matches outbound risk phrases and preserves only a masked excerpt', () => {
+  for (const [text, category] of [
+    ['加我的个人微信 abcPrivate', 'private_contact'], ['联系我：13812345678', 'private_contact'],
+    ['扫这个个人收款码', 'private_payment'], ['我的卡号 6222 0200 0000 1234', 'private_payment'],
+    ['私人支付宝转账', 'private_payment'], ['我们包过', 'illegal_promise'], ['100％退款', 'illegal_promise'],
+    ['稳赚不赔', 'illegal_promise'], ['100%拿结果', 'illegal_promise'], ['保本保收益', 'illegal_promise'],
+    ['你是个蠢货', 'service_attitude'],
+  ]) {
+    const { hits } = scanTextRedlines(text);
+    assert.deepEqual(hits.map(row => [row.level, row.category]), [[category === 'service_attitude' ? 'P1' : 'P0', category]]);
+    assert.doesNotMatch(JSON.stringify(hits), /13812345678|abcPrivate|6222 0200/);
+  }
+  assert.match(scanTextRedlines('手机号：13812345678').hits[0].quoteRedacted, /138\*{4}5678/);
+  assert.deepEqual(scanTextRedlines('订单编号 13812345678，请在企业微信查看进度').hits, []);
+  assert.deepEqual(scanTextRedlines('我们不承诺包过，禁止使用个人收款码').hits, []);
+  assert.equal(scanTextRedlines('宣传上不能说包过，但我保证包过').hits.length, 1);
+});
+
+test('redlines use scoped current evidence, versioned commands, and post-commit notifications', t => {
+  const db = database(t);
+  const evidenceStore = createEvidenceStore(db);
+  const notified = [];
+  const service = createRedlineService(db, { evidenceStore, onAlertCreated: row => {
+    assert.equal(db.isTransaction, false);
+    notified.push(row.id);
+  } });
+  const evidence = { ...scope, id: 'e1', source: 'wecom_archive', nativeId: 'native1', version: 1,
+    direction: 'outgoing', content: '包过，扫个人收款码' };
+  evidenceStore.appendMessages([evidence]);
+  const scan = row => service.scanAndCreate({ ...scope, evidence: row });
+  assert.deepEqual(scan({ ...evidence, direction: 'incoming' }), []);
+  assert.deepEqual(scan({ ...evidence, revokedAt: 'yesterday' }), []);
+  const [first, second] = scan(evidence);
+  assert.deepEqual(scan(evidence), []);
+  assert.deepEqual(notified, [first.id, second.id]);
+  service.attachCardMessage(first.id, 'om_correct');
+  const options = { actor: manager, tenantKey, alertId: first.id, expectedVersion: 1, expectedEvidenceVersion: 1, action: 'confirm' };
+  const resolve = changes => service.resolveAlert({ ...options, ...changes });
+  const rep = actorContext('seller', 'sales_rep');
+  const outsider = actorContext('outsider', 'sales_manager', null, { teamIds: ['west'], teamsFor: () => ['east'] });
+  for (const actor of [rep, outsider, { ...manager, tenantId: 'elsewhere' }]) {
+    assert.throws(() => resolve({ actor }), { status: 403, code: 'FORBIDDEN_SCOPE' });
+  }
+  assert.equal(service.listAlerts({ tenantKey, actor: outsider }).length, 0);
+  assert.equal(service.listAlerts({ tenantKey, actor: manager }).length, 2);
+  assert.throws(() => resolve({ messageId: 'om_wrong' }), { status: 403 });
+  assert.throws(() => resolve({ action: 'ignore' }), { status: 400 });
+  assert.throws(() => resolve({ expectedEvidenceVersion: 2 }), { status: 409, code: 'EVIDENCE_REVOKED' });
+  assert.throws(() => resolve({ expectedVersion: 2 }), { status: 409, code: 'VERSION_CONFLICT' });
+  const done = resolve({ messageId: 'om_correct', note: '已复核' });
+  assert.deepEqual([done.status, done.version, done.resolvedBy, done.resolvedNote], ['confirmed', 2, 'supervisor', '已复核']);
+  assert.throws(() => resolve({}), { status: 409, code: 'ALREADY_RESOLVED' });
+  evidenceStore.revokeByNativeId(evidence);
+  assert.throws(() => resolve({ alertId: second.id }), { status: 409, code: 'EVIDENCE_REVOKED' });
+  assert.deepEqual(scan(evidence), []);
+});
+
+test('signed redline clicks share the resolve transaction and bind every command field to the receipt', async t => {
+  const storage = memoryStorage(t);
+  const db = storage.read(db => db);
+  const service = createRedlineService(db);
+  const [row] = service.scanAndCreate({ ...scope, evidence: { id: 'e1', content: '包过', direction: 'outgoing' } });
+  service.attachCardMessage(row.id, 'om_alert');
+  const commands = [];
+  const encryptKey = 'fixture-key';
+  const handle = createFeishuCardCallback({ readConfig: () => ({ notify: { cardCallback: { enabled: true, encryptKey, verificationToken: 'v' } } }),
+    companyIdentity: () => ({ tenantKey }), appId: () => 'cli_step6', now: () => at,
+    processEvent: createFeishuCardEvents(storage, { warn() {} }), onRedlineResolve(command) {
+      assert.equal(db.isTransaction, true);
+      commands.push(command);
+      return service.resolveAlert({ ...command, actor: manager, action: command.decision });
+    } });
+  const decision = { action: 'redline-resolve', alertId: row.id, expectedVersion: 1, expectedEvidenceVersion: 1, decision: 'remediate' };
+  function click(changes = {}, eventId = 'event1', key = encryptKey) {
+    const raw = Buffer.from(JSON.stringify({ schema: '2.0', header: { token: 'v', app_id: 'cli_step6', tenant_key: tenantKey,
+      event_type: 'card.action.trigger', event_id: eventId }, event: { operator: { open_id: 'ou_supervisor', tenant_key: tenantKey },
+      action: { value: { ...decision, ...changes } }, context: { open_message_id: 'om_alert' } } }));
+    return handle(signedEventRequest(raw, { at, encryptKey: key }));
+  }
+  await assert.rejects(click({}, 'bad-signature', 'wrong'), { status: 403 });
+  const response = await (await click()).json();
+  assert.equal(response.toast.type, 'success');
+  assert.deepEqual(await (await click()).json(), response);
+  for (const change of [{ decision: 'dismiss' }, { expectedVersion: 2 }, { expectedEvidenceVersion: 2 }, { alertId: 'other' }])
+    await assert.rejects(click(change), { status: 409 });
+  assert.deepEqual(commands, [{ tenantKey, appId: 'cli_step6', operatorOpenId: 'ou_supervisor', messageId: 'om_alert',
+    alertId: row.id, expectedVersion: 1, expectedEvidenceVersion: 1, decision: 'remediate', eventId: 'event1' }]);
+  await assert.rejects(click({}, 'second-event'), { status: 409, code: 'ALREADY_RESOLVED' });
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM feishu_card_events').get().n, 1);
+  assert.equal(service.listAlerts({ tenantKey, actor: manager, status: 'remediated' })[0].version, 2);
+});
+
+test('v2 sales signals append exactly eight metrics and safe alerts to the legacy board', () => {
+  const args = { daily: { aggregate: () => ({ reports: [{ firstResponseSamples: [], activity: [],
+    preview: { totals: { wechatAdded: 7 }, coverage: {} } }], people: [], focus: [{ id: 'focus' }] }) },
+    collection: () => [], quality: () => [], scoped: id => id === 'seller', at, dates: ['2026-12-07'],
+    profile: { timezone: 'Asia/Shanghai', departmentName: '销售' }, reviewAllowed: true, customerDetails: true,
+    radar: () => ({ customers: [{ customerId: 'old', label: '原提醒', personId: 'seller' }], pendingLogin: [], denied: [] }) };
+  const old = salesBoardProjection(args);
+  assert.deepEqual(old, salesBoardProjection({ ...args, v2Signals: null }));
+  assert.equal('v2Summary' in old, false);
+  assert.equal(old.metrics.length, 10);
+  assert.equal(old.metrics.find(row => row.metricId === 'sales.funnel.wechatAdded').value, 7);
+  const sensitive = '私人号码13812345678';
+  const v2Signals = { newCustomers: 10, deletedByCustomer: 2, p0Urgent: 3, p1Overdue: 4, saPipeline: 5,
+    redlineAlerts: ['seller', 'outside'].map(ownerId => ({ ownerId, level: 'P0', status: 'open', quoteRedacted: sensitive })),
+    accountHealth: { riskyAccounts: 2, alerts: ['warning', 'danger'].map(status => ({ status, label: sensitive })) } };
+  const board = salesBoardProjection({ ...args, v2Signals });
+  const { v2Summary, ...rest } = board;
+  assert.deepEqual({ ...rest, alerts: board.alerts.slice(0, old.alerts.length), metrics: board.metrics.slice(0, old.metrics.length) }, old);
+  assert.deepEqual(Object.fromEntries(board.metrics.slice(old.metrics.length).map(row => [row.metricId, row.value])), {
+    v2_new_customers: 10, v2_deleted_by_customer: 2, v2_single_delete_rate: 0.2, v2_p0_urgent: 3,
+    v2_p1_overdue: 4, v2_sa_pipeline: 5, v2_redline_open: 1, v2_risky_accounts: 2,
+  });
+  assert.equal(v2Summary.singleDeleteRate, 0.2);
+  assert.deepEqual(board.alerts.slice(old.alerts.length).map(row => [row.category, row.severity, row.count]), [
+    ['quality', 'danger', 1], ['system', 'warning', 1], ['system', 'danger', 1], ['people', 'warning', 4],
+  ]);
+  assert.ok(!JSON.stringify(board).includes(sensitive));
+  const empty = salesBoardProjection({ ...args, v2Signals: { deletedByCustomer: 5 } });
+  assert.equal(empty.metrics.find(row => row.metricId === 'v2_single_delete_rate').value, null);
+  assert.equal(empty.v2Summary.singleDeleteRate, null);
+});
+
+test('sales host authenticates mobile only on its sales path; provider intersects actor and requested people', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'sales-step6-'));
+  writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ corpId }));
+  writeFileSync(join(folder, 'wecom-sync.state.json'), JSON.stringify({ warningDay: '2026-12-07',
+    memberWarnings: { known: { code: 84061, userId: 'wx-known' }, unknown: { code: 84061, userId: 'wx-unmapped' } } }));
+  const bearer = 'Bearer dsh_m_' + 'a'.repeat(32);
+  const boss = actorContext('boss', 'boss', null, { tenantId: tenantKey });
+  let resolved = boss;
+  let mobileCalls = 0;
+  let accounts;
+  const appId = 'cli_step6';
+  const core = createWorkbenchCore({ dataDir: folder, clock: { now: () => at }, fetch: () => assert.fail('unexpected network'),
+    config: { company: { tenantKey }, platform: 'win32', workerHome: folder, archiveHome: folder, prepareHost: false, syncDaemon: false,
+      env: { DSH_SALES_CONFIG_KEY: 'af'.repeat(32) },
+      createFeishuLogin(args) { accounts = args.accounts; return { teamAppId: () => appId }; },
+      resolveMobileActor(request, context) {
+        mobileCalls++;
+        assert.equal(context.tenantKey, tenantKey);
+        return request.headers.get('authorization') === bearer ? resolved : null;
+      } } });
+  const storage = initializeWorkbench(folder);
+  t.after(async () => { await core.stop(); storage.close(); rmSync(folder, { recursive: true, force: true }); });
+  const { resolveTeamActor, readSalesBoard } = core.bossBoardHost;
+  const request = (path, headers) => new Request('https://fixture.invalid' + path, { headers });
+  const headers = { authorization: bearer };
+  assert.equal(await resolveTeamActor(request(bossSalesPath, headers)), boss);
+  assert.equal((await resolveTeamActor(request('/api/boss-board/v1', headers))).status, 401);
+  assert.equal(mobileCalls, 1);
+  assert.equal((await resolveTeamActor(request(bossSalesPath, { authorization: 'Bearer dsh_m_short' }))).status, 401);
+  assert.equal(mobileCalls, 1);
+  assert.equal((await resolveTeamActor(request(bossSalesPath, { authorization: bearer + 'b' }))).status, 401);
+  resolved = { ...boss, tenantId: 'other' };
+  assert.equal((await resolveTeamActor(request(bossSalesPath, headers))).status, 401);
+  resolved = { ...boss, assertCurrent() { throw Object.assign(new Error('revoked'), { status: 401 }); } };
+  assert.equal((await resolveTeamActor(request(bossSalesPath, headers))).status, 401);
+  resolved = actorContext('hr', 'hr_admin', null, { tenantId: tenantKey });
+  assert.equal((await resolveTeamActor(request(bossSalesPath, headers))).status, 403);
+  const identity = { tenantKey, appId, openId: 'ou_cookie', name: '老板' };
+  const login = accounts.loginCompanyFeishu(identity, { tenantKey }, false);
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const session = accounts.teamSession(cookie, appId, tenantKey);
+  accounts.linkWeCom(session, { corpId, userId: 'wx-known', name: '范围内员工' }, 'verified');
+  accounts.setTeamOwner(session.person.id, appId, tenantKey);
+  assert.equal((await resolveTeamActor(request(bossSalesPath, { cookie }))).realActorId, session.person.id);
+  assert.equal((await resolveTeamActor(request('/api/boss-board/v1', { ...headers, cookie }))).realActorId, session.person.id);
+  assert.equal((await resolveTeamActor(request(bossSalesPath, { cookie, authorization: 'Bearer bad' }))).status, 401);
+
+  for (const owner of ['seller1', 'seller2']) storage.insertCustomer({ id: weComCustomerId(corpId, owner), name: owner,
+    wecom: { corpId, externalId: owner }, enteredAt: new Date(at).toISOString(), owner: { id: owner, name: owner }, events: [] });
+  const query = { asOf: new Date(at).toISOString(), range: 'today', timezone: 'Asia/Shanghai' };
+  const members = async (options, actor) => (await readSalesBoard({ ...query, ...options }, actor)).members.map(row => row.personId);
+  const denied = async options => (await readSalesBoard({ ...query, ...options }, boss)).alerts
+    .find(row => row.id?.startsWith('radar:system:denied:'))?.label;
+  assert.match(await denied({}), /wx-unmapped/);
+  assert.doesNotMatch(await denied({ personIds: [session.person.id] }), /wx-unmapped/);
+  assert.equal(await denied({ personIds: [] }), undefined);
+  assert.ok((await members({}, boss)).includes('seller2'));
+  assert.deepEqual(await members({ personIds: ['seller1'] }, boss), ['seller1']);
+  assert.deepEqual(await members({ personIds: [] }, boss), []);
+  const self = { ...boss, realActorId: 'seller1', scopeOf: () => 'SELF' };
+  assert.deepEqual(await members({ personIds: ['seller2'] }, self), []);
+  assert.deepEqual(await members({ personIds: ['seller1', 'seller2'] }, self), ['seller1']);
+});
+
+test('core offboarding scheduler resumes inheritance with the registered corp secret and rejects an unknown corp', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'sales-step6-offboard-'));
+  writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ corpId, secret: 'primary', callGapMs: 0 }));
+  const timers = [];
+  const tokens = [];
+  const scanned = [];
+  const core = createWorkbenchCore({ dataDir: folder, clock: { now: () => at,
+    setInterval(fn) { timers.push(fn); return fn; }, clearInterval() {} },
+    config: { company: { tenantKey }, workerHome: folder, archiveHome: folder, prepareHost: false, syncDaemon: false,
+      platform: 'win32', env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32) },
+      resolveWeComCorpCredentials: id => id === 'wwSecondary' ? { corpId: id, secret: 'second', callGapMs: 0 } : null },
+    fetch(input) {
+      const url = new URL(input);
+      if (url.pathname === '/cgi-bin/gettoken') {
+        const id = url.searchParams.get('corpid');
+        tokens.push([id, url.searchParams.get('corpsecret')]);
+        return Response.json({ errcode: 0, access_token: 'token-for-' + id });
+      }
+      assert.equal(url.pathname, '/cgi-bin/externalcontact/get_unassigned_list');
+      scanned.push(url.searchParams.get('access_token'));
+      return Response.json({ errcode: 0, info: [], is_last: true });
+    } });
+  const storage = initializeWorkbench(folder);
+  t.after(async () => { await core.stop(); storage.close(); rmSync(folder, { recursive: true, force: true }); });
+  const accounts = createSalesAccounts({ storage, now: () => at });
+  const jobs = storage.doc('office-offboarding');
+  const employees = new Map();
+  for (const id of [corpId, 'wwSecondary', 'wwUnregistered']) {
+    const person = accounts.directory.login({ tenantKey, appId: 'cli_step6', openId: 'ou_' + id, name: id });
+    employees.set(id, person.id);
+    jobs.set(person.id, { id: person.id, epoch: 0, tenant: tenantKey, detected: at, state: 'wecom-waiting',
+      confirmed: true, customers: [], actions: ['wecom-inherit'], groups: [{ corpId: id, userId: 'former', deleted: true, contacts: [] }] });
+  }
+  await core.start();
+  timers[core.health().scheduler.timers.indexOf('office-offboarding')]();
+  await new Promise(setImmediate);
+  await core.quiesce();
+  assert.deepEqual(tokens, [[corpId, 'primary'], ['wwSecondary', 'second']]);
+  assert.deepEqual(scanned, ['token-for-' + corpId, 'token-for-wwSecondary']);
+  assert.equal(jobs.get(employees.get('wwSecondary')).state, 'wecom-done');
+  const unknown = jobs.get(employees.get('wwUnregistered'));
+  assert.equal(unknown.state, 'wecom-failed');
+  assert.match(unknown.issue, /未配置该企业/);
+});

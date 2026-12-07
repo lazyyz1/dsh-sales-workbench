@@ -1,5 +1,7 @@
 import { createDecipheriv, createHash, timingSafeEqual } from 'node:crypto';
+import { types } from 'node:util';
 import { RequestError } from './core/request-error.mjs';
+import { REDLINE_ACTIONS } from './modules/shared/contracts.mjs';
 
 export const feishuCardPath = '/sales/callback/feishu-card';
 
@@ -19,7 +21,7 @@ function decode(raw, key) {
   return JSON.parse(Buffer.concat([cipher.update(encrypted.subarray(16)), cipher.final()]).toString('utf8'));
 }
 
-export function createFeishuCardCallback({ readConfig, appId, companyIdentity, directory, receiptFor, confirm, confirmFollowup, cardFor, processEvent, requireEventId = Boolean(processEvent), now = Date.now }) {
+export function createFeishuCardCallback({ readConfig, appId, companyIdentity, directory, receiptFor, confirm, confirmFollowup, onRedlineResolve, cardFor, processEvent, requireEventId = Boolean(processEvent), now = Date.now }) {
   function executeAction(data, { skipToken = false } = {}) {
     const { header, event, schema } = data || {};
     const tenant = companyIdentity()?.tenantKey;
@@ -30,6 +32,27 @@ export function createFeishuCardCallback({ readConfig, appId, companyIdentity, d
     if (header.event_type !== 'card.action.trigger') throw new RequestError(400, '飞书卡片事件有误');
     const value = event.action?.value;
     const messageId = event.context?.open_message_id;
+    if (value?.action === 'redline-resolve') {
+      const { alertId, expectedVersion, expectedEvidenceVersion, decision } = value;
+      const eventId = header.event_id;
+      const operatorOpenId = event.operator.open_id;
+      if (typeof eventId !== 'string' || !/^[A-Za-z0-9_-]{1,128}$/.test(eventId) ||
+          typeof operatorOpenId !== 'string' || !operatorOpenId.trim() || !/^om_[A-Za-z0-9_-]+$/.test(messageId || '') ||
+          typeof alertId !== 'string' || !alertId.trim() || !REDLINE_ACTIONS.includes(decision) ||
+          ![expectedVersion, expectedEvidenceVersion].every(n => Number.isSafeInteger(n) && n > 0)) {
+        throw new RequestError(400, '红线卡片操作有误');
+      }
+      if (!onRedlineResolve || !processEvent) throw new RequestError(503, '红线卡片处置尚未配置');
+      if (types.isAsyncFunction(onRedlineResolve)) throw new TypeError('红线卡片处置必须在事务中同步完成');
+      const command = { tenantKey: tenant, appId: header.app_id, operatorOpenId, messageId,
+        alertId, expectedVersion, expectedEvidenceVersion, decision, eventId };
+      const actionHash = createHash('sha256').update(JSON.stringify([value.action, command])).digest('hex');
+      return processEvent({ tenant, appId: header.app_id, eventId, actionHash, processedAt: new Date(now()).toISOString() }, () => {
+        const result = onRedlineResolve(command);
+        if (typeof result?.then === 'function') throw new TypeError('红线卡片处置必须在事务中同步完成');
+        return { toast: { type: 'success', content: '已记录红线处置' } };
+      });
+    }
     const isFollowup = value?.action === 'followup-response';
     if (!['first-response', 'followup-response'].includes(value?.action) || typeof value.customerId !== 'string' ||
         !/^om_[A-Za-z0-9_-]+$/.test(messageId || '')) throw new RequestError(400, '飞书卡片操作有误');
