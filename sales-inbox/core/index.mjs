@@ -8,6 +8,7 @@ import { createLocalWeComChats } from '../local-wecom-chats.mjs';
 import { createFeishuCardEvents } from '../store/feishu-card-events.mjs';
 import { initializeWorkbench, WorkbenchStorageError } from '../store/index.mjs';
 import { createCrmV2WriteHook } from '../modules/crm-v2/sync.mjs';
+import { createCrmV2Migration } from '../modules/crm-v2/migrate.mjs';
 import { projectionValue, withReadProjection, withReadProjectionSync } from '../store/projection.mjs';
 import { cleanupLegacyArchive } from '../real-data-archive-cleanup.mjs';
 import { createWindowsOnboarding } from '../setup/employee-harness/bridge.mjs';
@@ -448,6 +449,18 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   // 成交记录：AI 发现「可能成交」、销售确认或直接登记；算进日报、客户状态、飞书总表
   const deals = createCustomerDeals({ storage, now, dateFor, ErrorType: DailyError });
+  // crmV2 存量迁移：只由脚本或管理员显式触发，核心启动时不自动跑
+  const crmV2Migration = createCrmV2Migration({ storage, now, contextFor: id => {
+    const lead = getLead(id);
+    if (!lead) return null;
+    let facts = null, outcome = null;
+    try { facts = chatWorkspace.customerFacts(lead); } catch { facts = null; }
+    try { outcome = unifiedAnalysis()?.latest(lead)?.portrait?.card?.outcome || null; } catch { outcome = null; }
+    return { lead, chatGrade: chatGrading.view(lead), confirmedDeal: deals.latestConfirmed(id), outcome,
+      outcomeStatus: outcome?.state === 'won' ? deals.evidenceMatch(id, outcome)?.status : undefined,
+      purchase: gradeSuggestions?.rating?.(lead) || undefined,
+      firstOutgoingAt: facts?.firstOutgoingAt || undefined, lastIncomingAt: facts?.lastIncomingAt || undefined };
+  } });
   // 等级统一用聊天评级（chat-sabc-v1，AI 优先、人工可改）：日报「手上SA级客户」、催跟提醒、一户一档都看这一个
   const gradeOf = lead => chatGrading.view(lead).grade;
   const dailyExtras = person => projectionValue([dailyExtras, person.id], () => ({
@@ -1175,5 +1188,5 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     workPulseAvailable: Boolean(sourceEnv.WORK_PULSE_CORE_URL && sourceEnv.WORK_PULSE_PROXY_TOKEN), workJournalAvailable: Boolean(journal), now, logger });
   return { routes, start, stop, quiesce, health, office, journal, workPulseBridge, harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),
-    signedCallback, capabilities, staffInstaller, followup, recordings, platform, bossBoardHost };
+    signedCallback, capabilities, staffInstaller, followup, recordings, platform, bossBoardHost, crmV2Migration };
 }

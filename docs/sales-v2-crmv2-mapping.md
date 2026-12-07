@@ -106,8 +106,28 @@
 
 **测试：** `tests/crm-v2-command.test.mjs` 17 条加映射 21 条，共 38 条全部通过。完整套件改动前后都是 32 个失败，失败列表完全相同，都是基线原有的。
 
-## 七、下一步
+## 七、存量迁移（T3，已在本地实现）
 
-1. **迁移脚本（T3 收尾）**：按 `legacyToCrmV2` 给存量客户补上 `crmV2`（带上聊天评级、成交、画像 outcome、购买事项），写迁移报告，并登记 `crm-v2-v1`。在这一步完成之前，钩子不会生效。
-2. **AI 建议写入**：分析结果提交时，按证据版本把 outcome 幂等写进 `crmV2.aiPendingSuggestion`，并提供"采纳 / 忽略"命令。
-3. **读侧统一**：`core/leads.mjs:167/219`、`core/index.mjs` 的 `gradeOf / followStatusOf`、日报和雷达改为从 `crmV2` 读（评级显示用 `sabcGradeView`）。这部分会改变旧 PC 的显示，要和同事对齐后再做。
+实现：`sales-inbox/modules/crm-v2/migrate.mjs`（核心对外暴露为 `core.crmV2Migration`），命令行 `scripts/migrate-crm-v2.mjs`。
+
+```
+node scripts/migrate-crm-v2.mjs --data-dir <数据目录> [--config <core.json>]            # 试运行，只出报告
+node scripts/migrate-crm-v2.mjs --data-dir <数据目录> [--config <core.json>] --apply    # 先备份，再正式迁移
+node scripts/migrate-crm-v2.mjs --data-dir <数据目录> --apply --force                  # 补算迁移后才出现的未迁移卡和待补算卡
+```
+
+- **上下文**：每张卡从核心现有服务取迁移输入，包括聊天评级 `view()`、最新已确认成交、画像 outcome 和成交匹配状态、购买事项评级，以及首次外发和最近客户来信的时间。取不到时按客户卡本身迁移，并标 `context_unavailable`。
+- **安全**：
+  - 默认试运行，不写库。
+  - `--apply` 写库前先用 `VACUUM INTO` 把数据库完整备份到数据目录（`workbench.sqlite.before-crm-v2-<时间>`）。已经迁移过的再跑不会备份。
+  - 正式迁移在一个事务内写完全部客户并登记 `crm-v2-v1`，任何一张出错就整体回滚。
+  - 已有 `crmV2` 的卡跳过；标了 `needsResync` 的重算，并保留原来的审计。
+  - 旧字段不动。每张卡的 `version` 加一，所以迁移应安排在没人操作的时段。
+- **报告**：写在数据目录，不进 Git。内容是阶段、评级、标记、AI 建议的分布，以及有标记的客户清单，只列客户编号和负责人编号，**不含姓名和聊天内容**。
+- **登记后的效果**：写入钩子开始生效，新建客户自动带上 `crmV2`，旧入口的修改同步到 `crmV2`。
+- **测试**：`tests/crm-v2-migrate.test.mjs` 8 条，含真实命令行跑一遍试运行、正式迁移和重复运行。完整套件 880 条，失败与基线一致（32 个，都是原有的）。
+
+## 八、下一步
+
+1. **AI 建议写入**：分析结果提交时，按证据版本把 outcome 幂等写进 `crmV2.aiPendingSuggestion`，并提供"采纳 / 忽略"命令。
+2. **读侧统一**：`core/leads.mjs:167/219`、`core/index.mjs` 的 `gradeOf / followStatusOf`、日报和雷达改为从 `crmV2` 读（评级显示用 `sabcGradeView`）。这一步会改变旧 PC 的显示，要和同事对齐后再做。
