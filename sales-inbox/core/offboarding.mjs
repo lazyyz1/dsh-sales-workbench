@@ -82,7 +82,7 @@ async function pages(api, path, body, key) {
 }
 
 export function createOffboarding({ storage, accounts, rolesFor, settings, initialMode, initialReconcileAt = '02:30', departments = {}, platforms, tenant, appId,
-  now = Date.now, timezone = () => 'Asia/Shanghai', publish, logger = console }) {
+  now = Date.now, timezone = () => 'Asia/Shanghai', publish, logger = console, companyOnly = false, onEmploymentRevoked }) {
   const jobs = storage.doc('office-offboarding');
   const metadata = storage.doc('office-directory-state');
   const busy = new Set();
@@ -182,9 +182,9 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
       let job = jobs.get(key);
       if (!job) {
         if (directory.get(person.id)?.status !== 'active') return;
-        const links = directory.wecomAccounts(person.id);
+        const links = companyOnly ? [] : directory.wecomAccounts(person.id);
         // 先移出销售或先收到企微删除时，仍能找到本任期最后一次确属本人的绑定。
-        const historical = storage.read(db => db.prepare(`SELECT a.corp_id AS corpId, a.user_id AS userId, a.bound_at AS boundAt,
+        const historical = companyOnly ? [] : storage.read(db => db.prepare(`SELECT a.corp_id AS corpId, a.user_id AS userId, a.bound_at AS boundAt,
           a.unbind_reason AS reason FROM employee_wecom_accounts a
           WHERE a.employee_id=? AND a.binding_status='verified' AND a.status='unbound'
           AND a.unbind_reason IN ('销售岗位停用','企微通讯录删除成员') AND a.unbound_at>=?
@@ -196,9 +196,10 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
             deleted: a.reason === '企微通讯录删除成员' || Boolean(receipt?.owner === person.id && receipt.boundAt === a.boundAt),
             scanned: false, contacts: [] };
         });
-        const customers = storage.listCustomers({ ownerId: person.id });
-        const salesAssets = groups.length || links.length || customers.length || storage.doc('collector-devices').entries().some(([, d]) => d.personId === person.id);
-        const plan = employeeOffboardActions(rolesFor(person), Boolean(salesAssets));
+        const customers = companyOnly ? [] : storage.listCustomers({ ownerId: person.id });
+        const salesAssets = !companyOnly && (groups.length || links.length || customers.length ||
+          storage.doc('collector-devices').entries().some(([, d]) => d.personId === person.id));
+        const plan = companyOnly ? [actions.session] : employeeOffboardActions(rolesFor(person), Boolean(salesAssets));
         for (const { body: lead } of customers) {
           const wx = lead.wecom;
           const group = groups.find(g => g.corpId === wx?.corpId && g.userId === wx?.memberId);
@@ -214,7 +215,8 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
         directory.offboard(person.id, null, 'offboarding-revoke', { source, eventId, reason: '员工离职',
           actions: plan.filter(a => [actions.session, actions.devices, actions.accounts].includes(a)),
           accounts: links.map(({ corpId, userId, bindingStatus }) => ({ corpId, userId, bindingStatus })) });
-        changeState(job, 'disabled');
+        onEmploymentRevoked?.({ tenantId: job.tenant, personId: person.id, employmentEpoch: epoch });
+        changeState(job, companyOnly ? 'wecom-done' : 'disabled');
       }
       jobs.set(key, job);
     });
@@ -509,7 +511,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
   }
   async function tick(stopped = () => false) {
     if (!tenant() || stopped()) return;
-    directory.retrySalesHandoffs(tenant());
+    if (!companyOnly) directory.retrySalesHandoffs(tenant());
     const day = dateInTimezone(now(), timezone()), key = 'reconciled:' + tenant();
     const last = metadata.get(key) || {};
     if (appId() && last.day !== day && now() >= (last.retryAt || 0) && now() >= instantForDate(day, reconcileAt(), timezone())) {
@@ -525,7 +527,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
         logger.warn('[sales-inbox] 离职对账待重试', message(error));
       }
     }
-    for (const job of currentJobs()) {
+    for (const job of companyOnly ? [] : currentJobs()) {
       if (stopped()) break;
       if (!currentTerm(job)) archive(job);
       await revokePulse(job);

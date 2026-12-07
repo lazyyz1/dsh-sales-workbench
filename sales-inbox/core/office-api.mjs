@@ -21,15 +21,22 @@ const ok = () => reply(200, { ok: true });
 const denied = plugin => '你没有' + plugin.name + '岗位权限，请联系管理员';
 
 export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity,
-  offboarding, hrRoles, storage, officeConfig = {}, workPulseAvailable = false, now = Date.now, logger = console }) {
+  offboarding, hrRoles, storage, officeConfig = {}, workPulseAvailable = false, workJournalAvailable = false,
+  salesEnabled = true, now = Date.now, logger = console }) {
   const flows = new Map();
   const directory = accounts.directory;
   const tenant = () => companyIdentity()?.tenantKey;
-  const pluginAvailable = plugin => plugin.id !== 'work-pulse' || workPulseAvailable;
+  const pluginAvailable = plugin => plugin.id === 'work-pulse' ? workPulseAvailable
+    : plugin.id === 'work-journal' ? workJournalAvailable : plugin.id !== 'sales' || salesEnabled;
   const entryPlugin = id => officePlugins.find(plugin => plugin.id === id && plugin.status === 'ready' && pluginAvailable(plugin));
   function rolesFor(person) {
     const hrRole = person?.status === 'active' && person.feishu_tenant === tenant() ? hrRoles?.role(person) : null;
-    return accounts.officeRolesFor(person, officeConfig, hrRole);
+    const roles = accounts.officeRolesFor(person, workJournalAvailable ? { ...officeConfig, workJournalAvailable } : officeConfig, hrRole);
+    if (!salesEnabled) {
+      delete roles.sales;
+      if (roles.company === 'sales_admin') delete roles.company;
+    }
+    return roles;
   }
   const localPerson = id => {
     const person = typeof id === 'string' && directory?.get(id);
@@ -123,7 +130,7 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
           response = reply(200, { state: 'ok', employee: profile(person),
             next: { step: outstanding(flow.plugin, person)[0] || null, entry: flow.plugin.entry } });
           response.headers.append('set-cookie', cookie);
-          response.headers.append('set-cookie', wecomLogin.clearOfficeCookie(new URL(request.url).origin));
+          if (wecomLogin) response.headers.append('set-cookie', wecomLogin.clearOfficeCookie(new URL(request.url).origin));
         }
       } else if ([403, 410].includes(result.status)) {
         response = reply(200, { state: result.status === 410 ? 'expired' : 'denied', error: data.error, code: data.code || errorCode[result.status] || 'FLOW_EXPIRED' });
@@ -138,9 +145,12 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
       const url = new URL(request.url);
       const path = url.pathname.slice('/office-api/'.length);
       if (!methods.has(path)) return errorReply(404, '找不到此操作');
+      if (!salesEnabled && (path.startsWith('wecom/') || path.startsWith('admin/unclaimed') ||
+          path === 'admin/offboarding/wecom-confirm' || path === 'admin/offboarding/successor')) return errorReply(404, '找不到此操作');
       if (methods.get(path) !== request.method) return errorReply(405, '操作方式不支持');
-      if (path === 'plugins') return reply(200, { plugins: publicPlugins().map(plugin =>
-        pluginAvailable(plugin) ? plugin : { ...plugin, status: 'soon' }) });
+      if (path === 'plugins') return reply(200, { plugins: publicPlugins()
+        .filter(plugin => workJournalAvailable || plugin.id !== 'work-journal')
+        .map(plugin => pluginAvailable(plugin) ? plugin : { ...plugin, status: 'soon' }) });
       if (storage.readOnly || !directory) return errorReply(503, '员工数据库暂不可用');
       let body = {};
       if (request.method === 'POST') {
@@ -155,7 +165,7 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
       const session = await resolveSession(request.headers.get('cookie'));
       if (path === 'logout') {
         const response = accounts.logout(session, url.protocol === 'https:');
-        response.headers.append('set-cookie', wecomLogin.clearOfficeCookie(url.origin));
+        if (wecomLogin) response.headers.append('set-cookie', wecomLogin.clearOfficeCookie(url.origin));
         return response;
       }
       const data = context(session);
@@ -192,13 +202,14 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
       }
       if (path === 'admin/employees') {
         const counts = new Map();
-        for (const [, row] of storage.doc('collector-devices').entries()) {
+        for (const [, row] of salesEnabled ? storage.doc('collector-devices').entries() : []) {
           if (row.tenant === tenant() && row.revokedAt == null && row.signingKey) counts.set(row.personId, (counts.get(row.personId) || 0) + 1);
         }
         const employees = accounts.members().filter(person => person.feishu_tenant === tenant()).map(person => {
           const roles = rolesFor(person);
           const pluginStates = {};
-          for (const plugin of officePlugins.filter(row => row.status === 'ready')) {
+          for (const plugin of officePlugins.filter(row => row.status === 'ready' &&
+            (row.id !== 'work-journal' || workJournalAvailable))) {
             const role = roles[plugin.id] || null;
             const status = person.status === 'disabled' ? 'disabled' : plugin.id === 'sales' && person.sales_removed ? 'removed' : role ? 'active' : 'unassigned';
             pluginStates[plugin.id] = { status, role };

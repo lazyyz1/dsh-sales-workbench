@@ -4,7 +4,6 @@ import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { readServiceConfig } from './service-config.mjs';
-import { createWorkbenchCore } from './core/index.mjs';
 import { createHrRoles } from '../integrations/hr-workbench/roles.mjs';
 import { reply } from './core/http.mjs';
 import { RequestError } from './core/request-error.mjs';
@@ -20,6 +19,9 @@ import { createBossBoardPluginService, loadConfiguredHttpDepartments } from '../
 import { bossBoardApiPaths, bossBoardApiPath, bossBoardSalesApiPath } from '../boss-board/board.mjs';
 import { acquireSchedulerLease } from './core/scheduler.mjs';
 import { bridgePrefix } from './work-pulse-bridge/index.mjs';
+import { assembleWorkJournal, journalPath } from '../integrations/work-journal/host.mjs';
+import { feishuCallbackPath } from './core/feishu-oauth.mjs';
+import { directoryEventPath } from './core/offboarding.mjs';
 
 export { readServiceConfig } from './service-config.mjs';
 
@@ -60,19 +62,21 @@ function authorizer(token) {
 export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch: fetchImpl, logger = console } = {}) {
   if (!dataDir) throw new Error('请提供工作台数据目录');
   const { port = 3093, proxyToken, ...options } = config;
+  if (options.salesEnabled !== undefined && typeof options.salesEnabled !== 'boolean') throw new Error('salesEnabled 须为布尔值');
+  const salesEnabled = options.salesEnabled !== false;
   if (!Number.isInteger(port) || port < 0 || (port > 0 && port < 1024) || port > 65535 || port === 3083) {
     throw new Error('独立服务端口须为 1024 至 65535 且避开 Harness 端口 3083，或以 0 自动分配');
   }
   const isHarness = authorizer(proxyToken);
   const env = options.env || process.env;
-  const bridgeToken = env.DSH_SALES_FOLLOWUP_BRIDGE_TOKEN;
-  const audioToken = env.DSH_SALES_ASR_BRIDGE_TOKEN;
-  const pulseToken = env.WORK_PULSE_SALES_BRIDGE_TOKEN || env.DSH_SALES_WORK_PULSE_BRIDGE_TOKEN;
+  const bridgeToken = salesEnabled ? env.DSH_SALES_FOLLOWUP_BRIDGE_TOKEN : undefined;
+  const audioToken = salesEnabled ? env.DSH_SALES_ASR_BRIDGE_TOKEN : undefined;
+  const pulseToken = salesEnabled ? env.WORK_PULSE_SALES_BRIDGE_TOKEN || env.DSH_SALES_WORK_PULSE_BRIDGE_TOKEN : undefined;
   if (pulseToken && [proxyToken, audioToken, bridgeToken, env.WORK_PULSE_PROXY_TOKEN].includes(pulseToken)) {
     throw new Error('Work Pulse bridge requires a dedicated token');
   }
   const isPulse = authorizer(pulseToken);
-  const directTranscribe = !audioToken && env.DSH_SALES_ASR_API_KEY
+  const directTranscribe = salesEnabled && !audioToken && env.DSH_SALES_ASR_API_KEY
     ? createSiliconFlowTranscription({
       apiKey: env.DSH_SALES_ASR_API_KEY,
       baseUrl: env.DSH_SALES_ASR_BASE_URL,
@@ -85,16 +89,20 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   let core;
   let followupBridge, audioBridge, bossBoard;
   try {
-    core = createWorkbenchCore({
+    const createCore = salesEnabled ? (await import('./core/index.mjs')).createWorkbenchCore
+      : (await import('../integrations/work-journal/company-core.mjs')).createCompanyCore;
+    core = createCore({
       dataDir, clock, fetch: fetchImpl, logger,
-      config: { ...options, createHrRoles, harnessEntry: false, schedulerLeaseHeld: true, transcribe: directTranscribe,
+      config: { ...options, createHrRoles, createWorkJournal: assembleWorkJournal, harnessEntry: false, schedulerLeaseHeld: true, transcribe: directTranscribe,
         followupBridge: Boolean(bridgeToken), audioBridge: Boolean(audioToken), workPulseBridge: Boolean(pulseToken),
         prepareHost: options.prepareHost === true, workerHome: options.workerHome || dataDir, workerPort: () => actualPort },
     });
-    bossBoard = createBossBoardPluginService({ getHost: () => core.bossBoardHost,
-      httpProviders: loadConfiguredHttpDepartments(options.env || process.env, logger), now: clock?.now ? () => clock.now() : Date.now, logger });
-    followupBridge = createFollowupBridgeServer({ token: bridgeToken, worker: core.followup, heartbeat: core.followup.heartbeat });
-    audioBridge = createAudioBridgeServer({ token: audioToken, recordings: core.recordings, fallback: core.recordings.fallback });
+    if (salesEnabled) {
+      bossBoard = createBossBoardPluginService({ getHost: () => core.bossBoardHost,
+        httpProviders: loadConfiguredHttpDepartments(options.env || process.env, logger), now: clock?.now ? () => clock.now() : Date.now, logger });
+      followupBridge = createFollowupBridgeServer({ token: bridgeToken, worker: core.followup, heartbeat: core.followup.heartbeat });
+      audioBridge = createAudioBridgeServer({ token: audioToken, recordings: core.recordings, fallback: core.recordings.fallback });
+    }
   } catch (error) {
     try { await core?.stop(); } finally { release(); }
     throw error;
@@ -110,13 +118,23 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
       return isPulse(request) ? core.workPulseBridge(request) : reply(401, { error: '需要 Work Pulse 服务身份' });
     }
     if (pulseToken && isPulse(request)) return reply(403, { error: '此凭据仅可用于内部服务桥' });
-    if (trustedTeam ? bossWeb(path) : [bossBoardApiPath, bossBoardSalesApiPath].includes(path)) return bossBoard.handleWeb(request);
+    if (bossBoard && (trustedTeam ? bossWeb(path) : [bossBoardApiPath, bossBoardSalesApiPath].includes(path))) return bossBoard.handleWeb(request);
     if (!trustedTeam && path === '/internal/office-session') {
       if (!isHarness(request)) return reply(401, { error: '需要 Harness 服务身份' });
       if (request.method !== 'GET') return reply(405, { error: '只允许读取' });
       return core.office.internalSession(request);
     }
+    if (!trustedTeam && path.startsWith(journalPath) && core.journal) return core.journal.handle(request);
     if (!trustedTeam && path.startsWith('/office-api/')) return core.office.handle(request);
+    if ((!salesEnabled || core.journal) && !trustedTeam && path === directoryEventPath && request.method === 'POST') {
+      const callback = core.signedCallback(path);
+      if (callback) return callback.fetch(request);
+    }
+    if ((!salesEnabled || core.journal && !trustedTeam) && path === feishuCallbackPath &&
+        request.method === 'GET' && core.allowFeishuCallback()) {
+      return core.routes.get(path)(request);
+    }
+    if (!salesEnabled && path !== '/healthz') return reply(404, { error: '找不到此操作' });
     if (!trustedTeam && bossHarness.has(path)) {
       if (!isHarness(request)) return reply(401, { error: '需要 Harness 服务身份' });
       if (request.method !== 'GET') return reply(405, { error: '只允许读取' });
@@ -179,7 +197,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
       await listen(gateway, access.port, access.host);
     }
     await core.start();
-    if (gateway) await core.staffInstaller.start();
+    if (gateway) await core.staffInstaller?.start();
   } catch (error) {
     try {
       await Promise.allSettled([core.quiesce(), close(gateway), close(server)]);

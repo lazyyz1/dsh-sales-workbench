@@ -78,6 +78,20 @@ test('无入口时从无权面板回退到首个岗位，并保留有权面板�
   }
 });
 
+test('工作记录面板可以作为唯一入口，也可以在 HR 工作台打开', t => {
+  const onlyJournal = setup(t, ['work-journal'], '/?panel=work-journal',
+    { saved: 'sales-mine', mounted: ['work-journal'] });
+  onlyJournal.flush();
+  assert.deepEqual(onlyJournal.selected, ['work-journal']);
+  const withHr = setup(t, ['hr', 'work-journal'], '/?panel=work-journal',
+    { saved: 'hr-workbench', mounted: ['hr-workbench', 'work-journal'] });
+  withHr.flush();
+  assert.deepEqual(withHr.selected, ['work-journal']);
+  const patch = buildUserCordisPatch({ plugins: ['work-journal'] });
+  assert.match(patch, /- id: sales-inbox\n  disabled: true/);
+  assert.doesNotMatch(patch, /- id: work-journal\n  disabled: true/);
+});
+
 test('员工 profile 在注册前隔离人事 UI、老板看板、插件管理和自动化任务', () => {
   const disable = plugins => new Set([...buildUserCordisPatch({ plugins }).matchAll(/^- id: ([\w-]+)\n  disabled: true$/gm)]
     .map(match => match[1]));

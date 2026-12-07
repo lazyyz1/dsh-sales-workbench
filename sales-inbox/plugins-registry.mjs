@@ -17,6 +17,8 @@ export const officePlugins = [
     access: { admin: ['admin', 'super_admin'], boss: ['boss', 'owner'], manager: ['manager', 'sales_manager'],
       employee: ['sales_rep', 'sales', 'am_rep', 'production_rep', 'hr_admin'] },
     steps: [], roles: ['admin', 'boss', 'manager', 'employee'], offboard: [session] },
+  { id: 'work-journal', name: '工作记录', description: '补录工作与查看日报', entry: '/?panel=work-journal', status: 'ready',
+    access: {}, defaultRole: 'employee', steps: [], roles: ['boss', 'manager', 'employee'], offboard: [session] },
   { id: 'company', name: '公司管理', description: '管理员工、企微工作账号和离职交接', entry: '/office-admin', status: 'ready',
     access: { admin: ['platform_admin', 'super_admin'] }, steps: [], roles: ['admin', 'sales_admin'], offboard: [session] },
   { id: 'finance', name: '财务', description: '财务工作台筹备中', entry: '', status: 'soon',
@@ -46,14 +48,15 @@ export function pluginRolesFor(person, assignedRoles, officeConfig = {}, hrRole)
   const configured = configuredOfficeRoles(person, officeConfig);
   const roles = {};
   for (const plugin of officePlugins) {
-    if (plugin.status !== 'ready') continue;
+    if (plugin.status !== 'ready' || plugin.id === 'work-journal' && officeConfig.workJournalAvailable !== true) continue;
     if (plugin.roleSource === 'access_accounts') {
       if (plugin.roles.includes(hrRole)) roles[plugin.id] = hrRole;
       continue;
     }
     if (plugin.id === 'sales' && person.sales_removed) continue;
     const mapped = Object.entries(plugin.access).find(([, sources]) => sources.some(role => assigned.includes(role)))?.[0];
-    const role = Object.hasOwn(configured, plugin.id) ? configured[plugin.id] : mapped;
+    const role = plugin.defaultRole && !plugin.roles.includes(configured[plugin.id]) ? plugin.defaultRole
+      : Object.hasOwn(configured, plugin.id) ? configured[plugin.id] : mapped;
     if (plugin.roles.includes(role)) roles[plugin.id] = role;
   }
   // 销售超级管理员可以进管理页处理销售业务；授予人事权限需要独立的公司管理员授权。
