@@ -69,7 +69,8 @@ function remoteFixture() {
   let failCreateRow = false, hideRows = false;
   let failPatch = false;
   const ok = data => Response.json({ code: 0, data });
-  const list = items => ok({ items, has_more: false });
+  // 与真实飞书一致：结果为空时不返回 items 字段。
+  const list = items => ok({ ...(items.length && { items }), has_more: false, page_token: '' });
   return { docs, records, requests, failNextRow() { failCreateRow = true; }, unhide() { hideRows = false; },
     failNextPatch() { failPatch = true; },
     async fetch(resource, init) {

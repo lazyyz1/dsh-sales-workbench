@@ -10,6 +10,8 @@ const textOf = block => (block?.text ?? block?.heading1)?.elements?.map(item => 
 const fail = (message, code = 'FEISHU_READBACK') => { throw new CompanyError(502, message, code); };
 const conflict = message => { throw new CompanyError(409, message, 'FEISHU_CONFLICT'); };
 const dataOf = result => result?.data ?? {};
+// 飞书在结果为空时省略 items，只返回 has_more: false。
+const itemsOf = page => Array.isArray(page?.items) ? page.items : page?.has_more === false && page.items === undefined ? [] : null;
 function verifiedBeforeWrite(verify) {
   return verify && (() => {
     try { verify(); }
@@ -40,10 +42,11 @@ export function createJournalFeishu({ api, target, receipts, now = Date.now }) {
     do {
       const params = new URLSearchParams({ ...query, ...(cursor && { page_token: cursor }) });
       const page = await call(path + '?' + params);
-      if (!Array.isArray(page.items) || page.has_more && (!page.page_token || seen.has(page.page_token))) {
+      const list = itemsOf(page);
+      if (!list || page.has_more && (!page.page_token || seen.has(page.page_token))) {
         fail('飞书分页结果不完整');
       }
-      items.push(...page.items);
+      items.push(...list);
       cursor = page.has_more ? page.page_token : null;
       if (cursor) seen.add(cursor);
     } while (cursor);
@@ -161,9 +164,10 @@ export function createJournalFeishu({ api, target, receipts, now = Date.now }) {
       field_names: fieldNames,
       filter: { conjunction: 'and', conditions: [{ field_name: '同步键', operator: 'is', value: [syncKey] }] },
     } });
-    if (!Array.isArray(found.items) || typeof found.has_more !== 'boolean') fail('飞书查询结果不完整');
-    if (found.has_more || found.items.length > 1) conflict('全员日报表出现重复同步键');
-    const row = found.items[0];
+    const foundItems = itemsOf(found);
+    if (!foundItems || typeof found.has_more !== 'boolean') fail('飞书查询结果不完整');
+    if (found.has_more || foundItems.length > 1) conflict('全员日报表出现重复同步键');
+    const row = foundItems[0];
     if (!row) return null;
     if (!remoteId(row.record_id) || normalized('同步键', row.fields?.同步键) !== syncKey) fail('飞书行与日报同步键不符');
     const matches = fieldNames.every(name => {
