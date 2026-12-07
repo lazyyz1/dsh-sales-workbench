@@ -25,6 +25,10 @@ export function revokeMobilePerson(storage, personId, { bindingId } = {}, reason
   if (!personId || (bindingId !== undefined && !validBinding(bindingId))) throw new TypeError('无效的撤权范围');
   const code = bindingId === undefined ? reason : 'MOBILE_BINDING_REVOKED';
   return storage.transaction(() => {
+    // 发码后尚未换出的会话也在撤权范围内，避免恢复岗位后旧码重新生效。
+    storage.read(db => db.prepare(`UPDATE mobile_one_time SET payload=json_set(payload, '$.denial', ?)
+      WHERE kind='exchange' AND payload->>'$.personId'=? AND (? IS NULL OR payload->>'$.bindingId'=?)
+        AND payload->>'$.denial' IS NULL`).run(code, personId, bindingId ?? null, bindingId ?? null));
     storage.doc('sales-accounts').update(personId, row => {
       if (!row?.mobileSessions?.length) return;
       const removed = row.mobileSessions.filter(s => bindingId === undefined || s.bindingId === bindingId);
@@ -82,20 +86,31 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
     return { person, actor, binding, salesEpoch: person.sales_epoch, credentialEpoch };
   }
 
-  function issue(personId, options) {
+  function issuanceGrant(personId, options) {
     const { sessionKind, bindingId = null, corpId = null, userId = null } = options ?? {};
     if (typeof personId !== 'string' || !personId || !['sales_wecom', 'boss_feishu'].includes(sessionKind) ||
         (sessionKind === 'boss_feishu' && [bindingId, corpId, userId].some(v => v !== null))) {
       deny(400, 'MOBILE_SESSION_ARGUMENT', '手机会话类型或参数无效');
     }
+    const identity = { sessionKind, bindingId, corpId, userId };
+    const { salesEpoch, credentialEpoch, binding } = authorize(personId, identity, undefined, true);
+    return { ...identity, ...binding, salesEpoch, credentialEpoch };
+  }
+
+  function checkEpochs(saved, current) {
+    if (saved.salesEpoch !== current.salesEpoch) deny(403, 'MOBILE_SALES_REVOKED', '销售岗位授权已变化');
+    if (saved.credentialEpoch !== current.credentialEpoch) deny(403, 'MOBILE_CREDENTIAL_REVOKED', '登录凭据已撤销');
+  }
+
+  function issue(personId, options, expected) {
     return storage.transaction(() => {
-      const identity = { sessionKind, bindingId, corpId, userId };
-      const { salesEpoch, credentialEpoch, binding } = authorize(personId, identity, undefined, true);
+      const grant = issuanceGrant(personId, options);
+      if (expected) checkEpochs(expected, grant);
       const token = 'dsh_m_' + randomBytes(32).toString('base64url');
       const issuedAt = now();
       const expiresAt = issuedAt + ttlMs;
       storage.read(db => db.prepare('DELETE FROM mobile_session_denials WHERE expires_at <= ?').run(issuedAt));
-      const session = { tokenHash: hash(token), ...identity, ...binding, salesEpoch, credentialEpoch, issuedAt, expiresAt };
+      const session = { tokenHash: hash(token), ...grant, issuedAt, expiresAt };
       records.update(personId, row => {
         const previous = row?.mobileSessions ?? [];
         const keep = previous.filter(s => s.expiresAt > issuedAt).slice(-7);
@@ -126,8 +141,7 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
       }
       return personId;
     });
-    if (session.salesEpoch !== salesEpoch) deny(403, 'MOBILE_SALES_REVOKED', '销售岗位授权已变化');
-    if (session.credentialEpoch !== credentialEpoch) deny(403, 'MOBILE_CREDENTIAL_REVOKED', '登录凭据已撤销');
+    checkEpochs(session, { salesEpoch, credentialEpoch });
     return { person, session, actor };
   }
 
@@ -158,5 +172,5 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
       abortAfterCommit(storage, { personId, tokenHash }, 'MOBILE_LOGOUT');
     });
   }
-  return { issue, verify, revoke, revokePerson: (id, options) => revokeMobilePerson(storage, id, options) };
+  return { issuanceGrant, issue, verify, revoke, revokePerson: (id, options) => revokeMobilePerson(storage, id, options) };
 }

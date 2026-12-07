@@ -44,6 +44,7 @@ import { createFeishuBot } from './feishu-bot.mjs';
 import { readBotConfig } from './feishu-bot-config.mjs';
 
 import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
+import { createMobileAuthRoutes } from '../modules/auth/mobile-auth-routes.mjs';
 import { createTeamRoutes } from './team.mjs';
 import { runtimeCapabilities, hostArchiveDisabled } from './runtime-capabilities.mjs';
 import { createWeComApiSync } from './wecom-api-sync.mjs';
@@ -800,6 +801,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     accounts.directory?.get(row.personId)?.wecomAccounts.some(account => account.userId === row.userId && account.corpId === row.corpId)), id => accounts.directory?.get(id)?.name);
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
   const officeApp = () => getApp() || (oauth && { id: oauth.appId, secret: oauth.appSecret });
+  const mobileLogin = createMobileAuthRoutes({ storage, accounts, companyIdentity, settings: oauth, getApp: officeApp, fetchImpl, now });
   const journal = config.createWorkJournal?.({ storage, accounts, feishuLogin, companyIdentity, officeConfig: config.office,
     readTargets: () => settings.get('feishuTargets'), feishuApp: officeApp, fetchImpl, modelKey: apiKey,
     clock: { now, date: dateFor, at: dateFor.instant, timezone: profile.timezone, cutoff: () => readProfile().daily.cutoff },
@@ -857,6 +859,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   const workspaceAsset = (file, type) => staticAsset(join(HERE, file), type);
   const handlers = new Map([
+    ...mobileLogin.handlers,
     ['/api/sales/knowledge', () => knowledge()],
     ...['session-info', 'setup', 'ai-shadow', 'onboarding', 'business-profile', 'behavior-quality', 'boss-radar'].map(name =>
       ['/api/sales/' + name, request => r4.handle(name, request)]),
@@ -1187,7 +1190,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const office = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
     hrRoles, offboarding, officeConfig: config.office,
     workPulseAvailable: Boolean(sourceEnv.WORK_PULSE_CORE_URL && sourceEnv.WORK_PULSE_PROXY_TOKEN), workJournalAvailable: Boolean(journal), now, logger });
-  return { routes, start, stop, quiesce, health, office, journal, workPulseBridge, harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
+  return { routes, start, stop, quiesce, health, office, journal, workPulseBridge, mobileLogin, mobileAuth: mobileLogin.mobileAuth,
+    harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),
     signedCallback, capabilities, staffInstaller, followup, recordings, platform, bossBoardHost, crmV2Migration };
 }

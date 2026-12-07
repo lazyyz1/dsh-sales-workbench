@@ -144,21 +144,26 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return null;
   }
 
-  function loginCompanyFeishu(identity, company, secure, issuedAtEpoch, authorize, prepare) {
+  function identifyCompanyFeishu(identity, company, issuedAtEpoch, { unassigned = office, mobile = false } = {}) {
     if (!directory || !company?.tenantKey || identity.tenantKey !== company.tenantKey ||
         !identity.openId || !identity.appId) return null;
-    const identify = () => {
-      const providerId = company.feishuProviders?.[identity.appId] ?? company.providerId;
-      if ((authorize || office) && !/^[A-Za-z0-9_.@-]{1,128}$/.test(identity.userId || '')) {
-        const linked = directory.resolvePerson({ feishuOpenId: identity.openId, feishuAppId: identity.appId, feishuTenant: identity.tenantKey });
-        if (!linked?.feishu_user_id) return Response.json({ error: '未取得飞书员工 ID，请联系管理员检查应用权限', code: 'FEISHU_USER_ID_REQUIRED' },
-          { status: 403, headers: noCache });
-      }
-      const person = directory.login({ ...identity, providerId, name: String(identity.name || '').trim().slice(0, 100) || '飞书用户' },
-        company.legacyIdentity, { unassigned: office || Boolean(authorize) });
-      if (!person || (issuedAtEpoch != null && credentialEpoch(person.id) > issuedAtEpoch)) return null;
-      return person;
-    };
+    const providerId = company.feishuProviders?.[identity.appId] ?? company.providerId;
+    if ((unassigned || mobile) && !/^[A-Za-z0-9_.@-]{1,128}$/.test(identity.userId || '')) {
+      const linked = directory.resolvePerson({ feishuOpenId: identity.openId, feishuAppId: identity.appId, feishuTenant: identity.tenantKey });
+      if (!linked?.feishu_user_id) return Response.json({ error: '未取得飞书员工 ID，请联系管理员检查应用权限', code: 'FEISHU_USER_ID_REQUIRED' },
+        { status: 403, headers: noCache });
+    }
+    const person = directory.login({ ...identity, providerId, name: String(identity.name || '').trim().slice(0, 100) || '飞书用户' },
+      company.legacyIdentity, { unassigned, existingOnly: mobile });
+    if (!person || (issuedAtEpoch != null && credentialEpoch(person.id, { mobile }) > issuedAtEpoch)) return null;
+    if (mobile && issuedAtEpoch != null && storage.read(db => db.prepare(
+      "SELECT 1 FROM people_events WHERE person_id=? AND type='sales-disable' AND id>? LIMIT 1").get(person.id, issuedAtEpoch))) return null;
+    return person;
+  }
+
+  function loginCompanyFeishu(identity, company, secure, issuedAtEpoch, authorize, prepare) {
+    if (!directory || !company?.tenantKey || identity.tenantKey !== company.tenantKey || !identity.openId || !identity.appId) return null;
+    const identify = () => identifyCompanyFeishu(identity, company, issuedAtEpoch, { unassigned: office || Boolean(authorize) });
     const finish = () => transaction(() => {
       const person = identify();
       if (!person || person instanceof Response) return person;
@@ -292,7 +297,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const loginWatermark = () => directory && storage.read(db =>
     db.prepare('SELECT coalesce(max(id), 0) AS epoch FROM people_events').get().epoch);
 
-  return { list, members, rolesFor, officeRolesFor, boardRolesFor, setTeamOwner, teamSession, loginCompanyFeishu, linkWeCom, manage,
+  return { list, members, rolesFor, officeRolesFor, boardRolesFor, setTeamOwner, teamSession, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
     salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson), memberName,
     collectionMembers, logout, directory, requireAdmin, requirePermission, currentSession, currentSalesSession, credentialEpoch, loginWatermark, setSalesView };
 }

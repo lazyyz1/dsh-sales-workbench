@@ -1,0 +1,149 @@
+import { randomBytes } from 'node:crypto';
+import { feishuAuthorization, feishuUserInfo } from '../../core/feishu-oauth.mjs';
+import { readBody, reply } from '../../core/http.mjs';
+import { RequestError } from '../../core/request-error.mjs';
+import { createMobileSessions } from './mobile-sessions.mjs';
+import { createOneTime, mobileExchangeLocation, safeMobileNext } from './one-time.mjs';
+
+const root = '/sales/m-api/auth';
+const feishu = root + '/feishu';
+const callbackPath = feishu + '/callback';
+const flowCookie = 'sales_mobile_feishu_flow';
+const lifetime = 300;
+const paths = new Map([[root + '/exchange', 'POST'], [root + '/logout', 'POST'],
+  [feishu + '/start', 'GET'], [callbackPath, 'GET']]);
+export const mobileAuthRouteSpecs = [...paths.keys()].map(path => ({ path, transport: 'web', access: 'team', kind: 'exact' }));
+
+function bearer(request) {
+  const [scheme, token, extra] = (request.headers.get('authorization') || '').split(/ +/);
+  if (scheme.toLowerCase() !== 'bearer' || extra !== undefined || !/^dsh_m_[A-Za-z0-9_-]{43}$/.test(token || '')) {
+    throw new RequestError(401, '请重新登录手机工作台', { code: 'MOBILE_SESSION_INVALID' });
+  }
+  return token;
+}
+
+export function mobileAuth(request, { sessions, sessionKind }) {
+  const current = sessions.verify(bearer(request));
+  if (sessionKind !== undefined && current.session.sessionKind !== sessionKind) {
+    throw new RequestError(403, '当前登录方式没有该入口权限', { code: 'MOBILE_SESSION_KIND_FORBIDDEN' });
+  }
+  return current;
+}
+
+function redirect(status, location) {
+  return new Response(null, { status, headers: { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
+}
+
+function flowHeader(value, age, secure) {
+  return flowCookie + '=' + value + '; Path=' + feishu + '; HttpOnly; SameSite=Lax; Max-Age=' + age + (secure ? '; Secure' : '');
+}
+
+function failure(status) {
+  const response = reply(status, '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>手机登录</title>' +
+    '<p>未能完成手机登录。请返回工作台重新发起授权。</p></html>', 'text/html; charset=utf-8');
+  response.headers.set('content-security-policy', "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+  return response;
+}
+
+function callbackUrl(value) {
+  const url = typeof value === 'string' && URL.parse(value);
+  return url?.protocol === 'https:' && url.pathname === callbackPath && url.href.endsWith(callbackPath) &&
+    !url.username && !url.password && !url.search && !url.hash ? url : null;
+}
+
+export function createMobileAuthRoutes({ storage, accounts, companyIdentity, settings, getApp, fetchImpl = fetch, now = Date.now }) {
+  const sessions = createMobileSessions({ storage, accounts, now });
+  const once = createOneTime({ storage, accounts, sessions, now });
+  const callback = callbackUrl(settings?.mobileRedirect);
+  const app = () => getApp?.() || { id: settings?.appId, secret: settings?.appSecret };
+  const flows = new Map();
+  function discard(key) {
+    clearTimeout(flows.get(key)?.timer);
+    flows.delete(key);
+  }
+
+  function start(url) {
+    const credentials = app();
+    const tenant = companyIdentity()?.tenantKey;
+    if (!callback || !tenant || !credentials.id || !credentials.secret || storage.readOnly) return failure(503);
+    const purpose = url.searchParams.get('purpose');
+    if (url.searchParams.getAll('purpose').length !== 1 || !['boss', 'bind'].includes(purpose)) return failure(400);
+    if (purpose === 'bind' && url.searchParams.getAll('ticket').length !== 1) return failure(401);
+    const ticket = purpose === 'bind' ? url.searchParams.get('ticket') : null;
+    const next = purpose === 'bind' ? once.peekBindTicket(ticket).next : safeMobileNext(url.searchParams.get('next'));
+    for (const [key, flow] of flows) if (flow.until <= now()) discard(key);
+    if (flows.size >= 64) return failure(429);
+    const key = randomBytes(24).toString('base64url');
+    const auth = feishuAuthorization(credentials.id, callback);
+    flows.set(key, { state: auth.state, appId: credentials.id, verifier: auth.verifier, tenant, purpose, next, ticket,
+      epoch: accounts.loginWatermark(), until: now() + lifetime * 1000,
+      timer: setTimeout(() => discard(key), lifetime * 1000).unref() });
+    const response = redirect(302, auth.url);
+    response.headers.set('set-cookie', flowHeader(key, lifetime, url.protocol === 'https:'));
+    return response;
+  }
+
+  async function finish(request, url) {
+    const cookies = (request.headers.get('cookie') || '').split(';').map(s => s.trim()).filter(s => s.startsWith(flowCookie + '='));
+    const key = cookies.length === 1 && cookies[0].slice(flowCookie.length + 1);
+    const flow = flows.get(key);
+    if (!callback || url.origin !== callback.origin || !flow || flow.busy || flow.until <= now() ||
+        url.searchParams.getAll('state').length !== 1 || url.searchParams.get('state') !== flow.state) return failure(400);
+    // 占住槽位直到换取身份结束，重复回调无法发起第二次网络交换。
+    flow.busy = true;
+    let response;
+    try {
+      const code = url.searchParams.get('code');
+      if (url.searchParams.has('error') || url.searchParams.getAll('code').length !== 1 || !/^[A-Za-z0-9_-]{1,512}$/.test(code || '')) {
+        throw new RequestError(400, '授权未完成');
+      }
+      const credentials = app();
+      if (credentials.id !== flow.appId || companyIdentity()?.tenantKey !== flow.tenant) throw new RequestError(403, '公司身份已变化');
+      if (flow.purpose === 'bind') once.peekBindTicket(flow.ticket);
+      let data;
+      try { ({ data } = await feishuUserInfo(fetchImpl, credentials, callback, flow.verifier, code)); }
+      catch { throw new RequestError(502, '飞书授权请求失败'); }
+      if (data?.tenant_key !== flow.tenant || !/^ou_[A-Za-z0-9_-]+$/.test(data.open_id || '')) throw new RequestError(403, '飞书身份无效');
+      const identity = { appId: flow.appId, tenantKey: flow.tenant, openId: data.open_id, unionId: data.union_id,
+        userId: data.user_id, name: data.name };
+      const exchangeCode = storage.transaction(() => {
+        if (flows.get(key) !== flow || now() >= flow.until) throw new RequestError(410, '流程已过期');
+        const company = companyIdentity();
+        if (app().id !== flow.appId || company?.tenantKey !== flow.tenant) throw new RequestError(403, '公司身份已变化');
+        const person = accounts.identifyCompanyFeishu(identity, company, flow.epoch, { mobile: true });
+        if (person?.status !== 'active' || person.sales_removed) throw new RequestError(403, '员工授权已变化');
+        if (flow.purpose === 'boss') return once.issueExchangeCode({ personId: person.id, sessionKind: 'boss_feishu', next: flow.next });
+        const { corpId, userId, next } = once.consumeBindTicket(flow.ticket);
+        accounts.directory.bind(person.id, { corpId, userId }, { bindingStatus: 'verified' });
+        return once.issueExchangeCode({ personId: person.id, sessionKind: 'sales_wecom', corpId, userId, next });
+      });
+      response = redirect(303, mobileExchangeLocation(flow.next, exchangeCode));
+    } catch (error) {
+      response = failure(error instanceof RequestError ? error.status : 500);
+    } finally { discard(key); }
+    response.headers.set('set-cookie', flowHeader('', 0, url.protocol === 'https:'));
+    return response;
+  }
+
+  async function handle(request) {
+    const url = new URL(request.url);
+    const oauth = url.pathname.startsWith(feishu + '/');
+    try {
+      if (!paths.has(url.pathname)) throw new RequestError(404, '找不到此操作');
+      if (request.method !== paths.get(url.pathname)) throw new RequestError(405, '操作方式不支持');
+      if (url.pathname === callbackPath) return await finish(request, url);
+      if (oauth) return start(url);
+      if (url.pathname === root + '/exchange') return reply(200, once.exchange((await readBody(request))?.code));
+      const token = bearer(request);
+      sessions.revoke(token);
+      return new Response(null, { status: 204, headers: { 'cache-control': 'no-store' } });
+    } catch (error) {
+      if (oauth) return failure(error instanceof RequestError ? error.status : 500);
+      if (!(error instanceof RequestError)) throw error;
+      return reply(error.status, { error: error.message, ...(error.code && { code: error.code }) });
+    }
+  }
+  return { handlers: [...paths.keys()].map(path => [path, handle]),
+    issueExchangeCode: once.issueExchangeCode, issueBindTicket: once.issueBindTicket,
+    mobileAuth: (request, { sessionKind } = {}) => mobileAuth(request, { sessions, sessionKind }) };
+}

@@ -27,7 +27,11 @@ export function ensureSchema(db) {
     namespace TEXT NOT NULL, key TEXT NOT NULL, body TEXT NOT NULL CHECK (json_valid(body)),
     version INTEGER NOT NULL, updated_at TEXT NOT NULL, PRIMARY KEY (namespace, key)
   );
-  CREATE TABLE IF NOT EXISTS workbench_migrations (name TEXT PRIMARY KEY, completed_at TEXT NOT NULL);`);
+  CREATE TABLE IF NOT EXISTS workbench_migrations (name TEXT PRIMARY KEY, completed_at TEXT NOT NULL);
+  CREATE TABLE IF NOT EXISTS mobile_one_time (
+    digest TEXT PRIMARY KEY, kind TEXT NOT NULL, expires_at INTEGER NOT NULL, payload TEXT NOT NULL CHECK (json_valid(payload))
+  ) WITHOUT ROWID;
+  CREATE INDEX IF NOT EXISTS mobile_one_time_expiry ON mobile_one_time(expires_at);`);
   ensurePeopleSchema(db);
   ensureFeishuCardEvents(db);
   ensureFeishuBotEvents(db);

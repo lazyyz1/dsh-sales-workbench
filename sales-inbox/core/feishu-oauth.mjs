@@ -11,6 +11,36 @@ const cookieName = 'sales_feishu_flow';
 const nonce = () => randomBytes(24).toString('base64url');
 const json = (value, status = 200) => reply(status, value);
 
+export function feishuAuthorization(appId, redirect, scope = companyLoginScope) {
+  const verifier = randomBytes(32).toString('base64url');
+  const state = nonce();
+  const login = new URL(authorize);
+  login.search = new URLSearchParams({
+    client_id: appId, response_type: 'code', redirect_uri: redirect.href, scope,
+    state, code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
+  });
+  return { appId, state, verifier, url: login.href };
+}
+
+export async function feishuUserInfo(fetchImpl, app, redirect, verifier, code) {
+  async function ask(path, options) {
+    const response = await fetchImpl(api + path, { ...options, redirect: 'error', signal: AbortSignal.timeout(14000) });
+    if (!response.ok) throw new Error('飞书网页授权请求失败');
+    const data = await response.json();
+    if (data.code !== 0) throw new Error('飞书拒绝了网页授权请求');
+    return data;
+  }
+  const token = await ask('v2/oauth/token', {
+    method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8' },
+    body: JSON.stringify({ grant_type: 'authorization_code', client_id: app.id, client_secret: app.secret,
+      code, redirect_uri: redirect.href, code_verifier: verifier }),
+  });
+  if (typeof token.access_token !== 'string' || !token.access_token ||
+      String(token.token_type || 'bearer').toLowerCase() !== 'bearer') throw new Error('飞书未返回有效令牌');
+  const { data } = await ask('v1/user_info', { headers: { authorization: 'Bearer ' + token.access_token } });
+  return { token, data };
+}
+
 export function validateFeishuOAuth(raw) {
   if (!raw || !/^cli_[A-Za-z0-9]{8,64}$/.test(raw.appId || '') ||
       typeof raw.appSecret !== 'string' || !/^[!-~]{12,350}$/.test(raw.appSecret)) {
@@ -59,28 +89,13 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp,
       return json({ error: '请先配置公司飞书身份和与回调地址一致的团队 HTTPS 入口' }, 503);
     }
     const key = nonce();
-    const state = nonce();
-    const verifier = randomBytes(32).toString('base64url');
-    const login = new URL(authorize);
     const { id: appId } = credentials();
-    login.search = new URLSearchParams({
-      client_id: appId, response_type: 'code', redirect_uri: redirect.href,
-      scope: companyLoginScope + (settings.followupAccessProbe === true ? ' ' + followupScope : ''),
-      state, code_challenge: createHash('sha256').update(verifier).digest('base64url'), code_challenge_method: 'S256',
-    });
-    const flow = { state, verifier, appId, url: login.href, until: now() + lifetime * 1000,
+    const scope = companyLoginScope + (settings.followupAccessProbe === true ? ' ' + followupScope : '');
+    const flow = { ...feishuAuthorization(appId, redirect, scope), until: now() + lifetime * 1000,
       issuedAtEpoch: accounts.loginWatermark?.() };
-    byState.set(state, key);
+    byState.set(flow.state, key);
     flows.set(key, flow);
     return setFlow(pending(flow), key, lifetime, secure);
-  }
-
-  async function ask(url, options) {
-    const response = await fetchImpl(api + url, { ...options, redirect: 'error', signal: AbortSignal.timeout(14000) });
-    if (!response.ok) throw new Error('飞书网页授权请求失败');
-    const data = await response.json();
-    if (data.code !== 0) throw new Error('飞书拒绝了网页授权请求');
-    return data;
   }
 
   function callbackPage(status, message) {
@@ -137,16 +152,10 @@ export function createFeishuOAuth({ accounts, companyIdentity, settings, getApp,
         return callbackPage(400, flow.error);
       }
       try {
-        const { id: appId, secret: appSecret } = credentials();
+        const app = credentials();
+        const appId = app.id;
         if (flow.appId !== appId) throw new Error('飞书登录应用已更改');
-        const token = await ask('v2/oauth/token', {
-          method: 'POST', headers: { 'content-type': 'application/json; charset=utf-8' },
-          body: JSON.stringify({ grant_type: 'authorization_code', client_id: appId, client_secret: appSecret,
-            code, redirect_uri: redirect.href, code_verifier: flow.verifier }),
-        });
-        if (typeof token.access_token !== 'string' || !token.access_token ||
-            String(token.token_type || 'bearer').toLowerCase() !== 'bearer') throw new Error('飞书未返回有效令牌');
-        const { data } = await ask('v1/user_info', { headers: { authorization: 'Bearer ' + token.access_token } });
+        const { token, data } = await feishuUserInfo(fetchImpl, app, redirect, flow.verifier, code);
         if (!/^ou_[A-Za-z0-9_-]+$/.test(data?.open_id || '') || data.tenant_key !== companyIdentity()?.tenantKey) {
           flow.error = '请在飞书切换到本公司的组织身份，再重新登录';
           return callbackPage(403, flow.error);

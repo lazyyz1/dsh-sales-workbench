@@ -145,7 +145,7 @@ export function createPeople(storage, now = Date.now, office, publish) {
       .get(id, feishuProvider(tenant, providerId))?.union_id);
   }
 
-  function login(identity, legacyIdentity, { unassigned = false } = {}) {
+  function login(identity, legacyIdentity, { unassigned = false, existingOnly = false } = {}) {
     return storage.transaction(() => storage.read(db => {
       const time = at();
       const keys = feishuKeys(identity);
@@ -157,6 +157,7 @@ export function createPeople(storage, now = Date.now, office, publish) {
       }
       if (candidates.size > 1) return null;
       const linked = [...candidates][0];
+      if (existingOnly && !linked) return null;
       const legacy = linked && get(linked);
       const activate = open && legacy?.status === 'pending-login' && hasFeishuMigration(db, legacy.id, identity);
       const changedUser = identity.userId && legacy?.feishu_user_id && identity.userId !== legacy.feishu_user_id;
