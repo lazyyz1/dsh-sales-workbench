@@ -2,6 +2,7 @@ import { createHash } from 'node:crypto';
 import { RequestError } from './core/request-error.mjs';
 import { revokeDevice } from './core/revocation.mjs';
 import { transferCustomerBatch } from './core/customer-handoff.mjs';
+import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
 
 const queueOwner = (corpId, userId) => 'unclaimed-' + createHash('sha256').update(JSON.stringify([corpId, userId])).digest('hex');
 const validId = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(value);
@@ -184,8 +185,9 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner }
   }
 
   function release(db, id, account, reason) {
-    db.prepare(`UPDATE employee_wecom_accounts SET status = 'unbound', unbound_at = ?, unbind_reason = ?
-      WHERE employee_id = ? AND corp_id = ? AND user_id = ? AND status = 'active'`).run(timestamp(), reason, id, account.corpId, account.userId);
+    const released = db.prepare(`UPDATE employee_wecom_accounts SET status = 'unbound', unbound_at = ?, unbind_reason = ?
+      WHERE employee_id = ? AND corp_id = ? AND user_id = ? AND status = 'active' RETURNING id`).get(timestamp(), reason, id, account.corpId, account.userId);
+    if (released) revokeMobilePerson(storage, id, { bindingId: released.id });
     for (const [key, row] of devices.entries()) {
       if (row.personId === id && row.corpId === account.corpId && row.userId === account.userId && row.revokedAt == null) {
         devices.set(key, revokeDevice(row, now()));

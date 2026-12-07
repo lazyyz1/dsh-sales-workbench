@@ -1,4 +1,5 @@
 import { RequestError } from './request-error.mjs';
+import { revokeMobilePerson } from '../modules/auth/mobile-sessions.mjs';
 
 export function revokeDevice(row, time) {
   const { signingKey, code, nonce, ...metadata } = row;
@@ -30,15 +31,21 @@ export function createRevocationService(storage, now, audit) {
       const time = now();
       const at = new Date(time).toISOString();
       if (['disable', 'wecom-directory', 'unbind'].includes(type)) protectAdmin(db, person);
+      // 这三条旧路径全撤 PC 凭据。手机端由 release 精确撤销被释放的绑定。
+      const bindingOnly = ['unbind', 'rebind', 'wecom-reselect'].includes(type);
+      if (!bindingOnly) revokeMobilePerson(storage, person.id, {}, type === 'offboarding-revoke' ? 'MOBILE_PERSON_INACTIVE' : 'MOBILE_ACCESS_REVOKED');
       change(db, at);
-      sessions.delete(person.id);
+      const { sessions: pc, mobileSessions, ...rest } = sessions.get(person.id) ?? {};
+      if (mobileSessions?.length) rest.mobileSessions = mobileSessions;
+      if (Object.keys(rest).length) sessions.set(person.id, rest);
+      else sessions.delete(person.id);
       sessionLimits.delete(person.id);
       for (const [id, row] of devices.entries()) {
         if (row.personId === person.id && (!account || row.corpId === account.corpId && row.userId === account.userId)) {
           devices.set(id, revokeDevice(row, time));
         }
       }
-      audit(db, person.id, actorId, type, at, { ...detail, credentialsRevoked: true });
+      audit(db, person.id, actorId, type, at, { ...detail, credentialsRevoked: true, ...(bindingOnly && { mobileBindingOnly: true }) });
     }));
   }
 

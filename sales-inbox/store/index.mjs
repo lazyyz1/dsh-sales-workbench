@@ -2,7 +2,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { entriesFor, files, isSingle, readLegacyJson, singletonKey } from './layout.mjs';
 import { hasCompletedMigration, migrateJsonToSqlite } from './migrate.mjs';
-import { connect, crmFollowDueSql, databaseName, ensureCrmFollowIndex, ensureSchema, ensureSessionIndex,
+import { connect, crmFollowDueSql, databaseName, ensureCrmFollowIndex, ensureMobileSessionIndex, ensureSchema, ensureSessionIndex,
   immediate, insertCustomer, putDocument } from './schema.mjs';
 import { crmBusinessDate, shiftBusinessDate, validBusinessDate } from '../business-clock.mjs';
 import { projectionDatabase, projectionValue } from './projection.mjs';
@@ -51,9 +51,10 @@ function needsPeopleMigration(folder, sqlite) {
   return false;
 }
 
-export function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavailable = false } = {}) {
+export function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavailable = false, log = console.error } = {}) {
   const filename = join(folder, databaseName);
   let activeDb;
+  const commitQueues = new WeakMap();
   let sharedDb;
   // 客户卡写入钩子（crmV2 同步）：由核心装配时注册；未注册时行为与原来完全一致
   let customerWriteHook = null;
@@ -76,16 +77,36 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
     if (activeDb?.isTransaction) return work();
     const db = sharedDb ?? connect(filename);
     const previousTimeout = busyTimeoutMs === undefined ? null : db.prepare('PRAGMA busy_timeout').get().timeout;
+    const callbacks = [];
+    let result;
     try {
       if (previousTimeout !== null) db.exec('PRAGMA busy_timeout = ' + Math.max(0, Math.trunc(busyTimeoutMs)));
-      return immediate(db, () => runOn(db, () => {
+      result = immediate(db, () => runOn(db, () => {
+        commitQueues.set(db, callbacks);
         assertBrowserWrite();
         return work();
       }));
     } finally {
+      commitQueues.delete(db);
       if (db !== sharedDb) db.close();
       else if (previousTimeout !== null) db.exec('PRAGMA busy_timeout = ' + previousTimeout);
     }
+    for (const callback of callbacks) {
+      try {
+        callback();
+      } catch (error) {
+        try { log('[sales-inbox] 提交后回调失败', error); } catch { /* 日志故障不能改变已提交的结果。 */ }
+      }
+    }
+    return result;
+  }
+
+  function afterCommit(fn) {
+    if (typeof fn !== 'function') throw new TypeError('提交后回调必须是函数');
+    if (!activeDb?.isTransaction) return fn();
+    const queue = commitQueues.get(activeDb);
+    if (!queue) throw new Error('提交后回调需要由工作台管理外层事务');
+    queue.push(fn);
   }
 
   function legacyFile(name, fallback) {
@@ -225,7 +246,7 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
       for (const [key, value] of next) data.set(key, value);
     });
   }
-  return { filename, sqlite, peopleUnavailable, readOnly: Boolean(migrationError), migrationError, unavailable, runOn, read, transaction, doc,
+  return { filename, sqlite, peopleUnavailable, readOnly: Boolean(migrationError), migrationError, unavailable, runOn, read, transaction, afterCommit, doc,
     open() { if (sqlite) sharedDb ??= connect(filename, Boolean(migrationError)); },
     close() { sharedDb?.close(); sharedDb = undefined; },
     getCustomer, listCustomers, crmFollowDue, insertCustomer: addCustomer, updateCustomer, readFile, writeFile,
@@ -250,6 +271,7 @@ export function initializeWorkbench(folder, { log = console.error, requirePeople
       try {
         immediate(db, () => ensureSchema(db));
         ensureSessionIndex(db);
+        ensureMobileSessionIndex(db);
         ensureCrmFollowIndex(db);
       } finally { db.close(); }
       sqlite = true;
@@ -259,7 +281,7 @@ export function initializeWorkbench(folder, { log = console.error, requirePeople
     failure = error;
     log('[sales-inbox] SQLite 迁移失败，使用旧数据只读启动：' + error.message);
   }
-  const workbench = createWorkbench(folder, failure, { sqlite, peopleUnavailable });
+  const workbench = createWorkbench(folder, failure, { sqlite, peopleUnavailable, log });
   stores.set(folder, workbench);
   return workbench;
 }

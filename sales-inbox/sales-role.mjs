@@ -1,5 +1,6 @@
 import { transferCustomerBatch } from './core/customer-handoff.mjs';
 import { revokeDevice } from './core/revocation.mjs';
+import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
 import { pluginRolesFor } from './plugins-registry.mjs';
 import { RequestError } from './core/request-error.mjs';
 
@@ -45,7 +46,10 @@ function migrateLegacyRows(db) {
       .run(person.id, person.updated_at, JSON.stringify({ reason: '纠正企微事件误判的公司状态' }));
     if (!hasDocuments) continue;
     // 历史停用前的旧凭据不能因此次状态纠正而重新生效，员工用公司飞书重新登录即可。
-    db.prepare("DELETE FROM documents WHERE namespace IN ('sales-accounts','sales-session-limits') AND key=?").run(person.id);
+    db.prepare("DELETE FROM documents WHERE namespace='sales-session-limits' AND key=?").run(person.id);
+    db.prepare(`UPDATE documents SET body=json_remove(body,'$.sessions','$.mobileSessions'),version=version+1,updated_at=?
+      WHERE namespace='sales-accounts' AND key=?`).run(at, person.id);
+    db.prepare("DELETE FROM documents WHERE namespace='sales-accounts' AND key=? AND body='{}'").run(person.id);
     const devices = db.prepare(`SELECT key,body FROM documents WHERE namespace='collector-devices'
       AND json_extract(body,'$.personId')=? AND json_extract(body,'$.revokedAt') IS NULL`).all(person.id);
     for (const device of devices) {
@@ -99,6 +103,7 @@ export function createSalesRoleService({ storage, now, directory, accounts, offi
       if (!another) throw new RequestError(409, '请先保留另一位能管理销售名单的在职管理员');
     }
     db.prepare('UPDATE people SET sales_removed=1, sales_epoch=sales_epoch+1, updated_at=? WHERE id=?').run(at, person.id);
+    revokeMobilePerson(storage, person.id, {}, 'MOBILE_SALES_REVOKED');
     accounts.releaseAll(db, person.id, '销售岗位停用');
     for (const [key, device] of devices.entries()) {
       if (device.personId === person.id && device.revokedAt == null) devices.set(key, revokeDevice(device, now()));

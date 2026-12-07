@@ -1,4 +1,5 @@
 import { createRevocationService } from './core/revocation.mjs';
+import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
 import { createEmployeeAccounts, ensureEmployeeAccounts, publicAccount } from './employee-wecom-accounts.mjs';
 import { randomUUID } from 'node:crypto';
 import { RequestError } from './core/request-error.mjs';
@@ -194,8 +195,9 @@ export function createPeople(storage, now = Date.now, office, publish) {
         : person?.wecomAccounts[0];
       if (!account) throw new RequestError(409, '请先绑定企业微信');
       if (account.bindingStatus === status) return;
-      db.prepare("UPDATE employee_wecom_accounts SET binding_status = ? WHERE employee_id = ? AND corp_id = ? AND user_id = ? AND status = 'active'")
-        .run(status, id, account.corpId, account.userId);
+      const changed = db.prepare("UPDATE employee_wecom_accounts SET binding_status = ? WHERE employee_id = ? AND corp_id = ? AND user_id = ? AND status = 'active' RETURNING id")
+        .get(status, id, account.corpId, account.userId);
+      if (status !== 'verified') revokeMobilePerson(storage, id, { bindingId: changed.id });
       if (status === 'verified') {
         if (!person.wecomAccounts.some(row => row.primary && row.bindingStatus === 'verified')) {
           accounts.primaryWecom(id, account.userId, account.corpId);
@@ -267,6 +269,7 @@ export function createPeople(storage, now = Date.now, office, publish) {
         if (access(id).roles) revocation.revoke(current, actorId, 'role', detail, change);
         else {
           change();
+          if (current.role !== value) revokeMobilePerson(storage, id);
           auditPerson(db, id, actorId, 'role', time, detail);
         }
       } else if (action === 'access') {

@@ -1,0 +1,162 @@
+import { createHash, randomBytes } from 'node:crypto';
+import { actorContext, can } from '../../core/authorization.mjs';
+import { RequestError } from '../../core/request-error.mjs';
+import { activeStreamsFor } from './active-streams.mjs';
+
+const hash = token => createHash('sha256').update(token).digest('hex');
+const validToken = token => typeof token === 'string' && /^dsh_m_[A-Za-z0-9_-]{43}$/.test(token);
+const validBinding = id => Number.isSafeInteger(id) && id > 0;
+const deny = (status, code, message) => { throw new RequestError(status, message, { code }); };
+const invalid = () => deny(401, 'MOBILE_SESSION_INVALID', '请重新登录手机工作台');
+const bindingRevoked = () => deny(403, 'MOBILE_BINDING_REVOKED', '企微账号的绑定已失效');
+const denialMessage = {
+  MOBILE_BINDING_REVOKED: '企微账号的绑定已失效',
+  MOBILE_PERSON_INACTIVE: '员工未在职或已停用',
+  MOBILE_SALES_REVOKED: '销售岗位已撤销',
+  MOBILE_ACCESS_REVOKED: '员工授权已变化',
+};
+
+function abortAfterCommit(storage, filter, reason) {
+  storage.afterCommit(() => activeStreamsFor(storage).abort(filter, reason));
+}
+
+// 人员管理也调用此入口，不依赖登录服务或 HTTP 路由已装配。
+export function revokeMobilePerson(storage, personId, { bindingId } = {}, reason = 'MOBILE_ACCESS_REVOKED') {
+  if (!personId || (bindingId !== undefined && !validBinding(bindingId))) throw new TypeError('无效的撤权范围');
+  const code = bindingId === undefined ? reason : 'MOBILE_BINDING_REVOKED';
+  return storage.transaction(() => {
+    storage.doc('sales-accounts').update(personId, row => {
+      if (!row?.mobileSessions?.length) return;
+      const removed = row.mobileSessions.filter(s => bindingId === undefined || s.bindingId === bindingId);
+      if (!removed.length) return;
+      // 删除授权后仍能给原 token 返回 403。拒绝记录不含身份，不能用于登录。
+      storage.read(db => {
+        const record = db.prepare('INSERT OR REPLACE INTO mobile_session_denials VALUES (?,?,?)');
+        for (const s of removed) record.run(s.tokenHash, s.expiresAt, code);
+      });
+      return { ...row, mobileSessions: row.mobileSessions.filter(s => !removed.includes(s)) };
+    });
+    const filter = bindingId === undefined ? { personId } : { personId, bindingId };
+    abortAfterCommit(storage, filter, code);
+  });
+}
+
+export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs = 12 * 60 * 60 * 1000 }) {
+  if (!Number.isSafeInteger(ttlMs) || ttlMs <= 0) throw new RangeError('ttlMs 必须是正整数');
+  const records = storage.doc('sales-accounts');
+  const indexedPerson = key => storage.read(db =>
+    db.prepare('SELECT person_id FROM mobile_session_index WHERE token_hash=?').get(key)?.person_id);
+
+  function verifiedBinding(personId, { bindingId, corpId, userId }, issuing) {
+    // 签发可以按回调的企业和成员定位，续验必须同时匹配签发时的三个字段。
+    if (bindingId !== null && !validBinding(bindingId)) bindingRevoked();
+    if ([corpId, userId].some(v => v !== null && (typeof v !== 'string' || !v))) bindingRevoked();
+    if (!bindingId && !(issuing && corpId && userId)) bindingRevoked();
+    if (!issuing && (!corpId || !userId)) bindingRevoked();
+    const binding = storage.read(db => db.prepare(`SELECT id AS bindingId, corp_id AS corpId, user_id AS userId
+      FROM employee_wecom_accounts WHERE employee_id=$personId AND status='active' AND binding_status='verified'
+        AND ($bindingId IS NULL OR id=$bindingId) AND ($corpId IS NULL OR corp_id=$corpId)
+        AND ($userId IS NULL OR user_id=$userId)`).get({ personId, bindingId, corpId, userId }));
+    if (!binding) bindingRevoked();
+    return binding;
+  }
+
+  function authorize(personId, identity, assertCurrent, issuing = false) {
+    const person = accounts.directory.get(personId);
+    if (person?.status !== 'active') deny(403, 'MOBILE_PERSON_INACTIVE', '员工未在职或已停用');
+    if (person.sales_removed) deny(403, 'MOBILE_SALES_REVOKED', '销售岗位已撤销');
+    const boss = identity.sessionKind === 'boss_feishu';
+    if (!boss && identity.sessionKind !== 'sales_wecom') invalid();
+    const roles = boss ? accounts.boardRolesFor(person) : accounts.rolesFor(person);
+    const actor = actorContext(personId, roles, assertCurrent, {
+      tenantId: person.feishu_tenant, teamIds: accounts.directory.access(personId).teamIds,
+      teamsFor: id => accounts.directory.access(id).teamIds,
+    });
+    let binding;
+    if (boss) {
+      if (!can(actor, 'sales:board:read')) deny(403, 'MOBILE_BOARD_FORBIDDEN', '销售看板权限已撤销');
+    } else {
+      binding = verifiedBinding(personId, identity, issuing);
+    }
+    const credentialEpoch = accounts.credentialEpoch(personId, { mobile: true });
+    return { person, actor, binding, salesEpoch: person.sales_epoch, credentialEpoch };
+  }
+
+  function issue(personId, options) {
+    const { sessionKind, bindingId = null, corpId = null, userId = null } = options ?? {};
+    if (typeof personId !== 'string' || !personId || !['sales_wecom', 'boss_feishu'].includes(sessionKind) ||
+        (sessionKind === 'boss_feishu' && [bindingId, corpId, userId].some(v => v !== null))) {
+      deny(400, 'MOBILE_SESSION_ARGUMENT', '手机会话类型或参数无效');
+    }
+    return storage.transaction(() => {
+      const identity = { sessionKind, bindingId, corpId, userId };
+      const { salesEpoch, credentialEpoch, binding } = authorize(personId, identity, undefined, true);
+      const token = 'dsh_m_' + randomBytes(32).toString('base64url');
+      const issuedAt = now();
+      const expiresAt = issuedAt + ttlMs;
+      storage.read(db => db.prepare('DELETE FROM mobile_session_denials WHERE expires_at <= ?').run(issuedAt));
+      const session = { tokenHash: hash(token), ...identity, ...binding, salesEpoch, credentialEpoch, issuedAt, expiresAt };
+      records.update(personId, row => {
+        const previous = row?.mobileSessions ?? [];
+        const keep = previous.filter(s => s.expiresAt > issuedAt).slice(-7);
+        for (const s of previous) {
+          if (!keep.includes(s)) abortAfterCommit(storage, { personId, tokenHash: s.tokenHash },
+            s.expiresAt <= issuedAt ? 'MOBILE_SESSION_EXPIRED' : 'MOBILE_SESSION_EVICTED');
+        }
+        return { ...row, mobileSessions: [...keep, session] };
+      });
+      return { token, expiresAt };
+    });
+  }
+
+  function verifyHash(key) {
+    const personId = indexedPerson(key);
+    const session = personId && records.get(personId)?.mobileSessions?.find(s => s.tokenHash === key);
+    if (!session) {
+      const denial = storage.read(db => db.prepare('SELECT code FROM mobile_session_denials WHERE token_hash=? AND expires_at>?').get(key, now()));
+      if (denial) deny(403, denial.code, denialMessage[denial.code]);
+      invalid();
+    }
+    if (!(session.expiresAt > now())) deny(401, 'MOBILE_SESSION_EXPIRED', '手机会话已过期');
+    const { person, actor, salesEpoch, credentialEpoch } = authorize(personId, session, () => {
+      const current = inspect(key);
+      if (JSON.stringify(current.actor.roles) !== JSON.stringify(actor.roles) ||
+          JSON.stringify(current.actor.teamIds) !== JSON.stringify(actor.teamIds) || current.actor.tenantId !== actor.tenantId) {
+        deny(403, 'MOBILE_ACCESS_REVOKED', '员工授权已变化');
+      }
+      return personId;
+    });
+    if (session.salesEpoch !== salesEpoch) deny(403, 'MOBILE_SALES_REVOKED', '销售岗位授权已变化');
+    if (session.credentialEpoch !== credentialEpoch) deny(403, 'MOBILE_CREDENTIAL_REVOKED', '登录凭据已撤销');
+    return { person, session, actor };
+  }
+
+  function inspect(key) {
+    // 多次查询在同一快照内完成。写入前的 assertCurrent 直接复用当前写事务。
+    return storage.read(db => storage.runOn(db, () => {
+      if (db.isTransaction) return verifyHash(key);
+      db.exec('BEGIN');
+      try { return verifyHash(key); } finally { db.exec('ROLLBACK'); }
+    }));
+  }
+
+  function verify(token) {
+    if (!validToken(token)) invalid();
+    return inspect(hash(token));
+  }
+
+  function revoke(token) {
+    if (!validToken(token)) return;
+    const tokenHash = hash(token);
+    storage.transaction(() => {
+      const personId = indexedPerson(tokenHash);
+      if (!personId) {
+        storage.read(db => db.prepare('DELETE FROM mobile_session_denials WHERE token_hash=?').run(tokenHash));
+        return;
+      }
+      records.update(personId, row => ({ ...row, mobileSessions: row.mobileSessions.filter(s => s.tokenHash !== tokenHash) }));
+      abortAfterCommit(storage, { personId, tokenHash }, 'MOBILE_LOGOUT');
+    });
+  }
+  return { issue, verify, revoke, revokePerson: (id, options) => revokeMobilePerson(storage, id, options) };
+}

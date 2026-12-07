@@ -10,6 +10,7 @@ import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
 import { customerTransfers } from './customer-transfers.mjs';
 import { configuredOfficeRoles, pluginRolesFor } from './plugins-registry.mjs';
 import { salesRosterStatus } from './sales-role.mjs';
+import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
 
 const cookieName = 'sales_workbench';
 const sessionSeconds = 8 * 60 * 60;
@@ -40,6 +41,11 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const rolesFor = person => person ? accessFor(person).roles ?? [person.role] : [];
   const officeRolesFor = (person, config = office, hrRole) => pluginRolesFor(person,
     person && (directory.access(person.id).roles ?? [person.role]), config, hrRole);
+  function boardRolesFor(person) {
+    if (office && !officeRolesFor(person).boss) return [];
+    const configured = configuredOfficeRoles(person, office).boss;
+    return configured ? [configured === 'hr' ? 'hr_admin' : 'boss'] : rolesFor(person);
+  }
   const list = ({ includeCustomers = true, includeDismissed = false, tenantId } = {}) => {
     const counts = includeCustomers ? Map.groupBy(storage.listCustomers(), row => row.owner_id) : null;
     return members({ includeDismissed }).filter(row => tenantId === undefined || row.feishu_tenant === tenantId)
@@ -63,6 +69,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
         const time = new Date(now()).toISOString();
         db.prepare("UPDATE people SET role = 'admin', updated_at = ? WHERE id = ?").run(time, id);
         db.prepare('DELETE FROM people_access WHERE person_id = ?').run(id);
+        revokeMobilePerson(storage, id);
         auditPerson(db, id, id, 'role', time, { from: person.role, to: 'admin', bootstrap: true });
       });
       if (wecomBindingStatus(person) !== 'verified') directory.setBindingStatus(id, id, 'verified', { manual: true, teamOwner: true });
@@ -80,13 +87,14 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
       const key = hash(token);
       const at = now();
       const limits = sessionLimits.get(id);
-      const existing = (records.get(id)?.sessions ?? []).filter(item => activeSession(item, at, limits)).slice(-7);
+      const account = records.get(id);
+      const existing = (account?.sessions ?? []).filter(item => activeSession(item, at, limits)).slice(-7);
       sessionLimits.set(id, { ...Object.fromEntries(existing.filter(item => limits?.[item.key])
         .map(item => [item.key, limits[item.key]])), [key]: at + maxSessionSeconds * 1000 });
       const revokedDuringLogin = issuedAtEpoch != null && storage.read(db => db.prepare(
         "SELECT 1 FROM people_events WHERE person_id=? AND type='sales-disable' AND id>? LIMIT 1").get(id, issuedAtEpoch));
       const salesEpoch = revokedDuringLogin ? -1 : directory.get(id).sales_epoch;
-      records.set(id, { sessions: [...existing, { key, identity, ...(salesEpoch && { salesEpoch }), until: at + sessionSeconds * 1000,
+      records.set(id, { ...account, sessions: [...existing, { key, identity, ...(salesEpoch && { salesEpoch }), until: at + sessionSeconds * 1000,
         method: 'feishu' }] });
       return cookie(token, maxSessionSeconds, secure);
     });
@@ -250,7 +258,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   function logout(session, secure) {
     if (session) transaction(() => {
       const id = session.person.id;
-      records.update(id, row => row && ({ ...row, sessions: row.sessions.filter(item => item.key !== session.key) }));
+      records.update(id, row => row?.sessions && ({ ...row, sessions: row.sessions.filter(item => item.key !== session.key) }));
       sessionLimits.update(id, row => {
         if (!row) return;
         delete row[session.key];
@@ -274,16 +282,17 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     });
   }
 
-  function credentialEpoch(id) {
+  function credentialEpoch(id, { mobile = false } = {}) {
     if (!directory) return null;
     return storage.read(db => db.prepare(`SELECT coalesce((SELECT max(id) FROM people_events
-      WHERE person_id = p.id AND json_extract(detail, '$.credentialsRevoked') = 1), 0) AS epoch
-      FROM people p WHERE p.id = ? AND p.status = 'active'`).get(id)?.epoch ?? null);
+      WHERE person_id = p.id AND json_extract(detail, '$.credentialsRevoked') = 1
+        AND (? = 0 OR json_extract(detail, '$.mobileBindingOnly') IS NOT 1)), 0) AS epoch
+      FROM people p WHERE p.id = ? AND p.status = 'active'`).get(Number(mobile), id)?.epoch ?? null);
   }
   const loginWatermark = () => directory && storage.read(db =>
     db.prepare('SELECT coalesce(max(id), 0) AS epoch FROM people_events').get().epoch);
 
-  return { list, members, rolesFor, officeRolesFor, setTeamOwner, teamSession, loginCompanyFeishu, linkWeCom, manage,
+  return { list, members, rolesFor, officeRolesFor, boardRolesFor, setTeamOwner, teamSession, loginCompanyFeishu, linkWeCom, manage,
     salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson), memberName,
     collectionMembers, logout, directory, requireAdmin, requirePermission, currentSession, currentSalesSession, credentialEpoch, loginWatermark, setSalesView };
 }

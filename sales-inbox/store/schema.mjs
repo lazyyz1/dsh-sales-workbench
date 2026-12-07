@@ -82,6 +82,43 @@ export function ensureSessionIndex(db) {
   });
 }
 
+export function ensureMobileSessionIndex(db) {
+  const name = 'mobile-session-index-v1';
+  const completed = db.prepare('SELECT 1 FROM workbench_migrations WHERE name = ?');
+  if (completed.get(name)) return;
+  immediate(db, () => {
+    if (completed.get(name)) return;
+    const selectSessions = (doc, source = '') => `SELECT s.value ->> '$.tokenHash', ${doc}.key, s.value ->> '$.bindingId'
+      FROM ${source}json_each(${doc}.body, '$.mobileSessions') s
+      WHERE ${doc}.namespace = 'sales-accounts' AND s.type = 'object' AND json_type(s.value, '$.tokenHash') = 'text'`;
+    db.exec(`CREATE TABLE mobile_session_index (
+        token_hash TEXT PRIMARY KEY, person_id TEXT NOT NULL, binding_id INTEGER
+      ) WITHOUT ROWID;
+      CREATE INDEX mobile_session_person ON mobile_session_index(person_id);
+      CREATE TABLE mobile_session_denials (
+        token_hash TEXT PRIMARY KEY, expires_at INTEGER NOT NULL, code TEXT NOT NULL
+      ) WITHOUT ROWID;
+      CREATE INDEX mobile_denial_expiry ON mobile_session_denials(expires_at);
+      CREATE TRIGGER mobile_session_insert AFTER INSERT ON documents WHEN NEW.namespace = 'sales-accounts'
+      BEGIN
+        DELETE FROM mobile_session_index WHERE person_id = NEW.key;
+        INSERT INTO mobile_session_index ${selectSessions('NEW')};
+      END;
+      CREATE TRIGGER mobile_session_update AFTER UPDATE ON documents
+        WHEN OLD.namespace = 'sales-accounts' OR NEW.namespace = 'sales-accounts'
+      BEGIN
+        DELETE FROM mobile_session_index WHERE OLD.namespace = 'sales-accounts' AND person_id = OLD.key;
+        INSERT INTO mobile_session_index ${selectSessions('NEW')};
+      END;
+      CREATE TRIGGER mobile_session_delete AFTER DELETE ON documents WHEN OLD.namespace = 'sales-accounts'
+      BEGIN
+        DELETE FROM mobile_session_index WHERE person_id = OLD.key;
+      END;
+      INSERT INTO mobile_session_index ${selectSessions('d', 'documents d, ')};`);
+    db.prepare('INSERT INTO workbench_migrations VALUES (?, ?)').run(name, new Date().toISOString());
+  });
+}
+
 export function ensureCrmFollowIndex(db) {
   const name = 'crm-v2-follow-index-v1';
   const completed = db.prepare('SELECT 1 FROM workbench_migrations WHERE name = ?');
