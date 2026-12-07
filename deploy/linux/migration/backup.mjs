@@ -1,11 +1,11 @@
-import { chmodSync, mkdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
+import { chmodSync, existsSync, mkdirSync, rmdirSync, unlinkSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import { acquireSchedulerLease } from '../../../sales-inbox/core/scheduler.mjs';
-import { databaseFiles, inspectDatabase, invoked, manifestName, regularFile } from './verify.mjs';
+import { databaseFiles, inspectDatabase, invoked, manifestName, optionalDatabaseFiles, regularFile } from './verify.mjs';
 
 export function discardBackup(folder) {
-  for (const name of [manifestName, ...databaseFiles.flatMap(file => [file, file + '-journal', file + '-wal', file + '-shm'])]) {
+  for (const name of [manifestName, ...databaseFiles, ...optionalDatabaseFiles].flatMap(file => [file, file + '-journal', file + '-wal', file + '-shm'])) {
     try { unlinkSync(join(folder, name)); } catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   rmdirSync(folder);
@@ -16,7 +16,8 @@ export async function backupWorkbench(source, output) {
   mkdirSync(output, { mode: 0o700 });
   try {
     const databases = {};
-    for (const file of databaseFiles) {
+    for (const file of [...databaseFiles, ...optionalDatabaseFiles.filter(name => existsSync(join(source, name)))]) {
+      regularFile(join(source, file));
       const target = join(output, file);
       const db = new DatabaseSync(join(source, file), { readOnly: true });
       try { await backup(db, target); } finally { db.close(); }

@@ -35,7 +35,7 @@ export async function inspectDatabase(path) {
   } finally { db.close(); }
 }
 
-export async function verifyBackup(folder) {
+export function readBackupManifest(folder) {
   const path = join(folder, manifestName);
   regularFile(path);
   const manifest = JSON.parse(readFileSync(path, 'utf8'));
@@ -45,6 +45,11 @@ export async function verifyBackup(folder) {
       Object.keys(manifest.databases).some(file => !databaseFiles.includes(file) && !optionalDatabaseFiles.includes(file))) {
     throw new Error('Invalid backup manifest');
   }
+  return manifest;
+}
+
+export async function verifyBackup(folder) {
+  const manifest = readBackupManifest(folder);
   for (const filename of Object.keys(manifest.databases)) {
     const saved = manifest.databases[filename];
     if (!saved || !/^[a-f0-9]{64}$/.test(saved.sha256 || '')) throw new Error('Missing backup entry: ' + filename);

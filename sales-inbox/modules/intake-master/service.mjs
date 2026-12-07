@@ -7,7 +7,7 @@ import { createWeComContactApi } from '../../wecom-contact-api.mjs';
 import { relationKey, validWeComId, WECOM_DELETE_TRANSFER_SOURCE } from '../shared/contracts.mjs';
 import { openIntakeDatabase } from './schema.mjs';
 import { createIntakeStore } from './store.mjs';
-import { createIntakePublisher } from './publisher.mjs';
+import { createIntakePublisher, isFeishuWrite } from './publisher.mjs';
 
 // Standalone deployments can store env:NAME references. Hosts can inject their own unsealer.
 function environmentSecret(reference) {
@@ -18,28 +18,44 @@ function environmentSecret(reference) {
 
 export function createIntakeMasterService({ dataDir = 'data', dbFile = join(dataDir, 'intake-master.sqlite'),
   fetchImpl = fetch, createWeComApi, createFeishuClient, forwardDirectoryEvent, isUniquePublisher,
-  decryptSecret = environmentSecret, now = Date.now, logger = console } = {}) {
+  requestIntervalMs = 100, decryptSecret = environmentSecret, now = Date.now, logger = console } = {}) {
   if (dbFile !== ':memory:') mkdirSync(dirname(dbFile), { recursive: true });
   const db = openIntakeDatabase(dbFile);
   const store = createIntakeStore(db, { now });
+  async function feishuFor(corp, { beforeRequest }) {
+    const client = createFeishuApi({ appId: corp.feishu_app_id, now,
+      appSecret: await decryptSecret(corp.feishu_app_secret_enc, corp.corp_id),
+      async fetchImpl(url, options) {
+        await beforeRequest(isFeishuWrite(new URL(url).pathname, options?.method));
+        return fetchImpl(url, options);
+      },
+    });
+    return { authorized: client.authorized, guardsTransport: true };
+  }
   const publisher = createIntakePublisher({ store, now, logger, isUniquePublisher,
-    createFeishuClient: createFeishuClient ?? (async (corp, { beforeRequest }) => createFeishuApi({
-      appId: corp.feishu_app_id, appSecret: await decryptSecret(corp.feishu_app_secret_enc, corp.corp_id), now,
-      fetchImpl: async (...args) => { await beforeRequest(); return fetchImpl(...args); },
-    })) });
+    createFeishuClient: createFeishuClient ?? feishuFor });
   const members = new Map();
   const clients = new Map();
   const scans = new Map();
   const nextPoll = new Map();
+  const failures = new Map();
   let timer, forwarding, publishing;
 
   async function apiFor(corp) {
     const previous = clients.get(corp.corp_id);
-    if (previous?.corp === corp.secret_enc && previous.agent === corp.agent_id) return previous.api;
+    if (previous && previous.corp === corp.secret_enc && previous.agent === corp.agent_id) return previous.api;
     const api = createWeComApi ? await createWeComApi(corp) :
       createWeComContactApi({ corpId: corp.corp_id, secret: await decryptSecret(corp.secret_enc, corp.corp_id) }, { fetchImpl, now });
-    clients.set(corp.corp_id, { corp: corp.secret_enc, agent: corp.agent_id, api });
-    return api;
+    let nextRequestAt = 0;
+    async function throttled(method, ...args) {
+      const delay = nextRequestAt - Date.now();
+      if (delay > 0) await new Promise(resolve => setTimeout(resolve, delay));
+      nextRequestAt = Date.now() + requestIntervalMs;
+      return api[method](...args);
+    }
+    const limited = { get: (...args) => throttled('get', ...args), detail: id => throttled('detail', id) };
+    clients.set(corp.corp_id, { corp: corp.secret_enc, agent: corp.agent_id, api: limited });
+    return limited;
   }
 
   async function memberInfo(api, corpId, userId) {
@@ -53,26 +69,25 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
       followNameSnapshot = user.name?.trim() || userId;
       const department = user.main_department || user.department?.[0];
       if (department) deptName = (await api.get('/department/get', { id: department })).department?.name;
-    } catch {
-      // A contact-only application can lack directory or department permissions.
+    } catch (error) {
+      // A contact-only application can lack permanent directory or department permissions.
+      if (![48002, 301002, 60011].includes(error.code)) throw error;
     }
     const profile = { followNameSnapshot, deptName };
+    for (const [id, entry] of members) if (entry.until <= now()) members.delete(id);
+    if (!members.has(key) && members.size >= 500) members.delete(members.keys().next().value);
     members.set(key, { until: now() + 30 * 60_000, profile });
     return profile;
   }
 
   async function addedDetails(api, corpId, externalId, userId, requireTime) {
-    const [detail, profile] = await Promise.all([
-      api.detail(externalId).catch(error => {
-        if (requireTime) throw error;
-        return null;
-      }), memberInfo(api, corpId, userId),
-    ]);
+    const detail = await api.detail(externalId);
+    const profile = await memberInfo(api, corpId, userId);
     const follow = detail?.follows?.find(f => f.userid === userId);
     const seconds = Number(follow?.createtime);
     const enteredAt = Number.isSafeInteger(seconds) && seconds > 0 ? new Date(seconds * 1000).toISOString() : undefined;
     if (requireTime && !enteredAt) throw new Error('轮询未取得该跟进关系的添加时间');
-    return { ...profile, customerName: detail?.name, enteredAt, addWay: follow?.add_way, stateCode: follow?.state || detail?.state };
+    return { ...profile, remark: follow?.remark, customerName: detail?.name, enteredAt, addWay: follow?.add_way, stateCode: follow?.state || detail?.state };
   }
 
   async function handleWeComCallback(request, pathCorpId) {
@@ -96,18 +111,15 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
     const { id, memberId, externalId, occurred, source } = event;
     if (event.type === 'delete_user') {
       store.enqueueDirectoryEvent({ eventId: id, corpId, eventType: event.type, memberId, occurred, payload: event });
+      void drainDirectoryQueue().catch(error => logger.warn?.('离职事件转发失败', error.message));
       return ack;
     }
-    const type = { add_external_contact: 'added', del_follow_user: 'deleted_by_customer', transfer_fail: 'transfer_fail',
+    const type = { edit_external_contact: 'profile_edit', add_external_contact: 'added', del_follow_user: 'deleted_by_customer', transfer_fail: 'transfer_fail',
       del_external_contact: source === WECOM_DELETE_TRANSFER_SOURCE ? 'transfer_deleted' : 'deleted_by_staff' }[event.type];
     if (!type) return ack;
-    let details;
-    if (type === 'added') {
-      try { details = await addedDetails(await apiFor(corp), corpId, externalId, memberId, false); }
-      catch { details = { followNameSnapshot: memberId }; }
-    }
-    store.recordRelationEvent({ ...details, eventKey: id, corpId, externalId, followUserId: memberId, type, source,
-      stateCode: event.state || details?.stateCode, occurredAt: occurred * 1000 });
+    store.recordRelationEvent({ eventKey: id, corpId, externalId, followUserId: memberId, type, source,
+      needsEnrichment: type === 'added' || type === 'profile_edit', customerName: event.name,
+      stateCode: event.state, occurredAt: occurred * 1000 });
     return ack;
   }
 
@@ -139,10 +151,45 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
     store.finishScan(corpId, start, seen, additions);
     return { observed: seen.size };
   }
-  function pollCorp(id) {
-    if (!scans.has(id)) scans.set(id, scan(id).finally(() => scans.delete(id)));
-    return scans.get(id);
+  async function enrich(corpId) {
+    const rows = store.pendingEnrichment(corpId);
+    if (!rows.length) return;
+    const corp = store.getCorp(corpId);
+    if (corp?.status !== 'active') return;
+    const api = await apiFor(corp);
+    let failure;
+    for (const row of rows) {
+      try {
+        const details = await addedDetails(api, corpId, row.external_userid, row.follow_userid, false);
+        store.applyEnrichment(row, details);
+      } catch (error) { failure = error; }
+    }
+    if (failure) throw failure;
   }
+
+  function batch(id, scanFirst) {
+    const active = scans.get(id);
+    if (active) {
+      if (scanFirst && !active.scanFirst) return active.promise.then(() => batch(id, true));
+      return active.promise;
+    }
+    if (failures.get(id)?.nextPollAllowedAt > now()) return Promise.resolve({ deferred: true });
+    const promise = (async () => {
+      const result = scanFirst && await scan(id);
+      await enrich(id);
+      failures.delete(id);
+      return result;
+    })().catch(error => {
+      const consecutiveFailures = (failures.get(id)?.consecutiveFailures || 0) + 1;
+      failures.set(id, { consecutiveFailures, nextPollAllowedAt: now() + Math.min(600_000, 1000 * 2 ** Math.min(10, consecutiveFailures - 1)) });
+      throw error;
+    }).finally(() => scans.delete(id));
+    scans.set(id, { scanFirst, promise });
+    return promise;
+  }
+  const pollCorp = id => batch(id, true);
+  const enrichPending = id => id === undefined
+    ? Promise.all(store.listCorps({ activeOnly: true }).map(corp => batch(corp.corp_id, false))) : batch(id, false);
 
   function drainDirectoryQueue(limit = 50) {
     forwarding ??= (async () => {
@@ -150,6 +197,7 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
       for (const row of store.listDueDirectoryEvents(limit)) {
         try {
           const result = await forwardDirectoryEvent({ ...JSON.parse(row.payload_json), id: row.event_id, type: row.event_type,
+            eventId: row.event_id, eventType: row.event_type, userid: row.member_id, occurredAt: row.occurred,
             corpId: row.corp_id, memberId: row.member_id, occurred: row.occurred });
           if (result === false || result?.ok === false) throw new Error('宿主未确认离职事件');
           store.markDirectoryEvent(row.event_id, { ok: true });
@@ -175,8 +223,10 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
   function start() { timer ??= setInterval(tick, 1000).unref(); }
   async function close() {
     clearInterval(timer);
-    await Promise.allSettled([publishing, forwarding, ...scans.values()]);
+    await Promise.allSettled([publishing, forwarding, ...Array.from(scans.values(), entry => entry.promise)]);
     db.close();
   }
-  return { store, publisher, handleWeComCallback, pollCorp, drainDirectoryQueue, health: store.health, start, close };
+  return { store, publisher, handleWeComCallback, pollCorp, enrichPending, drainDirectoryQueue, drainHostForwardQueue: drainDirectoryQueue,
+    hasForwarder: () => typeof forwardDirectoryEvent === 'function',
+    setForwarder(handler) { forwardDirectoryEvent = handler; }, health: store.health, start, close };
 }

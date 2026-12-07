@@ -31,7 +31,26 @@ async function callbackBody(req) {
   return Buffer.concat(chunks);
 }
 
-export function createIntakeMasterHttpServer({ service, internalToken, host = '127.0.0.1', port = 0 }) {
+export function createIntakeMasterHttpServer({ service, internalToken, internalSecret = process.env.DSH_SALES_INTAKE_INTERNAL_SECRET ?? internalToken,
+  hostForwardUrl = process.env.DSH_SALES_HOST_FORWARD_URL, forwardDirectoryEvent, takeoverMode, allowNoForwarder = false,
+  host = '127.0.0.1', port = 0 }) {
+  if (forwardDirectoryEvent) service.setForwarder(forwardDirectoryEvent);
+  else if (hostForwardUrl) {
+    if (!internalSecret) throw new Error('hostForwardUrl requires internalSecret');
+    service.setForwarder(async ({ eventId, corpId, userid, eventType, occurredAt }) => {
+      const response = await fetch(hostForwardUrl, { method: 'POST', redirect: 'error', signal: AbortSignal.timeout(10_000),
+        headers: { 'content-type': 'application/json', 'x-dsh-intake-secret': internalSecret },
+        body: JSON.stringify({ eventId, corpId, userid, eventType, occurredAt }) });
+      if (!response.ok) throw new Error('宿主转发 HTTP ' + response.status);
+      const ack = await response.json();
+      if (ack?.ok !== true || ack.eventId !== eventId) throw new Error('宿主未确认离职事件');
+      return ack;
+    });
+  }
+  const callbackConfigured = service.store.listCorps({ activeOnly: true }).some(c => c.callback_token_enc && c.aes_key_enc);
+  if ((takeoverMode ?? callbackConfigured) && !service.hasForwarder() && !allowNoForwarder) {
+    throw new Error('Callback takeover requires a directory forwarder or hostForwardUrl');
+  }
   const expected = typeof internalToken === 'string' && internalToken.length ? digest(internalToken) : null;
   const server = createServer(async (req, res) => {
     try {
@@ -41,12 +60,16 @@ export function createIntakeMasterHttpServer({ service, internalToken, host = '1
         const token = req.headers['x-intake-token'];
         if (!loopback(req.socket.remoteAddress) || !expected || typeof token !== 'string' ||
           !timingSafeEqual(expected, digest(token))) throw new RequestError(403, '禁止访问');
-        const cursor = numberParam(url.searchParams, 'cursor', 0, 0, Number.MAX_SAFE_INTEGER);
+        const cursor = numberParam(url.searchParams, url.searchParams.has('after_seq') ? 'after_seq' : 'cursor', 0, 0, Number.MAX_SAFE_INTEGER);
         const limit = numberParam(url.searchParams, 'limit', 100, 1, 1000);
-        response = Response.json(service.store.listEventsSince(cursor, limit));
+        const checkpointSeq = numberParam(url.searchParams, 'checkpoint_seq', cursor, 0, Number.MAX_SAFE_INTEGER);
+        response = Response.json(service.store.listEventsAfter(cursor, limit, { checkpointSeq }));
       } else if (url.pathname === '/health' && req.method === 'GET') {
         response = Response.json(service.health());
       } else if (url.pathname === wecomEventPath || url.pathname.startsWith(wecomEventPath + '/')) {
+        if (takeoverMode !== false && !allowNoForwarder && !service.hasForwarder()) {
+          throw new RequestError(503, '回调接管缺少宿主转发配置');
+        }
         const id = url.pathname === wecomEventPath ? undefined : url.pathname.slice(wecomEventPath.length + 1);
         if (id !== undefined && !validWeComId(id)) throw new RequestError(404, '主体路径无效');
         if (!['GET', 'POST'].includes(req.method)) throw new RequestError(405, '不支持的操作方式');
@@ -71,6 +94,7 @@ export function createIntakeMasterHttpServer({ service, internalToken, host = '1
 if (import.meta.main) {
   const service = createIntakeMasterService({ dataDir: process.env.INTAKE_DATA_DIR, dbFile: process.env.INTAKE_DB_FILE });
   const server = createIntakeMasterHttpServer({ service, internalToken: process.env.INTAKE_INTERNAL_TOKEN,
+    takeoverMode: process.argv.includes('--takeover') || undefined,
     host: process.env.INTAKE_HOST || '127.0.0.1', port: Number(process.env.INTAKE_PORT || 8091) });
   const address = await server.start();
   console.log('客资服务已监听', address.address, address.port);

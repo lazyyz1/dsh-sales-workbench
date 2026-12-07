@@ -1,5 +1,12 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
+import { createArchiveServices } from '../sales-inbox/core/archive.mjs';
+import { createCollectorAssistant } from '../sales-inbox/collector/assistant.mjs';
+import { createEmployeeCollectionStatus } from '../sales-inbox/employee-collection-status.mjs';
 import { createCipheriv, createHash } from 'node:crypto';
 import { createWeComCallback } from '../sales-inbox/wecom-callback.mjs';
 import { contactImport } from '../sales-inbox/wecom-contact-api.mjs';
@@ -181,4 +188,52 @@ test('an onboard batch rechecks company policy before writing', async () => {
   await assert.rejects(routes.deviceRoute(post('onboard', { payload })),
     { status: 409, code: disabledCollector.code, message: disabledCollector.error });
   assert.equal(writes, 1);
+});
+
+test('disabled legacy cookie reads, imports, collection reports and archive actions refuse collection', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'collector-disabled-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const isCollectorEnabled = () => false;
+  const expected = { code: 'COLLECTOR_DISABLED', error: '本机企微采集已停用' };
+  const local = createLocalWeComChats(root, { isCollectorEnabled });
+  const actor = { tenant: 'company', employee: 'seller', owner: 'seller' };
+  const confirm = () => post('confirm', { source: 'a'.repeat(64) });
+  const status = createEmployeeCollectionStatus(root, { isCollectorEnabled });
+  const archive = createArchiveServices({ isCollectorEnabled, fetchImpl: () => assert.fail('collection started') });
+  for (const response of [await local.onboard(confirm(), actor), await local.onboard(new Request(deviceUrl), actor),
+    await local.receive(confirm(), actor), await status.receive(confirm(), actor),
+    await archive.handleAction({ action: 'archive-collect' })]) {
+    assert.equal(response.status, 409);
+    assert.deepEqual(await response.json(), expected);
+  }
+  assert.deepEqual(await archive.collectLeadChanges([]), { disabled: true, status: 409, ...expected });
+  let checks = 0;
+  const race = createLocalWeComChats(root, { isCollectorEnabled: () => ++checks === 1 });
+  assert.equal((await race.onboard(confirm(), actor)).status, 409);
+  const enabled = createLocalWeComChats(root);
+  assert.deepEqual(await (await enabled.onboard(new Request(deviceUrl), actor)).json(), { source: null });
+});
+
+test('real tripped assistant heartbeats acknowledge a disabled v4 policy without sending reports', async t => {
+  const root = mkdtempSync(join(tmpdir(), 'collector-heartbeat-'));
+  t.after(() => rmSync(root, { recursive: true, force: true }));
+  const routes = fixture({ enabled: false }, { heartbeat: () => row });
+  const actions = [];
+  const device = { origin: 'https://workbench.example', token: 'test', circuitBreaker: { tripped: true, reported: false } };
+  const assistant = createCollectorAssistant({ root, archiveHome: root, device, storage: { async write() {} },
+    async fetchImpl(url, init) {
+      const body = JSON.parse(init.body);
+      actions.push(body.action);
+      const response = await routes.deviceRoute(new Request(url, init));
+      const policy = await response.clone().json();
+      assert.equal(body.circuitOpen, true);
+      assert.equal(policy.circuitAcknowledged, true);
+      assert.equal(policy.syncNow, undefined);
+      return response;
+    },
+  });
+  await assistant.heartbeat();
+  await assistant.heartbeat();
+  assert.deepEqual(actions, ['policy', 'policy']);
+  assert.equal(assistant.status, 'circuit-open');
 });

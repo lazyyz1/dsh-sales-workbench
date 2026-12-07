@@ -4,11 +4,14 @@ import { reply } from './http.mjs';
 import { hostArchiveDisabled } from './runtime-capabilities.mjs';
 import { RequestError } from './request-error.mjs';
 
-export function createArchiveServices({ storage, localChatSources, localWeCom, archiveHome, fetchImpl, hostArchiveCollection = true }) {
+export function createArchiveServices({ storage, localChatSources, localWeCom, archiveHome, fetchImpl, isCollectorEnabled = () => true, hostArchiveCollection = true }) {
+  const collectorDisabled = { code: 'COLLECTOR_DISABLED', error: '本机企微采集已停用' };
   async function collectLeadChanges(leads) {
+    if (!isCollectorEnabled()) return { disabled: true, status: 409, ...collectorDisabled };
     if (!hostArchiveCollection) return hostArchiveDisabled;
     const drafts = structuredClone(leads);
     const result = await syncChats({ leads: drafts, archiveHome, fetchImpl, allowedSourceIds: localChatSources() });
+    if (!isCollectorEnabled()) return { disabled: true, status: 409, ...collectorDisabled };
     for (const [index, draft] of drafts.entries()) {
       const previous = leads[index];
       if (JSON.stringify(draft.profile) === JSON.stringify(previous.profile)) continue;
@@ -51,6 +54,7 @@ export function createArchiveServices({ storage, localChatSources, localWeCom, a
     }],
   ];
   async function handleAction(body) {
+    if (body.action === 'archive-collect' && !isCollectorEnabled()) return reply(409, collectorDisabled);
     if (!hostArchiveCollection && ['archive-collect', 'archive-export'].includes(body.action)) {
       return reply(409, hostArchiveDisabled);
     }

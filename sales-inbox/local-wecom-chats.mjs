@@ -166,8 +166,9 @@ export function openLocalWeComDatabase(filename) {
   }
 }
 
-export function createLocalWeComChats(folder, { trackDossier = false, corpId = () => '', leadBusy = () => false,
+export function createLocalWeComChats(folder, { isCollectorEnabled = () => true, trackDossier = false, corpId = () => '', leadBusy = () => false,
   now = Date.now, storage, onClaimChanged, coveragePeople = () => [] } = {}) {
+  const disabled = () => problem(409, 'COLLECTOR_DISABLED', '本机企微采集已停用');
   const unified = storage && !storage.readOnly ? storage : null;
   const filename = storage?.sqlite ? storage.filename : unified?.filename || join(folder, 'employee-wecom-chats.sqlite');
   const readFile = (name, fallback) => storage ? storage.readFile(name, fallback) : readIdentityJson(join(folder, name), fallback);
@@ -384,6 +385,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   }
 
   async function receive(request, context, leadsFor) {
+    if (!isCollectorEnabled()) return disabled();
     const actor = actorId(context);
     if (hasAllScope(context)) return reply({ error: '请使用负责此客户的销售账号' }, 403);
     if (typeof context !== 'string') return reply(obsoleteCollector, 426);
@@ -398,6 +400,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     const db = open();
     try {
       db.exec('BEGIN IMMEDIATE');
+      if (!isCollectorEnabled()) return disabled();
       withDatabase(db, () => assertActorCurrent(context));
       const lead = withDatabase(db, () => leadsFor(actor).find(row => row.id === body.leadId && row.wecom));
       if (!lead) return reply({ error: '找不到你负责的这位企微客户' }, 404);
@@ -424,6 +427,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
   }
 
   async function onboard(request, actor, leadsFor) {
+    if (!isCollectorEnabled()) return disabled();
     if (!actor.tenant || !actor.employee || !actor.owner || hasAllScope(actor) || actor.owner === 'manager') {
       return reply({ error: '请使用公司的销售账号' }, 403);
     }
@@ -445,6 +449,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
       const db = open();
       try {
         db.exec('BEGIN IMMEDIATE');
+        if (!isCollectorEnabled()) return disabled();
         const authorized = withDatabase(db, () => actor.assertCurrent?.());
         if (actor.deviceId && (!authorized?.row.verifiedState || authorized.row.verifiedUntil <= now() || authorized.row.verifiedSource !== body.source)) {
           return reply({ error: '请登录你自己的企业微信' }, 403);
@@ -485,6 +490,7 @@ export function createLocalWeComChats(folder, { trackDossier = false, corpId = (
     const db = open();
     try {
       db.exec('BEGIN IMMEDIATE');
+      if (!isCollectorEnabled()) return disabled();
       const authorized = withDatabase(db, () => actor.assertCurrent?.());
       if (actor.deviceId && (!authorized?.row.verifiedState || authorized.row.verifiedUntil <= now() || authorized.row.verifiedSource !== body.source)) {
         return problem(403, 'VERIFICATION_EXPIRED', '请重新核对本机企业微信账号');

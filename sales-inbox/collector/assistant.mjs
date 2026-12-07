@@ -62,6 +62,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
   const deviceJitter = Number.isFinite(jitterMs) ? jitterMs
     : (parseInt((device.installation || '0').replace(/[^0-9a-f]/gi, '').slice(0, 6) || '0', 16) % 120) * 1000;
   let stopped = false;
+  let collectorDisabled = false;
   let serverCircuitOpen = false;
   let circuitBreakerEnabled = true;
   let approvedWeComVersions = new Set();
@@ -197,7 +198,7 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
 
   async function reportCircuit() {
     const breaker = device.circuitBreaker;
-    if (!breaker?.tripped || breaker.reported === true) return;
+    if (collectorDisabled || !breaker?.tripped || breaker.reported === true) return;
     if (!circuitReport) {
       circuitReport = (async () => {
         const receipt = await report('circuit-open', {
@@ -361,7 +362,9 @@ export function createCollectorAssistant({ root, archiveHome, device, storage, v
       ...(device.circuitBreaker?.tripped && { circuitOpen: true }),
     }, 4000);
     if (recovering) recoverIdle = false;
+    collectorDisabled = result?.enabled === false;
     await applyCircuitPolicy(result);
+    if (collectorDisabled) return result;
     const receipt = await reportCircuit();
     if (typeof receipt?.circuitOpen === 'boolean') await applyCircuitPolicy(receipt);
     return device.revoked ? null : result;

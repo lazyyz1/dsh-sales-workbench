@@ -45,7 +45,7 @@ function formatNotice(lead, url) {
   ].join('\n');
 }
 
-export function createNewFriendNotices({ storage, readConfig, loadLeads, recordLink, send, route = () => '', ownerEligible = () => true,
+export function createNewFriendNotices({ storage, readConfig, loadLeads, recordLink, send, isManagedByIntakeMaster = () => false, route = () => '', ownerEligible = () => true,
   now = Date.now, onError = () => {} }) {
   const records = storage.doc(newFriendNoticeLedger);
   let running = false;
@@ -109,7 +109,7 @@ export function createNewFriendNotices({ storage, readConfig, loadLeads, recordL
         const current = config();
         if (stopped() || !current || current.chatId !== active.chatId ||
             current.cutoff !== active.cutoff || current.targetKey !== active.targetKey) break;
-        if (!eligible(lead, active.cutoff) || closed(records.get(lead.id)?.status) || !ownerEligible(lead)) continue;
+        if (isManagedByIntakeMaster(lead, active) || !eligible(lead, active.cutoff) || closed(records.get(lead.id)?.status) || !ownerEligible(lead)) continue;
         const lineChat = route(lead);
         const chatId = validChatId(lineChat) ? lineChat : active.chatId;
         if (!validChatId(chatId)) continue;

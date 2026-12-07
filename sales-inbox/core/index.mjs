@@ -71,7 +71,9 @@ import { createPlatformRegistry } from '../platform/registry.mjs';
 import { createHttpDepartmentManifest } from '../platform/department-http-provider.mjs';
 import { salesManifest } from '../platform/sales.mjs';
 import { staticAsset } from './http.mjs';
-import { publicHttpsOrigin } from './trusted-web.mjs';
+import { createHash, timingSafeEqual } from 'node:crypto';
+import { validWeComId } from '../wecom-leads.mjs';
+import { publicHttpsOrigin, requestPeer } from './trusted-web.mjs';
 import { createBusinessProfile, defaultBusinessProfile } from '../business-profile.mjs';
 import { dateInTimezone, instantForDate } from '../business-clock.mjs';
 import { createBehaviorQuality } from '../behavior-quality.mjs';
@@ -281,7 +283,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     return firstBackfill.dailyAllowed(companyIdentity()?.tenantKey, person, date, dateFor,
       hostArchiveCollection, () => dailyCollection(person)?.paired === true);
   }
-  const localWeCom = createLocalWeComChats(folder, {
+  const ownedCorps = new Set(config.intakeMaster?.ownedCorpIds ?? []);
+  const isManagedByIntakeMaster = lead => ownedCorps.has(lead.wecom?.corpId);
+  const isCollectorEnabled = () => readSyncConfig().collector?.enabled !== false;
+  const localWeCom = createLocalWeComChats(folder, { isCollectorEnabled,
     storage, now, onClaimChanged: firstBackfill.claimChanged, trackDossier: true, corpId: () => readSyncConfig().corpId,
     leadBusy: id => leadServices.busy(id),
     coveragePeople: () => accounts.members().filter(row => row.feishu_tenant === companyIdentity()?.tenantKey ||
@@ -536,7 +541,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     return { customers: customers.slice(0, 40), pendingLogin, denied };
   }
   // 每天按目标配置的时间由 DeepSeek Harness 填写飞书「客户跟进总表」
-  const aiTable = createAiTableFill({ folder, deferred, load: () => load(), analysis: customerAnalysis, readMessages: analysisMessages, readRecordings: analysisRecordings, gradeView: lead => chatGrading.view(lead),
+  const aiTable = createAiTableFill({ isManagedByIntakeMaster, folder, deferred, load: () => load(), analysis: customerAnalysis, readMessages: analysisMessages, readRecordings: analysisRecordings, gradeView: lead => chatGrading.view(lead),
     settings: feishuTargets.aiTable, feishu: () => feishuTransport.application(), hasModel, now, dateFor, logger,
     firstResponses: (leads, through) => firstResponse.snapshot(leads, through),
     followStatusOf: lead => followStatusOf(lead, chatWorkspace.customerFacts(lead, undefined, historyThrough(lead))), deals,
@@ -836,6 +841,20 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   } });
   const intake = createIntake({ storage, readSyncConfig, leads: leadServices, directory: accounts.directory, offboarding, fetchImpl, now });
   const intakeStatus = () => ({ uploads: leadServices.intakeStatus(), callbacks: intake.status() });
+  async function handleIntakeDirectoryEvent(request) {
+    const secret = config.intakeMaster?.internalSecret ?? sourceEnv.DSH_SALES_INTAKE_INTERNAL_SECRET;
+    const token = request.headers.get('x-dsh-intake-secret');
+    const digest = value => createHash('sha256').update(value).digest();
+    if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(requestPeer(request)) || !secret || !token ||
+        !timingSafeEqual(digest(secret), digest(token))) return reply(403, { error: '禁止访问' });
+    if (request.method !== 'POST') return reply(405, { error: '操作方式不支持' });
+    const event = await request.json().catch(() => null);
+    if (event?.eventType !== 'delete_user' || !validWeComId(event.corpId) || !validWeComId(event.userid) ||
+        typeof event.eventId !== 'string' || !event.eventId.trim() || !Number.isSafeInteger(event.occurredAt) ||
+        event.occurredAt <= 0) return reply(400, { error: '无效的离职事件' });
+    offboarding.wecomDeleted({ corpId: event.corpId, memberId: event.userid, occurred: event.occurredAt, id: event.eventId });
+    return reply(200, { ok: true, eventId: event.eventId });
+  }
   function signedCallback(path) {
     const route = path === directoryEventPath
       ? botEditable() && { methods: ['POST'], bodyLimit: feishuEventBodyLimit, fetch: directoryCallback }
@@ -855,7 +874,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     } };
   }
 
-  const archive = createArchiveServices({ storage, localChatSources, localWeCom, archiveHome, fetchImpl, hostArchiveCollection });
+  const archive = createArchiveServices({ isCollectorEnabled, storage, localChatSources, localWeCom, archiveHome, fetchImpl, hostArchiveCollection });
   const connections = createConnectionRoutes({ configView, load, aiTableStatus: () => aiTableOnly() ? aiTable.status() : null, checkFeishu, notices, intakeStatus, newFriendStatus: () => newFriends.status(), notifySettings, customerAnalysis,
     collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload, fetchImpl, archiveHome, workerHome,
     hostArchiveCollection, syncStatus: legacyDaemon ? undefined : daemon.health, workerPort: config.workerPort, workerLogStatus: config.harnessEntry === false ? daemon.logStatus : undefined });
@@ -953,7 +972,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       return since;
     });
   };
-  const newFriends = createNewFriendNotices({ storage, now, loadLeads: notificationLeads,
+  const newFriends = createNewFriendNotices({ isManagedByIntakeMaster, storage, now, loadLeads: notificationLeads,
     ownerEligible: lead => [lead.owner?.id, lead.wecomOwnerId].filter(Boolean)
       .every(id => !['disabled', 'dismissed', 'placeholder'].includes(accounts.directory?.get(id)?.status)),
     readConfig: () => {
@@ -1216,5 +1235,5 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     workPulseAvailable: Boolean(sourceEnv.WORK_PULSE_CORE_URL && sourceEnv.WORK_PULSE_PROXY_TOKEN), workJournalAvailable: Boolean(journal), now, logger });
   return { routes, start, stop, quiesce, health, office, journal, workPulseBridge, harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),
-    signedCallback, capabilities, staffInstaller, followup, recordings, platform, bossBoardHost };
+    signedCallback, handleIntakeDirectoryEvent, capabilities, staffInstaller, followup, recordings, platform, bossBoardHost };
 }

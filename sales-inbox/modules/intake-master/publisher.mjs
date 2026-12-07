@@ -5,6 +5,11 @@ const fields = new Map([['客户编号', 1], ['客户', 1], ['负责销售', 1],
 const labels = { active: '正常', deleted_by_customer: '客户单删', deleted_by_staff: '销售删除', transferred: '已转接' };
 const ways = { 0: '未知来源', 1: '扫描二维码', 2: '搜索手机号', 3: '名片分享', 4: '群聊',
   5: '手机通讯录', 6: '微信联系人', 8: '第三方应用', 9: '搜索邮箱', 10: '视频号添加' };
+export function isFeishuWrite(path, method = 'GET') {
+  const endpoint = path.split('?')[0];
+  return method !== 'GET' && !endpoint.endsWith('/records/search') && !endpoint.endsWith('/tenant_access_token/internal');
+}
+
 const way = n => ways[n] ?? '企微添加方式 ' + n;
 const businessTime = new Intl.DateTimeFormat('zh-CN', { timeZone: 'Asia/Shanghai', year: 'numeric', month: '2-digit',
   day: '2-digit', hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23' });
@@ -56,27 +61,42 @@ function notice(p, id) {
     ...(p.stateCode ? ['渠道活码 state　' + plain(p.stateCode)] : []), '查看客资　' + url.href].join('\n');
 }
 
-export function createIntakePublisher({ store, createFeishuClient, isUniquePublisher = () => true, now = Date.now, logger = console }) {
+export function createIntakePublisher({ store, createFeishuClient, isUniquePublisher = () => false, now = Date.now, logger = console }) {
   const verified = new Set();
   let draining;
   async function deliver(row) {
     const p = JSON.parse(row.payload_json);
-    async function beforeRequest() {
+    const key = row.op_key, generation = row.leaseGeneration;
+    let firstAttempt = row.first_attempt_at;
+    let started = false;
+    async function beforeRequest(write = false) {
       if (await isUniquePublisher(row.corp_id, row.target_key, row.kind) !== true || store.getCorp(row.corp_id)?.status !== 'active') {
+        store.deferReceipt(key, generation, '当前实例没有此目标的发布权');
         throw new Error('当前实例没有此目标的发布权');
       }
-      if (now() - row.first_attempt_at >= HARD_CONSTRAINTS.feishuIdempotencyWindowMs) throw new Error('飞书幂等窗口已到期');
+      if (!store.ownsLease(key, generation)) throw new Error('发布租约已失效');
+      const at = now();
+      if (firstAttempt != null && at - firstAttempt >= HARD_CONSTRAINTS.feishuIdempotencyWindowMs) {
+        store.markNeedsReview(key, generation);
+        throw new Error('飞书幂等窗口已到期');
+      }
+      if (write && !started) {
+        if (!store.markAttemptStarted(key, generation, at)) throw new Error('发布租约已失效');
+        firstAttempt ??= at;
+        started = true;
+      }
     }
     try {
       let id = store.getCustomerRecordId(row.corp_id, row.customer_id, p.tableKey);
-      if (row.kind === 'group_notice' && !id) {
-        store.markPublishRetry(row.op_key, '等待表格行回执', 10_000);
+      if (row.kind !== 'bitable_create' && !id) {
+        store.deferReceipt(key, generation, '等待表格行回执');
         return;
       }
       await beforeRequest();
       const client = await createFeishuClient(store.getCorp(row.corp_id), { beforeRequest });
       const feishu = async (path, options = {}) => {
-        await beforeRequest();
+        const write = isFeishuWrite(path, options.method);
+        await beforeRequest(write && !client.guardsTransport);
         return client.authorized(path, { ...options, retryLimit: 0 });
       };
       if (row.kind === 'group_notice') {
@@ -84,12 +104,13 @@ export function createIntakePublisher({ store, createFeishuClient, isUniquePubli
           receive_id: row.target_key, msg_type: 'text', uuid: row.idempotency_uuid, content: JSON.stringify({ text: notice(p, id) }),
         } });
         if (!/^om_[A-Za-z0-9_-]+$/.test(data?.message_id ?? '')) throw new Error('飞书未确认群消息');
-        store.markPublishSent(row.op_key, { recordId: id, messageId: data.message_id });
+        store.markPublished(key, generation, { recordId: id, messageId: data.message_id });
         return;
       }
       const target = JSON.stringify([row.corp_id, row.target_key]);
       if (!verified.has(target)) {
         await ensureTableColumns(feishu, p.base, p.table);
+        if (verified.size >= 512) verified.delete(verified.values().next().value);
         verified.add(target);
       }
       const path = tablePath(p.base, p.table);
@@ -104,31 +125,34 @@ export function createIntakePublisher({ store, createFeishuClient, isUniquePubli
           id = recordId(data?.record?.record_id);
         }
       } else {
-        id ||= await findRecord(feishu, path, row.customer_id);
-        if (!id) throw new Error('等待可更新的客户记录');
+        const owner = store.primaryRelation(row.corp_id, row.external_userid);
         // An older retry must carry the newest aggregate state, even after a re-add.
         const latest = store.latestCardUpdate(row);
         const { data } = await feishu(path + '/records/' + encodeURIComponent(id), { method: 'PUT', payload: { fields: {
+          ...(owner && { 负责销售: owner.follow_name_snapshot || owner.follow_userid }),
+          ...(owner && p.profileUpdate && { 客户: owner.customer_name || p.externalId,
+            从哪来: way(owner.add_way), 渠道来源: owner.state_code || '', 加好友时间: Date.parse(owner.entered_at) }),
           好友状态: labels[latest.friendStatus], 流失时间: latest.friendStatus === 'active' ? null : Date.parse(latest.occurredAt),
         } } });
         if (recordId(data?.record?.record_id) !== id) throw new Error('飞书更新回执记录不匹配');
       }
-      store.markPublishSent(row.op_key, { recordId: id });
+      store.markPublished(key, generation, { recordId: id });
     } catch (error) {
-      store.markPublishRetry(row.op_key, error.message);
-      logger.warn?.('客资发布延后', row.kind, row.op_key, error.message);
+      if (store.markRetry(key, generation, error.message)) {
+        logger.warn?.('客资发布延后', row.kind, row.op_key, error.message);
+      }
     }
   }
   function drain(limit = 50) {
     draining ??= (async () => {
       // Claim at dispatch so slow calls do not consume another operation's lease or safety window.
       for (let i = 0; i < limit; i++) {
-        const [row] = store.claimDuePublishes(1);
+        const row = store.claimNextReceipt(now());
         if (!row) break;
         await deliver(row);
       }
     })().finally(() => { draining = undefined; });
     return draining;
   }
-  return { drain };
+  return { drain, runOnce: () => drain(1) };
 }

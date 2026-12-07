@@ -100,7 +100,7 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
       if (!cfg.enabled) {
         // The deployed v4 scheduler checks circuitOpen before starting any kind of collection.
         return json({ interval, enabled: false, backfill: false, circuitOpen: true,
-          circuitScope: 'company', circuitReason: disabledCollector.error });
+          circuitScope: 'company', circuitReason: disabledCollector.error, ...(body.circuitOpen === true && { circuitAcknowledged: true }) });
       }
       const circuit = devices.circuitStatus(row.tenant, row);
       const first = firstBackfill?.policy({ ...auth, row });

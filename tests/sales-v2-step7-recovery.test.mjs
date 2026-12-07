@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { backup, DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { restoreWorkbench } from '../deploy/linux/migration/restore.mjs';
 import { backupWorkbench } from '../deploy/linux/migration/backup.mjs';
 import { databaseFiles, optionalDatabaseFiles, inspectDatabase, verifyBackup } from '../deploy/linux/migration/verify.mjs';
 import { createIntakeEventConsumer } from '../sales-inbox/modules/intake-master/consumer.mjs';
@@ -39,6 +40,10 @@ test('legacy backup verifies unchanged and every declared optional database is v
   const manifest = await backupWorkbench(root, dir);
   assert.deepEqual(await verifyBackup(dir), manifest);
 
+  const old = join(root, 'legacy-restore');
+  assert.deepEqual(await restoreWorkbench(dir, old), manifest);
+  assert.equal(existsSync(join(old, 'intake-master.sqlite')), false);
+
   const name = optionalDatabaseFiles[0];
   const db = open(join('snapshot', name));
   db.exec('CREATE TABLE parent(id INTEGER PRIMARY KEY); CREATE TABLE child(id REFERENCES parent(id))');
@@ -47,7 +52,9 @@ test('legacy backup verifies unchanged and every declared optional database is v
   const save = entries => writeFileSync(join(dir, 'manifest.json'), JSON.stringify({ ...manifest, databases: entries }));
   save(databases);
   assert.deepEqual((await verifyBackup(dir)).databases, databases);
-  save({ ...databases, 'unknown.sqlite': entry });
+  save({ ...databases, '../unknown.sqlite': entry });
+  await assert.rejects(restoreWorkbench(dir, join(root, 'rejected')), /Invalid backup manifest/);
+  assert.equal(existsSync(join(root, 'rejected')), false);
   await assert.rejects(verifyBackup(dir), /Invalid backup manifest/);
   save({ [name]: entry, [databaseFiles[0]]: manifest.databases[databaseFiles[0]] });
   await assert.rejects(verifyBackup(dir), /Invalid backup manifest/);
@@ -78,10 +85,11 @@ function cards(db, store, afterInsert) {
   db.exec('CREATE TABLE IF NOT EXISTS customers(id TEXT PRIMARY KEY)');
   const fetched = [], applied = [];
   const consumer = createIntakeEventConsumer({ db, now,
-    async fetchEvents(cursor) {
+    async fetchEvents({ afterSeq: cursor, checkpointSeq }) {
       assert.equal(db.isTransaction, false);
       fetched.push(cursor);
-      return store.listEventsSince(cursor, 2);
+      assert.equal(checkpointSeq, cursor);
+      return store.listEventsAfter(cursor, 2, { checkpointSeq });
     },
     applyEvent(event, options) {
       assert.equal(db.isTransaction, true);
@@ -222,4 +230,93 @@ test('publisher cutback within 30 seconds preserves the in-flight receipt across
     reply.resolve();
     await service.close();
   }
+});
+
+test('standard three-database backup and restore rotates the staged epoch and preserves the backup', async t => {
+  const { root, open } = workspace(t);
+  for (const name of databaseFiles) open(name).exec('CREATE TABLE sample(id)');
+  const store = master(open('intake-master.sqlite', openIntakeDatabase));
+  add(store, 'one');
+  const snapshot = join(root, 'snapshot');
+  const manifest = await backupWorkbench(root, snapshot);
+  assert.deepEqual(Object.keys(manifest.databases).sort(), [...databaseFiles, ...optionalDatabaseFiles].sort());
+  assert.deepEqual(await verifyBackup(snapshot), manifest);
+  const epochs = new Set([store.getInstanceEpoch()]);
+  for (const dest of ['restore1', 'restore2']) {
+    assert.deepEqual(await restoreWorkbench(snapshot, join(root, dest)), manifest);
+    const restored = master(open(join(dest, 'intake-master.sqlite'), openIntakeDatabase));
+    assert.deepEqual(restored.listEventsAfter().events, store.listEventsAfter().events);
+    epochs.add(restored.getInstanceEpoch());
+  }
+  assert.equal(epochs.size, 3);
+  assert.deepEqual(await verifyBackup(snapshot), manifest);
+});
+
+for (const extra of [false, true]) {
+  test('raw file rollback detects a replaced checkpoint at ' + (extra ? 'higher' : 'equal') + ' watermark', async t => {
+    const { root, open } = workspace(t);
+    const main = open('main.sqlite');
+    let db = open('live.sqlite', openIntakeDatabase);
+    let store = master(db);
+    add(store, 'common');
+    db.close();
+    copyFileSync(join(root, 'live.sqlite'), join(root, 'rollback.sqlite'));
+    db = open('live.sqlite', openIntakeDatabase);
+    store = master(db);
+    const epoch = store.getInstanceEpoch();
+    add(store, 'old2', 'old3');
+    await cards(main, store).syncOnce();
+    db.close();
+    copyFileSync(join(root, 'rollback.sqlite'), join(root, 'live.sqlite'));
+    store = master(open('live.sqlite', openIntakeDatabase));
+    add(store, 'new2', 'new3', ...(extra ? ['new4'] : []));
+    assert.equal(store.getInstanceEpoch(), epoch);
+    const consumer = cards(main, store);
+    await consumer.syncOnce();
+    assert.deepEqual(consumer.fetched, [3, 0, 2]);
+    assert.deepEqual(consumer.applied, extra ? ['new2', 'new3', 'new4'] : ['new2', 'new3']);
+    assert.equal(consumer.state().last_event_key, extra ? 'new4' : 'new3');
+  });
+}
+
+test('consumer derives an absent customerId and rejects a mismatched supplied id', async t => {
+  const { open } = workspace(t);
+  const store = master(open('master.sqlite', openIntakeDatabase));
+  add(store, 'one', 'two');
+  const applied = [];
+  const consumer = createIntakeEventConsumer({ db: open('main.sqlite'),
+    fetchEvents({ afterSeq, checkpointSeq, limit }) {
+      const page = store.listEventsAfter(afterSeq, limit, { checkpointSeq });
+      for (const e of page.events) {
+        if (e.seq === 1) delete e.customerId;
+        else e.customerId = 'wrong';
+      }
+      return page;
+    },
+    applyEvent: event => applied.push(event.customerId),
+  });
+  await assert.rejects(consumer.syncOnce(), /Invalid intake event/);
+  assert.deepEqual(applied, [store.listEventsAfter().events[0].customerId]);
+  assert.equal(consumer.state().last_event_key, 'one');
+});
+
+test('old consumer schema replays its saved receipts once to establish a verified checkpoint', async t => {
+  const { open } = workspace(t);
+  const db = open('old-consumer.sqlite');
+  const store = master(open('master.sqlite', openIntakeDatabase));
+  add(store, 'one', 'two');
+  const { events: [first] } = store.listEventsAfter();
+  db.exec(`CREATE TABLE intake_consumer_state(source_key TEXT PRIMARY KEY,instance_epoch TEXT,last_seq INTEGER,updated_at TEXT);
+    CREATE TABLE intake_consumed_events(event_key TEXT PRIMARY KEY,seq INTEGER,corp_id TEXT,customer_id TEXT,consumed_at TEXT);
+    CREATE TABLE customers(id TEXT PRIMARY KEY)`);
+  db.prepare("INSERT INTO intake_consumer_state VALUES ('default',?,1,'')").run(store.getInstanceEpoch());
+  db.prepare("INSERT INTO intake_consumed_events VALUES ('one',1,?,?,'')").run(corpId, first.customerId);
+  db.prepare('INSERT INTO customers VALUES (?)').run(first.customerId);
+  const consumer = cards(db, store);
+  await consumer.syncOnce();
+  assert.deepEqual(consumer.applied, ['two']);
+  assert.equal(consumer.state().last_event_key, 'two');
+  const restart = cards(db, store);
+  await restart.syncOnce();
+  assert.deepEqual(restart.fetched, [2]);
 });

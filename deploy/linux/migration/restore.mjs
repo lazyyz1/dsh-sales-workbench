@@ -1,7 +1,9 @@
 import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, renameSync } from 'node:fs';
+import { randomUUID } from 'node:crypto';
+import { DatabaseSync } from 'node:sqlite';
 import { basename, dirname, join, resolve } from 'node:path';
 import { discardBackup } from './backup.mjs';
-import { databaseFiles, invoked, manifestName, regularFile, verifyBackup } from './verify.mjs';
+import { readBackupManifest, invoked, manifestName, regularFile, verifyBackup } from './verify.mjs';
 
 export async function restoreWorkbench(source, destination) {
   const dest = resolve(destination);
@@ -13,13 +15,24 @@ export async function restoreWorkbench(source, destination) {
   const stage = mkdtempSync(join(dirname(dest), '.' + basename(dest) + '-restore-'));
   try {
     chmodSync(stage, 0o700);
-    for (const file of [manifestName, ...databaseFiles]) {
+    function stageFile(file) {
       const from = join(source, file);
       regularFile(from);
       copyFileSync(from, join(stage, file));
       chmodSync(join(stage, file), 0o600);
     }
+    stageFile(manifestName);
+    const input = readBackupManifest(stage);
+    for (const file of Object.keys(input.databases)) stageFile(file);
     const manifest = await verifyBackup(stage);
+    if (Object.hasOwn(manifest.databases, 'intake-master.sqlite')) {
+      const db = new DatabaseSync(join(stage, 'intake-master.sqlite'));
+      try {
+        if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='master_meta'").get()) {
+          db.prepare("INSERT OR REPLACE INTO master_meta(key,value) VALUES ('instance_epoch',?)").run(randomUUID());
+        }
+      } finally { db.close(); }
+    }
     checkDestination();
     renameSync(stage, dest);
     return manifest;
