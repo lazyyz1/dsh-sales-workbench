@@ -1,0 +1,199 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import * as contracts from '../sales-inbox/modules/shared/contracts.mjs';
+import { bossSalesPath } from '../sales-inbox/platform/boss-board.mjs';
+import * as leads from '../sales-inbox/wecom-leads.mjs';
+
+test('WeCom IDs reuse the existing functions and the relation key preserves all three IDs', () => {
+  for (const name of ['weComCustomerId', 'isWeComCustomerId', 'validWeComId']) {
+    assert.equal(contracts[name], leads[name]);
+  }
+  const id = contracts.weComCustomerId('wwExample', 'wmExample');
+  assert.equal(id, 'WECOM-fac9d66675c277bcb4c99179');
+  assert.match(id, /^WECOM-[a-f0-9]{24}$/);
+  assert.ok(contracts.isWeComCustomerId(id));
+  assert.equal(contracts.isWeComCustomerId(id + '0'), false);
+  const parts = ['wwExample', 'wmExample', 'employee.a@1'];
+  const key = contracts.relationKey(...parts);
+  assert.equal(key, parts.join(':'));
+  for (const index of parts.keys()) {
+    assert.notEqual(contracts.relationKey(...parts.with(index, parts[index] + '-2')), key);
+    for (const invalid of [undefined, 1, '', 'a:b', ' a', 'x'.repeat(129)]) {
+      assert.throws(() => contracts.relationKey(...parts.with(index, invalid)), TypeError);
+    }
+  }
+});
+
+test('15 API groups expose the exact method/path pairs, owners, authentication and coach transport', () => {
+  assert.equal(contracts.MOBILE_BASE_PATH, '/sales/m');
+  assert.equal(contracts.MOBILE_API_PREFIX, '/sales/m-api');
+  assert.equal(bossSalesPath, '/api/boss-board/v1/departments/sales');
+  const expected = [
+    ['intakeEvents', 'A', ['GET /internal/intake/events internal_service']],
+    ['wecomCallback', 'A', [
+      'GET /sales/callback/wecom wecom_signature', 'POST /sales/callback/wecom wecom_signature',
+      'GET /sales/callback/wecom/:corpId wecom_signature', 'POST /sales/callback/wecom/:corpId wecom_signature',
+    ]],
+    ['wecomOAuth', 'A+B', ['GET /sales/m-api/auth/wecom/start public', 'GET /sales/m-api/auth/wecom/callback wecom_oauth_state']],
+    ['feishuOAuth', 'B', ['GET /sales/m-api/auth/feishu/start public', 'GET /sales/m-api/auth/feishu/callback feishu_oauth_state']],
+    ['mobileSession', 'B', ['POST /sales/m-api/auth/exchange exchange_code', 'POST /sales/m-api/auth/logout mobile_bearer']],
+    ['wecomJsSdk', 'A', ['GET /sales/m-api/wecom/jssdk-sign sales_wecom']],
+    ['customers', 'B', ['GET /sales/m-api/customers sales_wecom']],
+    ['customerDetail', 'B', ['GET /sales/m-api/customers/:id sales_wecom', 'GET /sales/m-api/customers/by-external sales_wecom']],
+    ['crm', 'B', ['POST /sales/m-api/customers/:id/crm sales_wecom']],
+    ['evidence', 'A', ['GET /sales/m-api/customers/:id/evidence sales_wecom']],
+    ['screenshots', 'A', ['POST /sales/m-api/customers/:id/screenshots sales_wecom', 'POST /sales/m-api/customers/:id/screenshots/confirm sales_wecom']],
+    ['bossSales', 'A+B', ['GET ' + bossSalesPath + ' cookie_or_mobile_bearer']],
+    ['redline', 'A+B', ['GET /sales/m-api/redline/alerts mobile_bearer', 'POST /sales/m-api/redline/alerts/:id/resolve mobile_bearer']],
+    ['sidebarCoach', 'B', ['POST /sales/m-api/sidebar/coach sales_wecom']],
+    ['handoffsAndMoments', 'B', [
+      'GET /sales/m-api/customers/:id/handoffs sales_wecom', 'POST /sales/m-api/customers/:id/handoffs sales_wecom',
+      'POST /sales/m-api/moments/draft sales_wecom',
+    ]],
+  ];
+  assert.equal(contracts.API_CONTRACTS.length, 15);
+  const seen = new Set();
+  for (const [id, owner, operations] of expected) {
+    const group = contracts.API_CONTRACTS.find(item => item.id === id);
+    assert.ok(group, id);
+    assert.equal(group.owner, owner, id);
+    const actual = group.routes.map(({ method, path, auth, responseType }) => {
+      const key = method + ' ' + path;
+      assert.ok(!seen.has(key), 'duplicate ' + key);
+      seen.add(key);
+      if (!['intakeEvents', 'wecomCallback', 'bossSales'].includes(id)) {
+        assert.ok(path.startsWith(contracts.MOBILE_API_PREFIX + '/'), path);
+      }
+      assert.equal(responseType, id === 'sidebarCoach' ? 'text/event-stream' : undefined);
+      return key + ' ' + auth;
+    });
+    assert.deepEqual(actual.sort(), operations.sort(), id);
+  }
+});
+
+test('mobile bearer accepts only the exact prefix, alphabet and inclusive length range', () => {
+  assert.equal(contracts.MOBILE_TOKEN_PREFIX, 'dsh_m_');
+  const bearer = 'Bearer dsh_m_';
+  const token = 'AZaz09_-'.repeat(4);
+  for (const value of [token, token + 'x', token.repeat(4)]) assert.match(bearer + value, contracts.MOBILE_BEARER_PATTERN);
+  for (const value of [
+    bearer + token.slice(1), bearer + token.repeat(4) + 'x', bearer + token + '=', bearer + token + '+',
+    bearer + token + '/', bearer + token + '中', bearer + token + '\n', ' ' + bearer + token,
+    'bearer dsh_m_' + token, 'Bearer  dsh_m_' + token, 'Bearer dsh_' + token, 'dsh_m_' + token,
+  ]) assert.doesNotMatch(value, contracts.MOBILE_BEARER_PATTERN);
+});
+
+test('published vocabulary, limits and nested contract records are immutable', () => {
+  function checkFrozen(value) {
+    if (!value || typeof value !== 'object') return;
+    assert.ok(Object.isFrozen(value));
+    Object.values(value).forEach(checkFrozen);
+  }
+  Object.values(contracts).forEach(checkFrozen);
+  assert.deepEqual(contracts.HARD_CONSTRAINTS, { feishuIdempotencyWindowMs: 3300000 });
+  assert.deepEqual(contracts.DEFAULT_LIMITS, {
+    screenshotMaxBytes: 10485760, screenshotMaxCount: 9, screenshotRequestMaxBytes: 31457280,
+    screenshotMimeTypes: ['image/jpeg', 'image/png', 'image/webp'], screenshotRetentionDays: 30,
+    pasteMaxChars: 6000, coachJsonMaxBytes: 65536, mobileTokenTtlMs: 604800000,
+    exchangeCodeTtlMs: 60000, bindTicketTtlMs: 60000, sseTimeoutMs: 60000, pollIntervalMs: 60000,
+    newAccountAgeDays: 30, newAccountDailyLimit: 20, matureAccountHourlyLimit: 20, matureAccountDailyLimit: 80,
+    singleDeleteRate: 0.15, singleDeleteMinCount: 5, customerPageSize: 30, customerMaxPageSize: 100,
+    evidencePageSize: 50, evidenceMaxPageSize: 200, coachDailyLimitPerPerson: 50,
+  });
+  assert.deepEqual(contracts.SESSION_KINDS, { SALES_WECOM: 'sales_wecom', BOSS_FEISHU: 'boss_feishu' });
+  const errors = ['UNAUTHORIZED', 'SESSION_REVOKED', 'BINDING_REQUIRED', 'BINDING_UNVERIFIED', 'FORBIDDEN_SCOPE',
+    'VERSION_CONFLICT', 'PAYLOAD_TOO_LARGE', 'SCREENSHOT_MISMATCH', 'EVIDENCE_REVOKED', 'ALREADY_RESOLVED'];
+  assert.deepEqual(contracts.MOBILE_ERROR_CODES, Object.fromEntries(errors.map(code => [code, code])));
+  assert.equal(contracts.CRM_V2_SCHEMA_VERSION, 2);
+  const vocabulary = {
+    INTAKE_EVENT_TYPES: ['added', 're_added', 'deleted_by_customer', 'deleted_by_staff', 'transfer_deleted', 'owner_changed', 'transfer_fail'],
+    FRIEND_STATUSES: ['active', 'deleted_by_customer', 'deleted_by_staff', 'transferred', 'unknown_missing'],
+    PUBLISH_STATUSES: ['pending', 'sent', 'needs-review'],
+    CRM_STAGES: ['new', 'contacting', 'proposal', 'appointed', 'won', 'sleeping', 'lost'],
+    TERMINAL_TYPES: ['won', 'sleeping', 'lost'], TERMINAL_REASONS: ['明确拒绝', '预算不符', '同行广告', '客户单删', '销售删除', '其他'],
+    SABC_GRADES: ['S', 'A', 'B', 'C', 'pending'], GRADE_SOURCES: ['ai', 'manual', 'rule'],
+    ACTION_BUCKETS: ['P0_URGENT', 'P1_OVERDUE', 'P1_DUE', 'P2_WAITING', 'P3_CLOSED'],
+    EVIDENCE_SOURCES: ['screenshot_vlm', 'phone_asr', 'wecom_archive'], EVIDENCE_COVERAGE: ['covered', 'partial', 'none'],
+    REDLINE_LEVELS: ['P0', 'P1', 'P2'], REDLINE_ACTIONS: ['confirm', 'dismiss', 'remediate'],
+  };
+  for (const [name, values] of Object.entries(vocabulary)) assert.deepEqual(contracts[name], values, name);
+});
+
+const event = Object.freeze({
+  seq: 1, eventKey: 'callback:1', corpId: 'corp', externalId: 'external', followUserId: 'employee',
+  relationEpoch: 1, type: 'added', occurredAt: '2026-12-07T09:30:00+08:00',
+});
+
+test('intake accepts every M1 type and distinguishes a transfer deletion from an ordinary deletion', () => {
+  assert.equal(contracts.WECOM_DELETE_TRANSFER_SOURCE, 'DELETE_BY_TRANSFER');
+  for (const type of contracts.INTAKE_EVENT_TYPES) {
+    const candidate = { ...event, type };
+    assert.equal(contracts.validateIntakeEvent(candidate), type !== 'transfer_deleted', type);
+    assert.equal(contracts.validateIntakeEvent({ ...candidate, source: 'DELETE_BY_TRANSFER' }), type === 'transfer_deleted', type);
+  }
+  assert.equal(contracts.validateIntakeEvent({ ...event, type: 'transfer_deleted', source: 'OTHER' }), false);
+});
+
+test('intake rejects missing fields, invalid identities, counters, types and timestamps', () => {
+  for (const input of [null, undefined, false, 'added', [], Object.create(event)]) assert.equal(contracts.validateIntakeEvent(input), false);
+  for (const key of Object.keys(event)) {
+    const candidate = { ...event };
+    delete candidate[key];
+    assert.equal(contracts.validateIntakeEvent(candidate), false, key);
+  }
+  const badCounters = [0, -1, 0.5, '1', Number.MAX_SAFE_INTEGER + 1];
+  const badIds = [null, '', 'a:b', 'a/b', 'x'.repeat(129)];
+  const invalid = {
+    seq: badCounters, relationEpoch: badCounters, eventKey: [' ', 1], corpId: badIds, externalId: badIds,
+    followUserId: badIds, type: ['removed', 'DELETE_BY_TRANSFER'],
+    occurredAt: [null, false, {}, NaN, Infinity, '0', 'yesterday', '2026-02-30T00:00:00Z', '2026-12-07T27:00:00Z'],
+  };
+  for (const [key, values] of Object.entries(invalid)) {
+    for (const value of values) assert.equal(contracts.validateIntakeEvent({ ...event, [key]: value }), false, key);
+  }
+});
+
+test('active stages require explicit null and terminal stages require their own terminal type', () => {
+  const active = ['new', 'contacting', 'proposal', 'appointed'];
+  const terminal = ['won', 'sleeping', 'lost'];
+  for (const stage of [...active, ...terminal, undefined, null, '', 'unknown']) {
+    for (const terminalType of [null, ...terminal, ...active, undefined, '', 'unknown']) {
+      const expected = active.includes(stage) && terminalType === null || terminal.includes(stage) && terminalType === stage;
+      assert.equal(contracts.isValidStageTerminal(stage, terminalType), expected, JSON.stringify([stage, terminalType]));
+    }
+  }
+});
+
+const nowMs = Date.parse('2026-12-07T10:00:00+08:00');
+const todayEndMs = Date.parse('2026-12-07T23:59:59.999+08:00');
+const incoming = Object.freeze({ direction: 'incoming' });
+const outgoing = Object.freeze({ direction: 'outgoing' });
+function bucket(crmV2, latestEvidence = outgoing, firstContacted = true) {
+  return contracts.computeActionBucket({ crmV2: Object.freeze(crmV2), latestEvidence, firstContacted, nowMs, todayEndMs });
+}
+
+test('closed and sleeping customers take priority over evidence, first contact and follow-up', () => {
+  for (const terminalType of ['won', 'lost']) {
+    assert.equal(bucket({ terminalType, nextFollowAt: nowMs - 1 }, incoming), 'P3_CLOSED');
+    assert.equal(bucket({ terminalType }, outgoing, false), 'P3_CLOSED');
+  }
+  for (const [wakeAt, expected] of [
+    [undefined, 'P3_CLOSED'], [null, 'P3_CLOSED'], ['not-a-date', 'P3_CLOSED'], [todayEndMs + 1, 'P3_CLOSED'],
+    [todayEndMs, 'P1_DUE'], [nowMs + 1, 'P1_DUE'], [nowMs, 'P1_DUE'], [nowMs - 1, 'P1_OVERDUE'],
+  ]) assert.equal(bucket({ terminalType: 'sleeping', wakeAt, nextFollowAt: nowMs - 1 }, incoming, false), expected, String(wakeAt));
+});
+
+test('active customers use unrevoked incoming evidence and inclusive due-time boundaries', () => {
+  const overdue = { terminalType: null, nextFollowAt: nowMs - 1 };
+  assert.equal(bucket(overdue, outgoing, false), 'P0_URGENT');
+  assert.equal(bucket(overdue, incoming), 'P0_URGENT');
+  assert.equal(bucket(overdue, { ...incoming, revokedAt: null }), 'P0_URGENT');
+  for (const latest of [outgoing, null, { ...incoming, revokedAt: 0 }, { ...incoming, revoked: true }, { ...incoming, status: 'revoked' }]) {
+    assert.equal(bucket(overdue, latest), 'P1_OVERDUE');
+  }
+  for (const [nextFollowAt, expected] of [
+    ['2026-12-07T09:59:59.999+08:00', 'P1_OVERDUE'], [nowMs, 'P1_DUE'], [nowMs + 1, 'P1_DUE'],
+    ['2026-12-07T23:59:59.999+08:00', 'P1_DUE'], [todayEndMs + 1, 'P2_WAITING'],
+    [undefined, 'P2_WAITING'], [null, 'P2_WAITING'], ['', 'P2_WAITING'], ['invalid', 'P2_WAITING'],
+  ]) assert.equal(bucket({ terminalType: null, nextFollowAt }), expected, String(nextFollowAt));
+});
