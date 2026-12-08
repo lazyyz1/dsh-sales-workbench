@@ -31,11 +31,30 @@ function customerTitles(customer) {
     .map(value => typeof value === 'string' ? value.normalize('NFKC').replace(/\s+/gu, '').toLowerCase() : '');
 }
 
-function ambiguousName(storage, customer, tenant, ownerTenantFor) {
+// ->> 会把数组和对象转成文本。只有原本的字符串可匹配，只有缺失或 null 可回退。
+function textField(path) {
+  return `CASE coalesce(json_type(body, '${path}'), 'null')
+    WHEN 'text' THEN body->>'${path}' WHEN 'null' THEN NULL ELSE '' END`;
+}
+
+const nameCandidates = `SELECT id, owner_id, ${textField('$.name')} AS name,
+    ${textField('$.wecom.name')} AS wecomName, ${textField('$.wecom.remark')} AS wecomRemark,
+    ${textField('$.remark')} AS remark, ${textField('$.tenantKey')} AS tenantKey,
+    (body->>'$.feishuPilot') NOT IN (0, '') AS feishuPilot, ${textField('$.owner.id')} AS ownerId
+  FROM customers WHERE body->>'$.wecom.corpId' = ? AND id <> ? AND json_type(body, '$.id') = 'text'`;
+
+function ambiguousName(db, customer, tenant, ownerTenantFor) {
   const titles = new Set(customerTitles(customer).filter(Boolean));
-  return storage.listCustomers().some(({ body }) => body.id !== customer.id && isMasterCustomer(body) &&
-    body.wecom?.corpId === customer.wecom.corpId && customerTitles(body).some(title => titles.has(title)) &&
-    customerTenant(body, ownerTenantFor) === tenant);
+  if (!titles.size) return false;
+  for (const row of db.prepare(nameCandidates).iterate(customer.wecom.corpId, customer.id)) {
+    if (!isMasterCustomer(row)) continue;
+    const candidate = { name: row.name, remark: row.remark, wecom: { name: row.wecomName, remark: row.wecomRemark },
+      tenantKey: row.tenantKey, owner: { id: row.ownerId } };
+    if (customerTitles(candidate).some(title => titles.has(title)) && customerTenant(candidate, ownerTenantFor) === tenant) {
+      return true;
+    }
+  }
+  return false;
 }
 
 export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey }) {
@@ -92,7 +111,7 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey })
           const titles = customerTitles(latest);
           return { name: latest.name, remark: latest.wecom.remark ?? latest.remark,
             titlesChanged: titles.some((title, index) => title !== originalTitles[index]),
-            ambiguousName: ambiguousName(storage, latest, tenant, identity.ownerTenantFor) };
+            ambiguousName: ambiguousName(db, latest, tenant, identity.ownerTenantFor) };
         }) });
     });
   }

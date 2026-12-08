@@ -7,9 +7,12 @@ import { authorizeWrite, boundedText, fields, inScope, invalid, jsonBody, missin
 
 export const handoffBodyLimit = 32 * 1024;
 
+// 姓名随员工目录更新，旧草稿也按当前名称展示。
+const packetFields = '*, (SELECT name FROM people WHERE id = handoff_packets.created_by) AS created_by_name';
+
 function packet(row) {
   return { id: row.id, customerId: row.customer_id, version: row.version, idempotencyKey: row.idempotency_key,
-    body: JSON.parse(row.body), createdBy: row.created_by, createdAt: row.created_at };
+    body: JSON.parse(row.body), createdBy: row.created_by, createdByName: row.created_by_name?.trim() || null, createdAt: row.created_at };
 }
 
 export function createHandoffs({ storage, deals, checkPromises = () => [], now }) {
@@ -27,7 +30,7 @@ export function createHandoffs({ storage, deals, checkPromises = () => [], now }
     authorizeWrite(row?.body, identity);
     if (row.body.crmV2?.terminalType !== 'won') throw new RequestError(409, '客户尚未成交', { code: 'NOT_WON' });
     if (row.version !== customerVersion) return { response: versionConflict(row.version) };
-    const saved = storage.read(db => db.prepare('SELECT * FROM handoff_packets WHERE customer_id=? AND idempotency_key=?').get(id, key));
+    const saved = storage.read(db => db.prepare(`SELECT ${packetFields} FROM handoff_packets WHERE customer_id=? AND idempotency_key=?`).get(id, key));
     return saved ? { response: reply(200, packet(saved)) } : { lead: row.body };
   }
 
@@ -36,7 +39,7 @@ export function createHandoffs({ storage, deals, checkPromises = () => [], now }
       return snapshot(() => {
         assertActorCurrent(identity.actor);
         if (!inScope(storage.getCustomer(id)?.body, identity, canReadOwner)) throw missing();
-        const rows = storage.read(db => db.prepare('SELECT * FROM handoff_packets WHERE customer_id=? ORDER BY version DESC').all(id));
+        const rows = storage.read(db => db.prepare(`SELECT ${packetFields} FROM handoff_packets WHERE customer_id=? ORDER BY version DESC`).all(id));
         return reply(200, { items: rows.map(packet) });
       });
     }
@@ -70,7 +73,7 @@ export function createHandoffs({ storage, deals, checkPromises = () => [], now }
       const row = storage.read(db => db.prepare(`INSERT INTO handoff_packets
         (id, customer_id, version, idempotency_key, body, created_by, created_at)
         SELECT ?, ?, COALESCE(MAX(version), 0) + 1, ?, ?, ?, ? FROM handoff_packets WHERE customer_id=?
-        RETURNING *`).get(randomUUID(), id, idempotencyKey, JSON.stringify(body), createdBy, new Date(at).toISOString(), id));
+        RETURNING ${packetFields}`).get(randomUUID(), id, idempotencyKey, JSON.stringify(body), createdBy, new Date(at).toISOString(), id));
       return reply(201, packet(row));
     });
   };

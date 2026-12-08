@@ -74,7 +74,7 @@
 
 - `customerVersion` 为客户详情返回的非负整数，`idempotencyKey` 为 1–64 个 ASCII 字母、数字、下划线或短横线。`promises` 必填，可为空数组，最多 20 条，每条非空且不超过 200 个 Unicode 码点。`notes` 选填，最多 2000 个码点，省略存空字符串。
 - 提交时按当前客户负责人核对写权限和企微主体。客户必须处于 `crmV2.terminalType = won`，且客户版本与请求一致。在这些前提内，同一客户重复使用同一键总是返回首次保存的内容；修改草稿需换新键。草稿版本从 1 递增，客户卡版本保持原值。
-- `Packet` 含 `id, customerId, version, idempotencyKey, createdBy, createdAt, body`。`version` 是该客户的草稿版本，`createdBy` 是提交员工 ID，`createdAt` 是 UTC ISO 时间。`body` 用确定性模板保存提交时的快照：
+- `Packet` 含 `id, customerId, version, idempotencyKey, createdBy, createdByName, createdAt, body`。`version` 是该客户的草稿版本，`createdBy` 是提交员工 ID，`createdAt` 是 UTC ISO 时间。新建、幂等重试和历史列表均按 `createdBy` 读取员工目录的当前姓名，返回顶层 `createdByName: string | null`，查不到姓名时为 `null`。`body` 用确定性模板保存提交时的快照：
   - `customerVersion, customerName, owner: {id, name}, tags, grade: {grade, decayed}`。标签与评级沿用 CRM 卡片展示口径。
   - `deals: [{id, product, amount}]` 包含该客户所有已确认成交，金额单位为元。无记录时返回 `deals: [], dealMissing: true`，有记录时为 `false`。
   - `promises, notes, timeline, redlineHits`。时间线沿用客户详情的 `{type, at, text, actor}` 与脱敏规则，只取最近 10 条有效且未撤销的事件。

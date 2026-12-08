@@ -92,6 +92,23 @@ test('交接写入先验归属、企微和成交，再校验客户版本；读�
   assert.equal((await f.http(handoffs('mine'), input, 404)).code, 'CUSTOMER_NOT_FOUND');
 });
 
+test('交接新建、幂等重试与列表按提交人读取当前目录姓名，缺失员工保留历史版本', async t => {
+  const f = fixture(t);
+  f.add();
+  const path = handoffs('mine');
+  const saved = await f.http(path, input, 201);
+  assert.equal(saved.createdByName, 'seller');
+  const manager = f.person('manager', 'sales_manager');
+  f.storage.transaction(() => f.storage.read(db => db.prepare('UPDATE people SET name=? WHERE id=?').run('李明', f.seller.id)));
+  assert.deepEqual((await f.http(path, undefined, 200, manager.token)).items, [{ ...saved, createdByName: '李明' }]);
+  assert.equal((await f.http(path, input, 200)).createdByName, '李明');
+  // 模拟历史版本仍在、原提交人已不在目录中的情况。
+  const absent = 'P-absent';
+  f.storage.transaction(() => f.storage.read(db => db.prepare('UPDATE handoff_packets SET created_by=? WHERE id=?').run(absent, saved.id)));
+  assert.deepEqual((await f.http(path, undefined, 200)).items, [{ ...saved, createdBy: absent, createdByName: null }]);
+  assert.equal((await f.http(path, input, 200)).createdByName, null);
+});
+
 test('仅有客户读取权限时可以读历史，不能生成交接', async t => {
   const f = fixture(t);
   f.add();

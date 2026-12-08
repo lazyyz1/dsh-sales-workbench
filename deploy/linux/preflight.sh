@@ -12,6 +12,7 @@ case "$mode" in core|proxy|inproc) ;; *) fail 'usage: preflight.sh core|proxy|in
 cd -- "$root"
 "$node" scripts/build-client.mjs --check
 "$node" scripts/build-boss-board-client.mjs --check
+"$node" scripts/build-mobile-client.mjs --check
 for bundle in sales-inbox boss-board; do
   [[ -r "$root/$bundle/package.json" && -r "$root/$bundle/cordis.patch.yml" ]] || fail "Missing bundle: $bundle"
 done

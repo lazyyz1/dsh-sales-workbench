@@ -4,3 +4,4 @@ deploy/linux/** text eol=lf
 *.service text eol=lf
 # Windows 迁移脚本保持 CRLF
 *.ps1 text eol=crlf
+mobile-client/dist/** text eol=lf

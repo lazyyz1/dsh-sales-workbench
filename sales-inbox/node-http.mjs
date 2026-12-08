@@ -3,6 +3,7 @@ import { pipeline } from 'node:stream/promises';
 import { RequestError } from './core/request-error.mjs';
 import { sanitizedHeaders, withRequestPeer } from './core/trusted-web.mjs';
 import { recordingUploadPath } from './recording-media.mjs';
+import { safeMobilePagePath } from './modules/mobile-web/spa-handler.mjs';
 
 export function uploadStream(request) {
   const chunks = request.iterator({ destroyOnReturn: false });
@@ -68,6 +69,8 @@ export function localRequest(request, protocol = 'http:', trustedOrigins = [], r
       (headers.origin && headers.origin !== origin)) {
     throw new RequestError(403, '仅可在本机工作台操作');
   }
+  const path = request.url?.split(/[?#]/, 1)[0] || '';
+  if (/^\/sales\/m(?:[/\\]|%|$)/.test(path) && !safeMobilePagePath(path)) throw new RequestError(404, '找不到此地址');
   if (!request.url?.startsWith('/') || request.url.startsWith('//') || request.url.includes('\\')) {
     throw new RequestError(400, '地址格式有误');
   }

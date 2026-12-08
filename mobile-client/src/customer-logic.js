@@ -1,0 +1,184 @@
+import { businessTimezone, dateInTimezone, shiftBusinessDate, validBusinessDate } from '../../sales-inbox/business-clock.mjs';
+
+export const bucketLabels = Object.freeze({ P0_URGENT: '等我回', P1_OVERDUE: '已逾期', P1_DUE: '今天跟进', P2_WAITING: '等客户', P3_CLOSED: '已结案' });
+export const stageLabels = Object.freeze({ new: '新客户', contacting: '跟进中', proposal: '方案沟通', appointed: '已预约', sleeping: '休眠', lost: '已结束', won: '已成交' });
+export const gradeLabels = Object.freeze({ S: 'S', A: 'A', B: 'B', C: 'C', pending: '待评估' });
+export const endReasons = Object.freeze({ refused: '明确拒绝', budget: '预算不符', irrelevant: '同行或广告', customer_deleted: '客户删好友' });
+export const tagKinds = Object.freeze({ need: '需求', budget: '预算', decision: '决策人', other: '其他' });
+export function tagCaption(kind) {
+  return tagKinds[kind] || ({ channel: '渠道', product: '产品' })[kind] || kind;
+}
+export const bucketReasons = Object.freeze({ terminal_closed: '已结案', sleeping_waiting: '等待唤醒', sleeping_overdue: '唤醒日已过',
+  sleeping_due: '今天需唤醒', never_contacted: '尚未首联', awaiting_reply: '客户来信待回复', follow_overdue: '跟进已逾期',
+  follow_due: '今天需跟进', waiting: '等待客户回复' });
+
+const sourceLabels = Object.freeze({ wecom: '企业微信', '企微存量导入': '企微存量导入', '企微扫码': '企微扫码',
+  '视频号添加': '视频号添加', '企微客户联系': '企微客户联系', '企微本机会话认领': '企微本机会话认领' });
+
+export function sourceLabel(value) {
+  if (value == null || !String(value).trim()) return '未记录';
+  return Object.hasOwn(sourceLabels, value) ? sourceLabels[value] : value;
+}
+
+export function customerListLines(card, now = Date.now()) {
+  const { reason, dueDate } = card.actionBucket;
+  const reasonText = bucketReasons[reason] || reason;
+  const lines = [validBusinessDate(dueDate) ? reasonText + ' · 到期日 ' + dueText(dueDate, now) : reasonText];
+  if (card.nextStep?.trim()) lines.push('下一步 · ' + card.nextStep);
+  return lines;
+}
+
+export function detailFieldText(field, value) {
+  if (field === 'source') return sourceLabel(value);
+  if (value == null || !String(value).trim()) return field === 'nextStep' || field === 'nextFollowAt' ? '未安排' : '—';
+  return field === 'enteredAt' ? businessTimestamp(value) : value;
+}
+
+export function readFilters(search) {
+  const p = new URLSearchParams(search);
+  const option = (key, labels) => Object.hasOwn(labels, p.get(key)) ? p.get(key) : '';
+  return { bucket: option('bucket', bucketLabels), stage: option('stage', stageLabels), grade: option('grade', gradeLabels),
+    q: Array.from(p.get('q') || '').slice(0, 40).join('') };
+}
+
+export function filterParams(filters) {
+  const query = new URLSearchParams();
+  for (const key of ['bucket', 'stage', 'grade', 'q']) if (filters[key]) query.set(key, filters[key]);
+  return query;
+}
+
+export function defaultBucket(counts) {
+  return Object.keys(bucketLabels).find(key => counts[key] > 0) || 'P0_URGENT';
+}
+
+export const shanghaiDay = (now = Date.now()) => dateInTimezone(now);
+export const nextBusinessDay = (now = Date.now()) => shiftBusinessDate(shanghaiDay(now), 1);
+export function dueText(date, now = Date.now()) {
+  if (!validBusinessDate(date)) return '未设置';
+  if (date === shanghaiDay(now)) return '今天';
+  if (date === nextBusinessDay(now)) return '明天';
+  return Number(date.slice(5, 7)) + '月' + Number(date.slice(8)) + '日';
+}
+
+const eventClock = new Intl.DateTimeFormat('zh-CN', { timeZone: businessTimezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+export function businessTimestamp(value) {
+  if (!value) return '未记录';
+  if (validBusinessDate(value)) return value;
+  // 旧数据中没有偏移量的时间也按上海业务时间读取。
+  let instant = value;
+  if (typeof value === 'string') {
+    if (/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?$/.test(value)) instant = value.replace(' ', 'T') + '+08:00';
+    else if (!/(?:Z|[+-]\d\d:?\d\d)$/i.test(value)) return '未记录';
+  }
+  const at = new Date(instant);
+  return Number.isFinite(+at) ? shanghaiDay(at) + ' ' + eventClock.format(at) : '未记录';
+}
+
+export function stageRequirement(stage) {
+  if (stage === 'lost') return 'terminalReason';
+  if (stage === 'sleeping') return 'wakeAt';
+  if (stage === 'won') return 'deal';
+  return null;
+}
+
+export function stagePatch(stage, value, current, now = Date.now()) {
+  if (!Object.hasOwn(stageLabels, stage)) throw new Error('请选择阶段。');
+  const patch = { stage };
+  switch (stageRequirement(stage)) {
+    case 'terminalReason':
+      if (!Object.hasOwn(endReasons, value)) throw new Error('请选择结束原因。');
+      patch.terminalReason = value;
+      break;
+    case 'wakeAt':
+      if (!validBusinessDate(value) || value < nextBusinessDay(now)) throw new Error('唤醒日最早为明天。');
+      patch.wakeAt = value;
+      break;
+    case 'deal': throw new Error('请先登记成交。');
+  }
+  if (current.stage === 'sleeping' && stage !== 'sleeping') patch.wakeAt = null;
+  return patch;
+}
+
+export function customerErrorAction({ status, code }) {
+  if (status === 404) return 'missing';
+  if (code === 'CURSOR_INVALID') return 'firstPage';
+  if (status === 409 && ['VERSION_CONFLICT', 'NO_SUGGESTION', 'SUGGESTION_CHANGED'].includes(code)) return 'refreshDetail';
+  return 'message';
+}
+
+export function planRestriction(customer) {
+  if (customer.contactRestricted) return '客户限制联系，无法安排跟进计划。';
+  return customer.terminalType ? '客户已结案，重新激活后才能安排跟进。' : '';
+}
+
+export function createCustomerList(request, criteria, signal) {
+  const filters = { ...criteria };
+  let page;
+  let pageCount = 0;
+  async function fetchPage(cursor) {
+    const params = filterParams(filters);
+    if (cursor) {
+      params.set('asOf', page.asOf);
+      params.set('cursor', cursor);
+    }
+    return request('/customers?' + params, { signal });
+  }
+  async function first() {
+    page = undefined;
+    pageCount = 0;
+    const auto = !filters.bucket;
+    filters.bucket ||= 'P0_URGENT';
+    try {
+      let data = await fetchPage();
+      if (auto && defaultBucket(data.counts) !== filters.bucket) {
+        filters.bucket = defaultBucket(data.counts);
+        data = await fetchPage();
+      }
+      page = data;
+      pageCount = 1;
+      return page;
+    } catch (error) {
+      if (auto) filters.bucket = '';
+      throw error;
+    }
+  }
+  async function more() {
+    if (!page?.nextCursor) return page;
+    try {
+      const data = await fetchPage(page.nextCursor);
+      const cards = new Map(page.items.map(card => [card.id, card]));
+      for (const card of data.items) cards.set(card.id, card);
+      page = { ...data, items: [...cards.values()] };
+      pageCount++;
+      return page;
+    } catch (error) {
+      if (customerErrorAction(error) === 'firstPage') return first();
+      throw error;
+    }
+  }
+  return { first, more, filters, get page() { return page; }, get pageCount() { return pageCount; } };
+}
+
+export function createCustomerDetail(request, id, signal) {
+  const path = '/customers/' + encodeURIComponent(id);
+  let detail;
+  async function load() {
+    detail = await request(path, { signal });
+    return detail;
+  }
+  async function write(endpoint, fields) {
+    const version = detail.version;
+    try {
+      const result = await request(path + '/' + endpoint, { method: 'POST', json: { ...fields, version }, signal });
+      detail = { ...detail, version: result.version, customer: { ...detail.customer, ...result.customer },
+        evidenceCoverage: result.customer.actionBucket?.evidenceCoverage ?? detail.evidenceCoverage };
+      return result;
+    } catch (error) {
+      const action = customerErrorAction(error);
+      if (action === 'missing' || action === 'refreshDetail') detail = null;
+      if (action === 'refreshDetail') await load();
+      throw error;
+    }
+  }
+  return { load, write, get detail() { return detail; } };
+}

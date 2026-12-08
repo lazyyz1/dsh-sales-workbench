@@ -508,9 +508,9 @@ test('gateway and standalone host give explicit board credentials priority over 
   assert.equal((await read({ authorization: bearer })).status, 401);
   assert.equal(calls.at(-1).get('authorization'), bearer);
   assert.equal(calls.at(-1).get('cookie'), null);
-  for (const path of ['/sales/m/workbench', api + '/session']) {
-    assert.equal((await fetch(host.origin + path)).status, 501);
-  }
+  // 手机页面已由 B 的前端产物提供；未实现的手机接口仍落到 501 兜底。
+  assert.equal((await fetch(host.origin + '/sales/m/workbench')).status, 200);
+  assert.equal((await fetch(host.origin + api + '/session')).status, 501);
 });
 
 test('plugin proxy scopes bearer forwarding and uses the upload deadline for screenshots', async t => {
