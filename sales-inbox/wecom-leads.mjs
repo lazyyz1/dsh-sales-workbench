@@ -34,7 +34,7 @@ export function prepareWeComImport(body, at, existing, RequestError, resolveOwne
   }
   const lead = existing ? { ...existing } : {
     id, name: name.trim(), contact: '',
-    source: backfill === true ? '企微存量导入' : addWay === 1 ? '企微扫码' : addWay === 10 ? '视频号添加' : '企微客户联系',
+    source: backfill === true ? '企微存量导入' : addWay === 1 ? '企微扫码' : addWay === 10 ? '视频号添加' : addWay === 16 ? '获客链接' : '企微客户联系',
     note: backfill === true ? '从企微同步的存量客户。' : '企微新增客户，等待接待人记录首联。', enteredAt, nextAt: '',
     events: [{ type: 'import', id: 'wecom-import:' + id, at, actor: '企业微信',
       text: (backfill === true ? '存量客户直接归属 ' : '新增客户直接归属 ') + owner.name,

@@ -16,6 +16,8 @@ import { immediate, openIntakeDatabase } from '../sales-inbox/modules/intake-mas
 import { createIntakeEventConsumer } from '../sales-inbox/modules/intake-master/consumer.mjs';
 import { createIntakeMasterService } from '../sales-inbox/modules/intake-master/service.mjs';
 import { createIntakeMasterHttpServer, createStandaloneIntakeService } from '../sales-inbox/modules/intake-master/server.mjs';
+import { matchingClues } from '../sales-inbox/wecom-contact-api.mjs';
+import { prepareWeComImport } from '../sales-inbox/wecom-leads.mjs';
 
 const start = Date.parse('2026-11-01T00:00:00Z');
 const key = Buffer.alloc(32, 7);
@@ -1210,4 +1212,71 @@ test('legacy basics rechecks live ownership after awaiting the remote table inde
   assert.ok(events.some(path => path.includes('/records/search')));
   assert.ok(events.every(path => !path.includes('/records/batch_')));
   assert.equal((await table.run({ reason: 'manual' })).skipped, 1);
+});
+
+test('add_way=16 获客链接与 wechat_channels 视频号归因完整透传并保留 state 优先级', async t => {
+  const f = fixture(t);
+  const originalDetail = f.api.detail;
+  f.api.detail = async externalId => {
+    if (externalId === 'acqCustomer') {
+      return {
+        name: '获客客户',
+        follows: [{ userid: 'seller', createtime: f.now() / 1000, add_way: 16, state: 'dy_v20261208_01' }],
+      };
+    }
+    if (externalId === 'channelCustomerNoState') {
+      return {
+        name: '视频号客户A',
+        follows: [{ userid: 'seller', createtime: f.now() / 1000, add_way: 10, wechat_channels: { nickname: '大树视频号', source: 1 } }],
+      };
+    }
+    if (externalId === 'channelCustomerWithState') {
+      return {
+        name: '视频号客户B',
+        follows: [{ userid: 'seller', createtime: f.now() / 1000, add_way: 10, state: 'sph_explicit_02', wechat_channels: { nickname: '大树视频号', source: 1 } }],
+      };
+    }
+    return originalDetail(externalId);
+  };
+
+  f.s.store.recordRelationEvent({
+    eventKey: 'evt-acq-1', corpId: corp.corp_id, externalId: 'acqCustomer', followUserId: 'seller',
+    type: 'added', stateCode: 'dy_v20261208_01', occurredAt: f.now(), needsEnrichment: true,
+  });
+  await f.enrich();
+  await f.drain();
+
+  assert.equal(f.records[0].fields.从哪来, '获客链接');
+  assert.equal(f.records[0].fields.渠道来源, 'dy_v20261208_01');
+  assert.match(f.notices[0].text, /添加方式　获客链接/);
+  assert.match(f.notices[0].text, /渠道活码 state　dy_v20261208_01/);
+
+  f.s.store.recordRelationEvent({
+    eventKey: 'evt-sph-1', corpId: corp.corp_id, externalId: 'channelCustomerNoState', followUserId: 'seller',
+    type: 'added', occurredAt: f.now(), needsEnrichment: true,
+  });
+  f.s.store.recordRelationEvent({
+    eventKey: 'evt-sph-2', corpId: corp.corp_id, externalId: 'channelCustomerWithState', followUserId: 'seller',
+    type: 'added', stateCode: 'sph_explicit_02', occurredAt: f.now(), needsEnrichment: true,
+  });
+  await f.enrich();
+  await f.drain();
+
+  assert.equal(f.s.store.getRelation(corp.corp_id, 'channelCustomerNoState', 'seller').state_code, '视频号:大树视频号');
+  assert.equal(f.s.store.getRelation(corp.corp_id, 'channelCustomerWithState', 'seller').state_code, 'sph_explicit_02');
+  assert.equal(f.records[1].fields.从哪来, '视频号添加');
+  assert.equal(f.records[1].fields.渠道来源, '视频号:大树视频号');
+  assert.equal(f.records[2].fields.渠道来源, 'sph_explicit_02');
+
+  const clues = matchingClues({ name: '陈先生' }, {
+    createtime: 1700000000, state: '  dy_acc1  ', wechat_channels: { nickname: ' 大树视频号 ', source: 1 },
+  });
+  assert.equal(clues.state, 'dy_acc1');
+  assert.deepEqual(clues.wechatChannels, { nickname: '大树视频号', source: 1 });
+
+  const lead = prepareWeComImport({
+    corpId: corp.corp_id, externalId: 'acqLead', name: '陈先生', memberId: 'seller', ownerName: '小陈',
+    enteredAt: new Date(f.now()).toISOString(), addWay: 16, state: 'dy_v20261208_01',
+  }, new Date(f.now()).toISOString(), null, Error);
+  assert.equal(lead.source, '获客链接');
 });

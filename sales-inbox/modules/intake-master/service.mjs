@@ -120,7 +120,9 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
       if (!allowPendingProfile) throw error;
       profile = { needsEnrichment: true, hasDepartmentRouting: usesDepartmentRouting(corp) };
     }
-    return { ...profile, remark: follow?.remark, customerName: detail?.name, enteredAt, addWay: follow?.add_way, stateCode: follow?.state || detail?.state };
+    const channelsNickname = typeof follow?.wechat_channels?.nickname === 'string' ? follow.wechat_channels.nickname.trim() : '';
+    const stateCode = follow?.state || detail?.state || (channelsNickname ? '视频号:' + channelsNickname : undefined);
+    return { ...profile, remark: follow?.remark, customerName: detail?.name, enteredAt, addWay: follow?.add_way, stateCode };
   }
 
   async function handleWeComCallback(request, pathCorpId) {
