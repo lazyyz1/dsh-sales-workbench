@@ -11,6 +11,7 @@ export function parseRoute(path) {
     case homePath + 'login': return 'login';
     case homePath + 'bind-feishu': return 'bind';
     case homePath + 'moments': return 'moments';
+    case homePath + 'sidebar': return 'sidebar';
     default: return 'missing';
   }
 }

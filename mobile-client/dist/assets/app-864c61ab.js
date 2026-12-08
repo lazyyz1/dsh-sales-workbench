@@ -77,7 +77,8 @@ class MobileRequestError extends Error {
 }
 
 function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 20000 }) {
-  return async function request(path, { method = 'GET', json, authenticated = true, signal, timeoutMs: deadline = timeoutMs } = {}) {
+  // body 用于 multipart 上传（FormData），浏览器自带边界，不设置 content-type。
+  return async function request(path, { method = 'GET', json, body, authenticated = true, signal, timeoutMs: deadline = timeoutMs } = {}) {
     const token = authenticated && session.read()?.token;
     const headers = new Headers({ accept: 'application/json' });
     if (token) headers.set('authorization', 'Bearer ' + token);
@@ -89,7 +90,7 @@ function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 2
     const timer = setTimeout(() => controller.abort('timeout'), deadline);
     try {
       const response = await fetchImpl('/sales/m-api' + path, {
-        method, headers, body: JSON.stringify(json), signal: controller.signal, redirect: 'error',
+        method, headers, body: json !== undefined ? JSON.stringify(json) : body, signal: controller.signal, redirect: 'error',
       });
       if (response.status === 204) return null;
       const raw = await response.text();
@@ -112,6 +113,66 @@ function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 2
       if (controller.signal.reason === 'leave') throw new MobileRequestError('已离开页面。', 'PAGE_LEFT');
       if (controller.signal.reason === 'timeout') throw new MobileRequestError('请求超时，请稍后重试。', 'REQUEST_TIMEOUT');
       throw new MobileRequestError('网络连接失败，请检查网络后重试。', 'NETWORK_ERROR');
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', leave);
+    }
+  };
+}
+
+// 读取失败响应的 JSON 错误体，转成与 request 相同的错误对象。
+async function streamFailure(response) {
+  let data = null;
+  try { data = JSON.parse(await response.text()); } catch { /* 非 JSON 错误体按通用提示处理。 */ }
+  const code = data?.code;
+  const message = Object.hasOwn(errorMessages, code) ? errorMessages[code] : data?.error || '请求失败，请稍后重试。';
+  return new MobileRequestError(message, code, response.status, data);
+}
+
+/**
+ * 以 POST + Bearer 打开 SSE 流，逐块把文本交给 onChunk。
+ * 首个字节前的拒绝按 JSON 错误处理；之后的结果由调用方按事件判定。
+ * idleMs 内没有任何数据（含心跳）视为断流；signal 中止时同时取消上游。
+ */
+function createEventStream({ session, onInvalidSession, fetchImpl = fetch, idleMs = 40000 }) {
+  return async function openStream(path, { json, signal, onChunk }) {
+    const token = session.read()?.token;
+    const headers = new Headers({ accept: 'text/event-stream', 'content-type': 'application/json' });
+    if (token) headers.set('authorization', 'Bearer ' + token);
+    const controller = new AbortController();
+    const leave = () => controller.abort('leave');
+    if (signal?.aborted) leave();
+    else signal?.addEventListener('abort', leave, { once: true });
+    let timer;
+    const arm = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort('timeout'), idleMs); };
+    arm();
+    try {
+      const response = await fetchImpl('/sales/m-api' + path, {
+        method: 'POST', headers, body: JSON.stringify(json), signal: controller.signal, redirect: 'error',
+      });
+      if (!response.ok) {
+        const error = await streamFailure(response);
+        if (!controller.signal.aborted && invalidatesSession(response.status, error.code, path) && session.read()?.token === token) {
+          session.clear();
+          onInvalidSession(error);
+        }
+        throw error;
+      }
+      const reader = response.body.getReader();
+      const decoder = new TextDecoder();
+      while (true) {
+        const { done, value } = await reader.read();
+        if (done) break;
+        arm();
+        onChunk(decoder.decode(value, { stream: true }));
+      }
+      const rest = decoder.decode();
+      if (rest) onChunk(rest);
+    } catch (error) {
+      if (error instanceof MobileRequestError) throw error;
+      if (controller.signal.reason === 'leave') throw new MobileRequestError('已停止。', 'PAGE_LEFT');
+      if (controller.signal.reason === 'timeout') throw new MobileRequestError('长时间没有收到回答，请重试。', 'REQUEST_TIMEOUT');
+      throw new MobileRequestError('网络连接中断，请重试。', 'NETWORK_ERROR');
     } finally {
       clearTimeout(timer);
       signal?.removeEventListener('abort', leave);
@@ -172,6 +233,7 @@ function parseRoute(path) {
     case homePath + 'login': return 'login';
     case homePath + 'bind-feishu': return 'bind';
     case homePath + 'moments': return 'moments';
+    case homePath + 'sidebar': return 'sidebar';
     default: return 'missing';
   }
 }
@@ -1532,6 +1594,510 @@ function momentsPage({ request, signal, show, back }) {
 }
 
 
+// 侧边栏 AI 军师的纯逻辑：请求体、SSE 解析、事件归并、截图选择校验。不依赖 DOM，便于单测。
+
+const coachLimits = Object.freeze({ pastedText: 6000, question: 300, screenshots: 9,
+  screenshotBytes: 10 * 1024 * 1024, screenshotTotalBytes: 30 * 1024 * 1024 });
+const coachSectionLabels = Object.freeze({ diagnosis: '诊断', approach: '跟进做法' });
+const screenshotTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const coachLength = value => Array.from(value).length;
+
+/** 组装 coach 请求体；超长或空值在这里拦下，返回 { body } 或 { error }。 */
+function coachRequest({ customerId, pastedText = '', question = '', batchIds = [] }) {
+  const pasted = pastedText.trim(), ask = question.trim();
+  if (coachLength(pasted) > coachLimits.pastedText) return { error: '粘贴的聊天最多 ' + coachLimits.pastedText + ' 字' };
+  if (coachLength(ask) > coachLimits.question) return { error: '问题最多 ' + coachLimits.question + ' 字' };
+  const body = { customerId, batchIds: [...batchIds] };
+  if (pasted) body.pastedText = pasted;
+  if (ask) body.question = ask;
+  return { body };
+}
+
+/** 选截图前的本地校验，与服务端上限一致（张数、单张、整包）。 */
+function screenshotSelectionError(files) {
+  const list = Array.from(files || []);
+  if (!list.length) return '请选择截图';
+  if (list.length > coachLimits.screenshots) return '一次最多选 ' + coachLimits.screenshots + ' 张截图';
+  if (list.some(file => !screenshotTypes.has(file.type))) return '只支持 JPG、PNG、WebP 截图';
+  if (list.some(file => file.size > coachLimits.screenshotBytes)) return '单张截图不能超过 10 MB';
+  if (list.reduce((sum, file) => sum + file.size, 0) > coachLimits.screenshotTotalBytes) return '截图合计不能超过 30 MB';
+  return null;
+}
+
+const mismatchReasons = Object.freeze({
+  title_mismatch: '截图里的聊天对象和当前客户名字不一致',
+  missing_title: '截图里没有识别到聊天对象的名字',
+  ambiguous_name: '有同名客户，需要你确认是这一位',
+});
+
+/**
+ * 逐块解析 SSE 文本。块与行、事件之间没有对应关系，跨块的 \r\n 也要正确拼接。
+ * 注释行（以冒号开头，如心跳）忽略；同一事件的多行 data 以换行拼接。
+ */
+function createSseParser(onEvent) {
+  let buffer = '', event = '', data = [], pendingCr = false;
+  function line(text) {
+    if (text === '') {
+      if (data.length) onEvent({ event: event || 'message', data: data.join('\n') });
+      event = ''; data = [];
+      return;
+    }
+    if (text.startsWith(':')) return;
+    const colon = text.indexOf(':');
+    const field = colon < 0 ? text : text.slice(0, colon);
+    let value = colon < 0 ? '' : text.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field === 'event') event = value;
+    else if (field === 'data') data.push(value);
+  }
+  return {
+    feed(chunk) {
+      let text = chunk;
+      if (pendingCr && text.startsWith('\n')) text = text.slice(1);
+      pendingCr = false;
+      buffer += text;
+      let match;
+      while ((match = /\r\n|\r|\n/.exec(buffer))) {
+        if (match[0] === '\r' && match.index === buffer.length - 1) { pendingCr = true; }
+        line(buffer.slice(0, match.index));
+        buffer = buffer.slice(match.index + match[0].length);
+      }
+    },
+    /** 流结束时是否还有未完成的事件（提前断开）。 */
+    pending: () => Boolean(buffer || data.length),
+  };
+}
+
+function createCoachState() {
+  return { status: 'streaming', meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
+}
+
+function coachFail(state, code, message) {
+  state.status = 'error';
+  state.error = { code, message: message || (Object.hasOwn(errorMessages, code) ? errorMessages[code] : '生成失败，请重试。') };
+  return state;
+}
+
+/** 把一个 SSE 事件并入军师状态。终态之后的事件忽略。 */
+function applyCoachEvent(state, { event, data }) {
+  if (state.status !== 'streaming') return state;
+  let payload;
+  try { payload = JSON.parse(data); } catch { return coachFail(state, 'AI_OUTPUT_INVALID'); }
+  switch (event) {
+    case 'meta':
+      state.meta = { customerId: payload.customerId, knowledge: Array.isArray(payload.knowledge) ? payload.knowledge : [],
+        evidenceCoverage: payload.evidenceCoverage, knowledgeStatus: payload.knowledgeStatus };
+      return state;
+    case 'section':
+      if (!Object.hasOwn(coachSectionLabels, payload.name)) return coachFail(state, 'AI_OUTPUT_INVALID');
+      state.section = payload.name;
+      return state;
+    case 'delta':
+      if (!state.section || typeof payload.text !== 'string') return coachFail(state, 'AI_OUTPUT_INVALID');
+      state.text[state.section] += payload.text;
+      return state;
+    case 'drafts':
+      if (!Array.isArray(payload.items)) return coachFail(state, 'AI_OUTPUT_INVALID');
+      state.drafts = payload.items.filter(item => typeof item?.text === 'string')
+        .map(item => ({ id: String(item.id), text: item.text, refs: Array.isArray(item.refs) ? item.refs : [] }));
+      return state;
+    case 'done':
+      state.status = 'done';
+      return state;
+    case 'error': {
+      const code = typeof payload.code === 'string' ? payload.code : 'AI_UPSTREAM_ERROR';
+      return coachFail(state, code, Object.hasOwn(errorMessages, code) ? errorMessages[code] : payload.message);
+    }
+    default:
+      return state;
+  }
+}
+
+/** 流读完后收尾：没有收到 done 或 error 的一律视为中断。 */
+function finishCoach(state) {
+  if (state.status === 'streaming') coachFail(state, 'STREAM_INCOMPLETE', '回答中断了，请重新生成。');
+  return state;
+}
+
+/** 前置拒绝（HTTP 错误）在界面上怎么处理：disable 表示该功能当前不可用，retry 表示可以重试。 */
+function coachErrorAction(code) {
+  if (['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN'].includes(code)) return 'disable';
+  if (code === 'CUSTOMER_NOT_FOUND' || code === 'CUSTOMER_ACCESS_REVOKED') return 'missing';
+  if (code === 'BATCH_NOT_CONFIRMED') return 'screenshots';
+  if (code === 'AI_QUOTA_EXCEEDED' || code === 'MODEL_LIMIT') return 'wait';
+  return 'retry';
+}
+
+// 企微侧边栏桥接：加载官方 JS-SDK（全局 ww），用工作台签名注册应用身份，
+// 读取当前聊天的外部联系人，并把草稿发到当前会话。
+// 官方文档：ww.register（98705）、ww.getContext（94326）、ww.getCurExternalContact（100732）、ww.sendChatMessage（100735）。
+
+// 网关的手机页面 CSP 已放行 wwcdn.weixin.qq.com。升级版本只改这一行。
+const wecomSdkUrl = 'https://wwcdn.weixin.qq.com/node/wework/wwopen/js/wecom-jssdk-2.4.0.js';
+const wecomApis = Object.freeze(['getContext', 'getCurExternalContact', 'sendChatMessage']);
+// 能取到外部联系人的入口：单聊工具栏、客户资料页、微信客服工具栏。
+const contactEntries = new Set(['single_chat_tools', 'contact_profile', 'single_kf_tools']);
+
+class WecomBridgeError extends Error {
+  constructor(message, code) {
+    super(message);
+    this.code = code;
+  }
+}
+
+function inWecomClient(userAgent) {
+  return /wxwork/i.test(userAgent || '');
+}
+
+/** 签名用的页面地址：去掉片段，保留查询串原样。 */
+function signatureUrl(href) {
+  const url = new URL(href);
+  url.hash = '';
+  return url.href;
+}
+
+/** 加载一次 SDK 脚本，返回全局 ww。 */
+function loadWecomSdk(doc = document, win = window, src = wecomSdkUrl) {
+  if (win.ww) return Promise.resolve(win.ww);
+  win.__wecomSdk ??= new Promise((resolve, reject) => {
+    const script = doc.createElement('script');
+    script.src = src;
+    script.async = true;
+    script.onload = () => win.ww ? resolve(win.ww) : reject(new WecomBridgeError('企业微信组件加载异常，请重新打开侧边栏。', 'SDK_MISSING'));
+    script.onerror = () => {
+      win.__wecomSdk = undefined;
+      reject(new WecomBridgeError('企业微信组件加载失败，请检查网络后重试。', 'SDK_LOAD_FAILED'));
+    };
+    doc.head.append(script);
+  });
+  return win.__wecomSdk;
+}
+
+/** 企微 API 失败时返回 { errMsg }，统一转成中文错误。 */
+function wecomFailure(error, api) {
+  const text = String(error?.errMsg || error?.message || '');
+  if (/without context of external contact/.test(text)) return new WecomBridgeError('请在与客户的单聊里打开侧边栏。', 'NO_CONTACT_CONTEXT');
+  if (/no permission|permission denied/i.test(text)) return new WecomBridgeError('应用没有客户联系权限，请联系管理员开通。', 'NO_PERMISSION');
+  if (/config|signature|invalid signature/i.test(text)) return new WecomBridgeError('企业微信身份校验未通过，请重新打开侧边栏。', 'CONFIG_FAILED');
+  return new WecomBridgeError((api === 'sendChatMessage' ? '发送失败' : '企业微信调用失败') + (text ? '：' + text : '，请重试。'), 'WECOM_CALL_FAILED');
+}
+
+/**
+ * 注册应用身份并读取当前外部联系人。
+ * request 为手机端 api.js 的 request；签名按 SDK 传入的地址取，同一地址只请求一次。
+ */
+async function connectWecom({ ww, request, href, signal }) {
+  const signs = new Map();
+  const signFor = url => {
+    const key = signatureUrl(url || href);
+    if (!signs.has(key)) signs.set(key, request('/wecom/jssdk-sign?' + new URLSearchParams({ url: key }), { signal }));
+    return signs.get(key);
+  };
+  const first = await signFor(href);
+  const pick = (sign, field) => ({ timestamp: sign.timestamp, nonceStr: sign.nonceStr, signature: sign[field] });
+  ww.register({
+    corpId: first.corpId, agentId: first.agentId, jsApiList: [...wecomApis],
+    getConfigSignature: async url => pick(await signFor(url), 'signature'),
+    getAgentConfigSignature: async url => pick(await signFor(url), 'agentSignature'),
+  });
+  let entry = null;
+  try { entry = (await ww.getContext())?.entry ?? null; } catch { /* 旧版客户端没有 getContext，直接尝试读取联系人。 */ }
+  if (entry === 'group_chat_tools') throw new WecomBridgeError('群聊里暂不支持，请在与客户的单聊里打开。', 'GROUP_CHAT');
+  if (entry && !contactEntries.has(entry)) throw new WecomBridgeError('请在与客户的单聊工具栏里打开。', 'NO_CONTACT_CONTEXT');
+  let contact;
+  try { contact = await ww.getCurExternalContact(); } catch (error) { throw wecomFailure(error, 'getCurExternalContact'); }
+  if (!contact?.userId) throw new WecomBridgeError('没有读到当前客户，请重新打开侧边栏。', 'NO_CONTACT_CONTEXT');
+  return {
+    corpId: first.corpId,
+    externalId: contact.userId,
+    async sendText(content) {
+      try { await ww.sendChatMessage({ msgtype: 'text', text: { content } }); }
+      catch (error) { throw wecomFailure(error, 'sendChatMessage'); }
+    },
+  };
+}
+
+
+// 企微聊天工具栏里的侧边栏：识别当前客户 → 客户卡摘要 → 粘贴聊天 / 选截图 → AI 军师流式回答 → 复制或发送草稿。
+
+/** 确定当前客户的外部联系人。企微内走 JS-SDK；浏览器里调试时可带 ?corpId=&externalId=。 */
+async function identifyContact({ request, signal, url }) {
+  if (inWecomClient(navigator.userAgent)) {
+    const ww = await loadWecomSdk();
+    return connectWecom({ ww, request, href: location.href, signal });
+  }
+  const corpId = url.searchParams.get('corpId'), externalId = url.searchParams.get('externalId');
+  if (corpId && externalId) return { corpId, externalId, sendText: null };
+  return null;
+}
+
+function lengthCounter(control, limit) {
+  const note = element('small', '0/' + limit + ' 字', 'field-count');
+  const update = () => {
+    const length = draftLength(control.value);
+    note.textContent = length + '/' + limit + ' 字';
+    note.classList.toggle('over', length > limit);
+  };
+  control.addEventListener('input', update);
+  return { note, update };
+}
+
+function sidebarReferences(knowledge, refs) {
+  const list = element('ul', undefined, 'knowledge-refs');
+  const byRef = new Map(knowledge.map(item => [item.ref, item]));
+  for (const ref of refs) {
+    const source = byRef.get(ref);
+    if (!source) continue;
+    const item = element('li');
+    let url;
+    try { url = new URL(source.url); } catch { /* 无有效链接时只显示标题。 */ }
+    if (url && ['https:', 'http:'].includes(url.protocol)) {
+      const link = element('a', source.title || ref);
+      Object.assign(link, { href: url.href, target: '_blank', rel: 'noopener noreferrer' });
+      item.append(link);
+    } else item.textContent = source.title || ref;
+    list.append(item);
+  }
+  return list;
+}
+
+function sidebarPage({ request, openStream, signal, show, url }) {
+  show(loading('正在识别当前客户…'));
+  let bridge, detail;
+
+  function unavailable(title, text, ...actions) {
+    const state = emptyState(title, text);
+    state.className = 'crm-page sidebar-page';
+    if (actions.length) {
+      const row = element('div', undefined, 'inline-actions');
+      row.append(...actions);
+      state.append(row);
+    }
+    show(state);
+  }
+
+  async function start() {
+    try {
+      bridge = await identifyContact({ request, signal, url });
+      if (signal.aborted) return;
+      if (!bridge) return unavailable('请在企业微信里打开', '在与客户的单聊里，点聊天工具栏的「销售工作台」即可使用 AI 军师。',
+        actionLink('打开客户列表', homePath));
+      detail = await request('/customers/by-external?' + new URLSearchParams({ corpId: bridge.corpId, externalId: bridge.externalId }), { signal });
+      if (signal.aborted) return;
+      draw();
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error.code === 'CUSTOMER_NOT_FOUND') {
+        return unavailable('这位客户还不在工作台里', '可能是刚加的好友还在同步，或不在你名下。稍后再试，或在电脑端认领。',
+          actionButton('重新识别', start));
+      }
+      unavailable('暂时无法使用', error.message, actionButton('重试', start));
+    }
+  }
+
+  function draw() {
+    const customer = detail.customer;
+    const main = element('main', undefined, 'crm-page sidebar-page');
+    // 标题只给读屏和浏览器标签用，客户卡已经显示了名字。
+    main.append(element('h1', (customer.name || '客户') + ' · AI 军师', 'sr-only'));
+    const head = element('section', undefined, 'sidebar-customer');
+    const row = customerCard(customer);
+    head.append(row);
+    if (detail.evidenceCoverage === 'none') {
+      head.append(element('p', '还没有这位客户的聊天记录，建议粘贴聊天或选截图，军师判断会更准。', 'coverage'));
+    }
+
+    // —— 输入区 ——
+    const form = element('form', undefined, 'sidebar-ask soft-card');
+    form.noValidate = true;
+    form.append(element('h2', '问 AI 军师'));
+    const pasted = element('textarea');
+    Object.assign(pasted, { rows: 4, placeholder: '粘贴最近的聊天（选填）' });
+    const pastedCount = lengthCounter(pasted, coachLimits.pastedText);
+    const pastedLabel = element('label', '聊天内容');
+    pastedLabel.append(pasted, pastedCount.note);
+
+    const batches = [];
+    const shots = element('div', undefined, 'screenshot-row');
+    const picker = element('input');
+    Object.assign(picker, { type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true });
+    const pick = actionButton('选截图', () => picker.click());
+    const shotList = element('ul', undefined, 'screenshot-batches');
+    shots.append(pick, element('small', '最多 9 张，识别后作为聊天依据'), picker);
+
+    function drawBatches() {
+      shotList.replaceChildren(...batches.map((batch, index) => {
+        const item = element('li', undefined, 'status-badge');
+        item.append(element('span', '截图 ' + batch.count + ' 条消息'));
+        const remove = element('button', '×', 'chip-remove');
+        Object.assign(remove, { type: 'button', ariaLabel: '移除这批截图' });
+        remove.addEventListener('click', () => { batches.splice(index, 1); drawBatches(); });
+        item.append(remove);
+        return item;
+      }));
+    }
+
+    async function confirmMismatch(result) {
+      const dialog = element('dialog');
+      dialog.append(element('h2', '确认截图里的客户'),
+        element('p', mismatchReasons[result.mismatchReason] || '截图与当前客户需要确认'),
+        element('p', '截图聊天对象：' + (result.partnerTitle || '未识别') + '\n当前客户：' + (result.customerName || customer.name), 'pre-line'));
+      const cancel = actionButton('不是这位', () => dialog.close());
+      const ok = actionButton('是这位，继续', () => dialog.close('confirm'));
+      ok.classList.add('primary');
+      const actions = element('div', undefined, 'editor-actions');
+      actions.append(cancel, ok);
+      dialog.append(actions);
+      document.body.append(dialog);
+      const confirmed = await new Promise(resolve => {
+        dialog.addEventListener('close', () => { dialog.remove(); resolve(dialog.returnValue === 'confirm'); }, { once: true });
+        dialog.showModal();
+      });
+      if (!confirmed || signal.aborted) return null;
+      return request('/customers/' + encodeURIComponent(customer.id) + '/screenshots/confirm',
+        { method: 'POST', json: { pendingBatchId: result.pendingBatchId }, signal });
+    }
+
+    picker.addEventListener('change', async () => {
+      const files = Array.from(picker.files || []);
+      picker.value = '';
+      const problem = screenshotSelectionError(files);
+      if (problem) return toast(problem);
+      const body = new FormData();
+      for (const file of files) body.append('images', file, file.name || 'screenshot');
+      pick.disabled = true;
+      pick.textContent = '正在识别…';
+      try {
+        let result = await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots',
+          { method: 'POST', body, signal, timeoutMs: 90000 });
+        if (result.status === 'pending_confirmation') result = await confirmMismatch(result);
+        if (!result || signal.aborted) return;
+        batches.push({ batchId: result.batchId, count: result.insertedCount + result.dedupedCount });
+        drawBatches();
+        toast('截图已识别，可以问军师了');
+      } catch (error) {
+        if (!signal.aborted) toast(error.message);
+      } finally {
+        pick.disabled = false;
+        pick.textContent = '选截图';
+      }
+    });
+
+    const question = element('input');
+    Object.assign(question, { type: 'text', placeholder: '比如：客户嫌贵怎么回？（选填）', maxLength: 600 });
+    const questionCount = lengthCounter(question, coachLimits.question);
+    const questionLabel = element('label', '想问什么');
+    questionLabel.append(question, questionCount.note);
+
+    const submit = actionButton('问军师', () => {});
+    submit.type = 'submit';
+    submit.classList.add('primary');
+    const stop = actionButton('停止', () => running?.abort());
+    stop.hidden = true;
+    const formActions = element('div', undefined, 'inline-actions');
+    formActions.append(submit, stop);
+    form.append(pastedLabel, shots, shotList, questionLabel, formActions);
+
+    // —— 回答区 ——
+    const answer = element('section', undefined, 'sidebar-answer');
+    answer.setAttribute('aria-live', 'polite');
+    let running = null;
+
+    function renderAnswer(state) {
+      const parts = [];
+      if (state.meta && state.meta.knowledgeStatus && state.meta.knowledgeStatus !== 'matched') {
+        parts.push(element('p', '没有匹配到知识库，下面是通用建议。', 'coverage'));
+      }
+      for (const name of ['diagnosis', 'approach']) {
+        const text = state.text[name];
+        if (!text && state.section !== name) continue;
+        const card = element('article', undefined, 'coach-section');
+        card.append(element('h3', coachSectionLabels[name]), element('p', text, 'pre-line' + (state.status === 'streaming' && state.section === name ? ' typing' : '')));
+        parts.push(card);
+      }
+      if (state.status === 'streaming' && !state.section) parts.push(element('p', '军师正在看聊天…', 'list-state'));
+      const knowledge = state.meta?.knowledge || [];
+      state.drafts.forEach((draft, index) => {
+        const card = element('article', undefined, 'draft-card soft-card');
+        const content = element('p', draft.text, 'draft-text pre-line');
+        card.append(element('h3', '回复草稿 ' + (index + 1)), content);
+        if (draft.refs.length) card.append(sidebarReferences(knowledge, draft.refs));
+        const actions = element('div', undefined, 'inline-actions');
+        if (bridge.sendText) {
+          const send = actionButton('发到聊天', async () => {
+            send.disabled = true;
+            try { await bridge.sendText(draft.text); toast('已放到聊天输入框，确认后发送'); }
+            catch (error) { toast(error.message); }
+            finally { send.disabled = false; }
+          });
+          send.classList.add('primary');
+          actions.append(send);
+        }
+        actions.append(actionButton('复制', async () => {
+          const status = await copyDraftText(draft.text, navigator.clipboard, () => {
+            const range = document.createRange();
+            range.selectNodeContents(content);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+          });
+          toast(status === 'copied' ? '已复制' : '已选中，请长按复制');
+        }));
+        card.append(actions);
+        parts.push(card);
+      });
+      if (state.status === 'error') {
+        const box = element('div', undefined, 'coverage danger');
+        box.append(element('p', state.error.message));
+        parts.push(box);
+      }
+      answer.replaceChildren(...parts);
+    }
+
+    async function ask(event) {
+      event.preventDefault();
+      if (running) return;
+      const { body, error } = coachRequest({ customerId: customer.id, pastedText: pasted.value, question: question.value,
+        batchIds: batches.map(batch => batch.batchId) });
+      if (error) return toast(error);
+      running = new AbortController();
+      const stopOnLeave = () => running?.abort();
+      signal.addEventListener('abort', stopOnLeave, { once: true });
+      submit.disabled = true;
+      stop.hidden = false;
+      const state = createCoachState();
+      const parser = createSseParser(item => { applyCoachEvent(state, item); renderAnswer(state); });
+      renderAnswer(state);
+      try {
+        await openStream('/sidebar/coach', { json: body, signal: running.signal, onChunk: chunk => parser.feed(chunk) });
+        finishCoach(state);
+      } catch (failure) {
+        if (state.status === 'streaming') {
+          state.status = 'error';
+          state.error = { code: failure.code, message: failure.code === 'PAGE_LEFT' ? '已停止生成。' : failure.message };
+        }
+        const action = coachErrorAction(failure.code);
+        if (action === 'disable') submit.dataset.locked = 'true';
+        if (action === 'screenshots') { batches.length = 0; drawBatches(); }
+      } finally {
+        signal.removeEventListener('abort', stopOnLeave);
+        running = null;
+        stop.hidden = true;
+        submit.disabled = submit.dataset.locked === 'true';
+        submit.textContent = '重新生成';
+        if (!signal.aborted) renderAnswer(state);
+      }
+    }
+    form.addEventListener('submit', ask);
+
+    main.append(head, form, answer);
+    show(main);
+  }
+
+  start();
+}
+
+
 function startMobile() {
   const app = document.getElementById('app');
   let session;
@@ -1544,10 +2110,12 @@ function startMobile() {
   }
   const navigate = createRouter(render);
   const currentPath = () => location.pathname + location.search + location.hash;
-  const request = createApi({ session, onInvalidSession(error) {
+  function onInvalidSession(error) {
     toast(error.message);
     navigate(loginPath(currentPath()), true);
-  } });
+  }
+  const request = createApi({ session, onInvalidSession });
+  const openStream = createEventStream({ session, onInvalidSession });
   let page;
   let expiryTimer;
 
@@ -1591,6 +2159,7 @@ function startMobile() {
     });
     logout.classList.add('quiet');
     if (active.sessionKind === 'boss_feishu') return show(emptyState('你好，' + active.person.name, '老板手机端汇总即将上线'), logout);
+    if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url });
     if (route === 'handoff' || route === 'moments') {
       const parent = route === 'handoff' ? url.pathname.slice(0, -'/handoff'.length) : homePath;
       const back = () => history.state?.fromDraftParent ? history.back() : navigate(parent, true);

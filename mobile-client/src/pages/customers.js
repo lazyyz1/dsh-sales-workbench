@@ -3,7 +3,7 @@ import { avatarInitial, avatarTone, compactDate, gradeBadge, statusBadge } from 
 import { actionButton, actionLink, choiceSelect, element, emptyState } from '../ui.js';
 import { homePath } from '../router.js';
 
-function customerCard(card) {
+export function customerCard(card) {
   const link = element('a', undefined, 'customer-card');
   link.href = homePath + 'c/' + encodeURIComponent(card.id);
   const { bucket, reason, dueDate } = card.actionBucket;

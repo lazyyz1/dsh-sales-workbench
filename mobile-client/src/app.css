@@ -43,6 +43,8 @@
 }
 
 *, *::before, *::after { box-sizing: border-box; }
+[hidden] { display: none !important; }
+.sr-only { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
 body, h1, h2, h3, h4, dl, dd, blockquote { margin: 0; }
 #app { min-height: 100vh; min-height: 100dvh; display: flex; flex-direction: column; }
 header, footer { background: var(--surface); }
@@ -232,3 +234,39 @@ dialog > .action:last-child { background: var(--primary-bg); color: var(--primar
 .customer-avatar[data-tone="2"] { background: light-dark(#fbf0dc, rgba(251,191,36,.16)); color: light-dark(#8a5a00, #f5c76a); }
 .customer-avatar[data-tone="3"] { background: light-dark(#ecebfb, rgba(165,180,252,.18)); color: light-dark(#5246b8, #b9c2fd); }
 .customer-avatar[data-tone="4"] { background: light-dark(#fbe7ec, rgba(251,146,170,.16)); color: light-dark(#b23a5a, #f9a8bf); }
+
+/* ── 企微侧边栏（F5），参照 PC 回复面板 WorkspaceReply：浅灰卡片、黑色主按钮、蓝色参考资料胶囊 ── */
+.sidebar-page { display: grid; gap: 12px; align-content: start; }
+.sidebar-customer { display: grid; gap: 8px; }
+.sidebar-customer .customer-card { background: var(--soft); }
+.sidebar-ask { display: grid; gap: 10px; }
+.sidebar-ask h2 { margin: 0; }
+.sidebar-ask label { display: grid; gap: 2px; font-size: 13px; font-weight: 500; }
+.sidebar-ask textarea, .sidebar-ask input[type=text] { margin-top: 2px; font-weight: 400; }
+.field-count { justify-self: end; font-weight: 400; color: var(--subtle); }
+.field-count.over { color: var(--red); }
+.screenshot-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.screenshot-row small { color: var(--subtle); }
+.screenshot-batches { display: flex; flex-wrap: wrap; gap: 6px; margin: 0; padding: 0; list-style: none; }
+.screenshot-batches:empty { display: none; }
+.screenshot-batches li { gap: 4px; padding-right: 2px; }
+.chip-remove { width: 20px; height: 20px; border: 0; border-radius: 999px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.chip-remove:hover { background: var(--hover); }
+.sidebar-answer { display: grid; gap: 10px; }
+.sidebar-answer:empty { display: none; }
+.coach-section { display: grid; gap: 4px; padding: 2px 0 10px; border-bottom: 1px solid var(--line); }
+.coach-section h3 { font-size: 13px; font-weight: 500; color: var(--muted); }
+.coach-section p { margin: 0; font-size: 14px; }
+.pre-line { white-space: pre-line; overflow-wrap: anywhere; }
+.typing::after { content: ''; display: inline-block; width: 6px; height: 1em; margin-left: 2px; vertical-align: -.15em; background: var(--muted); animation: caret 1s steps(1) infinite; }
+@keyframes caret { 50% { opacity: 0; } }
+@media (prefers-reduced-motion: reduce) { .typing::after { animation: none; } }
+.draft-card { display: grid; gap: 8px; }
+.draft-card h3 { font-size: 13px; font-weight: 500; color: var(--muted); }
+.draft-card .draft-text { margin: 0; padding: 10px 12px; border: 1px solid var(--line-strong); border-radius: 12px; background: var(--paper); font-size: 14px; }
+.draft-card .inline-actions .action.primary { flex: 1; }
+.draft-card .knowledge-refs { display: flex; flex-wrap: wrap; gap: 6px; padding: 0; list-style: none; }
+.draft-card .knowledge-refs li { display: inline-flex; }
+.draft-card .knowledge-refs a { min-height: 24px; padding: 0 8px; border-radius: 999px; background: var(--accent-soft); font-size: 12px; text-decoration: none; }
+.coverage.danger { color: var(--red); background: var(--red-soft); }
+.coverage.danger p { margin: 0; }

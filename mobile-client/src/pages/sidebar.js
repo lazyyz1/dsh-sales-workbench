@@ -1,0 +1,285 @@
+import { applyCoachEvent, coachErrorAction, coachLimits, coachRequest, coachSectionLabels, createCoachState, createSseParser, finishCoach, mismatchReasons, screenshotSelectionError } from '../coach-logic.js';
+import { copyDraftText, draftLength } from '../draft-logic.js';
+import { actionButton, actionLink, element, emptyState, loading, toast } from '../ui.js';
+import { homePath } from '../router.js';
+import { connectWecom, inWecomClient, loadWecomSdk } from '../wecom.js';
+import { customerCard } from './customers.js';
+
+// 企微聊天工具栏里的侧边栏：识别当前客户 → 客户卡摘要 → 粘贴聊天 / 选截图 → AI 军师流式回答 → 复制或发送草稿。
+
+/** 确定当前客户的外部联系人。企微内走 JS-SDK；浏览器里调试时可带 ?corpId=&externalId=。 */
+async function identifyContact({ request, signal, url }) {
+  if (inWecomClient(navigator.userAgent)) {
+    const ww = await loadWecomSdk();
+    return connectWecom({ ww, request, href: location.href, signal });
+  }
+  const corpId = url.searchParams.get('corpId'), externalId = url.searchParams.get('externalId');
+  if (corpId && externalId) return { corpId, externalId, sendText: null };
+  return null;
+}
+
+function lengthCounter(control, limit) {
+  const note = element('small', '0/' + limit + ' 字', 'field-count');
+  const update = () => {
+    const length = draftLength(control.value);
+    note.textContent = length + '/' + limit + ' 字';
+    note.classList.toggle('over', length > limit);
+  };
+  control.addEventListener('input', update);
+  return { note, update };
+}
+
+function sidebarReferences(knowledge, refs) {
+  const list = element('ul', undefined, 'knowledge-refs');
+  const byRef = new Map(knowledge.map(item => [item.ref, item]));
+  for (const ref of refs) {
+    const source = byRef.get(ref);
+    if (!source) continue;
+    const item = element('li');
+    let url;
+    try { url = new URL(source.url); } catch { /* 无有效链接时只显示标题。 */ }
+    if (url && ['https:', 'http:'].includes(url.protocol)) {
+      const link = element('a', source.title || ref);
+      Object.assign(link, { href: url.href, target: '_blank', rel: 'noopener noreferrer' });
+      item.append(link);
+    } else item.textContent = source.title || ref;
+    list.append(item);
+  }
+  return list;
+}
+
+export function sidebarPage({ request, openStream, signal, show, url }) {
+  show(loading('正在识别当前客户…'));
+  let bridge, detail;
+
+  function unavailable(title, text, ...actions) {
+    const state = emptyState(title, text);
+    state.className = 'crm-page sidebar-page';
+    if (actions.length) {
+      const row = element('div', undefined, 'inline-actions');
+      row.append(...actions);
+      state.append(row);
+    }
+    show(state);
+  }
+
+  async function start() {
+    try {
+      bridge = await identifyContact({ request, signal, url });
+      if (signal.aborted) return;
+      if (!bridge) return unavailable('请在企业微信里打开', '在与客户的单聊里，点聊天工具栏的「销售工作台」即可使用 AI 军师。',
+        actionLink('打开客户列表', homePath));
+      detail = await request('/customers/by-external?' + new URLSearchParams({ corpId: bridge.corpId, externalId: bridge.externalId }), { signal });
+      if (signal.aborted) return;
+      draw();
+    } catch (error) {
+      if (signal.aborted) return;
+      if (error.code === 'CUSTOMER_NOT_FOUND') {
+        return unavailable('这位客户还不在工作台里', '可能是刚加的好友还在同步，或不在你名下。稍后再试，或在电脑端认领。',
+          actionButton('重新识别', start));
+      }
+      unavailable('暂时无法使用', error.message, actionButton('重试', start));
+    }
+  }
+
+  function draw() {
+    const customer = detail.customer;
+    const main = element('main', undefined, 'crm-page sidebar-page');
+    // 标题只给读屏和浏览器标签用，客户卡已经显示了名字。
+    main.append(element('h1', (customer.name || '客户') + ' · AI 军师', 'sr-only'));
+    const head = element('section', undefined, 'sidebar-customer');
+    const row = customerCard(customer);
+    head.append(row);
+    if (detail.evidenceCoverage === 'none') {
+      head.append(element('p', '还没有这位客户的聊天记录，建议粘贴聊天或选截图，军师判断会更准。', 'coverage'));
+    }
+
+    // —— 输入区 ——
+    const form = element('form', undefined, 'sidebar-ask soft-card');
+    form.noValidate = true;
+    form.append(element('h2', '问 AI 军师'));
+    const pasted = element('textarea');
+    Object.assign(pasted, { rows: 4, placeholder: '粘贴最近的聊天（选填）' });
+    const pastedCount = lengthCounter(pasted, coachLimits.pastedText);
+    const pastedLabel = element('label', '聊天内容');
+    pastedLabel.append(pasted, pastedCount.note);
+
+    const batches = [];
+    const shots = element('div', undefined, 'screenshot-row');
+    const picker = element('input');
+    Object.assign(picker, { type: 'file', accept: 'image/jpeg,image/png,image/webp', multiple: true, hidden: true });
+    const pick = actionButton('选截图', () => picker.click());
+    const shotList = element('ul', undefined, 'screenshot-batches');
+    shots.append(pick, element('small', '最多 9 张，识别后作为聊天依据'), picker);
+
+    function drawBatches() {
+      shotList.replaceChildren(...batches.map((batch, index) => {
+        const item = element('li', undefined, 'status-badge');
+        item.append(element('span', '截图 ' + batch.count + ' 条消息'));
+        const remove = element('button', '×', 'chip-remove');
+        Object.assign(remove, { type: 'button', ariaLabel: '移除这批截图' });
+        remove.addEventListener('click', () => { batches.splice(index, 1); drawBatches(); });
+        item.append(remove);
+        return item;
+      }));
+    }
+
+    async function confirmMismatch(result) {
+      const dialog = element('dialog');
+      dialog.append(element('h2', '确认截图里的客户'),
+        element('p', mismatchReasons[result.mismatchReason] || '截图与当前客户需要确认'),
+        element('p', '截图聊天对象：' + (result.partnerTitle || '未识别') + '\n当前客户：' + (result.customerName || customer.name), 'pre-line'));
+      const cancel = actionButton('不是这位', () => dialog.close());
+      const ok = actionButton('是这位，继续', () => dialog.close('confirm'));
+      ok.classList.add('primary');
+      const actions = element('div', undefined, 'editor-actions');
+      actions.append(cancel, ok);
+      dialog.append(actions);
+      document.body.append(dialog);
+      const confirmed = await new Promise(resolve => {
+        dialog.addEventListener('close', () => { dialog.remove(); resolve(dialog.returnValue === 'confirm'); }, { once: true });
+        dialog.showModal();
+      });
+      if (!confirmed || signal.aborted) return null;
+      return request('/customers/' + encodeURIComponent(customer.id) + '/screenshots/confirm',
+        { method: 'POST', json: { pendingBatchId: result.pendingBatchId }, signal });
+    }
+
+    picker.addEventListener('change', async () => {
+      const files = Array.from(picker.files || []);
+      picker.value = '';
+      const problem = screenshotSelectionError(files);
+      if (problem) return toast(problem);
+      const body = new FormData();
+      for (const file of files) body.append('images', file, file.name || 'screenshot');
+      pick.disabled = true;
+      pick.textContent = '正在识别…';
+      try {
+        let result = await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots',
+          { method: 'POST', body, signal, timeoutMs: 90000 });
+        if (result.status === 'pending_confirmation') result = await confirmMismatch(result);
+        if (!result || signal.aborted) return;
+        batches.push({ batchId: result.batchId, count: result.insertedCount + result.dedupedCount });
+        drawBatches();
+        toast('截图已识别，可以问军师了');
+      } catch (error) {
+        if (!signal.aborted) toast(error.message);
+      } finally {
+        pick.disabled = false;
+        pick.textContent = '选截图';
+      }
+    });
+
+    const question = element('input');
+    Object.assign(question, { type: 'text', placeholder: '比如：客户嫌贵怎么回？（选填）', maxLength: 600 });
+    const questionCount = lengthCounter(question, coachLimits.question);
+    const questionLabel = element('label', '想问什么');
+    questionLabel.append(question, questionCount.note);
+
+    const submit = actionButton('问军师', () => {});
+    submit.type = 'submit';
+    submit.classList.add('primary');
+    const stop = actionButton('停止', () => running?.abort());
+    stop.hidden = true;
+    const formActions = element('div', undefined, 'inline-actions');
+    formActions.append(submit, stop);
+    form.append(pastedLabel, shots, shotList, questionLabel, formActions);
+
+    // —— 回答区 ——
+    const answer = element('section', undefined, 'sidebar-answer');
+    answer.setAttribute('aria-live', 'polite');
+    let running = null;
+
+    function renderAnswer(state) {
+      const parts = [];
+      if (state.meta && state.meta.knowledgeStatus && state.meta.knowledgeStatus !== 'matched') {
+        parts.push(element('p', '没有匹配到知识库，下面是通用建议。', 'coverage'));
+      }
+      for (const name of ['diagnosis', 'approach']) {
+        const text = state.text[name];
+        if (!text && state.section !== name) continue;
+        const card = element('article', undefined, 'coach-section');
+        card.append(element('h3', coachSectionLabels[name]), element('p', text, 'pre-line' + (state.status === 'streaming' && state.section === name ? ' typing' : '')));
+        parts.push(card);
+      }
+      if (state.status === 'streaming' && !state.section) parts.push(element('p', '军师正在看聊天…', 'list-state'));
+      const knowledge = state.meta?.knowledge || [];
+      state.drafts.forEach((draft, index) => {
+        const card = element('article', undefined, 'draft-card soft-card');
+        const content = element('p', draft.text, 'draft-text pre-line');
+        card.append(element('h3', '回复草稿 ' + (index + 1)), content);
+        if (draft.refs.length) card.append(sidebarReferences(knowledge, draft.refs));
+        const actions = element('div', undefined, 'inline-actions');
+        if (bridge.sendText) {
+          const send = actionButton('发到聊天', async () => {
+            send.disabled = true;
+            try { await bridge.sendText(draft.text); toast('已放到聊天输入框，确认后发送'); }
+            catch (error) { toast(error.message); }
+            finally { send.disabled = false; }
+          });
+          send.classList.add('primary');
+          actions.append(send);
+        }
+        actions.append(actionButton('复制', async () => {
+          const status = await copyDraftText(draft.text, navigator.clipboard, () => {
+            const range = document.createRange();
+            range.selectNodeContents(content);
+            const selection = window.getSelection();
+            selection.removeAllRanges();
+            selection.addRange(range);
+          });
+          toast(status === 'copied' ? '已复制' : '已选中，请长按复制');
+        }));
+        card.append(actions);
+        parts.push(card);
+      });
+      if (state.status === 'error') {
+        const box = element('div', undefined, 'coverage danger');
+        box.append(element('p', state.error.message));
+        parts.push(box);
+      }
+      answer.replaceChildren(...parts);
+    }
+
+    async function ask(event) {
+      event.preventDefault();
+      if (running) return;
+      const { body, error } = coachRequest({ customerId: customer.id, pastedText: pasted.value, question: question.value,
+        batchIds: batches.map(batch => batch.batchId) });
+      if (error) return toast(error);
+      running = new AbortController();
+      const stopOnLeave = () => running?.abort();
+      signal.addEventListener('abort', stopOnLeave, { once: true });
+      submit.disabled = true;
+      stop.hidden = false;
+      const state = createCoachState();
+      const parser = createSseParser(item => { applyCoachEvent(state, item); renderAnswer(state); });
+      renderAnswer(state);
+      try {
+        await openStream('/sidebar/coach', { json: body, signal: running.signal, onChunk: chunk => parser.feed(chunk) });
+        finishCoach(state);
+      } catch (failure) {
+        if (state.status === 'streaming') {
+          state.status = 'error';
+          state.error = { code: failure.code, message: failure.code === 'PAGE_LEFT' ? '已停止生成。' : failure.message };
+        }
+        const action = coachErrorAction(failure.code);
+        if (action === 'disable') submit.dataset.locked = 'true';
+        if (action === 'screenshots') { batches.length = 0; drawBatches(); }
+      } finally {
+        signal.removeEventListener('abort', stopOnLeave);
+        running = null;
+        stop.hidden = true;
+        submit.disabled = submit.dataset.locked === 'true';
+        submit.textContent = '重新生成';
+        if (!signal.aborted) renderAnswer(state);
+      }
+    }
+    form.addEventListener('submit', ask);
+
+    main.append(head, form, answer);
+    show(main);
+  }
+
+  start();
+}

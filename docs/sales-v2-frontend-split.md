@@ -204,3 +204,29 @@
 - 交接和朋友圈页的顶部返回按钮共用新增类 `.page-back`。在已有 `.action` 按钮上加此类即可获得与客户详情相同的标题间距，由 `--page-back-gap` 控制。
 - 交接版本显示 `createdByName`。缺少姓名时，比对 `createdBy` 与当前会话的 `person.id`，本人显示“我”，其他人显示“同事”。
 - 承诺旁的红线标注和阻断弹窗共用规则中文名，遇到新规则时原样展示代码。
+
+## F5 实现说明（企微侧边栏）
+
+**入口与识别**
+- 页面 `/sales/m/sidebar`，与手机工作台同一份产物；登录沿用企微 OAuth，`next` 回到侧边栏。
+- 企微内（UA 含 `wxwork`）加载官方 JS-SDK `wecom-jssdk-2.4.0.js`（`wwcdn.weixin.qq.com`，网关 CSP 已放行），用 `GET /wecom/jssdk-sign` 的结果调用 `ww.register`，同时提供企业签名和应用签名（`getConfigSignature` / `getAgentConfigSignature`，同一地址只签一次）。
+- `ww.getContext` 的入口须为 `single_chat_tools`、`contact_profile` 或 `single_kf_tools`；群聊工具栏提示「请在单聊里打开」。随后 `ww.getCurExternalContact` 取 `userId`，再 `GET /customers/by-external?corpId&externalId` 取客户详情。
+- 浏览器里调试可带 `?corpId=&externalId=`，此时没有「发到聊天」按钮。服务端照常按会话核对主体和读权限。
+
+**页面结构**（参照 PC 回复面板 `WorkspaceReply.png`）
+- 顶部复用客户列表的客户行（`customerCard`，已导出），点击进入客户详情；无聊天证据时提示粘贴或选截图。
+- 「问 AI 军师」卡片：粘贴聊天（≤6000 字）、选截图（≤9 张、单张 10 MB、合计 30 MB，JPG / PNG / WebP）、问题（≤300 字），字数按码点计数。
+- 截图上传 `POST /customers/:id/screenshots`（multipart）；返回 `pending_confirmation` 时弹窗显示截图对象与当前客户，确认后调 `/screenshots/confirm`。已确认的批次以胶囊列出，可移除，提交时作为 `batchIds`。
+- 回答区：「诊断」「跟进做法」流式追加，正在输出的段落带光标；草稿卡片带参考资料胶囊、「发到聊天」（`ww.sendChatMessage` 文本消息，进入输入框后由销售确认发送）和「复制」。
+
+**流式与错误**
+- `api.js` 新增 `createEventStream`：POST + Bearer 读取 SSE，40 秒内无任何数据（含 15 秒心跳）视为断流；离开页面或点「停止」会取消上游。`request` 新增可选 `body`（FormData），不设置 content-type。
+- `coach-logic.js`：SSE 逐块解析（块边界、跨块 CRLF、注释、多行 data）、事件归并、收尾判定（没有 `done` / `error` 即「回答中断」）。
+- 前置拒绝：`AI_DISABLED / SANDBOX_BLOCKED` 锁住按钮；`BATCH_NOT_CONFIRMED` 清空已选截图；其余显示中文原因，可重新生成。流内 `error` 事件同样显示在回答区。
+
+**企微后台需要的配置（F6 真机联调时由 A 确认）**
+- 自建应用开通客户联系权限，可见范围包含销售。
+- 可信域名为工作台公开域名；聊天工具栏（单聊）配置页面 `https://<公开域名>/sales/m/sidebar`。
+- 工作台能取到公开地址（团队网关的 origin，或 `publicOrigin` 配置），否则签名接口返回 503 `WECOM_UNCONFIGURED`。
+
+**新增样式类**：`.sidebar-page / .sidebar-customer / .sidebar-ask / .field-count / .screenshot-row / .screenshot-batches / .chip-remove / .sidebar-answer / .coach-section / .typing / .draft-card / .pre-line / .coverage.danger / .sr-only`，全局补了 `[hidden] { display: none !important; }`。
