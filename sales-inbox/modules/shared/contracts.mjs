@@ -18,7 +18,7 @@ export function relationKey(corpId, externalId, followUserId) {
 export const MOBILE_BASE_PATH = '/sales/m';
 export const MOBILE_API_PREFIX = '/sales/m-api';
 export const MOBILE_TOKEN_PREFIX = 'dsh_m_';
-export const MOBILE_BEARER_PATTERN = Object.freeze(/^Bearer dsh_m_[A-Za-z0-9_-]{32,128}$/);
+export const MOBILE_BEARER_PATTERN = Object.freeze(/^Bearer dsh_m_[A-Za-z0-9_-]{32,128}$/i);
 export const SESSION_KINDS = Object.freeze({ SALES_WECOM: 'sales_wecom', BOSS_FEISHU: 'boss_feishu' });
 export const MOBILE_ERROR_CODES = Object.freeze({
   UNAUTHORIZED: 'UNAUTHORIZED',
@@ -28,10 +28,47 @@ export const MOBILE_ERROR_CODES = Object.freeze({
   FORBIDDEN_SCOPE: 'FORBIDDEN_SCOPE',
   VERSION_CONFLICT: 'VERSION_CONFLICT',
   PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE',
+  BODY_TOO_LARGE: 'BODY_TOO_LARGE',
   SCREENSHOT_MISMATCH: 'SCREENSHOT_MISMATCH',
   EVIDENCE_REVOKED: 'EVIDENCE_REVOKED',
   ALREADY_RESOLVED: 'ALREADY_RESOLVED',
+  EXCHANGE_CODE_INVALID: 'EXCHANGE_CODE_INVALID',
+  BIND_IDENTITY_INVALID: 'BIND_IDENTITY_INVALID',
+  BIND_TICKET_INVALID: 'BIND_TICKET_INVALID',
+  MOBILE_SESSION_ARGUMENT: 'MOBILE_SESSION_ARGUMENT',
+  MOBILE_SESSION_INVALID: 'MOBILE_SESSION_INVALID',
+  MOBILE_SESSION_EXPIRED: 'MOBILE_SESSION_EXPIRED',
+  MOBILE_SESSION_KIND_FORBIDDEN: 'MOBILE_SESSION_KIND_FORBIDDEN',
+  MOBILE_PERSON_INACTIVE: 'MOBILE_PERSON_INACTIVE',
+  MOBILE_SALES_REVOKED: 'MOBILE_SALES_REVOKED',
+  MOBILE_CREDENTIAL_REVOKED: 'MOBILE_CREDENTIAL_REVOKED',
+  MOBILE_BINDING_REVOKED: 'MOBILE_BINDING_REVOKED',
+  MOBILE_BOARD_FORBIDDEN: 'MOBILE_BOARD_FORBIDDEN',
+  MOBILE_ACCESS_REVOKED: 'MOBILE_ACCESS_REVOKED',
+  MOBILE_SCOPE_FORBIDDEN: 'MOBILE_SCOPE_FORBIDDEN',
+  INVALID_ARGUMENT: 'INVALID_ARGUMENT',
+  CURSOR_INVALID: 'CURSOR_INVALID',
+  CUSTOMER_NOT_FOUND: 'CUSTOMER_NOT_FOUND',
+  METHOD_NOT_ALLOWED: 'METHOD_NOT_ALLOWED',
+  CRM_NOT_MIGRATED: 'CRM_NOT_MIGRATED',
+  DEAL_REQUIRED: 'DEAL_REQUIRED',
+  CONTACT_RESTRICTED: 'CONTACT_RESTRICTED',
+  NO_SUGGESTION: 'NO_SUGGESTION',
+  SUGGESTION_CHANGED: 'SUGGESTION_CHANGED',
+  NOT_WON: 'NOT_WON',
+  BATCH_NOT_CONFIRMED: 'BATCH_NOT_CONFIRMED',
+  SANDBOX_BLOCKED: 'SANDBOX_BLOCKED',
+  AI_DISABLED: 'AI_DISABLED',
+  AI_QUOTA_EXCEEDED: 'AI_QUOTA_EXCEEDED',
+  AI_TIMEOUT: 'AI_TIMEOUT',
+  AI_OUTPUT_INVALID: 'AI_OUTPUT_INVALID',
+  AI_UPSTREAM_ERROR: 'AI_UPSTREAM_ERROR',
+  MODEL_LIMIT: 'MODEL_LIMIT',
+  MODEL_PAUSED: 'MODEL_PAUSED',
+  CLIENT_DISCONNECTED: 'CLIENT_DISCONNECTED',
+  CUSTOMER_ACCESS_REVOKED: 'CUSTOMER_ACCESS_REVOKED',
 });
+export const CRM_V2_EXTRA_FIELDS = Object.freeze(['schema', 'terminalAt', 'gradeLastCustomerAt', 'contactRestrictionReason']);
 
 const minute = 60 * 1000;
 const day = 24 * 60 * minute;
@@ -43,11 +80,14 @@ export const DEFAULT_LIMITS = Object.freeze({
   screenshotMimeTypes: Object.freeze(['image/jpeg', 'image/png', 'image/webp']),
   screenshotRetentionDays: 30,
   pasteMaxChars: 6000,
+  customerJsonMaxBytes: 16 * 1024,
+  handoffJsonMaxBytes: 32 * 1024,
+  momentsJsonMaxBytes: 16 * 1024,
   coachJsonMaxBytes: 64 * 1024,
-  mobileTokenTtlMs: 7 * day,
+  mobileTokenTtlMs: 12 * 60 * minute,
   exchangeCodeTtlMs: minute,
   bindTicketTtlMs: minute,
-  sseTimeoutMs: minute,
+  sseTimeoutMs: 75 * 1000,
   pollIntervalMs: minute,
   newAccountAgeDays: 30,
   newAccountDailyLimit: 20,
@@ -55,11 +95,11 @@ export const DEFAULT_LIMITS = Object.freeze({
   matureAccountDailyLimit: 80,
   singleDeleteRate: 0.15,
   singleDeleteMinCount: 5,
-  customerPageSize: 30,
-  customerMaxPageSize: 100,
+  customerPageSize: 20,
+  customerMaxPageSize: 50,
   evidencePageSize: 50,
   evidenceMaxPageSize: 200,
-  coachDailyLimitPerPerson: 50,
+  coachDailyLimitPerPerson: 30,
 });
 
 const mobile = path => MOBILE_API_PREFIX + path;
@@ -83,7 +123,10 @@ export const API_CONTRACTS = Object.freeze([
   group('wecomJsSdk', 'A', route('GET', mobile('/wecom/jssdk-sign'), sales)),
   group('customers', 'B', route('GET', mobile('/customers'), sales)),
   group('customerDetail', 'B', route('GET', mobile('/customers/by-external'), sales), route('GET', customer, sales)),
-  group('crm', 'B', route('POST', customer + '/crm', sales)),
+  group('crm', 'B',
+    route('POST', customer + '/crm', sales),
+    route('POST', customer + '/crm/suggestion', sales),
+    route('POST', customer + '/deals', sales)),
   group('evidence', 'A', route('GET', customer + '/evidence', sales)),
   group('screenshots', 'A', route('POST', customer + '/screenshots', sales), route('POST', customer + '/screenshots/confirm', sales)),
   group('bossSales', 'A+B', route('GET', bossSalesPath, 'cookie_or_mobile_bearer')),

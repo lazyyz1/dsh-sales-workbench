@@ -21,7 +21,9 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch, { respon
     target.pathname = incoming.pathname;
     target.search = incoming.search;
     const headers = new Headers();
-    const staticPath = incoming.pathname.startsWith('/sales/team-static/') || /^\/api\/sales\/workspace\.(js|css)$/.test(incoming.pathname);
+    const staticPath = incoming.pathname.startsWith('/sales/team-static/') ||
+      incoming.pathname.startsWith('/sales/m/assets/') ||
+      /^\/api\/sales\/workspace\.(js|css)$/.test(incoming.pathname);
     if (staticPath) {
       headers.set('accept-encoding', 'identity');
       const match = request?.headers.get('if-none-match');

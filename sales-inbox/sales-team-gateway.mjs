@@ -319,14 +319,17 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       }
 
       const requestHeaders = new Headers();
-      const staticPath = url.pathname.startsWith('/sales/team-static/') || url.pathname.startsWith('/boss-board-static/');
+      const staticPath = url.pathname.startsWith('/sales/team-static/') ||
+        url.pathname.startsWith('/boss-board-static/') ||
+        url.pathname.startsWith(MOBILE_BASE_PATH + '/assets/');
       if (staticPath) {
         requestHeaders.set('accept-encoding', 'identity');
         if (req.headers['if-none-match']) requestHeaders.set('if-none-match', req.headers['if-none-match']);
       }
       const sessions = (req.headers.cookie || '').split(';').map(value => value.trim())
         .filter(value => /^(sales_workbench|sales_feishu_flow)=[A-Za-z0-9_-]{32}$/.test(value) ||
-          oauthProvider && /^sales_mobile_oauth=[A-Za-z0-9_-]{1,256}$/.test(value));
+          oauthProvider && /^sales_mobile_oauth=[A-Za-z0-9_-]{1,256}$/.test(value) ||
+          oauthProvider === 'feishu' && /^sales_mobile_feishu_flow=[A-Za-z0-9_-]{1,256}$/.test(value));
       const authorization = req.headers.authorization;
       const mobileBearer = MOBILE_BEARER_PATTERN.test(authorization);
       const salesBoard = url.pathname === bossSalesPath;
@@ -363,14 +366,20 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         if (!req.headers['content-type']?.startsWith('application/json')) return reply(res, 415, '提交格式有误');
         requestHeaders.set('content-type', 'application/json');
         requestHeaders.set('origin', upstream);
-        const limit = coach ? DEFAULT_LIMITS.coachJsonMaxBytes : url.pathname === recordingPath ? 1024 * 1024 :
-          /\/(chat|collector-device|customer-claims|local-wecom(?:-onboarding)?|business-profile)$/.test(url.pathname) ? 65536 : 10000;
-        if (Number(req.headers['content-length']) > limit) return reply(res, 413, '提交内容过长');
+        const limit = coach ? DEFAULT_LIMITS.coachJsonMaxBytes
+          : mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/handoffs' ? DEFAULT_LIMITS.handoffJsonMaxBytes
+          : mobileRoute?.path === MOBILE_API_PREFIX + '/moments/draft' ? DEFAULT_LIMITS.momentsJsonMaxBytes
+          : mobileRoute && (mobileRoute.path.startsWith(MOBILE_API_PREFIX + '/customers/:id/') || mobileRoute.path.startsWith(MOBILE_API_PREFIX + '/redline/'))
+            ? DEFAULT_LIMITS.customerJsonMaxBytes
+          : url.pathname === recordingPath ? 1024 * 1024
+          : /\/(chat|collector-device|customer-claims|local-wecom(?:-onboarding)?|business-profile)$/.test(url.pathname) ? 65536 : 10000;
+        const tooLargeCode = mobileRoute ? 'BODY_TOO_LARGE' : undefined;
+        if (Number(req.headers['content-length']) > limit) return reply(res, 413, '提交内容过长', tooLargeCode);
         const chunks = [];
         let size = 0;
         for await (const chunk of req) {
           size += chunk.length;
-          if (size > limit) return reply(res, 413, '提交内容过长');
+          if (size > limit) return reply(res, 413, '提交内容过长', tooLargeCode);
           chunks.push(chunk);
         }
         body = Buffer.concat(chunks);
@@ -418,7 +427,8 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const disposition = result.headers.get('content-disposition');
       if (disposition && (media || url.pathname === '/sales/team-api/collector')) headers['content-disposition'] = disposition;
       const cookies = result.headers.getSetCookie().filter(cookie => /^(sales_workbench|sales_feishu_flow)=/.test(cookie) ||
-        oauthProvider && cookie.startsWith('sales_mobile_oauth='));
+        oauthProvider && cookie.startsWith('sales_mobile_oauth=') ||
+        oauthProvider === 'feishu' && cookie.startsWith('sales_mobile_feishu_flow='));
       if (cookies.length) headers['set-cookie'] = cookies.map(cookie => /;\s*secure\b/i.test(cookie) ? cookie : cookie + '; Secure');
       if (location) {
         res.writeHead(result.status, { ...headers, location });

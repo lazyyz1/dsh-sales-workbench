@@ -40,7 +40,11 @@ test('15 API groups expose the exact method/path pairs, owners, authentication a
     ['wecomJsSdk', 'A', ['GET /sales/m-api/wecom/jssdk-sign sales_wecom']],
     ['customers', 'B', ['GET /sales/m-api/customers sales_wecom']],
     ['customerDetail', 'B', ['GET /sales/m-api/customers/:id sales_wecom', 'GET /sales/m-api/customers/by-external sales_wecom']],
-    ['crm', 'B', ['POST /sales/m-api/customers/:id/crm sales_wecom']],
+    ['crm', 'B', [
+      'POST /sales/m-api/customers/:id/crm sales_wecom',
+      'POST /sales/m-api/customers/:id/crm/suggestion sales_wecom',
+      'POST /sales/m-api/customers/:id/deals sales_wecom',
+    ]],
     ['evidence', 'A', ['GET /sales/m-api/customers/:id/evidence sales_wecom']],
     ['screenshots', 'A', ['POST /sales/m-api/customers/:id/screenshots sales_wecom', 'POST /sales/m-api/customers/:id/screenshots/confirm sales_wecom']],
     ['bossSales', 'A+B', ['GET ' + bossSalesPath + ' cookie_or_mobile_bearer']],
@@ -75,11 +79,15 @@ test('mobile bearer accepts only the exact prefix, alphabet and inclusive length
   assert.equal(contracts.MOBILE_TOKEN_PREFIX, 'dsh_m_');
   const bearer = 'Bearer dsh_m_';
   const token = 'AZaz09_-'.repeat(4);
-  for (const value of [token, token + 'x', token.repeat(4)]) assert.match(bearer + value, contracts.MOBILE_BEARER_PATTERN);
+  for (const value of [token, token + 'x', token.repeat(4)]) {
+    assert.match(bearer + value, contracts.MOBILE_BEARER_PATTERN);
+    assert.match('bearer dsh_m_' + value, contracts.MOBILE_BEARER_PATTERN);
+    assert.match('BEARER dsh_m_' + value, contracts.MOBILE_BEARER_PATTERN);
+  }
   for (const value of [
     bearer + token.slice(1), bearer + token.repeat(4) + 'x', bearer + token + '=', bearer + token + '+',
     bearer + token + '/', bearer + token + '中', bearer + token + '\n', ' ' + bearer + token,
-    'bearer dsh_m_' + token, 'Bearer  dsh_m_' + token, 'Bearer dsh_' + token, 'dsh_m_' + token,
+    'Bearer  dsh_m_' + token, 'Bearer dsh_' + token, 'dsh_m_' + token,
   ]) assert.doesNotMatch(value, contracts.MOBILE_BEARER_PATTERN);
 });
 
@@ -94,16 +102,28 @@ test('published vocabulary, limits and nested contract records are immutable', (
   assert.deepEqual(contracts.DEFAULT_LIMITS, {
     screenshotMaxBytes: 10485760, screenshotMaxCount: 9, screenshotRequestMaxBytes: 31457280,
     screenshotMimeTypes: ['image/jpeg', 'image/png', 'image/webp'], screenshotRetentionDays: 30,
-    pasteMaxChars: 6000, coachJsonMaxBytes: 65536, mobileTokenTtlMs: 604800000,
-    exchangeCodeTtlMs: 60000, bindTicketTtlMs: 60000, sseTimeoutMs: 60000, pollIntervalMs: 60000,
+    pasteMaxChars: 6000, customerJsonMaxBytes: 16384, handoffJsonMaxBytes: 32768, momentsJsonMaxBytes: 16384,
+    coachJsonMaxBytes: 65536, mobileTokenTtlMs: 43200000,
+    exchangeCodeTtlMs: 60000, bindTicketTtlMs: 60000, sseTimeoutMs: 75000, pollIntervalMs: 60000,
     newAccountAgeDays: 30, newAccountDailyLimit: 20, matureAccountHourlyLimit: 20, matureAccountDailyLimit: 80,
-    singleDeleteRate: 0.15, singleDeleteMinCount: 5, customerPageSize: 30, customerMaxPageSize: 100,
-    evidencePageSize: 50, evidenceMaxPageSize: 200, coachDailyLimitPerPerson: 50,
+    singleDeleteRate: 0.15, singleDeleteMinCount: 5, customerPageSize: 20, customerMaxPageSize: 50,
+    evidencePageSize: 50, evidenceMaxPageSize: 200, coachDailyLimitPerPerson: 30,
   });
   assert.deepEqual(contracts.SESSION_KINDS, { SALES_WECOM: 'sales_wecom', BOSS_FEISHU: 'boss_feishu' });
-  const errors = ['UNAUTHORIZED', 'SESSION_REVOKED', 'BINDING_REQUIRED', 'BINDING_UNVERIFIED', 'FORBIDDEN_SCOPE',
-    'VERSION_CONFLICT', 'PAYLOAD_TOO_LARGE', 'SCREENSHOT_MISMATCH', 'EVIDENCE_REVOKED', 'ALREADY_RESOLVED'];
+  const errors = [
+    'UNAUTHORIZED', 'SESSION_REVOKED', 'BINDING_REQUIRED', 'BINDING_UNVERIFIED', 'FORBIDDEN_SCOPE',
+    'VERSION_CONFLICT', 'PAYLOAD_TOO_LARGE', 'BODY_TOO_LARGE', 'SCREENSHOT_MISMATCH', 'EVIDENCE_REVOKED',
+    'ALREADY_RESOLVED', 'EXCHANGE_CODE_INVALID', 'BIND_IDENTITY_INVALID', 'BIND_TICKET_INVALID',
+    'MOBILE_SESSION_ARGUMENT', 'MOBILE_SESSION_INVALID', 'MOBILE_SESSION_EXPIRED', 'MOBILE_SESSION_KIND_FORBIDDEN',
+    'MOBILE_PERSON_INACTIVE', 'MOBILE_SALES_REVOKED', 'MOBILE_CREDENTIAL_REVOKED', 'MOBILE_BINDING_REVOKED',
+    'MOBILE_BOARD_FORBIDDEN', 'MOBILE_ACCESS_REVOKED', 'MOBILE_SCOPE_FORBIDDEN', 'INVALID_ARGUMENT',
+    'CURSOR_INVALID', 'CUSTOMER_NOT_FOUND', 'METHOD_NOT_ALLOWED', 'CRM_NOT_MIGRATED', 'DEAL_REQUIRED',
+    'CONTACT_RESTRICTED', 'NO_SUGGESTION', 'SUGGESTION_CHANGED', 'NOT_WON', 'BATCH_NOT_CONFIRMED',
+    'SANDBOX_BLOCKED', 'AI_DISABLED', 'AI_QUOTA_EXCEEDED', 'AI_TIMEOUT', 'AI_OUTPUT_INVALID',
+    'AI_UPSTREAM_ERROR', 'MODEL_LIMIT', 'MODEL_PAUSED', 'CLIENT_DISCONNECTED', 'CUSTOMER_ACCESS_REVOKED',
+  ];
   assert.deepEqual(contracts.MOBILE_ERROR_CODES, Object.fromEntries(errors.map(code => [code, code])));
+  assert.deepEqual(contracts.CRM_V2_EXTRA_FIELDS, ['schema', 'terminalAt', 'gradeLastCustomerAt', 'contactRestrictionReason']);
   assert.equal(contracts.CRM_V2_SCHEMA_VERSION, 2);
   const vocabulary = {
     INTAKE_EVENT_TYPES: ['added', 're_added', 'deleted_by_customer', 'deleted_by_staff', 'transfer_deleted', 'owner_changed', 'transfer_fail', 'profile_updated'],

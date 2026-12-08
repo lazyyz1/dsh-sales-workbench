@@ -100,7 +100,7 @@ test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scop
   await check(coach, 'GET', 404);
   await check(api + '/customers', 'POST', 404);
   for (const path of [api + '/customers', bossSalesPath]) {
-    for (const invalid of ['Bearer dsh_m_short', 'bearer dsh_m_' + 'a'.repeat(32), bearer + '=']) {
+    for (const invalid of ['Bearer dsh_m_short', 'Basic dsh_m_' + 'a'.repeat(32), bearer + '=']) {
       await check(path, 'GET', path === bossSalesPath ? 401 : 200, invalid);
       if (path !== bossSalesPath) assert.equal(calls.at(-1).headers.get('authorization'), null);
     }
@@ -535,4 +535,70 @@ test('Harness web registration proxies the two mobile prefixes to injected stand
   const denied = await fetch(base + bossSalesPath, { headers: { authorization: 'Basic bad', cookie: 'sales_workbench=fixture' } });
   assert.equal(denied.status, 401);
   assert.equal((await denied.json()).code, 'INVALID_BEARER');
+});
+
+test('gateway aligns Track B feishu flow cookie, case-insensitive bearer, new routes, per-route JSON limits and mobile assets', async t => {
+  const seen = [];
+  const send = await gateway(t, (url, init) => {
+    const pathname = new URL(url).pathname;
+    seen.push({ pathname, method: init.method, cookie: init.headers.get('cookie'), authorization: init.headers.get('authorization') });
+    if (pathname === api + '/auth/feishu/start') {
+      return new Response(null, {
+        status: 302,
+        headers: {
+          location: 'https://open.feishu.cn/open-apis/authen/v1/authorize?state=s1',
+          'set-cookie': 'sales_mobile_feishu_flow=flow123; Path=/sales/m-api/auth/feishu; HttpOnly; SameSite=Lax',
+        },
+      });
+    }
+    if (pathname === '/sales/m/assets/app-abc123.js') {
+      return new Response('console.log("ok")', {
+        status: 200,
+        headers: { 'content-type': 'text/javascript; charset=utf-8', etag: '"v1"', 'cache-control': 'public, max-age=31536000, immutable' },
+      });
+    }
+    return Response.json({ ok: true });
+  });
+  const start = await send(api + '/auth/feishu/start?purpose=boss');
+  assert.equal(start.statusCode, 302);
+  assert.match(start.headers['set-cookie']?.[0] || '', /^sales_mobile_feishu_flow=flow123;.*Secure/);
+  const cb = await send(api + '/auth/feishu/callback?code=c1&state=s1', {
+    headers: { cookie: 'sales_mobile_feishu_flow=flow123; other=ignore' },
+  });
+  assert.equal(cb.statusCode, 200);
+  assert.equal(seen.at(-1).cookie, 'sales_mobile_feishu_flow=flow123');
+  const lowerBearer = 'bearer ' + bearer.slice('Bearer '.length);
+  for (const path of [api + '/customers/WECOM-1/crm/suggestion', api + '/customers/WECOM-1/deals']) {
+    const ok = await send(path, {
+      method: 'POST',
+      headers: { origin: origin.origin, 'content-type': 'application/json', authorization: lowerBearer },
+      body: JSON.stringify({ pad: 'a'.repeat(12000) }),
+    });
+    assert.equal(ok.statusCode, 200);
+    assert.equal(seen.at(-1).authorization, lowerBearer);
+    const big = await send(path, {
+      method: 'POST',
+      headers: { origin: origin.origin, 'content-type': 'application/json', authorization: lowerBearer },
+      body: JSON.stringify({ pad: 'a'.repeat(17000) }),
+    });
+    assert.equal(big.statusCode, 413);
+    assert.equal(JSON.parse(Buffer.concat(await Array.fromAsync(big)).toString()).code, 'BODY_TOO_LARGE');
+  }
+  const handoffOk = await send(api + '/customers/WECOM-1/handoffs', {
+    method: 'POST',
+    headers: { origin: origin.origin, 'content-type': 'application/json', authorization: lowerBearer },
+    body: JSON.stringify({ pad: 'a'.repeat(24000) }),
+  });
+  assert.equal(handoffOk.statusCode, 200);
+  const handoffBig = await send(api + '/customers/WECOM-1/handoffs', {
+    method: 'POST',
+    headers: { origin: origin.origin, 'content-type': 'application/json', authorization: lowerBearer },
+    body: JSON.stringify({ pad: 'a'.repeat(34000) }),
+  });
+  assert.equal(handoffBig.statusCode, 413);
+  const asset = await send('/sales/m/assets/app-abc123.js', { headers: { 'accept-encoding': 'gzip' } });
+  assert.equal(asset.statusCode, 200);
+  assert.equal(asset.headers.etag, '"v1"');
+  assert.equal(asset.headers['cache-control'], 'public, max-age=31536000, immutable');
+  assert.equal(asset.headers['content-encoding'], 'gzip');
 });
