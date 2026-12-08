@@ -87,7 +87,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
           list.append(item);
         }
         parts.push(list);
-      } else if (!loaded) parts.push(element('p', '正在读取聊天记录…', 'list-state'));
+      } else if (!loaded && !error) parts.push(element('p', '正在读取聊天记录…', 'list-state'));
       if (error) {
         const retry = actionButton('重试', () => loadEvidence());
         const box = element('div', undefined, 'coverage danger');

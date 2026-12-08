@@ -65,8 +65,8 @@ function fixture(t, overrides = {}, timers = {}) {
     assert.equal(result.headers.get('cache-control'), 'no-store');
     return result;
   }
-  async function start(provider = 'wecom', params = { next }) {
-    const res = await http(auth + provider + '/start?' + new URLSearchParams(params));
+  async function start(provider = 'wecom', params = { next }, cookie) {
+    const res = await http(auth + provider + '/start?' + new URLSearchParams(params), { cookie });
     assert.equal(res.status, 302);
     const url = new URL(res.headers.get('location'));
     const header = res.headers.get('set-cookie');
@@ -134,14 +134,19 @@ test('企微已绑定员工可跨实例回调并换码；错配、缺 Cookie、�
   await loginError(await f.finish(cancelled), 400);
 });
 
-test('企微绑定票可由飞书绑定回调消费并换出销售会话', async t => {
+test('企微绑定票可由飞书绑定回调消费并换出销售会话；跨浏览器缺绑定 Cookie 被拒', async t => {
   const f = fixture(t);
   const response = await f.finish(await f.start());
   assert.equal(response.status, 303);
   const redirect = new URL(response.headers.get('location'), origin);
   assert.equal(redirect.pathname, '/sales/m/bind-feishu');
   const ticket = redirect.searchParams.get('ticket');
-  const completed = await f.finish(await f.start('feishu', { purpose: 'bind', ticket }));
+  const bindCookie = response.headers.getSetCookie().find(c => c.startsWith('sales_mobile_oauth='))?.split(';')[0];
+  assert.ok(bindCookie, '企微回调应下发同浏览器绑定 Cookie');
+  // 缺少绑定 Cookie 或携带错误 Cookie 的其他浏览器不能消费该绑定票。
+  await loginError(await f.http(auth + 'feishu/start?' + new URLSearchParams({ purpose: 'bind', ticket })), 401);
+  await loginError(await f.http(auth + 'feishu/start?' + new URLSearchParams({ purpose: 'bind', ticket }), { cookie: 'sales_mobile_oauth=wrong-cookie' }), 401);
+  const completed = await f.finish(await f.start('feishu', { purpose: 'bind', ticket }, bindCookie));
   assert.equal(completed.status, 303);
   const code = new URL(completed.headers.get('location'), origin).searchParams.get('code');
   assert.equal((await f.exchange(code)).sessionKind, 'sales_wecom');

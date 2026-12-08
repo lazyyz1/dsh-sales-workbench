@@ -1,5 +1,5 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
-import { randomBytes } from 'node:crypto';
+import { createHash, randomBytes } from 'node:crypto';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { failure, redirect } from '../auth/mobile-auth-routes.mjs';
@@ -13,12 +13,18 @@ const root = '/sales/m-api/auth/wecom';
 const start = root + '/start', callback = root + '/callback';
 const sign = '/sales/m-api/wecom/jssdk-sign';
 const cookieName = 'sales_mobile_wecom_flow';
+const bindCookieName = 'sales_mobile_oauth';
+const feishuAuthRoot = '/sales/m-api/auth/feishu';
 const lifetime = 300;
 const sales = SESSION_KINDS.SALES_WECOM;
 export const wecomRouteSpecs = [start, callback, sign].map(path => ({ path, methods: ['GET'], kind: 'exact', transport: 'web', access: 'team' }));
 
 function cookie(value, maxAge, secure) {
   return cookieName + '=' + value + '; Path=' + root + '; HttpOnly; SameSite=Lax; Max-Age=' + maxAge + (secure ? '; Secure' : '');
+}
+
+function bindCookie(value, maxAge, secure) {
+  return bindCookieName + '=' + value + '; Path=' + feishuAuthRoot + '; HttpOnly; SameSite=Lax; Max-Age=' + maxAge + (secure ? '; Secure' : '');
 }
 
 function readCookie(request) {
@@ -90,7 +96,10 @@ export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig
       },
       issueBindTicket({ corpId, wecomUserId, next }) {
         assertFlowCurrent();
-        return mobileLogin.issueBindTicket({ corpId, userId: wecomUserId, next });
+        const bindGuard = randomBytes(32).toString('base64url');
+        const bindGuardDigest = createHash('sha256').update(bindGuard).digest('hex');
+        context.getStore().bindGuard = bindGuard;
+        return mobileLogin.issueBindTicket({ corpId, userId: wecomUserId, next, bindGuardDigest });
       } });
     const signer = createWeComJsSdkSigner({ ...common, allowedOrigins: [publicOrigin], verifyActor: () => actorFor(context.getStore().request) });
     cached = { origin: publicOrigin, oauth, signer };
@@ -120,14 +129,16 @@ export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig
       } else {
         if (url.searchParams.getAll('state').length !== 1) throw invalid();
         const code = !url.searchParams.has('error') && url.searchParams.getAll('code').length === 1 ? url.searchParams.get('code') : null;
-        const result = await context.run({}, () => oauth.handleCallback({ corpId, state: url.searchParams.get('state'), code,
+        const store = {};
+        const result = await context.run(store, () => oauth.handleCallback({ corpId, state: url.searchParams.get('state'), code,
           flowCookie: readCookie(request) }));
         response = redirect(303, result.redirectTo);
+        if (store.bindGuard) response.headers.append('set-cookie', bindCookie(store.bindGuard, 60, secure));
       }
     } catch (error) {
       response = failure(error.status ?? (error.code?.startsWith('ERR_SQLITE') ? 500 : error instanceof TypeError ? 400 : 502), error.code);
     }
-    if (finish) response.headers.set('set-cookie', cookie('', 0, secure));
+    if (finish) response.headers.append('set-cookie', cookie('', 0, secure));
     return response;
   }
   async function signature(request) {

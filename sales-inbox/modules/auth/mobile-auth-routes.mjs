@@ -10,6 +10,7 @@ const root = '/sales/m-api/auth';
 const feishu = root + '/feishu';
 const callbackPath = feishu + '/callback';
 const flowCookie = 'sales_mobile_feishu_flow';
+const bindCookie = 'sales_mobile_oauth';
 const lifetime = 300;
 const paths = new Map([[root + '/exchange', 'POST'], [root + '/logout', 'POST'],
   [feishu + '/start', 'GET'], [callbackPath, 'GET']]);
@@ -35,8 +36,13 @@ export function redirect(status, location) {
   return new Response(null, { status, headers: { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
 }
 
-function flowHeader(value, age, secure) {
-  return flowCookie + '=' + value + '; Path=' + feishu + '; HttpOnly; SameSite=Lax; Max-Age=' + age + (secure ? '; Secure' : '');
+function flowHeader(value, age, secure, name = flowCookie) {
+  return name + '=' + value + '; Path=' + feishu + '; HttpOnly; SameSite=Lax; Max-Age=' + age + (secure ? '; Secure' : '');
+}
+
+function readNamedCookie(request, name) {
+  const cookies = (request.headers.get('cookie') || '').split(';').map(s => s.trim()).filter(s => s.startsWith(name + '='));
+  return cookies.length === 1 ? cookies[0].slice(name.length + 1) : '';
 }
 
 export function failure(status, code) {
@@ -66,7 +72,7 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
     flows.delete(key);
   }
 
-  function start(url) {
+  function start(request, url) {
     const credentials = app();
     const tenant = companyIdentity()?.tenantKey;
     if (!callback || !tenant || !credentials.id || !credentials.secret || storage.readOnly) return failure(503);
@@ -74,12 +80,13 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
     if (url.searchParams.getAll('purpose').length !== 1 || !['boss', 'bind'].includes(purpose)) return failure(400);
     if (purpose === 'bind' && url.searchParams.getAll('ticket').length !== 1) return failure(401);
     const ticket = purpose === 'bind' ? url.searchParams.get('ticket') : null;
-    const next = purpose === 'bind' ? once.peekBindTicket(ticket).next : safeMobileNext(url.searchParams.get('next'));
+    const bindGuard = purpose === 'bind' ? readNamedCookie(request, bindCookie) : null;
+    const next = purpose === 'bind' ? once.peekBindTicket(ticket, bindGuard).next : safeMobileNext(url.searchParams.get('next'));
     for (const [key, flow] of flows) if (flow.until <= now()) discard(key);
     if (flows.size >= 64) return failure(429);
     const key = randomBytes(24).toString('base64url');
     const auth = feishuAuthorization(credentials.id, callback);
-    flows.set(key, { state: auth.state, appId: credentials.id, verifier: auth.verifier, tenant, purpose, next, ticket,
+    flows.set(key, { state: auth.state, appId: credentials.id, verifier: auth.verifier, tenant, purpose, next, ticket, bindGuard,
       epoch: accounts.loginWatermark(), until: now() + lifetime * 1000,
       timer: setTimeout(() => discard(key), lifetime * 1000).unref() });
     const response = redirect(302, auth.url);
@@ -103,7 +110,7 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
       }
       const credentials = app();
       if (credentials.id !== flow.appId || companyIdentity()?.tenantKey !== flow.tenant) throw new RequestError(403, '公司身份已变化');
-      if (flow.purpose === 'bind') once.peekBindTicket(flow.ticket);
+      if (flow.purpose === 'bind') once.peekBindTicket(flow.ticket, flow.bindGuard);
       let data;
       try { ({ data } = await feishuUserInfo(fetchImpl, credentials, callback, flow.verifier, code)); }
       catch { throw new RequestError(502, '飞书授权请求失败'); }
@@ -118,7 +125,7 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
         if (person?.status !== 'active' || person.sales_removed) throw new RequestError(403, '员工授权已变化');
         if (flow.purpose === 'boss') return once.issueExchangeCode({ personId: person.id, sessionKind: 'boss_feishu', next: flow.next });
         sessions.requireSalesRole(person);
-        const { corpId, userId, next } = once.consumeBindTicket(flow.ticket);
+        const { corpId, userId, next } = once.consumeBindTicket(flow.ticket, flow.bindGuard);
         accounts.directory.bind(person.id, { corpId, userId }, { bindingStatus: 'verified' });
         return once.issueExchangeCode({ personId: person.id, sessionKind: 'sales_wecom', corpId, userId, next });
       });
@@ -126,7 +133,8 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
     } catch (error) {
       response = failure(error instanceof RequestError ? error.status : 500);
     } finally { discard(key); }
-    response.headers.set('set-cookie', flowHeader('', 0, url.protocol === 'https:'));
+    response.headers.append('set-cookie', flowHeader('', 0, url.protocol === 'https:'));
+    if (flow.purpose === 'bind') response.headers.append('set-cookie', flowHeader('', 0, url.protocol === 'https:', bindCookie));
     return response;
   }
 
@@ -137,7 +145,7 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
       if (!paths.has(url.pathname)) throw new RequestError(404, '找不到此操作');
       if (request.method !== paths.get(url.pathname)) throw new RequestError(405, '操作方式不支持');
       if (url.pathname === callbackPath) return await finish(request, url);
-      if (oauth) return start(url);
+      if (oauth) return start(request, url);
       if (url.pathname === root + '/exchange') return reply(200, once.exchange((await readBody(request))?.code));
       const token = bearer(request);
       sessions.revoke(token);

@@ -92,8 +92,13 @@ class MobileRequestError extends Error {
 function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 20000, base = '/sales/m-api', revokeOn401 = false }) {
   // body 用于 multipart 上传（FormData），浏览器自带边界，不设置 content-type。
   // token 可显式指定：登出等动作要绑定到发起时页面所属的会话，不能临时读到另一页刚换的令牌。
-  return async function request(path, { method = 'GET', json, body, authenticated = true, signal, timeoutMs: deadline = timeoutMs, token: bound } = {}) {
-    const token = authenticated && (bound ?? session.read()?.token);
+  return async function request(path, { method = 'GET', json, body, authenticated = true, token: bound, signal, timeoutMs: deadline = timeoutMs } = {}) {
+    const token = authenticated ? (bound || session.read()?.token || null) : null;
+    if (authenticated && !token) {
+      const error = new MobileRequestError(errorMessages.MOBILE_SESSION_INVALID, 'MOBILE_SESSION_INVALID', 401);
+      if (!signal?.aborted) onInvalidSession?.(error);
+      throw error;
+    }
     const headers = new Headers({ accept: 'application/json' });
     if (token) headers.set('authorization', 'Bearer ' + token);
     if (json !== undefined) headers.set('content-type', 'application/json');
@@ -104,7 +109,7 @@ function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 2
     const timer = setTimeout(() => controller.abort('timeout'), deadline);
     try {
       const response = await fetchImpl(base + path, {
-        method, headers, body: json !== undefined ? JSON.stringify(json) : body, signal: controller.signal, redirect: 'error',
+        method, headers, body: json !== undefined ? JSON.stringify(json) : body, signal: controller.signal, redirect: 'error', credentials: 'omit',
       });
       if (response.status === 204) return null;
       const raw = await response.text();
@@ -151,9 +156,14 @@ async function streamFailure(response) {
  */
 function createEventStream({ session, onInvalidSession, fetchImpl = fetch, idleMs = 40000, firstByteMs = 75000 }) {
   return async function openStream(path, { json, signal, onChunk, token: bound }) {
-    const token = bound ?? session.read()?.token;
+    const token = bound || session.read()?.token;
+    if (!token) {
+      const error = new MobileRequestError(errorMessages.MOBILE_SESSION_INVALID, 'MOBILE_SESSION_INVALID', 401);
+      if (!signal?.aborted) onInvalidSession?.(error);
+      throw error;
+    }
     const headers = new Headers({ accept: 'text/event-stream', 'content-type': 'application/json' });
-    if (token) headers.set('authorization', 'Bearer ' + token);
+    headers.set('authorization', 'Bearer ' + token);
     const controller = new AbortController();
     const leave = () => controller.abort('leave');
     if (signal?.aborted) leave();
@@ -163,7 +173,7 @@ function createEventStream({ session, onInvalidSession, fetchImpl = fetch, idleM
     arm(firstByteMs);
     try {
       const response = await fetchImpl('/sales/m-api' + path, {
-        method: 'POST', headers, body: JSON.stringify(json), signal: controller.signal, redirect: 'error',
+        method: 'POST', headers, body: JSON.stringify(json), signal: controller.signal, redirect: 'error', credentials: 'omit',
       });
       if (!response.ok) {
         const error = await streamFailure(response);
@@ -175,14 +185,21 @@ function createEventStream({ session, onInvalidSession, fetchImpl = fetch, idleM
       }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        arm();
-        onChunk(decoder.decode(value, { stream: true }));
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          arm();
+          onChunk(decoder.decode(value, { stream: true }));
+        }
+        const rest = decoder.decode();
+        if (rest) onChunk(rest);
+      } catch (streamError) {
+        await reader.cancel().catch(() => {});
+        throw streamError;
+      } finally {
+        reader.releaseLock();
       }
-      const rest = decoder.decode();
-      if (rest) onChunk(rest);
     } catch (error) {
       if (error instanceof MobileRequestError) throw error;
       if (controller.signal.reason === 'leave') throw new MobileRequestError('已停止。', 'PAGE_LEFT');
@@ -233,7 +250,7 @@ async function exchangeCode({ url, request, session, history, signal }) {
   const code = url.searchParams.get('code');
   // 交换码只能用一次：无论成败都先从地址栏拿掉，刷新不会再次提交。
   url.searchParams.delete('code');
-  history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  history.replaceState(history.state ?? null, '', url.pathname + url.search + url.hash);
   // 失败时不动已保存的会话：它可能是另一个标签页用同一链接刚登录成功的，不是本流程签发的。
   const data = await request('/auth/exchange', { method: 'POST', json: { code }, authenticated: false, signal });
   if (signal?.aborted) return false;
@@ -256,6 +273,7 @@ function parseRoute(path) {
     case homePath + 'bind-feishu': return 'bind';
     case homePath + 'moments': return 'moments';
     case homePath + 'sidebar': return 'sidebar';
+    case homePath + 'redline': return 'redline';
     default: return 'missing';
   }
 }
@@ -291,6 +309,7 @@ function createRouter(render) {
       state = { fromDraftParent: true };
     }
     if (!replace && from === 'customer' && path === location.pathname + '/coach') state = { fromCustomerDetail: true };
+    if (!replace && from === 'home' && to === 'redline') state = { fromRedlineParent: true };
     history[replace ? 'replaceState' : 'pushState'](state, '', path);
     render();
   }
@@ -865,7 +884,10 @@ function customersPage({ request, signal, show, logout }) {
     if (touch && end.clientY - touch.clientY > 80 && Math.abs(end.clientX - touch.clientX) < 50 && window.scrollY <= 0) reset();
     touch = null;
   }, { passive: true });
-  show(main);
+  // 朋友圈文案在列表工具行；红线处置（F9）在底栏。
+  const redline = actionLink('红线处置', homePath + 'redline');
+  redline.classList.add('nav-link');
+  show(main, redline);
   reset(saved);
 }
 
@@ -876,7 +898,7 @@ const evidenceSourceLabels = Object.freeze({ wecom_archive: '会话存档', scre
 const evidenceCoverageText = Object.freeze({
   covered: '已接入企微会话存档',
   partial: '只有截图或电话转写，记录可能不完整',
-  none: '还没有聊天记录。上传的截图识别后会出现在这里；粘贴的聊天只用于当次提问，不会保存',
+  none: '还没有聊天记录。接入企微会话存档或上传确认截图后会出现在这里；粘贴的聊天只用于当次提问，不会保存',
 });
 const evidenceTypeLabels = Object.freeze({ image: '[图片]', voice: '[语音]', video: '[视频]', file: '[文件]', link: '[链接]',
   emotion: '[表情]', location: '[位置]', card: '[名片]', miniprogram: '[小程序]' });
@@ -1158,7 +1180,7 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
           list.append(item);
         }
         parts.push(list);
-      } else if (!loaded) parts.push(element('p', '正在读取聊天记录…', 'list-state'));
+      } else if (!loaded && !error) parts.push(element('p', '正在读取聊天记录…', 'list-state'));
       if (error) {
         const retry = actionButton('重试', () => loadEvidence());
         const box = element('div', undefined, 'coverage danger');
@@ -1924,6 +1946,8 @@ const wecomSdkUrl = 'https://wwcdn.weixin.qq.com/node/wework/wwopen/js/wecom-jss
 const wecomApis = Object.freeze(['getContext', 'getCurExternalContact', 'sendChatMessage']);
 // 能取到外部联系人的入口：单聊工具栏、客户资料页、微信客服工具栏。
 const contactEntries = new Set(['single_chat_tools', 'contact_profile', 'single_kf_tools']);
+// 仅单聊/客服工具栏支持 sendChatMessage；客户资料页只展示复制。
+const sendableEntries = new Set(['single_chat_tools', 'single_kf_tools']);
 
 class WecomBridgeError extends Error {
   constructor(message, code) {
@@ -1994,13 +2018,20 @@ async function connectWecom({ ww, request, href, signal }) {
   let contact;
   try { contact = await ww.getCurExternalContact(); } catch (error) { throw wecomFailure(error, 'getCurExternalContact'); }
   if (!contact?.userId) throw new WecomBridgeError('没有读到当前客户，请重新打开侧边栏。', 'NO_CONTACT_CONTEXT');
+  const canSend = !entry || sendableEntries.has(entry);
   return {
     corpId: first.corpId,
     externalId: contact.userId,
-    async sendText(content) {
+    entry,
+    sendText: canSend ? async content => {
+      let current;
+      try { current = await ww.getCurExternalContact(); } catch (error) { throw wecomFailure(error, 'getCurExternalContact'); }
+      if (!current?.userId || current.userId !== contact.userId) {
+        throw new WecomBridgeError('当前聊天对象已切换，请重新识别客户后再发送。', 'CONTACT_CHANGED');
+      }
       try { await ww.sendChatMessage({ msgtype: 'text', text: { content } }); }
       catch (error) { throw wecomFailure(error, 'sendChatMessage'); }
-    },
+    } : null,
   };
 }
 
@@ -2151,6 +2182,11 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
       }));
     }
 
+    let uploading = false;
+    function syncSubmitState() {
+      submit.disabled = Boolean(running) || uploading || submit.dataset.locked === 'true';
+    }
+
     async function confirmMismatch(result) {
       const dialog = element('dialog');
       const heading = element('h2', '确认截图里的客户');
@@ -2182,6 +2218,34 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
         { method: 'POST', json: { pendingBatchId: result.pendingBatchId }, signal });
     }
 
+    async function confirmSendDraft(recipient, content) {
+      const dialog = element('dialog', undefined, 'customer-editor');
+      dialog.setAttribute('aria-label', '确认发送到当前聊天');
+      dialog.append(
+        element('h2', '确认发送到当前聊天'),
+        element('p', '将直接发送到「' + (recipient || '当前客户') + '」的单聊会话，发送前请核对收件人与内容：'),
+        element('blockquote', content, 'pre-line'),
+      );
+      const cancel = actionButton('取消', () => dialog.close());
+      const ok = actionButton('确认发送', () => dialog.close('confirm'));
+      ok.classList.add('primary');
+      const actions = element('div', undefined, 'editor-actions');
+      actions.append(cancel, ok);
+      dialog.append(actions);
+      document.body.append(dialog);
+      const closeOnLeave = () => dialog.close();
+      signal.addEventListener('abort', closeOnLeave, { once: true });
+      return new Promise(resolve => {
+        dialog.addEventListener('close', () => {
+          signal.removeEventListener('abort', closeOnLeave);
+          dialog.remove();
+          resolve(dialog.returnValue === 'confirm');
+        }, { once: true });
+        if (typeof dialog.showModal === 'function') dialog.showModal();
+        else resolve(window.confirm('确认直接发送给「' + (recipient || '当前客户') + '」？\n\n' + content));
+      });
+    }
+
     picker.addEventListener('change', async () => {
       const files = Array.from(picker.files || []);
       picker.value = '';
@@ -2191,8 +2255,9 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
       for (const file of files) body.append('images', file, file.name || 'screenshot');
       // 识别期间不能提问：这批截图还没进 batchIds，问了也用不上。
       uploading = true;
-      pick.disabled = submit.disabled = true;
+      pick.disabled = true;
       pick.textContent = '正在识别…';
+      syncSubmitState();
       try {
         let result = await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots',
           { method: 'POST', body, signal, timeoutMs: 90000 });
@@ -2209,7 +2274,7 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
         uploading = false;
         pick.disabled = false;
         pick.textContent = '选截图';
-        submit.disabled = Boolean(running) || submit.dataset.locked === 'true';
+        syncSubmitState();
       }
     });
 
@@ -2219,7 +2284,6 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
     const questionLabel = element('label', '想问什么');
     questionLabel.append(question, questionCount.note);
 
-    let uploading = false;
     const submit = actionButton('问军师', () => {});
     submit.type = 'submit';
     submit.classList.add('primary');
@@ -2260,8 +2324,10 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
           const send = actionButton('发到聊天', async () => {
             send.disabled = true;
             try {
+              const confirmed = await confirmSendDraft(customer.name, draft.text);
+              if (!confirmed || signal.aborted) return;
               await bridge.sendText(draft.text);
-              if (!signal.aborted && content.isConnected) toast('已放到聊天输入框，确认后发送');
+              if (!signal.aborted && content.isConnected) toast('已发送到当前聊天');
             } catch (error) { if (!signal.aborted && content.isConnected) toast(error.message); }
             finally { send.disabled = false; }
           });
@@ -2303,7 +2369,7 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
       running = new AbortController();
       const stopOnLeave = () => running?.abort();
       signal.addEventListener('abort', stopOnLeave, { once: true });
-      submit.disabled = true;
+      syncSubmitState();
       stop.hidden = false;
       const state = createCoachState();
       const parser = createSseParser(item => {
@@ -2328,7 +2394,7 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
         signal.removeEventListener('abort', stopOnLeave);
         running = null;
         stop.hidden = true;
-        submit.disabled = submit.dataset.locked === 'true' || uploading;
+        syncSubmitState();
         submit.textContent = '重新生成';
       }
       if (signal.aborted) return;
@@ -2338,7 +2404,7 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
       if (revoke === 'customer') return customerGone();
       if (state.error?.code && coachErrorAction(state.error.code) === 'disable') {
         submit.dataset.locked = 'true';
-        submit.disabled = true;
+        syncSubmitState();
       }
       renderAnswer(state);
     }
@@ -2497,7 +2563,9 @@ function bossAlertRow(alert, names) {
 
 function bossPage({ bossRequest, person, signal, show, navigate, logout }) {
   const range = bossRangeFrom(location.search);
-  show(loading('正在读取销售汇总…'), logout);
+  const redlineLink = actionLink('红线处置', homePath + 'redline');
+  redlineLink.classList.add('nav-link');
+  show(loading('正在读取销售汇总…'), redlineLink, logout);
 
   function tabs() {
     const nav = element('nav', undefined, 'bucket-tabs');
@@ -2517,7 +2585,7 @@ function bossPage({ bossRequest, person, signal, show, navigate, logout }) {
     // 只是这个时间范围没数据时，仍可切到别的范围。
     state.querySelector('h1').after(tabs());
     state.append(actionButton('重试', load));
-    show(state, logout);
+    show(state, redlineLink, logout);
   }
 
   function draw(board) {
@@ -2569,12 +2637,12 @@ function bossPage({ bossRequest, person, signal, show, navigate, logout }) {
       team.append(list);
     } else team.append(element('p', '还没有销售成员。', 'list-state'));
     main.append(team);
-    main.append(element('p', '处理提醒、查看明细请在电脑端老板看板。', 'boss-foot'));
-    show(main, logout);
+    main.append(element('p', '红线告警可直接点击下方「红线处置」处理，其他明细请在电脑端老板看板查看。', 'boss-foot'));
+    show(main, redlineLink, logout);
   }
 
   async function load() {
-    show(loading('正在读取销售汇总…'), logout);
+    show(loading('正在读取销售汇总…'), redlineLink, logout);
     try {
       const board = await bossRequest('/departments/sales?' + new URLSearchParams({ range }), { signal });
       if (!signal.aborted) draw(board);
@@ -2586,6 +2654,361 @@ function bossPage({ bossRequest, person, signal, show, navigate, logout }) {
     }
   }
 
+  load();
+}
+
+
+// F9 红线处置手机端纯逻辑：状态筛选、等级映射、处置校验、排序与错误归类。不依赖 DOM，便于单测。
+
+const redlineStatuses = Object.freeze({
+  open: '待处置',
+  confirmed: '已确认违规',
+  remediated: '已整改',
+  dismissed: '误报忽略',
+});
+
+const redlineActions = Object.freeze({
+  confirm: '确认违规',
+  remediate: '标记已整改',
+  dismiss: '误报忽略',
+});
+
+const redlineActionResultLabels = Object.freeze({
+  confirm: '确认违规',
+  remediate: '已整改',
+  dismiss: '误报忽略',
+});
+
+const redlineNoteLimit = 500;
+
+function redlineStatusFrom(search) {
+  const value = new URLSearchParams(search).get('status');
+  return Object.hasOwn(redlineStatuses, value) ? value : 'open';
+}
+
+function redlineListPath(status = 'open', limit = 50) {
+  const safeStatus = Object.hasOwn(redlineStatuses, status) ? status : 'open';
+  const params = new URLSearchParams({ status: safeStatus, limit: String(limit) });
+  return '/redline/alerts?' + params;
+}
+
+function redlineResolvePath(alertId) {
+  return '/redline/alerts/' + encodeURIComponent(alertId) + '/resolve';
+}
+
+function redlineLevelMeta(level) {
+  if (level === 'P0') return { label: 'P0 阻断', tone: 'danger', hitClass: 'hit-block', ruleClass: 'rule-block' };
+  if (level === 'P1') return { label: 'P1 提醒', tone: 'warn', hitClass: 'hit-warn', ruleClass: 'rule-warn' };
+  return { label: level || '提醒', tone: 'neutral', hitClass: '', ruleClass: '' };
+}
+
+function redlineCategoryText(category, reason) {
+  const mapped = category ? redlineLabel(category) : '';
+  if (mapped && mapped !== category) return mapped;
+  return reason?.trim() || mapped || '红线告警';
+}
+
+function redlineResolvePayload(alert, action, note = '') {
+  if (!alert || !Number.isSafeInteger(alert.version) || alert.version < 1) {
+    throw new Error('告警版本缺失，请刷新后重试。');
+  }
+  if (!Number.isSafeInteger(alert.evidenceVersion) || alert.evidenceVersion < 1) {
+    throw new Error('证据版本缺失，请刷新后重试。');
+  }
+  if (!Object.hasOwn(redlineActions, action)) throw new Error('请选择有效的处置动作。');
+  const trimmed = typeof note === 'string' ? note.trim() : '';
+  if (draftLength(trimmed) > redlineNoteLimit) {
+    throw new Error('处置备注不能超过 ' + redlineNoteLimit + ' 字。');
+  }
+  return {
+    expectedVersion: alert.version,
+    expectedEvidenceVersion: alert.evidenceVersion,
+    action,
+    note: trimmed,
+  };
+}
+
+function redlineErrorAction(error) {
+  if (error?.status === 403 && error.code === 'FORBIDDEN_SCOPE') return 'forbidden';
+  if (error?.status === 404) return 'refresh';
+  if (error?.status === 409 && ['VERSION_CONFLICT', 'ALREADY_RESOLVED', 'EVIDENCE_REVOKED'].includes(error.code)) {
+    return 'refresh';
+  }
+  return 'message';
+}
+
+const redlineLevelRank = { P0: 0, P1: 1 };
+
+function sortRedlineAlerts(alerts) {
+  if (!Array.isArray(alerts)) return [];
+  return alerts.map((alert, index) => ({ alert, index }))
+    .sort((a, b) => (redlineLevelRank[a.alert.level] ?? 2) - (redlineLevelRank[b.alert.level] ?? 2)
+      || String(b.alert.createdAt || '').localeCompare(String(a.alert.createdAt || ''))
+      || a.index - b.index)
+    .map(entry => entry.alert);
+}
+
+
+// F9 红线处置页面：支持老板飞书会话及具备 quality:review 权限的销售/主管会话。
+
+function redlineConflictToast(error) {
+  if (error.code === 'ALREADY_RESOLVED') return '该告警已被处置，已刷新列表。';
+  if (error.code === 'EVIDENCE_REVOKED') return '对应证据已撤回或变更，已刷新列表。';
+  if (error.code === 'VERSION_CONFLICT') return '告警版本已更新，已刷新列表。';
+  if (error.status === 404) return '找不到该红线告警，已刷新列表。';
+  return error.message;
+}
+
+function openRedlineResolveDialog({ alert, action, request, signal, onResolved, onNeedRefresh, onForbidden }) {
+  const title = redlineActions[action] || '处置红线告警';
+  const meta = redlineLevelMeta(alert.level);
+  const category = redlineCategoryText(alert.category, alert.reason);
+  const dialog = element('dialog', undefined, 'customer-editor redline-dialog');
+  dialog.setAttribute('aria-label', title);
+
+  const form = element('form');
+  const fields = element('fieldset');
+  const quote = element('blockquote', alert.quoteRedacted || '（无摘录）',
+    'redline-quote ' + meta.hitClass);
+  const hint = element('p', meta.label + ' · ' + category, meta.ruleClass);
+
+  const noteLabel = element('label', '处置备注（选填）');
+  const textarea = element('textarea');
+  textarea.placeholder = action === 'dismiss'
+    ? '说明误报原因（如上下文为合规声明）'
+    : action === 'remediate'
+      ? '说明已采取的整改措施'
+      : '记录核查结论与跟进要求';
+  const counter = element('small', '0/' + redlineNoteLimit + ' 字', 'field-count');
+  textarea.addEventListener('input', () => {
+    const length = draftLength(textarea.value);
+    counter.textContent = length + '/' + redlineNoteLimit + ' 字';
+    counter.classList.toggle('over', length > redlineNoteLimit);
+  });
+  noteLabel.append(textarea, counter);
+
+  const errorLine = element('p', '', 'form-error');
+  errorLine.setAttribute('role', 'alert');
+
+  const cancel = actionButton('取消', () => dialog.close());
+  const submit = element('button', '提交' + title, 'action primary');
+  submit.type = 'submit';
+  const actions = element('div', undefined, 'editor-actions');
+  actions.append(cancel, submit);
+
+  fields.append(hint, quote, noteLabel, errorLine);
+  form.append(element('h2', title), fields, actions);
+  dialog.append(form);
+
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    errorLine.textContent = '';
+    let payload;
+    try {
+      payload = redlineResolvePayload(alert, action, textarea.value);
+    } catch (validationError) {
+      errorLine.textContent = validationError.message;
+      return;
+    }
+    fields.disabled = submit.disabled = cancel.disabled = true;
+    try {
+      const updated = await request(redlineResolvePath(alert.id), {
+        method: 'POST',
+        json: payload,
+        signal,
+      });
+      if (signal.aborted) return;
+      dialog.close('resolved');
+      onResolved(updated);
+    } catch (error) {
+      if (signal.aborted || error.code === 'PAGE_LEFT') return;
+      const reaction = redlineErrorAction(error);
+      if (reaction === 'forbidden') {
+        dialog.close('forbidden');
+        onForbidden(error.message);
+        return;
+      }
+      if (reaction === 'refresh') {
+        dialog.close('refresh');
+        onNeedRefresh(redlineConflictToast(error));
+        return;
+      }
+      errorLine.textContent = error.message;
+      fields.disabled = submit.disabled = cancel.disabled = false;
+    }
+  });
+
+  document.body.append(dialog);
+  const close = () => dialog.close();
+  signal.addEventListener('abort', close, { once: true });
+  dialog.addEventListener('close', () => {
+    signal.removeEventListener('abort', close);
+    dialog.remove();
+  }, { once: true });
+  if (typeof dialog.showModal === 'function') dialog.showModal();
+  else dialog.setAttribute('open', '');
+  textarea.focus();
+}
+
+function redlineAlertCard(alert, { sessionKind, onAction }) {
+  const meta = redlineLevelMeta(alert.level);
+  const category = redlineCategoryText(alert.category, alert.reason);
+  const card = element('article', undefined, 'detail-card soft-card redline-card');
+
+  const heading = element('div', undefined, 'card-heading redline-card-head');
+  heading.append(
+    element('span', meta.label, 'status-badge ' + meta.tone),
+    element('strong', category, meta.ruleClass),
+    element('small', businessTimestamp(alert.createdAt)),
+  );
+  card.append(heading);
+
+  const quote = element('blockquote', alert.quoteRedacted || '（无摘录）',
+    'redline-quote ' + meta.hitClass);
+  card.append(quote);
+
+  const details = element('dl');
+  if (alert.reason && alert.reason !== category) {
+    details.append(detailRow('命中说明', alert.reason));
+  }
+  const customerRow = (sessionKind === 'sales_wecom' && typeof alert.customerId === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(alert.customerId))
+    ? detailRow('关联客户', alert.customerId, actionLink('查看客户', homePath + 'c/' + encodeURIComponent(alert.customerId)))
+    : detailRow('关联客户', alert.customerId || '—');
+  const idSpan = customerRow.querySelector('dd > span');
+  if (idSpan && alert.customerId) {
+    idSpan.classList.add('redline-id');
+    idSpan.title = alert.customerId;
+  }
+  details.append(customerRow);
+  details.append(detailRow('负责销售', alert.ownerId || '未指定'));
+  if (alert.status !== 'open') {
+    const resultText = redlineActionResultLabels[alert.resolvedAction] || redlineStatuses[alert.status] || alert.status;
+    details.append(detailRow('处置结果', resultText));
+    details.append(detailRow('处置人', alert.resolvedBy || '—'));
+    details.append(detailRow('处置时间', businessTimestamp(alert.resolvedAt)));
+    if (alert.resolvedNote?.trim()) details.append(detailRow('处置备注', alert.resolvedNote.trim()));
+  }
+  card.append(details);
+
+  if (alert.status === 'open') {
+    const row = element('div', undefined, 'inline-actions redline-actions');
+    const confirmBtn = actionButton(redlineActions.confirm, () => onAction(alert, 'confirm'));
+    confirmBtn.classList.add('primary');
+    const remediateBtn = actionButton(redlineActions.remediate, () => onAction(alert, 'remediate'));
+    const dismissBtn = actionButton(redlineActions.dismiss, () => onAction(alert, 'dismiss'));
+    dismissBtn.classList.add('quiet');
+    row.append(confirmBtn, remediateBtn, dismissBtn);
+    card.append(row);
+  }
+  return card;
+}
+
+function redlinePage({ request, signal, show, back, navigate, sessionKind }) {
+  let status = redlineStatusFrom(location.search);
+  let cycle;
+  signal.addEventListener('abort', () => cycle?.abort(), { once: true });
+
+  const backLabel = sessionKind === 'boss_feishu' ? '回销售汇总' : '回客户列表';
+  const main = element('main', undefined, 'crm-page redline-page');
+  main.append(pageBack(backLabel, back));
+
+  const head = element('div', undefined, 'redline-head');
+  const titleGroup = element('div');
+  titleGroup.append(element('h1', '红线处置'), element('small', '按权限查看并处置销售会话红线告警'));
+  const refreshBtn = actionButton('刷新', () => load());
+  head.append(titleGroup, refreshBtn);
+
+  const tabs = element('nav', undefined, 'bucket-tabs');
+  tabs.setAttribute('aria-label', '处置状态');
+  const listWrap = element('section', undefined, 'redline-list');
+  listWrap.setAttribute('aria-label', '红线告警列表');
+
+  main.append(head, tabs, listWrap);
+
+  function drawTabs() {
+    tabs.replaceChildren();
+    for (const [key, label] of Object.entries(redlineStatuses)) {
+      const button = actionButton(label, () => {
+        if (key === status) return;
+        status = key;
+        const target = homePath + 'redline' + (key === 'open' ? '' : '?status=' + key);
+        navigate(target, true);
+      });
+      button.classList.add('filter-pill');
+      button.setAttribute('aria-pressed', String(key === status));
+      tabs.append(button);
+    }
+  }
+
+  function showForbidden(message) {
+    const blocked = emptyState('暂无红线处置权限', message || '当前账号未开通质检复核权限，请联系管理员。');
+    blocked.className = 'crm-page redline-page';
+    blocked.prepend(pageBack(backLabel, back));
+    show(blocked);
+  }
+
+  function drawAlerts(alerts) {
+    const ordered = sortRedlineAlerts(alerts);
+    if (!ordered.length) {
+      const emptyText = status === 'open'
+        ? '当前没有待处置的红线告警。'
+        : '当前状态暂无红线记录。';
+      listWrap.replaceChildren(element('p', emptyText, 'list-state'));
+      return;
+    }
+    listWrap.replaceChildren(...ordered.map(alert => redlineAlertCard(alert, {
+      sessionKind,
+      onAction(target, action) {
+        openRedlineResolveDialog({
+          alert: target,
+          action,
+          request,
+          signal,
+          onResolved() {
+            toast('已完成处置：' + (redlineActions[action] || action));
+            load();
+          },
+          onNeedRefresh(message) {
+            toast(message);
+            load();
+          },
+          onForbidden(message) {
+            showForbidden(message);
+          },
+        });
+      },
+    })));
+  }
+
+  async function load() {
+    cycle?.abort();
+    cycle = new AbortController();
+    const current = cycle;
+    drawTabs();
+    listWrap.replaceChildren(element('div', '正在加载红线告警…', 'skeleton'));
+    refreshBtn.disabled = true;
+    try {
+      const alerts = await request(redlineListPath(status, 50), { signal: current.signal });
+      if (signal.aborted || current.signal.aborted) return;
+      drawAlerts(alerts);
+    } catch (error) {
+      if (signal.aborted || current.signal.aborted || error.code === 'PAGE_LEFT') return;
+      if (redlineErrorAction(error) === 'forbidden') {
+        showForbidden(error.message);
+        return;
+      }
+      listWrap.replaceChildren(
+        element('p', '读取红线告警失败：' + error.message, 'list-state'),
+        actionButton('重试', () => load()),
+      );
+    } finally {
+      if (!current.signal.aborted) refreshBtn.disabled = false;
+    }
+  }
+
+  drawTabs();
+  show(main);
   load();
 }
 
@@ -2637,17 +3060,26 @@ function startMobile() {
     if (actions.length) app.append(bottomBar(...actions));
     document.title = (state.querySelector('h1')?.textContent || '首页') + ' · 销售工作台';
   }
-  function login(next) {
+  function login(next, loggedOut = false) {
     const wecom = authStart('wecom', next);
     if (/wxwork/i.test(navigator.userAgent)) {
+      if (loggedOut) {
+        show(emptyState('已退出登录', '如需继续使用，请重新用企业微信登录。'),
+          actionLink('重新用企业微信登录', wecom, true));
+        return;
+      }
       show(loading('正在打开企业微信登录…'));
       location.replace(wecom);
     } else {
-      show(emptyState('登录销售工作台', '请在企业微信中打开'),
+      show(emptyState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '请在企业微信中打开'),
         actionLink('企业微信登录', wecom, true), actionLink('老板用飞书登录', authStart('feishu', next)));
     }
   }
-  function bind(ticket) {
+  function bind(ticket, url) {
+    if (url?.searchParams?.has('ticket')) {
+      url.searchParams.delete('ticket');
+      history.replaceState(null, '', url.pathname + url.search + url.hash);
+    }
     if (!ticket) {
       show(emptyState('缺少绑定凭证', '请重新从企业微信进入。'), actionLink('重新登录', loginPath(homePath), true));
       return;
@@ -2668,13 +3100,21 @@ function startMobile() {
       if (signal.aborted) return;
       if (currentToken() === active.token) session.clear();
       if (signal.aborted) return;
-      navigate(loginPath(homePath), true);
+      navigate(loginPath(homePath) + '&logged_out=1', true);
       if (message) toast('已退出本机，服务端登出未确认。' + message);
     });
     logout.classList.add('quiet');
     if (active.sessionKind === 'boss_feishu') {
+      if (route === 'redline') {
+        const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath, true);
+        return redlinePage({ request, signal, show, back, navigate, sessionKind: active.sessionKind });
+      }
       if (route !== 'home') return navigate(homePath, true);
       return bossPage({ bossRequest, person: active.person, signal, show, navigate, logout });
+    }
+    if (route === 'redline') {
+      const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath, true);
+      return redlinePage({ request, signal, show, back, navigate, sessionKind: active.sessionKind });
     }
     if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession });
     if (route === 'coach') {
@@ -2712,13 +3152,13 @@ function startMobile() {
         if (signal.aborted) return;
       }
       const route = parseRoute(url.pathname);
-      if (route === 'bind') return bind(url.searchParams.get('ticket'));
+      if (route === 'bind') return bind(url.searchParams.get('ticket'), url);
       if (route === 'missing') return show(emptyState('页面不存在'), actionLink('回到首页', homePath, true));
       const active = session.read();
       if (route === 'login') {
         const next = returnPath(url.searchParams.get('next'));
         if (active) return navigate(next, true);
-        return login(next);
+        return login(next, url.searchParams.get('logged_out') === '1');
       }
       if (!active) return navigate(loginPath(currentPath()), true);
       expiryTimer = setTimeout(render, Math.min(2147483647, Math.max(0, active.expiresAt - Date.now())));

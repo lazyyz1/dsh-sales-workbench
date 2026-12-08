@@ -11,8 +11,13 @@ export class MobileRequestError extends Error {
 export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 20000, base = '/sales/m-api', revokeOn401 = false }) {
   // body 用于 multipart 上传（FormData），浏览器自带边界，不设置 content-type。
   // token 可显式指定：登出等动作要绑定到发起时页面所属的会话，不能临时读到另一页刚换的令牌。
-  return async function request(path, { method = 'GET', json, body, authenticated = true, signal, timeoutMs: deadline = timeoutMs, token: bound } = {}) {
-    const token = authenticated && (bound ?? session.read()?.token);
+  return async function request(path, { method = 'GET', json, body, authenticated = true, token: bound, signal, timeoutMs: deadline = timeoutMs } = {}) {
+    const token = authenticated ? (bound || session.read()?.token || null) : null;
+    if (authenticated && !token) {
+      const error = new MobileRequestError(errorMessages.MOBILE_SESSION_INVALID, 'MOBILE_SESSION_INVALID', 401);
+      if (!signal?.aborted) onInvalidSession?.(error);
+      throw error;
+    }
     const headers = new Headers({ accept: 'application/json' });
     if (token) headers.set('authorization', 'Bearer ' + token);
     if (json !== undefined) headers.set('content-type', 'application/json');
@@ -23,7 +28,7 @@ export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeou
     const timer = setTimeout(() => controller.abort('timeout'), deadline);
     try {
       const response = await fetchImpl(base + path, {
-        method, headers, body: json !== undefined ? JSON.stringify(json) : body, signal: controller.signal, redirect: 'error',
+        method, headers, body: json !== undefined ? JSON.stringify(json) : body, signal: controller.signal, redirect: 'error', credentials: 'omit',
       });
       if (response.status === 204) return null;
       const raw = await response.text();
@@ -70,9 +75,14 @@ async function streamFailure(response) {
  */
 export function createEventStream({ session, onInvalidSession, fetchImpl = fetch, idleMs = 40000, firstByteMs = 75000 }) {
   return async function openStream(path, { json, signal, onChunk, token: bound }) {
-    const token = bound ?? session.read()?.token;
+    const token = bound || session.read()?.token;
+    if (!token) {
+      const error = new MobileRequestError(errorMessages.MOBILE_SESSION_INVALID, 'MOBILE_SESSION_INVALID', 401);
+      if (!signal?.aborted) onInvalidSession?.(error);
+      throw error;
+    }
     const headers = new Headers({ accept: 'text/event-stream', 'content-type': 'application/json' });
-    if (token) headers.set('authorization', 'Bearer ' + token);
+    headers.set('authorization', 'Bearer ' + token);
     const controller = new AbortController();
     const leave = () => controller.abort('leave');
     if (signal?.aborted) leave();
@@ -82,7 +92,7 @@ export function createEventStream({ session, onInvalidSession, fetchImpl = fetch
     arm(firstByteMs);
     try {
       const response = await fetchImpl('/sales/m-api' + path, {
-        method: 'POST', headers, body: JSON.stringify(json), signal: controller.signal, redirect: 'error',
+        method: 'POST', headers, body: JSON.stringify(json), signal: controller.signal, redirect: 'error', credentials: 'omit',
       });
       if (!response.ok) {
         const error = await streamFailure(response);
@@ -94,14 +104,21 @@ export function createEventStream({ session, onInvalidSession, fetchImpl = fetch
       }
       const reader = response.body.getReader();
       const decoder = new TextDecoder();
-      while (true) {
-        const { done, value } = await reader.read();
-        if (done) break;
-        arm();
-        onChunk(decoder.decode(value, { stream: true }));
+      try {
+        while (true) {
+          const { done, value } = await reader.read();
+          if (done) break;
+          arm();
+          onChunk(decoder.decode(value, { stream: true }));
+        }
+        const rest = decoder.decode();
+        if (rest) onChunk(rest);
+      } catch (streamError) {
+        await reader.cancel().catch(() => {});
+        throw streamError;
+      } finally {
+        reader.releaseLock();
       }
-      const rest = decoder.decode();
-      if (rest) onChunk(rest);
     } catch (error) {
       if (error instanceof MobileRequestError) throw error;
       if (controller.signal.reason === 'leave') throw new MobileRequestError('已停止。', 'PAGE_LEFT');

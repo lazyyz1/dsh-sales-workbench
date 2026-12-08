@@ -36,7 +36,7 @@ export async function exchangeCode({ url, request, session, history, signal }) {
   const code = url.searchParams.get('code');
   // 交换码只能用一次：无论成败都先从地址栏拿掉，刷新不会再次提交。
   url.searchParams.delete('code');
-  history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  history.replaceState(history.state ?? null, '', url.pathname + url.search + url.hash);
   // 失败时不动已保存的会话：它可能是另一个标签页用同一链接刚登录成功的，不是本流程签发的。
   const data = await request('/auth/exchange', { method: 'POST', json: { code }, authenticated: false, signal });
   if (signal?.aborted) return false;

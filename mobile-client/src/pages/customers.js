@@ -187,6 +187,9 @@ export function customersPage({ request, signal, show, logout }) {
     if (touch && end.clientY - touch.clientY > 80 && Math.abs(end.clientX - touch.clientX) < 50 && window.scrollY <= 0) reset();
     touch = null;
   }, { passive: true });
-  show(main);
+  // 朋友圈文案在列表工具行；红线处置（F9）在底栏。
+  const redline = actionLink('红线处置', homePath + 'redline');
+  redline.classList.add('nav-link');
+  show(main, redline);
   reset(saved);
 }

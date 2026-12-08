@@ -31,10 +31,14 @@ function customerTitles(customer) {
     .map(value => typeof value === 'string' ? value.normalize('NFKC').replace(/\s+/gu, '').toLowerCase() : '');
 }
 
-// ->> 会把数组和对象转成文本。只有原本的字符串可匹配，只有缺失或 null 可回退。
+// -> 保留原始 JSON 字符串字面量，再由单字段 JSON.parse 解码，避免孤立 UTF-16 代理项在 SQLite ->> 中失真。
 function textField(path) {
   return `CASE coalesce(json_type(body, '${path}'), 'null')
-    WHEN 'text' THEN body->>'${path}' WHEN 'null' THEN NULL ELSE '' END`;
+    WHEN 'text' THEN body->'${path}' WHEN 'null' THEN NULL ELSE '""' END`;
+}
+
+function decodeJsonText(raw) {
+  return raw === null ? null : JSON.parse(raw);
 }
 
 const nameCandidates = `SELECT id, owner_id, ${textField('$.name')} AS name,
@@ -48,8 +52,13 @@ function ambiguousName(db, customer, tenant, ownerTenantFor) {
   if (!titles.size) return false;
   for (const row of db.prepare(nameCandidates).iterate(customer.wecom.corpId, customer.id)) {
     if (!isMasterCustomer(row)) continue;
-    const candidate = { name: row.name, remark: row.remark, wecom: { name: row.wecomName, remark: row.wecomRemark },
-      tenantKey: row.tenantKey, owner: { id: row.ownerId } };
+    const candidate = {
+      name: decodeJsonText(row.name),
+      remark: decodeJsonText(row.remark),
+      wecom: { name: decodeJsonText(row.wecomName), remark: decodeJsonText(row.wecomRemark) },
+      tenantKey: decodeJsonText(row.tenantKey),
+      owner: { id: decodeJsonText(row.ownerId) },
+    };
     if (customerTitles(candidate).some(title => titles.has(title)) && customerTenant(candidate, ownerTenantFor) === tenant) {
       return true;
     }

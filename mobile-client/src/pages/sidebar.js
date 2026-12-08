@@ -153,6 +153,11 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       }));
     }
 
+    let uploading = false;
+    function syncSubmitState() {
+      submit.disabled = Boolean(running) || uploading || submit.dataset.locked === 'true';
+    }
+
     async function confirmMismatch(result) {
       const dialog = element('dialog');
       const heading = element('h2', '确认截图里的客户');
@@ -184,6 +189,34 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
         { method: 'POST', json: { pendingBatchId: result.pendingBatchId }, signal });
     }
 
+    async function confirmSendDraft(recipient, content) {
+      const dialog = element('dialog', undefined, 'customer-editor');
+      dialog.setAttribute('aria-label', '确认发送到当前聊天');
+      dialog.append(
+        element('h2', '确认发送到当前聊天'),
+        element('p', '将直接发送到「' + (recipient || '当前客户') + '」的单聊会话，发送前请核对收件人与内容：'),
+        element('blockquote', content, 'pre-line'),
+      );
+      const cancel = actionButton('取消', () => dialog.close());
+      const ok = actionButton('确认发送', () => dialog.close('confirm'));
+      ok.classList.add('primary');
+      const actions = element('div', undefined, 'editor-actions');
+      actions.append(cancel, ok);
+      dialog.append(actions);
+      document.body.append(dialog);
+      const closeOnLeave = () => dialog.close();
+      signal.addEventListener('abort', closeOnLeave, { once: true });
+      return new Promise(resolve => {
+        dialog.addEventListener('close', () => {
+          signal.removeEventListener('abort', closeOnLeave);
+          dialog.remove();
+          resolve(dialog.returnValue === 'confirm');
+        }, { once: true });
+        if (typeof dialog.showModal === 'function') dialog.showModal();
+        else resolve(window.confirm('确认直接发送给「' + (recipient || '当前客户') + '」？\n\n' + content));
+      });
+    }
+
     picker.addEventListener('change', async () => {
       const files = Array.from(picker.files || []);
       picker.value = '';
@@ -193,8 +226,9 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       for (const file of files) body.append('images', file, file.name || 'screenshot');
       // 识别期间不能提问：这批截图还没进 batchIds，问了也用不上。
       uploading = true;
-      pick.disabled = submit.disabled = true;
+      pick.disabled = true;
       pick.textContent = '正在识别…';
+      syncSubmitState();
       try {
         let result = await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots',
           { method: 'POST', body, signal, timeoutMs: 90000 });
@@ -211,7 +245,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
         uploading = false;
         pick.disabled = false;
         pick.textContent = '选截图';
-        submit.disabled = Boolean(running) || submit.dataset.locked === 'true';
+        syncSubmitState();
       }
     });
 
@@ -221,7 +255,6 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     const questionLabel = element('label', '想问什么');
     questionLabel.append(question, questionCount.note);
 
-    let uploading = false;
     const submit = actionButton('问军师', () => {});
     submit.type = 'submit';
     submit.classList.add('primary');
@@ -262,8 +295,10 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
           const send = actionButton('发到聊天', async () => {
             send.disabled = true;
             try {
+              const confirmed = await confirmSendDraft(customer.name, draft.text);
+              if (!confirmed || signal.aborted) return;
               await bridge.sendText(draft.text);
-              if (!signal.aborted && content.isConnected) toast('已放到聊天输入框，确认后发送');
+              if (!signal.aborted && content.isConnected) toast('已发送到当前聊天');
             } catch (error) { if (!signal.aborted && content.isConnected) toast(error.message); }
             finally { send.disabled = false; }
           });
@@ -305,7 +340,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       running = new AbortController();
       const stopOnLeave = () => running?.abort();
       signal.addEventListener('abort', stopOnLeave, { once: true });
-      submit.disabled = true;
+      syncSubmitState();
       stop.hidden = false;
       const state = createCoachState();
       const parser = createSseParser(item => {
@@ -330,7 +365,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
         signal.removeEventListener('abort', stopOnLeave);
         running = null;
         stop.hidden = true;
-        submit.disabled = submit.dataset.locked === 'true' || uploading;
+        syncSubmitState();
         submit.textContent = '重新生成';
       }
       if (signal.aborted) return;
@@ -340,7 +375,7 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       if (revoke === 'customer') return customerGone();
       if (state.error?.code && coachErrorAction(state.error.code) === 'disable') {
         submit.dataset.locked = 'true';
-        submit.disabled = true;
+        syncSubmitState();
       }
       renderAnswer(state);
     }

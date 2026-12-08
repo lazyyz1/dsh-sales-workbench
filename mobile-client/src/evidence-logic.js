@@ -5,7 +5,7 @@ export const evidenceSourceLabels = Object.freeze({ wecom_archive: '会话存档
 export const evidenceCoverageText = Object.freeze({
   covered: '已接入企微会话存档',
   partial: '只有截图或电话转写，记录可能不完整',
-  none: '还没有聊天记录。上传的截图识别后会出现在这里；粘贴的聊天只用于当次提问，不会保存',
+  none: '还没有聊天记录。接入企微会话存档或上传确认截图后会出现在这里；粘贴的聊天只用于当次提问，不会保存',
 });
 const evidenceTypeLabels = Object.freeze({ image: '[图片]', voice: '[语音]', video: '[视频]', file: '[文件]', link: '[链接]',
   emotion: '[表情]', location: '[位置]', card: '[名片]', miniprogram: '[小程序]' });

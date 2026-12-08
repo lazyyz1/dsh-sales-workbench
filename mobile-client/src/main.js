@@ -8,6 +8,7 @@ import { handoffPage } from './pages/handoff.js';
 import { momentsPage } from './pages/moments.js';
 import { sidebarPage } from './pages/sidebar.js';
 import { bossPage } from './pages/boss.js';
+import { redlinePage } from './pages/redline.js';
 
 function startMobile() {
   const app = document.getElementById('app');
@@ -56,17 +57,26 @@ function startMobile() {
     if (actions.length) app.append(bottomBar(...actions));
     document.title = (state.querySelector('h1')?.textContent || '首页') + ' · 销售工作台';
   }
-  function login(next) {
+  function login(next, loggedOut = false) {
     const wecom = authStart('wecom', next);
     if (/wxwork/i.test(navigator.userAgent)) {
+      if (loggedOut) {
+        show(emptyState('已退出登录', '如需继续使用，请重新用企业微信登录。'),
+          actionLink('重新用企业微信登录', wecom, true));
+        return;
+      }
       show(loading('正在打开企业微信登录…'));
       location.replace(wecom);
     } else {
-      show(emptyState('登录销售工作台', '请在企业微信中打开'),
+      show(emptyState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '请在企业微信中打开'),
         actionLink('企业微信登录', wecom, true), actionLink('老板用飞书登录', authStart('feishu', next)));
     }
   }
-  function bind(ticket) {
+  function bind(ticket, url) {
+    if (url?.searchParams?.has('ticket')) {
+      url.searchParams.delete('ticket');
+      history.replaceState(null, '', url.pathname + url.search + url.hash);
+    }
     if (!ticket) {
       show(emptyState('缺少绑定凭证', '请重新从企业微信进入。'), actionLink('重新登录', loginPath(homePath), true));
       return;
@@ -87,13 +97,21 @@ function startMobile() {
       if (signal.aborted) return;
       if (currentToken() === active.token) session.clear();
       if (signal.aborted) return;
-      navigate(loginPath(homePath), true);
+      navigate(loginPath(homePath) + '&logged_out=1', true);
       if (message) toast('已退出本机，服务端登出未确认。' + message);
     });
     logout.classList.add('quiet');
     if (active.sessionKind === 'boss_feishu') {
+      if (route === 'redline') {
+        const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath, true);
+        return redlinePage({ request, signal, show, back, navigate, sessionKind: active.sessionKind });
+      }
       if (route !== 'home') return navigate(homePath, true);
       return bossPage({ bossRequest, person: active.person, signal, show, navigate, logout });
+    }
+    if (route === 'redline') {
+      const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath, true);
+      return redlinePage({ request, signal, show, back, navigate, sessionKind: active.sessionKind });
     }
     if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession });
     if (route === 'coach') {
@@ -131,13 +149,13 @@ function startMobile() {
         if (signal.aborted) return;
       }
       const route = parseRoute(url.pathname);
-      if (route === 'bind') return bind(url.searchParams.get('ticket'));
+      if (route === 'bind') return bind(url.searchParams.get('ticket'), url);
       if (route === 'missing') return show(emptyState('页面不存在'), actionLink('回到首页', homePath, true));
       const active = session.read();
       if (route === 'login') {
         const next = returnPath(url.searchParams.get('next'));
         if (active) return navigate(next, true);
-        return login(next);
+        return login(next, url.searchParams.get('logged_out') === '1');
       }
       if (!active) return navigate(loginPath(currentPath()), true);
       expiryTimer = setTimeout(render, Math.min(2147483647, Math.max(0, active.expiresAt - Date.now())));

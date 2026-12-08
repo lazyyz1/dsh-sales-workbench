@@ -1102,6 +1102,31 @@ const bundle = {
 
       const deptStatus = statusMeta[dept.status] || statusMeta.delayed;
 
+      const v2SignalDefs = [
+        { id: 'v2_redline_open', label: '待处置红线', attentionTone: 'red' },
+        { id: 'v2_risky_accounts', label: '风险企微账号', attentionTone: 'orange' },
+        { id: 'v2_p0_urgent', label: '需要立即联系', attentionTone: 'red' },
+        { id: 'v2_p1_overdue', label: '逾期跟进', attentionTone: 'orange' },
+        { id: 'v2_deleted_by_customer', label: '客户单删', attentionTone: 'orange' },
+        { id: 'v2_single_delete_rate', label: '客户单删率', attentionTone: 'orange' },
+        { id: 'v2_new_customers', label: 'V2 新增客户', attentionTone: '' },
+        { id: 'v2_sa_pipeline', label: '跟进中 S/A', attentionTone: '' },
+      ];
+      const v2Signals = v2SignalDefs.map(def => {
+        const m = getMetric(def.id);
+        if (!m) return null;
+        const raw = typeof m.value === 'number' && Number.isFinite(m.value) ? m.value : null;
+        const isRatio = m.unit === '比例';
+        const text = raw === null ? '—'
+          : isRatio ? (Math.round(raw * 1000) / 10) + '%'
+            : (Number.isInteger(raw) ? String(raw) : String(Math.round(raw * 10) / 10)) + (m.unit || '');
+        const tone = def.attentionTone && raw !== null && raw > 0
+          ? def.attentionTone
+          : m.tone === 'danger' ? 'red' : m.tone === 'warning' ? 'orange' : '';
+        return { id: def.id, label: m.label || def.label, text, tone, title: m.definition || m.note || undefined };
+      }).filter(Boolean);
+      const hasV2Alert = v2Signals.some(s => s.tone === 'red' || s.tone === 'orange');
+
       const kpiCards = [
         {
           key: 'deals',
@@ -1206,6 +1231,24 @@ const bundle = {
             h('div', { className: 'bb-kpi-foot' },
               h('span', { className: 'bb-num' }, card.sub),
               h('span', { className: 'bb-pill', 'data-tone': card.pillTone }, card.pillText))))),
+
+        // Incremental V2 Risk & Operations Strip (keeps all legacy KPI/funnel/radar/team views untouched)
+        v2Signals.length > 0 && h('section', { className: 'bb-card', 'aria-label': '企微风控与 V2 运营信号' },
+          h('div', { className: 'bb-card-head' },
+            h('div', { className: 'bb-card-title' },
+              h('span', { className: 'bb-icon-tile', 'data-tone': hasV2Alert ? 'orange' : 'green' },
+                h(Icon, { name: hasV2Alert ? 'alert' : 'check', size: 15 })),
+              h('h2', null, '企微风控与待办信号')),
+            h('span', { className: 'bb-meta-line' }, '增量补充口径 · 原看板数据保持不变')),
+          h('div', { style: { display: 'flex', flexWrap: 'wrap', gap: '8px', alignItems: 'center' } },
+            ...v2Signals.map(item => h('span', {
+              key: item.id,
+              className: 'bb-pill bb-num',
+              'data-tone': item.tone || undefined,
+              title: item.title,
+            },
+            item.tone && h('span', { className: 'bb-dot', 'data-tone': item.tone }),
+            item.label + ' ' + item.text)))),
 
         // Layer 2: Asymmetric 62% Visual Funnel + 38% Alert Radar
         h('div', { className: 'bb-split-62' },
