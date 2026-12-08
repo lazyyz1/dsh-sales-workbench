@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
+import { execFileSync, spawnSync } from 'node:child_process';
+import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
+import { createRecordings } from '../sales-inbox/recordings.mjs';
 import { connect, databaseName } from '../sales-inbox/store/schema.mjs';
 import { createCrmV2Migration } from '../sales-inbox/modules/crm-v2/migrate.mjs';
 import { createCrmV2WriteHook, crmV2MigrationName } from '../sales-inbox/modules/crm-v2/sync.mjs';
@@ -111,6 +112,62 @@ test('只读模式拒绝迁移', () => {
   const migration = createCrmV2Migration({ storage: { readOnly: true }, contextFor: () => null });
   assert.throws(() => migration.run(), { status: 503 });
 });
+
+test('CLI 预览与正式迁移都采用人工评级之后的电话转写', () => withStorage((storage, dir) => {
+  const tenant = 'tenant', customerId = ids[0];
+  storage.insertCustomer({ id: customerId, tenantKey: tenant, name: '客户', owner, stage: '已跟进',
+    events: [{ type: 'grade', decision: 'manual', toGrade: 'A', at: '2026-10-01T00:00:00Z' }] });
+  createRecordings({ storage, folder: dir, tenantFor: () => tenant });
+  const row = { id: 'recording', customerId, tenant, occurredAt: '2026-10-02T00:00:00Z', state: 'ready',
+    transcriptVersion: 1, transcript: { segments: [{ speaker: '客户', text: '我想了解课程安排' }] } };
+  storage.transaction(() => storage.read(db => db.prepare('INSERT INTO phone_recordings VALUES (?,?,?,?,?,?)')
+    .run(row.id, customerId, tenant, 'hash', row.occurredAt, JSON.stringify(row))));
+  storage.close();
+  const run = (...args) => JSON.parse(execFileSync(process.execPath, ['scripts/migrate-crm-v2.mjs', '--data-dir', dir, ...args], { encoding: 'utf8' }));
+  const before = readFileSync(join(dir, databaseName));
+  const preview = run();
+  assert.deepEqual(readFileSync(join(dir, databaseName)), before);
+  const applied = run('--apply');
+  assert.deepEqual(JSON.parse(readFileSync(preview.report)).report, JSON.parse(readFileSync(applied.report)).report);
+  assert.deepEqual(preview.summary.grades, { pending: 1 });
+  assert.equal(preview.summary.contextFallback, 0);
+  assert.equal(crmOf(storage, customerId).sabcGrade, 'pending');
+}));
+
+test('报告路径已存在时保留原件，在备份和迁移前拒绝', () => withStorage((storage, dir) => {
+  seed(storage);
+  const report = join(dir, 'existing.json');
+  writeFileSync(report, 'original');
+  const run = spawnSync(process.execPath, ['scripts/migrate-crm-v2.mjs', '--data-dir', dir, '--apply', '--report', report], { encoding: 'utf8' });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /报告.*已存在/);
+  assert.equal(readFileSync(report, 'utf8'), 'original');
+  assert.equal(registered(storage), undefined);
+  assert.equal(readdirSync(dir).some(name => name.startsWith(databaseName + '.bak-')), false);
+}));
+
+test('预检后报告被占用，独占写入失败时 stderr 说明已经提交及实际备份位置', () => withStorage((storage, dir) => {
+  seed(storage);
+  const report = join(dir, 'race.json');
+  // 只在子进程写报告的瞬间模拟另一个写入者，避免依赖时序或文件权限。
+  const preload = `import fs from 'node:fs';
+    import { syncBuiltinESMExports } from 'node:module';
+    const write = fs.writeFileSync;
+    fs.writeFileSync = (path, ...args) => {
+      if (path === process.argv.at(-1)) write(path, 'other writer', { flag: 'wx' });
+      return write(path, ...args);
+    };
+    syncBuiltinESMExports();`;
+  const run = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload),
+    'scripts/migrate-crm-v2.mjs', '--data-dir', dir, '--apply', '--report', report], { encoding: 'utf8' });
+  assert.equal(run.status, 1);
+  assert.match(run.stderr, /数据库迁移已提交/);
+  const backups = readdirSync(dir).filter(name => name.startsWith(databaseName + '.bak-'));
+  assert.equal(backups.length, 1);
+  assert.ok(run.stderr.includes(join(dir, backups[0])));
+  assert.ok(registered(storage));
+  assert.equal(readFileSync(report, 'utf8'), 'other writer');
+}));
 
 test('命令行：试运行、正式迁移（先备份）、重复运行不再备份', () => withStorage((storage, dir) => {
   seed(storage);

@@ -1,6 +1,8 @@
 # 手机端客户与草稿接口（M4 / M5）
 
-网关向销售核心透传手机 Bearer、查询串、请求方法和 Content-Type，响应保留状态码与 `Cache-Control: no-store`。Bearer 方案名不区分大小写，之后为一个空格、小写 `dsh_m_` 和 43 个 base64url 字符。客户、截图与签名接口使用 `sales_wecom` 会话，企业身份取自已核验的绑定。工作台租户须与员工 `actor.tenantId` 一致，客户卡显式设置的 `tenantKey` 也须一致。租户不符返回 404 `CUSTOMER_NOT_FOUND`。列表先过滤越界卡，再计算分组数量和分页。红线接口也接受 `boss_feishu`。
+网关向销售核心透传手机 Bearer、查询串、请求方法和 Content-Type，响应保留状态码与 `Cache-Control: no-store`。Bearer 方案名不区分大小写，之后为一个空格、小写 `dsh_m_` 和 43 个 base64url 字符。客户、截图与签名接口使用 `sales_wecom` 会话，企业身份取自已核验的绑定。红线接口也接受 `boss_feishu`。
+
+工作台当前租户须有效且与员工 `actor.tenantId` 一致。客户卡显式设置的 `tenantKey` 须与工作台一致。历史卡缺少此字段或值为 null 时，服务端按当前负责人 ID 查询人员目录的飞书租户；全范围销售也适用。列表在分组计数和分页前剔除越界及无法证明归属的卡。按 ID 或企微号读取、写入、成交、交接和侧边栏军师访问越界客户均返回 404 `CUSTOMER_NOT_FOUND`。会话与当前工作台租户不符时，客户入口（含列表、军师）同样返回 404；朋友圈草稿和签名入口返回 403 `MOBILE_SCOPE_FORBIDDEN`。
 
 | 方法与路径 | 查询参数或 JSON 请求体 | 200 返回 | 主要错误 |
 |---|---|---|---|
@@ -10,7 +12,7 @@
 | `POST /sales/m-api/customers/:id/crm` | `{version, patch}` | `{version, customer: Card}` | 400 字段或组合无效，404 超出范围，409 版本或业务冲突，413 体积超限 |
 | `POST /sales/m-api/customers/:id/crm/suggestion` | `{version, decision, signature, wakeAt?, dealId?}` | `{version, customer: Card}` | 同上，另有 409 `NO_SUGGESTION / SUGGESTION_CHANGED` |
 | `POST /sales/m-api/customers/:id/deals` | `{version, requestId, amount, paid?, date?, product?}` | `{deal: {id, amount, paid, date, product}, version, customer: Card}` | 400 参数错误，404 客户不可见或不可写，409 版本、幂等键冲突或未迁移，413 正文超限 |
-| `GET /sales/m-api/wecom/jssdk-sign` | `url`，当前企微页面的完整 HTTPS URL，去除片段后作为一个查询参数编码 | `{corpId, agentId, timestamp, nonceStr, signature, agentSignature}` | 400 URL 无效，401/403 会话或绑定无效，502 企微请求失败，503 公开地址未配置 |
+| `GET /sales/m-api/wecom/jssdk-sign` | `url`，当前企微页面的完整 HTTPS URL，去除片段后作为一个查询参数编码 | `{corpId, agentId, timestamp, nonceStr, signature, agentSignature}` | 400 URL 无效，401/403 会话或绑定无效，409 `SANDBOX_BLOCKED` 沙箱拦截企微读取，502 企微请求失败，503 公开地址未配置 |
 
 ### 手机成交登记
 
@@ -163,6 +165,6 @@
 | 429 `MODEL_LIMIT` / 503 `MODEL_PAUSED` | 全局模型额度耗尽或模型通道已暂停 |
 | 502 `VLM_UPSTREAM_ERROR` / 504 `VLM_TIMEOUT` | 上游请求失败或无法解析响应，或超过 60 秒。客户端取消会传递给上游，核心返回 499 `CLIENT_DISCONNECTED` |
 
-同租户、同企微企业内姓名或备注重名时，上传返回 `pending_confirmation` 和 `mismatchReason: "ambiguous_name"`。coach 只接受本次销售绑定确认可读的截图，缺回执、员工或绑定不符、客户不符和已撤回均返回 409 `BATCH_NOT_CONFIRMED`。
+截图识别完成后，服务端在批次写事务内读取最新姓名和备注，并检查同租户、同企微企业的其他正式客户卡。同名返回 HTTP 200、`status: "pending_confirmation"`、`code: "SCREENSHOT_MISMATCH"` 和 `mismatchReason: "ambiguous_name"`。识别期间姓名或备注变化，或识别标题与最新姓名、备注均不匹配，原因是 `title_mismatch`；缺标题为 `missing_title`。待确认响应中的 `customerName` 为当前姓名。前端展示给销售核对后，使用 `pendingBatchId` 调用确认接口。coach 只接受本次销售绑定确认可读的截图，缺回执、员工或绑定不符、客户不符和已撤回均返回 409 `BATCH_NOT_CONFIRMED`。
 
 证据、批次回执和红线告警存入工作台主库。原图位于数据目录下的 `sales-screenshots/`，默认留存 30 天。常规运行时每小时清理过期原图和待确认批次，核心停止时释放清理计时器。

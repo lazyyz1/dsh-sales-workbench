@@ -62,20 +62,6 @@ function syncChanges(before, after, crm0, at, today) {
 
   if (before.stage !== after.stage && after.stage === '已跟进' && crm.stage === 'new') crm.stage = 'contacting';
 
-  const planChanged = (before.nextAt || '') !== (after.nextAt || '') || (before.nextStep || '') !== (after.nextStep || '');
-  if (planChanged && !terminal()) {
-    const nextAt = validDay(after.nextAt);
-    const nextStep = String(after.nextStep || '').slice(0, 200);
-    if (crm.terminalType === 'sleeping') {
-      // 旧 PC 看到的休眠是「跟进中 + 下次跟进日 = 唤醒日」：改日期即改唤醒日，清空日期则唤醒
-      if (nextAt) Object.assign(crm, { wakeAt: nextAt, nextStep });
-      else crm = { ...reopen(crm, after), nextStep };
-    } else if (!crm.terminalType) {
-      // 待二次激活且没写日期：仍算今天到期
-      Object.assign(crm, { nextFollowAt: nextAt || (after.queueOverride === 'reactivate' ? today : null), nextStep });
-    }
-  }
-
   if (before.grade !== after.grade) {
     if (after.grade === 'D') {
       Object.assign(crm, { sabcGrade: 'C', gradeSource: 'manual', gradeLastCustomerAt: null, contactRestricted: true,
@@ -95,6 +81,21 @@ function syncChanges(before, after, crm0, at, today) {
     if (contactStopPattern.test(text)) Object.assign(crm, { contactRestricted: true, contactRestrictionReason: text });
     else if (crm.contactRestricted && crm.contactRestrictionReason === String(before.contactRestriction || '').slice(0, 240)) {
       Object.assign(crm, { contactRestricted: false, contactRestrictionReason: '' });
+    }
+  }
+  // 转交会生成旧版问候计划，停联与结案约束以本次同步后的状态为准。
+  if (crm.contactRestricted || terminal()) return { ...crm, nextFollowAt: null, nextStep: '' };
+  const planChanged = (before.nextAt || '') !== (after.nextAt || '') || (before.nextStep || '') !== (after.nextStep || '');
+  if (planChanged) {
+    const nextAt = validDay(after.nextAt);
+    const nextStep = String(after.nextStep || '').slice(0, 200);
+    if (crm.terminalType === 'sleeping') {
+      // 旧 PC 看到的休眠是「跟进中 + 下次跟进日 = 唤醒日」：改日期即改唤醒日，清空日期则唤醒
+      if (nextAt) Object.assign(crm, { wakeAt: nextAt, nextStep });
+      else crm = { ...reopen(crm, after), nextStep };
+    } else if (!crm.terminalType) {
+      // 待二次激活且没写日期：仍算今天到期
+      Object.assign(crm, { nextFollowAt: nextAt || (after.queueOverride === 'reactivate' ? today : null), nextStep });
     }
   }
   return crm;

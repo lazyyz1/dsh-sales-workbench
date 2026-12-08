@@ -146,6 +146,42 @@ test('企微绑定票可由飞书绑定回调消费并换出销售会话', async
   await loginError(await f.http(auth + 'feishu/start?purpose=bind&ticket=' + ticket), 401);
 });
 
+test('沙箱禁读时签名和 OAuth 回调均返回本地拦截码', async t => {
+  const f = fixture(t, { sandbox: { enabled: true, allowReads: false } });
+  f.bind();
+  const sign = await f.http(api + '/wecom/jssdk-sign?' + new URLSearchParams({ url: origin + '/sales/m/' }), { token: await f.token() });
+  assert.equal(sign.status, 409);
+  assert.equal((await sign.json()).code, 'SANDBOX_BLOCKED');
+  const callback = await f.finish(await f.start());
+  assert.equal(callback.status, 409);
+  assert.match(await callback.text(), /SANDBOX_BLOCKED/);
+  assert.deepEqual(f.calls, []);
+});
+
+test('企微 OAuth 发起后更换应用，回调消耗旧流程并要求重新授权', async t => {
+  const wecom = { sidebarAgentId: '100002', sidebarAgentSecret: 'fixture-sidebar' };
+  const f = fixture(t, { wecom });
+  f.bind();
+  const flow = await f.start();
+  wecom.sidebarAgentId = '100003';
+  const callback = await f.finish(flow);
+  assert.equal(callback.status, 403);
+  assert.match(await callback.text(), /WECOM_AGENT_CHANGED/);
+  assert.equal(callback.headers.get('location'), null);
+  assert.deepEqual(f.calls, []);
+  await loginError(await f.finish(flow), 400);
+  const late = await f.start();
+  f.network['/cgi-bin/auth/getuserinfo'] = () => {
+    wecom.sidebarAgentId = '100004';
+    return Response.json({ userid: userId });
+  };
+  const changedWhileWaiting = await f.finish(late);
+  assert.equal(changedWhileWaiting.status, 403);
+  assert.match(await changedWhileWaiting.text(), /WECOM_AGENT_CHANGED/);
+  delete f.network['/cgi-bin/auth/getuserinfo'];
+  assert.equal((await f.finish(await f.start())).status, 303);
+});
+
 test('未核验与解绑均不发交换码；公开地址缺失与企微故障返回中文错误页', async t => {
   const f = fixture(t);
   f.bind();
@@ -433,6 +469,30 @@ test('同租户同企微企业的姓名或备注重名需要销售确认', async
     const result = await upload();
     assert.equal(result.status, status);
     if (status === 'pending_confirmation') assert.equal(result.mismatchReason, 'ambiguous_name');
+  }
+});
+
+test('识别期间新增同名客户或客户改名，截图只进入待确认批次', async t => {
+  for (const change of ['duplicate', 'rename', 'wecom-name', 'remark']) {
+    const f = fixture(t, { screenshotVlm, mobileAi: { enabled: true } });
+    f.bind();
+    const token = await f.token();
+    const { path, id } = evidenceCustomer(f);
+    f.network['/v1/chat/completions'] = () => {
+      if (change === 'duplicate') evidenceCustomer(f, 'second');
+      else if (change === 'rename') f.storage.updateCustomer(id, lead => ({ ...lead, name: '李老师' }));
+      else f.storage.updateCustomer(id, lead => ({ ...lead, wecom: { ...lead.wecom, [change === 'remark' ? 'remark' : 'name']: '李老师' } }));
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ chatPartnerTitle: '张老师',
+        messages: [{ direction: 'incoming', content: '你好' }] }) } }] });
+    };
+    const response = await f.http(path + '/screenshots', { token, body: images() });
+    assert.equal(response.status, 200);
+    const batch = await response.json();
+    assert.equal(batch.status, 'pending_confirmation');
+    assert.equal(batch.mismatchReason, change === 'duplicate' ? 'ambiguous_name' : 'title_mismatch');
+    assert.equal(batch.customerName, change === 'rename' ? '李老师' : '张老师');
+    assert.deepEqual((await (await f.http(path + '/evidence', { token })).json()).messages, []);
+    assert.equal((await (await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId: batch.pendingBatchId } })).json()).status, 'committed');
   }
 });
 

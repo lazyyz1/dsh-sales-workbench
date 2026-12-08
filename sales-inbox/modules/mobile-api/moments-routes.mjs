@@ -2,7 +2,7 @@ import { reply } from '../../core/http.mjs';
 import { assertActorCurrent } from '../../platform/authorization.mjs';
 import { completeChatJson } from '../../profile.mjs';
 import { invalidOutput } from './ai-budget.mjs';
-import { bodyLimit, boundedText, containsContact, fields, invalid, jsonBody, object, parameters, salesRoute, wrongMethod } from './shared.mjs';
+import { bodyLimit, boundedText, containsContact, fields, invalid, jsonBody, object, parameters, salesRoute, tenantForbidden, wrongMethod } from './shared.mjs';
 
 export const momentsRouteSpec = { path: '/sales/m-api/moments/draft', kind: 'exact', transport: 'web', access: 'team', bodyLimit };
 const scenes = { new_product: '新品介绍', customer_case: '客户案例', promotion: '优惠活动', daily_share: '日常分享', holiday: '节日问候' };
@@ -65,5 +65,5 @@ export function createMomentsRoute({ mobileAuth, budget, loadKnowledge, readProf
       return { drafts: parseDrafts(output, input.styles, knowledge), knowledge, knowledgeStatus };
     });
     return reply(200, result);
-  });
+  }, tenantForbidden);
 }

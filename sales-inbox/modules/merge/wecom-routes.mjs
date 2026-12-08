@@ -7,7 +7,7 @@ import { safeMobileNext } from '../auth/one-time.mjs';
 import { createWeComMobileOAuth } from '../auth/wecom-oauth.mjs';
 import { SESSION_KINDS } from '../shared/contracts.mjs';
 import { createWeComJsSdkSigner } from '../sidebar-ai/jssdk-sign.mjs';
-import { invalid, parameters, wrongMethod } from '../mobile-api/shared.mjs';
+import { assertSalesTenant, invalid, parameters, tenantForbidden, wrongMethod } from '../mobile-api/shared.mjs';
 
 const root = '/sales/m-api/auth/wecom';
 const start = root + '/start', callback = root + '/callback';
@@ -38,7 +38,7 @@ export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig
       ? { corpId, agentId: app.agentId, agentSecret: app.agentSecret } : null;
   }
   function lookupBinding(corpId, userId) {
-    if (!getCorpConfig(corpId)) throw new RequestError(403, '企业授权已变化');
+    assertFlowCurrent();
     return storage.read(db => db.prepare(`SELECT status, binding_status, employee_id AS personId, id AS bindingId
       FROM employee_wecom_accounts WHERE corp_id=? AND user_id=?
       ORDER BY (status='active') DESC, id DESC LIMIT 1`).get(corpId, userId));
@@ -46,10 +46,17 @@ export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig
   // fetch 的 TypeError 属于企微请求故障，须与 A 对输入的 TypeError 区分。
   async function fetchWecom(url, options) {
     try { return await fetchImpl(url, options); }
-    catch { throw new RequestError(502, '企微接口请求失败', { code: 'WECOM_UPSTREAM_ERROR' }); }
+    catch (error) {
+      if (error?.status === 409 || error?.code === 'SANDBOX_BLOCKED') {
+        throw new RequestError(error.status ?? 409, error.message, { code: error.code ?? 'SANDBOX_BLOCKED' });
+      }
+      throw new RequestError(502, '企微接口请求失败', { code: 'WECOM_UPSTREAM_ERROR' });
+    }
   }
   function actorFor(request) {
-    const { person, session } = mobileLogin.mobileAuth(request, { sessionKind: sales });
+    const identity = mobileLogin.mobileAuth(request, { sessionKind: sales });
+    assertSalesTenant(identity, tenantForbidden);
+    const { person, session } = identity;
     const { corpId, bindingId, credentialEpoch: sessionEpoch, expiresAt, sessionKind } = session;
     const config = getCorpConfig(corpId);
     if (!config) throw new RequestError(403, '企微应用或绑定失效', { code: 'FORBIDDEN' });
@@ -60,7 +67,11 @@ export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig
   function assertFlowCurrent() {
     const flow = context.getStore().flow;
     if (now() >= flow.expiresAt) throw new RequestError(410, '授权期间流程已过期');
-    if (workbenchOrigin() !== flow.origin || !getCorpConfig(flow.corpId)) throw new RequestError(403, '企业授权已变化');
+    if (workbenchOrigin() !== flow.origin) throw new RequestError(403, '企业授权已变化');
+    const config = getCorpConfig(flow.corpId);
+    if (!config || !flow.agentId || flow.agentId !== String(config.agentId)) {
+      throw new RequestError(403, '企微应用已变更，请重新授权', { code: 'WECOM_AGENT_CHANGED' });
+    }
   }
   let cached;
   function services(publicOrigin) {
@@ -70,6 +81,7 @@ export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig
       consumeFlow(args) {
         const flow = mobileLogin.consumeWecomFlow(args, publicOrigin);
         context.getStore().flow = flow;
+        if (flow) assertFlowCurrent();
         return flow;
       },
       issueExchangeCode({ personId, bindingId, corpId, wecomUserId, next }) {
@@ -101,7 +113,8 @@ export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig
         let location;
         try { location = oauth.buildAuthorizeUrl({ corpId, state }); }
         catch { throw new RequestError(503, '企微应用未配置'); }
-        const key = mobileLogin.startWecomFlow({ flowId: state, state, origin, corpId, next: safeMobileNext(next) }, lifetime * 1000);
+        const agentId = new URL(location).searchParams.get('agentid');
+        const key = mobileLogin.startWecomFlow({ flowId: state, state, origin, corpId, agentId, next: safeMobileNext(next) }, lifetime * 1000);
         response = redirect(302, location);
         response.headers.set('set-cookie', cookie(key, lifetime, secure));
       } else {
@@ -112,7 +125,7 @@ export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig
         response = redirect(303, result.redirectTo);
       }
     } catch (error) {
-      response = failure(error.status ?? (error.code?.startsWith('ERR_SQLITE') ? 500 : error instanceof TypeError ? 400 : 502));
+      response = failure(error.status ?? (error.code?.startsWith('ERR_SQLITE') ? 500 : error instanceof TypeError ? 400 : 502), error.code);
     }
     if (finish) response.headers.set('set-cookie', cookie('', 0, secure));
     return response;

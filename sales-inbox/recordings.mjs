@@ -66,9 +66,12 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     `)));
   }
   init();
-  const rowsFor = (lead, tenant = tenantFor(lead)) => storage.readOnly || !tenant ? [] : storage.read(db =>
-    db.prepare('SELECT body FROM phone_recordings WHERE customer_id = ? AND tenant = ? ORDER BY occurred_at DESC, rowid DESC')
-      .all(lead.id, tenant).map(parse));
+  // 只读启动（旧 JSON 数据、尚无 SQLite 库）时没有录音可读；有库时只读查询已有录音。
+  const rowsFor = (lead, tenant = tenantFor(lead)) => !tenant || (storage.readOnly && !storage.sqlite) ? [] : storage.read(db => {
+    if (storage.readOnly && !db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='phone_recordings'").get()) return [];
+    return db.prepare('SELECT body FROM phone_recordings WHERE customer_id = ? AND tenant = ? ORDER BY occurred_at DESC, rowid DESC')
+      .all(lead.id, tenant).map(parse);
+  });
   const scope = (id, actor, action, tenant) => {
     assertActorCurrent(actor);
     const lead = id && getLead(id);

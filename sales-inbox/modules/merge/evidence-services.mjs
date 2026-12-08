@@ -8,8 +8,8 @@ import { authorizeWrite, missing } from '../mobile-api/shared.mjs';
 import { confirmedBatchFromEvidence } from './callbacks.mjs';
 import { createScreenshotVlm } from './screenshot-vlm.mjs';
 
-export function evidenceActor({ actor, person, session }) {
-  return { ...actor, personId: person.id, sessionKind: session.sessionKind, corpId: session.corpId,
+export function evidenceActor({ actor, person, session, ownerTenantFor }) {
+  return { ...actor, ownerTenantFor, personId: person.id, sessionKind: session.sessionKind, corpId: session.corpId,
     bindingId: session.bindingId, sessionEpoch: session.credentialEpoch, expiresAt: session.expiresAt };
 }
 
@@ -25,7 +25,7 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
     return storage.runOn(db, () => {
       const lead = storage.getCustomer(scope.customerId)?.body;
       if (scope.tenantId !== actor.tenantId || scope.corpId !== actor.corpId) throw missing();
-      authorizeWrite(lead, { actor, session: actor, workspaceTenant: tenantKey });
+      authorizeWrite(lead, { actor, session: actor, workspaceTenant: tenantKey, ownerTenantFor: actor.ownerTenantFor });
       return lead;
     });
   }

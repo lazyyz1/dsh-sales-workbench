@@ -13,6 +13,7 @@ import { RequestError } from '../sales-inbox/core/request-error.mjs';
 import { legacyToCrmV2 } from '../sales-inbox/modules/crm-v2/legacy-mapping.mjs';
 import { applyDealState, createCrmV2WriteHook, crmV2MigrationName, syncCrmV2OnWrite } from '../sales-inbox/modules/crm-v2/sync.mjs';
 import { createCrmCommand, nextCrmState } from '../sales-inbox/modules/crm-v2/command.mjs';
+import { actionBucket } from '../sales-inbox/modules/crm-v2/view.mjs';
 
 const now = Date.parse('2026-12-10T02:00:00Z'); // 业务日 2026-12-10
 const today = '2026-12-10';
@@ -157,6 +158,25 @@ test('storeLead 二次读取的客户卡仍同步企微删除、恢复、旧 PC 
   assert.equal(change({ queueOverride: 'closed' }).terminalReason, 'pc_closed');
   const saved = storeLead(storage, card.id, ({ crmV2, ...legacy }) => ({ ...legacy, queueOverride: 'following' }));
   assert.equal(saved.crmV2.terminalType, null);
+}));
+
+test('storeLead 企微转交保留交接事件并清空停联、赢单和输单客户的主动计划', () => withStorage(storage => {
+  storage.setCustomerWriteHook(createCrmV2WriteHook({ storage, now: () => now }));
+  for (const externalId of ['restricted', 'won', 'lost']) {
+    const corpId = 'wwTransfer';
+    const card = migrated({ id: weComCustomerId(corpId, externalId), wecom: { corpId, externalId, memberId: 'old' },
+      ...(externalId === 'restricted' && { grade: 'D' }) });
+    if (externalId !== 'restricted') Object.assign(card.crmV2, { stage: externalId, terminalType: externalId });
+    storage.insertCustomer(card);
+    const saved = storeLead(storage, card.id, lead => applyWeComLifecycle(lead, { corpId, externalId,
+      kind: 'owner-changed', memberId: 'new', ownerName: '新销售', operationId: 'transfer' }, new Date(now).toISOString(), RequestError));
+    assert.equal(saved.events[0].type, 'handoff');
+    assert.equal(saved.events[0].toOwner.id, saved.owner.id);
+    assert.equal(saved.nextAt, today);
+    assert.deepEqual([saved.crmV2.contactRestricted, saved.crmV2.terminalType], [externalId === 'restricted', card.crmV2.terminalType]);
+    assert.deepEqual([saved.crmV2.nextFollowAt, saved.crmV2.nextStep], [null, '']);
+    assert.notEqual(actionBucket(saved.crmV2, null, { now }).bucket, 'P1_DUE');
+  }
 }));
 
 // —— 统一命令 ——
