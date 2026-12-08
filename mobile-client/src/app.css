@@ -294,3 +294,24 @@ dialog > .action:last-child { background: var(--primary-bg); color: var(--primar
 .boss-alert.handled p { color: var(--subtle); }
 .boss-member { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 14px; min-height: 60px; padding: 8px 0; }
 .boss-foot { margin-top: 4px; text-align: center; color: var(--subtle); font-size: 12px; }
+
+/* —— 客户详情的聊天记录：客户在左、销售在右，与企微聊天方向一致。 —— */
+.evidence-panel > summary { display: flex; align-items: center; justify-content: space-between; min-height: 40px; cursor: pointer; list-style: none; }
+.evidence-panel > summary::-webkit-details-marker { display: none; }
+.evidence-panel > summary h2 { margin: 0; }
+.evidence-panel > summary::after { content: '展开'; color: var(--subtle); font-size: 12px; }
+.evidence-panel[open] > summary::after { content: '收起'; }
+.evidence-body { display: grid; gap: 10px; }
+.evidence-body .coverage { margin: 0; }
+.evidence-body .coverage.danger { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.evidence-more { justify-self: center; min-height: 28px; padding: 0 12px; border-radius: 999px; font-size: 12px; }
+.evidence-list { list-style: none; padding: 0; margin: 0; display: grid; gap: 10px; }
+.evidence-item { display: grid; gap: 3px; max-width: 82%; }
+.evidence-item.customer { justify-self: start; }
+.evidence-item.sales { justify-self: end; justify-items: end; }
+.evidence-item.unknown { justify-self: center; justify-items: center; }
+.evidence-bubble { margin: 0; padding: 8px 12px; border-radius: 14px; font-size: 14px; line-height: 1.5; overflow-wrap: anywhere; background: var(--soft); }
+.evidence-item.customer .evidence-bubble { border-top-left-radius: 4px; }
+.evidence-item.sales .evidence-bubble { border-top-right-radius: 4px; background: var(--accent-soft); }
+.evidence-item.unknown .evidence-bubble { color: var(--muted); }
+.evidence-item small { font-size: 11px; color: var(--subtle); }

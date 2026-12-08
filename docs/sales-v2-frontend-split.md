@@ -245,3 +245,15 @@
   - `status: delayed` 时顶部提示同步人数；`unconfigured` / `forbidden` 显示阻断说明和重试。
 - **只读**：手机端不提供标记处理或下钻，页尾提示到电脑端处理。
 - **纯逻辑与测试**：`mobile-client/src/boss-logic.js`，`tests/mobile-boss.test.mjs`。
+
+## 客户详情：聊天记录（证据列表）
+
+- **位置**：客户详情页「最近动态」下方的「聊天记录」，默认收起，展开时才请求，避免每次进详情都多一次查询。
+- **接口**：`GET /sales/m-api/customers/:id/evidence?limit=30&cursor=`。
+  - 接口按时间倒序返回，页面按时间正序显示：客户在左，销售在右，方向未知的居中。
+  - 「更早的记录」按 `nextCursor` 往前补，并保持当前阅读位置；同一条消息只显示一次，`nextCursor` 为 null 后不再显示按钮。
+- **显示**：
+  - 每条消息下方标时间和来源（会话存档、截图识别、电话转写）。没有文字的图片、语音等显示类型占位。
+  - 覆盖状态取第一页：`covered` 已接入会话存档；`partial` 用橙色提示「只有截图或电话转写，记录可能不完整」；`none` 提示粘贴聊天或上传截图。
+- **状态保持**：编辑客户后详情重绘时，已加载的记录和展开状态保留，不重新拉取。读取失败时显示原因和「重试」，已加载的记录不受影响。
+- **纯逻辑与测试**：`mobile-client/src/evidence-logic.js`，`tests/mobile-evidence.test.mjs`。

@@ -848,6 +848,61 @@ function customersPage({ request, signal, show, logout }) {
   reset(saved);
 }
 
+// 客户详情的聊天记录（证据）：分页读取 GET /customers/:id/evidence，按时间正序显示。不依赖 DOM，便于单测。
+
+const evidencePageSize = 30;
+const evidenceSourceLabels = Object.freeze({ wecom_archive: '会话存档', screenshot_vlm: '截图识别', phone_asr: '电话转写' });
+const evidenceCoverageText = Object.freeze({
+  covered: '已接入企微会话存档',
+  partial: '只有截图或电话转写，记录可能不完整',
+  none: '还没有聊天记录，粘贴聊天或上传截图后会出现在这里',
+});
+const evidenceTypeLabels = Object.freeze({ image: '[图片]', voice: '[语音]', video: '[视频]', file: '[文件]', link: '[链接]',
+  emotion: '[表情]', location: '[位置]', card: '[名片]', miniprogram: '[小程序]' });
+
+/** 一条消息显示的文字：非文本消息无内容时用类型占位。 */
+function evidenceText(message) {
+  const content = typeof message?.content === 'string' ? message.content.trim() : '';
+  if (content) return content;
+  return evidenceTypeLabels[message?.msgType] || '[消息]';
+}
+
+function evidenceSide(direction) {
+  return direction === 'incoming' ? 'customer' : direction === 'outgoing' ? 'sales' : 'unknown';
+}
+
+function evidencePath(customerId, cursor) {
+  const query = new URLSearchParams({ limit: String(evidencePageSize) });
+  if (cursor) query.set('cursor', cursor);
+  return '/customers/' + encodeURIComponent(customerId) + '/evidence?' + query;
+}
+
+/**
+ * 聊天记录分页状态。接口按时间倒序给，最早的一页在最后；界面按时间正序，
+ * 「更早的记录」往前补。同一 id 只保留一条（翻页期间有新消息写入时可能重复）。
+ */
+function createEvidenceList(request, customerId, signal) {
+  const state = { messages: [], nextCursor: null, coverage: null, loaded: false, loading: false };
+  const seen = new Set();
+  async function load() {
+    if (state.loading || (state.loaded && !state.nextCursor)) return state;
+    state.loading = true;
+    try {
+      const page = await request(evidencePath(customerId, state.loaded ? state.nextCursor : null), { signal });
+      const older = (page.messages || []).filter(message => message?.id != null && !seen.has(message.id));
+      for (const message of older) seen.add(message.id);
+      state.messages = [...older.reverse(), ...state.messages];
+      state.nextCursor = page.nextCursor || null;
+      if (!state.loaded) state.coverage = page.coverage || 'none';
+      state.loaded = true;
+      return state;
+    } finally {
+      state.loading = false;
+    }
+  }
+  return { state, load };
+}
+
 
 function formInput(type, value, options = {}) {
   const input = element('input');
@@ -1012,6 +1067,67 @@ function customerTimeline(events) {
 }
 
 function customerPage({ id, request, signal, show, back, person }) {
+  // 聊天记录在页面内保留：编辑后重绘详情不重新拉取，也不收起。
+  const evidence = createEvidenceList(request, id, signal);
+  let evidenceOpen = false;
+  function evidencePanel() {
+    const panel = element('details', undefined, 'detail-card evidence-panel');
+    panel.open = evidenceOpen;
+    const summary = element('summary');
+    summary.append(element('h2', '聊天记录'));
+    const body = element('div', undefined, 'evidence-body');
+    panel.append(summary, body);
+    function render(error) {
+      const { messages, nextCursor, coverage, loaded, loading: busy } = evidence.state;
+      const parts = [];
+      if (coverage) parts.push(element('p', evidenceCoverageText[coverage] || '', 'coverage' + (coverage === 'partial' ? ' warn' : '')));
+      if (loaded && nextCursor) {
+        const more = actionButton(busy ? '正在加载…' : '更早的记录', () => loadEvidence());
+        more.disabled = busy;
+        more.classList.add('evidence-more');
+        parts.push(more);
+      }
+      if (messages.length) {
+        const list = element('ol', undefined, 'evidence-list');
+        for (const message of messages) {
+          const item = element('li', undefined, 'evidence-item ' + evidenceSide(message.direction));
+          item.append(element('p', evidenceText(message), 'evidence-bubble pre-line'),
+            element('small', businessTimestamp(message.occurredAt) + ' · ' + (evidenceSourceLabels[message.source] || '其他来源')));
+          list.append(item);
+        }
+        parts.push(list);
+      } else if (!loaded) parts.push(element('p', '正在读取聊天记录…', 'list-state'));
+      if (error) {
+        const retry = actionButton('重试', () => loadEvidence());
+        const box = element('div', undefined, 'coverage danger');
+        box.append(element('p', error.message), retry);
+        parts.push(box);
+      }
+      body.replaceChildren(...parts);
+    }
+    async function loadEvidence() {
+      const first = !evidence.state.loaded;
+      const list = body.querySelector('.evidence-list');
+      const before = list ? list.scrollHeight : 0;
+      render();
+      try {
+        await evidence.load();
+        if (signal.aborted) return;
+        render();
+        // 往前补更早的记录时保持当前阅读位置。
+        const now = body.querySelector('.evidence-list');
+        if (now && !first && before) window.scrollBy(0, now.scrollHeight - before);
+      } catch (error) {
+        if (!signal.aborted && error.code !== 'PAGE_LEFT') render(error);
+      }
+    }
+    panel.addEventListener('toggle', () => {
+      evidenceOpen = panel.open;
+      if (panel.open && !evidence.state.loaded) loadEvidence();
+    });
+    if (evidence.state.loaded || evidenceOpen) render();
+    return panel;
+  }
   const model = createCustomerDetail(request, id, signal);
   let busy = false;
   let registered;
@@ -1152,7 +1268,7 @@ function customerPage({ id, request, signal, show, back, person }) {
     state.append(listButton(), title, element('p', meta.join(' · '), 'detail-meta'));
     if (evidenceCoverage === 'none') state.append(element('p', '暂无聊天记录，判断仅供参考', 'coverage'));
     if (customer.aiPendingSuggestion) state.append(suggestionCard(customer.aiPendingSuggestion));
-    state.append(statusCard(customer), customerTimeline(customer.events || []));
+    state.append(statusCard(customer), customerTimeline(customer.events || []), evidencePanel());
     const menu = element('details', undefined, 'customer-actions');
     menu.append(element('summary', '客户操作', 'action'));
     const group = element('div', undefined, 'operation-grid');

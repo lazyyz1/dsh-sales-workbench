@@ -1,5 +1,6 @@
 import { bucketLabels, bucketReasons, businessTimestamp, createCustomerDetail, customerErrorAction, detailFieldText, endReasons, gradeLabels, planRestriction, stageLabels, tagCaption } from '../customer-logic.js';
 import { gradeBadge, statusBadge } from '../customer-presentation.js';
+import { createEvidenceList, evidenceCoverageText, evidenceSide, evidenceSourceLabels, evidenceText } from '../evidence-logic.js';
 import { actionButton, actionLink, detailRow, element, emptyState, loading, pageBack, toast } from '../ui.js';
 import { homePath } from '../router.js';
 import { customerEditor, editorTitles } from './customer-forms.js';
@@ -28,6 +29,67 @@ export function customerTimeline(events) {
 }
 
 export function customerPage({ id, request, signal, show, back, person }) {
+  // 聊天记录在页面内保留：编辑后重绘详情不重新拉取，也不收起。
+  const evidence = createEvidenceList(request, id, signal);
+  let evidenceOpen = false;
+  function evidencePanel() {
+    const panel = element('details', undefined, 'detail-card evidence-panel');
+    panel.open = evidenceOpen;
+    const summary = element('summary');
+    summary.append(element('h2', '聊天记录'));
+    const body = element('div', undefined, 'evidence-body');
+    panel.append(summary, body);
+    function render(error) {
+      const { messages, nextCursor, coverage, loaded, loading: busy } = evidence.state;
+      const parts = [];
+      if (coverage) parts.push(element('p', evidenceCoverageText[coverage] || '', 'coverage' + (coverage === 'partial' ? ' warn' : '')));
+      if (loaded && nextCursor) {
+        const more = actionButton(busy ? '正在加载…' : '更早的记录', () => loadEvidence());
+        more.disabled = busy;
+        more.classList.add('evidence-more');
+        parts.push(more);
+      }
+      if (messages.length) {
+        const list = element('ol', undefined, 'evidence-list');
+        for (const message of messages) {
+          const item = element('li', undefined, 'evidence-item ' + evidenceSide(message.direction));
+          item.append(element('p', evidenceText(message), 'evidence-bubble pre-line'),
+            element('small', businessTimestamp(message.occurredAt) + ' · ' + (evidenceSourceLabels[message.source] || '其他来源')));
+          list.append(item);
+        }
+        parts.push(list);
+      } else if (!loaded) parts.push(element('p', '正在读取聊天记录…', 'list-state'));
+      if (error) {
+        const retry = actionButton('重试', () => loadEvidence());
+        const box = element('div', undefined, 'coverage danger');
+        box.append(element('p', error.message), retry);
+        parts.push(box);
+      }
+      body.replaceChildren(...parts);
+    }
+    async function loadEvidence() {
+      const first = !evidence.state.loaded;
+      const list = body.querySelector('.evidence-list');
+      const before = list ? list.scrollHeight : 0;
+      render();
+      try {
+        await evidence.load();
+        if (signal.aborted) return;
+        render();
+        // 往前补更早的记录时保持当前阅读位置。
+        const now = body.querySelector('.evidence-list');
+        if (now && !first && before) window.scrollBy(0, now.scrollHeight - before);
+      } catch (error) {
+        if (!signal.aborted && error.code !== 'PAGE_LEFT') render(error);
+      }
+    }
+    panel.addEventListener('toggle', () => {
+      evidenceOpen = panel.open;
+      if (panel.open && !evidence.state.loaded) loadEvidence();
+    });
+    if (evidence.state.loaded || evidenceOpen) render();
+    return panel;
+  }
   const model = createCustomerDetail(request, id, signal);
   let busy = false;
   let registered;
@@ -168,7 +230,7 @@ export function customerPage({ id, request, signal, show, back, person }) {
     state.append(listButton(), title, element('p', meta.join(' · '), 'detail-meta'));
     if (evidenceCoverage === 'none') state.append(element('p', '暂无聊天记录，判断仅供参考', 'coverage'));
     if (customer.aiPendingSuggestion) state.append(suggestionCard(customer.aiPendingSuggestion));
-    state.append(statusCard(customer), customerTimeline(customer.events || []));
+    state.append(statusCard(customer), customerTimeline(customer.events || []), evidencePanel());
     const menu = element('details', undefined, 'customer-actions');
     menu.append(element('summary', '客户操作', 'action'));
     const group = element('div', undefined, 'operation-grid');
