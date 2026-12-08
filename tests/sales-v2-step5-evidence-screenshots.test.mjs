@@ -473,6 +473,23 @@ test('revoking either fully overlapping batch preserves evidence until the final
   }
 });
 
+test('旧回执表可重复升级，自动提交与人工确认写入上传员工和绑定', async t => {
+  const { db, store, service } = fixture(t);
+  db.exec('ALTER TABLE confirmed_screenshot_batches DROP COLUMN person_id');
+  db.exec('ALTER TABLE confirmed_screenshot_batches DROP COLUMN binding_id');
+  ensureEvidenceSchema(db);
+  ensureEvidenceSchema(db);
+  const first = await service.upload(upload);
+  const pending = await service.upload({ ...upload, customer: { ...customer, ambiguousName: true } });
+  const second = await service.confirm({ ...actor, pendingBatchId: pending.pendingBatchId });
+  for (const { batchId } of [first, second]) {
+    const key = { ...actor, batchId, requireReceipt: true };
+    assert.equal(store.getConfirmedBatch(key)[0].content, '你好');
+    assert.equal(store.getConfirmedBatch({ ...key, bindingId: 'another' }), null);
+    assert.equal(store.getConfirmedBatch({ ...key, personId: 'another' }), null);
+  }
+});
+
 test('daily quota charges every image before VLM and minute quota charges each request', async t => {
   let calls = 0;
   const { service } = fixture(t, { rateLimits: { maxRequestsPerMinute: 2, maxImagesPerDay: 2 },

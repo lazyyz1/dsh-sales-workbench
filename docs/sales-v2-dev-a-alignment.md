@@ -69,7 +69,7 @@ import { mobileExchangeLocation } from 'sales-inbox/modules/auth/one-time.mjs';
 
 | 配置项 | 签名 | 返回 | 当前默认 |
 |---|---|---|---|
-| `config.confirmedBatch` | `({ personId, customerId, batchId })`，可同步也可返回 Promise | 已确认且可用时返回 `{ text: string }`，否则返回 `null` | 返回 `null`，即带 `batchIds` 的 coach 请求一律返回 409 `BATCH_NOT_CONFIRMED`（此时不扣 AI 名额） |
+| `config.confirmedBatch` | `({ personId, bindingId, customerId, batchId })`，可同步也可返回 Promise | 已确认且可用时返回 `{ text: string }`，否则返回 `null` | 默认读取工作台证据库。批次不可用时 coach 返回 409 `BATCH_NOT_CONFIRMED`，此时不扣 AI 名额 |
 | `config.checkPromises` | `(promises: string[], { customerId, customerVersion, ownerId, corpId, actorId })`，可异步 | `[{ index, rule, level }]`：`index` 从 0 开始，`rule`、`level` 为字符串 | 返回 `[]`，即交接草稿不标红线 |
 
 **需要 A 确认**：截图批次的确认流程归谁、`batchId` 的格式，以及红线规则来源和 `level` 的取值（建议 `block / warn`）。
@@ -116,7 +116,7 @@ import { mobileExchangeLocation } from 'sales-inbox/modules/auth/one-time.mjs';
 ```js
 import { createCrmCommand, CrmCommandError } from './sales-inbox/modules/crm-v2/command.mjs';
 
-const crm = createCrmCommand({ storage, now });   // storage 为工作台存储实例
+const crm = createCrmCommand({ storage, deals, now });   // storage 为工作台存储实例
 
 crm.apply({ id, expectedVersion, actor: { id, name }, authorize, patch });
 // → { id, version, crmV2 }
@@ -132,7 +132,7 @@ crm.resolveSuggestion({ id, expectedVersion, actor, authorize, decision: 'accept
 **M1 进客消费者回写主库时，建议不要调用这个命令。** 这个命令用于人的状态决定（带 actor 和版本）。消费者回写的是事实，按下面的方式写，就能保护「已成交 / 人工终态」：
 
 1. 通过 `storage.updateCustomer(id, mutate)` 或 `storage.insertCustomer(body)` 写入。所有写入都会经过 crmV2 写入钩子，由钩子根据旧字段的变化同步 crmV2。
-2. `mutate` **不要改 `crmV2`**。钩子看到 `crmV2` 被换了对象，会认为调用方已自行处理，于是跳过同步和保护。
+2. `mutate` **不要改 `crmV2`**。旧入口按写前快照推导变化。CRM 命令通过存储写入选项声明已完成同步。
 3. **不要改 `queueOverride`、`stage`、`nextAt`、`nextStep`、`grade`**。特别是把 `queueOverride` 从 `closed` 改成其他值，钩子会把已成交或已结束的客户**重开**（这是旧 PC「恢复跟进」的语义）。
 4. 只写事实字段（企微资料、消息、来源等）时，钩子会保证：
    - 客户删好友不会关闭已成交客户；
@@ -184,3 +184,19 @@ crm.resolveSuggestion({ id, expectedVersion, actor, authorize, decision: 'accept
 - 工作台主库提供同一原生 SQLite 连接。证据分页、上传和确认、红线列表和处置共五个 HTTP 接口已接入。截图上传受 `mobileAi.enabled` 控制，默认使用工作台的 DeepSeek 密钥和当前模型。可用 `screenshotVlm.model` 单独指定模型，或配齐 `apiBaseUrl / apiKey / model` 切换整个接口。两种通道共用沙箱、全局额度和熔断，截图频控由截图服务负责，不扣员工的手机 AI 每日次数。原图按期从数据目录的 `sales-screenshots` 清理。DeepSeek 看图的请求格式待真实联调确认。
 - 默认 `confirmedBatch` 从本租户、客户卡企微主体下的已确认批次读取文本；显式注入仍优先。交接承诺默认扫描红线。新提交的截图消息提交后按 A 的规则扫描我方发言。红线审核复用 `quality:review` 与团队范围，销售企微会话和老板飞书会话都须经过同一权限校验。
 - 手机成交一次登记后自动更新 crmV2 为 won。老板销售看板可直接复用 B 的飞书会话。其余接口输入、响应及错误码见 `sales-v2-mobile-api.md` 和 `sales-v2-mobile-auth.md`。
+
+### PR #43 审查修复
+
+| 编号 | 联调口径 |
+|---|---|
+| P0-1 | 普通客户读写及 coach 核对工作台租户、员工租户和客户显式租户。越界返回 404 `CUSTOMER_NOT_FOUND`，列表在计数和分页前过滤。 |
+| P0-2 | `sales_wecom` 的发码、签发、换码、续验和飞书绑定均使用当前销售插件岗位。岗位失效返回 403 `MOBILE_SALES_REVOKED`，飞书回调展示 403 错误页。 |
+| P0-3 | 自动提交和人工确认的回执均保存上传员工及绑定行。默认 coach 读取在同一快照校验租户、企微主体、客户、员工、绑定行和未撤回批次。自定义 `confirmedBatch` 应接收会话提供的 `bindingId`，执行相同校验。缺回执或缺身份的旧批次返回 `null`。 |
+| P0-4 | Node HTTP 入口和 Harness 代理使用响应生命周期判断断连。正常 POST 可读完 JSON 或 SSE 的 `done`，中途断开会取消上游请求。 |
+| P0-5 | CRM 命令注入 `deals`。手动设为 won 和采纳成交建议均在客户写事务内通过 `deals.get(dealId)` 核对本客户的 confirmed 成交。 |
+| 核心 P1 | `storeLead` 和旧 PC 写入按写前快照同步。命令写入选项 `crmV2Written` 仅在该次写入生效。 |
+| F1 | 飞书 start/callback 经 Harness 转发后沿用公开 HTTPS origin；独立服务按受信公开来源核对。 |
+| F5 同名 | 同租户同企微企业的另一张正式客户卡有相同姓名或备注时，截图转人工确认，原因 `ambiguous_name`。 |
+| F5 沙箱 | 允许外部读取时放行企微公司 JS ticket 和 `type=agent_config` 的应用 ticket GET。 |
+| F5 模型 | 全量覆盖需要 HTTPS 地址、密钥和模型名。单配模型名沿用 DeepSeek，其余不完整覆盖返回 503 `VLM_CONFIG_INVALID`。 |
+| 迁移 | CLI 试运行以只读连接生成报告。正式迁移先生成 `<db>.bak-<时间戳>`，再初始化核心。已登记且未指定 `--force` 时直接返回。 |

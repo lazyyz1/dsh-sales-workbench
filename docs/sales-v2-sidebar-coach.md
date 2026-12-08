@@ -14,7 +14,7 @@
 
 只接受 `sales_wecom` 会话。与手机客户详情共用正式客户、crmV2、企微主体和 `canReadOwner` 校验。客户缺失、企微联系人已删除、未迁移、跨主体或超出可读范围均返回同一个 404。
 
-开发 A 在创建 core 时提供 **函数** `config.confirmedBatch({ personId, customerId, batchId })`，支持同步返回或 Promise。按三个参数查询，经确认且可用时返回 `{ text: string }`，其他情况返回 `null`。默认实现返回 `null`。任一批次不可用时整次请求返回 409，此时还未扣减手机 AI 名额。
+开发 A 在创建 core 时提供 **函数** `config.confirmedBatch({ personId, bindingId, customerId, batchId })`，支持同步返回或 Promise。服务端在同一读快照核对员工、绑定行、客户及该批次的有效确认回执，命中时返回 `{ text: string }`，其他情况返回 `null`。默认实现读取工作台证据库。历史回执缺少员工或绑定行、没有回执或批次已撤回时返回 `null`。任一批次不可用时整次请求返回 409，此时还未扣减手机 AI 名额。
 
 ## SSE 事件
 

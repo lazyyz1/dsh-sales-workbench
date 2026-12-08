@@ -9,6 +9,11 @@ import { appendAudit, crmV2MigrationName } from './sync.mjs';
 
 const tally = (map, key) => { map[key] = (map[key] || 0) + 1; };
 
+export function crmV2CompletedAt(db) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='workbench_migrations'").get()) return null;
+  return db.prepare('SELECT completed_at FROM workbench_migrations WHERE name=?').get(crmV2MigrationName)?.completed_at ?? null;
+}
+
 /**
  * @param {object} deps
  * @param {object} deps.storage 工作台存储
@@ -16,8 +21,7 @@ const tally = (map, key) => { map[key] = (map[key] || 0) + 1; };
  * @param {() => number} [deps.now]
  */
 export function createCrmV2Migration({ storage, contextFor, now = Date.now }) {
-  const applied = () => storage.read(db => db.prepare('SELECT completed_at FROM workbench_migrations WHERE name = ?')
-    .get(crmV2MigrationName)?.completed_at || null);
+  const applied = () => storage.read(crmV2CompletedAt);
 
   function plan(rows, today) {
     const results = [];
@@ -55,7 +59,7 @@ export function createCrmV2Migration({ storage, contextFor, now = Date.now }) {
    * @param {{ apply?: boolean, force?: boolean }} [options] apply=false 为试运行；force 在已登记后仍补算未迁移的卡
    */
   function run({ apply = false, force = false } = {}) {
-    if (storage.readOnly) throw Object.assign(new Error('工作台为只读模式，不能迁移'), { status: 503 });
+    if (storage.readOnly && (apply || !storage.previewOnly)) throw Object.assign(new Error('工作台为只读模式，不能迁移'), { status: 503 });
     const time = now();
     const at = new Date(time).toISOString();
     const today = dateInTimezone(time);

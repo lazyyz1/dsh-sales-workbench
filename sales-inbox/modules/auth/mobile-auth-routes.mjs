@@ -23,12 +23,12 @@ function bearer(request) {
   return authorization.slice(7);
 }
 
-export function mobileAuth(request, { sessions, sessionKind }) {
+export function mobileAuth(request, { sessions, sessionKind, companyIdentity }) {
   const current = sessions.verify(bearer(request));
   if (sessionKind !== undefined && current.session.sessionKind !== sessionKind) {
     throw new RequestError(403, '当前登录方式没有该入口权限', { code: 'MOBILE_SESSION_KIND_FORBIDDEN' });
   }
-  return current;
+  return { ...current, workspaceTenant: () => companyIdentity?.()?.tenantKey };
 }
 
 export function redirect(status, location) {
@@ -114,6 +114,7 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
         const person = accounts.identifyCompanyFeishu(identity, company, flow.epoch, { mobile: true });
         if (person?.status !== 'active' || person.sales_removed) throw new RequestError(403, '员工授权已变化');
         if (flow.purpose === 'boss') return once.issueExchangeCode({ personId: person.id, sessionKind: 'boss_feishu', next: flow.next });
+        sessions.requireSalesRole(person);
         const { corpId, userId, next } = once.consumeBindTicket(flow.ticket);
         accounts.directory.bind(person.id, { corpId, userId }, { bindingStatus: 'verified' });
         return once.issueExchangeCode({ personId: person.id, sessionKind: 'sales_wecom', corpId, userId, next });
@@ -147,5 +148,5 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
   return { handlers: [...paths.keys()].map(path => [path, handle]),
     startWecomFlow: once.startWecomFlow, consumeWecomFlow: once.consumeWecomFlow,
     issueExchangeCode: once.issueExchangeCode, issueBindTicket: once.issueBindTicket,
-    mobileAuth: (request, { sessionKind } = {}) => mobileAuth(request, { sessions, sessionKind }) };
+    mobileAuth: (request, { sessionKind } = {}) => mobileAuth(request, { sessions, sessionKind, companyIdentity }) };
 }

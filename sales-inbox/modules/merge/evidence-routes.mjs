@@ -1,5 +1,6 @@
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
+import { isMasterCustomer } from '../../customer-master.mjs';
 import { canReadOwner } from '../../platform/authorization.mjs';
 import { parseMultipartImages } from '../evidence-guard/screenshots.mjs';
 import { fields, inScope, invalid, jsonBody, missing, parameters, wrongMethod } from '../mobile-api/shared.mjs';
@@ -23,6 +24,18 @@ function pageLimit(value) {
   if (value === undefined) return undefined;
   if (!/^[1-9]\d*$/.test(value) || !Number.isSafeInteger(Number(value))) throw invalid();
   return Number(value);
+}
+
+function customerTitles(customer) {
+  return [customer.name, customer.wecom?.name, customer.wecom?.remark ?? customer.remark]
+    .filter(value => typeof value === 'string').map(value => value.normalize('NFKC').replace(/\s+/gu, '').toLowerCase()).filter(Boolean);
+}
+
+function ambiguousName(storage, customer, tenant) {
+  const titles = new Set(customerTitles(customer));
+  return storage.listCustomers().some(({ body }) => body.id !== customer.id && isMasterCustomer(body) &&
+    (body.tenantKey == null || body.tenantKey === tenant) && body.wecom?.corpId === customer.wecom.corpId &&
+    customerTitles(body).some(title => titles.has(title)));
 }
 
 export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey }) {
@@ -57,8 +70,7 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey })
       return mobile.snapshot(() => {
         actor.assertCurrent();
         const lead = storage.getCustomer(customerId)?.body;
-        if (!tenant || tenant !== tenantKey() || tenant !== actor.tenantId || !lead?.crmV2 ||
-            (lead.tenantKey != null && lead.tenantKey !== tenant) || !inScope(lead, identity, canReadOwner)) throw missing();
+        if (tenant !== tenantKey() || !lead?.crmV2 || !inScope(lead, identity, canReadOwner, tenant)) throw missing();
         return store.listForCustomer({ ...scope, cursor, limit: pageLimit(limit) });
       });
     }
@@ -73,7 +85,8 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey })
     const files = await parseMultipartImages(request);
     return mobile.screenshot(request, actor, scope, () => {
       const customer = mobile.assertCanWrite(db, actor, scope);
-      return screenshots.upload({ ...actor, files, customer: { ...customer, remark: customer.wecom.remark ?? customer.remark } });
+      return screenshots.upload({ ...actor, files, customer: { ...customer, remark: customer.wecom.remark ?? customer.remark,
+        ambiguousName: ambiguousName(storage, customer, tenant) } });
     });
   }
   return evidenceRouteSpecs.map(spec => [spec.path, async request => {

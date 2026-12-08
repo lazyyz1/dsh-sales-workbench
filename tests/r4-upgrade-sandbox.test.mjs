@@ -82,6 +82,19 @@ test('sandbox intercepts all Feishu, WeCom, CLI and model write exits and logs f
   assert.equal(observed.length, 4);
 });
 
+test('只读沙箱放行两个 JS ticket GET，并拒绝其他 ticket 类型及 POST', () => {
+  const sandbox = createSandbox({ storage: { readOnly: true }, readConfig: () => ({ enabled: true, allowReads: true }) });
+  const read = sandbox.guard(() => 'ok');
+  const base = 'https://qyapi.weixin.qq.com/cgi-bin/';
+  for (const path of ['get_jsapi_ticket', 'ticket/get?type=agent_config']) {
+    assert.equal(read(base + path), 'ok');
+    assert.throws(() => read(base + path, { method: 'POST' }), SandboxBlocked);
+  }
+  for (const suffix of ['', '?type=other', '?type=agent_config&type=other']) {
+    assert.throws(() => read(base + 'ticket/get' + suffix), SandboxBlocked);
+  }
+});
+
 test('managed sync child uses the same sandbox log and local schedulers stay available', async t => {
   const folder = temporary(t);
   writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ corpId: 'wwFixture',

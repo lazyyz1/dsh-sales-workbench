@@ -6,7 +6,7 @@ const feishuReads = [
   /^\/open-apis\/(?:bitable\/v1\/apps\/[\w-]+(?:\/tables(?:\/[\w-]+\/fields)?)?|wiki\/v2\/spaces\/(?:[\w-]+\/nodes|get_node)|docx\/v1\/documents\/[\w-]+(?:\/(?:raw_content|blocks))?|tenant\/v2\/tenant\/query|im\/v1\/chats(?:\/[\w-]+)?|contact\/v3\/users\/[\w-]+|authen\/v1\/user_info)$/,
   /^\/open-apis\/im\/v1\/chats\/oc_[\w-]+\/(?:members|moderation)$/,
 ];
-const wecomReads = /^\/cgi-bin\/(?:gettoken|get_api_domain_ip|user\/(?:get|getuserinfo)|auth\/getuserinfo|externalcontact\/(?:get_follow_user_list|list|get))$/;
+const wecomReads = /^\/cgi-bin\/(?:gettoken|get_jsapi_ticket|get_api_domain_ip|user\/(?:get|getuserinfo)|auth\/getuserinfo|externalcontact\/(?:get_follow_user_list|list|get))$/;
 const safeQuery = /^(?:access_token|corpsecret|secret|code|client_secret|device_code|code_verifier|app_secret|appSecret|agentSecret|apiKey|authorization)$/i;
 
 export class SandboxBlocked extends RequestError {
@@ -67,7 +67,9 @@ export function createSandbox({ readConfig, storage, now = Date.now, feishuReadO
           ? method === 'GET' && feishuReads.some(rule => rule.test(path)) ||
             method === 'POST' && (feishuReads.slice(0, 3).some(rule => rule.test(path)) ||
               /^\/open-apis\/bitable\/v1\/apps\/[\w-]+\/tables\/[\w-]+\/records\/search$/.test(path))
-          : target === 'wecom' && method === 'GET' && wecomReads.test(path);
+          : target === 'wecom' && method === 'GET' && (wecomReads.test(path) ||
+            path === '/cgi-bin/ticket/get' && url.searchParams.getAll('type').length === 1 &&
+            url.searchParams.get('type') === 'agent_config');
         const action = target === 'model' ? '调用模型' : read ? '读取数据'
           : /\/messages?(?:\/|$)/.test(path) ? '发消息' : path.includes('/bitable/') ? '写表格' : '写入数据';
         check(target, read, action, {

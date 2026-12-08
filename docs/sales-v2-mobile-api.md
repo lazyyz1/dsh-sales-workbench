@@ -1,10 +1,10 @@
 # 手机端客户与草稿接口（M4 / M5）
 
-网关向销售核心透传手机 Bearer、查询串、请求方法和 Content-Type，响应保留状态码与 `Cache-Control: no-store`。Bearer 方案名不区分大小写，之后为一个空格、小写 `dsh_m_` 和 43 个 base64url 字符。客户、截图与签名接口使用 `sales_wecom` 会话，企业身份取自已核验的绑定。红线接口也接受 `boss_feishu`。
+网关向销售核心透传手机 Bearer、查询串、请求方法和 Content-Type，响应保留状态码与 `Cache-Control: no-store`。Bearer 方案名不区分大小写，之后为一个空格、小写 `dsh_m_` 和 43 个 base64url 字符。客户、截图与签名接口使用 `sales_wecom` 会话，企业身份取自已核验的绑定。工作台租户须与员工 `actor.tenantId` 一致，客户卡显式设置的 `tenantKey` 也须一致。租户不符返回 404 `CUSTOMER_NOT_FOUND`。列表先过滤越界卡，再计算分组数量和分页。红线接口也接受 `boss_feishu`。
 
 | 方法与路径 | 查询参数或 JSON 请求体 | 200 返回 | 主要错误 |
 |---|---|---|---|
-| `GET /sales/m-api/customers` | 可选 `bucket, stage, grade, q, cursor, limit, asOf` | `{asOf, counts, items: Card[], nextCursor}` | 400 `INVALID_ARGUMENT / CURSOR_INVALID` |
+| `GET /sales/m-api/customers` | 可选 `bucket, stage, grade, q, cursor, limit, asOf` | `{asOf, counts, items: Card[], nextCursor}` | 400 `INVALID_ARGUMENT / CURSOR_INVALID`，404 `CUSTOMER_NOT_FOUND` |
 | `GET /sales/m-api/customers/by-external` | 必填 `corpId, externalId`，按 `weComCustomerId` 定位 | `Detail` | 400 `INVALID_ARGUMENT`，404 `CUSTOMER_NOT_FOUND` |
 | `GET /sales/m-api/customers/:id` | 路径中的客户 ID | `Detail` | 404 `CUSTOMER_NOT_FOUND` |
 | `POST /sales/m-api/customers/:id/crm` | `{version, patch}` | `{version, customer: Card}` | 400 字段或组合无效，404 超出范围，409 版本或业务冲突，413 体积超限 |
@@ -45,7 +45,7 @@
 ## 写入与错误处理
 
 - 写入使用 `Content-Type: application/json`。请求体上限为 16 KiB（16,384 字节）。`version` 使用详情或最近成功写入返回的整数版本。
-- `patch` 支持 `stage, terminalReason, wakeAt, nextFollowAt, nextStep, tags, sabcGrade, gradeReason, dealId`。省略字段保留原值，切换阶段时遵循 CRM 联动规则。传 `null` 可清空计划日期、唤醒日、下一步、结束原因或标签，仍须满足当前阶段约束。日期使用上海业务日 `YYYY-MM-DD`。人工定级只允许 S/A/B/C。成交传非空的已登记 `dealId`。
+- `patch` 支持 `stage, terminalReason, wakeAt, nextFollowAt, nextStep, tags, sabcGrade, gradeReason, dealId`。省略字段保留原值，切换阶段时遵循 CRM 联动规则。传 `null` 可清空计划日期、唤醒日、下一步、结束原因或标签，仍须满足当前阶段约束。日期使用上海业务日 `YYYY-MM-DD`。人工定级只允许 S/A/B/C。设为 `won` 或采纳成交建议时，`dealId` 必须属于当前客户且状态为 `confirmed`。编号缺失、不存在、属于其他客户或已失效均返回 409 `DEAL_REQUIRED`，客户版本和建议保留。
 - `decision` 为 `accept` 或 `dismiss`，`signature` 取当前卡片的 `aiPendingSuggestion.signature`。采纳休眠建议可传 `wakeAt`，采纳成交建议需传 `dealId`。忽略建议保留原阶段及计划。
 - 通用错误体为 `{error, code?}`。命令有业务码时保留原码；命令只有中文错误说明时读取 `error`。
 
@@ -58,7 +58,7 @@
 | 404 | `CUSTOMER_NOT_FOUND` | 客户缺失或超出可见范围时展示同一提示 |
 | 405 | `METHOD_NOT_ALLOWED` | 核对请求方法 |
 | 409 | `VERSION_CONFLICT` | 另有顶层 `version`。重新读取详情后提示“客户已被更新，已刷新”，由用户确认下一次写入 |
-| 409 | `CRM_NOT_MIGRATED / DEAL_REQUIRED / CONTACT_RESTRICTED` | 分别表示客户待迁移、需先登记成交、限制联系不能排计划 |
+| 409 | `CRM_NOT_MIGRATED / DEAL_REQUIRED / CONTACT_RESTRICTED` | 分别表示客户待迁移、需提供本客户已确认的成交、限制联系不能排计划 |
 | 409 | `NO_SUGGESTION / SUGGESTION_CHANGED` | 刷新详情，获取当前建议 |
 | 409 | 仅命令错误说明 | 例如已结案客户安排跟进，展示命令返回的 `error` |
 | 413 | `BODY_TOO_LARGE` | 缩小请求体 |
@@ -150,7 +150,7 @@
 
 ### 截图模型和文件留存
 
-开启 `mobileAi.enabled` 后，截图识别默认使用工作台现有的 DeepSeek 密钥、当前模型和 chat completions 地址。仅设置 `screenshotVlm.model` 可为截图指定模型。要切换到其他 OpenAI 兼容接口，需配齐 `screenshotVlm.apiBaseUrl / apiKey / model`，其中 `apiBaseUrl` 为根地址（如 `https://vision.example/v1`）。请求在同一条用户消息的 `content` 数组内放入文字说明及每张图片的 `image_url.url`，图片值为 `data:<mime>;base64,...`。
+开启 `mobileAi.enabled` 后，截图识别默认使用工作台现有的 DeepSeek 密钥、当前模型和 chat completions 地址。仅设置 `screenshotVlm.model` 可为截图指定模型。要切换到其他 OpenAI 兼容接口，需配齐 `screenshotVlm.apiBaseUrl / apiKey / model`，其中 `apiBaseUrl` 为 HTTPS 根地址（如 `https://vision.example/v1`）。请求在同一条用户消息的 `content` 数组内放入文字说明及每张图片的 `image_url.url`，图片值为 `data:<mime>;base64,...`。
 
 默认和覆盖通道均执行工作台沙箱检查、全局额度检查及熔断。截图沿用截图服务的频控，每次模型调用计入全局额度，员工的手机 AI 每日次数不扣减。
 
@@ -158,9 +158,11 @@
 |---|---|
 | 503 `AI_DISABLED` | 手机 AI 外发开关关闭，即使已配齐覆盖项也会拒绝上传 |
 | 503 `VLM_UNCONFIGURED` | 开关已开启，工作台缺少 DeepSeek 密钥，且没有完整覆盖项 |
-| 503 `VLM_CONFIG_INVALID` | 三项覆盖均已填写，但接口地址无效 |
+| 503 `VLM_CONFIG_INVALID` | 填写了地址或密钥但三项未配齐，或覆盖地址不是有效的 HTTPS 根地址 |
 | 409 `SANDBOX_BLOCKED` | 沙箱禁止模型调用 |
 | 429 `MODEL_LIMIT` / 503 `MODEL_PAUSED` | 全局模型额度耗尽或模型通道已暂停 |
 | 502 `VLM_UPSTREAM_ERROR` / 504 `VLM_TIMEOUT` | 上游请求失败或无法解析响应，或超过 60 秒。客户端取消会传递给上游，核心返回 499 `CLIENT_DISCONNECTED` |
+
+同租户、同企微企业内姓名或备注重名时，上传返回 `pending_confirmation` 和 `mismatchReason: "ambiguous_name"`。coach 只接受本次销售绑定确认可读的截图，缺回执、员工或绑定不符、客户不符和已撤回均返回 409 `BATCH_NOT_CONFIRMED`。
 
 证据、批次回执和红线告警存入工作台主库。原图位于数据目录下的 `sales-screenshots/`，默认留存 30 天。常规运行时每小时清理过期原图和待确认批次，核心停止时释放清理计时器。

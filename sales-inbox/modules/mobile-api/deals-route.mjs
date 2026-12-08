@@ -44,7 +44,7 @@ export function createDealRegistration({ storage, command, card, now }) {
         if (!(error instanceof RequestError)) throw error;
         throw new RequestError(error.status, error.message, { code: error.status === 400 ? 'INVALID_ARGUMENT' : 'DEAL_REQUEST_CONFLICT' });
       }
-      const updated = command.syncRegisteredDeal({ id, expectedVersion: body.version, authorize, deals });
+      const updated = command.syncRegisteredDeal({ id, expectedVersion: body.version, authorize });
       const { amount, paid, date, product } = deal;
       const result = { deal: { id: deal.id, amount, paid, date, product }, version: updated.version, customer: card(updated.body) };
       receipts.set(key, result);

@@ -28,12 +28,40 @@ export function trustedHarnessOrigins(env = process.env) {
   return origins;
 }
 
-export function localRequest(request, protocol = 'http:', trustedOrigins = []) {
+// 请求体读完时 Node 可以关闭入站流，响应此时可能才刚开始。
+function clientSignal(req, res) {
+  const controller = new AbortController();
+  function uploadFailed() {
+    if (!req.complete) controller.abort();
+  }
+  function cleanup() {
+    req.off('aborted', uploadFailed);
+    req.off('error', uploadFailed);
+    res.off('close', closed);
+    res.off('finish', cleanup);
+  }
+  function closed() {
+    if (!res.writableFinished) controller.abort();
+    cleanup();
+  }
+  req.on('aborted', uploadFailed);
+  req.on('error', uploadFailed);
+  res.once('close', closed);
+  res.once('finish', cleanup);
+  if (res.destroyed || req.destroyed && !req.complete) closed();
+  return controller.signal;
+}
+
+export const feishuMobileFlow = /^\/sales\/m-api\/auth\/feishu\/(?:start|callback)$/;
+
+export function localRequest(request, protocol = 'http:', trustedOrigins = [], response) {
   const { headers, socket, method } = request;
   const host = headers.host;
   const site = headers['sec-fetch-site'];
   const local = ['127.0.0.1:' + socket.localPort, 'localhost:' + socket.localPort].includes(host);
-  const published = !local && trustedOrigins.find(url => url.host === host);
+  const proxyOrigin = local && method === 'GET' && feishuMobileFlow.test(request.url?.split('?')[0]) &&
+    headers['x-sales-public-origin'];
+  const published = trustedOrigins.find(url => local ? proxyOrigin && url.origin === proxyOrigin : url.host === host);
   const origin = published ? published.origin : protocol + '//' + host;
   if (!['127.0.0.1', '::1', '::ffff:127.0.0.1'].includes(socket.remoteAddress) || (!local && !published) ||
       (site && !['same-origin', 'none'].includes(site) && method !== 'GET') ||
@@ -44,7 +72,7 @@ export function localRequest(request, protocol = 'http:', trustedOrigins = []) {
     throw new RequestError(400, '地址格式有误');
   }
   return withRequestPeer(new Request(origin + request.url, {
-    method, headers: sanitizedHeaders(headers), signal: request.signal,
+    method, headers: sanitizedHeaders(headers), signal: response ? clientSignal(request, response) : undefined,
     ...(!['GET', 'HEAD'].includes(method) ? { body: request.url.split('?')[0] === recordingUploadPath
       ? uploadStream(request) : Readable.toWeb(request), duplex: 'half' } : {}),
   }), socket.remoteAddress);

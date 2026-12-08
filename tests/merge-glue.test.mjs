@@ -257,11 +257,11 @@ test('JS-SDK 签名复用双票据并拦截签名期间撤权，错误分为输�
 });
 
 test('证据批次按卡片主体和回执顺序拼接，空批次及预期拒绝均返回 null', () => {
-  const input = { personId: 'staff', customerId: 'card', batchId: 'batch' };
+  const input = { personId: 'staff', bindingId: 7, customerId: 'card', batchId: 'batch' };
   let rows = [{ direction: 'incoming', content: '问题' }, { direction: 'outgoing', content: '答复' }];
   const store = { getCustomer(id) { assert.equal(id, input.customerId); return { body: { wecom: { corpId } } }; },
     getConfirmedBatch(options) {
-      assert.deepEqual(options, { tenantKey, corpId, customerId: 'card', batchId: 'batch' });
+      assert.deepEqual(options, { tenantKey, corpId, ...input, requireReceipt: true });
       if (rows instanceof Error) throw rows;
       return rows;
     } };
@@ -278,16 +278,23 @@ test('A 的 SQLite 证据库按保存的消息顺序读取，撤销后同一批�
   t.after(() => db.close());
   const store = createEvidenceStore(db);
   const customerId = weComCustomerId(corpId, 'external');
-  const input = { personId: 'sales', customerId, batchId: 'ordered' };
+  const input = { personId: 'sales', bindingId: 7, customerId, batchId: 'ordered' };
   const scope = { tenantKey, corpId, customerId, batchId: input.batchId };
   store.appendMessages([
     { ...scope, id: 'a', source: 'screenshot_vlm', direction: 'outgoing', content: '答复' },
     { ...scope, id: 'b', source: 'screenshot_vlm', direction: 'incoming', content: '问题' },
   ]);
+  const read = confirmedBatchFromEvidence(store, { tenantKey, getCustomer: () => ({ wecom: { corpId } }) });
+  assert.equal(read(input), null);
+  assert.equal(store.getConfirmedBatch(scope).length, 2);
   db.prepare(`INSERT INTO confirmed_screenshot_batches
     (batch_id, tenant_id, corp_id, customer_id, evidence_ids_json, committed_at) VALUES (?,?,?,?,?,?)`)
     .run(input.batchId, tenantKey, corpId, customerId, JSON.stringify(['b', 'a']), Date.now());
-  const read = confirmedBatchFromEvidence(store, { tenantKey, getCustomer: () => ({ wecom: { corpId } }) });
+  assert.equal(read(input), null);
+  db.prepare('UPDATE confirmed_screenshot_batches SET person_id=?, binding_id=? WHERE batch_id=?')
+    .run(input.personId, String(input.bindingId), input.batchId);
+  for (const change of [{ personId: 'other' }, { bindingId: 8 }, { bindingId: undefined }, { batchId: 'other' },
+    { customerId: weComCustomerId(corpId, 'other') }]) assert.equal(read({ ...input, ...change }), null);
   assert.equal(read(input).text, '客户：问题\n我方：答复');
   store.revokeByBatchId(scope);
   assert.equal(read(input), null);
@@ -393,6 +400,39 @@ test('截图复用当前 DeepSeek 模型或单独指定模型，只扣全局额�
     const receipts = f.storage.doc('model-task-receipts').entries();
     assert.equal(receipts.length, 1);
     assert.equal(receipts[0][1].state, 'success');
+  }
+});
+
+test('截图覆盖地址只支持 HTTPS 且地址密钥模型须配齐', async t => {
+  for (const override of [{ apiBaseUrl: 'http://vision.example', model: 'm', apiKey: 'k' },
+    { apiBaseUrl: screenshotVlm.apiBaseUrl }, { apiKey: 'k' }, { apiKey: 'k', model: 'm' },
+    { apiBaseUrl: screenshotVlm.apiBaseUrl, apiKey: 'k' }]) {
+    const f = fixture(t, { screenshotVlm: override, mobileAi: { enabled: true },
+      env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32), DEEPSEEK_API_KEY: 'fixture-default' } });
+    f.bind();
+    const res = await f.http(evidenceCustomer(f).path + '/screenshots', { token: await f.token(), body: images() });
+    assert.equal(res.status, 503);
+    assert.equal((await res.json()).code, 'VLM_CONFIG_INVALID');
+    assert.deepEqual(f.calls, []);
+  }
+});
+
+test('同租户同企微企业的姓名或备注重名需要销售确认', async t => {
+  const f = fixture(t, { screenshotVlm, mobileAi: { enabled: true } });
+  f.bind();
+  const token = await f.token();
+  const { path } = evidenceCustomer(f);
+  const other = evidenceCustomer(f, 'second');
+  f.network['/v1/chat/completions'] = () => Response.json({ choices: [{ message: {
+    content: JSON.stringify({ chatPartnerTitle: '张老师', messages: [{ content: '你好' }] }) } }] });
+  const upload = async () => (await f.http(path + '/screenshots', { token, body: images() })).json();
+  for (const [tenant, corp, status] of [['foreign', corpId, 'committed'], [tenantKey, 'foreign', 'committed'],
+    [tenantKey, corpId, 'pending_confirmation']]) {
+    f.storage.updateCustomer(other.id, row => ({ ...row, tenantKey: tenant, name: '其他客户',
+      wecom: { ...row.wecom, corpId: corp, remark: '张 老师' } }));
+    const result = await upload();
+    assert.equal(result.status, status);
+    if (status === 'pending_confirmation') assert.equal(result.mismatchReason, 'ambiguous_name');
   }
 });
 
