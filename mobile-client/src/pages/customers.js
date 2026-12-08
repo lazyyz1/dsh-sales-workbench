@@ -1,4 +1,4 @@
-import { bucketLabels, bucketReasons, createCustomerList, dueText, filterParams, gradeLabels, readFilters, stageLabels } from '../customer-logic.js';
+import { bucketLabels, createCustomerList, customerListLines, filterParams, gradeLabels, readFilters, stageLabels } from '../customer-logic.js';
 import { actionButton, actionLink, choiceSelect, element, emptyState } from '../ui.js';
 import { homePath } from '../router.js';
 
@@ -12,9 +12,7 @@ function customerCard(card) {
   if (card.grade?.decayed) badges.append(element('span', '已降级'));
   if (card.contactRestricted) badges.append(element('span', '限制联系', 'attention'));
   if (card.aiPendingSuggestion) badges.append(element('span', 'AI 建议待确认', 'attention'));
-  const bucket = card.actionBucket;
-  link.append(heading, badges, element('p', (bucketReasons[bucket.reason] || bucket.reason) + ' · 到期日 ' + dueText(bucket.dueDate)),
-    element('p', '下一步 · ' + (card.nextStep || '未设置')));
+  link.append(heading, badges, ...customerListLines(card).map(line => element('p', line)));
   return link;
 }
 

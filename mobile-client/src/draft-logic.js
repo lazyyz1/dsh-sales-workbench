@@ -1,6 +1,18 @@
 import { errorMessages } from './errors.js';
 
 export const draftLength = value => Array.from(value).length;
+const redlineLabels = Object.freeze({ private_contact: '引导私下联系', private_payment: '引导向个人账户付款',
+  illegal_promise: '绝对化或违规承诺', service_attitude: '辱骂或人身攻击' });
+
+export function redlineLabel(rule) {
+  return Object.hasOwn(redlineLabels, rule) ? redlineLabels[rule] : rule;
+}
+
+export function submitterLabel(packet, personId) {
+  if (packet.createdByName?.trim()) return packet.createdByName;
+  return personId && personId === packet.createdBy ? '我' : '同事';
+}
+
 export const momentScenes = Object.freeze({ new_product: '新品介绍', customer_case: '客户案例', promotion: '优惠活动', daily_share: '日常分享', holiday: '节日问候' });
 
 export function handoffFields(promises, notes = '') {

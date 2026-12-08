@@ -12,6 +12,28 @@ export const bucketReasons = Object.freeze({ terminal_closed: '已结案', sleep
   sleeping_due: '今天需唤醒', never_contacted: '尚未首联', awaiting_reply: '客户来信待回复', follow_overdue: '跟进已逾期',
   follow_due: '今天需跟进', waiting: '等待客户回复' });
 
+const sourceLabels = Object.freeze({ wecom: '企业微信', '企微存量导入': '企微存量导入', '企微扫码': '企微扫码',
+  '视频号添加': '视频号添加', '企微客户联系': '企微客户联系', '企微本机会话认领': '企微本机会话认领' });
+
+export function sourceLabel(value) {
+  if (value == null || !String(value).trim()) return '未记录';
+  return Object.hasOwn(sourceLabels, value) ? sourceLabels[value] : value;
+}
+
+export function customerListLines(card, now = Date.now()) {
+  const { reason, dueDate } = card.actionBucket;
+  const reasonText = bucketReasons[reason] || reason;
+  const lines = [validBusinessDate(dueDate) ? reasonText + ' · 到期日 ' + dueText(dueDate, now) : reasonText];
+  if (card.nextStep?.trim()) lines.push('下一步 · ' + card.nextStep);
+  return lines;
+}
+
+export function detailFieldText(field, value) {
+  if (field === 'source') return sourceLabel(value);
+  if (value == null || !String(value).trim()) return field === 'nextStep' || field === 'nextFollowAt' ? '未安排' : '—';
+  return field === 'enteredAt' ? businessTimestamp(value) : value;
+}
+
 export function readFilters(search) {
   const p = new URLSearchParams(search);
   const option = (key, labels) => Object.hasOwn(labels, p.get(key)) ? p.get(key) : '';

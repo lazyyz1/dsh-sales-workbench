@@ -1,4 +1,4 @@
-import { bucketLabels, bucketReasons, businessTimestamp, createCustomerDetail, customerErrorAction, endReasons, gradeLabels, planRestriction, stageLabels, tagCaption } from '../customer-logic.js';
+import { bucketLabels, bucketReasons, businessTimestamp, createCustomerDetail, customerErrorAction, detailFieldText, endReasons, gradeLabels, planRestriction, stageLabels, tagCaption } from '../customer-logic.js';
 import { actionButton, actionLink, element, emptyState, loading, toast } from '../ui.js';
 import { homePath } from '../router.js';
 import { customerEditor, editorTitles } from './customer-forms.js';
@@ -19,13 +19,13 @@ function statusCard(card) {
   const values = [
     ['阶段', stageLabels[card.stage]], ['评级', (gradeLabels[card.grade.grade] || '待评估') + (card.grade.decayed ? ' · 已降级' : '')],
     ['待办分组', bucketLabels[bucket.bucket]], ['分组原因', bucketReasons[bucket.reason] || bucket.reason],
-    [card.stage === 'sleeping' ? '唤醒日' : '下次跟进日', card.stage === 'sleeping' ? card.wakeAt : card.nextFollowAt],
-    ['下一步', card.nextStep], ['标签', tags], ['来源', card.source], ['入池时间', businessTimestamp(card.enteredAt)],
+    card.stage === 'sleeping' ? ['唤醒日', card.wakeAt] : ['下次跟进日', card.nextFollowAt, 'nextFollowAt'],
+    ['下一步', card.nextStep, 'nextStep'], ['标签', tags], ['来源', card.source, 'source'], ['入池时间', card.enteredAt, 'enteredAt'],
   ];
   if (card.terminalReason) values.push(['结案原因', endReasons[card.terminalReason]
     || ({ legacy_closed: '旧系统已结束（原因未记录）', pc_closed: '在旧版工作台手动结束（未选原因）' })[card.terminalReason] || card.terminalReason]);
   if (card.contactRestricted) values.push(['联系许可', '限制联系']);
-  for (const [label, value] of values) rows.append(element('dt', label), element('dd', value || '未设置'));
+  for (const [label, value, field] of values) rows.append(element('dt', label), element('dd', detailFieldText(field, value)));
   section.append(rows);
   return section;
 }

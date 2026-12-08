@@ -9,6 +9,7 @@
   --accent-deep: #244eab;
   --accent-soft: #eaf0fe;
   --accent-ink: #fdfdff;
+  --page-back-gap: 1rem;
   font: 16px/1.55 "DM Sans", "Microsoft YaHei UI", "PingFang SC", system-ui, sans-serif;
   background: var(--paper);
   color: var(--ink);
@@ -87,7 +88,7 @@ dialog::backdrop { background: rgb(25 37 56 / 45%); }
 .list-state, .skeleton { padding: 1rem; color: var(--secondary); }
 .skeleton::after { content: ''; display: block; margin-top: 1rem; height: 8rem; border-radius: .6rem;
   background: repeating-linear-gradient(to bottom, var(--line) 0 .8rem, transparent .8rem 1.8rem); }
-.customer-detail > .action { margin-bottom: 1rem; }
+.customer-detail > .action, .page-back { margin-bottom: var(--page-back-gap); }
 .detail-card, .coverage { margin-block: .75rem; }
 .coverage { padding: .6rem .9rem; }
 .detail-card dl { display: grid; grid-template-columns: auto 1fr; gap: .5rem 1rem; margin: 0; }

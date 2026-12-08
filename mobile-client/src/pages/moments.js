@@ -47,7 +47,9 @@ function momentResult(result, signal) {
 export function momentsPage({ request, signal, show, back }) {
   const main = emptyState('朋友圈文案');
   main.className = 'crm-page';
-  main.prepend(actionButton('回客户列表', back));
+  const backButton = actionButton('回客户列表', back);
+  backButton.classList.add('page-back');
+  main.prepend(backButton);
   const form = element('form', undefined, 'draft-form detail-card');
   const fields = element('fieldset');
   function labeled(label, control) {

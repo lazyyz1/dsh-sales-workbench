@@ -376,6 +376,28 @@ const bucketReasons = Object.freeze({ terminal_closed: '已结案', sleeping_wai
   sleeping_due: '今天需唤醒', never_contacted: '尚未首联', awaiting_reply: '客户来信待回复', follow_overdue: '跟进已逾期',
   follow_due: '今天需跟进', waiting: '等待客户回复' });
 
+const sourceLabels = Object.freeze({ wecom: '企业微信', '企微存量导入': '企微存量导入', '企微扫码': '企微扫码',
+  '视频号添加': '视频号添加', '企微客户联系': '企微客户联系', '企微本机会话认领': '企微本机会话认领' });
+
+function sourceLabel(value) {
+  if (value == null || !String(value).trim()) return '未记录';
+  return Object.hasOwn(sourceLabels, value) ? sourceLabels[value] : value;
+}
+
+function customerListLines(card, now = Date.now()) {
+  const { reason, dueDate } = card.actionBucket;
+  const reasonText = bucketReasons[reason] || reason;
+  const lines = [validBusinessDate(dueDate) ? reasonText + ' · 到期日 ' + dueText(dueDate, now) : reasonText];
+  if (card.nextStep?.trim()) lines.push('下一步 · ' + card.nextStep);
+  return lines;
+}
+
+function detailFieldText(field, value) {
+  if (field === 'source') return sourceLabel(value);
+  if (value == null || !String(value).trim()) return field === 'nextStep' || field === 'nextFollowAt' ? '未安排' : '—';
+  return field === 'enteredAt' ? businessTimestamp(value) : value;
+}
+
 function readFilters(search) {
   const p = new URLSearchParams(search);
   const option = (key, labels) => Object.hasOwn(labels, p.get(key)) ? p.get(key) : '';
@@ -536,9 +558,7 @@ function customerCard(card) {
   if (card.grade?.decayed) badges.append(element('span', '已降级'));
   if (card.contactRestricted) badges.append(element('span', '限制联系', 'attention'));
   if (card.aiPendingSuggestion) badges.append(element('span', 'AI 建议待确认', 'attention'));
-  const bucket = card.actionBucket;
-  link.append(heading, badges, element('p', (bucketReasons[bucket.reason] || bucket.reason) + ' · 到期日 ' + dueText(bucket.dueDate)),
-    element('p', '下一步 · ' + (card.nextStep || '未设置')));
+  link.append(heading, badges, ...customerListLines(card).map(line => element('p', line)));
   return link;
 }
 
@@ -854,13 +874,13 @@ function statusCard(card) {
   const values = [
     ['阶段', stageLabels[card.stage]], ['评级', (gradeLabels[card.grade.grade] || '待评估') + (card.grade.decayed ? ' · 已降级' : '')],
     ['待办分组', bucketLabels[bucket.bucket]], ['分组原因', bucketReasons[bucket.reason] || bucket.reason],
-    [card.stage === 'sleeping' ? '唤醒日' : '下次跟进日', card.stage === 'sleeping' ? card.wakeAt : card.nextFollowAt],
-    ['下一步', card.nextStep], ['标签', tags], ['来源', card.source], ['入池时间', businessTimestamp(card.enteredAt)],
+    card.stage === 'sleeping' ? ['唤醒日', card.wakeAt] : ['下次跟进日', card.nextFollowAt, 'nextFollowAt'],
+    ['下一步', card.nextStep, 'nextStep'], ['标签', tags], ['来源', card.source, 'source'], ['入池时间', card.enteredAt, 'enteredAt'],
   ];
   if (card.terminalReason) values.push(['结案原因', endReasons[card.terminalReason]
     || ({ legacy_closed: '旧系统已结束（原因未记录）', pc_closed: '在旧版工作台手动结束（未选原因）' })[card.terminalReason] || card.terminalReason]);
   if (card.contactRestricted) values.push(['联系许可', '限制联系']);
-  for (const [label, value] of values) rows.append(element('dt', label), element('dd', value || '未设置'));
+  for (const [label, value, field] of values) rows.append(element('dt', label), element('dd', detailFieldText(field, value)));
   section.append(rows);
   return section;
 }
@@ -1003,6 +1023,18 @@ function customerPage({ id, request, signal, show, back }) {
 
 
 const draftLength = value => Array.from(value).length;
+const redlineLabels = Object.freeze({ private_contact: '引导私下联系', private_payment: '引导向个人账户付款',
+  illegal_promise: '绝对化或违规承诺', service_attitude: '辱骂或人身攻击' });
+
+function redlineLabel(rule) {
+  return Object.hasOwn(redlineLabels, rule) ? redlineLabels[rule] : rule;
+}
+
+function submitterLabel(packet, personId) {
+  if (packet.createdByName?.trim()) return packet.createdByName;
+  return personId && personId === packet.createdBy ? '我' : '同事';
+}
+
 const momentScenes = Object.freeze({ new_product: '新品介绍', customer_case: '客户案例', promotion: '优惠活动', daily_share: '日常分享', holiday: '节日问候' });
 
 function handoffFields(promises, notes = '') {
@@ -1082,12 +1114,12 @@ async function copyDraftText(text, clipboard, selectText) {
 }
 
 
-function renderPacket(packet, expanded) {
+function renderPacket(packet, expanded, personId) {
   const { body } = packet;
   const card = element('details', undefined, 'detail-card packet');
   card.open = expanded;
   const summary = element('summary', '版本 ' + packet.version);
-  summary.append(element('small', businessTimestamp(packet.createdAt) + ' · 提交人 ' + packet.createdBy),
+  summary.append(element('small', businessTimestamp(packet.createdAt) + ' · 提交人 ' + submitterLabel(packet, personId)),
     element('small', body.promises.length + ' 条承诺 · ' + body.redlineHits.length + ' 项红线命中'));
   card.append(summary);
   if (expanded) card.append(packetContents(body));
@@ -1116,7 +1148,7 @@ function packetContents(body) {
     const item = element('li', line.text, line.level ? 'hit-' + line.level : '');
     for (const hit of line.hits) {
       const level = hit.level === 'block' ? '阻断' : hit.level === 'warn' ? '提醒' : hit.level;
-      item.append(element('small', level + ' · ' + hit.rule, 'rule-' + hit.level));
+      item.append(element('small', level + ' · ' + redlineLabel(hit.rule), 'rule-' + hit.level));
     }
     lines.append(item);
   }
@@ -1134,7 +1166,7 @@ function warnBlocked(packet, signal) {
   dialog.append(element('h2', title));
   const list = element('ul');
   for (const line of blocked) list.append(element('li', '第 ' + line.number + ' 条 · ' + line.text + '（' +
-    line.hits.filter(hit => hit.level === 'block').map(hit => hit.rule).join('、') + '）'));
+    line.hits.filter(hit => hit.level === 'block').map(hit => redlineLabel(hit.rule)).join('、') + '）'));
   dialog.append(list, actionButton('知道了', () => dialog.close()));
   if (typeof dialog.showModal !== 'function') { window.alert(title + '\n' + [...list.children].map(row => row.textContent).join('\n')); return; }
   document.body.append(dialog);
@@ -1218,14 +1250,16 @@ function handoffForm({ draft, signal, saved, rejected }) {
   return form;
 }
 
-function handoffPage({ request, id, show, back, signal }) {
+function handoffPage({ request, id, show, back, signal, personId }) {
   const path = '/customers/' + encodeURIComponent(id);
   const main = emptyState('成交交接');
   main.className = 'crm-page';
   const historyBox = element('section');
   const refreshStatus = element('div');
   const editor = element('section', undefined, 'detail-card');
-  main.prepend(actionButton('回客户详情', back));
+  const backButton = actionButton('回客户详情', back);
+  backButton.classList.add('page-back');
+  main.prepend(backButton);
   main.append(element('h2', '历史版本'), historyBox, refreshStatus, editor);
   let version, packets = [], openId;
   let historyRead = 0;
@@ -1238,7 +1272,7 @@ function handoffPage({ request, id, show, back, signal }) {
     return false;
   }
   function drawHistory() {
-    historyBox.replaceChildren(...packets.sort((a, b) => b.version - a.version).map(packet => renderPacket(packet, packet.id === openId)));
+    historyBox.replaceChildren(...packets.sort((a, b) => b.version - a.version).map(packet => renderPacket(packet, packet.id === openId, personId)));
     if (!packets.length) historyBox.append(element('p', '暂无交接版本'));
   }
   async function refreshHistory() {
@@ -1334,7 +1368,9 @@ function momentResult(result, signal) {
 function momentsPage({ request, signal, show, back }) {
   const main = emptyState('朋友圈文案');
   main.className = 'crm-page';
-  main.prepend(actionButton('回客户列表', back));
+  const backButton = actionButton('回客户列表', back);
+  backButton.classList.add('page-back');
+  main.prepend(backButton);
   const form = element('form', undefined, 'draft-form detail-card');
   const fields = element('fieldset');
   function labeled(label, control) {
@@ -1468,7 +1504,7 @@ function startMobile() {
       const parent = route === 'handoff' ? url.pathname.slice(0, -'/handoff'.length) : homePath;
       const back = () => history.state?.fromDraftParent ? history.back() : navigate(parent, true);
       const options = { request, signal, show, back };
-      return route === 'moments' ? momentsPage(options) : handoffPage({ ...options, id: parent.split('/').pop() });
+      return route === 'moments' ? momentsPage(options) : handoffPage({ ...options, id: parent.split('/').pop(), personId: active.person.id });
     }
     if (route === 'customer') {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);

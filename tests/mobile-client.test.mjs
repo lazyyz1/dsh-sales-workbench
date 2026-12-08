@@ -15,13 +15,51 @@ import { authStart, homePath, loginPath, parseRoute, returnPath } from '../mobil
 import { createSession, exchangeCode, sessionKey } from '../mobile-client/src/session.js';
 import { createApi } from '../mobile-client/src/api.js';
 import { errorMessages } from '../mobile-client/src/errors.js';
-import { copyDraftText, createHandoffDraft, handoffFields, markedPromises, momentsError, momentsFields } from '../mobile-client/src/draft-logic.js';
-import { bucketLabels, createCustomerDetail, createCustomerList, customerErrorAction, defaultBucket, dueText, filterParams, nextBusinessDay, planRestriction, readFilters, shanghaiDay, stagePatch, stageRequirement } from '../mobile-client/src/customer-logic.js';
+import { copyDraftText, createHandoffDraft, handoffFields, markedPromises, momentsError, momentsFields, redlineLabel, submitterLabel } from '../mobile-client/src/draft-logic.js';
+import { bucketLabels, createCustomerDetail, createCustomerList, customerErrorAction, customerListLines, defaultBucket,
+  detailFieldText, dueText, filterParams, nextBusinessDay, planRestriction, readFilters, shanghaiDay, sourceLabel, stagePatch, stageRequirement } from '../mobile-client/src/customer-logic.js';
 import { bucketOrder } from '../sales-inbox/modules/crm-v2/view.mjs';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const origin = 'https://workbench.invalid';
 const fixtureSession = { token: 'dsh_m_' + 'x'.repeat(43), expiresAt: 2000, sessionKind: 'sales_wecom', person: { id: 's1', name: '小陈' } };
+
+test('客户来源显示中文，未收录的来源保留原值，空来源保留提示', () => {
+  assert.equal(sourceLabel('wecom'), '企业微信');
+  for (const value of ['企微扫码', '视频号添加', '企微客户联系', '企微存量导入', '企微本机会话认领', 'new_channel', 'constructor']) {
+    assert.equal(sourceLabel(value), value);
+  }
+  for (const value of [null, undefined, '', '  ']) assert.equal(detailFieldText('source', value), '未记录');
+});
+
+test('列表只显示有值的到期日和下一步，详情保留计划和普通空行', () => {
+  const now = Date.parse('2026-12-08T16:30:00Z');
+  const card = { actionBucket: { reason: 'waiting', dueDate: null }, nextStep: ' ' };
+  assert.deepEqual(customerListLines(card, now), ['等待客户回复']);
+  card.nextStep = '回电';
+  assert.deepEqual(customerListLines(card, now), ['等待客户回复', '下一步 · 回电']);
+  card.actionBucket.dueDate = '2026-12-09';
+  assert.deepEqual(customerListLines({ ...card, nextStep: null }, now), ['等待客户回复 · 到期日 今天']);
+  assert.deepEqual(customerListLines(card, now), ['等待客户回复 · 到期日 今天', '下一步 · 回电']);
+  for (const field of ['nextStep', 'nextFollowAt']) assert.equal(detailFieldText(field, null), '未安排');
+  for (const field of ['tags', 'enteredAt', 'wakeAt']) assert.equal(detailFieldText(field, ''), '—');
+  assert.equal(detailFieldText('nextStep', '回电'), '回电');
+});
+
+test('交接版本优先显示目录姓名，无姓名时按当前会话显示我或同事', () => {
+  const id = fixtureSession.person.id;
+  assert.equal(submitterLabel({ createdBy: id, createdByName: '陈芳' }, id), '陈芳');
+  assert.equal(submitterLabel({ createdBy: id, createdByName: null }, id), '我');
+  assert.equal(submitterLabel({ createdBy: 's2', createdByName: null }, id), '同事');
+});
+
+test('交接红线按规则显示中文，未收录的代码保留原值', () => {
+  assert.equal(redlineLabel('private_contact'), '引导私下联系');
+  assert.equal(redlineLabel('private_payment'), '引导向个人账户付款');
+  assert.equal(redlineLabel('illegal_promise'), '绝对化或违规承诺');
+  assert.equal(redlineLabel('service_attitude'), '辱骂或人身攻击');
+  assert.equal(redlineLabel('new_rule'), 'new_rule');
+});
 
 function temporary(t) {
   const directory = mkdtempDisposableSync(join(tmpdir(), 'sales-mobile-client-'));

@@ -1,14 +1,14 @@
 import { businessTimestamp, gradeLabels, tagCaption } from '../customer-logic.js';
-import { createHandoffDraft, draftLength, markedPromises } from '../draft-logic.js';
+import { createHandoffDraft, draftLength, markedPromises, redlineLabel, submitterLabel } from '../draft-logic.js';
 import { actionButton, element, emptyState, loading, toast } from '../ui.js';
 import { customerTimeline } from './customer.js';
 
-function renderPacket(packet, expanded) {
+function renderPacket(packet, expanded, personId) {
   const { body } = packet;
   const card = element('details', undefined, 'detail-card packet');
   card.open = expanded;
   const summary = element('summary', '版本 ' + packet.version);
-  summary.append(element('small', businessTimestamp(packet.createdAt) + ' · 提交人 ' + packet.createdBy),
+  summary.append(element('small', businessTimestamp(packet.createdAt) + ' · 提交人 ' + submitterLabel(packet, personId)),
     element('small', body.promises.length + ' 条承诺 · ' + body.redlineHits.length + ' 项红线命中'));
   card.append(summary);
   if (expanded) card.append(packetContents(body));
@@ -37,7 +37,7 @@ function packetContents(body) {
     const item = element('li', line.text, line.level ? 'hit-' + line.level : '');
     for (const hit of line.hits) {
       const level = hit.level === 'block' ? '阻断' : hit.level === 'warn' ? '提醒' : hit.level;
-      item.append(element('small', level + ' · ' + hit.rule, 'rule-' + hit.level));
+      item.append(element('small', level + ' · ' + redlineLabel(hit.rule), 'rule-' + hit.level));
     }
     lines.append(item);
   }
@@ -55,7 +55,7 @@ function warnBlocked(packet, signal) {
   dialog.append(element('h2', title));
   const list = element('ul');
   for (const line of blocked) list.append(element('li', '第 ' + line.number + ' 条 · ' + line.text + '（' +
-    line.hits.filter(hit => hit.level === 'block').map(hit => hit.rule).join('、') + '）'));
+    line.hits.filter(hit => hit.level === 'block').map(hit => redlineLabel(hit.rule)).join('、') + '）'));
   dialog.append(list, actionButton('知道了', () => dialog.close()));
   if (typeof dialog.showModal !== 'function') { window.alert(title + '\n' + [...list.children].map(row => row.textContent).join('\n')); return; }
   document.body.append(dialog);
@@ -139,14 +139,16 @@ function handoffForm({ draft, signal, saved, rejected }) {
   return form;
 }
 
-export function handoffPage({ request, id, show, back, signal }) {
+export function handoffPage({ request, id, show, back, signal, personId }) {
   const path = '/customers/' + encodeURIComponent(id);
   const main = emptyState('成交交接');
   main.className = 'crm-page';
   const historyBox = element('section');
   const refreshStatus = element('div');
   const editor = element('section', undefined, 'detail-card');
-  main.prepend(actionButton('回客户详情', back));
+  const backButton = actionButton('回客户详情', back);
+  backButton.classList.add('page-back');
+  main.prepend(backButton);
   main.append(element('h2', '历史版本'), historyBox, refreshStatus, editor);
   let version, packets = [], openId;
   let historyRead = 0;
@@ -159,7 +161,7 @@ export function handoffPage({ request, id, show, back, signal }) {
     return false;
   }
   function drawHistory() {
-    historyBox.replaceChildren(...packets.sort((a, b) => b.version - a.version).map(packet => renderPacket(packet, packet.id === openId)));
+    historyBox.replaceChildren(...packets.sort((a, b) => b.version - a.version).map(packet => renderPacket(packet, packet.id === openId, personId)));
     if (!packets.length) historyBox.append(element('p', '暂无交接版本'));
   }
   async function refreshHistory() {

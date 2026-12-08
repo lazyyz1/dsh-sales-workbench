@@ -69,7 +69,7 @@ function startMobile() {
       const parent = route === 'handoff' ? url.pathname.slice(0, -'/handoff'.length) : homePath;
       const back = () => history.state?.fromDraftParent ? history.back() : navigate(parent, true);
       const options = { request, signal, show, back };
-      return route === 'moments' ? momentsPage(options) : handoffPage({ ...options, id: parent.split('/').pop() });
+      return route === 'moments' ? momentsPage(options) : handoffPage({ ...options, id: parent.split('/').pop(), personId: active.person.id });
     }
     if (route === 'customer') {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);
