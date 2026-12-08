@@ -6,6 +6,13 @@ export function avatarInitial(name) {
   return Array.from(name?.trim() || '未')[0];
 }
 
+// 与 PC 销售插件 shared.js 的 avatarTone 同一算法，同一客户在两端头像颜色一致。
+export function avatarTone(name) {
+  let hash = 0;
+  for (const char of String(name || '')) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  return hash % 5;
+}
+
 export function compactDate(value) {
   if (!validBusinessDate(value)) return '';
   return Number(value.slice(5, 7)) + '/' + Number(value.slice(8));

@@ -1,5 +1,5 @@
 import { bucketLabels, bucketReasons, createCustomerList, filterParams, gradeLabels, readFilters, stageLabels } from '../customer-logic.js';
-import { avatarInitial, compactDate, gradeBadge, statusBadge } from '../customer-presentation.js';
+import { avatarInitial, avatarTone, compactDate, gradeBadge, statusBadge } from '../customer-presentation.js';
 import { actionButton, actionLink, choiceSelect, element, emptyState } from '../ui.js';
 import { homePath } from '../router.js';
 
@@ -10,6 +10,7 @@ function customerCard(card) {
   if (bucket === 'P0_URGENT') link.classList.add('awaiting-reply');
   const avatar = element('span', avatarInitial(card.name), 'customer-avatar');
   avatar.setAttribute('aria-hidden', 'true');
+  avatar.dataset.tone = String(avatarTone(card.name));
   const body = element('div', undefined, 'customer-summary');
   const heading = element('div', undefined, 'card-heading');
   heading.append(element('strong', card.name || '未命名客户'), gradeBadge(card.grade?.grade),

@@ -567,6 +567,13 @@ function avatarInitial(name) {
   return Array.from(name?.trim() || '未')[0];
 }
 
+// 与 PC 销售插件 shared.js 的 avatarTone 同一算法，同一客户在两端头像颜色一致。
+function avatarTone(name) {
+  let hash = 0;
+  for (const char of String(name || '')) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  return hash % 5;
+}
+
 function compactDate(value) {
   if (!validBusinessDate(value)) return '';
   return Number(value.slice(5, 7)) + '/' + Number(value.slice(8));
@@ -596,6 +603,7 @@ function customerCard(card) {
   if (bucket === 'P0_URGENT') link.classList.add('awaiting-reply');
   const avatar = element('span', avatarInitial(card.name), 'customer-avatar');
   avatar.setAttribute('aria-hidden', 'true');
+  avatar.dataset.tone = String(avatarTone(card.name));
   const body = element('div', undefined, 'customer-summary');
   const heading = element('div', undefined, 'card-heading');
   heading.append(element('strong', card.name || '未命名客户'), gradeBadge(card.grade?.grade),

@@ -1,6 +1,18 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { avatarInitial, bucketTone, compactDate } from '../mobile-client/src/customer-presentation.js';
+import { avatarInitial, avatarTone, bucketTone, compactDate } from '../mobile-client/src/customer-presentation.js';
+
+// PC 销售插件 sales-inbox/client-src/shared.js 的 avatarTone 原样复制，用来核对两端同色。
+function pcAvatarTone(name) {
+  let hash = 0;
+  for (const char of String(name || '')) hash = (hash * 31 + char.codePointAt(0)) >>> 0;
+  return hash % 5;
+}
+
+test('头像色组与 PC 销售插件算法一致', () => {
+  for (const name of ['李老师', '王校长', '陈主任', '𠮷先生', '', null]) assert.equal(avatarTone(name), pcAvatarTone(name));
+  assert.ok(new Set(['李老师', '王校长', '陈主任', '赵经理', '周女士', '孙总'].map(avatarTone)).size > 1);
+});
 
 test('头像取去除首尾空格后的首字，支持扩展汉字和缺失姓名', () => {
   assert.equal(avatarInitial(' 李老师 '), '李');
