@@ -1280,3 +1280,38 @@ test('add_way=16 获客链接与 wechat_channels 视频号归因完整透传并�
   }, new Date(f.now()).toISOString(), null, Error);
   assert.equal(lead.source, '获客链接');
 });
+
+test('pollCorp 遇到个别成员返回 84061 时按成员跳过且不误判 unknown_missing，非 84061 仍中止扫描', async t => {
+  const f = fixture(t);
+  let noPermReturns84061 = false;
+  let failOther = false;
+  f.api.detail = async externalId => ({
+    name: externalId === 'cPerm' ? '授权客户' : '历史客户',
+    follows: [{ userid: externalId === 'cPerm' ? 'seller' : 'noPerm', createtime: f.now() / 1000, add_way: 1 }],
+  });
+  f.api.get = async (path, q) => {
+    if (path.endsWith('/get_follow_user_list')) return { follow_user: ['seller', 'noPerm'] };
+    if (path.endsWith('/list')) {
+      if (q.userid === 'noPerm' && failOther) throw Object.assign(new Error('other err'), { code: 50001 });
+      if (q.userid === 'noPerm' && noPermReturns84061) throw Object.assign(new Error('not external contact'), { code: 84061 });
+      return { external_userid: q.userid === 'seller' ? ['cPerm'] : ['cNoPerm'] };
+    }
+    return { name: q?.userid || '销售' };
+  };
+
+  await f.s.pollCorp(corp.corp_id);
+  assert.equal(f.s.store.getRelation(corp.corp_id, 'cNoPerm', 'noPerm').friend_status, 'active');
+
+  noPermReturns84061 = true;
+  for (let i = 0; i < 3; i++) {
+    f.advance(1000);
+    const res = await f.s.pollCorp(corp.corp_id);
+    assert.deepEqual(res, { observed: 1, skippedUsers: ['noPerm'] });
+  }
+  assert.equal(f.s.store.getRelation(corp.corp_id, 'cPerm', 'seller').friend_status, 'active');
+  assert.equal(f.s.store.getRelation(corp.corp_id, 'cNoPerm', 'noPerm').friend_status, 'active');
+
+  failOther = true;
+  f.advance(1000);
+  await assert.rejects(f.s.pollCorp(corp.corp_id), /other err/);
+});

@@ -387,7 +387,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
   }
 
   // A callback accepted while a scan was in flight wins over that scan's snapshot.
-  function finishScan(corpId, startCursor, seen, additions) {
+  function finishScan(corpId, startCursor, seen, additions, skippedUsers = new Set()) {
     return immediate(db, () => {
       const changed = new Set(sql('SELECT external_userid,follow_userid FROM intake_events WHERE corp_id=? AND seq>?')
         .all(corpId, startCursor).map(r => relationKey(corpId, r.external_userid, r.follow_userid)));
@@ -410,7 +410,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
       const rows = sql("SELECT * FROM intake_ledger WHERE corp_id=? AND friend_status='active'").all(corpId);
       for (const r of rows) {
         const key = relationKey(corpId, r.external_userid, r.follow_userid);
-        if (changed.has(key) || seen.has(key)) delete counts[key];
+        if (changed.has(key) || seen.has(key) || skippedUsers.has(r.follow_userid)) delete counts[key];
         else if (counts[key]) {
           record({ eventKey: key, corpId, externalId: r.external_userid, followUserId: r.follow_userid,
             type: 'unknown_missing', occurredAt: now() });
