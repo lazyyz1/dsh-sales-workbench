@@ -7,6 +7,7 @@ import { customerPage } from './pages/customer.js';
 import { handoffPage } from './pages/handoff.js';
 import { momentsPage } from './pages/moments.js';
 import { sidebarPage } from './pages/sidebar.js';
+import { bossPage } from './pages/boss.js';
 
 function startMobile() {
   const app = document.getElementById('app');
@@ -26,6 +27,7 @@ function startMobile() {
   }
   const request = createApi({ session, onInvalidSession });
   const openStream = createEventStream({ session, onInvalidSession });
+  const bossRequest = createApi({ session, onInvalidSession, base: '/api/boss-board/v1', revokeOn401: true });
   let page;
   let expiryTimer;
 
@@ -68,7 +70,10 @@ function startMobile() {
       if (message) toast('已退出本机，服务端登出未确认。' + message);
     });
     logout.classList.add('quiet');
-    if (active.sessionKind === 'boss_feishu') return show(emptyState('你好，' + active.person.name, '老板手机端汇总即将上线'), logout);
+    if (active.sessionKind === 'boss_feishu') {
+      if (route !== 'home') return navigate(homePath, true);
+      return bossPage({ bossRequest, person: active.person, signal, show, navigate, logout });
+    }
     if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url });
     if (route === 'handoff' || route === 'moments') {
       const parent = route === 'handoff' ? url.pathname.slice(0, -'/handoff'.length) : homePath;

@@ -270,3 +270,27 @@ dialog > .action:last-child { background: var(--primary-bg); color: var(--primar
 .draft-card .knowledge-refs a { min-height: 24px; padding: 0 8px; border-radius: 999px; background: var(--accent-soft); font-size: 12px; text-decoration: none; }
 .coverage.danger { color: var(--red); background: var(--red-soft); }
 .coverage.danger p { margin: 0; }
+
+/* —— F7 老板手机端汇总：指标卡与 PC .sales-stat 同规格，行与客户列表同规格。 —— */
+.boss-head { display: grid; gap: 2px; margin-bottom: 10px; }
+.boss-head h1 { margin: 0; }
+.boss-head small { color: var(--subtle); font-size: 12px; }
+.coverage.warn { color: var(--orange); background: var(--orange-soft); margin: 0 0 10px; }
+.boss-stats { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin-bottom: 18px; }
+.boss-stat { display: grid; gap: 4px; min-width: 0; padding: 12px 14px; border-radius: 16px; background: var(--soft); }
+.boss-stat > span { font-size: 12px; color: var(--subtle); }
+.boss-stat strong { font-size: 22px; font-weight: 500; line-height: 28px; font-variant-numeric: tabular-nums; }
+.boss-stat strong small { margin-left: 3px; font-size: 12px; font-weight: 400; color: var(--muted); }
+.boss-stat[data-tone=danger] strong { color: var(--red); }
+.boss-stat[data-tone=warning] strong { color: var(--orange); }
+.boss-stat-note { font-size: 12px; color: var(--muted); }
+.boss-section { margin-bottom: 18px; }
+.boss-section h2 { margin-bottom: 6px; }
+.boss-alerts, .boss-members { list-style: none; padding: 0; margin: 0; }
+.boss-alert { display: flex; align-items: flex-start; gap: 10px; padding: 10px 0; border-bottom: 1px solid var(--line); }
+.boss-alert .status-badge { flex: none; margin-top: 1px; }
+.boss-alert p { margin: 0; font-size: 14px; overflow-wrap: anywhere; }
+.boss-alert small { display: block; margin-top: 2px; font-size: 12px; color: var(--subtle); }
+.boss-alert.handled p { color: var(--subtle); }
+.boss-member { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; column-gap: 14px; min-height: 60px; padding: 8px 0; }
+.boss-foot { margin-top: 4px; text-align: center; color: var(--subtle); font-size: 12px; }

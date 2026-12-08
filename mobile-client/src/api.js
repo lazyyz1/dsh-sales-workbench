@@ -7,7 +7,8 @@ export class MobileRequestError extends Error {
   }
 }
 
-export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 20000 }) {
+// base 默认是手机端接口；老板汇总走老板看板接口（同一个手机 Bearer），那边 401 一律视为登录失效。
+export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 20000, base = '/sales/m-api', revokeOn401 = false }) {
   // body 用于 multipart 上传（FormData），浏览器自带边界，不设置 content-type。
   return async function request(path, { method = 'GET', json, body, authenticated = true, signal, timeoutMs: deadline = timeoutMs } = {}) {
     const token = authenticated && session.read()?.token;
@@ -20,7 +21,7 @@ export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeou
     else signal?.addEventListener('abort', leave, { once: true });
     const timer = setTimeout(() => controller.abort('timeout'), deadline);
     try {
-      const response = await fetchImpl('/sales/m-api' + path, {
+      const response = await fetchImpl(base + path, {
         method, headers, body: json !== undefined ? JSON.stringify(json) : body, signal: controller.signal, redirect: 'error',
       });
       if (response.status === 204) return null;
@@ -34,7 +35,7 @@ export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeou
       const message = Object.hasOwn(errorMessages, code) ? errorMessages[code] : data?.error || '请求失败，请稍后重试。';
       const error = new MobileRequestError(message, code, response.status, data);
       // 旧请求的迟到响应不能注销另一页刚换到的新会话。
-      if (authenticated && !controller.signal.aborted && invalidatesSession(response.status, code, path) && session.read()?.token === token) {
+      if (authenticated && !controller.signal.aborted && (invalidatesSession(response.status, code, path) || (revokeOn401 && response.status === 401)) && session.read()?.token === token) {
         session.clear();
         onInvalidSession(error);
       }

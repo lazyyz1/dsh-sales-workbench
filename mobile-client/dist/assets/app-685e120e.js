@@ -76,7 +76,8 @@ class MobileRequestError extends Error {
   }
 }
 
-function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 20000 }) {
+// base 默认是手机端接口；老板汇总走老板看板接口（同一个手机 Bearer），那边 401 一律视为登录失效。
+function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 20000, base = '/sales/m-api', revokeOn401 = false }) {
   // body 用于 multipart 上传（FormData），浏览器自带边界，不设置 content-type。
   return async function request(path, { method = 'GET', json, body, authenticated = true, signal, timeoutMs: deadline = timeoutMs } = {}) {
     const token = authenticated && session.read()?.token;
@@ -89,7 +90,7 @@ function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 2
     else signal?.addEventListener('abort', leave, { once: true });
     const timer = setTimeout(() => controller.abort('timeout'), deadline);
     try {
-      const response = await fetchImpl('/sales/m-api' + path, {
+      const response = await fetchImpl(base + path, {
         method, headers, body: json !== undefined ? JSON.stringify(json) : body, signal: controller.signal, redirect: 'error',
       });
       if (response.status === 204) return null;
@@ -103,7 +104,7 @@ function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 2
       const message = Object.hasOwn(errorMessages, code) ? errorMessages[code] : data?.error || '请求失败，请稍后重试。';
       const error = new MobileRequestError(message, code, response.status, data);
       // 旧请求的迟到响应不能注销另一页刚换到的新会话。
-      if (authenticated && !controller.signal.aborted && invalidatesSession(response.status, code, path) && session.read()?.token === token) {
+      if (authenticated && !controller.signal.aborted && (invalidatesSession(response.status, code, path) || (revokeOn401 && response.status === 401)) && session.read()?.token === token) {
         session.clear();
         onInvalidSession(error);
       }
@@ -2097,6 +2098,223 @@ function sidebarPage({ request, openStream, signal, show, url }) {
   start();
 }
 
+// 老板手机端汇总（F7）的纯逻辑：时间范围、指标卡、提醒排序、出勤文案。不依赖 DOM，便于单测。
+// 数据来自 GET /api/boss-board/v1/departments/sales（老板看板同一口径，手机 Bearer 登录）。
+
+const bossRanges = Object.freeze({ today: '今天', week: '本周', month: '本月' });
+
+/** 从地址栏读取时间范围，未知值回到今天。 */
+function bossRangeFrom(search) {
+  const range = new URLSearchParams(search).get('range');
+  return Object.hasOwn(bossRanges, range) ? range : 'today';
+}
+
+/** 合流后的 crmV2 指标（A 的 v2Summary）；按老板最先要看的顺序排。 */
+const bossV2MetricIds = Object.freeze(['v2_p0_urgent', 'v2_p1_overdue', 'v2_redline_open', 'v2_risky_accounts',
+  'v2_new_customers', 'v2_deleted_by_customer', 'v2_single_delete_rate', 'v2_sa_pipeline']);
+// 没有 v2Summary 时（旧接口）退回老板看板原有的成交与回复指标。
+const bossLegacyMetricIds = Object.freeze(['sales.newLeads', 'sales.funnel.sales', 'sales.funnel.payments',
+  'sales.first_response.average', 'sales.focus']);
+
+// 数值越大越需要老板关注的指标：大于 0 时标成提醒色。
+const bossAttentionIds = new Map([['v2_p0_urgent', 'danger'], ['v2_redline_open', 'danger'], ['v2_p1_overdue', 'warning'],
+  ['v2_risky_accounts', 'warning'], ['v2_deleted_by_customer', 'warning']]);
+
+function formatBossValue(metric) {
+  const value = metric?.value;
+  if (typeof value !== 'number' || !Number.isFinite(value)) return '—';
+  if (metric.unit === '比例') return (Math.round(value * 1000) / 10) + '%';
+  return Number.isInteger(value) ? String(value) : String(Math.round(value * 10) / 10);
+}
+
+/** 指标卡：{ id, label, value, unit, tone, note }。比例的单位已并进数值。 */
+function bossTiles(board) {
+  const byId = new Map((board?.metrics || []).map(metric => [metric.metricId, metric]));
+  const ids = bossV2MetricIds.some(id => byId.has(id)) ? bossV2MetricIds : bossLegacyMetricIds;
+  return ids.filter(id => byId.has(id)).map(id => {
+    const metric = byId.get(id);
+    const attention = bossAttentionIds.get(id);
+    const tone = attention && metric.value > 0 ? attention : metric.tone === 'danger' || metric.tone === 'warning' ? metric.tone : 'neutral';
+    return { id, label: metric.label || id, value: formatBossValue(metric), unit: metric.unit === '比例' ? '' : metric.unit || '',
+      tone, note: metric.note || '' };
+  });
+}
+
+const bossSeverityRank = { danger: 0, warning: 1, info: 2 };
+
+/** 提醒：未处理在前，同组内按严重程度。handled 为老板在 PC 上已标记处理的。 */
+function bossAlerts(board) {
+  return (board?.alerts || []).map((alert, index) => ({ ...alert, index }))
+    .sort((a, b) => Number(Boolean(a.handled)) - Number(Boolean(b.handled))
+      || (bossSeverityRank[a.severity] ?? 3) - (bossSeverityRank[b.severity] ?? 3) || a.index - b.index);
+}
+
+const bossAttendanceLabels = Object.freeze({ present: '在岗', late: '迟到', absent: '缺勤', leave: '请假',
+  'off-duty': '下班', unknown: '未知' });
+
+function bossAttendanceTone(state) {
+  if (state === 'absent') return 'danger';
+  if (state === 'late') return 'warn';
+  return 'neutral';
+}
+
+/** 数据状态提示：null 表示正常。 */
+function bossStatusNote(board) {
+  if (!board) return null;
+  if (board.status === 'delayed') {
+    const { observed, expected } = board.coverage || {};
+    const synced = Number.isInteger(observed) && Number.isInteger(expected) ? '（已同步 ' + observed + '/' + expected + ' 人）' : '';
+    return { tone: 'warn', text: '部分数据还在同步，数字可能偏低' + synced };
+  }
+  if (board.status === 'unconfigured') return { tone: 'blocked', title: '销售看板还没配置', text: '请在电脑端老板看板完成销售部门配置。' };
+  if (board.status === 'forbidden') return { tone: 'blocked', title: '没有销售看板权限', text: '请联系管理员开通老板看板的销售权限。' };
+  return null;
+}
+
+/** 数据更新时间，显示成「12:05 更新」；跨天带日期。 */
+function bossWatermark(value, now = new Date()) {
+  const at = new Date(value);
+  if (!value || Number.isNaN(at.getTime())) return '';
+  const pad = number => String(number).padStart(2, '0');
+  const time = pad(at.getHours()) + ':' + pad(at.getMinutes());
+  const sameDay = at.toDateString() === now.toDateString();
+  return (sameDay ? '' : (at.getMonth() + 1) + '/' + at.getDate() + ' ') + time + ' 更新';
+}
+
+
+// 老板手机端汇总（F7）：时间范围 → 关键数字 → 待关注提醒 → 团队成员。只读，处理动作仍在电脑端老板看板。
+
+function bossMemberRow(member) {
+  const row = element('li', undefined, 'boss-member');
+  const name = member.name || member.personId;
+  const avatar = element('span', avatarInitial(name), 'customer-avatar');
+  avatar.dataset.tone = String(avatarTone(name));
+  const body = element('div', undefined, 'customer-summary');
+  const heading = element('div', undefined, 'card-heading');
+  heading.append(element('strong', name));
+  if (member.attendance && member.attendance !== 'unknown') {
+    heading.append(element('span', bossAttendanceLabels[member.attendance] || member.attendance,
+      'status-badge ' + bossAttendanceTone(member.attendance)));
+  }
+  if (member.deviceOnline === false) heading.append(element('span', '设备离线', 'status-badge warn'));
+  body.append(heading);
+  const activity = member.businessActivity || {};
+  const parts = [];
+  if (Number.isFinite(activity.newCustomers)) parts.push('新客 ' + activity.newCustomers);
+  if (Number.isFinite(activity.followed)) parts.push('跟进 ' + activity.followed);
+  if (Number.isFinite(activity.phoneCalls)) parts.push('电话 ' + activity.phoneCalls);
+  if (typeof member.daily === 'string' && member.daily) parts.push('日报 ' + member.daily);
+  body.append(element('p', parts.join(' · ') || '暂无业务动作', 'row-description'));
+  row.append(avatar, body);
+  return row;
+}
+
+function bossAlertRow(alert, names) {
+  const row = element('li', undefined, 'boss-alert' + (alert.handled ? ' handled' : ''));
+  const tone = alert.handled ? 'neutral' : alert.severity === 'danger' ? 'danger' : alert.severity === 'warning' ? 'warn' : 'neutral';
+  const badge = element('span', alert.handled ? '已处理' : alert.severity === 'danger' ? '紧急' : alert.severity === 'warning' ? '关注' : '提示',
+    'status-badge ' + tone);
+  const body = element('div');
+  body.append(element('p', alert.label));
+  const meta = [];
+  if (alert.personId && names.has(alert.personId)) meta.push(names.get(alert.personId));
+  if (Number.isInteger(alert.count) && alert.count > 1) meta.push(alert.count + ' 项');
+  if (meta.length) body.append(element('small', meta.join(' · ')));
+  row.append(badge, body);
+  return row;
+}
+
+function bossPage({ bossRequest, person, signal, show, navigate, logout }) {
+  const range = bossRangeFrom(location.search);
+  show(loading('正在读取销售汇总…'), logout);
+
+  function tabs() {
+    const nav = element('nav', undefined, 'bucket-tabs');
+    nav.setAttribute('aria-label', '时间范围');
+    for (const [key, label] of Object.entries(bossRanges)) {
+      const button = actionButton(label, () => navigate(location.pathname + (key === 'today' ? '' : '?range=' + key), true));
+      button.classList.add('filter-pill');
+      button.setAttribute('aria-pressed', String(key === range));
+      nav.append(button);
+    }
+    return nav;
+  }
+
+  function blocked(title, text) {
+    const state = emptyState(title, text);
+    state.className = 'crm-page boss-page';
+    state.append(actionButton('重试', load));
+    show(state, logout);
+  }
+
+  function draw(board) {
+    const note = bossStatusNote(board);
+    if (note?.tone === 'blocked') return blocked(note.title, note.text);
+    const main = element('main', undefined, 'crm-page boss-page');
+    const head = element('div', undefined, 'boss-head');
+    head.append(element('h1', '销售汇总'));
+    const stamp = bossWatermark(board.watermark || board.asOf);
+    head.append(element('small', ['你好，' + person.name, stamp].filter(Boolean).join(' · ')));
+    main.append(head, tabs());
+    if (note) main.append(element('p', note.text, 'coverage warn'));
+
+    const tiles = bossTiles(board);
+    if (tiles.length) {
+      const grid = element('section', undefined, 'boss-stats');
+      grid.setAttribute('aria-label', '关键数字');
+      for (const tile of tiles) {
+        const card = element('div', undefined, 'boss-stat');
+        card.dataset.tone = tile.tone;
+        const value = element('strong', tile.value);
+        if (tile.unit && tile.value !== '—') value.append(element('small', tile.unit));
+        card.append(element('span', tile.label), value);
+        if (tile.note) card.append(element('small', tile.note, 'boss-stat-note'));
+        grid.append(card);
+      }
+      main.append(grid);
+    }
+
+    const members = board.members || [];
+    const names = new Map(members.map(member => [member.personId, member.name || member.personId]));
+    const alerts = bossAlerts(board);
+    const open = alerts.filter(alert => !alert.handled).length;
+    const alertCard = element('section', undefined, 'boss-section');
+    alertCard.append(element('h2', open ? '待关注 ' + open : '待关注'));
+    if (alerts.length) {
+      const list = element('ul', undefined, 'boss-alerts');
+      list.append(...alerts.map(alert => bossAlertRow(alert, names)));
+      alertCard.append(list);
+    } else alertCard.append(element('p', '暂时没有需要关注的事项。', 'list-state'));
+    main.append(alertCard);
+
+    const team = element('section', undefined, 'boss-section');
+    team.append(element('h2', '团队 ' + members.length + ' 人'));
+    if (members.length) {
+      const list = element('ul', undefined, 'boss-members');
+      list.append(...members.map(bossMemberRow));
+      team.append(list);
+    } else team.append(element('p', '还没有销售成员。', 'list-state'));
+    main.append(team);
+    main.append(element('p', '处理提醒、查看明细请在电脑端老板看板。', 'boss-foot'));
+    show(main, logout);
+  }
+
+  async function load() {
+    show(loading('正在读取销售汇总…'), logout);
+    try {
+      const board = await bossRequest('/departments/sales?' + new URLSearchParams({ range }), { signal });
+      if (!signal.aborted) draw(board);
+    } catch (error) {
+      if (signal.aborted || error.code === 'PAGE_LEFT') return;
+      if (error.status === 401) return; // 登录失效已由请求层处理并跳转登录。
+      if (error.status === 403) return blocked('没有销售看板权限', error.details?.error || '请联系管理员开通老板看板的销售权限。');
+      blocked('暂时读不到销售汇总', error.message);
+    }
+  }
+
+  load();
+}
+
 
 function startMobile() {
   const app = document.getElementById('app');
@@ -2116,6 +2334,7 @@ function startMobile() {
   }
   const request = createApi({ session, onInvalidSession });
   const openStream = createEventStream({ session, onInvalidSession });
+  const bossRequest = createApi({ session, onInvalidSession, base: '/api/boss-board/v1', revokeOn401: true });
   let page;
   let expiryTimer;
 
@@ -2158,7 +2377,10 @@ function startMobile() {
       if (message) toast('已退出本机，服务端登出未确认。' + message);
     });
     logout.classList.add('quiet');
-    if (active.sessionKind === 'boss_feishu') return show(emptyState('你好，' + active.person.name, '老板手机端汇总即将上线'), logout);
+    if (active.sessionKind === 'boss_feishu') {
+      if (route !== 'home') return navigate(homePath, true);
+      return bossPage({ bossRequest, person: active.person, signal, show, navigate, logout });
+    }
     if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url });
     if (route === 'handoff' || route === 'moments') {
       const parent = route === 'handoff' ? url.pathname.slice(0, -'/handoff'.length) : homePath;

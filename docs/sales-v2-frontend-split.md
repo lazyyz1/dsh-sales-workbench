@@ -230,3 +230,17 @@
 - 工作台能取到公开地址（团队网关的 origin，或 `publicOrigin` 配置），否则签名接口返回 503 `WECOM_UNCONFIGURED`。
 
 **新增样式类**：`.sidebar-page / .sidebar-customer / .sidebar-ask / .field-count / .screenshot-row / .screenshot-batches / .chip-remove / .sidebar-answer / .coach-section / .typing / .draft-card / .pre-line / .coverage.danger / .sr-only`，全局补了 `[hidden] { display: none !important; }`。
+
+## F7 实现说明（老板手机端汇总）
+
+- **入口**：老板用飞书登录手机端（`boss_feishu` 会话）后，首页 `/sales/m/` 就是销售汇总；其他手机端路由一律回到首页。时间范围写在地址栏 `?range=week|month`，不带为今天。
+- **接口**：沿用 G2，`GET /api/boss-board/v1/departments/sales?range=today|week|month`，带手机端 `Authorization: Bearer dsh_m_…`，与 PC 老板看板同一口径（`boss:board` + `sales:board:read`，`personIds` 与团队范围取交集，红线条数另需 `quality:review`）。范围只接受 `today|week|month`，与 `sales-inbox/platform/boss-board.mjs` 一致，**不是** `7d/30d`。
+- **请求层**：`createApi({ base: '/api/boss-board/v1', revokeOn401: true })`。这个接口的 401（`UNAUTHORIZED` / `INVALID_BEARER`）一律清会话并回登录页；403 保留会话，显示「没有销售看板权限」。
+- **显示**：
+  - 指标卡优先显示 crmV2 指标，顺序为：需要立即联系、逾期跟进、待处置红线、风险企微账号、新增客户、客户单删数、客户单删率、跟进中 S/A。其中前四项与单删数大于 0 时标成提醒色，单删率按百分比显示。
+  - 接口还没有 `v2_*` 指标时（A 的 v2Summary 未合入），退回旧看板的新增线索、成交、付款、平均回复、S/A 重点。
+  - 提醒列表未处理在前，按紧急、关注、提示排序；PC 上已标记处理的显示「已处理」并置灰。
+  - 团队列表显示出勤、设备离线、新客、跟进、电话、日报状态。
+  - `status: delayed` 时顶部提示同步人数；`unconfigured` / `forbidden` 显示阻断说明和重试。
+- **只读**：手机端不提供标记处理或下钻，页尾提示到电脑端处理。
+- **纯逻辑与测试**：`mobile-client/src/boss-logic.js`，`tests/mobile-boss.test.mjs`。
