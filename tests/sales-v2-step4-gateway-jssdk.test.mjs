@@ -27,7 +27,7 @@ const api = '/sales/m-api';
 const screenshot = api + '/customers/WECOM-123/screenshots';
 const coach = api + '/sidebar/coach';
 const octets = DEFAULT_LIMITS.screenshotRequestMaxBytes;
-const bearer = 'Bearer dsh_m_' + 'a'.repeat(32);
+const bearer = 'Bearer dsh_m_' + 'a'.repeat(43);
 
 async function gateway(t, fetchImpl, upstream = origin.origin) {
   const server = createSalesGateway({ readConfig: () => ({ origin }), upstream, fetchImpl });
@@ -49,7 +49,7 @@ async function gateway(t, fetchImpl, upstream = origin.origin) {
 
 test('routeFor resolves mobile prefixes and preserves all registered legacy routes', () => {
   for (const [path, prefix] of [['/sales/m', '/sales/m'], ['/sales/m/workbench', '/sales/m'], [api + '/session', api],
-    [api + '/wecom/jssdk-sign', api], [screenshot, api]]) {
+    [api + '/wecom/jssdk-sign', api + '/wecom/jssdk-sign'], [screenshot, api + '/customers/:id/screenshots']]) {
     const spec = routeFor(path);
     assert.equal(spec?.path, prefix);
     assert.ok(routeSpecs.some(registered => registered.path === spec.path), 'Core must have a dispatch target');
@@ -57,6 +57,9 @@ test('routeFor resolves mobile prefixes and preserves all registered legacy rout
     assert.equal(spec.access, 'team');
     if (prefix === api) assert.equal(spec.bodyLimit, 65536);
   }
+  assert.equal(routeFor(screenshot).bodyLimit, 31457280);
+  assert.equal(routeFor(screenshot).contentType, 'multipart/form-data');
+  assert.equal(routeFor(screenshot + '/confirm').bodyLimit, 16384);
   for (const spec of routeSpecs) {
     assert.equal(routeFor(spec.path), spec, spec.path);
     if (spec.kind === 'prefix') assert.equal(routeFor(spec.path + '/example'), spec);
@@ -100,7 +103,7 @@ test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scop
   await check(coach, 'GET', 404);
   await check(api + '/customers', 'POST', 404);
   for (const path of [api + '/customers', bossSalesPath]) {
-    for (const invalid of ['Bearer dsh_m_short', 'Basic dsh_m_' + 'a'.repeat(32), bearer + '=']) {
+    for (const invalid of ['Bearer dsh_m_short', 'Basic dsh_m_' + 'a'.repeat(43), bearer + '=']) {
       await check(path, 'GET', path === bossSalesPath ? 401 : 200, invalid);
       if (path !== bossSalesPath) assert.equal(calls.at(-1).headers.get('authorization'), null);
     }
@@ -149,6 +152,23 @@ test('only OAuth endpoints forward approved redirects and flow cookies', async t
   await check(api + '/auth/feishu/start', 'https://open.weixin.qq.com', 302, 502);
   await check(api + '/customers', '/sales/m', 302, 502);
   assert.equal(observed, null);
+});
+
+test('企微流程 Cookie 双向透传且与飞书流程隔离', async t => {
+  const cookie = 'sales_mobile_wecom_flow=' + 'w'.repeat(43);
+  const header = cookie + '; Path=/sales/m-api/auth/wecom; HttpOnly; SameSite=Lax; Secure';
+  let received;
+  const send = await gateway(t, (_url, init) => {
+    received = init.headers.get('cookie');
+    return new Response(null, { status: 303, headers: { location: '/sales/m/', 'set-cookie': header } });
+  });
+  for (const provider of ['wecom', 'feishu']) {
+    const response = await send(api + '/auth/' + provider + '/callback', { headers: { cookie } });
+    response.resume();
+    assert.equal(response.statusCode, 303);
+    assert.equal(received, provider === 'wecom' ? cookie : null);
+    assert.deepEqual(response.headers['set-cookie'], provider === 'wecom' ? [header] : undefined);
+  }
 });
 
 test('screenshot uploads bound actual bytes, abort upstream and deliver 413 over HTTP', { timeout: 12000 }, async t => {

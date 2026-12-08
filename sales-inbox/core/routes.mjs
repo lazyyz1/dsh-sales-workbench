@@ -3,6 +3,7 @@ import { mobileAuthRouteSpecs } from '../modules/auth/mobile-auth-routes.mjs';
 import { mobileCustomersRouteSpec } from '../modules/mobile-api/customers-routes.mjs';
 import { dealsRouteSpec } from '../modules/mobile-api/deals-route.mjs';
 import { wecomRouteSpecs } from '../modules/merge/wecom-routes.mjs';
+import { evidenceRouteSpecs } from '../modules/merge/evidence-routes.mjs';
 import { momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
 import { coachRouteSpec } from '../modules/sidebar/coach-route.mjs';
 
@@ -38,6 +39,7 @@ export const routeSpecs = [
   local('/team', 'team'),
   ...mobileAuthRouteSpecs,
   ...wecomRouteSpecs,
+  ...evidenceRouteSpecs,
   dealsRouteSpec,
   mobileCustomersRouteSpec,
   momentsRouteSpec,
@@ -56,4 +58,11 @@ export const routeSpecs = [
 export function routeFor(path) {
   const matches = route => path === route.path || route.matcher?.test(path) || route.kind === 'prefix' && path.startsWith(route.path + '/');
   return routeSpecs.find(matches);
+}
+
+// Harness 可能只命中手机前缀，按真实 URL 分发该前缀下的具体规格。
+export function dispatchPath(spec, request) {
+  if (spec.kind !== 'prefix' || !spec.path.startsWith('/sales/m-api') || !request?.url) return spec.path;
+  const { pathname } = new URL(request.url);
+  return pathname.startsWith(spec.path + '/') ? routeFor(pathname).path : spec.path;
 }

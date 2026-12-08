@@ -1,6 +1,6 @@
 # 手机端客户与草稿接口（M4 / M5）
 
-开发 A 的网关应将本文路径和 `Authorization: Bearer <token>` 转发给销售核心，并保留查询串、请求方法、JSON 类型、响应状态码和 `Cache-Control: no-store`。所有接口均返回 JSON，只接受任务 03/04 签发的 `sales_wecom` 会话，企业身份取自已核验的绑定。
+网关向销售核心透传手机 Bearer、查询串、请求方法和 Content-Type，响应保留状态码与 `Cache-Control: no-store`。Bearer 方案名不区分大小写，之后为一个空格、小写 `dsh_m_` 和 43 个 base64url 字符。客户、截图与签名接口使用 `sales_wecom` 会话，企业身份取自已核验的绑定。红线接口也接受 `boss_feishu`。
 
 | 方法与路径 | 查询参数或 JSON 请求体 | 200 返回 | 主要错误 |
 |---|---|---|---|
@@ -25,6 +25,8 @@
 `url` 必须位于工作台公开 origin 的 `/sales/m` 或其子路径。保留原始查询串的顺序和转义。签名返回的 `timestamp` 以秒为单位，两种签名共用 `timestamp` 和 `nonceStr`。服务端从会话的已核验绑定确定企业、从工作台配置确定应用，获取票据前和返回结果前复核授权。调用者不传 `corpId` 或 `agentId`。无效地址返回 `INVALID_ARGUMENT`，会话错误沿用手机会话码，验权期间撤权返回 `FORBIDDEN`，企微失败返回 `WECOM_UPSTREAM_ERROR`，公开地址缺失返回 `WECOM_UNCONFIGURED`。
 
 ## 列表与翻页
+
+证据分页使用独立游标，见下方「证据、截图与红线」。
 
 - 列表取同一企微主体下已迁移的正式客户，按现有负责人读取权限过滤。销售查看本人客户，具有团队权限的主管可查看本团队客户。缺少企微主体、尚未迁移的客户均从列表排除。
 - `stage` 支持 `new / contacting / proposal / appointed / sleeping / lost / won`。`grade` 支持 `S / A / B / C / pending`，取 `sabcGradeView` 的显示等级，包括 AI 等级的时间衰减。`q` 最长 40 个 Unicode 码点，在客户称呼、企微名称和企微备注中查找子串，忽略空白和大小写。
@@ -129,3 +131,25 @@
 | 504 | `AI_TIMEOUT` | 已达到单次调用时限，本次无草稿 |
 
 已有模型通道的全局限额或暂停也可能返回 `429 MODEL_LIMIT`、`503 MODEL_PAUSED`。这两种状态独立于手机端的人均日配额。
+
+## 证据、截图与红线
+
+以下路径以 `/sales/m-api` 开头，成功均为 HTTP 200。证据与截图使用企微客户卡的规范 `WECOM-…` ID。销售会话的租户和企微绑定、客户卡的企微主体以及当前负责人权限均由服务端核对。
+
+| 方法与路径 | 参数 | 成功响应 |
+|---|---|---|
+| `GET /customers/:id/evidence` | 可选 `cursor` 和正整数 `limit`，默认 50，上限 200 | `{messages, nextCursor, coverage, latestActive}`。消息按发生时间和 ID 倒序，末页游标为 null。覆盖状态为 `covered / partial / none`，空客户的最新消息为 null |
+| `POST /customers/:id/screenshots` | `multipart/form-data`，重复提交带 filename 的图片文件部分。支持 JPEG、PNG、WebP，按文件内容识别。最多 9 张，单张 10 MiB，含 multipart 边界的整包最多 30 MiB | 标题匹配时返回 `{status:"committed", batchId, insertedCount, dedupedCount, mismatchWarning:false, messages}`。需人工确认时返回 `{status:"pending_confirmation", code:"SCREENSHOT_MISMATCH", pendingBatchId, partnerTitle, customerName, mismatchReason, mismatchWarning:true, messages}` |
+| `POST /customers/:id/screenshots/confirm` | JSON `{pendingBatchId}`，最多 16 KiB；使用发起上传的员工和绑定，在 10 分钟内确认 | `{status:"committed", batchId, insertedCount, dedupedCount}`。将此 batchId 传给 coach 的 `batchIds`，服务端按已确认顺序拼接带方向的聊天文本 |
+| `GET /redline/alerts` | 可选 `status=open\|confirmed\|dismissed\|remediated`、正整数 `limit`，默认 open 和 50 | 告警数组，包含 `id, customerId, ownerId, category, level, quoteRedacted, evidenceId, evidenceVersion, status, version` 等字段。仅返回当前租户和审核人权限范围内的行 |
+| `POST /redline/alerts/:id/resolve` | JSON `{expectedVersion, expectedEvidenceVersion, action, note?}`，最多 16 KiB。两个版本取告警行，action 为 `confirm / dismiss / remediate` | 更新后的告警行，含递增的 version、处置人、动作、备注和时间 |
+
+核心错误体为 `{error, code}`，A 服务未指定业务码时 code 为 null。会话错误为 401/403。读取缺失、跨主体、跨租户或无读权限的客户统一返回 404 `CUSTOMER_NOT_FOUND`。红线要求 `quality:review`，团队主管按团队范围查询或处置，越权返回 403 `FORBIDDEN_SCOPE`。
+
+截图超过张数、单张或整包字节数，核心返回 413 `BODY_TOO_LARGE`。格式不支持为 415，未识别到消息为 422 `EMPTY_EXTRACTION`，频控为 429 `RATE_LIMITED`。确认过期或不存在为 404，确认人或绑定不匹配为 403，重复确认为 409 `ALREADY_RESOLVED`。告警处置可能返回 409 `VERSION_CONFLICT`、`EVIDENCE_REVOKED` 或 `ALREADY_RESOLVED`。
+
+### 截图模型和文件留存
+
+在销售核心服务配置中设置 `screenshotVlm`，其中 `apiBaseUrl` 为 OpenAI 兼容 API 根地址（如 `https://vision.example/v1`），`apiKey` 为该服务密钥，`model` 为视觉模型名。服务向根地址下的 `/chat/completions` 提交图片 data URL，使用 Bearer 密钥。请求支持取消，60 秒超时返回 504 `VLM_TIMEOUT`，上游失败返回 502 `VLM_UPSTREAM_ERROR`。配置缺失时，上传返回 503 `VLM_UNCONFIGURED`，文本粘贴仍可使用。
+
+证据、批次回执和红线告警存入工作台主库。原图位于数据目录下的 `sales-screenshots/`，默认留存 30 天。常规运行时每小时清理过期原图和待确认批次，核心停止时释放清理计时器。

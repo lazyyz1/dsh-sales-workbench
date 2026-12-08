@@ -329,7 +329,8 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const sessions = (req.headers.cookie || '').split(';').map(value => value.trim())
         .filter(value => /^(sales_workbench|sales_feishu_flow)=[A-Za-z0-9_-]{32}$/.test(value) ||
           oauthProvider && /^sales_mobile_oauth=[A-Za-z0-9_-]{1,256}$/.test(value) ||
-          oauthProvider === 'feishu' && /^sales_mobile_feishu_flow=[A-Za-z0-9_-]{1,256}$/.test(value));
+          oauthProvider === 'feishu' && /^sales_mobile_feishu_flow=[A-Za-z0-9_-]{1,256}$/.test(value) ||
+          oauthProvider === 'wecom' && /^sales_mobile_wecom_flow=[A-Za-z0-9_-]{1,256}$/.test(value));
       const authorization = req.headers.authorization;
       const mobileBearer = MOBILE_BEARER_PATTERN.test(authorization);
       const salesBoard = url.pathname === bossSalesPath;
@@ -428,7 +429,8 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       if (disposition && (media || url.pathname === '/sales/team-api/collector')) headers['content-disposition'] = disposition;
       const cookies = result.headers.getSetCookie().filter(cookie => /^(sales_workbench|sales_feishu_flow)=/.test(cookie) ||
         oauthProvider && cookie.startsWith('sales_mobile_oauth=') ||
-        oauthProvider === 'feishu' && cookie.startsWith('sales_mobile_feishu_flow='));
+        oauthProvider === 'feishu' && cookie.startsWith('sales_mobile_feishu_flow=') ||
+        oauthProvider === 'wecom' && cookie.startsWith('sales_mobile_wecom_flow='));
       if (cookies.length) headers['set-cookie'] = cookies.map(cookie => /;\s*secure\b/i.test(cookie) ? cookie : cookie + '; Secure');
       if (location) {
         res.writeHead(result.status, { ...headers, location });

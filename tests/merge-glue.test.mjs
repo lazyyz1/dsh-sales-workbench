@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict';
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
@@ -21,7 +21,7 @@ const auth = api + '/auth/';
 const corpId = 'wwMerge', userId = 'wx-member', tenantKey = 'tenant';
 const appId = 'cli_mergeglue', next = '/sales/m/inbox?tab=open#latest';
 
-function fixture(t, overrides = {}) {
+function fixture(t, overrides = {}, timers = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'merge-glue-'));
   const write = (file, data) => writeFileSync(join(folder, file), JSON.stringify(data));
   write('wecom-sync.config.json', { corpId });
@@ -34,16 +34,16 @@ function fixture(t, overrides = {}) {
   const member = { corpId, userId };
   const calls = [];
   const network = {};
-  const options = { dataDir: folder, clock: { now }, config: { workerHome: folder, archiveHome: folder, platform: 'linux',
+  const options = { dataDir: folder, clock: { now, ...timers }, config: { workerHome: folder, archiveHome: folder, platform: 'linux',
     publicOrigin: origin, company: { tenantKey }, syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32) },
     office: { employeeRoles: { [person.id]: { boss: 'boss', sales: 'sales' } } },
     feishuOAuth: { appId, appSecret: 'local-test-secret', mobileRedirect: origin + auth + 'feishu/callback',
       redirectUrl: origin + '/sales/feishu-return' }, ...overrides },
-    async fetch(resource) {
+    async fetch(resource, init) {
       const path = new URL(resource).pathname;
       calls.push(path);
       assert.equal(storage.read(db => db.isTransaction), false);
-      if (network[path]) return network[path]();
+      if (network[path]) return network[path](resource, init);
       const result = { '/cgi-bin/gettoken': { access_token: 'fake-token' }, '/cgi-bin/auth/getuserinfo': { userid: userId },
         '/cgi-bin/get_jsapi_ticket': { ticket: 'corp-ticket' }, '/cgi-bin/ticket/get': { ticket: 'agent-ticket' },
         '/open-apis/authen/v2/oauth/token': { code: 0, access_token: 'fake-feishu' },
@@ -54,10 +54,11 @@ function fixture(t, overrides = {}) {
   let core = createWorkbenchCore(options);
   storage = initializeWorkbench(folder);
   t.after(async () => { await core.stop(); storage.close(); rmSync(folder, { force: true, recursive: true }); });
-  async function http(path, { token, cookie, body } = {}) {
+  async function http(path, { token, cookie, body, signal } = {}) {
     const url = new URL(path, origin);
-    const request = new Request(url, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
-      headers: { ...(token && { authorization: 'Bearer ' + token }), ...(cookie && { cookie }), 'content-type': 'application/json' } });
+    const form = body instanceof FormData;
+    const request = new Request(url, { method: body ? 'POST' : 'GET', body: form ? body : body && JSON.stringify(body), signal,
+      headers: { ...(token && { authorization: 'Bearer ' + token }), ...(cookie && { cookie }), ...(!form && { 'content-type': 'application/json' }) } });
     const result = await core.routes.get(routeFor(url.pathname).path)(request);
     assert.equal(result.headers.get('cache-control'), 'no-store');
     return result;
@@ -82,7 +83,7 @@ function fixture(t, overrides = {}) {
   };
   const token = async (sessionKind = 'sales_wecom') => (await exchange(core.mobileLogin.issueExchangeCode({ personId: person.id,
     sessionKind, ...(sessionKind === 'sales_wecom' && member) }))).token;
-  return { http, start, finish, exchange, token, accounts, storage, person, calls, network,
+  return { http, start, finish, exchange, token, accounts, storage, person, calls, network, folder,
     bind: () => accounts.directory.bind(person.id, member), advance: ms => { time += ms; },
     get core() { return core; }, async restart() {
       await core.stop();
@@ -290,4 +291,192 @@ test('A 的 SQLite 证据库按保存的消息顺序读取，撤销后同一批�
   assert.equal(read(input).text, '客户：问题\n我方：答复');
   store.revokeByBatchId(scope);
   assert.equal(read(input), null);
+});
+
+const screenshotVlm = { apiBaseUrl: 'https://vision.example/v1', model: 'fixture-vision', apiKey: 'fixture-key' };
+function evidenceCustomer(f, externalId = 'partner') {
+  const id = weComCustomerId(corpId, externalId);
+  const lead = { id, name: '张老师', stage: '已跟进', tenantKey, owner: { id: f.person.id },
+    wecom: { corpId, externalId }, events: [] };
+  lead.crmV2 = legacyToCrmV2({ lead, today: '2026-12-09' }).crmV2;
+  f.storage.insertCustomer(lead);
+  return { id, path: api + '/customers/' + id };
+}
+
+function images(count = 1, bytes = 8) {
+  const buffer = Buffer.alloc(bytes);
+  Buffer.from('89504e470d0a1a0a', 'hex').copy(buffer);
+  const form = new FormData();
+  for (let i = 0; i < count; i++) form.append('images', new Blob([buffer], { type: 'image/png' }), 'chat.png');
+  return form;
+}
+
+test('证据分页使用主库；客户转交、跨租户或跨主体均返回同一 404', async t => {
+  const f = fixture(t);
+  f.bind();
+  const token = await f.token();
+  const { id, path } = evidenceCustomer(f);
+  const list = query => f.http(path + '/evidence' + query, { token });
+  assert.deepEqual(await (await list('')).json(), { messages: [], nextCursor: null, coverage: 'none', latestActive: null });
+  const db = f.storage.open();
+  const store = createEvidenceStore(db);
+  f.storage.transaction(() => {
+    assert.equal(f.storage.read(conn => conn), db);
+    store.appendMessages([1, 2].map(i => ({ tenantKey, corpId, customerId: id, id: 'ev' + i, direction: 'incoming',
+      source: 'wecom_archive', content: '证据' + i, occurredAt: Date.UTC(2026, 0, i) })));
+  });
+  const first = await (await list('?limit=1')).json();
+  assert.equal(first.coverage, 'covered');
+  assert.equal(first.messages[0].id, 'ev2');
+  const last = await (await list('?limit=1&cursor=' + first.nextCursor)).json();
+  assert.deepEqual(last.messages.map(row => row.id), ['ev1']);
+  assert.equal(last.nextCursor, null);
+  for (const change of [{ wecom: { corpId: 'other' } }, { tenantKey: 'other' }, { owner: { id: 'other' } }]) {
+    f.storage.updateCustomer(id, row => ({ ...row, wecom: { corpId }, tenantKey, owner: { id: f.person.id }, ...change }));
+    const denied = await list('');
+    assert.equal(denied.status, 404);
+    assert.equal((await denied.json()).code, 'CUSTOMER_NOT_FOUND');
+  }
+});
+
+test('截图模型缺失与大小限制在发起模型调用前返回，确认 JSON 限 16 KiB', async t => {
+  const f = fixture(t);
+  f.bind();
+  const token = await f.token();
+  const { path } = evidenceCustomer(f);
+  const absent = await f.http(path + '/screenshots', { token, body: images() });
+  assert.equal(absent.status, 503);
+  assert.equal((await absent.json()).code, 'VLM_UNCONFIGURED');
+  const configured = fixture(t, { screenshotVlm });
+  configured.bind();
+  const options = { token: await configured.token() };
+  const url = evidenceCustomer(configured).path + '/screenshots';
+  for (const [endpoint, body] of [[url, images(10)], [url, images(1, 10 * 1024 ** 2 + 1)],
+    [url + '/confirm', { pendingBatchId: 'x'.repeat(16384) }]]) {
+    const res = await configured.http(endpoint, { ...options, body });
+    assert.equal(res.status, 413);
+    assert.equal((await res.json()).code, 'BODY_TOO_LARGE');
+  }
+  assert.equal(configured.calls.length, 0);
+});
+
+test('截图确认后可被 coach 读取，红线按销售、团队主管及老板权限处置', async t => {
+  const f = fixture(t, { screenshotVlm, mobileAi: { enabled: true },
+    env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32), DEEPSEEK_API_KEY: 'fake-coach-key' } });
+  f.bind();
+  const token = await f.token();
+  const { path, id } = evidenceCustomer(f);
+  const text = '保证通过，请扫我的微信收款';
+  const messages = [{ direction: 'incoming', content: '有保障吗' }, { direction: 'outgoing', content: text }];
+  f.network['/v1/chat/completions'] = (_, init) => {
+    assert.equal(init.headers.authorization, 'Bearer fixture-key');
+    assert.ok(init.signal instanceof AbortSignal);
+    const body = JSON.parse(init.body);
+    assert.equal(body.model, 'fixture-vision');
+    assert.match(body.messages[0].content[1].image_url.url, /^data:image\/png;base64,/);
+    return Response.json({ choices: [{ message: { content: JSON.stringify({ chatPartnerTitle: '其他姓名', messages }) } }] });
+  };
+  const uploaded = await f.http(path + '/screenshots', { token, body: images() });
+  assert.equal(uploaded.status, 200);
+  const { status, pendingBatchId } = await uploaded.json();
+  assert.equal(status, 'pending_confirmation');
+  assert.ok(existsSync(join(f.folder, 'sales-screenshots', 'screenshot-' + pendingBatchId, '1.png')));
+  const coach = () => f.http(api + '/sidebar/coach', { token, body: { customerId: id, batchIds: [pendingBatchId] } });
+  assert.equal((await (await coach()).json()).code, 'BATCH_NOT_CONFIRMED');
+  const confirmed = await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId } });
+  assert.equal(confirmed.status, 200);
+  assert.equal((await confirmed.json()).batchId, pendingBatchId);
+  f.network['/chat/completions'] = (_, init) => {
+    const context = JSON.parse(JSON.parse(init.body).messages[1].content);
+    assert.deepEqual(context.screenshots, ['客户：有保障吗\n我方：' + text]);
+    const rows = [{ section: 'diagnosis' }, { delta: '客户需要保障' }, { section: 'approach' }, { delta: '解释服务边界' },
+      { drafts: [{ text: '可以说明服务范围', refs: [] }, { text: '先了解需求', refs: [] }] }];
+    const frame = { choices: [{ delta: { content: rows.map(row => JSON.stringify(row)).join('\n') } }] };
+    return new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n');
+  };
+  const coached = await coach();
+  assert.equal(coached.status, 200);
+  assert.match(await coached.text(), /event: done/);
+  await new Promise(resolve => setImmediate(resolve));
+  const alerts = api + '/redline/alerts';
+  assert.equal((await f.http(alerts, { token })).status, 403);
+  const boss = await f.token('boss_feishu');
+  const [alert] = await (await f.http(alerts + '?status=open&limit=1', { token: boss })).json();
+  assert.equal(alert.customerId, id);
+  const act = (token, changes) => f.http(alerts + '/' + alert.id + '/resolve', { token, body: {
+    expectedVersion: alert.version, expectedEvidenceVersion: alert.evidenceVersion, action: 'confirm', ...changes } });
+  assert.equal((await act(token)).status, 403);
+  assert.equal((await (await act(boss, { expectedVersion: 7 })).json()).code, 'VERSION_CONFLICT');
+  assert.equal((await (await act(boss, { expectedEvidenceVersion: 7 })).json()).code, 'EVIDENCE_REVOKED');
+  const supervisor = f.accounts.directory.login({ appId, tenantKey, openId: 'ou_sup', userId: 'sup', name: '主管' });
+  f.accounts.directory.bind(supervisor.id, { corpId, userId: 'sup' });
+  const access = (id, role, team) => f.storage.transaction(() => f.storage.read(db =>
+    db.prepare('INSERT OR REPLACE INTO people_access VALUES (?,?,?)').run(id, JSON.stringify([role]), JSON.stringify([team]))));
+  access(f.person.id, 'sales_rep', 'east');
+  access(supervisor.id, 'sales_manager', 'west');
+  const manager = (await f.exchange(f.core.mobileLogin.issueExchangeCode({ personId: supervisor.id, sessionKind: 'sales_wecom',
+    corpId, userId: 'sup' }))).token;
+  assert.deepEqual(await (await f.http(alerts, { token: manager })).json(), []);
+  assert.equal((await act(manager)).status, 403);
+  access(supervisor.id, 'sales_manager', 'east');
+  assert.equal((await (await f.http(alerts, { token: manager })).json())[0].id, alert.id);
+  assert.equal((await (await act(manager)).json()).status, 'confirmed');
+  assert.equal((await act(boss)).status, 409);
+  const [remaining] = await (await f.http(alerts, { token: boss })).json();
+  const resolved = await f.http(alerts + '/' + remaining.id + '/resolve', { token: boss, body: {
+    expectedVersion: remaining.version, expectedEvidenceVersion: remaining.evidenceVersion, action: 'remediate', note: '已复核' } });
+  assert.equal(resolved.status, 200);
+  assert.equal((await resolved.json()).status, 'remediated');
+});
+
+test('上传取消传到视觉模型，取消后没有待确认批次或证据', { timeout: 15000 }, async t => {
+  const f = fixture(t, { screenshotVlm });
+  f.bind();
+  const token = await f.token();
+  const { path } = evidenceCustomer(f);
+  const client = new AbortController(), started = Promise.withResolvers();
+  f.network['/v1/chat/completions'] = (_, { signal }) => new Promise((_resolve, reject) => {
+    started.resolve();
+    signal.addEventListener('abort', () => reject(signal.reason), { once: true });
+  });
+  const uploading = f.http(path + '/screenshots', { token, body: images(), signal: client.signal });
+  await started.promise;
+  client.abort();
+  const cancelled = await uploading;
+  assert.equal(cancelled.status, 499);
+  assert.equal((await cancelled.json()).code, 'CLIENT_DISCONNECTED');
+  assert.equal(f.storage.read(db => db.prepare('SELECT count(*) AS n FROM pending_screenshot_batches').get().n), 0);
+  assert.deepEqual((await (await f.http(path + '/evidence', { token })).json()).messages, []);
+});
+
+test('侧边栏应用覆盖授权和签名；缺少配对密钥时回退登录应用', async t => {
+  for (const [wecom, expected] of [[{ sidebarAgentId: '100002', sidebarAgentSecret: 'sidebar-test' }, '100002'],
+    [{ sidebarAgentId: '100002' }, '100001']]) {
+    const f = fixture(t, { wecom });
+    f.bind();
+    const start = await f.http(auth + 'wecom/start');
+    assert.equal(new URL(start.headers.get('location')).searchParams.get('agentid'), expected);
+    f.network['/cgi-bin/gettoken'] = resource => {
+      assert.equal(new URL(resource).searchParams.get('corpsecret'), expected === '100002' ? 'sidebar-test' : 'local-fixture-only');
+      return Response.json({ access_token: 'fake-token' });
+    };
+    const signed = await f.http(api + '/wecom/jssdk-sign?' + new URLSearchParams({ url: origin + '/sales/m/' }), { token: await f.token() });
+    assert.equal((await signed.json()).agentId, expected);
+  }
+});
+
+test('服务重复启动仅登记一次截图清理，计时器 unref 并在停止时清除', async t => {
+  const timers = new Set();
+  const f = fixture(t, {}, { setInterval(callback, interval) {
+    const handle = { callback, interval, unref() { this.unreferenced = true; } };
+    timers.add(handle);
+    return handle;
+  }, clearInterval(handle) { timers.delete(handle); } });
+  await f.core.start();
+  await f.core.start();
+  assert.equal(f.core.health().scheduler.timers.filter(name => name === 'screenshot-cleanup').length, 1);
+  const handles = [...timers].filter(handle => handle.unreferenced && handle.interval === 3600_000);
+  assert.equal(handles.length, 1);
+  await f.core.stop();
+  assert.equal(timers.has(handles[0]), false);
 });

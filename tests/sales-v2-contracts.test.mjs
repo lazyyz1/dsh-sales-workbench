@@ -75,17 +75,15 @@ test('15 API groups expose the exact method/path pairs, owners, authentication a
   }
 });
 
-test('mobile bearer accepts only the exact prefix, alphabet and inclusive length range', () => {
+test('mobile bearer accepts only the exact prefix, alphabet and 43 character token', () => {
   assert.equal(contracts.MOBILE_TOKEN_PREFIX, 'dsh_m_');
   const bearer = 'Bearer dsh_m_';
-  const token = 'AZaz09_-'.repeat(4);
-  for (const value of [token, token + 'x', token.repeat(4)]) {
-    assert.match(bearer + value, contracts.MOBILE_BEARER_PATTERN);
-    assert.match('bearer dsh_m_' + value, contracts.MOBILE_BEARER_PATTERN);
-    assert.match('BEARER dsh_m_' + value, contracts.MOBILE_BEARER_PATTERN);
+  const token = 'AZaz09_-'.repeat(5) + 'abc';
+  for (const scheme of ['Bearer', 'bearer', 'BEARER', 'bEaReR']) {
+    assert.match(scheme + ' dsh_m_' + token, contracts.MOBILE_BEARER_PATTERN);
   }
   for (const value of [
-    bearer + token.slice(1), bearer + token.repeat(4) + 'x', bearer + token + '=', bearer + token + '+',
+    bearer + token.slice(1), bearer + token + 'x', 'Bearer DSH_M_' + token, bearer + token + '=', bearer + token + '+',
     bearer + token + '/', bearer + token + '中', bearer + token + '\n', ' ' + bearer + token,
     'Bearer  dsh_m_' + token, 'Bearer dsh_' + token, 'dsh_m_' + token,
   ]) assert.doesNotMatch(value, contracts.MOBILE_BEARER_PATTERN);

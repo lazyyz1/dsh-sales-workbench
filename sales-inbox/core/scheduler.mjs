@@ -33,7 +33,7 @@ export function createScheduler(tasks, { clock = globalThis, logger = console } 
   function start() {
     if (running || stopping) return;
     running = true;
-    for (const [name, interval, tick, errorLabel] of tasks) {
+    for (const [name, interval, tick, errorLabel, options] of tasks) {
       const timer = clock.setInterval(() => {
         if (!running || runningTasks.has(name)) return;
         runningTasks.add(name);
@@ -46,6 +46,7 @@ export function createScheduler(tasks, { clock = globalThis, logger = console } 
           });
         inFlight.add(work);
       }, interval);
+      if (options?.unref) timer?.unref?.();
       timers.set(name, timer);
     }
   }

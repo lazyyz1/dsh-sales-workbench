@@ -52,6 +52,8 @@ import { createMobileCustomersRoutes, mobileCustomersRouteSpec } from '../module
 import { dealsRouteSpec } from '../modules/mobile-api/deals-route.mjs';
 import { checkPromisesFromRedlines } from '../modules/merge/callbacks.mjs';
 import { createMobileWecomRoutes } from '../modules/merge/wecom-routes.mjs';
+import { createMobileEvidence } from '../modules/merge/evidence-services.mjs';
+import { createEvidenceRoutes } from '../modules/merge/evidence-routes.mjs';
 import { createMobileAiBudget } from '../modules/mobile-api/ai-budget.mjs';
 import { createMomentsRoute, momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
 import { coachRouteSpec, createCoachRoute } from '../modules/sidebar/coach-route.mjs';
@@ -69,7 +71,7 @@ import { reply } from './http.mjs';
 import { createHarnessAdminGate } from './harness-admin.mjs';
 import { createDirectFollowupRunner } from '../followup-direct.mjs';
 import { collectAfterCutoff, normalizeCollectorSettings } from '../collector/protocol.mjs';
-import { routeSpecs } from './routes.mjs';
+import { dispatchPath, routeSpecs } from './routes.mjs';
 import { createWorkbenchConfig, readLegacyConfig, readLegacyDeployment } from '../workbench-config.mjs';
 import { createSandbox } from '../sandbox.mjs';
 import { createAiShadow } from '../ai-shadow.mjs';
@@ -852,6 +854,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
   const officeApp = () => getApp() || (oauth && { id: oauth.appId, secret: oauth.appSecret });
   const mobileLogin = createMobileAuthRoutes({ storage, accounts, companyIdentity, settings: oauth, getApp: officeApp, fetchImpl, now });
+  const mobileTenant = () => companyIdentity()?.tenantKey;
+  const mobileEvidence = createMobileEvidence({ storage, folder, tenantKey: mobileTenant, now, screenshotVlm: config.screenshotVlm,
+    fetchImpl: rawFetch, sandbox });
   const mobileCustomers = createMobileCustomersRoutes({ storage, mobileAuth: mobileLogin.mobileAuth, deals, now,
     customerFactsCompact: chatWorkspace.customerFactsCompact, checkPromises: config.checkPromises ?? checkPromisesFromRedlines });
   const resolveMobileActor = config.resolveMobileActor ?? (request => mobileLogin.mobileAuth(request, { sessionKind: 'boss_feishu' }).actor);
@@ -948,9 +953,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const mobileAiBudget = createMobileAiBudget({ storage, mobileAi: config.mobileAi, now });
   const handlers = new Map([
     ...mobileLogin.handlers,
-    ...createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, workbenchOrigin, fetchImpl, now }),
+    ...createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, sidebarConfig: () => config.wecom ?? readSyncConfig(), workbenchOrigin, fetchImpl, now }),
+    ...createEvidenceRoutes({ mobile: mobileEvidence, storage, mobileAuth: mobileLogin.mobileAuth, tenantKey: mobileTenant }),
     [coachRouteSpec.path, createCoachRoute({ storage, mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, chatWorkspace,
-      loadKnowledge: loadFeishuReplyKnowledge, confirmedBatch: config.confirmedBatch, now, log: row => logger.info?.(row),
+      loadKnowledge: loadFeishuReplyKnowledge, confirmedBatch: config.confirmedBatch ?? mobileEvidence.confirmedBatch, now, log: row => logger.info?.(row),
       generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) })],
     [mobileCustomersRouteSpec.path, mobileCustomers], [dealsRouteSpec.path, mobileCustomers],
     [momentsRouteSpec.path, createMomentsRoute({ mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget,
@@ -1024,7 +1030,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       if (storage.readOnly && request && request.method !== 'GET' &&
           !['/api/sales/setup', '/api/sales/ai-shadow'].includes(spec.path) &&
           !(spec.path === '/sales/team-api' && /\/(?:setup|ai-shadow)$/.test(new URL(request.url).pathname))) throw storage.unavailable();
-      const dispatch = () => platform.dispatch(spec.path, request);
+      const dispatch = () => platform.dispatch(dispatchPath(spec, request), request);
       return await (request?.method === 'GET' && projectionReads.has(new URL(request.url).pathname)
         ? withReadProjection(dispatch) : dispatch());
     } catch (error) {
@@ -1162,6 +1168,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...(capabilities.wecomApiSync === 'legacy-worker' && intakeEnabled() ? [
       ['wecom-sync', 15000, () => intakeEnabled() && daemon.ensure(), '企微同步器启动失败'],
     ] : []),
+    ...(!portraitAcceptance ? [['screenshot-cleanup', 60 * 60_000, mobileEvidence.cleanup, '过期截图清理失败', { unref: true }]] : []),
   ], { clock, logger });
   let active = false;
   let release;
@@ -1174,6 +1181,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     release = config.schedulerLeaseHeld ? null : acquireSchedulerLease(folder);
     try {
       storage.open();
+      mobileEvidence.start();
     } catch (error) {
       storage.close();
       release?.();
@@ -1200,7 +1208,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   }
   function quiesce() {
     active = false;
-    return Promise.all([alertDelivery?.stop(), feishuBot.stop(), scheduler.stop(), followup.pause(), recordings.pause()]);
+    return Promise.all([mobileEvidence.stop(), alertDelivery?.stop(), feishuBot.stop(), scheduler.stop(), followup.pause(), recordings.pause()]);
   }
   function stop() {
     return stopping ??= (async () => {

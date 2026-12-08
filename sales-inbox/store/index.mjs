@@ -248,7 +248,10 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
     });
   }
   return { filename, sqlite, peopleUnavailable, readOnly: Boolean(migrationError), migrationError, unavailable, runOn, read, transaction, afterCommit, doc,
-    open() { if (sqlite) sharedDb ??= connect(filename, Boolean(migrationError)); },
+    open() {
+      if (sqlite) sharedDb ??= connect(filename, Boolean(migrationError));
+      return sharedDb;
+    },
     close() { sharedDb?.close(); sharedDb = undefined; },
     getCustomer, listCustomers, crmFollowDue, insertCustomer: addCustomer, updateCustomer, readFile, writeFile,
     setCustomerWriteHook(hook) { customerWriteHook = typeof hook === 'function' ? hook : null; } };

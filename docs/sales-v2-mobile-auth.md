@@ -20,7 +20,7 @@
 | `GET /sales/m-api/auth/wecom/start` | 可选 `next`，默认 `/sales/m/` | 302 到企微授权页并设置流程 Cookie | 400 参数错误，503 公开地址、应用配置缺失或存储只读 |
 | `GET /sales/m-api/auth/wecom/callback` | 企微返回的 `state`、`code` 和发起浏览器的流程 Cookie | 303 并清除 Cookie。已核验员工到 `next`，查询串含一次性交换码 `code`。其他企微成员到 `/sales/m/bind-feishu?ticket=…` | 400 流程错配、过期、已消费或授权取消，403 授权变化，410 交换身份期间过期，500 存储异常，502 企微请求失败，503 服务未配置或只读 |
 
-公开 HTTPS 地址沿用工作台的 `workbenchOrigin()`，依次取网关公开 origin、`config.publicOrigin`、飞书配置的 `publicOrigin`。回调为该地址加 `/sales/m-api/auth/wecom/callback`。企业 ID 来自工作台企微同步配置的 `corpId`，应用凭据取 `login.agentId / login.agentSecret`，只接受这一家企业。
+公开 HTTPS 地址沿用工作台的 `workbenchOrigin()`，依次取网关公开 origin、`config.publicOrigin`、飞书配置的 `publicOrigin`。回调为该地址加 `/sales/m-api/auth/wecom/callback`。企业 ID 来自工作台企微同步配置的 `corpId`。同一企业的网页授权与 JS-SDK 优先使用成对的 `wecom.sidebarAgentId / sidebarAgentSecret`，缺省时回退到 `login.agentId / login.agentSecret`。
 
 流程 Cookie 为 `sales_mobile_wecom_flow`，属性为 `Path=/sales/m-api/auth/wecom; HttpOnly; SameSite=Lax; Max-Age=300`，HTTPS 时附加 `Secure`。服务端把 Cookie 摘要及流程写入 SQLite 的 `mobile_one_time` 表（`kind=wecom_flow`）。回调在换取企微身份前按 Cookie、state、公开地址及有效期原子消费。共用同一工作台数据库的实例可以分别处理 start 和 callback。网关需在企微授权路径放行请求 Cookie、响应 Set-Cookie（包括清除）以及 302/303 Location。
 

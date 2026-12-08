@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { feishuAuthorization, feishuUserInfo } from '../../core/feishu-oauth.mjs';
 import { readBody, reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
+import { MOBILE_BEARER_PATTERN } from '../shared/contracts.mjs';
 import { createMobileSessions } from './mobile-sessions.mjs';
 import { createOneTime, mobileExchangeLocation, safeMobileNext } from './one-time.mjs';
 
@@ -15,11 +16,11 @@ const paths = new Map([[root + '/exchange', 'POST'], [root + '/logout', 'POST'],
 export const mobileAuthRouteSpecs = [...paths.keys()].map(path => ({ path, transport: 'web', access: 'team', kind: 'exact' }));
 
 function bearer(request) {
-  const [scheme, token, extra] = (request.headers.get('authorization') || '').split(/ +/);
-  if (scheme.toLowerCase() !== 'bearer' || extra !== undefined || !/^dsh_m_[A-Za-z0-9_-]{43}$/.test(token || '')) {
+  const authorization = request.headers.get('authorization');
+  if (!MOBILE_BEARER_PATTERN.test(authorization)) {
     throw new RequestError(401, '请重新登录手机工作台', { code: 'MOBILE_SESSION_INVALID' });
   }
-  return token;
+  return authorization.slice(7);
 }
 
 export function mobileAuth(request, { sessions, sessionKind }) {

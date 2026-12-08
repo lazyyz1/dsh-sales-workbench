@@ -172,3 +172,15 @@ crm.resolveSuggestion({ id, expectedVersion, actor, authorize, decision: 'accept
 ### 8.7 飞书白名单
 
 请飞书管理员按第四节，在飞书后台把 `https://<销售域名>/sales/m-api/auth/feishu/callback` 加进公司应用的重定向白名单。
+
+## 合流定稿
+
+任务 08、09 落定以下接口，以本节及《手机端客户与草稿接口》的当前契约为准。
+
+- 网关、Harness 代理和手机认证统一使用 `MOBILE_BEARER_PATTERN`。方案名大小写均可，空格恰好一个，`dsh_m_` 必须小写，后接 43 个 base64url 字符。
+- 企微 start/callback 双向透传 `sales_mobile_wecom_flow`，Cookie Path 为 `/sales/m-api/auth/wecom`。飞书流程只透传自己的流程 Cookie 和既有公共白名单。企微网页授权与 JS-SDK 签名优先使用成对配置的 `wecom.sidebarAgentId / sidebarAgentSecret`，未配齐时使用 `login.agentId / agentSecret`。
+- 截图上传有独立 multipart 规格，整包 30 MiB、单张 10 MiB、最多 9 张。确认接口使用 16 KiB JSON。公开地址、租户、企业与绑定均由服务端确定。已登记的具体接口优先于手机前缀兜底。
+- 核心对超限统一返回 413 `BODY_TOO_LARGE`。网关在读取 Content-Length 或流式累计字节时直接拒绝超大截图，两处分支目前返回 413 和 `error`，缺少 `code`。公网客户端需按 HTTP 状态处理，网关错误体待 A 对齐。
+- 工作台主库提供同一原生 SQLite 连接。证据分页、上传和确认、红线列表和处置共五个 HTTP 接口已接入。截图识别使用可选 `screenshotVlm` 配置；原图按期从数据目录的 `sales-screenshots` 清理。
+- 默认 `confirmedBatch` 从本租户、客户卡企微主体下的已确认批次读取文本；显式注入仍优先。交接承诺默认扫描红线。新提交的截图消息提交后按 A 的规则扫描我方发言。红线审核复用 `quality:review` 与团队范围，销售企微会话和老板飞书会话都须经过同一权限校验。
+- 手机成交一次登记后自动更新 crmV2 为 won。老板销售看板可直接复用 B 的飞书会话。其余接口输入、响应及错误码见 `sales-v2-mobile-api.md` 和 `sales-v2-mobile-auth.md`。

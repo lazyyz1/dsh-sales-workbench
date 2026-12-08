@@ -274,7 +274,7 @@ test('sales host authenticates mobile only on its sales path; provider intersect
   writeFileSync(join(folder, 'wecom-sync.config.json'), JSON.stringify({ corpId }));
   writeFileSync(join(folder, 'wecom-sync.state.json'), JSON.stringify({ warningDay: '2026-12-07',
     memberWarnings: { known: { code: 84061, userId: 'wx-known' }, unknown: { code: 84061, userId: 'wx-unmapped' } } }));
-  const bearer = 'Bearer dsh_m_' + 'a'.repeat(32);
+  const bearer = 'Bearer dsh_m_' + 'a'.repeat(43);
   const boss = actorContext('boss', 'boss', null, { tenantId: tenantKey });
   let resolved = boss;
   let mobileCalls = 0;

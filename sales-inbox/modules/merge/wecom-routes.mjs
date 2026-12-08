@@ -26,9 +26,14 @@ function readCookie(request) {
   return cookies.length === 1 ? cookies[0].slice(cookieName.length + 1) : '';
 }
 
-export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, workbenchOrigin, fetchImpl, now = Date.now }) {
+export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, sidebarConfig = () => ({}), workbenchOrigin, fetchImpl, now = Date.now }) {
   function getCorpConfig(corpId) {
     const app = wecomLoginConfig();
+    const sidebar = sidebarConfig();
+    const { sidebarAgentId, sidebarAgentSecret } = sidebar;
+    if (corpId && corpId === app.corpId && (!sidebar.corpId || sidebar.corpId === corpId) && sidebarAgentId && sidebarAgentSecret) {
+      return { corpId, agentId: sidebarAgentId, agentSecret: sidebarAgentSecret };
+    }
     return corpId && corpId === app.corpId && app.agentSecret
       ? { corpId, agentId: app.agentId, agentSecret: app.agentSecret } : null;
   }

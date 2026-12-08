@@ -18,7 +18,7 @@ export function relationKey(corpId, externalId, followUserId) {
 export const MOBILE_BASE_PATH = '/sales/m';
 export const MOBILE_API_PREFIX = '/sales/m-api';
 export const MOBILE_TOKEN_PREFIX = 'dsh_m_';
-export const MOBILE_BEARER_PATTERN = Object.freeze(/^Bearer dsh_m_[A-Za-z0-9_-]{32,128}$/i);
+export const MOBILE_BEARER_PATTERN = Object.freeze(/^[Bb][Ee][Aa][Rr][Ee][Rr] dsh_m_[A-Za-z0-9_-]{43}$/);
 export const SESSION_KINDS = Object.freeze({ SALES_WECOM: 'sales_wecom', BOSS_FEISHU: 'boss_feishu' });
 export const MOBILE_ERROR_CODES = Object.freeze({
   UNAUTHORIZED: 'UNAUTHORIZED',
