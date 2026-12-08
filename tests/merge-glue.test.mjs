@@ -453,23 +453,46 @@ test('截图覆盖地址只支持 HTTPS 且地址密钥模型须配齐', async t
   }
 });
 
-test('同租户同企微企业的姓名或备注重名需要销售确认', async t => {
+test('截图按企业、租户和主客户标题复核，不读取完整客户列表', async t => {
   const f = fixture(t, { screenshotVlm, mobileAi: { enabled: true } });
   f.bind();
   const token = await f.token();
-  const { path } = evidenceCustomer(f);
+  const { id, path } = evidenceCustomer(f);
+  const name = '张老师 Li';
+  f.storage.updateCustomer(id, row => ({ ...row, name, wecom: { ...row.wecom, name: '["别名"]' } }));
+  const foreignOwner = f.accounts.directory.login({ appId, tenantKey: 'foreign', openId: 'ou_foreign', name: '外租户销售' });
+  const base = { name, wecom: { corpId }, tenantKey, owner: { id: f.person.id } };
+  for (const excluded of [{ id: 'DEMO-card' }, { id: 'TEST-card' }, { id: 'invalid id' }, { id: 'pilot', feishuPilot: true }]) {
+    f.storage.insertCustomer({ ...base, ...excluded });
+  }
   const other = evidenceCustomer(f, 'second');
   f.network['/v1/chat/completions'] = () => Response.json({ choices: [{ message: {
-    content: JSON.stringify({ chatPartnerTitle: '张老师', messages: [{ content: '你好' }] }) } }] });
-  const upload = async () => (await f.http(path + '/screenshots', { token, body: images() })).json();
-  for (const [tenant, corp, status] of [['foreign', corpId, 'committed'], [tenantKey, 'foreign', 'committed'],
-    [tenantKey, corpId, 'pending_confirmation']]) {
-    f.storage.updateCustomer(other.id, row => ({ ...row, tenantKey: tenant, name: '其他客户',
-      wecom: { ...row.wecom, corpId: corp, remark: '张 老师' } }));
-    const result = await upload();
-    assert.equal(result.status, status);
-    if (status === 'pending_confirmation') assert.equal(result.mismatchReason, 'ambiguous_name');
+    content: JSON.stringify({ chatPartnerTitle: name, messages: [{ content: '你好' }] }) } }] });
+  const list = t.mock.method(f.storage, 'listCustomers');
+  for (const [label, change, ambiguous] of [
+    ['空标题、自身和非主客户', { name: '　' }, false],
+    ['企业不同', { wecom: { corpId: 'foreign' } }, false],
+    ['缺少企业', { wecom: {} }, false],
+    ['企业为空字符串', { wecom: { corpId: '' } }, false],
+    ['显式外租户优先于负责人', { tenantKey: 'foreign' }, false],
+    ['历史卡本租户负责人', { tenantKey: undefined }, true],
+    ['历史卡外租户负责人', { tenantKey: undefined, owner: { id: foreignOwner.id } }, false],
+    ['姓名全角、大小写和空白', { name: '张 老师　ｌＩ' }, true],
+    ['企微名', { name: '其他', wecom: { corpId, name } }, true],
+    ['企微备注', { name: '其他', wecom: { corpId, remark: name } }, true],
+    ['普通备注回退', { name: '其他', remark: name, wecom: { corpId, remark: null } }, true],
+    ['企微空备注优先', { name: '其他', remark: name, wecom: { corpId, remark: '' } }, false],
+    ['非字符串标题', { name: ['别名'] }, false],
+  ]) {
+    f.storage.updateCustomer(other.id, row => ({ ...row, ...base, remark: undefined, ...change }));
+    f.advance(61_000); // 每次上传分处不同的限流窗口。
+    const response = await f.http(path + '/screenshots', { token, body: images() });
+    assert.equal(response.status, 200, label);
+    const result = await response.json();
+    assert.equal(result.status, ambiguous ? 'pending_confirmation' : 'committed', label);
+    if (ambiguous) assert.equal(result.mismatchReason, 'ambiguous_name', label);
   }
+  assert.equal(list.mock.callCount(), 0);
 });
 
 test('识别期间新增同名客户或客户改名，截图只进入待确认批次', async t => {
