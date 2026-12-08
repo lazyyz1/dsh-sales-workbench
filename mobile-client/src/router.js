@@ -1,0 +1,53 @@
+export const homePath = '/sales/m/';
+const routerBase = 'https://mobile.invalid';
+
+export function parseRoute(path) {
+  const { pathname } = new URL(path, routerBase);
+  switch (pathname) {
+    case '/sales/m':
+    case homePath: return 'home';
+    case homePath + 'login': return 'login';
+    case homePath + 'bind-feishu': return 'bind';
+    default: return 'missing';
+  }
+}
+
+export function returnPath(value) {
+  if (typeof value !== 'string' || /[\\\u0000-\u001f]/.test(value) || !/^\/sales\/m(?:\/|[?#]|$)/.test(value)) return homePath;
+  const url = new URL(value, routerBase);
+  if (url.pathname === '/sales/m') url.pathname = homePath;
+  if (!url.pathname.startsWith(homePath) || ['login', 'bind'].includes(parseRoute(url.pathname))) return homePath;
+  // 一次性凭据只用于本次认证，不带入下一轮登录地址。
+  for (const key of ['ticket', 'code']) if (url.searchParams.has(key)) url.searchParams.delete(key);
+  return url.pathname + url.search + url.hash;
+}
+
+export function loginPath(next) {
+  return homePath + 'login?' + new URLSearchParams({ next: returnPath(next) });
+}
+
+export function authStart(provider, value) {
+  if (provider === 'bind') return '/sales/m-api/auth/feishu/start?' + new URLSearchParams({ purpose: 'bind', ticket: value });
+  const query = new URLSearchParams();
+  if (provider === 'feishu') query.set('purpose', 'boss');
+  query.set('next', returnPath(value));
+  return '/sales/m-api/auth/' + provider + '/start?' + query;
+}
+
+export function createRouter(render) {
+  function navigate(path, replace = false) {
+    history[replace ? 'replaceState' : 'pushState'](null, '', path);
+    render();
+  }
+  window.addEventListener('popstate', render);
+  document.addEventListener('click', event => {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest?.('a[href]');
+    if (!link || link.hasAttribute('download') || (link.target && link.target !== '_self')) return;
+    const url = new URL(link.href);
+    if (url.origin !== location.origin || !/^\/sales\/m(?:\/|$)/.test(url.pathname) || url.pathname.startsWith(homePath + 'assets/')) return;
+    event.preventDefault();
+    navigate(url.pathname + url.search + url.hash);
+  });
+  return navigate;
+}

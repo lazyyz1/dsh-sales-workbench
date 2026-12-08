@@ -1,0 +1,106 @@
+import { createApi } from './api.js';
+import { createSession, exchangeCode, sessionKey } from './session.js';
+import { authStart, createRouter, homePath, loginPath, parseRoute, returnPath } from './router.js';
+import { actionButton, actionLink, bottomBar, emptyState, loading, toast, topBar } from './ui.js';
+
+function startMobile() {
+  const app = document.getElementById('app');
+  let session;
+  try {
+    session = createSession(localStorage);
+    session.read();
+  } catch {
+    app.replaceChildren(topBar('销售工作台'), emptyState('无法保存登录状态', '请允许此站点使用浏览器本地存储后刷新。'));
+    return;
+  }
+  const navigate = createRouter(render);
+  const currentPath = () => location.pathname + location.search + location.hash;
+  const request = createApi({ session, onInvalidSession(error) {
+    toast(error.message);
+    navigate(loginPath(currentPath()), true);
+  } });
+  let page;
+  let expiryTimer;
+
+  function leave() {
+    page?.abort();
+    clearTimeout(expiryTimer);
+  }
+  function show(state, ...actions) {
+    app.replaceChildren(topBar('销售工作台'), state);
+    if (actions.length) app.append(bottomBar(...actions));
+    document.title = (state.querySelector('h1')?.textContent || '首页') + ' · 销售工作台';
+  }
+  function login(next) {
+    const wecom = authStart('wecom', next);
+    if (/wxwork/i.test(navigator.userAgent)) {
+      show(loading('正在打开企业微信登录…'));
+      location.replace(wecom);
+    } else {
+      show(emptyState('登录销售工作台', '请在企业微信中打开'),
+        actionLink('企业微信登录', wecom, true), actionLink('老板用飞书登录', authStart('feishu', next)));
+    }
+  }
+  function bind(ticket) {
+    if (!ticket) {
+      show(emptyState('缺少绑定凭证', '请重新从企业微信进入。'), actionLink('重新登录', loginPath(homePath), true));
+      return;
+    }
+    show(emptyState('绑定企业微信', '首次使用需要用飞书确认身份，完成后自动绑定企业微信'),
+      actionLink('用飞书确认身份', authStart('bind', ticket), true));
+  }
+  function home(active, signal) {
+    const logout = actionButton('退出登录', async () => {
+      logout.disabled = true;
+      let message;
+      try { await request('/auth/logout', { method: 'POST', signal }); }
+      catch (error) { message = error.message; }
+      if (signal.aborted) return;
+      if (session.read()?.token === active.token) session.clear();
+      navigate(loginPath(homePath), true);
+      if (message) toast('已退出本机，服务端登出未确认。' + message);
+    });
+    show(emptyState('你好，' + active.person.name,
+      active.sessionKind === 'boss_feishu' ? '老板手机端汇总即将上线' : ''), logout);
+  }
+
+  async function render() {
+    leave();
+    page = new AbortController();
+    const { signal } = page;
+    const url = new URL(location.href);
+    try {
+      if (url.searchParams.has('code')) {
+        show(loading('正在确认登录身份…'));
+        await exchangeCode({ url, request, session, history, signal });
+        if (signal.aborted) return;
+      }
+      const route = parseRoute(url.pathname);
+      if (route === 'bind') return bind(url.searchParams.get('ticket'));
+      if (route === 'missing') return show(emptyState('页面不存在'), actionLink('回到首页', homePath, true));
+      const active = session.read();
+      if (route === 'login') {
+        const next = returnPath(url.searchParams.get('next'));
+        if (active) return navigate(next, true);
+        return login(next);
+      }
+      if (!active) return navigate(loginPath(currentPath()), true);
+      expiryTimer = setTimeout(render, Math.min(2147483647, Math.max(0, active.expiresAt - Date.now())));
+      home(active, signal);
+    } catch (error) {
+      if (signal.aborted) return;
+      // 失败后由用户显式重登，避免重复消费同一个交换码。
+      session.clear();
+      show(emptyState('登录未完成', error.message), actionButton('重新登录', () => navigate(loginPath(currentPath()), true)));
+    }
+  }
+
+  window.addEventListener('pagehide', leave);
+  window.addEventListener('pageshow', event => { if (event.persisted) render(); });
+  window.addEventListener('storage', event => {
+    if ((event.key === sessionKey || event.key === null) && !new URL(location.href).searchParams.has('code')) render();
+  });
+  render();
+}
+
+startMobile();

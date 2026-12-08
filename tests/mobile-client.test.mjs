@@ -1,0 +1,267 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { cpSync, mkdirSync, mkdtempDisposableSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { Script } from 'node:vm';
+import { gunzipSync } from 'node:zlib';
+import { spawnSync } from 'node:child_process';
+import { buildMobileClient } from '../scripts/build-mobile-client.mjs';
+import { createMobileSpaHandler } from '../sales-inbox/modules/mobile-web/spa-handler.mjs';
+import { localRequest } from '../sales-inbox/node-http.mjs';
+import { createWorkbenchProxy } from '../sales-inbox/plugin-proxy.mjs';
+import { authStart, homePath, loginPath, parseRoute, returnPath } from '../mobile-client/src/router.js';
+import { createSession, exchangeCode, sessionKey } from '../mobile-client/src/session.js';
+import { createApi } from '../mobile-client/src/api.js';
+import { errorMessages } from '../mobile-client/src/errors.js';
+
+const repo = fileURLToPath(new URL('../', import.meta.url));
+const origin = 'https://workbench.invalid';
+const fixtureSession = { token: 'dsh_m_' + 'x'.repeat(43), expiresAt: 2000, sessionKind: 'sales_wecom', person: { id: 's1', name: '小陈' } };
+
+function temporary(t) {
+  const directory = mkdtempDisposableSync(join(tmpdir(), 'sales-mobile-client-'));
+  t.after(() => directory.remove());
+  return directory.path;
+}
+
+function memorySession(now = () => 1000) {
+  const values = new Map();
+  const storage = { getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value),
+    removeItem: key => values.delete(key) };
+  return { session: createSession(storage, now), values };
+}
+
+function buildFixture(t) {
+  const dir = temporary(t);
+  const root = join(dir, 'mobile-client');
+  cpSync(join(repo, 'mobile-client/src'), join(root, 'src'), { recursive: true });
+  buildMobileClient({ root });
+  return { dir, root, dist: join(root, 'dist') };
+}
+
+function snapshot(dist) {
+  const files = ['index.html', ...readdirSync(join(dist, 'assets')).sort().map(file => 'assets/' + file)];
+  return Object.fromEntries(files.map(file => [file, readFileSync(join(dist, file), 'utf8')]));
+}
+
+test('构建可重复，CRLF 不改变哈希，更新 JS 与 CSS 各自淘汰旧资源', t => {
+  const { root, dist } = buildFixture(t);
+  const first = snapshot(dist);
+  for (const file of readdirSync(join(root, 'src'))) {
+    const path = join(root, 'src', file);
+    writeFileSync(path, readFileSync(path, 'utf8').replace(/\r?\n/g, '\r\n'));
+  }
+  buildMobileClient({ root });
+  assert.deepEqual(snapshot(dist), first);
+  const script = Object.keys(first).find(key => /^assets\/app-[0-9a-f]{8}\.js$/.test(key));
+  const style = Object.keys(first).find(key => /^assets\/app-[0-9a-f]{8}\.css$/.test(key));
+  assert.ok(script && style);
+  assert.doesNotMatch(first[script], /^\s*(import|export)\b/m);
+  assert.doesNotThrow(() => new Script(first[script]));
+  assert.deepEqual([...first['index.html'].matchAll(/<script\b([^>]*)>([\s\S]*?)<\/script>/gi)].map(m => [m[1], m[2]]),
+    [[' defer src="/sales/m/' + script + '"', '']]);
+  assert.ok(first['index.html'].includes('href="/sales/m/' + style + '"'));
+  for (const content of Object.values(first)) assert.ok(!content.includes('\r'));
+  const main = join(root, 'src/main.js');
+  writeFileSync(main, readFileSync(main, 'utf8') + '\n// 更新入口\n');
+  assert.equal(buildMobileClient({ root, check: true }), false);
+  buildMobileClient({ root });
+  assert.ok(!(script in snapshot(dist)) && style in snapshot(dist));
+  const css = join(root, 'src/app.css');
+  writeFileSync(css, readFileSync(css, 'utf8') + '\n/* 更新样式 */\n');
+  buildMobileClient({ root });
+  assert.equal(Object.keys(snapshot(dist)).length, 3);
+  assert.ok(!(style in snapshot(dist)));
+  assert.equal(buildMobileClient({ root, check: true }), true);
+});
+
+test('--check 对缺失、残留或损坏的产物只报告，退出 1 并给出构建命令', t => {
+  const { dir, root, dist } = buildFixture(t);
+  mkdirSync(join(dir, 'scripts'));
+  const script = join(dir, 'scripts/build-mobile-client.mjs');
+  cpSync(join(repo, 'scripts/build-mobile-client.mjs'), script);
+  const stale = join(dist, 'assets/app-deadbeef.js');
+  writeFileSync(stale, 'old');
+  const check = spawnSync(process.execPath, [script, '--check'], { encoding: 'utf8' });
+  if (check.error) throw check.error;
+  assert.equal(check.status, 1);
+  assert.match(check.stderr, /node scripts\/build-mobile-client\.mjs/);
+  assert.equal(readFileSync(stale, 'utf8'), 'old');
+  buildMobileClient({ root });
+  writeFileSync(join(dist, 'index.html'), 'stale');
+  assert.equal(buildMobileClient({ root, check: true }), false);
+  assert.equal(readFileSync(join(dist, 'index.html'), 'utf8'), 'stale');
+  cpSync(join(root, 'src'), join(dir, 'missing/src'), { recursive: true });
+  assert.equal(buildMobileClient({ root: join(dir, 'missing'), check: true }), false);
+});
+
+test('页面与资源分开缓存，支持 HEAD、条件请求及启动时快照', async t => {
+  const { dist } = buildFixture(t);
+  const handler = createMobileSpaHandler(dist);
+  const read = (path, init) => handler(new Request(origin + path, init));
+  for (const path of ['/sales/m', homePath, homePath + 'bind-feishu?ticket=a%2Fb', homePath + 'deep/path']) {
+    const page = read(path);
+    assert.equal(page.status, 200);
+    assert.equal(page.headers.get('cache-control'), 'no-store');
+    assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
+    assert.match(page.headers.get('content-security-policy'), /script-src 'self';/);
+    assert.match(await page.text(), /<title>销售工作台<\/title>/);
+    assert.equal(read(path, { method: 'HEAD' }).body, null);
+  }
+  for (const file of readdirSync(join(dist, 'assets'))) {
+    const path = homePath + 'assets/' + file;
+    const original = readFileSync(join(dist, 'assets', file), 'utf8');
+    writeFileSync(join(dist, 'assets', file), 'changed on disk');
+    const response = read(path);
+    assert.equal(await response.text(), original);
+    assert.match(response.headers.get('content-type'), file.endsWith('.css') ? /text\/css/ : /javascript/);
+    const tag = response.headers.get('etag');
+    assert.ok(tag);
+    for (const method of ['GET', 'HEAD']) {
+      const cached = read(path, { method, headers: { 'if-none-match': '"other", ' + tag } });
+      assert.equal(cached.status, 304);
+      assert.equal(cached.body, null);
+      for (const res of [response, cached]) {
+        assert.equal(res.headers.get('etag'), tag);
+        assert.equal(res.headers.get('cache-control'), 'public, max-age=31536000, immutable');
+        assert.equal(res.headers.get('vary'), 'Accept-Encoding');
+      }
+    }
+    assert.equal(read(path, { method: 'HEAD' }).body, null);
+    assert.equal(read(path, { headers: { 'if-none-match': '"other"' } }).status, 200);
+  }
+});
+
+test('原始 HTTP 路径先于 URL 归一化检查，资源白名单、方法及缺包响应', async t => {
+  const handler = createMobileSpaHandler();
+  for (const suffix of ['assets/../login', '%2e%2e/m/login', 'assets/a%2Fb.js', 'assets/a%255Cb.js', 'dir\\file']) {
+    const url = homePath + suffix;
+    const incoming = { method: 'GET', url, headers: { host: 'localhost:4555' }, socket: { localPort: 4555, remoteAddress: '127.0.0.1' } };
+    assert.throws(() => localRequest(incoming), { status: 404 });
+    assert.equal(handler({ method: 'GET', url: origin + url, headers: new Headers() }).status, 404);
+  }
+  for (const suffix of ['assets', 'assets/', 'assets/fake.js', 'assets/file_name.js', 'assets/a/b.js', 'assets/a..b.js']) {
+    assert.equal(handler(new Request(origin + homePath + suffix)).status, 404);
+  }
+  assert.equal(handler(new Request(origin + homePath, { method: 'POST' })).status, 405);
+  const missing = createMobileSpaHandler(join(temporary(t), 'missing'));
+  const page = missing(new Request(origin + homePath));
+  assert.equal(page.status, 503);
+  assert.match(await page.text(), /移动工作台尚未启用/);
+  assert.equal(missing(new Request(origin + homePath, { method: 'HEAD' })).body, null);
+});
+
+test('插件代理透传静态资源 304，gzip 复用弱 ETag', async () => {
+  const handler = createMobileSpaHandler();
+  const proxy = createWorkbenchProxy('http://127.0.0.1:4255', 'p'.repeat(32), (url, init) => handler(new Request(url, init)));
+  const name = readdirSync(join(repo, 'mobile-client/dist/assets')).find(file => file.endsWith('.js'));
+  const asset = origin + homePath + 'assets/' + name;
+  const get = headers => proxy({ path: '/sales/m' }, new Request(asset, { headers }));
+  const compressed = await get({ 'accept-encoding': 'gzip' });
+  assert.equal(compressed.headers.get('content-encoding'), 'gzip');
+  assert.deepEqual(gunzipSync(Buffer.from(await compressed.arrayBuffer())), readFileSync(join(repo, 'mobile-client/dist/assets', name)));
+  const conditional = await get({ 'accept-encoding': 'gzip', 'if-none-match': compressed.headers.get('etag') });
+  assert.equal(conditional.status, 304);
+  assert.equal(conditional.body, null);
+  assert.match(conditional.headers.get('cache-control'), /immutable/);
+});
+
+test('手机路由、绑定票和登录 next 保留查询串和片段', () => {
+  for (const [path, route] of [['/sales/m', 'home'], [homePath, 'home'], [homePath + 'login?n=1', 'login'],
+    [homePath + 'bind-feishu?ticket=x', 'bind'], [homePath + 'later', 'missing']]) assert.equal(parseRoute(path), route);
+  const target = homePath + 'later?q=a%26b#notes';
+  assert.equal(new URL(loginPath(target), origin).searchParams.get('next'), target);
+  for (const provider of ['wecom', 'feishu']) {
+    const start = new URL(authStart(provider, target), origin);
+    assert.equal(start.pathname, '/sales/m-api/auth/' + provider + '/start');
+    assert.equal(start.searchParams.get('next'), target);
+    assert.equal(start.searchParams.get('purpose'), provider === 'feishu' ? 'boss' : null);
+  }
+  assert.equal(new URL(authStart('bind', '+&='), origin).searchParams.get('ticket'), '+&=');
+  for (const invalid of ['https://other.invalid/', '//other.invalid', '/sales/m/../outside', homePath + 'login']) {
+    assert.equal(returnPath(invalid), homePath);
+  }
+  assert.equal(returnPath(homePath + '?code=x&ticket=y&q=1#top'), homePath + '?q=1#top');
+});
+
+test('存储与毫秒到期边界，损坏记录视为未登录', () => {
+  let time = 1999;
+  const { session, values } = memorySession(() => time);
+  session.save(fixtureSession);
+  assert.deepEqual(session.read(), fixtureSession);
+  assert.deepEqual([...values.keys()], [sessionKey]);
+  time++;
+  assert.equal(session.read(), null);
+  assert.equal(values.size, 0);
+  values.set(sessionKey, '{');
+  assert.equal(session.read(), null);
+});
+
+test('换码仅发送 code，成功后保存会话并替换当前历史记录', async () => {
+  const { session } = memorySession();
+  const url = new URL(homePath + 'entry?q=1&code=single#part', origin);
+  const request = createApi({ session, fetchImpl: async (path, init) => {
+    assert.equal(path, '/sales/m-api/auth/exchange');
+    assert.equal(init.method, 'POST');
+    assert.equal(init.headers.get('authorization'), null);
+    assert.equal(init.headers.get('content-type'), 'application/json');
+    assert.deepEqual(JSON.parse(init.body), { code: 'single' });
+    return Response.json(fixtureSession);
+  } });
+  const replacements = [];
+  const options = { url, session, request, history: { replaceState: (...args) => replacements.push(args) } };
+  assert.equal(await exchangeCode(options), true);
+  assert.deepEqual(session.read(), fixtureSession);
+  assert.deepEqual(replacements, [[null, '', homePath + 'entry?q=1#part']]);
+  assert.equal(await exchangeCode(options), false);
+});
+
+test('401 与撤权清会话并保留 next，功能范围 403 保留会话', async () => {
+  const current = homePath + 'later?owner=self#last';
+  for (const [status, code, revoked] of [[401, 'MOBILE_SESSION_INVALID', true], [403, 'MOBILE_BINDING_REVOKED', true],
+    [403, 'MOBILE_BOARD_FORBIDDEN', true], [403, 'MOBILE_SCOPE_FORBIDDEN', false], [403, 'FORBIDDEN_SCOPE', false]]) {
+    const { session } = memorySession();
+    session.save(fixtureSession);
+    let redirect;
+    const request = createApi({ session, onInvalidSession: () => { redirect = loginPath(current); },
+      fetchImpl: async (path, init) => {
+        assert.equal(init.headers.get('authorization'), 'Bearer ' + fixtureSession.token);
+        return Response.json({ code, error: 'fallback' }, { status });
+      } });
+    await assert.rejects(request('/customers'), { status, code, message: errorMessages[code] });
+    if (revoked) {
+      assert.equal(session.read(), null);
+      assert.equal(new URL(redirect, origin).searchParams.get('next'), current);
+    } else {
+      assert.equal(redirect, undefined);
+      assert.deepEqual(session.read(), fixtureSession);
+    }
+  }
+});
+
+test('区分网络故障、超时及页面取消，支持 204 与无业务码的错误', async () => {
+  const { session } = memorySession();
+  const api = fetchImpl => createApi({ session, fetchImpl, timeoutMs: 15 });
+  await assert.rejects(api(() => Promise.reject(new TypeError()))('/test'), { code: 'NETWORK_ERROR' });
+  const waiting = api((path, init) => new Promise((resolve, reject) => {
+    init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
+  }));
+  await assert.rejects(waiting('/test'), { code: 'REQUEST_TIMEOUT' });
+  const page = new AbortController();
+  const pending = waiting('/test', { signal: page.signal });
+  page.abort();
+  await assert.rejects(pending, { code: 'PAGE_LEFT' });
+  assert.equal(await api(() => new Response(null, { status: 204 }))('/auth/logout', { method: 'POST' }), null);
+  await assert.rejects(api(() => Response.json({ error: '提交格式有误' }, { status: 400 }))('/test'), { message: '提交格式有误' });
+});
+
+test('中文提示覆盖认证、手机 API 和侧边栏三份文档的表格及正文错误码', () => {
+  for (const name of ['mobile-auth', 'mobile-api', 'sidebar-coach']) {
+    const doc = readFileSync(join(repo, 'docs/sales-v2-' + name + '.md'), 'utf8');
+    const codes = new Set(doc.match(/\b(?:[A-Z]+(?:_[A-Z]+)+|FORBIDDEN)\b/g));
+    assert.ok(codes.size > 0);
+    for (const code of codes) assert.match(errorMessages[code] || '', /[\u3400-\u9fff]/, name + ': ' + code);
+  }
+});

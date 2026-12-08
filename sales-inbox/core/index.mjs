@@ -103,6 +103,7 @@ import { createPulseDevices } from '../work-pulse-bridge/devices.mjs';
 import { DailyError } from '../sales-daily.mjs';
 import { boardWindow, bossBoardPath, bossSalesPath, createBossBoard, salesBoardProjection } from '../platform/boss-board.mjs';
 import { MOBILE_BEARER_PATTERN } from '../modules/shared/contracts.mjs';
+import { createMobileSpaHandler } from '../modules/mobile-web/spa-handler.mjs';
 import { createWeComContactApi } from '../wecom-contact-api.mjs';
 
 import { buildFirstImportReport, createFirstBackfill } from '../first-backfill.mjs';
@@ -1004,9 +1005,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       intakeAllowed: () => !residentSetting() || intakeEnabled() })],
     ['/sales/team', teamRoutes.handleSalesTeam],
     ['/sales/team-api', teamRoutes.handleSalesTeam],
-    ['/sales/m', config.mobileSpaHandler ?? (() => new Response('<!doctype html><meta charset="utf-8"><title>销售工作台</title>移动工作台尚未启用', {
-      status: 501, headers: { 'content-type': 'text/html; charset=utf-8', 'cache-control': 'no-store' },
-    }))],
+    ['/sales/m', config.mobileSpaHandler ?? createMobileSpaHandler()],
     ['/sales/m-api', config.mobileApiHandler ?? (() => reply(501, { code: 'NOT_IMPLEMENTED', error: '移动业务接口尚未启用' }))],
     ['/sales/team-static', teamRoutes.handleSalesTeam],
     ['/sales/wecom-return', teamRoutes.receiveWecomLogin],

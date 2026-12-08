@@ -91,3 +91,35 @@
 1. 从 `main` 拉出 `refactor/sales-v2`。
 2. B 用单分支 `feat/b-sales-v2` 提一个 PR 合进去。B 负责解决冲突。
 3. 生产环境执行迁移脚本的时间，等前端和联调通过后，由双方一起定。
+
+## F0/F1 实现说明
+
+### 目录与核对
+
+- `mobile-client/src/main.js` 装配路由、会话、API 请求与页面。`router.js` 管理 History API 和 OAuth 跳转，`session.js` 处理会话与换码，`api.js` 和 `errors.js` 处理请求与业务错误，`ui.js` 提供通用组件。`app.css` 沿用 PC 配色，`index.html` 是页面模板。
+- 构建从 `main.js` 递归读取同目录命名导入。每条导入在文件开头单独占一行，例如 `import { createApi } from './api.js';`。模块顶层声明使用不同的名称，以便按依赖顺序拼成一个 IIFE。
+- 在仓库根目录执行 `node scripts/build-mobile-client.mjs`，生成 LF 换行的 `mobile-client/dist/index.html` 和 `dist/assets/app-<hash>.js|css`。JS 和 CSS 各取自身 SHA-256 的前八位。产物随源码入库，`node scripts/build-mobile-client.mjs --check` 按字节核对，不一致退出 1。Linux preflight 执行同一核对。专项测试命令为 `node --test tests/mobile-client.test.mjs`。
+- `sales-inbox/modules/mobile-web/spa-handler.mjs` 在 core 装配时读取一次产物；注入的 `config.mobileSpaHandler` 优先。更新产物后重启 core。缺少产物时入口返回 503。
+
+### 页面与登录
+
+| 页面 | 行为 |
+|---|---|
+| `/sales/m`、`/sales/m/` | 已登录时显示姓名和登出按钮；老板会话显示汇总占位。未登录时把原路径、查询串、片段放入登录页的 `next`。 |
+| `/sales/m/login?next=…` | 企微浏览器自动进入企微 OAuth；其他浏览器显示企微和老板飞书两个入口。`next` 限于站内手机路径，默认回首页。 |
+| `/sales/m/bind-feishu?ticket=…` | 引导员工用飞书确认身份，将 ticket 原值作为单个参数交给飞书绑定入口。缺票时提示重新从企微进入。 |
+| 其他手机路径 | 显示“页面不存在”和回首页按钮。 |
+
+任一落地页带 `code` 时优先 POST JSON 到 `/sales/m-api/auth/exchange`。成功后存会话，使用 `history.replaceState` 移除一次性码，保留其他查询参数和片段。失败时显示原因及重新登录按钮。站内页面链接和浏览器后退都由 History API 处理。
+
+### 会话与错误
+
+- 同一 origin 的 `localStorage['dsh-sales-m:session']` 保存一条 JSON 记录，包含 `token, expiresAt, sessionKind, person: { id, name }`。时间单位为 Unix 毫秒，到达截止时间或记录损坏就清除。已打开的首页也在到期时返回登录页。API 通过 Authorization Bearer 传 token。主动登出调用 `POST /sales/m-api/auth/logout`，清除本机会话；服务端登出未确认时给出提示。
+- 401 的 `MOBILE_SESSION_*` 和 403 的员工、凭据、绑定、岗位、看板撤权会清会话并回到登录页，`next` 保留原页面。功能或数据范围受限（如 `MOBILE_SCOPE_FORBIDDEN`、`FORBIDDEN_SCOPE`）保留会话。换码失败留在错误页，由用户重新发起授权。
+- API 优先按 `code` 显示中文提示，无已知业务码时使用服务端 `error`。网络故障、默认 20 秒的请求超时和离开页面的取消分别处理。页面切换中止旧请求，避免旧响应覆盖当前页面。
+
+### 与网关对齐
+
+页面 GET/HEAD 返回 HTML、`Cache-Control: no-store` 和 `Referrer-Policy: no-referrer`。哈希资源的 200/304 都带 `Cache-Control: public, max-age=31536000, immutable`、弱 ETag 和 `Vary: Accept-Encoding`；压缩与未压缩表示共用该弱 ETag。网关与代理需转发 `If-None-Match`，保留状态码和这些响应头。上线前从公开入口复核 gzip、HEAD、304 与首页刷新。
+
+本地 HTTP 入口在构造 Fetch Request 前检查手机路径。公网网关独立解析原始地址，需由 A 在 URL 归一化前拒绝含 `..`、反斜杠或编码分隔符的手机路径，否则 core 只能看到折叠后的地址。OAuth 还依赖同一公开主机的流程 Cookie、Set-Cookie 和 302/303 Location 透传，飞书 start 与 callback 需落在同一 core 实例。
