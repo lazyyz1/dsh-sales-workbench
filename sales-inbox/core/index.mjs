@@ -49,6 +49,9 @@ import { startAlertDeliveryLoop } from '../modules/evidence-guard/alert-delivery
 import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
 import { createMobileAuthRoutes } from '../modules/auth/mobile-auth-routes.mjs';
 import { createMobileCustomersRoutes, mobileCustomersRouteSpec } from '../modules/mobile-api/customers-routes.mjs';
+import { dealsRouteSpec } from '../modules/mobile-api/deals-route.mjs';
+import { checkPromisesFromRedlines } from '../modules/merge/callbacks.mjs';
+import { createMobileWecomRoutes } from '../modules/merge/wecom-routes.mjs';
 import { createMobileAiBudget } from '../modules/mobile-api/ai-budget.mjs';
 import { createMomentsRoute, momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
 import { coachRouteSpec, createCoachRoute } from '../modules/sidebar/coach-route.mjs';
@@ -849,6 +852,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
   const officeApp = () => getApp() || (oauth && { id: oauth.appId, secret: oauth.appSecret });
   const mobileLogin = createMobileAuthRoutes({ storage, accounts, companyIdentity, settings: oauth, getApp: officeApp, fetchImpl, now });
+  const mobileCustomers = createMobileCustomersRoutes({ storage, mobileAuth: mobileLogin.mobileAuth, deals, now,
+    customerFactsCompact: chatWorkspace.customerFactsCompact, checkPromises: config.checkPromises ?? checkPromisesFromRedlines });
+  const resolveMobileActor = config.resolveMobileActor ?? (request => mobileLogin.mobileAuth(request, { sessionKind: 'boss_feishu' }).actor);
   const journal = config.createWorkJournal?.({ storage, accounts, feishuLogin, companyIdentity, officeConfig: config.office,
     readTargets: () => settings.get('feishuTargets'), feishuApp: officeApp, fetchImpl, modelKey: apiKey,
     clock: { now, date: dateFor, at: dateFor.instant, timezone: profile.timezone, cutoff: () => readProfile().daily.cutoff },
@@ -942,11 +948,11 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const mobileAiBudget = createMobileAiBudget({ storage, mobileAi: config.mobileAi, now });
   const handlers = new Map([
     ...mobileLogin.handlers,
+    ...createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, workbenchOrigin, fetchImpl, now }),
     [coachRouteSpec.path, createCoachRoute({ storage, mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, chatWorkspace,
       loadKnowledge: loadFeishuReplyKnowledge, confirmedBatch: config.confirmedBatch, now, log: row => logger.info?.(row),
       generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) })],
-    [mobileCustomersRouteSpec.path, createMobileCustomersRoutes({ storage, mobileAuth: mobileLogin.mobileAuth,
-      customerFactsCompact: chatWorkspace.customerFactsCompact, deals, checkPromises: config.checkPromises, now })],
+    [mobileCustomersRouteSpec.path, mobileCustomers], [dealsRouteSpec.path, mobileCustomers],
     [momentsRouteSpec.path, createMomentsRoute({ mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget,
       loadKnowledge: loadFeishuReplyKnowledge, readProfile, modelOptions })],
     ['/api/sales/knowledge', () => knowledge()],
@@ -1253,9 +1259,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         if (!MOBILE_BEARER_PATTERN.test(authorization)) return reply(401, { code: 'INVALID_BEARER', error: '移动端登录凭证无效' });
         const unauthorized = () => reply(401, { error: '移动会话无效或已过期', code: 'UNAUTHORIZED' });
         const tenantKey = companyIdentity()?.tenantKey;
-        if (!tenantKey || !config.resolveMobileActor) return unauthorized();
+        if (!tenantKey) return unauthorized();
         try {
-          const actor = await config.resolveMobileActor(request, { tenantKey });
+          const actor = await resolveMobileActor(request, { tenantKey });
           if (!actor?.realActorId || actor.tenantId !== tenantKey) return unauthorized();
           await actor.assertCurrent?.();
           if (!can(actor, 'boss:board') || !can(actor, 'sales:board:read')) {

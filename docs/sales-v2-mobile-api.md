@@ -9,6 +9,20 @@
 | `GET /sales/m-api/customers/:id` | 路径中的客户 ID | `Detail` | 404 `CUSTOMER_NOT_FOUND` |
 | `POST /sales/m-api/customers/:id/crm` | `{version, patch}` | `{version, customer: Card}` | 400 字段或组合无效，404 超出范围，409 版本或业务冲突，413 体积超限 |
 | `POST /sales/m-api/customers/:id/crm/suggestion` | `{version, decision, signature, wakeAt?, dealId?}` | `{version, customer: Card}` | 同上，另有 409 `NO_SUGGESTION / SUGGESTION_CHANGED` |
+| `POST /sales/m-api/customers/:id/deals` | `{version, requestId, amount, paid?, date?, product?}` | `{deal: {id, amount, paid, date, product}, version, customer: Card}` | 400 参数错误，404 客户不可见或不可写，409 版本、幂等键冲突或未迁移，413 正文超限 |
+| `GET /sales/m-api/wecom/jssdk-sign` | `url`，当前企微页面的完整 HTTPS URL，去除片段后作为一个查询参数编码 | `{corpId, agentId, timestamp, nonceStr, signature, agentSignature}` | 400 URL 无效，401/403 会话或绑定无效，502 企微请求失败，503 公开地址未配置 |
+
+### 手机成交登记
+
+先向 `/deals` 登记成交。服务端在同一事务内确认成交、把 crmV2 更新为 `won` 并保存回执。成功即可进入交接草稿，无需再向 `/crm` 传 `dealId`。
+
+- `version` 取客户详情版本。`requestId` 必填，限 1–128 个 ASCII 字母、数字、下划线或短横线。新键遇到旧版本返回 409 `VERSION_CONFLICT`，顶层含当前 `version`。
+- `amount` 为正数，单位元。金额与收款均沿用 PC 的小数校验（最多两位），收款不得超过成交金额。`paid` 默认为 0。`date` 省略时取上海当天，显式日期为有效的 `YYYY-MM-DD` 且不得晚于当天。`product` 默认空串，按 PC 规则整理空白并截至 40 个字符。
+- 在仍有读写权限的前提下，同一客户、同一键和相同成交字段重试返回首次的成交、客户卡和版本，跨日重试沿用首次成交日期。同键提交不同的有效成交字段返回 409 `DEAL_REQUEST_CONFLICT`。
+
+### 企微 JS-SDK 签名
+
+`url` 必须位于工作台公开 origin 的 `/sales/m` 或其子路径。保留原始查询串的顺序和转义。签名返回的 `timestamp` 以秒为单位，两种签名共用 `timestamp` 和 `nonceStr`。服务端从会话的已核验绑定确定企业、从工作台配置确定应用，获取票据前和返回结果前复核授权。调用者不传 `corpId` 或 `agentId`。无效地址返回 `INVALID_ARGUMENT`，会话错误沿用手机会话码，验权期间撤权返回 `FORBIDDEN`，企微失败返回 `WECOM_UPSTREAM_ERROR`，公开地址缺失返回 `WECOM_UNCONFIGURED`。
 
 ## 列表与翻页
 
@@ -60,7 +74,7 @@
   - `customerVersion, customerName, owner: {id, name}, tags, grade: {grade, decayed}`。标签与评级沿用 CRM 卡片展示口径。
   - `deals: [{id, product, amount}]` 包含该客户所有已确认成交，金额单位为元。无记录时返回 `deals: [], dealMissing: true`，有记录时为 `false`。
   - `promises, notes, timeline, redlineHits`。时间线沿用客户详情的 `{type, at, text, actor}` 与脱敏规则，只取最近 10 条有效且未撤销的事件。
-- 开发 A 可在核心装配时注入 `config.checkPromises(promises, context)`。上下文含 `customerId, customerVersion, ownerId, corpId, actorId`。返回或异步返回 `[{index, rule, level}]`，`index` 为从 0 开始的承诺序号，`rule / level` 为字符串。默认返回空数组；命中结果随该版本保存。
+- 核心默认逐条调用 A 的 `scanTextRedlines`。命中时将 `{index, rule: category, level}` 写入该版草稿的 `redlineHits`，`index` 从 0 开始，P0 映射为 `block`，P1 映射为 `warn`。无命中时为空数组。显式注入的 `config.checkPromises(promises, context)` 优先，可同步或异步返回同样的数组。上下文含 `customerId, customerVersion, ownerId, corpId, actorId`。
 - GET 按当前客户读权限和企微主体授权，客户阶段变化后仍可查历史。这是为二期 AM 接收预留的读取口，本期调用仍需销售企微会话。
 
 ## M5 朋友圈文案草稿

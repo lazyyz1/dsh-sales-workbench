@@ -1,6 +1,8 @@
 import { bossBoardPath, bossSalesPath } from '../platform/boss-board.mjs';
 import { mobileAuthRouteSpecs } from '../modules/auth/mobile-auth-routes.mjs';
 import { mobileCustomersRouteSpec } from '../modules/mobile-api/customers-routes.mjs';
+import { dealsRouteSpec } from '../modules/mobile-api/deals-route.mjs';
+import { wecomRouteSpecs } from '../modules/merge/wecom-routes.mjs';
 import { momentsRouteSpec } from '../modules/mobile-api/moments-routes.mjs';
 import { coachRouteSpec } from '../modules/sidebar/coach-route.mjs';
 
@@ -35,6 +37,8 @@ export const routeSpecs = [
   local('/api/lead', 'worker'),
   local('/team', 'team'),
   ...mobileAuthRouteSpecs,
+  ...wecomRouteSpecs,
+  dealsRouteSpec,
   mobileCustomersRouteSpec,
   momentsRouteSpec,
   coachRouteSpec,
@@ -50,6 +54,6 @@ export const routeSpecs = [
 ];
 
 export function routeFor(path) {
-  const matches = route => path === route.path || route.kind === 'prefix' && path.startsWith(route.path + '/');
+  const matches = route => path === route.path || route.matcher?.test(path) || route.kind === 'prefix' && path.startsWith(route.path + '/');
   return routeSpecs.find(matches);
 }

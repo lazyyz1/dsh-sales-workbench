@@ -30,7 +30,7 @@ export function mobileAuth(request, { sessions, sessionKind }) {
   return current;
 }
 
-function redirect(status, location) {
+export function redirect(status, location) {
   return new Response(null, { status, headers: { location, 'cache-control': 'no-store', 'referrer-policy': 'no-referrer' } });
 }
 
@@ -38,7 +38,7 @@ function flowHeader(value, age, secure) {
   return flowCookie + '=' + value + '; Path=' + feishu + '; HttpOnly; SameSite=Lax; Max-Age=' + age + (secure ? '; Secure' : '');
 }
 
-function failure(status) {
+export function failure(status) {
   const response = reply(status, '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>手机登录</title>' +
     '<p>未能完成手机登录。请返回工作台重新发起授权。</p></html>', 'text/html; charset=utf-8');
   response.headers.set('content-security-policy', "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
@@ -144,6 +144,7 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
     }
   }
   return { handlers: [...paths.keys()].map(path => [path, handle]),
+    startWecomFlow: once.startWecomFlow, consumeWecomFlow: once.consumeWecomFlow,
     issueExchangeCode: once.issueExchangeCode, issueBindTicket: once.issueBindTicket,
     mobileAuth: (request, { sessionKind } = {}) => mobileAuth(request, { sessions, sessionKind }) };
 }

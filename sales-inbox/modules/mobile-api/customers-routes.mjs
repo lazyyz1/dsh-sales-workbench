@@ -9,6 +9,7 @@ import { crmStages, sabcGrades, sabcGradeView } from '../crm-v2/legacy-mapping.m
 import { bucketCounts, bucketOrder, crmCardView } from '../crm-v2/view.mjs';
 import { authorizeWrite, inScope, invalid, jsonBody, missing, object, parameters, salesRoute, timeline, versionConflict, wrongMethod } from './shared.mjs';
 import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
+import { createDealRegistration } from './deals-route.mjs';
 
 const root = '/sales/m-api/customers';
 export const mobileCustomersRouteSpec = { path: root, kind: 'prefix', transport: 'web', access: 'team', bodyLimit: handoffBodyLimit };
@@ -62,6 +63,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
   const cursors = createCursors(storage);
   const command = createCrmCommand({ storage, now });
   const card = lead => crmCardView(lead, customerFactsCompact(lead), { now: now() });
+  const registerDeal = createDealRegistration({ storage, command, card, now });
 
   function list(params, identity) {
     const { bucket, stage, grade, q, limit, cursor, asOf: requested } = listQuery(params);
@@ -133,9 +135,13 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
   return salesRoute(mobileAuth, async (request, identity, { pathname, searchParams }) => {
     if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
     const suffix = pathname.slice(root.length);
-    const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/suggestion)?|\/handoffs)?$/.exec(suffix);
+    const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/suggestion)?|\/handoffs|\/deals)?$/.exec(suffix);
     if (suffix && !route) throw missing();
     const mutation = route?.[2];
+    if (mutation === '/deals') {
+      parameters(searchParams, []);
+      return registerDeal(request, route[1], identity);
+    }
     if (mutation === '/handoffs') {
       parameters(searchParams, []);
       return handoffs(request, route[1], identity);

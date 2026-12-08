@@ -132,5 +132,5 @@ export function createCustomerDeals({ storage, now = Date.now, dateFor, ErrorTyp
     return { id, ...next };
   }
 
-  return { all, get, forLead, latestConfirmed, summary, suggest, evidenceMatch, pending, recent, confirm, add, dismiss, revoke };
+  return { all, get, forLead, latestConfirmed, summary, suggest, evidenceMatch, pending, recent, details, confirm, add, dismiss, revoke };
 }

@@ -1,0 +1,293 @@
+import assert from 'node:assert/strict';
+import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { DatabaseSync } from 'node:sqlite';
+import test from 'node:test';
+import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
+import { routeFor } from '../sales-inbox/core/routes.mjs';
+import { legacyToCrmV2 } from '../sales-inbox/modules/crm-v2/legacy-mapping.mjs';
+import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
+import { checkPromisesFromRedlines, confirmedBatchFromEvidence } from '../sales-inbox/modules/merge/callbacks.mjs';
+import { can } from '../sales-inbox/platform/authorization.mjs';
+import { bossSalesPath } from '../sales-inbox/platform/boss-board.mjs';
+import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
+import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
+
+const origin = 'https://mobile.example';
+const api = '/sales/m-api';
+const auth = api + '/auth/';
+const corpId = 'wwMerge', userId = 'wx-member', tenantKey = 'tenant';
+const appId = 'cli_mergeglue', next = '/sales/m/inbox?tab=open#latest';
+
+function fixture(t, overrides = {}) {
+  const folder = mkdtempSync(join(tmpdir(), 'merge-glue-'));
+  const write = (file, data) => writeFileSync(join(folder, file), JSON.stringify(data));
+  write('wecom-sync.config.json', { corpId });
+  write('sales-wecom-login.json', { agentId: '100001', agentSecret: 'local-fixture-only' });
+  let time = Date.parse('2026-12-08T17:00:00Z');
+  const now = () => time;
+  let storage = initializeWorkbench(folder);
+  const accounts = createSalesAccounts({ storage, now });
+  const person = accounts.directory.login({ appId, tenantKey, openId: 'ou_merge', userId: 'employee', name: '测试销售' });
+  const member = { corpId, userId };
+  const calls = [];
+  const network = {};
+  const options = { dataDir: folder, clock: { now }, config: { workerHome: folder, archiveHome: folder, platform: 'linux',
+    publicOrigin: origin, company: { tenantKey }, syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32) },
+    office: { employeeRoles: { [person.id]: { boss: 'boss', sales: 'sales' } } },
+    feishuOAuth: { appId, appSecret: 'local-test-secret', mobileRedirect: origin + auth + 'feishu/callback',
+      redirectUrl: origin + '/sales/feishu-return' }, ...overrides },
+    async fetch(resource) {
+      const path = new URL(resource).pathname;
+      calls.push(path);
+      assert.equal(storage.read(db => db.isTransaction), false);
+      if (network[path]) return network[path]();
+      const result = { '/cgi-bin/gettoken': { access_token: 'fake-token' }, '/cgi-bin/auth/getuserinfo': { userid: userId },
+        '/cgi-bin/get_jsapi_ticket': { ticket: 'corp-ticket' }, '/cgi-bin/ticket/get': { ticket: 'agent-ticket' },
+        '/open-apis/authen/v2/oauth/token': { code: 0, access_token: 'fake-feishu' },
+        '/open-apis/authen/v1/user_info': { code: 0, data: { tenant_key: tenantKey, open_id: 'ou_merge', user_id: 'employee' } } }[path];
+      assert.ok(result, path);
+      return Response.json(result);
+    } };
+  let core = createWorkbenchCore(options);
+  storage = initializeWorkbench(folder);
+  t.after(async () => { await core.stop(); storage.close(); rmSync(folder, { force: true, recursive: true }); });
+  async function http(path, { token, cookie, body } = {}) {
+    const url = new URL(path, origin);
+    const request = new Request(url, { method: body ? 'POST' : 'GET', body: body && JSON.stringify(body),
+      headers: { ...(token && { authorization: 'Bearer ' + token }), ...(cookie && { cookie }), 'content-type': 'application/json' } });
+    const result = await core.routes.get(routeFor(url.pathname).path)(request);
+    assert.equal(result.headers.get('cache-control'), 'no-store');
+    return result;
+  }
+  async function start(provider = 'wecom', params = { next }) {
+    const res = await http(auth + provider + '/start?' + new URLSearchParams(params));
+    assert.equal(res.status, 302);
+    const url = new URL(res.headers.get('location'));
+    const header = res.headers.get('set-cookie');
+    assert.ok(header.includes('Path=' + auth + provider + '; HttpOnly; SameSite=Lax; Max-Age=300; Secure'));
+    if (provider === 'wecom') {
+      assert.ok(header.startsWith('sales_mobile_wecom_flow='));
+      assert.equal(url.searchParams.get('redirect_uri'), origin + auth + 'wecom/callback');
+    }
+    return { provider, state: url.searchParams.get('state'), cookie: header.split(';')[0] };
+  }
+  const finish = ({ provider, state, cookie }) => http(auth + provider + '/callback?' + new URLSearchParams({ state, code: 'mock' }), { cookie });
+  const exchange = async code => {
+    const res = await http(auth + 'exchange', { body: { code } });
+    assert.equal(res.status, 200);
+    return res.json();
+  };
+  const token = async (sessionKind = 'sales_wecom') => (await exchange(core.mobileLogin.issueExchangeCode({ personId: person.id,
+    sessionKind, ...(sessionKind === 'sales_wecom' && member) }))).token;
+  return { http, start, finish, exchange, token, accounts, storage, person, calls, network,
+    bind: () => accounts.directory.bind(person.id, member), advance: ms => { time += ms; },
+    get core() { return core; }, async restart() {
+      await core.stop();
+      core = createWorkbenchCore(options);
+      storage = initializeWorkbench(folder);
+    } };
+}
+
+async function loginError(res, status) {
+  assert.equal(res.status, status);
+  assert.equal(res.headers.get('content-security-policy'), "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
+  assert.match(await res.text(), /返回工作台/);
+}
+
+test('企微已绑定员工可跨实例回调并换码；错配、缺 Cookie、重放、过期均被拒', async t => {
+  const f = fixture(t);
+  f.bind();
+  const flow = await f.start();
+  await loginError(await f.finish({ ...flow, state: 'mismatch' }), 400);
+  await loginError(await f.finish({ ...flow, cookie: '' }), 400);
+  assert.equal(f.calls.length, 0);
+  await f.restart();
+  const results = await Promise.all([f.finish(flow), f.finish(flow)]);
+  assert.deepEqual(results.map(r => r.status).sort(), [303, 400]);
+  const res = results.find(r => r.status === 303);
+  assert.match(res.headers.get('set-cookie'), /Max-Age=0/);
+  const destination = new URL(res.headers.get('location'), origin);
+  const session = await f.exchange(destination.searchParams.get('code'));
+  destination.searchParams.delete('code');
+  assert.equal(destination.href, origin + next);
+  assert.equal(session.sessionKind, 'sales_wecom');
+  assert.equal(session.person.id, f.person.id);
+  assert.match(session.token, /^dsh_m_/);
+  const expired = await f.start();
+  f.advance(300_000);
+  await loginError(await f.finish(expired), 400);
+  assert.deepEqual(f.calls, ['/cgi-bin/gettoken', '/cgi-bin/auth/getuserinfo']);
+  const late = await f.start();
+  f.network['/cgi-bin/auth/getuserinfo'] = () => {
+    f.advance(300_000);
+    return Response.json({ userid: userId });
+  };
+  await loginError(await f.finish(late), 410);
+  const cancelled = await f.start();
+  await loginError(await f.http(auth + 'wecom/callback?error=denied&state=' + cancelled.state, { cookie: cancelled.cookie }), 400);
+  await loginError(await f.finish(cancelled), 400);
+});
+
+test('企微绑定票可由飞书绑定回调消费并换出销售会话', async t => {
+  const f = fixture(t);
+  const response = await f.finish(await f.start());
+  assert.equal(response.status, 303);
+  const redirect = new URL(response.headers.get('location'), origin);
+  assert.equal(redirect.pathname, '/sales/m/bind-feishu');
+  const ticket = redirect.searchParams.get('ticket');
+  const completed = await f.finish(await f.start('feishu', { purpose: 'bind', ticket }));
+  assert.equal(completed.status, 303);
+  const code = new URL(completed.headers.get('location'), origin).searchParams.get('code');
+  assert.equal((await f.exchange(code)).sessionKind, 'sales_wecom');
+  await loginError(await f.http(auth + 'feishu/start?purpose=bind&ticket=' + ticket), 401);
+});
+
+test('未核验与解绑均不发交换码；公开地址缺失与企微故障返回中文错误页', async t => {
+  const f = fixture(t);
+  f.bind();
+  for (const sql of ["binding_status='pending-verify'", "status='unbound'"]) {
+    f.storage.transaction(() => f.storage.read(db => db.exec('UPDATE employee_wecom_accounts SET ' + sql)));
+    const res = await f.finish(await f.start());
+    assert.equal(res.status, 303);
+    assert.match(res.headers.get('location'), /^\/sales\/m\/bind-feishu\?ticket=/);
+  }
+  assert.equal(f.storage.read(db => db.prepare("SELECT count(*) AS n FROM mobile_one_time WHERE kind='exchange'").get().n), 0);
+  f.network['/cgi-bin/auth/getuserinfo'] = () => { throw new TypeError('offline'); };
+  await loginError(await f.finish(await f.start()), 502);
+  await loginError(await fixture(t, { publicOrigin: undefined }).http(auth + 'wecom/start'), 503);
+});
+
+test('成交事务返回首次卡片，复核权限、版本和金额；默认红线随交接草稿保存', async t => {
+  const f = fixture(t);
+  f.bind();
+  const token = await f.token();
+  const lead = { id: 'local', name: '客户', stage: '已跟进', owner: { id: f.person.id }, wecom: { corpId }, events: [] };
+  lead.crmV2 = legacyToCrmV2({ lead, today: '2026-12-09' }).crmV2;
+  const { version } = f.storage.insertCustomer(lead);
+  const root = api + '/customers/local';
+  const spec = routeFor(root + '/deals');
+  assert.equal(spec.path, api + '/customers/:id/deals');
+  assert.equal(spec.bodyLimit, 16384);
+  const body = { version, requestId: 'receipt', amount: '1,020.50', paid: 120, product: ' 课程 ' };
+  const send = (changes = {}, id = 'local', session = token) =>
+    f.http(api + '/customers/' + id + '/deals', { token: session, body: { ...body, ...changes } });
+  for (const changes of [{ paid: 9999 }, { requestId: null }, { requestId: undefined }, { amount: 0 }, { date: '2026-12-10' }]) {
+    assert.equal((await send(changes)).status, 400);
+  }
+  const stale = await send({ version: version + 1 });
+  assert.equal(stale.status, 409);
+  assert.deepEqual(await stale.json(), { code: 'VERSION_CONFLICT', error: '客户已被更新，请刷新', version });
+  assert.equal((await send({}, 'absent')).status, 404);
+  assert.equal((await send({}, 'local', await f.token('boss_feishu'))).status, 403);
+  f.storage.insertCustomer({ ...lead, id: 'foreign', wecom: { corpId: 'other' } });
+  assert.equal((await (await send({}, 'foreign')).json()).code, 'CUSTOMER_NOT_FOUND');
+  f.storage.insertCustomer({ ...lead, id: 'legacy', crmV2: undefined });
+  assert.equal((await send({}, 'legacy')).status, 409);
+  assert.equal(f.storage.doc('customer-deals').entries().length, 0);
+  const first = await send();
+  assert.equal(first.status, 200);
+  const result = await first.json();
+  assert.deepEqual(result.deal, { id: result.deal.id, amount: 1020.5, paid: 120, date: '2026-12-09', product: '课程' });
+  assert.equal(result.customer.stage, 'won');
+  assert.equal(result.version, version + 1);
+  assert.equal(f.storage.getCustomer('local').body.crmV2.audit[0].source, 'deal');
+  const draft = await f.http(root + '/handoffs', { token, body: { customerVersion: result.version, idempotencyKey: 'draft',
+    promises: ['不能包过', '包过', '滚蛋'] } });
+  assert.equal(draft.status, 201);
+  assert.deepEqual((await draft.json()).body.redlineHits, [
+    { index: 1, rule: 'illegal_promise', level: 'block' }, { index: 2, rule: 'service_attitude', level: 'warn' }]);
+  f.storage.updateCustomer('local', row => ({ ...row, name: '更新后的名字' }));
+  f.advance(86400000);
+  const retry = await f.http(root + '/deals', { body, token: await f.token() });
+  assert.deepEqual(await retry.json(), result);
+  assert.equal(f.storage.doc('customer-deals').entries().length, 1);
+  assert.equal((await send({ amount: 999 }, 'local', await f.token())).status, 409);
+  f.storage.updateCustomer('local', row => ({ ...row, owner: { id: 'someone-else' } }));
+  assert.equal((await send({}, 'local', await f.token())).status, 404);
+});
+
+test('老板使用 B 会话进入销售看板，沿用租户、权限和撤权检查', async t => {
+  const f = fixture(t);
+  f.bind();
+  const boss = await f.token('boss_feishu');
+  const resolve = token => f.core.bossBoardHost.resolveTeamActor(new Request(origin + bossSalesPath,
+    { headers: { authorization: 'Bearer ' + token } }));
+  const actor = await resolve(boss);
+  assert.equal(actor.realActorId, f.person.id);
+  assert.equal(actor.tenantId, tenantKey);
+  assert.ok(can(actor, 'boss:board') && can(actor, 'sales:board:read'));
+  actor.assertCurrent();
+  assert.equal((await resolve(await f.token())).status, 403);
+  await f.http(auth + 'logout', { token: boss, body: {} });
+  assert.throws(() => actor.assertCurrent(), { status: 401 });
+  assert.equal((await resolve(boss)).status, 401);
+});
+
+test('JS-SDK 签名复用双票据并拦截签名期间撤权，错误分为输入、会话和上游', async t => {
+  const f = fixture(t);
+  f.bind();
+  const token = await f.token();
+  const page = origin + next.split('#')[0];
+  const sign = (url, session) => f.http(api + '/wecom/jssdk-sign?' + new URLSearchParams({ url }), { token: session });
+  assert.equal((await sign(page)).status, 401);
+  assert.equal((await sign(page, await f.token('boss_feishu'))).status, 403);
+  for (const invalid of [page + '#hash', 'https://other.test/sales/m/', origin + '/sales/team']) {
+    assert.equal((await sign(invalid, token)).status, 400);
+  }
+  const res = await sign(page, token);
+  assert.equal(res.status, 200);
+  const signed = await res.json();
+  assert.equal(signed.corpId, corpId);
+  assert.equal(signed.agentId, '100001');
+  for (const name of ['signature', 'agentSignature']) assert.match(signed[name], /^[a-f0-9]{40}$/);
+  assert.equal((await sign(page, token)).status, 200);
+  assert.equal(f.calls.length, 3);
+  f.advance(7200000);
+  f.network['/cgi-bin/get_jsapi_ticket'] = () => Response.json({ errcode: 42 });
+  assert.equal((await sign(page, token)).status, 502);
+  f.network['/cgi-bin/get_jsapi_ticket'] = async () => {
+    await f.http(auth + 'logout', { token, body: {} });
+    return Response.json({ ticket: 'late' });
+  };
+  assert.equal((await sign(page, token)).status, 403);
+});
+
+test('证据批次按卡片主体和回执顺序拼接，空批次及预期拒绝均返回 null', () => {
+  const input = { personId: 'staff', customerId: 'card', batchId: 'batch' };
+  let rows = [{ direction: 'incoming', content: '问题' }, { direction: 'outgoing', content: '答复' }];
+  const store = { getCustomer(id) { assert.equal(id, input.customerId); return { body: { wecom: { corpId } } }; },
+    getConfirmedBatch(options) {
+      assert.deepEqual(options, { tenantKey, corpId, customerId: 'card', batchId: 'batch' });
+      if (rows instanceof Error) throw rows;
+      return rows;
+    } };
+  const read = confirmedBatchFromEvidence(store, { tenantKey });
+  assert.deepEqual(read(input), { text: '客户：问题\n我方：答复' });
+  for (rows of [null, [], ...[400, 403].map(status => Object.assign(new Error(), { status }))]) assert.equal(read(input), null);
+  rows = Object.assign(new Error(), { status: 500 });
+  assert.throws(() => read(input), { status: 500 });
+  assert.deepEqual(checkPromisesFromRedlines(['普通承诺']), []);
+});
+
+test('A 的 SQLite 证据库按保存的消息顺序读取，撤销后同一批次不可用', t => {
+  const db = new DatabaseSync(':memory:');
+  t.after(() => db.close());
+  const store = createEvidenceStore(db);
+  const customerId = weComCustomerId(corpId, 'external');
+  const input = { personId: 'sales', customerId, batchId: 'ordered' };
+  const scope = { tenantKey, corpId, customerId, batchId: input.batchId };
+  store.appendMessages([
+    { ...scope, id: 'a', source: 'screenshot_vlm', direction: 'outgoing', content: '答复' },
+    { ...scope, id: 'b', source: 'screenshot_vlm', direction: 'incoming', content: '问题' },
+  ]);
+  db.prepare(`INSERT INTO confirmed_screenshot_batches
+    (batch_id, tenant_id, corp_id, customer_id, evidence_ids_json, committed_at) VALUES (?,?,?,?,?,?)`)
+    .run(input.batchId, tenantKey, corpId, customerId, JSON.stringify(['b', 'a']), Date.now());
+  const read = confirmedBatchFromEvidence(store, { tenantKey, getCustomer: () => ({ wecom: { corpId } }) });
+  assert.equal(read(input).text, '客户：问题\n我方：答复');
+  store.revokeByBatchId(scope);
+  assert.equal(read(input), null);
+});

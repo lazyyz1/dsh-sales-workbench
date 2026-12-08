@@ -37,13 +37,13 @@ function invalid(kind) {
 }
 
 export function createOneTime({ storage, accounts, sessions, now = Date.now }) {
-  function save(kind, payload) {
+  function save(kind, payload, ttlMs = 60_000) {
     const secret = randomBytes(32).toString('base64url');
     const at = now();
     storage.read(db => {
       db.prepare('DELETE FROM mobile_one_time WHERE expires_at <= ?').run(at);
       db.prepare('INSERT INTO mobile_one_time (digest, kind, expires_at, payload) VALUES (?, ?, ?, ?)')
-        .run(digest(secret), kind, at + 60_000, JSON.stringify(payload));
+        .run(digest(secret), kind, at + ttlMs, JSON.stringify(payload));
     });
     return secret;
   }
@@ -86,7 +86,20 @@ export function createOneTime({ storage, accounts, sessions, now = Date.now }) {
     return result;
   }
 
-  return { issueExchangeCode, issueBindTicket, exchange,
+  function startWecomFlow(flow, ttlMs) {
+    return storage.transaction(() => save('wecom_flow', flow, ttlMs));
+  }
+
+  function consumeWecomFlow({ state, flowCookie }, origin) {
+    if (!/^[A-Za-z0-9_-]{43}$/.test(flowCookie)) return null;
+    // 错配的 state 不消耗其他浏览器的流程，正确回调仅一个实例能领取。
+    const row = storage.transaction(() => storage.read(db => db.prepare(`DELETE FROM mobile_one_time
+      WHERE kind='wecom_flow' AND digest=? AND expires_at>? AND payload->>'$.state'=? AND payload->>'$.origin'=?
+      RETURNING payload, expires_at`).get(digest(flowCookie), now(), state, origin)));
+    return row ? { ...JSON.parse(row.payload), expiresAt: row.expires_at } : null;
+  }
+
+  return { issueExchangeCode, issueBindTicket, exchange, startWecomFlow, consumeWecomFlow,
     peekBindTicket: ticket => lookup('bind', ticket, false),
     consumeBindTicket: ticket => storage.transaction(() => lookup('bind', ticket, true)) };
 }

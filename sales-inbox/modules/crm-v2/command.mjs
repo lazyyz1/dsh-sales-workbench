@@ -4,7 +4,7 @@
 import { dateInTimezone } from '../../business-clock.mjs';
 import { customerLifecycle, queueLabels } from '../../customer-lifecycle.mjs';
 import { activeStages, crmStages, legacyFieldsFor, legacyGradeEvent, lostReasons } from './legacy-mapping.mjs';
-import { appendAudit } from './sync.mjs';
+import { appendAudit, latestDealState } from './sync.mjs';
 
 export class CrmCommandError extends Error {
   constructor(status, message, code) {
@@ -172,5 +172,13 @@ export function createCrmCommand({ storage, now = Date.now }) {
       return { next, patch, decision, signature };
     });
   }
-  return { apply, resolveSuggestion };
+  function syncRegisteredDeal({ id, expectedVersion, authorize, deals }) {
+    if (!Number.isSafeInteger(expectedVersion)) fail(400, '缺少客户版本，请刷新后重试');
+    return storage.updateCustomer(id, lead => {
+      authorize(lead);
+      if (!lead.crmV2) fail(409, '客户数据还没升级，请稍后再试', 'CRM_NOT_MIGRATED');
+      return latestDealState(lead, deals, now) ?? lead;
+    }, { expectedVersion });
+  }
+  return { apply, resolveSuggestion, syncRegisteredDeal };
 }

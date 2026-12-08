@@ -144,6 +144,11 @@ export function applyDealState(lead, confirmedDeal, { now }) {
 
 export const crmV2MigrationName = 'crm-v2-v1';
 
+// PC 和手机都以最新的已确认成交计算客户状态。
+export function latestDealState(lead, deals, now) {
+  if (lead?.crmV2) return applyDealState(lead, deals.latestConfirmed(lead.id), { now: now() });
+}
+
 /**
  * 装配用：生成注册到 storage.setCustomerWriteHook() 的钩子。
  * 同步出错时不阻断旧写入（旧 PC、日报、采集照常保存），只给 crmV2 打上 needsResync 由迁移/巡检补算。

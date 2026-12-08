@@ -4,7 +4,7 @@
 
 ## 手机 HTTP 契约
 
-四条路由均返回 `Cache-Control: no-store`。飞书错误响应使用固定中文 HTML，CSP 为 `default-src 'none'; base-uri 'none'; frame-ancestors 'none'`。交换与登出的业务错误返回 JSON，包含 `error`，有业务错误码时同时包含 `code`。
+认证路由均返回 `Cache-Control: no-store`。企微和飞书错误响应使用同一固定中文 HTML，CSP 为 `default-src 'none'; base-uri 'none'; frame-ancestors 'none'`。交换与登出的业务错误返回 JSON，包含 `error`，有业务错误码时同时包含 `code`。
 
 | 方法与路径 | 输入 | 成功 | 拒绝 |
 | --- | --- | --- | --- |
@@ -13,16 +13,18 @@
 | `GET /sales/m-api/auth/feishu/start` | `purpose=boss&next=…` 或 `purpose=bind&ticket=…` | 302 到飞书授权页，同时设置流程 Cookie | 400 非法 purpose，401 绑定票无效，429 流程已满，503 配置缺失、回调地址无效或存储只读 |
 | `GET /sales/m-api/auth/feishu/callback` | 飞书的 `state`、授权 `code` 和发起浏览器的流程 Cookie | 303 到站内 `next` 并写入查询参数 `code`。两种 purpose 分别换出 `boss_feishu` 和 `sales_wecom` | 400 流程无效、过期、重复或用户取消，401 绑定票失效，403 租户、人员或岗位核验失败，409 绑定冲突，410 等待飞书期间流程过期，502 飞书接口失败，500 内部异常 |
 
-### 企微 callback 对接（开发 A）
+### 企微网页授权（B 已接入 core）
 
-从当前工作台实例取同步函数 `core.mobileLogin.issueExchangeCode` 和 `core.mobileLogin.issueBindTicket`。两个入口均由 `sales-inbox/modules/auth/one-time.mjs` 的 `createOneTime` 创建，写入该工作台的 SQLite。
+| 方法与路径 | 输入 | 成功响应 | 错误页 |
+| --- | --- | --- | --- |
+| `GET /sales/m-api/auth/wecom/start` | 可选 `next`，默认 `/sales/m/` | 302 到企微授权页并设置流程 Cookie | 400 参数错误，503 公开地址、应用配置缺失或存储只读 |
+| `GET /sales/m-api/auth/wecom/callback` | 企微返回的 `state`、`code` 和发起浏览器的流程 Cookie | 303 并清除 Cookie。已核验员工到 `next`，查询串含一次性交换码 `code`。其他企微成员到 `/sales/m/bind-feishu?ticket=…` | 400 流程错配、过期、已消费或授权取消，403 授权变化，410 交换身份期间过期，500 存储异常，502 企微请求失败，503 服务未配置或只读 |
 
-| 企微回调已核验的信息 | 调用及返回值 | A 的响应 |
-| --- | --- | --- |
-| 企业和成员身份，及属于该员工的 `active + verified` 绑定 | `issueExchangeCode({ personId, sessionKind: 'sales_wecom', bindingId?, corpId?, userId?, next }) → code`。传行 ID 或完整企业、成员 ID 对，同时传入的标识须指向同一行。 | 303 到 `mobileExchangeLocation(next, code)` |
-| 已核实企业和成员身份，尚未绑定员工 | `issueBindTicket({ corpId, userId, next }) → ticket`。标识格式错误抛 400 `BIND_IDENTITY_INVALID`。 | 303 到 `/sales/m/bind-feishu?ticket=` 加 URL 编码的 ticket |
+公开 HTTPS 地址沿用工作台的 `workbenchOrigin()`，依次取网关公开 origin、`config.publicOrigin`、飞书配置的 `publicOrigin`。回调为该地址加 `/sales/m-api/auth/wecom/callback`。企业 ID 来自工作台企微同步配置的 `corpId`，应用凭据取 `login.agentId / login.agentSecret`，只接受这一家企业。
 
-`mobileExchangeLocation` 和 `safeMobileNext` 从 `one-time.mjs` 导入。A 在生成 Location 时使用前者，并设置 `Cache-Control: no-store`。它保留站内查询和片段，替换已有的 `code`。允许的路径以 `/sales/m/` 开头，遇到外部地址、路径双斜杠、反斜杠、目录穿越或编码绕过时回落到 `/sales/m/`。绑定流程从 ticket 取身份和落地页，浏览器提交的同名参数无法覆盖。
+流程 Cookie 为 `sales_mobile_wecom_flow`，属性为 `Path=/sales/m-api/auth/wecom; HttpOnly; SameSite=Lax; Max-Age=300`，HTTPS 时附加 `Secure`。服务端把 Cookie 摘要及流程写入 SQLite 的 `mobile_one_time` 表（`kind=wecom_flow`）。回调在换取企微身份前按 Cookie、state、公开地址及有效期原子消费。共用同一工作台数据库的实例可以分别处理 start 和 callback。网关需在企微授权路径放行请求 Cookie、响应 Set-Cookie（包括清除）以及 302/303 Location。
+
+按 `corpId + userId` 定位绑定行，只有 `active + verified` 才签发销售交换码。手机端用 `POST /sales/m-api/auth/exchange` 换 token。尚无有效绑定时，前端把 ticket 交给飞书的 `start?purpose=bind&ticket=…`。绑定流程从票内读取身份和落地页。`next` 仅允许安全的 `/sales/m/` 站内地址，保留查询串及片段，非法值回落到首页。
 
 `code` 和 `ticket` 均为 32 字节随机数的 base64url 串，有效期 60 秒。SQLite 表 `mobile_one_time` 以 SHA-256 摘要为主键，存类型、到期时间和载荷。工作台重启后仍可在原期限内使用。消费用带类型和截止时间条件的 `DELETE … RETURNING`，新发凭据时清理过期行。
 
@@ -37,6 +39,8 @@
 后续接口调用已绑定工作台实例的 `core.mobileAuth(request, { sessionKind } = {})`，直接返回 `{ person, session, actor }`。独立装配时也可从 `mobile-auth-routes.mjs` 导入 `mobileAuth(request, { sessions, sessionKind })`，传入当前工作台的手机会话服务。该入口只读 Authorization 头，每次调用 `verify`。省略 `sessionKind` 允许两类会话，传入 `'sales_wecom'` 或 `'boss_feishu'` 时，类型不符抛 403 `MOBILE_SESSION_KIND_FORBIDDEN`。
 
 ## 会话接口
+
+`GET /api/boss-board/v1/departments/sales` 支持 B 签发的 `boss_feishu` Bearer。核心按当前公司租户复核员工身份、会话和 `boss:board`、`sales:board:read` 两项权限。无效会话返回 401，岗位或权限被撤销返回 403。显式配置的 `resolveMobileActor` 优先。
 
 从 `sales-inbox/modules/auth/mobile-sessions.mjs` 导入 `createMobileSessions({ storage, accounts, now = Date.now, ttlMs = 43200000 })`。`accounts` 使用同一工作台的 `createSalesAccounts` 实例，沿用该实例的 Office 岗位配置。`ttlMs` 是正整数毫秒数。
 

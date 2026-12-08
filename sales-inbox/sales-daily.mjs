@@ -1,4 +1,4 @@
-import { applyDealState } from './modules/crm-v2/sync.mjs';
+import { latestDealState } from './modules/crm-v2/sync.mjs';
 import { actorId, assertActorCurrent, can, canReadOwner, canWriteOwner, hasAllScope } from './core/authorization.mjs';
 import { RequestError } from './core/request-error.mjs';
 import { createHash, randomUUID } from 'node:crypto';
@@ -264,8 +264,8 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   function syncDealCrm(result) {
     const id = result?.customerId;
     const target = id && loadLeads().find(item => item.id === id);
-    if (target?.crmV2 && applyDealState(target, deals.latestConfirmed(id), { now: now() })) {
-      updateLead(id, current => applyDealState(current, deals.latestConfirmed(id), { now: now() }) ?? current);
+    if (latestDealState(target, deals, now)) {
+      updateLead(id, current => latestDealState(current, deals, now) ?? current);
     }
     return result;
   }
