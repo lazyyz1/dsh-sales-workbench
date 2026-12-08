@@ -28,12 +28,13 @@ export function createSession(storage, now = Date.now) {
 
 export async function exchangeCode({ url, request, session, history, signal }) {
   if (!url.searchParams.has('code')) return false;
+  const code = url.searchParams.get('code');
+  url.searchParams.delete('code');
+  history.replaceState(null, '', url.pathname + url.search + url.hash);
   const data = await request('/auth/exchange', {
-    method: 'POST', json: { code: url.searchParams.get('code') }, authenticated: false, signal,
+    method: 'POST', json: { code }, authenticated: false, signal,
   });
   if (signal?.aborted) return false;
   session.save(data);
-  url.searchParams.delete('code');
-  history.replaceState(null, '', url.pathname + url.search + url.hash);
   return true;
 }

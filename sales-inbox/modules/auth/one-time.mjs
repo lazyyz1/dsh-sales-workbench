@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, randomBytes, timingSafeEqual } from 'node:crypto';
 import { RequestError } from '../../core/request-error.mjs';
 
 const home = '/sales/m/';
@@ -63,9 +63,20 @@ export function createOneTime({ storage, accounts, sessions, now = Date.now }) {
     }));
   }
 
-  function issueBindTicket({ corpId, userId, next }) {
+  function verifyBindGuard(payload, bindGuard) {
+    if (!payload.bindGuardDigest) return;
+    if (typeof bindGuard !== 'string' || !bindGuard) invalid('bind');
+    const actual = Buffer.from(digest(bindGuard), 'hex');
+    const expected = Buffer.from(payload.bindGuardDigest, 'hex');
+    if (actual.length !== expected.length || !timingSafeEqual(actual, expected)) invalid('bind');
+  }
+
+  function issueBindTicket({ corpId, userId, next, bindGuardDigest }) {
     if (!validId(corpId) || !validId(userId)) throw new RequestError(400, '企微身份无效', { code: 'BIND_IDENTITY_INVALID' });
-    return storage.transaction(() => save('bind', { corpId, userId, next: safeMobileNext(next) }));
+    return storage.transaction(() => save('bind', {
+      corpId, userId, next: safeMobileNext(next),
+      ...(typeof bindGuardDigest === 'string' && bindGuardDigest && { bindGuardDigest }),
+    }));
   }
 
   function exchange(code) {
@@ -100,6 +111,14 @@ export function createOneTime({ storage, accounts, sessions, now = Date.now }) {
   }
 
   return { issueExchangeCode, issueBindTicket, exchange, startWecomFlow, consumeWecomFlow,
-    peekBindTicket: ticket => lookup('bind', ticket, false),
-    consumeBindTicket: ticket => storage.transaction(() => lookup('bind', ticket, true)) };
+    peekBindTicket: (ticket, bindGuard) => {
+      const payload = lookup('bind', ticket, false);
+      verifyBindGuard(payload, bindGuard);
+      return payload;
+    },
+    consumeBindTicket: (ticket, bindGuard) => storage.transaction(() => {
+      const payload = lookup('bind', ticket, false);
+      verifyBindGuard(payload, bindGuard);
+      return lookup('bind', ticket, true);
+    }) };
 }

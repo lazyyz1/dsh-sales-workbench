@@ -58,7 +58,7 @@ export function customerPage({ id, request, signal, show, back, person }) {
           list.append(item);
         }
         parts.push(list);
-      } else if (!loaded) parts.push(element('p', '正在读取聊天记录…', 'list-state'));
+      } else if (!loaded && !error) parts.push(element('p', '正在读取聊天记录…', 'list-state'));
       if (error) {
         const retry = actionButton('重试', () => loadEvidence());
         const box = element('div', undefined, 'coverage danger');
@@ -80,7 +80,9 @@ export function customerPage({ id, request, signal, show, back, person }) {
         const now = body.querySelector('.evidence-list');
         if (now && !first && before) window.scrollBy(0, now.scrollHeight - before);
       } catch (error) {
-        if (!signal.aborted && error.code !== 'PAGE_LEFT') render(error);
+        if (signal.aborted || error.code === 'PAGE_LEFT') return;
+        if (customerErrorAction(error) === 'missing') { failure(error); return; }
+        render(error);
       }
     }
     panel.addEventListener('toggle', () => {

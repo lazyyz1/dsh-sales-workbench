@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { cpSync, mkdirSync, mkdtempDisposableSync, readdirSync, readFileSync, writeFileSync } from 'node:fs';
+import { cpSync, mkdirSync, mkdtempDisposableSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -150,7 +150,7 @@ test('页面与资源分开缓存，支持 HEAD、条件请求及启动时快照
     assert.equal(page.status, 200);
     assert.equal(page.headers.get('cache-control'), 'no-store');
     assert.equal(page.headers.get('referrer-policy'), 'no-referrer');
-    assert.match(page.headers.get('content-security-policy'), /script-src 'self';/);
+    assert.match(page.headers.get('content-security-policy'), /script-src 'self' https:\/\/wwcdn\.weixin\.qq\.com/);
     assert.match(await page.text(), /<title>销售工作台<\/title>/);
     assert.equal(read(path, { method: 'HEAD' }).body, null);
   }
@@ -195,6 +195,12 @@ test('原始 HTTP 路径先于 URL 归一化检查，资源白名单、方法及
   assert.equal(page.status, 503);
   assert.match(await page.text(), /移动工作台尚未启用/);
   assert.equal(missing(new Request(origin + homePath, { method: 'HEAD' })).body, null);
+  // 首页引用资源不完整时同样返回 503，不输出坏壳。
+  const partial = buildFixture(t);
+  const firstAsset = readdirSync(join(partial.dist, 'assets')).find(file => file.endsWith('.js'));
+  rmSync(join(partial.dist, 'assets', firstAsset));
+  const broken = createMobileSpaHandler(partial.dist, { warn() {} });
+  assert.equal(broken(new Request(origin + homePath)).status, 503);
 });
 
 test('插件代理透传静态资源 304，gzip 复用弱 ETag', async () => {
@@ -243,7 +249,7 @@ test('存储与毫秒到期边界，损坏记录视为未登录', () => {
   assert.equal(session.read(), null);
 });
 
-test('换码仅发送 code，成功后保存会话并替换当前历史记录', async () => {
+test('换码仅发送 code，成功后保存会话并替换当前历史记录；失败也先清除 URL 中 code', async () => {
   const { session } = memorySession();
   const url = new URL(homePath + 'entry?q=1&code=single#part', origin);
   const request = createApi({ session, fetchImpl: async (path, init) => {
@@ -251,6 +257,7 @@ test('换码仅发送 code，成功后保存会话并替换当前历史记录', 
     assert.equal(init.method, 'POST');
     assert.equal(init.headers.get('authorization'), null);
     assert.equal(init.headers.get('content-type'), 'application/json');
+    assert.equal(init.credentials, 'omit');
     assert.deepEqual(JSON.parse(init.body), { code: 'single' });
     return Response.json(fixtureSession);
   } });
@@ -260,6 +267,14 @@ test('换码仅发送 code，成功后保存会话并替换当前历史记录', 
   assert.deepEqual(session.read(), fixtureSession);
   assert.deepEqual(replacements, [[null, '', homePath + 'entry?q=1#part']]);
   assert.equal(await exchangeCode(options), false);
+
+  // 换码失败时 code 也已被从历史记录清除，且不清空已有有效会话。
+  const failUrl = new URL(homePath + 'entry?code=stale', origin);
+  const failReplacements = [];
+  const failing = createApi({ session, fetchImpl: async () => Promise.reject(new TypeError('offline')) });
+  await assert.rejects(exchangeCode({ url: failUrl, session, request: failing, history: { replaceState: (...a) => failReplacements.push(a) } }), { code: 'NETWORK_ERROR' });
+  assert.deepEqual(failReplacements, [[null, '', homePath + 'entry']]);
+  assert.deepEqual(session.read(), fixtureSession);
 });
 
 test('401 与撤权清会话并保留 next，功能范围 403 保留会话', async () => {
@@ -285,11 +300,20 @@ test('401 与撤权清会话并保留 next，功能范围 403 保留会话', asy
   }
 });
 
-test('区分网络故障、超时及页面取消，支持 204 与无业务码的错误', async () => {
+test('区分网络故障、超时及页面取消，支持 204 与无业务码的错误；无 token 认证请求不发往服务端', async () => {
   const { session } = memorySession();
+  let called = 0;
+  let invalid = 0;
+  const unauthed = createApi({ session, onInvalidSession: () => { invalid += 1; }, fetchImpl: async () => { called += 1; return new Response(); } });
+  await assert.rejects(unauthed('/test'), { status: 401, code: 'MOBILE_SESSION_INVALID' });
+  assert.equal(called, 0);
+  assert.equal(invalid, 1);
+
+  session.save(fixtureSession);
   const api = fetchImpl => createApi({ session, fetchImpl, timeoutMs: 15 });
   await assert.rejects(api(() => Promise.reject(new TypeError()))('/test'), { code: 'NETWORK_ERROR' });
   const waiting = api((path, init) => new Promise((resolve, reject) => {
+    assert.equal(init.credentials, 'omit');
     init.signal.addEventListener('abort', () => reject(init.signal.reason), { once: true });
   }));
   await assert.rejects(waiting('/test'), { code: 'REQUEST_TIMEOUT' });

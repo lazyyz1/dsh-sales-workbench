@@ -204,4 +204,17 @@ test('企微桥接：群聊、无联系人上下文、无权限与发送失败�
     href: 'https://w.test/sales/m/sidebar' });
   await assert.rejects(bridge.sendText('x'), { code: 'WECOM_CALL_FAILED', message: '发送失败：sendChatMessage:fail cancel' });
   assert.equal(wecomFailure({ errMsg: 'x:fail invalid signature' }).code, 'CONFIG_FAILED');
+
+  // 客户资料页入口不提供直接发送能力。
+  const profileBridge = await connectWecom({ ww: fakeWw({ entry: 'contact_profile' }), ...signRequest(), href: 'https://w.test/sales/m/sidebar' });
+  assert.equal(profileBridge.sendText, null);
+
+  // 发送前复核当前外部联系人：切换客户后拒绝发送，不调用 sendChatMessage。
+  let activeUser = 'wmC1';
+  const switchedWw = fakeWw();
+  switchedWw.getCurExternalContact = async () => ({ userId: activeUser });
+  const guardedBridge = await connectWecom({ ww: switchedWw, ...signRequest(), href: 'https://w.test/sales/m/sidebar' });
+  activeUser = 'wmC2';
+  await assert.rejects(guardedBridge.sendText('发给 A 的草稿'), { code: 'CONTACT_CHANGED' });
+  assert.deepEqual(switchedWw.calls.sent, []);
 });

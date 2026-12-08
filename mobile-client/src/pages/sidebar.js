@@ -1,5 +1,6 @@
 import { applyCoachEvent, coachErrorAction, coachLimits, coachRequest, coachSectionLabels, createCoachState, createSseParser, finishCoach, mismatchReasons, screenshotSelectionError } from '../coach-logic.js';
 import { copyDraftText, draftLength } from '../draft-logic.js';
+import { invalidatesSession } from '../errors.js';
 import { actionButton, actionLink, element, emptyState, loading, toast } from '../ui.js';
 import { homePath } from '../router.js';
 import { connectWecom, inWecomClient, loadWecomSdk } from '../wecom.js';
@@ -48,7 +49,7 @@ function sidebarReferences(knowledge, refs) {
   return list;
 }
 
-export function sidebarPage({ request, openStream, signal, show, url }) {
+export function sidebarPage({ request, openStream, session, onInvalidSession, signal, show, url }) {
   show(loading('正在识别当前客户…'));
   let bridge, detail;
 
@@ -124,6 +125,11 @@ export function sidebarPage({ request, openStream, signal, show, url }) {
       }));
     }
 
+    let uploading = false;
+    function syncSubmitState() {
+      submit.disabled = Boolean(running) || uploading || submit.dataset.locked === 'true';
+    }
+
     async function confirmMismatch(result) {
       const dialog = element('dialog');
       dialog.append(element('h2', '确认截图里的客户'),
@@ -136,13 +142,47 @@ export function sidebarPage({ request, openStream, signal, show, url }) {
       actions.append(cancel, ok);
       dialog.append(actions);
       document.body.append(dialog);
+      const closeOnLeave = () => dialog.close();
+      signal.addEventListener('abort', closeOnLeave, { once: true });
       const confirmed = await new Promise(resolve => {
-        dialog.addEventListener('close', () => { dialog.remove(); resolve(dialog.returnValue === 'confirm'); }, { once: true });
+        dialog.addEventListener('close', () => {
+          signal.removeEventListener('abort', closeOnLeave);
+          dialog.remove();
+          resolve(dialog.returnValue === 'confirm');
+        }, { once: true });
         dialog.showModal();
       });
       if (!confirmed || signal.aborted) return null;
       return request('/customers/' + encodeURIComponent(customer.id) + '/screenshots/confirm',
         { method: 'POST', json: { pendingBatchId: result.pendingBatchId }, signal });
+    }
+
+    async function confirmSendDraft(recipient, content) {
+      const dialog = element('dialog', undefined, 'customer-editor');
+      dialog.setAttribute('aria-label', '确认发送到当前聊天');
+      dialog.append(
+        element('h2', '确认发送到当前聊天'),
+        element('p', '将直接发送到「' + (recipient || '当前客户') + '」的单聊会话，发送前请核对收件人与内容：'),
+        element('blockquote', content, 'pre-line'),
+      );
+      const cancel = actionButton('取消', () => dialog.close());
+      const ok = actionButton('确认发送', () => dialog.close('confirm'));
+      ok.classList.add('primary');
+      const actions = element('div', undefined, 'editor-actions');
+      actions.append(cancel, ok);
+      dialog.append(actions);
+      document.body.append(dialog);
+      const closeOnLeave = () => dialog.close();
+      signal.addEventListener('abort', closeOnLeave, { once: true });
+      return new Promise(resolve => {
+        dialog.addEventListener('close', () => {
+          signal.removeEventListener('abort', closeOnLeave);
+          dialog.remove();
+          resolve(dialog.returnValue === 'confirm');
+        }, { once: true });
+        if (typeof dialog.showModal === 'function') dialog.showModal();
+        else resolve(window.confirm('确认直接发送给「' + (recipient || '当前客户') + '」？\n\n' + content));
+      });
     }
 
     picker.addEventListener('change', async () => {
@@ -152,8 +192,10 @@ export function sidebarPage({ request, openStream, signal, show, url }) {
       if (problem) return toast(problem);
       const body = new FormData();
       for (const file of files) body.append('images', file, file.name || 'screenshot');
+      uploading = true;
       pick.disabled = true;
       pick.textContent = '正在识别…';
+      syncSubmitState();
       try {
         let result = await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots',
           { method: 'POST', body, signal, timeoutMs: 90000 });
@@ -165,8 +207,10 @@ export function sidebarPage({ request, openStream, signal, show, url }) {
       } catch (error) {
         if (!signal.aborted) toast(error.message);
       } finally {
+        uploading = false;
         pick.disabled = false;
         pick.textContent = '选截图';
+        syncSubmitState();
       }
     });
 
@@ -213,8 +257,13 @@ export function sidebarPage({ request, openStream, signal, show, url }) {
         if (bridge.sendText) {
           const send = actionButton('发到聊天', async () => {
             send.disabled = true;
-            try { await bridge.sendText(draft.text); toast('已放到聊天输入框，确认后发送'); }
-            catch (error) { toast(error.message); }
+            try {
+              const confirmed = await confirmSendDraft(customer.name, draft.text);
+              if (!confirmed || signal.aborted) return;
+              await bridge.sendText(draft.text);
+              toast('已发送到当前聊天');
+            }
+            catch (error) { if (!signal.aborted) toast(error.message); }
             finally { send.disabled = false; }
           });
           send.classList.add('primary');
@@ -243,22 +292,44 @@ export function sidebarPage({ request, openStream, signal, show, url }) {
 
     async function ask(event) {
       event.preventDefault();
-      if (running) return;
+      if (running || uploading) return;
       const { body, error } = coachRequest({ customerId: customer.id, pastedText: pasted.value, question: question.value,
         batchIds: batches.map(batch => batch.batchId) });
       if (error) return toast(error);
+      const usedToken = session?.read()?.token;
       running = new AbortController();
       const stopOnLeave = () => running?.abort();
       signal.addEventListener('abort', stopOnLeave, { once: true });
-      submit.disabled = true;
+      syncSubmitState();
       stop.hidden = false;
       const state = createCoachState();
       const parser = createSseParser(item => { applyCoachEvent(state, item); renderAnswer(state); });
       renderAnswer(state);
+      let cleared = false;
+      function handleStreamRevocation(code, message) {
+        if (!code) return false;
+        if (invalidatesSession(401, code, '/sidebar/coach') || invalidatesSession(403, code, '/sidebar/coach')) {
+          if (session && usedToken && session.read()?.token === usedToken) {
+            session.clear();
+            onInvalidSession?.(new Error(message));
+          }
+          cleared = true;
+          return true;
+        }
+        if (code === 'CUSTOMER_ACCESS_REVOKED' || code === 'CUSTOMER_NOT_FOUND') {
+          detail = null;
+          unavailable('客户访问权限已变更', message || '当前账号已无权查看该客户，请重新识别。', actionButton('重新识别', start));
+          cleared = true;
+          return true;
+        }
+        return false;
+      }
       try {
         await openStream('/sidebar/coach', { json: body, signal: running.signal, onChunk: chunk => parser.feed(chunk) });
         finishCoach(state);
+        if (state.status === 'error') handleStreamRevocation(state.error?.code, state.error?.message);
       } catch (failure) {
+        if (handleStreamRevocation(failure.code, failure.message)) return;
         if (state.status === 'streaming') {
           state.status = 'error';
           state.error = { code: failure.code, message: failure.code === 'PAGE_LEFT' ? '已停止生成。' : failure.message };
@@ -270,9 +341,9 @@ export function sidebarPage({ request, openStream, signal, show, url }) {
         signal.removeEventListener('abort', stopOnLeave);
         running = null;
         stop.hidden = true;
-        submit.disabled = submit.dataset.locked === 'true';
+        syncSubmitState();
         submit.textContent = '重新生成';
-        if (!signal.aborted) renderAnswer(state);
+        if (!signal.aborted && !cleared) renderAnswer(state);
       }
     }
     form.addEventListener('submit', ask);

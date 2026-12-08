@@ -315,3 +315,20 @@ dialog > .action:last-child { background: var(--primary-bg); color: var(--primar
 .evidence-item.sales .evidence-bubble { border-top-right-radius: 4px; background: var(--accent-soft); }
 .evidence-item.unknown .evidence-bubble { color: var(--muted); }
 .evidence-item small { font-size: 11px; color: var(--subtle); }
+
+/* —— F9 红线处置页：沿用 Harness 浅底卡、红/橙阻断与提醒色、原生弹窗。 —— */
+.redline-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; margin-bottom: 10px; }
+.redline-head h1 { margin: 0; }
+.redline-head small { display: block; margin-top: 2px; color: var(--subtle); font-size: 12px; }
+.redline-list { display: grid; gap: 12px; }
+.redline-card { margin-block: 0; display: grid; gap: 10px; }
+.redline-card-head { justify-content: flex-start; gap: 6px 8px; }
+.redline-card-head small { margin-left: auto; color: var(--subtle); }
+.redline-quote { padding: 10px 12px; border-radius: 12px; font-size: 14px; line-height: 1.5; white-space: pre-wrap; overflow-wrap: anywhere; }
+.redline-card dl { margin: 0; }
+.redline-card .detail-row:last-child { border-bottom: 0; }
+.redline-id { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-variant-numeric: tabular-nums; }
+.redline-actions { padding-top: 4px; }
+.redline-actions .action.primary { flex: 1; }
+.redline-dialog .redline-quote { margin: 8px 0 12px; }
+.redline-dialog label { display: grid; gap: 4px; }

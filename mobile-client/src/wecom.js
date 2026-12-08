@@ -7,6 +7,8 @@ export const wecomSdkUrl = 'https://wwcdn.weixin.qq.com/node/wework/wwopen/js/we
 export const wecomApis = Object.freeze(['getContext', 'getCurExternalContact', 'sendChatMessage']);
 // 能取到外部联系人的入口：单聊工具栏、客户资料页、微信客服工具栏。
 const contactEntries = new Set(['single_chat_tools', 'contact_profile', 'single_kf_tools']);
+// 仅单聊/客服工具栏支持 sendChatMessage；客户资料页只展示复制。
+const sendableEntries = new Set(['single_chat_tools', 'single_kf_tools']);
 
 export class WecomBridgeError extends Error {
   constructor(message, code) {
@@ -77,12 +79,19 @@ export async function connectWecom({ ww, request, href, signal }) {
   let contact;
   try { contact = await ww.getCurExternalContact(); } catch (error) { throw wecomFailure(error, 'getCurExternalContact'); }
   if (!contact?.userId) throw new WecomBridgeError('没有读到当前客户，请重新打开侧边栏。', 'NO_CONTACT_CONTEXT');
+  const canSend = !entry || sendableEntries.has(entry);
   return {
     corpId: first.corpId,
     externalId: contact.userId,
-    async sendText(content) {
+    entry,
+    sendText: canSend ? async content => {
+      let current;
+      try { current = await ww.getCurExternalContact(); } catch (error) { throw wecomFailure(error, 'getCurExternalContact'); }
+      if (!current?.userId || current.userId !== contact.userId) {
+        throw new WecomBridgeError('当前聊天对象已切换，请重新识别客户后再发送。', 'CONTACT_CHANGED');
+      }
       try { await ww.sendChatMessage({ msgtype: 'text', text: { content } }); }
       catch (error) { throw wecomFailure(error, 'sendChatMessage'); }
-    },
+    } : null,
   };
 }

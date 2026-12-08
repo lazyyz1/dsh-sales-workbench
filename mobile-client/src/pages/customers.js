@@ -187,6 +187,8 @@ export function customersPage({ request, signal, show, logout }) {
   }, { passive: true });
   const moments = actionLink('朋友圈文案', homePath + 'moments');
   moments.classList.add('nav-link');
-  show(main, moments);
+  const redline = actionLink('红线处置', homePath + 'redline');
+  redline.classList.add('nav-link');
+  show(main, moments, redline);
   reset(saved);
 }

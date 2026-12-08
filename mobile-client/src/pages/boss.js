@@ -1,6 +1,7 @@
 import { bossAlerts, bossAttendanceLabels, bossAttendanceTone, bossRangeFrom, bossRanges, bossStatusNote, bossTiles, bossWatermark } from '../boss-logic.js';
 import { avatarInitial, avatarTone } from '../customer-presentation.js';
-import { actionButton, element, emptyState, loading } from '../ui.js';
+import { homePath } from '../router.js';
+import { actionButton, actionLink, element, emptyState, loading } from '../ui.js';
 
 // 老板手机端汇总（F7）：时间范围 → 关键数字 → 待关注提醒 → 团队成员。只读，处理动作仍在电脑端老板看板。
 
@@ -46,7 +47,9 @@ function bossAlertRow(alert, names) {
 
 export function bossPage({ bossRequest, person, signal, show, navigate, logout }) {
   const range = bossRangeFrom(location.search);
-  show(loading('正在读取销售汇总…'), logout);
+  const redlineLink = actionLink('红线处置', homePath + 'redline');
+  redlineLink.classList.add('nav-link');
+  show(loading('正在读取销售汇总…'), redlineLink, logout);
 
   function tabs() {
     const nav = element('nav', undefined, 'bucket-tabs');
@@ -64,7 +67,7 @@ export function bossPage({ bossRequest, person, signal, show, navigate, logout }
     const state = emptyState(title, text);
     state.className = 'crm-page boss-page';
     state.append(actionButton('重试', load));
-    show(state, logout);
+    show(state, redlineLink, logout);
   }
 
   function draw(board) {
@@ -115,12 +118,12 @@ export function bossPage({ bossRequest, person, signal, show, navigate, logout }
       team.append(list);
     } else team.append(element('p', '还没有销售成员。', 'list-state'));
     main.append(team);
-    main.append(element('p', '处理提醒、查看明细请在电脑端老板看板。', 'boss-foot'));
-    show(main, logout);
+    main.append(element('p', '红线告警可直接点击下方「红线处置」处理，其他明细请在电脑端老板看板查看。', 'boss-foot'));
+    show(main, redlineLink, logout);
   }
 
   async function load() {
-    show(loading('正在读取销售汇总…'), logout);
+    show(loading('正在读取销售汇总…'), redlineLink, logout);
     try {
       const board = await bossRequest('/departments/sales?' + new URLSearchParams({ range }), { signal });
       if (!signal.aborted) draw(board);

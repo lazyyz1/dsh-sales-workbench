@@ -12,6 +12,7 @@ export function parseRoute(path) {
     case homePath + 'bind-feishu': return 'bind';
     case homePath + 'moments': return 'moments';
     case homePath + 'sidebar': return 'sidebar';
+    case homePath + 'redline': return 'redline';
     default: return 'missing';
   }
 }
@@ -46,6 +47,7 @@ export function createRouter(render) {
     if (!replace && ((from === 'home' && to === 'moments') || (from === 'customer' && path === location.pathname + '/handoff'))) {
       state = { fromDraftParent: true };
     }
+    if (!replace && from === 'home' && to === 'redline') state = { fromRedlineParent: true };
     history[replace ? 'replaceState' : 'pushState'](state, '', path);
     render();
   }
