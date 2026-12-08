@@ -214,12 +214,17 @@ function createEventStream({ session, onInvalidSession, fetchImpl = fetch, idleM
 
 const sessionKey = 'dsh-sales-m:session';
 
-const storageUnavailable = () => Object.assign(new Error('请允许此站点使用浏览器本地存储后刷新。'), { code: 'STORAGE_UNAVAILABLE' });
+const storageUnavailable = (cause) => {
+  // 写满（QuotaExceededError）和被禁用是两种处理办法，提示分开。
+  const full = cause?.name === 'QuotaExceededError' || cause?.code === 22;
+  return Object.assign(new Error(full ? '浏览器存储空间已满，请清理此站点或浏览器缓存后刷新。' : '请允许此站点使用浏览器本地存储后刷新。'),
+    { code: 'STORAGE_UNAVAILABLE', full });
+};
 
 function createSession(storage, now = Date.now) {
   // 浏览器可能在运行中收回站点存储：读写失败统一成 STORAGE_UNAVAILABLE，清除失败不再抛错，错误页才能显示出来。
   const clear = () => { try { storage.removeItem(sessionKey); } catch { /* 存储已不可用，无可清除。 */ } };
-  const getItem = () => { try { return storage.getItem(sessionKey); } catch { throw storageUnavailable(); } };
+  const getItem = () => { try { return storage.getItem(sessionKey); } catch (error) { throw storageUnavailable(error); } };
   function valid(data) {
     return typeof data?.token === 'string' && data.token && Number.isFinite(data.expiresAt) && data.expiresAt > now()
       && ['sales_wecom', 'boss_feishu'].includes(data.sessionKind) && data.person?.id && typeof data.person.name === 'string';
@@ -240,7 +245,7 @@ function createSession(storage, now = Date.now) {
       if (!valid(data)) throw new Error('登录结果无效或已到期，请重新登录。');
       const { token, expiresAt, sessionKind, person } = data;
       try { storage.setItem(sessionKey, JSON.stringify({ token, expiresAt, sessionKind, person: { id: person.id, name: person.name } })); }
-      catch { throw storageUnavailable(); }
+      catch (error) { throw storageUnavailable(error); }
     },
   };
 }
@@ -1129,7 +1134,7 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
   else pageSignal.addEventListener('abort', () => scope.abort(), { once: true });
   // 聊天记录在页面内保留：编辑后重绘详情不重新拉取，也不收起。
   const evidence = createEvidenceList(request, id, signal);
-  let evidenceOpen = false;
+  let evidenceOpen = false, evidencePages = 0;
   // 详情会因编辑等原因整页重绘：加载结果总是画进当前这块面板。
   let evidenceBody = null, renderEvidence = () => {};
   async function loadEvidence() {
@@ -1141,6 +1146,7 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
     try {
       await pending;
       if (signal.aborted) return;
+      evidencePages = Math.max(evidencePages, first ? 1 : evidencePages + 1);
       renderEvidence();
       // 往前补更早的记录时保持当前阅读位置。
       const now = evidenceBody?.querySelector('.evidence-list');
@@ -1353,19 +1359,33 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
     // 问 AI 军师：粘贴聊天或上传截图分析，和企微侧边栏同一套流程。
     const coach = actionLink('问 AI 军师', homePath + 'c/' + encodeURIComponent(id) + '/coach', true);
     // 记下阅读位置，从军师返回时回到原处。
-    coach.addEventListener('click', () => history.replaceState({ ...history.state, detailScrollY: window.scrollY }, ''));
+    // 聊天记录展开着时连同已读页数一起记下：返回后先补回这些页，否则文档变短，滚不回原位。
+    coach.addEventListener('click', () => history.replaceState({ ...history.state, detailScrollY: window.scrollY,
+      detailEvidencePages: evidenceOpen ? evidencePages : 0 }, ''));
     const actions = [coach];
     if (customer.terminalType === 'won') actions.push(actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
     actions.push(menu);
     show(state, ...actions);
     if (restoreY !== null) {
-      window.scrollTo(0, restoreY);
+      const y = restoreY;
       restoreY = null;
+      if (restorePages > 0 && wecom) restoreEvidence(restorePages).then(() => { if (!signal.aborted) window.scrollTo(0, y); });
+      else window.scrollTo(0, y);
+    }
+  }
+  async function restoreEvidence(pages) {
+    // 依次补回离开前已读的页（共用同一次在途请求），失败就停在已有内容上。
+    while (!signal.aborted && evidencePages < pages && (!evidence.state.loaded || evidence.state.nextCursor)) {
+      const before = evidencePages;
+      await loadEvidence();
+      if (evidencePages === before) break;
     }
   }
   let restoreY = Number.isFinite(history.state?.detailScrollY) ? history.state.detailScrollY : null;
+  const restorePages = Number.isInteger(history.state?.detailEvidencePages) ? history.state.detailEvidencePages : 0;
+  if (restorePages > 0) evidenceOpen = true;
   if (restoreY !== null) {
-    const { detailScrollY, ...rest } = history.state;
+    const { detailScrollY, detailEvidencePages, ...rest } = history.state;
     history.replaceState(Object.keys(rest).length ? rest : null, '');
   }
   window.scrollTo(0, 0);
@@ -1803,8 +1823,13 @@ function momentsPage({ request, signal, show, back }) {
 
 const coachLimits = Object.freeze({ pastedText: 6000, question: 300, screenshots: 9,
   screenshotBytes: 10 * 1024 * 1024, screenshotTotalBytes: 30 * 1024 * 1024 });
-// 整个上传请求（含 multipart 分隔与表头）不超过 30 MB：每张预留 1 KB，另留 4 KB 给结尾。
-const screenshotPartOverhead = 1024, screenshotRequestOverhead = 4096;
+// 整个上传请求（含 multipart 分隔与表头）不超过 30 MB。按浏览器实际格式估算：
+// 每张 = 分隔行（边界最长 70 字符）+ Content-Disposition（含文件名的 UTF-8 字节）+ Content-Type + 空行与换行；结尾再加一条结束边界。
+const screenshotBoundaryBytes = 76, screenshotHeaderBytes = 100;
+const utf8Bytes = value => new TextEncoder().encode(String(value || '')).length;
+function screenshotPartOverhead(file) {
+  return screenshotBoundaryBytes + screenshotHeaderBytes + utf8Bytes(file.name || 'screenshot') + utf8Bytes(file.type);
+}
 const coachSectionLabels = Object.freeze({ diagnosis: '诊断', approach: '跟进做法' });
 const screenshotTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const coachLength = value => Array.from(value).length;
@@ -1828,7 +1853,7 @@ function screenshotSelectionError(files) {
   // 部分安卓相册给出空 MIME：放行，由服务端按文件头识别；明确是其他类型（如 HEIC）的才拦下。
   if (list.some(file => file.type && !screenshotTypes.has(file.type))) return '只支持 JPG、PNG、WebP 截图';
   if (list.some(file => file.size > coachLimits.screenshotBytes)) return '单张截图不能超过 10 MB';
-  const total = list.reduce((sum, file) => sum + file.size + screenshotPartOverhead, screenshotRequestOverhead);
+  const total = list.reduce((sum, file) => sum + file.size + screenshotPartOverhead(file), screenshotBoundaryBytes + 4);
   if (total > coachLimits.screenshotTotalBytes) return '截图合计不能超过 30 MB';
   return null;
 }
@@ -2512,9 +2537,10 @@ function bossClockParts(date) {
 function bossWatermark(value, now = new Date()) {
   const at = new Date(value);
   if (!value || Number.isNaN(at.getTime())) return '';
-  const a = bossClockParts(at), b = bossClockParts(now);
+  const a = bossClockParts(at);
   const time = a.hour + ':' + a.minute;
-  const sameDay = a.year === b.year && a.month === b.month && a.day === b.day;
+  // 是否同一业务日按公共业务时钟判断（与客户列表的「今天」同一口径）。
+  const sameDay = dateInTimezone(at) === dateInTimezone(now);
   return (sameDay ? '' : a.month + '/' + a.day + ' ') + time + ' 更新';
 }
 
@@ -3035,14 +3061,14 @@ function startMobile() {
     session.clear();
     onInvalidSession({ message });
   }
-  function storageFailure() {
+  function storageFailure(error) {
     leave();
-    app.replaceChildren(topBar('销售工作台'), emptyState('无法保存登录状态', '请允许此站点使用浏览器本地存储后刷新。'));
+    app.replaceChildren(topBar('销售工作台'), emptyState('无法保存登录状态', error?.message || '请允许此站点使用浏览器本地存储后刷新。'));
   }
   // 页面里异步读会话的地方都走这里：存储失效时换成故障页，而不是留在旧页面上抛错。
   function currentToken() {
     try { return session.read()?.token || null; }
-    catch { storageFailure(); return null; }
+    catch (error) { storageFailure(error); return null; }
   }
   let exchanging = false;
   const request = createApi({ session, onInvalidSession });
@@ -3165,7 +3191,7 @@ function startMobile() {
       home(active, signal, route, url);
     } catch (error) {
       if (signal.aborted) return;
-      if (error.code === 'STORAGE_UNAVAILABLE') return storageFailure();
+      if (error.code === 'STORAGE_UNAVAILABLE') return storageFailure(error);
       // 换码失败时 exchangeCode 已拿掉地址里的 code，已保存的会话不动；由用户显式重登。
       show(emptyState('登录未完成', error.message), actionButton('重新登录', () => navigate(loginPath(currentPath()), true)));
     }

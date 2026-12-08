@@ -32,14 +32,14 @@ function startMobile() {
     session.clear();
     onInvalidSession({ message });
   }
-  function storageFailure() {
+  function storageFailure(error) {
     leave();
-    app.replaceChildren(topBar('销售工作台'), emptyState('无法保存登录状态', '请允许此站点使用浏览器本地存储后刷新。'));
+    app.replaceChildren(topBar('销售工作台'), emptyState('无法保存登录状态', error?.message || '请允许此站点使用浏览器本地存储后刷新。'));
   }
   // 页面里异步读会话的地方都走这里：存储失效时换成故障页，而不是留在旧页面上抛错。
   function currentToken() {
     try { return session.read()?.token || null; }
-    catch { storageFailure(); return null; }
+    catch (error) { storageFailure(error); return null; }
   }
   let exchanging = false;
   const request = createApi({ session, onInvalidSession });
@@ -162,7 +162,7 @@ function startMobile() {
       home(active, signal, route, url);
     } catch (error) {
       if (signal.aborted) return;
-      if (error.code === 'STORAGE_UNAVAILABLE') return storageFailure();
+      if (error.code === 'STORAGE_UNAVAILABLE') return storageFailure(error);
       // 换码失败时 exchangeCode 已拿掉地址里的 code，已保存的会话不动；由用户显式重登。
       show(emptyState('登录未完成', error.message), actionButton('重新登录', () => navigate(loginPath(currentPath()), true)));
     }

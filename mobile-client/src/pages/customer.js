@@ -36,7 +36,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
   else pageSignal.addEventListener('abort', () => scope.abort(), { once: true });
   // 聊天记录在页面内保留：编辑后重绘详情不重新拉取，也不收起。
   const evidence = createEvidenceList(request, id, signal);
-  let evidenceOpen = false;
+  let evidenceOpen = false, evidencePages = 0;
   // 详情会因编辑等原因整页重绘：加载结果总是画进当前这块面板。
   let evidenceBody = null, renderEvidence = () => {};
   async function loadEvidence() {
@@ -48,6 +48,7 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     try {
       await pending;
       if (signal.aborted) return;
+      evidencePages = Math.max(evidencePages, first ? 1 : evidencePages + 1);
       renderEvidence();
       // 往前补更早的记录时保持当前阅读位置。
       const now = evidenceBody?.querySelector('.evidence-list');
@@ -260,19 +261,33 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     // 问 AI 军师：粘贴聊天或上传截图分析，和企微侧边栏同一套流程。
     const coach = actionLink('问 AI 军师', homePath + 'c/' + encodeURIComponent(id) + '/coach', true);
     // 记下阅读位置，从军师返回时回到原处。
-    coach.addEventListener('click', () => history.replaceState({ ...history.state, detailScrollY: window.scrollY }, ''));
+    // 聊天记录展开着时连同已读页数一起记下：返回后先补回这些页，否则文档变短，滚不回原位。
+    coach.addEventListener('click', () => history.replaceState({ ...history.state, detailScrollY: window.scrollY,
+      detailEvidencePages: evidenceOpen ? evidencePages : 0 }, ''));
     const actions = [coach];
     if (customer.terminalType === 'won') actions.push(actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
     actions.push(menu);
     show(state, ...actions);
     if (restoreY !== null) {
-      window.scrollTo(0, restoreY);
+      const y = restoreY;
       restoreY = null;
+      if (restorePages > 0 && wecom) restoreEvidence(restorePages).then(() => { if (!signal.aborted) window.scrollTo(0, y); });
+      else window.scrollTo(0, y);
+    }
+  }
+  async function restoreEvidence(pages) {
+    // 依次补回离开前已读的页（共用同一次在途请求），失败就停在已有内容上。
+    while (!signal.aborted && evidencePages < pages && (!evidence.state.loaded || evidence.state.nextCursor)) {
+      const before = evidencePages;
+      await loadEvidence();
+      if (evidencePages === before) break;
     }
   }
   let restoreY = Number.isFinite(history.state?.detailScrollY) ? history.state.detailScrollY : null;
+  const restorePages = Number.isInteger(history.state?.detailEvidencePages) ? history.state.detailEvidencePages : 0;
+  if (restorePages > 0) evidenceOpen = true;
   if (restoreY !== null) {
-    const { detailScrollY, ...rest } = history.state;
+    const { detailScrollY, detailEvidencePages, ...rest } = history.state;
     history.replaceState(Object.keys(rest).length ? rest : null, '');
   }
   window.scrollTo(0, 0);

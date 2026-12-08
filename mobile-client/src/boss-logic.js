@@ -1,5 +1,6 @@
 // 老板手机端汇总（F7）的纯逻辑：时间范围、指标卡、提醒排序、出勤文案。不依赖 DOM，便于单测。
 // 数据来自 GET /api/boss-board/v1/departments/sales（老板看板同一口径，手机 Bearer 登录）。
+import { dateInTimezone } from '../../sales-inbox/business-clock.mjs';
 
 export const bossRanges = Object.freeze({ today: '今天', week: '本周', month: '本月' });
 
@@ -93,8 +94,9 @@ function bossClockParts(date) {
 export function bossWatermark(value, now = new Date()) {
   const at = new Date(value);
   if (!value || Number.isNaN(at.getTime())) return '';
-  const a = bossClockParts(at), b = bossClockParts(now);
+  const a = bossClockParts(at);
   const time = a.hour + ':' + a.minute;
-  const sameDay = a.year === b.year && a.month === b.month && a.day === b.day;
+  // 是否同一业务日按公共业务时钟判断（与客户列表的「今天」同一口径）。
+  const sameDay = dateInTimezone(at) === dateInTimezone(now);
   return (sameDay ? '' : a.month + '/' + a.day + ' ') + time + ' 更新';
 }

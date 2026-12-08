@@ -1,11 +1,16 @@
 export const sessionKey = 'dsh-sales-m:session';
 
-export const storageUnavailable = () => Object.assign(new Error('请允许此站点使用浏览器本地存储后刷新。'), { code: 'STORAGE_UNAVAILABLE' });
+export const storageUnavailable = (cause) => {
+  // 写满（QuotaExceededError）和被禁用是两种处理办法，提示分开。
+  const full = cause?.name === 'QuotaExceededError' || cause?.code === 22;
+  return Object.assign(new Error(full ? '浏览器存储空间已满，请清理此站点或浏览器缓存后刷新。' : '请允许此站点使用浏览器本地存储后刷新。'),
+    { code: 'STORAGE_UNAVAILABLE', full });
+};
 
 export function createSession(storage, now = Date.now) {
   // 浏览器可能在运行中收回站点存储：读写失败统一成 STORAGE_UNAVAILABLE，清除失败不再抛错，错误页才能显示出来。
   const clear = () => { try { storage.removeItem(sessionKey); } catch { /* 存储已不可用，无可清除。 */ } };
-  const getItem = () => { try { return storage.getItem(sessionKey); } catch { throw storageUnavailable(); } };
+  const getItem = () => { try { return storage.getItem(sessionKey); } catch (error) { throw storageUnavailable(error); } };
   function valid(data) {
     return typeof data?.token === 'string' && data.token && Number.isFinite(data.expiresAt) && data.expiresAt > now()
       && ['sales_wecom', 'boss_feishu'].includes(data.sessionKind) && data.person?.id && typeof data.person.name === 'string';
@@ -26,7 +31,7 @@ export function createSession(storage, now = Date.now) {
       if (!valid(data)) throw new Error('登录结果无效或已到期，请重新登录。');
       const { token, expiresAt, sessionKind, person } = data;
       try { storage.setItem(sessionKey, JSON.stringify({ token, expiresAt, sessionKind, person: { id: person.id, name: person.name } })); }
-      catch { throw storageUnavailable(); }
+      catch (error) { throw storageUnavailable(error); }
     },
   };
 }

@@ -76,6 +76,9 @@ test('浏览器存储不可用：读写给出 STORAGE_UNAVAILABLE，清除不抛
   assert.throws(() => session.read(), { code: 'STORAGE_UNAVAILABLE' });
   assert.throws(() => session.save(saved(tokenA)), { code: 'STORAGE_UNAVAILABLE' });
   assert.doesNotThrow(() => session.clear());
+  // 写满和被禁用分开提示。
+  const full = createSession({ getItem: () => null, setItem() { throw Object.assign(new Error('full'), { name: 'QuotaExceededError' }); }, removeItem() {} }, () => 1000);
+  assert.throws(() => full.save(saved(tokenA)), error => error.code === 'STORAGE_UNAVAILABLE' && error.full === true && /已满/.test(error.message));
 });
 
 test('聊天记录：加载中再次调用拿到同一个结果，重绘后的面板也能等到数据', async () => {
@@ -134,4 +137,6 @@ test('截图校验：空 MIME 交给服务端识别，HEIC 拦下；整包按请
   // 三张各 10 MB 正好 30 MB：加上 multipart 开销会超过服务端整包上限，提前拦下。
   assert.match(screenshotSelectionError([file(10 * MB), file(10 * MB), file(10 * MB)]), /30 MB/);
   assert.equal(screenshotSelectionError([file(10 * MB), file(10 * MB), file(9 * MB)]), null);
+  // 开销按实际格式估算（每张约两百字节），离上限只差几 KB 的请求不再被误拦。
+  assert.equal(screenshotSelectionError([file(10 * MB), file(10 * MB), file(10 * MB - 4096)]), null);
 });

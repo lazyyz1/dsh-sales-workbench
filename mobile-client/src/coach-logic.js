@@ -4,8 +4,13 @@ import { errorMessages } from './errors.js';
 
 export const coachLimits = Object.freeze({ pastedText: 6000, question: 300, screenshots: 9,
   screenshotBytes: 10 * 1024 * 1024, screenshotTotalBytes: 30 * 1024 * 1024 });
-// 整个上传请求（含 multipart 分隔与表头）不超过 30 MB：每张预留 1 KB，另留 4 KB 给结尾。
-const screenshotPartOverhead = 1024, screenshotRequestOverhead = 4096;
+// 整个上传请求（含 multipart 分隔与表头）不超过 30 MB。按浏览器实际格式估算：
+// 每张 = 分隔行（边界最长 70 字符）+ Content-Disposition（含文件名的 UTF-8 字节）+ Content-Type + 空行与换行；结尾再加一条结束边界。
+const screenshotBoundaryBytes = 76, screenshotHeaderBytes = 100;
+const utf8Bytes = value => new TextEncoder().encode(String(value || '')).length;
+function screenshotPartOverhead(file) {
+  return screenshotBoundaryBytes + screenshotHeaderBytes + utf8Bytes(file.name || 'screenshot') + utf8Bytes(file.type);
+}
 export const coachSectionLabels = Object.freeze({ diagnosis: '诊断', approach: '跟进做法' });
 const screenshotTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const coachLength = value => Array.from(value).length;
@@ -29,7 +34,7 @@ export function screenshotSelectionError(files) {
   // 部分安卓相册给出空 MIME：放行，由服务端按文件头识别；明确是其他类型（如 HEIC）的才拦下。
   if (list.some(file => file.type && !screenshotTypes.has(file.type))) return '只支持 JPG、PNG、WebP 截图';
   if (list.some(file => file.size > coachLimits.screenshotBytes)) return '单张截图不能超过 10 MB';
-  const total = list.reduce((sum, file) => sum + file.size + screenshotPartOverhead, screenshotRequestOverhead);
+  const total = list.reduce((sum, file) => sum + file.size + screenshotPartOverhead(file), screenshotBoundaryBytes + 4);
   if (total > coachLimits.screenshotTotalBytes) return '截图合计不能超过 30 MB';
   return null;
 }
