@@ -167,7 +167,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
   const trustedOrigins = trustedHarnessOrigins(options.env || process.env);
   const server = createServer({ headersTimeout: 8000, requestTimeout: 155000 }, async (req, res) => {
     try {
-      const request = localRequest(req, 'http:', trustedOrigins);
+      const request = localRequest(req, 'http:', trustedOrigins, res);
       await writeResponse(res, await dispatch(request), req.method);
     } catch (error) {
       if (!(error instanceof RequestError)) logger.error('[sales-inbox] 独立入口请求失败', error.code || error.name);

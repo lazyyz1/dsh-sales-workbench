@@ -27,8 +27,11 @@ export function salesRoute(mobileAuth, handle) {
   };
 }
 
-export function inScope(lead, { actor, session }, permission) {
-  return isMasterCustomer(lead) && lead.wecom?.corpId === session.corpId && permission(actor, lead.owner?.id);
+export function inScope(lead, identity, permission, tenant = identity.workspaceTenant?.()) {
+  const { actor, session } = identity;
+  return Boolean(tenant) && tenant === actor.tenantId && isMasterCustomer(lead) &&
+    (lead.tenantKey == null || lead.tenantKey === tenant) && lead.wecom?.corpId === session.corpId &&
+    permission(actor, lead.owner?.id);
 }
 
 export function authorizeWrite(lead, identity) {

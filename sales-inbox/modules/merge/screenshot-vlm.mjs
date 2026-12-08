@@ -8,9 +8,13 @@ export function createScreenshotVlm({ screenshotVlm = {}, mobileAi, modelOptions
     if (mobileAi?.enabled !== true) throw new RequestError(503, '手机端 AI 未启用', { code: 'AI_DISABLED' });
     const { apiBaseUrl, apiKey, model } = screenshotVlm ?? {};
     // 端点和密钥成套切换，防止把工作台密钥发送给只填了地址的服务。
-    if ([apiBaseUrl, apiKey, model].every(configured)) {
+    const supplied = value => value != null && (typeof value !== 'string' || Boolean(value.trim()));
+    if (supplied(apiBaseUrl) || supplied(apiKey)) {
+      if (![apiBaseUrl, apiKey, model].every(configured)) {
+        throw new RequestError(503, '截图模型地址、密钥和模型名须配齐', { code: 'VLM_CONFIG_INVALID' });
+      }
       const base = URL.parse(apiBaseUrl);
-      if (!base || !['http:', 'https:'].includes(base.protocol) || base.username || base.password || base.search || base.hash) {
+      if (!base || base.protocol !== 'https:' || base.username || base.password || base.search || base.hash) {
         throw new RequestError(503, '截图模型接口地址无效', { code: 'VLM_CONFIG_INVALID' });
       }
       base.pathname = base.pathname.replace(/\/+$/, '') + '/chat/completions';

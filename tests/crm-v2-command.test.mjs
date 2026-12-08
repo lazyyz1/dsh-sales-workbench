@@ -3,7 +3,9 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
+import { initializeWorkbench, storeLead } from '../sales-inbox/store/index.mjs';
+import { dateInTimezone } from '../sales-inbox/business-clock.mjs';
+import { createCustomerDeals } from '../sales-inbox/customer-deals.mjs';
 import { customerLifecycle } from '../sales-inbox/customer-lifecycle.mjs';
 import { manualChatGrade } from '../sales-inbox/chat-grading.mjs';
 import { applyWeComLifecycle, weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
@@ -35,7 +37,7 @@ test('未迁移的老卡不动；新命令已写 crmV2 时不二次推导', () =
   assert.equal(sync(lead, { ...lead, nextAt: '2026-12-12' }).crmV2, undefined);
   const card = migrated({});
   const written = { ...card, crmV2: { ...card.crmV2, nextStep: '命令写的' }, nextStep: '旧字段' };
-  assert.equal(sync(card, written), written);
+  assert.equal(syncCrmV2OnWrite(card, written, { now, migrated: true, crmV2Written: true }), written);
 });
 
 test('旧 PC 改计划：同步 nextFollowAt / nextStep，并留审计', () => {
@@ -144,12 +146,26 @@ test('存储层：迁移完成后新建客户自动带 crmV2；更新时同步�
   assert.equal(storage.getCustomer('WECOM-dddddddddddddddddddddddd').body.crmV2.nextFollowAt, '2026-12-11');
 }));
 
+test('storeLead 二次读取的客户卡仍同步企微删除、恢复、旧 PC 计划和结案', () => withStorage(storage => {
+  storage.setCustomerWriteHook(createCrmV2WriteHook({ storage, now: () => now }));
+  const card = migrated({ stage: '待首联', wecom: { removed: false } });
+  storage.insertCustomer(card);
+  const change = patch => storeLead(storage, card.id, lead => Object.assign(lead, patch)).crmV2;
+  assert.equal(change({ wecom: { removed: true }, queueOverride: 'closed' }).terminalReason, 'customer_deleted');
+  assert.equal(change({ wecom: { removed: false }, queueOverride: 'following' }).stage, 'new');
+  assert.equal(change({ nextAt: '2026-12-12' }).nextFollowAt, '2026-12-12');
+  assert.equal(change({ queueOverride: 'closed' }).terminalReason, 'pc_closed');
+  const saved = storeLead(storage, card.id, ({ crmV2, ...legacy }) => ({ ...legacy, queueOverride: 'following' }));
+  assert.equal(saved.crmV2.terminalType, null);
+}));
+
 // —— 统一命令 ——
 
 test('命令：改阶段、计划、评级，同时写回旧字段和旧时间线，版本加一', () => withStorage(storage => {
   storage.setCustomerWriteHook(createCrmV2WriteHook({ storage, now: () => now, log: () => {} }));
   storage.insertCustomer(migrated({}));
-  const command = createCrmCommand({ storage, now: () => now });
+  const deals = createCustomerDeals({ storage, now: () => now, dateFor: dateInTimezone });
+  const command = createCrmCommand({ storage, deals, now: () => now });
   const { version } = storage.getCustomer(base({}).id);
   const result = command.apply({ id: base({}).id, expectedVersion: version, actor,
     patch: { stage: 'proposal', nextFollowAt: '2026-12-11', nextStep: '发方案', sabcGrade: 'A', gradeReason: '主动问价' } });
@@ -165,7 +181,8 @@ test('命令：改阶段、计划、评级，同时写回旧字段和旧时间�
 test('命令：结案需原因，旧 PC 读出已结束；重开后旧 PC 读出跟进中', () => withStorage(storage => {
   storage.setCustomerWriteHook(createCrmV2WriteHook({ storage, now: () => now, log: () => {} }));
   storage.insertCustomer(migrated({ nextAt: '2026-12-12' }));
-  const command = createCrmCommand({ storage, now: () => now });
+  const deals = createCustomerDeals({ storage, now: () => now, dateFor: dateInTimezone });
+  const command = createCrmCommand({ storage, deals, now: () => now });
   const id = base({}).id;
   const v = () => storage.getCustomer(id).version;
   assert.throws(() => command.apply({ id, expectedVersion: v(), actor, patch: { stage: 'lost' } }), { status: 400 });
@@ -182,7 +199,8 @@ test('命令：结案需原因，旧 PC 读出已结束；重开后旧 PC 读出
 
 test('命令：休眠必须带未来唤醒日；旧 PC 看到跟进中 + 唤醒日', () => withStorage(storage => {
   storage.insertCustomer(migrated({}));
-  const command = createCrmCommand({ storage, now: () => now });
+  const deals = createCustomerDeals({ storage, now: () => now, dateFor: dateInTimezone });
+  const command = createCrmCommand({ storage, deals, now: () => now });
   const id = base({}).id;
   const v = () => storage.getCustomer(id).version;
   assert.throws(() => command.apply({ id, expectedVersion: v(), actor, patch: { stage: 'sleeping' } }), { status: 400 });
@@ -195,7 +213,8 @@ test('命令：休眠必须带未来唤醒日；旧 PC 看到跟进中 + 唤醒�
 test('命令校验：成交要先登记、限制联系不能排计划、未知字段、权限回调、未迁移', () => withStorage(storage => {
   storage.insertCustomer(migrated({}));
   storage.insertCustomer(base({ id: 'WECOM-eeeeeeeeeeeeeeeeeeeeeeee' }));
-  const command = createCrmCommand({ storage, now: () => now });
+  const deals = createCustomerDeals({ storage, now: () => now, dateFor: dateInTimezone });
+  const command = createCrmCommand({ storage, deals, now: () => now });
   const id = base({}).id;
   const v = () => storage.getCustomer(id).version;
   assert.throws(() => command.apply({ id, expectedVersion: v(), actor, patch: { stage: 'won' } }), { code: 'DEAL_REQUIRED' });
@@ -206,8 +225,20 @@ test('命令校验：成交要先登记、限制联系不能排计划、未知�
   assert.throws(() => command.apply({ id: 'WECOM-eeeeeeeeeeeeeeeeeeeeeeee', expectedVersion: 1, actor, patch: {} }), { code: 'CRM_NOT_MIGRATED' });
   storage.updateCustomer(id, lead => ({ ...lead, crmV2: { ...lead.crmV2, contactRestricted: true } }));
   assert.throws(() => command.apply({ id, expectedVersion: v(), actor, patch: { nextFollowAt: '2026-12-12' } }), { code: 'CONTACT_RESTRICTED' });
-  const won = command.apply({ id, expectedVersion: v(), actor, patch: { stage: 'won', dealId: 'deal-1' } });
-  assert.equal(won.crmV2.audit[0].dealId, 'deal-1');
+  const dealData = { amount: 100, date: today };
+  const card = storage.getCustomer(id).body;
+  const other = deals.add(actor.name, { ...card, id: 'other' }, dealData);
+  const revoked = deals.add(actor.name, card, dealData);
+  deals.revoke(actor.name, revoked.id, '取消');
+  const before = storage.getCustomer(id);
+  for (const dealId of ['missing', other.id, revoked.id]) {
+    assert.throws(() => command.apply({ id, expectedVersion: v(), actor, patch: { stage: 'won', dealId } }),
+      { status: 409, code: 'DEAL_REQUIRED' });
+    assert.deepEqual(storage.getCustomer(id), before);
+  }
+  const { id: dealId } = deals.add(actor.name, card, dealData);
+  const won = command.apply({ id, expectedVersion: v(), actor, patch: { stage: 'won', dealId } });
+  assert.equal(won.crmV2.audit[0].dealId, dealId);
 }));
 
 test('nextCrmState：结案后不能排计划，非休眠不能设唤醒日，坏日期', () => {

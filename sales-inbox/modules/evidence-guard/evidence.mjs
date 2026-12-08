@@ -2,7 +2,7 @@ import { createHash, randomUUID } from 'node:crypto';
 import { RequestError } from '../../core/request-error.mjs';
 import { immediate } from '../../store/schema.mjs';
 import { DEFAULT_LIMITS, EVIDENCE_COVERAGE, EVIDENCE_SOURCES, MOBILE_ERROR_CODES,
-  isWeComCustomerId, validWeComId, weComCustomerId } from '../shared/contracts.mjs';
+  isWeComCustomerId, normalizeBindingId, validWeComId, weComCustomerId } from '../shared/contracts.mjs';
 
 const [covered, partial, none] = EVIDENCE_COVERAGE;
 const overlapWindowMs = 24 * 60 * 60 * 1000;
@@ -14,6 +14,12 @@ const columns = `id, tenant_key AS tenantKey, corp_id AS corpId, customer_id AS 
   content, media_ref AS mediaRef, source, native_id AS nativeId, batch_id AS batchId, version,
   revoked_at AS revokedAt, confidence, occurred_at AS occurredAt, observed_at AS observedAt`;
 const hasText = value => typeof value === 'string' && value.trim().length > 0;
+
+function migrateConfirmedBatchIdentity(db) {
+  const columns = new Set(db.prepare("PRAGMA table_info('confirmed_screenshot_batches')").all().map(row => row.name));
+  if (!columns.has('person_id')) db.exec('ALTER TABLE confirmed_screenshot_batches ADD COLUMN person_id TEXT');
+  if (!columns.has('binding_id')) db.exec('ALTER TABLE confirmed_screenshot_batches ADD COLUMN binding_id TEXT');
+}
 
 export function ensureEvidenceSchema(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS evidence_messages (
@@ -44,6 +50,7 @@ export function ensureEvidenceSchema(db) {
     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, confirmed_at INTEGER
   );`);
   const migrate = () => {
+    migrateConfirmedBatchIdentity(db);
     if (!db.prepare("SELECT 1 FROM pragma_table_info('confirmed_screenshot_batches') WHERE name='revoked_at'").get())
       db.exec('ALTER TABLE confirmed_screenshot_batches ADD COLUMN revoked_at INTEGER');
     db.exec(`CREATE INDEX IF NOT EXISTS idx_active_screenshot_batches ON confirmed_screenshot_batches(tenant_id,corp_id,customer_id)
@@ -264,13 +271,18 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
       const { corpId, customerId, batchId } = options;
       checkEvidenceScope(tenantKey, corpId, customerId);
       if (!hasText(batchId)) throw new RequestError(400, '无效的证据批次');
+      const strict = options.requireReceipt === true || options.personId !== undefined || options.bindingId !== undefined;
+      const bindingId = normalizeBindingId(options.bindingId);
+      if (strict && (!hasText(options.personId) || !bindingId)) return null;
       const messages = sql(`WITH batch AS (SELECT * FROM confirmed_screenshot_batches WHERE batch_id=?),
         refs AS (SELECT j.value AS evidence_id,j.key AS position FROM batch,json_each(batch.evidence_ids_json) j
           WHERE batch.tenant_id=? AND batch.corp_id=? AND batch.customer_id=? AND batch.revoked_at IS NULL
-          UNION ALL SELECT id,NULL FROM evidence_messages WHERE batch_id=? AND NOT EXISTS (SELECT 1 FROM batch))
+          AND (?=0 OR (batch.person_id=? AND batch.binding_id=?))
+          UNION ALL SELECT id,NULL FROM evidence_messages WHERE ?=0 AND batch_id=? AND NOT EXISTS (SELECT 1 FROM batch))
         SELECT ${columns} FROM refs JOIN evidence_messages ON id=evidence_id
         WHERE ${active} ORDER BY position,occurred_at,id`)
-        .all(batchId, tenantKey, corpId, customerId, batchId, tenantKey, corpId, customerId);
+        .all(batchId, tenantKey, corpId, customerId, Number(strict), options.personId ?? null, bindingId ?? null,
+          Number(strict), batchId, tenantKey, corpId, customerId);
       return messages.length ? messages : null;
     },
   };

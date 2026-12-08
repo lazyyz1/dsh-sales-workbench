@@ -137,6 +137,21 @@ test('交换码只存哈希，竞相兑换只有一次成功，登出后只中�
   assert.throws(() => f.routes.mobileAuth(authRequest(session.token)), { status: 401, code: 'MOBILE_SESSION_INVALID' });
 });
 
+test('撤掉销售插件岗位后，历史绑定不能发码、换码、续验或重新绑定', async t => {
+  const f = fixture(t);
+  f.bind();
+  const code = f.issue();
+  const { token } = await (await f.exchange(f.issue())).json();
+  const ticket = f.routes.issueBindTicket({ ...wecom, userId: 'second' });
+  f.write('INSERT OR REPLACE INTO people_access VALUES (?,?,?)', f.id, '["hr_admin"]', '[]');
+  const error = { status: 403, code: 'MOBILE_SALES_REVOKED' };
+  assert.throws(f.issue, error);
+  await jsonError(await f.exchange(code), error.status, error.code);
+  assert.throws(() => f.routes.mobileAuth(authRequest(token)), error);
+  await htmlError(await f.finish(await f.start({ purpose: 'bind', ticket })), 403);
+  assert.equal(f.storage.read(db => db.prepare('SELECT count(*) n FROM employee_wecom_accounts WHERE user_id=?').get('second').n), 0);
+});
+
 test('过期、错误类型或不存在的交换码均返回 401', async t => {
   const f = fixture(t);
   f.bind();

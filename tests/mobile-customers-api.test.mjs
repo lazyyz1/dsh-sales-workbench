@@ -3,6 +3,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
+import { createCustomerDeals } from '../sales-inbox/customer-deals.mjs';
+import { dateInTimezone } from '../sales-inbox/business-clock.mjs';
 import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { routeFor } from '../sales-inbox/core/routes.mjs';
@@ -43,9 +45,11 @@ function fixture(t) {
   const sellerToken = token(seller);
   const boss = sessions.issue(manager.id, { sessionKind: 'boss_feishu' }).token;
   const chat = createChatWorkspace({ folder });
-  const { mobileAuth } = createMobileAuthRoutes({ storage, accounts, now });
+  const company = { tenantKey: 'tenant' };
+  const { mobileAuth } = createMobileAuthRoutes({ storage, accounts, now, companyIdentity: () => company });
   const calls = [];
-  const newHandler = () => createMobileCustomersRoutes({ storage, mobileAuth, now, customerFactsCompact(lead) {
+  const deals = createCustomerDeals({ storage, now, dateFor: dateInTimezone });
+  const newHandler = () => createMobileCustomersRoutes({ storage, mobileAuth, now, deals, customerFactsCompact(lead) {
     calls.push(lead.id);
     return chat.customerFactsCompact(lead);
   } });
@@ -61,14 +65,14 @@ function fixture(t) {
     const request = new Request(origin + root + suffix, { method,
       headers: { authorization: 'Bearer ' + auth, 'content-type': type }, body: raw ?? JSON.stringify(body),
       ...(raw instanceof ReadableStream && { duplex: 'half' }) });
-    assert.equal(routeFor(new URL(request.url).pathname)?.path, root);
+    assert.equal(routeFor(new URL(request.url).pathname)?.path, suffix.endsWith('/deals') ? root + '/:id/deals' : root);
     const response = await handle(request);
     const data = await response.json();
     assert.equal(response.headers.get('cache-control'), 'no-store');
     assert.equal(response.status, status, JSON.stringify(data));
     return data;
   }
-  return { folder, storage, seller, manager, other, sellerToken, boss, sessions, token, calls, add, http, now,
+  return { folder, storage, company, seller, manager, other, sellerToken, boss, sessions, token, calls, add, http, now,
     advance: ms => { clock += ms; }, restartRoutes: () => { handle = newHandler(); } };
 }
 
@@ -79,6 +83,7 @@ test('正式客户、归属范围、企微主体、迁移及会话类型通过�
   f.add('outside', {}, { owner: f.other });
   f.add('foreign', {}, { wecom: { corpId: 'else' } });
   f.add('no-corp', {}, { wecom: {} });
+  f.add('foreign-tenant', {}, { tenantKey: 'other' });
   f.add('legacy', null);
   f.add('TEST-demo');
   f.add('pilot', {}, { feishuPilot: true });
@@ -95,6 +100,23 @@ test('正式客户、归属范围、企微主体、迁移及会话类型通过�
   }
   f.sessions.revoke(f.sellerToken);
   assert.equal((await f.http('/mine', { status: 401 })).code, 'MOBILE_SESSION_INVALID');
+});
+
+test('租户越界对所有客户读写隐藏客户和版本', async t => {
+  const f = fixture(t);
+  const externalId = 'wmForeign', id = weComCustomerId(corpId, externalId);
+  f.add(id, {}, { tenantKey: 'foreign', wecom: { corpId, externalId } });
+  const absent = await f.http('/absent', { status: 404 });
+  for (const [path, body] of [['/' + id], ['/by-external?corpId=' + corpId + '&externalId=' + externalId],
+    ['/' + id + '/crm', { version: 999, patch: {} }], ['/' + id + '/crm/suggestion', { version: 999 }],
+    ['/' + id + '/deals', {}], ['/' + id + '/handoffs'], ['/' + id + '/handoffs', { customerVersion: 1,
+      idempotencyKey: 'key', promises: [] }]]) {
+    assert.deepEqual(await f.http(path, { body, status: 404 }), absent);
+  }
+  f.add('legacy-tenant');
+  f.company.tenantKey = 'foreign';
+  assert.deepEqual(await f.http('/legacy-tenant', { status: 404 }), absent);
+  assert.deepEqual(await f.http('', { status: 404 }), absent);
 });
 
 const chatAt = at => ({ profile: { chats: [{ at, from: '客户', text: '你好' }] } });
@@ -262,7 +284,7 @@ test('真实 core 分发手机认证与客户详情', async t => {
   const f = fixture(t);
   f.add('mine');
   const core = createWorkbenchCore({ dataDir: f.folder, clock: { now: f.now },
-    config: { workerHome: f.folder, platform: 'linux', syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: '54'.repeat(32) } },
+    config: { company: { tenantKey: 'tenant' }, workerHome: f.folder, platform: 'linux', syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: '54'.repeat(32) } },
     fetch: () => { throw Error('禁止联网'); } });
   try {
     const response = await core.routes.get(root)(new Request(origin + root + '/mine', { headers: { authorization: 'Bearer ' + f.sellerToken } }));

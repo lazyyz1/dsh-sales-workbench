@@ -79,7 +79,8 @@ export function createCoachRoute({ storage, mobileAuth, budget, chatWorkspace, l
       const signal = AbortSignal.any([deadline, lifetime]);
       const screenshots = [];
       for (const batchId of batchIds) {
-        const batch = await whileActive(signal, () => confirmedBatch({ personId: identity.person.id, customerId, batchId }));
+        const batch = await whileActive(signal, () => confirmedBatch({ personId: identity.person.id,
+          bindingId: identity.session.bindingId, customerId, batchId }));
         if (typeof batch?.text !== 'string') throw new RequestError(409, '截图批次尚未确认', { code: 'BATCH_NOT_CONFIRMED' });
         screenshots.push(batch.text);
         charCount += [...batch.text].length;

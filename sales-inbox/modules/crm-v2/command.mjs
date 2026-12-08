@@ -114,9 +114,10 @@ function applyLegacyFields(lead, next, changes, patch, actor, at) {
 /**
  * @param {object} deps
  * @param {object} deps.storage 工作台存储（getCustomer / updateCustomer）
+ * @param {object} deps.deals 同一工作台的成交服务（get / latestConfirmed）
  * @param {() => number} [deps.now]
  */
-export function createCrmCommand({ storage, now = Date.now }) {
+export function createCrmCommand({ storage, deals, now = Date.now }) {
   function write({ id, expectedVersion, actor, authorize }, prepare) {
     if (typeof id !== 'string' || !id) fail(400, '缺少客户');
     if (!Number.isSafeInteger(expectedVersion)) fail(400, '缺少客户版本，请刷新后重试');
@@ -129,6 +130,10 @@ export function createCrmCommand({ storage, now = Date.now }) {
       if (!lead.crmV2) fail(409, '客户数据还没升级，请稍后再试', 'CRM_NOT_MIGRATED');
       const crm = lead.crmV2;
       const { next, patch, decision, signature } = prepare(crm, { today, at });
+      if (patch?.stage === 'won') {
+        const deal = typeof patch.dealId === 'string' && patch.dealId.trim() && deals.get(patch.dealId);
+        if (!deal || deal.customerId !== id || deal.status !== 'confirmed') fail(409, '请提供该客户已确认的成交记录', 'DEAL_REQUIRED');
+      }
       if (patch && next.terminalAt === undefined) next.terminalAt = at;
       const changes = changed(crm, next);
       if (!Object.keys(changes).length) return lead;
@@ -138,7 +143,7 @@ export function createCrmCommand({ storage, now = Date.now }) {
       updated.crmV2 = { ...next, audit: appendAudit(next, { at, source: 'command', actorId: actor.id,
         ...(typeof patch?.dealId === 'string' && { dealId: patch.dealId }), ...(decision && { decision, signature }), changes }) };
       return updated;
-    }, { expectedVersion });
+    }, { expectedVersion, crmV2Written: true });
     return { id: row.id, version: row.version, crmV2: row.body.crmV2 };
   }
 
@@ -172,13 +177,13 @@ export function createCrmCommand({ storage, now = Date.now }) {
       return { next, patch, decision, signature };
     });
   }
-  function syncRegisteredDeal({ id, expectedVersion, authorize, deals }) {
+  function syncRegisteredDeal({ id, expectedVersion, authorize }) {
     if (!Number.isSafeInteger(expectedVersion)) fail(400, '缺少客户版本，请刷新后重试');
     return storage.updateCustomer(id, lead => {
       authorize(lead);
       if (!lead.crmV2) fail(409, '客户数据还没升级，请稍后再试', 'CRM_NOT_MIGRATED');
       return latestDealState(lead, deals, now) ?? lead;
-    }, { expectedVersion });
+    }, { expectedVersion, crmV2Written: true });
   }
   return { apply, resolveSuggestion, syncRegisteredDeal };
 }

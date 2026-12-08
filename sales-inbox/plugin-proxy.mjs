@@ -1,6 +1,7 @@
 import { MOBILE_API_PREFIX, MOBILE_BEARER_PATTERN } from './modules/shared/contracts.mjs';
 import { bossSalesPath } from './platform/boss-board.mjs';
 import { gzipSync } from 'node:zlib';
+import { feishuMobileFlow } from './node-http.mjs';
 import { acceptsGzip, reply } from './core/http.mjs';
 import { recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
 
@@ -49,10 +50,12 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch, { respon
       if (request.headers.has(name)) headers.set(name, request.headers.get(name));
     }
     if (incoming.pathname === recordingMediaPath && request.headers.has('range')) headers.set('range', request.headers.get('range'));
+    const publicFlow = request?.method === 'GET' && incoming.protocol === 'https:' && feishuMobileFlow.test(incoming.pathname);
+    if (publicFlow) headers.set('x-sales-public-origin', incoming.origin);
     const origin = request?.headers.get('origin');
     if (origin) {
       if (origin !== incoming.origin) return reply(403, { error: '请在当前工作台内操作' });
-      headers.set('origin', base.origin);
+      headers.set('origin', publicFlow ? incoming.origin : base.origin);
     }
     const mobile = incoming.pathname.startsWith('/sales/m-api/');
     if (manager) headers.set('authorization', 'Bearer ' + token);

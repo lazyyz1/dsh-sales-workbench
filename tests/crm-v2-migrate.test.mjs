@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import { createHash } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -115,7 +116,15 @@ test('命令行：试运行、正式迁移（先备份）、重复运行不再�
   seed(storage);
   storage.close?.();
   const run = (...args) => JSON.parse(execFileSync(process.execPath, ['scripts/migrate-crm-v2.mjs', '--data-dir', dir, ...args], { encoding: 'utf8' }));
+  const filename = join(dir, databaseName);
+  const db = connect(filename);
+  // 核心初始化会补回这个索引，借此验证预览和备份都在初始化之前。
+  db.exec('DROP INDEX customers_owner');
+  db.close();
+  const digest = () => createHash('sha256').update(readFileSync(filename)).digest('hex');
+  const before = digest();
   const dry = run();
+  assert.equal(digest(), before);
   assert.equal(dry.applied, false);
   assert.equal(dry.backup, null);
   assert.ok(existsSync(dry.report));
@@ -123,9 +132,14 @@ test('命令行：试运行、正式迁移（先备份）、重复运行不再�
   assert.equal(applied.applied, true);
   assert.ok(existsSync(applied.backup));
   const backup = connect(applied.backup, true);
-  try { assert.equal(backup.prepare('SELECT count(*) n FROM customers').get().n, 3); } finally { backup.close(); }
+  try {
+    assert.equal(backup.prepare('SELECT count(*) n FROM customers').get().n, 3);
+    assert.equal(backup.prepare("SELECT 1 FROM sqlite_schema WHERE name='customers_owner'").get(), undefined);
+    assert.equal(backup.prepare('SELECT 1 FROM workbench_migrations WHERE name=?').get(crmV2MigrationName), undefined);
+  } finally { backup.close(); }
+  assert.deepEqual(JSON.parse(readFileSync(dry.report)).report, JSON.parse(readFileSync(applied.report)).report);
   assert.equal(JSON.parse(readFileSync(applied.report, 'utf8')).report.toWrite, 3);
   const again = run('--apply');
   assert.deepEqual([again.applied, again.alreadyApplied, again.backup], [false, true, null]);
-  assert.equal(readdirSync(dir).filter(name => name.startsWith(databaseName + '.before-crm-v2-')).length, 1);
+  assert.equal(readdirSync(dir).filter(name => name.startsWith(databaseName + '.bak-')).length, 1);
 }));

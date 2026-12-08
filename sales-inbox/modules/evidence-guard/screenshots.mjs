@@ -252,10 +252,10 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       throw forbidden();
     }
   }
-  function commitRows(rows, { batchId, tenantKey, corpId, customerId }, at) {
+  function commitRows(rows, { batchId, tenantKey, corpId, customerId }, { personId, bindingId }, at) {
     const result = evidenceStore.appendMessages(requireMessages(rows));
-    db.prepare('INSERT INTO confirmed_screenshot_batches(batch_id,tenant_id,corp_id,customer_id,evidence_ids_json,committed_at) VALUES(?,?,?,?,?,?)')
-      .run(batchId, tenantKey, corpId, customerId, JSON.stringify(result.evidenceIds), at);
+    db.prepare('INSERT INTO confirmed_screenshot_batches(batch_id,tenant_id,corp_id,customer_id,evidence_ids_json,committed_at,person_id,binding_id) VALUES(?,?,?,?,?,?,?,?)')
+      .run(batchId, tenantKey, corpId, customerId, JSON.stringify(result.evidenceIds), at, personId, bindingId);
     return result;
   }
   const checkRate = createRateCheck(db, rateLimits);
@@ -317,7 +317,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       }
       const result = immediate(db, () => {
         authorize(actor, context, 'screenshot_commit');
-        return commitRows(rows, context, now());
+        return commitRows(rows, context, actor, now());
       });
       notify(context, result, rows);
       return { ...committed(batchId, result), mismatchWarning: false,
@@ -346,7 +346,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       const at = now();
       if (batch.expires_at <= at) throw new RequestError(404, '待确认批次已过期');
       const rows = JSON.parse(batch.payload_json);
-      const result = commitRows(rows, context, at);
+      const result = commitRows(rows, context, actor, at);
       const receipt = { batchId: pendingBatchId, evidenceIds: result.evidenceIds, confirmedAt: at };
       db.prepare('UPDATE pending_screenshot_batches SET confirmed_at=?, payload_json=? WHERE batch_id=?')
         .run(at, JSON.stringify(receipt), pendingBatchId);

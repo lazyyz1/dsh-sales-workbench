@@ -1,3 +1,4 @@
+import { AsyncLocalStorage } from 'node:async_hooks';
 import { existsSync, readFileSync } from 'node:fs';
 import { basename, dirname, join, resolve } from 'node:path';
 import { entriesFor, files, isSingle, readLegacyJson, singletonKey } from './layout.mjs';
@@ -10,6 +11,8 @@ import { peopleMigration } from '../people.mjs';
 import { rekeyPeopleRows } from '../people-references.mjs';
 
 const stores = new Map();
+// 试运行内的业务文件和核心装配共享只读连接，不污染常驻工作台缓存。
+const previewStores = new AsyncLocalStorage();
 const legacyNames = new Map(Object.entries(files).map(([file, namespace]) => [namespace, file]));
 const decode = row => row && { ...row, body: JSON.parse(row.body) };
 
@@ -51,7 +54,8 @@ function needsPeopleMigration(folder, sqlite) {
   return false;
 }
 
-export function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavailable = false, log = console.error } = {}) {
+export function createWorkbench(folder, migrationError, { sqlite = false, peopleUnavailable = false, previewOnly = false, log = console.error } = {}) {
+  const readOnly = previewOnly || Boolean(migrationError);
   const filename = join(folder, databaseName);
   let activeDb;
   const commitQueues = new WeakMap();
@@ -73,7 +77,7 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
     return projectionDatabase(filename, query);
   }
   function transaction(work, { busyTimeoutMs } = {}) {
-    if (migrationError) throw unavailable();
+    if (readOnly) throw unavailable();
     if (activeDb?.isTransaction) return work();
     const db = sharedDb ?? connect(filename);
     const previousTimeout = busyTimeoutMs === undefined ? null : db.prepare('PRAGMA busy_timeout').get().timeout;
@@ -159,15 +163,16 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
       return getCustomer(body.id);
     });
   }
-  function updateCustomer(id, mutate, { expectedVersion } = {}) {
+  function updateCustomer(id, mutate, { expectedVersion, crmV2Written = false } = {}) {
     return transaction(() => {
       const current = getCustomer(id);
       if (!current || (expectedVersion !== undefined && expectedVersion !== current.version)) {
         throw new WorkbenchStorageError(current || expectedVersion !== undefined ? 409 : 404,
           current || expectedVersion !== undefined ? '客户资料已更新，请刷新后重试' : '找不到该客户');
       }
-      const previous = { ownerId: current.owner_id, removed: Boolean(current.body.wecom?.removed) };
-      let next = mutate(current.body);
+      const previous = { crmV2Written, ownerId: current.owner_id, removed: Boolean(current.body.wecom?.removed) };
+      // 旧入口可以原地修改，钩子需要独立的写前快照。
+      let next = mutate(customerWriteHook && !crmV2Written ? structuredClone(current.body) : current.body);
       if (!next || next.id !== id || typeof next.then === 'function') throw new TypeError('客户更新必须同步返回同一客户');
       if (customerWriteHook) {
         next = customerWriteHook(current.body, next, previous);
@@ -247,9 +252,9 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
       for (const [key, value] of next) data.set(key, value);
     });
   }
-  return { filename, sqlite, peopleUnavailable, readOnly: Boolean(migrationError), migrationError, unavailable, runOn, read, transaction, afterCommit, doc,
+  return { filename, sqlite, peopleUnavailable, readOnly, previewOnly, migrationError, unavailable, runOn, read, transaction, afterCommit, doc,
     open() {
-      if (sqlite) sharedDb ??= connect(filename, Boolean(migrationError));
+      if (sqlite) sharedDb ??= connect(filename, readOnly);
       return sharedDb;
     },
     close() { sharedDb?.close(); sharedDb = undefined; },
@@ -259,6 +264,8 @@ export function createWorkbench(folder, migrationError, { sqlite = false, people
 
 export function initializeWorkbench(folder, { log = console.error, requirePeople = false } = {}) {
   folder = resolve(folder);
+  const preview = previewStores.getStore();
+  if (preview?.folder === folder) return preview.storage;
   const previous = stores.get(folder);
   if (previous && !previous.readOnly && !requirePeople) return previous;
   let failure;
@@ -290,7 +297,18 @@ export function initializeWorkbench(folder, { log = console.error, requirePeople
   return workbench;
 }
 
+export async function withReadOnlyWorkbench(folder, work) {
+  folder = resolve(folder);
+  const storage = createWorkbench(folder, null, { sqlite: true, previewOnly: true });
+  try {
+    storage.open().exec('BEGIN');
+    return await previewStores.run({ folder, storage }, work);
+  } finally { storage.close(); }
+}
+
 export function workbenchFor(folder) {
+  const preview = previewStores.getStore();
+  if (preview?.folder === resolve(folder)) return preview.storage;
   return stores.get(resolve(folder)) || initializeWorkbench(folder);
 }
 

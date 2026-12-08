@@ -65,6 +65,10 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
     return binding;
   }
 
+  function requireSalesRole(person) {
+    if (!accounts.officeRolesFor(person).sales) deny(403, 'MOBILE_SALES_REVOKED', '销售岗位已撤销');
+  }
+
   function authorize(personId, identity, assertCurrent, issuing = false) {
     const person = accounts.directory.get(personId);
     if (person?.status !== 'active') deny(403, 'MOBILE_PERSON_INACTIVE', '员工未在职或已停用');
@@ -80,6 +84,7 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
     if (boss) {
       if (!can(actor, 'sales:board:read')) deny(403, 'MOBILE_BOARD_FORBIDDEN', '销售看板权限已撤销');
     } else {
+      requireSalesRole(person);
       binding = verifiedBinding(personId, identity, issuing);
     }
     const credentialEpoch = accounts.credentialEpoch(personId, { mobile: true });
@@ -172,5 +177,5 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
       abortAfterCommit(storage, { personId, tokenHash }, 'MOBILE_LOGOUT');
     });
   }
-  return { issuanceGrant, issue, verify, revoke, revokePerson: (id, options) => revokeMobilePerson(storage, id, options) };
+  return { requireSalesRole, issuanceGrant, issue, verify, revoke, revokePerson: (id, options) => revokeMobilePerson(storage, id, options) };
 }

@@ -24,9 +24,8 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
     operations.getStore()?.signal.throwIfAborted();
     return storage.runOn(db, () => {
       const lead = storage.getCustomer(scope.customerId)?.body;
-      if (!scope.tenantId || scope.tenantId !== tenantKey() || actor.tenantId !== scope.tenantId ||
-          actor.corpId !== scope.corpId || (lead?.tenantKey != null && lead.tenantKey !== scope.tenantId)) throw missing();
-      authorizeWrite(lead, { actor, session: actor });
+      if (scope.tenantId !== actor.tenantId || scope.corpId !== actor.corpId) throw missing();
+      authorizeWrite(lead, { actor, session: actor, workspaceTenant: tenantKey });
       return lead;
     });
   }
@@ -71,10 +70,14 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
   function confirmedBatch(input) {
     return snapshot(() => {
       const tenant = tenantKey();
-      if (!tenant || storage.read(db => db.prepare('SELECT feishu_tenant FROM people WHERE id=?').get(input.personId)?.feishu_tenant) !== tenant) return null;
+      if (!tenant || !input.bindingId || !input.personId) return null;
+      const binding = storage.read(db => db.prepare(`SELECT b.corp_id FROM employee_wecom_accounts b
+        JOIN people p ON p.id=b.employee_id WHERE p.feishu_tenant=? AND p.id=? AND b.id=?
+        AND b.status='active' AND b.binding_status='verified'`).get(tenant, input.personId, input.bindingId));
+      if (!binding) return null;
       return confirmedBatchFromEvidence(services().evidence, { tenantKey: tenant, getCustomer(id) {
         const row = storage.getCustomer(id);
-        return row?.body.tenantKey && row.body.tenantKey !== tenant ? null : row;
+        return row?.body.wecom?.corpId === binding.corp_id && (row.body.tenantKey == null || row.body.tenantKey === tenant) ? row : null;
       } })(input);
     });
   }

@@ -3,12 +3,14 @@
 //   node scripts/migrate-crm-v2.mjs --data-dir <数据目录> [--config <core.json>]            试运行
 //   node scripts/migrate-crm-v2.mjs --data-dir <数据目录> [--config <core.json>] --apply    正式迁移
 // 报告默认写在数据目录（不进 Git），只含客户编号、负责人编号和标记。
-import { existsSync, writeFileSync } from 'node:fs';
+import { existsSync, statSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { readServiceConfig } from '../sales-inbox/service-config.mjs';
+import { crmV2CompletedAt } from '../sales-inbox/modules/crm-v2/migrate.mjs';
+import { withReadOnlyWorkbench } from '../sales-inbox/store/index.mjs';
 import { connect, databaseName } from '../sales-inbox/store/schema.mjs';
 
 const stamp = () => new Date().toISOString().replace(/[:.]/g, '-');
@@ -16,7 +18,7 @@ const stamp = () => new Date().toISOString().replace(/[:.]/g, '-');
 export function backupDatabase(dataDir) {
   const source = join(dataDir, databaseName);
   if (!existsSync(source)) throw new Error('找不到工作台数据库：' + source);
-  const target = join(dataDir, databaseName + '.before-crm-v2-' + stamp());
+  const target = join(dataDir, databaseName + '.bak-' + stamp());
   const db = connect(source, true);
   try { db.prepare('VACUUM INTO ?').run(target); } finally { db.close(); }
   return target;
@@ -41,30 +43,45 @@ async function main() {
   const { port: _port, proxyToken: _proxyToken, ...serviceOptions } = fileConfig;
   const quiet = { log() {}, warn() {}, error() {} };
 
-  const core = createWorkbenchCore({
-    dataDir,
-    config: { ...serviceOptions, workerHome: serviceOptions.workerHome || dataDir, prepareHost: false, syncDaemon: false, harnessEntry: false },
-    logger: quiet,
-  });
-  try {
-    // 已迁移且未要求补算时不用备份；需要写库时先完整备份
-    const writes = values.apply && (values.force || !core.crmV2Migration.applied());
-    const backup = writes ? backupDatabase(dataDir) : null;
-    const result = core.crmV2Migration.run({ apply: values.apply, force: values.force });
-    const reportPath = values.report ? resolve(values.report)
-      : join(dataDir, 'crm-v2-migration-' + (values.apply ? 'applied' : 'dry-run') + '-' + stamp() + '.json');
-    if (result.report) writeFileSync(reportPath, JSON.stringify({ ...result, backup }, null, 2), { mode: 0o600 });
-    const { customers: _customers, ...summary } = result.report || {};
-    console.log(JSON.stringify({ applied: result.applied, alreadyApplied: result.alreadyApplied,
-      completedAt: result.completedAt, backup, report: result.report ? reportPath : null, summary }, null, 2));
-  } finally {
-    await core.stop?.();
+  async function run() {
+    const core = createWorkbenchCore({ dataDir, logger: quiet, config: { ...serviceOptions,
+      workerHome: serviceOptions.workerHome || dataDir, prepareHost: false, syncDaemon: false, harnessEntry: false } });
+    try { return core.crmV2Migration.run({ apply: values.apply, force: values.force }); }
+    finally { await core.stop(); }
   }
+
+  const source = join(dataDir, databaseName);
+  const reportPath = values.report ? resolve(values.report)
+    : join(dataDir, 'crm-v2-migration-' + (values.apply ? 'applied' : 'dry-run') + '-' + stamp() + '.json');
+  const reportFile = statSync(reportPath, { throwIfNoEntry: false, bigint: true });
+  for (const file of [source, source + '-wal', source + '-shm', source + '-journal']) {
+    const dbFile = reportFile && statSync(file, { throwIfNoEntry: false, bigint: true });
+    if (resolve(file) === reportPath || dbFile && dbFile.dev === reportFile.dev && dbFile.ino === reportFile.ino) {
+      throw new Error('报告路径与工作台数据库冲突');
+    }
+  }
+  const db = connect(source, true);
+  let completedAt;
+  try { completedAt = crmV2CompletedAt(db); } finally { db.close(); }
+  let result, backup = null;
+  if (completedAt && !values.force) {
+    result = { applied: false, alreadyApplied: true, completedAt };
+  } else if (values.apply) {
+    // 核心的初始化也可能升级表结构，须先备份。
+    backup = backupDatabase(dataDir);
+    result = await run();
+  } else {
+    result = await withReadOnlyWorkbench(dataDir, run);
+  }
+  if (result.report) writeFileSync(reportPath, JSON.stringify({ ...result, backup }, null, 2), { mode: 0o600 });
+  const { customers: _customers, ...summary } = result.report || {};
+  console.log(JSON.stringify({ applied: result.applied, alreadyApplied: result.alreadyApplied,
+    completedAt: result.completedAt, backup, report: result.report ? reportPath : null, summary }, null, 2));
 }
 
 if (import.meta.url === pathToFileURL(process.argv[1]).href) {
   main().catch(error => {
-    console.error('迁移失败，数据库未改动（事务已回滚）：' + (error?.message || error));
+    console.error('迁移命令失败：' + (error?.message || error));
     process.exit(1);
   });
 }

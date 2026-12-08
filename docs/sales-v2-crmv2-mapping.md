@@ -119,7 +119,7 @@ node scripts/migrate-crm-v2.mjs --data-dir <数据目录> --apply --force       
 - **上下文**：每张卡从核心现有服务取迁移输入，包括聊天评级 `view()`、最新已确认成交、画像 outcome 和成交匹配状态、购买事项评级，以及首次外发和最近客户来信的时间。取不到时按客户卡本身迁移，并标 `context_unavailable`。
 - **安全**：
   - 默认试运行，不写库。
-  - `--apply` 写库前先用 `VACUUM INTO` 把数据库完整备份到数据目录（`workbench.sqlite.before-crm-v2-<时间>`）。已经迁移过的再跑不会备份。
+  - `--apply` 写库前先用 `VACUUM INTO` 把数据库完整备份到数据目录（`workbench.sqlite.bak-<时间>`）。已经迁移过的再跑不会备份。
   - 正式迁移在一个事务内写完全部客户并登记 `crm-v2-v1`，任何一张出错就整体回滚。
   - 已有 `crmV2` 的卡跳过；标了 `needsResync` 的重算，并保留原来的审计。
   - 旧字段不动。每张卡的 `version` 加一，所以迁移应安排在没人操作的时段。

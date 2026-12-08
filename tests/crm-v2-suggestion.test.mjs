@@ -5,6 +5,8 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createAnalysisServices } from '../sales-inbox/core/analysis.mjs';
 import { allDossierFields, createCustomerDossiers } from '../sales-inbox/customer-dossier.mjs';
+import { createCustomerDeals } from '../sales-inbox/customer-deals.mjs';
+import { dateInTimezone } from '../sales-inbox/business-clock.mjs';
 import { customerLifecycle } from '../sales-inbox/customer-lifecycle.mjs';
 import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { gradeSignalLabels } from '../sales-inbox/sales-grading.mjs';
@@ -87,11 +89,12 @@ function fixture(t, suggestion, fields = {}) {
   storage.setCustomerWriteHook(createCrmV2WriteHook({ storage, now }));
   const card = { ...lead, crmV2: { ...crm, aiPendingSuggestion: suggestion }, ...fields };
   const { version } = storage.insertCustomer(card);
-  const command = createCrmCommand({ storage, now });
+  const deals = createCustomerDeals({ storage, now, dateFor: dateInTimezone });
+  const command = createCrmCommand({ storage, deals, now });
   const resolve = (options = {}) => command.resolveSuggestion({
     id, actor, expectedVersion: version, decision: 'accept', signature: metadata.signature, ...options,
   });
-  return { storage, folder, resolve, version, row: () => storage.getCustomer(id) };
+  return { storage, deals, folder, resolve, version, row: () => storage.getCustomer(id) };
 }
 
 test('采纳结束建议同事务清计划、结束旧队列并记录时间线和审计', t => {
@@ -124,14 +127,19 @@ test('采纳休眠使用建议的唤醒日，销售可覆盖；无效日期保�
 
 test('采纳成交需要成交记录编号；休眠客户采纳成交时清掉原唤醒日', t => {
   const pending = suggest('won');
-  const { resolve, row } = fixture(t, pending, { crmV2: { ...crm, stage: 'sleeping', terminalType: 'sleeping',
+  const { resolve, row, deals } = fixture(t, pending, { crmV2: { ...crm, stage: 'sleeping', terminalType: 'sleeping',
     wakeAt: '2027-01-05', aiPendingSuggestion: pending } });
   const before = row();
-  for (const dealId of [undefined, ' ']) assert.throws(() => resolve({ dealId }), { status: 409, code: 'DEAL_REQUIRED' });
+  const data = { amount: 100, date: today };
+  const other = deals.add(actor.name, { ...lead, id: 'other' }, data);
+  const revoked = deals.add(actor.name, lead, data);
+  deals.revoke(actor.name, revoked.id, '取消');
+  for (const dealId of [undefined, ' ', 'missing', other.id, revoked.id]) assert.throws(() => resolve({ dealId }), { status: 409, code: 'DEAL_REQUIRED' });
   assert.deepEqual(row(), before);
-  const result = resolve({ dealId: 'deal-1' });
+  const { id: dealId } = deals.add(actor.name, lead, data);
+  const result = resolve({ dealId });
   assert.deepEqual([result.crmV2.stage, result.crmV2.wakeAt, result.crmV2.aiPendingSuggestion], ['won', null, null]);
-  assert.equal(result.crmV2.audit[0].dealId, 'deal-1');
+  assert.equal(result.crmV2.audit[0].dealId, dealId);
   assert.equal(customerLifecycle(row().body).queueStatus, 'closed');
 });
 

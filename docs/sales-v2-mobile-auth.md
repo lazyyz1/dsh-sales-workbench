@@ -36,7 +36,7 @@
 
 每个 core 实例最多保留 64 个飞书流程，5 分钟到期自动清理，重启后须重新 start。网关需让同一流程的 start 和 callback 到达同一实例，并保留公开请求的协议和主机。流程 Cookie 为 `sales_mobile_feishu_flow`，属性为 `Path=/sales/m-api/auth/feishu; HttpOnly; SameSite=Lax`，HTTPS 请求附加 `Secure`。回调同时匹配 state 和 Cookie，并校验 S256 PKCE、应用、公司租户及已有员工身份。网络换取身份完成后才进入写事务。看板授权沿用任务 03 的 `sales:board:read` 判断。
 
-后续接口调用已绑定工作台实例的 `core.mobileAuth(request, { sessionKind } = {})`，直接返回 `{ person, session, actor }`。独立装配时也可从 `mobile-auth-routes.mjs` 导入 `mobileAuth(request, { sessions, sessionKind })`，传入当前工作台的手机会话服务。该入口只读 Authorization 头，每次调用 `verify`。省略 `sessionKind` 允许两类会话，传入 `'sales_wecom'` 或 `'boss_feishu'` 时，类型不符抛 403 `MOBILE_SESSION_KIND_FORBIDDEN`。
+后续接口调用已绑定工作台实例的 `core.mobileAuth(request, { sessionKind } = {})`，返回 `{ person, session, actor, workspaceTenant }`，其中 `workspaceTenant()` 在客户授权时读取工作台当前租户。独立装配时也可从 `mobile-auth-routes.mjs` 导入 `mobileAuth(request, { sessions, sessionKind, companyIdentity })`，传入当前工作台的手机会话服务。该入口只读 Authorization 头，每次调用 `verify`。省略 `sessionKind` 允许两类会话，传入 `'sales_wecom'` 或 `'boss_feishu'` 时，类型不符抛 403 `MOBILE_SESSION_KIND_FORBIDDEN`。
 
 ## 会话接口
 
@@ -51,7 +51,9 @@
 | `revoke(token)` | 主动登出，仅撤销这个 token，返回 `undefined`。未知、过期或重复登出均可安全处理。 |
 | `revokePerson(personId, { bindingId } = {})` | 省略绑定时撤销该员工全部手机会话；指定正整数绑定 ID 时只撤销该绑定。返回 `undefined`。 |
 
-企微签发传 `{ sessionKind: 'sales_wecom', bindingId?, corpId?, userId? }`。可传绑定行 ID，也可传一对完整的企业 ID 和成员 ID。传入的每个字段都要与同一条有效绑定相符。飞书看板签发传 `{ sessionKind: 'boss_feishu' }`。
+企微签发传 `{ sessionKind: 'sales_wecom', bindingId?, corpId?, userId? }`。可传绑定行 ID，也可传一对完整的企业 ID 和成员 ID。传入的每个字段都要与同一条有效绑定相符。企微发码、签发、换码、每次 `verify` 及飞书绑定均按 PC 销售插件的有效岗位核验。保留历史企微绑定的员工失去销售岗位后，签发、换码及下一次验票返回 403 `MOBILE_SALES_REVOKED`。绑定回调返回 403 HTML 错误页，事务内不会新增绑定。
+
+飞书看板签发传 `{ sessionKind: 'boss_feishu' }`。
 
 后续路由根据 `session.sessionKind` 限定入口，再用 `canReadOwner(actor, ownerId)` 或 `canWriteOwner(actor, ownerId)` 核对目标。Actor 由现有 `actorContext` 创建，含员工、租户、角色、权限、数据范围、团队和 `assertCurrent()`。异步操作恢复后可再次调用 `actor.assertCurrent()`，使用 `withBrowserWrite` 时存储层在写事务内自动调用它。看板入口按 PC 看板的岗位映射计算 actor。
 
@@ -117,7 +119,7 @@ try {
 | 401 | `MOBILE_SESSION_INVALID` | token 缺失、格式错误、未知、已登出，或记录已被淘汰或清理 |
 | 401 | `MOBILE_SESSION_EXPIRED` | 找到会话，但已到期 |
 | 403 | `MOBILE_PERSON_INACTIVE` | 员工不存在、非在职或已停用 |
-| 403 | `MOBILE_SALES_REVOKED` | 移出销售岗位或销售授权版本改变 |
+| 403 | `MOBILE_SALES_REVOKED` | 销售插件岗位已失效、已移出销售岗位或销售授权版本改变 |
 | 403 | `MOBILE_CREDENTIAL_REVOKED` | 员工级凭据版本改变 |
 | 403 | `MOBILE_BINDING_REVOKED` | 绑定缺失、归属或账号不符、解绑或核验状态失效 |
 | 403 | `MOBILE_BOARD_FORBIDDEN` | 实时核对未取得销售看板权限 |

@@ -82,7 +82,7 @@ export function apply(ctx) {
       kind: spec.kind, path: spec.path,
       async handler(request, response) {
         try {
-          const webRequest = localRequest(request, protocol, publishedOrigins);
+          const webRequest = localRequest(request, protocol, publishedOrigins, response);
           const worker = spec.access === 'worker' && (core ? core.isWorker(webRequest)
             : webRequest.headers.has('x-sales-pilot') && !webRequest.headers.has('origin') && !webRequest.headers.has('sec-fetch-site'));
           const manager = spec.access !== 'team' && !worker;

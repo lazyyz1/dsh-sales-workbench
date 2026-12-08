@@ -106,8 +106,8 @@ function syncChanges(before, after, crm0, at, today) {
  * @param {object} after 旧代码准备写入的客户卡
  * @param {{ now: number, migrated: boolean }} context migrated：crmV2 迁移是否已完成，未完成时新客不初始化
  */
-export function syncCrmV2OnWrite(before, after, { now, migrated }) {
-  if (!after || typeof after !== 'object') return after;
+export function syncCrmV2OnWrite(before, after, { now, migrated, crmV2Written = false }) {
+  if (crmV2Written || !after || typeof after !== 'object') return after;
   const at = new Date(now).toISOString();
   const today = dateInTimezone(now);
   if (!before) {
@@ -115,8 +115,9 @@ export function syncCrmV2OnWrite(before, after, { now, migrated }) {
     const { crmV2 } = legacyToCrmV2({ lead: after, today });
     return { ...after, crmV2: { ...crmV2, audit: [{ at, source: 'create', changes: {} }] } };
   }
-  // 未迁移的老卡交给迁移脚本；新命令已自己写了 crmV2 的，不再二次推导
-  if (!after.crmV2 || after.crmV2 !== before.crmV2) return after;
+  if (!before.crmV2) return after;
+  // 部分旧入口重建整张卡，只带认识的旧字段。
+  if (!after.crmV2) after = { ...after, crmV2: before.crmV2 };
   const next = syncChanges(before, after, after.crmV2, at, today);
   const changes = diff(after.crmV2, next);
   if (!Object.keys(changes).length) return after;
@@ -157,7 +158,8 @@ export function createCrmV2WriteHook({ storage, now = Date.now, log = console.er
   let migrated = false;
   const isMigrated = () => migrated ||= Boolean(storage.read(db =>
     db.prepare('SELECT 1 FROM workbench_migrations WHERE name = ?').get(crmV2MigrationName)));
-  return (before, after) => {
+  return (before, after, { crmV2Written = false } = {}) => {
+    if (crmV2Written) return after;
     try {
       return syncCrmV2OnWrite(before, after, { now: now(), migrated: isMigrated() });
     } catch (error) {

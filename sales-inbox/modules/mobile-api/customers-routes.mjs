@@ -61,15 +61,17 @@ function compareKeys(a, b) {
 export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, deals, checkPromises, now = Date.now }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
-  const command = createCrmCommand({ storage, now });
+  const command = createCrmCommand({ storage, deals, now });
   const card = lead => crmCardView(lead, customerFactsCompact(lead), { now: now() });
   const registerDeal = createDealRegistration({ storage, command, card, now });
 
   function list(params, identity) {
+    const tenant = identity.workspaceTenant?.();
+    if (!tenant || tenant !== identity.actor.tenantId) throw missing();
     const { bucket, stage, grade, q, limit, cursor, asOf: requested } = listQuery(params);
     const time = now();
     const { actor, session } = identity;
-    const query = createHash('sha256').update(JSON.stringify([actor.realActorId, session.corpId, bucket, stage, grade, q, limit])).digest('hex');
+    const query = createHash('sha256').update(JSON.stringify([actor.realActorId, tenant, session.corpId, bucket, stage, grade, q, limit])).digest('hex');
     const saved = cursor === undefined ? null : cursors.decode(cursor, query, requested, time);
     if (!saved && requested !== undefined) throw invalid();
     const asOf = saved?.asOf ?? new Date(time).toISOString();
@@ -77,7 +79,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     const rows = storage.listCustomers(actor.dataScope === 'SELF' ? { ownerId: actor.realActorId } : {});
     const cards = [];
     for (const { body: lead } of rows) {
-      if (!lead.crmV2 || !inScope(lead, identity, canReadOwner) || (stage && stage !== lead.crmV2.stage)) continue;
+      if (!lead.crmV2 || !inScope(lead, identity, canReadOwner, tenant) || (stage && stage !== lead.crmV2.stage)) continue;
       if (q && ![lead.name, lead.wecom.name, lead.wecom.remark].some(name => normalize(name).includes(q))) continue;
       if (grade && sabcGradeView(lead.crmV2, instant).grade !== grade) continue;
       const facts = customerFactsCompact(lead);

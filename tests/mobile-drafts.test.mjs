@@ -40,7 +40,7 @@ function fixture(t, options = {}) {
     return { id, token: sessions.issue(id, { sessionKind: 'sales_wecom', corpId, userId }).token };
   }
   const seller = person('seller');
-  const { mobileAuth } = createMobileAuthRoutes({ storage, accounts, now });
+  const { mobileAuth } = createMobileAuthRoutes({ storage, accounts, now, companyIdentity: () => ({ tenantKey: 'tenant' }) });
   const deals = createCustomerDeals({ storage, now, dateFor: dateInTimezone });
   const customers = createMobileCustomersRoutes({ mobileAuth, storage, now, deals, checkPromises: options.checkPromises });
   const budget = () => createMobileAiBudget({ storage, now, mobileAi: options.mobileAi, timeoutMs: options.timeoutMs });
@@ -177,7 +177,7 @@ test('真实核心分发两组草稿路由，默认关闭 AI，老板会话禁�
   f.office.employeeRoles[manager.id] = { boss: 'boss' };
   const boss = f.sessions.issue(manager.id, { sessionKind: 'boss_feishu' }).token;
   const core = createWorkbenchCore({ dataDir: f.folder, clock: { now: f.now },
-    config: { workerHome: f.folder, office: f.office, platform: 'linux', syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: '54'.repeat(32) } },
+    config: { company: { tenantKey: 'tenant' }, workerHome: f.folder, office: f.office, platform: 'linux', syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: '54'.repeat(32) } },
     fetch: () => { throw Error('禁止联网'); } });
   try {
     for (const key of f.routes.keys()) f.routes.set(key, core.routes.get(key));

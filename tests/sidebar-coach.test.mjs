@@ -1,4 +1,8 @@
 import assert from 'node:assert/strict';
+import { once } from 'node:events';
+import { createServer } from 'node:http';
+import { setImmediate as nextTurn } from 'node:timers/promises';
+import { localRequest, writeResponse } from '../sales-inbox/node-http.mjs';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -40,12 +44,12 @@ function fixture(t, options = {}) {
   const office = { employeeRoles: {} };
   const accounts = createSalesAccounts({ storage, office });
   const sessions = createMobileSessions({ storage, accounts });
-  const { id } = accounts.directory.login({ tenantKey: 't', appId: 'app', userId: 'seller', openId: 'ou_s', name: '销售' });
+  const { id } = accounts.directory.login({ tenantKey: 'tenant', appId: 'app', userId: 'seller', openId: 'ou_s', name: '销售' });
   accounts.directory.bind(id, { corpId, userId: 'seller' });
   storage.transaction(() => storage.read(db => db.prepare('INSERT INTO people_access VALUES (?,?,?)')
     .run(id, '["sales_rep"]', '["east"]')));
   const { token } = sessions.issue(id, { sessionKind: 'sales_wecom', corpId, userId: 'seller' });
-  const { mobileAuth } = createMobileAuthRoutes({ storage, accounts });
+  const { mobileAuth } = createMobileAuthRoutes({ storage, accounts, companyIdentity: () => ({ tenantKey: 'tenant' }) });
   const registry = activeStreamsFor(storage);
   const messages = Array.from({ length: 35 }, (_, i) => ({ direction: 'incoming', text: '消息' + i }));
   storage.setCustomerWriteHook(withCustomerStreamAbort(storage, createCrmV2WriteHook({ storage })));
@@ -81,14 +85,14 @@ function fixture(t, options = {}) {
   }
   function send(raw) { upstream.controller.enqueue(encoder.encode(raw)); }
   return { id, folder, storage, lead, sessions, accounts, office, token, upstream, logs, budget, active: () => active,
-    request, post: (...args) => route(request(...args)), send, fetchImpl,
+    request, route, post: (...args) => route(request(...args)), send, fetchImpl,
     finish(items = drafts) { send(frame(approach + JSON.stringify({ drafts: items })) + done); } };
 }
 
 test('逐段交付、跨 UTF-8 和模型帧边界、限最近 30 条、只返回知识出处', async t => {
   let f;
   f = fixture(t, { confirmedBatch: async args => {
-    assert.deepEqual(args, { personId: f.id, customerId, batchId: 's1' });
+    assert.deepEqual(args, { personId: f.id, bindingId: f.sessions.verify(f.token).session.bindingId, customerId, batchId: 's1' });
     return { text: '截图私密原文' };
   } });
   const r = await f.post({ corpId, externalId, batchIds: ['s1'], pastedText: '粘贴私密原文', question: '问哪科？' });
@@ -186,11 +190,12 @@ test('知识匹配使用三类文本、保留段落链接和 K1–K5，旧检索
 test('授权和参数错误在 SSE 前以 JSON 返回；未确认批次不扣配额', async t => {
   const f = fixture(t, { mobileAi: { dailyLimit: 1 } });
   f.storage.insertCustomer({ ...f.lead, id: 'theirs', owner: { id: 'other' } });
+  f.storage.insertCustomer({ ...f.lead, id: 'foreign-tenant', tenantKey: 'else' });
   f.storage.insertCustomer({ ...f.lead, id: 'foreign', wecom: { corpId: 'wwOther' } });
   f.office.employeeRoles[f.id] = { boss: 'boss' };
   const boss = f.sessions.issue(f.id, { sessionKind: 'boss_feishu' }).token;
   for (const [body, status, code, token] of [
-    [{ customerId: 'theirs' }, 404, 'CUSTOMER_NOT_FOUND'], [{ customerId: 'foreign' }, 404, 'CUSTOMER_NOT_FOUND'],
+    [{ customerId: 'foreign-tenant' }, 404, 'CUSTOMER_NOT_FOUND'], [{ customerId: 'theirs' }, 404, 'CUSTOMER_NOT_FOUND'], [{ customerId: 'foreign' }, 404, 'CUSTOMER_NOT_FOUND'],
     [{ customerId, corpId: 'wwOther' }, 404, 'CUSTOMER_NOT_FOUND'], [{ corpId, externalId: 'absent' }, 404, 'CUSTOMER_NOT_FOUND'],
     [{ customerId, pastedText: '😀'.repeat(6001) }, 400, 'INVALID_ARGUMENT'],
     [{ customerId, question: '字'.repeat(301) }, 400, 'INVALID_ARGUMENT'],
@@ -216,7 +221,7 @@ test('真实 core 装配路由、默认关闭 503', async t => {
   const f = fixture(t);
   assert.equal(routeFor(coachRouteSpec.path).bodyLimit, 65536);
   const core = createWorkbenchCore({ dataDir: f.folder, fetch: f.fetchImpl, config: {
-    workerHome: f.folder, platform: 'linux', syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: '54'.repeat(32) },
+    company: { tenantKey: 'tenant' }, workerHome: f.folder, platform: 'linux', syncDaemon: false, env: { DSH_SALES_CONFIG_KEY: '54'.repeat(32) },
   } });
   try {
     const r = await core.routes.get(coachRouteSpec.path)(f.request());
@@ -228,7 +233,7 @@ test('真实 core 装配路由、默认关闭 503', async t => {
 test('真实 core 流式调用使用已装配聊天和假模型，并与朋友圈共用名额', async t => {
   const f = fixture(t);
   const core = createWorkbenchCore({ dataDir: f.folder, fetch: f.fetchImpl, config: {
-    workerHome: f.folder, platform: 'linux', syncDaemon: false, mobileAi: { enabled: true, dailyLimit: 1 },
+    company: { tenantKey: 'tenant' }, workerHome: f.folder, platform: 'linux', syncDaemon: false, mobileAi: { enabled: true, dailyLimit: 1 },
     env: { DSH_SALES_CONFIG_KEY: '54'.repeat(32), DEEPSEEK_API_KEY: 'fixture' },
     confirmedBatch: () => ({ text: '截图资料' }),
   } });
@@ -347,4 +352,61 @@ test('转交回滚不断流，取消响应体也能释放上游', async t => {
   await new Promise(resolve => setImmediate(resolve));
   assert.equal(f.upstream.signal.aborted, true);
   assert.equal(f.active(), 0);
+});
+
+const published = new URL('https://mobile.example');
+async function listen(t, handle) {
+  const server = createServer(async (req, res) => {
+    try {
+      const request = localRequest(req, 'http:', [published], res);
+      await writeResponse(res, await handle(request), req.method);
+    } catch (error) {
+      if (res.destroyed) return;
+      if (res.headersSent) res.destroy();
+      else { res.writeHead(error.status ?? 500); res.end(); }
+    }
+  });
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => new Promise(resolve => { server.close(resolve); server.closeAllConnections(); }));
+  return 'http://127.0.0.1:' + server.address().port;
+}
+
+for (const proxy of [false, true]) for (const mode of ['json', 'sse', 'disconnect']) {
+  test((proxy ? 'Harness 代理' : '独立入口') + ' POST ' + mode, { timeout: 6000 }, async t => {
+    const f = fixture(t);
+    const upstream = await listen(t, async request => {
+      if (mode !== 'json') return f.route(request);
+      assert.deepEqual(await request.json(), { customerId });
+      await nextTurn();
+      return Response.json({ ok: true }, { status: request.signal.aborted ? 499 : 200 });
+    });
+    const forward = createWorkbenchProxy(upstream, 't'.repeat(32));
+    const origin = proxy ? await listen(t, req => forward({ access: 'team' }, req)) : upstream;
+    const client = new AbortController();
+    const response = await fetch(origin + coachRouteSpec.path, { method: 'POST', signal: client.signal,
+      headers: f.request().headers, body: JSON.stringify({ customerId }) });
+    assert.equal(response.status, 200);
+    if (mode === 'json') assert.deepEqual(await response.json(), { ok: true });
+    else if (mode === 'sse') {
+      f.send(frame(diagnosis));
+      f.finish();
+      assert.equal((await events(response)).at(-1).name, 'done');
+    }
+    else {
+      await response.body.getReader().read();
+      const disconnected = once(f.upstream.signal, 'abort');
+      client.abort();
+      await disconnected;
+    }
+  });
+}
+
+test('Harness 转发飞书回调时独立服务收到公开 HTTPS 地址', async t => {
+  const origin = await listen(t, request => Response.json({ url: request.url }));
+  const proxy = createWorkbenchProxy(origin, 't'.repeat(32));
+  const url = new URL('/sales/m-api/auth/feishu/callback?state=test', published);
+  const result = await proxy({ access: 'team' }, new Request(url));
+  assert.equal(result.status, 200);
+  assert.equal((await result.json()).url, url.href);
 });
