@@ -1,0 +1,26 @@
+[Unit]
+Description=DSH Sales Intake Master
+After=network-online.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+User=dsh-sales
+Group=dsh-sales
+WorkingDirectory=/opt/dsh-sales-workbench
+StateDirectory=dsh-sales
+StateDirectoryMode=0700
+ReadWritePaths=/var/lib/dsh-sales/data
+Environment=DSH_SALES_LAB_DATA=/var/lib/dsh-sales/data
+EnvironmentFile=/etc/dsh-sales/intake.env
+ExecStart=/bin/bash /opt/dsh-sales-workbench/deploy/linux/launch-intake.sh
+UMask=0077
+NoNewPrivileges=true
+PrivateTmp=true
+ProtectSystem=strict
+ProtectHome=true
+Restart=on-failure
+RestartSec=4
+
+[Install]
+WantedBy=multi-user.target

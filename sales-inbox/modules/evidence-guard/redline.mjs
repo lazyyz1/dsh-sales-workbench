@@ -14,6 +14,13 @@ export function ensureRedlineSchema(db) {
     resolved_action TEXT, resolved_note TEXT, resolved_at TEXT, card_message_id TEXT, created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS redline_status ON redline_alerts(tenant_key,status,created_at DESC);
+  CREATE TABLE IF NOT EXISTS redline_pending_scans (
+    tenant_key TEXT NOT NULL, corp_id TEXT NOT NULL, customer_id TEXT NOT NULL, owner_id TEXT,
+    evidence_id TEXT NOT NULL, evidence_version INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
+    attempts INTEGER NOT NULL DEFAULT 0, next_retry_at INTEGER NOT NULL DEFAULT 0, last_error TEXT,
+    created_at INTEGER NOT NULL, updated_at INTEGER NOT NULL, UNIQUE(tenant_key,evidence_id,evidence_version)
+  );
+  CREATE INDEX IF NOT EXISTS redline_scans_due ON redline_pending_scans(status,next_retry_at);
   CREATE UNIQUE INDEX IF NOT EXISTS redline_evidence ON redline_alerts(tenant_key,evidence_id,evidence_version,category);`);
   ensureAlertDelivery(db, 'redline_alerts');
 }
@@ -54,7 +61,7 @@ const stale = () => new RequestError(409, '证据已撤销或版本已变化', {
 const forbidden = () => new RequestError(403, '无权处理该红线告警', { code: 'FORBIDDEN_SCOPE' });
 const statuses = { confirm: 'confirmed', dismiss: 'dismissed', remediate: 'remediated' };
 
-export function createRedlineService(db, { evidenceStore, canResolve = canAccessOwner, now = Date.now, onAlertCreated, onAlert = onAlertCreated } = {}) {
+export function createRedlineService(db, { evidenceStore, resolveOwnerId, canResolve = canAccessOwner, now = Date.now, onAlertCreated, onAlert = onAlertCreated } = {}) {
   if (typeof evidenceStore?.getActiveEvidenceById !== 'function') throw new TypeError('Redline service requires an active evidence store');
   ensureRedlineSchema(db);
   const byId = db.prepare('SELECT ' + fields + ' FROM redline_alerts WHERE id=?');
@@ -70,30 +77,71 @@ export function createRedlineService(db, { evidenceStore, canResolve = canAccess
   function currentEvidence({ tenantKey, corpId, customerId, evidenceId, evidenceVersion }) {
     return evidenceStore.getActiveEvidenceById({ tenantId: tenantKey, corpId, customerId, id: evidenceId, version: evidenceVersion }, db);
   }
+  const due = "status IN ('pending','failed') AND next_retry_at<=?";
+  function enqueuePendingScan({ tenantKey, corpId, customerId, ownerId, evidenceId, evidenceVersion = 1 }, externalDb = db) {
+    const at = now();
+    const enqueue = () => externalDb.prepare(`INSERT OR IGNORE INTO redline_pending_scans
+      (tenant_key,corp_id,customer_id,owner_id,evidence_id,evidence_version,created_at,updated_at)
+      VALUES(?,?,?,?,?,?,?,?)`).run(tenantKey, corpId, customerId, ownerId ?? null, evidenceId, evidenceVersion, at, at);
+    return externalDb.isTransaction ? enqueue() : immediate(externalDb, enqueue);
+  }
+  function drainPendingScans({ limit = 50 } = {}) {
+    if (!Number.isSafeInteger(limit) || limit < 1) return;
+    const candidates = db.prepare('SELECT rowid FROM redline_pending_scans WHERE ' + due +
+      ' ORDER BY next_retry_at,rowid LIMIT ?').all(now(), limit);
+    for (const { rowid } of candidates) {
+      try {
+        const alerts = immediate(db, () => {
+          const row = db.prepare('SELECT * FROM redline_pending_scans WHERE rowid=? AND ' + due).get(rowid, now());
+          if (!row) return [];
+          const scope = { tenantKey: row.tenant_key, corpId: row.corp_id, customerId: row.customer_id };
+          const evidence = currentEvidence({ ...scope, evidenceId: row.evidence_id, evidenceVersion: row.evidence_version });
+          let ownerId = row.owner_id;
+          let created = [];
+          if (evidence) {
+            if (!present(ownerId)) ownerId = resolveOwnerId?.(db, scope);
+            if (!present(ownerId)) throw new Error('Missing customer owner');
+            created = scanAndCreate({ ...scope, ownerId, evidence });
+          }
+          db.prepare('UPDATE redline_pending_scans SET status=?,owner_id=?,updated_at=?,last_error=NULL,next_retry_at=0 WHERE rowid=?')
+            .run(evidence ? 'done' : 'skipped', ownerId ?? null, now(), rowid);
+          return created;
+        });
+        for (const alert of alerts) delivery.deliver(alert.id);
+      } catch (error) {
+        const at = now();
+        db.prepare(`UPDATE redline_pending_scans SET status='failed',last_error=?,updated_at=?,
+          next_retry_at=? + min(3600000,30000 * (1 << min(attempts,7))),attempts=attempts+1 WHERE rowid=? AND ${due}`)
+          .run(String(error.message).slice(0,512), at, at, rowid, at);
+      }
+    }
+  }
+
+  function scanAndCreate({ tenantKey, corpId, customerId, ownerId = null, evidence }) {
+    if (evidence?.direction !== 'outgoing' || revoked(evidence)) return [];
+    if (![tenantKey, corpId, customerId, evidence.id].every(present)) throw new RequestError(400, '缺少证据归属');
+    if (Object.entries({ tenantKey, corpId, customerId }).some(([key, value]) => evidence[key] != null && evidence[key] !== value))
+      throw forbidden();
+    const version = evidence.version ?? 1;
+    if (!Number.isSafeInteger(version) || version < 1) throw new RequestError(400, '证据版本有误');
+    const scan = () => {
+      const source = currentEvidence({ tenantKey, corpId, customerId, evidenceId: evidence.id, evidenceVersion: version });
+      if (!source || revoked(source) || source.direction !== 'outgoing' || (source.version ?? 1) !== version) return [];
+      const { hits } = scanTextRedlines(source.content);
+      const alerts = [];
+      for (const hit of hits) {
+        const id = randomUUID();
+        if (insert.run(id, tenantKey, corpId, customerId, ownerId, hit.level, hit.category, evidence.id,
+          version, hit.quoteRedacted, hit.reason, new Date(now()).toISOString()).changes) alerts.push(select.get(tenantKey, id));
+      }
+      return alerts;
+    };
+    const created = db.isTransaction ? scan() : immediate(db, scan);
+    for (const alert of created) delivery.deliver(alert.id);
+    return created;
+  }
   return {
-    retryPendingAlerts: delivery.retryPendingAlerts,
-    scanAndCreate({ tenantKey, corpId, customerId, ownerId = null, evidence }) {
-      if (evidence?.direction !== 'outgoing' || revoked(evidence)) return [];
-      if (![tenantKey, corpId, customerId, evidence.id].every(present)) throw new RequestError(400, '缺少证据归属');
-      if (Object.entries({ tenantKey, corpId, customerId }).some(([key, value]) => evidence[key] != null && evidence[key] !== value))
-        throw forbidden();
-      const version = evidence.version ?? 1;
-      if (!Number.isSafeInteger(version) || version < 1) throw new RequestError(400, '证据版本有误');
-      const created = immediate(db, () => {
-        const source = currentEvidence({ tenantKey, corpId, customerId, evidenceId: evidence.id, evidenceVersion: version });
-        if (!source || revoked(source) || source.direction !== 'outgoing' || (source.version ?? 1) !== version) return [];
-        const { hits } = scanTextRedlines(source.content);
-        const alerts = [];
-        for (const hit of hits) {
-          const id = randomUUID();
-          if (insert.run(id, tenantKey, corpId, customerId, ownerId, hit.level, hit.category, evidence.id,
-            version, hit.quoteRedacted, hit.reason, new Date(now()).toISOString()).changes) alerts.push(select.get(tenantKey, id));
-        }
-        return alerts;
-      });
-      for (const alert of created) delivery.deliver(alert.id);
-      return created;
-    },
+    scanAndCreate, enqueuePendingScan, drainPendingScans, retryPendingAlerts: delivery.retryPendingAlerts,
     attachCardMessage(alertId, messageId) {
       if (!present(messageId)) throw new RequestError(400, '缺少卡片标识');
       return db.prepare(`UPDATE redline_alerts SET card_message_id=?,delivery_message_id=?,delivery_status='sent',

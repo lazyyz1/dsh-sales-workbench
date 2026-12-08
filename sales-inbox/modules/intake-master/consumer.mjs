@@ -48,28 +48,30 @@ export function createIntakeEventConsumer(options) {
   }) };
 }
 
-export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, limit = 200, now = Date.now }) {
-  immediate(db, () => ensureConsumerSchema(db));
+export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, limit = 200, now = Date.now,
+  readDb = work => work(db), runTransaction = work => immediate(db, () => work(db)) }) {
   const stamp = () => new Date(now()).toISOString();
-  db.prepare(`INSERT INTO intake_consumer_state(source_key,instance_epoch,updated_at) VALUES (?,'',?)
-    ON CONFLICT(source_key) DO NOTHING`).run(sourceKey, stamp());
-  const read = db.prepare('SELECT * FROM intake_consumer_state WHERE source_key=?');
-  const state = () => read.get(sourceKey);
-  const update = db.prepare('UPDATE intake_consumer_state SET instance_epoch=?, last_seq=?, last_event_key=?, last_prefix_hash=?, updated_at=? WHERE source_key=?');
-  const seen = db.prepare('SELECT 1 FROM intake_consumed_events WHERE event_key=?');
-  const record = db.prepare(`INSERT INTO intake_consumed_events(event_key,seq,corp_id,customer_id,consumed_at)
-    VALUES (?,?,?,?,?)`);
+  runTransaction(tx => {
+    ensureConsumerSchema(tx);
+    tx.prepare(`INSERT INTO intake_consumer_state(source_key,instance_epoch,updated_at) VALUES (?,'',?)
+      ON CONFLICT(source_key) DO NOTHING`).run(sourceKey, stamp());
+  });
+  const readState = tx => tx.prepare('SELECT * FROM intake_consumer_state WHERE source_key=?').get(sourceKey);
+  const state = () => readDb(readState);
+  const update = (tx, epoch, seq, key, hash) => tx.prepare(`UPDATE intake_consumer_state SET instance_epoch=?,
+    last_seq=?, last_event_key=?, last_prefix_hash=?, updated_at=? WHERE source_key=?`)
+    .run(epoch, seq, key, hash, stamp(), sourceKey);
 
   function resetCursor(instanceEpoch) {
-    return immediate(db, () => {
-      update.run(instanceEpoch ?? state().instance_epoch, 0, '', '', stamp(), sourceKey);
-      return state();
+    return runTransaction(tx => {
+      update(tx, instanceEpoch ?? readState(tx).instance_epoch, 0, '', '');
+      return readState(tx);
     });
   }
 
   // A different worker or a manual reset may move the cursor while the fetch is in flight.
-  function matches(epoch, seq, key, hash) {
-    const current = state();
+  function matches(epoch, seq, key, hash, tx) {
+    const current = tx ? readState(tx) : state();
     return current.instance_epoch === epoch && current.last_seq === seq && current.last_event_key === key && current.last_prefix_hash === hash;
   }
 
@@ -87,9 +89,9 @@ export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, l
       if (instanceEpoch !== instance_epoch || watermark < last_seq ||
           (last_seq > 0 && (!last_prefix_hash || (checkpointPrefixHash && checkpointPrefixHash !== last_prefix_hash))) ||
           (last_seq > 0 && last_event_key && checkpointEventKey !== undefined && checkpointEventKey !== last_event_key)) {
-        const reset = immediate(db, () => {
-          if (!matches(instance_epoch, last_seq, last_event_key, last_prefix_hash)) return false;
-          update.run(instanceEpoch, 0, '', '', stamp(), sourceKey);
+        const reset = runTransaction(tx => {
+          if (!matches(instance_epoch, last_seq, last_event_key, last_prefix_hash, tx)) return false;
+          update(tx, instanceEpoch, 0, '', '');
           return true;
         });
         // A page already fetched from zero can be used with the new epoch.
@@ -103,17 +105,18 @@ export function createIntakeConsumer({ db, sourceKey = 'default', fetchEvents, l
         if (Object.hasOwn(raw, 'customerId') && raw.customerId !== customerId) throw new Error('Invalid intake event customerId');
         const event = { ...raw, customerId };
         const nextHash = raw.prefixHash || prefixHash(cursorHash, seq, eventKey);
-        const advanced = immediate(db, () => {
-          if (!matches(instanceEpoch, cursor, cursorKey, cursorHash)) return false;
+        const advanced = runTransaction(tx => {
+          if (!matches(instanceEpoch, cursor, cursorKey, cursorHash, tx)) return false;
           const at = stamp();
-          if (!seen.get(eventKey)) {
+          if (!tx.prepare('SELECT 1 FROM intake_consumed_events WHERE event_key=?').get(eventKey)) {
             if (INTAKE_EVENT_TYPES.includes(event.type)) {
-              const result = applyEvent(event, db);
+              const result = applyEvent(event, tx);
               if (typeof result?.then === 'function') throw new TypeError('applyEvent returned a Promise');
             }
-            record.run(eventKey, seq, corpId, customerId, at);
+            tx.prepare(`INSERT INTO intake_consumed_events(event_key,seq,corp_id,customer_id,consumed_at)
+              VALUES (?,?,?,?,?)`).run(eventKey, seq, corpId, customerId, at);
           }
-          update.run(instanceEpoch, seq, eventKey, nextHash, at, sourceKey);
+          update(tx, instanceEpoch, seq, eventKey, nextHash);
           return true;
         });
         if (!advanced) break;

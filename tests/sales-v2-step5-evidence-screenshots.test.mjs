@@ -168,11 +168,11 @@ test('overlapping screenshots dedupe by normalized text, direction and customer 
   assert.equal(next.mismatchWarning, false);
   assert.equal(next.insertedCount, 1);
   assert.equal(next.dedupedCount, 2);
-  assert.deepEqual(store.getConfirmedBatch({ ...scope, batchId: next.batchId }).map(r => r.content), ['预算 ３ 万', '下周见', '周二联系']);
+  assert.deepEqual(store.getConfirmedBatch({ ...actor, batchId: next.batchId }).map(r => r.content), ['预算 ３ 万', '下周见', '周二联系']);
   batches.push(parsed('张三', '预算3万', '周二联系'));
   const duplicate = await service.upload(upload);
   assert.equal(duplicate.insertedCount, 0);
-  const ids = batchId => store.getConfirmedBatch({ ...scope, batchId }).map(r => r.id);
+  const ids = batchId => store.getConfirmedBatch({ ...actor, batchId }).map(r => r.id);
   assert.deepEqual(duplicate.messages.map(row => row.id), ids(duplicate.batchId));
   assert.deepEqual(ids(duplicate.batchId), [ids(next.batchId)[0], ids(next.batchId)[2]]);
   const row = { ...scope, direction: 'incoming', content: '下周见', source: 'screenshot_vlm' };
@@ -207,7 +207,7 @@ test('mismatch, missing title and same-name ambiguity stage evidence and require
   const others = [{ personId: 'another' }, { bindingId: '' }, { customerId: otherId }, { corpId: 'ww-b' }, { tenantKey: 'other' }];
   for (const change of others) await assert.rejects(service.confirm({ ...input, ...change }), isError(403, codes.FORBIDDEN_SCOPE));
   assert.equal(db.prepare('SELECT count(*) AS n FROM evidence_messages').get().n, 0);
-  assert.equal(store.getConfirmedBatch({ ...scope, batchId }), null);
+  assert.equal(store.getConfirmedBatch({ ...actor, batchId }), null);
   await tick();
   assert.equal(events.length, 0);
 
@@ -220,15 +220,15 @@ test('mismatch, missing title and same-name ambiguity stage evidence and require
   assert.deepEqual(results[0].value, { status: 'committed', insertedCount: 1, dedupedCount: 0, batchId });
   assert.ok(isError(409, codes.ALREADY_RESOLVED)(results[1].reason));
   const receipt = db.prepare('SELECT payload_json FROM pending_screenshot_batches WHERE batch_id=?').get(batchId);
-  assert.deepEqual(JSON.parse(receipt.payload_json), { batchId, evidenceIds: store.getConfirmedBatch({ ...scope, batchId }).map(row => row.id),
+  assert.deepEqual(JSON.parse(receipt.payload_json), { batchId, evidenceIds: store.getConfirmedBatch({ ...actor, batchId }).map(row => row.id),
     confirmedAt: epoch });
-  for (const change of others.slice(2)) assert.equal(store.getConfirmedBatch({ ...scope, batchId, ...change }), null);
+  for (const change of others.slice(2)) assert.equal(store.getConfirmedBatch({ ...actor, batchId, ...change }), null);
   await tick();
   assert.equal(events.length, 1);
   assert.equal(events[0].transaction, false);
   assert.deepEqual(events[0].visible.map(r => r.id), events[0].event.insertedIds);
   assert.equal(store.revokeByBatchId({ ...scope, batchId }), 1);
-  assert.equal(store.getConfirmedBatch({ ...scope, batchId }), null);
+  assert.equal(store.getConfirmedBatch({ ...actor, batchId }), null);
 });
 
 test('delayed confirmation dedupes against an intervening upload and reports only inserted messages to the hook', async t => {
@@ -420,7 +420,7 @@ test('screenshot timestamps use the business day, validate dates and fall back o
     messages: samples.map(([approxTime], i) => ({ content: 'msg' + i, approxTime })) }) });
   clock.at = Date.parse(observed);
   const { batchId } = await service.upload(upload);
-  assert.deepEqual(store.getConfirmedBatch({ ...scope, batchId }).map(row => row.occurredAt),
+  assert.deepEqual(store.getConfirmedBatch({ ...actor, batchId }).map(row => row.occurredAt),
     samples.map(([, expected]) => new Date(expected).toISOString()));
 });
 
@@ -460,7 +460,7 @@ test('revoking either fully overlapping batch preserves evidence until the final
     ensureEvidenceSchema(db);
     const a = await service.upload(upload), b = await service.upload(upload);
     assert.equal(b.dedupedCount, 1);
-    const [first, last] = (ownerFirst ? [a,b] : [b,a]).map(({ batchId }) => ({ ...scope, batchId }));
+    const [first, last] = (ownerFirst ? [a,b] : [b,a]).map(({ batchId }) => ({ ...actor, batchId }));
     const initial = store.getConfirmedBatch(last);
     assert.equal(initial.length, 1);
     assert.equal(store.revokeBatch({ ...first, customerId: otherId }), 0);
@@ -496,14 +496,42 @@ test('multipart rejects malformed, duplicate and oversized headers and excessive
   await assert.rejects(parseMultipartImages(request(Buffer.from(note.repeat(31) + original, 'latin1'))), isError(400));
 });
 
-test('legacy batches retain scoped lookup and async write guards fail closed', async t => {
+test('legacy batches without receipts are unreadable and async write guards fail closed', async t => {
   const { db, store } = fixture(t);
   const row = { ...scope, id: 'legacy', batchId: 'before-migration', source: 'screenshot_vlm', content: '历史记录' };
   store.appendMessages([row]);
-  assert.deepEqual(store.getConfirmedBatch(row).map(message => message.id), ['legacy']);
+  assert.equal(store.getConfirmedBatch({ ...actor, ...row }), null);
   assert.equal(store.getConfirmedBatch({ ...row, customerId: otherId }), null);
   const service = createScreenshotService({ db, evidenceStore: store, parseWithVlm: () => parsed('张三', '待入库'),
     async assertCanWrite() { throw new Error('async guard'); } });
   await assert.rejects(service.upload(upload), isError(403));
   assert.equal(db.prepare('SELECT count(*) AS n FROM evidence_messages').get().n, 1);
+});
+
+test('receipt migration runs on initialized stores and both commit paths bind the uploading employee', async t => {
+  let title = customer.name;
+  const { store, db, service } = fixture(t, { parseWithVlm: () => parsed(title, '确认归属') });
+  db.exec(`ALTER TABLE confirmed_screenshot_batches DROP COLUMN person_id;
+    ALTER TABLE confirmed_screenshot_batches DROP COLUMN binding_id;
+    ALTER TABLE pending_screenshot_batches DROP COLUMN owner_id`);
+  ensureEvidenceSchema(db);
+  ensureEvidenceSchema(db);
+  const one = await service.upload({ ...upload, bindingId: 42 });
+  title = '不同客户';
+  const two = await service.upload({ ...upload, personId: 'second', bindingId: ' 43 ' });
+  await service.confirm({ ...actor, personId: 'second', bindingId: 43, pendingBatchId: two.pendingBatchId });
+  for (const [batchId, personId, bindingId, other] of [
+    [one.batchId, actor.personId, 42, 'second'], [two.pendingBatchId, 'second', 43, actor.personId],
+  ]) {
+    const key = { tenantId: scope.tenantKey, corpId: scope.corpId, customerId: scope.customerId, batchId };
+    const receipt = db.prepare('SELECT person_id,binding_id FROM confirmed_screenshot_batches WHERE batch_id=?').get(batchId);
+    assert.deepEqual({ ...receipt }, { person_id: personId, binding_id: String(bindingId) });
+    assert.equal(store.getConfirmedBatch({ ...key, personId, bindingId })[0].content, '确认归属');
+    for (const denied of [{}, { allowUnscopedSystem: true }, { personId: ' ' }, { personId: other, bindingId }, { personId, bindingId: 99 }])
+      assert.equal(store.getConfirmedBatch({ ...key, ...denied }), null);
+    assert.equal(store.getConfirmedBatch(key, { allowUnscopedSystem: true }).length, 1);
+    db.prepare("UPDATE confirmed_screenshot_batches SET person_id='' WHERE batch_id=?").run(batchId);
+    assert.equal(store.getConfirmedBatch({ ...key, personId, bindingId }), null);
+    assert.equal(store.getConfirmedBatch(key, { allowUnscopedSystem: true }), null);
+  }
 });

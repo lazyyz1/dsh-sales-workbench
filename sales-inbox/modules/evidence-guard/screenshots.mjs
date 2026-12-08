@@ -236,7 +236,7 @@ async function ignoreMissing(operation) {
 }
 
 export function createScreenshotService({ db, evidenceStore, parseWithVlm, assertCanWrite, storageDir, limits = DEFAULT_LIMITS,
-  rateLimits = defaultRates, onCommitted, now = Date.now }) {
+  rateLimits = defaultRates, onCommitted, redlineService, onCommitInTx, now = Date.now }) {
   limits = { ...DEFAULT_LIMITS, ...limits };
   const forbidden = () => new RequestError(403, '无权写入该客户截图', { code: 'FORBIDDEN' });
   if (typeof assertCanWrite !== 'function') throw forbidden();
@@ -248,18 +248,36 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
         throw forbidden();
       }
       if (result === false) throw forbidden();
+      return result;
     } catch {
       throw forbidden();
     }
   }
-  function commitRows(rows, { batchId, tenantKey, corpId, customerId }, at) {
+  function ownerOf(authorized, customer) {
+    return authorized?.owner?.id ?? authorized?.ownerId ?? customer?.owner?.id ?? customer?.ownerId ?? null;
+  }
+  function commitRows(rows, { batchId, tenantKey, corpId, customerId, personId, bindingId, ownerId }, at) {
     const result = evidenceStore.appendMessages(requireMessages(rows));
-    db.prepare('INSERT INTO confirmed_screenshot_batches(batch_id,tenant_id,corp_id,customer_id,evidence_ids_json,committed_at) VALUES(?,?,?,?,?,?)')
-      .run(batchId, tenantKey, corpId, customerId, JSON.stringify(result.evidenceIds), at);
+    db.prepare('INSERT INTO confirmed_screenshot_batches(batch_id,tenant_id,corp_id,customer_id,evidence_ids_json,committed_at,person_id,binding_id) VALUES(?,?,?,?,?,?,?,?)')
+      .run(batchId, tenantKey, corpId, customerId, JSON.stringify(result.evidenceIds), at, personId, bindingId);
+    const enqueue = redlineService?.enqueuePendingScan ?? onCommitInTx;
+    if (enqueue) {
+      const inserted = new Set(result.ids);
+      for (const row of rows) {
+        if (!inserted.has(row.id) || row.direction !== 'outgoing') continue;
+        const pending = enqueue({ tenantKey, corpId, customerId, ownerId, evidenceId: row.id, evidenceVersion: row.version ?? 1 }, db);
+        if (typeof pending?.then === 'function') {
+          Promise.resolve(pending).catch(() => {});
+          throw new TypeError('Screenshot commit hook must be synchronous');
+        }
+      }
+    }
     return result;
   }
   const checkRate = createRateCheck(db, rateLimits);
   function notify(context, result, messages) {
+    if (redlineService && result.ids.length) setImmediate(() => Promise.resolve()
+      .then(() => redlineService.drainPendingScans()).catch(error => process.emitWarning(error)));
     if (!onCommitted) return;
     const inserted = new Set(result.ids);
     const committedMessages = messages.filter(row => inserted.has(row.id)).map(row => ({ ...row }));
@@ -305,21 +323,21 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       if (mismatchReason) {
         const createdAt = now();
         immediate(db, () => {
-          authorize(actor, context, 'screenshot_stage');
+          const authorized = authorize(actor, context, 'screenshot_stage');
           db.prepare(`INSERT INTO pending_screenshot_batches (batch_id, person_id,
             binding_id, tenant_key, corp_id, customer_id, partner_title, customer_name, mismatch_reason,
-            payload_json, media_refs_json, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+            payload_json, media_refs_json, created_at, expires_at, owner_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
             .run(batchId, personId, bindingId, tenantKey, corpId, customerId, partnerTitle, name,
-              mismatchReason, JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + 10 * minute);
+              mismatchReason, JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + 10 * minute, ownerOf(authorized, customer));
         });
         return { status: 'pending_confirmation', mismatchWarning: true, code: MOBILE_ERROR_CODES.SCREENSHOT_MISMATCH,
           pendingBatchId: batchId, partnerTitle, customerName: name, mismatchReason, messages: rows };
       }
       const result = immediate(db, () => {
-        authorize(actor, context, 'screenshot_commit');
-        return commitRows(rows, context, now());
+        const authorized = authorize(actor, context, 'screenshot_commit');
+        return commitRows(rows, { ...context, personId, bindingId, ownerId: ownerOf(authorized, customer) }, now());
       });
-      notify(context, result, rows);
+      notify({ ...context, personId, bindingId }, result, rows);
       return { ...committed(batchId, result), mismatchWarning: false,
         messages: rows.map((row, index) => ({ ...row, id: result.evidenceIds[index] })) };
     } catch (error) {
@@ -341,18 +359,18 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
           batch.corp_id !== corpId || batch.customer_id !== customerId) {
         throw new RequestError(403, '无权确认该批次', { code: MOBILE_ERROR_CODES.FORBIDDEN_SCOPE });
       }
-      authorize(actor, context, 'screenshot_confirm');
+      const authorized = authorize(actor, context, 'screenshot_confirm');
       if (batch.confirmed_at != null) throw new RequestError(409, '批次已经确认', { code: MOBILE_ERROR_CODES.ALREADY_RESOLVED });
       const at = now();
       if (batch.expires_at <= at) throw new RequestError(404, '待确认批次已过期');
       const rows = JSON.parse(batch.payload_json);
-      const result = commitRows(rows, context, at);
+      const result = commitRows(rows, { ...context, personId, bindingId, ownerId: ownerOf(authorized, { ownerId: batch.owner_id }) }, at);
       const receipt = { batchId: pendingBatchId, evidenceIds: result.evidenceIds, confirmedAt: at };
       db.prepare('UPDATE pending_screenshot_batches SET confirmed_at=?, payload_json=? WHERE batch_id=?')
         .run(at, JSON.stringify(receipt), pendingBatchId);
       return { result, rows };
     });
-    notify({ tenantKey, corpId, customerId, batchId: pendingBatchId }, result, rows);
+    notify({ tenantKey, corpId, customerId, personId, bindingId, batchId: pendingBatchId }, result, rows);
     return committed(pendingBatchId, result);
   }
 
