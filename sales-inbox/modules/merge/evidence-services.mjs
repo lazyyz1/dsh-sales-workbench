@@ -6,15 +6,15 @@ import { createRedlineService } from '../evidence-guard/redline.mjs';
 import { createScreenshotService } from '../evidence-guard/screenshots.mjs';
 import { authorizeWrite, missing } from '../mobile-api/shared.mjs';
 import { confirmedBatchFromEvidence } from './callbacks.mjs';
-import { screenshotVlmParser } from './screenshot-vlm.mjs';
+import { createScreenshotVlm } from './screenshot-vlm.mjs';
 
 export function evidenceActor({ actor, person, session }) {
   return { ...actor, personId: person.id, sessionKind: session.sessionKind, corpId: session.corpId,
     bindingId: session.bindingId, sessionEpoch: session.credentialEpoch, expiresAt: session.expiresAt };
 }
 
-export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm, sandbox, fetchImpl, now }) {
-  const parse = screenshotVlmParser(screenshotVlm, { fetchImpl, sandbox });
+export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm, mobileAi, modelOptions, ai, sandbox, fetchImpl, now }) {
+  const { requireVlm, parse } = createScreenshotVlm({ screenshotVlm, mobileAi, modelOptions, fetchImpl, ai, sandbox });
   const operations = new AsyncLocalStorage();
   const byConnection = new WeakMap();
   const pending = new Set();
@@ -50,9 +50,6 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
     const value = { db, evidence, redline, screenshots };
     byConnection.set(db, value);
     return value;
-  }
-  function requireVlm() {
-    if (!parse) throw new RequestError(503, '尚未配置截图识别服务', { code: 'VLM_UNCONFIGURED' });
   }
   function snapshot(read) {
     const { db } = services();

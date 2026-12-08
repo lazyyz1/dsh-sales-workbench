@@ -7,6 +7,7 @@ import { homedir } from 'node:os';
 import { join } from 'node:path';
 
 const API = 'https://api.deepseek.com/chat/completions';
+export { API as deepseekChatUrl };
 // 可用模型见 https://api.deepseek.com/models：deepseek-flash(V4.1-Flash) / deepseek-v4-pro
 // deepseek-chat 是旧别名，随时可能下线，这里显式用 flash，可用环境变量覆盖
 export const profileModel = (env = process.env) => env.SALES_PROFILE_MODEL || 'deepseek-flash';

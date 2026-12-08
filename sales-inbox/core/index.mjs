@@ -856,7 +856,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const mobileLogin = createMobileAuthRoutes({ storage, accounts, companyIdentity, settings: oauth, getApp: officeApp, fetchImpl, now });
   const mobileTenant = () => companyIdentity()?.tenantKey;
   const mobileEvidence = createMobileEvidence({ storage, folder, tenantKey: mobileTenant, now, screenshotVlm: config.screenshotVlm,
-    fetchImpl: rawFetch, sandbox });
+    mobileAi: config.mobileAi, modelOptions, fetchImpl: rawFetch, ai, sandbox });
   const mobileCustomers = createMobileCustomersRoutes({ storage, mobileAuth: mobileLogin.mobileAuth, deals, now,
     customerFactsCompact: chatWorkspace.customerFactsCompact, checkPromises: config.checkPromises ?? checkPromisesFromRedlines });
   const resolveMobileActor = config.resolveMobileActor ?? (request => mobileLogin.mobileAuth(request, { sessionKind: 'boss_feishu' }).actor);

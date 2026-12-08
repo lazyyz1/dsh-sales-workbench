@@ -340,14 +340,15 @@ test('证据分页使用主库；客户转交、跨租户或跨主体均返回�
 });
 
 test('截图模型缺失与大小限制在发起模型调用前返回，确认 JSON 限 16 KiB', async t => {
-  const f = fixture(t);
+  const f = fixture(t, { mobileAi: { enabled: true } });
   f.bind();
   const token = await f.token();
   const { path } = evidenceCustomer(f);
   const absent = await f.http(path + '/screenshots', { token, body: images() });
   assert.equal(absent.status, 503);
   assert.equal((await absent.json()).code, 'VLM_UNCONFIGURED');
-  const configured = fixture(t, { screenshotVlm });
+  assert.equal(f.calls.length, 0);
+  const configured = fixture(t, { screenshotVlm, mobileAi: { enabled: true } });
   configured.bind();
   const options = { token: await configured.token() };
   const url = evidenceCustomer(configured).path + '/screenshots';
@@ -360,6 +361,60 @@ test('截图模型缺失与大小限制在发起模型调用前返回，确认 J
   assert.equal(configured.calls.length, 0);
 });
 
+test('截图复用当前 DeepSeek 模型或单独指定模型，只扣全局额度', async t => {
+  for (const overrideModel of [undefined, 'fixture-screenshot-model']) {
+    const f = fixture(t, { mobileAi: { enabled: true, dailyLimit: 0 }, modelQuota: 1,
+      screenshotVlm: overrideModel && { model: overrideModel },
+      env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32), DEEPSEEK_API_KEY: 'workbench-test-key', SALES_PROFILE_MODEL: 'workbench-test-model' } });
+    f.bind();
+    const token = await f.token();
+    const { path } = evidenceCustomer(f);
+    const upload = () => f.http(path + '/screenshots', { token, body: images() });
+    f.network['/chat/completions'] = (url, init) => {
+      assert.equal(String(url), 'https://api.deepseek.com/chat/completions');
+      assert.equal(init.headers.authorization, 'Bearer workbench-test-key');
+      const { model, messages } = JSON.parse(init.body);
+      assert.equal(model, overrideModel ?? 'workbench-test-model');
+      const [instruction, image] = messages[0].content;
+      assert.equal(instruction.type, 'text');
+      assert.ok(instruction.text.length);
+      assert.deepEqual(image, { type: 'image_url', image_url: { url: 'data:image/png;base64,iVBORw0KGgo=' } });
+      return Response.json({ choices: [{ message: { content: JSON.stringify({ chatPartnerTitle: '张老师',
+        messages: [{ direction: 'incoming', content: '你好' }] }) } }] });
+    };
+    const first = await upload();
+    assert.equal(first.status, 200);
+    assert.equal((await first.json()).status, 'committed');
+    const limited = await upload();
+    assert.equal(limited.status, 429);
+    assert.equal((await limited.json()).code, 'MODEL_LIMIT');
+    assert.deepEqual(f.calls, ['/chat/completions']);
+    assert.deepEqual(f.storage.doc('mobile-ai-daily-usage').entries(), []);
+    const receipts = f.storage.doc('model-task-receipts').entries();
+    assert.equal(receipts.length, 1);
+    assert.equal(receipts[0][1].state, 'success');
+  }
+});
+
+test('截图外发关闭、沙箱禁用模型、全局熔断时保留各自错误码', async t => {
+  for (const [code, status, config] of [
+    ['AI_DISABLED', 503, { mobileAi: { enabled: false } }],
+    ['SANDBOX_BLOCKED', 409, { mobileAi: { enabled: true }, sandbox: { enabled: true, allowModel: false } }],
+    ['MODEL_PAUSED', 503, { mobileAi: { enabled: true } }],
+  ]) {
+    const f = fixture(t, { screenshotVlm, ...config });
+    f.bind();
+    const token = await f.token();
+    const { path } = evidenceCustomer(f);
+    if (code === 'MODEL_PAUSED') f.storage.doc('model-usage').set('circuit', { pausedUntil: Date.UTC(2027, 0, 1) });
+    const res = await f.http(path + '/screenshots', { token, body: images() });
+    assert.equal(res.status, status);
+    assert.equal((await res.json()).code, code);
+    assert.equal(f.calls.length, 0);
+    assert.deepEqual(f.storage.doc('model-task-receipts').entries(), []);
+  }
+});
+
 test('截图确认后可被 coach 读取，红线按销售、团队主管及老板权限处置', async t => {
   const f = fixture(t, { screenshotVlm, mobileAi: { enabled: true },
     env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32), DEEPSEEK_API_KEY: 'fake-coach-key' } });
@@ -368,7 +423,8 @@ test('截图确认后可被 coach 读取，红线按销售、团队主管及老�
   const { path, id } = evidenceCustomer(f);
   const text = '保证通过，请扫我的微信收款';
   const messages = [{ direction: 'incoming', content: '有保障吗' }, { direction: 'outgoing', content: text }];
-  f.network['/v1/chat/completions'] = (_, init) => {
+  f.network['/v1/chat/completions'] = (url, init) => {
+    assert.equal(String(url), 'https://vision.example/v1/chat/completions');
     assert.equal(init.headers.authorization, 'Bearer fixture-key');
     assert.ok(init.signal instanceof AbortSignal);
     const body = JSON.parse(init.body);
@@ -430,7 +486,7 @@ test('截图确认后可被 coach 读取，红线按销售、团队主管及老�
 });
 
 test('上传取消传到视觉模型，取消后没有待确认批次或证据', { timeout: 15000 }, async t => {
-  const f = fixture(t, { screenshotVlm });
+  const f = fixture(t, { screenshotVlm, mobileAi: { enabled: true } });
   f.bind();
   const token = await f.token();
   const { path } = evidenceCustomer(f);

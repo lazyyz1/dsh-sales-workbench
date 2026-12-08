@@ -150,6 +150,17 @@
 
 ### 截图模型和文件留存
 
-在销售核心服务配置中设置 `screenshotVlm`，其中 `apiBaseUrl` 为 OpenAI 兼容 API 根地址（如 `https://vision.example/v1`），`apiKey` 为该服务密钥，`model` 为视觉模型名。服务向根地址下的 `/chat/completions` 提交图片 data URL，使用 Bearer 密钥。请求支持取消，60 秒超时返回 504 `VLM_TIMEOUT`，上游失败返回 502 `VLM_UPSTREAM_ERROR`。配置缺失时，上传返回 503 `VLM_UNCONFIGURED`，文本粘贴仍可使用。
+开启 `mobileAi.enabled` 后，截图识别默认使用工作台现有的 DeepSeek 密钥、当前模型和 chat completions 地址。仅设置 `screenshotVlm.model` 可为截图指定模型。要切换到其他 OpenAI 兼容接口，需配齐 `screenshotVlm.apiBaseUrl / apiKey / model`，其中 `apiBaseUrl` 为根地址（如 `https://vision.example/v1`）。请求在同一条用户消息的 `content` 数组内放入文字说明及每张图片的 `image_url.url`，图片值为 `data:<mime>;base64,...`。
+
+默认和覆盖通道均执行工作台沙箱检查、全局额度检查及熔断。截图沿用截图服务的频控，每次模型调用计入全局额度，员工的手机 AI 每日次数不扣减。
+
+| 状态与错误码 | 上传端含义 |
+|---|---|
+| 503 `AI_DISABLED` | 手机 AI 外发开关关闭，即使已配齐覆盖项也会拒绝上传 |
+| 503 `VLM_UNCONFIGURED` | 开关已开启，工作台缺少 DeepSeek 密钥，且没有完整覆盖项 |
+| 503 `VLM_CONFIG_INVALID` | 三项覆盖均已填写，但接口地址无效 |
+| 409 `SANDBOX_BLOCKED` | 沙箱禁止模型调用 |
+| 429 `MODEL_LIMIT` / 503 `MODEL_PAUSED` | 全局模型额度耗尽或模型通道已暂停 |
+| 502 `VLM_UPSTREAM_ERROR` / 504 `VLM_TIMEOUT` | 上游请求失败或无法解析响应，或超过 60 秒。客户端取消会传递给上游，核心返回 499 `CLIENT_DISCONNECTED` |
 
 证据、批次回执和红线告警存入工作台主库。原图位于数据目录下的 `sales-screenshots/`，默认留存 30 天。常规运行时每小时清理过期原图和待确认批次，核心停止时释放清理计时器。
