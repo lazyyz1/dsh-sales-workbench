@@ -1,0 +1,1103 @@
+(() => {
+'use strict';
+const errorMessages = Object.freeze({
+  UNAUTHORIZED: '请登录后再操作。',
+  SESSION_REVOKED: '登录授权已撤销，请重新登录。',
+  BINDING_REQUIRED: '请先绑定企业微信。',
+  BINDING_UNVERIFIED: '请先用飞书确认绑定身份。',
+  BIND_IDENTITY_INVALID: '企业微信身份无效，请重新进入。',
+  PAYLOAD_TOO_LARGE: '提交内容过大，请缩小后重试。',
+  EXCHANGE_CODE_INVALID: '登录凭证已失效，请重新登录。',
+  BIND_TICKET_INVALID: '绑定凭证已失效，请重新从企业微信进入。',
+  MOBILE_SESSION_ARGUMENT: '登录参数有误，请重新登录。',
+  MOBILE_SESSION_INVALID: '登录已失效，请重新登录。',
+  MOBILE_SESSION_EXPIRED: '登录已到期，请重新登录。',
+  MOBILE_PERSON_INACTIVE: '员工账号已停用，请联系管理员。',
+  MOBILE_SALES_REVOKED: '销售岗位授权已变更，请重新登录。',
+  MOBILE_CREDENTIAL_REVOKED: '登录凭证已撤销，请重新登录。',
+  MOBILE_BINDING_REVOKED: '企业微信绑定已失效，请重新确认身份。',
+  MOBILE_BOARD_FORBIDDEN: '销售看板权限已撤销，请联系管理员。',
+  MOBILE_ACCESS_REVOKED: '工作台权限已变更，请重新登录。',
+  MOBILE_LOGOUT: '当前账号已退出登录。',
+  MOBILE_SESSION_KIND_FORBIDDEN: '当前登录身份不能使用此功能。',
+  MOBILE_SCOPE_FORBIDDEN: '请使用企业微信销售账号进入此功能。',
+  INVALID_ARGUMENT: '提交内容有误，请检查后重试。',
+  CURSOR_INVALID: '分页已失效，请刷新列表。',
+  CUSTOMER_NOT_FOUND: '找不到可查看的客户。',
+  METHOD_NOT_ALLOWED: '此操作方式不受支持。',
+  VERSION_CONFLICT: '数据已更新，请刷新后确认。',
+  CRM_NOT_MIGRATED: '客户尚未迁移，请联系管理员。',
+  DEAL_REQUIRED: '请先登记成交。',
+  DEAL_REQUEST_CONFLICT: '此次登记与已有成交记录不一致，请刷新核对。',
+  CONTACT_RESTRICTED: '此客户限制联系，暂时不能安排跟进。',
+  NO_SUGGESTION: '当前没有待处理的建议。',
+  SUGGESTION_CHANGED: '建议已变化，请刷新后确认。',
+  BODY_TOO_LARGE: '提交内容过大，请缩小后重试。',
+  NOT_WON: '请先确认客户已成交，再生成交接草稿。',
+  FORBIDDEN: '操作权限已变化，请重新确认权限。',
+  FORBIDDEN_SCOPE: '当前账号无权处理此记录。',
+  WECOM_UPSTREAM_ERROR: '企业微信服务暂不可用，请稍后重试。',
+  WECOM_UNCONFIGURED: '企业微信配置不完整，请联系管理员。',
+  AI_QUOTA_EXCEEDED: '今天的手机 AI 使用次数已用完。',
+  AI_OUTPUT_INVALID: '生成结果未通过校验，请重新生成。',
+  AI_UPSTREAM_ERROR: '模型服务暂不可用，请稍后重试。',
+  AI_DISABLED: '手机 AI 尚未启用。',
+  AI_TIMEOUT: '生成超时，请稍后重试。',
+  MODEL_LIMIT: '模型额度已用完。',
+  MODEL_PAUSED: '模型服务已暂停，请稍后重试。',
+  SCREENSHOT_MISMATCH: '截图与客户名称不一致，请核对。',
+  EMPTY_EXTRACTION: '未识别到聊天消息，请选择清晰的截图。',
+  RATE_LIMITED: '操作过于频繁，请稍后重试。',
+  ALREADY_RESOLVED: '记录已处理，请刷新查看。',
+  EVIDENCE_REVOKED: '证据已撤回，请刷新查看。',
+  VLM_UNCONFIGURED: '截图识别尚未配置，请联系管理员。',
+  VLM_CONFIG_INVALID: '截图识别配置有误，请联系管理员。',
+  SANDBOX_BLOCKED: '当前环境禁止模型调用。',
+  VLM_UPSTREAM_ERROR: '截图识别服务暂不可用。',
+  VLM_TIMEOUT: '截图识别超时，请稍后重试。',
+  CLIENT_DISCONNECTED: '连接已中断。',
+  BATCH_NOT_CONFIRMED: '请先确认截图与客户匹配。',
+  CUSTOMER_ACCESS_REVOKED: '客户访问权限已变更。',
+});
+
+const revoked = new Set(['MOBILE_PERSON_INACTIVE', 'MOBILE_SALES_REVOKED', 'MOBILE_CREDENTIAL_REVOKED',
+  'MOBILE_BINDING_REVOKED', 'MOBILE_BOARD_FORBIDDEN', 'MOBILE_ACCESS_REVOKED', 'MOBILE_LOGOUT', 'SESSION_REVOKED']);
+
+function invalidatesSession(status, code, path) {
+  return (status === 401 && /^MOBILE_SESSION_/.test(code)) || (status === 403 && (revoked.has(code)
+    || (code === 'FORBIDDEN' && path.split('?')[0] === '/wecom/jssdk-sign')));
+}
+
+
+class MobileRequestError extends Error {
+  constructor(message, code, status = 0, details = null) {
+    super(message);
+    Object.assign(this, { code, status, details });
+  }
+}
+
+function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 20000 }) {
+  return async function request(path, { method = 'GET', json, authenticated = true, signal } = {}) {
+    const token = authenticated && session.read()?.token;
+    const headers = new Headers({ accept: 'application/json' });
+    if (token) headers.set('authorization', 'Bearer ' + token);
+    if (json !== undefined) headers.set('content-type', 'application/json');
+    const controller = new AbortController();
+    const leave = () => controller.abort('leave');
+    if (signal?.aborted) leave();
+    else signal?.addEventListener('abort', leave, { once: true });
+    const timer = setTimeout(() => controller.abort('timeout'), timeoutMs);
+    try {
+      const response = await fetchImpl('/sales/m-api' + path, {
+        method, headers, body: JSON.stringify(json), signal: controller.signal, redirect: 'error',
+      });
+      if (response.status === 204) return null;
+      const raw = await response.text();
+      let data;
+      try { data = JSON.parse(raw); } catch {
+        if (response.ok) throw new MobileRequestError('服务返回的内容无法读取。', 'INVALID_RESPONSE', response.status);
+      }
+      if (response.ok) return data;
+      const code = data?.code;
+      const message = Object.hasOwn(errorMessages, code) ? errorMessages[code] : data?.error || '请求失败，请稍后重试。';
+      const error = new MobileRequestError(message, code, response.status, data);
+      // 旧请求的迟到响应不能注销另一页刚换到的新会话。
+      if (authenticated && !controller.signal.aborted && invalidatesSession(response.status, code, path) && session.read()?.token === token) {
+        session.clear();
+        onInvalidSession(error);
+      }
+      throw error;
+    } catch (error) {
+      if (error instanceof MobileRequestError) throw error;
+      if (controller.signal.reason === 'leave') throw new MobileRequestError('已离开页面。', 'PAGE_LEFT');
+      if (controller.signal.reason === 'timeout') throw new MobileRequestError('请求超时，请稍后重试。', 'REQUEST_TIMEOUT');
+      throw new MobileRequestError('网络连接失败，请检查网络后重试。', 'NETWORK_ERROR');
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', leave);
+    }
+  };
+}
+
+const sessionKey = 'dsh-sales-m:session';
+
+function createSession(storage, now = Date.now) {
+  const clear = () => storage.removeItem(sessionKey);
+  function valid(data) {
+    return typeof data?.token === 'string' && data.token && Number.isFinite(data.expiresAt) && data.expiresAt > now()
+      && ['sales_wecom', 'boss_feishu'].includes(data.sessionKind) && data.person?.id && typeof data.person.name === 'string';
+  }
+  return {
+    clear,
+    read() {
+      const raw = storage.getItem(sessionKey);
+      if (!raw) return null;
+      try {
+        const data = JSON.parse(raw);
+        if (valid(data)) return data;
+      } catch { /* 损坏的旧记录也需要重新登录。 */ }
+      clear();
+      return null;
+    },
+    save(data) {
+      if (!valid(data)) throw new Error('登录结果无效或已到期，请重新登录。');
+      const { token, expiresAt, sessionKind, person } = data;
+      storage.setItem(sessionKey, JSON.stringify({ token, expiresAt, sessionKind, person: { id: person.id, name: person.name } }));
+    },
+  };
+}
+
+async function exchangeCode({ url, request, session, history, signal }) {
+  if (!url.searchParams.has('code')) return false;
+  const data = await request('/auth/exchange', {
+    method: 'POST', json: { code: url.searchParams.get('code') }, authenticated: false, signal,
+  });
+  if (signal?.aborted) return false;
+  session.save(data);
+  url.searchParams.delete('code');
+  history.replaceState(null, '', url.pathname + url.search + url.hash);
+  return true;
+}
+
+const homePath = '/sales/m/';
+const routerBase = 'https://mobile.invalid';
+
+function parseRoute(path) {
+  const { pathname } = new URL(path, routerBase);
+  if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}$/.test(pathname)) return 'customer';
+  switch (pathname) {
+    case '/sales/m':
+    case homePath: return 'home';
+    case homePath + 'login': return 'login';
+    case homePath + 'bind-feishu': return 'bind';
+    default: return 'missing';
+  }
+}
+
+function returnPath(value) {
+  if (typeof value !== 'string' || /[\\\u0000-\u001f]/.test(value) || !/^\/sales\/m(?:\/|[?#]|$)/.test(value)) return homePath;
+  const url = new URL(value, routerBase);
+  if (url.pathname === '/sales/m') url.pathname = homePath;
+  if (!url.pathname.startsWith(homePath) || ['login', 'bind'].includes(parseRoute(url.pathname))) return homePath;
+  // 一次性凭据只用于本次认证，不带入下一轮登录地址。
+  for (const key of ['ticket', 'code']) if (url.searchParams.has(key)) url.searchParams.delete(key);
+  return url.pathname + url.search + url.hash;
+}
+
+function loginPath(next) {
+  return homePath + 'login?' + new URLSearchParams({ next: returnPath(next) });
+}
+
+function authStart(provider, value) {
+  if (provider === 'bind') return '/sales/m-api/auth/feishu/start?' + new URLSearchParams({ purpose: 'bind', ticket: value });
+  const query = new URLSearchParams();
+  if (provider === 'feishu') query.set('purpose', 'boss');
+  query.set('next', returnPath(value));
+  return '/sales/m-api/auth/' + provider + '/start?' + query;
+}
+
+function createRouter(render) {
+  function navigate(path, replace = false) {
+    const fromCustomerList = !replace && parseRoute(location.pathname) === 'home' && parseRoute(path) === 'customer';
+    history[replace ? 'replaceState' : 'pushState'](fromCustomerList ? { fromCustomerList } : null, '', path);
+    render();
+  }
+  window.addEventListener('popstate', render);
+  document.addEventListener('click', event => {
+    if (event.defaultPrevented || event.button !== 0 || event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+    const link = event.target.closest?.('a[href]');
+    if (!link || link.hasAttribute('download') || (link.target && link.target !== '_self')) return;
+    const url = new URL(link.href);
+    if (url.origin !== location.origin || !/^\/sales\/m(?:\/|$)/.test(url.pathname) || url.pathname.startsWith(homePath + 'assets/')) return;
+    event.preventDefault();
+    navigate(url.pathname + url.search + url.hash);
+  });
+  return navigate;
+}
+
+function element(tag, text, className) {
+  const node = document.createElement(tag);
+  if (text !== undefined) node.textContent = text;
+  if (className) node.className = className;
+  return node;
+}
+
+function actionLink(text, href, primary = false) {
+  const link = element('a', text, primary ? 'action primary' : 'action');
+  link.href = href;
+  return link;
+}
+
+function choiceSelect(labels, value, placeholder) {
+  const select = element('select');
+  if (placeholder) select.add(new Option(placeholder, ''));
+  for (const [key, label] of Object.entries(labels)) select.add(new Option(label, key));
+  select.value = value || '';
+  return select;
+}
+
+function actionButton(text, onClick) {
+  const button = element('button', text, 'action');
+  button.type = 'button';
+  button.addEventListener('click', onClick);
+  return button;
+}
+
+function topBar(title, back) {
+  const header = element('header');
+  const bar = element('div', undefined, 'top-bar');
+  if (back) bar.append(actionButton('返回', back));
+  bar.append(element('span', title, 'brand'));
+  header.append(bar);
+  return header;
+}
+
+function emptyState(title, detail) {
+  const main = element('main');
+  main.append(element('h1', title));
+  if (detail) main.append(element('p', detail));
+  return main;
+}
+
+function loading(text = '加载中…') {
+  const state = emptyState(text);
+  state.setAttribute('role', 'status');
+  state.setAttribute('aria-busy', 'true');
+  return state;
+}
+
+let toastTimer;
+function toast(message) {
+  const notice = document.getElementById('notice');
+  notice.textContent = message;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { notice.textContent = ''; }, 4500);
+}
+
+function bottomBar(...actions) {
+  const footer = element('footer');
+  const group = element('div', undefined, 'actions');
+  group.append(...actions);
+  footer.append(group);
+  return footer;
+}
+
+function confirmDialog(question) {
+  const dialog = element('dialog');
+  dialog.setAttribute('aria-label', question);
+  const cancel = actionButton('取消', () => dialog.close());
+  const confirm = actionButton('确认', () => dialog.close('confirm'));
+  dialog.append(element('p', question), cancel, confirm);
+  document.body.append(dialog);
+  return new Promise(resolve => {
+    dialog.addEventListener('close', () => {
+      dialog.remove();
+      resolve(dialog.returnValue === 'confirm');
+    }, { once: true });
+    dialog.showModal();
+  });
+}
+
+const businessTimezone = 'Asia/Shanghai';
+const validClockTime = value => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
+
+function validBusinessDate(value) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}$/.test(value) || value.startsWith('0000')) return false;
+  const instant = new Date(value + 'T00:00:00Z');
+  return Number.isFinite(+instant) && instant.toISOString().slice(0, 10) === value;
+}
+
+const formats = new Map();
+function formatter(timezone) {
+  if (!formats.has(timezone)) formats.set(timezone, new Intl.DateTimeFormat('en-CA', {
+    timeZone: timezone, year: 'numeric', month: '2-digit', day: '2-digit',
+    hour: '2-digit', minute: '2-digit', second: '2-digit', hourCycle: 'h23',
+  }));
+  return formats.get(timezone);
+}
+
+function dateInTimezone(value, timezone = businessTimezone) {
+  if (value == null || value === '') return null;
+  const at = new Date(value);
+  if (!Number.isFinite(+at)) return null;
+  const parts = Object.fromEntries(formatter(timezone).formatToParts(at).map(({ type, value }) => [type, value]));
+  return [parts.year, parts.month, parts.day].join('-');
+}
+
+// 纯日期和无偏移的业务时间沿用字面日期，带偏移的时间按上海时区换日。
+function crmBusinessDate(value) {
+  if (typeof value !== 'string') return null;
+  const date = value.slice(0, 10);
+  if (!validBusinessDate(date)) return null;
+  if (value === date) return date;
+  if (!/^T\d{2}:\d{2}(?::\d{2}(?:\.\d+)?)?(?:Z|[+-]\d{2}:?\d{2})?$/i.test(value.slice(10))) return null;
+  return dateInTimezone(/(?:Z|[+-]\d{2}:?\d{2})$/i.test(value) ? value : value + '+08:00');
+}
+
+function instantForDate(date, time = '00:00', timezone = businessTimezone) {
+  const target = Date.parse(date + 'T' + time + ':00Z');
+  let instant = target;
+  for (let attempt = 0; attempt < 4; attempt++) {
+    const p = Object.fromEntries(formatter(timezone).formatToParts(instant).map(({ type, value }) => [type, value]));
+    const represented = Date.parse(p.year + '-' + p.month + '-' + p.day + 'T' + p.hour + ':' + p.minute + ':' + p.second + 'Z');
+    if (represented === target) return instant;
+    instant += target - represented;
+  }
+  return instant;
+}
+
+const shiftBusinessDate = (date, days) =>
+  new Date(Date.parse(date + 'T00:00:00Z') + days * 86400000).toISOString().slice(0, 10);
+
+function localBusinessInstant(value, dateFor) {
+  if (typeof value !== 'string' || !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}$/.test(value)) return value;
+  if (!dateFor?.instant) return value + ':00+08:00';
+  const time = dateFor.instant(value.slice(0, 10), value.slice(11));
+  return Number.isFinite(time) ? new Date(time).toISOString() : null;
+}
+
+
+const bucketLabels = Object.freeze({ P0_URGENT: '等我回', P1_OVERDUE: '已逾期', P1_DUE: '今天跟进', P2_WAITING: '等客户', P3_CLOSED: '已结案' });
+const stageLabels = Object.freeze({ new: '新客户', contacting: '跟进中', proposal: '方案沟通', appointed: '已预约', sleeping: '休眠', lost: '已结束', won: '已成交' });
+const gradeLabels = Object.freeze({ S: 'S', A: 'A', B: 'B', C: 'C', pending: '待评估' });
+const endReasons = Object.freeze({ refused: '明确拒绝', budget: '预算不符', irrelevant: '同行或广告', customer_deleted: '客户删好友' });
+const tagKinds = Object.freeze({ need: '需求', budget: '预算', decision: '决策人', other: '其他' });
+function tagCaption(kind) {
+  return tagKinds[kind] || ({ channel: '渠道', product: '产品' })[kind] || kind;
+}
+const bucketReasons = Object.freeze({ terminal_closed: '已结案', sleeping_waiting: '等待唤醒', sleeping_overdue: '唤醒日已过',
+  sleeping_due: '今天需唤醒', never_contacted: '尚未首联', awaiting_reply: '客户来信待回复', follow_overdue: '跟进已逾期',
+  follow_due: '今天需跟进', waiting: '等待客户回复' });
+
+function readFilters(search) {
+  const p = new URLSearchParams(search);
+  const option = (key, labels) => Object.hasOwn(labels, p.get(key)) ? p.get(key) : '';
+  return { bucket: option('bucket', bucketLabels), stage: option('stage', stageLabels), grade: option('grade', gradeLabels),
+    q: Array.from(p.get('q') || '').slice(0, 40).join('') };
+}
+
+function filterParams(filters) {
+  const query = new URLSearchParams();
+  for (const key of ['bucket', 'stage', 'grade', 'q']) if (filters[key]) query.set(key, filters[key]);
+  return query;
+}
+
+function defaultBucket(counts) {
+  return Object.keys(bucketLabels).find(key => counts[key] > 0) || 'P0_URGENT';
+}
+
+const shanghaiDay = (now = Date.now()) => dateInTimezone(now);
+const nextBusinessDay = (now = Date.now()) => shiftBusinessDate(shanghaiDay(now), 1);
+function dueText(date, now = Date.now()) {
+  if (!validBusinessDate(date)) return '未设置';
+  if (date === shanghaiDay(now)) return '今天';
+  if (date === nextBusinessDay(now)) return '明天';
+  return Number(date.slice(5, 7)) + '月' + Number(date.slice(8)) + '日';
+}
+
+const eventClock = new Intl.DateTimeFormat('zh-CN', { timeZone: businessTimezone, hour: '2-digit', minute: '2-digit', hourCycle: 'h23' });
+function businessTimestamp(value) {
+  if (!value) return '未记录';
+  if (validBusinessDate(value)) return value;
+  // 旧数据中没有偏移量的时间也按上海业务时间读取。
+  let instant = value;
+  if (typeof value === 'string') {
+    if (/^\d{4}-\d\d-\d\d[T ]\d\d:\d\d(?::\d\d(?:\.\d+)?)?$/.test(value)) instant = value.replace(' ', 'T') + '+08:00';
+    else if (!/(?:Z|[+-]\d\d:?\d\d)$/i.test(value)) return '未记录';
+  }
+  const at = new Date(instant);
+  return Number.isFinite(+at) ? shanghaiDay(at) + ' ' + eventClock.format(at) : '未记录';
+}
+
+function stageRequirement(stage) {
+  if (stage === 'lost') return 'terminalReason';
+  if (stage === 'sleeping') return 'wakeAt';
+  if (stage === 'won') return 'deal';
+  return null;
+}
+
+function stagePatch(stage, value, current, now = Date.now()) {
+  if (!Object.hasOwn(stageLabels, stage)) throw new Error('请选择阶段。');
+  const patch = { stage };
+  switch (stageRequirement(stage)) {
+    case 'terminalReason':
+      if (!Object.hasOwn(endReasons, value)) throw new Error('请选择结束原因。');
+      patch.terminalReason = value;
+      break;
+    case 'wakeAt':
+      if (!validBusinessDate(value) || value < nextBusinessDay(now)) throw new Error('唤醒日最早为明天。');
+      patch.wakeAt = value;
+      break;
+    case 'deal': throw new Error('请先登记成交。');
+  }
+  if (current.stage === 'sleeping' && stage !== 'sleeping') patch.wakeAt = null;
+  return patch;
+}
+
+function customerErrorAction({ status, code }) {
+  if (status === 404) return 'missing';
+  if (code === 'CURSOR_INVALID') return 'firstPage';
+  if (status === 409 && ['VERSION_CONFLICT', 'NO_SUGGESTION', 'SUGGESTION_CHANGED'].includes(code)) return 'refreshDetail';
+  return 'message';
+}
+
+function planRestriction(customer) {
+  if (customer.contactRestricted) return '客户限制联系，无法安排跟进计划。';
+  return customer.terminalType ? '客户已结案，重新激活后才能安排跟进。' : '';
+}
+
+function createCustomerList(request, criteria, signal) {
+  const filters = { ...criteria };
+  let page;
+  let pageCount = 0;
+  async function fetchPage(cursor) {
+    const params = filterParams(filters);
+    if (cursor) {
+      params.set('asOf', page.asOf);
+      params.set('cursor', cursor);
+    }
+    return request('/customers?' + params, { signal });
+  }
+  async function first() {
+    page = undefined;
+    pageCount = 0;
+    const auto = !filters.bucket;
+    filters.bucket ||= 'P0_URGENT';
+    try {
+      let data = await fetchPage();
+      if (auto && defaultBucket(data.counts) !== filters.bucket) {
+        filters.bucket = defaultBucket(data.counts);
+        data = await fetchPage();
+      }
+      page = data;
+      pageCount = 1;
+      return page;
+    } catch (error) {
+      if (auto) filters.bucket = '';
+      throw error;
+    }
+  }
+  async function more() {
+    if (!page?.nextCursor) return page;
+    try {
+      const data = await fetchPage(page.nextCursor);
+      const cards = new Map(page.items.map(card => [card.id, card]));
+      for (const card of data.items) cards.set(card.id, card);
+      page = { ...data, items: [...cards.values()] };
+      pageCount++;
+      return page;
+    } catch (error) {
+      if (customerErrorAction(error) === 'firstPage') return first();
+      throw error;
+    }
+  }
+  return { first, more, filters, get page() { return page; }, get pageCount() { return pageCount; } };
+}
+
+function createCustomerDetail(request, id, signal) {
+  const path = '/customers/' + encodeURIComponent(id);
+  let detail;
+  async function load() {
+    detail = await request(path, { signal });
+    return detail;
+  }
+  async function write(endpoint, fields) {
+    const version = detail.version;
+    try {
+      const result = await request(path + '/' + endpoint, { method: 'POST', json: { ...fields, version }, signal });
+      detail = { ...detail, version: result.version, customer: { ...detail.customer, ...result.customer },
+        evidenceCoverage: result.customer.actionBucket?.evidenceCoverage ?? detail.evidenceCoverage };
+      return result;
+    } catch (error) {
+      const action = customerErrorAction(error);
+      if (action === 'missing' || action === 'refreshDetail') detail = null;
+      if (action === 'refreshDetail') await load();
+      throw error;
+    }
+  }
+  return { load, write, get detail() { return detail; } };
+}
+
+
+function customerCard(card) {
+  const link = element('a', undefined, 'customer-card');
+  link.href = homePath + 'c/' + encodeURIComponent(card.id);
+  const heading = element('div', undefined, 'card-heading');
+  heading.append(element('strong', card.name || '未命名客户'), element('span', stageLabels[card.stage], 'stage-label'));
+  const badges = element('div', undefined, 'badges');
+  badges.append(element('span', '评级 ' + (gradeLabels[card.grade?.grade] || '待评估')));
+  if (card.grade?.decayed) badges.append(element('span', '已降级'));
+  if (card.contactRestricted) badges.append(element('span', '限制联系', 'attention'));
+  if (card.aiPendingSuggestion) badges.append(element('span', 'AI 建议待确认', 'attention'));
+  const bucket = card.actionBucket;
+  link.append(heading, badges, element('p', (bucketReasons[bucket.reason] || bucket.reason) + ' · 到期日 ' + dueText(bucket.dueDate)),
+    element('p', '下一步 · ' + (card.nextStep || '未设置')));
+  return link;
+}
+
+function customersPage({ request, signal, show, logout }) {
+  const main = emptyState('客户列表');
+  main.className = 'crm-page';
+  const tabs = element('nav', undefined, 'bucket-tabs');
+  tabs.setAttribute('aria-label', '待办分组');
+  const filters = readFilters(location.search);
+  const search = element('input');
+  search.type = 'search';
+  search.placeholder = '搜索客户称呼、企微名称或备注';
+  search.setAttribute('aria-label', '搜索客户');
+  search.value = filters.q;
+  const panel = element('details', undefined, 'filter-panel');
+  const summary = element('summary', '筛选');
+  const stage = choiceSelect(stageLabels, filters.stage, '全部阶段');
+  const grade = choiceSelect(gradeLabels, filters.grade, '全部评级');
+  panel.append(summary);
+  for (const [text, select] of [['阶段', stage], ['评级', grade]]) {
+    const label = element('label', text);
+    label.append(select);
+    panel.append(label);
+  }
+  const refresh = actionButton('刷新', () => reset());
+  const tools = element('div', undefined, 'list-tools');
+  tools.append(panel, refresh, logout);
+  const results = element('section', undefined, 'results');
+  results.setAttribute('aria-label', '客户列表');
+  const tail = element('div', undefined, 'list-tail');
+  main.append(tabs, search, tools, results, tail);
+
+  let list, cycle, observer, debounce, scrollTimer, busy;
+  let restoring = true;
+  const saved = history.state?.customerList;
+  history.scrollRestoration = 'manual';
+  function remember() {
+    if (!restoring && !signal.aborted) history.replaceState({ ...history.state, customerList: { y: window.scrollY, pages: list.pageCount } }, '');
+  }
+  function syncUrl() {
+    const url = new URL(location.href);
+    for (const key of ['bucket', 'stage', 'grade', 'q']) url.searchParams.delete(key);
+    for (const [key, value] of filterParams(filters)) url.searchParams.set(key, value);
+    history.replaceState(history.state, '', url);
+  }
+  window.addEventListener('scroll', () => {
+    if (!scrollTimer && !restoring) scrollTimer = setTimeout(() => { scrollTimer = null; remember(); }, 500);
+  }, { signal, passive: true });
+  main.addEventListener('click', remember, { capture: true, signal });
+  window.addEventListener('pagehide', remember, { signal, capture: true });
+  signal.addEventListener('abort', () => {
+    cycle?.abort();
+    observer?.disconnect();
+    clearTimeout(debounce);
+    clearTimeout(scrollTimer);
+  }, { once: true });
+
+  function drawTabs(counts) {
+    tabs.replaceChildren();
+    for (const [key, label] of Object.entries(bucketLabels)) {
+      const button = actionButton(label, () => { filters.bucket = key; reset(); });
+      button.append(element('span', counts?.[key] ?? '—'));
+      button.setAttribute('aria-pressed', String(key === filters.bucket));
+      tabs.append(button);
+    }
+  }
+  function drawPage() {
+    const { page } = list;
+    drawTabs(page.counts);
+    results.replaceChildren(...page.items.map(customerCard));
+    if (!page.items.length) results.append(element('p', '当前分组没有符合条件的客户。', 'list-state'));
+    tail.replaceChildren();
+    observer?.disconnect();
+    if (!page.nextCursor) return;
+    const more = actionButton('加载更多', () => load(true));
+    tail.append(more);
+    if ('IntersectionObserver' in window) {
+      observer = new IntersectionObserver(entries => {
+        if (entries.some(entry => entry.isIntersecting) && more.isConnected) load(true);
+      });
+      observer.observe(more);
+    }
+  }
+  async function load(append, restore) {
+    if (busy || signal.aborted) return;
+    const current = cycle;
+    busy = true;
+    observer?.disconnect();
+    if (append) tail.replaceChildren(element('p', '加载中…'));
+    try {
+      await (append && list.page ? list.more() : list.first());
+      if (current.signal.aborted) return;
+      Object.assign(filters, list.filters);
+      syncUrl();
+      // 只保存页数和位置，返回时重新验权读取，不把客户资料写进浏览器历史。
+      while (restore?.y > 0 && list.pageCount < restore.pages && list.page.nextCursor) {
+        await list.more();
+        if (current.signal.aborted) return;
+        if (list.pageCount === 1) break;
+      }
+      drawPage();
+      if (restore) window.scrollTo(0, restore.y || 0);
+      restoring = false;
+      remember();
+    } catch (error) {
+      if (current.signal.aborted) return;
+      if (!append) results.replaceChildren();
+      tail.replaceChildren(element('p', error.message), actionButton('重试', () => load(append, restore)));
+    } finally {
+      if (!current.signal.aborted) busy = false;
+    }
+  }
+  function reset(restore) {
+    clearTimeout(debounce);
+    observer?.disconnect();
+    cycle?.abort();
+    cycle = new AbortController();
+    busy = false;
+    filters.q = Array.from(search.value).slice(0, 40).join('');
+    search.value = filters.q;
+    filters.stage = stage.value;
+    filters.grade = grade.value;
+    summary.textContent = [stageLabels[filters.stage], gradeLabels[filters.grade]].filter(Boolean).join(' · ') || '筛选';
+    list = createCustomerList(request, filters, cycle.signal);
+    restoring = true;
+    if (!restore) {
+      window.scrollTo(0, 0);
+      history.replaceState({ ...history.state, customerList: { y: 0, pages: 1 } }, '');
+    }
+    syncUrl();
+    drawTabs();
+    results.replaceChildren(element('div', '正在加载客户…', 'skeleton'));
+    tail.replaceChildren();
+    load(false, restore);
+  }
+  function refilter() {
+    filters.bucket = '';
+    reset();
+  }
+  function scheduleSearch(event) {
+    clearTimeout(debounce);
+    if (!event.isComposing) debounce = setTimeout(refilter, 300);
+  }
+  search.addEventListener('input', scheduleSearch);
+  search.addEventListener('compositionend', scheduleSearch);
+  for (const select of [stage, grade]) select.addEventListener('change', refilter);
+  let touch;
+  main.addEventListener('touchstart', event => {
+    touch = window.scrollY <= 0 && event.touches.length === 1 ? event.touches[0] : null;
+  }, { passive: true });
+  main.addEventListener('touchend', event => {
+    const end = event.changedTouches[0];
+    if (touch && end.clientY - touch.clientY > 80 && Math.abs(end.clientX - touch.clientX) < 50 && window.scrollY <= 0) reset();
+    touch = null;
+  }, { passive: true });
+  show(main);
+  reset(saved);
+}
+
+
+function formInput(type, value, options = {}) {
+  const input = element('input');
+  Object.assign(input, { type, value: value ?? '' }, options);
+  return input;
+}
+
+function field(parent, label, control) {
+  const wrap = element('label', label);
+  wrap.append(control);
+  parent.append(wrap);
+  return control;
+}
+
+const wakeInput = value => formInput('date', value, { min: nextBusinessDay(), required: true });
+
+function editStage(parent, card, submit) {
+  const stage = field(parent, '客户阶段', choiceSelect(stageLabels, card.stage));
+  const extra = element('div');
+  parent.append(extra);
+  let value;
+  function selectStage() {
+    extra.replaceChildren();
+    value = null;
+    const required = stageRequirement(stage.value);
+    submit.textContent = required === 'deal' ? '去登记成交' : '保存';
+    if (required === 'terminalReason') {
+      value = field(extra, '结束原因', choiceSelect(endReasons, card.terminalReason, '请选择原因'));
+      value.required = true;
+    } else if (required === 'wakeAt') value = field(extra, '唤醒日', wakeInput(card.wakeAt));
+  }
+  stage.addEventListener('change', selectStage);
+  selectStage();
+  return () => stage.value === 'won' ? { openDeal: true } : { patch: stagePatch(stage.value, value?.value, card) };
+}
+
+function editTags(parent, card) {
+  const tags = (card.tags || []).map(({ kind, value }) => ({ kind, value }));
+  const list = element('ul', undefined, 'tag-editor');
+  parent.append(list);
+  const kind = field(parent, '标签类型', choiceSelect(tagKinds, 'need'));
+  const value = field(parent, '标签内容', formInput('text', '', { maxLength: 60 }));
+  function draw() {
+    list.replaceChildren();
+    tags.forEach((tag, index) => {
+      const li = element('li');
+      const remove = actionButton('移除', () => { tags.splice(index, 1); draw(); });
+      remove.setAttribute('aria-label', '移除标签 ' + tag.value);
+      li.append(element('span', tagCaption(tag.kind) + ' · ' + tag.value), remove);
+      list.append(li);
+    });
+  }
+  function add() {
+    if (!value.value.trim()) return;
+    if (tags.length >= 30) throw new Error('最多保留 30 个标签。');
+    if (!tags.some(tag => tag.kind === kind.value && tag.value === value.value.trim())) tags.push({ kind: kind.value, value: value.value.trim() });
+    value.value = '';
+    draw();
+  }
+  parent.append(actionButton('添加标签', () => {
+    try { add(); } catch (error) { value.setCustomValidity(error.message); value.reportValidity(); value.setCustomValidity(''); }
+  }));
+  draw();
+  return () => { add(); return { patch: { tags } }; };
+}
+
+function editFields(type, parent, card, suggestion, submit) {
+  if (type === 'stage') return editStage(parent, card, submit);
+  if (type === 'tags') return editTags(parent, card);
+  if (type === 'plan') {
+    const date = field(parent, '下次跟进日', formInput('date', card.nextFollowAt));
+    const step = field(parent, '下一步', formInput('text', card.nextStep, { maxLength: 200 }));
+    parent.append(actionButton('清空计划', () => { date.value = ''; step.value = ''; }));
+    return () => ({ patch: { nextFollowAt: date.value || null, nextStep: step.value.trim() || null } });
+  }
+  if (type === 'grade') {
+    const grade = field(parent, '评级', choiceSelect({ S: 'S', A: 'A', B: 'B', C: 'C' }, card.grade.grade, '请选择'));
+    grade.required = true;
+    const reason = field(parent, '理由（选填）', formInput('text', ''));
+    return () => ({ patch: { sabcGrade: grade.value, gradeReason: reason.value.trim() } });
+  }
+  if (type === 'wake') {
+    const date = field(parent, '确认唤醒日', wakeInput(suggestion.wakeAt >= nextBusinessDay() ? suggestion.wakeAt : nextBusinessDay()));
+    return () => ({ wakeAt: stagePatch('sleeping', date.value, card).wakeAt });
+  }
+  const requestId = crypto.randomUUID();
+  const amount = field(parent, '成交金额（元）', formInput('number', suggestion?.amount, { required: true, min: '0.01', step: '0.01' }));
+  const paid = field(parent, '已付金额（元）', formInput('number', '', { min: '0', step: '0.01' }));
+  const today = shanghaiDay();
+  const date = field(parent, '成交日期', formInput('date', today, { required: true, max: today }));
+  const product = field(parent, '产品（选填）', formInput('text', suggestion?.product, { maxLength: 40 }));
+  return () => {
+    if (Number(paid.value) > amount.valueAsNumber) throw new Error('已付金额不能超过成交金额。');
+    return { requestId, amount: amount.valueAsNumber, paid: Number(paid.value), date: date.value, product: product.value.trim() };
+  };
+}
+
+const editorTitles = Object.freeze({ stage: '改阶段', plan: '跟进计划', grade: '评级', tags: '标签', deal: '登记成交', wake: '采纳休眠建议' });
+
+function customerEditor({ type, card, suggestion, signal, save }) {
+  const dialog = element('dialog', undefined, 'customer-editor');
+  const title = editorTitles[type];
+  dialog.setAttribute('aria-label', title);
+  const form = element('form');
+  const controls = element('fieldset');
+  const actions = element('div', undefined, 'editor-actions');
+  const cancel = actionButton('取消', () => dialog.close());
+  const submit = element('button', type === 'deal' ? '确认登记' : '保存', 'action primary');
+  submit.type = 'submit';
+  const alert = element('p', '', 'form-error');
+  alert.setAttribute('role', 'alert');
+  const read = editFields(type, controls, card, suggestion, submit);
+  actions.append(cancel, submit);
+  form.append(controls, alert, actions);
+  dialog.append(element('h2', title), form);
+  document.body.append(dialog);
+  const close = () => { if (dialog.open) dialog.close(); };
+  signal.addEventListener('abort', close, { once: true });
+  dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
+  dialog.addEventListener('cancel', event => { if (submit.disabled) event.preventDefault(); });
+  form.addEventListener('submit', async event => {
+    event.preventDefault();
+    if (submit.disabled) return;
+    alert.textContent = '';
+    try {
+      const data = read();
+      controls.disabled = cancel.disabled = submit.disabled = true;
+      await save(data, close);
+      close();
+    } catch (error) {
+      if (!signal.aborted) alert.textContent = type === 'deal' && ['NETWORK_ERROR', 'REQUEST_TIMEOUT'].includes(error.code)
+        ? error.message + ' 登记结果未确认，请保留此表单并重试。' : error.message;
+    } finally {
+      controls.disabled = cancel.disabled = submit.disabled = false;
+    }
+  });
+  dialog.showModal();
+}
+
+
+const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评级调整', 'queue-status': '跟进状态变更',
+  handoff: '客户转交', assign: '客户分配', stage: '阶段变更', deal: '成交登记', note: '客户备注',
+  'purchase-grade': '购买事项评级', 'purchase-fact': '购买信息更新', 'wecom-inherited': '企微客户接替',
+  'wecom-transfer-failed': '企微接替失败', 'wecom-removed': '企微好友删除', 'wecom-restored': '企微好友恢复',
+  'first-response-confirmed': '首响已确认', 'first-response-matched': '首响已匹配', 'followup-response-confirmed': '跟进回复已确认',
+  'identity-claim': '客户身份认领', memo: '客户备注' };
+
+function statusCard(card) {
+  const section = element('section', undefined, 'detail-card');
+  section.append(element('h2', '客户状态'));
+  const rows = element('dl');
+  const bucket = card.actionBucket;
+  const tags = card.tags.map(tag => tagCaption(tag.kind) + ' · ' + tag.value).join('，');
+  const values = [
+    ['阶段', stageLabels[card.stage]], ['评级', (gradeLabels[card.grade.grade] || '待评估') + (card.grade.decayed ? ' · 已降级' : '')],
+    ['待办分组', bucketLabels[bucket.bucket]], ['分组原因', bucketReasons[bucket.reason] || bucket.reason],
+    [card.stage === 'sleeping' ? '唤醒日' : '下次跟进日', card.stage === 'sleeping' ? card.wakeAt : card.nextFollowAt],
+    ['下一步', card.nextStep], ['标签', tags], ['来源', card.source], ['入池时间', businessTimestamp(card.enteredAt)],
+  ];
+  if (card.terminalReason) values.push(['结案原因', endReasons[card.terminalReason]
+    || ({ legacy_closed: '旧系统已结束（原因未记录）', pc_closed: '在旧版工作台手动结束（未选原因）' })[card.terminalReason] || card.terminalReason]);
+  if (card.contactRestricted) values.push(['联系许可', '限制联系']);
+  for (const [label, value] of values) rows.append(element('dt', label), element('dd', value || '未设置'));
+  section.append(rows);
+  return section;
+}
+
+function customerTimeline(events) {
+  const section = element('section', undefined, 'detail-card');
+  section.append(element('h2', '最近动态'));
+  if (!events.length) section.append(element('p', '暂无动态'));
+  const list = element('ol', undefined, 'timeline');
+  for (const event of events.slice(0, 20)) {
+    const row = element('li');
+    row.append(element('small', businessTimestamp(event.at) + ' · ' + (event.actor || '未记录操作人')),
+      element('strong', eventNames[event.type] || (/[\u3400-\u9fff]/.test(event.type) ? event.type : '客户动态')),
+      element('p', event.text || '未记录内容'));
+    list.append(row);
+  }
+  section.append(list);
+  return section;
+}
+
+function customerPage({ id, request, signal, show, back }) {
+  const model = createCustomerDetail(request, id, signal);
+  let busy = false;
+  let registered;
+  const listButton = () => actionButton('回客户列表', back);
+  function failure(error) {
+    if (signal.aborted) return;
+    if (customerErrorAction(error) === 'missing') show(emptyState('客户不存在或无权查看'), listButton());
+    else show(emptyState('客户详情加载失败', error.message), actionButton('重试', readDetail), listButton());
+  }
+  async function readDetail() {
+    show(loading('正在加载客户详情…'));
+    try {
+      await model.load();
+      if (!signal.aborted) draw();
+    } catch (error) { failure(error); }
+  }
+  function edit(type, suggestion) {
+    if (busy) return;
+    let dealSaved = false;
+    customerEditor({ type, card: model.detail.customer, signal, suggestion, async save(data, close) {
+      if (data.openDeal) { close(); edit('deal'); return; }
+      await submit(async () => {
+        if (type === 'wake') return decide(suggestion, 'accept', data);
+        if (type !== 'deal') return model.write('crm', data);
+        const receipt = await model.write('deals', data);
+        dealSaved = true;
+        if (suggestion && !signal.aborted) {
+          // 即使登记已清掉建议，后续错误也不能把已确认的成交变成待重试的登记。
+          registered = { signature: suggestion.signature, dealId: receipt.deal.id };
+          await decide(suggestion, 'accept', { dealId: receipt.deal.id });
+        }
+      }, close, type === 'deal' ? '成交已登记' : '已保存', true, () => dealSaved);
+    } });
+  }
+  function decide(suggestion, decision, fields = {}) {
+    return model.write('crm/suggestion', { signature: suggestion.signature, decision, ...fields });
+  }
+  async function submit(task, close, success, inForm = false, isDealSaved = () => false) {
+    if (busy) return;
+    busy = true;
+    let showCustomer = true;
+    draw();
+    try {
+      await task();
+      if (signal.aborted) return;
+      close?.();
+      draw();
+      toast(success);
+      // 回执是 Card，时间线只在 Detail 中提供。
+      try { await model.load(); }
+      catch (error) {
+        if (customerErrorAction(error) === 'missing') { showCustomer = false; failure(error); return; }
+        if (!signal.aborted) toast(success + '，最近动态暂未刷新。');
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      const action = customerErrorAction(error);
+      const dealSaved = isDealSaved();
+      if (!model.detail || action === 'missing') {
+        showCustomer = false;
+        close?.();
+        failure(error);
+        if (dealSaved) toast('成交已登记，请勿重复登记。');
+        return;
+      }
+      const message = error.code === 'VERSION_CONFLICT' ? '客户已被更新，已刷新' : error.message;
+      if (dealSaved || action === 'refreshDetail') close?.();
+      else if (inForm) throw error;
+      toast((dealSaved ? '成交已登记。' : '') + message);
+    } finally {
+      busy = false;
+      if (!signal.aborted && showCustomer && model.detail) draw();
+    }
+  }
+  function suggestionCard(suggestion) {
+    const box = element('section', undefined, 'detail-card suggestion-card');
+    box.append(element('h2', 'AI 建议 · ' + (stageLabels[suggestion.type] || '待确认')));
+    const reason = [endReasons[suggestion.reason] || suggestion.reason, suggestion.quote].filter(Boolean).join(' · ');
+    box.append(element('p', reason || '暂无判断依据'));
+    if (suggestion.wakeAt) box.append(element('p', '建议唤醒日 · ' + suggestion.wakeAt));
+    const accept = actionButton('采纳', () => {
+      if (suggestion.type === 'sleeping') return edit('wake', suggestion);
+      if (suggestion.type === 'won' && registered?.signature !== suggestion.signature) return edit('deal', suggestion);
+      const fields = suggestion.type === 'won' ? { dealId: registered.dealId } : {};
+      submit(() => decide(suggestion, 'accept', fields), null, '已采纳');
+    });
+    const dismiss = actionButton('忽略', () => submit(() => decide(suggestion, 'dismiss'), null, '已忽略'));
+    accept.disabled = dismiss.disabled = busy || !suggestion.signature;
+    if (!suggestion.signature) box.append(element('p', '建议缺少签名，暂时无法确认。'));
+    box.append(accept, dismiss);
+    return box;
+  }
+  function draw() {
+    const { customer, evidenceCoverage } = model.detail;
+    const state = emptyState(customer.name || '未命名客户');
+    state.className = 'crm-page customer-detail';
+    state.prepend(listButton());
+    state.append(statusCard(customer));
+    if (evidenceCoverage === 'none') state.append(element('p', '暂无聊天记录，判断仅供参考', 'coverage'));
+    if (customer.aiPendingSuggestion) state.append(suggestionCard(customer.aiPendingSuggestion));
+    state.append(customerTimeline(customer.events || []));
+    const menu = element('details', undefined, 'customer-actions');
+    menu.append(element('summary', '客户操作'));
+    const group = element('div', undefined, 'operation-grid');
+    const restriction = planRestriction(customer);
+    for (const type of ['stage', 'plan', 'grade', 'tags', 'deal']) {
+      const button = actionButton(editorTitles[type], () => edit(type));
+      button.disabled = busy || (type === 'plan' && Boolean(restriction));
+      group.append(button);
+    }
+    menu.append(group);
+    if (restriction) menu.append(element('p', restriction));
+    show(state, menu);
+  }
+  window.scrollTo(0, 0);
+  readDetail();
+}
+
+
+function startMobile() {
+  const app = document.getElementById('app');
+  let session;
+  try {
+    session = createSession(localStorage);
+    session.read();
+  } catch {
+    app.replaceChildren(topBar('销售工作台'), emptyState('无法保存登录状态', '请允许此站点使用浏览器本地存储后刷新。'));
+    return;
+  }
+  const navigate = createRouter(render);
+  const currentPath = () => location.pathname + location.search + location.hash;
+  const request = createApi({ session, onInvalidSession(error) {
+    toast(error.message);
+    navigate(loginPath(currentPath()), true);
+  } });
+  let page;
+  let expiryTimer;
+
+  function leave() {
+    page?.abort();
+    clearTimeout(expiryTimer);
+  }
+  function show(state, ...actions) {
+    app.replaceChildren(topBar('销售工作台'), state);
+    if (actions.length) app.append(bottomBar(...actions));
+    document.title = (state.querySelector('h1')?.textContent || '首页') + ' · 销售工作台';
+  }
+  function login(next) {
+    const wecom = authStart('wecom', next);
+    if (/wxwork/i.test(navigator.userAgent)) {
+      show(loading('正在打开企业微信登录…'));
+      location.replace(wecom);
+    } else {
+      show(emptyState('登录销售工作台', '请在企业微信中打开'),
+        actionLink('企业微信登录', wecom, true), actionLink('老板用飞书登录', authStart('feishu', next)));
+    }
+  }
+  function bind(ticket) {
+    if (!ticket) {
+      show(emptyState('缺少绑定凭证', '请重新从企业微信进入。'), actionLink('重新登录', loginPath(homePath), true));
+      return;
+    }
+    show(emptyState('绑定企业微信', '首次使用需要用飞书确认身份，完成后自动绑定企业微信'),
+      actionLink('用飞书确认身份', authStart('bind', ticket), true));
+  }
+  function home(active, signal, route, url) {
+    const logout = actionButton('退出登录', async () => {
+      logout.disabled = true;
+      let message;
+      try { await request('/auth/logout', { method: 'POST', signal }); }
+      catch (error) { message = error.message; }
+      if (signal.aborted) return;
+      if (session.read()?.token === active.token) session.clear();
+      navigate(loginPath(homePath), true);
+      if (message) toast('已退出本机，服务端登出未确认。' + message);
+    });
+    if (active.sessionKind === 'boss_feishu') return show(emptyState('你好，' + active.person.name, '老板手机端汇总即将上线'), logout);
+    if (route === 'customer') {
+      const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);
+      return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back });
+    }
+    customersPage({ request, signal, show, logout });
+  }
+
+  async function render() {
+    leave();
+    page = new AbortController();
+    const { signal } = page;
+    const url = new URL(location.href);
+    try {
+      if (url.searchParams.has('code')) {
+        show(loading('正在确认登录身份…'));
+        await exchangeCode({ url, request, session, history, signal });
+        if (signal.aborted) return;
+      }
+      const route = parseRoute(url.pathname);
+      if (route === 'bind') return bind(url.searchParams.get('ticket'));
+      if (route === 'missing') return show(emptyState('页面不存在'), actionLink('回到首页', homePath, true));
+      const active = session.read();
+      if (route === 'login') {
+        const next = returnPath(url.searchParams.get('next'));
+        if (active) return navigate(next, true);
+        return login(next);
+      }
+      if (!active) return navigate(loginPath(currentPath()), true);
+      expiryTimer = setTimeout(render, Math.min(2147483647, Math.max(0, active.expiresAt - Date.now())));
+      home(active, signal, route, url);
+    } catch (error) {
+      if (signal.aborted) return;
+      // 失败后由用户显式重登，避免重复消费同一个交换码。
+      session.clear();
+      show(emptyState('登录未完成', error.message), actionButton('重新登录', () => navigate(loginPath(currentPath()), true)));
+    }
+  }
+
+  window.addEventListener('pagehide', leave);
+  window.addEventListener('pageshow', event => { if (event.persisted) render(); });
+  window.addEventListener('storage', event => {
+    if ((event.key === sessionKey || event.key === null) && !new URL(location.href).searchParams.has('code')) render();
+  });
+  render();
+}
+
+startMobile();
+
+})();

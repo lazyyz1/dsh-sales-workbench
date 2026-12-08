@@ -1,0 +1,165 @@
+import { bucketLabels, bucketReasons, businessTimestamp, createCustomerDetail, customerErrorAction, endReasons, gradeLabels, planRestriction, stageLabels, tagCaption } from '../customer-logic.js';
+import { actionButton, element, emptyState, loading, toast } from '../ui.js';
+import { customerEditor, editorTitles } from './customer-forms.js';
+
+const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评级调整', 'queue-status': '跟进状态变更',
+  handoff: '客户转交', assign: '客户分配', stage: '阶段变更', deal: '成交登记', note: '客户备注',
+  'purchase-grade': '购买事项评级', 'purchase-fact': '购买信息更新', 'wecom-inherited': '企微客户接替',
+  'wecom-transfer-failed': '企微接替失败', 'wecom-removed': '企微好友删除', 'wecom-restored': '企微好友恢复',
+  'first-response-confirmed': '首响已确认', 'first-response-matched': '首响已匹配', 'followup-response-confirmed': '跟进回复已确认',
+  'identity-claim': '客户身份认领', memo: '客户备注' };
+
+function statusCard(card) {
+  const section = element('section', undefined, 'detail-card');
+  section.append(element('h2', '客户状态'));
+  const rows = element('dl');
+  const bucket = card.actionBucket;
+  const tags = card.tags.map(tag => tagCaption(tag.kind) + ' · ' + tag.value).join('，');
+  const values = [
+    ['阶段', stageLabels[card.stage]], ['评级', (gradeLabels[card.grade.grade] || '待评估') + (card.grade.decayed ? ' · 已降级' : '')],
+    ['待办分组', bucketLabels[bucket.bucket]], ['分组原因', bucketReasons[bucket.reason] || bucket.reason],
+    [card.stage === 'sleeping' ? '唤醒日' : '下次跟进日', card.stage === 'sleeping' ? card.wakeAt : card.nextFollowAt],
+    ['下一步', card.nextStep], ['标签', tags], ['来源', card.source], ['入池时间', businessTimestamp(card.enteredAt)],
+  ];
+  if (card.terminalReason) values.push(['结案原因', endReasons[card.terminalReason]
+    || ({ legacy_closed: '旧系统已结束（原因未记录）', pc_closed: '在旧版工作台手动结束（未选原因）' })[card.terminalReason] || card.terminalReason]);
+  if (card.contactRestricted) values.push(['联系许可', '限制联系']);
+  for (const [label, value] of values) rows.append(element('dt', label), element('dd', value || '未设置'));
+  section.append(rows);
+  return section;
+}
+
+function customerTimeline(events) {
+  const section = element('section', undefined, 'detail-card');
+  section.append(element('h2', '最近动态'));
+  if (!events.length) section.append(element('p', '暂无动态'));
+  const list = element('ol', undefined, 'timeline');
+  for (const event of events.slice(0, 20)) {
+    const row = element('li');
+    row.append(element('small', businessTimestamp(event.at) + ' · ' + (event.actor || '未记录操作人')),
+      element('strong', eventNames[event.type] || (/[\u3400-\u9fff]/.test(event.type) ? event.type : '客户动态')),
+      element('p', event.text || '未记录内容'));
+    list.append(row);
+  }
+  section.append(list);
+  return section;
+}
+
+export function customerPage({ id, request, signal, show, back }) {
+  const model = createCustomerDetail(request, id, signal);
+  let busy = false;
+  let registered;
+  const listButton = () => actionButton('回客户列表', back);
+  function failure(error) {
+    if (signal.aborted) return;
+    if (customerErrorAction(error) === 'missing') show(emptyState('客户不存在或无权查看'), listButton());
+    else show(emptyState('客户详情加载失败', error.message), actionButton('重试', readDetail), listButton());
+  }
+  async function readDetail() {
+    show(loading('正在加载客户详情…'));
+    try {
+      await model.load();
+      if (!signal.aborted) draw();
+    } catch (error) { failure(error); }
+  }
+  function edit(type, suggestion) {
+    if (busy) return;
+    let dealSaved = false;
+    customerEditor({ type, card: model.detail.customer, signal, suggestion, async save(data, close) {
+      if (data.openDeal) { close(); edit('deal'); return; }
+      await submit(async () => {
+        if (type === 'wake') return decide(suggestion, 'accept', data);
+        if (type !== 'deal') return model.write('crm', data);
+        const receipt = await model.write('deals', data);
+        dealSaved = true;
+        if (suggestion && !signal.aborted) {
+          // 即使登记已清掉建议，后续错误也不能把已确认的成交变成待重试的登记。
+          registered = { signature: suggestion.signature, dealId: receipt.deal.id };
+          await decide(suggestion, 'accept', { dealId: receipt.deal.id });
+        }
+      }, close, type === 'deal' ? '成交已登记' : '已保存', true, () => dealSaved);
+    } });
+  }
+  function decide(suggestion, decision, fields = {}) {
+    return model.write('crm/suggestion', { signature: suggestion.signature, decision, ...fields });
+  }
+  async function submit(task, close, success, inForm = false, isDealSaved = () => false) {
+    if (busy) return;
+    busy = true;
+    let showCustomer = true;
+    draw();
+    try {
+      await task();
+      if (signal.aborted) return;
+      close?.();
+      draw();
+      toast(success);
+      // 回执是 Card，时间线只在 Detail 中提供。
+      try { await model.load(); }
+      catch (error) {
+        if (customerErrorAction(error) === 'missing') { showCustomer = false; failure(error); return; }
+        if (!signal.aborted) toast(success + '，最近动态暂未刷新。');
+      }
+    } catch (error) {
+      if (signal.aborted) return;
+      const action = customerErrorAction(error);
+      const dealSaved = isDealSaved();
+      if (!model.detail || action === 'missing') {
+        showCustomer = false;
+        close?.();
+        failure(error);
+        if (dealSaved) toast('成交已登记，请勿重复登记。');
+        return;
+      }
+      const message = error.code === 'VERSION_CONFLICT' ? '客户已被更新，已刷新' : error.message;
+      if (dealSaved || action === 'refreshDetail') close?.();
+      else if (inForm) throw error;
+      toast((dealSaved ? '成交已登记。' : '') + message);
+    } finally {
+      busy = false;
+      if (!signal.aborted && showCustomer && model.detail) draw();
+    }
+  }
+  function suggestionCard(suggestion) {
+    const box = element('section', undefined, 'detail-card suggestion-card');
+    box.append(element('h2', 'AI 建议 · ' + (stageLabels[suggestion.type] || '待确认')));
+    const reason = [endReasons[suggestion.reason] || suggestion.reason, suggestion.quote].filter(Boolean).join(' · ');
+    box.append(element('p', reason || '暂无判断依据'));
+    if (suggestion.wakeAt) box.append(element('p', '建议唤醒日 · ' + suggestion.wakeAt));
+    const accept = actionButton('采纳', () => {
+      if (suggestion.type === 'sleeping') return edit('wake', suggestion);
+      if (suggestion.type === 'won' && registered?.signature !== suggestion.signature) return edit('deal', suggestion);
+      const fields = suggestion.type === 'won' ? { dealId: registered.dealId } : {};
+      submit(() => decide(suggestion, 'accept', fields), null, '已采纳');
+    });
+    const dismiss = actionButton('忽略', () => submit(() => decide(suggestion, 'dismiss'), null, '已忽略'));
+    accept.disabled = dismiss.disabled = busy || !suggestion.signature;
+    if (!suggestion.signature) box.append(element('p', '建议缺少签名，暂时无法确认。'));
+    box.append(accept, dismiss);
+    return box;
+  }
+  function draw() {
+    const { customer, evidenceCoverage } = model.detail;
+    const state = emptyState(customer.name || '未命名客户');
+    state.className = 'crm-page customer-detail';
+    state.prepend(listButton());
+    state.append(statusCard(customer));
+    if (evidenceCoverage === 'none') state.append(element('p', '暂无聊天记录，判断仅供参考', 'coverage'));
+    if (customer.aiPendingSuggestion) state.append(suggestionCard(customer.aiPendingSuggestion));
+    state.append(customerTimeline(customer.events || []));
+    const menu = element('details', undefined, 'customer-actions');
+    menu.append(element('summary', '客户操作'));
+    const group = element('div', undefined, 'operation-grid');
+    const restriction = planRestriction(customer);
+    for (const type of ['stage', 'plan', 'grade', 'tags', 'deal']) {
+      const button = actionButton(editorTitles[type], () => edit(type));
+      button.disabled = busy || (type === 'plan' && Boolean(restriction));
+      group.append(button);
+    }
+    menu.append(group);
+    if (restriction) menu.append(element('p', restriction));
+    show(state, menu);
+  }
+  window.scrollTo(0, 0);
+  readDetail();
+}

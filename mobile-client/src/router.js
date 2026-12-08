@@ -3,6 +3,7 @@ const routerBase = 'https://mobile.invalid';
 
 export function parseRoute(path) {
   const { pathname } = new URL(path, routerBase);
+  if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}$/.test(pathname)) return 'customer';
   switch (pathname) {
     case '/sales/m':
     case homePath: return 'home';
@@ -36,7 +37,8 @@ export function authStart(provider, value) {
 
 export function createRouter(render) {
   function navigate(path, replace = false) {
-    history[replace ? 'replaceState' : 'pushState'](null, '', path);
+    const fromCustomerList = !replace && parseRoute(location.pathname) === 'home' && parseRoute(path) === 'customer';
+    history[replace ? 'replaceState' : 'pushState'](fromCustomerList ? { fromCustomerList } : null, '', path);
     render();
   }
   window.addEventListener('popstate', render);

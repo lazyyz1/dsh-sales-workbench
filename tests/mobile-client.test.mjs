@@ -15,6 +15,8 @@ import { authStart, homePath, loginPath, parseRoute, returnPath } from '../mobil
 import { createSession, exchangeCode, sessionKey } from '../mobile-client/src/session.js';
 import { createApi } from '../mobile-client/src/api.js';
 import { errorMessages } from '../mobile-client/src/errors.js';
+import { bucketLabels, createCustomerDetail, createCustomerList, customerErrorAction, defaultBucket, dueText, filterParams, nextBusinessDay, planRestriction, readFilters, shanghaiDay, stagePatch, stageRequirement } from '../mobile-client/src/customer-logic.js';
+import { bucketOrder } from '../sales-inbox/modules/crm-v2/view.mjs';
 
 const repo = fileURLToPath(new URL('../', import.meta.url));
 const origin = 'https://workbench.invalid';
@@ -37,6 +39,8 @@ function buildFixture(t) {
   const dir = temporary(t);
   const root = join(dir, 'mobile-client');
   cpSync(join(repo, 'mobile-client/src'), join(root, 'src'), { recursive: true });
+  mkdirSync(join(dir, 'sales-inbox'));
+  cpSync(join(repo, 'sales-inbox/business-clock.mjs'), join(dir, 'sales-inbox/business-clock.mjs'));
   buildMobileClient({ root });
   return { dir, root, dist: join(root, 'dist') };
 }
@@ -49,8 +53,9 @@ function snapshot(dist) {
 test('构建可重复，CRLF 不改变哈希，更新 JS 与 CSS 各自淘汰旧资源', t => {
   const { root, dist } = buildFixture(t);
   const first = snapshot(dist);
-  for (const file of readdirSync(join(root, 'src'))) {
-    const path = join(root, 'src', file);
+  for (const file of readdirSync(join(root, 'src'), { recursive: true, withFileTypes: true })) {
+    if (!file.isFile()) continue;
+    const path = join(file.parentPath, file.name);
     writeFileSync(path, readFileSync(path, 'utf8').replace(/\r?\n/g, '\r\n'));
   }
   buildMobileClient({ root });
@@ -264,4 +269,97 @@ test('中文提示覆盖认证、手机 API 和侧边栏三份文档的表格及
     assert.ok(codes.size > 0);
     for (const code of codes) assert.match(errorMessages[code] || '', /[\u3400-\u9fff]/, name + ': ' + code);
   }
+});
+
+test('客户列表地址保留中文筛选和分组，默认分组与后端顺序相同', () => {
+  const filters = { bucket: 'P2_WAITING', stage: 'appointed', grade: 'pending', q: '小陈 + 李&A' };
+  assert.deepEqual(readFilters(filterParams(filters)), filters);
+  assert.deepEqual(readFilters('?grade=D&stage=x&bucket=y'), { bucket: '', stage: '', grade: '', q: '' });
+  assert.deepEqual(Object.keys(bucketLabels), bucketOrder);
+  assert.equal(defaultBucket({ P2_WAITING: 2, P1_DUE: 1 }), 'P1_DUE');
+  assert.equal(defaultBucket(Object.fromEntries(bucketOrder.map(key => [key, 0]))), 'P0_URGENT');
+  assert.equal(parseRoute('/sales/m/c/WECOM-123'), 'customer');
+  assert.equal(parseRoute('/sales/m/c/123/extra'), 'missing');
+});
+
+test('上海零点及跨年，唤醒日最早明天，成交单独登记', () => {
+  const before = '2026-12-31T15:59:59.999Z', after = '2026-12-31T16:00:00Z';
+  assert.equal(shanghaiDay(before), '2026-12-31');
+  assert.equal(shanghaiDay(after), '2027-01-01');
+  assert.equal(nextBusinessDay(before), '2027-01-01');
+  assert.equal(dueText('2027-01-01', before), '明天');
+  assert.equal(dueText('2027-01-01', after), '今天');
+  assert.equal(dueText('2026-12-31', after), '12月31日');
+  assert.equal(dueText(null, after), '未设置');
+  assert.equal(stageRequirement('lost'), 'terminalReason');
+  assert.throws(() => stagePatch('lost', '', {}, after), /结束原因/);
+  assert.deepEqual(stagePatch('lost', 'refused', { stage: 'sleeping' }), { stage: 'lost', terminalReason: 'refused', wakeAt: null });
+  assert.equal(stageRequirement('sleeping'), 'wakeAt');
+  for (const value of ['', '2027-01-01', '2027-02-30']) assert.throws(() => stagePatch('sleeping', value, {}, after), /唤醒日/);
+  assert.deepEqual(stagePatch('sleeping', '2027-01-02', {}, after), { stage: 'sleeping', wakeAt: '2027-01-02' });
+  assert.equal(stageRequirement('won'), 'deal');
+  assert.throws(() => stagePatch('won', null, {}), /登记成交/);
+  assert.match(planRestriction({ contactRestricted: true }), /限制联系/);
+  assert.match(planRestriction({ terminalType: 'sleeping' }), /结案/);
+});
+
+test('业务错误区分刷新、回列表与保留表单', () => {
+  for (const code of ['VERSION_CONFLICT', 'NO_SUGGESTION', 'SUGGESTION_CHANGED']) {
+    assert.equal(customerErrorAction({ status: 409, code }), 'refreshDetail');
+  }
+  for (const code of ['CONTACT_RESTRICTED', 'DEAL_REQUIRED', 'CRM_NOT_MIGRATED', 'DEAL_REQUEST_CONFLICT']) {
+    assert.equal(customerErrorAction({ status: 409, code }), 'message');
+    assert.ok(errorMessages[code]);
+  }
+  assert.equal(customerErrorAction({ status: 400, code: 'CURSOR_INVALID' }), 'firstPage');
+  assert.equal(customerErrorAction({ status: 404 }), 'missing');
+});
+
+function customerApiFixture(replies) {
+  const { session } = memorySession();
+  session.save(fixtureSession);
+  const calls = [];
+  const request = createApi({ session, fetchImpl: async (url, init) => {
+    calls.push({ url: new URL(url, origin), method: init.method, body: init.body && JSON.parse(init.body) });
+    const [status, data] = replies.shift();
+    return Response.json(data, { status });
+  } });
+  return { request, calls };
+}
+
+test('列表按 counts 选组，翻页沿用筛选、asOf 和游标，失效后只取首页', async () => {
+  const counts = { P1_DUE: 4 };
+  const batch = (asOf, ids, nextCursor) => ({ asOf, counts, items: ids.map(id => ({ id })), nextCursor });
+  const { request, calls } = customerApiFixture([[200, batch('t0', [], null)], [200, batch('t1', ['a'], 'c1')],
+    [200, batch('t1', ['b'], 'c2')], [400, { code: 'CURSOR_INVALID' }], [200, batch('t2', ['d'], null)]]);
+  const list = createCustomerList(request, readFilters('?q=客&stage=new'));
+  await list.first();
+  assert.equal(list.filters.bucket, 'P1_DUE');
+  assert.deepEqual((await list.more()).items, [{ id: 'a' }, { id: 'b' }]);
+  assert.deepEqual((await list.more()).items, [{ id: 'd' }]);
+  const query = calls.map(call => Object.fromEntries(call.url.searchParams));
+  const base = { q: '客', stage: 'new', bucket: 'P1_DUE' };
+  assert.deepEqual(query, [{ ...base, bucket: 'P0_URGENT' }, base, { ...base, cursor: 'c1', asOf: 't1' },
+    { ...base, cursor: 'c2', asOf: 't1' }, base]);
+});
+
+test('写入衔接回执版本，成交后的建议带 dealId，409 只读回最新详情', async () => {
+  const suggestion = { type: 'won', signature: 'signature-1' };
+  const base = { id: 'c1', name: '测试', events: [], aiPendingSuggestion: suggestion };
+  const { request, calls } = customerApiFixture([[200, { customer: base, version: 4, evidenceCoverage: 'none' }],
+    [200, { customer: { ...base, nextStep: '电话' }, version: 5 }],
+    [200, { customer: { ...base, stage: 'won' }, deal: { id: 'd1' }, version: 7 }],
+    [409, { code: 'VERSION_CONFLICT' }], [200, { customer: { ...base, stage: 'won', aiPendingSuggestion: null }, version: 8, evidenceCoverage: 'none' }]]);
+  const detail = createCustomerDetail(request, 'c1');
+  await detail.load();
+  await detail.write('crm', { patch: { nextStep: '电话' } });
+  assert.equal(detail.detail.customer.nextStep, '电话');
+  const receipt = await detail.write('deals', { amount: 20, requestId: 'unique' });
+  await assert.rejects(detail.write('crm/suggestion', { decision: 'accept', signature: suggestion.signature, dealId: receipt.deal.id }),
+    { code: 'VERSION_CONFLICT' });
+  assert.equal(detail.detail.version, 8);
+  assert.equal(detail.detail.customer.aiPendingSuggestion, null);
+  assert.deepEqual(calls.map(call => [call.method, call.body?.version]), [['GET', undefined], ['POST', 4], ['POST', 5], ['POST', 7], ['GET', undefined]]);
+  assert.equal(calls[3].url.pathname, '/sales/m-api/customers/c1/crm/suggestion');
+  assert.deepEqual(calls[3].body, { version: 7, decision: 'accept', signature: 'signature-1', dealId: 'd1' });
 });

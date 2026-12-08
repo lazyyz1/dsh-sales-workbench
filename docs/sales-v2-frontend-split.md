@@ -123,3 +123,28 @@
 页面 GET/HEAD 返回 HTML、`Cache-Control: no-store` 和 `Referrer-Policy: no-referrer`。哈希资源的 200/304 都带 `Cache-Control: public, max-age=31536000, immutable`、弱 ETag 和 `Vary: Accept-Encoding`；压缩与未压缩表示共用该弱 ETag。网关与代理需转发 `If-None-Match`，保留状态码和这些响应头。上线前从公开入口复核 gzip、HEAD、304 与首页刷新。
 
 本地 HTTP 入口在构造 Fetch Request 前检查手机路径。公网网关独立解析原始地址，需由 A 在 URL 归一化前拒绝含 `..`、反斜杠或编码分隔符的手机路径，否则 core 只能看到折叠后的地址。OAuth 还依赖同一公开主机的流程 Cookie、Set-Cookie 和 302/303 Location 透传，飞书 start 与 callback 需落在同一 core 实例。
+
+## F2/F3 实现说明
+
+### 页面与列表恢复
+
+| 页面 | 销售企微会话 |
+|---|---|
+| `/sales/m/`（兼容 `/sales/m`） | 客户列表。按等我回、已逾期、今天跟进、等客户、已结案展示五组及各组计数，支持搜索、阶段和评级筛选。 |
+| `/sales/m/c/:id` | 客户状态、最近 20 条动态、AI 建议及底部客户操作。客户不存在或不可见时提供回列表按钮。 |
+
+两个页面都沿用 F1 的登录入口。`boss_feishu` 显示老板汇总占位，直接打开客户详情也不会发起客户请求。
+
+- `bucket, stage, grade, q` 写入列表 URL。首次进入和更换筛选条件时，按服务端 `counts` 选择第一组非零待办，全零时选等我回。直接打开带分组的 URL 时保留该选择，包括数量为零的分组。
+- 首页请求省略 `asOf` 和 `cursor`。翻页使用相同筛选条件和服务端返回的 `asOf, nextCursor`。滚到底部或点“加载更多”均可翻页。下拉、点“刷新”及收到 `CURSOR_INVALID` 都从第一页重新读取。
+- 浏览器历史记录保存已读页数与滚动位置。刷新或从详情返回时重新按权限拉取所需页，随后恢复位置。客户卡片和时间线只保存在当前页面内存。
+- 源码位于 `mobile-client/src/pages/customers.js`、`customer.js`、`customer-forms.js` 和 `mobile-client/src/customer-logic.js`。构建支持页面子目录中的相对导入，并允许复用 `sales-inbox/business-clock.mjs`。日期和“今天”均按上海业务日计算，休眠的最早唤醒日为上海明天。
+
+### 写入与冲突
+
+- 所有 POST 使用详情或最近成功回执的整数 `version`。保存期间禁用提交。成功后立即合并回执的 `customer`、更新版本，再 GET 详情补齐时间线。跟进计划在终态或限制联系时禁用，已有计划可在允许编辑时清空。
+- 409 `VERSION_CONFLICT` 只重新 GET 详情，成功后提示“客户已被更新，已刷新”。`NO_SUGGESTION`、`SUGGESTION_CHANGED` 同样重新读取详情并显示相应提示。三种情况都不自动重放写入。其他业务拒绝使用服务端业务码对应的中文提示，404 显示“客户不存在或无权查看”。
+- 选择已成交打开登记表单。每次开表时生成一个 `requestId`，同一表单遇到超时或网络故障时沿用原编号重试。采纳成交建议先登记，再用回执的 `deal.id`、新版本和原建议签名提交采纳。成交登记可能已经清掉建议；页面保留已成功登记的结果，并提示建议处理状态。后续建议请求失败不会重放成交登记。
+- 可新增的标签 kind 暂定为 `need`（需求）、`budget`（预算）、`decision`（决策人）、`other`（其他），集中在 `customer-logic.js` 的 `tagKinds`。编辑时保留用户未移除的历史标签，包括已有渠道和产品标签。
+
+仍使用 `node scripts/build-mobile-client.mjs` 构建、`node scripts/build-mobile-client.mjs --check` 核对；专项测试为 `node --test tests/mobile-client.test.mjs`。

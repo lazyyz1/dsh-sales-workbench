@@ -11,6 +11,14 @@ export function actionLink(text, href, primary = false) {
   return link;
 }
 
+export function choiceSelect(labels, value, placeholder) {
+  const select = element('select');
+  if (placeholder) select.add(new Option(placeholder, ''));
+  for (const [key, label] of Object.entries(labels)) select.add(new Option(label, key));
+  select.value = value || '';
+  return select;
+}
+
 export function actionButton(text, onClick) {
   const button = element('button', text, 'action');
   button.type = 'button';

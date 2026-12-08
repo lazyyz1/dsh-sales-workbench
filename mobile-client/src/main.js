@@ -2,6 +2,8 @@ import { createApi } from './api.js';
 import { createSession, exchangeCode, sessionKey } from './session.js';
 import { authStart, createRouter, homePath, loginPath, parseRoute, returnPath } from './router.js';
 import { actionButton, actionLink, bottomBar, emptyState, loading, toast, topBar } from './ui.js';
+import { customersPage } from './pages/customers.js';
+import { customerPage } from './pages/customer.js';
 
 function startMobile() {
   const app = document.getElementById('app');
@@ -49,7 +51,7 @@ function startMobile() {
     show(emptyState('绑定企业微信', '首次使用需要用飞书确认身份，完成后自动绑定企业微信'),
       actionLink('用飞书确认身份', authStart('bind', ticket), true));
   }
-  function home(active, signal) {
+  function home(active, signal, route, url) {
     const logout = actionButton('退出登录', async () => {
       logout.disabled = true;
       let message;
@@ -60,8 +62,12 @@ function startMobile() {
       navigate(loginPath(homePath), true);
       if (message) toast('已退出本机，服务端登出未确认。' + message);
     });
-    show(emptyState('你好，' + active.person.name,
-      active.sessionKind === 'boss_feishu' ? '老板手机端汇总即将上线' : ''), logout);
+    if (active.sessionKind === 'boss_feishu') return show(emptyState('你好，' + active.person.name, '老板手机端汇总即将上线'), logout);
+    if (route === 'customer') {
+      const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);
+      return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back });
+    }
+    customersPage({ request, signal, show, logout });
   }
 
   async function render() {
@@ -86,7 +92,7 @@ function startMobile() {
       }
       if (!active) return navigate(loginPath(currentPath()), true);
       expiryTimer = setTimeout(render, Math.min(2147483647, Math.max(0, active.expiresAt - Date.now())));
-      home(active, signal);
+      home(active, signal, route, url);
     } catch (error) {
       if (signal.aborted) return;
       // 失败后由用户显式重登，避免重复消费同一个交换码。

@@ -1,6 +1,6 @@
 import { createHash } from 'node:crypto';
 import { mkdirSync, readdirSync, readFileSync, unlinkSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { dirname, join, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const defaultRoot = fileURLToPath(new URL('../mobile-client/', import.meta.url));
@@ -9,6 +9,7 @@ const readSource = path => readFileSync(path, 'utf8').replace(/\r\n?/g, '\n');
 const hash = content => createHash('sha256').update(content).digest('hex').slice(0, 8);
 
 function bundleScript(src) {
+  const clock = resolve(src, '../../sales-inbox/business-clock.mjs');
   const seen = new Set();
   const pending = new Set();
   const modules = [];
@@ -16,11 +17,15 @@ function bundleScript(src) {
     if (pending.has(file)) throw new Error('手机端源码循环导入：' + file);
     if (seen.has(file)) return;
     pending.add(file);
-    const lines = readSource(join(src, file)).split('\n');
+    const lines = readSource(file).split('\n');
     const body = [];
     for (const line of lines) {
-      const dependency = /^import \{ [\w, ]+ \} from '\.\/([\w-]+\.js)';$/.exec(line);
-      if (dependency) visit(dependency[1]);
+      const dependency = /^import \{ [\w, ]+ \} from '(\.{1,2}\/[./\w-]+\.m?js)';$/.exec(line);
+      if (dependency) {
+        const target = resolve(dirname(file), dependency[1]);
+        if (!target.startsWith(resolve(src) + sep) && target !== clock) throw new Error('手机端导入范围外：' + target);
+        visit(target);
+      }
       else {
         if (/^\s*(?:import\b|export\s+(?!const |function |async function |class ))/.test(line)) {
           throw new Error('手机端模块语法不受支持：' + file + ' ' + line);
@@ -32,7 +37,7 @@ function bundleScript(src) {
     seen.add(file);
     pending.delete(file);
   }
-  visit('main.js');
+  visit(resolve(src, 'main.js'));
   return "(() => {\n'use strict';\n" + modules.join('\n') + '\n})();\n';
 }
 
