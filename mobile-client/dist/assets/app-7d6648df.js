@@ -229,6 +229,7 @@ function parseRoute(path) {
   const { pathname } = new URL(path, routerBase);
   if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}$/.test(pathname)) return 'customer';
   if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}\/handoff$/.test(pathname)) return 'handoff';
+  if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}\/coach$/.test(pathname)) return 'coach';
   switch (pathname) {
     case '/sales/m':
     case homePath: return 'home';
@@ -270,6 +271,7 @@ function createRouter(render) {
     if (!replace && ((from === 'home' && to === 'moments') || (from === 'customer' && path === location.pathname + '/handoff'))) {
       state = { fromDraftParent: true };
     }
+    if (!replace && from === 'customer' && path === location.pathname + '/coach') state = { fromCustomerDetail: true };
     history[replace ? 'replaceState' : 'pushState'](state, '', path);
     render();
   }
@@ -709,8 +711,10 @@ function customersPage({ request, signal, show, logout }) {
     panel.append(label);
   }
   const refresh = actionButton('刷新', () => reset());
+  // 朋友圈文案与客户无关，放在列表工具行，和筛选、刷新同级，一眼可见。
+  const moments = actionLink('朋友圈文案', homePath + 'moments');
   const tools = element('div', undefined, 'list-tools');
-  tools.append(panel, refresh, logout);
+  tools.append(panel, refresh, moments, logout);
   const results = element('section', undefined, 'results');
   results.setAttribute('aria-label', '客户列表');
   const tail = element('div', undefined, 'list-tail');
@@ -842,9 +846,7 @@ function customersPage({ request, signal, show, logout }) {
     if (touch && end.clientY - touch.clientY > 80 && Math.abs(end.clientX - touch.clientX) < 50 && window.scrollY <= 0) reset();
     touch = null;
   }, { passive: true });
-  const moments = actionLink('朋友圈文案', homePath + 'moments');
-  moments.classList.add('nav-link');
-  show(main, moments);
+  show(main);
   reset(saved);
 }
 
@@ -1278,7 +1280,10 @@ function customerPage({ id, request, signal, show, back, person }) {
     }
     menu.append(group);
     if (restriction) menu.append(element('p', restriction));
-    const actions = customer.terminalType === 'won' ? [actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'), menu] : [menu];
+    // 问 AI 军师：粘贴聊天或上传截图分析，和企微侧边栏同一套流程。
+    const coach = actionLink('问 AI 军师', homePath + 'c/' + encodeURIComponent(id) + '/coach', true);
+    const actions = customer.terminalType === 'won'
+      ? [coach, actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'), menu] : [coach, menu];
     show(state, ...actions);
   }
   window.scrollTo(0, 0);
@@ -1937,6 +1942,7 @@ async function connectWecom({ ww, request, href, signal }) {
 
 
 // 企微聊天工具栏里的侧边栏：识别当前客户 → 客户卡摘要 → 粘贴聊天 / 选截图 → AI 军师流式回答 → 复制或发送草稿。
+// 从客户详情进入时（customerId + back）按客户 ID 定位，同一套流程，只是没有「发到聊天」，草稿用复制。
 
 /** 确定当前客户的外部联系人。企微内走 JS-SDK；浏览器里调试时可带 ?corpId=&externalId=。 */
 async function identifyContact({ request, signal, url }) {
@@ -1979,13 +1985,14 @@ function sidebarReferences(knowledge, refs) {
   return list;
 }
 
-function sidebarPage({ request, openStream, signal, show, url }) {
-  show(loading('正在识别当前客户…'));
+function sidebarPage({ request, openStream, signal, show, url, customerId, back }) {
+  show(loading(customerId ? '正在读取客户…' : '正在识别当前客户…'));
   let bridge, detail;
 
   function unavailable(title, text, ...actions) {
     const state = emptyState(title, text);
     state.className = 'crm-page sidebar-page';
+    if (back) state.prepend(pageBack('回客户详情', back));
     if (actions.length) {
       const row = element('div', undefined, 'inline-actions');
       row.append(...actions);
@@ -1996,6 +2003,12 @@ function sidebarPage({ request, openStream, signal, show, url }) {
 
   async function start() {
     try {
+      if (customerId) {
+        bridge = { sendText: null };
+        detail = await request('/customers/' + encodeURIComponent(customerId), { signal });
+        if (signal.aborted) return;
+        return draw();
+      }
       bridge = await identifyContact({ request, signal, url });
       if (signal.aborted) return;
       if (!bridge) return unavailable('请在企业微信里打开', '在与客户的单聊里，点聊天工具栏的「销售工作台」即可使用 AI 军师。',
@@ -2005,6 +2018,9 @@ function sidebarPage({ request, openStream, signal, show, url }) {
       draw();
     } catch (error) {
       if (signal.aborted) return;
+      if (error.code === 'CUSTOMER_NOT_FOUND' && customerId) {
+        return unavailable('找不到这位客户', '客户可能已转交或不在你名下，请回到客户列表刷新。');
+      }
       if (error.code === 'CUSTOMER_NOT_FOUND') {
         return unavailable('这位客户还不在工作台里', '可能是刚加的好友还在同步，或不在你名下。稍后再试，或在电脑端认领。',
           actionButton('重新识别', start));
@@ -2017,6 +2033,7 @@ function sidebarPage({ request, openStream, signal, show, url }) {
     const customer = detail.customer;
     const main = element('main', undefined, 'crm-page sidebar-page');
     // 标题只给读屏和浏览器标签用，客户卡已经显示了名字。
+    if (back) main.append(pageBack('回客户详情', back));
     main.append(element('h1', (customer.name || '客户') + ' · AI 军师', 'sr-only'));
     const head = element('section', undefined, 'sidebar-customer');
     const row = customerCard(customer);
@@ -2499,6 +2516,12 @@ function startMobile() {
       return bossPage({ bossRequest, person: active.person, signal, show, navigate, logout });
     }
     if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url });
+    if (route === 'coach') {
+      // 客户详情进入的 AI 军师：按客户 ID 定位，不依赖企微聊天工具栏。
+      const parent = url.pathname.slice(0, -'/coach'.length);
+      const back = () => history.state?.fromCustomerDetail ? history.back() : navigate(parent, true);
+      return sidebarPage({ request, openStream, signal, show, url, customerId: decodeURIComponent(parent.split('/').pop()), back });
+    }
     if (route === 'handoff' || route === 'moments') {
       const parent = route === 'handoff' ? url.pathname.slice(0, -'/handoff'.length) : homePath;
       const back = () => history.state?.fromDraftParent ? history.back() : navigate(parent, true);

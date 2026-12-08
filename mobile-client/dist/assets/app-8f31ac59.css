@@ -237,6 +237,7 @@ dialog > .action:last-child { background: var(--primary-bg); color: var(--primar
 
 /* ── 企微侧边栏（F5），参照 PC 回复面板 WorkspaceReply：浅灰卡片、黑色主按钮、蓝色参考资料胶囊 ── */
 .sidebar-page { display: grid; gap: 12px; align-content: start; }
+.sidebar-page > .page-back { justify-self: start; margin-bottom: 0; }
 .sidebar-customer { display: grid; gap: 8px; }
 .sidebar-customer .customer-card { background: var(--soft); }
 .sidebar-ask { display: grid; gap: 10px; }

@@ -1,11 +1,12 @@
 import { applyCoachEvent, coachErrorAction, coachLimits, coachRequest, coachSectionLabels, createCoachState, createSseParser, finishCoach, mismatchReasons, screenshotSelectionError } from '../coach-logic.js';
 import { copyDraftText, draftLength } from '../draft-logic.js';
-import { actionButton, actionLink, element, emptyState, loading, toast } from '../ui.js';
+import { actionButton, actionLink, element, emptyState, loading, pageBack, toast } from '../ui.js';
 import { homePath } from '../router.js';
 import { connectWecom, inWecomClient, loadWecomSdk } from '../wecom.js';
 import { customerCard } from './customers.js';
 
 // 企微聊天工具栏里的侧边栏：识别当前客户 → 客户卡摘要 → 粘贴聊天 / 选截图 → AI 军师流式回答 → 复制或发送草稿。
+// 从客户详情进入时（customerId + back）按客户 ID 定位，同一套流程，只是没有「发到聊天」，草稿用复制。
 
 /** 确定当前客户的外部联系人。企微内走 JS-SDK；浏览器里调试时可带 ?corpId=&externalId=。 */
 async function identifyContact({ request, signal, url }) {
@@ -48,13 +49,14 @@ function sidebarReferences(knowledge, refs) {
   return list;
 }
 
-export function sidebarPage({ request, openStream, signal, show, url }) {
-  show(loading('正在识别当前客户…'));
+export function sidebarPage({ request, openStream, signal, show, url, customerId, back }) {
+  show(loading(customerId ? '正在读取客户…' : '正在识别当前客户…'));
   let bridge, detail;
 
   function unavailable(title, text, ...actions) {
     const state = emptyState(title, text);
     state.className = 'crm-page sidebar-page';
+    if (back) state.prepend(pageBack('回客户详情', back));
     if (actions.length) {
       const row = element('div', undefined, 'inline-actions');
       row.append(...actions);
@@ -65,6 +67,12 @@ export function sidebarPage({ request, openStream, signal, show, url }) {
 
   async function start() {
     try {
+      if (customerId) {
+        bridge = { sendText: null };
+        detail = await request('/customers/' + encodeURIComponent(customerId), { signal });
+        if (signal.aborted) return;
+        return draw();
+      }
       bridge = await identifyContact({ request, signal, url });
       if (signal.aborted) return;
       if (!bridge) return unavailable('请在企业微信里打开', '在与客户的单聊里，点聊天工具栏的「销售工作台」即可使用 AI 军师。',
@@ -74,6 +82,9 @@ export function sidebarPage({ request, openStream, signal, show, url }) {
       draw();
     } catch (error) {
       if (signal.aborted) return;
+      if (error.code === 'CUSTOMER_NOT_FOUND' && customerId) {
+        return unavailable('找不到这位客户', '客户可能已转交或不在你名下，请回到客户列表刷新。');
+      }
       if (error.code === 'CUSTOMER_NOT_FOUND') {
         return unavailable('这位客户还不在工作台里', '可能是刚加的好友还在同步，或不在你名下。稍后再试，或在电脑端认领。',
           actionButton('重新识别', start));
@@ -86,6 +97,7 @@ export function sidebarPage({ request, openStream, signal, show, url }) {
     const customer = detail.customer;
     const main = element('main', undefined, 'crm-page sidebar-page');
     // 标题只给读屏和浏览器标签用，客户卡已经显示了名字。
+    if (back) main.append(pageBack('回客户详情', back));
     main.append(element('h1', (customer.name || '客户') + ' · AI 军师', 'sr-only'));
     const head = element('section', undefined, 'sidebar-customer');
     const row = customerCard(customer);

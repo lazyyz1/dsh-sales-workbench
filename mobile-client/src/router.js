@@ -5,6 +5,7 @@ export function parseRoute(path) {
   const { pathname } = new URL(path, routerBase);
   if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}$/.test(pathname)) return 'customer';
   if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}\/handoff$/.test(pathname)) return 'handoff';
+  if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}\/coach$/.test(pathname)) return 'coach';
   switch (pathname) {
     case '/sales/m':
     case homePath: return 'home';
@@ -46,6 +47,7 @@ export function createRouter(render) {
     if (!replace && ((from === 'home' && to === 'moments') || (from === 'customer' && path === location.pathname + '/handoff'))) {
       state = { fromDraftParent: true };
     }
+    if (!replace && from === 'customer' && path === location.pathname + '/coach') state = { fromCustomerDetail: true };
     history[replace ? 'replaceState' : 'pushState'](state, '', path);
     render();
   }

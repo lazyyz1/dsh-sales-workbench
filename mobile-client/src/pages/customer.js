@@ -240,7 +240,10 @@ export function customerPage({ id, request, signal, show, back, person }) {
     }
     menu.append(group);
     if (restriction) menu.append(element('p', restriction));
-    const actions = customer.terminalType === 'won' ? [actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'), menu] : [menu];
+    // 问 AI 军师：粘贴聊天或上传截图分析，和企微侧边栏同一套流程。
+    const coach = actionLink('问 AI 军师', homePath + 'c/' + encodeURIComponent(id) + '/coach', true);
+    const actions = customer.terminalType === 'won'
+      ? [coach, actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'), menu] : [coach, menu];
     show(state, ...actions);
   }
   window.scrollTo(0, 0);

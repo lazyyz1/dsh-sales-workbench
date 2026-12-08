@@ -205,3 +205,22 @@ test('企微桥接：群聊、无联系人上下文、无权限与发送失败�
   await assert.rejects(bridge.sendText('x'), { code: 'WECOM_CALL_FAILED', message: '发送失败：sendChatMessage:fail cancel' });
   assert.equal(wecomFailure({ errMsg: 'x:fail invalid signature' }).code, 'CONFIG_FAILED');
 });
+
+test('入口：客户详情可进 AI 军师（按客户 ID），朋友圈文案在列表工具行', async () => {
+  const { parseRoute } = await import('../mobile-client/src/router.js');
+  const { readFileSync } = await import('node:fs');
+  assert.equal(parseRoute('/sales/m/c/C1/coach'), 'coach');
+  assert.equal(parseRoute('/sales/m/c/C1/coach/x'), 'missing');
+  const read = name => readFileSync(new URL('../mobile-client/src/' + name, import.meta.url), 'utf8');
+  // 详情底栏有「问 AI 军师」，链接到 /c/:id/coach。
+  assert.match(read('pages/customer.js'), /actionLink\('问 AI 军师', homePath \+ 'c\/' \+ encodeURIComponent\(id\) \+ '\/coach', true\)/);
+  // 军师页按客户 ID 读详情，不走企微识别；没有发到聊天。
+  const sidebar = read('pages/sidebar.js');
+  assert.match(sidebar, /if \(customerId\) \{\s*bridge = \{ sendText: null \};\s*detail = await request\('\/customers\/' \+ encodeURIComponent\(customerId\)/);
+  // 朋友圈文案在列表工具行，不再藏在底栏。
+  const list = read('pages/customers.js');
+  assert.match(list, /tools\.append\(panel, refresh, moments, logout\)/);
+  assert.doesNotMatch(list, /show\(main, moments\)/);
+  // 从详情进入时记录来源，返回用 history.back() 保留详情页位置。
+  assert.match(read('router.js'), /from === 'customer' && path === location\.pathname \+ '\/coach'\) state = \{ fromCustomerDetail: true \}/);
+});

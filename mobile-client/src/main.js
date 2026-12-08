@@ -75,6 +75,12 @@ function startMobile() {
       return bossPage({ bossRequest, person: active.person, signal, show, navigate, logout });
     }
     if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url });
+    if (route === 'coach') {
+      // 客户详情进入的 AI 军师：按客户 ID 定位，不依赖企微聊天工具栏。
+      const parent = url.pathname.slice(0, -'/coach'.length);
+      const back = () => history.state?.fromCustomerDetail ? history.back() : navigate(parent, true);
+      return sidebarPage({ request, openStream, signal, show, url, customerId: decodeURIComponent(parent.split('/').pop()), back });
+    }
     if (route === 'handoff' || route === 'moments') {
       const parent = route === 'handoff' ? url.pathname.slice(0, -'/handoff'.length) : homePath;
       const back = () => history.state?.fromDraftParent ? history.back() : navigate(parent, true);

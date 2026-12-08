@@ -52,8 +52,10 @@ export function customersPage({ request, signal, show, logout }) {
     panel.append(label);
   }
   const refresh = actionButton('刷新', () => reset());
+  // 朋友圈文案与客户无关，放在列表工具行，和筛选、刷新同级，一眼可见。
+  const moments = actionLink('朋友圈文案', homePath + 'moments');
   const tools = element('div', undefined, 'list-tools');
-  tools.append(panel, refresh, logout);
+  tools.append(panel, refresh, moments, logout);
   const results = element('section', undefined, 'results');
   results.setAttribute('aria-label', '客户列表');
   const tail = element('div', undefined, 'list-tail');
@@ -185,8 +187,6 @@ export function customersPage({ request, signal, show, logout }) {
     if (touch && end.clientY - touch.clientY > 80 && Math.abs(end.clientX - touch.clientX) < 50 && window.scrollY <= 0) reset();
     touch = null;
   }, { passive: true });
-  const moments = actionLink('朋友圈文案', homePath + 'moments');
-  moments.classList.add('nav-link');
-  show(main, moments);
+  show(main);
   reset(saved);
 }
