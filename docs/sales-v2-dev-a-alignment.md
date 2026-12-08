@@ -145,7 +145,7 @@ crm.resolveSuggestion({ id, expectedVersion, actor, authorize, decision: 'accept
 
 ### 8.4 手机端 Vite 前端（`/sales/m/*`）
 
-**还没开始做。** B 线目前只完成了后端接口，前端由谁来写、是否引入 Vite，还在等拍板。打算沿用开工清单第二节第 7 条的方案，供 A 提前核对网关和预检：
+**还没开始做。已改为不用 Vite，分工、技术方案和合并计划见 `sales-v2-frontend-split.md`，下表作废。**
 
 | 项 | 方案（待定稿） |
 |---|---|
