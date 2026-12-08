@@ -15,12 +15,6 @@ const columns = `id, tenant_key AS tenantKey, corp_id AS corpId, customer_id AS 
   revoked_at AS revokedAt, confidence, occurred_at AS occurredAt, observed_at AS observedAt`;
 const hasText = value => typeof value === 'string' && value.trim().length > 0;
 
-function migrateConfirmedBatchIdentity(db) {
-  const columns = new Set(db.prepare("PRAGMA table_info('confirmed_screenshot_batches')").all().map(row => row.name));
-  if (!columns.has('person_id')) db.exec('ALTER TABLE confirmed_screenshot_batches ADD COLUMN person_id TEXT');
-  if (!columns.has('binding_id')) db.exec('ALTER TABLE confirmed_screenshot_batches ADD COLUMN binding_id TEXT');
-}
-
 export function ensureEvidenceSchema(db) {
   db.exec(`CREATE TABLE IF NOT EXISTS evidence_messages (
     id TEXT PRIMARY KEY, tenant_key TEXT NOT NULL, corp_id TEXT NOT NULL, customer_id TEXT NOT NULL,
@@ -50,11 +44,19 @@ export function ensureEvidenceSchema(db) {
     created_at INTEGER NOT NULL, expires_at INTEGER NOT NULL, confirmed_at INTEGER
   );`);
   const migrate = () => {
-    migrateConfirmedBatchIdentity(db);
     if (!db.prepare("SELECT 1 FROM pragma_table_info('confirmed_screenshot_batches') WHERE name='revoked_at'").get())
       db.exec('ALTER TABLE confirmed_screenshot_batches ADD COLUMN revoked_at INTEGER');
     db.exec(`CREATE INDEX IF NOT EXISTS idx_active_screenshot_batches ON confirmed_screenshot_batches(tenant_id,corp_id,customer_id)
       WHERE revoked_at IS NULL`);
+    for (const [table, column, definition] of [
+      ['confirmed_screenshot_batches', 'person_id', "TEXT NOT NULL DEFAULT ''"],
+      ['confirmed_screenshot_batches', 'binding_id', "TEXT NOT NULL DEFAULT ''"],
+      ['confirmed_screenshot_batches', 'owner_id', 'TEXT'],
+      ['pending_screenshot_batches', 'owner_id', 'TEXT'],
+    ]) {
+      if (!db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name=?').get(table, column))
+        db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + definition);
+    }
     if (db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='evidence_native_state'").get()) return;
     db.exec(`CREATE TABLE IF NOT EXISTS evidence_native_state (
       tenant_id TEXT NOT NULL, corp_id TEXT NOT NULL, source TEXT NOT NULL, native_id TEXT NOT NULL,
@@ -74,7 +76,7 @@ export function ensureEvidenceSchema(db) {
 }
 
 function evidenceTenant({ tenantId, tenantKey }) {
-  if (tenantId !== undefined && tenantKey !== undefined && tenantId !== tenantKey) {
+  if (tenantId != null && tenantKey != null && tenantId !== tenantKey) {
     throw new RequestError(403, '证据租户不一致', { code: MOBILE_ERROR_CODES.FORBIDDEN_SCOPE });
   }
   return tenantId ?? tenantKey;
@@ -266,23 +268,25 @@ export function createEvidenceStore(db, { now = Date.now } = {}) {
       return revokeByBatchId(options);
     },
     listForCustomer,
-    getConfirmedBatch(options) {
+    getConfirmedBatch(options, { allowUnscopedSystem = false } = {}) {
+      const scopedPerson = hasText(options.personId);
+      if (!scopedPerson && allowUnscopedSystem !== true) return null;
       const tenantKey = evidenceTenant(options);
       const { corpId, customerId, batchId } = options;
       checkEvidenceScope(tenantKey, corpId, customerId);
       if (!hasText(batchId)) throw new RequestError(400, '无效的证据批次');
-      const strict = options.requireReceipt === true || options.personId !== undefined || options.bindingId !== undefined;
-      const bindingId = normalizeBindingId(options.bindingId);
-      if (strict && (!hasText(options.personId) || !bindingId)) return null;
-      const messages = sql(`WITH batch AS (SELECT * FROM confirmed_screenshot_batches WHERE batch_id=?),
-        refs AS (SELECT j.value AS evidence_id,j.key AS position FROM batch,json_each(batch.evidence_ids_json) j
-          WHERE batch.tenant_id=? AND batch.corp_id=? AND batch.customer_id=? AND batch.revoked_at IS NULL
-          AND (?=0 OR (batch.person_id=? AND batch.binding_id=?))
-          UNION ALL SELECT id,NULL FROM evidence_messages WHERE ?=0 AND batch_id=? AND NOT EXISTS (SELECT 1 FROM batch))
+      const checkBinding = options.bindingId !== undefined;
+      const binding = normalizeBindingId(options.bindingId);
+      if (checkBinding && !binding) return null;
+      const messages = sql(`WITH refs AS (
+        SELECT j.value AS evidence_id,j.key AS position FROM confirmed_screenshot_batches batch,json_each(batch.evidence_ids_json) j
+        WHERE batch.batch_id=? AND batch.tenant_id=? AND batch.corp_id=? AND batch.customer_id=?
+          AND batch.revoked_at IS NULL AND batch.person_id<>''
+          ${scopedPerson ? 'AND batch.person_id=?' : ''} ${checkBinding ? 'AND batch.binding_id=?' : ''})
         SELECT ${columns} FROM refs JOIN evidence_messages ON id=evidence_id
-        WHERE ${active} ORDER BY position,occurred_at,id`)
-        .all(batchId, tenantKey, corpId, customerId, Number(strict), options.personId ?? null, bindingId ?? null,
-          Number(strict), batchId, tenantKey, corpId, customerId);
+        WHERE ${active} ORDER BY position`)
+        .all(batchId, tenantKey, corpId, customerId, ...(scopedPerson ? [options.personId] : []),
+          ...(checkBinding ? [binding] : []), tenantKey, corpId, customerId);
       return messages.length ? messages : null;
     },
   };

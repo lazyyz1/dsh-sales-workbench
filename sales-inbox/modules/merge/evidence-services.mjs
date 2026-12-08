@@ -35,16 +35,12 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
     if (byConnection.has(db)) return byConnection.get(db);
     const evidence = createEvidenceStore(db, { now });
     const redline = createRedlineService(db, { evidenceStore: evidence, now });
-    const screenshots = createScreenshotService({ db, evidenceStore: evidence, assertCanWrite, now,
+    const screenshots = createScreenshotService({ db, evidenceStore: evidence, redlineService: redline, assertCanWrite, now,
       storageDir: join(folder, 'sales-screenshots'), parseWithVlm({ images }) {
         const { signal, actor, scope } = operations.getStore();
         // 落原图期间权限可能变化，发送给模型前再核对一次。
         assertCanWrite(db, actor, scope);
         return parse(images, signal);
-      },
-      onCommitted({ tenantKey, corpId, customerId, messages }) {
-        const ownerId = storage.getCustomer(customerId)?.body.owner?.id;
-        for (const message of messages) redline.scanAndCreate({ tenantKey, corpId, customerId, ownerId, evidence: message });
       } });
     const value = { db, evidence, redline, screenshots };
     byConnection.set(db, value);
@@ -82,11 +78,15 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
     });
   }
   return { services, snapshot, confirmedBatch, assertCanWrite, requireVlm, screenshot,
-    start() { services(); if (lifetime.signal.aborted) lifetime = new AbortController(); },
+    start() {
+      const { redline } = services();
+      if (lifetime.signal.aborted) lifetime = new AbortController();
+      setImmediate(() => Promise.resolve().then(() => redline.drainPendingScans()).catch(error => process.emitWarning(error)));
+    },
     async stop() {
       lifetime.abort();
       await Promise.allSettled(pending);
-      // A 在提交后用 setImmediate 扫描红线，关闭主库前等它结束。
+      // 启动恢复和提交后的扫描都在下一轮执行，关闭主库前等它们结束。
       await new Promise(resolve => setImmediate(resolve));
     },
     cleanup: () => services().screenshots.cleanupExpired() };

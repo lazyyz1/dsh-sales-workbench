@@ -30,6 +30,7 @@ function streamEvent(row) {
 const eventColumns = `seq,prefix_hash AS prefixHash,event_key AS eventKey,corp_id AS corpId,customer_id AS customerId,
   external_userid AS externalId,follow_userid AS followUserId,prev_follow_userid AS prevFollowUserId,
   relation_epoch AS relationEpoch,customer_name AS customerName,follow_name_snapshot AS followNameSnapshot,
+  primary_owner_userid AS primaryOwnerUserid,other_active_followers AS otherActiveFollowers,
   state_changed AS stateChanged,dept_name AS deptName,entered_at AS enteredAt,type,source,state_code AS stateCode,occurred_at AS occurredAt,created_at AS createdAt`;
 const losses = new Map([
   ['deleted_by_customer', ['deleted_by_customer', 'customer']],
@@ -102,11 +103,12 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     const seq = (prev?.seq ?? 0) + 1;
     const row = sql(`INSERT INTO intake_events(seq,prefix_hash,event_key,corp_id,customer_id,external_userid,
       follow_userid,prev_follow_userid,relation_epoch,customer_name,follow_name_snapshot,dept_name,entered_at,
-      type,source,state_code,occurred_at,created_at,state_changed) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+      type,source,state_code,occurred_at,created_at,state_changed,primary_owner_userid,other_active_followers) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
       RETURNING ${eventColumns}`).get(seq, prefixHash(prev?.prefix_hash, seq, e.eventKey), e.eventKey, e.corpId,
         e.customerId, e.externalId, e.followUserId, e.prevFollowUserId ?? null, e.relationEpoch,
         e.customerName ?? null, e.followNameSnapshot ?? null, e.deptName ?? null, e.enteredAt ?? null,
-        e.type, e.source ?? null, e.stateCode ?? null, e.occurredAt, iso(now()), Number(e.stateChanged));
+        e.type, e.source ?? null, e.stateCode ?? null, e.occurredAt, iso(now()), Number(e.stateChanged),
+        selectPrimaryOwner(db, e.corpId, e.externalId) ?? null, activeOthers(e.corpId, e.customerId, e.followUserId));
     const event = streamEvent(row);
     if (!validateIntakeEvent(event)) throw new TypeError('Invalid intake event');
     return event;
@@ -261,9 +263,6 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     const state = input.stateCode ?? (reactivated ? null : prev?.state_code ?? null);
     const addWay = input.addWay ?? (reactivated ? 0 : prev?.add_way ?? 0);
     const stateChanged = !stale && (prev?.friend_status !== status || prev?.relation_epoch !== epoch) && type !== 'transfer_fail';
-    const created = appendEvent({ eventKey, corpId, customerId, externalId, followUserId, prevFollowUserId,
-      relationEpoch: epoch, customerName: name, followNameSnapshot: followName, deptName: dept, enteredAt: entered,
-      type, source, stateCode: state, occurredAt, stateChanged });
     if (!stale && loss && !stateChanged) {
       sql(`UPDATE intake_ledger SET last_observed_at=? WHERE corp_id=? AND external_userid=? AND follow_userid=?`)
         .run(occurredAt, corpId, externalId, followUserId);
@@ -280,6 +279,11 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
         customerId, epoch, name, followName, dept, addWay, state, entered, status, deletedBy, deletedAt, occurredAt, stamp,
         Number(Boolean(input.needsEnrichment)));
       sql("UPDATE master_meta SET value=json_remove(value,?) WHERE key='poll_missing_counts'").run('$."' + key + '"');
+    }
+    const created = appendEvent({ eventKey, corpId, customerId, externalId, followUserId, prevFollowUserId,
+      relationEpoch: epoch, customerName: name, followNameSnapshot: followName, deptName: dept, enteredAt: entered,
+      type, source, stateCode: state, occurredAt, stateChanged });
+    if (stateChanged) {
       reconcileCustomerOwnerAndVersion(corp, externalId, eventKey, occurredAt);
       enqueuePublishes(corp, created, { addWay, friendStatus: status, otherActiveFollowers,
         needsEnrichment: Boolean(input.needsEnrichment), hasDepartmentRouting: Boolean(input.hasDepartmentRouting) });

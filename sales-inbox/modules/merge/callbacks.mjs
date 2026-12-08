@@ -12,7 +12,8 @@ export function confirmedBatchFromEvidence(evidenceStore, { tenantKey, getCustom
       const row = getCustomer(customerId, personId);
       const corpId = (row?.body ?? row)?.wecom?.corpId;
       if (!corpId) return null;
-      const messages = evidenceStore.getConfirmedBatch({ tenantKey, corpId, customerId, batchId, personId, bindingId, requireReceipt: true });
+      if (bindingId === undefined) return null;
+      const messages = evidenceStore.getConfirmedBatch({ tenantKey, corpId, customerId, batchId, personId, bindingId });
       if (!messages?.length) return null;
       const directions = { incoming: '客户', outgoing: '我方', unknown: '方向未知' };
       return { text: messages.flatMap(({ direction, content }) =>

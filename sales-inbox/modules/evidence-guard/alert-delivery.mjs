@@ -77,7 +77,11 @@ export function startAlertDeliveryLoop({ services, intervalMs = 30_000, now = Da
   let stopped = false, running;
   function tick() {
     if (stopped || running) return;
-    running = Promise.allSettled(services.map(async service => service.retryPendingAlerts(now())))
+    running = Promise.allSettled(services.map(async service => {
+      try { await service.drainPendingScans?.(); }
+      catch (error) { onError(error); }
+      await service.retryPendingAlerts?.(now());
+    }))
       .then(results => {
         for (const result of results) if (result.status === 'rejected') onError(result.reason);
       }).finally(() => { running = undefined; });

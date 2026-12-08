@@ -4,9 +4,11 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
+import { createBossBoardPluginService } from '../boss-board/index.js';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { routeFor } from '../sales-inbox/core/routes.mjs';
 import { legacyToCrmV2 } from '../sales-inbox/modules/crm-v2/legacy-mapping.mjs';
+import { createAccountHealthMonitor } from '../sales-inbox/modules/evidence-guard/account-health.mjs';
 import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { checkPromisesFromRedlines, confirmedBatchFromEvidence } from '../sales-inbox/modules/merge/callbacks.mjs';
 import { can } from '../sales-inbox/platform/authorization.mjs';
@@ -83,7 +85,7 @@ function fixture(t, overrides = {}, timers = {}) {
   };
   const token = async (sessionKind = 'sales_wecom') => (await exchange(core.mobileLogin.issueExchangeCode({ personId: person.id,
     sessionKind, ...(sessionKind === 'sales_wecom' && member) }))).token;
-  return { http, start, finish, exchange, token, accounts, storage, person, calls, network, folder,
+  return { http, start, finish, exchange, token, accounts, storage, person, calls, network, folder, now,
     bind: () => accounts.directory.bind(person.id, member), advance: ms => { time += ms; },
     get core() { return core; }, async restart() {
       await core.stop();
@@ -297,7 +299,7 @@ test('证据批次按卡片主体和回执顺序拼接，空批次及预期拒�
   let rows = [{ direction: 'incoming', content: '问题' }, { direction: 'outgoing', content: '答复' }];
   const store = { getCustomer(id) { assert.equal(id, input.customerId); return { body: { wecom: { corpId } } }; },
     getConfirmedBatch(options) {
-      assert.deepEqual(options, { tenantKey, corpId, ...input, requireReceipt: true });
+      assert.deepEqual(options, { tenantKey, corpId, ...input });
       if (rows instanceof Error) throw rows;
       return rows;
     } };
@@ -322,7 +324,8 @@ test('A 的 SQLite 证据库按保存的消息顺序读取，撤销后同一批�
   ]);
   const read = confirmedBatchFromEvidence(store, { tenantKey, getCustomer: () => ({ wecom: { corpId } }) });
   assert.equal(read(input), null);
-  assert.equal(store.getConfirmedBatch(scope).length, 2);
+  assert.equal(store.getConfirmedBatch(scope), null);
+  assert.equal(store.getConfirmedBatch(scope, { allowUnscopedSystem: true }), null);
   db.prepare(`INSERT INTO confirmed_screenshot_batches
     (batch_id, tenant_id, corp_id, customer_id, evidence_ids_json, committed_at) VALUES (?,?,?,?,?,?)`)
     .run(input.batchId, tenantKey, corpId, customerId, JSON.stringify(['b', 'a']), Date.now());
@@ -332,6 +335,8 @@ test('A 的 SQLite 证据库按保存的消息顺序读取，撤销后同一批�
   for (const change of [{ personId: 'other' }, { bindingId: 8 }, { bindingId: undefined }, { batchId: 'other' },
     { customerId: weComCustomerId(corpId, 'other') }]) assert.equal(read({ ...input, ...change }), null);
   assert.equal(read(input).text, '客户：问题\n我方：答复');
+  assert.equal(store.getConfirmedBatch(scope), null);
+  assert.deepEqual(store.getConfirmedBatch({ ...scope, personId: input.personId }).map(row => row.id), ['b', 'a']);
   store.revokeByBatchId(scope);
   assert.equal(read(input), null);
 });
@@ -353,6 +358,67 @@ function images(count = 1, bytes = 8) {
   for (let i = 0; i < count; i++) form.append('images', new Blob([buffer], { type: 'image/png' }), 'chat.png');
   return form;
 }
+
+test('默认装配在主库保留截图待扫记录，重启补扫后老板销售看板返回八项 V2 指标', async t => {
+  const f = fixture(t, { screenshotVlm, mobileAi: { enabled: true },
+    intakeMaster: { fetchEvents: () => ({ instanceEpoch: 'test', watermark: 0, events: [] }) } }, { setInterval, clearInterval });
+  f.bind();
+  const token = await f.token();
+  const boss = await f.token('boss_feishu');
+  const { path, id } = evidenceCustomer(f);
+  f.storage.updateCustomer(id, lead => ({ ...lead, firstContacted: true,
+    crmV2: { ...lead.crmV2, stage: 'contacting', sabcGrade: 'A', nextFollowAt: '2026-12-01' } }));
+  const second = evidenceCustomer(f, 'second').id;
+  f.storage.updateCustomer(second, lead => ({ ...lead, firstContacted: false,
+    crmV2: { ...lead.crmV2, stage: 'new', sabcGrade: 'S' } }));
+  f.storage.transaction(() => f.storage.read(db => {
+    createAccountHealthMonitor(db);
+    const at = new Date(f.now()).toISOString();
+    db.prepare("INSERT INTO account_health(corp_id,userid,status,updated_at) VALUES(?,?,'danger',?)").run(corpId, userId, at);
+    const fact = db.prepare(`INSERT INTO intake_event_facts(event_key,tenant_key,corp_id,customer_id,follow_userid,owner_id,
+      event_type,occurred_at,business_date,created_at) VALUES(?,?,?,?,?,?,?,?,'2026-12-09',?)`);
+    for (const [customer, type] of [[id, 'added'], [second, 'added'], [second, 'deleted_by_customer']])
+      fact.run(customer + type, tenantKey, corpId, customer, userId, f.person.id, type, at, at);
+  }));
+  const messages = [{ direction: 'incoming', content: '能通过吗' }, { direction: 'outgoing', content: '保证通过' }];
+  f.network['/v1/chat/completions'] = () => Response.json({ choices: [{ message: {
+    content: JSON.stringify({ chatPartnerTitle: '其他姓名', messages }) } }] });
+  const upload = await f.http(path + '/screenshots', { token, body: images() });
+  assert.equal(upload.status, 200);
+  const { pendingBatchId } = await upload.json();
+  assert.ok(pendingBatchId);
+
+  // 模拟提交后进程退出，原实例没有机会执行提交后的异步回调。
+  const deferred = t.mock.method(globalThis, 'setImmediate', () => {});
+  try {
+    const confirmed = await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId } });
+    assert.equal(confirmed.status, 200);
+    assert.equal((await confirmed.json()).insertedCount, 2);
+  } finally { deferred.mock.restore(); }
+
+  const reader = new DatabaseSync(f.storage.filename, { readOnly: true });
+  try {
+    const queue = reader.prepare(`SELECT q.status, q.owner_id, e.direction, e.content FROM redline_pending_scans q
+      JOIN evidence_messages e ON e.id=q.evidence_id AND e.version=q.evidence_version WHERE e.batch_id=?`);
+    const alerts = reader.prepare('SELECT category FROM redline_alerts WHERE customer_id=?');
+    const expected = { owner_id: f.person.id, direction: 'outgoing', content: '保证通过' };
+    const statuses = () => queue.all(pendingBatchId).map(row => ({ ...row }));
+    assert.deepEqual(statuses(), [{ ...expected, status: 'pending' }]);
+    assert.deepEqual(alerts.all(id), []);
+    await f.restart();
+    assert.deepEqual(statuses(), [{ ...expected, status: 'pending' }]);
+    await f.core.start();
+    await new Promise(setImmediate);
+    assert.deepEqual(statuses(), [{ ...expected, status: 'done' }]);
+    assert.deepEqual(alerts.all(id).map(row => row.category), ['illegal_promise']);
+  } finally { reader.close(); }
+
+  const board = createBossBoardPluginService({ getHost: () => f.core.bossBoardHost, now: f.now });
+  const response = await board.handleWeb(new Request(origin + bossSalesPath, { headers: { authorization: 'Bearer ' + boss } }));
+  assert.equal(response.status, 200);
+  assert.deepEqual((await response.json()).v2Summary, { newCustomers: 2, deletedByCustomer: 1, singleDeleteRate: 0.5,
+    p0Urgent: 1, p1Overdue: 1, saPipeline: 2, redlineOpen: 1, riskyAccounts: 1 });
+});
 
 test('证据分页使用主库；客户转交、跨租户或跨主体均返回同一 404', async t => {
   const f = fixture(t);

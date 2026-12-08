@@ -4,6 +4,9 @@ import { DatabaseSync } from 'node:sqlite';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { createScreenshotService } from '../sales-inbox/modules/evidence-guard/screenshots.mjs';
+import { startAlertDeliveryLoop } from '../sales-inbox/modules/evidence-guard/alert-delivery.mjs';
+import { createIntakeHostSync } from '../sales-inbox/modules/intake-master/host-sync.mjs';
 import { createAccountHealthMonitor } from '../sales-inbox/modules/evidence-guard/account-health.mjs';
 import { createIntakeConsumer } from '../sales-inbox/modules/intake-master/consumer.mjs';
 import { createRedlineService, scanTextRedlines } from '../sales-inbox/modules/evidence-guard/redline.mjs';
@@ -217,7 +220,7 @@ test('v2 sales signals append exactly eight metrics and safe alerts to the legac
   const sensitive = '私人号码13812345678';
   const v2Signals = { newCustomers: 10, deletedByCustomer: 2, p0Urgent: 3, p1Overdue: 4, saPipeline: 5,
     redlineAlerts: ['seller', 'outside'].map(ownerId => ({ ownerId, level: 'P0', status: 'open', quoteRedacted: sensitive })),
-    accountHealth: { riskyAccounts: 2, alerts: ['warning', 'danger'].map(status => ({ status, label: sensitive })) } };
+    accountHealth: { riskyAccounts: 2, alerts: ['warning', 'danger'].map(status => ({ status, label: sensitive, personId: 'seller' })) } };
   const board = salesBoardProjection({ ...args, v2Signals: { ...v2Signals, scopedToActor: true } });
   const { v2Summary, ...rest } = board;
   assert.deepEqual({ ...rest, alerts: board.alerts.slice(0, old.alerts.length), metrics: board.metrics.slice(0, old.metrics.length) }, old);
@@ -331,6 +334,60 @@ test('sales host authenticates mobile only on its sales path; provider intersect
   const self = { ...boss, realActorId: 'seller1', scopeOf: () => 'SELF' };
   assert.deepEqual(await members({ personIds: ['seller2'] }, self), []);
   assert.deepEqual(await members({ personIds: ['seller1', 'seller2'] }, self), ['seller1']);
+  const seller = session.person.id;
+  const onlySeller = { ...query, personIds: [seller] };
+  assert.equal((await readSalesBoard(onlySeller, boss)).metrics.length, 10);
+  for (const [id, crmV2] of [
+    ['urgent', { stage: 'new', sabcGrade: 'S' }],
+    ['overdue', { stage: 'contacting', nextFollowAt: '2026-12-01', sabcGrade: 'A' }],
+    ['won', { stage: 'won', terminalType: 'won', sabcGrade: 'S' }],
+  ]) storage.insertCustomer({ id, name: id, owner: { id: seller }, events: [], crmV2 });
+  assert.equal((await readSalesBoard(onlySeller, boss)).metrics.length, 18);
+  createIntakeHostSync({ storage, tenantKey });
+  storage.transaction(() => storage.read(db => {
+    createAccountHealthMonitor(db);
+    createRedlineService(db, { evidenceStore: createEvidenceStore(db) });
+    const fact = db.prepare(`INSERT INTO intake_event_facts(event_key,tenant_key,corp_id,customer_id,follow_userid,
+      owner_id,event_type,occurred_at,business_date,state_changed,created_at) VALUES(?,?,?,?,?,?,?,?,?,?,?)`);
+    function add(key, type, customer, { tenant = tenantKey, corp = corpId, owner = '', user = 'wx-known',
+      date = '2026-12-07', changed = 1 } = {}) {
+      fact.run(key, tenant, corp, customer, user, owner, type, query.asOf, date, changed, query.asOf);
+    }
+    add('1','added','one');
+    add('2','re_added','one');
+    add('3','added','two', { owner: seller, user: 'old-binding' });
+    add('4','added','outside', { corp: 'other' });
+    add('5','added','prior', { date: '2026-12-06' });
+    add('6','added','no-change', { changed: 0 });
+    add('7','added','other-tenant', { tenant: 'outside' });
+    add('8','deleted_by_customer','one');
+    add('9','deleted_by_customer','one');
+    add('10','deleted_by_staff','two');
+    add('11','transfer_deleted','three');
+    for (const corp of [corpId, 'other']) db.prepare(`INSERT INTO account_health(corp_id,userid,status,updated_at)
+      VALUES(?,'wx-known','danger',?)`).run(corp, query.asOf);
+    const alert = db.prepare(`INSERT INTO redline_alerts(id,tenant_key,corp_id,customer_id,owner_id,level,category,
+      evidence_id,quote_redacted,reason,status,created_at) VALUES(?,?,?,'one',?,'P0','risk',?,'private','reason',?,?)`);
+    for (const [id, owner, tenant, status] of [['r1', seller, tenantKey, 'open'], ['r2', seller, 'other', 'open'],
+      ['r3','outside',tenantKey,'open'], ['r4',seller,tenantKey,'dismissed']])
+      alert.run(id, tenant, corpId, owner, id, status, query.asOf);
+  }));
+  const handled = Object.fromEntries(['redline','account-danger'].map(kind =>
+    ['v2:' + kind + ':2026-12-07', { at: query.asOf }]));
+  storage.doc('boss-radar-handled').set(tenantKey, handled);
+  const before = performance.now();
+  const projected = await readSalesBoard(onlySeller, boss);
+  assert.ok(performance.now() - before < 1500, 'sales provider exceeded its 1.5s budget');
+  assert.deepEqual(projected.v2Summary, { newCustomers: 2, deletedByCustomer: 1, singleDeleteRate: 0.5,
+    p0Urgent: 1, p1Overdue: 1, saPipeline: 2, riskyAccounts: 1, redlineOpen: 1 });
+  for (const id of Object.keys(handled)) {
+    const item = projected.alerts.find(row => row.id === id);
+    assert.deepEqual([item.handled, item.handledAt], [true, query.asOf]);
+  }
+  const empty = await readSalesBoard({ ...query, personIds: [] }, boss);
+  assert.ok(Object.values(empty.v2Summary).every(value => value === 0 || value === null));
+  assert.equal(empty.v2Summary.singleDeleteRate, null);
+  assert.ok(!JSON.stringify(projected).includes('quote_redacted'));
 });
 
 test('core offboarding scheduler resumes inheritance with the registered corp secret and rejects an unknown corp', async t => {
@@ -572,4 +629,124 @@ test('redline review requires a scoped primary-key lookup on the resolving conne
   for (const text of ['这是我的收款码', '扫我微信收款', '个人支付宝收款']) {
     assert.deepEqual(scanTextRedlines(text).hits.map(hit => hit.category), ['private_payment']);
   }
+});
+
+test('restart drains committed screenshot scans with the owner rechecked at confirmation', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'pending-scans-'));
+  const file = join(folder, 'host.sqlite');
+  let db = new DatabaseSync(file), time = at, fallback;
+  t.after(() => { if (db.isOpen) db.close(); rmSync(folder, { recursive: true, force: true }); });
+  const open = () => {
+    const evidenceStore = createEvidenceStore(db, { now: () => time });
+    const redlineService = createRedlineService(db, { evidenceStore, now: () => time, resolveOwnerId: () => fallback });
+    return { evidenceStore, redlineService };
+  };
+  const original = open();
+  const queued = t.mock.method(globalThis, 'setImmediate', () => {});
+  const customer = { name: '客户', id: scope.customerId, ownerId: 'stale-owner' };
+  const actor = { ...scope, personId: 'uploader', bindingId: 'binding' };
+  let text = '保证通过', title = '另一个人';
+  const service = createScreenshotService({ db, ...original, rateLimits: 0, now: () => time,
+    assertCanWrite(tx, _actor, { action }) {
+      assert.ok(tx.isTransaction);
+      return { owner: { id: action === 'screenshot_confirm' ? 'confirmed-owner' : 'stage-owner' } };
+    },
+    parseWithVlm: () => ({ chatPartnerTitle: title, messages: [
+      { direction: 'incoming', content: text }, { direction: 'outgoing', content: text },
+    ] }) });
+  const upload = () => service.upload({ ...actor, customer, files: [Buffer.from('89504e470d0a1a0a', 'hex')] });
+  const batch = await upload();
+  assert.equal(db.prepare('SELECT owner_id FROM pending_screenshot_batches').get().owner_id, 'stage-owner');
+  await service.confirm({ ...actor, pendingBatchId: batch.pendingBatchId });
+  assert.equal(db.prepare('SELECT owner_id FROM confirmed_screenshot_batches WHERE batch_id=?').get(batch.pendingBatchId).owner_id,
+    'confirmed-owner');
+  title = customer.name;
+  await upload(); // Fully overlapping receipt produces no new scans.
+  text = '加我微信';
+  const revoked = await upload();
+  original.evidenceStore.revokeBatch({ ...scope, batchId: revoked.batchId });
+  text = '包过';
+  const missingOwner = await upload();
+  const outgoing = missingOwner.messages.find(row => row.direction === 'outgoing');
+  db.prepare("UPDATE redline_pending_scans SET owner_id='' WHERE evidence_id=?").run(outgoing.id);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM redline_pending_scans').get().n, 3);
+  assert.equal(db.prepare('SELECT COUNT(*) AS n FROM redline_alerts').get().n, 0);
+  assert.ok(queued.mock.callCount() > 0);
+  queued.mock.restore();
+  db.close();
+  db = new DatabaseSync(file);
+  const { redlineService } = open();
+  const loop = startAlertDeliveryLoop({ services: [redlineService] });
+  await loop.stop();
+  const statuses = () => db.prepare('SELECT status FROM redline_pending_scans ORDER BY rowid').all().map(row => row.status);
+  assert.deepEqual(statuses(), ['done', 'skipped', 'failed']);
+  assert.equal(db.prepare('SELECT owner_id FROM redline_alerts').get().owner_id, 'confirmed-owner');
+  const retry = db.prepare("SELECT attempts,next_retry_at FROM redline_pending_scans WHERE status='failed'").get();
+  assert.equal(retry.attempts, 1);
+  assert.ok(retry.next_retry_at > time);
+  fallback = 'current-owner';
+  redlineService.drainPendingScans();
+  assert.deepEqual(statuses(), ['done', 'skipped', 'failed']);
+  time = retry.next_retry_at;
+  redlineService.drainPendingScans();
+  assert.deepEqual(statuses(), ['done', 'skipped', 'done']);
+  db.exec("UPDATE redline_pending_scans SET status='pending' WHERE status='done'");
+  redlineService.drainPendingScans();
+  assert.deepEqual(db.prepare('SELECT owner_id FROM redline_alerts ORDER BY rowid').all().map(row => row.owner_id),
+    ['confirmed-owner', 'current-owner']);
+});
+
+test('delivery ticks await the scan before delivery and stop waits for the in-flight tick', async () => {
+  const order = [];
+  let tick, release, sent;
+  const clock = { setInterval(fn) { tick = fn; return 1; }, clearInterval() {} };
+  const service = {
+    async drainPendingScans() { order.push('scan'); await new Promise(resolve => { release = resolve; }); },
+    async retryPendingAlerts() { order.push('delivery'); await new Promise(resolve => { sent = resolve; }); },
+  };
+  const loop = startAlertDeliveryLoop({ services: [service], clock });
+  tick();
+  assert.deepEqual(order, ['scan']);
+  release();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.deepEqual(order, ['scan', 'delivery']);
+  sent();
+  while (loop.health().inFlight) await Promise.resolve();
+  tick();
+  assert.deepEqual(order, ['scan', 'delivery', 'scan']);
+  let stopped = false;
+  const stop = loop.stop().then(() => { stopped = true; });
+  release();
+  await Promise.resolve();
+  await Promise.resolve();
+  assert.equal(stopped, false);
+  assert.deepEqual(order, ['scan', 'delivery', 'scan', 'delivery']);
+  sent();
+  await stop;
+  tick();
+  assert.equal(order.length, 4);
+});
+
+test('a failing transactional scan hook rolls back evidence, receipt and queue together', async t => {
+  const db = database(t);
+  const evidenceStore = createEvidenceStore(db, { now: () => at });
+  const redline = createRedlineService(db, { evidenceStore });
+  let count = 0;
+  const service = createScreenshotService({ db, evidenceStore, now: () => at, assertCanWrite: () => true,
+    parseWithVlm: () => ({ chatPartnerTitle: '客户', messages: [{ direction: 'outgoing', content: '保证通过' }] }),
+    onCommitInTx(input, tx) {
+      assert.equal(tx, db);
+      assert.equal(tx.isTransaction, true);
+      assert.equal(input.ownerId, 'seller');
+      redline.enqueuePendingScan(input, tx);
+      count++;
+      throw new Error('transactional hook failed');
+    } });
+  await assert.rejects(service.upload({ ...scope, personId: 'employee', bindingId: 12,
+    customer: { id: scope.customerId, name: '客户', ownerId: 'seller' },
+    files: [Buffer.from('89504e470d0a1a0a', 'hex')] }), /transactional hook failed/);
+  assert.equal(count, 1);
+  for (const table of ['redline_pending_scans', 'evidence_messages', 'confirmed_screenshot_batches'])
+    assert.equal(db.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);
 });
