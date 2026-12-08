@@ -351,7 +351,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         if (!/^multipart\/form-data(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return reply(res, 415, '提交格式有误');
         if (Number(req.headers['content-length']) > DEFAULT_LIMITS.screenshotRequestMaxBytes) {
           res.shouldKeepAlive = false;
-          return reply(res, 413, '提交内容过长');
+          return reply(res, 413, '提交内容过长', 'BODY_TOO_LARGE');
         }
         requestHeaders.set('content-type', req.headers['content-type']);
         if (req.headers['content-length']) requestHeaders.set('content-length', req.headers['content-length']);
@@ -399,7 +399,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const result = screenshot ? await forwardScreenshot(req, controller, signal, forward) : await forward(body);
       if (!result && screenshot) {
         res.shouldKeepAlive = false;
-        return reply(res, 413, '提交内容过长');
+        return reply(res, 413, '提交内容过长', 'BODY_TOO_LARGE');
       }
       if (upload && !req.complete) req.resume();
       if (isWecomReturn && result.status === 303) {

@@ -162,12 +162,14 @@ test('screenshot uploads bound actual bytes, abort upstream and deliver 413 over
   });
   const post = async options => {
     const res = await send(screenshot, { method: 'POST', ...options });
-    res.resume();
-    return res.statusCode;
+    const text = Buffer.concat(await Array.fromAsync(res)).toString();
+    return { status: res.statusCode, json: text ? JSON.parse(text) : null };
   };
   const headers = { 'content-type': 'multipart/form-data; boundary=sample' };
-  assert.equal(await post({ body: '{}' }), 415);
-  assert.equal(await post({ headers: { ...headers, 'content-length': octets + 1 } }), 413);
+  assert.equal((await post({ body: '{}' })).status, 415);
+  const precheck = await post({ headers: { ...headers, 'content-length': octets + 1 } });
+  assert.equal(precheck.status, 413);
+  assert.equal(precheck.json?.code, 'BODY_TOO_LARGE');
   assert.equal(calls, 0);
   const chunk = Buffer.alloc(256 * 1024);
   function upload(extra) {
@@ -178,10 +180,12 @@ test('screenshot uploads bound actual bytes, abort upstream and deliver 413 over
       req.end(extra);
     };
   }
-  assert.equal(await post({ headers, write: upload() }), 201);
+  assert.equal((await post({ headers, write: upload() })).status, 201);
   assert.equal(size, octets);
   for (early of [false, true]) {
-    assert.equal(await post({ headers, write: upload('x') }), 413);
+    const overflow = await post({ headers, write: upload('x') });
+    assert.equal(overflow.status, 413);
+    assert.equal(overflow.json?.code, 'BODY_TOO_LARGE');
     assert.ok(signal.aborted);
     assert.ok(size <= octets);
   }
@@ -212,8 +216,9 @@ test('chunked overflow returns 413 before request EOF and closes the real upstre
       req.write('x');
     },
   });
-  res.resume();
+  const body = JSON.parse(Buffer.concat(await Array.fromAsync(res)).toString());
   assert.equal(res.statusCode, 413);
+  assert.equal(body.code, 'BODY_TOO_LARGE');
   assert.equal(await closed.promise, false);
   assert.ok(received > 0 && received <= octets);
 });
@@ -247,8 +252,9 @@ test('SSE streams before EOF and cancels only after the response disconnects', {
     assert.ok(signal.aborted);
   }
   const res = await send(coach, { method: 'POST', body: 'x'.repeat(DEFAULT_LIMITS.coachJsonMaxBytes + 1) });
-  res.resume();
+  const errorBody = JSON.parse(Buffer.concat(await Array.fromAsync(res)).toString());
   assert.equal(res.statusCode, 413);
+  assert.equal(errorBody.code, 'BODY_TOO_LARGE');
 });
 
 const corpId = 'wwExample';
