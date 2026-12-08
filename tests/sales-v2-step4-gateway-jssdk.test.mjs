@@ -77,7 +77,7 @@ test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scop
   async function check(path, method, status, auth = bearer) {
     const before = calls.length;
     const res = await send(path, { method, headers: { authorization: auth,
-      ...(path === screenshot && { 'content-type': 'multipart/form-data; boundary=a' }) }, body: method === 'POST' ? '{}' : undefined });
+      ...(path.endsWith('/screenshots') && { 'content-type': 'multipart/form-data; boundary=a' }) }, body: method === 'POST' ? '{}' : undefined });
     res.resume();
     assert.equal(res.statusCode, status, method + ' ' + path);
     assert.equal(calls.length, before + (status === 200 ? 1 : 0));
@@ -100,6 +100,16 @@ test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scop
     }
   }
   for (const path of [api + '/unknown', api + '/customers/a%2fb', api + '/customers/' + 'a'.repeat(129)]) await check(path, 'GET', 404);
+  for (const [suffix, method] of [['', 'GET'], ['/screenshots', 'POST']]) {
+    const base = api + '/customers/';
+    await check(base + 'cust.1' + suffix, method, 200);
+    await check(base + 'a'.repeat(126) + '.b' + suffix, method, 200);
+    for (const id of ['.', '..', '.a', 'a.', 'a..b', 'a%2eb', 'a%2Fb', '%5C', 'a'.repeat(129)])
+      await check(base + id + suffix, method, 404);
+  }
+  // URL normalization would turn this into an allowed detail route before dispatch.
+  await check(api + '/customers/ignored/../cust.1', 'GET', 404);
+  await check(api + '/auth/wecom/callback?state=one%2Etwo%2Fthree', 'GET', 200);
   await check(coach, 'GET', 404);
   await check(api + '/customers', 'POST', 404);
   for (const path of [api + '/customers', bossSalesPath]) {
@@ -182,12 +192,14 @@ test('screenshot uploads bound actual bytes, abort upstream and deliver 413 over
   });
   const post = async options => {
     const res = await send(screenshot, { method: 'POST', ...options });
-    res.resume();
-    return res.statusCode;
+    const text = Buffer.concat(await Array.fromAsync(res)).toString();
+    return { status: res.statusCode, json: text ? JSON.parse(text) : null };
   };
   const headers = { 'content-type': 'multipart/form-data; boundary=sample' };
-  assert.equal(await post({ body: '{}' }), 415);
-  assert.equal(await post({ headers: { ...headers, 'content-length': octets + 1 } }), 413);
+  assert.equal((await post({ body: '{}' })).status, 415);
+  const precheck = await post({ headers: { ...headers, 'content-length': octets + 1 } });
+  assert.equal(precheck.status, 413);
+  assert.equal(precheck.json?.code, 'BODY_TOO_LARGE');
   assert.equal(calls, 0);
   const chunk = Buffer.alloc(256 * 1024);
   function upload(extra) {
@@ -198,10 +210,12 @@ test('screenshot uploads bound actual bytes, abort upstream and deliver 413 over
       req.end(extra);
     };
   }
-  assert.equal(await post({ headers, write: upload() }), 201);
+  assert.equal((await post({ headers, write: upload() })).status, 201);
   assert.equal(size, octets);
   for (early of [false, true]) {
-    assert.equal(await post({ headers, write: upload('x') }), 413);
+    const overflow = await post({ headers, write: upload('x') });
+    assert.equal(overflow.status, 413);
+    assert.equal(overflow.json?.code, 'BODY_TOO_LARGE');
     assert.ok(signal.aborted);
     assert.ok(size <= octets);
   }
@@ -232,8 +246,9 @@ test('chunked overflow returns 413 before request EOF and closes the real upstre
       req.write('x');
     },
   });
-  res.resume();
+  const body = JSON.parse(Buffer.concat(await Array.fromAsync(res)).toString());
   assert.equal(res.statusCode, 413);
+  assert.equal(body.code, 'BODY_TOO_LARGE');
   assert.equal(await closed.promise, false);
   assert.ok(received > 0 && received <= octets);
 });
@@ -267,8 +282,9 @@ test('SSE streams before EOF and cancels only after the response disconnects', {
     assert.ok(signal.aborted);
   }
   const res = await send(coach, { method: 'POST', body: 'x'.repeat(DEFAULT_LIMITS.coachJsonMaxBytes + 1) });
-  res.resume();
+  const errorBody = JSON.parse(Buffer.concat(await Array.fromAsync(res)).toString());
   assert.equal(res.statusCode, 413);
+  assert.equal(errorBody.code, 'BODY_TOO_LARGE');
 });
 
 const corpId = 'wwExample';
@@ -621,4 +637,28 @@ test('gateway aligns Track B feishu flow cookie, case-insensitive bearer, new ro
   assert.equal(asset.headers.etag, '"v1"');
   assert.equal(asset.headers['cache-control'], 'public, max-age=31536000, immutable');
   assert.equal(asset.headers['content-encoding'], 'gzip');
+});
+
+test('intake unit launches the standalone server with its actual environment and takeover option', () => {
+  const read = path => readFileSync(new URL('../' + path, import.meta.url), 'utf8');
+  const unit = read('deploy/linux/systemd/dsh-sales-intake.service').split(/\r?\n/);
+  for (const directive of ['User=dsh-sales', 'Group=dsh-sales', 'WorkingDirectory=/opt/dsh-sales-workbench',
+    'EnvironmentFile=/etc/dsh-sales/intake.env', 'Environment=DSH_SALES_LAB_DATA=/var/lib/dsh-sales/data',
+    'StateDirectory=dsh-sales', 'StateDirectoryMode=0700', 'ReadWritePaths=/var/lib/dsh-sales/data',
+    'ExecStart=/bin/bash /opt/dsh-sales-workbench/deploy/linux/launch-intake.sh', 'UMask=0077',
+    'Restart=on-failure', 'RestartSec=4', 'NoNewPrivileges=true', 'PrivateTmp=true', 'ProtectHome=true',
+    'ProtectSystem=strict']) assert.ok(unit.includes(directive), directive);
+  const launch = read('deploy/linux/launch-intake.sh');
+  const server = read('sales-inbox/modules/intake-master/server.mjs');
+  const example = read('deploy/linux/config/intake.env.example');
+  for (const key of ['INTAKE_DATA_DIR', 'INTAKE_DB_FILE', 'INTAKE_HOST', 'DSH_SALES_INTAKE_PORT',
+    'INTAKE_INTERNAL_TOKEN', 'DSH_SALES_INTAKE_OWNED_CORPS', 'DSH_SALES_HOST_FORWARD_URL', 'DSH_SALES_INTAKE_INTERNAL_SECRET']) {
+    assert.ok(example.includes(key + '='), key);
+    assert.ok(server.includes('env.' + key), key);
+  }
+  for (const text of ['set -euo pipefail', 'umask 077', 'node=${DSH_NODE:-/usr/bin/node}', 'Linux', '== 24',
+    'INTAKE_INTERNAL_TOKEN:?', 'export INTAKE_DATA_DIR="$data"', 'DSH_SALES_HOST_FORWARD_URL:?',
+    'DSH_SALES_INTAKE_INTERNAL_SECRET:?', '1|true)', 'args+=(--takeover)', 'exec "$node" "$root/sales-inbox/modules/intake-master/server.mjs" "${args[@]}"'])
+    assert.ok(launch.includes(text), text);
+  assert.ok(server.includes("process.argv.includes('--takeover')"));
 });

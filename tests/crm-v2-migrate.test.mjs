@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
-import { execFileSync, spawnSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
+import { spawnSync } from 'node:child_process';
+import { closeSync, existsSync, mkdtempSync, openSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
@@ -28,6 +28,27 @@ const contextOf = storage => id => ({ lead: storage.getCustomer(id).body,
   chatGrade: id === ids[1] ? { grade: 'A', aiGrade: 'S', source: 'AI', lastCustomerAt: '2026-12-01T00:00:00Z' } : undefined });
 const crmOf = (storage, id) => storage.getCustomer(id).body.crmV2;
 const registered = storage => storage.read(db => db.prepare('SELECT 1 FROM workbench_migrations WHERE name = ?').get(crmV2MigrationName));
+
+// 用测试目录的文件接收真实子进程输出，兼容 Windows 沙箱的管道限制。
+function runMigrationCli(dir, args, nodeArgs = []) {
+  const stdout = join(dir, 'cli.stdout'), stderr = join(dir, 'cli.stderr');
+  const out = openSync(stdout, 'w');
+  try {
+    const err = openSync(stderr, 'w');
+    try {
+      const result = spawnSync(process.execPath, [...nodeArgs, 'scripts/migrate-crm-v2.mjs', '--data-dir', dir, ...args],
+        { stdio: ['ignore', out, err], env: { ...process.env, DSH_SALES_CONFIG_KEY: 'ab'.repeat(32) } });
+      if (result.error) throw result.error;
+      return { status: result.status, stdout: readFileSync(stdout, 'utf8'), stderr: readFileSync(stderr, 'utf8') };
+    } finally { closeSync(err); }
+  } finally { closeSync(out); }
+}
+
+function migrationJson(dir, ...args) {
+  const result = runMigrationCli(dir, args);
+  assert.equal(result.status, 0, result.stderr);
+  return JSON.parse(result.stdout);
+}
 
 test('试运行只出报告不写库', () => withStorage(storage => {
   seed(storage);
@@ -123,11 +144,10 @@ test('CLI 预览与正式迁移都采用人工评级之后的电话转写', () =
   storage.transaction(() => storage.read(db => db.prepare('INSERT INTO phone_recordings VALUES (?,?,?,?,?,?)')
     .run(row.id, customerId, tenant, 'hash', row.occurredAt, JSON.stringify(row))));
   storage.close();
-  const run = (...args) => JSON.parse(execFileSync(process.execPath, ['scripts/migrate-crm-v2.mjs', '--data-dir', dir, ...args], { encoding: 'utf8' }));
   const before = readFileSync(join(dir, databaseName));
-  const preview = run();
+  const preview = migrationJson(dir);
   assert.deepEqual(readFileSync(join(dir, databaseName)), before);
-  const applied = run('--apply');
+  const applied = migrationJson(dir, '--apply');
   assert.deepEqual(JSON.parse(readFileSync(preview.report)).report, JSON.parse(readFileSync(applied.report)).report);
   assert.deepEqual(preview.summary.grades, { pending: 1 });
   assert.equal(preview.summary.contextFallback, 0);
@@ -138,7 +158,7 @@ test('报告路径已存在时保留原件，在备份和迁移前拒绝', () =>
   seed(storage);
   const report = join(dir, 'existing.json');
   writeFileSync(report, 'original');
-  const run = spawnSync(process.execPath, ['scripts/migrate-crm-v2.mjs', '--data-dir', dir, '--apply', '--report', report], { encoding: 'utf8' });
+  const run = runMigrationCli(dir, ['--apply', '--report', report]);
   assert.equal(run.status, 1);
   assert.match(run.stderr, /报告.*已存在/);
   assert.equal(readFileSync(report, 'utf8'), 'original');
@@ -158,8 +178,7 @@ test('预检后报告被占用，独占写入失败时 stderr 说明已经提交
       return write(path, ...args);
     };
     syncBuiltinESMExports();`;
-  const run = spawnSync(process.execPath, ['--import', 'data:text/javascript,' + encodeURIComponent(preload),
-    'scripts/migrate-crm-v2.mjs', '--data-dir', dir, '--apply', '--report', report], { encoding: 'utf8' });
+  const run = runMigrationCli(dir, ['--apply', '--report', report], ['--import', 'data:text/javascript,' + encodeURIComponent(preload)]);
   assert.equal(run.status, 1);
   assert.match(run.stderr, /数据库迁移已提交/);
   const backups = readdirSync(dir).filter(name => name.startsWith(databaseName + '.bak-'));
@@ -172,7 +191,6 @@ test('预检后报告被占用，独占写入失败时 stderr 说明已经提交
 test('命令行：试运行、正式迁移（先备份）、重复运行不再备份', () => withStorage((storage, dir) => {
   seed(storage);
   storage.close?.();
-  const run = (...args) => JSON.parse(execFileSync(process.execPath, ['scripts/migrate-crm-v2.mjs', '--data-dir', dir, ...args], { encoding: 'utf8' }));
   const filename = join(dir, databaseName);
   const db = connect(filename);
   // 核心初始化会补回这个索引，借此验证预览和备份都在初始化之前。
@@ -180,12 +198,12 @@ test('命令行：试运行、正式迁移（先备份）、重复运行不再�
   db.close();
   const digest = () => createHash('sha256').update(readFileSync(filename)).digest('hex');
   const before = digest();
-  const dry = run();
+  const dry = migrationJson(dir);
   assert.equal(digest(), before);
   assert.equal(dry.applied, false);
   assert.equal(dry.backup, null);
   assert.ok(existsSync(dry.report));
-  const applied = run('--apply');
+  const applied = migrationJson(dir, '--apply');
   assert.equal(applied.applied, true);
   assert.ok(existsSync(applied.backup));
   const backup = connect(applied.backup, true);
@@ -196,7 +214,7 @@ test('命令行：试运行、正式迁移（先备份）、重复运行不再�
   } finally { backup.close(); }
   assert.deepEqual(JSON.parse(readFileSync(dry.report)).report, JSON.parse(readFileSync(applied.report)).report);
   assert.equal(JSON.parse(readFileSync(applied.report, 'utf8')).report.toWrite, 3);
-  const again = run('--apply');
+  const again = migrationJson(dir, '--apply');
   assert.deepEqual([again.applied, again.alreadyApplied, again.backup], [false, true, null]);
   assert.equal(readdirSync(dir).filter(name => name.startsWith(databaseName + '.bak-')).length, 1);
 }));

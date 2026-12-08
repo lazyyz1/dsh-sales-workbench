@@ -101,6 +101,8 @@ import { createSalesWorkPulseBridge } from '../work-pulse-bridge/index.mjs';
 import { salesFacts } from '../work-pulse-bridge/facts.mjs';
 import { createPulseDevices } from '../work-pulse-bridge/devices.mjs';
 import { DailyError } from '../sales-daily.mjs';
+import { createIntakeHostSync, intakeEventsFetcher } from '../modules/intake-master/host-sync.mjs';
+import { collectSalesBoardV2Signals } from '../platform/boss-board-v2-signals.mjs';
 import { boardWindow, bossBoardPath, bossSalesPath, createBossBoard, salesBoardProjection } from '../platform/boss-board.mjs';
 import { MOBILE_BEARER_PATTERN } from '../modules/shared/contracts.mjs';
 import { createMobileSpaHandler } from '../modules/mobile-web/spa-handler.mjs';
@@ -806,7 +808,14 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     const at = Date.parse(query.asOf);
     const excluded = new Set(dismissedMembers().map(person => person.id));
     const allowed = Array.isArray(query.personIds) ? new Set(query.personIds) : null;
-    return salesBoardProjection({ daily, allowedPersonIds: allowed, radar: scoped => bossRadar(scoped, allowed !== null), collection: () => collectionEmployees(true),
+    const dates = boardWindow(at, query.range, query.timezone).dates;
+    const scoped = id => (!allowed || allowed.has(id)) && !id?.startsWith('unclaimed-') && !excluded.has(id) &&
+      canAccessOwner(actor, id, 'sales:board:read') && canAccessOwner(actor, id, 'boss:board');
+    const reviewAllowed = can(actor, 'quality:review');
+    const v2Signals = collectSalesBoardV2Signals({ storage, tenantKey: companyIdentity()?.tenantKey, at, dates,
+      allowedPersonIds: allowed, scoped, accounts, reviewAllowed,
+      canReviewOwner: id => canAccessOwner(actor, id, 'quality:review') });
+    return salesBoardProjection({ daily, v2Signals, allowedPersonIds: allowed, radar: scoped => bossRadar(scoped, allowed !== null), collection: () => collectionEmployees(true),
       circuitAlerts: () => devices.circuitAlerts(companyIdentity()?.tenantKey),
       handledRadar: () => storage.doc('boss-radar-handled').get(companyIdentity()?.tenantKey || 'default') || {},
       needsCollector: id => {
@@ -814,10 +823,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         return !member || Boolean(member.wecom_user_id) || accounts.rolesFor(member).includes('sales_rep');
       },
       syncConfig: readSyncConfig(),
-      quality: quality.summaries, profile: readProfile(), reviewAllowed: can(actor, 'quality:review'),
-      customerDetails: can(actor, 'customers:read'), at, dates: boardWindow(at, query.range, query.timezone).dates,
-      scoped: id => (!allowed || allowed.has(id)) && !id?.startsWith('unclaimed-') && !excluded.has(id) &&
-        canAccessOwner(actor, id, 'sales:board:read') && canAccessOwner(actor, id, 'boss:board') });
+      quality: quality.summaries, profile: readProfile(), reviewAllowed,
+      customerDetails: can(actor, 'customers:read'), at, dates, scoped });
   } };
   const bossBoard = createBossBoard({ registry: () => platform, profile: readProfile, now,
     people: () => accounts.members().filter(row => row.status === 'active' && row.feishu_tenant === companyIdentity()?.tenantKey)
@@ -1099,7 +1106,15 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   let lastRetentionCleanupAt = 0;
   const scheduledFollowup = config.followupHarness || config.followupBridge || !portraitAcceptance && followup.configured();
+  const masterConfig = config.intakeMaster;
+  const intakeHostSync = masterConfig?.fetchEvents || masterConfig?.eventsUrl && masterConfig.internalToken
+    ? createIntakeHostSync({ storage, deals, now, tenantKey: () => companyIdentity()?.tenantKey,
+      resolveOwner: (...args) => accounts.directory.leadOwner(...args),
+      fetchEvents: masterConfig.fetchEvents ?? intakeEventsFetcher(masterConfig, fetchImpl),
+      accountHealth: masterConfig.accountHealth ?? config.accountHealth,
+      onError: error => logger.warn('[sales-inbox] 账号健康告警待重试', error.message) }) : null;
   const scheduler = createScheduler([
+    ...(intakeHostSync ? [['intake-consumer', 30000, intakeHostSync.syncOnce, '进客事件同步失败']] : []),
     ...(journal?.tasks ?? []),
     ...(!portraitAcceptance ? [['office-offboarding', 60000, stopped => botEditable() && offboarding.tick(stopped), '员工离职任务待重试']] : []),
     ...(config.workPulseBridge && !portraitAcceptance ? [['work-pulse-attachments', 60000, async stopped => {
@@ -1326,7 +1341,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const office = createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginConfig, companyIdentity, storage,
     hrRoles, offboarding, officeConfig: config.office,
     workPulseAvailable: Boolean(sourceEnv.WORK_PULSE_CORE_URL && sourceEnv.WORK_PULSE_PROXY_TOKEN), workJournalAvailable: Boolean(journal), now, logger });
-  return { routes, start, stop, quiesce, health, office, journal, workPulseBridge, mobileLogin, mobileAuth: mobileLogin.mobileAuth,
+  return { routes, start, stop, quiesce, health, syncIntakeOnce: intakeHostSync?.syncOnce,
+    office, journal, workPulseBridge, mobileLogin, mobileAuth: mobileLogin.mobileAuth,
     harnessAdminRejection, isWorker: request => hostArchiveCollection && wecomWorker(request),
     gatewayConfig, wecomLoginConfig, allowFeishuCallback: () => Boolean(oauth && feishuLogin.callback),
     signedCallback, handleIntakeDirectoryEvent, capabilities, staffInstaller, followup, recordings, platform, bossBoardHost, crmV2Migration };

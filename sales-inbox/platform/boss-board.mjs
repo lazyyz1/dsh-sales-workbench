@@ -206,10 +206,6 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
   if (extra.pendingLogin.length) alerts.push({ id: 'radar:system:login:' + keyHash([...extra.pendingLogin].sort().join('|')),
     category: 'system', severity: 'info',
     label: clip(extra.pendingLogin.length + ' 人还没登录工作台：' + extra.pendingLogin.join('、')), drilldown: { target: 'sales.team' } });
-  const decoratedAlerts = alerts.map(row => {
-    const entry = row.id && handledMap[row.id];
-    return entry ? { ...row, handled: true, handledAt: entry.at } : row;
-  });
   const definition = '按当时负责的销售来算，和日报一致';
   const factSources = { newLeads: 'lead', sales: 'sale', payments: 'payment' };
   const funnelMetric = (key, label, metricId = 'sales.funnel.' + key) => {
@@ -233,7 +229,7 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
     const persons = allowedPersonIds == null ? null : new Set(allowedPersonIds);
     const accounts = allowedAccounts == null ? null : new Set([...allowedAccounts].map(pair =>
       typeof pair === 'string' ? pair : pair.corpId + '\0' + pair.userid));
-    const scopedTotals = v2Signals.scopedToActor === true && persons?.size !== 0 && accounts?.size !== 0;
+    const scopedTotals = v2Signals.scopedToActor === true && persons?.size !== 0;
     function inScope(row) {
       const person = row.personId ?? row.ownerId;
       if (persons && !persons.has(person)) return false;
@@ -246,11 +242,11 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
     const total = (key, scalar = v2Signals[key]) => breakdown
       ? breakdown.reduce((sum, row) => sum + count(row[key]), 0) : scopedTotals ? count(scalar) : 0;
     const redlines = reviewAllowed ? (v2Signals.redlineAlerts ?? []).filter(row =>
-      row.status === 'open' && scoped(row.ownerId ?? row.personId) && inScope(row)) : [];
+      row.status === 'open' && row.ownerId && (!persons || persons.has(row.ownerId)) && scoped(row.ownerId)) : [];
     const health = v2Signals.accountHealth;
-    const riskAccounts = health?.riskAccounts ?? v2Signals.riskAccounts;
+    const riskAccounts = Array.isArray(v2Signals.riskyAccounts) ? v2Signals.riskyAccounts : health?.riskAccounts ?? v2Signals.riskAccounts;
     const healthAlerts = (riskAccounts ?? health?.alerts ?? []).filter(row =>
-      (riskAccounts || row.status === 'warning' || row.status === 'danger') && inScope(row));
+      (riskAccounts || row.status === 'warning' || row.status === 'danger') && row.personId && inScope(row));
     const added = total('newCustomers');
     const deleted = total('deletedByCustomer');
     v2Summary = { newCustomers: added, deletedByCustomer: deleted, singleDeleteRate: added ? deleted / added : null,
@@ -272,7 +268,7 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
       metrics.push(metric(id, label, value, unit, rate ? added : value, rate ? '客户单删数 / 同期新增客户数' : label));
     }
     function signalAlert(kind, category, severity, amount, label) {
-      if (amount) decoratedAlerts.push({ id: 'v2:' + kind + ':' + todayKey, category, severity, count: amount, label });
+      if (amount) alerts.push({ id: 'v2:' + kind + ':' + todayKey, category, severity, count: amount, label });
     }
     signalAlert('redline', 'quality', 'danger', redlines.filter(row => row.level === 'P0').length, 'P0 红线待处置');
     for (const severity of ['warning', 'danger']) {
@@ -281,6 +277,10 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
     }
     signalAlert('overdue', 'people', 'warning', v2Summary.p1Overdue, '客户跟进已逾期');
   }
+  const decoratedAlerts = alerts.map(row => {
+    const entry = row.id && handledMap[row.id];
+    return entry ? { ...row, handled: true, handledAt: entry.at } : row;
+  });
   return { label: profile.departmentName, watermark, coverage: { observed: synced.length, expected: current.length,
     sources: latest?.preview.coverage || {} }, status: delayed ? 'delayed' : 'ok', metrics, alerts: decoratedAlerts, members,
     ...(customerDetails && { focus }), ...(v2Summary && { v2Summary }) };

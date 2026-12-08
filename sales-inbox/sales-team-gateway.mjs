@@ -18,7 +18,7 @@ const mobilePage = path => path === MOBILE_BASE_PATH || path.startsWith(MOBILE_B
 const mobileApi = API_CONTRACTS.flatMap(group => group.routes)
   .filter(route => route.path.startsWith(MOBILE_API_PREFIX + '/'))
   .map(({ method, path }) => ({
-    method, path, matcher: new RegExp('^' + path.replace(':id', '[A-Za-z0-9_-]{1,128}') + '$'),
+    method, path, matcher: new RegExp('^' + path.replace(':id', String.raw`(?=[A-Za-z0-9_.-]{1,128}(?:/|$))[A-Za-z0-9_-]+(?:\.[A-Za-z0-9_-]+)*`) + '$'),
   }));
 const coachPath = MOBILE_API_PREFIX + '/sidebar/coach';
 const screenshotRoute = MOBILE_API_PREFIX + '/customers/:id/screenshots';
@@ -255,8 +255,13 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
     try {
       const config = readConfig();
       if (!config || !publicHttpsOrigin(config.origin.origin)) return reply(res, 404, '找不到此地址');
-      if (!req.url?.startsWith('/') || req.url.length > 4096 || req.url.startsWith('//') || req.url.includes('\\')) {
+      if (!req.url?.startsWith('/') || req.url.length > 4096 || req.url.startsWith('//')) {
         return reply(res, 400, '地址格式有误');
+      }
+      const rawPath = req.url.split('?', 1)[0];
+      if (/%(?:2e|2f|5c)|[\\\s\x00-\x1f\x7f]/i.test(rawPath) ||
+          rawPath.split('/').some(segment => segment.startsWith('.') || segment.endsWith('.') || segment.includes('..'))) {
+        return reply(res, 404, '找不到此操作');
       }
       const callbackOrigin = publicHttpsOrigin(wecomCallbackOrigin?.());
       const url = new URL(req.url, config.origin);
@@ -352,7 +357,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         if (!/^multipart\/form-data(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return reply(res, 415, '提交格式有误');
         if (Number(req.headers['content-length']) > DEFAULT_LIMITS.screenshotRequestMaxBytes) {
           res.shouldKeepAlive = false;
-          return reply(res, 413, '提交内容过长');
+          return reply(res, 413, '提交内容过长', 'BODY_TOO_LARGE');
         }
         requestHeaders.set('content-type', req.headers['content-type']);
         if (req.headers['content-length']) requestHeaders.set('content-length', req.headers['content-length']);
@@ -400,7 +405,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const result = screenshot ? await forwardScreenshot(req, controller, signal, forward) : await forward(body);
       if (!result && screenshot) {
         res.shouldKeepAlive = false;
-        return reply(res, 413, '提交内容过长');
+        return reply(res, 413, '提交内容过长', 'BODY_TOO_LARGE');
       }
       if (upload && !req.complete) req.resume();
       if (isWecomReturn && result.status === 303) {

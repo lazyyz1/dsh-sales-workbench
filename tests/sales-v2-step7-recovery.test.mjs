@@ -7,6 +7,11 @@ import test from 'node:test';
 import { restoreWorkbench } from '../deploy/linux/migration/restore.mjs';
 import { backupWorkbench } from '../deploy/linux/migration/backup.mjs';
 import { databaseFiles, optionalDatabaseFiles, inspectDatabase, verifyBackup } from '../deploy/linux/migration/verify.mjs';
+import { createIntakeHostSync, intakeEventsFetcher } from '../sales-inbox/modules/intake-master/host-sync.mjs';
+import { createAccountHealthMonitor } from '../sales-inbox/modules/evidence-guard/account-health.mjs';
+import { createPeople } from '../sales-inbox/people.mjs';
+import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
+import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { createIntakeEventConsumer } from '../sales-inbox/modules/intake-master/consumer.mjs';
 import { openIntakeDatabase } from '../sales-inbox/modules/intake-master/schema.mjs';
 import { createIntakeMasterService } from '../sales-inbox/modules/intake-master/service.mjs';
@@ -386,4 +391,187 @@ test('unknown metadata advances the cursor and unknown state transitions still f
   assert.deepEqual(applied, ['one','three']);
   assert.equal(consumer.state().last_seq, 3);
   assert.equal(consumer.state().last_prefix_hash, store.listEventsAfter().events[2].prefixHash);
+});
+
+test('host sync projects the authoritative ledger with after-commit hooks, health and receipts in one transaction', async t => {
+  const { root, open } = workspace(t);
+  const source = master(open('intake.sqlite', openIntakeDatabase));
+  const workbench = initializeWorkbench(root);
+  const directory = createPeople(workbench);
+  const db = open('workbench.sqlite');
+  const deliveries = [], writes = [];
+  const health = createAccountHealthMonitor(db, { now, thresholds: { newAccountDailyLimit: 1 },
+    onAlert(row) {
+      assert.equal(db.isTransaction, false);
+      assert.ok(db.prepare('SELECT 1 FROM intake_consumed_events').get());
+      deliveries.push(row.userid);
+    } });
+  health.registerAccount({ corpId, userid: 'first', registeredAt: start });
+  let callbacks;
+  // Model the B host's managed commit queue around the real workbench writes.
+  const storage = { ...workbench,
+    transaction(work) {
+      assert.equal(callbacks, undefined);
+      callbacks = [];
+      try {
+        const result = workbench.transaction(work);
+        for (const fn of callbacks) fn();
+        return result;
+      } finally { callbacks = undefined; }
+    },
+    afterCommit(fn) {
+      if (!callbacks) throw new Error('提交后回调需要由工作台管理外层事务');
+      callbacks.push(fn);
+    },
+    insertCustomer(body) {
+      const row = workbench.insertCustomer(body);
+      this.afterCommit(() => writes.push(row.version));
+      return row;
+    },
+    updateCustomer(id, mutate) {
+      const row = workbench.updateCustomer(id, mutate);
+      this.afterCommit(() => writes.push(row.version));
+      return row;
+    },
+  };
+  let legacyFollowerCount = false;
+  const confirmed = new Set();
+  const sync = createIntakeHostSync({ storage, resolveOwner: directory.leadOwner, tenantKey: 'tenant', now,
+    limit: 1, deals: { latestConfirmed: id => confirmed.has(id) }, accountHealth: health,
+    fetchEvents({ afterSeq, limit, ...options }) {
+      const page = source.listEventsAfter(afterSeq, limit, options);
+      if (legacyFollowerCount) for (const event of page.events) event.otherActiveFollowers = null;
+      return page;
+    } });
+  let serial = 0;
+  function record(type, followUserId, extra = {}) {
+    return source.recordRelationEvent({ corpId, externalId: 'customer', followUserId, type,
+      eventKey: 'event-' + ++serial, occurredAt: start + serial * 1000, ...extra }).event;
+  }
+  const event = record('added', 'first');
+  const card = () => workbench.getCustomer(event.customerId)?.body;
+  assert.deepEqual([event.primaryOwnerUserid, event.otherActiveFollowers], ['first', 0]);
+  db.exec("CREATE TRIGGER reject_receipt BEFORE INSERT ON intake_consumed_events BEGIN SELECT raise(ABORT,'rollback receipt'); END");
+  await assert.rejects(sync.syncOnce(), /rollback receipt/);
+  assert.equal(card(), undefined);
+  for (const table of ['intake_event_facts', 'intake_consumed_events', 'account_health_alerts', 'unclaimed_wecom_accounts'])
+    assert.equal(db.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);
+  assert.equal(db.prepare('SELECT last_seq FROM intake_consumer_state').get().last_seq, 0);
+  assert.equal(db.prepare('SELECT daily_added FROM account_health').get().daily_added, 0);
+  assert.deepEqual([writes, deliveries], [[], []]);
+  db.exec('DROP TRIGGER reject_receipt');
+  await sync.syncOnce();
+  const claimKey = user => db.prepare('SELECT owner_key FROM unclaimed_wecom_accounts WHERE corp_id=? AND user_id=?').get(corpId, user).owner_key;
+  assert.deepEqual([card().owner.id, card().stage, card().wecom.memberId], [claimKey('first'), '待首联', 'first']);
+  assert.deepEqual(deliveries, ['first']);
+  assert.deepEqual(writes, [1]);
+  assert.equal(db.prepare('SELECT business_date FROM intake_event_facts').get().business_date, '2026-11-01');
+  record('profile_edit', 'first', { customerName: '已补全', followNameSnapshot: '接待一', stateCode: 'campaign' });
+  await sync.syncOnce();
+  assert.deepEqual([card().name, card().wecom.memberName, card().wecom.state], ['已补全', '接待一', 'campaign']);
+  const second = record('added', 'second');
+  assert.deepEqual([second.primaryOwnerUserid, second.otherActiveFollowers], ['first', 1]);
+  await sync.syncOnce();
+  assert.equal(card().owner.id, claimKey('first'));
+  const loss = record('deleted_by_customer', 'first');
+  assert.deepEqual([loss.primaryOwnerUserid, loss.otherActiveFollowers], ['second', 1]);
+  await sync.syncOnce();
+  assert.deepEqual([card().owner.id, card().wecom.memberId, card().wecom.removed], [claimKey('second'), 'second', false]);
+  assert.ok(db.prepare("SELECT 1 FROM intake_event_facts WHERE event_type='owner_changed'").get());
+  record('deleted_by_customer', 'second');
+  await sync.syncOnce();
+  assert.equal(card().wecom.removed, true);
+  assert.equal(card().wecom.removedBy, 'customer');
+  assert.equal(record('added', 'second').type, 're_added');
+  await sync.syncOnce();
+  assert.equal(card().wecom.removed, false);
+  assert.equal(card().wecom.removedAt, undefined);
+  legacyFollowerCount = true;
+  record('deleted_by_staff', 'second');
+  await sync.syncOnce();
+  assert.equal(card().wecom.removed, false);
+  legacyFollowerCount = false;
+  record('added', 'second');
+  await sync.syncOnce();
+  for (const protect of ['deal', 'won']) {
+    if (protect === 'deal') confirmed.add(event.customerId);
+    else {
+      confirmed.clear();
+      workbench.updateCustomer(event.customerId, body => ({ ...body, stage: '已成交', crmV2: { terminalType: 'won' } }));
+    }
+    record('deleted_by_customer', 'second');
+    await sync.syncOnce();
+    assert.equal(card().wecom.removed, false);
+    const protectedName = card().name;
+    record('added', 'second', { customerName: '新昵称' });
+    await sync.syncOnce();
+    assert.equal(card().name, protectedName);
+  }
+  assert.equal(card().crmV2.terminalType, 'won');
+  assert.equal(card().stage, '已成交');
+  const counts = () => ['intake_event_facts','intake_consumed_events'].map(table =>
+    db.prepare('SELECT count(*) AS n FROM ' + table).get().n);
+  assert.deepEqual(counts(), [source.watermark(), source.watermark()]);
+  await sync.syncOnce();
+  assert.deepEqual(counts(), [source.watermark(), source.watermark()]);
+});
+
+test('legacy append-only intake records keep unknown follower facts through repeat migration', t => {
+  const { open } = workspace(t);
+  let db = open('master.db', openIntakeDatabase);
+  add(master(db), 'legacy');
+  db.exec('ALTER TABLE intake_events DROP COLUMN primary_owner_userid; ALTER TABLE intake_events DROP COLUMN other_active_followers');
+  db.close();
+  for (let i = 0; i < 2; i++) {
+    db = open('master.db', openIntakeDatabase);
+    const [event] = master(db).listEventsAfter(0).events;
+    assert.deepEqual([event.primaryOwnerUserid, event.otherActiveFollowers], [null, null]);
+    assert.throws(() => db.exec("UPDATE intake_events SET primary_owner_userid='guess'"), /append-only/);
+    db.close();
+  }
+});
+
+test('host fetcher sends the internal token and exact pagination parameters', async () => {
+  const fetchEvents = intakeEventsFetcher({ eventsUrl: 'http://localhost:8091/internal/intake/events', internalToken: 'test-token' },
+    (url, init) => {
+      assert.equal(url.pathname, '/internal/intake/events');
+      assert.deepEqual(Object.fromEntries(url.searchParams), { after_seq: '2', checkpoint_seq: '2', limit: '50', include_profile_updates: '1' });
+      assert.equal(init.headers['x-intake-token'], 'test-token');
+      assert.equal(init.redirect, 'error');
+      return Response.json({ events: [] });
+    });
+  assert.deepEqual(await fetchEvents({ afterSeq: 2, checkpointSeq: 2, limit: 50 }), { events: [] });
+});
+
+test('host registers the intake timer only for a configured event feed and exposes one-shot sync', async () => {
+  for (const enabled of [false, true]) {
+    const folder = mkdtempSync(join(tmpdir(), 'host-intake-'));
+    const timers = [];
+    let calls = 0;
+    const clock = { now, setInterval(fn) { timers.push(fn); return fn; }, clearInterval() {} };
+    const core = createWorkbenchCore({ dataDir: folder, clock, config: { company: { tenantKey: 'tenant' },
+      syncDaemon: false, prepareHost: false, env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32) },
+      intakeMaster: enabled ? { fetchEvents() {
+        calls++;
+        return { instanceEpoch: 'configured', watermark: 0, events: [] };
+      } } : { eventsUrl: 'http://localhost:8091/internal/intake/events' } } });
+    try {
+      await core.start();
+      const index = core.health().scheduler.timers.indexOf('intake-consumer');
+      assert.equal(index >= 0, enabled);
+      assert.equal(typeof core.syncIntakeOnce, enabled ? 'function' : 'undefined');
+      const storage = initializeWorkbench(folder);
+      const initialized = storage.read(db => db.prepare("SELECT 1 FROM sqlite_master WHERE name='intake_event_facts'").get());
+      assert.equal(Boolean(initialized), enabled);
+      if (enabled) {
+        await core.syncIntakeOnce();
+        timers[index]();
+        await new Promise(setImmediate);
+        assert.equal(calls, 2);
+      }
+    } finally {
+      await core.stop();
+      rmSync(folder, { recursive: true, force: true });
+    }
+  }
 });
