@@ -80,3 +80,18 @@ export function confirmDialog(question) {
     dialog.showModal();
   });
 }
+
+export function pageBack(label, back) {
+  const button = actionButton(label, back);
+  button.classList.add('page-back');
+  return button;
+}
+
+export function detailRow(label, value, action) {
+  const row = element('div', undefined, 'detail-row');
+  const data = element('dd');
+  data.append(element('span', value));
+  if (action) data.append(action);
+  row.append(element('dt', label), data);
+  return row;
+}

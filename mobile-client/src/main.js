@@ -64,6 +64,7 @@ function startMobile() {
       navigate(loginPath(homePath), true);
       if (message) toast('已退出本机，服务端登出未确认。' + message);
     });
+    logout.classList.add('quiet');
     if (active.sessionKind === 'boss_feishu') return show(emptyState('你好，' + active.person.name, '老板手机端汇总即将上线'), logout);
     if (route === 'handoff' || route === 'moments') {
       const parent = route === 'handoff' ? url.pathname.slice(0, -'/handoff'.length) : homePath;
@@ -73,7 +74,7 @@ function startMobile() {
     }
     if (route === 'customer') {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);
-      return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back });
+      return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person });
     }
     customersPage({ request, signal, show, logout });
   }

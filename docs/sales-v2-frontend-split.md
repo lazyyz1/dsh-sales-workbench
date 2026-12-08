@@ -60,7 +60,32 @@
 
 ## 五、设计稿
 
-`docs/design` 里没有新版手机端和侧边栏的设计稿（只有旧版聊天页截图和 Harness 侧栏）。B 先按接口做一版简洁的线框交互，由方案负责人认可后再细化样式。A 做红线页面时可以沿用 F0 的样式。
+手机端已按 Harness 原生风格统一。客户列表和详情对照 `docs/design/screenshots/Main.png`、`Detail.png` 和同名 `.dc.html`，窄屏返回入口对照 `Mobile.png`。F9 红线页与 F5 侧边栏共用下列样式。
+
+### Harness 风格规范（手机端）
+
+令牌定义在 `mobile-client/src/app.css` 的 `:root`，取值与 PC 的 `sales-inbox/client-src/styles.js` 对齐。组件使用语义令牌，由宿主别名和 `color-scheme: light dark` 决定明暗。独立打开时，暗色底和文字回退到系统颜色。正文使用系统字体，14px / 1.5，页面标题 18–20px、区块标题 16px，字重均为 500。
+
+| 令牌 | 用途 |
+|---|---|
+| `--ink`、`--muted`、`--subtle` | 正文、12–13px 次要文字、禁用文字 |
+| `--paper`、`--soft`、`--hover` | 页面和输入框、浅底卡片、行悬停 |
+| `--line`、`--line-strong` | 行分隔线、控件及头像边框 |
+| `--accent`、`--accent-soft` | 输入焦点、AI 标签文字和浅底 |
+| `--primary-bg`、`--primary-ink` | 主按钮与选中胶囊的底色和文字 |
+| `--green`、`--orange`、`--red` 及各自的 `-soft` | 成功、提醒、阻断及其浅底 |
+| `--c-s`、`--c-a`、`--c-b`、`--c-c` 及各自的 `-soft`、`-line` | S/A/B/C 标签文字、底色和描边 |
+| `--surface`、`--secondary`、`--accent-deep`、`--accent-ink` | 旧页面别名，分别指向 `--paper`、`--muted`、`--ink`、`--primary-ink` |
+| `--page-back-gap` | 标题上方返回入口的间距，默认 4px |
+
+| 组件 | 类名和用法 |
+|---|---|
+| 按钮与导航 | `.action` 普通按钮，`.action.primary` 主按钮。按钮最小视觉高度 32px，上下预留触控空间，总点击高度至少 40px。底部轻导航用 `.action.nav-link`。返回按钮用 `pageBack(label, back)` 放在标题上方，生成 `.action.page-back`。 |
+| 筛选胶囊 | `.bucket-tabs` 可横向滚动，内部用 `button.action.filter-pill` 包含名称和数量 `span`，`aria-pressed="true"` 表示选中。 |
+| 客户行 | `a.customer-card` 包含 `.customer-avatar`、`.customer-summary` 和 `.customer-aside`。等我回加 `.awaiting-reply`。评级用 `gradeBadge(grade)`，状态用 `statusBadge(bucket)`，均来自 `customer-presentation.js`。 |
+| 详情行 | 在 `dl` 内调用 `detailRow(label, value, action?)`（`ui.js`）。生成的 `.detail-row` 左侧是 `dt`，右侧 `dd` 放值和可选按钮。可编辑行给「改」设置具体的无障碍名称，沿用同一编辑器及禁用条件。 |
+| 卡片与红线 | `.detail-card` 提供区块间距，叠加 `.soft-card` 得到浅底、16px 圆角卡。AI 用 `.suggestion-card`、`.ai-label`，证据放 `blockquote`。F9 在承诺行使用 `.hit-block` 或 `.hit-warn`，逐条规则用 `.rule-block` 或 `.rule-warn` 并写明「阻断」或「提醒」。 |
+| 对话框与表单 | 原生 `dialog.customer-editor` 使用 16px 圆角、20px 内边距，标题用 `h2`。操作放 `.editor-actions`，先取消、后主按钮。页内表单用 `.draft-form`，单行输入及选择框高 36px，多行输入随内容换行。 |
 
 ## 六、顺序
 
@@ -175,7 +200,7 @@
 ### 走查修复
 
 - 客户详情用中文展示来源，`wecom` 显示“企业微信”，未收录的来源保留原值，空来源显示“未记录”。
-- 列表有到期日才在分组原因后追加日期，有下一步才显示该行。详情保留下一步和下次跟进日，空时显示“未安排”。其余普通空值显示“—”。
+- 列表在姓名下展示分组原因和已有的下一步，右侧有日期才显示“下次 M/D”。详情保留下一步和下次跟进日，空时显示“未安排”。其余普通空值显示“—”。
 - 交接和朋友圈页的顶部返回按钮共用新增类 `.page-back`。在已有 `.action` 按钮上加此类即可获得与客户详情相同的标题间距，由 `--page-back-gap` 控制。
 - 交接版本显示 `createdByName`。缺少姓名时，比对 `createdBy` 与当前会话的 `person.id`，本人显示“我”，其他人显示“同事”。
 - 承诺旁的红线标注和阻断弹窗共用规则中文名，遇到新规则时原样展示代码。

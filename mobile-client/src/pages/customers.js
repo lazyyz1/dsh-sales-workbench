@@ -1,18 +1,31 @@
-import { bucketLabels, createCustomerList, customerListLines, filterParams, gradeLabels, readFilters, stageLabels } from '../customer-logic.js';
+import { bucketLabels, bucketReasons, createCustomerList, filterParams, gradeLabels, readFilters, stageLabels } from '../customer-logic.js';
+import { avatarInitial, compactDate, gradeBadge, statusBadge } from '../customer-presentation.js';
 import { actionButton, actionLink, choiceSelect, element, emptyState } from '../ui.js';
 import { homePath } from '../router.js';
 
 function customerCard(card) {
   const link = element('a', undefined, 'customer-card');
   link.href = homePath + 'c/' + encodeURIComponent(card.id);
+  const { bucket, reason, dueDate } = card.actionBucket;
+  if (bucket === 'P0_URGENT') link.classList.add('awaiting-reply');
+  const avatar = element('span', avatarInitial(card.name), 'customer-avatar');
+  avatar.setAttribute('aria-hidden', 'true');
+  const body = element('div', undefined, 'customer-summary');
   const heading = element('div', undefined, 'card-heading');
-  heading.append(element('strong', card.name || '未命名客户'), element('span', stageLabels[card.stage], 'stage-label'));
+  heading.append(element('strong', card.name || '未命名客户'), gradeBadge(card.grade?.grade),
+    element('span', stageLabels[card.stage], 'stage-label'));
+  const description = [bucketReasons[reason] || reason, card.nextStep?.trim()].filter(Boolean).join(' · ');
+  body.append(heading, element('p', description, 'row-description'));
   const badges = element('div', undefined, 'badges');
-  badges.append(element('span', '评级 ' + (gradeLabels[card.grade?.grade] || '待评估')));
   if (card.grade?.decayed) badges.append(element('span', '已降级'));
   if (card.contactRestricted) badges.append(element('span', '限制联系', 'attention'));
   if (card.aiPendingSuggestion) badges.append(element('span', 'AI 建议待确认', 'attention'));
-  link.append(heading, badges, ...customerListLines(card).map(line => element('p', line)));
+  if (badges.childElementCount) body.append(badges);
+  const side = element('div', undefined, 'customer-aside');
+  side.append(statusBadge(bucket));
+  const date = compactDate(dueDate || card.nextFollowAt);
+  if (date) side.append(element('small', '下次 ' + date));
+  link.append(avatar, body, side);
   return link;
 }
 
@@ -28,7 +41,7 @@ export function customersPage({ request, signal, show, logout }) {
   search.setAttribute('aria-label', '搜索客户');
   search.value = filters.q;
   const panel = element('details', undefined, 'filter-panel');
-  const summary = element('summary', '筛选');
+  const summary = element('summary', '筛选', 'action');
   const stage = choiceSelect(stageLabels, filters.stage, '全部阶段');
   const grade = choiceSelect(gradeLabels, filters.grade, '全部评级');
   panel.append(summary);
@@ -43,7 +56,9 @@ export function customersPage({ request, signal, show, logout }) {
   const results = element('section', undefined, 'results');
   results.setAttribute('aria-label', '客户列表');
   const tail = element('div', undefined, 'list-tail');
-  main.append(tabs, search, tools, results, tail);
+  const searchBox = element('div', undefined, 'search-box');
+  searchBox.append(search);
+  main.append(searchBox, tools, tabs, results, tail);
 
   let list, cycle, observer, debounce, scrollTimer, busy;
   let restoring = true;
@@ -74,6 +89,7 @@ export function customersPage({ request, signal, show, logout }) {
     tabs.replaceChildren();
     for (const [key, label] of Object.entries(bucketLabels)) {
       const button = actionButton(label, () => { filters.bucket = key; reset(); });
+      button.classList.add('filter-pill');
       button.append(element('span', counts?.[key] ?? '—'));
       button.setAttribute('aria-pressed', String(key === filters.bucket));
       tabs.append(button);
@@ -168,6 +184,8 @@ export function customersPage({ request, signal, show, logout }) {
     if (touch && end.clientY - touch.clientY > 80 && Math.abs(end.clientX - touch.clientX) < 50 && window.scrollY <= 0) reset();
     touch = null;
   }, { passive: true });
-  show(main, actionLink('朋友圈文案', homePath + 'moments'));
+  const moments = actionLink('朋友圈文案', homePath + 'moments');
+  moments.classList.add('nav-link');
+  show(main, moments);
   reset(saved);
 }

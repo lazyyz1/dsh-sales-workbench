@@ -1,6 +1,6 @@
 import { businessTimestamp, gradeLabels, tagCaption } from '../customer-logic.js';
 import { createHandoffDraft, draftLength, markedPromises, redlineLabel, submitterLabel } from '../draft-logic.js';
-import { actionButton, element, emptyState, loading, toast } from '../ui.js';
+import { actionButton, detailRow, element, emptyState, loading, pageBack, toast } from '../ui.js';
 import { customerTimeline } from './customer.js';
 
 function renderPacket(packet, expanded, personId) {
@@ -26,7 +26,7 @@ function packetContents(body) {
   for (const [label, value] of [['客户', body.customerName], ['客户版本', body.customerVersion],
     ['负责人', body.owner.name || body.owner.id], ['评级', (gradeLabels[body.grade.grade] || '待评估') + (body.grade.decayed ? ' · 已降级' : '')],
     ['标签', body.tags.map(tag => tagCaption(tag.kind) + ' · ' + tag.value).join('，')]]) {
-    meta.append(element('dt', label), element('dd', value === '' ? '无' : value ?? '未记录'));
+    meta.append(detailRow(label, value === '' ? '无' : value ?? '未记录'));
   }
   content.append(meta, element('h3', '成交记录'));
   for (const deal of body.deals) content.append(element('p', [deal.product || '未填写产品', deal.amount == null ? '金额未记录' : deal.amount + ' 元', deal.id].join(' · ')));
@@ -56,7 +56,11 @@ function warnBlocked(packet, signal) {
   const list = element('ul');
   for (const line of blocked) list.append(element('li', '第 ' + line.number + ' 条 · ' + line.text + '（' +
     line.hits.filter(hit => hit.level === 'block').map(hit => redlineLabel(hit.rule)).join('、') + '）'));
-  dialog.append(list, actionButton('知道了', () => dialog.close()));
+  const actions = element('div', undefined, 'editor-actions');
+  const confirm = actionButton('知道了', () => dialog.close());
+  confirm.classList.add('primary');
+  actions.append(confirm);
+  dialog.append(list, actions);
   if (typeof dialog.showModal !== 'function') { window.alert(title + '\n' + [...list.children].map(row => row.textContent).join('\n')); return; }
   document.body.append(dialog);
   const close = () => dialog.close();
@@ -145,17 +149,17 @@ export function handoffPage({ request, id, show, back, signal, personId }) {
   main.className = 'crm-page';
   const historyBox = element('section');
   const refreshStatus = element('div');
-  const editor = element('section', undefined, 'detail-card');
-  const backButton = actionButton('回客户详情', back);
-  backButton.classList.add('page-back');
-  main.prepend(backButton);
+  const editor = element('section', undefined, 'detail-card soft-card');
+  main.prepend(pageBack('回客户详情', back));
   main.append(element('h2', '历史版本'), historyBox, refreshStatus, editor);
   let version, packets = [], openId;
   let historyRead = 0;
   function rejected(error) {
     if (error.code === 'NOT_WON') { toast('仅已成交客户可生成交接'); back(); return true; }
     if (error.status === 404) {
-      show(emptyState('客户不存在或无权查看'), actionButton('返回', back));
+      const missing = emptyState('客户不存在或无权查看');
+      missing.prepend(pageBack('回客户详情', back));
+      show(missing);
       return true;
     }
     return false;
@@ -204,7 +208,11 @@ export function handoffPage({ request, id, show, back, signal, personId }) {
       show(main);
       window.scrollTo(0, 0);
     } catch (error) {
-      if (!signal.aborted && !rejected(error)) show(emptyState('交接加载失败', error.message), actionButton('重试', loadPage), actionButton('返回', back));
+      if (!signal.aborted && !rejected(error)) {
+        const failed = emptyState('交接加载失败', error.message);
+        failed.prepend(pageBack('回客户详情', back));
+        show(failed, actionButton('重试', loadPage));
+      }
     }
   }
   loadPage();

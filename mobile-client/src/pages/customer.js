@@ -1,5 +1,6 @@
 import { bucketLabels, bucketReasons, businessTimestamp, createCustomerDetail, customerErrorAction, detailFieldText, endReasons, gradeLabels, planRestriction, stageLabels, tagCaption } from '../customer-logic.js';
-import { actionButton, actionLink, element, emptyState, loading, toast } from '../ui.js';
+import { gradeBadge, statusBadge } from '../customer-presentation.js';
+import { actionButton, actionLink, detailRow, element, emptyState, loading, pageBack, toast } from '../ui.js';
 import { homePath } from '../router.js';
 import { customerEditor, editorTitles } from './customer-forms.js';
 
@@ -9,26 +10,6 @@ const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评
   'wecom-transfer-failed': '企微接替失败', 'wecom-removed': '企微好友删除', 'wecom-restored': '企微好友恢复',
   'first-response-confirmed': '首响已确认', 'first-response-matched': '首响已匹配', 'followup-response-confirmed': '跟进回复已确认',
   'identity-claim': '客户身份认领', memo: '客户备注' };
-
-function statusCard(card) {
-  const section = element('section', undefined, 'detail-card');
-  section.append(element('h2', '客户状态'));
-  const rows = element('dl');
-  const bucket = card.actionBucket;
-  const tags = card.tags.map(tag => tagCaption(tag.kind) + ' · ' + tag.value).join('，');
-  const values = [
-    ['阶段', stageLabels[card.stage]], ['评级', (gradeLabels[card.grade.grade] || '待评估') + (card.grade.decayed ? ' · 已降级' : '')],
-    ['待办分组', bucketLabels[bucket.bucket]], ['分组原因', bucketReasons[bucket.reason] || bucket.reason],
-    card.stage === 'sleeping' ? ['唤醒日', card.wakeAt] : ['下次跟进日', card.nextFollowAt, 'nextFollowAt'],
-    ['下一步', card.nextStep, 'nextStep'], ['标签', tags], ['来源', card.source, 'source'], ['入池时间', card.enteredAt, 'enteredAt'],
-  ];
-  if (card.terminalReason) values.push(['结案原因', endReasons[card.terminalReason]
-    || ({ legacy_closed: '旧系统已结束（原因未记录）', pc_closed: '在旧版工作台手动结束（未选原因）' })[card.terminalReason] || card.terminalReason]);
-  if (card.contactRestricted) values.push(['联系许可', '限制联系']);
-  for (const [label, value, field] of values) rows.append(element('dt', label), element('dd', detailFieldText(field, value)));
-  section.append(rows);
-  return section;
-}
 
 export function customerTimeline(events) {
   const section = element('section', undefined, 'detail-card');
@@ -46,15 +27,18 @@ export function customerTimeline(events) {
   return section;
 }
 
-export function customerPage({ id, request, signal, show, back }) {
+export function customerPage({ id, request, signal, show, back, person }) {
   const model = createCustomerDetail(request, id, signal);
   let busy = false;
   let registered;
-  const listButton = () => actionButton('回客户列表', back);
+  const listButton = () => pageBack('回客户列表', back);
   function failure(error) {
     if (signal.aborted) return;
-    if (customerErrorAction(error) === 'missing') show(emptyState('客户不存在或无权查看'), listButton());
-    else show(emptyState('客户详情加载失败', error.message), actionButton('重试', readDetail), listButton());
+    const missing = customerErrorAction(error) === 'missing';
+    const state = missing ? emptyState('客户不存在或无权查看') : emptyState('客户详情加载失败', error.message);
+    state.prepend(listButton());
+    if (missing) show(state);
+    else show(state, actionButton('重试', readDetail));
   }
   async function readDetail() {
     show(loading('正在加载客户详情…'));
@@ -122,10 +106,12 @@ export function customerPage({ id, request, signal, show, back }) {
     }
   }
   function suggestionCard(suggestion) {
-    const box = element('section', undefined, 'detail-card suggestion-card');
-    box.append(element('h2', 'AI 建议 · ' + (stageLabels[suggestion.type] || '待确认')));
-    const reason = [endReasons[suggestion.reason] || suggestion.reason, suggestion.quote].filter(Boolean).join(' · ');
-    box.append(element('p', reason || '暂无判断依据'));
+    const box = element('section', undefined, 'detail-card soft-card suggestion-card');
+    const title = element('h2', undefined, 'card-heading');
+    title.append(element('span', 'AI 建议', 'ai-label'), element('span', stageLabels[suggestion.type] || '待确认'));
+    box.append(title);
+    if (suggestion.reason || !suggestion.quote) box.append(element('p', endReasons[suggestion.reason] || suggestion.reason || '暂无判断依据'));
+    if (suggestion.quote) box.append(element('blockquote', '“' + suggestion.quote + '”'));
     if (suggestion.wakeAt) box.append(element('p', '建议唤醒日 · ' + suggestion.wakeAt));
     const accept = actionButton('采纳', () => {
       if (suggestion.type === 'sleeping') return edit('wake', suggestion);
@@ -134,28 +120,61 @@ export function customerPage({ id, request, signal, show, back }) {
       submit(() => decide(suggestion, 'accept', fields), null, '已采纳');
     });
     const dismiss = actionButton('忽略', () => submit(() => decide(suggestion, 'dismiss'), null, '已忽略'));
+    accept.classList.add('primary');
     accept.disabled = dismiss.disabled = busy || !suggestion.signature;
     if (!suggestion.signature) box.append(element('p', '建议缺少签名，暂时无法确认。'));
-    box.append(accept, dismiss);
+    const actions = element('div', undefined, 'inline-actions');
+    actions.append(accept, dismiss);
+    box.append(actions);
     return box;
+  }
+  function editButton(type, label) {
+    const button = actionButton(label, () => edit(type));
+    button.disabled = busy || (type === 'plan' && Boolean(planRestriction(model.detail.customer)));
+    if (label === '改') button.setAttribute('aria-label', '修改' + ({ stage: '阶段', plan: '跟进计划', grade: '评级', tags: '标签' })[type]);
+    if (type === 'deal') button.classList.add('primary');
+    return button;
+  }
+  function statusCard(card) {
+    const section = element('section', undefined, 'detail-card');
+    const rows = element('dl');
+    const bucket = card.actionBucket;
+    const tags = card.tags.map(tag => tagCaption(tag.kind) + ' · ' + tag.value).join('，');
+    rows.append(
+      detailRow('阶段', stageLabels[card.stage], editButton('stage', '改')),
+      detailRow('评级', (gradeLabels[card.grade.grade] || '待评估') + (card.grade.decayed ? ' · 已降级' : ''), editButton('grade', '改')),
+      detailRow('待办分组', bucketLabels[bucket.bucket]),
+      detailRow('分组原因', bucketReasons[bucket.reason] || bucket.reason),
+      card.stage === 'sleeping' ? detailRow('唤醒日', detailFieldText('wakeAt', card.wakeAt))
+        : detailRow('下次跟进日', detailFieldText('nextFollowAt', card.nextFollowAt)),
+      detailRow('下一步', detailFieldText('nextStep', card.nextStep), editButton('plan', '改')),
+      detailRow('标签', detailFieldText('tags', tags), editButton('tags', '改')),
+    );
+    if (card.terminalReason) rows.append(detailRow('结案原因', endReasons[card.terminalReason]
+      || ({ legacy_closed: '旧系统已结束（原因未记录）', pc_closed: '在旧版工作台手动结束（未选原因）' })[card.terminalReason] || card.terminalReason));
+    if (card.contactRestricted) rows.append(detailRow('联系许可', '限制联系'));
+    section.append(element('h2', '客户状态'), rows);
+    return section;
   }
   function draw() {
     const { customer, evidenceCoverage } = model.detail;
     const state = emptyState(customer.name || '未命名客户');
     state.className = 'crm-page customer-detail';
-    state.prepend(listButton());
-    state.append(statusCard(customer));
+    const title = element('div', undefined, 'card-heading detail-heading');
+    title.append(state.querySelector('h1'), gradeBadge(customer.grade.grade), statusBadge(customer.actionBucket.bucket));
+    // 详情接口只给负责人编号：本人显示姓名，其他人不展示编号。
+    const meta = [detailFieldText('source', customer.source), '入池 ' + detailFieldText('enteredAt', customer.enteredAt)];
+    if (person?.id && customer.ownerId === person.id) meta.push('负责人 ' + (person.name || '我'));
+    state.append(listButton(), title, element('p', meta.join(' · '), 'detail-meta'));
     if (evidenceCoverage === 'none') state.append(element('p', '暂无聊天记录，判断仅供参考', 'coverage'));
     if (customer.aiPendingSuggestion) state.append(suggestionCard(customer.aiPendingSuggestion));
-    state.append(customerTimeline(customer.events || []));
+    state.append(statusCard(customer), customerTimeline(customer.events || []));
     const menu = element('details', undefined, 'customer-actions');
-    menu.append(element('summary', '客户操作'));
+    menu.append(element('summary', '客户操作', 'action'));
     const group = element('div', undefined, 'operation-grid');
     const restriction = planRestriction(customer);
     for (const type of ['stage', 'plan', 'grade', 'tags', 'deal']) {
-      const button = actionButton(editorTitles[type], () => edit(type));
-      button.disabled = busy || (type === 'plan' && Boolean(restriction));
-      group.append(button);
+      group.append(editButton(type, editorTitles[type]));
     }
     menu.append(group);
     if (restriction) menu.append(element('p', restriction));

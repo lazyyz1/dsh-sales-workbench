@@ -1,5 +1,5 @@
 import { copyDraftText, draftLength, momentScenes, momentsError, momentsFields } from '../draft-logic.js';
-import { actionButton, choiceSelect, element, emptyState, toast } from '../ui.js';
+import { actionButton, choiceSelect, element, emptyState, pageBack, toast } from '../ui.js';
 
 function momentResult(result, signal) {
   const section = element('section');
@@ -7,7 +7,7 @@ function momentResult(result, signal) {
   if (result.knowledgeStatus !== 'matched') section.append(element('p', '未匹配到知识库，文案为通用版本', 'coverage'));
   const references = new Map(result.knowledge.map(item => [item.ref, item]));
   for (const draft of result.drafts) {
-    const card = element('article', undefined, 'detail-card');
+    const card = element('article', undefined, 'detail-card soft-card');
     const content = element('p', draft.text, 'draft-text');
     const copy = actionButton('复制', async () => {
       const status = await copyDraftText(draft.text, navigator.clipboard, () => {
@@ -47,10 +47,8 @@ function momentResult(result, signal) {
 export function momentsPage({ request, signal, show, back }) {
   const main = emptyState('朋友圈文案');
   main.className = 'crm-page';
-  const backButton = actionButton('回客户列表', back);
-  backButton.classList.add('page-back');
-  main.prepend(backButton);
-  const form = element('form', undefined, 'draft-form detail-card');
+  main.prepend(pageBack('回客户列表', back));
+  const form = element('form', undefined, 'draft-form detail-card soft-card');
   const fields = element('fieldset');
   function labeled(label, control) {
     const row = element('label', label);
