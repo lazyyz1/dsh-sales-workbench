@@ -3,7 +3,7 @@ import { RequestError } from '../../core/request-error.mjs';
 import { isMasterCustomer } from '../../customer-master.mjs';
 import { canReadOwner } from '../../platform/authorization.mjs';
 import { parseMultipartImages } from '../evidence-guard/screenshots.mjs';
-import { fields, inScope, invalid, jsonBody, missing, parameters, wrongMethod } from '../mobile-api/shared.mjs';
+import { customerTenant, fields, inScope, invalid, jsonBody, missing, parameters, wrongMethod } from '../mobile-api/shared.mjs';
 import { DEFAULT_LIMITS, SESSION_KINDS } from '../shared/contracts.mjs';
 import { evidenceActor } from './evidence-services.mjs';
 
@@ -28,14 +28,14 @@ function pageLimit(value) {
 
 function customerTitles(customer) {
   return [customer.name, customer.wecom?.name, customer.wecom?.remark ?? customer.remark]
-    .filter(value => typeof value === 'string').map(value => value.normalize('NFKC').replace(/\s+/gu, '').toLowerCase()).filter(Boolean);
+    .map(value => typeof value === 'string' ? value.normalize('NFKC').replace(/\s+/gu, '').toLowerCase() : '');
 }
 
-function ambiguousName(storage, customer, tenant) {
-  const titles = new Set(customerTitles(customer));
+function ambiguousName(storage, customer, tenant, ownerTenantFor) {
+  const titles = new Set(customerTitles(customer).filter(Boolean));
   return storage.listCustomers().some(({ body }) => body.id !== customer.id && isMasterCustomer(body) &&
-    (body.tenantKey == null || body.tenantKey === tenant) && body.wecom?.corpId === customer.wecom.corpId &&
-    customerTitles(body).some(title => titles.has(title)));
+    body.wecom?.corpId === customer.wecom.corpId && customerTitles(body).some(title => titles.has(title)) &&
+    customerTenant(body, ownerTenantFor) === tenant);
 }
 
 export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey }) {
@@ -85,8 +85,15 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey })
     const files = await parseMultipartImages(request);
     return mobile.screenshot(request, actor, scope, () => {
       const customer = mobile.assertCanWrite(db, actor, scope);
-      return screenshots.upload({ ...actor, files, customer: { ...customer, remark: customer.wecom.remark ?? customer.remark,
-        ambiguousName: ambiguousName(storage, customer, tenant) } });
+      const originalTitles = customerTitles(customer);
+      return screenshots.upload({ ...actor, files, customer: { ...customer, remark: customer.wecom.remark ?? customer.remark },
+        reviewCustomer: () => storage.runOn(db, () => {
+          const latest = mobile.assertCanWrite(db, actor, scope);
+          const titles = customerTitles(latest);
+          return { name: latest.name, remark: latest.wecom.remark ?? latest.remark,
+            titlesChanged: titles.some((title, index) => title !== originalTitles[index]),
+            ambiguousName: ambiguousName(storage, latest, tenant, identity.ownerTenantFor) };
+        }) });
     });
   }
   return evidenceRouteSpecs.map(spec => [spec.path, async request => {

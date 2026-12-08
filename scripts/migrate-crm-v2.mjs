@@ -3,8 +3,8 @@
 //   node scripts/migrate-crm-v2.mjs --data-dir <数据目录> [--config <core.json>]            试运行
 //   node scripts/migrate-crm-v2.mjs --data-dir <数据目录> [--config <core.json>] --apply    正式迁移
 // 报告默认写在数据目录（不进 Git），只含客户编号、负责人编号和标记。
-import { existsSync, statSync, writeFileSync } from 'node:fs';
-import { join, resolve } from 'node:path';
+import { accessSync, constants, existsSync, lstatSync, statSync, writeFileSync } from 'node:fs';
+import { dirname, join, resolve } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseArgs } from 'node:util';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
@@ -60,6 +60,10 @@ async function main() {
       throw new Error('报告路径与工作台数据库冲突');
     }
   }
+  if (lstatSync(reportPath, { throwIfNoEntry: false })) throw new Error('报告路径已存在：' + reportPath);
+  const reportDir = dirname(reportPath);
+  if (!statSync(reportDir).isDirectory()) throw new Error('报告目录无效：' + reportDir);
+  accessSync(reportDir, constants.W_OK | constants.X_OK);
   const db = connect(source, true);
   let completedAt;
   try { completedAt = crmV2CompletedAt(db); } finally { db.close(); }
@@ -73,7 +77,13 @@ async function main() {
   } else {
     result = await withReadOnlyWorkbench(dataDir, run);
   }
-  if (result.report) writeFileSync(reportPath, JSON.stringify({ ...result, backup }, null, 2), { mode: 0o600 });
+  if (result.report) {
+    try { writeFileSync(reportPath, JSON.stringify({ ...result, backup }, null, 2), { flag: 'wx', mode: 0o600 }); }
+    catch (error) {
+      if (result.applied) throw new Error('数据库迁移已提交，备份文件：' + backup + '；写入报告失败：' + error.message, { cause: error });
+      throw error;
+    }
+  }
   const { customers: _customers, ...summary } = result.report || {};
   console.log(JSON.stringify({ applied: result.applied, alreadyApplied: result.alreadyApplied,
     completedAt: result.completedAt, backup, report: result.report ? reportPath : null, summary }, null, 2));

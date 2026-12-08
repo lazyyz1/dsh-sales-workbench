@@ -40,7 +40,8 @@ function fixture(t, options = {}) {
     return { id, token: sessions.issue(id, { sessionKind: 'sales_wecom', corpId, userId }).token };
   }
   const seller = person('seller');
-  const { mobileAuth } = createMobileAuthRoutes({ storage, accounts, now, companyIdentity: () => ({ tenantKey: 'tenant' }) });
+  const company = { tenantKey: 'tenant' };
+  const { mobileAuth } = createMobileAuthRoutes({ storage, accounts, now, companyIdentity: () => company });
   const deals = createCustomerDeals({ storage, now, dateFor: dateInTimezone });
   const customers = createMobileCustomersRoutes({ mobileAuth, storage, now, deals, checkPromises: options.checkPromises });
   const budget = () => createMobileAiBudget({ storage, now, mobileAi: options.mobileAi, timeoutMs: options.timeoutMs });
@@ -64,7 +65,7 @@ function fixture(t, options = {}) {
     assert.equal(response.status, status, JSON.stringify(result));
     return result;
   }
-  return { storage, folder, now, advance: ms => { time += ms; }, office, person, sessions, seller, deals, routes, mobileAuth,
+  return { storage, folder, now, advance: ms => { time += ms; }, office, company, person, sessions, seller, deals, routes, mobileAuth,
     add, http, budget, restartMoments: () => routes.set(moments, momentsRoute()) };
 }
 
@@ -276,6 +277,28 @@ test('命中知识时，未使用知识的文案可以返回空引用', async t 
   assert.deepEqual(result.drafts, output.drafts);
   assert.deepEqual(result.knowledge.map(item => item.ref), ['K1']);
   assert.equal(result.knowledgeStatus, 'matched');
+});
+
+test('工作台切换或移除租户后，旧销售会话不能查询知识、调用模型或扣额', async t => {
+  const calls = [];
+  const f = fixture(t, { mobileAi: { enabled: true },
+    loadKnowledge() { calls.push('knowledge'); return { status: 'matched', candidates }; },
+    generate() { calls.push('model'); return drafts([]); } });
+  for (const tenantKey of ['other', '']) {
+    f.company.tenantKey = tenantKey;
+    assert.equal((await f.http(moments, scene, 403)).code, 'MOBILE_SCOPE_FORBIDDEN');
+  }
+  assert.deepEqual(calls, []);
+  assert.deepEqual(f.storage.doc('mobile-ai-daily-usage').entries(), []);
+});
+
+test('朋友圈检索期间切换租户，停止生成草稿', async t => {
+  let generated = false;
+  const f = fixture(t, { mobileAi: { enabled: true },
+    async loadKnowledge() { f.company.tenantKey = 'other'; return { status: 'matched', candidates }; },
+    generate() { generated = true; return drafts([]); } });
+  assert.equal((await f.http(moments, scene, 403)).code, 'MOBILE_SCOPE_FORBIDDEN');
+  assert.equal(generated, false);
 });
 
 test('飞书读取失败仍能返回无引用草稿', async t => {

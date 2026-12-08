@@ -23,12 +23,12 @@ function bearer(request) {
   return authorization.slice(7);
 }
 
-export function mobileAuth(request, { sessions, sessionKind, companyIdentity }) {
+export function mobileAuth(request, { sessions, sessionKind, companyIdentity, ownerTenantFor }) {
   const current = sessions.verify(bearer(request));
   if (sessionKind !== undefined && current.session.sessionKind !== sessionKind) {
     throw new RequestError(403, '当前登录方式没有该入口权限', { code: 'MOBILE_SESSION_KIND_FORBIDDEN' });
   }
-  return { ...current, workspaceTenant: () => companyIdentity?.()?.tenantKey };
+  return { ...current, workspaceTenant: () => companyIdentity?.()?.tenantKey, ownerTenantFor };
 }
 
 export function redirect(status, location) {
@@ -39,9 +39,12 @@ function flowHeader(value, age, secure) {
   return flowCookie + '=' + value + '; Path=' + feishu + '; HttpOnly; SameSite=Lax; Max-Age=' + age + (secure ? '; Secure' : '');
 }
 
-export function failure(status) {
+export function failure(status, code) {
+  const showCode = code === 'WECOM_AGENT_CHANGED' || code === 'SANDBOX_BLOCKED' ||
+    (status === 409 && typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code));
+  const detail = showCode ? '<p>' + code + '</p>' : '';
   const response = reply(status, '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>手机登录</title>' +
-    '<p>未能完成手机登录。请返回工作台重新发起授权。</p></html>', 'text/html; charset=utf-8');
+    '<p>未能完成手机登录。请返回工作台重新发起授权。</p>' + detail + '</html>', 'text/html; charset=utf-8');
   response.headers.set('content-security-policy', "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
   return response;
 }
@@ -148,5 +151,6 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
   return { handlers: [...paths.keys()].map(path => [path, handle]),
     startWecomFlow: once.startWecomFlow, consumeWecomFlow: once.consumeWecomFlow,
     issueExchangeCode: once.issueExchangeCode, issueBindTicket: once.issueBindTicket,
-    mobileAuth: (request, { sessionKind } = {}) => mobileAuth(request, { sessions, sessionKind, companyIdentity }) };
+    mobileAuth: (request, { sessionKind } = {}) => mobileAuth(request, { sessions, sessionKind, companyIdentity,
+      ownerTenantFor: id => accounts.directory?.get(id)?.feishu_tenant }) };
 }

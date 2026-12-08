@@ -270,7 +270,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     return { status: 'committed', batchId, insertedCount: inserted, dedupedCount: deduped };
   }
 
-  async function upload({ customer, files, ...identity }) {
+  async function upload({ customer, files, reviewCustomer, ...identity }) {
     const actor = checkActor(identity);
     const { personId, tenantId: tenantKey, corpId, bindingId } = actor;
     const externalUserid = customer?.externalUserid ?? customer?.externalId ?? customer?.wecom?.externalId;
@@ -283,7 +283,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       throw new RequestError(403, '客户归属不一致', { code: MOBILE_ERROR_CODES.FORBIDDEN_SCOPE });
     }
     if (typeof customer.name !== 'string' || !customer.name.trim()) throw new RequestError(400, '缺少客户姓名');
-    const { name, remark, ambiguousName } = customer;
+    const initial = { name: customer.name, remark: customer.remark, ambiguousName: customer.ambiguousName };
     checkCount(Array.isArray(files) ? files.length : 0, limits);
     const images = files.map(file => imageFile(file, limits));
     if (images.reduce((sum, image) => sum + image.buffer.length, 0) > limits.screenshotRequestMaxBytes) {
@@ -298,27 +298,28 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       const { chatPartnerTitle, messages } = await parseWithVlm({ images, customer });
       const partnerTitle = typeof chatPartnerTitle === 'string' ? chatPartnerTitle : '';
       const title = normalizeTitle(partnerTitle);
-      const matched = [name, remark].some(value => normalizeTitle(value) === title);
-      const mismatchReason = ambiguousName === true ? 'ambiguous_name'
-        : !title ? 'missing_title' : !matched ? 'title_mismatch' : null;
       const rows = messageRows(messages, { ...context, externalUserid: externalUserid ?? null }, mediaRefs, at);
-      if (mismatchReason) {
+      const { result, pending } = immediate(db, () => {
+        // 将姓名复核与写入放在同一事务，防止识别期间改名或出现同名卡。
+        const { name, remark, ambiguousName, titlesChanged } = reviewCustomer ? reviewCustomer() : initial;
+        const matched = [name, remark].some(value => normalizeTitle(value) === title);
+        const mismatchReason = ambiguousName === true ? 'ambiguous_name'
+          : !title ? 'missing_title' : titlesChanged || !matched ? 'title_mismatch' : null;
         const createdAt = now();
-        immediate(db, () => {
-          authorize(actor, context, 'screenshot_stage');
-          db.prepare(`INSERT INTO pending_screenshot_batches (batch_id, person_id,
+        if (!mismatchReason) {
+          authorize(actor, context, 'screenshot_commit');
+          return { result: commitRows(rows, context, actor, createdAt) };
+        }
+        authorize(actor, context, 'screenshot_stage');
+        db.prepare(`INSERT INTO pending_screenshot_batches (batch_id, person_id,
             binding_id, tenant_key, corp_id, customer_id, partner_title, customer_name, mismatch_reason,
             payload_json, media_refs_json, created_at, expires_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?)`)
-            .run(batchId, personId, bindingId, tenantKey, corpId, customerId, partnerTitle, name,
-              mismatchReason, JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + 10 * minute);
-        });
-        return { status: 'pending_confirmation', mismatchWarning: true, code: MOBILE_ERROR_CODES.SCREENSHOT_MISMATCH,
-          pendingBatchId: batchId, partnerTitle, customerName: name, mismatchReason, messages: rows };
-      }
-      const result = immediate(db, () => {
-        authorize(actor, context, 'screenshot_commit');
-        return commitRows(rows, context, actor, now());
+          .run(batchId, personId, bindingId, tenantKey, corpId, customerId, partnerTitle, name,
+            mismatchReason, JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + 10 * minute);
+        return { pending: { status: 'pending_confirmation', mismatchWarning: true, code: MOBILE_ERROR_CODES.SCREENSHOT_MISMATCH,
+          pendingBatchId: batchId, partnerTitle, customerName: name, mismatchReason, messages: rows } };
       });
+      if (pending) return pending;
       notify(context, result, rows);
       return { ...committed(batchId, result), mismatchWarning: false,
         messages: rows.map((row, index) => ({ ...row, id: result.evidenceIds[index] })) };

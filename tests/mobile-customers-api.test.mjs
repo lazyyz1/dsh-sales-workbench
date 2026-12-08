@@ -30,8 +30,8 @@ function fixture(t) {
   const office = { employeeRoles: {} };
   const accounts = createSalesAccounts({ storage, now, office });
   const sessions = createMobileSessions({ storage, accounts, now });
-  function employee(userId, role, team) {
-    const person = accounts.directory.login({ appId: 'app', tenantKey: 'tenant', userId, name: userId, openId: 'ou_' + userId });
+  function employee(userId, role, team, tenantKey = 'tenant') {
+    const person = accounts.directory.login({ appId: 'app', tenantKey, userId, name: userId, openId: 'ou_' + userId });
     accounts.directory.bind(person.id, { userId, corpId });
     storage.transaction(() => storage.read(db => db.prepare('INSERT INTO people_access VALUES (?,?,?)')
       .run(person.id, JSON.stringify([role]), JSON.stringify([team]))));
@@ -72,7 +72,7 @@ function fixture(t) {
     assert.equal(response.status, status, JSON.stringify(data));
     return data;
   }
-  return { folder, storage, company, seller, manager, other, sellerToken, boss, sessions, token, calls, add, http, now,
+  return { folder, storage, company, employee, seller, manager, other, sellerToken, boss, sessions, token, calls, add, http, now,
     advance: ms => { clock += ms; }, restartRoutes: () => { handle = newHandler(); } };
 }
 
@@ -120,6 +120,26 @@ test('租户越界对所有客户读写隐藏客户和版本', async t => {
 });
 
 const chatAt = at => ({ profile: { chats: [{ at, from: '客户', text: '你好' }] } });
+test('全范围销售只看到负责人可证实为本租户的历史卡', async t => {
+  const f = fixture(t);
+  const auth = f.token(f.employee('all', 'admin', 'east'));
+  assert.equal(f.sessions.verify(auth).actor.dataScope, 'ALL');
+  const foreign = f.employee('foreign-owner', 'sales_rep', 'east', 'other-tenant');
+  f.add('z-local', {}, { owner: f.other });
+  f.add('a-foreign', {}, { owner: foreign, tenantKey: null });
+  f.add('b-unknown', {}, { owner: { id: 'missing-person' } });
+  const page = await f.http('?limit=1', { auth });
+  assert.deepEqual(page.items.map(item => item.id), ['z-local']);
+  assert.equal(page.counts.P2_WAITING, 1);
+  assert.equal(page.nextCursor, null);
+  const absent = await f.http('/absent', { auth, status: 404 });
+  for (const id of ['a-foreign', 'b-unknown']) {
+    assert.deepEqual(await f.http('/' + id, { auth, status: 404 }), absent);
+    assert.deepEqual(await f.http('/' + id + '/crm', { auth, body: { version: 1, patch: { stage: 'proposal' } }, status: 404 }), absent);
+    assert.equal(f.storage.getCustomer(id).version, 1);
+  }
+});
+
 test('五组计数、日期/来信/id 排序、跨上海午夜逐页与持久签名', async t => {
   const f = fixture(t);
   const ordered = ['urgent-a', 'urgent-b', 'urgent-old', 'over-early', 'over-late', 'due', 'waiting-date', 'waiting-null', 'closed'];

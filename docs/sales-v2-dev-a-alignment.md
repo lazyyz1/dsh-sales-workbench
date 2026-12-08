@@ -200,3 +200,13 @@ crm.resolveSuggestion({ id, expectedVersion, actor, authorize, decision: 'accept
 | F5 沙箱 | 允许外部读取时放行企微公司 JS ticket 和 `type=agent_config` 的应用 ticket GET。 |
 | F5 模型 | 全量覆盖需要 HTTPS 地址、密钥和模型名。单配模型名沿用 DeepSeek，其余不完整覆盖返回 503 `VLM_CONFIG_INVALID`。 |
 | 迁移 | CLI 试运行以只读连接生成报告。正式迁移先生成 `<db>.bak-<时间戳>`，再初始化核心。已登记且未指定 `--force` 时直接返回。 |
+
+#### 第二轮收尾
+
+| 项 | 处理结果与联调口径 |
+|---|---|
+| 1. 租户边界 | 客户、成交、交接和军师核对工作台与销售会话租户，越界返回 404 `CUSTOMER_NOT_FOUND`。朋友圈草稿及企微签名的租户不符返回 403 `MOBILE_SCOPE_FORBIDDEN`。历史无租户卡通过当前负责人目录验证归属，无法验证时在列表分组和分页前剔除。 |
+| 2. 企微转交 | 保留负责人变更与交接事件。旧写入同步后的停联客户、已赢单及已输单客户均保持 `nextFollowAt: null` 和 `nextStep: ""`，转交生成的问候计划不会重新排入当天跟进。 |
+| 3. 迁移报告 | 只读预览按客户和租户读取既有电话转写，缺录音表按空记录处理。报告路径预检后独占新建。若提交后报告写入失败，CLI 以非零状态退出，stderr 说明“数据库迁移已提交”并给出本次备份路径。 |
+| 4. 企微签名与授权 | 沙箱禁读返回 409 `SANDBOX_BLOCKED`。OAuth 流程绑定发起时的应用 ID，领取流程和签票前复核，变更返回 403 `WECOM_AGENT_CHANGED`。签名读 JSON 错误码，授权回调读 HTML 错误页并重新发起授权。 |
+| 5. 截图确认 | B 向 `screenshots.upload` 提供可选的同步回调 `reviewCustomer()`，返回 `{name, remark, titlesChanged, ambiguousName}`。A 的服务在批次写事务内调用。规范化后的姓名、企微名或备注有变化、识别标题不符或同租户同企业重名时，返回 HTTP 200 和 `pending_confirmation`。由销售通过既有确认接口提交批次。 |
