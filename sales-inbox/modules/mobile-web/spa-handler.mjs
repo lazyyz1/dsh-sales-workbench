@@ -24,10 +24,41 @@ export function safeMobilePagePath(path) {
   }
 }
 
+function missingAssets(html, assets) {
+  const missing = new Set();
+  // 扫描构建入口的标签，跳过注释，属性值里的空格和 > 不结束标签。
+  const tags = /<!--[\s\S]*?-->|<([a-z][\w:-]*)((?:[^"'><]|"[^"]*"|'[^']*')*)>/gi;
+  let match;
+  while ((match = tags.exec(html))) {
+    const [, tag, attributes] = match;
+    const name = tag?.toLowerCase();
+    // 脚本和样式正文里的标签字符串不会发起资源请求。
+    if (['script', 'style', 'title', 'textarea'].includes(name)) {
+      const end = new RegExp('</' + name + '\\s*>', 'ig');
+      end.lastIndex = tags.lastIndex;
+      tags.lastIndex = end.exec(html) ? end.lastIndex : html.length;
+    }
+    if (name !== 'script' && name !== 'link') continue;
+    const attrs = new Map();
+    for (const [, key, double, single, bare] of attributes.matchAll(/([^\s=/]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?/g)) {
+      const keyName = key.toLowerCase();
+      if (!attrs.has(keyName)) attrs.set(keyName, double ?? single ?? bare ?? '');
+    }
+    if (name === 'link' && !attrs.get('rel')?.toLowerCase().split(/\s+/).includes('stylesheet')) continue;
+    const url = attrs.get(name === 'script' ? 'src' : 'href')?.trim();
+    if (!url?.startsWith(prefix)) continue;
+    const file = url.slice(prefix.length).split(/[?#]/, 1)[0];
+    if (!assets.has(file)) missing.add(file || prefix);
+  }
+  return [...missing];
+}
+
 export function createMobileSpaHandler(dist = defaultDist) {
   const assets = new Map();
+  let html;
   let index;
   try {
+    html = readFileSync(join(dist, 'index.html'));
     const directory = join(dist, 'assets');
     for (const file of readdirSync(directory, { withFileTypes: true })) {
       const type = types[extname(file.name)];
@@ -40,9 +71,16 @@ export function createMobileSpaHandler(dist = defaultDist) {
         etag: tag, vary: 'Accept-Encoding',
       } });
     }
-    index = readFileSync(join(dist, 'index.html'));
+    index = html;
   } catch (error) {
     if (error.code !== 'ENOENT') throw error;
+  }
+  if (html) {
+    const missing = missingAssets(html.toString('utf8'), assets);
+    if (missing.length) {
+      console.warn('移动工作台产物缺少资源：' + JSON.stringify(missing));
+      index = undefined;
+    }
   }
   return request => {
     const path = request.url.replace(/^[\w+.-]+:\/\/[^/?#]*/, '').split(/[?#]/, 1)[0];

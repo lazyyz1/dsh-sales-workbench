@@ -64,6 +64,17 @@ const errorMessages = Object.freeze({
 const revoked = new Set(['MOBILE_PERSON_INACTIVE', 'MOBILE_SALES_REVOKED', 'MOBILE_CREDENTIAL_REVOKED',
   'MOBILE_BINDING_REVOKED', 'MOBILE_BOARD_FORBIDDEN', 'MOBILE_ACCESS_REVOKED', 'MOBILE_LOGOUT', 'SESSION_REVOKED']);
 
+/**
+ * 军师流里的 error 事件（HTTP 已是 200）也可能是撤权：
+ * session 表示登录已失效，要清会话回登录；customer 表示这位客户已不可见，要清掉页面内容；其余返回 null。
+ */
+function streamRevocation(code) {
+  if (typeof code !== 'string') return null;
+  if (/^MOBILE_SESSION_/.test(code) || revoked.has(code)) return 'session';
+  if (code === 'CUSTOMER_ACCESS_REVOKED' || code === 'CUSTOMER_NOT_FOUND') return 'customer';
+  return null;
+}
+
 function invalidatesSession(status, code, path) {
   return (status === 401 && /^MOBILE_SESSION_/.test(code)) || (status === 403 && (revoked.has(code)
     || (code === 'FORBIDDEN' && path.split('?')[0] === '/wecom/jssdk-sign')));
@@ -80,8 +91,9 @@ class MobileRequestError extends Error {
 // base 默认是手机端接口；老板汇总走老板看板接口（同一个手机 Bearer），那边 401 一律视为登录失效。
 function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 20000, base = '/sales/m-api', revokeOn401 = false }) {
   // body 用于 multipart 上传（FormData），浏览器自带边界，不设置 content-type。
-  return async function request(path, { method = 'GET', json, body, authenticated = true, signal, timeoutMs: deadline = timeoutMs } = {}) {
-    const token = authenticated && session.read()?.token;
+  // token 可显式指定：登出等动作要绑定到发起时页面所属的会话，不能临时读到另一页刚换的令牌。
+  return async function request(path, { method = 'GET', json, body, authenticated = true, signal, timeoutMs: deadline = timeoutMs, token: bound } = {}) {
+    const token = authenticated && (bound ?? session.read()?.token);
     const headers = new Headers({ accept: 'application/json' });
     if (token) headers.set('authorization', 'Bearer ' + token);
     if (json !== undefined) headers.set('content-type', 'application/json');
@@ -134,11 +146,12 @@ async function streamFailure(response) {
 /**
  * 以 POST + Bearer 打开 SSE 流，逐块把文本交给 onChunk。
  * 首个字节前的拒绝按 JSON 错误处理；之后的结果由调用方按事件判定。
- * idleMs 内没有任何数据（含心跳）视为断流；signal 中止时同时取消上游。
+ * 首个字节之前按 firstByteMs 等待（服务端要先读客户、检索知识库，比心跳间隔长）；
+ * 之后 idleMs 内没有任何数据（含心跳）视为断流；signal 中止时同时取消上游。
  */
-function createEventStream({ session, onInvalidSession, fetchImpl = fetch, idleMs = 40000 }) {
-  return async function openStream(path, { json, signal, onChunk }) {
-    const token = session.read()?.token;
+function createEventStream({ session, onInvalidSession, fetchImpl = fetch, idleMs = 40000, firstByteMs = 75000 }) {
+  return async function openStream(path, { json, signal, onChunk, token: bound }) {
+    const token = bound ?? session.read()?.token;
     const headers = new Headers({ accept: 'text/event-stream', 'content-type': 'application/json' });
     if (token) headers.set('authorization', 'Bearer ' + token);
     const controller = new AbortController();
@@ -146,8 +159,8 @@ function createEventStream({ session, onInvalidSession, fetchImpl = fetch, idleM
     if (signal?.aborted) leave();
     else signal?.addEventListener('abort', leave, { once: true });
     let timer;
-    const arm = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort('timeout'), idleMs); };
-    arm();
+    const arm = (ms = idleMs) => { clearTimeout(timer); timer = setTimeout(() => controller.abort('timeout'), ms); };
+    arm(firstByteMs);
     try {
       const response = await fetchImpl('/sales/m-api' + path, {
         method: 'POST', headers, body: JSON.stringify(json), signal: controller.signal, redirect: 'error',
@@ -184,8 +197,12 @@ function createEventStream({ session, onInvalidSession, fetchImpl = fetch, idleM
 
 const sessionKey = 'dsh-sales-m:session';
 
+const storageUnavailable = () => Object.assign(new Error('请允许此站点使用浏览器本地存储后刷新。'), { code: 'STORAGE_UNAVAILABLE' });
+
 function createSession(storage, now = Date.now) {
-  const clear = () => storage.removeItem(sessionKey);
+  // 浏览器可能在运行中收回站点存储：读写失败统一成 STORAGE_UNAVAILABLE，清除失败不再抛错，错误页才能显示出来。
+  const clear = () => { try { storage.removeItem(sessionKey); } catch { /* 存储已不可用，无可清除。 */ } };
+  const getItem = () => { try { return storage.getItem(sessionKey); } catch { throw storageUnavailable(); } };
   function valid(data) {
     return typeof data?.token === 'string' && data.token && Number.isFinite(data.expiresAt) && data.expiresAt > now()
       && ['sales_wecom', 'boss_feishu'].includes(data.sessionKind) && data.person?.id && typeof data.person.name === 'string';
@@ -193,7 +210,7 @@ function createSession(storage, now = Date.now) {
   return {
     clear,
     read() {
-      const raw = storage.getItem(sessionKey);
+      const raw = getItem();
       if (!raw) return null;
       try {
         const data = JSON.parse(raw);
@@ -205,20 +222,22 @@ function createSession(storage, now = Date.now) {
     save(data) {
       if (!valid(data)) throw new Error('登录结果无效或已到期，请重新登录。');
       const { token, expiresAt, sessionKind, person } = data;
-      storage.setItem(sessionKey, JSON.stringify({ token, expiresAt, sessionKind, person: { id: person.id, name: person.name } }));
+      try { storage.setItem(sessionKey, JSON.stringify({ token, expiresAt, sessionKind, person: { id: person.id, name: person.name } })); }
+      catch { throw storageUnavailable(); }
     },
   };
 }
 
 async function exchangeCode({ url, request, session, history, signal }) {
   if (!url.searchParams.has('code')) return false;
-  const data = await request('/auth/exchange', {
-    method: 'POST', json: { code: url.searchParams.get('code') }, authenticated: false, signal,
-  });
+  const code = url.searchParams.get('code');
+  // 交换码只能用一次：无论成败都先从地址栏拿掉，刷新不会再次提交。
+  url.searchParams.delete('code');
+  history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  // 失败时不动已保存的会话：它可能是另一个标签页用同一链接刚登录成功的，不是本流程签发的。
+  const data = await request('/auth/exchange', { method: 'POST', json: { code }, authenticated: false, signal });
   if (signal?.aborted) return false;
   session.save(data);
-  url.searchParams.delete('code');
-  history.replaceState(null, '', url.pathname + url.search + url.hash);
   return true;
 }
 
@@ -857,7 +876,7 @@ const evidenceSourceLabels = Object.freeze({ wecom_archive: '会话存档', scre
 const evidenceCoverageText = Object.freeze({
   covered: '已接入企微会话存档',
   partial: '只有截图或电话转写，记录可能不完整',
-  none: '还没有聊天记录，粘贴聊天或上传截图后会出现在这里',
+  none: '还没有聊天记录。上传的截图识别后会出现在这里；粘贴的聊天只用于当次提问，不会保存',
 });
 const evidenceTypeLabels = Object.freeze({ image: '[图片]', voice: '[语音]', video: '[视频]', file: '[文件]', link: '[链接]',
   emotion: '[表情]', location: '[位置]', card: '[名片]', miniprogram: '[小程序]' });
@@ -873,6 +892,11 @@ function evidenceSide(direction) {
   return direction === 'incoming' ? 'customer' : direction === 'outgoing' ? 'sales' : 'unknown';
 }
 
+/** 只有企微客户（WECOM- 开头）有聊天记录和截图上传；其他客户（导入、本地）没有入口。与后端 isWeComCustomerId 一致。 */
+function hasWeComEvidence(customerId) {
+  return typeof customerId === 'string' && /^WECOM-[a-f0-9]{24}$/.test(customerId);
+}
+
 function evidencePath(customerId, cursor) {
   const query = new URLSearchParams({ limit: String(evidencePageSize) });
   if (cursor) query.set('cursor', cursor);
@@ -886,8 +910,15 @@ function evidencePath(customerId, cursor) {
 function createEvidenceList(request, customerId, signal) {
   const state = { messages: [], nextCursor: null, coverage: null, loaded: false, loading: false };
   const seen = new Set();
-  async function load() {
-    if (state.loading || (state.loaded && !state.nextCursor)) return state;
+  let inflight = null;
+  // 正在读时再次调用返回同一个 Promise：页面重绘后的新面板也能等到这次结果。
+  function load() {
+    if (inflight) return inflight;
+    if (state.loaded && !state.nextCursor) return Promise.resolve(state);
+    inflight = fetchPage().finally(() => { inflight = null; });
+    return inflight;
+  }
+  async function fetchPage() {
     state.loading = true;
     try {
       const page = await request(evidencePath(customerId, state.loaded ? state.nextCursor : null), { signal });
@@ -1068,10 +1099,37 @@ function customerTimeline(events) {
   return section;
 }
 
-function customerPage({ id, request, signal, show, back, person }) {
+function customerPage({ id, request, signal: pageSignal, show, back, person }) {
+  // 本页自己的取消范围：客户已不可见时终止，编辑框、读取和迟到的重绘都停下，避免再显示旧资料。
+  const scope = new AbortController();
+  const signal = scope.signal;
+  if (pageSignal.aborted) scope.abort();
+  else pageSignal.addEventListener('abort', () => scope.abort(), { once: true });
   // 聊天记录在页面内保留：编辑后重绘详情不重新拉取，也不收起。
   const evidence = createEvidenceList(request, id, signal);
   let evidenceOpen = false;
+  // 详情会因编辑等原因整页重绘：加载结果总是画进当前这块面板。
+  let evidenceBody = null, renderEvidence = () => {};
+  async function loadEvidence() {
+    const first = !evidence.state.loaded;
+    const list = evidenceBody?.querySelector('.evidence-list');
+    const before = list ? list.scrollHeight : 0;
+    const pending = evidence.load();
+    renderEvidence();
+    try {
+      await pending;
+      if (signal.aborted) return;
+      renderEvidence();
+      // 往前补更早的记录时保持当前阅读位置。
+      const now = evidenceBody?.querySelector('.evidence-list');
+      if (now && !first && before) window.scrollBy(0, now.scrollHeight - before);
+    } catch (error) {
+      if (signal.aborted || error.code === 'PAGE_LEFT') return;
+      // 客户已不可见时不能继续显示缓存的聊天，整页换成「不存在或无权查看」。
+      if (customerErrorAction(error) === 'missing') return failure(error);
+      renderEvidence(error);
+    }
+  }
   function evidencePanel() {
     const panel = element('details', undefined, 'detail-card evidence-panel');
     panel.open = evidenceOpen;
@@ -1079,6 +1137,8 @@ function customerPage({ id, request, signal, show, back, person }) {
     summary.append(element('h2', '聊天记录'));
     const body = element('div', undefined, 'evidence-body');
     panel.append(summary, body);
+    evidenceBody = body;
+    renderEvidence = render;
     function render(error) {
       const { messages, nextCursor, coverage, loaded, loading: busy } = evidence.state;
       const parts = [];
@@ -1107,25 +1167,9 @@ function customerPage({ id, request, signal, show, back, person }) {
       }
       body.replaceChildren(...parts);
     }
-    async function loadEvidence() {
-      const first = !evidence.state.loaded;
-      const list = body.querySelector('.evidence-list');
-      const before = list ? list.scrollHeight : 0;
-      render();
-      try {
-        await evidence.load();
-        if (signal.aborted) return;
-        render();
-        // 往前补更早的记录时保持当前阅读位置。
-        const now = body.querySelector('.evidence-list');
-        if (now && !first && before) window.scrollBy(0, now.scrollHeight - before);
-      } catch (error) {
-        if (!signal.aborted && error.code !== 'PAGE_LEFT') render(error);
-      }
-    }
     panel.addEventListener('toggle', () => {
       evidenceOpen = panel.open;
-      if (panel.open && !evidence.state.loaded) loadEvidence();
+      if (panel.open && !evidence.state.loaded && !evidence.state.loading) loadEvidence();
     });
     if (evidence.state.loaded || evidenceOpen) render();
     return panel;
@@ -1137,6 +1181,7 @@ function customerPage({ id, request, signal, show, back, person }) {
   function failure(error) {
     if (signal.aborted) return;
     const missing = customerErrorAction(error) === 'missing';
+    if (missing) scope.abort();
     const state = missing ? emptyState('客户不存在或无权查看') : emptyState('客户详情加载失败', error.message);
     state.prepend(listButton());
     if (missing) show(state);
@@ -1270,7 +1315,10 @@ function customerPage({ id, request, signal, show, back, person }) {
     state.append(listButton(), title, element('p', meta.join(' · '), 'detail-meta'));
     if (evidenceCoverage === 'none') state.append(element('p', '暂无聊天记录，判断仅供参考', 'coverage'));
     if (customer.aiPendingSuggestion) state.append(suggestionCard(customer.aiPendingSuggestion));
-    state.append(statusCard(customer), customerTimeline(customer.events || []), evidencePanel());
+    // 非企微客户没有会话存档：不显示聊天记录；问军师仍可用（只能粘贴聊天，不能上传截图）。
+    const wecom = hasWeComEvidence(id);
+    state.append(statusCard(customer), customerTimeline(customer.events || []));
+    if (wecom) state.append(evidencePanel());
     const menu = element('details', undefined, 'customer-actions');
     menu.append(element('summary', '客户操作', 'action'));
     const group = element('div', undefined, 'operation-grid');
@@ -1282,9 +1330,21 @@ function customerPage({ id, request, signal, show, back, person }) {
     if (restriction) menu.append(element('p', restriction));
     // 问 AI 军师：粘贴聊天或上传截图分析，和企微侧边栏同一套流程。
     const coach = actionLink('问 AI 军师', homePath + 'c/' + encodeURIComponent(id) + '/coach', true);
-    const actions = customer.terminalType === 'won'
-      ? [coach, actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'), menu] : [coach, menu];
+    // 记下阅读位置，从军师返回时回到原处。
+    coach.addEventListener('click', () => history.replaceState({ ...history.state, detailScrollY: window.scrollY }, ''));
+    const actions = [coach];
+    if (customer.terminalType === 'won') actions.push(actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
+    actions.push(menu);
     show(state, ...actions);
+    if (restoreY !== null) {
+      window.scrollTo(0, restoreY);
+      restoreY = null;
+    }
+  }
+  let restoreY = Number.isFinite(history.state?.detailScrollY) ? history.state.detailScrollY : null;
+  if (restoreY !== null) {
+    const { detailScrollY, ...rest } = history.state;
+    history.replaceState(Object.keys(rest).length ? rest : null, '');
   }
   window.scrollTo(0, 0);
   readDetail();
@@ -1721,6 +1781,8 @@ function momentsPage({ request, signal, show, back }) {
 
 const coachLimits = Object.freeze({ pastedText: 6000, question: 300, screenshots: 9,
   screenshotBytes: 10 * 1024 * 1024, screenshotTotalBytes: 30 * 1024 * 1024 });
+// 整个上传请求（含 multipart 分隔与表头）不超过 30 MB：每张预留 1 KB，另留 4 KB 给结尾。
+const screenshotPartOverhead = 1024, screenshotRequestOverhead = 4096;
 const coachSectionLabels = Object.freeze({ diagnosis: '诊断', approach: '跟进做法' });
 const screenshotTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
 const coachLength = value => Array.from(value).length;
@@ -1741,9 +1803,11 @@ function screenshotSelectionError(files) {
   const list = Array.from(files || []);
   if (!list.length) return '请选择截图';
   if (list.length > coachLimits.screenshots) return '一次最多选 ' + coachLimits.screenshots + ' 张截图';
-  if (list.some(file => !screenshotTypes.has(file.type))) return '只支持 JPG、PNG、WebP 截图';
+  // 部分安卓相册给出空 MIME：放行，由服务端按文件头识别；明确是其他类型（如 HEIC）的才拦下。
+  if (list.some(file => file.type && !screenshotTypes.has(file.type))) return '只支持 JPG、PNG、WebP 截图';
   if (list.some(file => file.size > coachLimits.screenshotBytes)) return '单张截图不能超过 10 MB';
-  if (list.reduce((sum, file) => sum + file.size, 0) > coachLimits.screenshotTotalBytes) return '截图合计不能超过 30 MB';
+  const total = list.reduce((sum, file) => sum + file.size + screenshotPartOverhead, screenshotRequestOverhead);
+  if (total > coachLimits.screenshotTotalBytes) return '截图合计不能超过 30 MB';
   return null;
 }
 
@@ -1985,9 +2049,22 @@ function sidebarReferences(knowledge, refs) {
   return list;
 }
 
-function sidebarPage({ request, openStream, signal, show, url, customerId, back }) {
+function sidebarPage({ request, openStream, signal: pageSignal, show, url, customerId, back, currentToken = () => null, revokeSession = () => {} }) {
   show(loading(customerId ? '正在读取客户…' : '正在识别当前客户…'));
   let bridge, detail;
+  // 本页自己的取消范围：离开页面或客户已不可见时都终止，复核框、上传、生成和迟到的回调一并停下。
+  const scope = new AbortController();
+  const signal = scope.signal;
+  if (pageSignal.aborted) scope.abort();
+  else pageSignal.addEventListener('abort', () => scope.abort(), { once: true });
+
+  // 客户已不可见（转交、撤权）：终止本页的一切操作，清掉客户内容和回答，只留说明。
+  function customerGone() {
+    if (pageSignal.aborted) return;
+    scope.abort();
+    if (customerId) return unavailable('找不到这位客户', '客户可能已转交或不在你名下，请回到客户列表刷新。');
+    unavailable('这位客户已不在你名下', '客户可能已转交给别人，请在电脑端确认。', actionLink('打开客户列表', homePath));
+  }
 
   function unavailable(title, text, ...actions) {
     const state = emptyState(title, text);
@@ -2038,8 +2115,10 @@ function sidebarPage({ request, openStream, signal, show, url, customerId, back 
     const head = element('section', undefined, 'sidebar-customer');
     const row = customerCard(customer);
     head.append(row);
+    // 截图只能挂到企微客户（WECOM- 编号）名下；其他客户只能粘贴聊天提问。
+    const screenshotsAllowed = hasWeComEvidence(customer.id);
     if (detail.evidenceCoverage === 'none') {
-      head.append(element('p', '还没有这位客户的聊天记录，建议粘贴聊天或选截图，军师判断会更准。', 'coverage'));
+      head.append(element('p', '还没有这位客户的聊天记录，建议粘贴聊天' + (screenshotsAllowed ? '或选截图' : '') + '，军师判断会更准。', 'coverage'));
     }
 
     // —— 输入区 ——
@@ -2074,7 +2153,10 @@ function sidebarPage({ request, openStream, signal, show, url, customerId, back 
 
     async function confirmMismatch(result) {
       const dialog = element('dialog');
-      dialog.append(element('h2', '确认截图里的客户'),
+      const heading = element('h2', '确认截图里的客户');
+      heading.id = 'sidebar-mismatch-title';
+      dialog.setAttribute('aria-labelledby', heading.id);
+      dialog.append(heading,
         element('p', mismatchReasons[result.mismatchReason] || '截图与当前客户需要确认'),
         element('p', '截图聊天对象：' + (result.partnerTitle || '未识别') + '\n当前客户：' + (result.customerName || customer.name), 'pre-line'));
       const cancel = actionButton('不是这位', () => dialog.close());
@@ -2084,8 +2166,15 @@ function sidebarPage({ request, openStream, signal, show, url, customerId, back 
       actions.append(cancel, ok);
       dialog.append(actions);
       document.body.append(dialog);
+      // 对话框挂在 body 上：离开页面时一并关掉，不留在下一页。
+      const leave = () => dialog.close();
+      signal.addEventListener('abort', leave, { once: true });
       const confirmed = await new Promise(resolve => {
-        dialog.addEventListener('close', () => { dialog.remove(); resolve(dialog.returnValue === 'confirm'); }, { once: true });
+        dialog.addEventListener('close', () => {
+          signal.removeEventListener('abort', leave);
+          dialog.remove();
+          resolve(dialog.returnValue === 'confirm');
+        }, { once: true });
         dialog.showModal();
       });
       if (!confirmed || signal.aborted) return null;
@@ -2100,7 +2189,9 @@ function sidebarPage({ request, openStream, signal, show, url, customerId, back 
       if (problem) return toast(problem);
       const body = new FormData();
       for (const file of files) body.append('images', file, file.name || 'screenshot');
-      pick.disabled = true;
+      // 识别期间不能提问：这批截图还没进 batchIds，问了也用不上。
+      uploading = true;
+      pick.disabled = submit.disabled = true;
       pick.textContent = '正在识别…';
       try {
         let result = await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots',
@@ -2111,10 +2202,14 @@ function sidebarPage({ request, openStream, signal, show, url, customerId, back 
         drawBatches();
         toast('截图已识别，可以问军师了');
       } catch (error) {
-        if (!signal.aborted) toast(error.message);
+        if (signal.aborted) return;
+        if (streamRevocation(error.code) === 'customer') return customerGone();
+        toast(error.message);
       } finally {
+        uploading = false;
         pick.disabled = false;
         pick.textContent = '选截图';
+        submit.disabled = Boolean(running) || submit.dataset.locked === 'true';
       }
     });
 
@@ -2124,6 +2219,7 @@ function sidebarPage({ request, openStream, signal, show, url, customerId, back 
     const questionLabel = element('label', '想问什么');
     questionLabel.append(question, questionCount.note);
 
+    let uploading = false;
     const submit = actionButton('问军师', () => {});
     submit.type = 'submit';
     submit.classList.add('primary');
@@ -2131,7 +2227,9 @@ function sidebarPage({ request, openStream, signal, show, url, customerId, back 
     stop.hidden = true;
     const formActions = element('div', undefined, 'inline-actions');
     formActions.append(submit, stop);
-    form.append(pastedLabel, shots, shotList, questionLabel, formActions);
+    form.append(pastedLabel);
+    if (screenshotsAllowed) form.append(shots, shotList);
+    form.append(questionLabel, formActions);
 
     // —— 回答区 ——
     const answer = element('section', undefined, 'sidebar-answer');
@@ -2161,8 +2259,10 @@ function sidebarPage({ request, openStream, signal, show, url, customerId, back 
         if (bridge.sendText) {
           const send = actionButton('发到聊天', async () => {
             send.disabled = true;
-            try { await bridge.sendText(draft.text); toast('已放到聊天输入框，确认后发送'); }
-            catch (error) { toast(error.message); }
+            try {
+              await bridge.sendText(draft.text);
+              if (!signal.aborted && content.isConnected) toast('已放到聊天输入框，确认后发送');
+            } catch (error) { if (!signal.aborted && content.isConnected) toast(error.message); }
             finally { send.disabled = false; }
           });
           send.classList.add('primary');
@@ -2170,13 +2270,15 @@ function sidebarPage({ request, openStream, signal, show, url, customerId, back 
         }
         actions.append(actionButton('复制', async () => {
           const status = await copyDraftText(draft.text, navigator.clipboard, () => {
+            // 剪贴板拒绝可能在离页后才返回：不能去动新页面的选区。
+            if (signal.aborted || !content.isConnected) return;
             const range = document.createRange();
             range.selectNodeContents(content);
             const selection = window.getSelection();
             selection.removeAllRanges();
             selection.addRange(range);
           });
-          toast(status === 'copied' ? '已复制' : '已选中，请长按复制');
+          if (!signal.aborted && content.isConnected) toast(status === 'copied' ? '已复制' : '已选中，请长按复制');
         }));
         card.append(actions);
         parts.push(card);
@@ -2191,7 +2293,10 @@ function sidebarPage({ request, openStream, signal, show, url, customerId, back 
 
     async function ask(event) {
       event.preventDefault();
-      if (running) return;
+      if (running || uploading) return;
+      // 发流和撤权比对用同一个令牌，跨标签换账号时不会把结果算到别的会话上。
+      const token = currentToken();
+      if (!token) return;
       const { body, error } = coachRequest({ customerId: customer.id, pastedText: pasted.value, question: question.value,
         batchIds: batches.map(batch => batch.batchId) });
       if (error) return toast(error);
@@ -2201,10 +2306,15 @@ function sidebarPage({ request, openStream, signal, show, url, customerId, back 
       submit.disabled = true;
       stop.hidden = false;
       const state = createCoachState();
-      const parser = createSseParser(item => { applyCoachEvent(state, item); renderAnswer(state); });
+      const parser = createSseParser(item => {
+        applyCoachEvent(state, item);
+        // 撤权事件到达即停止读流，不等服务端关流，页面也不再显示这次回答。
+        if (state.status === 'error' && streamRevocation(state.error?.code)) return running?.abort();
+        renderAnswer(state);
+      });
       renderAnswer(state);
       try {
-        await openStream('/sidebar/coach', { json: body, signal: running.signal, onChunk: chunk => parser.feed(chunk) });
+        await openStream('/sidebar/coach', { json: body, signal: running.signal, token, onChunk: chunk => parser.feed(chunk) });
         finishCoach(state);
       } catch (failure) {
         if (state.status === 'streaming') {
@@ -2218,10 +2328,19 @@ function sidebarPage({ request, openStream, signal, show, url, customerId, back 
         signal.removeEventListener('abort', stopOnLeave);
         running = null;
         stop.hidden = true;
-        submit.disabled = submit.dataset.locked === 'true';
+        submit.disabled = submit.dataset.locked === 'true' || uploading;
         submit.textContent = '重新生成';
-        if (!signal.aborted) renderAnswer(state);
       }
+      if (signal.aborted) return;
+      // 撤权可能在 HTTP 拒绝里，也可能作为流内 error 事件到达（HTTP 已是 200），两处都要处理。
+      const revoke = streamRevocation(state.error?.code);
+      if (revoke === 'session') return revokeSession(token, state.error.message);
+      if (revoke === 'customer') return customerGone();
+      if (state.error?.code && coachErrorAction(state.error.code) === 'disable') {
+        submit.dataset.locked = 'true';
+        submit.disabled = true;
+      }
+      renderAnswer(state);
     }
     form.addEventListener('submit', ask);
 
@@ -2292,10 +2411,22 @@ function bossAttendanceTone(state) {
   return 'neutral';
 }
 
+function bossBoardEmpty(board) {
+  const metrics = Array.isArray(board.metrics) ? board.metrics : [];
+  return !(board.members || []).length && !(board.alerts || []).length
+    && metrics.every(metric => metric?.value == null || metric.value === 0);
+}
+
 /** 数据状态提示：null 表示正常。 */
 function bossStatusNote(board) {
   if (!board) return null;
   if (board.status === 'delayed') {
+    if (!board.watermark) {
+      // 没有水位又没有任何内容：投影读取失败返回的空快照，数字全是 0，不能当真实数据展示。
+      if (bossBoardEmpty(board)) return { tone: 'blocked', title: '销售数据暂不可用', text: '数据还没有同步完成，请稍后重试。' };
+      // 只是人员采集还没有水位：CRM 指标和提醒是真的，照常显示并提示。
+      return { tone: 'warn', text: '人员数据还没开始同步，出勤和业务动作可能不全' };
+    }
     const { observed, expected } = board.coverage || {};
     const synced = Number.isInteger(observed) && Number.isInteger(expected) ? '（已同步 ' + observed + '/' + expected + ' 人）' : '';
     return { tone: 'warn', text: '部分数据还在同步，数字可能偏低' + synced };
@@ -2305,14 +2436,20 @@ function bossStatusNote(board) {
   return null;
 }
 
-/** 数据更新时间，显示成「12:05 更新」；跨天带日期。 */
+const bossClock = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', hourCycle: 'h23',
+  year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+function bossClockParts(date) {
+  return Object.fromEntries(bossClock.formatToParts(date).filter(part => part.type !== 'literal').map(part => [part.type, part.value]));
+}
+
+/** 数据更新时间，按业务时区（北京时间）显示成「12:05 更新」；跨天带日期。手机在别的时区也一样。 */
 function bossWatermark(value, now = new Date()) {
   const at = new Date(value);
   if (!value || Number.isNaN(at.getTime())) return '';
-  const pad = number => String(number).padStart(2, '0');
-  const time = pad(at.getHours()) + ':' + pad(at.getMinutes());
-  const sameDay = at.toDateString() === now.toDateString();
-  return (sameDay ? '' : (at.getMonth() + 1) + '/' + at.getDate() + ' ') + time + ' 更新';
+  const a = bossClockParts(at), b = bossClockParts(now);
+  const time = a.hour + ':' + a.minute;
+  const sameDay = a.year === b.year && a.month === b.month && a.day === b.day;
+  return (sameDay ? '' : a.month + '/' + a.day + ' ') + time + ' 更新';
 }
 
 
@@ -2377,6 +2514,8 @@ function bossPage({ bossRequest, person, signal, show, navigate, logout }) {
   function blocked(title, text) {
     const state = emptyState(title, text);
     state.className = 'crm-page boss-page';
+    // 只是这个时间范围没数据时，仍可切到别的范围。
+    state.querySelector('h1').after(tabs());
     state.append(actionButton('重试', load));
     show(state, logout);
   }
@@ -2387,7 +2526,8 @@ function bossPage({ bossRequest, person, signal, show, navigate, logout }) {
     const main = element('main', undefined, 'crm-page boss-page');
     const head = element('div', undefined, 'boss-head');
     head.append(element('h1', '销售汇总'));
-    const stamp = bossWatermark(board.watermark || board.asOf);
+    // 只用数据水位：asOf 是请求时刻，拿它当「更新时间」会让延迟的数据看起来是最新的。
+    const stamp = bossWatermark(board.watermark);
     head.append(element('small', ['你好，' + person.name, stamp].filter(Boolean).join(' · ')));
     main.append(head, tabs());
     if (note) main.append(element('p', note.text, 'coverage warn'));
@@ -2466,6 +2606,22 @@ function startMobile() {
     toast(error.message);
     navigate(loginPath(currentPath()), true);
   }
+  // 流内撤权：只有发起请求时的会话仍是当前会话才注销，避免迟到的结果登出另一页刚换的新会话。
+  function revokeSession(token, message) {
+    if (!token || session.read()?.token !== token) return;
+    session.clear();
+    onInvalidSession({ message });
+  }
+  function storageFailure() {
+    leave();
+    app.replaceChildren(topBar('销售工作台'), emptyState('无法保存登录状态', '请允许此站点使用浏览器本地存储后刷新。'));
+  }
+  // 页面里异步读会话的地方都走这里：存储失效时换成故障页，而不是留在旧页面上抛错。
+  function currentToken() {
+    try { return session.read()?.token || null; }
+    catch { storageFailure(); return null; }
+  }
+  let exchanging = false;
   const request = createApi({ session, onInvalidSession });
   const openStream = createEventStream({ session, onInvalidSession });
   const bossRequest = createApi({ session, onInvalidSession, base: '/api/boss-board/v1', revokeOn401: true });
@@ -2501,12 +2657,17 @@ function startMobile() {
   }
   function home(active, signal, route, url) {
     const logout = actionButton('退出登录', async () => {
+      // 登出绑定到本页所属的会话：另一页已换成别的账号时只重绘，不撤销对方的令牌。
+      const now = currentToken();
+      if (signal.aborted) return; // 存储失效时已换成故障页。
+      if (now !== active.token) return render();
       logout.disabled = true;
       let message;
-      try { await request('/auth/logout', { method: 'POST', signal }); }
+      try { await request('/auth/logout', { method: 'POST', json: {}, signal, token: active.token }); }
       catch (error) { message = error.message; }
       if (signal.aborted) return;
-      if (session.read()?.token === active.token) session.clear();
+      if (currentToken() === active.token) session.clear();
+      if (signal.aborted) return;
       navigate(loginPath(homePath), true);
       if (message) toast('已退出本机，服务端登出未确认。' + message);
     });
@@ -2515,12 +2676,13 @@ function startMobile() {
       if (route !== 'home') return navigate(homePath, true);
       return bossPage({ bossRequest, person: active.person, signal, show, navigate, logout });
     }
-    if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url });
+    if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession });
     if (route === 'coach') {
       // 客户详情进入的 AI 军师：按客户 ID 定位，不依赖企微聊天工具栏。
       const parent = url.pathname.slice(0, -'/coach'.length);
       const back = () => history.state?.fromCustomerDetail ? history.back() : navigate(parent, true);
-      return sidebarPage({ request, openStream, signal, show, url, customerId: decodeURIComponent(parent.split('/').pop()), back });
+      return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession,
+        customerId: decodeURIComponent(parent.split('/').pop()), back });
     }
     if (route === 'handoff' || route === 'moments') {
       const parent = route === 'handoff' ? url.pathname.slice(0, -'/handoff'.length) : homePath;
@@ -2543,7 +2705,10 @@ function startMobile() {
     try {
       if (url.searchParams.has('code')) {
         show(loading('正在确认登录身份…'));
-        await exchangeCode({ url, request, session, history, signal });
+        // 换码期间地址里已没有 code：用标记挡住 storage 事件引起的重绘，否则会中途取消已被服务端消费的换码。
+        exchanging = true;
+        try { await exchangeCode({ url, request, session, history, signal }); }
+        finally { exchanging = false; }
         if (signal.aborted) return;
       }
       const route = parseRoute(url.pathname);
@@ -2560,8 +2725,8 @@ function startMobile() {
       home(active, signal, route, url);
     } catch (error) {
       if (signal.aborted) return;
-      // 失败后由用户显式重登，避免重复消费同一个交换码。
-      session.clear();
+      if (error.code === 'STORAGE_UNAVAILABLE') return storageFailure();
+      // 换码失败时 exchangeCode 已拿掉地址里的 code，已保存的会话不动；由用户显式重登。
       show(emptyState('登录未完成', error.message), actionButton('重新登录', () => navigate(loginPath(currentPath()), true)));
     }
   }
@@ -2569,7 +2734,7 @@ function startMobile() {
   window.addEventListener('pagehide', leave);
   window.addEventListener('pageshow', event => { if (event.persisted) render(); });
   window.addEventListener('storage', event => {
-    if ((event.key === sessionKey || event.key === null) && !new URL(location.href).searchParams.has('code')) render();
+    if ((event.key === sessionKey || event.key === null) && !exchanging && !new URL(location.href).searchParams.has('code')) render();
   });
   render();
 }

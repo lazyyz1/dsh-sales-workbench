@@ -1,7 +1,11 @@
 export const sessionKey = 'dsh-sales-m:session';
 
+export const storageUnavailable = () => Object.assign(new Error('请允许此站点使用浏览器本地存储后刷新。'), { code: 'STORAGE_UNAVAILABLE' });
+
 export function createSession(storage, now = Date.now) {
-  const clear = () => storage.removeItem(sessionKey);
+  // 浏览器可能在运行中收回站点存储：读写失败统一成 STORAGE_UNAVAILABLE，清除失败不再抛错，错误页才能显示出来。
+  const clear = () => { try { storage.removeItem(sessionKey); } catch { /* 存储已不可用，无可清除。 */ } };
+  const getItem = () => { try { return storage.getItem(sessionKey); } catch { throw storageUnavailable(); } };
   function valid(data) {
     return typeof data?.token === 'string' && data.token && Number.isFinite(data.expiresAt) && data.expiresAt > now()
       && ['sales_wecom', 'boss_feishu'].includes(data.sessionKind) && data.person?.id && typeof data.person.name === 'string';
@@ -9,7 +13,7 @@ export function createSession(storage, now = Date.now) {
   return {
     clear,
     read() {
-      const raw = storage.getItem(sessionKey);
+      const raw = getItem();
       if (!raw) return null;
       try {
         const data = JSON.parse(raw);
@@ -21,19 +25,21 @@ export function createSession(storage, now = Date.now) {
     save(data) {
       if (!valid(data)) throw new Error('登录结果无效或已到期，请重新登录。');
       const { token, expiresAt, sessionKind, person } = data;
-      storage.setItem(sessionKey, JSON.stringify({ token, expiresAt, sessionKind, person: { id: person.id, name: person.name } }));
+      try { storage.setItem(sessionKey, JSON.stringify({ token, expiresAt, sessionKind, person: { id: person.id, name: person.name } })); }
+      catch { throw storageUnavailable(); }
     },
   };
 }
 
 export async function exchangeCode({ url, request, session, history, signal }) {
   if (!url.searchParams.has('code')) return false;
-  const data = await request('/auth/exchange', {
-    method: 'POST', json: { code: url.searchParams.get('code') }, authenticated: false, signal,
-  });
+  const code = url.searchParams.get('code');
+  // 交换码只能用一次：无论成败都先从地址栏拿掉，刷新不会再次提交。
+  url.searchParams.delete('code');
+  history.replaceState(history.state, '', url.pathname + url.search + url.hash);
+  // 失败时不动已保存的会话：它可能是另一个标签页用同一链接刚登录成功的，不是本流程签发的。
+  const data = await request('/auth/exchange', { method: 'POST', json: { code }, authenticated: false, signal });
   if (signal?.aborted) return false;
   session.save(data);
-  url.searchParams.delete('code');
-  history.replaceState(null, '', url.pathname + url.search + url.hash);
   return true;
 }

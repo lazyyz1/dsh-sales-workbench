@@ -53,25 +53,35 @@ test('提醒：未处理在前，按严重程度排序，同级保持原顺序',
 
 test('数据状态：延迟带同步人数，未配置与无权限给出阻断说明', () => {
   assert.equal(bossStatusNote({ status: 'ok' }), null);
-  assert.deepEqual(bossStatusNote({ status: 'delayed', coverage: { observed: 3, expected: 5 } }),
+  assert.deepEqual(bossStatusNote({ status: 'delayed', watermark: '2026-12-08T01:00:00Z', coverage: { observed: 3, expected: 5 } }),
     { tone: 'warn', text: '部分数据还在同步，数字可能偏低（已同步 3/5 人）' });
+  // 延迟、没有水位、也没有任何内容：读取失败的空快照，不能当真实数据展示。
+  assert.deepEqual(bossStatusNote({ status: 'delayed', coverage: { observed: 0, expected: 5 }, metrics: [metric('v2_p0_urgent', 0, '位')] }),
+    { tone: 'blocked', title: '销售数据暂不可用', text: '数据还没有同步完成，请稍后重试。' });
+  // 没有采集水位但有真实 CRM 数据：照常显示并提示。
+  for (const board of [{ metrics: [metric('v2_redline_open', 2, '条')] }, { members: [{ personId: 'p1' }] }, { alerts: [{ label: 'x' }] }]) {
+    assert.equal(bossStatusNote({ status: 'delayed', ...board }).tone, 'warn');
+  }
   assert.equal(bossStatusNote({ status: 'unconfigured' }).tone, 'blocked');
   assert.equal(bossStatusNote({ status: 'forbidden' }).title, '没有销售看板权限');
   assert.equal(bossAttendanceTone('absent'), 'danger');
   assert.equal(bossAttendanceTone('present'), 'neutral');
 });
 
-test('更新时间：当天只显示时刻，跨天带日期，无效值为空', () => {
-  const now = new Date(2026, 11, 8, 15, 0);
-  assert.equal(bossWatermark(new Date(2026, 11, 8, 9, 5).toISOString(), now), '09:05 更新');
-  assert.equal(bossWatermark(new Date(2026, 11, 7, 23, 40).toISOString(), now), '12/7 23:40 更新');
+test('更新时间：按北京时间显示，当天只显示时刻，跨天带日期，无效值为空', () => {
+  const now = new Date('2026-12-08T07:00:00Z'); // 北京时间 15:00
+  assert.equal(bossWatermark('2026-12-08T01:05:00Z', now), '09:05 更新');
+  assert.equal(bossWatermark('2026-12-07T15:40:00Z', now), '12/7 23:40 更新');
+  // UTC 已是 12/7，但北京时间已是 12/8 00:10：算当天，不受手机时区影响。
+  assert.equal(bossWatermark('2026-12-07T16:10:00Z', now), '00:10 更新');
   assert.equal(bossWatermark('', now), '');
   assert.equal(bossWatermark('bad', now), '');
 });
 
-test('老板汇总走老板看板接口，带手机 Bearer；该接口 401 一律清会话，403 保留会话', async () => {
+test('老板汇总走老板看板接口，带手机 Bearer；401 与看板撤权清会话，范围不足的 403 保留会话', async () => {
   const token = 'dsh_m_' + 'a'.repeat(43);
-  for (const [status, code, revoked] of [[401, 'UNAUTHORIZED', true], [401, 'INVALID_BEARER', true], [403, 'FORBIDDEN_SCOPE', false]]) {
+  for (const [status, code, revoked] of [[401, 'UNAUTHORIZED', true], [401, 'INVALID_BEARER', true],
+    [403, 'MOBILE_BOARD_FORBIDDEN', true], [403, 'FORBIDDEN_SCOPE', false]]) {
     let stored = { token };
     const session = { read: () => stored, clear: () => { stored = null; } };
     let invalid = 0;

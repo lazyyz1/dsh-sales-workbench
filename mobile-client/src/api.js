@@ -10,8 +10,9 @@ export class MobileRequestError extends Error {
 // base 默认是手机端接口；老板汇总走老板看板接口（同一个手机 Bearer），那边 401 一律视为登录失效。
 export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 20000, base = '/sales/m-api', revokeOn401 = false }) {
   // body 用于 multipart 上传（FormData），浏览器自带边界，不设置 content-type。
-  return async function request(path, { method = 'GET', json, body, authenticated = true, signal, timeoutMs: deadline = timeoutMs } = {}) {
-    const token = authenticated && session.read()?.token;
+  // token 可显式指定：登出等动作要绑定到发起时页面所属的会话，不能临时读到另一页刚换的令牌。
+  return async function request(path, { method = 'GET', json, body, authenticated = true, signal, timeoutMs: deadline = timeoutMs, token: bound } = {}) {
+    const token = authenticated && (bound ?? session.read()?.token);
     const headers = new Headers({ accept: 'application/json' });
     if (token) headers.set('authorization', 'Bearer ' + token);
     if (json !== undefined) headers.set('content-type', 'application/json');
@@ -64,11 +65,12 @@ async function streamFailure(response) {
 /**
  * 以 POST + Bearer 打开 SSE 流，逐块把文本交给 onChunk。
  * 首个字节前的拒绝按 JSON 错误处理；之后的结果由调用方按事件判定。
- * idleMs 内没有任何数据（含心跳）视为断流；signal 中止时同时取消上游。
+ * 首个字节之前按 firstByteMs 等待（服务端要先读客户、检索知识库，比心跳间隔长）；
+ * 之后 idleMs 内没有任何数据（含心跳）视为断流；signal 中止时同时取消上游。
  */
-export function createEventStream({ session, onInvalidSession, fetchImpl = fetch, idleMs = 40000 }) {
-  return async function openStream(path, { json, signal, onChunk }) {
-    const token = session.read()?.token;
+export function createEventStream({ session, onInvalidSession, fetchImpl = fetch, idleMs = 40000, firstByteMs = 75000 }) {
+  return async function openStream(path, { json, signal, onChunk, token: bound }) {
+    const token = bound ?? session.read()?.token;
     const headers = new Headers({ accept: 'text/event-stream', 'content-type': 'application/json' });
     if (token) headers.set('authorization', 'Bearer ' + token);
     const controller = new AbortController();
@@ -76,8 +78,8 @@ export function createEventStream({ session, onInvalidSession, fetchImpl = fetch
     if (signal?.aborted) leave();
     else signal?.addEventListener('abort', leave, { once: true });
     let timer;
-    const arm = () => { clearTimeout(timer); timer = setTimeout(() => controller.abort('timeout'), idleMs); };
-    arm();
+    const arm = (ms = idleMs) => { clearTimeout(timer); timer = setTimeout(() => controller.abort('timeout'), ms); };
+    arm(firstByteMs);
     try {
       const response = await fetchImpl('/sales/m-api' + path, {
         method: 'POST', headers, body: JSON.stringify(json), signal: controller.signal, redirect: 'error',

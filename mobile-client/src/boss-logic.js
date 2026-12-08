@@ -58,10 +58,22 @@ export function bossAttendanceTone(state) {
   return 'neutral';
 }
 
+function bossBoardEmpty(board) {
+  const metrics = Array.isArray(board.metrics) ? board.metrics : [];
+  return !(board.members || []).length && !(board.alerts || []).length
+    && metrics.every(metric => metric?.value == null || metric.value === 0);
+}
+
 /** 数据状态提示：null 表示正常。 */
 export function bossStatusNote(board) {
   if (!board) return null;
   if (board.status === 'delayed') {
+    if (!board.watermark) {
+      // 没有水位又没有任何内容：投影读取失败返回的空快照，数字全是 0，不能当真实数据展示。
+      if (bossBoardEmpty(board)) return { tone: 'blocked', title: '销售数据暂不可用', text: '数据还没有同步完成，请稍后重试。' };
+      // 只是人员采集还没有水位：CRM 指标和提醒是真的，照常显示并提示。
+      return { tone: 'warn', text: '人员数据还没开始同步，出勤和业务动作可能不全' };
+    }
     const { observed, expected } = board.coverage || {};
     const synced = Number.isInteger(observed) && Number.isInteger(expected) ? '（已同步 ' + observed + '/' + expected + ' 人）' : '';
     return { tone: 'warn', text: '部分数据还在同步，数字可能偏低' + synced };
@@ -71,12 +83,18 @@ export function bossStatusNote(board) {
   return null;
 }
 
-/** 数据更新时间，显示成「12:05 更新」；跨天带日期。 */
+const bossClock = new Intl.DateTimeFormat('en-US', { timeZone: 'Asia/Shanghai', hourCycle: 'h23',
+  year: 'numeric', month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit' });
+function bossClockParts(date) {
+  return Object.fromEntries(bossClock.formatToParts(date).filter(part => part.type !== 'literal').map(part => [part.type, part.value]));
+}
+
+/** 数据更新时间，按业务时区（北京时间）显示成「12:05 更新」；跨天带日期。手机在别的时区也一样。 */
 export function bossWatermark(value, now = new Date()) {
   const at = new Date(value);
   if (!value || Number.isNaN(at.getTime())) return '';
-  const pad = number => String(number).padStart(2, '0');
-  const time = pad(at.getHours()) + ':' + pad(at.getMinutes());
-  const sameDay = at.toDateString() === now.toDateString();
-  return (sameDay ? '' : (at.getMonth() + 1) + '/' + at.getDate() + ' ') + time + ' 更新';
+  const a = bossClockParts(at), b = bossClockParts(now);
+  const time = a.hour + ':' + a.minute;
+  const sameDay = a.year === b.year && a.month === b.month && a.day === b.day;
+  return (sameDay ? '' : a.month + '/' + a.day + ' ') + time + ' 更新';
 }

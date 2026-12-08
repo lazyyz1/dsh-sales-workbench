@@ -63,6 +63,8 @@ export function bossPage({ bossRequest, person, signal, show, navigate, logout }
   function blocked(title, text) {
     const state = emptyState(title, text);
     state.className = 'crm-page boss-page';
+    // 只是这个时间范围没数据时，仍可切到别的范围。
+    state.querySelector('h1').after(tabs());
     state.append(actionButton('重试', load));
     show(state, logout);
   }
@@ -73,7 +75,8 @@ export function bossPage({ bossRequest, person, signal, show, navigate, logout }
     const main = element('main', undefined, 'crm-page boss-page');
     const head = element('div', undefined, 'boss-head');
     head.append(element('h1', '销售汇总'));
-    const stamp = bossWatermark(board.watermark || board.asOf);
+    // 只用数据水位：asOf 是请求时刻，拿它当「更新时间」会让延迟的数据看起来是最新的。
+    const stamp = bossWatermark(board.watermark);
     head.append(element('small', ['你好，' + person.name, stamp].filter(Boolean).join(' · ')));
     main.append(head, tabs());
     if (note) main.append(element('p', note.text, 'coverage warn'));

@@ -62,6 +62,17 @@ export const errorMessages = Object.freeze({
 const revoked = new Set(['MOBILE_PERSON_INACTIVE', 'MOBILE_SALES_REVOKED', 'MOBILE_CREDENTIAL_REVOKED',
   'MOBILE_BINDING_REVOKED', 'MOBILE_BOARD_FORBIDDEN', 'MOBILE_ACCESS_REVOKED', 'MOBILE_LOGOUT', 'SESSION_REVOKED']);
 
+/**
+ * 军师流里的 error 事件（HTTP 已是 200）也可能是撤权：
+ * session 表示登录已失效，要清会话回登录；customer 表示这位客户已不可见，要清掉页面内容；其余返回 null。
+ */
+export function streamRevocation(code) {
+  if (typeof code !== 'string') return null;
+  if (/^MOBILE_SESSION_/.test(code) || revoked.has(code)) return 'session';
+  if (code === 'CUSTOMER_ACCESS_REVOKED' || code === 'CUSTOMER_NOT_FOUND') return 'customer';
+  return null;
+}
+
 export function invalidatesSession(status, code, path) {
   return (status === 401 && /^MOBILE_SESSION_/.test(code)) || (status === 403 && (revoked.has(code)
     || (code === 'FORBIDDEN' && path.split('?')[0] === '/wecom/jssdk-sign')));

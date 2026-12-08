@@ -1,0 +1,137 @@
+import test from 'node:test';
+import assert from 'node:assert/strict';
+import { createApi, createEventStream } from '../mobile-client/src/api.js';
+import { screenshotSelectionError } from '../mobile-client/src/coach-logic.js';
+import { streamRevocation } from '../mobile-client/src/errors.js';
+import { createEvidenceList, hasWeComEvidence } from '../mobile-client/src/evidence-logic.js';
+import { createSession, exchangeCode, sessionKey } from '../mobile-client/src/session.js';
+
+// PR #44 审计修复的行为用例：会话、换码、流内撤权、聊天记录并发、流式超时、截图校验。
+
+const saved = token => ({ token, expiresAt: 2000, sessionKind: 'sales_wecom', person: { id: 's1', name: '小陈' } });
+const tokenA = 'dsh_m_' + 'a'.repeat(43), tokenB = 'dsh_m_' + 'b'.repeat(43);
+
+function memoryStorage() {
+  const values = new Map();
+  return { values, getItem: key => values.get(key) ?? null, setItem: (key, value) => values.set(key, value), removeItem: key => values.delete(key) };
+}
+
+test('流内撤权：会话级清会话，客户级清页面，其余不处理', () => {
+  for (const code of ['MOBILE_SESSION_EXPIRED', 'MOBILE_SESSION_INVALID', 'MOBILE_ACCESS_REVOKED', 'MOBILE_SALES_REVOKED', 'MOBILE_BINDING_REVOKED']) {
+    assert.equal(streamRevocation(code), 'session', code);
+  }
+  assert.equal(streamRevocation('CUSTOMER_ACCESS_REVOKED'), 'customer');
+  assert.equal(streamRevocation('CUSTOMER_NOT_FOUND'), 'customer');
+  for (const code of ['AI_TIMEOUT', 'MOBILE_SCOPE_FORBIDDEN', 'PAGE_LEFT', undefined, null]) assert.equal(streamRevocation(code), null, String(code));
+});
+
+test('请求和军师流可绑定发起时的令牌，不读到另一页刚换的会话', async () => {
+  const storage = memoryStorage();
+  const session = createSession(storage, () => 1000);
+  session.save(saved(tokenB));
+  const seen = [];
+  const fetchImpl = async (path, init) => { seen.push(init.headers.get('authorization')); return new Response(null, { status: 204 }); };
+  await createApi({ session, onInvalidSession() {}, fetchImpl })('/auth/logout', { method: 'POST', json: {}, token: tokenA });
+  await createEventStream({ session, onInvalidSession() {}, fetchImpl: async (path, init) => {
+    seen.push(init.headers.get('authorization'));
+    return new Response(new ReadableStream({ start(controller) { controller.close(); } }));
+  } })('/sidebar/coach', { json: {}, token: tokenA, onChunk() {} });
+  assert.deepEqual(seen, ['Bearer ' + tokenA, 'Bearer ' + tokenA]);
+});
+
+test('退出登录发送 JSON 空体，网关不会以 415 拒绝', async () => {
+  const storage = memoryStorage();
+  const session = createSession(storage, () => 1000);
+  session.save(saved(tokenA));
+  let seen;
+  const request = createApi({ session, onInvalidSession() {}, fetchImpl: async (path, init) => { seen = init; return new Response(null, { status: 204 }); } });
+  await request('/auth/logout', { method: 'POST', json: {} });
+  assert.equal(seen.headers.get('content-type'), 'application/json');
+  assert.equal(seen.body, '{}');
+});
+
+test('换码失败：地址里的 code 先被拿掉；已保存的会话一律不动（可能是另一页用同一链接刚登录的）', async () => {
+  // 另一页在换码开始前已登录（tokenA 就是它的）、或在请求期间登录（tokenB），失败都不能删掉。
+  for (const [otherTabSaves, expected] of [[false, tokenA], [true, tokenB]]) {
+    const storage = memoryStorage();
+    const session = createSession(storage, () => 1000);
+    session.save(saved(tokenA));
+    const url = new URL('https://m.test/sales/m/?code=used#x');
+    const replaced = [];
+    const history = { state: null, replaceState: (...args) => replaced.push(args) };
+    const request = async () => {
+      // 请求期间地址已经没有 code，刷新不会再提交。
+      assert.deepEqual(replaced, [[null, '', '/sales/m/#x']]);
+      if (otherTabSaves) storage.setItem(sessionKey, JSON.stringify(saved(tokenB)));
+      throw Object.assign(new Error('登录码已使用'), { code: 'MOBILE_CODE_USED' });
+    };
+    await assert.rejects(exchangeCode({ url, request, session, history }), { code: 'MOBILE_CODE_USED' });
+    assert.equal(session.read()?.token ?? null, expected);
+  }
+});
+
+test('浏览器存储不可用：读写给出 STORAGE_UNAVAILABLE，清除不抛错', () => {
+  const broken = { getItem() { throw new Error('SecurityError'); }, setItem() { throw new Error('QuotaExceeded'); }, removeItem() { throw new Error('SecurityError'); } };
+  const session = createSession(broken, () => 1000);
+  assert.throws(() => session.read(), { code: 'STORAGE_UNAVAILABLE' });
+  assert.throws(() => session.save(saved(tokenA)), { code: 'STORAGE_UNAVAILABLE' });
+  assert.doesNotThrow(() => session.clear());
+});
+
+test('聊天记录：加载中再次调用拿到同一个结果，重绘后的面板也能等到数据', async () => {
+  let count = 0, release;
+  const list = createEvidenceList(() => { count += 1; return new Promise(resolve => { release = resolve; }); }, 'WECOM-' + 'a'.repeat(24));
+  const first = list.load();
+  const second = list.load();
+  assert.equal(first, second);
+  assert.equal(list.state.loading, true);
+  release({ messages: [{ id: 1, content: '你好' }], nextCursor: null, coverage: 'covered' });
+  const state = await second;
+  assert.equal(count, 1);
+  assert.equal(state.loaded, true);
+  assert.deepEqual(state.messages.map(row => row.id), [1]);
+  // 末页之后不再请求。
+  await list.load();
+  assert.equal(count, 1);
+});
+
+test('只有企微客户有聊天记录和问军师入口', () => {
+  assert.equal(hasWeComEvidence('WECOM-' + '0123456789abcdef01234567'), true);
+  for (const id of ['local-wecom-1', 'C1', 'WECOM-XYZ', 'WECOM-' + 'A'.repeat(24), '', undefined]) assert.equal(hasWeComEvidence(id), false, String(id));
+});
+
+test('军师流：首字节前按 firstByteMs 等待，之后按 idleMs 判断断流', async () => {
+  const session = { read: () => saved(tokenA) };
+  // 首字节前超过 idleMs 但未超过 firstByteMs：不判超时。
+  // 模拟服务端：客户端一旦中止就拒绝，错误地提前超时会让用例失败。
+  const slowStart = async (url, init) => {
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(resolve, 60);
+      init.signal.addEventListener('abort', () => { clearTimeout(timer); reject(new Error('aborted')); });
+    });
+    return new Response(new ReadableStream({ start(controller) { controller.enqueue(new TextEncoder().encode(': ok\n\n')); controller.close(); } }));
+  };
+  const chunks = [];
+  await createEventStream({ session, onInvalidSession() {}, fetchImpl: slowStart, idleMs: 20, firstByteMs: 500 })('/sidebar/coach',
+    { json: {}, onChunk: chunk => chunks.push(chunk) });
+  assert.deepEqual(chunks, [': ok\n\n']);
+  // 收到首块后长时间没有数据：按 idleMs 断开。
+  const stalls = async (url, init) => new Response(new ReadableStream({ start(controller) {
+    controller.enqueue(new TextEncoder().encode(': ok\n\n'));
+    init.signal.addEventListener('abort', () => controller.error(new Error('aborted')));
+  } }));
+  const started = Date.now();
+  await assert.rejects(createEventStream({ session, onInvalidSession() {}, fetchImpl: stalls, idleMs: 30, firstByteMs: 5000 })('/sidebar/coach',
+    { json: {}, onChunk() {} }), { code: 'REQUEST_TIMEOUT' });
+  assert.ok(Date.now() - started < 2000);
+});
+
+test('截图校验：空 MIME 交给服务端识别，HEIC 拦下；整包按请求体（含分隔开销）计算', () => {
+  const file = (size, type = 'image/png') => ({ size, type });
+  assert.equal(screenshotSelectionError([file(1, '')]), null);
+  assert.match(screenshotSelectionError([file(1, 'image/heic')]), /JPG/);
+  const MB = 1024 * 1024;
+  // 三张各 10 MB 正好 30 MB：加上 multipart 开销会超过服务端整包上限，提前拦下。
+  assert.match(screenshotSelectionError([file(10 * MB), file(10 * MB), file(10 * MB)]), /30 MB/);
+  assert.equal(screenshotSelectionError([file(10 * MB), file(10 * MB), file(9 * MB)]), null);
+});

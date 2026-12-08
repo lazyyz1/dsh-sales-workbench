@@ -178,6 +178,62 @@ test('页面与资源分开缓存，支持 HEAD、条件请求及启动时快照
   }
 });
 
+for (const missing of ['main.js', 'main.css']) {
+  test('启动快照缺少 ' + missing + ' 时页面和资源都返回 503', async t => {
+    const dist = temporary(t);
+    const present = missing === 'main.js' ? 'main.css' : 'main.js';
+    mkdirSync(join(dist, 'assets'));
+    writeFileSync(join(dist, 'assets', present), '');
+    writeFileSync(join(dist, 'index.html'), [
+      '<SCRIPT defer SRC="/sales/m/assets/main.js?v=1"></SCRIPT>',
+      "<link href='/sales/m/assets/main.css#theme' REL='alternate StyleSheet'>",
+    ].join('\n'));
+    const warn = t.mock.method(console, 'warn', () => {});
+    const handler = createMobileSpaHandler(dist);
+    for (const suffix of ['', 'deep/page', 'assets/' + present, 'assets/' + missing]) {
+      const response = handler(new Request(origin + homePath + suffix));
+      assert.equal(response.status, 503);
+      assert.match(await response.text(), /移动工作台尚未启用/);
+    }
+    assert.equal(warn.mock.callCount(), 1);
+    assert.ok(warn.mock.calls[0].arguments[0].includes(missing));
+  });
+}
+
+test('启动快照按已载入的资源判定，汇总扩展名或文件名不合法的引用', t => {
+  const dist = temporary(t);
+  mkdirSync(join(dist, 'assets'));
+  for (const file of ['bundle.mjs', 'bad_name.css']) writeFileSync(join(dist, 'assets', file), '');
+  writeFileSync(join(dist, 'index.html'),
+    '<script src=/sales/m/assets/bundle.mjs></script><link rel=stylesheet href=/sales/m/assets/bad_name.css>');
+  const warn = t.mock.method(console, 'warn', () => {});
+  const handler = createMobileSpaHandler(dist);
+  assert.equal(handler(new Request(origin + homePath)).status, 503);
+  assert.equal(warn.mock.callCount(), 1);
+  const [message] = warn.mock.calls[0].arguments;
+  assert.match(message, /bundle\.mjs/);
+  assert.match(message, /bad_name\.css/);
+});
+
+test('启动快照忽略外部地址、非 assets 路径以及非样式表链接', async t => {
+  const dist = temporary(t);
+  mkdirSync(join(dist, 'assets'));
+  writeFileSync(join(dist, 'assets/main.js'), '');
+  const html = [
+    '<script src="/sales/m/assets/main.js?v=2"></script>',
+    '<script src="https://cdn.invalid/sales/m/assets/external.js"></script>',
+    '<link rel="stylesheet" href="/sales/m/theme.css">',
+    '<link rel="icon" href="/sales/m/assets/icon.svg">',
+    '<!-- <script src="/sales/m/assets/old.js"></script> -->',
+    `<script>const sample = '<link rel="stylesheet" href="/sales/m/assets/sample.css">';</script>`,
+  ].join('\n');
+  writeFileSync(join(dist, 'index.html'), html);
+  const handler = createMobileSpaHandler(dist);
+  const response = handler(new Request(origin + homePath));
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), html);
+});
+
 test('原始 HTTP 路径先于 URL 归一化检查，资源白名单、方法及缺包响应', async t => {
   const handler = createMobileSpaHandler();
   for (const suffix of ['assets/../login', '%2e%2e/m/login', 'assets/a%2Fb.js', 'assets/a%255Cb.js', 'dir\\file']) {
@@ -255,10 +311,10 @@ test('换码仅发送 code，成功后保存会话并替换当前历史记录', 
     return Response.json(fixtureSession);
   } });
   const replacements = [];
-  const options = { url, session, request, history: { replaceState: (...args) => replacements.push(args) } };
+  const options = { url, session, request, history: { state: { kept: 1 }, replaceState: (...args) => replacements.push(args) } };
   assert.equal(await exchangeCode(options), true);
   assert.deepEqual(session.read(), fixtureSession);
-  assert.deepEqual(replacements, [[null, '', homePath + 'entry?q=1#part']]);
+  assert.deepEqual(replacements, [[{ kept: 1 }, '', homePath + 'entry?q=1#part']]);
   assert.equal(await exchangeCode(options), false);
 });
 

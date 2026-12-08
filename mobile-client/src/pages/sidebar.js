@@ -1,5 +1,7 @@
 import { applyCoachEvent, coachErrorAction, coachLimits, coachRequest, coachSectionLabels, createCoachState, createSseParser, finishCoach, mismatchReasons, screenshotSelectionError } from '../coach-logic.js';
 import { copyDraftText, draftLength } from '../draft-logic.js';
+import { streamRevocation } from '../errors.js';
+import { hasWeComEvidence } from '../evidence-logic.js';
 import { actionButton, actionLink, element, emptyState, loading, pageBack, toast } from '../ui.js';
 import { homePath } from '../router.js';
 import { connectWecom, inWecomClient, loadWecomSdk } from '../wecom.js';
@@ -49,9 +51,22 @@ function sidebarReferences(knowledge, refs) {
   return list;
 }
 
-export function sidebarPage({ request, openStream, signal, show, url, customerId, back }) {
+export function sidebarPage({ request, openStream, signal: pageSignal, show, url, customerId, back, currentToken = () => null, revokeSession = () => {} }) {
   show(loading(customerId ? '正在读取客户…' : '正在识别当前客户…'));
   let bridge, detail;
+  // 本页自己的取消范围：离开页面或客户已不可见时都终止，复核框、上传、生成和迟到的回调一并停下。
+  const scope = new AbortController();
+  const signal = scope.signal;
+  if (pageSignal.aborted) scope.abort();
+  else pageSignal.addEventListener('abort', () => scope.abort(), { once: true });
+
+  // 客户已不可见（转交、撤权）：终止本页的一切操作，清掉客户内容和回答，只留说明。
+  function customerGone() {
+    if (pageSignal.aborted) return;
+    scope.abort();
+    if (customerId) return unavailable('找不到这位客户', '客户可能已转交或不在你名下，请回到客户列表刷新。');
+    unavailable('这位客户已不在你名下', '客户可能已转交给别人，请在电脑端确认。', actionLink('打开客户列表', homePath));
+  }
 
   function unavailable(title, text, ...actions) {
     const state = emptyState(title, text);
@@ -102,8 +117,10 @@ export function sidebarPage({ request, openStream, signal, show, url, customerId
     const head = element('section', undefined, 'sidebar-customer');
     const row = customerCard(customer);
     head.append(row);
+    // 截图只能挂到企微客户（WECOM- 编号）名下；其他客户只能粘贴聊天提问。
+    const screenshotsAllowed = hasWeComEvidence(customer.id);
     if (detail.evidenceCoverage === 'none') {
-      head.append(element('p', '还没有这位客户的聊天记录，建议粘贴聊天或选截图，军师判断会更准。', 'coverage'));
+      head.append(element('p', '还没有这位客户的聊天记录，建议粘贴聊天' + (screenshotsAllowed ? '或选截图' : '') + '，军师判断会更准。', 'coverage'));
     }
 
     // —— 输入区 ——
@@ -138,7 +155,10 @@ export function sidebarPage({ request, openStream, signal, show, url, customerId
 
     async function confirmMismatch(result) {
       const dialog = element('dialog');
-      dialog.append(element('h2', '确认截图里的客户'),
+      const heading = element('h2', '确认截图里的客户');
+      heading.id = 'sidebar-mismatch-title';
+      dialog.setAttribute('aria-labelledby', heading.id);
+      dialog.append(heading,
         element('p', mismatchReasons[result.mismatchReason] || '截图与当前客户需要确认'),
         element('p', '截图聊天对象：' + (result.partnerTitle || '未识别') + '\n当前客户：' + (result.customerName || customer.name), 'pre-line'));
       const cancel = actionButton('不是这位', () => dialog.close());
@@ -148,8 +168,15 @@ export function sidebarPage({ request, openStream, signal, show, url, customerId
       actions.append(cancel, ok);
       dialog.append(actions);
       document.body.append(dialog);
+      // 对话框挂在 body 上：离开页面时一并关掉，不留在下一页。
+      const leave = () => dialog.close();
+      signal.addEventListener('abort', leave, { once: true });
       const confirmed = await new Promise(resolve => {
-        dialog.addEventListener('close', () => { dialog.remove(); resolve(dialog.returnValue === 'confirm'); }, { once: true });
+        dialog.addEventListener('close', () => {
+          signal.removeEventListener('abort', leave);
+          dialog.remove();
+          resolve(dialog.returnValue === 'confirm');
+        }, { once: true });
         dialog.showModal();
       });
       if (!confirmed || signal.aborted) return null;
@@ -164,7 +191,9 @@ export function sidebarPage({ request, openStream, signal, show, url, customerId
       if (problem) return toast(problem);
       const body = new FormData();
       for (const file of files) body.append('images', file, file.name || 'screenshot');
-      pick.disabled = true;
+      // 识别期间不能提问：这批截图还没进 batchIds，问了也用不上。
+      uploading = true;
+      pick.disabled = submit.disabled = true;
       pick.textContent = '正在识别…';
       try {
         let result = await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots',
@@ -175,10 +204,14 @@ export function sidebarPage({ request, openStream, signal, show, url, customerId
         drawBatches();
         toast('截图已识别，可以问军师了');
       } catch (error) {
-        if (!signal.aborted) toast(error.message);
+        if (signal.aborted) return;
+        if (streamRevocation(error.code) === 'customer') return customerGone();
+        toast(error.message);
       } finally {
+        uploading = false;
         pick.disabled = false;
         pick.textContent = '选截图';
+        submit.disabled = Boolean(running) || submit.dataset.locked === 'true';
       }
     });
 
@@ -188,6 +221,7 @@ export function sidebarPage({ request, openStream, signal, show, url, customerId
     const questionLabel = element('label', '想问什么');
     questionLabel.append(question, questionCount.note);
 
+    let uploading = false;
     const submit = actionButton('问军师', () => {});
     submit.type = 'submit';
     submit.classList.add('primary');
@@ -195,7 +229,9 @@ export function sidebarPage({ request, openStream, signal, show, url, customerId
     stop.hidden = true;
     const formActions = element('div', undefined, 'inline-actions');
     formActions.append(submit, stop);
-    form.append(pastedLabel, shots, shotList, questionLabel, formActions);
+    form.append(pastedLabel);
+    if (screenshotsAllowed) form.append(shots, shotList);
+    form.append(questionLabel, formActions);
 
     // —— 回答区 ——
     const answer = element('section', undefined, 'sidebar-answer');
@@ -225,8 +261,10 @@ export function sidebarPage({ request, openStream, signal, show, url, customerId
         if (bridge.sendText) {
           const send = actionButton('发到聊天', async () => {
             send.disabled = true;
-            try { await bridge.sendText(draft.text); toast('已放到聊天输入框，确认后发送'); }
-            catch (error) { toast(error.message); }
+            try {
+              await bridge.sendText(draft.text);
+              if (!signal.aborted && content.isConnected) toast('已放到聊天输入框，确认后发送');
+            } catch (error) { if (!signal.aborted && content.isConnected) toast(error.message); }
             finally { send.disabled = false; }
           });
           send.classList.add('primary');
@@ -234,13 +272,15 @@ export function sidebarPage({ request, openStream, signal, show, url, customerId
         }
         actions.append(actionButton('复制', async () => {
           const status = await copyDraftText(draft.text, navigator.clipboard, () => {
+            // 剪贴板拒绝可能在离页后才返回：不能去动新页面的选区。
+            if (signal.aborted || !content.isConnected) return;
             const range = document.createRange();
             range.selectNodeContents(content);
             const selection = window.getSelection();
             selection.removeAllRanges();
             selection.addRange(range);
           });
-          toast(status === 'copied' ? '已复制' : '已选中，请长按复制');
+          if (!signal.aborted && content.isConnected) toast(status === 'copied' ? '已复制' : '已选中，请长按复制');
         }));
         card.append(actions);
         parts.push(card);
@@ -255,7 +295,10 @@ export function sidebarPage({ request, openStream, signal, show, url, customerId
 
     async function ask(event) {
       event.preventDefault();
-      if (running) return;
+      if (running || uploading) return;
+      // 发流和撤权比对用同一个令牌，跨标签换账号时不会把结果算到别的会话上。
+      const token = currentToken();
+      if (!token) return;
       const { body, error } = coachRequest({ customerId: customer.id, pastedText: pasted.value, question: question.value,
         batchIds: batches.map(batch => batch.batchId) });
       if (error) return toast(error);
@@ -265,10 +308,15 @@ export function sidebarPage({ request, openStream, signal, show, url, customerId
       submit.disabled = true;
       stop.hidden = false;
       const state = createCoachState();
-      const parser = createSseParser(item => { applyCoachEvent(state, item); renderAnswer(state); });
+      const parser = createSseParser(item => {
+        applyCoachEvent(state, item);
+        // 撤权事件到达即停止读流，不等服务端关流，页面也不再显示这次回答。
+        if (state.status === 'error' && streamRevocation(state.error?.code)) return running?.abort();
+        renderAnswer(state);
+      });
       renderAnswer(state);
       try {
-        await openStream('/sidebar/coach', { json: body, signal: running.signal, onChunk: chunk => parser.feed(chunk) });
+        await openStream('/sidebar/coach', { json: body, signal: running.signal, token, onChunk: chunk => parser.feed(chunk) });
         finishCoach(state);
       } catch (failure) {
         if (state.status === 'streaming') {
@@ -282,10 +330,19 @@ export function sidebarPage({ request, openStream, signal, show, url, customerId
         signal.removeEventListener('abort', stopOnLeave);
         running = null;
         stop.hidden = true;
-        submit.disabled = submit.dataset.locked === 'true';
+        submit.disabled = submit.dataset.locked === 'true' || uploading;
         submit.textContent = '重新生成';
-        if (!signal.aborted) renderAnswer(state);
       }
+      if (signal.aborted) return;
+      // 撤权可能在 HTTP 拒绝里，也可能作为流内 error 事件到达（HTTP 已是 200），两处都要处理。
+      const revoke = streamRevocation(state.error?.code);
+      if (revoke === 'session') return revokeSession(token, state.error.message);
+      if (revoke === 'customer') return customerGone();
+      if (state.error?.code && coachErrorAction(state.error.code) === 'disable') {
+        submit.dataset.locked = 'true';
+        submit.disabled = true;
+      }
+      renderAnswer(state);
     }
     form.addEventListener('submit', ask);
 

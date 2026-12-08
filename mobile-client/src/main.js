@@ -25,6 +25,22 @@ function startMobile() {
     toast(error.message);
     navigate(loginPath(currentPath()), true);
   }
+  // 流内撤权：只有发起请求时的会话仍是当前会话才注销，避免迟到的结果登出另一页刚换的新会话。
+  function revokeSession(token, message) {
+    if (!token || session.read()?.token !== token) return;
+    session.clear();
+    onInvalidSession({ message });
+  }
+  function storageFailure() {
+    leave();
+    app.replaceChildren(topBar('销售工作台'), emptyState('无法保存登录状态', '请允许此站点使用浏览器本地存储后刷新。'));
+  }
+  // 页面里异步读会话的地方都走这里：存储失效时换成故障页，而不是留在旧页面上抛错。
+  function currentToken() {
+    try { return session.read()?.token || null; }
+    catch { storageFailure(); return null; }
+  }
+  let exchanging = false;
   const request = createApi({ session, onInvalidSession });
   const openStream = createEventStream({ session, onInvalidSession });
   const bossRequest = createApi({ session, onInvalidSession, base: '/api/boss-board/v1', revokeOn401: true });
@@ -60,12 +76,17 @@ function startMobile() {
   }
   function home(active, signal, route, url) {
     const logout = actionButton('退出登录', async () => {
+      // 登出绑定到本页所属的会话：另一页已换成别的账号时只重绘，不撤销对方的令牌。
+      const now = currentToken();
+      if (signal.aborted) return; // 存储失效时已换成故障页。
+      if (now !== active.token) return render();
       logout.disabled = true;
       let message;
-      try { await request('/auth/logout', { method: 'POST', signal }); }
+      try { await request('/auth/logout', { method: 'POST', json: {}, signal, token: active.token }); }
       catch (error) { message = error.message; }
       if (signal.aborted) return;
-      if (session.read()?.token === active.token) session.clear();
+      if (currentToken() === active.token) session.clear();
+      if (signal.aborted) return;
       navigate(loginPath(homePath), true);
       if (message) toast('已退出本机，服务端登出未确认。' + message);
     });
@@ -74,12 +95,13 @@ function startMobile() {
       if (route !== 'home') return navigate(homePath, true);
       return bossPage({ bossRequest, person: active.person, signal, show, navigate, logout });
     }
-    if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url });
+    if (route === 'sidebar') return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession });
     if (route === 'coach') {
       // 客户详情进入的 AI 军师：按客户 ID 定位，不依赖企微聊天工具栏。
       const parent = url.pathname.slice(0, -'/coach'.length);
       const back = () => history.state?.fromCustomerDetail ? history.back() : navigate(parent, true);
-      return sidebarPage({ request, openStream, signal, show, url, customerId: decodeURIComponent(parent.split('/').pop()), back });
+      return sidebarPage({ request, openStream, signal, show, url, currentToken, revokeSession,
+        customerId: decodeURIComponent(parent.split('/').pop()), back });
     }
     if (route === 'handoff' || route === 'moments') {
       const parent = route === 'handoff' ? url.pathname.slice(0, -'/handoff'.length) : homePath;
@@ -102,7 +124,10 @@ function startMobile() {
     try {
       if (url.searchParams.has('code')) {
         show(loading('正在确认登录身份…'));
-        await exchangeCode({ url, request, session, history, signal });
+        // 换码期间地址里已没有 code：用标记挡住 storage 事件引起的重绘，否则会中途取消已被服务端消费的换码。
+        exchanging = true;
+        try { await exchangeCode({ url, request, session, history, signal }); }
+        finally { exchanging = false; }
         if (signal.aborted) return;
       }
       const route = parseRoute(url.pathname);
@@ -119,8 +144,8 @@ function startMobile() {
       home(active, signal, route, url);
     } catch (error) {
       if (signal.aborted) return;
-      // 失败后由用户显式重登，避免重复消费同一个交换码。
-      session.clear();
+      if (error.code === 'STORAGE_UNAVAILABLE') return storageFailure();
+      // 换码失败时 exchangeCode 已拿掉地址里的 code，已保存的会话不动；由用户显式重登。
       show(emptyState('登录未完成', error.message), actionButton('重新登录', () => navigate(loginPath(currentPath()), true)));
     }
   }
@@ -128,7 +153,7 @@ function startMobile() {
   window.addEventListener('pagehide', leave);
   window.addEventListener('pageshow', event => { if (event.persisted) render(); });
   window.addEventListener('storage', event => {
-    if ((event.key === sessionKey || event.key === null) && !new URL(location.href).searchParams.has('code')) render();
+    if ((event.key === sessionKey || event.key === null) && !exchanging && !new URL(location.href).searchParams.has('code')) render();
   });
   render();
 }

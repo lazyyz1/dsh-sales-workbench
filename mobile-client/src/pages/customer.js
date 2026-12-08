@@ -1,6 +1,6 @@
 import { bucketLabels, bucketReasons, businessTimestamp, createCustomerDetail, customerErrorAction, detailFieldText, endReasons, gradeLabels, planRestriction, stageLabels, tagCaption } from '../customer-logic.js';
 import { gradeBadge, statusBadge } from '../customer-presentation.js';
-import { createEvidenceList, evidenceCoverageText, evidenceSide, evidenceSourceLabels, evidenceText } from '../evidence-logic.js';
+import { createEvidenceList, evidenceCoverageText, evidenceSide, evidenceSourceLabels, evidenceText, hasWeComEvidence } from '../evidence-logic.js';
 import { actionButton, actionLink, detailRow, element, emptyState, loading, pageBack, toast } from '../ui.js';
 import { homePath } from '../router.js';
 import { customerEditor, editorTitles } from './customer-forms.js';
@@ -28,10 +28,37 @@ export function customerTimeline(events) {
   return section;
 }
 
-export function customerPage({ id, request, signal, show, back, person }) {
+export function customerPage({ id, request, signal: pageSignal, show, back, person }) {
+  // 本页自己的取消范围：客户已不可见时终止，编辑框、读取和迟到的重绘都停下，避免再显示旧资料。
+  const scope = new AbortController();
+  const signal = scope.signal;
+  if (pageSignal.aborted) scope.abort();
+  else pageSignal.addEventListener('abort', () => scope.abort(), { once: true });
   // 聊天记录在页面内保留：编辑后重绘详情不重新拉取，也不收起。
   const evidence = createEvidenceList(request, id, signal);
   let evidenceOpen = false;
+  // 详情会因编辑等原因整页重绘：加载结果总是画进当前这块面板。
+  let evidenceBody = null, renderEvidence = () => {};
+  async function loadEvidence() {
+    const first = !evidence.state.loaded;
+    const list = evidenceBody?.querySelector('.evidence-list');
+    const before = list ? list.scrollHeight : 0;
+    const pending = evidence.load();
+    renderEvidence();
+    try {
+      await pending;
+      if (signal.aborted) return;
+      renderEvidence();
+      // 往前补更早的记录时保持当前阅读位置。
+      const now = evidenceBody?.querySelector('.evidence-list');
+      if (now && !first && before) window.scrollBy(0, now.scrollHeight - before);
+    } catch (error) {
+      if (signal.aborted || error.code === 'PAGE_LEFT') return;
+      // 客户已不可见时不能继续显示缓存的聊天，整页换成「不存在或无权查看」。
+      if (customerErrorAction(error) === 'missing') return failure(error);
+      renderEvidence(error);
+    }
+  }
   function evidencePanel() {
     const panel = element('details', undefined, 'detail-card evidence-panel');
     panel.open = evidenceOpen;
@@ -39,6 +66,8 @@ export function customerPage({ id, request, signal, show, back, person }) {
     summary.append(element('h2', '聊天记录'));
     const body = element('div', undefined, 'evidence-body');
     panel.append(summary, body);
+    evidenceBody = body;
+    renderEvidence = render;
     function render(error) {
       const { messages, nextCursor, coverage, loaded, loading: busy } = evidence.state;
       const parts = [];
@@ -67,25 +96,9 @@ export function customerPage({ id, request, signal, show, back, person }) {
       }
       body.replaceChildren(...parts);
     }
-    async function loadEvidence() {
-      const first = !evidence.state.loaded;
-      const list = body.querySelector('.evidence-list');
-      const before = list ? list.scrollHeight : 0;
-      render();
-      try {
-        await evidence.load();
-        if (signal.aborted) return;
-        render();
-        // 往前补更早的记录时保持当前阅读位置。
-        const now = body.querySelector('.evidence-list');
-        if (now && !first && before) window.scrollBy(0, now.scrollHeight - before);
-      } catch (error) {
-        if (!signal.aborted && error.code !== 'PAGE_LEFT') render(error);
-      }
-    }
     panel.addEventListener('toggle', () => {
       evidenceOpen = panel.open;
-      if (panel.open && !evidence.state.loaded) loadEvidence();
+      if (panel.open && !evidence.state.loaded && !evidence.state.loading) loadEvidence();
     });
     if (evidence.state.loaded || evidenceOpen) render();
     return panel;
@@ -97,6 +110,7 @@ export function customerPage({ id, request, signal, show, back, person }) {
   function failure(error) {
     if (signal.aborted) return;
     const missing = customerErrorAction(error) === 'missing';
+    if (missing) scope.abort();
     const state = missing ? emptyState('客户不存在或无权查看') : emptyState('客户详情加载失败', error.message);
     state.prepend(listButton());
     if (missing) show(state);
@@ -230,7 +244,10 @@ export function customerPage({ id, request, signal, show, back, person }) {
     state.append(listButton(), title, element('p', meta.join(' · '), 'detail-meta'));
     if (evidenceCoverage === 'none') state.append(element('p', '暂无聊天记录，判断仅供参考', 'coverage'));
     if (customer.aiPendingSuggestion) state.append(suggestionCard(customer.aiPendingSuggestion));
-    state.append(statusCard(customer), customerTimeline(customer.events || []), evidencePanel());
+    // 非企微客户没有会话存档：不显示聊天记录；问军师仍可用（只能粘贴聊天，不能上传截图）。
+    const wecom = hasWeComEvidence(id);
+    state.append(statusCard(customer), customerTimeline(customer.events || []));
+    if (wecom) state.append(evidencePanel());
     const menu = element('details', undefined, 'customer-actions');
     menu.append(element('summary', '客户操作', 'action'));
     const group = element('div', undefined, 'operation-grid');
@@ -242,9 +259,21 @@ export function customerPage({ id, request, signal, show, back, person }) {
     if (restriction) menu.append(element('p', restriction));
     // 问 AI 军师：粘贴聊天或上传截图分析，和企微侧边栏同一套流程。
     const coach = actionLink('问 AI 军师', homePath + 'c/' + encodeURIComponent(id) + '/coach', true);
-    const actions = customer.terminalType === 'won'
-      ? [coach, actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'), menu] : [coach, menu];
+    // 记下阅读位置，从军师返回时回到原处。
+    coach.addEventListener('click', () => history.replaceState({ ...history.state, detailScrollY: window.scrollY }, ''));
+    const actions = [coach];
+    if (customer.terminalType === 'won') actions.push(actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'));
+    actions.push(menu);
     show(state, ...actions);
+    if (restoreY !== null) {
+      window.scrollTo(0, restoreY);
+      restoreY = null;
+    }
+  }
+  let restoreY = Number.isFinite(history.state?.detailScrollY) ? history.state.detailScrollY : null;
+  if (restoreY !== null) {
+    const { detailScrollY, ...rest } = history.state;
+    history.replaceState(Object.keys(rest).length ? rest : null, '');
   }
   window.scrollTo(0, 0);
   readDetail();

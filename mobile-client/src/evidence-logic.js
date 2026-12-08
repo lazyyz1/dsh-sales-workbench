@@ -5,7 +5,7 @@ export const evidenceSourceLabels = Object.freeze({ wecom_archive: '会话存档
 export const evidenceCoverageText = Object.freeze({
   covered: '已接入企微会话存档',
   partial: '只有截图或电话转写，记录可能不完整',
-  none: '还没有聊天记录，粘贴聊天或上传截图后会出现在这里',
+  none: '还没有聊天记录。上传的截图识别后会出现在这里；粘贴的聊天只用于当次提问，不会保存',
 });
 const evidenceTypeLabels = Object.freeze({ image: '[图片]', voice: '[语音]', video: '[视频]', file: '[文件]', link: '[链接]',
   emotion: '[表情]', location: '[位置]', card: '[名片]', miniprogram: '[小程序]' });
@@ -21,6 +21,11 @@ export function evidenceSide(direction) {
   return direction === 'incoming' ? 'customer' : direction === 'outgoing' ? 'sales' : 'unknown';
 }
 
+/** 只有企微客户（WECOM- 开头）有聊天记录和截图上传；其他客户（导入、本地）没有入口。与后端 isWeComCustomerId 一致。 */
+export function hasWeComEvidence(customerId) {
+  return typeof customerId === 'string' && /^WECOM-[a-f0-9]{24}$/.test(customerId);
+}
+
 export function evidencePath(customerId, cursor) {
   const query = new URLSearchParams({ limit: String(evidencePageSize) });
   if (cursor) query.set('cursor', cursor);
@@ -34,8 +39,15 @@ export function evidencePath(customerId, cursor) {
 export function createEvidenceList(request, customerId, signal) {
   const state = { messages: [], nextCursor: null, coverage: null, loaded: false, loading: false };
   const seen = new Set();
-  async function load() {
-    if (state.loading || (state.loaded && !state.nextCursor)) return state;
+  let inflight = null;
+  // 正在读时再次调用返回同一个 Promise：页面重绘后的新面板也能等到这次结果。
+  function load() {
+    if (inflight) return inflight;
+    if (state.loaded && !state.nextCursor) return Promise.resolve(state);
+    inflight = fetchPage().finally(() => { inflight = null; });
+    return inflight;
+  }
+  async function fetchPage() {
     state.loading = true;
     try {
       const page = await request(evidencePath(customerId, state.loaded ? state.nextCursor : null), { signal });

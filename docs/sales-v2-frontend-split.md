@@ -130,7 +130,7 @@
 
 | 页面 | 行为 |
 |---|---|
-| `/sales/m`、`/sales/m/` | 已登录时显示姓名和登出按钮；老板会话显示汇总占位。未登录时把原路径、查询串、片段放入登录页的 `next`。 |
+| `/sales/m`、`/sales/m/` | 已登录时显示姓名和登出按钮；老板会话显示汇总占位（F1 阶段，F7 起为销售汇总）。未登录时把原路径、查询串、片段放入登录页的 `next`。 |
 | `/sales/m/login?next=…` | 企微浏览器自动进入企微 OAuth；其他浏览器显示企微和老板飞书两个入口。`next` 限于站内手机路径，默认回首页。 |
 | `/sales/m/bind-feishu?ticket=…` | 引导员工用飞书确认身份，将 ticket 原值作为单个参数交给飞书绑定入口。缺票时提示重新从企微进入。 |
 | 其他手机路径 | 显示“页面不存在”和回首页按钮。 |
@@ -140,7 +140,10 @@
 ### 会话与错误
 
 - 同一 origin 的 `localStorage['dsh-sales-m:session']` 保存一条 JSON 记录，包含 `token, expiresAt, sessionKind, person: { id, name }`。时间单位为 Unix 毫秒，到达截止时间或记录损坏就清除。已打开的首页也在到期时返回登录页。API 通过 Authorization Bearer 传 token。主动登出调用 `POST /sales/m-api/auth/logout`，清除本机会话；服务端登出未确认时给出提示。
-- 401 的 `MOBILE_SESSION_*` 和 403 的员工、凭据、绑定、岗位、看板撤权会清会话并回到登录页，`next` 保留原页面。功能或数据范围受限（如 `MOBILE_SCOPE_FORBIDDEN`、`FORBIDDEN_SCOPE`）保留会话。换码失败留在错误页，由用户重新发起授权。
+- 401 的 `MOBILE_SESSION_*` 和 403 的员工、凭据、绑定、岗位、看板撤权会清会话并回到登录页，`next` 保留原页面。功能或数据范围受限（如 `MOBILE_SCOPE_FORBIDDEN`、`FORBIDDEN_SCOPE`）保留会话。
+- 换码失败留在错误页，由用户重新发起授权。交换码在请求前就从地址栏去掉，刷新不会重复提交；失败时不动已保存的会话（可能是另一个标签页用同一链接刚登录的）。换码期间忽略其他标签页的 `storage` 事件，避免中途取消已被服务端消费的换码。
+- 退出登录以 JSON 空体 `POST /auth/logout`（网关只接受 JSON 的 POST），并绑定本页所属会话的令牌：另一页已换成别的账号时只重绘，不撤销对方的令牌。
+- 浏览器禁用或收回本地存储时显示「无法保存登录状态」，不白屏；页面里的退出、问军师等动作遇到存储失效也换成这一页。
 - API 优先按 `code` 显示中文提示，无已知业务码时使用服务端 `error`。网络故障、默认 20 秒的请求超时和离开页面的取消分别处理。页面切换中止旧请求，避免旧响应覆盖当前页面。
 
 ### 与网关对齐
@@ -158,7 +161,7 @@
 | `/sales/m/`（兼容 `/sales/m`） | 客户列表。按等我回、已逾期、今天跟进、等客户、已结案展示五组及各组计数，支持搜索、阶段和评级筛选。 |
 | `/sales/m/c/:id` | 客户状态、最近 20 条动态、AI 建议及底部客户操作。客户不存在或不可见时提供回列表按钮。 |
 
-两个页面都沿用 F1 的登录入口。`boss_feishu` 显示老板汇总占位，直接打开客户详情也不会发起客户请求。
+两个页面都沿用 F1 的登录入口。`boss_feishu` 显示老板汇总占位（F2/F3 阶段，F7 起为销售汇总），直接打开客户详情也不会发起客户请求。
 
 - `bucket, stage, grade, q` 写入列表 URL。首次进入和更换筛选条件时，按服务端 `counts` 选择第一组非零待办，全零时选等我回。直接打开带分组的 URL 时保留该选择，包括数量为零的分组。
 - 首页请求省略 `asOf` 和 `cursor`。翻页使用相同筛选条件和服务端返回的 `asOf, nextCursor`。滚到底部或点“加载更多”均可翻页。下拉、点“刷新”及收到 `CURSOR_INVALID` 都从第一页重新读取。
@@ -179,9 +182,9 @@
 | 页面 | 入口与用途 |
 |---|---|
 | `/sales/m/c/:id/handoff` | 客户详情仅在 `terminalType === 'won'` 时显示“成交交接”。页面同时读取客户详情和交接历史。客户后续离开成交阶段，仍有读权限的销售可通过原地址查阅历史。 |
-| `/sales/m/moments` | 销售首页底部的“朋友圈文案”入口。打开页面只显示表单，点击生成才发请求。 |
+| `/sales/m/moments` | 销售首页的“朋友圈文案”入口（F4 阶段在底栏，现已移到列表工具行，见「功能入口」）。打开页面只显示表单，点击生成才发请求。 |
 
-两个页面沿用销售企微会话。老板飞书会话直接打开上述地址时显示老板首页占位。
+两个页面沿用销售企微会话。老板飞书会话直接打开上述地址时回到老板首页。
 
 ### 成交交接
 
@@ -235,14 +238,19 @@
 
 - **入口**：老板用飞书登录手机端（`boss_feishu` 会话）后，首页 `/sales/m/` 就是销售汇总；其他手机端路由一律回到首页。时间范围写在地址栏 `?range=week|month`，不带为今天。
 - **接口**：沿用 G2，`GET /api/boss-board/v1/departments/sales?range=today|week|month`，带手机端 `Authorization: Bearer dsh_m_…`，与 PC 老板看板同一口径（`boss:board` + `sales:board:read`，`personIds` 与团队范围取交集，红线条数另需 `quality:review`）。范围只接受 `today|week|month`，与 `sales-inbox/platform/boss-board.mjs` 一致，**不是** `7d/30d`（A 已确认 `7d/30d` 是笔误，两边都按 `today|week|month`）。
-- **v2 指标的数据来源**：`refactor/sales-v2` 的 `salesBoardProjection` 已能接收 `v2Signals`，但还没有调用方传入。A 的 2300b68（`sales-inbox/platform/boss-board-v2-signals.mjs`）负责产出数据并接线，合入后接口才返回 8 项 `v2_*` 指标和 `v2Summary`。在那之前页面显示旧看板指标，前端不用改。
-- **请求层**：`createApi({ base: '/api/boss-board/v1', revokeOn401: true })`。这个接口的 401（`UNAUTHORIZED` / `INVALID_BEARER`）一律清会话并回登录页；403 保留会话，显示「没有销售看板权限」。
+- **v2 指标的数据来源**：已接通。`refactor/sales-v2`（a81abac）的 `core/index.mjs` 用 `collectSalesBoardV2Signals`（`sales-inbox/platform/boss-board-v2-signals.mjs`）采集 `v2Signals` 并传入 `salesBoardProjection`，接口返回 8 项 `v2_*` 指标和 `v2Summary`。本分支已合入，`tests/mobile-boss.test.mjs` 用真实投影核对映射。
+- **请求层**：`createApi({ base: '/api/boss-board/v1', revokeOn401: true })`。
+  - 这个接口的 401（`UNAUTHORIZED` / `INVALID_BEARER`）一律清会话并回登录页。
+  - 403 分两种：`MOBILE_BOARD_FORBIDDEN`（看板撤权）与其他手机端撤权码一样清会话回登录页；`FORBIDDEN_SCOPE` 等范围受限保留会话，显示「没有销售看板权限」。
 - **显示**：
   - 指标卡优先显示 crmV2 指标，顺序为：需要立即联系、逾期跟进、待处置红线、风险企微账号、新增客户、客户单删数、客户单删率、跟进中 S/A。其中前四项与单删数大于 0 时标成提醒色，单删率按百分比显示。
-  - 接口还没有 `v2_*` 指标时（A 的 v2Summary 未合入），退回旧看板的新增线索、成交、付款、平均回复、S/A 重点。
+  - 接口没有 `v2_*` 指标时（未配置 crmV2 的环境），退回旧看板的新增线索、成交、付款、平均回复、S/A 重点。
   - 提醒列表未处理在前，按紧急、关注、提示排序；PC 上已标记处理的显示「已处理」并置灰。
   - 团队列表显示出勤、设备离线、新客、跟进、电话、日报状态。
-  - `status: delayed` 时顶部提示同步人数；`unconfigured` / `forbidden` 显示阻断说明和重试。
+  - `status: delayed` 且有 `watermark` 时顶部提示同步人数。
+  - **没有 `watermark`**：若成员、提醒都为空且指标全是 0 或空（投影读取失败的空快照），不显示数字，显示「销售数据暂不可用」、时间范围和重试；若有真实 CRM 指标、提醒或成员（只是人员采集还没有水位），照常显示并提示「人员数据还没开始同步」。
+  - `unconfigured` / `forbidden` 显示阻断说明和重试。
+  - 「更新时间」只取 `watermark`（不用请求时刻 `asOf`），按北京时间显示，手机在其他时区也一致。
 - **只读**：手机端不提供标记处理或下钻，页尾提示到电脑端处理。
 - **纯逻辑与测试**：`mobile-client/src/boss-logic.js`，`tests/mobile-boss.test.mjs`。
 
@@ -254,8 +262,10 @@
   - 「更早的记录」按 `nextCursor` 往前补，并保持当前阅读位置；同一条消息只显示一次，`nextCursor` 为 null 后不再显示按钮。
 - **显示**：
   - 每条消息下方标时间和来源（会话存档、截图识别、电话转写）。没有文字的图片、语音等显示类型占位。
-  - 覆盖状态取第一页：`covered` 已接入会话存档；`partial` 用橙色提示「只有截图或电话转写，记录可能不完整」；`none` 提示粘贴聊天或上传截图。
-- **状态保持**：编辑客户后详情重绘时，已加载的记录和展开状态保留，不重新拉取。读取失败时显示原因和「重试」，已加载的记录不受影响。
+  - 覆盖状态取第一页：`covered` 已接入会话存档；`partial` 用橙色提示「只有截图或电话转写，记录可能不完整」；`none` 提示上传的截图识别后会出现在这里，粘贴的聊天只用于当次提问、不会保存。
+- **状态保持**：编辑客户后详情重绘时，已加载的记录和展开状态保留，不重新拉取；加载中途重绘，结果画进新面板（共用同一次请求）。读取失败时显示原因和「重试」，已加载的记录不受影响。
+- **客户不可见**：读取返回 `CUSTOMER_NOT_FOUND` / `CUSTOMER_ACCESS_REVOKED` 时整页换成「客户不存在或无权查看」。这是本页的终止状态：打开的编辑框关闭，在途读取和保存取消，迟到的回调不再重绘旧资料。
+- **只对企微客户显示**：客户 ID 不是 `WECOM-` + 24 位十六进制（与后端 `isWeComCustomerId` 一致）时，不显示聊天记录。「问 AI 军师」仍显示，但军师页不出现选截图，只能粘贴聊天提问（截图和证据只挂企微客户，军师接口接受普通客户 ID）。
 - **纯逻辑与测试**：`mobile-client/src/evidence-logic.js`，`tests/mobile-evidence.test.mjs`。
 
 ## 功能入口（手机端）
@@ -273,5 +283,9 @@
 
 - 两种入口是同一个页面组件 `sidebarPage`：传 `customerId` 和 `back` 时走客户 ID，读 `GET /customers/:id`，页面顶部显示「回客户详情」。
 - 调用的接口与侧边栏相同（`/customers/:id/screenshots`、`/screenshots/confirm`、`/sidebar/coach`），权限同样要求 `sales_wecom` 会话。
-- 从详情进入时，路由记录 `fromCustomerDetail`，返回用 `history.back()`，保留详情页位置。
+- 从详情进入时，路由记录 `fromCustomerDetail`，返回用 `history.back()`；点击时把详情的滚动位置记在历史记录里，返回后回到原处。
+- 军师流里的 `error` 事件也可能是撤权（HTTP 已是 200）：收到即停止读流，不等服务端关流。会话级撤权码清会话回登录页（发流和比对用同一个令牌，只在它仍是当前会话时）；`CUSTOMER_ACCESS_REVOKED` / `CUSTOMER_NOT_FOUND` 终止本页（关闭复核框、停止上传和生成），只留说明。
+- 截图识别期间「问军师」不可点；截图对象不一致的确认框挂在 `body` 上，离开页面时一并关闭。
+- 军师流首字节前最多等 75 秒（服务端要先读客户、检索知识库），之后 40 秒没有任何数据（含心跳）判为断流。
+- 截图 MIME 为空时放行，由服务端按文件头识别；整包按「文件 + 每张 1 KB 分隔开销」计算，与服务端 30 MB 请求上限一致。
 - PC 销售插件（`sales-inbox/client.js`）不在方案 B 范围内，没有截图上传和朋友圈文案。

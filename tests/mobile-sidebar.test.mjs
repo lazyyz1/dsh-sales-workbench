@@ -138,7 +138,7 @@ test('流式请求：前置 JSON 错误、会话失效、主动停止、空闲�
   controller.abort();
   await assert.rejects(stopped, { code: 'PAGE_LEFT' });
 
-  const idle = createEventStream({ session: memorySession(), onInvalidSession() {}, fetchImpl: hanging, idleMs: 20 });
+  const idle = createEventStream({ session: memorySession(), onInvalidSession() {}, fetchImpl: hanging, idleMs: 20, firstByteMs: 20 });
   await assert.rejects(idle('/sidebar/coach', { json: {}, onChunk() {} }), { code: 'REQUEST_TIMEOUT' });
 });
 
