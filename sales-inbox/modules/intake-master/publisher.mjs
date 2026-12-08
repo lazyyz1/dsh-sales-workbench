@@ -1,4 +1,5 @@
 import { HARD_CONSTRAINTS } from '../shared/contracts.mjs';
+import { INTERNAL_TRANSFER_ADD_WAYS } from './store.mjs';
 
 const fields = new Map([['客户编号', 1], ['客户', 1], ['负责销售', 1], ['从哪来', 1], ['渠道来源', 1],
   ['加好友时间', 5], ['好友状态', 1], ['流失时间', 5]]);
@@ -109,6 +110,11 @@ export function createIntakePublisher({ store, createFeishuClient, hasLegacyNoti
         return client.authorized(path, { ...options, retryLimit: 0 });
       };
       if (row.kind === 'group_notice') {
+        const relation = p.followUserId ? store.getRelation?.(row.corp_id, row.external_userid, p.followUserId) : null;
+        if (!p.text && (INTERNAL_TRANSFER_ADD_WAYS.has(Number(p.addWay)) || INTERNAL_TRANSFER_ADD_WAYS.has(Number(relation?.add_way)))) {
+          store.cancelReceipt?.(key, generation, 'suppressed_internal_transfer_add_way');
+          return;
+        }
         const { data } = await feishu('/im/v1/messages?receive_id_type=chat_id', { method: 'POST', payload: {
           receive_id: row.target_key, msg_type: 'text', uuid: row.idempotency_uuid, content: JSON.stringify({ text: p.text ?? notice(p, id) }),
         } });

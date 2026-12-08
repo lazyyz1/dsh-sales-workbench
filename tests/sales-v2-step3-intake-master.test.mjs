@@ -1315,3 +1315,71 @@ test('pollCorp 遇到个别成员返回 84061 时按成员跳过且不误判 unk
   f.advance(1000);
   await assert.rejects(f.s.pollCorp(corp.corp_id), /other err/);
 });
+
+test('add_way=201/202 内部共享与管理员分配仍同步多维表，但抑制新客进线群通知', async t => {
+  // Case 1: pollCorp 扫描到 add_way=202, 201, 16 三个新客户
+  const f1 = fixture(t);
+  f1.api.get = async path => {
+    if (path.endsWith('/get_follow_user_list')) return { follow_user: ['seller'] };
+    if (path.endsWith('/list')) return { external_userid: ['ext202', 'ext201', 'ext16'] };
+    if (path === '/user/get') return { name: '小陈', main_department: 10 };
+    if (path === '/department/get') return { department: { name: '销售一部' } };
+    throw new Error('Unexpected WeCom API ' + path);
+  };
+  f1.api.detail = async externalId => ({
+    name: '客户-' + externalId,
+    follows: [{
+      userid: 'seller',
+      createtime: f1.now() / 1000,
+      add_way: externalId === 'ext202' ? 202 : externalId === 'ext201' ? 201 : 16,
+    }],
+  });
+
+  await f1.s.pollCorp(corp.corp_id);
+  await f1.drain();
+
+  assert.equal(f1.records.length, 3);
+  assert.deepEqual(
+    f1.records.map(r => [r.fields.客户, r.fields.从哪来]),
+    [
+      ['客户-ext202', '管理员/负责人分配'],
+      ['客户-ext201', '内部成员共享'],
+      ['客户-ext16', '获客链接'],
+    ],
+  );
+  assert.equal(f1.notices.length, 1);
+  assert.match(f1.notices[0].text, /客户-ext16/);
+
+  // Case 2: 带部门路由的回调 (needsEnrichment=true) 先挂起等待通知，enrich 后发现 add_way=202 时删除等待通知
+  const f2 = fixture(t);
+  f2.s.store.upsertCorp({ corpId: corp.corp_id, businessLineRoutesJson: { deptName: { 销售一部: 'oc_department' } } });
+  f2.api.detail = async externalId => ({
+    name: '转接客户',
+    follows: [{ userid: 'seller', createtime: f2.now() / 1000, add_way: 202 }],
+  });
+  f2.s.store.recordRelationEvent({
+    eventKey: 'evt-cb-202', corpId: corp.corp_id, externalId: 'cb202', followUserId: 'seller',
+    type: 'added', occurredAt: f2.now(), needsEnrichment: true, hasDepartmentRouting: true,
+  });
+  assert.equal(f2.rows().filter(r => r.kind === 'group_notice').length, 1);
+  await f2.enrich();
+  assert.equal(f2.rows().filter(r => r.kind === 'group_notice').length, 0);
+  await f2.drain();
+  assert.equal(f2.notices.length, 0);
+  assert.equal(f2.records.length, 1);
+  assert.equal(f2.records[0].fields.从哪来, '管理员/负责人分配');
+
+  // Case 3: 防御兜底 - 已在队列中的未发 group_notice，若账本/payload 为 add_way=202，drain 时取消且不调用飞书发消息
+  const f3 = fixture(t);
+  f3.record('evt-queued-202', 'added', { externalId: 'legacy202', addWay: 1 });
+  f3.db.prepare("UPDATE intake_ledger SET add_way=202 WHERE corp_id=? AND external_userid='legacy202' AND follow_userid='seller'")
+    .run(corp.corp_id);
+  const msgCallsBefore = f3.calls.filter(c => c.path.endsWith('/im/v1/messages')).length;
+  await f3.drain();
+  const msgCallsAfter = f3.calls.filter(c => c.path.endsWith('/im/v1/messages')).length;
+  assert.equal(msgCallsAfter, msgCallsBefore);
+  assert.equal(f3.notices.length, 0);
+  const queuedNotice = f3.rows().find(r => r.kind === 'group_notice' && r.external_userid === 'legacy202');
+  assert.equal(queuedNotice.status, 'cancelled');
+  assert.equal(queuedNotice.last_error, 'suppressed_internal_transfer_add_way');
+});
