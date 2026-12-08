@@ -140,3 +140,17 @@ test('截图校验：空 MIME 交给服务端识别，HEIC 拦下；整包按请
   // 开销按实际格式估算（每张约两百字节），离上限只差几 KB 的请求不再被误拦。
   assert.equal(screenshotSelectionError([file(10 * MB), file(10 * MB), file(10 * MB - 4096)]), null);
 });
+
+test('飞书内置浏览器识别：飞书、Lark 的手机与桌面 UA 为真，企微与普通浏览器为假', async () => {
+  const { inFeishuClient } = await import('../mobile-client/src/router.js');
+  for (const ua of [
+    'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Mobile/15E148 Lark/7.20.1 LarkLocale/zh_CN ChannelName/Feishu',
+    'Mozilla/5.0 (Linux; Android 14) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Mobile Safari/537.36 Lark/7.21.0 LarkLocale/zh_CN',
+    'Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0 Safari/537.36 Lark/7.20.5 Feishu/7.20.5',
+  ]) assert.equal(inFeishuClient(ua), true, ua);
+  for (const ua of [
+    'Mozilla/5.0 (iPhone) AppleWebKit/605.1.15 Mobile/15E148 wxwork/4.1.20 MicroMessenger/7.0.1',
+    'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120.0 Safari/537.36',
+    'Mozilla/5.0 Clarkson/1.0', '', undefined,
+  ]) assert.equal(inFeishuClient(ua), false, String(ua));
+});

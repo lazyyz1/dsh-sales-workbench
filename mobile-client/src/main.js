@@ -1,6 +1,6 @@
 import { createApi, createEventStream } from './api.js';
 import { createSession, exchangeCode, sessionKey } from './session.js';
-import { authStart, createRouter, homePath, loginPath, parseRoute, returnPath } from './router.js';
+import { authStart, createRouter, homePath, inFeishuClient, loginPath, parseRoute, returnPath } from './router.js';
 import { actionButton, actionLink, bottomBar, emptyState, loading, toast, topBar } from './ui.js';
 import { customersPage } from './pages/customers.js';
 import { customerPage } from './pages/customer.js';
@@ -67,6 +67,15 @@ function startMobile() {
       }
       show(loading('正在打开企业微信登录…'));
       location.replace(wecom);
+    } else if (inFeishuClient(navigator.userAgent)) {
+      // 飞书内置浏览器里只会是老板看汇总：直接走飞书授权，免去手点按钮。
+      const feishu = authStart('feishu', next);
+      if (loggedOut) {
+        show(emptyState('已退出登录', '如需继续使用，请重新用飞书登录。'), actionLink('重新用飞书登录', feishu, true));
+        return;
+      }
+      show(loading('正在打开飞书登录…'));
+      location.replace(feishu);
     } else {
       show(emptyState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '请在企业微信中打开'),
         actionLink('企业微信登录', wecom, true), actionLink('老板用飞书登录', authStart('feishu', next)));

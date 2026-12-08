@@ -1,6 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, resolve } from 'node:path';
 import { validateFeishuOAuth } from './core/feishu-oauth.mjs';
+import { callbackUrl } from './modules/auth/mobile-auth-routes.mjs';
 import { readSalesGateway } from './sales-team-gateway.mjs';
 import { validClockTime } from './business-clock.mjs';
 import { readWorkJournalTarget } from '../company/shared/work-journal-target.mjs';
@@ -38,6 +39,15 @@ export function readServiceConfig(file, processEnv = process.env) {
     delete reverse.authSecretEnv;
   }
   if (config.gateway && !readSalesGateway(config.gateway)) throw new Error('团队入口或反向代理配置无效');
+  if (config.mobileFeishu !== undefined) {
+    const mobile = config.mobileFeishu;
+    if (!mobile || typeof mobile !== 'object' || Array.isArray(mobile) || Object.keys(mobile).some(key => key !== 'redirect')) {
+      throw new Error('mobileFeishu 须为只含 redirect 字段的对象');
+    }
+    const redirect = callbackUrl(mobile.redirect);
+    if (!redirect) throw new Error('mobileFeishu.redirect 须为 HTTPS 的 /sales/m-api/auth/feishu/callback 地址，且不能带查询、片段或用户信息');
+    if (config.gateway && redirect.origin !== config.gateway.origin) throw new Error('手机飞书回调与团队入口必须使用同一源');
+  }
   if (config.feishuOAuth) {
     const oauth = config.feishuOAuth;
     if (oauth.appSecretEnv) {

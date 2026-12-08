@@ -65,3 +65,8 @@ export function createRouter(render) {
   });
   return navigate;
 }
+
+/** 飞书或 Lark 客户端内置浏览器：UA 带 `Lark/版本` 或 `Feishu/版本`。 */
+export function inFeishuClient(userAgent) {
+  return /\b(?:Lark|Feishu)\/\d/i.test(userAgent || '');
+}

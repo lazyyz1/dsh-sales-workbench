@@ -237,6 +237,7 @@
 ## F7 实现说明（老板手机端汇总）
 
 - **入口**：老板用飞书登录手机端（`boss_feishu` 会话）后，首页 `/sales/m/` 就是销售汇总；其他手机端路由一律回到首页。时间范围写在地址栏 `?range=week|month`，不带为今天。
+- **飞书内自动登录**：飞书或 Lark 内置浏览器（UA 带 `Lark/版本` 或 `Feishu/版本`）打开登录页时，直接跳到 `auth/feishu/start?purpose=boss`，不需要手点按钮。主动退出后不再自动跳转，改为显示「重新用飞书登录」。后端用 `core.json` 的 `mobileFeishu.redirect` 单独配置手机回调，PC 继续扫码。
 - **接口**：沿用 G2，`GET /api/boss-board/v1/departments/sales?range=today|week|month`，带手机端 `Authorization: Bearer dsh_m_…`，与 PC 老板看板同一口径（`boss:board` + `sales:board:read`，`personIds` 与团队范围取交集，红线条数另需 `quality:review`）。范围只接受 `today|week|month`，与 `sales-inbox/platform/boss-board.mjs` 一致，**不是** `7d/30d`（A 已确认 `7d/30d` 是笔误，两边都按 `today|week|month`）。
 - **v2 指标的数据来源**：已接通。`refactor/sales-v2`（a81abac）的 `core/index.mjs` 用 `collectSalesBoardV2Signals`（`sales-inbox/platform/boss-board-v2-signals.mjs`）采集 `v2Signals` 并传入 `salesBoardProjection`，接口返回 8 项 `v2_*` 指标和 `v2Summary`。本分支已合入，`tests/mobile-boss.test.mjs` 用真实投影核对映射。
 - **请求层**：`createApi({ base: '/api/boss-board/v1', revokeOn401: true })`。

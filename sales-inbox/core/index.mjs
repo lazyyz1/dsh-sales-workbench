@@ -861,7 +861,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     accounts.directory?.get(row.personId)?.wecomAccounts.some(account => account.userId === row.userId && account.corpId === row.corpId)), id => accounts.directory?.get(id)?.name);
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
   const officeApp = () => getApp() || (oauth && { id: oauth.appId, secret: oauth.appSecret });
-  const mobileLogin = createMobileAuthRoutes({ storage, accounts, companyIdentity, settings: oauth, getApp: officeApp, fetchImpl, now });
+  const mobileLogin = createMobileAuthRoutes({ storage, accounts, companyIdentity, getApp: officeApp, fetchImpl, now,
+    settings: { ...oauth, mobileRedirect: config.mobileFeishu?.redirect ?? oauth?.mobileRedirect } });
   const mobileTenant = () => companyIdentity()?.tenantKey;
   const mobileEvidence = createMobileEvidence({ storage, folder, tenantKey: mobileTenant, now, screenshotVlm: config.screenshotVlm,
     mobileAi: config.mobileAi, modelOptions, fetchImpl: rawFetch, ai, sandbox });

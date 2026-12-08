@@ -34,7 +34,7 @@
 
 ### 飞书配置和移动端鉴权
 
-在现有 `feishuOAuth` 配置中增加 `mobileRedirect`，例如 `https://sales.example.com/sales/m-api/auth/feishu/callback`。它必须使用 HTTPS，路径为表中的 callback，且不带查询、片段或用户信息。将该地址登记到飞书应用重定向白名单，并从同一公开主机发起登录。沿用现有网页登录 App ID、Secret 与公司 `tenantKey`。
+手机端优先读取 `core.json` 的 `mobileFeishu.redirect`，省略时沿用 `feishuOAuth.mobileRedirect`。只配置 `mobileFeishu.redirect` 时，PC 仍使用扫码登录。回调地址示例为 `https://sales.example.com/sales/m-api/auth/feishu/callback`。它必须使用 HTTPS，路径为表中的 callback，且不带查询、片段或用户信息。配置了 `gateway` 时，回调须与 `gateway.origin` 同源。将该地址登记到飞书应用重定向白名单，并从同一公开主机发起登录。手机端优先使用扫码登录应用的凭据，取不到时沿用 `feishuOAuth` 的 App ID 和 Secret，两种方式都使用公司的 `tenantKey`。
 
 每个 core 实例最多保留 64 个飞书流程，5 分钟到期自动清理，重启后须重新 start。网关需让同一流程的 start 和 callback 到达同一实例，并保留公开请求的协议和主机。流程 Cookie 为 `sales_mobile_feishu_flow`，属性为 `Path=/sales/m-api/auth/feishu; HttpOnly; SameSite=Lax`，HTTPS 请求附加 `Secure`。回调同时匹配 state 和 Cookie，并校验 S256 PKCE、应用、公司租户及已有员工身份。网络换取身份完成后才进入写事务。看板授权沿用任务 03 的 `sales:board:read` 判断。
 

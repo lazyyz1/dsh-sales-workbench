@@ -55,7 +55,7 @@ export function failure(status, code) {
   return response;
 }
 
-function callbackUrl(value) {
+export function callbackUrl(value) {
   const url = typeof value === 'string' && URL.parse(value);
   return url?.protocol === 'https:' && url.pathname === callbackPath && url.href.endsWith(callbackPath) &&
     !url.username && !url.password && !url.search && !url.hash ? url : null;
