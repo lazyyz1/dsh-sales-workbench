@@ -92,3 +92,25 @@ test('老板汇总走老板看板接口，带手机 Bearer；该接口 401 一�
   await assert.rejects(request('/customers'), { status: 401 });
   assert.deepEqual(stored, { token });
 });
+
+test('联调：真实 salesBoardProjection 的 v2 输出能完整映射成 8 张指标卡和提醒', async () => {
+  const { salesBoardProjection } = await import('../sales-inbox/platform/boss-board.mjs');
+  const args = { daily: { aggregate: () => ({ reports: [{ firstResponseSamples: [], activity: [],
+    preview: { totals: { wechatAdded: 7 }, coverage: {} } }], people: [], focus: [] }) },
+    collection: () => [], quality: () => [], scoped: id => id === 'seller', at: Date.parse('2026-12-08T04:00:00Z'), dates: ['2026-12-08'],
+    profile: { timezone: 'Asia/Shanghai', departmentName: '销售' }, reviewAllowed: true, customerDetails: true,
+    radar: () => ({ customers: [], pendingLogin: [], denied: [] }) };
+  const board = salesBoardProjection({ ...args, v2Signals: { newCustomers: 10, deletedByCustomer: 2, p0Urgent: 3, p1Overdue: 4,
+    saPipeline: 5, scopedToActor: true, redlineAlerts: [{ ownerId: 'seller', level: 'P0', status: 'open' }],
+    accountHealth: { riskyAccounts: 1, alerts: [{ status: 'danger', personId: 'seller' }] } } });
+  const tiles = bossTiles(board);
+  assert.deepEqual(tiles.map(tile => tile.id), bossV2MetricIds);
+  assert.deepEqual(Object.fromEntries(tiles.map(tile => [tile.id, tile.value + tile.unit])), {
+    v2_p0_urgent: '3位', v2_p1_overdue: '4位', v2_redline_open: '1条', v2_risky_accounts: '1个',
+    v2_new_customers: '10位', v2_deleted_by_customer: '2位', v2_single_delete_rate: '20%', v2_sa_pipeline: '5位' });
+  for (const tile of tiles) assert.match(tile.label, /[\u3400-\u9fff]/);
+  assert.equal(tiles.find(tile => tile.id === 'v2_p0_urgent').tone, 'danger');
+  const v2Alerts = bossAlerts(board).filter(alert => String(alert.id).startsWith('v2:'));
+  assert.deepEqual(v2Alerts.map(alert => alert.severity), ['danger', 'danger', 'warning']);
+  assert.ok(v2Alerts.every(alert => typeof alert.label === 'string' && alert.label));
+});
