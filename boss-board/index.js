@@ -39,6 +39,11 @@ function harnessProxy(request, { isHarnessManager = true } = {}, env = process.e
   base.search = incoming.search;
   // 管理身份也带上 cookie：独立服务要核对浏览器里是不是销售超级管理员
   const headers = { cookie: request.headers.get('cookie') || '', ...(isHarnessManager && { authorization: 'Bearer ' + token }) };
+  if (!isHarnessManager && incoming.pathname === bossBoardSalesApiPath && request.headers.has('authorization')) {
+    // The sales host validates this credential. Never replace it with the browser's PC session.
+    headers.authorization = request.headers.get('authorization');
+    delete headers.cookie;
+  }
   return fetch(base, { method: request.method, headers, redirect: 'error',
     signal: AbortSignal.timeout(10000) }).catch(() => jsonResponse(503, { error: '独立老板看板服务暂不可用' }));
 }
@@ -77,6 +82,11 @@ export function apply(ctx) {
       async handler(req, res) {
         try {
           const webReq = localRequest(req, protocol);
+          if (spec.path === bossBoardSalesApiPath && webReq.headers.has('authorization')) {
+            const result = !getHost() && process.env.DSH_SALES_CORE_URL
+              ? await harnessProxy(webReq, { isHarnessManager: false }) : await service.handleWeb(webReq);
+            return writeResponse(res, result, req.method);
+          }
           const isStatic = spec.path === '/boss-board' || spec.path === '/boss-board-static';
           const denied = isStatic ? undefined : bossConnection ? bossConnection.requestRejection(req) : 401;
           if (denied && !getHost() && process.env.DSH_SALES_CORE_URL) {

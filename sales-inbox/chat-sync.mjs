@@ -214,9 +214,16 @@ export function readConversation(conversationId, archiveHome = DEFAULT_ARCHIVE_H
 }
 
 /** 只触发一次采集，不做合并（归档页的「采集」按钮用）。 */
-export async function collectNow({ archiveHome = DEFAULT_ARCHIVE_HOME, fetchImpl = fetch, timeoutMs = 180000 } = {}) {
+export async function collectNow({ archiveHome = DEFAULT_ARCHIVE_HOME, fetchImpl = fetch, timeoutMs = 180000,
+  isCollectorEnabled = () => true } = {}) {
+  function assertEnabled() {
+    if (!isCollectorEnabled()) throw Object.assign(new Error('本机企微采集已停用'), { code: 'COLLECTOR_DISABLED', status: 409 });
+  }
+  assertEnabled();
   const serverStarted = await ensureServer(archiveHome, fetchImpl);
+  assertEnabled();
   const token = await readAccessToken(archiveHome);
+  assertEnabled();
   const stage = await runCollection(token, timeoutMs, fetchImpl);
   return { stage, serverStarted };
 }
@@ -373,13 +380,10 @@ function mergeIntoLeads(leads, archive) {
  * @returns {{matched:number, chatTotal:number, conversations:number, messages:number,
  *            serverStarted:boolean, stage:string, unmatched:string[]}}
  */
-export async function syncChats({ leads, archiveHome = DEFAULT_ARCHIVE_HOME, fetchImpl = fetch, timeoutMs = 180000, allowedSourceIds } = {}) {
+export async function syncChats({ leads, archiveHome = DEFAULT_ARCHIVE_HOME, fetchImpl = fetch, timeoutMs = 180000, allowedSourceIds, isCollectorEnabled = () => true } = {}) {
   if (!Array.isArray(leads)) throw new Error('syncChats 需要 leads 数组');
 
-  const { started } = await ensureServer(archiveHome, fetchImpl);
-  const token = await readAccessToken(archiveHome);
-
-  const progress = await runCollection(token, timeoutMs, fetchImpl);
+  const { serverStarted: { started }, stage: progress } = await collectNow({ archiveHome, fetchImpl, timeoutMs, isCollectorEnabled });
   const archive = readArchive(archiveHome, allowedSourceIds);
   const merged = mergeIntoLeads(leads, archive);
 

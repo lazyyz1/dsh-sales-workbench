@@ -69,9 +69,10 @@ export function createWeComCallback({ readConfig, enqueue, now = Date.now }) {
       if (!validWeComId(memberId) || (contact && !validWeComId(externalId)) ||
           !Number.isSafeInteger(occurred) || occurred <= 0) throw new RequestError(400, '企微事件资料有误');
       const id = createHash('sha256').update(JSON.stringify([corpId, xml.ChangeType, occurred, memberId,
-        externalId, xml.Source, xml.NewUserID, xml.FailReason])).digest('hex');
+        externalId, xml.Source, xml.NewUserID, xml.FailReason, ...(xml.State ? [xml.State] : [])])).digest('hex');
       enqueue({ id, corpId, type: xml.ChangeType, externalId, memberId, newMemberId: xml.NewUserID,
-        name: xml.Name, reason: xml.FailReason, occurred });
+        name: xml.Name, reason: xml.FailReason, occurred,
+        ...(xml.Source && { source: xml.Source }), ...(xml.State && { state: xml.State }) });
     }
     return response('success');
   };

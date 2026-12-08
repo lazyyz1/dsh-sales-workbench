@@ -12,6 +12,9 @@ const businessTime = new Intl.DateTimeFormat('zh-CN', {
 });
 const plain = value => String(value ?? '').replace(/[<>\r\n]/g, ' ').trim().slice(0, 90);
 
+export const newFriendNoticeKey = (chatId, customerId) =>
+  '3083-' + createHash('sha256').update(chatId + '|' + customerId).digest('hex').slice(0, 32);
+
 export function newFriendRecordLink(receipt, baseUrl, table) {
   if (!table || !/^rec[A-Za-z0-9_]+$/.test(receipt?.recordId || '')) return '';
   const base = URL.parse(baseUrl || '');
@@ -45,8 +48,8 @@ function formatNotice(lead, url) {
   ].join('\n');
 }
 
-export function createNewFriendNotices({ storage, readConfig, loadLeads, recordLink, send, route = () => '', ownerEligible = () => true,
-  now = Date.now, onError = () => {} }) {
+export function createNewFriendNotices({ storage, readConfig, loadLeads, recordLink, send, isManagedByIntakeMaster = () => false, route = () => '', ownerEligible = () => true,
+  readExternalNoticeReceipt = () => null, now = Date.now, onError = () => {} }) {
   const records = storage.doc(newFriendNoticeLedger);
   let running = false;
 
@@ -66,27 +69,43 @@ export function createNewFriendNotices({ storage, readConfig, loadLeads, recordL
       lead.feishuSync === '已同步' && Date.parse(lead.enteredAt) >= cutoff && Date.parse(imported?.at) >= cutoff;
   }
 
-  function claim(lead, chatId, url) {
+  function claim(lead, chatId, url, active) {
     return storage.transaction(() => {
-      const previous = records.get(lead.id);
+      if (isManagedByIntakeMaster(lead, { ...active, chatId })) return null;
+      let previous = records.get(lead.id);
       if (closed(previous?.status)) return null;
       const at = now();
-      if (previous && (previous.chatId !== chatId || at - previous.firstAttemptAt >= retryWindow)) {
+      const external = readExternalNoticeReceipt(lead, chatId);
+      if (external && ['sent', 'needs-review'].includes(external.status)) {
+        const { text: _, ...summary } = external;
+        records.set(lead.id, { ...summary, chatId });
+        return null;
+      }
+      if (external && ['sending', 'pending'].includes(external.status) &&
+          (!previous || previous.idempotencyKey === external.idempotencyKey)) {
+        const leaseUntil = external.status === 'sending' ? external.nextAttemptAt : 0;
+        previous = { ...external, ...previous, chatId, text: previous?.text || external.text,
+          firstAttemptAt: previous?.firstAttemptAt ?? external.firstAttemptAt,
+          attempts: Math.max(previous?.attempts || 0, external.attempts || 0),
+          nextAttemptAt: Math.max(previous?.nextAttemptAt || 0, leaseUntil || 0) };
+        if (previous.firstAttemptAt != null) records.set(lead.id, previous);
+      }
+      if (previous && (previous.chatId !== chatId || (previous.firstAttemptAt != null && at - previous.firstAttemptAt >= retryWindow))) {
         const { text: _, ...summary } = previous;
         records.set(lead.id, { ...summary, status: 'needs-review' });
         return null;
       }
-      if (previous?.nextAttemptAt > at) return null;
-      const idempotencyKey = '3083-' + createHash('sha256').update(chatId + '|' + lead.id).digest('hex').slice(0, 32);
-      const attempt = { ...(previous || { chatId, idempotencyKey, text: formatNotice(lead, url), firstAttemptAt: at }),
+      if (!url || previous?.nextAttemptAt > at) return null;
+      const attempt = { chatId, idempotencyKey: newFriendNoticeKey(chatId, lead.id), ...previous, firstAttemptAt: previous?.firstAttemptAt ?? at,
+        text: previous?.text || formatNotice(lead, url),
         status: 'sending', nextAttemptAt: at + retryDelay, attempts: (previous?.attempts || 0) + 1 };
       records.set(lead.id, attempt);
       return attempt;
     });
   }
 
-  async function deliver(lead, chatId, url) {
-    const attempt = claim(lead, chatId, url);
+  async function deliver(lead, chatId, url, active) {
+    const attempt = claim(lead, chatId, url, active);
     if (!attempt) return;
     try {
       const messageId = await send({ chatId, text: attempt.text, idempotencyKey: attempt.idempotencyKey });
@@ -112,9 +131,9 @@ export function createNewFriendNotices({ storage, readConfig, loadLeads, recordL
         if (!eligible(lead, active.cutoff) || closed(records.get(lead.id)?.status) || !ownerEligible(lead)) continue;
         const lineChat = route(lead);
         const chatId = validChatId(lineChat) ? lineChat : active.chatId;
-        if (!validChatId(chatId)) continue;
+        if (!validChatId(chatId) || isManagedByIntakeMaster(lead, { ...active, chatId })) continue;
         const url = recordLink(lead.id);
-        if (url) await deliver(lead, chatId, url);
+        await deliver(lead, chatId, url, active);
       }
     } finally { running = false; }
   }

@@ -1,0 +1,204 @@
+import { bossSalesPath } from '../../platform/boss-board.mjs';
+import { wecomEventPath } from '../../wecom-callback.mjs';
+import { validWeComId } from '../../wecom-leads.mjs';
+
+export { weComCustomerId, isWeComCustomerId, validWeComId } from '../../wecom-leads.mjs';
+
+export function normalizeBindingId(value) {
+  if (typeof value === 'string') return value.trim();
+  return Number.isSafeInteger(value) && value > 0 ? String(value) : '';
+}
+
+export function relationKey(corpId, externalId, followUserId) {
+  const parts = [corpId, externalId, followUserId];
+  if (!parts.every(validWeComId)) throw new TypeError('Invalid WeCom relation identifier');
+  return parts.join(':'); // validWeComId excludes the separator.
+}
+
+export const MOBILE_BASE_PATH = '/sales/m';
+export const MOBILE_API_PREFIX = '/sales/m-api';
+export const MOBILE_TOKEN_PREFIX = 'dsh_m_';
+export const MOBILE_BEARER_PATTERN = Object.freeze(/^Bearer dsh_m_[A-Za-z0-9_-]{32,128}$/i);
+export const SESSION_KINDS = Object.freeze({ SALES_WECOM: 'sales_wecom', BOSS_FEISHU: 'boss_feishu' });
+export const MOBILE_ERROR_CODES = Object.freeze({
+  UNAUTHORIZED: 'UNAUTHORIZED',
+  SESSION_REVOKED: 'SESSION_REVOKED',
+  BINDING_REQUIRED: 'BINDING_REQUIRED',
+  BINDING_UNVERIFIED: 'BINDING_UNVERIFIED',
+  FORBIDDEN_SCOPE: 'FORBIDDEN_SCOPE',
+  VERSION_CONFLICT: 'VERSION_CONFLICT',
+  PAYLOAD_TOO_LARGE: 'PAYLOAD_TOO_LARGE',
+  BODY_TOO_LARGE: 'BODY_TOO_LARGE',
+  SCREENSHOT_MISMATCH: 'SCREENSHOT_MISMATCH',
+  EVIDENCE_REVOKED: 'EVIDENCE_REVOKED',
+  ALREADY_RESOLVED: 'ALREADY_RESOLVED',
+  EXCHANGE_CODE_INVALID: 'EXCHANGE_CODE_INVALID',
+  BIND_IDENTITY_INVALID: 'BIND_IDENTITY_INVALID',
+  BIND_TICKET_INVALID: 'BIND_TICKET_INVALID',
+  MOBILE_SESSION_ARGUMENT: 'MOBILE_SESSION_ARGUMENT',
+  MOBILE_SESSION_INVALID: 'MOBILE_SESSION_INVALID',
+  MOBILE_SESSION_EXPIRED: 'MOBILE_SESSION_EXPIRED',
+  MOBILE_SESSION_KIND_FORBIDDEN: 'MOBILE_SESSION_KIND_FORBIDDEN',
+  MOBILE_PERSON_INACTIVE: 'MOBILE_PERSON_INACTIVE',
+  MOBILE_SALES_REVOKED: 'MOBILE_SALES_REVOKED',
+  MOBILE_CREDENTIAL_REVOKED: 'MOBILE_CREDENTIAL_REVOKED',
+  MOBILE_BINDING_REVOKED: 'MOBILE_BINDING_REVOKED',
+  MOBILE_BOARD_FORBIDDEN: 'MOBILE_BOARD_FORBIDDEN',
+  MOBILE_ACCESS_REVOKED: 'MOBILE_ACCESS_REVOKED',
+  MOBILE_SCOPE_FORBIDDEN: 'MOBILE_SCOPE_FORBIDDEN',
+  INVALID_ARGUMENT: 'INVALID_ARGUMENT',
+  CURSOR_INVALID: 'CURSOR_INVALID',
+  CUSTOMER_NOT_FOUND: 'CUSTOMER_NOT_FOUND',
+  METHOD_NOT_ALLOWED: 'METHOD_NOT_ALLOWED',
+  CRM_NOT_MIGRATED: 'CRM_NOT_MIGRATED',
+  DEAL_REQUIRED: 'DEAL_REQUIRED',
+  CONTACT_RESTRICTED: 'CONTACT_RESTRICTED',
+  NO_SUGGESTION: 'NO_SUGGESTION',
+  SUGGESTION_CHANGED: 'SUGGESTION_CHANGED',
+  NOT_WON: 'NOT_WON',
+  BATCH_NOT_CONFIRMED: 'BATCH_NOT_CONFIRMED',
+  SANDBOX_BLOCKED: 'SANDBOX_BLOCKED',
+  AI_DISABLED: 'AI_DISABLED',
+  AI_QUOTA_EXCEEDED: 'AI_QUOTA_EXCEEDED',
+  AI_TIMEOUT: 'AI_TIMEOUT',
+  AI_OUTPUT_INVALID: 'AI_OUTPUT_INVALID',
+  AI_UPSTREAM_ERROR: 'AI_UPSTREAM_ERROR',
+  MODEL_LIMIT: 'MODEL_LIMIT',
+  MODEL_PAUSED: 'MODEL_PAUSED',
+  CLIENT_DISCONNECTED: 'CLIENT_DISCONNECTED',
+  CUSTOMER_ACCESS_REVOKED: 'CUSTOMER_ACCESS_REVOKED',
+});
+export const CRM_V2_EXTRA_FIELDS = Object.freeze(['schema', 'terminalAt', 'gradeLastCustomerAt', 'contactRestrictionReason']);
+
+const minute = 60 * 1000;
+const day = 24 * 60 * minute;
+export const HARD_CONSTRAINTS = Object.freeze({ feishuIdempotencyWindowMs: 55 * minute });
+export const DEFAULT_LIMITS = Object.freeze({
+  screenshotMaxBytes: 10 * 1024 * 1024,
+  screenshotMaxCount: 9,
+  screenshotRequestMaxBytes: 30 * 1024 * 1024,
+  screenshotMimeTypes: Object.freeze(['image/jpeg', 'image/png', 'image/webp']),
+  screenshotRetentionDays: 30,
+  pasteMaxChars: 6000,
+  customerJsonMaxBytes: 16 * 1024,
+  handoffJsonMaxBytes: 32 * 1024,
+  momentsJsonMaxBytes: 16 * 1024,
+  coachJsonMaxBytes: 64 * 1024,
+  mobileTokenTtlMs: 12 * 60 * minute,
+  exchangeCodeTtlMs: minute,
+  bindTicketTtlMs: minute,
+  sseTimeoutMs: 75 * 1000,
+  pollIntervalMs: minute,
+  newAccountAgeDays: 30,
+  newAccountDailyLimit: 20,
+  matureAccountHourlyLimit: 20,
+  matureAccountDailyLimit: 80,
+  singleDeleteRate: 0.15,
+  singleDeleteMinCount: 5,
+  customerPageSize: 20,
+  customerMaxPageSize: 50,
+  evidencePageSize: 50,
+  evidenceMaxPageSize: 200,
+  coachDailyLimitPerPerson: 30,
+});
+
+const mobile = path => MOBILE_API_PREFIX + path;
+const customer = mobile('/customers/:id');
+const route = (method, path, auth, options) => Object.freeze({ method, path, auth, ...options });
+const group = (id, owner, ...routes) => Object.freeze({ id, owner, routes: Object.freeze(routes) });
+const sales = SESSION_KINDS.SALES_WECOM;
+
+// Each group corresponds to one numbered V3 interface. Auth belongs to the individual operation.
+export const API_CONTRACTS = Object.freeze([
+  group('intakeEvents', 'A', route('GET', '/internal/intake/events', 'internal_service')),
+  group('wecomCallback', 'A',
+    route('GET', wecomEventPath, 'wecom_signature'), route('POST', wecomEventPath, 'wecom_signature'),
+    route('GET', wecomEventPath + '/:corpId', 'wecom_signature'), route('POST', wecomEventPath + '/:corpId', 'wecom_signature')),
+  group('wecomOAuth', 'A+B',
+    route('GET', mobile('/auth/wecom/start'), 'public'), route('GET', mobile('/auth/wecom/callback'), 'wecom_oauth_state')),
+  group('feishuOAuth', 'B',
+    route('GET', mobile('/auth/feishu/start'), 'public'), route('GET', mobile('/auth/feishu/callback'), 'feishu_oauth_state')),
+  group('mobileSession', 'B',
+    route('POST', mobile('/auth/exchange'), 'exchange_code'), route('POST', mobile('/auth/logout'), 'mobile_bearer')),
+  group('wecomJsSdk', 'A', route('GET', mobile('/wecom/jssdk-sign'), sales)),
+  group('customers', 'B', route('GET', mobile('/customers'), sales)),
+  group('customerDetail', 'B', route('GET', mobile('/customers/by-external'), sales), route('GET', customer, sales)),
+  group('crm', 'B',
+    route('POST', customer + '/crm', sales),
+    route('POST', customer + '/crm/suggestion', sales),
+    route('POST', customer + '/deals', sales)),
+  group('evidence', 'A', route('GET', customer + '/evidence', sales)),
+  group('screenshots', 'A', route('POST', customer + '/screenshots', sales), route('POST', customer + '/screenshots/confirm', sales)),
+  group('bossSales', 'A+B', route('GET', bossSalesPath, 'cookie_or_mobile_bearer')),
+  group('redline', 'A+B', route('GET', mobile('/redline/alerts'), 'mobile_bearer'), route('POST', mobile('/redline/alerts/:id/resolve'), 'mobile_bearer')),
+  group('sidebarCoach', 'B', route('POST', mobile('/sidebar/coach'), sales, { responseType: 'text/event-stream' })),
+  group('handoffsAndMoments', 'B',
+    route('POST', customer + '/handoffs', sales), route('GET', customer + '/handoffs', sales),
+    route('POST', mobile('/moments/draft'), sales)),
+]);
+
+export const INTAKE_EVENT_TYPES = Object.freeze([
+  'added', 're_added', 'deleted_by_customer', 'deleted_by_staff', 'transfer_deleted', 'owner_changed', 'transfer_fail', 'profile_updated',
+]);
+export const WECOM_DELETE_TRANSFER_SOURCE = 'DELETE_BY_TRANSFER';
+export const FRIEND_STATUSES = Object.freeze(['active', 'deleted_by_customer', 'deleted_by_staff', 'transferred', 'unknown_missing']);
+export const PUBLISH_STATUSES = Object.freeze(['pending', 'sent', 'needs-review']);
+
+// Accept epoch milliseconds, UTC calendar dates and ISO timestamps with explicit offsets.
+// Checking the calendar day also rejects dates Date.parse would roll into the next month.
+function timestampMs(value) {
+  if (Number.isSafeInteger(value)) return new Date(value).getTime();
+  if (typeof value !== 'string' ||
+      !/^\d{4}-\d{2}-\d{2}(?:T(?:[01]\d|2[0-3]):[0-5]\d(?::[0-5]\d(?:\.\d+)?)?(?:Z|[+-]\d{2}:\d{2}))?$/.test(value)) return NaN;
+  const date = value.slice(0, 10);
+  const midnight = new Date(date);
+  if (!Number.isFinite(midnight.getTime()) || !midnight.toISOString().startsWith(date)) return NaN;
+  return Date.parse(value);
+}
+
+const positiveInteger = value => Number.isSafeInteger(value) && value > 0;
+const intakeFields = ['seq', 'eventKey', 'corpId', 'externalId', 'followUserId', 'relationEpoch', 'type', 'occurredAt'];
+
+// Predicate for an appended M1 event. The raw WeCom Source is carried as source.
+export function validateIntakeEvent(event, { allowUnknownMetadata = false } = {}) {
+  if (!event || typeof event !== 'object' || Array.isArray(event) || !intakeFields.every(key => Object.hasOwn(event, key))) return false;
+  const { seq, eventKey, corpId, externalId, followUserId, relationEpoch, type, occurredAt, source } = event;
+  return positiveInteger(seq) && typeof eventKey === 'string' && eventKey.trim().length > 0 &&
+    [corpId, externalId, followUserId].every(validWeComId) && positiveInteger(relationEpoch) &&
+    (INTAKE_EVENT_TYPES.includes(type) || (allowUnknownMetadata && event.stateChanged === false &&
+      typeof type === 'string' && type.trim().length > 0)) && Number.isFinite(timestampMs(occurredAt)) &&
+    (type === 'transfer_deleted') === (source === WECOM_DELETE_TRANSFER_SOURCE);
+}
+
+export const CRM_V2_SCHEMA_VERSION = 2;
+export const CRM_STAGES = Object.freeze(['new', 'contacting', 'proposal', 'appointed', 'won', 'sleeping', 'lost']);
+export const TERMINAL_TYPES = Object.freeze(['won', 'sleeping', 'lost']);
+export const TERMINAL_REASONS = Object.freeze(['明确拒绝', '预算不符', '同行广告', '客户单删', '销售删除', '其他']);
+export const SABC_GRADES = Object.freeze(['S', 'A', 'B', 'C', 'pending']);
+export const GRADE_SOURCES = Object.freeze(['ai', 'manual', 'rule']);
+export const ACTION_BUCKETS = Object.freeze(['P0_URGENT', 'P1_OVERDUE', 'P1_DUE', 'P2_WAITING', 'P3_CLOSED']);
+export const EVIDENCE_SOURCES = Object.freeze(['screenshot_vlm', 'phone_asr', 'wecom_archive']);
+export const EVIDENCE_COVERAGE = Object.freeze(['covered', 'partial', 'none']);
+export const REDLINE_LEVELS = Object.freeze(['P0', 'P1', 'P2']);
+export const REDLINE_ACTIONS = Object.freeze(['confirm', 'dismiss', 'remediate']);
+
+export function isValidStageTerminal(stage, terminalType) {
+  return CRM_STAGES.includes(stage) && (TERMINAL_TYPES.includes(stage) ? terminalType === stage : terminalType === null);
+}
+
+export function computeActionBucket({ crmV2, firstContacted, latestEvidence, nowMs, todayEndMs }) {
+  const { terminalType, wakeAt, nextFollowAt } = crmV2;
+  if (terminalType === 'won' || terminalType === 'lost') return 'P3_CLOSED';
+  if (terminalType === 'sleeping') {
+    const wake = timestampMs(wakeAt);
+    if (!Number.isFinite(wake) || wake > todayEndMs) return 'P3_CLOSED';
+    return wake < nowMs ? 'P1_OVERDUE' : 'P1_DUE';
+  }
+  const incoming = latestEvidence?.direction === 'incoming' && latestEvidence.revokedAt == null &&
+    !latestEvidence.revoked && latestEvidence.status !== 'revoked';
+  if (!firstContacted || incoming) return 'P0_URGENT';
+  const next = timestampMs(nextFollowAt);
+  if (next < nowMs) return 'P1_OVERDUE';
+  if (next <= todayEndMs) return 'P1_DUE';
+  return 'P2_WAITING';
+}

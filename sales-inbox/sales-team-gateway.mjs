@@ -4,14 +4,78 @@ import { createServer as createHttpsServer } from 'node:https';
 import { readFileSync } from 'node:fs';
 import { BlockList, isIP } from 'node:net';
 import { gzipSync } from 'node:zlib';
-import { Readable } from 'node:stream';
-import { pipeline } from 'node:stream/promises';
+import { Readable, Transform } from 'node:stream';
+import { finished, pipeline } from 'node:stream/promises';
 import { uploadStream } from './node-http.mjs';
 import { recordingPath, recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
 import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
 import { acceptsGzip } from './core/http.mjs';
 import { feishuCallbackPath } from './core/feishu-oauth.mjs';
 import { publicHttpsOrigin, rateLimit, sanitizedHeaders, wecomReturnCsp, workbenchCsp } from './core/trusted-web.mjs';
+import { API_CONTRACTS, DEFAULT_LIMITS, MOBILE_API_PREFIX, MOBILE_BASE_PATH, MOBILE_BEARER_PATTERN } from './modules/shared/contracts.mjs';
+
+const mobilePage = path => path === MOBILE_BASE_PATH || path.startsWith(MOBILE_BASE_PATH + '/');
+const mobileApi = API_CONTRACTS.flatMap(group => group.routes)
+  .filter(route => route.path.startsWith(MOBILE_API_PREFIX + '/'))
+  .map(({ method, path }) => ({
+    method, path, matcher: new RegExp('^' + path.replace(':id', '[A-Za-z0-9_-]{1,128}') + '$'),
+  }));
+const coachPath = MOBILE_API_PREFIX + '/sidebar/coach';
+const screenshotRoute = MOBILE_API_PREFIX + '/customers/:id/screenshots';
+const oauthRoute = /^\/sales\/m-api\/auth\/(wecom|feishu)\/(?:start|callback)$/;
+const oauthOrigins = {
+  wecom: ['https://open.weixin.qq.com', 'https://login.work.weixin.qq.com'],
+  feishu: ['https://open.feishu.cn', 'https://accounts.feishu.cn'],
+};
+const mobileCsp = "default-src 'self'; script-src 'self' https://wwcdn.weixin.qq.com https://res.wx.qq.com; " +
+  "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; " +
+  "base-uri 'none'; object-src 'none'; frame-ancestors 'none'";
+
+function oauthLocation(location, provider, origin) {
+  if (!location || /[\\\s\x00-\x1f\x7f]/.test(location) || location.startsWith('//') ||
+      !(location.startsWith('/') || /^https:\/\//i.test(location))) return null;
+  const target = URL.parse(location, origin);
+  if (!target || target.protocol !== 'https:' || target.username || target.password) return null;
+  if (target.origin === origin && mobilePage(target.pathname)) return target.href;
+  return oauthOrigins[provider].includes(target.origin) ? target.href : null;
+}
+
+async function forwardScreenshot(req, controller, signal, forward) {
+  let received = 0;
+  const limitError = new Error('Screenshot request too large');
+  const limiter = new Transform({
+    transform(chunk, encoding, callback) {
+      received += chunk.length;
+      if (received > DEFAULT_LIMITS.screenshotRequestMaxBytes) {
+        controller.abort(limitError);
+        callback(limitError);
+      } else callback(null, chunk);
+    },
+  });
+  const stop = () => limiter.destroy(signal.reason);
+  const onError = error => limiter.destroy(error);
+  const completed = finished(limiter, { readable: false, cleanup: true });
+  signal.addEventListener('abort', stop, { once: true });
+  req.on('error', onError);
+  req.pipe(limiter);
+  try {
+    // Even an upstream that responds early cannot bypass the received-byte limit.
+    const [result] = await Promise.all([Promise.resolve().then(() => forward(limiter)).then(response => {
+      limiter.resume();
+      return response;
+    }), completed]);
+    return result;
+  } catch (error) {
+    if (controller.signal.reason === limitError) return null;
+    throw error;
+  } finally {
+    req.unpipe(limiter);
+    signal.removeEventListener('abort', stop);
+    req.off('error', onError);
+    limiter.destroy();
+    if (!req.complete) req.resume();
+  }
+}
 
 const salesPaths = new Map([
   ['/boss-board', ['GET', 'HEAD']],
@@ -149,9 +213,9 @@ function clientIp(req, config) {
   return peer;
 }
 
-const reply = (response, status, error) => {
+const reply = (response, status, error, code) => {
   response.writeHead(status, { ...responseHeaders, 'content-type': 'application/json; charset=utf-8' });
-  response.end(JSON.stringify({ error }));
+  response.end(JSON.stringify({ error, ...(code && { code }) }));
 };
 
 export function readSalesGateway(file) {
@@ -237,8 +301,12 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         return res.end();
       }
       const callbackEnabled = typeof allowFeishuCallback === 'function' ? allowFeishuCallback() : allowFeishuCallback;
+      const spa = mobilePage(url.pathname) && ['GET', 'HEAD'].includes(req.method);
+      const mobileRoute = url.pathname.startsWith(MOBILE_API_PREFIX + '/') &&
+        mobileApi.find(route => route.method === req.method && route.matcher.test(url.pathname));
+      const oauthProvider = oauthRoute.exec(url.pathname)?.[1];
       if (!(callbackEnabled && url.pathname === feishuCallbackPath && req.method === 'GET') &&
-          !salesPaths.get(url.pathname)?.includes(req.method)) return reply(res, 404, '找不到此操作');
+          !salesPaths.get(url.pathname)?.includes(req.method) && !spa && !mobileRoute) return reply(res, 404, '找不到此操作');
       if (req.headers['sec-fetch-site'] === 'cross-site' && req.method === 'POST') return reply(res, 403, '请在销售工作台内操作');
       const origin = req.headers.origin;
       if (req.method === 'POST' && origin !== config.origin.origin ||
@@ -251,22 +319,44 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       }
 
       const requestHeaders = new Headers();
-      const staticPath = url.pathname.startsWith('/sales/team-static/') || url.pathname.startsWith('/boss-board-static/');
+      const staticPath = url.pathname.startsWith('/sales/team-static/') ||
+        url.pathname.startsWith('/boss-board-static/') ||
+        url.pathname.startsWith(MOBILE_BASE_PATH + '/assets/');
       if (staticPath) {
         requestHeaders.set('accept-encoding', 'identity');
         if (req.headers['if-none-match']) requestHeaders.set('if-none-match', req.headers['if-none-match']);
       }
       const sessions = (req.headers.cookie || '').split(';').map(value => value.trim())
-        .filter(value => /^(sales_workbench|sales_feishu_flow)=[A-Za-z0-9_-]{32}$/.test(value));
-      if (url.pathname === '/sales/team-api/collector-device' && req.headers.authorization) {
-        requestHeaders.set('authorization', req.headers.authorization);
+        .filter(value => /^(sales_workbench|sales_feishu_flow)=[A-Za-z0-9_-]{32}$/.test(value) ||
+          oauthProvider && /^sales_mobile_oauth=[A-Za-z0-9_-]{1,256}$/.test(value) ||
+          oauthProvider === 'feishu' && /^sales_mobile_feishu_flow=[A-Za-z0-9_-]{1,256}$/.test(value));
+      const authorization = req.headers.authorization;
+      const mobileBearer = MOBILE_BEARER_PATTERN.test(authorization);
+      const salesBoard = url.pathname === bossSalesPath;
+      if (salesBoard && authorization !== undefined && !mobileBearer) {
+        return reply(res, 401, '移动端登录凭证无效', 'INVALID_BEARER');
       }
-      if (sessions.length) requestHeaders.set('cookie', sessions.join('; '));
+      const deviceAuth = url.pathname === '/sales/team-api/collector-device' && !mobileBearer;
+      if (authorization && (deviceAuth || mobileBearer && (mobileRoute || url.pathname === bossSalesPath))) {
+        requestHeaders.set('authorization', authorization);
+      }
+      if (sessions.length && !(salesBoard && mobileBearer)) requestHeaders.set('cookie', sessions.join('; '));
       const upload = url.pathname === recordingUploadPath;
+      const screenshot = mobileRoute?.path === screenshotRoute;
+      const coach = url.pathname === coachPath;
       const media = url.pathname === recordingMediaPath;
       if (media && req.headers.range) requestHeaders.set('range', req.headers.range);
       let body;
-      if (upload) {
+      if (screenshot) {
+        if (!/^multipart\/form-data(?:\s*;|$)/i.test(req.headers['content-type'] || '')) return reply(res, 415, '提交格式有误');
+        if (Number(req.headers['content-length']) > DEFAULT_LIMITS.screenshotRequestMaxBytes) {
+          res.shouldKeepAlive = false;
+          return reply(res, 413, '提交内容过长');
+        }
+        requestHeaders.set('content-type', req.headers['content-type']);
+        if (req.headers['content-length']) requestHeaders.set('content-length', req.headers['content-length']);
+        requestHeaders.set('origin', upstream);
+      } else if (upload) {
         for (const name of ['content-type', 'content-length', 'content-encoding', 'x-sales-recording-metadata']) {
           if (req.headers[name]) requestHeaders.set(name, req.headers[name]);
         }
@@ -276,25 +366,41 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         if (!req.headers['content-type']?.startsWith('application/json')) return reply(res, 415, '提交格式有误');
         requestHeaders.set('content-type', 'application/json');
         requestHeaders.set('origin', upstream);
-        const limit = url.pathname === recordingPath ? 1024 * 1024 :
-          /\/(chat|collector-device|customer-claims|local-wecom(?:-onboarding)?|business-profile)$/.test(url.pathname) ? 65536 : 10000;
-        if (Number(req.headers['content-length']) > limit) return reply(res, 413, '提交内容过长');
+        const limit = coach ? DEFAULT_LIMITS.coachJsonMaxBytes
+          : mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/handoffs' ? DEFAULT_LIMITS.handoffJsonMaxBytes
+          : mobileRoute?.path === MOBILE_API_PREFIX + '/moments/draft' ? DEFAULT_LIMITS.momentsJsonMaxBytes
+          : mobileRoute && (mobileRoute.path.startsWith(MOBILE_API_PREFIX + '/customers/:id/') || mobileRoute.path.startsWith(MOBILE_API_PREFIX + '/redline/'))
+            ? DEFAULT_LIMITS.customerJsonMaxBytes
+          : url.pathname === recordingPath ? 1024 * 1024
+          : /\/(chat|collector-device|customer-claims|local-wecom(?:-onboarding)?|business-profile)$/.test(url.pathname) ? 65536 : 10000;
+        const tooLargeCode = mobileRoute ? 'BODY_TOO_LARGE' : undefined;
+        if (Number(req.headers['content-length']) > limit) return reply(res, 413, '提交内容过长', tooLargeCode);
         const chunks = [];
         let size = 0;
         for await (const chunk of req) {
           size += chunk.length;
-          if (size > limit) return reply(res, 413, '提交内容过长');
+          if (size > limit) return reply(res, 413, '提交内容过长', tooLargeCode);
           chunks.push(chunk);
         }
         body = Buffer.concat(chunks);
       }
 
       const path = url.pathname + url.search;
-      const result = await fetchImpl(upstream + path, {
-        method: req.method === 'HEAD' && !media ? 'GET' : req.method, headers: requestHeaders, body,
-        ...(upload && { duplex: 'half' }),
-        redirect: 'manual', signal: AbortSignal.timeout(upload ? 150000 : 90000),
+      const controller = new AbortController();
+      res.on('close', () => { if (!res.writableEnded) controller.abort(); });
+      if (res.destroyed) return;
+      const timeout = coach ? DEFAULT_LIMITS.sseTimeoutMs : upload || screenshot ? 150000 : 90000;
+      const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(timeout)]);
+      const forward = requestBody => fetchImpl(upstream + path, {
+        method: req.method === 'HEAD' && !media && !spa ? 'GET' : req.method, headers: requestHeaders, body: requestBody,
+        ...((upload || screenshot) && { duplex: 'half' }),
+        redirect: 'manual', signal,
       }, { peer: ip, publicUrl: url });
+      const result = screenshot ? await forwardScreenshot(req, controller, signal, forward) : await forward(body);
+      if (!result && screenshot) {
+        res.shouldKeepAlive = false;
+        return reply(res, 413, '提交内容过长');
+      }
       if (upload && !req.complete) req.resume();
       if (isWecomReturn && result.status === 303) {
         const target = URL.parse(result.headers.get('location') || '');
@@ -304,10 +410,15 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
           return res.end();
         }
       }
-      if (result.status >= 300 && result.status < 400 && !(staticPath && result.status === 304)) {
+      let location;
+      if (oauthProvider && [302, 303].includes(result.status)) {
+        location = oauthLocation(result.headers.get('location'), oauthProvider, config.origin.origin);
+      }
+      if (!location && result.status >= 300 && result.status < 400 && !(staticPath && result.status === 304)) {
         return reply(res, 502, '销售工作台暂不可用');
       }
       const headers = { ...responseHeaders };
+      if (spa) headers['content-security-policy'] = mobileCsp;
       if (url.pathname === '/sales/team') headers['content-security-policy'] = workbenchCsp(callbackOrigin);
       if (url.pathname === '/boss-board') headers['content-security-policy'] = "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data:; connect-src 'self'; frame-ancestors 'none'";
       if (isWecomReturn) headers['content-security-policy'] = wecomReturnCsp(url.origin, config.origin.origin);
@@ -315,8 +426,24 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       if (contentType) headers['content-type'] = contentType;
       const disposition = result.headers.get('content-disposition');
       if (disposition && (media || url.pathname === '/sales/team-api/collector')) headers['content-disposition'] = disposition;
-      const cookies = result.headers.getSetCookie().filter(cookie => /^(sales_workbench|sales_feishu_flow)=/.test(cookie));
+      const cookies = result.headers.getSetCookie().filter(cookie => /^(sales_workbench|sales_feishu_flow)=/.test(cookie) ||
+        oauthProvider && cookie.startsWith('sales_mobile_oauth=') ||
+        oauthProvider === 'feishu' && cookie.startsWith('sales_mobile_feishu_flow='));
       if (cookies.length) headers['set-cookie'] = cookies.map(cookie => /;\s*secure\b/i.test(cookie) ? cookie : cookie + '; Secure');
+      if (location) {
+        res.writeHead(result.status, { ...headers, location });
+        await result.body?.cancel();
+        return res.end();
+      }
+      if (contentType?.toLowerCase().includes('text/event-stream')) {
+        headers['cache-control'] = 'no-cache, no-transform';
+        headers['x-accel-buffering'] = 'no';
+        res.writeHead(result.status, headers);
+        res.flushHeaders();
+        if (!result.body || req.method === 'HEAD') return res.end();
+        const streamSignal = coach ? signal : AbortSignal.any([signal, AbortSignal.timeout(DEFAULT_LIMITS.sseTimeoutMs)]);
+        return await pipeline(Readable.fromWeb(result.body), res, { signal: streamSignal });
+      }
       if (media) {
         for (const name of ['accept-ranges', 'content-range', 'content-length']) {
           if (result.headers.has(name)) headers[name] = result.headers.get(name);

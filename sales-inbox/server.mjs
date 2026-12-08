@@ -119,6 +119,7 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
     }
     if (pulseToken && isPulse(request)) return reply(403, { error: '此凭据仅可用于内部服务桥' });
     if (bossBoard && (trustedTeam ? bossWeb(path) : [bossBoardApiPath, bossBoardSalesApiPath].includes(path))) return bossBoard.handleWeb(request);
+    if (salesEnabled && !trustedTeam && path === '/internal/intake/directory-event') return core.handleIntakeDirectoryEvent(request);
     if (!trustedTeam && path === '/internal/office-session') {
       if (!isHarness(request)) return reply(401, { error: '需要 Harness 服务身份' });
       if (request.method !== 'GET') return reply(405, { error: '只允许读取' });

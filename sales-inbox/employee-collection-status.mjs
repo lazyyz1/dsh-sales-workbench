@@ -32,10 +32,12 @@ export function collectionFreshness(row, at, fallbackHours = defaultCollectionHo
     : row.lastSuccessAt >= window.start ? 'fresh' : 'waiting' };
 }
 
-export function createEmployeeCollectionStatus(folder, { now = Date.now, workPulseDevices } = {}) {
+export function createEmployeeCollectionStatus(folder, { now = Date.now, workPulseDevices, isCollectorEnabled = () => true } = {}) {
   const filename = join(folder, 'employee-collection.sqlite');
 
+  const disabled = () => json({ code: 'COLLECTOR_DISABLED', error: '本机企微采集已停用' }, 409);
   async function receive(request, actor) {
+    if (!isCollectorEnabled()) return disabled();
     if (!actor.tenant || !actor.employee || !actor.owner || hasAllScope(actor) || actor.owner === 'manager') {
       return json({ error: '请使用公司的销售账号上报' }, 403);
     }
@@ -52,6 +54,7 @@ export function createEmployeeCollectionStatus(folder, { now = Date.now, workPul
         (body.evidenceCutoffAt != null && !count(body.evidenceCutoffAt))) {
       return json({ error: '采集状态有误' }, 400);
     }
+    if (!isCollectorEnabled()) return disabled();
     const at = now();
     assertActorCurrent(actor);
     const db = new DatabaseSync(filename);

@@ -89,7 +89,8 @@ export function notificationFields(notify = {}, collector = {}) {
 export function createNotificationServices({ gradeOf, folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, getLead, firstResponse, followupResponse, peopleFor,
   includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now, deviceCollection = () => new Map(), workPulseDevices,
   timeoutAllowed = () => true, collectorCircuitAlerts = () => [], sandbox, readRating, groupTarget = (_, fallback) => fallback, mutes, bot = () => undefined }) {
-  const collectionStatus = createEmployeeCollectionStatus(folder, { now, workPulseDevices });
+  const collectionStatus = createEmployeeCollectionStatus(folder, { now, workPulseDevices,
+    isCollectorEnabled: () => readSyncConfig().collector?.enabled !== false });
   function collectionEmployees(includeAdmins = false) {
     return projectionValue([collectionEmployees, includeAdmins], () => readCollectionEmployees(includeAdmins));
   }

@@ -39,6 +39,8 @@ export const routeSpecs = [
   momentsRouteSpec,
   coachRouteSpec,
   local('/team-api', 'team', { kind: 'prefix', bodyLimit: 64000 }),
+  local('/m', 'team', { kind: 'prefix' }),
+  local('/m-api', 'team', { kind: 'prefix', bodyLimit: 65536 }),
   local('/team-static', 'team', { kind: 'prefix' }),
   ...[bossBoardPath, bossSalesPath].map(path => ({ path, methods: ['GET'], transport: 'web', access: 'team', kind: 'exact' })),
   local('/wecom-return', 'team'),
@@ -48,5 +50,6 @@ export const routeSpecs = [
 ];
 
 export function routeFor(path) {
-  return routeSpecs.find(route => path === route.path || route.kind === 'prefix' && path.startsWith(route.path + '/'));
+  const matches = route => path === route.path || route.kind === 'prefix' && path.startsWith(route.path + '/');
+  return routeSpecs.find(matches);
 }

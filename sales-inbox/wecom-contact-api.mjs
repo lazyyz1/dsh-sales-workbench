@@ -15,15 +15,21 @@ export function wecomRejectedIp(message) {
   const candidate = /\bfrom\s+ip\s*[:：]?\s*\[?([0-9a-f:.]+)\]?/i.exec(message || '')?.[1]?.replace(/\.$/, '');
   return isIP(candidate || '') ? candidate.toLowerCase() : undefined;
 }
-export const matchingClues = (contact, follow) => ({
-  name: contact.name, corpName: contact.corpName, remark: follow.remark, description: follow.description,
-  remark_corp_name: follow.remark_corp_name, remark_mobiles: follow.remark_mobiles, createtime: Number(follow.createtime) || null,
-});
+export function matchingClues(contact, follow) {
+  const state = typeof follow.state === 'string' && follow.state.trim();
+  return {
+    name: contact.name, corpName: contact.corpName, remark: follow.remark, description: follow.description,
+    remark_corp_name: follow.remark_corp_name, remark_mobiles: follow.remark_mobiles, createtime: Number(follow.createtime) || null,
+    ...(state && { state }),
+  };
+}
 
 export function contactImport(corpId, externalId, contact, first, ownerName, backfill = false) {
+  const clues = matchingClues(contact, first);
+  const { state } = clues;
   return { action: 'wecom-import', corpId, externalId, name: contact.name, memberId: first.userid, ownerName,
     enteredAt: new Date(Number(first.createtime) * 1000).toISOString(),
-    addWay: Number(first.add_way) || 0, backfill, matchingClues: matchingClues(contact, first) };
+    addWay: Number(first.add_way) || 0, backfill, matchingClues: clues, ...(state && { state }) };
 }
 
 export function createWeComContactApi({ corpId, secret, callGapMs = 120 }, { fetchImpl = fetch, sleep = wait, now = Date.now,

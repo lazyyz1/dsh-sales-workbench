@@ -113,7 +113,8 @@ const funnel = [
 ];
 const minuteValue = value => Math.round(value / 6000) / 10;
 
-export function salesBoardProjection({ daily, radar, collection, circuitAlerts, handledRadar, needsCollector, syncConfig, quality, profile, reviewAllowed, customerDetails, at, dates, scoped }) {
+export function salesBoardProjection({ daily, radar, collection, circuitAlerts, handledRadar, needsCollector, syncConfig, quality, profile, reviewAllowed, customerDetails, at, dates, scoped, v2Signals = null,
+  allowedPersonIds = v2Signals?.allowedPersonIds, allowedAccounts = v2Signals?.allowedAccounts }) {
   const collectorCfg = normalizeCollectorSettings(syncConfig);
   const { reports, people, focus } = daily.aggregate(dates, scoped);
   const todayKey = dateInTimezone(at, profile.timezone);
@@ -227,7 +228,60 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
   ];
   const delayed = activeCircuit.some(item => item.scope === 'global') || members.some(member => member.circuitOpen || member.freshness === 'stale') ||
     synced.length < current.length;
+  let v2Summary;
+  if (v2Signals) {
+    const persons = allowedPersonIds == null ? null : new Set(allowedPersonIds);
+    const accounts = allowedAccounts == null ? null : new Set([...allowedAccounts].map(pair =>
+      typeof pair === 'string' ? pair : pair.corpId + '\0' + pair.userid));
+    const scopedTotals = v2Signals.scopedToActor === true && persons?.size !== 0 && accounts?.size !== 0;
+    function inScope(row) {
+      const person = row.personId ?? row.ownerId;
+      if (persons && !persons.has(person)) return false;
+      if (!person && !scopedTotals) return false;
+      if (person && !scoped(person)) return false;
+      return !accounts || accounts.has(row.corpId + '\0' + row.userid);
+    }
+    // Global scalar totals cannot be apportioned after a scope is applied.
+    const breakdown = (v2Signals.perPerson ?? v2Signals.byPerson ?? v2Signals.records)?.filter(inScope);
+    const total = (key, scalar = v2Signals[key]) => breakdown
+      ? breakdown.reduce((sum, row) => sum + count(row[key]), 0) : scopedTotals ? count(scalar) : 0;
+    const redlines = reviewAllowed ? (v2Signals.redlineAlerts ?? []).filter(row =>
+      row.status === 'open' && scoped(row.ownerId ?? row.personId) && inScope(row)) : [];
+    const health = v2Signals.accountHealth;
+    const riskAccounts = health?.riskAccounts ?? v2Signals.riskAccounts;
+    const healthAlerts = (riskAccounts ?? health?.alerts ?? []).filter(row =>
+      (riskAccounts || row.status === 'warning' || row.status === 'danger') && inScope(row));
+    const added = total('newCustomers');
+    const deleted = total('deletedByCustomer');
+    v2Summary = { newCustomers: added, deletedByCustomer: deleted, singleDeleteRate: added ? deleted / added : null,
+      p0Urgent: total('p0Urgent'), p1Overdue: total('p1Overdue'), saPipeline: total('saPipeline'),
+      redlineOpen: !reviewAllowed ? 0 : v2Signals.redlineAlerts ? redlines.length : total('redlineOpen'),
+      riskyAccounts: riskAccounts || health?.alerts ? healthAlerts.length : total('riskyAccounts', health?.riskyAccounts) };
+    const rows = [
+      ['v2_new_customers', '新增客户', added, '位'],
+      ['v2_deleted_by_customer', '客户单删数', deleted, '位'],
+      ['v2_single_delete_rate', '客户单删率', v2Summary.singleDeleteRate, '比例'],
+      ['v2_p0_urgent', '需要立即联系', v2Summary.p0Urgent, '位'],
+      ['v2_p1_overdue', '逾期跟进', v2Summary.p1Overdue, '位'],
+      ['v2_sa_pipeline', '跟进中 S/A 客户', v2Summary.saPipeline, '位'],
+      ['v2_redline_open', '待处置红线', v2Summary.redlineOpen, '条'],
+      ['v2_risky_accounts', '风险企微账号', v2Summary.riskyAccounts, '个'],
+    ];
+    for (const [id, label, value, unit] of rows) {
+      const rate = id === 'v2_single_delete_rate';
+      metrics.push(metric(id, label, value, unit, rate ? added : value, rate ? '客户单删数 / 同期新增客户数' : label));
+    }
+    function signalAlert(kind, category, severity, amount, label) {
+      if (amount) decoratedAlerts.push({ id: 'v2:' + kind + ':' + todayKey, category, severity, count: amount, label });
+    }
+    signalAlert('redline', 'quality', 'danger', redlines.filter(row => row.level === 'P0').length, 'P0 红线待处置');
+    for (const severity of ['warning', 'danger']) {
+      signalAlert('account-' + severity, 'system', severity,
+        healthAlerts.filter(row => row.status === severity).length, '企微账号健康度告警');
+    }
+    signalAlert('overdue', 'people', 'warning', v2Summary.p1Overdue, '客户跟进已逾期');
+  }
   return { label: profile.departmentName, watermark, coverage: { observed: synced.length, expected: current.length,
     sources: latest?.preview.coverage || {} }, status: delayed ? 'delayed' : 'ok', metrics, alerts: decoratedAlerts, members,
-    ...(customerDetails && { focus }) };
+    ...(customerDetails && { focus }), ...(v2Summary && { v2Summary }) };
 }

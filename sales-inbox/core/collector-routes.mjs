@@ -1,11 +1,24 @@
 import { firstResponseTiming, trackedLead } from '../first-response.mjs';
 import { archiveNameConflicts, archiveScopeConflicts, checkArchiveAccount, confirmableArchiveAccount } from '../collector/account-check.mjs';
-import { collectAfterCutoff, collectorDeviceProtocolVersion, collectorProtocolVersion, normalInterval, normalizeCollectorSettings, obsoleteCollector, urgentInterval } from '../collector/protocol.mjs';
+import { collectAfterCutoff, collectorDeviceProtocolVersion, collectorProtocolVersion, disabledCollector, normalInterval, normalizeCollectorSettings, obsoleteCollector, urgentInterval } from '../collector/protocol.mjs';
 import { RequestError } from './request-error.mjs';
 import { wecomBindingStatus, wecomMismatchMessage } from '../people.mjs';
 import { requestPeer } from './trusted-web.mjs';
 
 const json = (body, status = 200) => Response.json(body, { status, headers: { 'cache-control': 'no-store' } });
+
+// v4 includes its idle counters alongside the breaker. Accept only its control envelope.
+const circuitReportFields = new Set(['action', 'state', 'collectorProtocolVersion', 'uploaded', 'pendingClaim',
+  'reviewRequired', 'pendingRepair', 'manualRunId', 'wecomVersion', 'circuitBreaker']);
+const breakerFields = new Set(['tripped', 'reported', 'resetSeq', 'reason', 'detail', 'wecomVersion', 'previousVersion', 'trippedAt']);
+function isCircuitAcknowledgement(body) {
+  const breaker = body.circuitBreaker;
+  return body.action === 'report' && body.state === 'circuit-open' && breaker?.tripped === true &&
+    (body.uploaded ?? 0) === 0 && (body.pendingClaim ?? 0) === 0 &&
+    Object.entries(body).every(([key, value]) => circuitReportFields.has(key) &&
+      (key === 'circuitBreaker' || value === null || typeof value !== 'object')) &&
+    Object.entries(breaker).every(([key, value]) => breakerFields.has(key) && typeof value !== 'object');
+}
 
 export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWeCom, readSyncConfig, firstResponse, firstBackfill, dailyCutoff, now }) {
   function collectorPolicyConfig() {
@@ -15,10 +28,12 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
   }
 
   function legacyReadRejection(tenant, version) {
+    const cfg = collectorPolicyConfig();
+    if (!cfg.enabled) return json(disabledCollector, 409);
     if (devices.globalBreakerFor(tenant)?.tripped) {
       return json({ code: 'CIRCUIT_OPEN', error: '公司已暂停企业微信采集' }, 409);
     }
-    if (collectorPolicyConfig().mode === 'daily_once' && version !== String(collectorDeviceProtocolVersion)) {
+    if (cfg.mode === 'daily_once' && version !== String(collectorDeviceProtocolVersion)) {
       return json(obsoleteCollector, 426);
     }
   }
@@ -45,6 +60,12 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
     if (body?.action === 'begin') return json(devices.begin(body, requestPeer(request)));
     if (body?.action === 'claim') return json(devices.claim(body));
     const auth = devices.authenticate(request.headers.get('authorization'));
+    if (['onboard', 'verify', 'report'].includes(body?.action) && !collectorPolicyConfig().enabled) {
+      if (isCircuitAcknowledgement(body)) {
+        return json({ ok: true, enabled: false, circuitOpen: true, circuitAcknowledged: true, disabled: true });
+      }
+      return json(disabledCollector, 409);
+    }
     const mismatch = wecomBindingStatus(auth.person) === 'mismatch';
     if (body?.action === 'onboard') {
       const { payload } = body;
@@ -69,6 +90,7 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
         firstBatch: policy?.firstState === 'collecting' ? firstBackfill.get(auth.row.tenant, auth.person.id, auth.row)?.id : undefined,
         assertCurrent() {
           const current = auth.actor.assertCurrent();
+          if (!collectorPolicyConfig().enabled) throw new RequestError(409, disabledCollector.error, disabledCollector);
           if (wecomBindingStatus(current.person) === 'mismatch') {
             throw new RequestError(403, wecomMismatchMessage, { code: 'ACCOUNT_MISMATCH' });
           }
@@ -90,9 +112,14 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
       (!lead.wecom.memberId || lead.wecom.memberId === auth.row.userId));
     if (body?.action === 'policy') {
       const cfg = collectorPolicyConfig();
-      const interval = intervalFor(leads());
+      const interval = cfg.enabled ? intervalFor(leads()) : normalInterval;
       const supported = body.collectorProtocolVersion === collectorDeviceProtocolVersion;
       const row = devices.heartbeat(auth, interval, supported, body.recoverIdle === true);
+      if (!cfg.enabled) {
+        // The deployed v4 scheduler checks circuitOpen before starting any kind of collection.
+        return json({ interval, enabled: false, backfill: false, circuitOpen: true,
+          circuitScope: 'company', circuitReason: disabledCollector.error, ...(body.circuitOpen === true && { circuitAcknowledged: true }) });
+      }
       const circuit = devices.circuitStatus(row.tenant, row);
       const first = firstBackfill?.policy({ ...auth, row });
       return json({
@@ -207,6 +234,7 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
     assertCurrent();
     if (body?.action === 'trust-device-account') {
       if (!isAdmin) throw new RequestError(403, '请使用管理员账号确认本机企微账号');
+      if (body.retry !== false && !collectorPolicyConfig().enabled) return json(disabledCollector, 409);
       const result = devices.trustDeviceAccount(person.id, body.id, { isAdmin, retry: body.retry !== false });
       return json({
         ...browserPayload(person, isAdmin),
@@ -217,6 +245,7 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
     }
     if (body?.action === 'approve-wecom-version') {
       if (!isAdmin) throw new RequestError(403, '请使用管理员账号放行企业微信版本');
+      if (body.retry !== false && !collectorPolicyConfig().enabled) return json(disabledCollector, 409);
       const result = devices.approveWeComVersion(person.id, body.version, {
         isAdmin, retry: body.retry !== false,
       });
@@ -229,6 +258,7 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
     }
     if (body?.action === 'reset-circuit') {
       if (!isAdmin) throw new RequestError(403, '请使用管理员账号解除采集熔断');
+      if (body.retry === true && !collectorPolicyConfig().enabled) return json(disabledCollector, 409);
       const result = devices.resetCircuitBreaker(person.id, body.id, {
         isAdmin, global: body.global === true, clearDevices: body.clearDevices === true, retry: body.retry === true,
       });
@@ -241,6 +271,7 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
     }
     if (body?.action === 'request-sync') {
       if (bindingRequired && !isAdmin) return bindingRequired();
+      if (!collectorPolicyConfig().enabled) return json(disabledCollector, 409);
       const manualCollection = devices.requestSync(person.id, body.id, { isAdmin, force: body.force === true });
       return json({ ...browserPayload(person, isAdmin), manualCollection }, 202);
     }

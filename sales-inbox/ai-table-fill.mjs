@@ -29,7 +29,7 @@ const stamp = at => { const n = Date.parse(at); return Number.isFinite(n) ? n : 
 const firstReplyText = response => !response ? '' : response.state === 'replied' ? (Number.isFinite(response.minutes) ? response.minutes + ' 分钟后回复' : '已回复') :
   response.state === 'waiting' ? '还没回复' : response.state === 'not-tracked' ? '不计时（下班后加的或老客户）' : '还没确认';
 
-export function createAiTableFill({ folder, load, analysis, readMessages, readRecordings = () => [], feishu, hasModel, now = Date.now, dateFor, timezoneClock, followupUrls = () => new Map(), firstResponses = () => new Map(), followStatusOf = () => null, deals = null,
+export function createAiTableFill({ folder, isManagedByIntakeMaster = () => false, load, analysis, readMessages, readRecordings = () => [], feishu, hasModel, now = Date.now, dateFor, timezoneClock, followupUrls = () => new Map(), firstResponses = () => new Map(), followStatusOf = () => null, deals = null,
   logger = console, deferred = () => false, settings = () => aiTableDefaults, gradeView = null }) {
   const statePath = join(folder, 'ai-table-fill.json');
   const readState = () => { try { return existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {}; } catch { return {}; } };
@@ -213,8 +213,14 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
       throw new Error('客户跟进总表缺少客户编号列');
     }
     if (stopped()) return 0;
+    const current = new Map(load().map(lead => [lead.id, lead]));
+    records = records.filter(record => {
+      const lead = current.get(record.id ?? record.fields.客户编号);
+      return lead && !isManagedByIntakeMaster(lead, config);
+    });
+    if (!records.length) return 0;
     const body = await app.authorized(`/bitable/v1/apps/${config.base}/tables/${config.table}/records/${action}`,
-      { method: 'POST', payload: { records: records.map(record => ({ ...record,
+      { method: 'POST', payload: { records: records.map(record => ({ ...(record.record_id && { record_id: record.record_id }),
         fields: Object.fromEntries(Object.entries(record.fields).map(([name, value]) => [aiTableColumn(config.fieldMap, name), value])
           .filter(([name]) => !columns || columns.has(name))),
       })) } });
@@ -255,6 +261,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
       try { responses = firstResponses(leads, through); } catch { /* 首响算不出来就先空着 */ }
       for (const lead of leads) {
         if (cancelled()) break;
+        if (isManagedByIntakeMaster(lead, config)) { report.skipped++; continue; }
         let messages = [];
         try { messages = readMessages(lead).filter(item => item.kind !== 'placeholder'); } catch { messages = []; }
         if (!messages.some(item => item.text?.trim()) &&
@@ -285,7 +292,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
       }
       const updates = [];
       await withRows(async () => {
-        if (cancelled()) return;
+        if (cancelled() || !prepared.length) return;
         const rows = await existingRows(app, config, cancelled);
         const creates = [];
         for (const { id, fields, updateOnly } of prepared) {
@@ -306,7 +313,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
             const lead = current.get(record.id);
             if (lead) Object.assign(record.fields, { 负责销售: clip(lead.owner?.name, 50), 移交记录: transferText(lead) });
           }
-          report.written += await writeBatch(app, config, 'batch_update', batch.map(({ record_id, fields }) => ({ record_id, fields })), cancelled);
+          report.written += await writeBatch(app, config, 'batch_update', batch, cancelled);
         });
       }
       report.finishedAt = new Date(now()).toISOString();
@@ -338,7 +345,8 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
       }
       if (now() < retryBasicsAt) return;
       const cancelled = guard(app, config, stopped);
-      const leads = onlyId ? load().filter(lead => lead.id === onlyId) : load();
+      const leads = load().filter(lead => (!onlyId || lead.id === onlyId) && !isManagedByIntakeMaster(lead, config));
+      if (!leads.length) return;
       const marks = new Map(leads.map(lead => [lead.id, ownerMark(lead)]));
       const moved = ownerMarks ? leads.filter(lead => ownerMarks.has(lead.id) && ownerMarks.get(lead.id) !== marks.get(lead.id)) : [];
       if (ownerMarks && recordIds.key === key && !moved.length && leads.every(lead =>
@@ -354,7 +362,7 @@ export function createAiTableFill({ folder, load, analysis, readMessages, readRe
         throw error;
       }
       if (cancelled()) return;
-      const ownerUpdates = moved.filter(lead => rows.has(lead.id)).map(lead => ({ record_id: rows.get(lead.id),
+      const ownerUpdates = moved.filter(lead => rows.has(lead.id)).map(lead => ({ id: lead.id, record_id: rows.get(lead.id),
         fields: { 负责销售: clip(lead.owner?.name, 50), 移交记录: transferText(lead) } }));
       for (let index = 0; index < ownerUpdates.length && !cancelled(); index += 100) {
         const batch = ownerUpdates.slice(index, index + 100);
