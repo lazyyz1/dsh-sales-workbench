@@ -1,5 +1,5 @@
 import { bucketLabels, bucketReasons, createCustomerList, dueText, filterParams, gradeLabels, readFilters, stageLabels } from '../customer-logic.js';
-import { actionButton, choiceSelect, element, emptyState } from '../ui.js';
+import { actionButton, actionLink, choiceSelect, element, emptyState } from '../ui.js';
 import { homePath } from '../router.js';
 
 function customerCard(card) {
@@ -170,6 +170,6 @@ export function customersPage({ request, signal, show, logout }) {
     if (touch && end.clientY - touch.clientY > 80 && Math.abs(end.clientX - touch.clientX) < 50 && window.scrollY <= 0) reset();
     touch = null;
   }, { passive: true });
-  show(main);
+  show(main, actionLink('朋友圈文案', homePath + 'moments'));
   reset(saved);
 }

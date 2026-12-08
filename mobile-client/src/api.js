@@ -8,7 +8,7 @@ export class MobileRequestError extends Error {
 }
 
 export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 20000 }) {
-  return async function request(path, { method = 'GET', json, authenticated = true, signal } = {}) {
+  return async function request(path, { method = 'GET', json, authenticated = true, signal, timeoutMs: deadline = timeoutMs } = {}) {
     const token = authenticated && session.read()?.token;
     const headers = new Headers({ accept: 'application/json' });
     if (token) headers.set('authorization', 'Bearer ' + token);
@@ -17,7 +17,7 @@ export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeou
     const leave = () => controller.abort('leave');
     if (signal?.aborted) leave();
     else signal?.addEventListener('abort', leave, { once: true });
-    const timer = setTimeout(() => controller.abort('timeout'), timeoutMs);
+    const timer = setTimeout(() => controller.abort('timeout'), deadline);
     try {
       const response = await fetchImpl('/sales/m-api' + path, {
         method, headers, body: JSON.stringify(json), signal: controller.signal, redirect: 'error',

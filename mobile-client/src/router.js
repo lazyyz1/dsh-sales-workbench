@@ -4,11 +4,13 @@ const routerBase = 'https://mobile.invalid';
 export function parseRoute(path) {
   const { pathname } = new URL(path, routerBase);
   if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}$/.test(pathname)) return 'customer';
+  if (/^\/sales\/m\/c\/[A-Za-z0-9_.-]{1,128}\/handoff$/.test(pathname)) return 'handoff';
   switch (pathname) {
     case '/sales/m':
     case homePath: return 'home';
     case homePath + 'login': return 'login';
     case homePath + 'bind-feishu': return 'bind';
+    case homePath + 'moments': return 'moments';
     default: return 'missing';
   }
 }
@@ -37,8 +39,13 @@ export function authStart(provider, value) {
 
 export function createRouter(render) {
   function navigate(path, replace = false) {
-    const fromCustomerList = !replace && parseRoute(location.pathname) === 'home' && parseRoute(path) === 'customer';
-    history[replace ? 'replaceState' : 'pushState'](fromCustomerList ? { fromCustomerList } : null, '', path);
+    const from = parseRoute(location.pathname), to = parseRoute(path);
+    let state = null;
+    if (!replace && from === 'home' && to === 'customer') state = { fromCustomerList: true };
+    if (!replace && ((from === 'home' && to === 'moments') || (from === 'customer' && path === location.pathname + '/handoff'))) {
+      state = { fromDraftParent: true };
+    }
+    history[replace ? 'replaceState' : 'pushState'](state, '', path);
     render();
   }
   window.addEventListener('popstate', render);

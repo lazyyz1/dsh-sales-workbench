@@ -1,5 +1,6 @@
 import { bucketLabels, bucketReasons, businessTimestamp, createCustomerDetail, customerErrorAction, endReasons, gradeLabels, planRestriction, stageLabels, tagCaption } from '../customer-logic.js';
-import { actionButton, element, emptyState, loading, toast } from '../ui.js';
+import { actionButton, actionLink, element, emptyState, loading, toast } from '../ui.js';
+import { homePath } from '../router.js';
 import { customerEditor, editorTitles } from './customer-forms.js';
 
 const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评级调整', 'queue-status': '跟进状态变更',
@@ -29,7 +30,7 @@ function statusCard(card) {
   return section;
 }
 
-function customerTimeline(events) {
+export function customerTimeline(events) {
   const section = element('section', undefined, 'detail-card');
   section.append(element('h2', '最近动态'));
   if (!events.length) section.append(element('p', '暂无动态'));
@@ -158,7 +159,8 @@ export function customerPage({ id, request, signal, show, back }) {
     }
     menu.append(group);
     if (restriction) menu.append(element('p', restriction));
-    show(state, menu);
+    const actions = customer.terminalType === 'won' ? [actionLink('成交交接', homePath + 'c/' + encodeURIComponent(id) + '/handoff'), menu] : [menu];
+    show(state, ...actions);
   }
   window.scrollTo(0, 0);
   readDetail();

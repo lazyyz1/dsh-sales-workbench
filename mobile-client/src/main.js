@@ -4,6 +4,8 @@ import { authStart, createRouter, homePath, loginPath, parseRoute, returnPath } 
 import { actionButton, actionLink, bottomBar, emptyState, loading, toast, topBar } from './ui.js';
 import { customersPage } from './pages/customers.js';
 import { customerPage } from './pages/customer.js';
+import { handoffPage } from './pages/handoff.js';
+import { momentsPage } from './pages/moments.js';
 
 function startMobile() {
   const app = document.getElementById('app');
@@ -63,6 +65,12 @@ function startMobile() {
       if (message) toast('已退出本机，服务端登出未确认。' + message);
     });
     if (active.sessionKind === 'boss_feishu') return show(emptyState('你好，' + active.person.name, '老板手机端汇总即将上线'), logout);
+    if (route === 'handoff' || route === 'moments') {
+      const parent = route === 'handoff' ? url.pathname.slice(0, -'/handoff'.length) : homePath;
+      const back = () => history.state?.fromDraftParent ? history.back() : navigate(parent, true);
+      const options = { request, signal, show, back };
+      return route === 'moments' ? momentsPage(options) : handoffPage({ ...options, id: parent.split('/').pop() });
+    }
     if (route === 'customer') {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);
       return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back });

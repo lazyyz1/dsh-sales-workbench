@@ -15,6 +15,7 @@ import { authStart, homePath, loginPath, parseRoute, returnPath } from '../mobil
 import { createSession, exchangeCode, sessionKey } from '../mobile-client/src/session.js';
 import { createApi } from '../mobile-client/src/api.js';
 import { errorMessages } from '../mobile-client/src/errors.js';
+import { copyDraftText, createHandoffDraft, handoffFields, markedPromises, momentsError, momentsFields } from '../mobile-client/src/draft-logic.js';
 import { bucketLabels, createCustomerDetail, createCustomerList, customerErrorAction, defaultBucket, dueText, filterParams, nextBusinessDay, planRestriction, readFilters, shanghaiDay, stagePatch, stageRequirement } from '../mobile-client/src/customer-logic.js';
 import { bucketOrder } from '../sales-inbox/modules/crm-v2/view.mjs';
 
@@ -362,4 +363,102 @@ test('写入衔接回执版本，成交后的建议带 dealId，409 只读回最
   assert.deepEqual(calls.map(call => [call.method, call.body?.version]), [['GET', undefined], ['POST', 4], ['POST', 5], ['POST', 7], ['GET', undefined]]);
   assert.equal(calls[3].url.pathname, '/sales/m-api/customers/c1/crm/suggestion');
   assert.deepEqual(calls[3].body, { version: 7, decision: 'accept', signature: 'signature-1', dealId: 'd1' });
+});
+
+test('交接表单按 Unicode 码点计数，空数组合法，显式空行需要填写或移除', () => {
+  assert.deepEqual(handoffFields([], ''), { promises: [], notes: '' });
+  assert.deepEqual(handoffFields([' 服务期一年 '], ' 已核对 '), { promises: ['服务期一年'], notes: '已核对' });
+  assert.throws(() => handoffFields(['可以交付', '  ']), /第 2 条/);
+  const max = Array(20).fill('𠮷'.repeat(200));
+  assert.equal(handoffFields(max, '𠮷'.repeat(2000)).promises.length, 20);
+  assert.throws(() => handoffFields([...max, '新增']), /20 条/);
+  assert.throws(() => handoffFields(['𠮷'.repeat(201)]), /200 字/);
+  assert.throws(() => handoffFields([], '𠮷'.repeat(2001)), /2000 字/);
+});
+
+test('红线按快照内的零基索引关联，重复文本可分别标注，block 优先且保留所有规则', () => {
+  const hits = [{ index: 1, level: 'warn', rule: '提醒规则' }, { index: 1, level: 'block', rule: '阻断规则' },
+    { index: 0, level: 'warn', rule: '另一规则' }];
+  const rows = markedPromises({ promises: ['相同', '相同', '其他'], redlineHits: hits });
+  assert.deepEqual(rows.map(({ number, level }) => [number, level]), [[1, 'warn'], [2, 'block'], [3, '']]);
+  assert.deepEqual(rows[1].hits, hits.slice(0, 2));
+});
+
+test('交接 POST 不确定结果重试沿用原键，新表单使用新键', async () => {
+  const { request, calls } = customerApiFixture([[503, { error: '暂不可用' }], [200, { id: 'p1', version: 1 }], [201, { id: 'p2', version: 2 }]]);
+  const options = { request, path: '/customers/c1', version: 8 };
+  const form = createHandoffDraft(options);
+  await assert.rejects(form.submit(['待核对'], ''), { status: 503 });
+  assert.equal(form.uncertain, true);
+  await assert.rejects(form.submit(['不同内容'], ''), /原内容/);
+  assert.equal((await form.submit(['待核对'], '')).id, 'p1');
+  await createHandoffDraft(options).submit([], '下一版');
+  assert.deepEqual(calls[0].body, calls[1].body);
+  assert.equal(calls[0].body.customerVersion, 8);
+  assert.match(calls[0].body.idempotencyKey, /^[A-Za-z0-9_-]{1,64}$/);
+  assert.notEqual(calls[2].body.idempotencyKey, calls[0].body.idempotencyKey);
+});
+
+test('交接版本冲突仅 GET 详情，人工再次提交时才使用新客户版本', async () => {
+  const { request, calls } = customerApiFixture([[409, { code: 'VERSION_CONFLICT', version: 999 }],
+    [200, { customer: { terminalType: 'won' }, version: 7 }], [201, { id: 'p1', version: 1 }]]);
+  const form = createHandoffDraft({ request, path: '/customers/c1', version: 4 });
+  await assert.rejects(form.submit([], '备注'), { code: 'VERSION_CONFLICT' });
+  assert.deepEqual(calls.map(call => [call.method, call.url.pathname]), [
+    ['POST', '/sales/m-api/customers/c1/handoffs'], ['GET', '/sales/m-api/customers/c1'],
+  ]);
+  assert.equal(form.version, 7);
+  await form.submit([], '备注');
+  assert.equal(calls[2].body.customerVersion, 7);
+  assert.equal(calls[2].body.idempotencyKey, calls[0].body.idempotencyKey);
+});
+
+test('交接复核失败须先读回详情，客户不再成交时拒绝新交接', async () => {
+  const { request, calls } = customerApiFixture([[409, { code: 'VERSION_CONFLICT' }], [503, { error: '读取失败' }],
+    [200, { customer: { terminalType: null }, version: 7 }]]);
+  const form = createHandoffDraft({ request, path: '/customers/c1', version: 4 });
+  await assert.rejects(form.submit([], ''), { status: 503 });
+  await assert.rejects(form.submit([], ''), /先刷新/);
+  await assert.rejects(form.refreshCustomer(), { code: 'NOT_WON' });
+  assert.deepEqual(calls.map(call => call.method), ['POST', 'GET', 'GET']);
+});
+
+test('朋友圈场景、风格、产品与补充说明限制及 F4 页面路径', () => {
+  assert.equal(parseRoute('/sales/m/c/WECOM-1/handoff'), 'handoff');
+  assert.equal(parseRoute('/sales/m/moments'), 'moments');
+  assert.equal(parseRoute('/sales/m/c/WECOM-1/handoff/edit'), 'missing');
+  for (const scene of ['new_product', 'customer_case', 'promotion', 'daily_share', 'holiday']) {
+    assert.deepEqual(momentsFields(scene, [], '', ''), { scene, styles: [], productId: '', extra: '' });
+  }
+  assert.throws(() => momentsFields('unknown', [], '', ''), /场景/);
+  assert.throws(() => momentsFields('promotion', ['一', '二', '三', '四'], '', ''), /3 种/);
+  assert.throws(() => momentsFields('promotion', ['𠮷'.repeat(41)], '', ''), /40 字/);
+  assert.throws(() => momentsFields('promotion', [], '𠮷'.repeat(129), ''), /128 字/);
+  assert.equal(momentsFields('holiday', ['自然'], '', '𠮷'.repeat(500)).extra.length, 1000);
+  assert.throws(() => momentsFields('holiday', [], '', '𠮷'.repeat(501)), /500 字/);
+});
+
+test('朋友圈错误分别处理开关、个人配额、全局额度、暂停及手动重试', () => {
+  for (const [code, status, disabled, retry, text] of [
+    ['AI_DISABLED', 503, true, false, '手机端 AI 暂未开启，请联系管理员'],
+    ['AI_QUOTA_EXCEEDED', 429, false, false, '今天的 AI 次数已用完，明天再试'],
+    ['AI_TIMEOUT', 504, false, true, errorMessages.AI_TIMEOUT],
+    ['AI_UPSTREAM_ERROR', 502, false, true, errorMessages.AI_UPSTREAM_ERROR],
+    ['AI_OUTPUT_INVALID', 502, false, true, errorMessages.AI_OUTPUT_INVALID],
+    [null, 502, false, true, '服务暂不可用'],
+    ['MODEL_LIMIT', 429, false, false, '全局模型额度已用完，请稍后再试'],
+    ['MODEL_PAUSED', 503, false, false, errorMessages.MODEL_PAUSED],
+  ]) assert.deepEqual(momentsError({ code, status, message: '服务暂不可用' }), { message: text, disabled, retry });
+});
+
+test('复制只写正文，剪贴板缺失或写入被拒时选中原文', async () => {
+  const written = [];
+  let selected = 0;
+  const fallback = () => selected++;
+  assert.equal(await copyDraftText('正文', { writeText: async text => written.push(text) }, fallback), 'copied');
+  assert.deepEqual(written, ['正文']);
+  assert.equal(selected, 0);
+  assert.equal(await copyDraftText('正文', undefined, fallback), 'selected');
+  assert.equal(await copyDraftText('正文', { async writeText() { throw new Error('denied'); } }, fallback), 'selected');
+  assert.equal(selected, 2);
 });

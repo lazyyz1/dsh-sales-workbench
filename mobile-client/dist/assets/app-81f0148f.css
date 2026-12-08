@@ -106,3 +106,26 @@ dialog::backdrop { background: rgb(25 37 56 / 45%); }
 .tag-editor li { overflow-wrap: anywhere; }
 .tag-editor { margin-bottom: 1rem; }
 .customer-editor .form-error:not(:empty) { color: #913b34; }
+
+.draft-form fieldset { border: 0; padding: 0; margin: 0; min-width: 0; }
+.draft-form label, .draft-form legend { display: block; font-weight: 600; margin: .75rem 0 .3rem; }
+.draft-form textarea { display: block; width: 100%; min-height: 5rem; padding: .55rem;
+  border: 1px solid var(--secondary); border-radius: .45rem; color: var(--ink); background: var(--surface); font: inherit; }
+.draft-form small, .packet summary small { display: block; color: var(--secondary); font-weight: normal; }
+.promise-row { display: flex; align-items: center; gap: .6rem; }
+.promise-row label { flex: 1; }
+.draft-form .style-options label { display: inline-flex; align-items: center; gap: .45rem; min-height: 44px; margin: 0 1rem 0 0; }
+.style-options input[type=checkbox] { width: 1.2rem; min-height: 1.2rem; height: 1.2rem; margin: 0; }
+.packet summary { padding-inline: 0; }
+.packet h3, .block-notice h2 { margin: .9rem 0 .4rem; font-size: 1rem; }
+.promise-list { padding-inline-start: 1.8rem; }
+.promise-list li { margin: .35rem 0; padding: .4rem; white-space: pre-wrap; }
+.promise-list small { display: block; font-weight: 650; }
+.promise-list .rule-block { color: #782620; }
+.promise-list .rule-warn { color: #684800; }
+.hit-block, .block-notice { color: #782620; background: #fff1f0; border-inline-start: 4px solid #913b34; }
+.hit-warn { color: #684800; background: #fff6d8; border-inline-start: 4px solid #996700; }
+.block-notice { max-height: 80vh; overflow: auto; overflow-wrap: anywhere; }
+.draft-text { white-space: pre-wrap; overflow-wrap: anywhere; user-select: text; }
+.knowledge-refs { padding-left: 1.2rem; }
+.knowledge-refs a { display: inline-flex; align-items: center; min-height: 44px; color: var(--accent-deep); }
