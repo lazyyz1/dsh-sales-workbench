@@ -36,6 +36,7 @@ export const errorMessages = Object.freeze({
   FORBIDDEN_SCOPE: '当前账号无权处理此记录。',
   WECOM_UPSTREAM_ERROR: '企业微信服务暂不可用，请稍后重试。',
   WECOM_UNCONFIGURED: '企业微信配置不完整，请联系管理员。',
+  WECOM_AGENT_CHANGED: '企业微信应用已变更，请重新登录授权。',
   AI_QUOTA_EXCEEDED: '今天的手机 AI 使用次数已用完。',
   AI_OUTPUT_INVALID: '生成结果未通过校验，请重新生成。',
   AI_UPSTREAM_ERROR: '模型服务暂不可用，请稍后重试。',
