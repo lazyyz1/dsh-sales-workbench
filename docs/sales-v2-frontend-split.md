@@ -234,7 +234,8 @@
 ## F7 实现说明（老板手机端汇总）
 
 - **入口**：老板用飞书登录手机端（`boss_feishu` 会话）后，首页 `/sales/m/` 就是销售汇总；其他手机端路由一律回到首页。时间范围写在地址栏 `?range=week|month`，不带为今天。
-- **接口**：沿用 G2，`GET /api/boss-board/v1/departments/sales?range=today|week|month`，带手机端 `Authorization: Bearer dsh_m_…`，与 PC 老板看板同一口径（`boss:board` + `sales:board:read`，`personIds` 与团队范围取交集，红线条数另需 `quality:review`）。范围只接受 `today|week|month`，与 `sales-inbox/platform/boss-board.mjs` 一致，**不是** `7d/30d`。
+- **接口**：沿用 G2，`GET /api/boss-board/v1/departments/sales?range=today|week|month`，带手机端 `Authorization: Bearer dsh_m_…`，与 PC 老板看板同一口径（`boss:board` + `sales:board:read`，`personIds` 与团队范围取交集，红线条数另需 `quality:review`）。范围只接受 `today|week|month`，与 `sales-inbox/platform/boss-board.mjs` 一致，**不是** `7d/30d`（A 已确认 `7d/30d` 是笔误，两边都按 `today|week|month`）。
+- **v2 指标的数据来源**：`refactor/sales-v2` 的 `salesBoardProjection` 已能接收 `v2Signals`，但还没有调用方传入。A 的 2300b68（`sales-inbox/platform/boss-board-v2-signals.mjs`）负责产出数据并接线，合入后接口才返回 8 项 `v2_*` 指标和 `v2Summary`。在那之前页面显示旧看板指标，前端不用改。
 - **请求层**：`createApi({ base: '/api/boss-board/v1', revokeOn401: true })`。这个接口的 401（`UNAUTHORIZED` / `INVALID_BEARER`）一律清会话并回登录页；403 保留会话，显示「没有销售看板权限」。
 - **显示**：
   - 指标卡优先显示 crmV2 指标，顺序为：需要立即联系、逾期跟进、待处置红线、风险企微账号、新增客户、客户单删数、客户单删率、跟进中 S/A。其中前四项与单删数大于 0 时标成提醒色，单删率按百分比显示。
