@@ -17,7 +17,8 @@ import { createIntakeEventConsumer } from '../sales-inbox/modules/intake-master/
 import { createIntakeMasterService } from '../sales-inbox/modules/intake-master/service.mjs';
 import { createIntakeMasterHttpServer, createStandaloneIntakeService } from '../sales-inbox/modules/intake-master/server.mjs';
 import { matchingClues } from '../sales-inbox/wecom-contact-api.mjs';
-import { prepareWeComImport } from '../sales-inbox/wecom-leads.mjs';
+import { buildNoticeCard } from '../sales-inbox/modules/intake-master/publisher.mjs';
+import { prepareWeComImport, weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 
 const start = Date.parse('2026-11-01T00:00:00Z');
 const key = Buffer.alloc(32, 7);
@@ -1391,6 +1392,13 @@ test('add_way=201/202 内部共享与管理员分配仍同步多维表，但抑�
 });
 
 test('Card 2.0 通知卡片与 2026年客户总表 字段别名自适应无重复建列', async t => {
+  const prevWorkbenchUrl = process.env.DSH_SALES_WORKBENCH_URL;
+  delete process.env.DSH_SALES_WORKBENCH_URL;
+  t.after(() => {
+    if (prevWorkbenchUrl === undefined) delete process.env.DSH_SALES_WORKBENCH_URL;
+    else process.env.DSH_SALES_WORKBENCH_URL = prevWorkbenchUrl;
+  });
+
   // Case 1: 2026年客户总表列名 (客户编号/客户称呼/负责销售/客户来源/渠道活码/加微时间/好友状态/流失时间) 零新建列
   const f = fixture(t);
   f.columns.splice(0, f.columns.length,
@@ -1407,16 +1415,28 @@ test('Card 2.0 通知卡片与 2026年客户总表 字段别名自适应无重�
     ['林女士', 'seller', '小陈', '扫描二维码', 'dy_card_01', '正常'],
   );
 
-  // Case 1b: Card 2.0 added (blue) 结构校验
+  // Case 1b: Card 2.0 added (blue) 结构校验（无首响文案 + 跳转具体客户详情）
+  const expectedCustomerId = weComCustomerId(corp.corp_id, 'contact');
+  assert.equal(f.records[0].fields.客户编号, expectedCustomerId);
   const addMsg = f.notices[0];
   assert.equal(addMsg.msg_type, 'interactive');
   assert.equal(addMsg.card.schema, '2.0');
   assert.equal(addMsg.card.header.template, 'blue');
+  assert.equal(addMsg.card.header.subtitle.content, '按企微接待账号播报 · 请对应账号值班同事及时跟进');
+  assert.doesNotMatch(addMsg.card.header.subtitle.content, /首响/);
   assert.match(addMsg.text, /<at id=all><\/at>/);
+  assert.match(addMsg.text, /及时跟进/);
+  assert.doesNotMatch(addMsg.text, /首响/);
   const buttons = addMsg.card.body.elements.at(-1).columns.map(c => c.elements[0]);
   assert.equal(buttons[0].behaviors[0].default_url, 'https://feishu.cn/base/base?table=tbl&record=rec1');
   assert.match(buttons[0].behaviors[0].default_url, /table=tbl&record=rec1/);
-  assert.match(buttons[1].behaviors[0].default_url, /\/sales\/m\/$/);
+  assert.equal(buttons[1].behaviors[0].default_url, `https://sales.ipcontenthub.com/sales/m/c/${expectedCustomerId}`);
+
+  // Direct buildNoticeCard without customerId or with invalid ID falls back to /sales/m/
+  const fallbackCard = buildNoticeCard({ base: 'base', table: 'tbl', externalId: 'ext', enteredAt: f.now() }, 'rec_fallback');
+  assert.equal(fallbackCard.body.elements.at(-1).columns[1].elements[0].behaviors[0].default_url, 'https://sales.ipcontenthub.com/sales/m/');
+  const invalidIdCard = buildNoticeCard({ base: 'base', table: 'tbl', externalId: 'ext', enteredAt: f.now(), customerId: '..' }, 'rec_invalid');
+  assert.equal(invalidIdCard.body.elements.at(-1).columns[1].elements[0].behaviors[0].default_url, 'https://sales.ipcontenthub.com/sales/m/');
 
   // Case 1c: 删好友后再重加 (re_added -> orange, 企微老客重加) & 更新接待企微账号但保留人工负责销售人名
   f.records[0].fields.负责销售 = '王硕（真实员工名）';
