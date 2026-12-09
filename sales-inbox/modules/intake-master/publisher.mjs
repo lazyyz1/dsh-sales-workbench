@@ -1,4 +1,5 @@
 import { HARD_CONSTRAINTS } from '../shared/contracts.mjs';
+import { isWeComCustomerId } from '../../wecom-leads.mjs';
 import { INTERNAL_TRANSFER_ADD_WAYS } from './store.mjs';
 
 const columnSpecs = [
@@ -81,7 +82,10 @@ export function buildNoticeCard(p, id, workbenchBaseUrl = process.env.DSH_SALES_
   const url = new URL('https://feishu.cn/base/' + encodeURIComponent(p.base));
   url.search = new URLSearchParams({ table: p.table, record: id });
   const wbBase = String(workbenchBaseUrl || 'https://sales.ipcontenthub.com').replace(/\/+$/, '');
-  const workbenchUrl = wbBase + '/sales/m/';
+  const customerId = p?.customerId;
+  const workbenchUrl = isWeComCustomerId(customerId)
+    ? wbBase + '/sales/m/c/' + encodeURIComponent(customerId)
+    : wbBase + '/sales/m/';
   const isReAdd = p.type === 're_added';
   const template = isReAdd ? 'orange' : 'blue';
   const accent = isReAdd ? 'orange' : 'blue';
@@ -110,7 +114,7 @@ export function buildNoticeCard(p, id, workbenchBaseUrl = process.env.DSH_SALES_
     },
     header: {
       title: { tag: 'plain_text', content: titleText },
-      subtitle: { tag: 'plain_text', content: '按企微接待账号播报 · 请对应账号值班同事及时首响' },
+      subtitle: { tag: 'plain_text', content: '按企微接待账号播报 · 请对应账号值班同事及时跟进' },
       template,
       icon: { tag: 'standard_icon', token: 'larkcommunity_colorful' },
       text_tag_list: [
@@ -170,7 +174,7 @@ export function buildNoticeCard(p, id, workbenchBaseUrl = process.env.DSH_SALES_
         },
         {
           tag: 'markdown',
-          content: "<at id=all></at> <font color='grey'>请对应企微账号同事尽快首响（在职/离职继承 201/202 已自动静默不播报）</font>",
+          content: "<at id=all></at> <font color='grey'>请对应企微账号同事及时跟进（在职/离职继承 201/202 已自动静默不播报）</font>",
           text_size: 'notation',
           margin: '0px 0px 10px 0px',
         },
@@ -265,7 +269,7 @@ export function createIntakePublisher({ store, createFeishuClient, hasLegacyNoti
         }
         const msgPayload = p.text
           ? { receive_id: row.target_key, msg_type: 'text', uuid: row.idempotency_uuid, content: JSON.stringify({ text: p.text }) }
-          : { receive_id: row.target_key, msg_type: 'interactive', uuid: row.idempotency_uuid, content: JSON.stringify(buildNoticeCard(p, id)) };
+          : { receive_id: row.target_key, msg_type: 'interactive', uuid: row.idempotency_uuid, content: JSON.stringify(buildNoticeCard({ ...p, customerId: row.customer_id || p.customerId }, id)) };
         const { data } = await feishu('/im/v1/messages?receive_id_type=chat_id', { method: 'POST', payload: msgPayload });
         if (!/^om_[A-Za-z0-9_-]+$/.test(data?.message_id ?? '')) throw new Error('飞书未确认群消息');
         store.markPublished(key, generation, { recordId: id, messageId: data.message_id });
