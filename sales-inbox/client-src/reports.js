@@ -623,14 +623,14 @@
       }
       const timeouts = new Set((ledger?.notifications?.recent || []).filter(row =>
         ['first-response', 'first-response-15', 'first-response-30'].includes(row.type) && dateKey(row.updated) === report.today).map(row => row.lead));
-      const late = leads.filter(item => timeouts.has(item.id) || item.firstResponse?.overdue === true);
+      const late = retiredFirstResponse ? [] : leads.filter(item => timeouts.has(item.id) || item.firstResponse?.overdue === true);
       for (const lead of late) {
         const first = lead.firstResponse;
         const detail = first?.state === 'replied' ? '首响用了 ' + first.minutes + ' 分钟' : '首响超时';
         actions.push({ key: 'late:' + lead.id, tone: 'orange', text: lead.name + ' ' + detail +
           (lead.owner?.name ? '（负责人：' + lead.owner.name + '）' : ''), label: '查看客户', run: () => onCustomer(lead.id) });
       }
-      const overdue = (report.firstResponse || []).reduce((sum, row) => sum + (row.overdue || 0), 0);
+      const overdue = retiredFirstResponse ? 0 : (report.firstResponse || []).reduce((sum, row) => sum + (row.overdue || 0), 0);
       if (overdue > late.length) actions.push({ key: 'overdue', tone: 'orange',
         text: '另有 ' + (overdue - late.length) + ' 位客户首响超时', label: '查看首响', run: () => onReports('first') });
       if (pendingClaims > 0) actions.push({ key: 'claims', tone: 'blue',

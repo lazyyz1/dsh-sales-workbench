@@ -486,9 +486,9 @@
             teamMode && h(DealRegister, { key: lead.id + '|' + role, lead, role, canAdd: canFollow,
               today: businessTimeInput(timezone).slice(0, 10), onSaved: onDealSaved }),
             h('div', { className: 'sales-setting-list' },
-              setting('第一次回复', '从加好友到我们第一次回他', first?.state === 'replied' ?
+              !retiredFirstResponse && setting('第一次回复', '从加好友到我们第一次回他', first?.state === 'replied' ?
                 pill(firstResponseStatus(first), 'green') : firstResponsePanel || firstResponseStatus(first)),
-              lead.followupResponse && setting('跟进回复', '', followupResponseStatus(lead.followupResponse),
+              !retiredFirstResponse && lead.followupResponse && setting('跟进回复', '', followupResponseStatus(lead.followupResponse),
                 lead.followupResponse.state === 'waiting' && onConfirmFollowup && quietButton('确认已回复跟进', { onClick: onConfirmFollowup, disabled: busy })),
               setting('下一步', '到日子会提醒负责人', [lead.nextStep, lead.nextAt].filter(Boolean).join(' · ') || '还没安排',
                 canFollow && dailyAgents && quietButton('改', { onClick: () => setEditor('plan') })),

@@ -650,8 +650,8 @@
           meta && h('span', { className: 'sales-row-meta' }, meta)),
         h('span', { className: 'sales-item-side' },
           h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text),
-          item.firstResponse?.state === 'not-tracked' && item.wecom && h('span', null, '首响未纳入统计'),
-          item.firstResponse?.state === 'replied' && h('span', null, firstResponseStatus(item.firstResponse)),
+          !retiredFirstResponse && item.firstResponse?.state === 'not-tracked' && item.wecom && h('span', null, '首响未纳入统计'),
+          !retiredFirstResponse && item.firstResponse?.state === 'replied' && h('span', null, firstResponseStatus(item.firstResponse)),
           item.nextAt ? h('span', null, '下次 ' + item.nextAt.slice(5, 10).replace('-', '/')) :
             facts.lastAt && h('span', null, daysAgo(facts.lastAt)))));
     }
@@ -1073,7 +1073,7 @@
       const tabs = [
         salesAccess && ['customers', '客户'],
         salesAccess && teamMode && data?.person && !data?.boardOnly && ['todo', '待办'],
-        salesAccess && ['first', '首响', waiting.length || ''],
+        salesAccess && !retiredFirstResponse && ['first', '首响', waiting.length || ''],
         salesAccess && ['daily', '日报'],
         salesAccess && ['claims', '待认领', claimsCount || ''],
         salesAccess && manager && ['team', '团队'],
@@ -1146,7 +1146,8 @@
             : section === 'ai' ? h('div', { className: 'sales-set-stack' }, readOnly(h(AiShadowSettings)), companySetup && h(FollowupSettings))
             : h(CollectorPanel, { onClose: closeSettings, personId: data?.person?.id });
         };
-        const sections = onboardingPending ? settingsSections.filter(([id]) => id === 'device' || id === 'accounts') : settingsSections;
+        const sections = onboardingPending ? settingsSections.filter(([id]) => id === 'device' || id === 'accounts')
+          : settingsSections.filter(([id]) => !(retiredCollection && id === 'device'));
         const section = sectionAlias[settingsSection] || settingsSection || '';
         return h('div', { className: 'sales-native' }, h('style', null, styles),
           h(Modal, { title: '设置', variant: 'settings', onClose: closeSettings },
@@ -1331,13 +1332,13 @@
               data?.viewMode && button(data.viewMode === 'sales' ? '返回管理员视角' : '进入销售视角',
                 { disabled: busy, onClick: () => void switchViewMode() }),
               teamMode && salesAccess && data?.person && !data?.boardOnly && button('朋友圈文案', { onClick: () => setMomentsOpen(true) }),
-              teamMode && !manager && h(CollectionPill, { revision: data, collection: data?.collection }),
-              teamMode && data?.person && (admin || !onboarding.complete) && button('连接本机企微', { onClick: () => go('onboarding') }),
+              teamMode && !manager && !retiredCollection && h(CollectionPill, { revision: data, collection: data?.collection }),
+              teamMode && data?.person && !retiredCollection && (admin || !onboarding.complete) && button('连接本机企微', { onClick: () => go('onboarding') }),
               button(busy ? '刷新中…' : '刷新', { disabled: busy || !data, onClick: () => void chatSync() })),
             data?.boardOnly && h('a', { href: '/sales/team?bind=1' }, '绑定企微')),
-          tab === 'customers' && onboarding.canEnterWorkbench && !onboardingComplete(onboarding.steps) &&
+          tab === 'customers' && !retiredCollection && onboarding.canEnterWorkbench && !onboardingComplete(onboarding.steps) &&
             h(FirstCollectionBanner, { steps: onboarding.steps, refresh: onboarding.retry, onProgress: () => go('onboarding') }),
-          onboarding.batch && h(BackfillCard, { batch: onboarding.batch, onClaims: () => go('claims'), onDevices: () => showSettings('device') }),
+          !retiredCollection && onboarding.batch && h(BackfillCard, { batch: onboarding.batch, onClaims: () => go('claims'), onDevices: () => showSettings('device') }),
           data?.upgradeMessage && h('p', { className: 'sales-banner', 'data-tone': 'orange', role: 'status' }, data.upgradeMessage),
           manager && data?.localIdentityPending > 0 && h('p', { className: 'sales-banner' },
             '有 ', h('strong', null, data.localIdentityPending), ' 位本机导入客户还没统一身份，在「待认领」里处理。'),

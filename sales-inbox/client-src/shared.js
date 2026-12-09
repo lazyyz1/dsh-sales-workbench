@@ -1,4 +1,8 @@
 
+    // 首响和本地采集即将下线（先上截图入档，再分步删代码）：界面入口先隐藏，代码保留，改回 false 即恢复显示
+    const retiredFirstResponse = true;
+    const retiredCollection = true;
+
     const httpsLink = value => {
       const url = typeof value === 'string' && URL.parse(value);
       return url?.protocol === 'https:' && !url.username && !url.password ? url.href : null;

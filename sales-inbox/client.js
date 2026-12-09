@@ -825,6 +825,10 @@ const bundle = {
       .sales-native .sales-deal-register { display: grid; gap: 8px; }
     `;
 
+    // 首响和本地采集即将下线（先上截图入档，再分步删代码）：界面入口先隐藏，代码保留，改回 false 即恢复显示
+    const retiredFirstResponse = true;
+    const retiredCollection = true;
+
     const httpsLink = value => {
       const url = typeof value === 'string' && URL.parse(value);
       return url?.protocol === 'https:' && !url.username && !url.password ? url.href : null;
@@ -1936,14 +1940,14 @@ const bundle = {
       }
       const timeouts = new Set((ledger?.notifications?.recent || []).filter(row =>
         ['first-response', 'first-response-15', 'first-response-30'].includes(row.type) && dateKey(row.updated) === report.today).map(row => row.lead));
-      const late = leads.filter(item => timeouts.has(item.id) || item.firstResponse?.overdue === true);
+      const late = retiredFirstResponse ? [] : leads.filter(item => timeouts.has(item.id) || item.firstResponse?.overdue === true);
       for (const lead of late) {
         const first = lead.firstResponse;
         const detail = first?.state === 'replied' ? '首响用了 ' + first.minutes + ' 分钟' : '首响超时';
         actions.push({ key: 'late:' + lead.id, tone: 'orange', text: lead.name + ' ' + detail +
           (lead.owner?.name ? '（负责人：' + lead.owner.name + '）' : ''), label: '查看客户', run: () => onCustomer(lead.id) });
       }
-      const overdue = (report.firstResponse || []).reduce((sum, row) => sum + (row.overdue || 0), 0);
+      const overdue = retiredFirstResponse ? 0 : (report.firstResponse || []).reduce((sum, row) => sum + (row.overdue || 0), 0);
       if (overdue > late.length) actions.push({ key: 'overdue', tone: 'orange',
         text: '另有 ' + (overdue - late.length) + ' 位客户首响超时', label: '查看首响', run: () => onReports('first') });
       if (pendingClaims > 0) actions.push({ key: 'claims', tone: 'blue',
@@ -3781,9 +3785,9 @@ const bundle = {
             teamMode && h(DealRegister, { key: lead.id + '|' + role, lead, role, canAdd: canFollow,
               today: businessTimeInput(timezone).slice(0, 10), onSaved: onDealSaved }),
             h('div', { className: 'sales-setting-list' },
-              setting('第一次回复', '从加好友到我们第一次回他', first?.state === 'replied' ?
+              !retiredFirstResponse && setting('第一次回复', '从加好友到我们第一次回他', first?.state === 'replied' ?
                 pill(firstResponseStatus(first), 'green') : firstResponsePanel || firstResponseStatus(first)),
-              lead.followupResponse && setting('跟进回复', '', followupResponseStatus(lead.followupResponse),
+              !retiredFirstResponse && lead.followupResponse && setting('跟进回复', '', followupResponseStatus(lead.followupResponse),
                 lead.followupResponse.state === 'waiting' && onConfirmFollowup && quietButton('确认已回复跟进', { onClick: onConfirmFollowup, disabled: busy })),
               setting('下一步', '到日子会提醒负责人', [lead.nextStep, lead.nextAt].filter(Boolean).join(' · ') || '还没安排',
                 canFollow && dailyAgents && quietButton('改', { onClick: () => setEditor('plan') })),
@@ -6331,8 +6335,8 @@ const bundle = {
           meta && h('span', { className: 'sales-row-meta' }, meta)),
         h('span', { className: 'sales-item-side' },
           h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text),
-          item.firstResponse?.state === 'not-tracked' && item.wecom && h('span', null, '首响未纳入统计'),
-          item.firstResponse?.state === 'replied' && h('span', null, firstResponseStatus(item.firstResponse)),
+          !retiredFirstResponse && item.firstResponse?.state === 'not-tracked' && item.wecom && h('span', null, '首响未纳入统计'),
+          !retiredFirstResponse && item.firstResponse?.state === 'replied' && h('span', null, firstResponseStatus(item.firstResponse)),
           item.nextAt ? h('span', null, '下次 ' + item.nextAt.slice(5, 10).replace('-', '/')) :
             facts.lastAt && h('span', null, daysAgo(facts.lastAt)))));
     }
@@ -6754,7 +6758,7 @@ const bundle = {
       const tabs = [
         salesAccess && ['customers', '客户'],
         salesAccess && teamMode && data?.person && !data?.boardOnly && ['todo', '待办'],
-        salesAccess && ['first', '首响', waiting.length || ''],
+        salesAccess && !retiredFirstResponse && ['first', '首响', waiting.length || ''],
         salesAccess && ['daily', '日报'],
         salesAccess && ['claims', '待认领', claimsCount || ''],
         salesAccess && manager && ['team', '团队'],
@@ -6827,7 +6831,8 @@ const bundle = {
             : section === 'ai' ? h('div', { className: 'sales-set-stack' }, readOnly(h(AiShadowSettings)), companySetup && h(FollowupSettings))
             : h(CollectorPanel, { onClose: closeSettings, personId: data?.person?.id });
         };
-        const sections = onboardingPending ? settingsSections.filter(([id]) => id === 'device' || id === 'accounts') : settingsSections;
+        const sections = onboardingPending ? settingsSections.filter(([id]) => id === 'device' || id === 'accounts')
+          : settingsSections.filter(([id]) => !(retiredCollection && id === 'device'));
         const section = sectionAlias[settingsSection] || settingsSection || '';
         return h('div', { className: 'sales-native' }, h('style', null, styles),
           h(Modal, { title: '设置', variant: 'settings', onClose: closeSettings },
@@ -7012,13 +7017,13 @@ const bundle = {
               data?.viewMode && button(data.viewMode === 'sales' ? '返回管理员视角' : '进入销售视角',
                 { disabled: busy, onClick: () => void switchViewMode() }),
               teamMode && salesAccess && data?.person && !data?.boardOnly && button('朋友圈文案', { onClick: () => setMomentsOpen(true) }),
-              teamMode && !manager && h(CollectionPill, { revision: data, collection: data?.collection }),
-              teamMode && data?.person && (admin || !onboarding.complete) && button('连接本机企微', { onClick: () => go('onboarding') }),
+              teamMode && !manager && !retiredCollection && h(CollectionPill, { revision: data, collection: data?.collection }),
+              teamMode && data?.person && !retiredCollection && (admin || !onboarding.complete) && button('连接本机企微', { onClick: () => go('onboarding') }),
               button(busy ? '刷新中…' : '刷新', { disabled: busy || !data, onClick: () => void chatSync() })),
             data?.boardOnly && h('a', { href: '/sales/team?bind=1' }, '绑定企微')),
-          tab === 'customers' && onboarding.canEnterWorkbench && !onboardingComplete(onboarding.steps) &&
+          tab === 'customers' && !retiredCollection && onboarding.canEnterWorkbench && !onboardingComplete(onboarding.steps) &&
             h(FirstCollectionBanner, { steps: onboarding.steps, refresh: onboarding.retry, onProgress: () => go('onboarding') }),
-          onboarding.batch && h(BackfillCard, { batch: onboarding.batch, onClaims: () => go('claims'), onDevices: () => showSettings('device') }),
+          !retiredCollection && onboarding.batch && h(BackfillCard, { batch: onboarding.batch, onClaims: () => go('claims'), onDevices: () => showSettings('device') }),
           data?.upgradeMessage && h('p', { className: 'sales-banner', 'data-tone': 'orange', role: 'status' }, data.upgradeMessage),
           manager && data?.localIdentityPending > 0 && h('p', { className: 'sales-banner' },
             '有 ', h('strong', null, data.localIdentityPending), ' 位本机导入客户还没统一身份，在「待认领」里处理。'),

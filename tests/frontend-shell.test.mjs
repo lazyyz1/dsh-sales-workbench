@@ -206,7 +206,9 @@ test('customer details put first response, plan, grade, dossier and upload in ov
     firstResponsePanel: component(FirstResponsePanel, { response: { state: 'waiting' }, owner: true }),
   };
   const overview = component(CustomerDetail, props);
-  for (const label of ['概览', '聊天记录', '回复草稿', '跟进记录', '补记一条跟进', '我已回复', '下一步',
+  // 首响已下线：详情不再显示「第一次回复」和「我已回复」
+  assert.doesNotMatch(text(component(CustomerDetail, props)), /第一次回复|我已回复/);
+  for (const label of ['概览', '聊天记录', '回复草稿', '跟进记录', '补记一条跟进', '下一步',
     '改等级和下一步', '全部资料（可以改）', '客户想要什么', '预算', '联系方式',
     '现在同步到飞书客户表', '看上次同步的飞书记录', '登记成交']) {
     assert.ok(text(overview).includes(label), label);
@@ -439,10 +441,8 @@ test('a verified seller on another browser sees their customer list and the firs
   const { SalesPanel } = loadTeamFactory([], { onboarding: { steps, batch } });
   const page = component(SalesPanel, { initialData });
   assert.equal(findAll(page, node => node.props.className === 'sales-page').length, 1);
-  assert.match(text(page), /首次整理进度：已采 16\/199 · 待认领 3 · 已评级 0 · 已建档 0/);
-  assert.match(text(page), /认领会话/);
-  assert.match(text(page), /请保持企微登录/);
-  assert.match(text(page), /历史截至 12月1日/);
+  // 本地采集已下线：首次整理进度卡不再出现在工作台
+  assert.doesNotMatch(text(page), /首次整理进度|认领会话|请保持企微登录/);
 });
 
 test('the admin workbench stays open and everyday settings expose the company wizard', () => {
@@ -451,11 +451,11 @@ test('the admin workbench stays open and everyday settings expose the company wi
     person: { id: 'actor', name: '管理员', role: 'owner' }, leads: [], setup: { steps: [{ id: 'feishu', title: '公司飞书', status: 'todo' }] } };
   const workbench = component(SalesPanel, { initialData });
   assert.equal(findAll(workbench, node => node.props.className === 'sales-page').length, 1);
-  assert.match(text(workbench), /连接本机企微/);
+  assert.doesNotMatch(text(workbench), /连接本机企微/); // 本地采集已下线
   assert.doesNotMatch(text(workbench), /部分公司接入项待检查/);
   const normal = loadTeamFactory([], { href: 'http://localhost/sales/team?collector=1' });
   const settings = component(normal.SalesPanel, { initialData });
-  assert.match(text(settings), /电脑与同步/);
+  assert.doesNotMatch(text(settings), /电脑与同步/); // 本地采集已下线，旧链接只打开设置
   for (const label of ['连接状态', '通知设置', '销售资料库', '销售账号']) assert.ok(text(settings).includes(label), label);
   const maintenance = loadTeamFactory([], { href: 'http://localhost/sales/team#sales-settings?section=connect' });
   assert.match(text(component(maintenance.SalesPanel, { initialData })), /公司飞书/);
