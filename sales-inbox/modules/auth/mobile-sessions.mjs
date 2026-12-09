@@ -123,7 +123,7 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
       const grant = issuanceGrant(personId, options);
       if (expected) checkEpochs(expected, grant);
       const pc = options.origin === 'pc';
-      if (pc && (grant.sessionKind !== 'sales_wecom' || !accounts.activeTeamLogin(personId, options.pcSessionKey))) invalid();
+      if (pc && !accounts.activeTeamLogin(personId, options.pcSessionKey)) invalid();
       const token = 'dsh_m_' + randomBytes(32).toString('base64url');
       const issuedAt = now();
       const expiresAt = issuedAt + (pc ? pcTtlMs : ttlMs);

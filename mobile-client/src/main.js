@@ -68,14 +68,14 @@ function startMobile() {
       show(loading('正在打开企业微信登录…'));
       location.replace(wecom);
     } else if (inFeishuClient(navigator.userAgent)) {
-      // 飞书内置浏览器里只会是老板看汇总：直接走飞书授权，免去手点按钮。
-      const feishu = authStart('feishu', next);
-      if (loggedOut) {
-        show(emptyState('已退出登录', '如需继续使用，请重新用飞书登录。'), actionLink('重新用飞书登录', feishu, true));
+      // 飞书里既有老板看汇总，也有销售从进线群点进来：不自动跳授权，让人自己选，避免销售被带进老板授权。
+      if (['customer', 'handoff', 'coach'].includes(parseRoute(next))) {
+        show(emptyState('请在企业微信中打开', '客户页面只能用负责销售的企业微信账号查看，请把这条链接转到企业微信里打开。'),
+          actionLink('老板用飞书看汇总', authStart('feishu', homePath)));
         return;
       }
-      show(loading('正在打开飞书登录…'));
-      location.replace(feishu);
+      show(emptyState(loggedOut ? '已退出登录' : '登录销售工作台', '老板用飞书登录查看汇总；销售请在企业微信中打开这条链接。'),
+        actionLink(loggedOut ? '重新用飞书登录' : '老板用飞书登录', authStart('feishu', next), true));
     } else {
       show(emptyState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '请在企业微信中打开'),
         actionLink('企业微信登录', wecom, true), actionLink('老板用飞书登录', authStart('feishu', next)));
@@ -115,7 +115,10 @@ function startMobile() {
         const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath, true);
         return redlinePage({ request, signal, show, back, navigate, sessionKind: active.sessionKind });
       }
-      if (route !== 'home') return navigate(homePath, true);
+      if (route !== 'home') {
+        // 老板会话看不了单个客户：说明原因，不悄悄跳回首页把要看的客户弄丢。
+        return show(emptyState('老板账号只能看汇总', '客户页面需要负责销售在企业微信中打开。'), actionLink('回到汇总', homePath, true));
+      }
       return bossPage({ bossRequest, person: active.person, signal, show, navigate, logout });
     }
     if (route === 'redline') {

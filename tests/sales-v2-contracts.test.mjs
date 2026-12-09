@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as contracts from '../sales-inbox/modules/shared/contracts.mjs';
+import { actionBucket } from '../sales-inbox/modules/crm-v2/view.mjs';
 import { bossSalesPath } from '../sales-inbox/platform/boss-board.mjs';
 import * as leads from '../sales-inbox/wecom-leads.mjs';
 
@@ -190,6 +191,26 @@ const outgoing = Object.freeze({ direction: 'outgoing' });
 function bucket(crmV2, latestEvidence = outgoing, firstContacted = true) {
   return contracts.computeActionBucket({ crmV2: Object.freeze(crmV2), latestEvidence, firstContacted, nowMs, todayEndMs });
 }
+
+test('纯日期跟进和休眠唤醒按上海业务日分组，与待办一致', () => {
+  const todayEndMs = Date.parse('2026-12-09T23:59:59.999+08:00');
+  for (const hour of ['00', '15']) {
+    const nowMs = Date.parse('2026-12-09T' + hour + ':00:00+08:00');
+    for (const [date, active, sleeping] of [
+      ['2026-12-09', 'P1_DUE', 'P1_DUE'],
+      ['2026-12-08', 'P1_OVERDUE', 'P1_OVERDUE'],
+      ['2026-12-10', 'P2_WAITING', 'P3_CLOSED'],
+    ]) {
+      for (const [crmV2, expected] of [
+        [{ stage: 'contacting', nextFollowAt: date }, active], [{ terminalType: 'sleeping', wakeAt: date }, sleeping],
+      ]) {
+        const board = contracts.computeActionBucket({ crmV2, firstContacted: true, nowMs, todayEndMs });
+        assert.equal(board, expected);
+        assert.equal(board, actionBucket(crmV2, null, { now: nowMs }).bucket);
+      }
+    }
+  }
+});
 
 test('closed and sleeping customers take priority over evidence, first contact and follow-up', () => {
   for (const terminalType of ['won', 'lost']) {

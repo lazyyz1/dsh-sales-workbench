@@ -109,6 +109,18 @@ test('交接新建、幂等重试与列表按提交人读取当前目录姓名�
   assert.equal((await f.http(path, input, 200)).createdByName, null);
 });
 
+test('客户版本变化后同键重试返回原交接包，新键携旧版本仍冲突', async t => {
+  const f = fixture(t);
+  f.add();
+  const path = handoffs('mine');
+  const first = await f.http(path, input, 201);
+  f.storage.updateCustomer('mine', lead => ({ ...lead, name: '新称呼' }));
+  assert.deepEqual(await f.http(path, input, 200), first);
+  const conflict = await f.http(path, { ...input, idempotencyKey: 'new' }, 409);
+  assert.deepEqual([conflict.code, conflict.version], ['VERSION_CONFLICT', 2]);
+  assert.deepEqual((await f.http(path, undefined, 200)).items, [first]);
+});
+
 test('仅有客户读取权限时可以读历史，不能生成交接', async t => {
   const f = fixture(t);
   f.add();
@@ -166,25 +178,27 @@ test('交接字符和数量边界按 Unicode 码点，空清单合法', async t 
   await f.http(path, { ...input, promises: [], idempotencyKey: 'a'.repeat(64) }, 201);
 });
 
-test('并发同键仅保存一版，异步红线核对期间的客户更新返回冲突', async t => {
-  let release, entered;
-  const gate = new Promise(resolve => { release = resolve; });
-  const both = new Promise(resolve => { entered = resolve; });
+test('异步核对期间客户更新，事务内同键返回原包、未保存的新键返回冲突', async t => {
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
   let calls = 0;
   const f = fixture(t, { async checkPromises() {
-    if (++calls === 2) entered();
-    await gate;
+    if (++calls === 1) {
+      entered.resolve();
+      await resume.promise;
+    }
     if (calls === 3) f.storage.updateCustomer('mine', lead => ({ ...lead, name: '新称呼' }));
     return [];
   } });
   f.add();
   const path = handoffs('mine');
-  const first = f.http(path, input, 201);
   const duplicate = f.http(path, input, 200);
-  await both;
-  release();
-  assert.deepEqual(await first, await duplicate);
-  assert.equal((await f.http(path, { ...input, idempotencyKey: 'second' }, 409)).code, 'VERSION_CONFLICT');
+  await entered.promise;
+  const first = await f.http(path, input, 201);
+  f.storage.updateCustomer('mine', lead => ({ ...lead, name: '已更新' }));
+  resume.resolve();
+  assert.deepEqual(await duplicate, first);
+  assert.equal((await f.http(path, { ...input, customerVersion: 2, idempotencyKey: 'second' }, 409)).code, 'VERSION_CONFLICT');
   assert.equal((await f.http(path, undefined, 200)).items.length, 1);
 });
 

@@ -293,11 +293,14 @@
       const [notice, setNotice] = useState(null);
       const scope = useRef(null);
       const registered = useRef(null);
+      // 最新版本号单独记：连续两次写入（登记成交后再采纳建议）时，第二次不能用渲染时的旧版本。
+      const version = useRef(null);
       const path = '/customers/' + encodeURIComponent(id);
       async function load(signal = scope.current?.signal) {
         try {
           const data = await v2Request(path, { signal });
           if (signal?.aborted) return null;
+          version.current = data.version;
           setDetail(data);
           setError('');
           return data;
@@ -321,7 +324,8 @@
       async function write(endpoint, body) {
         const signal = scope.current.signal;
         try {
-          const result = await v2Request(path + '/' + endpoint, { method: 'POST', json: { ...body, version: detail.version }, signal });
+          const result = await v2Request(path + '/' + endpoint, { method: 'POST', json: { ...body, version: version.current ?? detail.version }, signal });
+          if (Number.isSafeInteger(result?.version)) version.current = result.version;
           if (!signal.aborted) setDetail(current => ({ ...current, version: result.version, customer: { ...current.customer, ...result.customer } }));
           return result;
         } catch (failure) {
@@ -361,7 +365,12 @@
           const receipt = await write('deals', data.body);
           if (suggestion) {
             registered.current = { signature: suggestion.signature, dealId: receipt.deal.id };
-            await decide(suggestion, 'accept', { dealId: receipt.deal.id });
+            // 登记成交时服务端可能已顺带结案并清掉建议；建议还在才补一次采纳。
+            // 成交已入账后，采纳失败也按成功处理，避免销售以为没存上而重复登记。
+            if (receipt.customer?.aiPendingSuggestion?.signature === suggestion.signature) {
+              try { await decide(suggestion, 'accept', { dealId: receipt.deal.id }); }
+              catch (failure) { if (scope.current.signal.aborted) throw failure; }
+            }
           }
         }, type === 'deal' ? '成交已登记' : '已保存');
       }

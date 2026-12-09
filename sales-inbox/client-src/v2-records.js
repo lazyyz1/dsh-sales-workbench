@@ -45,7 +45,12 @@
           const page = await v2Request('/customers/' + encodeURIComponent(id) + '/evidence?' + query, { signal });
           if (!signal?.aborted) setState(mergeEvidence(current, page));
         } catch (failure) {
-          if (!signal?.aborted) setError(crmErrorAction(failure) === 'missing' ? '客户不存在或无权查看。' : failure.message);
+          if (signal?.aborted) return;
+          // 客户已转交或不可见：连同已显示的聊天一起清掉，不能继续留着原文
+          if (crmErrorAction(failure) === 'missing') {
+            setState({ messages: [], nextCursor: null, coverage: null, loaded: true });
+            setError('客户不存在或无权查看。');
+          } else setError(failure.message);
         } finally {
           if (!signal?.aborted) setLoading(false);
         }
@@ -239,7 +244,7 @@
         setAlerts(null);
         setError('');
         try {
-          const result = await v2Request('/redline/alerts?' + new URLSearchParams({ status: next, limit: '50' }), { signal: controller.signal });
+          const result = await v2Request('/redline/alerts?' + new URLSearchParams({ status: next, limit: '200' }), { signal: controller.signal });
           if (!controller.signal.aborted) setAlerts(redlineSort(result));
         } catch (failure) {
           if (controller.signal.aborted) return;
@@ -290,9 +295,9 @@
             const level = redlineLevel(alert.level);
             const category = redlineCategory(alert.category, alert.reason);
             const facts = [alert.reason && alert.reason !== category && '命中说明 · ' + alert.reason,
-              '负责销售 · ' + (alert.ownerId || '未指定'),
+              '负责销售 · ' + (alert.ownerName || (alert.ownerId ? '已离开团队的同事' : '未指定')),
               alert.status !== 'open' && '处置结果 · ' + (redlineResults[alert.resolvedAction] || redlineStatuses[alert.status] || alert.status),
-              alert.status !== 'open' && '处置人 · ' + (alert.resolvedBy || '—') + ' · ' + crmStamp(alert.resolvedAt),
+              alert.status !== 'open' && '处置人 · ' + (alert.resolvedByName || (alert.resolvedBy ? '已离开团队的同事' : '—')) + ' · ' + crmStamp(alert.resolvedAt),
               alert.resolvedNote?.trim() && '处置备注 · ' + alert.resolvedNote.trim()].filter(Boolean);
             const open = acting?.alert.id === alert.id;
             return h('article', { key: alert.id, className: 'sales-soft-card sales-v2-redline', 'data-level': alert.level },

@@ -28,10 +28,11 @@ export function createHandoffs({ storage, deals, checkPromises = () => [], now }
   function precondition(id, identity, customerVersion, key) {
     const row = storage.getCustomer(id);
     authorizeWrite(row?.body, identity);
+    const saved = storage.read(db => db.prepare(`SELECT ${packetFields} FROM handoff_packets WHERE customer_id=? AND idempotency_key=?`).get(identity.workspaceTenant(), id, key));
+    if (saved) return { response: reply(200, packet(saved)) };
     if (row.body.crmV2?.terminalType !== 'won') throw new RequestError(409, '客户尚未成交', { code: 'NOT_WON' });
     if (row.version !== customerVersion) return { response: versionConflict(row.version) };
-    const saved = storage.read(db => db.prepare(`SELECT ${packetFields} FROM handoff_packets WHERE customer_id=? AND idempotency_key=?`).get(identity.workspaceTenant(), id, key));
-    return saved ? { response: reply(200, packet(saved)) } : { lead: row.body };
+    return { lead: row.body };
   }
 
   return async function handoffs(request, id, identity) {

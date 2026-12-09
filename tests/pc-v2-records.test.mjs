@@ -43,13 +43,19 @@ test('红线处置：P0 排前，提交带告警与证据版本，备注限 500 
 });
 
 test('红线处置页列出告警和三个处置动作，已处置的显示结果，无权限时给出说明', () => {
-  const { RedlineBoard } = load(['RedlineBoard'], { states: ['open', [alert('a', 'P0')]] });
+  const { RedlineBoard } = load(['RedlineBoard'], { states: ['open', [alert('a', 'P0', { ownerName: '王硕' })]] });
   const view = text(component(RedlineBoard, {}));
-  for (const label of ['待处置', '已确认违规', '已整改', '误报忽略', 'P0 阻断', '引导向个人账户付款', '直接转我微信', '负责销售 · sales',
+  for (const label of ['待处置', '已确认违规', '已整改', '误报忽略', 'P0 阻断', '引导向个人账户付款', '直接转我微信', '负责销售 · 王硕',
     '确认违规', '标记已整改']) assert.ok(view.includes(label), label);
   const done = text(component(load(['RedlineBoard'], { states: ['confirmed', [alert('a', 'P1', { status: 'confirmed', resolvedAction: 'confirm',
-    resolvedBy: '老板', resolvedAt: '2026-12-08T08:00:00Z', resolvedNote: '已提醒' })]] }).RedlineBoard, {}));
+    resolvedBy: 'P-boss', resolvedByName: '老板', resolvedAt: '2026-12-08T08:00:00Z', resolvedNote: '已提醒' })]] }).RedlineBoard, {}));
   assert.match(done, /P1 提醒/);
+  // 列表显示员工姓名，不露内部编号；查不到姓名时也不露编号
+  assert.match(done, /处置人 · 老板/);
+  assert.doesNotMatch(done, /P-boss/);
+  const unnamed = text(component(load(['RedlineBoard'], { states: ['open', [alert('a', 'P0')]] }).RedlineBoard, {}));
+  assert.match(unnamed, /负责销售 · 已离开团队的同事/);
+  assert.doesNotMatch(unnamed, /负责销售 · sales/);
   assert.match(done, /处置结果 · 确认违规/);
   assert.match(done, /处置备注 · 已提醒/);
   assert.doesNotMatch(done, /标记已整改/);

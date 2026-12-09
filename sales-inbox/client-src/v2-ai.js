@@ -13,7 +13,7 @@
       MOBILE_ACCESS_REVOKED: '工作台权限已变更，请刷新页面。',
       MOBILE_LOGOUT: '当前账号已退出登录。',
       MOBILE_SCOPE_FORBIDDEN: '当前账号不能使用这个功能。',
-      WECOM_BINDING_REQUIRED: '请先绑定企业微信工作账号，再使用 AI 功能。',
+      WECOM_BINDING_REQUIRED: '这项功能需要先绑定企业微信工作账号，请联系管理员绑定后再用。',
       WECOM_BINDING_AMBIGUOUS: '你绑定了多个企业微信账号，请联系管理员确认主账号。',
       INVALID_ARGUMENT: '提交内容有误，请检查后重试。',
       CUSTOMER_NOT_FOUND: '只能对自己名下的客户使用，客户可能已转交。',
@@ -57,7 +57,8 @@
         const response = await fetch(teamApi + 'pc-mobile-session', {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
         });
-        checkSession(response);
+        // 只有电脑端登录失效（401）才回到登录页；没绑企微等 409 只在当前功能区提示，不整页跳走
+        if (response.status === 401) checkSession(response);
         let data = {};
         try { data = await response.json(); } catch { data = {}; }
         if (!response.ok || typeof data.token !== 'string') throw v2Error(data.code, response.status, data.error);

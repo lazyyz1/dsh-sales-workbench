@@ -1092,6 +1092,8 @@
               leads: current.leads.map(item => item.id === result.lead.id ? result.lead : item) }));
             await refresh(result.lead || lead);
           },
+          // 「客户状态」里改了阶段、评级、下一步后，重读客户，让概览、标题和列表跟着变
+          onCrmChanged: () => void refresh(lead).catch(() => undefined),
           onClose: closeDetail, initialPanel: detailPanel, feedback, phoneUnavailable: data?.transcriptionAvailable === false,
           onOpenChat: data?.chatWorkspaceReady ? message => { closeDetail(); openCustomer(lead.id, typeof message === 'string' ? message : ''); } : null,
           onRevokeBackfill: eventId => void commit('revoke-backfill', { eventId }),
@@ -1132,7 +1134,7 @@
             : section === 'status' ? h(StatusBlock)
             : section === 'my-followup-location' ? h(MyFollowupLocation, { personName: data?.person?.name })
             : section === 'business' ? readOnly(h(BusinessProfileSettings))
-            : section === 'redline' ? h(RedlineBoard, null)
+            : section === 'redline' ? h(RedlineBoard, { onCustomer(id) { go('customers'); setDetailPanel('status'); setDetailId(id); } })
             : section === 'quality' ? h(QualityReviews, { initialId: qualityId, people: new Map(leads.flatMap(item => item.owner?.id ? [[item.owner.id, item.owner.name]] : [])) })
             : section === 'employee-status' ? (companySetup ? h(EmployeeWorkbenchStatus) : caption('仅超级管理员可查看员工工作台状态。'))
             : section === 'accounts' ? h('div', { className: 'sales-set-stack' },

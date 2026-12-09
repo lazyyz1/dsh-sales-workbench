@@ -316,6 +316,20 @@
       const [chat, setChat] = useState(null);
       const [dossier, setDossier] = useState(null);
       const [followDate, setFollowDate] = useState(lead?.nextAt || '');
+      // 补记草稿放在详情这一层：切到别的分区再回来，已写的内容还在；保存成功（出现新记录）后清空
+      const [followDraft, setFollowDraft] = useState({});
+      // AI 军师打开过就一直挂着（切走时只隐藏）：已生成或正在生成的回答不会因为切分区丢掉，额度也不白扣
+      const [coachMounted, setCoachMounted] = useState(false);
+      useEffect(() => { if (panel === 'coach') setCoachMounted(true); }, [panel]);
+      useEffect(() => setCoachMounted(false), [lead?.id]);
+      const [followIssue, setFollowIssue] = useState('');
+      const latestEventId = lead?.events?.[0]?.id || '';
+      useEffect(() => { setFollowDraft({}); setFollowIssue(''); }, [lead?.id, latestEventId]);
+      const draftField = name => ({ defaultValue: followDraft[name] ?? '', onInput: event => {
+        const { value } = event.target;
+        setFollowDraft(current => ({ ...current, [name]: value }));
+        setFollowIssue('');
+      } });
       const [chatError, setChatError] = useState('');
       const [chatRefresh, setChatRefresh] = useState(0);
       const chatVersion = lead?.chatFacts?.version ?? lead?.profile?.chatsUpdatedAt;
@@ -372,22 +386,31 @@
           h('option', { value: '' }, '选择跟进人'),
           ...agents.map(agent => h('option', { key: agent.id, value: agent.id }, agent.name))),
         button('确认分派', { type: 'submit', disabled: busy, className: 'sales-button sales-primary' }))
-        : canFollow ? h('form', { className: 'sales-form', onSubmit: e => onSubmit(e, phone && teamMode ? 'backfill' : 'follow'),
-          key: 'follow-' + (lead.events?.[0]?.id || '') },
+        : canFollow ? h('form', { className: 'sales-form', onSubmit: e => { setFollowIssue(''); onSubmit(e, phone && teamMode ? 'backfill' : 'follow'); },
+          // 浏览器的必填气泡在弹窗里常被挡住：没填的项在保存按钮下面写明
+          onInvalidCapture: event => {
+            const label = event.target.closest('label')?.firstChild?.textContent || '必填项';
+            setFollowIssue('请先填写「' + label.replace(/（.*$/, '') + '」');
+          },
+          key: 'follow-' + latestEventId + (phone ? '-phone' : '') },
           h('label', null, phone ? '电话里聊了什么' : '补记一条跟进', h('textarea', {
-            name: 'note', rows: 2, required: true, maxLength: 500,
+            name: 'note', rows: 2, required: true, maxLength: 500, ...draftField(phone ? 'phoneNote' : 'note'),
             placeholder: '电话或线下沟通的情况写在这里，企微聊天会自动记录',
           })),
           phone && teamMode && h(Fragment, null, h('input', { type: 'hidden', name: 'channel', value: '电话' }),
             h('label', null, '实际通话时间（UTC+8）', h('input', { type: 'datetime-local', name: 'occurredAt', required: true }))),
           !phone && teamMode && lead.queueStatus !== 'closed' && followDate && followDate !== (lead.nextAt || '') && !lead.nextStep &&
-            h('label', null, '下一步跟进', h('input', { name: 'followNextStep', required: true, maxLength: 240 })),
+            h('label', null, '下一步跟进（改了下次跟进日期就要写）', h('input', { name: 'followNextStep', required: true, maxLength: 240,
+              placeholder: '例如：周五发报价单', ...draftField('followNextStep') })),
           h('div', { className: 'sales-actions sales-detail-actions' },
             !phone && teamMode && h('label', null, '渠道', h('select', { name: 'channel', defaultValue: '企微' },
               ...['企微', '电话', '其他'].map(channel => h('option', { key: channel }, channel)))),
             !phone && lead.queueStatus !== 'closed' && h('label', null, '下次跟进', h('input', { name: 'nextAt', type: 'date',
               value: followDate, onChange: event => setFollowDate(event.target.value) })),
-            button('保存', { type: 'submit', disabled: busy, className: 'sales-button sales-primary' }))) : null;
+            button('保存', { type: 'submit', disabled: busy, className: 'sales-button sales-primary' })),
+          followIssue && caption(followIssue, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
+          // 保存结果写在表单旁边：详情顶部的提示在弹窗滚到下面时看不到
+          !followIssue && feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': feedback.error })) : null;
       const plan = dailyAgents && h('details', { className: 'sales-disclosure', ref: planEditor, open: editor ? true : undefined,
         onToggle: event => { if (!event.currentTarget.open && editor) setEditor(''); } },
         h('summary', null, canFollow ? '改等级和下一步' : '看等级和下一步'),
@@ -507,8 +530,8 @@
             assistantOnly: true, customer: lead, generateOnOpen: replyGeneration, onEvidence: onOpenChat })
             : caption('请在团队工作台查看回复草稿。')),
           panel === 'status' && teamMode && h(CrmStatusPanel, { id: lead.id, key: lead.id, canEdit: canFollow, onChanged: onCrmChanged }),
-          panel === 'coach' && (coachAvailable ? h(CoachPanel, { lead, key: lead.id })
-            : caption('只能对自己名下的客户使用 AI 军师。')),
+          coachAvailable && (coachMounted || panel === 'coach') && h('div', { hidden: panel !== 'coach' }, h(CoachPanel, { lead, key: lead.id })),
+          panel === 'coach' && !coachAvailable && caption('只能对自己名下的客户使用 AI 军师。'),
           (panel === 'follow' || panel === 'phone') && h(Fragment, null,
             panel === 'phone' && teamMode && h(CustomerRecordings, { leadId: lead.id, timezone, key: lead.id }),
             followForm(panel === 'phone'),

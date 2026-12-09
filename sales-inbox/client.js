@@ -2092,7 +2092,7 @@ const bundle = {
       MOBILE_ACCESS_REVOKED: '工作台权限已变更，请刷新页面。',
       MOBILE_LOGOUT: '当前账号已退出登录。',
       MOBILE_SCOPE_FORBIDDEN: '当前账号不能使用这个功能。',
-      WECOM_BINDING_REQUIRED: '请先绑定企业微信工作账号，再使用 AI 功能。',
+      WECOM_BINDING_REQUIRED: '这项功能需要先绑定企业微信工作账号，请联系管理员绑定后再用。',
       WECOM_BINDING_AMBIGUOUS: '你绑定了多个企业微信账号，请联系管理员确认主账号。',
       INVALID_ARGUMENT: '提交内容有误，请检查后重试。',
       CUSTOMER_NOT_FOUND: '只能对自己名下的客户使用，客户可能已转交。',
@@ -2136,7 +2136,8 @@ const bundle = {
         const response = await fetch(teamApi + 'pc-mobile-session', {
           method: 'POST', headers: { 'content-type': 'application/json' }, body: '{}',
         });
-        checkSession(response);
+        // 只有电脑端登录失效（401）才回到登录页；没绑企微等 409 只在当前功能区提示，不整页跳走
+        if (response.status === 401) checkSession(response);
         let data = {};
         try { data = await response.json(); } catch { data = {}; }
         if (!response.ok || typeof data.token !== 'string') throw v2Error(data.code, response.status, data.error);
@@ -2821,11 +2822,14 @@ const bundle = {
       const [notice, setNotice] = useState(null);
       const scope = useRef(null);
       const registered = useRef(null);
+      // 最新版本号单独记：连续两次写入（登记成交后再采纳建议）时，第二次不能用渲染时的旧版本。
+      const version = useRef(null);
       const path = '/customers/' + encodeURIComponent(id);
       async function load(signal = scope.current?.signal) {
         try {
           const data = await v2Request(path, { signal });
           if (signal?.aborted) return null;
+          version.current = data.version;
           setDetail(data);
           setError('');
           return data;
@@ -2849,7 +2853,8 @@ const bundle = {
       async function write(endpoint, body) {
         const signal = scope.current.signal;
         try {
-          const result = await v2Request(path + '/' + endpoint, { method: 'POST', json: { ...body, version: detail.version }, signal });
+          const result = await v2Request(path + '/' + endpoint, { method: 'POST', json: { ...body, version: version.current ?? detail.version }, signal });
+          if (Number.isSafeInteger(result?.version)) version.current = result.version;
           if (!signal.aborted) setDetail(current => ({ ...current, version: result.version, customer: { ...current.customer, ...result.customer } }));
           return result;
         } catch (failure) {
@@ -2889,7 +2894,12 @@ const bundle = {
           const receipt = await write('deals', data.body);
           if (suggestion) {
             registered.current = { signature: suggestion.signature, dealId: receipt.deal.id };
-            await decide(suggestion, 'accept', { dealId: receipt.deal.id });
+            // 登记成交时服务端可能已顺带结案并清掉建议；建议还在才补一次采纳。
+            // 成交已入账后，采纳失败也按成功处理，避免销售以为没存上而重复登记。
+            if (receipt.customer?.aiPendingSuggestion?.signature === suggestion.signature) {
+              try { await decide(suggestion, 'accept', { dealId: receipt.deal.id }); }
+              catch (failure) { if (scope.current.signal.aborted) throw failure; }
+            }
           }
         }, type === 'deal' ? '成交已登记' : '已保存');
       }
@@ -3007,7 +3017,12 @@ const bundle = {
           const page = await v2Request('/customers/' + encodeURIComponent(id) + '/evidence?' + query, { signal });
           if (!signal?.aborted) setState(mergeEvidence(current, page));
         } catch (failure) {
-          if (!signal?.aborted) setError(crmErrorAction(failure) === 'missing' ? '客户不存在或无权查看。' : failure.message);
+          if (signal?.aborted) return;
+          // 客户已转交或不可见：连同已显示的聊天一起清掉，不能继续留着原文
+          if (crmErrorAction(failure) === 'missing') {
+            setState({ messages: [], nextCursor: null, coverage: null, loaded: true });
+            setError('客户不存在或无权查看。');
+          } else setError(failure.message);
         } finally {
           if (!signal?.aborted) setLoading(false);
         }
@@ -3201,7 +3216,7 @@ const bundle = {
         setAlerts(null);
         setError('');
         try {
-          const result = await v2Request('/redline/alerts?' + new URLSearchParams({ status: next, limit: '50' }), { signal: controller.signal });
+          const result = await v2Request('/redline/alerts?' + new URLSearchParams({ status: next, limit: '200' }), { signal: controller.signal });
           if (!controller.signal.aborted) setAlerts(redlineSort(result));
         } catch (failure) {
           if (controller.signal.aborted) return;
@@ -3252,9 +3267,9 @@ const bundle = {
             const level = redlineLevel(alert.level);
             const category = redlineCategory(alert.category, alert.reason);
             const facts = [alert.reason && alert.reason !== category && '命中说明 · ' + alert.reason,
-              '负责销售 · ' + (alert.ownerId || '未指定'),
+              '负责销售 · ' + (alert.ownerName || (alert.ownerId ? '已离开团队的同事' : '未指定')),
               alert.status !== 'open' && '处置结果 · ' + (redlineResults[alert.resolvedAction] || redlineStatuses[alert.status] || alert.status),
-              alert.status !== 'open' && '处置人 · ' + (alert.resolvedBy || '—') + ' · ' + crmStamp(alert.resolvedAt),
+              alert.status !== 'open' && '处置人 · ' + (alert.resolvedByName || (alert.resolvedBy ? '已离开团队的同事' : '—')) + ' · ' + crmStamp(alert.resolvedAt),
               alert.resolvedNote?.trim() && '处置备注 · ' + alert.resolvedNote.trim()].filter(Boolean);
             const open = acting?.alert.id === alert.id;
             return h('article', { key: alert.id, className: 'sales-soft-card sales-v2-redline', 'data-level': alert.level },
@@ -3596,6 +3611,20 @@ const bundle = {
       const [chat, setChat] = useState(null);
       const [dossier, setDossier] = useState(null);
       const [followDate, setFollowDate] = useState(lead?.nextAt || '');
+      // 补记草稿放在详情这一层：切到别的分区再回来，已写的内容还在；保存成功（出现新记录）后清空
+      const [followDraft, setFollowDraft] = useState({});
+      // AI 军师打开过就一直挂着（切走时只隐藏）：已生成或正在生成的回答不会因为切分区丢掉，额度也不白扣
+      const [coachMounted, setCoachMounted] = useState(false);
+      useEffect(() => { if (panel === 'coach') setCoachMounted(true); }, [panel]);
+      useEffect(() => setCoachMounted(false), [lead?.id]);
+      const [followIssue, setFollowIssue] = useState('');
+      const latestEventId = lead?.events?.[0]?.id || '';
+      useEffect(() => { setFollowDraft({}); setFollowIssue(''); }, [lead?.id, latestEventId]);
+      const draftField = name => ({ defaultValue: followDraft[name] ?? '', onInput: event => {
+        const { value } = event.target;
+        setFollowDraft(current => ({ ...current, [name]: value }));
+        setFollowIssue('');
+      } });
       const [chatError, setChatError] = useState('');
       const [chatRefresh, setChatRefresh] = useState(0);
       const chatVersion = lead?.chatFacts?.version ?? lead?.profile?.chatsUpdatedAt;
@@ -3652,22 +3681,31 @@ const bundle = {
           h('option', { value: '' }, '选择跟进人'),
           ...agents.map(agent => h('option', { key: agent.id, value: agent.id }, agent.name))),
         button('确认分派', { type: 'submit', disabled: busy, className: 'sales-button sales-primary' }))
-        : canFollow ? h('form', { className: 'sales-form', onSubmit: e => onSubmit(e, phone && teamMode ? 'backfill' : 'follow'),
-          key: 'follow-' + (lead.events?.[0]?.id || '') },
+        : canFollow ? h('form', { className: 'sales-form', onSubmit: e => { setFollowIssue(''); onSubmit(e, phone && teamMode ? 'backfill' : 'follow'); },
+          // 浏览器的必填气泡在弹窗里常被挡住：没填的项在保存按钮下面写明
+          onInvalidCapture: event => {
+            const label = event.target.closest('label')?.firstChild?.textContent || '必填项';
+            setFollowIssue('请先填写「' + label.replace(/（.*$/, '') + '」');
+          },
+          key: 'follow-' + latestEventId + (phone ? '-phone' : '') },
           h('label', null, phone ? '电话里聊了什么' : '补记一条跟进', h('textarea', {
-            name: 'note', rows: 2, required: true, maxLength: 500,
+            name: 'note', rows: 2, required: true, maxLength: 500, ...draftField(phone ? 'phoneNote' : 'note'),
             placeholder: '电话或线下沟通的情况写在这里，企微聊天会自动记录',
           })),
           phone && teamMode && h(Fragment, null, h('input', { type: 'hidden', name: 'channel', value: '电话' }),
             h('label', null, '实际通话时间（UTC+8）', h('input', { type: 'datetime-local', name: 'occurredAt', required: true }))),
           !phone && teamMode && lead.queueStatus !== 'closed' && followDate && followDate !== (lead.nextAt || '') && !lead.nextStep &&
-            h('label', null, '下一步跟进', h('input', { name: 'followNextStep', required: true, maxLength: 240 })),
+            h('label', null, '下一步跟进（改了下次跟进日期就要写）', h('input', { name: 'followNextStep', required: true, maxLength: 240,
+              placeholder: '例如：周五发报价单', ...draftField('followNextStep') })),
           h('div', { className: 'sales-actions sales-detail-actions' },
             !phone && teamMode && h('label', null, '渠道', h('select', { name: 'channel', defaultValue: '企微' },
               ...['企微', '电话', '其他'].map(channel => h('option', { key: channel }, channel)))),
             !phone && lead.queueStatus !== 'closed' && h('label', null, '下次跟进', h('input', { name: 'nextAt', type: 'date',
               value: followDate, onChange: event => setFollowDate(event.target.value) })),
-            button('保存', { type: 'submit', disabled: busy, className: 'sales-button sales-primary' }))) : null;
+            button('保存', { type: 'submit', disabled: busy, className: 'sales-button sales-primary' })),
+          followIssue && caption(followIssue, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
+          // 保存结果写在表单旁边：详情顶部的提示在弹窗滚到下面时看不到
+          !followIssue && feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': feedback.error })) : null;
       const plan = dailyAgents && h('details', { className: 'sales-disclosure', ref: planEditor, open: editor ? true : undefined,
         onToggle: event => { if (!event.currentTarget.open && editor) setEditor(''); } },
         h('summary', null, canFollow ? '改等级和下一步' : '看等级和下一步'),
@@ -3787,8 +3825,8 @@ const bundle = {
             assistantOnly: true, customer: lead, generateOnOpen: replyGeneration, onEvidence: onOpenChat })
             : caption('请在团队工作台查看回复草稿。')),
           panel === 'status' && teamMode && h(CrmStatusPanel, { id: lead.id, key: lead.id, canEdit: canFollow, onChanged: onCrmChanged }),
-          panel === 'coach' && (coachAvailable ? h(CoachPanel, { lead, key: lead.id })
-            : caption('只能对自己名下的客户使用 AI 军师。')),
+          coachAvailable && (coachMounted || panel === 'coach') && h('div', { hidden: panel !== 'coach' }, h(CoachPanel, { lead, key: lead.id })),
+          panel === 'coach' && !coachAvailable && caption('只能对自己名下的客户使用 AI 军师。'),
           (panel === 'follow' || panel === 'phone') && h(Fragment, null,
             panel === 'phone' && teamMode && h(CustomerRecordings, { leadId: lead.id, timezone, key: lead.id }),
             followForm(panel === 'phone'),
@@ -6735,6 +6773,8 @@ const bundle = {
               leads: current.leads.map(item => item.id === result.lead.id ? result.lead : item) }));
             await refresh(result.lead || lead);
           },
+          // 「客户状态」里改了阶段、评级、下一步后，重读客户，让概览、标题和列表跟着变
+          onCrmChanged: () => void refresh(lead).catch(() => undefined),
           onClose: closeDetail, initialPanel: detailPanel, feedback, phoneUnavailable: data?.transcriptionAvailable === false,
           onOpenChat: data?.chatWorkspaceReady ? message => { closeDetail(); openCustomer(lead.id, typeof message === 'string' ? message : ''); } : null,
           onRevokeBackfill: eventId => void commit('revoke-backfill', { eventId }),
@@ -6775,7 +6815,7 @@ const bundle = {
             : section === 'status' ? h(StatusBlock)
             : section === 'my-followup-location' ? h(MyFollowupLocation, { personName: data?.person?.name })
             : section === 'business' ? readOnly(h(BusinessProfileSettings))
-            : section === 'redline' ? h(RedlineBoard, null)
+            : section === 'redline' ? h(RedlineBoard, { onCustomer(id) { go('customers'); setDetailPanel('status'); setDetailId(id); } })
             : section === 'quality' ? h(QualityReviews, { initialId: qualityId, people: new Map(leads.flatMap(item => item.owner?.id ? [[item.owner.id, item.owner.name]] : [])) })
             : section === 'employee-status' ? (companySetup ? h(EmployeeWorkbenchStatus) : caption('仅超级管理员可查看员工工作台状态。'))
             : section === 'accounts' ? h('div', { className: 'sales-set-stack' },

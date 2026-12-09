@@ -273,10 +273,12 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     paint();
     try {
       applyData(await api({ lead: leadId }));
+      state.loadFailed = '';
       if (jump) mobilePane('conversation');
     } catch (error) {
       state.actor = previousActor;
       state.selectedMessage = previousMessage;
+      state.loadFailed = error.message || '读取失败';
       notify(error.message, true);
     } finally {
       state.busy = '';
@@ -584,9 +586,17 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       ).join('')}</select></label>` : '';
   }
 
+  // 没有当前客户时分清三种情况：正在读、读失败（核心短暂卡顿等）、真的没选客户；不要把读失败说成「选择客户」
+  function emptyLead(what) {
+    if (state.busy === 'load' || (state.leadId && !state.data && !state.loadFailed)) return '<p class="empty">正在读取这位客户…</p>';
+    if (state.loadFailed) return '<p class="empty">客户读取失败：' + escapeHtml(state.loadFailed) +
+      '</p><button type="button" class="button plain" data-command="refresh">重新读取</button>';
+    return '<p class="empty">选择客户后可查看' + what + '。</p>';
+  }
+
   function renderAdvice(kind) {
     const lead = active();
-    if (!lead) return '<p class="empty">选择客户后可查看分析。</p>';
+    if (!lead) return emptyLead('分析');
     const replyMode = kind === 'reply';
     const result = analysisFor(kind);
     const history = historySelector(lead[kind + 'History'] || [], result);
@@ -994,7 +1004,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
 
   function renderDetail() {
     const lead = active();
-    if (!lead) return '<p class="empty">选择客户后可查看资料。</p>';
+    if (!lead) return emptyLead('资料');
     const card = lead.id === leadId ? customer?.() : null;
     const first = card?.firstResponse;
     const context = lead.customerContext || {};

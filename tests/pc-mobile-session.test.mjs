@@ -7,8 +7,11 @@ import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { routeFor } from '../sales-inbox/core/routes.mjs';
 import { activeStreamsFor } from '../sales-inbox/modules/auth/active-streams.mjs';
 import { createMobileSessions, revokeMobilePerson } from '../sales-inbox/modules/auth/mobile-sessions.mjs';
+import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
+import { createRedlineService } from '../sales-inbox/modules/evidence-guard/redline.mjs';
 import { createWorkbenchProxy } from '../sales-inbox/plugin-proxy.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
+import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 
 const origin = 'https://office.example';
 const exchange = '/sales/team-api/pc-mobile-session';
@@ -16,13 +19,13 @@ const customers = '/sales/m-api/customers';
 const identity = { appId: 'app', tenantKey: 'tenant', openId: 'ou_seller', userId: 'seller', name: '销售甲' };
 const hour = 3600_000;
 
-function fixture(t) {
+function fixture(t, office = false) {
   const folder = mkdtempSync(join(tmpdir(), 'pc-mobile-session-'));
   let time = Date.UTC(2026, 11, 9);
   const now = () => time;
   let accounts;
   const core = createWorkbenchCore({ dataDir: folder, clock: { now }, fetch: () => assert.fail('unexpected fetch'),
-    config: { company: { tenantKey: identity.tenantKey }, workerHome: folder, syncDaemon: false,
+    config: { company: { tenantKey: identity.tenantKey }, workerHome: folder, syncDaemon: false, office,
       env: { DSH_SALES_CONFIG_KEY: '54'.repeat(32) }, createFeishuLogin(context) {
         accounts = context.accounts;
         return { teamAppId: () => identity.appId };
@@ -90,6 +93,48 @@ test('the Harness team prefix exchanges a real PC cookie and the mobile proxy re
   assert.deepEqual((await res.json()).items, []);
 });
 
+test('未绑企微的管理员可用电脑令牌处置红线，销售客户和待办仍受限', async t => {
+  const f = fixture(t);
+  f.accounts.directory.manage(f.id, f.id, 'role', 'admin');
+  const cookie = f.login();
+  const pc = f.accounts.teamSession(cookie, identity.appId, identity.tenantKey);
+  const { token, sessionKind, expiresAt } = await f.issue({ headers: { cookie } });
+  const { session } = f.mobile.verify(token);
+  assert.equal(sessionKind, 'boss_feishu');
+  assert.deepEqual([session.sessionKind, session.bindingId, session.corpId, session.userId, session.origin, session.pcSessionKey],
+    [sessionKind, null, null, null, 'pc', pc.key]);
+  assert.equal(expiresAt, f.now() + 2 * hour);
+  const headers = { cookie: '', authorization: 'Bearer ' + token };
+  await reject(f.list(token), 403, 'MOBILE_SCOPE_FORBIDDEN');
+  await reject(f.request(customers + '?bucket=P1_DUE', { method: 'GET', headers }), 403, 'MOBILE_SCOPE_FORBIDDEN');
+
+  const db = f.storage.open();
+  const evidenceStore = createEvidenceStore(db);
+  const scope = { tenantKey: identity.tenantKey, corpId: 'corp', customerId: weComCustomerId('corp', 'customer'), ownerId: f.id };
+  const evidence = { ...scope, id: 'e1', direction: 'outgoing', source: 'wecom_archive', content: '包过' };
+  evidenceStore.insertMessage(evidence);
+  const [alert] = createRedlineService(db, { evidenceStore }).scanAndCreate({ ...scope, evidence });
+  const path = '/sales/m-api/redline/alerts';
+  const listed = await f.request(path, { method: 'GET', headers });
+  assert.equal(listed.status, 200);
+  assert.deepEqual((await listed.json()).map(row => row.id), [alert.id]);
+  const resolved = await f.request(path + '/' + alert.id + '/resolve', { headers,
+    body: JSON.stringify({ expectedVersion: alert.version, expectedEvidenceVersion: alert.evidenceVersion, action: 'confirm' }) });
+  assert.equal(resolved.status, 200);
+  assert.equal((await resolved.json()).resolvedBy, f.id);
+  f.accounts.logout(pc);
+  await reject(f.list(token), 401, 'MOBILE_SESSION_INVALID');
+});
+
+test('无销售岗位但有看板权限时，已核验的企微绑定也只签发老板令牌', async t => {
+  const office = { feishuRoles: { tenant: { seller: { boss: 'boss', sales: null } } } };
+  const f = fixture(t, office);
+  f.bind();
+  const { sessionKind, token } = await f.issue();
+  assert.equal(sessionKind, 'boss_feishu');
+  await reject(f.list(token), 403, 'MOBILE_SCOPE_FORBIDDEN');
+});
+
 test('exchange enforces PC authentication, browser origin, POST and an empty JSON object', async t => {
   const f = fixture(t);
   await reject(f.request(exchange, { headers: { cookie: '' } }), 401, 'LOGIN_REQUIRED');
@@ -103,9 +148,10 @@ test('exchange enforces PC authentication, browser origin, POST and an empty JSO
   assert.deepEqual(await res.json(), { code: 'WECOM_BINDING_REQUIRED', error: '请先绑定企业微信工作账号' });
   f.bind('wx', 'pending-verify');
   await reject(f.request(), 409, 'WECOM_BINDING_REQUIRED');
-  f.bind('wx');
   f.storage.transaction(() => f.storage.read(db => db.prepare('INSERT INTO people_access VALUES (?,?,?)')
     .run(f.id, '["hr_admin"]', '[]')));
+  await reject(f.request(), 409, 'WECOM_BINDING_REQUIRED');
+  f.bind('wx');
   await reject(f.request(), 403, 'MOBILE_SALES_REVOKED');
   assert.equal(f.records.get(f.id).mobileSessions, undefined);
 });

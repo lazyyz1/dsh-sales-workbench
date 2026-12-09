@@ -168,6 +168,48 @@ test('redlines use scoped current evidence, versioned commands, and post-commit 
   assert.deepEqual(scan(evidence), []);
 });
 
+test('红线列表按权限和等级取前 50 条，最多 200 条，并返回同租户员工姓名', t => {
+  const storage = memoryStorage(t);
+  const db = storage.read(db => db);
+  const directory = createSalesAccounts({ storage }).directory;
+  const person = (userId, name, tenant = tenantKey) => directory.login({
+    tenantKey: tenant, appId: 'app', openId: 'ou_' + userId, userId, name,
+  }).id;
+  const owner = person('seller', '销售甲');
+  const reviewer = person('reviewer', '主管乙');
+  const foreign = person('foreign', '其他租户员工', 'other');
+  const actor = actorContext(reviewer, 'sales_manager', null, {
+    tenantId: tenantKey, teamIds: ['east'], teamsFor: id => id === owner ? ['east'] : [],
+  });
+  const service = createRedlineService(db, { evidenceStore: createEvidenceStore(db) });
+  const insert = db.prepare(`INSERT INTO redline_alerts
+    (id,tenant_key,corp_id,customer_id,owner_id,level,category,evidence_id,quote_redacted,reason,created_at)
+    VALUES (?,?,?,?,?,?,'rule',?,'','',?)`);
+  const add = (id, level, offset, ownerId = owner) =>
+    insert.run(id, tenantKey, corpId, scope.customerId, ownerId, level, id, new Date(at + offset).toISOString());
+  add('old', 'P0', 0);
+  add('hidden', 'P0', 100, 'outside');
+  for (let i = 1; i <= 60; i++) add('p1-' + i, 'P1', i);
+  const list = options => service.listAlerts({ tenantKey, actor, ...options });
+  const page = list({ limit: 50 });
+  assert.equal(page.length, 50);
+  assert.deepEqual(page.map(row => row.id), ['old', ...Array.from({ length: 49 }, (_, i) => 'p1-' + (60 - i))]);
+  assert.deepEqual(list(), page);
+  assert.deepEqual([page[0].ownerId, page[0].ownerName, page[0].resolvedBy, page[0].resolvedByName],
+    [owner, '销售甲', null, '']);
+  db.prepare("UPDATE redline_alerts SET status='confirmed', resolved_by=? WHERE id='old'").run(reviewer);
+  const [resolved] = list({ status: 'confirmed' });
+  assert.deepEqual([resolved.resolvedBy, resolved.resolvedByName], [reviewer, '主管乙']);
+  db.prepare("UPDATE redline_alerts SET resolved_by=? WHERE id='old'").run(foreign);
+  assert.equal(list({ status: 'confirmed' })[0].resolvedByName, '');
+  add('other', 'custom', 1000);
+  for (let i = 0; i < 140; i++) add('p2-' + i, 'P2', 200);
+  const full = list({ limit: 201 });
+  assert.equal(full.length, 200);
+  assert.ok(full.slice(0, 60).every(row => row.level === 'P1'));
+  assert.deepEqual(full.slice(60).map(row => row.id), Array.from({ length: 140 }, (_, i) => 'p2-' + i).sort());
+});
+
 test('signed redline clicks share the resolve transaction and bind every command field to the receipt', async t => {
   const storage = memoryStorage(t);
   const db = storage.read(db => db);

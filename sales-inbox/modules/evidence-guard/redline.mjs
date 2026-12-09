@@ -150,14 +150,23 @@ export function createRedlineService(db, { evidenceStore, resolveOwnerId, canRes
     },
     listAlerts({ actor, tenantKey, status = 'open', limit = 50 }) {
       requireReviewer(actor, tenantKey);
-      const rows = db.prepare('SELECT ' + fields + ' FROM redline_alerts WHERE tenant_key=? AND status=? ORDER BY created_at DESC,id');
+      const rows = db.prepare(`SELECT ${fields} FROM redline_alerts WHERE tenant_key=? AND status=?
+        ORDER BY CASE level WHEN 'P0' THEN 0 WHEN 'P1' THEN 1 WHEN 'P2' THEN 2 ELSE 3 END, created_at DESC, id`);
       const result = [];
       if (!Number.isSafeInteger(limit) || limit <= 0) return result;
+      const pageSize = Math.min(limit, 200);
       for (const row of rows.iterate(tenantKey, status)) {
         if (canAccessOwner(actor, row.ownerId, 'quality:review')) result.push(row);
-        if (result.length >= limit) break;
+        if (result.length >= pageSize) break;
       }
-      return result;
+      // 只批量查询本页可见告警的同租户员工，独立告警库可能没有员工目录。
+      const names = new Map();
+      if (result.length && db.prepare("SELECT 1 FROM sqlite_master WHERE type='table' AND name='people'").get()) {
+        const ids = new Set(result.flatMap(row => [row.ownerId, row.resolvedBy]).filter(Boolean));
+        const people = db.prepare('SELECT id,name FROM people WHERE feishu_tenant=? AND id IN (SELECT value FROM json_each(?))');
+        for (const person of people.iterate(tenantKey, JSON.stringify([...ids]))) names.set(person.id, person.name);
+      }
+      return result.map(row => ({ ...row, ownerName: names.get(row.ownerId) ?? '', resolvedByName: names.get(row.resolvedBy) ?? '' }));
     },
     resolveAlert({ actor, tenantKey, alertId, expectedVersion, expectedEvidenceVersion, action, note = '', messageId }) {
       if (!REDLINE_ACTIONS.includes(action)) throw new RequestError(400, '红线处置操作有误');

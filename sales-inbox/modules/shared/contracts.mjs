@@ -1,3 +1,4 @@
+import { dateInTimezone, validBusinessDate } from '../../business-clock.mjs';
 import { bossSalesPath } from '../../platform/boss-board.mjs';
 import { wecomEventPath } from '../../wecom-callback.mjs';
 import { validWeComId } from '../../wecom-leads.mjs';
@@ -189,19 +190,24 @@ export function isValidStageTerminal(stage, terminalType) {
   return CRM_STAGES.includes(stage) && (TERMINAL_TYPES.includes(stage) ? terminalType === stage : terminalType === null);
 }
 
+function dueBucket(value, nowMs, todayEndMs, waiting) {
+  // 纯日期在上海业务日内都算今天到期，带偏移的时间仍精确到毫秒。
+  if (validBusinessDate(value)) {
+    const today = dateInTimezone(nowMs);
+    if (value < today) return 'P1_OVERDUE';
+    return value === today ? 'P1_DUE' : waiting;
+  }
+  const due = timestampMs(value);
+  if (due < nowMs) return 'P1_OVERDUE';
+  return due <= todayEndMs ? 'P1_DUE' : waiting;
+}
+
 export function computeActionBucket({ crmV2, firstContacted, latestEvidence, nowMs, todayEndMs }) {
   const { terminalType, wakeAt, nextFollowAt } = crmV2;
   if (terminalType === 'won' || terminalType === 'lost') return 'P3_CLOSED';
-  if (terminalType === 'sleeping') {
-    const wake = timestampMs(wakeAt);
-    if (!Number.isFinite(wake) || wake > todayEndMs) return 'P3_CLOSED';
-    return wake < nowMs ? 'P1_OVERDUE' : 'P1_DUE';
-  }
+  if (terminalType === 'sleeping') return dueBucket(wakeAt, nowMs, todayEndMs, 'P3_CLOSED');
   const incoming = latestEvidence?.direction === 'incoming' && latestEvidence.revokedAt == null &&
     !latestEvidence.revoked && latestEvidence.status !== 'revoked';
   if (!firstContacted || incoming) return 'P0_URGENT';
-  const next = timestampMs(nextFollowAt);
-  if (next < nowMs) return 'P1_OVERDUE';
-  if (next <= todayEndMs) return 'P1_DUE';
-  return 'P2_WAITING';
+  return dueBucket(nextFollowAt, nowMs, todayEndMs, 'P2_WAITING');
 }
