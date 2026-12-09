@@ -232,6 +232,19 @@
       .sales-native .sales-form { display: grid; gap: 8px; }
       .sales-native .sales-form label { display: grid; gap: 4px; color: var(--muted); font-size: 13px; }
       .sales-native .sales-form textarea { resize: vertical; min-height: 62px; width: 100%; }
+      .sales-native .sales-v2-modal { padding: 4px 24px 24px; display: grid; gap: 14px; max-height: min(calc(100dvh - 104px), 748px); overflow: auto; }
+      .sales-native .sales-v2-modal h2 { margin: 0; font-size: 18px; font-weight: 500; }
+      .sales-native .sales-v2-modal-head { display: flex; justify-content: flex-end; padding: 14px 16px 0; }
+      .sales-native .sales-v2-styles { border: 0; margin: 0; padding: 0; display: flex; flex-wrap: wrap; gap: 14px; color: var(--muted); font-size: 13px; }
+      .sales-native .sales-v2-styles legend { padding: 0; margin-bottom: 4px; }
+      .sales-native .sales-v2-styles label { display: inline-flex; align-items: center; gap: 6px; }
+      .sales-native .sales-v2-answer { display: grid; gap: 10px; }
+      .sales-native .sales-v2-text { margin: 0; white-space: pre-line; color: var(--ink); line-height: 22px; }
+      .sales-native .sales-v2-draft-head { display: flex; align-items: center; gap: 8px; }
+      .sales-native .sales-v2-draft-head strong { font-weight: 500; margin-inline-end: auto; }
+      .sales-native .sales-v2-draft-head small { color: var(--muted); font-size: 12px; }
+      .sales-native .sales-v2-refs { margin: 0; padding-inline-start: 18px; color: var(--muted); font-size: 12px; }
+      .sales-native .sales-v2-chip-remove { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 0 0 2px; font: inherit; }
       .sales-native .sales-submit { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
       .sales-native .sales-submit label, .sales-native .sales-submit select { flex: 1; }
 

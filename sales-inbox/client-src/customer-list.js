@@ -768,6 +768,7 @@
       const [detailAttempt, setDetailAttempt] = useState(0);
       const [focusedMessage, setFocusedMessage] = useState('');
       const [search, setSearch] = useState('');
+      const [momentsOpen, setMomentsOpen] = useState(false);
       const [queueFilter, setQueueFilter] = useState(() => {
         const linked = initialData?.leads?.find(item => item.id === linkedId);
         return linked && !inCurrentQueue(linked) ? linked.queueStatus : 'current';
@@ -1316,6 +1317,7 @@
               standaloneTeamWeb && boardAccess && quietButton('老板看板 ↗', { onClick: () => window.location.assign('/boss-board') }),
               data?.viewMode && button(data.viewMode === 'sales' ? '返回管理员视角' : '进入销售视角',
                 { disabled: busy, onClick: () => void switchViewMode() }),
+              teamMode && salesAccess && data?.person && !data?.boardOnly && button('朋友圈文案', { onClick: () => setMomentsOpen(true) }),
               teamMode && !manager && h(CollectionPill, { revision: data, collection: data?.collection }),
               teamMode && data?.person && (admin || !onboarding.complete) && button('连接本机企微', { onClick: () => go('onboarding') }),
               button(busy ? '刷新中…' : '刷新', { disabled: busy || !data, onClick: () => void chatSync() })),
@@ -1332,5 +1334,8 @@
               label, badge ? h('small', null, badge) : null))),
           feedback && tab !== 'settings' && caption(feedback.text, { role: feedback.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': feedback.error }),
           page),
-        detailModal);
+        detailModal,
+        momentsOpen && h(Modal, { title: '朋友圈文案', onClose: () => setMomentsOpen(false) },
+          h('div', { className: 'sales-v2-modal-head' }, h(CloseButton, { onClose: () => setMomentsOpen(false) })),
+          h(MomentsPanel)));
     }

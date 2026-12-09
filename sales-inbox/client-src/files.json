@@ -4,6 +4,7 @@
   "shared.js",
   "report-reviews.js",
   "reports.js",
+  "v2-ai.js",
   "customer-detail.js",
   "desktop-onboarding.js",
   "connection-panel.js",

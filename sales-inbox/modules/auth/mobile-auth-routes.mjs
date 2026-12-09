@@ -2,6 +2,7 @@ import { randomBytes } from 'node:crypto';
 import { feishuAuthorization, feishuUserInfo } from '../../core/feishu-oauth.mjs';
 import { readBody, reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
+import { rateLimit } from '../../core/trusted-web.mjs';
 import { MOBILE_BEARER_PATTERN } from '../shared/contracts.mjs';
 import { createMobileSessions } from './mobile-sessions.mjs';
 import { createOneTime, mobileExchangeLocation, safeMobileNext } from './one-time.mjs';
@@ -67,6 +68,28 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
   const callback = callbackUrl(settings?.mobileRedirect);
   const app = () => getApp?.() || { id: settings?.appId, secret: settings?.appSecret };
   const flows = new Map();
+  const pcIssueAllowed = rateLimit(now, { limit: 30, capacity: 2048, duration: 3600_000 });
+
+  function issuePcSession(teamSession) {
+    return storage.transaction(() => {
+      const personId = accounts.currentSession(teamSession);
+      const person = accounts.directory.get(personId);
+      sessions.requireSalesRole(person);
+      if ((teamSession.salesEpoch ?? 0) !== person.sales_epoch) {
+        throw new RequestError(403, '销售岗位授权已变化', { code: 'MOBILE_SALES_REVOKED' });
+      }
+      const verified = storage.read(db => db.prepare(`SELECT id AS bindingId, corp_id AS corpId, user_id AS userId, is_primary
+        FROM employee_wecom_accounts WHERE employee_id=? AND status='active' AND binding_status='verified'`).all(personId));
+      if (!verified.length) throw new RequestError(409, '请先绑定企业微信工作账号', { code: 'WECOM_BINDING_REQUIRED' });
+      const binding = verified.length === 1 ? verified[0] : verified.find(row =>
+        row.is_primary && row.corpId === person.wecom_corp_id && row.userId === person.wecom_user_id);
+      if (!binding) throw new RequestError(409, '请先选择主企业微信工作账号', { code: 'WECOM_BINDING_AMBIGUOUS' });
+      if (!pcIssueAllowed(personId)) throw new RequestError(429, '签发过于频繁，请稍后重试', { code: 'RATE_LIMITED' });
+      const sessionKind = 'sales_wecom';
+      return { ...sessions.issue(personId, { sessionKind, bindingId: binding.bindingId, corpId: binding.corpId,
+        userId: binding.userId, origin: 'pc', pcSessionKey: teamSession.key }), sessionKind };
+    });
+  }
   function discard(key) {
     clearTimeout(flows.get(key)?.timer);
     flows.delete(key);
@@ -156,7 +179,7 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
       return reply(error.status, { error: error.message, ...(error.code && { code: error.code }) });
     }
   }
-  return { handlers: [...paths.keys()].map(path => [path, handle]),
+  return { handlers: [...paths.keys()].map(path => [path, handle]), issuePcSession,
     startWecomFlow: once.startWecomFlow, consumeWecomFlow: once.consumeWecomFlow,
     issueExchangeCode: once.issueExchangeCode, issueBindTicket: once.issueBindTicket,
     mobileAuth: (request, { sessionKind } = {}) => mobileAuth(request, { sessions, sessionKind, companyIdentity,

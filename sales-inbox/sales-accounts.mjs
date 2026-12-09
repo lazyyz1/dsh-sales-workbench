@@ -10,7 +10,8 @@ import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
 import { customerTransfers } from './customer-transfers.mjs';
 import { configuredOfficeRoles, pluginRolesFor } from './plugins-registry.mjs';
 import { salesRosterStatus } from './sales-role.mjs';
-import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
+import { revokeMobilePerson, revokePcMobileSessions } from './modules/auth/mobile-sessions.mjs';
+import { jsonBody } from './modules/mobile-api/shared.mjs';
 
 const cookieName = 'sales_workbench';
 const sessionSeconds = 8 * 60 * 60;
@@ -100,23 +101,32 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     });
   }
 
+  // Read-only so mobile verification can check its parent in the same SQLite snapshot.
+  function activeTeamLogin(id, key) {
+    const account = records.get(id);
+    const session = account?.sessions?.find(item => item.key === key && item.method === 'feishu');
+    const identity = session?.identity;
+    if (!identity?.appId || !identity.tenantKey) return null;
+    const at = now();
+    const limits = sessionLimits.get(id);
+    if (!activeSession(session, at, limits)) return null;
+    const person = directory.resolvePerson({ feishuOpenId: identity.openId, feishuAppId: identity.appId,
+      feishuTenant: identity.tenantKey, feishuUserId: identity.userId });
+    return person?.id === id && person.status === 'active' ? { account, session, person, at, limits } : null;
+  }
+
   function teamSession(rawCookie, appId, tenantKey) {
     const token = (rawCookie || '').split(';').map(value => value.trim())
       .findLast(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
     if (!directory || !appId || !tenantKey || !/^[A-Za-z0-9_-]{32}$/.test(token || '')) return null;
     const key = hash(token);
-    const at = now();
     const ids = storage.read(db => db.prepare('SELECT person_id FROM sales_session_index WHERE session_key = ?').all(key));
     for (const { person_id: id } of ids) {
-      const account = records.get(id);
-      const session = account?.sessions?.find(item => item.key === key && item.until > at);
-      const identity = session?.identity;
-      if (session?.method !== 'feishu' || identity?.appId !== appId || identity?.tenantKey !== tenantKey) continue;
-      const person = directory.resolvePerson({ feishuOpenId: identity.openId, feishuAppId: appId, feishuTenant: tenantKey,
-        feishuUserId: identity.userId });
-      if (person?.id !== id || person.status !== 'active') return null;
-      const limits = sessionLimits.get(id);
-      if (!activeSession(session, at, limits)) return null;
+      const login = activeTeamLogin(id, key);
+      if (!login) continue;
+      const { account, session, person, at, limits } = login;
+      const { identity } = session;
+      if (identity.appId !== appId || identity.tenantKey !== tenantKey) continue;
       if (limits?.[key] > session.until && at + sessionSeconds * 1000 - session.until >= sessionTouchInterval) {
         records.update(id, row => {
           const current = row?.sessions?.find(item => item.key === key);
@@ -263,6 +273,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   function logout(session, secure) {
     if (session) transaction(() => {
       const id = session.person.id;
+      revokePcMobileSessions(storage, id, session.key);
       records.update(id, row => row?.sessions && ({ ...row, sessions: row.sessions.filter(item => item.key !== session.key) }));
       sessionLimits.update(id, row => {
         if (!row) return;
@@ -297,12 +308,12 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   const loginWatermark = () => directory && storage.read(db =>
     db.prepare('SELECT coalesce(max(id), 0) AS epoch FROM people_events').get().epoch);
 
-  return { list, members, rolesFor, officeRolesFor, boardRolesFor, setTeamOwner, teamSession, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
+  return { list, members, rolesFor, officeRolesFor, boardRolesFor, setTeamOwner, teamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
     salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson), memberName,
     collectionMembers, logout, directory, requireAdmin, requirePermission, currentSession, currentSalesSession, credentialEpoch, loginWatermark, setSalesView };
 }
 
-export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, customerById, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
+export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeadsFor = leadsFor, customerById, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, aiTableOnly = () => false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
   readOnlyResponse, transferCustomer, firstResponse, followupResponse, firstResponseToday, notifySettings, businessLines, collectorRoutes, r4,
   enableSalesView = false, followup, knowledge, recordings, bossBoard, timezone, collectionFor }) {
@@ -327,7 +338,17 @@ export function createSalesTeam({ accounts, leadsFor, ownedLeadsFor = leadsFor, 
     const signedIn = accounts.teamSession(request.headers.get('cookie'), appId, companyIdentity?.()?.tenantKey);
     if (endpoint === 'logout' && request.method === 'POST') return accounts.logout(signedIn, secure);
     if (!signedIn) return json({ error: '请用公司的飞书账号扫码登录',
-      ...(r4 && isR4Endpoint(endpoint) && { code: 'LOGIN_REQUIRED' }) }, 401);
+      ...((endpoint === 'pc-mobile-session' || r4 && isR4Endpoint(endpoint)) && { code: 'LOGIN_REQUIRED' }) }, 401);
+    if (endpoint === 'pc-mobile-session') {
+      if (request.method !== 'POST') return json({ error: '操作方式不支持' }, 405);
+      if (request.headers.get('content-type')?.split(';')[0].trim().toLowerCase() !== 'application/json') {
+        return json({ error: '提交格式有误' }, 415);
+      }
+      if (Object.keys(await jsonBody(request, 8192)).length) {
+        return json({ error: '请提交空 JSON 对象' }, 400);
+      }
+      return json(issuePcSession(signedIn));
+    }
     const canSwitchView = enableSalesView && !signedIn.roles && signedIn.role === 'admin';
     const salesView = canSwitchView && signedIn.salesView === true;
     const session = salesView ? { ...signedIn, role: 'sales' } : signedIn;

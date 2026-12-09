@@ -6,6 +6,7 @@ import { activeStreamsFor } from './active-streams.mjs';
 const hash = token => createHash('sha256').update(token).digest('hex');
 const validToken = token => typeof token === 'string' && /^dsh_m_[A-Za-z0-9_-]{43}$/.test(token);
 const validBinding = id => Number.isSafeInteger(id) && id > 0;
+const pcTtlMs = 2 * 60 * 60 * 1000;
 const deny = (status, code, message) => { throw new RequestError(status, message, { code }); };
 const invalid = () => deny(401, 'MOBILE_SESSION_INVALID', '请重新登录手机工作台');
 const bindingRevoked = () => deny(403, 'MOBILE_BINDING_REVOKED', '企微账号的绑定已失效');
@@ -18,6 +19,16 @@ const denialMessage = {
 
 function abortAfterCommit(storage, filter, reason) {
   storage.afterCommit(() => activeStreamsFor(storage).abort(filter, reason));
+}
+
+// Called inside the same transaction that removes the Feishu team session.
+export function revokePcMobileSessions(storage, personId, pcSessionKey) {
+  storage.doc('sales-accounts').update(personId, row => {
+    const linked = row?.mobileSessions?.filter(s => s.origin === 'pc' && s.pcSessionKey === pcSessionKey);
+    if (!linked?.length) return;
+    for (const { tokenHash } of linked) abortAfterCommit(storage, { personId, tokenHash }, 'MOBILE_LOGOUT');
+    return { ...row, mobileSessions: row.mobileSessions.filter(s => !linked.includes(s)) };
+  });
 }
 
 // 人员管理也调用此入口，不依赖登录服务或 HTTP 路由已装配。
@@ -111,14 +122,20 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
     return storage.transaction(() => {
       const grant = issuanceGrant(personId, options);
       if (expected) checkEpochs(expected, grant);
+      const pc = options.origin === 'pc';
+      if (pc && (grant.sessionKind !== 'sales_wecom' || !accounts.activeTeamLogin(personId, options.pcSessionKey))) invalid();
       const token = 'dsh_m_' + randomBytes(32).toString('base64url');
       const issuedAt = now();
-      const expiresAt = issuedAt + ttlMs;
+      const expiresAt = issuedAt + (pc ? pcTtlMs : ttlMs);
       storage.read(db => db.prepare('DELETE FROM mobile_session_denials WHERE expires_at <= ?').run(issuedAt));
-      const session = { tokenHash: hash(token), ...grant, issuedAt, expiresAt };
+      const session = { tokenHash: hash(token), ...grant, issuedAt, expiresAt,
+        ...(pc && { origin: 'pc', pcSessionKey: options.pcSessionKey }) };
       records.update(personId, row => {
         const previous = row?.mobileSessions ?? [];
-        const keep = previous.filter(s => s.expiresAt > issuedAt).slice(-7);
+        const live = previous.filter(s => s.expiresAt > issuedAt);
+        const sameOrigin = s => (s.origin === 'pc') === pc;
+        const keepSame = live.filter(sameOrigin).slice(pc ? -1 : -7);
+        const keep = live.filter(s => !sameOrigin(s) || keepSame.includes(s));
         for (const s of previous) {
           if (!keep.includes(s)) abortAfterCommit(storage, { personId, tokenHash: s.tokenHash },
             s.expiresAt <= issuedAt ? 'MOBILE_SESSION_EXPIRED' : 'MOBILE_SESSION_EVICTED');
@@ -138,6 +155,7 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
       invalid();
     }
     if (!(session.expiresAt > now())) deny(401, 'MOBILE_SESSION_EXPIRED', '手机会话已过期');
+    if (session.origin === 'pc' && !accounts.activeTeamLogin(personId, session.pcSessionKey)) invalid();
     const { person, actor, salesEpoch, credentialEpoch } = authorize(personId, session, () => {
       const current = inspect(key);
       if (JSON.stringify(current.actor.roles) !== JSON.stringify(actor.roles) ||

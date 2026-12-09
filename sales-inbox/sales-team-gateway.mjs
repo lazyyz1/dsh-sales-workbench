@@ -105,6 +105,7 @@ const salesPaths = new Map([
   ['/sales/team-api/wecom-members', ['GET']],
   ['/sales/team-api/wecom-select', ['POST']],
   ['/sales/team-api/logout', ['POST']],
+  ['/sales/team-api/pc-mobile-session', ['POST']],
   ['/sales/team-api/view-mode', ['POST']],
   ['/sales/team-api/customers', ['GET']],
   ['/sales/team-api/session-info', ['GET']],
@@ -370,7 +371,8 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         body = uploadStream(req);
       } else if (req.method === 'POST') {
         if (!req.headers['content-type']?.startsWith('application/json')) return reply(res, 415, '提交格式有误');
-        requestHeaders.set('content-type', 'application/json');
+        requestHeaders.set('content-type', url.pathname === '/sales/team-api/pc-mobile-session'
+          ? req.headers['content-type'] : 'application/json');
         requestHeaders.set('origin', upstream);
         const limit = coach ? DEFAULT_LIMITS.coachJsonMaxBytes
           : mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/handoffs' ? DEFAULT_LIMITS.handoffJsonMaxBytes

@@ -830,7 +830,11 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     people: () => accounts.members().filter(row => row.status === 'active' && row.feishu_tenant === companyIdentity()?.tenantKey)
       .map(row => ({ personId: row.id, name: row.name,
         department: accounts.rolesFor(row).includes('sales_rep') ? 'sales' : null })) });
+  const officeApp = () => getApp() || (oauth && { id: oauth.appId, secret: oauth.appSecret });
+  const mobileLogin = createMobileAuthRoutes({ storage, accounts, companyIdentity, getApp: officeApp, fetchImpl, now,
+    settings: { ...oauth, mobileRedirect: config.mobileFeishu?.redirect ?? oauth?.mobileRedirect } });
   const salesTeam = accounts && createSalesTeam({
+    issuePcSession: mobileLogin.issuePcSession,
     accounts, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity, wecomLogin, secure: config.secure, followup, knowledge, recordings,
     readOnlyResponse, firstResponse, followupResponse, notifySettings, businessLines, transferCustomer: (session, body) => leadServices.transferCustomer(session, body),
     leadsFor: (actor, options) => leadServices.projectCustomers(ownedLeadsFor(actor), actor, options), ownedLeadsFor,
@@ -860,9 +864,6 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   firstBackfill.migrate(storage.doc('collector-devices').entries().filter(([, row]) => row.tenant === companyIdentity()?.tenantKey &&
     accounts.directory?.get(row.personId)?.wecomAccounts.some(account => account.userId === row.userId && account.corpId === row.corpId)), id => accounts.directory?.get(id)?.name);
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
-  const officeApp = () => getApp() || (oauth && { id: oauth.appId, secret: oauth.appSecret });
-  const mobileLogin = createMobileAuthRoutes({ storage, accounts, companyIdentity, getApp: officeApp, fetchImpl, now,
-    settings: { ...oauth, mobileRedirect: config.mobileFeishu?.redirect ?? oauth?.mobileRedirect } });
   const mobileTenant = () => companyIdentity()?.tenantKey;
   const mobileEvidence = createMobileEvidence({ storage, folder, tenantKey: mobileTenant, now, screenshotVlm: config.screenshotVlm,
     mobileAi: config.mobileAi, modelOptions, fetchImpl: rawFetch, ai, sandbox });

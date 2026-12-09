@@ -255,6 +255,7 @@ export const previewServer = createServer(async (req, res) => {
           return send(res, 'application/json', await response.text(), response.status);
         }
       }
+      if (name === 'pc-mobile-session') return json(res, { token: 'dsh_m_' + 'p'.repeat(43), expiresAt: Date.now() + 7200000, sessionKind: 'sales_wecom' });
       if (name === 'collector' && url.searchParams.has('download')) {
         data(scenario, name, url.searchParams, body);
         res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'content-disposition': 'attachment; filename=preview-collector.txt' });
@@ -262,6 +263,28 @@ export const previewServer = createServer(async (req, res) => {
       }
       const result = data(scenario, name, url.searchParams, body);
       return typeof result === 'undefined' ? json(res, { error: '该接口没有预览数据' }, 404) : json(res, result);
+    }
+    // 电脑端 AI 军师、朋友圈文案的示例回答（只验证页面，不调模型）。
+    if (path.startsWith('/sales/m-api/')) {
+      for await (const chunk of req) void chunk;
+      const knowledge = [{ ref: 'K1', title: '价格异议话术', url: 'https://example.com/k1' }];
+      if (path === '/sales/m-api/moments/draft') return json(res, { knowledgeStatus: 'matched', knowledge, drafts: [
+        { style: '自然', text: '这周又帮一位客户把方案落地了。\n从第一次聊到交付，用了不到十天。', refs: ['K1'] },
+        { style: '简洁', text: '新品到了，想了解的私信我。', refs: [] }] });
+      if (/\/screenshots(?:\/confirm)?$/.test(path)) return json(res, { status: 'confirmed', batchId: 'B1', insertedCount: 6, dedupedCount: 0 });
+      if (path === '/sales/m-api/sidebar/coach') {
+        res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8', 'cache-control': 'no-store' });
+        const events = [['meta', { knowledgeStatus: 'matched', knowledge }], ['section', { name: 'diagnosis' }],
+          ['delta', { text: '客户在比价，担心预算超出。' }], ['section', { name: 'approach' }],
+          ['delta', { text: '先确认预算范围，再给出分期方案。' }],
+          ['drafts', { items: [{ id: 'd1', text: '理解您的顾虑，我们可以按您的预算先做基础版。', refs: ['K1'] }] }], ['done', {}]];
+        for (const [event, data] of events) {
+          res.write('event: ' + event + '\ndata: ' + JSON.stringify(data) + '\n\n');
+          await new Promise(done => setTimeout(done, 250));
+        }
+        return res.end();
+      }
+      return json(res, { error: '该接口没有预览数据' }, 404);
     }
     if (views.has(purchasePreview) && path === '/preview/purchase-acceptance-state') {
       const { fixture, stages } = await loadPurchaseFixture();
