@@ -302,7 +302,8 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
   appointmentsFor = () => [], readTarget = () => null, ownerLocationFor = () => null, harness, status = () => harness?.status(), publish,
   publicationBlock = () => '', now = Date.now, dateFor, credentialEpoch, aiExecution, autoPublish = () => true,
   listLeads = () => [], deferred = () => false, analysisFor = () => null, gradeFor = null, autoEnrollEvery = 5 * 60000, autoEnrollLimit = 10,
-  autoRetryAfter = 30 * 60000, autoRetryLimit = 3 }) {
+  autoRetryAfter = 30 * 60000, autoRetryLimit = 3, autoScanEvery = 60000,
+  yieldToLoop = () => new Promise(resolve => setImmediate(resolve)) }) {
   const files = storage.doc('customer-followup');
   const versions = storage.doc('customer-followup-versions');
   const tasks = storage.doc('customer-followup-tasks');
@@ -311,6 +312,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
   let paused = false;
   let manualWork;
   let lastEnrollScan = -Infinity;
+  let lastAutoScan = -Infinity;
   const manualQueue = new Set();
 
   const empty = () => ({ notes: {}, corrections: {}, actions: [], enrolled: false });
@@ -691,12 +693,14 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
       (rating?.legacy && !rating.legacy.cleared && rating.legacy.grade) || lead.effectiveGrade || lead.grade || '';
   }
   // 一户一档只给有价值的客户自动建：见 followupWorth；不够格的过几分钟再看，AI 分析更新后会自动补建
-  function enrollReplied(stopped) {
+  async function enrollReplied(stopped) {
     let enrolled = 0;
     const leads = [...listLeads()].filter(lead => lead?.id && lead.owner?.id && !files.get(lead.id)?.enrolled && !deferred(lead))
       .sort((a, b) => (Date.parse(b.enteredAt) || 0) - (Date.parse(a.enteredAt) || 0));
     for (const lead of leads) {
-      if (stopped() || enrolled >= autoEnrollLimit) return;
+      await yieldToLoop();
+      if (stopped() || paused || enrolled >= autoEnrollLimit) return;
+      if (files.get(lead.id)?.enrolled) continue;
       let messages;
       try { messages = readMessages(lead); } catch { continue; }
       let analysis = null;
@@ -710,9 +714,14 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
     if (paused || running || stopped() || storage.readOnly) return;
     running = true;
     try {
-      if (!id && !manualOnly && readTarget()?.auto === true) {
-        for (const [customerId, row] of files.entries()) {
-          const owner = row.enrolled && getLead(customerId)?.owner?.id;
+      // 逐户重算跟进输入是同步的重活：每分钟扫一次，户与户之间让出主线程，避免卡住登录校验等请求。
+      if (!id && !manualOnly && readTarget()?.auto === true && now() - lastAutoScan >= autoScanEvery) {
+        lastAutoScan = now();
+        for (const [customerId] of [...files.entries()]) {
+          await yieldToLoop();
+          if (stopped() || paused) break;
+          const row = files.get(customerId);
+          const owner = row?.enrolled && getLead(customerId)?.owner?.id;
           if (owner && !stopped() && !deferred(getLead(customerId))) {
             // 失败的整理隔 30 分钟自动重来一次，最多 3 次；之后等客户有新聊天或有人点「整理」
             const latest = row.latestTask && tasks.get(row.latestTask);
@@ -727,7 +736,7 @@ export function createCustomerFollowup({ storage, getLead, readMessages, readRec
         }
         if (!stopped() && now() - lastEnrollScan >= autoEnrollEvery) {
           lastEnrollScan = now();
-          enrollReplied(stopped);
+          await enrollReplied(stopped);
         }
       }
       if (harness?.status()?.ready && !stopped()) {

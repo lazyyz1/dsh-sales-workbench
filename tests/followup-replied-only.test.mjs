@@ -87,3 +87,26 @@ test('low-intent and small-talk customers wait until the AI verdict improves', a
   await env.followup.tick();
   assert.deepEqual(env.enrolled().sort(), ['cold', 'keen']);
 });
+
+test('自动重扫已建档客户每分钟最多一次，并在客户之间让出主线程', async t => {
+  const dir = mkdtempSync(join(tmpdir(), 'dsh-followup-scan-'));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const leads = ['a', 'b'].map((id, i) => lead(id, '2026-11-2' + (i + 1) + 'T10:00:00+08:00'));
+  const chats = Object.fromEntries(leads.map(row => [row.id, [msg(row.id + '-1', '想问一下价格多少？')]]));
+  let now = Date.parse(baseAt), yields = 0, lookups = 0;
+  const followup = createCustomerFollowup({ storage: initializeWorkbench(dir), now: () => now, dateFor: businessDate,
+    getLead: id => { lookups++; return leads.find(row => row.id === id) || null; }, listLeads: () => leads,
+    readMessages: row => chats[row.id] || [], dossierFor: () => ({ fields: {} }),
+    analysisFor: () => ({ portrait: { intent: '高' } }), readTarget: () => ({ auto: true }),
+    yieldToLoop: async () => { yields++; } });
+  await followup.tick();
+  assert.equal(leads.filter(row => followup.source.files.get(row.id)?.enrolled).length, 2);
+  now += 10_000;
+  yields = 0; lookups = 0;
+  await followup.tick();
+  assert.equal(yields, 0, '一分钟内不重扫');
+  now += 60_000;
+  await followup.tick();
+  assert.ok(yields >= 2, '每户之间都让出主线程');
+  assert.ok(lookups >= 2);
+});
