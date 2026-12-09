@@ -123,7 +123,7 @@ const nativeMarkup = manager => '<p id="notice" class="notice" role="status" hid
 
 export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embedded = false, initialTab,
   chatEndpoint = '/api/sales/chat-workspace', customer, onOpenDetail, onOpenPhone, onSession, generateOnOpen = false,
-  assistantOnly = false, onEvidence, initialMessage, phoneUnavailable, collector, autoRefresh = false } = {}) {
+  assistantOnly = false, onEvidence, initialMessage, phoneUnavailable, collector, onUploadShots, autoRefresh = false } = {}) {
   const lifecycle = new AbortController();
   const document = root.ownerDocument;
   const prefix = embedded ? 'sales-chat-' + (document[workspaceInstance] = (document[workspaceInstance] ?? 0) + 1) + '-' : '';
@@ -486,6 +486,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         <div class="head-actions">
           ${collector ? '<button type="button" class="button secondary' + (state.syncing ? ' is-busy' : '') + '" data-command="sync-wecom" title="后台会自动同步，点这里立即同步"' +
             (state.syncing ? ' disabled>' + icon('spinner') + '同步中…</button>' : '>' + icon('refresh') + '同步企微</button>') : ''}
+          ${onUploadShots ? '<button type="button" class="button primary" data-command="shots" title="上传微信或企微聊天截图，识别后核对再保存">' + icon('plus') + '上传聊天截图</button>' : ''}
           ${onOpenPhone ? '<button type="button" class="button secondary" data-command="phone">' + icon('mic') +
             (phoneUnavailable ? '查看电话录音' : '导入电话录音') + '</button>' : ''}
           ${onOpenDetail ? '<button type="button" class="button secondary" data-command="detail">' + icon('detail') + '资料</button>' : ''}
@@ -494,7 +495,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       </header>
       <div id="timeline" class="timeline" data-lead="${escapeHtml(lead.id)}" aria-label="消息时间线">
         ${lead.count > lead.messages.length ? '<p class="day-divider">显示最近 ' + lead.messages.length + ' 条消息</p>' : ''}
-        ${thread || '<p class="empty">暂无聊天。请等待企微归档采集及会话关联。</p>'}
+        ${thread || '<p class="empty">还没有聊天记录。沟通多的客户，点上方「上传聊天截图」，识别后核对保存就会显示在这里。</p>'}
       </div>
       <div class="conversation-foot">
         <p id="selection-label"></p>
@@ -1696,6 +1697,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       case 'refresh': void load(); break;
       case 'sync-wecom': void syncWeCom(); break;
       case 'detail': onOpenDetail?.(); break;
+      case 'shots': onUploadShots?.(); break;
       case 'phone': onOpenPhone?.(); break;
       case 'portrait': void action('portrait', { refresh: (active()?.portraitHistory || []).some(item => item.unified && !item.stale) }); break;
       case 'review': void action('review', { messageId: state.selectedMessage }); break;

@@ -1203,6 +1203,9 @@
                 canSyncWeCom: teamMode && Boolean(data?.person?.id && lead.owner?.id === data.person.id),
                 onOpenDetail: () => { setDetailPanel('overview'); setDetailId(lead.id); },
                 onOpenPhone: () => { setDetailPanel('phone'); setDetailId(lead.id); },
+                // 聊天只靠截图入档：名下企微客户在工作区顶部直接上传，打开详情的「聊天记录」核对保存
+                onUploadShots: teamMode && lead.capabilities?.edit === true && wecomCustomerId(lead.id)
+                  ? () => { setDetailPanel('chat'); setDetailId(lead.id); } : undefined,
                 phoneUnavailable: data?.transcriptionAvailable === false }))),
           detailModal);
       }

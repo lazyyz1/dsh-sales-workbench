@@ -543,12 +543,12 @@
             teamMode && h(CustomerDossier, { lead, role, canEdit: canFollow }))));
     }
 
-    function NativeChatWorkspace({ leadId, role, cachedAt, initialTab, customer, onOpenDetail, onOpenPhone,
+    function NativeChatWorkspace({ leadId, role, cachedAt, initialTab, customer, onOpenDetail, onOpenPhone, onUploadShots,
       assistantOnly, generateOnOpen, onEvidence, initialMessage, phoneUnavailable, canSyncWeCom }) {
       const mount = useRef(null);
       const workspace = useRef(null);
       const current = useRef(null);
-      current.current = { customer, onOpenDetail, onOpenPhone, onEvidence };
+      current.current = { customer, onOpenDetail, onOpenPhone, onEvidence, onUploadShots };
       const [error, setError] = useState('');
       useEffect(() => {
         const node = mount.current;
@@ -559,9 +559,10 @@
             assistantOnly, generateOnOpen, initialMessage, phoneUnavailable, onSession: checkSession, customer: () => current.current.customer,
             onOpenDetail: onOpenDetail ? () => current.current.onOpenDetail() : undefined,
             onOpenPhone: onOpenPhone ? () => current.current.onOpenPhone() : undefined,
+            onUploadShots: onUploadShots ? () => current.current.onUploadShots() : undefined,
             onEvidence: onEvidence ? id => current.current.onEvidence(id) : undefined,
             autoRefresh: teamMode && !assistantOnly,
-            collector: canSyncWeCom ? {
+            collector: canSyncWeCom && !retiredCollection ? {
               async choices(signal) { return collectorChoices((await collectorRequest(null, signal)).devices); },
               sync: syncCollectorDevice,
             } : undefined,
