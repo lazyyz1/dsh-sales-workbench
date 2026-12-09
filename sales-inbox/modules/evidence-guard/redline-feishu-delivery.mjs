@@ -12,8 +12,8 @@ const ACTION_META = Object.freeze({
 
 const safeScalar = (value, max = 160) => typeof value === 'string' ? value.trim().slice(0, max) : '';
 
-function idempotencyUuid(alertId) {
-  return createHash('sha256').update('redline-alert:' + String(alertId || '')).digest('hex').slice(0, 48);
+function idempotencyUuid(alertId, openId) {
+  return createHash('sha256').update(JSON.stringify(['redline-alert', alertId, openId])).digest('hex').slice(0, 48);
 }
 
 /**
@@ -93,19 +93,21 @@ export function buildRedlineCard(alert, { resolved = false } = {}) {
 }
 
 /**
- * 创建单主管灰度红线飞书投递与处置回刷适配器。
- * - 空白名单视为停用，调用发送时抛错拒发。
- * - 已启用但授权主管与灰度白名单未形成唯一命中时，拒发并抛错进入退避队列。
- * - 飞书返回无效 message_id 时绝不标记为已发送。
+ * 每位命中的审核人单独收卡。红线服务随告警提供同库回执，供重启后的补发复用。
  */
 export function createRedlineFeishuDelivery({
-  feishuApi, sendCard, patchCard, resolveReviewers, grayscaleOpenIds = [], enabled = true,
+  feishuApi, sendCard, patchCard, resolveReviewers, grayscaleOpenIds = [], enabled = true, logger = console,
 } = {}) {
   const allowlist = [...new Set(
     (Array.isArray(grayscaleOpenIds) ? grayscaleOpenIds : [])
       .filter(id => typeof id === 'string' && OPEN_ID_RE.test(id.trim()))
       .map(id => id.trim()),
   )];
+  if (allowlist.length > 5) {
+    throw Object.assign(new RangeError('Redline Feishu allowlist supports at most five open_ids'), {
+      code: 'REDLINE_GRAYSCALE_LIMIT',
+    });
+  }
 
   const dispatchCard = sendCard || (async ({ openId, card, uuid }) => {
     if (!feishuApi?.authorized) throw new Error('Missing feishuApi.authorized');
@@ -123,15 +125,10 @@ export function createRedlineFeishuDelivery({
     });
   });
 
-  async function onAlert(alert) {
+  async function onAlert(alert, cardStore) {
     if (!enabled || !allowlist.length) {
       throw Object.assign(new Error('Redline Feishu delivery is disabled or grayscale allowlist is empty'), {
         code: 'REDLINE_DELIVERY_DISABLED',
-      });
-    }
-    if (allowlist.length !== 1) {
-      throw Object.assign(new Error('Single-supervisor grayscale requires exactly one allowlisted open_id'), {
-        code: 'REDLINE_GRAYSCALE_AMBIGUOUS_TARGET',
       });
     }
     if (!alert?.id || !Number.isSafeInteger(alert.version) || !Number.isSafeInteger(alert.evidenceVersion)) {
@@ -151,35 +148,48 @@ export function createRedlineFeishuDelivery({
         code: 'REDLINE_GRAYSCALE_NO_TARGET',
       });
     }
-    if (matches.length > 1) {
-      throw Object.assign(new Error('Redline grayscale matched multiple targets'), {
-        code: 'REDLINE_GRAYSCALE_AMBIGUOUS_TARGET',
-      });
-    }
-    const targetOpenId = matches[0];
     const card = buildRedlineCard(alert, { resolved: false });
-    const uuid = idempotencyUuid(alert.id);
-    const result = await dispatchCard({ openId: targetOpenId, card, uuid, alert });
-    const rawId = typeof result === 'string' ? result : (result?.messageId ?? result?.data?.message_id);
-    const messageId = typeof rawId === 'string' ? rawId.trim() : '';
-    if (!MESSAGE_ID_RE.test(messageId)) {
-      throw Object.assign(new Error('Feishu did not return a valid message_id'), {
-        code: 'MISSING_MESSAGE_ID',
-      });
+    const receipts = cardStore?.list(alert.id) ?? [];
+    const sent = new Set(receipts.map(row => row.openId));
+    let firstMessageId = alert.cardMessageId || receipts[0]?.messageId;
+    let firstError;
+    for (const openId of matches) {
+      if (sent.has(openId)) continue;
+      try {
+        const result = await dispatchCard({ openId, card, uuid: idempotencyUuid(alert.id, openId), alert });
+        const rawId = typeof result === 'string' ? result : (result?.messageId ?? result?.data?.message_id);
+        const messageId = typeof rawId === 'string' ? rawId.trim() : '';
+        if (!MESSAGE_ID_RE.test(messageId)) {
+          throw Object.assign(new Error('Feishu did not return a valid message_id'), { code: 'MISSING_MESSAGE_ID' });
+        }
+        const current = cardStore?.record(alert.id, openId, messageId);
+        firstMessageId ||= current?.cardMessageId || messageId;
+        // A reviewer can resolve the first card while another POST is in flight.
+        if (current && current.status !== 'open') await patchResolved(messageId, buildRedlineCard(current, { resolved: true }), current);
+      } catch (error) {
+        firstError ??= error || new Error('Feishu redline delivery failed');
+      }
     }
-    return { messageId };
+    if (firstError) throw firstError;
+    return { messageId: firstMessageId };
   }
 
-  async function onResolve(resolvedAlert) {
-    const messageId = typeof resolvedAlert?.cardMessageId === 'string' ? resolvedAlert.cardMessageId.trim() : '';
-    if (!MESSAGE_ID_RE.test(messageId)) return null;
+  async function patchResolved(messageId, card, alert) {
+    try { await updateCard({ messageId, card, alert }); }
+    catch (error) { logger.warn('[sales-inbox] 红线处置卡片更新失败', alert.id, messageId, error?.code ?? error?.name); }
+  }
+
+  async function onResolve(resolvedAlert, cards = []) {
+    const ids = new Set([resolvedAlert?.cardMessageId, ...cards.map(card => card.messageId)]
+      .filter(id => typeof id === 'string').map(id => id.trim()).filter(id => MESSAGE_ID_RE.test(id)));
+    if (!ids.size) return null;
     const card = buildRedlineCard(resolvedAlert, { resolved: true });
-    await updateCard({ messageId, card, alert: resolvedAlert });
-    return { messageId };
+    await Promise.all([...ids].map(id => patchResolved(id, card, resolvedAlert)));
+    return { messageId: ids.values().next().value };
   }
 
   return {
-    isEnabled: Boolean(enabled && allowlist.length === 1),
+    isEnabled: Boolean(enabled && allowlist.length),
     onAlert,
     onResolve,
   };

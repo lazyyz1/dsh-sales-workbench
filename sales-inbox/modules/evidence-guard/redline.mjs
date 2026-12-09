@@ -14,6 +14,10 @@ export function ensureRedlineSchema(db) {
     resolved_action TEXT, resolved_note TEXT, resolved_at TEXT, card_message_id TEXT, created_at TEXT NOT NULL
   );
   CREATE INDEX IF NOT EXISTS redline_status ON redline_alerts(tenant_key,status,created_at DESC);
+  CREATE TABLE IF NOT EXISTS redline_alert_cards (
+    alert_id TEXT NOT NULL REFERENCES redline_alerts(id), open_id TEXT NOT NULL,
+    message_id TEXT NOT NULL, sent_at INTEGER NOT NULL, PRIMARY KEY(alert_id,open_id)
+  );
   CREATE TABLE IF NOT EXISTS redline_pending_scans (
     tenant_key TEXT NOT NULL, corp_id TEXT NOT NULL, customer_id TEXT NOT NULL, owner_id TEXT,
     evidence_id TEXT NOT NULL, evidence_version INTEGER NOT NULL, status TEXT NOT NULL DEFAULT 'pending',
@@ -61,11 +65,31 @@ const stale = () => new RequestError(409, '证据已撤销或版本已变化', {
 const forbidden = () => new RequestError(403, '无权处理该红线告警', { code: 'FORBIDDEN_SCOPE' });
 const statuses = { confirm: 'confirmed', dismiss: 'dismissed', remediate: 'remediated' };
 
-export function createRedlineService(db, { evidenceStore, resolveOwnerId, canResolve = canAccessOwner, now = Date.now, onAlertCreated, onAlert = onAlertCreated, onResolve, afterCommit } = {}) {
+export function createRedlineService(db, { evidenceStore, resolveOwnerId, reviewOwnerForCard, canResolve = canAccessOwner, now = Date.now, onAlertCreated, onAlert = onAlertCreated, onResolve, afterCommit } = {}) {
   if (typeof evidenceStore?.getActiveEvidenceById !== 'function') throw new TypeError('Redline service requires an active evidence store');
   ensureRedlineSchema(db);
   const byId = db.prepare('SELECT ' + fields + ' FROM redline_alerts WHERE id=?');
-  const delivery = createAlertDelivery(db, 'redline_alerts', { now, onAlert, loadAlert: id => byId.get(id) });
+  const cardRows = db.prepare('SELECT open_id AS openId, message_id AS messageId FROM redline_alert_cards WHERE alert_id=? ORDER BY rowid');
+  const directory = db.prepare("SELECT 1 FROM sqlite_schema WHERE type='table' AND name='people'").get();
+  const reviewerName = directory && db.prepare('SELECT name FROM people WHERE feishu_tenant=? AND id=?');
+  function forCard(row) {
+    if (!row.resolvedBy || !reviewerName) return row;
+    return { ...row, resolvedByName: reviewerName.get(row.tenantKey, row.resolvedBy)?.name };
+  }
+  const cardStore = {
+    list: id => cardRows.all(id),
+    record(id, openId, messageId) {
+      return immediate(db, () => {
+        db.prepare(`INSERT INTO redline_alert_cards(alert_id,open_id,message_id,sent_at) VALUES (?,?,?,?)
+          ON CONFLICT(alert_id,open_id) DO NOTHING`).run(id, openId, messageId, now());
+        db.prepare(`UPDATE redline_alerts SET card_message_id=? WHERE id=? AND coalesce(card_message_id,'')=''`)
+          .run(messageId, id);
+        return forCard(byId.get(id));
+      });
+    },
+  };
+  const delivery = createAlertDelivery(db, 'redline_alerts', { now, loadAlert: id => byId.get(id),
+    onAlert: onAlert && (alert => onAlert(alert, cardStore)) });
   const select = db.prepare('SELECT ' + fields + ' FROM redline_alerts WHERE tenant_key=? AND id=?');
   const insert = db.prepare(`INSERT INTO redline_alerts(id, tenant_key, corp_id, customer_id, owner_id, level,
     category, evidence_id, evidence_version, quote_redacted, reason, created_at) VALUES (?,?,?,?,?,?,?,?,?,?,?,?)
@@ -174,9 +198,11 @@ export function createRedlineService(db, { evidenceStore, resolveOwnerId, canRes
         requireReviewer(actor, tenantKey);
         const row = select.get(tenantKey, alertId);
         if (!row) throw new RequestError(404, '未找到红线告警');
-        if (!canAccessOwner(actor, row.ownerId, 'quality:review') ||
-            (canResolve !== canAccessOwner && canResolve(actor, row.ownerId, 'quality:review') !== true)) throw forbidden();
-        if (messageId !== undefined && (!present(messageId) || messageId !== row.cardMessageId)) throw forbidden();
+        const ownerId = messageId !== undefined && reviewOwnerForCard ? reviewOwnerForCard(row) : row.ownerId;
+        if ((messageId !== undefined && reviewOwnerForCard && !ownerId) || !canAccessOwner(actor, ownerId, 'quality:review') ||
+            (canResolve !== canAccessOwner && canResolve(actor, ownerId, 'quality:review') !== true)) throw forbidden();
+        if (messageId !== undefined && (!present(messageId) || (messageId !== row.cardMessageId &&
+            !cardStore.list(alertId).some(card => card.messageId === messageId)))) throw forbidden();
         if (expectedEvidenceVersion !== row.evidenceVersion) throw stale();
         const evidence = currentEvidence(row);
         if (!evidence || revoked(evidence) || evidence.version !== row.evidenceVersion) throw stale();
@@ -191,7 +217,9 @@ export function createRedlineService(db, { evidenceStore, resolveOwnerId, canRes
       const outer = db.isTransaction;
       const resolved = outer ? resolve() : immediate(db, resolve);
       if (onResolve) {
-        const notify = () => Promise.resolve().then(() => onResolve(resolved)).catch(error => process.emitWarning(error));
+        const cards = cardStore.list(alertId);
+        const alert = forCard(resolved);
+        const notify = () => Promise.resolve().then(() => onResolve(alert, cards)).catch(error => process.emitWarning(error));
         if (outer) afterCommit(notify);
         else notify();
       }

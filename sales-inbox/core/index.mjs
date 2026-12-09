@@ -44,6 +44,7 @@ import { createNotificationMutes, retiredResponseAction } from '../store/notific
 import { createFeishuBot } from './feishu-bot.mjs';
 import { readBotConfig } from './feishu-bot-config.mjs';
 import { startAlertDeliveryLoop } from '../modules/evidence-guard/alert-delivery.mjs';
+import { createRedlineFeishuDelivery } from '../modules/evidence-guard/redline-feishu-delivery.mjs';
 
 import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
 import { createMobileAuthRoutes } from '../modules/auth/mobile-auth-routes.mjs';
@@ -477,9 +478,41 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   });
   const loadFeishuReplyKnowledge = createFeishuReplyKnowledge(callFeishuCli, env, readProfile, now, feishuTargets);
   const mobileTenant = () => companyIdentity()?.tenantKey;
+  const grayscaleOpenIds = (sourceEnv.DSH_SALES_REDLINE_FEISHU_OPEN_IDS ?? '').split(',').map(id => id.trim()).filter(Boolean);
+  const redlineAppId = grayscaleOpenIds.length ? env.DSH_SALES_FEISHU_APP_ID?.trim() : null;
+  function reviewerActor(tenantKey, appId, openId) {
+    if (!appId || appId !== redlineAppId || tenantKey !== mobileTenant()) return null;
+    const person = accounts.directory?.resolvePerson({ feishuTenant: tenantKey, feishuAppId: appId, feishuOpenId: openId });
+    if (person?.status !== 'active' || person.sales_removed || person.feishu_tenant !== tenantKey) return null;
+    const teamsFor = id => accounts.directory.access(id).teamIds;
+    const actor = actorContext(person.id, accounts.rolesFor(person), null, { tenantId: tenantKey, teamIds: teamsFor(person.id), teamsFor });
+    return can(actor, 'quality:review') ? actor : null;
+  }
+  function redlineCustomerOwner(alert) {
+    const lead = storage.getCustomer(alert.customerId)?.body;
+    const ownerId = lead?.owner?.id;
+    if (!ownerId || lead.wecom?.corpId !== alert.corpId) return null;
+    const tenant = lead.tenantKey ?? accounts.directory?.get(ownerId)?.feishu_tenant;
+    return tenant === alert.tenantKey ? ownerId : null;
+  }
+  const redlineDelivery = grayscaleOpenIds.length ? createRedlineFeishuDelivery({
+    feishuApi: feishuTransport.application(), grayscaleOpenIds, logger,
+    resolveReviewers(alert) {
+      const owner = redlineCustomerOwner(alert);
+      if (!owner) return [];
+      return grayscaleOpenIds.filter(openId => {
+        const actor = reviewerActor(alert.tenantKey, redlineAppId, openId);
+        return actor && canAccessOwner(actor, owner, 'quality:review');
+      });
+    },
+  }) : null;
+  const configuredDelivery = redlineDelivery?.isEnabled ? redlineDelivery : null;
+  const onRedlineAlert = config.redlineOnAlert ?? configuredDelivery?.onAlert;
   const mobileEvidence = createMobileEvidence({ storage, folder, tenantKey: mobileTenant, now, screenshotVlm: config.screenshotVlm,
     mobileAi: config.mobileAi, modelOptions, fetchImpl: rawFetch, ai, sandbox,
-    queueDossier: (id, db) => localWeCom.queueDossier(id, db, true), onRedlineAlert: config.redlineOnAlert, onRedlineResolve: config.redlineOnResolve });
+    queueDossier: (id, db) => localWeCom.queueDossier(id, db, true), onRedlineAlert,
+    reviewOwnerForCard: configuredDelivery && redlineCustomerOwner,
+    onRedlineResolve: config.redlineOnResolve ?? configuredDelivery?.onResolve });
   const chatWorkspace = createChatWorkspace({
     screenshotMessages: mobileEvidence.screenshotMessages,
     folder,
@@ -659,6 +692,13 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     readRating: gradeSuggestions.rating, groupTarget: feishuTargets.group, bot: () => feishuBot,
   });
   const cardCallback = createFeishuCardCallback({ readConfig: readSyncConfig, appId: feishu.appId,
+    onRedlineResolve: configuredDelivery && (cmd => {
+      const actor = reviewerActor(cmd.tenantKey, cmd.appId, cmd.operatorOpenId);
+      if (!actor) throw new RequestError(403, '无权处理该红线告警', { code: 'FORBIDDEN_SCOPE' });
+      return storage.read(db => mobileEvidence.services(db).redline.resolveAlert({ actor, tenantKey: cmd.tenantKey,
+        alertId: cmd.alertId, expectedVersion: cmd.expectedVersion, expectedEvidenceVersion: cmd.expectedEvidenceVersion,
+        action: cmd.decision, messageId: cmd.messageId }));
+    }),
     companyIdentity, directory: accounts.directory, receiptFor: notices.cardReceipt, confirm: retiredConfirmation.confirm, confirmFollowup: retiredConfirmation.confirm,
     processEvent: createFeishuCardEvents(storage, logger), requireEventId: !hostArchiveCollection, now });
   const workbenchOrigin = () => gatewayConfig()?.origin.origin ||
@@ -1198,7 +1238,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     daemon.start();
     scheduler.start();
     const services = [...(config.alertDeliveryServices ?? [])];
-    if (config.redlineOnAlert) services.push({ retryPendingAlerts: mobileEvidence.services().redline.retryPendingAlerts });
+    if (onRedlineAlert) services.push({ retryPendingAlerts: mobileEvidence.services().redline.retryPendingAlerts });
     if (services.length) alertDelivery = startAlertDeliveryLoop({
       services, intervalMs: config.alertDeliveryIntervalMs, clock, now,
       onError: error => logger.error('[sales-inbox] 告警重试失败', error),

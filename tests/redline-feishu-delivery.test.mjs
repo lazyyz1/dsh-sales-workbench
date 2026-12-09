@@ -73,7 +73,7 @@ test('alert-delivery rejects empty/invalid redline messageId receipts and retrie
   }
 });
 
-test('redline-feishu-delivery enforces single-supervisor grayscale, omits PII, binds redline-resolve callback, and patches card on resolve', async t => {
+test('redline-feishu-delivery enforces reviewer grayscale, omits PII, binds redline-resolve callback, and patches card on resolve', async t => {
   const sentCalls = [];
   const patchCalls = [];
   const fakeApi = {
@@ -90,13 +90,13 @@ test('redline-feishu-delivery enforces single-supervisor grayscale, omits PII, b
     },
   };
 
-  // Disabled / empty allowlist / multiple openIds refuse delivery
+  // Empty allowlist disables delivery; up to five reviewers are supported.
   const emptyDelivery = createRedlineFeishuDelivery({ feishuApi: fakeApi, grayscaleOpenIds: [], resolveReviewers: () => [{ openId: 'ou_boss1' }] });
   assert.equal(emptyDelivery.isEnabled, false);
   await assert.rejects(() => emptyDelivery.onAlert({ id: 'a1', version: 1, evidenceVersion: 1 }), { code: 'REDLINE_DELIVERY_DISABLED' });
 
   const multiDelivery = createRedlineFeishuDelivery({ feishuApi: fakeApi, grayscaleOpenIds: ['ou_boss1', 'ou_boss2'], resolveReviewers: () => [{ openId: 'ou_boss1' }] });
-  await assert.rejects(() => multiDelivery.onAlert({ id: 'a1', version: 1, evidenceVersion: 1 }), { code: 'REDLINE_GRAYSCALE_AMBIGUOUS_TARGET' });
+  assert.equal(multiDelivery.isEnabled, true);
 
   const noMatchDelivery = createRedlineFeishuDelivery({ feishuApi: fakeApi, grayscaleOpenIds: ['ou_boss1'], resolveReviewers: () => [{ openId: 'ou_other' }] });
   await assert.rejects(() => noMatchDelivery.onAlert({ id: 'a1', version: 1, evidenceVersion: 1 }), { code: 'REDLINE_GRAYSCALE_NO_TARGET' });

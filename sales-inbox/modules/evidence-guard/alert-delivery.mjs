@@ -29,7 +29,8 @@ export function ensureAlertDelivery(db, table) {
 export function createAlertDelivery(db, table, { onAlert, loadAlert, now }) {
   const redline = table === 'redline_alerts';
   const sendable = "delivery_status IN ('pending','failed') AND coalesce(delivery_message_id,'')=''" +
-    (redline ? " AND status='open' AND coalesce(card_message_id,'')=''" : '');
+    (redline ? ` AND status='open' AND (coalesce(card_message_id,'')='' OR EXISTS
+      (SELECT 1 FROM redline_alert_cards WHERE alert_id=redline_alerts.id))` : '');
   const eligible = sendable + ' AND next_retry_at<=? AND (delivery_lease_until IS NULL OR delivery_lease_until<=?)';
   const pending = db.prepare(`SELECT id FROM ${table} WHERE ${eligible}`);
   const claim = db.prepare(`UPDATE ${table} SET delivery_token=?, delivery_lease_until=? WHERE id=? AND ${eligible}

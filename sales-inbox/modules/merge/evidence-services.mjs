@@ -14,7 +14,7 @@ export function evidenceActor({ actor, person, session, ownerTenantFor }) {
 }
 
 export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm, mobileAi, modelOptions, ai, sandbox, fetchImpl, now,
-  queueDossier, onRedlineAlert, onRedlineResolve }) {
+  queueDossier, onRedlineAlert, onRedlineResolve, reviewOwnerForCard }) {
   const { requireVlm, parse } = createScreenshotVlm({ screenshotVlm, mobileAi, modelOptions, fetchImpl, ai, sandbox });
   const operations = new AsyncLocalStorage();
   const byConnection = new WeakMap();
@@ -30,12 +30,12 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
       return lead;
     });
   }
-  function services() {
+  function services(connection) {
     if (storage.readOnly) throw storage.unavailable();
-    const db = storage.open();
+    const db = connection ?? storage.open();
     if (byConnection.has(db)) return byConnection.get(db);
     const evidence = createEvidenceStore(db, { now });
-    const redline = createRedlineService(db, { evidenceStore: evidence, now, onAlert: onRedlineAlert,
+    const redline = createRedlineService(db, { evidenceStore: evidence, now, reviewOwnerForCard, onAlert: onRedlineAlert,
       onResolve: onRedlineResolve, afterCommit: storage.afterCommit });
     const screenshots = createScreenshotService({ db, evidenceStore: evidence, redlineService: redline, assertCanWrite, queueDossier, now,
       storageDir: join(folder, 'sales-screenshots'), parseWithVlm({ images }) {
