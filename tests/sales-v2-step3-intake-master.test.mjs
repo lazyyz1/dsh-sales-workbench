@@ -92,7 +92,12 @@ function fixture(t, options = {}) {
       return ok({ record });
     }
     if (path.endsWith('/im/v1/messages')) {
-      notices.push({ ...body, text: JSON.parse(body.content).text });
+      const parsed = JSON.parse(body.content);
+      notices.push({
+        ...body,
+        ...(body.msg_type === 'interactive' && { card: parsed }),
+        text: body.msg_type === 'interactive' ? body.content : parsed.text,
+      });
       if (controls.unknownNotice) throw new Error('lost message receipt');
       return ok({ message_id: 'om_' + notices.length });
     }
@@ -169,7 +174,7 @@ test('unbound WeCom account creates standard columns and routes new friend with 
   assert.equal(f.records[0].fields.渠道来源, 'channel42');
   assert.equal(f.notices[0].receive_id, 'oc_seller');
   const notice = f.notices[0].text;
-  for (const text of ['新客', '08:00:00', '小陈（销售一部）', '林女士', '扫描二维码', 'channel42', 'table=tbl&record=rec1']) {
+  for (const text of ['新客', '08:00:00', '小陈', '销售一部', '林女士', '扫描二维码', 'channel42', 'table=tbl&record=rec1']) {
     assert.ok(notice.includes(text), notice);
   }
   assert.equal(f.notices[0].uuid, f.rows()[1].idempotency_uuid);
@@ -1248,8 +1253,9 @@ test('add_way=16 获客链接与 wechat_channels 视频号归因完整透传并�
 
   assert.equal(f.records[0].fields.从哪来, '获客链接');
   assert.equal(f.records[0].fields.渠道来源, 'dy_v20261208_01');
-  assert.match(f.notices[0].text, /添加方式　获客链接/);
-  assert.match(f.notices[0].text, /渠道活码 state　dy_v20261208_01/);
+  assert.equal(f.notices[0].card.schema, '2.0');
+  assert.match(f.notices[0].text, /获客链接/);
+  assert.match(f.notices[0].text, /dy_v20261208_01/);
 
   f.s.store.recordRelationEvent({
     eventKey: 'evt-sph-1', corpId: corp.corp_id, externalId: 'channelCustomerNoState', followUserId: 'seller',
@@ -1382,4 +1388,60 @@ test('add_way=201/202 内部共享与管理员分配仍同步多维表，但抑�
   const queuedNotice = f3.rows().find(r => r.kind === 'group_notice' && r.external_userid === 'legacy202');
   assert.equal(queuedNotice.status, 'cancelled');
   assert.equal(queuedNotice.last_error, 'suppressed_internal_transfer_add_way');
+});
+
+test('Card 2.0 通知卡片与 2026年客户总表 字段别名自适应无重复建列', async t => {
+  // Case 1: 2026年客户总表列名 (客户编号/客户称呼/负责销售/客户来源/渠道活码/加微时间/好友状态/流失时间) 零新建列
+  const f = fixture(t);
+  f.columns.splice(0, f.columns.length,
+    '客户编号', '客户称呼', '负责销售', '客户来源', '渠道活码', '加微时间', '好友状态', '流失时间', '备注其他列');
+  await f.send('add_external_contact', { extra: '<State>dy_card_01</State>' });
+  await f.enrich();
+  await f.drain();
+
+  assert.equal(f.calls.filter(c => c.path.endsWith('/fields') && c.method === 'POST').length, 0);
+  assert.equal(f.records.length, 1);
+  assert.deepEqual(
+    [f.records[0].fields.客户称呼, f.records[0].fields.负责销售, f.records[0].fields.客户来源,
+      f.records[0].fields.渠道活码, f.records[0].fields.好友状态],
+    ['林女士', '小陈', '扫描二维码', 'dy_card_01', '正常'],
+  );
+
+  // Case 1b: Card 2.0 added (blue) 结构校验
+  const addMsg = f.notices[0];
+  assert.equal(addMsg.msg_type, 'interactive');
+  assert.equal(addMsg.card.schema, '2.0');
+  assert.equal(addMsg.card.header.template, 'blue');
+  assert.match(addMsg.text, /<at id=all><\/at>/);
+  const buttons = addMsg.card.body.elements.at(-1).columns.map(c => c.elements[0]);
+  assert.equal(buttons[0].behaviors[0].default_url, 'https://feishu.cn/base/base?table=tbl&record=rec1');
+  assert.match(buttons[0].behaviors[0].default_url, /table=tbl&record=rec1/);
+  assert.match(buttons[1].behaviors[0].default_url, /\/sales\/m\/$/);
+
+  // Case 1c: 删好友后再重加 (re_added -> orange, 企微老客重加) & 更新到别名列
+  f.advance(10_000);
+  await f.send('del_follow_user');
+  await f.drain();
+  assert.equal(f.records[0].fields.好友状态, '客户单删');
+  assert.equal(f.records[0].fields.流失时间, f.now());
+
+  f.advance(5_000);
+  await f.send('add_external_contact', { extra: '<State>dy_card_02</State>' });
+  await f.drain();
+  const reMsg = f.notices[1];
+  assert.equal(reMsg.msg_type, 'interactive');
+  assert.equal(reMsg.card.header.template, 'orange');
+  assert.equal(reMsg.card.header.title.content, '企微老客重加');
+
+  // Case 2: 历史移交 p.text 仍按 msg_type=text 发送
+  f.db.prepare(`INSERT INTO publish_receipts
+    (op_key,kind,corp_id,customer_id,external_userid,target_key,idempotency_uuid,next_attempt_at,status,payload_json,updated_at)
+    VALUES (?,?,?,?,?,?,?,?,?,?,?)`)
+    .run('legacy-handoff-op', 'group_notice', corp.corp_id, 'WECOM-legacy-text', 'legacyExt', 'oc_default',
+      'uuid-legacy-handoff', f.now(), 'pending', JSON.stringify({ text: '旧格式保留文本', customerId: 'WECOM-legacy-text' }),
+      new Date(f.now()).toISOString());
+  await f.drain();
+  const legacyMsg = f.notices[2];
+  assert.equal(legacyMsg.msg_type, 'text');
+  assert.equal(legacyMsg.text, '旧格式保留文本');
 });
