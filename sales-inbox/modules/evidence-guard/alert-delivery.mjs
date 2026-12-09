@@ -48,15 +48,17 @@ export function createAlertDelivery(db, table, { onAlert, loadAlert, now }) {
     if (!row) return;
     const work = Promise.resolve().then(async () => {
       if (!stillClaimed.get(id, token)) return;
-      let receipt;
-      try { receipt = await onAlert(loadAlert(id)); }
-      catch (error) {
+      let messageId;
+      try {
+        const receipt = await onAlert(loadAlert(id));
+        const value = typeof receipt === 'string' ? receipt : receipt?.messageId;
+        messageId = typeof value === 'string' && value.trim() ? value.trim() : null;
+        if (redline && !messageId) throw new Error('Missing delivery messageId');
+      } catch (error) {
         const delay = Math.min(30_000 * 2 ** row.delivery_attempts, 3_600_000);
         failed.run(String(error?.message ?? error).slice(0, 512), now() + delay, id, token);
         return;
       }
-      const value = typeof receipt === 'string' ? receipt : receipt?.messageId;
-      const messageId = typeof value === 'string' && value.trim() ? value : null;
       sent.run(now(), messageId, ...(redline ? [messageId] : []), id, token);
     })
       .catch(error => process.emitWarning(error))
