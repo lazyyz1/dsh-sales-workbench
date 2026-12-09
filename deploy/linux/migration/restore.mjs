@@ -1,9 +1,12 @@
-import { chmodSync, copyFileSync, existsSync, lstatSync, mkdtempSync, renameSync, writeFileSync } from 'node:fs';
+import { chmodSync, copyFileSync, existsSync, lstatSync, mkdirSync, mkdtempSync, renameSync, utimesSync, writeFileSync } from 'node:fs';
 import { randomUUID } from 'node:crypto';
 import { DatabaseSync } from 'node:sqlite';
 import { basename, dirname, join, resolve } from 'node:path';
 import { discardBackup } from './backup.mjs';
-import { inspectDatabase, readBackupManifest, invoked, manifestName, regularFile, verifyBackup } from './verify.mjs';
+import {
+  inspectDatabase, readBackupManifest, invoked, manifestName,
+  regularFile, resolveSafeMediaPath, verifyBackup, verifyMediaDirectories,
+} from './verify.mjs';
 
 export async function restoreWorkbench(source, destination) {
   const dest = resolve(destination);
@@ -12,6 +15,8 @@ export async function restoreWorkbench(source, destination) {
     throw new Error('Restore destination must be a new directory: ' + dest);
   };
   checkDestination();
+  const sourceManifest = readBackupManifest(source);
+  await verifyMediaDirectories(source, sourceManifest);
   const stage = mkdtempSync(join(dirname(dest), '.' + basename(dest) + '-restore-'));
   try {
     chmodSync(stage, 0o700);
@@ -24,6 +29,21 @@ export async function restoreWorkbench(source, destination) {
     stageFile(manifestName);
     const input = readBackupManifest(stage);
     for (const file of Object.keys(input.databases)) stageFile(file);
+    if (input.media) {
+      for (const [dirName, entries] of Object.entries(input.media)) {
+        const outDir = join(stage, dirName);
+        mkdirSync(outDir, { mode: 0o700 });
+        for (const [relPath, meta] of Object.entries(entries)) {
+          const { absPath } = resolveSafeMediaPath(source, dirName, relPath);
+          const targetFile = join(outDir, ...relPath.split('/'));
+          mkdirSync(dirname(targetFile), { recursive: true, mode: 0o700 });
+          copyFileSync(absPath, targetFile);
+          chmodSync(targetFile, 0o600);
+          const ts = new Date(meta.mtimeMs);
+          utimesSync(targetFile, ts, ts);
+        }
+      }
+    }
     const manifest = await verifyBackup(stage);
     if (Object.hasOwn(manifest.databases, 'intake-master.sqlite')) {
       const db = new DatabaseSync(join(stage, 'intake-master.sqlite'));

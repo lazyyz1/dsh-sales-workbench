@@ -1,25 +1,109 @@
 import { createHash } from 'node:crypto';
-import { createReadStream, lstatSync, readFileSync } from 'node:fs';
+import { createReadStream, lstatSync, readdirSync, readFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { pathToFileURL } from 'node:url';
 
 export const databaseFiles = Object.freeze(['workbench.sqlite', 'wecom-notifications.sqlite']);
 export const optionalDatabaseFiles = Object.freeze(['intake-master.sqlite']);
+export const optionalMediaDirectories = Object.freeze(['sales-screenshots', 'recordings']);
 export const manifestName = 'manifest.json';
 export const sqlIdentifier = value => '"' + value.replaceAll('"', '""') + '"';
 
 export function regularFile(path) {
   const info = lstatSync(path);
-  if (!info.isFile()) throw new Error('Expected a regular file: ' + path);
+  if (info.isSymbolicLink() || !info.isFile()) throw new Error('Expected a regular file: ' + path);
   return info;
+}
+
+export async function sha256File(path) {
+  const hash = createHash('sha256');
+  for await (const chunk of createReadStream(path)) hash.update(chunk);
+  return hash.digest('hex');
+}
+
+export function normalizeRelativeMediaPath(relPath) {
+  if (typeof relPath !== 'string' || !relPath || relPath.includes('\\') || relPath.includes('\0') || relPath.startsWith('/')) {
+    throw new Error('Invalid media path: ' + String(relPath));
+  }
+  const parts = relPath.split('/');
+  for (const part of parts) {
+    if (!part || part === '.' || part === '..') throw new Error('Invalid media path: ' + relPath);
+  }
+  return parts.join('/');
+}
+
+export function assertRealDirectory(dirPath) {
+  let info;
+  try { info = lstatSync(dirPath); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
+  if (info.isSymbolicLink() || !info.isDirectory()) throw new Error('Expected a real directory: ' + dirPath);
+  return info;
+}
+
+export function walkMediaDirectory(folder, dirName) {
+  const base = join(folder, dirName);
+  if (!assertRealDirectory(base)) return null;
+  const entries = [];
+  function visit(currentDir, prefix) {
+    const children = readdirSync(currentDir, { withFileTypes: true }).sort((a, b) => a.name.localeCompare(b.name));
+    for (const dirent of children) {
+      const nextRel = prefix ? prefix + '/' + dirent.name : dirent.name;
+      normalizeRelativeMediaPath(nextRel);
+      const abs = join(currentDir, dirent.name);
+      const stat = lstatSync(abs);
+      if (stat.isSymbolicLink()) throw new Error('Symbolic link not permitted in media backup: ' + abs);
+      if (stat.isDirectory()) {
+        visit(abs, nextRel);
+      } else if (stat.isFile()) {
+        entries.push({ relPath: nextRel, absPath: abs, stat });
+      } else {
+        throw new Error('Unsupported file type in media backup: ' + abs);
+      }
+    }
+  }
+  visit(base, '');
+  return entries;
+}
+
+export function resolveSafeMediaPath(folder, dirName, relPath) {
+  const clean = normalizeRelativeMediaPath(relPath);
+  const base = join(folder, dirName);
+  if (!assertRealDirectory(base)) throw new Error('Missing media directory: ' + dirName);
+  const parts = clean.split('/');
+  let current = base;
+  for (let i = 0; i < parts.length - 1; i++) {
+    current = join(current, parts[i]);
+    const dirStat = lstatSync(current);
+    if (dirStat.isSymbolicLink() || !dirStat.isDirectory()) throw new Error('Expected real subdirectory: ' + current);
+  }
+  const target = join(current, parts.at(-1));
+  const stat = regularFile(target);
+  return { absPath: target, stat, relPath: clean };
+}
+
+export async function inspectMediaDirectories(folder) {
+  const media = {};
+  let anyDir = false;
+  for (const dirName of optionalMediaDirectories) {
+    const entries = walkMediaDirectory(folder, dirName);
+    if (!entries) continue;
+    anyDir = true;
+    const files = {};
+    for (const entry of entries) {
+      files[entry.relPath] = {
+        size: entry.stat.size,
+        sha256: await sha256File(entry.absPath),
+        mtimeMs: Math.trunc(entry.stat.mtimeMs),
+      };
+    }
+    media[dirName] = files;
+  }
+  return anyDir ? media : null;
 }
 
 export async function inspectDatabase(path) {
   const stat = regularFile(path);
-  const hash = createHash('sha256');
-  for await (const chunk of createReadStream(path)) hash.update(chunk);
-  const sha256 = hash.digest('hex');
+  const sha256 = await sha256File(path);
   const db = new DatabaseSync(path, { readOnly: true });
   try {
     const quickCheck = db.prepare('PRAGMA quick_check').all().map(row => row.quick_check);
@@ -45,7 +129,62 @@ export function readBackupManifest(folder) {
       Object.keys(manifest.databases).some(file => !databaseFiles.includes(file) && !optionalDatabaseFiles.includes(file))) {
     throw new Error('Invalid backup manifest');
   }
+  if (Object.hasOwn(manifest, 'media')) {
+    if (!manifest.media || typeof manifest.media !== 'object' || Array.isArray(manifest.media)) {
+      throw new Error('Invalid backup manifest media');
+    }
+    for (const [dirName, entries] of Object.entries(manifest.media)) {
+      if (!optionalMediaDirectories.includes(dirName) || !entries || typeof entries !== 'object' || Array.isArray(entries)) {
+        throw new Error('Invalid backup manifest media directory: ' + dirName);
+      }
+      for (const [relPath, meta] of Object.entries(entries)) {
+        normalizeRelativeMediaPath(relPath);
+        if (!meta || typeof meta !== 'object' || !/^[a-f0-9]{64}$/.test(meta.sha256 || '') ||
+            !Number.isSafeInteger(meta.size) || meta.size < 0 ||
+            !Number.isSafeInteger(meta.mtimeMs) || meta.mtimeMs < 0) {
+          throw new Error('Invalid backup manifest media entry: ' + dirName + '/' + relPath);
+        }
+      }
+    }
+  }
   return manifest;
+}
+
+export async function verifyMediaDirectories(folder, manifest) {
+  const actualDirs = new Map();
+  for (const dirName of optionalMediaDirectories) {
+    const entries = walkMediaDirectory(folder, dirName);
+    if (entries) actualDirs.set(dirName, entries);
+  }
+  if (!Object.hasOwn(manifest, 'media')) {
+    if (actualDirs.size > 0) {
+      throw new Error('Unexpected unrecorded media directories: ' + [...actualDirs.keys()].join(', '));
+    }
+    return;
+  }
+  for (const dirName of actualDirs.keys()) {
+    if (!Object.hasOwn(manifest.media, dirName)) {
+      throw new Error('Unrecorded media directory in backup: ' + dirName);
+    }
+  }
+  for (const [dirName, expectedEntries] of Object.entries(manifest.media)) {
+    const actual = actualDirs.get(dirName);
+    if (!actual) throw new Error('Missing media directory in backup: ' + dirName);
+    const actualRelSet = new Set(actual.map(e => e.relPath));
+    const expectedKeys = Object.keys(expectedEntries);
+    if (actualRelSet.size !== expectedKeys.length) {
+      throw new Error('Backup media file count mismatch in ' + dirName);
+    }
+    for (const relPath of expectedKeys) {
+      if (!actualRelSet.has(relPath)) throw new Error('Missing media file in backup: ' + dirName + '/' + relPath);
+      const { absPath, stat } = resolveSafeMediaPath(folder, dirName, relPath);
+      const saved = expectedEntries[relPath];
+      const sha256 = await sha256File(absPath);
+      if (sha256 !== saved.sha256 || stat.size !== saved.size) {
+        throw new Error('Backup media SHA-256 or size mismatch: ' + dirName + '/' + relPath);
+      }
+    }
+  }
 }
 
 export async function verifyBackup(folder) {
@@ -61,6 +200,7 @@ export async function verifyBackup(folder) {
       throw new Error('Backup integrity metadata mismatch: ' + filename);
     }
   }
+  await verifyMediaDirectories(folder, manifest);
   return manifest;
 }
 
