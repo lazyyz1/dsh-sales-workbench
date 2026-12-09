@@ -833,11 +833,13 @@ const bundle = {
       timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric',
       hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     });
-    const when = iso => timeFormat.format(new Date(iso));
+    // 旧数据里有缺时间或时间写错的记录（如企微存量导入），格式化失败会让整页渲染中断，统一显示「时间未记录」。
+    const safeDate = value => { const date = new Date(value ?? NaN); return Number.isNaN(date.getTime()) ? null : date; };
+    const when = iso => { const date = safeDate(iso); return date ? timeFormat.format(date) : '时间未记录'; };
     const clockFormat = new Intl.DateTimeFormat('zh-CN', {
       timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     });
-    const clock = value => clockFormat.format(new Date(value));
+    const clock = value => { const date = safeDate(value); return date ? clockFormat.format(date) : '--:--'; };
     const icon = path => ({ size = 16 } = {}) => h('svg', {
       width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
       stroke: 'currentColor', strokeWidth: 1.7, strokeLinejoin: 'round', 'aria-hidden': true,
@@ -5349,7 +5351,7 @@ const bundle = {
     const boardStatus = { ok: '可用', delayed: '数据还没更新完', unconfigured: '待接入', forbidden: '无权限' };
     const qualityText = { perfunctory_reply: '有回复太敷衍', over_promise: '有承诺说过头了', missing_discovery: '有关键问题没问', contact_limit_breach: '联系了说过别联系的客户' };
     const attendanceLabels = { present: '出勤', late: '迟到', absent: '缺勤', leave: '请假', 'off-duty': '休息', unknown: '未知' };
-    const boardTime = (value, timezone) => value ? new Intl.DateTimeFormat('zh-CN', {
+    const boardTime = (value, timezone) => value && safeDate(value) ? new Intl.DateTimeFormat('zh-CN', {
       timeZone: timezone, month: 'numeric', day: 'numeric', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     }).format(new Date(value)) : '—';
 
@@ -6726,7 +6728,7 @@ const bundle = {
         compactDetail ? feedback?.failedDetail === compactDetail
           ? h('div', null, caption(feedback.text, { role: 'alert' }),
             quietButton('重试', { onClick: () => { setFeedback(null); setDetailAttempt(value => value + 1); } }))
-          : caption('正在加载客户详情…', { role: 'status' })
+          : h('p', { className: 'sales-empty', role: 'status' }, '正在加载客户详情…')
         : h(CustomerDetail, { key: lead.id, lead, agents, role, busy, onSubmit: submit,
           onDealSaved: async result => {
             if (result.lead) setData(current => ({ ...current,

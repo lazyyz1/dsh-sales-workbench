@@ -7,11 +7,13 @@
       timeZone: 'Asia/Shanghai', month: 'numeric', day: 'numeric',
       hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     });
-    const when = iso => timeFormat.format(new Date(iso));
+    // 旧数据里有缺时间或时间写错的记录（如企微存量导入），格式化失败会让整页渲染中断，统一显示「时间未记录」。
+    const safeDate = value => { const date = new Date(value ?? NaN); return Number.isNaN(date.getTime()) ? null : date; };
+    const when = iso => { const date = safeDate(iso); return date ? timeFormat.format(date) : '时间未记录'; };
     const clockFormat = new Intl.DateTimeFormat('zh-CN', {
       timeZone: 'Asia/Shanghai', hour: '2-digit', minute: '2-digit', hourCycle: 'h23',
     });
-    const clock = value => clockFormat.format(new Date(value));
+    const clock = value => { const date = safeDate(value); return date ? clockFormat.format(date) : '--:--'; };
     const icon = path => ({ size = 16 } = {}) => h('svg', {
       width: size, height: size, viewBox: '0 0 24 24', fill: 'none',
       stroke: 'currentColor', strokeWidth: 1.7, strokeLinejoin: 'round', 'aria-hidden': true,

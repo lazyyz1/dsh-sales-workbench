@@ -115,3 +115,19 @@ test('待办列表按快照翻页：首页自动跳到有客户的分组，翻�
   await v2Request('/customers?' + crmListQuery({ bucket: 'P0_URGENT' }));
   assert.deepEqual(urls, ['/sales/team-api/pc-mobile-session', '/sales/m-api/customers?bucket=P0_URGENT']);
 });
+
+test('缺时间的旧记录（如企微存量导入）不会让页面渲染中断', () => {
+  const { when, clock, boardTime, CustomerDetail } = load(['when', 'clock', 'boardTime', 'CustomerDetail']);
+  assert.equal(when(undefined), '时间未记录');
+  assert.equal(when('not-a-date'), '时间未记录');
+  assert.equal(clock(null), '--:--');
+  assert.equal(boardTime('bad', 'Asia/Shanghai'), '—');
+  assert.match(when('2026-12-08T03:00:00Z'), /12\/8/);
+  const lead = { id: 'WECOM-6a1f2b4e157bfa1a1d2db6fd', name: '段局本人', source: '企微存量导入', owner: { id: 'sales', name: '周佳玥' },
+    capabilities: { edit: true }, events: [{ type: 'import', id: 'wecom-import:x', actor: '企业微信' }] };
+  for (const panel of ['overview', 'timeline', 'chat']) {
+    assert.doesNotThrow(() => text(component(load(['CustomerDetail'], { states: [panel] }).CustomerDetail,
+      { lead, role: 'sales', agents: [], dailyAgents: [], initialPanel: panel })), panel);
+  }
+  assert.ok(CustomerDetail);
+});

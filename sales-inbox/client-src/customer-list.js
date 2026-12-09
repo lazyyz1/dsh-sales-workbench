@@ -1085,7 +1085,7 @@
         compactDetail ? feedback?.failedDetail === compactDetail
           ? h('div', null, caption(feedback.text, { role: 'alert' }),
             quietButton('重试', { onClick: () => { setFeedback(null); setDetailAttempt(value => value + 1); } }))
-          : caption('正在加载客户详情…', { role: 'status' })
+          : h('p', { className: 'sales-empty', role: 'status' }, '正在加载客户详情…')
         : h(CustomerDetail, { key: lead.id, lead, agents, role, busy, onSubmit: submit,
           onDealSaved: async result => {
             if (result.lead) setData(current => ({ ...current,
