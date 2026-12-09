@@ -62,7 +62,7 @@ export function qualityGate(rows, rule) {
 }
 
 export function createAiShadow({ storage, now, limit = null, alert = async () => undefined, logger = console,
-  dateFor = businessDate, retries = 0, defaultTimeoutMs = 90_000, pauseMs = 3 * 60_000 }) {
+  dateFor = businessDate, retries = 0, defaultTimeoutMs = 90_000, pauseMs = 3 * 60_000, paused = () => false }) {
   const settings = storage.doc('ai-rollout');
   const calls = storage.doc('model-usage');
   const receipts = storage.doc('model-task-receipts');
@@ -141,6 +141,7 @@ export function createAiShadow({ storage, now, limit = null, alert = async () =>
 
   function admit(provider, id = randomUUID()) {
     if (storage.readOnly) throw storage.unavailable();
+    if (paused()) throw Object.assign(new RequestError(503, '模型调用已暂停'), { code: 'MODEL_PAUSED' });
     const date = today();
     storage.transaction(() => {
       if (receipts.get(id)) throw new RequestError(409, '模型任务已领取');

@@ -137,6 +137,9 @@ export function createLegacyPublisherGuard(readSyncConfig, initial, defaultFile)
 export function createWorkbenchCore({ dataDir: folder, config = {}, clock = globalThis, fetch: rawFetch = globalThis.fetch, logger = console } = {}) {
   if (!folder) throw new Error('DSH_SALES_LAB_DATA is required for the sales workbench');
   const sourceEnv = config.env || process.env;
+  // 运维暂停：模型欠费等情况下停掉所有模型调用 / 日报（改 core.env 后重启生效，改回即恢复）
+  const pauseAi = sourceEnv.DSH_SALES_PAUSE_AI === '1';
+  const pauseDaily = sourceEnv.DSH_SALES_PAUSE_DAILY === '1';
   const capabilities = runtimeCapabilities({ config, platform: config.platform, readWorker: () => readSyncConfig(),
     companyIdentity: () => companyIdentity(), feishuAppId: () => feishu.appId(), feishuBotAllowed: () => botEditable() });
   const hostArchiveCollection = capabilities.hostArchiveCollection;
@@ -199,7 +202,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const autoPublish = () => readProfile().automation.autoPublishFeishuDossier;
   const sandbox = createSandbox({ readConfig: () => settings.get('sandbox'), storage, now, feishuReadOnly: portraitAcceptance });
   const botEditable = () => !portraitAcceptance && !storage.readOnly && !sandbox.settings().enabled;
-  const ai = createAiShadow({ storage, now, logger, dateFor, limit: config.modelQuota, retries: 2,
+  const ai = createAiShadow({ storage, now, logger, dateFor, limit: config.modelQuota, retries: 2, paused: () => pauseAi,
     alert: event => notices.modelPaused(event) });
   const fetchImpl = sandbox.guard(ai.wrapModel(rawFetch));
   const { ensureEnvironment, repairEnvironment: repairHost, readSyncConfig, writeSyncConfig, configView } =
@@ -316,6 +319,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     return projectionValue([dailyCollection, tenant], () => devices.evidence(tenant)).get(person);
   }
   function dailyAllowed(person, date) {
+    if (pauseDaily) return false;
     const member = accounts.directory?.get(person);
     if (person?.startsWith('unclaimed-') || member?.sales_removed || ['disabled','dismissed','placeholder'].includes(member?.status)) return false;
     return firstBackfill.dailyAllowed(companyIdentity()?.tenantKey, person, date, dateFor,
@@ -650,7 +654,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       const lead = getLead(id);
       return lead && !['disabled', 'dismissed', 'placeholder'].includes(accounts.directory?.get(lead.owner?.id)?.status) ? lead : undefined;
     }, peopleFor,
-    includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, now, fetchImpl, deviceCollection: devices.evidence,
+    includeDailyLead, daily: pauseDaily ? { ...daily, reviewRows: () => [], overdueRows: () => [] } : daily, readWeComSyncState, gatewayConfig, env, now, fetchImpl, deviceCollection: devices.evidence,
     collectorCircuitAlerts: () => devices.circuitAlerts(companyIdentity()?.tenantKey), sandbox,
     readRating: gradeSuggestions.rating, groupTarget: feishuTargets.group, bot: () => feishuBot,
   });
@@ -1150,7 +1154,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         nextRecordingCleanupAt = at + 6 * 3600000;
         recordings.cleanupRevokedMedia(30);
       }, '已撤销录音物理文件清理失败'],
-      ['daily-upload', 60000, stopped => daily.tick(stopped), '日报自动上传任务失败'],
+      ['daily-upload', 60000, stopped => !pauseDaily && daily.tick(stopped), '日报自动上传任务失败'],
       ['customer-analysis', 10000, async stopped => {
         if (!scheduledFollowup && followup.configured()) await followup.tick({ stopped });
         if (!stopped()) await analysisTick(stopped);
