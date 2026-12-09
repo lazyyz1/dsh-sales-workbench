@@ -592,8 +592,6 @@
             [['size', '线索'], ['added', '加微'], ['communication', '有效沟通'], ['appointment', '预约'],
               ['diagnosis', '完成诊断'], ['sale', '成交'], ['payment', '付款']]
               .map(([key, label]) => label + ' ' + (report.leadCohort[key] ?? 0)).join(' · '))),
-        report.firstResponse && h('section', { 'aria-label': '首响统计' }, h('h2', null, '首响统计'),
-          h(FirstResponseReport, { rows: report.firstResponse })),
         h('div', { className: 'sales-actions', role: 'group', 'aria-label': '筛选' },
           ...[['all', '全部'], ['ai', 'AI 识别'], ['manual', '已修改']].map(([value, label]) =>
             button(label, { key: value, 'aria-pressed': reviewFilter === value, onClick: () => setReviewFilter(value) }))),
@@ -621,18 +619,6 @@
         actions.push({ key: 'permission:' + row.memberId, tone: 'red',
           text: name + ' 的企微账号没有「客户联系」权限，新客户进不来', label: '查看处理办法', run: () => onSettings('wecom') });
       }
-      const timeouts = new Set((ledger?.notifications?.recent || []).filter(row =>
-        ['first-response', 'first-response-15', 'first-response-30'].includes(row.type) && dateKey(row.updated) === report.today).map(row => row.lead));
-      const late = retiredFirstResponse ? [] : leads.filter(item => timeouts.has(item.id) || item.firstResponse?.overdue === true);
-      for (const lead of late) {
-        const first = lead.firstResponse;
-        const detail = first?.state === 'replied' ? '首响用了 ' + first.minutes + ' 分钟' : '首响超时';
-        actions.push({ key: 'late:' + lead.id, tone: 'orange', text: lead.name + ' ' + detail +
-          (lead.owner?.name ? '（负责人：' + lead.owner.name + '）' : ''), label: '查看客户', run: () => onCustomer(lead.id) });
-      }
-      const overdue = retiredFirstResponse ? 0 : (report.firstResponse || []).reduce((sum, row) => sum + (row.overdue || 0), 0);
-      if (overdue > late.length) actions.push({ key: 'overdue', tone: 'orange',
-        text: '另有 ' + (overdue - late.length) + ' 位客户首响超时', label: '查看首响', run: () => onReports('first') });
       if (pendingClaims > 0) actions.push({ key: 'claims', tone: 'blue',
         text: pendingClaims + ' 段企微聊天还不知道是哪个客户的', label: '去认领', run: onClaims });
       for (const person of retiredCollection ? [] : people.filter(row => row.freshness === 'stale' || row.state === 'offline')) {
@@ -677,23 +663,18 @@
       const roster = new Map([...report.rows, ...directory].filter(person =>
         person.id !== 'manager' && !outsideSalesRoster(person) && !gone.has(person.id)).map(person => [person.id, person]));
       const employee = (ledger?.collectionEmployees || []).filter(row => roster.has(row.ownerId || row.employeeId));
-      const responseRows = (report.firstResponse || data.firstResponseToday || []).filter(row => roster.has(row.id));
-      const replied = responseRows.reduce((sum, row) => sum + (row.replied || 0), 0);
-      const average = replied ? Math.round(responseRows.reduce((sum, row) => sum + (row.averageMinutes || 0) * (row.replied || 0), 0) / replied * 10) / 10 : null;
-      const overdue = responseRows.reduce((sum, row) => sum + (row.overdue || 0), 0);
       const activity = (report.activity || []).filter(row => roster.has(row.id));
       const alerts = teamAlerts({ leads: (data.leads || []).filter(lead => roster.has(lead.owner?.id)),
         ledger: { ...ledger, collectionEmployees: employee, noContactPermission: ledger?.noContactPermission?.filter(row => !gone.has(row.memberId)) },
-        report: { ...report, firstResponse: responseRows, activity, overdueDaily: report.overdueDaily?.filter(row => roster.has(row.id)) },
+        report: { ...report, activity, overdueDaily: report.overdueDaily?.filter(row => roster.has(row.id)) },
         pendingClaims: data.pendingClaims,
         onCustomer, onClaims, onSettings, onReports });
       const activityById = new Map(activity.map(row => [row.id, row]));
       const summaryRows = new Map(report.rows.map(row => [row.id, row]));
       const collectState = { fresh: '正常', waiting: '等待同步', stale: '断线', 'off-hours': '非工作时段' };
       return h('section', { className: 'sales-daily sales-team-overview', 'aria-label': '团队' },
-        h('div', { className: 'sales-stats', 'data-columns': 4 },
+        h('div', { className: 'sales-stats', 'data-columns': 3 },
           stat('今天新客', report.totals.wechatAdded, roster.size + ' 人'),
-          stat('平均多久回复', average == null ? '—' : average + ' 分钟', overdue ? '超时没回 ' + overdue + ' 位' : '没有超时'),
           stat('跟进客户', report.activityTotal?.followed ?? 0, '聊天 ' + (report.activityTotal?.chatFollowed ?? 0) +
             ' · 电话 ' + (report.activityTotal?.phoneCalls ?? 0) + ' 通 · 导入 ' + (report.activityTotal?.recordingsImported ?? 0) + ' 份'),
           stat('日报', activity.filter(row => row.receipt && row.receipt.mode !== 'withdrawn').length + ' / ' + roster.size, '已上传 / 团队人数')),
@@ -705,12 +686,11 @@
             quietButton(row.label, { onClick: row.run })))) : caption(ledger ? '没有要处理的事。' : '正在读取…'),
         h('div', { className: 'sales-section-title' }, h('h3', null, '今天每个人')),
         h('div', { className: 'sales-daily-table sales-team-table' }, h('table', { 'aria-label': '今天每个人' },
-          h('thead', null, h('tr', null, ...['人员', '新客', '平均多久回复', '超时没回', '跟进客户', '聊天同步', '日报']
+          h('thead', null, h('tr', null, ...['人员', '新客', '跟进客户', '聊天同步', '日报']
             .map(label => h('th', { key: label, scope: 'col' }, label)))),
           h('tbody', null, ...[...roster.values()].map(person => {
             const source = employee.find(row => row.employeeId === person.id || row.ownerId === person.id);
             const row = activityById.get(person.id);
-            const first = responseRows.find(item => item.id === person.id);
             const synced = row?.dailyStatus === '已上传' && row?.syncState !== 'updated';
             const wecom = person.status === 'pending-login' ? '企微 · 未登录' : person.wecomBound || source ? '企微已绑定' : '';
             return h('tr', { key: person.id },
@@ -718,8 +698,6 @@
                 h('span', { className: 'sales-tile', 'aria-hidden': true }, [...person.name][0]),
                 h('span', null, h('strong', null, person.name), wecom && h('small', null, wecom)))),
               h('td', null, summaryRows.get(person.id)?.wechatAdded ?? '—'),
-              h('td', null, first?.averageMinutes == null ? '—' : first.averageMinutes + ' 分钟'),
-              h('td', { className: first?.overdue > 0 ? 'sales-warning' : undefined }, first?.overdue ?? '—'),
               h('td', null, row?.followed ?? '—'),
               h('td', { className: source?.freshness === 'fresh' ? 'sales-positive' : source?.freshness === 'stale' ? 'sales-warning' : undefined },
                 source ? collectState[source.freshness] || '待确认' : '还没同步过'),

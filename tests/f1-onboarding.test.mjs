@@ -59,8 +59,8 @@ function simulatedClock() {
     clearInterval: key => tasks.delete(key),
     run(interval) {
       const rows = [...tasks.values()].filter(row => row.interval === interval);
-      assert.equal(rows.length, 1);
-      rows[0].task();
+      assert.ok(rows.length > 0);
+      for (const row of rows) row.task();
     },
   };
 }

@@ -614,7 +614,7 @@
             h('option', { value: '' }, '选择一个群'), ...groups.map(group => h('option', { key: group.chatId, value: group.chatId }, group.name))),
           button('使用这个群', { className: 'sales-button sales-primary', disabled: !groupId || Boolean(busy),
             onClick: () => void run('保存群…', { action: 'select-group', chatId: groupId, version }, mergeGroup) }))
-          : caption('机器人还不在任何群里：先在飞书新建群「销售首响播报」，把应用机器人拉进群，再点「选择播报群」。')),
+          : caption('机器人还不在任何群里：先在飞书新建群「销售通知播报」，把应用机器人拉进群，再点「选择播报群」。')),
         (step.checks || []).length ? h('ul', { className: 'sales-items', style: { gap: '6px' } },
           ...step.checks.map(check => h('li', { key: check.id, style: { display: 'flex', gap: '10px', alignItems: 'flex-start', padding: '6px 0' } },
             pill(stateText[check.status] || stateText.todo, toneOf(check.status)),

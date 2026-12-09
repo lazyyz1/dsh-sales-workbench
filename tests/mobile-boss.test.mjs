@@ -34,8 +34,8 @@ test('没有 v2 指标时退回旧看板指标；空值显示破折号', () => {
   const tiles = bossTiles({ metrics: [metric('sales.newLeads', 4, '条'), metric('sales.first_response.average', 3.26, '分钟'),
     metric('sales.focus', null, '位', { tone: 'warning' })] });
   assert.deepEqual(tiles.map(tile => tile.id), bossLegacyMetricIds.filter(id => tiles.some(tile => tile.id === id)));
-  assert.deepEqual(tiles.map(tile => tile.value), ['4', '3.3', '—']);
-  assert.equal(tiles[2].tone, 'warning');
+  assert.deepEqual(tiles.map(tile => tile.value), ['4', '—']);
+  assert.equal(tiles[1].tone, 'warning');
   assert.equal(formatBossValue(metric('v2_single_delete_rate', null, '比例')), '—');
   assert.deepEqual(bossTiles({}), []);
 });

@@ -130,41 +130,7 @@ test('inbound gate enforces trusted mention, whitelist, DM policy, app/tenant/op
   assert.equal(f.rows('feishu_bot_events').every(row => row.input === null), true);
 });
 
-test('Option A applies verified boss pause/resume immediately and records redacted receipts', async t => {
-  const f = fixture(t);
-  const start = f.now();
-  const boss = await f.send('测试中 无信息接入 暂时不用发提醒');
-  const rule = f.mutes.get(global);
-  assert.equal(rule.muted_by, f.people.boss.id);
-  assert.equal(rule.muted_until, start + 3600000);
-  assert.match(boss.reply.text, /林主管.*全局.*11:00.*随时 @我 说「恢复提醒」即可取消/u);
-  assert.equal(f.rows('feishu_bot_confirmations').length, 0);
-  assert.equal(f.bot.ingest(boss.event, 'callback'), false);
-  const resume = await f.send('恢复提醒');
-  assert.match(resume.reply.text, /林主管已恢复全局/u);
-  assert.equal(f.mutes.get(global).end_kind, 'manual');
-  assert.equal(f.rows('feishu_bot_audit').length, 2);
-  assert.doesNotMatch(JSON.stringify(f.rows('feishu_bot_audit')), /测试中|mock-secret|林主管|ou_boss/u);
-  await f.send('今天暂停超时提醒');
-  assert.equal(f.mutes.get(global).muted_until, Date.parse('2026-11-28T16:00:00Z'));
-});
-
 test('RBAC denies sales and HR mutations, denies cross-team targets and clarifies ambiguous matches', async t => {
-  const f = fixture(t);
-  for (const openId of ['ou_rep', 'ou_hr', 'ou_manager']) {
-    assert.match((await f.send('/静默', { openId })).reply.text, /无权/u);
-  }
-  assert.match((await f.send('/静默 负责人 王销售 30分钟', { openId: 'ou_manager' })).reply.text, /无权/u);
-  assert.equal(f.mutes.list('tenant').length, 0);
-  assert.match((await f.send('/静默 客户 客户甲 30分钟', { openId: 'ou_manager' })).reply.text, /已静默/u);
-  const scoped = f.mutes.list('tenant')[0];
-  assert.equal(scoped.layer, 'team');
-  assert.equal(scoped.owner_fence, f.people.rep.id);
-  f.leads[1].name = '客户甲';
-  assert.match((await f.send('/静默 客户 客户甲 30分钟')).reply.text, /请明确/u);
-  assert.equal(f.mutes.list('tenant').length, 1);
-  assert.throws(() => f.bot.unmute({ all: true }, f.people.hr.id), { status: 403 });
-  assert.equal(f.bot.unmute({ layer: 'team', scope: 'customer', targetKey: 'customerA' }, f.people.manager.id).updated, 1);
   for (const role of ['hr_admin', 'platform_admin', 'am_rep', 'production_rep']) {
     assert.equal(can(actorContext('id', role), 'bot:summary:read'), false);
     assert.equal(can(actorContext('id', role), 'bot:mute:scoped'), false);
@@ -172,80 +138,14 @@ test('RBAC denies sales and HR mutations, denies cross-team targets and clarifie
   assert.equal(actorContext('id', 'sales_manager').scopeOf('bot:reply:confirm-own'), 'SELF');
 });
 
-test('optional confirmation binds the token to app, initiator, chat and sent preview, with expiry, CAS and replay protection', async t => {
-  const f = fixture(t);
-  f.cfg.chatIds.push('oc_secondary');
-  f.cfg.requireGlobalConfirmation = true;
-  const preview = (await f.send('/静默')).reply;
-  const token = /确认 ([a-f0-9]{24})/.exec(preview.text)[1];
-  const row = f.rows('feishu_bot_confirmations')[0];
-  assert.equal(row.preview_reply_id, preview.id);
-  assert.equal(row.token_hash.length, 64);
-  assert.equal(f.mutes.get(global), undefined);
-  assert.match((await f.send('确认 ' + token, { openId: 'ou_admin' })).reply.text, /无效/u);
-  assert.match((await f.send('确认 ' + token, { chatId: 'oc_secondary' })).reply.text, /无效/u);
-  assert.match((await f.send('确认 ' + token, { parentId: 'om_unrelated' })).reply.text, /无效/u);
-  assert.match((await f.send('确认 ' + token, { parentId: preview.id })).reply.text, /已静默/u);
-  assert.match((await f.send('确认 ' + token)).reply.text, /无效/u);
-  const stale = /确认 ([a-f0-9]{24})/.exec((await f.send('/恢复')).reply.text)[1];
-  assert.equal(f.bot.unmute({ all: true }, f.people.boss.id).updated, 1);
-  assert.match((await f.send('确认 ' + stale)).reply.text, /已变化/u);
-  const expired = /确认 ([a-f0-9]{24})/.exec((await f.send('/静默')).reply.text)[1];
-  f.clock.jump(300001);
-  assert.match((await f.send('确认 ' + expired)).reply.text, /无效/u);
-  assert.equal(f.mutes.list('tenant').length, 0);
-});
-
-test('medium confidence proposes confirmation and low confidence asks, with a stable single-task model request', async t => {
-  const f = fixture(t);
-  let confidence = 0.82;
-  f.setModel(async (url, init) => {
-    assert.equal(url, 'https://api.deepseek.com/chat/completions');
-    const body = JSON.parse(init.body);
-    assert.equal(body.model, 'deepseek-flash');
-    assert.equal(body.messages.length, 2);
-    assert.deepEqual(JSON.parse(body.messages[1].content), { text: '先让超时广播歇一会' });
-    assert.ok(init.signal);
-    return Response.json({ choices: [{ message: { content: JSON.stringify({
-      intent: 'mute_timeout', scope: 'global', durationMinutes: null, ref: null, confidence,
-    }) } }] });
-  });
-  assert.match((await f.send('先让超时广播歇一会')).reply.text, /确认 [a-f0-9]{24}/u);
-  confidence = 0.74;
-  assert.match((await f.send('先让超时广播歇一会')).reply.text, /请明确/u);
-  assert.equal(f.mutes.list('tenant').length, 0);
-});
-
-test('quoted card confirms its current owner and round, and blocks transfers, stale rounds and text IDs', async t => {
-  const f = fixture(t);
-  const card = { lead: 'customerA', card_app: 'cli_bot', card_tenant: 'tenant', card_chat_id: 'oc_alerts',
-    type: 'followup-response-30', owner_id: f.people.rep.id, batch: 'round-current', round_since: '2026-11-28T01:45:00Z' };
-  f.receipts.set('om_card', card);
-  assert.match((await f.send('我已回复', { openId: 'ou_rep', parentId: 'om_card' })).reply.text, /已记录/u);
-  assert.equal(f.confirmations.length, 1);
-  assert.match((await f.send('已回复 om_card', { openId: 'ou_rep' })).reply.text, /请明确/u);
-  assert.match((await f.send('已回复', { openId: 'ou_rep' })).reply.text, /请引用/u);
-  f.receipts.set('om_stale', { ...card, round_since: '2026-11-28T01:40:00Z' });
-  assert.match((await f.send('已回复', { openId: 'ou_rep', parentId: 'om_stale' })).reply.text, /请引用/u);
-  f.receipts.set('om_otherchat', { ...card, card_chat_id: 'oc_other' });
-  assert.match((await f.send('已回复', { openId: 'ou_rep', parentId: 'om_otherchat' })).reply.text, /请引用/u);
-  f.leads[0].owner = f.people.other;
-  assert.match((await f.send('已回复', { openId: 'ou_rep', parentId: 'om_card' })).reply.text, /请引用/u);
-  assert.equal(f.confirmations.length, 1);
-});
-
 test('today summary and status are read-only and scoped by role and team', async t => {
   const f = fixture(t);
-  await f.send('/静默 负责人 王销售 30分钟');
-  await f.send('/静默 客户 客户甲 30分钟', { openId: 'ou_manager' });
-  assert.match((await f.send('/状态', { openId: 'ou_rep' })).reply.text, /1 条/u);
-  assert.match((await f.send('/状态')).reply.text, /2 条/u);
   const dm = (await f.send('/今日汇总', { openId: 'ou_rep' })).reply.text;
-  assert.match(dm, /新增客户 1 位，首响超时 1 次/u);
-  assert.match((await f.send('/今日汇总', { openId: 'ou_manager' })).reply.text, /新增客户 1 位，首响超时 1 次/u);
-  assert.match((await f.send('/今日汇总')).reply.text, /新增客户 2 位，首响超时 2 次/u);
+  assert.match(dm, /新增客户 1 位。/u);
+  assert.match((await f.send('/今日汇总', { openId: 'ou_manager' })).reply.text, /新增客户 1 位。/u);
+  assert.match((await f.send('/今日汇总')).reply.text, /新增客户 2 位。/u);
   assert.match((await f.send('/今日汇总', { openId: 'ou_hr' })).reply.text, /无权/u);
-  assert.equal(f.mutes.list('tenant').length, 2);
+  assert.equal(f.mutes.list('tenant').length, 0);
 });
 
 test('outbox retries the same UUID after an unknown result and sandbox suppresses an in-flight token lookup', async t => {
@@ -327,14 +227,9 @@ test('the real core owns WS lifecycle and shares HTTPS ingestion with the authen
   assert.equal((await signed.fetch(signedEventRequest(event, { at: clock.now(), encryptKey: 'fake-event-key' }))).status, 200);
   assert.equal(replies.length, 0);
   await clock.advance(0);
-  assert.match(replies[0], /林主管已静默全局/u);
+  assert.equal(replies[0], '响应考核已下线');
   const view = await (await request()).json();
-  assert.equal(view.mutes.active.length, 1);
-  assert.equal(view.mutes.active[0].targetLabel, '全公司超时提醒');
-  assert.equal(view.mutes.active[0].mutedUntil, view.mutes.globalUntil);
-  const resumed = await request({ action: 'unmute', layer: 'tenant', scope: 'global', targetKey: '*', revision: view.mutes.active[0].revision });
-  assert.equal(resumed.status, 200);
-  assert.deepEqual(await resumed.json(), { updated: 1, mutes: { active: [], globalUntil: null } });
+  assert.equal(Object.hasOwn(view, 'mutes'), false);
   await core.stop();
   assert.equal(core.health().feishuBot.state, 'off');
   assert.equal(clock.pending(), 0);
@@ -353,11 +248,12 @@ test('multi-turn thread memory resolves pronoun follow-ups and qaFacts exposes R
     modelCalls.push(body.messages);
     const userPayload = JSON.parse(body.messages.at(-1).content);
     if (userPayload.question) {
+      assert.ok(!Object.hasOwn(userPayload.facts.today, 'timeoutCount'));
       assert.equal(userPayload.facts.focus.totalSA, 2);
       assert.equal(userPayload.facts.focus.overdueSA, 1);
-      return Response.json({ choices: [{ message: { content: '今天超时最多的是周销售（1次）和王销售（1次）。' } }] });
+      return Response.json({ choices: [{ message: { content: '今天的重点客户由周销售和王销售负责。' } }] });
     }
-    if (userPayload.text === '今天谁超时了') {
+    if (userPayload.text === '今天谁有重点客户') {
       return Response.json({ choices: [{ message: { content: JSON.stringify({
         intent: 'ask', scope: null, durationMinutes: null, ref: null, confidence: 0.92,
       }) } }] });
@@ -368,13 +264,12 @@ test('multi-turn thread memory resolves pronoun follow-ups and qaFacts exposes R
       intent: 'mute_timeout', scope: 'owner', durationMinutes: 120, ref: '周销售', confidence: 0.95,
     }) } }] });
   });
-  const first = await f.send('今天谁超时了');
+  const first = await f.send('今天谁有重点客户');
   assert.match(first.reply.text, /周销售/u);
   const followup = await f.send('把她静音2小时', { parentId: first.reply.id });
-  assert.match(followup.reply.text, /已静默负责人 周销售超时提醒/u);
+  assert.equal(followup.reply.text, '响应考核已下线');
   const view = f.bot.viewMutes();
-  assert.equal(view.active.length, 1);
-  assert.equal(view.active[0].targetLabel, '负责人 · 周销售');
+  assert.deepEqual(view.active, []);
   assert.equal(modelCalls.length, 3);
   assert.equal(timeout.mock.calls.filter(call => call.arguments[0] === 12000).length, modelCalls.length);
 });
@@ -391,9 +286,9 @@ test('resolves cross-app staff via union_id/user_id fallback and sends cooldown-
   f.bot.start();
   await f.clock.advance(1000);
   const crossReply = f.posts.findLast(p => p.path.includes('/' + crossEvent.event.message.message_id + '/'));
-  assert.match(crossReply.text, /0 条生效静默/u);
+  assert.equal(crossReply.text, '响应考核已下线');
 
-  const unreg1 = f.make('今天谁超时了', { openId: 'ou_unregistered_colleague' });
+  const unreg1 = f.make('今天谁有重点客户', { openId: 'ou_unregistered_colleague' });
   assert.equal(f.bot.ingest(unreg1, 'callback'), false);
   await new Promise(setImmediate);
   await new Promise(setImmediate);

@@ -460,7 +460,7 @@ export function purchaseProjection(lead, stored, { today, stale = false, failed 
   const canProactiveOutreach = halted ? allowed : true;
   return { items, active, legacy, globalStop, rulesVersion: profile?.grading.ruleVersion || purchaseRulesVersion, at: saved?.at || null,
     evidenceVersion: saved?.evidenceVersion || null,
-    canReplyOrConfirmFirstResponse: true, canRecordInternalWork: true, canProactiveOutreach,
+    canReply: true, canRecordInternalWork: true, canProactiveOutreach,
     // Preserve the legacy projection for clients displaying a purchase's general contact status.
     canFollow: (!globalStop || Boolean(active?.restriction.allowance)) && legacy?.grade !== 'D' &&
       (active ? active.permittedOutreach : !items.length),

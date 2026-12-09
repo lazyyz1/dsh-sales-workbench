@@ -91,7 +91,6 @@
       .sales-native .sales-item { width: 100%; display: flex; gap: 14px; align-items: center; padding: 8px; border: 0; border-radius: 20px; background: transparent; text-align: start; cursor: pointer; color: inherit; }
       .sales-native .sales-item:hover { background: var(--hover); }
       .sales-native .sales-item[data-hot="true"] { background: color-mix(in srgb, #d9730d 5%, transparent); }
-      .sales-native .sales-item.sales-first-row { cursor: default; background: transparent; }
       .sales-native .sales-list-line { display: flex; align-items: center; gap: 6px; padding: 10px 8px; border-bottom: 1px solid var(--line); font-size: 13px; }
       .sales-native .sales-list-line > :last-child { margin-left: auto; }
       .sales-native .sales-positive { color: var(--green); }
@@ -460,7 +459,6 @@
       @container (max-width: 760px) {
         .sales-native .sales-page { padding: 18px 14px 28px; }
         .sales-native .sales-stats[data-columns] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
-        .sales-native .sales-first-row { flex-wrap: wrap; }
         .sales-native :is(.sales-daily-upload,.sales-page-action) { position: static; justify-self: start; }
         .sales-native .sales-search-field { min-width: 0; flex: 1; }
         .sales-native .sales-convo { grid-template-columns: minmax(0, 1fr); height: auto; }

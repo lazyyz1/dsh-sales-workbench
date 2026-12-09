@@ -8,7 +8,7 @@ import { fileURLToPath } from 'node:url';
 import { parseArgs } from 'node:util';
 import { matchConversation } from '../sales-inbox/conversation-matcher.mjs';
 import { isLocalWeComCustomerId, isWeComCustomerId } from '../sales-inbox/wecom-leads.mjs';
-import { humanOutgoing } from '../sales-inbox/first-response.mjs';
+import { humanOutgoing } from '../sales-inbox/collector/archive-messages.mjs';
 import { openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
 
 function fingerprint(root) {

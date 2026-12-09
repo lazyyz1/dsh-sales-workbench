@@ -3,7 +3,7 @@ import { salesRosterStatus } from '../sales-role.mjs';
 import { storeLead, WorkbenchStorageError } from '../store/index.mjs';
 import { isMasterCustomer } from '../customer-master.mjs';
 import { manualGradeLocked } from '../sales-grading.mjs';
-import { businessDate, salesCustomerCard } from '../sales-daily.mjs';
+import { salesCustomerCard } from '../sales-daily.mjs';
 import { applyWeComLifecycle, isLocalWeComCustomerId, isWeComCustomerId, prepareWeComImport, weComCustomerId } from '../wecom-leads.mjs';
 import { readBody, reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
@@ -17,7 +17,7 @@ import { handoffCustomer, transferCustomerBatch } from './customer-handoff.mjs';
 
 export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig, chatGrading,
   chatWorkspace, lastScreenshotAt = () => null, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
-  callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, firstResponse, followupResponse, companyIdentity,
+  callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, companyIdentity,
   aiTableOnly = () => false, ensureAiRow, uploadNewCustomer = id => customerMaster.upload(id),
   autoPublish = () => true, portraitCard = () => null, followStatusOf = null,
   logger = console, now = Date.now, transcriptionAvailable, sandbox, publish, legacyWorker = true, retired = isRetired }) {
@@ -126,17 +126,15 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
   }
 
   // 客户等级统一用「只看聊天记录」的 SABC：AI 优先，人工改过的以人工为准
-  function projectCustomer(lead, actor = 'manager', response) {
+  function projectCustomer(lead, actor = 'manager') {
     if (!lead) return lead;
-    const responses = response == null ? undefined : new Map([[lead.id, response]]);
-    return projectCustomers([lead], actor, undefined, responses)[0];
+    return projectCustomers([lead], actor)[0];
   }
 
   function projectCustomerById(lead, actor) {
     if (!isMasterCustomer(lead) || !canReadOwner(actor, lead.owner?.id)) return null;
     const named = withOwnerName(lead);
-    const response = firstResponse.snapshot([named], undefined, { scopeLocalEvidence: true }).get(named.id);
-    return projectCustomer(named, actor, response);
+    return projectCustomer(named, actor);
   }
 
   function applyChatGrade(lead, card) {
@@ -146,7 +144,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     return { ...card, effectiveGrade: view.grade, gradeOrigin: view.source === '人工' ? 'set' : decided ? 'chat' : '',
       chatGrade: view };
   }
-  function projectCustomerBase(lead, actor, response, compact, statuses) {
+  function projectCustomerBase(lead, actor, compact) {
     let facts;
     if (compact && chatWorkspace.customerFactsCompact) facts = chatWorkspace.customerFactsCompact(lead);
     else {
@@ -156,7 +154,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     const customer = salesCustomerCard(lead, facts, actor);
     let headline = '';
     try { headline = customer ? portraitCard(lead)?.headline || '' : ''; } catch { headline = ''; }
-    const card = customer && { ...customer, screenshotUpload: screenshotUploadStatus(lead, lastScreenshotAt(lead), now()), firstResponse: response, ...(headline && { headline }),
+    const card = customer && { ...customer, screenshotUpload: screenshotUploadStatus(lead, lastScreenshotAt(lead), now()), ...(headline && { headline }),
       transfers: customerTransfers(lead) };
     if (!card) return card;
     if (compact) {
@@ -170,7 +168,6 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     if (follow) Object.assign(card, { queueStatus: follow.queueStatus, statusReason: follow.reason, autoStatus: true,
       ...(follow.uncertain && { statusUncertain: follow.uncertain }), ...(follow.ai && { statusByAi: true }),
       ...(follow.suggestedNextAt && !card.nextAt && { nextAt: follow.suggestedNextAt, nextStep: card.nextStep || '客户约的时间到了，再联系一下' }) });
-    statuses.set(lead.id, follow?.queueStatus);
     let identity;
     if (card.events?.some(event => /^P-/.test(event.actor || ''))) {
       identity = { tenant: companyIdentity?.()?.tenantKey, corp: readSyncConfig().corpId };
@@ -190,7 +187,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
           candidate: { grade: active.candidate.grade, status: active.candidate.status } },
         products: purchase.items.map(item => ({ id: item.id, name: item.name })),
         status: purchase.status, legacy: purchase.legacy, canFollow: purchase.canFollow,
-        canReplyOrConfirmFirstResponse: purchase.canReplyOrConfirmFirstResponse,
+        canReply: purchase.canReply,
         canRecordInternalWork: purchase.canRecordInternalWork, canProactiveOutreach: purchase.canProactiveOutreach,
       }, ...(() => {
         // 新评级里没定的，就用以前定的等级，免得列表上看不到
@@ -215,15 +212,8 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
         confidence: (suggestion || automatic).confidence || 'low',
       } } : {}) };
   }
-  function projectCustomers(leads, actor = 'manager', { compact = false } = {}, responses = firstResponse.snapshot(leads)) {
-    const statuses = new Map();
-    const cards = leads.map(lead => applyChatGrade(lead, projectCustomerBase(lead, actor, responses.get(lead.id), compact, statuses)));
-    const followups = followupResponse?.snapshot(leads, undefined, responses, statuses);
-    for (const card of cards) {
-      const followup = followups?.get(card.id);
-      if (followup) card.followupResponse = followup;
-    }
-    return cards;
+  function projectCustomers(leads, actor = 'manager', { compact = false } = {}) {
+    return leads.map(lead => applyChatGrade(lead, projectCustomerBase(lead, actor, compact)));
   }
   function payload(leads, lead = null) {
     const owners = new Map();
@@ -236,7 +226,6 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
       upgradeMessage: storage.peopleUnavailable ? storage.unavailable().message : undefined,
       localIdentityPending: leads.filter(item => isLocalWeComCustomerId(item.id)).length,
       dailyAgents: peopleFor(leads.filter(includeDailyLead)), gradeSuggestionReady: Boolean(gradeSuggestions),
-      firstResponseToday: firstResponse.stats(leads, peopleFor(leads), businessDate(now())),
       salesAccountsReady: true, transcriptionAvailable,
       customerMaster: { configured: masterConfigured(), aiTableOnly: aiTableOnly() },
       masterCustomers: leads.filter(isMasterCustomer).map(item => ({

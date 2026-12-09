@@ -54,24 +54,22 @@ const cases = [
 const followed = { id: 'follow-1', type: 'follow', actor: owner.name, channel: '电话', recordedBy: owner.id,
   at: at('09:20', '2026-11-21'), occurredAt: at('09:20', '2026-11-21'), recordedAt: at('09:35', '2026-11-21'), text: '核对团队人数和交付时间' };
 const sources = ['企微扫码', '企微客户联系'];
-const first = (minutes, time) => ({ state: 'replied', source: 'chat', minutes, at: at(time) });
 const base = {
   owner, source: sources[1], stage: '已跟进', queueStatus: 'following', capabilities: { edit: true },
   wecom: true, events: [], note: '企微新增客户，等待接待人记录首联。',
 };
 const leads = [
-  { id: 'wang', name: '王女士', source: sources[0], enteredAt: at('10:42'), queueStatus: 'first', firstResponse: { state: 'waiting' } },
-  { id: 'chen', name: '陈先生', enteredAt: at('10:15'), queueStatus: 'first',
-    firstResponse: { state: 'unknown', reason: 'possible-reply', claimIds: ['claim-1'] } },
+  { id: 'wang', name: '王女士', source: sources[0], enteredAt: at('10:42'), queueStatus: 'first' },
+  { id: 'chen', name: '陈先生', enteredAt: at('10:15'), queueStatus: 'first' },
   { id: 'teacher', name: '李老师', enteredAt: at('09:10', '2026-11-20'), grade: 'A', nextStep: '发课表和报价', nextAt: today,
     contactRestriction: '只用文字，别打电话', automaticGrade: { grade: 'A', confidence: 'high', reason: '预算已批，周五前需要方案', evidence: [] },
-    firstResponse: first(4, '09:14'), chatFacts: { count: history.length, recent: history, lastAt: history.at(-1).at, version: 'v1' }, events: [followed] },
-  { id: 'liu', name: '刘女士', enteredAt: at('09:36'), grade: 'S', nextAt: '2026-11-25', nextStep: '11/25 14:00 线上诊断', firstResponse: first(2, '09:38') },
+    chatFacts: { count: history.length, recent: history, lastAt: history.at(-1).at, version: 'v1' }, events: [followed] },
+  { id: 'liu', name: '刘女士', enteredAt: at('09:36'), grade: 'S', nextAt: '2026-11-25', nextStep: '11/25 14:00 线上诊断' },
   { id: 'zhao', name: '赵总', enteredAt: at('09:18', yesterday), grade: 'B', nextAt: '2026-11-27',
     chatFacts: { recent: [{ at: at('14:12', yesterday), text: '方案我先看看，回头跟合伙人商量', direction: 'incoming' }] } },
   { id: 'zhou', name: '周同学', enteredAt: at('10:40', '2026-11-16'), grade: 'C', queueStatus: 'reactivate', nextAt: '2026-11-30' },
-  { id: 'wu', name: '吴先生', enteredAt: at('09:50'), firstResponse: first(18, '10:08'), queueStatus: 'closed' },
-  { id: 'zheng', name: '郑老师', enteredAt: at('10:22'), firstResponse: first(1, '10:23'), queueStatus: 'closed' },
+  { id: 'wu', name: '吴先生', enteredAt: at('09:50'), queueStatus: 'closed' },
+  { id: 'zheng', name: '郑老师', enteredAt: at('10:22'), queueStatus: 'closed' },
 ].map(item => ({ ...base, ...item }));
 const claims = [
   { id: 'claim-1', name: 'Lydia', ownerId: owner.id, ownerName: owner.name, lastAt: at('14:03', '2026-11-22'), source: '采集助手',
@@ -116,11 +114,6 @@ const people = [
   { ...owner, role: 'sales', status: 'active', feishuBound: true, wecomBound: true, customerCount: 8 },
   { ...colleague, role: 'sales', status: 'pending-login', feishuBound: false, wecomBound: false, customerCount: 0 },
   { ...admin, role: 'admin', status: 'active', feishuBound: true, wecomBound: true, customerCount: 0 },
-];
-const firstResponse = [
-  { ...owner, replied: 6, averageMinutes: 5, medianMinutes: 3, overdue: 1, unknown: 1 },
-  { ...colleague, replied: 0, averageMinutes: null, medianMinutes: null, overdue: 0, unknown: 0 },
-  { ...admin, replied: 5, averageMinutes: 7, medianMinutes: 7, overdue: 1, unknown: 0 },
 ];
 const receipt = { at: at('20:30', yesterday), url: '/preview/daily-receipt', created: true };
 const fact = (from, text, time) => ({ ref: 'chat-1', label: '企微聊天', source: '聊天', from, text, at: at(time) });
@@ -170,7 +163,6 @@ export function createPreviewData() {
       case 'customers': return { ...session, person: { ...person, role: isAdmin ? 'owner' : 'sales', feishuBound: true,
         capabilities: { viewTeam: isAdmin, uploadDaily: !isAdmin } }, peopleAdmin: isAdmin, transcriptionAvailable: false, ...(scenario === 'Detail' && { qualityReview: true }),
         leads: state.leads.map(row => ({ ...row, capabilities: { edit: !isAdmin } })),
-        firstResponseToday: isAdmin ? firstResponse : firstResponse.slice(0, 1),
         customerMaster: { configured: true }, pendingClaims: state.claims.length };
       case 'session-info': return session;
       case 'onboarding': return { steps: [{ id: 'feishu', status: 'done', message: '已确认你是公司的人' },
@@ -212,18 +204,13 @@ export function createPreviewData() {
         }
         return { claims: state.claims, backfill: { ready: true, remaining: 0, importing: false },
           ...(isAdmin && { coverage: [{ ownerId: owner.id, name: owner.name, total: 138, bound: 138 - state.claims.length, suggested: 2, none: 1 }] }) };
-      case 'first-response': {
-        const row = state.leads.find(row => row.id === body.customerId);
-        row.firstResponse = { ...first(6, '10:48'), source: 'manual' };
-        return { firstResponse: row.firstResponse };
-      }
       case 'people': return { people };
       case 'notification-status': return { noContactPermission: [{ memberId: 'preview-yang', code: 84061 }],
         collectionEmployees: [
           { employeeId: owner.id, ownerId: owner.id, name: owner.name, freshness: 'fresh', lastSuccessAt: Date.parse(at('10:47')) },
           { employeeId: colleague.id, ownerId: colleague.id, name: colleague.name, memberId: 'preview-yang', freshness: 'stale' },
           { employeeId: admin.id, ownerId: admin.id, name: admin.name, freshness: 'fresh', lastSuccessAt: Date.parse(at('10:46')) },
-        ], notifications: { recent: [{ type: 'first-response-15', label: '首响超时', lead: 'wu', status: 'sent', updated: at('10:05') }] } };
+        ], notifications: { recent: [] } };
       case 'chat': {
         if (body?.action === 'reply') state.generatedReplies.unshift({
           ...reply, id: 'reply-' + (state.generatedReplies.length + 2), leadId: lead.id,
@@ -280,7 +267,7 @@ export function createPreviewData() {
           appointmentConfirmed: 3, appointmentPending: pendingReviews.filter(item => item.kind === 'appointment').length,
           diagnosisConfirmed: 1, diagnosisPending: 0 };
         return { ...state.reviews, date, today, totals, metrics, availableDates: [today, yesterday],
-          firstResponse: isAdmin ? firstResponse : firstResponse.slice(0, 1), receipt: date === yesterday || state.uploaded ? receipt : null,
+          receipt: date === yesterday || state.uploaded ? receipt : null,
           rows: (isAdmin ? people : [owner]).map(item => ({ ...totals, ...item, wechatAdded: item.id === owner.id ? 7 : item.id === admin.id ? 5 : 0 })),
           activity: [
             { ...owner, followed: 23, chatFollowed: 21, phoneCustomers: 2, followEvents: 2, hasBusiness: true, dailyStatus: '待确认 2 项', needsConfirmation: 2 },

@@ -341,49 +341,6 @@ export function createLocalWeComChats(folder, { isCollectorEnabled = () => true,
       UNION SELECT lead FROM employee_chat_legacy_links WHERE owner = ? AND source = ?`).get(owner, source, owner, source);
   }
 
-  function firstResponseEvidence(owners) {
-    return projectionValue([firstResponseEvidence, ...(owners || [])], () => readFirstResponseEvidence(owners));
-  }
-
-  function readFirstResponseEvidence(owners) {
-    const byTarget = new Map();
-    const unmatched = new Map();
-    if (owners?.length === 0) return { byTarget, unmatched };
-    const params = owners || [];
-    const inOwners = owners ? ' IN (' + owners.map(() => '?').join(', ') + ')' : '';
-    const where = owners ? ' WHERE owner' + inOwners : '';
-    return readExisting(db => {
-      const slot = (owner, lead) => {
-        const key = JSON.stringify([owner, lead]);
-        if (!byTarget.has(key)) byTarget.set(key, { messages: [], matched: true });
-        return byTarget.get(key);
-      };
-      for (const table of ['local_chats', 'employee_chat_threads']) {
-        if (!readTable(db, table)) continue;
-        for (const row of db.prepare(`SELECT DISTINCT owner, lead FROM ${table}${where}`).all(...params)) slot(row.owner, row.lead);
-      }
-      if (readTable(db, 'local_chat_messages')) {
-        const columns = columnsFor(db, 'local_chat_messages');
-        for (const { lead, owner, ...message } of db.prepare(`SELECT lead, owner, sent_at at, direction,
-          ${columns.has('kind') ? 'kind' : "'text'"} kind, ${columns.has('raw_type') ? 'raw_type' : 'NULL'} raw_type
-          FROM local_chat_messages${where} ORDER BY sent_at`).all(...params)) slot(owner, lead).messages.push(message);
-      }
-      const claims = hasTable(db, 'employee_chat_claims') ? new Map(db.prepare(
-        "SELECT id, owner FROM employee_chat_claims WHERE status = 'pending'" + (owners ? ' AND owner' + inOwners : '')
-      ).all(...params).map(row => [row.id, row.owner])) : new Map();
-      const locals = hasTable(db, 'customers') ? db.prepare(
-        "SELECT id, owner_id owner FROM customers WHERE id GLOB 'local-wecom-*'" +
-          (owners ? ' AND owner_id' + inOwners : '')).all(...params) : [];
-      for (const { id, owner } of [...Array.from(claims, ([id, owner]) => ({ id, owner })), ...locals]) {
-        const messages = byTarget.get(JSON.stringify([owner, id]))?.messages;
-        if (!messages?.length) continue;
-        if (!unmatched.has(owner)) unmatched.set(owner, []);
-        unmatched.get(owner).push({ id, claim: claims.has(id), firstAt: messages[0].at, messages });
-      }
-      return { byTarget, unmatched };
-    }, { byTarget, unmatched });
-  }
-
   async function receive(request, context, leadsFor) {
     if (!isCollectorEnabled()) return disabled();
     const actor = actorId(context);
@@ -1068,7 +1025,7 @@ export function createLocalWeComChats(folder, { isCollectorEnabled = () => true,
     } finally { db.close(); }
   }
 
-  return { summary, latestSummary, backfillEvidence, firstResponseEvidence, receive, onboard, claims, pendingClaimCount, autoResolveClaims, ownerLatest, claimEvents, importedLeads, saveImportedLeads,
+  return { summary, latestSummary, backfillEvidence, receive, onboard, claims, pendingClaimCount, autoResolveClaims, ownerLatest, claimEvents, importedLeads, saveImportedLeads,
     queueDossier, dossierJobs, dossierJob, finishDossier, projectionPending, finishProjection, commitCustomerAnalysis };
 }
 import { actorId, assertActorCurrent, canAccessOwner, canReadOwner, hasAllScope } from './core/authorization.mjs';

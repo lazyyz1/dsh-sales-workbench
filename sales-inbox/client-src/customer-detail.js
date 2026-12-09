@@ -128,31 +128,6 @@
             h('div', null, primary('保存补录')))));
     }
 
-    function FirstResponseReport({ rows }) {
-      return h('div', { className: 'sales-daily-table' }, h('table', { 'aria-label': '首响统计' },
-        h('thead', null, h('tr', null, ...['销售', '今天新来的', '当日接管', '批次按时', '批次未达标', '平均工作分钟',
-          '中位工作分钟', '今天超时没回', '还没确认']
-          .map(label => h('th', { key: label, scope: 'col' }, label)))),
-        h('tbody', null, ...rows.map(row => h('tr', { key: row.id },
-          h('th', { scope: 'row' }, row.name), h('td', null, row.cohort?.intake ?? 0), h('td', null, row.cohort?.handoff ?? 0),
-          h('td', null, row.cohort?.withinSla ?? 0), h('td', null, row.cohort?.missed ?? 0),
-          h('td', null, row.averageMinutes ?? '—'),
-          h('td', null, row.medianMinutes ?? '—'), h('td', null, row.overdue), h('td', null, row.unknown))))));
-    }
-
-    function FirstResponsePanel({ response, owner, confirming, matching, candidates, busy, onAsk, onConfirm, onMatch, onConfirmMatch }) {
-      const label = firstResponseStatus(response);
-      return h('section', { className: 'sales-section', 'aria-label': '首响' },
-        caption(label, { role: 'status' }),
-        response.reason === 'possible-reply' && onMatch && button('确认是这位客户', { onClick: onMatch }),
-        owner && matching && candidates.map(candidate => h('div', { key: candidate.id, className: 'sales-actions' },
-          h('a', { href: '/sales/team?' + new URLSearchParams({ customer: candidate.id }), target: '_blank', rel: 'noreferrer' },
-            '确认企微聊天 · ' + candidate.name),
-          button('确认关联', { disabled: busy, onClick: () => onConfirmMatch(candidate.id) }))),
-        owner && ['waiting', 'unknown'].includes(response.state) &&
-          button(confirming ? '确认已回复' : '我已回复', { disabled: busy, onClick: confirming ? onConfirm : onAsk }));
-    }
-
     const recordingStates = { queued: '排队中', running: '转写中', ready: '已转写', failed: '转写失败', revoked: '已撤销' };
 
     function CustomerRecordings({ leadId, timezone }) {
@@ -307,7 +282,7 @@
     }
 
     function CustomerDetail({ lead, agents, dailyAgents, role, busy, onSubmit, onRevokeBackfill, gradingReady,
-      readOnly, onMasterUpload, masterReceipt, firstResponsePanel, onConfirmFollowup, initialPanel = 'overview', onClose, feedback, onOpenChat, phoneUnavailable, timezone, onDealSaved, onCrmChanged }) {
+      readOnly, onMasterUpload, masterReceipt, initialPanel = 'overview', onClose, feedback, onOpenChat, phoneUnavailable, timezone, onDealSaved, onCrmChanged }) {
       const [panel, setPanel] = useState(initialPanel);
       useEffect(() => setPanel(initialPanel), [initialPanel, lead?.id]);
       const [editor, setEditor] = useState('');
@@ -380,7 +355,6 @@
         h('div', { className: 'sales-setting-label' }, icon && h('span', { className: 'sales-row-icon', 'data-tone': tone, 'aria-hidden': true }, glyph(icon, 13)),
           h('span', { className: 'sales-setting-copy' }, label, hint && h('small', null, hint))),
         h('div', { className: 'sales-detail-value' }, typeof content === 'string' ? quietValue(content) : content, action));
-      const first = lead.firstResponse;
       const followForm = (phone = false) => assignable ? h('form', { className: 'sales-submit', onSubmit: e => onSubmit(e, 'assign') },
         h('select', { name: 'owner', 'aria-label': '跟进人', defaultValue: '', required: true },
           h('option', { value: '' }, '选择跟进人'),
@@ -486,10 +460,6 @@
             teamMode && h(DealRegister, { key: lead.id + '|' + role, lead, role, canAdd: canFollow,
               today: businessTimeInput(timezone).slice(0, 10), onSaved: onDealSaved }),
             h('div', { className: 'sales-setting-list' },
-              !retiredFirstResponse && setting('第一次回复', '从加好友到我们第一次回他', first?.state === 'replied' ?
-                pill(firstResponseStatus(first), 'green') : firstResponsePanel || firstResponseStatus(first)),
-              !retiredFirstResponse && lead.followupResponse && setting('跟进回复', '', followupResponseStatus(lead.followupResponse),
-                lead.followupResponse.state === 'waiting' && onConfirmFollowup && quietButton('确认已回复跟进', { onClick: onConfirmFollowup, disabled: busy })),
               setting('下一步', '到日子会提醒负责人', [lead.nextStep, lead.nextAt].filter(Boolean).join(' · ') || '还没安排',
                 canFollow && dailyAgents && quietButton('改', { onClick: () => setEditor('plan') })),
               setting('客户等级', legacyGrade && !displayGrade(lead) ? '以前定的' : 'AI 先定，你确认后生效', h(Fragment, null, shownGrade ? gradeLabel(shownGrade) : quietValue('还没定'),

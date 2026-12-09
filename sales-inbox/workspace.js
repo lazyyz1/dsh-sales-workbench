@@ -468,9 +468,6 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     }).join('');
     const card = lead.id === leadId ? customer?.() : null;
     const grade = card?.effectiveGrade ?? card?.grade ?? lead.customerContext?.grade;
-    const first = card?.firstResponse;
-    const firstLabel = first?.state === 'replied' ? '首响 ' + first.minutes + ' 分钟'
-      : first?.state === 'waiting' ? '待首响' : first?.state === 'unknown' ? '首响待核对' : '';
     const last = fmt(time, lead.lastAt);
     const syncedAt = lead.syncedAt ?? card?.chatFacts?.syncedAt;
     const elapsed = Math.max(0, Math.floor((Date.now() - Date.parse(syncedAt)) / 60000));
@@ -481,7 +478,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         <div class="conversation-person">
           ${avatar(lead.name)}
           <div><div class="conversation-title"><h2>${escapeHtml(lead.name)}</h2>${/^[SABC]$/.test(grade) ? '<span class="grade-badge" data-grade="' + escapeHtml(grade) + '">' + escapeHtml(grade) + ' 级</span>' : ''}</div>
-          <p class="conversation-meta">${escapeHtml([lead.source || '企微', firstLabel, syncLabel].filter(Boolean).join(' · '))}</p></div>
+          <p class="conversation-meta">${escapeHtml([lead.source || '企微', syncLabel].filter(Boolean).join(' · '))}</p></div>
         </div>
         <div class="head-actions">
           ${collector ? '<button type="button" class="button secondary' + (state.syncing ? ' is-busy' : '') + '" data-command="sync-wecom" title="后台会自动同步，点这里立即同步"' +
@@ -1007,13 +1004,10 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const lead = active();
     if (!lead) return emptyLead('资料');
     const card = lead.id === leadId ? customer?.() : null;
-    const first = card?.firstResponse;
     const context = lead.customerContext || {};
     const dossier = lead.dossier?.fields || context.dossier || {};
     const fields = lead.purchaseRating?.items.length ? { ...dossier, needs: lead.purchaseRating.active?.fields.needs,
       budget: lead.purchaseRating.active?.fields.budget } : dossier;
-    const firstText = first?.state === 'replied' ? first.minutes + ' 分钟内回复' : first?.state === 'waiting' ? '还没回复客户' : '还不清楚';
-    const firstTone = first?.state === 'replied' ? 'green' : first?.state === 'waiting' ? 'orange' : '';
     const unified = lead.chatGrade || card?.chatGrade || null;
     const unifiedGrade = /^[SABC]$/.test(unified?.grade || '') ? unified.grade : '';
     const rating = lead.purchaseRating;
@@ -1048,7 +1042,6 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     const groups = [
       ['跟进与等级', [
         ['负责人', owner, 'users', 'blue', ownerHtml],
-        ['首次回复', firstText, 'zap', 'orange', firstTone ? '<span class="soft-pill" data-tone="' + firstTone + '">' + escapeHtml(firstText) + '</span>' : ''],
         ['客户等级', gradeText, 'review', 's', gradeCell],
         ['下一步', nextText, 'calendar', 'blue', nextText && /^\d{4}-\d{2}-\d{2}$/.test(nextDate) && nextDate <= todayKey
           ? '<span class="settings-due" data-tone="red">' + escapeHtml(nextText) + '</span>' : ''],
@@ -1321,7 +1314,7 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       '<p' + ((data.minutes?.tldr || data.progress?.text) ? '' : ' class="is-placeholder"') + '>' +
       escapeHtml(data.minutes?.tldr || data.progress?.text || '还没整理过，点上面「AI 整理聊天」') + '</p>' +
       '<div class="overview-pills"><span class="soft-pill">' + icon('portrait', 11) + escapeHtml(picture.owner.name) + '</span><span class="soft-pill" data-tone="blue">' +
-      icon('flag', 11) + escapeHtml(({ 待首响: '还没回复客户', 待首联: '还没联系过', 跟进中: '正在跟进', 待二次激活: '客户不回了，要再激活', 已结束: '已结束' })[picture.stage] || picture.stage) + '</span>' + (contactText ? '<span class="soft-pill" data-tone="' + (picture.contact.stopped ? 'red' : 'orange') +
+      icon('flag', 11) + escapeHtml(({ 待首联: '还没联系过', 跟进中: '正在跟进', 待二次激活: '客户不回了，要再激活', 已结束: '已结束' })[picture.stage] || picture.stage) + '</span>' + (contactText ? '<span class="soft-pill" data-tone="' + (picture.contact.stopped ? 'red' : 'orange') +
       '">' + icon(picture.contact.stopped ? 'ban' : 'message', 11) + escapeHtml(contactText) + '</span>' : '') + '</div>' +
       (purchaseRows ? '<ul class="purchase-mini">' + purchaseRows + '</ul>' : '') +
       (!placeholderValue(blockers) ? '<p class="followup-blocker-line">' + icon('alert', 12) + '<strong>客户卡在：</strong>' + escapeHtml(blockers) + '</p>' : '') + '</div>';

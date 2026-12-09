@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { dailyFirstResponseFields, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
+import { dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createWorkbenchConfig, masterKeyFile } from '../sales-inbox/workbench-config.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
@@ -298,7 +298,7 @@ test('explicit table checks use the mapped customer ID, edit permission and inde
     if (url.pathname.endsWith('/customerBase/tables/customers/fields')) return ok({ items: [{ field_name: idColumn, type: 1 }] });
     if (url.pathname.endsWith('/dailyBase/tables/daily/fields')) {
       const types = { text: 1, number: 2, datetime: 5 };
-      return ok({ items: Object.entries({ ...dailyUploadFields, ...dailyFirstResponseFields })
+      return ok({ items: Object.entries(dailyUploadFields)
         .map(([field_name, type]) => ({ field_name, type: types[type] })) });
     }
     assert.ok(url.pathname.endsWith('/permissions/customerBase/members/auth'), url.href);
@@ -367,7 +367,7 @@ test('checks success and failure for all wizard steps, provisions tables and cor
     }
     if (path.endsWith('/chats/oc_fixture')) {
       assert.equal(method, 'GET');
-      return ok({ name: '销售首响播报', moderation_permission: restrictedSpeech ? 'only_owner' : 'all_members' });
+      return ok({ name: '销售通知播报', moderation_permission: restrictedSpeech ? 'only_owner' : 'all_members' });
     }
     if (path.endsWith('/chats/oc_fixture/members')) {
       assert.equal(method, 'GET');
@@ -421,7 +421,7 @@ test('checks success and failure for all wizard steps, provisions tables and cor
   assert.deepEqual(await post('list-groups'), { groups: [] });
   assert.equal((await checked('notify')).checks[0].status, 'error');
   assert.equal((await post('create-group')).id, 'notify');
-  assert.deepEqual(await post('list-groups'), { groups: [{ chatId: 'oc_fixture', name: '销售首响播报' }] });
+  assert.deepEqual(await post('list-groups'), { groups: [{ chatId: 'oc_fixture', name: '销售通知播报' }] });
   const beforeSelect = await versionOf('notify');
   const selected = await jsonOf(app.hv('setup', { action: 'select-group', chatId: 'oc_fixture_two', version: beforeSelect }));
   shape(selected, 'notify');
@@ -429,11 +429,9 @@ test('checks success and failure for all wizard steps, provisions tables and cor
   assert.equal((await jsonOf(app.hv('setup', { action: 'save', step: 'notify', version: beforeSelect, values: { chatId: '' } }), 409)).code,
     'CONFIG_CHANGED');
   const restored = await jsonOf(app.hv('setup', { action: 'select-group', chatId: 'oc_fixture', version: selected.version }));
-  const collectorSettings = { collectorMode: 'daily_once', dailyCollectAt: '23:30', catchupMissedDay: false,
-    firstResponseAlerts: true, followupResponseAlerts: false };
+  const collectorSettings = { collectorMode: 'daily_once', dailyCollectAt: '23:30', catchupMissedDay: false };
   const saved = await jsonOf(app.team('setup', admin, { action: 'save', step: 'notify', version: restored.version,
-    values: { enabled: true, start: '08:00', end: '18:00', minutes1: 3, minutes2: 9, minutes3: 20,
-      followupMinutes1: 35, followupMinutes2: 70, dailyChatId: 'oc_fixture', ...collectorSettings } }));
+    values: { enabled: true, start: '08:00', end: '18:00', dailyChatId: 'oc_fixture', ...collectorSettings } }));
   assert.equal(saved.fields.find(field => field.key === 'chatId').value, 'oc_fixture');
   for (const [key, value] of Object.entries(collectorSettings)) {
     assert.equal(saved.fields.find(field => field.key === key).value, value);
@@ -443,8 +441,8 @@ test('checks success and failure for all wizard steps, provisions tables and cor
   assert.deepEqual(app.settings.get('worker').collector, { mode: 'daily_once', dailyAt: '23:30', catchupMissedDay: false });
   assert.equal(app.settings.get('worker').notify.enabledAt, new Date(app.now()).toISOString());
   assert.equal(app.settings.get('worker').notify.deliveryEnabledAt, new Date(app.now()).toISOString());
-  assert.deepEqual(app.settings.get('worker').notify.escalationMinutes, [3, 9, 20]);
-  assert.deepEqual(app.settings.get('worker').notify.followupStages, [35, 70]);
+  assert.ok(saved.fields.every(field => !['minutes1', 'followupMinutes1'].includes(field.key)));
+  assert.equal(app.settings.get('worker').notify.workHours, '08:00-18:00');
   const inspected = await checked('notify');
   assert.equal(inspected.notificationCheck.ok, true);
   assert.equal(inspected.notificationCheck.groups.length, 1);

@@ -13,9 +13,9 @@ export function bossRangeFrom(search) {
 /** 合流后的 crmV2 指标（A 的 v2Summary）；按老板最先要看的顺序排。 */
 export const bossV2MetricIds = Object.freeze(['v2_p0_urgent', 'v2_p1_overdue', 'v2_redline_open', 'v2_risky_accounts',
   'v2_new_customers', 'v2_deleted_by_customer', 'v2_single_delete_rate', 'v2_sa_pipeline']);
-// 没有 v2Summary 时（旧接口）退回老板看板原有的成交与回复指标。
+// 没有 v2Summary 时（旧接口）退回老板看板原有的成交指标。
 export const bossLegacyMetricIds = Object.freeze(['sales.newLeads', 'sales.funnel.sales', 'sales.funnel.payments',
-  'sales.first_response.average', 'sales.focus']);
+  'sales.focus']);
 
 // 数值越大越需要老板关注的指标：大于 0 时标成提醒色。
 const bossAttentionIds = new Map([['v2_p0_urgent', 'danger'], ['v2_redline_open', 'danger'], ['v2_p1_overdue', 'warning'],

@@ -85,7 +85,7 @@ test('匿名深链接扫码后进入销售工作台，并保留浏览器继承�
   assert.ok(Object.hasOwn(page.button('工作脉搏即将上线').attributes, 'disabled'));
   await page.click('飞书扫码登录');
   await page.poll();
-  assert.equal(page.navigations[0], origin + '/?sales-entry=workbench&customer=c&firstResponse=confirm#sales-reports');
+  assert.equal(page.navigations[0], origin + '/?sales-entry=workbench&customer=c#sales-reports');
 });
 
 test('已登录员工改选老板时，销售深链接不会覆盖岗位入口', async () => {

@@ -6,10 +6,9 @@ import test from 'node:test';
 import { createFunnelLedger } from '../sales-inbox/business-facts.mjs';
 import { actorContext } from '../sales-inbox/core/authorization.mjs';
 import { createCustomerDeals } from '../sales-inbox/customer-deals.mjs';
-import { createDailyUpload, dailyUploadFields, dailyFirstResponseFields } from '../sales-inbox/daily-upload.mjs';
+import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { createCommunicationReviews } from '../sales-inbox/communication-review.mjs';
 import { businessDate, createSalesDaily, DailyError } from '../sales-inbox/sales-daily.mjs';
-import { createFirstResponse } from '../sales-inbox/first-response.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
 
@@ -23,7 +22,7 @@ const formerActor = actorContext(former.id, 'sales');
 const currentActor = actorContext(current.id, 'sales');
 
 function fakeFeishu() {
-  const schema = { ...dailyUploadFields, ...dailyFirstResponseFields };
+  const schema = dailyUploadFields;
   const rows = new Map();
   return { table: 'tblM2Fixture', url: 'https://fixture.example/base/m2', async callFeishu(action, args) {
     const columns = Object.keys(schema);
@@ -57,15 +56,12 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
   const ledger = createFunnelLedger({ storage, dateFor: businessDate, ErrorType: DailyError });
   const target = fakeFeishu();
   const dailyUpload = createDailyUpload({ ...target, file: join(folder, 'personnel-feishu-sync.json'),
-    dateFor: businessDate, firstResponseColumns: true });
+    dateFor: businessDate });
   const now = () => Date.parse(time('16:00', following));
   const deals = createCustomerDeals({ storage, now, dateFor: businessDate, ErrorType: DailyError });
-  const firstResponse = createFirstResponse({ readConfig: () => ({ notify: { enabledAt: time('08:00') } }),
-    readLocalEvidence: () => ({ unmatched: new Map(), byTarget: new Map([[JSON.stringify([former.id, id]),
-      { matched: true, messages: lead.messages }]]) }), collectionEmployees: () => [], now });
   const daily = createSalesDaily({ loadLeads: () => [lead, another], includeLead: item => item !== another, readMessages,
     peopleFor: () => [former, current], transaction: storage.transaction, communicationReviews: reviews, funnelLedger: ledger, deals,
-    firstResponse, dailyUpload, now, dossiers: { view() { assert.fail('cross-scope dossier read'); } }, customerMaster: {} });
+    dailyUpload, now, dossiers: { view() { assert.fail('cross-scope dossier read'); } }, customerMaster: {} });
   const call = (actor, body, view = 'personnel-preview&date=' + day) => daily(new Request('https://fixture.test/daily?view=' + view,
     body ? { method: 'POST', body: JSON.stringify(body), headers: { 'content-type': 'application/json' } } : {}), actor);
   const ok = async (actor, body, view) => {
@@ -113,7 +109,7 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
     const team = await ok(boss);
     const reportRow = personal.rows[0];
     assert.deepEqual(reportRow, team.rows.find(row => row.id === former.id));
-    assert.deepEqual(personal.activity[0].firstResponse, team.activity.find(row => row.id === former.id).firstResponse);
+    assert.ok([...personal.activity, ...team.activity].every(row => !Object.hasOwn(row, 'firstResponse')));
     assert.equal(personal.reviews.length, 0);
     assert.equal(team.reviews[0].confirmation.businessOwner, former.id);
     assert.equal(personal.totals.communicationConfirmed, 1);
@@ -125,7 +121,6 @@ test('event-time ownership, delegation, late revisions and personal/team/Feishu 
       新加好友: reportRow.wechatAdded, 有效沟通: reportRow.communicationConfirmed, 约了时间: reportRow.appointmentConfirmed,
       完成诊断: reportRow.diagnosisConfirmed, 成交单数: reportRow.sales, 成交金额: reportRow.saleAmount, 收款金额: reportRow.paymentAmount,
       跟进客户: 1, 打电话: 0, 今天该跟: 0, 过期没跟: 0, 手上SA级客户: 0, 数据状态: '已确认',
-      已回复新客户: 1, 平均几分钟回复: 4, 超时没回: 0,
     });
     return { receipt, reportRow };
   }

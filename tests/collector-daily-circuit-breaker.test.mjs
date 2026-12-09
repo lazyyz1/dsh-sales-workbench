@@ -94,8 +94,8 @@ test('default collector policy is daily_once at 18:30 with first-response broadc
   const cfg = normalizeCollectorSettings({});
   assert.equal(cfg.mode, 'daily_once');
   assert.equal(cfg.dailyAt, '18:30');
-  assert.equal(cfg.firstResponseAlerts, false);
-  assert.equal(cfg.followupResponseAlerts, false);
+  assert.equal(cfg.firstResponseAlerts, undefined);
+  assert.equal(cfg.followupResponseAlerts, undefined);
 
   const app = appFixture(t);
   const seller = app.login('seller1', '销售一');
@@ -461,8 +461,6 @@ test('two tripped devices trigger global company circuit breaker, Feishu alert, 
     readConfig: () => ({ corpId, notify: { enabled: true, channel: 'feishu', feishu: { chatId: 'oc_notice' }, enabledAt: '2026-11-27T09:00:00+08:00' } }),
     loadLeads: () => [{ id: 'L1', name: '客户1', enteredAt: '2026-11-28T10:00:00+08:00', owner: { id: s1.person.id, name: '销售A' }, wecom: { corpId, externalId: 'e1' }, events: [] }],
     peopleFor: () => [s1.person],
-    firstResponse: { snapshot: () => new Map([['L1', { state: 'waiting', enteredAt: '2026-11-28T10:00:00+08:00', batch: 'b1' }]]) },
-    followupResponse: { snapshot: () => new Map([['L1', { state: 'waiting', roundId: 'r1', since: '2026-11-28T10:05:00+08:00' }]]) },
     collectorCircuitAlerts: () => [{ id: 'global:1', scope: 'global', detail: '全公司熔断测试', wecomVersion: '4.1.33.0001', trippedAt: app.now() }],
     recipients: { admins: () => [boss.person.id], forLead: () => s1.person.id, toWeCom: () => '', canReceiveCustomer: () => true },
     feishu: { configured: () => true, appId: () => 'cli_x', async resolveGroupMentions() { return new Map(); }, async send(row) { sent.push(row); return 'om_' + sent.length; }, update: async () => {} },
@@ -614,7 +612,7 @@ test('the real Feishu adapter sends security notices to admins and groups with n
   assert.equal(sent.length, 2);
 });
 
-test('switching off followup cancels queued tasks even before they are due', async t => {
+test('historical timeout rows remain unchanged and invisible even when a retry is due', async t => {
   const folder = tempDir(t);
   const config = { notify: { enabled: true, firstResponseAlerts: true, followupResponseAlerts: true } };
   const at = Date.parse('2026-11-28T10:00:00+08:00');
@@ -624,11 +622,11 @@ test('switching off followup cancels queued tasks even before they are due', asy
   const db = new DatabaseSync(join(folder, 'wecom-notifications.sqlite'));
   try {
     db.prepare(`INSERT INTO wecom_notifications (type, lead, batch, recipient, body, status, reason, next_at, updated)
-      VALUES ('followup-response-30', 'lead', 'round', 'oc_group', 'old pending notice', 'pending', '', ?, ?)`).run(at + 60000, at);
-    config.notify.followupResponseAlerts = false;
+      VALUES ('followup-response-30', 'lead', 'round', 'oc_group', 'old pending notice', 'pending', '', ?, ?)`).run(at - 60000, at);
     await notifier.tick();
     const row = db.prepare("SELECT status, next_at, reason FROM wecom_notifications WHERE batch = 'round'").get();
-    assert.deepEqual({ ...row }, { status: 'skipped', next_at: null, reason: '跟进超时提醒已关闭' });
+    assert.deepEqual({ ...row }, { status: 'pending', next_at: at - 60000, reason: '' });
+    assert.deepEqual(notifier.status().recent, []);
   } finally { db.close(); }
 });
 

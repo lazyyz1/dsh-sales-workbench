@@ -150,7 +150,7 @@
                 '最近联系时间', '评级依据'].map(name => mappedField('masterFields', name))),
             h('details', { className: 'sales-config-detail' }, h('summary', null, '日报表的列名'),
               ...['同步键', '日期', '销售', '新加好友', '跟进客户', '打电话', '有效沟通', '约了时间', '完成诊断',
-                '成交单数', '成交金额', '收款金额', '今天该跟', '过期没跟', '手上SA级客户', '数据状态', '已回复新客户', '平均几分钟回复', '超时没回']
+                '成交单数', '成交金额', '收款金额', '今天该跟', '过期没跟', '手上SA级客户', '数据状态']
                 .map(name => mappedField('dailyFields', name)))),
           group('其他',
             text('时区', draft.timezone, value => update('timezone', value)),
@@ -257,7 +257,7 @@
       const renderMetrics = (metrics, label) => h('div', { className: 'sales-board-metrics', 'aria-label': label },
         ...metrics.map(row => h('div', { key: row.metricId, className: 'sales-stat', title: row.definition, 'data-tone': row.tone },
           h('span', null, row.label), h('strong', null, row.value === null ? '—' : row.value + ' ' + row.unit),
-          row.note && caption(row.note), row.metricId.includes('first_response') && caption(row.sampleSize + ' 个客户'))));
+          row.note && caption(row.note))));
       return h('div', { className: 'sales-boss-board' },
         h('header', { className: 'sales-person' }, h('h2', null, '老板看板'),
           h('div', { className: 'sales-chips', role: 'group', 'aria-label': '统计日期' },

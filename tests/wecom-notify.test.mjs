@@ -4,59 +4,8 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
-import { createFirstResponse } from '../sales-inbox/first-response.mjs';
 import { prepareWeComImport } from '../sales-inbox/wecom-leads.mjs';
 import { weComOwnerId } from '../sales-inbox/sales-wecom-login.mjs';
-
-test('queued top-tier first and follow-up timeouts move to the new Feishu group without duplicate sends', async t => {
-  const folder = mkdtempSync(join(tmpdir(), 'sales-feishu-group-'));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
-  const firstLead = { ...customer('first'), events: [] };
-  const followLead = { ...customer('follow', { memberId: 'bob' }), events: [] };
-  const leads = [firstLead, followLead];
-  const notify = { enabled: true, enabledAt: at('09:00'), firstResponseAlerts: true, followupResponseAlerts: true, feishu: { chatId: 'oc_old' } };
-  let time = Date.parse(at('10:15'));
-  let switchOnLookup = true;
-  const sent = [];
-  const evidenceReads = [];
-  const ledger = createNotifications({ folder, readConfig: () => ({ corpId, notify }), now: () => time,
-    loadLeads: () => leads, peopleFor: () => leads.map(lead => lead.owner),
-    firstResponse: createFirstResponse({ readConfig: () => ({ notify }), readLocalEvidence(owners) {
-      evidenceReads.push(owners);
-      return { byTarget: new Map(leads.filter(lead => !owners || owners.includes(lead.owner.id)).map(lead => [
-        JSON.stringify([lead.owner.id, lead.id]), { matched: true, messages: lead === firstLead ? [] :
-          [{ at: at('09:01'), direction: 'outgoing', kind: 'text' }] },
-      ])), unmatched: new Map() };
-    }, collectionEmployees: () => leads.map(lead => ({ ownerId: lead.owner.id, lastSuccessAt: time })) }),
-    followupResponse: { snapshot: rows => new Map(rows.filter(lead => lead === followLead)
-      .map(lead => [lead.id, { state: 'waiting', roundId: 'message-1', since: at('09:05') }])) },
-    fetchImpl: () => assert.fail('unexpected network request'),
-    feishu: { configured: () => true, appId: () => 'cli_fixture',
-      async resolveGroupMentions() {
-        if (switchOnLookup) { switchOnLookup = false; notify.feishu.chatId = 'oc_new'; }
-        return new Map();
-      },
-      async send(row) { sent.push([row.type, row.recipient]); return 'om_' + sent.length; },
-      update: () => assert.fail('unexpected card update'),
-    } });
-  await ledger.tick();
-  assert.deepEqual(sent, []);
-  const topTiers = ['first-response-30', 'followup-response-60'];
-  for (const type of topTiers) {
-    const entry = ledger.status().recent.find(row => row.type === type && row.recipient === 'oc_old');
-    assert.equal(entry.status, 'skipped');
-    assert.match(entry.reason, /群或通道已变化/);
-  }
-  assert.deepEqual(evidenceReads[0], undefined, 'planning uses the batch projection');
-  assert.ok(evidenceReads.some(owners => owners?.length === 1 && owners[0] === firstLead.owner.id));
-  assert.ok(evidenceReads.some(owners => owners?.length === 1 && owners[0] === followLead.owner.id));
-  for (const chatId of ['oc_new', 'oc_new', 'oc_old', 'oc_third']) {
-    time += 1000;
-    notify.feishu.chatId = chatId;
-    await ledger.tick();
-  }
-  assert.deepEqual(sent, topTiers.map(type => [type, 'oc_new']));
-});
 
 const day = '2026-11-24';
 const corpId = 'wwFixture';
@@ -73,7 +22,7 @@ function customer(name, options = {}) {
 function setup(t, overrides = {}) {
   const folder = mkdtempSync(join(tmpdir(), 'sales-notify-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
-  const config = { corpId, secret: 'fixture', collector: { mode: 'realtime' }, notify: { enabled: true, channel: 'wecom', firstResponseAlerts: true, followupResponseAlerts: true, enabledAt: '2026-11-23T20:00:00+08:00', agentId: 100001, managerUserIds: ['boss'], ...overrides } };
+  const config = { corpId, secret: 'fixture', collector: { mode: 'realtime' }, notify: { enabled: true, channel: 'wecom', enabledAt: '2026-11-23T20:00:00+08:00', agentId: 100001, managerUserIds: ['boss'], ...overrides } };
   const leads = [];
   const messages = new Map();
   const matched = new Set();
@@ -85,12 +34,6 @@ function setup(t, overrides = {}) {
   let send = () => json({ errcode: 0 });
   const create = () => createNotifications({
     folder, now: () => time, readConfig: () => config, loadLeads: () => leads,
-    firstResponse: createFirstResponse({ readConfig: () => config, now: () => time,
-      readLocalEvidence: () => ({ byTarget: new Map(leads.filter(lead => matched.has(lead.id) || messages.has(lead.id))
-        .map(lead => [JSON.stringify([lead.owner.id, lead.id]), { matched: true, messages: messages.has(lead.id)
-          ? [{ direction: 'outgoing', at: messages.get(lead.id), kind: 'text' }] : [] }])), unmatched: new Map() }),
-      collectionEmployees: () => leads.map(lead => ({ ownerId: lead.owner.id, lastSuccessAt: time })),
-    }),
     peopleFor: values => [...new Map(values.map(lead => [lead.owner.id, lead.owner])).values()],
     knownMembers: () => ['alice', 'bob'],
     fetchImpl(url, options) {
@@ -112,10 +55,13 @@ function setup(t, overrides = {}) {
 }
 
 test('new assignment sends once across restart and backfill never sends assignment or first response', async t => {
-  const env = setup(t, { workbenchUrl: 'https://workbench.example.test/' });
+  const env = setup(t, { workbenchUrl: 'https://workbench.example.test/', workHours: '09:15-17:00' });
   env.leads.push(customer('新客户'), customer('存量客户', { backfill: true }));
   assert.equal(env.leads[1].source, '企微存量导入');
   assert.equal(env.leads[0].wecom.memberId, 'alice');
+  await env.create().tick();
+  assert.equal(env.calls.length, 0);
+  env.clock(at('09:15'));
   await env.create().tick();
   await env.create().tick();
   assert.equal(env.calls.length, 1);
@@ -123,33 +69,6 @@ test('new assignment sends once across restart and backfill never sends assignme
   env.clock(at('10:00'));
   await env.create().tick();
   assert.equal(env.create().status().recent.filter(row => row.lead === env.leads[1].id).length, 0);
-});
-
-test('first response counts working time, defers after hours, suppresses outgoing, and copies managers', async t => {
-  const env = setup(t);
-  const overnight = customer('昨夜', { enteredAt: '2026-11-23T21:01:00+08:00' });
-  const replied = customer('已回复', { enteredAt: at('09:00') });
-  for (const lead of [overnight, replied]) delete lead.events[0].wecomNotice;
-  env.leads.push(overnight, replied);
-  env.matched.add(overnight.id);
-  env.messages.set(replied.id, at('09:01'));
-  const notices = env.create();
-  env.clock(at('08:59'));
-  await notices.tick();
-  assert.equal(env.calls.length, 0);
-  env.clock(at('09:04'));
-  await notices.tick();
-  assert.equal(env.calls.length, 0);
-  for (const [clock, count] of [['09:05', 1], ['09:15', 2], ['09:30', 3]]) {
-    env.clock(at(clock));
-    await notices.tick();
-    assert.equal(env.calls.length, count);
-  }
-  assert.deepEqual(env.calls.map(row => row.payload.touser), ['alice', 'boss', 'boss']);
-  assert.ok(env.calls.every(row => row.payload.text.content.includes('昨夜')));
-  env.clock('2026-11-25T09:41:00+08:00');
-  await env.create().tick();
-  assert.equal(env.calls.length, 3);
 });
 
 test('daily digest groups by owner ID, uses report pending and sends once per business day', async t => {
@@ -230,71 +149,12 @@ test('expired token refreshes once and permanent errcode stops immediately', asy
   assert.match(notify.status().recent[0].reason, /48002/);
 });
 
-test('first-response retries stop after an outgoing message is recorded', async t => {
-  const env = setup(t);
-  const lead = customer('重试前回复');
-  delete lead.events[0].wecomNotice;
-  env.leads.push(lead);
-  env.matched.add(lead.id);
-  env.clock(at('09:05'));
-  env.onSend(() => json({ errcode: 45009 }));
-  await env.create().tick();
-  assert.equal(env.calls.length, 1);
-  env.messages.set(lead.id, at('09:06'));
-  env.clock(at('09:06'));
-  await env.create().tick();
-  assert.equal(env.calls.length, 1);
-  assert.ok(env.create().status().recent.every(row => row.status === 'skipped'));
-});
-
-test('disabling first-response cancels queued retries without canceling new assignments', async t => {
-  const env = setup(t);
-  const lead = customer('旧首响重试');
-  delete lead.events[0].wecomNotice;
-  env.leads.push(lead);
-  env.matched.add(lead.id);
-  env.clock(at('09:05'));
-  env.onSend(() => json({ errcode: 45009 }));
-  const notifier = env.create();
-  await notifier.tick();
-  assert.equal(env.calls.length, 1);
-  assert.equal(notifier.status().recent[0].status, 'failed');
-  env.config.notify.firstResponseAlerts = false;
-  env.config.notify.followupResponseAlerts = false;
-  env.leads.push(customer('新客仍通知'));
-  env.onSend(() => json({ errcode: 0 }));
-  await notifier.tick();
-  const recent = notifier.status().recent;
-  assert.equal(recent.find(row => row.type === 'first-response-5').reason, '首响超时提醒已关闭');
-  assert.equal(recent.find(row => row.type === 'assigned').status, 'sent');
-  env.clock(at('09:07'));
-  await notifier.tick();
-  assert.equal(env.calls.length, 2);
-});
-
-test('a first-response switch flipped during token acquisition also prevents sending', async t => {
-  const env = setup(t);
-  const lead = customer('投递前关闭');
-  delete lead.events[0].wecomNotice;
-  env.leads.push(lead);
-  env.matched.add(lead.id);
-  env.clock(at('09:05'));
-  env.onToken(() => { env.config.notify.firstResponseAlerts = false; });
-  const notifier = env.create();
-  await notifier.tick();
-  assert.deepEqual(env.requests, ['/cgi-bin/gettoken']);
-  assert.equal(notifier.status().recent[0].status, 'skipped');
-  assert.equal(notifier.status().recent[0].reason, '首响超时提醒已关闭');
-});
-
 test('an enabled notifier records an unresolved owner as skipped without fetching a token', async t => {
   const env = setup(t, { managerUserIds: [] });
   const lead = customer('旧记录');
-  delete lead.events[0].wecomNotice;
   delete lead.wecom.memberId;
   lead.owner.id = weComOwnerId(corpId, 'unknown-user');
   env.leads.push(lead);
-  env.matched.add(lead.id);
   env.clock(at('09:31'));
   await env.create().tick();
   assert.deepEqual(env.requests, []);

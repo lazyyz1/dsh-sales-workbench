@@ -69,3 +69,7 @@ export function serializeArchiveMessage(row) {
   const text = details ? (/^\[链接\](?:\s|$)/.test(details) ? details : '[链接] ' + details) : '[链接]';
   return { text: limitArchiveText(text), kind: 'link' };
 }
+
+export function humanOutgoing(message) {
+  return outgoingMessageKind(message) === 'human';
+}

@@ -1,6 +1,17 @@
 import { createHash, randomUUID } from 'node:crypto';
 
+import { retiredResponseAction } from './notification-mutes.mjs';
+
 const leaseMs = 60000;
+const retiredActions = ['mute_timeout', 'resume_timeout', 'confirm_reply', 'confirm_token', 'get_alert_status'];
+const activeReply = `NOT EXISTS (SELECT 1 FROM feishu_bot_events e JOIN feishu_bot_audit a
+  ON a.tenant_key = e.tenant_key AND a.app_id = e.app_id AND a.event_id = e.event_id
+  WHERE e.tenant_key = feishu_bot_replies.tenant_key AND e.app_id = feishu_bot_replies.app_id
+    AND e.message_id = feishu_bot_replies.message_id AND a.action IN (${retiredActions.map(() => '?').join(',')}))`;
+
+// Older bot clients still format this sentence, including in pending replies.
+export const visibleBotReply = text => text.replace(/(新增客户 \d+ 位)，首响超时 \d+ 次。/g, '$1。');
+
 export const botHash = value => createHash('sha256').update(value).digest('hex');
 export const replyUuid = (tenant, app, message, kind) => botHash(JSON.stringify([tenant, app, message, kind])).slice(0, 48);
 
@@ -65,13 +76,20 @@ export function createFeishuBotEvents(storage, { now = Date.now } = {}) {
       const current = db.prepare('SELECT 1 FROM feishu_bot_events WHERE tenant_key = ? AND app_id = ? AND event_id = ? AND claim_id = ?')
         .get(event.tenant_key, event.app_id, event.event_id, event.claim_id);
       if (!current) return;
-      const result = decide();
+      let result;
+      try { result = decide(); }
+      catch (error) {
+        if (error.code !== 'RESPONSE_RETIRED') throw error;
+        queueReply(event, 'result', error.message);
+        result = 'retired';
+      }
       db.prepare(`UPDATE feishu_bot_events SET state = 'done', result = ?, input = NULL, claim_id = NULL, claim_until = NULL
         WHERE tenant_key = ? AND app_id = ? AND event_id = ?`).run(result, event.tenant_key, event.app_id, event.event_id);
     });
   }
 
   function audit(tenant, app, eventId, personId, action, outcome) {
+    if (retiredActions.includes(action)) retiredResponseAction();
     write(db => db.prepare('INSERT INTO feishu_bot_audit (tenant_key, app_id, event_id, person_id, action, outcome, at) VALUES (?, ?, ?, ?, ?, ?, ?)')
       .run(tenant, app, eventId, personId, action, outcome, now()));
   }
@@ -81,7 +99,7 @@ export function createFeishuBotEvents(storage, { now = Date.now } = {}) {
     const at = now();
     write(db => db.prepare(`INSERT INTO feishu_bot_replies
       (uuid, tenant_key, app_id, message_id, in_group, kind, text, next_at, expires_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)
-      ON CONFLICT DO NOTHING`).run(uuid, event.tenant_key, event.app_id, event.message_id, event.in_group, kind, text,
+      ON CONFLICT DO NOTHING`).run(uuid, event.tenant_key, event.app_id, event.message_id, event.in_group, kind, visibleBotReply(text),
       at, at + (kind === 'preview' ? 300000 : 1800000)));
     return uuid;
   }
@@ -90,11 +108,11 @@ export function createFeishuBotEvents(storage, { now = Date.now } = {}) {
     const at = now();
     return write(db => {
       db.prepare(`UPDATE feishu_bot_replies SET state = 'expired', text = NULL, claim_id = NULL, claim_until = NULL
-        WHERE state IN ('pending','running') AND expires_at <= ?`).run(at);
+        WHERE state IN ('pending','running') AND expires_at <= ? AND ${activeReply}`).run(at, ...retiredActions);
       return db.prepare(`UPDATE feishu_bot_replies SET state = 'running', claim_id = ?, claim_until = ?, attempts = attempts + 1
         WHERE uuid = (SELECT uuid FROM feishu_bot_replies WHERE tenant_key = ? AND app_id = ?
           AND state IN ('pending','running') AND next_at <= ? AND (claim_until IS NULL OR claim_until <= ?)
-          ORDER BY next_at, rowid LIMIT 1) RETURNING *`).get(randomUUID(), at + leaseMs, tenant, app, at, at);
+          AND ${activeReply} ORDER BY next_at, rowid LIMIT 1) RETURNING *`).get(randomUUID(), at + leaseMs, tenant, app, at, at, ...retiredActions);
     });
   }
 
@@ -116,19 +134,8 @@ export function createFeishuBotEvents(storage, { now = Date.now } = {}) {
       WHERE tenant_key = ? AND app_id = ? AND message_id = ?`).get(reply.tenant_key, reply.app_id, reply.message_id));
   }
 
-  function confirmPreview(event, { token, uuid, action, revision }) {
-    write(db => db.prepare(`INSERT INTO feishu_bot_confirmations
-      (token_hash, tenant_key, app_id, person_id, chat_id, preview_uuid, action, expected_revision, expires_at)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(botHash(token), event.tenant_key, event.app_id, event.person_id, event.chat_id,
-      uuid, JSON.stringify(action), revision, now() + 300000));
-  }
-  function consumeConfirmation(event, token) {
-    return write(db => db.prepare(`UPDATE feishu_bot_confirmations SET used_at = ?
-      WHERE token_hash = ? AND tenant_key = ? AND app_id = ? AND person_id = ? AND chat_id = ?
-        AND preview_reply_id IS NOT NULL AND (? IS NULL OR preview_reply_id = ?) AND expires_at > ? AND used_at IS NULL
-      RETURNING action, expected_revision`).get(now(), botHash(token), event.tenant_key, event.app_id, event.person_id, event.chat_id,
-      event.parent_id, event.parent_id, now()));
-  }
+  const confirmPreview = retiredResponseAction;
+  const consumeConfirmation = retiredResponseAction;
   function suppress(tenant, app) {
     write(db => {
       db.prepare(`UPDATE feishu_bot_events SET state = 'done', result = 'suppressed_sandbox', input = NULL, claim_id = NULL, claim_until = NULL
@@ -140,7 +147,7 @@ export function createFeishuBotEvents(storage, { now = Date.now } = {}) {
   function pendingReplies(tenant, app) {
     if (!tenant || !app || storage.readOnly) return 0;
     return storage.read(db => db.prepare(`SELECT count(*) count FROM feishu_bot_replies WHERE tenant_key = ? AND app_id = ?
-      AND state IN ('pending','running') AND expires_at > ?`).get(tenant, app, now()).count);
+      AND state IN ('pending','running') AND expires_at > ? AND ${activeReply}`).get(tenant, app, now(), ...retiredActions).count);
   }
   return { ingest, claimEvent, finishEvent, audit, queueReply, claimReply, finishReply, replyOrigin, confirmPreview, consumeConfirmation, pendingReplies, suppress };
 }

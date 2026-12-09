@@ -89,7 +89,7 @@ export function followupRecommendation({ lead, messages, picture, dateFor, now }
       { blocker: '客户明确拒绝了', basis: [evidence(latest, '客户最近说的话')] });
   }
   const pendingQuestion = !finalSend && latest && received?.id === latest.id && /[？?]|请问|怎么|如何|多少|能否|想了解/.test(latest.text);
-  if (canProactiveOutreach === false && pendingQuestion && contact.canReplyOrConfirmFirstResponse !== false) {
+  if (canProactiveOutreach === false && pendingQuestion && contact.canReply !== false) {
     return recommendation('reply', '先回答客户的问题', '客户最新一条消息里有问题还没回答。',
       question?.action || '先把客户这个问题答了。', { basis: [evidence(latest, '客户还没得到回答的问题')] });
   }

@@ -214,16 +214,11 @@ export async function captureWorkbench({ origin, outputDir, views, designs, desi
     }
     if (!verify) return;
 
-    await navigate('FirstResponse');
-    await click('我已回复');
-    await click('确认已回复');
-    await retry(async () => (await bodyText()).includes('已记录首响。'), '确认首响');
-    assert.equal(await app(`return [...doc.querySelectorAll('.sales-list-line')].some(row => row.textContent.includes('王女士'));`), true);
     await navigate('Claims');
     await click('并入这位', '.sales-claim');
     await retry(async () => (await bodyText()).includes('已认领，客户档案将自动更新。'), '认领候选');
     assert.equal(await app('return doc.querySelectorAll(".sales-claim").length;'), 2);
-    console.log('浏览器通过：首响确认和认领候选');
+    console.log('浏览器通过：认领候选');
 
     await navigate('Workspace');
     assert.deepEqual(await app('return [...doc.querySelectorAll("[role=tab]")].map(node => node.textContent);'), ['画像', '回复', '资料']);

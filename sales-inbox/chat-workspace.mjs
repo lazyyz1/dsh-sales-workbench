@@ -211,22 +211,6 @@ export function createChatWorkspace({
     })));
   }
 
-  function firstResponseEvidence(lead) {
-    return bindingsFor(lead, state()).filter(binding => binding.ownerId === lead.owner?.id)
-      .flatMap(binding => archiveSnapshot(archivePath, binding.chatKey, false, -1).messages);
-  }
-
-  function followupResponseEvidence(lead) {
-    const messages = new Map(firstResponseEvidence(lead).map(message => {
-      const id = createHash('sha256').update(message.id).digest('hex');
-      return [id, { ...message, id }];
-    }));
-    for (const message of localWeCom?.summary(lead, true, -1, true).messages || []) {
-      if (!message.senderOwnerId || message.senderOwnerId === lead.owner.id) messages.set(message.id, message);
-    }
-    return [...messages.values()];
-  }
-
   function customerFacts(lead, data = state(), through) {
     const rows = readMessages(lead, data, false, through);
     return projectionValue([customerFacts, rows], () => summarizeMessages(rows));
@@ -617,6 +601,6 @@ export function createChatWorkspace({
       return Response.json({ error: message }, { status, headers: { 'cache-control': 'no-store' } });
     }
   };
-  return Object.assign(handle, { readMessages, firstResponseEvidence, followupResponseEvidence, customerFacts, customerFactsCompact, readCustomerContext, readAnalysisContext });
+  return Object.assign(handle, { readMessages, customerFacts, customerFactsCompact, readCustomerContext, readAnalysisContext });
 }
 

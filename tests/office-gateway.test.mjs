@@ -217,7 +217,7 @@ test('createOfficeGateway enforces Feishu login, routes users to isolated instan
       redirect: 'manual', headers: { accept: 'text/html', 'sec-fetch-dest': destination, ...(cookie && { cookie: 'sales_workbench=' + cookie }) },
     });
     const old = '/sales/team?setup=1&customer=c&quality=q&collectorPair=p&collector=1&connect=1&device=d&firstResponse=followup&followupRound=r';
-    const canonical = '/?sales-entry=setup&customer=c&quality=q&collectorPair=p&collector=1&connect=1&device=d&firstResponse=followup&followupRound=r';
+    const canonical = '/?sales-entry=setup&customer=c&quality=q&collectorPair=p&collector=1&connect=1&device=d';
     const loginTarget = '/office-login?next=' + encodeURIComponent(canonical);
     for (const path of [old, canonical]) {
       const response = await open(path);

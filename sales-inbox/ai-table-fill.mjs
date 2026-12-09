@@ -9,7 +9,7 @@ import { followStatusLabels } from './follow-status.mjs';
 
 export const aiTableDefaults = { base: 'UIX5bxioGa3d70sz3hqc1Sw0n6g', table: 'tblmR9Nnw69fpwK4', at: '18:30' };
 export const aiTableOutputColumns = Object.freeze([
-  '客户编号', '客户', '负责销售', '等级', '从哪来', '加好友时间', '第一次回复', '移交记录',
+  '客户编号', '客户', '负责销售', '等级', '从哪来', '加好友时间', '移交记录',
   '热度', '一句话画像', '客户身份', '教学科目', '所在城市', '学员规模', '想要什么', '感兴趣的',
   '还没回答的问题', '问过的问题', '客户担心什么', '下次顺口问', 'AI建议下一步', '销售定的下一步',
   '客户最近说的话', '聊天条数', '客户说了几句', '跟进档案', 'AI更新时间', '下次跟进日期',
@@ -26,10 +26,7 @@ const products = [['三天两夜线下营', /三天两夜|线下营|实操营|�
 const clip = (value, max = 500) => String(value ?? '').replace(/\s+/g, ' ').trim().slice(0, max);
 const stamp = at => { const n = Date.parse(at); return Number.isFinite(n) ? n : null; };
 
-const firstReplyText = response => !response ? '' : response.state === 'replied' ? (Number.isFinite(response.minutes) ? response.minutes + ' 分钟后回复' : '已回复') :
-  response.state === 'waiting' ? '还没回复' : response.state === 'not-tracked' ? '不计时（下班后加的或老客户）' : '还没确认';
-
-export function createAiTableFill({ folder, isManagedByIntakeMaster = () => false, load, analysis, readMessages, readRecordings = () => [], feishu, hasModel, now = Date.now, dateFor, timezoneClock, followupUrls = () => new Map(), firstResponses = () => new Map(), followStatusOf = () => null, deals = null,
+export function createAiTableFill({ folder, isManagedByIntakeMaster = () => false, load, analysis, readMessages, readRecordings = () => [], feishu, hasModel, now = Date.now, dateFor, timezoneClock, followupUrls = () => new Map(), followStatusOf = () => null, deals = null,
   logger = console, deferred = () => false, settings = () => aiTableDefaults, gradeView = null }) {
   const statePath = join(folder, 'ai-table-fill.json');
   const readState = () => { try { return existsSync(statePath) ? JSON.parse(readFileSync(statePath, 'utf8')) : {}; } catch { return {}; } };
@@ -54,7 +51,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
       成交日期: deal ? Date.parse(deal.date + 'T00:00:00+08:00') : null, 成交金额: deal?.amount ?? null };
   }
 
-  function row(lead, result, messages, rating, docUrl, response) {
+  function row(lead, result, messages, rating, docUrl) {
     const portrait = result?.portrait || {};
     const card = portrait.card || {};
     const incoming = messages.filter(item => item.direction === 'incoming' && item.text?.trim());
@@ -97,7 +94,6 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
       聊天条数: messages.filter(item => item.text?.trim()).length,
       客户说了几句: incoming.length,
       客户编号: lead.id,
-      第一次回复: firstReplyText(response),
       移交记录: transferText(lead),
       ...(docUrl && { 跟进档案: { link: docUrl, text: '打开跟进档案' } }),
       AI更新时间: stamp(result?.at) || now(),
@@ -244,7 +240,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
     return returned.length;
   }
 
-  async function run({ reason = 'schedule', stopped = () => false, onlyIds, through } = {}) {
+  async function run({ reason = 'schedule', stopped = () => false, onlyIds } = {}) {
     while (running) await running.catch(() => {});
     running = Promise.resolve().then(async () => {
       const config = settings();
@@ -257,8 +253,6 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
       const leads = load().filter(lead => onlyIds ? onlyIds.includes(lead.id) : !deferred(lead));
       const prepared = [];
       const docs = followupUrls();
-      let responses = new Map();
-      try { responses = firstResponses(leads, through); } catch { /* 首响算不出来就先空着 */ }
       for (const lead of leads) {
         if (cancelled()) break;
         if (isManagedByIntakeMaster(lead, config)) { report.skipped++; continue; }
@@ -271,7 +265,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
           // 没聊天的客户也刷新等级：没采到聊天显示「待评估」，不再停在导入时的「还没定」
           prepared.push({ id: lead.id, updateOnly: true, fields: { 客户: clip(lead.name, 100) || lead.id, 负责销售: clip(lead.owner?.name, 50),
             ...(gradeView && { 等级: basicGrade(lead) }),
-            第一次回复: firstReplyText(responses.get(lead.id)), 移交记录: transferText(lead), ...statusFields(lead) } });
+            移交记录: transferText(lead), ...statusFields(lead) } });
           continue;
         }
         let result = analysis.latest(lead);
@@ -287,7 +281,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
             result = analysis.latest(lead) || result;
           }
         }
-        const fields = row(lead, result, messages, analysis.rating?.(lead), docs.get(lead.id), responses.get(lead.id));
+        const fields = row(lead, result, messages, analysis.rating?.(lead), docs.get(lead.id));
         prepared.push({ id: lead.id, fields });
       }
       const updates = [];
@@ -330,7 +324,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
   // 客户被移交后，不等 18:30，马上把总表里的「负责销售」「移交记录」改过来
   let ownerMarks = null;
   const ownerMark = lead => (lead.owner?.id || '') + '|' + transferText(lead);
-  function basics(stopped = () => false, onlyId, through) {
+  function basics(stopped = () => false, onlyId) {
     if (stopped()) return;
     return withRows(async () => {
       const config = settings();
@@ -370,13 +364,11 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
         logger.info?.('[sales-inbox] 客户跟进总表更新移交', batch.length);
       }
       const missing = leads.filter(lead => !rows.has(lead.id));
-      let responses = new Map();
-      try { responses = firstResponses(missing, through); } catch { /* 首响算不出来就先空着 */ }
       for (let index = 0; index < missing.length && !cancelled(); index += 100) {
         const batch = missing.slice(index, index + 100);
         const records = batch.map(lead => ({ fields: Object.fromEntries(Object.entries({
           客户: clip(lead.name, 100) || lead.id, 负责销售: clip(lead.owner?.name, 50), 等级: basicGrade(lead),
-          从哪来: clip(lead.source, 120), 客户编号: lead.id, 加好友时间: stamp(lead.enteredAt), 第一次回复: firstReplyText(responses.get(lead.id)),
+          从哪来: clip(lead.source, 120), 客户编号: lead.id, 加好友时间: stamp(lead.enteredAt),
           移交记录: transferText(lead),
         }).filter(([, value]) => value !== null && value !== '')) }));
         await writeBatch(app, config, 'batch_create', records, cancelled);

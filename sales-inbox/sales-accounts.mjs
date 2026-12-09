@@ -318,7 +318,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 
 export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeadsFor = leadsFor, customerById, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
   wecomLogin, masterConfigured = false, aiTableOnly = () => false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
-  readOnlyResponse, transferCustomer, firstResponse, followupResponse, firstResponseToday, notifySettings, businessLines, collectorRoutes, r4,
+  readOnlyResponse, transferCustomer, notifySettings, businessLines, collectorRoutes, r4,
   enableSalesView = false, followup, knowledge, recordings, bossBoard, timezone, collectionFor }) {
   const json = (value, status = 200) => reply(status, value);
   return async request => {
@@ -471,14 +471,8 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
         accounts.requirePermission(session, settingsPermission);
         return json(url.searchParams.get('view') === 'groups' ? { groups: await notifySettings.groups() } : notifySettings.view());
       }
-      if (!canManage && !can(actor, 'bot:mute:scoped')) return json({ error: '请使用管理员账号操作' }, 403);
-      const body = await request.json();
-      if (body?.action === 'unmute') {
-        const permission = can(actor, 'bot:mute:global') ? 'bot:mute:global' : 'bot:mute:scoped';
-        accounts.requirePermission(session, permission);
-        return readOnlyResponse?.(request) || json(await business(() => notifySettings.handle(body, session.person.id)));
-      }
       if (!canManage) return json({ error: '请使用管理员账号操作' }, 403);
+      const body = await request.json();
       accounts.requirePermission(session, settingsPermission);
       if (Object.keys(body || {}).some(key => ['botMode', 'botAiMode', 'botOpenId', 'botAllowDm', 'botRequireGlobalConfirmation'].includes(key))) {
         accounts.requirePermission(session, 'bot:mute:global');
@@ -556,27 +550,6 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
       if (!can(actor, 'knowledge:read')) return json({ error: '当前账号没有知识库权限' }, 403);
       return business(() => knowledge(businessActor));
     }
-    if (endpoint === 'followup-response' && request.method === 'POST' && followupResponse) {
-      if (!canWriteOwner(actor, person.id)) return json({ error: '请由负责销售确认跟进回复' }, 403);
-      const rejected = readOnlyResponse?.(request);
-      if (rejected) return rejected;
-      const { customerId, roundId } = await request.json();
-      if (typeof customerId !== 'string' || typeof roundId !== 'string' || !roundId || roundId.length > 256) {
-        throw new RequestError(400, '请选择有效的客户与跟进轮次');
-      }
-      return business(() => json({ followupResponse: followupResponse.confirm(customerId, person.id, roundId) }));
-    }
-    if (endpoint === 'first-response' && request.method === 'POST' && firstResponse) {
-      if (!canWriteOwner(actor, person.id)) return json({ error: '请由负责销售确认首响' }, 403);
-      const rejected = readOnlyResponse?.(request);
-      if (rejected) return rejected;
-      const { customerId, conversationId, repliedAt, evidence } = await request.json();
-      if (typeof customerId !== 'string' || (conversationId != null && typeof conversationId !== 'string')) {
-        throw new RequestError(400, '请选择客户或会话');
-      }
-      return business(() => json({ firstResponse: conversationId ? firstResponse.confirmLegacyMatch(customerId, person.id, conversationId)
-        : firstResponse.confirm(customerId, person.id, { repliedAt, evidence, realActorId: actor.realActorId }) }));
-    }
     if (endpoint === 'customers' && request.method === 'GET') {
       if (detailRequest) {
         const id = url.searchParams.get('id');
@@ -597,7 +570,6 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
             .map(row => ({ direction: row.direction, text: String(row.text || '').slice(0, 140), at: row.at })) }];
       }).sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
       const capabilities = { viewTeam: manager, uploadDaily: canWriteOwner(actor, person.id) };
-      const responseReport = firstResponseToday?.(actor);
       return json({ ...r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role),
         ...(setup?.linked && { wecomBindingStatus: setup.bindingStatus }),
         ...(canSwitchView && { viewMode: salesView ? 'sales' : 'admin' }),
@@ -608,7 +580,7 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
         ...(can(actor, 'quality:review') && { qualityReview: true }),
         ...(session.roles && { role: manager ? 'manager' : 'sales', settingsAdmin: can(actor, 'settings:manage'), salesAccess: true }),
         leads: url.searchParams.get('view') === 'list' ? leadsFor(actor, { compact: true }) : leadsFor(actor),
-        transferredAway: manager ? [] : transferredAwayFrom(person.id), firstResponseToday: responseReport?.rows, firstResponseTodayTotals: responseReport?.total,
+        transferredAway: manager ? [] : transferredAwayFrom(person.id),
         pendingClaims: localWeCom?.pendingClaimCount?.(session.identity?.tenantKey, actor) ?? 0,
         transcriptionAvailable, customerMaster: { aiTableOnly: aiTableOnly(), configured: typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured } });
     }

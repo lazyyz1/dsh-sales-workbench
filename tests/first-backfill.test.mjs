@@ -124,7 +124,6 @@ test('a restart resumes the next customer step, and publication confirmation gat
   assert.equal(f.current().state, 'ready-for-review');
   assert.equal(f.current().report.pipeline.followupSynced, 1);
   assert.equal(f.current().switchedAt, undefined);
-  assert.equal(f.service.timeoutAllowed(tenant, person.id, f.now(), true), false);
   assert.equal(f.service.dailyAllowed(tenant, person.id, businessDate(f.now()), businessDate, true), false);
   f.service.manage(tenant, person.id, f.token.id, 'approve', 'admin', f.token.generation);
   assert.equal(f.current().approvedBy, 'admin');
@@ -202,9 +201,6 @@ test('historic activity stays available for confirmation without automatic write
   await notify(person, day, { version: 'old', confirmedFields: {} });
   assert.equal(notifications.length, 1);
   assert.ok(notifications[0].text.includes(today));
-  assert.equal(f.service.timeoutAllowed(tenant, person.id, f.token.cutoff, false), false);
-  assert.equal(f.service.timeoutAllowed(tenant, person.id, f.token.cutoff + 1, false), true);
-  assert.equal(f.service.timeoutAllowed(tenant, person.id, f.current().startedAt, false), true);
 });
 
 test('an existing clean first sync is grandfathered once, unresolved device reports still require a batch', t => {

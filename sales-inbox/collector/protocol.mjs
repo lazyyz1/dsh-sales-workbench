@@ -8,7 +8,6 @@ export const dailyRetryDelayMs = 15 * 60000;
 export const uploadRetryDelayMs = 2 * 60000;
 export const circuitBreakerThreshold = 2;
 export const globalCircuitTripDevices = 2;
-// Three scheduled opportunities, matching the existing 3-minute first-response SLA in urgent mode.
 export const urgentFreshness = 3 * urgentInterval;
 export const normalFreshness = 2 * normalInterval;
 export const maxPackageBytes = 256 * 1024 * 1024;
@@ -44,15 +43,10 @@ export function collectAfterCutoff(dailyAt, cutoff, gap = collectAfterCutoffMinu
 
 export function normalizeCollectorSettings(raw = {}) {
   const collector = raw?.collector && typeof raw.collector === 'object' ? raw.collector : {};
-  const notify = raw?.notify && typeof raw.notify === 'object' ? raw.notify : {};
   const mode = collector.mode === 'realtime' ? 'realtime' : defaultCollectorMode;
   const dailyAt = typeof collector.dailyAt === 'string' && dailyTimePattern.test(collector.dailyAt.trim())
     ? collector.dailyAt.trim() : defaultDailyCollectAt;
   const catchupMissedDay = collector.catchupMissedDay !== false;
-  const firstResponseAlerts = notify.firstResponseAlerts !== undefined
-    ? notify.firstResponseAlerts === true : mode === 'realtime';
-  const followupResponseAlerts = notify.followupResponseAlerts !== undefined
-    ? notify.followupResponseAlerts === true : mode === 'realtime';
   const approvedWeComVersions = Array.isArray(collector.approvedWeComVersions)
     ? [...new Set(collector.approvedWeComVersions.map(normalizeWeComVersion).filter(Boolean))].slice(0, maxApprovedWeComVersions)
     : [];
@@ -61,8 +55,6 @@ export function normalizeCollectorSettings(raw = {}) {
     mode,
     dailyAt,
     catchupMissedDay,
-    firstResponseAlerts,
-    followupResponseAlerts,
     circuitBreakerEnabled: collector.circuitBreakerEnabled !== false,
     approvedWeComVersions,
   };

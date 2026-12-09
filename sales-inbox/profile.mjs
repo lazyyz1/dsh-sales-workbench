@@ -30,6 +30,11 @@ export async function requestBotIntent({ apiKey, fetchImpl, signal, system, text
 }
 
 export async function requestBotReply({ apiKey, fetchImpl, signal, system, text, facts, history = [] }) {
+  const { activeMutes, canGlobalMute, canScopedMute, today, ...businessFacts } = facts ?? {};
+  if (today) {
+    const { timeoutCount, timeoutsByOwner, ...daily } = today;
+    businessFacts.today = daily;
+  }
   const turns = history.slice(-6).map(item => ({
     role: item.role === 'assistant' ? 'assistant' : 'user',
     content: String(item.content || '').slice(0, 300),
@@ -39,9 +44,9 @@ export async function requestBotReply({ apiKey, fetchImpl, signal, system, text,
     headers: { 'content-type': 'application/json', authorization: 'Bearer ' + apiKey },
     body: JSON.stringify({ model: MODEL, temperature: 0.3, max_tokens: 420, thinking: { type: 'disabled' },
       messages: [
-        { role: 'system', content: system },
+        { role: 'system', content: system + '\n当前版本已取消回复时长和超时静默功能。相关问题只答「响应考核已下线」。' },
         ...turns,
-        { role: 'user', content: JSON.stringify({ question: text, facts }) },
+        { role: 'user', content: JSON.stringify({ question: text, facts: businessFacts }) },
       ] }),
   });
   if (!response.ok) throw new Error('Bot reply unavailable');

@@ -9,7 +9,7 @@ import { actorContext } from '../sales-inbox/core/authorization.mjs';
 import { updateNotificationSettings } from '../sales-inbox/core/notifications.mjs';
 import { createDailyGroupNotice } from '../sales-inbox/core/reports.mjs';
 import { createCustomerDeals } from '../sales-inbox/customer-deals.mjs';
-import { createDailyUpload, dailyFirstResponseFields, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
+import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { createAppBaseCaller } from '../sales-inbox/feishu-app-base.mjs';
 import { followStatus } from '../sales-inbox/follow-status.mjs';
 import { businessDate, createSalesDaily, DailyError } from '../sales-inbox/sales-daily.mjs';
@@ -31,7 +31,7 @@ function memoryStorage() {
   } };
 }
 
-function remoteTable(schema = { ...dailyUploadFields, ...dailyFirstResponseFields }) {
+function remoteTable(schema = dailyUploadFields) {
   const requests = [];
   const records = new Map();
   const fieldTypes = { text: 1, number: 2, datetime: 5 };
@@ -139,7 +139,7 @@ test('bad extras prevent any table call and invalid dates cannot be verified as 
   const cliRows = new Map();
   const cli = createDailyUpload({ ...setup, file: setup.file + '.cli', extrasFor: undefined,
     atDate: () => 'invalid-target-date', async callFeishu(action, args, table) {
-      if (action === '+field-list') return { fields: Object.entries({ ...dailyUploadFields, ...dailyFirstResponseFields })
+      if (action === '+field-list') return { fields: Object.entries(dailyUploadFields)
         .map(([name, type]) => ({ name, type })) };
       if (action === '+record-upsert') { cliRows.set('recCli', JSON.parse(args.at(-1))); return { record_id: 'recCli' }; }
       const fields = args.flatMap((part, index) => part === '--field-id' ? [args[index + 1]] : []);
@@ -149,14 +149,13 @@ test('bad extras prevent any table call and invalid dates cannot be verified as 
   await assert.rejects(cli.upload(oldOwner, day, () => blankReport), /未读回/);
 });
 
-test('confirmed deals are the sole daily source and a deal-only day writes and verifies exactly 19 fields', async t => {
+test('confirmed deals are the sole daily source and a deal-only day writes and verifies exactly 16 fields', async t => {
   const remote = remoteTable();
   const { service } = uploader(t, remote, { extrasFor: () => ({ pipeline: 2 }) });
   const legacy = { histories: [[{ eventId: 'old-sale', kind: 'sale', businessOwner: oldOwner.id, businessDate: day, status: 'confirmed' }],
     [{ eventId: 'old-payment', kind: 'payment', businessOwner: oldOwner.id, businessDate: day, status: 'confirmed' }]], coverage: {} };
   const { daily, lead, deals, call } = salesFixture({ dailyUpload: service, funnelLedger: { read: () => legacy },
-    readDailyConfig: () => ({ autoUpload: true }),
-    firstResponse: { stats: (_leads, people) => people.map(() => ({ averageMinutes: 3, replied: 0, overdue: 0 })) } });
+    readDailyConfig: () => ({ autoUpload: true }) });
   deals.add(oldOwner.id, lead, { ...dealInput, amount: '0.10', paid: '0.10' });
   deals.add(oldOwner.id, lead, { ...dealInput, amount: '0.20', paid: '0.20' });
   const preview = await call(oldOwner.id, null, 'view=personnel-preview&date=' + day);
@@ -167,7 +166,7 @@ test('confirmed deals are the sole daily source and a deal-only day writes and v
   assert.equal(preview.activity[0].hasBusiness, true);
   await daily.tick();
   const { fields } = remote.records.get('rec1');
-  assert.equal(Object.keys(fields).length, 19);
+  assert.equal(Object.keys(fields).length, 16);
   assert.deepEqual([fields.成交单数, fields.成交金额, fields.收款金额, fields.手上SA级客户], [2, 0.30, 0.30, 2]);
   assert.equal(service.status(oldOwner, day, { metrics: preview.rows[0], activity: preview.activity[0] }).syncState, 'synced');
 });
@@ -305,7 +304,8 @@ test('group notice runs after readback, survives send failure, dedupes versions 
   assert.equal(sent[1].idempotencyKey, 'daily-upload-' + key);
   assert.equal(storage.doc('daily-group-notices').get(sent[1].idempotencyKey).version, first.receipt.version);
   for (const text of [day, '甲', '新加好友', '跟进客户', '有效沟通', '约了时间', '完成诊断', '成交 1 单', '¥10.3', '¥1.5',
-    '已回复新客户', '平均回复', '超时没回', 'https://fixture.test/base/daily?table=tblDaily']) assert.ok(sent[1].text.includes(text));
+    'https://fixture.test/base/daily?table=tblDaily']) assert.ok(sent[1].text.includes(text));
+  assert.doesNotMatch(sent[1].text, /已回复新客户|平均回复|超时没回/);
   await Promise.all([upload(), createDailyGroupNotice(config)(oldOwner, day, first.receipt)]);
   assert.equal(sent.length, 2);
   deals.add(oldOwner.id, lead, dealInput);

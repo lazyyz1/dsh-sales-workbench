@@ -33,7 +33,7 @@ export function createFeishuTargets({ readConfig, tenantKey, legacy = true, lega
     if (typeof mapping !== 'object' || Array.isArray(mapping) ||
         Object.values(mapping).some(value => typeof value !== 'string')) return null;
     const fieldMap = Object.fromEntries(Object.entries(mapping).map(([key, value]) => [key, value.trim()]));
-    const names = [...new Set([...aiTableOutputColumns, ...Object.keys(fieldMap)])].map(name => aiTableColumn(fieldMap, name));
+    const names = [...new Set([...aiTableOutputColumns, '第一次回复', ...Object.keys(fieldMap)])].map(name => aiTableColumn(fieldMap, name));
     if (names.some(name => !name || name.length > 100) || new Set(names).size !== names.length) return null;
     return { base: row.base, table: row.table, at: row.at, tenantKey: tenantKey(), fieldMap };
   }

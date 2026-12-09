@@ -322,21 +322,16 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   assert.equal(service.reviewRows(now, historicalDate)[0].receipt.mode, 'withdrawn');
 });
 
-test('M5 sales aggregation shares daily facts and derives first response median from the original samples', async () => {
+test('M5 sales aggregation shares daily facts and leaves retired board samples empty', async () => {
   const other = { id: 'P-other', name: '其他销售' };
   const profile = defaultBusinessProfile();
   const daily = createSalesDaily({ loadLeads: () => [{ ...lead, enteredAt: at(0), grade: 'S' }], peopleFor: () => [owner, other],
-    now: () => now, readProfile: () => profile, firstResponse: { report: (_leads, _people, date) => ({
-      rows: [{ id: owner.id, medianMinutes: 2, replied: 3 }, { id: other.id, medianMinutes: 100, replied: 1 }],
-      samples: (date === day ? [1, 2, 3] : [100]).map(minutes => minutes * 60000),
-    }) } });
+    now: () => now, readProfile: () => profile });
   const board = salesBoardProjection({ daily, collection: () => [{ ownerId: owner.id, lastHeartbeatAt: now - 60000, lastSuccessAt: now - 360000,
     evidenceCutoffAt: now - 360000 }], quality: () => [], profile, reviewAllowed: false, customerDetails: true,
     at: now, dates: ['2026-11-24', day], scoped: () => true });
   const metric = id => board.metrics.find(item => item.metricId === 'sales.' + id);
-  assert.equal(metric('first_response.median').value, 2.5);
-  assert.equal(metric('first_response.average').value, 26.5);
-  assert.equal(metric('first_response.average').sampleSize, 4);
+  assert.equal(metric('first_response.average').sampleSize, 0);
   const preview = await (await daily(new Request('https://fixture.test/daily?view=personnel-preview&date=' + day), 'manager')).json();
   assert.equal(metric('funnel.wechatAdded').value, preview.totals.wechatAdded);
   assert.equal(board.members[0].attendance, 'unknown');

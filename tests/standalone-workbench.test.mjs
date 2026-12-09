@@ -21,7 +21,9 @@ import { startWorkbenchServer } from '../sales-inbox/server.mjs';
 import { createServiceLogger } from '../sales-inbox/service-log.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { createSalesFeishuLogin } from '../sales-inbox/sales-feishu-login.mjs';
-import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
+import { initializeWorkbench, workbenchFor } from '../sales-inbox/store/index.mjs';
+import { defaultBusinessProfile } from '../sales-inbox/business-profile.mjs';
+import { createBehaviorQuality } from '../sales-inbox/behavior-quality.mjs';
 import { createWorkbenchConfig } from '../sales-inbox/workbench-config.mjs';
 import { platformVersion } from '../sales-inbox/platform/registry.mjs';
 import { bossBoardPath, bossSalesPath } from '../sales-inbox/platform/boss-board.mjs';
@@ -301,8 +303,14 @@ test('standalone health reports each subsystem, tracks all timers and releases t
   const clock = clockFixture();
   let service;
   try {
+    const profile = defaultBusinessProfile();
+    profile.revision = 2;
+    profile.automation.autoQualityAlert = true;
+    profile.quality.rules.over_promise.pauseFalsePositives = 1;
+    createWorkbenchConfig(folder, { env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey } })
+      .setMany({ business_profile: profile });
     service = await startWorkbenchServer({ dataDir: folder, clock, fetch: isolatedFetch,
-      config: { port: 0, env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey, DEEPSEEK_API_KEY: 'fixture-model-key', DSH_SALES_FEISHU_APP_ID: 'cli_fixture',
+      config: { port: 0, publicOrigin: 'https://fixture.test', env: { DSH_SALES_CONFIG_KEY: fixtureConfigKey, DEEPSEEK_API_KEY: 'fixture-model-key', DSH_SALES_FEISHU_APP_ID: 'cli_fixture',
         DSH_SALES_FEISHU_APP_SECRET: 'fixture-secret' } } });
     const response = await fetch(service.origin + '/healthz');
     assert.equal(response.status, 200);
@@ -310,13 +318,35 @@ test('standalone health reports each subsystem, tracks all timers and releases t
     assert.deepEqual(state, {
       storage: { status: 'ready' },
       scheduler: { running: true, timers: ['office-offboarding', 'ai-table-fill', 'ai-table-basics', 'deal-suggest', 'claims-auto',
-        'audio-transcription', 'collector-after-cutoff', 'first-backfill', 'chat-grading', 'notifications', 'intake', 'daily-upload', 'customer-analysis', 'wecom-sync', 'redline-scan', 'screenshot-cleanup'], inFlight: 0 },
+        'audio-transcription', 'collector-after-cutoff', 'first-backfill', 'chat-grading', 'notifications', 'behavior-quality', 'intake', 'recording-cleanup', 'daily-upload', 'customer-analysis', 'wecom-sync', 'redline-scan', 'screenshot-cleanup'], inFlight: 0 },
       wecomSync: { status: 'unconfigured' }, feishu: { mode: 'app', login: 'unconfigured' },
       feishuBot: { mode: 'off', aiMode: 'rules', state: 'off', lastAckAt: null, failures: 0, nextReconnectAt: null, pendingReplies: 0 },
       model: { configured: true },
     });
     assert.doesNotMatch(JSON.stringify(state), /fixture-model-key|fixture-secret/);
-    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [60000, 60000, 120000, 300000, 120000, 2000, 60000, 5000, 60000, 15000, 5000, 60000, 10000, 15000, 300000, 3600000]);
+    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [60000, 60000, 120000, 300000, 120000, 2000, 60000, 5000, 60000, 15000, 15000, 5000, 60000, 60000, 10000, 15000, 300000, 3600000]);
+    const storage = workbenchFor(folder);
+    const customer = { id: weComCustomerId('wwFixture', 'quality-smoke'), owner, name: '冒烟客户', enteredAt: new Date(due).toISOString(), events: [] };
+    storage.insertCustomer(customer);
+    createBehaviorQuality({ storage, now: clock.now, profile: () => profile }).record(customer, [{
+      id: 'reviewed', category: 'over_promise', severity: 'high', source: 'call',
+      verdict: 'false_positive', proof: { excerpts: [] },
+    }]);
+    const pauses = storage.doc('behavior-quality-pauses');
+    assert.equal(pauses.entries().length, 0);
+    const recording = { id: 'expired-smoke', tenant: 'fixture', sha256: 'a'.repeat(64), revokedAt: '2020-01-01' };
+    storage.read(db => db.prepare('INSERT INTO phone_recordings VALUES (?, ?, ?, ?, ?, ?)').run(
+      recording.id, 'fixture-customer', recording.tenant, recording.sha256, recording.revokedAt, JSON.stringify(recording)));
+    for (const name of ['behavior-quality', 'recording-cleanup']) {
+      const timer = [...clock.timers.values()][state.scheduler.timers.indexOf(name)];
+      timer.task();
+      assert.equal(service.health().scheduler.inFlight, 1);
+      await new Promise(resolve => setImmediate(resolve));
+      assert.equal(service.health().scheduler.inFlight, 0);
+      assert.equal(pauses.entries().length, 1);
+      const row = storage.read(db => db.prepare('SELECT body FROM phone_recordings WHERE recording_id = ?').get(recording.id));
+      assert.equal(Boolean(JSON.parse(row.body).mediaPurgedAt), name === 'recording-cleanup');
+    }
     for (const timer of clock.timers.values()) timer.task();
     await service.stop();
     await service.stop();

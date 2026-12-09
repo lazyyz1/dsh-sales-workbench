@@ -378,13 +378,17 @@ test('sales host authenticates mobile only on its sales path; provider intersect
   assert.deepEqual(await members({ personIds: ['seller1', 'seller2'] }, self), ['seller1']);
   const seller = session.person.id;
   const onlySeller = { ...query, personIds: [seller] };
-  assert.equal((await readSalesBoard(onlySeller, boss)).metrics.length, 10);
+  const metrics = (await readSalesBoard(onlySeller, boss)).metrics;
+  assert.equal(metrics.length, 8);
+  assert.ok(metrics.every(row => !row.metricId.startsWith('sales.first_response.')));
   for (const [id, crmV2] of [
     ['urgent', { stage: 'new', sabcGrade: 'S' }],
     ['overdue', { stage: 'contacting', nextFollowAt: '2026-12-01', sabcGrade: 'A' }],
     ['won', { stage: 'won', terminalType: 'won', sabcGrade: 'S' }],
   ]) storage.insertCustomer({ id, name: id, owner: { id: seller }, events: [], crmV2 });
-  assert.equal((await readSalesBoard(onlySeller, boss)).metrics.length, 18);
+  const combined = (await readSalesBoard(onlySeller, boss)).metrics;
+  assert.equal(combined.length, 16);
+  assert.ok(combined.every(row => !row.metricId.startsWith('sales.first_response.')));
   createIntakeHostSync({ storage, tenantKey });
   storage.transaction(() => storage.read(db => {
     createAccountHealthMonitor(db);

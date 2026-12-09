@@ -1,6 +1,5 @@
-import { firstResponseTiming, trackedLead } from '../first-response.mjs';
 import { archiveNameConflicts, archiveScopeConflicts, checkArchiveAccount, confirmableArchiveAccount } from '../collector/account-check.mjs';
-import { collectAfterCutoff, collectorDeviceProtocolVersion, collectorProtocolVersion, disabledCollector, normalInterval, normalizeCollectorSettings, obsoleteCollector, urgentInterval } from '../collector/protocol.mjs';
+import { collectAfterCutoff, collectorDeviceProtocolVersion, collectorProtocolVersion, disabledCollector, normalInterval, normalizeCollectorSettings, obsoleteCollector } from '../collector/protocol.mjs';
 import { RequestError } from './request-error.mjs';
 import { wecomBindingStatus, wecomMismatchMessage } from '../people.mjs';
 import { requestPeer } from './trusted-web.mjs';
@@ -20,7 +19,7 @@ function isCircuitAcknowledgement(body) {
     Object.entries(breaker).every(([key, value]) => breakerFields.has(key) && typeof value !== 'object');
 }
 
-export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWeCom, readSyncConfig, firstResponse, firstBackfill, dailyCutoff, now }) {
+export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWeCom, readSyncConfig, firstBackfill, dailyCutoff, now }) {
   function collectorPolicyConfig() {
     const settings = normalizeCollectorSettings(readSyncConfig());
     if (dailyCutoff && settings.mode === 'daily_once') settings.dailyAt = collectAfterCutoff(settings.dailyAt, dailyCutoff());
@@ -36,17 +35,6 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
     if (cfg.mode === 'daily_once' && version !== String(collectorDeviceProtocolVersion)) {
       return json(obsoleteCollector, 426);
     }
-  }
-
-  function intervalFor(leads) {
-    const cfg = collectorPolicyConfig();
-    if (cfg.mode !== 'realtime') return normalInterval;
-    const at = now();
-    const timing = firstResponseTiming(readSyncConfig().notify);
-    const pending = leads.filter(lead => trackedLead(lead, at, timing));
-    if (!pending.length) return normalInterval;
-    const states = firstResponse.snapshot(pending, at);
-    return pending.some(lead => ['waiting', 'unknown'].includes(states.get(lead.id)?.state)) ? urgentInterval : normalInterval;
   }
 
   async function deviceRoute(request) {
@@ -112,7 +100,7 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
       (!lead.wecom.memberId || lead.wecom.memberId === auth.row.userId));
     if (body?.action === 'policy') {
       const cfg = collectorPolicyConfig();
-      const interval = cfg.enabled ? intervalFor(leads()) : normalInterval;
+      const interval = normalInterval;
       const supported = body.collectorProtocolVersion === collectorDeviceProtocolVersion;
       const row = devices.heartbeat(auth, interval, supported, body.recoverIdle === true);
       if (!cfg.enabled) {
@@ -141,19 +129,19 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
     }
     if (body?.action === 'report') {
       if (body.collectorProtocolVersion !== collectorDeviceProtocolVersion) return json(obsoleteCollector, 426);
-      return devices.report(auth, body, intervalFor(leads()));
+      return devices.report(auth, body, normalInterval);
     }
     if (body?.action === 'verify') {
       if (body.collectorProtocolVersion !== collectorDeviceProtocolVersion) return json(obsoleteCollector, 426);
       const ownLeads = leads();
       if (mismatch) {
-        devices.rejectSource(auth, intervalFor(ownLeads), false, '企微绑定状态为不匹配（mismatch），请管理员在工作台点「确认是本人账号并重新采集」重置绑定。');
+        devices.rejectSource(auth, normalInterval, false, '企微绑定状态为不匹配（mismatch），请管理员在工作台点「确认是本人账号并重新采集」重置绑定。');
         return json({ state: 'wrong-account', message: wecomMismatchMessage });
       }
       const memberName = devices.memberName(auth.row) || auth.person.name;
       const binding = wecomBindingStatus(auth.actor.assertCurrent().person);
       if (binding === 'mismatch') {
-        devices.rejectSource(auth, intervalFor(ownLeads), false, '企微绑定状态为不匹配（mismatch），请管理员在工作台点「确认是本人账号并重新采集」重置绑定。');
+        devices.rejectSource(auth, normalInterval, false, '企微绑定状态为不匹配（mismatch），请管理员在工作台点「确认是本人账号并重新采集」重置绑定。');
         return json({ state: 'wrong-account', message: wecomMismatchMessage });
       }
       const observed = body.observed;
@@ -161,21 +149,21 @@ export function createCollectorRoutes({ storage, devices, ownedLeadsFor, localWe
         tenant: auth.row.tenant, corpId: auth.row.corpId, deviceSource: body.source };
       const scopeConflict = archiveScopeConflicts(observed, expected);
       if (scopeConflict) {
-        devices.rejectSource(auth, intervalFor(ownLeads), false, '本机企微企业 ID 或来源标识与工作台绑定不一致。');
+        devices.rejectSource(auth, normalInterval, false, '本机企微企业 ID 或来源标识与工作台绑定不一致。');
         return json({ state: 'wrong-account', message: wecomMismatchMessage });
       }
       if (observed?.userId && observed.userId !== expected.userId) {
-        devices.rejectSource(auth, intervalFor(ownLeads), true, `本机企微账号（${observed.userId}）与工作台绑定账号（${expected.userId}）不一致。`);
+        devices.rejectSource(auth, normalInterval, true, `本机企微账号（${observed.userId}）与工作台绑定账号（${expected.userId}）不一致。`);
         return json({ state: 'wrong-account', message: wecomMismatchMessage });
       }
       const trusted = devices.acceptAdminTrustedAccount(auth, body.source, observed);
       if (trusted.conflictOwner) {
-        devices.rejectSource(auth, intervalFor(ownLeads), false, `此本机企微账号指纹已关联其他在职员工（${trusted.conflictOwner}）。`);
+        devices.rejectSource(auth, normalInterval, false, `此本机企微账号指纹已关联其他在职员工（${trusted.conflictOwner}）。`);
         return json({ state: 'wrong-account', message: wecomMismatchMessage });
       }
       if (!trusted.ok) {
         if (archiveNameConflicts(observed, expected)) {
-          devices.rejectSource(auth, intervalFor(ownLeads), false,
+          devices.rejectSource(auth, normalInterval, false,
             `本机企微显示名「${observed.name}」与工作台绑定名「${memberName}」不一致（若是企微别名/昵称，管理员可点「确认是本人账号并重新采集」直接放行）。`);
           return json({ state: 'wrong-account', message: wecomMismatchMessage });
         }

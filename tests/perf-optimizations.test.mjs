@@ -291,29 +291,20 @@ test('team customer list and single detail retain full projection semantics and 
   } finally { await core.stop(); }
 });
 
-test('customer projection collects first and follow-up responses once using the computed automatic statuses', () => {
-  const leads = ['open', 'closed'].map(id => ({ id, owner: { id: 'rep' }, events: [] }));
-  const first = new Map(leads.map(lead => [lead.id, { state: 'replied' }]));
-  let firstCalls = 0, followupCalls = 0;
+test('customer projection excludes historical response fields and keeps automatic follow-up status', () => {
+  const leads = ['open', 'closed'].map(id => ({ id, firstResponse: { minutes: 3 }, followupResponse: { state: 'waiting' }, owner: { id: 'rep' }, events: [] }));
   const services = createLeadServices({
     storage: { doc: () => new Map() },
     chatWorkspace: { customerFactsCompact: () => ({ recent: [], count: 0 }) },
     followStatusOf: lead => lead.id === 'closed' ? { queueStatus: 'closed' } : null,
-    firstResponse: { snapshot(batch) { assert.equal(batch, leads); firstCalls++; return first; } },
-    followupResponse: { snapshot(batch, at, responses, statuses) {
-      assert.equal(batch, leads);
-      assert.equal(at, undefined);
-      assert.equal(responses, first);
-      assert.deepEqual([...statuses], [['open', undefined], ['closed', 'closed']]);
-      followupCalls++;
-      return new Map([['open', { state: 'waiting' }]]);
-    } },
     gradeSuggestions: { automatic() {}, inspect: () => ({}) },
   });
   const [open, closed] = services.projectCustomers(leads, 'manager', { compact: true });
-  assert.deepEqual([firstCalls, followupCalls], [1, 1]);
-  assert.equal(open.followupResponse.state, 'waiting');
-  assert.equal(closed.followupResponse, undefined);
+  for (const card of [open, closed]) {
+    assert.ok(!Object.hasOwn(card, 'firstResponse') && !Object.hasOwn(card, 'followupResponse'));
+  }
+  assert.equal(closed.queueStatus, 'closed');
+  assert.equal(leads[0].firstResponse.minutes, 3);
 });
 
 test('background grading yields after ten customers while explicit scans remain synchronous', async () => {
@@ -338,10 +329,10 @@ test('team detail hydrates the selected compact row and refreshes its open card 
   const id = 'test/a&b';
   const compact = { id, _compact: true, owner: { id: 'rep' }, queueStatus: 'following', events: [] };
   const full = { id, owner: compact.owner, events: [{ id: 'old' }] };
-  let data = { person: { id: 'rep', role: 'sales' }, wecomBindingStatus: 'verified', leads: [compact], chatWorkspaceReady: true };
+  let data = { person: { id: 'rep', role: 'sales' }, wecomBindingStatus: 'verified', leads: [compact], chatWorkspaceReady: false };
   let factory, detail, effects;
   const calls = [];
-  const window = { location: new URL('https://work.test/?firstResponse=confirm&customer=' + encodeURIComponent(id)),
+  const window = { location: new URL('https://work.test/?customer=' + encodeURIComponent(id)),
     [Symbol.for('dsh-sales-inbox.team-view')]: fn => { factory = fn; } };
   const fetch = path => {
     const deferred = Promise.withResolvers();

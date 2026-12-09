@@ -11,7 +11,7 @@ import { createAppBaseCaller } from '../feishu-app-base.mjs';
 
 export function createReportServices({ gradeView, folder, originalCustomers, wecomReportTable, feishuConfig,
   feishuTransport, storage, dossierConfig, localWeCom, dossiers, autoGradeEnabled, gradeSuggestions,
-  callFeishu, getLead, readMessages, env = process.env, firstResponseColumns, sandbox, unifiedAnalysis, intakeOverrides,
+  callFeishu, getLead, readMessages, env = process.env, sandbox, unifiedAnalysis, intakeOverrides,
   business, dateFor = businessDate, atDate, dailyExtras, dailyTarget, masterTarget, wecomTarget, targets, attachmentTenant }) {
   const preflight = (destination, key, fields) => sandbox?.check('feishu', false, '写表格',
     { destination, key, fields });
@@ -83,7 +83,7 @@ export function createReportServices({ gradeView, folder, originalCustomers, wec
     file: join(folder, 'personnel-feishu-sync.json'), table: dailyTarget.table, url: dailyTarget.url,
     callFeishu: explicit ? (action, args, table) => callFeishu(action, args, table, dailyTarget.base) : env.DSH_SALES_FEISHU_DAILY_BASE
       ? createAppBaseCaller({ app: () => feishuTransport.application(), base: () => dailyTarget.base }) : callFeishu,
-    dateFor, firstResponseColumns, preflight, extrasFor: dailyExtras, attachmentTenant,
+    dateFor, preflight, extrasFor: dailyExtras, attachmentTenant,
     fieldMapping: business?.feishu.dailyFields, atDate,
     aliasesFor: id => storage.readOnly ? [] : storage.read(db => db.prepare(
       'SELECT legacy_id FROM people_aliases WHERE person_id = ? ORDER BY legacy_id').all(id).map(row => row.legacy_id)),
@@ -115,7 +115,7 @@ export function createDailyGroupNotice({ storage, dailyAllowed = () => true, rea
       const attempt = { ...job, attempts: job.attempts + 1, uncertainSince: job.uncertainSince ?? now() };
       ledger.set(key, attempt); // 进程中断后沿用原消息 UUID。
       try {
-        await sendFeishuGroupText({ chatId: job.chatId, text: job.text, idempotencyKey: job.idempotencyKey });
+        await sendFeishuGroupText({ chatId: job.chatId, text: job.text.split('\n').filter(line => !line.startsWith('已回复新客户 ')).join('\n'), idempotencyKey: job.idempotencyKey });
       } catch (error) {
         const message = error?.message || '飞书群播报失败';
         ledger.set(key, { ...attempt, error: message, retryAt: now() + Math.min(30, 2 ** Math.min(5, job.attempts)) * 60000,
@@ -147,14 +147,11 @@ export function createDailyGroupNotice({ storage, dailyAllowed = () => true, rea
       return { ok: true };
     }
     const fields = receipt.confirmedFields;
-    const average = fields.平均几分钟回复;
     const text = [
       date + ' · ' + person.name + '的日报已上传',
       '新加好友 ' + count(fields.新加好友) + ' 人，跟进客户 ' + count(fields.跟进客户) + ' 人。',
       '有效沟通 ' + count(fields.有效沟通) + ' 人，约了时间 ' + count(fields.约了时间) + ' 人，完成诊断 ' + count(fields.完成诊断) + ' 人。',
       '成交 ' + count(fields.成交单数) + ' 单，成交金额 ¥' + count(fields.成交金额) + '，已收 ¥' + count(fields.收款金额) + '。',
-      '已回复新客户 ' + count(fields.已回复新客户) + ' 人，平均回复 ' + (Number.isFinite(average) ? average + ' 分钟' : '暂无数据') +
-        '，超时没回 ' + count(fields.超时没回) + ' 人。',
       '飞书人员日报表 ' + receipt.target,
     ].join('\n');
     return deliver(key, { status: 'pending', attempts: 0, date, personId: person.id, target: receipt.target, version: receipt.version, chatId, idempotencyKey, text });
@@ -177,7 +174,7 @@ export function createDailyGroupNotice({ storage, dailyAllowed = () => true, rea
 
 export function createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer, readRecordings,
   gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
-  localWeCom, leadBusy, readSyncConfig, uploadConfigured, firstResponse, ai, logger = console, now = Date.now,
+  localWeCom, leadBusy, readSyncConfig, uploadConfigured, ai, logger = console, now = Date.now,
   portraitAcceptance = false, readProfile, collectionFor, dateFor = businessDate, uploadTargetVersion, deals, notifyDaily, dailyAllowed, gradeOf }) {
   const logBook = storage.doc('daily-scheduler-log');
   return createSalesDaily({
@@ -185,7 +182,7 @@ export function createDailyService({ load, updateLead, storage, peopleFor, inclu
     deals,
     now,
     loadLeads: load, updateLead, transaction: storage.transaction, peopleFor, includeLead: includeDailyLead,
-    readMessages: chatWorkspace.readMessages, readRecordings, firstResponse,
+    readMessages: chatWorkspace.readMessages, readRecordings,
     projectCustomer,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews,
     funnelLedger: createFunnelLedger({ storage, dateFor, ErrorType: DailyError }),

@@ -8,7 +8,7 @@
         const searchQuery = new URLSearchParams(window.location.search);
         const params = new URLSearchParams({ desktop: '1' });
         if (searchQuery.get('sales-entry') === 'setup') params.set('setup', '1');
-        for (const key of ['customer', 'quality', 'collectorPair', 'collector', 'connect', 'bind', 'device', 'firstResponse', 'followupRound', 'setup']) {
+        for (const key of ['customer', 'quality', 'collectorPair', 'collector', 'connect', 'bind', 'device', 'setup']) {
           const value = hashQuery.get(key) || searchQuery.get(key);
           if (value) params.set(key, value);
         }

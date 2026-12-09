@@ -1,6 +1,4 @@
 
-    // 首响和本地采集即将下线（先上截图入档，再分步删代码）：界面入口先隐藏，代码保留，改回 false 即恢复显示
-    const retiredFirstResponse = true;
     const retiredCollection = true;
 
     const httpsLink = value => {
@@ -147,16 +145,6 @@
     const button = (label, props = {}) => h('button', { className: 'sales-button', type: 'button', ...props }, label);
     const caption = (text, props = {}) => h('p', { className: 'sales-muted', ...props }, text);
     const status = stage => h('span', { className: 'sales-status', 'data-stage': stage }, stage);
-    const pendingResponse = item => ['waiting', 'unknown'].includes(item.firstResponse?.state);
-    const firstResponseStatus = response => {
-      if (response?.state === 'replied') return '已首响 · 用时 ' + response.minutes + ' 工作分钟';
-      if (response?.state === 'waiting') return response.working === false ? '非工作时段暂停' : '等待首响';
-      if (response?.state === 'unknown') return response.reason === 'possible-reply' ? '可能已回复 · 待核对会话' : '采集待核';
-      return '未纳入统计';
-    };
-    const followupResponseStatus = response => response.state === 'replied' ? '已回复跟进' :
-      '等我们回 · 已等 ' + response.elapsedWorkingMinutes + ' 工作分钟' + (response.working === false ? ' · 非工作时段暂停' : '') +
-      (response.collectionUncertain ? ' · 采集待核' : '');
     const resolveAgentName = (id, agents = []) => Array.isArray(agents) && agents.find(agent => agent.id === id)?.name ||
       (!id || /^P-/.test(id) ? '未知操作人' : id);
     const quietButton = (label, props = {}) => button(label, { className: 'sales-button sales-small-button', ...props });
@@ -164,7 +152,6 @@
       h('span', null, label), h('strong', null, value), note && h('small', null, note));
     const eventLabel = { assign: '分派客资', follow: '记录跟进', import: '新增客户', handoff: '客户交接', grade: '调整等级',
       'purchase-grade': '事项评级', 'purchase-fact': '修改事项资料', 'purchase-decision': '确认购买事项',
-      'first-response-confirmed': '确认已首响', 'first-response-matched': '核对会话归属', 'followup-response-confirmed': '确认已回复跟进',
       'queue-status': '更新状态', 'wecom-removed': '企微客户流失', 'wecom-restored': '企微客户恢复', 'identity-claim': '认领会话' };
     const queueLabels = { current: '全部在跟', first: '刚加上', following: '跟进中', reactivate: '待二次激活', closed: '已结束' };
     const inCurrentQueue = item => !['reactivate', 'closed'].includes(item.queueStatus);

@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-import { humanOutgoing } from '../sales-inbox/first-response.mjs';
+import { humanOutgoing } from '../sales-inbox/collector/archive-messages.mjs';
 import { copyFileSync, existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { tmpdir } from 'node:os';

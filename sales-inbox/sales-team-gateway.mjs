@@ -129,8 +129,6 @@ const salesPaths = new Map([
   ['/sales/team-api/local-wecom', ['POST']],
   ['/sales/team-api/local-wecom-onboarding', ['GET', 'POST']],
   ['/sales/team-api/customer-claims', ['GET', 'POST']],
-  ['/sales/team-api/first-response', ['POST']],
-  ['/sales/team-api/followup-response', ['POST']],
   ['/sales/team-api/notification-status', ['GET']],
   ['/sales/team-api/notify-settings', ['GET', 'POST']],
   ['/sales/team-api/collection-status', ['POST']],

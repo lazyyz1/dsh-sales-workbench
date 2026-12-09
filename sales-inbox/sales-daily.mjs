@@ -17,7 +17,7 @@ import { CustomerAnalysisError } from './customer-analysis.mjs';
 import { FeishuApiError } from './feishu-api.mjs';
 import { WorkbenchStorageError } from './store/index.mjs';
 import { projectionValue, withReadProjectionSync } from './store/projection.mjs';
-import { customerLifecycle, manualQueueStates, queueLabels } from './customer-lifecycle.mjs';
+import { visibleCustomerEvent, customerLifecycle, manualQueueStates, queueLabels } from './customer-lifecycle.mjs';
 import { customerEvidence } from './customer-evidence.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
 import { outgoingMessageKind } from './collector/archive-messages.mjs';
@@ -60,7 +60,10 @@ export function salesCustomerCard(lead, facts, actor) {
   const chatFacts = facts && typeof facts === 'object' ? facts : null;
   const firstOutgoingAt = chatFacts?.firstOutgoingAt || (typeof facts === 'string' ? facts : '');
   const { queueStatus, stage, activePlan, rawPlan, isClosed } = customerLifecycle(lead, firstOutgoingAt);
-  return { ...withBackfillIds(lead), queueStatus, stage, ...activePlan,
+  // Old lead documents retain their original fields and audit events in storage.
+  const { firstResponse, followupResponse, ...customer } = withBackfillIds(lead);
+  if (customer.events) customer.events = customer.events.filter(visibleCustomerEvent);
+  return { ...customer, queueStatus, stage, ...activePlan,
     ...(lead.id.startsWith('local-wecom-') ? { identityPending: true } : {}),
     ...(isClosed && (rawPlan.nextAt || rawPlan.nextStep) ? { closedLegacyPlan: rawPlan } : {}),
     ...(actor ? { capabilities: { edit: mayEditCustomer(lead, actor) } } : {}),
@@ -185,7 +188,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   projectCustomer = (lead, actor) => salesCustomerCard(lead, null, actor),
   appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers, queueDossier = () => {},
   includeLead = () => true, leadBusy = () => false, readDailyConfig = () => ({}),
-  commitReviewChanges, uploadConfigured = Boolean(dailyUpload), now = Date.now, reportUploadError, firstResponse, ai, funnelLedger, deals,
+  commitReviewChanges, uploadConfigured = Boolean(dailyUpload), now = Date.now, reportUploadError, ai, funnelLedger, deals,
   collectionFor, readProfile, dateFor = businessDate, uploadTargetVersion, notifyDaily, dailyAllowed = () => true, gradeOf,
   corrections = new Map(), reportDailyInfo }) {
   const canUpload = () => typeof uploadConfigured === 'function' ? uploadConfigured() : uploadConfigured;
@@ -427,11 +430,9 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     const { systemCustomers, ...preview } = personnel(leads, people, date, today, canReadLead, input);
     const report = makeDailyReport(leads, people, new Date(dateTime(date, '12:00')).toISOString(), input.messages || readMessages,
       systemCustomers, input.rating || gradeSuggestions?.rating, input.recordings || readRecordings, dateFor, gradeOf);
-    const response = firstResponse?.report?.(leads, people, date, input.at ?? now(), dateFor, input.responses);
-    const responseRows = response?.rows ?? firstResponse?.stats(leads, people, date);
     const snapshots = report.rows.map((row, index) => ({
       metrics: preview.rows[index],
-      activity: responseRows ? { ...row, firstResponse: responseRows[index] } : row,
+      activity: row,
     }));
     const activity = snapshots.map(({ metrics, activity: scopedRow }, index) => {
       const sync = dailyUpload?.status?.(people[index], date, { metrics, activity: scopedRow }) ||
@@ -439,8 +440,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       const hasBusiness = Boolean(scopedRow.followed || scopedRow.newCustomers || scopedRow.automaticallyCounted ||
         metrics.communicationPending || metrics.appointmentPending || metrics.diagnosisPending || metrics.reviewNeeded ||
         metrics.factCount || metrics.sales || metrics.payments || metrics.wechatAdded || metrics.communicationConfirmed ||
-        metrics.appointmentConfirmed || metrics.diagnosisConfirmed ||
-        scopedRow.firstResponse?.overdue || scopedRow.firstResponse?.cohort?.handoff);
+        metrics.appointmentConfirmed || metrics.diagnosisConfirmed);
       const notice = sync.receipt && notifyDaily?.status?.(scopedRow.id, date, sync.receipt.version);
       return { ...scopedRow, ...sync, hasBusiness, aiRecognized: metrics.aiRecognized || 0,
         dailyStatus: sync.receipt?.mode === 'withdrawn' ? '已撤回' : sync.receipt?.mode === 'manual' ? '已手动锁定' :
@@ -450,7 +450,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           notice === 'failed' ? '已上传，群播报待核对' : sync.receipt ? '已上传' : hasBusiness ? '待上传' : '今天没业务' };
     });
     return { preview, activity, activityTotal: report.total, snapshots,
-      firstResponse: responseRows, firstResponseSamples: response?.samples || [], pendingPlans: report.pending };
+      pendingPlans: report.pending };
   }
 
   function aggregate(dates, scoped = () => true, includeDisabled = false) {
@@ -469,9 +469,9 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     };
     const input = { at, messages: cached(readMessages), recordings: cached(readRecordings), rating: cached(gradeSuggestions?.rating),
       reviews: communicationReviews?.load(), appointments: appointmentReviews?.load(), diagnoses: diagnosisReviews?.load(),
-      funnel: funnelLedger?.read(), deals: deals?.all().filter(row => ['confirmed', 'revoked'].includes(row.status)),
-      responses: firstResponse?.snapshotBatches?.(leads, at) };
-    const reports = dates.map(date => reportFor(leads, people, date, today, lead => scoped(lead.owner?.id), input));
+      funnel: funnelLedger?.read(), deals: deals?.all().filter(row => ['confirmed', 'revoked'].includes(row.status)) };
+    const reports = dates.map(date => ({ ...reportFor(leads, people, date, today, lead => scoped(lead.owner?.id), input),
+      firstResponseSamples: [] }));
     const focus = leads.filter(lead => visibleIds.has(lead.owner?.id) && !customerLifecycle(lead).isClosed).flatMap(lead => {
       // 有统一的聊天评级就用它；没有时沿用旧的购买事项评级
       const rating = gradeOf ? null : input.rating?.(lead);
@@ -993,7 +993,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           const pending = date === today ? report.pendingPlans.filter(item => scopedIds.has(item.id)) : [];
           const manualTargets = scopedLeads.filter(lead => mayEditCustomer(lead, actor)).map(lead => ({ id: lead.id, name: lead.name }));
           const pendingReviews = ownWrites ? pendingReviewItems(preview).filter(item => !team || manualTargets.some(lead => lead.id === item.id)) : [];
-          return Response.json({ ...preview, pending, activity, activityTotal, receipt, manualTargets, at, firstResponse: report.firstResponse,
+          return Response.json({ ...preview, pending, activity, activityTotal, receipt, manualTargets, at,
             pendingReviews, batchVersion: batchVersion(date, owner, pendingReviews),
             overdueDaily: all && date === today ? overdueRows(Date.parse(at))
               .map(({ id, name, dailyStatus }) => ({ id, name, dailyStatus })) : [],
@@ -1005,7 +1005,6 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           return Response.json(gradeSuggestions.inspect(lead), { headers: noCache });
         }
         const report = makeDailyReport(leads, people, at, readMessages, undefined, gradeSuggestions?.rating, readRecordings, dateFor, gradeOf);
-        report.firstResponse = firstResponse?.stats(leads, scopedPeople, report.date);
         if (!all) {
           const ids = new Set(scopedPeople.map(person => person.id));
           report.rows = report.rows.filter(row => ids.has(row.id));

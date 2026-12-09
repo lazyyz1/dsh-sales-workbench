@@ -54,7 +54,7 @@ test('G03 课程 B 与工作台 A 分开，允许内部工作并拒绝未选事�
     { name: course, entries: classes }] });
   assert.equal(result.active, null);
   assert.deepEqual(result.items.map(item => [item.name, item.candidate.grade, item.fields.budget.value]), [[workbenchProduct, 'A', '5万'], [course, 'B', '2万']]);
-  assert.deepEqual([result.canReplyOrConfirmFirstResponse, result.canRecordInternalWork, result.canProactiveOutreach], [true, true, false]);
+  assert.deepEqual([result.canReply, result.canRecordInternalWork, result.canProactiveOutreach], [true, true, false]);
   let latest = structuredClone(lead);
   const service = createSalesDaily({ loadLeads: () => [latest], peopleFor: () => [lead.owner],
     updateLead: (id, update) => latest = update(latest), gradeSuggestions: { rating: () => result },

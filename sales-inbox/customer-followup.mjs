@@ -50,7 +50,7 @@ function pictureOf(lead, dossier, rating, appointments, actions, dateFor) {
   const canProactiveOutreach = rating?.canProactiveOutreach ?? !stop;
   const canFollow = canProactiveOutreach;
   const contact = { stopped: stop && !canProactiveOutreach, canFollow,
-    canProactiveOutreach, canReplyOrConfirmFirstResponse: true, canRecordInternalWork: true,
+    canProactiveOutreach, canReply: true, canRecordInternalWork: true,
     outreachPermission: rating?.canProactiveOutreach && useActive?.restriction?.allowance ? { ...useActive.restriction.allowance, purchaseId: useActive.id } : null,
     description: clean(dossier?.fields?.contact?.value || lead.contactRestriction) };
   const lifecycle = customerLifecycle(lead);

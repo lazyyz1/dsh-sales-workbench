@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createDailyUpload, dailyFirstResponseFields, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
+import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { createSalesDaily } from '../sales-inbox/sales-daily.mjs';
 import { actorContext } from '../sales-inbox/platform/authorization.mjs';
 
@@ -14,7 +14,7 @@ function makeDailyHarness(t, options = {}, beforeLookup) {
   const feishuRows = new Map();
   let nextRec = 1;
   let notifyCalls = 0;
-  const fieldSchema = Object.entries({ ...dailyUploadFields, ...dailyFirstResponseFields })
+  const fieldSchema = Object.entries(dailyUploadFields)
     .map(([name, type]) => ({ name, type }));
 
   const callFeishu = async (action, args) => {

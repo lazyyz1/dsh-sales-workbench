@@ -56,7 +56,7 @@ async function rehearse(source, link) {
     const sourceConfig = existsSync(file) ? JSON.parse(readFileSync(file, 'utf8').replace(/^\uFEFF/, '')) : {};
     // Only the isolated copy receives the simulated first activation.
     const initial = { ...sourceConfig, notify: { ...sourceConfig.notify, enabledAt: null } };
-    const active = updateNotificationSettings(initial, { enabled: true, channel: 'feishu', chatId: '' }, now);
+    const active = updateNotificationSettings(initial, { enabled: true, channel: 'feishu', chatId: 'oc_rehearsal' }, now);
     const rehearsal = updateNotificationSettings(active, { enabled: false, channel: 'feishu', chatId: '' }, now);
     writeFileSync(file, JSON.stringify(rehearsal));
     let at = now;
@@ -65,7 +65,7 @@ async function rehearse(source, link) {
     const timers = new Map();
     core = createWorkbenchCore({ dataDir: folder, config: { workerHome: folder, archiveHome: folder,
       prepareHost: false, syncDaemon: false, env: {} }, clock: {
-      now: () => at, setInterval: (task, interval) => (timers.set(interval, task), interval),
+      now: () => at, setInterval: task => { const id = Symbol(); timers.set(id, task); return id; },
       clearInterval: key => timers.delete(key),
     }, fetch() { network++; throw new Error('演练禁止网络调用'); },
     logger: { error() { errors++; } } });
@@ -73,7 +73,9 @@ async function rehearse(source, link) {
     core.start();
     async function tick(time) {
       at = time;
-      timers.get(15000)();
+      const position = core.health().scheduler.timers.indexOf('notifications');
+      assert.ok(position >= 0);
+      [...timers.values()][position]();
       for (let round = 0; core.health().scheduler.inFlight && round < 100; round++) {
         await new Promise(resolve => setImmediate(resolve));
       }
@@ -86,9 +88,7 @@ async function rehearse(source, link) {
     const response = await route(new Request('https://rehearsal.invalid/api/sales/lead'));
     assert.equal(response.status, 200);
     const { leads } = await response.json();
-    const states = Object.fromEntries(['replied', 'waiting', 'unknown', 'not-tracked'].map(state =>
-      [state, leads.filter(lead => lead.firstResponse.state === state).length]));
-    const activeCount = leads.length - states['not-tracked'];
+    assert.ok(leads.every(lead => !Object.hasOwn(lead, 'firstResponse') && !Object.hasOwn(lead, 'followupResponse')));
     const key = row => JSON.stringify([row.type, row.lead, row.batch, row.recipient]);
     const previous = new Set(before.rows.map(key));
     const after = ledger(folder);
@@ -100,10 +100,10 @@ async function rehearse(source, link) {
     const firstResponseNotices = counts.assigned + counts['first-response'] + counts['first-response-5'] +
       counts['first-response-15'] + counts['first-response-30'];
     const sent = added.filter(row => row.status === 'sent').length;
-    assert.equal(activeCount + newTimeouts + firstResponseNotices + sent + network + errors, 0);
+    assert.equal(newTimeouts + firstResponseNotices + sent + network + errors, 0);
     const sourceChanges = Number(fingerprint(source) !== original);
     assert.equal(sourceChanges, 0);
-    return { customers: leads.length, tracked: activeCount, states, notifications: counts, added: added.length,
+    return { customers: leads.length, notifications: counts, added: added.length,
       dryRun: added.filter(row => row.status === 'dry-run').length, skipped: added.filter(row => row.status === 'skipped').length,
       timeouts: newTimeouts, sent, outboundRequests: network, errors, sourceChanges };
   } finally {

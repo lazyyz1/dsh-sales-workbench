@@ -1,5 +1,8 @@
-export const queueLabels = { first: '待首响', following: '跟进中', reactivate: '待二次激活', closed: '已结束' };
+export const queueLabels = { first: '待首联', following: '跟进中', reactivate: '待二次激活', closed: '已结束' };
 export const manualQueueStates = new Set(['following', 'reactivate', 'closed']);
+
+const retiredEvents = new Set(['first-response-confirmed', 'first-response-matched', 'followup-response-confirmed']);
+export const visibleCustomerEvent = event => event && !retiredEvents.has(event.type);
 
 export function customerLifecycle(lead, firstOutgoingAt) {
   const contacted = Boolean(firstOutgoingAt || lead.firstFollowAt) || Number(lead.followStat?.outgoingCount) > 0 ||

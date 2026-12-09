@@ -1443,7 +1443,6 @@ const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评
   handoff: '客户转交', assign: '客户分配', stage: '阶段变更', deal: '成交登记', note: '客户备注',
   'purchase-grade': '购买事项评级', 'purchase-fact': '购买信息更新', 'wecom-inherited': '企微客户接替',
   'wecom-transfer-failed': '企微接替失败', 'wecom-removed': '企微好友删除', 'wecom-restored': '企微好友恢复',
-  'first-response-confirmed': '首响已确认', 'first-response-matched': '首响已匹配', 'followup-response-confirmed': '跟进回复已确认',
   'identity-claim': '客户身份认领', memo: '客户备注' };
 
 function customerTimeline(events) {
@@ -2666,9 +2665,9 @@ function bossRangeFrom(search) {
 /** 合流后的 crmV2 指标（A 的 v2Summary）；按老板最先要看的顺序排。 */
 const bossV2MetricIds = Object.freeze(['v2_p0_urgent', 'v2_p1_overdue', 'v2_redline_open', 'v2_risky_accounts',
   'v2_new_customers', 'v2_deleted_by_customer', 'v2_single_delete_rate', 'v2_sa_pipeline']);
-// 没有 v2Summary 时（旧接口）退回老板看板原有的成交与回复指标。
+// 没有 v2Summary 时（旧接口）退回老板看板原有的成交指标。
 const bossLegacyMetricIds = Object.freeze(['sales.newLeads', 'sales.funnel.sales', 'sales.funnel.payments',
-  'sales.first_response.average', 'sales.focus']);
+  'sales.focus']);
 
 // 数值越大越需要老板关注的指标：大于 0 时标成提醒色。
 const bossAttentionIds = new Map([['v2_p0_urgent', 'danger'], ['v2_redline_open', 'danger'], ['v2_p1_overdue', 'warning'],

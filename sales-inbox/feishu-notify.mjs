@@ -5,7 +5,7 @@ const validOpen = value => /^ou_[A-Za-z0-9_-]{1,125}$/.test(value || '');
 const validUnion = value => /^on_[A-Za-z0-9_-]{1,125}$/.test(value || '');
 const validUser = value => /^[A-Za-z0-9_.@-]{1,128}$/.test(value || '') && value !== 'all';
 export const validChatId = value => /^oc_[A-Za-z0-9_-]{1,125}$/.test(value || '');
-export const groupTimeoutType = type => /^(?:first-response-(?:5|15|30)|followup-response-(?:30|60))$/.test(type);
+export const groupTimeoutType = () => false;
 export const collectorSecurityNotice = type => type === 'collector-circuit-open';
 const groupCacheMs = 5 * 60000;
 const plain = content => ({ tag: 'plain_text', content });
@@ -26,48 +26,27 @@ export function feishuNoticeRecipient(person, appId, tenant, lookupOpenId, prefe
   return null;
 }
 
-export function noticeLink(base, leadId, action, roundId) {
+export function noticeLink(base, leadId) {
   if (!URL.canParse(base || '')) return '';
   const origin = new URL(base);
   if (!['http:', 'https:'].includes(origin.protocol) || origin.username || origin.password) return '';
   const target = new URL('/sales/team', origin);
   if (leadId) target.searchParams.set('customer', leadId);
-  if (action) target.searchParams.set('firstResponse', action);
-  if (roundId) target.searchParams.set('followupRound', roundId);
   return target.href;
-}
-
-export function firstResponseCardRevision(response) {
-  if (response?.state === 'replied') return ['replied', response.at, response.source].join(':');
-  return response?.reason === 'possible-reply' ? 'possible-reply' : 'unconfirmed';
 }
 
 const validTemplates = new Set(['blue', 'wathet', 'turquoise', 'green', 'yellow', 'orange', 'red', 'carmine', 'violet', 'purple', 'indigo', 'grey']);
 
-export function buildFeishuNoticeCard({ title, body, base, leadId, response, mention, mentions = [], followup = false, roundId,
-  callback = false, allowReply = false, completedTitle, template = 'blue' }) {
-  const done = response?.state === 'replied';
-  const possible = response?.reason === 'possible-reply';
-  const heading = done ? completedTitle || (followup ? '客户消息已回复' : '新客已回复') + ' · 用时 ' +
-    (response.workingMinutes ?? response.minutes) + (response.workingMinutes == null ? ' 分钟' : ' 工作分钟') : title;
-  const headerTemplate = done ? 'green' : validTemplates.has(template) ? template : 'blue';
+export function buildFeishuNoticeCard({ title, body, base, leadId, mention, mentions = [], template = 'blue' }) {
+  const headerTemplate = validTemplates.has(template) ? template : 'blue';
   const atTags = [...new Set([mention, ...mentions].filter(validOpen))];
-  const details = [body, possible ? '可能已回复（待匹配）' : '',
-    done && (response.repliedAt || response.at) ? ({ manual: '点击确认', backfill: '实际回复补录', chat: '聊天记录' }[response.source] || '已核验') +
-      ' · ' + (response.repliedAt || response.at) : ''].filter(Boolean).join('\n');
   const urlButton = (text, url) => url ? [{ tag: 'button', text: plain(text), type: 'default', url }] : [];
   const actions = urlButton(leadId ? '打开客户卡' : '打开工作台', noticeLink(base, leadId));
-  if (allowReply && !done) {
-    if (callback) actions.push({ tag: 'button', text: plain('我已回复'), type: 'primary',
-      value: followup ? { action: 'followup-response', customerId: leadId, ...(roundId && { roundId }) } : { action: 'first-response', customerId: leadId } });
-    else actions.push(...urlButton('我已回复', noticeLink(base, leadId, followup ? 'followup' : 'confirm', roundId)));
-  }
-  if (possible) actions.push(...urlButton('确认是这位客户', noticeLink(base, leadId, 'match')));
   return {
     config: { update_multi: true, enable_forward: false },
-    header: { template: headerTemplate, title: plain(heading) },
-    elements: [{ tag: 'div', text: plain(details) },
-      ...(atTags.length && !done ? [{ tag: 'markdown', content: atTags.map(id => '<at id=' + id + '></at>').join(' ') }] : []),
+    header: { template: headerTemplate, title: plain(title) },
+    elements: [{ tag: 'div', text: plain(body) },
+      ...(atTags.length ? [{ tag: 'markdown', content: atTags.map(id => '<at id=' + id + '></at>').join(' ') }] : []),
       ...(actions.length ? [{ tag: 'action', actions }] : [])],
   };
 }
@@ -177,7 +156,7 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now = Date.now,
 
   async function send(row, card, { preSend, onReceipt } = {}) {
     const securityNotice = collectorSecurityNotice(row.type);
-    const group = groupTimeoutType(row.type) || row.type === 'test-notify' || (securityNotice && validChatId(row.recipient));
+    const group = row.type === 'test-notify' || (securityNotice && validChatId(row.recipient));
     const recipient = group ? (validChatId(row.recipient) ? { type: 'chat_id', id: row.recipient } : null) : address(row.recipient, securityNotice);
     if (!recipient) throw Object.assign(new Error('收件人缺少本应用可用的飞书身份或已停用'), { retryable: true });
     const uuid = createHash('sha256').update(JSON.stringify([row.type, row.lead, row.batch, row.recipient])).digest('hex').slice(0, 48);
@@ -204,13 +183,13 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now = Date.now,
     const mention = await resolveGroupMention(chatId, actorId);
     const mentioned = mention?.inGroup === true;
     const mentionNote = mentioned ? '已识别当前操作人并 @' : '暂未在群内识别到当前操作人的飞书账号';
-    const title = '【演练】销售工作台超时提醒测试';
+    const title = '【演练】销售工作台通知测试';
     const body = '这条演练用于验证播报卡片发送和原卡更新。' + '\n' + mentionNote;
     const messageId = await send({ type: 'test-notify', lead: '', batch: randomUUID(), recipient: chatId },
       buildFeishuNoticeCard({ title, body, mention: mention?.openId }));
     let patched = false;
     try {
-      await update(messageId, buildFeishuNoticeCard({ title, body, response: { state: 'replied' }, completedTitle: title + ' · 更新成功' }));
+      await update(messageId, buildFeishuNoticeCard({ title: title + ' · 更新成功', body, template: 'green' }));
       patched = true;
     } catch { /* Keep the send receipt when the edit fails. */ }
     return { ok: patched, messageId, patched, mentioned, mentionNote };

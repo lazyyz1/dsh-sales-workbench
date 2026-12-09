@@ -398,7 +398,7 @@ test('an actual assistant pairs against the workbench route, checks the archive 
   assert.equal(agent.status, 'ok');
   assert.ok(uploads > 0);
   const customers = await (await app.request('customers', { user: employee })).json();
-  assert.equal(customers.leads.find(lead => lead.id === first).firstResponse.state, 'replied');
+  assert.equal(customers.leads.find(lead => lead.id === first).firstResponse, undefined);
   const countTarget = () => app.storage.read(db => db.prepare('SELECT COUNT(*) n FROM local_chat_messages WHERE lead = ?').get(historyLead).n);
   assert.equal(countTarget(), 2);
   // The remaining exercise covers everyday recovery after an explicitly audited switch.
@@ -719,7 +719,7 @@ test('urgent polling switches within sixty seconds, prevents overlap and shares 
   const id = app.lead(user, 'new', '客户');
   const { token } = await app.pair(user);
   const policy = async () => (await (await app.device('policy', {}, token)).json()).interval;
-  assert.equal(await policy(), urgentInterval);
+  assert.equal(await policy(), normalInterval);
   const source = digest('source');
   const proof = await (await app.device('verify', { source, observed: { userId: user.userId }, archiveCutoffAt: app.now() }, token)).json();
   assert.equal(proof.state, 'ok');
@@ -727,17 +727,12 @@ test('urgent polling switches within sixty seconds, prevents overlap and shares 
   await send({ action: 'confirm' });
   await send({ action: 'identify', conversation: digest('conversation'), externalId: 'new', addedAt: iso(0) });
   assert.equal((await app.final(token, { evidenceCutoffAt: proof.firstBackfill.cutoff })).status, 200);
-  const state = async () => (await (await app.request('customers', { user })).json()).leads[0].firstResponse.state;
-  assert.equal(await state(), 'unknown'); // Yesterday’s evidence cannot establish today's waiting state.
+  const state = async () => (await (await app.request('customers', { user })).json()).leads[0].firstResponse;
+  assert.equal(await state(), undefined);
   const admin = app.login('poll-admin', '管理员', '管理员', true);
   await acceptBatch(app, admin, user);
   assert.equal((await app.device('report', { state: 'ok', uploaded: 0, pendingClaim: 0, evidenceCutoffAt: app.now() }, token)).status, 200);
-  app.advance(urgentFreshness);
-  assert.equal(await state(), 'waiting');
-  app.advance(1);
-  assert.equal(await state(), 'unknown');
-  assert.equal(await policy(), urgentInterval);
-  assert.equal((await app.request('first-response', { user, body: { customerId: id } })).status, 200);
+  assert.equal((await app.request('first-response', { user, body: { customerId: id } })).status, 404);
   assert.equal(await policy(), normalInterval);
 });
 

@@ -1,6 +1,6 @@
 import { dossierTableFields, customerMasterFields } from '../customer-master.mjs';
 import { isRetired } from '../retired-tables.mjs';
-import { dailyFirstResponseFields, dailyUploadFields } from '../daily-upload.mjs';
+import { dailyUploadFields } from '../daily-upload.mjs';
 import { dialogueDossierFields } from '../customer-dossier-extraction.mjs';
 import { aiTableColumn } from '../ai-table-fill.mjs';
 import { resolveDailyTarget } from './feishu.mjs';
@@ -15,7 +15,7 @@ const responseFields = [
 const token = value => /^[A-Za-z0-9_-]{1,128}$/.test(value || '');
 const fieldsByName = fields => [...new Map(fields.map(field => [field.name, field])).values()];
 const fieldBody = ({ name, type, options }) => ({ field_name: name, type: typeCodes[type], ...(options && { property: { options } }) });
-const columns = Object.entries({ ...dailyUploadFields, ...dailyFirstResponseFields }).map(([name, type]) => ({ name, type }));
+const columns = Object.entries(dailyUploadFields).map(([name, type]) => ({ name, type }));
 
 export async function reconcileSetupTables({ api, config, targets, provision, signal }) {
   const request = async (path, payload) => {
@@ -132,7 +132,6 @@ export async function reconcileSetupTables({ api, config, targets, provision, si
     responsePath && responsePath !== masterPath ? pages(responsePath) : [],
   ]);
   const dailyIssue = await check(dailyPath, columns, dailyStored);
-  if (!explicit && provision && dailyPath && !dailyIssue) save({ dailyFirstResponse: true, dailyFirstResponseTable: feishu.dailyTable });
   return [
     await check(masterPath, masterFields.filter(field => !responseFields.some(other => other.name === field.name)), masterStored),
     dailyIssue,

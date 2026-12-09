@@ -1,3 +1,4 @@
+import { retiredResponseAction } from './notification-mutes.mjs';
 import { RequestError } from '../core/request-error.mjs';
 
 export function ensureFeishuCardEvents(db) {
@@ -20,7 +21,9 @@ export function createFeishuCardEvents(storage, logger = console) {
           logger.warn?.('[sales-inbox] 飞书卡片回调事件冲突');
           throw new RequestError(409, '飞书卡片事件已用于另一项操作');
         }
-        return JSON.parse(previous.response_json);
+        const response = JSON.parse(previous.response_json);
+        if (['已记录首响', '已记录跟进回复'].includes(response?.toast?.content)) retiredResponseAction();
+        return response;
       }
       const result = process();
       db.prepare('INSERT INTO feishu_card_events VALUES (?, ?, ?, ?, ?, ?)')

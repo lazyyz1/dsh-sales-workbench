@@ -159,12 +159,12 @@ try {
     await waitFor('.conversation-head');
     document.body.dataset.previewReady = scenario;
   }
-  if (['FirstResponse', 'Claims', 'Daily', 'Setup', 'SalesSettings'].includes(scenario)) {
-    const label = { FirstResponse:'首响', Claims:'待认领', Daily:'日报', Setup:'设置', SalesSettings:'设置' }[scenario];
+  if (['Claims', 'Daily', 'Setup', 'SalesSettings'].includes(scenario)) {
+    const label = { Claims:'待认领', Daily:'日报', Setup:'设置', SalesSettings:'设置' }[scenario];
     await waitFor('.sales-tabs');
     [...document.querySelectorAll('.sales-tab')].find(button => button.textContent.startsWith(label)).click();
   }
-  const selectors = { Main:'.sales-item', FirstResponse:'.sales-first-row', Claims:'.sales-claim-candidate',
+  const selectors = { Main:'.sales-item', Claims:'.sales-claim-candidate',
     Daily:'.sales-conversation-card', Team:'.sales-team-table', Setup:'#setup-corpId', SalesSettings:'[aria-label="我的采集"] article',
     AdminFirst:'#setup-corpId', Onboarding:'[data-step-state="current"]', Workspace:'.portrait-facts', Dark:'.portrait-facts', Mobile:'.portrait-facts' };
   if (scenario === 'Detail') {
@@ -246,7 +246,7 @@ export const previewServer = createServer(async (req, res) => {
           return json(res, { ...defaults, person: { ...defaults.person, ...fixture.lead.owner },
             leads: [{ ...fixture.lead, capabilities: { edit: true }, chatFacts: { count: rows.length, version: String(rows.length),
               recent: rows.slice(-24), lastAt: rows.at(-1)?.at, incomingCount: rows.length, outgoingCount: 0 } }],
-            firstResponseToday: [], pendingClaims: 0 });
+            pendingClaims: 0 });
         }
         if (name === 'daily' && body?.action?.includes('upload')) return json(res, { error: '独立预览只读，不上传飞书。' }, 409);
         if (name === 'chat' || name === 'daily' && (body?.action?.startsWith('dossier-') || body?.action?.startsWith('purchase-') ||

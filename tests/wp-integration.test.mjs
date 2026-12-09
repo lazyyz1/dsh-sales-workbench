@@ -4,7 +4,7 @@ import http from 'node:http';
 import { mkdtempSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { createDailyUpload, dailyUploadFields, dailyFirstResponseFields } from '../sales-inbox/daily-upload.mjs';
+import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { createAppBaseCaller } from '../sales-inbox/feishu-app-base.mjs';
 import { dateInTimezone } from '../sales-inbox/business-clock.mjs';
 import { createEmployeeCollectionStatus } from '../sales-inbox/employee-collection-status.mjs';
@@ -26,13 +26,13 @@ const other = { id: 'P-other', name: '销售乙' };
 const tenantId = 'wp-fixture';
 const token = 'test-work-pulse-bridge'.padEnd(48, '0');
 const grant = { tenantId, personId: rep.id, permissions: ['work-pulse:self'] };
-const report = () => ({ metrics: {}, activity: { firstResponse: { averageMinutes: 4 } } });
+const report = () => ({ metrics: {}, activity: {} });
 const fields = { docTitle: '周四详报', docUrl: 'https://example.test/docx/day', activeHours: 0, headlineSummary: '完成交付' };
 const values = { 工作详报: { text: fields.docTitle, link: fields.docUrl }, 有效办公时长: 0, 核心产出摘要: fields.headlineSummary };
 function folder() { return mkdtempSync(join(tmpdir(), 'wp-w4-')); }
 
 function tableFixture(dir, optional, options = {}) {
-  const schema = { ...dailyUploadFields, ...dailyFirstResponseFields, ...optional };
+  const schema = { ...dailyUploadFields, ...optional };
   const kinds = { text: 1, number: 2, datetime: 5, url: 15 };
   const records = new Map(), writes = [];
   const transport = { async authorized(path, { method, payload } = {}) {
@@ -61,7 +61,7 @@ for (const count of [0, 1, 2, 3]) test('existing Sales daily with ' + count + ' 
     const columns = Object.entries(SALES_DAILY_ATTACH_FIELDS).slice(0, count);
     const { upload, records, writes } = tableFixture(dir, Object.fromEntries(columns));
     const base = await upload.upload(rep, date, report);
-    assert.equal(Object.keys(writes[0].fields).length, 19);
+    assert.equal(Object.keys(writes[0].fields).length, 16);
     const before = { ...records.get(base.recordId) };
     const result = await upload.attachExtensions(rep, date, fields);
     assert.equal(result.status, count ? 'attached' : 'skipped-no-columns');
@@ -82,7 +82,7 @@ test('queued fields drain after restart, skip wrong types, preserve omitted fiel
     assert.equal(writes.length, 0);
     const next = createDailyUpload(setup);
     const receipt = await next.upload(rep, date, report);
-    assert.deepEqual(writes.map(w => Object.keys(w.fields).length), [19, 2]);
+    assert.deepEqual(writes.map(w => Object.keys(w.fields).length), [16, 2]);
     assert.deepEqual(writes[1].fields, { 工作详报: values.工作详报, 核心产出摘要: values.核心产出摘要 });
     await next.attachExtensions(other, date, { headlineSummary: '补充结果' });
     assert.deepEqual(writes.at(-1).fields, { 核心产出摘要: '补充结果' });

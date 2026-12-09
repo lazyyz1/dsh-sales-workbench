@@ -392,14 +392,7 @@ export function createFirstBackfill({ storage, now, reconcile, getLead, processS
     return current.length > 0 && current.every(batch => finished(batch.state) &&
       (batch.cutoffDate ? date > batch.cutoffDate : date >= dateFor(batch.switchedAt)));
   }
-  function timeoutAllowed(tenant, person, since, unmanaged) {
-    const known = forPerson(tenant, person);
-    if (!known.length) return unmanaged;
-    const current = known.filter(canOrganise);
-    return current.length > 0 && current.every(batch => finished(batch.state) &&
-      (batch.cutoffDate ? since > batch.cutoff : since >= batch.startedAt));
-  }
-  return { get, forPerson, launch, start, report, replay, dailyAllowed, timeoutAllowed, claimChanged, policy, view, manage, tick, migrate, active,
+  return { get, forPerson, launch, start, report, replay, dailyAllowed, claimChanged, policy, view, manage, tick, migrate, active,
     deferredIds: () => batches.entries().flatMap(([, batch]) => active(batch) ? batch.rows.map(row => row.id) : []),
     list: tenant => batches.entries().map(([, batch]) => batch).filter(batch => batch.tenant === tenant).map(batch => view(batch)) };
 }

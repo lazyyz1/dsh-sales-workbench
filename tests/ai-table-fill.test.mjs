@@ -12,7 +12,7 @@ import { resolveDailyTarget } from '../sales-inbox/core/feishu.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createFeishuTargets } from '../sales-inbox/core/feishu-targets.mjs';
 import { reconcileSetupTables } from '../sales-inbox/core/setup-tables.mjs';
-import { dailyUploadFields, dailyFirstResponseFields } from '../sales-inbox/daily-upload.mjs';
+import { dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 
 const fixtureLead = () => ({ id: 'C-1', name: '客户', owner: { id: 'P-1', name: '甲' } });
 const matchesSearch = path => path.includes('/records/search?');
@@ -34,7 +34,7 @@ function makeFixture(t, { leads = [fixtureLead()], existing = [], handle, deals,
   const folder = mkdtempSync(join(tmpdir(), 'ai-table-fill-'));
   t.after(() => rmSync(folder, { recursive: true, force: true }));
   const requests = [];
-  const rows = new Map(existing.map(id => [id, { record_id: 'rec_' + id, fields: { 客户编号: [{ text: id }], 成交金额: 500 } }]));
+  const rows = new Map(existing.map(id => [id, { record_id: 'rec_' + id, fields: { 客户编号: [{ text: id }], 成交金额: 500, 第一次回复: '历史值' } }]));
   const app = { async authorized(path, options) {
     requests.push({ path, ...options });
     const response = await handle?.(path, options);
@@ -99,6 +99,8 @@ test('pagination only projects customer IDs, and only an update sends null deal 
   assert.equal((await service.run()).written, 2);
   assert.equal(requests.filter(row => row.path.includes('page_token=nextPage')).length, 1);
   assert.equal(rows.get('C-1').fields.成交金额, null);
+  assert.equal(rows.get('C-1').fields.第一次回复, '历史值');
+  assert.ok(requests.flatMap(request => request.payload?.records ?? []).every(row => !Object.hasOwn(row.fields, '第一次回复')));
   assert.equal(rows.get('C-1').fields.成交日期, null);
   assert.equal(Object.hasOwn(rows.get('C-2').fields, '成交金额'), false);
   assert.equal(Object.hasOwn(rows.get('C-2').fields, '成交日期'), false);
@@ -288,7 +290,7 @@ test('setup checks an independent daily Base even when the primary Base is absen
   const result = await reconcileSetupTables({ api: { async authorized(path) {
     paths.push(path);
     const types = { text: 1, number: 2, datetime: 5 };
-    return { data: { items: Object.entries({ ...dailyUploadFields, ...dailyFirstResponseFields })
+    return { data: { items: Object.entries(dailyUploadFields)
       .map(([field_name, type]) => ({ field_name, type: types[type] })), has_more: false } };
   } }, config: { get: key => key === 'feishu' ? { dailyBase: 'daily', dailyTable: 'tblDaily' } : null },
   provision: false, signal: new AbortController().signal });

@@ -13,14 +13,14 @@ import { publicHttpsOrigin } from './trusted-web.mjs';
 const definitions = {
   feishu: ['公司飞书', [['token', '能取到访问凭证'], ['tenant', '本公司租户'], ['callback', '登录回调可用']]],
   wecom: ['企业微信', [['token', '能取到访问凭证'], ['ip', '可信 IP'], ['members', '成员客户联系权限']]],
-  tables: ['飞书表格', [['customers', '客户主表'], ['daily', '人员日报表'], ['first-response', '首响字段']]],
+  tables: ['飞书表格', [['customers', '客户主表'], ['daily', '人员日报表'], ['intake', '进线字段']]],
   notify: ['消息提醒', [['bot', '机器人在播报群'], ['send', '群状态与发言权限'], ['mentions', '自动识别群成员 @']]],
   model: ['AI 模型', [['call', '模型测试调用']]],
   staff: ['员工开通', [['installer', '安装引导页正在监听'], ['package', '安装包与证书可用']]],
 };
 const summaries = { ok: '已通过检测', warn: '有事项需要核对', error: '有项目未通过检测', todo: '还没有检测' };
 const aggregate = checks => ['error', 'warn', 'todo', 'ok'].find(status => checks.some(check => check.status === status)) || 'todo';
-const groupName = '销售首响播报';
+const groupName = '销售通知播报';
 const timeoutText = '检测超时，请重试';
 const memberFix = '企微管理后台 → 客户与上下游 → 客户联系 → 权限配置 → 使用范围，加入这些成员后重试。';
 const requestError = (status, code, error) => Object.assign(new Error(error), { status, code });
@@ -107,36 +107,31 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       actions.push({ id: 'provision-tables', label: explicitTables() ? '补齐表格字段' : '自动创建表格' });
     } else if (id === 'notify') {
       const notify = notifySettings.view();
-      const { chatId, dailyChatId, stages, followupStages } = notify;
+      const { chatId, dailyChatId } = notify;
       const groups = (saved?.groups || []).map(row => ({ value: row.chatId, label: row.name }));
       for (const target of [chatId, dailyChatId, notify.lineChatIds?.b, notify.lineChatIds?.c]) {
         if (target && !groups.some(row => row.value === target)) groups.unshift({ value: target, label: '已选飞书群' });
       }
       fields = [
-        label('channel', '通知通道', 'select', notify.channel, '飞书超时提醒发送到配置的群。', false,
+        label('channel', '通知通道', 'select', notify.channel, '飞书通知发送到配置的群。', false,
           [{ value: 'feishu', label: '飞书群机器人' }, { value: 'wecom', label: '企微应用（可选）' }]),
         label('collectorMode', '采集模式', 'select', notify.collectorMode, '', false,
           [{ value: 'daily_once', label: '每日定时采集' }, { value: 'realtime', label: '实时采集' }]),
         label('dailyCollectAt', '每日采集时间', 'time', notify.dailyCollectAt, '按北京时间执行。'),
         label('catchupMissedDay', '补采错过的采集', 'toggle', notify.catchupMissedDay, '', false),
-        label('firstResponseAlerts', '开启首响超时提醒', 'toggle', notify.firstResponseAlerts, '', false),
-        label('followupResponseAlerts', '开启跟进未回复提醒', 'toggle', notify.followupResponseAlerts, '', false),
-        label('start', '上班时间', 'time', notify.start, '从上班时间开始累计等待时长。'),
-        label('end', '下班时间', 'time', notify.end, '下班后暂停计时，到下一个工作时段继续。'),
-        ...stages.map((value, index) => label('minutes' + (index + 1), '首响第 ' + (index + 1) + ' 档（分钟）', 'number', value,
-          index === 2 ? '提醒负责人和在群内的主管。' : '提醒负责人。')),
-        ...followupStages.map((value, index) => label('followupMinutes' + (index + 1), '跟进未回复第 ' + (index + 1) + ' 档（分钟）', 'number', value, '提醒负责人。')),
-        label('chatId', '超时提醒播报群', 'select', chatId, '开启飞书超时播报时必选。', notify.enabled && notify.channel === 'feishu',
+        label('start', '新客分配通知开始时间', 'time', notify.start, '按北京时间发送分配卡。'),
+        label('end', '新客分配通知结束时间', 'time', notify.end, '时段外的新客分配卡延后发送。'),
+        label('chatId', '通知播报群', 'select', chatId, '开启飞书通知播报时必选。', notify.enabled && notify.channel === 'feishu',
           [{ value: '', label: '请选择群' }, ...groups]),
-        label('dailyChatId', '日报上传播报群', 'select', dailyChatId, '可以与超时提醒共用同一个群。', false,
+        label('dailyChatId', '日报上传播报群', 'select', dailyChatId, '可以与通知共用同一个群。', false,
           [{ value: '', label: '不发送日报播报' }, ...groups]),
         ...[['b', 'B 端群'], ['c', 'C 端群']].map(([line, name]) => label(line + 'ChatId', name, 'select', notify.lineChatIds?.[line],
           '新客提醒和日报按销售所属业务线分群。', false, [{ value: '', label: '不单独分群' }, ...groups])),
-        label('enabled', '开启超时提醒播报', 'toggle', notify.enabled, '重新开启后，只播报新的等待轮次。', false),
+        label('enabled', '开启通知播报', 'toggle', notify.enabled, '开启后发送工作台通知。', false),
       ];
       if (notify.enabledAt) copy.push({ label: '提醒启用时间', value: notify.enabledAt });
       if (notify.deliveryEnabledAt) copy.push({ label: '播报生效时间', value: notify.deliveryEnabledAt });
-      actions.push({ id: 'list-groups', label: '读取飞书群' }, { id: 'create-group', label: '创建销售首响播报群' },
+      actions.push({ id: 'list-groups', label: '读取飞书群' }, { id: 'create-group', label: '创建销售通知播报群' },
         { id: 'test-notify', label: '发送群通知验证卡', disabled: !chatId });
     } else if (id === 'model') {
       fields = [
@@ -383,7 +378,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
         signal.throwIfAborted();
         selectGroup(id, version);
         if (!found.length) groups = [...groups, { chatId: id, name: groupName }];
-        update('bot', 'ok', '已选定销售首响播报群');
+        update('bot', 'ok', '已选定销售通知播报群');
         update('send', 'todo', '点检测读取群状态和权限');
         return { groups };
       }

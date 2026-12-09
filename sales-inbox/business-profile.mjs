@@ -1,5 +1,5 @@
 import { RequestError } from './core/request-error.mjs';
-import { dailyFirstResponseFields, dailyUploadFields } from './daily-upload.mjs';
+import { dailyUploadFields } from './daily-upload.mjs';
 import { businessTimezone } from './business-clock.mjs';
 
 export const qualityCategories = {
@@ -81,7 +81,9 @@ const integer = (value, min, max) => Number.isInteger(value) && value >= min && 
 const time = value => typeof value === 'string' && /^(?:[01]\d|2[0-3]):[0-5]\d$/.test(value);
 const token = value => string(value) && /^[\w-]*$/.test(value);
 const signalKeys = new Set([...Object.values(defaultSignals).flat(), 'interest', 'budget']);
-const dailyColumns = Object.keys({ ...dailyUploadFields, ...dailyFirstResponseFields });
+const dailyColumns = Object.keys(dailyUploadFields);
+const historicalDailyColumns = ['已回复新客户', '平均几分钟回复', '超时没回'];
+const mappedDailyColumns = [...dailyColumns, ...historicalDailyColumns];
 export function validateBusinessProfile(profile) {
   const { companyName, departmentName, timezone, products, knowledge, grading, quality, feishu, automation, daily } = profile ?? {};
   const valid = nonempty(companyName) && nonempty(departmentName) && nonempty(timezone) &&
@@ -102,8 +104,8 @@ export function validateBusinessProfile(profile) {
         ['wecom', 'call'].every(source => integer(row.minPerSource?.[source], 0, 10000));
     }) && object(feishu?.tables) && Object.values(feishu.tables).every(token) &&
     object(feishu.dailyFields) && Object.entries(feishu.dailyFields).every(([key, value]) =>
-      dailyColumns.includes(key) && nonempty(value) && value === value.trim()) &&
-    new Set(dailyColumns.map(name => feishu.dailyFields[name] || name)).size === dailyColumns.length &&
+      mappedDailyColumns.includes(key) && nonempty(value) && value === value.trim()) &&
+    new Set(mappedDailyColumns.map(name => feishu.dailyFields[name] || name)).size === mappedDailyColumns.length &&
     object(feishu.masterFields) && Object.keys(feishu.masterFields).length <= 100 &&
     Object.entries(feishu.masterFields).every(([key, value]) => nonempty(key) && nonempty(value) && value === value.trim()) &&
     new Set(Object.values(feishu.masterFields)).size === Object.keys(feishu.masterFields).length &&

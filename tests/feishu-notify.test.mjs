@@ -4,36 +4,11 @@ import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test from 'node:test';
-import { createNotificationServices } from '../sales-inbox/core/notifications.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import { buildFeishuNoticeCard, createFeishuNotify, feishuNoticeRecipient } from '../sales-inbox/feishu-notify.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
-import { createFeishuCardEvents } from '../sales-inbox/store/feishu-card-events.mjs';
+import { retiredResponseAction } from '../sales-inbox/store/notification-mutes.mjs';
 import { createFeishuCardCallback } from '../sales-inbox/feishu-card-callback.mjs';
-
-test('Feishu confirmation cards switch between WS callbacks and workbench links with live bot status', async t => {
-  const folder = mkdtempSync(join(tmpdir(), 'sales-notify-ws-'));
-  t.after(() => rmSync(folder, { recursive: true, force: true }));
-  let state = 'off', mode = 'ws', legacyCallback;
-  const { notices } = createNotificationServices({
-    folder, readSyncConfig: () => ({ notify: { bot: { mode }, workbenchUrl: 'https://fixture.test', cardCallback: legacyCallback } }),
-    accounts: {}, daily: {}, bot: () => ({ status: () => ({ state }) }),
-  });
-  const button = (type = 'first-response-5') => notices.callbackCard({ type, lead: 'C-1', body: 'fixture' }, { state: 'waiting' })
-    .elements.find(element => element.tag === 'action').actions.find(action => action.text.content === '我已回复');
-  for (const disconnected of ['off', 'connecting', 'backoff', 'disconnected']) {
-    state = disconnected;
-    assert.match(button().url, /^https:\/\/fixture\.test\//);
-    assert.equal(button().value, undefined);
-  }
-  state = 'connected';
-  assert.deepEqual(button().value, { action: 'first-response', customerId: 'C-1' });
-  assert.equal(button().url, undefined);
-  mode = 'https';
-  assert.match(button().url, /^https:\/\/fixture\.test\//);
-  legacyCallback = { enabled: true, encryptKey: 'fixture', verificationToken: 'fixture' };
-  assert.deepEqual(button('assigned').value, { action: 'first-response', customerId: 'C-1' });
-});
 
 const tenantKey = 'tenant-fixture';
 const appId = 'cli_notice';
@@ -90,12 +65,9 @@ test('Feishu sends and patches interactive cards, lists bot groups and resolves 
   assert.deepEqual((await notify.groups()).map(row => row.id), ['oc_first', 'oc_second']);
   const leadId = 'WECOM-example';
   const base = 'https://office.example';
-  const card = buildFeishuNoticeCard({ title: '新客分配', body: '客户样本 · 客户联系', base, leadId, allowReply: true,
-    response: { state: 'unknown', reason: 'possible-reply' } });
+  const card = buildFeishuNoticeCard({ title: '新客分配', body: '客户样本 · 客户联系', base, leadId });
   const links = card.elements.at(-1).actions;
-  assert.equal(links.length, 3);
-  assert.equal(new URL(links[1].url).searchParams.get('firstResponse'), 'confirm');
-  assert.equal(new URL(links[2].url).searchParams.get('firstResponse'), 'match');
+  assert.equal(links.length, 1);
   const message = await notify.send({ type: 'assigned', lead: leadId, batch: 'at', recipient: person.id }, card);
   assert.equal(message, 'om_fixture');
   const send = calls.at(-1);
@@ -104,13 +76,12 @@ test('Feishu sends and patches interactive cards, lists bot groups and resolves 
   assert.equal(send.body.msg_type, 'interactive');
   assert.deepEqual(JSON.parse(send.body.content), card);
   assert.equal(send.body.uuid.length, 48);
-  const replied = buildFeishuNoticeCard({ title: '新客分配', body: '客户样本', base, leadId,
-    response: { state: 'replied', minutes: 2.5, source: 'chat', at: '2026-11-24T12:00:00+08:00' } });
+  const replied = buildFeishuNoticeCard({ title: '更新成功', body: '客户样本', base, leadId, template: 'green' });
   await notify.update(message, replied);
   const update = calls.at(-1);
   assert.equal(update.path.pathname, '/open-apis/im/v1/messages/om_fixture');
   assert.equal(update.method, 'PATCH');
-  assert.equal(JSON.parse(update.body.content).header.title.content, '新客已回复 · 用时 2.5 分钟');
+  assert.equal(JSON.parse(update.body.content).header.title.content, '更新成功');
   assert.equal(JSON.parse(update.body.content).config.update_multi, true);
 });
 
@@ -125,12 +96,11 @@ test('Feishu callback verifies encrypted raw bytes, URL challenge, tenant and it
     return JSON.stringify({ encrypt: Buffer.concat([iv, cipher.update(JSON.stringify(body)), cipher.final()]).toString('base64') });
   };
   const lid = 'WECOM-fixture';
-  const calls = [];
   const handle = createFeishuCardCallback({
     readConfig: () => ({ notify: { cardCallback: { enabled: true, encryptKey, verificationToken } } }), appId: () => appId,
     companyIdentity, directory: { resolvePerson: options => options.feishuUnionId === 'on_union' ? person : undefined },
     receiptFor: mid => mid === 'om_fixture' ? { lead: lid, type: 'assigned', card_app: appId, recipient: person.id } : undefined,
-    confirm: (...args) => calls.push(args), now: () => Number(timestamp) * 1000,
+    confirm: retiredResponseAction, now: () => Number(timestamp) * 1000,
   });
   const data = { schema: '2.0', header: { token: verificationToken, app_id: appId, tenant_key: tenantKey,
     event_type: 'card.action.trigger' }, event: { operator: { tenant_key: tenantKey, open_id: 'ou_in_notify', union_id: 'on_union' },
@@ -146,11 +116,10 @@ test('Feishu callback verifies encrypted raw bytes, URL challenge, tenant and it
   assert.deepEqual(await (await handle(request(challenge, 'unsigned'))).json(), { challenge: 'echo' });
   await assert.rejects(handle(request(encrypt(data), 'bad')), { status: 403 });
   await assert.rejects(handle(request(encrypt(data), 'unsigned')), { status: 403 });
-  assert.equal((await (await handle(request(encrypt(data)))).json()).toast.type, 'success');
+  await assert.rejects(handle(request(encrypt(data))), { status: 410, message: '响应考核已下线' });
   const bad = structuredClone(data);
   bad.event.context.open_message_id = 'om_other';
   await assert.rejects(handle(request(encrypt(bad))), { status: 403 });
-  assert.deepEqual(calls, [[lid, person.id, { intakeOnly: true, fastClick: true }]]);
 });
 
 test('group mentions prefer an app-scoped open ID, safely fall back by unique exact name and refresh cached membership', async () => {
@@ -219,70 +188,4 @@ test('group mentions prefer an app-scoped open ID, safely fall back by unique ex
   notify.invalidateGroupCache();
   assert.equal((await notify.resolveGroupMention('oc_fixture', 'pending')).reason, 'members-unavailable');
   assert.ok(!JSON.stringify(buildFeishuNoticeCard({ title: '提醒', body: '测试', mentions: ['all', 'ou_ok', 'ou_ok'] })).includes('<at id=all>'));
-});
-
-test('verified group event persists across reopen, rolls back failed confirms, and rejects conflicts and other members', async t => {
-  const folder = mkdtempSync(join(tmpdir(), 'feishu-card-events-'));
-  const storage = initializeWorkbench(folder);
-  t.after(() => { storage.close(); rmSync(folder, { recursive: true, force: true }); });
-  const encryptKey = 'card-event-encryption';
-  const verificationToken = 'card-event-verification';
-  const timestamp = '1795741200';
-  const raw = (id, { actor = 'ou_owner', customerId = 'WECOM-fixture', nonce = 'unique' } = {}) => {
-    const body = JSON.stringify({
-      schema: '2.0',
-      header: { event_id: id, token: verificationToken, app_id: appId, tenant_key: tenantKey, event_type: 'card.action.trigger' },
-      event: { token: 'action-token-never-persist', operator: { tenant_key: tenantKey, open_id: actor },
-        action: { value: { action: 'first-response', customerId } }, context: { open_message_id: 'om_group' } },
-    });
-    return new Request('https://sales.example/sales/callback/feishu-card', { body, method: 'POST', headers: {
-      'x-lark-request-timestamp': timestamp, 'x-lark-request-nonce': nonce,
-      'x-lark-signature': createHash('sha256').update(timestamp + nonce + encryptKey).update(body).digest('hex'),
-    } });
-  };
-  let attempts = 0;
-  let fail = true;
-  const output = [];
-  const handle = () => createFeishuCardCallback({
-    readConfig: () => ({ notify: { cardCallback: { enabled: true, encryptKey, verificationToken } } }),
-    directory: { resolvePerson: identity => identity.feishuOpenId === 'ou_owner' ? person :
-      { ...person, id: 'P-other' } },
-    companyIdentity, appId: () => appId, now: () => Number(timestamp) * 1000,
-    processEvent: createFeishuCardEvents(storage, { warn: (...args) => output.push(args.join(' ')) }),
-    receiptFor: () => ({ recipient: 'oc_group', owner_id: person.id, lead: 'WECOM-fixture',
-      type: 'first-response-30', batch: 'takeover-fixture', card_app: appId }),
-    confirm(customer, owner, options) {
-      attempts++;
-      assert.equal(owner, person.id);
-      assert.deepEqual(options, { fastClick: true, batch: 'takeover-fixture' });
-      const confirmations = storage.doc('fixture-confirmations');
-      confirmations.set(customer, (confirmations.get(customer) || 0) + 1);
-      return { state: 'replied' };
-    },
-    cardFor() {
-      if (fail) throw new Error('fixture failure before commit');
-      return { header: { title: 'replied' } };
-    },
-  });
-  storage.open();
-  await assert.rejects(handle()(raw('evt_foreign', { actor: 'ou_other' })), { status: 403 });
-  await assert.rejects(handle()(raw('evt_test')), /before commit/);
-  assert.equal(storage.doc('fixture-confirmations').get('WECOM-fixture'), undefined);
-  assert.equal(storage.read(db => db.prepare('SELECT count(*) AS count FROM feishu_card_events').get().count), 0);
-  fail = false;
-  const committed = await (await handle()(raw('evt_test'))).json();
-  storage.close();
-  storage.open();
-  assert.deepEqual(await (await handle()(raw('evt_test', { nonce: 'retry' }))).json(), committed);
-  await assert.rejects(handle()(raw('evt_test', { customerId: 'WECOM-conflict' })), { status: 409 });
-  assert.equal(storage.doc('fixture-confirmations').get('WECOM-fixture'), 1);
-  assert.equal(attempts, 2);
-  const stored = storage.read(db => db.prepare('SELECT * FROM feishu_card_events').all());
-  assert.equal(stored.length, 1);
-  assert.equal(stored[0].tenant_key, tenantKey);
-  assert.equal(stored[0].app_id, appId);
-  assert.match(stored[0].action_hash, /^[a-f0-9]{64}$/);
-  assert.doesNotMatch(JSON.stringify([stored, output]), /card-event-verification|action-token-never-persist|WECOM-conflict/);
-  assert.equal(output.length, 1);
-  assert.doesNotMatch(output[0], /evt_test|tenant-fixture|cli_notice/);
 });

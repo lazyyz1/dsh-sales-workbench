@@ -1,4 +1,4 @@
-import { createVersionedUpload } from './versioned-upload.mjs';
+import { createVersionedUpload, uploadVersion } from './versioned-upload.mjs';
 import { attachWorkPulseFields } from './work-pulse-bridge/daily-attachments.mjs';
 export { attachWorkPulseFields };
 
@@ -11,17 +11,13 @@ export const dailyUploadFields = {
   今天该跟: 'number', 过期没跟: 'number', 手上SA级客户: 'number',
   数据状态: 'text',
 };
-export const dailyFirstResponseFields = {
-  已回复新客户: 'number', 平均几分钟回复: 'number', 超时没回: 'number',
-};
-
 export class DailyUploadError extends Error {
   constructor(status, message) { super(message); this.status = status; }
 }
 
-export function createDailyUpload({ file, table, url, callFeishu, dateFor, aliasesFor = () => [], firstResponseColumns = true, extrasFor = () => ({}),
+export function createDailyUpload({ file, table, url, callFeishu, dateFor, aliasesFor = () => [], extrasFor = () => ({}),
   preflight, fieldMapping = {}, atDate, attachmentTenant = '' }) {
-  const required = { ...dailyUploadFields, ...(firstResponseColumns && dailyFirstResponseFields) };
+  const required = dailyUploadFields;
   const columns = Object.keys(required);
   const remoteName = name => fieldMapping[name] || name;
   const encode = fields => Object.fromEntries(Object.entries(fields).map(([key, value]) => [remoteName(key), value]));
@@ -86,7 +82,6 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
     let extras;
     try { extras = extrasFor(person, date) || {}; }
     catch (error) { throw new DailyUploadError(error.status === 502 ? 502 : 500, '读取日报补充数据失败，请稍后重试'); }
-    const response = activity.firstResponse || {};
     return {
       同步键: keyFor(person.id, date), 销售: person.name, 日期: atDate ? atDate(date) : date + 'T00:00:00+08:00',
       新加好友: metrics.wechatAdded ?? 0, 跟进客户: activity.followed ?? activity.followEvents ?? 0, 打电话: activity.phoneCustomers ?? 0,
@@ -94,9 +89,6 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
       成交单数: metrics.sales ?? 0, 成交金额: metrics.saleAmount ?? 0, 收款金额: metrics.paymentAmount ?? 0,
       今天该跟: activity.due ?? 0, 过期没跟: activity.overdue ?? 0, 手上SA级客户: extras.pipeline ?? 0,
       数据状态: mode === 'withdrawn' ? '已撤回' : metrics.aiRecognized ? 'AI 识别 ' + metrics.aiRecognized + ' 项，可修改' : '已确认',
-      ...(firstResponseColumns && {
-        已回复新客户: response.replied ?? 0, 平均几分钟回复: response.averageMinutes ?? null, 超时没回: response.overdue ?? 0,
-      }),
     };
   }
 
@@ -113,6 +105,12 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
     matches,
     recoverMatches: (row, fields) => matches({ ...row, fields: { ...row.fields, 同步键: fields.同步键 } }, fields),
   });
+  function visibleReceipt(receipt) {
+    if (!receipt?.confirmedFields) return receipt;
+    const confirmedFields = Object.fromEntries(Object.entries(receipt.confirmedFields)
+      .filter(([name]) => Object.hasOwn(dailyUploadFields, name)));
+    return { ...receipt, confirmedFields };
+  }
   const base = {
     upload(person, date, readReport, { beforeWrite, mode } = {}) {
       return transfer.upload(keyFor(person.id, date), reportFields(person, date, readReport(), mode), { date, beforeWrite, mode,
@@ -121,13 +119,17 @@ export function createDailyUpload({ file, table, url, callFeishu, dateFor, alias
             throw new DailyUploadError(409, '人工定版或撤回已锁定日报');
           }
           if (mode === 'withdrawn' && !remote) throw new DailyUploadError(409, '这一天还没有可撤回的飞书日报');
-        } });
+        } }).then(visibleReceipt);
     },
-    recover: (person, date) => transfer.recover(keyFor(person.id, date)),
-    receipt: (personId, date) => transfer.state(keyFor(personId, date)).receipt,
+    recover: (person, date) => transfer.recover(keyFor(person.id, date)).then(visibleReceipt),
+    receipt: (personId, date) => visibleReceipt(transfer.state(keyFor(personId, date)).receipt),
     status(person, date, report) {
-      const { receipt, syncState, operation } = transfer.state(keyFor(person.id, date), reportFields(person, date, report));
-      return { receipt, syncState, ...(operation?.state === 'unknown' && { operationPending: true,
+      const fields = reportFields(person, date, report);
+      const { receipt, syncState, operation } = transfer.state(keyFor(person.id, date), fields);
+      const visible = visibleReceipt(receipt);
+      const unchanged = syncState === 'updated' && receipt?.confirmedFields &&
+        uploadVersion(visible.confirmedFields) === uploadVersion(fields);
+      return { receipt: visible, syncState: unchanged ? 'synced' : syncState, ...(operation?.state === 'unknown' && { operationPending: true,
         operationExistingRecord: Boolean(operation.recordId), operationMode: operation.mode || null }) };
     },
   };
