@@ -69,17 +69,16 @@ async function load() {
 function renderAlertText(row, memberMap) {
   const who = memberMap.get(row.personId)?.name || '';
   const prefix = who ? who + ' · ' : '';
-  if (row.category === 'sla') return prefix + '客户首响超时' + (row.count ? '（' + row.count + ' 次）' : '');
-  if (row.category === 'collection') return prefix + '企微采集同步待确认';
   if (row.category === 'daily') return prefix + '日报：' + (row.label || '');
   if (row.category === 'quality') return prefix + (qualityLabel[row.riskCategory] || row.label || '行为质检待核对');
   return prefix + (row.label || '');
 }
 
-function renderMembersTable(members) {
+function renderMembersTable(members, department = '') {
   if (!members?.length) return '';
   const hasAttendance = members.some(m => m.attendance && m.attendance !== 'unknown');
   const hasPulse = members.some(m => m.attributes?.['wp.active_seconds'] != null || m.attributes?.['wp.headline']);
+  const useUploadCol = department === 'sales' || members.some(m => m.screenshotUpload != null);
   const pulseLink = m => {
     const ref = m.attributes?.['wp.report_ref'];
     if (typeof ref !== 'string' || !/^[\w-]{1,128}$/.test(ref)) return '';
@@ -92,7 +91,7 @@ function renderMembersTable(members) {
       <thead><tr style="text-align:left;color:#5b626d;border-bottom:1px solid rgba(15,17,21,.08)">
         <th style="padding:8px 6px">成员</th>
         ${hasAttendance ? '<th style="padding:8px 6px">今日考勤</th>' : ''}
-        <th style="padding:8px 6px">采集在线</th>
+        <th style="padding:8px 6px">${useUploadCol ? '截图上传情况' : '采集在线'}</th>
         <th style="padding:8px 6px">业务动态</th>
         ${hasPulse ? '<th style="padding:8px 6px">专注时长</th><th style="padding:8px 6px">工作摘要</th>' : ''}
         <th style="padding:8px 6px">日报</th>
@@ -100,7 +99,7 @@ function renderMembersTable(members) {
       <tbody>${members.map(m => `<tr style="border-bottom:1px solid rgba(15,17,21,.06)">
         <td style="padding:8px 6px;font-weight:500">${esc(m.name)}</td>
         ${hasAttendance ? `<td style="padding:8px 6px">${esc(attendanceLabel[m.attendance] || '未知')}</td>` : ''}
-        <td style="padding:8px 6px">${m.deviceOnline === true ? '在线' : m.deviceOnline === false ? '离线' : '未装助手'}</td>
+        <td style="padding:8px 6px;font-variant-numeric:tabular-nums">${useUploadCol ? (m.screenshotUpload ? `建议上传 ${esc(m.screenshotUpload.suggested ?? 0)} · 本周已传 ${esc(m.screenshotUpload.weekDone ?? 0)}` : '—') : (m.deviceOnline === true ? '在线' : m.deviceOnline === false ? '离线' : '未装助手')}</td>
         <td style="padding:8px 6px;font-variant-numeric:tabular-nums">${m.businessActivity ? `跟进 ${esc(m.businessActivity.followed ?? 0)} · 电话 ${esc(m.businessActivity.phoneCalls ?? 0)} · 新客 ${esc(m.businessActivity.newCustomers ?? 0)}` : '—'}</td>
         ${hasPulse ? `<td style="padding:8px 6px;font-variant-numeric:tabular-nums">${Number.isFinite(m.attributes?.['wp.active_seconds']) ? (m.attributes['wp.active_seconds'] / 3600).toFixed(1) + 'h' : '—'}</td>
         <td style="padding:8px 6px;max-width:32ch;overflow:hidden;white-space:nowrap;text-overflow:ellipsis" title="${esc(m.attributes?.['wp.headline'])}">${esc(m.attributes?.['wp.headline'] || '—')}</td>` : ''}
@@ -226,7 +225,7 @@ function render() {
         ${funnel.map(s => `<div style="display:grid;grid-template-columns:86px 1fr 64px;align-items:center;gap:10px;font-size:13px"><span>${esc(s.label)}</span><div style="height:24px;background:#f3f5f8;border-radius:6px;overflow:hidden"><div style="height:100%;width:${s.value > 0 ? Math.max(6, Math.round(s.value / fMax * 100)) : 0}%;background:#2f66e0"></div></div><strong style="text-align:right;font-variant-numeric:tabular-nums">${esc(s.value)}</strong></div>`).join('')}
       </section>` : ''}
       ${renderAlertsSection(active.alerts, memberMap, '老板关注雷达')}
-      ${renderMembersTable(active.members)}
+      ${renderMembersTable(active.members, active.department)}
       ${active.focus?.length ? `<section style="background:#fff;border:1px solid rgba(15,17,21,.09);border-radius:16px;padding:18px 20px;display:grid;gap:8px">
         <h2 style="margin:0;font-size:15px">S/A 重点客户（${active.focus.length}）</h2>
         ${active.focus.map(f => `<a href="${esc(f.drilldown?.webHref || '/sales/team?customer=' + encodeURIComponent(f.id))}" style="display:flex;justify-content:space-between;padding:8px 10px;border-radius:10px;background:#f8f9fb;color:#0f1115;text-decoration:none;font-size:13px"><span><strong>[${esc(f.grade)}]</strong> ${esc(f.name)}</span><span style="color:#5b626d">${esc(f.nextAt || '待安排')} ↗</span></a>`).join('')}

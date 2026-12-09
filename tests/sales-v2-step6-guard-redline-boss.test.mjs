@@ -14,6 +14,7 @@ import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evide
 import { weComCustomerId, WECOM_DELETE_TRANSFER_SOURCE } from '../sales-inbox/modules/shared/contracts.mjs';
 import { actorContext } from '../sales-inbox/platform/authorization.mjs';
 import { bossSalesPath, salesBoardProjection } from '../sales-inbox/platform/boss-board.mjs';
+import { collectSalesBoardV2Signals } from '../sales-inbox/platform/boss-board-v2-signals.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { createFeishuCardCallback } from '../sales-inbox/feishu-card-callback.mjs';
 import { createFeishuCardEvents } from '../sales-inbox/store/feishu-card-events.mjs';
@@ -257,7 +258,8 @@ test('v2 sales signals append exactly eight metrics and safe alerts to the legac
   const old = salesBoardProjection(args);
   assert.deepEqual(old, salesBoardProjection({ ...args, v2Signals: null }));
   assert.equal('v2Summary' in old, false);
-  assert.equal(old.metrics.length, 10);
+  assert.equal(old.metrics.length, 8);
+  assert.ok(old.metrics.every(row => !row.metricId.startsWith('sales.first_response.')));
   assert.equal(old.metrics.find(row => row.metricId === 'sales.funnel.wechatAdded').value, 7);
   const sensitive = '私人号码13812345678';
   const v2Signals = { newCustomers: 10, deletedByCustomer: 2, p0Urgent: 3, p1Overdue: 4, saPipeline: 5,
@@ -268,7 +270,8 @@ test('v2 sales signals append exactly eight metrics and safe alerts to the legac
   assert.deepEqual({ ...rest, alerts: board.alerts.slice(0, old.alerts.length), metrics: board.metrics.slice(0, old.metrics.length) }, old);
   assert.deepEqual(Object.fromEntries(board.metrics.slice(old.metrics.length).map(row => [row.metricId, row.value])), {
     v2_new_customers: 10, v2_deleted_by_customer: 2, v2_single_delete_rate: 0.2, v2_p0_urgent: 3,
-    v2_p1_overdue: 4, v2_sa_pipeline: 5, v2_redline_open: 1, v2_risky_accounts: 2,
+    v2_p1_overdue: 4, v2_sa_pipeline: 5, v2_upload_suggested: 0, v2_upload_week_done: 0,
+    v2_redline_open: 1, v2_risky_accounts: 2,
   });
   assert.equal(v2Summary.singleDeleteRate, 0.2);
   assert.deepEqual(board.alerts.slice(old.alerts.length).map(row => [row.category, row.severity, row.count]), [
@@ -387,7 +390,10 @@ test('sales host authenticates mobile only on its sales path; provider intersect
     ['won', { stage: 'won', terminalType: 'won', sabcGrade: 'S' }],
   ]) storage.insertCustomer({ id, name: id, owner: { id: seller }, events: [], crmV2 });
   const combined = (await readSalesBoard(onlySeller, boss)).metrics;
-  assert.equal(combined.length, 16);
+  assert.equal(combined.length, 17);
+  assert.equal(combined.some(row => row.metricId === 'v2_risky_accounts'), false);
+  assert.equal(combined.find(row => row.metricId === 'v2_upload_suggested').value, 2);
+  assert.equal(combined.find(row => row.metricId === 'v2_upload_week_done').value, 0);
   assert.ok(combined.every(row => !row.metricId.startsWith('sales.first_response.')));
   createIntakeHostSync({ storage, tenantKey });
   storage.transaction(() => storage.read(db => {
@@ -425,7 +431,7 @@ test('sales host authenticates mobile only on its sales path; provider intersect
   const projected = await readSalesBoard(onlySeller, boss);
   assert.ok(performance.now() - before < 1500, 'sales provider exceeded its 1.5s budget');
   assert.deepEqual(projected.v2Summary, { newCustomers: 2, deletedByCustomer: 1, singleDeleteRate: 0.5,
-    p0Urgent: 1, p1Overdue: 1, saPipeline: 2, riskyAccounts: 1, redlineOpen: 1 });
+    p0Urgent: 1, p1Overdue: 1, saPipeline: 2, uploadSuggested: 2, uploadWeekDone: 0, riskyAccounts: 1, redlineOpen: 1 });
   for (const id of Object.keys(handled)) {
     const item = projected.alerts.find(row => row.id === id);
     assert.deepEqual([item.handled, item.handledAt], [true, query.asOf]);
@@ -798,4 +804,121 @@ test('a failing transactional scan hook rolls back evidence, receipt and queue t
   assert.equal(count, 1);
   for (const table of ['redline_pending_scans', 'evidence_messages', 'confirmed_screenshot_batches'])
     assert.equal(db.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);
+});
+
+test('boss board v2 signals align uploadSuggested, uploadWeekDone across ranges, S/A decay, and accountHealth visibility', async t => {
+  const folder = mkdtempSync(join(tmpdir(), 'boss-v2-signals-'));
+  const storage = initializeWorkbench(folder);
+  const accounts = createSalesAccounts({ storage, companyIdentity: () => ({ tenantKey }) });
+  t.after(() => { storage.close(); rmSync(folder, { recursive: true, force: true }); });
+
+  const loginRep = (openId, userId, name) => {
+    const res = accounts.loginCompanyFeishu({ tenantKey, appId: 'cli_a', openId, name }, { tenantKey }, false);
+    const cookie = res.headers.get('set-cookie').split(';')[0];
+    const session = accounts.teamSession(cookie, 'cli_a', tenantKey);
+    accounts.linkWeCom(session, { corpId, userId, name }, 'verified');
+    return session.person.id;
+  };
+  const sellerA = loginRep('ou_sa', 'wx_sa', '销售甲');
+  const sellerB = loginRep('ou_sb', 'wx_sb', '销售乙');
+
+  // 2026-12-09 (Wednesday) 14:00+08:00; Shanghai Monday 00:00 is 2026-12-07T00:00:00+08:00
+  const nowMs = Date.parse('2026-12-09T14:00:00+08:00');
+  const mondayStartMs = Date.parse('2026-12-07T00:00:00+08:00');
+  const customers = [
+    // AI A-grade customer silent for 15 days -> sabcGradeView decays to B -> excluded from saPipeline; stage=new -> uploadSuggested=false
+    { id: weComCustomerId(corpId, 'ext1'), name: '沉默降级客', owner: { id: sellerA }, wecom: { corpId, externalId: 'ext1' },
+      crmV2: { stage: 'new', sabcGrade: 'A', gradeSource: 'ai', gradeLastCustomerAt: new Date(nowMs - 15 * day).toISOString() }, events: [] },
+    // Manual A grade, stage=contacting, wecom.removed=true -> uploadSuggested=true (matches screenshotUploadStatus), saPipeline=false
+    { id: weComCustomerId(corpId, 'ext2'), name: '删好友活跃客', owner: { id: sellerA }, wecom: { corpId, externalId: 'ext2', removed: true },
+      crmV2: { stage: 'contacting', sabcGrade: 'A', gradeSource: 'manual' }, events: [] },
+    // Manual S grade, stage=contacting, has a confirmed batch this week AND a future-dated batch -> weekDone=1 & saPipeline=1 & uploadSuggested=false
+    { id: weComCustomerId(corpId, 'ext3'), name: '本周加未来批次', owner: { id: sellerA }, wecom: { corpId, externalId: 'ext3' },
+      crmV2: { stage: 'contacting', sabcGrade: 'S', gradeSource: 'manual' }, events: [] },
+    // Terminal won with 2 confirmed batches on Monday -> deduped weekDone=1, uploadSuggested=false, saPipeline=false
+    { id: weComCustomerId(corpId, 'ext4'), name: '已成交本周传', owner: { id: sellerB }, wecom: { corpId, externalId: 'ext4' },
+      crmV2: { stage: 'won', terminalType: 'won', sabcGrade: 'S', gradeSource: 'manual' }, events: [] },
+    // stage=proposal with batch 8 days ago (before Monday & >7d) -> uploadSuggested=true, weekDone=0
+    { id: weComCustomerId(corpId, 'ext5'), name: '上周传需补传', owner: { id: sellerB }, wecom: { corpId, externalId: 'ext5' },
+      crmV2: { stage: 'proposal', sabcGrade: 'B', gradeSource: 'manual' }, events: [] },
+    // Non-master DEMO card must be excluded from all metrics
+    { id: 'DEMO-ignored', name: '演示卡', owner: { id: sellerA }, wecom: { corpId, externalId: 'demo' },
+      crmV2: { stage: 'contacting', sabcGrade: 'S', gradeSource: 'manual' }, events: [] },
+  ];
+  for (const row of customers) storage.insertCustomer(row);
+
+  storage.transaction(() => storage.read(db => {
+    createEvidenceStore(db, { now: () => nowMs });
+    const ins = db.prepare(`INSERT INTO confirmed_screenshot_batches
+      (batch_id, tenant_id, corp_id, customer_id, evidence_ids_json, committed_at, revoked_at) VALUES (?,?,?,?,?,?,?)`);
+    ins.run('b-revoked', tenantKey, corpId, weComCustomerId(corpId, 'ext2'), '[]', mondayStartMs + 3600000, nowMs);
+    ins.run('b-ext3-week', tenantKey, corpId, weComCustomerId(corpId, 'ext3'), '[]', nowMs - 3600000, null);
+    ins.run('b-ext3-future', tenantKey, corpId, weComCustomerId(corpId, 'ext3'), '[]', nowMs + 2 * day, null);
+    ins.run('b-ext4-m1', tenantKey, corpId, weComCustomerId(corpId, 'ext4'), '[]', mondayStartMs + 60000, null);
+    ins.run('b-ext4-m2', tenantKey, corpId, weComCustomerId(corpId, 'ext4'), '[]', mondayStartMs + 120000, null);
+    ins.run('b-ext5-old', tenantKey, corpId, weComCustomerId(corpId, 'ext5'), '[]', nowMs - 8 * day, null);
+    ins.run('b-demo', tenantKey, corpId, 'DEMO-ignored', '[]', nowMs - 1000, null);
+  }));
+
+  for (const dates of [['2026-12-09'], ['2026-12-07', '2026-12-08', '2026-12-09'], ['2026-12-01', '2026-12-09']]) {
+    const signals = collectSalesBoardV2Signals({
+      storage, tenantKey, at: nowMs, dates, allowedPersonIds: null, scoped: () => true, accounts,
+      reviewAllowed: true, canReviewOwner: () => true,
+    });
+    assert.equal(signals.saPipeline, 1);
+    assert.equal(signals.uploadSuggested, 2);
+    assert.equal(signals.uploadWeekDone, 2);
+    assert.equal(signals.accountHealthEnabled, false);
+    assert.deepEqual(signals.uploadByPerson[sellerA], { suggested: 1, weekDone: 1 });
+    assert.deepEqual(signals.uploadByPerson[sellerB], { suggested: 1, weekDone: 1 });
+
+    const board = salesBoardProjection({
+      daily: { aggregate: () => ({ reports: [{ activity: [], preview: { totals: {}, coverage: {} } }], people: [
+        { id: sellerA, name: '销售甲', status: 'active' }, { id: sellerB, name: '销售乙', status: 'active' },
+      ], focus: [] }) },
+      collection: () => [], quality: () => [], scoped: () => true, at: nowMs, dates,
+      profile: { timezone: 'Asia/Shanghai', departmentName: '销售' }, reviewAllowed: false, customerDetails: false, v2Signals: signals,
+    });
+    assert.equal(board.metrics.some(m => m.metricId === 'v2_risky_accounts'), false);
+    assert.equal(board.alerts.some(a => String(a.id).startsWith('v2:account-')), false);
+    assert.equal(board.metrics.find(m => m.metricId === 'v2_upload_suggested').value, 2);
+    assert.equal(board.metrics.find(m => m.metricId === 'v2_upload_week_done').value, 2);
+    assert.deepEqual(board.members.find(m => m.personId === sellerA).screenshotUpload, { suggested: 1, weekDone: 1 });
+  }
+
+  // Healthy account_health row with NULL registered_at enables v2_risky_accounts (value 0)
+  storage.transaction(() => storage.read(db => {
+    createAccountHealthMonitor(db);
+    db.prepare("INSERT INTO account_health(corp_id, userid, status, updated_at) VALUES (?,?, 'healthy', ?)")
+      .run(corpId, 'wx_sa', new Date(nowMs).toISOString());
+  }));
+  const withHealth = collectSalesBoardV2Signals({
+    storage, tenantKey, at: nowMs, dates: ['2026-12-09'], allowedPersonIds: null, scoped: () => true, accounts,
+    reviewAllowed: false, canReviewOwner: () => false,
+  });
+  assert.equal(withHealth.accountHealthEnabled, true);
+  assert.deepEqual(withHealth.riskyAccounts, []);
+
+  // Legacy confirmed_screenshot_batches schema without revoked_at column remains readable
+  const legacyDb = database(t);
+  legacyDb.exec(`
+    CREATE TABLE customers(id TEXT PRIMARY KEY, body TEXT NOT NULL);
+    CREATE TABLE confirmed_screenshot_batches(
+      batch_id TEXT PRIMARY KEY, tenant_id TEXT NOT NULL, corp_id TEXT NOT NULL,
+      customer_id TEXT NOT NULL, evidence_ids_json TEXT NOT NULL, committed_at INTEGER NOT NULL
+    );
+  `);
+  const legCustomer = { id: weComCustomerId(corpId, 'leg1'), name: '旧库客户', owner: { id: 'p1' },
+    wecom: { corpId, externalId: 'leg1' }, crmV2: { stage: 'contacting', sabcGrade: 'S' } };
+  legacyDb.prepare('INSERT INTO customers VALUES (?, ?)').run(legCustomer.id, JSON.stringify(legCustomer));
+  legacyDb.prepare('INSERT INTO confirmed_screenshot_batches VALUES (?,?,?,?,?,?)')
+    .run('b-leg', tenantKey, corpId, legCustomer.id, '[]', nowMs - 1000);
+  const legSignals = collectSalesBoardV2Signals({
+    storage: { readOnly: false, sqlite: true, read: fn => fn(legacyDb), listCustomers: () => [{ body: legCustomer }] },
+    tenantKey, at: nowMs, dates: ['2026-12-09'], allowedPersonIds: null, scoped: () => true,
+    accounts: { members: () => [{ id: 'p1', feishu_tenant: tenantKey, status: 'active', wecomAccounts: [] }] },
+    reviewAllowed: false, canReviewOwner: () => false,
+  });
+  assert.equal(legSignals.uploadWeekDone, 1);
+  assert.equal(legSignals.uploadSuggested, 0);
 });

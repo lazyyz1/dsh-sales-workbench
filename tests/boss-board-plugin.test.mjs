@@ -128,22 +128,21 @@ function makeSalesPayload() {
     watermark: '2026-11-27T07:55:00.000Z',
     coverage: { observed: 2, expected: 2 },
     metrics: [
-      { metricId: 'sales.first_response.average', label: '平均多久回复', value: 5.4, unit: '分钟', sampleSize: 4, definition: '工作时间首响', note: '', tone: 'neutral' },
-      { metricId: 'sales.first_response.median', label: '回复时间中位数', value: 4.0, unit: '分钟', sampleSize: 4, definition: '中位首响', note: '', tone: 'neutral' },
       { metricId: 'sales.newLeads', label: '新增线索', value: 8, unit: '条', sampleSize: 8, definition: '线索', note: '', tone: 'neutral' },
       { metricId: 'sales.funnel.wechatAdded', label: '新加的好友', value: 10, unit: '项', sampleSize: 10, definition: '', note: '', tone: 'neutral' },
       { metricId: 'sales.funnel.communicationConfirmed', label: '有效沟通', value: 6, unit: '项', sampleSize: 6, definition: '', note: '', tone: 'neutral' },
       { metricId: 'sales.funnel.sales', label: '成交', value: 2, unit: '项', sampleSize: 2, definition: '', note: '', tone: 'neutral' },
       { metricId: 'sales.funnel.payments', label: '付款', value: 2, unit: '项', sampleSize: 2, definition: '', note: '', tone: 'neutral' },
       { metricId: 'sales.focus', label: 'S/A 重点客户', value: 1, unit: '位', sampleSize: 1, definition: '', note: '', tone: 'neutral' },
+      { metricId: 'v2_upload_suggested', label: '建议上传截图', value: 3, unit: '位', sampleSize: 3, definition: '建议上传', note: '', tone: 'neutral' },
+      { metricId: 'v2_upload_week_done', label: '本周已上传', value: 2, unit: '位', sampleSize: 2, definition: '本周已上传', note: '', tone: 'neutral' },
     ],
     alerts: [
-      { category: 'sla', personId: people[0].personId, count: 1, label: '首响超时' },
       { id: 'Q-99', category: 'quality', riskCategory: 'over_promise', personId: people[0].personId, label: '承诺说过头', at: '2026-11-27T07:20:00.000Z' },
     ],
     members: [
-      { personId: people[0].personId, name: '周佳玥', attendance: 'unknown', deviceOnline: true, lastSyncAt: '2026-11-27T07:55:00.000Z', businessActivity: { followed: 6, phoneCalls: 2, newCustomers: 3 }, daily: '已上传' },
-      { personId: people[1].personId, name: '李俊恒', attendance: 'unknown', deviceOnline: false, lastSyncAt: '2026-11-27T07:10:00.000Z', businessActivity: { followed: 2, phoneCalls: 0, newCustomers: 1 }, daily: '待确认 1 项' },
+      { personId: people[0].personId, name: '周佳玥', attendance: 'unknown', deviceOnline: true, lastSyncAt: '2026-11-27T07:55:00.000Z', screenshotUpload: { suggested: 2, weekDone: 1 }, businessActivity: { followed: 6, phoneCalls: 2, newCustomers: 3 }, daily: '已上传' },
+      { personId: people[1].personId, name: '李俊恒', attendance: 'unknown', deviceOnline: false, lastSyncAt: '2026-11-27T07:10:00.000Z', screenshotUpload: { suggested: 1, weekDone: 1 }, businessActivity: { followed: 2, phoneCalls: 0, newCustomers: 1 }, daily: '待确认 1 项' },
     ],
     focus: [
       { id: 'WECOM-lead-1', name: '张老师机构', personId: people[0].personId, grade: 'S', nextAt: '2026-11-27' },
@@ -250,6 +249,8 @@ test('standalone boss-board serves sales + HTTP HR, isolates sales failures, and
   assert.equal(salesDept.status, 'ok');
   assert.equal(salesDept.members[0].attendance, 'present');
   assert.equal(salesDept.members[1].attendance, 'late');
+  assert.deepEqual(salesDept.members[0].screenshotUpload, { suggested: 2, weekDone: 1 });
+  assert.deepEqual(salesDept.members[1].screenshotUpload, { suggested: 1, weekDone: 1 });
   assert.equal(salesDept.focus[0].drilldown.harnessHash, '#sales-mine?customer=WECOM-lead-1');
   assert.equal(salesDept.focus[0].drilldown.webHref, '/sales/team?customer=WECOM-lead-1');
   assert.equal(salesDept.alerts.find(a => a.category === 'quality').drilldown.harnessHash, '#sales-mine?quality=Q-99');
@@ -259,8 +260,11 @@ test('standalone boss-board serves sales + HTTP HR, isolates sales failures, and
   assert.equal((await service.handleWeb(root, { isHarnessManager: true })).status, 200);
   assert.equal(hrCalls, hrBeforeRoot + 1);
   const salesOnly = new Request('http://fixture.test/api/boss-board/v1/departments/sales?range=week');
-  const sales = await service.handleWeb(salesOnly, { isHarnessManager: true });
-  assert.equal((await sales.json()).members[1].attendance, 'late');
+  const sales = await (await service.handleWeb(salesOnly, { isHarnessManager: true })).json();
+  assert.equal(sales.members[1].attendance, 'late');
+  assert.deepEqual(sales.members[1].screenshotUpload, { suggested: 1, weekDone: 1 });
+  assert.equal(sales.metrics.find(m => m.metricId === 'v2_upload_suggested').value, 3);
+  assert.equal(sales.metrics.find(m => m.metricId === 'v2_upload_week_done').value, 2);
   assert.equal(hrCalls, hrBeforeRoot + 1);
 
   // 4. Lightweight /departments health endpoint returns status without fanning out

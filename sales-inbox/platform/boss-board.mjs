@@ -4,7 +4,6 @@ import { dateInTimezone, shiftBusinessDate } from '../business-clock.mjs';
 import { reply } from '../core/http.mjs';
 import { qualityCategories } from '../business-profile.mjs';
 import { attendanceStates } from './department-http-provider.mjs';
-import { normalizeCollectorSettings } from '../collector/protocol.mjs';
 
 export const bossBoardPath = '/api/boss-board/v1';
 export const bossSalesPath = bossBoardPath + '/departments/sales';
@@ -111,23 +110,15 @@ const funnel = [
   ['wechatAdded', '新加的好友'], ['communicationConfirmed', '有效沟通'], ['appointmentConfirmed', '预约'],
   ['diagnosisConfirmed', '完成诊断'], ['sales', '成交'], ['payments', '付款'],
 ];
-const minuteValue = value => Math.round(value / 6000) / 10;
-
-export function salesBoardProjection({ daily, radar, collection, circuitAlerts, handledRadar, needsCollector, syncConfig, quality, profile, reviewAllowed, customerDetails, at, dates, scoped, v2Signals = null,
+export function salesBoardProjection({ daily, radar, collection, circuitAlerts, handledRadar, needsCollector, syncConfig: _syncConfig, quality, profile, reviewAllowed, customerDetails, at, dates, scoped, v2Signals = null,
   allowedPersonIds = v2Signals?.allowedPersonIds, allowedAccounts = v2Signals?.allowedAccounts }) {
-  const collectorCfg = normalizeCollectorSettings(syncConfig);
   const { reports, people, focus } = daily.aggregate(dates, scoped);
   const todayKey = dateInTimezone(at, profile.timezone);
   const keyHash = text => createHash('sha256').update(String(text || '')).digest('hex').slice(0, 12);
   const handledMap = (typeof handledRadar === 'function' ? handledRadar() : handledRadar) || {};
-  const samples = reports.flatMap(row => row.firstResponseSamples).sort((a, b) => a - b);
-  const n = samples.length;
   const sum = (get, rows = reports) => rows.reduce((total, row) => total + (get(row) || 0), 0);
   const metric = (metricId, label, value, unit, sampleSize, definition, note = '', tone = 'neutral') =>
     ({ metricId, label, value, unit, sampleSize, definition, note, tone });
-  const mid = Math.floor(n / 2);
-  const average = n ? minuteValue(samples.reduce((total, ms) => total + ms, 0) / n) : null;
-  const median = n ? minuteValue(n % 2 ? samples[mid] : (samples[mid - 1] + samples[mid]) / 2) : null;
   const collected = new Map(collection().filter(row => scoped(row.ownerId)).map(row => [row.ownerId, row]));
   const latest = reports.at(-1);
   // 已离职的人不再出现在看板的人员、提醒和同步统计里
@@ -153,10 +144,6 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
     const heartbeat = source?.lastHeartbeatAt;
     const online = source?.paired === false ? false :
       Number.isFinite(heartbeat) ? at - heartbeat <= Math.max(source.interval || 10, 1) * 2 * 60000 : null;
-    const overdue = sum(row => row.firstResponse?.overdue, window);
-    if (overdue && collectorCfg.firstResponseAlerts) alerts.push({ id: 'radar:sla:' + person.id + ':' + todayKey + ':' + overdue,
-      category: 'customer', severity: 'danger', personId: person.id, count: overdue,
-      label: clip(person.name + ' 有 ' + overdue + ' 位新客户首响超时'), drilldown: { target: 'sales.first-response' } });
     const late = today?.overdue || 0;
     if (late) alerts.push({ id: 'radar:late:' + person.id + ':' + todayKey + ':' + late,
       category: 'people', severity: 'warning', personId: person.id, count: late,
@@ -168,8 +155,10 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
     } else if (!source && person.status === 'active' && (!needsCollector || needsCollector(person.id))) {
       brokenSync.push(person.name + '（还没装同步助手）');
     }
+    const uploadStats = v2Signals?.uploadByPerson ? (v2Signals.uploadByPerson[person.id] ?? { suggested: 0, weekDone: 0 }) : null;
     return { personId: person.id, name: person.name, attendance: 'unknown', deviceOnline: online, lastSyncAt: iso(source?.lastSuccessAt),
       circuitOpen: Boolean(source?.circuitOpen), freshness: source?.freshness || null,
+      ...(uploadStats && { screenshotUpload: uploadStats }),
       businessActivity: { followed: sum(row => row.followed, window), phoneCalls: sum(row => row.phoneCalls, window),
         newCustomers: sum(row => row.newCustomers, window) }, daily: today?.dailyStatus || '今天没业务' };
   });
@@ -216,8 +205,6 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
     return metric(metricId, label, value, key === 'newLeads' ? '条' : '项', value, definition, note, missing ? 'warning' : 'neutral');
   };
   const metrics = [
-    metric('sales.first_response.average', '平均多久回复', average, '分钟', n, '工作时间内，从客户发来消息到第一次回复，平均用了几分钟'),
-    metric('sales.first_response.median', '回复时间中位数', median, '分钟', n, '一半的客户在这个时间内得到了回复'),
     funnelMetric('newLeads', '新增线索', 'sales.newLeads'),
     ...funnel.map(([key, label]) => funnelMetric(key, label)),
     metric('sales.focus', 'S/A 重点客户', focus.length, '位', focus.length, '按现在的等级算（包括还没确认的）'),
@@ -245,35 +232,46 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
       row.status === 'open' && row.ownerId && (!persons || persons.has(row.ownerId)) && scoped(row.ownerId)) : [];
     const health = v2Signals.accountHealth;
     const riskAccounts = Array.isArray(v2Signals.riskyAccounts) ? v2Signals.riskyAccounts : health?.riskAccounts ?? v2Signals.riskAccounts;
-    const healthAlerts = (riskAccounts ?? health?.alerts ?? []).filter(row =>
-      (riskAccounts || row.status === 'warning' || row.status === 'danger') && row.personId && inScope(row));
+    const hasInjectedHealth = health != null || (Array.isArray(v2Signals.riskyAccounts) && v2Signals.riskyAccounts.length > 0);
+    const accountHealthEnabled = v2Signals.accountHealthEnabled ?? hasInjectedHealth;
+    const healthAlerts = accountHealthEnabled ? (riskAccounts ?? health?.alerts ?? []).filter(row =>
+      (riskAccounts || row.status === 'warning' || row.status === 'danger') && row.personId && inScope(row)) : [];
     const added = total('newCustomers');
     const deleted = total('deletedByCustomer');
+    const uploadSuggested = total('uploadSuggested');
+    const uploadWeekDone = total('uploadWeekDone');
     v2Summary = { newCustomers: added, deletedByCustomer: deleted, singleDeleteRate: added ? deleted / added : null,
       p0Urgent: total('p0Urgent'), p1Overdue: total('p1Overdue'), saPipeline: total('saPipeline'),
+      uploadSuggested, uploadWeekDone,
       redlineOpen: !reviewAllowed ? 0 : v2Signals.redlineAlerts ? redlines.length : total('redlineOpen'),
-      riskyAccounts: riskAccounts || health?.alerts ? healthAlerts.length : total('riskyAccounts', health?.riskyAccounts) };
+      ...(accountHealthEnabled && {
+        riskyAccounts: riskAccounts || health?.alerts ? healthAlerts.length : total('riskyAccounts', health?.riskyAccounts),
+      }) };
     const rows = [
-      ['v2_new_customers', '新增客户', added, '位'],
-      ['v2_deleted_by_customer', '客户单删数', deleted, '位'],
-      ['v2_single_delete_rate', '客户单删率', v2Summary.singleDeleteRate, '比例'],
-      ['v2_p0_urgent', '需要立即联系', v2Summary.p0Urgent, '位'],
-      ['v2_p1_overdue', '逾期跟进', v2Summary.p1Overdue, '位'],
-      ['v2_sa_pipeline', '跟进中 S/A 客户', v2Summary.saPipeline, '位'],
-      ['v2_redline_open', '待处置红线', v2Summary.redlineOpen, '条'],
-      ['v2_risky_accounts', '风险企微账号', v2Summary.riskyAccounts, '个'],
+      ['v2_new_customers', '新增客户', added, '位', '新增客户'],
+      ['v2_deleted_by_customer', '客户单删数', deleted, '位', '客户单删数'],
+      ['v2_single_delete_rate', '客户单删率', v2Summary.singleDeleteRate, '比例', '客户单删数 / 同期新增客户数'],
+      ['v2_p0_urgent', '需要立即联系', v2Summary.p0Urgent, '位', '需要立即联系'],
+      ['v2_p1_overdue', '逾期跟进', v2Summary.p1Overdue, '位', '逾期跟进'],
+      ['v2_sa_pipeline', '跟进中 S/A 客户', v2Summary.saPipeline, '位', '按展示口径计算的活跃未结案 S/A 客户'],
+      ['v2_upload_suggested', '建议上传截图', v2Summary.uploadSuggested, '位', '负责销售名下活跃阶段或 S/A 级、未结案且近 7 天未确认上传截图的客户'],
+      ['v2_upload_week_done', '本周已上传', v2Summary.uploadWeekDone, '位', '本周（上海时间周一 0 点起）已确认入档截图的客户数'],
+      ['v2_redline_open', '待处置红线', v2Summary.redlineOpen, '条', '待处置红线'],
+      ...(accountHealthEnabled ? [['v2_risky_accounts', '风险企微账号', v2Summary.riskyAccounts, '个', '风险企微账号']] : []),
     ];
-    for (const [id, label, value, unit] of rows) {
+    for (const [id, label, value, unit, desc] of rows) {
       const rate = id === 'v2_single_delete_rate';
-      metrics.push(metric(id, label, value, unit, rate ? added : value, rate ? '客户单删数 / 同期新增客户数' : label));
+      metrics.push(metric(id, label, value, unit, rate ? added : value, desc));
     }
     function signalAlert(kind, category, severity, amount, label) {
       if (amount) alerts.push({ id: 'v2:' + kind + ':' + todayKey, category, severity, count: amount, label });
     }
     signalAlert('redline', 'quality', 'danger', redlines.filter(row => row.level === 'P0').length, 'P0 红线待处置');
-    for (const severity of ['warning', 'danger']) {
-      signalAlert('account-' + severity, 'system', severity,
-        healthAlerts.filter(row => row.status === severity).length, '企微账号健康度告警');
+    if (accountHealthEnabled) {
+      for (const severity of ['warning', 'danger']) {
+        signalAlert('account-' + severity, 'system', severity,
+          healthAlerts.filter(row => row.status === severity).length, '企微账号健康度告警');
+      }
     }
     signalAlert('overdue', 'people', 'warning', v2Summary.p1Overdue, '客户跟进已逾期');
   }

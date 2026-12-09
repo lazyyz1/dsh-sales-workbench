@@ -38,10 +38,6 @@ const targets = new Map([
     department: 'sales',
     build: () => ({ webHref: '/sales/team#sales-team', harnessHash: '#sales-team' }),
   }],
-  ['sales.first-response', {
-    department: 'sales',
-    build: () => ({ webHref: '/sales/team#sales-mine', harnessHash: '#sales-mine' }),
-  }],
   ['sales.device', {
     department: 'sales',
     build: () => ({ webHref: '/sales/team?collector=1', harnessHash: '#sales-settings' }),
