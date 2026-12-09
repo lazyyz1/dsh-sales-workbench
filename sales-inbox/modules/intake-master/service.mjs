@@ -120,7 +120,9 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
       if (!allowPendingProfile) throw error;
       profile = { needsEnrichment: true, hasDepartmentRouting: usesDepartmentRouting(corp) };
     }
-    return { ...profile, remark: follow?.remark, customerName: detail?.name, enteredAt, addWay: follow?.add_way, stateCode: follow?.state || detail?.state };
+    const channelsNickname = typeof follow?.wechat_channels?.nickname === 'string' ? follow.wechat_channels.nickname.trim() : '';
+    const stateCode = follow?.state || detail?.state || (channelsNickname ? '视频号:' + channelsNickname : undefined);
+    return { ...profile, remark: follow?.remark, customerName: detail?.name, enteredAt, addWay: follow?.add_way, stateCode };
   }
 
   async function handleWeComCallback(request, pathCorpId) {
@@ -164,9 +166,19 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
     const directory = await api.get('/externalcontact/get_follow_user_list');
     if (!Array.isArray(directory.follow_user) || !directory.follow_user.every(validWeComId)) throw new Error('企微成员列表不完整');
     const seen = new Set();
+    const skippedUsers = new Set();
     const additions = [];
     for (const user of new Set(directory.follow_user)) {
-      const list = await api.get('/externalcontact/list', { userid: user });
+      let list;
+      try { list = await api.get('/externalcontact/list', { userid: user }); }
+      catch (error) {
+        if (Number(error?.code) === 84061) {
+          skippedUsers.add(user);
+          logger.warn?.('企微成员缺少客户联系权限或无外部联系人（84061），本轮跳过', corpId, user);
+          continue;
+        }
+        throw error;
+      }
       // WeCom can omit the repeated external_userid field for an empty list.
       const ids = list.external_userid === undefined ? [] : list.external_userid;
       if (!Array.isArray(ids) || !ids.every(validWeComId) || list.next_cursor) throw new Error('企微客户列表不完整');
@@ -181,8 +193,8 @@ export function createIntakeMasterService({ dataDir = 'data', dbFile = join(data
           type: 'added', corpId, externalId, followUserId: user, occurredAt: prev ? now() : details.enteredAt });
       }
     }
-    store.finishScan(corpId, start, seen, additions);
-    return { observed: seen.size };
+    store.finishScan(corpId, start, seen, additions, skippedUsers);
+    return { observed: seen.size, skippedUsers: [...skippedUsers] };
   }
   async function enrich(corpId) {
     const rows = store.pendingEnrichment(corpId);

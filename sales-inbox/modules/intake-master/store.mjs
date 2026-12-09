@@ -37,6 +37,10 @@ const losses = new Map([
   ['deleted_by_staff', ['deleted_by_staff', 'staff']],
   ['transfer_deleted', ['transferred', 'transfer']],
 ]);
+// WeCom internal transfer/share add_ways (201: 内部成员共享, 202: 管理员/负责人分配 / 在职或离职继承)
+// still sync to Bitable, but must not spam new-lead group_notice alerts.
+export const INTERNAL_TRANSFER_ADD_WAYS = new Set([201, 202]);
+const isInternalTransfer = addWay => INTERNAL_TRANSFER_ADD_WAYS.has(Number(addWay));
 
 function checkIds(...ids) {
   if (!ids.every(validWeComId)) throw new TypeError('Invalid WeCom identifier');
@@ -161,7 +165,8 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
         queue('bitable_update', tableKey, restoredObservation ? [eventKey, randomUUID()] : [eventKey]);
       }
     }
-    if (added && !restoredObservation && Date.parse(event.enteredAt || event.occurredAt) >= Date.parse(corp.cutoff_at)) {
+    if (added && !restoredObservation && !isInternalTransfer(facts.addWay) &&
+        Date.parse(event.enteredAt || event.occurredAt) >= Date.parse(corp.cutoff_at)) {
       const imported = sql(`SELECT op_key,payload_json FROM publish_receipts WHERE corp_id=? AND external_userid=? AND kind='group_notice'
         AND (json_extract(payload_json,'$.handoff')=1 OR json_extract(payload_json,'$.text') IS NOT NULL)
         AND coalesce(json_extract(payload_json,'$.followUserId'),?)=?
@@ -359,7 +364,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     if (!notice) return enqueuePublishes(corp, profile, facts, false, true);
     if (notice.first_attempt_at !== null || !['pending','sending'].includes(notice.status)) return;
     const chat = chatFor(corp, profile.followUserId, profile.deptName);
-    if (!chat || Date.parse(profile.enteredAt) < Date.parse(corp.cutoff_at)) {
+    if (!chat || isInternalTransfer(facts.addWay) || Date.parse(profile.enteredAt) < Date.parse(corp.cutoff_at)) {
       sql('DELETE FROM publish_receipts WHERE op_key=?').run(notice.op_key);
       return;
     }
@@ -387,7 +392,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
   }
 
   // A callback accepted while a scan was in flight wins over that scan's snapshot.
-  function finishScan(corpId, startCursor, seen, additions) {
+  function finishScan(corpId, startCursor, seen, additions, skippedUsers = new Set()) {
     return immediate(db, () => {
       const changed = new Set(sql('SELECT external_userid,follow_userid FROM intake_events WHERE corp_id=? AND seq>?')
         .all(corpId, startCursor).map(r => relationKey(corpId, r.external_userid, r.follow_userid)));
@@ -410,7 +415,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
       const rows = sql("SELECT * FROM intake_ledger WHERE corp_id=? AND friend_status='active'").all(corpId);
       for (const r of rows) {
         const key = relationKey(corpId, r.external_userid, r.follow_userid);
-        if (changed.has(key) || seen.has(key)) delete counts[key];
+        if (changed.has(key) || seen.has(key) || skippedUsers.has(r.follow_userid)) delete counts[key];
         else if (counts[key]) {
           record({ eventKey: key, corpId, externalId: r.external_userid, followUserId: r.follow_userid,
             type: 'unknown_missing', occurredAt: now() });
@@ -474,6 +479,10 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
   function deferReceipt(key, generation, reason, delayMs = 10_000) {
     return sql("UPDATE publish_receipts SET status='pending',last_error=?,next_attempt_at=?,updated_at=?" + leaseFilter)
       .run(String(reason).slice(0, 500), now() + delayMs, iso(now()), key, generation).changes > 0;
+  }
+  function cancelReceipt(key, generation, reason) {
+    return sql("UPDATE publish_receipts SET status='cancelled',awaiting_enrichment=0,last_error=?,updated_at=?" + leaseFilter + ' AND first_attempt_at IS NULL')
+      .run(String(reason).slice(0, 500), iso(now()), key, generation).changes > 0;
   }
   function reconcileCard(row) {
     const state = customerState(row.corp_id, row.external_userid);
@@ -594,7 +603,7 @@ export function createIntakeStore(db, { now = Date.now } = {}) {
     exportNoticeReceipts: () => sql(noticeReceipts + ' AND awaiting_enrichment=0 ORDER BY rowid').all().map(noticeReceipt),
     setPublisherOwner, isM1UniquePublisher: (id, target) => hasPublisherAuthority(db, id, target), handoffNoticeReceipt, upsertCorp, getCorp, listCorps, getDefaultCorp: () => sql("SELECT * FROM wecom_corps WHERE status='active' ORDER BY rowid LIMIT 1").get(),
     getInstanceEpoch, getRelation, watermark, finishScan, listEventsSince, listEventsAfter: listEventsSince, claimDuePublishes,
-    claimNextReceipt: at => claimDuePublishes(1, at)[0], markAttemptStarted, markPublished, markNeedsReview, deferReceipt, markRetry,
+    claimNextReceipt: at => claimDuePublishes(1, at)[0], markAttemptStarted, markPublished, markNeedsReview, deferReceipt, cancelReceipt, markRetry,
     ownsLease: (key, generation) => Boolean(sql('SELECT 1 FROM publish_receipts' + leaseFilter).get(key, generation)),
     pendingEnrichment: corpId => sql(`SELECT * FROM intake_ledger WHERE corp_id=? AND friend_status='active'
       AND needs_enrichment=1 ORDER BY updated_at,external_userid,follow_userid LIMIT 200`).all(corpId),

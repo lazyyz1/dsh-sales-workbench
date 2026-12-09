@@ -17,10 +17,12 @@ export function wecomRejectedIp(message) {
 }
 export function matchingClues(contact, follow) {
   const state = typeof follow.state === 'string' && follow.state.trim();
+  const channelsNickname = typeof follow.wechat_channels?.nickname === 'string' && follow.wechat_channels.nickname.trim();
   return {
     name: contact.name, corpName: contact.corpName, remark: follow.remark, description: follow.description,
     remark_corp_name: follow.remark_corp_name, remark_mobiles: follow.remark_mobiles, createtime: Number(follow.createtime) || null,
     ...(state && { state }),
+    ...(channelsNickname && { wechatChannels: { nickname: channelsNickname, ...(follow.wechat_channels?.source != null && { source: follow.wechat_channels.source }) } }),
   };
 }
 
