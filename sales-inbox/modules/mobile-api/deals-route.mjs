@@ -23,9 +23,10 @@ export function createDealRegistration({ storage, command, card, now }) {
     return storage.transaction(() => {
       const row = storage.getCustomer(id);
       authorize(row?.body);
-      fields(body, ['version', 'requestId', 'amount', 'paid', 'date', 'product']);
+      fields(body, ['version', 'requestId', 'amount', 'paid', 'date', 'product', 'suggestionSignature']);
       if (!Number.isSafeInteger(body.version) || body.version < 0 || typeof body.requestId !== 'string' ||
           !/^[A-Za-z0-9_-]{1,128}$/.test(body.requestId)) throw invalid();
+      if (body.suggestionSignature !== undefined && typeof body.suggestionSignature !== 'string') throw invalid();
       const key = JSON.stringify([id, body.requestId]);
       const saved = receipts.get(key);
       if (!saved && body.version !== row.version) return versionConflict(row.version);
@@ -44,9 +45,19 @@ export function createDealRegistration({ storage, command, card, now }) {
         if (!(error instanceof RequestError)) throw error;
         throw new RequestError(error.status, error.message, { code: error.status === 400 ? 'INVALID_ARGUMENT' : 'DEAL_REQUEST_CONFLICT' });
       }
-      const updated = command.syncRegisteredDeal({ id, expectedVersion: body.version, authorize });
+      const signature = body.suggestionSignature;
+      const suggestionResolved = Boolean(signature && signature === row.body.crmV2?.aiPendingSuggestion?.signature);
+      let version = body.version;
+      if (suggestionResolved) {
+        ({ version } = command.resolveSuggestion({ id, expectedVersion: version, authorize,
+          actor: { id: identity.actor.realActorId, name: identity.person.name }, signature, decision: 'accept', dealId: deal.id }));
+      }
+      // A confirmed deal is authoritative even when the accepted suggestion concerned another stage.
+      const updated = suggestionResolved && row.body.crmV2.aiPendingSuggestion.type === 'won'
+        ? storage.getCustomer(id)
+        : command.syncRegisteredDeal({ id, expectedVersion: version, authorize, legacyDealId: signature === undefined ? deal.id : undefined });
       const { amount, paid, date, product } = deal;
-      const result = { deal: { id: deal.id, amount, paid, date, product }, version: updated.version, customer: card(updated.body) };
+      const result = { deal: { id: deal.id, amount, paid, date, product }, version: updated.version, customer: card(updated.body), suggestionResolved };
       receipts.set(key, result);
       return reply(200, result);
     });

@@ -719,8 +719,8 @@ test('Feishu OAuth rejects wrong and expired state and issues the same account s
     assert.equal((await post('feishu-poll', flow.cookie)).status, 410);
     const cookie = sessionCookie(login.headers['set-cookie'].find(item => item.startsWith('sales_workbench=')));
     const customers = await request(plugin.origin, '/sales/team-api/customers', { headers: { cookie } });
-    assert.equal(customers.status, 409);
-    assert.equal(JSON.parse(customers.text).error, '请先绑定企业微信');
+    assert.equal(customers.status, 200);
+    assert.equal(JSON.parse(customers.text).person.id, person.id);
     const wecom = await request(gateway.origin, '/sales/team-api/wecom-status', { headers: { cookie } });
     assert.equal(wecom.status, 200);
     assert.equal(JSON.parse(wecom.text).linked, false);

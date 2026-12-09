@@ -3,7 +3,6 @@ import { actorContext, can } from '../../core/authorization.mjs';
 import { feishuAuthorization, feishuUserInfo } from '../../core/feishu-oauth.mjs';
 import { readBody, reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
-import { rateLimit } from '../../core/trusted-web.mjs';
 import { MOBILE_BEARER_PATTERN } from '../shared/contracts.mjs';
 import { createMobileSessions } from './mobile-sessions.mjs';
 import { createOneTime, mobileExchangeLocation, safeMobileNext } from './one-time.mjs';
@@ -26,8 +25,12 @@ function bearer(request) {
   return authorization.slice(7);
 }
 
-export function mobileAuth(request, { sessions, sessionKind, companyIdentity, ownerTenantFor }) {
+export function mobileAuth(request, { sessions, sessionKind, wecomRequired, companyIdentity, ownerTenantFor }) {
   const current = sessions.verify(bearer(request));
+  if (wecomRequired && !current.session.bindingId &&
+      !current.person.wecomAccounts?.some(row => row.bindingStatus === 'verified')) {
+    throw new RequestError(409, '请先绑定企业微信工作账号', { code: 'WECOM_BINDING_REQUIRED' });
+  }
   if (sessionKind !== undefined && current.session.sessionKind !== sessionKind) {
     throw new RequestError(403, '当前登录方式没有该入口权限', { code: 'MOBILE_SESSION_KIND_FORBIDDEN' });
   }
@@ -47,12 +50,13 @@ function readNamedCookie(request, name) {
   return cookies.length === 1 ? cookies[0].slice(name.length + 1) : '';
 }
 
-export function failure(status, code) {
+export function failure(status, code, workbench = false) {
   const showCode = code === 'WECOM_AGENT_CHANGED' || code === 'SANDBOX_BLOCKED' ||
     (status === 409 && typeof code === 'string' && /^[A-Z][A-Z0-9_]{0,63}$/.test(code));
   const detail = showCode ? '<p>' + code + '</p>' : '';
   const response = reply(status, '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><title>手机登录</title>' +
-    '<p>未能完成手机登录。请返回工作台重新发起授权。</p>' + detail + '</html>', 'text/html; charset=utf-8');
+    (workbench ? '<p>未能进入手机工作台。请联系管理员核对岗位授权。</p><a href="/sales/m/login?logged_out=1">退出登录流程</a>' :
+      '<p>未能完成手机登录。请返回工作台重新发起授权。</p>') + detail + '</html>', 'text/html; charset=utf-8');
   response.headers.set('content-security-policy', "default-src 'none'; base-uri 'none'; frame-ancestors 'none'");
   return response;
 }
@@ -69,30 +73,27 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
   const callback = callbackUrl(settings?.mobileRedirect);
   const app = () => getApp?.() || { id: settings?.appId, secret: settings?.appSecret };
   const flows = new Map();
-  const pcIssueAllowed = rateLimit(now, { limit: 30, capacity: 2048, duration: 3600_000 });
+  function salesBinding(person) {
+    if (!accounts.officeRolesFor(person).sales) return null;
+    const rows = person.wecomAccounts.filter(row => row.status === 'active' && row.bindingStatus === 'verified');
+    if (rows.length <= 1) return rows[0];
+    const primary = rows.find(row => row.primary && row.corpId === person.wecom_corp_id && row.userId === person.wecom_user_id);
+    if (!primary) throw new RequestError(409, '请先选择主企业微信工作账号', { code: 'WECOM_BINDING_AMBIGUOUS' });
+    return primary;
+  }
 
-  function issuePcSession(teamSession) {
+  function issuePcSession(teamSession, parentToken) {
     return storage.transaction(() => {
       const personId = accounts.currentSession(teamSession);
       const person = accounts.directory.get(personId);
       if (person.sales_removed || (teamSession.salesEpoch ?? 0) !== person.sales_epoch) {
         throw new RequestError(403, '销售岗位授权已变化', { code: 'MOBILE_SALES_REVOKED' });
       }
-      const verified = storage.read(db => db.prepare(`SELECT id AS bindingId, corp_id AS corpId, user_id AS userId, is_primary
-        FROM employee_wecom_accounts WHERE employee_id=? AND status='active' AND binding_status='verified'`).all(personId));
-      let binding;
-      if (verified.length && accounts.officeRolesFor(person).sales) {
-        binding = verified.length === 1 ? verified[0] : verified.find(row =>
-          row.is_primary && row.corpId === person.wecom_corp_id && row.userId === person.wecom_user_id);
-        if (!binding) throw new RequestError(409, '请先选择主企业微信工作账号', { code: 'WECOM_BINDING_AMBIGUOUS' });
-      } else if (!can(actorContext(personId, accounts.boardRolesFor(person)), 'sales:board:read')) {
-        if (verified.length) sessions.requireSalesRole(person);
-        throw new RequestError(409, '请先绑定企业微信工作账号', { code: 'WECOM_BINDING_REQUIRED' });
-      }
-      if (!pcIssueAllowed(personId)) throw new RequestError(429, '签发过于频繁，请稍后重试', { code: 'RATE_LIMITED' });
-      const sessionKind = binding ? 'sales_wecom' : 'boss_feishu';
-      return { ...sessions.issue(personId, { sessionKind, bindingId: binding?.bindingId, corpId: binding?.corpId,
-        userId: binding?.userId, origin: 'pc', pcSessionKey: teamSession.key }), sessionKind };
+      const binding = salesBinding(person);
+      const board = !teamSession.salesView && can(actorContext(personId, accounts.boardRolesFor(person)), 'sales:board:read');
+      const sessionKind = binding ? 'sales_wecom' : board ? 'boss_feishu' : 'sales_pc';
+      return { ...sessions.issue(personId, { sessionKind, corpId: binding?.corpId,
+        userId: binding?.userId, origin: 'pc', pcSessionKey: teamSession.key, parentToken, salesView: teamSession.salesView }), sessionKind };
     });
   }
   function discard(key) {
@@ -105,7 +106,7 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
     const tenant = companyIdentity()?.tenantKey;
     if (!callback || !tenant || !credentials.id || !credentials.secret || storage.readOnly) return failure(503);
     const purpose = url.searchParams.get('purpose');
-    if (url.searchParams.getAll('purpose').length !== 1 || !['boss', 'bind'].includes(purpose)) return failure(400);
+    if (url.searchParams.getAll('purpose').length !== 1 || !['boss', 'bind', 'workbench'].includes(purpose)) return failure(400);
     if (purpose === 'bind' && url.searchParams.getAll('ticket').length !== 1) return failure(401);
     const ticket = purpose === 'bind' ? url.searchParams.get('ticket') : null;
     const bindGuard = purpose === 'bind' ? readNamedCookie(request, bindCookie) : null;
@@ -145,21 +146,29 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
       if (data?.tenant_key !== flow.tenant || !/^ou_[A-Za-z0-9_-]+$/.test(data.open_id || '')) throw new RequestError(403, '飞书身份无效');
       const identity = { appId: flow.appId, tenantKey: flow.tenant, openId: data.open_id, unionId: data.union_id,
         userId: data.user_id, name: data.name };
+      let destination = flow.next;
       const exchangeCode = storage.transaction(() => {
         if (flows.get(key) !== flow || now() >= flow.until) throw new RequestError(410, '流程已过期');
         const company = companyIdentity();
         if (app().id !== flow.appId || company?.tenantKey !== flow.tenant) throw new RequestError(403, '公司身份已变化');
         const person = accounts.identifyCompanyFeishu(identity, company, flow.epoch, { mobile: true });
         if (person?.status !== 'active' || person.sales_removed) throw new RequestError(403, '员工授权已变化');
+        if (flow.purpose === 'workbench') {
+          const binding = salesBinding(person);
+          if (binding) return once.issueExchangeCode({ personId: person.id, sessionKind: 'sales_wecom', corpId: binding.corpId, userId: binding.userId, next: destination });
+          const path = new URL(destination, callback).pathname;
+          destination = path === '/sales/m/' ? destination : '/sales/m/?notice=boss-only';
+          return once.issueExchangeCode({ personId: person.id, sessionKind: 'boss_feishu', next: destination });
+        }
         if (flow.purpose === 'boss') return once.issueExchangeCode({ personId: person.id, sessionKind: 'boss_feishu', next: flow.next });
         sessions.requireSalesRole(person);
         const { corpId, userId, next } = once.consumeBindTicket(flow.ticket, flow.bindGuard);
         accounts.directory.bind(person.id, { corpId, userId }, { bindingStatus: 'verified' });
         return once.issueExchangeCode({ personId: person.id, sessionKind: 'sales_wecom', corpId, userId, next });
       });
-      response = redirect(303, mobileExchangeLocation(flow.next, exchangeCode));
+      response = redirect(303, mobileExchangeLocation(destination, exchangeCode));
     } catch (error) {
-      response = failure(error instanceof RequestError ? error.status : 500);
+      response = failure(error instanceof RequestError ? error.status : 500, error.code, flow.purpose === 'workbench');
     } finally { discard(key); }
     response.headers.append('set-cookie', flowHeader('', 0, url.protocol === 'https:'));
     if (flow.purpose === 'bind') response.headers.append('set-cookie', flowHeader('', 0, url.protocol === 'https:', bindCookie));
@@ -187,6 +196,6 @@ export function createMobileAuthRoutes({ storage, accounts, companyIdentity, set
   return { handlers: [...paths.keys()].map(path => [path, handle]), issuePcSession,
     startWecomFlow: once.startWecomFlow, consumeWecomFlow: once.consumeWecomFlow,
     issueExchangeCode: once.issueExchangeCode, issueBindTicket: once.issueBindTicket,
-    mobileAuth: (request, { sessionKind } = {}) => mobileAuth(request, { sessions, sessionKind, companyIdentity,
+    mobileAuth: (request, options = {}) => mobileAuth(request, { ...options, sessions, companyIdentity,
       ownerTenantFor: id => accounts.directory?.get(id)?.feishu_tenant }) };
 }

@@ -229,11 +229,9 @@ test('createOfficeGateway enforces Feishu login, routes users to isolated instan
     assert.equal((await open(old, { cookie: 'tok-alice' })).headers.get('location'), canonical);
     assert.equal((await open(old, { cookie: 'tok-hr' })).status, 403);
     assert.equal((await open('/sales/team', { destination: 'iframe' })).status, 401);
-    assert.equal((await open('/sales/team', { cookie: 'tok-pending', destination: 'iframe' })).status, 403);
-    for (const path of [old, canonical]) {
-      assert.equal((await open(path, { cookie: 'tok-pending' })).headers.get('location'),
-        '/office-login?step=wecom&next=' + encodeURIComponent(canonical));
-    }
+    assert.equal((await open('/sales/team', { cookie: 'tok-pending', destination: 'iframe' })).status, 200);
+    assert.equal((await open(old, { cookie: 'tok-pending' })).headers.get('location'), canonical);
+    assert.equal((await open(canonical, { cookie: 'tok-pending' })).status, 200);
     const bind = '/?sales-entry=workbench&bind=1';
     assert.equal((await open('/sales/team?bind=1', { cookie: 'tok-alice' })).headers.get('location'),
       '/office-login?step=wecom&next=' + encodeURIComponent(bind));
@@ -268,6 +266,8 @@ test('createOfficeGateway enforces Feishu login, routes users to isolated instan
     assert.equal(bossBody.instance, 'boss');
     assert.equal(bossBody.cookie, 'sales_workbench=tok-boss; dsh-auth-boss=tokB');
     assert.deepEqual(poolCalls, [
+      { personId: 'P-pending', isAdmin: false },
+      { personId: 'P-pending', isAdmin: false },
       { personId: 'P-alice', isAdmin: false },
       { personId: 'P-boss', isAdmin: true },
     ]);

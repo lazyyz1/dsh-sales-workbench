@@ -94,7 +94,7 @@ test('company signup, business gate, QR validation, pending merge, collision, ad
     assert.equal(endpoint, 'user/get');
     return Response.json({ errcode: 0, userid: url.searchParams.get('userid'), status: 1, name: '测试企微' });
   };
-  const { accounts, team, route } = fixtureCore(folder, { fetch });
+  const { accounts, team, route } = fixtureCore(folder, { fetch, env: { DSH_SALES_CONFIG_KEY: '21'.repeat(32) } });
   const worker = { 'x-sales-pilot': createHash('sha256').update('sales-wecom-import:' + secret).digest('hex') };
   const imported = await route('/sales/api/lead', request('/sales/api/lead', null,
     { action: 'wecom-import', corpId, externalId: 'external', name: '客户', memberId: 'fixture-user', ownerName: '企微销售', enteredAt: at }, worker));
@@ -107,13 +107,18 @@ test('company signup, business gate, QR validation, pending merge, collision, ad
   assert.match(sales.person.id, /^P-/);
   assert.equal(sales.session().role, 'sales');
   assert.equal(accounts.directory.resolvePerson({ feishuOpenId: 'seller' }).status, 'active');
-  for (const endpoint of ['customers', 'daily', 'chat', 'local-wecom-onboarding', 'customer-claims',
-    'notification-status', 'wecom-connection', 'people']) {
+  for (const endpoint of ['customers', 'daily', 'chat', 'customer-claims']) {
+    assert.equal((await team(endpoint, sales.cookie)).status, 200, endpoint);
+  }
+  for (const endpoint of ['notification-status', 'people']) {
+    assert.equal((await team(endpoint, sales.cookie)).status, 403, endpoint);
+  }
+  for (const endpoint of ['local-wecom-onboarding', 'wecom-connection']) {
     const response = await team(endpoint, sales.cookie);
     assert.equal(response.status, 409, endpoint);
     assert.equal((await response.json()).error, '请先绑定企业微信');
   }
-  assert.equal((await team('collection-status', sales.cookie, {})).status, 409);
+  assert.equal((await team('collection-status', sales.cookie, {})).status, 400);
   async function scan(user, userId) {
     const start = await team('wecom-start', user.cookie, {});
     assert.equal(start.status, 200);
@@ -169,7 +174,7 @@ test('company signup, business gate, QR validation, pending merge, collision, ad
   assert.ok(audit.slice(-3).every(row => row.actor_id === boss.person.id));
   assert.equal((await team('people', boss.cookie, { id: successor.person.id, action: 'unbind' })).status, 200);
   assert.equal((await team('customers', successor.cookie)).status, 401);
-  assert.equal((await team('customers', (await login(accounts, 'successor')).cookie)).status, 409);
+  assert.equal((await team('customers', (await login(accounts, 'successor')).cookie)).status, 200);
 
   // 超级管理员可以有多位：现任超管能指定第二位，但最后一位超管不能被降级
   const deputy = await login(accounts, 'deputy');

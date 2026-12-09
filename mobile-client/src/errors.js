@@ -10,6 +10,7 @@ export const errorMessages = Object.freeze({
   MOBILE_SESSION_ARGUMENT: '登录参数有误，请重新登录。',
   MOBILE_SESSION_INVALID: '登录已失效，请重新登录。',
   MOBILE_SESSION_EXPIRED: '登录已到期，请重新登录。',
+  IDEMPOTENCY_KEY_REUSED: '这份交接单刚提交过不同的内容，请刷新后重新填写。',
   MOBILE_PERSON_INACTIVE: '员工账号已停用，请联系管理员。',
   MOBILE_SALES_REVOKED: '销售岗位授权已变更，请重新登录。',
   MOBILE_CREDENTIAL_REVOKED: '登录凭证已撤销，请重新登录。',

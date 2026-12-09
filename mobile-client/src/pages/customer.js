@@ -132,12 +132,16 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
       await submit(async () => {
         if (type === 'wake') return decide(suggestion, 'accept', data);
         if (type !== 'deal') return model.write('crm', data);
-        const receipt = await model.write('deals', data);
+        // 从 AI 建议发起的成交带上建议签名，服务端在同一次登记里完成采纳
+        const receipt = await model.write('deals', suggestion ? { ...data, suggestionSignature: suggestion.signature } : data);
         dealSaved = true;
         if (suggestion && !signal.aborted) {
           // 即使登记已清掉建议，后续错误也不能把已确认的成交变成待重试的登记。
           registered = { signature: suggestion.signature, dealId: receipt.deal.id };
-          await decide(suggestion, 'accept', { dealId: receipt.deal.id });
+          // 旧服务端不认签名时才补一次采纳，且只在建议还在时补
+          if (receipt.suggestionResolved === undefined && receipt.customer?.aiPendingSuggestion?.signature === suggestion.signature) {
+            await decide(suggestion, 'accept', { dealId: receipt.deal.id });
+          }
         }
       }, close, type === 'deal' ? '成交已登记' : '已保存', true, () => dealSaved);
     } });

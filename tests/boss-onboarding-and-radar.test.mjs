@@ -94,7 +94,7 @@ test('未认领企微账号始终不进入老板看板的人员和未登录提�
   assert.deepEqual(await visible(), [false,false]);
 });
 
-test('unbound boss and admin bypass WeCom binding to use Boss Board and Sales Plugin directly while sales_rep still requires WeCom', async t => {
+test('未绑定员工按岗位进入工作台，销售保留个人范围', async t => {
   const app = makeFixture(t);
   const admin = app.login('boss_admin', { linked: false, role: 'admin', name: '老板甲' });
   const boss = app.login('boss_rbac', { linked: false, roles: ['boss'], name: '老板乙' });
@@ -122,9 +122,11 @@ test('unbound boss and admin bypass WeCom binding to use Boss Board and Sales Pl
   }
 
   const repBoot = await app.jsonOf(app.team('customers?view=bootstrap', salesRep));
-  assert.equal(repBoot.wecomOptional, false);
-  const repCustomers = await app.jsonOf(app.team('customers', salesRep), 409);
-  assert.equal(repCustomers.code, 'WECOM_BINDING_REQUIRED');
+  assert.equal(repBoot.wecomOptional, true);
+  assert.equal(repBoot.salesAccess, true);
+  const repCustomers = await app.jsonOf(app.team('customers', salesRep));
+  assert.equal(repCustomers.person.capabilities.viewTeam, false);
+  assert.equal((await app.jsonOf(app.team('onboarding', salesRep))).canEnterWorkbench, true);
 });
 
 test('salesBoardProjection skips unbound non-sales bosses from brokenSync and marks handled radar items', () => {

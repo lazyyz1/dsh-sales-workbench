@@ -45,6 +45,9 @@ export function ensureSchema(db) {
     )`);
     db.prepare('INSERT INTO workbench_migrations VALUES (?, ?)').run(migration, new Date().toISOString());
   }
+  if (!db.prepare("SELECT 1 FROM pragma_table_info('handoff_packets') WHERE name='input_hash'").get()) {
+    db.exec('ALTER TABLE handoff_packets ADD COLUMN input_hash TEXT');
+  }
 }
 
 export function immediate(db, write) {

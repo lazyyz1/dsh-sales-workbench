@@ -12,6 +12,7 @@ const errorMessages = Object.freeze({
   MOBILE_SESSION_ARGUMENT: '登录参数有误，请重新登录。',
   MOBILE_SESSION_INVALID: '登录已失效，请重新登录。',
   MOBILE_SESSION_EXPIRED: '登录已到期，请重新登录。',
+  IDEMPOTENCY_KEY_REUSED: '这份交接单刚提交过不同的内容，请刷新后重新填写。',
   MOBILE_PERSON_INACTIVE: '员工账号已停用，请联系管理员。',
   MOBILE_SALES_REVOKED: '销售岗位授权已变更，请重新登录。',
   MOBILE_CREDENTIAL_REVOKED: '登录凭证已撤销，请重新登录。',
@@ -301,8 +302,10 @@ function authStart(provider, value) {
   if (provider === 'bind') return '/sales/m-api/auth/feishu/start?' + new URLSearchParams({ purpose: 'bind', ticket: value });
   const query = new URLSearchParams();
   if (provider === 'feishu') query.set('purpose', 'boss');
+  // 飞书里统一入口：服务端按真实权限分流，绑了企微的销售回到要看的客户，其他人进汇总
+  if (provider === 'workbench') query.set('purpose', 'workbench');
   query.set('next', returnPath(value));
-  return '/sales/m-api/auth/' + provider + '/start?' + query;
+  return '/sales/m-api/auth/' + (provider === 'workbench' ? 'feishu' : provider) + '/start?' + query;
 }
 
 function createRouter(render) {
@@ -1235,12 +1238,16 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
       await submit(async () => {
         if (type === 'wake') return decide(suggestion, 'accept', data);
         if (type !== 'deal') return model.write('crm', data);
-        const receipt = await model.write('deals', data);
+        // 从 AI 建议发起的成交带上建议签名，服务端在同一次登记里完成采纳
+        const receipt = await model.write('deals', suggestion ? { ...data, suggestionSignature: suggestion.signature } : data);
         dealSaved = true;
         if (suggestion && !signal.aborted) {
           // 即使登记已清掉建议，后续错误也不能把已确认的成交变成待重试的登记。
           registered = { signature: suggestion.signature, dealId: receipt.deal.id };
-          await decide(suggestion, 'accept', { dealId: receipt.deal.id });
+          // 旧服务端不认签名时才补一次采纳，且只在建议还在时补
+          if (receipt.suggestionResolved === undefined && receipt.customer?.aiPendingSuggestion?.signature === suggestion.signature) {
+            await decide(suggestion, 'accept', { dealId: receipt.deal.id });
+          }
         }
       }, close, type === 'deal' ? '成交已登记' : '已保存', true, () => dealSaved);
     } });
@@ -3102,14 +3109,12 @@ function startMobile() {
       show(loading('正在打开企业微信登录…'));
       location.replace(wecom);
     } else if (inFeishuClient(navigator.userAgent)) {
-      // 飞书里既有老板看汇总，也有销售从进线群点进来：不自动跳授权，让人自己选，避免销售被带进老板授权。
-      if (['customer', 'handoff', 'coach'].includes(parseRoute(next))) {
-        show(emptyState('请在企业微信中打开', '客户页面只能用负责销售的企业微信账号查看，请把这条链接转到企业微信里打开。'),
-          actionLink('老板用飞书看汇总', authStart('feishu', homePath)));
-        return;
-      }
-      show(emptyState(loggedOut ? '已退出登录' : '登录销售工作台', '老板用飞书登录查看汇总；销售请在企业微信中打开这条链接。'),
-        actionLink(loggedOut ? '重新用飞书登录' : '老板用飞书登录', authStart('feishu', next), true));
+      // 飞书里既有老板看汇总，也有销售从进线群点进来：用统一入口，服务端按权限分流，并保留要打开的客户。
+      // 不自动跳授权，点一下再走，避免授权失败时来回跳。
+      const customerLink = ['customer', 'handoff', 'coach'].includes(parseRoute(next));
+      show(emptyState(loggedOut ? '已退出登录' : '登录销售工作台',
+        customerLink ? '用飞书登录后打开这位客户。已绑定企业微信的负责销售可以直接查看。' : '用飞书登录。销售进自己的客户，老板看汇总。'),
+        actionLink(loggedOut ? '重新用飞书登录' : '用飞书登录', authStart('workbench', next), true));
     } else {
       show(emptyState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '请在企业微信中打开'),
         actionLink('企业微信登录', wecom, true), actionLink('老板用飞书登录', authStart('feishu', next)));
@@ -3152,6 +3157,11 @@ function startMobile() {
       if (route !== 'home') {
         // 老板会话看不了单个客户：说明原因，不悄悄跳回首页把要看的客户弄丢。
         return show(emptyState('老板账号只能看汇总', '客户页面需要负责销售在企业微信中打开。'), actionLink('回到汇总', homePath, true));
+      }
+      if (url?.searchParams?.get('notice') === 'boss-only') {
+        url.searchParams.delete('notice');
+        history.replaceState(null, '', url.pathname + url.search + url.hash);
+        toast('你的账号没有绑定企业微信销售身份，只能看汇总。客户页面请在企业微信中打开。');
       }
       return bossPage({ bossRequest, person: active.person, signal, show, navigate, logout });
     }

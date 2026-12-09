@@ -107,6 +107,23 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       evidenceCoverage: customer.actionBucket.evidenceCoverage });
   }
 
+  // A legacy two-request client may submit either the version it read or the deal receipt's version.
+  // Require the receipt for this exact revision, including for receipts written before dealId was audited.
+  function registeredSuggestion(row, body) {
+    const crm = row.body.crmV2;
+    const entry = crm?.audit?.[0];
+    const cleared = entry?.changes?.aiPendingSuggestion?.[0];
+    if (entry?.source !== 'deal' || crm.aiPendingSuggestion || crm.terminalType !== 'won' ||
+        cleared?.type !== 'won' || cleared.signature !== body.signature) return;
+    const dealId = body.dealId ?? entry.dealId;
+    if (typeof dealId !== 'string' || entry.dealId && dealId !== entry.dealId) return;
+    const deal = deals.get(dealId);
+    if (deal?.customerId !== row.id || deal.status !== 'confirmed' || !deal.requestId) return;
+    const receipt = storage.doc('mobile-deal-receipts').get(JSON.stringify([row.id, deal.requestId]));
+    if (receipt?.version === row.version && receipt.deal.id === dealId &&
+        (entry.dealId || receipt.suggestionResolved === undefined)) return { dealId, clearedSuggestion: cleared };
+  }
+
   function write(id, identity, body, suggestion) {
     const { actor, person } = identity;
     const authorize = lead => authorizeWrite(lead, identity);
@@ -115,11 +132,15 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       // 存储层先判版本，必须先验权才能向调用方暴露当前版本。
       authorize(row?.body);
       if (!Number.isSafeInteger(body.version) || body.version < 0) throw invalid();
-      if (body.version !== row.version) return { conflict: row.version };
-      const input = { id, expectedVersion: body.version, actor: { id: actor.realActorId, name: person.name }, authorize };
+      if (suggestion && body.decision === 'accept' && body.signature && !row.body.crmV2?.aiPendingSuggestion &&
+          row.body.crmV2?.audit?.some(entry => entry.source === 'command' && entry.decision === 'accept' &&
+            entry.signature === body.signature && entry.dealId && (!body.dealId || entry.dealId === body.dealId))) return row;
+      const registered = suggestion && body.decision === 'accept' && registeredSuggestion(row, body);
+      if (body.version !== row.version && !(registered && body.version === row.version - 1)) return { conflict: row.version };
+      const input = { id, expectedVersion: row.version, actor: { id: actor.realActorId, name: person.name }, authorize };
       if (suggestion) {
         const { decision, signature, wakeAt, dealId } = body;
-        command.resolveSuggestion({ ...input, decision, signature, wakeAt, dealId });
+        command.resolveSuggestion({ ...input, decision, signature, wakeAt, dealId, ...registered });
       } else {
         let { patch } = body;
         if (object(patch)) {
@@ -134,7 +155,8 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     return reply(200, { version: result.version, customer: card(result.body) });
   }
 
-  return salesRoute(mobileAuth, async (request, identity, { pathname, searchParams }) => {
+  const authenticate = request => mobileAuth(request, { wecomRequired: new URL(request.url).pathname === root + '/by-external' });
+  return salesRoute(authenticate, async (request, identity, { pathname, searchParams }) => {
     if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
     const suffix = pathname.slice(root.length);
     const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/suggestion)?|\/handoffs|\/deals)?$/.exec(suffix);

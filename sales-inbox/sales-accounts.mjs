@@ -20,6 +20,8 @@ const sessionTouchInterval = 5 * 60 * 1000;
 const activeSession = (session, at, limits) => session.until > at && (limits?.[session.key] ?? session.until) > at;
 const hash = value => createHash('sha256').update(value).digest('hex');
 const noCache = { 'cache-control': 'no-store' };
+const teamToken = rawCookie => (rawCookie || '').split(';').map(value => value.trim())
+  .findLast(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
 const publicPerson = ({ id, name }) => ({ id, name });
 
 export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)), now = Date.now, office = false, publish }) {
@@ -116,8 +118,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   }
 
   function teamSession(rawCookie, appId, tenantKey) {
-    const token = (rawCookie || '').split(';').map(value => value.trim())
-      .findLast(value => value.startsWith(cookieName + '='))?.slice(cookieName.length + 1);
+    const token = teamToken(rawCookie);
     if (!directory || !appId || !tenantKey || !/^[A-Za-z0-9_-]{32}$/.test(token || '')) return null;
     const key = hash(token);
     const ids = storage.read(db => db.prepare('SELECT person_id FROM sales_session_index WHERE session_key = ?').all(key));
@@ -239,7 +240,7 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     const actor = permission === 'hr:people:read' ? currentSession(session) : currentSalesSession(session);
     const admin = directory.get(actor);
     const roles = accessFor(admin).roles;
-    if (!can(actorContext(actor, roles ?? admin.role), permission) || (!roles && !['todo', 'verified'].includes(wecomBindingStatus(admin)))) {
+    if (!can(actorContext(actor, roles ?? admin.role), permission)) {
       throw new RequestError(403, '请使用管理员账号操作');
     }
     return actor;
@@ -248,6 +249,8 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
   function setSalesView(session, enabled) {
     return transaction(() => {
       const id = requireAdmin(session);
+      if (Boolean(session.salesView) === enabled) return;
+      revokePcMobileSessions(storage, id, session.key, 'MOBILE_SESSION_VIEW_CHANGED');
       records.update(id, row => ({ ...row, sessions: row.sessions.map(item =>
         item.key === session.key ? { ...item, salesView: enabled } : item) }));
     });
@@ -347,11 +350,11 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
       if (Object.keys(await jsonBody(request, 8192)).length) {
         return json({ error: '请提交空 JSON 对象' }, 400);
       }
-      return json(issuePcSession(signedIn));
+      return json(issuePcSession(signedIn, teamToken(request.headers.get('cookie'))));
     }
-    const canSwitchView = enableSalesView && !signedIn.roles && signedIn.role === 'admin';
+    const canSwitchView = enableSalesView && (signedIn.roles ?? [signedIn.role]).includes('admin');
     const salesView = canSwitchView && signedIn.salesView === true;
-    const session = salesView ? { ...signedIn, role: 'sales' } : signedIn;
+    const session = salesView ? { ...signedIn, role: 'sales', ...(signedIn.roles && { roles: ['sales'] }), configuredBoardRole: null } : signedIn;
     const actor = actorContext(session.person.id, salesView ? 'sales' : session.roles ?? session.role,
       () => accounts.currentSession?.(signedIn), {
         teamIds: session.teamIds, teamsFor: id => accounts.directory?.access(id).teamIds ?? [],
@@ -390,16 +393,9 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
         return json({ error: '你没有销售岗位权限，请联系管理员', code: 'PLUGIN_DENIED' }, 403);
       }
     }
-    if (session.pluginRoles?.sales && setup?.bindingStatus !== 'verified' &&
-        !endpoint.startsWith('wecom-') && !['onboarding', 'session-info'].includes(endpoint)) {
-      return json({ error: '请先扫码绑定企业微信', code: 'WECOM_BINDING_REQUIRED' }, 409);
-    }
     const assertCurrent = () => {
       if (accounts.currentSalesSession) accounts.currentSalesSession(signedIn);
       else actor.assertCurrent();
-      if (accounts.directory && wecomBindingStatus(accounts.directory.get(actor.realActorId)) !== setup?.bindingStatus) {
-        throw new RequestError(403, '企微绑定状态已更新，请重新打开工作台');
-      }
     };
     const businessActor = Object.freeze({ ...actor, assertCurrent });
     const business = async operation => {
@@ -411,7 +407,7 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
     if (endpoint === 'wecom-status' && request.method === 'GET' && setup) {
       return json({ ...setup, ...(session.roles && { salesAccess: can(actor, 'customers:read') }),
         ...(can(actor, 'boss:board') && { bossBoard: true }),
-        wecomOptional: actor.dataScope !== 'SELF' });
+        wecomOptional: true });
     }
     if (endpoint === 'view-mode') {
       if (!enableSalesView) return json({ error: '销售视角未开放' }, 404);
@@ -435,8 +431,6 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
       ...(endpoint === 'customers' && r4?.sessionInfo(session.role === 'owner' ? 'admin' : session.role)),
       error: '请先绑定企业微信', code: 'WECOM_BINDING_REQUIRED',
     }, 409);
-    if (!session.roles && accounts.directory && !setup?.linked && actor.dataScope === 'SELF' &&
-        ['people', 'notify-settings', 'followup-settings'].includes(endpoint)) return bindingRequired();
     if (endpoint === 'people') {
       if (request.method === 'GET' && !can(actor, 'people:manage') && can(actor, 'hr:people:read') && actor.tenantId) {
         accounts.requirePermission(session, 'hr:people:read');
@@ -499,27 +493,22 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
     if (endpoint === 'customers' && request.method === 'GET' && !detailRequest && url.searchParams.get('view') === 'bootstrap') {
       const hasBoard = can(actor, 'boss:board');
       const manager = actor.dataScope !== 'SELF';
-      const wecomMismatch = setup?.bindingStatus === 'mismatch';
-      const wecomOptional = Boolean(manager && !wecomMismatch);
-      const wecomRequired = Boolean(accounts.directory && setup && ((!setup.linked && !manager) || wecomMismatch));
-      const boardOnly = hasBoard && (!can(actor, 'customers:read') || wecomRequired);
-      const salesAccess = can(actor, 'customers:read') && !boardOnly;
-      const usable = salesAccess && (!accounts.directory || wecomOptional ||
-        (setup?.linked && !wecomMismatch && setup.bindingStatus === 'verified'));
-      const uploadDaily = Boolean(usable && canWriteOwner(actor, session.person.id));
+      const salesAccess = can(actor, 'customers:read');
+      const boardOnly = hasBoard && !salesAccess;
+      const uploadDaily = Boolean(salesAccess && canWriteOwner(actor, session.person.id));
       const collection = uploadDaily ? collectionFor?.(session.person.id, session.identity?.tenantKey) : null;
       const settingsAdmin = can(actor, 'settings:manage');
-      const role = usable ? manager ? 'owner' : session.role : settingsAdmin ? 'admin' : session.role;
-      return json({ ...r4?.sessionInfo(role), bootstrap: true, boardOnly, wecomOptional, wecomSetup: setup,
+      const role = salesAccess ? manager ? 'owner' : session.role : settingsAdmin ? 'admin' : session.role;
+      return json({ ...r4?.sessionInfo(role), bootstrap: true, boardOnly, wecomOptional: true, wecomSetup: setup,
         wecomBindingStatus: setup?.bindingStatus, wecomMessage: setup?.message,
-        person: { ...session.person, role, feishuBound: true, capabilities: { viewTeam: Boolean(usable && manager), uploadDaily } },
+        person: { ...session.person, role, feishuBound: true, capabilities: { viewTeam: Boolean(salesAccess && manager), uploadDaily } },
         ...(canSwitchView && { viewMode: salesView ? 'sales' : 'admin' }),
-        ...(session.roles && { role: usable ? manager ? 'manager' : 'sales' : role }),
+        ...(session.roles && { role: salesAccess ? manager ? 'manager' : 'sales' : role }),
         salesAccess, settingsAdmin, peopleAdmin: can(actor, 'people:manage'), bossBoard: hasBoard,
         qualityReview: can(actor, 'quality:review'), businessTimezone: timezone?.(),
         collection: collection ? { paired: collection.paired, lastHeartbeatAt: collection.lastHeartbeatAt,
           lastSyncAt: collection.lastSuccessAt, outcome: collection.outcome, reviewRequired: collection.reviewRequired } : null,
-        transcriptionAvailable, customerMaster: { aiTableOnly: usable && aiTableOnly(), configured: Boolean(usable &&
+        transcriptionAvailable, customerMaster: { aiTableOnly: salesAccess && aiTableOnly(), configured: Boolean(salesAccess &&
           (typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured)) } });
     }
     const boardOnly = !detailRequest && url.searchParams.get('view') === 'board' && can(actor, 'boss:board');
@@ -553,17 +542,10 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
       if (endpoint === 'wecom-select') return wecomLogin.select(session, (await request.json())?.userId);
     }
     const manager = actor.dataScope !== 'SELF';
-    if (accounts.directory && !setup?.linked && !manager) return detailRequest ? missingCustomer() : bindingRequired();
-    if (setup?.linked && (setup.bindingStatus === 'mismatch' || (!manager && setup.bindingStatus !== 'verified'))) {
-      if (detailRequest) return missingCustomer();
-      const state = { wecomBindingStatus: setup.bindingStatus, wecomMessage: setup.message };
-      if (endpoint === 'customers' && request.method === 'GET') return json({
-        ...r4?.sessionInfo(session.role), person: { ...session.person, role: session.role, feishuBound: true,
-          capabilities: { viewTeam: false, uploadDaily: false } }, leads: [], pendingClaims: 0,
-          customerMaster: { configured: false }, ...state, businessTimezone: timezone?.(),
-          ...(can(actor, 'boss:board') && { bossBoard: true }),
-      });
-      return json({ error: setup.message, code: 'WECOM_VERIFICATION_REQUIRED', ...state }, 403);
+    if (accounts.directory && setup?.bindingStatus !== 'verified' &&
+        ['wecom-connection', 'local-wecom', 'local-wecom-onboarding'].includes(endpoint)) {
+      return setup?.bindingStatus === 'mismatch'
+        ? json({ error: setup.message, code: 'WECOM_VERIFICATION_REQUIRED' }, 403) : bindingRequired();
     }
     const person = accounts.salesPerson(session, setup?.linked);
     if (session.role === 'sales' && person.id === 'manager') return json({ error: '销售账号身份无效' }, 403);

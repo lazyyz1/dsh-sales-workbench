@@ -327,3 +327,22 @@ test('无效移动回调不能启动，过期流程释放 64 个名额', async t
   await htmlError(await f.finish(first), 400);
   await f.start({ purpose: 'boss' });
 });
+
+test('飞书 workbench 按已核验销售、看板、无授权分流，安全回跳且失败可退出', async t => {
+  const f = fixture(t);
+  const next = '/sales/m/c/C01?tab=crm#summary';
+  const visit = destination => f.start({ purpose: 'workbench', next: destination }).then(f.finish);
+  const denied = await visit(next);
+  assert.equal(denied.status, 403);
+  assert.equal(denied.headers.get('location'), null);
+  assert.match(await denied.text(), /href="\/sales\/m\/login\?logged_out=1"/);
+  f.accounts.directory.manage(f.id, f.id, 'role', 'manager');
+  f.accounts.directory.bind(f.id, wecom, { bindingStatus: 'pending-verify' });
+  const redeem = async (destination, expected) => (await f.exchange(redirectCode(await visit(destination), expected))).json();
+  assert.equal((await redeem(next, '/sales/m/?notice=boss-only')).sessionKind, 'boss_feishu');
+  f.accounts.directory.setBindingStatus(f.id, f.id, 'verified');
+  const sales = await redeem(next, next);
+  assert.equal(sales.sessionKind, 'sales_wecom');
+  assert.equal(f.routes.mobileAuth(authRequest(sales.token)).session.userId, wecom.userId);
+  assert.equal((await redeem('https://other.example/', '/sales/m/')).sessionKind, 'sales_wecom');
+});

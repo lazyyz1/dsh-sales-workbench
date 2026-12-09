@@ -129,13 +129,13 @@ export function createCrmCommand({ storage, deals, now = Date.now }) {
       authorize?.(lead);
       if (!lead.crmV2) fail(409, '客户数据还没升级，请稍后再试', 'CRM_NOT_MIGRATED');
       const crm = lead.crmV2;
-      const { next, patch, decision, signature } = prepare(crm, { today, at });
+      const { next, patch, decision, signature, previous = crm } = prepare(crm, { today, at });
       if (patch?.stage === 'won') {
         const deal = typeof patch.dealId === 'string' && patch.dealId.trim() && deals.get(patch.dealId);
         if (!deal || deal.customerId !== id || deal.status !== 'confirmed') fail(409, '请提供该客户已确认的成交记录', 'DEAL_REQUIRED');
       }
       if (patch && next.terminalAt === undefined) next.terminalAt = at;
-      const changes = changed(crm, next);
+      const changes = changed(previous, next);
       if (!Object.keys(changes).length) return lead;
 
       // 忽略只处理建议；保留旧队列的人工覆盖和原计划。
@@ -153,9 +153,10 @@ export function createCrmCommand({ storage, deals, now = Date.now }) {
   }
 
   function resolveSuggestion(input) {
-    const { decision, signature, wakeAt, dealId, actor } = input;
+    const { decision, signature, wakeAt, dealId, actor, clearedSuggestion } = input;
     return write(input, (crm, context) => {
       if (!['accept', 'dismiss'].includes(decision)) fail(400, '请选择采纳或忽略');
+      if (clearedSuggestion && !crm.aiPendingSuggestion) crm = { ...crm, aiPendingSuggestion: clearedSuggestion };
       const suggestion = crm.aiPendingSuggestion;
       if (!suggestion) fail(409, '没有待确认的建议', 'NO_SUGGESTION');
       if (!signature || suggestion.signature !== signature) fail(409, '建议已变化，请刷新后重试', 'SUGGESTION_CHANGED');
@@ -174,15 +175,17 @@ export function createCrmCommand({ storage, deals, now = Date.now }) {
       if (crm.terminalType === 'sleeping' && type !== 'sleeping') patch.wakeAt = null;
       const next = nextCrmState(crm, patch, context);
       next.aiPendingSuggestion = null;
-      return { next, patch, decision, signature };
+      return { next, patch, decision, signature, previous: crm };
     });
   }
-  function syncRegisteredDeal({ id, expectedVersion, authorize }) {
+  function syncRegisteredDeal({ id, expectedVersion, authorize, legacyDealId }) {
     if (!Number.isSafeInteger(expectedVersion)) fail(400, '缺少客户版本，请刷新后重试');
     return storage.updateCustomer(id, lead => {
       authorize(lead);
       if (!lead.crmV2) fail(409, '客户数据还没升级，请稍后再试', 'CRM_NOT_MIGRATED');
-      return latestDealState(lead, deals, now) ?? lead;
+      const updated = latestDealState(lead, deals, now);
+      if (updated && legacyDealId) updated.crmV2.audit[0].dealId = legacyDealId;
+      return updated ?? lead;
     }, { expectedVersion, crmV2Written: true });
   }
   return { apply, resolveSuggestion, syncRegisteredDeal };

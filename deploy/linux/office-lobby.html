@@ -133,7 +133,7 @@
     if (requested && !requested.hash) requested.hash = location.hash;
     const wecomReturnKey = 'office-wecom-return';
     const fallbackPlugins = [
-      { id: 'sales', name: '销售', description: '客户、日报、AI 回复', status: 'ready', steps: ['wecom'] },
+      { id: 'sales', name: '销售', description: '客户、日报、AI 回复', status: 'ready', steps: [] },
       { id: 'hr', name: '人事', description: '招聘、员工档案', status: 'ready', steps: [] },
       { id: 'boss', name: '老板', description: '全员看板、日报汇总', status: 'ready', steps: [] },
     ];
@@ -202,7 +202,7 @@
 
     function enterRole(plugin, next) {
       const target = plugin === nextPlugin && requested || localTarget(next?.entry);
-      if (plugin === 'sales' && (next?.step === 'wecom' || target?.searchParams.get('bind') === '1')) return wecom(target);
+      if (plugin === 'sales' && target?.searchParams.get('bind') === '1') return wecom(target);
       enter(target);
     }
 
@@ -239,6 +239,7 @@
         el('b', {}, plugin.name), el('small', {}, plugin.status === 'ready' ? (plugin.description || '') : '即将上线'))));
       show('公司工作台', subtitle(me ? me.employee.name + '，请选择要进入的岗位。' : '选择你的岗位，用公司的飞书账号登录。'),
         el('div', { class: 'options', role: 'group', 'aria-label': '选择岗位' }, options), feedback, start,
+        me?.plugins?.some(row => row.id === 'sales') ? el('button', { type: 'button', class: 'text-button', onclick: () => wecom() }, '绑定企微') : null,
         me ? el('button', { type: 'button', class: 'text-button', onclick: logout }, '退出登录') : null);
     }
 
@@ -289,20 +290,19 @@
       const target = destination || (nextPlugin === 'sales' && requested) || savedWecomTarget(me.employee.id) || localTarget(sales.entry);
       const who = me.employee.name;
       const accounts = (me.wecomAccounts || []).filter(row => row.status !== 'unbound');
-      const canEnter = target && !me.pendingSteps?.includes('wecom');
       const list = accounts.length ? el('div', { class: 'accounts' }, accounts.map(row => el('div', { class: 'account' },
         el('span', { class: 'text' }, el('b', {}, row.name || row.userId), el('small', {}, row.userId)),
           row.primary ? el('span', { class: 'primary-tag' }, '主账号') : el('span', { class: 'ops' },
           el('button', { type: 'button', class: 'text-button', onclick: () => change('primary', row, target) }, '设为主账号'),
           accounts.length > 1 ? el('button', { type: 'button', class: 'text-button', onclick: () => change('unbind', row, target) }, '解绑') : null))))
-        : el('div', { class: 'empty' }, '还没有绑定企业微信。至少绑定 1 个，客户才会归到你名下。');
+        : el('div', { class: 'empty' }, '建议绑定工作用的企业微信，以便识别企微客户。');
       show('绑定企业微信', subtitle((who ? who + '，' : '') + '用你工作用的企业微信扫码。有多个企微号就逐个绑定，日报按你本人汇总。'),
         notice ? el('p', { class: 'notice' + (notice.error ? ' error' : '') }, notice.text) : null,
         list,
         el('button', { type: 'button', class: accounts.length ? 'secondary' : 'primary', style: accounts.length ? 'margin-top:0' : null,
           onclick: event => startWecom(event, target, me.employee.id) },
           accounts.length ? '再绑定一个企微号' : '企业微信扫码绑定'),
-        canEnter ? el('button', { type: 'button', class: 'primary', style: 'margin-top:8px', onclick: () => {
+        target ? el('button', { type: 'button', class: 'primary', style: 'margin-top:8px', onclick: () => {
           target.searchParams.delete('bind');
           enter(target);
         } }, '进入销售工作台', arrow()) : null,

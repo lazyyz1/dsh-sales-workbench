@@ -36,8 +36,10 @@ export function authStart(provider, value) {
   if (provider === 'bind') return '/sales/m-api/auth/feishu/start?' + new URLSearchParams({ purpose: 'bind', ticket: value });
   const query = new URLSearchParams();
   if (provider === 'feishu') query.set('purpose', 'boss');
+  // 飞书里统一入口：服务端按真实权限分流，绑了企微的销售回到要看的客户，其他人进汇总
+  if (provider === 'workbench') query.set('purpose', 'workbench');
   query.set('next', returnPath(value));
-  return '/sales/m-api/auth/' + provider + '/start?' + query;
+  return '/sales/m-api/auth/' + (provider === 'workbench' ? 'feishu' : provider) + '/start?' + query;
 }
 
 export function createRouter(render) {

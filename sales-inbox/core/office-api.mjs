@@ -46,8 +46,6 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
     const cached = storage.doc('office-directory-state').get('profile:' + person.id);
     return { id: person.id, name: person.name, department: cached?.department || person.department || '' };
   };
-  const outstanding = (plugin, person) => plugin.steps.filter(step => step !== 'wecom' ||
-    !directory.wecomAccounts(person.id).some(row => row.bindingStatus === 'verified'));
   const resolveSession = async cookie => accounts.teamSession(cookie, await feishuLogin.teamAppId(), tenant());
   function context(session) {
     const person = localPerson(session?.person.id);
@@ -55,7 +53,7 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
     const roles = rolesFor(session.salesRevoked ? { ...person, sales_removed: 1 } : person);
     const plugins = allowedPlugins(roles).filter(pluginAvailable);
     const pendingSteps = officePlugins.filter(plugin => plugins.some(row => row.id === plugin.id))
-      .flatMap(plugin => outstanding(plugin, person));
+      .flatMap(plugin => plugin.steps);
     return { employee: profile(person), roles, plugins, pendingSteps,
       wecomAccounts: directory.wecomAccounts(person.id).map(showAccount) };
   }
@@ -128,7 +126,7 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
           response = reply(200, { state: 'denied', error: denied(flow.plugin), code: 'PLUGIN_DENIED' });
         } else {
           response = reply(200, { state: 'ok', employee: profile(person),
-            next: { step: outstanding(flow.plugin, person)[0] || null, entry: flow.plugin.entry } });
+            next: { step: flow.plugin.steps[0] || null, entry: flow.plugin.entry } });
           response.headers.append('set-cookie', cookie);
           if (wecomLogin) response.headers.append('set-cookie', wecomLogin.clearOfficeCookie(new URL(request.url).origin));
         }

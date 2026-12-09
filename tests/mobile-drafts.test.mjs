@@ -153,7 +153,7 @@ test('交接快照保存红线、已确认成交与最近十条时间线，重�
   assert.deepEqual(first.body.redlineHits, hits);
   assert.deepEqual(first.body.timeline.map(e => e.at), events.slice(2, 12).reverse().map(e => e.at));
   assert.ok(first.body.timeline.every(e => !e.text.includes('13812345678')));
-  assert.deepEqual(await f.http(path, { ...input, notes: '重试' }, 200), first);
+  assert.equal((await f.http(path, { ...input, notes: '重试' }, 409)).code, 'IDEMPOTENCY_KEY_REUSED');
   assert.equal(calls, 1);
   const deal = f.deals.add('销售', lead, { date: dateInTimezone(f.now()), amount: 38.5, product: '教材' });
   f.deals.suggest(lead, { state: 'won', quote: '待核实', product: '其他' });
@@ -336,4 +336,42 @@ test('飞书读取失败仍能返回无引用草稿', async t => {
   const f = fixture(t, { mobileAi: { enabled: true }, loadKnowledge: () => { throw Error('fixture'); },
     generate: ({ knowledge }) => { assert.deepEqual(knowledge, []); return JSON.stringify(drafts([])); } });
   assert.deepEqual(await f.http(moments, scene, 200), { ...drafts([]), knowledge: [], knowledgeStatus: 'failed' });
+});
+
+test('交接按规范化承诺、备注和客户版本比对摘要，兼容老库记录', async t => {
+  const f = fixture(t);
+  f.add();
+  const path = handoffs('mine');
+  const saved = await f.http(path, input, 201);
+  const db = f.storage.open();
+  assert.match(db.prepare('SELECT input_hash FROM handoff_packets WHERE id=?').get(saved.id).input_hash, /^[0-9a-f]{64}$/);
+  const check = async () => {
+    assert.deepEqual(await f.http(path, { ...input, promises: [' 提供培训 '], notes: ' ' }, 200), saved);
+    for (const diff of [{ notes: '变更' }, { promises: [] }, { customerVersion: 2 }]) {
+      assert.equal((await f.http(path, { ...input, ...diff }, 409)).code, 'IDEMPOTENCY_KEY_REUSED');
+    }
+  };
+  await check();
+  db.exec('ALTER TABLE handoff_packets DROP COLUMN input_hash');
+  const { ensureSchema } = await import('../sales-inbox/store/schema.mjs');
+  f.storage.transaction(() => f.storage.read(ensureSchema));
+  await check();
+});
+
+test('并发交接同键不同内容仅一个提交，另一请求在事务内返回冲突', async t => {
+  const entered = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  let calls = 0;
+  const f = fixture(t, { async checkPromises() {
+    if (++calls === 1) { entered.resolve(); await resume.promise; }
+    return [];
+  } });
+  f.add();
+  const path = handoffs('mine');
+  const pending = f.http(path, input, 409);
+  await entered.promise;
+  const saved = await f.http(path, { ...input, notes: '已确认' }, 201);
+  resume.resolve();
+  assert.equal((await pending).code, 'IDEMPOTENCY_KEY_REUSED');
+  assert.deepEqual((await f.http(path, undefined, 200)).items, [saved]);
 });

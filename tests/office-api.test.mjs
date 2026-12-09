@@ -121,10 +121,10 @@ for (const oauth of [true, false]) test((oauth ? '网页授权' : '设备码') +
   assert.equal((await (await f.request('me', undefined, hr.session)).json()).roles.hr, 'reviewer');
   assert.equal((await f.request('wecom/start', {}, hr.session)).status, 403);
   const signed = await f.signIn('seller', 'sales');
-  assert.equal(signed.data.next.step, 'wecom');
+  assert.equal(signed.data.next.step, null);
   const me = await (await f.request('me', undefined, signed.session)).json();
   assert.deepEqual(me.roles, { sales: 'sales' });
-  assert.deepEqual(me.pendingSteps, ['wecom']);
+  assert.deepEqual(me.pendingSteps, []);
   assert.equal((await f.request('admin/employees', undefined, signed.session)).status, 403);
   const internal = await (await f.api.internalSession(new Request(office, { headers: { cookie: signed.session } }))).json();
   assert.equal(internal.feishuUserId, 'seller');
@@ -177,7 +177,7 @@ for (const available of [false, true]) test(`工作脉搏${available ? '已配�
   const cards = (await (await f.request('plugins')).json()).plugins;
   assert.equal(cards.find(card => card.id === 'work-pulse').status, available ? 'ready' : 'soon');
   const { data, session } = await f.signIn('seller', 'sales');
-  assert.deepEqual(data.next, { step: 'wecom', entry: '/?sales-entry=workbench' });
+  assert.deepEqual(data.next, { step: null, entry: '/?sales-entry=workbench' });
   const me = await (await f.request('me', undefined, session)).json();
   assert.equal(me.roles['work-pulse'], 'employee');
   assert.equal(me.plugins.some(plugin => plugin.id === 'work-pulse'), available);

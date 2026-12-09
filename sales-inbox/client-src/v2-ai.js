@@ -6,6 +6,8 @@
     const v2Messages = {
       MOBILE_SESSION_INVALID: '登录已失效，请刷新页面后重试。',
       MOBILE_SESSION_EXPIRED: '登录已到期，请刷新页面后重试。',
+      MOBILE_SESSION_VIEW_CHANGED: '查看视角已切换，请刷新页面。',
+      IDEMPOTENCY_KEY_REUSED: '这份交接单刚提交过不同的内容，请刷新后重新填写。',
       MOBILE_PERSON_INACTIVE: '员工账号已停用，请联系管理员。',
       MOBILE_SALES_REVOKED: '你目前没有销售岗位权限，请联系管理员。',
       MOBILE_CREDENTIAL_REVOKED: '登录凭证已撤销，请重新登录。',

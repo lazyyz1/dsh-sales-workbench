@@ -362,12 +362,13 @@
         const suggestion = editor?.suggestion;
         await run(async () => {
           if (type !== 'deal') return write(data.endpoint, data.body);
-          const receipt = await write('deals', data.body);
+          // 从 AI 建议发起的成交带上建议签名，服务端在同一次登记里完成采纳
+          const receipt = await write('deals', suggestion ? { ...data.body, suggestionSignature: suggestion.signature } : data.body);
           if (suggestion) {
             registered.current = { signature: suggestion.signature, dealId: receipt.deal.id };
-            // 登记成交时服务端可能已顺带结案并清掉建议；建议还在才补一次采纳。
+            // 旧服务端不认签名时（没有 suggestionResolved 字段）才补一次采纳；建议已被清掉就不补。
             // 成交已入账后，采纳失败也按成功处理，避免销售以为没存上而重复登记。
-            if (receipt.customer?.aiPendingSuggestion?.signature === suggestion.signature) {
+            if (receipt.suggestionResolved === undefined && receipt.customer?.aiPendingSuggestion?.signature === suggestion.signature) {
               try { await decide(suggestion, 'accept', { dealId: receipt.deal.id }); }
               catch (failure) { if (scope.current.signal.aborted) throw failure; }
             }

@@ -151,12 +151,6 @@ test('onboarding shows the next step with its action and hides when everything i
   assert.equal(done, null);
 });
 
-test('the sandbox banner only appears on a sandbox instance', () => {
-  const { SandboxBanner } = loadTeamFactory(['SandboxBanner']);
-  assert.equal(render({ tag: SandboxBanner, props: { sandbox: false }, children: [] }), null);
-  assert.match(text(render({ tag: SandboxBanner, props: { sandbox: true }, children: [] })), /测试实例/);
-});
-
 const component = (tag, props) => render({ tag, props, children: [] });
 
 test('customer rows prioritize the plan, identify the latest speaker and fall back to source without the default note', () => {
@@ -176,7 +170,8 @@ test('customer rows prioritize the plan, identify the latest speaker and fall ba
 
 test('conversation tabs expose review to supervisors and link only attributable portrait evidence', () => {
   assert.deepEqual(workspaceTabs(false).map(([, label]) => label), ['画像', '跟进', '回复', '资料']);
-  assert.deepEqual(workspaceTabs(true).map(([, label]) => label), ['画像', '跟进', '回复', '资料', '复盘']);
+  // 主管的复盘并进「跟进·复盘」一个标签
+  assert.deepEqual(workspaceTabs(true).map(([, label]) => label), ['画像', '跟进·复盘', '回复', '资料']);
   const quoted = [{ id: 'a', text: '我们想要培训课程，只用文字沟通' }, { id: 'b', text: '团队的预算是三万元' }];
   assert.equal(portraitEvidence('客户只接受文字沟通', quoted)?.id, 'a');
   assert.equal(portraitEvidence('次日发送报价', quoted), undefined);
@@ -376,8 +371,11 @@ test('team issues cover permission, late first response, claims, stale collectio
     onCustomer: id => opened.push(id), onClaims: () => opened.push('claims'), onSettings: section => opened.push(section),
     onReports: view => opened.push(view) });
   for (const alert of alerts) alert.run();
-  assert.deepEqual(opened, ['wecom', 'wu', 'claims', 'connection', 'daily']);
-  for (const fragment of ['客户联系', '首响用了 18 分钟', '3 个本机会话', '采集已超过', '日报尚未上传']) {
+  // 首响已下线：团队提醒不再出首响超时，吴先生不出现
+  // 本地采集已下线：「很久没同步」提醒也不再出现
+  assert.deepEqual(opened, ['wecom', 'claims', 'daily']);
+  assert.ok(!alerts.some(row => row.text.includes("首响")), alerts.map(row => row.text).join(" | "));
+  for (const fragment of ['客户联系', '3 段企微聊天', '日报尚未上传']) {
     assert.ok(alerts.some(row => row.text.includes(fragment)), fragment);
   }
 });
@@ -402,7 +400,7 @@ test('sales settings group connections and notifications under company, team acc
   const status = draw('#sales-wecom', 'admin');
   const groups = navGroups(status);
   assert.ok(groups['公司'].includes('连接状态') && groups['公司'].includes('通知设置'));
-  assert.deepEqual(groups['团队'], ['销售账号']);
+  assert.deepEqual(groups['团队'], ['员工工作台状态', '销售账号']);
   for (const label of ['企业微信', '归档器', '同步器', '飞书', '一键连接', '刷新状态']) assert.ok(text(status).includes(label), label);
   assert.match(text(draw('#sales-team-accounts', 'admin')), /团队飞书扫码.*打开销售登录页.*人员管理/);
   const own = draw('#sales-settings?section=accounts', 'sales');
@@ -566,17 +564,16 @@ test('onboarding and the customer banner queue the selected retry without blocki
   let entered = false;
   const card = component(OnboardingSteps, { steps, canEnterWorkbench: true, onEnter: () => { entered = true; } });
   const controls = (node, label) => findAll(node, item => item.tag === 'button' && text(item) === label);
-  controls(card, '先进入工作台（后台继续自动采集）')[0].props.onClick();
+  findAll(card, item => item.tag === 'button' && /进入工作台/.test(text(item)))[0].props.onClick();
   assert.equal(entered, true);
+  // 本地采集已下线：工作台里不再显示开通进度横幅，只在开通卡片里还能重试
   const page = component(SalesPanel, { initialData: { role: 'sales', wecomBindingStatus: 'verified',
     person: { id: 'seller', role: 'sales' }, leads: [] } });
-  assert.equal(controls(page, '查看开通进度').length, 1);
-  for (const node of [card, page]) {
-    assert.match(text(node), /ETIMEDOUT/);
-    await controls(node, '立即重新采集')[0].props.onClick();
-  }
-  assert.deepEqual(requests, [[action.url, action.body], [action.url, action.body]]);
-  assert.equal(updates.filter(value => typeof value === 'string' && value.includes('约 15 秒')).length, 2);
+  assert.equal(controls(page, '查看开通进度').length, 0);
+  assert.match(text(card), /ETIMEDOUT/);
+  await controls(card, '立即重新采集')[0].props.onClick();
+  assert.deepEqual(requests, [[action.url, action.body]]);
+  assert.equal(updates.filter(value => typeof value === 'string' && value.includes('约 15 秒')).length, 1);
 });
 
 test('prepareInstall clicks a download link with an isolated target only inside the harness frame', async () => {
@@ -603,7 +600,7 @@ test('collector requests turn an empty endpoint error into readable feedback', a
   const { collectorRequest } = loadTeamFactory(['collectorRequest'], {
     fetch: async () => new Response(null, { status: 405 }),
   });
-  await assert.rejects(collectorRequest({ action: 'request-sync' }), /无法读取采集助手回执/);
+  await assert.rejects(collectorRequest({ action: 'request-sync' }), /无法读取同步助手回执/);
 });
 
 test('chat and settings can wait for the same identified device receipt', async () => {
@@ -622,7 +619,7 @@ test('chat and settings can wait for the same identified device receipt', async 
   });
   assert.equal(collectorChoices([{ id: 'old', state: 'offline' }, { id: 'computer', state: 'ok' }]).chosen.id, 'computer');
   assert.equal(collectorChoices([{ id: 'a', state: 'ok' }, { id: 'b', state: 'ok' }]).chosen, null);
-  assert.equal(await syncCollectorDevice('computer', new AbortController().signal, text => messages.push(text)), '已采集并同步 4 条新增消息。');
+  assert.equal(await syncCollectorDevice('computer', new AbortController().signal, text => messages.push(text)), '已同步 4 条新增消息。');
   assert.deepEqual(calls, [{ action: 'request-sync', id: 'computer' }, null, null]);
-  assert.match(messages.join(' '), /等待.*正在读取和同步/);
+  assert.match(messages.join(' '), /等这台电脑的同步助手响应.*正在读取聊天/);
 });

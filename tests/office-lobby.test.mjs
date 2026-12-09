@@ -108,7 +108,7 @@ test('企微回跳还原同一员工的配对深链接，绑定通过后消费 b
     assert.equal(endpoint, '/office-api/wecom/start');
     return Response.json({ url: 'https://wecom.example/test' });
   }, storage);
-  assert.equal(start.button('进入销售工作台'), undefined);
+  assert.ok(start.button('进入销售工作台'));
   await start.click('企业微信扫码绑定');
   assert.deepEqual(start.navigations, ['https://wecom.example/test']);
   const returned = await openPage('/office-login?step=wecom&result=ok', endpoint => {

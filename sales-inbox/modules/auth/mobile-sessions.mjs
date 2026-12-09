@@ -1,4 +1,4 @@
-import { createHash, randomBytes } from 'node:crypto';
+import { createHash, createHmac, randomBytes } from 'node:crypto';
 import { actorContext, can } from '../../core/authorization.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { activeStreamsFor } from './active-streams.mjs';
@@ -22,11 +22,11 @@ function abortAfterCommit(storage, filter, reason) {
 }
 
 // Called inside the same transaction that removes the Feishu team session.
-export function revokePcMobileSessions(storage, personId, pcSessionKey) {
+export function revokePcMobileSessions(storage, personId, pcSessionKey, reason = 'MOBILE_LOGOUT') {
   storage.doc('sales-accounts').update(personId, row => {
     const linked = row?.mobileSessions?.filter(s => s.origin === 'pc' && s.pcSessionKey === pcSessionKey);
     if (!linked?.length) return;
-    for (const { tokenHash } of linked) abortAfterCommit(storage, { personId, tokenHash }, 'MOBILE_LOGOUT');
+    for (const { tokenHash } of linked) abortAfterCommit(storage, { personId, tokenHash }, reason);
     return { ...row, mobileSessions: row.mobileSessions.filter(s => !linked.includes(s)) };
   });
 }
@@ -85,8 +85,9 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
     if (person?.status !== 'active') deny(403, 'MOBILE_PERSON_INACTIVE', '员工未在职或已停用');
     if (person.sales_removed) deny(403, 'MOBILE_SALES_REVOKED', '销售岗位已撤销');
     const boss = identity.sessionKind === 'boss_feishu';
-    if (!boss && identity.sessionKind !== 'sales_wecom') invalid();
-    const roles = boss ? accounts.boardRolesFor(person) : accounts.rolesFor(person);
+    const pcOnly = identity.origin === 'pc' && identity.sessionKind === 'sales_pc';
+    if (!boss && !pcOnly && identity.sessionKind !== 'sales_wecom') invalid();
+    const roles = identity.salesView ? ['sales'] : boss ? accounts.boardRolesFor(person) : accounts.rolesFor(person);
     const actor = actorContext(personId, roles, assertCurrent, {
       tenantId: person.feishu_tenant, teamIds: accounts.directory.access(personId).teamIds,
       teamsFor: id => accounts.directory.access(id).teamIds,
@@ -96,7 +97,7 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
       if (!can(actor, 'sales:board:read')) deny(403, 'MOBILE_BOARD_FORBIDDEN', '销售看板权限已撤销');
     } else {
       requireSalesRole(person);
-      binding = verifiedBinding(personId, identity, issuing);
+      if (!pcOnly) binding = verifiedBinding(personId, identity, issuing);
     }
     const credentialEpoch = accounts.credentialEpoch(personId, { mobile: true });
     return { person, actor, binding, salesEpoch: person.sales_epoch, credentialEpoch };
@@ -104,11 +105,12 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
 
   function issuanceGrant(personId, options) {
     const { sessionKind, bindingId = null, corpId = null, userId = null } = options ?? {};
-    if (typeof personId !== 'string' || !personId || !['sales_wecom', 'boss_feishu'].includes(sessionKind) ||
-        (sessionKind === 'boss_feishu' && [bindingId, corpId, userId].some(v => v !== null))) {
+    const pc = options?.origin === 'pc';
+    if (typeof personId !== 'string' || !personId || !(['sales_wecom', 'boss_feishu'].includes(sessionKind) || pc && sessionKind === 'sales_pc') ||
+        (sessionKind !== 'sales_wecom' && [bindingId, corpId, userId].some(v => v !== null))) {
       deny(400, 'MOBILE_SESSION_ARGUMENT', '手机会话类型或参数无效');
     }
-    const identity = { sessionKind, bindingId, corpId, userId };
+    const identity = { sessionKind, bindingId, corpId, userId, ...(pc && { origin: 'pc', salesView: Boolean(options.salesView) }) };
     const { salesEpoch, credentialEpoch, binding } = authorize(personId, identity, undefined, true);
     return { ...identity, ...binding, salesEpoch, credentialEpoch };
   }
@@ -123,13 +125,33 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
       const grant = issuanceGrant(personId, options);
       if (expected) checkEpochs(expected, grant);
       const pc = options.origin === 'pc';
-      if (pc && !accounts.activeTeamLogin(personId, options.pcSessionKey)) invalid();
-      const token = 'dsh_m_' + randomBytes(32).toString('base64url');
       const issuedAt = now();
+      let nonce, token;
+      if (pc) {
+        const parent = accounts.activeTeamLogin(personId, options.pcSessionKey);
+        if (!parent || Boolean(parent.session.salesView) !== grant.salesView ||
+            typeof options.parentToken !== 'string' || hash(options.parentToken) !== options.pcSessionKey) invalid();
+        // The random HttpOnly parent cookie is the HMAC key. Neither bearer is stored in SQLite.
+        const derive = salt => 'dsh_m_' + createHmac('sha256', options.parentToken).update('pc-mobile-v1:' + salt).digest('base64url');
+        const reusable = parent.account.mobileSessions?.find(s => s.pcSessionKey === options.pcSessionKey &&
+          // 剩余不足 10 分钟就新签：电脑端在剩 2 分钟时会来换票，复用快到期的票只会让它反复来换
+          s.nonce && s.expiresAt - issuedAt > 10 * 60_000 && Object.keys(grant).every(k => s[k] === grant[k]));
+        if (reusable) return { token: derive(reusable.nonce), expiresAt: reusable.expiresAt };
+        const limits = storage.doc('pc-mobile-issuance');
+        limits.update(personId, previous => {
+          const window = previous?.until > issuedAt ? previous : { until: issuedAt + 3600_000, count: 0 };
+          if (window.count >= 30) deny(429, 'RATE_LIMITED', '签发过于频繁，请稍后重试');
+          return { ...window, count: window.count + 1 };
+        });
+        nonce = randomBytes(32).toString('base64url');
+        token = derive(nonce);
+      } else {
+        token = 'dsh_m_' + randomBytes(32).toString('base64url');
+      }
       const expiresAt = issuedAt + (pc ? pcTtlMs : ttlMs);
       storage.read(db => db.prepare('DELETE FROM mobile_session_denials WHERE expires_at <= ?').run(issuedAt));
       const session = { tokenHash: hash(token), ...grant, issuedAt, expiresAt,
-        ...(pc && { origin: 'pc', pcSessionKey: options.pcSessionKey }) };
+        ...(pc && { nonce, pcSessionKey: options.pcSessionKey }) };
       records.update(personId, row => {
         const previous = row?.mobileSessions ?? [];
         const live = previous.filter(s => s.expiresAt > issuedAt);
@@ -155,7 +177,10 @@ export function createMobileSessions({ storage, accounts, now = Date.now, ttlMs 
       invalid();
     }
     if (!(session.expiresAt > now())) deny(401, 'MOBILE_SESSION_EXPIRED', '手机会话已过期');
-    if (session.origin === 'pc' && !accounts.activeTeamLogin(personId, session.pcSessionKey)) invalid();
+    if (session.origin === 'pc') {
+      const parent = accounts.activeTeamLogin(personId, session.pcSessionKey);
+      if (!parent || Boolean(session.salesView) !== Boolean(parent.session.salesView)) invalid();
+    }
     const { person, actor, salesEpoch, credentialEpoch } = authorize(personId, session, () => {
       const current = inspect(key);
       if (JSON.stringify(current.actor.roles) !== JSON.stringify(actor.roles) ||

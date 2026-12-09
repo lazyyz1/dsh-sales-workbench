@@ -6,7 +6,7 @@ const { session, devices, accounts, customers, inheritance } = offboardingAction
 export const officePlugins = [
   { id: 'sales', name: '销售', description: '跟进客户、查看会话和销售日报', entry: '/?sales-entry=workbench', status: 'ready',
     access: { admin: ['admin', 'super_admin'], manager: ['manager', 'owner', 'sales_manager', 'boss'], sales: ['sales', 'sales_rep'] },
-    steps: ['wecom'], roles: ['admin', 'manager', 'sales'],
+    steps: [], roles: ['admin', 'manager', 'sales'],
     offboard: [session, devices, accounts, customers, inheritance] },
   { id: 'hr', name: '人事', description: '维护员工档案、考勤和人事任务', entry: '/?panel=hr-workbench', status: 'ready',
     roleSource: 'access_accounts', access: {}, steps: [], roles: ['admin', 'reviewer', 'staff'], offboard: [session] },

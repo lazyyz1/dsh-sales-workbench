@@ -68,10 +68,10 @@ export function createR4Routes({ teamMembers = () => [], leadsFor = () => [], se
     const { message, error } = collectorProgress({ status, current, pairing, expired: Boolean(id && !installed) });
     const installMessage = inline?.phase === 'waiting' ? '打开浏览器下载的安装文件，安装后这里会自动继续。' :
       inline?.phase === 'expired' ? '这次安装请求已失效，请重新下载。' : null;
-    const bossOrManager = Boolean(person && (can(session?.actor, 'boss:board') || (session?.actor && session.actor.dataScope !== 'SELF')));
-    return { canEnterWorkbench: Boolean(bound || bossOrManager), ...(batch && { batch: firstBackfill.view(batch, false) }), ...(inline && { installPhase: inline.phase }), steps: [
+    const canEnterWorkbench = Boolean(person && (!session || can(session.actor, 'customers:read') || can(session.actor, 'boss:board')));
+    return { canEnterWorkbench, ...(batch && { batch: firstBackfill.view(batch, false) }), ...(inline && { installPhase: inline.phase }), steps: [
       { id: 'feishu', status: person ? 'done' : 'todo', message: '', action: person ? null : { type: 'login', url: '/sales/team' } },
-      { id: 'wecom', status, message: binding.message || (status === 'todo' ? '请绑定你的企业微信账号' :
+      { id: 'wecom', status, message: binding.message || (status === 'todo' ? '建议绑定你的企业微信账号' :
         status === 'mismatch' ? wecomMismatchMessage : status === 'pending-verify' ? '已绑定，等待本机核验' : ''),
         action: status === 'todo' || status === 'mismatch' ? bindAction : null },
       { id: 'installer', status: installed ? 'done' : installation.state === 'ready' ? 'todo' : 'error',
@@ -97,9 +97,6 @@ export function createR4Routes({ teamMembers = () => [], leadsFor = () => [], se
       session?.actor?.dataScope === 'ALL';
     if (!trustedHarness && !readOnlyView && !['session-info', 'onboarding', 'first-backfill', 'behavior-quality', 'boss-radar'].includes(endpoint)) {
       if (!can(session.actor, 'settings:manage')) return errorReply(403, '请使用管理员账号操作', 'ADMIN_ONLY');
-      if (session.wecomSetup?.bindingStatus === 'mismatch') {
-        return errorReply(403, session.wecomSetup.message, 'WECOM_VERIFICATION_REQUIRED');
-      }
     }
     const role = trustedHarness ? 'manager' : session.role === 'owner' ? 'admin' : session.role;
     try {

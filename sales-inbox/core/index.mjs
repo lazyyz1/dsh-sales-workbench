@@ -845,7 +845,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     },
     masterConfigured, aiTableOnly, collectionStatus, collectorRoutes, r4, transcriptionAvailable: !portraitAcceptance && !sandbox.settings().enabled,
     collectionFor: (id, tenant) => devices.evidence(tenant).get(id),
-    enableSalesView: false, bossBoard, timezone: profile.timezone,
+    enableSalesView: true, bossBoard, timezone: profile.timezone,
     notificationStatus: async () => ({ notifications: notices.status(), newFriendGroup: newFriends.status(),
       intake: intakeStatus(), analysisCalls: customerAnalysis.status(),
       noContactPermission: contactPermissionWarnings(now()),
@@ -1301,6 +1301,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       const signedIn = accounts.teamSession(request.headers.get('cookie'), appId, companyIdentity?.()?.tenantKey);
       if (!signedIn) return reply(401, { error: '请用公司的飞书账号扫码登录' });
       if (signedIn.pluginRoles && !signedIn.pluginRoles.boss) return reply(403, { error: '你没有老板看板岗位权限，请联系管理员', code: 'PLUGIN_DENIED' });
+      if (signedIn.salesView) return reply(403, { error: '销售视角没有看板权限', code: 'FORBIDDEN_SCOPE' });
       const boardRoles = signedIn.configuredBoardRole ? (signedIn.configuredBoardRole === 'hr' ? 'hr_admin' : 'boss') : signedIn.roles ?? signedIn.role;
       return actorContext(signedIn.person.id, boardRoles,
         () => accounts.currentSession?.(signedIn), {

@@ -288,7 +288,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
     const cfg = getConfig();
     if (!flow?.profile || !cfg.enabled || flow.corpId !== cfg.corpId ||
         flow.agentId !== cfg.agentId || flow.redirectUrl !== cfg.redirectUrl) {
-      return reply({ error: '请先完成本次企业微信扫码' }, 409);
+      return reply({ error: '请先完成本次企业微信扫码', code: 'WECOM_BINDING_REQUIRED' }, 409);
     }
     flows.delete(id);
     accounts.linkWeCom(session, flow.profile);

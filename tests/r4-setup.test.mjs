@@ -190,7 +190,7 @@ test('R4 registers authenticated session, setup, sandbox-log, shadow and onboard
     const { sandbox, setupComplete, role: actual } = await jsonOf(app.team('customers', actor));
     assert.deepEqual({ sandbox, role: actual, setupComplete }, { sandbox: true, role, setupComplete: false });
   }
-  assert.equal((await jsonOf(app.team('customers', unbound), 409)).code, 'WECOM_BINDING_REQUIRED');
+  assert.equal((await jsonOf(app.team('customers', unbound))).person.id, unbound.id);
   for (const endpoint of ['setup', 'sandbox-log', 'ai-shadow']) {
     assert.deepEqual(await jsonOf(app.team(endpoint, sales), 403), { error: '请使用管理员账号操作', code: 'ADMIN_ONLY' });
     const response = await app.team(endpoint);
@@ -233,7 +233,7 @@ test('R4 registers authenticated session, setup, sandbox-log, shadow and onboard
   assert.deepEqual(await jsonOf(app.team('sandbox-log', admin)), { enabled: true, allowReads: false, allowModel: true, entries: [], next: null });
   const onboarding = await jsonOf(app.team('onboarding', unbound));
   keys(onboarding, 'steps canEnterWorkbench');
-  assert.equal(onboarding.canEnterWorkbench, false);
+  assert.equal(onboarding.canEnterWorkbench, true);
   assert.deepEqual(onboarding.steps.map(({ id, status }) => [id, status]),
     [['feishu', 'done'], ['wecom', 'todo'], ['installer', 'error'], ['collector', 'todo'], ['ready', 'todo']]);
   assert.equal(onboarding.steps[2].action, null);

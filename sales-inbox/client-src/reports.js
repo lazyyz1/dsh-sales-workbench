@@ -635,7 +635,7 @@
         text: '另有 ' + (overdue - late.length) + ' 位客户首响超时', label: '查看首响', run: () => onReports('first') });
       if (pendingClaims > 0) actions.push({ key: 'claims', tone: 'blue',
         text: pendingClaims + ' 段企微聊天还不知道是哪个客户的', label: '去认领', run: onClaims });
-      for (const person of people.filter(row => row.freshness === 'stale' || row.state === 'offline')) {
+      for (const person of retiredCollection ? [] : people.filter(row => row.freshness === 'stale' || row.state === 'offline')) {
         actions.push({ key: 'collection:' + person.employeeId, tone: 'orange', text: person.name + ' 的企微聊天很久没同步了',
           label: '看看同步情况', run: () => onSettings('connection') });
       }

@@ -60,7 +60,7 @@ export function createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig
     }
   }
   function actorFor(request) {
-    const identity = mobileLogin.mobileAuth(request, { sessionKind: sales });
+    const identity = mobileLogin.mobileAuth(request, { sessionKind: sales, wecomRequired: true });
     assertSalesTenant(identity, tenantForbidden);
     const { person, session } = identity;
     const { corpId, bindingId, credentialEpoch: sessionEpoch, expiresAt, sessionKind } = session;

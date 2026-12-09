@@ -134,14 +134,14 @@ test('缺时间的旧记录（如企微存量导入）不会让页面渲染中�
 
 // 采纳 AI「已成交」建议：先登记成交（服务端升版本），再采纳时必须带登记回执里的新版本；
 // 建议已被登记顺带清掉时不再补采纳；成交入账后采纳失败也不能报错，免得销售重复登记。
-function dealAdoptHarness({ receiptSuggestion, suggestionStatus = 200 }) {
+function dealAdoptHarness({ receiptSuggestion, suggestionStatus = 200, suggestionResolved }) {
   const calls = [];
   const fetch = async (url, init = {}) => {
     const path = String(url);
     if (path.endsWith('pc-mobile-session')) return new Response(JSON.stringify({ token: 't', expiresAt: Date.now() + 3600000 }), { status: 200 });
     const body = init.body ? JSON.parse(init.body) : null;
     calls.push({ path: path.replace(/^.*\/customers\/[^/]+/, ''), method: init.method || 'GET', body });
-    if (path.endsWith('/deals')) return new Response(JSON.stringify({ deal: { id: 'deal-1' }, version: 8,
+    if (path.endsWith('/deals')) return new Response(JSON.stringify({ deal: { id: 'deal-1' }, version: 8, suggestionResolved,
       customer: { aiPendingSuggestion: receiptSuggestion } }), { status: 201 });
     if (path.endsWith('/crm/suggestion')) return suggestionStatus === 200
       ? new Response(JSON.stringify({ version: 9, customer: {} }), { status: 200 })
@@ -191,4 +191,14 @@ test('采纳已成交建议：采纳带登记后的新版本，建议已清掉�
   const conflict = dealAdoptHarness({ receiptSuggestion: { type: 'won', signature: 'w' }, suggestionStatus: 409 });
   await conflict.onSave('deal', { body: { amount: 100, dealDate: '2026-12-09' } });
   assert.equal(conflict.changed(), 1, '成交已入账，按保存成功处理');
+});
+
+test('成交登记带上建议签名，新服务端一次完成采纳时不再补调采纳', async () => {
+  for (const suggestionResolved of [true, false]) {
+    const single = dealAdoptHarness({ receiptSuggestion: { type: 'won', signature: 'w' }, suggestionResolved });
+    await single.onSave('deal', { body: { amount: 100, dealDate: '2026-12-09' } });
+    assert.equal(single.calls.find(call => call.path === '/deals').body.suggestionSignature, 'w');
+    assert.equal(single.calls.some(call => call.path === '/crm/suggestion'), false, '服务端已给出采纳结果，不补调');
+    assert.equal(single.changed(), 1);
+  }
 });

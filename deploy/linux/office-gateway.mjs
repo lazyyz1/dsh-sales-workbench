@@ -571,7 +571,7 @@ export function createOfficeGateway({
       return { personId: 'hr-' + session.personId, isAdmin: false, plugins: session.pluginRoles['work-journal'] ? ['hr', 'work-journal'] : ['hr'],
         feishuIdentity: { tenant: session.tenantId, user: session.feishuUserId, employeeId: session.personId, publicKey: hrSigner.publicKey } };
     }
-    const plugins = ['sales', 'boss', 'work-journal'].filter(id => session.pluginRoles?.[id] && (id !== 'sales' || !session.pendingSteps?.includes('wecom')));
+    const plugins = ['sales', 'boss', 'work-journal'].filter(id => session.pluginRoles?.[id]);
     return plugins.length ? { personId: session.personId, isAdmin: isOfficeAdmin(session.pluginRoles), plugins,
       ...(plugins.includes('boss') && session.tenantId && { boardTenant: session.tenantId }) } : null;
   }
@@ -748,21 +748,14 @@ export function createOfficeGateway({
       }
       if (plugin && !session.pluginRoles[plugin]) return errorReply(res, 403, 'PLUGIN_DENIED', `你没有${pluginNames[plugin]}岗位权限，请联系管理员`);
       if (plugin === 'work-pulse') return errorReply(res, 503, 'PLUGIN_UNAVAILABLE', '工作脉搏核心服务尚未配置');
-      if (salesLanding && (session.pendingSteps?.includes('wecom') || parsed.searchParams.get('bind') === '1')) {
+      if (salesLanding && parsed.searchParams.get('bind') === '1') {
         return redirect(res, '/office-login?step=wecom&next=' + encodeURIComponent(sanitizeNextPath(req.url)));
-      }
-      if (plugin === 'sales' && session.pendingSteps?.includes('wecom')) {
-        if (/^\/sales\/team-api\/(?:wecom-(?:start|confirm|status|members|select|connection)|setup|session-info)$/.test(pathname)) {
-          return proxyHttp(req, res, { ...coreTarget, cookieHeader: mergeAuthCookie(cookies) });
-        }
-        return errorReply(res, 403, 'WECOM_REQUIRED', '请先绑定企业微信工作账号');
       }
       if (legacySalesPage) return redirect(res, salesWorkbenchPath(parsed.searchParams));
       const identity = profileForPath(session, plugin, cookies);
       if (!identity && !plugin && pathname === '/' && req.method === 'GET') {
         if (isOfficeAdmin(session.pluginRoles)) return redirect(res, '/office-admin');
         if (workPulseCoreUrl && workPulseProxyToken && session.pluginRoles['work-pulse']) return redirect(res, '/work-pulse');
-        if (session.pluginRoles.sales && session.pendingSteps?.includes('wecom')) return redirect(res, '/office-login?step=wecom');
       }
       if (!identity) return errorReply(res, 403, 'PLUGIN_DENIED', '当前账号没有此工作台的权限');
       const hr = identity.plugins.includes('hr');
@@ -792,7 +785,7 @@ export function createOfficeGateway({
       const requestProfile = session => {
         if (!session) return null;
         const plugin = pluginForPath(path, new URL(req.url, 'https://localhost').searchParams);
-        if (plugin && (!session.pluginRoles[plugin] || plugin === 'sales' && session.pendingSteps?.includes('wecom'))) return null;
+        if (plugin && !session.pluginRoles[plugin]) return null;
         return profileForPath(session, plugin, cookies);
       };
       const session = await resolveSession(cookies);

@@ -5,6 +5,7 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { routeFor } from '../sales-inbox/core/routes.mjs';
+import { createMobileAuthRoutes } from '../sales-inbox/modules/auth/mobile-auth-routes.mjs';
 import { activeStreamsFor } from '../sales-inbox/modules/auth/active-streams.mjs';
 import { createMobileSessions, revokeMobilePerson } from '../sales-inbox/modules/auth/mobile-sessions.mjs';
 import { createEvidenceStore } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
@@ -62,7 +63,7 @@ function fixture(t, office = false) {
     t.after(handle.release);
     return handle.signal;
   }
-  return { id, pc, accounts, storage, records, mobile, now, login, bind, phone, request, issue, list, stream,
+  return { id, pc, cookie, accounts, storage, records, mobile, now, login, bind, phone, request, issue, list, stream,
     advance: ms => { time += ms; } };
 }
 
@@ -143,17 +144,15 @@ test('exchange enforces PC authentication, browser origin, POST and an empty JSO
   await reject(f.request(exchange, { method: 'GET' }), 405);
   await reject(f.request(exchange, { headers: { 'content-type': 'text/plain' } }), 415);
   for (const body of ['', '[', '[]', 'null', '{"personId":"other"}']) await reject(f.request(exchange, { body }), 400);
-  const res = await f.request();
-  assert.equal(res.status, 409);
-  assert.deepEqual(await res.json(), { code: 'WECOM_BINDING_REQUIRED', error: '请先绑定企业微信工作账号' });
+  assert.equal((await f.issue()).sessionKind, 'sales_pc');
   f.bind('wx', 'pending-verify');
-  await reject(f.request(), 409, 'WECOM_BINDING_REQUIRED');
+  assert.equal((await f.issue()).sessionKind, 'sales_pc');
   f.storage.transaction(() => f.storage.read(db => db.prepare('INSERT INTO people_access VALUES (?,?,?)')
     .run(f.id, '["hr_admin"]', '[]')));
-  await reject(f.request(), 409, 'WECOM_BINDING_REQUIRED');
+  await reject(f.request(), 403, 'MOBILE_SALES_REVOKED');
   f.bind('wx');
   await reject(f.request(), 403, 'MOBILE_SALES_REVOKED');
-  assert.equal(f.records.get(f.id).mobileSessions, undefined);
+  assert.ok(f.records.get(f.id).mobileSessions.every(s => s.sessionKind === 'sales_pc'));
 });
 
 test('exchange prefers the verified primary, falls back to a unique verified account and rejects ambiguity', async t => {
@@ -213,8 +212,8 @@ test('PC and phone eviction retain the newest two and eight sessions independent
   const phones = Array.from({ length: 8 }, f.phone);
   const first = (await f.issue()).token;
   const evicted = f.stream(first);
-  const second = (await f.issue()).token;
-  const third = (await f.issue()).token;
+  const second = (await f.issue({ headers: { cookie: f.login() } })).token;
+  const third = (await f.issue({ headers: { cookie: f.login() } })).token;
   await reject(f.list(first), 401, 'MOBILE_SESSION_INVALID');
   assert.equal(evicted.reason, 'MOBILE_SESSION_EVICTED');
   for (const token of phones) assert.equal(f.mobile.verify(token).person.id, f.id);
@@ -257,8 +256,80 @@ test('a PC login predating sales reauthorization cannot issue a new mobile grant
 test('PC issuance is limited per person across logins and the window resets after one hour', async t => {
   const f = fixture(t);
   f.bind();
-  for (let i = 0; i < 30; i++) await f.issue();
+  let cookie;
+  for (let i = 0; i < 30; i++) {
+    cookie = f.login();
+    await f.issue({ headers: { cookie } });
+  }
+  await f.issue({ headers: { cookie } });
   await reject(f.request(exchange, { headers: { cookie: f.login() } }), 429, 'RATE_LIMITED');
   f.advance(hour);
-  await f.issue();
+  await f.issue({ headers: { cookie: f.login() } });
+});
+
+test('同一电脑会话并发及多标签复用凭证，过期后才重新签发', async t => {
+  const f = fixture(t);
+  f.bind();
+  const [first, second] = await Promise.all([f.issue(), f.issue()]);
+  assert.deepEqual(second, first);
+  const stream = f.stream(first.token);
+  const freshRoutes = createMobileAuthRoutes({ storage: f.storage, accounts: f.accounts, now: f.now });
+  assert.deepEqual(freshRoutes.issuePcSession(f.pc, f.cookie.split('=')[1]), first);
+  f.advance(60_000);
+  for (let i = 0; i < 35; i++) assert.deepEqual(await f.issue(), first);
+  assert.equal(stream.aborted, false);
+  assert.equal(f.records.get(f.id).mobileSessions.length, 1);
+  assert.equal(f.storage.doc('pc-mobile-issuance').get(f.id).count, 1);
+  assert.ok(!JSON.stringify(f.records.get(f.id)).includes(first.token));
+  // 剩余不足 10 分钟时换新票，旧票还在有效期内，正在进行的流不被打断
+  f.advance(2 * hour - 5 * 60_000 - 60_000);
+  const renewed = await f.issue();
+  assert.notEqual(renewed.token, first.token);
+  assert.equal(stream.aborted, false);
+  assert.deepEqual(await f.issue(), renewed);
+});
+
+test('切视角提交后仅作废同一父会话的凭证和流，新销售视角限制到本人', async t => {
+  const f = fixture(t);
+  f.bind();
+  f.accounts.directory.manage(f.id, f.id, 'role', 'admin');
+  const cookie = f.login();
+  const admin = f.accounts.teamSession(cookie, identity.appId, identity.tenantKey);
+  const options = { headers: { cookie } };
+  const { token } = await f.issue(options);
+  const other = (await f.issue({ headers: { cookie: f.login() } })).token;
+  const phone = f.phone();
+  const stream = f.stream(token);
+  assert.throws(() => f.storage.transaction(() => {
+    f.accounts.setSalesView(admin, true);
+    assert.equal(stream.aborted, false);
+    throw Error('rollback');
+  }), /rollback/);
+  assert.equal((await f.issue(options)).token, token);
+  const switchMode = mode => f.request('/sales/team-api/view-mode', { headers: { cookie }, body: JSON.stringify({ mode }) });
+  assert.equal((await switchMode('sales')).status, 200);
+  assert.equal(stream.reason, 'MOBILE_SESSION_VIEW_CHANGED');
+  await reject(f.list(token), 401, 'MOBILE_SESSION_INVALID');
+  const sales = await f.issue(options);
+  assert.notEqual(sales.token, token);
+  assert.equal(f.mobile.verify(sales.token).actor.dataScope, 'SELF');
+  assert.equal((await switchMode('sales')).status, 200);
+  assert.deepEqual(await f.issue(options), sales);
+  assert.equal((await switchMode('admin')).status, 200);
+  await reject(f.list(sales.token), 401, 'MOBILE_SESSION_INVALID');
+  assert.equal(f.mobile.verify((await f.issue(options)).token).actor.dataScope, 'ALL');
+  for (const live of [other, phone]) assert.equal(f.mobile.verify(live).actor.dataScope, 'ALL');
+});
+
+test('未绑企微的质检主管可进入红线，企微身份仅在对应模块提示绑定', async t => {
+  const f = fixture(t);
+  f.storage.transaction(() => f.storage.read(db => db.prepare('INSERT INTO people_access VALUES (?,?,?)')
+    .run(f.id, '["sales_manager"]', '["east"]')));
+  const { token, sessionKind } = await f.issue();
+  assert.equal(sessionKind, 'sales_pc');
+  const headers = { authorization: 'Bearer ' + token, cookie: '' };
+  const get = path => f.request(path, { method: 'GET', headers });
+  assert.equal((await get('/sales/m-api/redline/alerts')).status, 200);
+  await reject(get(customers + '/by-external?corpId=wrong&externalId=x'), 409, 'WECOM_BINDING_REQUIRED');
+  await reject(get('/sales/m-api/wecom/jssdk-sign'), 409, 'WECOM_BINDING_REQUIRED');
 });

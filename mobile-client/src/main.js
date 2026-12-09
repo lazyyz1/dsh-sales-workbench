@@ -68,14 +68,12 @@ function startMobile() {
       show(loading('正在打开企业微信登录…'));
       location.replace(wecom);
     } else if (inFeishuClient(navigator.userAgent)) {
-      // 飞书里既有老板看汇总，也有销售从进线群点进来：不自动跳授权，让人自己选，避免销售被带进老板授权。
-      if (['customer', 'handoff', 'coach'].includes(parseRoute(next))) {
-        show(emptyState('请在企业微信中打开', '客户页面只能用负责销售的企业微信账号查看，请把这条链接转到企业微信里打开。'),
-          actionLink('老板用飞书看汇总', authStart('feishu', homePath)));
-        return;
-      }
-      show(emptyState(loggedOut ? '已退出登录' : '登录销售工作台', '老板用飞书登录查看汇总；销售请在企业微信中打开这条链接。'),
-        actionLink(loggedOut ? '重新用飞书登录' : '老板用飞书登录', authStart('feishu', next), true));
+      // 飞书里既有老板看汇总，也有销售从进线群点进来：用统一入口，服务端按权限分流，并保留要打开的客户。
+      // 不自动跳授权，点一下再走，避免授权失败时来回跳。
+      const customerLink = ['customer', 'handoff', 'coach'].includes(parseRoute(next));
+      show(emptyState(loggedOut ? '已退出登录' : '登录销售工作台',
+        customerLink ? '用飞书登录后打开这位客户。已绑定企业微信的负责销售可以直接查看。' : '用飞书登录。销售进自己的客户，老板看汇总。'),
+        actionLink(loggedOut ? '重新用飞书登录' : '用飞书登录', authStart('workbench', next), true));
     } else {
       show(emptyState(loggedOut ? '已退出登录' : '登录销售工作台', loggedOut ? '如需继续使用，请重新登录。' : '请在企业微信中打开'),
         actionLink('企业微信登录', wecom, true), actionLink('老板用飞书登录', authStart('feishu', next)));
@@ -118,6 +116,11 @@ function startMobile() {
       if (route !== 'home') {
         // 老板会话看不了单个客户：说明原因，不悄悄跳回首页把要看的客户弄丢。
         return show(emptyState('老板账号只能看汇总', '客户页面需要负责销售在企业微信中打开。'), actionLink('回到汇总', homePath, true));
+      }
+      if (url?.searchParams?.get('notice') === 'boss-only') {
+        url.searchParams.delete('notice');
+        history.replaceState(null, '', url.pathname + url.search + url.hash);
+        toast('你的账号没有绑定企业微信销售身份，只能看汇总。客户页面请在企业微信中打开。');
       }
       return bossPage({ bossRequest, person: active.person, signal, show, navigate, logout });
     }

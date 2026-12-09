@@ -366,11 +366,11 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
   const employee = await logIn('employee');
   const first = seedCustomer(store, employee.person.id, fixturePeer, '测试客户');
   seedCustomer(store, employee.person.id, 'fixture-second', '陌生会话');
-  assert.equal((await readJson(team('customers', employee), 409)).code, 'WECOM_BINDING_REQUIRED');
+  assert.equal((await readJson(team('customers', employee))).person.id, employee.person.id);
   const before = await readJson(team('onboarding?collectorPair=' + pairId, employee));
   assert.equal(before.steps.find(step => step.id === 'installer').status, 'done');
   assert.deepEqual(before.steps.find(step => step.id === 'wecom').action, { type: 'choose-wecom', url: opened.pathname + opened.search });
-  t.diagnostic('04 POST feishu-start、feishu-poll → 200，假飞书租户内新销售获得会话；绑定前 GET customers → 409');
+  t.diagnostic('04 POST feishu-start、feishu-poll → 200，假飞书租户内新销售获得会话；绑定前 GET customers → 200');
 
   const status = await readJson(team('wecom-status', employee));
   assert.equal(status.enabled, false);
@@ -381,8 +381,8 @@ test('F1 rehearsal on loopback: installer, Feishu scan, member selection, assist
   const pending = await readJson(team('customers', employee));
   assert.equal(pending.person.id, employee.person.id);
   assert.equal(pending.wecomBindingStatus, 'pending-verify');
-  assert.equal(pending.leads.length, 0);
-  assert.equal((await readJson(team('chat', employee), 403)).code, 'WECOM_VERIFICATION_REQUIRED');
+  assert.ok(pending.leads.some(lead => lead.id === first));
+  assert.equal((await team('chat', employee)).status, 200);
   const downloadStep = (await readJson(team('onboarding', employee))).steps.find(step => step.id === 'installer');
   assert.equal(downloadStep.action.type, 'download');
   assert.equal(downloadStep.action.format, 'zip');

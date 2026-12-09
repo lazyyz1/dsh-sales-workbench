@@ -1952,7 +1952,7 @@ const bundle = {
         text: '另有 ' + (overdue - late.length) + ' 位客户首响超时', label: '查看首响', run: () => onReports('first') });
       if (pendingClaims > 0) actions.push({ key: 'claims', tone: 'blue',
         text: pendingClaims + ' 段企微聊天还不知道是哪个客户的', label: '去认领', run: onClaims });
-      for (const person of people.filter(row => row.freshness === 'stale' || row.state === 'offline')) {
+      for (const person of retiredCollection ? [] : people.filter(row => row.freshness === 'stale' || row.state === 'offline')) {
         actions.push({ key: 'collection:' + person.employeeId, tone: 'orange', text: person.name + ' 的企微聊天很久没同步了',
           label: '看看同步情况', run: () => onSettings('connection') });
       }
@@ -2089,6 +2089,8 @@ const bundle = {
     const v2Messages = {
       MOBILE_SESSION_INVALID: '登录已失效，请刷新页面后重试。',
       MOBILE_SESSION_EXPIRED: '登录已到期，请刷新页面后重试。',
+      MOBILE_SESSION_VIEW_CHANGED: '查看视角已切换，请刷新页面。',
+      IDEMPOTENCY_KEY_REUSED: '这份交接单刚提交过不同的内容，请刷新后重新填写。',
       MOBILE_PERSON_INACTIVE: '员工账号已停用，请联系管理员。',
       MOBILE_SALES_REVOKED: '你目前没有销售岗位权限，请联系管理员。',
       MOBILE_CREDENTIAL_REVOKED: '登录凭证已撤销，请重新登录。',
@@ -2895,12 +2897,13 @@ const bundle = {
         const suggestion = editor?.suggestion;
         await run(async () => {
           if (type !== 'deal') return write(data.endpoint, data.body);
-          const receipt = await write('deals', data.body);
+          // 从 AI 建议发起的成交带上建议签名，服务端在同一次登记里完成采纳
+          const receipt = await write('deals', suggestion ? { ...data.body, suggestionSignature: suggestion.signature } : data.body);
           if (suggestion) {
             registered.current = { signature: suggestion.signature, dealId: receipt.deal.id };
-            // 登记成交时服务端可能已顺带结案并清掉建议；建议还在才补一次采纳。
+            // 旧服务端不认签名时（没有 suggestionResolved 字段）才补一次采纳；建议已被清掉就不补。
             // 成交已入账后，采纳失败也按成功处理，避免销售以为没存上而重复登记。
-            if (receipt.customer?.aiPendingSuggestion?.signature === suggestion.signature) {
+            if (receipt.suggestionResolved === undefined && receipt.customer?.aiPendingSuggestion?.signature === suggestion.signature) {
               try { await decide(suggestion, 'accept', { dealId: receipt.deal.id }); }
               catch (failure) { if (scope.current.signal.aborted) throw failure; }
             }

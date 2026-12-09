@@ -285,6 +285,11 @@ test('手机路由、绑定票和登录 next 保留查询串和片段', () => {
     assert.equal(start.searchParams.get('next'), target);
     assert.equal(start.searchParams.get('purpose'), provider === 'feishu' ? 'boss' : null);
   }
+  const customer = homePath + 'c/lead-1';
+  const workbench = new URL(authStart('workbench', customer), origin);
+  assert.equal(workbench.pathname, '/sales/m-api/auth/feishu/start');
+  assert.equal(workbench.searchParams.get('purpose'), 'workbench');
+  assert.equal(workbench.searchParams.get('next'), customer, '飞书统一入口保留要打开的客户');
   assert.equal(new URL(authStart('bind', '+&='), origin).searchParams.get('ticket'), '+&=');
   for (const invalid of ['https://other.invalid/', '//other.invalid', '/sales/m/../outside', homePath + 'login']) {
     assert.equal(returnPath(invalid), homePath);
