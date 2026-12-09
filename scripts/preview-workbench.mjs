@@ -291,13 +291,35 @@ export const previewServer = createServer(async (req, res) => {
       const cards = [card('WECOM-0123456789abcdef01234567', '李老师', 'P0_URGENT', 'awaiting_reply', {
         aiPendingSuggestion: { type: 'sleeping', reason: '客户说过年后再说', quote: '年后再联系吧', wakeAt: '2027-02-20', signature: 'sig' } }),
       card('lead-2', '王女士', 'P0_URGENT', 'never_contacted', { grade: { grade: 'pending' }, nextStep: '' }),
-      card('lead-3', '刘先生', 'P1_DUE', 'follow_due')];
+      card('lead-3', '刘先生', 'P1_DUE', 'follow_due', { stage: 'won', terminalType: 'won' })];
+      const alert = (id, level, category, quote, status = 'open') => ({ id, level, category, reason: '', quoteRedacted: quote, customerId: 'WECOM-0123456789abcdef01234567',
+        ownerId: 'sales', status, version: 1, evidenceVersion: 1, createdAt: '2026-12-08T06:00:00Z',
+        ...(status !== 'open' && { resolvedAction: 'confirm', resolvedBy: '老板', resolvedAt: '2026-12-08T08:00:00Z', resolvedNote: '已提醒' }) });
+      if (path === '/sales/m-api/redline/alerts') {
+        const status = url.searchParams.get('status') || 'open';
+        return json(res, status === 'open' ? [alert('R2', 'P1', 'illegal_promise', '保证三个月一定拿证'), alert('R1', 'P0', 'private_payment', '直接转我微信就行')]
+          : status === 'confirmed' ? [alert('R0', 'P0', 'private_contact', '加我私人号聊', 'confirmed')] : []);
+      }
+      if (/^\/sales\/m-api\/redline\/alerts\/[^/]+\/resolve$/.test(path)) return json(res, { ok: true });
+      const packet = (version, promises, hits) => ({ id: 'P' + version, customerId: 'lead-3', version, createdBy: 'sales', createdByName: '周佳玥',
+        createdAt: '2026-12-08T09:00:00Z', body: { customerVersion: 3, customerName: '刘先生', owner: { id: 'sales', name: '周佳玥' },
+          deals: [{ id: 'D1', product: '年度企业培训', amount: 12000 }], dealMissing: false, tags: [{ kind: 'need', value: '企业培训' }],
+          grade: { grade: 'A', decayed: false }, promises, notes: '客户希望 1 月开课', timeline: [], redlineHits: hits } });
+
       if (path === '/sales/m-api/customers') return json(res, { asOf: new Date().toISOString(),
         counts: { P0_URGENT: 2, P1_OVERDUE: 0, P1_DUE: 1, P2_WAITING: 0, P3_CLOSED: 0 },
         items: cards.filter(item => item.actionBucket.bucket === (url.searchParams.get('bucket') || 'P0_URGENT')), nextCursor: null });
       const detail = /^\/sales\/m-api\/customers\/([^/]+)(\/.*)?$/.exec(path);
       if (detail) {
         const found = cards.find(item => item.id === decodeURIComponent(detail[1])) || card(decodeURIComponent(detail[1]), '客户', 'P2_WAITING', 'waiting');
+        if (detail[2] === '/evidence') return json(res, { coverage: 'covered', nextCursor: url.searchParams.get('cursor') ? null : 'older', messages:
+          url.searchParams.get('cursor') ? [{ id: 'm0', direction: 'outgoing', content: '您好，我是周佳玥', occurredAt: '2026-12-01T02:00:00Z', source: 'wecom_archive' }]
+            : [{ id: 'm3', direction: 'incoming', content: '年后再联系吧', occurredAt: '2026-12-08T03:10:00Z', source: 'wecom_archive' },
+              { id: 'm2', direction: 'outgoing', msgType: 'file', occurredAt: '2026-12-08T03:05:00Z', source: 'wecom_archive' },
+              { id: 'm1', direction: 'incoming', content: '课程报价发我看看', occurredAt: '2026-12-08T03:00:00Z', source: 'screenshot_vlm' }] });
+        if (detail[2] === '/handoffs') return req.method === 'POST'
+          ? json(res, packet(2, ['一月开课，包教包会', '保证全员通过考试'], [{ index: 1, rule: 'illegal_promise', level: 'block' }]), 201)
+          : json(res, { items: found.terminalType === 'won' ? [packet(1, ['一月开课'], [])] : [] });
         if (detail[2] === '/deals') return json(res, { deal: { id: 'D1' }, version: 4, customer: { ...found, stage: 'won', terminalType: 'won' } });
         if (detail[2]) return json(res, { version: 4, customer: { ...found, aiPendingSuggestion: null } });
         return json(res, { version: 3, evidenceCoverage: 'covered', customer: { ...found, source: '企微客户联系', enteredAt: '2026-11-20T02:00:00Z',

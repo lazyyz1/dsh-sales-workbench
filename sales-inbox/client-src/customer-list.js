@@ -728,6 +728,7 @@
         companySetup && ['employee-status', '员工工作台状态', '团队', 'desktop', '一眼查看每位销售的登录、企微核验、采集故障和首次导入进度，并远程重试或验收。'],
         teamAccounts && ['accounts', '销售账号', '团队', 'users', '查看团队登录方式和账号状态。'],
         data?.qualityReview && ['quality', '行为抽查', '团队', 'shield', 'AI 抽查销售回复里的问题，你确认后才算数。'],
+        teamMode && data?.qualityReview && data?.person && ['redline', '红线处置', '团队', 'shield', '销售会话命中红线规则的告警，确认违规、标记整改或误报忽略。'],
       ].filter(Boolean);
       // 旧链接里的设置项名字，换成新的
       const sectionAlias = { collector: 'device', connection: 'device', followup: 'ai', people: 'accounts' };
@@ -1131,6 +1132,7 @@
             : section === 'status' ? h(StatusBlock)
             : section === 'my-followup-location' ? h(MyFollowupLocation, { personName: data?.person?.name })
             : section === 'business' ? readOnly(h(BusinessProfileSettings))
+            : section === 'redline' ? h(RedlineBoard, null)
             : section === 'quality' ? h(QualityReviews, { initialId: qualityId, people: new Map(leads.flatMap(item => item.owner?.id ? [[item.owner.id, item.owner.name]] : [])) })
             : section === 'employee-status' ? (companySetup ? h(EmployeeWorkbenchStatus) : caption('仅超级管理员可查看员工工作台状态。'))
             : section === 'accounts' ? h('div', { className: 'sales-set-stack' },

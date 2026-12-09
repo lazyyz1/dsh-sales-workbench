@@ -245,6 +245,29 @@
       .sales-native .sales-v2-draft-head small { color: var(--muted); font-size: 12px; }
       .sales-native .sales-v2-refs { margin: 0; padding-inline-start: 18px; color: var(--muted); font-size: 12px; }
       .sales-native .sales-v2-status { display: grid; gap: 12px; }
+      .sales-native .sales-v2-evidence { list-style: none; margin: 8px 0 0; padding: 0; display: grid; gap: 8px; max-height: 420px; overflow-y: auto; }
+      .sales-native .sales-v2-evidence li { max-width: 78%; padding: 8px 12px; border-radius: 12px; background: var(--soft); display: grid; gap: 2px; }
+      .sales-native .sales-v2-evidence li[data-side="sales"] { justify-self: end; background: var(--accent-soft); }
+      .sales-native .sales-v2-evidence li p { margin: 0; line-height: 22px; white-space: pre-wrap; overflow-wrap: anywhere; }
+      .sales-native .sales-v2-evidence li small, .sales-native .sales-v2-promises small { color: var(--subtle); font-size: 12px; }
+      .sales-native .sales-v2-packet { display: grid; gap: 6px; }
+      .sales-native .sales-v2-packet > summary { font-size: 13px; cursor: pointer; }
+      .sales-native .sales-v2-promises { margin: 0; padding-left: 20px; display: grid; gap: 6px; }
+      .sales-native .sales-v2-promises li { line-height: 22px; overflow-wrap: anywhere; }
+      .sales-native .sales-v2-promises li small { display: block; }
+      .sales-native .sales-v2-promises li[data-level="block"], .sales-native .sales-v2-promises small[data-level="block"] { color: var(--red); }
+      .sales-native .sales-v2-promises small[data-level="warn"] { color: var(--orange); }
+      .sales-native .sales-v2-promise-row { display: flex; gap: 8px; align-items: flex-end; }
+      .sales-native .sales-v2-promise-row label { flex: 1; display: grid; gap: 4px; }
+      .sales-native .sales-v2-promise-row textarea { width: 100%; box-sizing: border-box; }
+      .sales-native .sales-v2-blocked > button { justify-self: start; }
+      .sales-native .sales-v2-packet > summary { font-weight: 400; }
+      .sales-native .sales-v2-blocked { box-shadow: inset 0 0 0 1px var(--red-soft); }
+      .sales-native .sales-v2-blocked strong { color: var(--red); font-weight: 500; }
+      .sales-native .sales-v2-blocked ul { margin: 0; padding-left: 18px; }
+      .sales-native .sales-v2-redline blockquote { margin: 0; padding: 4px 10px; border-left: 3px solid var(--line-strong); color: var(--ink); overflow-wrap: anywhere; }
+      .sales-native .sales-v2-redline[data-level="P0"] blockquote { border-left-color: var(--red); }
+      .sales-native .sales-v2-redline[data-level="P1"] blockquote { border-left-color: var(--orange); }
       .sales-native .sales-v2-editor > strong { font-weight: 500; }
       .sales-native .sales-v2-chip-remove { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 0 0 2px; font: inherit; }
       .sales-native .sales-submit { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }

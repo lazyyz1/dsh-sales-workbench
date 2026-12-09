@@ -428,5 +428,7 @@
                 h('strong', null, (crmEventNames[event.type] || (/[\u3400-\u9fff]/.test(event.type) ? event.type : '客户动态')) +
                   (event.actor ? ' · ' + event.actor : '')),
                 h('time', { className: 'sales-muted' }, crmStamp(event.at))),
-              h('p', null, event.text || '未记录内容')))) : caption('暂无动态。')));
+              h('p', null, event.text || '未记录内容')))) : caption('暂无动态。')),
+        /^WECOM-[a-f0-9]{24}$/.test(id) && h(CrmEvidence, { id }),
+        h(CrmHandoff, { id, version: detail.version, won: canEdit && card.terminalType === 'won', onVersion: () => load() }));
     }

@@ -168,7 +168,7 @@ export function createPreviewData() {
     };
     switch (endpoint) {
       case 'customers': return { ...session, person: { ...person, role: isAdmin ? 'owner' : 'sales', feishuBound: true,
-        capabilities: { viewTeam: isAdmin, uploadDaily: !isAdmin } }, peopleAdmin: isAdmin, transcriptionAvailable: false,
+        capabilities: { viewTeam: isAdmin, uploadDaily: !isAdmin } }, peopleAdmin: isAdmin, transcriptionAvailable: false, ...(scenario === 'Detail' && { qualityReview: true }),
         leads: state.leads.map(row => ({ ...row, capabilities: { edit: !isAdmin } })),
         firstResponseToday: isAdmin ? firstResponse : firstResponse.slice(0, 1),
         customerMaster: { configured: true }, pendingClaims: state.claims.length };
@@ -181,7 +181,7 @@ export function createPreviewData() {
       case 'collector':
         if (query.has('download')) { state.onboardingDone = true; return { message: '已模拟下载，重新读取开通状态即可完成示例。' }; }
         return { devices: [{ id: 'preview-pc', name: '示例电脑', state: 'ok', status: '正常', color: 'green',
-          guide: '采集助手会自动同步', lastSuccessAt: Date.parse(at('10:47')) }] };
+          guide: '采集助手会自动同步', lastSuccessAt: Date.parse(at('10:47')), pairedAt: at('09:00') }] };
       case 'setup': {
         if (!body) return state.setup;
         if (body.action === 'list-groups') return { groups: [{ chatId: 'oc_example', name: '销售首响播报' }] };
