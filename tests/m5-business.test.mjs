@@ -331,7 +331,7 @@ test('M5 sales aggregation shares daily facts and leaves retired board samples e
     evidenceCutoffAt: now - 360000 }], quality: () => [], profile, reviewAllowed: false, customerDetails: true,
     at: now, dates: ['2026-11-24', day], scoped: () => true });
   const metric = id => board.metrics.find(item => item.metricId === 'sales.' + id);
-  assert.equal(metric('first_response.average').sampleSize, 0);
+  assert.equal(metric('first_response.average'), undefined);
   const preview = await (await daily(new Request('https://fixture.test/daily?view=personnel-preview&date=' + day), 'manager')).json();
   assert.equal(metric('funnel.wechatAdded').value, preview.totals.wechatAdded);
   assert.equal(board.members[0].attendance, 'unknown');
