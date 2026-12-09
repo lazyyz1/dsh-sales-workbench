@@ -103,9 +103,8 @@ async function openWorkbench(data) {
   }
 }
 
-async function enterWorkbench(openConnectionGuide = false) {
+async function enterWorkbench() {
   const params = new URLSearchParams(window.location.search);
-  const desktop = params.get('desktop') === '1';
   const data = await request('customers?view=bootstrap');
   const setup = data.wecomSetup;
   if (data.boardOnly && params.get('bind') !== '1') {
@@ -120,49 +119,9 @@ async function enterWorkbench(openConnectionGuide = false) {
     await showWeCom({ ...setup, wecomOptional: Boolean(data.wecomOptional) });
     return;
   }
-  const pairingId = params.get('collectorPair');
-  if (pairingId) {
-    clearTimeout(pollTimer);
-    try {
-      const pairing = await request('collector?pair=' + encodeURIComponent(pairingId));
-      if (pairing.confirmed) rememberComputer(pairingId);
-      else {
-        document.body.dataset.salesScreen = 'login';
-        app.innerHTML = '<section class="sales-login"><h1>确认这台电脑</h1><p>电脑名 · ' + escape(pairing.name) +
-          '</p><button class="primary" data-action="collector-pair">确认这台电脑</button></section>';
-        return;
-      }
-    } catch (error) {
-      if (![404, 410].includes(error.status)) throw error;
-    }
-  }
-  let desktopOnboarding = desktop && data.person.role === 'sales' && data.viewMode !== 'sales';
-  if (desktopOnboarding) {
-    let linked = false;
-    try {
-      const status = await fetch('/sales/desktop/wecom-onboarding', { signal: AbortSignal.timeout(8000) });
-      const body = await status.json().catch(() => ({}));
-      if (status.ok) linked = Boolean(body.active);
-      // 云端 Harness 不在员工电脑上，读不到本机企微：改走网页版的采集助手流程
-      else if (body.reason === 'host-archive-disabled') desktopOnboarding = false;
-    } catch { linked = false; }
-    if (desktopOnboarding) {
-      await openWorkbench({ ...data, desktopOnboarding, openConnectionGuide: !linked });
-      return;
-    }
-  }
-  await openWorkbench({ ...data, openConnectionGuide: openConnectionGuide && data.person.role !== 'owner' && data.viewMode !== 'sales' });
+  await openWorkbench(data);
 }
 
-function rememberComputer(id, newConnection = false) {
-  const url = new URL(window.location.href);
-  url.searchParams.delete('collectorPair');
-  url.searchParams.delete('device');
-  if (newConnection) url.searchParams.set('connect', '1');
-  try { window.localStorage.setItem('sales.collector-device', id); }
-  catch { url.searchParams.set('device', id); }
-  window.history.replaceState(null, '', url.pathname + url.search + url.hash);
-}
 
 async function showWeCom(setup) {
   clearTimeout(pollTimer);
@@ -186,7 +145,7 @@ async function showWeCom(setup) {
     next = '<p>请联系管理员配置企微客户联系。</p>';
   }
   const optionalHint = setup.wecomOptional && !setup.linked && setup.bindingStatus !== 'mismatch'
-    ? '<p class="login-subtitle">老板 / 管理层无需绑定企业微信采集，可直接查看老板看板和销售工作台；如需采集本人企微聊天再绑定即可。</p>' +
+    ? '<p class="login-subtitle">老板和管理层可直接进入老板看板和销售工作台。</p>' +
       '<button class="primary" data-action="enter-workbench">暂不绑定，直接进入工作台</button>'
     : '';
   app.innerHTML = '<section class="sales-login wecom-login" aria-labelledby="wecom-login-title">' +
@@ -254,7 +213,7 @@ async function beginWeCom() {
 async function updateScan(result) {
   clearTimeout(pollTimer);
   if (result.person) {
-    await enterWorkbench(true);
+    await enterWorkbench();
     return;
   }
   const scan = app.querySelector('#feishu-scan');
@@ -308,17 +267,6 @@ app.addEventListener('click', event => {
     await enterWorkbench();
   });
   if (action === 'wecom-confirm') void run(async () => { await request('wecom-confirm', {}); await enterWorkbench(); });
-  if (action === 'collector-pair') void run(async () => {
-    const id = new URLSearchParams(window.location.search).get('collectorPair');
-    try {
-      await request('collector', { action: 'pair', id });
-      rememberComputer(id, true);
-      await enterWorkbench();
-    } catch (error) {
-      if (![404, 410].includes(error.status)) throw error;
-      await enterWorkbench();
-    }
-  });
   if (action === 'enter-workbench') void run(async () => {
     const url = new URL(window.location.href);
     if (url.searchParams.has('bind')) {

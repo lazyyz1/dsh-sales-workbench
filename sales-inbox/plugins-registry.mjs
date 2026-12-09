@@ -1,13 +1,13 @@
-export const offboardingActions = Object.freeze({ session: 'revoke-session', devices: 'revoke-devices',
+export const offboardingActions = Object.freeze({ session: 'revoke-session',
   accounts: 'unbind-wecom', customers: 'transfer-customers', inheritance: 'wecom-inherit' });
-const { session, devices, accounts, customers, inheritance } = offboardingActions;
+const { session, accounts, customers, inheritance } = offboardingActions;
 
 // 岗位卡同时定义登录入口、额外步骤和旧角色到岗位角色的映射。
 export const officePlugins = [
   { id: 'sales', name: '销售', description: '跟进客户、查看会话和销售日报', entry: '/?sales-entry=workbench', status: 'ready',
     access: { admin: ['admin', 'super_admin'], manager: ['manager', 'owner', 'sales_manager', 'boss'], sales: ['sales', 'sales_rep'] },
     steps: [], roles: ['admin', 'manager', 'sales'],
-    offboard: [session, devices, accounts, customers, inheritance] },
+    offboard: [session, accounts, customers, inheritance] },
   { id: 'hr', name: '人事', description: '维护员工档案、考勤和人事任务', entry: '/?panel=hr-workbench', status: 'ready',
     roleSource: 'access_accounts', access: {}, steps: [], roles: ['admin', 'reviewer', 'staff'], offboard: [session] },
   { id: 'boss', name: '老板看板', description: '按权限查看各部门经营数据', entry: '/boss-board', status: 'ready',

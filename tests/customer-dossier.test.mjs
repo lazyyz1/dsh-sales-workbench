@@ -7,7 +7,7 @@ import { DatabaseSync } from 'node:sqlite';
 import { createCustomerDossiers } from '../sales-inbox/customer-dossier.mjs';
 import { dossierExtractionRequest, retainSupportedFacts } from '../sales-inbox/customer-dossier-extraction.mjs';
 import { createCustomerMaster } from '../sales-inbox/customer-master.mjs';
-import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
+import { createDossierQueue } from '../sales-inbox/modules/dossier-queue.mjs';
 import { createGradeSuggestions, manualGradeLocked, refineAutomaticGrade } from '../sales-inbox/sales-grading.mjs';
 import { businessDate } from '../sales-inbox/sales-daily.mjs';
 
@@ -107,20 +107,14 @@ test('the existing Feishu row is reused, row changes are blocked, and failed upd
 test('dossier jobs retain new chat changes received while an earlier sync is running', async () => {
   const folder = mkdtempSync(join(tmpdir(), 'sales-dossier-queue-'));
   let now = Date.parse(at);
-  const store = createLocalWeComChats(folder, { trackDossier: true, now: () => now });
-  const business = { ...lead, wecom: true };
-  const request = (suffix) => new Request('http://127.0.0.1/sales/team-api/local-wecom', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({
-      leadId: lead.id, source: 'a'.repeat(64), messages: [chat(suffix.repeat(64), '客户说了新的需求')],
-    }),
-  });
-  assert.equal((await store.receive(request('b'), lead.owner.id, () => [business])).status, 200);
+  const store = createDossierQueue(folder, { now: () => now });
+  store.queueDossier(lead.id);
   const db = new DatabaseSync(join(folder, 'employee-wecom-chats.sqlite'));
   db.prepare('UPDATE customer_dossier_jobs SET due=0').run();
   db.close();
   const [job] = store.dossierJobs();
   assert.equal(job.lead, lead.id);
-  assert.equal((await store.receive(request('c'), lead.owner.id, () => [business])).status, 200);
+  store.queueDossier(lead.id);
   store.finishDossier(job);
   assert.deepEqual(store.dossierJobs(), []);
   now += 120000;

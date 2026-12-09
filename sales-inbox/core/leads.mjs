@@ -15,7 +15,7 @@ import { customerTransfers } from '../customer-transfers.mjs';
 import { projectionValue } from '../store/projection.mjs';
 import { handoffCustomer, transferCustomerBatch } from './customer-handoff.mjs';
 
-export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig, chatGrading,
+export function createLeadServices({ storage, dossierConfig, dossierQueue, localWeCom, accounts, wecomLoginConfig, chatGrading,
   chatWorkspace, lastScreenshotAt = () => null, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
   callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, companyIdentity,
   aiTableOnly = () => false, ensureAiRow, uploadNewCustomer = id => customerMaster.upload(id),
@@ -273,7 +273,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
         updates.feishuCreateUncertain = false;
       } catch (error) {
         updates.feishuSync = error.message || '飞书同步待重试';
-        localWeCom.queueDossier(lead.id);
+        dossierQueue.queueDossier(lead.id);
       }
       storeLead(storage, lead.id, current => ({ ...current, ...updates }));
       return Object.assign(lead, updates);
@@ -405,7 +405,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
         if (observedByCallback) return { ...next, wecom: { ...next.wecom, observedAt: now() } };
         return changed ? next : undefined;
       });
-      if (changed && body.kind !== 'matching-clues') localWeCom.queueDossier(id);
+      if (changed && body.kind !== 'matching-clues') dossierQueue.queueDossier(id);
       return { lead: getLead(lead.id), changed, ...(staleObservation && { staleObservation }) };
     });
   }
@@ -464,7 +464,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
               if (!isLocalWeComCustomerId(body.id)) next.feishuSync = '同步中';
               return next;
             });
-            if (body.action === 'follow') localWeCom.queueDossier(lead.id);
+            if (body.action === 'follow') dossierQueue.queueDossier(lead.id);
             if (!isLocalWeComCustomerId(lead.id)) await syncWeComLead(lead);
             return payload(load(), lead);
           });
@@ -490,7 +490,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
 }
 
 export function createLeadCallback({ load, payload, wecomWorker, importWeCom, changeWeComLifecycle, wecomRows, discoverMembers,
-  withLeadRefresh, collectLeadChanges, syncWeComLead, analyzeLeads, readMessages, hasModel, customerAnalysis,
+  withLeadRefresh, analyzeLeads, readMessages, hasModel, customerAnalysis,
   repairEnvironment, connections, archive, logger, now, portraitAcceptance = false, intakeAllowed = () => true }) {
   return async request => {
     const worker = wecomWorker(request);
@@ -519,21 +519,6 @@ export function createLeadCallback({ load, payload, wecomWorker, importWeCom, ch
     }
     if (body.action === 'wecom-lifecycle') return reply(200, await changeWeComLifecycle(request, body, at));
     if (worker) throw new RequestError(403, '同步器只可导入企微客户');
-    if (body.action === 'chat-sync') return withLeadRefresh(async () => {
-      // 一键：触发企微本地采集 → 读归档库 → 合并进各客资 profile
-      const result = await collectLeadChanges(leads);
-      if (result.disabled) return reply(409, result);
-      // 首联状态有变化的才回写飞书，避免每轮都打接口
-      const pending = portraitAcceptance ? [] : load().filter(item => item.wecom && item.owner && item.feishuStage !== item.stage);
-      for (const lead of pending) {
-        try {
-          await syncWeComLead(lead);
-        } catch (error) {
-          logger.error('[sales-inbox] 飞书回写失败', lead.id, error.message);
-        }
-      }
-      return reply(200, { ...payload(load()), chatSync: { ...result, feishuWritten: pending.length } });
-    });
     if (body.action === 'analyze') {
       if (portraitAcceptance && (typeof body.id !== 'string' || !body.id.trim())) {
         throw new RequestError(409, '画像验收期间，请打开一张客户卡单独分析。');
@@ -541,23 +526,12 @@ export function createLeadCallback({ load, payload, wecomWorker, importWeCom, ch
       return analyzeLeads({ body, leads, readMessages, hasModel, customerAnalysis, payload, load, withLeadRefresh });
     }
     if (body.action === 'repair') return withLeadRefresh(async () => {
-      // 一键连接：补齐环境 → 采集 → 合并，逐步返回结果
       const steps = await repairEnvironment();
       if (steps.disabled) return reply(409, steps);
-      try {
-        const result = await collectLeadChanges(leads);
-        steps.push({
-          key: 'collect',
-          ok: true,
-          text: '采集完成 · ' + result.chatTotal + ' 条消息（归档共 ' + result.messages + ' 条）',
-        });
-      } catch (error) {
-        steps.push({ key: 'collect', ok: false, text: error.message });
-      }
       return reply(200, { ...payload(load()), repair: { steps } });
     });
     if (['save-config', 'test-config', 'sync-now', 'save-notify', 'check-notify', 'test-notify'].includes(body.action)) return connections.handleAction(body);
-    if (['archive-collect', 'archive-export'].includes(body.action)) return archive.handleAction(body);
+    if (['archive-collect', 'archive-export', 'chat-sync'].includes(body.action)) return archive.handleAction(body);
     throw new RequestError(400, '未知操作');
   };
 }

@@ -1,6 +1,6 @@
 // 旧入口写客户卡时，把旧字段的变化同步到 crmV2（纯函数）。
 // 存储层 updateCustomer / insertCustomer 统一调用，覆盖旧 PC 日报、企微删除/恢复与换负责人、
-// 采集与跟进记录、Work Pulse 计划等所有旧写入点；新命令自己写 crmV2 时这里不再改动。
+// 历史聊天与跟进记录、Work Pulse 计划等所有旧写入点；新命令自己写 crmV2 时这里不再改动。
 import { dateInTimezone } from '../../business-clock.mjs';
 import { contactStopPattern } from '../../purchase-grading.mjs';
 import { legacyToCrmV2 } from './legacy-mapping.mjs';
@@ -153,7 +153,7 @@ export function latestDealState(lead, deals, now) {
 
 /**
  * 装配用：生成注册到 storage.setCustomerWriteHook() 的钩子。
- * 同步出错时不阻断旧写入（旧 PC、日报、采集照常保存），只给 crmV2 打上 needsResync 由迁移/巡检补算。
+ * 同步出错时不阻断旧写入（旧 PC、日报照常保存），只给 crmV2 打上 needsResync 由迁移/巡检补算。
  */
 export function createCrmV2WriteHook({ storage, now = Date.now, log = console.error }) {
   let migrated = false;

@@ -8,13 +8,6 @@
   "intake": {
     "callback": { "enabled": false, "token": "", "encodingAESKey": "" }
   },
-  "collector": {
-    "mode": "daily_once",
-    "dailyAt": "18:30",
-    "catchupMissedDay": true,
-    "circuitBreakerEnabled": true,
-    "approvedWeComVersions": []
-  },
   "notify": {
     "enabled": false,
     "enabledAt": null,

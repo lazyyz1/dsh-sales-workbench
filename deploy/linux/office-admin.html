@@ -83,7 +83,7 @@
   </header>
   <main>
     <h1>员工、企微账号与离职交接</h1>
-    <p class="sub">员工以飞书账号为准。企微号挂在员工名下；员工在飞书离职后，系统自动停用、解绑企微、撤销采集电脑并交接客户。</p>
+    <p class="sub">员工以飞书账号为准。企微号挂在员工名下；员工在飞书离职后，系统自动停用、解绑企微、交接客户。</p>
     <div id="notice"></div>
     <div class="tabs" role="tablist">
       <button role="tab" data-tab="offboarding" aria-selected="true">离职交接<span class="count" id="c-off" hidden></span></button>
@@ -165,7 +165,7 @@
           },
         }, label)));
       const head = el('div', { class: 'settings' },
-        el('p', {}, el('b', {}, '企微客户转移：'), '员工在企微后台被删除后，把他的企微客户通过“离职继承”转给接手人。我们系统里的停用、解绑、撤销采集电脑、客户交接始终自动完成。'), seg);
+        el('p', {}, el('b', {}, '企微客户转移：'), '员工在企微后台被删除后，把他的企微客户通过“离职继承”转给接手人。我们系统里的停用、解绑、客户交接始终自动完成。'), seg);
       const time = el('input', { type: 'time', 'aria-label': '飞书每日对账时间', value: settings.reconcileAt || '02:30' });
       const status = { failed: '最近一次未完成，系统将重试', running: '正在对账', interrupted: '最近一次中断' }[state.offboarding.reconcileStatus];
       const schedule = el('div', { class: 'settings' },
@@ -269,7 +269,7 @@
         oninput: event => { state.query = event.target.value; render(true); } }), el('span', { class: 'muted' }, rows.length + ' 人'));
       const statusPill = status => status === 'active' ? el('span', { class: 'pill g' }, '在职') : status === 'disabled' ? el('span', { class: 'pill n' }, '已离职') : el('span', { class: 'pill a' }, status || '未知');
       return [search, el('div', { class: 'panel scroll' }, rows.length ? el('table', { class: 'stack' },
-        el('thead', {}, el('tr', {}, ['员工', '公司状态', '岗位状态', '企微账号', '采集电脑'].map(text => el('th', {}, text)))),
+        el('thead', {}, el('tr', {}, ['员工', '公司状态', '岗位状态', '企微账号'].map(text => el('th', {}, text)))),
         el('tbody', {}, rows.map(row => el('tr', {},
           el('td', { 'data-l': '员工' }, el('b', {}, row.name), el('div', { class: 'muted' }, row.department || '')),
           el('td', { 'data-l': '公司状态' }, statusPill(row.status)),
@@ -281,8 +281,7 @@
             state.canAssignHr && row.status === 'active' ? el('button', { class: 'btn', onclick: () => editHrRole(row) }, '设置人事角色') : null)),
           el('td', { 'data-l': '企微账号' }, el('div', { class: 'chips' }, (row.wecomAccounts || []).filter(a => a.status !== 'unbound').length
             ? (row.wecomAccounts || []).filter(a => a.status !== 'unbound').map(a => el('span', { class: 'chip' + (a.primary ? ' p' : ''), title: a.userId }, (a.name || a.userId) + (a.primary ? ' · 主' : '')))
-            : el('span', { class: 'muted' }, row.roles?.sales ? '未绑定' : '—'))),
-          el('td', { 'data-l': '采集电脑', class: 'num' }, String(row.devices || 0)))))) : el('div', { class: 'empty' }, '没有匹配的员工。'))];
+            : el('span', { class: 'muted' }, row.roles?.sales ? '未绑定' : '—'))))))) : el('div', { class: 'empty' }, '没有匹配的员工。'))];
     }
 
     function render(keepFocus) {

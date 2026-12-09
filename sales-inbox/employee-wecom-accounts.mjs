@@ -1,6 +1,5 @@
 import { createHash } from 'node:crypto';
 import { RequestError } from './core/request-error.mjs';
-import { revokeDevice } from './core/revocation.mjs';
 import { transferCustomerBatch } from './core/customer-handoff.mjs';
 import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
 
@@ -63,7 +62,6 @@ export function ensureEmployeeAccounts(db) {
 export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner }) {
   const timestamp = () => new Date(now()).toISOString();
   const write = fn => storage.transaction(() => storage.read(fn));
-  const devices = storage.doc('collector-devices');
   function wecomAccounts(id, { includeUnbound = false } = {}) {
     return storage.read(db => db.prepare(`SELECT * FROM employee_wecom_accounts WHERE employee_id=? AND (status='active' OR ?)
       ORDER BY (status='active') DESC,is_primary DESC,id DESC`).all(id, Number(includeUnbound)).map(publicAccount));
@@ -188,11 +186,6 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner }
     const released = db.prepare(`UPDATE employee_wecom_accounts SET status = 'unbound', unbound_at = ?, unbind_reason = ?
       WHERE employee_id = ? AND corp_id = ? AND user_id = ? AND status = 'active' RETURNING id`).get(timestamp(), reason, id, account.corpId, account.userId);
     if (released) revokeMobilePerson(storage, id, { bindingId: released.id });
-    for (const [key, row] of devices.entries()) {
-      if (row.personId === id && row.corpId === account.corpId && row.userId === account.userId && row.revokedAt == null) {
-        devices.set(key, revokeDevice(row, now()));
-      }
-    }
   }
 
   function releaseAll(db, id, reason) {

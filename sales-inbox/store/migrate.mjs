@@ -9,7 +9,7 @@ import { entriesFor, files, parseJson, sha256 } from './layout.mjs';
 
 const migration = 'json-and-employee-chats-v1';
 const journalName = 'workbench.sqlite.migration';
-const chatTables = ['local_chats', 'local_chat_messages', 'local_chat_revisions', 'employee_chat_sources',
+const chatTables = ['local_chats', 'local_chat_messages', 'local_chat_revisions', 'first_backfill_messages', 'employee_chat_sources',
   'employee_chat_active', 'employee_chat_threads', 'employee_chat_batches', 'customer_dossier_jobs',
   'employee_chat_claims', 'employee_chat_claim_events', 'employee_chat_legacy_links', 'employee_chat_participants',
   'employee_chat_device_sources', 'employee_chat_admissions', 'employee_chat_projection_repairs'];

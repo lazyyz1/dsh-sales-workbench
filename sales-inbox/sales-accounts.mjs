@@ -1,3 +1,4 @@
+import { createCollectorRoutes } from './core/collector-routes.mjs';
 import { createHash, randomBytes } from 'node:crypto';
 import { dirname } from 'node:path';
 import { workbenchFor } from './store/index.mjs';
@@ -218,7 +219,6 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
         directory.releaseUnverifiedBinding(current, memberName(current));
       }
       directory.bind(id, identity, { bindingStatus });
-      if (identity.name) memberNames.set(JSON.stringify([id, identity.corpId, identity.userId]), identity.name);
       return true;
     });
   }
@@ -269,7 +269,6 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
         directory.setBindingStatus(id, actor, 'verified', { manual: true });
       }
       else directory.manage(id, actor, action, value);
-      if (action === 'rebind' && value.name) memberNames.set(JSON.stringify([id, value.corpId, value.userId]), value.name);
     });
   }
 
@@ -289,18 +288,6 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
     return Response.json({ ok: true }, { headers });
   }
 
-  function collectionMembers(tenant, corpId) {
-    return members().filter(person => person.status === 'active' && !person.sales_removed && person.feishu_tenant === tenant).flatMap(person => {
-      const roles = rolesFor(person);
-      if (!roles.some(role => ['sales_rep', 'admin', 'sales', 'manager'].includes(role))) return [];
-      const verified = directory.wecomAccounts(person.id).filter(account => account.corpId === corpId && account.bindingStatus === 'verified');
-      if (!verified.length) return [];
-      return [{ employeeId: person.id, ownerId: person.id, name: person.name, memberId: verified[0].userId,
-        memberIds: verified.map(account => account.userId),
-        role: roles.includes('admin') ? 'owner' : roles.includes('sales_rep') ? 'sales' : person.role }];
-    });
-  }
-
   function credentialEpoch(id, { mobile = false } = {}) {
     if (!directory) return null;
     return storage.read(db => db.prepare(`SELECT coalesce((SELECT max(id) FROM people_events
@@ -313,13 +300,13 @@ export function createSalesAccounts({ file, storage = workbenchFor(dirname(file)
 
   return { list, members, rolesFor, officeRolesFor, boardRolesFor, setTeamOwner, teamSession, activeTeamLogin, loginCompanyFeishu, identifyCompanyFeishu, linkWeCom, manage,
     salesPerson: session => session.person, mappedMembers: () => members().map(publicPerson), memberName,
-    collectionMembers, logout, directory, requireAdmin, requirePermission, currentSession, currentSalesSession, credentialEpoch, loginWatermark, setSalesView };
+    logout, directory, requireAdmin, requirePermission, currentSession, currentSalesSession, credentialEpoch, loginWatermark, setSalesView };
 }
 
 export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeadsFor = leadsFor, customerById, daily, chatWorkspace, localWeCom, feishuLogin, companyIdentity,
-  wecomLogin, masterConfigured = false, aiTableOnly = () => false, secure = false, notificationStatus, collectionStatus, transcriptionAvailable,
-  readOnlyResponse, transferCustomer, notifySettings, businessLines, collectorRoutes, r4,
-  enableSalesView = false, followup, knowledge, recordings, bossBoard, timezone, collectionFor }) {
+  wecomLogin, masterConfigured = false, aiTableOnly = () => false, secure = false, notificationStatus, transcriptionAvailable,
+  readOnlyResponse, transferCustomer, notifySettings, businessLines, collectorRoutes = createCollectorRoutes(), r4,
+  enableSalesView = false, followup, knowledge, recordings, bossBoard, timezone }) {
   const json = (value, status = 200) => reply(status, value);
   return async request => {
     const url = new URL(request.url);
@@ -331,7 +318,9 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
     if (host !== url.host || (origin && origin !== url.origin) || request.headers.get('sec-fetch-site') === 'cross-site') {
       return json({ error: '请在当前工作台内操作', ...(r4 && isR4Endpoint(endpoint) && { code: 'ORIGIN_DENIED' }) }, 403);
     }
-    if (endpoint === 'collector-device' && collectorRoutes) return collectorRoutes.deviceRoute(request);
+    if (endpoint === 'collector-device') return collectorRoutes.deviceRoute(request);
+    if (endpoint === 'collector') return collectorRoutes.browserRoute(request);
+    if (['local-wecom', 'local-wecom-onboarding', 'collection-status'].includes(endpoint)) return collectorRoutes.disabled();
     if (['feishu-start', 'feishu-poll'].includes(endpoint) && request.method === 'POST') {
       if (!feishuLogin) return json({ error: '飞书扫码登录尚未配置' }, 503);
       if (!request.headers.get('content-type')?.startsWith('application/json')) return json({ error: '登录格式有误' }, 415);
@@ -490,7 +479,6 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
       const salesAccess = can(actor, 'customers:read');
       const boardOnly = hasBoard && !salesAccess;
       const uploadDaily = Boolean(salesAccess && canWriteOwner(actor, session.person.id));
-      const collection = uploadDaily ? collectionFor?.(session.person.id, session.identity?.tenantKey) : null;
       const settingsAdmin = can(actor, 'settings:manage');
       const role = salesAccess ? manager ? 'owner' : session.role : settingsAdmin ? 'admin' : session.role;
       return json({ ...r4?.sessionInfo(role), bootstrap: true, boardOnly, wecomOptional: true, wecomSetup: setup,
@@ -500,8 +488,6 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
         ...(session.roles && { role: salesAccess ? manager ? 'manager' : 'sales' : role }),
         salesAccess, settingsAdmin, peopleAdmin: can(actor, 'people:manage'), bossBoard: hasBoard,
         qualityReview: can(actor, 'quality:review'), businessTimezone: timezone?.(),
-        collection: collection ? { paired: collection.paired, lastHeartbeatAt: collection.lastHeartbeatAt,
-          lastSyncAt: collection.lastSuccessAt, outcome: collection.outcome, reviewRequired: collection.reviewRequired } : null,
         transcriptionAvailable, customerMaster: { aiTableOnly: salesAccess && aiTableOnly(), configured: Boolean(salesAccess &&
           (typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured)) } });
     }
@@ -514,16 +500,7 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
         settingsAdmin: can(actor, 'settings:manage'), salesAccess: false, businessTimezone: timezone?.(),
         ...(can(actor, 'boss:board') && { bossBoard: true }),
         ...(can(actor, 'quality:review') && { qualityReview: true }),
-        leads: [], pendingClaims: 0, customerMaster: { configured: false } });
-    }
-    if (endpoint === 'collector' && collectorRoutes) {
-      const isAdmin = can(actor, 'people:manage') || can(actor, 'settings:manage');
-      if (!isAdmin) {
-        if (!can(actor, 'customers:read')) return json({ error: '当前账号没有客资权限' }, 403);
-        if (session.roles && !canWriteOwner(actor, actor.realActorId)) return json({ error: '该角色无需配置采集设备' }, 403);
-      }
-      return business(() => collectorRoutes.browserRoute(request, accounts.directory.get(session.person.id), session.key, assertCurrent,
-        isAdmin, accounts.directory && !setup?.linked ? bindingRequired : undefined));
+        leads: [], customerMaster: { configured: false } });
     }
     if (!can(actor, 'customers:read')) return json({ error: '当前账号没有客资权限' }, 403);
     if (endpoint === 'wecom-members' && request.method === 'GET' && wecomLogin) return wecomLogin.members(session);
@@ -543,8 +520,6 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
     }
     const person = accounts.salesPerson(session, setup?.linked);
     if (session.role === 'sales' && person.id === 'manager') return json({ error: '销售账号身份无效' }, 403);
-    const collectionActor = { ...businessActor, tenant: session.identity?.tenantKey, employee: actor.realActorId,
-      owner: actor.realActorId, name: person.name };
     if (endpoint === 'knowledge' && knowledge) {
       if (request.method !== 'GET') return json({ error: '操作方式不支持' }, 405);
       if (!can(actor, 'knowledge:read')) return json({ error: '当前账号没有知识库权限' }, 403);
@@ -581,7 +556,6 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
         ...(session.roles && { role: manager ? 'manager' : 'sales', settingsAdmin: can(actor, 'settings:manage'), salesAccess: true }),
         leads: url.searchParams.get('view') === 'list' ? leadsFor(actor, { compact: true }) : leadsFor(actor),
         transferredAway: manager ? [] : transferredAwayFrom(person.id),
-        pendingClaims: localWeCom?.pendingClaimCount?.(session.identity?.tenantKey, actor) ?? 0,
         transcriptionAvailable, customerMaster: { aiTableOnly: aiTableOnly(), configured: typeof masterConfigured === 'function' ? masterConfigured() : masterConfigured } });
     }
     if (endpoint === 'daily') return business(() => daily(request, businessActor));
@@ -598,28 +572,9 @@ export function createSalesTeam({ accounts, issuePcSession, leadsFor, ownedLeads
       return business(() => recordings.handle(request, businessActor, companyIdentity?.()?.tenantKey,
         endpoint === 'recordings-upload' ? 'upload' : endpoint === 'recording-media' ? 'media' : 'details'));
     }
-    if (endpoint === 'local-wecom' && request.method === 'POST' && localWeCom) {
-      if (session.roles && !canWriteOwner(actor, person.id)) return json({ error: '只有负责销售可以上报会话' }, 403);
-      return localWeCom.receive(request, collectionActor, ownedLeadsFor);
-    }
-    if (endpoint === 'local-wecom-onboarding' && localWeCom) {
-      if (session.roles && !canWriteOwner(actor, person.id)) return json({ error: '只有负责销售可以配置采集' }, 403);
-      if (request.method === 'GET') {
-        const blocked = collectorRoutes?.legacyReadRejection(collectionActor.tenant, url.searchParams.get('collectorPolicyVersion'));
-        if (blocked) return blocked;
-      }
-      return localWeCom.onboard(request, collectionActor, ownedLeadsFor);
-    }
-    if (endpoint === 'customer-claims' && localWeCom) {
-      return localWeCom.claims(request, collectionActor, ownedLeadsFor);
-    }
     if (endpoint === 'notification-status' && request.method === 'GET' && notificationStatus) {
       return can(actor, 'notifications:read') ? business(async () => json(await notificationStatus()))
         : json({ error: '请使用老板账号查看通知台账' }, 403);
-    }
-    if (endpoint === 'collection-status' && collectionStatus) {
-      if (session.roles && !canWriteOwner(actor, person.id)) return json({ error: '只有负责销售可以上报采集状态' }, 403);
-      return collectionStatus.receive(request, collectionActor);
     }
     return json({ error: '找不到此操作' }, 404);
   };

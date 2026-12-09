@@ -116,6 +116,6 @@ test('企微回跳还原同一员工的配对深链接，绑定通过后消费 b
     return Response.json({ employee, plugins: [sales], pendingSteps: [] });
   }, storage);
   await returned.click('进入销售工作台');
-  assert.deepEqual(returned.navigations, [origin + '/?sales-entry=workbench&collectorPair=p#sales-settings']);
+  assert.deepEqual(returned.navigations, [origin + '/?sales-entry=workbench#sales-settings']);
   assert.equal(storage.size, 0);
 });

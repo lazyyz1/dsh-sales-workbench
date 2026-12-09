@@ -7,7 +7,6 @@ import { validChatId } from '../feishu-notify.mjs';
 import { SandboxBlocked } from '../sandbox.mjs';
 import { feishuCallbackPath } from './feishu-oauth.mjs';
 import { reconcileSetupTables } from './setup-tables.mjs';
-import { staffQr } from './staff-qr.mjs';
 import { publicHttpsOrigin } from './trusted-web.mjs';
 
 const definitions = {
@@ -16,7 +15,6 @@ const definitions = {
   tables: ['飞书表格', [['customers', '客户主表'], ['daily', '人员日报表'], ['intake', '进线字段']]],
   notify: ['消息提醒', [['bot', '机器人在播报群'], ['send', '群状态与发言权限'], ['mentions', '自动识别群成员 @']]],
   model: ['AI 模型', [['call', '模型测试调用']]],
-  staff: ['员工开通', [['installer', '安装引导页正在监听'], ['package', '安装包与证书可用']]],
 };
 const summaries = { ok: '已通过检测', warn: '有事项需要核对', error: '有项目未通过检测', todo: '还没有检测' };
 const aggregate = checks => ['error', 'warn', 'todo', 'ok'].find(status => checks.some(check => check.status === status)) || 'todo';
@@ -32,7 +30,7 @@ const tokenText = value => /^[\w-]{1,128}$/.test(value || '');
 const text = value => typeof value === 'string' ? value.trim() : '';
 const supportedActions = ['save', 'check', 'provision-tables', 'list-groups', 'select-group', 'create-group', 'test-notify'];
 
-export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig, staffInstaller, publicOrigin, readSyncState,
+export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig, publicOrigin, readSyncState,
   accounts, wecomLoginConfig, notifySettings, notificationApplication, targets, onWorkerChange, loginReady, model, modelKey, now, timeout = 19500 }) {
   const active = new Set();
   const versionKey = randomBytes(32);
@@ -54,13 +52,6 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     const saved = history.get(id);
     return !required.includes(id) || saved?.scope === checkScope(id) ? saved : undefined;
   }
-  const installerChecks = installer => ({
-    installer: installer.listening ? check('ok', '员工安装引导页正在办公内网监听') :
-      installer.delivery.state === 'ready' ? check('ok', '员工可从团队工作台下载 Windows ZIP') :
-        check('error', '安装入口尚未就绪', '请核对工作台 HTTPS 地址和内网安装端口。'),
-    package: installer.delivery.state === 'ready' ? check('ok', '已校验安装包版本 ' + installer.delivery.version) :
-      check('error', installer.delivery.message, '请检查发布目录及工作台 HTTPS 地址。'),
-  });
   const trustedIp = () => {
     const state = readSyncState().trustedIp;
     return state?.corpId === config.get('worker')?.corpId ? state : undefined;
@@ -78,7 +69,6 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     const worker = config.get('worker') || {};
     const login = config.get('login') || {};
     const origin = originFor(request);
-    const installer = id === 'staff' ? staffInstaller.status() : null;
     const callback = origin ? new URL(feishuCallbackPath, origin).href : '';
     const wecomCallback = wecomLoginConfig().redirectUrl || (origin?.protocol === 'https:' ? new URL('/sales/wecom-return', origin).href : '');
     const copy = [];
@@ -115,10 +105,6 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       fields = [
         label('channel', '通知通道', 'select', notify.channel, '飞书通知发送到配置的群。', false,
           [{ value: 'feishu', label: '飞书群机器人' }, { value: 'wecom', label: '企微应用（可选）' }]),
-        label('collectorMode', '采集模式', 'select', notify.collectorMode, '', false,
-          [{ value: 'daily_once', label: '每日定时采集' }, { value: 'realtime', label: '实时采集' }]),
-        label('dailyCollectAt', '每日采集时间', 'time', notify.dailyCollectAt, '按北京时间执行。'),
-        label('catchupMissedDay', '补采错过的采集', 'toggle', notify.catchupMissedDay, '', false),
         label('start', '新客分配通知开始时间', 'time', notify.start, '按北京时间发送分配卡。'),
         label('end', '新客分配通知结束时间', 'time', notify.end, '时段外的新客分配卡延后发送。'),
         label('chatId', '通知播报群', 'select', chatId, '开启飞书通知播报时必选。', notify.enabled && notify.channel === 'feishu',
@@ -138,24 +124,20 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
         label('apiKey', 'API Key', 'secret', modelKey(), '留空继续使用当前模型密钥。'),
         label('model', '模型名', 'text', model(), '输入 DeepSeek 模型名称。'),
       ];
-    } else {
-      if (installer.guide) copy.push({ label: '员工安装链接', value: installer.guide.url });
-      if (installer.thumbprint) copy.push({ label: '办公室根证书指纹', value: installer.thumbprint });
-      if (installer.installerSha256) copy.push({ label: '安装文件 SHA-256', value: installer.installerSha256 });
     }
-    const live = installer ? installerChecks(installer) : id === 'wecom' && trustedIp()?.status === 'blocked'
+    const live = id === 'wecom' && trustedIp()?.status === 'blocked'
       ? { ip: check('error', trustedIpMessage(trustedIp().ip), trustedIpFix) } : {};
     const checks = specs.map(([key, title]) => ({ id: key, label: title,
       ...(live[key] || saved?.checks?.[key] || check('todo', '请运行检测')) }));
     const status = aggregate(checks);
     return { id, title, status, summary: summaries[status], fields, copy, checks, actions, version: versionFor(id),
       ...(id === 'notify' && saved?.notificationCheck && { notificationCheck: saved.notificationCheck }),
-      ...(installer && { qr: installer.guide ? staffQr(installer.guide.url) : '' }) };
+    };
   }
 
   function versionFor(id) {
     const sections = { feishu: ['feishu', 'company', 'loginFeishu'], wecom: ['worker', 'login'],
-      notify: ['worker', 'feishu'], model: ['model'], tables: ['feishu', 'dossier', 'feishuTargets', 'company'], staff: ['feishu', 'worker', 'login'] };
+      notify: ['worker', 'feishu'], model: ['model'], tables: ['feishu', 'dossier', 'feishuTargets', 'company'] };
     return createHmac('sha256', versionKey).update(JSON.stringify(sections[id].map(section => config.get(section)))).digest('hex');
   }
 
@@ -194,7 +176,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       if (feishu.appId && !/^cli_[A-Za-z0-9]+$/.test(feishu.appId) ||
           company.tenantKey && !tokenText(company.tenantKey)) throw requestError(400, 'INVALID_FEISHU', '飞书 App ID 或租户标识格式有误');
       config.setMany({ feishu, company, ...(feishu.useForLogin && { loginFeishu: null }) });
-      for (const key of ['tables', 'notify', 'staff']) history.delete(key);
+      for (const key of ['tables', 'notify']) history.delete(key);
     } else if (id === 'wecom') {
       const next = apply('worker', ['corpId', 'secret', 'egressIp']);
       if (Object.hasOwn(values, 'intervalSec')) {
@@ -212,7 +194,6 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       }
       config.setMany({ worker: next, login });
       onWorkerChange();
-      history.delete('staff');
     } else if (id === 'notify') {
       const { bChatId, cChatId, ...fields } = values;
       if (bChatId !== undefined || cChatId !== undefined) {
@@ -399,10 +380,6 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
       const data = await response.json();
       if (!response.ok || !data.choices?.[0]?.message?.content) throw new Error('模型未返回可用结果');
       update('call', 'ok', '模型已返回测试结果');
-    } else {
-      for (const [key, value] of Object.entries(installerChecks(staffInstaller.status()))) {
-        update(key, value.status, value.message, value.fix);
-      }
     }
   }
 
@@ -410,8 +387,7 @@ export function createSetup({ config, storage, sandbox, fetchImpl, gatewayConfig
     required.every(id => {
       const saved = savedFor(id);
       return specsFor(id).every(([key]) => saved?.checks?.[key]?.status === 'ok');
-    }) &&
-    staffInstaller.status().delivery.state === 'ready';
+    });
   return {
     complete,
     view(request) {

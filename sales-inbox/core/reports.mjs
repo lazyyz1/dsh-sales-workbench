@@ -10,7 +10,7 @@ import { replyKnowledgeFor } from '../feishu-reply-knowledge.mjs';
 import { createAppBaseCaller } from '../feishu-app-base.mjs';
 
 export function createReportServices({ gradeView, folder, originalCustomers, wecomReportTable, feishuConfig,
-  feishuTransport, storage, dossierConfig, localWeCom, dossiers, autoGradeEnabled, gradeSuggestions,
+  feishuTransport, storage, dossierConfig, dossierQueue, dossiers, autoGradeEnabled, gradeSuggestions,
   callFeishu, getLead, readMessages, env = process.env, sandbox, unifiedAnalysis, intakeOverrides,
   business, dateFor = businessDate, atDate, dailyExtras, dailyTarget, masterTarget, wecomTarget, targets, attachmentTenant }) {
   const preflight = (destination, key, fields) => sandbox?.check('feishu', false, '写表格',
@@ -45,7 +45,7 @@ export function createReportServices({ gradeView, folder, originalCustomers, wec
     original: originalCustomers, originalRows: originalCustomers ? dossierConfig.rows : {},
     dialogueColumns: Array.isArray(dossierConfig?.dialogueColumns) ? dossierConfig.dialogueColumns : [],
     fieldMapping: business?.feishu.masterFields,
-    dossierFor: dossiers.view, dossierJob: localWeCom.dossierJob, projectionPending: localWeCom.projectionPending,
+    dossierFor: dossiers.view, dossierJob: dossierQueue.dossierJob, projectionPending: dossierQueue.projectionPending,
     autoGradeBasis: autoGradeEnabled, preflight,
     gradeView, loadAutomaticGrade: gradeSuggestions.automatic,
     loadPurchaseRating: gradeSuggestions.rating,
@@ -174,8 +174,8 @@ export function createDailyGroupNotice({ storage, dailyAllowed = () => true, rea
 
 export function createDailyService({ load, updateLead, storage, peopleFor, includeDailyLead, chatWorkspace, projectCustomer, readRecordings,
   gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers,
-  localWeCom, leadBusy, readSyncConfig, uploadConfigured, ai, logger = console, now = Date.now,
-  portraitAcceptance = false, readProfile, collectionFor, dateFor = businessDate, uploadTargetVersion, deals, notifyDaily, dailyAllowed, gradeOf }) {
+  dossierQueue, leadBusy, readSyncConfig, uploadConfigured, ai, logger = console, now = Date.now,
+  portraitAcceptance = false, readProfile, dateFor = businessDate, uploadTargetVersion, deals, notifyDaily, dailyAllowed, gradeOf }) {
   const logBook = storage.doc('daily-scheduler-log');
   return createSalesDaily({
     gradeOf,
@@ -186,10 +186,10 @@ export function createDailyService({ load, updateLead, storage, peopleFor, inclu
     projectCustomer,
     gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews,
     funnelLedger: createFunnelLedger({ storage, dateFor, ErrorType: DailyError }),
-    customerMaster, dailyUpload, dossiers, queueDossier: portraitAcceptance ? undefined : localWeCom.queueDossier,
+    customerMaster, dailyUpload, dossiers, queueDossier: portraitAcceptance ? undefined : dossierQueue.queueDossier,
     leadBusy,
-    readDailyConfig: () => readSyncConfig().daily, commitReviewChanges: localWeCom.commitCustomerAnalysis,
-    readProfile, collectionFor, dateFor, uploadTargetVersion,
+    readDailyConfig: () => readSyncConfig().daily, commitReviewChanges: dossierQueue.commitCustomerAnalysis,
+    readProfile, dateFor, uploadTargetVersion,
     uploadConfigured, ai, notifyDaily, dailyAllowed,
     corrections: storage.doc('daily-report-corrections'),
     reportDailyInfo(today, id, date, reason) {

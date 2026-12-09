@@ -10,7 +10,7 @@
         feishu.permissionHints?.map(hint => caption(hint, { key: hint, role: 'alert' })));
     }
 
-    function NotificationLedger({ notifications, newFriendGroup, denied = [], employees, analysisCalls, feishu, intake }) {
+    function NotificationLedger({ notifications, newFriendGroup, denied = [], analysisCalls, feishu, intake }) {
       return h(Fragment, null,
         h(FeishuConnectionDetails, { feishu }),
         newFriendGroup?.enabled && caption('新客群提醒已开启 · ' + (newFriendGroup.chatName || '已配置的飞书群') +
@@ -25,15 +25,6 @@
               [job.customerId || job.type, '已尝试 ' + job.attempts + ' 次', job.issue, job.next && '下次 ' + when(job.next)]
                 .filter(Boolean).join(' · '))))),
         Boolean(denied.length) && h('p', null, '无客户联系权限 · ' + denied.map(row => row.memberId).join('、')),
-        Array.isArray(employees) && h('details', { open: true },
-          h('summary', null, '每个人的聊天同步情况'),
-          employees.length ? h('ul', null, employees.map(row => h('li', { key: row.employeeId },
-            h('strong', null, row.name), ' · ' + ({ fresh: '同步正常', waiting: '等待每日定时采集', stale: '今日尚未完成采集',
-              'circuit-open': '⚠️ 安全熔断已暂停', 'off-hours': '非工作时段' })[row.freshness],
-            ' · 最近成功 ' + (row.lastSuccessAt ? when(row.lastSuccessAt) : '暂无'),
-            row.lastReportAt && ' · 本轮上传 ' + row.uploaded + ' 条，待认领 ' + row.pendingClaim + ' 个',
-            row.failureReason && ' · 最近异常 ' + when(row.lastFailureAt) + ' ' + row.failureReason)))
-            : h('p', null, '还没有同步记录')),
         notifications && h('details', null,
           h('summary', null, '通知 · ' + (notifications.channel === 'wecom' ? '企微' : '飞书') + ' · ' +
             (notifications.enabled ? '已开启' : '没开启，只记录不发出')),
@@ -44,137 +35,4 @@
                 pending: '待发送', sent: '已发送', failed: '失败', 'dry-run': '没发（通知没开）', skipped: '已跳过',
               })[entry.status] + (entry.reason ? ' · ' + entry.reason : '') +
               (entry.card_issue ? ' · 卡片更新 ' + entry.card_issue : '')))) : h('p', null, '暂无通知记录')));
-    }
-
-    function collectorChoices(devices, choice = '') {
-      const online = devices.filter(row => !['offline', 'revoked'].includes(row.state));
-      const chosen = online.find(row => row.id === choice) ||
-        online.find(row => row.id === currentCollectorDevice()) || (online.length === 1 ? online[0] : null);
-      return { online, chosen };
-    }
-
-    async function syncCollectorDevice(id, signal, onProgress) {
-      const requestSignal = AbortSignal.any([signal, AbortSignal.timeout(185000)]);
-      try {
-        const result = await collectorRequest({ action: 'request-sync', id }, requestSignal);
-        let receipt = result.manualCollection;
-        while (['queued', 'running'].includes(receipt.status)) {
-          onProgress(receipt.status === 'running' ? '同步助手正在读取聊天。' : '已发出请求，等这台电脑的同步助手响应。');
-          await new Promise(resolve => window.setTimeout(resolve, 2000));
-          requestSignal.throwIfAborted();
-          const status = await collectorRequest(null, requestSignal);
-          const device = status.devices.find(row => row.id === id);
-          if (!device || device.state === 'revoked') throw new Error('这台电脑已解除配对。');
-          if (device.manualCollection?.id !== receipt.id) throw new Error('同步请求变了，请重试。');
-          receipt = device.manualCollection;
-        }
-        if (receipt.status !== 'done') throw new Error(receipt.message || '同步没完成，请重试。');
-        return (receipt.uploaded ? '已同步 ' + receipt.uploaded + ' 条新增消息。' : '同步完成，没有新消息。') +
-          (receipt.pendingClaim ? '有 ' + receipt.pendingClaim + ' 段会话待认领。' : '');
-      } catch (error) {
-        if (requestSignal.reason?.name === 'TimeoutError') throw new Error('等太久没回应，请稍后再试。');
-        throw error;
-      }
-    }
-
-    function CollectorManualSync() {
-      const [devices, setDevices] = useState(null);
-      const [choice, setChoice] = useState('');
-      const [sending, setSending] = useState(false);
-      const [message, setMessage] = useState('');
-      const [error, setError] = useState('');
-      const [revision, setRevision] = useState(0);
-      const running = useRef(null);
-      const { online, chosen } = collectorChoices(devices || [], choice);
-      useEffect(() => {
-        const controller = new AbortController();
-        async function refresh() {
-          try {
-            const result = await collectorRequest(null, controller.signal);
-            if (!controller.signal.aborted) {
-              setDevices(result.devices);
-              setError('');
-            }
-          } catch (failure) {
-            if (!controller.signal.aborted) setError(failure.message);
-          }
-        }
-        void refresh();
-        return () => controller.abort();
-      }, [revision]);
-      useEffect(() => () => running.current?.abort(), []);
-
-      async function synchronize() {
-        const controller = new AbortController();
-        running.current = controller;
-        setSending(true);
-        setMessage('');
-        setError('');
-        try {
-          const result = await syncCollectorDevice(chosen.id, controller.signal, setMessage);
-          if (!controller.signal.aborted) setMessage(result);
-        } catch (failure) {
-          if (!controller.signal.aborted) setError(failure.message);
-        } finally {
-          if (!controller.signal.aborted) setSending(false);
-          running.current = null;
-        }
-      }
-
-      return h('section', { 'aria-label': '同步这台电脑的企微' },
-        h('h3', null, '同步这台电脑的企微'),
-        online.length > 1 ? h('label', null, '选择电脑 ',
-          h('select', { value: chosen?.id || '', disabled: sending, onChange: event => setChoice(event.target.value) },
-            h('option', { value: '' }, '请选择'),
-            ...online.map(row => h('option', { key: row.id, value: row.id }, row.name + (row.lastReportAt ? ' · ' + when(row.lastReportAt) : '')))))
-          : chosen && caption('将从「' + chosen.name + '」采集。'),
-        h('div', { className: 'sales-actions' },
-          button(sending ? '同步中…' : '同步这台电脑的企微', { disabled: !chosen || sending, onClick: () => void synchronize() }),
-          quietButton('刷新设备状态', { disabled: sending, onClick: () => setRevision(value => value + 1) })),
-        error ? caption(error, { role: 'alert' }) : caption(message || (devices && !online.length
-          ? '没有在线的同步助手。请在员工电脑上打开同步助手，再刷新。' : ''), { role: 'status' }));
-    }
-
-    // 「电脑与同步」上半部分：登录状态、打开企微、检查公司连接、手动同步一次。
-    // 调试数据（调用次数、耗时）、查聊天入库这些开发工具已经去掉；通知设置只在「公司 → 通知设置」里改。
-    function SalesSetupPanel({ data, busy, feedback, onRefresh }) {
-      const [connectionMessage, setConnectionMessage] = useState('');
-      const [archiveMessage, setArchiveMessage] = useState('');
-      const [checking, setChecking] = useState(false);
-      async function readSetupStatus(path, failure) {
-        const response = await fetch(teamApi + path);
-        checkSession(response);
-        const result = await response.json();
-        if (!response.ok) throw new Error(result.error || failure);
-        return result;
-      }
-      async function checkConnection() {
-        setConnectionMessage('');
-        setArchiveMessage('');
-        setChecking(true);
-        try {
-          const [company, archive] = await Promise.allSettled([
-            readSetupStatus('wecom-connection', '暂时连不上公司企微。'),
-            readSetupStatus('chat?view=archive-status', '暂时读不到聊天记录。'),
-          ]);
-          setConnectionMessage(company.status === 'fulfilled'
-            ? company.value.memberReady ? '公司企微正常，能读到你名下 ' + company.value.contactCount + ' 位客户。'
-              : '公司企微正常，但你的账号还没有「客户联系」权限，请找管理员开通。'
-            : company.reason.message);
-          setArchiveMessage(archive.status === 'rejected' ? '暂时读不到聊天记录。' : !archive.value.readable ? '还没有同步过来的聊天。'
-            : archive.value.messageCount ? '已同步 ' + archive.value.linkedCustomers + ' 位客户、' + archive.value.messageCount + ' 条消息。'
-            : '还没有你名下客户的聊天。');
-        } finally { setChecking(false); }
-      }
-      const row = (title, note, control) => h('div', { className: 'sales-set-row' },
-        h('span', null, h('span', null, title), note && h('small', null, note)), control);
-      return h('div', { className: 'sales-set-stack' },
-        h('section', { className: 'sales-set-card', 'aria-label': '登录和连接' }, h('h3', null, '登录和连接'),
-          row('飞书', (data.person.feishuBound ? '已登录 · ' : '已进入工作台 · ') + data.person.name, pill('正常', 'green')),
-          row('本机企业微信', '用你自己的工作企微账号登录。', h('a', { href: 'wxwork://', className: 'sales-button' }, '打开企业微信')),
-          row('公司企微和聊天', connectionMessage || archiveMessage ? [connectionMessage, archiveMessage].filter(Boolean).join(' ') : '检查能不能读到你的客户和聊天。',
-            button(checking ? '正在检查…' : '检查一下', { disabled: checking, onClick: () => void checkConnection() })),
-          row('客户列表', '企微里刚加的客户没出现时，刷新一下。', button(busy ? '正在刷新…' : '刷新客户', { disabled: busy, onClick: onRefresh }))),
-        h('section', { className: 'sales-set-card' }, h(CollectorManualSync)),
-        feedback && caption(feedback.text, { role: feedback.error ? 'alert' : 'status' }));
     }

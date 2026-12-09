@@ -191,9 +191,7 @@ export function createPeople(storage, now = Date.now, office, publish) {
     const time = at();
     storage.transaction(() => storage.read(db => {
       const person = get(id);
-      const device = detail.deviceId && storage.doc('collector-devices').get(detail.deviceId);
-      const account = device ? person?.wecomAccounts.find(row => row.userId === device.userId && row.corpId === device.corpId)
-        : person?.wecomAccounts[0];
+      const account = detail.userId ? person?.wecomAccounts.find(row => row.userId === detail.userId && row.corpId === detail.corpId) : person?.wecomAccounts[0];
       if (!account) throw new RequestError(409, '请先绑定企业微信');
       if (account.bindingStatus === status) return;
       const changed = db.prepare("UPDATE employee_wecom_accounts SET binding_status = ? WHERE employee_id = ? AND corp_id = ? AND user_id = ? AND status = 'active' RETURNING id")

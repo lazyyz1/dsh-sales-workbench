@@ -76,7 +76,7 @@ export function createWeComLogin({ accounts, getConfig, fetchImpl = fetch, now =
       linked: isLinked, bindingStatus, selectionEnabled: selectionConfigured(cfg),
       wecomName: isLinked ? linked.name : undefined,
       message: bindingStatus === 'mismatch' ? wecomMismatchMessage : bindingStatus === 'pending-verify'
-        ? '待核验。请在这台电脑登录企业微信并完成一次采集。' : '',
+        ? '已绑定，待管理员核验。' : '',
       verifiedName: profile?.name, expiresAt: flow?.expiresAt, error: flow?.error,
     };
   }

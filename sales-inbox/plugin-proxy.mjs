@@ -63,7 +63,7 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch, { respon
       headers.set('x-sales-pilot', request.headers.get('x-sales-pilot'));
     }
     // The deadline covers sending the request and waiting for response headers only. Large downloads
-    // (collector installer ~52 MB) stream for minutes on slow links and must not be cut mid-body.
+    // stream for minutes on slow links and must not be cut mid-body.
     const controller = new AbortController();
     const timer = setTimeout(() => controller.abort(new DOMException('上游响应超时', 'TimeoutError')),
       upload || screenshot ? uploadTimeout : responseTimeout);

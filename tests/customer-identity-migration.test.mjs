@@ -246,18 +246,7 @@ test('apply snapshots every changed store, including WAL, migrates all keys and 
   assert.equal(migrateCustomerIdentity(env.folder, { ...policy, apply: true }).backup, null);
   assert.deepEqual(snapshot(env.folder), after);
 
-  const local = createLocalWeComChats(env.folder, { corpId: () => corpId });
-  const request = new Request('https://office.example.test/sales/team-api/customer-claims', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ action: 'attach', id: pending, customerId: c }),
-  });
-  assert.equal((await local.claims(request, { tenant: 'company-fixture', owner: 'manager', employee: 'manager' },
-    () => env.get('leads.json'))).status, 200);
-  assert.ok(env.get('leads.json').find(row => row.id === c).events.some(row => row.id === 'pending-followup'));
-  assert.equal(local.summary(env.anchors[2]).count, 1);
-  assert.equal(env.get('customer-dossiers.json')[c].overrides.needs.value, '待认领档案');
-  assert.equal(env.get('customer-master-sync.json')[c].pendingCreate, true);
-  assert.ok(env.get('chat-workspace.json').cases.some(row => row.reviewLeadId === c));
+  assert.equal(typeof createLocalWeComChats(env.folder).claims, 'undefined');
 });
 
 test('migrated Feishu record identity blocks a duplicate row when the canonical key does not resolve', async t => {

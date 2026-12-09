@@ -197,8 +197,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
             scanned: false, contacts: [] };
         });
         const customers = companyOnly ? [] : storage.listCustomers({ ownerId: person.id });
-        const salesAssets = !companyOnly && (groups.length || links.length || customers.length ||
-          storage.doc('collector-devices').entries().some(([, d]) => d.personId === person.id));
+        const salesAssets = !companyOnly && (groups.length || links.length || customers.length);
         const plan = companyOnly ? [actions.session] : employeeOffboardActions(rolesFor(person), Boolean(salesAssets));
         for (const { body: lead } of customers) {
           const wx = lead.wecom;
@@ -213,7 +212,7 @@ export function createOffboarding({ storage, accounts, rolesFor, settings, initi
           actions: plan, groups, customers: customers.map(row => row.id), transferred: 0 };
         audit(person.id, null, 'offboarding-detected', { batch: key, source, eventId, actions: plan });
         directory.offboard(person.id, null, 'offboarding-revoke', { source, eventId, reason: '员工离职',
-          actions: plan.filter(a => [actions.session, actions.devices, actions.accounts].includes(a)),
+          actions: plan.filter(a => [actions.session, actions.accounts].includes(a)),
           accounts: links.map(({ corpId, userId, bindingStatus }) => ({ corpId, userId, bindingStatus })) });
         onEmploymentRevoked?.({ tenantId: job.tenant, personId: person.id, employmentEpoch: epoch });
         changeState(job, companyOnly ? 'wecom-done' : 'disabled');

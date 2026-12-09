@@ -32,7 +32,6 @@ export const routeSpecs = [
   manager('wecom-follow', 'POST'),
   manager('transcribe', 'POST'),
   local('/api/archive', 'manager'),
-  local('/api/archive/summary', 'manager'),
   local('/api/config', 'manager'),
   local('/api/status', 'manager'),
   local('/api/lead', 'worker'),

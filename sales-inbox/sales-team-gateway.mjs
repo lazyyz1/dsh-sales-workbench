@@ -116,8 +116,6 @@ const salesPaths = new Map([
   ['/sales/team-api/setup', ['GET', 'POST']],
   ['/sales/team-api/ai-shadow', ['GET', 'POST']],
   ['/sales/team-api/onboarding', ['GET']],
-  ['/sales/team-api/first-backfill', ['GET']],
-  ['/sales/team-api/first-backfill-team', ['GET', 'POST']],
   ['/sales/team-api/daily', ['GET', 'POST']],
   ['/sales/team-api/chat', ['GET', 'POST']],
   [recordingPath, ['GET', 'POST']],
@@ -128,7 +126,6 @@ const salesPaths = new Map([
   ['/sales/team-api/followup-location', ['GET', 'POST']],
   ['/sales/team-api/local-wecom', ['POST']],
   ['/sales/team-api/local-wecom-onboarding', ['GET', 'POST']],
-  ['/sales/team-api/customer-claims', ['GET', 'POST']],
   ['/sales/team-api/notification-status', ['GET']],
   ['/sales/team-api/notify-settings', ['GET', 'POST']],
   ['/sales/team-api/collection-status', ['POST']],
@@ -228,7 +225,7 @@ export function readSalesGateway(file) {
     const reverseProxy = config.reverseProxy === undefined ? undefined : proxyConfig(config.reverseProxy);
     if (reverseProxy && config.lan) return null;
     if (!config.lan) return { origin, port: config.port, host: '127.0.0.1', ...trustedCf, reverseProxy };
-    const { host, subnet, prefix, certificate, rootCertificate, collectorTls } = config.lan;
+    const { host, subnet, prefix, certificate, rootCertificate } = config.lan;
     const installerPort = config.lan.installerPort ?? (config.port === 3444 ? 3445 : 3444);
     if (isIP(host) !== 4 || origin.hostname !== host || Number(origin.port || 443) !== config.port ||
         isIP(subnet) !== 4 || !Number.isInteger(prefix) || prefix < 1 || prefix > 32 ||
@@ -239,7 +236,7 @@ export function readSalesGateway(file) {
     const install = Number.isInteger(installerPort) && installerPort >= 1024 && installerPort <= 65535 &&
       ![3083, config.port].includes(installerPort) && (!rootCertificate || typeof rootCertificate === 'string');
     return { origin, port: config.port, host, peers, certificate, ...trustedCf,
-      ...(install && { installerPort, rootCertificate, ...(collectorTls?.mode === 'private' && { collectorTls }) }) };
+      ...(install && { installerPort }) };
   } catch {
     return null;
   }
@@ -341,8 +338,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       if (salesBoard && authorization !== undefined && !mobileBearer) {
         return reply(res, 401, '移动端登录凭证无效', 'INVALID_BEARER');
       }
-      const deviceAuth = url.pathname === '/sales/team-api/collector-device' && !mobileBearer;
-      if (authorization && (deviceAuth || mobileBearer && (mobileRoute || url.pathname === bossSalesPath))) {
+      if (authorization && mobileBearer && (mobileRoute || url.pathname === bossSalesPath)) {
         requestHeaders.set('authorization', authorization);
       }
       if (sessions.length && !(salesBoard && mobileBearer)) requestHeaders.set('cookie', sessions.join('; '));
@@ -379,7 +375,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
           : mobileRoute && (mobileRoute.path.startsWith(MOBILE_API_PREFIX + '/customers/:id/') || mobileRoute.path.startsWith(MOBILE_API_PREFIX + '/redline/'))
             ? DEFAULT_LIMITS.customerJsonMaxBytes
           : url.pathname === recordingPath ? 1024 * 1024
-          : /\/(chat|collector-device|customer-claims|local-wecom(?:-onboarding)?|business-profile)$/.test(url.pathname) ? 65536 : 10000;
+          : /\/(chat|collector-device|local-wecom(?:-onboarding)?|business-profile)$/.test(url.pathname) ? 65536 : 10000;
         const tooLargeCode = mobileRoute ? 'BODY_TOO_LARGE' : undefined;
         if (Number(req.headers['content-length']) > limit) return reply(res, 413, '提交内容过长', tooLargeCode);
         const chunks = [];
@@ -432,7 +428,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const contentType = result.headers.get('content-type');
       if (contentType) headers['content-type'] = contentType;
       const disposition = result.headers.get('content-disposition');
-      if (disposition && (media || url.pathname === '/sales/team-api/collector')) headers['content-disposition'] = disposition;
+      if (disposition && media) headers['content-disposition'] = disposition;
       const cookies = result.headers.getSetCookie().filter(cookie => /^(sales_workbench|sales_feishu_flow)=/.test(cookie) ||
         oauthProvider && cookie.startsWith('sales_mobile_oauth=') ||
         oauthProvider === 'feishu' && cookie.startsWith('sales_mobile_feishu_flow=') ||

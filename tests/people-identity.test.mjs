@@ -107,18 +107,19 @@ test('company signup, business gate, QR validation, pending merge, collision, ad
   assert.match(sales.person.id, /^P-/);
   assert.equal(sales.session().role, 'sales');
   assert.equal(accounts.directory.resolvePerson({ feishuOpenId: 'seller' }).status, 'active');
-  for (const endpoint of ['customers', 'daily', 'chat', 'customer-claims']) {
+  for (const endpoint of ['customers', 'daily', 'chat']) {
     assert.equal((await team(endpoint, sales.cookie)).status, 200, endpoint);
   }
   for (const endpoint of ['notification-status', 'people']) {
     assert.equal((await team(endpoint, sales.cookie)).status, 403, endpoint);
   }
-  for (const endpoint of ['local-wecom-onboarding', 'wecom-connection']) {
+  for (const endpoint of ['wecom-connection']) {
     const response = await team(endpoint, sales.cookie);
     assert.equal(response.status, 409, endpoint);
     assert.equal((await response.json()).error, '请先绑定企业微信');
   }
-  assert.equal((await team('collection-status', sales.cookie, {})).status, 400);
+  assert.equal((await team('collection-status', sales.cookie, {})).status, 409);
+  assert.equal((await team('customer-claims', sales.cookie)).status, 404);
   async function scan(user, userId) {
     const start = await team('wecom-start', user.cookie, {});
     assert.equal(start.status, 200);

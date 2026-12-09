@@ -3,14 +3,13 @@ import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import { businessDate, businessDayStart, dailySettings, makeDailyReport } from './sales-daily.mjs';
 import { ownershipPeriods } from './business-ownership.mjs';
-import { collectionWindow, validCollectionHours } from './collector/collection-hours.mjs';
+import { workWindow, validWorkHours } from './notification-hours.mjs';
 import { customerLifecycle } from './customer-lifecycle.mjs';
 import { weComOwnerId } from './sales-wecom-login.mjs';
-import { buildFeishuNoticeCard, collectorSecurityNotice, validChatId } from './feishu-notify.mjs';
+import { buildFeishuNoticeCard, validChatId } from './feishu-notify.mjs';
 import { isIP } from 'node:net';
 import { trustedIpFix, trustedIpMessage } from './wecom-contact-api.mjs';
 import { withReadProjectionSync } from './store/projection.mjs';
-import { normalizeCollectorSettings } from './collector/protocol.mjs';
 
 const minute = 60000;
 const day = 1440 * minute;
@@ -20,14 +19,9 @@ const retryCodes = new Set([-1, 45009, 45011, ...tokenErrors]);
 const userId = value => typeof value === 'string' && /^[A-Za-z0-9_.@-]{1,128}$/.test(value);
 const labels = { assigned: '新客分配', due: '今日到期汇总', overdue: '逾期汇总',
   'daily-overdue': '昨日日报逾期汇总',
-  handoff: '客户转交', 'collection-stale': '本机企微采集超时', 'daily-review': '今日日报',
-  'trusted-ip-changed': '企业微信可信 IP 需要更新',
-  'collector-circuit-open': '⚠️ 企微采集安全熔断已触发' };
+  handoff: '客户转交', 'daily-review': '今日日报',
+  'trusted-ip-changed': '企业微信可信 IP 需要更新' };
 const activeTypes = Object.keys(labels).map(() => '?').join(', ');
-const cardTemplates = {
-  'collector-circuit-open': 'red',
-};
-const collectionKey = row => JSON.stringify([row.tenant, row.employeeId]);
 
 function timeOfDay(value, fallback) {
   const match = /^([01]\d|2[0-3]):([0-5]\d)$/.exec(value || fallback);
@@ -44,17 +38,16 @@ const cardFields = {
   owner_id: 'TEXT', sent_at: 'INTEGER', round_since: 'TEXT', card_mentions: 'TEXT', card_tenant: 'TEXT', card_chat_id: 'TEXT',
 };
 
-export const assignmentHours = notify => validCollectionHours(notify?.workHours) ? notify.workHours : '09:00-21:00';
+export const assignmentHours = notify => validWorkHours(notify?.workHours) ? notify.workHours : '09:00-21:00';
 
 function settings(raw) {
   const notify = raw.notify ?? {};
   const daily = dailySettings(raw.daily);
-  const collector = normalizeCollectorSettings(raw);
   return {
     enabled: notify.enabled === true, corpId: raw.corpId, secret: notify.secret || raw.secret,
     channel: notify.channel === 'wecom' ? 'wecom' : 'feishu',
     agentId: Number(notify.agentId), managers: [...new Set(Array.isArray(notify.managerUserIds) ? notify.managerUserIds.filter(userId) : [])],
-    collectorMode: collector.mode, workHours: assignmentHours(notify),
+    workHours: assignmentHours(notify),
     enabledAt: Date.parse(notify.enabledAt), deliveryEnabledAt: Date.parse(notify.deliveryEnabledAt || notify.enabledAt),
     chatId: validChatId(notify.feishu?.chatId) ? notify.feishu.chatId : '',
     digestAt: timeOfDay(notify.dueDigestAt, '09:30'),
@@ -73,30 +66,21 @@ export function resolveNoticeRecipient(lead, corpId, knownMembers) {
   return candidates.length === 1 ? candidates[0] : '';
 }
 
-function collectionRecipient(employee, corpId, known) {
-  if (!employee) return '';
-  return userId(employee.memberId) ? employee.memberId :
-    resolveNoticeRecipient({ owner: { id: employee.ownerId } }, corpId, known);
-}
-
 function deliveryError(message, retryable = false, unknown = false) {
   return Object.assign(new Error(message), { retryable, unknown });
 }
 
 export function createNotifications({ folder, readConfig, loadLeads, getLead = id => loadLeads().find(lead => lead.id === id),
   peopleFor, feishu, gatewayOrigin = () => '',
-  includeDailyLead = () => true, knownMembers = () => [], collectionEmployees = () => [],
-  dailyReviewRows, overdueDailyRows, recipients: directory, trustedIpChanges = () => [], collectorCircuitAlerts = () => [], fetchImpl = fetch, now = Date.now, sandbox, readRating, gradeOf }) {
+  includeDailyLead = () => true, knownMembers = () => [],
+  dailyReviewRows, overdueDailyRows, recipients: directory, trustedIpChanges = () => [], fetchImpl = fetch, now = Date.now, sandbox, readRating, gradeOf }) {
   // Keep outbox locks and delivery recovery independent of chat ingestion.
   const filename = join(folder, 'wecom-notifications.sqlite');
-  const circuitAdmins = () => directory?.circuitAdmins?.() ?? directory?.admins?.() ?? [];
   let token;
   let busy = false;
   let lastDailyPlanMinute;
   const leadRecipient = (lead, cfg, known) => cfg.channel === 'feishu' ? lead?.owner?.id ?? ''
     : directory ? directory.forLead(lead, cfg.corpId) : resolveNoticeRecipient(lead, cfg.corpId, known);
-  const employeeRecipient = (row, cfg, known) => cfg.channel === 'feishu' ? row?.ownerId ?? ''
-    : directory ? directory.forLead({ owner: { id: row?.ownerId } }, cfg.corpId) : collectionRecipient(row, cfg.corpId, known);
   const managers = cfg => cfg.channel === 'feishu' ? directory?.admins() ?? [] :
     directory ? cfg.managers.map(id => directory.byWeCom(cfg.corpId, id))
       .filter(id => id && (!directory.canReceiveTeam || directory.canReceiveTeam(id))) : cfg.managers;
@@ -211,7 +195,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
   function cardFor(row, cfg) {
     return buildFeishuNoticeCard({ title: labels[row.type], body: row.body, base: cfg.workbenchUrl || gatewayOrigin(),
       leadId: ['assigned', 'handoff'].includes(row.type) ? row.lead : undefined,
-      template: cardTemplates[row.type] || 'blue' });
+      template: 'blue' });
   }
 
   const intakeSummary = (lead, entered) =>
@@ -228,12 +212,12 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
   function planAssigned(db, cfg, lead, recipient, at) {
     const created = (lead.events || []).find(event => event.type === 'import' && event.wecomNotice?.type === 'assigned');
     const entered = Date.parse(lead.enteredAt);
-    if (!created || !eligibleAssignment(lead, cfg, at) || !collectionWindow(at, cfg.workHours).working) return;
+    if (!created || !eligibleAssignment(lead, cfg, at) || !workWindow(at, cfg.workHours).working) return;
     const existing = db.prepare("SELECT 1 FROM wecom_notifications WHERE type = 'assigned' AND lead = ? AND batch = ? AND recipient <> ''");
     if (!existing.get(lead.id, created.id)) enqueue(db, cfg, 'assigned', lead.id, created.id, recipient, intakeSummary(lead, entered), at, lead.owner.id);
   }
 
-  function planDailyNotices(db, at, cfg, leads, recipients, employees, known) {
+  function planDailyNotices(db, at, cfg, leads, recipients, known) {
     const elapsed = at - businessDayStart(at);
     const date = businessDate(at);
     const hasNotice = db.prepare('SELECT 1 FROM wecom_notifications WHERE type = ? AND lead = ? AND batch = ?');
@@ -242,9 +226,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
         const key = 'owner:' + row.id;
         if (!row.hasBusiness || hasNotice.get('daily-review', key, date)) continue;
         const ids = new Set(leads.filter(lead => lead.owner?.id === row.id).map(lead => recipients.get(lead.id)).filter(Boolean));
-        const mapped = employees.find(employee => employee.ownerId === row.id);
-        const account = employeeRecipient(mapped, cfg, known) ||
-          leadRecipient({ owner: { id: row.id } }, cfg, known);
+        const account = leadRecipient({ owner: { id: row.id } }, cfg, known);
         if (account) ids.add(account);
         const body = '今天 ' + row.automaticallyCounted + ' 位客户已自动统计。' +
           (row.aiRecognized ? 'AI 识别 ' + row.aiRecognized + ' 项，可修改。' : '');
@@ -268,33 +250,9 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
       const body = trustedIpMessage(event.ip) + '，请加到：' + trustedIpFix;
       for (const admin of admins) enqueue(db, { ...cfg, channel: 'feishu' }, 'trusted-ip-changed', event.ip, event.id, admin, body, at);
     }
-    for (const alert of collectorCircuitAlerts()) {
-      const target = alert.scope === 'global' ? 'global' : (alert.deviceId || alert.personId || 'device');
-      const who = alert.scope === 'global' ? '全公司采集助手（全局熔断）' : `${alert.personName || '员工'}（${alert.deviceName || '电脑'}）`;
-      const ver = alert.wecomVersion ? `\n当前企业微信版本：${alert.wecomVersion}` : '';
-      const actionHint = alert.reason === 'wecom-version-changed'
-        ? '请在工作台「我的采集」先对此电脑点「解除并重新采集」验证，验证通过后全公司将自动静默放行该版本（也可直接点「放行此版本（全公司）」）。'
-        : '请排查兼容性后在工作台「我的采集」手动解除熔断。';
-      const body = `${who} 已触发安全熔断并自动停止企微聊天采集，以防封号。${ver}\n原因：${alert.detail || '企微版本更新或采集接口拒绝'}\n${actionHint}`;
-      for (const admin of circuitAdmins()) enqueue(db, { ...cfg, channel: 'feishu' }, 'collector-circuit-open', target, String(alert.id), admin, body, at);
-      if (cfg.chatId) {
-        enqueue(db, { ...cfg, channel: 'feishu' }, 'collector-circuit-open', target, String(alert.id), cfg.chatId, body, at);
-      }
-    }
     const date = businessDate(at);
     const known = knownMembers(cfg.corpId);
     const recipients = new Map(leads.map(lead => [lead.id, leadRecipient(lead, cfg, known)]));
-    const hasCollectionNotice = db.prepare("SELECT 1 FROM wecom_notifications WHERE type = 'collection-stale' AND lead = ? AND batch = ?");
-    const employees = collectionEmployees();
-    if (cfg.collectorMode !== 'daily_once') {
-      for (const employee of employees) {
-        const key = collectionKey(employee);
-        if (employee.freshness !== 'stale' || hasCollectionNotice.get(key, date)) continue;
-        const recipient = employeeRecipient(employee, cfg, known);
-        enqueue(db, cfg, 'collection-stale', key, date, recipient,
-          '工作时段已超过两小时没有成功采集。请检查电脑企微登录、办公室网络和同事版 Harness。', at);
-      }
-    }
     for (const lead of leads) {
       if (!lead.wecom || !lead.owner) continue;
       const recipient = recipients.get(lead.id);
@@ -309,7 +267,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
       planAssigned(db, cfg, lead, recipient, at);
     }
     if (lastDailyPlanMinute !== Math.floor(at / minute)) {
-      planDailyNotices(db, at, cfg, leads, recipients, employees, known);
+      planDailyNotices(db, at, cfg, leads, recipients, known);
     }
     if (at < businessDayStart(at) + cfg.digestAt) return;
     const dailyLeads = leads.filter(includeDailyLead);
@@ -373,8 +331,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
         WHERE type = ? AND lead = ? AND batch = ? AND recipient = ? AND next_at = ? AND attempts = ?`);
       for (const row of due) {
         if (stopped()) break;
-        const securityNotice = collectorSecurityNotice(row.type);
-        const forceFeishu = securityNotice || row.type === 'trusted-ip-changed';
+        const forceFeishu = row.type === 'trusted-ip-changed';
         const channel = forceFeishu ? 'feishu' : cfg.channel;
         const key = [row.type, row.lead, row.batch, row.recipient];
         const compare = [...key, row.next_at, row.attempts];
@@ -386,15 +343,10 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
           if (!managers(cfg).includes(row.recipient)) reason = '主管收件权限已变化';
         }
         if (row.type === 'daily-review' && row.batch !== businessDate(time)) reason = '业务日已结束';
-        if (row.type === 'collection-stale') {
-          const employee = collectionEmployees().find(item => collectionKey(item) === row.lead);
-          reason = row.batch !== businessDate(time) || employee?.freshness !== 'stale' ? '采集或工作时段已变化'
-            : employeeRecipient(employee, cfg, knownMembers(cfg.corpId)) !== row.recipient ? '收件人已变化' : '';
-        }
         if (row.type === 'assigned') {
           const lead = getLead(row.lead);
           if (!eligibleAssignment(lead, cfg, time) || (row.owner_id && lead.owner.id !== row.owner_id)) reason = '客户或负责人已变化';
-          else if (!reason && !collectionWindow(time, cfg.workHours).working) {
+          else if (!reason && !workWindow(time, cfg.workHours).working) {
             finishUnsent.run(row.status, row.reason, time + 15000, row.updated, row.channel, ...compare);
             continue;
           }
@@ -417,7 +369,7 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
           finishUnsent.run('skipped', reason, null, time, row.channel, ...compare);
           continue;
         }
-        if (!securityNotice && !settings(readConfig()).enabled) {
+        if (!settings(readConfig()).enabled) {
           finishUnsent.run('dry-run', '', null, time, channel, ...compare);
           continue;
         }
@@ -428,22 +380,12 @@ export function createNotifications({ folder, readConfig, loadLeads, getLead = i
           let appId;
           let chatId;
           let tenant;
-          const preSend = securityNotice ? () => {
-            const latest = settings(readConfig());
-            if (stopped() || sandbox?.settings?.().enabled) throw skipDelivery('通知投递状态已变化');
-            const eligible = validChatId(row.recipient) ? row.recipient === latest.chatId : circuitAdmins().includes(row.recipient);
-            if (!eligible || appId !== feishu.appId()) throw skipDelivery('安全告警收件人或飞书应用已变化');
-          } : undefined;
-          if (channel === 'wecom') await sendWeCom(row, cfg, preSend);
+          if (channel === 'wecom') await sendWeCom(row, cfg);
           else {
             if (!feishu?.configured()) throw deliveryError('飞书通知应用尚未配置', true);
             appId = feishu.appId();
             tenant = feishu.tenantKey?.();
-            if (securityNotice) preSend();
-            messageId = await feishu.send(row, cardFor(row, cfg), { preSend: preSend && (() => {
-              preSend();
-              if (feishu.tenantKey?.() !== tenant) throw skipDelivery('通知租户已变化');
-            }), onReceipt: receipt => { chatId = receipt.chatId; } });
+            messageId = await feishu.send(row, cardFor(row, cfg), { onReceipt: receipt => { chatId = receipt.chatId; } });
           }
           const when = now();
           result.run('sent', '', row.attempts + 1, null, when, channel, messageId ?? null, appId ?? null,

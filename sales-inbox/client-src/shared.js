@@ -1,5 +1,4 @@
 
-    const retiredCollection = true;
 
     const httpsLink = value => {
       const url = typeof value === 'string' && URL.parse(value);

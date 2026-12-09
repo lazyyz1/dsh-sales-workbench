@@ -404,13 +404,12 @@ test('pulse-only package verifies and starts unlinked without any Sales runtime 
     assert.equal(run.status, 0, run.error?.message); assert.ok(existsSync(join(data,'started.json')));
     assert.equal(existsSync(join(data,'archive-data')), false);
   }
-  assert.throws(() => makeCollectorPackage({ version: '1.2.3', mode: 'sales+pulse' }), /WeComArchive/);
 });
 
-test('default sales+pulse validates its archive and can start Pulse with no linked Sales device', { skip: process.platform !== 'win32' }, t => {
+test('sales+pulse alias starts Pulse without bundling Sales', { skip: process.platform !== 'win32' }, t => {
   const root = temporary(t), data = join(root,'data'), archive = Buffer.from('fixture WeComArchive');
   mkdirSync(data);
-  const zip = makeCollectorPackage({ version: '1.0.0', node: Buffer.from('node'), nodeLicense: Buffer.from('license'),
+  const zip = makeCollectorPackage({ mode: 'sales+pulse', version: '1.0.0', node: Buffer.from('node'), nodeLicense: Buffer.from('license'),
     archive, archiveHash: digest(archive) });
   writeFileSync(join(root,'package.zip'),zip);
   assert.equal(spawnSync(join(process.env.SystemRoot,'System32/tar.exe'), ['-xf',join(root,'package.zip'),'-C',root],
@@ -423,6 +422,7 @@ test('default sales+pulse validates its archive and can start Pulse with no link
   const run = spawnSync(process.execPath,[main,data],{ stdio:'inherit', windowsHide:true, timeout:10000 });
   assert.equal(run.status,0,run.error?.message);
   assert.ok(existsSync(join(data,'work-pulse/status.json'))); assert.equal(existsSync(join(data,'archive-data')),false);
-  rmSync(join(root, 'archive/WeComArchive.exe'));
+  assert.equal(existsSync(join(root, 'archive/WeComArchive.exe')), false);
+  rmSync(join(root, 'app/plugins/dsh-work-pulse/agent/windows-worker.ps1'));
   assert.equal(spawnSync(process.execPath,[main,'--verify-package'],{ stdio:'ignore',windowsHide:true }).status,1);
 });

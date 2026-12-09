@@ -52,7 +52,7 @@ const designOnly = new Set(['Sidebar', 'FeishuCards', 'BossBoard']);
 const extra = new Set(['WorkspaceDetail', 'SalesSettings', 'AdminFirst', 'Dark', 'Mobile']);
 const views = new Set([...Object.keys(designs), ...extra, ...(process.argv.includes('--portrait-acceptance') ? [portraitPreview] : []),
   ...(process.argv.includes('--purchase-acceptance') ? [purchasePreview] : [])]);
-const managerViews = new Set(['Team', 'Setup', 'Claims', 'AdminFirst', 'WorkspaceReview', 'BossBoard']);
+const managerViews = new Set(['Team', 'Setup', 'AdminFirst', 'WorkspaceReview', 'BossBoard']);
 const appSrc = name => '/preview/app?scenario=' + name + (['Detail', 'Workspace', 'WorkspaceReply', 'WorkspaceReview',
   'WorkspaceDetail', 'Dark', 'Mobile'].includes(name) ? '&customer=teacher' : '') +
   ([portraitPreview, purchasePreview].includes(name) ? '&customer=portrait-customer' : '') +
@@ -159,8 +159,8 @@ try {
     await waitFor('.conversation-head');
     document.body.dataset.previewReady = scenario;
   }
-  if (['Claims', 'Daily', 'Setup', 'SalesSettings'].includes(scenario)) {
-    const label = { Claims:'待认领', Daily:'日报', Setup:'设置', SalesSettings:'设置' }[scenario];
+  if (['Daily', 'Setup', 'SalesSettings'].includes(scenario)) {
+    const label = { Daily:'日报', Setup:'设置', SalesSettings:'设置' }[scenario];
     await waitFor('.sales-tabs');
     [...document.querySelectorAll('.sales-tab')].find(button => button.textContent.startsWith(label)).click();
   }
@@ -256,11 +256,6 @@ export const previewServer = createServer(async (req, res) => {
         }
       }
       if (name === 'pc-mobile-session') return json(res, { token: 'dsh_m_' + 'p'.repeat(43), expiresAt: Date.now() + 7200000, sessionKind: 'sales_wecom' });
-      if (name === 'collector' && url.searchParams.has('download')) {
-        data(scenario, name, url.searchParams, body);
-        res.writeHead(200, { 'content-type': 'text/plain; charset=utf-8', 'content-disposition': 'attachment; filename=preview-collector.txt' });
-        return res.end('本文件只验证下载入口，未包含采集助手。');
-      }
       const result = data(scenario, name, url.searchParams, body);
       return typeof result === 'undefined' ? json(res, { error: '该接口没有预览数据' }, 404) : json(res, result);
     }

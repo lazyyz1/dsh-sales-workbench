@@ -1,3 +1,6 @@
+import { createDossierQueue } from '../sales-inbox/modules/dossier-queue.mjs';
+import { createLocalWeComChats, openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
+import { createChatWorkspace } from '../sales-inbox/chat-workspace.mjs';
 import assert from 'node:assert/strict';
 import { mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -8,7 +11,7 @@ import test from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
 import { DEFAULT_LIMITS, MOBILE_ERROR_CODES as codes, computeActionBucket, weComCustomerId } from '../sales-inbox/modules/shared/contracts.mjs';
 import { RequestError } from '../sales-inbox/core/request-error.mjs';
-import { createEvidenceStore, ensureEvidenceSchema, lastScreenshotCommit } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
+import { createEvidenceStore, ensureEvidenceSchema, lastScreenshotCommit, readScreenshotMessages } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { createScreenshotService, detectImageMime, parseMultipartImages } from '../sales-inbox/modules/evidence-guard/screenshots.mjs';
 
 const scope = { tenantKey: 'tenant-a', corpId: 'ww-a', customerId: weComCustomerId('ww-a', 'external-a') };
@@ -618,4 +621,28 @@ test('旧回执库在升级前只读提供最近确认时间', t => {
   db.exec('PRAGMA query_only=ON');
   assert.equal(lastScreenshotCommit(db, scope.tenantKey, scope.corpId, scope.customerId), epoch);
   assert.equal(lastScreenshotCommit(db, 'other', scope.corpId, scope.customerId), null);
+});
+
+test('confirmed screenshot queues a dossier and follows the historical imported message in the chat list', async t => {
+  const folder = await mkdtemp(join(tmpdir(), 'sales-history-'));
+  t.after(() => rm(folder, { recursive: true, force: true }));
+  const db = openLocalWeComDatabase(join(folder, 'employee-wecom-chats.sqlite'));
+  try {
+    const now = () => epoch;
+    const lead = { ...customer, owner: { id: actor.personId, name: '销售' }, events: [] };
+    const history = createLocalWeComChats(folder);
+    const queue = createDossierQueue(folder, { now });
+    db.prepare('INSERT INTO local_chat_messages(owner,lead,id,sent_at,direction,body) VALUES(?,?,?,?,?,?)')
+      .run(actor.personId, lead.id, 'old', new Date(epoch - day).toISOString(), 'incoming', '之前的消息');
+    db.prepare('INSERT INTO first_backfill_messages VALUES(?,?,?,?,?)').run('old-batch', actor.personId, lead.id, 'old-thread', 'old');
+    const service = createScreenshotService({ db, now, evidenceStore: createEvidenceStore(db, { now }),
+      assertCanWrite: () => true, parseWithVlm: () => parsed('张三', '新截图'), queueDossier: queue.queueDossier });
+    await save(service);
+    assert.equal(queue.dossierJob(lead.id).due, epoch + 120000);
+    const workspace = createChatWorkspace({ folder, loadLeads: () => [lead], localWeCom: history,
+      screenshotMessages: () => readScreenshotMessages(db, scope.tenantKey, scope.corpId, lead.id) });
+    const view = await workspace(new Request('http://fixture.test/chat?lead=' + lead.id), actor.personId);
+    assert.equal(view.status, 200);
+    assert.deepEqual((await view.json()).active.messages.map(row => row.text), ['之前的消息', '新截图']);
+  } finally { db.close(); }
 });

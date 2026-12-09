@@ -24,6 +24,5 @@ export function runtimeCapabilities({ config = {}, platform = process.platform, 
       return feishuBotAllowed() && readWorker().notify?.bot?.mode === 'callback';
     },
   };
-  return { hostArchiveCollection, wecomApiSync, signedCallbacks,
-    collector: { requireSignedRelease: !hostArchiveCollection } };
+  return { hostArchiveCollection, wecomApiSync, signedCallbacks };
 }

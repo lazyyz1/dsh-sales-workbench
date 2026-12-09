@@ -1,3 +1,4 @@
+import { seedHistoricalChats } from './fixtures/historical-chats.mjs';
 import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdtempSync } from 'node:fs';
@@ -75,7 +76,7 @@ function fixture({ configured = true, initialLeads } = {}) {
   };
   const team = createSalesTeam({ accounts, leadsFor: actor => owned(actor).map(lead => projectCustomer(lead, actor)),
     ownedLeadsFor: owned, daily, chatWorkspace, localWeCom, masterConfigured: configured });
-  return { team, leads: () => leads, row: () => row, updates: () => updates, remoteCalls: () => remoteCalls, peopleFor };
+  return { folder, team, leads: () => leads, row: () => row, updates: () => updates, remoteCalls: () => remoteCalls, peopleFor };
 }
 
 test('closing archives the plan and does not remove historical activity or reopen after WeCom sync', async () => {
@@ -101,14 +102,7 @@ test('closing archives the plan and does not remove historical activity or reope
   await daily('a', { action: 'queue-status', queue: 'closed' });
   assert.equal(env.leads()[0].events.filter(event => event.type === 'queue-status').length, 1);
   const message = { id: 'a'.repeat(64), direction: 'outgoing', at: today + 'T07:00:00+08:00', text: '员工聊天' };
-  const submit = body => env.team(req('local-wecom-onboarding', 'a', {
-    source: 'b'.repeat(64), collectorProtocolVersion: 2, ...body,
-  }));
-  await submit({ action: 'confirm' });
-  const conversation = 'c'.repeat(64);
-  const { admission } = await (await submit({ action: 'identify', conversation, externalId: 'external-fixture' })).json();
-  const sync = await submit({ action: 'batch', conversation, admission, batch: 'd'.repeat(64), messages: [message] });
-  assert.equal(sync.status, 200);
+  seedHistoricalChats(env.folder, env.leads()[0], [message]);
   const list = await (await env.team(req('customers', 'boss'))).json();
   const loaded = list.leads.find(item => item.id === customerId);
   assert.equal(loaded.queueStatus, 'closed');

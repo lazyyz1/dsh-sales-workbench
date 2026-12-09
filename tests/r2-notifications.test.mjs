@@ -193,7 +193,7 @@ test('due, overdue, daily-review, collection and handoff use Feishu by default a
   await create().tick();
   await create().tick();
   assert.deepEqual(fake.outgoing.map(row => row.card.header.title.content).sort(),
-    ['今日到期汇总', '逾期汇总', '昨日日报逾期汇总', '今日日报', '本机企微采集超时', '客户转交'].sort());
+    ['今日到期汇总', '逾期汇总', '昨日日报逾期汇总', '今日日报', '客户转交'].sort());
   assert.ok(create().status().recent.every(row => row.status === 'sent' && row.channel === 'feishu'));
 });
 

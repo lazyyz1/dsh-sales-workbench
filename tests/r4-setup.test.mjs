@@ -156,7 +156,7 @@ test('temporary sales view scopes an admin session to their own customers and pr
 });
 
 function shape(step, id) {
-  keys(step, 'id title status summary fields copy checks actions version' + (id === 'staff' ? ' qr' : '') +
+  keys(step, 'id title status summary fields copy checks actions version' +
     (id === 'notify' && step.notificationCheck ? ' notificationCheck' : ''));
   assert.match(step.version, /^[a-f0-9]{64}$/);
   assert.equal(step.id, id);
@@ -173,10 +173,6 @@ function shape(step, id) {
   for (const part of step.copy) keys(part, 'label value');
   for (const check of step.checks) keys(check, 'id label status message' + (check.fix ? ' fix' : ''));
   for (const action of step.actions) keys(action, 'id label' + (action.id === 'test-notify' ? ' disabled' : ''));
-  if (id === 'staff') {
-    assert.equal(step.qr, '');
-    assert.deepEqual(step.copy, []);
-  }
   return step;
 }
 
@@ -213,7 +209,7 @@ test('R4 registers authenticated session, setup, sandbox-log, shadow and onboard
   const getSetup = await jsonOf(app.team('setup', admin));
   keys(getSetup, 'overall sandbox steps');
   assert.deepEqual(getSetup, await jsonOf(app.hv('setup')));
-  ['feishu', 'wecom', 'tables', 'notify', 'model', 'staff'].forEach((id, index) => shape(getSetup.steps[index], id));
+  ['feishu', 'wecom', 'tables', 'notify', 'model'].forEach((id, index) => shape(getSetup.steps[index], id));
   assert.equal(getSetup.sandbox, true);
   const ai = await jsonOf(app.hv('ai-shadow'));
   keys(ai, 'mode since autoEnableThreshold autoEnable stats daily');
@@ -235,20 +231,14 @@ test('R4 registers authenticated session, setup, sandbox-log, shadow and onboard
   keys(onboarding, 'steps canEnterWorkbench');
   assert.equal(onboarding.canEnterWorkbench, true);
   assert.deepEqual(onboarding.steps.map(({ id, status }) => [id, status]),
-    [['feishu', 'done'], ['wecom', 'todo'], ['installer', 'error'], ['collector', 'todo'], ['ready', 'todo']]);
-  assert.equal(onboarding.steps[2].action, null);
-  assert.match(onboarding.steps[2].message, /尚未发布/);
+    [['feishu', 'done'], ['wecom', 'todo'], ['ready', 'done']]);
   assert.equal((await jsonOf(app.hv('onboarding'))).steps[1].status, 'verified');
   const devices = workbenchFor(app.folder).doc('collector-devices');
   const id = '11111111-2222-4333-8444-555555555555';
   devices.set(id, { tenant: tenantKey, personId: sales.id, userId: sales.wecomId, corpId,
     state: 'ok', lastSuccessAt: app.now(), lastReportAt: app.now(), signingKey: 'fixture' });
   const active = await jsonOf(app.team('onboarding?device=' + id, sales));
-  assert.deepEqual(active.steps.map(row => row.status), ['done', 'verified', 'done', 'done', 'done']);
-  assert.match(active.steps[3].message, /本次无新增消息/);
-  app.advance(600001);
-  assert.equal((await jsonOf(app.team('onboarding?device=' + id, sales))).steps.at(-1).status, 'done');
-  assert.equal((await jsonOf(app.team('onboarding', sales))).steps.at(-1).status, 'todo');
+  assert.deepEqual(active.steps.map(row => row.status), ['done', 'verified', 'done']);
 });
 
 test('imports the old config once, encrypts credentials and never echoes secrets', async t => {
@@ -431,14 +421,12 @@ test('checks success and failure for all wizard steps, provisions tables and cor
   const restored = await jsonOf(app.hv('setup', { action: 'select-group', chatId: 'oc_fixture', version: selected.version }));
   const collectorSettings = { collectorMode: 'daily_once', dailyCollectAt: '23:30', catchupMissedDay: false };
   const saved = await jsonOf(app.team('setup', admin, { action: 'save', step: 'notify', version: restored.version,
-    values: { enabled: true, start: '08:00', end: '18:00', dailyChatId: 'oc_fixture', ...collectorSettings } }));
+    values: { enabled: true, start: '08:00', end: '18:00', dailyChatId: 'oc_fixture' } }));
   assert.equal(saved.fields.find(field => field.key === 'chatId').value, 'oc_fixture');
-  for (const [key, value] of Object.entries(collectorSettings)) {
-    assert.equal(saved.fields.find(field => field.key === key).value, value);
-  }
+  assert.ok(saved.fields.every(field => !Object.hasOwn(collectorSettings, field.key)));
   const loaded = (await jsonOf(app.team('setup', admin))).steps.find(step => step.id === 'notify');
   assert.deepEqual(loaded.fields, saved.fields);
-  assert.deepEqual(app.settings.get('worker').collector, { mode: 'daily_once', dailyAt: '23:30', catchupMissedDay: false });
+  assert.equal(app.settings.get('worker').collector, undefined);
   assert.equal(app.settings.get('worker').notify.enabledAt, new Date(app.now()).toISOString());
   assert.equal(app.settings.get('worker').notify.deliveryEnabledAt, new Date(app.now()).toISOString());
   assert.ok(saved.fields.every(field => !['minutes1', 'followupMinutes1'].includes(field.key)));
@@ -460,11 +448,8 @@ test('checks success and failure for all wizard steps, provisions tables and cor
   assert.equal((await checked('model')).status, 'ok');
   failModel = true;
   assert.equal((await checked('model')).status, 'error');
-  const staff = await checked('staff');
-  assert.equal(staff.status, 'error');
-  assert.deepEqual(staff.checks.map(({ id, status }) => [id, status]), [['installer', 'error'], ['package', 'error']]);
+  assert.ok(!(await jsonOf(app.hv('setup'))).steps.some(step => step.id === 'staff'));
   await post('save', 'feishu', { appId: '' });
-  assert.equal((await checked('staff')).status, 'error');
   assert.equal((await jsonOf(app.hv('setup', { action: 'save', step: 'feishu', version: await versionOf('feishu'),
     values: { unknown: true } }), 400)).code, 'INVALID_VALUES');
 });

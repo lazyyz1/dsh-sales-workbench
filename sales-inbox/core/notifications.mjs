@@ -1,36 +1,26 @@
-import { collectionFreshness, createEmployeeCollectionStatus } from '../employee-collection-status.mjs';
 import { assignmentHours, createNotifications } from '../wecom-notify.mjs';
-import { validCollectionHours } from '../setup/employee-harness/collection-hours.mjs';
+import { validWorkHours } from '../notification-hours.mjs';
 import { createFeishuNotify, noticeLink, validChatId } from '../feishu-notify.mjs';
 import { RequestError } from './request-error.mjs';
 import { wecomBindingStatus } from '../people.mjs';
 import { actorContext, can } from './authorization.mjs';
-import { projectionValue } from '../store/projection.mjs';
 import { botSettings, updateBotSettings } from './feishu-bot-config.mjs';
-import { dailyTimePattern, normalizeCollectorSettings } from '../collector/protocol.mjs';
 import { businessLineIds, lineChatIds } from '../business-lines.mjs';
 
 export function updateNotificationSettings(config, body, at) {
   const old = config.notify ?? {};
-  const oldCollector = config.collector ?? {};
   const invalid = message => new RequestError(400, message, { code: 'INVALID_NOTIFY' });
   if (body.enabled !== undefined && typeof body.enabled !== 'boolean' ||
       body.channel !== undefined && !['feishu', 'wecom'].includes(body.channel) ||
-      body.collectorMode !== undefined && !['daily_once', 'realtime'].includes(body.collectorMode) ||
-      body.dailyCollectAt !== undefined && (typeof body.dailyCollectAt !== 'string' || !dailyTimePattern.test(body.dailyCollectAt.trim())) ||
-      body.catchupMissedDay !== undefined && typeof body.catchupMissedDay !== 'boolean' ||
       [body.chatId, body.dailyChatId].some(id => id !== undefined && (typeof id !== 'string' || (id && !validChatId(id)))) ||
       body.lineChatIds !== undefined && (!body.lineChatIds || typeof body.lineChatIds !== 'object' || Array.isArray(body.lineChatIds) ||
         Object.entries(body.lineChatIds).some(([line, id]) => !businessLineIds.includes(line) || typeof id !== 'string' || (id && !validChatId(id))))) {
-    throw invalid('请核对提醒开关、采集时间、通道和播报群');
+    throw invalid('请核对提醒开关、通道和播报群');
   }
-  const current = notificationFields(old, oldCollector);
+  const current = notificationFields(old);
   const { enabled = current.enabled, channel = current.channel, chatId = current.chatId, dailyChatId = current.dailyChatId } = body;
-  const collectorMode = body.collectorMode ?? current.collectorMode;
-  const dailyCollectAt = body.dailyCollectAt !== undefined ? body.dailyCollectAt.trim() : current.dailyCollectAt;
-  const catchupMissedDay = body.catchupMissedDay !== undefined ? body.catchupMissedDay : current.catchupMissedDay;
   const workHours = (body.start ?? current.start) + '-' + (body.end ?? current.end);
-  if (!validCollectionHours(workHours)) throw invalid('请核对新客分配通知的发送时段');
+  if (!validWorkHours(workHours)) throw invalid('请核对新客分配通知的发送时段');
   if (enabled && channel === 'feishu' && !chatId) throw invalid('开启飞书通知前，请选择播报群');
   const timestamp = new Date(at).toISOString();
   const enabledAt = Number.isFinite(Date.parse(old.enabledAt)) ? old.enabledAt : enabled ? timestamp : undefined;
@@ -44,46 +34,23 @@ export function updateNotificationSettings(config, body, at) {
   const lineChatIdsAt = !linesOn ? undefined : Number.isFinite(Date.parse(old.feishu?.lineChatIdsAt)) ? old.feishu.lineChatIdsAt : timestamp;
   return {
     ...config,
-    collector: { ...oldCollector, mode: collectorMode, dailyAt: dailyCollectAt, catchupMissedDay },
     notify: { ...old, enabled, channel, enabledAt, deliveryEnabledAt, workHours,
       ...(bot && { bot }),
       feishu: { ...old.feishu, chatId, dailyChatId, lineChatIds: lines, lineChatIdsAt } },
   };
 }
 
-export function notificationFields(notify = {}, collector = {}) {
-  const normalized = normalizeCollectorSettings({ notify, collector });
+export function notificationFields(notify = {}) {
   const hours = assignmentHours(notify);
   const [start, end] = hours.split('-');
   return { hours, start, end, enabled: notify.enabled === true, enabledAt: notify.enabledAt || '', deliveryEnabledAt: notify.deliveryEnabledAt || notify.enabledAt || '',
     channel: notify.channel === 'wecom' ? 'wecom' : 'feishu', chatId: notify.feishu?.chatId || '', dailyChatId: notify.feishu?.dailyChatId || '',
-    lineChatIds: lineChatIds(notify),
-    collectorMode: normalized.mode, dailyCollectAt: normalized.dailyAt, catchupMissedDay: normalized.catchupMissedDay };
+    lineChatIds: lineChatIds(notify) };
 }
 
 export function createNotificationServices({ gradeOf, folder, companyIdentity, readSyncConfig, writeSyncConfig, accounts, load, getLead, peopleFor,
-  includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now, deviceCollection = () => new Map(), workPulseDevices,
-  collectorCircuitAlerts = () => [], sandbox, readRating, groupTarget = (_, fallback) => fallback, bot = () => undefined }) {
-  const collectionStatus = createEmployeeCollectionStatus(folder, { now, workPulseDevices,
-    isCollectorEnabled: () => readSyncConfig().collector?.enabled !== false });
-  function collectionEmployees(includeAdmins = false) {
-    return projectionValue([collectionEmployees, includeAdmins], () => readCollectionEmployees(includeAdmins));
-  }
-  function readCollectionEmployees(includeAdmins) {
-    const tenant = companyIdentity()?.tenantKey;
-    if (!tenant) return [];
-    const config = readSyncConfig();
-    const collectorCfg = normalizeCollectorSettings(config);
-    const hours = config.notify?.collectionWorkHours;
-    const roster = accounts.collectionMembers(tenant, config.corpId);
-    const active = new Set(roster.filter(row => includeAdmins || row.role !== 'owner').map(row => row.employeeId));
-    const fallback = validCollectionHours(hours) ? hours : undefined;
-    const desktop = deviceCollection(tenant);
-    return collectionStatus.list(tenant, roster, fallback).filter(row => active.has(row.employeeId)).map(row => {
-      const observed = desktop.get(row.ownerId);
-      return collectionFreshness(observed ? { ...row, ...observed } : row, now(), fallback, collectorCfg);
-    });
-  }
+  includeDailyLead, daily, readWeComSyncState, gatewayConfig, env, fetchImpl = fetch, now = Date.now,
+  sandbox, readRating, groupTarget = (_, fallback) => fallback, bot = () => undefined }) {
   const gatewayOrigin = () => gatewayConfig()?.origin?.origin || '';
   const isBoss = person => accounts.rolesFor(person).some(role => ['boss', 'admin'].includes(role));
   const canReceiveCustomer = person => person?.status === 'active' && !person.sales_removed &&
@@ -100,18 +67,10 @@ export function createNotificationServices({ gradeOf, folder, companyIdentity, r
     wecomName: accounts.memberName, companyIdentity, sandbox });
   const notices = createNotifications({
     folder, fetchImpl, now, loadLeads: load, getLead, gradeOf, feishu, gatewayOrigin, sandbox,
-    peopleFor, includeDailyLead, collectionEmployees, readRating, readConfig: notificationConfig,
+    peopleFor, includeDailyLead, readRating, readConfig: notificationConfig,
     trustedIpChanges: () => readWeComSyncState().trustedIpChanges || [],
-    collectorCircuitAlerts,
     dailyReviewRows: daily.reviewRows, overdueDailyRows: daily.overdueRows,
     recipients: {
-      circuitAdmins() {
-        return accounts.members().filter(person => {
-          if (person.status !== 'active' || person.sales_removed || person.feishu_tenant !== companyIdentity()?.tenantKey) return false;
-          const actor = actorContext(person.id, accounts.rolesFor(person));
-          return can(actor, 'people:manage') || can(actor, 'settings:manage');
-        }).map(person => person.id);
-      },
       admins() {
         return accounts.members().filter(person => isBoss(person) && person.status === 'active' && !person.sales_removed &&
           person.feishu_tenant === companyIdentity()?.tenantKey &&
@@ -149,7 +108,7 @@ export function createNotificationServices({ gradeOf, folder, companyIdentity, r
     const full = notificationConfig();
     const cfg = full.notify ?? {};
     const service = bot();
-    return { ...notificationFields(cfg, full.collector ?? {}), feishuConfigured: feishu.configured(),
+    return { ...notificationFields(cfg), feishuConfigured: feishu.configured(),
       bot: { ...botSettings(cfg), status: service?.status() ?? { state: 'off' } },
       linkConfigured: Boolean(noticeLink(cfg.workbenchUrl || gatewayOrigin())) };
   }
@@ -226,19 +185,6 @@ export function createNotificationServices({ gradeOf, folder, companyIdentity, r
       ' 分钟。请检查模型密钥和服务状态。管理员可在工作台「设置 → AI 与跟进档案」点击「立即恢复」。' }] })));
     if (!admins.length || results.some(row => row.status === 'rejected')) throw new Error('模型暂停提醒未能送达所有管理员');
   }
-  async function firstBackfillReady(batch) {
-    const { totals, grades, pipeline } = batch.report;
-    const admins = accounts.members().filter(p => p.status === 'active' && !p.sales_removed && p.feishu_tenant === batch.tenant &&
-      accounts.rolesFor(p).includes('admin') && can(actorContext(p.id, accounts.rolesFor(p)), 'settings:manage'));
-    const content = ['**首次导入完成报告**', batch.report.personName + ' · 历史截至 ' + batch.report.cutoffDate,
-      '客户 ' + totals.total + ' 位，其中 S 级 ' + grades.S + ' 位、A 级 ' + grades.A + ' 位。',
-      '总表已写 ' + pipeline.tableWritten + ' 位，一户一档已同步 ' + pipeline.followupSynced + ' 位，例外 ' + pipeline.exceptionsCount + ' 位。',
-      '请前往工作台「团队首次整理」查看报告，确认验收并切入日常。'].join('\n');
-    const sent = await Promise.allSettled(admins.map(p => feishu.send({
-      type: 'first-import-ready', lead: '', batch: batch.id + ':' + batch.generation, recipient: p.id,
-    }, { elements: [{ tag: 'markdown', content }] })));
-    if (sent.some(result => result.status === 'rejected')) throw new Error('首次导入通知未能送达所有管理员');
-  }
-  return { collectionStatus, collectionEmployees, notices: { ...notices, modelPaused, firstBackfillReady }, feishu,
+  return { notices: { ...notices, modelPaused }, feishu,
     notifySettings: { view: settingsView, save: saveSettings, groups, check: checkSettings, testNotify, handle: handleSettings } };
 }

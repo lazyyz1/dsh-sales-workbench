@@ -1,7 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createDirectFollowupRunner, directFollowupArgs, directFollowupInstructions } from '../sales-inbox/followup-direct.mjs';
-import { collectAfterCutoff } from '../sales-inbox/collector/protocol.mjs';
 import { RequestError } from '../sales-inbox/core/request-error.mjs';
 import { generateFollowupNotes } from '../sales-inbox/profile.mjs';
 
@@ -89,14 +88,6 @@ test('runner is not ready without a model', async () => {
   await assert.rejects(runner.run({ id: 't' }, {}), { code: 'HARNESS_UNAVAILABLE' });
 });
 
-test('daily collection moves to just after the daily report cutoff', () => {
-  assert.equal(collectAfterCutoff('18:30', '19:00'), '19:05');
-  assert.equal(collectAfterCutoff('19:30', '19:00'), '19:30');
-  assert.equal(collectAfterCutoff('19:05', '19:00'), '19:05');
-  assert.equal(collectAfterCutoff('', '21:30'), '21:35');
-  assert.equal(collectAfterCutoff('18:30', '23:57'), '23:59');
-  assert.equal(collectAfterCutoff('18:30', undefined), '18:30');
-});
 
 test('direct follow-up counts one model request and takes no second Harness quota slot', async t => {
   const { fixture, notesFor } = await import('./fixtures/followup-data.mjs');

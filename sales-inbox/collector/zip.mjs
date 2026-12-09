@@ -1,7 +1,5 @@
 import { deflateRawSync } from 'node:zlib';
 
-const installerName = '安装采集助手.cmd';
-const installFolder = 'InstallData';
 export const collectorLauncher = script => Buffer.from([
   '@echo off', 'setlocal',
   '"%SystemRoot%\\System32\\WindowsPowerShell\\v1.0\\powershell.exe" -NoProfile -ExecutionPolicy Bypass -File "%~dp0' + script + '" %*',
@@ -70,18 +68,6 @@ export function createZip(files) {
   return assembleZip(files, ([name, data], offset) => entry(name, data, offset));
 }
 
-export function addCollectorConfig(zip, config) {
-  const files = [
-    { name: installerName, data: collectorLauncher(installFolder + '\\tools\\install.ps1') },
-    { name: installFolder + '/collector.json', data: Buffer.from(JSON.stringify(config)) },
-  ];
-  for (const record of zipRecords(zip)) {
-    if ([installerName, '安装销售工作台.cmd'].includes(record.name)) continue;
-    files.push({ ...record, name: installFolder + '/' + record.name });
-  }
-  return assembleZip(files, (file, offset) => file.local ? relocate(file, offset) : entry(file.name, file.data, offset));
-}
-
 function directoryBounds(zip) {
   const end = zip.subarray(-22);
   if (end.length !== 22 || end.readUInt32LE(0) !== 0x06054b50) throw new Error('采集助手安装包格式有误');
@@ -145,24 +131,4 @@ export function appendZipEntries(zip, files) {
   }
   return Buffer.concat([zip.subarray(0, offset), ...local, zip.subarray(offset, offset + size), ...central,
     endRecord(end.readUInt16LE(10) + files.size, nextSize, nextOffset)]);
-}
-
-export function collectorPackageVersion(zip) {
-  const required = new Set(['node.exe', 'archive/WeComArchive.exe', installerName, 'tools/install.ps1', 'app/assistant.mjs']);
-  const names = new Set();
-  let version;
-  try {
-    for (const { name, local, data } of zipRecords(zip)) {
-      const key = name.toLowerCase();
-      if (!key || names.has(key) || key === 'collector.json' || key === 'office-root.cer' ||
-          /(^\/|:|\\|(^|\/)\.\.?($|\/)|\/$)/.test(name)) return;
-      names.add(key);
-      required.delete(name);
-      if (name === 'version.txt') {
-        if (local.readUInt16LE(8) !== 0 || data.length > 20) return;
-        version = data.toString('utf8').trim();
-      }
-    }
-  } catch { return; }
-  return required.size === 0 ? version : undefined;
 }

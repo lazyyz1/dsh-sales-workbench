@@ -37,14 +37,14 @@ export function createAnalysisProjections({ folder, readMessages, readRecordings
   return { dossiers, gradeSuggestions, communicationReviews, appointmentReviews, diagnosisReviews };
 }
 
-export function createAnalysisServices({ folder, storage, deals, logger = console, readMessages, readRecordings, chatWorkspace, historyThrough, getLead, localWeCom,
+export function createAnalysisServices({ folder, storage, deals, logger = console, readMessages, readRecordings, chatWorkspace, getLead, dossierQueue,
   fieldVersion, hasModel, profileModel, generateCustomerAnalysis,
   dossiers, originalCustomers, customerMaster, ai, now = Date.now, portraitAcceptance = false, enablePurchases = false,
-  readProfile, quality, chatGrading, deferredIds, dateFor = businessDate, autoPublish = () => true }) {
+  readProfile, quality, chatGrading, dateFor = businessDate, autoPublish = () => true }) {
   const customerAnalysis = createCustomerAnalysis({
-    folder, now, readMessages, readRecordings, readContext: (lead, persist) => chatWorkspace.readAnalysisContext(lead, persist, historyThrough?.(lead)),
+    folder, now, readMessages, readRecordings, readContext: (lead, persist) => chatWorkspace.readAnalysisContext(lead, persist),
     refreshLead: id => getLead(id),
-    commitFiles: localWeCom.commitCustomerAnalysis, dateFor, fieldVersion, readProfile, quality, chatGrading,
+    commitFiles: dossierQueue.commitCustomerAnalysis, dateFor, fieldVersion, readProfile, quality, chatGrading,
     onPortraitCommitted(analysis) {
       if (analysis.kind !== 'portrait' || !analysis.unified) return;
       try {
@@ -68,10 +68,10 @@ export function createAnalysisServices({ folder, storage, deals, logger = consol
     ai, dossiers, organizeHistory: !portraitAcceptance, enablePurchases,
   });
   const tick = createCustomerAnalysisQueue({
-    localWeCom, loadLead: getLead, analysis: customerAnalysis, hasModel,
+    dossierQueue, loadLead: getLead, analysis: customerAnalysis, hasModel,
     retainEvidence: dossiers.retainEvidence,
     uploadCustomer: id => autoPublish() && originalCustomers() && isWeComCustomerId(id) ? customerMaster.upload(id) : undefined,
-    coverage: dossiers.coverage, deferredIds,
+    coverage: dossiers.coverage,
   });
   return { customerAnalysis, tick };
 }

@@ -199,10 +199,6 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
         return reply(200, hrRoles.assign(person, { role: body.role, actorId: body.actorId }, localPerson(actor)));
       }
       if (path === 'admin/employees') {
-        const counts = new Map();
-        for (const [, row] of salesEnabled ? storage.doc('collector-devices').entries() : []) {
-          if (row.tenant === tenant() && row.revokedAt == null && row.signingKey) counts.set(row.personId, (counts.get(row.personId) || 0) + 1);
-        }
         const employees = accounts.members().filter(person => person.feishu_tenant === tenant()).map(person => {
           const roles = rolesFor(person);
           const pluginStates = {};
@@ -213,7 +209,7 @@ export function createOfficeApi({ accounts, feishuLogin, wecomLogin, wecomLoginC
             pluginStates[plugin.id] = { status, role };
           }
           return { ...profile(person), status: person.status, roles, pluginStates,
-            wecomAccounts: directory.wecomAccounts(person.id, { includeUnbound: true }).map(showAccount), devices: counts.get(person.id) || 0 };
+            wecomAccounts: directory.wecomAccounts(person.id, { includeUnbound: true }).map(showAccount) };
         });
         return reply(200, { employees, unboundHrAccounts: data.roles.company === 'admin' ? hrRoles?.unboundActors() || [] : [] });
       }

@@ -1,3 +1,4 @@
+import { eligibleForDailyReport } from '../sales-inbox/sales-role.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, readFileSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -7,7 +8,7 @@ import { createAppointmentReviews } from '../sales-inbox/appointment-review.mjs'
 import { createCommunicationReviews } from '../sales-inbox/communication-review.mjs';
 import { createDailyUpload, dailyUploadFields } from '../sales-inbox/daily-upload.mjs';
 import { createDiagnosisReviews } from '../sales-inbox/diagnosis-review.mjs';
-import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
+import { createDossierQueue } from '../sales-inbox/modules/dossier-queue.mjs';
 import { businessDate, createSalesDaily, dailySettings, makeDailyReport } from '../sales-inbox/sales-daily.mjs';
 import { createNotifications } from '../sales-inbox/wecom-notify.mjs';
 import { createReportServices } from '../sales-inbox/core/reports.mjs';
@@ -63,7 +64,7 @@ function fixture(t, includeLead = () => true, readProfile, dailyOptions = {}) {
   const leads = [a, b];
   const people = [sales, other, idle];
   const readMessages = lead => lead.messages;
-  const store = createLocalWeComChats(folder);
+  const store = createDossierQueue(folder);
   const opts = { readMessages, dateFor: businessDate };
   let now = Date.parse(time('20:29'));
   let communicationStatus = 'insufficient';
@@ -259,25 +260,24 @@ test('纯企微人员的 AI 正项自动上传并播报，人工否决后在补�
   assert.equal(corrections.size, 0);
 });
 
-test('已配对人员等到次日配置的上传时间，以已有数据补传且跳过日志按业务日去重', async t => {
-  const logs = [];
+test('无设备、无首次整理的在职销售在日报截点正常上传且不重复', async t => {
   const profile = { timezone: 'Asia/Shanghai', revision: 1, automation: { autoUploadDaily: true },
     daily: { catchupDays: 2, cutoff: '19:00', uploadAt: '11:15' } };
-  const env = fixture(t, undefined, () => profile, { reportDailyInfo: (...log) => logs.push(log),
-    collectionFor: () => ({ paired: true, evidenceCutoffAt: Date.parse(time('18:59')) }) });
-  env.leads.pop();
-  for (const clock of [time('18:59'), time('19:00'), '2026-11-24T11:14:59+08:00']) {
-    env.clock(clock);
-    await env.use.tick();
-    await env.use.tick();
-    assert.equal(env.writes.length, 0);
+  const member = { id: sales.id, status: 'active' };
+  assert.equal(eligibleForDailyReport('unclaimed-member', member), false);
+  for (const status of ['unclaimed', 'disabled', 'dismissed', 'placeholder']) {
+    assert.equal(eligibleForDailyReport(sales.id, { status }), false);
   }
-  env.clock('2026-11-24T11:15:00+08:00');
+  assert.equal(eligibleForDailyReport(sales.id, { ...member, sales_removed: 1 }), false);
+  const env = fixture(t, undefined, () => profile, { dailyAllowed: id => eligibleForDailyReport(id, member) });
+  env.leads.pop();
+  env.clock(time('18:59'));
+  await env.use.tick();
+  assert.equal(env.writes.length, 0);
+  env.clock(time('19:00'));
   await env.use.tick();
   await env.use.tick();
   assert.deepEqual(env.writes.map(row => row.同步键), [date + '|' + sales.id]);
-  assert.deepEqual(logs.filter(([, id, reportDate]) => id === sales.id && reportDate === date).map(row => row[3]),
-    ['未到截点', '采集未覆盖', '未到补传时间', '采集未覆盖，按已有数据上传', '日报已同步']);
 });
 
 test('到上传时间自动提交有业务的日报，原待核对事项不阻塞，已上传人员不进入逾期汇总', async t => {
@@ -362,7 +362,7 @@ test('customer and daily report services pass action, parameters, table and thei
     masterTarget: { base: 'masterBase', url: 'https://fixture.test/base/masterBase' },
     dailyTarget: { base: 'dailyBase', table: 'dailyTable', url: 'https://fixture.test/base/dailyBase' },
     targets: { legacyEnabled: () => false, retired: () => ({ status: 'unconfigured' }) },
-    localWeCom: {}, dossiers: {}, gradeSuggestions: { inspect: () => ({}) },
+    dossierQueue: {}, dossiers: {}, gradeSuggestions: { inspect: () => ({}) },
     storage: { readOnly: true, readFile: (_path, fallback) => fallback },
     firstResponseColumns: false,
     getLead: id => ({ id, name: 'Fixture', owner: sales }),

@@ -191,7 +191,7 @@ test('customers whose salesperson has not collected chats yet stay 待评估 ins
   });
   await grading.tick();
   assert.equal(grading.view(oldLead).grade, '待评估');
-  assert.match(grading.view(oldLead).reason, /尚未采集/);
+  assert.match(grading.view(oldLead).reason, /没有.*聊天记录/);
   assert.equal(grading.view(collectedLead).grade, 'C');
 });
 
@@ -299,7 +299,7 @@ test('two standalone callers share an in-flight grade and the request uses the d
       return Response.json({ choices: [{ message: { content: JSON.stringify({ grade: 'S', evidence: [{ ref: 'M1' }] }) } }] });
     } }) });
   const first = grading.tick();
-  const second = grading.backfill(lead);
+  const second = grading.gradeOne(lead);
   assert.equal(calls, 1);
   release();
   await Promise.all([first, second]);

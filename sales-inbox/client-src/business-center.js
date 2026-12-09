@@ -283,11 +283,11 @@
                 button(row.name, { onClick: () => onCustomer(row.id) }), pill(row.grade), caption(row.nextAt || '待安排')))))),
           dept.members.length > 0 && h('div', { className: 'sales-daily-table' },
             h('table', { 'aria-label': dept.label + '人员工作态' },
-              h('thead', null, h('tr', null, ...['人员', ...(dept.members.some(row => row.attendance !== 'unknown') ? ['考勤'] : []), '电脑', '最近同步', '今天做了', '日报'].map(label => h('th', { key: label }, label)))),
+              h('thead', null, h('tr', null, ...['人员', ...(dept.members.some(row => row.attendance !== 'unknown') ? ['考勤'] : []), ...(dept.department === 'sales' ? [] : ['电脑', '最近同步']), '今天做了', '日报'].map(label => h('th', { key: label }, label)))),
               h('tbody', null, ...dept.members.map(row => h('tr', { key: row.personId },
                 h('th', { scope: 'row' }, row.name), dept.members.some(person => person.attendance !== 'unknown') && h('td', null, attendanceLabels[row.attendance]),
-                h('td', null, row.deviceOnline === null ? '没装同步助手' : row.deviceOnline ? '在线' : '离线'),
-                h('td', null, boardTime(row.lastSyncAt, dept.timezone)),
+                dept.department !== 'sales' && h('td', null, row.deviceOnline === null ? '—' : row.deviceOnline ? '在线' : '离线'),
+                dept.department !== 'sales' && h('td', null, boardTime(row.lastSyncAt, dept.timezone)),
                 h('td', null, row.businessActivity ? '跟进 ' + row.businessActivity.followed + ' · 电话 ' + row.businessActivity.phoneCalls : '—'),
                 h('td', null, row.daily || '—')))))),
           dept.alerts.length > 0 && h('div', { className: 'sales-board-alerts' }, h('h4', null, '需要留意 · ' + dept.alerts.length),
@@ -295,7 +295,7 @@
             h('li', { key: row.id || row.category + row.personId + index, className: 'sales-board-alert', 'data-kind': row.category },
               h('i', { 'aria-hidden': true }),
               h('span', null, h('strong', null, dept.members.find(person => person.personId === row.personId)?.name || '某位同事'),
-                ' ' + (({ collection: '的企微聊天同步情况待确认', daily: '的日报：' + row.label, sla: '有客户回复超时' })[row.category] || '：' + (qualityText[row.riskCategory] || row.label)) +
+                ' ' + (({ daily: '的日报：' + row.label, sla: '有客户回复超时' })[row.category] || '：' + (qualityText[row.riskCategory] || row.label)) +
                 (row.count ? '（' + row.count + ' 次）' : '') + (row.at && row.category === 'quality' ? ' · ' + boardTime(row.at, dept.timezone) : '')),
               row.category === 'quality' && quietButton('看看', { onClick: () => { setShowQuality(true); onQuality?.(row.id); } }))))))),
         showQuality && h(QualityReviews, { initialId: qualityId, onCustomer }));

@@ -260,13 +260,12 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   const documents = new Map();
   const writes = [];
   const errors = [];
-  let cutoff = null;
   let late = false;
   let lost = true;
   const mapping = { 同步键: '统计同步键' };
   const fields = Object.keys(dailyUploadFields).map(name => mapping[name] || name);
   const create = () => createSalesDaily({ now: () => clock, loadLeads: () => [customer], peopleFor: () => [owner],
-    readProfile: () => profile, collectionFor: () => ({ paired: true, evidenceCutoffAt: cutoff }), allowLegacyUpload: false,
+    readProfile: () => profile, allowLegacyUpload: false,
     reportUploadError: error => errors.push(error),
     readMessages: () => [], readRecordings: () => [], readDailyConfig: () => ({}),
     deals: { all: () => late ? [{ id: 'deal-fixture', customerId: customer.id, ownerId: owner.id, date: historicalDate,
@@ -288,12 +287,6 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   });
   let service = create();
   await service.tick();
-  assert.equal(writes.length, 0);
-  cutoff = Date.parse(historicalDate + 'T21:29:59+08:00');
-  await service.tick();
-  assert.equal(writes.length, 0);
-  cutoff += 1000;
-  await service.tick();
   assert.equal(errors.length, 1);
   assert.equal(writes.length, 1);
   assert.equal(writes[0].统计同步键, historicalDate + '|' + owner.id);
@@ -301,13 +294,11 @@ test('M5 daily writes after verified cutoff, catches up, recovers lost readback 
   clock = now;
   service = create();
   profile.automation.autoUploadDaily = false;
-  cutoff = null;
   await service.tick();
   assert.equal(writes.length, 1);
   assert.equal(service.reviewRows(now, historicalDate)[0].receipt.revision, 1);
   late = true;
   profile.automation.autoUploadDaily = true;
-  cutoff = now;
   await service.tick();
   assert.equal(writes.length, 2);
   assert.deepEqual([writes[1].成交单数, writes[1].成交金额, writes[1].收款金额], [1, 200, 100]);

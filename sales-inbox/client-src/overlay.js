@@ -109,15 +109,13 @@
       const onPointerUp = () => { drag.current = null; };
 
       const wecom = status?.wecom;
-      const archive = status?.archive;
       const sync = status?.sync;
       const feishuStat = status?.feishu;
 
       const wecomOk = Boolean(wecom?.token) && Boolean(wecom?.permission);
-      const archiveOk = Boolean(archive?.online);
       const syncOk = Boolean(sync?.running);
       const feishuOk = (feishuStat?.failed ?? 0) === 0 && (feishuStat?.leads ?? 0) > 0;
-      const allOk = wecomOk && archiveOk && syncOk;
+      const allOk = wecomOk && syncOk;
 
       const dotColor = error
         ? 'var(--dsw-alias-state-danger-primary,#ff7875)'
@@ -161,9 +159,6 @@
             row('企业微信', wecomOk, wecomOk
               ? '令牌有效 · ' + (wecom.members ?? 0) + ' 名成员'
               : (wecom?.message || '未连通')),
-            row('归档器', archiveOk, archiveOk
-              ? (archive.conversations ?? 0) + ' 个会话 · ' + (archive.messages ?? 0) + ' 条'
-              : '未运行'),
             row('同步器', syncOk, syncOk
               ? 'PID ' + sync.pid + ' · 存量 ' + (sync.seen ?? 0) + ' 位'
               : '未运行'),

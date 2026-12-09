@@ -172,7 +172,7 @@ test('离职事件原子撤权、默认给直属上级、七日内仅改原批�
   assert.ok(s.feishuEvent(f.event('updated', { ...object, status: { is_resigned: true } })));
   assert.equal(directory.get(seller.id).status, 'disabled');
   assert.equal(storage.doc('sales-accounts').get(seller.id), undefined);
-  assert.equal(storage.doc('collector-devices').get('device').revokedAt, f.now());
+  assert.equal(storage.doc('collector-devices').get('device').revokedAt, undefined);
   assert.deepEqual(directory.wecomAccounts(seller.id, { includeUnbound: true }).map(a => [a.status, a.reason]),
     [['unbound', '员工离职'], ['unbound', '员工离职']]);
   for (const id of [externalLead, '客户乙']) {

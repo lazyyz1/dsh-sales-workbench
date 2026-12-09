@@ -189,7 +189,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
   appointmentReviews, diagnosisReviews, customerMaster, dailyUpload, dossiers, queueDossier = () => {},
   includeLead = () => true, leadBusy = () => false, readDailyConfig = () => ({}),
   commitReviewChanges, uploadConfigured = Boolean(dailyUpload), now = Date.now, reportUploadError, ai, funnelLedger, deals,
-  collectionFor, readProfile, dateFor = businessDate, uploadTargetVersion, notifyDaily, dailyAllowed = () => true, gradeOf,
+  readProfile, dateFor = businessDate, uploadTargetVersion, notifyDaily, dailyAllowed = () => true, gradeOf,
   corrections = new Map(), reportDailyInfo }) {
   const canUpload = () => typeof uploadConfigured === 'function' ? uploadConfigured() : uploadConfigured;
   const dateTime = (date, time) => instantForDate(date, time, readProfile?.().timezone);
@@ -577,12 +577,6 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
     });
   }
 
-  function writeCoverage(person, date, settings, at) {
-    const row = collectionFor?.(person.id);
-    if (!settings || !row?.paired || (!row.pendingClaim && !row.pendingRepair && !row.reviewRequired &&
-        row.evidenceCutoffAt >= dateTime(date, settings.cutoff))) return 'covered';
-    return at >= dateTime(shiftBusinessDate(date, 1), settings.uploadAt) ? 'catchup' : 'waiting';
-  }
 
   function lastBackfillDate(at) {
     const day = dateFor(at);
@@ -603,9 +597,8 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
           JSON.stringify(uploadSnapshot(person, date, today)) !== JSON.stringify(frozen)) {
         throw new DailyError(409, '日报证据有更新，请刷新后再上传');
       }
-      if (mode === 'automatic' && (!dailyAllowed(person.id, date) || (readProfile && !readProfile().automation.autoUploadDaily) ||
-          writeCoverage(person, date, readProfile?.().daily, now()) === 'waiting')) {
-        throw new DailyError(409, '采集证据未覆盖统计截点，日报尚不能自动上传');
+      if (mode === 'automatic' && (!dailyAllowed(person.id, date) || (readProfile && !readProfile().automation.autoUploadDaily))) {
+        throw new DailyError(409, '当前人员或日报设置不允许自动上传');
       }
     }
     const receipt = await dailyUpload.upload(person, date, () => frozen, { beforeWrite: validateSnapshot, mode });
@@ -817,13 +810,12 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
       }
       const planned = withReadProjectionSync(() => aggregate(days, undefined, true).reports.map((report, index) => {
         const date = days[index];
-        return [date, report.activity.map(person => ({ person, allowed: dailyAllowed(person.id, date),
-          coverage: writeCoverage(person, date, settings, at) }))];
+        return [date, report.activity.map(person => ({ person, allowed: dailyAllowed(person.id, date) }))];
       }));
       for (const [date, rows] of planned) {
         const due = settings ? at >= (date === today ? dateTime(today, settings.cutoff) :
           dateTime(shiftBusinessDate(date, 1), settings.uploadAt)) : afterTime(at, config.autoUploadAt);
-        for (const { person, allowed, coverage } of rows) {
+        for (const { person, allowed } of rows) {
           const key = date + '|' + person.id;
           if (!regularDays.includes(date) && !queued.has(key)) continue;
           if (stopped()) return;
@@ -835,7 +827,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
             continue;
           }
           if (!allowed) {
-            log('首次整理尚未放行该日期');
+            log('该人员当前不出日报');
             continue;
           }
           try {
@@ -858,9 +850,7 @@ export function createSalesDaily({ loadLeads, updateLead, transaction = work => 
             if (!automatic) { log('自动上传已关闭'); continue; }
             if (!due) { log(date === today ? '未到截点' : '未到补传时间'); continue; }
             if (!person.hasBusiness && !person.receipt) { log('当天无业务'); continue; }
-            if (coverage === 'waiting') { log('采集未覆盖'); continue; }
             await uploadDaily(person, date, today, undefined, { mode: 'automatic' });
-            if (coverage === 'catchup') log('采集未覆盖，按已有数据上传');
             clearCorrection(key);
           } catch (error) {
             reportUploadError?.(error, person.id, date);

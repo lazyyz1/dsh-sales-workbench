@@ -1,3 +1,4 @@
+import { seedHistoricalChats } from './fixtures/historical-chats.mjs';
 ﻿import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import { createHash } from 'node:crypto';
@@ -149,8 +150,7 @@ test('owner change produces one handoff and notification, preserves chats and im
   const initial = env.records.get('customer');
   const local = createLocalWeComChats(env.folder);
   const message = { id: 'f'.repeat(64), text: '既有沟通', direction: 'outgoing', at: day };
-  await local.receive(new Request('http://fixture.test/chats', { method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ leadId: initial.id, source: 'c'.repeat(64), messages: [message] }) }), initial.owner.id, () => [initial]);
+  seedHistoricalChats(env.folder, initial, [message]);
   env.lists.set('a', []);
   env.lists.set('b', ['customer']);
   await env.create().tick();

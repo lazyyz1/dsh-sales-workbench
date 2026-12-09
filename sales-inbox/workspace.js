@@ -123,7 +123,7 @@ const nativeMarkup = manager => '<p id="notice" class="notice" role="status" hid
 
 export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embedded = false, initialTab,
   chatEndpoint = '/api/sales/chat-workspace', customer, onOpenDetail, onOpenPhone, onSession, generateOnOpen = false,
-  assistantOnly = false, onEvidence, initialMessage, phoneUnavailable, collector, onUploadShots, autoRefresh = false } = {}) {
+  assistantOnly = false, onEvidence, initialMessage, phoneUnavailable, onUploadShots, autoRefresh = false } = {}) {
   const lifecycle = new AbortController();
   const document = root.ownerDocument;
   const prefix = embedded ? 'sales-chat-' + (document[workspaceInstance] = (document[workspaceInstance] ?? 0) + 1) + '-' : '';
@@ -313,42 +313,6 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     } finally { state.busy = ''; }
   }
 
-  function paintSyncButton() {
-    const button = root.querySelector('[data-command="sync-wecom"]');
-    if (button) {
-      button.disabled = state.syncing;
-      button.classList.toggle('is-busy', state.syncing);
-      button.innerHTML = icon(state.syncing ? 'spinner' : 'refresh') + (state.syncing ? '同步中…' : '同步企微');
-    }
-  }
-
-  async function syncWeCom(deviceId = '') {
-    if (!collector || state.syncing || lifecycle.signal.aborted) return;
-    state.syncing = true;
-    paintSyncButton();
-    notify('');
-    try {
-      if (!deviceId) {
-        const { online, chosen } = await collector.choices(lifecycle.signal);
-        if (lifecycle.signal.aborted) return;
-        if (!online.length) throw new Error('暂无在线的采集助手。请在你的电脑上打开助手后重试。');
-        if (!chosen) {
-          showDialog('选择采集电脑', `<form class="case-fields" data-form="sync-wecom">
-            <label>电脑<select name="device" required><option value="">请选择在线电脑</option>
-              ${online.map(row => '<option value="' + escapeHtml(row.id) + '">' + escapeHtml(row.name +
-                (row.lastReportAt ? ' · ' + time.format(new Date(row.lastReportAt)) : '')) + '</option>').join('')}
-            </select></label><div class="actions"><button type="submit" class="button primary">开始同步</button></div></form>`);
-          return;
-        }
-        deviceId = chosen.id;
-      }
-      const receipt = await collector.sync(deviceId, lifecycle.signal, message => notify(message));
-      await refreshTimeline();
-      notify(receipt);
-    } catch (error) { notify(error.message, true); }
-    finally { state.syncing = false; paintSyncButton(); }
-  }
-
   async function action(command, fields = {}) {
     if (state.busy) return;
     rememberDraft();
@@ -481,13 +445,10 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
           <p class="conversation-meta">${escapeHtml([lead.source || '企微', syncLabel].filter(Boolean).join(' · '))}</p></div>
         </div>
         <div class="head-actions">
-          ${collector ? '<button type="button" class="button secondary' + (state.syncing ? ' is-busy' : '') + '" data-command="sync-wecom" title="后台会自动同步，点这里立即同步"' +
-            (state.syncing ? ' disabled>' + icon('spinner') + '同步中…</button>' : '>' + icon('refresh') + '同步企微</button>') : ''}
           ${onUploadShots ? '<button type="button" class="button primary" data-command="shots" title="上传微信或企微聊天截图，识别后核对再保存">' + icon('plus') + '上传聊天截图</button>' : ''}
           ${onOpenPhone ? '<button type="button" class="button secondary" data-command="phone">' + icon('mic') +
             (phoneUnavailable ? '查看电话录音' : '导入电话录音') + '</button>' : ''}
           ${onOpenDetail ? '<button type="button" class="button secondary" data-command="detail">' + icon('detail') + '资料</button>' : ''}
-          ${state.actor === 'manager' && !lead.bound ? '<button type="button" class="button secondary" data-command="bind">' + icon('link') + '关联会话</button>' : ''}
         </div>
       </header>
       <div id="timeline" class="timeline" data-lead="${escapeHtml(lead.id)}" aria-label="消息时间线">
@@ -500,7 +461,6 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         <div class="actions">
           <button type="button" class="button plain" id="clear-focus" data-command="clear" hidden>清除</button>
           ${embedded ? '<button type="button" class="button plain" data-command="refresh">刷新</button>' : ''}
-          ${state.actor === 'manager' && lead.bound ? '<button type="button" class="button plain" data-command="bind">调整关联</button>' : ''}
           <button type="button" class="button secondary analysis-mobile-entry" data-command="to-analysis">看分析</button>
         </div>
       </div>`);
@@ -1559,41 +1519,6 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     dialog.showModal();
   }
 
-  function showBinding() {
-    const lead = active();
-    if (!lead) return;
-    const choices = state.data.choices;
-    showDialog('关联企微会话', `<p>给 ${escapeHtml(lead.name)} 选择对应的单聊。先核对消息片段和会话时间。</p>
-      <form class="case-fields" data-form="bind">
-        <label>归档会话<select name="conversationId" required><option value="">请选择</option>
-          ${choices.map(item => `<option value="${escapeHtml(item.id)}" ${item.used ? 'disabled' : ''} ${item.id === lead.bindingId ? 'selected' : ''}>
-            ${escapeHtml(item.name)} · ${escapeHtml(briefDate(item.lastAt))} · ${item.count} 条${item.used ? ' · 已关联' : ''}
-          </option>`).join('')}</select></label>
-        <div class="analysis-placeholder" id="candidate">选择会话后可预览。</div>
-        <div class="actions"><button type="submit" class="button primary">保存关联</button></div>
-      </form>`);
-    const select = dialog.querySelector('select');
-    select.addEventListener('change', readCandidate);
-    if (select.value) readCandidate({ target: select });
-  }
-
-  async function readCandidate(event) {
-    const select = event.target;
-    const candidate = select.value;
-    const node = byId('candidate');
-    if (!candidate) { node.textContent = '选择会话后可预览。'; return; }
-    node.textContent = '正在读取消息片段…';
-    try {
-      const { messages } = await api({ candidate });
-      if (select.value !== candidate || !node.isConnected) return;
-      node.innerHTML = messages.map(item =>
-        `<p class="muted">${item.direction === 'outgoing' ? '销售' : '客户'} · ${escapeHtml(fmt(time, item.at))}　${escapeHtml(item.text)}</p>`
-      ).join('') || '此会话暂无可预览消息。';
-    } catch (error) {
-      if (select.value === candidate) node.textContent = error.message;
-    }
-  }
-
   function showCaseForm() {
     const review = analysisFor('review');
     if (!review) return;
@@ -1688,7 +1613,6 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
         byId('tab-' + state.tab)?.focus({ preventScroll: true });
         break;
       case 'refresh': void load(); break;
-      case 'sync-wecom': void syncWeCom(); break;
       case 'detail': onOpenDetail?.(); break;
       case 'shots': onUploadShots?.(); break;
       case 'phone': onOpenPhone?.(); break;
@@ -1745,7 +1669,6 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
       case 'follow-plan':
       case 'follow-correct':
       case 'follow-action': followForm(data.command, data); break;
-      case 'bind': showBinding(); break;
       case 'case-form': showCaseForm(); break;
       case 'case-suggest': void action('case-draft', { preview: true, reviewId: analysisFor('review')?.id }); break;
       case 'case-publish':
@@ -1769,11 +1692,6 @@ export function mountChatWorkspace(root, { actor = 'manager', leadId = '', embed
     if (form.dataset.form === 'purchase-decision' || form.dataset.form === 'purchase-fact') {
       fields.mode = form.dataset.form === 'purchase-decision' ? fields.grade ? 'manual' : 'clear' : fields.restore ? 'restore' : 'manual';
       void updatePurchase(form.dataset.form, fields);
-      return;
-    }
-    if (form.dataset.form === 'sync-wecom') {
-      dialog.close();
-      void syncWeCom(fields.device);
       return;
     }
     if (form.dataset.form === 'case-draft') fields.reviewId = analysisFor('review')?.id;

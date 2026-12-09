@@ -95,7 +95,6 @@
       .sales-native .sales-list-line > :last-child { margin-left: auto; }
       .sales-native .sales-positive { color: var(--green); }
       .sales-native .sales-warning { color: var(--orange); }
-      .sales-native .sales-pill.sales-collection-pill { height: 28px; padding: 0 10px; }
       .sales-native .sales-disclosure { padding: 12px 0; border-top: 1px solid var(--line); }
       .sales-native .sales-disclosure[open] > summary { margin-bottom: 10px; }
       .sales-native .sales-tile { width: 44px; height: 44px; flex: none; border-radius: 14px; border: 1px solid var(--line-strong); display: inline-grid; place-items: center; color: var(--muted); font-weight: 500; }
@@ -406,54 +405,6 @@
       .sales-native .sales-dot[data-ok="true"] { background: #2b8a3e; }
       .sales-native .sales-statusbar { margin: 2px 0 0; }
 
-      /* 本机企微接入向导（桌面引导）沿用结构，换成原生配色 */
-      .sales-native .wecom-setup { --setup-ink: var(--ink); --setup-muted: var(--muted); --setup-line: var(--line); --setup-background: var(--paper); --setup-blue: var(--ink); --setup-blue-ink: var(--ink); --setup-blue-soft: var(--hover); padding: 0; color: var(--ink); background: transparent; }
-      .wecom-setup__card { display: grid; grid-template-columns: 200px minmax(0, 1fr); width: 100%; min-height: 480px; border: 1px solid var(--setup-line); border-radius: 20px; overflow: hidden; background: var(--setup-background); }
-      .wecom-setup__rail { display: flex; flex-direction: column; gap: 22px; padding: 18px 12px; border-right: 1px solid var(--setup-line); }
-      .wecom-setup__brand { display: grid; gap: 3px; padding: 0 10px; }
-      .wecom-setup__brand strong { font-size: 16px; font-weight: 500; }
-      .wecom-setup__brand span, .wecom-setup__rail-note { font-size: 12px; color: var(--setup-muted); }
-      .wecom-setup__steps { display: grid; gap: 2px; margin: 0; padding: 0; list-style: none; }
-      .wecom-setup__step { display: flex; gap: 9px; align-items: center; min-height: 34px; padding: 0 10px; border-radius: 10px; color: var(--setup-muted); }
-      .wecom-setup__step b { font-weight: 500; }
-      .wecom-setup__step[aria-current=step] { background: var(--setup-blue-soft); color: var(--setup-ink); }
-      .wecom-setup__step[data-done=true] { color: var(--setup-ink); }
-      .wecom-setup__indicator { display: grid; place-items: center; width: 20px; height: 20px; flex: 0 0 20px; border: 1px solid var(--line-strong); border-radius: 50%; font-size: 11px; }
-      .wecom-setup__step[aria-current=step] .wecom-setup__indicator { border-color: var(--setup-ink); }
-      .wecom-setup__step[data-done=true] .wecom-setup__indicator { background: var(--primary-bg); color: var(--primary-ink); border-color: var(--primary-bg); }
-      .wecom-setup__rail .wecom-setup__rail-note { margin-top: auto; padding: 12px 10px 0; border-top: 1px solid var(--setup-line); line-height: 1.6; }
-      .wecom-setup__main { display: flex; flex-direction: column; min-width: 0; padding: 22px 24px; }
-      .sales-native .wecom-setup__main h2 { font-size: 18px; font-weight: 500; }
-      .sales-native .wecom-setup__lead { margin-top: 6px; font-size: 13px; color: var(--setup-muted); line-height: 1.65; }
-      .wecom-setup__body { display: grid; gap: 12px; margin-top: 18px; min-width: 0; }
-      .wecom-setup__notice, .wecom-setup__account, .wecom-setup__receipt, .wecom-setup__review { padding: 14px 16px; border-radius: 16px; background: var(--soft); min-width: 0; }
-      .wecom-setup__notice { color: var(--setup-muted); line-height: 1.55; overflow-wrap: anywhere; }
-      .wecom-setup__notice[data-error=true] { color: var(--red); background: var(--red-soft); }
-      .wecom-setup__account { display: grid; gap: 6px; overflow-wrap: anywhere; }
-      .wecom-setup__account strong { font-size: 16px; font-weight: 500; }
-      .wecom-setup__account small, .wecom-setup__hint { color: var(--setup-muted); font-size: 13px; line-height: 1.55; }
-      .wecom-setup__choices { display: grid; gap: 8px; max-height: 260px; overflow: auto; }
-      .wecom-setup__choice { display: flex; align-items: flex-start; gap: 10px; cursor: pointer; }
-      .wecom-setup__choice:has(:checked) { box-shadow: inset 0 0 0 1px var(--ink); }
-      .wecom-setup__choice input { margin: 4px 0 0; accent-color: var(--ink); }
-      .wecom-setup__choice span { display: grid; gap: 4px; min-width: 0; }
-      .wecom-setup__identify { justify-self: start; }
-      .wecom-setup__identity-form { display: grid; gap: 8px; }
-      .wecom-setup__identity-form label { display: grid; gap: 4px; }
-      .wecom-setup__identity-form input { width: 100%; }
-      .wecom-setup__receipt { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 12px; }
-      .wecom-setup__metric { display: grid; gap: 4px; align-content: start; }
-      .wecom-setup__metric dt { color: var(--setup-muted); font-size: 12px; }
-      .wecom-setup__metric dd { margin: 0; font-size: 20px; font-weight: 500; font-variant-numeric: tabular-nums; overflow-wrap: anywhere; }
-      .wecom-setup__review { display: grid; gap: 9px; }
-      .wecom-setup__review-list { display: grid; gap: 8px; max-height: 180px; overflow: auto; }
-      .wecom-setup__review-list label { display: flex; gap: 8px; align-items: center; line-height: 1.5; overflow-wrap: anywhere; }
-      .wecom-setup__footer { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; margin-top: auto; padding-top: 22px; gap: 12px; }
-      .sales-native .wecom-setup__primary { height: 36px; padding: 0 16px; border: 0; border-radius: 12px; background: var(--primary-bg); color: var(--primary-ink); font-size: 13px; cursor: pointer; }
-      .sales-native .wecom-setup__primary:hover:not(:disabled) { opacity: .86; }
-      .wecom-setup__primary:disabled { opacity: .45; cursor: default; }
-      .sales-native .wecom-setup__link { border: 0; border-radius: 8px; padding: 6px 4px; background: transparent; color: var(--setup-muted); cursor: pointer; }
-      .sales-native .wecom-setup__link:hover { color: var(--setup-ink); }
 
       /* ── 窄屏 ─────────────────────────────────────────────── */
       @container (max-width: 760px) {
@@ -474,9 +425,6 @@
         .sales-native .sales-onboarding { padding: 28px 14px; }
         .sales-native .sales-overview, .sales-native .sales-knowledge-grid { grid-template-columns: minmax(0,1fr); }
         .sales-native .sales-daily-todo { grid-template-columns: minmax(0,1fr) auto; }
-        .wecom-setup__card { grid-template-columns: minmax(0, 1fr); min-height: 0; }
-        .wecom-setup__rail { border-right: 0; border-bottom: 1px solid var(--setup-line); }
-        .wecom-setup__receipt { grid-template-columns: repeat(2, minmax(0, 1fr)); }
       }
       .sales-business-center { max-width: 820px; }
       .sales-config-group { min-width: 0; display: grid; gap: 10px; padding: 12px; border: 1px solid var(--sales-line, #dce1e8); border-radius: 12px; }

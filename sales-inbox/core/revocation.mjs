@@ -1,15 +1,10 @@
 import { RequestError } from './request-error.mjs';
 import { revokeMobilePerson } from '../modules/auth/mobile-sessions.mjs';
 
-export function revokeDevice(row, time) {
-  const { signingKey, code, nonce, ...metadata } = row;
-  return { ...metadata, revokedAt: row.revokedAt ?? time, lastSuccessAt: null, verifiedState: false };
-}
 
 export function createRevocationService(storage, now, audit) {
   const sessions = storage.doc('sales-accounts');
   const sessionLimits = storage.doc('sales-session-limits');
-  const devices = storage.doc('collector-devices');
 
   function protectAdmin(db, person, replacement = []) {
     if (person.status !== 'active') return;
@@ -40,11 +35,6 @@ export function createRevocationService(storage, now, audit) {
       if (Object.keys(rest).length) sessions.set(person.id, rest);
       else sessions.delete(person.id);
       sessionLimits.delete(person.id);
-      for (const [id, row] of devices.entries()) {
-        if (row.personId === person.id && (!account || row.corpId === account.corpId && row.userId === account.userId)) {
-          devices.set(id, revokeDevice(row, time));
-        }
-      }
       audit(db, person.id, actorId, type, at, { ...detail, credentialsRevoked: true, ...(bindingOnly && { mobileBindingOnly: true }) });
     }));
   }

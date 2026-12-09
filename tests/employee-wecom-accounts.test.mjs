@@ -1,3 +1,4 @@
+import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
 import assert from 'node:assert/strict';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -5,10 +6,6 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { attachFeishu, createPeople, ensurePeopleSchema, insertPerson } from '../sales-inbox/people.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
-import { createCollectorDevices } from '../sales-inbox/collector-devices.mjs';
-import { createCollectorRoutes } from '../sales-inbox/core/collector-routes.mjs';
-import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
-import { collectorDeviceProtocolVersion } from '../sales-inbox/collector/protocol.mjs';
 import { randomBytes } from 'node:crypto';
 
 const at = '2026-12-04T01:00:00Z';
@@ -69,7 +66,7 @@ test('启动迁移保留员工键，冻结离职账号和占位引用，多次�
   assert.deepEqual(directory.unclaimed(corp), []);
 });
 
-test('两个企微号的客户归到同一个员工，配对码和设备凭据随账号授权', async t => {
+test('两个企微号的客户归到同一个员工，各账号可单独解绑', async t => {
   const { storage, directory, folder } = fixture(t);
   const employee = directory.login(identity('employee'));
   const other = directory.login(identity('other'));
@@ -83,30 +80,8 @@ test('两个企微号的客户归到同一个员工，配对码和设备凭据�
   assert.equal(directory.list().length, 2);
   assert.deepEqual(storage.listCustomers({ ownerId: employee.id }).map(row => row.id), ['a', 'b']);
   assert.throws(() => directory.bind(other.id, { corpId: corp, userId: 'a' }), { status: 409 });
-  const devices = createCollectorDevices({ storage, directory, tenant: () => 'tenant', corpId: () => corp, releaseDir: folder });
-  const code = devices.issue(directory.get(employee.id));
-  const nonce = randomBytes(32).toString('base64url');
-  const { id } = devices.begin({ code, nonce, name: '电脑' });
-  directory.primaryWecom(employee.id, 'b', corp);
-  devices.pairing(id, employee.id, true);
-  const key = 'Bearer ' + devices.claim({ id, nonce }).token;
-  assert.equal(devices.authenticate(key).row.userId, 'a');
-  directory.primaryWecom(employee.id, 'a', corp);
-  const routes = createCollectorRoutes({ storage, devices, readSyncConfig: () => ({}) });
-  const secondProof = randomBytes(32).toString('base64url');
-  const second = devices.begin({ nonce: secondProof, name: '电脑' });
-  const pair = userId => routes.browserRoute(new Request('https://office.example/sales/team-api/collector', {
-    method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ id: second.id, action: 'pair', userId }),
-  }), directory.get(employee.id), 'session');
-  await assert.rejects(pair('foreign'), { status: 409 });
-  assert.equal((await pair('b')).status, 200);
-  const secondKey = 'Bearer ' + devices.claim({ id: second.id, nonce: secondProof }).token;
-  assert.equal(devices.authenticate(secondKey).row.userId, 'b');
-  assert.equal(devices.authenticate(key).row.userId, 'a');
   assert.throws(() => directory.unbindWecom(other.id, 'a', corp), { status: 404 });
   directory.unbindWecom(employee.id, 'a', corp);
-  assert.throws(() => devices.authenticate(key), { status: 401 });
-  assert.equal(devices.authenticate(secondKey).row.userId, 'b');
   assert.throws(() => directory.unbindWecom(employee.id, 'b', corp), { status: 409 });
   assert.deepEqual(directory.wecomAccounts(employee.id).map(row => [row.userId, row.primary]), [['b', true]]);
   directory.bind(other.id, { corpId: corp, userId: 'a' });
@@ -114,7 +89,7 @@ test('两个企微号的客户归到同一个员工，配对码和设备凭据�
   assert.equal(storage.getCustomer('a').owner_id, employee.id);
 });
 
-test('首次验证成功的账号成为主号，旧账号核验失败或重新选择只影响原账号和设备', t => {
+test('首次验证成功的账号成为主号，管理员可重新绑定账号', t => {
   const { storage, folder } = fixture(t);
   const accounts = createSalesAccounts({ storage });
   const directory = accounts.directory;
@@ -122,52 +97,21 @@ test('首次验证成功的账号成为主号，旧账号核验失败或重新�
   const cookie = accounts.loginCompanyFeishu(identity('seller'), company, true).headers.get('set-cookie');
   const session = () => accounts.teamSession(cookie, 'app1', company.tenantKey);
   const id = session().person.id;
-  const devices = createCollectorDevices({ storage, directory, tenant: () => company.tenantKey, corpId: () => corp, releaseDir: folder });
-  const pair = userId => {
-    const code = devices.issue(directory.get(id), undefined, userId);
-    const nonce = randomBytes(32).toString('base64url');
-    const device = devices.begin({ code, nonce, name: userId });
-    devices.pairing(device.id, id, true);
-    const bearer = 'Bearer ' + devices.claim({ id: device.id, nonce }).token;
-    return () => devices.authenticate(bearer);
-  };
   accounts.linkWeCom(session(), { corpId: corp, userId: 'legacy' }, 'pending-verify');
-  const legacy = pair('legacy');
   accounts.linkWeCom(session(), { corpId: corp, userId: 'verified' });
   assert.equal(session().account.wecom.userId, 'verified');
   assert.equal(session().account.wecom.bindingStatus, 'verified');
-  const verified = pair('verified');
   accounts.linkWeCom(session(), { corpId: corp, userId: 'third' });
   assert.equal(session().account.wecom.userId, 'verified');
 
-  const cutoff = Date.now() - 1000;
-  const success = { state: 'ok', uploaded: 1, pendingClaim: 0, evidenceCutoffAt: cutoff, collectorProtocolVersion: collectorDeviceProtocolVersion };
-  devices.authorizeSource(verified(), 'a'.repeat(64), undefined, cutoff);
-  devices.confirmSource(verified());
-  assert.equal(devices.report(verified(), success).status, 200);
-  devices.rejectSource(legacy(), 60000, true);
-  assert.throws(() => devices.report(legacy(), success), { status: 403 });
-  assert.equal(legacy().person.wecom_binding_status, 'mismatch');
-  assert.equal(verified().row.verifiedState, true);
-  assert.equal(devices.evidence(company.tenantKey, verified().row).get(id).evidenceCutoffAt, cutoff);
-  assert.equal(devices.evidence(company.tenantKey, legacy().row).get(id).evidenceCutoffAt, null);
-  directory.releaseUnverifiedBinding(legacy().person);
-  assert.throws(legacy, { status: 401 });
-  assert.equal(verified().row.verifiedState, true);
   assert.equal(session().account.wecom.userId, 'verified');
-  assert.deepEqual(directory.wecomAccounts(id).map(account => account.userId).sort(), ['third', 'verified']);
-
-  const third = pair('third');
   const adminCookie = accounts.loginCompanyFeishu(identity('admin'), company, true).headers.get('set-cookie');
   const admin = () => accounts.teamSession(adminCookie, 'app1', company.tenantKey);
   accounts.linkWeCom(admin(), { corpId: corp, userId: 'admin' });
   assert.equal(accounts.setTeamOwner(admin().person.id, 'app1', company.tenantKey), true);
   accounts.manage(admin(), id, 'rebind', { corpId: corp, userId: 'fourth' });
   assert.equal(session(), null);
-  assert.throws(verified, { status: 401 });
-  assert.equal(third().row.userId, 'third');
   assert.equal(directory.get(id).wecom_user_id, 'fourth');
   accounts.manage(admin(), id, 'unbind');
   assert.equal(directory.get(id).wecom_user_id, 'third');
-  assert.equal(third().row.userId, 'third');
 });

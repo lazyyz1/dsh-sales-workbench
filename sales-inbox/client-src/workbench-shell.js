@@ -267,207 +267,47 @@
     const onboardingLabels = {
       feishu: ['飞书登录', '确认你是公司的人'],
       wecom: ['绑定企业微信', '用自己的企微扫一下'],
-      installer: ['下载并安装采集助手', '在这台电脑安装采集助手'],
-      collector: ['连接电脑并验证同步', '确认本机后验证一次同步'],
-      ready: ['开通完成', '完成首次同步后进入工作台'],
+      ready: ['开通完成', '进入销售工作台'],
     };
-    const collectorZipLabel = '下载 Windows 安装包（ZIP）';
     const stepDone = step => ['done', 'verified'].includes(step.status) || step.id === 'wecom' && step.status === 'pending-verify';
     const onboardingComplete = steps => Boolean(steps?.length && steps.every(stepDone));
-    function actionUrl(value) {
-      if (!value || typeof value !== 'string') return null;
-      try { return new URL(value, window.location?.href || 'http://localhost'); } catch { return null; }
-    }
-
-    function currentCollectorDevice() {
-      const device = new URLSearchParams(window.location.search).get('device');
-      if (device) return device;
-      try { return window.localStorage.getItem('sales.collector-device'); }
-      catch { return null; }
-    }
-
-    function onboardingAction(step) {
-      const fallback = step.id === 'wecom' ? { label: '去绑定', type: 'bind' } : null;
-      const provided = step.action;
-      if (!provided) return fallback;
-      const action = typeof provided === 'string' ? { type: provided } : provided;
-      const href = action.href || action.url || action.path || action.download;
-      return { ...action, href, label: action.label || action.title ||
-        (action.type === 'download' ? collectorZipLabel : fallback?.label || '继续') };
-    }
-
-    function collectorDownloadUrl(href) {
-      const url = actionUrl(href);
-      if (url?.origin !== window.location.origin || url.pathname !== teamApi + 'collector' ||
-          !(url.searchParams.get('download') === '1' || /^[a-f0-9-]{36}$/.test(url.searchParams.get('installer') || ''))) return null;
-      return url.pathname + url.search;
-    }
-
-    function CollectorDownloadLink({ href, label = collectorZipLabel, className = 'sales-button', disabled, onRequest }) {
-      const url = collectorDownloadUrl(href);
-      if (!url) return caption('安装包地址有误，请刷新开通状态。', { role: 'alert' });
-      if (disabled) return button(label, { className, disabled: true });
-      // The server sends an attachment only for a validated package. Let the browser
-      // download it without buffering the file in the embedded workbench.
-      return h('a', { className, href: url, onClick: onRequest }, label);
-    }
-
-    const retryNotice = result => result.retryQueued === false ? result.retryNote || '熔断已解除，请查看设备状态。'
-      : '已下发重新采集指令，采集助手会在约 15 秒内自动重试';
-
-    function OnboardingSteps({ steps: supplied, initial, name, onClose, onRetry, onConnection, onEnter, onBack, onPrepareInstall, canEnterWorkbench, stateError }) {
-      const steps = supplied || initial;
-      const [busy, setBusy] = useState(false);
-      const [error, setError] = useState('');
-      const [notice, setNotice] = useState('');
-      const complete = onboardingComplete(steps);
-      if (!steps?.length || complete && !onEnter) return null;
-      const current = steps.find(step => !stepDone(step));
-      const remaining = steps.filter(step => !stepDone(step)).length;
-      const primary = { className: 'sales-button sales-primary' };
-      function renderAction(step) {
-        const action = onboardingAction(step);
-        if (!action) return null;
-        const type = action.type || action.kind || action.id;
-        const href = actionUrl(action.href);
-        if (type === 'prepare-install') return button(busy ? '正在准备安装器…' : action.label, {
-          ...primary, disabled: busy, onClick: async () => {
-            setBusy(true);
-            setError('');
-            try {
-              await onPrepareInstall();
-              setNotice('已发起下载。在浏览器打开「安装采集助手.cmd」后，本页会自动继续。');
-            } catch (failure) { setError(failure.message); }
-            finally { setBusy(false); }
-          },
-        });
-        if (type === 'download') return h(CollectorDownloadLink, { ...primary, href: action.href, label: action.label, disabled: busy, onRequest: () => {
-          setError('');
-          setNotice('已发起下载。请在浏览器下载列表中查看。');
-        } });
-        if (href && ['http:', 'https:'].includes(href.protocol) && action.method?.toUpperCase() !== 'POST') {
-          return h('a', { ...primary, href: action.href }, action.label);
-        }
-        if (['bind', 'bind-wecom', 'wecom-bind', 'rebind'].includes(type)) return button(action.label, { ...primary,
-          onClick: () => window.dispatchEvent(new Event('sales-binding-required')) });
-        const endpoint = href || actionUrl(action.endpoint);
-        if (action.method?.toUpperCase() === 'POST' && endpoint?.origin === window.location.origin &&
-          endpoint.pathname.startsWith(teamApi)) return button(action.label, { ...primary, disabled: busy, onClick: async () => {
-          setBusy(true);
-          setError('');
-          setNotice('');
-          try {
-            const result = await salesApi(endpoint.pathname.slice(teamApi.length) + endpoint.search, action.body || {});
-            if (type === 'retry-sync' || type === 'reset-circuit') setNotice(retryNotice(result));
-            await onRetry?.();
-          } catch (failure) { setError(failure.message); }
-          finally { setBusy(false); }
-        } });
-        if (['install', 'collector', 'connection'].includes(type) && onConnection) return button(action.label, { ...primary, onClick: onConnection });
-        return button(action.label, { ...primary, onClick: onRetry });
-      }
-      const format = current?.id === 'installer' && current.action?.format;
-      const file = format && current.action;
-      const device = steps.find(step => step.id === 'collector')?.device;
-      const wecomDone = stepDone(steps.find(step => step.id === 'wecom') || {});
+    function OnboardingSteps({ initial, steps = initial, name, onClose, onEnter, onRetry, onBack, stateError }) {
+      if (!steps?.length || onboardingComplete(steps) && !onEnter) return null;
       return h('main', { className: 'sales-onboarding', 'aria-label': '员工首次登录' },
         h('div', { className: 'sales-onboarding-inner' },
-          h('header', null, h('h1', null, complete ? '开通完成' : '欢迎' + (name ? '，' + name : '')),
-            caption(complete ? '这台电脑已完成首次同步。'
-              : canEnterWorkbench ? (device ? '电脑已配对，可以先使用工作台。'
-                : wecomDone ? '已绑定企微，可以先使用工作台，稍后在设置里配对电脑。'
-                  : '老板 / 管理员无需绑定企业微信采集，可直接进入工作台查看老板看板与销售数据；如需采集本人企微聊天再按下方步骤操作即可。')
-                : '还差 ' + remaining + ' 步就能开始使用。')),
-          h('ol', { className: 'sales-items sales-onboarding-steps' },
-            ...steps.map((step, index) => {
-              const [title, description] = onboardingLabels[step.id] || [step.id, ''];
-              const done = stepDone(step);
-              const active = step === current;
-              const message = step.message || step.description || (step.status === 'pending-verify' ? '等企业微信账号确认'
-                : step.status === 'mismatch' ? '当前企业微信账号和绑定的工作账号不同' : description);
-              return h('li', { key: step.id, 'data-step-state': done ? 'done' : active ? 'current' : 'later',
-                'aria-current': active ? 'step' : undefined },
-                h('span', { className: 'sales-onboarding-mark', 'aria-hidden': true }, done ? '✓' : index + 1),
-                h('span', { className: 'sales-item-main' }, h('strong', null, step.title || title), h('small', null, message)),
-                done ? h('span', { className: 'sales-positive' }, step.status === 'pending-verify' ? '已绑定' : '已完成') : active && renderAction(step));
-            })),
-          file && h('section', { className: 'sales-soft-card sales-onboarding-help' },
-            h('h3', null, file.filename),
-            file.version && caption('版本 ' + file.version + (Number.isFinite(file.size) ? ' · ' + (file.size / 1048576).toFixed(1) + ' MB（发布包）' : '')),
-            format === 'zip' ? h('ol', null, h('li', null, '解压整个 ZIP，保留 InstallData 文件夹。'),
-              h('li', null, '双击解压目录内的「安装采集助手.cmd」。'),
-              h('li', null, '浏览器打开后，点「确认这台电脑」。配对码在下载后 15 分钟内有效。'))
-              : file.alternate ? h(Fragment, null,
-                caption('打开浏览器下载的安装文件，按 Windows 提示操作。装好后回到这里确认电脑。'),
-                h(CollectorDownloadLink, { href: file.alternate.url, label: '改用 ZIP 安装包' }))
-                : h('ol', null, h('li', null, '打开安装说明并下载「安装销售工作台.cmd」。'),
-                  h('li', null, '双击运行安装文件，按提示操作。'), h('li', null, '浏览器打开后，点「确认这台电脑」。'))),
-          device && caption(device.name + (device.lastSuccessAt ? ' · 最近成功同步 ' + when(device.lastSuccessAt)
-            : device.lastReportAt ? ' · 最近连接 ' + when(device.lastReportAt) : '')),
-          (error || stateError) && caption(error || stateError, { role: 'alert' }),
-          notice && caption(notice, { role: 'status' }),
-          complete ? button('进入销售工作台', { ...primary, onClick: onEnter })
-            : h('div', { className: 'sales-actions' }, quietButton('刷新开通状态', { onClick: onRetry }),
-              onConnection && quietButton('设备管理', { onClick: onConnection }),
-              canEnterWorkbench ? button(device ? '先进入工作台（后台继续自动采集）' : wecomDone ? '先进入工作台' : '跳过采集，直接进入工作台', { ...primary, onClick: onEnter })
-                : onBack && quietButton('返回工作台', { onClick: onBack }), quietButton('退出登录', { onClick: onClose }))));
+          h('h1', null, '欢迎' + (name ? '，' + name : '')),
+          ...steps.map(step => h('p', { key: step.id }, onboardingLabels[step.id]?.[0], ' · ',
+            stepDone(step) ? '已完成' : step.message || '待完成')),
+          steps.some(step => step.id === 'wecom' && !stepDone(step)) &&
+            button('绑定企业微信', { onClick: () => window.dispatchEvent(new Event('sales-binding-required')) }),
+          stateError && caption(stateError, { role: 'alert' }),
+          stateError && button('重试', { onClick: onRetry }),
+          onEnter && button('进入工作台', { onClick: onEnter }),
+          onBack && quietButton('返回', { onClick: onBack }),
+          onClose && quietButton('退出登录', { onClick: onClose })));
     }
 
     function useOnboarding(enabled, personId) {
       const [state, setState] = useState({ steps: null, error: '' });
       const [revision, setRevision] = useState(0);
       const [review, setReview] = useState(false);
-      const installStorageKey = 'sales.collector-install.' + (personId || '');
-      const [installId, setInstallId] = useState(() => {
-        try { return window.sessionStorage.getItem(installStorageKey); } catch { return null; }
-      });
       const wasPending = useRef(false);
       const ready = onboardingComplete(state.steps);
-      async function prepareInstall() {
-        const result = await salesApi('collector', { action: 'prepare-install' });
-        const url = collectorDownloadUrl(result.url);
-        if (!url || !/^[a-f0-9-]{36}$/.test(result.id || '')) throw new Error('安装器地址无效，请重试。');
-        try { window.sessionStorage.setItem(installStorageKey, result.id); } catch {}
-        setInstallId(result.id);
-        const link = document.createElement('a');
-        link.href = url;
-        link.download = '';
-        if (window.self !== window.top) {
-          link.target = '_blank';
-          link.rel = 'noopener';
-        }
-        document.body.appendChild(link);
-        link.click();
-        link.remove();
-      }
       useEffect(() => {
         if (!enabled || ready) return;
         const controller = new AbortController();
-        const query = new URLSearchParams();
-        const pairing = new URLSearchParams(window.location.search).get('collectorPair');
-        const device = currentCollectorDevice();
-        if (pairing) query.set('collectorPair', pairing);
-        if (device) query.set('device', device);
-        if (installId) query.set('install', installId);
         let reading = false;
         async function load() {
           if (reading) return;
           reading = true;
           try {
-            const result = await salesApi('onboarding?' + query, null,
+            const result = await salesApi('onboarding', null,
               AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]));
             if (!controller.signal.aborted) {
               const steps = Array.isArray(result.steps) ? result.steps : [];
-              if (installId && result.installPhase === 'paired') {
-                try {
-                  window.localStorage.setItem('sales.collector-device', installId);
-                  if (onboardingComplete(steps)) window.sessionStorage.removeItem(installStorageKey);
-                } catch {}
-              }
-              if (!installId && onboardingComplete(steps) && wasPending.current) setReview(true);
+              if (onboardingComplete(steps) && wasPending.current) setReview(true);
               if (steps.length && !onboardingComplete(steps)) wasPending.current = true;
-              setState({ steps, batch: result.batch, canEnterWorkbench: result.canEnterWorkbench === true,
-                error: '', inlineComplete: result.installPhase === 'paired' && onboardingComplete(steps) });
+              setState({ steps, canEnterWorkbench: result.canEnterWorkbench === true, error: '' });
             }
           } catch (failure) {
             if (!controller.signal.aborted) setState(current => ({ ...current,
@@ -475,13 +315,12 @@
           } finally { reading = false; }
         }
         void load();
-        const timer = window.setInterval(load, installId ? 2500 : 15000);
+        const timer = window.setInterval(load, 15000);
         const onFocus = () => { if (!document.hidden) void load(); };
         window.addEventListener('focus', onFocus);
         return () => { controller.abort(); window.clearInterval(timer); window.removeEventListener('focus', onFocus); };
-      }, [enabled, personId, ready, revision, installId]);
-      return { ...state, complete: ready && !review, review, prepareInstall,
-        dismissInlineResult: () => setState(current => ({ ...current, inlineComplete: false })),
+      }, [enabled, personId, ready, revision]);
+      return { ...state, complete: ready && !review, review,
         enter: () => setReview(false), retry: () => setRevision(value => value + 1) };
     }
 
@@ -623,17 +462,16 @@
               check.fix && check.status !== 'ok' && caption('怎么处理：' + check.fix)))))
           : caption('还没有检测。'),
         h('div', { className: 'sales-actions sales-settings-footer' },
-          step.id === 'staff' && onConnect && button('连接本机企微', { onClick: onConnect }),
           fields.length > 0 && h('button', { type: 'submit', form: 'sales-setup-form', className: 'sales-button sales-primary',
             disabled: Boolean(busy) }, busy || '保存并检测')));
     }
 
-    const setupLabels = { feishu: '公司飞书', wecom: '企业微信', tables: '飞书表格', notify: '消息提醒', model: 'AI 模型', staff: '员工安装' };
-    const setupIcons = { feishu: 'message', wecom: 'chat', tables: 'overview', notify: 'zap', model: 'sparkle', staff: 'desktop' };
+    const setupLabels = { feishu: '公司飞书', wecom: '企业微信', tables: '飞书表格', notify: '消息提醒', model: 'AI 模型' };
+    const setupIcons = { feishu: 'message', wecom: 'chat', tables: 'overview', notify: 'zap', model: 'sparkle' };
     const setupBlurbs = {
       feishu: '用公司飞书登录工作台，读写飞书表格和知识库。', wecom: '读取企业微信里的客户和聊天。',
       tables: '客户和日报写进哪几张飞书表，字段齐不齐。', notify: '客户等太久没人回时，在飞书群里提醒。',
-      model: '画像、回复、跟进判断都用这个 AI 模型。', staff: '员工电脑安装同步助手的链接和二维码。',
+      model: '画像、回复、跟进判断都用这个 AI 模型。',
     };
     // 一项连接的问题摘要：取第一条没通过的检测
     const stepIssue = step => {

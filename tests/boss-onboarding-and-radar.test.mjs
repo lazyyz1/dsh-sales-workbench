@@ -204,12 +204,13 @@ test('boss-radar API persists handled alerts in SQLite and blocks non-boss roles
   await app.jsonOf(app.team('boss-radar', rep), 403);
   await app.jsonOf(app.team('boss-radar', rep, { action: 'mark', id: 'radar:test' }), 403);
 
-  // Initial board excludes unbound boss from brokenSync but includes unbound sales_rep
+  app.accounts.directory.bind(rep.id, { corpId, userId: 'denied1', name: '销售一' });
+  const warning = { warningDay: '2026-12-03', memberWarnings: { denied1: { userId: 'denied1', code: 84061 } } };
+  write(app.folder, 'wecom-sync.state.json', warning);
+  workbenchFor(app.folder).doc('wecom-api-sync').set(corpId, warning);
   const before = await app.jsonOf(app.team('boss-board-sales?range=today', boss));
-  const syncAlert = before.alerts.find(a => a.label?.includes('还没装同步助手'));
-  assert.ok(syncAlert, JSON.stringify(before.alerts));
-  assert.ok(syncAlert.label.includes('销售一'));
-  assert.ok(!syncAlert.label.includes('老板丙'));
+  assert.ok(before.alerts.every(row => !row.label.includes('同步助手')));
+  assert.equal(before.alerts.find(row => row.label.includes('客户联系')).drilldown.target, 'sales.team');
   assert.ok(before.alerts.length > 0, JSON.stringify(before));
   const firstAlert = before.alerts[0];
   assert.ok(firstAlert.id);

@@ -8,7 +8,7 @@ import { allDossierFields, createCustomerDossiers } from '../sales-inbox/custome
 import { createCustomerDeals } from '../sales-inbox/customer-deals.mjs';
 import { dateInTimezone } from '../sales-inbox/business-clock.mjs';
 import { customerLifecycle } from '../sales-inbox/customer-lifecycle.mjs';
-import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
+import { createDossierQueue } from '../sales-inbox/modules/dossier-queue.mjs';
 import { gradeSignalLabels } from '../sales-inbox/sales-grading.mjs';
 import { createWorkbench, initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { createCrmCommand } from '../sales-inbox/modules/crm-v2/command.mjs';
@@ -171,7 +171,7 @@ test('统一画像独立提交后写卡；同签名重算不加版本，写卡�
   const { storage, folder, row, version } = fixture(t, null);
   const messages = [{ id: source.evidenceId, at: source.at, text: '我已付款', from: '客户', direction: 'incoming' }];
   const readMessages = () => messages;
-  const localWeCom = createLocalWeComChats(folder, { storage, now });
+  const localWeCom = createDossierQueue(folder, { storage, now });
   const dossiers = createCustomerDossiers({ file: join(folder, 'customer-dossiers.json'), readMessages, fieldVersion: 'v1' });
   const independentReader = createWorkbench(folder);
   const observedPortraits = [], warnings = [], dealChecks = [];
@@ -179,7 +179,7 @@ test('统一画像独立提交后写卡；同签名重算不加版本，写卡�
   const { customerAnalysis } = createAnalysisServices({
     storage, folder, dossiers, now, readMessages, getLead: () => row().body, portraitAcceptance: true,
     fieldVersion: 'v1', hasModel: () => true, profileModel: () => 'local-fixture',
-    localWeCom: { commitCustomerAnalysis(changes) {
+    dossierQueue: { commitCustomerAnalysis(changes) {
       localWeCom.commitCustomerAnalysis(changes);
       if (failCommit) throw new Error('模拟画像提交失败');
     } },

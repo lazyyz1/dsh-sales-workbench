@@ -127,13 +127,13 @@ export function createChatGrading({ storage, load, getLead = id => load().find(r
     if (!row) return { grade: '待评估', source: '', reason: '还没评估', at: null, change: '' };
     if (!row.customerCount && !row.recordingCount) {
       if (!hasChats(lead)) {
-        return { grade: '待评估', source: '', reason: '负责销售尚未采集聊天记录', at: null, change: changeText(row) };
+        return { grade: '待评估', source: '', reason: '还没有可用于评级的聊天记录', at: null, change: changeText(row) };
       }
       const classification = classificationOf(lead);
       const entered = ms(lead.enteredAt) || ms(row.firstSeenAt) || now();
       if (['absent', 'claim', 'denied', 'transferred'].includes(classification) ||
           !(row.outgoingCount || classification === 'silent' || collectedThrough(lead) >= entered)) {
-        return { grade: '待评估', source: '', reason: '本机尚未采集到该客户聊天记录', at: null, change: changeText(row) };
+        return { grade: '待评估', source: '', reason: '该客户还没有聊天记录', at: null, change: changeText(row) };
       }
       return (effectiveNow(lead) - entered) / day >= chatGradeRules.pendingDays
         ? { grade: 'C', source: '规则', reason: '加好友后 ' + chatGradeRules.pendingDays + ' 天以上一直没回话', at: row.scannedAt, change: changeText(row) }
@@ -284,20 +284,6 @@ export function createChatGrading({ storage, load, getLead = id => load().find(r
     } finally { running = false; }
   }
 
-  async function backfill(lead, prepareAnalysis) {
-    if (inspect(lead) && hasModel()) {
-      // The first-import grade stage can produce the portrait at the same time.
-      // Re-read after analysis: a valid adopted result makes gradeOne a cache hit.
-      await prepareAnalysis?.();
-      await gradeOne(lead);
-    }
-    const record = records.get(lead.id);
-    const grade = view(lead);
-    if (record.hasCustomerEvidence && grade.source !== '人工' && record.signature !== record.gradedSignature && !record.failureReason) {
-      return { status: hasModel() ? 'retry' : 'waiting-model', reason: hasModel() ? '等待有效的客户评级' : '等待配置模型' };
-    }
-    return /^[SABC]$/.test(grade.grade) ? { status: 'done' } : { status: 'skipped', reason: grade.reason };
-  }
   function analysisInput(lead) {
     const evidence = snapshot(lead);
     const old = records.get(lead.id);
@@ -315,5 +301,5 @@ export function createChatGrading({ storage, load, getLead = id => load().find(r
     const result = validateChatGrade(raw, conversation);
     return result && saveResult(lead, result, evidence.meta, model);
   }
-  return { view, tick, scan, gradeOne, records, backfill, analysisInput, adoptExternal };
+  return { view, tick, scan, gradeOne, records, analysisInput, adoptExternal };
 }

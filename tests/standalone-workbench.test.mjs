@@ -317,14 +317,14 @@ test('standalone health reports each subsystem, tracks all timers and releases t
     const state = await response.json();
     assert.deepEqual(state, {
       storage: { status: 'ready' },
-      scheduler: { running: true, timers: ['office-offboarding', 'ai-table-fill', 'ai-table-basics', 'deal-suggest', 'claims-auto',
-        'audio-transcription', 'collector-after-cutoff', 'first-backfill', 'chat-grading', 'notifications', 'behavior-quality', 'intake', 'recording-cleanup', 'daily-upload', 'customer-analysis', 'wecom-sync', 'redline-scan', 'screenshot-cleanup'], inFlight: 0 },
+      scheduler: { running: true, timers: ['office-offboarding', 'ai-table-fill', 'ai-table-basics', 'deal-suggest',
+        'audio-transcription', 'chat-grading', 'notifications', 'behavior-quality', 'intake', 'recording-cleanup', 'daily-upload', 'customer-analysis', 'wecom-sync', 'redline-scan', 'screenshot-cleanup'], inFlight: 0 },
       wecomSync: { status: 'unconfigured' }, feishu: { mode: 'app', login: 'unconfigured' },
       feishuBot: { mode: 'off', aiMode: 'rules', state: 'off', lastAckAt: null, failures: 0, nextReconnectAt: null, pendingReplies: 0 },
       model: { configured: true },
     });
     assert.doesNotMatch(JSON.stringify(state), /fixture-model-key|fixture-secret/);
-    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [60000, 60000, 120000, 300000, 120000, 2000, 60000, 5000, 60000, 15000, 15000, 5000, 60000, 60000, 10000, 15000, 300000, 3600000]);
+    assert.deepEqual([...clock.timers.values()].map(row => row.interval), [60000, 60000, 120000, 300000, 2000, 60000, 15000, 15000, 5000, 60000, 60000, 10000, 15000, 300000, 3600000]);
     const storage = workbenchFor(folder);
     const customer = { id: weComCustomerId('wwFixture', 'quality-smoke'), owner, name: '冒烟客户', enteredAt: new Date(due).toISOString(), events: [] };
     storage.insertCustomer(customer);
@@ -444,10 +444,13 @@ test('standalone gateway preserves TLS, allowed employee routes, origin policy, 
     const assets = ['/sales/team-static/sales-team.js', '/sales/team-static/workbench.js',
       '/sales/team-static/sales-team-renderer.js', '/sales/team-static/workspace.js', '/sales/team-static/workspace.css'];
     for (const path of assets) assert.equal((await request(gateway.origin, path, { method: 'HEAD' })).status, 200);
-    for (const path of ['customers', 'daily', 'chat', 'local-wecom-onboarding', 'customer-claims', 'notification-status', 'wecom-status', 'wecom-connection']) {
+    for (const path of ['customers', 'daily', 'chat', 'notification-status', 'wecom-status', 'wecom-connection']) {
       assert.equal((await request(gateway.origin, '/sales/team-api/' + path)).status, 401);
     }
-    for (const path of ['local-wecom', 'collection-status', 'wecom-start', 'wecom-confirm']) {
+    for (const path of ['local-wecom', 'local-wecom-onboarding', 'collection-status']) {
+      assert.equal((await request(gateway.origin, '/sales/team-api/' + path, { body: {}, headers: jsonHeaders(gateway.origin) })).status, 409);
+    }
+    for (const path of ['wecom-start', 'wecom-confirm']) {
       assert.equal((await request(gateway.origin, '/sales/team-api/' + path, { body: {}, headers: jsonHeaders(gateway.origin) })).status, 401);
     }
     assert.equal((await request(gateway.origin, '/sales/team-api/logout', { body: {}, headers: jsonHeaders(gateway.origin) })).status, 200);
@@ -949,11 +952,8 @@ test('reverseProxy authenticates CIDR and canonical client IP before login and c
   const pair = (ip, i) => request(upstream, '/sales/team-api/collector-device', {
     body: { action: 'begin', nonce: String(i).padStart(43, 'a'), name: 'Fixture computer' }, headers: head(ip),
   });
-  for (let i = 0; i < 16; i++) {
-    const result = await pair('192.0.2.9', i);
-    assert.equal(result.status, 200, result.text);
-  }
-  assert.equal((await pair('::ffff:192.0.2.9', 16)).status, 429);
-  assert.equal((await pair('192.0.2.8', 16)).status, 200);
+  const retired = await pair('192.0.2.9', 1);
+  assert.equal(retired.status, 409);
+  assert.equal(JSON.parse(retired.text).code, 'COLLECTOR_DISABLED');
   assert.equal((await request(upstream, '/api/hr/test', { headers: head('192.0.2.8') })).status, 404);
 });

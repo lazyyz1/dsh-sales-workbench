@@ -514,7 +514,7 @@
     }
 
     function NativeChatWorkspace({ leadId, role, cachedAt, initialTab, customer, onOpenDetail, onOpenPhone, onUploadShots,
-      assistantOnly, generateOnOpen, onEvidence, initialMessage, phoneUnavailable, canSyncWeCom }) {
+      assistantOnly, generateOnOpen, onEvidence, initialMessage, phoneUnavailable }) {
       const mount = useRef(null);
       const workspace = useRef(null);
       const current = useRef(null);
@@ -532,10 +532,6 @@
             onUploadShots: onUploadShots ? () => current.current.onUploadShots() : undefined,
             onEvidence: onEvidence ? id => current.current.onEvidence(id) : undefined,
             autoRefresh: teamMode && !assistantOnly,
-            collector: canSyncWeCom && !retiredCollection ? {
-              async choices(signal) { return collectorChoices((await collectorRequest(null, signal)).devices); },
-              sync: syncCollectorDevice,
-            } : undefined,
             chatEndpoint: teamMode ? teamApi + 'chat' : undefined });
         }).catch(() => {
           if (!disposed) setError('无法载入聊单分析，请刷新页面。');
@@ -545,7 +541,7 @@
           workspace.current = null;
           release?.();
         };
-      }, [leadId, role, initialTab, assistantOnly, generateOnOpen, initialMessage, phoneUnavailable, canSyncWeCom]);
+      }, [leadId, role, initialTab, assistantOnly, generateOnOpen, initialMessage, phoneUnavailable]);
       useEffect(() => { void workspace.current?.refresh(); }, [cachedAt]);
       return h('section', { className: 'sales-workspace-pane', 'aria-label': '聊单分析' },
         h('link', { rel: 'stylesheet', href: workspaceAssets + 'workspace.css' }),

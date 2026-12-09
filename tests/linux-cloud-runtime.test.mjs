@@ -44,7 +44,6 @@ test('cloud gates host archive, signed callbacks and collector release independe
     assert.equal(caps.wecomApiSync, 'core');
     assert.equal(caps.signedCallbacks.wecom, false);
     assert.equal(caps.signedCallbacks.feishuCard, false);
-    assert.equal(caps.collector.requireSignedRelease, true);
     worker = { ...worker, intake: { callback: { enabled: true, token: 'fixture', encodingAESKey: 'a'.repeat(43) } },
       notify: { cardCallback: { enabled: true, encryptKey: 'fixture', verificationToken: 'fixture' } } };
     assert.equal(caps.signedCallbacks.wecom, true);
@@ -53,7 +52,6 @@ test('cloud gates host archive, signed callbacks and collector release independe
   const local = runtimeCapabilities({ platform: 'win32', config: { syncDaemon: false } });
   assert.equal(local.hostArchiveCollection, true);
   assert.equal(local.wecomApiSync, 'disabled');
-  assert.equal(local.collector.requireSignedRelease, false);
   assert.equal(runtimeCapabilities({ platform: 'win32' }).wecomApiSync, 'legacy-worker');
 });
 
@@ -153,16 +151,16 @@ test('Linux core polls under the scheduler, releases SQLite before network, and 
   assert.ok(get('new').events.some(row => row.type === 'wecom-removed' && row.id));
   const archives = await core.routes.get('/sales/api/archive')(request('/sales/api/archive'));
   assert.equal((await archives.json()).reason, 'host-archive-disabled');
-  const summary = await core.routes.get('/sales/api/archive/summary')(request('/sales/api/archive/summary'));
-  assert.equal((await summary.json()).disabled, true);
+  assert.equal(core.routes.has('/sales/api/archive/summary'), false);
   const workspace = await core.routes.get('/api/sales/chat-workspace')(request('/api/sales/chat-workspace?view=archive-status'));
   assert.equal(workspace.status, 200);
   const desktop = await core.routes.get('/sales/desktop/wecom-onboarding')(request('/sales/desktop/wecom-onboarding'));
-  assert.equal((await desktop.json()).reason, 'host-archive-disabled');
+  assert.equal((await desktop.json()).code, 'COLLECTOR_DISABLED');
   for (const action of ['archive-collect', 'archive-export', 'chat-sync', 'repair']) {
     const result = await core.routes.get('/sales/api/lead')(request('/sales/api/lead', { action }));
     assert.equal(result.status, 409);
-    assert.equal((await result.json()).disabled, true);
+    const body = await result.json();
+    assert.equal(action === 'repair' ? body.disabled : body.code, action === 'repair' ? true : 'COLLECTOR_DISABLED');
   }
   assert.equal(existsSync(join(dataDir, 'wecom-sync.pid')), false);
   await core.stop();

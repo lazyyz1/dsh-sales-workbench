@@ -173,9 +173,7 @@ test('browser permissions separate operations and HR from customer data while mu
   const { person: oldAdmin } = await open('old-admin').json();
   directory.bind(oldAdmin.id, { corpId, userId: 'old-admin' });
   storage.transaction(() => storage.read(db => db.prepare("UPDATE people SET role = 'admin' WHERE id = ?").run(oldAdmin.id)));
-  assert.ok(accounts.collectionMembers(tenant.tenantKey, corpId).some(row => row.employeeId === oldAdmin.id));
   seedAccess(oldAdmin.id, ['platform_admin'], []);
-  assert.equal(accounts.collectionMembers(tenant.tenantKey, corpId).some(row => row.employeeId === oldAdmin.id), false);
 });
 
 test('legacy Feishu rows migrate to application, provider and tenant keys without merging conflicting identities', t => {

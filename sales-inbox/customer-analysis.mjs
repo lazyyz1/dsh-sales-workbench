@@ -586,13 +586,13 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
   return { analyze, latest, isRunning: id => running.has(id), signature: lead => input(lead).signature, status: ledger.status, rating };
 }
 
-export function createCustomerAnalysisQueue({ localWeCom, loadLead, analysis, hasModel, retainEvidence, uploadCustomer, organize, coverage, deferredIds = () => [] }) {
+export function createCustomerAnalysisQueue({ dossierQueue, loadLead, analysis, hasModel, retainEvidence, uploadCustomer, organize, coverage }) {
   let busy = false;
   return async function tick(stopped = () => false) {
     if (busy || stopped()) return;
     busy = true;
     try {
-      for (const job of localWeCom.dossierJobs({ canonicalOnly: true, includeLocal: Boolean(organize || coverage), exclude: deferredIds() })) {
+      for (const job of dossierQueue.dossierJobs({ canonicalOnly: true, includeLocal: Boolean(organize || coverage) })) {
         if (stopped()) break;
         try {
           const lead = loadLead(job.lead);
@@ -617,12 +617,12 @@ export function createCustomerAnalysisQueue({ localWeCom, loadLead, analysis, ha
                 { code: progress.state === 'pending' ? 'history-progress' : 'history-retry' });
             }
             retainEvidence(lead);
-            if (localWeCom.projectionPending?.(lead.id)) localWeCom.finishProjection(job);
+            if (dossierQueue.projectionPending?.(lead.id)) dossierQueue.finishProjection(job);
             await uploadCustomer?.(lead.id);
           }
-          localWeCom.finishDossier(job);
+          dossierQueue.finishDossier(job);
         } catch (error) {
-          localWeCom.finishDossier(job, error);
+          dossierQueue.finishDossier(job, error);
         }
       }
     } finally { busy = false; }

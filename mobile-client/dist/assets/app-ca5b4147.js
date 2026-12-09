@@ -2724,7 +2724,7 @@ function bossStatusNote(board) {
     if (!board.watermark) {
       // 没有水位又没有任何内容：投影读取失败返回的空快照，数字全是 0，不能当真实数据展示。
       if (bossBoardEmpty(board)) return { tone: 'blocked', title: '销售数据暂不可用', text: '数据还没有同步完成，请稍后重试。' };
-      // 只是人员采集还没有水位：CRM 指标和提醒是真的，照常显示并提示。
+      // 只是人员指标还没有更新时间：CRM 指标和提醒是真的，照常显示并提示。
       return { tone: 'warn', text: '人员数据还没开始同步，出勤和业务动作可能不全' };
     }
     const { observed, expected } = board.coverage || {};

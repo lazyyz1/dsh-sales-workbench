@@ -43,9 +43,8 @@ test('移出销售只撤销销售授权和采集凭据，转交客户后原公�
   directory.manage(staff.id, admin.id, 'disable');
   assert.equal(directory.get(staff.id).status, 'active');
   assert.equal(directory.get(staff.id).salesStatus, 'removed');
-  assert.equal(devices.get('one').signingKey, undefined);
+  assert.equal(devices.get('one').signingKey, 'test');
   assert.deepEqual(directory.wecomAccounts(staff.id), []);
-  assert.equal(accounts.collectionMembers(company.tenantKey, corpId).some(row => row.employeeId === staff.id), false);
   assert.equal(storage.getCustomer('customer').owner_id, manager.id);
   assert.equal(storage.getCustomer('customer').body.events.length, 1);
   assert.equal(storage.getCustomer('customer').body.events[0].reason, '销售岗位移除交接');
@@ -78,7 +77,7 @@ test('从旧版 disabled 迁移时区分销售停用、企微误判和已核实�
     ensurePeopleSchema(db);
   }));
   assert.equal(former.session(oldCookie), null);
-  assert.equal(records.get('old-pc').signingKey, undefined);
+  assert.equal(records.get('old-pc').signingKey, '旧设备');
   assert.equal(directory.get(former.id).sales_removed, 1);
   assert.equal(directory.get(former.id).status, 'active');
   assert.equal(directory.get(wecomOnly.id).status, 'active');

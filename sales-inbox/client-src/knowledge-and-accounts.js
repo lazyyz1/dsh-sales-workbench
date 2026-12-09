@@ -75,12 +75,12 @@
           if (['transfer-all', 'dismiss', 'restore'].includes(body.action)) await onChanged();
           setMessage({
             disable: '已停用，他不能再登录和同步了。',
-            enable: '已恢复。该员工需重新登录飞书并配对电脑。',
+            enable: '已恢复。该员工需重新登录飞书。',
             dismiss: '已移出销售名单。名下客户已保留，可在「已移出」中批量转交。',
             restore: '已恢复到销售名单。',
             'transfer-all': '客户已转交。移交记录可在团队页查看。',
-            access: '角色和团队已保存。该员工需重新登录飞书并配对电脑。',
-            rebind: '企微已重新绑定。该员工需重新登录飞书并配对电脑。',
+            access: '角色和团队已保存。该员工需重新登录飞书。',
+            rebind: '企微已重新绑定。该员工需重新登录飞书。',
             unbind: '企微已解绑，原来那台电脑不能再同步了。',
             'confirm-wecom': '企微已手动确认。',
             'business-line': '业务线已保存，之后的新客提醒和日报会发到对应的群。',
@@ -110,7 +110,7 @@
               onClick: async () => await askConfirm('将「' + person.name + '」恢复到销售名单？') &&
                 void save({ action: 'restore', id: person.id }) }),
             status === 'disabled' && person.feishuBound && button('恢复在职', { disabled: working,
-              onClick: async () => await askConfirm('恢复「' + person.name + '」的登录资格？员工需重新登录飞书并配对电脑。') &&
+              onClick: async () => await askConfirm('恢复「' + person.name + '」的登录资格？员工需重新登录飞书。') &&
                 void save({ action: 'enable', id: person.id }) }),
             rolesEditable && person.customerCount > 0 && (recipients.length
               ? h('form', { className: 'sales-actions', onSubmit: async event => {
@@ -161,7 +161,7 @@
               h('form', { className: 'sales-actions', onSubmit: async event => {
                 event.preventDefault();
                 const form = event.currentTarget;
-                if (await askConfirm('确认用这个企微成员 ID 绑定？绑定后员工要重新登录和配对电脑。')) submit({ preventDefault() {}, currentTarget: form }, { action: 'rebind', id: person.id });
+                if (await askConfirm('确认用这个企微成员 ID 绑定？绑定后员工要重新登录。')) submit({ preventDefault() {}, currentTarget: form }, { action: 'rebind', id: person.id });
               } },
               h('label', null, '企微成员 ID ', h('input', { name: 'userId', required: true, maxLength: 128 })),
               button(person.wecomBound ? '换绑' : '绑定', { type: 'submit', disabled: working })))),

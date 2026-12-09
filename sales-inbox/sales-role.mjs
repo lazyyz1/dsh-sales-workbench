@@ -1,10 +1,14 @@
 import { transferCustomerBatch } from './core/customer-handoff.mjs';
-import { revokeDevice } from './core/revocation.mjs';
 import { revokeMobilePerson } from './modules/auth/mobile-sessions.mjs';
 import { pluginRolesFor } from './plugins-registry.mjs';
 import { RequestError } from './core/request-error.mjs';
 
 export const salesRosterStatus = person => person?.status === 'active' && person.sales_removed ? 'disabled' : person?.status;
+
+export function eligibleForDailyReport(id, member) {
+  return Boolean(id) && !id.startsWith('unclaimed-') && !member?.sales_removed &&
+    !['unclaimed', 'disabled', 'dismissed', 'placeholder'].includes(member?.status);
+}
 
 export function migrateSalesStatus(db) {
   db.exec('SAVEPOINT employee_sales_status');
@@ -50,13 +54,6 @@ function migrateLegacyRows(db) {
     db.prepare(`UPDATE documents SET body=json_remove(body,'$.sessions','$.mobileSessions'),version=version+1,updated_at=?
       WHERE namespace='sales-accounts' AND key=?`).run(at, person.id);
     db.prepare("DELETE FROM documents WHERE namespace='sales-accounts' AND key=? AND body='{}'").run(person.id);
-    const devices = db.prepare(`SELECT key,body FROM documents WHERE namespace='collector-devices'
-      AND json_extract(body,'$.personId')=? AND json_extract(body,'$.revokedAt') IS NULL`).all(person.id);
-    for (const device of devices) {
-      const revised = revokeDevice(JSON.parse(device.body), Date.parse(at));
-      db.prepare("UPDATE documents SET body=?, version=version+1, updated_at=? WHERE namespace='collector-devices' AND key=?")
-        .run(JSON.stringify(revised), at, device.key);
-    }
     const customerIds = db.prepare('SELECT id FROM customers WHERE owner_id=?').all(person.id).map(row => row.id);
     if (customerIds.length) db.prepare("INSERT OR IGNORE INTO documents VALUES ('sales-role-handoffs',?,?,1,?)")
       .run(person.id, JSON.stringify({ customerIds, actorId: null }), at);
@@ -65,7 +62,6 @@ function migrateLegacyRows(db) {
 
 export function createSalesRoleService({ storage, now, directory, accounts, office, audit, publish }) {
   const handoffs = storage.doc('sales-role-handoffs');
-  const devices = storage.doc('collector-devices');
   const activeRole = row => row?.status === 'active' && !row.sales_removed &&
     pluginRolesFor(row, directory.access(row.id).roles, office).sales;
   function transfer(id) {
@@ -105,9 +101,6 @@ export function createSalesRoleService({ storage, now, directory, accounts, offi
     db.prepare('UPDATE people SET sales_removed=1, sales_epoch=sales_epoch+1, updated_at=? WHERE id=?').run(at, person.id);
     revokeMobilePerson(storage, person.id, {}, 'MOBILE_SALES_REVOKED');
     accounts.releaseAll(db, person.id, '销售岗位停用');
-    for (const [key, device] of devices.entries()) {
-      if (device.personId === person.id && device.revokedAt == null) devices.set(key, revokeDevice(device, now()));
-    }
     const customerIds = storage.listCustomers({ ownerId: person.id }).map(row => row.id);
     audit(db, person.id, actorId, 'sales-disable', at, { customerIds, salesCredentialsRevoked: true });
     if (customerIds.length) {

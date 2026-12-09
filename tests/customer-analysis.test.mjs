@@ -1,3 +1,5 @@
+import { seedHistoricalChats } from './fixtures/historical-chats.mjs';
+import { createDossierQueue } from '../sales-inbox/modules/dossier-queue.mjs';
 import { createChatGrading } from '../sales-inbox/chat-grading.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
 import assert from 'node:assert/strict';
@@ -76,7 +78,7 @@ function fixture(t, options = {}) {
   const submissions = [];
   const advice = [];
   const caseCalls = [];
-  const local = createLocalWeComChats(folder, { trackDossier: true, now: () => now });
+  const local = { ...createLocalWeComChats(folder), ...createDossierQueue(folder, { now: () => now }) };
   const storage = workbenchFor(folder);
   const ai = options.r4 ? createAiShadow({ storage, now: () => now }) : undefined;
   const file = name => join(folder, name + '.json');
@@ -118,11 +120,10 @@ function fixture(t, options = {}) {
   const daily = createSalesDaily({ loadLeads: () => [current], peopleFor: () => [owner], readMessages, ai,
     ...(ai && { transaction: storage.transaction, updateLead: (_id, mutate) => storage.transaction(() => current = mutate(current)) }),
     gradeSuggestions: grade, communicationReviews: communication, appointmentReviews: appointment, diagnosisReviews: diagnosis });
-  const tick = createCustomerAnalysisQueue({ localWeCom: local, loadLead: () => current, analysis, hasModel,
+  const tick = createCustomerAnalysisQueue({ dossierQueue: local, loadLead: () => current, analysis, hasModel,
     retainEvidence: dossiers.retainEvidence });
   const ingest = async (rows = messages) => {
-    assert.equal((await local.receive(request({ leadId: lead.id, source: idFor('source'), messages: rows }),
-      owner.id, () => [current])).status, 200);
+    seedHistoricalChats(folder, current, rows, local);
   };
   return { chatGrading, fallback, local, ai, analysis, grade, dossiers, communication, appointment, diagnosis, workspace, read, submissions, advice, caseCalls, ingest, tick,
     chat: (action, actor = owner.id, fields) => workspace(request({ action, leadId: lead.id, ...fields }), actor),
@@ -233,7 +234,7 @@ test('M5 historical organizer prepares the model input before the single queue a
   let state = 0;
   const calls = [];
   const tick = createCustomerAnalysisQueue({
-    localWeCom: { dossierJobs: () => [{ lead: 'c1' }], finishDossier: (_job, error) => assert.equal(error, undefined) },
+    dossierQueue: { dossierJobs: () => [{ lead: 'c1' }], finishDossier: (_job, error) => assert.equal(error, undefined) },
     loadLead: id => ({ id }), hasModel: () => true,
     organize: async () => { calls.push('organize'); state++; return { state: 'complete' }; },
     analysis: { analyze: async () => { calls.push('analyze'); assert.equal(state, 1); } },
@@ -777,14 +778,14 @@ test('one combined model response feeds the portrait, reply context and standalo
     result.chatGrade = { grade: 'S', reason: '客户确认实施', evidence: [{ ref: 'M3', quote: '先谈具体实施方案' }] };
   } });
   await env.ingest();
-  env.chatGrading.scan(); // queued before the first-import grade stage
-  await env.chatGrading.backfill(env.lead(), () => env.analysis.analyze(env.lead()));
+  env.chatGrading.scan();
+  await env.analysis.analyze(env.lead());
   assert.equal(env.chatGrading.view(env.lead()).grade, 'S');
   assert.equal(env.workspace.readCustomerContext(env.lead()).grade, 'S');
   assert.equal(env.analysis.signature(env.lead()), env.analysis.latest(env.lead()).signature);
   await env.analysis.analyze(env.lead());
   await env.chatGrading.tick();
-  assert.equal((await env.chatGrading.backfill(env.lead())).status, 'done');
+  assert.equal(env.chatGrading.view(env.lead()).grade, 'S');
   assert.equal(env.submissions.length, 1);
   assert.equal(env.fallback.length, 0);
 });

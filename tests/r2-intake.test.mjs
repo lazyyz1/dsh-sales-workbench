@@ -9,7 +9,6 @@ import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
 import { weComCustomerId } from '../sales-inbox/wecom-leads.mjs';
 import { createSalesAccounts } from '../sales-inbox/sales-accounts.mjs';
-import { createCollectorDevices } from '../sales-inbox/collector-devices.mjs';
 import { createIntake } from '../sales-inbox/core/intake.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 import { createOffboarding } from '../sales-inbox/core/offboarding.mjs';
@@ -155,7 +154,7 @@ test('callback and worker converge on one customer and immediately try the maste
   assert.equal(directory.unclaimed(corpId).some(a => a.userId === 'directory-user'), true);
 });
 
-test('企微删除成员仅撤该号与其设备，员工的公司会话保留且事件幂等', async t => {
+test('企微删除成员仅撤该号，员工的公司会话保留且事件幂等', async t => {
   const folder = mkdtempSync(join(tmpdir(), 'r2-intake-offboard-'));
   t.after(() => import('node:fs/promises').then(fs => fs.rm(folder, { recursive: true, force: true })));
   const storage = initializeWorkbench(folder);
@@ -169,14 +168,6 @@ test('企微删除成员仅撤该号与其设备，员工的公司会话保留�
   const session = () => accounts.teamSession(cookie, appId, tenantKey);
   const personId = session().person.id;
   accounts.linkWeCom(session(), { corpId, userId: 'leaving' });
-  const devices = createCollectorDevices({ storage, directory: accounts.directory, tenant: () => tenantKey,
-    corpId: () => corpId, releaseDir: folder, now });
-  const makeCode = () => devices.issue(accounts.directory.get(personId));
-  const proof = randomBytes(32).toString('base64url');
-  const { id } = devices.begin({ code: makeCode(), nonce: proof, name: 'Worker' });
-  devices.pairing(id, personId, true);
-  const bearer = 'Bearer ' + devices.claim({ id, nonce: proof }).token;
-  const unused = makeCode();
   const offboarding = createOffboarding({ storage, accounts, now, tenant: () => tenantKey, appId: () => appId,
     rolesFor: p => ({ sales: p.role }), settings: { get() {} } });
   const intake = createIntake({ storage, now, directory: accounts.directory, offboarding, readSyncConfig: () => ({ corpId, secret, intake: { callback } }),
@@ -189,8 +180,6 @@ test('企微删除成员仅撤该号与其设备，员工的公司会话保留�
   assert.equal(session().person.id, personId);
   assert.ok(signin()?.ok);
   assert.deepEqual(offboarding.list().items, []);
-  assert.throws(() => devices.authenticate(bearer), { status: 401 });
-  assert.throws(() => devices.begin({ code: unused, nonce: proof, name: 'Worker' }), { status: 410 });
   assert.equal((await route.fetch(event('delete_user', stamp, 'leaving'))).status, 200);
   await intake.tick(() => false);
   assert.equal(intake.status().pending, 0);

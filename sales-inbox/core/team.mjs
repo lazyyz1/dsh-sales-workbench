@@ -5,18 +5,17 @@ import { isR4Endpoint } from './r4-routes.mjs';
 import { readBody, reply, staticAsset } from './http.mjs';
 import { publicHttpsOrigin, requestPeer, sanitizedHeaders, withRequestPeer, wecomReturnCsp, workbenchCsp } from './trusted-web.mjs';
 import { recordingPath, recordingUploadPath, recordingMediaPath } from '../recording-media.mjs';
-import { collectorDeviceProtocolVersion } from '../collector/protocol.mjs';
+import { disabledCollector } from '../collector/protocol.mjs';
 
 const recordingRoutes = new Map([
   [recordingPath, ['GET', 'POST']], [recordingUploadPath, ['POST']], [recordingMediaPath, ['GET', 'HEAD']],
 ]);
 
-import { hostArchiveDisabled } from './runtime-capabilities.mjs';
 
 export function salesWorkbenchPath(searchParams) {
   const setup = searchParams.get('setup') === '1' || searchParams.get('sales-entry') === 'setup';
   const params = new URLSearchParams({ 'sales-entry': setup ? 'setup' : 'workbench' });
-  for (const key of ['customer', 'quality', 'collectorPair', 'collector', 'connect', 'bind', 'device']) {
+  for (const key of ['customer', 'quality', 'bind']) {
     if (searchParams.has(key)) params.set(key, searchParams.get(key));
   }
   return '/?' + params;
@@ -28,7 +27,7 @@ export function harnessTeamRedirect(request) {
   return new Response(null, { status: 302, headers: { Location: salesWorkbenchPath(searchParams), 'Cache-Control': 'no-store' } });
 }
 
-export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnboarding, hostArchiveCollection = true, harnessEntry, workbenchOrigin, callbackUrl }) {
+export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, harnessEntry, workbenchOrigin, callbackUrl }) {
   const teamAssets = new Map([
     ['/sales/team', ['sales-team.html', 'text/html; charset=utf-8']],
     ['/sales/team-static/sales-team.js', ['sales-team.js', 'text/javascript; charset=utf-8']],
@@ -62,7 +61,7 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
     if (isR4 || url.pathname === '/sales/team-api/pc-mobile-session') {
       return salesTeam(withRequestPeer(new Request(request, { headers: sanitizedHeaders(request.headers) }), requestPeer(request)));
     }
-    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|wecom-members|wecom-select|logout|view-mode|customers|knowledge|daily|chat|followup|followup-settings|followup-location|local-wecom|local-wecom-onboarding|customer-claims|notification-status|notify-settings|collection-status|people|collector|collector-device|boss-board|boss-board-sales)$/.test(url.pathname)) {
+    if (!/^\/sales\/team-api\/(feishu-start|feishu-poll|wecom-status|wecom-connection|wecom-start|wecom-confirm|wecom-members|wecom-select|logout|view-mode|customers|knowledge|daily|chat|followup|followup-settings|followup-location|local-wecom|local-wecom-onboarding|notification-status|notify-settings|collection-status|people|collector|collector-device|boss-board|boss-board-sales)$/.test(url.pathname)) {
       throw new RequestError(404, '找不到此操作');
     }
     if (!['GET', 'POST'].includes(request.method)) throw new RequestError(405, '操作方式不支持');
@@ -70,7 +69,7 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
     const forwarded = withRequestPeer(new Request(url, {
       method: request.method, headers,
       ...(request.method === 'POST' ? { body: JSON.stringify(await readBody(request,
-        /\/(chat|collector-device|customer-claims|local-wecom(?:-onboarding)?)$/.test(url.pathname) ? 64000 : 8192)) } : {}),
+        /\/(chat|collector-device|local-wecom(?:-onboarding)?)$/.test(url.pathname) ? 64000 : 8192)) } : {}),
     }), requestPeer(request));
     const result = await salesTeam(forwarded);
     result.headers.set('X-Content-Type-Options', 'nosniff');
@@ -79,31 +78,8 @@ export function createTeamRoutes({ home: HERE, salesTeam, wecomLogin, desktopOnb
     return result;
   }
 
-  async function handleHostWeComOnboarding(request) {
-    if (!['GET', 'POST'].includes(request.method)) throw new RequestError(405, '操作方式不支持');
-    if (!hostArchiveCollection) return reply(409, hostArchiveDisabled);
-    const base = new URL(request.url).origin;
-    const headers = new Headers(request.headers);
-    const access = await salesTeam(new Request(base + '/sales/team-api/customers?view=bootstrap', { headers }));
-    const account = await access.json();
-    if (access.ok && account.wecomSetup && !account.wecomSetup.linked) {
-      return reply(409, { error: '请先绑定企业微信', code: 'WECOM_BINDING_REQUIRED' });
-    }
-    if (!access.ok || account.person?.role !== 'sales') {
-      return reply(access.ok ? 403 : access.status, access.ok ? { error: '请使用销售账号登录公司飞书' } : account);
-    }
-    const args = request.method === 'POST' ? await readBody(request, 64000) : {};
-    const callTeam = async payload => {
-      const result = await salesTeam(new Request(base + '/sales/team-api/local-wecom-onboarding?collectorPolicyVersion=' + collectorDeviceProtocolVersion, payload
-        ? { method: 'POST', headers: { cookie: headers.get('cookie') || '', origin: base, 'content-type': 'application/json' },
-          body: JSON.stringify(payload) }
-        : { headers }));
-      const data = await result.json();
-      if (!result.ok) throw new RequestError(result.status, data.error, { code: data.code });
-      return data;
-    };
-    const data = await desktopOnboarding({ account, command: args.command || 'status', params: args, callTeam });
-    return reply(200, data);
+  function handleHostWeComOnboarding() {
+    return reply(409, disabledCollector);
   }
 
   async function receiveWecomLogin(request) {

@@ -611,19 +611,12 @@
             : caption('没有今天该跟或过期的客户。')));
     }
 
-    function teamAlerts({ leads, ledger, pendingClaims, report, onCustomer, onClaims, onSettings, onReports }) {
-      const people = ledger?.collectionEmployees || [];
+    function teamAlerts({ ledger, report, onSettings, onReports }) {
       const actions = [];
       for (const row of ledger?.noContactPermission || []) {
-        const name = people.find(person => person.memberId === row.memberId)?.name || row.memberId;
+        const name = row.name || row.memberId;
         actions.push({ key: 'permission:' + row.memberId, tone: 'red',
           text: name + ' 的企微账号没有「客户联系」权限，新客户进不来', label: '查看处理办法', run: () => onSettings('wecom') });
-      }
-      if (pendingClaims > 0) actions.push({ key: 'claims', tone: 'blue',
-        text: pendingClaims + ' 段企微聊天还不知道是哪个客户的', label: '去认领', run: onClaims });
-      for (const person of retiredCollection ? [] : people.filter(row => row.freshness === 'stale' || row.state === 'offline')) {
-        actions.push({ key: 'collection:' + person.employeeId, tone: 'orange', text: person.name + ' 的企微聊天很久没同步了',
-          label: '看看同步情况', run: () => onSettings('connection') });
       }
       const unsubmitted = new Map();
       for (const row of report.overdueDaily || []) unsubmitted.set(row.id, row.name + ' 的昨日日报 · ' + row.dailyStatus);
@@ -635,7 +628,7 @@
       return actions;
     }
 
-    function TeamDashboard({ data, admin, masterName, onCustomer, onClaims, onSettings, onReports, onMaster }) {
+    function TeamDashboard({ data, admin, masterName, onCustomer, onSettings, onReports, onMaster }) {
       const [report, setReport] = useState(null);
       const [ledger, setLedger] = useState(null);
       const [directory, setDirectory] = useState([]);
@@ -662,16 +655,13 @@
       const gone = new Set(excluded.flatMap(person => [person.id, person.wecomUserId].filter(Boolean)));
       const roster = new Map([...report.rows, ...directory].filter(person =>
         person.id !== 'manager' && !outsideSalesRoster(person) && !gone.has(person.id)).map(person => [person.id, person]));
-      const employee = (ledger?.collectionEmployees || []).filter(row => roster.has(row.ownerId || row.employeeId));
       const activity = (report.activity || []).filter(row => roster.has(row.id));
       const alerts = teamAlerts({ leads: (data.leads || []).filter(lead => roster.has(lead.owner?.id)),
-        ledger: { ...ledger, collectionEmployees: employee, noContactPermission: ledger?.noContactPermission?.filter(row => !gone.has(row.memberId)) },
+        ledger: { ...ledger, noContactPermission: ledger?.noContactPermission?.filter(row => !gone.has(row.memberId)) },
         report: { ...report, activity, overdueDaily: report.overdueDaily?.filter(row => roster.has(row.id)) },
-        pendingClaims: data.pendingClaims,
-        onCustomer, onClaims, onSettings, onReports });
+        onCustomer, onSettings, onReports });
       const activityById = new Map(activity.map(row => [row.id, row]));
       const summaryRows = new Map(report.rows.map(row => [row.id, row]));
-      const collectState = { fresh: '正常', waiting: '等待同步', stale: '断线', 'off-hours': '非工作时段' };
       return h('section', { className: 'sales-daily sales-team-overview', 'aria-label': '团队' },
         h('div', { className: 'sales-stats', 'data-columns': 3 },
           stat('今天新客', report.totals.wechatAdded, roster.size + ' 人'),
@@ -686,21 +676,18 @@
             quietButton(row.label, { onClick: row.run })))) : caption(ledger ? '没有要处理的事。' : '正在读取…'),
         h('div', { className: 'sales-section-title' }, h('h3', null, '今天每个人')),
         h('div', { className: 'sales-daily-table sales-team-table' }, h('table', { 'aria-label': '今天每个人' },
-          h('thead', null, h('tr', null, ...['人员', '新客', '跟进客户', '聊天同步', '日报']
+          h('thead', null, h('tr', null, ...['人员', '新客', '跟进客户', '日报']
             .map(label => h('th', { key: label, scope: 'col' }, label)))),
           h('tbody', null, ...[...roster.values()].map(person => {
-            const source = employee.find(row => row.employeeId === person.id || row.ownerId === person.id);
             const row = activityById.get(person.id);
             const synced = row?.dailyStatus === '已上传' && row?.syncState !== 'updated';
-            const wecom = person.status === 'pending-login' ? '企微 · 未登录' : person.wecomBound || source ? '企微已绑定' : '';
+            const wecom = person.status === 'pending-login' ? '企微 · 未登录' : person.wecomBound ? '企微已绑定' : '';
             return h('tr', { key: person.id },
               h('th', { scope: 'row' }, h('span', { className: 'sales-team-person' },
                 h('span', { className: 'sales-tile', 'aria-hidden': true }, [...person.name][0]),
                 h('span', null, h('strong', null, person.name), wecom && h('small', null, wecom)))),
               h('td', null, summaryRows.get(person.id)?.wechatAdded ?? '—'),
               h('td', null, row?.followed ?? '—'),
-              h('td', { className: source?.freshness === 'fresh' ? 'sales-positive' : source?.freshness === 'stale' ? 'sales-warning' : undefined },
-                source ? collectState[source.freshness] || '待确认' : '还没同步过'),
               h('td', { className: synced ? 'sales-positive' : undefined },
                 row?.dailyStatus || '—',
                 row?.aiRecognized > 0 && caption('AI 识别 ' + row.aiRecognized + ' 项，可修改')));

@@ -11,7 +11,7 @@ import { dossierContext } from './customer-dossier.mjs';
 import { generateChatWorkspaceAnalysis } from './profile.mjs';
 import { CustomerAnalysisError } from './customer-analysis.mjs';
 import { redactConversationText } from './sales-grading.mjs';
-import { archiveMessageTypes, archivePayloadColumns, serializeArchiveMessage } from './setup/employee-harness/archive-messages.mjs';
+import { archiveMessageTypes, archivePayloadColumns, serializeArchiveMessage } from './collector/archive-messages.mjs';
 
 class WorkspaceError extends Error {
   constructor(status, message) { super(message); this.status = status; }
@@ -106,7 +106,7 @@ function findCases(cases, messages, followups) {
 
 export function createChatWorkspace({
   folder, archivePath, localChatSources, localWeCom, loadLeads, generate = generateChatWorkspaceAnalysis, loadFeishuReplyKnowledge, findMember,
-  screenshotMessages = () => [], dossierFor, gradeOf, gradeView, unifiedAnalysis, queueAnalysis, generateCaseDraft, getLead = id => loadLeads().find(lead => lead.id === id),
+  screenshotMessages = () => [], dossierFor, gradeOf, gradeView, unifiedAnalysis, generateCaseDraft, getLead = id => loadLeads().find(lead => lead.id === id),
 }) {
   mkdirSync(folder, { recursive: true });
   const storage = () => workbenchFor(folder);
@@ -131,6 +131,7 @@ export function createChatWorkspace({
   }
 
   function scopeFromLeads(actor, leads) {
+    leads = leads.filter(lead => !lead.owner?.id?.startsWith('unclaimed-'));
     const owners = new Map();
     for (const lead of leads) if (lead.owner && canReadOwner(actor, lead.owner.id)) owners.set(lead.owner.id, lead.owner.name);
     const id = actorId(actor);
@@ -286,9 +287,8 @@ export function createChatWorkspace({
   }
 
   function archiveCustomers(allowed, data) {
-    const { conversations } = archiveSnapshot(archivePath, null, true);
     const customers = allowed.map(lead => chatCustomer(lead, data));
-    return { conversations, customers };
+    return { customers };
   }
 
   function chatCustomer(lead, data) {
@@ -323,7 +323,7 @@ export function createChatWorkspace({
       throw new WorkspaceError(404, '在当前账号下找不到这张客户卡');
     }
     const data = state();
-    const { conversations, customers } = single ? { conversations: [], customers: [chatCustomer(lead, data)] }
+    const { customers } = single ? { customers: [chatCustomer(lead, data)] }
       : archiveCustomers(allowed, data);
     const detail = lead ? context(lead, data) : null;
     const selected = lead ? customers.find(item => item.id === lead.id) : null;
@@ -343,9 +343,6 @@ export function createChatWorkspace({
     return {
       roles, customers, cases: data.cases.filter(item => item.status === 'published' ||
         (can(actor, 'chat:review') && (hasAllScope(actor) || allowed.some(lead => lead.id === item.reviewLeadId)))).map(projectCase),
-      choices: can(actor, 'chat:review') && hasAllScope(actor) ? conversations.filter(item => sourceAllowed(item.source)).map(item => ({
-        ...item, used: data.bindings.some(binding => binding.chatKey === item.id && binding.leadId !== lead?.id),
-      })) : [],
       active: selected ? {
         ...selected, note: lead.note, draftScope: contextHash([employee, lead.id]), bindingId: detail.binding?.chatKey ?? null,
         messages: detail.messages, customerContext: detail.customerContext, longTermFacts: detail.longTermFacts,
@@ -509,29 +506,15 @@ export function createChatWorkspace({
     const { allowed } = scope(actor);
     const lead = allowed.find(item => item.id === body.leadId);
     const command = body.action;
-    if (['bind', 'review', 'case-draft', 'case-publish', 'case-withdraw'].includes(command) && !can(actor, 'chat:review')) {
+    if (['review', 'case-draft', 'case-publish', 'case-withdraw'].includes(command) && !can(actor, 'chat:review')) {
       throw new WorkspaceError(403, '请使用老板账号操作');
     }
-    if (['bind', 'case-publish', 'case-withdraw'].includes(command) && !hasAllScope(actor)) {
+    if (['case-publish', 'case-withdraw'].includes(command) && !hasAllScope(actor)) {
       throw new WorkspaceError(403, '当前操作需要全局聊天复盘权限');
     }
     const data = state();
     if (!lead && !['case-publish', 'case-withdraw'].includes(command)) throw new WorkspaceError(404, '请先选择可查看的客户');
     switch (command) {
-      case 'bind': {
-        const chat = archiveSnapshot(archivePath, null, true).conversations.find(item => item.id === body.conversationId);
-        if (!chat || !sourceAllowed(chat.source)) throw new WorkspaceError(404, '找不到这个单聊会话');
-        changeState(current => {
-          if (!scope(actor).allowed.some(item => item.id === lead.id)) throw new WorkspaceError(409, '客户归属已变化，请刷新后重试');
-          if (current.bindings.some(item => item.chatKey === chat.id && item.leadId !== lead.id)) {
-            throw new WorkspaceError(409, '该会话已关联其他客户');
-          }
-          current.bindings = current.bindings.filter(item => item.leadId !== lead.id);
-          current.bindings.push({ leadId: lead.id, chatKey: chat.id, ...(!hasAllScope(actor) && actorId(actor) === lead.owner?.id ? { ownerId: actorId(actor) } : {}) });
-        });
-        queueAnalysis?.(lead.id);
-        break;
-      }
       case 'portrait':
         if (unifiedAnalysis) await unifiedAnalysis().analyze(lead, undefined, { force: body.refresh === true });
         else await analyze(command, lead, data, body, actor);
@@ -568,19 +551,8 @@ export function createChatWorkspace({
         if (url.searchParams.get('view') === 'archive-status') {
           return Response.json(archiveStatus(actor), { headers: { 'cache-control': 'no-store' } });
         }
-        const candidate = url.searchParams.get('candidate');
-        if (candidate) {
-          if (!can(actor, 'chat:review') || !hasAllScope(actor)) throw new WorkspaceError(403, '请使用老板账号操作');
-          const chats = archiveSnapshot(archivePath, null, true).conversations;
-          if (!chats.some(chat => chat.id === candidate && sourceAllowed(chat.source))) {
-            throw new WorkspaceError(404, '找不到这个单聊会话');
-          }
-          const { messages } = archiveSnapshot(archivePath, candidate, false);
-          result = { messages: messages.slice(-3).map(({ at, direction, text: body }) => ({ at, direction, text: text(body, 120) })) };
-        } else {
           const leadId = url.searchParams.get('lead');
           result = view(actor, leadId, employee, url.searchParams.get('mode') === 'single' || url.searchParams.get('single') === '1');
-        }
       } else if (request.method === 'POST') {
         if (!request.headers.get('content-type')?.startsWith('application/json')) throw new WorkspaceError(415, '提交格式有误');
         const raw = await request.text();

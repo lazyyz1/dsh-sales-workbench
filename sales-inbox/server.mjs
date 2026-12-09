@@ -196,9 +196,9 @@ export async function startWorkbenchServer({ dataDir, config = {}, clock, fetch:
         },
       });
       await listen(gateway, access.port, access.host);
+      await core.retiredInstaller.start();
     }
     await core.start();
-    if (gateway) await core.staffInstaller?.start();
   } catch (error) {
     try {
       await Promise.allSettled([core.quiesce(), close(gateway), close(server)]);

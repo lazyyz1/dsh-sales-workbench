@@ -71,14 +71,6 @@ const leads = [
   { id: 'wu', name: '吴先生', enteredAt: at('09:50'), queueStatus: 'closed' },
   { id: 'zheng', name: '郑老师', enteredAt: at('10:22'), queueStatus: 'closed' },
 ].map(item => ({ ...base, ...item }));
-const claims = [
-  { id: 'claim-1', name: 'Lydia', ownerId: owner.id, ownerName: owner.name, lastAt: at('14:03', '2026-11-22'), source: '采集助手',
-    messageCount: 12, suggestions: [{ leadId: 'chen', reasons: ['首条问候在添加后 2 分钟', '名称一致'] },
-      { leadId: 'liu', reasons: ['名称相近', '添加时间差 3 天'] }] },
-  { id: 'claim-2', name: '本少', ownerId: owner.id, ownerName: owner.name, lastAt: at('19:40', '2026-11-21'),
-    messageCount: 5, suggestions: [{ leadId: 'zhao', reasons: ['名称一致', '添加时间差 26 小时'] }] },
-  { id: 'claim-3', name: '芝睿', ownerId: owner.id, ownerName: owner.name, lastAt: at('10:12', '2026-11-20'), messageCount: 3, suggestions: [] },
-];
 const dossier = { version: 'dossier-1', fields: {
   company: { label: '公司／机构', value: '教培机构' }, role: { label: '职务', value: '负责人' },
   needs: { label: '核心需求', value: '30 人团队 AI 课' }, budget: { label: '预算', value: '已批，金额未提' },
@@ -131,14 +123,14 @@ const defaultReviews = {
 };
 const metrics = [['newLeads', '新增线索'], ['wechatAdded', '成功加微'], ['conversation', '有效沟通'], ['booking', '预约'],
   ['diagnosis', '实际完成诊断'], ['sale', '成交']].map(([id, label]) => ({ id, label, status: '可查看', detail: '按工作台的业务日和负责人统计。' }));
-const adminScenarios = new Set(['Claims', 'Team', 'Setup', 'AdminFirst', 'WorkspaceReview']);
+const adminScenarios = new Set(['Team', 'Setup', 'AdminFirst', 'WorkspaceReview']);
 
 export function createPreviewData() {
   const byScenario = new Map();
   return function previewData(scenario, endpoint, query, body) {
     if (!byScenario.has(scenario)) byScenario.set(scenario, {
-      leads: structuredClone(leads), claims: structuredClone(claims), setup: structuredClone(setup), cases: structuredClone(cases),
-      reviews: structuredClone(defaultReviews), generatedReplies: [], onboardingDone: false, uploaded: false,
+      leads: structuredClone(leads), setup: structuredClone(setup), cases: structuredClone(cases),
+      reviews: structuredClone(defaultReviews), generatedReplies: [], uploaded: false,
     });
     const state = byScenario.get(scenario);
     const isAdmin = adminScenarios.has(scenario);
@@ -163,17 +155,11 @@ export function createPreviewData() {
       case 'customers': return { ...session, person: { ...person, role: isAdmin ? 'owner' : 'sales', feishuBound: true,
         capabilities: { viewTeam: isAdmin, uploadDaily: !isAdmin } }, peopleAdmin: isAdmin, transcriptionAvailable: false, ...(scenario === 'Detail' && { qualityReview: true }),
         leads: state.leads.map(row => ({ ...row, capabilities: { edit: !isAdmin } })),
-        customerMaster: { configured: true }, pendingClaims: state.claims.length };
+        customerMaster: { configured: true } };
       case 'session-info': return session;
       case 'onboarding': return { steps: [{ id: 'feishu', status: 'done', message: '已确认你是公司的人' },
         { id: 'wecom', status: 'verified', message: '已绑定：孙晓（企微）' },
-        { id: 'installer', status: scenario !== 'Onboarding' || state.onboardingDone ? 'done' : 'todo',
-          action: { label: '下载采集助手', type: 'download', href: '/sales/team-api/collector?download=1' } },
-        { id: 'ready', status: scenario !== 'Onboarding' || state.onboardingDone ? 'done' : 'todo' }] };
-      case 'collector':
-        if (query.has('download')) { state.onboardingDone = true; return { message: '已模拟下载，重新读取开通状态即可完成示例。' }; }
-        return { devices: [{ id: 'preview-pc', name: '示例电脑', state: 'ok', status: '正常', color: 'green',
-          guide: '采集助手会自动同步', lastSuccessAt: Date.parse(at('10:47')), pairedAt: at('09:00') }] };
+        { id: 'ready', status: 'done' }] };
       case 'setup': {
         if (!body) return state.setup;
         if (body.action === 'list-groups') return { groups: [{ chatId: 'oc_example', name: '销售首响播报' }] };
@@ -196,21 +182,9 @@ export function createPreviewData() {
         }
         return step;
       }
-      case 'customer-claims':
-        if (body) {
-          const ids = body.action === 'attach-bulk' ? body.selections.map(item => item.id) : [body.id];
-          state.claims = state.claims.filter(row => !ids.includes(row.id));
-          return { attached: ids.length, customerId: body.customerId };
-        }
-        return { claims: state.claims, backfill: { ready: true, remaining: 0, importing: false },
-          ...(isAdmin && { coverage: [{ ownerId: owner.id, name: owner.name, total: 138, bound: 138 - state.claims.length, suggested: 2, none: 1 }] }) };
       case 'people': return { people };
       case 'notification-status': return { noContactPermission: [{ memberId: 'preview-yang', code: 84061 }],
-        collectionEmployees: [
-          { employeeId: owner.id, ownerId: owner.id, name: owner.name, freshness: 'fresh', lastSuccessAt: Date.parse(at('10:47')) },
-          { employeeId: colleague.id, ownerId: colleague.id, name: colleague.name, memberId: 'preview-yang', freshness: 'stale' },
-          { employeeId: admin.id, ownerId: admin.id, name: admin.name, freshness: 'fresh', lastSuccessAt: Date.parse(at('10:46')) },
-        ], notifications: { recent: [] } };
+        notifications: { recent: [] } };
       case 'chat': {
         if (body?.action === 'reply') state.generatedReplies.unshift({
           ...reply, id: 'reply-' + (state.generatedReplies.length + 2), leadId: lead.id,

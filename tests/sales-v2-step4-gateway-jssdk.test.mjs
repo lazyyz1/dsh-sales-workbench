@@ -123,7 +123,7 @@ test('gateway enforces the mobile method/path contracts, SPA CSP and bearer scop
     assert.equal(calls.at(-1).headers.get('authorization'), null);
   }
   await check('/sales/team-api/collector-device', 'GET', 200, 'Bearer device-test');
-  assert.equal(calls.at(-1).headers.get('authorization'), 'Bearer device-test');
+  assert.equal(calls.at(-1).headers.get('authorization'), null);
 });
 
 test('only OAuth endpoints forward approved redirects and flow cookies', async t => {

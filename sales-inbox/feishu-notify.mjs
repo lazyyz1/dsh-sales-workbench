@@ -6,7 +6,6 @@ const validUnion = value => /^on_[A-Za-z0-9_-]{1,125}$/.test(value || '');
 const validUser = value => /^[A-Za-z0-9_.@-]{1,128}$/.test(value || '') && value !== 'all';
 export const validChatId = value => /^oc_[A-Za-z0-9_-]{1,125}$/.test(value || '');
 export const groupTimeoutType = () => false;
-export const collectorSecurityNotice = type => type === 'collector-circuit-open';
 const groupCacheMs = 5 * 60000;
 const plain = content => ({ tag: 'plain_text', content });
 
@@ -155,9 +154,8 @@ export function createFeishuNotify({ readConfig, env, fetchImpl, now = Date.now,
   const resolveGroupMention = async (chatId, personId) => (await resolveGroupMentions(chatId, [personId])).get(personId);
 
   async function send(row, card, { preSend, onReceipt } = {}) {
-    const securityNotice = collectorSecurityNotice(row.type);
-    const group = row.type === 'test-notify' || (securityNotice && validChatId(row.recipient));
-    const recipient = group ? (validChatId(row.recipient) ? { type: 'chat_id', id: row.recipient } : null) : address(row.recipient, securityNotice);
+    const group = row.type === 'test-notify';
+    const recipient = group ? (validChatId(row.recipient) ? { type: 'chat_id', id: row.recipient } : null) : address(row.recipient);
     if (!recipient) throw Object.assign(new Error('收件人缺少本应用可用的飞书身份或已停用'), { retryable: true });
     const uuid = createHash('sha256').update(JSON.stringify([row.type, row.lead, row.batch, row.recipient])).digest('hex').slice(0, 48);
     let result;

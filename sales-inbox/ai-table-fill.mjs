@@ -272,7 +272,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
         // 旧画像没有「客户态度」判断的，客户说过话就补跑一次，用来识别「明确不要 / 以后再说」
         const needsCard = !result?.portrait?.card || (!result.portrait.card.outcome && messages.some(item => item.direction !== 'outgoing'));
         const stale = result && analysis.signature(lead) !== result.signature;
-        if (reason !== 'first-backfill' && hasModel() && (!result || stale || needsCard)) {
+        if (hasModel() && (!result || stale || needsCard)) {
           try {
             result = await analysis.analyze(lead, undefined, { force: needsCard && !stale });
             report.analyzed++;

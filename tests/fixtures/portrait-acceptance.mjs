@@ -1,3 +1,5 @@
+import { seedHistoricalChats } from './historical-chats.mjs';
+import { createDossierQueue } from '../../sales-inbox/modules/dossier-queue.mjs';
 import { createHash } from 'node:crypto';
 import { join } from 'node:path';
 import { createAiShadow } from '../../sales-inbox/ai-shadow.mjs';
@@ -30,7 +32,7 @@ export function createPortraitAcceptance(folder, options = {}) {
   const now = () => Date.parse(acceptanceDate + 'T20:00:00+08:00');
   const storage = workbenchFor(folder);
   const ai = createAiShadow({ storage, now });
-  const local = createLocalWeComChats(folder, { now, trackDossier: true });
+  const local = { ...createLocalWeComChats(folder), ...createDossierQueue(folder, { now }) };
   const calls = [];
   const remote = { '同步键': lead.id, '客户 ID': lead.id };
   let writes = 0;
@@ -87,13 +89,8 @@ export function createPortraitAcceptance(folder, options = {}) {
     get lead() { return lead; }, readMessages,
     overwriteLead(changes) { lead = { ...lead, ...changes }; },
     async ingest(messages) {
-      let result;
-      for (let offset = 0; offset < messages.length; offset += 100) {
-        result = await local.receive(request('/local-wecom', { leadId: lead.id, source: hash('fixture-source'),
-          messages: messages.slice(offset, offset + 100) }), lead.owner.id, () => [lead]);
-        if (!result.ok) break;
-      }
-      return result;
+      seedHistoricalChats(folder, lead, messages, local);
+      return Response.json({ ok: true });
     },
     chat: (body, actor = lead.owner.id) => workspace(request('/chat?lead=' + lead.id, body && { leadId: lead.id, ...body }), actor),
     daily: (body, query = '', actor = lead.owner.id) =>

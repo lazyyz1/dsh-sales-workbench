@@ -3,7 +3,6 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { archiveSummary } from './chat-sync.mjs';
 import { businessDate } from './sales-daily.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -139,11 +138,9 @@ function probeSync(workerHome, workerLogStatus) {
   };
 }
 
-export async function connectionStatus({ leads = [], aiTable, archiveHome, workerHome = HERE, fetchImpl = fetch, workerLogStatus,
+export async function connectionStatus({ leads = [], aiTable, workerHome = HERE, fetchImpl = fetch, workerLogStatus,
   readSyncConfig, syncStatus, hostCollection = true } = {}) {
   const wecom = await probeWecom(undefined, { fetchImpl, workerHome, readSyncConfig });
-  const archive = hostCollection ? await archiveSummary({ archiveHome, fetchImpl }).catch(() => ({ online: false })) :
-    { online: false, disabled: true };
   const sync = syncStatus?.() ?? (hostCollection ? probeSync(workerHome, workerLogStatus) : { running: false, disabled: true });
   const wecomLeads = leads.filter(item => item.wecom);
   const feishuOk = wecomLeads.filter(item => item.feishuSync === '已同步').length;
@@ -160,14 +157,6 @@ export async function connectionStatus({ leads = [], aiTable, archiveHome, worke
   return {
     checkedAt: new Date().toISOString(),
     wecom,
-    archive: {
-      online: Boolean(archive.online),
-      ...(archive.disabled && { disabled: true, reason: 'host-archive-disabled' }),
-      version: archive.version || null,
-      conversations: archive.conversations ?? 0,
-      messages: archive.messages ?? 0,
-      lastAt: archive.lastAt || null,
-    },
     sync,
     feishu: {
       leads: wecomLeads.length,

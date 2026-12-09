@@ -3,15 +3,15 @@ import { reply } from './http.mjs';
 import { RequestError } from './request-error.mjs';
 
 export function createConnectionRoutes({ configView, load, aiTableStatus, checkFeishu, notices, intakeStatus, newFriendStatus, notifySettings, customerAnalysis,
-  collectionEmployees, readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload,
-  fetchImpl, archiveHome, workerHome, workerPort, workerLogStatus, syncStatus, hostArchiveCollection = true }) {
+  readSyncConfig, writeSyncConfig, restartSyncDaemon, ensureSyncDaemon, payload,
+  fetchImpl, workerHome, workerPort, workerLogStatus, syncStatus, hostArchiveCollection = true }) {
   async function status() {
     const [services, feishu] = await Promise.all([
-      connectionStatus({ leads: load(), aiTable: aiTableStatus?.(), fetchImpl, archiveHome, workerHome, workerLogStatus, readSyncConfig, hostCollection: hostArchiveCollection, syncStatus }), checkFeishu(),
+      connectionStatus({ leads: load(), aiTable: aiTableStatus?.(), fetchImpl, workerHome, workerLogStatus, readSyncConfig, hostCollection: hostArchiveCollection, syncStatus }), checkFeishu(),
     ]);
     return { ...services, feishu: { ...services.feishu, ...feishu },
       notifications: notices.status(), intake: intakeStatus(), analysisCalls: customerAnalysis.status(),
-      collectionEmployees: collectionEmployees(), newFriendGroup: newFriendStatus() };
+      newFriendGroup: newFriendStatus() };
   }
   const routes = [
     ['/sales/api/config', async (request) => {

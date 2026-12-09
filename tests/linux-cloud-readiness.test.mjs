@@ -173,11 +173,7 @@ test('Harness may append its own settings to the profile patch but not change th
   assert.equal(check(''), 1);
 });
 
-test('the Harness sidebar falls back to the web collector flow when the host cannot read WeCom', () => {
+test('the Harness sidebar opens the workbench without local collection', () => {
   const page = readFileSync(new URL('../sales-inbox/sales-team.js', import.meta.url), 'utf8');
-  const start = page.indexOf("let desktopOnboarding = desktop && data.person.role === 'sales'");
-  assert.ok(start > 0);
-  const block = page.slice(start, page.indexOf('await openWorkbench({ ...data, openConnectionGuide:', start));
-  assert.match(block, /body\.reason === 'host-archive-disabled'\) desktopOnboarding = false/);
-  assert.match(block, /if \(desktopOnboarding\) \{\s*await openWorkbench\(\{ \.\.\.data, desktopOnboarding/);
+  assert.doesNotMatch(page, /desktopOnboarding|collectorPair/);
 });

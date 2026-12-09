@@ -1,6 +1,5 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { randomBytes } from 'node:crypto';
 import { once } from 'node:events';
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { request as httpRequest } from 'node:http';
@@ -15,10 +14,6 @@ import { createWeComLogin } from '../sales-inbox/sales-wecom-login.mjs';
 import { rateLimit } from '../sales-inbox/core/trusted-web.mjs';
 import { verifyDpapi } from '../sales-inbox/core/wecom-environment.mjs';
 import { createSalesAccounts, createSalesTeam } from '../sales-inbox/sales-accounts.mjs';
-import { createCollectorDevices } from '../sales-inbox/collector-devices.mjs';
-import { createCollectorRoutes } from '../sales-inbox/core/collector-routes.mjs';
-import { collectorDeviceProtocolVersion, collectorProtocolVersion } from '../sales-inbox/collector/protocol.mjs';
-import { createLocalWeComChats } from '../sales-inbox/local-wecom-chats.mjs';
 import { createSalesDaily } from '../sales-inbox/sales-daily.mjs';
 import { initializeWorkbench } from '../sales-inbox/store/index.mjs';
 
@@ -26,7 +21,6 @@ const publicOrigin = 'https://office.fixture.test';
 const tenantKey = 'fixture-tenant';
 const appId = 'cli_fixture';
 const corpId = 'wwFixture';
-const nonce = () => randomBytes(32).toString('base64url');
 const source = 'a'.repeat(64);
 const repoFile = (path) => new URL('../sales-inbox/' + path, import.meta.url);
 const readSource = path => readFileSync(repoFile(path), 'utf8');
@@ -199,7 +193,7 @@ test('dialog markup escapes product titles and external references must use HTTP
   const fn = (name, next) => workspace.slice(workspace.indexOf('  function ' + name + '('), workspace.indexOf(next));
   const content = {};
   const payload = '<img src=x onerror=alert(1)>';
-  const markup = runInNewContext(escape + fn('showDialog', '  function showBinding(') +
+  const markup = runInNewContext(escape + fn('showDialog', '  function showCaseForm(') +
     fn('feishuReferences', '  const block =') +
     'showDialog(title, "<p>body</p>"); feishuReferences(references)', {
     URL, byId: () => content, scopedId: value => value, scopedMarkup: value => value,
@@ -241,41 +235,13 @@ function accountFixture(t) {
     if (role) directory.manage(id, id, 'role', role);
     return { cookie, id };
   };
-  const devices = createCollectorDevices({ storage, directory, tenant: () => tenantKey, corpId: () => corpId,
-    publicOrigin: () => publicOrigin, releaseDir: folder, now });
-  const pair = person => {
-    const proof = nonce();
-    const code = devices.issue(directory.get(person.id), session(person.cookie).key);
-    const { id } = devices.begin({ code, nonce: proof, name: 'Fixture PC' });
-    devices.pairing(id, person.id, true, session(person.cookie).key);
-    return { id, proof, header: 'Bearer ' + devices.claim({ id, nonce: proof }).token };
-  };
   const deps = {
     accounts, companyIdentity: () => ({ tenantKey }), feishuLogin: { teamAppId: () => appId },
     wecomLogin: { status: session => ({ linked: !!session.account.wecom, bindingStatus: session.account.wecom?.bindingStatus ?? 'todo' }) },
     leadsFor: () => [],
   };
-  return { folder, storage, directory, accounts, devices, login, pair, signin, session, deps, now };
+  return { folder, storage, directory, accounts, login, signin, session, deps, now };
 }
-
-test('anonymous pairing has a per-peer limit and separate capacity from signed-in installer tickets', t => {
-  const { devices, directory, login, session, storage } = accountFixture(t);
-  const user = login('sales', 'member');
-  const install = () => devices.issue(directory.get(user.id), session(user.cookie).key);
-  const existing = install();
-  for (let i = 0; i < 16; i++) devices.begin({ nonce: nonce(), name: 'Legacy' }, '192.0.2.1');
-  assert.throws(() => devices.begin({ nonce: nonce(), name: 'Legacy' }, '192.0.2.1'), { status: 429 });
-  for (let i = 16; i < 256; i++) devices.begin({ nonce: nonce(), name: 'Legacy' }, 'peer-' + i);
-  assert.throws(() => devices.begin({ nonce: nonce(), name: 'Legacy' }, '192.0.2.2'), { status: 429 });
-  assert.equal(storage.doc('collector-anonymous-pairing').entries().length, 256);
-  assert.equal(storage.doc('collector-devices').entries().length, 1);
-  const proof = nonce();
-  const { id } = devices.begin({ code: existing, nonce: proof, name: 'Authenticated' }, '192.0.2.1');
-  assert.deepEqual(devices.claim({ id, nonce: proof }), { waiting: true });
-  devices.pairing(id, user.id, true, session(user.cookie).key);
-  assert.equal(devices.authenticate('Bearer ' + devices.claim({ id, nonce: proof }).token).person.id, user.id);
-  assert.doesNotThrow(install);
-});
 
 test('team passes real actors and blocks cross-owner reads and management for sales', async t => {
   const { deps, login, directory } = accountFixture(t);
@@ -307,28 +273,14 @@ test('team passes real actors and blocks cross-owner reads and management for sa
 });
 
 test('revocation rolls back on audit failure, rejects in-flight device and browser writes, and rehire cannot revive credentials', async t => {
-  const { folder, storage, accounts, deps, devices, directory, login, pair, signin, session, now } = accountFixture(t);
+  const { storage, accounts, deps, directory, login, signin, session } = accountFixture(t);
   const admin = login('admin', 'admin', 'admin');
   const seller = login('sales', 'member');
   const secondCookie = signin('sales').headers.get('set-cookie').split(';')[0];
-  const device = pair(seller);
-  const code = devices.issue(directory.get(seller.id));
-  const pending = devices.begin({ code, nonce: nonce(), name: 'Pending install' });
-  devices.authorizeSource(devices.authenticate(device.header), source);
-  const local = createLocalWeComChats(folder, { storage, now });
   const actualWrite = storage.doc('m1a-in-flight');
   const bodyGate = Promise.withResolvers();
   const browserStarted = Promise.withResolvers();
-  const deviceReached = Promise.withResolvers();
-  const leads = [];
-  const deviceRoute = createCollectorRoutes({ devices, localWeCom: {
-    async onboard(request, actor, leadsFor) {
-      deviceReached.resolve();
-      await bodyGate.promise;
-      return local.onboard(request, actor, leadsFor);
-    },
-  }, ownedLeadsFor: () => leads, readSyncConfig: () => ({}), now });
-  const team = createSalesTeam({ ...deps, collectorRoutes: deviceRoute,
+  const team = createSalesTeam({ ...deps,
     async daily() {
       browserStarted.resolve();
       await bodyGate.promise;
@@ -337,18 +289,12 @@ test('revocation rolls back on audit failure, rejects in-flight device and brows
     },
   });
   const browserWrite = team(openTeam('daily', seller.cookie, {}));
-  const deviceWrite = team(new Request(publicOrigin + '/sales/team-api/collector-device', { method: 'POST',
-    headers: { authorization: device.header, 'content-type': 'application/json' },
-    body: JSON.stringify({ action: 'onboard', collectorProtocolVersion: collectorDeviceProtocolVersion,
-      payload: { action: 'confirm', source, collectorProtocolVersion } }),
-  }));
-  await Promise.all([browserStarted.promise, deviceReached.promise]);
+  await browserStarted.promise;
   storage.transaction(() => storage.read(db => db.exec(
     "CREATE TRIGGER m1a_audit_failure BEFORE INSERT ON people_events WHEN NEW.type = 'sales-disable' BEGIN SELECT RAISE(ABORT, 'audit failure'); END")));
   assert.throws(() => accounts.manage(session(admin.cookie), seller.id, 'disable'), /audit failure/);
   assert.equal(directory.get(seller.id).status, 'active');
   assert.equal(session(secondCookie).person.id, seller.id);
-  assert.equal(devices.authenticate(device.header).id, device.id);
   storage.transaction(() => storage.read(db => db.exec('DROP TRIGGER m1a_audit_failure')));
   accounts.manage(session(admin.cookie), seller.id, 'disable');
   assert.equal(directory.get(seller.id).status, 'active');
@@ -356,19 +302,12 @@ test('revocation rolls back on audit failure, rejects in-flight device and brows
   assert.equal(session(seller.cookie).salesRevoked, true);
   assert.equal(session(secondCookie).salesRevoked, true);
   assert.equal(signin('sales').status, 200);
-  assert.equal(storage.doc('collector-devices').get(device.id).signingKey, undefined);
-  assert.ok(storage.doc('collector-devices').get(pending.id).revokedAt != null);
   assert.throws(() => accounts.manage(session(admin.cookie), admin.id, 'disable'), { status: 409 });
   accounts.manage(session(admin.cookie), seller.id, 'enable');
   bodyGate.resolve();
   await assert.rejects(browserWrite, { status: 403 });
-  await assert.rejects(deviceWrite, { status: 401 });
   assert.equal(actualWrite.get('should-not-exist'), undefined);
   assert.equal(session(seller.cookie).salesRevoked, true);
-  assert.throws(() => devices.begin({ code, nonce: nonce(), name: 'Retry' }), { status: 410 });
-  assert.throws(() => devices.claim({ id: device.id, nonce: device.proof }), { status: 410 });
-  assert.throws(() => devices.authenticate(device.header), { status: 401 });
-  assert.equal(devices.authenticate(pair(login('sales', 'member')).header).person.id, seller.id);
   const audit = storage.read(db => db.prepare("SELECT actor_id, type, detail FROM people_events WHERE type IN ('sales-disable','sales-enable')").all());
   assert.deepEqual(audit.map(row => [row.actor_id, row.type]), [[admin.id, 'sales-disable'], [admin.id, 'sales-enable']]);
   assert.equal(JSON.parse(audit[0].detail).salesCredentialsRevoked, true);

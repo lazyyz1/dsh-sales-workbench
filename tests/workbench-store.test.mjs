@@ -156,6 +156,7 @@ test('dry-run and apply migrate every business JSON with hashes and backups, pre
   for (const name of retained) writeFileSync(join(folder, name), '{ "配置": true }\r\n');
   const legacy = openLocalWeComDatabase(join(folder, 'employee-wecom-chats.sqlite'));
   try {
+    legacy.prepare('INSERT INTO first_backfill_messages VALUES (?,?,?,?,?)').run('batch',owner.id,imported.id,'thread','message');
     legacy.prepare('INSERT INTO employee_chat_leads VALUES (?, ?, ?)').run(imported.id, owner.id, JSON.stringify(imported));
     legacy.prepare('INSERT INTO employee_chat_participants VALUES (?, ?, ?, ?, ?, ?)')
       .run('tenant', 'source', '12001', imported.id, 'migration', at);
@@ -177,6 +178,7 @@ test('dry-run and apply migrate every business JSON with hashes and backups, pre
     assert.equal(row.count, count);
   }
   const store = initializeWorkbench(folder);
+  assert.equal(store.read(db => db.prepare('SELECT id FROM first_backfill_messages WHERE batch=?').get('batch')).id, 'message');
   assert.equal(store.readOnly, false);
   assert.deepEqual(store.listCustomers().map(row => row.body), [customer, imported]);
   for (const [name, value] of Object.entries(allBusinessJson)) {
@@ -307,49 +309,4 @@ test('lone legacy customer and interrupted legacy identity projections migrate b
   assert.deepEqual(store.getCustomer(customer.id).body, moved);
   assert.deepEqual(store.doc('customer-dossiers').get(customer.id), { revision: 3 });
   assert.deepEqual(JSON.parse(readFileSync(join(folder, 'leads.json.migrated'), 'utf8')), [customer]);
-});
-
-test('claims update customer, binding, chat and keyed documents in one workbench transaction', async t => {
-  const folder = fixture(t);
-  const source = hash('source');
-  const conversation = hash('conversation');
-  const db = openLocalWeComDatabase(join(folder, 'employee-wecom-chats.sqlite'));
-  const pending = 'claim-' + hash('pending');
-  try {
-    db.prepare(`INSERT INTO employee_chat_claims
-      (id, tenant, source, conversation, name, owner, owner_name, legacy, participant_id)
-      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)`).run(pending, 'tenant', source, conversation, '客户甲', owner.id, owner.name,
-      JSON.stringify({ id: pending, events: [{ id: 'pending-followup', type: 'follow', at }] }), '12345');
-    db.prepare('INSERT INTO local_chat_messages (owner,lead,id,sent_at,direction,body) VALUES (?, ?, ?, ?, ?, ?)')
-      .run(owner.id, pending, hash('message'), at, 'incoming', '旧聊天证据');
-  } finally { db.close(); }
-  writeFileSync(join(folder, 'leads.json'), JSON.stringify([customer]));
-  writeFileSync(join(folder, 'customer-dossiers.json'), JSON.stringify({ [pending]: { overrides: { needs: { value: '旧档案' } } } }));
-  const store = initializeWorkbench(folder);
-  const local = createLocalWeComChats(folder, { corpId: () => corp, storage: store });
-  const actor = { tenant: 'tenant', owner: 'manager', employee: 'manager' };
-  const leads = () => store.listCustomers().map(row => row.body);
-  const attach = () => local.claims(new Request('https://fixture.test/claims', {
-    method: 'POST', headers: { 'content-type': 'application/json' },
-    body: JSON.stringify({ id: pending, action: 'attach', customerId: customer.id }),
-  }), actor, leads);
-  const connection = connect(store.filename);
-  try {
-    connection.exec(`CREATE TRIGGER break_claim BEFORE UPDATE ON employee_chat_claims
-      WHEN NEW.status = 'attached' BEGIN SELECT RAISE(ABORT, 'claim fault'); END;`);
-    await assert.rejects(attach(), /claim fault/);
-    assert.equal(local.claimEvents(customer.id).length, 0);
-    assert.equal(local.summary(customer).count, 0);
-    assert.equal(store.getCustomer(customer.id).version, 1);
-    assert.equal(store.doc('customer-dossiers').get(pending).overrides.needs.value, '旧档案');
-    connection.exec('DROP TRIGGER break_claim');
-    assert.equal((await attach()).status, 200);
-    assert.equal(local.summary(customer, true).messages[0].text, '旧聊天证据');
-    assert.equal(store.getCustomer(customer.id).body.events[0].id, 'pending-followup');
-    assert.equal(store.doc('customer-dossiers').get(customer.id).overrides.needs.value, '旧档案');
-    assert.equal(store.doc('customer-dossiers').get(pending), undefined);
-    assert.equal(connection.prepare("SELECT lead FROM employee_chat_participants WHERE participant_id = '12345'").get().lead, customer.id);
-    assert.equal((await attach()).status, 200);
-    assert.equal(local.claimEvents(customer.id).length, 1);
-  } finally { connection.close(); }
 });

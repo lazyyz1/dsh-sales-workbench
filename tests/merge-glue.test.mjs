@@ -1,3 +1,4 @@
+import { openLocalWeComDatabase } from '../sales-inbox/local-wecom-chats.mjs';
 import assert from 'node:assert/strict';
 import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -872,6 +873,7 @@ test('确认路由接收超过旧上限的预览修改，与本地同指纹消�
   const result = await confirm(messages);
   assert.equal(result.status, 200);
   assert.equal((await result.json()).insertedCount, messages.length);
+  openLocalWeComDatabase(f.storage.filename).close();
   f.storage.open().prepare('INSERT INTO local_chat_messages (owner,lead,id,sent_at,direction,body) VALUES (?,?,?,?,?,?)')
     .run(f.person.id, id, 'existing', occurredAt, 'incoming', messages[0].content);
   const request = new Request(origin + '/api/sales/chat-workspace?mode=single&lead=' + id);
