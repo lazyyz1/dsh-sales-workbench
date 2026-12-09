@@ -1,4 +1,4 @@
-import { bossAlerts, bossAttendanceLabels, bossAttendanceTone, bossRangeFrom, bossRanges, bossStatusNote, bossTiles, bossWatermark } from '../boss-logic.js';
+import { bossAlerts, bossAttendanceLabels, bossAttendanceTone, bossRangeFrom, bossRanges, bossStatusNote, bossTiles, bossWatermark, formatBossValue } from '../boss-logic.js';
 import { avatarInitial, avatarTone } from '../customer-presentation.js';
 import { homePath } from '../router.js';
 import { actionButton, actionLink, element, emptyState, loading } from '../ui.js';
@@ -17,13 +17,15 @@ function bossMemberRow(member) {
     heading.append(element('span', bossAttendanceLabels[member.attendance] || member.attendance,
       'status-badge ' + bossAttendanceTone(member.attendance)));
   }
-  if (member.deviceOnline === false) heading.append(element('span', '设备离线', 'status-badge warn'));
   body.append(heading);
   const activity = member.businessActivity || {};
   const parts = [];
   if (Number.isFinite(activity.newCustomers)) parts.push('新客 ' + activity.newCustomers);
   if (Number.isFinite(activity.followed)) parts.push('跟进 ' + activity.followed);
   if (Number.isFinite(activity.phoneCalls)) parts.push('电话 ' + activity.phoneCalls);
+  if (member.screenshotUpload && typeof member.screenshotUpload === 'object') {
+    parts.push('建议上传 ' + (member.screenshotUpload.suggested ?? 0) + ' · 本周已传 ' + (member.screenshotUpload.weekDone ?? 0));
+  }
   if (typeof member.daily === 'string' && member.daily) parts.push('日报 ' + member.daily);
   body.append(element('p', parts.join(' · ') || '暂无业务动作', 'row-description'));
   row.append(avatar, body);
@@ -84,7 +86,26 @@ export function bossPage({ bossRequest, person, signal, show, navigate, logout }
     main.append(head, tabs());
     if (note) main.append(element('p', note.text, 'coverage warn'));
 
-    const tiles = bossTiles(board);
+    const tiles = [...bossTiles(board)];
+    const seenIds = new Set(tiles.map(tile => tile.id));
+    const metricById = new Map((board.metrics || []).map(metric => [metric.metricId, metric]));
+    for (const [id, fallbackLabel] of [['v2_upload_suggested', '建议上传截图'], ['v2_upload_week_done', '本周已上传']]) {
+      if (seenIds.has(id) || !metricById.has(id)) continue;
+      const metric = metricById.get(id);
+      const val = formatBossValue(metric);
+      const tone = id === 'v2_upload_suggested' && metric.value > 0
+        ? 'warn'
+        : metric.tone === 'danger' ? 'danger' : metric.tone === 'warning' ? 'warn' : 'neutral';
+      tiles.push({
+        id,
+        label: metric.label || fallbackLabel,
+        value: val,
+        unit: metric.unit === '比例' ? '' : metric.unit || '',
+        tone,
+        note: metric.note || '',
+      });
+      seenIds.add(id);
+    }
     if (tiles.length) {
       const grid = element('section', undefined, 'boss-stats');
       grid.setAttribute('aria-label', '关键数字');

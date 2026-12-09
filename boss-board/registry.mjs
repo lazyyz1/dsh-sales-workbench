@@ -1,7 +1,7 @@
 import { attendanceStates, snapshotPartition, snapshotStaleMs } from './contract.mjs';
 
 export const presetDepartments = Object.freeze([
-  { id: 'sales', label: '销售', order: 10, permission: 'sales:board:read', description: '线索、首响、转化漏斗、S/A 重点客与团队日报' },
+  { id: 'sales', label: '销售', order: 10, permission: 'sales:board:read', description: '线索、上传情况、转化漏斗、S/A 重点客与团队日报' },
   { id: 'hr', label: '人事', order: 20, permission: 'hr:board:read', description: '出勤分布、在职规模、迟到请假与招聘进度' },
   { id: 'am', label: '客户经理', order: 30, permission: 'am:board:read', description: '续费率、客情交付与客户流失预警' },
   { id: 'production', label: '拍剪', order: 40, permission: 'production:board:read', description: '排期进度、成片产出与准时交付率' },

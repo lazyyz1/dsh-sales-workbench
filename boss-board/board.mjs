@@ -87,9 +87,7 @@ function enrichSalesBoard(baseBoard, result) {
           ? { target: 'sales.daily' }
           : row.category === 'collection'
             ? { target: 'sales.device' }
-            : row.category === 'sla'
-              ? { target: 'sales.first-response' }
-              : null;
+            : null;
       return {
         ...row,
         drilldown: resolveDrilldown(row.drilldown || rawTarget, 'sales'),

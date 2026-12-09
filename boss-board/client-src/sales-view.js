@@ -102,7 +102,7 @@
         void postRadarHandled({ action: 'mark-many', items });
       }
       // 雷达分三类：客户（跟钱有关）→ 人 → 系统和数据
-      const alertGroup = cat => ({ customer: 'customer', sla: 'customer', people: 'people', daily: 'people', quality: 'people', system: 'system', collection: 'system' })[cat] || 'people';
+      const alertGroup = cat => ({ customer: 'customer', people: 'people', daily: 'people', quality: 'people', system: 'system' })[cat] || 'people';
       const alertOrder = { customer: 0, people: 1, system: 2 };
       const alertRank = row => (row.alertKind === 'circuit-open' || (row.category === 'system' && row.severity === 'danger'))
         ? -1 : (alertOrder[alertGroup(row.category)] ?? 9);
@@ -132,18 +132,17 @@
       const issuePersonIds = useMemo(() => new Set(alerts.map(a => a.personId).filter(Boolean)), [alerts]);
       const filteredMembers = members.filter(m => {
         if (memberQuery.trim() && !String(m.name || '').toLowerCase().includes(memberQuery.trim().toLowerCase())) return false;
-        if (onlyIssues && !issuePersonIds.has(m.personId) && m.deviceOnline !== false && !m.circuitOpen && m.freshness !== 'stale') return false;
+        if (onlyIssues && !issuePersonIds.has(m.personId) && !(m.screenshotUpload?.suggested > 0)) return false;
         return true;
       });
 
-      const avgResp = getMetric('sales.first_response.average');
-      const medResp = getMetric('sales.first_response.median');
       const newLeads = getMetric('sales.newLeads');
       const wechatAdded = getMetric('sales.funnel.wechatAdded');
       const commConfirmed = getMetric('sales.funnel.communicationConfirmed');
       const salesMetric = getMetric('sales.funnel.sales');
       const payMetric = getMetric('sales.funnel.payments');
-      const slaOverdueTotal = alerts.filter(a => a.category === 'sla').reduce((sum, a) => sum + (a.count || 1), 0);
+      const uploadSuggestedMetric = getMetric('v2_upload_suggested');
+      const uploadWeekDoneMetric = getMetric('v2_upload_week_done');
       const followedTotal = members.reduce((sum, m) => sum + (m.businessActivity?.followed || 0), 0);
       const phoneTotal = members.reduce((sum, m) => sum + (m.businessActivity?.phoneCalls || 0), 0);
       const customerAlertsCount = alerts.filter(a => a.category === 'customer').length;
@@ -157,6 +156,8 @@
         { id: 'v2_risky_accounts', label: '风险企微账号', attentionTone: 'orange' },
         { id: 'v2_p0_urgent', label: '需要立即联系', attentionTone: 'red' },
         { id: 'v2_p1_overdue', label: '逾期跟进', attentionTone: 'orange' },
+        { id: 'v2_upload_suggested', label: '建议上传截图', attentionTone: 'orange' },
+        { id: 'v2_upload_week_done', label: '本周已上传', attentionTone: '' },
         { id: 'v2_deleted_by_customer', label: '客户单删', attentionTone: 'orange' },
         { id: 'v2_single_delete_rate', label: '客户单删率', attentionTone: 'orange' },
         { id: 'v2_new_customers', label: 'V2 新增客户', attentionTone: '' },
@@ -209,18 +210,18 @@
           iconTone: circuitAlertsCount > 0 ? 'red' : (customerAlertsCount > 0 || dataDelayed) ? 'orange' : 'green',
           value: dataDelayed && followedTotal === 0 ? '—' : followedTotal,
           unit: dataDelayed && followedTotal === 0 ? '' : '位跟进',
-          sub: '电话 ' + phoneTotal + ' 通' + (avgResp?.value != null ? ' · 均响 ' + avgResp.value + ' 分' : ''),
+          sub: '电话 ' + phoneTotal + ' 通' + (uploadWeekDoneMetric?.value != null ? ' · 本周已传 ' + uploadWeekDoneMetric.value + ' 户' : ''),
           pillText: circuitAlertsCount > 0
             ? '⚠️ 采集熔断 ' + circuitAlertsCount
             : customerAlertsCount > 0
               ? '待关注卡点 ' + customerAlertsCount + ' 项'
-              : slaOverdueTotal > 0
-                ? '首响超时 ' + slaOverdueTotal + ' 次'
+              : (uploadSuggestedMetric?.value || 0) > 0
+                ? '建议上传 ' + uploadSuggestedMetric.value + ' 户'
                 : dataDelayed
-                  ? '同步延迟 / 待采集'
+                  ? '数据待同步'
                   : '跟进正常',
-          pillTone: circuitAlertsCount > 0 ? 'red' : (customerAlertsCount > 0 || slaOverdueTotal > 0 || dataDelayed) ? 'orange' : 'green',
-          title: '合并企微外发聊单与人工跟进（含电话录音、聊单卡点与采集安全状态）',
+          pillTone: circuitAlertsCount > 0 ? 'red' : (customerAlertsCount > 0 || (uploadSuggestedMetric?.value || 0) > 0 || dataDelayed) ? 'orange' : 'green',
+          title: '合并企微外发聊单与人工跟进（含电话录音与聊天截图上传情况）',
         },
         {
           key: 'focus',
@@ -238,8 +239,6 @@
 
       function formatAlertText(row) {
         const who = memberById.get(row.personId)?.name || '销售成员';
-        if (row.category === 'sla') return who + ' 有客户首响超时' + (row.count ? '（' + row.count + ' 次）' : '');
-        if (row.category === 'collection') return who + ' 的企微采集同步待确认';
         if (row.category === 'daily') return who + ' 日报：' + row.label;
         if (row.category === 'quality') return who + '：' + (qualityCopy[row.riskCategory] || row.label);
         if (['customer', 'people', 'system'].includes(row.category)) return row.label;
@@ -248,9 +247,9 @@
 
       const alertDotTone = row => {
         if (row?.severity === 'danger') return 'red';
-        return ({ customer: 'red', sla: 'red', people: 'orange', daily: 'orange', quality: 'purple', system: '', collection: '' })[row?.category] || '';
+        return ({ customer: 'red', people: 'orange', daily: 'orange', quality: 'purple', system: '' })[row?.category] || '';
       };
-      const alertAction = cat => ({ customer: '打开客户', sla: '打开客户', quality: '核对', system: '去处理' })[cat] || '查看';
+      const alertAction = cat => ({ customer: '打开客户', quality: '核对', system: '去处理' })[cat] || '查看';
 
       return h(Fragment, null,
         // Status strip & quick jump
@@ -258,10 +257,8 @@
           h('div', { style: { display: 'flex', alignItems: 'center', gap: '8px', flexWrap: 'wrap' } },
             h('span', { className: 'bb-pill', 'data-tone': deptStatus.tone },
               h('span', { className: 'bb-dot', 'data-tone': deptStatus.tone }), deptStatus.label),
-            dept.watermark && h('span', { className: 'bb-meta-line bb-num' },
-              '聊天同步水位截至 ' + formatTime(dept.watermark, timezone)),
-            dept.coverage?.expected > 0 && h('span', { className: 'bb-meta-line bb-num' },
-              '· 同步覆盖 ' + (dept.coverage.observed ?? 0) + ' / ' + dept.coverage.expected + ' 人')),
+            uploadSuggestedMetric?.value != null && h('span', { className: 'bb-meta-line bb-num' },
+              '建议上传截图 ' + uploadSuggestedMetric.value + ' 户 · 本周已上传 ' + (uploadWeekDoneMetric?.value ?? 0) + ' 户')),
           dept.workbenchLink && h('button', {
             type: 'button',
             className: 'bb-btn',
@@ -413,25 +410,21 @@
                   h('thead', null, h('tr', null,
                     h('th', null, '销售'),
                     hasAttendance && h('th', null, '今日考勤'),
-                    h('th', null, '电脑与同步'),
+                    h('th', null, '截图上传情况'),
                     h('th', null, '跟进 / 电话 / 新客'),
                     h('th', null, '日报状态'))),
                   h('tbody', null, ...filteredMembers.map(row => {
                     const att = attendanceMeta[row.attendance] || attendanceMeta.unknown;
-                    const syncDot = row.circuitOpen ? 'red' : row.freshness === 'stale' ? 'orange' : row.deviceOnline === true ? 'green' : row.deviceOnline === false ? 'red' : '';
-                    const syncText = row.circuitOpen ? '安全熔断' : row.freshness === 'stale' ? '今日待采集' : row.deviceOnline === true ? '在线' : row.deviceOnline === false ? '离线' : '未装助手';
+                    const up = row.screenshotUpload;
                     const act = row.businessActivity;
                     return h('tr', { key: row.personId },
                       h('td', null, h('span', { className: 'bb-person-cell' },
                         h('span', { className: 'bb-avatar', 'data-tone': String(avatarTone(row.name)) }, [...(row.name || '销')][0]),
                         row.name)),
                       hasAttendance && h('td', null, h('span', { className: 'bb-pill', 'data-tone': att.tone }, att.label)),
-                      h('td', null, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
-                        h('span', { className: 'bb-dot', 'data-tone': syncDot }),
-                        row.circuitOpen
-                          ? h('span', { className: 'bb-pill', 'data-tone': 'red' }, syncText)
-                          : h('span', null, syncText),
-                        row.lastSyncAt && h('span', { className: 'bb-meta-line bb-num' }, '· ' + formatClock(row.lastSyncAt, timezone)))),
+                      h('td', { className: 'bb-num' }, up
+                        ? '建议上传 ' + (up.suggested ?? 0) + ' · 本周已传 ' + (up.weekDone ?? 0)
+                        : '—'),
                       h('td', { className: 'bb-num' }, act
                         ? '跟进 ' + (act.followed ?? 0) + ' · 电话 ' + (act.phoneCalls ?? 0) + ' · 新客 ' + (act.newCustomers ?? 0)
                         : '—'),
