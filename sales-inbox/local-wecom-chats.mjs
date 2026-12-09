@@ -212,11 +212,11 @@ export function createLocalWeComChats(folder, { isCollectorEnabled = () => true,
       .run(lead, now() + 120000);
   }
 
-  function queueDossier(lead, transactionDb) {
-    if (!trackDossier) return;
-    if (transactionDb) return markDossier(transactionDb, lead);
+  function queueDossier(lead, transactionDb, force = false) {
+    if (!trackDossier && !force) return;
+    if (transactionDb) return markDossier(transactionDb, lead, force);
     const db = open();
-    try { immediate(db, () => markDossier(db, lead)); } finally { db.close(); }
+    try { immediate(db, () => markDossier(db, lead, force)); } finally { db.close(); }
   }
 
   function dossierJobs({ canonicalOnly = false, includeLocal = false, exclude = [] } = {}) {

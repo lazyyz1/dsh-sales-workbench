@@ -62,5 +62,11 @@ export function createEvidenceList(request, customerId, signal) {
       state.loading = false;
     }
   }
-  return { state, load };
+  // 新上传的截图入档后从头重读：清掉已读页，下一次 load 取最新一页
+  function reset() {
+    if (inflight) return;
+    seen.clear();
+    Object.assign(state, { messages: [], nextCursor: null, coverage: null, loaded: false, loading: false });
+  }
+  return { state, load, reset };
 }

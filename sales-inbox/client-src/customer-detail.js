@@ -518,6 +518,9 @@
               caption('飞书客户表 · ' + (lead.feishuSync || '待同步')),
               canFollow && lead.feishuSync !== '已同步' && button('重试飞书同步', { disabled: busy, onClick: e => onSubmit(e, 'sync') }))),
           panel === 'chat' && h(Fragment, null,
+            // 聊天记录只来自销售上传的截图：名下的企微客户可以直接上传、核对、保存
+            teamMode && canFollow && wecomCustomerId(lead.id) && h(ScreenshotImport, { lead, key: lead.id,
+              onSaved: () => { setChatRefresh(value => value + 1); onCrmChanged?.(); } }),
             onOpenChat && button('打开会话工作区', { onClick: onOpenChat }),
             chatError && h(Fragment, null, caption(chatError, { role: 'alert' }),
               quietButton('重新读取聊天', { onClick: () => setChatRefresh(value => value + 1) })),
@@ -525,7 +528,7 @@
               h('li', { key: item.id || item.at + ':' + i }, h('div', { className: 'sales-event-head' },
                 h('strong', null, item.from || (item.direction === 'outgoing' ? '销售' : '客户')),
                 item.at && h('time', { dateTime: item.at, className: 'sales-muted' }, when(item.at))),
-              h('p', null, item.text)))) : caption('暂无已同步聊天。')),
+              h('p', null, item.text)))) : caption('还没有聊天记录。沟通多的客户，上传聊天截图后会显示在这里。')),
           panel === 'reply' && (teamMode ? h(NativeChatWorkspace, { leadId: lead.id, role, initialTab: 'reply',
             assistantOnly: true, customer: lead, generateOnOpen: replyGeneration, onEvidence: onOpenChat })
             : caption('请在团队工作台查看回复草稿。')),

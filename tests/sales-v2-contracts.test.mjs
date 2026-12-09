@@ -47,7 +47,7 @@ test('15 API groups expose the exact method/path pairs, owners, authentication a
       'POST /sales/m-api/customers/:id/deals sales_wecom',
     ]],
     ['evidence', 'A', ['GET /sales/m-api/customers/:id/evidence sales_wecom']],
-    ['screenshots', 'A', ['POST /sales/m-api/customers/:id/screenshots sales_wecom', 'POST /sales/m-api/customers/:id/screenshots/confirm sales_wecom']],
+    ['screenshots', 'A', ['POST /sales/m-api/customers/:id/screenshots sales_wecom', 'POST /sales/m-api/customers/:id/screenshots/confirm sales_wecom', 'POST /sales/m-api/customers/:id/screenshots/discard sales_wecom']],
     ['bossSales', 'A+B', ['GET ' + bossSalesPath + ' cookie_or_mobile_bearer']],
     ['redline', 'A+B', ['GET /sales/m-api/redline/alerts mobile_bearer', 'POST /sales/m-api/redline/alerts/:id/resolve mobile_bearer']],
     ['sidebarCoach', 'B', ['POST /sales/m-api/sidebar/coach sales_wecom']],
@@ -101,7 +101,7 @@ test('published vocabulary, limits and nested contract records are immutable', (
   assert.deepEqual(contracts.DEFAULT_LIMITS, {
     screenshotMaxBytes: 10485760, screenshotMaxCount: 9, screenshotRequestMaxBytes: 31457280,
     screenshotMimeTypes: ['image/jpeg', 'image/png', 'image/webp'], screenshotRetentionDays: 30,
-    pasteMaxChars: 6000, customerJsonMaxBytes: 16384, handoffJsonMaxBytes: 32768, momentsJsonMaxBytes: 16384,
+    pasteMaxChars: 6000, screenshotConfirmMaxBytes: 5242880, customerJsonMaxBytes: 16384, handoffJsonMaxBytes: 32768, momentsJsonMaxBytes: 16384,
     coachJsonMaxBytes: 65536, mobileTokenTtlMs: 43200000,
     exchangeCodeTtlMs: 60000, bindTicketTtlMs: 60000, sseTimeoutMs: 75000, pollIntervalMs: 60000,
     newAccountAgeDays: 30, newAccountDailyLimit: 20, matureAccountHourlyLimit: 20, matureAccountDailyLimit: 80,

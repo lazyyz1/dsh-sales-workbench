@@ -1,7 +1,7 @@
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { join } from 'node:path';
 import { RequestError } from '../../core/request-error.mjs';
-import { createEvidenceStore } from '../evidence-guard/evidence.mjs';
+import { createEvidenceStore, lastScreenshotCommit, readScreenshotMessages } from '../evidence-guard/evidence.mjs';
 import { createRedlineService } from '../evidence-guard/redline.mjs';
 import { createScreenshotService } from '../evidence-guard/screenshots.mjs';
 import { authorizeWrite, missing } from '../mobile-api/shared.mjs';
@@ -13,7 +13,8 @@ export function evidenceActor({ actor, person, session, ownerTenantFor }) {
     bindingId: session.bindingId, sessionEpoch: session.credentialEpoch, expiresAt: session.expiresAt };
 }
 
-export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm, mobileAi, modelOptions, ai, sandbox, fetchImpl, now }) {
+export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm, mobileAi, modelOptions, ai, sandbox, fetchImpl, now,
+  queueDossier, onRedlineAlert, onRedlineResolve }) {
   const { requireVlm, parse } = createScreenshotVlm({ screenshotVlm, mobileAi, modelOptions, fetchImpl, ai, sandbox });
   const operations = new AsyncLocalStorage();
   const byConnection = new WeakMap();
@@ -34,8 +35,9 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
     const db = storage.open();
     if (byConnection.has(db)) return byConnection.get(db);
     const evidence = createEvidenceStore(db, { now });
-    const redline = createRedlineService(db, { evidenceStore: evidence, now });
-    const screenshots = createScreenshotService({ db, evidenceStore: evidence, redlineService: redline, assertCanWrite, now,
+    const redline = createRedlineService(db, { evidenceStore: evidence, now, onAlert: onRedlineAlert,
+      onResolve: onRedlineResolve, afterCommit: storage.afterCommit });
+    const screenshots = createScreenshotService({ db, evidenceStore: evidence, redlineService: redline, assertCanWrite, queueDossier, now,
       storageDir: join(folder, 'sales-screenshots'), parseWithVlm({ images }) {
         const { signal, actor, scope } = operations.getStore();
         // 落原图期间权限可能变化，发送给模型前再核对一次。
@@ -77,7 +79,15 @@ export function createMobileEvidence({ storage, folder, tenantKey, screenshotVlm
       } })(input);
     });
   }
-  return { services, snapshot, confirmedBatch, assertCanWrite, requireVlm, screenshot,
+  function forLead(lead, read, fallback) {
+    const tenant = tenantKey();
+    if (!tenant || !lead.wecom?.corpId || (lead.tenantKey != null && lead.tenantKey !== tenant) ||
+        (storage.readOnly && !storage.sqlite)) return fallback;
+    return storage.read(db => read(db, tenant, lead.wecom.corpId, lead.id));
+  }
+  return { screenshotMessages: lead => forLead(lead, readScreenshotMessages, []),
+    lastScreenshotAt: lead => forLead(lead, lastScreenshotCommit, null),
+    services, snapshot, confirmedBatch, assertCanWrite, requireVlm, screenshot,
     start() {
       const { redline } = services();
       if (lifetime.signal.aborted) lifetime = new AbortController();

@@ -1,5 +1,6 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { RequestError } from '../../core/request-error.mjs';
+import { projectionValue } from '../../store/projection.mjs';
 import { immediate } from '../../store/schema.mjs';
 import { DEFAULT_LIMITS, EVIDENCE_COVERAGE, EVIDENCE_SOURCES, MOBILE_ERROR_CODES,
   isWeComCustomerId, normalizeBindingId, validWeComId, weComCustomerId } from '../shared/contracts.mjs';
@@ -53,6 +54,7 @@ export function ensureEvidenceSchema(db) {
       ['confirmed_screenshot_batches', 'binding_id', "TEXT NOT NULL DEFAULT ''"],
       ['confirmed_screenshot_batches', 'owner_id', 'TEXT'],
       ['pending_screenshot_batches', 'owner_id', 'TEXT'],
+      ['pending_screenshot_batches', 'discarding_at', 'INTEGER'],
     ]) {
       if (!db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name=?').get(table, column))
         db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + definition);
@@ -100,6 +102,26 @@ function cursorKey(cursor) {
     if (hasText(id) && timestamp(occurredAt) === occurredAt) return [occurredAt, id];
   } catch { /* Report malformed cursors consistently. */ }
   throw new RequestError(400, '无效的证据分页游标');
+}
+
+// Read projections also run against older, read-only workbenches before evidence schema creation.
+export function readScreenshotMessages(db, tenant, corp, customer) {
+  if (!db.prepare("SELECT 1 FROM sqlite_schema WHERE name='evidence_messages'").get()) return [];
+  const filter = `${active} AND source='screenshot_vlm' AND direction IN ('incoming','outgoing')`;
+  const args = [tenant, corp, customer];
+  const { count, latest } = db.prepare(`SELECT count(*) AS count,max(rowid) AS latest FROM evidence_messages WHERE ${filter}`).get(...args);
+  return projectionValue([readScreenshotMessages, db, ...args, count, latest], () => count ? db.prepare(
+    `SELECT 'shot-' || id AS id, occurred_at AS at, direction, content AS text, '截图' AS source, 'text' AS type
+     FROM evidence_messages WHERE ${filter} ORDER BY occurred_at, id`).all(...args) : []);
+}
+
+export function lastScreenshotCommit(db, tenant, corp, customer) {
+  const schema = projectionValue([lastScreenshotCommit, db, db.prepare('PRAGMA schema_version').get().schema_version], () =>
+    db.prepare("SELECT name FROM pragma_table_info('confirmed_screenshot_batches')").all().map(row => row.name));
+  if (!schema.length) return null;
+  const activeBatch = schema.includes('revoked_at') ? ' AND revoked_at IS NULL' : '';
+  return db.prepare(`SELECT max(committed_at) AS at FROM confirmed_screenshot_batches
+    WHERE tenant_id=? AND corp_id=? AND customer_id=?` + activeBatch).get(tenant, corp, customer).at;
 }
 
 export function createEvidenceStore(db, { now = Date.now } = {}) {

@@ -731,6 +731,8 @@ function customerCard(card) {
   if (card.grade?.decayed) badges.append(element('span', '已降级'));
   if (card.contactRestricted) badges.append(element('span', '限制联系', 'attention'));
   if (card.aiPendingSuggestion) badges.append(element('span', 'AI 建议待确认', 'attention'));
+  // 只是提示：沟通中的重点客户 7 天没上传聊天截图，不拦截任何操作
+  if (card.screenshotUpload?.suggested) badges.append(element('span', '建议上传截图'));
   if (badges.childElementCount) body.append(badges);
   const side = element('div', undefined, 'customer-aside');
   side.append(statusBadge(bucket));
@@ -968,7 +970,13 @@ function createEvidenceList(request, customerId, signal) {
       state.loading = false;
     }
   }
-  return { state, load };
+  // 新上传的截图入档后从头重读：清掉已读页，下一次 load 取最新一页
+  function reset() {
+    if (inflight) return;
+    seen.clear();
+    Object.assign(state, { messages: [], nextCursor: null, coverage: null, loaded: false, loading: false });
+  }
+  return { state, load, reset };
 }
 
 
@@ -1108,6 +1116,326 @@ function customerEditor({ type, card, suggestion, signal, save }) {
     }
   });
   dialog.showModal();
+}
+
+
+// 侧边栏 AI 军师的纯逻辑：请求体、SSE 解析、事件归并、截图选择校验。不依赖 DOM，便于单测。
+
+const coachLimits = Object.freeze({ pastedText: 6000, question: 300, screenshots: 9,
+  screenshotBytes: 10 * 1024 * 1024, screenshotTotalBytes: 30 * 1024 * 1024 });
+// 整个上传请求（含 multipart 分隔与表头）不超过 30 MB。按浏览器实际格式估算：
+// 每张 = 分隔行（边界最长 70 字符）+ Content-Disposition（含文件名的 UTF-8 字节）+ Content-Type + 空行与换行；结尾再加一条结束边界。
+const screenshotBoundaryBytes = 76, screenshotHeaderBytes = 100;
+const utf8Bytes = value => new TextEncoder().encode(String(value || '')).length;
+function screenshotPartOverhead(file) {
+  return screenshotBoundaryBytes + screenshotHeaderBytes + utf8Bytes(file.name || 'screenshot') + utf8Bytes(file.type);
+}
+const coachSectionLabels = Object.freeze({ diagnosis: '诊断', approach: '跟进做法' });
+const screenshotTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
+const coachLength = value => Array.from(value).length;
+
+/** 组装 coach 请求体；超长或空值在这里拦下，返回 { body } 或 { error }。 */
+function coachRequest({ customerId, pastedText = '', question = '', batchIds = [] }) {
+  const pasted = pastedText.trim(), ask = question.trim();
+  if (coachLength(pasted) > coachLimits.pastedText) return { error: '粘贴的聊天最多 ' + coachLimits.pastedText + ' 字' };
+  if (coachLength(ask) > coachLimits.question) return { error: '问题最多 ' + coachLimits.question + ' 字' };
+  const body = { customerId, batchIds: [...batchIds] };
+  if (pasted) body.pastedText = pasted;
+  if (ask) body.question = ask;
+  return { body };
+}
+
+/** 选截图前的本地校验，与服务端上限一致（张数、单张、整包）。 */
+function screenshotSelectionError(files) {
+  const list = Array.from(files || []);
+  if (!list.length) return '请选择截图';
+  if (list.length > coachLimits.screenshots) return '一次最多选 ' + coachLimits.screenshots + ' 张截图';
+  // 部分安卓相册给出空 MIME：放行，由服务端按文件头识别；明确是其他类型（如 HEIC）的才拦下。
+  if (list.some(file => file.type && !screenshotTypes.has(file.type))) return '只支持 JPG、PNG、WebP 截图';
+  if (list.some(file => file.size > coachLimits.screenshotBytes)) return '单张截图不能超过 10 MB';
+  const total = list.reduce((sum, file) => sum + file.size + screenshotPartOverhead(file), screenshotBoundaryBytes + 4);
+  if (total > coachLimits.screenshotTotalBytes) return '截图合计不能超过 30 MB';
+  return null;
+}
+
+const mismatchReasons = Object.freeze({
+  title_mismatch: '截图里的聊天对象和当前客户名字不一致',
+  missing_title: '截图里没有识别到聊天对象的名字',
+  ambiguous_name: '有同名客户，需要你确认是这一位',
+});
+
+/**
+ * 逐块解析 SSE 文本。块与行、事件之间没有对应关系，跨块的 \r\n 也要正确拼接。
+ * 注释行（以冒号开头，如心跳）忽略；同一事件的多行 data 以换行拼接。
+ */
+function createSseParser(onEvent) {
+  let buffer = '', event = '', data = [], pendingCr = false;
+  function line(text) {
+    if (text === '') {
+      if (data.length) onEvent({ event: event || 'message', data: data.join('\n') });
+      event = ''; data = [];
+      return;
+    }
+    if (text.startsWith(':')) return;
+    const colon = text.indexOf(':');
+    const field = colon < 0 ? text : text.slice(0, colon);
+    let value = colon < 0 ? '' : text.slice(colon + 1);
+    if (value.startsWith(' ')) value = value.slice(1);
+    if (field === 'event') event = value;
+    else if (field === 'data') data.push(value);
+  }
+  return {
+    feed(chunk) {
+      let text = chunk;
+      if (pendingCr && text.startsWith('\n')) text = text.slice(1);
+      pendingCr = false;
+      buffer += text;
+      let match;
+      while ((match = /\r\n|\r|\n/.exec(buffer))) {
+        if (match[0] === '\r' && match.index === buffer.length - 1) { pendingCr = true; }
+        line(buffer.slice(0, match.index));
+        buffer = buffer.slice(match.index + match[0].length);
+      }
+    },
+    /** 流结束时是否还有未完成的事件（提前断开）。 */
+    pending: () => Boolean(buffer || data.length),
+  };
+}
+
+function createCoachState() {
+  return { status: 'streaming', meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
+}
+
+function coachFail(state, code, message) {
+  state.status = 'error';
+  state.error = { code, message: message || (Object.hasOwn(errorMessages, code) ? errorMessages[code] : '生成失败，请重试。') };
+  return state;
+}
+
+/** 把一个 SSE 事件并入军师状态。终态之后的事件忽略。 */
+function applyCoachEvent(state, { event, data }) {
+  if (state.status !== 'streaming') return state;
+  let payload;
+  try { payload = JSON.parse(data); } catch { return coachFail(state, 'AI_OUTPUT_INVALID'); }
+  switch (event) {
+    case 'meta':
+      state.meta = { customerId: payload.customerId, knowledge: Array.isArray(payload.knowledge) ? payload.knowledge : [],
+        evidenceCoverage: payload.evidenceCoverage, knowledgeStatus: payload.knowledgeStatus };
+      return state;
+    case 'section':
+      if (!Object.hasOwn(coachSectionLabels, payload.name)) return coachFail(state, 'AI_OUTPUT_INVALID');
+      state.section = payload.name;
+      return state;
+    case 'delta':
+      if (!state.section || typeof payload.text !== 'string') return coachFail(state, 'AI_OUTPUT_INVALID');
+      state.text[state.section] += payload.text;
+      return state;
+    case 'drafts':
+      if (!Array.isArray(payload.items)) return coachFail(state, 'AI_OUTPUT_INVALID');
+      state.drafts = payload.items.filter(item => typeof item?.text === 'string')
+        .map(item => ({ id: String(item.id), text: item.text, refs: Array.isArray(item.refs) ? item.refs : [] }));
+      return state;
+    case 'done':
+      state.status = 'done';
+      return state;
+    case 'error': {
+      const code = typeof payload.code === 'string' ? payload.code : 'AI_UPSTREAM_ERROR';
+      return coachFail(state, code, Object.hasOwn(errorMessages, code) ? errorMessages[code] : payload.message);
+    }
+    default:
+      return state;
+  }
+}
+
+/** 流读完后收尾：没有收到 done 或 error 的一律视为中断。 */
+function finishCoach(state) {
+  if (state.status === 'streaming') coachFail(state, 'STREAM_INCOMPLETE', '回答中断了，请重新生成。');
+  return state;
+}
+
+/** 前置拒绝（HTTP 错误）在界面上怎么处理：disable 表示该功能当前不可用，retry 表示可以重试。 */
+function coachErrorAction(code) {
+  if (['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN'].includes(code)) return 'disable';
+  if (code === 'CUSTOMER_NOT_FOUND' || code === 'CUSTOMER_ACCESS_REVOKED') return 'missing';
+  if (code === 'BATCH_NOT_CONFIRMED') return 'screenshots';
+  if (code === 'AI_QUOTA_EXCEEDED' || code === 'MODEL_LIMIT') return 'wait';
+  return 'retry';
+}
+
+// 聊天截图入档的纯逻辑：识别草稿 → 可编辑行 → 确认请求体。与电脑端 v2-screenshots.js 同一套规则。
+
+const pad2 = value => String(value).padStart(2, '0');
+
+/** ISO 时间 → <input type="datetime-local"> 的本地值（到分钟）。 */
+function localTimeValue(iso) {
+  const date = new Date(iso);
+  if (!Number.isFinite(date.getTime())) return '';
+  return date.getFullYear() + '-' + pad2(date.getMonth() + 1) + '-' + pad2(date.getDate()) + 'T' + pad2(date.getHours()) + ':' + pad2(date.getMinutes());
+}
+
+/** 识别草稿里的消息 → 可编辑行；识别不出谁说的留空，必须人工选。 */
+function draftRows(messages) {
+  return (messages || []).map((message, index) => ({ key: index + ':' + (message.index ?? index),
+    direction: message.direction === 'incoming' || message.direction === 'outgoing' ? message.direction : '',
+    content: message.content || '', time: localTimeValue(message.occurredAt), timeText: message.timeText || '',
+    estimated: message.timeEstimated === true }));
+}
+
+/** 保存前的检查：返回第一条问题，没有问题返回空串。 */
+function draftProblem(rows) {
+  if (!rows.length) return '没有要保存的消息';
+  if (rows.some(row => !row.direction)) return '还有消息没选是谁说的';
+  if (rows.some(row => !row.content.trim())) return '有消息内容是空的，删掉或补上';
+  if (rows.some(row => !Number.isFinite(new Date(row.time).getTime()))) return '有消息时间不对，请补上';
+  return '';
+}
+
+/** 确认接口的 messages：按当前顺序，整体替换识别草稿。 */
+function draftPayload(rows) {
+  return rows.map(row => ({ content: row.content.trim(), direction: row.direction, occurredAt: new Date(row.time).toISOString() }));
+}
+
+const shotMismatchReasons = Object.freeze({ title_mismatch: '截图里的聊天对象和当前客户名字不一致',
+  missing_title: '截图里没有识别到聊天对象的名字', ambiguous_name: '有同名客户，需要你确认是这一位' });
+
+function savedText(result) {
+  const skipped = result?.dedupedCount ? '，重复的 ' + result.dedupedCount + ' 条已跳过' : '';
+  return '已保存 ' + (result?.insertedCount || 0) + ' 条到聊天记录' + skipped;
+}
+
+
+// 聊天截图入档：选图 → 识别 → 全屏核对修改 → 保存到聊天记录。哪些客户值得上传由销售自己判断。
+function screenshotImport({ request, customerId, customerName, signal, onSaved }) {
+  const path = '/customers/' + encodeURIComponent(customerId) + '/screenshots';
+  const box = element('div', undefined, 'shot-import');
+  const input = element('input');
+  input.type = 'file';
+  input.accept = 'image/jpeg,image/png,image/webp';
+  input.multiple = true;
+  input.hidden = true;
+  const pick = actionButton('上传聊天截图', () => input.click());
+  pick.classList.add('primary');
+  box.append(input, pick, element('p', '沟通多的客户才需要上传。识别后先核对再保存。', 'muted'));
+  input.addEventListener('change', () => {
+    const files = Array.from(input.files || []);
+    input.value = '';
+    void upload(files);
+  });
+
+  async function upload(files) {
+    const problem = screenshotSelectionError(files);
+    if (problem) return toast(problem);
+    const body = new FormData();
+    for (const file of files) body.append('images', file, file.name || 'screenshot');
+    pick.disabled = true;
+    pick.textContent = '正在识别…';
+    try {
+      const draft = await request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
+      if (!signal.aborted) review(draft);
+    } catch (error) {
+      if (!signal.aborted && error.code !== 'PAGE_LEFT') toast(error.message);
+    } finally {
+      pick.disabled = false;
+      pick.textContent = '上传聊天截图';
+    }
+  }
+
+  function review(draft) {
+    let rows = draftRows(draft.messages);
+    const dialog = element('dialog', undefined, 'customer-editor shot-review');
+    dialog.setAttribute('aria-label', '核对截图识别结果');
+    const heading = element('h2');
+    const warn = element('p', '', 'form-error');
+    warn.setAttribute('role', 'alert');
+    const list = element('ol', undefined, 'shot-rows');
+    const alert = element('p', '', 'form-error');
+    alert.setAttribute('role', 'alert');
+    const save = actionButton('保存到聊天记录', () => void commit());
+    save.classList.add('primary');
+    const discard = actionButton('放弃这批', () => void drop());
+    const actions = element('div', undefined, 'editor-actions');
+    actions.append(discard, save);
+    dialog.append(heading, warn, list, alert, actions);
+    if (draft.mismatchWarning) {
+      warn.textContent = (shotMismatchReasons[draft.mismatchReason] || '截图和当前客户需要确认') + '。截图聊天对象：' +
+        (draft.partnerTitle || '未识别') + '；当前客户：' + (draft.customerName || customerName) + '。确认是这位再保存。';
+    }
+    let busy = false;
+    function setBusy(value) {
+      busy = value;
+      save.disabled = discard.disabled = value || !rows.length;
+      discard.disabled = value;
+      for (const control of list.querySelectorAll('select, input, textarea, button')) control.disabled = value;
+    }
+    function draw() {
+      heading.textContent = '核对识别结果 · ' + rows.length + ' 条';
+      const unknown = rows.filter(row => !row.direction).length;
+      alert.textContent = unknown ? '有 ' + unknown + ' 条识别不出是谁说的，请选「客户」或「我方」。' : '';
+      list.replaceChildren(...rows.map(row => {
+        const item = element('li', undefined, 'shot-row' + (row.direction ? '' : ' missing'));
+        const who = element('select');
+        who.setAttribute('aria-label', '谁说的');
+        for (const [value, label] of [['', '谁说的？'], ['incoming', '客户'], ['outgoing', '我方']]) {
+          const option = element('option', label);
+          option.value = value;
+          who.append(option);
+        }
+        who.value = row.direction;
+        who.addEventListener('change', () => { row.direction = who.value; draw(); });
+        const time = element('input');
+        time.type = 'datetime-local';
+        time.value = row.time;
+        time.setAttribute('aria-label', '时间');
+        time.addEventListener('change', () => { row.time = time.value; row.estimated = false; });
+        const remove = actionButton('删除', () => { rows = rows.filter(item => item !== row); draw(); });
+        const head = element('div', undefined, 'shot-row-head');
+        head.append(who, time, remove);
+        const text = element('textarea');
+        text.value = row.content;
+        text.maxLength = 2000;
+        text.rows = Math.min(6, Math.max(2, Math.ceil(row.content.length / 18)));
+        text.setAttribute('aria-label', '消息内容');
+        text.addEventListener('input', () => { row.content = text.value; });
+        item.append(head);
+        if (row.timeText || row.estimated) {
+          item.append(element('small', row.estimated ? '截图上没看到时间，按前一条推算，请核对' : '截图上的时间：' + row.timeText, 'muted'));
+        }
+        item.append(text);
+        return item;
+      }));
+      setBusy(busy);
+    }
+    async function commit() {
+      const problem = draftProblem(rows);
+      if (problem) { alert.textContent = problem; return; }
+      setBusy(true);
+      try {
+        const result = await request(path + '/confirm', { method: 'POST', json: { pendingBatchId: draft.pendingBatchId, messages: draftPayload(rows) }, signal });
+        if (signal.aborted) return;
+        dialog.close();
+        toast(savedText(result) + '。');
+        onSaved?.(result);
+      } catch (error) {
+        if (!signal.aborted) alert.textContent = error.message;
+      } finally {
+        if (dialog.open) setBusy(false);
+      }
+    }
+    async function drop() {
+      dialog.close();
+      toast('已放弃这批截图');
+      await request(path + '/discard', { method: 'POST', json: { pendingBatchId: draft.pendingBatchId }, signal }).catch(() => undefined);
+    }
+    const close = () => { if (dialog.open) dialog.close(); };
+    signal.addEventListener('abort', close, { once: true });
+    dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
+    // 返回键不直接关掉：草稿还在服务端，误关后可以重新上传；保存中不许关。
+    dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
+    document.body.append(dialog);
+    draw();
+    dialog.showModal();
+  }
+  return box;
 }
 
 
@@ -1353,12 +1681,21 @@ function customerPage({ id, request, signal: pageSignal, show, back, person }) {
     const meta = [detailFieldText('source', customer.source), '入池 ' + detailFieldText('enteredAt', customer.enteredAt)];
     if (person?.id && customer.ownerId === person.id) meta.push('负责人 ' + (person.name || '我'));
     state.append(listButton(), title, element('p', meta.join(' · '), 'detail-meta'));
-    if (evidenceCoverage === 'none') state.append(element('p', '暂无聊天记录，判断仅供参考', 'coverage'));
+    if (evidenceCoverage === 'none') state.append(element('p', '还没有聊天记录，判断仅供参考。沟通多的客户可以在「聊天记录」里上传截图。', 'coverage'));
     if (customer.aiPendingSuggestion) state.append(suggestionCard(customer.aiPendingSuggestion));
     // 非企微客户没有会话存档：不显示聊天记录；问军师仍可用（只能粘贴聊天，不能上传截图）。
     const wecom = hasWeComEvidence(id);
     state.append(statusCard(customer), customerTimeline(customer.events || []));
-    if (wecom) state.append(evidencePanel());
+    if (wecom) {
+      // 聊天记录只来自销售上传的截图：上传入口放在面板外，折叠时也看得到；保存后展开并从头重读
+      const panel = evidencePanel();
+      state.append(screenshotImport({ request, customerId: id, customerName: customer.name, signal, onSaved() {
+        evidence.reset();
+        evidenceOpen = true;
+        panel.open = true;
+        void loadEvidence();
+      } }), panel);
+    }
     const menu = element('details', undefined, 'customer-actions');
     menu.append(element('summary', '客户操作', 'action'));
     const group = element('div', undefined, 'operation-grid');
@@ -1830,150 +2167,6 @@ function momentsPage({ request, signal, show, back }) {
   window.scrollTo(0, 0);
 }
 
-
-// 侧边栏 AI 军师的纯逻辑：请求体、SSE 解析、事件归并、截图选择校验。不依赖 DOM，便于单测。
-
-const coachLimits = Object.freeze({ pastedText: 6000, question: 300, screenshots: 9,
-  screenshotBytes: 10 * 1024 * 1024, screenshotTotalBytes: 30 * 1024 * 1024 });
-// 整个上传请求（含 multipart 分隔与表头）不超过 30 MB。按浏览器实际格式估算：
-// 每张 = 分隔行（边界最长 70 字符）+ Content-Disposition（含文件名的 UTF-8 字节）+ Content-Type + 空行与换行；结尾再加一条结束边界。
-const screenshotBoundaryBytes = 76, screenshotHeaderBytes = 100;
-const utf8Bytes = value => new TextEncoder().encode(String(value || '')).length;
-function screenshotPartOverhead(file) {
-  return screenshotBoundaryBytes + screenshotHeaderBytes + utf8Bytes(file.name || 'screenshot') + utf8Bytes(file.type);
-}
-const coachSectionLabels = Object.freeze({ diagnosis: '诊断', approach: '跟进做法' });
-const screenshotTypes = new Set(['image/jpeg', 'image/png', 'image/webp']);
-const coachLength = value => Array.from(value).length;
-
-/** 组装 coach 请求体；超长或空值在这里拦下，返回 { body } 或 { error }。 */
-function coachRequest({ customerId, pastedText = '', question = '', batchIds = [] }) {
-  const pasted = pastedText.trim(), ask = question.trim();
-  if (coachLength(pasted) > coachLimits.pastedText) return { error: '粘贴的聊天最多 ' + coachLimits.pastedText + ' 字' };
-  if (coachLength(ask) > coachLimits.question) return { error: '问题最多 ' + coachLimits.question + ' 字' };
-  const body = { customerId, batchIds: [...batchIds] };
-  if (pasted) body.pastedText = pasted;
-  if (ask) body.question = ask;
-  return { body };
-}
-
-/** 选截图前的本地校验，与服务端上限一致（张数、单张、整包）。 */
-function screenshotSelectionError(files) {
-  const list = Array.from(files || []);
-  if (!list.length) return '请选择截图';
-  if (list.length > coachLimits.screenshots) return '一次最多选 ' + coachLimits.screenshots + ' 张截图';
-  // 部分安卓相册给出空 MIME：放行，由服务端按文件头识别；明确是其他类型（如 HEIC）的才拦下。
-  if (list.some(file => file.type && !screenshotTypes.has(file.type))) return '只支持 JPG、PNG、WebP 截图';
-  if (list.some(file => file.size > coachLimits.screenshotBytes)) return '单张截图不能超过 10 MB';
-  const total = list.reduce((sum, file) => sum + file.size + screenshotPartOverhead(file), screenshotBoundaryBytes + 4);
-  if (total > coachLimits.screenshotTotalBytes) return '截图合计不能超过 30 MB';
-  return null;
-}
-
-const mismatchReasons = Object.freeze({
-  title_mismatch: '截图里的聊天对象和当前客户名字不一致',
-  missing_title: '截图里没有识别到聊天对象的名字',
-  ambiguous_name: '有同名客户，需要你确认是这一位',
-});
-
-/**
- * 逐块解析 SSE 文本。块与行、事件之间没有对应关系，跨块的 \r\n 也要正确拼接。
- * 注释行（以冒号开头，如心跳）忽略；同一事件的多行 data 以换行拼接。
- */
-function createSseParser(onEvent) {
-  let buffer = '', event = '', data = [], pendingCr = false;
-  function line(text) {
-    if (text === '') {
-      if (data.length) onEvent({ event: event || 'message', data: data.join('\n') });
-      event = ''; data = [];
-      return;
-    }
-    if (text.startsWith(':')) return;
-    const colon = text.indexOf(':');
-    const field = colon < 0 ? text : text.slice(0, colon);
-    let value = colon < 0 ? '' : text.slice(colon + 1);
-    if (value.startsWith(' ')) value = value.slice(1);
-    if (field === 'event') event = value;
-    else if (field === 'data') data.push(value);
-  }
-  return {
-    feed(chunk) {
-      let text = chunk;
-      if (pendingCr && text.startsWith('\n')) text = text.slice(1);
-      pendingCr = false;
-      buffer += text;
-      let match;
-      while ((match = /\r\n|\r|\n/.exec(buffer))) {
-        if (match[0] === '\r' && match.index === buffer.length - 1) { pendingCr = true; }
-        line(buffer.slice(0, match.index));
-        buffer = buffer.slice(match.index + match[0].length);
-      }
-    },
-    /** 流结束时是否还有未完成的事件（提前断开）。 */
-    pending: () => Boolean(buffer || data.length),
-  };
-}
-
-function createCoachState() {
-  return { status: 'streaming', meta: null, section: null, text: { diagnosis: '', approach: '' }, drafts: [], error: null };
-}
-
-function coachFail(state, code, message) {
-  state.status = 'error';
-  state.error = { code, message: message || (Object.hasOwn(errorMessages, code) ? errorMessages[code] : '生成失败，请重试。') };
-  return state;
-}
-
-/** 把一个 SSE 事件并入军师状态。终态之后的事件忽略。 */
-function applyCoachEvent(state, { event, data }) {
-  if (state.status !== 'streaming') return state;
-  let payload;
-  try { payload = JSON.parse(data); } catch { return coachFail(state, 'AI_OUTPUT_INVALID'); }
-  switch (event) {
-    case 'meta':
-      state.meta = { customerId: payload.customerId, knowledge: Array.isArray(payload.knowledge) ? payload.knowledge : [],
-        evidenceCoverage: payload.evidenceCoverage, knowledgeStatus: payload.knowledgeStatus };
-      return state;
-    case 'section':
-      if (!Object.hasOwn(coachSectionLabels, payload.name)) return coachFail(state, 'AI_OUTPUT_INVALID');
-      state.section = payload.name;
-      return state;
-    case 'delta':
-      if (!state.section || typeof payload.text !== 'string') return coachFail(state, 'AI_OUTPUT_INVALID');
-      state.text[state.section] += payload.text;
-      return state;
-    case 'drafts':
-      if (!Array.isArray(payload.items)) return coachFail(state, 'AI_OUTPUT_INVALID');
-      state.drafts = payload.items.filter(item => typeof item?.text === 'string')
-        .map(item => ({ id: String(item.id), text: item.text, refs: Array.isArray(item.refs) ? item.refs : [] }));
-      return state;
-    case 'done':
-      state.status = 'done';
-      return state;
-    case 'error': {
-      const code = typeof payload.code === 'string' ? payload.code : 'AI_UPSTREAM_ERROR';
-      return coachFail(state, code, Object.hasOwn(errorMessages, code) ? errorMessages[code] : payload.message);
-    }
-    default:
-      return state;
-  }
-}
-
-/** 流读完后收尾：没有收到 done 或 error 的一律视为中断。 */
-function finishCoach(state) {
-  if (state.status === 'streaming') coachFail(state, 'STREAM_INCOMPLETE', '回答中断了，请重新生成。');
-  return state;
-}
-
-/** 前置拒绝（HTTP 错误）在界面上怎么处理：disable 表示该功能当前不可用，retry 表示可以重试。 */
-function coachErrorAction(code) {
-  if (['AI_DISABLED', 'SANDBOX_BLOCKED', 'MOBILE_SCOPE_FORBIDDEN'].includes(code)) return 'disable';
-  if (code === 'CUSTOMER_NOT_FOUND' || code === 'CUSTOMER_ACCESS_REVOKED') return 'missing';
-  if (code === 'BATCH_NOT_CONFIRMED') return 'screenshots';
-  if (code === 'AI_QUOTA_EXCEEDED' || code === 'MODEL_LIMIT') return 'wait';
-  return 'retry';
-}
-
 // 企微侧边栏桥接：加载官方 JS-SDK（全局 ww），用工作台签名注册应用身份，
 // 读取当前聊天的外部联系人，并把草稿发到当前会话。
 // 官方文档：ww.register（98705）、ww.getContext（94326）、ww.getCurExternalContact（100732）、ww.sendChatMessage（100735）。
@@ -2298,7 +2491,12 @@ function sidebarPage({ request, openStream, signal: pageSignal, show, url, custo
       try {
         let result = await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots',
           { method: 'POST', body, signal, timeoutMs: 90000 });
-        if (result.status === 'pending_confirmation') result = await confirmMismatch(result);
+        // 服务端一律先给识别草稿：名字对得上直接入档，对不上才弹窗确认
+        if (result.status === 'pending_confirmation') {
+          result = result.mismatchWarning ? await confirmMismatch(result)
+            : await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots/confirm',
+              { method: 'POST', json: { pendingBatchId: result.pendingBatchId }, signal });
+        }
         if (!result || signal.aborted) return;
         batches.push({ batchId: result.batchId, count: result.insertedCount + result.dedupedCount });
         drawBatches();

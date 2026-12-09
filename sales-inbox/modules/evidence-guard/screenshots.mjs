@@ -3,7 +3,7 @@ import { mkdir, readdir, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/
 import { join } from 'node:path';
 import { MIMEType } from 'node:util';
 import { RequestError } from '../../core/request-error.mjs';
-import { dateInTimezone, instantForDate, validBusinessDate, validClockTime } from '../../business-clock.mjs';
+import { isoTimestamp, screenshotMessageTimes } from './screenshot-time.mjs';
 import { immediate } from '../../store/schema.mjs';
 import { DEFAULT_LIMITS, MOBILE_ERROR_CODES, normalizeBindingId, validWeComId, weComCustomerId } from '../shared/contracts.mjs';
 import { checkEvidenceScope } from './evidence.mjs';
@@ -158,50 +158,54 @@ function createRateCheck(db, rateLimits) {
   };
 }
 
-function approxTimestamp(value, at) {
-  if (typeof value === 'number') return Number.isFinite(+new Date(value)) ? value : at;
-  if (typeof value !== 'string') return at;
-  const text = value.trim();
-  const iso = /^(\d{4}-\d\d-\d\d)T(\d\d:\d\d)(?::([0-5]\d)(?:\.\d+)?)?(Z|[+-]\d\d:\d\d)$/i.exec(text);
-  if (iso && validBusinessDate(iso[1]) && validClockTime(iso[2])) {
-    const parsed = Date.parse(text);
-    return Number.isFinite(parsed) ? parsed : at;
-  }
-  const local = /^(?:(?:(\d{4})-)?(\d\d-\d\d)[ T])?(\d\d:\d\d)(?::([0-5]\d))?$/.exec(text);
-  if (!local || !validClockTime(local[3])) return at;
-  const today = dateInTimezone(at);
-  const date = local[2] ? (local[1] ?? today.slice(0, 4)) + '-' + local[2] : today;
-  if (!validBusinessDate(date)) return at;
-  const parsed = instantForDate(date, local[3]) + Number(local[4] ?? 0) * 1000;
-  return !local[2] && parsed > at ? parsed - day : parsed;
-}
-
 function requireMessages(rows) {
   if (!rows.length) throw new RequestError(422, '截图中未识别到有效聊天消息', { code: 'EMPTY_EXTRACTION' });
   return rows;
 }
 
-function messageRows(messages, context, mediaRefs, at) {
-  if (!Array.isArray(messages)) throw new RequestError(422, '无效的识别消息列表');
-  return requireMessages(messages.filter(message => {
+function messageRows(messages, context, mediaRefs, at, imageCount) {
+  const visible = requireMessages((Array.isArray(messages) ? messages : []).filter(message => {
     const content = message?.content ?? message?.text;
     return content != null && (typeof content !== 'string' || content.trim());
-  })).map((message, index) => {
+  }));
+  const times = screenshotMessageTimes(visible, at);
+  return visible.map((message, index) => {
     const content = message?.content ?? message?.text;
     const direction = message?.direction ?? 'unknown';
-    const occurred = new Date(message?.occurredAt ?? approxTimestamp(message?.approxTime, at));
-    if (typeof content !== 'string' || !Number.isFinite(occurred.getTime()) ||
+    if (typeof content !== 'string' ||
         !['incoming', 'outgoing', 'unknown'].includes(direction) ||
         (message.confidence != null && !Number.isFinite(message.confidence)) ||
         (message.msgType != null && typeof message.msgType !== 'string')) {
       throw new RequestError(422, '识别结果包含无效消息');
     }
     // Only the server supplies identity, batch, media paths and ordering for equal timestamps.
-    const imageIndex = message.imageIndex ?? (mediaRefs.length === 1 ? 0 : null);
+    const candidate = message.imageIndex ?? (imageCount === 1 ? 0 : null);
+    const imageIndex = Number.isInteger(candidate) && candidate >= 0 && candidate < imageCount ? candidate : null;
     return { ...context, id: context.batchId + '-' + String(index).padStart(8, '0'), source: 'screenshot_vlm',
       direction, content, msgType: message.msgType ?? 'text', confidence: message.confidence ?? null,
-      mediaRef: Number.isInteger(imageIndex) ? mediaRefs[imageIndex] ?? null : null,
-      occurredAt: occurred.toISOString(), observedAt: new Date(at).toISOString() };
+      mediaRef: mediaRefs[imageIndex] ?? null,
+      index, imageIndex, ...times[index], observedAt: new Date(at).toISOString() };
+  });
+}
+
+function editedRows(messages, draft, at) {
+  if (!Array.isArray(messages) || messages.length < 1 || messages.length > 200) {
+    throw new RequestError(422, '请确认 1 至 200 条消息');
+  }
+  return messages.map((message, index) => {
+    const content = typeof message?.content === 'string' ? message.content.trim() : '';
+    if (!['incoming', 'outgoing'].includes(message?.direction)) {
+      throw new RequestError(422, '请选择消息方向', { code: 'DIRECTION_REQUIRED' });
+    }
+    const time = isoTimestamp(message.occurredAt);
+    if (!content || [...content].length > 2000 || time === null || time > at + 5 * minute) {
+      throw new RequestError(422, '消息内容或时间无效');
+    }
+    const original = draft[index];
+    return { ...(original ?? draft[0]), index, id: draft[0].batchId + '-' + String(index).padStart(8, '0'),
+      imageIndex: original?.imageIndex ?? null, timeText: original?.timeText ?? null, timeEstimated: false,
+      mediaRef: original?.mediaRef ?? null, msgType: original?.msgType ?? 'text', confidence: original?.confidence ?? null,
+      direction: message.direction, content, occurredAt: new Date(time).toISOString() };
   });
 }
 
@@ -236,7 +240,7 @@ async function ignoreMissing(operation) {
 }
 
 export function createScreenshotService({ db, evidenceStore, parseWithVlm, assertCanWrite, storageDir, limits = DEFAULT_LIMITS,
-  rateLimits = defaultRates, onCommitted, redlineService, onCommitInTx, now = Date.now }) {
+  rateLimits = defaultRates, onCommitted, redlineService, onCommitInTx, queueDossier, now = Date.now }) {
   limits = { ...DEFAULT_LIMITS, ...limits };
   const forbidden = () => new RequestError(403, '无权写入该客户截图', { code: 'FORBIDDEN' });
   if (typeof assertCanWrite !== 'function') throw forbidden();
@@ -285,9 +289,6 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     setImmediate(() => Promise.resolve().then(() => onCommitted({ ...context, insertedIds: result.ids, messages: committedMessages }))
       .catch(error => process.emitWarning(error instanceof Error ? error : String(error))));
   }
-  function committed(batchId, { inserted, deduped }) {
-    return { status: 'committed', batchId, insertedCount: inserted, dedupedCount: deduped };
-  }
 
   async function upload({ customer, files, reviewCustomer, ...identity }) {
     const actor = checkActor(identity);
@@ -314,66 +315,97 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     const context = { tenantKey, corpId, customerId, batchId };
     const mediaRefs = await saveImages(storageDir, batchId, images, at);
     try {
-      const { chatPartnerTitle, messages } = await parseWithVlm({ images, customer });
+      const { chatPartnerTitle, messages } = await parseWithVlm({ images, customer }) ?? {};
       const partnerTitle = typeof chatPartnerTitle === 'string' ? chatPartnerTitle : '';
       const title = normalizeTitle(partnerTitle);
-      const rows = messageRows(messages, { ...context, externalUserid: externalUserid ?? null }, mediaRefs, at);
-      const { result, pending } = immediate(db, () => {
+      const rows = messageRows(messages, { ...context, externalUserid: externalUserid ?? null }, mediaRefs, at, images.length);
+      return immediate(db, () => {
         // 将姓名复核与写入放在同一事务，防止识别期间改名或出现同名卡。
         const { name, remark, ambiguousName, titlesChanged } = reviewCustomer ? reviewCustomer() : initial;
         const matched = [name, remark].some(value => normalizeTitle(value) === title);
         const mismatchReason = ambiguousName === true ? 'ambiguous_name'
           : !title ? 'missing_title' : titlesChanged || !matched ? 'title_mismatch' : null;
         const createdAt = now();
-        if (!mismatchReason) {
-          const authorized = authorize(actor, context, 'screenshot_commit');
-          return { result: commitRows(rows, { ...context, personId, bindingId, ownerId: ownerOf(authorized, customer) }, createdAt) };
-        }
         const authorized = authorize(actor, context, 'screenshot_stage');
         db.prepare(`INSERT INTO pending_screenshot_batches (batch_id, person_id,
             binding_id, tenant_key, corp_id, customer_id, partner_title, customer_name, mismatch_reason,
             payload_json, media_refs_json, created_at, expires_at, owner_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
           .run(batchId, personId, bindingId, tenantKey, corpId, customerId, partnerTitle, name,
-            mismatchReason, JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + 10 * minute, ownerOf(authorized, customer));
-        return { pending: { status: 'pending_confirmation', mismatchWarning: true, code: MOBILE_ERROR_CODES.SCREENSHOT_MISMATCH,
-          pendingBatchId: batchId, partnerTitle, customerName: name, mismatchReason, messages: rows } };
+            mismatchReason ?? '', JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + day, ownerOf(authorized, customer));
+        return { status: 'pending_confirmation', mismatchWarning: Boolean(mismatchReason),
+          ...(mismatchReason && { code: MOBILE_ERROR_CODES.SCREENSHOT_MISMATCH }),
+          pendingBatchId: batchId, expiresAt: new Date(createdAt + day).toISOString(), partnerTitle, customerName: name, mismatchReason,
+          messages: rows.map(({ index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence }) =>
+            ({ index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence })) };
       });
-      if (pending) return pending;
-      notify({ ...context, personId, bindingId }, result, rows);
-      return { ...committed(batchId, result), mismatchWarning: false,
-        messages: rows.map((row, index) => ({ ...row, id: result.evidenceIds[index] })) };
     } catch (error) {
       if (mediaRefs.length) await removeImages(storageDir, 'screenshot-' + batchId, mediaRefs);
       throw error;
     }
   }
 
-  async function confirm({ customerId, pendingBatchId, ...identity }) {
+  function batchContext(customerId, pendingBatchId, identity) {
     const actor = checkActor(identity);
     const { personId, tenantId: tenantKey, corpId, bindingId } = actor;
     const context = { tenantKey, corpId, customerId, batchId: pendingBatchId };
     checkEvidenceScope(tenantKey, corpId, customerId);
     if (typeof pendingBatchId !== 'string') throw new RequestError(400, '缺少待确认批次');
-    const { result, rows } = immediate(db, () => {
-      const batch = db.prepare('SELECT * FROM pending_screenshot_batches WHERE batch_id=?').get(pendingBatchId);
-      if (!batch) throw new RequestError(404, '待确认批次不存在');
-      if (batch.person_id !== personId || batch.binding_id !== bindingId || batch.tenant_key !== tenantKey ||
-          batch.corp_id !== corpId || batch.customer_id !== customerId) {
-        throw new RequestError(403, '无权确认该批次', { code: MOBILE_ERROR_CODES.FORBIDDEN_SCOPE });
+    return { actor, context, personId, bindingId };
+  }
+
+  function pendingFor({ actor, context, personId, bindingId }, action) {
+    const { batchId: pendingBatchId, tenantKey, corpId, customerId } = context;
+    const batch = db.prepare('SELECT * FROM pending_screenshot_batches WHERE batch_id=?').get(pendingBatchId);
+    if (!batch) {
+      const confirmed = db.prepare(`SELECT 1 FROM confirmed_screenshot_batches WHERE batch_id=? AND tenant_id=? AND
+        corp_id=? AND customer_id=? AND person_id=? AND binding_id=?`).get(pendingBatchId, tenantKey, corpId, customerId, personId, bindingId);
+      if (confirmed) {
+        authorize(actor, context, action);
+        throw new RequestError(409, '批次已经确认', { code: MOBILE_ERROR_CODES.ALREADY_RESOLVED });
       }
-      const authorized = authorize(actor, context, 'screenshot_confirm');
-      if (batch.confirmed_at != null) throw new RequestError(409, '批次已经确认', { code: MOBILE_ERROR_CODES.ALREADY_RESOLVED });
-      const at = now();
-      if (batch.expires_at <= at) throw new RequestError(404, '待确认批次已过期');
-      const rows = JSON.parse(batch.payload_json);
+      throw new RequestError(404, '待确认批次不存在');
+    }
+    if (batch.person_id !== personId || batch.binding_id !== bindingId || batch.tenant_key !== tenantKey ||
+        batch.corp_id !== corpId || batch.customer_id !== customerId) {
+      throw new RequestError(403, '无权确认该批次', { code: MOBILE_ERROR_CODES.FORBIDDEN_SCOPE });
+    }
+    const authorized = authorize(actor, context, action);
+    if (batch.confirmed_at != null || (batch.discarding_at != null && action !== 'screenshot_discard')) {
+      throw new RequestError(409, '批次已处理', { code: MOBILE_ERROR_CODES.ALREADY_RESOLVED });
+    }
+    const at = now();
+    if (batch.expires_at <= at) throw new RequestError(404, '待确认批次已过期');
+    return { batch, authorized, at };
+  }
+
+  async function confirm({ customerId, pendingBatchId, messages, ...identity }) {
+    const input = batchContext(customerId, pendingBatchId, identity);
+    const { context, personId, bindingId } = input;
+    const { result, rows } = immediate(db, () => {
+      const { batch, authorized, at } = pendingFor(input, 'screenshot_confirm');
+      const draft = JSON.parse(batch.payload_json);
+      const rows = messages === undefined ? draft : editedRows(messages, draft, at);
       const result = commitRows(rows, { ...context, personId, bindingId, ownerId: ownerOf(authorized, { ownerId: batch.owner_id }) }, at);
+      queueDossier?.(customerId, db);
       const receipt = { batchId: pendingBatchId, evidenceIds: result.evidenceIds, confirmedAt: at };
       db.prepare('UPDATE pending_screenshot_batches SET confirmed_at=?, payload_json=? WHERE batch_id=?')
         .run(at, JSON.stringify(receipt), pendingBatchId);
       return { result, rows };
     });
-    notify({ tenantKey, corpId, customerId, personId, bindingId, batchId: pendingBatchId }, result, rows);
-    return committed(pendingBatchId, result);
+    notify({ ...context, personId, bindingId }, result, rows);
+    return { status: 'committed', batchId: pendingBatchId, insertedCount: result.inserted, dedupedCount: result.deduped, customerId };
+  }
+
+  async function discard({ customerId, pendingBatchId, ...identity }) {
+    const input = batchContext(customerId, pendingBatchId, identity);
+    const refs = immediate(db, () => {
+      const { batch, at } = pendingFor(input, 'screenshot_discard');
+      db.prepare('UPDATE pending_screenshot_batches SET discarding_at=? WHERE batch_id=?').run(at, pendingBatchId);
+      return JSON.parse(batch.media_refs_json);
+    });
+    if (storageDir && refs.length) await removeImages(storageDir, 'screenshot-' + pendingBatchId, refs);
+    db.prepare('DELETE FROM pending_screenshot_batches WHERE batch_id=? AND discarding_at IS NOT NULL').run(pendingBatchId);
+    return { status: 'discarded' };
   }
 
   async function cleanupExpired({ retentionDays = limits.screenshotRetentionDays } = {}) {
@@ -401,5 +433,5 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     }
     return { expiredBatches, removedFiles };
   }
-  return { upload, confirm, cleanupExpired };
+  return { upload, confirm, discard, cleanupExpired };
 }

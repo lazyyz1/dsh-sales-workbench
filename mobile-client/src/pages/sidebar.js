@@ -232,7 +232,12 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       try {
         let result = await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots',
           { method: 'POST', body, signal, timeoutMs: 90000 });
-        if (result.status === 'pending_confirmation') result = await confirmMismatch(result);
+        // 服务端一律先给识别草稿：名字对得上直接入档，对不上才弹窗确认
+        if (result.status === 'pending_confirmation') {
+          result = result.mismatchWarning ? await confirmMismatch(result)
+            : await request('/customers/' + encodeURIComponent(customer.id) + '/screenshots/confirm',
+              { method: 'POST', json: { pendingBatchId: result.pendingBatchId }, signal });
+        }
         if (!result || signal.aborted) return;
         batches.push({ batchId: result.batchId, count: result.insertedCount + result.dedupedCount });
         drawBatches();

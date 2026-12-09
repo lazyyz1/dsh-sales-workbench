@@ -21,6 +21,8 @@ export function customerCard(card) {
   if (card.grade?.decayed) badges.append(element('span', '已降级'));
   if (card.contactRestricted) badges.append(element('span', '限制联系', 'attention'));
   if (card.aiPendingSuggestion) badges.append(element('span', 'AI 建议待确认', 'attention'));
+  // 只是提示：沟通中的重点客户 7 天没上传聊天截图，不拦截任何操作
+  if (card.screenshotUpload?.suggested) badges.append(element('span', '建议上传截图'));
   if (badges.childElementCount) body.append(badges);
   const side = element('div', undefined, 'customer-aside');
   side.append(statusBadge(bucket));

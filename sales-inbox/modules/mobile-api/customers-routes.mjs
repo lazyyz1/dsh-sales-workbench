@@ -58,11 +58,11 @@ function compareKeys(a, b) {
     compare(b[2] ?? -Infinity, a[2] ?? -Infinity) || compare(a[3], b[3]);
 }
 
-export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, deals, checkPromises, now = Date.now }) {
+export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
   const command = createCrmCommand({ storage, deals, now });
-  const card = lead => crmCardView(lead, customerFactsCompact(lead), { now: now() });
+  const card = (lead, at = now(), facts = customerFactsCompact(lead)) => crmCardView(lead, facts, { now: at, lastScreenshotAt: lastScreenshotAt(lead) });
   const registerDeal = createDealRegistration({ storage, command, card, now });
 
   function list(params, identity) {
@@ -83,7 +83,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       if (q && ![lead.name, lead.wecom.name, lead.wecom.remark].some(name => normalize(name).includes(q))) continue;
       if (grade && sabcGradeView(lead.crmV2, instant).grade !== grade) continue;
       const facts = customerFactsCompact(lead);
-      const customer = crmCardView(lead, facts, { now: instant });
+      const customer = card(lead, instant, facts);
       const incoming = Date.parse(facts?.lastIncomingAt);
       cards.push({ customer, actionBucket: customer.actionBucket, key: [bucketOrder.indexOf(customer.actionBucket.bucket),
         customer.actionBucket.dueDate, Number.isFinite(incoming) ? incoming : null, customer.id] });

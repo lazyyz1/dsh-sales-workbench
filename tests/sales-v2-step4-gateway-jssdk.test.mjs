@@ -59,7 +59,7 @@ test('routeFor resolves mobile prefixes and preserves all registered legacy rout
   }
   assert.equal(routeFor(screenshot).bodyLimit, 31457280);
   assert.equal(routeFor(screenshot).contentType, 'multipart/form-data');
-  assert.equal(routeFor(screenshot + '/confirm').bodyLimit, 16384);
+  assert.equal(routeFor(screenshot + '/confirm').bodyLimit, DEFAULT_LIMITS.screenshotConfirmMaxBytes);
   for (const spec of routeSpecs) {
     assert.equal(routeFor(spec.path), spec, spec.path);
     if (spec.kind === 'prefix') assert.equal(routeFor(spec.path + '/example'), spec);

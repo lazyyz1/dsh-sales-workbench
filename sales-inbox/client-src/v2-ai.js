@@ -282,8 +282,9 @@
         try {
           const path = '/customers/' + encodeURIComponent(lead.id) + '/screenshots';
           let result = await v2Request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
+          // 服务端一律先给识别草稿；军师这里不逐条修改，名字对得上就直接入档，对不上才问
           if (result?.status === 'pending_confirmation') {
-            const ok = await askConfirm((mismatchText[result.mismatchReason] || '截图与当前客户需要确认') +
+            const ok = !result.mismatchWarning || await askConfirm((mismatchText[result.mismatchReason] || '截图与当前客户需要确认') +
               '\n截图聊天对象：' + (result.partnerTitle || '未识别') + '\n当前客户：' + (result.customerName || lead.name), '是这位，继续');
             if (!ok || !live()) return setNotice(live() ? { text: '已取消这批截图。' } : null);
             result = await v2Request(path + '/confirm', { method: 'POST', json: { pendingBatchId: result.pendingBatchId }, signal });

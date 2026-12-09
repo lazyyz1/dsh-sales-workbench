@@ -106,7 +106,7 @@ function findCases(cases, messages, followups) {
 
 export function createChatWorkspace({
   folder, archivePath, localChatSources, localWeCom, loadLeads, generate = generateChatWorkspaceAnalysis, loadFeishuReplyKnowledge, findMember,
-  dossierFor, gradeOf, gradeView, unifiedAnalysis, queueAnalysis, generateCaseDraft, getLead = id => loadLeads().find(lead => lead.id === id),
+  screenshotMessages = () => [], dossierFor, gradeOf, gradeView, unifiedAnalysis, queueAnalysis, generateCaseDraft, getLead = id => loadLeads().find(lead => lead.id === id),
 }) {
   mkdirSync(folder, { recursive: true });
   const storage = () => workbenchFor(folder);
@@ -155,15 +155,25 @@ export function createChatWorkspace({
   }
 
   function combinedMessages(lead, bindings, limit, through) {
-    return projectionValue([combinedMessages, lead, ...bindings, limit, through], () => mergeMessages(lead, bindings, limit, through));
+    const shots = screenshotMessages(lead);
+    return projectionValue([combinedMessages, lead, ...bindings, limit, through, shots.length ? shots : null], () => mergeMessages(lead, bindings, limit, through, shots));
   }
 
-  function mergeMessages(lead, bindings, limit, through) {
+  function mergeMessages(lead, bindings, limit, through, shots) {
     const messages = bindings.flatMap(binding => archiveSnapshot(archivePath, binding.chatKey, false, -1).messages);
     const local = localWeCom?.summary(lead, true, -1, true);
     const byId = new Map(messages.map(message => [createHash('sha256').update(message.id).digest('hex'), message]));
     for (const message of local?.messages ?? []) byId.set(message.id, message);
     if (Array.isArray(lead.profile?.chats) && lead.profile.chats.length) mergeLegacyMessages(lead.profile.chats, byId, messages, local?.revisions);
+    if (shots.length) {
+      const existing = new Set([...byId.values()].map(row => messageFingerprint(row.at, row.direction, row.text)));
+      for (const row of shots) {
+        if (!['incoming', 'outgoing'].includes(row.direction)) continue;
+        const key = messageFingerprint(row.at, row.direction, row.text);
+        if (!existing.has(key)) byId.set(row.id, row);
+        existing.add(key);
+      }
+    }
     const rows = [...byId.values()];
     const ordered = (through == null ? rows : rows.filter(row => Date.parse(row.at) <= through)).sort((a, b) => Date.parse(a.at) - Date.parse(b.at));
     return limit < 0 ? ordered : ordered.slice(-limit);
@@ -195,7 +205,8 @@ export function createChatWorkspace({
   }
 
   function readMessages(lead, data = state(), forContext = true, through) {
-    return projectionValue([readMessages, lead, data, forContext, through], () => combinedMessages(lead, bindingsFor(lead, data), -1, through).map(message => ({
+    const rows = combinedMessages(lead, bindingsFor(lead, data), -1, through);
+    return projectionValue([readMessages, rows, forContext], () => rows.map(message => ({
       ...(forContext ? withSpeaker(message) : message), from: message.direction === 'outgoing' ? '我' : '客户',
     })));
   }
@@ -217,11 +228,12 @@ export function createChatWorkspace({
   }
 
   function customerFacts(lead, data = state(), through) {
-    return projectionValue([customerFacts, lead, data, through], () => summarizeMessages(readMessages(lead, data, false, through)));
+    const rows = readMessages(lead, data, false, through);
+    return projectionValue([customerFacts, rows], () => summarizeMessages(rows));
   }
 
   function customerFactsCompact(lead, data = state()) {
-    if (!localWeCom?.latestSummary || lead.profile?.chats?.length || bindingsFor(lead, data).length) {
+    if (!localWeCom?.latestSummary || lead.profile?.chats?.length || bindingsFor(lead, data).length || screenshotMessages(lead).length) {
       const facts = customerFacts(lead, data);
       return { ...facts, version: '', recent: facts.recent.slice(-1) };
     }

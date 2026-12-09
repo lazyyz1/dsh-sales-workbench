@@ -269,6 +269,12 @@
       .sales-native .sales-v2-redline[data-level="P0"] blockquote { border-left-color: var(--red); }
       .sales-native .sales-v2-redline[data-level="P1"] blockquote { border-left-color: var(--orange); }
       .sales-native .sales-v2-editor > strong { font-weight: 500; }
+      .sales-native .sales-shot-import { display: grid; gap: 10px; margin-bottom: 12px; }
+      .sales-native .sales-shot-rows { list-style: none; margin: 0; padding: 0; display: grid; gap: 8px; max-height: 60vh; overflow: auto; }
+      .sales-native .sales-shot-row { display: grid; gap: 4px; padding: 8px; border: 1px solid var(--line); border-radius: 8px; }
+      .sales-native .sales-shot-row[data-missing] { border-color: var(--orange, #ff7d00); }
+      .sales-native .sales-shot-row-head { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+      .sales-native .sales-shot-row textarea { width: 100%; resize: vertical; font: inherit; }
       .sales-native .sales-v2-chip-remove { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 0 0 2px; font: inherit; }
       .sales-native .sales-submit { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
       .sales-native .sales-submit label, .sales-native .sales-submit select { flex: 1; }

@@ -61,7 +61,7 @@ const stale = () => new RequestError(409, '证据已撤销或版本已变化', {
 const forbidden = () => new RequestError(403, '无权处理该红线告警', { code: 'FORBIDDEN_SCOPE' });
 const statuses = { confirm: 'confirmed', dismiss: 'dismissed', remediate: 'remediated' };
 
-export function createRedlineService(db, { evidenceStore, resolveOwnerId, canResolve = canAccessOwner, now = Date.now, onAlertCreated, onAlert = onAlertCreated } = {}) {
+export function createRedlineService(db, { evidenceStore, resolveOwnerId, canResolve = canAccessOwner, now = Date.now, onAlertCreated, onAlert = onAlertCreated, onResolve, afterCommit } = {}) {
   if (typeof evidenceStore?.getActiveEvidenceById !== 'function') throw new TypeError('Redline service requires an active evidence store');
   ensureRedlineSchema(db);
   const byId = db.prepare('SELECT ' + fields + ' FROM redline_alerts WHERE id=?');
@@ -188,7 +188,14 @@ export function createRedlineService(db, { evidenceStore, resolveOwnerId, canRes
         return select.get(tenantKey, alertId);
       };
       // A Feishu click already owns the write transaction for its deduplication receipt.
-      return db.isTransaction ? resolve() : immediate(db, resolve);
+      const outer = db.isTransaction;
+      const resolved = outer ? resolve() : immediate(db, resolve);
+      if (onResolve) {
+        const notify = () => Promise.resolve().then(() => onResolve(resolved)).catch(error => process.emitWarning(error));
+        if (outer) afterCommit(notify);
+        else notify();
+      }
+      return resolved;
     },
   };
 }

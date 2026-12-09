@@ -650,6 +650,8 @@
           meta && h('span', { className: 'sales-row-meta' }, meta)),
         h('span', { className: 'sales-item-side' },
           h('span', { className: 'sales-pill', 'data-tone': state.tone }, state.text),
+          // 只是提示：沟通中的重点客户 7 天没上传聊天截图，不拦截任何操作
+          item.screenshotUpload?.suggested && h('span', { className: 'sales-pill', 'data-tone': 'blue', title: '这位客户沟通较多，近 7 天没有上传聊天截图' }, '建议上传截图'),
           !retiredFirstResponse && item.firstResponse?.state === 'not-tracked' && item.wecom && h('span', null, '首响未纳入统计'),
           !retiredFirstResponse && item.firstResponse?.state === 'replied' && h('span', null, firstResponseStatus(item.firstResponse)),
           item.nextAt ? h('span', null, '下次 ' + item.nextAt.slice(5, 10).replace('-', '/')) :

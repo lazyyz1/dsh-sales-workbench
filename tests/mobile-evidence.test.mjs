@@ -69,6 +69,6 @@ test('加载失败不改变已有记录，可重试；并发调用只发一次�
 
 test('详情页挂了聊天记录面板，展开时才请求', () => {
   const page = readFileSync(new URL('../mobile-client/src/pages/customer.js', import.meta.url), 'utf8');
-  assert.match(page, /if \(wecom\) state\.append\(evidencePanel\(\)\)/);
+  assert.match(page, /const panel = evidencePanel\(\);\s*state\.append\(screenshotImport\(/);
   assert.match(page, /addEventListener\('toggle'[\s\S]*?if \(panel\.open && !evidence\.state\.loaded/);
 });

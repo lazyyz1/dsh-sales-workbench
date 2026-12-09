@@ -15,10 +15,11 @@ function operation(path, method, contentType, bodyLimit) {
 }
 const evidence = operation('customers/:id/evidence', 'GET');
 const upload = operation('customers/:id/screenshots', 'POST', 'multipart/form-data', DEFAULT_LIMITS.screenshotRequestMaxBytes);
-const confirm = operation('customers/:id/screenshots/confirm', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
+const confirm = operation('customers/:id/screenshots/confirm', 'POST', 'application/json', DEFAULT_LIMITS.screenshotConfirmMaxBytes);
+const discard = operation('customers/:id/screenshots/discard', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
 const alerts = operation('redline/alerts', 'GET');
 const resolve = operation('redline/alerts/:id/resolve', 'POST', 'application/json', DEFAULT_LIMITS.customerJsonMaxBytes);
-export const evidenceRouteSpecs = [evidence, upload, confirm, alerts, resolve];
+export const evidenceRouteSpecs = [evidence, upload, confirm, discard, alerts, resolve];
 
 function pageLimit(value) {
   if (value === undefined) return undefined;
@@ -104,10 +105,11 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey })
     }
     parameters(url.searchParams, []);
     mobile.assertCanWrite(db, actor, scope);
-    if (spec === confirm) {
-      const body = await jsonBody(request);
-      fields(body, ['pendingBatchId']);
-      return mobile.screenshot(request, actor, scope, () => screenshots.confirm({ ...actor, customerId, pendingBatchId: body.pendingBatchId }));
+    if (spec === confirm || spec === discard) {
+      const body = await jsonBody(request, spec.bodyLimit);
+      fields(body, spec === confirm ? ['pendingBatchId', 'messages'] : ['pendingBatchId']);
+      const resolveBatch = spec === confirm ? screenshots.confirm : screenshots.discard;
+      return mobile.screenshot(request, actor, scope, () => resolveBatch({ ...actor, ...body, customerId }));
     }
     mobile.requireVlm();
     const files = await parseMultipartImages(request);

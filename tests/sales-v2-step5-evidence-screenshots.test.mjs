@@ -8,7 +8,7 @@ import test from 'node:test';
 import { setImmediate as tick } from 'node:timers/promises';
 import { DEFAULT_LIMITS, MOBILE_ERROR_CODES as codes, computeActionBucket, weComCustomerId } from '../sales-inbox/modules/shared/contracts.mjs';
 import { RequestError } from '../sales-inbox/core/request-error.mjs';
-import { createEvidenceStore, ensureEvidenceSchema } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
+import { createEvidenceStore, ensureEvidenceSchema, lastScreenshotCommit } from '../sales-inbox/modules/evidence-guard/evidence.mjs';
 import { createScreenshotService, detectImageMime, parseMultipartImages } from '../sales-inbox/modules/evidence-guard/screenshots.mjs';
 
 const scope = { tenantKey: 'tenant-a', corpId: 'ww-a', customerId: weComCustomerId('ww-a', 'external-a') };
@@ -26,6 +26,12 @@ const parsed = (title, ...texts) => ({ chatPartnerTitle: title,
 const isError = (status, code) => error =>
   error instanceof RequestError && error.status === status && (!code || error.code === code);
 const tooLarge = isError(413, codes.PAYLOAD_TOO_LARGE);
+
+async function save(service, input = upload) {
+  const draft = await service.upload(input);
+  assert.equal(draft.status, 'pending_confirmation');
+  return service.confirm({ ...actor, bindingId: input.bindingId, pendingBatchId: draft.pendingBatchId });
+}
 
 function fixture(t, options = {}) {
   const db = new DatabaseSync(':memory:');
@@ -163,17 +169,15 @@ test('actual wire bytes including multipart framing allow exactly 30 MiB and rej
 test('overlapping screenshots dedupe by normalized text, direction and customer within the observation window', async t => {
   const batches = [parsed('ＡＮＮＡ　ＣＨＥＮ', '你好', '预算 ３ 万', '下周见'), parsed('张三', '预算3万', ' 下周见 ', '周二联系')];
   const { service, store, clock } = fixture(t, { parseWithVlm: () => batches.shift() });
-  assert.equal((await service.upload(upload)).insertedCount, 3);
-  const next = await service.upload(upload);
-  assert.equal(next.mismatchWarning, false);
+  assert.equal((await save(service)).insertedCount, 3);
+  const next = await save(service);
   assert.equal(next.insertedCount, 1);
   assert.equal(next.dedupedCount, 2);
   assert.deepEqual(store.getConfirmedBatch({ ...actor, batchId: next.batchId }).map(r => r.content), ['预算 ３ 万', '下周见', '周二联系']);
   batches.push(parsed('张三', '预算3万', '周二联系'));
-  const duplicate = await service.upload(upload);
+  const duplicate = await save(service);
   assert.equal(duplicate.insertedCount, 0);
   const ids = batchId => store.getConfirmedBatch({ ...actor, batchId }).map(r => r.id);
-  assert.deepEqual(duplicate.messages.map(row => row.id), ids(duplicate.batchId));
   assert.deepEqual(ids(duplicate.batchId), [ids(next.batchId)[0], ids(next.batchId)[2]]);
   const row = { ...scope, direction: 'incoming', content: '下周见', source: 'screenshot_vlm' };
   const result = store.appendMessages([{ ...row, tenantKey: 'other' }, { ...row, customerId: otherId }, { ...row, direction: 'outgoing' }]);
@@ -217,7 +221,7 @@ test('mismatch, missing title and same-name ambiguity stage evidence and require
   assert.equal(store.listForCustomer(scope).latestActive, null);
   db.exec('DROP TRIGGER fail_confirm');
   const results = await Promise.allSettled([service.confirm(input), service.confirm(input)]);
-  assert.deepEqual(results[0].value, { status: 'committed', insertedCount: 1, dedupedCount: 0, batchId });
+  assert.deepEqual(results[0].value, { status: 'committed', insertedCount: 1, dedupedCount: 0, batchId, customerId: scope.customerId });
   assert.ok(isError(409, codes.ALREADY_RESOLVED)(results[1].reason));
   const receipt = db.prepare('SELECT payload_json FROM pending_screenshot_batches WHERE batch_id=?').get(batchId);
   assert.deepEqual(JSON.parse(receipt.payload_json), { batchId, evidenceIds: store.getConfirmedBatch({ ...actor, batchId }).map(row => row.id),
@@ -237,7 +241,7 @@ test('delayed confirmation dedupes against an intervening upload and reports onl
   const { store, clock, service } = fixture(t, { parseWithVlm: () => batches.shift(), onCommitted: e => events.push(e) });
   const pending = await service.upload(upload);
   clock.at += 1000;
-  await service.upload(upload);
+  await save(service);
   clock.at += 1000;
   const result = await service.confirm({ ...actor, pendingBatchId: pending.pendingBatchId });
   assert.equal(result.insertedCount, 1);
@@ -265,7 +269,7 @@ test('VLM failure releases original files, while a rejected post-commit hook pre
   assert.equal(store.listForCustomer(scope).latestActive, null);
   assert.equal(db.prepare('SELECT count(*) AS n FROM pending_screenshot_batches').get().n, 0);
   fail = false;
-  const saved = await service.upload(upload);
+  const saved = await save(service);
   await tick();
   assert.equal(warnings.mock.callCount(), 1);
   assert.equal(warnings.mock.calls[0].arguments[0].message, 'hook unavailable');
@@ -311,16 +315,16 @@ test('pending expiry, original retention and post-commit callback are independen
       return new Promise(() => {}); // An unfinished consumer cannot keep the upload waiting.
     } });
   const pending = await service.upload(upload);
-  const path = join(storageDir, ...pending.messages[0].mediaRef.split('/'));
-  assert.equal(path, join(storageDir, 'screenshot-' + pending.pendingBatchId, '1.png'));
+  const path = join(storageDir, 'screenshot-' + pending.pendingBatchId, '1.png');
+  assert.equal(Date.parse(pending.expiresAt), epoch + day);
   assert.deepEqual(await readFile(path), png);
-  clock.at += 600_000;
+  clock.at += day;
   await assert.rejects(service.confirm({ ...actor, pendingBatchId: pending.pendingBatchId }), isError(404));
   assert.deepEqual(await service.cleanupExpired(), { expiredBatches: 1, removedFiles: 0 });
   assert.equal(db.prepare('SELECT count(*) AS n FROM pending_screenshot_batches').get().n, 0);
   clock.at = epoch + 29 * day;
   title = '张三';
-  const saved = await service.upload(upload);
+  const saved = await save(service);
   await tick();
   assert.equal(events.length, 1);
   assert.equal(events[0].inTransaction, false);
@@ -331,9 +335,10 @@ test('pending expiry, original retention and post-commit callback are independen
   clock.at = epoch + 30 * day + 1;
   assert.deepEqual(await service.cleanupExpired(), { expiredBatches: 0, removedFiles: 1 });
   await assert.rejects(readFile(path), { code: 'ENOENT' });
-  assert.deepEqual(await readFile(join(storageDir, saved.messages[0].mediaRef)), png);
+  assert.deepEqual(await readFile(join(storageDir, store.getConfirmedBatch({ ...actor, batchId: saved.batchId })[0].mediaRef)), png);
   assert.equal(await readFile(unrelated, 'utf8'), 'keep');
   assert.equal((await service.cleanupExpired({ retentionDays: 0 })).removedFiles, 1);
+  assert.deepEqual(store.getConfirmedBatch({ ...actor, batchId: saved.batchId }).map(row => row.content), ['原始截图']);
 });
 
 test('write authorization sees the normalized binding and current owner inside each transaction', async t => {
@@ -366,7 +371,7 @@ test('write authorization sees the normalized binding and current owner inside e
   assert.equal(db.prepare('SELECT confirmed_at FROM pending_screenshot_batches').get().confirmed_at, null);
   assert.equal(db.prepare('SELECT count(*) AS n FROM confirmed_screenshot_batches').get().n, 0);
   assert.equal(store.listForCustomer(scope).latestActive, null);
-  assert.deepEqual(actions, ['screenshot_commit', 'screenshot_stage', 'screenshot_stage', 'screenshot_confirm']);
+  assert.deepEqual(actions, ['screenshot_stage', 'screenshot_stage', 'screenshot_stage', 'screenshot_confirm']);
 });
 
 test('unbind or transfer while VLM is outstanding rolls back both matched and staged uploads', async t => {
@@ -416,12 +421,15 @@ test('screenshot timestamps use the business day, validate dates and fall back o
     ['01:15', '2026-11-01T01:15:00+08:00'], ['22:45', '2026-10-31T22:45:00+08:00'],
     [123456789, 123456789], ['2026-02-31 01:00', observed], ['未知', observed], ['25:00', observed],
   ];
-  const { service, clock, store } = fixture(t, { parseWithVlm: () => ({ chatPartnerTitle: '张三',
-    messages: samples.map(([approxTime], i) => ({ content: 'msg' + i, approxTime })) }) });
+  let sample;
+  const { service, clock } = fixture(t, { parseWithVlm: () => ({ chatPartnerTitle: '张三',
+    messages: [{ content: 'msg', approxTime: sample }] }) });
   clock.at = Date.parse(observed);
-  const { batchId } = await service.upload(upload);
-  assert.deepEqual(store.getConfirmedBatch({ ...actor, batchId }).map(row => row.occurredAt),
-    samples.map(([, expected]) => new Date(expected).toISOString()));
+  for (const [input, expected] of samples) {
+    sample = input;
+    const { messages } = await service.upload(upload);
+    assert.equal(messages[0].occurredAt, new Date(expected).toISOString());
+  }
 });
 
 test('empty extractions cannot create staged or confirmed receipts', async t => {
@@ -433,7 +441,7 @@ test('empty extractions cannot create staged or confirmed receipts', async t => 
   for (const table of ['confirmed_screenshot_batches', 'pending_screenshot_batches', 'evidence_messages'])
     assert.equal(db.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);
   result = parsed(customer.name, '', '有效消息');
-  assert.equal((await service.upload(upload)).insertedCount, 1);
+  assert.equal((await save(service)).insertedCount, 1);
 });
 
 test('daily image quota survives closing and reopening the database', async () => {
@@ -445,7 +453,7 @@ test('daily image quota survives closing and reopening the database', async () =
       rateLimits: { perDay: 1 }, parseWithVlm() { calls++; return parsed(customer.name, '消息'); } });
   };
   try {
-    assert.equal((await open().upload(upload)).status, 'committed');
+    assert.equal((await open().upload(upload)).status, 'pending_confirmation');
     db.close();
     await assert.rejects(open().upload(upload), { status: 429, code: 'RATE_LIMITED' });
     assert.equal(calls, 1);
@@ -458,7 +466,7 @@ test('revoking either fully overlapping batch preserves evidence until the final
     const { db, store, service } = fixture(t);
     db.exec('DROP INDEX idx_active_screenshot_batches; ALTER TABLE confirmed_screenshot_batches DROP COLUMN revoked_at');
     ensureEvidenceSchema(db);
-    const a = await service.upload(upload), b = await service.upload(upload);
+    const a = await save(service), b = await save(service);
     assert.equal(b.dedupedCount, 1);
     const [first, last] = (ownerFirst ? [a,b] : [b,a]).map(({ batchId }) => ({ ...actor, batchId }));
     const initial = store.getConfirmedBatch(last);
@@ -473,13 +481,13 @@ test('revoking either fully overlapping batch preserves evidence until the final
   }
 });
 
-test('旧回执表可重复升级，自动提交与人工确认写入上传员工和绑定', async t => {
+test('旧回执表可重复升级，匹配和不匹配草稿确认后写入上传员工和绑定', async t => {
   const { db, store, service } = fixture(t);
   db.exec('ALTER TABLE confirmed_screenshot_batches DROP COLUMN person_id');
   db.exec('ALTER TABLE confirmed_screenshot_batches DROP COLUMN binding_id');
   ensureEvidenceSchema(db);
   ensureEvidenceSchema(db);
-  const first = await service.upload(upload);
+  const first = await save(service);
   const pending = await service.upload({ ...upload, customer: { ...customer, ambiguousName: true } });
   const second = await service.confirm({ ...actor, pendingBatchId: pending.pendingBatchId });
   for (const { batchId } of [first, second]) {
@@ -533,7 +541,7 @@ test('receipt migration runs on initialized stores and both commit paths bind th
     ALTER TABLE pending_screenshot_batches DROP COLUMN owner_id`);
   ensureEvidenceSchema(db);
   ensureEvidenceSchema(db);
-  const one = await service.upload({ ...upload, bindingId: 42 });
+  const one = await save(service, { ...upload, bindingId: 42 });
   title = '不同客户';
   const two = await service.upload({ ...upload, personId: 'second', bindingId: ' 43 ' });
   await service.confirm({ ...actor, personId: 'second', bindingId: 43, pendingBatchId: two.pendingBatchId });
@@ -551,4 +559,63 @@ test('receipt migration runs on initialized stores and both commit paths bind th
     assert.equal(store.getConfirmedBatch({ ...key, personId, bindingId }), null);
     assert.equal(store.getConfirmedBatch(key, { allowUnscopedSystem: true }), null);
   }
+});
+
+test('整批编辑逐条校验并按传入顺序保存，保留对应原图和服务端编号', async t => {
+  const storageDir = await mkdtemp(join(tmpdir(), 'edited-shots-'));
+  t.after(() => rm(storageDir, { recursive: true, force: true }));
+  const { service, store } = fixture(t, { storageDir });
+  const draft = await service.upload(upload);
+  const input = { ...actor, pendingBatchId: draft.pendingBatchId };
+  const good = { content: ' 编辑后 ', direction: 'outgoing', occurredAt: new Date(epoch).toISOString() };
+  for (const messages of [null, [], Array(201).fill(good), [{ ...good, content: ' ' }], [{ ...good, content: '人'.repeat(2001) }],
+    [{ ...good, occurredAt: '2026-02-30T10:21:00Z' }], [{ ...good, occurredAt: '10:21' }],
+    [{ ...good, occurredAt: new Date(epoch + 300001).toISOString() }]]) {
+    await assert.rejects(service.confirm({ ...input, messages }), isError(422));
+  }
+  await assert.rejects(service.confirm({ ...input, messages: [{ ...good, direction: 'unknown' }] }), isError(422, 'DIRECTION_REQUIRED'));
+  assert.deepEqual(store.listForCustomer(scope).messages, []);
+  assert.equal(draft.mismatchWarning, false);
+  assert.equal(draft.mismatchReason, null);
+  assert.equal(draft.code, undefined);
+  assert.deepEqual(draft.messages[0], { index: 0, direction: 'incoming', content: '你好', msgType: 'text', imageIndex: 0,
+    occurredAt: good.occurredAt, timeText: null, timeEstimated: true, confidence: null });
+  const additional = Array.from({ length: 199 }, (_, i) => ({ ...good, content: '新增' + i }));
+  additional[0].content = '🟢'.repeat(2000);
+  const result = await service.confirm({ ...input, messages: [{ ...good, id: '外部编号',
+    occurredAt: new Date(epoch + 300000).toISOString() }, ...additional] });
+  const rows = store.getConfirmedBatch({ ...actor, batchId: result.batchId });
+  assert.equal(result.insertedCount, 200);
+  assert.equal(result.customerId, scope.customerId);
+  assert.deepEqual(rows.map(row => row.content), ['编辑后', ...additional.map(m => m.content)]);
+  assert.equal(rows[0].id, result.batchId + '-00000000');
+  assert.equal(rows[0].mediaRef, 'screenshot-' + result.batchId + '/1.png');
+  assert.ok(rows.slice(1).every(row => row.mediaRef === null));
+  await assert.rejects(service.discard(input), isError(409, 'ALREADY_RESOLVED'));
+});
+
+test('丢弃仅允许原销售及绑定，删除草稿和全部原图', async t => {
+  const storageDir = await mkdtemp(join(tmpdir(), 'discard-shots-'));
+  t.after(() => rm(storageDir, { recursive: true, force: true }));
+  const { service, db } = fixture(t, { storageDir });
+  const { pendingBatchId } = await service.upload({ ...upload, files: [png, jpeg] });
+  const input = { ...actor, pendingBatchId };
+  for (const change of [{ customerId: otherId }, { personId: 'other' }, { bindingId: 'other' }]) {
+    await assert.rejects(service.discard({ ...input, ...change }), isError(403));
+  }
+  assert.deepEqual(await service.discard(input), { status: 'discarded' });
+  assert.deepEqual(await readdir(storageDir), []);
+  await assert.rejects(service.confirm(input), isError(404));
+  for (const name of ['pending_screenshot_batches','confirmed_screenshot_batches','evidence_messages'])
+    assert.equal(db.prepare('SELECT count(*) AS n FROM ' + name).get().n, 0);
+});
+
+test('旧回执库在升级前只读提供最近确认时间', t => {
+  const { db } = fixture(t);
+  db.exec('DROP INDEX idx_active_screenshot_batches; ALTER TABLE confirmed_screenshot_batches DROP COLUMN revoked_at');
+  db.prepare(`INSERT INTO confirmed_screenshot_batches(batch_id, tenant_id, corp_id, customer_id, evidence_ids_json, committed_at)
+    VALUES ('old', ?, ?, ?, '[]', ?)`).run(scope.tenantKey, scope.corpId, scope.customerId, epoch);
+  db.exec('PRAGMA query_only=ON');
+  assert.equal(lastScreenshotCommit(db, scope.tenantKey, scope.corpId, scope.customerId), epoch);
+  assert.equal(lastScreenshotCommit(db, 'other', scope.corpId, scope.customerId), null);
 });

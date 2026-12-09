@@ -703,13 +703,14 @@ test('restart drains committed screenshot scans with the owner rechecked at conf
   assert.equal(db.prepare('SELECT owner_id FROM confirmed_screenshot_batches WHERE batch_id=?').get(batch.pendingBatchId).owner_id,
     'confirmed-owner');
   title = customer.name;
-  await upload(); // Fully overlapping receipt produces no new scans.
+  const save = async () => service.confirm({ ...actor, pendingBatchId: (await upload()).pendingBatchId });
+  await save(); // Fully overlapping receipt produces no new scans.
   text = '加我微信';
-  const revoked = await upload();
+  const revoked = await save();
   original.evidenceStore.revokeBatch({ ...scope, batchId: revoked.batchId });
   text = '包过';
-  const missingOwner = await upload();
-  const outgoing = missingOwner.messages.find(row => row.direction === 'outgoing');
+  const missingOwner = await save();
+  const outgoing = original.evidenceStore.getConfirmedBatch({ ...actor, batchId: missingOwner.batchId }).find(row => row.direction === 'outgoing');
   db.prepare("UPDATE redline_pending_scans SET owner_id='' WHERE evidence_id=?").run(outgoing.id);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM redline_pending_scans').get().n, 3);
   assert.equal(db.prepare('SELECT COUNT(*) AS n FROM redline_alerts').get().n, 0);
@@ -785,9 +786,11 @@ test('a failing transactional scan hook rolls back evidence, receipt and queue t
       count++;
       throw new Error('transactional hook failed');
     } });
-  await assert.rejects(service.upload({ ...scope, personId: 'employee', bindingId: 12,
+  const actor = { ...scope, personId: 'employee', bindingId: 12 };
+  const draft = await service.upload({ ...actor,
     customer: { id: scope.customerId, name: '客户', ownerId: 'seller' },
-    files: [Buffer.from('89504e470d0a1a0a', 'hex')] }), /transactional hook failed/);
+    files: [Buffer.from('89504e470d0a1a0a', 'hex')] });
+  await assert.rejects(service.confirm({ ...actor, pendingBatchId: draft.pendingBatchId }), /transactional hook failed/);
   assert.equal(count, 1);
   for (const table of ['redline_pending_scans', 'evidence_messages', 'confirmed_screenshot_batches'])
     assert.equal(db.prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);

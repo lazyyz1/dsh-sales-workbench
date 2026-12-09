@@ -474,7 +474,12 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     onEvidence: (row, db) => localWeCom.queueDossier(row.customerId, db),
   });
   const loadFeishuReplyKnowledge = createFeishuReplyKnowledge(callFeishuCli, env, readProfile, now, feishuTargets);
+  const mobileTenant = () => companyIdentity()?.tenantKey;
+  const mobileEvidence = createMobileEvidence({ storage, folder, tenantKey: mobileTenant, now, screenshotVlm: config.screenshotVlm,
+    mobileAi: config.mobileAi, modelOptions, fetchImpl: rawFetch, ai, sandbox,
+    queueDossier: (id, db) => localWeCom.queueDossier(id, db, true), onRedlineAlert: config.redlineOnAlert, onRedlineResolve: config.redlineOnResolve });
   const chatWorkspace = createChatWorkspace({
+    screenshotMessages: mobileEvidence.screenshotMessages,
     folder,
     archivePath: hostArchiveCollection ? join(archiveHome, 'serverData', 'archive.db') : undefined,
     localChatSources,
@@ -851,7 +856,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       noContactPermission: contactPermissionWarnings(now()),
       collectionEmployees: collectionEmployees(), feishu: await checkFeishu() }),
   });
-  const leadServices = createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig, chatGrading,
+  const leadServices = createLeadServices({ storage, lastScreenshotAt: mobileEvidence.lastScreenshotAt, dossierConfig, localWeCom, accounts, wecomLoginConfig, chatGrading,
     chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
     callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, companyIdentity, followupResponse,
     retired: table => feishuTargets.retired(feishuTargets.table('wecom')?.base || feishuConfig.base, table).status === 'retired',
@@ -864,10 +869,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   firstBackfill.migrate(storage.doc('collector-devices').entries().filter(([, row]) => row.tenant === companyIdentity()?.tenantKey &&
     accounts.directory?.get(row.personId)?.wecomAccounts.some(account => account.userId === row.userId && account.corpId === row.corpId)), id => accounts.directory?.get(id)?.name);
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
-  const mobileTenant = () => companyIdentity()?.tenantKey;
-  const mobileEvidence = createMobileEvidence({ storage, folder, tenantKey: mobileTenant, now, screenshotVlm: config.screenshotVlm,
-    mobileAi: config.mobileAi, modelOptions, fetchImpl: rawFetch, ai, sandbox });
-  const mobileCustomers = createMobileCustomersRoutes({ storage, mobileAuth: mobileLogin.mobileAuth, deals, now,
+  const mobileCustomers = createMobileCustomersRoutes({ storage, lastScreenshotAt: mobileEvidence.lastScreenshotAt, mobileAuth: mobileLogin.mobileAuth, deals, now,
     customerFactsCompact: chatWorkspace.customerFactsCompact, checkPromises: config.checkPromises ?? checkPromisesFromRedlines });
   const resolveMobileActor = config.resolveMobileActor ?? (request => mobileLogin.mobileAuth(request, { sessionKind: 'boss_feishu' }).actor);
   const journal = config.createWorkJournal?.({ storage, accounts, feishuLogin, companyIdentity, officeConfig: config.office,
@@ -1184,7 +1186,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     ...(capabilities.wecomApiSync === 'legacy-worker' && intakeEnabled() ? [
       ['wecom-sync', 15000, () => intakeEnabled() && daemon.ensure(), '企微同步器启动失败'],
     ] : []),
-    ...(!portraitAcceptance ? [['screenshot-cleanup', 60 * 60_000, mobileEvidence.cleanup, '过期截图清理失败', { unref: true }]] : []),
+    ...(!portraitAcceptance ? [['redline-scan', 5 * 60_000, () => mobileEvidence.services().redline.drainPendingScans(), '截图红线扫描失败', { unref: true }],
+      ['screenshot-cleanup', 60 * 60_000, mobileEvidence.cleanup, '过期截图清理失败', { unref: true }]] : []),
   ], { clock, logger, stallWarnMs: clock === globalThis ? 1500 : 0 });
   let active = false;
   let release;
@@ -1213,8 +1216,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     recordings.resume();
     daemon.start();
     scheduler.start();
-    if (config.alertDeliveryServices?.length) alertDelivery = startAlertDeliveryLoop({
-      services: config.alertDeliveryServices, intervalMs: config.alertDeliveryIntervalMs, clock, now,
+    const services = [...(config.alertDeliveryServices ?? [])];
+    if (config.redlineOnAlert) services.push({ retryPendingAlerts: mobileEvidence.services().redline.retryPendingAlerts });
+    if (services.length) alertDelivery = startAlertDeliveryLoop({
+      services, intervalMs: config.alertDeliveryIntervalMs, clock, now,
       onError: error => logger.error('[sales-inbox] 告警重试失败', error),
     });
     active = true;

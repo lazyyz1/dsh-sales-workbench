@@ -10,12 +10,13 @@ import { RequestError } from './request-error.mjs';
 import { canReadOwner } from './authorization.mjs';
 import { isRetired } from '../retired-tables.mjs';
 import { purchasePlanApplies } from '../purchase-grading.mjs';
+import { screenshotUploadStatus } from '../modules/crm-v2/view.mjs';
 import { customerTransfers } from '../customer-transfers.mjs';
 import { projectionValue } from '../store/projection.mjs';
 import { handoffCustomer, transferCustomerBatch } from './customer-handoff.mjs';
 
 export function createLeadServices({ storage, dossierConfig, localWeCom, accounts, wecomLoginConfig, chatGrading,
-  chatWorkspace, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
+  chatWorkspace, lastScreenshotAt = () => null, autoGradeEnabled, gradeSuggestions, masterConfigured, originalCustomers, dossiers, customerMaster,
   callFeishu, wecomReportTable, readSyncConfig, readOnlyResponse, onIntake, firstResponse, followupResponse, companyIdentity,
   aiTableOnly = () => false, ensureAiRow, uploadNewCustomer = id => customerMaster.upload(id),
   autoPublish = () => true, portraitCard = () => null, followStatusOf = null,
@@ -155,7 +156,7 @@ export function createLeadServices({ storage, dossierConfig, localWeCom, account
     const customer = salesCustomerCard(lead, facts, actor);
     let headline = '';
     try { headline = customer ? portraitCard(lead)?.headline || '' : ''; } catch { headline = ''; }
-    const card = customer && { ...customer, firstResponse: response, ...(headline && { headline }),
+    const card = customer && { ...customer, screenshotUpload: screenshotUploadStatus(lead, lastScreenshotAt(lead), now()), firstResponse: response, ...(headline && { headline }),
       transfers: customerTransfers(lead) };
     if (!card) return card;
     if (compact) {

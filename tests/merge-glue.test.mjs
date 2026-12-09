@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict';
-import { existsSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { DatabaseSync } from 'node:sqlite';
 import test from 'node:test';
 import { createBossBoardPluginService } from '../boss-board/index.js';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
+import { withReadProjection } from '../sales-inbox/store/projection.mjs';
 import { routeFor } from '../sales-inbox/core/routes.mjs';
 import { legacyToCrmV2 } from '../sales-inbox/modules/crm-v2/legacy-mapping.mjs';
 import { createAccountHealthMonitor } from '../sales-inbox/modules/evidence-guard/account-health.mjs';
@@ -453,7 +454,7 @@ test('证据分页使用主库；客户转交、跨租户或跨主体均返回�
   }
 });
 
-test('截图模型缺失与大小限制在发起模型调用前返回，确认 JSON 限 16 KiB', async t => {
+test('截图模型缺失与大小限制在发起模型调用前返回，确认 JSON 限 5 MiB', async t => {
   const f = fixture(t, { mobileAi: { enabled: true } });
   f.bind();
   const token = await f.token();
@@ -467,7 +468,7 @@ test('截图模型缺失与大小限制在发起模型调用前返回，确认 J
   const options = { token: await configured.token() };
   const url = evidenceCustomer(configured).path + '/screenshots';
   for (const [endpoint, body] of [[url, images(10)], [url, images(1, 10 * 1024 ** 2 + 1)],
-    [url + '/confirm', { pendingBatchId: 'x'.repeat(16384) }]]) {
+    [url + '/confirm', { pendingBatchId: 'x'.repeat(5 * 1024 * 1024) }]]) {
     const res = await configured.http(endpoint, { ...options, body });
     assert.equal(res.status, 413);
     assert.equal((await res.json()).code, 'BODY_TOO_LARGE');
@@ -498,7 +499,7 @@ test('截图复用当前 DeepSeek 模型或单独指定模型，只扣全局额�
     };
     const first = await upload();
     assert.equal(first.status, 200);
-    assert.equal((await first.json()).status, 'committed');
+    assert.equal((await first.json()).status, 'pending_confirmation');
     const limited = await upload();
     assert.equal(limited.status, 429);
     assert.equal((await limited.json()).code, 'MODEL_LIMIT');
@@ -560,7 +561,8 @@ test('截图按企业、租户和主客户标题复核，不读取完整客户�
     const response = await f.http(path + '/screenshots', { token, body: images() });
     assert.equal(response.status, 200, label);
     const result = await response.json();
-    assert.equal(result.status, ambiguous ? 'pending_confirmation' : 'committed', label);
+    assert.equal(result.status, 'pending_confirmation', label);
+    assert.equal(result.mismatchWarning, ambiguous, label);
     if (ambiguous) assert.equal(result.mismatchReason, 'ambiguous_name', label);
   }
   assert.equal(list.mock.callCount(), 0);
@@ -729,4 +731,152 @@ test('服务重复启动仅登记一次截图清理，计时器 unref 并在停�
   assert.equal(handles.length, 1);
   await f.core.stop();
   assert.equal(timers.has(handles[0]), false);
+});
+
+test('确认截图刷新旧工作区、档案队列、飞书文字时间线及两端客户卡', async t => {
+  const f = fixture(t, { screenshotVlm, mobileAi: { enabled: true } });
+  f.bind();
+  const token = await f.token();
+  const { id, path } = evidenceCustomer(f);
+  f.storage.updateCustomer(id, row => ({ ...row, crmV2: { ...row.crmV2, stage: 'contacting' } }));
+  const login = f.accounts.loginCompanyFeishu({ appId, tenantKey, openId: 'ou_merge', userId: 'employee' }, { tenantKey }, true);
+  const cookie = login.headers.get('set-cookie').split(';')[0];
+  const workspace = async () => {
+    const request = new Request(origin + '/api/sales/chat-workspace?mode=single&lead=' + id);
+    const result = await f.core.routes.get('/api/sales/chat-workspace')(request);
+    assert.equal(result.status, 200);
+    return (await result.json()).active.messages;
+  };
+  const cards = async expected => {
+    const mobile = await (await f.http(path, { token })).json();
+    const list = await (await f.http(api + '/customers', { token })).json();
+    const pc = await (await f.http('/sales/team-api/customers?view=list', { cookie })).json();
+    for (const card of [mobile.customer, list.items.find(c => c.id === id), pc.leads.find(c => c.id === id),
+      (await (await f.http('/sales/team-api/customers?view=detail&id=' + id, { cookie })).json()).lead]) {
+      assert.deepEqual(card.screenshotUpload, expected);
+    }
+  };
+  await cards({ suggested: true, lastUploadedAt: null });
+  f.network['/v1/chat/completions'] = () => Response.json({ choices: [{ message: { content: JSON.stringify({
+    chatPartnerTitle: '张老师', messages: [{ direction: 'incoming', content: '想了解课程', timeText: '昨天 10:21' },
+      { direction: 'unknown', content: '方向不明' }] }) } }] });
+  const upload = async () => (await f.http(path + '/screenshots', { token, body: images() })).json();
+  const draft = await upload();
+  const discarded = await f.http(path + '/screenshots/discard', { token, body: { pendingBatchId: draft.pendingBatchId } });
+  assert.deepEqual(await discarded.json(), { status: 'discarded' });
+  const { pendingBatchId } = await upload();
+  await withReadProjection(async () => {
+    assert.deepEqual(await workspace(), []);
+    const result = await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId } });
+    assert.deepEqual(await result.json(), { status: 'committed', batchId: pendingBatchId, insertedCount: 2, dedupedCount: 0, customerId: id });
+    assert.deepEqual(await workspace(), [{ id: 'shot-' + pendingBatchId + '-00000000', at: '2026-12-08T02:21:00.000Z',
+      direction: 'incoming', text: '想了解课程', source: '截图', type: 'text' }]);
+  });
+  const db = f.storage.open();
+  assert.ok(db.prepare('SELECT generation FROM customer_dossier_jobs WHERE lead=?').get(id).generation > 0);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM evidence_messages WHERE direction='unknown'").get().n, 1);
+  const task = f.core.followup.requestTask(id, f.person.id);
+  const handle = f.core.followup.claim(task.id);
+  const sources = f.core.followup.service.context(handle, {}).units.flatMap(unit => unit.sources);
+  assert.deepEqual(sources.map(s => [s.source, s.from, s.text]), [['截图', '客户', '想了解课程']]);
+  assert.ok(sources.every(s => !Object.hasOwn(s, 'mediaRef')));
+  await cards({ suggested: false, lastUploadedAt: new Date(f.now()).toISOString() });
+  createEvidenceStore(db).revokeBatch({ tenantKey, corpId, customerId: id, batchId: pendingBatchId });
+  assert.deepEqual(await workspace(), []);
+  await cards({ suggested: true, lastUploadedAt: null });
+});
+
+test('识图未配置、上游错误、超时、非 JSON、空消息均清除原图且无草稿证据', async t => {
+  for (const [code, status, mode] of [
+    ['VLM_UNCONFIGURED',503,'missing'], ['VLM_UPSTREAM_ERROR',502,'upstream'], ['VLM_TIMEOUT',504,'timeout'],
+    ['EMPTY_EXTRACTION',422,'malformed'], ['EMPTY_EXTRACTION',422,'empty'],
+  ]) {
+    const f = fixture(t, { screenshotVlm: mode === 'missing' ? undefined : screenshotVlm, mobileAi: { enabled: true } });
+    f.bind();
+    const { path } = evidenceCustomer(f);
+    const token = await f.token();
+    let timer;
+    if (mode === 'timeout') {
+      const timeout = AbortSignal.timeout.bind(AbortSignal);
+      timer = t.mock.method(AbortSignal, 'timeout', ms => timeout(ms === 60000 ? 1 : ms));
+    }
+    f.network['/v1/chat/completions'] = (_, { signal }) => {
+      if (mode === 'upstream') return new Response('', { status: 502 });
+      if (mode === 'timeout') return new Promise((_, reject) => {
+        const hold = setTimeout(() => reject(new Error('deadline not applied')), 1000);
+        signal.addEventListener('abort', () => { clearTimeout(hold); reject(signal.reason); }, { once: true });
+      });
+      return Response.json({ choices: [{ message: { content: mode === 'empty' ? '{"messages":[]}' : '无法辨认' } }] });
+    };
+    let result;
+    try { result = await f.http(path + '/screenshots', { token, body: images() }); }
+    finally { timer?.mock.restore(); }
+    assert.equal(result.status, status, mode);
+    assert.equal((await result.json()).code, code);
+    const directory = join(f.folder, 'sales-screenshots');
+    assert.deepEqual(existsSync(directory) ? readdirSync(directory) : [], []);
+    for (const table of ['evidence_messages','confirmed_screenshot_batches','pending_screenshot_batches']) {
+      assert.equal(f.storage.open().prepare('SELECT count(*) AS n FROM ' + table).get().n, 0);
+    }
+  }
+});
+
+test('五分钟扫描与投递重试从主库恢复，处置回调只在成功提交后执行', async t => {
+  const timers = new Map(), sent = [], resolved = [];
+  const f = fixture(t, { screenshotVlm, mobileAi: { enabled: true }, alertDeliveryIntervalMs: 12345,
+    redlineOnAlert(row) { sent.push(row.id); if (sent.length === 1) throw Error('暂时失败'); return 'sent-card'; },
+    redlineOnResolve(row) { resolved.push([row.status, f.storage.open().isTransaction]); },
+  }, { setInterval(fn, interval) { timers.set(interval, fn); return { unref() {} }; }, clearInterval() {} });
+  f.bind();
+  const { path } = evidenceCustomer(f);
+  const token = await f.token();
+  await f.core.start();
+  await new Promise(setImmediate);
+  f.network['/v1/chat/completions'] = () => Response.json({ choices: [{ message: { content:
+    '{"chatPartnerTitle":"张老师","messages":[{"direction":"outgoing","content":"保证通过"}]}' } }] });
+  const draft = await (await f.http(path + '/screenshots', { token, body: images() })).json();
+  const deferred = t.mock.method(globalThis, 'setImmediate', () => {});
+  try {
+    assert.equal((await f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId: draft.pendingBatchId } })).status, 200);
+  } finally { deferred.mock.restore(); }
+  assert.deepEqual(sent, []);
+  timers.get(300000)();
+  await new Promise(setImmediate);
+  const alert = () => f.storage.open().prepare('SELECT * FROM redline_alerts').get();
+  assert.equal(alert().delivery_status, 'failed');
+  f.advance(30001);
+  timers.get(12345)();
+  await new Promise(setImmediate);
+  assert.deepEqual(sent, [alert().id, alert().id]);
+  assert.equal(alert().delivery_message_id, 'sent-card');
+  const boss = await f.token('boss_feishu');
+  const resolve = () => f.http(api + '/redline/alerts/' + alert().id + '/resolve', { token: boss,
+    body: { expectedVersion: 1, expectedEvidenceVersion: 1, action: 'confirm' } });
+  assert.equal((await resolve()).status, 200);
+  assert.equal((await resolve()).status, 409);
+  assert.deepEqual(resolved, [['confirmed', false]]);
+});
+
+test('确认路由接收超过旧上限的预览修改，与本地同指纹消息只合并一次', async t => {
+  const f = fixture(t, { screenshotVlm, mobileAi: { enabled: true } });
+  f.bind();
+  const token = await f.token();
+  const { id, path } = evidenceCustomer(f);
+  f.network['/v1/chat/completions'] = () => Response.json({ choices: [{ message: { content: '{"messages":[{"content":"草稿"}]}' } }] });
+  const { pendingBatchId } = await (await f.http(path + '/screenshots', { token, body: images() })).json();
+  const occurredAt = new Date(f.now()).toISOString();
+  const messages = Array.from({ length: 10 }, (_, i) => ({ direction: 'incoming', content: i + '字'.repeat(1000), occurredAt }));
+  messages[0].content = '已有记录';
+  const confirm = body => f.http(path + '/screenshots/confirm', { token, body: { pendingBatchId, messages: body } });
+  assert.equal((await (await confirm([{ ...messages[0], direction: 'unknown' }])).json()).code, 'DIRECTION_REQUIRED');
+  const result = await confirm(messages);
+  assert.equal(result.status, 200);
+  assert.equal((await result.json()).insertedCount, messages.length);
+  f.storage.open().prepare('INSERT INTO local_chat_messages (owner,lead,id,sent_at,direction,body) VALUES (?,?,?,?,?,?)')
+    .run(f.person.id, id, 'existing', occurredAt, 'incoming', messages[0].content);
+  const request = new Request(origin + '/api/sales/chat-workspace?mode=single&lead=' + id);
+  const view = await (await f.core.routes.get('/api/sales/chat-workspace')(request)).json();
+  assert.equal(view.active.messages.length, messages.length);
+  assert.equal(view.active.messages.filter(m => m.text === '已有记录').length, 1);
+  assert.equal(view.active.messages.filter(m => m.source === '截图').length, 9);
 });

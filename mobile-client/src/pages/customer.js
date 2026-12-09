@@ -4,6 +4,7 @@ import { createEvidenceList, evidenceCoverageText, evidenceSide, evidenceSourceL
 import { actionButton, actionLink, detailRow, element, emptyState, loading, pageBack, toast } from '../ui.js';
 import { homePath } from '../router.js';
 import { customerEditor, editorTitles } from './customer-forms.js';
+import { screenshotImport } from './screenshot-import.js';
 
 const eventNames = { import: '客户入池', follow: '跟进记录', grade: '评级调整', 'queue-status': '跟进状态变更',
   handoff: '客户转交', assign: '客户分配', stage: '阶段变更', deal: '成交登记', note: '客户备注',
@@ -247,12 +248,21 @@ export function customerPage({ id, request, signal: pageSignal, show, back, pers
     const meta = [detailFieldText('source', customer.source), '入池 ' + detailFieldText('enteredAt', customer.enteredAt)];
     if (person?.id && customer.ownerId === person.id) meta.push('负责人 ' + (person.name || '我'));
     state.append(listButton(), title, element('p', meta.join(' · '), 'detail-meta'));
-    if (evidenceCoverage === 'none') state.append(element('p', '暂无聊天记录，判断仅供参考', 'coverage'));
+    if (evidenceCoverage === 'none') state.append(element('p', '还没有聊天记录，判断仅供参考。沟通多的客户可以在「聊天记录」里上传截图。', 'coverage'));
     if (customer.aiPendingSuggestion) state.append(suggestionCard(customer.aiPendingSuggestion));
     // 非企微客户没有会话存档：不显示聊天记录；问军师仍可用（只能粘贴聊天，不能上传截图）。
     const wecom = hasWeComEvidence(id);
     state.append(statusCard(customer), customerTimeline(customer.events || []));
-    if (wecom) state.append(evidencePanel());
+    if (wecom) {
+      // 聊天记录只来自销售上传的截图：上传入口放在面板外，折叠时也看得到；保存后展开并从头重读
+      const panel = evidencePanel();
+      state.append(screenshotImport({ request, customerId: id, customerName: customer.name, signal, onSaved() {
+        evidence.reset();
+        evidenceOpen = true;
+        panel.open = true;
+        void loadEvidence();
+      } }), panel);
+    }
     const menu = element('details', undefined, 'customer-actions');
     menu.append(element('summary', '客户操作', 'action'));
     const group = element('div', undefined, 'operation-grid');

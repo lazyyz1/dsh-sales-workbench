@@ -70,6 +70,12 @@
 			}
 			import sales_gateway
 		}
+		handle /sales/m-api/customers/*/screenshots/confirm {
+			request_body {
+				max_size 5242880
+			}
+			import sales_gateway
+		}
 		@wecom_callback path /sales/callback/wecom /sales/callback/wecom/*
 		handle @wecom_callback {
 			request_body {
