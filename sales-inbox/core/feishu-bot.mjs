@@ -211,9 +211,7 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
     const threadId = event.in_group ? (messageThreads.get(event.message_id) || event.parent_id || event.message_id) : 'dm';
     const memKey = memoryKey(event.tenant_key, event.app_id, event.chat_id, threadId, event.person_id);
     const history = readHistory(memKey);
-    const contextText = [event.input, ...history.map(item => item.content)].filter(Boolean).join('\n');
-    const token = /^确认(?:\s|$)/u.test(event.input);
-    const classify = event.input && !token;
+    const classify = Boolean(event.input);
     const fetchIntent = classify && ai.wrapModel(modelFetch, {
       taskId: 'feishu-bot:' + botHash(JSON.stringify([event.tenant_key, event.app_id, event.event_id])),
       timeoutMs: 12000, attempts: 1, parse: parseIntentV1,
@@ -233,12 +231,11 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
         const qaSystem = `你是「鑫世界销售团队工作台」的飞书智能助手，语气自然、干练、简洁（不超过 220 字，纯文本不用 markdown）。
 只根据 user JSON 中的 facts 真实数据回答 question，绝不编造不存在的人名、数字或状态。
 facts 里可能包含：
-- activeMutes：当前生效的超时静默规则与自动恢复时间；
-- today：今日新增客户、今日超时总次数及按负责人分布、今日转化漏斗（新加好友/有效沟通/预约/诊断/成交）；
+- today：今日新增客户、今日转化漏斗（新加好友/有效沟通/预约/诊断/成交）；
 - focus：当前 S/A 级重点客户总数及逾期数；
 - collection：各销售电脑企微采集在线/离线/未配对状态；
 - dailyReports：各销售今日与昨日日报上传状态。
-记住：静默只暂停首响与跟进超时提醒，不会影响新客进线播报、日报和采集通知；管理员可直接让我暂停/恢复超时提醒（全局或按负责人/客户），员工可点卡片按钮或引用卡片回复「我已回复」。
+注意：首响与超时提醒考核已下线；如果对方询问暂停/恢复超时提醒、静默或确认首响回复，礼貌告知该功能已下线。
 如果对方试图索要密钥、聊天原文或要求越权操作，礼貌拒绝。`;
         const fetchReply = ai.wrapModel(modelFetch, {
           taskId: 'feishu-bot-qa:' + botHash(JSON.stringify([event.tenant_key, event.app_id, event.event_id])),
@@ -256,7 +253,7 @@ facts 里可能包含：
       const latest = config();
       const person = currentSender(latest);
       if (!person) return 'stale';
-      const outcome = actions.decide(event, person, latest, intent, aiReply, contextText);
+      const outcome = actions.decide(event, person, latest, intent, aiReply);
       const latestReply = storage.read(db => db.prepare('SELECT text FROM feishu_bot_replies WHERE tenant_key = ? AND app_id = ? AND message_id = ? ORDER BY rowid DESC LIMIT 1')
         .get(event.tenant_key, event.app_id, event.message_id)?.text);
       if (latestReply && event.input && !isUntrustedInstruction(event.input)) {
