@@ -23,8 +23,9 @@ export function acquireSchedulerLease(folder) {
   };
 }
 
-export function createScheduler(tasks, { clock = globalThis, logger = console } = {}) {
+export function createScheduler(tasks, { clock = globalThis, logger = console, stallWarnMs = 0, now = Date.now } = {}) {
   const timers = new Map();
+  let stallWatch;
   const inFlight = new Set();
   const runningTasks = new Set();
   let running = false;
@@ -49,6 +50,19 @@ export function createScheduler(tasks, { clock = globalThis, logger = console } 
       if (options?.unref) timer?.unref?.();
       timers.set(name, timer);
     }
+    if (stallWarnMs > 0) {
+      // 主线程被同步任务占住时，网关的会话校验会超时；记下卡顿时长和当时在跑的任务，便于定位。
+      const step = 500;
+      let expected = now() + step;
+      stallWatch = clock.setInterval(() => {
+        const late = now() - expected;
+        expected = now() + step;
+        if (late >= stallWarnMs) {
+          logger.warn('[sales-inbox] 主线程卡顿', late + 'ms', '运行中任务:', [...runningTasks].join(',') || '无');
+        }
+      }, step);
+      stallWatch?.unref?.();
+    }
   }
 
   function stop() {
@@ -56,6 +70,8 @@ export function createScheduler(tasks, { clock = globalThis, logger = console } 
     running = false;
     for (const timer of timers.values()) clock.clearInterval(timer);
     timers.clear();
+    if (stallWatch) clock.clearInterval(stallWatch);
+    stallWatch = undefined;
     stopping = Promise.allSettled(inFlight).finally(() => { stopping = undefined; });
     return stopping;
   }

@@ -1185,7 +1185,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       ['wecom-sync', 15000, () => intakeEnabled() && daemon.ensure(), '企微同步器启动失败'],
     ] : []),
     ...(!portraitAcceptance ? [['screenshot-cleanup', 60 * 60_000, mobileEvidence.cleanup, '过期截图清理失败', { unref: true }]] : []),
-  ], { clock, logger });
+  ], { clock, logger, stallWarnMs: clock === globalThis ? 1500 : 0 });
   let active = false;
   let release;
   let startup;

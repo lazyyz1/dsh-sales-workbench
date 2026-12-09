@@ -451,3 +451,58 @@ test('岗位卡按既有角色或显式人员授权，空岗位、停用和即�
   assert.ok(officePlugins.every(p => p.entry !== undefined && Array.isArray(p.offboard) && Array.isArray(p.roles)));
   assert.ok(!allowedPlugins({ finance: 'admin' }).length);
 });
+
+test('核心短暂卡顿时沿用最近一次有效会话，明确失效、超出宽限或退出后仍要求重新登录', async t => {
+  let mode = 'ok';
+  let clockMs = 1_000_000;
+  const upstream = http.createServer((req, res) => {
+    res.setHeader('content-type', 'application/json');
+    if (req.url === '/internal/office-session') {
+      if (mode === 'busy') { res.statusCode = 503; return res.end('{}'); }
+      if (mode === 'gone') { res.statusCode = 401; return res.end('{}'); }
+      return res.end(JSON.stringify({ personId: 'P-sales', pluginRoles: { sales: 'sales' } }));
+    }
+    if (req.url === '/office-api/logout') res.setHeader('set-cookie', 'sales_workbench=; Path=/; Max-Age=0');
+    res.end('{}');
+  });
+  const port = await listen(upstream);
+  const fetchImpl = async (url, init) => {
+    if (mode === 'hang' && String(url).endsWith('/internal/office-session')) {
+      throw new DOMException('The operation was aborted due to timeout', 'TimeoutError');
+    }
+    return fetch(url, init);
+  };
+  const gateway = createOfficeGateway({ coreUrl: `http://127.0.0.1:${port}`, coreProxyToken: 'proxy-secret',
+    publicHost: 'office.example.org', fetchImpl, now: () => clockMs, sessionGraceMs: 60_000,
+    logger: { warn() {}, log() {}, error() {} },
+    pool: { ensure: async () => ({ port, authCookie: 'dsh-auth-mock=internal' }) } });
+  const base = 'http://127.0.0.1:' + await listen(gateway);
+  t.after(() => Promise.all([close(upstream), close(gateway)]));
+  const status = async (cookie = 'sales_workbench=sales') =>
+    (await fetch(base + '/sales/team-api/customers?view=bootstrap', { headers: { cookie, 'sec-fetch-dest': 'empty' } })).status;
+
+  assert.equal(await status(), 200);
+  for (const failure of ['hang', 'busy']) {
+    mode = failure;
+    assert.equal(await status(), 200, failure + ' 时不应把已登录员工踢出');
+  }
+  assert.equal(await status('sales_workbench=stranger'), 401, '没有成功记录的会话不能借宽限放行');
+  clockMs += 61_000;
+  mode = 'hang';
+  assert.equal(await status(), 401, '超出宽限时间后不再沿用');
+
+  mode = 'ok';
+  assert.equal(await status(), 200);
+  mode = 'gone';
+  assert.equal(await status(), 401);
+  mode = 'hang';
+  assert.equal(await status(), 401, '核心明确判定失效后不能被宽限复活');
+
+  mode = 'ok';
+  assert.equal(await status(), 200);
+  const logout = await fetch(base + '/office-api/logout', { method: 'POST',
+    headers: { cookie: 'sales_workbench=sales', origin: 'https://office.example.org' } });
+  assert.equal(logout.status, 200);
+  mode = 'hang';
+  assert.equal(await status(), 401, '退出后不能被宽限复活');
+});

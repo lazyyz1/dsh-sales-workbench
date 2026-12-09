@@ -501,6 +501,8 @@ export function createOfficeGateway({
   fetchImpl = fetch,
   logger = console,
   sessionCheckIntervalMs = 3000,
+  sessionGraceMs = 10 * 60_000,
+  now = Date.now,
 }) {
   const coreParsed = coreUrl && new URL(coreUrl);
   const officeOrigin = readOfficeOrigin(officePublicOrigin);
@@ -509,11 +511,30 @@ export function createOfficeGateway({
   const hrSigner = createHrSigner();
 
   const sessionChecks = new Map();
+  // 核心短暂无响应时沿用最近一次确认有效的会话，避免把正在使用的员工踢回登录页。
+  // 只有核心明确答复会话无效（401/403 或身份不合规）才视为未登录；退出时立即清除。
+  const lastGoodSessions = new Map();
+  const employeeToken = rawCookie => cookieValue(rawCookie, 'sales_workbench');
+  function forgetSession(rawCookie) {
+    const token = employeeToken(rawCookie);
+    if (token) lastGoodSessions.delete(token);
+  }
   function verifySession(rawCookie) {
-    const employeeToken = cookieValue(rawCookie, 'sales_workbench');
-    if (!employeeToken) return null;
+    const token = employeeToken(rawCookie);
+    if (!token) return null;
     if (!sessionChecks.has(rawCookie)) {
-      sessionChecks.set(rawCookie, checkCoreSession(rawCookie).finally(() => sessionChecks.delete(rawCookie)));
+      sessionChecks.set(rawCookie, checkCoreSession(rawCookie).then(result => {
+        if (result.status === 'ok') {
+          lastGoodSessions.delete(token);
+          lastGoodSessions.set(token, { data: result.data, at: now() });
+          if (lastGoodSessions.size > 5000) lastGoodSessions.delete(lastGoodSessions.keys().next().value);
+          return result.data;
+        }
+        const known = lastGoodSessions.get(token);
+        if (result.status === 'unavailable' && known && now() - known.at <= sessionGraceMs) return known.data;
+        if (result.status === 'invalid' || known) lastGoodSessions.delete(token);
+        return null;
+      }).finally(() => sessionChecks.delete(rawCookie)));
     }
     return sessionChecks.get(rawCookie);
   }
@@ -527,14 +548,18 @@ export function createOfficeGateway({
           cookie: rawCookie,
         },
       });
-      if (!res.ok) return null;
+      if (!res.ok) {
+        await res.body?.cancel?.().catch(() => {});
+        return { status: [401, 403].includes(res.status) ? 'invalid' : 'unavailable' };
+      }
       const data = await res.json();
       // 实例名由核心签发，禁止与人事实例命名空间重叠。
       return typeof data?.personId === 'string' && SAFE_PERSON_ID.test(data.personId) &&
-        data.personId.startsWith('P-') && data.pluginRoles && typeof data.pluginRoles === 'object' ? data : null;
+        data.personId.startsWith('P-') && data.pluginRoles && typeof data.pluginRoles === 'object'
+        ? { status: 'ok', data } : { status: 'invalid' };
     } catch (err) {
       logger.warn('[office-gateway] session check failed:', err.message);
-      return null;
+      return { status: 'unavailable' };
     }
   }
 
@@ -655,6 +680,7 @@ export function createOfficeGateway({
         return errorReply(res, 410, 'LOGIN_RETIRED', '请从公司工作台登录', { loginHref: '/office-login' });
       }
       if (pathname === '/office-logout' && req.method === 'GET') {
+        forgetSession(cookies);
         const loggedOut = await fetchImpl(new URL('/office-api/logout', coreUrl), {
           method: 'POST', headers: { cookie: cookies, 'content-type': 'application/json' },
           body: '{}', redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -669,6 +695,7 @@ export function createOfficeGateway({
         if (req.headers.origin !== 'https://' + host || req.headers['sec-fetch-site'] === 'cross-site') {
           return errorReply(res, 403, 'INVALID_ORIGIN', '请从公司工作台发起操作');
         }
+        forgetSession(cookies);
         const result = await fetchImpl(new URL('/office-api/logout', coreUrl), {
           method: 'POST', headers: { cookie: cookies, 'content-type': 'application/json' }, body: '{}',
           redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -689,6 +716,7 @@ export function createOfficeGateway({
         for (const key of Object.keys(req.headers)) {
           if (key === 'authorization' || key.startsWith('x-sales-') || key.startsWith('x-forwarded-')) delete req.headers[key];
         }
+        if (['/office-api/logout', SALES_LOGOUT].includes(pathname)) forgetSession(cookies);
         proxyHttp(req, res, { ...coreTarget, cookieHeader: mergeAuthCookie(cookies),
           responseCookies: ['/office-api/logout', '/sales/team-api/logout'].includes(pathname) ? exclusiveCookies : undefined });
         return;
