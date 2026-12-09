@@ -769,6 +769,8 @@
       const [focusedMessage, setFocusedMessage] = useState('');
       const [search, setSearch] = useState('');
       const [momentsOpen, setMomentsOpen] = useState(false);
+      const [crmRevision, setCrmRevision] = useState(0);
+      const [crmDetailId, setCrmDetailId] = useState('');
       const [queueFilter, setQueueFilter] = useState(() => {
         const linked = initialData?.leads?.find(item => item.id === linkedId);
         return linked && !inCurrentQueue(linked) ? linked.queueStatus : 'current';
@@ -1069,6 +1071,7 @@
       const claimsCount = data?.pendingClaims ?? null;
       const tabs = [
         salesAccess && ['customers', '客户'],
+        salesAccess && teamMode && data?.person && !data?.boardOnly && ['todo', '待办'],
         salesAccess && ['first', '首响', waiting.length || ''],
         salesAccess && ['daily', '日报'],
         salesAccess && ['claims', '待认领', claimsCount || ''],
@@ -1076,7 +1079,7 @@
         ['settings', '设置'],
       ].filter(Boolean);
 
-      const closeDetail = () => { setDetailId(''); setFeedback(null); setLinkedFollowupRound(null); };
+      const closeDetail = () => { setDetailId(''); setFeedback(null); setLinkedFollowupRound(null); if (tab === 'todo') setCrmRevision(value => value + 1); };
       const detailModal = lead && detailId && h(Modal, { title: '客户详情', onClose: closeDetail },
         compactDetail ? feedback?.failedDetail === compactDetail
           ? h('div', null, caption(feedback.text, { role: 'alert' }),
@@ -1274,6 +1277,12 @@
               onCustomer(id) { go('customers'); setDetailPanel('overview'); setDetailId(id); } })
               : caption('当前身份没有人员日报。'));
         }
+        if (tab === 'todo') {
+          return h(CrmTodoBoard, { revision: crmRevision, onOpen(id) {
+            if (leads.some(item => item.id === id)) { setDetailPanel('status'); setDetailId(id); }
+            else setCrmDetailId(id);
+          } });
+        }
         if (tab === 'claims') {
           return h(CustomerClaims, { leads, manager, inline: true,
             target: visible.find(item => item.id === matching), onChanged: async id => {
@@ -1335,6 +1344,10 @@
           feedback && tab !== 'settings' && caption(feedback.text, { role: feedback.error ? 'alert' : 'status', className: 'sales-feedback', 'data-error': feedback.error }),
           page),
         detailModal,
+        crmDetailId && h(Modal, { title: '客户状态', onClose: () => { setCrmDetailId(''); setCrmRevision(value => value + 1); } },
+          h('div', { className: 'sales-v2-modal-head' }, h(CloseButton, { onClose: () => { setCrmDetailId(''); setCrmRevision(value => value + 1); } })),
+          h('div', { className: 'sales-v2-modal' }, h('h2', null, '客户状态'),
+            h(CrmStatusPanel, { id: crmDetailId, key: crmDetailId, canEdit: true }))),
         momentsOpen && h(Modal, { title: '朋友圈文案', onClose: () => setMomentsOpen(false) },
           h('div', { className: 'sales-v2-modal-head' }, h(CloseButton, { onClose: () => setMomentsOpen(false) })),
           h(MomentsPanel)));

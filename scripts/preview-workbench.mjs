@@ -284,6 +284,25 @@ export const previewServer = createServer(async (req, res) => {
         }
         return res.end();
       }
+      const card = (id, name, bucket, reason, extra = {}) => ({ id, name, ownerId: 'sales', stage: 'contacting', terminalType: null,
+        terminalReason: '', wakeAt: null, nextFollowAt: '2026-12-10', nextStep: '发报价单', grade: { grade: 'A', decayed: false },
+        tags: [{ kind: 'need', value: '企业培训' }], contactRestricted: false, aiPendingSuggestion: null,
+        actionBucket: { bucket, reason, dueDate: '2026-12-10', evidenceCoverage: 'covered' }, ...extra });
+      const cards = [card('WECOM-0123456789abcdef01234567', '李老师', 'P0_URGENT', 'awaiting_reply', {
+        aiPendingSuggestion: { type: 'sleeping', reason: '客户说过年后再说', quote: '年后再联系吧', wakeAt: '2027-02-20', signature: 'sig' } }),
+      card('lead-2', '王女士', 'P0_URGENT', 'never_contacted', { grade: { grade: 'pending' }, nextStep: '' }),
+      card('lead-3', '刘先生', 'P1_DUE', 'follow_due')];
+      if (path === '/sales/m-api/customers') return json(res, { asOf: new Date().toISOString(),
+        counts: { P0_URGENT: 2, P1_OVERDUE: 0, P1_DUE: 1, P2_WAITING: 0, P3_CLOSED: 0 },
+        items: cards.filter(item => item.actionBucket.bucket === (url.searchParams.get('bucket') || 'P0_URGENT')), nextCursor: null });
+      const detail = /^\/sales\/m-api\/customers\/([^/]+)(\/.*)?$/.exec(path);
+      if (detail) {
+        const found = cards.find(item => item.id === decodeURIComponent(detail[1])) || card(decodeURIComponent(detail[1]), '客户', 'P2_WAITING', 'waiting');
+        if (detail[2] === '/deals') return json(res, { deal: { id: 'D1' }, version: 4, customer: { ...found, stage: 'won', terminalType: 'won' } });
+        if (detail[2]) return json(res, { version: 4, customer: { ...found, aiPendingSuggestion: null } });
+        return json(res, { version: 3, evidenceCoverage: 'covered', customer: { ...found, source: '企微客户联系', enteredAt: '2026-11-20T02:00:00Z',
+          events: [{ type: 'follow', at: '2026-12-08T03:00:00Z', text: '电话沟通了需求', actor: '周佳玥' }] } });
+      }
       return json(res, { error: '该接口没有预览数据' }, 404);
     }
     if (views.has(purchasePreview) && path === '/preview/purchase-acceptance-state') {

@@ -307,7 +307,7 @@
     }
 
     function CustomerDetail({ lead, agents, dailyAgents, role, busy, onSubmit, onRevokeBackfill, gradingReady,
-      readOnly, onMasterUpload, masterReceipt, firstResponsePanel, onConfirmFollowup, initialPanel = 'overview', onClose, feedback, onOpenChat, phoneUnavailable, timezone, onDealSaved }) {
+      readOnly, onMasterUpload, masterReceipt, firstResponsePanel, onConfirmFollowup, initialPanel = 'overview', onClose, feedback, onOpenChat, phoneUnavailable, timezone, onDealSaved, onCrmChanged }) {
       const [panel, setPanel] = useState(initialPanel);
       useEffect(() => setPanel(initialPanel), [initialPanel, lead?.id]);
       const [editor, setEditor] = useState('');
@@ -360,7 +360,7 @@
       const openReply = generate => { setReplyGeneration(generate); setPanel('reply'); };
       // AI 军师走 V2 销售接口，只对自己能跟进的客户开放（与手机端同一权限）。
       const coachAvailable = teamMode && Boolean(lead.owner) && canFollow;
-      const nav = [['overview', '概览'], ['chat', '聊天记录'], ['reply', '回复草稿'], ...(coachAvailable ? [['coach', 'AI 军师']] : []),
+      const nav = [['overview', '概览'], ...(teamMode ? [['status', '客户状态']] : []), ['chat', '聊天记录'], ['reply', '回复草稿'], ...(coachAvailable ? [['coach', 'AI 军师']] : []),
         ['follow', '跟进记录'], ...(teamMode && lead.owner ? [['phone', '电话录音']] : [])];
       const setting = (label, hint, content, action, icon = '', tone = '') => h('div', { className: 'sales-setting-row', key: label },
         h('div', { className: 'sales-setting-label' }, icon && h('span', { className: 'sales-row-icon', 'data-tone': tone, 'aria-hidden': true }, glyph(icon, 13)),
@@ -423,7 +423,7 @@
         h('nav', { className: 'sales-split-nav', 'aria-label': '客户详情分区' },
           h('h2', null, '客户详情'),
           ...nav.map(([id, label]) => h('button', { key: id, type: 'button', 'aria-current': panel === id ? 'step' : undefined,
-            onClick: () => id === 'reply' ? openReply(false) : setPanel(id) }, glyph(id === 'phone' ? 'mic' : id === 'coach' ? 'sparkle' : id), label,
+            onClick: () => id === 'reply' ? openReply(false) : setPanel(id) }, glyph(id === 'phone' ? 'mic' : id === 'coach' ? 'sparkle' : id === 'status' ? 'target' : id), label,
           id === 'chat' && h('small', null, lead.chatFacts?.count ?? recentChats.length)))),
         h('div', { className: 'sales-split-main sales-detail-main' },
           h('header', { className: 'sales-customer-header' },
@@ -506,6 +506,7 @@
           panel === 'reply' && (teamMode ? h(NativeChatWorkspace, { leadId: lead.id, role, initialTab: 'reply',
             assistantOnly: true, customer: lead, generateOnOpen: replyGeneration, onEvidence: onOpenChat })
             : caption('请在团队工作台查看回复草稿。')),
+          panel === 'status' && teamMode && h(CrmStatusPanel, { id: lead.id, key: lead.id, canEdit: canFollow, onChanged: onCrmChanged }),
           panel === 'coach' && (coachAvailable ? h(CoachPanel, { lead, key: lead.id })
             : caption('只能对自己名下的客户使用 AI 军师。')),
           (panel === 'follow' || panel === 'phone') && h(Fragment, null,

@@ -5,6 +5,7 @@
   "report-reviews.js",
   "reports.js",
   "v2-ai.js",
+  "v2-crm.js",
   "customer-detail.js",
   "desktop-onboarding.js",
   "connection-panel.js",

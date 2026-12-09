@@ -244,6 +244,8 @@
       .sales-native .sales-v2-draft-head strong { font-weight: 500; margin-inline-end: auto; }
       .sales-native .sales-v2-draft-head small { color: var(--muted); font-size: 12px; }
       .sales-native .sales-v2-refs { margin: 0; padding-inline-start: 18px; color: var(--muted); font-size: 12px; }
+      .sales-native .sales-v2-status { display: grid; gap: 12px; }
+      .sales-native .sales-v2-editor > strong { font-weight: 500; }
       .sales-native .sales-v2-chip-remove { border: 0; background: none; color: inherit; cursor: pointer; padding: 0 0 0 2px; font: inherit; }
       .sales-native .sales-submit { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
       .sales-native .sales-submit label, .sales-native .sales-submit select { flex: 1; }
