@@ -155,7 +155,7 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
         if (typeof id !== 'string' || typeof item.record_id !== 'string' || !item.record_id) {
           throw new Error('客户跟进总表索引包含无效记录');
         }
-        if (rows.has(id)) throw new Error('客户跟进总表有重复客户编号，请处理后重试');
+        if (rows.has(id)) throw new Error('客户跟进总表有重复客户编号 ' + id + '，请删掉多余的一行后重试');
         rows.set(id, item.record_id);
       }
       pageToken = data.has_more ? data.page_token : '';
@@ -379,14 +379,18 @@ export function createAiTableFill({ folder, isManagedByIntakeMaster = () => fals
   }
 
   // 每分钟看一次：到了设定时间、今天还没跑过，就跑一次。
+  // 每日全量刷新失败（如总表有重复编号）时，30 分钟后再试；否则每分钟重算全部客户会长时间卡住主线程
+  let retryAfter = 0;
   async function tick(stopped) {
     const config = settings();
     if (!config) return unconfigured;
+    if (now() < retryAfter) return;
     const today = dateFor(now());
     const saved = readState();
     if (saved.lastRunDate === today && (saved.lastTarget === targetKey(config) || (!saved.lastTarget && config === aiTableDefaults))) return;
     if (timezoneClock(now()) < config.at) return;
-    await run({ reason: 'schedule', stopped });
+    try { await run({ reason: 'schedule', stopped }); }
+    catch (error) { retryAfter = now() + 30 * 60_000; throw error; }
   }
 
   async function lookupUrl(id) {

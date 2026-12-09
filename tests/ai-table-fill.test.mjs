@@ -338,3 +338,18 @@ test('customers without chats get their current grade instead of keeping the imp
   const update = requests.find(row => row.path.endsWith('/batch_update'));
   assert.equal(update.payload.records[0].fields.等级, '待评估');
 });
+
+test('a failed daily fill waits 30 minutes before the scheduled tick rebuilds every customer again', async t => {
+  const item = { record_id: 'rec1', fields: { 客户编号: 'C-1' } };
+  const { service, requests, advance } = makeFixture(t, {
+    handle: () => ({ data: { items: [item, { ...item, record_id: 'rec2' }], has_more: false } }) });
+  await assert.rejects(service.tick(() => false), /重复客户编号 C-1/);
+  const searched = requests.length;
+  advance(29);
+  await service.tick(() => false);
+  assert.equal(requests.length, searched);
+  advance(2);
+  await assert.rejects(service.tick(() => false), /重复客户编号/);
+  assert.ok(requests.length > searched);
+  assert.equal(service.status().lastRunDate, undefined);
+});
