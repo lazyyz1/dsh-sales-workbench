@@ -365,7 +365,7 @@ function images(count = 1, bytes = 8) {
   return form;
 }
 
-test('默认装配在主库保留截图待扫记录，重启补扫后老板销售看板返回八项 V2 指标', async t => {
+test('默认装配在主库保留截图待扫记录，重启补扫后老板销售看板返回十项 V2 指标（含上传情况）', async t => {
   const f = fixture(t, { screenshotVlm, mobileAi: { enabled: true },
     intakeMaster: { fetchEvents: () => ({ instanceEpoch: 'test', watermark: 0, events: [] }) } }, { setInterval, clearInterval });
   f.bind();
@@ -423,7 +423,7 @@ test('默认装配在主库保留截图待扫记录，重启补扫后老板销�
   const response = await board.handleWeb(new Request(origin + bossSalesPath, { headers: { authorization: 'Bearer ' + boss } }));
   assert.equal(response.status, 200);
   assert.deepEqual((await response.json()).v2Summary, { newCustomers: 2, deletedByCustomer: 1, singleDeleteRate: 0.5,
-    p0Urgent: 1, p1Overdue: 1, saPipeline: 2, redlineOpen: 1, riskyAccounts: 1 });
+    p0Urgent: 1, p1Overdue: 1, saPipeline: 2, uploadSuggested: 1, uploadWeekDone: 1, redlineOpen: 1, riskyAccounts: 1 });
 });
 
 test('证据分页使用主库；客户转交、跨租户或跨主体均返回同一 404', async t => {
