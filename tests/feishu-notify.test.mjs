@@ -116,10 +116,15 @@ test('Feishu callback verifies encrypted raw bytes, URL challenge, tenant and it
   assert.deepEqual(await (await handle(request(challenge, 'unsigned'))).json(), { challenge: 'echo' });
   await assert.rejects(handle(request(encrypt(data), 'bad')), { status: 403 });
   await assert.rejects(handle(request(encrypt(data), 'unsigned')), { status: 403 });
-  await assert.rejects(handle(request(encrypt(data))), { status: 410, message: '响应考核已下线' });
-  const bad = structuredClone(data);
-  bad.event.context.open_message_id = 'om_other';
-  await assert.rejects(handle(request(encrypt(bad))), { status: 403 });
+  // 旧首响卡片点击：200 提示「响应考核已下线」，不再核对卡片回执、不写库
+  const retired = { toast: { type: 'info', content: '响应考核已下线' } };
+  assert.deepEqual(await (await handle(request(encrypt(data)))).json(), retired);
+  const other = structuredClone(data);
+  other.event.context.open_message_id = 'om_other';
+  assert.deepEqual(await (await handle(request(encrypt(other)))).json(), retired);
+  const forged = structuredClone(data);
+  forged.header.tenant_key = 'other-tenant';
+  await assert.rejects(handle(request(encrypt(forged))), { status: 403 });
 });
 
 test('group mentions prefer an app-scoped open ID, safely fall back by unique exact name and refresh cached membership', async () => {
