@@ -5,6 +5,7 @@ const columnSpecs = [
   { key: 'customerId', aliases: ['客户编号'], fallback: '客户编号', type: 1 },
   { key: 'customerName', aliases: ['客户称呼', '客户'], fallback: '客户', type: 1 },
   { key: 'owner', aliases: ['负责销售'], fallback: '负责销售', type: 1 },
+  { key: 'wecomAccount', aliases: ['接待企微账号'], optional: true },
   { key: 'addWay', aliases: ['客户来源', '从哪来'], fallback: '从哪来', type: 1 },
   { key: 'stateCode', aliases: ['渠道活码', '渠道来源'], fallback: '渠道来源', type: 1 },
   { key: 'enteredAt', aliases: ['加微时间', '加好友时间'], fallback: '加好友时间', type: 5 },
@@ -54,6 +55,8 @@ async function ensureTableColumns(feishu, base, table) {
     const matched = spec.aliases.find(name => present.has(name));
     if (matched) {
       cols[spec.key] = matched;
+    } else if (spec.optional) {
+      cols[spec.key] = null;
     } else {
       await feishu(path, { method: 'POST', payload: { field_name: spec.fallback, type: spec.type } });
       cols[spec.key] = spec.fallback;
@@ -281,17 +284,19 @@ export function createIntakePublisher({ store, createFeishuClient, hasLegacyNoti
         if (!id) {
           const { data } = await feishu(path + '/records?client_token=' + encodeURIComponent(row.op_key), {
             method: 'POST', payload: { fields: { [cols.customerId]: p.customerId, [cols.customerName]: p.customerName || p.externalId,
-              [cols.owner]: p.followNameSnapshot, [cols.addWay]: way(p.addWay), [cols.stateCode]: p.stateCode || '',
+              [cols.owner]: p.followNameSnapshot, ...(cols.wecomAccount && { [cols.wecomAccount]: p.followNameSnapshot }),
+              [cols.addWay]: way(p.addWay), [cols.stateCode]: p.stateCode || '',
               [cols.enteredAt]: Date.parse(p.enteredAt), [cols.friendStatus]: '正常' } },
           });
           id = recordId(data?.record?.record_id);
         }
       } else {
         const owner = store.primaryRelation(row.corp_id, row.external_userid);
-        // An older retry must carry the newest aggregate state, even after a re-add.
+        const ownerName = owner && (owner.follow_name_snapshot || owner.follow_userid);
         const latest = store.latestCardUpdate(row);
         const { data } = await feishu(path + '/records/' + encodeURIComponent(id), { method: 'PUT', payload: { fields: {
-          ...(owner && { [cols.owner]: owner.follow_name_snapshot || owner.follow_userid }),
+          ...(owner && cols.wecomAccount && { [cols.wecomAccount]: ownerName }),
+          ...(owner && (!cols.wecomAccount || p.type === 'owner_changed') && { [cols.owner]: ownerName }),
           ...(owner && p.profileUpdate && { [cols.customerName]: owner.customer_name || p.externalId,
             [cols.addWay]: way(owner.add_way), [cols.stateCode]: owner.state_code || '', [cols.enteredAt]: Date.parse(owner.entered_at) }),
           [cols.friendStatus]: labels[latest.friendStatus], [cols.lostAt]: latest.friendStatus === 'active' ? null : Date.parse(latest.occurredAt),

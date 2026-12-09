@@ -1394,7 +1394,7 @@ test('Card 2.0 通知卡片与 2026年客户总表 字段别名自适应无重�
   // Case 1: 2026年客户总表列名 (客户编号/客户称呼/负责销售/客户来源/渠道活码/加微时间/好友状态/流失时间) 零新建列
   const f = fixture(t);
   f.columns.splice(0, f.columns.length,
-    '客户编号', '客户称呼', '负责销售', '客户来源', '渠道活码', '加微时间', '好友状态', '流失时间', '备注其他列');
+    '客户编号', '客户称呼', '负责销售', '接待企微账号', '客户来源', '渠道活码', '加微时间', '好友状态', '流失时间', '备注其他列');
   await f.send('add_external_contact', { extra: '<State>dy_card_01</State>' });
   await f.enrich();
   await f.drain();
@@ -1402,9 +1402,9 @@ test('Card 2.0 通知卡片与 2026年客户总表 字段别名自适应无重�
   assert.equal(f.calls.filter(c => c.path.endsWith('/fields') && c.method === 'POST').length, 0);
   assert.equal(f.records.length, 1);
   assert.deepEqual(
-    [f.records[0].fields.客户称呼, f.records[0].fields.负责销售, f.records[0].fields.客户来源,
-      f.records[0].fields.渠道活码, f.records[0].fields.好友状态],
-    ['林女士', '小陈', '扫描二维码', 'dy_card_01', '正常'],
+    [f.records[0].fields.客户称呼, f.records[0].fields.负责销售, f.records[0].fields.接待企微账号,
+      f.records[0].fields.客户来源, f.records[0].fields.渠道活码, f.records[0].fields.好友状态],
+    ['林女士', 'seller', '小陈', '扫描二维码', 'dy_card_01', '正常'],
   );
 
   // Case 1b: Card 2.0 added (blue) 结构校验
@@ -1418,12 +1418,15 @@ test('Card 2.0 通知卡片与 2026年客户总表 字段别名自适应无重�
   assert.match(buttons[0].behaviors[0].default_url, /table=tbl&record=rec1/);
   assert.match(buttons[1].behaviors[0].default_url, /\/sales\/m\/$/);
 
-  // Case 1c: 删好友后再重加 (re_added -> orange, 企微老客重加) & 更新到别名列
+  // Case 1c: 删好友后再重加 (re_added -> orange, 企微老客重加) & 更新接待企微账号但保留人工负责销售人名
+  f.records[0].fields.负责销售 = '王硕（真实员工名）';
   f.advance(10_000);
   await f.send('del_follow_user');
   await f.drain();
   assert.equal(f.records[0].fields.好友状态, '客户单删');
   assert.equal(f.records[0].fields.流失时间, f.now());
+  assert.equal(f.records[0].fields.负责销售, '王硕（真实员工名）');
+  assert.equal(f.records[0].fields.接待企微账号, '小陈');
 
   f.advance(5_000);
   await f.send('add_external_contact', { extra: '<State>dy_card_02</State>' });
