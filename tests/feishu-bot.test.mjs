@@ -5,21 +5,18 @@ import { join } from 'node:path';
 import test from 'node:test';
 import { createFeishuBot } from '../sales-inbox/core/feishu-bot.mjs';
 import { createWorkbenchCore } from '../sales-inbox/core/index.mjs';
-import { RequestError } from '../sales-inbox/core/request-error.mjs';
 import { createAiShadow } from '../sales-inbox/ai-shadow.mjs';
 import { dateInTimezone, instantForDate } from '../sales-inbox/business-clock.mjs';
 import { createFeishuApi } from '../sales-inbox/feishu-api.mjs';
 import { createPeople } from '../sales-inbox/people.mjs';
 import { actorContext, can } from '../sales-inbox/platform/authorization.mjs';
 import { workbenchFor } from '../sales-inbox/store/index.mjs';
-import { createNotificationMutes } from '../sales-inbox/store/notification-mutes.mjs';
 import { botEvent, discovered, fakeClock, fakeSockets, memoryStorage, signedEventRequest } from './fixtures/feishu-bot-offline.mjs';
 
-const global = { tenant: 'tenant', scope: 'global', layer: 'tenant', targetKey: '*' };
 const timezone = () => 'Asia/Shanghai';
 const dateFor = Object.assign(dateInTimezone, { instant: instantForDate });
 
-function fixture(t, gradeOf) {
+function fixture(t, gradeOf, { daily = null } = {}) {
   const clock = fakeClock();
   const now = clock.now;
   const storage = memoryStorage(t);
@@ -43,10 +40,9 @@ function fixture(t, gradeOf) {
     { id: 'customerA', name: '客户甲', owner: people.rep, enteredAt: new Date(now()).toISOString(), wecom: { corpId: 'ww_fixture' } },
     { id: 'customerB', name: '客户乙', owner: people.other, enteredAt: new Date(now()).toISOString(), wecom: { corpId: 'ww_fixture' } },
   ];
-  const mutes = createNotificationMutes(storage, { now });
   const cfg = { mode: 'callback', aiMode: 'rules', botOpenId: 'ou_bot', enabledAt: now() - 10000, tenant: 'tenant', appId: 'cli_bot',
     appSecret: 'mock-secret', corpId: 'ww_fixture', encryptKey: 'callback-key', verificationToken: 'verify',
-    chatIds: ['oc_alerts'], allowDm: false, requireGlobalConfirmation: false };
+    chatIds: ['oc_alerts'], allowDm: false };
   const posts = [];
   const confirmations = [];
   const receipts = new Map();
@@ -71,18 +67,13 @@ function fixture(t, gradeOf) {
     }
     return Response.json({ code: 0, data: { message_id: id } });
   } });
-  const notices = { uniqueCardReceipt: id => receipts.get(id),
-    timeouts: () => [{ lead: 'customerA', owner: people.rep.id }, { lead: 'customerB', owner: people.other.id }] };
   const ai = createAiShadow({ storage, now });
-  const bot = createFeishuBot({ gradeOf, storage, mutes, accounts: { directory, members: directory.list, rolesFor: person => directory.access(person.id).roles },
+  const bot = createFeishuBot({ gradeOf, storage, accounts: { directory, members: directory.list, rolesFor: person => directory.access(person.id).roles },
     load: () => leads, getLead: id => leads.find(lead => lead.id === id), readConfig: () => cfg, now, clock, timezone, dateFor,
-    isSandbox: () => sandbox, editable: () => !sandbox, notices, ai, apiKey: () => 'mock-model-key',
+    daily, isSandbox: () => sandbox, editable: () => !sandbox, ai, apiKey: () => 'mock-model-key',
     modelFetch: (...args) => model(...args), fetchImpl: () => { throw new Error('Unexpected WS discovery'); },
     replyMessage: noticeApi.replyMessage, firstResponse: { confirm: (...args) => confirmations.push(args) },
-    followupResponse: { confirm(id, owner, round, { expectedSince }) {
-      if (round !== 'round-current' || expectedSince !== '2026-11-28T01:45:00Z') throw new RequestError(409, 'stale');
-      confirmations.push([id, owner, round, expectedSince]);
-    } },
+    followupResponse: { confirm: (...args) => confirmations.push(args) },
   });
   t.after(() => bot.stop());
   bot.start();
@@ -97,7 +88,7 @@ function fixture(t, gradeOf) {
     return { accepted, event, reply: posts.findLast(post => post.path.includes('/' + event.event.message.message_id + '/')) };
   }
   const rows = table => storage.read(db => db.prepare('SELECT * FROM ' + table).all());
-  return { bot, cfg, mutes, people, directory, storage, leads, receipts, posts, confirmations, clock, now, make, send, rows,
+  return { bot, cfg, people, directory, storage, leads, receipts, posts, confirmations, clock, now, make, send, rows,
     setSandbox(value) { sandbox = value; bot.reconcile(); },
     setModel(value) { model = value; cfg.aiMode = 'deepseek'; }, setTokenHook(value) { tokenHook = value; },
     failNextReply() { failReply = true; } };
@@ -106,52 +97,84 @@ function fixture(t, gradeOf) {
 test('inbound gate enforces trusted mention, whitelist, DM policy, app/tenant/open_id and freshness', async t => {
   const f = fixture(t);
   const rejected = [
-    f.make('/状态', { chatId: 'oc_other' }), f.make('/状态', { bot: 'ou_wrong' }), f.make('@机器人 /状态', { bot: null }),
-    f.make('/状态', { type: 'p2p' }), f.make('/状态', { tenant: 'other' }), f.make('/状态', { app: 'cli_other' }),
-    f.make('/状态', { openId: 'ou_otherapp' }), f.make('/状态', { openId: 'ou_othertenant' }),
+    f.make('/今日汇总', { chatId: 'oc_other' }), f.make('/今日汇总', { bot: 'ou_wrong' }), f.make('@机器人 /今日汇总', { bot: null }),
+    f.make('/今日汇总', { type: 'p2p' }), f.make('/今日汇总', { tenant: 'other' }), f.make('/今日汇总', { app: 'cli_other' }),
+    f.make('/今日汇总', { openId: 'ou_otherapp' }), f.make('/今日汇总', { openId: 'ou_othertenant' }),
   ];
-  const old = f.make('/状态');
+  const old = f.make('/今日汇总');
   old.event.message.create_time = String(f.now() - 400000);
-  const enabled = f.make('/状态');
+  const enabled = f.make('/今日汇总');
   enabled.event.message.create_time = String(f.cfg.enabledAt);
-  const botSender = f.make('/状态');
+  const botSender = f.make('/今日汇总');
   botSender.event.sender.sender_type = 'app';
   for (const payload of [...rejected, old, enabled, botSender]) assert.equal(f.bot.ingest(payload, 'callback'), false);
-  assert.equal(f.bot.ingest(f.make('/状态'), 'ws'), false);
+  assert.equal(f.bot.ingest(f.make('/今日汇总'), 'ws'), false);
   assert.equal(f.rows('feishu_bot_events').length, 0);
-  const group = await f.send('/状态');
+  const group = await f.send('/今日汇总');
   assert.equal(group.accepted, true);
   assert.equal(group.reply.inThread, true);
   assert.match(group.reply.uuid, /^[a-f0-9]{48}$/);
   f.cfg.allowDm = true;
   f.bot.reconcile();
-  const dm = await f.send('/状态', { type: 'p2p', bot: null });
+  const dm = await f.send('/今日汇总', { type: 'p2p', bot: null });
   assert.equal(dm.reply.inThread, false);
   assert.equal(f.rows('feishu_bot_events').every(row => row.input === null), true);
 });
 
-test('RBAC denies sales and HR mutations, denies cross-team targets and clarifies ambiguous matches', async t => {
+test('RBAC denies non-sales roles from reading bot summary', () => {
   for (const role of ['hr_admin', 'platform_admin', 'am_rep', 'production_rep']) {
     assert.equal(can(actorContext('id', role), 'bot:summary:read'), false);
-    assert.equal(can(actorContext('id', role), 'bot:mute:scoped'), false);
   }
-  assert.equal(actorContext('id', 'sales_manager').scopeOf('bot:reply:confirm-own'), 'SELF');
 });
 
-test('today summary and status are read-only and scoped by role and team', async t => {
+test('retired response commands and confirmation tokens reply cleanly with no model calls or mutations', async t => {
   const f = fixture(t);
-  const dm = (await f.send('/今日汇总', { openId: 'ou_rep' })).reply.text;
-  assert.match(dm, /新增客户 1 位。/u);
-  assert.match((await f.send('/今日汇总', { openId: 'ou_manager' })).reply.text, /新增客户 1 位。/u);
-  assert.match((await f.send('/今日汇总')).reply.text, /新增客户 2 位。/u);
+  for (const text of [
+    '测试中 无信息接入 暂时不用发提醒', '恢复提醒', '今天暂停超时提醒',
+    '/静默', '/恢复', '/状态', '我已回复', '确认 ' + 'a'.repeat(24),
+  ]) {
+    const res = await f.send(text, { openId: 'ou_boss', parentId: 'om_card' });
+    assert.match(res.reply.text, /首响与超时提醒考核已下线/u, text);
+  }
+  assert.equal(f.confirmations.length, 0);
+  assert.deepEqual(f.bot.viewMutes(), { active: [], globalUntil: null });
+  const audits = f.rows('feishu_bot_audit');
+  assert.equal(audits.length, 8);
+  assert.equal(audits.every(row => row.action === 'retired_response' && row.outcome === 'ignored'), true);
+  assert.doesNotMatch(JSON.stringify(audits), /测试中|mock-secret|林主管|ou_boss/u);
+});
+
+test('unmute stub preserves RBAC and validation while returning empty mutes', async t => {
+  const f = fixture(t);
+  assert.throws(() => f.bot.unmute({ all: true }, f.people.hr.id), { status: 403 });
+  assert.throws(() => f.bot.unmute({ all: true }, f.people.rep.id), { status: 403 });
+  assert.throws(() => f.bot.unmute({ layer: 'bad', scope: 'global', targetKey: '*' }, f.people.boss.id), { status: 400 });
+  assert.deepEqual(f.bot.unmute({ layer: 'team', scope: 'customer', targetKey: 'customerA' }, f.people.manager.id),
+    { updated: 0, mutes: { active: [], globalUntil: null } });
+  assert.deepEqual(f.bot.unmute({ all: true }, f.people.boss.id),
+    { updated: 0, mutes: { active: [], globalUntil: null } });
+});
+
+test('today summary is read-only, scoped by role/team, and uses customerLifecycle activePlan overdue', async t => {
+  const f = fixture(t, lead => lead.id === 'customerA' ? 'S' : 'A');
+  // customerLifecycle reads lead.nextAt (via activePlan.nextAt); today in fixture clock is 2026-11-28 (Asia/Shanghai)
+  f.leads[0].grade = 'C'; // gradeOf overrides to S
+  f.leads[0].nextAt = '2026-11-27'; // overdue (< 2026-11-28)
+  f.leads[1].nextAt = '2026-11-28'; // due today, NOT overdue
+  const repSummary = (await f.send('/今日汇总', { openId: 'ou_rep' })).reply.text;
+  assert.match(repSummary, /新增客户 1 位，S\/A 级重点客户 1 位（逾期 1 位）/u);
+  assert.doesNotMatch(repSummary, /首响超时/);
+  const mgrSummary = (await f.send('/今日汇总', { openId: 'ou_manager' })).reply.text;
+  assert.match(mgrSummary, /新增客户 1 位，S\/A 级重点客户 1 位（逾期 1 位）/u);
+  const bossSummary = (await f.send('/今日汇总')).reply.text;
+  assert.match(bossSummary, /新增客户 2 位，S\/A 级重点客户 2 位（逾期 1 位）/u);
   assert.match((await f.send('/今日汇总', { openId: 'ou_hr' })).reply.text, /无权/u);
-  assert.equal(f.mutes.list('tenant').length, 0);
 });
 
 test('outbox retries the same UUID after an unknown result and sandbox suppresses an in-flight token lookup', async t => {
   const f = fixture(t);
   f.failNextReply();
-  await f.send('/状态');
+  await f.send('/今日汇总');
   await f.clock.advance(3000);
   assert.equal(f.posts.length, 2);
   assert.equal(f.posts[0].uuid, f.posts[1].uuid);
@@ -160,10 +183,10 @@ test('outbox retries the same UUID after an unknown result and sandbox suppresse
 
   const other = fixture(t);
   other.setTokenHook(() => other.setSandbox(true));
-  await other.send('/状态');
+  await other.send('/今日汇总');
   assert.equal(other.posts.length, 0);
   assert.equal(other.rows('feishu_bot_replies')[0].state, 'suppressed_sandbox');
-  assert.equal(other.bot.ingest(other.make('/静默'), 'callback'), false);
+  assert.equal(other.bot.ingest(other.make('/今日汇总'), 'callback'), false);
 });
 
 test('the real core owns WS lifecycle and shares HTTPS ingestion with the authenticated notification settings API', async t => {
@@ -223,54 +246,81 @@ test('the real core owns WS lifecycle and shares HTTPS ingestion with the authen
   const raw = Buffer.from(JSON.stringify({ type: 'url_verification', token: 'verify', challenge: 'hello' }));
   assert.deepEqual(await (await signed.fetch(signedEventRequest(raw, { at: clock.now(), encryptKey: 'fake-event-key' }))).json(),
     { challenge: 'hello' });
-  const event = Buffer.from(JSON.stringify(botEvent(clock.now(), '/静默')));
+  const event = Buffer.from(JSON.stringify(botEvent(clock.now(), '/今日汇总')));
   assert.equal((await signed.fetch(signedEventRequest(event, { at: clock.now(), encryptKey: 'fake-event-key' }))).status, 200);
   assert.equal(replies.length, 0);
   await clock.advance(0);
-  assert.equal(replies[0], '响应考核已下线');
+  assert.match(replies[0], /销售汇总/u);
+  assert.doesNotMatch(replies[0], /首响/);
   const view = await (await request()).json();
   assert.equal(Object.hasOwn(view, 'mutes'), false);
+  const resumed = await request({ action: 'unmute', layer: 'tenant', scope: 'global', targetKey: '*' });
+  assert.equal(resumed.status, 400);
   await core.stop();
   assert.equal(core.health().feishuBot.state, 'off');
   assert.equal(clock.pending(), 0);
 });
 
-test('multi-turn thread memory resolves pronoun follow-ups and qaFacts exposes RBAC-scoped funnel, focus, collection and daily reports', async t => {
-  const f = fixture(t, lead => lead.id === 'customerA' ? 'S' : 'A');
+test('multi-turn thread memory resolves follow-ups and qaFacts reads real preview.totals funnel, activePlan overdue, and dailyReports', async t => {
+  const daily = {
+    aggregate(dates) {
+      return {
+        reports: [
+          { date: dates[0], activity: [{ id: 'placeholder', syncState: 'synced' }] },
+          {
+            date: dates[1],
+            preview: { totals: { wechatAdded: 5, communicationConfirmed: 4, appointmentConfirmed: 2, diagnosisConfirmed: 1, sales: 1 } },
+            activity: [{ id: 'placeholder', hasBusiness: true }],
+          },
+        ],
+      };
+    },
+  };
+  const f = fixture(t, lead => lead.id === 'customerA' ? 'S' : 'A', { daily });
+  // Patch daily fixture owner IDs to real people.rep.id
+  const origAggregate = daily.aggregate;
+  daily.aggregate = dates => {
+    const res = origAggregate(dates);
+    res.reports[0].activity[0].id = f.people.rep.id;
+    res.reports[1].activity[0].id = f.people.rep.id;
+    return res;
+  };
   const timeout = t.mock.method(AbortSignal, 'timeout');
   f.leads[0].grade = 'C';
-  f.leads[0].nextFollowUpAt = '2026-11-27T10:00:00Z';
+  f.leads[0].nextAt = '2026-11-27'; // overdue (< 2026-11-28)
   f.leads[1].grade = '';
-  f.leads[1].nextFollowUpAt = '2026-11-29T10:00:00Z';
+  f.leads[1].nextAt = '2026-11-29'; // future, not overdue
   const modelCalls = [];
   f.setModel(async (_url, init) => {
     const body = JSON.parse(init.body);
     modelCalls.push(body.messages);
     const userPayload = JSON.parse(body.messages.at(-1).content);
     if (userPayload.question) {
-      assert.ok(!Object.hasOwn(userPayload.facts.today, 'timeoutCount'));
+      assert.equal(body.messages[0].content.includes('activeMutes'), false);
+      assert.equal(body.messages[0].content.includes('collection'), true);
       assert.equal(userPayload.facts.focus.totalSA, 2);
       assert.equal(userPayload.facts.focus.overdueSA, 1);
-      return Response.json({ choices: [{ message: { content: '今天的重点客户由周销售和王销售负责。' } }] });
+      assert.equal(userPayload.facts.today.enteredLeads, 2);
+      assert.deepEqual(userPayload.facts.today.funnel, {
+        wechatAdded: 5, communicationConfirmed: 4, appointmentConfirmed: 2, diagnosisConfirmed: 1, sales: 1,
+      });
+      assert.equal(userPayload.facts.activeMutes, undefined);
+      assert.equal(userPayload.facts.today.timeoutCount, undefined);
+      assert.deepEqual(userPayload.facts.dailyReports, [{ name: '周销售', today: '待上传', yesterday: '已上传' }]);
+      return Response.json({ choices: [{ message: { content: '今日新增 2 位客户，成交 1 单，周销售的重点客户已逾期 1 位。' } }] });
     }
-    if (userPayload.text === '今天谁有重点客户') {
-      return Response.json({ choices: [{ message: { content: JSON.stringify({
-        intent: 'ask', scope: null, durationMinutes: null, ref: null, confidence: 0.92,
-      }) } }] });
-    }
-    assert.ok(Array.isArray(userPayload.recentThread) && userPayload.recentThread.length >= 2, 'follow-up turn should include recentThread');
-    assert.match(userPayload.recentThread[1].content, /周销售/u);
     return Response.json({ choices: [{ message: { content: JSON.stringify({
-      intent: 'mute_timeout', scope: 'owner', durationMinutes: 120, ref: '周销售', confidence: 0.95,
+      intent: 'ask', scope: null, durationMinutes: null, ref: null, confidence: 0.92,
     }) } }] });
   });
-  const first = await f.send('今天谁有重点客户');
-  assert.match(first.reply.text, /周销售/u);
-  const followup = await f.send('把她静音2小时', { parentId: first.reply.id });
-  assert.equal(followup.reply.text, '响应考核已下线');
-  const view = f.bot.viewMutes();
-  assert.deepEqual(view.active, []);
-  assert.equal(modelCalls.length, 3);
+  const first = await f.send('今天重点客户和成交情况怎么样');
+  assert.match(first.reply.text, /成交 1 单/u);
+  const followup = await f.send('她今天日报交了吗', { parentId: first.reply.id });
+  assert.match(followup.reply.text, /周销售/u);
+  // 4 calls = 2x classifyBotIntent + 2x requestBotReply, verifying recentThread carried across turns
+  assert.equal(modelCalls.length, 4);
+  const thirdPayload = JSON.parse(modelCalls[2].at(-1).content);
+  assert.ok(Array.isArray(thirdPayload.recentThread) && thirdPayload.recentThread.length >= 2);
   assert.equal(timeout.mock.calls.filter(call => call.arguments[0] === 12000).length, modelCalls.length);
 });
 
@@ -278,7 +328,7 @@ test('resolves cross-app staff via union_id/user_id fallback and sends cooldown-
   const f = fixture(t);
   const cross = f.directory.login({ appId: 'cli_other', tenantKey: 'tenant', openId: 'ou_cross_old', unionId: 'on_cross_shared', name: '跨应用销售' });
   f.storage.read(db => db.prepare('INSERT INTO people_access VALUES (?, ?, ?)').run(cross.id, '["sales_rep"]', '["east"]'));
-  const crossEvent = f.make('/状态', { openId: 'ou_cross_newapp' });
+  const crossEvent = f.make('/今日汇总', { openId: 'ou_cross_newapp' });
   crossEvent.event.sender.sender_id.union_id = 'on_cross_shared';
   assert.equal(f.bot.ingest(crossEvent, 'callback'), true);
   // Simulate restart clearing in-memory senderIds cache between ingest and processing
@@ -286,9 +336,9 @@ test('resolves cross-app staff via union_id/user_id fallback and sends cooldown-
   f.bot.start();
   await f.clock.advance(1000);
   const crossReply = f.posts.findLast(p => p.path.includes('/' + crossEvent.event.message.message_id + '/'));
-  assert.equal(crossReply.text, '响应考核已下线');
+  assert.match(crossReply.text, /新增客户 0 位/u);
 
-  const unreg1 = f.make('今天谁有重点客户', { openId: 'ou_unregistered_colleague' });
+  const unreg1 = f.make('今天新增多少客户', { openId: 'ou_unregistered_colleague' });
   assert.equal(f.bot.ingest(unreg1, 'callback'), false);
   await new Promise(setImmediate);
   await new Promise(setImmediate);
