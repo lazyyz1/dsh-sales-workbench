@@ -5,7 +5,7 @@
 ## 交付顺序
 1. 6 字段客户画像（查看 / 手改 / 详情概要）+ 截图识别配置自检 —— **✅ 已上线 `64c0f78`（2026-12-10）**，见 [long-task/b2-portrait-report.md](long-task/b2-portrait-report.md)
 2. 红线扩充广告法 / 承诺词库 + P0 优先分页查询 —— **✅ 已上线 `99104d2`（2026-12-10）**，见 [long-task/b2-redline-report.md](long-task/b2-redline-report.md)
-3. 老板看板后端：真实 V2 漏斗 + `byWecomAccount[]` 企微号战报
+3. 老板看板后端：真实 V2 漏斗 + `byWecomAccount[]` 企微号战报 —— **✅ 已上线 `5abb969`（2026-12-10）**，见 [long-task/b2-boss-board-report.md](long-task/b2-boss-board-report.md)
 
 ## 已上线记录
 
@@ -22,3 +22,10 @@
 - 只扫销售发出的消息；否定语境（「不能保证…」「禁止宣传行业第一」）不算；常见口语（「最好先…」「最大的问题」「首选什么时间」「打包过去」）已排除。只对之后入档的聊天生效，历史告警不回扫。
 - `GET /sales/m-api/redline/alerts` 新增可选参数 `level`、`category`、`ownerId`、`customerId`（两种模式都生效）。**不带 `paged=1` 时仍返回数组**，现有页面不受影响。
 - 带 `paged=1`：返回 `{ items, nextCursor, counts: { P0, P1, P2 } }`，P0 在前、同级新的在前；`limit` 默认 50、上限 200；下一页把 `nextCursor` 原样作为 `cursor` 传回，为 null 表示没有更多；非法游标 400 `CURSOR_INVALID`（与客户列表同一错误码，手机端已有中文提示）。`counts` 按当前状态与类别/销售/客户筛选、只计你有权限看的，不受 level 与翻页影响。
+
+### ✅ 第 3 项（`5abb969`，2026-12-10）
+- 接口不变：`GET /api/boss-board/v1/departments/sales?range=today|week|month`。响应在 `v2Summary` 同级新增 `v2Funnel`、`byWecomAccount[]`、`bySales[]`；原有 `metrics`（含旧日报漏斗）保留不动，前端改版后可不再展示旧漏斗。
+- `v2Funnel.stages[]`：当前各阶段客户数（未首联 → 沟通中 → 方案报价 → 已约时间 → 已成交），`v2Funnel.closed` 给休眠、流失数。
+- `v2Funnel.flow[]`：所选期间的新加好友 → 已首联 → 有效沟通 → 成交，每项带 `definition` 口径说明；有效沟通、成交与日报同口径。不再有预约、完成诊断。
+- `byWecomAccount[]`：范围内全部接待企微号（数量不写死），每行有负责人、托管人和客户数、新增、单删、首联、有效沟通、紧急、逾期、S/A、本周已传、建议上传、待处置红线（无复核权限时为 null）、账号健康。没关联企微号的客户单独一行「未关联企微号」，只在有数字时出现。`bySales[]` 同样字段，另带该销售名下的 `accounts`。
+- 各行加总与 `v2Summary` 团队合计一致；主管只看到自己团队的号和人。字段全表见报告。
