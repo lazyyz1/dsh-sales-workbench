@@ -481,8 +481,9 @@ test('截图模型缺失与大小限制在发起模型调用前返回，确认 J
   assert.equal(configured.calls.length, 0);
 });
 
-test('截图配置缺省或全空时复用当前 DeepSeek 模型，只扣全局额度', async t => {
-  for (const screenshotVlm of [undefined, { apiBaseUrl: ' ', apiKey: '', model: '' }]) {
+test('截图复用当前 DeepSeek 模型或单独指定模型（缺省、全空同样复用），只扣全局额度', async t => {
+  for (const [screenshotVlm, expected] of [[undefined, 'workbench-test-model'], [{ apiBaseUrl: ' ', apiKey: '', model: '' }, 'workbench-test-model'],
+    [{ model: 'fixture-screenshot-model' }, 'fixture-screenshot-model']]) {
     const f = fixture(t, { mobileAi: { enabled: true, dailyLimit: 0 }, modelQuota: 1,
       screenshotVlm,
       env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32), DEEPSEEK_API_KEY: 'workbench-test-key', SALES_PROFILE_MODEL: 'workbench-test-model' } });
@@ -494,7 +495,7 @@ test('截图配置缺省或全空时复用当前 DeepSeek 模型，只扣全局�
       assert.equal(String(url), 'https://api.deepseek.com/chat/completions');
       assert.equal(init.headers.authorization, 'Bearer workbench-test-key');
       const { model, messages } = JSON.parse(init.body);
-      assert.equal(model, 'workbench-test-model');
+      assert.equal(model, expected);
       const [instruction, image] = messages[0].content;
       assert.equal(instruction.type, 'text');
       assert.ok(instruction.text.length);
@@ -518,7 +519,7 @@ test('截图配置缺省或全空时复用当前 DeepSeek 模型，只扣全局�
 
 test('截图覆盖地址只支持 HTTPS 且地址密钥模型须配齐', async t => {
   for (const override of [{ apiBaseUrl: 'http://vision.example', model: 'm', apiKey: 'k' },
-    { apiBaseUrl: screenshotVlm.apiBaseUrl }, { model: 'm' }, { apiKey: 'k' }, { apiKey: 'k', model: 'm' },
+    { apiBaseUrl: screenshotVlm.apiBaseUrl }, { apiKey: 'k' }, { apiKey: 'k', model: 'm' },
     { apiBaseUrl: screenshotVlm.apiBaseUrl, apiKey: 'k' }]) {
     const f = fixture(t, { screenshotVlm: override, mobileAi: { enabled: true },
       env: { DSH_SALES_CONFIG_KEY: 'ab'.repeat(32), DEEPSEEK_API_KEY: 'fixture-default' } });
