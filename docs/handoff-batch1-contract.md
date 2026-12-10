@@ -92,7 +92,7 @@
 2. 快速补记 / 粘贴入跟进 —— **✅ 已上线 `b1221ae`（2026-12-10）**，见 [long-task/b1-quick-note-report.md](long-task/b1-quick-note-report.md)
 3. 老板只读穿透（含审计表、白名单验证） —— **✅ 已上线 `ef0079d`（2026-12-10，白名单未开）**，见 [long-task/b1-readonly-view-report.md](long-task/b1-readonly-view-report.md)
 4. 手机录音上传（含 Caddy）+ 批内截图去重 —— **✅ 已上线 `1f5709d`（2026-12-10，含截图原图查看）**，见 [long-task/b1-mobile-media-report.md](long-task/b1-mobile-media-report.md)
-5. SABC 重建 + 唯一 `actionBucket`（未首联、今日已跟进、勿扰锁、约期冻结）
+5. SABC 重建 + 唯一 `actionBucket`（未首联、今日已跟进、勿扰锁、约期冻结） —— **✅ 已上线 `5dcc377`（2026-12-10）**，见 [long-task/b1-sabc-bucket-report.md](long-task/b1-sabc-bucket-report.md)
 
 每项完成后在本文件追加「已上线」标记和实际字段，A 方以此联调。
 
@@ -124,3 +124,13 @@
 - `POST /sales/m-api/customers/:id/recordings?extension=&occurredAt=&callId=`，请求体为音频原始字节，≤50 MB（Caddy 已放行），每人每分钟 6 次；同文件重复返回已有录音；只读 403 `READ_ONLY`，托管人可传
 - 截图上传响应新增 `duplicateImages`（同批重复图的原序号，只识别一次）；待确认结果中跨批相同图片标 `alreadyUploaded: true`（不拒绝）
 - 截图来源消息新增 `imageUrl`（5 分钟签名、绑定会话与客户）→ `GET /sales/m-api/customers/:id/screenshot-media?ref=&expires=&sig=`；原图超 30 天被清理返回 410 `MEDIA_EXPIRED`；签名无效/过期 403 `MEDIA_LINK_INVALID`；只读查看留痕
+
+### ✅ 第 5 项（`5dcc377`，2026-12-10）
+- 等级视图：老师（AI 判定）= C 且 `nonTarget: true`；`scale` 新增 `small`（单校区明确 <100 人，S/A 封顶 B）；人工定级不受身份关影响。
+- 降级：S/A 1 个工作日无新依据 `reviewDue: true`，第 2 个工作日降一级（`decayed` 文案「连续 2 个工作日无新依据…」）；`nextFollowAt` 在今天之后时冻结（不待复核、不降级），约期到达后重新计时。
+- `actionBucket` 新增 `touchedToday`；reason 变化：**删除 `awaiting_reply`**，新增 `contact_restricted`（P2_WAITING）、`returning`（P0_URGENT）、`touched_today`（P2_WAITING）。完整判定顺序见报告。
+- 截图确认 / 录音入档 / 快速补记都会写 `crmV2.firstContactAt`（首次，且 `new`→`contacting`）与 `lastTouchAt`、`lastTouchSource`（`screenshot`|`recording`|`quick-note`）。
+- 截图确认响应新增 `customerVersion`（有新消息入档时返回，响应时最新版本号）；手机录音上传响应原本就带 `version`。前端拿到后更新本地版本号，避免下一次编辑 409。
+- 列表 `GRADE_UPDATE` 不再包含勿扰客户；同组排序第 5 键由「最近来信」改为「最近跟进 `lastTouchAt`」。
+- 军师：勿扰客户 `POST /sales/m-api/sidebar/coach` 返回 409 `{ code: 'CONTACT_RESTRICTED' }`。
+- **A 方需改**：手机 / PC 前端的旧 `awaiting_reply` 文案映射与「3 个工作日」降级说明。
