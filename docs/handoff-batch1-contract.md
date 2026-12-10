@@ -134,3 +134,11 @@
 - 列表 `GRADE_UPDATE` 不再包含勿扰客户；同组排序第 5 键由「最近来信」改为「最近跟进 `lastTouchAt`」。
 - 军师：勿扰客户 `POST /sales/m-api/sidebar/coach` 返回 409 `{ code: 'CONTACT_RESTRICTED' }`。
 - **A 方需改**：手机 / PC 前端的旧 `awaiting_reply` 文案映射与「3 个工作日」降级说明。
+
+### ✅ 补齐 `systemTags`（`f99a103`，2026-12-10）
+- 列表与详情卡片新增 `systemTags: string[]`（只读）。顺序：`目标客户`（AI 判定连锁/单校区老板且非目标为假）、`非目标`、`未首联`、`待复核`、`回流`、`休眠`、`已删`、`勿扰`、`今日已跟进`；其后附旧版无 custom/product 分类的标签值（如渠道、需求的原值，不带分类前缀）。
+- `customTags` / `productTags` 不变。
+
+### A 方前端 `07f9878` 已合入并上线（`f99a103`）
+- 合入后全量测试唯一新增失败：`tests/mobile-evidence.test.mjs`「详情页挂了聊天记录面板，展开时才请求」——断言的是旧版 `customer.js` 里的 `evidencePanel()` 结构，新版详情页已改为分栏。**请 A 方按新结构更新或删除该用例**，并确认聊天记录仍是展开时才请求。
+- 第 5 项新增 reason（`returning` / `contact_restricted` / `touched_today`）与删除的 `awaiting_reply`，A 方前端映射表尚未更新。
