@@ -53,10 +53,22 @@ export function screenshotUploadStatus(lead, committedAt, now) {
       eligible && (committedAt == null || committedAt <= now - 7 * 86400000)) };
 }
 
+// 第一层「系统状态标」：只读，由状态派生，前端不可编辑。旧版无 custom/product 之分的标签（需求、渠道等）原样附在后面，
+// 因为前端收到 systemTags 数组后不再从 tags 里自己派生。
+export function systemTags(lead, crm, grade, bucket) {
+  const labels = [!grade.nonTarget && ['chain_owner', 'single_owner'].includes(crm.identity) && '目标客户', grade.nonTarget && '非目标',
+    bucket?.reason === 'never_contacted' && '未首联', grade.reviewDue && '待复核', grade.returning && '回流',
+    crm.terminalType === 'sleeping' && '休眠', lead.wecom?.removed && '已删', crm.contactRestricted && '勿扰',
+    bucket?.touchedToday && '今日已跟进'];
+  for (const tag of crm.tags ?? []) if (!['custom', 'product'].includes(tag?.kind) && tag?.value) labels.push(String(tag.value));
+  return [...new Set(labels.filter(Boolean))];
+}
+
 export function crmCardView(lead, facts, { now, lastScreenshotAt } = {}) {
   const crm = lead?.crmV2;
   if (!crm) return null;
   const grade = sabcGradeView(crm, now);
+  const bucket = actionBucket(crm, facts, { now, grade });
   return {
     id: lead.id, name: lead.name, ownerId: lead.owner?.id ?? null, stage: crm.stage,
     terminalType: crm.terminalType ?? null, terminalReason: crm.terminalReason ?? '',
@@ -64,6 +76,6 @@ export function crmCardView(lead, facts, { now, lastScreenshotAt } = {}) {
     grade, ...(crm.gradeSuggestion && { gradeSuggestion: crm.gradeSuggestion }), tags: crm.tags ?? [],
     contactRestricted: Boolean(crm.contactRestricted), aiPendingSuggestion: crm.aiPendingSuggestion ?? null,
     ...(lastScreenshotAt !== undefined && { screenshotUpload: screenshotUploadStatus(lead, lastScreenshotAt, now) }),
-    actionBucket: actionBucket(crm, facts, { now, grade }),
+    actionBucket: bucket, systemTags: systemTags(lead, crm, grade, bucket),
   };
 }

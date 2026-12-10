@@ -190,3 +190,15 @@ test('列表、目标筛选和详情使用同一身份关，读取旧卡保持�
   assert.deepEqual((await f.http('customers/' + id)).customer.grade, page.items[0].grade);
   assert.deepEqual(f.storage.getCustomer(id), saved);
 });
+
+test('列表卡片带只读 systemTags：状态标在前，旧分类标签附后', async () => {
+  const { crmCardView } = await import('../sales-inbox/modules/crm-v2/view.mjs');
+  const now = Date.parse('2026-12-10T04:00:00Z');
+  const lead = { id: 'WECOM-x', name: 'x', owner: { id: 'p1' }, wecom: { removed: true }, crmV2: { stage: 'new', terminalType: null,
+    sabcGrade: 'A', gradeSource: 'ai', identity: 'chain_owner', contactRestricted: true, lastTouchAt: '2026-12-10T02:00:00Z',
+    tags: [{ kind: 'custom', value: '自定义' }, { kind: 'product', value: '产品' }, { kind: 'need', value: '招生难' }] } };
+  const card = crmCardView(lead, null, { now });
+  assert.deepEqual(card.systemTags, ['目标客户', '已删', '勿扰', '今日已跟进', '招生难']);
+  const fresh = crmCardView({ ...lead, wecom: {}, crmV2: { ...lead.crmV2, contactRestricted: false, lastTouchAt: null, identity: 'teacher', tags: [] } }, null, { now });
+  assert.deepEqual(fresh.systemTags, ['非目标', '未首联']);
+});

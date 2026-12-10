@@ -66,7 +66,7 @@ test('手机卡只投影约定字段，评级与待办使用同一时刻，计�
   assert.deepEqual(card, { id: 'C1', name: '客户甲', ownerId: 'P1', stage: 'contacting', terminalType: null,
     terminalReason: '', wakeAt: null, nextFollowAt: today, nextStep: '回电', grade: { grade: 'S', decayed: '',
       reviewDue: false, autoDowngraded: false, returning: false, scale: 'unknown', nonTarget: false },
-    tags, contactRestricted: false, aiPendingSuggestion: suggestion, actionBucket: group(lead.crmV2) });
+    tags, contactRestricted: false, aiPendingSuggestion: suggestion, actionBucket: group(lead.crmV2), systemTags: ['官网'] });
   assert.equal(crmCardView({ id: 'old' }, reply, { now }), null);
   const empty = { P0_URGENT: 0, P1_OVERDUE: 0, P1_DUE: 0, P2_WAITING: 0, P3_CLOSED: 0 };
   assert.deepEqual(bucketOrder, Object.keys(empty));
