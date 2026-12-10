@@ -2,8 +2,8 @@
 
 > **阅读规则（人 & AI 必读）**
 > 1. **任何开发、审计、排查或上线前，请先读本文件。**
-> 2. 当前活跃开发与部署分支为 **`integration/sales-rebuild`**（线上 `1a69647`，更新日期 `2026-12-10`）；`main` 分支（`88c0cd9`）停留在重构前旧版，待整体验收后再最终合入。
-> 3. **严禁**把 [docs/long-task/](long-task/README.md) 里的早期 `codex-brief-*`、`phase-3-6-*`、`r1~r4-*` 或标注「⚠️ 历史归档」的旧文档当作现行需求——**首响考核**和**销售电脑本地企微聊天采集**均已彻底下线。
+> 2. **`main`** = 线上正在运行的最新稳定版（每次部署后同步）；日常开发与合流在 **`integration/sales-rebuild`**，新功能从它开 `feat/a-*` / `feat/b-*`，合入后删除分支。更新日期 `2026-12-10`，线上 `1a69647`。
+> 3. 早期方案稿与过程稿已于 `2026-12-10` 从仓库删除（需要时查 git 历史）。**首响考核**和**销售电脑本地企微聊天采集**均已彻底下线，不要按旧代码或旧记忆恢复。
 
 ---
 
@@ -72,7 +72,7 @@
 2. **清理首响残留兜底死代码**：`sales-inbox/core/index.mjs` 内的 `retiredConfirmation`、`sales-inbox/store/notification-mutes.mjs` 与 `sales-inbox/profile.mjs` 中的「响应考核已下线」临时兜底（不影响运行，后续顺手删净）。
 3. **销售 SOP 规则落地**：调研表已收回，S/A/B/C 评级已在第 5 批落地（见上）；剩余待做：按天的跟进节奏与「今日已跟进」、休眠默认次日唤醒与结束原因（第 6 批）、AI 画像字段与标签体系、阶段改名、红线禁用词补充、日报重构。
 4. **主管权限边界拍板**：确认是否恢复“按团队限定范围的销售主管”角色（当前该角色被禁用，主管默认可看全公司客户）。
-5. **最终合回 `main`**：待以上配置、真机验收与收尾完成后，将 `integration/sales-rebuild` 正式合回 `main`。
+5. **分支纪律**：每次部署上线后把 `integration/sales-rebuild` 同步到 `main`；已合入的功能分支及时删除。
 
 ---
 
@@ -89,7 +89,7 @@
 ---
 
 ## 四、相关现行文档入口
-- 全仓文档索引（区分现行与历史归档）：[docs/README.md](README.md)
+- 全仓文档索引：[docs/README.md](README.md)
 - 最近各批次真实交付报告：[docs/long-task/README.md](long-task/README.md)
 - Linux 部署与独立服务说明：[docs/linux-cloud-deploy.md](linux-cloud-deploy.md)
 - 手机端与认证契约（测试强校验文件）：[sales-v2-mobile-auth.md](sales-v2-mobile-auth.md) · [sales-v2-mobile-api.md](sales-v2-mobile-api.md) · [sales-v2-sidebar-coach.md](sales-v2-sidebar-coach.md)

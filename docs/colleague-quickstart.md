@@ -23,14 +23,12 @@ powershell -NoProfile -File scripts/dev.ps1 -Port 3083
 
 > 如果你之前跑过老版本：直接拉最新 `main` 再跑 `scripts/dev.ps1`，脚本会自动给旧的 `.local/profile` 补齐 `dsh-boss-board` 插件，无需手动清理或改配置。
 
-## 2. 目录分工与唯一边界
+## 2. 分支与分工
 
-| 目录 | 谁可以改 | 说明 |
-| :--- | :--- | :--- |
-| **`plugins/<你的插件>/`** | **完全开放，随便加/改** | 放你的新插件（人事看板、基于 Harness 的 AI 插件等），`scripts/dev.ps1` 自动识别 `package.json` 并挂进 Harness，详见 [plugins/README.md](../plugins/README.md)。 |
-| **`boss-board/`** | **完全开放，可按需改动** | 老板看板侧边栏插件（含前端部门视图注册器 `window.__DSH_BOSS_BOARD__.registerDepartmentView` 与部门数据聚合）。改动 `boss-board/client-src/` 后跑 `node scripts/build-boss-board-client.mjs` 重新生成 `client.js`。 |
-| **`sales-inbox/`** | **不要改动** | 销售工作台插件，保持独立不动即可，互不干扰。 |
-| **`deploy/linux/`** | **云端部署配置，平时不用管** | 生产上云脚本和 Nginx/Caddy 模板，本地开发无需修改。 |
+- **`main`**：线上正在运行的最新稳定版，拉代码、看文档以它为准。
+- **`integration/sales-rebuild`**：日常开发与合流分支；每次部署上线后同步到 `main`。新功能请从它开 `feat/a-*`、`feat/b-*` 分支，合入后删除。
+- 两条线的文件分工、线上服务拓扑和运维开关，统一见 [CURRENT-STATUS.md](CURRENT-STATUS.md)。
+- `plugins/<你的插件>/` 可自由新增（`scripts/dev.ps1` 自动挂载，见 [plugins/README.md](../plugins/README.md)）；改 `boss-board/client-src/` 后跑 `node scripts/build-boss-board-client.mjs` 重新生成 `client.js`。
 
 ## 3. 本地开发权限说明
 

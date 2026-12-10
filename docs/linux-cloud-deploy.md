@@ -57,7 +57,7 @@ SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可�
 
 纯 Core 首次引导时，可先在新的私有数据目录放置 `sales-feishu-company.json`，内容为公司已验证的 `tenantKey`。受信管理员可用 Core 代理令牌以 `Authorization: Bearer …` 调用回环 `/api/sales/setup` 和 `/api/sales/sales-accounts`。需要图形界面时临时启用私有 Harness 代理完成初始化。
 
-### 企微、飞书与采集
+### 企微与飞书
 
 - Linux 在 Core 内轮询。正常首轮建立存量基线，随后导入新增。切换窗口需要补收时，把 `worker.intakeSince` 设置为带时区的 ISO 8601 时间。此模式按加好友时间补收并跳过旧联系人。核对完成后移除此字段，即可恢复生命周期同步。成员权限不足或扫描不完整时暂停判定移除。权限恢复后连续两次完整缺失才记为流失。
 - 云端把 `feishuTargets` 写入 `core.json`，使 `tenantKey` 与已验证的公司租户一致。按需配置 `leads`、`wecom`、`master`、`daily`、`focus`。每项使用 `{ "base": "…", "table": "…", "url": "https://…/base/…" }`，日报可独立指定 Base。先核对租户和字段权限，再启用写入。
@@ -66,7 +66,6 @@ SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可�
 - `groups` 使用 `notifications`、`daily`、`newFriend` 三个可选群聊 ID，分别对应原有通知开关。需要签名回调时，企微配置 `worker.intake.callback` 的 `enabled`、`token`、`encodingAESKey`。飞书配置 `worker.notify.cardCallback` 的 `enabled`、`encryptKey`、`verificationToken` 和同租户的播报应用。回调路径分别是 `/sales/callback/wecom` 与 `/sales/callback/feishu-card`。OAuth 使用单独的 `/sales/feishu-return`，其 HTTPS 源须与团队入口相同。
 - 新库可在私有数据目录准备 `wecom-sync.config.json`，首启会导入加密配置。已迁移库读取加密的 `worker` 段。企微普通凭据可在设置向导更新。修改回调或补收起点时，在停服窗口用当前密钥环境读取 `createWorkbenchConfig()` 的 `worker`，合并所需字段后用 `setMany({ worker: … })` 保存。避免输出凭据和回调原文。
 - 企业微信后台配置「可信域名」时，把下载的 `WW_verify_*.txt` 放进 `/etc/dsh-sales/wecom-verify/`（目录 `0755`，文件 `0644`，反代进程可读）。两套反代模板只放行根路径下这一种文件名，其余路径仍返回 404。「可信 IP」填服务器的固定出口 IP（`curl -s https://ifconfig.me`），先配可信域名再配可信 IP。
-- 员工继续在 Windows 上运行采集助手。云端支持 HTTPS 下载安装、配对和上传。把签名包与 `release.json` 放入数据目录的 `collector-release/`，并配置对应发布公钥。更换域名后让员工从新地址重新下载并配对。
 
 ## Nginx 或 Caddy
 
@@ -75,7 +74,7 @@ SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可�
 - **Nginx** 使用 `sales.conf` 站点和 `/etc/nginx/dsh-sales/proxy-common.conf`。用 root 编辑 `0600` 的 `proxy-secret.conf`，内容为 `set $dsh_sales_proxy_auth "实际反代密钥";`。执行 `nginx -t` 后重载。
 - **Caddy** 使用 2.10 或更高版本。Ubuntu 24.04 自带源里是 2.6，不认识 `{client_ip}`，网关会拒绝所有请求（「反向代理身份或客户端地址无效」）；按 Caddy 官方文档添加 `dl.cloudsmith.io/public/caddy/stable` 软件源后再安装。给 Caddy 服务单独配置 `DSH_SALES_DOMAIN`、`DSH_OFFICE_DOMAIN`（如 `office.ipcontenthub.com`）和 `DSH_SALES_REVERSE_PROXY_SECRET`。销售域名的 `GET /` 跳到办公登录，`GET /sales`、`/sales/team`、`/boss-board`、`/office-login` 按原 URI 和查询参数跳到办公域。若现场使用精简配置，将示例 Caddyfile 的两组精确 matcher 和 handle 放在销售域通用反代之前。加载与 Caddy 服务相同的环境后执行 `caddy validate --config /etc/caddy/Caddyfile --adapter caddyfile`，通过后重载。录音路径限制 50 MiB、上传超时 150 秒、平台回调体限制 64 KiB。 [Caddy 请求体限制](https://caddyserver.com/docs/caddyfile/directives/request_body)
 - 使用 **Cloudflare** 时，把示例文档 CIDR 换成 Cloudflare 的完整当前网段，限制源站流量来自这些网段，并检查直连来源无法伪造客户端 IP。Caddy 将真实 IP 配置导入全局 `servers` 块。 [Caddy 受信代理配置](https://caddyserver.com/docs/caddyfile/options#trusted_proxies)
-- 公网 `/sales/team` 和 `/boss-board` 应跳到办公域。用员工测试号核对销售面板、采集助手下载与配对、录音 Range 及飞书与企微回调，老板接口应按未登录、普通销售、老板账号分别返回 401、403、200。办公域旧销售扫码 POST 返回 410，已发布员工本机 Harness 仍可使用销售域的同名接口。销售域的 `/api/hr/*`、`/internal/*`、`/healthz` 应为 404，公网 3083/3093/3443 应无法直连。
+- 公网 `/sales/team` 和 `/boss-board` 应跳到办公域。用员工测试号核对销售面板、截图上传、录音 Range 及飞书与企微回调，老板接口应按未登录、普通销售、老板账号分别返回 401、403、200。办公域旧销售扫码 POST 返回 410，已发布员工本机 Harness 仍可使用销售域的同名接口。销售域的 `/api/hr/*`、`/internal/*`、`/healthz` 应为 404，公网 3083/3093/3443 应无法直连。
 
 ## Windows 导出、Linux 恢复与换钥
 
@@ -106,9 +105,9 @@ SiliconFlow 的单个转写请求最多接收 1 小时录音。音频压缩可�
 
 - 日常备份：数据盘挂在 `/var/lib/dsh-sales`、备份盘挂在 `/backup` 后，安装 `deploy/linux/systemd/dsh-sales-backup.service` 与 `.timer` 并执行 `systemctl enable --now dsh-sales-backup.timer`。每晚 03:30 在线快照全部 SQLite（含人事库），连同其他数据文件和 `/etc/dsh-sales` 写到 `/backup/dsh-sales/<时间>/`，保留 14 天，不用停服务。备份和原数据在同一台机器上，只防误删和库损坏，不防整机故障；需要异地副本时再加云硬盘快照或对象存储。
 - 在维护窗口冻结业务附件与两库写入。运行 `node deploy/linux/migration/backup.mjs DATA_DIR NEW_BACKUP_DIR`。工具持有调度锁并用 SQLite 备份 API 生成快照。用 `verify.mjs` 复核完整性。按保留周期加密存储快照、独立密钥与附件，并定期演练恢复。
-- 回滚前停止目标入口及调度器，封存切换后的新增数据。回切前一发布目录时一并切回对应数据目录及密钥。回切 Windows 时从已验证的源快照与原密钥启动，再对账切换期间的新增数据。保持单边写入，检查进线、首响、客户列表、日报和老板看板。
+- 回滚前停止目标入口及调度器，封存切换后的新增数据。回切前一发布目录时一并切回对应数据目录及密钥。回切 Windows 时从已验证的源快照与原密钥启动，再对账切换期间的新增数据。保持单边写入，检查进线、客户列表、日报和老板看板。
 - 仍使用独立 HR 服务时，由单独的账号、端口、数据目录与签名密钥提供人事摘要。Boss Board 通过 `boss-board-departments.json` 接入，限制签发者、接收方、租户和角色。销售反代的 `/api/hr/*` 固定返回 404。 [部门 HTTP 合约](department-plugin-contract.md)
 
 ## 现有 Windows 3083
 
-继续使用 Windows 非云模式及现有 `prepareHost`、`syncDaemon`、采集助手和已保存的回调配置。现有历史表格保留兼容设置。同步前在独立副本验证原客户列表、日报回读、通知幂等、采集助手和老板看板。本批次交付源码与部署包。
+生产已全部运行在 Linux（`/opt/dsh-sales-workbench` 与独立 M1 `/opt/dsh-sales-intake`），Windows 3083 非云模式和销售本机采集助手均已停用，不再维护。

@@ -60,7 +60,7 @@
 
 1. **成交后客户又开口**：保持 `won`，不自动回流。新增 `terminalAt`（成交确认时间 / 删好友事件时间 / 最后一次人工结束时间，查不到为 `null`），读侧用 `newMessageAfterTerminal(crmV2, lastIncomingAt)` 在列表上提示「结案后有新消息」，由销售决定是否重开。
 2. **`proposal / appointed` 不从旧数据推断**：迁移后一律 `contacting`，由销售手动推进，避免按 S/A 误判。
-3. **评级衰减**：`gradeSource=ai` 时 `sabcGrade` 存 **降级前** 的 AI 原始等级（聊天评级 `view()` 新增只读字段 `aiGrade`），同时存 `gradeLastCustomerAt`；读侧统一用 `sabcGradeView(crmV2, now)` 按 chat-sabc-v1 同一规则降级，不会重复降级。人工和规则等级不降级。
+3. **评级衰减**：`gradeSource=ai` 时 `sabcGrade` 存 **降级前** 的 AI 原始等级（聊天评级 `view()` 新增只读字段 `aiGrade`），同时存 `gradeLastCustomerAt`；读侧统一用 `sabcGradeView(crmV2, now)`。**已被第 5 批 chat-sabc-v2 取代**：不再按沉默天数降级，改为按工作日复核（见 [long-task/sales-batch-5-sabc-v2.md](long-task/sales-batch-5-sabc-v2.md)）。
 4. **`legacy_closed`**：历史结束客户统一记「旧系统已结束（原因未记录）」，不追溯。
 
 相对 V3 总纲 crmV2 字段表**新增**的字段（请同步进 `contracts.mjs`）：`schema`、`terminalAt`、`gradeLastCustomerAt`、`contactRestrictionReason`。原有字段的含义和取值不变。

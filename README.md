@@ -2,8 +2,8 @@
 
 > **⚠️ 重要阅读导航（先看这里再看其他文档）**
 > - **当前线上真实状态、已上线功能、待充值/待测试项与已下线功能**：统一见 **[docs/CURRENT-STATUS.md](docs/CURRENT-STATUS.md)**。
-> - **当前活跃分支是 `integration/sales-rebuild`**（`main` 分支停留在 `2026-12-07` 旧版，待整体验收后合入）。
-> - **全仓文档目录与新旧区分**见 **[docs/README.md](docs/README.md)**；`docs/long-task/` 下多数 `codex-brief-*` / `phase-3-6-*` 为历史过程稿，其中**首响考核**和**销售本机企微采集**已彻底下线。
+> - **`main` 是线上正在运行的最新稳定版**；日常开发与合流在 `integration/sales-rebuild`，每次部署后同步到 `main`。
+> - **全仓文档目录**见 **[docs/README.md](docs/README.md)**。早期过程稿已删除；**首响考核**和**销售本机企微采集**已彻底下线。
 
 基于 **DeepSeek Harness** 搭建的公司多部门 AI 协同工作台底座，包含 **「私域销售工作台（`sales-inbox/`）」**、**「独立老板看板（`boss-board/`）」** 与 **「Work Pulse 员工工作脉搏与日报（`plugins/dsh-work-pulse/`）」**，并开放 `plugins/` 自动挂载与跨部门只读接入契约，支持人资（HR）、客户经理（AM）、拍剪（Production）等插件并排运行。
 
