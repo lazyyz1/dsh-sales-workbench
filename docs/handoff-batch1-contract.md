@@ -90,7 +90,7 @@
 
 1. 企微工作号查询（只读）+ 自定义标签存储与联想 —— **✅ 已上线 `9da348f`（2026-12-10）**，实际字段与示例见 [long-task/b1-wecom-accounts-tags-report.md](long-task/b1-wecom-accounts-tags-report.md)
 2. 快速补记 / 粘贴入跟进 —— **✅ 已上线 `b1221ae`（2026-12-10）**，见 [long-task/b1-quick-note-report.md](long-task/b1-quick-note-report.md)
-3. 老板只读穿透（含审计表、白名单验证）
+3. 老板只读穿透（含审计表、白名单验证） —— **✅ 已上线 `ef0079d`（2026-12-10，白名单未开）**，见 [long-task/b1-readonly-view-report.md](long-task/b1-readonly-view-report.md)
 4. 手机录音上传（含 Caddy）+ 批内截图去重
 5. SABC 重建 + 唯一 `actionBucket`（未首联、今日已跟进、勿扰锁、约期冻结）
 
@@ -110,3 +110,12 @@
 - `nextFollowAt` 今天及以后任意日期；结案客户 409 `CUSTOMER_CLOSED`、勿扰客户 409 `CONTACT_RESTRICTED`（记录本身仍允许）
 - 版本冲突 409 `VERSION_CONFLICT`；只读 403 `READ_ONLY`；每人每分钟 20 次，超出 429 `RATE_LIMITED`
 - 效果：新客户推进为已首联（`firstContactAt`），记 `lastTouchAt`；不进入评级；进入一户一档。返回最新客户详情与 `version`
+
+### ✅ 第 3 项（`ef0079d`，2026-12-10，灰度开关关闭）
+- 开关 `DSH_SALES_READONLY_VIEWERS`（personId 逗号分隔，`*` 全部）：未设置时老板仍 403，行为不变
+- 只读查看者（飞书登录老板；sales_pc/sales_wecom 中 ALL/TEAM）可看本租户已登记企业的全部客户；列表参数 `ownerId`、`wecomAccount=corpId:userId`；列表/详情带 `readOnly`、`canEdit`、`wecomAccountName`
+- 写接口（crm、quick-note、截图上传/确认/丢弃、成交、交接）对只读一律 403 `READ_ONLY`，响应附 `canEdit:false, readOnly:true`
+- 有效托管人（`deputy.until` 未过期）可读写被托管号客户，**同样需在白名单内**
+- 录音：详情里 `recordings[].mediaUrl`，5 分钟有效、绑定当前会话和客户，支持 Range；过期/串客户 403 `MEDIA_LINK_INVALID`
+- **截图原图暂无查看接口**（原图保存 30 天），只读查看者目前只能看识别后的聊天文字
+- 查看审计 `GET /sales/m-api/view-audit?customerId=&viewerId=&limit=`（仅管理员，limit ≤200）
