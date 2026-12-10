@@ -15,6 +15,7 @@
 | [sales-redline-host-wiring.md](sales-redline-host-wiring.md) | 红线飞书 1–5 人白名单投递与卡片处置闭环报告 |
 | [sales-batch-3-remove-first-response.md](sales-batch-3-remove-first-response.md) | 第 3 批彻底下线首响考核报告 |
 | [sales-batch-4-remove-collector.md](sales-batch-4-remove-collector.md) | 第 4 批下线本地企微采集与 Work Pulse 依赖清单 |
+| [sales-batch-5-sabc-v2.md](sales-batch-5-sabc-v2.md) | 第 5 批 SABC 评级 v2（按内容定级、按工作日复核）交付报告 |
 
 ---
 

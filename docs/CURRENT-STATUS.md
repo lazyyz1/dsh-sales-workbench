@@ -2,7 +2,7 @@
 
 > **阅读规则（人 & AI 必读）**
 > 1. **任何开发、审计、排查或上线前，请先读本文件。**
-> 2. 当前活跃开发与部署分支为 **`integration/sales-rebuild`**（基线 `d7e3427`，更新日期 `2026-12-10`）；`main` 分支（`88c0cd9`）停留在重构前旧版，待整体验收后再最终合入。
+> 2. 当前活跃开发与部署分支为 **`integration/sales-rebuild`**（线上 `1a69647`，更新日期 `2026-12-10`）；`main` 分支（`88c0cd9`）停留在重构前旧版，待整体验收后再最终合入。
 > 3. **严禁**把 [docs/long-task/](long-task/README.md) 里的早期 `codex-brief-*`、`phase-3-6-*`、`r1~r4-*` 或标注「⚠️ 历史归档」的旧文档当作现行需求——**首响考核**和**销售电脑本地企微聊天采集**均已彻底下线。
 
 ---
@@ -11,9 +11,9 @@
 
 | 服务 / 部署目录 | Systemd 单元 | 端口 / 作用 | 当前状态（`2026-12-10`） | 负责线 |
 | :--- | :--- | :--- | :--- | :--- |
-| **M1 独立企微进线**<br>`/opt/dsh-sales-intake` | `dsh-sales-intake.service` | `127.0.0.1:8091`<br>企微客户联系轮询、飞书总表建行/更新、飞书群新客卡片播报 | 🟢 **已独立上线运行中**<br>已部署到 `d7e3427`（`10:34` 重启验证 `active`，`/health` 正常） | **A 线** |
-| **主工作台 / 手机端 / 老板看板 / 机器人**<br>`/opt/dsh-sales-workbench` | `dsh-sales-core.service`（及 `harness` / `office-gateway`） | 移动 H5（`/sales/m/`）、桌面端、老板看板、截图入档、红线、AI 分析、日报、飞书机器人 | 🟡 **代码已合入 `d7e3427`**<br>AI 与日报因 DeepSeek 余额暂由运维开关暂停；红线灰度待打开 | **B 线为主**<br>（A 线维护看板交互与机器人/红线投递） |
-| **Work Pulse 日报与活动采集**<br>`plugins/dsh-work-pulse/` | `dsh-work-pulse-core.service` 等 | 独立部门/员工工作脉搏与日报生成（第 4 批保留的独立运行时） | 🟢 **定时调度报错修复已合入 `da3cca2`**<br>待随主环境重启验证线上日志 | 共用底座<br>（A 线排查调度） |
+| **M1 独立企微进线**<br>`/opt/dsh-sales-intake` | `dsh-sales-intake.service` | `127.0.0.1:8091`<br>企微客户联系轮询、飞书总表建行/更新、飞书群新客卡片播报 | 🟢 **已独立上线运行中**<br>已部署到 `d7e3427`（`10:09` 部署；`10:34` 经腾讯云自动化助手重启一次，`active`、监听正常） | **A 线** |
+| **主工作台 / 手机端 / 老板看板 / 机器人**<br>`/opt/dsh-sales-workbench` | `dsh-sales-core.service`（及 `harness` / `office-gateway`） | 移动 H5（`/sales/m/`）、桌面端、老板看板、截图入档、红线、AI 分析、日报、飞书机器人 | 🟢 **已部署 `1a69647`（第 5 批 SABC v2）**<br>AI 已恢复；日报暂停待重构；红线灰度待打开 | **B 线为主**<br>（A 线维护看板交互与机器人/红线投递） |
+| **Work Pulse 日报与活动采集**<br>`plugins/dsh-work-pulse/` | `dsh-work-pulse-core.service` 等 | 独立部门/员工工作脉搏与日报生成（第 4 批保留的独立运行时） | 🟢 **调度报错修复 `da3cca2` 已上线**<br>`10:09` 重启后每分钟 `tick failed` 已消失 | 共用底座<br>（A 线排查调度） |
 
 ### 双方代码与部署边界（防冲突约定）
 - **A 线负责范围**：`sales-inbox/modules/intake-master/*`（M1 独立服务需单独部署 `/opt/dsh-sales-intake`）、`sales-inbox/core/feishu-bot*.mjs`、老板看板视图与平台信号（`sales-inbox/platform/boss-board*.mjs`、`boss-board/*`）、红线飞书卡片投递与重试（`sales-inbox/modules/evidence-guard/{alert-delivery,redline-feishu-delivery}.mjs`）、媒体备份、Work Pulse 调度诊断。
@@ -43,15 +43,21 @@
    - 备份/校验/恢复脚本纳入 `sales-screenshots` 与录音媒体目录；
    - 修复 Work Pulse 每分钟报 `Work Pulse scheduler tick failed` 根因（HTTP 异常缺少 `.code` 导致 SQLite 绑定 `undefined` 报错、任务卡死在 `running` 绕过 5 分钟退避）。
 
-### 🟡 代码已合入 `d7e3427`，待配置 / 充值 / 实测验收
-1. **AI 与日报恢复（卡在 DeepSeek 余额）**
-   - 服务器 `core.env` 目前配置了 `DSH_SALES_PAUSE_AI=1` 与 `DSH_SALES_PAUSE_DAILY=1`，所有模型调用、截图识别、日报与老板看板日报数据均暂停。
-   - **恢复条件**：DeepSeek 充值后删掉上述两个开关并重启主服务。
-2. **红线灰度开启（卡在 AI 恢复后打开白名单）**
-   - 环境变量 `DSH_SALES_REDLINE_FEISHU_OPEN_IDS` 尚未配置；待 AI 恢复后配入 **李俊恒、胡浩** 的 `open_id` 开启灰度测试（为配合测试，胡浩账号已临时设为全量查看的主管）。
-3. **飞书「客户跟进总表」防重复建行开关**
-   - 提交 `d7e3427` 已新增开关 `DSH_SALES_TABLE_ROWS_BY_INTAKE`（代码默认关闭，打开 `=1` 后工作台对 `WECOM-` 客户只更新不新建行，新客统一由 M1 建行）。
-   - **待确认**：需确认线上 `core.env` 已配置 `DSH_SALES_TABLE_ROWS_BY_INTAKE=1` 并生效。
+7. **第 5 批 SABC 评级 v2（`1a69647`，2026-12-10 上线）**
+   - 依据销售 SOP 调研：先判身份（家长/同行/其他固定 C 且标非目标，个人老师最高 A），再按意向定级；连锁只作标记。
+   - 取消沉默降级：S/A 1 个工作日无新依据「待复核」、第 3 个工作日降一级；B 7 天降 C；上传含客户发言的截图、新录音或「确认等级不变」重新计时。
+   - 人工等级优先，AI 只给建议；回流客户高亮；待办新增「今日待更新」；不批量调模型，管理员可用 `scripts/regrade-sabc.mjs` 按名单重评。
+   - 老板看板对接字段：`nonTarget`、`reviewDue`、`scale`、`autoDowngraded`（S/A 统计须排除 `nonTarget`）。详见 [long-task/sales-batch-5-sabc-v2.md](long-task/sales-batch-5-sabc-v2.md)。
+
+### 🟡 待配置 / 重构 / 实测验收
+1. **AI 已恢复，日报暂停待重构**
+   - `2026-12-10` DeepSeek 已充值，`DSH_SALES_PAUSE_AI` 已删除，模型调用、截图识别、画像、AI 填表均已恢复。
+   - 日报短暂恢复后按业务要求重新暂停（`DSH_SALES_PAUSE_DAILY=1`）：数据口径已从实时采集变为截图上传，且补跑历史日报会卡主线程 10～13 秒，**需重构后再开**。
+2. **红线灰度开启（AI 已恢复，等业务确认后打开）**
+   - `DSH_SALES_REDLINE_FEISHU_OPEN_IDS` 尚未配置；确认后配入 **李俊恒、胡浩** 的 `open_id`（为配合测试，胡浩账号已临时设为全量查看的主管）。
+3. **飞书「客户跟进总表」建行权：已生效**
+   - 线上 `core.env` 自 `2026-12-10 10:09` 起 `DSH_SALES_TABLE_ROWS_BY_INTAKE=1`：`WECOM-` 客户只由 M1 建行，工作台只更新。
+   - 开关打开前两边并发建行留下的 2 条重复行已删除（保留 M1 行），总表 358 行无重复。
 4. **3 项人工实测待走完**
    - 未绑定企微的管理员能否正常进入办公入口；
    - 飞书内点客户直达链接（已绑企微销售账号 & 老板账号各试一次）；
@@ -62,9 +68,9 @@
 - **销售电脑本地企微聊天采集（`collector/` 中的销售聊天抓包链路）**：已永久移除；销售聊天证据改由移动端/工作台主动上传截图与电话录音转写提供。
 
 ### ⚪ 剩余技术债与下一步业务推进
-1. **飞书总表 18:30 全量刷新性能债（B 线后续优化）**：目前每次全量同步约耗时 46 秒并阻塞主线程，暂已改为失败后 30 分钟重试，后续需改为异步/增量刷新。
+1. **飞书总表 18:30 全量刷新性能债（B 线后续优化，日报重构同理）**：目前每次全量同步约耗时 46 秒并阻塞主线程，暂已改为失败后 30 分钟重试，后续需改为异步/增量刷新。
 2. **清理首响残留兜底死代码**：`sales-inbox/core/index.mjs` 内的 `retiredConfirmation`、`sales-inbox/store/notification-mutes.mjs` 与 `sales-inbox/profile.mjs` 中的「响应考核已下线」临时兜底（不影响运行，后续顺手删净）。
-3. **销售 SOP 规则落地（等业务输入）**：待销售与主管填写收集表后，据此调优 AI 客户画像字段、S/A/B/C 评级标准、客户标签体系、破冰/跟进节奏、聊单结束不再提醒条件。
+3. **销售 SOP 规则落地**：调研表已收回，S/A/B/C 评级已在第 5 批落地（见上）；剩余待做：按天的跟进节奏与「今日已跟进」、休眠默认次日唤醒与结束原因（第 6 批）、AI 画像字段与标签体系、阶段改名、红线禁用词补充、日报重构。
 4. **主管权限边界拍板**：确认是否恢复“按团队限定范围的销售主管”角色（当前该角色被禁用，主管默认可看全公司客户）。
 5. **最终合回 `main`**：待以上配置、真机验收与收尾完成后，将 `integration/sales-rebuild` 正式合回 `main`。
 
@@ -74,10 +80,11 @@
 
 | 变量名 | 说明 | 当前线上期望状态 |
 | :--- | :--- | :--- |
-| `DSH_SALES_TABLE_ROWS_BY_INTAKE` | `1` 时 `WECOM-` 客户由 M1 单方建行，工作台只更新不新建，防止总表重复行 | **应设为 `1`**（与 B 线确认） |
-| `DSH_SALES_PAUSE_AI` | `1` 时强制拒绝 AI 模型调用（DeepSeek 停服保护） | 充值后删除 |
-| `DSH_SALES_PAUSE_DAILY` | `1` 时暂停日报生成与发卡 | 充值后删除 |
-| `DSH_SALES_REDLINE_FEISHU_OPEN_IDS` | 红线飞书告警白名单（逗号分隔 `open_id`，限 1–5 人） | AI 恢复后填入李俊恒、胡浩 `open_id` |
+| `DSH_SALES_TABLE_ROWS_BY_INTAKE` | `1` 时 `WECOM-` 客户由 M1 单方建行，工作台只更新不新建，防止总表重复行 | **已设 `1`**（`2026-12-10 10:09` 起） |
+| `DSH_SALES_PAUSE_AI` | `1` 时强制拒绝 AI 模型调用（DeepSeek 停服保护） | **已删除**（`2026-12-10` 充值后恢复） |
+| `DSH_SALES_PAUSE_DAILY` | `1` 时暂停日报生成与发卡 | **`1`**（日报待重构） |
+| `DSH_SALES_SABC_V2_SINCE` | SABC v2 复核计时起点（ISO 时间）；早于此刻的旧等级从此刻起算，避免上线首扫批量降级 | **`2026-12-10T03:03:20.000Z`**（不要改动） |
+| `DSH_SALES_REDLINE_FEISHU_OPEN_IDS` | 红线飞书告警白名单（逗号分隔 `open_id`，限 1–5 人） | 待确认后填入李俊恒、胡浩 `open_id` |
 
 ---
 
