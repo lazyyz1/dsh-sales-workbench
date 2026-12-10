@@ -11,6 +11,7 @@ import { authorizeWrite, inScope, invalid, jsonBody, missing, parameters, readOn
 import { crmTagPatch } from './tags.mjs';
 import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
 import { createDealRegistration } from './deals-route.mjs';
+import { recordQuickNote } from './quick-note.mjs';
 
 const root = '/sales/m-api/customers';
 export const mobileCustomersRouteSpec = { path: root, kind: 'prefix', transport: 'web', access: 'team', bodyLimit: handoffBodyLimit };
@@ -59,7 +60,7 @@ function compareKeys(a, b) {
     compare(a[3] ?? '\uffff', b[3] ?? '\uffff') || compare(b[4] ?? -Infinity, a[4] ?? -Infinity) || compare(a[5], b[5]);
 }
 
-export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, readProfile, regrade, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now }) {
+export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, readProfile, regrade, queueDossier, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
   const command = createCrmCommand({ storage, deals, now });
@@ -109,6 +110,11 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     const lead = row?.body;
     if (!inScope(lead, identity, canReadOwner) || !lead.crmV2 ||
         (externalId !== undefined && lead.wecom.externalId !== externalId)) throw missing();
+    return detailResponse(row, identity);
+  }
+
+  function detailResponse(row, identity) {
+    const lead = row.body;
     const customer = card(lead);
     return reply(200, { version: row.version, customer: { ...customer, version: row.version, readOnly: identity.actor.realActorId !== lead.owner?.id, source: lead.source ?? '', enteredAt: lead.enteredAt ?? null,
       wecom: { corpId: lead.wecom.corpId, externalId: lead.wecom.externalId ?? null }, events: timeline(lead) },
@@ -136,7 +142,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     const suggestion = mutation === '/crm/suggestion';
     const { actor, person } = identity;
     const authorize = lead => {
-      if (mutation === '/crm' && inScope(lead, identity, () => true) && lead.owner?.id !== actor.realActorId) {
+      if ((mutation === '/crm' || mutation === '/quick-note') && inScope(lead, identity, () => true) && lead.owner?.id !== actor.realActorId) {
         actor.assertCurrent();
         throw readOnly();
       }
@@ -152,6 +158,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
             entry.signature === body.signature && entry.dealId && (!body.dealId || entry.dealId === body.dealId))) return row;
       const registered = suggestion && body.decision === 'accept' && registeredSuggestion(row, body);
       if (body.version !== row.version && !(registered && body.version === row.version - 1)) return { conflict: row.version };
+      if (mutation === '/quick-note') return recordQuickNote({ storage, queueDossier, id, identity, body, now: now() });
       const input = { id, expectedVersion: row.version, actor: { id: actor.realActorId, name: person.name }, authorize };
       if (mutation === '/crm/confirm-grade') command.confirmGrade(input);
       else if (suggestion) {
@@ -165,12 +172,15 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
       return storage.getCustomer(id);
     });
     if (result.conflict !== undefined) return versionConflict(result.conflict);
+    if (mutation === '/quick-note') return detailResponse(result, identity);
     return reply(200, { version: result.version, customer: card(result.body) });
   }
 
   const authenticate = request => {
     const path = new URL(request.url).pathname;
     const identity = mobileAuth(request, { wecomRequired: path === root + '/by-external' });
+    if (request.method === 'POST' && /^\/[A-Za-z0-9_.-]+\/quick-note$/.test(path.slice(root.length)) &&
+        (identity.session.sessionKind !== 'sales_wecom' || identity.actor.roles?.includes('boss'))) throw readOnly();
     if (identity.session.sessionKind === 'boss_feishu' && request.method === 'POST' &&
         /^\/[A-Za-z0-9_.-]+\/crm$/.test(path.slice(root.length))) throw readOnly();
     return identity;
@@ -178,7 +188,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
   return salesRoute(authenticate, async (request, identity, { pathname, searchParams }) => {
     if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
     const suffix = pathname.slice(root.length);
-    const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/(?:suggestion|confirm-grade|regrade))?|\/handoffs|\/deals)?$/.exec(suffix);
+    const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/(?:suggestion|confirm-grade|regrade))?|\/handoffs|\/deals|\/quick-note)?$/.exec(suffix);
     if (suffix && !route) throw missing();
     const mutation = route?.[2];
     if (mutation === '/deals') {

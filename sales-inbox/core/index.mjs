@@ -766,7 +766,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     logger, now, sandbox, transcriptionAvailable: !portraitAcceptance && !sandbox.settings().enabled });
   const { payload, withLeadRefresh, importWeCom, changeWeComLifecycle } = leadServices;
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
-  const mobileCustomers = createMobileCustomersRoutes({ storage, readProfile,
+  const mobileCustomers = createMobileCustomersRoutes({ storage, readProfile, queueDossier: dossierQueue.queueDossier,
     regrade: chatGrading.enqueueRegrade, lastScreenshotAt: mobileEvidence.lastScreenshotAt, mobileAuth: mobileLogin.mobileAuth, deals, now,
     customerFactsCompact: chatWorkspace.customerFactsCompact, checkPromises: config.checkPromises ?? checkPromisesFromRedlines });
   const resolveMobileActor = config.resolveMobileActor ?? (request => mobileLogin.mobileAuth(request, { sessionKind: 'boss_feishu' }).actor);

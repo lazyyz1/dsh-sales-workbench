@@ -1,5 +1,6 @@
 import { createHash } from 'node:crypto';
 import { businessFile } from './store/index.mjs';
+import { withoutQuickNotes } from './customer-lifecycle.mjs';
 
 export const intentRulesVersion = 'private-domain-2026-10-16';
 export const gradeSignalLabels = {
@@ -40,7 +41,7 @@ export const gradeInstructions = [
 ].join('\n');
 
 const limit = (text, max) => typeof text === 'string' ? text.trim().slice(0, max) : '';
-export const redactConversationText = text => limit(text, 500)
+export const redactConversationText = (text, maxLength = 500) => limit(text, maxLength)
   .replace(/\b[\w.+-]+@[\w.-]+\.[A-Za-z]{2,}\b/g, '[邮箱已隐藏]')
   .replace(/(?<![a-z0-9])(?:(?:\+?86[- ]?)?1[3-9](?:[- ]?\d){9}|(?:\(0\d{2,3}\)|0\d{2,3}[- ])\d{7,8}|0\d{9,11}|\d{7,8})(?![a-z0-9])/gi,
     (number, index, input) => {
@@ -201,6 +202,7 @@ export function createGradeSuggestions({ file, generate, readMessages, readConte
   const rating = lead => enablePurchases ? unifiedAnalysis?.().rating(lead) : undefined;
 
   function inspect(lead) {
+    lead = withoutQuickNotes(lead);
     const messages = messagesFor(lead, readMessages);
     const stored = data.get(lead.id);
     const signature = stored?.unified && unifiedAnalysis
@@ -250,6 +252,7 @@ export function createGradeSuggestions({ file, generate, readMessages, readConte
 
   async function suggest(lead) {
       if (unifiedAnalysis) return unifiedAnalysis().analyze(lead);
+      lead = withoutQuickNotes(lead);
       const messages = messagesFor(lead, readMessages);
       const customerContext = readContext?.(lead, true);
       const signature = signatureFor(messages, customerContext);
@@ -278,7 +281,7 @@ export function createGradeSuggestions({ file, generate, readMessages, readConte
       return current?.owner?.id === lead.owner?.id ? automatic(current) : null;
     }
     if (manualGradeLocked(lead) || !lead.owner?.id) return null;
-    const original = messagesFor(lead, readMessages);
+    const original = messagesFor(withoutQuickNotes(lead), readMessages);
     const replies = original.filter(customerSaid);
     if (!replies.length) return null;
     const weak = replies.every(item => weakChat.test(item.text)) &&
@@ -286,10 +289,11 @@ export function createGradeSuggestions({ file, generate, readMessages, readConte
     if (!weak) await suggest(lead);
     const current = refresh();
     if (!current || current.id !== lead.id || current.owner?.id !== lead.owner.id || manualGradeLocked(current)) return null;
-    const currentMessages = messagesFor(current, readMessages);
+    const gradeLead = withoutQuickNotes(current);
+    const currentMessages = messagesFor(gradeLead, readMessages);
     const now = currentMessages.filter(customerSaid);
     if (signatureFor(currentMessages, null) !== signatureFor(original, null)) return null;
-    const currentSignature = signatureFor(currentMessages, readContext?.(current));
+    const currentSignature = signatureFor(currentMessages, readContext?.(gradeLead));
     const candidate = weak
       ? { grade: 'C', reason: '待了解', evidence: [{ ...now.at(-1), label: '仅有初步接触' }] }
       : inspect(current).suggestion;

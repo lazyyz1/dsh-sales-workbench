@@ -22,7 +22,7 @@ export function actionBucket(crmV2, facts, { now } = {}) {
     return result('P1_DUE', 'sleeping_due', wake);
   }
 
-  if (crmV2.stage === 'new' && !chat?.firstOutgoingAt) return result('P0_URGENT', 'never_contacted');
+  if (crmV2.stage === 'new' && !crmV2.firstContactAt && !chat?.firstOutgoingAt) return result('P0_URGENT', 'never_contacted');
   const incoming = Date.parse(chat?.lastIncomingAt);
   const outgoing = Date.parse(chat?.lastOutgoingAt);
   if (Number.isFinite(incoming) && (!Number.isFinite(outgoing) || incoming > outgoing)) {

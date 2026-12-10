@@ -241,9 +241,9 @@ export function createCustomerDossiers({ file, readMessages, identityCandidates 
         ...(manual && value ? { automatic: value } : {}) };
     }
     const activities = (lead.events || []).filter(item => item.type === 'follow' && !item.revokedAt &&
-      item.actor !== '企微归档' && trim(item.text)).map(item => ({
+      item.actor !== '企微归档' && (trim(item.text) || item.quickTags?.length)).map(item => ({
         id: item.id || contextHash([item.at, item.actor, item.text]), at: item.occurredAt || item.at,
-        type: item.channel || '人工跟进', detail: item.text, author: item.actor,
+        type: item.channel || '人工跟进', detail: item.text || item.quickTags.join('、'), author: item.actor,
       })).filter(item => Number.isFinite(Date.parse(item.at)));
     for (const item of evidence.filter(item => item.state !== 'candidate')) {
       const event = activities.find(event => event.evidenceId === item.evidenceId);

@@ -1,4 +1,4 @@
-import { visibleCustomerEvent } from '../../customer-lifecycle.mjs';
+import { isQuickNote, visibleCustomerEvent } from '../../customer-lifecycle.mjs';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { isMasterCustomer } from '../../customer-master.mjs';
@@ -111,5 +111,10 @@ export async function jsonBody(request, limit = bodyLimit) {
 export function timeline(lead, limit = 20) {
   return (lead.events ?? []).filter(event => visibleCustomerEvent(event) && !event.revokedAt && Number.isFinite(Date.parse(event.at)))
     .sort((a, b) => Date.parse(b.at) - Date.parse(a.at)).slice(0, limit)
-    .map(({ type, at, text, actor }) => ({ type, at, text: redactConversationText(text), actor: typeof actor === 'string' ? actor : '' }));
+    .map(event => {
+      const { type, at, text, actor, employeeId, channel, source, quickTags, nextAt } = event;
+      const quick = isQuickNote(event);
+      return { type, at, text: redactConversationText(text, quick ? text.length : undefined), actor: typeof actor === 'string' ? actor : '',
+        ...(quick && { employeeId, channel, source, quickTags, nextAt }) };
+    });
 }

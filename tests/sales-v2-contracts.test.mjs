@@ -45,6 +45,7 @@ test('15 API groups expose the exact method/path pairs, owners, authentication a
       'POST /sales/m-api/customers/:id/crm sales_wecom',
       'POST /sales/m-api/customers/:id/crm/suggestion sales_wecom',
       'POST /sales/m-api/customers/:id/deals sales_wecom',
+      'POST /sales/m-api/customers/:id/quick-note sales_wecom',
     ]],
     ['evidence', 'A', ['GET /sales/m-api/customers/:id/evidence sales_wecom']],
     ['screenshots', 'A', ['POST /sales/m-api/customers/:id/screenshots sales_wecom', 'POST /sales/m-api/customers/:id/screenshots/confirm sales_wecom', 'POST /sales/m-api/customers/:id/screenshots/discard sales_wecom']],

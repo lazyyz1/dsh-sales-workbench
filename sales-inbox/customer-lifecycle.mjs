@@ -4,6 +4,13 @@ export const manualQueueStates = new Set(['following', 'reactivate', 'closed']);
 const retiredEvents = new Set(['first-response-confirmed', 'first-response-matched', 'followup-response-confirmed']);
 export const visibleCustomerEvent = event => event && !retiredEvents.has(event.type);
 
+export const isQuickNote = event => event?.type === 'follow' && ['note', 'paste'].includes(event.source);
+
+// 评级的消息、上下文和缓存签名必须看到同一组事件。
+export function withoutQuickNotes(lead) {
+  return lead.events?.some(isQuickNote) ? { ...lead, events: lead.events.filter(event => !isQuickNote(event)) } : lead;
+}
+
 export function customerLifecycle(lead, firstOutgoingAt) {
   const contacted = Boolean(firstOutgoingAt || lead.firstFollowAt) || Number(lead.followStat?.outgoingCount) > 0 ||
     ['已首联', '已跟进'].includes(lead.stage) || Boolean(lead.events?.some(event => event.type === 'follow' && !event.revokedAt));

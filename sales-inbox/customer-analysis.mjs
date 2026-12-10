@@ -17,6 +17,7 @@ import { projectSystemBusinessFact } from './business-facts.mjs';
 import { purchaseInput, purchaseInstructions, purchaseProjection, purchaseRulesVersion, storePurchases } from './purchase-grading.mjs';
 import { qualityInput, qualityInstructions, validateQuality } from './behavior-quality.mjs';
 import { businessOwnerAt } from './business-ownership.mjs';
+import { withoutQuickNotes } from './customer-lifecycle.mjs';
 
 const reviewFiles = {
   communication: 'communication-reviews.json',
@@ -277,6 +278,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
   }
 
   function projectInput(lead, persist) {
+    lead = withoutQuickNotes(lead);
     const chats = readMessages(lead);
     const sources = communicationSourcesByDate(lead, dateFor, () => chats, readRecordings);
     const recordingVersions = [...sources.values()].flat().filter(item => item.recordingId)
@@ -314,6 +316,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
 
   function projectRating(lead) {
     if (!enablePurchases) return;
+    lead = withoutQuickNotes(lead);
     const stored = read(gradeFile)[lead.id];
     const snapshot = stored?.purchases || purchaseFailures.has(lead.id) ? input(lead) : null;
     return purchaseProjection(lead, stored, { today: dateFor(now()),
@@ -511,7 +514,7 @@ export function createCustomerAnalysis({ folder, readMessages, readRecordings, r
           chatGrading.adoptExternal(current, answer.result?.chatGrade, conversation, grading, answer.model);
         }
         if (risks) quality?.record(current, risks);
-        return write(result, { ...snapshot, lead: current }, window, latest(current) || prior, answer);
+        return write(result, { ...snapshot, lead: withoutQuickNotes(current) }, window, latest(current) || prior, answer);
       });
       outcome = 'success';
       purchaseFailures.delete(lead.id);
