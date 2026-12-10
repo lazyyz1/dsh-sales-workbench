@@ -27,6 +27,7 @@
 | [sales-v2-mobile-auth.md](sales-v2-mobile-auth.md) | 移动端与飞书鉴权错误码/路由契约（**测试脚本直连校验，请勿改路径**） |
 | [sales-v2-mobile-api.md](sales-v2-mobile-api.md) | 移动端 API 契约（**测试脚本直连校验，请勿改路径**） |
 | [sales-v2-sidebar-coach.md](sales-v2-sidebar-coach.md) | 侧边栏话术教练契约（**测试脚本直连校验，请勿改路径**） |
+| **[handoff-batch1-contract.md](handoff-batch1-contract.md)** | **前后端交接基线（`e85a894`）、文件独占边界与 Batch 1 接口契约** |
 | [master-plan-alignment.md](master-plan-alignment.md) | 对同事 A《销售系统全面重构总方案》的审计与对齐意见（冲突与待定项） |
 | **[sales-sop-rules.md](sales-sop-rules.md)** | **销售 SOP 业务规则（现行）**：目标客户、SABC、跟进节奏、休眠/结束/勿扰，标明已上线 / 第 6 批 / 后续优化 |
 | [sales-v2-crmv2-mapping.md](sales-v2-crmv2-mapping.md) | 销售 CRM v2 数据字段映射说明 |

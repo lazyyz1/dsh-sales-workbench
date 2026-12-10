@@ -1,0 +1,97 @@
+# 前后端交接基线与 Batch 1 接口契约（Track B 回复）
+
+> 日期：2026-12-10 · 回复对象：A 方《master-plan-v2-aligned.md》
+> 结论：修订稿**同意**。分工确认：**A = 前端，B = 后端**。下面是交接基线、需补齐的边界和 Batch 1 接口字段（含对 A 方草案的修正）。
+
+---
+
+## 一、交接基线
+
+- **基线 commit：`e85a894`**（`main` 与 `integration/sales-rebuild` 当前 HEAD）。工作区无未提交改动，三个前端目录在此之后 B 方不再修改。
+- 日报验收（解除暂停、核对卡片与视图）只涉及后端与飞书，不碰前端目录，**不阻塞交接**，A 方可立即从 `e85a894` 拉 `feat/a-batch1-*` 开工。
+
+## 二、文件独占边界（补齐 A 方清单的空白）
+
+| 范围 | 归属 | 说明 |
+|---|---|---|
+| `mobile-client/src/**`、`mobile-client/dist/**` | A | dist 由 A 构建提交 |
+| `sales-inbox/client-src/**`、`sales-inbox/client.js` | A | 同上 |
+| `boss-board/client-src/**`、`boss-board/client.js`、**`boss-board/web-entry.js`** | A | `web-entry.js` 是浏览器端渲染，归前端 |
+| **`boss-board/index.js`、`boss-board/*.mjs`** | B | 看板服务端与数据契约 |
+| `sales-inbox/**/*.mjs`（含 `core/`、`store/`、`modules/`、`platform/`） | B | 含飞书机器人 `feishu-bot*.mjs`、卡片回调，原 A 方后端文件一并移交 B |
+| `sales-inbox/modules/intake-master/**`（M1） | 暂不动 | 需改时单独对齐 |
+| `scripts/build-*.mjs` | A | 前端构建脚本 |
+| `deploy/**`、服务器 `/etc/dsh-sales/*`、Caddy | B | |
+| `tests/` | 按被测对象 | 前端渲染类（`frontend-shell`、`mobile-client*`、`mobile-boss-page`、`mobile-sidebar` 等）归 A；接口与规则类归 B。改对方测试前先说 |
+| `docs/` | 共用 | `CURRENT-STATUS.md` 由 B 在每次部署后更新 |
+
+**流程**：A 推 `feat/a-*` → B 合入 `integration/sales-rebuild`、跑全量测试、部署 → 同步 `main`。B 的接口先出契约与测试，再告知 A 可联调。
+
+---
+
+## 三、Batch 1 接口契约（B 方定稿，含修正）
+
+通用：路径在 `/sales/m-api/`（PC 通过 `pc-mobile-session` 换票后同样可用）；非本人数据一律带 `readOnly: true`；写接口在只读会话下返回 `403 READ_ONLY`。
+
+### 1. 企微工作号
+`GET /sales/m-api/wecom-accounts`
+```json
+{ "accounts": [{
+  "corpId": "", "userId": "", "name": "企微原名", "displayName": "别名或原名",
+  "ownerId": "P-…|null", "ownerName": "", "isPrimary": true,
+  "bindingStatus": "verified|pending-verify|mismatch", "status": "active|unbound|unclaimed",
+  "deputy": { "personId": "", "name": "", "until": "ISO" } , "customerCount": 0,
+  "healthStatus": null
+}] }
+```
+- 数据来自现有 `employee_wecom_accounts` + `unclaimed_wecom_accounts`，**不限数量**。
+- **修正**：`healthStatus` 目前没有数据来源（`account_health` 尚不存在），Batch 1 固定返回 `null`，Batch 2 再接。`deputy` 增加 `until`（托管截止时间），过期自动失效。
+- 范围：管理员/老板看全部；主管看全部（团队范围角色当前未启用）；销售只看自己的号。
+
+`POST /sales/m-api/wecom-accounts/:corpId/:userId`（仅管理员）：`{ displayName?, deputy?: { personId, until } | null }`，写审计。
+- **修正**：**改绑负责人不走此接口**，沿用现有认领/交接流程（涉及客户归属与历史），避免绕过交接记录。
+
+### 2. 自定义标签
+- **存储复用现有 `crm.tags`**（`[{ kind, value }]`，已有校验），不新建表：自定义标签 `kind: "custom"`，意向产品 `kind: "product"`，系统状态标签由后端实时派生、不存储。
+- 写入沿用 `POST /sales/m-api/customers/:id/crm`，字段 `customTags: string[]`、`productTags: string[]`（整组覆盖）。
+  - 规则：NFKC 归一、去首尾空格、去重；单个 ≤20 字；每个客户自定义标签 ≤15 个。
+  - **修正**：整组覆盖须带 `version`（客户当前版本），版本不符返回 `409`，防止两端同时改互相覆盖。
+  - 「改名」= 修改这个客户的标签数组；**不提供团队级批量改名**。
+- `GET /sales/m-api/tags/suggestions` → `{ "customHot": [{ "tag": "", "count": 0 }], "productTags": [""] }`：本租户近 90 天使用频次前 30；产品标签读 `business_profile` 在售产品。
+- 同步到飞书总表「业务标签」列放在 Batch 3（总表增量同步），该列需新建。
+
+### 3. 老板 / 主管只读穿透
+`GET /sales/m-api/customers` 新增参数：`ownerId`、**`wecomAccount=corpId:userId`**（**修正**：企微 userId 只在企业内唯一，须带 corpId），以及 `bucket/stage/grade/tag/targetOnly/q`。列表项增加 `canEdit`、`readOnly`、`lastUploadedAt`、`wecomAccountName`、`ownerName`、`systemTags`、`productTags`、`customTags`。
+
+`GET /sales/m-api/customers/:id`、`/evidence`：只读会话返回 `readOnly: true`；截图原图与录音用短时有效的签名地址。
+
+- **修正**：客户 ID 实际格式是 `WECOM-` + `sha256(corpId:externalId)` 前 24 位（不是 `WECOM-<corpId>-<externalId>`）。跨企业不冲突靠哈希保证；按企业过滤用客户记录里的 `wecom.corpId`。
+- 范围：`boss_feishu` 会话按登录人所属 `tenantKey` 下已登记的 corpId 范围；不再要求会话自带 corpId。
+- **查看审计**：新表记录 `viewerId, sessionKind, customerId, resourceType(detail|screenshot|recording), resourceId, at`；只记详情、原图、录音，不记列表。
+- 上线前提：老板同意（A 方已转达）；B 方实现后先只对白名单账号开放验证。
+
+### 4. 截图去重与手机录音上传
+- 截图：跨批次重复消息已能识别并跳过（线上实测 5 条全跳过）；Batch 1 补**同一批内长图首尾重叠**的去重，确认接口返回 `dedupSkippedCount`。快传候选客户 `candidateCustomers` 只做提示，**必须由销售选定客户后再确认入档**。
+- 录音：`POST /sales/m-api/customers/:id/recordings?extension=m4a`，请求体为原始音频，上限 50 MB，格式以现有转码支持为准；返回 `{ recordingId, status: "transcribing" }`，转写异步完成后出现在 `/evidence`。
+  - **B 方需同步改 Caddy**：当前只有 PC 录音路径放宽到 50 MB，手机路径要加同样的放行。
+
+### 5. 粘贴 / 速记入跟进补记
+`POST /sales/m-api/customers/:id/quick-note`：`{ text (≤2000 字), quickTags?: string[], nextFollowAt?: ISO }` → 写入现有跟进补记。计入「已首联」和「今日已跟进」，**不作为评级依据**。侧边栏「粘贴并顺便记一条」调用同一接口。
+
+---
+
+## 四、规则口径（据 A 方转达的业务拍板，B 方按此实现）
+
+- SABC：先判身份 → 再按客户原话定级；有未来约期（`nextFollowAt > today`）时冻结降级计时；无约期时 S/A 1 个工作日无新依据进待复核，第 2 个工作日降一级。
+- 休眠：后端只校验 `wakeAt > today`，默认值由前端预填下一个工作日。
+- 老板穿透：只读 + 租户内 corpId 校验 + 查看审计。
+
+## 五、B 方 Batch 1 交付顺序
+
+1. 企微工作号查询（只读）+ 自定义标签存储与联想
+2. 快速补记 / 粘贴入跟进
+3. 老板只读穿透（含审计表、白名单验证）
+4. 手机录音上传（含 Caddy）+ 批内截图去重
+5. SABC 重建 + 唯一 `actionBucket`（未首联、今日已跟进、勿扰锁、约期冻结）
+
+每项完成后在本文件追加「已上线」标记和实际字段，A 方以此联调。
