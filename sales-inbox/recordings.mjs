@@ -103,12 +103,27 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     onEvidence(next, db);
     return next;
   }
-  async function upload(request, actor, tenant) {
+  async function upload(request, actor, tenant, mobile) {
     const params = new URL(request.url).searchParams;
-    const customerId = params.get('customerId');
-    scope(customerId, actor, 'upload', tenant);
-    const keys = ['customerId', 'extension', 'occurredAt', 'callId'];
-    const time = params.get('occurredAt');
+    const customerId = mobile?.customerId ?? params.get('customerId');
+    const checkScope = () => {
+      if (!mobile) return scope(customerId, actor, 'upload', tenant);
+      const lead = storage.getCustomer(customerId)?.body;
+      mobile.authorize(lead);
+      if (!canWrite() || storage.readOnly) fail(503, '当前工作台处于录音只读模式');
+      return lead;
+    };
+    checkScope();
+    if (mobile) {
+      const at = now();
+      storage.doc('mobile-recording-upload-rate').update(JSON.stringify([tenant, actorId(actor)]), previous => {
+        const recent = (previous ?? []).filter(time => time > at - 60_000);
+        if (recent.length >= 6) throw new RequestError(429, '录音上传过于频繁', { code: 'RATE_LIMITED' });
+        return [...recent, at];
+      });
+    }
+    const keys = ['extension', 'occurredAt', 'callId', ...(mobile ? [] : ['customerId'])];
+    const time = params.get('occurredAt') ?? (mobile ? stamp() : null);
     const metadataHeader = request.headers.get('x-sales-recording-metadata') || '';
     let metadata = {};
     try {
@@ -129,13 +144,15 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     const staged = await stageRecording(request, directory(tenant), params.get('extension'), maxBytes);
     try {
       const result = storage.transaction(() => storage.read(db => {
-        const lead = scope(customerId, actor, 'upload', tenant);
-        const existing = parse(db.prepare(`SELECT body FROM phone_recordings
-          WHERE tenant = ? AND customer_id = ? AND content_hash = ? AND occurred_at = ?`).get(tenant, customerId, staged.sha256, occurredAt));
+        const lead = checkScope();
+        const byHash = 'SELECT body FROM phone_recordings WHERE tenant = ? AND customer_id = ? AND content_hash = ?';
+        const existing = parse(mobile
+          ? db.prepare(byHash + " ORDER BY json_extract(body,'$.revokedAt') IS NOT NULL, rowid LIMIT 1").get(tenant, customerId, staged.sha256)
+          : db.prepare(byHash + ' AND occurred_at = ?').get(tenant, customerId, staged.sha256, occurredAt));
         if (existing) {
           if (existing.revokedAt) fail(409, '相同录音已撤销，请核对实际通话信息');
           if (!existsSync(fileFor(existing))) linkSync(staged.file, fileFor(existing));
-          return { row: existing, duplicate: true };
+          return { row: existing, duplicate: true, version: mobile && storage.getCustomer(customerId).version };
         }
         const businessOwner = businessOwnerAt(lead, occurredAt);
         if (!businessOwner) fail(409, '通话发生时的负责人待核对');
@@ -161,9 +178,14 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
         db.prepare('INSERT INTO phone_recordings VALUES (?, ?, ?, ?, ?, ?)').run(row.id, customerId, tenant, sha256, occurredAt, JSON.stringify(row));
         enqueue(db, row, 1);
         onUploaded(row, db);
-        return { row, duplicate: false };
+        return { row, duplicate: false, version: mobile && storage.getCustomer(customerId).version };
       }));
-      return reply(result.duplicate ? 200 : 202, { recording: view(result.row), duplicate: result.duplicate });
+      const status = result.duplicate ? 200 : 202;
+      if (mobile) {
+        const { id: recordingId, state, occurredAt, duration } = result.row;
+        return reply(status, { recording: { recordingId, state, occurredAt, duration }, version: result.version });
+      }
+      return reply(status, { recording: view(result.row), duplicate: result.duplicate });
     } finally { await staged.cleanup(); }
   }
 
@@ -405,7 +427,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     }));
     return { purgedFiles, markedRows };
   }
-  return { handle, rowsFor, customerMedia, claim, media, finish, finishTranscription, tick, cleanupRevokedMedia, fallback: cloud && fallback,
+  return { handle, rowsFor, customerMedia, uploadForCustomer: upload, claim, media, finish, finishTranscription, tick, cleanupRevokedMedia, fallback: cloud && fallback,
     resume() { active = new AbortController(); },
     async pause() { active?.abort(); await pending; } };
 }

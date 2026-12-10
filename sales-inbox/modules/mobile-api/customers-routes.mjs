@@ -13,9 +13,13 @@ import { crmTagPatch } from './tags.mjs';
 import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
 import { createDealRegistration } from './deals-route.mjs';
 import { recordQuickNote } from './quick-note.mjs';
+import { maxRecordingBytes } from '../../recording-media.mjs';
+import { mobileRecordingUploadPath } from './recording-links.mjs';
 
 const root = '/sales/m-api/customers';
 export const mobileCustomersRouteSpec = { path: root, kind: 'prefix', transport: 'web', access: 'team', bodyLimit: handoffBodyLimit };
+export const mobileRecordingUploadSpec = { path: root + '/:id/recordings', kind: 'exact', transport: 'web', access: 'team',
+  methods: ['POST'], bodyLimit: maxRecordingBytes, matcher: mobileRecordingUploadPath };
 
 const badCursor = () => new RequestError(400, '分页已失效，请刷新列表', { code: 'CURSOR_INVALID' });
 const normalize = value => String(value ?? '').replace(/\s+/gu, '').toLowerCase();
@@ -67,7 +71,7 @@ function compareKeys(a, b) {
 }
 
 export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, readProfile, regrade, queueDossier, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now,
-  customerAccess = createCustomerAccess({ storage, now }), recordingLinks }) {
+  customerAccess = createCustomerAccess({ storage, now }), recordingLinks, screenshotLinks, recordings }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
   const command = createCrmCommand({ storage, deals, now });
@@ -142,14 +146,19 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     if (!access || !lead.crmV2 ||
         (externalId !== undefined && (lead.wecom.externalId !== externalId || lead.wecom.corpId !== corpId))) throw missing();
     recordView(storage, identity, id, access, 'detail', '', now());
-    return detailResponse(row, access);
+    return detailResponse(row, access, identity);
   }
 
-  function detailResponse(row, { readOnly, canEdit }) {
+  function detailResponse(row, { readOnly, canEdit }, identity) {
     const lead = row.body;
     const customer = card(lead);
+    const events = timeline(lead);
+    if (identity && screenshotLinks) {
+      events.push(...screenshotLinks.events(lead, identity));
+      events.sort((a, b) => Date.parse(b.at) - Date.parse(a.at));
+    }
     return reply(200, { version: row.version, readOnly, canEdit, customer: { ...customer, version: row.version, readOnly, canEdit, source: lead.source ?? '', enteredAt: lead.enteredAt ?? null,
-      wecom: { corpId: lead.wecom.corpId, externalId: lead.wecom.externalId ?? null }, events: timeline(lead) },
+      wecom: { corpId: lead.wecom.corpId, externalId: lead.wecom.externalId ?? null }, events: events.slice(0, 20) },
       evidenceCoverage: customer.actionBucket.evidenceCoverage });
   }
 
@@ -219,13 +228,20 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
   return mobileTenantRoute(authenticate, async (request, identity, { pathname, searchParams }) => {
     if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
     const suffix = pathname.slice(root.length);
-    const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/(?:suggestion|confirm-grade|regrade))?|\/handoffs|\/deals|\/quick-note|\/recording-media)?$/.exec(suffix);
+    const route = /^\/([A-Za-z0-9_.-]{1,128})(\/crm(?:\/(?:suggestion|confirm-grade|regrade))?|\/handoffs|\/deals|\/quick-note|\/recording-media|\/screenshot-media|\/recordings)?$/.exec(suffix);
     if (suffix && !route) throw missing();
     const mutation = route?.[2];
-    if (mutation === '/recording-media') {
-      if (!recordingLinks) throw missing();
+    if (mutation === '/recording-media' || mutation === '/screenshot-media') {
+      const links = mutation === '/recording-media' ? recordingLinks : screenshotLinks;
+      if (!links) throw missing();
       if (request.method !== 'GET') throw wrongMethod();
-      return recordingLinks.open(request, identity, route[1], searchParams);
+      return links.open(request, identity, route[1], searchParams);
+    }
+    if (mutation === '/recordings') {
+      if (request.method !== 'POST') throw wrongMethod();
+      return recordings.uploadForCustomer(request, identity.actor, identity.actor.tenantId, {
+        customerId: route[1], authorize: lead => authorizeWrite(lead, identity, mutation),
+      });
     }
     if (mutation && request.method === 'POST' && customerAccess.enabled(identity)) {
       authorizeWrite(storage.getCustomer(route[1])?.body, identity, mutation);

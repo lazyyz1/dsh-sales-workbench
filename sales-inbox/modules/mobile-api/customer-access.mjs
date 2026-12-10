@@ -71,7 +71,7 @@ export function createCustomerAccess({ storage, configuredCorps = () => [], view
     const scope = snapshot(identity);
     const result = scope.access(lead);
     if (result?.canEdit) return;
-    if (scope.viewer || identity.session.sessionKind !== 'sales_wecom') {
+    if (mutation === '/recordings' || scope.viewer || identity.session.sessionKind !== 'sales_wecom') {
       if (result) throw Object.assign(readOnly(), { customerFlags: readOnlyFlags });
       throw missing();
     }

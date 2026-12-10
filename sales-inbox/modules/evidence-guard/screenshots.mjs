@@ -1,5 +1,5 @@
-import { randomUUID } from 'node:crypto';
-import { mkdir, readdir, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises';
+import { createHash, randomUUID } from 'node:crypto';
+import { mkdir, readdir, readFile, rmdir, stat, unlink, utimes, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { MIMEType } from 'node:util';
 import { RequestError } from '../../core/request-error.mjs';
@@ -7,6 +7,7 @@ import { isoTimestamp, screenshotMessageTimes } from './screenshot-time.mjs';
 import { immediate } from '../../store/schema.mjs';
 import { DEFAULT_LIMITS, MOBILE_ERROR_CODES, normalizeBindingId, validWeComId, weComCustomerId } from '../shared/contracts.mjs';
 import { checkEvidenceScope } from './evidence.mjs';
+import { confirmedImages, screenshotBatchForRef } from './screenshot-media.mjs';
 
 const minute = 60_000;
 const day = 24 * 60 * minute;
@@ -18,6 +19,7 @@ const extensions = { 'image/jpeg': 'jpg', 'image/png': 'png', 'image/webp': 'web
 const defaultRates = { perMinute: 10, perDay: 200 };
 const normalizeTitle = title => typeof title === 'string' ? title.normalize('NFKC').replace(/\s+/gu, '').toLowerCase() : '';
 const tooLarge = message => new RequestError(413, message, { code: MOBILE_ERROR_CODES.PAYLOAD_TOO_LARGE });
+const digest = buffer => createHash('sha256').update(buffer).digest('hex');
 
 export function detectImageMime(buffer) {
   if (!Buffer.isBuffer(buffer)) return null;
@@ -281,6 +283,20 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     return result;
   }
   const checkRate = createRateCheck(db, rateLimits);
+  async function hashLegacyImages(scope) {
+    if (!storageDir) return;
+    const legacy = db.prepare(`SELECT p.batch_id,p.media_refs_json ${confirmedImages} AND p.image_hashes_json IS NULL`).all(...scope);
+    for (const batch of legacy) {
+      const hashes = [];
+      for (const ref of JSON.parse(batch.media_refs_json)) {
+        if (screenshotBatchForRef(ref) !== batch.batch_id) continue;
+        const bytes = await ignoreMissing(() => readFile(join(storageDir, ref)));
+        if (bytes) hashes.push(digest(bytes));
+      }
+      db.prepare('UPDATE pending_screenshot_batches SET image_hashes_json=? WHERE batch_id=? AND image_hashes_json IS NULL')
+        .run(JSON.stringify(hashes), batch.batch_id);
+    }
+  }
   function notify(context, result, messages) {
     if (redlineService && result.ids.length) setImmediate(() => Promise.resolve()
       .then(() => redlineService.drainPendingScans()).catch(error => process.emitWarning(error)));
@@ -306,12 +322,22 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
     if (typeof customer.name !== 'string' || !customer.name.trim()) throw new RequestError(400, '缺少客户姓名');
     const initial = { name: customer.name, remark: customer.remark, ambiguousName: customer.ambiguousName };
     checkCount(Array.isArray(files) ? files.length : 0, limits);
-    const images = files.map(file => imageFile(file, limits));
-    if (images.reduce((sum, image) => sum + image.buffer.length, 0) > limits.screenshotRequestMaxBytes) {
+    const submitted = files.map(file => imageFile(file, limits));
+    if (submitted.reduce((sum, image) => sum + image.buffer.length, 0) > limits.screenshotRequestMaxBytes) {
       throw tooLarge('截图请求超过总大小限制');
     }
     const at = now();
-    checkRate(personId, at, images.length);
+    checkRate(personId, at, submitted.length);
+    const unique = new Map(), duplicateImages = [];
+    for (const [index, image] of submitted.entries()) {
+      const hash = digest(image.buffer);
+      if (unique.has(hash)) duplicateImages.push(index);
+      else unique.set(hash, { index, image });
+    }
+    const originals = [...unique.values()];
+    const images = originals.map(item => item.image);
+    const hashes = [...unique.keys()];
+    const scope = [tenantKey, corpId, customerId];
     const batchId = randomUUID();
     const context = { tenantKey, corpId, customerId, batchId };
     const mediaRefs = await saveImages(storageDir, batchId, images, at);
@@ -320,6 +346,7 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       const partnerTitle = typeof chatPartnerTitle === 'string' ? chatPartnerTitle : '';
       const title = normalizeTitle(partnerTitle);
       const rows = messageRows(messages, { ...context, externalUserid: externalUserid ?? null }, mediaRefs, at, images.length);
+      await hashLegacyImages(scope);
       return immediate(db, () => {
         // 将姓名复核与写入放在同一事务，防止识别期间改名或出现同名卡。
         const { name, remark, ambiguousName, titlesChanged } = reviewCustomer ? reviewCustomer() : initial;
@@ -328,16 +355,26 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
           : !title ? 'missing_title' : titlesChanged || !matched ? 'title_mismatch' : null;
         const createdAt = now();
         const authorized = authorize(actor, context, 'screenshot_stage');
+        const seen = new Set(db.prepare(`SELECT DISTINCT value FROM (
+          SELECT p.image_hashes_json AS hashes ${confirmedImages}), json_each(hashes)
+          WHERE value IN (SELECT value FROM json_each(?))`).all(...scope, JSON.stringify(hashes)).map(row => row.value));
+        for (const row of rows) {
+          if (row.imageIndex === null) continue;
+          if (seen.has(hashes[row.imageIndex])) row.alreadyUploaded = true;
+          row.imageIndex = originals[row.imageIndex].index;
+        }
         db.prepare(`INSERT INTO pending_screenshot_batches (batch_id, person_id,
             binding_id, tenant_key, corp_id, customer_id, partner_title, customer_name, mismatch_reason,
-            payload_json, media_refs_json, created_at, expires_at, owner_id) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
+            payload_json, media_refs_json, created_at, expires_at, owner_id, image_hashes_json) VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)`)
           .run(batchId, personId, bindingId, tenantKey, corpId, customerId, partnerTitle, name,
-            mismatchReason ?? '', JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + day, ownerOf(authorized, customer));
-        return { status: 'pending_confirmation', mismatchWarning: Boolean(mismatchReason),
+            mismatchReason ?? '', JSON.stringify(rows), JSON.stringify(mediaRefs), createdAt, createdAt + day, ownerOf(authorized, customer), JSON.stringify(hashes));
+        return { status: 'pending_confirmation', mismatchWarning: Boolean(mismatchReason), duplicateImages,
+          alreadyUploaded: seen.size > 0,
           ...(mismatchReason && { code: MOBILE_ERROR_CODES.SCREENSHOT_MISMATCH }),
           pendingBatchId: batchId, expiresAt: new Date(createdAt + day).toISOString(), partnerTitle, customerName: name, mismatchReason,
-          messages: rows.map(({ index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence }) =>
-            ({ index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence })) };
+          messages: rows.map(({ index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence, alreadyUploaded }) =>
+            ({ index, direction, content, msgType, imageIndex, occurredAt, timeText, timeEstimated, confidence,
+              ...(alreadyUploaded && { alreadyUploaded }) })) };
       });
     } catch (error) {
       if (mediaRefs.length) await removeImages(storageDir, 'screenshot-' + batchId, mediaRefs);

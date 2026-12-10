@@ -3,7 +3,7 @@ import { bossSalesPath } from './platform/boss-board.mjs';
 import { gzipSync } from 'node:zlib';
 import { feishuMobileFlow } from './node-http.mjs';
 import { acceptsGzip, reply } from './core/http.mjs';
-import { mobileRecordingPath } from './modules/mobile-api/recording-links.mjs';
+import { mobileRecordingPath, mobileRecordingUploadPath, mobileScreenshotPath } from './modules/mobile-api/recording-links.mjs';
 import { recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
 
 export function createWorkbenchProxy(address, token, fetchImpl = fetch, { responseTimeout = 95000, uploadTimeout = 145000 } = {}) {
@@ -45,12 +45,13 @@ export function createWorkbenchProxy(address, token, fetchImpl = fetch, { respon
         return reply(401, { code: 'INVALID_BEARER', error: '移动端登录凭证无效' });
       }
     }
-    const upload = incoming.pathname === recordingUploadPath;
+    const upload = incoming.pathname === recordingUploadPath || mobileRecordingUploadPath.test(incoming.pathname);
     const screenshot = /^\/sales\/m-api\/customers\/[^/]+\/screenshots$/.test(incoming.pathname);
     if (upload) for (const name of ['content-encoding', 'x-sales-recording-metadata']) {
       if (request.headers.has(name)) headers.set(name, request.headers.get(name));
     }
-    if ((incoming.pathname === recordingMediaPath || mobileRecordingPath.test(incoming.pathname)) && request.headers.has('range')) headers.set('range', request.headers.get('range'));
+    const media = incoming.pathname === recordingMediaPath || mobileRecordingPath.test(incoming.pathname) || mobileScreenshotPath.test(incoming.pathname);
+    if (media && request.headers.has('range')) headers.set('range', request.headers.get('range'));
     const publicFlow = request?.method === 'GET' && incoming.protocol === 'https:' && feishuMobileFlow.test(incoming.pathname);
     if (publicFlow) headers.set('x-sales-public-origin', incoming.origin);
     const origin = request?.headers.get('origin');

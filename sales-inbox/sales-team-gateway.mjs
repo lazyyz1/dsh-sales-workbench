@@ -8,6 +8,7 @@ import { Readable, Transform } from 'node:stream';
 import { finished, pipeline } from 'node:stream/promises';
 import { uploadStream } from './node-http.mjs';
 import { recordingPath, recordingUploadPath, recordingMediaPath } from './recording-media.mjs';
+import { mobileRecordingUploadPath, mobileScreenshotPath } from './modules/mobile-api/recording-links.mjs';
 import { bossBoardPath, bossSalesPath } from './platform/boss-board.mjs';
 import { acceptsGzip } from './core/http.mjs';
 import { feishuCallbackPath } from './core/feishu-oauth.mjs';
@@ -342,10 +343,11 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         requestHeaders.set('authorization', authorization);
       }
       if (sessions.length && !(salesBoard && mobileBearer)) requestHeaders.set('cookie', sessions.join('; '));
-      const upload = url.pathname === recordingUploadPath;
+      const upload = url.pathname === recordingUploadPath || mobileRecordingUploadPath.test(url.pathname);
       const screenshot = mobileRoute?.path === screenshotRoute;
       const coach = url.pathname === coachPath;
-      const media = url.pathname === recordingMediaPath || mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/recording-media';
+      const screenshotMedia = mobileScreenshotPath.test(url.pathname);
+      const media = screenshotMedia || url.pathname === recordingMediaPath || mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/recording-media';
       if (media && req.headers.range) requestHeaders.set('range', req.headers.range);
       let body;
       if (screenshot) {
@@ -449,6 +451,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         return await pipeline(Readable.fromWeb(result.body), res, { signal: streamSignal });
       }
       if (media) {
+        if (screenshotMedia) headers['cache-control'] = 'private, no-store';
         for (const name of ['accept-ranges', 'content-range', 'content-length', 'x-customer-read-only', 'x-customer-can-edit']) {
           if (result.headers.has(name)) headers[name] = result.headers.get(name);
         }

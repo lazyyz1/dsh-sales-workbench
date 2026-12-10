@@ -48,9 +48,10 @@ import { createRedlineFeishuDelivery } from '../modules/evidence-guard/redline-f
 
 import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
 import { createMobileAuthRoutes } from '../modules/auth/mobile-auth-routes.mjs';
-import { createMobileCustomersRoutes, mobileCustomersRouteSpec } from '../modules/mobile-api/customers-routes.mjs';
+import { createMobileCustomersRoutes, mobileCustomersRouteSpec, mobileRecordingUploadSpec } from '../modules/mobile-api/customers-routes.mjs';
 import { createCustomerAccess } from '../modules/mobile-api/customer-access.mjs';
 import { createRecordingLinks } from '../modules/mobile-api/recording-links.mjs';
+import { createScreenshotLinks } from '../modules/mobile-api/screenshot-links.mjs';
 import { createViewAuditRoute, pruneViewAudit, viewAuditRouteSpec } from '../modules/mobile-api/view-audit.mjs';
 import { createWecomAccountsRoute, wecomAccountsRouteSpec } from '../modules/mobile-api/wecom-accounts-routes.mjs';
 import { createTagSuggestionsRoute, tagSuggestionsRouteSpec } from '../modules/mobile-api/tags.mjs';
@@ -772,7 +773,8 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const configuredCorps = () => [wecomLoginConfig().corpId, ...(readSyncConfig().intakeMaster?.ownedCorpIds ?? [])];
   const customerAccess = createCustomerAccess({ storage, now, configuredCorps, viewers: () => sourceEnv.DSH_SALES_READONLY_VIEWERS });
   const recordingLinks = createRecordingLinks({ storage, now, recordings, signingKey: settings.recordingSigningKey });
-  const mobileCustomers = createMobileCustomersRoutes({ storage, customerAccess, recordingLinks, readProfile, queueDossier: dossierQueue.queueDossier,
+  const screenshotLinks = createScreenshotLinks({ storage, now, directory: join(folder, 'sales-screenshots'), signingKey: settings.screenshotSigningKey });
+  const mobileCustomers = createMobileCustomersRoutes({ storage, customerAccess, recordingLinks, recordings, screenshotLinks, readProfile, queueDossier: dossierQueue.queueDossier,
     regrade: chatGrading.enqueueRegrade, lastScreenshotAt: mobileEvidence.lastScreenshotAt, mobileAuth: mobileLogin.mobileAuth, deals, now,
     customerFactsCompact: chatWorkspace.customerFactsCompact, checkPromises: config.checkPromises ?? checkPromisesFromRedlines });
   const resolveMobileActor = config.resolveMobileActor ?? (request => mobileLogin.mobileAuth(request, { sessionKind: 'boss_feishu' }).actor);
@@ -882,11 +884,11 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const handlers = new Map([
     ...mobileLogin.handlers,
     ...createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, sidebarConfig: () => config.wecom ?? readSyncConfig(), workbenchOrigin, fetchImpl, now }),
-    ...createEvidenceRoutes({ mobile: mobileEvidence, storage, mobileAuth: mobileLogin.mobileAuth, tenantKey: mobileTenant, customerAccess, recordingLinks, now }),
+    ...createEvidenceRoutes({ mobile: mobileEvidence, storage, mobileAuth: mobileLogin.mobileAuth, tenantKey: mobileTenant, customerAccess, recordingLinks, screenshotLinks, now }),
     [coachRouteSpec.path, createCoachRoute({ storage, mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, chatWorkspace,
       loadKnowledge: loadFeishuReplyKnowledge, confirmedBatch: config.confirmedBatch ?? mobileEvidence.confirmedBatch, now, log: row => logger.info?.(row),
       generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) })],
-    [mobileCustomersRouteSpec.path, mobileCustomers], [dealsRouteSpec.path, mobileCustomers],
+    [mobileCustomersRouteSpec.path, mobileCustomers], [dealsRouteSpec.path, mobileCustomers], [mobileRecordingUploadSpec.path, mobileCustomers],
     [viewAuditRouteSpec.path, createViewAuditRoute({ storage, mobileAuth: mobileLogin.mobileAuth })],
     [wecomAccountsRouteSpec.path, createWecomAccountsRoute({ storage, mobileAuth: mobileLogin.mobileAuth, now,
       configuredCorps })],

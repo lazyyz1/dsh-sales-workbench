@@ -64,6 +64,12 @@
 			}
 			import sales_gateway
 		}
+		handle /sales/m-api/customers/*/recordings {
+			request_body {
+				max_size 52428800
+			}
+			import sales_gateway
+		}
 		handle /sales/m-api/customers/*/screenshots {
 			request_body {
 				max_size 31457280

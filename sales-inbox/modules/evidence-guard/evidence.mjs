@@ -55,6 +55,7 @@ export function ensureEvidenceSchema(db) {
       ['confirmed_screenshot_batches', 'owner_id', 'TEXT'],
       ['pending_screenshot_batches', 'owner_id', 'TEXT'],
       ['pending_screenshot_batches', 'discarding_at', 'INTEGER'],
+      ['pending_screenshot_batches', 'image_hashes_json', 'TEXT'],
     ]) {
       if (!db.prepare('SELECT 1 FROM pragma_table_info(?) WHERE name=?').get(table, column))
         db.exec('ALTER TABLE ' + table + ' ADD COLUMN ' + column + ' ' + definition);

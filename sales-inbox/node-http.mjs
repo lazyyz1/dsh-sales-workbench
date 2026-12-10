@@ -3,6 +3,7 @@ import { pipeline } from 'node:stream/promises';
 import { RequestError } from './core/request-error.mjs';
 import { sanitizedHeaders, withRequestPeer } from './core/trusted-web.mjs';
 import { recordingUploadPath } from './recording-media.mjs';
+import { mobileRecordingUploadPath } from './modules/mobile-api/recording-links.mjs';
 import { safeMobilePagePath } from './modules/mobile-web/spa-handler.mjs';
 
 export function uploadStream(request) {
@@ -76,7 +77,7 @@ export function localRequest(request, protocol = 'http:', trustedOrigins = [], r
   }
   return withRequestPeer(new Request(origin + request.url, {
     method, headers: sanitizedHeaders(headers), signal: response ? clientSignal(request, response) : undefined,
-    ...(!['GET', 'HEAD'].includes(method) ? { body: request.url.split('?')[0] === recordingUploadPath
+    ...(!['GET', 'HEAD'].includes(method) ? { body: path === recordingUploadPath || mobileRecordingUploadPath.test(path)
       ? uploadStream(request) : Readable.toWeb(request), duplex: 'half' } : {}),
   }), socket.remoteAddress);
 }

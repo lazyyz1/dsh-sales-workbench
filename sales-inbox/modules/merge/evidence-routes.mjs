@@ -67,7 +67,7 @@ function ambiguousName(db, customer, tenant, ownerTenantFor) {
   return false;
 }
 
-export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, customerAccess, recordingLinks, now }) {
+export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, customerAccess, recordingLinks, screenshotLinks, now }) {
   async function handle(spec, request) {
     const url = new URL(request.url);
     const match = spec.matcher.exec(url.pathname);
@@ -115,6 +115,7 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
         const access = customerAccess.snapshot(identity).access(lead);
         if (tenant !== tenantKey() || !lead?.crmV2 || !access) throw missing();
         const page = store.listForCustomer({ tenantId: tenant, corpId: lead.wecom.corpId, customerId, cursor, limit: pageLimit(limit) });
+        screenshotLinks.attach([...page.messages, page.latestActive], lead, identity);
         if (access.readOnly) {
           // Screenshot mediaRef is an internal storage reference, not a downloadable URL.
           for (const message of [...page.messages, page.latestActive]) if (message) message.mediaRef = null;
@@ -139,7 +140,8 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, c
       fields(body, spec === confirm ? ['pendingBatchId', 'messages'] : ['pendingBatchId']);
       mobile.assertCanWrite(db, actor, scope);
       const resolveBatch = spec === confirm ? screenshots.confirm : screenshots.discard;
-      return mobile.screenshot(request, actor, scope, () => resolveBatch({ ...actor, ...body, customerId }));
+      const receipt = await mobile.screenshot(request, actor, scope, () => resolveBatch({ ...actor, ...body, customerId }));
+      return spec === confirm ? { ...receipt, dedupSkippedCount: receipt.dedupedCount } : receipt;
     }
     mobile.requireVlm();
     const files = await parseMultipartImages(request);
