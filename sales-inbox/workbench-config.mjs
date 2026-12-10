@@ -1,4 +1,4 @@
-import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto';
+import { createCipheriv, createDecipheriv, createHmac, randomBytes } from 'node:crypto';
 import { execFileSync } from 'node:child_process';
 import { existsSync, lstatSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
 import { join } from 'node:path';
@@ -265,6 +265,7 @@ export function createWorkbenchConfig(folder, { env = process.env, legacy, readO
       return entry ? stored(entry[0])?.[entry[1]] : undefined;
     },
   });
-  return { get, stored, setMany, env: effectiveEnv, clear() { cache.clear(); key?.fill(0); key = undefined; } };
+  const recordingSigningKey = () => createHmac('sha256', keyFor(false)).update('sales-mobile-recording-url-v1').digest();
+  return { get, stored, setMany, recordingSigningKey, env: effectiveEnv, clear() { cache.clear(); key?.fill(0); key = undefined; } };
 }
 import { assertBrowserWrite } from './core/authorization.mjs';

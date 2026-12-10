@@ -167,6 +167,19 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     } finally { await staged.cleanup(); }
   }
 
+  function serveMedia(row, request) {
+    if (!existsSync(fileFor(row))) fail(404, '录音文件暂不可用');
+    return recordingMedia(fileFor(row), row, request);
+  }
+
+  // Caller checks customer access in the same transaction. Never resolve a recording by id alone.
+  function customerMedia(request, customerId, recordingId, tenant) {
+    const row = storage.read(db => read(db, recordingId, customerId));
+    if (!row || row.tenant !== tenant || row.customerId !== customerId) fail(404, '找不到该录音');
+    if (row.revokedAt) fail(410, '录音已撤销');
+    return serveMedia(row, request);
+  }
+
   async function handle(request, actor, tenant, kind) {
     if (kind === 'upload') {
       try { return await upload(request, actor, tenant); }
@@ -197,10 +210,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     const row = !storage.readOnly && storage.read(db => read(db, id || '', customerId));
     if (!row || row.tenant !== tenant) fail(404, '找不到该录音');
     if (row.revokedAt) fail(410, '录音已撤销');
-    if (kind === 'media') {
-      if (!existsSync(fileFor(row))) fail(404, '录音文件暂不可用');
-      return recordingMedia(fileFor(row), row, request);
-    }
+    if (kind === 'media') return serveMedia(row, request);
     if (request.method === 'GET') return reply(200, { recording: view(row, true) });
     scope(customerId, actor, 'edit', tenant);
     if (!request.headers.get('content-type')?.startsWith('application/json')) fail(415, '请选择录音操作');
@@ -395,7 +405,7 @@ export function createRecordings({ storage, folder, getLead, tenantFor, canWrite
     }));
     return { purgedFiles, markedRows };
   }
-  return { handle, rowsFor, claim, media, finish, finishTranscription, tick, cleanupRevokedMedia, fallback: cloud && fallback,
+  return { handle, rowsFor, customerMedia, claim, media, finish, finishTranscription, tick, cleanupRevokedMedia, fallback: cloud && fallback,
     resume() { active = new AbortController(); },
     async pause() { active?.abort(); await pending; } };
 }

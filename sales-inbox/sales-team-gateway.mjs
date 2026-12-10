@@ -28,7 +28,7 @@ const oauthOrigins = {
   feishu: ['https://open.feishu.cn', 'https://accounts.feishu.cn'],
 };
 const mobileCsp = "default-src 'self'; script-src 'self' https://wwcdn.weixin.qq.com https://res.wx.qq.com; " +
-  "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; connect-src 'self'; " +
+  "style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; media-src 'self' blob:; connect-src 'self'; " +
   "base-uri 'none'; object-src 'none'; frame-ancestors 'none'";
 
 function oauthLocation(location, provider, origin) {
@@ -345,7 +345,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
       const upload = url.pathname === recordingUploadPath;
       const screenshot = mobileRoute?.path === screenshotRoute;
       const coach = url.pathname === coachPath;
-      const media = url.pathname === recordingMediaPath;
+      const media = url.pathname === recordingMediaPath || mobileRoute?.path === MOBILE_API_PREFIX + '/customers/:id/recording-media';
       if (media && req.headers.range) requestHeaders.set('range', req.headers.range);
       let body;
       if (screenshot) {
@@ -449,7 +449,7 @@ export function createSalesGateway({ readConfig, listener, wecomCallbackOrigin, 
         return await pipeline(Readable.fromWeb(result.body), res, { signal: streamSignal });
       }
       if (media) {
-        for (const name of ['accept-ranges', 'content-range', 'content-length']) {
+        for (const name of ['accept-ranges', 'content-range', 'content-length', 'x-customer-read-only', 'x-customer-can-edit']) {
           if (result.headers.has(name)) headers[name] = result.headers.get(name);
         }
         res.writeHead(result.status, headers);

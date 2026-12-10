@@ -32,6 +32,14 @@ export function ensureSchema(db) {
     digest TEXT PRIMARY KEY, kind TEXT NOT NULL, expires_at INTEGER NOT NULL, payload TEXT NOT NULL CHECK (json_valid(payload))
   ) WITHOUT ROWID;
   CREATE INDEX IF NOT EXISTS mobile_one_time_expiry ON mobile_one_time(expires_at);`);
+  db.exec(`CREATE TABLE IF NOT EXISTS customer_view_audit (
+    id INTEGER PRIMARY KEY, tenant_key TEXT NOT NULL, viewer_id TEXT NOT NULL, session_kind TEXT NOT NULL,
+    customer_id TEXT NOT NULL, resource_type TEXT NOT NULL CHECK(resource_type IN ('detail','evidence','screenshot','recording')),
+    resource_id TEXT NOT NULL, at INTEGER NOT NULL
+  );
+  CREATE INDEX IF NOT EXISTS view_audit_resource ON customer_view_audit
+    (tenant_key,viewer_id,customer_id,resource_type,resource_id,at);
+  CREATE INDEX IF NOT EXISTS view_audit_time ON customer_view_audit(at);`);
   ensurePeopleSchema(db);
   ensureFeishuCardEvents(db);
   ensureFeishuBotEvents(db);

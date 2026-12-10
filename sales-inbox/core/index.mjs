@@ -49,6 +49,9 @@ import { createRedlineFeishuDelivery } from '../modules/evidence-guard/redline-f
 import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
 import { createMobileAuthRoutes } from '../modules/auth/mobile-auth-routes.mjs';
 import { createMobileCustomersRoutes, mobileCustomersRouteSpec } from '../modules/mobile-api/customers-routes.mjs';
+import { createCustomerAccess } from '../modules/mobile-api/customer-access.mjs';
+import { createRecordingLinks } from '../modules/mobile-api/recording-links.mjs';
+import { createViewAuditRoute, pruneViewAudit, viewAuditRouteSpec } from '../modules/mobile-api/view-audit.mjs';
 import { createWecomAccountsRoute, wecomAccountsRouteSpec } from '../modules/mobile-api/wecom-accounts-routes.mjs';
 import { createTagSuggestionsRoute, tagSuggestionsRouteSpec } from '../modules/mobile-api/tags.mjs';
 import { dealsRouteSpec } from '../modules/mobile-api/deals-route.mjs';
@@ -766,7 +769,10 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     logger, now, sandbox, transcriptionAvailable: !portraitAcceptance && !sandbox.settings().enabled });
   const { payload, withLeadRefresh, importWeCom, changeWeComLifecycle } = leadServices;
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
-  const mobileCustomers = createMobileCustomersRoutes({ storage, readProfile, queueDossier: dossierQueue.queueDossier,
+  const configuredCorps = () => [wecomLoginConfig().corpId, ...(readSyncConfig().intakeMaster?.ownedCorpIds ?? [])];
+  const customerAccess = createCustomerAccess({ storage, now, configuredCorps, viewers: () => sourceEnv.DSH_SALES_READONLY_VIEWERS });
+  const recordingLinks = createRecordingLinks({ storage, now, recordings, signingKey: settings.recordingSigningKey });
+  const mobileCustomers = createMobileCustomersRoutes({ storage, customerAccess, recordingLinks, readProfile, queueDossier: dossierQueue.queueDossier,
     regrade: chatGrading.enqueueRegrade, lastScreenshotAt: mobileEvidence.lastScreenshotAt, mobileAuth: mobileLogin.mobileAuth, deals, now,
     customerFactsCompact: chatWorkspace.customerFactsCompact, checkPromises: config.checkPromises ?? checkPromisesFromRedlines });
   const resolveMobileActor = config.resolveMobileActor ?? (request => mobileLogin.mobileAuth(request, { sessionKind: 'boss_feishu' }).actor);
@@ -876,13 +882,14 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
   const handlers = new Map([
     ...mobileLogin.handlers,
     ...createMobileWecomRoutes({ storage, mobileLogin, wecomLoginConfig, sidebarConfig: () => config.wecom ?? readSyncConfig(), workbenchOrigin, fetchImpl, now }),
-    ...createEvidenceRoutes({ mobile: mobileEvidence, storage, mobileAuth: mobileLogin.mobileAuth, tenantKey: mobileTenant }),
+    ...createEvidenceRoutes({ mobile: mobileEvidence, storage, mobileAuth: mobileLogin.mobileAuth, tenantKey: mobileTenant, customerAccess, recordingLinks, now }),
     [coachRouteSpec.path, createCoachRoute({ storage, mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget, chatWorkspace,
       loadKnowledge: loadFeishuReplyKnowledge, confirmedBatch: config.confirmedBatch ?? mobileEvidence.confirmedBatch, now, log: row => logger.info?.(row),
       generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) })],
     [mobileCustomersRouteSpec.path, mobileCustomers], [dealsRouteSpec.path, mobileCustomers],
+    [viewAuditRouteSpec.path, createViewAuditRoute({ storage, mobileAuth: mobileLogin.mobileAuth })],
     [wecomAccountsRouteSpec.path, createWecomAccountsRoute({ storage, mobileAuth: mobileLogin.mobileAuth, now,
-      configuredCorps: () => [wecomLoginConfig().corpId, ...(readSyncConfig().intakeMaster?.ownedCorpIds ?? [])] })],
+      configuredCorps })],
     [tagSuggestionsRouteSpec.path, createTagSuggestionsRoute({ storage, mobileAuth: mobileLogin.mobileAuth, readProfile, now })],
     [momentsRouteSpec.path, createMomentsRoute({ mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget,
       loadKnowledge: loadFeishuReplyKnowledge, readProfile, modelOptions })],
@@ -1066,6 +1073,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
         const at = now();
         if (at < nextRecordingCleanupAt) return;
         nextRecordingCleanupAt = at + 6 * 3600000;
+        if (!storage.readOnly) pruneViewAudit(storage, at);
         recordings.cleanupRevokedMedia(30);
       }, '已撤销录音物理文件清理失败'],
       ['daily-upload', 60000, stopped => !pauseDaily && daily.tick(stopped), '日报自动上传任务失败'],

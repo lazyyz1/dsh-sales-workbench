@@ -1,9 +1,10 @@
 import { createHash, randomUUID } from 'node:crypto';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
-import { assertActorCurrent, canReadOwner } from '../../platform/authorization.mjs';
+import { assertActorCurrent } from '../../platform/authorization.mjs';
 import { sabcGradeView } from '../crm-v2/legacy-mapping.mjs';
-import { authorizeWrite, boundedText, fields, inScope, invalid, jsonBody, missing, timeline, versionConflict, wrongMethod } from './shared.mjs';
+import { recordView, viewSnapshot } from './view-audit.mjs';
+import { authorizeWrite, boundedText, fields, invalid, jsonBody, missing, readSnapshot, timeline, versionConflict, wrongMethod } from './shared.mjs';
 
 export const handoffBodyLimit = 32 * 1024;
 
@@ -20,15 +21,6 @@ function packet(row) {
 }
 
 export function createHandoffs({ storage, deals, checkPromises = () => [], now }) {
-  // 权限和草稿须读取同一快照，避免转交负责人时读到另一方的新版本。
-  function snapshot(read) {
-    return storage.read(db => storage.runOn(db, () => {
-      if (db.isTransaction) return read();
-      db.exec('BEGIN');
-      try { return read(); } finally { db.exec('ROLLBACK'); }
-    }));
-  }
-
   function precondition(id, identity, customerVersion, key, digest) {
     const row = storage.getCustomer(id);
     authorizeWrite(row?.body, identity);
@@ -47,11 +39,13 @@ export function createHandoffs({ storage, deals, checkPromises = () => [], now }
 
   return async function handoffs(request, id, identity) {
     if (request.method === 'GET') {
-      return snapshot(() => {
+      return viewSnapshot(storage, identity, () => {
         assertActorCurrent(identity.actor);
-        if (!inScope(storage.getCustomer(id)?.body, identity, canReadOwner)) throw missing();
+        const access = identity.customerAccess.snapshot(identity).access(storage.getCustomer(id)?.body);
+        if (!access) throw missing();
+        recordView(storage, identity, id, access, 'detail', 'handoffs', now());
         const rows = storage.read(db => db.prepare(`SELECT ${packetFields} FROM handoff_packets WHERE customer_id=? ORDER BY version DESC`).all(identity.workspaceTenant(), id));
-        return reply(200, { items: rows.map(packet) });
+        return reply(200, { items: rows.map(packet), readOnly: access.readOnly, canEdit: access.canEdit });
       });
     }
     if (request.method !== 'POST') throw wrongMethod();
@@ -63,11 +57,11 @@ export function createHandoffs({ storage, deals, checkPromises = () => [], now }
     const promises = input.promises.map(value => boundedText(value, 200));
     const notes = boundedText(input.notes === undefined ? '' : input.notes, 2000, true);
     const digest = inputHash({ promises, notes, customerVersion });
-    const first = snapshot(() => precondition(id, identity, customerVersion, idempotencyKey, digest));
+    const first = readSnapshot(storage, () => precondition(id, identity, customerVersion, idempotencyKey, digest));
     if (first.response) return first.response;
     const createdBy = identity.actor.realActorId;
     const hits = await checkPromises([...promises], { customerId: id, customerVersion, ownerId: first.lead.owner?.id,
-      corpId: identity.session.corpId, actorId: createdBy });
+      corpId: first.lead.wecom.corpId, actorId: createdBy });
     if (!Array.isArray(hits) || hits.some(hit => !hit || !Number.isInteger(hit.index) || hit.index < 0 ||
         hit.index >= promises.length || typeof hit.rule !== 'string' || typeof hit.level !== 'string')) {
       throw new Error('红线核对结果格式有误');

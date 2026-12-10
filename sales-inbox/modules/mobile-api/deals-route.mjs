@@ -2,9 +2,8 @@ import { dateInTimezone } from '../../business-clock.mjs';
 import { createCustomerDeals } from '../../customer-deals.mjs';
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
-import { canReadOwner } from '../../platform/authorization.mjs';
 import { DEFAULT_LIMITS } from '../shared/contracts.mjs';
-import { authorizeWrite, fields, inScope, invalid, jsonBody, missing, versionConflict, wrongMethod } from './shared.mjs';
+import { authorizeWrite, fields, invalid, jsonBody, versionConflict, wrongMethod } from './shared.mjs';
 
 export const dealsRouteSpec = { path: '/sales/m-api/customers/:id/deals', kind: 'exact', transport: 'web', access: 'team',
   methods: ['POST'], bodyLimit: DEFAULT_LIMITS.customerJsonMaxBytes, matcher: /^\/sales\/m-api\/customers\/[A-Za-z0-9_.-]{1,128}\/deals$/ };
@@ -16,10 +15,7 @@ export function createDealRegistration({ storage, command, card, now }) {
   return async (request, id, identity) => {
     if (request.method !== 'POST') throw wrongMethod();
     const body = await jsonBody(request);
-    const authorize = lead => {
-      authorizeWrite(lead, identity);
-      if (!inScope(lead, identity, canReadOwner)) throw missing();
-    };
+    const authorize = lead => authorizeWrite(lead, identity);
     return storage.transaction(() => {
       const row = storage.getCustomer(id);
       authorize(row?.body);
@@ -55,7 +51,7 @@ export function createDealRegistration({ storage, command, card, now }) {
       // A confirmed deal is authoritative even when the accepted suggestion concerned another stage.
       const updated = suggestionResolved && row.body.crmV2.aiPendingSuggestion.type === 'won'
         ? storage.getCustomer(id)
-        : command.syncRegisteredDeal({ id, expectedVersion: version, authorize, legacyDealId: signature === undefined ? deal.id : undefined });
+        : command.syncRegisteredDeal({ id, expectedVersion: version, authorize, actorId: identity.actor.realActorId, legacyDealId: signature === undefined ? deal.id : undefined });
       const { amount, paid, date, product } = deal;
       const result = { deal: { id: deal.id, amount, paid, date, product }, version: updated.version, customer: card(updated.body), suggestionResolved };
       receipts.set(key, result);

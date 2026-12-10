@@ -2,7 +2,7 @@ import { isQuickNote, visibleCustomerEvent } from '../../customer-lifecycle.mjs'
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { isMasterCustomer } from '../../customer-master.mjs';
-import { assertActorCurrent, canWriteOwner } from '../../platform/authorization.mjs';
+import { assertActorCurrent } from '../../platform/authorization.mjs';
 import { redactConversationText } from '../../sales-grading.mjs';
 import { CrmCommandError } from '../crm-v2/command.mjs';
 
@@ -13,6 +13,7 @@ export const wrongMethod = () => new RequestError(405, '操作方式不支持', 
 export const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const versionConflict = version => reply(409, { error: '客户已被更新，请刷新', code: 'VERSION_CONFLICT', version });
 export const readOnly = () => new RequestError(403, '当前数据只能查看', { code: 'READ_ONLY' });
+export const readOnlyFlags = Object.freeze({ canEdit: false, readOnly: true });
 
 export const tenantForbidden = () => new RequestError(403, '当前工作台租户与销售会话不符', { code: 'MOBILE_SCOPE_FORBIDDEN' });
 
@@ -34,7 +35,7 @@ export function mobileTenantRoute(mobileAuth, handle, tenantError = tenantForbid
       return await handle(request, { ...identity, actor }, new URL(request.url));
     } catch (error) {
       if (!(error instanceof RequestError || error instanceof CrmCommandError)) throw error;
-      return reply(error.status, { error: error.message, ...(error.code && { code: error.code }) });
+      return reply(error.status, { error: error.message, ...(error.code && { code: error.code }), ...error.customerFlags });
     }
   };
 }
@@ -47,6 +48,15 @@ export function salesRoute(mobileAuth, handle, tenantError = missing) {
     }
     return identity;
   }, handle, tenantError);
+}
+
+// Pin account delegation, customer ownership and the requested resource to the same SQLite snapshot.
+export function readSnapshot(storage, read) {
+  return storage.read(db => storage.runOn(db, () => {
+    if (db.isTransaction) return read();
+    db.exec('BEGIN');
+    try { return read(); } finally { db.exec('ROLLBACK'); }
+  }));
 }
 
 export function customerTenant(lead, ownerTenantFor) {
@@ -62,9 +72,9 @@ export function inScope(lead, identity, permission, tenant = identity.workspaceT
     permission(actor, lead.owner?.id);
 }
 
-export function authorizeWrite(lead, identity) {
+export function authorizeWrite(lead, identity, mutation) {
   assertActorCurrent(identity.actor);
-  if (!inScope(lead, identity, canWriteOwner)) throw missing();
+  identity.customerAccess.authorize(lead, identity, mutation);
 }
 
 export function parameters(params, allowed) {

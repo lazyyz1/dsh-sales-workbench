@@ -1,6 +1,7 @@
 import { bossBoardPath, bossSalesPath } from '../platform/boss-board.mjs';
 import { mobileAuthRouteSpecs } from '../modules/auth/mobile-auth-routes.mjs';
 import { mobileCustomersRouteSpec } from '../modules/mobile-api/customers-routes.mjs';
+import { viewAuditRouteSpec } from '../modules/mobile-api/view-audit.mjs';
 import { wecomAccountsRouteSpec } from '../modules/mobile-api/wecom-accounts-routes.mjs';
 import { tagSuggestionsRouteSpec } from '../modules/mobile-api/tags.mjs';
 import { dealsRouteSpec } from '../modules/mobile-api/deals-route.mjs';
@@ -44,6 +45,7 @@ export const routeSpecs = [
   dealsRouteSpec,
   mobileCustomersRouteSpec,
   wecomAccountsRouteSpec,
+  viewAuditRouteSpec,
   tagSuggestionsRouteSpec,
   momentsRouteSpec,
   coachRouteSpec,

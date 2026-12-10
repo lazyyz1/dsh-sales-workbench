@@ -225,12 +225,13 @@ export function createCrmCommand({ storage, deals, now = Date.now }) {
       return { next, patch, decision, signature, previous: crm };
     });
   }
-  function syncRegisteredDeal({ id, expectedVersion, authorize, legacyDealId }) {
+  function syncRegisteredDeal({ id, expectedVersion, authorize, actorId, legacyDealId }) {
     if (!Number.isSafeInteger(expectedVersion)) fail(400, '缺少客户版本，请刷新后重试');
     return storage.updateCustomer(id, lead => {
       authorize(lead);
       if (!lead.crmV2) fail(409, '客户数据还没升级，请稍后再试', 'CRM_NOT_MIGRATED');
       const updated = latestDealState(lead, deals, now);
+      if (updated && actorId) updated.crmV2.audit[0].actorId = actorId;
       if (updated && legacyDealId) updated.crmV2.audit[0].dealId = legacyDealId;
       return updated ?? lead;
     }, { expectedVersion, crmV2Written: true });

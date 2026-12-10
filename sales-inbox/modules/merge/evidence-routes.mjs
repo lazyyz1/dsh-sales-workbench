@@ -1,9 +1,9 @@
 import { reply } from '../../core/http.mjs';
 import { RequestError } from '../../core/request-error.mjs';
 import { isMasterCustomer } from '../../customer-master.mjs';
-import { canReadOwner } from '../../platform/authorization.mjs';
+import { recordView, viewSnapshot } from '../mobile-api/view-audit.mjs';
 import { parseMultipartImages } from '../evidence-guard/screenshots.mjs';
-import { customerTenant, fields, inScope, invalid, jsonBody, missing, parameters, wrongMethod } from '../mobile-api/shared.mjs';
+import { authorizeWrite, customerTenant, fields, invalid, jsonBody, missing, parameters, wrongMethod } from '../mobile-api/shared.mjs';
 import { DEFAULT_LIMITS, SESSION_KINDS } from '../shared/contracts.mjs';
 import { evidenceActor } from './evidence-services.mjs';
 
@@ -67,14 +67,17 @@ function ambiguousName(db, customer, tenant, ownerTenantFor) {
   return false;
 }
 
-export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey }) {
+export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey, customerAccess, recordingLinks, now }) {
   async function handle(spec, request) {
     const url = new URL(request.url);
     const match = spec.matcher.exec(url.pathname);
     if (!match) throw missing();
     if (!spec.methods.includes(request.method)) throw wrongMethod();
     const review = spec === alerts || spec === resolve;
-    const identity = review ? mobileAuth(request) : mobileAuth(request, { sessionKind: SESSION_KINDS.SALES_WECOM });
+    const identity = { ...mobileAuth(request), customerAccess };
+    if (!review && identity.session.sessionKind !== SESSION_KINDS.SALES_WECOM && !customerAccess.enabled(identity)) {
+      throw new RequestError(403, '当前登录方式没有该入口权限', { code: 'MOBILE_SESSION_KIND_FORBIDDEN' });
+    }
     const actor = evidenceActor(identity);
     const tenant = tenantKey();
     const { db, redline, screenshots, evidence: store } = mobile.services();
@@ -85,29 +88,56 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey })
         return mobile.snapshot(() => redline.listAlerts({ actor, tenantKey: tenantKey(), status, limit: pageLimit(limit) }));
       }
       parameters(url.searchParams, []);
+      const authorizeAlert = () => {
+        if (!customerAccess.enabled(identity)) return;
+        const alert = db.prepare('SELECT customer_id,corp_id FROM redline_alerts WHERE tenant_key=? AND id=?').get(tenant, match[1]);
+        const lead = alert && storage.getCustomer(alert.customer_id)?.body;
+        if (!lead || lead.wecom?.corpId !== alert.corp_id) throw missing();
+        authorizeWrite(lead, identity);
+      };
+      authorizeAlert();
       const body = await jsonBody(request);
       fields(body, ['expectedVersion', 'expectedEvidenceVersion', 'action', 'note']);
       if (![body.expectedVersion, body.expectedEvidenceVersion].every(n => Number.isSafeInteger(n) && n > 0) ||
           (body.note !== undefined && typeof body.note !== 'string')) throw invalid();
-      return redline.resolveAlert({ ...body, actor, tenantKey: tenantKey(), alertId: match[1] });
+      return storage.transaction(() => {
+        authorizeAlert();
+        return redline.resolveAlert({ ...body, actor, tenantKey: tenantKey(), alertId: match[1] });
+      });
     }
     const customerId = match[1];
-    const scope = { tenantId: tenant, corpId: actor.corpId, customerId };
     if (spec === evidence) {
       const { cursor, limit } = parameters(url.searchParams, ['cursor', 'limit']);
       // 同一读快照内检查当前负责人和证据，避免客户转交时越权。
-      return mobile.snapshot(() => {
+      return viewSnapshot(storage, identity, () => {
         actor.assertCurrent();
         const lead = storage.getCustomer(customerId)?.body;
-        if (tenant !== tenantKey() || !lead?.crmV2 || !inScope(lead, identity, canReadOwner, tenant)) throw missing();
-        return store.listForCustomer({ ...scope, cursor, limit: pageLimit(limit) });
+        const access = customerAccess.snapshot(identity).access(lead);
+        if (tenant !== tenantKey() || !lead?.crmV2 || !access) throw missing();
+        const page = store.listForCustomer({ tenantId: tenant, corpId: lead.wecom.corpId, customerId, cursor, limit: pageLimit(limit) });
+        if (access.readOnly) {
+          // Screenshot mediaRef is an internal storage reference, not a downloadable URL.
+          for (const message of [...page.messages, page.latestActive]) if (message) message.mediaRef = null;
+        }
+        const recordings = recordingLinks.list(lead, identity);
+        if (recordings.length) page.recordings = recordings;
+        if (access.readOnly || customerAccess.listed(actor)) {
+          page.readOnly = access.readOnly;
+          page.canEdit = access.canEdit;
+        }
+        recordView(storage, identity, customerId, access, 'evidence', '', now());
+        return page;
       });
     }
     parameters(url.searchParams, []);
+    const scope = { tenantId: tenant, corpId: storage.getCustomer(customerId)?.body?.wecom?.corpId, customerId };
     mobile.assertCanWrite(db, actor, scope);
+    // Screenshots use the customer's corporate account; bindingId still identifies the actual uploader.
+    actor.corpId = scope.corpId;
     if (spec === confirm || spec === discard) {
       const body = await jsonBody(request, spec.bodyLimit);
       fields(body, spec === confirm ? ['pendingBatchId', 'messages'] : ['pendingBatchId']);
+      mobile.assertCanWrite(db, actor, scope);
       const resolveBatch = spec === confirm ? screenshots.confirm : screenshots.discard;
       return mobile.screenshot(request, actor, scope, () => resolveBatch({ ...actor, ...body, customerId }));
     }
@@ -130,7 +160,7 @@ export function createEvidenceRoutes({ mobile, storage, mobileAuth, tenantKey })
     try { return reply(200, await handle(spec, request)); }
     catch (error) {
       if (!(error instanceof RequestError)) throw error;
-      return reply(error.status, { error: error.message, code: error.status === 413 ? 'BODY_TOO_LARGE' : error.code ?? null });
+      return reply(error.status, { error: error.message, code: error.status === 413 ? 'BODY_TOO_LARGE' : error.code ?? null, ...error.customerFlags });
     }
   }]);
 }

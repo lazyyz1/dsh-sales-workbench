@@ -253,7 +253,8 @@ export function createScreenshotService({ db, evidenceStore, parseWithVlm, asser
       }
       if (result === false) throw forbidden();
       return result;
-    } catch {
+    } catch (error) {
+      if (error instanceof RequestError && error.code === 'READ_ONLY') throw error;
       throw forbidden();
     }
   }
