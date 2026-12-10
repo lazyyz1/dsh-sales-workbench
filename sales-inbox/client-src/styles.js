@@ -2,21 +2,32 @@
     // 与 DeepSeek Harness 原生页面一致：白底、960 内容列、20px 标题、黑色主按钮、12px 圆角、无边框列表行。
     const styles = `
       .sales-native {
-        --ink: var(--dsw-alias-label-primary, #0f1115);
-        --muted: var(--dsw-alias-label-secondary, #61666b);
-        --subtle: var(--dsw-alias-label-tertiary, #81858c);
-        --paper: var(--dsw-alias-bg-base, #ffffff);
-        --soft: var(--dsw-alias-bg-secondary, light-dark(#f9fafb, color-mix(in srgb, var(--ink) 5%, var(--paper))));
-        --hover: var(--dsw-alias-interactive-bg-hover, rgba(38,49,72,.06));
-        --line: color-mix(in srgb, var(--ink) 8%, transparent);
-        --line-strong: color-mix(in srgb, var(--ink) 12%, transparent);
-        --accent: var(--dsw-alias-state-business-primary, #4176e6);
-        --accent-soft: color-mix(in srgb, var(--accent) 10%, transparent);
-        --green: var(--dsw-alias-state-success-primary, light-dark(#24783a, #83d49a)); --green-soft: rgba(43,138,62,.1);
-        --orange: var(--dsw-alias-state-warn-primary, light-dark(#b35c00, #f0ad63)); --orange-soft: rgba(217,115,13,.12);
-        --red: var(--dsw-alias-state-danger-primary, light-dark(#c62f35, #ff9092)); --red-soft: rgba(229,72,77,.1);
-        --primary-bg: var(--ink); --primary-ink: var(--paper);
-        --desk: var(--paper); --card-shadow: none;
+        --ink: var(--dsw-alias-label-primary, light-dark(#0f1115, #f4f6fb));
+        --muted: var(--dsw-alias-label-secondary, light-dark(#56606d, #a1a9b8));
+        --subtle: var(--dsw-alias-label-tertiary, light-dark(#7c8594, #6c7585));
+        --paper: var(--dsw-alias-bg-base, light-dark(#eef1f7, #080a0f));
+        --soft: var(--dsw-alias-bg-secondary, light-dark(rgba(255, 255, 255, 0.84), rgba(18, 22, 31, 0.84)));
+        --hover: var(--dsw-alias-interactive-bg-hover, light-dark(rgba(30, 41, 59, 0.055), rgba(255, 255, 255, 0.075)));
+        --line: light-dark(rgba(15, 23, 42, 0.075), rgba(255, 255, 255, 0.095));
+        --line-strong: light-dark(rgba(15, 23, 42, 0.14), rgba(255, 255, 255, 0.16));
+        --accent: var(--dsw-alias-state-business-primary, light-dark(#2b60db, #68a4ff));
+        --accent-soft: color-mix(in srgb, var(--accent) 13%, transparent);
+        --green: var(--dsw-alias-state-success-primary, light-dark(#157a4a, #4ade80)); --green-soft: light-dark(rgba(21, 122, 74, 0.12), rgba(74, 222, 128, 0.16));
+        --orange: var(--dsw-alias-state-warn-primary, light-dark(#b45309, #fbbf24)); --orange-soft: light-dark(rgba(245, 158, 11, 0.13), rgba(251, 191, 36, 0.15));
+        --red: var(--dsw-alias-state-danger-primary, light-dark(#c62828, #ff7b86)); --red-soft: light-dark(rgba(220, 38, 38, 0.11), rgba(255, 123, 134, 0.15));
+        --primary-bg: light-dark(#0f1115, #f5f7fa); --primary-ink: light-dark(#ffffff, #090b10);
+        --desk: var(--paper);
+        --glass-l1: light-dark(rgba(255, 255, 255, 0.86), rgba(18, 22, 31, 0.84));
+        --glass-l1-hover: light-dark(rgba(255, 255, 255, 0.98), rgba(26, 31, 44, 0.92));
+        --glass-sheen: light-dark(linear-gradient(180deg, rgba(255,255,255,0.94) 0%, rgba(255,255,255,0.74) 100%), linear-gradient(180deg, rgba(255,255,255,0.068) 0%, rgba(255,255,255,0.018) 38%, rgba(255,255,255,0.006) 100%));
+        --glass-l2: light-dark(rgba(226, 232, 244, 0.66), rgba(6, 8, 13, 0.72));
+        --glass-highlight: light-dark(inset 0 1px 0 rgba(255,255,255,0.98), inset 0 1px 0 rgba(255,255,255,0.13), inset 0 0 0 0.5px rgba(255,255,255,0.04));
+        --card-shadow: light-dark(0 2px 8px rgba(15, 23, 42, 0.04), 0 12px 30px rgba(0, 0, 0, 0.44));
+        --rim-cyan: light-dark(rgba(43, 96, 219, 0.42), rgba(96, 165, 250, 0.54));
+        --rim-amber: light-dark(rgba(217, 119, 6, 0.44), rgba(251, 191, 36, 0.52));
+        --rim-danger: light-dark(rgba(220, 38, 38, 0.42), rgba(255, 123, 134, 0.54));
+        --bleed-amber: light-dark(radial-gradient(ellipse 85% 48% at 50% 0%, rgba(217,119,6,0.08), transparent 72%), radial-gradient(ellipse 85% 48% at 50% 0%, rgba(251,191,36,0.15), transparent 72%));
+        --bleed-cyan: light-dark(radial-gradient(ellipse 85% 48% at 50% 0%, rgba(43,96,219,0.07), transparent 72%), radial-gradient(ellipse 85% 48% at 50% 0%, rgba(96,165,250,0.14), transparent 72%));
         /* Apple HIG 语义色（亮 / 暗随宿主 color-scheme 自适应） */
         --c-brand: light-dark(#2f66e0, #7ca6ff); --c-brand-soft: light-dark(rgba(65,118,230,.10), rgba(124,166,255,.16));
         --c-green: light-dark(#1b7f3c, #5bd48a); --c-green-soft: light-dark(rgba(48,164,108,.12), rgba(91,212,138,.15));
@@ -41,8 +52,8 @@
       .sales-native h3 { font-size: 14px; font-weight: 500; line-height: 22px; }
       .sales-native a { color: inherit; }
 
-      /* ── 页面骨架 ─────────────────────────────────────────── */
-      .sales-native .sales-page { max-width: 1008px; margin: 0 auto; padding: 28px 24px 40px; display: grid; gap: 18px; min-width: 0; position: relative; }
+      /* ── 页面骨架（收紧留白、对齐 1220px 桌面宽屏） ──────────────── */
+      .sales-native .sales-page { max-width: 1220px; margin: 0 auto; padding: 18px 20px 32px; display: grid; gap: 14px; min-width: 0; position: relative; }
       .sales-native .sales-page-head { display: flex; flex-wrap: wrap; gap: 12px; align-items: flex-start; justify-content: space-between; }
       .sales-native .sales-page-title { display: grid; gap: 4px; }
       .sales-native .sales-subtitle { font-size: 13px; color: var(--muted); }
@@ -73,12 +84,50 @@
       .sales-native .sales-stats { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
       .sales-native .sales-stats[data-columns="4"] { grid-template-columns: repeat(4, minmax(0, 1fr)); }
       .sales-native .sales-stats[data-columns="5"] { grid-template-columns: repeat(5, minmax(0, 1fr)); }
-      .sales-native .sales-stat { background: var(--soft); border-radius: 16px; padding: 14px 16px; display: grid; gap: 4px; min-width: 0; }
+      .sales-native .sales-stat { background: var(--glass-sheen), var(--glass-l1); border: 1px solid var(--line); box-shadow: var(--glass-highlight), var(--card-shadow); border-radius: 14px; padding: 13px 15px; display: grid; gap: 4px; min-width: 0; }
       .sales-native .sales-stat > span { font-size: 12px; color: var(--subtle); }
-      .sales-native .sales-stat strong { font-size: 22px; font-weight: 500; line-height: 30px; font-variant-numeric: tabular-nums; }
+      .sales-native .sales-stat strong { font-size: 22px; font-weight: 600; line-height: 28px; letter-spacing: -0.02em; font-variant-numeric: tabular-nums; }
       .sales-native .sales-stat small { font-size: 12px; color: var(--muted); }
-      .sales-native .sales-card { border: 1px solid var(--line); border-radius: 16px; padding: 14px 16px; display: grid; gap: 8px; min-width: 0; background: var(--paper); }
-      .sales-native .sales-soft-card { background: var(--soft); border-radius: 16px; padding: 14px 16px; display: grid; gap: 8px; min-width: 0; }
+      .sales-native .sales-card { border: 1px solid var(--line); border-radius: 14px; padding: 13px 15px; display: grid; gap: 8px; min-width: 0; background: var(--glass-sheen), var(--glass-l1); box-shadow: var(--glass-highlight), var(--card-shadow); }
+      .sales-native .sales-soft-card { background: var(--glass-sheen), var(--glass-l1); border: 1px solid var(--line); box-shadow: var(--glass-highlight); border-radius: 14px; padding: 13px 15px; display: grid; gap: 8px; min-width: 0; }
+      .sales-native .sales-ai-card { border-color: var(--rim-amber); background: var(--bleed-amber), var(--glass-sheen), var(--glass-l1); }
+      .sales-native .sales-ai-quote { padding: 8px 11px; border-radius: 10px; background: var(--glass-l2); border: 1px solid var(--line); color: var(--ink); }
+      .sales-native .sales-account-pills { display: flex; flex-wrap: wrap; gap: 6px; align-items: center; }
+      .sales-native .sales-account-pill { height: 27px; padding: 0 11px; border-radius: 999px; border: 1px solid var(--line); background: var(--glass-l1); color: var(--muted); font-size: 12px; font-weight: 500; cursor: pointer; display: inline-flex; align-items: center; gap: 5px; }
+      .sales-native .sales-account-pill small { opacity: .7; font-variant-numeric: tabular-nums; }
+      .sales-native .sales-account-pill[aria-pressed="true"] { background: var(--bleed-cyan), var(--glass-l1-hover); border-color: var(--rim-cyan); color: var(--ink); }
+      .sales-native .sales-readonly-bar { display: flex; align-items: center; justify-content: space-between; gap: 10px; padding: 8px 12px; border-radius: 12px; border: 1px solid var(--rim-amber); background: var(--bleed-amber), var(--orange-soft); color: var(--orange); font-size: 12.5px; font-weight: 500; }
+      .sales-native .sales-quick-note-dock { display: grid; gap: 8px; padding: 11px 13px; border-radius: 14px; border: 1px solid var(--rim-cyan); background: var(--bleed-cyan), var(--glass-sheen), var(--glass-l1); }
+      .sales-native .sales-quick-note-row { display: flex; gap: 8px; align-items: center; }
+      .sales-native .sales-quick-note-row input { flex: 1; height: 32px; border-radius: 10px; background: var(--glass-l2); }
+      .sales-native .sales-quick-chips { display: flex; flex-wrap: wrap; gap: 5px; }
+      .sales-native .sales-quick-chip { height: 24px; padding: 0 9px; border-radius: 999px; border: 1px solid var(--line); background: var(--glass-l2); color: var(--muted); font-size: 11.5px; cursor: pointer; }
+      .sales-native .sales-quick-chip[aria-pressed="true"] { border-color: var(--rim-cyan); background: var(--accent-soft); color: var(--accent); }
+      .sales-native .sales-tag-pills { display: flex; flex-wrap: wrap; gap: 5px; align-items: center; }
+      .sales-native .sales-tag-pill { display: inline-flex; align-items: center; gap: 4px; height: 22px; padding: 0 8px; border-radius: 999px; font-size: 11.5px; border: 1px solid var(--line); background: var(--glass-l2); color: var(--muted); }
+      .sales-native .sales-tag-pill[data-kind="product"] { background: var(--accent-soft); color: var(--accent); border-color: color-mix(in srgb, var(--accent) 26%, transparent); }
+      .sales-native .sales-tag-pill[data-kind="custom"] { background: var(--glass-l1-hover); color: var(--ink); border-color: var(--line-strong); }
+      /* ── PC 待办真分屏驾驶舱（左 5 分组队列 + 右实时一客一档） ── */
+      .sales-native .sales-todo-split { display: grid; grid-template-columns: minmax(340px, 430px) minmax(0, 1fr); gap: 14px; align-items: start; }
+      .sales-native .sales-todo-list-col { display: grid; gap: 10px; min-width: 0; }
+      .sales-native .sales-todo-detail-col {
+        position: sticky; top: 14px; max-height: calc(100dvh - 110px); overflow-y: auto;
+        padding: 15px 17px; border-radius: 16px; border: 1px solid var(--line);
+        background: var(--glass-sheen), var(--glass-l1); box-shadow: var(--glass-highlight), var(--card-shadow);
+        display: grid; gap: 12px; min-width: 0;
+      }
+      .sales-native .sales-todo-detail-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; padding-bottom: 10px; border-bottom: 1px solid var(--line); }
+      .sales-native .sales-todo-detail-head h2 { margin: 0; font-size: 15px; font-weight: 600; }
+      .sales-native .sales-item[data-selected="true"] { border-color: var(--rim-cyan); background: var(--bleed-cyan), var(--glass-l1-hover); }
+      .sales-native .sales-v2-recordings { display: grid; gap: 6px; padding: 10px 12px; border-radius: 12px; background: var(--glass-l2); border: 1px solid var(--line); }
+      .sales-native .sales-v2-recording-row { display: flex; align-items: center; justify-content: space-between; gap: 8px; flex-wrap: wrap; font-size: 12.5px; }
+      .sales-native .sales-v2-lightbox { border-color: var(--rim-cyan); }
+      @container (max-width: 860px) {
+        .sales-native .sales-todo-split { grid-template-columns: minmax(0, 1fr); }
+        .sales-native .sales-todo-detail-col { position: static; max-height: none; }
+      }
+      .sales-native ::-webkit-scrollbar { width: 5px; height: 5px; }
+      .sales-native ::-webkit-scrollbar-thumb { background: var(--line-strong); border-radius: 999px; }
       .sales-native .sales-banner { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; padding: 10px 14px; border-radius: 14px; background: var(--soft); font-size: 13px; color: var(--muted); }
       .sales-native .sales-banner[data-tone="orange"] { background: var(--orange-soft); color: var(--orange); }
       .sales-native .sales-banner strong { color: var(--ink); font-weight: 500; }
@@ -86,11 +135,11 @@
       .sales-native .sales-setting-row > :first-child { display: grid; gap: 2px; min-width: 0; }
       .sales-native .sales-setting-row small { font-size: 12px; color: var(--subtle); }
 
-      /* ── 列表行（原生插件页的行） ──────────────────────────── */
-      .sales-native .sales-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 2px; }
-      .sales-native .sales-item { width: 100%; display: flex; gap: 14px; align-items: center; padding: 8px; border: 0; border-radius: 20px; background: transparent; text-align: start; cursor: pointer; color: inherit; }
-      .sales-native .sales-item:hover { background: var(--hover); }
-      .sales-native .sales-item[data-hot="true"] { background: color-mix(in srgb, #d9730d 5%, transparent); }
+      /* ── 列表行（Apple 折射玻璃紧凑行） ──────────────────── */
+      .sales-native .sales-items { list-style: none; margin: 0; padding: 0; display: grid; gap: 6px; }
+      .sales-native .sales-item { width: 100%; display: flex; gap: 12px; align-items: center; padding: 9px 12px; border: 1px solid var(--line); border-radius: 14px; background: var(--glass-sheen), var(--glass-l1); box-shadow: var(--glass-highlight); text-align: start; cursor: pointer; color: inherit; transition: background 140ms ease, border-color 140ms ease; }
+      .sales-native .sales-item:hover { background: var(--glass-l1-hover); border-color: var(--line-strong); }
+      .sales-native .sales-item[data-hot="true"] { border-color: var(--rim-amber); background: var(--bleed-amber), var(--glass-sheen), var(--glass-l1); }
       .sales-native .sales-list-line { display: flex; align-items: center; gap: 6px; padding: 10px 8px; border-bottom: 1px solid var(--line); font-size: 13px; }
       .sales-native .sales-list-line > :last-child { margin-left: auto; }
       .sales-native .sales-positive { color: var(--green); }

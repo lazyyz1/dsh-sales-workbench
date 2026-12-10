@@ -1,7 +1,7 @@
 import { createApi, createEventStream } from './api.js';
 import { createSession, exchangeCode, sessionKey } from './session.js';
 import { authStart, createRouter, homePath, inFeishuClient, loginPath, parseRoute, returnPath } from './router.js';
-import { actionButton, actionLink, bottomBar, emptyState, loading, toast, topBar } from './ui.js';
+import { actionButton, actionLink, applyTheme, bottomBar, emptyState, loading, toast, topBar } from './ui.js';
 import { customersPage } from './pages/customers.js';
 import { customerPage } from './pages/customer.js';
 import { handoffPage } from './pages/handoff.js';
@@ -11,6 +11,7 @@ import { bossPage } from './pages/boss.js';
 import { redlinePage } from './pages/redline.js';
 
 function startMobile() {
+  applyTheme('auto');
   const app = document.getElementById('app');
   let session;
   try {
@@ -56,6 +57,11 @@ function startMobile() {
     app.replaceChildren(topBar('销售工作台'), state);
     if (actions.length) app.append(bottomBar(...actions));
     document.title = (state.querySelector('h1')?.textContent || '首页') + ' · 销售工作台';
+  }
+  function showBoss(state, ...actions) {
+    app.replaceChildren(topBar('老板驾驶舱', null, { defaultTheme: 'dark' }), state);
+    if (actions.length) app.append(bottomBar(...actions));
+    document.title = (state.querySelector('h1')?.textContent || '销售汇总') + ' · 老板看板';
   }
   function login(next, loggedOut = false) {
     const wecom = authStart('wecom', next);
@@ -110,19 +116,32 @@ function startMobile() {
     logout.classList.add('quiet');
     if (active.sessionKind === 'boss_feishu') {
       if (route === 'redline') {
-        const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath, true);
+        const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath + 'boss', true);
         return redlinePage({ request, signal, show, back, navigate, sessionKind: active.sessionKind });
       }
-      if (route !== 'home') {
-        // 老板会话看不了单个客户：说明原因，不悄悄跳回首页把要看的客户弄丢。
-        return show(emptyState('老板账号只能看汇总', '客户页面需要负责销售在企业微信中打开。'), actionLink('回到汇总', homePath, true));
+      if (route === 'customer') {
+        const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath + '?from=boss&view=workbench', true);
+        return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person });
+      }
+      const sp = url?.searchParams;
+      const bossDrill = route === 'home' && Boolean(
+        sp?.get('from') === 'boss' || sp?.get('view') === 'workbench' || sp?.get('wecomAccount') || sp?.get('ownerId') || sp?.get('bucket') || sp?.get('q')
+      );
+      if (bossDrill) {
+        return customersPage({ request, signal, show, logout, navigate, bossReturnHref: homePath + 'boss' });
+      }
+      if (route !== 'home' && route !== 'boss') {
+        return show(emptyState('请从老板看板进入查看', '可回到老板汇总或只读穿透进入客户列表。'), actionLink('回到汇总', homePath + 'boss', true));
       }
       if (url?.searchParams?.get('notice') === 'boss-only') {
         url.searchParams.delete('notice');
         history.replaceState(null, '', url.pathname + url.search + url.hash);
-        toast('你的账号没有绑定企业微信销售身份，只能看汇总。客户页面请在企业微信中打开。');
+        toast('已为你打开老板汇总，点击企微号或成员可只读查看真实工作台。');
       }
-      return bossPage({ bossRequest, person: active.person, signal, show, navigate, logout });
+      return bossPage({ bossRequest, request, person: active.person, signal, show: showBoss, navigate, logout });
+    }
+    if (route === 'boss') {
+      return bossPage({ bossRequest, request, person: active.person, signal, show: showBoss, navigate, logout });
     }
     if (route === 'redline') {
       const back = () => history.state?.fromRedlineParent ? history.back() : navigate(homePath, true);
@@ -146,7 +165,7 @@ function startMobile() {
       const back = () => history.state?.fromCustomerList ? history.back() : navigate(homePath, true);
       return customerPage({ id: url.pathname.split('/').pop(), request, signal, show, back, person: active.person });
     }
-    customersPage({ request, signal, show, logout });
+    customersPage({ request, signal, show, logout, navigate, bossReturnHref: homePath + 'boss' });
   }
 
   async function render() {

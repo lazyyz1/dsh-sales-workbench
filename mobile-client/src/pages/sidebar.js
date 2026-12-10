@@ -1,11 +1,15 @@
 import { applyCoachEvent, coachErrorAction, coachLimits, coachRequest, coachSectionLabels, createCoachState, createSseParser, finishCoach, mismatchReasons, screenshotSelectionError } from '../coach-logic.js';
+import { extractTagGroups } from '../customer-logic.js';
 import { copyDraftText, draftLength } from '../draft-logic.js';
 import { streamRevocation } from '../errors.js';
 import { hasWeComEvidence } from '../evidence-logic.js';
-import { actionButton, actionLink, element, emptyState, loading, pageBack, toast } from '../ui.js';
+import { tagPillBar } from '../components.js';
+import { actionButton, actionLink, element, emptyState, iconSvg, loading, pageBack, toast } from '../ui.js';
 import { homePath } from '../router.js';
 import { connectWecom, inWecomClient, loadWecomSdk } from '../wecom.js';
 import { customerCard } from './customers.js';
+
+const sidebarCoachPresets = ['客户嫌贵怎么回', '推进约电话', '催定金/锁名额', '如何挖出痛点'];
 
 // 企微聊天工具栏里的侧边栏：识别当前客户 → 客户卡摘要 → 粘贴聊天 / 选截图 → AI 军师流式回答 → 复制或发送草稿。
 // 从客户详情进入时（customerId + back）按客户 ID 定位，同一套流程，只是没有「发到聊天」，草稿用复制。
@@ -117,6 +121,35 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     const head = element('section', undefined, 'sidebar-customer');
     const row = customerCard(customer);
     head.append(row);
+
+    const isReadOnly = Boolean(detail?.readOnly || customer.readOnly || customer.canEdit === false);
+    const { systemTags, productTags, customTags } = extractTagGroups(customer);
+    if (systemTags.length || productTags.length || customTags.length || !isReadOnly) {
+      const tagBox = element('div', undefined, 'glass-card sidebar-tags');
+      tagBox.append(tagPillBar({
+        systemTags,
+        productTags,
+        customTags,
+        readOnly: isReadOnly,
+        onSave: async ({ customTags: nextCustom, productTags: nextProducts }) => {
+          try {
+            const res = await request('/customers/' + encodeURIComponent(customer.id) + '/crm', {
+              method: 'POST',
+              json: { version: detail.version, customTags: nextCustom, productTags: nextProducts },
+              signal,
+            });
+            if (signal.aborted) return;
+            detail = { ...detail, version: res.version, customer: { ...detail.customer, ...res.customer } };
+            toast('标签已更新');
+            draw();
+          } catch (error) {
+            if (!signal.aborted) toast(error.message || '标签保存失败');
+          }
+        },
+      }));
+      head.append(tagBox);
+    }
+
     // 截图只能挂到企微客户（WECOM- 编号）名下；其他客户只能粘贴聊天提问。
     const screenshotsAllowed = hasWeComEvidence(customer.id);
     if (detail.evidenceCoverage === 'none') {
@@ -124,9 +157,16 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     }
 
     // —— 输入区 ——
-    const form = element('form', undefined, 'sidebar-ask soft-card');
+    const form = element('form', undefined, 'sidebar-ask glass-card');
     form.noValidate = true;
-    form.append(element('h2', '问 AI 军师'));
+    const askHead = element('div', undefined, 'sidebar-ask-head');
+    askHead.append(element('h2', 'AI 军师与速记'));
+    if (!customerId) {
+      const detailLink = actionLink('一客一档', homePath + 'c/' + encodeURIComponent(customer.id));
+      detailLink.classList.add('readonly-back');
+      askHead.append(detailLink);
+    }
+    form.append(askHead);
     const pasted = element('textarea');
     Object.assign(pasted, { rows: 4, placeholder: '粘贴最近的聊天（选填）' });
     const pastedCount = lengthCounter(pasted, coachLimits.pastedText);
@@ -260,16 +300,51 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
     const questionLabel = element('label', '想问什么');
     questionLabel.append(question, questionCount.note);
 
-    const submit = actionButton('问军师', () => {});
+    const presetRow = element('div', undefined, 'quick-chips');
+    for (const preset of sidebarCoachPresets) {
+      const chip = actionButton(preset, () => {
+        question.value = preset;
+        questionCount.update();
+        question.focus();
+      });
+      chip.classList.add('quick-chip');
+      presetRow.append(chip);
+    }
+
+    const submit = actionButton('', () => {});
     submit.type = 'submit';
     submit.classList.add('primary');
+    submit.append(iconSvg('sparkles', 13), element('span', '问军师'));
+
+    const quickSave = actionButton('', async () => {
+      const text = pasted.value.trim();
+      if (!text) return toast('请先粘贴聊天内容再记入跟进');
+      if (Array.from(text).length > 2000) return toast('速记内容请控制在 2000 字以内');
+      quickSave.disabled = true;
+      try {
+        const updated = await request('/customers/' + encodeURIComponent(customer.id) + '/quick-note', {
+          method: 'POST', json: { version: detail.version, text, quickTags: [], source: 'paste' }, signal,
+        });
+        if (!signal.aborted && updated?.customer) detail = updated;
+        if (!signal.aborted) toast('已顺便记入跟进动态（计入首联，不触发 SABC 升级）');
+      } catch (error) {
+        if (!signal.aborted) toast(error.message || '跟进记入失败');
+      } finally {
+        if (!signal.aborted) quickSave.disabled = isReadOnly;
+      }
+    });
+    quickSave.disabled = isReadOnly;
+    quickSave.append(iconSvg('bolt', 13), element('span', '顺便记跟进'));
+
     const stop = actionButton('停止', () => running?.abort());
     stop.hidden = true;
     const formActions = element('div', undefined, 'inline-actions');
-    formActions.append(submit, stop);
+    formActions.append(submit);
+    if (!isReadOnly) formActions.append(quickSave);
+    formActions.append(stop);
     form.append(pastedLabel);
     if (screenshotsAllowed) form.append(shots, shotList);
-    form.append(questionLabel, formActions);
+    form.append(questionLabel, presetRow, formActions);
 
     // —— 回答区 ——
     const answer = element('section', undefined, 'sidebar-answer');
@@ -291,7 +366,8 @@ export function sidebarPage({ request, openStream, signal: pageSignal, show, url
       if (state.status === 'streaming' && !state.section) parts.push(element('p', '军师正在看聊天…', 'list-state'));
       const knowledge = state.meta?.knowledge || [];
       state.drafts.forEach((draft, index) => {
-        const card = element('article', undefined, 'draft-card soft-card');
+        const card = element('article', undefined, 'draft-card glass-card');
+        card.dataset.rim = 'cyan';
         const content = element('p', draft.text, 'draft-text pre-line');
         card.append(element('h3', '回复草稿 ' + (index + 1)), content);
         if (draft.refs.length) card.append(sidebarReferences(knowledge, draft.refs));

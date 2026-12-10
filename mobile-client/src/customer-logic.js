@@ -1,4 +1,4 @@
-import { businessTimezone, dateInTimezone, shiftBusinessDate, validBusinessDate } from '../../sales-inbox/business-clock.mjs';
+import { businessTimezone, crmBusinessDate, dateInTimezone, shiftBusinessDate, validBusinessDate } from '../../sales-inbox/business-clock.mjs';
 
 export const bucketLabels = Object.freeze({ P0_URGENT: '等我回', P1_OVERDUE: '已逾期', P1_DUE: '今天跟进', P2_WAITING: '等客户', P3_CLOSED: '已结案', GRADE_UPDATE: '今日待更新' });
 export const stageLabels = Object.freeze({ new: '新客户', contacting: '跟进中', proposal: '方案沟通', appointed: '已预约', sleeping: '休眠', lost: '已结束', won: '已成交' });
@@ -37,13 +37,24 @@ export function detailFieldText(field, value) {
 export function readFilters(search) {
   const p = new URLSearchParams(search);
   const option = (key, labels) => Object.hasOwn(labels, p.get(key)) ? p.get(key) : '';
-  return { bucket: option('bucket', bucketLabels), stage: option('stage', stageLabels), grade: option('grade', gradeLabels),
-    q: Array.from(p.get('q') || '').slice(0, 40).join('') };
+  const result = {
+    bucket: option('bucket', bucketLabels),
+    stage: option('stage', stageLabels),
+    grade: option('grade', gradeLabels),
+    q: Array.from(p.get('q') || '').slice(0, 40).join(''),
+  };
+  for (const key of ['wecomAccount', 'ownerId', 'tag']) {
+    const val = (p.get(key) || '').trim();
+    if (val) result[key] = Array.from(val).slice(0, 80).join('');
+  }
+  return result;
 }
 
 export function filterParams(filters) {
   const query = new URLSearchParams();
-  for (const key of ['bucket', 'stage', 'grade', 'q']) if (filters[key]) query.set(key, filters[key]);
+  for (const key of ['bucket', 'stage', 'grade', 'q', 'wecomAccount', 'ownerId', 'tag']) {
+    if (filters[key]) query.set(key, filters[key]);
+  }
   return query;
 }
 
@@ -53,6 +64,63 @@ export function defaultBucket(counts) {
 
 export const shanghaiDay = (now = Date.now()) => dateInTimezone(now);
 export const nextBusinessDay = (now = Date.now()) => shiftBusinessDate(shanghaiDay(now), 1);
+export function addBusinessDays(dateStr, workdays = 1) {
+  let cursor = validBusinessDate(dateStr) ? dateStr : shanghaiDay();
+  let left = Math.max(0, Math.floor(workdays));
+  while (left > 0) {
+    cursor = shiftBusinessDate(cursor, 1);
+    const weekday = new Date(cursor + 'T00:00:00Z').getUTCDay();
+    if (weekday !== 0 && weekday !== 6) left--;
+  }
+  return cursor;
+}
+export function extractTagGroups(customer) {
+  const hasStructured = Array.isArray(customer?.customTags) || Array.isArray(customer?.productTags) || Array.isArray(customer?.systemTags);
+  const systemTags = [];
+  const productTags = [];
+  const customTags = [];
+  if (hasStructured) {
+    for (const val of customer.systemTags || []) {
+      const text = typeof val === 'string' ? val.trim() : String(val?.value || '').trim();
+      if (text && !systemTags.includes(text)) systemTags.push(text);
+    }
+    for (const val of customer.productTags || []) {
+      const text = typeof val === 'string' ? val.trim() : String(val?.value || '').trim();
+      if (text && !productTags.includes(text)) productTags.push(text);
+    }
+    for (const val of customer.customTags || []) {
+      const text = typeof val === 'string' ? val.trim() : String(val?.value || '').trim();
+      if (text && !customTags.includes(text)) customTags.push(text);
+    }
+  }
+  for (const tag of customer?.tags || []) {
+    const val = String(tag?.value || '').trim();
+    if (!val) continue;
+    if (tag.kind === 'custom') {
+      if (!customTags.includes(val)) customTags.push(val);
+    } else if (tag.kind === 'product') {
+      if (!productTags.includes(val)) productTags.push(val);
+    } else if (!hasStructured || !Array.isArray(customer?.systemTags)) {
+      const caption = tagCaption(tag.kind);
+      const label = caption && caption !== val ? caption + ' · ' + val : val;
+      if (!systemTags.includes(label)) systemTags.push(label);
+    }
+  }
+  return { systemTags, productTags, customTags };
+}
+export function lastUploadHint(customer, now = Date.now()) {
+  const raw = customer?.lastUploadedAt;
+  if (!raw) return null;
+  const uploadDay = crmBusinessDate(raw) || dateInTimezone(raw);
+  if (!validBusinessDate(uploadDay)) return null;
+  const today = shanghaiDay(now);
+  const days = Math.max(0, Math.round((Date.parse(today + 'T00:00:00Z') - Date.parse(uploadDay + 'T00:00:00Z')) / 86400000));
+  return {
+    days,
+    stale: days >= 7,
+    text: days === 0 ? '今日已传图' : days + ' 天未传图',
+  };
+}
 export function dueText(date, now = Date.now()) {
   if (!validBusinessDate(date)) return '未设置';
   if (date === shanghaiDay(now)) return '今天';

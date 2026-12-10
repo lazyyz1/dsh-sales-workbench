@@ -67,7 +67,8 @@
             json: { pendingBatchId: draft.pendingBatchId, messages: shotPayload(rows) } });
           if (!live()) return;
           setDraft(null); setRows([]);
-          const skipped = result.dedupedCount ? '，重复的 ' + result.dedupedCount + ' 条已跳过' : '';
+          const dedupTotal = Number(result.dedupSkippedCount ?? result.dedupedCount) || 0;
+          const skipped = dedupTotal ? '，重复的 ' + dedupTotal + ' 条已跳过' : '';
           setNotice({ text: '已保存 ' + (result.insertedCount || 0) + ' 条到聊天记录' + skipped + '。画像和飞书档案会随后更新。' });
           onSaved?.();
         } catch (error) {
@@ -97,6 +98,8 @@
         draft.mismatchWarning && caption((mismatchText[draft.mismatchReason] || '截图和当前客户需要确认') +
           '。截图聊天对象：' + (draft.partnerTitle || '未识别') + '；当前客户：' + (draft.customerName || lead.name) + '。确认是这位再保存。',
           { role: 'alert', className: 'sales-feedback', 'data-error': true }),
+        Array.isArray(draft.duplicateImages) && draft.duplicateImages.length > 0 && caption('本批有 ' + draft.duplicateImages.length + ' 张重复截图，已自动跳过识别。', { className: 'sales-muted' }),
+        draft.alreadyUploaded && caption('提示：部分截图之前已上传入档，确认时重复消息将自动跳过。', { className: 'sales-warning' }),
         unknown > 0 && caption('有 ' + unknown + ' 条识别不出是谁说的，请选「客户」或「我方」。', { className: 'sales-warning' }),
         h('ol', { className: 'sales-shot-rows' }, ...rows.map(row => h('li', { key: row.key, className: 'sales-shot-row', 'data-missing': !row.direction || undefined },
           h('div', { className: 'sales-shot-row-head' },

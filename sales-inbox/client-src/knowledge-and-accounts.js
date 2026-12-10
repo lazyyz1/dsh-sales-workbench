@@ -40,7 +40,162 @@
             content.sample ? h(Fragment, null,
               link(content.sample.title, content.sample.url),
               h('p', null, content.sample.content.replace(/^#+\s*/gm, '')))
-              : caption('正文预览暂不可读，可从目录打开飞书原文。'))));
+              : caption('正文预览暂不可读，可从目录打开飞书原文。'))),
+        h('section', { className: 'sales-set-card', 'aria-label': '飞书知识库多槽位预留' },
+          h('h3', null, '知识库业务槽位规划（销售底座 / 公用底座）'),
+          caption('为后续公司飞书知识库全量落地预留的槽位映射，已连通目录自动作为 AI 军师与朋友圈参考源。'),
+          h('div', { className: 'sales-account-pills' },
+            ...[
+              ['销售底座 · SOP 与话术库', content?.nodes?.length ? '已接通' : '待配置'],
+              ['公用底座 · 教培产品目录', content?.sample ? '已接通' : '预留'],
+              ['脱敏成交案例库', '预留'],
+              ['异议处理与红线词典', '预留'],
+            ].map(([slot, status]) => h('span', { key: slot, className: 'sales-pill', 'data-tone': status === '已接通' ? 'green' : '' }, slot + ' · ' + status)))));
+    }
+
+    // 动态企微工作号管理（改显示别名 / 请假托管，直接对接 Batch 1 接口 POST /wecom-accounts/:corpId/:userId）。
+    function WecomAccountsManager() {
+      const [accounts, setAccounts] = useState([]);
+      const [people, setPeople] = useState([]);
+      const [loading, setLoading] = useState(true);
+      const [busyKey, setBusyKey] = useState('');
+      const [notice, setNotice] = useState('');
+      const [drafts, setDrafts] = useState({});
+
+      async function reload(signal) {
+        setLoading(true);
+        try {
+          const [accData, pplData] = await Promise.all([
+            v2Request('/wecom-accounts', { signal }),
+            salesApi('people', null, signal).catch(() => ({ people: [] })),
+          ]);
+          if (signal?.aborted) return;
+          const list = Array.isArray(accData?.accounts) ? accData.accounts : [];
+          setAccounts(list);
+          setPeople(Array.isArray(pplData?.people) ? pplData.people.filter(p => p.status === 'active') : []);
+          setDrafts(Object.fromEntries(list.map(acc => {
+            const key = acc.corpId + ':' + acc.userId;
+            return [key, {
+              displayName: acc.displayName || acc.name || '',
+              deputyId: acc.deputy?.personId || '',
+              deputyUntil: acc.deputy?.until ? String(acc.deputy.until).slice(0, 10) : '',
+            }];
+          })));
+        } catch (err) {
+          if (!signal?.aborted) setNotice(err?.message || '暂无法读取动态企微工作号');
+        } finally {
+          if (!signal?.aborted) setLoading(false);
+        }
+      }
+
+      useEffect(() => {
+        const controller = new AbortController();
+        void reload(controller.signal);
+        return () => controller.abort();
+      }, []);
+
+      async function saveAccount(acc) {
+        const key = acc.corpId + ':' + acc.userId;
+        const draft = drafts[key] || {};
+        setBusyKey(key);
+        setNotice('');
+        try {
+          const body = { displayName: (draft.displayName || '').trim() };
+          if (draft.deputyId) {
+            if (!draft.deputyUntil) throw new Error('设置请假代管时必须选择截止日期。');
+            body.deputy = { personId: draft.deputyId, until: draft.deputyUntil + 'T23:59:59+08:00' };
+          } else {
+            body.deputy = null;
+          }
+          await v2Request('/wecom-accounts/' + encodeURIComponent(acc.corpId) + '/' + encodeURIComponent(acc.userId), {
+            method: 'POST', json: body,
+          });
+          setNotice('已保存「' + (body.displayName || acc.name) + '」的工作号配置。');
+          await reload();
+        } catch (err) {
+          setNotice(err?.message || '保存工作号配置失败');
+        } finally {
+          setBusyKey('');
+        }
+      }
+
+      const patchDraft = (key, patch) => setDrafts(cur => ({ ...cur, [key]: { ...(cur[key] || {}), ...patch } }));
+      return h('section', { className: 'sales-set-card', 'aria-label': '企微工作号管理' },
+        h('div', { className: 'sales-actions', style: { justifyContent: 'space-between' } },
+          h('h3', null, '动态企微工作号（' + accounts.length + ' 个）'),
+          quietButton(loading ? '读取中…' : '刷新', { disabled: loading, onClick: () => void reload() })),
+        caption('不限账号数量。可修改展示别名，或在销售请假时临时指定代管人及截止日期（改绑负责人请走下方人员交接流程）。'),
+        notice && caption(notice, { role: 'status', className: 'sales-feedback' }),
+        accounts.length === 0 && !loading && caption('当前暂无已登记企微工作号。'),
+        ...accounts.map(acc => {
+          const key = acc.corpId + ':' + acc.userId;
+          const draft = drafts[key] || { displayName: acc.displayName || '', deputyId: '', deputyUntil: '' };
+          const saving = busyKey === key;
+          return h('div', { key, className: 'sales-soft-card', style: { gap: '8px' } },
+            h('div', { className: 'sales-actions', style: { justifyContent: 'space-between' } },
+              h('strong', null, acc.displayName || acc.name || acc.userId),
+              h('div', { className: 'sales-actions' },
+                acc.ownerName && pill('负责 · ' + acc.ownerName),
+                pill((acc.customerCount ?? 0) + ' 户', 'blue'),
+                acc.deputy?.name && pill('代管 · ' + acc.deputy.name, 'orange'))),
+            h('div', { className: 'sales-daily-plan' },
+              h('label', null, '展示别名',
+                h('input', {
+                  type: 'text', value: draft.displayName, maxLength: 40, disabled: saving,
+                  onChange: e => patchDraft(key, { displayName: e.target.value }),
+                })),
+              h('label', null, '请假代管人（选填）',
+                h('select', {
+                  value: draft.deputyId, disabled: saving,
+                  onChange: e => patchDraft(key, { deputyId: e.target.value }),
+                },
+                h('option', { value: '' }, '不设代管'),
+                ...people.filter(p => p.id !== acc.ownerId).map(p => h('option', { key: p.id, value: p.id }, p.name)))),
+              draft.deputyId && h('label', null, '代管截止日',
+                h('input', {
+                  type: 'date', value: draft.deputyUntil, disabled: saving,
+                  onChange: e => patchDraft(key, { deputyUntil: e.target.value }),
+                }))),
+            h('div', { className: 'sales-actions' },
+              button(saving ? '保存中…' : '保存工作号', { className: 'sales-button sales-primary', disabled: saving, onClick: () => void saveAccount(acc) }),
+              draft.deputyId && quietButton('取消代管', { disabled: saving, onClick: () => patchDraft(key, { deputyId: '', deputyUntil: '' }) })));
+        }));
+    }
+
+    // 只读穿透查看审计（管理员专属，对接 GET /sales/m-api/view-audit）。
+    function ViewAuditPanel() {
+      const [items, setItems] = useState([]);
+      const [loaded, setLoaded] = useState(false);
+      const [loading, setLoading] = useState(false);
+      const [error, setError] = useState('');
+      const resourceNames = { detail: '客户详情', evidence: '聊天证据', screenshot: '截图原图', recording: '通话录音' };
+
+      async function load() {
+        setLoading(true);
+        setError('');
+        try {
+          const data = await v2Request('/view-audit?limit=50');
+          setItems(Array.isArray(data?.items) ? data.items : []);
+          setLoaded(true);
+        } catch (err) {
+          setError(err?.message || '无法读取查看审计记录');
+        } finally {
+          setLoading(false);
+        }
+      }
+
+      return h('details', { className: 'sales-disclosure', onToggle: e => { if (e.currentTarget.open && !loaded) void load(); } },
+        h('summary', null, '老板/主管只读穿透查看审计（近 50 条）'),
+        h('div', { className: 'sales-actions', style: { marginBottom: '8px' } },
+          caption('仅记录非本人/非托管客户详情、聊天证据、截图原图与录音的查看留痕，保留 180 天。'),
+          quietButton(loading ? '读取中…' : '刷新', { disabled: loading, onClick: () => void load() })),
+        error && caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
+        loaded && !items.length && caption('暂无只读穿透查看记录。'),
+        items.length > 0 && h('ul', { className: 'sales-items' }, ...items.map(row =>
+          h('li', { key: row.id || (row.at + row.customerId), className: 'sales-list-line' },
+            h('strong', null, row.viewerName || row.viewerId),
+            h('span', null, '查看了 ' + (row.customerName || row.customerId) + ' · ' + (resourceNames[row.resourceType] || row.resourceType)),
+            h('small', { className: 'sales-muted' }, crmStamp(row.at))))));
     }
 
     function outsideSalesRoster(person) {

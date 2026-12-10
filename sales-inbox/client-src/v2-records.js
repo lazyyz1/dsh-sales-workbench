@@ -21,20 +21,68 @@
     function mergeEvidence(current, page) {
       const seen = new Set(current.messages.map(message => message.id));
       const older = (page.messages || []).filter(message => message?.id != null && !seen.has(message.id) && seen.add(message.id));
-      return { messages: [...older.reverse(), ...current.messages], nextCursor: page.nextCursor || null,
-        coverage: current.loaded ? current.coverage : page.coverage || 'none', loaded: true };
+      const curRecs = Array.isArray(current.recordings) ? current.recordings : [];
+      const seenRec = new Set(curRecs.map(r => r.recordingId));
+      const addedRecs = (page.recordings || []).filter(r => r?.recordingId && !seenRec.has(r.recordingId) && seenRec.add(r.recordingId));
+      return {
+        messages: [...older.reverse(), ...current.messages],
+        recordings: [...curRecs, ...addedRecs],
+        nextCursor: page.nextCursor || null,
+        coverage: current.loaded ? current.coverage : page.coverage || 'none',
+        loaded: true,
+      };
     }
 
     function CrmEvidence({ id }) {
-      const [state, setState] = useState({ messages: [], nextCursor: null, coverage: null, loaded: false });
+      const [state, setState] = useState({ messages: [], recordings: [], nextCursor: null, coverage: null, loaded: false });
       const [loading, setLoading] = useState(false);
       const [error, setError] = useState('');
+      const [preview, setPreview] = useState(null);
+      const [audioUrls, setAudioUrls] = useState({});
       const scope = useRef(null);
+      const blobs = useRef([]);
       useEffect(() => {
         const controller = new AbortController();
         scope.current = controller;
-        return () => controller.abort();
+        return () => {
+          controller.abort();
+          for (const url of blobs.current) { try { URL.revokeObjectURL(url); } catch {} }
+          blobs.current = [];
+        };
       }, [id]);
+      async function openImage(imageUrl) {
+        setPreview({ loading: true, url: '', error: '' });
+        try {
+          const blob = await v2FetchBlob(imageUrl, { signal: scope.current?.signal });
+          if (scope.current?.signal.aborted) return;
+          const objUrl = URL.createObjectURL(blob);
+          blobs.current.push(objUrl);
+          setPreview({ loading: false, url: objUrl, error: '' });
+        } catch (failure) {
+          if (!scope.current?.signal.aborted) {
+            setPreview({ loading: false, url: '', error: failure.code === 'MEDIA_EXPIRED' ? '原图已过 30 天留存期。' : failure.message });
+          }
+        }
+      }
+      function closePreview() {
+        if (preview?.url) { try { URL.revokeObjectURL(preview.url); } catch {} }
+        setPreview(null);
+      }
+      async function playRecording(rec) {
+        if (!rec?.mediaUrl || audioUrls[rec.recordingId]?.url) return;
+        setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { loading: true } }));
+        try {
+          const blob = await v2FetchBlob(rec.mediaUrl, { signal: scope.current?.signal });
+          if (scope.current?.signal.aborted) return;
+          const objUrl = URL.createObjectURL(blob);
+          blobs.current.push(objUrl);
+          setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { url: objUrl } }));
+        } catch (failure) {
+          if (!scope.current?.signal.aborted) {
+            setAudioUrls(cur => ({ ...cur, [rec.recordingId]: { error: failure.message || '录音加载失败' } }));
+          }
+        }
+      }
       async function load(current = state) {
         if (loading) return;
         const signal = scope.current?.signal;
@@ -48,22 +96,47 @@
           if (signal?.aborted) return;
           // 客户已转交或不可见：连同已显示的聊天一起清掉，不能继续留着原文
           if (crmErrorAction(failure) === 'missing') {
-            setState({ messages: [], nextCursor: null, coverage: null, loaded: true });
+            setState({ messages: [], recordings: [], nextCursor: null, coverage: null, loaded: true });
             setError('客户不存在或无权查看。');
           } else setError(failure.message);
         } finally {
           if (!signal?.aborted) setLoading(false);
         }
       }
+      const recordings = state.recordings || [];
       return h('details', { className: 'sales-disclosure', onToggle: event => {
         if (event.currentTarget.open && !state.loaded) void load();
       } }, h('summary', null, '聊天记录（会话存档、截图、电话转写）'),
         state.coverage && caption(evidenceCoverageNote[state.coverage] || '', { className: state.coverage === 'partial' ? 'sales-warning' : 'sales-muted' }),
+        recordings.length > 0 && h('div', { className: 'sales-v2-recordings' },
+          h('strong', null, '通话录音（' + recordings.length + ' 条）'),
+          ...recordings.map(rec => {
+            const audio = audioUrls[rec.recordingId];
+            const dur = Number.isFinite(rec.duration) ? Math.round(rec.duration) + ' 秒' : '';
+            return h('div', { key: rec.recordingId, className: 'sales-v2-recording-row' },
+              h('span', null, crmStamp(rec.occurredAt) + (dur ? ' · ' + dur : '')),
+              audio?.url
+                ? h('audio', { controls: true, autoPlay: true, src: audio.url, style: { height: '30px', maxWidth: '240px' } })
+                : audio?.error
+                  ? caption(audio.error, { className: 'sales-feedback', 'data-error': true })
+                  : quietButton(audio?.loading ? '加载中…' : '播放录音', { disabled: Boolean(audio?.loading), onClick: () => void playRecording(rec) }));
+          })),
+        preview && h('div', { className: 'sales-soft-card sales-v2-lightbox', role: 'dialog', 'aria-label': '聊天截图原图' },
+          h('div', { className: 'sales-actions', style: { justifyContent: 'space-between' } },
+            h('strong', null, '截图原图'),
+            quietButton('关闭原图', { onClick: closePreview })),
+          preview.loading && caption('正在加载加密原图…'),
+          preview.error && caption(preview.error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
+          preview.url && h('img', { src: preview.url, alt: '聊天截图原图', style: { maxWidth: '100%', maxHeight: '420px', borderRadius: '10px', objectFit: 'contain' } })),
         state.loaded && state.nextCursor && quietButton(loading ? '正在加载…' : '更早的记录', { disabled: loading, onClick: () => void load() }),
         state.messages.length ? h('ol', { className: 'sales-v2-evidence' }, ...state.messages.map(message =>
           h('li', { key: message.id, 'data-side': message.direction === 'incoming' ? 'customer' : message.direction === 'outgoing' ? 'sales' : 'unknown' },
             h('p', null, evidenceText(message)),
-            h('small', null, crmStamp(message.occurredAt) + ' · ' + (evidenceSources[message.source] || '其他来源')))))
+            h('small', null, crmStamp(message.occurredAt) + ' · ' + (evidenceSources[message.source] || '其他来源'),
+              message.imageUrl && h('button', {
+                type: 'button', className: 'sales-quiet', style: { marginLeft: '8px', fontSize: '11.5px', height: '22px', padding: '0 7px' },
+                onClick: () => void openImage(message.imageUrl),
+              }, '查看原图')))))
           : !state.loaded && !error && caption('正在读取聊天记录…'),
         error && h('div', { className: 'sales-actions' }, caption(error, { role: 'alert', className: 'sales-feedback', 'data-error': true }),
           quietButton('重试', { onClick: () => void load() })));

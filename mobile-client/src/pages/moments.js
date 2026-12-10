@@ -8,6 +8,7 @@ function momentResult(result, signal) {
   const references = new Map(result.knowledge.map(item => [item.ref, item]));
   for (const draft of result.drafts) {
     const card = element('article', undefined, 'detail-card soft-card');
+    card.dataset.rim = 'cyan';
     const content = element('p', draft.text, 'draft-text');
     const copy = actionButton('复制', async () => {
       const status = await copyDraftText(draft.text, navigator.clipboard, () => {
@@ -61,7 +62,7 @@ export function momentsPage({ request, signal, show, back }) {
   labeled('场景', scene);
   const styleGroup = element('fieldset', undefined, 'style-options');
   styleGroup.append(element('legend', '风格（选填，最多 3 种）'));
-  const presets = ['自然', '简洁'].map(style => {
+  const presets = ['自然', '简洁', '专业干货', '温暖走心'].map(style => {
     const label = element('label');
     const input = element('input');
     Object.assign(input, { type: 'checkbox', value: style });

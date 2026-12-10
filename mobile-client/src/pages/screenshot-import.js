@@ -1,19 +1,23 @@
 import { screenshotSelectionError } from '../coach-logic.js';
 import { draftPayload, draftProblem, draftRows, shotMismatchReasons, savedText } from '../screenshot-logic.js';
-import { actionButton, element, toast } from '../ui.js';
+import { actionButton, element, iconSvg, toast } from '../ui.js';
 
-// 聊天截图入档：选图 → 识别 → 全屏核对修改 → 保存到聊天记录。哪些客户值得上传由销售自己判断。
+// 聊天截图入档：选图 → 识别 → 微信气泡核对修改 → 确认归属当前客户后保存。
 export function screenshotImport({ request, customerId, customerName, signal, onSaved }) {
   const path = '/customers/' + encodeURIComponent(customerId) + '/screenshots';
-  const box = element('div', undefined, 'shot-import');
+  const box = element('div', undefined, 'shot-import glass-card');
   const input = element('input');
   input.type = 'file';
   input.accept = 'image/jpeg,image/png,image/webp';
   input.multiple = true;
   input.hidden = true;
-  const pick = actionButton('上传聊天截图', () => input.click());
+  const pick = actionButton('', () => input.click());
   pick.classList.add('primary');
-  box.append(input, pick, element('p', '沟通多的客户才需要上传。识别后先核对再保存。', 'muted'));
+  const setPickState = busyFlag => {
+    pick.replaceChildren(iconSvg('camera', 14), element('span', busyFlag ? '正在识别截图…' : '上传聊天截图'));
+  };
+  setPickState(false);
+  box.append(input, pick, element('p', '支持多张长截图（自动去重首尾重叠）；识别后先核对再归档。', 'muted'));
   input.addEventListener('change', () => {
     const files = Array.from(input.files || []);
     input.value = '';
@@ -26,7 +30,7 @@ export function screenshotImport({ request, customerId, customerName, signal, on
     const body = new FormData();
     for (const file of files) body.append('images', file, file.name || 'screenshot');
     pick.disabled = true;
-    pick.textContent = '正在识别…';
+    setPickState(true);
     try {
       const draft = await request(path, { method: 'POST', body, signal, timeoutMs: 90000 });
       if (!signal.aborted) review(draft);
@@ -34,43 +38,95 @@ export function screenshotImport({ request, customerId, customerName, signal, on
       if (!signal.aborted && error.code !== 'PAGE_LEFT') toast(error.message);
     } finally {
       pick.disabled = false;
-      pick.textContent = '上传聊天截图';
+      setPickState(false);
     }
   }
 
   function review(draft) {
     let rows = draftRows(draft.messages);
-    const dialog = element('dialog', undefined, 'customer-editor shot-review');
+    const dialog = element('dialog', undefined, 'customer-editor shot-review decision-sheet');
+    dialog.dataset.tone = draft.mismatchWarning ? 'amber' : 'cyan';
     dialog.setAttribute('aria-label', '核对截图识别结果');
+
+    const head = element('div', undefined, 'sheet-head');
     const heading = element('h2');
+    const closeBtn = element('button', undefined, 'sheet-close');
+    closeBtn.type = 'button';
+    closeBtn.setAttribute('aria-label', '关闭');
+    closeBtn.append(iconSvg('x', 13));
+    head.append(heading, closeBtn);
+
+    const confirmBox = element('div', undefined, 'glass-well shot-confirm-box');
     const warn = element('p', '', 'form-error');
     warn.setAttribute('role', 'alert');
-    const list = element('ol', undefined, 'shot-rows');
-    const alert = element('p', '', 'form-error');
-    alert.setAttribute('role', 'alert');
-    const save = actionButton('保存到聊天记录', () => void commit());
-    save.classList.add('primary');
-    const discard = actionButton('放弃这批', () => void drop());
-    const actions = element('div', undefined, 'editor-actions');
-    actions.append(discard, save);
-    dialog.append(heading, warn, list, alert, actions);
-    if (draft.mismatchWarning) {
-      warn.textContent = (shotMismatchReasons[draft.mismatchReason] || '截图和当前客户需要确认') + '。截图聊天对象：' +
-        (draft.partnerTitle || '未识别') + '；当前客户：' + (draft.customerName || customerName) + '。确认是这位再保存。';
+    let matchConfirmed = !draft.mismatchWarning;
+    const matchCheckbox = element('input');
+    matchCheckbox.type = 'checkbox';
+    matchCheckbox.checked = matchConfirmed;
+
+    const dupCount = Array.isArray(draft.duplicateImages) ? draft.duplicateImages.length : 0;
+    const hasNotices = draft.mismatchWarning || draft.candidateCustomers?.length || dupCount > 0 || draft.alreadyUploaded;
+    if (hasNotices) {
+      if (draft.mismatchWarning) {
+        warn.textContent = (shotMismatchReasons[draft.mismatchReason] || '截图与当前客户需人工核对')
+          + '。截图对象：' + (draft.partnerTitle || '未识别')
+          + '；当前客户：' + (draft.customerName || customerName) + '。';
+        confirmBox.append(warn);
+      }
+      if (dupCount > 0) {
+        confirmBox.append(element('small', '本批检测到 ' + dupCount + ' 张重复截图，已自动跳过重复识别。', 'muted'));
+      }
+      if (draft.alreadyUploaded) {
+        confirmBox.append(element('small', '提示：部分截图之前已上传入档，请核对下方内容避免重复。', 'form-error'));
+      }
+      if (Array.isArray(draft.candidateCustomers) && draft.candidateCustomers.length) {
+        const hint = draft.candidateCustomers.map(c => c.name || c.id).filter(Boolean).slice(0, 4).join('、');
+        if (hint) confirmBox.append(element('small', '系统参考候选客户：' + hint + '（请人工确认后再保存）', 'muted'));
+      }
+      if (draft.mismatchWarning) {
+        const label = element('label', undefined, 'shot-confirm-check');
+        label.append(matchCheckbox, element('span', '我已核对聊天内容，确认归属给「' + (draft.customerName || customerName) + '」'));
+        confirmBox.append(label);
+      }
+    } else {
+      confirmBox.hidden = true;
     }
+
+    const list = element('ol', undefined, 'shot-rows');
+    const alertNode = element('p', '', 'form-error');
+    alertNode.setAttribute('role', 'alert');
+
+    const save = actionButton('确认入档 →', () => void commit());
+    save.classList.add('primary', 'sheet-btn-primary');
+    const discard = actionButton('放弃这批', () => void drop());
+    discard.classList.add('sheet-btn-danger');
+    const actions = element('div', undefined, 'sheet-actions');
+    actions.append(discard, save);
+
+    dialog.append(head, confirmBox, list, alertNode, actions);
+
     let busy = false;
     function setBusy(value) {
       busy = value;
-      save.disabled = discard.disabled = value || !rows.length;
-      discard.disabled = value;
+      discard.disabled = closeBtn.disabled = value;
+      save.disabled = value || !rows.length || !matchConfirmed;
+      matchCheckbox.disabled = value;
       for (const control of list.querySelectorAll('select, input, textarea, button')) control.disabled = value;
     }
+
+    matchCheckbox.addEventListener('change', () => {
+      matchConfirmed = matchCheckbox.checked;
+      setBusy(busy);
+    });
+
     function draw() {
-      heading.textContent = '核对识别结果 · ' + rows.length + ' 条';
+      heading.textContent = '核对截图消息 · ' + rows.length + ' 条';
       const unknown = rows.filter(row => !row.direction).length;
-      alert.textContent = unknown ? '有 ' + unknown + ' 条识别不出是谁说的，请选「客户」或「我方」。' : '';
+      alertNode.textContent = unknown ? '有 ' + unknown + ' 条未识别发言方，请点选「客户」或「我方」。' : '';
       list.replaceChildren(...rows.map(row => {
-        const item = element('li', undefined, 'shot-row' + (row.direction ? '' : ' missing'));
+        const sideClass = row.direction === 'incoming' ? ' is-incoming' : row.direction === 'outgoing' ? ' is-outgoing' : ' missing';
+        const item = element('li', undefined, 'shot-row' + sideClass);
+
         const who = element('select');
         who.setAttribute('aria-label', '谁说的');
         for (const [value, label] of [['', '谁说的？'], ['incoming', '客户'], ['outgoing', '我方']]) {
@@ -80,54 +136,84 @@ export function screenshotImport({ request, customerId, customerName, signal, on
         }
         who.value = row.direction;
         who.addEventListener('change', () => { row.direction = who.value; draw(); });
+
+        const pills = element('div', undefined, 'shot-speaker-pills');
+        for (const [val, label] of [['incoming', '客户'], ['outgoing', '我方']]) {
+          const pill = element('button', label, 'shot-speaker-pill');
+          pill.type = 'button';
+          pill.setAttribute('aria-pressed', String(row.direction === val));
+          pill.addEventListener('click', () => {
+            row.direction = val;
+            draw();
+          });
+          pills.append(pill);
+        }
+
         const time = element('input');
         time.type = 'datetime-local';
         time.value = row.time;
         time.setAttribute('aria-label', '时间');
         time.addEventListener('change', () => { row.time = time.value; row.estimated = false; });
-        const remove = actionButton('删除', () => { rows = rows.filter(item => item !== row); draw(); });
-        const head = element('div', undefined, 'shot-row-head');
-        head.append(who, time, remove);
+
+        const remove = actionButton('删除', () => { rows = rows.filter(r => r !== row); draw(); });
+        const rowHead = element('div', undefined, 'shot-row-head');
+        rowHead.append(pills, who, time, remove);
+
         const text = element('textarea');
         text.value = row.content;
         text.maxLength = 2000;
         text.rows = Math.min(6, Math.max(2, Math.ceil(row.content.length / 18)));
         text.setAttribute('aria-label', '消息内容');
         text.addEventListener('input', () => { row.content = text.value; });
-        item.append(head);
+
+        item.append(rowHead);
+        if (row.alreadyUploaded) {
+          item.append(element('small', '此图此前已上传过（确认时重复消息将自动跳过）', 'muted'));
+        }
         if (row.timeText || row.estimated) {
-          item.append(element('small', row.estimated ? '截图上没看到时间，按前一条推算，请核对' : '截图上的时间：' + row.timeText, 'muted'));
+          item.append(element('small', row.estimated ? '未识别到时间（按前条推算），请核对' : '截图时间：' + row.timeText, 'muted'));
         }
         item.append(text);
         return item;
       }));
       setBusy(busy);
     }
+
     async function commit() {
+      if (!matchConfirmed) {
+        alertNode.textContent = '请先勾选确认此批截图归属当前客户。';
+        return;
+      }
       const problem = draftProblem(rows);
-      if (problem) { alert.textContent = problem; return; }
+      if (problem) { alertNode.textContent = problem; return; }
       setBusy(true);
       try {
-        const result = await request(path + '/confirm', { method: 'POST', json: { pendingBatchId: draft.pendingBatchId, messages: draftPayload(rows) }, signal });
+        const result = await request(path + '/confirm', {
+          method: 'POST',
+          json: { pendingBatchId: draft.pendingBatchId, messages: draftPayload(rows) },
+          signal,
+        });
         if (signal.aborted) return;
         dialog.close();
         toast(savedText(result) + '。');
         onSaved?.(result);
       } catch (error) {
-        if (!signal.aborted) alert.textContent = error.message;
+        if (!signal.aborted) alertNode.textContent = error.message;
       } finally {
         if (dialog.open) setBusy(false);
       }
     }
+
     async function drop() {
       dialog.close();
       toast('已放弃这批截图');
       await request(path + '/discard', { method: 'POST', json: { pendingBatchId: draft.pendingBatchId }, signal }).catch(() => undefined);
     }
+
     const close = () => { if (dialog.open) dialog.close(); };
+    closeBtn.addEventListener('click', () => { if (!busy) close(); });
     signal.addEventListener('abort', close, { once: true });
     dialog.addEventListener('close', () => { signal.removeEventListener('abort', close); dialog.remove(); }, { once: true });
-    // 返回键不直接关掉：草稿还在服务端，误关后可以重新上传；保存中不许关。
     dialog.addEventListener('cancel', event => { if (busy) event.preventDefault(); });
     document.body.append(dialog);
     draw();

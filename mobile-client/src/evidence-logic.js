@@ -37,8 +37,9 @@ export function evidencePath(customerId, cursor) {
  * 「更早的记录」往前补。同一 id 只保留一条（翻页期间有新消息写入时可能重复）。
  */
 export function createEvidenceList(request, customerId, signal) {
-  const state = { messages: [], nextCursor: null, coverage: null, loaded: false, loading: false };
+  const state = { messages: [], recordings: [], nextCursor: null, coverage: null, loaded: false, loading: false };
   const seen = new Set();
+  const seenRec = new Set();
   let inflight = null;
   // 正在读时再次调用返回同一个 Promise：页面重绘后的新面板也能等到这次结果。
   function load() {
@@ -54,6 +55,11 @@ export function createEvidenceList(request, customerId, signal) {
       const older = (page.messages || []).filter(message => message?.id != null && !seen.has(message.id));
       for (const message of older) seen.add(message.id);
       state.messages = [...older.reverse(), ...state.messages];
+      if (Array.isArray(page.recordings)) {
+        const added = page.recordings.filter(rec => rec?.recordingId && !seenRec.has(rec.recordingId));
+        for (const rec of added) seenRec.add(rec.recordingId);
+        state.recordings = [...state.recordings, ...added];
+      }
       state.nextCursor = page.nextCursor || null;
       if (!state.loaded) state.coverage = page.coverage || 'none';
       state.loaded = true;
@@ -66,7 +72,8 @@ export function createEvidenceList(request, customerId, signal) {
   function reset() {
     if (inflight) return;
     seen.clear();
-    Object.assign(state, { messages: [], nextCursor: null, coverage: null, loaded: false, loading: false });
+    seenRec.clear();
+    Object.assign(state, { messages: [], recordings: [], nextCursor: null, coverage: null, loaded: false, loading: false });
   }
   return { state, load, reset };
 }

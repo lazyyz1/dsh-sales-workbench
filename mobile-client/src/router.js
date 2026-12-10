@@ -14,6 +14,7 @@ export function parseRoute(path) {
     case homePath + 'moments': return 'moments';
     case homePath + 'sidebar': return 'sidebar';
     case homePath + 'redline': return 'redline';
+    case homePath + 'boss': return 'boss';
     default: return 'missing';
   }
 }
@@ -52,6 +53,9 @@ export function createRouter(render) {
     }
     if (!replace && from === 'customer' && path === location.pathname + '/coach') state = { fromCustomerDetail: true };
     if (!replace && from === 'home' && to === 'redline') state = { fromRedlineParent: true };
+    if (!replace && (from === 'boss' || from === 'home') && (to === 'boss' || to === 'home' || to === 'customer')) {
+      if (from === 'boss' && to !== 'boss') state = { ...(state || {}), fromBoss: true };
+    }
     history[replace ? 'replaceState' : 'pushState'](state, '', path);
     render();
   }

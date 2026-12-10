@@ -2,7 +2,7 @@ import { businessTimestamp } from '../customer-logic.js';
 import { draftLength } from '../draft-logic.js';
 import { redlineActionResultLabels, redlineActions, redlineCategoryText, redlineErrorAction, redlineLevelMeta, redlineListPath, redlineNoteLimit, redlineResolvePath, redlineResolvePayload, redlineStatusFrom, redlineStatuses, sortRedlineAlerts } from '../redline-logic.js';
 import { homePath } from '../router.js';
-import { actionButton, actionLink, detailRow, element, emptyState, pageBack, toast } from '../ui.js';
+import { actionButton, actionLink, bossBottomDock, detailRow, element, emptyState, pageBack, toast } from '../ui.js';
 
 // F9 红线处置页面：支持老板飞书会话及具备 quality:review 权限的销售/主管会话。
 
@@ -110,6 +110,7 @@ function redlineAlertCard(alert, { sessionKind, onAction }) {
   const meta = redlineLevelMeta(alert.level);
   const category = redlineCategoryText(alert.category, alert.reason);
   const card = element('article', undefined, 'detail-card soft-card redline-card');
+  if (alert.status === 'open') card.dataset.rim = alert.level === 'P0' ? 'danger' : 'amber';
 
   const heading = element('div', undefined, 'card-heading redline-card-head');
   heading.append(
@@ -127,8 +128,10 @@ function redlineAlertCard(alert, { sessionKind, onAction }) {
   if (alert.reason && alert.reason !== category) {
     details.append(detailRow('命中说明', alert.reason));
   }
-  const customerRow = (sessionKind === 'sales_wecom' && typeof alert.customerId === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(alert.customerId))
-    ? detailRow('关联客户', alert.customerId, actionLink('查看客户', homePath + 'c/' + encodeURIComponent(alert.customerId)))
+  const canOpenCustomer = (sessionKind === 'sales_wecom' || sessionKind === 'boss_feishu') && typeof alert.customerId === 'string' && /^[A-Za-z0-9_.-]{1,128}$/.test(alert.customerId);
+  const customerHref = homePath + 'c/' + encodeURIComponent(alert.customerId || '') + (sessionKind === 'boss_feishu' ? '?from=boss' : '');
+  const customerRow = canOpenCustomer
+    ? detailRow('关联客户', alert.customerId, actionLink(sessionKind === 'boss_feishu' ? '只读查看' : '查看客户', customerHref))
     : detailRow('关联客户', alert.customerId || '—');
   const idSpan = customerRow.querySelector('dd > span');
   if (idSpan && alert.customerId) {
@@ -180,6 +183,10 @@ export function redlinePage({ request, signal, show, back, navigate, sessionKind
   listWrap.setAttribute('aria-label', '红线告警列表');
 
   main.append(head, tabs, listWrap);
+  if (sessionKind === 'boss_feishu') {
+    main.classList?.add('has-boss-dock');
+    main.append(bossBottomDock('redline', navigate));
+  }
 
   function drawTabs() {
     tabs.replaceChildren();

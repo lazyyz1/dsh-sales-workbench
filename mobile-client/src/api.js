@@ -11,7 +11,7 @@ export class MobileRequestError extends Error {
 export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeoutMs = 20000, base = '/sales/m-api', revokeOn401 = false }) {
   // body 用于 multipart 上传（FormData），浏览器自带边界，不设置 content-type。
   // token 可显式指定：登出等动作要绑定到发起时页面所属的会话，不能临时读到另一页刚换的令牌。
-  return async function request(path, { method = 'GET', json, body, authenticated = true, token: bound, signal, timeoutMs: deadline = timeoutMs } = {}) {
+  async function request(path, { method = 'GET', json, body, authenticated = true, token: bound, signal, timeoutMs: deadline = timeoutMs } = {}) {
     const token = authenticated ? (bound || session.read()?.token || null) : null;
     if (authenticated && !token) {
       const error = new MobileRequestError(errorMessages.MOBILE_SESSION_INVALID, 'MOBILE_SESSION_INVALID', 401);
@@ -55,7 +55,45 @@ export function createApi({ session, onInvalidSession, fetchImpl = fetch, timeou
       clearTimeout(timer);
       signal?.removeEventListener('abort', leave);
     }
+  }
+  request.fetchBlob = async function fetchBlob(url, { signal, timeoutMs: deadline = 30000 } = {}) {
+    const token = session.read()?.token || null;
+    if (!token) {
+      const error = new MobileRequestError(errorMessages.MOBILE_SESSION_INVALID, 'MOBILE_SESSION_INVALID', 401);
+      if (!signal?.aborted) onInvalidSession?.(error);
+      throw error;
+    }
+    const target = /^https?:|^\/sales\/m-api\//.test(url) ? url : (url.startsWith('/') ? url : base + '/' + url);
+    const controller = new AbortController();
+    const leave = () => controller.abort('leave');
+    if (signal?.aborted) leave();
+    else signal?.addEventListener('abort', leave, { once: true });
+    const timer = setTimeout(() => controller.abort('timeout'), deadline);
+    try {
+      const response = await fetchImpl(target, {
+        method: 'GET',
+        headers: new Headers({ authorization: 'Bearer ' + token }),
+        signal: controller.signal,
+        redirect: 'error',
+        credentials: 'omit',
+      });
+      if (response.ok) return await response.blob();
+      let data = null;
+      try { data = JSON.parse(await response.text()); } catch {}
+      const code = data?.code || (response.status === 410 ? 'MEDIA_EXPIRED' : response.status === 403 ? 'MEDIA_LINK_INVALID' : null);
+      const message = Object.hasOwn(errorMessages, code) ? errorMessages[code] : data?.error || '媒体加载失败，请刷新重试。';
+      throw new MobileRequestError(message, code, response.status, data);
+    } catch (error) {
+      if (error instanceof MobileRequestError) throw error;
+      if (controller.signal.reason === 'leave') throw new MobileRequestError('已离开页面。', 'PAGE_LEFT');
+      if (controller.signal.reason === 'timeout') throw new MobileRequestError('媒体加载超时，请重试。', 'REQUEST_TIMEOUT');
+      throw new MobileRequestError('网络连接失败，请稍后重试。', 'NETWORK_ERROR');
+    } finally {
+      clearTimeout(timer);
+      signal?.removeEventListener('abort', leave);
+    }
   };
+  return request;
 }
 
 // 读取失败响应的 JSON 错误体，转成与 request 相同的错误对象。

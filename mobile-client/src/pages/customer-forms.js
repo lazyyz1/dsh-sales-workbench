@@ -1,4 +1,5 @@
 import { endReasons, nextBusinessDay, shanghaiDay, stageLabels, stagePatch, stageRequirement, tagCaption, tagKinds } from '../customer-logic.js';
+import { quickDateChips } from '../components.js';
 import { actionButton, choiceSelect, element } from '../ui.js';
 
 function formInput(type, value, options = {}) {
@@ -29,7 +30,11 @@ function editStage(parent, card, submit) {
     if (required === 'terminalReason') {
       value = field(extra, '结束原因', choiceSelect(endReasons, card.terminalReason, '请选择原因'));
       value.required = true;
-    } else if (required === 'wakeAt') value = field(extra, '唤醒日', wakeInput(card.wakeAt));
+    } else if (required === 'wakeAt') {
+      const initialWake = card.wakeAt && card.wakeAt >= nextBusinessDay() ? card.wakeAt : nextBusinessDay();
+      value = field(extra, '唤醒日（默认下一工作日，可手动修改）', wakeInput(initialWake));
+      value.parentNode.append(quickDateChips({ input: value, minDate: nextBusinessDay() }));
+    }
   }
   stage.addEventListener('change', selectStage);
   selectStage();
@@ -40,7 +45,7 @@ function editTags(parent, card) {
   const tags = (card.tags || []).map(({ kind, value }) => ({ kind, value }));
   const list = element('ul', undefined, 'tag-editor');
   parent.append(list);
-  const kind = field(parent, '标签类型', choiceSelect(tagKinds, 'need'));
+  const kind = field(parent, '标签类型', choiceSelect({ custom: '自定义', ...tagKinds }, 'custom'));
   const value = field(parent, '标签内容', formInput('text', '', { maxLength: 60 }));
   function draw() {
     list.replaceChildren();
@@ -71,6 +76,7 @@ function editFields(type, parent, card, suggestion, submit) {
   if (type === 'tags') return editTags(parent, card);
   if (type === 'plan') {
     const date = field(parent, '下次跟进日', formInput('date', card.nextFollowAt));
+    date.parentNode.append(quickDateChips({ input: date, minDate: shanghaiDay() }));
     const step = field(parent, '下一步', formInput('text', card.nextStep, { maxLength: 200 }));
     parent.append(actionButton('清空计划', () => { date.value = ''; step.value = ''; }));
     return () => ({ patch: { nextFollowAt: date.value || null, nextStep: step.value.trim() || null } });
@@ -83,6 +89,7 @@ function editFields(type, parent, card, suggestion, submit) {
   }
   if (type === 'wake') {
     const date = field(parent, '确认唤醒日', wakeInput(suggestion.wakeAt >= nextBusinessDay() ? suggestion.wakeAt : nextBusinessDay()));
+    date.parentNode.append(quickDateChips({ input: date, minDate: nextBusinessDay() }));
     return () => ({ wakeAt: stagePatch('sleeping', date.value, card).wakeAt });
   }
   const requestId = crypto.randomUUID();
