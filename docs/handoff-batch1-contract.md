@@ -142,3 +142,6 @@
 ### A 方前端 `07f9878` 已合入并上线（`f99a103`）
 - 合入后全量测试唯一新增失败：`tests/mobile-evidence.test.mjs`「详情页挂了聊天记录面板，展开时才请求」——断言的是旧版 `customer.js` 里的 `evidencePanel()` 结构，新版详情页已改为分栏。**请 A 方按新结构更新或删除该用例**，并确认聊天记录仍是展开时才请求。
 - 第 5 项新增 reason（`returning` / `contact_restricted` / `touched_today`）与删除的 `awaiting_reply`，A 方前端映射表尚未更新。
+
+### 只读穿透白名单已开（2026-12-10）
+- `DSH_SALES_READONLY_VIEWERS` = 李俊恒、胡浩（按员工 ID）。两人用飞书登录手机老板页 `/sales/m/boss` 或 PC 看板即可穿透只读查看；详情、原图、录音的查看都会记入 `customer_view_audit`。
