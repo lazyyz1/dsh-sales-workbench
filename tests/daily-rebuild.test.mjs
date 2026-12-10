@@ -299,3 +299,23 @@ test('saved business profile with the old 21:30 cutoff reads as 22:00; other cus
   }
   assert.equal(defaultBusinessProfile().daily.cutoff, '22:00');
 });
+
+test('missing sort permission warns once and still keeps filter and hidden columns', async () => {
+  const { createDailyViews } = await import('../sales-inbox/daily-views.mjs');
+  const warns = [], views = new Map([['vewAll', { view_id: 'vewAll', view_name: '全部日报', view_type: 'grid', property: {} }]]);
+  let n = 0;
+  const callFeishu = async (action, args) => {
+    if (action === '+field-list') return { fields: [{ name: '销售', id: 'fldS' }, { name: '日期', id: 'fldD' }, { name: '超时没回', id: 'fldFr' }] };
+    if (action === '+view-list') return [...views.values()];
+    if (action === '+view-create') { const v = { ...args[0], view_id: 'vewP' + (++n), property: {} }; views.set(v.view_id, v); return v; }
+    if (action === '+view-get') return views.get(args[0]);
+    if (action === '+view-update') { const v = views.get(args[0]); Object.assign(v, args[1]); return v; }
+    throw new Error('飞书应用访问权限不足。（飞书错误码 99991672）');
+  };
+  const sync = createDailyViews({ table: 't', callFeishu, logger: { warn: (...a) => warns.push(a.join(' ')) } });
+  await sync([{ id: 'a', name: '甲', status: 'active' }, { id: 'b', name: '乙', status: 'active' }]);
+  assert.equal(warns.length, 1);
+  assert.match(warns[0], /排序权限/);
+  assert.deepEqual(views.get('vewP1').property.hidden_fields, ['fldFr']);
+  assert.equal(views.get('vewP2').property.filter_info.conditions[0].value, '["乙"]');
+});

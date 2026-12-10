@@ -32,7 +32,7 @@ export async function callViewApi(action, args, base, table, request) {
 
 export function createDailyViews({ table, callFeishu, fieldMapping = {}, logger = console, now = Date.now,
   former = () => false, registry = new Map() }) {
-  let recent, inflight;
+  let recent, inflight, sortDenied = false;
   const nameOf = name => fieldMapping[name] || name;
   async function reconcile(roster) {
     const call = (action, ...args) => callFeishu(action, args, table);
@@ -81,11 +81,18 @@ export function createDailyViews({ table, callFeishu, fieldMapping = {}, logger 
             current.conditions?.length !== 1 || Object.entries(filter.conditions[0]).some(([k,v]) => current.conditions[0][k] !== v)) {
           await call('+view-update', id, { view_name: name, property: { filter_info: filter, hidden_fields: hide } });
         }
-        const order = await call('+view-get-sort', id);
-        const rules = order?.sort_config ?? order;
-        if (!Array.isArray(rules) || rules.length !== 1 || !rules[0].desc ||
-            ![nameOf('日期'), ids.get(nameOf('日期'))].includes(rules[0].field)) {
-          await call('+view-set-sort', id, { sort_config: [{ field: nameOf('日期'), desc: true }] });
+        // 排序走飞书 Base v3 接口，应用缺该权限时只提醒一次，视图本身照常可用（可在飞书里手动设日期倒序）。
+        if (!sortDenied) try {
+          const order = await call('+view-get-sort', id);
+          const rules = order?.sort_config ?? order;
+          if (!Array.isArray(rules) || rules.length !== 1 || !rules[0].desc ||
+              ![nameOf('日期'), ids.get(nameOf('日期'))].includes(rules[0].field)) {
+            await call('+view-set-sort', id, { sort_config: [{ field: nameOf('日期'), desc: true }] });
+          }
+        } catch (error) {
+          if (!/99991672|权限/.test(error.message)) throw error;
+          sortDenied = true;
+          logger.warn?.('[sales-inbox] 飞书应用没有视图排序权限，个人视图请在飞书里手动设为日期倒序');
         }
       } catch (error) { logger.warn?.('[sales-inbox] 日报个人视图待核对', person.id, error.message); recent = null; }
     }
