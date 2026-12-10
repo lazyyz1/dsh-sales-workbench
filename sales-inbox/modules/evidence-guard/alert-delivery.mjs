@@ -20,6 +20,15 @@ export function ensureAlertDelivery(db, table) {
       if (table === 'redline_alerts') db.exec(`UPDATE redline_alerts SET delivery_message_id=card_message_id
         WHERE delivery_message_id IS NULL AND coalesce(card_message_id,'') <> ''`);
     }
+    if (table === 'redline_alerts') {
+      db.exec(`CREATE TABLE IF NOT EXISTS redline_alert_cards (
+        alert_id TEXT NOT NULL REFERENCES redline_alerts(id),
+        open_id TEXT NOT NULL,
+        message_id TEXT NOT NULL,
+        sent_at INTEGER NOT NULL,
+        PRIMARY KEY(alert_id,open_id)
+      )`);
+    }
     db.exec(`CREATE INDEX IF NOT EXISTS ${table}_retry ON ${table}(delivery_status,next_retry_at)`);
   };
   if (db.isTransaction) migrate();

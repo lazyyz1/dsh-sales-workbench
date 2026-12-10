@@ -73,10 +73,15 @@ function fixture(t, options = {}) {
       return ok({ field: body });
     }
     if (path.endsWith('/records/search')) {
+      if (controls.searchResponse) return ok(controls.searchResponse(body, url.searchParams));
+      if (!body?.filter && url.searchParams.get('page_size') === '1') {
+        return ok({ has_more: false, total: records.length, items: records.slice(0, 1) });
+      }
       const cond = body.filter.conditions[0];
       assert.equal(cond.field_name, '客户编号');
       assert.equal(cond.operator, 'is');
-      return ok({ has_more: false, items: records.filter(r => r.fields.客户编号 === cond.value[0]) });
+      const matched = records.filter(r => r.fields.客户编号 === cond.value[0]);
+      return ok({ has_more: false, items: matched });
     }
     if (path.endsWith('/records') && init.method === 'POST') {
       assert.match(url.searchParams.get('client_token'), /^[\da-f-]{36}$/);
@@ -284,7 +289,8 @@ test('unknown create reconciles against remote after restart, link waits 10 seco
   f.advance(10_000);
   await f.drain();
   assert.equal(f.notices[0].uuid, notice.idempotency_uuid);
-  assert.equal(f.calls.filter(c => c.path.endsWith('/records/search')).length, 2);
+  assert.equal(f.calls.filter(c => c.path.endsWith('/records/search') && c.body?.filter).length, 2);
+  assert.equal(f.calls.filter(c => c.path.endsWith('/records/search') && !c.body?.filter).length, 1);
   assert.equal(f.records.length, 1);
   assert.ok(f.rows().every(row => row.status === 'sent'));
 });
@@ -863,7 +869,10 @@ test('column creation failures consume no business window and recover after 55 m
 test('expired but unreclaimed lease cannot start a business write', async t => {
   const f = fixture(t);
   f.record('expire');
-  f.controls.beforeResponse = path => { if (path.endsWith('/records/search')) f.advance(60_000); };
+  f.controls.beforeResponse = (path, init) => {
+    const body = init.body && JSON.parse(init.body);
+    if (path.endsWith('/records/search') && body?.filter) f.advance(60_000);
+  };
   await f.s.publisher.runOnce();
   assert.equal(f.calls.filter(c => c.path.endsWith('/records')).length, 0);
   assert.equal(f.rows()[0].first_attempt_at, null);
@@ -1467,4 +1476,42 @@ test('Card 2.0 通知卡片与 2026年客户总表 字段别名自适应无重�
   const legacyMsg = f.notices[2];
   assert.equal(legacyMsg.msg_type, 'text');
   assert.equal(legacyMsg.text, '旧格式保留文本');
+});
+
+test('non-empty table without customerId column refuses creating new columns or duplicate rows, and findRecord rejects contradictory total', async t => {
+  // Case 1: non-empty table missing 客户编号 column
+  const f1 = fixture(t);
+  f1.columns.splice(0, f1.columns.length, '客户'); // renamed 客户编号 away
+  f1.records.push({ record_id: 'rec_existing', fields: { 客户: '已有老客', 客户ID: 'old-1' } });
+  await f1.send('add_external_contact');
+  await f1.drain();
+  assert.equal(f1.calls.filter(c => c.path.endsWith('/fields') && c.method === 'POST').length, 0);
+  assert.equal(f1.calls.filter(c => c.path.endsWith('/records') && c.method === 'POST').length, 0);
+  const createRow1 = f1.rows().find(r => r.kind === 'bitable_create');
+  assert.match(createRow1.last_error, /缺少客户编号列/);
+
+  // Case 2: empty table missing 客户编号 column probes once, creates columns, and searches/creates normally
+  const f2 = fixture(t);
+  assert.deepEqual(f2.columns, ['客户']);
+  assert.equal(f2.records.length, 0);
+  await f2.send('add_external_contact');
+  await f2.drain();
+  const searchCalls2 = f2.calls.filter(c => c.path.endsWith('/records/search'));
+  assert.equal(searchCalls2.some(c => !c.body?.filter && c.query.get('page_size') === '1'), true);
+  assert.equal(f2.records.length, 1);
+
+  // Case 3: findRecord rejects contradictory total ({ total: 1, items: [] } and { total: 2, items: [1 item] })
+  for (const badSearch of [
+    { has_more: false, total: 1, items: [] },
+    { has_more: false, total: 2, items: [{ record_id: 'rec_dup', fields: { 客户编号: weComCustomerId(corp.corp_id, 'contact') } }] },
+  ]) {
+    const f3 = fixture(t);
+    f3.columns.push('客户编号');
+    f3.controls.searchResponse = () => badSearch;
+    await f3.send('add_external_contact');
+    await f3.drain();
+    assert.equal(f3.records.length, 0);
+    assert.equal(f3.calls.filter(c => c.path.endsWith('/records') && c.method === 'POST').length, 0);
+    assert.match(f3.rows().find(r => r.kind === 'bitable_create').last_error, /不唯一或不完整/);
+  }
 });
