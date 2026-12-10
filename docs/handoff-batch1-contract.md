@@ -91,7 +91,7 @@
 1. 企微工作号查询（只读）+ 自定义标签存储与联想 —— **✅ 已上线 `9da348f`（2026-12-10）**，实际字段与示例见 [long-task/b1-wecom-accounts-tags-report.md](long-task/b1-wecom-accounts-tags-report.md)
 2. 快速补记 / 粘贴入跟进 —— **✅ 已上线 `b1221ae`（2026-12-10）**，见 [long-task/b1-quick-note-report.md](long-task/b1-quick-note-report.md)
 3. 老板只读穿透（含审计表、白名单验证） —— **✅ 已上线 `ef0079d`（2026-12-10，白名单未开）**，见 [long-task/b1-readonly-view-report.md](long-task/b1-readonly-view-report.md)
-4. 手机录音上传（含 Caddy）+ 批内截图去重
+4. 手机录音上传（含 Caddy）+ 批内截图去重 —— **✅ 已上线 `1f5709d`（2026-12-10，含截图原图查看）**，见 [long-task/b1-mobile-media-report.md](long-task/b1-mobile-media-report.md)
 5. SABC 重建 + 唯一 `actionBucket`（未首联、今日已跟进、勿扰锁、约期冻结）
 
 每项完成后在本文件追加「已上线」标记和实际字段，A 方以此联调。
@@ -119,3 +119,8 @@
 - 录音：详情里 `recordings[].mediaUrl`，5 分钟有效、绑定当前会话和客户，支持 Range；过期/串客户 403 `MEDIA_LINK_INVALID`
 - **截图原图暂无查看接口**（原图保存 30 天），只读查看者目前只能看识别后的聊天文字
 - 查看审计 `GET /sales/m-api/view-audit?customerId=&viewerId=&limit=`（仅管理员，limit ≤200）
+
+### ✅ 第 4 项（`1f5709d`，2026-12-10）
+- `POST /sales/m-api/customers/:id/recordings?extension=&occurredAt=&callId=`，请求体为音频原始字节，≤50 MB（Caddy 已放行），每人每分钟 6 次；同文件重复返回已有录音；只读 403 `READ_ONLY`，托管人可传
+- 截图上传响应新增 `duplicateImages`（同批重复图的原序号，只识别一次）；待确认结果中跨批相同图片标 `alreadyUploaded: true`（不拒绝）
+- 截图来源消息新增 `imageUrl`（5 分钟签名、绑定会话与客户）→ `GET /sales/m-api/customers/:id/screenshot-media?ref=&expires=&sig=`；原图超 30 天被清理返回 410 `MEDIA_EXPIRED`；签名无效/过期 403 `MEDIA_LINK_INVALID`；只读查看留痕
