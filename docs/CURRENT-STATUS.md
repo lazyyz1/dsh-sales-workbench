@@ -2,7 +2,7 @@
 
 > **阅读规则（人 & AI 必读）**
 > 1. **任何开发、审计、排查或上线前，请先读本文件。**
-> 2. **`main`** = 线上正在运行的最新稳定版（每次部署后同步）；日常开发与合流在 **`integration/sales-rebuild`**，新功能从它开 `feat/a-*` / `feat/b-*`，合入后删除分支。更新日期 `2026-12-10`，线上 `1a69647`。
+> 2. **`main`** = 线上正在运行的最新稳定版（每次部署后同步）；日常开发与合流在 **`integration/sales-rebuild`**，新功能从它开 `feat/a-*` / `feat/b-*`，合入后删除分支。更新日期 `2026-12-10`，线上 `af5495a`（日报重构已部署，日报仍暂停）。
 > 3. 早期方案稿与过程稿已于 `2026-12-10` 从仓库删除（需要时查 git 历史）。**首响考核**和**销售电脑本地企微聊天采集**均已彻底下线，不要按旧代码或旧记忆恢复。
 
 ---
@@ -12,7 +12,7 @@
 | 服务 / 部署目录 | Systemd 单元 | 端口 / 作用 | 当前状态（`2026-12-10`） | 负责线 |
 | :--- | :--- | :--- | :--- | :--- |
 | **M1 独立企微进线**<br>`/opt/dsh-sales-intake` | `dsh-sales-intake.service` | `127.0.0.1:8091`<br>企微客户联系轮询、飞书总表建行/更新、飞书群新客卡片播报 | 🟢 **已独立上线运行中**<br>已部署到 `d7e3427`（`10:09` 部署；`10:34` 经腾讯云自动化助手重启一次，`active`、监听正常） | **A 线** |
-| **主工作台 / 手机端 / 老板看板 / 机器人**<br>`/opt/dsh-sales-workbench` | `dsh-sales-core.service`（及 `harness` / `office-gateway`） | 移动 H5（`/sales/m/`）、桌面端、老板看板、截图入档、红线、AI 分析、日报、飞书机器人 | 🟢 **已部署 `1a69647`（第 5 批 SABC v2）**<br>AI 已恢复；日报暂停待重构；红线灰度待打开 | **B 线为主**<br>（A 线维护看板交互与机器人/红线投递） |
+| **主工作台 / 手机端 / 老板看板 / 机器人**<br>`/opt/dsh-sales-workbench` | `dsh-sales-core.service`（及 `harness` / `office-gateway`） | 移动 H5（`/sales/m/`）、桌面端、老板看板、截图入档、红线、AI 分析、日报、飞书机器人 | 🟢 **已部署 `af5495a`（日报重构）**<br>AI 已恢复；日报新版已部署、仍暂停待验收；红线灰度待打开 | **B 线为主**<br>（A 线维护看板交互与机器人/红线投递） |
 | **Work Pulse 日报与活动采集**<br>`plugins/dsh-work-pulse/` | `dsh-work-pulse-core.service` 等 | 独立部门/员工工作脉搏与日报生成（第 4 批保留的独立运行时） | 🟢 **调度报错修复 `da3cca2` 已上线**<br>`10:09` 重启后每分钟 `tick failed` 已消失 | 共用底座<br>（A 线排查调度） |
 
 ### 双方代码与部署边界（防冲突约定）
@@ -71,7 +71,7 @@
 1. **飞书总表 18:30 全量刷新性能债（B 线后续优化，日报重构同理）**：目前每次全量同步约耗时 46 秒并阻塞主线程，暂已改为失败后 30 分钟重试，后续需改为异步/增量刷新。
 2. **清理首响残留兜底死代码**：`sales-inbox/core/index.mjs` 内的 `retiredConfirmation`、`sales-inbox/store/notification-mutes.mjs` 与 `sales-inbox/profile.mjs` 中的「响应考核已下线」临时兜底（不影响运行，后续顺手删净）。
 3. **销售 SOP 规则落地**：现行规则见 [sales-sop-rules.md](sales-sop-rules.md)。**2026-12-10 业务决定：SABC 方案继续优化、第 5 批评级将重新构建；第 6 批（跟进节奏等）暂缓执行**；当前优先优化日报。线上仍运行第 5 批 v2 评级直至新方案上线。
-4. **日报重构**（已定稿，待开发）：方案见 [sales-daily-rebuild.md](sales-daily-rebuild.md)。每晚 22:00 一张卡片播报全员，只展示新加好友、有效沟通（截图客户数）、打电话、成交、收款；飞书表每个销售一个视图。上线前 `DSH_SALES_PAUSE_DAILY=1` 保持暂停。
+4. **日报重构**（代码已上线 `af5495a`，日报仍暂停）：方案见 [sales-daily-rebuild.md](sales-daily-rebuild.md)，交付报告见 [long-task/sales-daily-rebuild-report.md](long-task/sales-daily-rebuild-report.md)。每晚 22:00 一张卡片播报全员，只展示新加好友、有效沟通、打电话、成交、收款；飞书表每个销售一个视图。打开前需验证卡片渲染和视图权限，然后删除 `DSH_SALES_PAUSE_DAILY` 重启 core。
 4. **主管权限边界拍板**：确认是否恢复“按团队限定范围的销售主管”角色（当前该角色被禁用，主管默认可看全公司客户）。
 5. **分支纪律**：每次部署上线后把 `integration/sales-rebuild` 同步到 `main`；已合入的功能分支及时删除。
 
