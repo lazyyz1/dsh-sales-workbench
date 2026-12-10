@@ -12,6 +12,7 @@ export const missing = () => new RequestError(404, '找不到该客户', { code:
 export const wrongMethod = () => new RequestError(405, '操作方式不支持', { code: 'METHOD_NOT_ALLOWED' });
 export const object = value => value !== null && typeof value === 'object' && !Array.isArray(value);
 export const versionConflict = version => reply(409, { error: '客户已被更新，请刷新', code: 'VERSION_CONFLICT', version });
+export const readOnly = () => new RequestError(403, '当前数据只能查看', { code: 'READ_ONLY' });
 
 export const tenantForbidden = () => new RequestError(403, '当前工作台租户与销售会话不符', { code: 'MOBILE_SCOPE_FORBIDDEN' });
 
@@ -20,13 +21,10 @@ export function assertSalesTenant(identity, denied = missing) {
   if (typeof tenant !== 'string' || !tenant.trim() || identity.actor.tenantId !== tenant) throw denied();
 }
 
-export function salesRoute(mobileAuth, handle, tenantError = missing) {
+export function mobileTenantRoute(mobileAuth, handle, tenantError = tenantForbidden) {
   return async request => {
     try {
       const identity = mobileAuth(request);
-      if (identity.session.sessionKind !== 'sales_wecom') {
-        throw new RequestError(403, '当前登录方式没有客户权限', { code: 'MOBILE_SCOPE_FORBIDDEN' });
-      }
       assertSalesTenant(identity, tenantError);
       // 读请求体、检索知识或等待模型期间，工作台可能切换公司。
       const actor = Object.freeze({ ...identity.actor, assertCurrent() {
@@ -39,6 +37,16 @@ export function salesRoute(mobileAuth, handle, tenantError = missing) {
       return reply(error.status, { error: error.message, ...(error.code && { code: error.code }) });
     }
   };
+}
+
+export function salesRoute(mobileAuth, handle, tenantError = missing) {
+  return mobileTenantRoute(request => {
+    const identity = mobileAuth(request);
+    if (identity.session.sessionKind !== 'sales_wecom') {
+      throw new RequestError(403, '当前登录方式没有客户权限', { code: 'MOBILE_SCOPE_FORBIDDEN' });
+    }
+    return identity;
+  }, handle, tenantError);
 }
 
 export function customerTenant(lead, ownerTenantFor) {

@@ -31,6 +31,12 @@ export function ensureEmployeeAccounts(db) {
     CREATE UNIQUE INDEX IF NOT EXISTS active_wecom_account ON employee_wecom_accounts(corp_id,user_id) WHERE status='active';
     CREATE UNIQUE INDEX IF NOT EXISTS employee_primary_wecom ON employee_wecom_accounts(employee_id) WHERE status='active' AND is_primary=1;
     CREATE INDEX IF NOT EXISTS employee_account_history ON employee_wecom_accounts(employee_id,status);
+    CREATE TABLE IF NOT EXISTS wecom_account_profiles (
+      corp_id TEXT NOT NULL, user_id TEXT NOT NULL, display_name TEXT,
+      deputy_id TEXT REFERENCES people(id), deputy_until TEXT,
+      updated_at TEXT NOT NULL, updated_by TEXT NOT NULL REFERENCES people(id),
+      PRIMARY KEY(corp_id,user_id), CHECK ((deputy_id IS NULL) = (deputy_until IS NULL))
+    );
     CREATE TABLE IF NOT EXISTS unclaimed_wecom_accounts (
       corp_id TEXT NOT NULL, user_id TEXT NOT NULL, name TEXT NOT NULL, discovered_at TEXT NOT NULL,
       owner_key TEXT NOT NULL, ignored INTEGER NOT NULL DEFAULT 0 CHECK (ignored IN (0,1)),
@@ -51,15 +57,18 @@ export function ensureEmployeeAccounts(db) {
     CREATE UNIQUE INDEX IF NOT EXISTS employee_feishu_user ON people(feishu_tenant,feishu_user_id) WHERE feishu_user_id IS NOT NULL;
     INSERT INTO people_feishu_user(tenant,user_id,person_id)
       SELECT feishu_tenant,feishu_user_id,id FROM people p WHERE feishu_tenant IS NOT NULL AND feishu_user_id IS NOT NULL
-      AND NOT EXISTS (SELECT 1 FROM people_feishu_user f WHERE f.tenant=p.feishu_tenant AND f.user_id=p.feishu_user_id AND f.person_id=p.id);
-    RELEASE employee_accounts_migration`);
+      AND NOT EXISTS (SELECT 1 FROM people_feishu_user f WHERE f.tenant=p.feishu_tenant AND f.user_id=p.feishu_user_id AND f.person_id=p.id)`);
+    if (!db.prepare('PRAGMA table_info(unclaimed_wecom_accounts)').all().some(col => col.name === 'tenant_key')) {
+      db.exec('ALTER TABLE unclaimed_wecom_accounts ADD COLUMN tenant_key TEXT');
+    }
+    db.exec('RELEASE employee_accounts_migration');
   } catch (error) {
     db.exec('ROLLBACK TO employee_accounts_migration; RELEASE employee_accounts_migration');
     throw error;
   }
 }
 
-export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner }) {
+export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner, tenantKey }) {
   const timestamp = () => new Date(now()).toISOString();
   const write = fn => storage.transaction(() => storage.read(fn));
   function wecomAccounts(id, { includeUnbound = false } = {}) {
@@ -82,9 +91,14 @@ export function createEmployeeAccounts({ storage, now, get, audit, legacyOwner }
     const legacy = !prior && legacyOwner(corpId, userId);
     const ownerKey = prior?.owner_key || (legacy?.placeholder && legacy.id) || queueOwner(corpId, userId);
     const label = String(name || userId).trim().slice(0, 200);
-    db.prepare(`INSERT INTO unclaimed_wecom_accounts (corp_id, user_id, name, discovered_at, owner_key, ignored) VALUES (?, ?, ?, ?, ?, ?)
-      ON CONFLICT(corp_id, user_id) DO UPDATE SET name = excluded.name
-      WHERE excluded.name <> excluded.user_id AND excluded.name <> name`).run(corpId, userId, label, timestamp(), ownerKey, Number(Boolean(legacy?.roster_dismissed)));
+    db.prepare(`INSERT INTO unclaimed_wecom_accounts (corp_id, user_id, name, discovered_at, owner_key, ignored, tenant_key)
+      VALUES (?, ?, ?, ?, ?, ?, ?)
+      ON CONFLICT(corp_id, user_id) DO UPDATE SET
+        name = CASE WHEN excluded.name <> excluded.user_id THEN excluded.name ELSE name END,
+        tenant_key = coalesce(tenant_key,excluded.tenant_key)
+      WHERE (excluded.name <> excluded.user_id AND excluded.name <> name)
+        OR (tenant_key IS NULL AND excluded.tenant_key IS NOT NULL)`).run(corpId, userId, label, timestamp(), ownerKey,
+        Number(Boolean(legacy?.roster_dismissed)), tenantKey?.() ?? null);
     return { id: ownerKey, name: label === userId ? prior?.name || label : label, status: 'unclaimed' };
   }
 

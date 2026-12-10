@@ -1,0 +1,64 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { fixture } from './fixtures/b1-mobile.mjs';
+
+test('工作号按企业与接待成员计数，跨团队可读，销售只见当前绑定', async t => {
+  const f = fixture(t), { seller, corp, directory } = f;
+  directory.bind(seller.id, { corpId: 'wwSecond', userId: 'seller', name: '副号' });
+  directory.bind(seller.id, { corpId: corp, userId: 'released', name: '旧号' });
+  directory.unbindWecom(seller.id, 'released', corp);
+  const queue = directory.leadOwner(corp, 'queue', '待认领');
+  directory.forWeCom(corp, 'ignored', '忽略');
+  directory.ignoreUnclaimed(corp, 'ignored', f.admin.id);
+  f.employee('foreign', 'sales_rep', 'elsewhere', 'wwForeign');
+  directory.forWeCom('wwForeign', 'queued-elsewhere', '外租户');
+  f.customer('mine');
+  f.customer('reassigned', f.manager, { wecom: { corpId: corp, memberId: 'seller' } });
+  f.customer('other-tenant', seller, { tenantKey: 'other' });
+  f.customer('unclaimed-customer', queue, { tenantKey: null, wecom: { corpId: corp, memberId: 'queue' } });
+  const { accounts } = await f.http('wecom-accounts');
+  assert.deepEqual(accounts.map(a => [a.corpId,a.userId,a.customerCount]), [['wwSecond','seller',0],[corp,'seller',2]]);
+  for (const who of [f.admin, f.manager, f.boss]) {
+    const rows = (await f.http('wecom-accounts', { who })).accounts;
+    assert.deepEqual(rows.find(a => a.userId === 'queue'), { corpId: corp, userId: 'queue', name: '待认领', displayName: '待认领',
+      ownerId: null, ownerName: '', isPrimary: false, bindingStatus: 'pending-verify', status: 'unclaimed',
+      deputy: null, customerCount: 1, healthStatus: null });
+    assert.equal(rows.find(a => a.userId === 'released').status, 'unbound');
+    assert.ok(!rows.some(a => a.userId === 'ignored' || a.corpId === 'wwForeign'));
+  }
+  directory.bind(f.manager.id, { corpId: corp, userId: 'released' });
+  const rebound = (await f.http('wecom-accounts', { who: f.admin })).accounts.filter(a => a.userId === 'released');
+  assert.deepEqual(rebound.map(a => [a.status,a.ownerId]), [['active', f.manager.id]]);
+});
+
+test('工作号资料校验、审计、局部更新、清除与到期', async t => {
+  const f = fixture(t), path = 'wecom-accounts/' + f.corp + '/seller';
+  const edit = async (body, status = 200, who = f.admin) => f.http(path, { who, body, status });
+  const end = new Date(f.now() + 60 * 86400000).toISOString();
+  for (const who of [f.seller, f.manager, f.boss]) await edit({ displayName: 'X' }, 403, who);
+  const former = f.employee('former', 'sales_rep');
+  f.write(db => db.prepare("UPDATE people SET status='disabled' WHERE id=?").run(former.id));
+  for (const body of [{ownerId: null}, {displayName: '长'.repeat(21)}, {deputy: {personId: 'missing', until: end}},
+    {deputy: {personId: former.id, until: end}}, ...[f.now(), f.now() + 60 * 86400000 + 1].map(ms =>
+      ({deputy: {personId: f.seller.id, until: new Date(ms).toISOString()}}))]) {
+    assert.equal((await edit(body, 400)).code, 'INVALID_ARGUMENT');
+  }
+  const deputy = { personId: f.manager.id, until: end };
+  const { account } = await edit({ displayName: '  Ａ组 ', deputy });
+  assert.equal(account.displayName, 'A组');
+  assert.deepEqual(account.deputy, { ...deputy, name: 'supervisor' });
+  f.customer('seller-customer');
+  await f.http('customers/seller-customer', { who: f.manager, status: 404 });
+  await edit({ deputy: { personId: f.seller.id, until: '2027-01-32T10:00:00Z' } }, 400);
+  const events = f.storage.read(db => db.prepare("SELECT * FROM people_events WHERE type='wecom-account-profile'").all());
+  assert.equal(events.length, 1);
+  assert.equal(events[0].actor_id, f.admin.id);
+  assert.equal(JSON.parse(events[0].detail).userId, 'seller');
+  assert.equal((await edit({ displayName: '  ' })).account.displayName, 'seller');
+  assert.deepEqual((await edit({ displayName: null })).account.deputy, account.deputy);
+  assert.equal((await edit({ deputy: null })).account.deputy, null);
+  await edit({ deputy });
+  f.advance(60 * 86400000);
+  assert.equal((await f.http('wecom-accounts')).accounts[0].deputy, null);
+  await f.http('wecom-accounts/' + f.corp + '/absent', { who: f.admin, body: { displayName: 'X' }, status: 404 });
+});

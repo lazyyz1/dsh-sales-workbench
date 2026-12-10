@@ -87,11 +87,11 @@ export function insertPerson(db, { id = newPersonId(), name, status = 'active', 
   return id;
 }
 
-export function createPeople(storage, now = Date.now, office, publish) {
+export function createPeople(storage, now = Date.now, office, publish, tenantKey) {
   const revocation = createRevocationService(storage, now, auditPerson);
   const at = () => new Date(now()).toISOString();
   // 名单状态与任职状态独立。移出期间收到的企微离职事件，在恢复名单时仍然有效。
-  const accounts = createEmployeeAccounts({ storage, now, get, audit: auditPerson,
+  const accounts = createEmployeeAccounts({ storage, now, get, tenantKey, audit: auditPerson,
     legacyOwner: (corpId, userId) => resolvePerson({ legacyOwnerId: weComOwnerId(corpId, userId) }) });
   function rosterPerson(row, groupedAccounts) {
     if (!row) return row;

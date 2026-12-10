@@ -96,7 +96,8 @@ test('正式客户、归属范围、企微主体、迁移及会话类型通过�
   }
   for (const [path, method] of [['', 'GET'], ['/mine', 'GET'], ['/by-external', 'GET'],
     ['/mine/crm', 'POST'], ['/mine/crm/suggestion', 'POST']]) {
-    assert.equal((await f.http(path, { auth: f.boss, method, status: 403 })).code, 'MOBILE_SCOPE_FORBIDDEN');
+    assert.equal((await f.http(path, { auth: f.boss, method, status: 403 })).code,
+      path === '/mine/crm' ? 'READ_ONLY' : 'MOBILE_SCOPE_FORBIDDEN');
   }
   f.sessions.revoke(f.sellerToken);
   assert.equal((await f.http('/mine', { status: 401 })).code, 'MOBILE_SESSION_INVALID');
@@ -257,7 +258,10 @@ test('状态写入、旧字段同步、乐观锁与范围先于版本检查', as
   f.add('outside', {}, { owner: f.other });
   f.add('foreign', {}, { wecom: { corpId: 'foreign' } });
   const missing = await f.http('/absent', { status: 404 });
-  for (const id of ['outside', 'foreign', 'absent']) for (const version of [row.version, 999]) {
+  for (const version of [row.version, 999]) {
+    assert.equal((await f.http('/outside/crm', { body: { version, patch: {} }, status: 403 })).code, 'READ_ONLY');
+  }
+  for (const id of ['foreign', 'absent']) for (const version of [row.version, 999]) {
     assert.deepEqual(await f.http('/' + id + '/crm', { body: { version, patch: {} }, status: 404 }), missing);
   }
 });

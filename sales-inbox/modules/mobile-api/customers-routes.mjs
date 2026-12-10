@@ -7,7 +7,8 @@ import { validWeComId, weComCustomerId } from '../../wecom-leads.mjs';
 import { createCrmCommand } from '../crm-v2/command.mjs';
 import { crmStages, sabcGrades, sabcGradeView } from '../crm-v2/legacy-mapping.mjs';
 import { bucketCounts, bucketOrder, crmCardView } from '../crm-v2/view.mjs';
-import { authorizeWrite, inScope, invalid, jsonBody, missing, object, parameters, salesRoute, timeline, versionConflict, wrongMethod } from './shared.mjs';
+import { authorizeWrite, inScope, invalid, jsonBody, missing, parameters, readOnly, salesRoute, timeline, versionConflict, wrongMethod } from './shared.mjs';
+import { crmTagPatch } from './tags.mjs';
 import { createHandoffs, handoffBodyLimit } from './handoffs.mjs';
 import { createDealRegistration } from './deals-route.mjs';
 
@@ -58,11 +59,16 @@ function compareKeys(a, b) {
     compare(a[3] ?? '\uffff', b[3] ?? '\uffff') || compare(b[4] ?? -Infinity, a[4] ?? -Infinity) || compare(a[5], b[5]);
 }
 
-export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, regrade, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now }) {
+export function createMobileCustomersRoutes({ storage, mobileAuth, customerFactsCompact, readProfile, regrade, lastScreenshotAt = () => null, deals, checkPromises, now = Date.now }) {
   const handoffs = createHandoffs({ storage, deals, checkPromises, now });
   const cursors = createCursors(storage);
   const command = createCrmCommand({ storage, deals, now });
-  const card = (lead, at = now(), facts = customerFactsCompact(lead)) => crmCardView(lead, facts, { now: at, lastScreenshotAt: lastScreenshotAt(lead) });
+  function card(lead, at = now(), facts = customerFactsCompact(lead)) {
+    const view = crmCardView(lead, facts, { now: at, lastScreenshotAt: lastScreenshotAt(lead) });
+    if (!view) return null;
+    return { ...view, customTags: view.tags.filter(tag => tag.kind === 'custom').map(tag => tag.value),
+      productTags: view.tags.filter(tag => tag.kind === 'product').map(tag => tag.value) };
+  }
   const registerDeal = createDealRegistration({ storage, command, card, now });
 
   function list(params, identity) {
@@ -78,12 +84,12 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     const instant = Date.parse(asOf);
     const rows = storage.listCustomers(actor.dataScope === 'SELF' ? { ownerId: actor.realActorId } : {});
     const cards = [];
-    for (const { body: lead } of rows) {
+    for (const { body: lead, version } of rows) {
       if (!lead.crmV2 || !inScope(lead, identity, canReadOwner, tenant) || (stage && stage !== lead.crmV2.stage)) continue;
       if (q && ![lead.name, lead.wecom.name, lead.wecom.remark].some(name => normalize(name).includes(q))) continue;
       if (grade && (sabcGradeView(lead.crmV2, instant).grade !== grade || ['S', 'A'].includes(grade) && lead.crmV2.nonTarget)) continue;
       const facts = customerFactsCompact(lead);
-      const customer = card(lead, instant, facts);
+      const customer = { ...card(lead, instant, facts), version, readOnly: actor.realActorId !== lead.owner?.id };
       const incoming = Date.parse(facts?.lastIncomingAt);
       cards.push({ customer, actionBucket: customer.actionBucket, key: [bucketOrder.indexOf(customer.actionBucket.bucket),
         sabcGrades.indexOf(customer.grade.grade), customer.grade.scale === 'chain' ? 0 : 1,
@@ -104,7 +110,7 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     if (!inScope(lead, identity, canReadOwner) || !lead.crmV2 ||
         (externalId !== undefined && lead.wecom.externalId !== externalId)) throw missing();
     const customer = card(lead);
-    return reply(200, { version: row.version, customer: { ...customer, source: lead.source ?? '', enteredAt: lead.enteredAt ?? null,
+    return reply(200, { version: row.version, customer: { ...customer, version: row.version, readOnly: identity.actor.realActorId !== lead.owner?.id, source: lead.source ?? '', enteredAt: lead.enteredAt ?? null,
       wecom: { corpId: lead.wecom.corpId, externalId: lead.wecom.externalId ?? null }, events: timeline(lead) },
       evidenceCoverage: customer.actionBucket.evidenceCoverage });
   }
@@ -129,7 +135,13 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
   function write(id, identity, body, mutation) {
     const suggestion = mutation === '/crm/suggestion';
     const { actor, person } = identity;
-    const authorize = lead => authorizeWrite(lead, identity);
+    const authorize = lead => {
+      if (mutation === '/crm' && inScope(lead, identity, () => true) && lead.owner?.id !== actor.realActorId) {
+        actor.assertCurrent();
+        throw readOnly();
+      }
+      authorizeWrite(lead, identity);
+    };
     const result = storage.transaction(() => {
       const row = storage.getCustomer(id);
       // 存储层先判版本，必须先验权才能向调用方暴露当前版本。
@@ -146,12 +158,9 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
         const { decision, signature, wakeAt, dealId } = body;
         command.resolveSuggestion({ ...input, decision, signature, wakeAt, dealId, ...registered });
       } else {
-        let { patch } = body;
-        if (object(patch)) {
-          if (patch.tags === null) patch = { ...patch, tags: [] };
-          if (typeof patch.dealId === 'string' && !patch.dealId.trim()) patch = { ...patch, dealId: null };
-        }
-        command.apply({ ...input, patch });
+        const { patch, tagGroups } = crmTagPatch(body, readProfile);
+        if (typeof patch.dealId === 'string' && !patch.dealId.trim()) patch.dealId = null;
+        command.apply({ ...input, patch, tagGroups });
       }
       return storage.getCustomer(id);
     });
@@ -159,7 +168,13 @@ export function createMobileCustomersRoutes({ storage, mobileAuth, customerFacts
     return reply(200, { version: result.version, customer: card(result.body) });
   }
 
-  const authenticate = request => mobileAuth(request, { wecomRequired: new URL(request.url).pathname === root + '/by-external' });
+  const authenticate = request => {
+    const path = new URL(request.url).pathname;
+    const identity = mobileAuth(request, { wecomRequired: path === root + '/by-external' });
+    if (identity.session.sessionKind === 'boss_feishu' && request.method === 'POST' &&
+        /^\/[A-Za-z0-9_.-]+\/crm$/.test(path.slice(root.length))) throw readOnly();
+    return identity;
+  };
   return salesRoute(authenticate, async (request, identity, { pathname, searchParams }) => {
     if (pathname !== root && !pathname.startsWith(root + '/')) throw missing();
     const suffix = pathname.slice(root.length);

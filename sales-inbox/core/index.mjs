@@ -49,6 +49,8 @@ import { createRedlineFeishuDelivery } from '../modules/evidence-guard/redline-f
 import { createFeishuOAuth, feishuCallbackPath } from './feishu-oauth.mjs';
 import { createMobileAuthRoutes } from '../modules/auth/mobile-auth-routes.mjs';
 import { createMobileCustomersRoutes, mobileCustomersRouteSpec } from '../modules/mobile-api/customers-routes.mjs';
+import { createWecomAccountsRoute, wecomAccountsRouteSpec } from '../modules/mobile-api/wecom-accounts-routes.mjs';
+import { createTagSuggestionsRoute, tagSuggestionsRouteSpec } from '../modules/mobile-api/tags.mjs';
 import { dealsRouteSpec } from '../modules/mobile-api/deals-route.mjs';
 import { checkPromisesFromRedlines } from '../modules/merge/callbacks.mjs';
 import { createMobileWecomRoutes } from '../modules/merge/wecom-routes.mjs';
@@ -764,7 +766,7 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
     logger, now, sandbox, transcriptionAvailable: !portraitAcceptance && !sandbox.settings().enabled });
   const { payload, withLeadRefresh, importWeCom, changeWeComLifecycle } = leadServices;
   const wecomWorker = request => legacyDaemon && leadServices.wecomWorker(request);
-  const mobileCustomers = createMobileCustomersRoutes({ storage,
+  const mobileCustomers = createMobileCustomersRoutes({ storage, readProfile,
     regrade: chatGrading.enqueueRegrade, lastScreenshotAt: mobileEvidence.lastScreenshotAt, mobileAuth: mobileLogin.mobileAuth, deals, now,
     customerFactsCompact: chatWorkspace.customerFactsCompact, checkPromises: config.checkPromises ?? checkPromisesFromRedlines });
   const resolveMobileActor = config.resolveMobileActor ?? (request => mobileLogin.mobileAuth(request, { sessionKind: 'boss_feishu' }).actor);
@@ -879,6 +881,9 @@ export function createWorkbenchCore({ dataDir: folder, config = {}, clock = glob
       loadKnowledge: loadFeishuReplyKnowledge, confirmedBatch: config.confirmedBatch ?? mobileEvidence.confirmedBatch, now, log: row => logger.info?.(row),
       generate: createCoachModel({ modelOptions, fetchImpl: rawFetch, ai, sandbox }) })],
     [mobileCustomersRouteSpec.path, mobileCustomers], [dealsRouteSpec.path, mobileCustomers],
+    [wecomAccountsRouteSpec.path, createWecomAccountsRoute({ storage, mobileAuth: mobileLogin.mobileAuth, now,
+      configuredCorps: () => [wecomLoginConfig().corpId, ...(readSyncConfig().intakeMaster?.ownedCorpIds ?? [])] })],
+    [tagSuggestionsRouteSpec.path, createTagSuggestionsRoute({ storage, mobileAuth: mobileLogin.mobileAuth, readProfile, now })],
     [momentsRouteSpec.path, createMomentsRoute({ mobileAuth: mobileLogin.mobileAuth, budget: mobileAiBudget,
       loadKnowledge: loadFeishuReplyKnowledge, readProfile, modelOptions })],
     ['/api/sales/knowledge', () => knowledge()],

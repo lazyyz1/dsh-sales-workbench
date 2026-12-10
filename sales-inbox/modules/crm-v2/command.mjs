@@ -29,13 +29,15 @@ function changed(before, after) {
   return changes;
 }
 
-function cleanTags(tags) {
+function cleanTag(tag) {
+  const kind = String(tag?.kind || '').trim(), value = String(tag?.value || '').trim();
+  if (!/^[a-z_]{1,20}$/.test(kind) || !value || value.length > 60) fail(400, '标签格式有误');
+  return { kind, value };
+}
+
+export function cleanTags(tags) {
   if (!Array.isArray(tags) || tags.length > 30) fail(400, '标签格式有误');
-  return tags.map(tag => {
-    const kind = String(tag?.kind || '').trim(), value = String(tag?.value || '').trim();
-    if (!/^[a-z_]{1,20}$/.test(kind) || !value || value.length > 60) fail(400, '标签格式有误');
-    return { kind, value };
-  });
+  return tags.map(cleanTag);
 }
 
 /**
@@ -163,8 +165,20 @@ export function createCrmCommand({ storage, deals, now = Date.now }) {
   }
 
   function apply(input) {
-    const { patch } = input;
-    return write(input, (crm, context) => ({ next: nextCrmState(crm, patch, context), patch }));
+    const { patch, tagGroups } = input;
+    return write(input, (crm, context) => {
+      const tagsOnly = tagGroups && !Object.keys(patch).length;
+      const next = tagsOnly ? { ...crm } : nextCrmState(crm, patch, context);
+      if (tagGroups) {
+        next.tags = [...(crm.tags ?? []).filter(tag => !Object.hasOwn(tagGroups, tag.kind)),
+          ...Object.values(tagGroups).flat().map(cleanTag)];
+      }
+      const custom = tags => (tags ?? []).filter(tag => tag.kind === 'custom');
+      if (tagGroups?.custom || (patch.tags && JSON.stringify(custom(crm.tags)) !== JSON.stringify(custom(next.tags)))) {
+        next.customTagsSetAt = context.at;
+      }
+      return { next, patch: tagsOnly ? undefined : patch };
+    });
   }
 
   function confirmGrade(input) {

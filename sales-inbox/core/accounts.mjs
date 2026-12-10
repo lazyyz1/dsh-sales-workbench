@@ -7,7 +7,7 @@ import { readSalesGateway } from '../sales-team-gateway.mjs';
 export function createAccountServices({ folder, storage, readSyncConfig, settings, disableGateway, office, publish, fetchImpl = fetch, now = Date.now }) {
   const accounts = createSalesAccounts({
     file: join(folder, 'sales-accounts.json'),
-    storage, now, office, publish,
+    storage, now, office, publish, tenantKey: () => companyIdentity()?.tenantKey,
   });
   function wecomLoginConfig() {
     const login = settings ? settings.get('login') : storage.readFile('sales-wecom-login.json', null);
