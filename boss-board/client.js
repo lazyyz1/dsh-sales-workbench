@@ -1054,7 +1054,7 @@ const bundle = {
       // 雷达分三类：客户（跟钱有关）→ 人 → 系统和数据
       const alertGroup = cat => ({ customer: 'customer', people: 'people', daily: 'people', quality: 'people', system: 'system' })[cat] || 'people';
       const alertOrder = { customer: 0, people: 1, system: 2 };
-      const alertRank = row => (row.alertKind === 'circuit-open' || (row.category === 'system' && row.severity === 'danger'))
+      const alertRank = row => (row.category === 'system' && row.severity === 'danger')
         ? -1 : (alertOrder[alertGroup(row.category)] ?? 9);
       const alerts = useMemo(
         () => rawAlerts.filter((row, idx) => !isAlertHandled(row, idx)),
@@ -1096,8 +1096,8 @@ const bundle = {
       const followedTotal = members.reduce((sum, m) => sum + (m.businessActivity?.followed || 0), 0);
       const phoneTotal = members.reduce((sum, m) => sum + (m.businessActivity?.phoneCalls || 0), 0);
       const customerAlertsCount = alerts.filter(a => a.category === 'customer').length;
-      const circuitAlertsCount = alerts.filter(a => a.alertKind === 'circuit-open' || (a.category === 'system' && a.severity === 'danger')).length;
-      const dataDelayed = dept.status === 'delayed' || (dept.coverage?.expected > 0 && (dept.coverage?.observed ?? 0) === 0);
+      const systemDangerCount = alerts.filter(a => a.category === 'system' && a.severity === 'danger').length;
+      const dataDelayed = dept.status === 'delayed';
 
       const deptStatus = statusMeta[dept.status] || statusMeta.delayed;
 
@@ -1157,12 +1157,12 @@ const bundle = {
           key: 'activity',
           label: '聊单跟进与卡点',
           icon: 'zap',
-          iconTone: circuitAlertsCount > 0 ? 'red' : (customerAlertsCount > 0 || dataDelayed) ? 'orange' : 'green',
+          iconTone: systemDangerCount > 0 ? 'red' : (customerAlertsCount > 0 || dataDelayed) ? 'orange' : 'green',
           value: dataDelayed && followedTotal === 0 ? '—' : followedTotal,
           unit: dataDelayed && followedTotal === 0 ? '' : '位跟进',
           sub: '电话 ' + phoneTotal + ' 通' + (uploadWeekDoneMetric?.value != null ? ' · 本周已传 ' + uploadWeekDoneMetric.value + ' 户' : ''),
-          pillText: circuitAlertsCount > 0
-            ? '⚠️ 采集熔断 ' + circuitAlertsCount
+          pillText: systemDangerCount > 0
+            ? '账号风控告警 ' + systemDangerCount
             : customerAlertsCount > 0
               ? '待关注卡点 ' + customerAlertsCount + ' 项'
               : (uploadSuggestedMetric?.value || 0) > 0
@@ -1170,7 +1170,7 @@ const bundle = {
                 : dataDelayed
                   ? '数据待同步'
                   : '跟进正常',
-          pillTone: circuitAlertsCount > 0 ? 'red' : (customerAlertsCount > 0 || (uploadSuggestedMetric?.value || 0) > 0 || dataDelayed) ? 'orange' : 'green',
+          pillTone: systemDangerCount > 0 ? 'red' : (customerAlertsCount > 0 || (uploadSuggestedMetric?.value || 0) > 0 || dataDelayed) ? 'orange' : 'green',
           title: '合并企微外发聊单与人工跟进（含电话录音与聊天截图上传情况）',
         },
         {
@@ -1596,14 +1596,12 @@ const bundle = {
               h('thead', null, h('tr', null,
                 h('th', null, '成员'),
                 hasAttendance && h('th', null, '今日考勤'),
-                h('th', null, '采集在线'),
                 h('th', null, '业务动态'),
                 hasPulse && h('th', null, '专注时长'),
                 hasPulse && h('th', null, '工作摘要'),
                 h('th', null, '日报'))),
               h('tbody', null, ...members.map(row => {
                 const att = attendanceMeta[row.attendance] || attendanceMeta.unknown;
-                const syncDot = row.deviceOnline === true ? 'green' : row.deviceOnline === false ? 'red' : '';
                 const seconds = row.attributes?.['wp.active_seconds'];
                 const link = memberReportLink(row);
                 return h('tr', { key: row.personId },
@@ -1611,9 +1609,6 @@ const bundle = {
                     h('span', { className: 'bb-avatar', 'data-tone': String(avatarTone(row.name)) }, [...(row.name || '员')][0]),
                     row.name)),
                   hasAttendance && h('td', null, h('span', { className: 'bb-pill', 'data-tone': att.tone }, att.label)),
-                  h('td', null, h('span', { style: { display: 'inline-flex', alignItems: 'center', gap: '6px' } },
-                    h('span', { className: 'bb-dot', 'data-tone': syncDot }),
-                    row.deviceOnline === true ? '在线' : row.deviceOnline === false ? '离线' : '未装助手')),
                   h('td', { className: 'bb-num' }, row.businessActivity
                     ? '跟进 ' + (row.businessActivity.followed ?? 0) + ' · 电话 ' + (row.businessActivity.phoneCalls ?? 0)
                     : '—'),

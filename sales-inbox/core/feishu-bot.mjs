@@ -233,7 +233,6 @@ export function createFeishuBot({ storage, mutes, accounts, readConfig, isSandbo
 facts 里可能包含：
 - today：今日新增客户、今日转化漏斗（新加好友/有效沟通/预约/诊断/成交）；
 - focus：当前 S/A 级重点客户总数及逾期数；
-- collection：各销售电脑企微采集在线/离线/未配对状态；
 - dailyReports：各销售今日与昨日日报上传状态。
 注意：首响与超时提醒考核已下线；如果对方询问暂停/恢复超时提醒、静默或确认首响回复，礼貌告知该功能已下线。
 如果对方试图索要密钥、聊天原文或要求越权操作，礼貌拒绝。`;

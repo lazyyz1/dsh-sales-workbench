@@ -286,10 +286,11 @@ test('standalone boss-board serves sales + HTTP HR, isolates sales failures, and
   assert.equal(degradedBody.departments.find(d => d.department === 'hr').status, 'ok');
 });
 
-test('drilldown resolver rejects open redirects, path traversal, and cross-department targets', () => {
+test('drilldown resolver rejects open redirects, path traversal, retired targets, and cross-department targets', () => {
   assert.equal(resolveDrilldown({ target: 'sales.customer', ref: '../etc/passwd' }, 'sales'), null);
   assert.equal(resolveDrilldown({ target: 'sales.customer', ref: '//evil.com' }, 'sales'), null);
   assert.equal(resolveDrilldown({ target: 'sales.customer', ref: 'C-1' }, 'hr'), null);
+  assert.equal(resolveDrilldown({ target: 'sales.device' }, 'sales'), null);
   assert.equal(resolveDrilldown({ target: 'unknown.target', ref: '1' }, 'sales'), null);
   assert.equal(resolveDrilldown({ target: 'sales.customer', ref: 'WECOM-123' }, 'sales').webHref, '/sales/team?customer=WECOM-123');
 });

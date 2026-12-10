@@ -129,7 +129,7 @@ test('未绑定员工按岗位进入工作台，销售保留个人范围', async
   assert.equal((await app.jsonOf(app.team('onboarding', salesRep))).canEnterWorkbench, true);
 });
 
-test('salesBoardProjection skips unbound non-sales bosses from brokenSync and marks handled radar items', () => {
+test('salesBoardProjection ignores legacy collector inputs, skips brokenSync alerts, and marks handled radar items', () => {
   const people = [
     { id: 'P-boss', name: '老板', status: 'active' },
     { id: 'P-rep', name: '销售一', status: 'active' },
@@ -160,9 +160,9 @@ test('salesBoardProjection skips unbound non-sales bosses from brokenSync and ma
     radar: () => ({
       customers: [{ kind: 'unanswered', customerId: 'C-1', personId: 'P-rep', label: 'A 级客户 张三 发来的消息 3 天没人回（销售一）', watermark: '2026-12-01T08:00:00Z' }],
       pendingLogin: [],
-      denied: [],
+      denied: ['销售一'],
     }),
-    circuitAlerts: () => [],
+    circuitAlerts: () => [{ id: 'c1', scope: 'global', detail: 'ignored' }],
     quality: () => [],
     profile: { timezone: 'Asia/Shanghai' },
     reviewAllowed: true,
@@ -174,10 +174,13 @@ test('salesBoardProjection skips unbound non-sales bosses from brokenSync and ma
   };
 
   const first = salesBoardProjection(baseArgs);
-  const syncAlerts = first.alerts.filter(a => a.category === 'system' && a.label.includes('还没装同步助手'));
-  assert.equal(syncAlerts.length, 1);
-  assert.ok(syncAlerts[0].label.includes('销售一'));
-  assert.ok(!syncAlerts[0].label.includes('老板'));
+  assert.equal(first.status, 'ok');
+  assert.equal(first.watermark, null);
+  assert.equal(first.members[0].deviceOnline, null);
+  assert.equal(first.members[0].lastSyncAt, null);
+  assert.equal(first.alerts.some(a => a.label.includes('同步助手') || a.label.includes('熔断')), false);
+  const deniedAlert = first.alerts.find(a => a.id.startsWith('radar:system:denied:'));
+  assert.equal(deniedAlert.drilldown.target, 'sales.team');
   assert.ok(first.alerts.every(a => typeof a.id === 'string' && a.id.startsWith('radar:')));
 
   const target = first.alerts.find(a => a.category === 'customer');

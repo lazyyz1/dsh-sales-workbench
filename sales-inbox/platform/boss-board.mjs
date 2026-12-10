@@ -110,7 +110,7 @@ const funnel = [
   ['wechatAdded', '新加的好友'], ['communicationConfirmed', '有效沟通'], ['appointmentConfirmed', '预约'],
   ['diagnosisConfirmed', '完成诊断'], ['sales', '成交'], ['payments', '付款'],
 ];
-export function salesBoardProjection({ daily, radar, collection, circuitAlerts, handledRadar, needsCollector, syncConfig: _syncConfig, quality, profile, reviewAllowed, customerDetails, at, dates, scoped, v2Signals = null,
+export function salesBoardProjection({ daily, radar, collection: _collection, circuitAlerts: _circuitAlerts, handledRadar, needsCollector: _needsCollector, syncConfig: _syncConfig, quality, profile, reviewAllowed, customerDetails, at, dates, scoped, v2Signals = null,
   allowedPersonIds = v2Signals?.allowedPersonIds, allowedAccounts = v2Signals?.allowedAccounts }) {
   const { reports, people, focus } = daily.aggregate(dates, scoped);
   const todayKey = dateInTimezone(at, profile.timezone);
@@ -119,45 +119,29 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
   const sum = (get, rows = reports) => rows.reduce((total, row) => total + (get(row) || 0), 0);
   const metric = (metricId, label, value, unit, sampleSize, definition, note = '', tone = 'neutral') =>
     ({ metricId, label, value, unit, sampleSize, definition, note, tone });
-  const collected = new Map(collection().filter(row => scoped(row.ownerId)).map(row => [row.ownerId, row]));
   const latest = reports.at(-1);
-  // 已离职的人不再出现在看板的人员、提醒和同步统计里
+  // 已离职的人不再出现在看板的人员和提醒里
   const current = people.filter(person => person.status !== 'disabled');
-  const synced = current.filter(person => Number.isFinite(collected.get(person.id)?.evidenceCutoffAt));
-  const watermark = synced.length ? iso(Math.min(...synced.map(person => collected.get(person.id).evidenceCutoffAt))) : null;
   // 老板关注雷达，按轻重分三类：客户（跟钱有关，红）→ 人（橙）→ 系统和数据（灰）
   const alerts = [];
   let extra = { customers: [], pendingLogin: [], denied: [] };
   try { extra = radar ? radar(scoped) : extra; } catch { /* 算不出来就只显示按人的提醒 */ }
   const clip = text => String(text).slice(0, 160);
-  const md = ms => { const d = new Date(ms); return (d.getMonth() + 1) + '/' + d.getDate() + ' ' + String(d.getHours()).padStart(2, '0') + ':' + String(d.getMinutes()).padStart(2, '0'); };
   for (const row of extra.customers) {
     alerts.push({ id: 'radar:customer:' + (row.kind || 'item') + ':' + row.customerId + ':' + (row.watermark || todayKey),
       category: 'customer', severity: 'danger', personId: row.personId, label: clip(row.label),
       drilldown: { target: 'sales.customer', ref: row.customerId } });
   }
-  const brokenSync = [];
   const members = current.map(person => {
-    const source = collected.get(person.id);
     const window = reports.flatMap(row => row.activity.filter(item => item.id === person.id));
     const today = latest?.activity.find(row => row.id === person.id);
-    const heartbeat = source?.lastHeartbeatAt;
-    const online = source?.paired === false ? false :
-      Number.isFinite(heartbeat) ? at - heartbeat <= Math.max(source.interval || 10, 1) * 2 * 60000 : null;
     const late = today?.overdue || 0;
     if (late) alerts.push({ id: 'radar:late:' + person.id + ':' + todayKey + ':' + late,
       category: 'people', severity: 'warning', personId: person.id, count: late,
       label: clip(person.name + ' 有 ' + late + ' 位客户过了约定的日子还没跟'), drilldown: { target: 'sales.team' } });
-    if (source?.circuitOpen) {
-      brokenSync.push(person.name + '（已触发安全熔断）');
-    } else if (source && (source.freshness === 'stale' || source.pendingRepair)) {
-      brokenSync.push(person.name + (Number.isFinite(source.evidenceCutoffAt) ? '（停在 ' + md(source.evidenceCutoffAt) + '）' : ''));
-    } else if (!source && person.status === 'active' && (!needsCollector || needsCollector(person.id))) {
-      brokenSync.push(person.name + '（还没装同步助手）');
-    }
     const uploadStats = v2Signals?.uploadByPerson ? (v2Signals.uploadByPerson[person.id] ?? { suggested: 0, weekDone: 0 }) : null;
-    return { personId: person.id, name: person.name, attendance: 'unknown', deviceOnline: online, lastSyncAt: iso(source?.lastSuccessAt),
-      circuitOpen: Boolean(source?.circuitOpen), freshness: source?.freshness || null,
+    return { personId: person.id, name: person.name, attendance: 'unknown', deviceOnline: null, lastSyncAt: null,
+      circuitOpen: false, freshness: null,
       ...(uploadStats && { screenshotUpload: uploadStats }),
       businessActivity: { followed: sum(row => row.followed, window), phoneCalls: sum(row => row.phoneCalls, window),
         newCustomers: sum(row => row.newCustomers, window) }, daily: today?.dailyStatus || '今天没业务' };
@@ -177,21 +161,9 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
   const risks = reviewAllowed ? quality().filter(row => scoped(row.personId) && row.at <= new Date(at).toISOString() &&
     dates.includes(dateInTimezone(row.at, profile.timezone))) : [];
   alerts.push(...risks.map(row => ({ ...row, category: 'quality', severity: 'warning', riskCategory: row.category, label: qualityCategories[row.category] })));
-  const activeCircuit = circuitAlerts ? circuitAlerts().filter(item => item.scope === 'global' || scoped(item.personId)) : [];
-  for (const item of activeCircuit) {
-    const label = item.scope === 'global'
-      ? '⚠️ 企微采集已触发全公司安全熔断（暂停自动抓聊天以防封号）：' + (item.detail || '企微版本不兼容或被拒绝')
-      : '⚠️ ' + (item.personName || '员工') + ' 企微采集触发安全熔断（已暂停）：' +
-        (item.wecomVersion ? '企微 ' + item.wecomVersion + ' · ' : '') + (item.detail || '接口异常');
-    alerts.push({ id: item.id, alertKind: 'circuit-open', at: iso(item.trippedAt), category: 'system', severity: 'danger', personId: item.personId,
-      label: clip(label), drilldown: { target: 'sales.device' } });
-  }
   if (extra.denied.length) alerts.push({ id: 'radar:system:denied:' + keyHash([...extra.denied].sort().join('|')),
     category: 'system', severity: 'info',
-    label: clip('企微账号没开「客户联系」权限，他们的新客户进不来：' + extra.denied.join('、')), drilldown: { target: 'sales.device' } });
-  if (brokenSync.length) alerts.push({ id: 'radar:system:sync:' + keyHash([...brokenSync].sort().join('|')),
-    category: 'system', severity: 'info',
-    label: clip(brokenSync.length + ' 人的聊天同步断了，他们的数据可能不准：' + brokenSync.join('、')), drilldown: { target: 'sales.team' } });
+    label: clip('企微账号没开「客户联系」权限，他们的新客户进不来：' + extra.denied.join('、')), drilldown: { target: 'sales.team' } });
   if (extra.pendingLogin.length) alerts.push({ id: 'radar:system:login:' + keyHash([...extra.pendingLogin].sort().join('|')),
     category: 'system', severity: 'info',
     label: clip(extra.pendingLogin.length + ' 人还没登录工作台：' + extra.pendingLogin.join('、')), drilldown: { target: 'sales.team' } });
@@ -209,8 +181,6 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
     ...funnel.map(([key, label]) => funnelMetric(key, label)),
     metric('sales.focus', 'S/A 重点客户', focus.length, '位', focus.length, '按现在的等级算（包括还没确认的）'),
   ];
-  const delayed = activeCircuit.some(item => item.scope === 'global') || members.some(member => member.circuitOpen || member.freshness === 'stale') ||
-    synced.length < current.length;
   let v2Summary;
   if (v2Signals) {
     const persons = allowedPersonIds == null ? null : new Set(allowedPersonIds);
@@ -279,7 +249,7 @@ export function salesBoardProjection({ daily, radar, collection, circuitAlerts, 
     const entry = row.id && handledMap[row.id];
     return entry ? { ...row, handled: true, handledAt: entry.at } : row;
   });
-  return { label: profile.departmentName, watermark, coverage: { observed: synced.length, expected: current.length,
-    sources: latest?.preview.coverage || {} }, status: delayed ? 'delayed' : 'ok', metrics, alerts: decoratedAlerts, members,
+  return { label: profile.departmentName, watermark: null, coverage: {
+    sources: latest?.preview.coverage || {} }, status: 'ok', metrics, alerts: decoratedAlerts, members,
     ...(customerDetails && { focus }), ...(v2Summary && { v2Summary }) };
 }
